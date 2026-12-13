@@ -19,20 +19,23 @@ import {
   submitOverviewReviewMemory, getBotConfiguration, updateBotOptions, type BotConfiguration,
   submitOverviewSignL1Draft,
   updateOverviewCardState,
-  type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotOverviewTriageOnlyItem, type BotSearchHit, type Assistant,
+  type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotOverviewTriageOnlyItem, type BotSearchHit, type Assistant, type ConversationSummary,
 } from '@/services/workbench-bots'
 import { matchesOverview } from '../schemas/overview-filter'
 import BotAvatar from './BotAvatar.vue'
+import BotOverviewTopicMenu from './BotOverviewTopicMenu.vue'
 import BotMemoryEditor from './BotMemoryEditor.vue'
 import { categories, memoryDraft, type MemoryChange, type MemoryDraft } from '../schemas/memory'
 import BotDelegationOverviewPanel from './BotDelegationOverviewPanel.vue'
 import BotIterationWorkspace from './BotIterationWorkspace.vue'
-import { overviewDestination, type OverviewFilters } from '@/domains/bot'
+import { overviewDestination, type OverviewFilters, type OverviewPosition } from '@/domains/bot'
 
 const router = useRouter()
 
 const props = defineProps<{
   items: BotOverviewItem[]
+  sessions: ReadonlyMap<string, ConversationSummary>
+  sessionBlocked: (id: string) => boolean
   archivedRecent?: BotOverviewItem[]
   triageOnly: BotOverviewTriageOnlyItem[]
   restartPausedWatchers?: BotOverviewSnapshot['restartPausedWatchers']
@@ -58,6 +61,9 @@ const iterationDrawerOpen = defineModel<boolean>('iterationDrawerOpen', { defaul
 
 const emit = defineEmits<{
   open: [target: BotOverviewTarget, trigger: string, section?: BotOverviewSection]
+  pin: [session: ConversationSummary]
+  rename: [session: ConversationSummary, trigger?: HTMLElement]
+  archive: [session: ConversationSummary]
   openDelegationTrace: [traceId: string, focusDelegationId?: string]
   openDelegationConversation: [conversationId: string]
   openMatter: [conversationId: string, matterId: string]
@@ -97,7 +103,7 @@ function matchesItem(item: { botId: string | null; projectId: string | null; kin
 
 const matched = computed(() => props.items.filter(matchesItem))
 const matchedArchivedRecent = computed(() => (props.archivedRecent ?? []).filter(matchesItem))
-const recentTab = shallowRef<'active' | 'archived'>('active')
+const recentTab = defineModel<'active' | 'archived'>('recentTab', { required: true })
 const cardBusyId = shallowRef<string | null>(null)
 const cardFeedback = shallowRef<{ text: string; undoId?: string; isError?: boolean } | null>(null)
 const dismissTarget = shallowRef<BotOverviewItem | null>(null)
@@ -111,6 +117,16 @@ const sections = computed(() => sectionDefs.map(section => ({
     ? matchedArchivedRecent.value
     : matched.value.filter(row => row.section === section.id),
 })))
+
+function topicMenu(row: BotOverviewItem) {
+  const session = row.target.kind === 'conversation' ? props.sessions.get(row.target.conversationId) : undefined
+  return {
+    session,
+    triggerId: 'bot-overview-row-' + row.id,
+    manageable: !!session && !props.readOnly && props.assistants.has(session.ownerId),
+    blocked: !session || props.stale || !!cardBusyId.value || props.sessionBlocked(session.id),
+  }
+}
 
 async function handleCardAction(row: BotOverviewItem, action: 'archive' | 'restore' | 'dismiss') {
   if (props.readOnly || cardBusyId.value) return
@@ -402,21 +418,32 @@ function formatTime(iso: string) {
   return dateLabel(iso)
 }
 
-function readScroll() {
-  return region.value?.scrollTop ?? 0
+function columnList(id: BotOverviewSection) {
+  return region.value?.querySelector<HTMLElement>(`[aria-labelledby="bot-overview-${id}"] .bot-overview-list`)
 }
 
-function focusPosition(section?: BotOverviewSection, trigger?: string, position?: number) {
+function readScroll() {
+  const columnScroll = Object.fromEntries(sectionDefs.map(({ id }) => [id, columnList(id)?.scrollTop ?? 0]))
+  return { scroll: region.value?.scrollTop ?? 0, columnScroll }
+}
+
+function focusPosition(section?: BotOverviewSection, trigger?: string, saved?: OverviewPosition) {
   const scroll = region.value
   if (!scroll) return
-  if (position !== undefined) scroll.scrollTop = position
+  if (saved) {
+    scroll.scrollTop = saved.scroll
+    for (const { id } of sectionDefs) {
+      const list = columnList(id)
+      if (list && saved.columnScroll) list.scrollTop = saved.columnScroll[id] ?? 0
+    }
+  }
   const heading = document.getElementById(section ? 'bot-overview-' + section : 'bot-overview-title')
   const original = trigger ? document.getElementById(trigger) : null
   const row = !section || heading?.parentElement?.contains(original) ? original : null
   const target = row || (trigger?.startsWith('bot-overview-triage-') && document.getElementById('bot-overview-triage-toggle'))
     || heading || document.getElementById('bot-overview-title')
   if (row?.id === 'bot-overview-restart-watchers') restartBannerOpen.value = true
-  target?.scrollIntoView({ block: 'nearest' })
+  if (!row || !saved?.columnScroll) target?.scrollIntoView({ block: 'nearest' })
   target?.focus({ preventScroll: true })
 }
 
@@ -733,7 +760,11 @@ defineExpose({ readScroll, focusPosition })
             </p>
 
             <ul v-else class="bot-overview-list" role="list">
-              <li v-for="row in section.rows" :key="row.id" class="bot-overview-row" :data-tone="row.tone" :data-archived="section.id === 'recent' && recentTab === 'archived' || undefined">
+              <BotOverviewTopicMenu v-for="row in section.rows" :key="row.id" v-bind="topicMenu(row)"
+                @open="emit('open', row.target, 'bot-overview-row-' + row.id, section.id)"
+                @pin="emit('pin', $event)" @archive="emit('archive', $event)"
+                @rename="(session, trigger) => emit('rename', session, trigger)">
+              <li class="bot-overview-row" :data-tone="row.tone" :data-archived="section.id === 'recent' && recentTab === 'archived' || undefined">
                 <a :id="'bot-overview-row-' + row.id" :href="href(row.target)"
                   :aria-label="row.actionLabel + ' · ' + row.title" class="bot-overview-row-content"
                   @click.exact.prevent="emit('open', row.target, 'bot-overview-row-' + row.id, section.id)">
@@ -811,7 +842,7 @@ defineExpose({ readScroll, focusPosition })
                     {{ openProposalRowId === row.id ? '收起原地提案卡' : '原地编辑并办理' }}
                   </Button>
                   <div v-if="openProposalRowId === row.id && row.inlineProposal.kind === 'solo_readonly_question'" class="mt-2 flex flex-wrap gap-2">
-                    <Input v-model="inlineAnswerText" class="flex-1" placeholder="输入答复内容（仅普通单聊只读轮支持原地答复）" />
+                    <Input v-model="inlineAnswerText" @contextmenu.stop class="flex-1" placeholder="输入答复内容（仅普通单聊只读轮支持原地答复）" />
                     <Button type="button" size="sm" :disabled="proposalBusy || !inlineAnswerText.trim()" @click="submitInlineAnswer(row)">原地提交答复</Button>
                   </div>
                   <div v-else-if="openProposalRowId === row.id && row.inlineProposal.kind === 'l1_draft'" class="mt-2 space-y-2.5">
@@ -871,6 +902,7 @@ defineExpose({ readScroll, focusPosition })
                   </Button>
                 </div>
               </li>
+              </BotOverviewTopicMenu>
             </ul>
           </section>
         </div>

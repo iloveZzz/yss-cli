@@ -8,6 +8,7 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { useWorkbenchFeedback, useWorkbenchMotion } from '@/hooks/useWorkbenchMotion'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import {
+  activityRunning,
   ConversationMessage,
   ConversationProcessGroup,
   ConversationReasoning,
@@ -25,7 +26,7 @@ import BotDecisionReceipt from './BotDecisionReceipt.vue'
 import { useBotDecision } from '../hooks/useBotDecision'
 import { jobStatusLabels, objectValue, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
-import { botPermissionLabels, composerReferenceLabel, getBotConversation, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound } from '@/services/workbench-bots'
+import { botPermissionLabels, composerReferenceLabel, getBotConversation, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotStructuredInputCard } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
 import BotGuiHandoffCard from './BotGuiHandoffCard.vue'
 import BotGuiOriginAllowBar from './BotGuiOriginAllowBar.vue'
@@ -48,6 +49,7 @@ const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatar
   canFillAssistantUi?: boolean;
   appendAssistantUi?: (text: string) => Promise<boolean>;
   sendTraceFixTurn?: (text: string) => Promise<boolean>;
+  structuredInputs: readonly BotStructuredInputCard[];
   roundCanvases?: readonly BotCanvasSnapshot[];
   latestVersionByLogical?: Readonly<Record<string, number>>;
   prepareQuestionContinuation?: (job: BotRound, question: BotQuestion, answer: string) => Promise<boolean> }>()
@@ -55,6 +57,7 @@ const emit = defineEmits<{ next: []; updated: [job: BotRound]; quote: [reference
   source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [];
   branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot];
   originAllowed: [result: AllowRoundBlockedOriginResult];
+  structuredInputsUpdated: [conversationId: string, cards: BotStructuredInputCard[]];
   openEmbeddedBrowser: [] }>()
 const olderAvailable = shallowRef<boolean>()
 const loadingOlder = shallowRef(false)
@@ -260,8 +263,45 @@ const displayableRows = computed(() => rows.value.filter(row => {
 const messages = computed(() => rows.value.filter(row => row.kind === 'message' && row.text.trim()))
 const hasOlder = computed(() => olderAvailable.value ?? page.value?.hasOlder ?? false)
 const final = computed(() => terminal.value ? messages.value.at(-1) : undefined)
+// The trace carries wait IDs, not the card data. Reconcile by ID even if two
+// consecutive forms both leave the job in waitingInput, or on stream resume.
+const cardWaits = computed(() => trace.value?.steps.filter(step => step.waitType === 'structuredInput' && step.questionId) ?? [])
+const waitingForCard = computed(() => current.value.status === 'waitingInput' &&
+  cardWaits.value.some(step => step.waitResolution === 'pending'))
+const cardRefreshKey = computed(() => {
+  if (terminal.value) return ''
+  return cardWaits.value.filter(step => {
+    const card = props.structuredInputs.find(c => c.jobId === props.job.id && c.id === step.questionId)
+    return !card || (step.waitResolution === 'answered' && ['pending', 'submitting', 'deliveryFailed'].includes(card.status))
+  }).map(step => step.questionId + ':' + step.waitResolution).join('|')
+})
+const cardReadError = shallowRef('')
+const retryCards = shallowRef(0)
+watch([cardRefreshKey, () => retryCards.value], async ([missing], _, cleanup) => {
+  cardReadError.value = ''
+  if (!missing) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  const owner = props.job.bot.conversationId
+  try {
+    const next = await getBotConversation(owner, controller.signal)
+    if (!controller.signal.aborted && next.conversation.id === owner && next.structuredInputs) {
+      emit('structuredInputsUpdated', owner, next.structuredInputs)
+    }
+  } catch (cause) {
+    if (!controller.signal.aborted) cardReadError.value = errorMessage(cause)
+  }
+})
+
+function displayRow(row: JobActivity) {
+  // The tool itself remains live while its card waits for a reply.
+  if (waitingForCard.value && row.kind === 'tool' && row.operation === 'ask_structured_input' && activityRunning(row)) {
+    return { ...row, status: 'waitingInput' }
+  }
+  return row
+}
 const published = computed(() => [
-  ...displayableRows.value.map(row => ({ kind: 'message' as const, order: row.id, row })),
+  ...displayableRows.value.map(row => ({ kind: 'message' as const, order: row.id, row: displayRow(row) })),
   ...(trace.value?.questions ?? []).map(question => ({ kind: 'question' as const, order: question.eventId, question })),
 ].sort((a, b) => a.order - b.order))
 const avatarFeedback = shallowRef<'waiting' | 'replied' | 'finished'>()
@@ -349,8 +389,8 @@ const partitionedEntries = computed(() =>
     }
     return {
       key: `m:${item.row.id}`,
-      processRow: item.row,
-      settlesProcess: item.row.kind === 'message',
+      processRow: item.row.status === 'waitingInput' ? undefined : item.row,
+      settlesProcess: item.row.kind === 'message' || item.row.status === 'waitingInput',
     }
   }),
 )
@@ -395,7 +435,9 @@ async function readOlder() {
   }
 }
 
-watch([() => props.job.id, retry], ([jobId], previous, cleanup) => {
+// Watch scalar values only. A shallow ref as a direct source would restart
+// the stream whenever the parent replaces the same job with a fresh snapshot.
+watch([() => props.job.id, () => retry.value], ([jobId], previous, cleanup) => {
   if (previous && previous[0] !== jobId) {
     liveStream.reset()
   }
@@ -699,6 +741,10 @@ const wakeupPromptOpen = shallowRef(false)
         :class="{ 'bot-round-read-note': current.status === 'completed' && final }">
         <span role="status">{{ error }}</span>
         <Button type="button" size="sm" variant="ghost" @click="retry++">补读原轮</Button>
+      </div>
+      <div v-if="cardReadError" class="bot-notice bot-round-read-error">
+        <span role="status">答复卡片读取失败，{{ cardReadError }}</span>
+        <Button type="button" size="sm" variant="ghost" @click="retryCards++">重试读取卡片</Button>
       </div>
       <div v-if="sourcePreview || sourceError" :id="'bot-source-' + job.id" tabindex="-1" class="bot-preference-card">
         <strong>引用来源</strong>

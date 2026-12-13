@@ -5,11 +5,14 @@ import {
   decisionsByJob, describeTurn, excerpt, historicalTurns, historyDigest,
   matterOf, packHistory, roundAnswers, type HandoffCoverage, type HistoryItem,
 } from '../handoff/conversation-history.js'
+import type { PreferredZeroToolRuntime } from '../handoff/handoff-runtime.js'
 import { cleanMaterial } from './evolution-guard.js'
 import type { DistillServiceDeps, DistillTargetKind } from './types.js'
 
 export interface DistillMaterial {
   sourceText: string
+  userOnly?: boolean
+  excluded?: { otherModel: number, unknown: number, obsolete: number }
   coverage: HandoffCoverage
   references: Map<number, MemorySource>
   blocked: number
@@ -49,9 +52,27 @@ function latestAnswer(store: WorkbenchStore, job: ModelRow) {
   return streaming.trim() || latest || String(job.replyExcerpt ?? '')
 }
 
+// Match the recorded execution, not the requested model or today's assistant defaults.
+function modelMismatch(store: WorkbenchStore, job: ModelRow, target: PreferredZeroToolRuntime | null) {
+  if (target?.host !== 'mcode') return null
+  const runtime = row(row(job.bot).runtime)
+  const actual = row(runtime.model)
+  if (!runtime.host || !actual.id || !actual.provider || !target.model) return 'unknown'
+  if (runtime.host === 'mcode') {
+    const event = store.firstJobEventPayload(String(job.id), 'acpConfiguration')
+    if (job.agentHost !== runtime.host || event?.host !== runtime.host ||
+        event.model !== actual.id || event.provider !== actual.provider) return 'unknown'
+  }
+  if (runtime.host !== target.host || actual.provider !== target.model.provider || actual.id !== target.model.id)
+    return 'otherModel'
+  return null
+}
+
 export function conversationMaterial(
   deps: DistillServiceDeps, conversation: ModelRow, jobs: ModelRow[], projectId: string | null, assistantId: string | null,
+  target: PreferredZeroToolRuntime | null = null,
 ): DistillMaterial {
+  const userOnly = target?.host === 'mcode'
   const cid = String(conversation.id)
   const rounds = historicalTurns(jobs).filter(job => {
     const bot = row(job.bot)
@@ -65,6 +86,16 @@ export function conversationMaterial(
   const cards = deps.directoryRepo.list('botStructuredInput').filter(c =>
     c.conversationId === cid && (c.matterId ?? null) === matterId && c.sessionKind !== 'setup_guide')
   const { decisions, changes, conflicts } = decisionsByJob(cards, cid, matterId)
+  const skipped = { otherModel: 0, unknown: 0, obsolete: 0 }
+  // Resolve revisions locally, before redaction. An unlinked correction from an
+  // excluded turn invalidates earlier context rather than leaking its wording.
+  const mismatches = rounds.map(job => modelMismatch(deps.store, job, target))
+  const barrier = rounds.findLastIndex((job, index) => {
+    if (matterOf(job) !== matterId || !mismatches[index]) return false
+    const id = String(job.id)
+    const text = [row(job.bot).prompt, ...roundAnswers(deps.store, id), ...(decisions.get(id) ?? [])].join('\n')
+    return conflicts.has(id) || /纠正|更正|改成|改为|换成|取消|不再|不要|别再|弄错|有误|不对|错了|之前.{0,20}错|以后用|以后都|应当用|应该用|废弃|作废|推翻|撤销|替代|以.+为准|忘记|遗忘|instead|supersede|correction|no longer/i.test(text)
+  })
   const ranks = new Map(rounds.map((job, index) => [String(job.id), index + 1]))
   const kept: HistoryItem[] = []
   const excluded: HandoffCoverage['sources'] = []
@@ -77,15 +108,38 @@ export function conversationMaterial(
     const conflict = conflicts.has(id)
     const omit = () => excluded.push({ id, number, kind: 'omitted', conflict, supersededBy,
       hasFiles: false, missingReceipt: false })
-    if (matterOf(job) !== matterId || conflict || (changes.has(id) && changes.get(id) !== id) ||
+    const mismatch = mismatches[number - 1]
+    if (matterOf(job) === matterId && mismatch) {
+      skipped[mismatch]++
+      omit()
+      continue
+    }
+    if (matterOf(job) === matterId && (number <= barrier || conflict || (changes.has(id) && changes.get(id) !== id))) {
+      skipped.obsolete++
+      omit()
+      continue
+    }
+    if (matterOf(job) !== matterId ||
         !['completed', 'succeeded'].includes(String(job.status))) {
       omit()
       continue
     }
     const reply = latestAnswer(deps.store, job)
+    if (userOnly && !cleanMaterial(reply)) {
+      blocked++
+      omit()
+      continue
+    }
     answerDigests.push(sha256(reply))
-    const answers = [...(changes.has(id) ? [] : roundAnswers(deps.store, id)), ...(decisions.get(id) ?? [])]
+    // An eligible answer (including a model-authored follow-up question) may
+    // paraphrase a revoked decision or material belonging to another provider.
+    const answers = [...(changes.has(id) ? [] : roundAnswers(deps.store, id, userOnly)), ...(decisions.get(id) ?? [])]
     const item = describeTurn(job, number, deps.directoryRepo.find('botEvidence', id), () => reply, answers)
+    if (userOnly) {
+      item.reply = '' // describeTurn also falls back to the stored reply excerpt.
+      item.receipt = ''
+      item.hasFiles = false
+    }
     if (!cleanMaterial(item)) {
       blocked++
       omit()
@@ -121,9 +175,9 @@ export function conversationMaterial(
   coverage.partial = coverage.sources.filter(s => s.kind === 'excerpt').length
   coverage.requiresReview ||= !!(coverage.omitted || coverage.partial)
   return {
-    sourceText, coverage, references, blocked,
+    sourceText, userOnly, coverage, references, blocked, excluded: skipped,
     digest: sha256(JSON.stringify([historyDigest(rounds), conversation.version, conversation.revision, conversation.checkout, conversation.ownerId,
-      rounds.map(job => [row(job.bot).prompt, job.version, job.revision]), cards.map(c => [c.id, c.status, c.revision, c.revises]),
+      target, rounds.map(job => [row(job.bot).prompt, row(job.bot).runtime, job.version, job.revision]), cards.map(c => [c.id, c.status, c.revision, c.revises]),
       answerDigests, kept, coverage])),
   }
 }

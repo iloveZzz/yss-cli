@@ -200,6 +200,20 @@ export class BotMemoryFactsService {
     this.memoryRepo = memoryRepo ?? new BotMemoryRepository(store)
   }
 
+  personalUpgradeSummary() {
+    const latest = this.store.extensionById('botMemoryUpgrade', 'latest')
+    if (!latest) return { status: 'notRequired' }
+    let pendingCount = 0
+    for (const row of this.store.extensionRows('botAssistantOptions')) {
+      if (Array.isArray(row.memories)) pendingCount += row.memories.filter(m =>
+        m?.legacy && m.state === 'candidate' && m.reviewStatus === 'pending' && !m.archived).length
+    }
+    return {
+      status: 'completed', pendingCount, migratedAt: latest.migratedAt, migratedCount: latest.migratedCount,
+      archivePath: latest.archivePath, archiveDigest: latest.archiveDigest, archiveSha256: latest.archiveSha256,
+    }
+  }
+
   // --- Suppression Fingerprints (FR-07.4: 30-day irreversible normalized SHA-256, zero raw text) ---
 
   recordSuppressionFingerprints(

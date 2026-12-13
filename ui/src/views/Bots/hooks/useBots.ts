@@ -6,11 +6,12 @@ import { cancelJob, getJob, terminalJob } from '@/services/workbench-platform'
 import {
   botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
   type BotAvatarChoice, type BotCatalog, type BotComposerReference, type BotConversationView, type BotDraft, type BotOverviewSnapshot,
-  type BotReference, type BotRound, type UserImageAttachment
+  type BotReference, type BotRound, type ConversationSummary, type UserImageAttachment
 } from '@/services/workbench-bots'
 import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useBotDraftStore } from '@/stores/bot-draft'
 import { useBotMatters } from './useBotMatters'
+import { activeOverviewSessions } from '../schemas/overview-filter'
 import { isClosedMatter } from '../schemas/channel-matter'
 
 interface Editor extends BotDraft {
@@ -482,7 +483,9 @@ export function useBots() {
       || existing.updatedAt === job.updatedAt && existing.status === job.status)) return
     const justSettled = terminalJob(job.status) && !terminalJob(existing?.status ?? '')
     const next = existing ? activeView.rounds.map(row => row.id === job.id ? job : row) : [...activeView.rounds, job]
-    view.value = { ...activeView, rounds: next }
+    const interrupted = justSettled && ['interrupted', 'recoveryRequired'].includes(job.status)
+    view.value = { ...activeView, rounds: next,
+      ...(interrupted ? { unreviewedRoundIds: [...(activeView.unreviewedRoundIds ?? []), job.id] } : {}) }
     if (justSettled) {
       const convId = job.bot.conversationId
       // Refresh occupancy and handoff revision with the canvas. Never replace an editor from this response.
@@ -494,6 +497,8 @@ export function useBots() {
           current.handoffDraft.updatedAt > res.handoffDraft.updatedAt
         view.value = {
           ...current, canvases:res.canvases ?? current.canvases, contextSession:res.contextSession,
+          ...(current.structuredInputs === activeView.structuredInputs && res.structuredInputs
+            ? { structuredInputs: res.structuredInputs } : {}),
           handoffDraft:newerDraft ? current.handoffDraft : res.handoffDraft,
         }
       }).catch(() => {
@@ -597,11 +602,12 @@ export function useBots() {
   async function reconcileOverviewReceipts(snapshot: BotOverviewSnapshot, signal: AbortSignal) {
     const pending = Object.entries(receipts)
     if (!pending.length) return
+    const sessions = activeOverviewSessions(catalog.value)
     const knownRequests = new Set(snapshot.items.flatMap(({ target }) => target.kind === 'conversation' && target.requestId
       ? [`${target.conversationId}:${target.requestId}`] : []))
     const projects = new Set(snapshot.projects.map(row => row.id))
     await Promise.allSettled(pending.map(async ([id, { requestId, projectId }]) => {
-      if (inFlight.has(id) || (projectId && !projects.has(projectId))) return
+      if (!sessions.has(id) || inFlight.has(id) || (projectId && !projects.has(projectId))) return
       if (!knownRequests.has(`${id}:${requestId}`)) {
         const result = await checkBotReceipt(id, requestId, { signal, priority: 'low' })
         if (result.state !== 'accepted') return
@@ -841,15 +847,16 @@ export function useBots() {
     return inFlight.has(id) || !!receipts[id] || (selected.value === id && !!active.value)
   }
 
-  async function changeConversation(command: { action: string; title?: string } & Record<string, unknown>, id = selected.value) {
+  async function changeConversation(command: { action: string; title?: string } & Record<string, unknown>, session?: ConversationSummary) {
+    const id = session?.id ?? selected.value
     const sessionAction = command.action === 'saveConversation'
-    if (!id || operation.value || (!sessionAction && view.value?.conversation.id !== id)) return false
+    const target = session ?? view.value?.conversation
+    if (!id || operation.value || target?.id !== id) return false
     operation.value = true
     errors[id] = ''
     try {
       if (sessionAction && sessionBlocked(id)) throw new Error('当前会话还有待确认的任务，处理后可重试。')
-      const current = view.value?.conversation.id === id ? view.value.conversation : undefined
-      const target = current ?? (await getBotConversation(id)).conversation
+      // Submit the version the user saw, never silently rebase an old rename or pin on a restored topic.
       if (!target.archived && editors[id] && !await saveDraft(id)) return false
       const data = await botConversationCommand({ id, version: target.version, ...command,
         ...(sessionAction ? { title: command.title ?? target.title } : {}) })
@@ -902,19 +909,20 @@ export function useBots() {
           return false
         }
       }
+      if (sessionAction) void refreshCatalog()
       errors[id] = errorMessage(cause)
       return false
     } finally { operation.value = false }
   }
 
-  function saveConversation(id: string, archived: boolean, title?: string, pinned?: boolean) {
+  function saveConversation(session: ConversationSummary, archived: boolean, title?: string, pinned?: boolean) {
     const command = {
       action: 'saveConversation',
       title,
       archived,
       ...(pinned !== undefined ? { pinned } : {}),
     }
-    return changeConversation(command, id)
+    return changeConversation(command, session)
   }
 
   async function branchConversation(sourceId: string, roundId: string): Promise<string | null> {

@@ -12,9 +12,11 @@ export interface OverviewFilters {
 export interface OverviewPosition {
   filters: OverviewFilters
   scroll: number
+  columnScroll?: Partial<Record<BotOverviewSection, number>>
   section?: BotOverviewSection
   trigger?: string
   triageOpen: boolean
+  recentTab?: 'active' | 'archived'
 }
 
 export const overviewOrigin = 'bot-overview'

@@ -391,7 +391,9 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     botExternalRequests, traceDiagnosis, memoryFacts, episodicLog, contextSync, handoff, memoryEvolution,
     botSearch, queuedNotes, cognitiveReviews, conversationalSetup, structuredInputs, setupGuide, setupScenarios,
     mrReviewDrafts,
-    migratePersonalMemory: () => migratePersonalMemory(deps.store, contextSync),
+    migratePersonalMemory: (archive?: Parameters<typeof migratePersonalMemory>[2]) => migratePersonalMemory(deps.store, contextSync, archive),
     createWatchersAndOverview,
   }
 }
+
+export { preparePersonalMemoryUpgrade } from './infrastructure/migrate-personal-memory.js'

@@ -2,7 +2,30 @@ import { execFile } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { shell } from 'electron'
+import { dialog, shell, type BrowserWindow } from 'electron'
+
+export function registerProjectDirectoryPicker(
+  parent: BrowserWindow,
+  isAuthorizedFrame: (frame: Electron.WebFrameMain | null) => boolean,
+) {
+  let pending = false
+  parent.webContents.ipc.handle('yss:desktop-choose-project-directory', async event => {
+    const frame = event.senderFrame
+    if (pending || !isAuthorizedFrame(frame)) return null
+    pending = true
+    try {
+      const result = await dialog.showOpenDialog(parent, {
+        title: '选择项目文件夹',
+        buttonLabel: '选择文件夹',
+        properties: ['openDirectory'],
+      })
+      if (parent.isDestroyed() || !isAuthorizedFrame(frame) || result.canceled) return null
+      return result.filePaths.length === 1 ? result.filePaths[0] : null
+    } finally {
+      pending = false
+    }
+  })
+}
 
 export type DesktopOpenAppKind = 'file-manager' | 'editor' | 'terminal'
 

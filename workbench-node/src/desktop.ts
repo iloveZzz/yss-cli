@@ -11,7 +11,7 @@ import { CuaEmbeddedHost, inspectMacDesktopSigning, readSavedCuaPreferredMode } 
 import { createCuaPermissionGuide, type GuideCuaStatusSnapshot, type GuidePermissionStep } from './entrypoints/desktop/cua-permission-guide.js'
 import { createMenuBarPanel, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
 import { confirmExplicitDesktopQuit, handleMainWindowCloseToTray } from './entrypoints/desktop/tray-keepalive.js'
-import { detectInstalledProjectApps, openDirectoryInApp } from './entrypoints/desktop/project-open.js'
+import { detectInstalledProjectApps, openDirectoryInApp, registerProjectDirectoryPicker } from './entrypoints/desktop/project-open.js'
 import { createDesktopEmbeddedBrowserHost, parseSessionPort, registerEmbeddedBrowserWindowIpc } from './entrypoints/desktop/embedded-browser/desktop-ipc.js'
 import { missing, publishPrivateFile, readLocal } from './kernel/app-paths.js'
 import { type SessionInfo, WorkbenchError } from './protocol.js'
@@ -345,6 +345,7 @@ async function showWindow(session: SessionInfo, route?: string) {
     else created.maximize()
     return { ok: true }
   })
+  registerProjectDirectoryPicker(created, isAuthorizedFrame)
   created.webContents.ipc.handle('yss:desktop-project-apps', (event) => {
     if (!isAuthorizedFrame(event.senderFrame)) return []
     return detectInstalledProjectApps()

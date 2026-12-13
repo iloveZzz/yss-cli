@@ -695,6 +695,22 @@
 .bot-reminders-filters [data-slot="toggle-group-item"] { min-block-size: 32px; gap: 4px; padding-inline: 9px; border-radius: 8px; }
 .bot-reminders-filters [data-state="on"] { background: var(--yss-colors-primary-bg); color: var(--yss-color-primary-control-hover); }
 .bot-reminders-filters span { font-size: 11px; font-variant-numeric: tabular-nums; }
+.bot-reminders-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 9px 18px 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.bot-reminders-tools label { display: flex; align-items: center; gap: 8px; margin-inline: 4px auto; min-block-size: 32px; cursor: pointer; }
+.bot-reminders-tools [data-slot="button"] { min-block-size: 30px; padding-inline: 9px; font-size: 12px; }
+.bot-reminders-tools ~ .bot-reminders-scroll .bot-reminders-section:first-child { padding-block-start: 9px; }
+.bot-reminders-row:has(.bot-reminders-check) { padding-inline-start: 28px; }
+.bot-reminders-row:has(.bot-reminders-check):not(.bot-reminder-row-leave-active) { position: relative; }
+.bot-reminders-check { position: absolute; inset-inline-start: 4px; inset-block-start: 15px; }
+.bot-reminders-check::after { content: ''; position: absolute; inset: -6px; }
 .bot-reminders-scroll { min-block-size: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 0 18px 16px; }
 .bot-reminders-section { padding-block-start: 16px; }
 .bot-reminders-section > h3 {

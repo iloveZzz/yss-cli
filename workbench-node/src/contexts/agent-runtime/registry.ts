@@ -19,6 +19,7 @@ import {
   type AgentToolHintMode,
   type AgentTrackedSteer,
   type AgentTurnRequest,
+  type MemoryAnalysisPurpose,
   type AgentTurnResult,
   type NormalizedModelListResult,
   type PreparedSessionHandle,
@@ -115,21 +116,29 @@ export class AgentRuntimeRegistry {
       readonly preferredOrder?: readonly AgentHostKind[]
       readonly selectedModel?: { readonly provider: string, readonly id: string } | null
       readonly requireIsolated?: boolean
+      readonly analysisPurpose?: MemoryAnalysisPurpose
       readonly signal?: AbortSignal
       readonly force?: boolean
     },
   ): Promise<{ readonly host: AgentHostKind, readonly probe: AgentProbeResult, readonly model: { readonly provider: string, readonly id: string } | null } | null> {
     const baseOrder = options?.preferredOrder?.length ? [...options.preferredOrder] : this.listSupportedHosts()
     const preferred = normalizeActiveAgentHost(options?.preferredHost)
-    if (preferred && this.get(preferred)?.ordinaryOnly) return null
-    const order = preferred
+    const purpose = options?.analysisPurpose
+    const specific = purpose && preferred && this.get(preferred)?.supportsMemoryAnalysis?.(purpose)
+    if (purpose && !preferred) return null
+    if (preferred && this.get(preferred)?.ordinaryOnly && !specific) return null
+    const order = purpose && preferred ? [preferred] : preferred
       ? [preferred, ...baseOrder.filter(h => h !== preferred)]
       : baseOrder
     const requireIsolated = options?.requireIsolated ?? true
     for (let i = 0; i < order.length; i += 1) {
       const host = order[i]
       const port = this.get(host)
-      if (!port || port.ordinaryOnly) continue
+      if (!port || (port.ordinaryOnly && !specific)) continue
+      if (specific) {
+        if (!options?.selectedModel) return null
+        port.validateTarget?.(dataDir, options.selectedModel)
+      }
       const probe = await port.probe({
         dataDir,
         force: options?.force,
@@ -137,7 +146,7 @@ export class AgentRuntimeRegistry {
         signal: options?.signal,
       }).catch(() => null)
       if (!probe) continue
-      const ready = requireIsolated ? port.isIsolatedReady(probe) : Boolean(probe.status.available)
+      const ready = specific ? probe.status.available : requireIsolated ? port.isIsolatedReady(probe) : Boolean(probe.status.available)
       if (ready) {
         return { host, probe, model: probe.status.model }
       }

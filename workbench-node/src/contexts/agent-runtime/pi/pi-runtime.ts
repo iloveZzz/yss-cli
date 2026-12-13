@@ -350,6 +350,7 @@ export interface PiRuntimeStatus {
   nodeExecutable: string | null
   configDir: string | null
   model: { provider: string, id: string } | null
+  defaultModelConfirmed?: boolean
   thinkingLevels: string[]
   thinkingLevel: string | null
   contextWindow: number | null
@@ -741,13 +742,10 @@ async function runFreshPiProbe(dataDir: string, launch: PiLaunch | null, discove
 
     const settingsDefault = readSettingsDefaultModel(configDir)
     const stateModel = stateRes.model as { provider?: string, id?: string, contextWindow?: number } | undefined
-    const defaultModel =
-      settingsDefault.model ??
+    const configuredModel = settingsDefault.model ??
       (typeof stateModel?.provider === 'string' && typeof stateModel?.id === 'string'
-        ? { provider: stateModel.provider, id: stateModel.id }
-        : models[0]
-          ? { provider: models[0].provider, id: models[0].id }
-          : null)
+        ? { provider: stateModel.provider, id: stateModel.id } : null)
+    const defaultModel = configuredModel ?? (models[0] ? { provider: models[0].provider, id: models[0].id } : null)
 
     const credCheck = defaultModel
       ? await checkPiCredentials(launch, defaultModel.provider)
@@ -797,6 +795,8 @@ async function runFreshPiProbe(dataDir: string, launch: PiLaunch | null, discove
         nodeExecutable: launch.args.length ? launch.command : null,
         configDir,
         model: defaultModel,
+        defaultModelConfirmed: !!configuredModel && models.some(m =>
+          m.provider === configuredModel.provider && m.id === configuredModel.id),
         thinkingLevels,
         thinkingLevel,
         contextWindow: typeof stateModel?.contextWindow === 'number' ? stateModel.contextWindow : null,

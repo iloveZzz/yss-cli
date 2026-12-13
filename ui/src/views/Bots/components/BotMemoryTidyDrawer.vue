@@ -169,6 +169,11 @@ watch(() => [props.scope, props.ownerId], () => {
     </div>
 
     <Transition name="bot-panel-reveal">
+      <p v-if="plan?.analysis" class="break-words text-xs text-muted-foreground">
+        {{ plan.analysis.host }} · {{ plan.analysis.provider }} / {{ plan.analysis.model }} · {{ plan.scopeCount }} 组 · 豁免锁定 {{ plan.exemptLockedCount }} 条
+      </p>
+    </Transition>
+    <Transition name="bot-panel-reveal">
       <p v-if="error" class="rounded-lg border border-destructive/25 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">{{ error }}</p>
       <p v-else-if="notice" class="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-foreground" role="status">{{ notice }}</p>
     </Transition>

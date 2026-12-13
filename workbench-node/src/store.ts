@@ -4,6 +4,7 @@ import {
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
+import { overviewRowsRaw } from './kernel/storage/overview-rows.js'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { acquireDirectoryLock, dataDirectory, inside, missing, publishPrivateFile, readLocal, syncDirectory } from './kernel/app-paths.js'
@@ -235,7 +236,7 @@ export class WorkbenchStore {
     this.identity = statSync(join(directory, databaseName))
   }
 
-  static open(raw: string, initialize: boolean, expectedId?: string): WorkbenchStore {
+  static open(raw: string, initialize: boolean, expectedId?: string, deferSchemaUpgrade = false): WorkbenchStore {
     let directory: string
     try {
       directory = dataDirectory(raw, initialize && expectedId === undefined)
@@ -293,24 +294,14 @@ export class WorkbenchStore {
           throw error
         }
       }
-      const verified = verifyDatabase(db, state.databaseId)
-      if (verified.version < v5DataVersion) {
-        db.exec('BEGIN IMMEDIATE')
-        try {
-          applyV5SchemaMigration(db)
-          db.exec('COMMIT')
-        } catch (error) {
-          if (db.isTransaction) db.exec('ROLLBACK')
-          throw error
-        }
-        verifyDatabase(db, state.databaseId)
-      }
-      db.exec(receiptsTable.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS'))
+      verifyDatabase(db, state.databaseId)
+      const store = new WorkbenchStore(directory, state.databaseId, db, lock)
+      if (!deferSchemaUpgrade) store.completeSchemaUpgrade()
       if (state.phase === 'preparing') {
         lock.assertHeld()
         publishPrivateFile(path, JSON.stringify({ ...state, phase: 'active' }))
       }
-      return new WorkbenchStore(directory, state.databaseId, db, lock)
+      return store
     } catch (cause) {
       try { db?.close() } finally { lock.close() }
       throw cause
@@ -384,13 +375,23 @@ export class WorkbenchStore {
     return status
   }
 
-  schemaVersion(): number {
-    return integer(rowValue(this.db.prepare('PRAGMA user_version').get(), 'user_version'))
+  /** Startup can defer schema writes until the recovery archive is verified under this lock. */
+  completeSchemaUpgrade() {
+    const db = this.db
+    if (this.schemaVersion() < v5DataVersion) {
+      db.exec('BEGIN IMMEDIATE')
+      try { applyV5SchemaMigration(db); db.exec('COMMIT') }
+      catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK')
+        throw error
+      }
+      verifyDatabase(db, this.databaseId)
+    }
+    db.exec(receiptsTable.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS'))
   }
 
-  journalMode(): string {
-    return String(this.db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? 'delete').toLowerCase()
-  }
+  schemaVersion() { return integer(rowValue(this.db.prepare('PRAGMA user_version').get(), 'user_version')) }
+  journalMode() { return String(this.db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? 'delete').toLowerCase() }
 
   async exportSnapshot(targetFile: string): Promise<{ sha256: string, size: number, schemaVersion: number, revision: number }> {
     this.assertCurrent()
@@ -523,24 +524,22 @@ export class WorkbenchStore {
       .map(row => object(row.payload))
   }
 
-  extensionRowsRaw(
-    kind: string,
-    property?: '$.specId' | '$.projectId' | '$.status' | '$.requestId' | '$.bot.conversationId' | '$.deliveryId',
-    value?: string,
-  ): Array<{ readonly id: string, readonly rawPayload: string }> {
-    if (!property) {
-      return (this.db.prepare('SELECT id, payload FROM workbench_records WHERE kind=? ORDER BY id').all(kind) as Array<Record<string, unknown>>)
-        .map(r => ({ id: String(r.id), rawPayload: String(r.payload ?? '') }))
-    }
+  extensionRowsRaw(kind: string, property?: keyof typeof WorkbenchStore.INDEXED_EXT_SQL, value?: string):
+    Array<{ readonly id: string, readonly rawPayload: string }> {
+    const read = (sql: string, ...params: string[]) => this.db.prepare(sql).all(...params)
+      .map(row => ({ id: String(row.id), rawPayload: String(row.payload ?? '') }))
+    if (!property) return read('SELECT id, payload FROM workbench_records WHERE kind=? ORDER BY id', kind)
     const sql = WorkbenchStore.INDEXED_EXT_SQL[property]
     try {
-      return (this.db.prepare(sql).all(kind, value ?? '') as Array<Record<string, unknown>>)
-        .map(r => ({ id: String(r.id), rawPayload: String(r.payload ?? '') }))
+      return read(sql, kind, value ?? '')
     } catch {
       const safeSql = sql.replace('WHERE kind=? AND ', 'WHERE kind=? AND (NOT json_valid(payload) OR (').replace(' ORDER BY id', ')) ORDER BY id')
-      return (this.db.prepare(safeSql).all(kind, value ?? '') as Array<Record<string, unknown>>)
-        .map(r => ({ id: String(r.id), rawPayload: String(r.payload ?? '') }))
+      return read(safeSql, kind, value ?? '')
     }
+  }
+
+  overviewRowsRaw(kind: 'botConversation' | 'job', ids: Iterable<string>) {
+    return overviewRowsRaw(this.db, kind, ids)
   }
 
   extensionByIdRaw(kind: string, id: string): string | null {

@@ -101,11 +101,17 @@ export class CatalogLifecycleService {
           throw new WorkbenchError('INVALID_INPUT', `请为 ${hostName} 助手手动选择一个模型。`, 400)
         }
         const existingId = typeof body.id === 'string' ? identifier.parse(body.id) : null
+        if (body.repairConversation !== undefined && (!existingId || body.version !== catalog.version)) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '请先核对当前助手和对话。', 409)
+        }
         if (existingId) {
           const idx = catalog.assistants.findIndex(a => a.id === existingId)
           if (idx < 0) throw new WorkbenchError('NOT_FOUND', '助手不存在。', 404)
           const prior = catalog.assistants[idx]
           if (prior.archived === true) throw new WorkbenchError('CONFLICT', '请先恢复已归档助手。', 409)
+          if (body.repairConversation !== undefined) {
+            records.push(this.conversations.prepareModelRepair(body.repairConversation, existingId, settings.runtime, catalog))
+          }
           const priorSettings = (prior.settings ?? {}) as Record<string, unknown>
           const mergedSettings =
             body.preserveInstruction === true
@@ -121,7 +127,8 @@ export class CatalogLifecycleService {
           }
           if (isReviewBotProfile(nextProfile) && (priorProfile !== 'review' || curOpts.permission === 'fullAccess')) {
             if (curOpts.permission !== 'readOnly') {
-              records.push(...this.config.collectScopeRevocations(existingId, null))
+              const revoked = this.config.collectScopeRevocations(existingId, null)
+              records.push(...revoked.filter(row => !records.some(record => record.kind === row.kind && record.id === row.id)))
               records.push({
                 kind: BOT_OPTIONS_KIND,
                 id: existingId,

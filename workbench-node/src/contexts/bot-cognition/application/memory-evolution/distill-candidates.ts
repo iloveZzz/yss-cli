@@ -11,7 +11,14 @@ const candidateSchema = distillModelOutputSchema.shape.candidates.unwrap().eleme
 export function coverageNotice(src: DistillSource) {
   const { total, omitted, partial } = src.material.coverage
   const prefix = src.degradedPersonalOnly ? '当前对该项目仅具只读权，已跳过项目共享事实提炼。' : ''
-  return prefix + '共 ' + total + ' 项来源，覆盖 ' + (total - omitted) + ' 项（含 ' + partial + ' 项摘录），省略 ' + omitted + ' 项。'
+  const skipped = src.material.excluded
+  const breakdown = skipped ? [
+    skipped.otherModel && '其他模型 ' + skipped.otherModel + ' 轮',
+    skipped.unknown && '来源不明 ' + skipped.unknown + ' 轮',
+    skipped.obsolete && '失效决定或冲突 ' + skipped.obsolete + ' 轮',
+  ].filter(Boolean).join('、') : ''
+  const scope = src.material.userOnly ? '仅使用原模型处理的用户原话及有效决定，已排除助手复述。' : ''
+  return prefix + scope + (breakdown ? '跳过' + breakdown + '。' : '') + '共 ' + total + ' 项来源，覆盖 ' + (total - omitted) + ' 项（含 ' + partial + ' 项摘录），省略 ' + omitted + ' 项。'
 }
 
 // Called only inside the same SQLite transaction as the final run record.
@@ -47,7 +54,11 @@ export function writeDistillCandidates(
     if (!refs.every((r): r is MemorySource => !!r)) { invalidSourceCount++; continue }
     if (!cleanMaterial(refs)) { blockedSecretCount++; continue }
     const { text, topic, aliases, pathPrefixes } = cand
-    if ([text, topic, ...aliases ?? [], ...pathPrefixes ?? []].some(value => detectLiveWorkStatePollution(value)) ||
+    const transientFormat = /只(?:答|输出|回答|回复)|不(?:要|得)?调用工具|禁止调用工具/
+    const durable = /长期|固定|一直|以后|后续|今后|总是|始终|偏好|习惯|每次|记住|默认|约定/
+    const oneOff = cand.layer === 'personal' && refs.every(ref =>
+      transientFormat.test(ref.excerpt ?? '') && !durable.test(ref.excerpt ?? ''))
+    if (oneOff || [text, topic, ...aliases ?? [], ...pathPrefixes ?? []].some(value => detectLiveWorkStatePollution(value)) ||
         /本次|这次|本轮|临时|仅一次|例外|暂时|不要记住|别记住/.test(text) ||
         refs.some(ref => /(?:仅限|只限|只在|仅|只)(?:本次|这次|本轮|今天)|临时例外|这次例外|不要记住|别记住/.test(ref.excerpt ?? ''))) {
       skippedLiveStateCount++

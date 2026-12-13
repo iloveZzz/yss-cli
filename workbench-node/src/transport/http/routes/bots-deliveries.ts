@@ -115,6 +115,18 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     const teamContext = await ctx.teamBridge.overviewContext()
     return ctx.overview.snapshot(entry(request), teamContext)
   }))
+  app.post('/api/bots/reminders/dismiss', ctx.localRead(async (request) => {
+    requireBotDetail(request)
+    const view = ctx.sessionView(request.get('authorization'))
+    if (view?.kind === 'dsh' && view.readOnly) {
+      throw new WorkbenchError('FORBIDDEN', '只读入口禁止清理系统提醒。', 403)
+    }
+    const teamContext = await ctx.teamBridge.overviewContext()
+    const snapshot = ctx.overview.snapshot(entry(request), teamContext)
+    const result = ctx.bots.dismissReminders(request.body, new Set(snapshot.items.flatMap(row => row.reminderIds ?? [])))
+    ctx.overview.invalidate()
+    return result
+  }))
   app.post('/api/bots/overview/cards', (request, response) => {
     const view = ctx.sessionView(request.get('authorization'))
     if (view?.kind === 'dsh' && view.readOnly) {

@@ -7,6 +7,7 @@ export {
   type AgentCapabilityBadge,
   type AgentErrorCategory,
   type AgentExecutionPort,
+  type MemoryAnalysisPurpose,
   type AgentExtensionPolicy,
   type AgentHostKind,
   type AgentLifecycleState,

@@ -170,7 +170,7 @@ export function describeTurn(
 }
 
 /** Read original answers paired to the question. Never include write, GUI, or other approval payloads. */
-export function roundAnswers(store: WorkbenchStore, id: string) {
+export function roundAnswers(store: WorkbenchStore, id: string, answersOnly = false) {
   if (!store.firstJobEventPayload(id, 'botQuestionResult')) return []
   const questions = new Map<unknown, string>()
   const answers: string[] = []
@@ -185,7 +185,7 @@ export function roundAnswers(store: WorkbenchStore, id: string) {
         if (Array.isArray(list)) questions.set(p.requestId, list.map((q) => row(q).question).join(' / '))
       }
       if (event.kind === 'botQuestionResult' && typeof p.answer === 'string' && questions.has(p.requestId))
-        answers.push(safeHistoryText(questions.get(p.requestId) + ' · ' + p.answer))
+        answers.push(safeHistoryText(answersOnly ? p.answer : questions.get(p.requestId) + ' · ' + p.answer))
     }
     if (!page.hasMore || !page.items.length) return answers
     cursor = page.nextAfter

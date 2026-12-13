@@ -75,6 +75,8 @@ export interface BotOverviewInlineProposal {
 }
 
 export interface BotOverviewItem {
+  /** Active bell instances only. An empty array leaves the overview task intact. */
+  reminderIds?: string[]
   id: string
   section: OverviewSection
   kind: OverviewKind
@@ -106,6 +108,7 @@ export interface BotOverviewItem {
 }
 
 export interface BotOverviewSnapshot {
+  dismissedLocalReminderIds?: string[]
   generatedAt: string
   revision: number
   attentionCount: number
@@ -198,6 +201,7 @@ const OVERVIEW_INVALIDATING_RECORD_KINDS = new Set<string>([
   'botQueuedNote',
   'botProjectFact',
   'botOverviewDisposition',
+  'botReminderDismissal',
   'botAttentionReviewed',
   'botDelegationBatch',
   'botDelegationTask',

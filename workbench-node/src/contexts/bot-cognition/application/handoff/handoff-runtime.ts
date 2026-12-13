@@ -5,6 +5,7 @@ import {
   getDefaultAgentRuntimeRegistry,
   normalizeActiveAgentHost,
   type AgentHostKind,
+  type MemoryAnalysisPurpose,
 } from '../../../agent-runtime/index.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
@@ -205,19 +206,24 @@ export async function runIsolatedZeroToolPrompt(params: {
   preferredRuntime?: PreferredZeroToolRuntime | null
   unavailableMessage?: string
   exactTarget?: boolean
-}): Promise<{ text: string, host: AgentHostKind }> {
+  analysisPurpose?: MemoryAnalysisPurpose
+}): Promise<{ text: string, host: AgentHostKind, model: { provider: string, id: string } | null }> {
   const registry = getDefaultAgentRuntimeRegistry()
   const pref = params.preferredRuntime ?? null
+  if (params.analysisPurpose && (!pref || (pref.host === 'mcode' && !pref.model)))
+    throw new WorkbenchError('NOT_READY', '记忆分析需要明确选择宿主和模型。', 503)
   const resolved = await registry.resolveAvailableHost(params.dataDir, {
     ...(pref ? { preferredHost: pref.host, selectedModel: pref.model } : {}),
     preferredOrder: pref && params.exactTarget ? [pref.host] : ['pi', 'dsh'],
     requireIsolated: true,
+    analysisPurpose: params.analysisPurpose,
     signal: params.signal,
   })
   if (!resolved) {
     throw new WorkbenchError(
       'NOT_READY',
-      params.unavailableMessage ?? '当前本机无可用的 Pi 或 DeepSeek Harness 隔离只读运行时。',
+      params.unavailableMessage ?? (params.analysisPurpose
+        ? '原选模型无法提供隔离分析，可手动维护记忆。' : '当前本机无可用的 Pi 或 DeepSeek Harness 隔离只读运行时。'),
       503,
     )
   }
@@ -233,7 +239,9 @@ export async function runIsolatedZeroToolPrompt(params: {
     const model = resolved.host === pref?.host && pref.model
       ? (resolved.model ?? pref.model)
       : undefined
+    params.signal.throwIfAborted()
     const res = await registry.runTurn(resolved.host, {
+      ...(params.analysisPurpose ? { purpose: params.analysisPurpose, extensionPolicy: 'none' as const } : {}),
       dataDir: params.dataDir,
       runId,
       privateCwd,
@@ -242,7 +250,12 @@ export async function runIsolatedZeroToolPrompt(params: {
       readOnly: true,
       signal: params.signal,
     })
-    return { text: (res.text || '').trim(), host: resolved.host }
+    if (params.analysisPurpose && (res.host !== resolved.host || (resolved.host === 'mcode' && !res.model)))
+      throw new WorkbenchError('CONCURRENT_CHANGE', '无法核实分析宿主或模型，结果已丢弃。', 409)
+    const actual = res.model ?? resolved.model
+    if (params.analysisPurpose && pref?.model && (actual?.provider !== pref.model.provider || actual.id !== pref.model.id))
+      throw new WorkbenchError('CONCURRENT_CHANGE', '分析模型已变化，结果已丢弃。', 409)
+    return { text: (res.text || '').trim(), host: resolved.host, model: actual ?? null }
   } finally {
     try { rmSync(privateCwd, { recursive: true, force: true }) } catch {}
   }

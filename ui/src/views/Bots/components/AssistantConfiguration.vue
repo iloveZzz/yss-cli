@@ -8,7 +8,7 @@ import { activeMemory } from '../schemas/memory'
 import { dshWorkbenchView } from '@/services/workbench'
 import { botPermissionLabels, botProfiles, botRoleSkillText, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
 import { guiControlLevelShortLabels } from '@/services/workbench-cua'
-import { agentHostLabels } from '@/services/workbench-platform'
+import { botRuntimeLabel } from './bot-runtime-label'
 import AssistantDelegationPanel from './AssistantDelegationPanel.vue'
 import AssistantGuiControlPanel from './AssistantGuiControlPanel.vue'
 import AssistantPreferences, { type PreferenceDraft, type PreferenceSection } from './AssistantPreferences.vue'
@@ -49,11 +49,7 @@ const titles: Record<Exclude<AssistantSettingSection, ''>, string> = {
   history: '配置历史',
   effectiveContext: '生效上下文与边界',
 }
-const basicSummary = computed(() => {
-  const host = agentHostLabels[props.bot.settings.runtime.host] ?? props.bot.settings.runtime.host
-  const model = props.bot.settings.runtime.model?.id ?? '默认模型'
-  return `${host} · ${model}`
-})
+const basicSummary = computed(() => botRuntimeLabel(props.bot.settings.runtime))
 const groups = computed(() => {
   const options = props.configuration?.options
   const unknown = props.configurationError ? '读取失败' : '核对中'

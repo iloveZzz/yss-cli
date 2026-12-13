@@ -76,6 +76,8 @@ export interface AgentRuntimeStatus {
   readonly nodeExecutable?: string | null
   readonly configDir?: string | null
   readonly model: { readonly provider: string, readonly id: string } | null
+  /** False when discovery only suggested a candidate or could not verify the configured default. */
+  readonly defaultModelConfirmed?: boolean
   readonly thinkingLevels: readonly string[]
   readonly thinkingLevel: string | null
   readonly contextWindow?: number | null
@@ -192,9 +194,11 @@ export interface AgentTurnConfiguration {
   readonly runtimeIdentity: string
 }
 
+export type MemoryAnalysisPurpose = 'memory-distill' | 'memory-tidy'
+
 export interface AgentTurnRequest {
   /** Explicit opt-in for runtimes restricted to user-directed Bot work. */
-  readonly purpose?: 'bot-round' | 'assistant-preview' | 'bot-setup-guide'
+  readonly purpose?: 'bot-round' | 'assistant-preview' | 'bot-setup-guide' | MemoryAnalysisPurpose
   readonly dataDir: string
   readonly runId: string
   readonly privateCwd: string
@@ -266,6 +270,8 @@ export interface AgentTrackedSteer {
 export interface AgentExecutionPort {
   readonly hostId: AgentHostKind
   readonly ordinaryOnly?: boolean
+  /** Explicit opt-in for isolated, user-initiated analysis. Does not enable autonomous work. */
+  supportsMemoryAnalysis?(purpose: MemoryAnalysisPurpose): boolean
   /** Setup may probe most hosts for discovery, even without a selected model. */
   readonly setupProbePolicy?: 'always' | 'idleSelectedModel'
   validateTarget?(dataDir: string, model: AgentTurnRequest['model']): void

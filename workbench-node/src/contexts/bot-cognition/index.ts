@@ -323,3 +323,5 @@ export {
 export {
   BotMemoryEvolutionService,
 } from './application/memory-evolution/bot-memory-evolution-service.js'
+
+export { preparePersonalMemoryUpgrade } from './bootstrap.js'

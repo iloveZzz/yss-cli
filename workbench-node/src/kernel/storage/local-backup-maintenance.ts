@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto'
 import {
-  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync,
+  chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { z } from 'zod'
-import { dataDirectory, inside, missing, publishPrivateFile, readLocal } from '../app-paths.js'
+import { dataDirectory, inside, missing, publishPrivateFile, readLocal, syncDirectory } from '../app-paths.js'
 import { digest, identifier, sha256, WorkbenchError } from '../../protocol.js'
 import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from '../../protocol/wire.js'
 import { newId, parseJson, type ModelRow, type WorkbenchStore } from '../../store.js'
@@ -258,6 +258,12 @@ export async function createBackupArchive(
 
   assertNoMaintenanceBlockers(store, '备份')
   const targetPath = assertWritableOutputFile(store, input.targetPath, '备份文件')
+  const result = await writeStandardArchive(store, buildVersion, targetPath)
+  return recordLocalAdminJob(store, { kind: 'backup', title: '工作台容灾备份', result },
+    { key: receiptKey, fingerprint })
+}
+
+async function writeStandardArchive(store: WorkbenchStore, buildVersion: string, targetPath: string, exclusive = false) {
   const stageDir = mkdtempSync(join(dirname(targetPath), '.yss-backup-stage-'))
   if (process.platform !== 'win32') chmodSync(stageDir, 0o700)
   try {
@@ -288,25 +294,58 @@ export async function createBackupArchive(
     const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2))
     entries.unshift({ name: MANIFEST_NAME, data: manifestBytes })
     const tarGz = gzipSync(packTar(entries))
-    publishPrivateFile(targetPath, tarGz)
-    const archiveSha = sha256(tarGz)
-    return recordLocalAdminJob(
-      store,
-      {
-        kind: 'backup',
-        title: '工作台容灾备份',
-        result: {
-          archivePath: targetPath,
-          archiveSha256: archiveSha,
-          archiveBytes: tarGz.length,
-          revision: snap.revision,
-          userVersion: snap.schemaVersion,
-        },
-      },
-      { key: receiptKey, fingerprint },
-    )
+    if (exclusive) {
+      const staged = join(stageDir, 'backup.tar.gz')
+      publishPrivateFile(staged, tarGz)
+      linkSync(staged, targetPath)
+      syncDirectory(dirname(targetPath))
+    } else {
+      publishPrivateFile(targetPath, tarGz)
+    }
+    return {
+      archivePath: targetPath, archiveSha256: sha256(tarGz), archiveBytes: tarGz.length,
+      revision: snap.revision, userVersion: snap.schemaVersion,
+    }
   } finally {
     rmSync(stageDir, { recursive: true, force: true })
+  }
+}
+
+export async function backupBeforePersonalMemory(store: WorkbenchStore, version: string) {
+  assertNoMaintenanceBlockers(store, '记忆升级')
+  const revision = store.revision()
+  const directory = join(dirname(store.directory), basename(store.directory) + '-private-backups')
+  if (projectRoots(store).some(root => inside(resolve(root), directory)))
+    throw new WorkbenchError('UNSAFE_PATH', '升级备份目录不能位于工程内。')
+  const folder = dataDirectory(directory, true)
+  if (directory !== folder || (process.platform !== 'win32' && (lstatSync(folder).mode & 0o077)))
+    throw new WorkbenchError('UNSAFE_PATH', '请将升级备份目录设为当前用户私有，且不要使用符号链接。')
+  const key = sha256(JSON.stringify([store.databaseId, revision])).slice(0, 24)
+  const prior = readdirSync(folder).find(name => name.startsWith('before-personal-memory-') && name.endsWith(`-${key}.tar.gz`))
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const archivePath = join(folder, prior ?? `before-personal-memory-${stamp}-${key}.tar.gz`)
+  if (!prior) await writeStandardArchive(store, version, assertWritableOutputFile(store, archivePath, '记忆升级备份'), true)
+  const info = lstatSync(archivePath)
+  if (!info.isFile() || (process.platform !== 'win32' && (info.mode & 0o077)))
+    throw new WorkbenchError('UNSAFE_PATH', '记忆升级备份必须是私有常规文件。')
+  const opened = openAndVerifyArchive(archivePath)
+  try {
+    const { manifest, db, stateJson } = opened
+    const personal = db.prepare("SELECT id, payload FROM workbench_records WHERE kind='botAssistantOptions' ORDER BY id").all()
+    const current = store.extensionRowsRaw('botAssistantOptions')
+    const id = db.prepare('SELECT database_id FROM workbench_meta WHERE id=1').get()?.database_id
+    if (personal.length !== current.length || current.some((v, i) => v.id !== personal[i]?.id || v.rawPayload !== personal[i]?.payload)
+      || id !== store.databaseId || manifest.revision !== revision || revision !== store.revision()
+      || !stateJson.equals(readLocal(join(store.directory, MARKER_NAME), 64 * 1024))
+      || !manifest.files[DATABASE_NAME] || !manifest.files[MARKER_NAME]
+      || manifest.userVersion !== db.prepare('PRAGMA user_version').get()?.user_version)
+      throw new WorkbenchError('RECOVERY_REQUIRED', '升级归档与当前数据库身份、版本或状态不一致。', 409)
+    readArchiveSummary(db, manifest)
+    assertNoMaintenanceBlockers(store, '记忆升级')
+    return { revision, archivePath, archiveDigest: opened.archiveDigest, archiveSha256: sha256(readFileSync(archivePath)) }
+  } finally {
+    opened.db.close()
+    rmSync(opened.stageDir, { recursive: true, force: true })
   }
 }
 
@@ -348,17 +387,18 @@ function openAndVerifyArchive(archivePath: string): {
     throw new WorkbenchError('UNSUPPORTED_FORMAT', '备份归档缺少数据库或状态标记文件。')
   }
   const stageDir = mkdtempSync(join(parent, '.yss-restore-stage-'))
-  if (process.platform !== 'win32') chmodSync(stageDir, 0o700)
-  const dbPath = join(stageDir, DATABASE_NAME)
-  writeFileSync(dbPath, dbBytes, { mode: 0o600 })
-  writeFileSync(join(stageDir, MARKER_NAME), stateBytes, { mode: 0o600 })
-  for (const [name, data] of files.entries()) {
-    if (name !== MANIFEST_NAME && name !== DATABASE_NAME && name !== MARKER_NAME) {
-      writeFileSync(join(stageDir, name), data, { mode: 0o600 })
-    }
-  }
-  const db = new DatabaseSync(dbPath, { readOnly: false, enableForeignKeyConstraints: true })
+  let db: DatabaseSync | undefined
   try {
+    if (process.platform !== 'win32') chmodSync(stageDir, 0o700)
+    const dbPath = join(stageDir, DATABASE_NAME)
+    writeFileSync(dbPath, dbBytes, { mode: 0o600 })
+    writeFileSync(join(stageDir, MARKER_NAME), stateBytes, { mode: 0o600 })
+    for (const [name, data] of files.entries()) {
+      if (name !== MANIFEST_NAME && name !== DATABASE_NAME && name !== MARKER_NAME) {
+        writeFileSync(join(stageDir, name), data, { mode: 0o600 })
+      }
+    }
+    db = new DatabaseSync(dbPath, { readOnly: false, enableForeignKeyConstraints: true })
     db.exec('PRAGMA trusted_schema=OFF')
     if (db.prepare('PRAGMA integrity_check(1)').get()?.integrity_check !== 'ok') {
       throw new WorkbenchError('RECOVERY_REQUIRED', '备份归档内数据库完整性校验失败。', 409)
@@ -375,7 +415,7 @@ function openAndVerifyArchive(archivePath: string): {
       stateJson: stateBytes,
     }
   } catch (err) {
-    db.close()
+    db?.close()
     rmSync(stageDir, { recursive: true, force: true })
     throw err
   }

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join } from 'node:path'
 import { WorkbenchError } from '../../../protocol.js'
 import type {
-  AgentCanonicalTool, AgentExecutionPort, AgentModelListInput, AgentSteerInput, AgentSteerResult,
+  MemoryAnalysisPurpose, AgentCanonicalTool, AgentExecutionPort, AgentModelListInput, AgentSteerInput, AgentSteerResult,
   AgentTurnRequest, AgentTurnResult, PreparedSessionHandle, SessionPrepareInput,
 } from '../types.js'
 import { connect } from './acp.js'
@@ -29,6 +29,9 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
   private readonly active = new Map<string, Steer>()
 
   isIsolatedReady() { return false }
+  supportsMemoryAnalysis(purpose: MemoryAnalysisPurpose) {
+    return purpose === 'memory-distill' || purpose === 'memory-tidy'
+  }
   resolveDefaultModel() { return null }
   resolveToolName(tool: AgentCanonicalTool) {
     return 'mcp__yss__' + (tool === 'search' || tool === 'grep' ? 'search_files' : tool)
@@ -66,7 +69,13 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
   async runTurn(req: AgentTurnRequest): Promise<AgentTurnResult> {
     const { model, dataDir, signal, editServer } = req
     const setupGuide = req.purpose === 'bot-setup-guide'
-    if ((!setupGuide && req.purpose !== 'bot-round' && req.purpose !== 'assistant-preview') ||
+    const analysis = req.purpose === 'memory-distill' || req.purpose === 'memory-tidy'
+    if (analysis && (!req.readOnly || req.hasProjectCheckout || req.workingDir || req.images?.length ||
+        req.sessionId || req.sessionFile || req.sessionRef || req.sessionsDir || editServer ||
+        req.extensionPolicy !== 'none' || req.model?.provider.startsWith('MiniMax-OAuth@'))) {
+      throw unavailable('记忆分析必须使用独立配置与一次性零工具会话。')
+    }
+    if ((!analysis && !setupGuide && req.purpose !== 'bot-round' && req.purpose !== 'assistant-preview') ||
         (req.purpose === 'assistant-preview' && (editServer || !req.readOnly || req.sessionId || req.sessionsDir)) ||
         process.platform !== 'darwin' || process.arch !== 'arm64' || req.delivery ||
         req.sandboxMode === 'required' || editServer?.delegationTools || editServer?.cuaTools ||
@@ -94,13 +103,15 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
     let monitor: NodeJS.Timeout | undefined
     let events = Promise.resolve()
     let evidenceError: WorkbenchError | undefined
+    const configDigest = analysis ? digest(source.config) : null
     const verify = () => {
       signal?.throwIfAborted()
-      validateTarget(dataDir, model)
+      const current = validateTarget(dataDir, model)
+      if (analysis && digest(current.config) !== configDigest) throw changed()
     }
     try {
-      const profile = prepareProfile(join(root, 'data'), source, native)
-      const client = conn = connect(exe, root, profile, signal)
+      const profile = prepareProfile(join(root, 'data'), source, native, analysis)
+      const client = conn = connect(exe, root, profile, signal, analysis)
       if (client.pid) req.onProcessSpawned?.({ pid: client.pid, pgid: client.pid })
       const { version, steer } = await client.initialize()
       const session = await client.rpc(resume ? 'session/resume' : 'session/new', {
@@ -146,6 +157,15 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
       }
       client.listen(sid, u => {
         const kind = u.sessionUpdate
+        if (analysis && ((kind === 'current_mode_update' && u.currentModeId !== 'default') ||
+            (kind === 'current_model_update' && u.currentModelId !== native) ||
+            (kind === 'config_option_update' && Array.isArray(u.configOptions) &&
+              u.configOptions.some(o => (o.id === 'model' && o.currentValue !== native) ||
+                (o.id === 'permissionMode' && o.currentValue !== 'default'))))) {
+          evidenceError = changed()
+          client.fail(evidenceError)
+          return
+        }
         const compaction = acpCompactionStatus(u)
         const delta = object(u.content).text
         if (kind === 'agent_message_chunk' && typeof delta === 'string') {
@@ -173,7 +193,7 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
             status: start ? 'running' : u.status, isError: u.status === 'failed' })
         }
       })
-      this.active.set(req.runId, async input => {
+      if (!analysis) this.active.set(req.runId, async input => {
         verify()
         if (!steer) return { accepted: false, steerId: input.steerId, disposition: 'unsupported_host' }
         const ack = await client.rpc('mcode/session/steer', { sessionId: sid, text: input.text, clientRequestId: input.requestId })
@@ -187,12 +207,14 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
       monitor = setInterval(() => {
         try { verify() } catch { editServer?.disarm(); client.fail(changed()) }
       }, 500)
+      verify()
       editServer?.arm()
       emit('botModelCall', { index: 0, status: 'running' })
       const result = await client.rpc('session/prompt', {
         sessionId: sid, prompt: [{ type: 'text', text: req.prompt }, ...req.images ?? []],
       }, 30 * 60_000)
       this.active.delete(req.runId)
+      client.assertNoTools()
       client.unlisten()
       editServer?.disarm()
       verify()
@@ -205,6 +227,7 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
       await events
       if (evidenceError) throw evidenceError
       await client.rpc('session/close', { sessionId: sid }, 2000).catch(() => {})
+      client.assertNoTools()
       verify()
       if (req.sessionsDir && !req.images?.length) {
         writeFileSync(join(root, sid), '', { mode: 0o600 })

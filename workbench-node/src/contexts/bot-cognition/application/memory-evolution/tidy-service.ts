@@ -1,6 +1,7 @@
+import { sha256 } from '../../../../protocol.js'
 import { largestResidentBudget } from '../admin/memory-lifecycle.js'
 import { isActiveFact, isActiveMemory, type MemorySource } from '../../domain/memory-policy.js'
-import { EvolutionGuard, cleanMaterial, requireAnalysisHost } from './evolution-guard.js'
+import { EvolutionGuard, analysisDetails, cleanMaterial, requireAnalysisHost } from './evolution-guard.js'
 import { tidySnapshot, tidyValidator, type TidyChunk } from './tidy-snapshot.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
@@ -123,11 +124,18 @@ export class BotTidyService {
     return Array.isArray(catalog?.assistants) && catalog.assistants.some(a => a.id === plan.ownerId && !a.archived)
   }
 
+  private target(scope: TidyScope, ownerId: string) {
+    return resolvePreferredZeroToolRuntime(this.deps.runtimeLookup, {
+      assistantId: scope === 'personal' ? ownerId : null, projectId: scope === 'project_fact' ? ownerId : null,
+    })
+  }
+
   private currentSnapshot(plan: StoredTidyPlan, actor?: MemoryEvolutionActor) {
     this.assertTidyPermission(plan.scope, plan.ownerId, actor)
     const current = this.getTidyPlan(plan.id)
     const snapshot = tidySnapshot(this.deps, plan.scope, plan.ownerId, actor)
-    if (!this.visible(plan, actor) || current.status !== plan.status || snapshot.digest !== plan.snapshotDigest ||
+    if ((plan.targetDigest && plan.targetDigest !== sha256(JSON.stringify(this.target(plan.scope, plan.ownerId)))) ||
+        !this.visible(plan, actor) || current.status !== plan.status || snapshot.digest !== plan.snapshotDigest ||
         snapshot.revision !== plan.baseRevision)
       throw new WorkbenchError('CONCURRENT_CHANGE', '记忆、范围或权限已更新，请重新体检。', 409)
     return snapshot
@@ -145,13 +153,12 @@ export class BotTidyService {
       '只输出 JSON，例如 {"operations":[{"kind":"demote","sourceIds":["id1"],"reason":"理由"}]}。merge 必须有 mergedText，可选 mergedTopic、mergedPinned。',
       JSON.stringify(entries),
     ].join('\n')
-    const preferredRuntime = resolvePreferredZeroToolRuntime(this.deps.runtimeLookup, {
-      assistantId: scope === 'personal' ? ownerId : null, projectId: scope === 'project_fact' ? ownerId : null,
-    })
-    requireAnalysisHost(preferredRuntime?.host)
+    const preferredRuntime = this.target(scope, ownerId)
+    requireAnalysisHost(preferredRuntime, 'memory-tidy', scope === 'personal')
     const raw = await runIsolatedZeroToolPrompt({
-      dataDir: this.deps.store.directory, dirPrefix: 'tidy-up', prompt, signal, preferredRuntime, exactTarget: true,
+      dataDir: this.deps.store.directory, dirPrefix: 'tidy-up', analysisPurpose: 'memory-tidy', prompt, signal, preferredRuntime, exactTarget: true,
     })
+    plan.analysis = analysisDetails(raw)
     const output = extractJsonObject(raw.text) as ModelRow | null
     if (!Array.isArray(output?.operations)) throw new WorkbenchError('INVALID_INPUT', '模型未返回有效的体检结果。', 400)
     return output.operations
@@ -163,11 +170,13 @@ export class BotTidyService {
     this.assertTidyPermission(scope, ownerId, actor)
     const flightKey = scope + ':' + ownerId
     if (this.inFlightTidy.has(flightKey)) throw new WorkbenchError('CONFLICT', '正在体检中，请勿重复发起。', 409)
+    const target = this.target(scope, ownerId)
+    if (target?.host === 'mcode') requireAnalysisHost(target, 'memory-tidy', scope === 'personal')
     const snapshot = tidySnapshot(this.deps, scope, ownerId, actor)
     const now = new Date().toISOString()
     const planId = newId()
     const plan: StoredTidyPlan = {
-      id: planId, scope, ownerId, baseRevision: snapshot.revision, snapshotDigest: snapshot.digest,
+      id: planId, scope, ownerId, targetDigest: sha256(JSON.stringify(target)), baseRevision: snapshot.revision, snapshotDigest: snapshot.digest,
       status: snapshot.unlocked ? 'analyzing' : 'noOp', unlockedActiveCount: snapshot.unlocked,
       exemptLockedCount: snapshot.locked, maxReductionAllowed: snapshot.limit,
       highRatioNotice: snapshot.unlocked > 0 && snapshot.unlocked < 4
@@ -219,7 +228,7 @@ export class BotTidyService {
       const reason = guard.failure(error)
       if (this.activeControllers.has(planId) && this.deps.memoryRepo.find(BOT_TIDY_PLAN_KIND, planId)?.status === 'analyzing') {
         this.deps.memoryRepo.save(BOT_TIDY_PLAN_KIND, planId,
-          { ...plan, status: 'failed', failureReason: reason, updatedAt: new Date().toISOString() })
+          { ...plan, status: 'failed', failureCode: guard.failureCode(error), failureReason: reason, updatedAt: new Date().toISOString() })
         this.deps.getCallbacks().onChanged?.()
       }
       throw error instanceof WorkbenchError && cleanMaterial(error.message) ? error : new WorkbenchError('CONFLICT', reason, 409)

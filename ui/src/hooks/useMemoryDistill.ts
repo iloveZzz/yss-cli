@@ -12,6 +12,8 @@ interface Task {
 
 function resultNotice(run: BotDistillRunItem) {
   const lines = [run.notice || `已提炼 ${run.generatedCount} 条候选，跳过重复 ${run.skippedDuplicateCount} 条，过滤临时状态 ${run.skippedLiveStateCount} 条，拦截敏感信息 ${run.blockedSecretCount} 条。`]
+  const model = run.analysis
+  if (model) lines.push(`本次提炼由 ${model.host} · ${model.provider} / ${model.model} 完成。`)
   const coverage = run.coverage
   if (coverage) {
     for (const kind of ['excerpt', 'omitted'] as const) {

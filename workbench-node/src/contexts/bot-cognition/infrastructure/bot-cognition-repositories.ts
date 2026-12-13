@@ -28,6 +28,7 @@ type BotDirectoryKind =
   | 'botAssistantOptions'
   | 'botAttentionReviewed'
   | 'botOverviewDisposition'
+  | 'botReminderDismissal'
   | 'botCanvasSnapshot'
   | 'botCatalog'
   | 'botChannelMatter'
@@ -96,7 +97,7 @@ export class BotDirectoryRepository {
 
   constructor(private readonly store: WorkbenchStore) {
     const kinds: BotDirectoryKind[] = [
-      'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botCanvasSnapshot',
+      'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botReminderDismissal', 'botCanvasSnapshot',
       'botCatalog', 'botChannelMatter', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
       'botCreation', 'botDelegationBatch', 'botDelegationGuardrails', 'botDelegationTask', 'botDelegationWorktree', 'botDelegationWrite', 'botDelegationTrial', 'botCandidateRevision', 'botIntegrationSnapshot', 'botEvidence',
       'botExternalRequest', 'botFirstRunShaping', 'botHomeRestore', 'botHomeSelection', 'botQueuedNote',
@@ -148,6 +149,14 @@ export class BotDirectoryRepository {
 
   save(kind: BotDirectoryKind, id: string, payload: ModelRow): ModelRow {
     return this.collection(kind).save(id, payload)
+  }
+
+  dismissReminders(ids: string[]): void {
+    const kind = 'botReminderDismissal'
+    const records = ids.filter(id => !this.has(kind, id)).map(id => ({
+      kind, id, payload: { id, status: id.startsWith('local:') ? 'local' : 'dismissed' },
+    }))
+    if (records.length) this.store.commitEffects({ records })
   }
 
   saveMatterGroup(items: MatterRecord[]): void {

@@ -3,6 +3,8 @@ import { opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
 import { asDeliveryTask } from '../../../delivery-autonomy/index.js'
 import { parseBotAssistantOptions } from '../admin/local-bots-admin.js'
+import { requireAnalysisHost } from './evolution-guard.js'
+import { resolvePreferredZeroToolRuntime } from '../handoff/handoff-runtime.js'
 import { conversationMaterial, documentMaterial, type DistillMaterial } from './distill-material.js'
 import type { DistillServiceDeps, DistillTargetKind, MemoryEvolutionActor } from './types.js'
 
@@ -68,7 +70,10 @@ export function collectDistillSource(
     const jobs = deps.jobLedger.listJobsByConversationId(id).filter(historicalJob).map(recordedJob)
     if (jobs.some(job => !terminalJobStatus(String(job.status))))
       throw new WorkbenchError('CONFLICT', '会话仍有未结束轮次，请等待本轮结束。', 409)
-    const material = conversationMaterial(deps, conv, jobs, projectId, assistantId)
+    const receiver = resolvePreferredZeroToolRuntime(deps.runtimeLookup, { conversationId: id, assistantId })
+    if (receiver?.host === 'mcode' && (channel || (conv.runtime as ModelRow | undefined)?.host !== 'mcode'))
+      requireAnalysisHost(receiver, 'memory-distill', false)
+    const material = conversationMaterial(deps, conv, jobs, projectId, assistantId, receiver)
     material.digest = sha256(JSON.stringify([material.digest, options?.revision, options?.memoryEnabled,
       owner.settings, conv.runtime, conv.permission, conv.updatedAt]))
     return { allowPersonal, allowProjectFact, degradedPersonalOnly: !!projectId && !allowProjectFact,

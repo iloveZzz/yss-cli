@@ -24,7 +24,7 @@ const avatarSchema = z.object({
   color: z.enum(botAvatarColors),
 })
 
-const runtimeInputSchema = z.object({
+export const runtimeInputSchema = z.object({
   host: z.enum(['pi', 'dsh', 'mcode']),
   model: z.object({
     provider: z.string().trim().min(1).max(64),
@@ -32,6 +32,8 @@ const runtimeInputSchema = z.object({
   }).nullable().optional().default(null),
   thinkingLevel: z.string().trim().max(32).optional(),
 })
+
+export type SetupRuntime = z.infer<typeof runtimeInputSchema>
 
 const projectFolderRuleInputSchema = z.object({
   projectId: identifier,

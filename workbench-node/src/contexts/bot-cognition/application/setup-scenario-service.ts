@@ -24,6 +24,7 @@ import {
 } from '../domain/setup-scenario-planner.js'
 import {
   BOT_CATALOG_KIND,
+  runtimeInputSchema,
   type AppliedSetupEntity,
   type SetupActorContext,
   type StoredBotSetupProposal,
@@ -31,6 +32,7 @@ import {
 } from '../domain/setup-schema.js'
 import { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
 import { discoverAssistantSkillsWithContent, parseBotAssistantOptions } from './admin/local-bots-admin.js'
+import { resolveSetupRuntime } from './setup-runtime.js'
 import type { BotSetupGuideService } from './bot-setup-guide.js'
 import type { BotConversationalSetupService } from './conversational-setup-service.js'
 
@@ -41,14 +43,7 @@ const instantiateScenarioBodySchema = z.object({
   mode: z.enum(['apply_now', 'create_proposal']).optional().default('apply_now'),
   customName: z.string().trim().max(128).optional(),
   projectId: identifier.nullable().optional(),
-  runtime: z.object({
-    host: z.enum(['pi', 'dsh', 'mcode']),
-    model: z.object({
-      provider: z.string().trim().min(1).max(128),
-      id: z.string().trim().min(1).max(128),
-    }).nullable().optional().default(null),
-    thinkingLevel: z.string().trim().max(32).optional(),
-  }).optional(),
+  runtime: runtimeInputSchema.optional(),
   reuseExistingMembers: z.boolean().optional().default(true),
   memberOverrides: z.record(z.string(), z.string().trim().min(1).max(128)).optional(),
   idempotencyKey: z.string().trim().min(1).max(128).optional(),
@@ -340,7 +335,7 @@ export class SetupScenarioService {
       }
     }
 
-    const sessionId = this.guide.ensureActiveSessionId()
+    const { id: sessionId, runtime } = this.guide.activeSelection(actor)
     if (input.mode === 'apply_now' && input.idempotencyKey) {
       const persisted = this.setup.listProposalsForConversation(sessionId)
         .find(p => p.status === 'applied' && p.appliedIdempotencyKey === input.idempotencyKey)
@@ -390,7 +385,7 @@ export class SetupScenarioService {
       preset,
       customName: input.customName ?? null,
       projectId: selectedProjectId,
-      runtime: input.runtime ?? null,
+      runtime,
       activeAssistants,
       activeChannels,
       folders,
@@ -403,6 +398,9 @@ export class SetupScenarioService {
       conversationId: sessionId,
       jobId: `scenario:${preset.id}:${newId().slice(0, 8)}`,
       sessionKind: 'setup_guide',
+      guideRuntime: plan.operations.some(op => op.kind === 'create_assistant')
+        ? await resolveSetupRuntime(this.store.directory, runtime, input.runtime)
+        : runtime,
       rawInput: {
         summary: plan.summary,
         operations: plan.operations,

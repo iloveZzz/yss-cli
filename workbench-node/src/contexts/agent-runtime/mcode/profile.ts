@@ -220,7 +220,8 @@ export function validateTarget(dataDir: string, target: { provider: string, id: 
   throw changed()
 }
 
-export function prepareProfile(path: string, selected: Source | undefined, model?: string) {
+export function prepareProfile(path: string, selected: Source | undefined, model?: string, analysis = false) {
+  if (analysis && selected?.oauthDir) throw unavailable('独立分析不能复用登录目录。')
   const dir = privateDir(selected?.oauthDir ?? path)
   const file = join(dir, 'config.yaml')
   const settings = { ...policy, ...selected?.config, ...(model ? { defaultModel: model } : {}) }
@@ -252,7 +253,7 @@ export function prepareProfile(path: string, selected: Source | undefined, model
   // 0.8.8 appends task tools even to tools: [] and exposes deferred tools via
   // tool_search / mcp_invoke. Deny those entry points in the native rule store.
   writeFileSync(rules, JSON.stringify({
-    allow: ['mcp__yss__*'],
+    allow: analysis ? [] : ['mcp__yss__*'],
     deny: ['tool_search', 'mcp_invoke', 'task_stop', 'task_output', 'task_query', 'task', 'task_append',
       'run_code', 'bash', 'read', 'write', 'edit', 'glob', 'grep', 'web_fetch', 'web_search', 'skill'],
   }), { mode: 0o600 })

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { writeRestriction } from '../../../../workbench-node/src/protocol/contracts/bot-matter-control'
-import { vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
+import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, reactive, shallowRef, useTemplateRef, watch } from 'vue'
@@ -23,7 +23,8 @@ import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import ProjectOpenMenu from '@/components/ProjectOpenMenu.vue'
 import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
 import { classifyPiNotReady, type PiSandboxMode } from '@/services/workbench-pi'
-import { agentHostLabels, answerJob, type PiModel } from '@/services/workbench-platform'
+import { botModelLabel } from './components/bot-runtime-label'
+import { agentHostLabels, answerJob, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
 import { getDesktopBrowserBridge } from '@/services/desktop-browser'
 import {
   botPermissionLabels, limitBotPermission, chooseBotAvatar, isBotAvatar, defaultBotHost,
@@ -84,6 +85,7 @@ import BotChannelAvatar from './components/BotChannelAvatar.vue'
 import BotWorkspaceIcon from '@/components/BotWorkspaceIcon.vue'
 import BotGuiPermissionGuideCard from './components/BotGuiPermissionGuideCard.vue'
 import BotRoundCard from './components/BotRoundCard.vue'
+import BotHistoryRail from './components/BotHistoryRail.vue'
 import BotBranchHistory from './components/BotBranchHistory.vue'
 import {
   BOT_MAX_USER_IMAGES_PER_TURN,
@@ -477,8 +479,12 @@ const {
   triageOpen,
   overviewItems,
   attentionItems,
+  reminderItems,
   overviewTotalAttention,
-  interruptedAttention,
+  overviewSessions,
+  busyOverviewSessions,
+  recentTab,
+  refreshDirectoryAndOverview,
   clearOverviewRead,
   resetOverviewFilters,
   refreshOverview,
@@ -506,6 +512,13 @@ const {
   },
 })
 const conv = computed(() => view.value?.conversation)
+const unreviewedRounds = computed(() => new Set(view.value?.unreviewedRoundIds))
+
+async function reviewInterruptedRound(jobId: string) {
+  const id = selected.value
+  if (!id || dshReadOnlyView.value || !await dismissAttention(jobId)) return
+  if (id === selected.value) await state.open(id)
+}
 const nextAttention = computed(() => attentionItems.value.find(item =>
   matchesOverview(overviewFilters.value, item)
   && (item.target.kind !== 'conversation' || item.target.conversationId !== selected.value)))
@@ -557,7 +570,8 @@ const mentionOpen = shallowRef(false)
 const editorPanel = useTemplateRef<HTMLElement>('messageArea')
 const messageList = useTemplateRef<HTMLElement>('messageList')
 const roundLimit = shallowRef(16)
-const conversationPositions = new Map<string, { scroll: number; limit: number }>()
+const conversationPositions = new Map<string, { scroll: number; limit: number; messageId?: string }>()
+const historyFeedback = useWorkbenchFeedback()
 const autoScroll = useSmoothAutoScroll(editorPanel, messageList, {
   rearmThresholdPx: 8,
   jumpPillThresholdPx: 96,
@@ -784,9 +798,8 @@ const runtimeLabel = computed(() => agentHostLabels[runtimeHost.value])
 const effectiveModel = computed(() => runtime.value?.model)
 const needsExplicitModel = computed(() => (runtimeHost.value === 'pi' || runtimeHost.value === 'mcode') && !effectiveModel.value)
 const runtimeModelLabel = computed(() => {
-  if (runtimeHost.value === 'mcode' && effectiveModel.value) return effectiveModel.value.provider + ' / ' + effectiveModel.value.id
-  if (runtimeHost.value === 'pi') return effectiveModel.value?.id ?? '未选择模型'
-  return effectiveModel.value?.id ?? availability.value?.model?.id ?? '默认模型'
+  if (runtimeHost.value === 'dsh' && !effectiveModel.value) return availability.value?.model?.id ?? '默认模型'
+  return runtime.value ? botModelLabel(runtime.value) : '未选择模型'
 })
 
 // --- Multimodal Draft Images (Paste / Drag / Picker 3-in-1 + Pre-Dispatch Vision Guard) ---
@@ -1176,6 +1189,28 @@ async function loadEarlier() {
     roundLimit.value += 16
   })
 }
+function messageOffset(panel: HTMLElement, card: HTMLElement) {
+  return Math.max(0, panel.scrollTop + card.getBoundingClientRect().top - panel.getBoundingClientRect().top - 16)
+}
+async function jumpToMessage(id: string) {
+  const panel = editorPanel.value
+  const conversation = conv.value?.id
+  const rounds = view.value?.rounds ?? []
+  const index = rounds.findIndex(row => row.id === id)
+  if (!panel || !conversation || index < 0) return
+  autoScroll.setFollowing(false)
+  roundLimit.value = Math.max(roundLimit.value, rounds.length - index)
+  await nextTick()
+  const card = document.getElementById('bot-round-' + id)
+  if (!card || !panel.contains(card) || conversation !== conv.value?.id) return
+  const offset = messageOffset(panel, card)
+  if (offset >= panel.scrollHeight - panel.clientHeight - 1) scrollToLatest(true)
+  else {
+    autoScroll.detachToPosition(offset)
+    conversationPositions.set(conversation, { scroll: panel.scrollTop, limit: roundLimit.value, messageId: id })
+  }
+  historyFeedback.reveal(card.querySelector('.bot-user p'), card.querySelector('.bot-user'))
+}
 watch([() => conv.value?.id, routeRound, routeReceipt], async ([id, round, receipt], _, cleanup) => {
   let cancelled = false
   let observed: ResizeObserver | undefined
@@ -1213,15 +1248,22 @@ watch([() => conv.value?.id, routeRound, routeReceipt], async ([id, round, recei
     const panel = editorPanel.value
     const list = messageList.value
     if (!panel || !list) return
-    // Round cards render asynchronously. Defer restoring the offset until
-    // enough history is mounted, and never override a fresh user gesture.
+    // Earlier replies finish rendering asynchronously. Keep the chosen message
+    // in place until the reader interacts with the history rail or the viewport.
+    const anchor = saved.messageId && document.getElementById('bot-round-' + saved.messageId)
     const restore = () => {
       if (cancelled || autoScroll.following.value) return cancelRestore()
+      if (anchor && list.contains(anchor)) {
+        const offset = messageOffset(panel, anchor)
+        if (Math.abs(panel.scrollTop - offset) > 1) autoScroll.detachToPosition(offset)
+        return
+      }
       autoScroll.detachToPosition(saved.scroll)
       if (panel.scrollHeight - panel.clientHeight >= saved.scroll - 1) cancelRestore()
     }
+    const shell = panel.parentElement ?? panel
     for (const name of ['wheel', 'pointerdown', 'touchstart', 'keydown']) {
-      panel.addEventListener(name, cancelRestore, { passive: true, signal: controller.signal })
+      shell.addEventListener(name, cancelRestore, { passive: true, signal: controller.signal })
     }
     observed = new ResizeObserver(restore)
     observed.observe(list)
@@ -1443,9 +1485,47 @@ function returnRenameFocus(event: Event) {
 }
 async function toggleSessionPin(item: ConversationSummary) {
   sessionActionError.value = ''
-  if (!await state.saveConversation(item.id, item.archived, undefined, !item.pinned)) {
+  if (!await state.saveConversation(item, item.archived, undefined, !item.pinned)) {
     sessionActionError.value = '「' + item.title + '」' + (errors[item.id] || '暂时无法更新，请重试。')
   }
+  void refreshChangedOverview()
+}
+
+const checkingArchive = shallowRef(false)
+const pendingTopicArchive = shallowRef<{ session: ConversationSummary; count: number }>()
+
+function overviewSessionBlocked(id: string) {
+  return operation.value || checkingArchive.value || state.sessionBlocked(id) || busyOverviewSessions.value.has(id)
+}
+
+async function requestTopicArchive(session: ConversationSummary) {
+  if (session.archived || dshReadOnlyView.value || overviewSessionBlocked(session.id)) return
+  sessionActionError.value = ''
+  checkingArchive.value = true
+  try {
+    // Check the entire topic, including interrupted rounds outside the current project filter.
+    const detail = await getBotConversation(session.id)
+    if (!isOverview.value || dshReadOnlyView.value) return
+    if (detail.conversation.archived || (detail.conversation.version ?? 0) !== session.version) {
+      throw new Error('话题已变更，请重新选择。')
+    }
+    const count = detail.unreviewedRoundIds?.length ?? detail.rounds.filter(round =>
+      ['interrupted', 'recoveryRequired'].includes(round.status)).length
+    if (count) pendingTopicArchive.value = { session, count }
+    else await toggleSessionArchive(session)
+  } catch (cause) {
+    sessionActionError.value = errorMessage(cause)
+    void refreshDirectoryAndOverview()
+  } finally {
+    checkingArchive.value = false
+  }
+}
+
+function confirmTopicArchive() {
+  const target = pendingTopicArchive.value
+  pendingTopicArchive.value = undefined
+  if (!target || !isOverview.value || dshReadOnlyView.value) return
+  void toggleSessionArchive(target.session)
 }
 const branchBusy = shallowRef(false)
 async function handleBranchTopic(roundId: string) {
@@ -1470,9 +1550,10 @@ async function toggleSessionArchive(item: ConversationSummary) {
     return
   }
   sessionActionError.value = ''
-  if (!await state.saveConversation(item.id, !item.archived)) {
+  if (!await state.saveConversation(item, !item.archived)) {
     sessionActionError.value = '「' + item.title + '」' + (errors[item.id] || '暂时无法更新，请重试。')
   }
+  void refreshChangedOverview()
 }
 function assistantValidation(settings: AssistantSettings) {
   if (!settings.name.trim()) return '请输入助手名称。'
@@ -1507,13 +1588,15 @@ async function commitForm() {
     case 'archive':
       if (!archiveTarget.value) return
       ok = await state.changeCatalog({ action: 'setObjectArchived', id: archiveTarget.value.id, archived: !archiveTarget.value.archived })
+      if (ok) void refreshChangedOverview()
       break
     case 'folder': ok = await state.changeCatalog({ action: 'saveFolder', id: folder.value?.id, name: folderName.value }); break
     case 'delete-folder': ok = await state.changeCatalog({ action: 'deleteFolder', id: folder.value?.id }); break
     case 'move': ok = await state.changeCatalog({ action: 'move', id: moveTarget.value?.id, folderId: moveFolder.value || null }); break
     case 'rename':
       if (!renameTarget.value) return
-      ok = await state.saveConversation(renameTarget.value.id, false, sessionTitle.value)
+      ok = await state.saveConversation(renameTarget.value, false, sessionTitle.value)
+      void refreshChangedOverview()
       break
     case 'new-dialogue':
       if (matters.unfinished.length || !matters.canCoordinate) return
@@ -1532,7 +1615,22 @@ async function saveAssistantAvatar(avatar: BotAvatarChoice) {
   return state.saveAssistantAvatar(bot.id, avatar)
 }
 
-async function saveSettings() {
+const repairTarget = computed(() => {
+  const current = conv.value
+  if (!current || current.id !== selected.value || current.ownerId !== profileOwner.value?.id ||
+      profileOwner.value.archived || channelOwner.value || current.archived || current.delegationIsolated ||
+      current.branchSource || current.handoffSource || dshReadOnlyView.value || !needsExplicitModel.value ||
+      !current.runtime || view.value?.rounds.length !== 0 || optimisticRound.value || state.sessionBlocked(current.id)) return
+  return { id: current.id, version: current.version }
+})
+const repairReady = computed(() => {
+  const choice = profileOwner.value && assistantDrafts[profileOwner.value.id]?.runtime
+  return !!choice && isExecutableAgentHost(choice.host) && (choice.host === 'dsh' || !!choice.model)
+})
+
+async function saveSettings(applyToCurrent = false) {
+  const repairConversation = applyToCurrent ? repairTarget.value : undefined
+  if (applyToCurrent && (!repairConversation || !repairReady.value || !canChange.value)) return
   const bot = profileOwner.value
   const channel = channelOwner.value
   const channelDraft = channel && channelDrafts[channel.id]
@@ -1541,9 +1639,12 @@ async function saveSettings() {
   if (settingsNotice.value) return
   const result = channel && channelDraft ? await state.changeCatalog({ action: 'saveChannel', id: channel.id, settings: channelDraft })
     : bot && assistantDrafts[bot.id] ? await state.changeCatalog({ action: 'saveAssistant', id: bot.id,
-      settings: assistantDrafts[bot.id], preserveInstruction: true }) : false
-  if ((channelOwner.value?.id ?? profileOwner.value?.id) === (channel?.id ?? bot?.id)) {
-    settingsNotice.value = result ? '设置已保存' : catalogError.value || '无法保存设置。'
+      settings: assistantDrafts[bot.id], preserveInstruction: true, repairConversation }) : false
+  if ((channelOwner.value?.id ?? profileOwner.value?.id) === (channel?.id ?? bot?.id) &&
+      (!repairConversation || selected.value === repairConversation.id)) {
+    settingsNotice.value = result
+      ? repairConversation ? '设置已保存，当前对话已采用所选 Agent 和模型。' : '设置已保存'
+      : catalogError.value || '无法保存设置。'
   }
 }
 async function saveInstruction(expectedInstruction: string, instruction: string) {
@@ -2231,6 +2332,22 @@ const matterDrawer = shallowRef(false)
 const hideMatterPane = shallowRef(false)
 const wideMatter = useMediaQuery('(min-width: 1121px)')
 const skillCards = computed(() => view.value?.structuredInputs ?? [])
+function updateStructuredInputs(conversationId: string, cards: InputCard[]) {
+  if (selected.value !== conversationId || view.value?.conversation.id !== conversationId) return
+  view.value = { ...view.value, structuredInputs: cards }
+}
+// Let readers start at the first question of a tall form. Leave readers who
+// scrolled up in place and keep normal tail-follow for shorter cards.
+watch([() => conv.value?.id, skillCards], ([id, cards], [previousId, previous]) => {
+  const panel = editorPanel.value
+  if (!panel || !id || id !== previousId || !autoScroll.following.value) return
+  const pending = cards.findLast(card => card.status === 'pending' && !previous.some(old => old.id === card.id))
+  if (!pending) return
+  const target = document.getElementById((pending.interaction ? 'skill-' : 'structured-input-') + pending.id)
+  if (target && panel.contains(target) && target.offsetHeight > panel.clientHeight) {
+    autoScroll.detachToPosition(messageOffset(panel, target))
+  }
+}, { flush: 'post' })
 const skillId = shallowRef('')
 const skillTab = shallowRef<'impact' | 'history' | 'trial'>('impact')
 const skillValues = shallowRef<SkillValues>({})
@@ -2410,18 +2527,20 @@ const pageActionsInToolbar = useDshPageActions(() => {
       :projects="catalog.projects" :current-project="conv?.checkout?.projectId" :read-only="dshReadOnlyView"
       v-model:preferences="preferenceDrafts[profileOwner.id]!" @save-instruction="saveInstruction"
       @changed="refreshConfiguration(); state.refreshCatalog()" @source="openSource">
-      <form class="bot-settings-form" @submit.prevent="saveSettings">
+      <form class="bot-settings-form" @submit.prevent="saveSettings()">
         <AssistantFields v-model="assistantDrafts[profileOwner.id]!" basics-only :occupied="occupiedAvatars.filter(item => item !== profileOwner?.settings.avatar)"
           :avatar="profileOwner.settings.avatar ?? chooseBotAvatar([], profileOwner.id)" :save-avatar="saveAssistantAvatar"
           :avatar-error="avatarError" :pending="operation" />
+        <p v-if="repairTarget" class="muted">当前对话尚未选择模型。可将上面的 Agent 和模型同时用于当前对话，草稿会保留。</p>
         <p v-if="settingsNotice" role="status" class="muted">{{ settingsNotice }}</p>
         <div class="flex flex-wrap justify-end gap-2">
           <Button type="button" variant="outline" :disabled="operation" @click="assistantDrafts[profileOwner.id] = { ...profileOwner.settings, runtime: { ...profileOwner.settings.runtime } }">取消修改</Button>
-          <Button type="submit" :disabled="operation">保存基础设置</Button>
+          <Button type="submit" :variant="repairTarget ? 'outline' : 'default'" :disabled="operation">{{ repairTarget ? '仅保存助手设置' : '保存基础设置' }}</Button>
+          <Button v-if="repairTarget" type="button" :disabled="!canChange || !repairReady" @click="saveSettings(true)">保存并应用到当前对话</Button>
         </div>
       </form>
     </AssistantConfiguration>
-    <form v-else-if="channelOwner && channelDrafts[channelOwner.id] && catalog" class="bot-settings-form" @submit.prevent="saveSettings">
+    <form v-else-if="channelOwner && channelDrafts[channelOwner.id] && catalog" class="bot-settings-form" @submit.prevent="saveSettings()">
       <ChannelFields v-model="channelDrafts[channelOwner.id]!" :assistants="catalog.catalog.assistants" />
       <p v-if="settingsNotice" role="status" class="muted">{{ settingsNotice }}</p>
       <Button type="submit" :disabled="operation">保存设置</Button>
@@ -2522,8 +2641,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
         />
         <BotReminders
           v-if="catalog"
-          :items="attentionItems"
-          :total="overviewTotalAttention"
+          :items="reminderItems"
+          :total="overviewSnapshot ? reminderItems.length : null"
           :loading="overviewLoading"
           :error="overviewError"
           :stale="overviewStale"
@@ -2734,7 +2853,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <BotOverviewPanel v-else-if="isOverview" ref="overviewRef"
         v-model:filters="overviewFilters" v-model:triage-open="triageOpen"
         v-model:iteration-drawer-open="overviewWorkspaceOpen"
+        v-model:recent-tab="recentTab"
         :items="overviewItems"
+        :sessions="overviewSessions" :session-blocked="overviewSessionBlocked"
+        @pin="toggleSessionPin" @rename="renameSession" @archive="requestTopicArchive"
         :archived-recent="overviewSnapshot?.archivedRecent ?? []"
         :triage-only="overviewSnapshot?.triageOnly ?? []"
         :restart-paused-watchers="overviewSnapshot?.restartPausedWatchers"
@@ -2753,7 +2875,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         @open-delegation-conversation="openDelegationConversation"
         :stalled="isStalled"
         @open-matter="selectMatter"
-        @refresh="refreshOverview(true); matters.refresh()"
+        @refresh="refreshDirectoryAndOverview(); matters.refresh()"
         @reset-filters="resetOverviewFilters">
         <template #matters>
           <BotMatterDirectory v-if="catalog && (matters.items.length || matters.readError)" overview :catalog="catalog"
@@ -2937,7 +3059,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :avatar="assistantsById.get(job.bot.assistantId)?.settings.avatar"
                   :stop-pending="state.stopRequests[conv.id] === job.id"
                   :focus-question="routeRound === job.id ? routeQuestion : undefined"
-                  :needs-review="interruptedAttention.has(job.id)" @reviewed="dismissAttention(job.id)"
+                  :needs-review="!dshReadOnlyView && unreviewedRounds.has(job.id)" @reviewed="reviewInterruptedRound(job.id)"
                   :source-message="sourceMessage?.roundId === job.id ? sourceMessage : undefined"
                   :can-branch="!channelOwner && !dshReadOnlyView && !isInvalidatedSession"
                   :branch-busy="branchBusy || operation"
@@ -2950,6 +3072,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :can-fill-assistant-ui="canFillVisualDraft"
                   :append-assistant-ui="text => appendAssistantUiToDraft(job.id, text)"
                   :send-trace-fix-turn="sendTraceFixTurn"
+                  :structured-inputs="skillCards"
                   :round-canvases="conversationCanvases.filter(c => c.roundId === job.id && !c.inheritedFromBranch)"
                   :latest-version-by-logical="latestVersionByLogical"
                   :prepare-question-continuation="isInvalidatedSession ? undefined : prepareQuestionContinuation"
@@ -2958,6 +3081,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @context-usage="usage => liveContextUsageEntry = { jobId: job.id, usage }"
                   @origin-allowed="handleOriginAllowed"
                   @open-embedded-browser="openBrowserPane(false)"
+                  @structured-inputs-updated="updateStructuredInputs"
                   @updated="state.updateRound" />
                 <SkillCard v-for="card in skillCards.filter(c => c.jobId === job.id && c.interaction)" :key="card.id"
                   :card="card" :cards="skillCards" :read-only="!canWriteVisualSession"
@@ -2965,6 +3089,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @inspect="inspectSkill" @changed="handleConversationCardChanged" @draft="text => fillSkillDraft(card,text)" />
                 <BotStructuredInputCard
                   v-for="card in skillCards.filter(c => c.jobId === job.id && !c.interaction)"
+                  :id="'structured-input-' + card.id"
                   :key="card.id"
                   :card="card"
                   :read-only="dshReadOnlyView || conv.archived"
@@ -3057,6 +3182,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </article>
             </div>
           </div>
+          <BotHistoryRail v-if="editorPanel && messageList && view.rounds.length" :key="conv.id"
+            :rounds="view.rounds" :viewport="editorPanel" :list="messageList"
+            :dsh-read-only="dshReadOnlyView" @jump="jumpToMessage" />
           <Transition name="workbench-feedback">
             <Button v-if="scrolledAway && view.rounds.length" type="button" size="sm" variant="outline" class="bot-latest-pill" @click="scrollToLatest(false)">
               {{ unseenUpdates > 0 ? '有新动态 · 回到最新 ↓' : '回到最新 ↓' }}
@@ -3064,6 +3192,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </Transition>
         </div>
         <div v-if="conv.archived" class="bot-composer">
+          <p v-if="errors[conv.id] && !sessionActionError" class="bot-notice" role="alert">{{ errors[conv.id] }}</p>
           <details v-if="!dshReadOnlyView && editor && (hasTask || selectedRecipients.length)" class="max-h-[32dvh] overflow-auto text-[13px]">
             <summary class="cursor-pointer">{{ matters.current ? '事项未发草稿' : '原话题草稿' }} · 查看未发草稿</summary>
             <p class="whitespace-pre-wrap break-words">{{ editor.text }}</p>
@@ -3077,7 +3206,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <DropdownMenuContent><DropdownMenuItem v-for="item in histories" :key="item.id" @select="readConversation(item.id)">{{ item.title }}</DropdownMenuItem></DropdownMenuContent>
             </DropdownMenu>
             <Button v-if="channelOwner && channelOwner.currentId !== conv.id" variant="outline" @click="state.choose(channelOwner.currentId)">返回当前话题</Button>
-            <Button v-else-if="profileOwner && !profileOwner.archived" variant="outline"
+            <Button v-else-if="profileOwner && !profileOwner.archived && !dshReadOnlyView" variant="outline"
               :disabled="operation || state.sessionBlocked(conv.id)" @click="toggleSessionArchive(conv)">恢复话题</Button>
           </div>
         </div>
@@ -3384,7 +3513,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   class="bot-runtime-model-btn"
                   :data-unset="needsExplicitModel || undefined"
                   :disabled="!canChange || dshReadOnlyView"
-                  :title="needsExplicitModel ? '此宿主不默认选择模型，点击选择模型' : '点击查看或切换模型'"
+                  :title="needsExplicitModel ? '此宿主不默认选择模型，点击选择模型' : runtimeModelLabel + ' · 点击查看或切换模型'"
                   @click="showScope($event, true)"
                 >
                   {{ needsExplicitModel ? '未选择模型 · 点击选择' : runtimeModelLabel }}
@@ -3601,6 +3730,22 @@ const pageActionsInToolbar = useDshPageActions(() => {
   <BotMatterDialog v-if="matterDialog && catalog && channelOwner && !matters.summaryOnly && (matters.current || matterDialog === 'create')" :key="matterDialog"
     :action="matterDialog" :matters="matters" :channel="channelOwner" :catalog="catalog" :nodes="matterNodes" :initial-goal="transfer?.text"
     @close="matterDialog = undefined; transfer = undefined" @action="openMatterDialog" @accepted="matterAccepted" @trace="openMatterTrace" @round="openMatterRound" />
+
+  <Dialog :open="!!pendingTopicArchive" @update:open="!$event && (pendingTopicArchive = undefined)">
+    <DialogContent v-if="pendingTopicArchive" class="bot-dialog bot-dialog-compact">
+      <DialogHeader>
+        <DialogTitle>归档话题「{{ pendingTopicArchive.session.title }}」？</DialogTitle>
+        <DialogDescription>
+          此话题还有 {{ pendingTopicArchive.count }} 条中断记录待核对。归档后，整个话题的卡片将从总览移除。
+          你仍可在已归档话题中逐条核对，恢复话题后未核对的记录会重新显示。
+        </DialogDescription>
+      </DialogHeader>
+      <DialogFooter>
+        <Button variant="outline" @click="pendingTopicArchive = undefined">取消</Button>
+        <Button :disabled="operation || dshReadOnlyView" @click="confirmTopicArchive">确认归档话题</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 
   <BotDeleteDialog
     v-model:cleanup-delegations="deleteCleanupDelegations"

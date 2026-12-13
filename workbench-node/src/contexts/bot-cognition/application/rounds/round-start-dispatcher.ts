@@ -405,6 +405,9 @@ export async function startRound(
         )
       }
       const actualModel = probe.status.model ? { provider: probe.status.model.provider, id: probe.status.model.id } : null
+      if (requestedModel && (actualModel?.provider !== requestedModel.provider || actualModel.id !== requestedModel.id)) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '当前可用模型与所选服务商或模型不一致，请核对后再发送。', 409)
+      }
       const matchedModelSpec = actualModel
         ? probe.models.find(m => m.provider === actualModel.provider && m.id === actualModel.id) ?? null
         : null

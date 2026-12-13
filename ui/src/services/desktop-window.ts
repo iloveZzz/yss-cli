@@ -20,6 +20,7 @@ interface DesktopWindowBridge {
   onWindowStateChanged?: (listener: (state: DesktopWindowState) => void) => () => void
   setAlwaysOnTop?: (value: boolean) => Promise<DesktopWindowState | null>
   titleBarDoubleClick?: () => Promise<{ ok: boolean }>
+  chooseProjectDirectory?: () => Promise<string | null>
   listProjectOpenApps?: () => Promise<DesktopOpenApp[]>
   openProjectDirectory?: (appId: string, directory: string) => Promise<{ ok: boolean; error?: string }>
 }
@@ -30,6 +31,7 @@ function getBridge(): DesktopWindowBridge | undefined {
 
 const initialBridge = typeof window !== 'undefined' ? getBridge() : undefined
 
+export const chooseDesktopProjectDirectory = initialBridge?.chooseProjectDirectory
 export const isDesktopElectron = Boolean(initialBridge?.getWindowState)
 export const isMacPlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 export const desktopPlatform = initialBridge?.platform ?? (isDesktopElectron ? (isMacPlatform ? 'darwin' : 'linux') : 'web')

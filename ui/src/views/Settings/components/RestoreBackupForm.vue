@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { Archive, Check, FolderGit2, HardDrive } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
@@ -11,7 +11,26 @@ import { Input } from '@/components/ui/input'
 import { vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { ApiError, errorMessage } from '@/services/workbench'
 import { getJob, previewBackup, restoreBackup, terminalJob } from '@/services/workbench-platform'
+import { getMemoryUpgrade, type MemoryUpgrade } from '@/services/workbench-bots'
 import type { BackupMapping, BackupPreview, JobRecord } from '@/services/workbench-platform'
+
+const upgrade = shallowRef<MemoryUpgrade>()
+onMounted(async () => {
+  try {
+    const result = await getMemoryUpgrade()
+    if (!disposed && result.status === 'completed') upgrade.value = result
+  } catch (cause) {
+    if (!disposed && !(cause instanceof ApiError && [403, 404, 501].includes(cause.status))) showError(cause)
+  }
+})
+
+function inspectUpgrade() {
+  if (!upgrade.value) return
+  reset(true)
+  targetPath.value = ''
+  archivePath.value = upgrade.value.archivePath
+  void inspect()
+}
 
 const archivePath = shallowRef('')
 const targetPath = shallowRef('')
@@ -72,6 +91,8 @@ async function inspect() {
   activate('archive')
   try {
     const result = await previewBackup(archivePath.value)
+    if (upgrade.value?.archivePath === archivePath.value && result.archiveDigest !== upgrade.value.archiveDigest)
+      throw new Error('记忆升级备份已变化，请先核对归档来源。')
     const previous = new Map(mappings.value.map(mapping => [mapping.projectId, mapping]))
     mappings.value = result.projects.map(p => ({
       projectId: p.id,
@@ -150,6 +171,13 @@ onUnmounted(() => {
 
 <template>
   <div class="form-stack restore-form">
+    <section v-if="upgrade" class="grid gap-2 text-sm" aria-label="最近一次记忆升级">
+      <h3>记忆升级 · {{ new Date(upgrade.migratedAt).toLocaleString() }}</h3>
+      <p>已迁移 {{ upgrade.migratedCount }} 条个人记忆，仍有 {{ upgrade.pendingCount }} 条待确认。可在助手设置中审核。</p>
+      <code class="break-all text-xs">{{ upgrade.archivePath }}</code>
+      <p class="muted">仅还原到独立空目录。还原内容截至备份时点，此后新增的记录保留在当前库，不会自动合并。</p>
+      <Button class="justify-self-start" variant="outline" :disabled="!!action || running || uncertain" @click="inspectUpgrade">预检升级备份</Button>
+    </section>
     <form class="form-stack" aria-label="预检归档" @submit.prevent="inspect">
       <div class="restore-title"><Archive aria-hidden="true" /><div><h3>备份归档</h3><p class="muted">选择来自原工作台的一致备份。</p></div></div>
       <fieldset class="plain-fieldset form-stack" :disabled="!!action || !!running || uncertain">

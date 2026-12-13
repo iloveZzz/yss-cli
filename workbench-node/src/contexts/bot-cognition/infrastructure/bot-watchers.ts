@@ -44,6 +44,7 @@ export interface StoredBotWatcher {
   lastCheckedAt: string | null
   lastSuccessAt: string | null
   lastChangeSummary: string | null
+  lastAlertRevision?: number
   lastError: string | null
   linkedL1DraftId: string | null
   reachedLimitPendingRead: boolean
@@ -459,6 +460,7 @@ export class BotWatcherService {
           ...current,
           revision: current.revision + 1,
           status: 'alerted',
+          lastAlertRevision: current.revision + 1,
           checksUsed: nextChecks,
           lastCheckedAt: now,
           lastSuccessAt: now,
@@ -514,6 +516,7 @@ export class BotWatcherService {
           ...current,
           revision: current.revision + 1,
           status: 'alerted',
+          lastAlertRevision: current.revision + 1,
           checksUsed: nextChecks,
           lastCheckedAt: now,
           lastSuccessAt: now,

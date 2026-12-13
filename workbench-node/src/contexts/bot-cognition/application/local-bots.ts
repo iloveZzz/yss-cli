@@ -10,7 +10,7 @@ import type { ChatMediaStore } from '../../capability-tools/index.js'
 import { BOT_SESSION_KIND, type StoredConversationSession } from './bot-context-sync.js'
 const BOT_HANDOFF_DRAFT_KIND = 'botHandoffDraft' as const
 type StoredHandoffDraft = ModelRow & { targetKind?: string, sourceConversationId?: string, status?: string, updatedAt: string }
-import { historicalJob, recordedJob } from '../../../kernel/storage/history.js'
+import { historicalJob, recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
 import type { JobLedgerPort } from '../../../kernel/storage/job-ledger-repository.js'
 import { localActivities, readJob } from '../../../kernel/storage/local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -358,6 +358,9 @@ export class LocalBots {
     return {
       conversation,
       rounds,
+      unreviewedRoundIds: rounds.flatMap(round =>
+        ['interrupted', 'recoveryRequired'].includes(String(round.status)) &&
+        !this.directoryRepo.has(attentionKind, String(round.id)) ? [String(round.id)] : []),
       canvases,
       setupProposals,
       setupReceipts,
@@ -565,8 +568,11 @@ export class LocalBots {
 
   attention() {
     const { catalog, conversations } = this.catalog()
-    const owners = [...catalog.assistants, ...catalog.channels]
-    const jobs = this.jobLedger.listJobs().filter(historicalJob)
+    const owners = new Map([...catalog.assistants, ...catalog.channels]
+      .filter(row => row.archived !== true).map(row => [row.id, row]))
+    const active = new Map(conversations.filter(row => !row.archived && owners.has(row.ownerId))
+      .map(row => [row.id, row.ownerId]))
+    const jobs = this.jobLedger.listJobs().filter(job => historicalJob(job) && active.has(object(job.bot).conversationId))
       .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
     return jobs.flatMap(job => {
       const bot = object(job.bot)
@@ -575,8 +581,7 @@ export class LocalBots {
         : ['interrupted', 'recoveryRequired'].includes(String(job.status)) && !this.store.hasExtension(attentionKind, job.id)
           ? 'interrupted' : null
       if (!state) return []
-      const ownerId = conversations.find(row => row.id === bot.conversationId)?.ownerId
-      const owner = object(owners.find(row => row.id === ownerId)?.settings).name ?? null
+      const owner = object(owners.get(active.get(bot.conversationId))?.settings).name ?? null
       return [{ conversationId: bot.conversationId, owner, assistant: bot.assistantName ?? null,
         prompt: String(bot.prompt ?? '').slice(0, 160), jobId: job.id, requestId: job.requestId, state }]
     })
@@ -589,6 +594,25 @@ export class LocalBots {
     if (!this.directoryRepo.has(attentionKind, id))
       this.directoryRepo.save(attentionKind, id, { reviewed: true })
     return { reviewed: true }
+  }
+
+  dismissReminders(body: unknown, currentIds: ReadonlySet<string>) {
+    const input = z.object({
+      reminderIds: z.array(z.string().regex(/^(?:[a-f0-9]{64}|local:(?:receipt|stop):[a-f0-9]{32}:[a-zA-Z0-9][a-zA-Z0-9._-]{0,127})$/)).min(1),
+    }).strict().parse(body)
+    // A changed or already resolved event must never dismiss its replacement.
+    const ids = [...new Set(input.reminderIds)].filter(id => {
+      if (currentIds.has(id)) return true
+      if (!id.startsWith('local:')) return false
+      // The UI also projects unacknowledged receipts and in-flight stops before server reconciliation.
+      const [, kind, conversationId, requestId] = id.split(':')
+      const conversation = this.directoryRepo.find('botConversation', conversationId)
+      if (!conversation || conversation.archived || conversation.delegationIsolated === true) return false
+      return kind === 'receipt' || this.jobLedger.listJobsByConversationId(conversationId)
+        .some(job => job.id === requestId && historicalJob(job) && !terminalJobStatus(String(job.status)))
+    })
+    this.directoryRepo.dismissReminders(ids)
+    return { ok: true }
   }
 
   setOverviewCardState(itemId: string, action: 'archive' | 'restore' | 'dismiss') {

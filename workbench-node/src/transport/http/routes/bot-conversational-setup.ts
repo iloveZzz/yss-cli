@@ -98,7 +98,7 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRout
       : undefined
     return ctx.conversationalSetup.dryRunProposal(request.body, {
       actor,
-      fromScenario: proposal?.sessionKind === 'setup_guide' && proposal.jobId.startsWith('scenario:'),
+      guideProposal: proposal,
     })
   }))
 

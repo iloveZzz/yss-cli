@@ -64,6 +64,7 @@ import {
   type SetupScenarioCatalogView,
   type SetupScenarioCategory,
 } from '@/services/workbench-bots'
+import { botRuntimeLabel } from './bot-runtime-label'
 import BotRuntimeFields from './BotRuntimeFields.vue'
 import BotSetupProposalCard from './BotSetupProposalCard.vue'
 import BotStructuredInputCard from './BotStructuredInputCard.vue'
@@ -96,31 +97,38 @@ const selectedProjectId = ref<string>('')
 const customNameInput = ref('')
 const reuseExistingMembers = ref(true)
 const memberOverrides = ref<Record<string, string>>({})
-const templateRuntime = ref<BotRuntime>({ host: 'pi', model: null })
-const missingTemplateModel = computed(() => templateRuntime.value.host === 'mcode' && !templateRuntime.value.model)
 
 const isRunning = computed(() =>
   view.value?.session.status === 'running' || view.value?.session.status === 'waitingInput',
 )
 const guideRuntime = computed(() => view.value?.session.runtime)
 const guideStatus = computed(() => view.value && view.value.hostAvailability[view.value.session.runtime.host])
-const guideReady = computed(() => {
+const newAssistantRuntime = computed(() => {
   const runtime = guideRuntime.value
-  if (!runtime) return false
-  if (runtime.host === 'mcode') return !!runtime.model && guideStatus.value?.available === true
-  if (runtime.model) return guideStatus.value?.available === true
-  const availability = view.value?.hostAvailability
-  return availability?.pi.available === true || availability?.dsh.available === true
+  if (!runtime || runtime.host !== 'pi' || runtime.model) return runtime
+  const model = guideStatus.value?.model
+  return model ? { ...runtime, model: { provider: model.provider, id: model.id } } : runtime
+})
+const guideReady = computed(() => {
+  const runtime = newAssistantRuntime.value
+  const status = guideStatus.value
+  if (!runtime || !status?.available) return false
+  if (!runtime.model) return runtime.host === 'dsh'
+  return runtime.model.provider === status.model?.provider && runtime.model.id === status.model.id
 })
 const guideUnavailableMessage = computed(() => {
-  const runtime = guideRuntime.value
+  const runtime = newAssistantRuntime.value
   if (!runtime) return ''
-  if (runtime.host === 'mcode' && !runtime.model) return '请选择 MiniMax Code 的服务商和模型。'
+  if (runtime.host === 'mcode' && !runtime.model) return '请在顶部选择 MiniMax Code 的服务商和模型。'
+  if (runtime.host === 'pi' && !runtime.model) return '无法确认 Pi 的默认模型，请在顶部选择具体模型。'
   return guideStatus.value?.message || `${agentHostLabels[runtime.host]} 尚未就绪，请核对配置或选择其他宿主。`
 })
 const { sourceState } = useWorkbench()
 const isStalled = computed(() =>
   (sourceState.value as { runtimeHealth?: { status?: string } } | undefined)?.runtimeHealth?.status === 'stalled',
+)
+const cannotInstantiate = computed(() =>
+  !!instantiatingId.value || busy.value || isRunning.value || isStalled.value || isFallbackCatalog.value || !guideReady.value,
 )
 const canManagePi = computed(() => !dshWorkbenchView.value && !isStalled.value)
 const canRefresh = computed(() => !dshReadOnlyView.value && !isStalled.value)
@@ -310,20 +318,23 @@ async function loadScenarios(projectId = selectedProjectId.value) {
   }
 }
 
+let loadVersion = 0
 async function load(syncDraft = false) {
+  const version = ++loadVersion
   loading.value = !view.value
   error.value = ''
   try {
     const res = await getSetupGuide()
+    if (version !== loadVersion) return
+    if (syncDraft || !view.value) draft.value = res.session.draft || ''
     view.value = res
-    if (syncDraft) draft.value = res.session.draft || ''
     if (manualCatalogOpen.value === null) {
       manualCatalogOpen.value = !(res.rounds.length || res.proposals.length || res.receipts.length)
     }
   } catch (err) {
-    error.value = errorMessage(err)
+    if (version === loadVersion) error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (version === loadVersion) loading.value = false
   }
 }
 
@@ -388,7 +399,8 @@ async function handleSend() {
   error.value = ''
   notice.value = ''
   try {
-    await sendSetupGuideMessage(draft.value.trim())
+    if (!newAssistantRuntime.value) return
+    await sendSetupGuideMessage(draft.value.trim(), newAssistantRuntime.value)
     draft.value = ''
     manualCatalogOpen.value = false
     await load(false)
@@ -462,7 +474,8 @@ function handleCustomizeInChat(scenario: SetupScenarioCatalogItem) {
 }
 
 async function handleInstantiate(scenario: SetupScenarioCatalogItem, mode: 'apply_now' | 'create_proposal') {
-  if (instantiatingId.value || isStalled.value) return
+  const runtime = newAssistantRuntime.value
+  if (cannotInstantiate.value || !runtime) return
   instantiatingId.value = scenario.id
   error.value = ''
   notice.value = ''
@@ -471,18 +484,13 @@ async function handleInstantiate(scenario: SetupScenarioCatalogItem, mode: 'appl
     const cleanOverrides = scenario.kind === 'channel'
       ? Object.fromEntries(Object.entries(memberOverrides.value).filter(([, v]) => Boolean(v)))
       : undefined
-    const runtime = templateRuntime.value
-    if (!isExecutableAgentHost(runtime.host) || missingTemplateModel.value) {
-      error.value = '请选择模板新建助手的宿主与模型。'
-      return
-    }
     const res = await instantiateSetupScenario(scenario.id, {
       mode,
       ...(scenario.id === selectedScenario.value?.id && customNameInput.value.trim()
         ? { customName: customNameInput.value.trim() }
         : {}),
       ...(selectedProjectId.value ? { projectId: selectedProjectId.value } : {}),
-      runtime: { ...runtime, host: runtime.host },
+      runtime,
       reuseExistingMembers: scenario.kind === 'channel' ? reuseExistingMembers.value : true,
       ...(cleanOverrides && Object.keys(cleanOverrides).length ? { memberOverrides: cleanOverrides } : {}),
       idempotencyKey: `ui_${scenario.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -528,7 +536,7 @@ function sourceLabel(source: string | null): string {
         <Sparkles :size="15" class="text-primary" aria-hidden="true" />
         <h2 class="m-0 text-sm font-semibold">用对话搭建助手与频道</h2>
         <HelpTip
-          text="独立系统引导会话，不占助手列表与全局检索，零工程写工具。支持通过 YSS CLI Profiles 场景库免模型一键只读创建。"
+          text="顶部选择用于搭建对话和新建助手。复用已有助手时保留其原设置。场景库一键创建不会发送任务。"
           label="查看搭建引导说明"
         />
       </div>
@@ -550,17 +558,17 @@ function sourceLabel(source: string | null): string {
           class="w-[22rem] max-w-full"
           inline
           allow-pi-default
-          host-label="搭建对话宿主"
-          model-label="搭建对话模型"
+          host-label="搭建对话和新助手的 Agent"
+          model-label="搭建对话和新助手的模型"
           :model-value="view.session.runtime"
           :availability="view.hostAvailability"
-          :disabled="isRunning || busy || isStalled"
+          :disabled="isRunning || busy || !!instantiatingId || isStalled"
           @update:model-value="handleGuideRuntimeChange"
         />
-        <Button type="button" size="xs" variant="outline" :disabled="isRunning || busy" @click="handleReset('new')">
+        <Button type="button" size="xs" variant="outline" :disabled="isRunning || busy || !!instantiatingId" @click="handleReset('new')">
           <PlusCircle :size="12" aria-hidden="true" /><span>开启新搭建</span>
         </Button>
-        <Button type="button" size="xs" variant="ghost" :disabled="isRunning || busy" @click="handleReset('clear')">
+        <Button type="button" size="xs" variant="ghost" :disabled="isRunning || busy || !!instantiatingId" @click="handleReset('clear')">
           <Trash2 :size="12" aria-hidden="true" /><span>清空</span>
         </Button>
         <Button type="button" size="icon-xs" variant="ghost" aria-label="刷新引导会话" :disabled="loading" @click="load(false); loadScenarios()">
@@ -600,7 +608,7 @@ function sourceLabel(source: string | null): string {
           <span class="inline-flex items-center gap-1.5 text-muted-foreground">
             <AlertCircle :size="13" class="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
             <span>{{ guideUnavailableMessage }}</span>
-            <HelpTip text="场景模板可直接创建，已有提案可继续微调和应用。" label="查看模型宿主说明" />
+            <HelpTip text="新助手使用顶部的 Agent 和模型。已有提案按卡片上的设置单独核对。" label="查看模型宿主说明" />
           </span>
           <div class="flex items-center gap-1.5">
             <Button
@@ -624,6 +632,14 @@ function sourceLabel(source: string | null): string {
           </div>
         </div>
         <PiInstallWizardDialog v-model:open="wizardOpen" @completed="load(false)" />
+
+        <div v-if="newAssistantRuntime && guideReady" class="flex flex-wrap items-center gap-x-2 pb-2 text-[12px] text-muted-foreground" role="status">
+          <span>{{ catalogExpanded ? '新助手将使用' : '下次搭建将使用' }}</span>
+          <strong class="font-medium text-foreground [overflow-wrap:anywhere]">
+            {{ botRuntimeLabel(newAssistantRuntime) }}
+          </strong>
+          <span v-if="selectedScenario?.kind === 'channel' && catalogExpanded">复用的成员保留各自设置。</span>
+        </div>
 
         <!-- Persistent Collapsible Scenario Library backed by yss-cli Profiles -->
         <section v-if="catalogExpanded" :aria-labelledby="`${panelId}-catalog-title`" class="setup-scenario-workspace">
@@ -839,7 +855,7 @@ function sourceLabel(source: string | null): string {
                       type="button"
                       size="xs"
                       :variant="selectedScenario?.id === item.id ? 'outline' : 'secondary'"
-                      :disabled="Boolean(instantiatingId) || isStalled || isFallbackCatalog || missingTemplateModel"
+                      :disabled="cannotInstantiate"
                       :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
                       @click.stop="selectedScenarioId = item.id; handleInstantiate(item, 'apply_now')"
                     >
@@ -995,17 +1011,6 @@ function sourceLabel(source: string | null): string {
                     </ul>
                   </div>
 
-                  <div v-if="!isFallbackCatalog" class="setup-detail-section">
-                    <p v-if="selectedScenario.kind === 'channel'" class="text-xs text-muted-foreground">以下设置用于模板新建的助手。复用的成员沿用各自设置。</p>
-                    <BotRuntimeFields
-                      v-model="templateRuntime"
-                      allow-pi-default
-                      host-label="新助手默认宿主"
-                      model-label="新助手默认模型"
-                      :disabled="Boolean(instantiatingId) || isStalled"
-                    />
-                  </div>
-
                   <!-- Mini Inline Rename Input -->
                   <div class="setup-detail-section">
                     <div class="flex items-center gap-2">
@@ -1078,7 +1083,7 @@ function sourceLabel(source: string | null): string {
                   <Button
                     type="button"
                     size="xs"
-                    :disabled="Boolean(instantiatingId) || isStalled || isFallbackCatalog || missingTemplateModel"
+                    :disabled="cannotInstantiate"
                     :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
                     @click="handleInstantiate(selectedScenario, 'apply_now')"
                   >
@@ -1089,7 +1094,7 @@ function sourceLabel(source: string | null): string {
                     type="button"
                     size="xs"
                     variant="outline"
-                    :disabled="Boolean(instantiatingId) || isStalled || isFallbackCatalog || missingTemplateModel"
+                    :disabled="cannotInstantiate"
                     :title="isFallbackCatalog ? '请先重启工作台服务以启用提案卡生成' : undefined"
                     @click="handleInstantiate(selectedScenario, 'create_proposal')"
                   >
@@ -1137,6 +1142,7 @@ function sourceLabel(source: string | null): string {
               v-for="prop in view.proposals.filter(p => p.jobId === round.id)"
               :key="prop.id"
               :proposal="prop"
+              :guide-runtime="newAssistantRuntime"
               @changed="handleProposalChanged"
               @open-entity="emit('openEntity', $event)"
               @fill-draft="handleFillDraft"
@@ -1153,6 +1159,7 @@ function sourceLabel(source: string | null): string {
             v-for="prop in view.proposals.filter(p => !view!.rounds.some(r => r.id === p.jobId))"
             :key="prop.id"
             :proposal="prop"
+            :guide-runtime="newAssistantRuntime"
             @changed="handleProposalChanged"
             @open-entity="emit('openEntity', $event)"
             @fill-draft="handleFillDraft"

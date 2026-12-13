@@ -1,5 +1,5 @@
 import { computed, nextTick, onScopeDispose, shallowRef, type ComputedRef, type Ref } from 'vue'
-import { useEventListener } from '@vueuse/core'
+import { useDebounceFn, useEventListener } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { ApiError, errorMessage, expired } from '@/services/workbench'
@@ -22,11 +22,12 @@ import {
   type OverviewFilters,
   type OverviewPosition,
 } from '@/domains/bot'
+import { activeOverviewSessions } from '../schemas/overview-filter'
 import { useBotLifecycleActions } from './useBotLifecycleActions'
 
 export interface OverviewPanelHandle {
-  readScroll(): number
-  focusPosition(section?: BotOverviewSection, trigger?: string, scroll?: number): void
+  readScroll(): Pick<OverviewPosition, 'scroll' | 'columnScroll'>
+  focusPosition(section?: BotOverviewSection, trigger?: string, saved?: OverviewPosition): void
 }
 
 export interface UseBotOverviewStateDeps {
@@ -48,7 +49,30 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
   const route = useRoute()
   const router = useRouter()
   const isOverview = computed(() => !deps.selected.value)
-  const overviewSnapshot = lastBotOverview
+  const recentTab = shallowRef<'active' | 'archived'>('active')
+  const overviewSessions = computed(() => activeOverviewSessions(deps.catalog.value))
+  // A previous snapshot may still be in flight when a topic or its owner is archived.
+  const overviewSnapshot = computed(() => {
+    const snapshot = lastBotOverview.value
+    if (!snapshot) return
+    const sessions = overviewSessions.value
+    const paused = snapshot.restartPausedWatchers?.items.filter(w =>
+      w.kind !== 'conversation_heartbeat' || sessions.has(w.conversationId ?? ''))
+    function visible(row: BotOverviewItem) {
+      if (row.stateCode === 'watchers_restart_paused') return Boolean(paused?.length)
+      return row.target.kind !== 'conversation' || sessions.has(row.target.conversationId)
+    }
+    const items = snapshot.items.filter(visible).map(row => {
+      if (row.stateCode !== 'watchers_restart_paused' || !paused || paused.length === snapshot.restartPausedWatchers?.count) return row
+      return { ...row, stateLabel: `重启待恢复盯盘（${paused.length} 项）`,
+        title: `工作台冷重启已暂停 ${paused.length} 条未过期盯盘/会话跟进` }
+    })
+    return {
+      ...snapshot, items, attentionCount: items.filter(row => row.section === 'attention').length,
+      archivedRecent: snapshot.archivedRecent?.filter(visible),
+      restartPausedWatchers: paused && { items: paused, count: paused.length },
+    }
+  })
   const overviewLoading = shallowRef(false)
   const overviewError = shallowRef('')
   const overviewStale = computed(() => Boolean(overviewError.value && overviewSnapshot.value))
@@ -67,18 +91,19 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     for (const [conversationId, receipt] of Object.entries(deps.pendingReceipts())) {
       if (rows.some(row => row.target.kind === 'conversation' && row.target.conversationId === conversationId
         && row.target.requestId === receipt.requestId)) continue
-      const conversation = deps.catalog.value?.conversations.find(row => row.id === conversationId)
+      const conversation = overviewSessions.value.get(conversationId)
       if (!conversation || (receipt.projectId && !names.has(receipt.projectId))) continue
       const assistant = snapshot.bots.find(row => row.id === (receipt.assistantId || conversation.ownerId))
       const channel = deps.catalog.value?.catalog.channels.find(row => row.id === conversation.ownerId)
       const recordedAt = receipt.createdAt ?? conversation.createdAt ?? snapshot.generatedAt
       rows.push({
+        reminderIds: [`local:receipt:${conversationId}:${receipt.requestId}`],
         id: `local:receipt:${conversationId}:${receipt.requestId}`, section: 'attention',
         kind: channel ? 'channel' : 'conversation', stateCode: 'receipt', stateLabel: '受理待核对', tone: 'attention',
         title: conversation.title || '本轮任务受理回执', description: '回到原会话核对该次受理请求。',
         context: `原请求 ${receipt.requestId}`,
         botId: assistant?.id ?? null, botName: assistant?.name ?? '接手助手', botProfile: assistant?.profile ?? null,
-        ownerId: conversation.ownerId, ownerName: channel?.settings.name ?? null,
+        ownerId: conversation.ownerId, ownerName: channel?.settings.name ?? conversation.title,
         projectId: receipt.projectId ?? null, projectName: names.get(receipt.projectId ?? '') ?? null,
         host: '宿主待核对', updatedAt: recordedAt, sortTime: recordedAt, actionLabel: '核对原请求',
         target: { kind: 'conversation', conversationId, roundId: null, jobId: null, requestId: receipt.requestId, state: 'receipt' },
@@ -91,7 +116,8 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
       const row = rows[index]
       if (row?.target.kind !== 'conversation' || (row.section === 'attention' && row.stateCode !== 'answer')) continue
       rows[index] = {
-        ...row, section: 'attention', stateCode: 'stop', stateLabel: '停止待核对', tone: 'attention',
+        ...row, reminderIds: [`local:stop:${id}:${jobId}`],
+        section: 'attention', stateCode: 'stop', stateLabel: '停止待核对', tone: 'attention',
         description: '请从原轮核对停止结果。', actionLabel: '查看停止记录',
         target: { ...row.target, state: 'stop', questionId: undefined }, localOnly: true,
       }
@@ -103,9 +129,23 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
   })
 
   const attentionItems = computed(() => overviewItems.value.filter(item => item.section === 'attention'))
+  const reminderItems = computed(() => {
+    const dismissedLocal = new Set(overviewSnapshot.value?.dismissedLocalReminderIds)
+    return attentionItems.value.flatMap(row => {
+      const ids = row.reminderIds
+      if (!ids) return [row] // Older services support viewing only.
+      if (!ids.length || (row.localOnly && dismissedLocal.has(ids[0]!))) return []
+      if (row.stateCode !== 'watchers_restart_paused') return [row]
+      return [{
+        ...row, stateLabel: `重启待恢复盯盘（${ids.length} 项）`,
+        title: `工作台冷重启已暂停 ${ids.length} 条未过期盯盘/会话跟进`,
+      }]
+    })
+  })
   const overviewTotalAttention = computed(() => overviewSnapshot.value ? attentionItems.value.length : null)
-  const interruptedAttention = computed(() => new Set(overviewItems.value.flatMap(row =>
-    row.stateCode === 'interrupted' && row.target.kind === 'conversation' ? [row.target.jobId] : [])))
+  const busyOverviewSessions = computed(() => new Set(overviewItems.value.flatMap(row =>
+    row.target.kind === 'conversation' && ['queued', 'preparing', 'running', 'answer', 'stop', 'receipt'].includes(row.stateCode)
+      ? [row.target.conversationId] : [])))
 
   function clearOverviewRead() {
     overviewReader?.abort()
@@ -116,6 +156,7 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
 
   function resetOverviewFilters() {
     overviewFilters.value = { bot: 'all', project: 'all', kind: 'all' }
+    recentTab.value = 'active'
   }
 
   function refreshOverview(force = false): Promise<void> {
@@ -127,13 +168,13 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     overviewLoading.value = true
     overviewRead = getBotOverview(signal).then(async data => {
       if (reader.signal.aborted) return
-      overviewSnapshot.value = data
+      lastBotOverview.value = data
       overviewError.value = ''
       await deps.reconcileOverviewReceipts(data, signal)
     }).catch(cause => {
       if (reader.signal.aborted) return
       if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
-        overviewSnapshot.value = undefined
+        lastBotOverview.value = undefined
         resetOverviewFilters()
         triageOpen.value = false
       }
@@ -159,6 +200,7 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     if (saved) {
       overviewFilters.value = saved.filters
       triageOpen.value = saved.triageOpen
+      recentTab.value = saved.recentTab ?? 'active'
     }
     const query = route.query.section
     const section = query === 'attention' || query === 'running' || query === 'recent' ? query : undefined
@@ -167,7 +209,7 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     if (expired.value || route.fullPath !== path || window.history.state?.position !== position || !deps.overviewRef.value) return
     if (saved) {
       window.history.replaceState({ ...window.history.state, botOverview: undefined }, '')
-      deps.overviewRef.value?.focusPosition(saved.section, saved.trigger, saved.scroll)
+      deps.overviewRef.value?.focusPosition(saved.section, saved.trigger, saved)
     } else if (query === 'restart-watchers') {
       deps.overviewRef.value?.focusPosition(undefined, 'bot-overview-restart-watchers')
     } else if (section) deps.overviewRef.value?.focusPosition(section)
@@ -186,30 +228,41 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
 
   async function openOverviewTarget(target: BotOverviewTarget, trigger: string, section?: BotOverviewSection) {
     const saved: OverviewPosition = {
-      filters: { ...overviewFilters.value }, scroll: deps.overviewRef.value?.readScroll() ?? 0,
-      section, trigger, triageOpen: triageOpen.value,
+      filters: { ...overviewFilters.value }, ...(deps.overviewRef.value?.readScroll() ?? { scroll: 0 }),
+      section, trigger, triageOpen: triageOpen.value, recentTab: recentTab.value,
     }
     window.history.replaceState({ ...window.history.state, botOverview: saved }, '')
     rememberOverviewPosition(saved)
     await router.push(overviewDestination(target))
   }
 
-  const lifecycle = useBotLifecycleActions(() => refreshOverview())
+  const lifecycle = useBotLifecycleActions(refreshChangedOverview)
 
   async function dismissAttention(id: string) {
+    const conversationId = deps.selected.value
     const ok = await lifecycle.dismissAttentionItem(id)
-    if (!ok && lifecycle.lifecycleError.value && deps.selected.value) {
-      deps.errors[deps.selected.value] = lifecycle.lifecycleError.value
+    if (!ok && lifecycle.lifecycleError.value && conversationId) {
+      deps.errors[conversationId] = lifecycle.lifecycleError.value
     }
+    return ok
   }
 
   onScopeDispose(() => {
     disposed = true
     clearOverviewRead()
   })
-  useEventListener(window, 'online', () => { void refreshOverview(); void deps.refreshCatalog() })
-  useEventListener(document, 'visibilitychange', () => { if (!document.hidden) void refreshOverview() })
-  useRealtimeTopic(['bots:overview', 'queue', 'directory'], () => { void refreshOverview() })
+  async function refreshDirectoryAndOverview() {
+    if (disposed || expired.value || document.hidden) return
+    await Promise.all([deps.refreshCatalog(), refreshChangedOverview()])
+  }
+
+  const syncDirectory = useDebounceFn(refreshDirectoryAndOverview, 60, { maxWait: 350 })
+  useEventListener(window, 'online', refreshDirectoryAndOverview)
+  useEventListener(document, 'visibilitychange', refreshDirectoryAndOverview)
+  useRealtimeTopic(['bots:overview', 'queue', 'directory'], event => {
+    if (event.topic === 'directory' || event.type === 'resync') void syncDirectory()
+    else void refreshOverview()
+  }, { includeResync: true })
 
   return {
     isOverview,
@@ -221,8 +274,12 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     triageOpen,
     overviewItems,
     attentionItems,
+    reminderItems,
     overviewTotalAttention,
-    interruptedAttention,
+    overviewSessions,
+    busyOverviewSessions,
+    recentTab,
+    refreshDirectoryAndOverview,
     clearOverviewRead,
     resetOverviewFilters,
     refreshOverview,

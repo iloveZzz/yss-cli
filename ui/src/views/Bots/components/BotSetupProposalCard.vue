@@ -9,7 +9,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Textarea } from '@/components/ui/textarea'
 import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
 import { errorMessage } from '@/services/workbench'
-import { agentHostLabels } from '@/services/workbench-platform'
+import { botRuntimeLabel } from './bot-runtime-label'
 import {
   applyBotSetupProposal,
   botProfiles,
@@ -18,6 +18,7 @@ import {
   retryBotSetupReceipt,
   type AppliedSetupEntity,
   type BotSetupProposal,
+  type BotRuntime,
   type SetupOperation,
 } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
@@ -25,6 +26,7 @@ import BotAvatarPicker from './BotAvatarPicker.vue'
 
 const props = defineProps<{
   proposal: BotSetupProposal
+  guideRuntime?: BotRuntime
   readOnly?: boolean
 }>()
 
@@ -33,6 +35,15 @@ const emit = defineEmits<{
   openEntity: [entity: AppliedSetupEntity]
   fillDraft: [text: string]
 }>()
+
+const differsFromGuide = computed(() => {
+  const current = props.guideRuntime
+  if (!current || !['pending', 'stale'].includes(props.proposal.status)) return false
+  return props.proposal.operations.some(op => op.kind === 'create_assistant' && (
+    op.runtime?.host !== current.host || op.runtime.model?.provider !== current.model?.provider ||
+    op.runtime.model?.id !== current.model?.id || op.runtime.thinkingLevel !== current.thinkingLevel
+  ))
+})
 
 const drawerId = useId()
 const expanded = ref(false)
@@ -101,10 +112,9 @@ function opSubtitle(op: SetupOperation): string {
   if (op.kind === 'create_assistant') {
     const profileLabel = botProfiles[op.profile ?? 'custom']?.label ?? op.profile ?? '自定义'
     const perm = op.permission === 'requestEdit' ? '可申请本轮编辑' : '仅只读（默认）'
-    const host = op.runtime ? agentHostLabels[op.runtime.host] : '默认宿主'
-    const model = op.runtime?.model ? ` · ${op.runtime.model.provider} / ${op.runtime.model.id}` : ''
+    const runtime = op.runtime ? botRuntimeLabel(op.runtime) : '默认宿主'
     const dirs = op.projectFolders?.length ? ` · 预设目录 ${op.projectFolders.length} 项（待核对关闭）` : ''
-    return `${op.title ? op.title + ' · ' : ''}${profileLabel} · ${host}${model} · ${perm}${dirs}`
+    return `${op.title ? op.title + ' · ' : ''}${profileLabel} · ${runtime} · ${perm}${dirs}`
   }
   if (op.kind === 'update_assistant') {
     const changes: string[] = []
@@ -361,6 +371,10 @@ async function handleRetryReceipt() {
 
     <p class="mt-2 text-sm font-medium">{{ proposal.summary }}</p>
 
+    <p v-if="differsFromGuide" role="status" class="mt-2 rounded bg-muted px-2.5 py-2">
+      顶部选择与本提案不同。确认应用将使用卡片中的 Agent 和模型。如需使用顶部选择，请重新生成提案。
+    </p>
+
     <!-- Advisory notes (unready host / skill drift) -->
     <div v-if="proposal.advisoryNotes.length" class="mt-2 rounded border border-border/70 bg-muted/40 p-2 text-muted-foreground">
       <p v-for="(note, idx) in proposal.advisoryNotes" :key="idx">{{ note }}</p>
@@ -413,7 +427,7 @@ async function handleRetryReceipt() {
           <BotAvatar v-if="op.kind === 'create_assistant' && op.avatar" :avatar="op.avatar" :size="24" />
           <div class="min-w-0 flex-1">
             <div class="font-medium">{{ idx + 1 }}. {{ opTitle(op) }}</div>
-            <div class="text-muted-foreground">{{ opSubtitle(op) }}</div>
+            <div class="text-muted-foreground [overflow-wrap:anywhere]">{{ opSubtitle(op) }}</div>
           </div>
         </div>
         <div v-if="expanded" class="mt-2 space-y-1 border-t border-border/50 pt-1.5 text-muted-foreground">
@@ -582,6 +596,9 @@ async function handleRetryReceipt() {
             </div>
 
             <div v-if="item.included" class="grid gap-3 p-3 sm:p-4">
+              <p v-if="item.op.kind === 'create_assistant' && item.op.runtime" class="text-muted-foreground [overflow-wrap:anywhere]">
+                {{ botRuntimeLabel(item.op.runtime) }}
+              </p>
               <div v-if="'name' in item.op" class="grid gap-1">
                 <Label :for="`${drawerId}-name-${idx}`">名称</Label>
                 <Input :id="`${drawerId}-name-${idx}`" size="mini" :model-value="item.op.name ?? ''" @update:model-value="handleRenameOp(idx, String($event))" />

@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
+import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { ArrowUpRight, Bell, BellOff, Building2, CircleAlert, MessageSquare, Radio, RotateCcw } from '@lucide/vue'
 import type { RouteLocationRaw } from 'vue-router'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { dateLabel, errorMessage } from '@/services/workbench'
-import { markBotWatcherRead, type BotOverviewItem } from '@/services/workbench-bots'
+import { dismissBotReminders, markBotWatcherRead, type BotOverviewItem } from '@/services/workbench-bots'
 import { overviewDestination } from '@/domains/bot'
 
 const { items, total, loading, error, stale, readOnly, navigate, refresh, refreshAfterChange } = defineProps<{
@@ -54,14 +56,61 @@ const groups = computed(() => {
 const visibleGroups = computed(() => groups.value.filter(group => group.rows.length && (filter.value === 'all' || group.id === filter.value)))
 const visibleRows = computed(() => visibleGroups.value.flatMap(group => group.rows))
 
+const selected = ref(new Set<string>())
+const confirming = shallowRef<BotOverviewItem[]>([])
+const clearing = shallowRef(false)
+const busy = computed(() => Boolean(clearing.value || markingId.value || navigatingId.value))
+const selectable = computed(() => !readOnly && visibleRows.value.length > 0
+  && visibleRows.value.every(row => row.reminderIds?.length))
+const selectionState = computed(() => !selected.value.size ? false
+  : selected.value.size === visibleRows.value.length ? true : 'indeterminate')
+const categoryLabel = computed(() => groups.value.find(group => group.id === filter.value)?.label ?? '全部')
+
+// A replacement event for the same task must not inherit the old checkbox.
+function rowKey(row: BotOverviewItem) {
+  return row.reminderIds?.join(',') || row.id
+}
+
+watch(visibleRows, rows => {
+  const keys = new Set(rows.map(rowKey))
+  for (const key of selected.value) if (!keys.has(key)) selected.value.delete(key)
+})
+
+function selectAll(checked: boolean | 'indeterminate') {
+  selected.value = new Set(checked === true ? visibleRows.value.map(rowKey) : [])
+}
+
+async function clearReminders(rows: BotOverviewItem[]) {
+  if (readOnly || busy.value || !rows.length) return
+  const ids = rows.flatMap(row => row.reminderIds ?? [])
+  confirming.value = []
+  clearing.value = true
+  actionError.value = ''
+  try {
+    await dismissBotReminders(ids)
+    selected.value.clear()
+    await refreshAfterChange()
+    await nextTick()
+    if (open.value) (document.getElementById('bot-reminder-filter-' + filter.value) ?? heading.value)?.focus()
+  } catch (cause) {
+    actionError.value = errorMessage(cause)
+    if (list.value) list.value.scrollTop = 0
+  } finally {
+    clearing.value = false
+  }
+}
+
 function selectFilter(value: unknown) {
   if (value !== 'all' && !groups.value.some(group => group.id === value)) return
+  if (value !== filter.value) selected.value.clear()
   filter.value = String(value)
   if (list.value) list.value.scrollTop = 0
 }
 
 function changeOpen(value: boolean) {
   open.value = value
+  selected.value.clear()
+  confirming.value = []
   if (value) {
     restoreTrigger = true
     filter.value = 'all'
@@ -100,13 +149,13 @@ function sourceLabel(row: BotOverviewItem) {
 }
 
 async function openSource(row: BotOverviewItem) {
-  if (navigatingId.value || markingId.value) return
+  if (busy.value) return
   navigatingId.value = row.id
   actionError.value = ''
   try {
     if (await navigate(destination(row))) {
       restoreTrigger = false
-      open.value = false
+      changeOpen(false)
     } else actionError.value = '暂时无法打开来源，请先核对当前会话的草稿。'
   } catch (cause) {
     actionError.value = errorMessage(cause)
@@ -116,7 +165,7 @@ async function openSource(row: BotOverviewItem) {
 }
 
 async function markRead(id: string) {
-  if (!id || readOnly || markingId.value || navigatingId.value) return
+  if (!id || readOnly || busy.value) return
   const previousFocus = document.activeElement
   const index = visibleRows.value.findIndex(row => watcherId(row) === id)
   markingId.value = id
@@ -173,6 +222,32 @@ async function markRead(id: string) {
         </ToggleGroupItem>
       </ToggleGroup>
 
+      <div v-if="selectable" class="bot-reminders-tools">
+        <label>
+          <Checkbox :model-value="selectionState" :disabled="busy" aria-label="全选" @update:model-value="selectAll" />
+          全选
+        </label>
+        <Button type="button" variant="ghost" size="sm" :disabled="busy || !selected.size"
+          @click="clearReminders(visibleRows.filter(row => selected.has(rowKey(row))))">
+          清理选中（{{ selected.size }}）
+        </Button>
+        <Button type="button" variant="outline" size="sm" :disabled="busy" @click="confirming = [...visibleRows]">
+          {{ filter === 'all' ? '清理全部' : '清理本类' }}
+        </Button>
+      </div>
+      <Dialog :open="confirming.length > 0" @update:open="value => { if (!value) confirming = [] }">
+        <DialogContent class="sm:max-w-sm" :show-close-button="false">
+          <DialogHeader>
+            <DialogTitle>确定清理{{ categoryLabel }} {{ confirming.length }} 条提醒吗？</DialogTitle>
+            <DialogDescription>清理后不再显示这些提醒，原会话、任务和订阅状态不受影响。</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" @click="confirming = []">取消</Button>
+            <Button type="button" :disabled="busy || readOnly" @click="clearReminders(confirming)">确认清理</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <div ref="list" class="bot-reminders-scroll" role="region" aria-label="当前提醒" :aria-busy="loading">
         <LoadingSkeleton v-if="loading && total === null && !error" variant="text" :rows="3" label="正在读取系统提醒" />
         <div v-if="error" class="bot-reminders-feedback" role="status">
@@ -195,7 +270,10 @@ async function markRead(id: string) {
             <component :is="group.icon" :size="15" aria-hidden="true" />{{ group.title }}
           </h3>
           <TransitionGroup name="bot-reminder-row" tag="ul" class="bot-reminders-list" role="list">
-            <li v-for="row in group.rows" :key="row.id" class="bot-reminders-row">
+            <li v-for="row in group.rows" :key="rowKey(row)" class="bot-reminders-row">
+              <Checkbox v-if="selectable" class="bot-reminders-check" :aria-label="'选择提醒：' + row.title"
+                :model-value="selected.has(rowKey(row))" :disabled="busy"
+                @update:model-value="checked => checked ? selected.add(rowKey(row)) : selected.delete(rowKey(row))" />
               <div class="bot-reminders-row-heading">
                 <h4>{{ row.title }}</h4>
                 <span class="bot-overview-status" :data-tone="row.tone">{{ row.stateLabel }}</span>
@@ -207,11 +285,11 @@ async function markRead(id: string) {
               </div>
               <div class="bot-reminders-row-actions">
                 <Button :id="'bot-reminder-source-' + row.id" type="button" size="sm" variant="ghost"
-                  class="bot-reminders-source" :disabled="Boolean(navigatingId || markingId)" @click="openSource(row)">
+                  class="bot-reminders-source" :disabled="busy" @click="openSource(row)">
                   {{ navigatingId === row.id ? '正在打开…' : sourceLabel(row) }}<ArrowUpRight :size="14" aria-hidden="true" />
                 </Button>
                 <Button v-if="watcherId(row) && !readOnly" type="button" size="sm" variant="ghost"
-                  :data-reminder-read="watcherId(row)" :disabled="Boolean(navigatingId || markingId)" @click="markRead(watcherId(row))">
+                  :data-reminder-read="watcherId(row)" :disabled="busy" @click="markRead(watcherId(row))">
                   {{ markingId === watcherId(row) ? '正在标记…' : '标记已阅' }}
                 </Button>
               </div>

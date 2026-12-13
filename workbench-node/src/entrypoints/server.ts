@@ -1,3 +1,4 @@
+import { preparePersonalMemoryUpgrade } from '../contexts/bot-cognition/index.js'
 import { randomBytes } from 'node:crypto'
 import { unlinkSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -78,7 +79,15 @@ export async function startServer(
   readLocal(join(assetDir, 'index.html'), 1024 * 1024)
 
   const lifetime = new ServiceLifetime(options.cleanupTimeoutMs)
-  const store = WorkbenchStore.open(dataDir, initialize, expectedId)
+  const store = WorkbenchStore.open(dataDir, initialize, expectedId, true)
+  let archive
+  try {
+    archive = await preparePersonalMemoryUpgrade(store, build.version)
+    store.completeSchemaUpgrade()
+  } catch (error) {
+    store.close()
+    throw error
+  }
   lifetime.add('store', () => { store.close() })
 
   const services = composeWorkbenchServices(store, {
@@ -96,7 +105,7 @@ export async function startServer(
   lifetime.add('unit-of-work', () => { unitOfWork.close() })
 
   try {
-    await services.migratePersonalMemory()
+    await services.migratePersonalMemory(archive)
   } catch (error) {
     unitOfWork.close()
     store.close()

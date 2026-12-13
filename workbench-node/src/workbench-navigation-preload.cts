@@ -53,6 +53,8 @@ contextBridge.exposeInMainWorld('yssDesktopNavigation', {
     ipcRenderer.invoke('yss:desktop-window-set-always-on-top', value) as Promise<DesktopWindowState | null>,
   titleBarDoubleClick: () =>
     ipcRenderer.invoke('yss:desktop-window-titlebar-dblclick') as Promise<{ ok: boolean }>,
+  chooseProjectDirectory: () =>
+    ipcRenderer.invoke('yss:desktop-choose-project-directory') as Promise<string | null>,
   listProjectOpenApps: () =>
     ipcRenderer.invoke('yss:desktop-project-apps') as Promise<DesktopOpenApp[]>,
   openProjectDirectory: (appId: string, directory: string) =>

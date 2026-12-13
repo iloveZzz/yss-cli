@@ -249,7 +249,7 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
     let reconcileTimer: ReturnType<typeof setTimeout> | undefined
     let request: Promise<void> | undefined
     let newest = 0
-    let pendingReconcileCursor = 0
+    let readingThrough = 0
     const questions = new Map<number, WorkbenchFeedbackReceipt>()
     let plan: { key: string; receipt: WorkbenchFeedbackReceipt } | undefined
     let result: WorkbenchFeedbackReceipt | undefined
@@ -271,7 +271,16 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
     }, { once: true })
 
     function refresh(): Promise<void> {
+      // A read already in flight may predate the last input request. The host
+      // can stay silent until the user answers, so don't lose that refresh.
+      if (request && readingThrough < newest) {
+        const target = newest
+        return request.then(() => {
+          if (!signal.aborted && readingThrough < target) return refresh()
+        })
+      }
       request ??= (async () => {
+        readingThrough = newest
         const results = await Promise.allSettled([
           getBotMessages(owner, jobId, undefined, signal),
           getBotTrace(owner, jobId, signal),
@@ -308,16 +317,10 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
     activeRefresh = refresh
 
     function scheduleReconcile(delayMs = 260) {
-      pendingReconcileCursor = Math.max(pendingReconcileCursor, newest)
       if (reconcileTimer !== undefined || signal.aborted) return
       reconcileTimer = setTimeout(() => {
         reconcileTimer = undefined
-        const expected = pendingReconcileCursor
-        void refresh().then(() => {
-          if (!signal.aborted && expected < pendingReconcileCursor) {
-            scheduleReconcile(260)
-          }
-        })
+        void refresh()
       }, delayMs)
     }
 

@@ -66,6 +66,7 @@ function lightboxIndexFor(item: ToolScreenshotItem): number {
 const command = computed(() => props.row.kind === 'command')
 const running = computed(() => activityRunning(props.row))
 const state = computed(() => {
+  if (props.row.status === 'waitingInput') return props.terminal ? '已中断' : '待你答复'
   if (running.value || props.row.status === 'pending')
     return props.terminal ? '已中断' : running.value ? '执行中' : '等待执行'
   if (props.row.status === 'canceled' || props.row.status === 'cancelled') return '已停止'

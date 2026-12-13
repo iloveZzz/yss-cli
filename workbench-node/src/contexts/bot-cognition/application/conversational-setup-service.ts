@@ -14,7 +14,8 @@ import {
   assertNoMemorySecrets,
   type BotMemoryFactsService,
 } from '../infrastructure/bot-memory-facts.js'
-import { getDefaultAgentRuntimeRegistry, type NormalizedModelListResult } from '../../agent-runtime/index.js'
+import { resolveSetupRuntime, sameSetupRuntime } from './setup-runtime.js'
+import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { isProtectedFileName } from '../../../kernel/paths.js'
 import { recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
 import { MAX_SKILL_INDEX_BYTES, PROFILE_INSTRUCTIONS, formatSkillPointerIndexBlock } from './memory-context-compiler.js'
@@ -44,6 +45,7 @@ import {
   type SetupActorContext,
   type SetupInFlightChecker,
   type SetupOperation,
+  type SetupRuntime,
   type SetupProposalStatus,
   type StoredBotConfigSnapshot,
   type StoredBotSetupProposal,
@@ -445,7 +447,8 @@ export class BotConversationalSetupService {
     options: {
       actor?: SetupActorContext
       shapingOnlyAssistantId?: string | null
-      fromScenario?: boolean
+      guideRuntime?: SetupRuntime
+      guideProposal?: StoredBotSetupProposal
     } = {},
   ): Promise<{
     summary: string
@@ -529,8 +532,20 @@ export class BotConversationalSetupService {
     const visibleProjects = new Map(this.listVisibleProjects(options.actor?.allowedProjectIds).map(p => [String(p.id), p]))
     await this.bundleProfiles?.ensureCatalog().catch(() => null)
     const discoveredSkills = this.discoverVisibleSkillsMap(options.actor?.allowedProjectIds)
-    const runtimes = await this.probeAvailableRuntimes()
-    const runtimeByHost = new Map(runtimes.hosts.map(h => [h.host, h]))
+    const creates = operations.filter(op => op.kind === 'create_assistant')
+    let creationRuntime: SetupRuntime | undefined
+    if (creates.length && options.guideProposal?.sessionKind === 'setup_guide') {
+      // Even a renamed or reduced batch must use the reviewed card, never today's toolbar.
+      const pinned = options.guideProposal.operations.find(op => op.kind === 'create_assistant')?.runtime
+      if (!pinned || (getDefaultAgentRuntimeRegistry().requiresExplicitModel(pinned.host) && !pinned.model) ||
+          creates.some(op => !op.runtime || !sameSetupRuntime(op.runtime, pinned))) {
+        throw new WorkbenchError('INVALID_INPUT', '提案缺少已确认的模型或选择已变化，请核对顶部设置并重新生成提案。', 400)
+      }
+      creationRuntime = await resolveSetupRuntime(this.store.directory, pinned)
+    } else if (creates.length && options.guideRuntime) {
+      // A live guide turn or scenario has already verified its selection before reaching this point.
+      creationRuntime = options.guideRuntime
+    }
 
     const activeAssistantNames = new Set(
       catalog.assistants.filter(a => a.archived !== true).map(a => String(asObject(a.settings).name ?? '').trim().toLowerCase()),
@@ -555,27 +570,15 @@ export class BotConversationalSetupService {
     const inFlightTargets: string[] = []
     const targetRevisions: Record<string, number> = {}
 
-    type Runtime = NonNullable<Extract<SetupOperation, { kind: 'create_assistant' }>['runtime']>
-    let miniMaxModels: Promise<NormalizedModelListResult> | undefined
-    const validateRuntime = async (rt: Runtime | undefined, idx: number): Promise<Runtime> => {
+    let runtimeProbe: ReturnType<BotConversationalSetupService['probeAvailableRuntimes']> | undefined
+    const validateRuntime = async (rt: SetupRuntime | undefined, idx: number): Promise<SetupRuntime> => {
+      runtimeProbe ??= this.probeAvailableRuntimes()
+      const runtimes = await runtimeProbe
       const effective = rt ?? runtimes.defaultRuntime
       if (effective.host === 'mcode') {
-        if (!options.fromScenario) {
-          throw new WorkbenchError('INVALID_INPUT', 'MiniMax Code 仅可用于场景模板新建的普通助手。', 400)
-        }
-        const model = effective.model
-        if (!model) {
-          throw new WorkbenchError('INVALID_INPUT', '请先为 MiniMax Code 选择服务商和模型。', 400)
-        }
-        miniMaxModels ??= getDefaultAgentRuntimeRegistry().listModels('mcode', { dataDir: this.store.directory })
-        const { models, message } = await miniMaxModels
-        const choice = models.find(item => item.provider === model.provider && item.id === model.id)
-        if (!choice || (effective.thinkingLevel && !choice.levels?.includes(effective.thinkingLevel))) {
-          throw new WorkbenchError('INVALID_INPUT', message || 'MiniMax Code 的模型或推理档位不可用，请重新选择。', 400)
-        }
-        return effective
+        throw new WorkbenchError('INVALID_INPUT', '请在「用对话搭建」顶部选择 MiniMax Code 来新建普通助手。', 400)
       }
-      const hostInfo = runtimeByHost.get(effective.host)
+      const hostInfo = runtimes.hosts.find(h => h.host === effective.host)
       if (!hostInfo) {
         throw new WorkbenchError('INVALID_INPUT', `子操作 #${idx + 1}：不支持的宿主「${effective.host}」，合法候选：pi、dsh。`, 400)
       }
@@ -691,7 +694,7 @@ export class BotConversationalSetupService {
         if (activeAssistantNames.has(lower) || batchCreatedAssistants.has(lower)) {
           throw new WorkbenchError('CONFLICT', `子操作 #${i + 1}：助手名称「${op.name}」与在用助手或同批次新建助手重名，请使用唯一名称。`, 409)
         }
-        const effectiveRuntime = await validateRuntime(op.runtime, i)
+        const effectiveRuntime = creationRuntime ?? await validateRuntime(op.runtime, i)
         const resolvedSkills = validateSkills(op.skills, i, op.profile)
         if (op.projectBindingId && !visibleProjects.has(op.projectBindingId)) {
           throw new WorkbenchError('FORBIDDEN', `子操作 #${i + 1}：工程「${op.projectBindingId}」不存在、已停用或当前账号无 view 权。`, 403)
@@ -904,17 +907,25 @@ export class BotConversationalSetupService {
     params: {
       conversationId: string
       jobId: string
-      sessionKind: 'setup_guide' | 'conversation'
       rawInput: unknown
       actor?: SetupActorContext
       shapingOnlyAssistantId?: string | null
-    },
+    } & (
+      | { sessionKind: 'setup_guide', guideRuntime: SetupRuntime }
+      | { sessionKind: 'conversation' }
+    ),
   ): Promise<StoredBotSetupProposal> {
     const dryRun = await this.dryRunProposal(params.rawInput, {
       actor: params.actor,
       shapingOnlyAssistantId: params.shapingOnlyAssistantId,
-      fromScenario: params.sessionKind === 'setup_guide' && params.jobId.startsWith('scenario:'),
+      guideRuntime: params.sessionKind === 'setup_guide' ? params.guideRuntime : undefined,
     })
+    if (params.sessionKind === 'setup_guide') {
+      const session = this.setupRepo.findGuide(params.conversationId)
+      if (!session || session.status === 'cleared') {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '搭建会话已切换，请在当前会话中重试。', 409)
+      }
+    }
     const now = new Date().toISOString()
     const proposal: StoredBotSetupProposal = {
       id: newId(),
@@ -1084,17 +1095,22 @@ export class BotConversationalSetupService {
       throw new WorkbenchError('CONCURRENT_CHANGE', `提案已过期需微调：${staleReasons.join('；')}`, 409)
     }
 
+    // Model discovery can outlive the open card or a simultaneous edit in another window.
+    const cardChanged = () => {
+      const latest = this.getProposal(proposal.id)
+      return latest.status !== proposal.status || latest.updatedAt !== proposal.updatedAt
+    }
     // Re-run full dry-run validation on effectiveOperations (TOCTOU names, folders, projects, skills, secrets)
     let dryRun: Awaited<ReturnType<BotConversationalSetupService['dryRunProposal']>>
     try {
       dryRun = await this.dryRunProposal(
         { summary: proposal.summary, operations: effectiveOperations },
-        { actor, fromScenario: proposal.sessionKind === 'setup_guide' && proposal.jobId.startsWith('scenario:') },
+        { actor, guideProposal: proposal },
       )
     } catch (err) {
       if (err instanceof WorkbenchError && (err.status === 409 || err.status === 404 || err.status === 403 || err.status === 400)) {
         // Only flip to stale if this was not a pure validation mistake inside user's tweak drawer, or if dependency vanished
-        if (!input.operationsOverride) {
+        if (!input.operationsOverride && !cardChanged()) {
           const staleUpdated: StoredBotSetupProposal = {
             ...proposal,
             status: 'stale',
@@ -1109,6 +1125,9 @@ export class BotConversationalSetupService {
       throw err
     }
 
+    if (cardChanged() || this.loadCatalog().version !== catalog.version) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '提案或助手目录已变化，请刷新后再核对。', 409)
+    }
     if (dryRun.requiresRiskAck && !input.riskAcknowledged) {
       throw new WorkbenchError(
         'CONFLICT',
@@ -1182,7 +1201,8 @@ export class BotConversationalSetupService {
       if (op.kind === 'create_assistant') {
         const aid = newId()
         const fid = resolveFolderId(op.folderId, op.folderName) ?? null
-        const rt = op.runtime ?? { host: 'pi', model: null }
+        const rt = op.runtime
+        if (!rt) throw new WorkbenchError('INVALID_INPUT', '新助手缺少 Agent 设置，请重新生成提案。', 400)
         const conv = freshConversation(aid, '新话题', rt)
         const convId = String(conv.id)
         if (op.suggestedPrompts && op.suggestedPrompts.length > 0) {

@@ -7,7 +7,7 @@ import { object, privateDir, unavailable } from './profile.js'
 type Row = Record<string, unknown>
 type Pending = { resolve: (row: Row) => void, reject: (error: Error) => void, timer: NodeJS.Timeout }
 
-export function connect(exe: string, root: string, profile: string, signal?: AbortSignal) {
+export function connect(exe: string, root: string, profile: string, signal?: AbortSignal, analysis = false) {
   signal?.throwIfAborted()
   const cwd = privateDir(join(root, 'workspace'))
   const proc = spawn(exe, ['acp', '--no-ptc'], {
@@ -20,6 +20,7 @@ export function connect(exe: string, root: string, profile: string, signal?: Abo
   })
   let next = 0
   let ended = false
+  let denied: WorkbenchError | undefined
   let session = ''
   let onUpdate: ((row: Row) => void) | undefined
   const pending = new Map<number, Pending>()
@@ -48,6 +49,14 @@ export function connect(exe: string, root: string, profile: string, signal?: Abo
     try {
       const msg = object(JSON.parse(line))
       if (typeof msg.method === 'string') {
+        if (analysis) {
+          const update = object(object(msg.params).update)
+          if (msg.id != null || msg.method === 'session/request_permission' ||
+              ['tool_call', 'tool_call_update'].includes(String(update.sessionUpdate))) {
+            denied = new WorkbenchError('FORBIDDEN', '记忆分析检测到工具或权限请求，已丢弃结果。', 403)
+            return stop(denied)
+          }
+        }
         // Never provide terminal/fs capabilities or blanket native approvals.
         if (msg.id != null) {
           write(msg.method === 'session/request_permission'
@@ -72,6 +81,7 @@ export function connect(exe: string, root: string, profile: string, signal?: Abo
   })
   function rpc(method: string, params: Row, timeout = 15_000) {
     return new Promise<Row>((resolve, reject) => {
+      if (denied) return reject(denied)
       if (ended || !proc.stdin.writable) return reject(disconnected())
       const id = ++next
       const timer = setTimeout(() => {
@@ -113,6 +123,7 @@ export function connect(exe: string, root: string, profile: string, signal?: Abo
     pid: proc.pid, cwd, rpc, initialize, close,
     listen(id: string, fn: (row: Row) => void) { session = id; onUpdate = fn },
     unlisten() { onUpdate = undefined },
+    assertNoTools() { if (denied) throw denied },
     fail: stop,
   }
 }

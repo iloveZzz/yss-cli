@@ -30,7 +30,13 @@ export interface DistillRawCandidate {
   sourceExcerpt?: string
 }
 
-export interface StoredDistillRun {
+export interface AnalysisDetails {
+  analysis?: { host: string, provider: string, model: string }
+  failureCode?: string
+  targetDigest?: string
+}
+
+export interface StoredDistillRun extends AnalysisDetails {
   id: string
   targetKind: DistillTargetKind
   targetId: string
@@ -42,6 +48,7 @@ export interface StoredDistillRun {
   skippedLiveStateCount: number
   blockedSecretCount: number
   invalidSourceCount?: number
+  excluded?: { otherModel: number, unknown: number, obsolete: number }
   coverage?: HandoffCoverage
   degradedPersonalOnly: boolean
   notice: string
@@ -89,7 +96,7 @@ export interface TidyOperation {
   projectId?: string | null
 }
 
-export interface StoredTidyPlan {
+export interface StoredTidyPlan extends AnalysisDetails {
   id: string
   scope: TidyScope
   ownerId: string // assistantId or projectId

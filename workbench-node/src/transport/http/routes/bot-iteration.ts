@@ -8,6 +8,15 @@ import type { BotsRoutesContext } from '../context.js'
 
 export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext): void {
   registerBotHandoffRoutes(app, ctx)
+  app.get('/api/bots/memory-upgrade', ctx.localRead(async request => {
+    const actor = extractActor(request)
+    const view = ctx.sessionView(request.get('authorization'))
+    if ((view?.kind !== 'owner' && view?.kind !== 'local') || actor.delegatedBy ||
+        actor.allowedProjectIds || !actor.hasProjectReportPermission)
+      throw new WorkbenchError('FORBIDDEN', '仅本机所有者可查看升级备份。', 403)
+    request.res?.set('Cache-Control', 'no-store')
+    return ctx.memoryFacts.personalUpgradeSummary()
+  }))
   // === FR-01.5: Local Baseline Metrics (Zero Telemetry) ===
   app.get('/api/bots/baseline-metrics', (request, response) => {
     const actor = extractActor(request)

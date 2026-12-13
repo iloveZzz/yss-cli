@@ -6,12 +6,13 @@ import {
   type BotConversationalSetupService,
   type SetupActorContext,
 } from './conversational-setup-service.js'
+import { runtimeInputSchema, type SetupRuntime } from '../domain/setup-schema.js'
+import { resolveSetupRuntime, sameSetupRuntime } from './setup-runtime.js'
 import type { BotStructuredInputService } from '../infrastructure/bot-structured-input.js'
 import type { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
 import {
   getDefaultAgentRuntimeRegistry,
   startEditServer,
-  type AgentHostKind,
   type EditServerHandle,
 } from '../../agent-runtime/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
@@ -24,11 +25,7 @@ export type SetupGuideStatus = 'idle' | 'running' | 'waitingInput' | 'cleared'
 export interface StoredSetupGuideSession {
   id: string
   status: SetupGuideStatus
-  runtime: {
-    host: AgentHostKind
-    model: { provider: string, id: string } | null
-    thinkingLevel?: string
-  }
+  runtime: SetupRuntime
   draft: string
   activeJobId: string | null
   roundIds: string[]
@@ -81,8 +78,10 @@ export class BotSetupGuideService {
     }
   }
 
-  ensureActiveSessionId(): string {
-    return this.getOrCreateActiveSession(true).id
+  activeSelection(actor: SetupActorContext) {
+    this.assertAllowed(actor)
+    const { id, runtime } = this.getOrCreateActiveSession(true)
+    return { id, runtime }
   }
 
   private getOrCreateActiveSession(forWrite = false): StoredSetupGuideSession {
@@ -225,7 +224,7 @@ export class BotSetupGuideService {
       return [host, {
         available: Boolean(probe?.status.available),
         message: probe?.status.message ?? null,
-        model: probe?.status.model ?? null,
+        model: !selectedModel && probe?.status.defaultModelConfirmed === false ? null : probe?.status.model ?? null,
       }] as const
     }))
     const hostAvailability = Object.fromEntries(entries)
@@ -266,11 +265,8 @@ export class BotSetupGuideService {
 
   setRuntime(body: unknown, actor: SetupActorContext = {}): StoredSetupGuideSession {
     this.assertAllowed(actor)
-    const input = z.object({
-      host: z.enum(getDefaultAgentRuntimeRegistry().listSupportedHosts()),
-      model: z.object({ provider: z.string().min(1).max(64), id: z.string().min(1).max(128) }).nullable().optional().default(null),
-      thinkingLevel: z.string().max(32).optional(),
-    }).parse(body ?? {})
+    const input = runtimeInputSchema.parse(body ?? {})
+    getDefaultAgentRuntimeRegistry().requirePort(input.host)
     const session = this.getOrCreateActiveSession(true)
     if (session.status === 'running' || session.status === 'waitingInput') {
       throw new WorkbenchError('CONFLICT', '系统搭建引导正在运行或等待输入，请停止后再切换宿主模型。', 409)
@@ -377,6 +373,7 @@ export class BotSetupGuideService {
     if (this.closing) throw new WorkbenchError('CONFLICT', '工作台正在关闭，暂不受理新请求。', 409)
     const input = z.object({
       prompt: z.string().trim().min(1, '请输入搭建需求描述').max(16 * 1024),
+      expectedRuntime: runtimeInputSchema.optional(),
     }).parse(body ?? {})
 
     const session = this.getOrCreateActiveSession()
@@ -384,30 +381,10 @@ export class BotSetupGuideService {
       throw new WorkbenchError('CONFLICT', '系统搭建引导已有正在执行或等待答复的轮次，请等待完成或先停止。', 409)
     }
 
-    const registry = getDefaultAgentRuntimeRegistry()
-    const { host, model: selectedModel, thinkingLevel } = session.runtime
-    if (host === 'mcode' && !selectedModel) {
-      throw new WorkbenchError('NOT_READY', '请先选择 MiniMax Code 的服务商和模型。', 503)
-    }
-    const probe = await registry.probe(host, { dataDir: this.store.directory, selectedModel })
-    // Previous Pi and DSH sessions without an explicit model keep discovery.
-    // Selecting a model pins this turn to that host and receiver.
-    const resolved = !selectedModel && !probe.status.available
-      ? await registry.resolveAvailableHost(this.store.directory, { preferredHost: host, requireIsolated: false })
-      : null
-    const actualHost = probe.status.available ? host : resolved?.host
-    const actualModel = probe.status.available ? probe.status.model : resolved?.model ?? null
-    if (!actualHost || (selectedModel &&
-      (actualModel?.provider !== selectedModel.provider || actualModel.id !== selectedModel.id))) {
-      throw new WorkbenchError('NOT_READY', probe.status.message || '搭建对话所选宿主或模型不可用，请重新选择后再发送。', 503)
-    }
-    if (host === 'mcode' && thinkingLevel && !probe.status.thinkingLevels.includes(thinkingLevel)) {
-      throw new WorkbenchError('NOT_READY', '所选 MiniMax Code 模型不支持当前推理档位。', 503)
-    }
+    const runtime = await resolveSetupRuntime(this.store.directory, session.runtime, input.expectedRuntime)
     const current = this.getOrCreateActiveSession(true)
     if (this.closing || this.activeRun || current.id !== session.id || current.status !== 'idle' ||
-        current.runtime.host !== host || current.runtime.model?.provider !== selectedModel?.provider ||
-        current.runtime.model?.id !== selectedModel?.id || current.runtime.thinkingLevel !== thinkingLevel) {
+        !sameSetupRuntime(current.runtime, session.runtime)) {
       throw new WorkbenchError('CONFLICT', '搭建会话或宿主配置已变化，请核对后再发送。', 409)
     }
 
@@ -421,13 +398,13 @@ export class BotSetupGuideService {
       roots: [],
       createdAt: now,
       updatedAt: now,
-      agentHost: actualHost,
+      agentHost: runtime.host,
       projectId: null,
       bot: {
         conversationId: session.id,
         sessionKind: 'setup_guide',
         prompt: input.prompt,
-        runtime: { host: actualHost, model: actualModel, ...(thinkingLevel ? { thinkingLevel } : {}) },
+        runtime,
         edit: false,
       },
       error: null,
@@ -465,6 +442,7 @@ export class BotSetupGuideService {
       '2. 若用户诉求缺少关键信息（如目标工程、输出风格、成员分工），调用 `ask_structured_input` 发起紧凑的结构化收集卡（choice/form/draft/confirm，严禁索取密码或密钥）。',
       '3. 信息充分后调用 `propose_bot_setup` 提交声明式批量配置提案卡（支持单批最多 10 项：create_assistant / update_assistant / create_channel / update_channel / create_folder；已有对象用稳定 ID，同批新建按批内唯一名称向前引用；新建助手默认权限 readOnly 且不预绑工程目录；未绑工程或工程缺失技能时可设 `includeBundleSkills: true` 选用 `bundle:<profile>/<skill>` 只读技能，并可附最多 3 条 `suggestedPrompts` 与 `suggestedCases` 起步案例；严禁归档或删除）。若干跑校验返回错误，请按提示当轮修正后重新提交。',
       '4. 本引导会话严禁读写任何工程文件、严禁签发 Mandate 或授编辑权，配置提案必须经用户人工确认才会落盘。',
+      '新建助手统一使用搭建页顶部的 Agent 和模型。请省略 create_assistant 的 runtime，由工作台自动填入。复用成员保留原设置。',
       priorRounds.length
         ? `# 前序引导记录\n${priorRounds.map((r, i) => `第 ${i + 1} 轮 用户：${String(r.prompt)}\n引导回复：${String(r.reply || '（无文本）').slice(0, 1200)}`).join('\n\n')}`
         : '',
@@ -478,9 +456,7 @@ export class BotSetupGuideService {
     const runPromise = this.executeGuideRound({
       sessionId: session.id,
       jobId,
-      host: actualHost,
-      model: actualModel,
-      thinkingLevel: thinkingLevel ?? null,
+      runtime,
       prompt: composedPrompt,
       actor,
       controller,
@@ -492,9 +468,7 @@ export class BotSetupGuideService {
   private async executeGuideRound(params: {
     sessionId: string
     jobId: string
-    host: AgentHostKind
-    model: { provider: string, id: string } | null
-    thinkingLevel: string | null
+    runtime: SetupRuntime
     prompt: string
     actor: SetupActorContext
     controller: AbortController
@@ -556,7 +530,7 @@ export class BotSetupGuideService {
         onInspectBotSetup: async (input) => {
           try {
             const result = await this.setup.inspectBotSetup(input, params.actor)
-            return { text: JSON.stringify(result, null, 2) }
+            return { text: JSON.stringify({ ...result, defaultRuntime: params.runtime }, null, 2) }
           } catch (e) {
             return { text: e instanceof Error ? e.message : String(e), isError: true }
           }
@@ -567,6 +541,7 @@ export class BotSetupGuideService {
               conversationId: sessionId,
               jobId,
               sessionKind: 'setup_guide',
+              guideRuntime: params.runtime,
               rawInput: args,
               actor: params.actor,
             })
@@ -597,14 +572,14 @@ export class BotSetupGuideService {
         this.onChanged?.()
       }
 
-      await getDefaultAgentRuntimeRegistry().runTurn(params.host, {
+      await getDefaultAgentRuntimeRegistry().runTurn(params.runtime.host, {
         purpose: 'bot-setup-guide',
         dataDir: this.store.directory,
         runId: jobId,
         privateCwd,
         prompt: params.prompt,
-        model: params.model,
-        thinkingLevel: params.thinkingLevel,
+        model: params.runtime.model,
+        thinkingLevel: params.runtime.thinkingLevel ?? null,
         readOnly: true,
         sandboxMode: 'off',
         extensionPolicy: 'readonly_only',

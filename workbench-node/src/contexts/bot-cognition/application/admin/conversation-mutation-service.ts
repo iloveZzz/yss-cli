@@ -254,6 +254,26 @@ export class ConversationMutationService {
     return this.ctx.bots.conversation(newIdStr)
   }
 
+  // Stage this together with saveAssistant so a conflict cannot leave only one side changed.
+  prepareModelRepair(target: unknown, assistantId: string, runtime: z.infer<typeof botRuntimeSchema>, catalog: StoredCatalog) {
+    const { id, version } = z.object({ id: opaqueId, version: z.number().int().nonnegative() }).parse(target)
+    const conv = this.ctx.directoryRepo.findForWrite(BOT_CONVERSATION_KIND, id)
+    if (!conv || conv.ownerId !== assistantId || conv.version !== version) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '当前对话已变化，请刷新后再保存。', 409)
+    }
+    const rounds = this.assertEditableConversation(conv, catalog, id)
+    const registry = getDefaultAgentRuntimeRegistry()
+    const current = conv.runtime as ModelRow | null
+    if (rounds.length || conv.delegationIsolated || conv.handoffSource || conv.branchSource ||
+        !registry.requiresExplicitModel(current?.host) || current?.model != null) {
+      throw new WorkbenchError('CONFLICT', '仅能同步到还未受理任务且缺少必选模型的普通单聊。', 409)
+    }
+    if (!registry.isSupportedHost(runtime.host) || (registry.requiresExplicitModel(runtime.host) && !runtime.model)) {
+      throw new WorkbenchError('INVALID_INPUT', '请先选择可用的 Agent 和模型。', 400)
+    }
+    return { kind: BOT_CONVERSATION_KIND, id, payload: { ...conv, runtime, grant: null, version: version + 1 } }
+  }
+
   private setRuntime(body: Record<string, unknown>, catalog: StoredCatalog): Record<string, unknown> {
     const id = opaqueId.parse(body.id)
     const conv = this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, id)

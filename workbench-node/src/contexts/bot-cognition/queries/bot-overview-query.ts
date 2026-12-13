@@ -1,7 +1,7 @@
 import { hasCurrentFactSource } from '../infrastructure/bot-memory-facts.js'
 import { isBotAvatar, type BotAvatarChoice } from '../../../protocol/bot-avatar.js'
 import { historicalJob, recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
-import { WorkbenchError } from '../../../protocol.js'
+import { sha256, WorkbenchError } from '../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 import type {
   AcceptanceEntry,
@@ -40,6 +40,10 @@ const MAX_TOTAL_RECENT = 40
 const MAX_ARCHIVED_RECENT = 80
 const MAX_QUARANTINE_WARNINGS = 64
 
+function reminderId(...parts: unknown[]): string {
+  return sha256(JSON.stringify(parts))
+}
+
 /**
  * True CQRS SQL read-only projection for BotOverview (FR-08 / AC-07).
  * - ZERO write-service dependencies: depends solely on read-only `WorkbenchStore` SQLite queries.
@@ -61,8 +65,10 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
     if (this.warnings.length > MAX_QUARANTINE_WARNINGS) this.warnings.shift()
   }
 
-  private readRawList(kind: string, policy: 'quarantine-and-warn' | 'fail-closed'): Array<{ id: string, data: ModelRow }> {
-    const rawRows = this.store.extensionRowsRaw(kind)
+  private readRawList(
+    kind: string, policy: 'quarantine-and-warn' | 'fail-closed',
+    rawRows = this.store.extensionRowsRaw(kind),
+  ): Array<{ id: string, data: ModelRow }> {
     const out: Array<{ id: string, data: ModelRow }> = []
     for (const row of rawRows) {
       let parsed: unknown
@@ -142,11 +148,13 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
     const channels = new Map(catalogChannels.map(row => [String(row.id), asString(asObject(row.settings).name)]))
     const projectNames = new Map(projects.map(row => [String(row.id), asString(row.name) || String(row.id)]))
 
+    // The channel owns its rounds even if the assistant who handled them has since retired.
+    const ownerIds = [...catalogAssistants, ...catalogChannels]
+      .filter(row => row.archived !== true).map(row => asString(row.id)).filter(Boolean)
+    const conversations = this.store.overviewRowsRaw('botConversation', ownerIds)
     const conversationMap = new Map<string, ModelRow>()
-    for (const { data: conv } of this.readRawList('botConversation', 'quarantine-and-warn')) {
-      if (conv.delegationIsolated === true) continue
-      const cid = asString(conv.id)
-      if (cid) conversationMap.set(cid, conv)
+    for (const { id, data } of this.readRawList('botConversation', 'quarantine-and-warn', conversations)) {
+      if (data.id === id) conversationMap.set(id, data)
     }
 
     const items: BotOverviewItem[] = []
@@ -154,7 +162,8 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
 
     // 2. Jobs (Bot conversation rounds)
     const jobs = new Map<string, ModelRow>()
-    for (const { id, data } of this.readRawList('job', 'quarantine-and-warn')) {
+    const jobRows = this.store.overviewRowsRaw('job', conversationMap.keys())
+    for (const { id, data } of this.readRawList('job', 'quarantine-and-warn', jobRows)) {
       const rec = recordedJob(data)
       jobs.set(asString(rec.id) || id, rec)
     }
@@ -191,7 +200,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         updatedAt, triage: null,
       }
       const target = { kind: 'conversation' as const, conversationId, roundId: jobId, jobId, requestId }
-      if (status === 'waitingInput' && !conversation.archived) {
+      if (status === 'waitingInput') {
         const waiting = this.store.latestJobEvent(jobId, 'inputRequested')
         const questionId = asString(waiting?.payload.requestId)
         const structuredCardType = asString(waiting?.payload.structuredCardType) || null
@@ -217,6 +226,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         items.push({
           ...common, title: prompt.slice(0, 160) || title,
           section: 'attention', stateCode: 'answer',
+          reminderIds: [reminderId(jobId, status, questionId, waiting?.createdAt)],
           stateLabel: guiHandoff ? '待你答复 · 人工浏览器接管' : guiApproval ? '待你答复 · 桌面控制确认' : writeApproval ? '待你答复 · 写入确认' : '待你答复',
           tone: 'attention', description: waitDesc, sortTime: waiting?.createdAt ?? updatedAt,
           actionLabel: guiHandoff ? '前往原会话接管' : guiApproval ? '前往原会话审批' : writeApproval ? '查看写入确认' : canInlineAnswer && entry !== 'dsh' ? '原地答复 / 查看原问题' : (structuredInlineAllowed ? '查看原问题' : '前往原会话填写'),
@@ -231,15 +241,18 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
       } else if (status === 'stopping') {
         items.push({
           ...common, section: 'attention', stateCode: 'stop', stateLabel: '停止待核对', tone: 'attention',
+          reminderIds: [`local:stop:${conversationId}:${jobId}`],
           description: '已提交停止请求，等待确认原轮停止结果。', sortTime: updatedAt, actionLabel: '查看停止记录',
           target: { ...target, state: 'stop' },
         })
       } else if (['interrupted', 'recoveryRequired'].includes(status) && !attentionReviewedIds.has(jobId)) {
+        const finishedAt = this.store.latestJobEvent(jobId, 'finished')?.createdAt
         items.push({
+          reminderIds: [reminderId(jobId, status, finishedAt || job.updatedAt || job.createdAt)],
           ...common, section: 'attention', stateCode: 'interrupted', tone: 'attention',
           stateLabel: status === 'recoveryRequired' ? '结果待核对' : '中断待核对',
           description: error || '请核对原轮已有写入与结论。',
-          sortTime: this.store.latestJobEvent(jobId, 'finished')?.createdAt ?? updatedAt,
+          sortTime: finishedAt ?? updatedAt,
           actionLabel: '查看中断结果', target: { ...target, state: 'interrupted' },
         })
       } else if (status === 'queued' || status === 'preparing' || status === 'running') {
@@ -433,12 +446,15 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
     }
 
     // 6. Active Watchers / Heartbeats
+    const pausedReminderIds: string[] = []
     const restartPausedList: BotOverviewSnapshot['restartPausedWatchers']['items'] = []
     const watchers = this.readRawList('botWatcher', 'quarantine-and-warn')
       .map(r => r.data as unknown as StoredBotWatcher)
       .filter(w => !['expired', 'closed'].includes(w.status))
     for (const w of watchers) {
+      if (w.kind === 'conversation_heartbeat' && !conversationMap.has(w.conversationId ?? '')) continue
       if (w.status === 'paused' && w.pauseReason === 'restart_paused') {
+        pausedReminderIds.push(reminderId('restart_paused', w.id, w.revision, w.updatedAt))
         restartPausedList.push({
           id: w.id, kind: w.kind, title: w.title,
           projectId: w.projectId, conversationId: w.conversationId, expiresAt: w.expiresAt,
@@ -454,6 +470,8 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
           id: `watcher:${w.id}`, section: 'attention',
           kind: w.kind === 'conversation_heartbeat' ? 'conversation' : 'engineering',
           stateCode: 'watcher_alerted',
+          // Ordinary checks advance updatedAt and revision even without a new alert.
+          reminderIds: [reminderId('alerted', w.id, w.lastAlertRevision ?? w.lastChangeSummary)],
           stateLabel: w.kind === 'conversation_heartbeat' ? '会话跟进提醒' : '主动盯盘命中变化',
           tone: 'attention', title: w.title,
           description: w.lastChangeSummary || '盯盘对象已检测到新变化（仅只读摘要，未写盘）。',
@@ -490,6 +508,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
     if (restartPausedList.length > 0) {
       attention.unshift({
         id: 'watchers:restart_paused_summary', section: 'attention', kind: 'engineering',
+        reminderIds: pausedReminderIds.sort(),
         stateCode: 'watchers_restart_paused', stateLabel: `重启待恢复盯盘（${restartPausedList.length} 项）`,
         tone: 'attention',
         title: `工作台冷重启已暂停 ${restartPausedList.length} 条未过期盯盘/会话跟进`,
@@ -624,7 +643,16 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
       }
     }
 
+    // Only the bell consumes these IDs. Keep every actionable row and the original counts.
+    for (const row of attention) {
+      const ids = row.reminderIds ?? [reminderId(row.id, row.stateCode, row.target, row.sortTime)]
+      row.reminderIds = ids.filter(id => !this.store.hasExtension('botReminderDismissal', id))
+    }
+    const dismissedLocalReminderIds = this.store.extensionRowsRaw('botReminderDismissal', '$.status', 'local')
+      .map(row => row.id).filter(id => conversationMap.has(id.split(':')[2]))
+
     return {
+      dismissedLocalReminderIds,
       generatedAt, revision, attentionCount: attention.length,
       items: [...attention, ...running, ...recent],
       archivedRecent: boundedArchivedRecent,

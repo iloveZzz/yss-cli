@@ -424,6 +424,7 @@ export interface BotCanvasSnapshot {
   liveInFlight?: boolean
 }
 export interface BotConversationView {
+  unreviewedRoundIds?: string[]
   conversation: BotConversation
   rounds: BotRound[]
   canvases?: BotCanvasSnapshot[]
@@ -733,6 +734,8 @@ export interface BotOverviewInlineProposal {
 }
 
 export interface BotOverviewItem {
+  /** Active bell instances only. An empty array leaves the overview task intact. */
+  reminderIds?: string[]
   id: string
   section: BotOverviewSection
   kind: BotOverviewKind
@@ -764,6 +767,7 @@ export interface BotOverviewItem {
 }
 
 export interface BotOverviewSnapshot {
+  dismissedLocalReminderIds?: string[]
   generatedAt: string
   revision: number
   attentionCount: number
@@ -814,6 +818,9 @@ export interface BotOverviewSnapshot {
 }
 
 export const getBotOverview = (signal?: AbortSignal) => apiRequest<BotOverviewSnapshot>('/api/bots/overview', { signal })
+
+export const dismissBotReminders = (reminderIds: string[]) =>
+  apiRequest<{ ok: true }>('/api/bots/reminders/dismiss', { body: { reminderIds } })
 
 export const updateOverviewCardState = (itemId: string, action: 'archive' | 'restore' | 'dismiss') =>
   apiRequest<{ itemId: string; state: 'active' | 'archived' | 'dismissed' }>('/api/bots/overview/cards', {
@@ -1020,7 +1027,26 @@ export interface BotSearchHit {
 
 export type BotHistoryKind = 'history' | 'decision' | 'project_fact' | 'delivery_summary'
 export type BotHistoryHit = BotSearchHit & { fingerprint: string }
-export interface BotDistillRunItem {
+interface MemoryAnalysisResult {
+  analysis?: { host: string, provider: string, model: string }
+  failureCode?: string
+}
+
+export interface MemoryUpgrade {
+  status: 'completed'
+  pendingCount: number
+  migratedCount: number
+  migratedAt: string
+  archivePath: string
+  archiveDigest: string
+  archiveSha256: string
+}
+
+export const getMemoryUpgrade = () =>
+  apiRequest<MemoryUpgrade | { status: 'notRequired' }>('/api/bots/memory-upgrade')
+
+export interface BotDistillRunItem extends MemoryAnalysisResult {
+  excluded?: { otherModel: number, unknown: number, obsolete: number }
   coverage?: { total: number; partial: number; omitted: number; requiresReview: boolean
     sources: Array<{ number: number; id: string; kind: 'full' | 'excerpt' | 'omitted' }> }
   invalidSourceCount?: number
@@ -1054,7 +1080,7 @@ export interface BotTidyOperation {
   reason: string
 }
 
-export interface BotTidyPlanItem {
+export interface BotTidyPlanItem extends MemoryAnalysisResult {
   scopeCount?: number; chunkCount?: number; blockedSecretCount?: number
   id: string
   scope: 'personal' | 'project_fact'
@@ -1533,8 +1559,8 @@ export const saveSetupGuideDraft = (draft: string) =>
   apiRequest<BotSetupGuideView['session']>('/api/bots/setup-guide/draft', { body: { draft } })
 export const setSetupGuideRuntime = (runtime: BotSetupGuideView['session']['runtime']) =>
   apiRequest<BotSetupGuideView['session']>('/api/bots/setup-guide/runtime', { body: runtime })
-export const sendSetupGuideMessage = (prompt: string) =>
-  apiRequest<{ session: BotSetupGuideView['session']; jobId: string }>('/api/bots/setup-guide/send', { body: { prompt } })
+export const sendSetupGuideMessage = (prompt: string, expectedRuntime: BotSetupGuideView['session']['runtime']) =>
+  apiRequest<{ session: BotSetupGuideView['session']; jobId: string }>('/api/bots/setup-guide/send', { body: { prompt, expectedRuntime } })
 export const stopSetupGuide = () =>
   apiRequest<{ stopped: boolean; session: BotSetupGuideView['session']; stalledNotice: string | null }>('/api/bots/setup-guide/stop', { body: {} })
 export const resetSetupGuide = (mode: 'clear' | 'new') =>
