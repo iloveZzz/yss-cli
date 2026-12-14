@@ -1,4 +1,6 @@
+import { freshConversation } from './setup-conversation.js'
 import { checkCoordinator } from './channel-membership.js'
+import { deriveDefaultConversationGuiControlConfig } from '../../execution-sandbox/index.js'
 import { botProfileMetadataList } from '../../../protocol/contracts/bot-profiles.js'
 import { assembleEffectiveContextPreview, buildCliProfileInspectList } from './effective-context-preview.js'
 import type { CliBundleProfilePort } from '../domain/bundle-profiles-port.js'
@@ -87,29 +89,6 @@ function asArray(value: unknown): ModelRow[] {
 
 function asObject(value: unknown): ModelRow {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as ModelRow) : {}
-}
-
-
-function freshConversation(ownerId: string, title: string, runtime: unknown): ModelRow {
-  return {
-    id: newId(),
-    ownerId,
-    title,
-    archived: false,
-    createdAt: new Date().toISOString(),
-    version: 0,
-    runtime: runtime ?? null,
-    checkout: null,
-    draft: {
-      version: 0,
-      text: '',
-      assistantId: null,
-      needsRecipient: false,
-      reference: null,
-      expectedDelivery: [],
-    },
-    grant: null,
-  }
 }
 
 const FORBIDDEN_OP_KINDS = new Set([
@@ -486,11 +465,11 @@ export class BotConversationalSetupService {
           if (op && typeof op === 'object') {
             const rec = op as Record<string, unknown>
             if (
-              ['guiControl', 'gui_control', 'guiLevel', 'allowedOrigins', 'allowedNativeApps', 'allowAttachChrome', 'allow_attach_chrome', 'browserProfileMode', 'browser_profile_mode', 'browserProfileName', 'browser_profile_name'].some(k => k in rec)
+              ['guiControl', 'gui_control', 'guiLevel', 'allowedOrigins', 'blockedSites', 'blocked_sites', 'allowedNativeApps', 'allowAttachChrome', 'allow_attach_chrome', 'browserProfileMode', 'browser_profile_mode', 'browserProfileName', 'browser_profile_name'].some(k => k in rec)
             ) {
               throw new WorkbenchError(
                 'FORBIDDEN',
-                `子操作 #${i + 1} 试图通过对话式配置提案设置或放宽 GUI 桌面与浏览器控制权限。按安全红线，所有对话新建助手默认 G0，修改提案严禁设置、开启或放宽 GUI 权限与白名单，请在本机工作台助手设置中手工配置。`,
+                `子操作 #${i + 1} 试图通过对话式配置提案设置或放宽 GUI 桌面与浏览器控制权限。按安全红线，对话新建助手由系统预设 G2 内置隔离浏览器，修改提案严禁设置或放宽 GUI 权限及网站访问策略，请在本机工作台助手设置中手工配置。`,
                 403,
               )
             }
@@ -1247,6 +1226,7 @@ export class BotConversationalSetupService {
         const rt = op.runtime
         if (!rt) throw new WorkbenchError('INVALID_INPUT', '新助手缺少 Agent 设置，请重新生成提案。', 400)
         const conv = freshConversation(aid, '新话题', rt)
+        conv.guiControl = deriveDefaultConversationGuiControlConfig(defaultAssistantGuiControlConfig())
         const convId = String(conv.id)
         if (op.suggestedPrompts && op.suggestedPrompts.length > 0) {
           conv.suggestedPrompts = op.suggestedPrompts
@@ -1287,6 +1267,7 @@ export class BotConversationalSetupService {
             revision: 0,
             memoryEnabled: true,
             memories: [],
+            guiControl: defaultAssistantGuiControlConfig(),
             permission: op.scenarioId === 'channel-coordinator' ? 'readOnly' : op.permission ?? 'readOnly',
             ...(op.projectBindingId ? { projectBinding: { enabled: true, projectId: op.projectBindingId } } : {}),
             includeGlobalSkills: needsGlobalSkills,
@@ -2144,7 +2125,7 @@ export class BotConversationalSetupService {
 
       if (preview.snapshot.snapshot.options) {
         const snapOpts = preview.snapshot.snapshot.options
-        const snapGui = snapOpts.guiControl ?? defaultAssistantGuiControlConfig()
+        const snapGui = parseBotAssistantOptions({ guiControl: snapOpts.guiControl }).guiControl
         const curGui = curOpts.guiControl ?? defaultAssistantGuiControlConfig()
         const guiChanged = JSON.stringify(snapGui) !== JSON.stringify(curGui)
         if (guiChanged) {

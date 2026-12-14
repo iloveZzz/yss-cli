@@ -19,6 +19,7 @@ import {
   redactGuiSecretString,
   redactGuiUnknown,
 } from '../../../capability-tools/index.js'
+import { isTaskTabResponse, restrictedBrowserUrl } from './gui-browser-response.js'
 import { formatCompactBrowserState } from './gui-tool-pack.js'
 import type { GuiFilteredFramesResult, GuiRoundContext } from './gui-types.js'
 
@@ -356,13 +357,15 @@ export async function maybeEchoKeyNodeScreenshot(
         },
         { expectedGeneration: ctx.boundGeneration, timeoutMs: 8_000 },
       )
+      if (ctx.attachedExistingChrome && (!echoRes.structured || !isTaskTabResponse(ctx, echoRes.structured))) return
+      if (echoRes.structured && restrictedBrowserUrl(ctx, echoRes.structured)) return
       const echoUrl =
         typeof echoRes.structured?.url === 'string'
           ? echoRes.structured.url
           : typeof (echoRes.structured?.page as Record<string, unknown> | undefined)?.url === 'string'
             ? String((echoRes.structured!.page as Record<string, unknown>).url)
             : ctx.currentBrowserUrl
-      const echoOriginOk = !echoUrl || checkUrlAgainstOriginPolicy(echoUrl, ctx.effectivePolicy.allowedOrigins, {
+      const echoOriginOk = !echoUrl || checkUrlAgainstOriginPolicy(echoUrl, ctx.effectivePolicy.blockedSites, {
         selfWorkbenchPort: ctx.getSelfWorkbenchPort(),
         ephemeralPreviewOrigin: ctx.effectivePolicy.ephemeralPreviewOrigin,
       }).decision === 'allow'

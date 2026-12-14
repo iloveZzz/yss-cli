@@ -97,7 +97,7 @@ const countdownLabel = computed(() => {
 const recheckHint = computed(() => {
   if (dshWorkbenchView.value) {
     if (props.approval.recheckNoticeRedacted) return props.approval.recheckNoticeRedacted
-    if (props.approval.recheckNotice) return '当前页面仍停留在非白名单外部页面，等待本机完成跳转后继续。'
+    if (props.approval.recheckNotice) return '当前页面仍停留在受限网站，等待本机完成跳转后继续。'
     return ''
   }
   return props.approval.recheckNotice || ''

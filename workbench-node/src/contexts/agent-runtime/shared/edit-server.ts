@@ -160,6 +160,8 @@ export interface EditServerHandle {
   verifierTools: boolean
   homeWorkspaceTools?: boolean
   wordDocumentTools?: boolean
+  /** An unavailable isolated browser must not enable a different browser extension. */
+  browserUnavailable?: boolean
   cuaTools?: ReadonlyArray<McpToolDef>
   delegationTools?: ReadonlyArray<McpToolDef>
   ocrTools?: ReadonlyArray<McpToolDef>

@@ -499,6 +499,7 @@ export async function startRound(
         skills: [...new Set([...turnContext.enabledSkills, ...turnContext.selectedSkills].map(s => s.name))],
         guiControl: {
           level: turnContext.effectiveGuiPolicy.level,
+          notice: turnContext.effectiveGuiPolicy.notice,
           effectiveVisionMode: turnContext.effectiveGuiPolicy.effectiveVisionMode,
           recordTrace: turnContext.effectiveGuiPolicy.recordTrace,
           recordVideo: turnContext.effectiveGuiPolicy.recordVideo,

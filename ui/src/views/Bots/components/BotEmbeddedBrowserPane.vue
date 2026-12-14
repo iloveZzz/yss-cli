@@ -13,10 +13,10 @@ import {
   RotateCw,
   ShieldAlert,
   ShieldCheck,
-  ShieldPlus,
   Trash2,
   X,
 } from '@lucide/vue'
+import { isBlockedSite } from '@yss/protocol/contracts/browser-sites'
 import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -24,12 +24,10 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import {
-  allowIdleEmbeddedBrowserOrigin,
   getDesktopBrowserBridge,
   getEmbeddedBrowserProjection,
   isEmbeddedBrowserCarrier,
@@ -38,7 +36,7 @@ import {
   type EmbeddedBrowserProjection,
   type EmbeddedBrowserTab,
 } from '@/services/desktop-browser'
-import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
+import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import type { BotGuiApproval } from '@/services/workbench-bots'
 import {
   clearCuaIsolatedProfile,
@@ -55,9 +53,8 @@ const props = defineProps<{
   splitterDragging?: boolean
   guiLevel: BotGuiControlLevel
   browserMode: GuiBrowserProfileMode
-  allowedOrigins: readonly string[]
+  blockedSites: readonly string[]
   isChannel?: boolean
-  channelMembers?: readonly { id: string; name: string }[]
   activeHandoffApproval?: BotGuiApproval | null
   activeRoundJobId?: string | null
   busy?: boolean
@@ -68,7 +65,6 @@ const emit = defineEmits<{
   toggleFullscreen: []
   close: []
   handoffDecide: [choice: 'allow' | 'deny']
-  whitelistUpdated: []
 }>()
 
 const bridge = getDesktopBrowserBridge()
@@ -103,15 +99,12 @@ const urlEditing = shallowRef(false)
 const actionError = shallowRef('')
 const actionNotice = shallowRef('')
 const pauseBusy = shallowRef(false)
-const originAllowBusy = shallowRef(false)
 const clearBusy = shallowRef(false)
 const occluded = shallowRef(false)
 const occlusionSnapshot = shallowRef<string | null>(null)
 const occlusionMasked = shallowRef(false)
 const inputBlockedToast = shallowRef('')
-const confirmOriginModal = shallowRef<{ origin: string; assistantId: string; assistantName: string; message: string } | null>(null)
 const confirmClearModal = shallowRef(false)
-const selectedChannelAssistantId = shallowRef('')
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 let resizeObserver: ResizeObserver | null = null
@@ -144,40 +137,15 @@ const isLockedByBotDriving = computed(() =>
   effectiveControlState.value === 'bot_driving' && isControlledTabActive.value,
 )
 
-function isOriginCovered(rawUrl: string): boolean {
-  if (!rawUrl || rawUrl === 'about:blank') return false
+function canOperatePage(rawUrl: string): boolean {
   try {
-    const parsed = new URL(rawUrl)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
-    const origin = parsed.origin.toLowerCase()
-    for (const pat of props.allowedOrigins) {
-      const norm = pat.trim().toLowerCase()
-      if (!norm) continue
-      if (norm === origin) return true
-      const m = norm.match(/^(https?):\/\/(localhost|127\.0\.0\.1|\[::1\]):\*$/)
-      if (m) {
-        const host = parsed.hostname.toLowerCase()
-        if (parsed.protocol === `${m[1]}:` && (host === '::1' ? '[::1]' : host) === m[2]) return true
-      }
-    }
-    return false
+    const url = new URL(rawUrl)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && !isBlockedSite(url.hostname, props.blockedSites)
   } catch {
     return false
   }
 }
 
-const currentTabOrigin = computed(() => {
-  const u = activeTab.value?.url ?? ''
-  if (!u || u === 'about:blank') return ''
-  try {
-    const p = new URL(u)
-    return p.protocol === 'http:' || p.protocol === 'https:' ? p.origin : ''
-  } catch {
-    return ''
-  }
-})
-
-// 4-state whitelist & carrier badge (FR-03.2 / B-02)
 const badgeInfo = computed<{ label: string; tone: 'green' | 'gray'; tooltip: string }>(() => {
   if (props.guiLevel === 'G0' || props.guiLevel === 'G1') {
     return {
@@ -194,26 +162,18 @@ const badgeInfo = computed<{ label: string; tone: 'green' | 'gray'; tooltip: str
     }
   }
   const tab = activeTab.value
-  if (tab && !tab.historicalEphemeral && isOriginCovered(tab.url)) {
+  if (tab && !tab.historicalEphemeral && canOperatePage(tab.url)) {
     return {
       label: 'Bot 可操作',
       tone: 'green',
-      tooltip: '当前页面已命中生效 Origin 白名单，Bot 在 G2/G3 轮次下可观测与操作。',
+      tooltip: '允许助手在当前隔离分区中浏览和操作此网站。',
     }
   }
   return {
-    label: '仅人工浏览 · 非白名单',
+    label: '仅人工浏览 · 访问受限',
     tone: 'gray',
-    tooltip: '当前页面不在生效白名单内或属历史/异分区标签，Bot 无法读取或操作本标签页。',
+    tooltip: '此网站受限或标签属于其他分区，助手无法读取或操作。',
   }
-})
-
-const canAddCurrentOrigin = computed(() => {
-  if (!isDesktopNative.value || props.stalled || props.busy) return false
-  if (props.guiLevel !== 'G2' && props.guiLevel !== 'G3') return false
-  if (effectiveControlState.value !== 'idle') return false
-  if (!currentTabOrigin.value) return false
-  return !isOriginCovered(activeTab.value?.url ?? '')
 })
 
 const canClearCurrentProfile = computed(() => {
@@ -274,7 +234,7 @@ function rectsIntersect(a: DOMRect, b: DOMRect): boolean {
 }
 
 function detectGeometricOcclusion(): boolean {
-  if (props.splitterDragging || confirmOriginModal.value || confirmClearModal.value) return true
+  if (props.splitterDragging || confirmClearModal.value) return true
   const slot = hostSlotRef.value
   if (!slot) return false
   const hostRect = slot.getBoundingClientRect()
@@ -326,9 +286,6 @@ async function loadStateAndProjection() {
     const nextProj = await getEmbeddedBrowserProjection(convId)
     if (reqSeq !== loadSeq || convId !== props.conversationId) return
     projection.value = nextProj
-    if (nextProj.defaultAssistantId && !selectedChannelAssistantId.value) {
-      selectedChannelAssistantId.value = nextProj.defaultAssistantId
-    }
   } catch {
     if (reqSeq !== loadSeq || convId !== props.conversationId) return
     projection.value = null
@@ -428,64 +385,6 @@ async function handlePauseAndHandoff(action: 'pause' | 'cancel' = 'pause') {
   }
 }
 
-function handleRequestAddOrigin() {
-  const origin = currentTabOrigin.value
-  if (!origin || originAllowBusy.value) return
-  if (props.isChannel && props.channelMembers?.length) {
-    const defId = selectedChannelAssistantId.value || projection.value?.defaultAssistantId || props.channelMembers[0]?.id || ''
-    const defName = props.channelMembers.find(m => m.id === defId)?.name ?? projection.value?.defaultAssistantName ?? '当前助手'
-    confirmOriginModal.value = {
-      origin,
-      assistantId: defId,
-      assistantName: defName,
-      message: `将 ${origin} 加入当前频道会话白名单（若超出所选助手上限将同步确认扩充）。`,
-    }
-    scheduleOcclusionCheck()
-    return
-  }
-  void handleAllowOrigin(false)
-}
-
-async function handleAllowOrigin(confirmAssistant = false) {
-  const origin = confirmOriginModal.value?.origin ?? currentTabOrigin.value
-  if (!origin || originAllowBusy.value) return
-  originAllowBusy.value = true
-  actionError.value = ''
-  actionNotice.value = ''
-  try {
-    const targetAssistantId = props.isChannel
-      ? (confirmOriginModal.value?.assistantId || selectedChannelAssistantId.value || projection.value?.defaultAssistantId)
-      : undefined
-    const res = await allowIdleEmbeddedBrowserOrigin(props.conversationId, {
-      origin,
-      targetAssistantId,
-      confirmAssistantUpdate: confirmAssistant,
-    })
-    confirmOriginModal.value = null
-    actionNotice.value = res.alreadyCovered
-      ? `${res.origin} 已在生效白名单内。`
-      : res.scope === 'assistant_and_session'
-        ? `已将 ${res.origin} 加入助手「${res.assistantName}」与当前会话白名单（下一轮生效，未自动发起新轮）。`
-        : `已将 ${res.origin} 加入当前会话白名单（下一轮生效）。`
-    emit('whitelistUpdated')
-  } catch (err) {
-    if (err instanceof ApiError && err.context?.code === 'CONFIRM_ASSISTANT_ORIGIN_WIDENING') {
-      const details = (err.context.details ?? {}) as Record<string, string>
-      confirmOriginModal.value = {
-        origin,
-        assistantId: details.assistantId ?? selectedChannelAssistantId.value ?? '',
-        assistantName: details.assistantName ?? projection.value?.defaultAssistantName ?? '当前助手',
-        message: err.message,
-      }
-    } else {
-      actionError.value = errorMessage(err)
-    }
-  } finally {
-    originAllowBusy.value = false
-    scheduleOcclusionCheck()
-  }
-}
-
 async function handleConfirmClearProfile() {
   const pk = projection.value?.profileKey
   if (!pk || clearBusy.value) return
@@ -526,15 +425,13 @@ watch(() => props.conversationId, (nextId, prevId) => {
   occluded.value = false
   occlusionSnapshot.value = null
   occlusionMasked.value = false
-  selectedChannelAssistantId.value = ''
   actionError.value = ''
   actionNotice.value = ''
-  confirmOriginModal.value = null
   confirmClearModal.value = false
   if (nextId) void loadStateAndProjection()
 })
 
-watch([() => props.fullscreen, () => props.splitterDragging, confirmOriginModal, confirmClearModal], () => {
+watch([() => props.fullscreen, () => props.splitterDragging, confirmClearModal], () => {
   requestAnimationFrame(() => {
     syncBoundsToDesktop()
     scheduleOcclusionCheck()
@@ -808,16 +705,6 @@ onBeforeUnmount(() => {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" class="w-60">
             <DropdownMenuItem
-              :disabled="!canAddCurrentOrigin || originAllowBusy"
-              @select="handleRequestAddOrigin()"
-            >
-              <ShieldPlus :size="13" class="mr-2 shrink-0" />
-              <span class="truncate">
-                {{ currentTabOrigin ? `将 ${currentTabOrigin} 加入白名单` : '将当前 Origin 加入白名单' }}
-              </span>
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
               v-if="activeTab?.persistenceKind === 'ephemeral'"
               :disabled="effectiveControlState !== 'idle'"
               @select="handleResetEphemeralTab"
@@ -966,16 +853,6 @@ onBeforeUnmount(() => {
               <Plus :size="13" class="mr-1" />
               新建空白标签页
             </Button>
-            <Button
-              v-for="origin in allowedOrigins.slice(0, 3)"
-              :key="origin"
-              type="button"
-              size="sm"
-              variant="outline"
-              @click="handleOpenTab(origin.replace(':*', ''))"
-            >
-              打开 {{ origin }}
-            </Button>
           </div>
         </div>
 
@@ -1027,7 +904,7 @@ onBeforeUnmount(() => {
           <div v-if="projection?.available" class="rounded-md border border-border bg-background p-3 space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="min-w-0 truncate">
-                <span class="text-muted-foreground">最近白名单检查点：</span>
+                <span class="text-muted-foreground">最近检查点：</span>
                 <code v-if="!dshReadOnlyView && projection.displayUrl" class="break-all">{{ projection.displayUrl }}</code>
                 <code v-else-if="projection.displayHostOnly">{{ projection.displayHostOnly }}</code>
                 <span v-else class="text-muted-foreground">已脱敏</span>
@@ -1047,7 +924,7 @@ onBeforeUnmount(() => {
             <AuthenticatedMediaImage
               v-if="degradedScreenshotUrl"
               :url="degradedScreenshotUrl"
-              alt="最近一次受控浏览器白名单检查点画面"
+              alt="最近一次受控浏览器检查点画面"
             />
             <p v-else-if="dshReadOnlyView" class="m-0 text-muted-foreground">
               DSH 只读会话仅展示脱敏域名与模式摘要，不提供原始截图媒体与操作按钮。
@@ -1056,35 +933,6 @@ onBeforeUnmount(() => {
           <p v-else class="m-0 text-muted-foreground">
             当前会话暂无受控浏览器检查点记录。
           </p>
-        </div>
-      </div>
-    </div>
-
-    <!-- Inline confirmation overlay: Add Origin to assistant upper bound (FR-03.3) -->
-    <div
-      v-if="confirmOriginModal"
-      role="dialog"
-      aria-modal="true"
-      aria-label="确认扩充助手 Origin 白名单"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-    >
-      <div class="w-full max-w-md space-y-3 rounded-lg border border-border bg-background p-4 shadow-lg">
-        <h3 class="m-0 text-sm font-semibold">确认加入 Origin 白名单</h3>
-        <p class="m-0 text-xs text-muted-foreground">{{ confirmOriginModal.message }}</p>
-        <div v-if="isChannel && channelMembers?.length" class="space-y-1">
-          <label class="text-xs font-medium">选择同步扩充白名单的目标助手</label>
-          <select
-            v-model="confirmOriginModal.assistantId"
-            class="h-8 w-full rounded-md border border-border bg-background px-2 text-xs"
-          >
-            <option v-for="m in channelMembers" :key="m.id" :value="m.id">{{ m.name }}</option>
-          </select>
-        </div>
-        <div class="flex justify-end gap-2">
-          <Button type="button" size="sm" variant="outline" @click="confirmOriginModal = null">取消</Button>
-          <Button type="button" size="sm" :disabled="originAllowBusy" @click="handleAllowOrigin(true)">
-            {{ originAllowBusy ? '写入中…' : '确认写入白名单' }}
-          </Button>
         </div>
       </div>
     </div>

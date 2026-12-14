@@ -297,7 +297,7 @@ export async function handleDesktopPostResponse(
         pid: typeof a.pid === 'number' ? a.pid : undefined,
       })),
       ctx.getSelfIdentityContext(),
-    )
+    ).filter(item => ctx.effectivePolicy.browserProfileMode !== 'attach_chrome' || isNativeAppAllowlisted(item, ctx.effectivePolicy))
     for (const a of filtered) {
       if (typeof a.pid === 'number' && a.appId) {
         ctx.knownAppsByPid.set(a.pid, { appId: a.appId, name: a.name })
@@ -348,7 +348,7 @@ export async function handleDesktopPostResponse(
         }
       }),
       ctx.getSelfIdentityContext(),
-    )
+    ).filter(item => ctx.effectivePolicy.browserProfileMode !== 'attach_chrome' || isNativeAppAllowlisted(item, ctx.effectivePolicy))
     for (const w of filtered) {
       const id = String((w as Record<string, unknown>).window_id ?? (w as Record<string, unknown>).id ?? '')
       if (id) {

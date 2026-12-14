@@ -179,6 +179,7 @@ export class CatalogLifecycleService {
             // Private memories and workspace association do not follow a copied assistant.
             newOptions = {
               ...sourceOpts,
+              guiControl: defaultOptions().guiControl,
               permission: isReviewBotProfile(settings.profile) ? 'readOnly' : sourceOpts.permission,
               revision: 0,
               memories: [],
@@ -187,7 +188,7 @@ export class CatalogLifecycleService {
             }
           }
           records.push({ kind: BOT_OPTIONS_KIND, id, payload: newOptions })
-          const conv = freshConversation(id, '新话题', settings.runtime)
+          const conv = freshAssistantConversation({ id, settings }, newOptions)
           selectedId = String(conv.id)
           records.push({ kind: BOT_CONVERSATION_KIND, id: selectedId, payload: conv })
           catalog.assistants.push({
@@ -535,7 +536,7 @@ export class CatalogLifecycleService {
           if (assistant.archived === true) throw new WorkbenchError('CONFLICT', '请先恢复已归档助手。', 409)
           const options = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, ownerId))
           const conv = freshAssistantConversation(assistant, options)
-          if (commandOptions?.capPermission === 'requestEdit' && conv.permission === 'fullAccess') {
+          if (commandOptions?.capPermission === 'requestEdit' && options.permission === 'fullAccess') {
             conv.permission = 'requestEdit'
             conv.downgradedFromFullAccess = true
           }
@@ -561,6 +562,13 @@ export class CatalogLifecycleService {
         } else if (channelIdx >= 0) {
           const channel = catalog.channels[channelIdx]
           if (channel.archived === true) throw new WorkbenchError('CONFLICT', '请先恢复已归档频道。', 409)
+          // Resolve the requested project before touching the old topic, then re-read the catalog.
+          const mobile = commandOptions?.capPermission === 'requestEdit'
+          const checkout = mobile ? await this.config.checkout(identifier.parse(body.projectId)) : null
+          if (mobile && (!checkout || (channel.currentId ?? null) !== body.previousId ||
+              loadBotCatalog(this.ctx.directoryRepo).version !== catalog.version)) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '工程或当前话题已变化，请刷新后再试。', 409)
+          }
           const oldId = typeof channel.currentId === 'string' ? channel.currentId : null
           if (oldId) {
             const old = this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, oldId)
@@ -580,6 +588,10 @@ export class CatalogLifecycleService {
           const count = this.ctx.directoryRepo.list(BOT_CONVERSATION_KIND).filter(c => c.ownerId === ownerId).length
           const conv = freshConversation(ownerId, `话题 ${count + 1}`, null)
           selectedId = String(conv.id)
+          if (mobile) {
+            conv.checkout = checkout
+            conv.permission = body.permission==='readOnly'?'readOnly':'requestEdit'
+          }
           catalog.channels[channelIdx] = { ...channel, currentId: selectedId }
           records.push({ kind: BOT_CONVERSATION_KIND, id: selectedId, payload: conv })
         } else {

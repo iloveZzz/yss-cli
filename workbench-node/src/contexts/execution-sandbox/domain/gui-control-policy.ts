@@ -1,5 +1,5 @@
 import {
-  defaultAssistantGuiControlConfig,
+  disabledAssistantGuiControlConfig,
   defaultConversationGuiControlConfig,
   guiControlLevelRank,
   limitGuiControlLevel,
@@ -14,16 +14,18 @@ import {
 } from '../../../protocol/contracts/gui-control.js'
 import {
   buildHandoffDisciplineLines,
-  isOriginCoveredByCeiling,
   narrowBrowserModeForTarget,
   normalizeAssistantBrowserMode,
   resolveConversationBrowserMode,
 } from './gui-handoff-policy.js'
 
+import { isAnyLoopbackHost } from '../../../protocol/contracts/embedded-browser.js'
+import { isBlockedSite, normalizeBlockedSite } from '../../../protocol/contracts/browser-sites.js'
+
 export type GuiRedlineCode =
   | 'GUI_DISABLED'
   | 'OUT_OF_WHITELIST_APP'
-  | 'OUT_OF_WHITELIST_ORIGIN'
+  | 'BLOCKED_BROWSER_SITE'
   | 'NON_HTTP_OR_FILE_URL'
   | 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED'
   | 'SENSITIVE_DENYLIST'
@@ -226,39 +228,6 @@ export function filterEnumeratedRecords<T extends AppIdentityInput>(
   return items.filter(item => checkAppRedline(item, selfCtx) === null)
 }
 
-export function normalizeOriginPattern(raw: string): { ok: true; value: string } | { ok: false; error: string } {
-  const trimmed = raw.trim()
-  if (!trimmed) {
-    return { ok: false, error: 'Origin 不能为空。' }
-  }
-  const lower = trimmed.toLowerCase()
-  if (lower.startsWith('file:')) {
-    return { ok: false, error: '禁止配置原生 file:// Origin；如需访问绑定工程本地原型，请勾选受控静态原型预览开关。' }
-  }
-  const wildcardMatch = trimmed.match(/^(https?):\/\/(localhost|127\.0\.0\.1|\[::1\]):\*$/i)
-  if (wildcardMatch) {
-    const scheme = wildcardMatch[1]!.toLowerCase()
-    const host = wildcardMatch[2]!.toLowerCase()
-    return { ok: true, value: `${scheme}://${host}:*` }
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(trimmed)
-  } catch {
-    return { ok: false, error: `Origin 格式无效：${trimmed}（仅支持 http:// 或 https://，本机回环支持 :* 通配端口）。` }
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { ok: false, error: `仅支持 http:// 或 https:// Origin，已拒绝：${trimmed}` }
-  }
-  if (parsed.username || parsed.password) {
-    return { ok: false, error: 'Origin 不得包含用户名或口令。' }
-  }
-  if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
-    return { ok: false, error: `Origin 仅精确到协议+主机+端口，请勿包含路径或查询串：${trimmed}` }
-  }
-  return { ok: true, value: parsed.origin.toLowerCase() }
-}
-
 export function isLoopbackHost(hostname: string): boolean {
   const h = hostname.trim().toLowerCase()
   return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]'
@@ -275,7 +244,7 @@ export function isLoopbackUrl(rawUrl: string): boolean {
 
 export function checkUrlAgainstOriginPolicy(
   rawUrl: string,
-  allowedOrigins: readonly string[],
+  blockedSites: readonly string[],
   opts: { selfWorkbenchPort?: number | null; ephemeralPreviewOrigin?: string | null } = {},
 ): GuiPolicyAllow | GuiPolicyDenial {
   const trimmed = rawUrl.trim()
@@ -318,7 +287,7 @@ export function checkUrlAgainstOriginPolicy(
       : 80
   if (
     opts.selfWorkbenchPort &&
-    isLoopbackHost(parsed.hostname) &&
+    isAnyLoopbackHost(parsed.hostname) &&
     effectivePort === opts.selfWorkbenchPort
   ) {
     return {
@@ -328,56 +297,25 @@ export function checkUrlAgainstOriginPolicy(
     }
   }
 
-  const normalizedOrigin = parsed.origin.toLowerCase()
-  if (opts.ephemeralPreviewOrigin && normalizedOrigin === opts.ephemeralPreviewOrigin.toLowerCase()) {
-    return { decision: 'allow' }
-  }
-
-  for (const pattern of allowedOrigins) {
-    const p = pattern.trim().toLowerCase()
-    if (!p) continue
-    const wc = p.match(/^(https?):\/\/(localhost|127\.0\.0\.1|\[::1\]):\*$/)
-    if (wc) {
-      const scheme = `${wc[1]}:`
-      const host = wc[2] === '[::1]' ? '[::1]' : wc[2]
-      const parsedHost = parsed.hostname.toLowerCase() === '::1' ? '[::1]' : parsed.hostname.toLowerCase()
-      if (parsed.protocol === scheme && parsedHost === host) {
-        return { decision: 'allow' }
-      }
-      continue
-    }
-    if (normalizedOrigin === p) {
-      return { decision: 'allow' }
+  if (isBlockedSite(parsed.hostname, blockedSites)) {
+    return {
+      decision: 'hard_deny',
+      redlineCode: 'BLOCKED_BROWSER_SITE',
+      reason: '网站黑名单已拦截 ' + parsed.hostname + '，助手无法访问该网站。',
     }
   }
-
-  return {
-    decision: 'hard_deny',
-    redlineCode: 'OUT_OF_WHITELIST_ORIGIN',
-    reason: `硬红线拦截：目标 Origin ${normalizedOrigin} 不在当前生效的浏览器 Origin 白名单内。`,
-  }
+  return { decision: 'allow' }
 }
 
 export function sanitizeAssistantGuiControlConfig(
   input: Partial<AssistantGuiControlConfig> | undefined,
 ): { ok: true; value: AssistantGuiControlConfig } | { ok: false; error: string } {
-  const base = defaultAssistantGuiControlConfig()
-  const maxLevel = input?.maxLevel ?? base.maxLevel
-  const defaultLevel = input?.defaultLevel ?? maxLevel
-
-  if (guiControlLevelRank(defaultLevel) > guiControlLevelRank(maxLevel)) {
-    return { ok: false, error: `助手新会话默认档位（${defaultLevel}）不能高于上限档位（${maxLevel}）。` }
-  }
-
-  const allowedOrigins: string[] = []
-  const seenOrigins = new Set<string>()
-  for (const raw of input?.allowedOrigins ?? []) {
-    const norm = normalizeOriginPattern(raw)
-    if (!norm.ok) return norm
-    if (!seenOrigins.has(norm.value)) {
-      seenOrigins.add(norm.value)
-      allowedOrigins.push(norm.value)
-    }
+  const maxLevel = input?.maxLevel ?? 'G0'
+  const sites = new Set<string>()
+  for (const raw of input?.blockedSites ?? []) {
+    const site = normalizeBlockedSite(raw)
+    if (!site) return { ok: false, error: '网站黑名单仅支持域名或单个 IP，请勿包含协议、路径、端口或通配符。' }
+    sites.add(site)
   }
 
   const allowedNativeApps: GuiNativeAppAllowEntry[] = []
@@ -408,26 +346,13 @@ export function sanitizeAssistantGuiControlConfig(
       error: `${maxLevel} 档位必须至少登记 1 项非黑名单原生应用白名单。`,
     }
   }
-  if (defaultLevel === 'G1' && allowedNativeApps.length === 0) {
-    return {
-      ok: false,
-      error: '默认档位设为 G1 时，原生应用白名单至少需包含 1 项非黑名单应用。',
-    }
-  }
-  if (maxLevel === 'G2' && allowedOrigins.length === 0 && !allowProjectPrototypePreview) {
-    return {
-      ok: false,
-      error: 'G2 档位须至少配置 1 项有效 Origin 白名单，或勾选「允许经受控本机回环 HTTP 静态预览访问绑定工程本地原型」。',
-    }
-  }
 
   const browserMode = normalizeAssistantBrowserMode(input)
   return {
     ok: true,
     value: {
       maxLevel,
-      defaultLevel,
-      allowedOrigins,
+      blockedSites: [...sites],
       allowProjectPrototypePreview,
       allowedNativeApps,
       allowAttachChrome: browserMode.allowAttachChrome,
@@ -444,8 +369,7 @@ export function deriveDefaultConversationGuiControlConfig(
     return defaultConversationGuiControlConfig()
   }
   return {
-    level: limitGuiControlLevel(assistantConfig.defaultLevel, assistantConfig.maxLevel),
-    allowedOrigins: [...assistantConfig.allowedOrigins],
+    level: assistantConfig.maxLevel,
     allowProjectPrototypePreview: assistantConfig.allowProjectPrototypePreview,
     allowedNativeApps: assistantConfig.allowedNativeApps.map(entry => ({ ...entry })),
     visionMode: 'on_demand',
@@ -462,27 +386,13 @@ export function sanitizeConversationGuiControlConfig(
   assistantCeiling: AssistantGuiControlConfig | undefined,
   opts: { hasBoundValidProject: boolean; enforceCeiling?: boolean } = { hasBoundValidProject: false },
 ): { ok: true; value: ConversationGuiControlConfig } | { ok: false; error: string } {
-  const ceiling = assistantCeiling ?? defaultAssistantGuiControlConfig()
+  const ceiling = assistantCeiling ?? disabledAssistantGuiControlConfig()
   const level = input?.level ?? 'G0'
 
   if (opts.enforceCeiling !== false && guiControlLevelRank(level) > guiControlLevelRank(ceiling.maxLevel)) {
     return {
       ok: false,
       error: `会话 GUI 档位（${level}）不能高于助手上限（${ceiling.maxLevel}）。`,
-    }
-  }
-
-  const allowedOrigins: string[] = []
-  const seenOrigins = new Set<string>()
-  for (const raw of input?.allowedOrigins ?? []) {
-    const norm = normalizeOriginPattern(raw)
-    if (!norm.ok) return norm
-    if (opts.enforceCeiling !== false && !isOriginCoveredByCeiling(norm.value, ceiling.allowedOrigins)) {
-      return { ok: false, error: `会话 Origin ${norm.value} 超出助手白名单上限。` }
-    }
-    if (!seenOrigins.has(norm.value)) {
-      seenOrigins.add(norm.value)
-      allowedOrigins.push(norm.value)
     }
   }
 
@@ -525,21 +435,6 @@ export function sanitizeConversationGuiControlConfig(
     }
   }
 
-  if (level === 'G2' && allowedOrigins.length === 0) {
-    if (!allowProjectPrototypePreview) {
-      return {
-        ok: false,
-        error: 'G2 档位须至少勾选 1 项 Origin 白名单，或启用绑定工程本地原型受控静态预览。',
-      }
-    }
-    if (!opts.hasBoundValidProject) {
-      return {
-        ok: false,
-        error: '未绑定有效项目的独立单聊无法仅凭「绑定工程本地原型」启用 G2，请至少配置 1 项显式 http:// 或 https:// Origin。',
-      }
-    }
-  }
-
   const visionMode: GuiVisionMode = input?.visionMode === 'disabled' ? 'disabled' : 'on_demand'
   const autoEchoScreenshots = input?.autoEchoScreenshots === false ? false : true
   const recordTrace = level === 'G0' ? false : Boolean(input?.recordTrace)
@@ -552,7 +447,6 @@ export function sanitizeConversationGuiControlConfig(
     ok: true,
     value: {
       level,
-      allowedOrigins,
       allowProjectPrototypePreview,
       allowedNativeApps,
       visionMode,
@@ -567,13 +461,13 @@ export function sanitizeConversationGuiControlConfig(
 
 /**
  * Pure deterministic digest (FNV-1a 64-bit hex) over the static GUI discipline inputs:
- * level, allowedOrigins, allowProjectPrototypePreview, allowedNativeApps, effectiveVisionMode.
+ * level, blockedSites, allowProjectPrototypePreview, allowedNativeApps, effectiveVisionMode.
  * Explicitly EXCLUDES `recordTrace` / `recordVideo` so toggling recording never causes
  * unnecessary native-session cold rebuilds (FR-02.3 / AC-15).
  */
 export function computeGuiAllowlistDigest(input: {
   level: BotGuiControlLevel
-  allowedOrigins: readonly string[]
+  blockedSites: readonly string[]
   allowProjectPrototypePreview: boolean
   allowedNativeApps: readonly GuiNativeAppAllowEntry[]
   effectiveVisionMode: GuiVisionMode
@@ -581,7 +475,7 @@ export function computeGuiAllowlistDigest(input: {
 }): string {
   const canonical = JSON.stringify({
     level: input.level,
-    origins: [...input.allowedOrigins].map(o => o.toLowerCase()).sort(),
+    blockedSites: [...input.blockedSites].map(o => o.toLowerCase()).sort(),
     preview: Boolean(input.allowProjectPrototypePreview),
     apps: [...input.allowedNativeApps].map(a => normalizeAppId(a.appId)).sort(),
     vision: input.effectiveVisionMode,
@@ -605,7 +499,7 @@ export type ResolveEffectiveGuiPolicyResult =
   | { ok: true; policy: EffectiveGuiControlPolicy }
   | {
       ok: false
-      code: 'GUI_WHITELIST_INTERSECTION_EMPTY' | 'GUI_SOLO_PROTOTYPE_UNAVAILABLE' | 'GUI_BROWSER_MODE_NOT_ALLOWED'
+      code: 'GUI_WHITELIST_INTERSECTION_EMPTY' | 'GUI_BROWSER_MODE_NOT_ALLOWED'
       message: string
       effectiveLevel: BotGuiControlLevel
     }
@@ -617,7 +511,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
   modelSupportsVision: boolean
   forceG0?: boolean
 }): ResolveEffectiveGuiPolicyResult {
-  const assistant = params.assistantConfig ?? defaultAssistantGuiControlConfig()
+  const assistant = params.assistantConfig ?? disabledAssistantGuiControlConfig()
   const conversation = params.conversationConfig ?? deriveDefaultConversationGuiControlConfig(assistant)
 
   if (params.forceG0) {
@@ -626,7 +520,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
       ok: true,
       policy: {
         level: 'G0',
-        allowedOrigins: [],
+        blockedSites: [],
         allowProjectPrototypePreview: false,
         allowedNativeApps: [],
         visionMode: 'disabled',
@@ -638,7 +532,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
         browserProfileMode: 'isolated_named',
         allowlistDigest: computeGuiAllowlistDigest({
           level: 'G0',
-          allowedOrigins: [],
+          blockedSites: [],
           allowProjectPrototypePreview: false,
           allowedNativeApps: [],
           effectiveVisionMode,
@@ -659,7 +553,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
       ok: true,
       policy: {
         level: 'G0',
-        allowedOrigins: [],
+        blockedSites: [],
         allowProjectPrototypePreview: false,
         allowedNativeApps: [],
         visionMode: conversation.visionMode,
@@ -676,7 +570,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
         browserProfileMode: 'isolated_named',
         allowlistDigest: computeGuiAllowlistDigest({
           level: 'G0',
-          allowedOrigins: [],
+          blockedSites: [],
           allowProjectPrototypePreview: false,
           allowedNativeApps: [],
           effectiveVisionMode,
@@ -685,7 +579,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
     }
   }
 
-  const allowedOrigins = conversation.allowedOrigins.filter(o => isOriginCoveredByCeiling(o, assistant.allowedOrigins))
+  const blockedSites = assistant.blockedSites
   const allowProjectPrototypePreview =
     params.hasBoundValidProject &&
     Boolean(conversation.allowProjectPrototypePreview) &&
@@ -708,25 +602,6 @@ export function resolveEffectiveGuiControlPolicy(params: {
       effectiveLevel: level,
       message:
         '本轮生效 GUI 档位为 G1，但会话与接手助手的原生应用白名单交集为空，已阻断派发并保留草稿。请调整白名单或显式降档为 G0 后重发。',
-    }
-  }
-
-  if (level === 'G2' && allowedOrigins.length === 0 && !allowProjectPrototypePreview) {
-    if (!params.hasBoundValidProject && conversation.allowProjectPrototypePreview && assistant.allowProjectPrototypePreview) {
-      return {
-        ok: false,
-        code: 'GUI_SOLO_PROTOTYPE_UNAVAILABLE',
-        effectiveLevel: level,
-        message:
-          '当前独立单聊未绑定有效项目，无法使用「绑定工程本地原型」静态预览；请至少配置 1 项显式 http:// 或 https:// Origin，或降档为 G0 后重发。',
-      }
-    }
-    return {
-      ok: false,
-      code: 'GUI_WHITELIST_INTERSECTION_EMPTY',
-      effectiveLevel: level,
-      message:
-        '本轮生效 GUI 档位为 G2，但会话与接手助手的浏览器 Origin 白名单交集为空且未启用可用工程静态预览，已阻断派发并保留草稿。请调整白名单或显式降档后重发。',
     }
   }
 
@@ -756,7 +631,11 @@ export function resolveEffectiveGuiControlPolicy(params: {
 
   const recordTrace = Boolean(conversation.recordTrace)
   const recordVideo = recordTrace ? Boolean(conversation.recordVideo) : false
-  const modeRes = resolveConversationBrowserMode(conversation, assistant, { enforceCeiling: true })
+  const revoked = conversation.browserProfileMode === 'attach_chrome' && !assistant.allowAttachChrome && assistant.browserProfileMode !== 'attach_chrome'
+  const modeRes = resolveConversationBrowserMode(
+    revoked ? { ...conversation, browserProfileMode: 'isolated_named', browserProfileName: undefined } : conversation,
+    assistant, { enforceCeiling: true },
+  )
   if (!modeRes.ok) return { ok: false, code: modeRes.code, effectiveLevel: level, message: modeRes.message }
   const { browserProfileMode, browserProfileName, allowAttachChrome } = modeRes
 
@@ -764,7 +643,8 @@ export function resolveEffectiveGuiControlPolicy(params: {
     ok: true,
     policy: {
       level,
-      allowedOrigins,
+      ...(revoked ? { notice: '已改用内置隔离浏览器，不再连接本机 Chrome，可能需要重新登录。' } : {}),
+      blockedSites,
       allowProjectPrototypePreview,
       allowedNativeApps,
       visionMode,
@@ -778,7 +658,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
       browserProfileName,
       allowlistDigest: computeGuiAllowlistDigest({
         level,
-        allowedOrigins,
+        blockedSites,
         allowProjectPrototypePreview,
         allowedNativeApps,
         effectiveVisionMode,
@@ -792,16 +672,14 @@ export function computeBranchGuiControlConfig(
   source: ConversationGuiControlConfig | undefined,
   assistantCeiling: AssistantGuiControlConfig | undefined,
 ): ConversationGuiControlConfig {
-  const ceiling = assistantCeiling ?? defaultAssistantGuiControlConfig()
+  const ceiling = assistantCeiling ?? disabledAssistantGuiControlConfig()
   if (!source || source.level === 'G0' || ceiling.maxLevel === 'G0') {
     return defaultConversationGuiControlConfig()
   }
-  const assistantOriginSet = new Set(ceiling.allowedOrigins.map(o => o.toLowerCase()))
   const assistantAppSet = new Set(ceiling.allowedNativeApps.map(a => normalizeAppId(a.appId)))
   const narrowed = narrowBrowserModeForTarget(source.browserProfileMode, ceiling)
   return {
     level: limitGuiControlLevel(source.level, ceiling.maxLevel),
-    allowedOrigins: source.allowedOrigins.filter(o => assistantOriginSet.has(o.toLowerCase())),
     allowProjectPrototypePreview: Boolean(source.allowProjectPrototypePreview && ceiling.allowProjectPrototypePreview),
     allowedNativeApps: source.allowedNativeApps
       .filter(a => assistantAppSet.has(normalizeAppId(a.appId)))
@@ -898,6 +776,8 @@ export function isNativeAppAllowlisted(
   policy: EffectiveGuiControlPolicy,
 ): boolean {
   if (!app) return false
+  if (policy.browserProfileMode === 'attach_chrome' && [app.appId, app.name].some(id =>
+    /^(?:com\.google\.chrome(?:\..*)?|google chrome(?: .*)?|chrome(?:\.exe)?)$/i.test(id?.trim() ?? ''))) return false
   const allowSet = new Set(policy.allowedNativeApps.map(entry => normalizeAppId(entry.appId)))
   if (allowSet.size === 0) return false
   const appId = normalizeAppId(app.appId ?? '')
@@ -969,8 +849,13 @@ export function evaluateGuiToolPolicy(
   const secureField = checkSecureFieldArg(rawArgs, ctx)
   if (secureField) return secureField
 
-  // Enumeration and governed guide
-  if (toolName === 'cua_list_apps' || toolName === 'cua_list_windows' || toolName === 'cua_get_guide') {
+  if (toolName === 'cua_list_apps' || toolName === 'cua_list_windows') {
+    if (!policy.allowedNativeApps.length) {
+      return { decision: 'hard_deny', redlineCode: 'OUT_OF_WHITELIST_APP', reason: '当前未授权原生应用，无法列出本机应用或窗口。' }
+    }
+    return { decision: 'allow' }
+  }
+  if (toolName === 'cua_get_guide') {
     return { decision: 'allow' }
   }
 
@@ -1058,7 +943,7 @@ export function evaluateGuiToolPolicy(
             ? ctx.targetUrl
             : undefined
       if (candidateUrl) {
-        const originCheck = checkUrlAgainstOriginPolicy(candidateUrl, policy.allowedOrigins, {
+        const originCheck = checkUrlAgainstOriginPolicy(candidateUrl, policy.blockedSites, {
           selfWorkbenchPort: ctx.selfWorkbenchPort,
           ephemeralPreviewOrigin: policy.ephemeralPreviewOrigin,
         })
@@ -1137,7 +1022,7 @@ export function evaluateGuiToolPolicy(
           ? ctx.targetUrl
           : undefined
     if (candidateUrl) {
-      const originCheck = checkUrlAgainstOriginPolicy(candidateUrl, policy.allowedOrigins, {
+      const originCheck = checkUrlAgainstOriginPolicy(candidateUrl, policy.blockedSites, {
         selfWorkbenchPort: ctx.selfWorkbenchPort,
         ephemeralPreviewOrigin: policy.ephemeralPreviewOrigin,
       })
@@ -1199,7 +1084,7 @@ export function evaluateGuiToolPolicy(
       const urls = Array.isArray(rawArgs.urls) ? rawArgs.urls.map(u => String(u)) : []
       for (const u of urls) {
         if (/^https?:/i.test(u)) {
-          const check = checkUrlAgainstOriginPolicy(u, policy.allowedOrigins, {
+          const check = checkUrlAgainstOriginPolicy(u, policy.blockedSites, {
             selfWorkbenchPort: ctx.selfWorkbenchPort,
             ephemeralPreviewOrigin: policy.ephemeralPreviewOrigin,
           })
@@ -1207,7 +1092,7 @@ export function evaluateGuiToolPolicy(
             return {
               decision: 'hard_deny',
               redlineCode: 'LAUNCH_APP_ARGS_OR_URL_BLOCKED',
-              reason: `硬红线拦截：launch_app 参数 urls 中的 ${u} 未通过 Origin 白名单校验。`,
+              reason: `硬红线拦截：launch_app 参数 urls 中的 ${u} 未通过网站访问策略校验。`,
             }
           }
         } else if (/^file:/i.test(u)) {
@@ -1514,12 +1399,10 @@ export function buildBuiltinGuiGuidance(policy: EffectiveGuiControlPolicy): stri
     `- 当前生效档位：${policy.level}（严格单调，独立于工程文件权限）。`,
   ]
 
-  if (policy.allowedOrigins.length > 0 || policy.allowProjectPrototypePreview) {
-    const originParts = [...policy.allowedOrigins]
-    if (policy.allowProjectPrototypePreview) {
-      originParts.push('受控本机回环静态原型预览（由工作台独立临时端口提供）')
-    }
-    lines.push(`- 生效浏览器 Origin 白名单：${originParts.join('、')}`)
+  if (policy.level === 'G2' || policy.level === 'G3') {
+    lines.push(`- 允许操作 HTTP/HTTPS 页面。网站黑名单（含子域名）：${policy.blockedSites.join('、') || '空'}。`)
+    if (policy.browserProfileMode === 'attach_chrome') lines.push('- 仅能通过浏览器工具操作本轮新开的 Chrome 标签，不能操作或读取个人标签和原生 Chrome 窗口。')
+    if (policy.allowProjectPrototypePreview) lines.push('- 支持绑定工程的受控本地原型预览。')
   }
 
   if (policy.allowedNativeApps.length > 0) {
@@ -1546,13 +1429,13 @@ export function buildBuiltinGuiGuidance(policy: EffectiveGuiControlPolicy): stri
     lines.push('  2. 本轮由受控 `cua_browser_*` 独占浏览器通道（已自动屏蔽 betterwright）；先调用 `cua_browser_prepare`（按已配置连接模式准备受控浏览器，不静默回退），再直接调用 `cua_browser_navigate` / `cua_get_browser_state` / `cua_browser_click` / `cua_browser_type` / `cua_browser_select` / `cua_browser_dialog` 操作并核验。')
     lines.push(...buildHandoffDisciplineLines(policy))
     lines.push('  3. 【最小闭环冒烟与精简往返纪律】面对「测试一下 XX 功能」等简短请求，默认仅执行核心主路径最小闭环（控制在 6–12 步内快速给出结论），切勿擅自造多批复杂数据或扩展成 30+ 步全量回归；其余扩展场景列在结论末尾供用户追问。执行 `cua_browser_navigate` / `click` / `select` 时优先传 `observe_after: true` 合并观测，单次查局部内容优先传 `query` / `scope_ref`。')
-    lines.push('  4. 【导入导出表格闭环】下载模板统一经 `cua_browser_download` 落盘；如需查看表头并填充测试数据后上传，依次调用 `cua_spreadsheet_inspect`（读取下载模板/工作区 `.xlsx`/`.csv`）→ `cua_spreadsheet_write`（基于模板填行或新建并输出至本轮隔离暂存目录，不污染工程工作区）→ `cua_browser_set_input_files`（直接定位 `<input type="file">` 的 `ref` 并传 `files: [outputPath]`，切勿去点击被遮挡的文件选择控件）。本轮暂存表格上传至白名单回环站点自动放行，上传至外部站点或跨工作区文件仍触发原轮确认卡。')
+    lines.push('  4. 【导入导出表格闭环】下载模板统一经 `cua_browser_download` 落盘；如需查看表头并填充测试数据后上传，依次调用 `cua_spreadsheet_inspect`（读取下载模板/工作区 `.xlsx`/`.csv`）→ `cua_spreadsheet_write`（基于模板填行或新建并输出至本轮隔离暂存目录，不污染工程工作区）→ `cua_browser_set_input_files`（直接定位 `<input type="file">` 的 `ref` 并传 `files: [outputPath]`，切勿去点击被遮挡的文件选择控件）。本轮暂存表格上传至允许的回环站点自动放行，上传至外部站点或跨工作区文件仍触发原轮确认卡。')
   }
   if (policy.level === 'G3') {
     lines.push('  5. 原生应用操作坚持后台无感优先（`delivery_mode: "background"`），多步确定性序列优先用 `cua_run_steps`；若单步明确返回 `background_unavailable`（非 `automation_consent_required`），先排查语义替代路由，确无后台路径时再针对该精确窗口单独发起单步前台请求等待原轮审批。')
   }
   lines.push(
-    '- 硬红线（一律拒绝且不可申请审批）：严禁访问白名单外应用或 Origin（含外域重定向/跨域 iframe）、敏感黑名单与个人浏览器、当前工作台宿主自身进程/主端口、密码框（AXSecureTextField）、剪贴板读写与快捷键/菜单、应用退出指令、向 `launch_app` 传附加启动参数，以及上传符号链接/目录/受保护凭据文件。',
+    '- 硬红线（一律拒绝且不可申请审批）：严禁访问白名单外原生应用或被禁止的网站（含重定向和跨域 iframe）、敏感黑名单与个人浏览器、当前工作台宿主自身进程/主端口、密码框（AXSecureTextField）、剪贴板读写与快捷键/菜单、应用退出指令、向 `launch_app` 传附加启动参数，以及上传符号链接/目录/受保护凭据文件。',
   )
   return lines.join('\n')
 }
@@ -1577,7 +1460,7 @@ export function getGovernedGuiGuide(
       '3. 【紧凑观测】cua_get_browser_state 默认返回高密度紧凑语义文本（保留全部 ref/角色/名称/值/状态/弹窗正文，Token 压缩 10–15 倍）；查局部内容可传 query 或 scope_ref，仅在确需原始结构时传 include_raw_json: true。',
       '4. 【最小闭环冒烟】面对简短测试指令，优先在 6–12 步内跑通核心主路径并交付清晰结论，不要擅自扩成 30+ 步复杂回归；扩展验证项列在结论末尾供用户决定是否继续。',
       '5. 【导入模板填数与上传】测试导入 Excel/CSV 时，用 `cua_browser_download` 下载模板 → `cua_spreadsheet_inspect({ path })` 读表头与行号 → `cua_spreadsheet_write({ output_name, template_path, rows_csv })` 在本轮暂存目录生成测试表 → 直接对 `<input type="file">` 调用 `cua_browser_set_input_files({ ref, files: [outputPath] })`（不要点击被 CSS 遮挡的上传控件）。',
-      '6. 原生 alert/confirm/prompt 弹窗先调用 cua_browser_dialog({ action: "inspect" }) 获取 dialog_id 与正文，再执行 accept 或 dismiss；严守 Origin 白名单与下载/上传红线。',
+      '6. 原生 alert/confirm/prompt 弹窗先调用 cua_browser_dialog({ action: "inspect" }) 获取 dialog_id 与正文，再执行 accept 或 dismiss；严守网站访问策略与下载/上传红线。',
     ].join('\n')
   }
   if (normalized.includes('batch') || normalized.includes('steps') || normalized.includes('native')) {
@@ -1607,12 +1490,4 @@ export function isSuppressedExternalCuaSkill(skillName: string): boolean {
 export function isRecommendedGuiAssistantRole(role: string | undefined): boolean {
   const norm = (role ?? '').trim().toLowerCase()
   return norm === 'test' || norm === 'frontend' || norm === 'spec'
-}
-
-export function buildRecommendedG2Draft(): AssistantGuiControlConfig {
-  return {
-    maxLevel: 'G2', defaultLevel: 'G2', allowedOrigins: ['http://localhost:*', 'http://127.0.0.1:*'],
-    allowProjectPrototypePreview: true, allowedNativeApps: [], allowAttachChrome: false,
-    browserProfileMode: 'isolated_named', browserProfileName: 'default',
-  }
 }

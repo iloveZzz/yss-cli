@@ -148,7 +148,7 @@ export function buildGuiToolDefinitions(
   if (policy.level === 'G0') return []
 
   const defs: GuiToolDefinition[] = []
-  if (!opts.omitNativeDiscoveryTools) {
+  if (!opts.omitNativeDiscoveryTools && policy.allowedNativeApps.length > 0) {
     defs.push(
       {
         name: 'cua_list_apps',
@@ -180,13 +180,13 @@ export function buildGuiToolDefinitions(
     },
     {
       name: 'cua_capture_screenshot',
-      description: '轻量只读截屏：不拉取全量语义树，仅截取当前受控浏览器白名单标签页视口（或白名单原生窗口后台画面）并归档返回 yss-media://<mediaId>，便于核验画面效果或在最终回复中引用展示。',
+      description: '轻量只读截屏：不拉取全量语义树，仅截取当前受控浏览器允许访问的标签页视口（或白名单原生窗口后台画面）并归档返回 yss-media://<mediaId>，便于核验画面效果或在最终回复中引用展示。',
       inputSchema: {
         type: 'object',
         properties: {
           target: { type: 'string', enum: ['browser', 'window'], description: '截屏目标类型（G2/G3 浏览器默认 browser，G1 原生窗口默认 window）' },
           target_id: { type: 'string', description: '可选：浏览器 target_id（默认沿用本轮已绑定）' },
-          tab_id: { type: 'string', description: '可选：浏览器 tab_id（默认沿用当前白名单活跃标签）' },
+          tab_id: { type: 'string', description: '可选：浏览器 tab_id（默认沿用当前受控标签）' },
           window_id: { type: 'string', description: '可选：白名单原生窗口 ID' },
           app_id: { type: 'string', description: '可选：白名单原生应用标识' },
           attach_to_model: { type: 'boolean', description: '是否同时将压缩后的截图发给模型（默认 true；禁传图或纯文本模型下自动仅本机回显）' },
@@ -234,18 +234,18 @@ export function buildGuiToolDefinitions(
     defs.push(
       {
         name: 'cua_browser_prepare',
-        description: '按本轮显式配置的连接模式（isolated_named 隔离持久化档案 / isolated_new 每次全新隔离 / 显式允许的 attach_chrome 本机 Chrome）准备并绑定受控浏览器会话，返回持久化标识、pid、window_id、target_id、tab_id 与白名单内 tabs；attach_chrome 失败绝不静默回退无状态浏览器。',
+        description: '按本轮显式配置的连接模式（isolated_named 隔离持久化档案 / isolated_new 每次全新隔离 / 显式允许的 attach_chrome 本机 Chrome）准备并绑定受控浏览器会话，返回持久化标识、target_id、tab_id 与可操作的标签页；attach_chrome 失败绝不静默回退无状态浏览器。',
         inputSchema: {
           type: 'object',
           properties: {
-            url: { type: 'string', description: '可选：计划访问的白名单 URL（当 attach_chrome 无白名单/空白标签时可直接新开该页）' },
+            url: { type: 'string', description: '可选：计划访问的 HTTP/HTTPS 网址，附着 Chrome 时仅操作本轮新开的标签页' },
             prototype_file: { type: 'string', description: '可选：绑定工程有效工作区内的静态原型绝对路径' },
           },
         },
       },
       {
         name: 'cua_request_human_handoff',
-        description: '当受控浏览器页面停留在可由本机操作者现场完成的登录页、二维码扫码、SSO 跨域跳转、MFA、图形验证码或密码框限制时，调用本工具原地挂起本轮并弹出工作台原生人工接管卡（挂起前自动封口活跃录屏，挂起期间保持浏览器存活且 Agent 完全盲态，待操作者完成登录后复检白名单 Origin 原地续跑；单轮最多 3 次）。严禁通过本工具请求扩充白名单或切模式。',
+        description: '当受控浏览器页面停留在可由本机操作者现场完成的登录页、二维码扫码、SSO 跨域跳转、MFA、图形验证码或密码框限制时，调用本工具原地挂起本轮并弹出工作台原生人工接管卡（挂起前自动封口活跃录屏，挂起期间保持浏览器存活且 Agent 完全盲态，待操作者完成登录后复检网站访问策略后原地续跑；单轮最多 3 次）。严禁通过本工具请求放宽访问限制或切换模式。',
         inputSchema: {
           type: 'object',
           properties: {
@@ -263,14 +263,12 @@ export function buildGuiToolDefinitions(
       },
       {
         name: 'cua_get_browser_state',
-        description: '读取受控浏览器当前白名单页面的紧凑 semantic_v2 语义树（默认高密度文本格式以节省上下文，保留全部 ref、名称、值、状态与弹窗正文；传 include_raw_json:true 可取原始 JSON）。默认自动使用本轮已绑定的 target_id 与 tab_id。',
+        description: '读取受控浏览器当前允许访问的页面的紧凑 semantic_v2 语义树（默认高密度文本格式以节省上下文，保留全部 ref、名称、值、状态与弹窗正文；传 include_raw_json:true 可取原始 JSON）。默认自动使用本轮已绑定的 target_id 与 tab_id。',
         inputSchema: {
           type: 'object',
           properties: {
             target_id: { type: 'string', description: '可选：默认自动沿用本轮已绑定的 target_id' },
             tab_id: { type: 'string', description: '可选：默认自动沿用当前活跃 tab_id' },
-            pid: { type: 'integer', description: '可选：仅在显式绑定窗口模式（bind mode）时与 window_id 一同传入' },
-            window_id: { type: 'integer', description: '可选：仅在显式绑定窗口模式（bind mode）时与 pid 一同传入' },
             snapshot_format: { type: 'string', enum: ['semantic_v2', 'dom_refs_v1'] },
             query: { type: 'string', description: '可选：按角色/可访问名称/可见文本定向筛选语义节点' },
             scope_ref: { type: 'string', description: '可选：限定读取指定语义节点子树' },
@@ -282,7 +280,7 @@ export function buildGuiToolDefinitions(
       },
       {
         name: 'cua_browser_navigate',
-        description: '在受控浏览器中导航至白名单 Origin 或工作台受控预览 URL（默认自动注入当前已绑定的 target_id 与 tab_id；可传 observe_after:true 导航后顺带返回紧凑语义快照；禁原生 file:// 与白名单外域）。',
+        description: '在受控浏览器中打开允许访问的网页或工作台受控预览 URL（默认自动注入当前已绑定的 target_id 与 tab_id；可传 observe_after:true 导航后顺带返回紧凑语义快照；禁原生 file:// 与受限网站）。',
         inputSchema: {
           type: 'object',
           properties: {
@@ -296,7 +294,7 @@ export function buildGuiToolDefinitions(
       },
       {
         name: 'cua_browser_click',
-        description: '在受控浏览器当前白名单页面点击语义元素 ref（或视口坐标 x/y）；默认自动注入当前 target_id 与 tab_id；可传 observe_after:true 点击后直接顺带返回紧凑语义快照。',
+        description: '在受控浏览器当前允许访问的页面点击语义元素 ref（或视口坐标 x/y）；默认自动注入当前 target_id 与 tab_id；可传 observe_after:true 点击后直接顺带返回紧凑语义快照。',
         inputSchema: {
           type: 'object',
           properties: {
@@ -311,7 +309,7 @@ export function buildGuiToolDefinitions(
       },
       {
         name: 'cua_browser_type',
-        description: '在隔离浏览器当前白名单页面向非密码输入框 ref 输入文本；默认自动注入当前 target_id 与 tab_id。',
+        description: '在隔离浏览器当前允许访问的页面向非密码输入框 ref 输入文本；默认自动注入当前 target_id 与 tab_id。',
         inputSchema: {
           type: 'object',
           properties: {
@@ -328,7 +326,7 @@ export function buildGuiToolDefinitions(
       },
       {
         name: 'cua_browser_select',
-        description: '在受控浏览器当前白名单页面无弹窗选择原生 HTML <select> 下拉框选项（按 value 或可见 label）；默认自动注入当前 target_id 与 tab_id；可传 observe_after:true 选完直接返回紧凑语义快照。',
+        description: '在受控浏览器当前允许访问的页面无弹窗选择原生 HTML <select> 下拉框选项（按 value 或可见 label）；默认自动注入当前 target_id 与 tab_id；可传 observe_after:true 选完直接返回紧凑语义快照。',
         inputSchema: {
           type: 'object',
           properties: {
@@ -446,7 +444,7 @@ export function buildGuiToolDefinitions(
     defs.push(
       {
         name: 'cua_launch_app',
-        description: '启动白名单原生应用（禁传 additional_arguments，urls 须通过白名单校验）。',
+        description: '启动白名单原生应用（禁传 additional_arguments，urls 须通过网站访问策略校验）。',
         inputSchema: {
           type: 'object',
           properties: {

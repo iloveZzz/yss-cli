@@ -783,6 +783,7 @@ export async function startRoundEditServer(input: {
       : undefined,
   })
 
+  editServer.browserUnavailable = params.guiPolicy?.browserUnavailable
   return {
     editServer, prompt,
     verifyRecipient: params.host === 'opencode' ? verifyRecipient : undefined,

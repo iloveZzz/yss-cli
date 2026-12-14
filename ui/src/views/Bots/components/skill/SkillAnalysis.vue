@@ -47,7 +47,7 @@ const library = createLibrary({
       component: p => {
         const item = findings.value[p.props.index]
         if (!item) return null
-        return h('section', { class: 'border-b py-3 space-y-1.5' }, [
+        return h('section', { class: 'border-b py-(--openui-gap) space-y-1 last:border-0' }, [
           h('button', { type: 'button', class: 'text-primary underline underline-offset-4 text-xs', onClick: () => emit('locate', item.id) },
             item.id + (item.ref ? ' → ' + item.ref : ' · 定位原题')),
           h('h4', { class: 'font-medium' }, item.title), h('p', item.value),
@@ -60,14 +60,14 @@ const program = computed(() => ['root = Analysis([' + findings.value.map((_,i) =
   ...findings.value.map((_,i) => 'item' + i + ' = Finding(' + i + ')')].join('\n'))
 </script>
 <template>
-  <div class="space-y-2">
+  <div class="skill-analysis space-y-2">
     <div class="flex flex-wrap items-center justify-between gap-1">
       <span class="text-xs text-muted-foreground">{{ pending ? '当前试选 · 尚未提交' : '依据此版答复' }}</span>
       <Button size="sm" variant="ghost" @click="fixed = !fixed; fallback = false">{{ fixed || fallback ? '恢复动态分析' : '固定清单' }}</Button>
     </div>
     <div class="flex items-center gap-2 text-xs">
       <span>已选 {{ selected }} / {{ questions.length }}</span>
-      <progress :value="selected" :max="Math.max(1,questions.length)" aria-label="当前选择进度" class="h-1.5 flex-1 accent-primary" />
+      <progress :value="selected" :max="Math.max(1,questions.length)" aria-label="当前选择进度" class="h-1.5 flex-1" />
     </div>
     <select v-model="subject" aria-label="关注问题" class="w-full rounded-md border bg-background p-2 text-sm">
       <option value="">全部问题</option>
@@ -90,3 +90,20 @@ const program = computed(() => ['root = Analysis([' + findings.value.map((_,i) =
     </template>
   </div>
 </template>
+
+<style scoped>
+.skill-analysis {
+  --yss-color-primary-control: var(--workbench-action);
+  --yss-colors-border: var(--workbench-border);
+  --text-xs: 12px;
+  color: var(--workbench-text);
+}
+.skill-analysis progress {
+  min-width: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  accent-color: var(--workbench-action);
+}
+.skill-analysis progress::-webkit-progress-bar { background: var(--workbench-border); }
+.skill-analysis progress::-webkit-progress-value { background: var(--workbench-action); }
+</style>

@@ -457,7 +457,7 @@ export function resolveTurnExtensionPlan(input: {
       continue
     }
 
-    // When G2/G3 governed Cua browser tools are active for this turn, suppress `betterwright`
+    // When G2/G3 governs browsing (including temporary outages), suppress `betterwright`
     // so the model sees a single authoritative browser channel without cross-tool fallback loops.
     if (input.cuaBrowserActive && item.id === 'betterwright') {
       skipped.push({
@@ -467,7 +467,7 @@ export function resolveTurnExtensionPlan(input: {
         safetyClass: item.safetyClass,
         compatibility: item.compatibility,
         reasonCode: 'cua_browser_active',
-        reason: '本轮已由受控 Cua 浏览器（cua_browser_*）接管，自动屏蔽 betterwright 避免多浏览器通道冲突',
+        reason: '本轮仅允许工作台受控浏览器，已停用 betterwright',
       })
       continue
     }

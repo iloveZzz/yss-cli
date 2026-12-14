@@ -2,6 +2,9 @@
  * Hardened zero-same-origin offline HTML canvas document builder & bridge validators (FR-03, FR-04, FR-08).
  */
 
+import workbenchPalette from '@/styles/workbench-palette.css?raw'
+import canvasTheme from './canvas-theme.css?raw'
+
 export const CANVAS_OFFLINE_META_CSP = [
   "default-src 'none'",
   "script-src 'unsafe-inline'",
@@ -25,45 +28,6 @@ export const MAX_CANVAS_ERROR_CHARS = 280
 export const CANVAS_DISCUSS_MIN_INTERVAL_MS = 500
 export const CANVAS_DISCUSS_WINDOW_MS = 10_000
 export const CANVAS_DISCUSS_MAX_PER_WINDOW = 5
-
-const YSS_TESLA_LIGHT_TOKENS_CSS = `
-:root {
-  color-scheme: light;
-  --yss-theme: 'tesla-light';
-  --yss-bg: #f8f9fb;
-  --yss-surface: #ffffff;
-  --yss-surface-muted: #f3f4f6;
-  --yss-border: #e4e4e7;
-  --yss-text: #18181b;
-  --yss-muted: #52525b;
-  --yss-accent: #18181b;
-  --yss-accent-fg: #ffffff;
-  --yss-success: #166534;
-  --yss-success-bg: #dcfce7;
-  --yss-warning: #92400e;
-  --yss-warning-bg: #fef3c7;
-  --yss-danger: #9f1239;
-  --yss-danger-bg: #ffe4e6;
-  --yss-chart-1: #2563eb;
-  --yss-chart-2: #0d9488;
-  --yss-chart-3: #d97706;
-  --yss-chart-4: #7c3aed;
-  --yss-chart-5: #e11d48;
-  --yss-radius: 10px;
-  --yss-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --yss-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-*, *::before, *::after { box-sizing: border-box; }
-html, body {
-  margin: 0;
-  padding: 0;
-  background: var(--yss-bg);
-  color: var(--yss-text);
-  font-family: var(--yss-font-sans);
-  line-height: 1.55;
-  -webkit-font-smoothing: antialiased;
-}
-`
 
 export function createSandboxNonce(bytes = 16): string {
   const buf = new Uint8Array(bytes)
@@ -96,6 +60,47 @@ function buildBridgeScript(token: string): string {
   var lastDiscussAt = 0;
   var errorCount = 0;
   var MAX_ERROR_EVENTS = 25;
+
+  // Observe known report grids only. Hidden tabs are sized when they become visible.
+  document.addEventListener('DOMContentLoaded', function () {
+    var metrics = '.yss-metrics,.metrics,.metric-grid,.kpis,.kpi-grid,.kpi-row,.stats,.stats-grid';
+    var grids = metrics + ',.yss-grid,.module-grid,.modules';
+    function balance(grid) {
+      var width = grid.clientWidth;
+      var count = grid.children.length;
+      if (!width || !count) return;
+      var minimum = grid.matches(metrics) ? 132 : 256;
+      var capacity = Math.max(1, Math.floor((width + 8) / (minimum + 8)));
+      var rows = Math.ceil(count / capacity);
+      var columns = Math.ceil(count / rows);
+      var cutoff = columns * (count % rows || rows);
+      // A common track count keeps full rows and shorter rows flush at both edges.
+      var tracks = cutoff < count ? columns * (columns - 1) : columns;
+      grid.style.setProperty('--yss-tracks', tracks);
+      grid.dataset.yssColumns = String(columns);
+      Array.from(grid.children).forEach(function (item, i) {
+        var size = i < cutoff ? columns : columns - 1;
+        item.style.setProperty('--yss-columns', size);
+        item.style.setProperty('--yss-span', tracks / size);
+      });
+    }
+    var observer = new ResizeObserver(function (entries) {
+      entries.forEach(function (entry) {
+        var grid = entry.target;
+        if (grid.dataset.yssWidth === String(grid.clientWidth)) return;
+        grid.dataset.yssWidth = String(grid.clientWidth);
+        requestAnimationFrame(function () { balance(grid); });
+      });
+    });
+    document.querySelectorAll(grids).forEach(function (grid) {
+      if (!grid.matches('.yss-metrics,.yss-grid,.metric-grid,.kpis,.kpi-grid,.kpi-row,.stats-grid')
+          && getComputedStyle(grid).display !== 'grid'
+          && !grid.querySelector(':scope > .kpi,:scope > .metric,:scope > .stat,:scope > .card,:scope > .module')) return;
+      balance(grid);
+      observer.observe(grid);
+      new MutationObserver(function () { balance(grid); }).observe(grid, { childList: true });
+    });
+  });
 
   function markGesture(ev) {
     if (ev && ev.isTrusted) lastUserInteractionAt = Date.now();
@@ -203,7 +208,7 @@ function buildBridgeScript(token: string): string {
 
 /**
  * Strip dangerous head directives (`<meta http-equiv="refresh">`, `<base>`) and inject
- * the offline CSP meta, YSS Tesla Light semantic CSS tokens, and controlled bridge script.
+ * the offline CSP meta, compact workbench theme, and controlled bridge script.
  */
 export function buildSandboxedCanvasDocument(rawHtml: string, bridgeToken: string): string {
   const cleaned = rawHtml
@@ -214,7 +219,7 @@ export function buildSandboxedCanvasDocument(rawHtml: string, bridgeToken: strin
     '<meta charset="utf-8">',
     '<meta name="referrer" content="no-referrer">',
     `<meta http-equiv="Content-Security-Policy" content="${CANVAS_OFFLINE_META_CSP}">`,
-    `<style data-yss-tokens="true">${YSS_TESLA_LIGHT_TOKENS_CSS}</style>`,
+    `<style data-yss-tokens="true">${workbenchPalette}\n${canvasTheme}</style>`,
     buildBridgeScript(bridgeToken),
   ].join('\n')
 

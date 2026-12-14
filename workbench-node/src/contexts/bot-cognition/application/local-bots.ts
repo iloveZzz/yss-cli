@@ -157,7 +157,7 @@ export class LocalBots {
         .matchAll(/<(h[1-4]|p|button|label|li|td|th)\b[^>]*>([^<>]{1,160})<\/\1>/gi))
         .slice(0,10).map(m=>({kind:m[1].toLowerCase(),text:safeHistoryText(m[2].trim().slice(0,50))})):[],
       // Static preview only. No script, markup, active controls or external resources cross the bridge.
-      text:c.status==='ready' ? safeHistoryText(String(c.html||'')
+      text:c.status==='ready' ? safeHistoryText(String(c.report||c.html||'')
         .replace(/<(script|style|head)\b[^>]*>[\s\S]*?<\/\1>/gi,'')
         .replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,1200)) : c.reason,
     }))

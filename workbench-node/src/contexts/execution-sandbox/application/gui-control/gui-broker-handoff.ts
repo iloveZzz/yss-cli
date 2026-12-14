@@ -9,6 +9,7 @@ import {
   sanitizeUrlForDisplay,
 } from '../../domain/gui-handoff-policy.js'
 import type { CuaToolCallResult } from '../../infrastructure/cua-client.js'
+import { isTaskTabResponse, restrictedBrowserUrl } from './gui-browser-response.js'
 import { updateBrowserHandlesFromStructured } from './gui-broker-browser.js'
 import { finalizeRecordingArtifacts } from './gui-broker-media.js'
 import { formatCompactBrowserState } from './gui-tool-pack.js'
@@ -16,13 +17,13 @@ import type { GuiRoundContext } from './gui-types.js'
 
 const MAX_HANDOFFS_PER_ROUND = 3
 
-function pickWhitelistedReturnedTab(
+function pickPermittedReturnedTab(
   ctx: GuiRoundContext,
   structured: Record<string, unknown>,
 ): { ok: true; tabId?: string; url: string } | { ok: false; externalOrigin?: string; isBlankOrInternal: boolean } {
   const selfWorkbenchPort = ctx.getSelfWorkbenchPort()
   const ephemeralPreviewOrigin = ctx.effectivePolicy.ephemeralPreviewOrigin
-  const allowedOrigins = ctx.effectivePolicy.allowedOrigins
+  const blockedSites = ctx.effectivePolicy.blockedSites
 
   const checkStrictBusinessUrl = (raw: unknown): { allowed: boolean; url: string; origin?: string; blank: boolean } => {
     if (typeof raw !== 'string') return { allowed: false, url: '', blank: true }
@@ -30,7 +31,7 @@ function pickWhitelistedReturnedTab(
     if (!u || u === 'about:blank' || /^chrome:\/\//i.test(u) || /^file:\/\//i.test(u)) {
       return { allowed: false, url: u, blank: true }
     }
-    const check = checkUrlAgainstOriginPolicy(u, allowedOrigins, { selfWorkbenchPort, ephemeralPreviewOrigin })
+    const check = checkUrlAgainstOriginPolicy(u, blockedSites, { selfWorkbenchPort, ephemeralPreviewOrigin })
     if (check.decision === 'allow') {
       return { allowed: true, url: u, blank: false }
     }
@@ -46,6 +47,13 @@ function pickWhitelistedReturnedTab(
   const tabs = Array.isArray(structured.tabs)
     ? structured.tabs.filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
     : []
+
+  if (ctx.attachedExistingChrome) {
+    const owned = tabs.find(t => String(t.tab_id ?? t.id) === ctx.activeBrowserTabId)
+    const check = checkStrictBusinessUrl(owned?.url)
+    if (!owned || !ctx.activeBrowserTabId || !check.allowed) return { ok: false, isBlankOrInternal: true }
+    return { ok: true, tabId: ctx.activeBrowserTabId, url: check.url }
+  }
 
   const reportedActiveTabId =
     typeof structured.active_tab_id === 'string' && structured.active_tab_id.trim()
@@ -87,7 +95,7 @@ function pickWhitelistedReturnedTab(
   }
 
   // Only when NO active tab and NO top-level URL were reported (e.g., original tab closed during SSO popup flow),
-  // look for a returned whitelisted non-blank tab; otherwise surface the first non-blank external origin accurately.
+  // look for a permitted non-blank tab; otherwise surface the first non-blank external origin accurately.
   let fallbackExternalOrigin = activeCheck.origin
   let fallbackBlank = activeCheck.blank
   if (!activeTab && !activeUrl && tabs.length > 0) {
@@ -326,7 +334,7 @@ export async function runHumanBrowserHandoffGate(
         }
       }
 
-      // Phase 2: Blind probe of tabs & active URL (zero snapshot / zero screenshot) to enforce whitelisted Origin.
+      // Phase 2: Blind probe of tabs & active URL (zero snapshot / zero screenshot) to recheck the website policy.
       // Per cua-driver contract: Mode 1 (bind) accepts { pid, window_id, session } WITHOUT include_snapshot/include_screenshot
       // and inherently returns only target_id + tabs[] metadata (zero DOM walk, zero screenshot).
       const probeArgs: Record<string, unknown> = { session: ctx.sessionTag }
@@ -343,7 +351,7 @@ export async function runHumanBrowserHandoffGate(
         timeoutMs: 10_000,
       })
       // If original tab closed during SSO popup flow, retry without stale tab_id
-      if ((!probeRes.ok || !probeRes.structured) && ctx.activeBrowserTargetId && 'tab_id' in probeArgs) {
+      if (!ctx.attachedExistingChrome && (!probeRes.ok || !probeRes.structured) && ctx.activeBrowserTargetId && 'tab_id' in probeArgs) {
         const fallbackProbe: Record<string, unknown> = {
           target_id: ctx.activeBrowserTargetId,
           session: ctx.sessionTag,
@@ -378,13 +386,13 @@ export async function runHumanBrowserHandoffGate(
         }
       }
 
-      const tabCheck = pickWhitelistedReturnedTab(ctx, probeRes.structured)
+      const tabCheck = pickPermittedReturnedTab(ctx, probeRes.structured)
       if (!tabCheck.ok) {
         const localNotice = tabCheck.externalOrigin
           ? `当前页面仍停留在外部认证域 ${tabCheck.externalOrigin}，请完成跳转回到授权业务页后再点「我已完成，继续执行」，或选择放弃接管。`
           : '当前浏览器仍停留在空白页或内置页，请确认已回到授权业务页后再点「我已完成，继续执行」，或选择放弃接管。'
         const redactedNotice = tabCheck.externalOrigin
-          ? '当前页面仍停留在非白名单外部页面，等待本机操作者完成跳转回到授权业务页后继续。'
+          ? '当前页面仍停留在受限页面，等待本机操作者完成跳转回到授权业务页后继续。'
           : '当前浏览器仍停留在空白页或内置页，等待本机操作者回到授权业务页后继续。'
         if (waitHandle) {
           waitHandle.reopenPending(localNotice, redactedNotice)
@@ -400,7 +408,7 @@ export async function runHumanBrowserHandoffGate(
         }
       }
 
-      // Phase 2 passed: rebind returned whitelisted tab, clear waiting, optionally resume recording, capture compact snapshot!
+      // Phase 2 passed: rebind permitted tab, clear waiting, optionally resume recording, capture compact snapshot!
       updateBrowserHandlesFromStructured(ctx, probeRes.structured, tabCheck.url)
       if (tabCheck.tabId) ctx.activeBrowserTabId = tabCheck.tabId
       ctx.currentBrowserUrl = tabCheck.url
@@ -446,18 +454,18 @@ export async function runHumanBrowserHandoffGate(
       const resumedDisplayUrl = sanitizeUrlForDisplay(tabCheck.url)
       waitHandle?.settleFinal(
         'approved',
-        `已接管完成（继续执行），已回到白名单页面 ${resumedDisplayUrl}${postRecNote ? `；${postRecNote}` : ''}`,
+        `已接管完成（继续执行），已回到允许访问的页面 ${resumedDisplayUrl}${postRecNote ? `；${postRecNote}` : ''}`,
         postRecNote,
       )
       ctx.params.traceHooks?.onApprovalState?.({
         kind: 'human_browser_handoff',
         state: 'approved',
         label: '已接管完成（继续执行）',
-        detail: `复检通过，已回到白名单页面 ${resumedDisplayUrl}${postRecNote ? `；${postRecNote}` : ''}`,
+        detail: `复检通过，已回到允许访问的页面 ${resumedDisplayUrl}${postRecNote ? `；${postRecNote}` : ''}`,
       })
 
-      // Fetch fresh compact semantic_v2 snapshot of the returned whitelisted business page
-      // MUST filter non-whitelisted Chrome tabs & redact secrets before exposing to LLM (P0-5 / AC-07)!
+      // Fetch fresh compact semantic_v2 snapshot of the permitted business page
+      // MUST filter unrelated tabs & redact secrets before exposing to LLM (P0-5 / AC-07)!
       let compactSnapshotText = ''
       if (ctx.activeBrowserTargetId && ctx.activeBrowserTabId) {
         const snapRes = await ctx.client.callTool(
@@ -472,7 +480,11 @@ export async function runHumanBrowserHandoffGate(
           },
           { expectedGeneration: ctx.boundGeneration, timeoutMs: 12_000 },
         )
-        if (snapRes.ok && snapRes.structured) {
+        if (snapRes.ok && snapRes.structured && isTaskTabResponse(ctx, snapRes.structured) &&
+            !restrictedBrowserUrl(ctx, snapRes.structured) &&
+            checkUrlAgainstOriginPolicy(String(snapRes.structured.url ?? tabCheck.url), ctx.effectivePolicy.blockedSites, {
+              selfWorkbenchPort: ctx.getSelfWorkbenchPort(),
+            }).decision === 'allow') {
           updateBrowserHandlesFromStructured(ctx, snapRes.structured, tabCheck.url)
           const sanitizedStruct = redactGuiUnknown(snapRes.structured) as Record<string, unknown>
           compactSnapshotText = formatCompactBrowserState(sanitizedStruct)
@@ -480,7 +492,7 @@ export async function runHumanBrowserHandoffGate(
       }
 
       const resumeText = [
-        `人工浏览器接管已完成，恢复前安全复检通过（当前已回到白名单页面：${sanitizeUrlForDisplay(tabCheck.url)}）。`,
+        `人工浏览器接管已完成，恢复前安全复检通过（当前已回到允许访问的页面：${sanitizeUrlForDisplay(tabCheck.url)}）。`,
         `浏览器模式：${persistence.persistenceLabel}`,
         ...(postRecNote ? [`录制状态：${postRecNote}`] : []),
         ...(compactSnapshotText ? ['', '【当前页面紧凑语义快照】', compactSnapshotText] : []),

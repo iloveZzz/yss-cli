@@ -60,7 +60,6 @@ export function prepareRoundRequest(
     !isMobileClient &&
     !externalRequest &&
     !fromQueuedNote &&
-    !internal?.fromOriginAllowRetry &&
     !isDelegationRun &&
     !isDelegationWakeup &&
     !internal?.matterContinuation

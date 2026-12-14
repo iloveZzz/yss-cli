@@ -64,7 +64,7 @@ const SummaryView = defineComponent({
       const focusedProjects = (props.projectIds ?? [])
         .map(id => facts.projects.find(p => p.id === id))
         .filter((p): p is NonNullable<typeof p> => !!p)
-      return h('section', { class: 'rounded-md border border-border bg-card px-3 py-2.5 space-y-1.5 text-xs', 'data-openui-primitive': 'PortfolioSummaryCallout' }, [
+      return h('section', { class: 'openui-card space-y-1.5 text-xs', 'data-openui-primitive': 'PortfolioSummaryCallout' }, [
         h('div', { class: 'flex flex-wrap items-center justify-between gap-2' }, [
           h('strong', { class: 'font-semibold text-foreground' }, PORTFOLIO_REASON_LABELS[props.reason] ?? '跨 Spec 态势要点'),
           h('div', { class: 'flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums' }, [
@@ -121,7 +121,7 @@ const SpecRiskTableView = defineComponent({
     })
     return () => {
       const highlights = new Set(props.highlightSpecIds ?? [])
-      return h('section', { class: 'rounded-md border border-border bg-card px-3 py-2.5 space-y-1.5', 'data-openui-primitive': 'SpecRiskTable' }, [
+      return h('section', { class: 'openui-card space-y-1.5', 'data-openui-primitive': 'SpecRiskTable' }, [
         h('div', { class: 'flex items-center justify-between gap-2 text-xs' }, [
           h('strong', { class: 'font-semibold' }, '风险 Spec 清单'),
           h('span', { class: 'text-[11px] text-muted-foreground tabular-nums' }, `${rows.value.length} 份`),
@@ -196,7 +196,7 @@ const GlobalFrGapView = defineComponent({
         return true
       }).slice(0, 30)
     })
-    return () => h('section', { class: 'rounded-md border border-border bg-card px-3 py-2.5 space-y-1.5 text-xs', 'data-openui-primitive': 'GlobalFrGapList' }, [
+    return () => h('section', { class: 'openui-card space-y-1.5 text-xs', 'data-openui-primitive': 'GlobalFrGapList' }, [
       h('div', { class: 'flex items-center justify-between gap-2' }, [
         h('strong', { class: 'font-semibold' }, '规则缺口与漂移'),
         h('span', { class: 'text-[11px] text-muted-foreground tabular-nums' }, `${gaps.value.length} 条`),
@@ -239,9 +239,9 @@ const ProjectBottlenecksView = defineComponent({
       const wanted = new Set(props.projectIds)
       return all.filter(p => wanted.has(p.id))
     })
-    return () => h('section', { class: 'rounded-md border border-border bg-card px-3 py-2.5 space-y-1.5 text-xs', 'data-openui-primitive': 'ProjectBottleneckCards' }, [
+    return () => h('section', { class: 'openui-card space-y-1.5 text-xs', 'data-openui-primitive': 'ProjectBottleneckCards' }, [
       h('strong', { class: 'font-semibold' }, '工程分布'),
-      h('div', { class: 'grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3' }, projects.value.map(p =>
+      h('div', { class: 'grid gap-1.5 grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))]' }, projects.value.map(p =>
         h('div', { key: p.id, class: 'rounded border border-border/70 px-2.5 py-1.5 text-xs space-y-0.5' }, [
           h('div', { class: 'flex items-center justify-between gap-2' }, [
             h('strong', { class: 'truncate font-medium' }, p.name),
@@ -294,7 +294,7 @@ const library = createLibrary({
       name: 'PortfolioBoard',
       description: 'Ordered cross-Spec situational Q&A blocks',
       props: portfolioOpenUiComponentSchemas.PortfolioBoard as unknown as Parameters<typeof defineOpenUiComponent>[0]['props'],
-      component: props => h('div', { class: 'space-y-2' }, (props.props as { children: unknown[] }).children.map((child, idx) =>
+      component: props => h('div', { class: 'grid gap-(--openui-gap) grid-cols-1' }, (props.props as { children: unknown[] }).children.map((child, idx) =>
         h('div', { key: idx }, [props.renderNode(child)]),
       )),
     }),

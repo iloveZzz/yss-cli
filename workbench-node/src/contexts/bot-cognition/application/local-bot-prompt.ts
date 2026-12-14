@@ -4,7 +4,7 @@ import {
   compileMemoryContext,
   formatSkillPointerIndexBlock,
 } from './memory-context-compiler.js'
-import type { BotFolderScope } from './admin/local-bots-admin.js'
+import type { BotFolderScope } from './admin/admin-types-and-options.js'
 import { identifier, opaqueId } from '../../../protocol.js'
 import { composerReferences } from '../../../protocol/contracts/bot-composer.js'
 import { userImageAttachmentsSchema } from '../../../protocol/contracts/bot-media.js'

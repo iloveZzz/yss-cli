@@ -471,30 +471,7 @@ export async function createRoundGuiBroker(
     traceHooks: {
       onPolicyDenied: (ev) => {
         const now = new Date().toISOString()
-        const records: Array<{ kind: string; id: string; payload: ModelRow }> = []
-        if (ev.blockedOrigin) {
-          const curRow = readJob(ctx.store, jobId, true)
-          const curBot = asObject(curRow.bot)
-          const existing = Array.isArray(curBot.guiBlockedOrigins)
-            ? curBot.guiBlockedOrigins.filter((item): item is string => typeof item === 'string')
-            : []
-          if (!existing.includes(ev.blockedOrigin)) {
-            records.push({
-              kind: 'job',
-              id: jobId,
-              payload: encodeDshRecord('job', {
-                ...curRow,
-                updatedAt: now,
-                bot: {
-                  ...curBot,
-                  guiBlockedOrigins: [...existing, ev.blockedOrigin].slice(0, 12),
-                },
-              }),
-            })
-          }
-        }
         ctx.store.commitEffects({
-          records,
           events: [
             {
               jobId,

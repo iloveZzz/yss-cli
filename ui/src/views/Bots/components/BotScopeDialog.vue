@@ -134,22 +134,10 @@ const guiEmptyIntersectionWarning = computed(() => {
   const ceiling = assistantGuiCeiling.value
   const effLevel = guiControlLevelRank(cur.level) <= guiControlLevelRank(ceiling.maxLevel) ? cur.level : ceiling.maxLevel
   if (effLevel === 'G0') return '接手助手当前 GUI 上限为 G0（关闭），派发时将以 G0 执行。'
-  const originInter = cur.allowedOrigins.filter(o => ceiling.allowedOrigins.includes(o))
-  const previewOk = !standalone.value && cur.allowProjectPrototypePreview && ceiling.allowProjectPrototypePreview
   const appIds = new Set(ceiling.allowedNativeApps.map(a => a.appId.toLowerCase()))
   const appInter = cur.allowedNativeApps.filter(a => appIds.has(a.appId.toLowerCase()))
   if ((effLevel === 'G1' || effLevel === 'G3') && appInter.length === 0) {
     return `${effLevel} 档位与接手助手的原生应用白名单交集为空，派发前将被阻断；请勾选白名单应用或降档为 G0。`
-  }
-  if (effLevel === 'G2' && originInter.length === 0 && !previewOk) {
-    return standalone.value
-      ? '独立单聊未绑定项目，启用 G2 须勾选至少 1 项显式 http:// 或 https:// Origin 白名单。'
-      : 'G2 档位与接手助手的 Origin 白名单交集为空且未启用静态原型预览，派发前将被阻断。'
-  }
-  const effectiveBrowserMode = cur.browserProfileMode ?? ceiling.browserProfileMode ?? 'isolated_named'
-  const ceilingAllowsChrome = Boolean(ceiling.allowAttachChrome || ceiling.browserProfileMode === 'attach_chrome')
-  if ((effLevel === 'G2' || effLevel === 'G3') && effectiveBrowserMode === 'attach_chrome' && !ceilingAllowsChrome) {
-    return '当前会话选择了「附着本机运行中的 Chrome」，但接手助手未显式允许该模式，派发前将被阻断（零静默降级）。请改选隔离浏览器模式或更换助手。'
   }
   return ''
 })
@@ -163,14 +151,6 @@ function updateGuiLevel(next: BotGuiControlLevel) {
     recordTrace: next === 'G0' ? false : cur.recordTrace,
     recordVideo: next === 'G0' ? false : cur.recordVideo,
   }
-}
-
-function toggleGuiOrigin(origin: string, checked: boolean) {
-  const cur = guiControl.value
-  const next = checked
-    ? [...new Set([...cur.allowedOrigins, origin])]
-    : cur.allowedOrigins.filter(o => o !== origin)
-  guiControl.value = { ...cur, allowedOrigins: next }
 }
 
 function toggleGuiApp(app: { appId: string; label?: string }, checked: boolean) {
@@ -537,7 +517,7 @@ function handleEscape(event: Event) {
                 <Monitor :size="16" />
                 <span>桌面与浏览器控制</span>
                 <HelpTip
-                  text="与工程文件权限完全正交；会话仅可保持或收窄助手白名单，无法超越助手上限。"
+                  text="会话沿用助手的网站黑名单，只能收窄助手已授予的权限。"
                   label="查看桌面与浏览器控制说明"
                 />
               </h3>
@@ -589,26 +569,9 @@ function handleEscape(event: Event) {
             </RadioGroup>
 
             <div v-if="guiControl.level !== 'G0'" class="rounded-md border border-border p-3 space-y-2.5 text-xs">
-              <div v-if="(guiControl.level === 'G2' || guiControl.level === 'G3') && assistantGuiCeiling.allowedOrigins.length" class="space-y-1.5">
-                <div class="flex items-center gap-1.5 font-medium text-foreground">
-                  <span>Origin 白名单</span>
-                  <HelpTip text="取消勾选可进一步收窄本会话允许访问的 Origin，无法超出助手上限。" label="查看 Origin 白名单说明" />
-                </div>
-                <div class="flex flex-wrap gap-x-3.5 gap-y-2">
-                  <Label
-                    v-for="origin in assistantGuiCeiling.allowedOrigins"
-                    :key="origin"
-                    class="inline-flex items-center gap-1.5 font-normal cursor-pointer"
-                  >
-                    <Checkbox
-                      :model-value="guiControl.allowedOrigins.includes(origin)"
-                      :disabled="guiLocked"
-                      @update:model-value="toggleGuiOrigin(origin, $event === true)"
-                    />
-                    <code>{{ origin }}</code>
-                  </Label>
-                </div>
-              </div>
+              <p v-if="(guiControl.level === 'G2' || guiControl.level === 'G3') && assistantGuiCeiling.blockedSites.length" class="m-0 text-xs text-muted-foreground">
+                沿用助手的网站黑名单，已限制 {{ assistantGuiCeiling.blockedSites.length }} 个网站。
+              </p>
               <div v-if="(guiControl.level === 'G2' || guiControl.level === 'G3') && assistantGuiCeiling.allowProjectPrototypePreview" class="flex items-center gap-2">
                 <Checkbox
                   :id="fieldId + '-gui-preview'"
@@ -671,7 +634,7 @@ function handleEscape(event: Event) {
                     </span>
                     <HelpTip
                       :text="(assistantGuiCeiling.allowAttachChrome || assistantGuiCeiling.browserProfileMode === 'attach_chrome')
-                        ? '仅访问白名单或空白新标签；结束或急停仅断开附着，绝不关闭个人 Chrome。'
+                        ? '只操作本轮新开的标签页，结束后保留个人 Chrome。'
                         : '须先在助手设置中显式开启「允许附着本机 Chrome」。'"
                       label="查看附着本机 Chrome 说明"
                     />

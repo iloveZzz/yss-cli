@@ -15,7 +15,6 @@ import {
   type SelfIdentityContext,
 } from '../../domain/gui-control-policy.js'
 import {
-  extractExactHttpOrigin,
   isRuntimeTccPermissionError,
   sanitizePolicyArgsForTrace,
 } from '../../domain/gui-handoff-policy.js'
@@ -164,11 +163,7 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
   ) => {
     const safeArgs = sanitizePolicyArgsForTrace(args, redlineCode === 'SECURE_TEXT_FIELD_BLOCKED')
     const argsSummary = redactGuiSecretString(JSON.stringify(redactGuiUnknown(safeArgs))).slice(0, 300)
-    const blockedOrigin =
-      redlineCode === 'OUT_OF_WHITELIST_ORIGIN' && typeof args.url === 'string'
-        ? (extractExactHttpOrigin(args.url, getSelfWorkbenchPort()) ?? undefined)
-        : undefined
-    params.traceHooks?.onPolicyDenied?.({ toolName, redlineCode, reason, argsSummary, blockedOrigin })
+    params.traceHooks?.onPolicyDenied?.({ toolName, redlineCode, reason, argsSummary })
     const evidence: GuiEvidenceItemDto = {
       id: randomUUID(),
       jobId: params.jobId,

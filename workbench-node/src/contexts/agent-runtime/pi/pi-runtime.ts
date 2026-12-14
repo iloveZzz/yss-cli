@@ -1377,7 +1377,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     extensionPolicy,
     extensionSkipReason: options.extensionSkipReason,
     hasProjectCheckout: options.hasProjectCheckout,
-    cuaBrowserActive: Boolean(options.editServer?.cuaTools?.some(t => t.name === 'cua_browser_prepare')),
+    cuaBrowserActive: Boolean(options.editServer?.browserUnavailable || options.editServer?.cuaTools?.some(t => t.name === 'cua_browser_prepare')),
   })
 
   const runReal = realpathChecked(mkdtempSync(join(tmpdir(), 'yss-pi-run-')))

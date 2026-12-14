@@ -1,0 +1,31 @@
+[Unit]
+Description=YSS relay IP certificate and isolated TLS gateway
+Wants=network-online.target
+After=network-online.target containerd.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/var/lib/yss-relay-edge
+UMask=0077
+TimeoutStartSec=15min
+Environment="CERT=/var/lib/yss-relay-edge/config/live/124.222.97.51/fullchain.pem"
+Environment="SITE=/etc/yss-relay/edge/sites/public.conf"
+Environment="ACME=/usr/local/bin/nerdctl run --rm --network yss-relay-net --memory 256m --cpus 0.5 -v /var/lib/yss-relay-edge/acme:/acme -v /var/lib/yss-relay-edge/work:/var/lib/letsencrypt -v /var/lib/yss-relay-edge/logs:/var/log/letsencrypt"
+Environment="AUTH=certbot/certbot:v5.4.0 certonly --webroot -w /acme --preferred-profile shortlived --ip-address 124.222.97.51 --non-interactive --agree-tos --register-unsafely-without-email"
+# Require external ACME validation before initial issuance. Never serve the staging lineage.
+ExecStart=/bin/sh -ec 'if ! test -s "$$CERT"; then $$ACME -v /var/lib/yss-relay-edge/staging:/etc/letsencrypt $$AUTH --staging; $$ACME -v /var/lib/yss-relay-edge/config:/etc/letsencrypt $$AUTH; fi'
+ExecStart=/bin/sh -ec '$$ACME -v /var/lib/yss-relay-edge/config:/etc/letsencrypt certbot/certbot:v5.4.0 renew --no-random-sleep-on-renew --quiet'
+ExecStart=/bin/sh -ec 'if ! test -s "$$SITE"; then $$ACME -v /var/lib/yss-relay-edge/config:/etc/letsencrypt certbot/certbot:v5.4.0 renew --no-random-sleep-on-renew --dry-run; fi'
+ExecStart=/usr/bin/openssl verify -verify_ip 124.222.97.51 -untrusted ${CERT} ${CERT}
+ExecStart=/bin/sh -ec 'if ! test -s "$$SITE"; then install -m 644 /opt/yss-relay/current/public.conf "$$SITE"; /usr/local/bin/nerdctl exec yss-relay-edge nginx -t || { rm -f "$$SITE"; exit 1; }; fi'
+ExecStart=/usr/local/bin/nerdctl exec yss-relay-edge nginx -t
+# Keep current long-lived WebSocket workers when the existing certificate was retained.
+ExecStart=/bin/sh -ec '\
+    live_cert() { timeout 8 openssl s_client -connect 127.0.0.1:443 -verify_return_error -verify_ip 124.222.97.51 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null; }; \
+    expected=$$(openssl x509 -in "$$CERT" -noout -fingerprint -sha256); \
+    if [ "$$(live_cert)" != "$$expected" ]; then \
+        /usr/local/bin/nerdctl exec yss-relay-edge nginx -s reload; \
+        sleep 2; \
+        [ "$$(live_cert)" = "$$expected" ]; \
+    fi'
+ExecStopPost=/bin/sh -ec 'if ! openssl x509 -in "$$CERT" -checkend 172800 -noout 2>/dev/null; then echo "<3>YSS relay IP certificate missing or expires within 48 hours"; exit 1; fi'

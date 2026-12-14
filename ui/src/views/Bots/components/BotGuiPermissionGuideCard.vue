@@ -39,7 +39,7 @@ const wasNotReady = shallowRef(false)
 let unsubscribeDesktopStatus: (() => void) | undefined
 let lastAutoCheckAt = 0
 
-const enabled = computed(() => props.guiLevel !== 'G0')
+const enabled = computed(() => props.guiLevel !== 'G0' && !props.embeddedBrowserBypass)
 const canManage = computed(() => !dshWorkbenchView.value && !props.stalled)
 const hasElectronEmbeddedBridge = computed(() =>
   Boolean(
@@ -131,7 +131,6 @@ const missingPermissions = computed<Array<{ key: GuiPermissionKind; label: strin
 
 const showCard = computed(() => {
   if (!enabled.value || !status.value) return false
-  if (props.embeddedBrowserBypass && status.value.embeddedBrowserAvailable) return false
   if (!status.value.ready) return true
   return wasNotReady.value && status.value.ready
 })

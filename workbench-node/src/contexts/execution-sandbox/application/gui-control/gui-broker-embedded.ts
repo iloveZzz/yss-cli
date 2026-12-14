@@ -53,19 +53,25 @@ export async function handleEmbeddedBrowserPrepare(
   let previewUrl: string | undefined
   if (typeof args.prototype_file === 'string' && args.prototype_file.trim()) {
     if (!ctx.ephemeralPreview) {
-      ctx.emitPolicyDenied(toolName, 'OUT_OF_WHITELIST_ORIGIN', '当前会话未启用有效的绑定工程受控静态原型预览。', args)
+      ctx.emitPolicyDenied(toolName, 'BLOCKED_BROWSER_SITE', '当前会话未启用有效的绑定工程受控静态原型预览。', args)
       return makeErrorResult('POLICY_DENIED', '策略拒访：未启用绑定工程静态原型预览。')
     }
     const resolvedUrl = ctx.ephemeralPreview.urlForFile(args.prototype_file.trim())
     if (!resolvedUrl) {
-      ctx.emitPolicyDenied(toolName, 'OUT_OF_WHITELIST_ORIGIN', '目标静态原型路径越界或为受保护文件。', args)
+      ctx.emitPolicyDenied(toolName, 'BLOCKED_BROWSER_SITE', '目标静态原型路径越界或为受保护文件。', args)
       return makeErrorResult('POLICY_DENIED', '策略拒访：静态原型路径越界。')
     }
     previewUrl = resolvedUrl
   }
+  if (previewUrl) {
+    const check = checkUrlAgainstOriginPolicy(previewUrl, ctx.effectivePolicy.blockedSites, { selfWorkbenchPort: ctx.getSelfWorkbenchPort() })
+    if (check.decision !== 'allow') {
+      return { ok: false, isError: true, content: [{ type: 'text', text: check.reason }], rawText: check.reason, errorCode: check.redlineCode }
+    }
+  }
   let requestedUrl: string | undefined
   if (typeof args.url === 'string' && args.url.trim()) {
-    const check = checkUrlAgainstOriginPolicy(args.url.trim(), ctx.effectivePolicy.allowedOrigins, {
+    const check = checkUrlAgainstOriginPolicy(args.url.trim(), ctx.effectivePolicy.blockedSites, {
       selfWorkbenchPort: ctx.getSelfWorkbenchPort(),
       ephemeralPreviewOrigin: ctx.effectivePolicy.ephemeralPreviewOrigin,
     })
@@ -92,7 +98,7 @@ export async function handleEmbeddedBrowserPrepare(
     persistenceKind: isPersistent ? 'persistent' : 'ephemeral',
     assistantId: ctx.params.assistantId,
     assistantName: ctx.params.assistantName,
-    allowedOrigins: ctx.effectivePolicy.allowedOrigins,
+    blockedSites: ctx.effectivePolicy.blockedSites,
     ephemeralPreviewOrigin: ctx.effectivePolicy.ephemeralPreviewOrigin,
     persistenceLabel: persistence.persistenceLabel,
     url: previewUrl ?? requestedUrl,
@@ -134,7 +140,7 @@ export async function handleEmbeddedBrowserPrepare(
     profileMode: configuredMode,
     profileName: ctx.effectivePolicy.browserProfileName,
     profileKey: ctx.acquiredProfileKey,
-    allowedOrigins: ctx.effectivePolicy.allowedOrigins,
+    blockedSites: ctx.effectivePolicy.blockedSites,
     ephemeralPreviewOrigin: ctx.ephemeralPreview?.origin,
     previewUrl,
     driverPrepared: true,
@@ -341,8 +347,8 @@ export async function runEmbeddedHumanHandoffGate(
       if (probe.result.returnedWhitelisted !== true) {
         const activeUrl = typeof probe.result.activeUrl === 'string' ? probe.result.activeUrl : ''
         const safeOrigin = (() => { try { return activeUrl ? new URL(activeUrl).origin : '空白页' } catch { return '外部页面' } })()
-        const notice = `当前页面仍停留在白名单外域（${safeOrigin}）或空白页，请完成登录并跳转回授权业务页后再点继续，或放弃接管。`
-        const noticeRedacted = '当前页面仍停留在非白名单外部页面，等待本机完成跳转后继续。'
+        const notice = `当前页面仍停留在受限网站（${safeOrigin}）或空白页，请完成登录并跳转回授权业务页后再点继续，或放弃接管。`
+        const noticeRedacted = '当前页面仍停留在受限页面，等待本机完成跳转后继续。'
         waitHandle?.reopenPending(notice, noticeRedacted)
         await ctx.embeddedBridge.callRpc('set_control_state', {
           conversationId: convId,
@@ -373,13 +379,13 @@ export async function runEmbeddedHumanHandoffGate(
       // Broker-side dual-track URL & tab verification (FR-02.2 / FR-04.2)
       const probedUrl = typeof probe.result.activeUrl === 'string' ? probe.result.activeUrl : ''
       if (probedUrl) {
-        const brokerCheck = checkUrlAgainstOriginPolicy(probedUrl, ctx.effectivePolicy.allowedOrigins, {
+        const brokerCheck = checkUrlAgainstOriginPolicy(probedUrl, ctx.effectivePolicy.blockedSites, {
           selfWorkbenchPort: ctx.getSelfWorkbenchPort(),
           ephemeralPreviewOrigin: ctx.effectivePolicy.ephemeralPreviewOrigin,
         })
         if (brokerCheck.decision !== 'allow') {
-          const notice = `复检未通过：当前页面（${sanitizeUrlForDisplay(probedUrl)}）不在本轮授权 Origin 白名单内，请回到业务页后再点继续。`
-          const noticeRedacted = '当前页面仍停留在非白名单外部页面，等待本机完成跳转后继续。'
+          const notice = `复检未通过：当前页面（${sanitizeUrlForDisplay(probedUrl)}）被本轮网站访问策略拦截，请回到业务页后再点继续。`
+          const noticeRedacted = '当前页面仍停留在受限页面，等待本机完成跳转后继续。'
           waitHandle?.reopenPending(notice, noticeRedacted)
           await ctx.embeddedBridge.callRpc('set_control_state', {
             conversationId: convId,
@@ -401,12 +407,12 @@ export async function runEmbeddedHumanHandoffGate(
         updateBrowserHandlesFromStructured(ctx, { tabs: probe.result.tabs }, probedUrl || undefined)
       }
       clearWaiting()
-      waitHandle?.settleFinal('approved', '已完成人工接管并通过白名单 Origin 与调试通道复检，原轮继续执行。', recordingSealedNote)
+      waitHandle?.settleFinal('approved', '已完成人工接管并通过网站访问策略与调试通道复检，原轮继续执行。', recordingSealedNote)
       ctx.params.traceHooks?.onApprovalState?.({
         kind: 'human_browser_handoff',
         state: 'approved',
         label: '已接管完成（继续执行）',
-        detail: `已回到白名单页面 ${sanitizeUrlForDisplay(ctx.currentBrowserUrl)}`,
+        detail: `已回到允许访问的页面 ${sanitizeUrlForDisplay(ctx.currentBrowserUrl)}`,
       })
       await ctx.embeddedBridge.callRpc('set_control_state', {
         conversationId: convId,
@@ -431,10 +437,10 @@ export async function runEmbeddedHumanHandoffGate(
       }
 
       const prefix = opts.skippedStaleAction
-        ? '操作者已主动暂停并人工调整页面；你先前发出的过时浏览器动作未执行。请基于以下最新白名单页面状态重新决策并继续执行：'
+        ? '操作者已主动暂停并人工调整页面；你先前发出的过时浏览器动作未执行。请基于以下最新允许访问的页面状态重新决策并继续执行：'
         : triggerSource === 'user_pause'
-          ? '操作者已主动人工接管并调整了页面，现已交回控制权。请基于以下最新白名单页面状态继续执行：'
-          : '人工浏览器接管已完成，页面已回到白名单业务域并完成复检。请基于以下最新页面状态继续执行：'
+          ? '操作者已主动人工接管并调整了页面，现已交回控制权。请基于以下最新允许访问的页面状态继续执行：'
+          : '人工浏览器接管已完成，页面已回到允许访问的业务页面并完成复检。请基于以下最新页面状态继续执行：'
 
       const content: CuaToolCallContentItem[] = []
       if (opts.priorResult?.content.length) content.push(...opts.priorResult.content)
@@ -530,7 +536,7 @@ export async function handleEmbeddedBrowserTool(
     }
     if (rpcRes.errorCode === 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED') {
       const blockedUrl = typeof rpcRes.result?.url === 'string' ? sanitizeUrlForDisplay(rpcRes.result.url) : ''
-      const text = `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：目标页面已跳转或包含白名单外域（${blockedUrl || '外部页面'}），已即时截断页面树与截图回传并禁止后续交互。若属人工 SSO/登录认证，可调用 cua_request_human_handoff({ category: "sso_redirect", reason: "..." }) 挂起等待用户完成登录。`
+      const text = `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：目标页面已跳转或包含受限网站（${blockedUrl || '外部页面'}），已即时截断页面树与截图回传并禁止后续交互。若属人工 SSO/登录认证，可调用 cua_request_human_handoff({ category: "sso_redirect", reason: "..." }) 挂起等待用户完成登录。`
       ctx.emitPolicyDenied(toolName, 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', text, args)
       return makeErrorResult('REDIRECT_OR_CROSS_ORIGIN_BLOCKED', text)
     }
@@ -550,13 +556,13 @@ export async function handleEmbeddedBrowserTool(
 
   const r = rpcRes.result ?? {}
   if (typeof r.url === 'string' && /^https?:\/\//i.test(r.url)) {
-    const check = checkUrlAgainstOriginPolicy(r.url, ctx.effectivePolicy.allowedOrigins, {
+    const check = checkUrlAgainstOriginPolicy(r.url, ctx.effectivePolicy.blockedSites, {
       selfWorkbenchPort: ctx.getSelfWorkbenchPort(),
       ephemeralPreviewOrigin: ctx.effectivePolicy.ephemeralPreviewOrigin,
     })
     if (check.decision !== 'allow') {
       const safe = sanitizeUrlForDisplay(r.url)
-      const text = `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：动作后页面跳转至非白名单 Origin（${safe}），已截断页面快照。若属外部 SSO/登录认证，可调用 cua_request_human_handoff 交由操作者完成登录。`
+      const text = `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：动作后页面跳转至受限网站（${safe}），已截断页面快照。若属外部 SSO/登录认证，可调用 cua_request_human_handoff 交由操作者完成登录。`
       ctx.emitPolicyDenied(toolName, 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', text, args)
       return makeErrorResult('REDIRECT_OR_CROSS_ORIGIN_BLOCKED', text)
     }
@@ -636,7 +642,7 @@ export async function handleEmbeddedBrowserTool(
       const struct = redactGuiUnknown(afterRpc.result.structured) as Record<string, unknown>
       const afterUrl = typeof struct.url === 'string' ? struct.url : undefined
       if (afterUrl) {
-        const chk = checkUrlAgainstOriginPolicy(afterUrl, ctx.effectivePolicy.allowedOrigins, {
+        const chk = checkUrlAgainstOriginPolicy(afterUrl, ctx.effectivePolicy.blockedSites, {
           selfWorkbenchPort: ctx.getSelfWorkbenchPort(),
           ephemeralPreviewOrigin: ctx.effectivePolicy.ephemeralPreviewOrigin,
         })
@@ -647,7 +653,7 @@ export async function handleEmbeddedBrowserTool(
           content.push({ type: 'text', text: `【动作后页面状态】\n${formatCompactBrowserState(struct)}` })
         } else {
           observeOutcome = 'refused'
-          const reason = `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：动作后页面跳转至非白名单 Origin（${sanitizeUrlForDisplay(afterUrl)}），已截断页面快照。若属 SSO 登录认证，可调用 cua_request_human_handoff。`
+          const reason = `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：动作后页面跳转至受限网站（${sanitizeUrlForDisplay(afterUrl)}），已截断页面快照。若属 SSO 登录认证，可调用 cua_request_human_handoff。`
           ctx.emitPolicyDenied(toolName, 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', reason, args)
           content.push({ type: 'text', text: reason })
         }

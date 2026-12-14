@@ -64,7 +64,7 @@ import BotSetupGuidePanel from './components/BotSetupGuidePanel.vue'
 import BotSetupProposalCard from './components/BotSetupProposalCard.vue'
 import BotStructuredInputCard from './components/BotStructuredInputCard.vue'
 import type { BotStructuredInputCard as InputCard } from '@/services/workbench-bots'
-import type { SkillValues } from '@yss/protocol/bot-skill-interaction'
+import { skillInteractionSchema, type SkillValues } from '@yss/protocol/bot-skill-interaction'
 import SkillCard from './components/skill/SkillCard.vue'
 const SkillPane = defineAsyncComponent(() => import('./components/skill/SkillPane.vue'))
 import BotConfigHistoryPanel from './components/BotConfigHistoryPanel.vue'
@@ -76,8 +76,7 @@ import BotScopeDialog from './components/BotScopeDialog.vue'
 import {
   defaultConversationGuiControl,
   guiControlLevelShortLabels,
-  type AllowRoundBlockedOriginResult,
-  type BotGuiControlLevel,
+  guiControlLevelRank,
   type ConversationGuiControlConfig,
 } from '@/services/workbench-cua'
 import BotDeleteDialog, { type BotDeleteTarget } from './components/BotDeleteDialog.vue'
@@ -1870,13 +1869,10 @@ function showScope(event: MouseEvent, focusModel = false) {
   scopeRuntime.value = current.runtime ? { ...current.runtime } : undefined
   scopePermission.value = current.permission ?? null
   scopeSandboxMode.value = current.sandboxMode === 'required' ? 'required' : 'off'
-  scopeGuiControl.value = current.guiControl
-    ? {
-        ...current.guiControl,
-        allowedOrigins: [...current.guiControl.allowedOrigins],
-        allowedNativeApps: current.guiControl.allowedNativeApps.map(a => ({ ...a })),
-      }
-    : defaultConversationGuiControl()
+  scopeGuiControl.value = {
+    ...effectiveSessionGui.value,
+    allowedNativeApps: effectiveSessionGui.value.allowedNativeApps.map(app => ({ ...app })),
+  }
   scopeVersion.value = current.version
   scopeError.value = ''
   errors[current.id] = ''
@@ -1948,7 +1944,7 @@ async function saveScope() {
     checkout: checkoutIdentity,
     permission: projectId ? scopePermission.value : null,
     sandboxMode: scopeSandboxMode.value,
-    ...(JSON.stringify(original.guiControl ?? defaultConversationGuiControl()) !== JSON.stringify(scopeGuiControl.value)
+    ...(JSON.stringify(effectiveSessionGui.value) !== JSON.stringify(scopeGuiControl.value)
       ? { guiControl: scopeGuiControl.value }
       : {}),
     ...(canUpdateRuntime && draftRuntime && JSON.stringify(original.runtime) !== JSON.stringify(draftRuntime)
@@ -1957,32 +1953,28 @@ async function saveScope() {
   if (saved && original.id === selected.value) scopeOpen.value = false
 }
 const guiPermissionRefreshSignal = shallowRef(0)
-const effectiveConvGuiLevel = computed<BotGuiControlLevel>(() =>
-  conv.value?.guiControl?.level ??
-  effectiveConfiguration.value?.options.guiControl?.defaultLevel ??
-  'G0',
-)
-const effectiveConvBrowserMode = computed(() =>
-  conv.value?.guiControl?.browserProfileMode ??
-  effectiveConfiguration.value?.options.guiControl?.browserProfileMode ??
-  'isolated_named',
-)
-const canBypassCuaDriverForConv = computed(() => {
-  if (effectiveConvGuiLevel.value !== 'G2') return false
-  const mode = effectiveConvBrowserMode.value
-  if (mode !== 'isolated_named' && mode !== 'isolated_new') return false
-  if (conv.value?.guiControl?.recordVideo) return false
-  const nativeApps = conv.value?.guiControl?.allowedNativeApps ?? effectiveConfiguration.value?.options.guiControl?.allowedNativeApps ?? []
-  return nativeApps.length === 0
+const effectiveSessionGui = computed<ConversationGuiControlConfig>(() => {
+  const assistant = effectiveConfiguration.value?.options.guiControl
+  const saved = conv.value?.guiControl
+  if (!assistant || !saved) return saved ?? defaultConversationGuiControl(assistant)
+  const allowedApps = new Set(assistant.allowedNativeApps.map(app => app.appId.toLowerCase()))
+  const revoked = saved.browserProfileMode === 'attach_chrome' && !assistant.allowAttachChrome && assistant.browserProfileMode !== 'attach_chrome'
+  return {
+    ...saved,
+    level: guiControlLevelRank(saved.level) > guiControlLevelRank(assistant.maxLevel) ? assistant.maxLevel : saved.level,
+    allowedNativeApps: saved.allowedNativeApps.filter(app => allowedApps.has(app.appId.toLowerCase())),
+    allowProjectPrototypePreview: saved.allowProjectPrototypePreview && assistant.allowProjectPrototypePreview,
+    browserProfileMode: revoked ? 'isolated_named' as const : (saved.browserProfileMode ?? assistant.browserProfileMode),
+    browserProfileName: revoked ? assistant.browserProfileName : saved.browserProfileName,
+  }
 })
-const effectiveConvAllowedOrigins = computed<readonly string[]>(() =>
-  conv.value?.guiControl?.allowedOrigins ??
-  effectiveConfiguration.value?.options.guiControl?.allowedOrigins ??
-  [],
-)
-const channelMemberOptions = computed(() =>
-  members.value.map(item => ({ id: item.id, name: item.settings.name })),
-)
+const effectiveConvGuiLevel = computed(() => effectiveSessionGui.value.level)
+const effectiveConvBrowserMode = computed(() => effectiveSessionGui.value.browserProfileMode ?? 'isolated_named')
+const canBypassCuaDriverForConv = computed(() => {
+  const gui = effectiveSessionGui.value
+  return gui.level === 'G2' && gui.browserProfileMode !== 'attach_chrome' && !gui.recordVideo && !gui.allowedNativeApps.length
+})
+const effectiveBlockedSites = computed(() => effectiveConfiguration.value?.options.guiControl?.blockedSites ?? [])
 const activeHandoffRound = computed(() => {
   const rounds = view.value?.rounds ?? []
   for (let i = rounds.length - 1; i >= 0; i--) {
@@ -2009,11 +2001,6 @@ async function decideEmbeddedHandoff(choice: 'allow' | 'deny') {
   } finally {
     embeddedHandoffBusy.value = false
   }
-}
-async function handleEmbeddedWhitelistUpdated() {
-  if (!conv.value) return
-  await state.open(conv.value.id)
-  await state.refreshCatalog()
 }
 let embeddedBridgeUnsubs: Array<() => void> = []
 onMounted(() => {
@@ -2043,18 +2030,6 @@ watch(
     }
   },
 )
-
-async function handleOriginAllowed(res: AllowRoundBlockedOriginResult) {
-  const current = conv.value
-  if (!current) return
-  if (res.nextJob && typeof res.nextJob === 'object') {
-    state.updateRound(res.nextJob as unknown as BotRound)
-  }
-  await state.open(current.id)
-  if (res.scope === 'assistant_and_session') {
-    await state.refreshCatalog()
-  }
-}
 
 async function downgradeConversationGuiToG0() {
   const current = conv.value
@@ -2379,6 +2354,9 @@ const matterDrawer = shallowRef(false)
 const hideMatterPane = shallowRef(false)
 const wideMatter = useMediaQuery('(min-width: 1121px)')
 const skillCards = computed(() => view.value?.structuredInputs ?? [])
+const supportedSkillIds = computed(() => new Set(skillCards.value
+  .filter(c => c.cardType === 'form' && c.interaction && skillInteractionSchema.safeParse(c.interaction).success)
+  .map(c => c.id)))
 function updateStructuredInputs(conversationId: string, cards: InputCard[]) {
   if (selected.value !== conversationId || view.value?.conversation.id !== conversationId) return
   view.value = { ...view.value, structuredInputs: cards }
@@ -2390,7 +2368,7 @@ watch([() => conv.value?.id, skillCards], ([id, cards], [previousId, previous]) 
   if (!panel || !id || id !== previousId || !autoScroll.following.value) return
   const pending = cards.findLast(card => card.status === 'pending' && !previous.some(old => old.id === card.id))
   if (!pending) return
-  const target = document.getElementById((pending.interaction ? 'skill-' : 'structured-input-') + pending.id)
+  const target = document.getElementById((supportedSkillIds.value.has(pending.id) ? 'skill-' : 'structured-input-') + pending.id)
   if (target && panel.contains(target) && target.offsetHeight > panel.clientHeight) {
     autoScroll.detachToPosition(messageOffset(panel, target))
   }
@@ -2398,7 +2376,7 @@ watch([() => conv.value?.id, skillCards], ([id, cards], [previousId, previous]) 
 const skillId = shallowRef('')
 const skillTab = shallowRef<'impact' | 'history' | 'trial'>('impact')
 const skillValues = shallowRef<SkillValues>({})
-const skillCard = computed(() => skillCards.value.find(c => c.id === skillId.value && c.conversationId === selected.value))
+const skillCard = computed(() => skillCards.value.find(c => c.id === skillId.value && c.conversationId === selected.value && supportedSkillIds.value.has(c.id)))
 const skillJob = computed(() => view.value?.rounds.find(r => r.id === skillCard.value?.jobId))
 function inspectSkill(id: string, values: SkillValues, tab?: typeof skillTab.value) {
   if (!tab && skillId.value !== id) return
@@ -3113,9 +3091,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :branch-busy="branchBusy || operation"
                   :is-latest-round="view.rounds[view.rounds.length - 1]?.id === job.id"
                   :stalled="isStalled"
-                  :session-locked="Boolean(active || operation)"
-                  :session-origins="conv.guiControl?.allowedOrigins"
-                  :assistant-ceiling-origins="effectiveConfiguration?.options.guiControl?.allowedOrigins"
                   :context-usage="effectiveLiveContextUsage"
                   :can-fill-assistant-ui="canFillVisualDraft"
                   :append-assistant-ui="text => appendAssistantUiToDraft(job.id, text)"
@@ -3127,16 +3102,15 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @quote="addReference" @source="openReference" @continue="prepareFollowup"
                   @branch="handleBranchTopic"
                   @context-usage="usage => liveContextUsageEntry = { jobId: job.id, usage }"
-                  @origin-allowed="handleOriginAllowed"
                   @open-embedded-browser="openBrowserPane(false)"
                   @structured-inputs-updated="updateStructuredInputs"
                   @updated="state.updateRound" />
-                <SkillCard v-for="card in skillCards.filter(c => c.jobId === job.id && c.interaction)" :key="card.id"
+                <SkillCard v-for="card in skillCards.filter(c => c.jobId === job.id && supportedSkillIds.has(c.id))" :key="card.id"
                   :card="card" :cards="skillCards" :read-only="!canWriteVisualSession"
                   :project-id="conv.checkout?.projectId" :project="conv.checkout?.name" :can-revise="!active && !isStalled" :can-write="!!conv.checkout && activeContinuationPermission() !== 'readOnly'"
                   @inspect="inspectSkill" @changed="handleConversationCardChanged" @draft="text => fillSkillDraft(card,text)" />
                 <BotStructuredInputCard
-                  v-for="card in skillCards.filter(c => c.jobId === job.id && !c.interaction)"
+                  v-for="card in skillCards.filter(c => c.jobId === job.id && !supportedSkillIds.has(c.id))"
                   :id="'structured-input-' + card.id"
                   :key="card.id"
                   :card="card"
@@ -3581,9 +3555,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <span v-if="visionCapabilityBadge" class="bot-vision-pill" :data-tone="visionCapabilityBadge.tone">
                   {{ visionCapabilityBadge.label }}
                 </span>
-                <template v-if="!isControlledBotHost(runtimeHost) && conv.guiControl && conv.guiControl.level !== 'G0'">
+                <template v-if="!isControlledBotHost(runtimeHost) && effectiveConvGuiLevel !== 'G0'">
                   <span class="bot-runtime-sep" aria-hidden="true">·</span>
-                  <span>{{ guiControlLevelShortLabels[conv.guiControl.level] }}</span>
+                  <span>{{ guiControlLevelShortLabels[effectiveConvGuiLevel] }}</span>
                 </template>
               </span>
               <span v-else class="bot-runtime-label">正在核对 {{ runtimeLabel }}</span>
@@ -3675,9 +3649,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
               :splitter-dragging="splitterDragging"
               :gui-level="effectiveConvGuiLevel"
               :browser-mode="effectiveConvBrowserMode"
-              :allowed-origins="effectiveConvAllowedOrigins"
+              :blocked-sites="effectiveBlockedSites"
               :is-channel="Boolean(channelOwner)"
-              :channel-members="channelMemberOptions"
               :active-handoff-approval="activeHandoffRound?.bot.guiApproval ?? null"
               :active-round-job-id="active?.id ?? null"
               :busy="embeddedHandoffBusy"
@@ -3685,7 +3658,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
               @toggle-fullscreen="toggleVisualFullscreen"
               @close="closeBrowserPane(true)"
               @handoff-decide="decideEmbeddedHandoff"
-              @whitelist-updated="handleEmbeddedWhitelistUpdated"
             />
           </div>
         </SplitterPanel>
@@ -3741,16 +3713,14 @@ const pageActionsInToolbar = useDshPageActions(() => {
       :splitter-dragging="splitterDragging"
       :gui-level="effectiveConvGuiLevel"
       :browser-mode="effectiveConvBrowserMode"
-      :allowed-origins="effectiveConvAllowedOrigins"
+      :blocked-sites="effectiveBlockedSites"
       :is-channel="Boolean(channelOwner)"
-      :channel-members="channelMemberOptions"
       :active-handoff-approval="activeHandoffRound?.bot.guiApproval ?? null"
       :active-round-job-id="active?.id ?? null"
       :busy="embeddedHandoffBusy"
       :stalled="isStalled"
       @close="closeBrowserPane(true)"
       @handoff-decide="decideEmbeddedHandoff"
-      @whitelist-updated="handleEmbeddedWhitelistUpdated"
     />
   </div>
 

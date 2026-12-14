@@ -82,15 +82,6 @@ export interface EmbeddedBrowserProjection {
   defaultAssistantName?: string
 }
 
-export interface IdleEmbeddedOriginAllowResult {
-  ok: true
-  origin: string
-  scope: 'session_only' | 'assistant_and_session'
-  assistantId: string
-  assistantName: string
-  alreadyCovered?: boolean
-}
-
 export interface DesktopBrowserBridge {
   available: boolean
   getState: (conversationId: string) => Promise<EmbeddedBrowserConversationState | null>
@@ -166,17 +157,4 @@ export async function pauseRoundGuiHandoff(
     method: 'POST',
     body: { action },
   })
-}
-
-export async function allowIdleEmbeddedBrowserOrigin(
-  conversationId: string,
-  body: { origin: string; targetAssistantId?: string; confirmAssistantUpdate?: boolean },
-): Promise<IdleEmbeddedOriginAllowResult> {
-  return await apiRequest<IdleEmbeddedOriginAllowResult>(
-    `/api/bots/${encodeURIComponent(conversationId)}/embedded-browser/origin-allow`,
-    {
-      method: 'POST',
-      body,
-    },
-  )
 }

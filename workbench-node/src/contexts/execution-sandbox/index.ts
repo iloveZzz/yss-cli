@@ -50,7 +50,6 @@ export type { CuaToolCallResult } from './infrastructure/cua-client.js'
 export { homeCommandAvailable, runHomeCommand } from './application/home-command.js'
 export {
   buildBuiltinGuiGuidance,
-  buildRecommendedG2Draft,
   checkAppRedline,
   checkUrlAgainstOriginPolicy,
   computeBranchGuiControlConfig,
@@ -68,7 +67,6 @@ export {
   isRecommendedGuiAssistantRole,
   isSuppressedExternalCuaSkill,
   normalizeAppId,
-  normalizeOriginPattern,
   resolveEffectiveGuiControlPolicy,
   sanitizeAssistantGuiControlConfig,
   sanitizeConversationGuiControlConfig,
@@ -88,7 +86,6 @@ export {
   canUseEmbeddedBrowserWithoutCuaDriver,
   extractExactHttpOrigin,
   formatBrowserPersistenceInfo,
-  isOriginCoveredByCeiling,
   isRuntimeTccPermissionError,
   narrowBrowserModeForTarget,
   normalizeAssistantBrowserMode,

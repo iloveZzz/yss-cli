@@ -30,14 +30,15 @@ const showRawPayload = ref(false)
 const selectedChoices = ref<string[]>([])
 const formValues = reactive<Record<string, string>>({})
 const draftValue = ref('')
+const fields = computed(() => Array.isArray(props.card.fields) ? props.card.fields : [])
 
 watch(
   () => props.card.id,
   () => {
     selectedChoices.value = []
     for (const key of Object.keys(formValues)) delete formValues[key]
-    for (const f of props.card.fields) {
-      formValues[f.id] = f.defaultValue ?? ''
+    for (const f of fields.value) {
+      if (f?.id) formValues[f.id] = f.defaultValue ?? ''
     }
     draftValue.value = props.card.draftContent ?? ''
     error.value = ''
@@ -47,6 +48,19 @@ watch(
 
 const isPending = computed(() => props.card.status === 'pending')
 const canAct = computed(() => !props.readOnly && isPending.value)
+// A skill interaction has no ordinary fields. Never send it as an empty form.
+const supported = computed(() => {
+  const card = props.card
+  if (card.interaction != null) return false
+  switch (card.cardType) {
+    case 'form': return fields.value.length > 0 && fields.value.every(f =>
+      f?.id && f.label && ['text', 'textarea', 'select', 'date'].includes(f.type))
+    case 'choice': return Array.isArray(card.options) && card.options.length > 0 && card.options.every(o => o?.label)
+    case 'confirm': return Array.isArray(card.confirmActions) && card.confirmActions.length > 0 && card.confirmActions.every(Boolean)
+    case 'draft': return true
+    default: return false
+  }
+})
 
 function toggleChoice(label: string) {
   if (!canAct.value) return
@@ -62,7 +76,7 @@ function toggleChoice(label: string) {
 }
 
 async function handleSubmit(explicitValue?: unknown) {
-  if (!canAct.value || busy.value) return
+  if (!canAct.value || busy.value || !supported.value) return
   busy.value = true
   error.value = ''
   try {
@@ -146,8 +160,11 @@ async function copyText(text: string) {
 
     <!-- Pending interactive controls -->
     <div v-if="isPending" class="mt-3 space-y-2.5">
+      <p v-if="!supported" role="alert" class="text-destructive">
+        当前页面无法显示这张卡片，已停用提交。请更新工作台页面后重新打开原话题。
+      </p>
       <!-- choice -->
-      <template v-if="card.cardType === 'choice'">
+      <template v-else-if="card.cardType === 'choice'">
         <div class="space-y-1.5">
           <button
             v-for="opt in card.options"
@@ -239,7 +256,7 @@ async function copyText(text: string) {
           v-if="card.cardType !== 'confirm'"
           type="button"
           size="sm"
-          :disabled="busy || (card.cardType === 'choice' && selectedChoices.length === 0)"
+          :disabled="busy || !supported || (card.cardType === 'choice' && selectedChoices.length === 0)"
           @click="handleSubmit()"
         >
           提交答复

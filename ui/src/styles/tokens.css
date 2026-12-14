@@ -1,11 +1,13 @@
+@import './workbench-palette.css';
+
 /* Workbench foundation: compact controls, readable content, clear blue actions. */
 :root {
  --brand-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
  --brand-color-text: #25272b; --brand-color-text-secondary: #62666c;
- --brand-color-bg-layout: #f7f8fa; --brand-color-bg-container: #fff; --brand-color-bg-elevated: #fff;
+ --brand-color-bg-layout: #f7f8fa; --brand-color-bg-container: var(--workbench-surface); --brand-color-bg-elevated: #fff;
  --brand-color-fill-secondary: #f0f2f5; --brand-color-error-active: #bd3037;
  --brand-border-radius: 8px; --brand-border-radius-lg: 12px; --brand-border-radius-sm: 6px;
- --yss-color-primary-control: #3e6ae1; --yss-color-primary-control-hover: #345cc9; --yss-color-primary-control-active: #2c51b5; --yss-color-on-primary: #fff;
+ --yss-color-primary-control: #3e6ae1; --yss-color-primary-control-hover: #345cc9; --yss-color-primary-control-active: #2c51b5; --yss-color-on-primary: var(--workbench-on-action);
  --yss-colors-primary-bg: #edf2ff; --yss-colors-border: #e4e6eb; --yss-colors-border-control: #cbd0da;
  --yss-colors-text-title: #171a20; --yss-colors-error-text: #bd3037;
  --workbench-rail-width: 168px;
@@ -95,14 +97,14 @@
 
 /* Dialogs and popovers are mounted under body. Follow the current shell there, too. */
 :root:has(.app-shell:not([data-bot-workspace])) {
-  --brand-color-text: #1c273c;
-  --brand-color-text-secondary: #556279;
-  --yss-colors-text-title: #19263e;
-  --yss-color-primary-control: #365fd5;
-  --yss-color-primary-control-hover: #2a50bd;
+  --brand-color-text: var(--workbench-text);
+  --brand-color-text-secondary: var(--workbench-secondary);
+  --yss-colors-text-title: var(--workbench-title);
+  --yss-color-primary-control: var(--workbench-action);
+  --yss-color-primary-control-hover: var(--workbench-action-hover);
   --yss-color-primary-control-active: #254fbc;
-  --yss-colors-primary-bg: #edf3ff;
-  --yss-colors-border: #dfe5ef;
+  --yss-colors-primary-bg: var(--workbench-selection);
+  --yss-colors-border: var(--workbench-border);
   --yss-colors-border-control: #ccd7e8;
   --workbench-glass-card: #fff;
   --workbench-glass-pane: #fff;

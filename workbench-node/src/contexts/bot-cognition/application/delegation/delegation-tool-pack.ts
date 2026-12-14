@@ -192,7 +192,7 @@ export class DelegationToolPack {
         permissionLabel: botPermissionLabels[opts.permission],
         enabledSkillNames,
         supportsVision: false,
-        guiControlLevel: opts.guiControl.defaultLevel,
+        guiControlLevel: opts.guiControl.maxLevel,
         busy,
       })
     }

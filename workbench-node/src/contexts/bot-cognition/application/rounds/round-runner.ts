@@ -30,7 +30,7 @@ import {
   type ExecuteRoundParams,
   type RoundRuntimeContext,
 } from './round-types.js'
-import { resolvePriorTurns } from './turn-context-assembler.js'
+import { resolvePriorTurns, withoutUnavailableBrowser } from './turn-context-assembler.js'
 
 export async function executeRound(
   ctx: RoundRuntimeContext,
@@ -59,7 +59,17 @@ export async function executeRound(
     rmSync(privateCwd, { recursive: true, force: true })
     mkdirSync(privateCwd, { recursive: true })
 
-    if (!params.channelMaterials && !params.matterExpert && !getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) guiBroker = await createRoundGuiBroker(ctx, params)
+    if (!params.channelMaterials && !params.matterExpert && !getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) {
+      try {
+        guiBroker = await createRoundGuiBroker(ctx, params)
+      } catch (err) {
+        // The host can disconnect between preflight and broker creation. Keep lease and permission errors intact.
+        if (!(err instanceof WorkbenchError) || err.code !== 'GUI_RUNTIME_NOT_READY' || !params.guiPolicy) throw err
+        const chatOnly = withoutUnavailableBrowser(params.guiPolicy)
+        if (!chatOnly) throw err
+        params.guiPolicy = chatOnly
+      }
+    }
 
     let liveContextUsage = params.nativeResumed ? ctx.contextSync?.getSession(convId)?.contextUsage ?? null : null
     let lastPersistedUsageRatio: number | null = liveContextUsage?.ratio ?? null
@@ -84,6 +94,13 @@ export async function executeRound(
       const currentRow = ctx.jobLedger.findJob(jobId)
       if (currentRow) {
         const current = recordedJob(currentRow)
+        if (params.guiPolicy?.browserUnavailable) {
+          const bot = asObject(current.bot)
+          const effectiveSettings = asObject(bot.effectiveSettings)
+          current.bot = { ...bot, effectiveSettings: { ...effectiveSettings, guiControl: {
+            level: 'G0', effectiveVisionMode: 'disabled', recordTrace: false, recordVideo: false, notice: params.guiPolicy.notice,
+          } } }
+        }
         ctx.store.commitEffects({
           records: [
             {
@@ -129,7 +146,9 @@ export async function executeRound(
         sessionsDir,
         sessionId: params.priorDshSessionId,
         sessionFile: params.priorPiSessionFile,
-        prompt: toolBridge.prompt,
+        prompt: params.guiPolicy?.browserUnavailable
+          ? toolBridge.prompt + '\n\n本轮浏览器不可用，请继续处理可完成的部分。不要连接个人浏览器或改用其他浏览器工具。'
+          : toolBridge.prompt,
         ...(preparedModelImages.length > 0 ? { images: preparedModelImages } : {}),
         model: params.model,
         thinkingLevel: params.thinkingLevel,

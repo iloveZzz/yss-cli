@@ -69,7 +69,7 @@ const SummaryView = defineComponent({
     const ctx = inject(traceDiagnosisHostKey)!
     const dispatch = useDiagnosisDispatch()
     const stepById = computed(() => new Map((ctx.facts.value?.steps ?? []).map(s => [s.id, s])))
-    return () => h('section', { class: 'py-2 first:pt-0 space-y-1.5 text-xs', 'data-openui-primitive': 'TraceDiagnosisSummary' }, [
+    return () => h('section', { class: 'openui-card space-y-1.5 text-xs', 'data-openui-primitive': 'TraceDiagnosisSummary' }, [
       h('div', { class: 'flex items-center justify-between gap-2' }, [
         h('strong', { class: 'text-foreground font-semibold' }, TRACE_DIAGNOSIS_CATEGORY_LABELS[props.category] ?? '诊断结论'),
         h('span', { class: 'text-[11px] text-muted-foreground shrink-0' }, '模型归因'),
@@ -112,7 +112,7 @@ const CriticalPathView = defineComponent({
       const byId = new Map((ctx.facts.value?.steps ?? []).map(s => [s.id, s]))
       return props.stepIds.map(id => byId.get(id)).filter((s): s is NonNullable<typeof s> => !!s)
     })
-    return () => h('section', { class: 'py-2 space-y-1 text-xs', 'data-openui-primitive': 'CriticalPathSteps' }, [
+    return () => h('section', { class: 'openui-card space-y-1 text-xs', 'data-openui-primitive': 'CriticalPathSteps' }, [
       h('div', { class: 'flex items-center justify-between text-[11px] text-muted-foreground' }, [
         h('strong', { class: 'text-foreground font-medium text-xs' }, '关键路径'),
         h('span', { class: 'tabular-nums' }, `${steps.value.length} 步`),
@@ -121,7 +121,7 @@ const CriticalPathView = defineComponent({
         h('li', { key: step.id }, [
           h('button', {
             type: 'button',
-            class: `w-full py-1 px-1 flex items-center gap-1.5 text-left rounded hover:bg-accent/60 transition-colors ${step.id === props.focusStepId ? 'bg-accent/50' : ''}`,
+            class: `w-full py-1 px-1 flex items-center gap-1.5 text-left rounded hover:bg-accent/60 transition-colors ${step.id === props.focusStepId ? 'bg-accent font-medium' : ''}`,
             title: `${step.title} · ${step.state} · ${step.durationMs}ms`,
             onClick: () => dispatch({ kind: 'locate_step', stepId: step.id }),
           }, [
@@ -149,7 +149,7 @@ const FailureClusterView = defineComponent({
     })
     return () => {
       const highlights = new Set(props.highlightStepIds ?? [])
-      return h('section', { class: 'py-2 space-y-1 text-xs', 'data-openui-primitive': 'ToolFailureCluster' }, [
+      return h('section', { class: 'openui-card space-y-1 text-xs', 'data-openui-primitive': 'ToolFailureCluster' }, [
         h('strong', { class: 'text-foreground font-medium' }, '异常与拦截'),
         !anomalies.value.length
           ? h('p', { class: 'text-[11px] text-muted-foreground' }, '未观测到工具失败或策略拦截。')
@@ -157,7 +157,7 @@ const FailureClusterView = defineComponent({
               h('li', { key: step.id }, [
                 h('button', {
                   type: 'button',
-                  class: `w-full py-1.5 px-1 text-left rounded hover:bg-accent/60 transition-colors space-y-0.5 ${highlights.has(step.id) ? 'bg-accent/50' : ''}`,
+                  class: `w-full py-1.5 px-1 text-left rounded hover:bg-accent/60 transition-colors space-y-0.5 ${highlights.has(step.id) ? 'bg-accent font-medium' : ''}`,
                   onClick: () => dispatch({ kind: 'locate_step', stepId: step.id }),
                 }, [
                   h('div', { class: 'flex items-center gap-1.5' }, [
@@ -189,7 +189,7 @@ const ContextImpactView = defineComponent({
       const facts = ctx.facts.value
       if (!facts) return null
       const ratioText = facts.contextUsageRatio != null ? `${Math.round(facts.contextUsageRatio * 100)}%` : '未上报'
-      return h('section', { class: 'py-2 text-[11px] text-muted-foreground tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5', 'data-openui-primitive': 'ContextImpactCard' }, [
+      return h('section', { class: 'text-[11px] text-muted-foreground tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5', 'data-openui-primitive': 'ContextImpactCard' }, [
         h('span', { class: 'text-foreground font-medium' }, `宿主 ${facts.host}`),
         h('span', `上下文 ${ratioText}`),
         h('span', { class: facts.hostCompacted ? 'text-amber-700 font-medium' : '' }, `压缩 ${facts.hostCompacted ? '已触发' : '未触发'}`),
@@ -208,7 +208,7 @@ const ActionSuggestionsView = defineComponent({
     const confirmingIndex = ref<number | null>(null)
     return () => {
       if (!props.items.length || ctx.facts.value?.restrictedProjectAccess) return null
-      return h('section', { class: 'py-2 space-y-1.5 text-xs', 'data-openui-primitive': 'TraceActionSuggestions' }, [
+      return h('section', { class: 'openui-card space-y-1.5 text-xs', 'data-openui-primitive': 'TraceActionSuggestions' }, [
         h('strong', { class: 'text-foreground font-medium' }, '修复建议'),
         h('ul', { class: 'space-y-1.5' }, props.items.slice(0, 2).map((text, idx) =>
           h('li', { key: idx, class: 'rounded border border-border/70 bg-muted/20 px-2 py-1.5 space-y-1.5' }, [
@@ -273,7 +273,7 @@ const library = createLibrary({
       name: 'TraceDiagnosisBoard',
       description: 'Ordered trace diagnosis primitives',
       props: traceDiagnosisComponentSchemas.TraceDiagnosisBoard as unknown as Parameters<typeof defineOpenUiComponent>[0]['props'],
-      component: props => h('div', { class: 'divide-y divide-border/70' }, (props.props as { children: unknown[] }).children.map((child, idx) =>
+      component: props => h('div', { class: 'grid grid-cols-1 gap-(--openui-gap)' }, (props.props as { children: unknown[] }).children.map((child, idx) =>
         h('div', { key: idx }, [props.renderNode(child)]),
       )),
     }),

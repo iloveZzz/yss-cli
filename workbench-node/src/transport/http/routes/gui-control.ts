@@ -123,18 +123,6 @@ export function registerGuiControlRoutes(app: Express, ctx: GuiRoutesContext): v
     return await ctx.guiControl.focusActiveRoundBrowser(jobId)
   }))
 
-  app.post('/api/bots/:id/rounds/:job/gui-origin-allow', ctx.localRead(async (request) => {
-    if (!isLocalOrOwner(request, ctx)) {
-      throw new WorkbenchError('FORBIDDEN', '快捷写入 Origin 白名单仅限本机桌面（owner）或本机浏览器（local）。', 403)
-    }
-    if (ctx.health.snapshot().status === 'stalled') {
-      throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止修改白名单配置。', 409)
-    }
-    const convId = opaqueId.parse(request.params.id)
-    const jobId = opaqueId.parse(request.params.job)
-    return await ctx.botRounds.allowBlockedOrigin(convId, jobId, request.body)
-  }))
-
   app.post('/api/desktop/embedded-browser/register', (request, response) => {
     const view = ctx.sessionView(request.get('authorization'))
     if (view?.kind !== 'owner') {
@@ -174,19 +162,6 @@ export function registerGuiControlRoutes(app: Express, ctx: GuiRoutesContext): v
     ctx.botRounds.evidence(convId, jobId)
     return await ctx.guiControl.requestUserPauseHandoff(jobId, action)
   }))
-
-  app.post('/api/bots/:id/embedded-browser/origin-allow', (request, response) => {
-    const view = ctx.sessionView(request.get('authorization'))
-    const allowedL3Mobile = view?.kind === 'mobile' && view.highPrivilege
-    if (view?.kind !== 'owner' && !allowedL3Mobile) {
-      throw new WorkbenchError('FORBIDDEN', '内置浏览器添加 Origin 白名单仅限本机桌面端（owner）或已授信 L3 高权移动设备（助手上限内）。', 403)
-    }
-    if (ctx.health.snapshot().status === 'stalled') {
-      throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止修改白名单配置。', 409)
-    }
-    const convId = opaqueId.parse(request.params.id)
-    response.json(ctx.botRounds.allowIdleEmbeddedOrigin(convId, request.body))
-  })
 
   app.get('/api/bots/:id/embedded-browser/projection', (request, response) => {
     const view = ctx.sessionView(request.get('authorization'))

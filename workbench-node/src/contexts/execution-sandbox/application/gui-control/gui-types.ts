@@ -83,7 +83,6 @@ export interface GuiRoundTraceHooks {
     redlineCode: GuiRedlineCode
     reason: string
     argsSummary: string
-    blockedOrigin?: string
   }) => void
   onEvidence?: (item: GuiEvidenceItemDto) => void
   onApprovalState?: (event: {

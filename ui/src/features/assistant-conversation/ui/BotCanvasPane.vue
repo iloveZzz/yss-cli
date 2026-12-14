@@ -15,7 +15,7 @@ import {
   Wrench,
   X,
 } from '@lucide/vue'
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { dateLabel } from '@/services/workbench'
 import type { BotCanvasSnapshot } from '@/services/workbench-bots'
@@ -26,6 +26,8 @@ import {
   createSandboxNonce,
   parseHostBridgeMessage,
 } from '../model/canvas-sandbox'
+
+const BotReport = defineAsyncComponent(() => import('./report/BotReport.vue'))
 
 type CanvasViewTab = 'preview' | 'source' | 'diff'
 
@@ -58,6 +60,11 @@ const emit = defineEmits<{
 }>()
 
 const viewTab = ref<CanvasViewTab>('preview')
+// Keep a visited preview alive for this version only. Looking at another version's
+// source must not start its sandbox or carry over local filters.
+const previewMounted = ref(true)
+watch(viewTab, tab => { if (tab === 'preview') previewMounted.value = true })
+
 const versionMenuOpen = ref(false)
 const diffBaseMenuOpen = ref(false)
 const diffBaseVersion = ref<number | null>(null)
@@ -77,7 +84,7 @@ let fillTimer: ReturnType<typeof setTimeout> | undefined
 let mountTimestamp = Date.now()
 
 const readySnapshots = computed(() =>
-  props.snapshots.filter(snap => snap.status === 'ready' && snap.version !== null && typeof snap.html === 'string'),
+  props.snapshots.filter(snap => snap.status === 'ready' && snap.version !== null && (typeof snap.html === 'string' || typeof snap.report === 'string')),
 )
 
 interface LogicalCanvasGroup {
@@ -180,20 +187,22 @@ const selectedDiffBase = computed<BotCanvasSnapshot | null>(() => {
   return previous ?? candidates[0]
 })
 
+const source = computed(() => activeSnapshot.value?.report ?? activeSnapshot.value?.html ?? '')
 const diffResult = computed(() => {
-  const current = activeSnapshot.value
   const base = selectedDiffBase.value
-  if (!current?.html || !base?.html) return null
-  return computeCanvasLineDiff(base.html, current.html)
+  const original = base?.report ?? base?.html
+  return original && source.value ? computeCanvasLineDiff(original, source.value) : null
 })
-
-const sourceLines = computed(() => (activeSnapshot.value?.html ?? '').replace(/\r\n?/g, '\n').split('\n'))
+const sourceLines = computed(() => source.value.replace(/\r\n?/g, '\n').split('\n'))
 
 const sandboxSrc = computed(() => `/bot-canvas-sandbox?mount=${mountNonce.value}`)
 
 watch(
   () => activeSnapshot.value?.id,
   () => {
+    previewMounted.value = viewTab.value === 'preview'
+    copiedState.value = 'idle'
+    fillNotice.value = ''
     mountNonce.value = createSandboxNonce()
     bridgeToken.value = createSandboxNonce()
     mountTimestamp = Date.now()
@@ -268,6 +277,7 @@ function handleSandboxMessage(event: MessageEvent) {
     }
     return
   }
+  if (viewTab.value !== 'preview') return
   if (parsed.type === 'yss-canvas-escape') {
     // Forward unconsumed Escape to host window so the 4-layer Escape handler runs cleanly (AC-13).
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
@@ -275,17 +285,29 @@ function handleSandboxMessage(event: MessageEvent) {
   }
   if (parsed.type === 'yss-canvas-discuss') {
     // Reject onload/timer auto-triggers immediately after mount and enforce host-side rate limit (AC-07).
-    if (!canFillCurrentSnapshot.value || !activeSnapshot.value) return
     if (Date.now() - mountTimestamp < 350) return
-    if (!discussLimiter.allow()) return
-    emit('fill-draft', {
-      kind: 'discuss',
-      snapshot: activeSnapshot.value,
-      label: parsed.label,
-      text: parsed.text,
-    })
-    showFillNotice('已将画布讨论摘录填入草稿（需手动发送）')
+    discuss(parsed)
   }
+}
+
+function discuss({ label, text }: { label: string; text: string }) {
+  if (viewTab.value !== 'preview' || !canFillCurrentSnapshot.value || !activeSnapshot.value) return
+  if (!discussLimiter.allow()) return
+  emit('fill-draft', { kind: 'discuss', snapshot: activeSnapshot.value, label, text })
+  showFillNotice('已将画布讨论摘录填入草稿（需手动发送）')
+}
+
+function navigateTabs(event: KeyboardEvent) {
+  if (!(event.currentTarget instanceof HTMLElement) || event.altKey || event.metaKey || event.ctrlKey) return
+  const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]')]
+  const index = tabs.findIndex(tab => tab === event.target)
+  if (index < 0) return
+  const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1 }[event.key]
+  if (next === undefined) return
+  event.preventDefault()
+  const tab = tabs[(next + tabs.length) % tabs.length]
+  tab.focus()
+  tab.click()
 }
 
 function showFillNotice(msg: string) {
@@ -371,16 +393,17 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
   <section
     class="bot-canvas-pane"
     :class="{ 'is-fullscreen': fullscreen, 'is-drawer': drawerMode }"
-    aria-label="离线沙箱预览画布"
+    aria-label="报告与画布预览"
   >
     <!-- Multi-canvas logical tabs (shown when >= 2 logical canvases exist in conversation) -->
-    <div v-if="logicalGroups.length > 1" class="bot-canvas-tabs" role="tablist" aria-label="会话画布列表">
+    <div v-if="logicalGroups.length > 1" class="bot-canvas-tabs" role="tablist" @keydown="navigateTabs" aria-label="会话画布列表">
       <button
         v-for="group in logicalGroups"
         :key="group.logicalId"
         type="button"
         role="tab"
         class="bot-canvas-tab"
+        :tabindex="currentGroup?.logicalId === group.logicalId ? 0 : -1"
         :aria-selected="currentGroup?.logicalId === group.logicalId"
         :data-active="currentGroup?.logicalId === group.logicalId || undefined"
         @click="selectLogical(group.logicalId)"
@@ -443,10 +466,11 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
       </div>
 
       <div class="bot-canvas-controls">
-        <div class="bot-canvas-segmented" role="tablist" aria-label="画布视图模式">
+        <div class="bot-canvas-segmented" role="tablist" @keydown="navigateTabs" aria-label="画布视图模式">
           <button
             type="button"
             role="tab"
+            :tabindex="viewTab === 'preview' ? 0 : -1"
             :aria-selected="viewTab === 'preview'"
             :data-active="viewTab === 'preview' || undefined"
             @click="viewTab = 'preview'"
@@ -457,6 +481,7 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
           <button
             type="button"
             role="tab"
+            :tabindex="viewTab === 'source' ? 0 : -1"
             :aria-selected="viewTab === 'source'"
             :data-active="viewTab === 'source' || undefined"
             @click="viewTab = 'source'"
@@ -467,6 +492,7 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
           <button
             type="button"
             role="tab"
+            :tabindex="viewTab === 'diff' ? 0 : -1"
             :aria-selected="viewTab === 'diff'"
             :data-active="viewTab === 'diff' || undefined"
             @click="viewTab = 'diff'"
@@ -588,8 +614,16 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
       <p>当前会话暂无可预览的有效画布快照。</p>
     </div>
 
-    <div v-else-if="viewTab === 'preview'" class="bot-canvas-preview-stage">
+    <div v-else-if="previewMounted" v-show="viewTab === 'preview'" class="bot-canvas-preview-stage">
+      <BotReport
+        v-if="activeSnapshot.report != null"
+        :key="activeSnapshot.id"
+        :source="activeSnapshot.report"
+        :can-discuss="canFillCurrentSnapshot"
+        @discuss="discuss"
+      />
       <iframe
+        v-else
         ref="sandboxFrame"
         :key="mountNonce"
         class="bot-canvas-iframe"
@@ -601,7 +635,7 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
       />
     </div>
 
-    <div v-else-if="viewTab === 'source'" class="bot-canvas-code-stage">
+    <div v-if="activeSnapshot && viewTab === 'source'" class="bot-canvas-code-stage">
       <div class="bot-canvas-subbar">
         <span class="text-xs text-muted-foreground tabular-nums">
           {{ activeSnapshot.logicalId }} · v{{ activeSnapshot.version }} · {{ activeSnapshot.assistantName }} · {{ Math.max(1, Math.ceil(activeSnapshot.byteSize / 1024)) }} KB
@@ -611,14 +645,14 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
           size="sm"
           variant="outline"
           class="h-7 px-2.5 text-xs"
-          @click="copyText(activeSnapshot.html ?? '', 'source')"
+          @click="copyText(source, 'source')"
         >
           <Check v-if="copiedState === 'source'" :size="12" aria-hidden="true" />
           <Copy v-else :size="12" aria-hidden="true" />
           {{ copiedState === 'source' ? '已复制源码' : '复制源码' }}
         </Button>
       </div>
-      <div class="bot-canvas-code-scroll" tabindex="0" role="region" aria-label="画布 HTML 源码">
+      <div class="bot-canvas-code-scroll" tabindex="0" role="region" :aria-label="activeSnapshot.report != null ? 'OpenUI 报告源码' : '画布 HTML 源码'">
         <table class="bot-canvas-code-table">
           <tbody>
             <tr v-for="(line, idx) in sourceLines" :key="idx">
@@ -630,7 +664,7 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
       </div>
     </div>
 
-    <div v-else class="bot-canvas-code-stage">
+    <div v-else-if="activeSnapshot && viewTab === 'diff'" class="bot-canvas-code-stage">
       <div v-if="!selectedDiffBase" class="bot-canvas-empty">
         <p>首版暂无历史版本可对比。</p>
         <p class="mt-1 text-xs text-muted-foreground">继续在同一画布上迭代生成新版本后，可在此逐行核对源码变化。</p>
@@ -694,6 +728,14 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
 
 <style scoped>
 .bot-canvas-pane {
+  --color-foreground: var(--workbench-text);
+  --color-muted-foreground: var(--workbench-secondary);
+  --color-border: var(--workbench-border);
+  --color-background: var(--workbench-surface);
+  --color-muted: var(--workbench-report-bg);
+  --yss-colors-primary-bg: var(--workbench-selection);
+  --yss-colors-border: var(--workbench-border);
+  color: var(--workbench-text);
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -741,7 +783,7 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
 .bot-canvas-tab[data-active='true'] {
   background: var(--color-background, #ffffff);
   border-color: var(--color-border, #e4e4e7);
-  color: var(--color-foreground, #18181b);
+  color: var(--workbench-action-hover);
   font-weight: 600;
 }
 .bot-canvas-tab-ver {
@@ -752,7 +794,7 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
   inline-size: 7px;
   block-size: 7px;
   border-radius: 999px;
-  background: #2563eb;
+  background: var(--workbench-action);
   flex-shrink: 0;
 }
 .bot-canvas-header {
@@ -763,7 +805,7 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 5px 10px;
   border-block-end: 1px solid var(--color-border, #e4e4e7);
   background: var(--color-background, #ffffff);
 }
@@ -771,14 +813,16 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
   display: flex;
   align-items: center;
   gap: 8px;
-  min-inline-size: 0;
-  flex: 1 1 180px;
+  position: relative;
+  min-inline-size: min(220px, 100%);
+  max-inline-size: fit-content;
+  flex: 1 1 220px;
 }
 .bot-canvas-title {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 650;
-  color: var(--color-foreground, #18181b);
+  color: var(--workbench-title);
 }
 .bot-canvas-controls {
   display: flex;
@@ -808,9 +852,16 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
   cursor: pointer;
   transition: background-color 150ms cubic-bezier(.16, 1, .3, 1), color 150ms cubic-bezier(.16, 1, .3, 1);
 }
+.bot-canvas-segmented button:hover,
+.bot-canvas-tab:hover,
+.bot-canvas-dropdown-item:hover,
+.bot-canvas-dropdown-item[data-active='true'] {
+  background: var(--workbench-selection);
+  color: var(--workbench-action-hover);
+}
 .bot-canvas-segmented button[data-active='true'] {
   background: var(--color-background, #ffffff);
-  color: var(--color-foreground, #18181b);
+  color: var(--workbench-action-hover);
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(24, 24, 27, 0.06);
 }
@@ -825,9 +876,9 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
 .bot-canvas-dropdown {
   position: absolute;
   top: calc(100% + 4px);
-  left: 0;
+  inset-inline-start: 0;
   z-index: 50;
-  min-inline-size: 220px;
+  min-inline-size: min(220px, 100vw - 24px);
   max-block-size: 260px;
   overflow-y: auto;
   padding: 4px;
@@ -850,9 +901,12 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
   text-align: start;
   cursor: pointer;
 }
-.bot-canvas-dropdown-item:hover,
-.bot-canvas-dropdown-item[data-active='true'] {
-  background: var(--color-muted, #f4f4f5);
+/* Keep the version list inside the title group even when the header wraps. */
+.bot-canvas-title-group .bot-canvas-menu-anchor { position: static; }
+.bot-canvas-title-group .bot-canvas-dropdown {
+  inset-inline: auto 0;
+  width: max-content;
+  max-inline-size: 100%;
 }
 .bot-canvas-banner {
   display: flex;
@@ -902,7 +956,7 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
   min-height: 0;
   position: relative;
   z-index: 1;
-  background: #f8f9fb;
+  background: var(--color-muted);
 }
 .bot-canvas-iframe {
   display: block;
@@ -949,7 +1003,7 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
   width: 42px;
   padding: 0 8px;
   text-align: right;
-  color: #71717a;
+  color: var(--workbench-secondary);
   user-select: none;
   border-inline-end: 1px solid #f4f4f5;
   vertical-align: top;
@@ -964,7 +1018,7 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
 .bot-canvas-code-table .code-text {
   padding: 0 10px;
   white-space: pre;
-  color: #18181b;
+  color: var(--workbench-text);
 }
 .bot-canvas-diff-table tr[data-diff='added'] {
   background: #dcfce7;
@@ -992,6 +1046,11 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
   text-align: center;
   font-size: 13px;
   color: var(--color-muted-foreground, #52525b);
+}
+@media (width < 720px), (pointer: coarse) {
+  .bot-canvas-pane :is(.bot-canvas-tab, .bot-canvas-segmented button, .bot-canvas-dropdown-item, [data-slot='button']) {
+    min-height: 44px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .bot-canvas-segmented button {

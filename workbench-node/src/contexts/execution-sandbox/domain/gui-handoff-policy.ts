@@ -64,31 +64,6 @@ export function sanitizeUrlForDisplay(rawUrl: string | undefined): string {
   }
 }
 
-export function isOriginCoveredByCeiling(
-  origin: string,
-  ceilingOrigins: readonly string[],
-): boolean {
-  const norm = origin.trim().toLowerCase()
-  for (const raw of ceilingOrigins) {
-    const entry = raw.trim().toLowerCase()
-    if (entry === norm) return true
-    const m = entry.match(/^(https?):\/\/(localhost|127\.0\.0\.1|\[::1\]):\*$/)
-    if (m) {
-      try {
-        const parsed = new URL(norm)
-        const host = parsed.hostname.toLowerCase()
-        const normalizedHost = host === '::1' ? '[::1]' : host
-        if (parsed.protocol === `${m[1]}:` && normalizedHost === m[2]) {
-          return true
-        }
-      } catch {
-        // ignore invalid origin
-      }
-    }
-  }
-  return false
-}
-
 export function isRuntimeTccPermissionError(errorCode: string | undefined, rawText: string | undefined): boolean {
   const code = (errorCode ?? '').toUpperCase()
   if (
@@ -191,7 +166,7 @@ export function formatBrowserPersistenceInfo(
     return {
       persistenceMode: 'attached_chrome',
       modeLabel: '附着本机 Chrome',
-      persistenceLabel: '附着本机 Chrome · 沿用本机标签态（结束或急停仅断附着，不关闭个人 Chrome）',
+      persistenceLabel: '附着本机 Chrome · 复用登录态，仅操作本轮新开的标签（结束或急停仅断附着，不关闭个人 Chrome）',
     }
   }
   if (mode === 'isolated_named') {
@@ -282,7 +257,7 @@ export function resolveConversationBrowserMode(
       ok: false,
       code: 'GUI_BROWSER_MODE_NOT_ALLOWED',
       message:
-        '当前会话选择了「附着本机运行中的 Chrome」，但接手助手未显式开启允许附着本机 Chrome，已阻断派发并保留草稿（零静默降级）。请改选隔离浏览器模式或调整助手配置后重发。',
+        '助手未允许附着本机 Chrome。请选择内置隔离浏览器，或先在助手设置中授权。',
     }
   }
   const browserProfileName =
@@ -324,6 +299,6 @@ export function buildHandoffDisciplineLines(policy: EffectiveGuiControlPolicy): 
   const info = formatBrowserPersistenceInfo(policy.browserProfileMode, policy.browserProfileName)
   return [
     `  - 当前浏览器连接模式：${info.persistenceLabel}（不静默回退无状态浏览器）。`,
-    '  - 【准入与权限阻塞双层纪律】遇到可由用户在受控浏览器内现场完成的登录页、二维码扫码、SSO 跨域跳转、MFA、图形验证码或密码框限制时，严禁盲猜凭据或草率结束轮次，必须调用 `cua_request_human_handoff` 挂起本轮并等待本机操作者在浏览器完成认证后原地续跑（单轮最多 3 次）；若目标页无任何可用现场登录入口（如第三方登录提示暂不可用）、用户放弃接管或命中缺失业务 Origin 白名单导致无法推进，请收尾本轮结论并附带简洁的 ```a2ui 1.0 策略决策卡（提供 2–4 个互斥方案，尊重用户纯文字要求）。',
+    '  - 【准入与权限阻塞双层纪律】遇到可由用户在受控浏览器内现场完成的登录页、二维码扫码、SSO 跨域跳转、MFA、图形验证码或密码框限制时，严禁盲猜凭据或草率结束轮次，必须调用 `cua_request_human_handoff` 挂起本轮并等待本机操作者在浏览器完成认证后原地续跑（单轮最多 3 次）；若目标页无任何可用现场登录入口（如第三方登录提示暂不可用）、用户放弃接管或网站黑名单拦截导致无法推进，请收尾本轮结论并附带简洁的 ```a2ui 1.0 策略决策卡（提供 2–4 个互斥方案，尊重用户纯文字要求）。',
   ]
 }

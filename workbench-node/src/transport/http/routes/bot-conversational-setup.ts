@@ -132,6 +132,30 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRout
     response.json(out)
   })
 
+  app.post('/api/bots/mobile-clarifications/:id', (request, response) => {
+    requireBotDetail(request)
+    const view = ctx.sessionView(request.get('authorization'))
+    const card = ctx.structuredInputs.get(opaqueId.parse(request.params.id))
+    const {conversationId, jobId, updatedAt, value} = request.body ?? {}
+    if (view?.kind!=='mobile' || card.sessionKind!=='conversation' ||
+        (card.interaction && (card.interaction.purpose!=='clarify' || card.interaction.spec ||
+         card.interaction.prototypeHtml || value?.source!=='selection'))) {
+      throw new WorkbenchError('FORBIDDEN','请回到桌面原话题办理。',403)
+    }
+    if (card.status!=='pending' || conversationId!==card.conversationId || jobId!==card.jobId || updatedAt!==card.updatedAt)
+      throw new WorkbenchError('CONFLICT','原题已变更，请核对最新卡片。',409)
+    const original = ctx.bots.conversation(card.conversationId)
+    const round = original.rounds.find(r=>r.id===jobId)
+    if (original.conversation.delegationIsolated || original.conversation.archived ||
+        round?.status!=='waitingInput' || (round.bot as Record<string,unknown>)?.homeWorkspace)
+      throw new WorkbenchError('CONFLICT','原轮已变更或不允许手机办理。',409)
+    if ((card.cardType==='choice' && !(Array.isArray(value)?value:[value]).every(v=>card.options.some(o=>o.label===v))) ||
+        (card.cardType==='confirm' && !card.confirmActions.includes(value)))
+      throw new WorkbenchError('INVALID_INPUT','请重新核对可选答案。',400)
+    const result = ctx.structuredInputs.submit(card.id,{value},{resolvedBy:'移动端（'+view.deviceName+'）'})
+    response.json({id:result.id, state:result.status, summary:result.readableSummary})
+  })
+
   // Skill materials must never leak through the per-card endpoint to a restricted client.
   app.use('/api/bots/structured-inputs/:id', (request, _response, next) => {
     requireBotDetail(request)

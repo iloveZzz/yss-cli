@@ -231,6 +231,15 @@ async function showWindow(session: SessionInfo, route?: string) {
   created.on('always-on-top-changed', emitWindowState)
   const isAuthorizedFrame = (frame: Electron.WebFrameMain | null) =>
     Boolean(frame && frame === created.webContents.mainFrame && URL.parse(frame.url)?.origin === ownOrigin())
+  created.webContents.ipc.on('yss:desktop-incompatible-bot-input', event => {
+    if (!isAuthorizedFrame(event.senderFrame) || uiOrigin || !current || current.child) return
+    void dialog.showMessageBox(created, {
+      type: 'warning',
+      message: '当前工作台页面可能无法显示 Bot 题组',
+      detail: '桌面正在复用其他入口启动的本机服务。该服务提供的页面未声明支持新版题组。请更新该服务的页面资源后重新加载。等待答复时请保留原服务，重启会使待答卡过期。',
+      buttons: ['知道了'],
+    })
+  })
   created.webContents.ipc.handle('yss:desktop-window-get-state', (event) => {
     if (!isAuthorizedFrame(event.senderFrame)) return null
     return readWindowState()

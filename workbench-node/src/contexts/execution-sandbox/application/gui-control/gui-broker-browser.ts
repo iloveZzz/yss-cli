@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { inspectBitmapBuffer } from '../../../../kernel/image-processor.js'
 import type { GuiEvidenceItemDto } from '../../../../protocol/contracts/gui-control.js'
 import { EMBEDDED_BROWSER_CARRIER_LABELS } from '../../../../protocol/contracts/embedded-browser.js'
+import { isTaskTabResponse, restrictedBrowserUrl } from './gui-browser-response.js'
 import { recordPrepareEvidence } from './gui-broker-media.js'
 import { checkUrlAgainstOriginPolicy } from '../../domain/gui-control-policy.js'
 import { formatBrowserPersistenceInfo, isSensitiveBrowserRefMeta, sanitizeUrlForDisplay } from '../../domain/gui-handoff-policy.js'
@@ -20,8 +22,9 @@ import type { GuiFilteredFramesResult, GuiRoundContext } from './gui-types.js'
 function isSafeTabUrlForPolicy(ctx: GuiRoundContext, rawUrl: unknown): boolean {
   if (typeof rawUrl !== 'string') return false
   const u = rawUrl.trim()
+  if (u.startsWith('about:blank#yss-')) return true
   if (!u || u === 'about:blank' || /^chrome:\/\/newtab\/?$/i.test(u)) return true
-  const check = checkUrlAgainstOriginPolicy(u, ctx.effectivePolicy.allowedOrigins, {
+  const check = checkUrlAgainstOriginPolicy(u, ctx.effectivePolicy.blockedSites, {
     selfWorkbenchPort: ctx.getSelfWorkbenchPort(),
     ephemeralPreviewOrigin: ctx.effectivePolicy.ephemeralPreviewOrigin,
   })
@@ -31,9 +34,11 @@ function isSafeTabUrlForPolicy(ctx: GuiRoundContext, rawUrl: unknown): boolean {
 function filterSafeBrowserTabs(
   ctx: GuiRoundContext,
   rawTabs: Array<Record<string, unknown>>,
-  restrictToAllowed: boolean,
 ): Array<Record<string, unknown>> {
-  if (!restrictToAllowed) return rawTabs
+  if (ctx.attachedExistingChrome) {
+    return rawTabs.filter(tab => ctx.activeBrowserTabId && String(tab.tab_id ?? tab.id) === ctx.activeBrowserTabId &&
+      isSafeTabUrlForPolicy(ctx, tab.url))
+  }
   return rawTabs.filter(tab => isSafeTabUrlForPolicy(ctx, tab.url))
 }
 
@@ -61,8 +66,8 @@ function pickPreferredTab(
       // ignore
     }
   }
-  const whitelistedHttp = tabs.find(t => typeof t.url === 'string' && /^https?:\/\//i.test(t.url))
-  if (whitelistedHttp) return whitelistedHttp
+  const allowedHttp = tabs.find(t => typeof t.url === 'string' && /^https?:\/\//i.test(t.url))
+  if (allowedHttp) return allowedHttp
   return tabs.find(t => t.active === true) ?? tabs[0]
 }
 
@@ -72,21 +77,22 @@ export function updateBrowserHandlesFromStructured(
   preferredUrl?: string,
 ): void {
   if (!structured) return
-  if (typeof structured.target_id === 'string' && structured.target_id.trim()) {
+  if (ctx.attachedExistingChrome) {
+    delete structured.native_title
+    delete structured.active_tab_id
+    delete structured.active_url
+  }
+  if (!ctx.attachedExistingChrome && typeof structured.target_id === 'string' && structured.target_id.trim()) {
     ctx.activeBrowserTargetId = structured.target_id.trim()
   }
   if (Array.isArray(structured.tabs)) {
     const rawTabs = structured.tabs.filter(
       (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'),
     )
-    const enforceSafeTabFilter = ctx.attachedExistingChrome || ctx.useEmbeddedBrowser
-    const safeTabs = filterSafeBrowserTabs(ctx, rawTabs, enforceSafeTabFilter)
-    if (enforceSafeTabFilter) {
-      // Never leak non-whitelisted user tab titles/URLs into model context
-      structured.tabs = safeTabs
-    }
+    const safeTabs = filterSafeBrowserTabs(ctx, rawTabs)
+    structured.tabs = safeTabs
+    ctx.activeBrowserTabs = safeTabs
     if (safeTabs.length > 0) {
-      ctx.activeBrowserTabs = safeTabs
       const chosen = pickPreferredTab(safeTabs, preferredUrl)
       const nextTabId =
         typeof chosen?.tab_id === 'string'
@@ -127,7 +133,7 @@ export function updateBrowserHandlesFromStructured(
 
 export async function bindPreparedBrowser(ctx: GuiRoundContext): Promise<boolean> {
   if (ctx.activeBrowserTargetId && ctx.activeBrowserTabId) return true
-  if (ctx.activeBrowserPid === undefined) return false
+  if (ctx.attachedExistingChrome || ctx.activeBrowserPid === undefined) return false
 
   for (let attempt = 0; attempt < 4; attempt += 1) {
     if (ctx.activeBrowserWindowId === undefined) {
@@ -198,7 +204,7 @@ export async function handleBrowserPrepare(
     if (!ctx.ephemeralPreview) {
       ctx.emitPolicyDenied(
         toolName,
-        'OUT_OF_WHITELIST_ORIGIN',
+        'BLOCKED_BROWSER_SITE',
         '当前会话未启用有效的绑定工程受控静态原型预览。',
         args,
       )
@@ -214,7 +220,7 @@ export async function handleBrowserPrepare(
     if (!resolvedUrl) {
       ctx.emitPolicyDenied(
         toolName,
-        'OUT_OF_WHITELIST_ORIGIN',
+        'BLOCKED_BROWSER_SITE',
         '目标静态原型路径超出有效工作区目录范围、包含符号链接或为受保护文件。',
         args,
       )
@@ -228,9 +234,15 @@ export async function handleBrowserPrepare(
     }
     previewUrl = resolvedUrl
   }
+  if (previewUrl) {
+    const check = checkUrlAgainstOriginPolicy(previewUrl, ctx.effectivePolicy.blockedSites, { selfWorkbenchPort: ctx.getSelfWorkbenchPort() })
+    if (check.decision !== 'allow') {
+      return { ok: false, isError: true, content: [{ type: 'text', text: check.reason }], rawText: check.reason, errorCode: check.redlineCode }
+    }
+  }
   let requestedUrl: string | undefined
   if (typeof args.url === 'string' && args.url.trim()) {
-    const check = checkUrlAgainstOriginPolicy(args.url.trim(), ctx.effectivePolicy.allowedOrigins, {
+    const check = checkUrlAgainstOriginPolicy(args.url.trim(), ctx.effectivePolicy.blockedSites, {
       selfWorkbenchPort: ctx.getSelfWorkbenchPort(),
       ephemeralPreviewOrigin: ctx.effectivePolicy.ephemeralPreviewOrigin,
     })
@@ -253,6 +265,9 @@ export async function handleBrowserPrepare(
   ctx.activeBrowserTargetId = undefined
   ctx.activeBrowserTabId = undefined
   ctx.activeBrowserTabs = []
+  ctx.currentBrowserUrl = undefined
+  ctx.lastSafeBusinessUrl = undefined
+  ctx.observedBrowserRefs.clear()
 
   const configuredMode = ctx.effectivePolicy.browserProfileMode
   const persistence = formatBrowserPersistenceInfo(configuredMode, ctx.effectivePolicy.browserProfileName)
@@ -278,16 +293,6 @@ export async function handleBrowserPrepare(
         let s = 0
         if (w.on_current_space === true) s += 100
         if (w.is_on_screen === true) s += 20
-        const title = typeof w.title === 'string' ? w.title.trim() : ''
-        if (title && !/^无标题|untitled/i.test(title)) s += 30
-        if (requestedUrl && title) {
-          try {
-            const host = new URL(requestedUrl).hostname
-            if (host && title.toLowerCase().includes(host.toLowerCase())) s += 25
-          } catch {
-            // ignore
-          }
-        }
         return s
       }
       return score(b) - score(a)
@@ -322,7 +327,7 @@ export async function handleBrowserPrepare(
     )
     if (!attachRes.ok) {
       ctx.browserOpened = false
-      const msg = `附着本机运行中的 Google Chrome 失败（${attachRes.rawText.slice(0, 160)}）；按零静默回退规则未切换为临时浏览器。请核对 Chrome 运行状态后重试，或在运行设置中显式切换为「隔离持久化档案（isolated_named）」。`
+      const msg = '附着本机 Chrome 失败，请核对 Chrome 状态后重试，或在会话中选择内置隔离浏览器。'
       return {
         ok: false,
         isError: true,
@@ -335,45 +340,26 @@ export async function handleBrowserPrepare(
     ctx.attachedExistingChrome = true
     ctx.activeBrowserPid = chromePid
     ctx.activeBrowserWindowId = chromeWid
-    const bind1 = await ctx.client.callTool(
-      ctx.activeMode,
-      'get_browser_state',
-      {
-        pid: chromePid,
-        window_id: chromeWid,
-        include_snapshot: false,
-        include_screenshot: false,
-        session: ctx.sessionTag,
-      },
-      { expectedGeneration: ctx.boundGeneration, timeoutMs: 10_000 },
-    )
-    if (bind1.ok && bind1.structured) {
-      updateBrowserHandlesFromStructured(ctx, bind1.structured, requestedUrl ?? previewUrl)
-    }
-
-    if (!ctx.activeBrowserTabId) {
-      const newTabUrl = requestedUrl ?? previewUrl ?? 'about:blank'
-      const opened = await ctx.client.openUrlInMacChromeNewTab(newTabUrl)
-      if (opened.ok) {
-        for (let attempt = 0; attempt < 6; attempt += 1) {
-          await new Promise(resolve => setTimeout(resolve, 300))
-          const rebind = await ctx.client.callTool(
-            ctx.activeMode,
-            'get_browser_state',
-            {
-              pid: chromePid,
-              window_id: chromeWid,
-              include_snapshot: false,
-              include_screenshot: false,
-              session: ctx.sessionTag,
-            },
-            { expectedGeneration: ctx.boundGeneration, timeoutMs: 10_000 },
-          )
-          if (rebind.ok && rebind.structured) {
-            updateBrowserHandlesFromStructured(ctx, rebind.structured, newTabUrl)
-            if (ctx.activeBrowserTabId) break
-          }
-        }
+    // A matching URL or the active tab is not proof of ownership. Only claim a tab
+    // containing the nonce issued by this prepare call, never a user's existing tab.
+    const marker = 'about:blank#yss-' + randomUUID()
+    const opened = await ctx.client.openUrlInMacChromeNewTab(marker)
+    if (opened.ok) {
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 300))
+        const probe = await ctx.client.callTool(ctx.activeMode, 'get_browser_state', {
+          pid: chromePid, window_id: chromeWid, session: ctx.sessionTag,
+        }, { expectedGeneration: ctx.boundGeneration, timeoutMs: 10_000 })
+        const state = probe.structured
+        if (!probe.ok || !state || typeof state.target_id !== 'string' || !Array.isArray(state.tabs)) continue
+        const matches = state.tabs.filter(t => t && t.url === marker)
+        if (matches.length !== 1) continue
+        const id = matches[0].tab_id ?? matches[0].id
+        if (typeof id !== 'string' || !id.trim()) continue
+        ctx.activeBrowserTargetId = state.target_id
+        ctx.activeBrowserTabId = id.trim()
+        ctx.activeBrowserTabs = [{ tab_id: id.trim(), url: 'about:blank' }]
+        break
       }
     }
 
@@ -386,7 +372,7 @@ export async function handleBrowserPrepare(
       ctx.activeBrowserTabId = undefined
       ctx.activeBrowserTabs = []
       const msg =
-        '已检测到本机 Google Chrome，但未能绑定白名单或新开空白标签页（绝不覆盖用户无关标签，亦不静默回退至无状态临时浏览器）。请在 Chrome 中打开白名单页后重试，或切换为「隔离持久化档案（isolated_named）」。'
+        '未能确认本轮新开的 Chrome 标签页，已停止附着。请重试或选择内置隔离浏览器。'
       return {
         ok: false,
         isError: true,
@@ -395,7 +381,19 @@ export async function handleBrowserPrepare(
         errorCode: 'CHROME_ATTACH_UNAVAILABLE',
       }
     }
-    driverPrep = attachRes
+    const destination = requestedUrl ?? previewUrl
+    if (destination) {
+      const nav = await ctx.client.callTool(ctx.activeMode, 'browser_navigate', {
+        target_id: ctx.activeBrowserTargetId, tab_id: ctx.activeBrowserTabId, url: destination, session: ctx.sessionTag,
+      }, { expectedGeneration: ctx.boundGeneration, timeoutMs: 25_000 })
+      const post = handleBrowserPostResponse(ctx, toolName, 'browser_navigate', args, nav)
+      if (post.blocked) return post.blocked
+      if (!nav.ok) return browserDenied('无法在本轮新标签中打开网页。')
+      ctx.currentBrowserUrl = typeof nav.structured?.url === 'string' ? nav.structured.url : destination
+      ctx.activeBrowserTabs = [{ tab_id: ctx.activeBrowserTabId, url: ctx.currentBrowserUrl }]
+    }
+    // Never forward the driver's attachment payload (it can enumerate personal tabs).
+    driverPrep = { ok: true, content: [], rawText: '' }
     connectionMode = 'attach_chrome'
   } else {
     const prepProfile =
@@ -459,7 +457,26 @@ export async function handleBrowserPrepare(
   ctx.executionCarrier = carrier
   ctx.activeRecord.executionCarrier = carrier
   recordPrepareEvidence(ctx, carrier, `准备${EMBEDDED_BROWSER_CARRIER_LABELS[carrier]}${requestedUrl ? ` · ${sanitizeUrlForDisplay(requestedUrl)}` : ''}`, toolCallId, driverPrep.ok ? 'confirmed' : 'partial')
-  const payload = { session: ctx.sessionTag, connectionMode, executionCarrier: carrier, executionCarrierLabel: EMBEDDED_BROWSER_CARRIER_LABELS[carrier], modeLabel: persistence.modeLabel, persistenceMode: persistence.persistenceMode, persistenceLabel: persistence.persistenceLabel, profileMode: ctx.effectivePolicy.browserProfileMode, profileName: ctx.effectivePolicy.browserProfileName, profileKey: ctx.acquiredProfileKey, allowedOrigins: ctx.effectivePolicy.allowedOrigins, ephemeralPreviewOrigin: ctx.ephemeralPreview?.origin, previewUrl, driverPrepared: driverPrep.ok, ...(ctx.activeBrowserPid !== undefined ? { pid: ctx.activeBrowserPid } : {}), ...(ctx.activeBrowserWindowId !== undefined ? { window_id: ctx.activeBrowserWindowId } : {}), ...(ctx.activeBrowserTargetId ? { target_id: ctx.activeBrowserTargetId } : {}), ...(ctx.activeBrowserTabId ? { tab_id: ctx.activeBrowserTabId } : {}), ...(ctx.activeBrowserTabs.length > 0 ? { tabs: ctx.activeBrowserTabs } : {}), ...(driverPrep.structured ? { browser: driverPrep.structured } : {}), ...(!driverPrep.ok ? { driverMessage: driverPrep.rawText } : {}) }
+  const payload = {
+    session: ctx.sessionTag,
+    connectionMode,
+    executionCarrier: carrier,
+    executionCarrierLabel: EMBEDDED_BROWSER_CARRIER_LABELS[carrier],
+    modeLabel: persistence.modeLabel,
+    persistenceMode: persistence.persistenceMode,
+    persistenceLabel: persistence.persistenceLabel,
+    profileMode: ctx.effectivePolicy.browserProfileMode,
+    profileName: ctx.effectivePolicy.browserProfileName,
+    profileKey: ctx.acquiredProfileKey,
+    blockedSites: ctx.effectivePolicy.blockedSites,
+    ephemeralPreviewOrigin: ctx.ephemeralPreview?.origin,
+    previewUrl,
+    driverPrepared: driverPrep.ok,
+    target_id: ctx.activeBrowserTargetId,
+    tab_id: ctx.activeBrowserTabId,
+    tabs: ctx.activeBrowserTabs,
+    ...(!driverPrep.ok ? { driverMessage: driverPrep.rawText } : {}),
+  }
   const text = JSON.stringify(payload, null, 2)
   return {
     ok: true,
@@ -469,44 +486,56 @@ export async function handleBrowserPrepare(
   }
 }
 
+function browserDenied(reason: string): CuaToolCallResult {
+  return { ok: false, isError: true, content: [{ type: 'text', text: reason }], rawText: reason, errorCode: 'POLICY_DENIED' }
+}
+
 export async function prepareBrowserDriverArgs(
   ctx: GuiRoundContext,
   driverToolName: string,
   driverArgs: Record<string, unknown>,
 ): Promise<CuaToolCallResult | null> {
+  const isBrowserTool = driverToolName.startsWith('browser_') || driverToolName === 'get_browser_state'
+  if (isBrowserTool && (driverArgs.pid !== undefined || driverArgs.window_id !== undefined ||
+      (driverArgs.target_id !== undefined && driverArgs.target_id !== ctx.activeBrowserTargetId) ||
+      (driverArgs.tab_id !== undefined && driverArgs.tab_id !== ctx.activeBrowserTabId &&
+        !ctx.activeBrowserTabs.some(t => (t.tab_id ?? t.id) === driverArgs.tab_id)))) {
+    return browserDenied('仅允许访问本轮浏览器已绑定的标签页。')
+  }
+  if (isBrowserTool && ctx.effectivePolicy.browserProfileMode === 'attach_chrome') {
+    if (!ctx.attachedExistingChrome || !ctx.activeBrowserTargetId || !ctx.activeBrowserTabId ||
+        (driverArgs.tab_id !== undefined && driverArgs.tab_id !== ctx.activeBrowserTabId)) {
+      return browserDenied('仅允许操作本轮新开的 Chrome 标签页，请先准备浏览器。')
+    }
+    driverArgs.target_id = ctx.activeBrowserTargetId
+    driverArgs.tab_id = ctx.activeBrowserTabId
+  }
   if (driverToolName === 'get_browser_state') {
     if ('attach_screenshot' in driverArgs) {
       driverArgs.include_screenshot = Boolean(driverArgs.attach_screenshot)
       delete driverArgs.attach_screenshot
     }
     delete driverArgs.since
-    const hasExplicitBindIds = driverArgs.pid !== undefined && driverArgs.window_id !== undefined
-    if (hasExplicitBindIds) {
-      driverArgs.pid = Number(driverArgs.pid)
-      driverArgs.window_id = Number(driverArgs.window_id)
-      delete driverArgs.snapshot_format
-    } else {
-      if (!driverArgs.target_id || !driverArgs.tab_id) {
-        await bindPreparedBrowser(ctx)
+    if (!driverArgs.target_id || !driverArgs.tab_id) {
+      await bindPreparedBrowser(ctx)
+    }
+    if (!driverArgs.target_id && ctx.activeBrowserTargetId) {
+      driverArgs.target_id = ctx.activeBrowserTargetId
+    }
+    if (!driverArgs.tab_id && ctx.activeBrowserTabId) {
+      driverArgs.tab_id = ctx.activeBrowserTabId
+    }
+    if (!driverArgs.target_id || !driverArgs.tab_id) {
+      return {
+        ok: false,
+        isError: true,
+        content: [{ type: 'text', text: '隔离浏览器尚未绑定目标页面，请先调用 cua_browser_prepare。' }],
+        rawText: '隔离浏览器尚未绑定目标页面，请先调用 cua_browser_prepare。',
+        errorCode: 'BROWSER_NOT_PREPARED',
       }
-      if (!driverArgs.target_id && ctx.activeBrowserTargetId) {
-        driverArgs.target_id = ctx.activeBrowserTargetId
-      }
-      if (!driverArgs.tab_id && ctx.activeBrowserTabId) {
-        driverArgs.tab_id = ctx.activeBrowserTabId
-      }
-      if (!driverArgs.target_id || !driverArgs.tab_id) {
-        return {
-          ok: false,
-          isError: true,
-          content: [{ type: 'text', text: '隔离浏览器尚未绑定目标页面，请先调用 cua_browser_prepare。' }],
-          rawText: '隔离浏览器尚未绑定目标页面，请先调用 cua_browser_prepare。',
-          errorCode: 'BROWSER_NOT_PREPARED',
-        }
-      }
-      if (driverArgs.include_snapshot !== false && !driverArgs.snapshot_format) {
-        driverArgs.snapshot_format = 'semantic_v2'
-      }
+    }
+    if (driverArgs.include_snapshot !== false && !driverArgs.snapshot_format) {
+      driverArgs.snapshot_format = 'semantic_v2'
     }
   }
 
@@ -578,55 +607,49 @@ export function handleBrowserPostResponse(
     } {
   // Redirect / new tab / cross-origin iframe cutoff on browser responses (FR-04.2 / AC-06)
   if (driverToolName.startsWith('browser_') || driverToolName === 'get_browser_state') {
+    if (ctx.attachedExistingChrome) {
+      if (!driverRes.ok || !driverRes.structured || !isTaskTabResponse(ctx, driverRes.structured)) {
+        return { blocked: browserDenied('无法核实本轮 Chrome 标签页或操作失败，未返回其他标签内容。') }
+      }
+      // Text blocks can duplicate the unfiltered JSON containing all tabs.
+      driverRes.content = driverRes.content.filter(block => block.type === 'image')
+      driverRes.rawText = ''
+    }
+    const candidateUrl = driverRes.structured && restrictedBrowserUrl(ctx, driverRes.structured)
+    if (candidateUrl) {
+      ctx.currentBrowserUrl = candidateUrl
+      const safeUrl = sanitizeUrlForDisplay(candidateUrl)
+      ctx.emitPolicyDenied(
+        toolName,
+        'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
+        `页面重定向、新标签页或跨域 iframe 指向受限网站（${safeUrl}），已即时截断页面树与截图回传。`,
+        args,
+      )
+      return {
+        blocked: {
+          ok: false,
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：目标页面已跳转或包含受限网站（${safeUrl}），已即时截断页面树与截图回传并禁止后续交互。若此次跳转属于需要本机操作者人工完成的外部 SSO / 登录认证，可调用 cua_request_human_handoff({ category: "sso_redirect", reason: "..." }) 挂起本轮并等待用户完成登录回到业务页。`,
+            },
+          ],
+          rawText: `策略拒访：页面越界至 ${safeUrl}，已截断回传。`,
+          errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
+        },
+      }
+    }
+    const pageUrl = (driverRes.structured?.page as Record<string, unknown> | undefined)?.url
+    const activeUrl = driverRes.structured?.url ?? driverRes.structured?.active_url ?? pageUrl
     if (driverRes.ok && driverRes.structured) {
+      if (Array.isArray(driverRes.structured.tabs)) {
+        driverRes.content = driverRes.content.filter(block => block.type === 'image')
+        driverRes.rawText = ''
+      }
       updateBrowserHandlesFromStructured(ctx, driverRes.structured)
     }
-    const returnedUrls: string[] = []
-    const activeUrl =
-      typeof driverRes.structured?.url === 'string'
-        ? driverRes.structured.url
-        : typeof driverRes.structured?.active_url === 'string'
-          ? driverRes.structured.active_url
-          : undefined
-    if (activeUrl) returnedUrls.push(activeUrl)
-    if (Array.isArray(driverRes.structured?.cross_origin_frames)) {
-      for (const frame of driverRes.structured.cross_origin_frames) {
-        if (typeof frame === 'string') returnedUrls.push(frame)
-        else if (frame && typeof frame === 'object' && typeof (frame as Record<string, unknown>).url === 'string') {
-          returnedUrls.push(String((frame as Record<string, unknown>).url))
-        }
-      }
-    }
-    for (const candidateUrl of returnedUrls) {
-      const check = checkUrlAgainstOriginPolicy(candidateUrl, ctx.effectivePolicy.allowedOrigins, {
-        selfWorkbenchPort: ctx.getSelfWorkbenchPort(),
-        ephemeralPreviewOrigin: ctx.effectivePolicy.ephemeralPreviewOrigin,
-      })
-      if (check.decision !== 'allow') {
-        const safeUrl = sanitizeUrlForDisplay(candidateUrl)
-        ctx.emitPolicyDenied(
-          toolName,
-          'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
-          `页面重定向、新标签页或跨域 iframe 指向非白名单 Origin（${safeUrl}），已即时截断页面树与截图回传。`,
-          args,
-        )
-        return {
-          blocked: {
-            ok: false,
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：目标页面已跳转或包含白名单外域（${safeUrl}），已即时截断页面树与截图回传并禁止后续交互。若此次跳转属于需要本机操作者人工完成的外部 SSO / 登录认证，可调用 cua_request_human_handoff({ category: "sso_redirect", reason: "..." }) 挂起本轮并等待用户完成登录回到业务页。`,
-              },
-            ],
-            rawText: `策略拒访：页面越界至 ${safeUrl}，已截断回传。`,
-            errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
-          },
-        }
-      }
-    }
-    if (activeUrl) {
+    if (typeof activeUrl === 'string' && /^https?:/i.test(activeUrl)) {
       ctx.currentBrowserUrl = activeUrl
       ctx.lastSafeBusinessUrl = activeUrl
     }
@@ -731,39 +754,29 @@ export async function handleBrowserObserveAfter(
     { expectedGeneration: ctx.boundGeneration, timeoutMs: 10_000 },
   )
   if (obsRes.ok && obsRes.structured) {
-    const obsUrl =
-      typeof obsRes.structured.url === 'string'
-        ? obsRes.structured.url
-        : typeof (obsRes.structured.page as Record<string, unknown> | undefined)?.url === 'string'
-          ? String((obsRes.structured.page as Record<string, unknown>).url)
-          : undefined
-    let obsAllowed = true
+    if (!isTaskTabResponse(ctx, obsRes.structured)) return true
+    const obsUrl = restrictedBrowserUrl(ctx, obsRes.structured)
     if (obsUrl) {
-      const check = checkUrlAgainstOriginPolicy(obsUrl, ctx.effectivePolicy.allowedOrigins, {
-        selfWorkbenchPort: ctx.getSelfWorkbenchPort(),
-        ephemeralPreviewOrigin: ctx.effectivePolicy.ephemeralPreviewOrigin,
+      const safeObsUrl = sanitizeUrlForDisplay(obsUrl)
+      ctx.currentBrowserUrl = obsUrl
+      observeAfterOriginBlocked = true
+      ctx.emitPolicyDenied(
+        toolName,
+        'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
+        `动作后页面跳转至受限网站（${safeObsUrl}），已截断观测回传。`,
+        args,
+      )
+      filtered.content.push({
+        type: 'text',
+        text: `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：动作后页面跳转至受限网站（${safeObsUrl}），已截断页面快照。若此次跳转属于外部 SSO / 登录认证，可调用 cua_request_human_handoff 交由本机操作者完成登录。`,
       })
-      if (check.decision !== 'allow') {
-        const safeObsUrl = sanitizeUrlForDisplay(obsUrl)
-        obsAllowed = false
-        observeAfterOriginBlocked = true
-        ctx.emitPolicyDenied(
-          toolName,
-          'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
-          `动作后页面跳转至非白名单 Origin（${safeObsUrl}），已截断观测回传。`,
-          args,
-        )
-        filtered.content.push({
-          type: 'text',
-          text: `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：动作后页面跳转至非白名单 Origin（${safeObsUrl}），已截断页面快照。若此次跳转属于外部 SSO / 登录认证，可调用 cua_request_human_handoff 交由本机操作者完成登录。`,
-        })
-      } else {
-        ctx.currentBrowserUrl = obsUrl
-        ctx.lastSafeBusinessUrl = obsUrl
-      }
-    }
-    if (obsAllowed) {
+    } else {
       updateBrowserHandlesFromStructured(ctx, obsRes.structured)
+      const url = obsRes.structured.url ?? (obsRes.structured.page as Record<string, unknown> | undefined)?.url
+      if (typeof url === 'string' && /^https?:/i.test(url)) {
+        ctx.currentBrowserUrl = url
+        ctx.lastSafeBusinessUrl = url
+      }
       const compactAfter = formatCompactBrowserState(
         redactGuiUnknown(obsRes.structured) as Record<string, unknown>,
         8_000,

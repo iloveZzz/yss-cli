@@ -1,3 +1,4 @@
+import type { BotGuiControlLevel } from './workbench-cua'
 import type { BotPermission } from '../../../workbench-node/src/protocol/contracts/bot-access'
 export { botPermissions, botPermissionLabels, limitBotPermission, type BotPermission } from '../../../workbench-node/src/protocol/contracts/bot-access'
 import type { BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
@@ -231,6 +232,7 @@ export interface BotConversation extends ConversationSummary {
   suggestedCases?: SetupScenarioExample[]
 }
 export interface BotEffectiveSettings {
+  guiControl?: { level: BotGuiControlLevel; notice?: string }
   profileInstruction: string; assistantInstruction: string; channelInstruction: string | null
   memoryCount?: number; skills?: string[]; scope?: BotDirectoryScope
   channelPurpose?: string; memberDuty?: string
@@ -376,15 +378,6 @@ export interface BotRound extends JobRecord {
   bot: { conversationId: string; matterId?: string; recipientIds?: string[]; assistantId: string; assistantName: string; assistantProfile: BotProfile
     prompt: string; draftVersion: number; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean; homeWorkspace?: boolean
     accessMode?: BotPermission; writeApproval?: BotWriteApproval; guiApproval?: BotGuiApproval
-    guiBlockedOrigins?: string[]
-    guiAllowedOriginApplied?: Record<string, {
-      scope: string
-      assistantId: string
-      assistantName: string
-      appliedAt: string
-      nextJobId?: string
-      dispatchError?: string
-    }>
     effectiveSettings?: BotEffectiveSettings; reference?: BotReference; expectedDelivery?: string[]
     composerReferences?: (BotComposerReference & { source?: string })[]
     images?: UserImageAttachment[]
@@ -416,6 +409,7 @@ export interface BotCanvasSnapshot {
   assistantName: string
   createdAt: string
   html: string | null
+  report?: string | null
   previewSnippet: string | null
   byteSize: number
   blockedExternalCount: number

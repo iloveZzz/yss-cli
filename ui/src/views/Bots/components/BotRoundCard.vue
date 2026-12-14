@@ -20,7 +20,7 @@ import {
 import { PiPlan } from '@/features/pi-runtime'
 import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
-import { guiMediaAssetUrl, type AllowRoundBlockedOriginResult } from '@/services/workbench-cua'
+import { guiMediaAssetUrl } from '@/services/workbench-cua'
 import { userMediaAssetUrl, type LightboxImageItem } from '@/services/workbench-media'
 import BotDecisionReceipt from './BotDecisionReceipt.vue'
 import { useBotDecision } from '../hooks/useBotDecision'
@@ -29,7 +29,6 @@ import { agentHostLabels } from '@/services/workbench-platform'
 import { botPermissionLabels, composerReferenceLabel, getBotConversation, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotStructuredInputCard } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
 import BotGuiHandoffCard from './BotGuiHandoffCard.vue'
-import BotGuiOriginAllowBar from './BotGuiOriginAllowBar.vue'
 import BotQuestionCard from './BotQuestionCard.vue'
 import { roundSurface, roundSurfaceStructureKey, type Published, type RoundSurfaceInput } from '../schemas/bot-round'
 import { useBotRoundLiveStream } from '../hooks/useBotRoundLiveStream'
@@ -41,10 +40,6 @@ const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatar
   canBranch?: boolean; branchBusy?: boolean;
   isLatestRound?: boolean; showNext?: boolean; nextTitle?: string;
   stalled?: boolean;
-  sessionLocked?: boolean;
-  sessionOrigins?: readonly string[];
-  assistantCeilingOrigins?: readonly string[];
-  originAllowDisabledReason?: string;
   contextUsage?: BotContextUsageSnapshot | null;
   canFillAssistantUi?: boolean;
   appendAssistantUi?: (text: string) => Promise<boolean>;
@@ -56,7 +51,6 @@ const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatar
 const emit = defineEmits<{ next: []; updated: [job: BotRound]; quote: [reference: BotReference];
   source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [];
   branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot];
-  originAllowed: [result: AllowRoundBlockedOriginResult];
   structuredInputsUpdated: [conversationId: string, cards: BotStructuredInputCard[]];
   openEmbeddedBrowser: [] }>()
 const olderAvailable = shallowRef<boolean>()
@@ -206,19 +200,6 @@ const guiApprovalLabel = computed(() => {
     default: return ''
   }
 })
-const blockedOrigins = computed(() => current.value.bot.guiBlockedOrigins ?? [])
-const showOriginQuickAllow = computed(() =>
-  Boolean(
-    props.isLatestRound &&
-    terminal.value &&
-    current.value.status !== 'recoveryRequired' &&
-    !dshWorkbenchView.value &&
-    !props.stalled &&
-    !props.sessionLocked &&
-    !props.archived &&
-    blockedOrigins.value.length > 0,
-  ),
-)
 let checkingPollTimer: ReturnType<typeof setInterval> | undefined
 function stopCheckingPoll() {
   if (checkingPollTimer) {
@@ -771,6 +752,9 @@ const wakeupPromptOpen = shallowRef(false)
         />
         <p v-else role="status">{{ sourceError }}</p>
       </div>
+      <p v-if="current.bot.effectiveSettings?.guiControl?.notice" role="status" class="muted text-xs">
+        {{ current.bot.effectiveSettings.guiControl.notice }}
+      </p>
       <div v-if="display.plan.length || (display.running && current.status !== 'waitingInput')" class="bot-round-plan">
         <PiPlan v-if="display.plan.length" :steps="display.plan" :terminal="terminal" :waiting="current.status === 'waitingInput'" />
         <div v-else class="bot-live-status">
@@ -966,18 +950,6 @@ const wakeupPromptOpen = shallowRef(false)
           </ul>
         </section>
 
-        <BotGuiOriginAllowBar
-          v-if="showOriginQuickAllow"
-          :conversation-id="job.bot.conversationId"
-          :job-id="job.id"
-          :assistant-name="current.bot.assistantName"
-          :blocked-origins="blockedOrigins"
-          :assistant-ceiling-origins="assistantCeilingOrigins"
-          :session-origins="sessionOrigins"
-          :disabled-reason="originAllowDisabledReason"
-          :applied-map="current.bot.guiAllowedOriginApplied"
-          @updated="res => { retry++; emit('originAllowed', res) }"
-        />
         <div class="bot-round-actions">
           <Button v-if="needsReview" type="button" size="sm" variant="outline" class="bot-round-action-btn" @click="emit('reviewed')">
             <Check :size="13" aria-hidden="true" /><span>标记已核对</span>

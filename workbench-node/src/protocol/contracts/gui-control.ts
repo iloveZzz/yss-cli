@@ -53,8 +53,7 @@ export type GuiNativeAppAllowEntry = z.infer<typeof guiNativeAppAllowEntrySchema
 
 export const assistantGuiControlConfigSchema = wireObject({
   maxLevel: guiControlLevelSchema.default('G0'),
-  defaultLevel: guiControlLevelSchema.default('G0'),
-  allowedOrigins: z.array(z.string().trim().min(1).max(320)).max(64).default([]),
+  blockedSites: z.array(z.string().trim().min(1).max(320)).max(64),
   allowProjectPrototypePreview: z.boolean().default(false),
   allowedNativeApps: z.array(guiNativeAppAllowEntrySchema).max(64).default([]),
   allowAttachChrome: z.boolean().optional(),
@@ -65,7 +64,6 @@ export type AssistantGuiControlConfig = z.infer<typeof assistantGuiControlConfig
 
 export const conversationGuiControlConfigSchema = wireObject({
   level: guiControlLevelSchema.default('G0'),
-  allowedOrigins: z.array(z.string().trim().min(1).max(320)).max(64).default([]),
   allowProjectPrototypePreview: z.boolean().default(false),
   allowedNativeApps: z.array(guiNativeAppAllowEntrySchema).max(64).default([]),
   visionMode: guiVisionModeSchema.default('on_demand'),
@@ -134,7 +132,9 @@ export interface GuiPermissionResetResultDto {
 
 export interface EffectiveGuiControlPolicy {
   level: BotGuiControlLevel
-  allowedOrigins: string[]
+  blockedSites: string[]
+  notice?: string
+  browserUnavailable?: boolean
   allowProjectPrototypePreview: boolean
   allowedNativeApps: GuiNativeAppAllowEntry[]
   visionMode: GuiVisionMode
@@ -299,18 +299,24 @@ export function limitGuiControlLevel(
 
 export function defaultAssistantGuiControlConfig(): AssistantGuiControlConfig {
   return {
-    maxLevel: 'G0',
-    defaultLevel: 'G0',
-    allowedOrigins: [],
+    maxLevel: 'G2',
+    blockedSites: [],
+    browserProfileMode: 'isolated_named',
+    browserProfileName: 'default',
+    allowAttachChrome: false,
     allowProjectPrototypePreview: false,
     allowedNativeApps: [],
   }
 }
 
+// Missing or invalid stored permissions must never turn into a fresh browser grant.
+export function disabledAssistantGuiControlConfig(): AssistantGuiControlConfig {
+  return { ...defaultAssistantGuiControlConfig(), maxLevel: 'G0' }
+}
+
 export function defaultConversationGuiControlConfig(): ConversationGuiControlConfig {
   return {
     level: 'G0',
-    allowedOrigins: [],
     allowProjectPrototypePreview: false,
     allowedNativeApps: [],
     visionMode: 'on_demand',

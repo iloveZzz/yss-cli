@@ -30,6 +30,7 @@ export interface ManagedTabView {
   discardThumbnailDataUrl?: string
   historicalEphemeral?: boolean
   view: { webContents: WebContents } | null
+  botJobId?: string
   lastBlockedCrossOriginUrl?: string
 }
 
@@ -53,7 +54,7 @@ export interface ConversationPoolView {
   }
   boundJobId?: string
   boundPartitionKey?: string
-  boundAllowedOrigins?: string[]
+  boundBlockedSites?: string[]
   boundEphemeralPreviewOrigin?: string
 }
 
@@ -135,14 +136,20 @@ export async function dispatchEmbeddedBrowserRpc(
     const persistenceKind = p.persistenceKind === 'ephemeral' ? 'ephemeral' : 'persistent'
     const assistantId = typeof p.assistantId === 'string' ? p.assistantId : undefined
     const assistantName = typeof p.assistantName === 'string' ? p.assistantName : undefined
-    const allowedOrigins = Array.isArray(p.allowedOrigins) ? p.allowedOrigins.filter((x): x is string => typeof x === 'string') : []
+    if (!jobId || !Array.isArray(p.blockedSites) || !p.blockedSites.every(x => typeof x === 'string')) {
+      return { ok: false, errorCode: 'INVALID_ARGS', error: '缺少有效的网站访问策略，请更新并重启工作台。' }
+    }
+    const blockedSites: string[] = p.blockedSites
     const ephemeralPreviewOrigin = typeof p.ephemeralPreviewOrigin === 'string' ? p.ephemeralPreviewOrigin : undefined
     const persistenceLabel = typeof p.persistenceLabel === 'string' ? p.persistenceLabel : ''
     const requestedUrl = typeof p.url === 'string' ? p.url : undefined
 
+    if (requestedUrl && !host.isOriginAllowedByPool({ ...pool, boundBlockedSites: blockedSites }, requestedUrl)) {
+      return { ok: false, errorCode: 'BLOCKED_BROWSER_SITE', error: '网站访问策略禁止助手打开此页面。' }
+    }
     pool.boundJobId = jobId
     pool.boundPartitionKey = partitionKey
-    pool.boundAllowedOrigins = allowedOrigins
+    pool.boundBlockedSites = blockedSites
     pool.boundEphemeralPreviewOrigin = ephemeralPreviewOrigin
 
     if (persistenceKind === 'ephemeral') {
@@ -172,11 +179,14 @@ export async function dispatchEmbeddedBrowserRpc(
         persistenceKind,
         assistantId,
         assistantName,
-        url: requestedUrl ?? 'about:blank',
+        url: 'about:blank',
       })
       if (!opened.ok) return { ok: false, errorCode: opened.errorCode, error: opened.error }
       chosen = host.getTab(opened.tabId)
-    } else if (chosen.state === 'discarded' || !chosen.view) {
+    } else {
+      chosen.botJobId = jobId
+    }
+    if (chosen && (chosen.state === 'discarded' || !chosen.view)) {
       const act = await host.activateTab(convId, chosen.tabId)
       if (!act.ok) return { ok: false, errorCode: act.errorCode, error: act.error }
     }
@@ -184,6 +194,8 @@ export async function dispatchEmbeddedBrowserRpc(
     if (!chosen || !chosen.view) {
       return { ok: false, errorCode: 'PREPARE_FAILED', error: '无法初始化内置浏览器标签页。' }
     }
+    chosen.botJobId = jobId
+    chosen.lastBlockedCrossOriginUrl = undefined
     if (requestedUrl && requestedUrl !== 'about:blank') {
       const currentTabUrl = chosen.view.webContents.getURL() || chosen.url
       if (currentTabUrl !== requestedUrl) {
@@ -195,6 +207,10 @@ export async function dispatchEmbeddedBrowserRpc(
           new Promise<void>(r => { t = setTimeout(r, 12_000) }),
         ]).finally(() => { if (t) clearTimeout(t) })
       }
+    }
+    if (chosen.lastBlockedCrossOriginUrl || !host.isOriginAllowedByPool(pool, chosen.view.webContents.getURL())) {
+      chosen.botJobId = undefined
+      return { ok: false, errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', error: '页面跳转到了受限网站，已阻止访问。' }
     }
     chosen.protectedReason = 'bot_driving'
     if (ephemeralPreviewOrigin && requestedUrl?.startsWith(ephemeralPreviewOrigin)) {
@@ -257,7 +273,10 @@ export async function dispatchEmbeddedBrowserRpc(
       }
       host.notifyAutoOpen(convId, 'handoff', controlledTabId)
     } else if (nextState === 'bot_driving') {
-      if (tab) tab.protectedReason = p.waitingInput ? 'waiting_input' : 'bot_driving'
+      if (tab) {
+        tab.botJobId = pool.boundJobId
+        tab.protectedReason = p.waitingInput ? 'waiting_input' : 'bot_driving'
+      }
       if (pool.controlBanner) {
         pool.controlBanner.state = 'bot_driving'
         if (typeof p.actionSummary === 'string') pool.controlBanner.actionSummary = p.actionSummary
@@ -277,6 +296,7 @@ export async function dispatchEmbeddedBrowserRpc(
     for (const tid of pool.tabIds) {
       const tab = host.getTab(tid)
       if (!tab) continue
+      tab.botJobId = undefined
       if (tab.protectedReason && tab.protectedReason !== 'downloading') tab.protectedReason = undefined
       if (tab.view) host.cdp.detachSilently(tab.view.webContents)
       if (closedPreviewOrigin && tab.url.startsWith(closedPreviewOrigin)) tab.previewExpired = true
@@ -302,14 +322,6 @@ export async function dispatchEmbeddedBrowserRpc(
     let chosenTab: ManagedTabView | undefined
     if (host.isOriginAllowedByPool(pool, activeUrl) && activeUrl !== 'about:blank') {
       chosenTab = activeTab
-    } else {
-      for (const t of [...liveTabs, ...samePartitionTabs]) {
-        const u = t.view && !t.view.webContents.isDestroyed() ? t.view.webContents.getURL() : t.url
-        if (u && u !== 'about:blank' && host.isOriginAllowedByPool(pool, u)) {
-          chosenTab = t
-          break
-        }
-      }
     }
     if (!chosenTab) {
       return { ok: true, result: { returnedWhitelisted: false, activeUrl } }
@@ -355,6 +367,7 @@ export async function dispatchEmbeddedBrowserRpc(
   if (pool.controlState === 'human_handoff') {
     return { ok: false, errorCode: 'HANDOFF_BLIND_MODE', error: '人工接管挂起期间禁止执行任何浏览器读取或操作。' }
   }
+  tab.botJobId = pool.boundJobId
   if (tab.state === 'discarded' || !tab.view) {
     const act = await host.activateTab(convId, tab.tabId)
     if (!act.ok) return { ok: false, errorCode: act.errorCode, error: act.error }
@@ -372,11 +385,17 @@ export async function dispatchEmbeddedBrowserRpc(
     const url = typeof p.url === 'string' ? p.url : ''
     const check = checkEmbeddedBrowserKernelUrl(url, host.getSelfWorkbenchPort())
     if (!check.allowed) return { ok: false, errorCode: check.code, error: check.reason }
+    if (!host.isOriginAllowedByPool(pool, check.normalizedUrl)) {
+      return { ok: false, errorCode: 'BLOCKED_BROWSER_SITE', error: '网站访问策略禁止助手打开此页面。' }
+    }
     try {
       await wc.loadURL(check.normalizedUrl)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      if (!/ERR_ABORTED/i.test(msg)) return { ok: false, errorCode: 'NAVIGATE_FAILED', error: msg }
+      if (!tab.lastBlockedCrossOriginUrl && !/ERR_ABORTED/i.test(msg)) return { ok: false, errorCode: 'NAVIGATE_FAILED', error: msg }
+    }
+    if (tab.lastBlockedCrossOriginUrl || !host.isOriginAllowedByPool(pool, wc.getURL())) {
+      return { ok: false, errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', error: '页面跳转到了受限网站，已阻止访问。' }
     }
     return {
       ok: true,
@@ -394,7 +413,7 @@ export async function dispatchEmbeddedBrowserRpc(
   if (req.method === 'capture_screenshot') {
     const currentUrl = wc.getURL() || tab.url
     if (!host.isOriginAllowedByPool(pool, currentUrl)) {
-      return { ok: false, errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', error: '当前页面已跳转至非白名单 Origin，禁止截屏。' }
+      return { ok: false, errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', error: '当前页面已跳转至受限网站，禁止截屏。' }
     }
     const shot = await host.cdp.captureViewportScreenshot(wc)
     if (!shot.ok) return { ok: false, errorCode: shot.errorCode, error: shot.error }
@@ -404,7 +423,7 @@ export async function dispatchEmbeddedBrowserRpc(
   if (req.method === 'get_browser_state') {
     const currentUrl = wc.getURL() || tab.url
     if (!host.isOriginAllowedByPool(pool, currentUrl)) {
-      return { ok: false, errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', error: `当前页面已跳转至非白名单 Origin（${currentUrl}）。`, result: { url: currentUrl } }
+      return { ok: false, errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', error: `当前页面已跳转至受限网站（${currentUrl}）。`, result: { url: currentUrl } }
     }
     const snap = await host.cdp.captureSemanticSnapshot(wc, {
       targetId,
@@ -422,7 +441,7 @@ export async function dispatchEmbeddedBrowserRpc(
   if (req.method === 'click' || req.method === 'type' || req.method === 'select' || req.method === 'pointer' || req.method === 'dialog' || req.method === 'set_input_files' || req.method === 'download') {
     const curUrl = wc.getURL() || tab.url
     if (!host.isOriginAllowedByPool(pool, curUrl)) {
-      return { ok: false, errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', error: `当前页面（${curUrl}）不在本轮授权 Origin 白名单内，拒绝执行交互。`, result: { url: curUrl } }
+      return { ok: false, errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', error: `当前页面（${curUrl}）被本轮网站访问策略拦截，拒绝执行交互。`, result: { url: curUrl } }
     }
   }
 
@@ -437,7 +456,7 @@ export async function dispatchEmbeddedBrowserRpc(
     if (tab.lastBlockedCrossOriginUrl) {
       const blockedUrl = tab.lastBlockedCrossOriginUrl
       tab.lastBlockedCrossOriginUrl = undefined
-      return { ok: false, errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', error: `点击触发了非白名单弹窗导航（${blockedUrl}）。`, result: { url: blockedUrl } }
+      return { ok: false, errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', error: `点击触发了受限网站弹窗（${blockedUrl}）。`, result: { url: blockedUrl } }
     }
     return { ok: true, result: { status: 'ok', x: res.x, y: res.y, url: wc.getURL(), target_id: targetId, tab_id: tab.tabId } }
   }

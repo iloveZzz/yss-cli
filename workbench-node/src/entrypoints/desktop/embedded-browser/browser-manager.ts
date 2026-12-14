@@ -1,3 +1,4 @@
+import { isBlockedSite } from '../../../protocol/contracts/browser-sites.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -219,6 +220,15 @@ export class EmbeddedBrowserManager {
         return
       }
       const check = checkEmbeddedBrowserKernelUrl(details.url, this.selfWorkbenchPort)
+      // Include redirects and subframes. Human handoff stays independent of Bot permissions.
+      const tab = details.webContentsId === undefined ? undefined : this.findTabByWebContentsId(details.webContentsId)
+      const pool = tab && this.pools.get(tab.conversationId)
+      if (tab && pool?.boundJobId && tab.botJobId === pool.boundJobId && pool.controlState !== 'human_handoff' &&
+          tab.partitionKey === pool.boundPartitionKey && !this.isOriginAllowedByPool(pool, details.url)) {
+        if (details.resourceType === 'mainFrame') tab.lastBlockedCrossOriginUrl = details.url
+        callback({ cancel: true })
+        return
+      }
       callback({ cancel: !check.allowed })
     })
     ses.on('will-download', (_event, item, webContents) => {
@@ -334,20 +344,9 @@ export class EmbeddedBrowserManager {
 
   private isOriginAllowedByPool(pool: ConversationPoolView, rawUrl: string): boolean {
     if (!rawUrl || rawUrl === 'about:blank') return true
-    let parsed: URL
-    try { parsed = new URL(rawUrl) } catch { return false }
-    if (pool.boundEphemeralPreviewOrigin && parsed.origin === pool.boundEphemeralPreviewOrigin) return true
-    for (const pat of pool.boundAllowedOrigins ?? []) {
-      const norm = pat.trim().toLowerCase()
-      if (!norm) continue
-      if (norm === parsed.origin.toLowerCase()) return true
-      const m = norm.match(/^(https?):\/\/(localhost|127\.0\.0\.1|\[::1\]):\*$/)
-      if (m) {
-        const host = parsed.hostname.toLowerCase()
-        if (parsed.protocol === `${m[1]}:` && (host === '::1' ? '[::1]' : host) === m[2]) return true
-      }
-    }
-    return false
+    const check = checkEmbeddedBrowserKernelUrl(rawUrl, this.selfWorkbenchPort)
+    if (!check.allowed || !pool.boundBlockedSites) return false
+    return !isBlockedSite(new URL(check.normalizedUrl).hostname, pool.boundBlockedSites)
   }
 
   private mountViewForTab(tab: ManagedTab): WebContentsView {
@@ -399,7 +398,8 @@ export class EmbeddedBrowserManager {
       const check = checkEmbeddedBrowserKernelUrl(url, this.selfWorkbenchPort)
       if (!check.allowed) return { action: 'deny' }
       const pool = this.pools.get(tab.conversationId)
-      if (pool?.controlState === 'bot_driving' && pool.controlBanner?.controlledTabId === tab.tabId) {
+      const fromBot = Boolean(pool?.boundJobId && tab.botJobId === pool.boundJobId && pool.controlState !== 'human_handoff')
+      if (pool && fromBot) {
         if (!this.isOriginAllowedByPool(pool, check.normalizedUrl)) {
           tab.lastBlockedCrossOriginUrl = check.normalizedUrl
           return { action: 'deny' }
@@ -420,6 +420,7 @@ export class EmbeddedBrowserManager {
         assistantId: tab.assistantId,
         assistantName: tab.assistantName,
         url: check.normalizedUrl,
+        isBotPrepare: fromBot,
         activate: true,
       })
       return { action: 'deny' }
@@ -547,6 +548,7 @@ export class EmbeddedBrowserManager {
     const electronPartition = opts.persistenceKind === 'persistent' ? `persist:yss-browser-${opts.partitionKey}` : `yss-browser-ephemeral-${opts.partitionKey}`
     const tab: ManagedTab = {
       tabId, conversationId: opts.conversationId, partitionKey: opts.partitionKey, electronPartition,
+      botJobId: opts.isBotPrepare ? pool.boundJobId : undefined,
       persistenceKind: opts.persistenceKind, assistantId: opts.assistantId, assistantName: opts.assistantName,
       url: check.allowed ? check.normalizedUrl : 'about:blank',
       title: check.allowed && check.normalizedUrl !== 'about:blank' ? check.normalizedUrl : '新标签页',

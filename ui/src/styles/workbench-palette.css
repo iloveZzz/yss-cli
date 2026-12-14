@@ -1,0 +1,30 @@
+/* Shared with the offline canvas. Keep this file self-contained and free of host selectors. */
+:root {
+  --workbench-surface: #fff;
+  --workbench-report-bg: #f6f8fc;
+  --workbench-title: #19263e;
+  --workbench-text: #1c273c;
+  --workbench-secondary: #556279;
+  --workbench-border: #dfe5ef;
+  --workbench-action: #365fd5;
+  --workbench-action-hover: #2a50bd;
+  --workbench-on-action: #fff;
+  --workbench-selection: #edf3ff;
+  --workbench-success: #11654f;
+  --workbench-success-bg: #e5f6ef;
+  --workbench-warning: #85531b;
+  --workbench-warning-bg: #fff5e4;
+  --workbench-danger: #a12830;
+  --workbench-danger-bg: #fff0f1;
+  --workbench-chart-2: #098578;
+  --workbench-chart-3: #c07816;
+  --workbench-chart-4: #7655c5;
+  --workbench-chart-5: #cb4057;
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --workbench-secondary: #38445b;
+    --workbench-border: #8d9db5;
+  }
+}

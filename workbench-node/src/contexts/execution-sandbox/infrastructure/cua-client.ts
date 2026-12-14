@@ -1078,7 +1078,7 @@ export class CuaDriverClient {
       return { ok: false, error: '仅 macOS 支持向本机 Chrome 新开标签页。' }
     }
     const cleanUrl = url.trim()
-    if (!cleanUrl || !/^(https?:\/\/|about:blank$)/i.test(cleanUrl)) {
+    if (!cleanUrl || !/^about:blank#yss-[0-9a-f-]{36}$/i.test(cleanUrl)) {
       return { ok: false, error: `不允许向本机 Chrome 打开非法协议 URL：${url}` }
     }
     try {

@@ -1,0 +1,210 @@
+/* Injected only in the offline iframe. Retain the original variable names for saved reports. */
+:root {
+  color-scheme: light;
+  --yss-theme: 'tesla-light';
+  --yss-bg: var(--workbench-report-bg);
+  --yss-surface: var(--workbench-surface);
+  --yss-surface-muted: #eff4fb;
+  --yss-border: var(--workbench-border);
+  --yss-title: var(--workbench-title);
+  --yss-text: var(--workbench-text);
+  --yss-muted: var(--workbench-secondary);
+  --yss-accent: var(--workbench-action);
+  --yss-accent-fg: var(--workbench-on-action);
+  --yss-accent-bg: var(--workbench-selection);
+  --yss-success: var(--workbench-success);
+  --yss-success-bg: var(--workbench-success-bg);
+  --yss-warning: var(--workbench-warning);
+  --yss-warning-bg: var(--workbench-warning-bg);
+  --yss-danger: var(--workbench-danger);
+  --yss-danger-bg: var(--workbench-danger-bg);
+  --yss-chart-1: var(--yss-accent);
+  --yss-chart-2: var(--workbench-chart-2);
+  --yss-chart-3: var(--workbench-chart-3);
+  --yss-chart-4: var(--workbench-chart-4);
+  --yss-chart-5: var(--workbench-chart-5);
+  --yss-radius: 8px;
+  --yss-gap: 8px;
+  --yss-control-height: 24px;
+  --yss-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --yss-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  accent-color: var(--yss-accent);
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--yss-bg);
+  color: var(--yss-text);
+  font-family: var(--yss-font-sans);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+body { font-size: 13px; }
+:where(button, input, select, textarea) { font: inherit; color: inherit; }
+:where(button:enabled, [role="tab"]) { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--yss-accent); outline-offset: 2px; }
+
+.yss-report {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: clamp(10px, 1.6vw, 20px);
+  overflow-wrap: anywhere;
+}
+:is(.yss-report [hidden], .yss-grid[hidden], .yss-card[hidden]):not([hidden="until-found"]) { display: none !important; }
+.yss-report :where(h1, h2, h3, p, ul, ol) { margin: 0; }
+.yss-report :where(h1, h2, h3) { color: var(--yss-title); font-weight: 650; line-height: 1.4; }
+.yss-report h1 { font-size: 18px; }
+.yss-report h2 { font-size: 14px; }
+.yss-report h3 { font-size: 13px; }
+.yss-report :where(ul, ol) { padding-inline-start: 1.35em; }
+.yss-report li + li { margin-top: 3px; }
+.yss-report li::marker { color: var(--yss-muted); }
+.yss-report small { color: var(--yss-muted); font-size: 12px; }
+.yss-report header { display: grid; gap: 5px; }
+.yss-report :where(button, select, input:not([type="checkbox"], [type="radio"], [type="range"]), textarea) {
+  max-width: 100%;
+  min-height: var(--yss-control-height);
+  padding: 2px 8px;
+  border: 1px solid var(--yss-border);
+  border-radius: 6px;
+  background: var(--yss-surface);
+  font-size: 12px;
+}
+.yss-report button:enabled:hover { border-color: var(--yss-accent); color: var(--workbench-action-hover); }
+.yss-report button:disabled { opacity: .6; }
+.yss-report progress { width: 100%; height: 5px; border: 0; border-radius: 4px; overflow: hidden; }
+.yss-report progress::-webkit-progress-bar { background: var(--yss-surface-muted); }
+.yss-report progress::-webkit-progress-value { background: var(--yss-accent); border-radius: 4px; }
+.yss-report table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.yss-report :where(th, td) { padding: 6px 8px; border-bottom: 1px solid var(--yss-border); text-align: start; }
+.yss-report th { color: var(--yss-muted); background: var(--yss-surface-muted); font-weight: 600; }
+.yss-report tbody tr:hover { background: var(--yss-accent-bg); }
+.yss-table { overflow: auto; }
+.yss-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--workbench-action-hover);
+  background: var(--yss-accent-bg);
+}
+.yss-badge[data-tone="success"] { color: var(--yss-success); background: var(--yss-success-bg); }
+.yss-badge[data-tone="warning"] { color: var(--yss-warning); background: var(--yss-warning-bg); }
+.yss-badge[data-tone="danger"] { color: var(--yss-danger); background: var(--yss-danger-bg); }
+
+.yss-grid, .yss-metrics {
+  display: grid;
+  gap: var(--yss-gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 256px), 1fr));
+}
+.yss-card, .yss-metrics > * {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-width: 0;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--yss-surface);
+  border: 1px solid var(--yss-border);
+  border-radius: var(--yss-radius);
+  font-size: 12px;
+}
+.yss-card { container-type: inline-size; }
+.yss-card > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+@container (width < 310px) {
+  .yss-card > header:has(.yss-badge) { flex-direction: column; align-items: start; }
+}
+.yss-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr)); }
+.yss-metrics > * { gap: 3px; padding: 8px 10px; color: var(--yss-muted); }
+.yss-metrics > * > strong {
+  color: var(--yss-title);
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The bridge measures the grid itself, independently of the split-pane viewport. */
+[data-yss-columns]:not([hidden]) {
+  flex-wrap: wrap;
+  gap: var(--yss-gap);
+  /* Retain inline display/grid and hide/show logic in custom legacy reports. */
+  grid-template-columns: repeat(var(--yss-tracks), minmax(0, 1fr)) !important;
+}
+:is(.yss-metrics, .yss-grid)[data-yss-columns]:not([hidden]) { display: flex; }
+[data-yss-columns] > * {
+  grid-column: span var(--yss-span);
+  min-width: 0;
+  flex: 1 1 calc((100% + var(--yss-gap)) / var(--yss-columns) - var(--yss-gap));
+}
+
+/* Scope compatibility styles to the old report controls, not arbitrary .active panels. */
+:is(.kpis, .kpi-grid, .kpi-row, .metrics, .metric-grid, .stats, .stats-grid) > :is(.kpi, .metric, .stat) {
+  padding: 8px 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border-radius: var(--yss-radius);
+}
+:is(.kpi, .metric, .stat) > :is(strong, .value, .val, .num) {
+  font-size: 18px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.yss-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  background: var(--yss-surface-muted);
+  border-radius: var(--yss-radius);
+}
+.yss-tabs > button {
+  flex: 1 1 86px;
+  min-width: 0;
+  text-wrap: balance;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 4px 10px;
+  color: var(--yss-muted);
+  font-size: 12px;
+  font-weight: 550;
+}
+.yss-tabs > button:enabled:hover { background: var(--yss-surface); border-color: transparent; }
+.tabs > :is(button, .tab) {
+  padding: 4px 10px;
+  min-height: var(--yss-control-height);
+  font-size: 12px;
+  line-height: 1.5;
+}
+/* Older HTML often sets a dark inline foreground independently of the selected fill.
+   Override the pair only on tab controls, never on a similarly named content panel. */
+:is(
+  [role="tab"], [role="tablist"] > button, .yss-tabs > button, .tabs > button, button[data-tab],
+  button.tab, .tab-btn, .tabs > .tab, .tabs > [data-tab]
+):is(
+  .active, .is-active, .selected, .on, [aria-selected="true"], [aria-pressed="true"], [data-active="true"], [data-state="active"]
+) {
+  background: var(--workbench-action) !important;
+  border-color: var(--workbench-action) !important;
+  color: var(--workbench-on-action) !important;
+  font-weight: 600;
+  & :where(span, strong, b, em, i, small, label, svg, [class*="label"]) {
+    color: var(--workbench-on-action) !important;
+    -webkit-text-fill-color: currentColor !important;
+  }
+  @media (forced-colors: active) { text-decoration: underline; }
+}
+@media (pointer: coarse) {
+  :root { --yss-control-height: 44px; }
+  .yss-report :where(select, input, textarea) { font-size: 16px; }
+  .yss-tabs > button { padding-inline: 4px; }
+}

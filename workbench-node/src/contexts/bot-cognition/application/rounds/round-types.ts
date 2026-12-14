@@ -119,7 +119,6 @@ export interface RoundInternalOptions {
   restrictMatters?: boolean
   fromGuidance?: boolean
   fromQueuedNote?: boolean
-  fromOriginAllowRetry?: boolean
   homeOwner?: boolean
   externalRequest?: boolean
   clientScope?: 'desktop' | 'mobile'

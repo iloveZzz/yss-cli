@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isBotReport, parseBotReport } from '@yss/protocol/openui/bot-report'
 import { AlertTriangle, CheckCircle2, Code2, ExternalLink, LayoutPanelTop, Loader2, ShieldAlert } from '@lucide/vue'
 import { computed, inject, ref } from 'vue'
 import { Button } from '@/components/ui/button'
@@ -45,12 +46,13 @@ const isStreamingOpen = computed(() => {
 const liveValidated = computed<BotCanvasSnapshot | null>(() => {
   if (matchedPersisted.value || isStreamingOpen.value) return null
   const trimmed = props.code.trim()
+  const report = isBotReport(trimmed)
   const roundId = canvasCtx?.roundId || 'live'
   const commentMeta = extractCanvasCommentMeta(trimmed)
   const explicitId = sanitizeCanvasLogicalId(props.meta.id ?? commentMeta.id)
   const logicalId = explicitId ?? `canvas-${roundId.slice(0, 8)}-${props.meta.indexInRound + 1}`
-  const title = (props.meta.title ?? commentMeta.title ?? extractCanvasHtmlTitle(trimmed) ?? '未命名画布').slice(0, 120)
-  const summary = (props.meta.summary ?? commentMeta.summary ?? '自包含离线交互画布快照').slice(0, 240)
+  const title = (props.meta.title ?? commentMeta.title ?? (report ? 'OpenUI 报告' : extractCanvasHtmlTitle(trimmed)) ?? '未命名画布').slice(0, 120)
+  const summary = (props.meta.summary ?? commentMeta.summary ?? (report ? '交互式分析报告' : '自包含离线交互画布快照')).slice(0, 240)
   const closed = props.meta.closed || (props.meta.closesAtEof && !canvasCtx?.streaming)
   const byteSize = new TextEncoder().encode(props.code).byteLength
 
@@ -68,15 +70,18 @@ const liveValidated = computed<BotCanvasSnapshot | null>(() => {
   } else if (byteSize > MAX_LIVE_CANVAS_HTML_BYTES) {
     status = 'invalid'
     reason = `画布体积（${Math.ceil(byteSize / 1024)} KB）超出安全上限（256 KB），已拒绝进入沙箱执行。`
-  } else if (!/<[a-zA-Z][\w:-]*(?:\s[^>]*)?>/u.test(trimmed)) {
+  } else if (!report && !/<[a-zA-Z][\w:-]*(?:\s[^>]*)?>/u.test(trimmed)) {
     status = 'invalid'
     reason = '画布内容缺少有效 HTML 结构，已拒绝进入沙箱执行。'
   } else if (props.meta.indexInRound >= MAX_LIVE_CANVASES_PER_ROUND) {
     status = 'invalid'
     reason = `超出单轮有效画布数量上限（每轮最多 ${MAX_LIVE_CANVASES_PER_ROUND} 个），本项已拒绝进入沙箱执行。`
+  } else if (report) {
+    reason = parseBotReport(trimmed).error
+    if (reason) status = 'invalid'
   }
 
-  const scan = status === 'ready' ? scanCanvasExternalResources(trimmed) : { blockedExternalCount: 0, blockedExternalReasons: [] }
+  const scan = status === 'ready' && !report ? scanCanvasExternalResources(trimmed) : { blockedExternalCount: 0, blockedExternalReasons: [] }
   const currentMax = canvasCtx?.latestVersionByLogical[logicalId] ?? 0
   const version = status === 'ready' ? currentMax + 1 : null
 
@@ -96,7 +101,8 @@ const liveValidated = computed<BotCanvasSnapshot | null>(() => {
     assistantId: '',
     assistantName: canvasCtx?.assistantName || '助手',
     createdAt: new Date().toISOString(),
-    html: status === 'ready' ? trimmed : null,
+    html: status === 'ready' && !report ? trimmed : null,
+    report: status === 'ready' && report ? trimmed : null,
     previewSnippet: status === 'ready' ? null : (trimmed.slice(0, 1200) || null),
     byteSize,
     blockedExternalCount: scan.blockedExternalCount,
@@ -111,6 +117,7 @@ const snapshot = computed(() => matchedPersisted.value ?? liveValidated.value)
 
 const displayTitle = computed(() => {
   if (snapshot.value) return snapshot.value.title
+  if (isBotReport(props.code)) return props.meta.title ?? '正在生成报告…'
   const commentMeta = extractCanvasCommentMeta(props.code)
   return props.meta.title ?? commentMeta.title ?? extractCanvasHtmlTitle(props.code) ?? '正在生成画布…'
 })
@@ -121,7 +128,7 @@ const displayLogicalId = computed(() => {
 })
 
 const displaySummary = computed(() => {
-  if (isStreamingOpen.value) return '正在流式接收自包含 HTML 快照，收全并完成离线安全校验后可打开预览。'
+  if (isStreamingOpen.value) return '正在接收画布，内容完整并通过校验后即可预览。'
   if (snapshot.value?.status === 'ready') return snapshot.value.summary || '自包含离线交互画布快照'
   return snapshot.value?.reason || '当前画布未完整生成，无法进入沙箱预览。'
 })
@@ -247,7 +254,14 @@ function openCanvas(event: MouseEvent) {
 
 <style scoped>
 .assistant-canvas-card {
-  margin-block: 0.75em;
+  container-type: inline-size;
+  margin-block: 0.6em;
+  --color-border: var(--workbench-border);
+  --color-foreground: var(--workbench-text);
+  --color-muted-foreground: var(--workbench-secondary);
+  --color-background: var(--workbench-surface);
+  --color-muted: var(--workbench-report-bg);
+  --yss-colors-primary-bg: var(--workbench-selection);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg, 10px);
   background: var(--color-card, var(--color-background));
@@ -261,19 +275,19 @@ function openCanvas(event: MouseEvent) {
 .canvas-card-main {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 8px 10px;
 }
 .canvas-card-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  inline-size: 32px;
-  block-size: 32px;
+  inline-size: 28px;
+  block-size: 28px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--color-primary, #171717) 8%, var(--color-background));
-  color: var(--color-foreground);
+  background: var(--workbench-selection);
+  color: var(--workbench-action);
   margin-block-start: 1px;
 }
 .canvas-card-body {
@@ -284,10 +298,11 @@ function openCanvas(event: MouseEvent) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
+  overflow-wrap: anywhere;
 }
 .canvas-card-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 650;
   color: var(--color-foreground);
   line-height: 1.35;
@@ -342,7 +357,7 @@ function openCanvas(event: MouseEvent) {
 }
 .canvas-card-summary {
   margin: 4px 0 0;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--color-muted-foreground);
   overflow-wrap: anywhere;
@@ -376,6 +391,10 @@ function openCanvas(event: MouseEvent) {
 }
 @keyframes canvas-card-spin {
   to { transform: rotate(360deg); }
+}
+@container (width < 440px) {
+  .canvas-card-main { display: grid; grid-template-columns: 28px minmax(0, 1fr); }
+  .canvas-card-actions { grid-column: 2; }
 }
 @media (prefers-reduced-motion: reduce) {
   .canvas-spin { animation: none; }

@@ -13,6 +13,8 @@ import {
   assistantGuiControlConfigSchema,
   conversationGuiControlConfigSchema,
   defaultAssistantGuiControlConfig,
+  disabledAssistantGuiControlConfig,
+  limitGuiControlLevel,
   type AssistantGuiControlConfig,
 } from '../../../../protocol/contracts/gui-control.js'
 import {
@@ -379,16 +381,37 @@ export function defaultOptions(): StoredOptions {
   }
 }
 
+// Read the previous two-level format without granting its (possibly higher) ceiling.
+// The first ordinary settings save persists the normalized single-level format.
+const previousGuiConfig = assistantGuiControlConfigSchema.omit({ blockedSites: true }).extend({
+  defaultLevel: assistantGuiControlConfigSchema.shape.maxLevel,
+})
+
+function readAssistantGui(raw: unknown): AssistantGuiControlConfig {
+  const current = assistantGuiControlConfigSchema.safeParse(raw)
+  if (current.success) {
+    const result = sanitizeAssistantGuiControlConfig(current.data)
+    return result.ok ? result.value : disabledAssistantGuiControlConfig()
+  }
+  if (!raw || typeof raw !== 'object' || 'blockedSites' in raw) return disabledAssistantGuiControlConfig()
+  const legacy = previousGuiConfig.safeParse(raw)
+  if (!legacy.success) return disabledAssistantGuiControlConfig()
+  const old = legacy.data
+  const level = limitGuiControlLevel(old.defaultLevel, old.maxLevel)
+  const result = sanitizeAssistantGuiControlConfig({
+    ...defaultAssistantGuiControlConfig(),
+    maxLevel: level === 'G3' ? 'G2' : level,
+    allowProjectPrototypePreview: old.allowProjectPrototypePreview,
+    allowedNativeApps: level === 'G1' ? old.allowedNativeApps : [],
+    browserProfileName: old.browserProfileName ?? 'default',
+  })
+  return result.ok ? result.value : disabledAssistantGuiControlConfig()
+}
+
 export function parseOptions(raw: ModelRow | null): StoredOptions {
-  if (!raw) return defaultOptions()
+  if (!raw) return { ...defaultOptions(), guiControl: disabledAssistantGuiControlConfig() }
   const binding = z.object({ enabled: z.boolean(), projectId: identifier.nullable() }).safeParse(raw.projectBinding)
-  const parsedGui = assistantGuiControlConfigSchema.safeParse(raw.guiControl)
-  const guiControl = parsedGui.success
-    ? (() => {
-        const sanitized = sanitizeAssistantGuiControlConfig(parsedGui.data)
-        return sanitized.ok ? sanitized.value : defaultAssistantGuiControlConfig()
-      })()
-    : defaultAssistantGuiControlConfig()
+  const guiControl = readAssistantGui(raw.guiControl)
   return {
     revision: typeof raw.revision === 'number' ? raw.revision : 0,
     memoryEnabled: raw.memoryEnabled !== false,

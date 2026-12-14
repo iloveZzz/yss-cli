@@ -26,6 +26,12 @@ function openExternalLink(event: MouseEvent) {
 window.addEventListener('click', openExternalLink)
 window.addEventListener('auxclick', openExternalLink)
 
+// A reused service can serve a different UI from the installed desktop bundle.
+window.addEventListener('DOMContentLoaded', () => {
+  const version = document.querySelector<HTMLMetaElement>('meta[name="yss-bot-input"]')?.content
+  if (version !== 'skill-v1') ipcRenderer.send('yss:desktop-incompatible-bot-input')
+}, { once: true })
+
 let pending: string | undefined
 let receive: ((route: string) => void) | undefined
 ipcRenderer.on('yss:desktop-spec-navigation', (_event, route: string) => {

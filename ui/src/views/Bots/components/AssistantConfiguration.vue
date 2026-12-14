@@ -78,9 +78,7 @@ const groups = computed(() => {
         key: 'guiControl',
         icon: Monitor,
         summary: options
-          ? (options.guiControl && options.guiControl.maxLevel !== 'G0'
-              ? `上限 ${guiControlLevelShortLabels[options.guiControl.maxLevel]}`
-              : (['test', 'frontend', 'spec'].includes(props.bot.settings.profile.toLowerCase()) ? 'G0 关闭 · 推荐开启 G2' : 'G0 关闭'))
+          ? guiControlLevelShortLabels[options.guiControl?.maxLevel ?? 'G0']
           : unknown,
       },
       {

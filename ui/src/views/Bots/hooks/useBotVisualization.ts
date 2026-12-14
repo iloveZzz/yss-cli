@@ -83,7 +83,7 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
   })
 
   const readySnapshots = computed(() =>
-    allSnapshots.value.filter(s => s.status === 'ready' && s.version !== null && typeof s.html === 'string'),
+    allSnapshots.value.filter(s => s.status === 'ready' && s.version !== null && (typeof s.html === 'string' || typeof s.report === 'string')),
   )
 
   const latestVersionByLogical = computed<Record<string, number>>(() => {

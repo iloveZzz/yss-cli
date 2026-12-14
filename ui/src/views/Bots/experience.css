@@ -1,7 +1,7 @@
 :root:has(.app-shell[data-bot-workspace]) {
-  --desk-action: #365fd5;
-  --desk-secondary: #556279;
-  --desk-hairline: #dfe5ef;
+  --desk-action: var(--workbench-action);
+  --desk-secondary: var(--workbench-secondary);
+  --desk-hairline: var(--workbench-border);
   --desk-shadow: 0 2px 4px #18315306, 0 7px 20px -12px #18315319;
   --desk-mist: #f5f8ff;
   --desk-frost: #fff;
@@ -42,7 +42,7 @@
     --pi-chrome-selected: #dfebff;
     --pi-user-surface: #e5efff;
     --pi-user-edge: #d3e3ff;
-    --foreground: #1c273c;
+    --foreground: var(--workbench-text);
     --primary: var(--desk-action);
     --muted-foreground: var(--desk-secondary);
     --muted: #eff4fb;

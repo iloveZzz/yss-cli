@@ -101,22 +101,6 @@ export const embeddedBrowserHostUnregisterSchema = wireObject({
 })
 export type EmbeddedBrowserHostUnregister = z.infer<typeof embeddedBrowserHostUnregisterSchema>
 
-export const idleEmbeddedOriginAllowSchema = wireObject({
-  origin: z.string().trim().min(1).max(320),
-  targetAssistantId: z.string().trim().min(1).max(120).optional(),
-  confirmAssistantUpdate: z.boolean().optional(),
-})
-export type IdleEmbeddedOriginAllowInput = z.infer<typeof idleEmbeddedOriginAllowSchema>
-
-export interface IdleEmbeddedOriginAllowResultDto {
-  ok: true
-  origin: string
-  scope: 'session_only' | 'assistant_and_session'
-  assistantId: string
-  assistantName: string
-  alreadyCovered?: boolean
-}
-
 export interface EmbeddedBrowserDegradedProjectionDto {
   conversationId: string
   available: boolean
@@ -172,7 +156,7 @@ export interface EmbeddedBrowserRpcResponse {
  * localhost, *.localhost, 127.0.0.0/8, 0.0.0.0, ::1, [::1], ::ffff:127.x.x.x, [::ffff:127.x.x.x].
  */
 export function isAnyLoopbackHost(rawHost: string): boolean {
-  const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  const host = rawHost.trim().toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '')
   if (!host) return false
   if (host === 'localhost' || host.endsWith('.localhost')) return true
   if (host === '::1' || host === '0.0.0.0' || host === '::' || host === '::ffff:0:0' || host === '::ffff:0.0.0.0') return true

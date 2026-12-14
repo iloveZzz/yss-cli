@@ -13,7 +13,7 @@ import {
   conversationGuiControlConfigSchema,
   type EffectiveGuiControlPolicy,
 } from '../../../../protocol/contracts/gui-control.js'
-import type { ModelRow, WorkbenchStore } from '../../../../store.js'
+import type { ModelRow } from '../../../../store.js'
 import { personalForTurn } from '../../domain/memory-policy.js'
 import { recallTopics } from '../../domain/memory-recall.js'
 import { parseBundleSkillId } from '../../domain/bundle-profiles-port.js'
@@ -53,48 +53,7 @@ import { withinConversationScope, safeHistoryText, historicalTurns, matterOf, de
 
 export { readLatestAgentText }
 
-/** Read full agent reply text for a round (up to 2 MB, never truncated at 4000 chars) for canvas snapshot extraction. */
-export function readFullRoundAgentText(store: WorkbenchStore, jobId: string): string {
-  const MAX_ROUND_TEXT_CHARS = 2 * 1024 * 1024
-  let cursor = 0
-  const completedParts: string[] = []
-  let streamingId: unknown
-  let streaming = ''
-  let totalChars = 0
-
-  for (;;) {
-    const page = store.jobEvents(jobId, cursor)
-    for (const evt of page.items) {
-      if (evt.kind === 'item/agentMessage/delta') {
-        const payload = asObject(evt.payload)
-        if (typeof payload.delta !== 'string') continue
-        if (streamingId !== payload.itemId) streaming = ''
-        streamingId = payload.itemId
-        if (totalChars + streaming.length < MAX_ROUND_TEXT_CHARS) {
-          streaming += payload.delta.slice(0, Math.max(0, MAX_ROUND_TEXT_CHARS - totalChars - streaming.length))
-        }
-      } else if (evt.kind === 'item/completed') {
-        const payload = asObject(evt.payload)
-        const item = asObject(payload.item)
-        if (item.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim()) {
-          const remaining = Math.max(0, MAX_ROUND_TEXT_CHARS - totalChars)
-          if (remaining > 0) {
-            const chunk = item.text.slice(0, remaining)
-            completedParts.push(chunk)
-            totalChars += chunk.length
-          }
-          streaming = ''
-          streamingId = undefined
-        }
-      }
-    }
-    if (!page.hasMore || page.items.length === 0) break
-    cursor = page.nextAfter
-  }
-
-  if (streaming.trim()) completedParts.push(streaming)
-  return completedParts.join('\n\n')
-}
+export { readFullRoundAgentText } from './round-result-text.js'
 
 /** Older clients could change the target before the first round of a branch or handoff. */
 export function assertInheritedRecipient(ctx: RoundRuntimeContext, conv: ModelRow, runtime: ModelRow) {
@@ -338,6 +297,48 @@ export interface ResolvedTurnContext {
   priorSession: StoredConversationSession | null
 }
 
+// A temporary browser outage must not rewrite the session setting or block ordinary chat.
+export function withoutUnavailableBrowser(policy: EffectiveGuiControlPolicy): EffectiveGuiControlPolicy | undefined {
+  if (policy.level !== 'G2' || policy.allowedNativeApps.length || policy.recordVideo ||
+      policy.browserProfileMode === 'attach_chrome') return undefined
+  const disabled = resolveEffectiveGuiControlPolicy({
+    forceG0: true, hasBoundValidProject: false, modelSupportsVision: false,
+  })
+  if (!disabled.ok) throw new WorkbenchError(disabled.code, disabled.message, 409)
+  return {
+    ...disabled.policy,
+    browserUnavailable: true,
+    notice: [policy.notice, '本轮浏览器不可用，聊天可继续。下一轮将自动重试。'].filter(Boolean).join(' '),
+  }
+}
+
+export async function resolveAvailableGuiPolicy(
+  guiControl: RoundRuntimeContext['guiControl'],
+  policy: EffectiveGuiControlPolicy,
+): Promise<EffectiveGuiControlPolicy> {
+  if (policy.level === 'G0' || guiControl?.canBypassCuaDriverForPolicy(policy)) return policy
+  const status = await guiControl?.getStatus({ refresh: true }).catch(err => {
+    if (!withoutUnavailableBrowser(policy)) throw err
+    return undefined
+  })
+  if (status?.ready && status.activeMode !== 'unavailable') return policy
+  const chatOnly = withoutUnavailableBrowser(policy)
+  if (chatOnly) return chatOnly
+  const firstIssue = status?.issues.find(i => i.severity === 'error')?.message ?? 'cua-driver 尚未就绪'
+  const missingPerms: string[] = []
+  if (status?.platform === 'darwin') {
+    if (status.permissions.screenRecording !== 'granted') missingPerms.push('screen_recording')
+    if (status.permissions.accessibility !== 'granted') missingPerms.push('accessibility')
+  }
+  throw new WorkbenchError('GUI_RUNTIME_NOT_READY',
+    '当前会话生效 GUI 档位为 ' + policy.level + '，但桌面控制尚未就绪：' + firstIssue, 409, {
+      tccMissing: missingPerms.length > 0 ? 'true' : 'false',
+      missingPermissions: missingPerms.join(','),
+      activeMode: status?.activeMode ?? 'unavailable',
+      permissionOwnerLabel: status?.permissionOwnerLabel ?? '',
+    })
+}
+
 export async function resolveTurnContext(
   ctx: RoundRuntimeContext,
   input: {
@@ -510,33 +511,7 @@ export async function resolveTurnContext(
   if (!resolvedGui.ok) {
     throw new WorkbenchError(resolvedGui.code, resolvedGui.message, 409)
   }
-  const effectiveGuiPolicy = resolvedGui.policy
-  if (
-    effectiveGuiPolicy.level !== 'G0' &&
-    ctx.guiControl &&
-    !ctx.guiControl.canBypassCuaDriverForPolicy(effectiveGuiPolicy)
-  ) {
-    const cuaStatus = await ctx.guiControl.getStatus({ refresh: true })
-    if (!cuaStatus.ready) {
-      const firstIssue = cuaStatus.issues.find(i => i.severity === 'error')?.message ?? 'cua-driver 尚未就绪'
-      const missingPerms: string[] = []
-      if (cuaStatus.platform === 'darwin') {
-        if (cuaStatus.permissions.screenRecording !== 'granted') missingPerms.push('screen_recording')
-        if (cuaStatus.permissions.accessibility !== 'granted') missingPerms.push('accessibility')
-      }
-      throw new WorkbenchError(
-        'GUI_RUNTIME_NOT_READY',
-        `当前会话生效 GUI 档位为 ${effectiveGuiPolicy.level}，但桌面控制尚未就绪：${firstIssue}（可暂降为 G0 继续纯文本/代码对话，或在「设置 → 桌面控制」完成修复后重发）。`,
-        409,
-        {
-          tccMissing: missingPerms.length > 0 ? 'true' : 'false',
-          missingPermissions: missingPerms.join(','),
-          activeMode: cuaStatus.activeMode,
-          permissionOwnerLabel: cuaStatus.permissionOwnerLabel,
-        },
-      )
-    }
-  }
+  const effectiveGuiPolicy = await resolveAvailableGuiPolicy(ctx.guiControl, resolvedGui.policy)
   const builtinGuiGuidance = buildBuiltinGuiGuidance(effectiveGuiPolicy)
 
   // FR-02.1 & FR-02.3: Static/resident baseline digest EXCLUDES dynamic topic-recalled items, visual metadata (avatar), and GUI recording toggles.

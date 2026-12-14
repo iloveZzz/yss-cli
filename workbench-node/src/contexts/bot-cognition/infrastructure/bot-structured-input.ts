@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { validateCanvasBlock } from '../domain/canvas-snapshots.js'
-import { skillAnswerSchema, skillSummary, validateSkillAnswer, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
+import { skillAnswerSchema, skillInteractionSchema, skillSummary, validateSkillAnswer, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { assertNoMemorySecrets } from './bot-memory-facts.js'
 import type { StructuredInputField, StructuredInputRequest } from '../../agent-runtime/index.js'
 import { opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -464,7 +464,18 @@ export class BotStructuredInputService {
     }
 
     if (card.interaction) {
-      const reply = skillAnswerSchema.parse(rawValue)
+      if (card.cardType !== 'form' || !skillInteractionSchema.safeParse(card.interaction).success) {
+        throw new WorkbenchError('INVALID_INPUT', '当前题组格式无法识别，未保存答复。请返回原话题核对。', 400)
+      }
+      const parsed = skillAnswerSchema.safeParse(rawValue)
+      if (!parsed.success) {
+        // Older pages submit a skill question group as a form with no fields.
+        if (rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue) && !Object.keys(rawValue).length) {
+          throw new WorkbenchError('CLIENT_UPGRADE_REQUIRED', '当前页面没有提交题组内容。请更新工作台页面，重新打开原话题后逐题答复。', 426)
+        }
+        throw new WorkbenchError('INVALID_INPUT', '题组答复格式不正确，请核对原题和答复内容后重新提交。', 400)
+      }
+      const reply = parsed.data
       if (reply.cardId !== card.id) throw new WorkbenchError('CONFLICT', '题目版本不一致，请刷新后核对。', 409)
       if (reply.source === 'recommendation' && this.listForConversation(card.conversationId)
         .some(c => c.id !== card.id && ['pending', 'submitting', 'deliveryFailed'].includes(c.status))) {
@@ -519,7 +530,9 @@ export class BotStructuredInputService {
       return { normalizedPayload, readableSummary, wireText: this.formatWireText(card, normalizedPayload, readableSummary) }
     }
 
-    // cardType === 'form'
+    if (card.cardType !== 'form' || !card.fields?.length) {
+      throw new WorkbenchError('INVALID_INPUT', '收集卡缺少可填写的字段，请返回原话题核对。', 400)
+    }
     if (!rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue)) {
       throw new WorkbenchError('INVALID_INPUT', '短表单提交值必须为字段键值对象。', 400)
     }

@@ -1,3 +1,5 @@
+import { isBotReport, parseBotReport } from '../../../protocol/openui/bot-report.js'
+
 /**
  * Pure domain logic for Bot conversation visualization canvases (FR-01, FR-03, FR-06).
  * Zero-I/O, zero storage/runtime imports (`check:arch` R6 `DOMAIN_PURITY`).
@@ -30,8 +32,9 @@ export interface StoredCanvasSnapshot {
   assistantId: string
   assistantName: string
   createdAt: string
-  /** Full self-contained HTML snapshot (present only when `status === 'ready'`). */
+  /** A ready snapshot carries exactly one payload. Older records only have html. */
   html: string | null
+  report?: string | null
   /** Truncated safe raw preview snippet (present when `status !== 'ready'`). */
   previewSnippet: string | null
   byteSize: number
@@ -65,6 +68,7 @@ export interface ValidatedCanvasBlock {
   status: CanvasSnapshotStatus
   reason: string | null
   html: string | null
+  report?: string | null
   previewSnippet: string | null
   byteSize: number
   blockedExternalCount: number
@@ -316,8 +320,9 @@ export function validateCanvasBlock(
   const sanitizedExplicit = sanitizeLogicalId(block.explicitLogicalId)
   const logicalId = sanitizedExplicit ?? `canvas-${context.roundId.slice(0, 8)}-${block.indexInRound + 1}`
   const explicitLogicalId = sanitizedExplicit !== null
-  const resolvedTitle = (block.title?.trim() || extractHtmlTitle(trimmedHtml) || '未命名画布').slice(0, MAX_CANVAS_TITLE_CHARS)
-  const resolvedSummary = (block.summary?.trim() || extractHtmlSummary(trimmedHtml, resolvedTitle)).slice(0, MAX_CANVAS_SUMMARY_CHARS)
+  const report = isBotReport(trimmedHtml)
+  const resolvedTitle = (block.title?.trim() || (report ? 'OpenUI 报告' : extractHtmlTitle(trimmedHtml)) || '未命名画布').slice(0, MAX_CANVAS_TITLE_CHARS)
+  const resolvedSummary = (block.summary?.trim() || (report ? '交互式分析报告' : extractHtmlSummary(trimmedHtml, resolvedTitle))).slice(0, MAX_CANVAS_SUMMARY_CHARS)
   const snippet = trimmedHtml.slice(0, MAX_CANVAS_PREVIEW_SNIPPET_CHARS) || null
 
   if (!block.closed) {
@@ -390,6 +395,18 @@ export function validateCanvasBlock(
     }
   }
 
+  if (report) {
+    const { error } = parseBotReport(trimmedHtml)
+    return {
+      indexInRound: block.indexInRound, logicalId, explicitLogicalId,
+      title: resolvedTitle, summary: resolvedSummary,
+      status: error ? 'invalid' : 'ready', reason: error,
+      html: null, report: error ? null : trimmedHtml,
+      previewSnippet: error ? snippet : null, byteSize,
+      blockedExternalCount: 0, blockedExternalReasons: [],
+    }
+  }
+
   if (!/<[a-zA-Z][\w:-]*(?:\s[^>]*)?>/u.test(trimmedHtml)) {
     return {
       indexInRound: block.indexInRound,
@@ -425,10 +442,23 @@ export function validateCanvasBlock(
   }
 }
 
+// Also available to resumed sessions that predate the structured report format.
+export const BOT_REPORT_GUIDANCE = [
+  '右侧画布：需要独立交互报告、看板或演示时，使用顶层代码围栏，起始行 ```canvas id="稳定英文短标识" title="标题" summary="一句摘要"，结尾另起一行 ```。迭代沿用 id，单轮最多 4 个有效画布，每个不超过 256 KB。',
+  '   - 数据、架构、进度、风险报告默认用工作台紧凑 OpenUI。画布内首行 root = Report([...])，每行一个组件，全量输出。先给结论、风险与建议，再给指标和证据。示例：',
+  'root = Report([brief,stats,views])',
+  'brief = Summary({"title":"核心结论","text":"结论与建议"})',
+  'stats = MetricGrid([{"label":"模块","value":6,"detail":"已审查"}])',
+  'views = Tabs(["模块","风险"],[modules,risks])',
+  'modules = Grid([{"title":"模块名","meta":"范围","badge":"进度","progress":60,"items":["依据"]}])',
+  'risks = DataTable({"title":"风险清单","columns":["级别","风险"],"rows":[["P0","风险描述"]],"filterable":true})',
+  '   - 仅用示例语法，标识以英文字母开头，每项只引用一次。最多 120 项、8 层。另支持 Stack([引用])、Section("标题",[引用])、Segmented 同 Tabs、ComparisonTable 同 DataTable、Callout 同 Summary、Steps/Timeline/Accordion 接收 Summary 对象数组。Summary、指标和卡片可带 tone 为 info/success/warning/danger，progress 为 0–100。BarChart/LineChart/DonutChart({"title":"标题","unit":"单位","data":[{"label":"分类","value":1}]})，最多 60 点，折线至少两点，环图最多八类。Mermaid("图源码")。Action({"label":"讨论","text":"摘录"}) 只填入草稿。数据用严格 JSON，不写脚本、样式或表达式。',
+].join('\n')
+
 /**
  * Concise Tier-1 prompt guidance for Bot visualization output (FR-01, FR-02, FR-03).
  * Instructs the assistant on Layer-1 (A2UI 1.0, comparison tables, chart, mermaid) and
- * Layer-2 (self-contained offline HTML canvas blocks), honoring plain-text preferences.
+ * Layer-2 (OpenUI reports or offline HTML canvases), honoring plain-text preferences.
  */
 export const BOT_VISUALIZATION_GUIDANCE = [
   '# 对话可视化与离线沙箱画布约定',
@@ -436,8 +466,7 @@ export const BOT_VISUALIZATION_GUIDANCE = [
   '2. 第 1 层（正文原生可视化）：',
   '   - 当需要非阻塞需求澄清或多方案对比选型时，可在正文概要后附顶层 ```a2ui 代码块，内含单个 JSON 数组（每条消息 `version: "1.0"`，首条 `createSurface` 使用 `catalogId: "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"`，根组件 ID 为 `root`，支持 `Card`/`Column`/`Row`/`Divider`/`Text`/`Button`；`Button.action.event` 仅支持 `name: "select"` 带 `context: { label, text }` 选中回填草稿，或 `name: "details"` 带 `context: { text }` 展开依据）。',
   '   - 多方案横评优先使用清晰 Markdown 对比表；数值趋势与占比使用 `chart` JSON 块；流程、架构与状态机使用 `mermaid` 块。',
-  '3. 第 2 层（右侧零同源离线沙箱画布）：',
-  '   - 当任务需要可筛选看板、多控件交互演示或独立可视化页面时，输出闭合代码块：```canvas id="稳定英文短标识" title="画布标题" summary="一句话摘要"```，内含完整自包含单文档 HTML（内联 `<style>` 与 `<script>` / SVG / Canvas）。',
-  '   - 同一会话内迭代同一画布时沿用相同 `id` 以自动串联 `v1 → v2` 版本链并支持源码 Diff；单轮最多输出 4 个有效画布、单画布不超过 256 KB。',
+  '3. 第 2 层 · ' + BOT_REPORT_GUIDANCE,
+  '   - 仅在自定义交互原型等组件无法表达时，改用完整自包含 HTML 单文档。使用内联样式和脚本，复用 .yss-report、.yss-metrics、.yss-grid、.yss-card 和 .yss-tabs，选中按钮同步 aria-pressed。',
   '   - 严禁加载外部 CDN、外部脚本/样式/字体/图片或请求网络与 `/api/` 接口；可直接引用宿主注入的 CSS 变量（`--yss-bg`、`--yss-surface`、`--yss-border`、`--yss-text`、`--yss-muted`、`--yss-accent`、`--yss-success`、`--yss-warning`、`--yss-danger`、`--yss-chart-1`..`--yss-chart-5`），并可在用户显式点击按钮时调用 `window.yssCanvas?.discuss({ label, text })` 将讨论摘录带回草稿。',
 ].join('\n')

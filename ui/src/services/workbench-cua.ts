@@ -40,8 +40,7 @@ export interface GuiNativeAppAllowEntry {
 
 export interface AssistantGuiControlConfig {
   maxLevel: BotGuiControlLevel
-  defaultLevel: BotGuiControlLevel
-  allowedOrigins: string[]
+  blockedSites: string[]
   allowProjectPrototypePreview: boolean
   allowedNativeApps: GuiNativeAppAllowEntry[]
   allowAttachChrome?: boolean
@@ -51,7 +50,6 @@ export interface AssistantGuiControlConfig {
 
 export interface ConversationGuiControlConfig {
   level: BotGuiControlLevel
-  allowedOrigins: string[]
   allowProjectPrototypePreview: boolean
   allowedNativeApps: GuiNativeAppAllowEntry[]
   visionMode: GuiVisionMode
@@ -212,7 +210,7 @@ export const guiControlLevelShortLabels: Record<BotGuiControlLevel, string> = {
 export const guiControlLevelDescriptions: Record<BotGuiControlLevel, string> = {
   G0: '关闭桌面与浏览器控制，不暴露任何 GUI 工具，不占用桌面租约。',
   G1: '须登记至少 1 项原生应用白名单；仅允许只读观测白名单应用窗口，禁止任何点击、输入或浏览器操作。',
-  G2: '托管隔离浏览器仅通过类型化工具在 Origin 白名单或绑定工程独立静态预览中交互；原生应用白名单默认留空（零桌面窗口暴露）。',
+  G2: '默认使用内置隔离浏览器，可访问未被限制的 HTTP 和 HTTPS 网站。默认不访问本机应用。',
   G3: '在 G2 基础上将白名单原生应用升级为后台无感操控（默认不抢焦点），单次切前台与跨边界上传须经本机原轮审批。',
 }
 
@@ -222,20 +220,23 @@ export function guiControlLevelRank(level: BotGuiControlLevel): number {
 
 export function defaultAssistantGuiControl(): AssistantGuiControlConfig {
   return {
-    maxLevel: 'G0',
-    defaultLevel: 'G0',
-    allowedOrigins: [],
+    maxLevel: 'G2',
+    blockedSites: [],
+    allowAttachChrome: false,
+    browserProfileMode: 'isolated_named',
+    browserProfileName: 'default',
     allowProjectPrototypePreview: false,
     allowedNativeApps: [],
   }
 }
 
-export function defaultConversationGuiControl(): ConversationGuiControlConfig {
+export function defaultConversationGuiControl(assistant?: AssistantGuiControlConfig): ConversationGuiControlConfig {
   return {
-    level: 'G0',
-    allowedOrigins: [],
-    allowProjectPrototypePreview: false,
-    allowedNativeApps: [],
+    level: assistant?.maxLevel ?? 'G0',
+    allowProjectPrototypePreview: assistant?.allowProjectPrototypePreview ?? false,
+    allowedNativeApps: assistant?.allowedNativeApps.map(app => ({ ...app })) ?? [],
+    browserProfileMode: assistant?.browserProfileMode,
+    browserProfileName: assistant?.browserProfileName,
     visionMode: 'on_demand',
     autoEchoScreenshots: true,
     recordTrace: false,
@@ -256,27 +257,6 @@ export const focusRoundGuiBrowser = (conversationId: string, jobId: string) =>
   apiRequest<{ ok: boolean; message: string }>(
     `/api/bots/${encodeURIComponent(conversationId)}/rounds/${encodeURIComponent(jobId)}/gui-focus`,
     { body: {} },
-  )
-
-export interface AllowRoundBlockedOriginResult {
-  ok: true
-  origin: string
-  scope: 'session' | 'assistant_and_session'
-  assistantId: string
-  assistantName: string
-  alreadyApplied?: boolean
-  nextJob?: Record<string, unknown>
-  dispatchError?: string
-}
-
-export const allowRoundBlockedOrigin = (
-  conversationId: string,
-  jobId: string,
-  input: { origin: string; confirmAssistantUpdate?: boolean },
-) =>
-  apiRequest<AllowRoundBlockedOriginResult>(
-    `/api/bots/${encodeURIComponent(conversationId)}/rounds/${encodeURIComponent(jobId)}/gui-origin-allow`,
-    { body: input },
   )
 
 export const restartEmbeddedCuaDaemon = () =>
