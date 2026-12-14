@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useMemoryDistill } from '@/hooks/useMemoryDistill'
 import { useRoute } from 'vue-router'
-import { Activity, ArrowUpRight, BookOpen, Copy, Database, Download, Eye, FileCode2, GitBranch, Lock, Search, ShieldAlert, Sparkles, Undo2, Unlock } from '@lucide/vue'
+import { Activity, BookOpen, Copy, Database, Download, Eye, FileCode2, GitBranch, Lock, ShieldAlert, Sparkles, Undo2, Unlock } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -36,12 +36,12 @@ import {
   resumeCoordinatorChild,
   revokeCoordinatorMandate,
   runL1PreAnalysis,
-  searchBotRecords,
   startCognitiveReview,
   stopBotWatcher,
   stopCognitiveReview,
   undoProjectFact,
   upsertProjectFact,
+  submitOverviewReviewFact,
   withdrawBotQueuedNote,
   type BaselineMetricsSnapshot,
   type BotQueuedNoteItem,
@@ -52,18 +52,22 @@ import {
   type CoordinatorMandateItem,
   type L1DraftItem,
   type ProjectFactItem,
+  type WorkExperience,
   type ProjectFactsResponse,
 } from '@/services/workbench-bots'
-import BotAvatar from './BotAvatar.vue'
+import BotMemoryGovernance from './BotMemoryGovernance.vue'
+import BotMemorySearch from './BotMemorySearch.vue'
+import BotExperienceEditor from './BotExperienceEditor.vue'
 import type { Assistant } from '@/services/workbench-bots'
 import BotMemorySources from './BotMemorySources.vue'
 import BotMemoryTidyDrawer from './BotMemoryTidyDrawer.vue'
 
 const props = defineProps<{
-  projects: Array<{ id: string; name: string }>
+  projects: Array<{ id: string; name: string; rootPath?: string }>
   bots?: Array<{ id: string; name: string }>
   assistants?: ReadonlyMap<string, Assistant>
   readOnly: boolean
+  proposalTarget?:{projectId:string;factId:string}
 }>()
 
 const emit = defineEmits<{
@@ -71,10 +75,10 @@ const emit = defineEmits<{
   navigateSearchHit: [hit: BotSearchHit]
 }>()
 
-type WorkspaceTab = 'wave3' | 'watchers' | 'cognitive' | 'memory_search'
+type WorkspaceTab = 'wave3' | 'watchers' | 'cognitive' | 'memory_search' | 'governance'
 const route = useRoute()
 const focusedWatcher = computed(() => typeof route.query.watcher === 'string' ? route.query.watcher : '')
-const activeTab = ref<WorkspaceTab>(focusedWatcher.value ? 'watchers' : 'wave3')
+const activeTab = ref<WorkspaceTab>(props.proposalTarget ? 'memory_search' : focusedWatcher.value ? 'watchers' : 'wave3')
 const statusBanner = ref('')
 const errorBanner = ref('')
 const busy = ref(false)
@@ -89,16 +93,12 @@ const projectSelectOptions = computed<SingleSelectOption[]>(() => [
   { value: '', label: '选择工程' },
   ...props.projects.map(p => ({ value: p.id, label: p.name })),
 ])
-const allProjectFilterOptions = computed<SingleSelectOption[]>(() => [
-  { value: '', label: '全部工程' },
-  ...props.projects.map(p => ({ value: p.id, label: p.name })),
-])
 const optionalProjectOptions = computed<SingleSelectOption[]>(() => [
   { value: '', label: '未指定工程' },
   ...props.projects.map(p => ({ value: p.id, label: p.name })),
 ])
 const factProjectOptions = computed<SingleSelectOption[]>(() =>
-  props.projects.map(p => ({ value: p.id, label: p.name })),
+  props.projects.map(p => ({ value: p.id, label: p.name, description: p.rootPath || p.id })),
 )
 const soloConversationOptions = computed<SingleSelectOption[]>(() => [
   { value: '', label: '选择存量普通单聊' },
@@ -107,10 +107,6 @@ const soloConversationOptions = computed<SingleSelectOption[]>(() => [
 const noteConversationOptions = computed<SingleSelectOption[]>(() =>
   soloConversations.value.map(c => ({ value: c.id, label: `${c.title} (${c.id.slice(0, 8)})` })),
 )
-const assistantFilterOptions = computed<SingleSelectOption[]>(() => [
-  { value: '', label: '全部助手' },
-  ...(props.bots ?? []).map(b => ({ value: b.id, label: b.name })),
-])
 const watcherKindOptions: SingleSelectOption[] = [
   { value: 'mr_watcher', label: 'MR 外部盯盘（Watcher）' },
   { value: 'team_watcher', label: '团队步骤盯盘（Watcher）' },
@@ -128,14 +124,6 @@ const reviewTargetKindOptions: SingleSelectOption[] = [
   { value: 'spec', label: 'Spec 规格' },
   { value: 'l1_draft', label: '待审 L1-Draft' },
   { value: 'frozen_candidate', label: '已冻结候选' },
-]
-const searchTypeOptions: SingleSelectOption[] = [
-  { value: 'all', label: '全部类型' },
-  { value: 'conversation_round', label: '普通问答' },
-  { value: 'episodic_log', label: '情景工作日志' },
-  { value: 'delivery_summary', label: '交付摘要' },
-  { value: 'personal_memory', label: '个人记忆' },
-  { value: 'project_fact', label: '项目事实' },
 ]
 const coordSpecId = ref('')
 const coordChildren = ref<Array<{ projectId: string; deliveryId: string; dependsOn: string; allowedPaths: string; requiredVerifiers: string; maxRounds: number }>>([
@@ -174,10 +162,15 @@ const newReviewProjectId = ref('')
 const newReviewPrompt = ref('')
 
 // M8 / M11 / M12: Dual-Source Project Shared Facts & 4D Full-Text Search
-const selectedFactProject = ref('')
+const selectedFactProject = ref(props.proposalTarget?.projectId ?? '')
+const fromGovernance = ref('')
+function inspectProject(id: string) {
+  fromGovernance.value = selectedFactProject.value = id
+  activeTab.value = 'memory_search'
+}
 const factsBundle = ref<ProjectFactsResponse | null>(null)
 function emptyFact() {
-  return { topic: '架构约束', aliases: '', pathPrefixes: '', text: '', pinned: true }
+  return { topic: '架构约束', aliases: '', pathPrefixes: '', text: '', pinned: true, supersedes: '', reason: '' }
 }
 const factDrafts = new Map<string, ReturnType<typeof emptyFact>>()
 const newFact = ref(emptyFact())
@@ -188,24 +181,32 @@ const editingFactPathPrefixes = ref('')
 const editingFactText = ref('')
 const editingFactPinned = ref(true)
 const editingFactSensitive = ref(false)
+const factFilter = ref('all')
+const draftExperience = ref<WorkExperience>()
+const experienceTarget = ref<ProjectFactItem>()
+const listedFacts = computed(() => (factsBundle.value?.doc.facts ?? []).filter(item =>
+  !item.archived && item.state !== 'ignored' && (factFilter.value === 'all' ||
+    (factFilter.value === 'experience') === !!item.experience)))
+function editExperience(f?:ProjectFactItem) {
+  experienceTarget.value = f
+  draftExperience.value = f?.experience ? {...f.experience,proof:f.experience.proof ?? 'manual'} :
+    {title:f?.topic ?? '',symptom:'',conditions:'',solution:f?.text ?? '',result:'',proof:'manual'}
+}
+async function saveExperience() {
+  const doc = factsBundle.value?.doc, draft = draftExperience.value, f = experienceTarget.value
+  if (!doc || !draft || (f && !doc.facts.some(r => r.id === f.id && r.revision === f.revision))) return
+  await runAction(async () => {
+    await upsertProjectFact(doc.projectId, {expectedRevision:doc.revision,id:f?.id,topic:f?.topic ?? '工作经验',
+      text:draft.title,experience:draft,confirmExperience:!!f,state:f ? 'saved' : 'candidate',pinned:false})
+    draftExperience.value = undefined
+    experienceTarget.value = undefined
+    factFilter.value = 'experience'
+  }, f ? '已确认适用条件、解法与验证依据。' : '已提交经验候选，核对后才可使用。')
+}
 const selectedExportFactIds = ref<string[]>([])
 const exportedMarkdown = ref<{ markdown: string; count: number; targetFileHint: string } | null>(null)
-const searchQuery = ref('')
-const searchType = ref('all')
-const searchProjectId = ref('')
-const searchAssistantId = ref('')
-const searchSince = ref('')
-const searchUntil = ref('')
-const searchHits = ref<BotSearchHit[]>([])
-const searchTotal = ref(0)
-const searchBusy = ref(false)
-const searchDone = ref(false)
-const pageSize = 25
-const searchOffset = ref(0)
-let searchRequest: AbortController | undefined
 let factsRequest: AbortController | undefined
 onScopeDispose(() => {
-  searchRequest?.abort()
   factsRequest?.abort()
 })
 
@@ -440,8 +441,21 @@ async function handleStartCognitiveReview() {
   }, `已发起零写盘只读协同复核（${newReviewMode.value === 'committee' ? 'Committee' : 'Advisor'}）。`)
 }
 
+const replaceOptions = computed(() => [
+  {value:'',label:'新增独立事实'},
+  ...(factsBundle.value?.doc.facts ?? []).filter(f => !f.archived && !f.locked && f.state === 'saved' &&
+    f.reviewStatus !== 'recheck' && !f.supersededBy).map(f => ({value:f.id,label:'替代 · '+f.text.slice(0,60)})),
+])
+async function rejectFact(f: ProjectFactItem) {
+  const doc = factsBundle.value?.doc
+  if (!doc) return
+  await runAction(async () => {
+    await submitOverviewReviewFact({projectId:doc.projectId,factId:f.id,decision:'reject',expectedRevision:doc.revision})
+  }, '已驳回提案，原结论按当前有效性重新核验。')
+}
 async function handleAddFact() {
   if (!selectedFactProject.value || !newFact.value.text.trim()) return
+  const replaces = newFact.value.supersedes
   const aliases = newFact.value.aliases.split(/[,，]/).map(s => s.trim()).filter(Boolean)
   const pathPrefixes = newFact.value.pathPrefixes.split(/[,，]/).map(s => s.trim()).filter(Boolean)
   await runAction(async () => {
@@ -452,12 +466,14 @@ async function handleAddFact() {
       ...(aliases.length ? { aliases } : {}),
       ...(pathPrefixes.length ? { pathPrefixes } : {}),
       pinned: newFact.value.pinned,
-      state: 'saved',
+      state: replaces ? 'candidate' : 'saved',
+      ...(replaces ? {supersedes:replaces, replacementReason:newFact.value.reason} : {}),
     })
+    newFact.value.supersedes = newFact.value.reason = ''
     newFact.value.text = ''
     newFact.value.aliases = ''
     newFact.value.pathPrefixes = ''
-  }, '已通过凭据扫描与预算检查，人工确认入库项目共享事实。')
+  }, replaces ? '替代提案待审核。核对期间新旧结论均暂停使用。' : '已通过凭据扫描与预算检查，人工确认入库项目共享事实。')
 }
 
 function startEditFact(f: ProjectFactItem) {
@@ -568,46 +584,6 @@ async function handleUndoFact() {
   }, '已撤销上次操作，并同步更新相关抑重记录。')
 }
 
-watch([searchQuery, searchProjectId, searchAssistantId, searchType, searchSince, searchUntil], () => {
-  searchRequest?.abort()
-  searchHits.value = []
-  searchTotal.value = 0
-  searchDone.value = false
-  searchBusy.value = false
-})
-
-async function handleSearch(offset = 0) {
-  clearNotice()
-  if (!searchQuery.value.trim()) {
-    searchHits.value = []
-    searchTotal.value = 0
-    return
-  }
-  searchRequest?.abort()
-  const controller = new AbortController()
-  searchRequest = controller
-  searchBusy.value = true
-  try {
-    const res = await searchBotRecords(searchQuery.value.trim(), {
-      type: searchType.value,
-      ...(searchProjectId.value ? { projectId: searchProjectId.value } : {}),
-      ...(searchAssistantId.value ? { assistantId: searchAssistantId.value } : {}),
-      ...(searchSince.value ? { since: searchSince.value + 'T00:00:00' } : {}),
-      ...(searchUntil.value ? { until: searchUntil.value + 'T23:59:59.999' } : {}),
-      limit: pageSize, offset,
-    }, controller.signal)
-    if (controller.signal.aborted) return
-    searchHits.value = res.hits
-    searchTotal.value = res.total
-    searchOffset.value = offset
-    searchDone.value = true
-  } catch (err) {
-    if (!controller.signal.aborted) errorBanner.value = errorMessage(err)
-  } finally {
-    if (controller === searchRequest) searchBusy.value = false
-  }
-}
-
 watch(activeTab, tab => { void loadTabData(tab) })
 watch(focusedWatcher, id => { if (id) activeTab.value = 'watchers' })
 watch([focusedWatcher, activeTab, watchers], ([id, tab]) => {
@@ -618,6 +594,9 @@ watch([focusedWatcher, activeTab, watchers], ([id, tab]) => {
 }, { flush: 'post' })
 watch(metricsWindow, () => { if (activeTab.value === 'wave3') void loadTabData('wave3') })
 watch(selectedFactProject, (activeProject, previous) => {
+  draftExperience.value = undefined
+  experienceTarget.value = undefined
+  factFilter.value = 'all'
   if (previous) factDrafts.set(previous, newFact.value)
   newFact.value = factDrafts.get(activeProject) ?? emptyFact()
   factsRequest?.abort()
@@ -627,14 +606,6 @@ watch(selectedFactProject, (activeProject, previous) => {
   exportedMarkdown.value = null
   if (activeTab.value === 'memory_search') void loadTabData('memory_search')
 })
-const searchTypeLabels: Record<BotSearchHit['type'], { label: string; tone: 'brand' | 'neutral' | 'success' | 'warn' }> = {
-  conversation_round: { label: '单聊/频道问答', tone: 'brand' },
-  episodic_log: { label: '情景工作日志', tone: 'neutral' },
-  delivery_summary: { label: '交付摘要', tone: 'success' },
-  personal_memory: { label: '个人记忆', tone: 'warn' },
-  project_fact: { label: '项目事实', tone: 'brand' },
-}
-
 const localFactBudgetPct = computed(() => {
   const b = factsBundle.value?.budget
   if (!b) return 0
@@ -653,11 +624,22 @@ const repoFactBudgetPct = computed(() => {
   return r.residentLines > 0 ? Math.min(100, Math.max(4, pct)) : 0
 })
 
-onMounted(() => { void loadTabData(activeTab.value) })
+const reviewRoot = ref<HTMLElement>()
+onMounted(async () => {
+  await loadTabData(activeTab.value)
+  const target = props.proposalTarget
+  if (!target || props.readOnly || target.projectId !== selectedFactProject.value) return
+  const f = listedFacts.value.find(item=>item.id === target.factId && item.state === 'candidate')
+  if (!f) { errorBanner.value = '该提案已变化或不可用，请刷新后核对。'; return }
+  if (f.experience) editExperience(f)
+  else startEditFact(f)
+  await nextTick()
+  reviewRoot.value?.querySelector<HTMLElement>('[aria-label="工作经验审核"] input,[data-candidate="true"] input[placeholder="专题标签"]')?.focus()
+})
 </script>
 
 <template>
-  <section class="bot-ui-surface mt-6 p-4 sm:p-5" data-glass-surface aria-label="Bot 优化迭代工作台">
+  <section class="min-w-0" aria-label="Bot 优化迭代工作台">
     <div class="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-border/70">
       <div class="bot-ui-tabs" role="tablist" aria-label="迭代能力分区">
         <button type="button" role="tab" class="bot-ui-tab" :aria-selected="activeTab === 'wave3'" @click="activeTab = 'wave3'">
@@ -671,6 +653,9 @@ onMounted(() => { void loadTabData(activeTab.value) })
         </button>
         <button type="button" role="tab" class="bot-ui-tab" :aria-selected="activeTab === 'memory_search'" @click="activeTab = 'memory_search'">
           <BookOpen :size="14" aria-hidden="true" /><span>项目事实与全文检索</span>
+        </button>
+        <button v-if="!readOnly" type="button" role="tab" class="bot-ui-tab" :aria-selected="activeTab === 'governance'" @click="activeTab = 'governance'">
+          <Activity :size="14" aria-hidden="true" /><span>记忆治理</span>
         </button>
       </div>
       <span v-if="readOnly" class="bot-ui-pill" data-tone="neutral">DSH 只读视图</span>
@@ -1029,9 +1014,17 @@ onMounted(() => { void loadTabData(activeTab.value) })
       </div>
     </div>
 
+    <div v-else-if="activeTab === 'governance'" class="mt-4">
+      <BotMemoryGovernance v-if="!readOnly" :projects="projects" :bots="bots" :initial-project="selectedFactProject" @manage="inspectProject" />
+    </div>
     <!-- Tab 4 (M8/M11/M12): Dual-Source Project Shared Facts & 4D Cross-Session Full-Text Search -->
-    <div v-else class="mt-4 space-y-5">
-      <div class="space-y-4 text-xs">
+    <div v-else ref="reviewRoot" class="mt-4 space-y-5">
+      <BotMemorySearch :initial-project="fromGovernance"
+        :projects="projects" :bots="bots" :assistants="assistants" :read-only="readOnly"
+        @navigate="emit('navigateSearchHit', $event)"
+      />
+
+      <div class="bot-ui-surface space-y-4 p-3.5 text-xs" data-glass-surface>
         <header class="bot-ui-surface-header">
           <div class="bot-ui-surface-title">
             <span class="bot-ui-icon-badge" data-tone="brand">
@@ -1045,6 +1038,7 @@ onMounted(() => { void loadTabData(activeTab.value) })
           <SingleSelect
             v-model="selectedFactProject"
             :options="factProjectOptions"
+            content-class="memory-menu"
             size="sm"
             :disabled="busy" aria-label="选择工程查看共享事实"
             class="min-w-[148px]"
@@ -1130,6 +1124,7 @@ onMounted(() => { void loadTabData(activeTab.value) })
 
             <div v-if="!readOnly" class="space-y-2 rounded-xl border border-border/75 bg-white/75 p-2.5">
               <div class="flex flex-wrap items-center gap-2">
+                <SingleSelect v-model="newFact.supersedes" :options="replaceOptions" class="w-40" aria-label="选择替代目标" />
                 <Input v-model="newFact.topic" class="w-32 bg-white" placeholder="专题标签" />
                 <Input v-model="newFact.text" class="min-w-[220px] flex-1 bg-white" placeholder="输入经人工核对的项目客观约束或术语事实（严禁凭据/密钥）" />
                 <label class="inline-flex items-center gap-1.5 px-1 text-muted-foreground cursor-pointer select-none">
@@ -1143,18 +1138,27 @@ onMounted(() => { void loadTabData(activeTab.value) })
                   :disabled="busy || !newFact.text.trim()"
                   @click="handleAddFact"
                 >
-                  人工确认入库
+                  {{ newFact.supersedes ? '提交替代提案' : '人工确认入库' }}
                 </Button>
               </div>
               <div class="grid gap-2 sm:grid-cols-2">
+                <Input v-if="newFact.supersedes" v-model="newFact.reason" class="col-span-full bg-white" placeholder="替代理由（必填）。旧称请填入召回别名。" aria-label="替代理由" />
                 <Input v-model="newFact.aliases" class="bg-white text-xs" placeholder="召回别名（可选，逗号分隔，例如：sql, flyway）" />
                 <Input v-model="newFact.pathPrefixes" class="bg-white text-xs" placeholder="路径前缀（可选，逗号分隔，例如：src/domain/, migrations/）" />
               </div>
             </div>
 
+            <div class="flex flex-wrap items-center gap-2">
+              <SingleSelect v-model="factFilter" class="w-40" aria-label="筛选项目事实类型"
+                :options="[{value:'all',label:'全部资料'},{value:'fact',label:'项目事实'},{value:'experience',label:'工作经验'}]" />
+              <Button v-if="!readOnly" variant="outline" :disabled="busy" @click="editExperience()">提出工作经验</Button>
+            </div>
+            <BotExperienceEditor v-if="draftExperience && !readOnly" v-model="draftExperience" :busy="busy"
+              :review="!!experienceTarget" :acceptance="experienceTarget?.sourceRefs?.some(r => r.kind === 'delivery')"
+              @save="saveExperience" @cancel="draftExperience = undefined" />
             <TransitionGroup name="bot-list-flow" tag="ul" class="space-y-2">
               <li
-                v-for="f in factsBundle.doc.facts.filter(item => !item.archived && item.state !== 'ignored')"
+                v-for="f in listedFacts"
                 :key="f.id"
                 class="bot-ui-row p-3 space-y-2"
                 :data-locked="f.locked ? 'true' : undefined"
@@ -1178,7 +1182,7 @@ onMounted(() => { void loadTabData(activeTab.value) })
                     </div>
                     <div class="flex gap-1.5">
                       <Button type="button" size="sm" variant="ghost" @click="editingFactId = null">取消</Button>
-                      <Button type="button" size="sm" class="bg-[#3e6ae1] text-white hover:bg-[#345cc9]" :disabled="busy" @click="handleSaveEditFact(f)">保存</Button>
+                      <Button type="button" size="sm" class="bg-[#3e6ae1] text-white hover:bg-[#345cc9]" :disabled="busy" @click="handleSaveEditFact(f)">{{ f.state === 'candidate' ? '确认入库' : '保存' }}</Button>
                     </div>
                   </div>
                 </div>
@@ -1209,6 +1213,8 @@ onMounted(() => { void loadTabData(activeTab.value) })
                         </span>
                       </div>
                       <p class="text-[12.5px] leading-relaxed text-foreground break-words">{{ f.text }}</p>
+                      <p v-if="f.experience" class="text-xs text-muted-foreground">工作经验 · {{ f.experience.evidence || '待核验' }}</p>
+                      <p v-if="f.replacementReason" class="text-xs text-muted-foreground">替代理由 · {{ f.replacementReason }}</p>
                       <BotMemorySources :sources="f.sourceRefs" />
                       <p v-if="f.aliases?.length || f.pathPrefixes?.length" class="text-[11px] text-muted-foreground">
                         <template v-if="f.aliases?.length">别名：{{ f.aliases.join('、') }}</template>
@@ -1218,11 +1224,13 @@ onMounted(() => { void loadTabData(activeTab.value) })
                     </div>
                   </div>
                   <div v-if="!readOnly" class="flex shrink-0 flex-wrap items-center gap-1">
-                    <Button v-if="f.state === 'saved'" type="button" size="sm" variant="ghost" class="h-7 min-h-7 px-2 text-xs" :disabled="busy" @click="handleToggleLockFact(f)">
+                    <Button v-if="f.state === 'candidate'" variant="ghost" :disabled="busy" @click="rejectFact(f)">驳回</Button>
+                    <Button v-if="f.state === 'saved'" type="button" size="sm" variant="ghost" class="h-7 min-h-7 px-2 text-xs" :disabled="busy || !!f.conflictCandidate" @click="handleToggleLockFact(f)">
                       <Unlock v-if="f.locked" :size="12" aria-hidden="true" /><Lock v-else :size="12" aria-hidden="true" />
                       <span>{{ f.locked ? '解锁' : '锁定' }}</span>
                     </Button>
-                    <Button type="button" size="sm" variant="outline" class="h-7 min-h-7 px-2.5 text-xs" :disabled="busy" @click="startEditFact(f)">编辑</Button>
+                    <Button v-if="f.experience || f.state === 'candidate'" variant="outline" :disabled="busy || !!f.conflictCandidate" @click="editExperience(f)">{{ f.experience ? '核对经验' : '转为经验' }}</Button>
+                    <Button v-if="!f.experience" type="button" size="sm" variant="outline" class="h-7 min-h-7 px-2.5 text-xs" :disabled="busy || !!f.conflictCandidate" @click="startEditFact(f)">{{ f.state === 'candidate' ? '核对提案' : '编辑' }}</Button>
                     <Button type="button" size="sm" variant="ghost" class="h-7 min-h-7 px-2 text-xs text-muted-foreground hover:text-destructive" :disabled="busy" @click="handleArchiveFact(f.id)">归档</Button>
                   </div>
                 </div>
@@ -1303,89 +1311,6 @@ onMounted(() => { void loadTabData(activeTab.value) })
           </section>
         </div>
       </div>
-
-      <!-- 4D Local Cross-Session Full-Text Search -->
-      <section class="bot-ui-surface p-4 text-xs space-y-3" data-glass-surface>
-        <header class="bot-ui-surface-header">
-          <div class="bot-ui-surface-title">
-            <span class="bot-ui-icon-badge" data-tone="brand">
-              <Search :size="14" aria-hidden="true" />
-            </span>
-            <div>
-              <h4 class="text-[14px] font-semibold tracking-tight text-foreground">本机跨会话全文检索</h4>
-              <p class="text-[11.5px] font-normal text-muted-foreground">FTS5 中文多词四维过滤 · 按当前权限严格隔离</p>
-            </div>
-          </div>
-          <span v-if="searchQuery && searchTotal > 0" class="bot-ui-pill" data-tone="brand">
-            共命中 {{ searchTotal }} 条
-          </span>
-        </header>
-
-        <div class="grid gap-2 sm:grid-cols-5">
-          <Input v-model="searchQuery" class="sm:col-span-2 bg-white" placeholder="输入中文/多词关键词搜索问答、日志、交付摘要、记忆与事实" @keyup.enter="handleSearch()" />
-          <SingleSelect v-model="searchProjectId" :options="allProjectFilterOptions" size="sm" aria-label="按工程筛选" class="w-full" />
-          <SingleSelect v-model="searchAssistantId" :options="assistantFilterOptions" size="sm" aria-label="按助手筛选" class="w-full" />
-          <SingleSelect
-            :model-value="searchType"
-            :options="searchTypeOptions"
-            size="sm"
-            aria-label="按检索记录类型筛选"
-            class="w-full"
-            @update:model-value="value => { searchType = value as typeof searchType }"
-          />
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2.5">
-          <label class="inline-flex items-center gap-1.5 text-muted-foreground">
-            <span>起：</span>
-            <input v-model="searchSince" type="date" class="bot-ui-select h-8 min-h-8 px-2 text-xs" aria-label="开始日期" />
-          </label>
-          <label class="inline-flex items-center gap-1.5 text-muted-foreground">
-            <span>止：</span>
-            <input v-model="searchUntil" type="date" class="bot-ui-select h-8 min-h-8 px-2 text-xs" aria-label="结束日期" />
-          </label>
-          <Button type="button" size="sm" class="bg-[#3e6ae1] text-white hover:bg-[#345cc9]" :disabled="searchBusy" @click="handleSearch()">
-            <Search :size="13" aria-hidden="true" /><span>检索</span>
-          </Button>
-        </div>
-
-        <div v-if="searchDone && (searchOffset || searchTotal > pageSize)" class="flex items-center gap-2 text-xs">
-          <Button type="button" size="sm" variant="outline" :disabled="searchBusy || !searchOffset" @click="handleSearch(Math.max(0, searchOffset - pageSize))">上一页</Button>
-          <span>第 {{ 1 + Math.floor(searchOffset / pageSize) }} 页 · {{ searchTotal }} 条</span>
-          <Button type="button" size="sm" variant="outline" :disabled="searchBusy || searchOffset + pageSize >= searchTotal" @click="handleSearch(searchOffset + pageSize)">下一页</Button>
-        </div>
-        <p v-if="searchBusy" role="status" class="text-xs text-muted-foreground">正在检索…</p>
-        <p v-else-if="searchDone && !searchHits.length" class="rounded-lg border border-dashed border-border/80 px-3 py-3 text-center text-muted-foreground">
-          未命中符合当前权限范围的记录。
-        </p>
-        <TransitionGroup v-else-if="searchHits.length" name="bot-list-flow" tag="ul" class="space-y-2">
-          <li v-for="hit in searchHits" :key="hit.id" class="bot-ui-row p-3 space-y-1.5">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex flex-wrap items-center gap-2 min-w-0">
-                <BotAvatar v-if="hit.assistantId" :avatar="assistants?.get(hit.assistantId)?.settings.avatar" :identity="hit.assistantId" :size="22" />
-                <strong class="text-[12.5px] font-semibold text-foreground">{{ hit.title }}</strong>
-                <span class="bot-ui-pill" :data-tone="searchTypeLabels[hit.type]?.tone ?? 'neutral'">
-                  {{ searchTypeLabels[hit.type]?.label ?? hit.type }}
-                </span>
-              </div>
-              <div class="flex items-center gap-2.5 shrink-0">
-                <span class="text-[11px] tabular-nums text-muted-foreground">{{ dateLabel(hit.updatedAt) }}</span>
-                <Button
-                  v-if="hit.conversationId || (hit.deliveryId && hit.specId)"
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  class="h-7 min-h-7 border-[#3e6ae1]/30 px-2.5 text-xs font-medium text-[#2f55be] hover:bg-[#edf2ff]"
-                  @click="emit('navigateSearchHit', hit)"
-                >
-                  <span>跳转原处</span><ArrowUpRight :size="12" aria-hidden="true" />
-                </Button>
-              </div>
-            </div>
-            <p class="text-[12px] leading-relaxed text-muted-foreground break-words">{{ hit.snippet }}</p>
-          </li>
-        </TransitionGroup>
-      </section>
     </div>
   </section>
 </template>

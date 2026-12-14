@@ -81,7 +81,8 @@ export function commitFactChange(store: WorkbenchStore, doc: StoredProjectFactDo
     }
     const entry: MemoryJournalEntry = {
       id, action: change.action, scope: 'project_fact', ownerId: pid, revision: next.revision,
-      summary: change.summary, createdAt, beforeSnapshot: doc.facts, afterSnapshot: next.facts,
+      summary: change.summary, createdAt, beforeSnapshot:
+        change.event?.reason === 'project_fact_sensitive_retraction' ? null : doc.facts, afterSnapshot: next.facts,
       ...(lift && revoked ? { liftedSuppressions: lifted } : {}),
       suppressionIds, revokedSuppressions: revoked, undoneEntryId: change.undo?.id ?? null,
     }
@@ -130,6 +131,7 @@ export function factUndoState(doc: StoredProjectFactDoc, history: MemoryJournalE
 export function restoreFacts(doc: StoredProjectFactDoc, history: MemoryJournalEntry[], targetId?: string) {
   const latest = latestAction(history)
   const head = history[0]
+  if (latest?.beforeSnapshot === null) conflict('敏感撤回不能通过撤销恢复。')
   const gap = '撤销流水存在缺口或目标已改变，请核实原记录。'
   if (!head || !latest || !targetId || latest.id !== targetId ||
       !Array.isArray(latest.beforeSnapshot) || !Array.isArray(latest.afterSnapshot) ||

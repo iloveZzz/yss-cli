@@ -5,11 +5,13 @@ import type { BotSearchHit } from './types.js'
 
 export type SearchDocument = Omit<BotSearchHit, 'snippet'> & {
   body: string
+  aliases?: string[]
   terms?: string[]
   pathPrefixes?: string[]
   revision?: string | number | null
   verifiedAt?: string
   memoryId?: string
+  confirmedForDesktop?: boolean
   decision?: boolean
   localFact?: boolean
   card?: boolean
@@ -131,6 +133,17 @@ export class LocalSearchIndex {
   close() { this.db?.close() }
 
   get(id: string) { return this.entries.get(id) }
+
+  memoryRows() {
+    return [...this.entries.values()].filter(row => row.memoryBaseline)
+  }
+
+  approvedMemory(projectId: string) {
+    return [...this.entries.values()].filter(doc => doc.projectId === projectId &&
+      doc.confirmedForDesktop && !doc.repoPath && !doc.blockedForModel &&
+      ((doc.type === 'project_fact' && doc.id.startsWith('fact:')) ||
+       (doc.type === 'personal_memory' && !!doc.memoryId && !!doc.assistantId)))
+  }
 
   /** Diff one source row, including deletions from array-valued options and fact documents. */
   replace(group: string, docs: SearchDocument[]) {

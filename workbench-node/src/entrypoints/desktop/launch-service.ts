@@ -16,6 +16,8 @@ export async function launchService(
     ...process.env,
     ...cuaEnv,
   }
+  if (process.platform === 'darwin' && process.arch === 'arm64')
+    environment.YSS_CLAUDE_MEM_RUNTIME = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(),'runtime'), 'claude-mem')
   delete environment.NODE_OPTIONS
   delete environment.NODE_PATH
   delete environment.ELECTRON_RUN_AS_NODE

@@ -180,6 +180,9 @@ export class TeamDevice {
 
   configured() { return !!connection(this.directory, false) }
 
+  /** Local, opaque binding. Never forward the underlying team credentials to a search process. */
+  memoryIdentity() { return sha256(connection(this.directory, false)?.directory ?? 'local') }
+
   private check(client: Connection) {
     if (connection(this.directory, false)?.directory !== client.directory) {
       throw new WorkbenchError('FORBIDDEN', '团队账号已切换，请重新读取。', 403)

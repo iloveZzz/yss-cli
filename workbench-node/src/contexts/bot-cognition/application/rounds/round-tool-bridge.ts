@@ -265,6 +265,8 @@ export async function startRoundEditServer(input: {
         specGovernance: ctx.specGovernance,
         store: ctx.store,
         searchService: ctx.botSearch,
+        desktopSearch: params.allowDesktopMemory,
+        originalPrompt: params.rawPrompt,
         conversationId: convId, assistantId, matterId: params.matterId, ignoredMemoryIds: params.ignoredMemoryIds,
         scope: params.isChannel && params.channelId
           ? { kind: 'channel', channelId: params.channelId, projectId: params.boundProjectId }
@@ -274,6 +276,14 @@ export async function startRoundEditServer(input: {
         readBundleSkill: ctx.bundleProfiles
           ? (profile, skill, reference) => ctx.bundleProfiles!.readBundleSkill(profile, skill, reference)
           : undefined,
+        onMemoryRead: (type, item) => {
+          // Track dynamically retrieved items even when prompt assembly skipped them.
+          // Session comparisons use the same content-free digest as usedBaseline.
+          const seen = type === 'project_fact' ? params.seenProjectFacts : params.seenMemories
+          const index = seen.findIndex(old => old.id === item.id)
+          if (index < 0) seen.push(item)
+          else seen[index] = item
+        },
         onSkillRead: (skillId) => {
           readSkillsInTurn.add(skillId)
           ctx.contextSync?.recordSkillRead(convId, skillId)

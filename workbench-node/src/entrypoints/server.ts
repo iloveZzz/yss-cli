@@ -114,6 +114,27 @@ export async function startServer(
     store.close()
     throw error
   }
+  if (options.sourceKind === 'desktop' && process.platform === 'darwin' && process.arch === 'arm64') {
+    const runtime = process.env.YSS_CLAUDE_MEM_RUNTIME ?? join(process.execPath,'..','..','claude-mem')
+    try {
+      const close = services.botSearch.attachDesktop(store.directory,runtime,async pid => {
+        const team = services.teamBridge.team
+        const ids = services.deliveryRepo.teamIdsForProject(pid)
+        const identity = team.memoryIdentity()
+        let account = ''
+        if (ids.length) {
+          const access = await team.projects()
+          if (access.freshness !== 'online' || access.value.delegatedBy || !access.value.accountId ||
+              team.memoryIdentity() !== identity || services.deliveryRepo.teamIdsForProject(pid).join() !== ids.join() ||
+              !ids.every(id => access.value.items.some(item => item.id === id && item.permissions.includes('view'))))
+            throw new Error('Project unavailable')
+          account = access.value.accountId
+        }
+        return JSON.stringify([store.databaseId,identity,account,ids])
+      })
+      lifetime.add('claude-mem', close)
+    } catch { console.warn('无法读取本机增强检索设置，已保留原搜索。') }
+  }
   const sessionPath = join(store.directory, sessionFile)
   const dshNotificationId = newId()
   const app = express()

@@ -79,6 +79,13 @@ export function reviewMemories(options: StoredOptions, change: Review, assertPro
       sourceRefs: [...Array.isArray(prev?.sourceRefs) ? prev.sourceRefs : [], ref],
       ...(targetId ? { supersedes: targetId } : {}),
     }
+    if (!batch && (change.sensitiveRetraction || prev?.state === 'saved' &&
+        (prev.scope !== scope || prev.projectId !== projectId))) {
+      row.aliases = []
+      row.pathPrefixes = []
+      row.sourceRefs = [ref]
+      delete row.supersedes
+    }
     delete row.intent
     delete row.proposalKey
     delete row.pendingReplacement

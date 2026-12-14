@@ -637,6 +637,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         pendingProjectFacts.push({
           projectId: doc.projectId, projectName: projectNames.get(doc.projectId) ?? doc.projectId,
           factId: fact.id, text: fact.text, topic: fact.topic,
+          experience:!!fact.experience,replacementReason:fact.replacementReason,
           revision: typeof doc.revision === 'number' ? doc.revision : 0,
           updatedAt: fact.updatedAt,
         })

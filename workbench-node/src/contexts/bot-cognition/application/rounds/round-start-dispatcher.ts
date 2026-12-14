@@ -685,6 +685,9 @@ export async function startRound(
         const waiters = new Map<string, RoundWaiter>()
         const nextRoundCount = rounds.length + 1
         const runPromise = executeRound(ctx, {
+          allowDesktopMemory: !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
+            !matter && !internal?.matterId &&
+            !isDelegationRun && !isDelegationWakeup && !internal?.delegation && !internal?.matterContinuation,
           matterId: matter?.id, matterExpert: matter?.expert, assignedIds: matter?.assignedIds,
           matterManualSummary: matter?.manualSummary, invitedId: internal?.matterContinuation?.expertId,
           receivingSummary: !!internal?.delegationWakeup,

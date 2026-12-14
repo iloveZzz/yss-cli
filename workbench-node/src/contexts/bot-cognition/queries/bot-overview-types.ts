@@ -146,6 +146,8 @@ export interface BotOverviewSnapshot {
       updatedAt: string
     }>
     projectFacts: Array<{
+      experience?: boolean
+      replacementReason?: string
       projectId: string
       projectName: string
       factId: string

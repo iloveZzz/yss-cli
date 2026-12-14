@@ -177,6 +177,13 @@ export class SearchSources {
     this.current!.replace('decisions', decisionDocuments(records, this.current!))
   }
 
+  governanceRows(pid:string, assistant?:string) {
+    const items = assistant ? this.directory.find('botAssistantOptions',assistant)?.memories :
+      this.memory.find('botProjectFact',pid)?.facts
+    return Array.isArray(items) ? items.map(row).filter(r=>assistant ? r.projectId===pid && r.scope==='project' :
+      r.projectId == null || r.projectId===pid) : []
+  }
+
   private options(id: string) {
     const assistant = this.assistants.get(id)
     const options = assistant && !assistant.archived ? this.directory.find('botAssistantOptions', id) : null

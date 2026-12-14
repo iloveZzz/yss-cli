@@ -5,7 +5,28 @@ export type BotSearchRecordType =
   | 'personal_memory'
   | 'project_fact'
 
+export type MemoryMatch = 'exact' | 'semantic' | 'both' | 'related'
+export type MemoryCandidate = { source:Exclude<MemoryMatch,'related'>; distance:number; rank:number }
+export type ResultGroup = 'primary' | 'related'
+export type MemoryTrace = {
+  state:'used'|'discarded'|'unavailable'|'excluded'|'off'|'unsafe'
+  additional?:boolean
+  primary?:number
+  literal?:number
+  original:number
+  enhanced:number
+  semantic:number
+  related?:number
+}
+
 export interface BotSearchQuery {
+  /** Trusted callers only. Never populated from a request body or model arguments. */
+  desktopSearch?: boolean
+  group?: ResultGroup
+  experienceOnly?: boolean
+  logicalId?: string
+  roundKey?: string
+  originalPrompt?: string
   q: string
   projectId?: string
   assistantId?: string
@@ -36,6 +57,15 @@ export interface BotSearchQuery {
 }
 
 export interface BotSearchHit {
+  experience?: import('../../domain/experience.js').Experience
+  evolution?: { revision:number; updatedAt:string; reason?:string; source?:string; prior?:boolean }[]
+  /** Only the scoped tool receives a digest for session invalidation, never the full text. */
+  memoryBaseline?: import('../bot-context-sync.js').SeenBaselineItem
+  relevance?: ResultGroup
+  matchReasons?: string[]
+  evidence?: string
+  memoryMatch?:MemoryMatch
+  original?:boolean
   sourceVersion?: string
   active?: boolean
   referenceable?: boolean
@@ -54,6 +84,13 @@ export interface BotSearchHit {
 }
 
 export interface BotSearchResponse {
+  primaryTotal?: number
+  relatedTotal?: number
+  feedbackId?: string
+  /** In-process tool accounting only. Never populated for HTTP searches. */
+  toolCandidates?: ReadonlySet<string>
+  selectSource?: (fingerprint:string)=>string | undefined
+  memoryTrace?:MemoryTrace
   query: string
   total: number
   hits: BotSearchHit[]

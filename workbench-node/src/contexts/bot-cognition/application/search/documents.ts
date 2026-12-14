@@ -2,7 +2,8 @@ import { historicalJob, recordedJob, terminalJobStatus } from '../../../../kerne
 import { sha256 } from '../../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
 import { asDeliveryTask } from '../../../delivery-autonomy/index.js'
-import { isActiveFact, isActiveMemory, sameProject, withPendingConflicts } from '../../domain/memory-policy.js'
+import { experienceSchema, experienceText } from '../../domain/experience.js'
+import { isActiveFact, isActiveMemory, safeFields, sameProject, withPendingConflicts } from '../../domain/memory-policy.js'
 import { assertNoMemorySecrets } from '../../domain/bot-memory-security.js'
 import type { StoredEpisodicLog } from '../../infrastructure/bot-episodic-log.js'
 import type { SearchDocument } from './local-index.js'
@@ -115,13 +116,46 @@ export function memoryDocuments(items: ModelRow[], ownerId: string, name: string
     if (personal ? !isActiveMemory(m) : !isActiveFact(m) || (m.projectId != null && m.projectId !== ownerId)) continue
     const refs = Array.isArray(m.sourceRefs) ? m.sourceRefs.map(row) : []
     try { assertNoMemorySecrets('search-source', JSON.stringify(refs)) } catch { continue }
+    let experience
+    if (m.experience) {
+      const parsed = experienceSchema.safeParse(m.experience)
+      if (personal || !parsed.success || !parsed.data.proof || !parsed.data.evidence || m.reviewStatus !== 'confirmed') continue
+      try { if (experienceText(parsed.data) !== m.text) continue } catch { continue }
+      experience = parsed.data
+    }
     const topic = str(m.topic) ?? '默认'
+    const revision = Number(m.revision ?? 1)
+    // Follow only reciprocal, confirmed links within this owner's authorized source.
+    // No historical text, excerpts or conversation identifiers are copied into the search index.
+    const evolution: NonNullable<SearchDocument['evolution']> = []
+    const seen = new Set<string>()
+    let node: ModelRow | undefined = m
+    while (node && !seen.has(String(node.id))) {
+      seen.add(String(node.id))
+      const sources = Array.isArray(node.sourceRefs) ? node.sourceRefs.map(row) : []
+      evolution.push({revision:Number(node.revision ?? 1),updatedAt:str(node.updatedAt) ?? '',
+        source:str(sources.at(-1)?.kind) ?? undefined, prior:node !== m,
+        reason:str(node.replacementReason) ?? undefined})
+      const parent:ModelRow | undefined = items.find(x => x.id === node?.supersedes)
+      if (!parent || parent.projectId !== m.projectId || parent.scope !== m.scope ||
+          parent.lifecycleStatus !== 'superseded' || parent.supersededBy !== node.id ||
+          parent.state !== 'saved' || !safeFields(parent)) break
+      node = parent
+    }
     docs.push({
+      evolution, experience,
       ...blank,
       id: (personal ? 'memory:' : 'fact:') + ownerId + ':' + String(m.id),
       type: personal ? 'personal_memory' : 'project_fact',
-      title: (personal ? '个人记忆 · ' : '项目共享事实 · ') + name + '（' + topic + '）',
+      memoryBaseline: {
+        id: String(m.id), topic, text: '', revision, pinned: m.pinned !== false,
+        digest: sha256(JSON.stringify([m.text, topic, revision])),
+      },
+      confirmedForDesktop: m.reviewStatus === 'confirmed' &&
+        (personal ? m.scope === 'project' : m.scope === 'project_shared' && m.projectId === ownerId),
+      title: experience?.title ?? (personal ? '个人记忆 · ' : '项目共享事实 · ') + name + '（' + topic + '）',
       body: '[' + topic + '] ' + String(m.text),
+      aliases: strings(m.aliases),
       terms: [...strings(m.aliases), ...strings(m.keywords)], pathPrefixes: strings(m.pathPrefixes),
       projectId: personal ? str(m.projectId) : ownerId, assistantId: personal ? ownerId : null,
       conversationId: personal ? str(m.conversationId) ?? str(refs[0]?.conversationId) : str(m.sourceConversationId),

@@ -31,10 +31,13 @@ export interface StoredProjectFact {
   reviewStatus?: 'pending' | 'confirmed' | 'recheck'
   lifecycleStatus?: 'active' | 'archived' | 'superseded' | 'forgotten'
   category?: 'decision' | 'fact'
+  experience?: import('./experience.js').Experience
   validFrom?: string
   validUntil?: string
   lastVerifiedAt?: string
   supersedes?: string
+  replacementReason?: string
+  conflictCandidate?: string
   supersededBy?: string
   id: string
   projectId: string

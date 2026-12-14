@@ -512,6 +512,13 @@ const {
     if (!wideSettings.value) settingsOpen.value = false
   },
 })
+// 路径仅用于辨认同名工程，仍以总览返回的可见工程为准。
+const overviewProjects = computed(() => {
+  const projects = overviewSnapshot.value?.projects ?? []
+  if (dshReadOnlyView.value) return projects
+  const paths = new Map(catalog.value?.projects.map(project => [project.id, project.rootPath]))
+  return projects.map(project => ({ ...project, rootPath: paths.get(project.id) }))
+})
 const conv = computed(() => view.value?.conversation)
 const unreviewedRounds = computed(() => new Set(view.value?.unreviewedRoundIds))
 
@@ -2892,7 +2899,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         :total-attention="overviewTotalAttention"
         :matter-count="matters.unfinished.length"
         :bots="overviewSnapshot?.bots ?? []" :assistants="assistantsById"
-        :projects="overviewSnapshot?.projects ?? []"
+        :projects="overviewProjects"
         :loading="overviewLoading"
         :error="overviewError"
         :stale="overviewStale"

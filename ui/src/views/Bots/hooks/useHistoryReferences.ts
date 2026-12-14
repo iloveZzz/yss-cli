@@ -1,6 +1,7 @@
-import { computed, shallowRef, watch } from 'vue'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { errorMessage } from '@/services/workbench'
-import { previewHistoryReferences, type BotHistoryHit, type BotHistoryKind, type BotComposerReference } from '@/services/workbench-bots'
+import { checkHistoryReferences, validateBotSearch, previewHistoryReferences, type BotHistoryHit, type BotHistoryKind, type BotComposerReference } from '@/services/workbench-bots'
 
 type Source = 'assistant' | BotHistoryKind | 'ignore_memory'
 const tabs = [
@@ -40,9 +41,52 @@ export function useHistoryReferences(props: {
   const sizeKey = (ref: Extract<BotComposerReference, { kind: 'history' }>) => JSON.stringify([ref.id, ref.fingerprint, ref.query])
   const knownBytes = computed(() => selected.value.reduce((sum, item) => sum + (sizes.get(sizeKey(item)) ?? 0), 0))
 
+  let proof: {pid:string; version:string} | undefined
+  let verifying = 0
+  const checked = shallowRef(new Set<string>())
+  const hidden = shallowRef(false)
+  async function validate(mask = true) {
+    const cid = props.conversationId, list = selected.value, receipt = proof
+    const seq = ++verifying
+    if (mask) {
+      checked.value = new Set()
+      hidden.value = true
+    }
+    if (!cid || document.hidden || (!list.length && !receipt)) return
+    const signal = AbortSignal.timeout(3000)
+    const [result, picked] = await Promise.all([
+      receipt ? validateBotSearch(receipt.pid,'',receipt.version,false,signal).catch(()=>null) : null,
+      list.length ? checkHistoryReferences(cid,list,signal).catch(()=>null) : null,
+    ])
+    if (seq!==verifying || props.conversationId!==cid || document.hidden) return
+    checked.value = new Set(list.filter((_,i)=>picked?.valid[i]).map(sizeKey))
+    if (receipt && receipt===proof && !result?.valid[0]) {
+      hits.value = []
+      proof = undefined
+      failure.value = '资料或权限已变化，请重新选择。'
+    }
+    hidden.value = false
+  }
+  function referenceTitle(item:BotComposerReference) {
+    if (item.kind!=='history') return item.name
+    return checked.value.has(sizeKey(item)) ? item.name : '待核验的历史引用'
+  }
+  function refresh() { void validate() }
+  watch([selected,()=>props.conversationId],refresh,{immediate:true,flush:'sync'})
+  useRealtimeTopic('bots:overview',refresh,{includeResync:true})
+  const interval = setInterval(()=>{ if (!document.hidden && !hidden.value && (proof || selected.value.length)) void validate(false) },2000)
+  window.addEventListener('focus',refresh)
+  document.addEventListener('visibilitychange',refresh)
+  onScopeDispose(()=>{
+    verifying++
+    clearInterval(interval)
+    window.removeEventListener('focus',refresh)
+    document.removeEventListener('visibilitychange',refresh)
+  })
   watch(shortcut, kind => { if (kind && props.conversationId) source.value = kind })
   watch(mention, value => { if (value === undefined) source.value = 'assistant' })
   watch([() => props.conversationId, source, term, () => mention() !== undefined, () => props.projectId, () => selected.value.length], ([id, kind, q, open], _, cleanup) => {
+    proof = undefined
     hits.value = []
     failure.value = ''
     loading.value = false
@@ -52,7 +96,10 @@ export function useHistoryReferences(props: {
     const timer = setTimeout(async () => {
       try {
         const res = await previewHistoryReferences(id, q, kind, controller.signal)
-        if (!controller.signal.aborted) hits.value = res.hits
+        if (controller.signal.aborted) return
+        proof = {pid:res.projectId || '',version:res.scopeVersion}
+        hits.value = res.hits
+        await validate()
       } catch (err) {
         if (!controller.signal.aborted) failure.value = errorMessage(err)
       } finally {
@@ -80,5 +127,5 @@ export function useHistoryReferences(props: {
     const position = tabs.findIndex(tab => tab.kind === source.value)
     source.value = tabs[(position + direction + tabs.length) % tabs.length]!.kind
   }
-  return { tabs, source, label, term, history, selected, hits, loading, failure, remember, step }
+  return { tabs, source, label, term, history, selected, hits:computed(()=>hidden.value ? [] : hits.value), referenceTitle, loading, failure, remember, step }
 }

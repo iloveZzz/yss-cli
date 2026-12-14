@@ -1,3 +1,4 @@
+import { experienceSchema, experienceText, type Experience } from '../domain/experience.js'
 import { recallTopics } from '../domain/memory-recall.js'
 import { isActiveFact, type MemorySource } from '../domain/memory-policy.js'
 import { z } from 'zod'
@@ -42,6 +43,10 @@ export interface MemoryBudgetSnapshot {
 }
 
 const createOrUpdateFactSchema = z.object({
+  experience: experienceSchema.optional(),
+  confirmExperience: z.boolean().optional(),
+  supersedes: opaqueId.optional(),
+  replacementReason: z.string().trim().min(1).max(240).optional(),
   expectedRevision: z.number().int().nonnegative().optional(),
   id: z.string().min(1).max(128).optional(),
   topic: z.string().trim().min(1).max(64).optional().default('默认'),
@@ -388,7 +393,7 @@ export class BotMemoryFactsService {
       doc: { ...doc, facts },
       budget: computeMemoryBudget(residentTexts),
       ...factUndoState(doc, history),
-      journal: history.slice(0, 30),
+      journal: history.slice(0, 30).map(item => ({...item,beforeSnapshot:null,afterSnapshot:null})),
       suppressionCount: this.listSuppressions('project_fact', pid).length,
     }
   }
@@ -427,7 +432,7 @@ export class BotMemoryFactsService {
     const proj = this.store.find('projects', pid)
     if (!proj || proj.active !== true) return { resident: [], eligible: [], docRevision: -1, topicRecalled: [], topicHitReasons: [] }
     const doc = asProjectFactDoc(this.store.extensionById(BOT_PROJECT_FACT_KIND, pid), pid)
-    const saved = doc.facts.filter(f => f.projectId === pid && isActiveFact(f))
+    const saved = doc.facts.filter(f => f.projectId === pid && !f.experience && isActiveFact(f))
     const resident = saved.filter(f => f.pinned)
     const nonResident = saved.filter(f => !f.pinned)
     const { selected: matches, usage } = recallTopics(nonResident, promptHint ?? '')
@@ -450,6 +455,7 @@ export class BotMemoryFactsService {
     sourceConversationId?: string | null
     sourceReviewId?: string | null
     sourceRefs?: MemorySource[]
+    experience?: Experience
   }, inTransaction = false): StoredProjectFact {
     const pid = identifier.parse(projectId)
     for (const field of [input.text, input.topic, ...input.aliases ?? [], ...input.pathPrefixes ?? [], ...input.sourceRefs?.map(ref => ref.excerpt) ?? []])
@@ -458,6 +464,7 @@ export class BotMemoryFactsService {
     const now = new Date().toISOString()
     const candidate: StoredProjectFact = {
       scope: 'project_shared', category: 'fact', revision: 1, reviewStatus: 'pending', lifecycleStatus: 'active',
+      ...(input.experience ? {experience:input.experience} : {}),
       sourceRefs: input.sourceRefs ?? [{ kind: 'manual', id: input.sourceReviewId ?? input.sourceConversationId ?? now }],
       id: newId(),
       projectId: pid,
@@ -523,6 +530,11 @@ export class BotMemoryFactsService {
     let savedFact: StoredProjectFact
     const nextFacts = [...doc.facts]
 
+    const existing = doc.facts[existingIdx]
+    if (existing && (existing.archived || existing.state === 'ignored' || existing.supersededBy || existing.conflictCandidate))
+      throw new WorkbenchError('CONFLICT','事实已退出使用或正在核对冲突。',409)
+    if (input.supersedes && existing && existing.supersedes !== input.supersedes)
+      throw new WorkbenchError('CONFLICT','请从现行结论创建新的替代提案。',409)
     if (existingIdx >= 0) {
       const prev = doc.facts[existingIdx]!
       action = prev.state === 'candidate' && input.state === 'saved' ? 'confirm' : 'edit'
@@ -568,7 +580,69 @@ export class BotMemoryFactsService {
       sourceRefs: [...savedFact.sourceRefs ?? [], { kind: 'manual', id: savedFact.id + '/' + (doc.revision + 1) }],
       ...(input.state === 'saved' ? { lastVerifiedAt: now, validFrom: now } : {}),
     })
-    const residentTexts = nextFacts.filter(f => f.state === 'saved' && f.pinned && !f.archived).map(f => f.text)
+    const experience = input.experience ?? existing?.experience
+    if (experience && input.state !== 'ignored') {
+      if (existing?.locked) throw new WorkbenchError('CONFLICT','请先解锁该事实。',409)
+      if (input.state === 'saved') {
+        if (!input.confirmExperience || !input.experience || existing?.state !== 'candidate' && !existing?.experience)
+          throw new WorkbenchError('CONFLICT','请在「治理与协同工具 → 项目事实与全文检索」选择「核对经验」，补充依据后确认。',409)
+        if (experience.proof === 'acceptance') {
+          const ref = existing?.sourceRefs?.find(r => r.kind === 'delivery')
+          const task = ref && this.resolveDocument?.('delivery',ref.id)
+          const last = Array.isArray(task?.scopes) ? task.scopes.at(-1) : null
+          const receipt = Array.isArray(task?.receipts) && task.receipts.filter(r =>
+            r.frozen?.revision === last?.revision).at(-1)
+          if (!last || last.implement?.projectId !== pid || !receipt || receipt.passed !== true)
+            throw new WorkbenchError('CONFLICT','当前工程没有可核验的通过记录，请补充人工验证依据。',409)
+          experience.evidence = 'YSS 人工验收通过 · v'+last.revision
+        } else {
+          experience.proof = 'manual'
+          if (!experience.evidence?.trim()) throw new WorkbenchError('INVALID_INPUT','请补充人工验证依据。',400)
+        }
+      }
+      savedFact.text = experienceText(experience)
+      savedFact.experience = experience
+      savedFact.pinned = false
+    }
+    const targetId = existing?.state === 'candidate' ? existing.supersedes : !existing ? input.supersedes : undefined
+    if (targetId) {
+      if (!existing && input.state !== 'candidate')
+        throw new WorkbenchError('CONFLICT','请先提交替代提案，核对后再确认。',409)
+      if (input.state === 'ignored' || input.sensitiveRetraction)
+        throw new WorkbenchError('CONFLICT','请通过驳回入口终止替代提案。',409)
+      const at = doc.facts.findIndex(f => f.id === targetId)
+      const old = doc.facts[at]
+      const reason = existing?.replacementReason ?? input.replacementReason
+      if (!reason || input.expectedRevision === undefined || !old || old.projectId !== pid ||
+          old.id === savedFact.id || old.locked || old.supersededBy ||
+          (old.conflictCandidate && old.conflictCandidate !== savedFact.id) ||
+          !isActiveFact(old.conflictCandidate ? {...old, reviewStatus:'confirmed'} : old))
+        throw new WorkbenchError('CONFLICT','请核对替代理由、目标版本、工程和锁定状态。',409)
+      assertNoStructuredSecrets('replacement-reason',reason)
+      const seen = new Set([savedFact.id])
+      for (let node: StoredProjectFact | undefined = old; node; ) {
+        if (seen.has(node.id)) throw new WorkbenchError('CONFLICT','替代关系不能形成循环。',409)
+        seen.add(node.id)
+        const previousId: string | undefined = node.supersedes
+        node = previousId ? doc.facts.find(f => f.id === previousId) : undefined
+      }
+      savedFact.supersedes = targetId
+      savedFact.replacementReason = reason
+      nextFacts[at] = { ...old, updatedAt: now, revision:(old.revision ?? 0)+1,
+        ...(input.state === 'candidate'
+          ? {reviewStatus:'recheck' as const, conflictCandidate:savedFact.id}
+          : {reviewStatus:'confirmed' as const, conflictCandidate:undefined, supersededBy:savedFact.id,
+             lifecycleStatus:'superseded' as const, archived:true, pinned:false, validUntil:now}) }
+    }
+    if (input.sensitiveRetraction) {
+      savedFact.aliases = []
+      savedFact.pathPrefixes = []
+      delete savedFact.supersedes
+      delete savedFact.replacementReason
+      savedFact.sourceRefs = [{kind:'manual',id:savedFact.id+'/'+(doc.revision+1)}]
+      savedFact.sourceConversationId = savedFact.sourceReviewId = null
+    }
+    const residentTexts = nextFacts.filter(f => isActiveFact(f) && f.pinned).map(f => f.text)
     const budget = computeMemoryBudget(residentTexts)
     if (budget.exceeded && savedFact.state === 'saved' && savedFact.pinned && !savedFact.archived) {
       throw new WorkbenchError(
@@ -587,14 +661,14 @@ export class BotMemoryFactsService {
     const summary = `${action === 'confirm' ? '确认入库' : action === 'edit' ? '编辑' : '新增'}项目事实（${savedFact.topic}）`
     // FR-02.3 / CM-Q11: explicit sensitiveRetraction checkbox triggers Category B; regular create/edit/toggle uses Category A.
     const previous = doc.facts[existingIdx]
-    const syncCategory = previous?.state === 'saved' && !previous.archived &&
-      (input.sensitiveRetraction || savedFact.state !== 'saved') ? 'B' : 'A'
+    const syncCategory = targetId || (previous?.state === 'saved' && !previous.archived &&
+      (input.sensitiveRetraction || savedFact.state !== 'saved')) ? 'B' : 'A'
     commitFactChange(this.store, doc, nextDoc, {
       action, summary, ttlDays: SUPPRESSION_TTL_DAYS, protect: this.protect,
       lift: savedFact.state === 'saved' && action !== 'edit' ? savedFact.text : undefined,
       suppress: savedFact.state === 'ignored' ? [previous?.text ?? savedFact.text] : [],
       event: { projectId: pid, category: syncCategory, summary,
-        reason: syncCategory === 'B' ? 'project_fact_sensitive_retraction' : `project_fact_${action}` },
+        reason: input.sensitiveRetraction ? 'project_fact_sensitive_retraction' : targetId ? 'project_fact_replacement' : `project_fact_${action}` },
     })
     this.onChanged?.()
     return { doc: nextDoc, fact: savedFact, budget, syncCategory }
@@ -658,11 +732,19 @@ export class BotMemoryFactsService {
     if (idx < 0) throw new WorkbenchError('NOT_FOUND', '未找到指定的项目共享事实。', 404)
 
     const targetFact = doc.facts[idx]!
+    if (targetFact.conflictCandidate) throw new WorkbenchError('CONFLICT','请先核对或驳回替代提案。',409)
     if (mode === 'reject' && targetFact.state !== 'candidate')
       throw new WorkbenchError('CONFLICT', '仅可拒绝待审候选。', 409)
     const wasActiveSaved = targetFact.state === 'saved' && !targetFact.archived
     const now = new Date().toISOString()
     const nextFacts = [...doc.facts]
+    if (targetFact.state === 'candidate' && targetFact.supersedes) {
+      const at = nextFacts.findIndex(row => row.id === targetFact.supersedes && row.conflictCandidate === targetFact.id)
+      if (at >= 0) {
+        const old = nextFacts[at]!
+        nextFacts[at] = {...old,conflictCandidate:undefined,reviewStatus:'confirmed',revision:(old.revision ?? 0)+1,updatedAt:now}
+      }
+    }
     if (mode === 'delete') {
       nextFacts.splice(idx, 1)
     } else if (mode === 'reject') {

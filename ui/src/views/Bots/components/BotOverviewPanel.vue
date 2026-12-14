@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, useTemplateRef } from 'vue'
+import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Archive, ArchiveRestore, ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitBranch, GitMerge, Inbox, ListTodo, RotateCcw, SlidersHorizontal, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -46,7 +46,7 @@ const props = defineProps<{
   matterCount?: number
   assistants: ReadonlyMap<string, Assistant>
   bots: BotOverviewSnapshot['bots']
-  projects: Array<{ id: string; name: string }>
+  projects: Array<{ id: string; name: string; rootPath?: string }>
   loading: boolean
   error: string
   stale: boolean
@@ -58,6 +58,8 @@ const overviewAvatars = computed(() => new Map(props.bots.map(bot => [bot.id, bo
 const filters = defineModel<OverviewFilters>('filters', { required: true })
 const triageOpen = defineModel<boolean>('triageOpen', { required: true })
 const iterationDrawerOpen = defineModel<boolean>('iterationDrawerOpen', { default: false })
+const proposalTarget = ref<{projectId:string;factId:string}>()
+watch(iterationDrawerOpen,open=>{ if (!open) proposalTarget.value = undefined })
 
 const emit = defineEmits<{
   open: [target: BotOverviewTarget, trigger: string, section?: BotOverviewSection]
@@ -679,9 +681,12 @@ defineExpose({ readScroll, focusPosition })
                 <div class="min-w-0">
                   <strong>项目共享事实 · {{ f.projectName }}（{{ f.topic }}）</strong>
                   <p class="muted text-xs">{{ f.text }}</p>
+                  <p v-if="f.replacementReason" class="muted text-xs">替代理由 · {{ f.replacementReason }}</p>
                 </div>
                 <div v-if="!readOnly" class="flex gap-1.5">
-                  <Button type="button" size="sm" variant="outline" :disabled="proposalBusy" @click="handleProposalFact(f, 'confirm')">确认入库</Button>
+                  <Button v-if="f.experience || f.replacementReason" size="sm" variant="outline" :disabled="proposalBusy"
+                    @click="proposalTarget={projectId:f.projectId,factId:f.factId}; iterationDrawerOpen=true">{{ f.experience ? '核对经验' : '核对替代' }}</Button>
+                  <Button v-else type="button" size="sm" variant="outline" :disabled="proposalBusy" @click="handleProposalFact(f, 'confirm')">确认入库</Button>
                   <Button type="button" size="sm" variant="ghost" :disabled="proposalBusy" @click="handleProposalFact(f, 'reject')">拒绝</Button>
                 </div>
               </li>
@@ -933,16 +938,17 @@ defineExpose({ readScroll, focusPosition })
     </Dialog>
 
     <Sheet v-model:open="iterationDrawerOpen">
-      <SheetContent side="right" class="flex w-full flex-col gap-0 p-0 sm:max-w-[780px]">
-        <SheetHeader class="border-b border-border px-5 py-4 text-start">
+      <SheetContent side="right" class="iteration-drawer flex w-full flex-col gap-0 p-0 sm:max-w-[780px]">
+        <SheetHeader class="border-b border-border py-4 pr-12 pl-4 text-start">
           <SheetTitle class="text-base font-semibold">治理与协同工具</SheetTitle>
           <SheetDescription class="text-xs">
-            Wave 3 闭环与基线、轻量盯盘、队列协同复核与项目事实全文检索
+            闭环与基线、轻量盯盘、协同复核、项目事实与全文检索、记忆治理
           </SheetDescription>
         </SheetHeader>
-        <div class="flex-1 overflow-y-auto p-5">
+        <div class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-2.5 md:p-4">
           <BotIterationWorkspace
             v-if="iterationDrawerOpen"
+            :proposal-target="proposalTarget"
             :assistants="assistants"
             :projects="projects"
             :bots="bots"
@@ -955,3 +961,19 @@ defineExpose({ readScroll, focusPosition })
     </Sheet>
   </div>
 </template>
+
+<style>
+@media (width < 720px), (pointer: coarse) {
+  .iteration-drawer .bot-ui-tab,
+  .iteration-drawer > button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .iteration-drawer > button {
+    display: grid;
+    place-items: center;
+    top: 4px;
+    right: 4px;
+  }
+}
+</style>

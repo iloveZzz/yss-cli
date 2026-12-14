@@ -47,7 +47,7 @@ const index = shallowRef(0)
 const textarea = shallowRef<HTMLTextAreaElement>()
 const limit = 20
 const isMention = computed(() => trigger.value?.character === '@' && !props.channel && !!props.conversationId)
-const { tabs, source, label: sourceLabel, term, history, selected: historyRefs, hits, loading, failure, remember, step } =
+const { tabs, source, label: sourceLabel, term, history, selected: historyRefs, hits, referenceTitle, loading, failure, remember, step } =
   useHistoryReferences(props, () => isMention.value ? trigger.value?.query : undefined)
 const label = computed(() => trigger.value?.character === '$' ? '技能' : isMention.value ? sourceLabel.value : '助手')
 watch(source, () => { index.value = 0 })
@@ -224,8 +224,9 @@ function handlePaste(event: ClipboardEvent) {
       <div v-if="references.length" class="bot-composer-chips" aria-label="本轮引用">
         <span v-for="reference in references" :key="reference.kind + ':' + reference.id" class="bot-composer-chip">
           <component :is="icon(reference.kind)" :size="14" aria-hidden="true" />
-          <span :title="composerReferenceLabel(reference)">{{ composerReferenceLabel(reference) }}</span>
-          <button type="button" :disabled="disabled" :aria-label="'移除 ' + reference.name"
+          <span v-if="reference.kind === 'history'">{{ referenceTitle(reference) }}</span>
+          <span v-else :title="composerReferenceLabel(reference)">{{ composerReferenceLabel(reference) }}</span>
+          <button type="button" :disabled="disabled" :aria-label="'移除 ' + referenceTitle(reference)"
             @click="emit('references', text, references.filter(item => item !== reference)); textarea?.focus()">
             <X :size="14" aria-hidden="true" />
           </button>

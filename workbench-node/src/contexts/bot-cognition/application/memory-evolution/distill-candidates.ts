@@ -53,6 +53,10 @@ export function writeDistillCandidates(
     const refs = [...new Set(cand.sourceNumbers)].map(number => src.material.references.get(number))
     if (!refs.every((r): r is MemorySource => !!r)) { invalidSourceCount++; continue }
     if (!cleanMaterial(refs)) { blockedSecretCount++; continue }
+    if (cand.experience && (cand.layer !== 'project_fact' || !cleanMaterial(cand.experience))) {
+      blockedSecretCount++
+      continue
+    }
     const { text, topic, aliases, pathPrefixes } = cand
     const transientFormat = /只(?:答|输出|回答|回复)|不(?:要|得)?调用工具|禁止调用工具/
     const durable = /长期|固定|一直|以后|后续|今后|总是|始终|偏好|习惯|每次|记住|默认|约定/
@@ -101,7 +105,7 @@ export function writeDistillCandidates(
         continue
       }
       const candidate = deps.memoryFacts.proposeCandidateFact(projectId, {
-        text, topic, aliases, pathPrefixes, sourceConversationId: conversationId,
+        text, topic, aliases, pathPrefixes, experience:cand.experience, sourceConversationId: conversationId,
         sourceReviewId: run.targetKind === 'cognitive_review' ? run.targetId : null, sourceRefs: refs,
       }, true)
       existingFacts.add(fp)

@@ -363,6 +363,9 @@ export function finalizeRound(
         },
       ],
     })
+    if (finalStatus === 'completed' && params.boundProjectId && !ctx.contextSync?.isConversationInvalidated(convId))
+      void ctx.botSearch?.completeMemoryAnswer(convId+':'+jobId,finalReplyText,params.boundProjectId,
+        params.isChannel ? undefined : assistantId)
     if (hasUnconsumedSteers) {
       ctx.onUnconsumedSteers?.(drainedSteers)
     }

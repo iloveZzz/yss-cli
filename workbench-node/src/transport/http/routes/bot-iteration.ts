@@ -1,5 +1,7 @@
 import { registerBotQueuedNotesRoutes } from './bot-queued-notes.js'
 import { checkProjectAccess } from '../project-access.js'
+import type { Request } from 'express'
+import { randomUUID } from 'node:crypto'
 import type { Express } from 'express'
 import { extractActor, registerBotHandoffRoutes } from './bot-handoff.js'
 import { loadRepoProjectFacts } from '../../../contexts/bot-cognition/index.js'
@@ -319,7 +321,88 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
   }))
 
   // === FR-06.3: Local Cross-Session Full-Text Search ===
-  app.get('/api/bots/search', (request, response) => {
+  const memoryControl = ctx.localRead(async request => {
+    const view = ctx.sessionView(request.get('authorization'))
+    const actor = extractActor(request)
+    if (!view || !['owner','local'].includes(view.kind) || view.readOnly || actor.delegatedBy)
+      throw new WorkbenchError('FORBIDDEN','仅本机用户可管理增强检索。',403)
+    const pid = identifier.parse(request.params.projectId)
+    await checkProjectAccess(ctx,request,pid,'read')
+    request.res?.set('Cache-Control','no-store')
+    if (request.method === 'GET') return ctx.botSearch.memoryStatus(pid)
+    const {action,revision} = request.body ?? {}
+    if (!['enable','disable','retry','cleanup','rebuild'].includes(action) || typeof revision !== 'string')
+      throw new WorkbenchError('INVALID_INPUT','请刷新增强状态后重试。',400)
+    return ctx.botSearch.memoryStatus(pid,action,revision)
+  })
+  app.get('/api/projects/:projectId/claude-mem',memoryControl)
+  app.post('/api/projects/:projectId/claude-mem',memoryControl)
+
+  const governance = ctx.localRead(async request => {
+    const view = ctx.sessionView(request.get('authorization'))
+    const actor = extractActor(request)
+    if (!view || !['owner','local'].includes(view.kind) || view.readOnly || actor.delegatedBy)
+      throw new WorkbenchError('FORBIDDEN','仅本机用户可查看记忆治理。',403)
+    const pid = identifier.parse(request.params.projectId)
+    const input = request.method==='GET' ? request.query : request.body ?? {}
+    const assistant = input.assistantId ? identifier.parse(input.assistantId) : undefined
+    await checkProjectAccess(ctx,request,pid,'read')
+    request.res?.set('Cache-Control','no-store')
+    if (request.method==='GET') return ctx.botSearch.governance(pid,assistant)
+    if (typeof input.helpful!=='boolean' || typeof input.receipt!=='string' || input.receipt.length!==36)
+      throw new WorkbenchError('INVALID_INPUT','请从本次检索提交反馈。',400)
+    return ctx.botSearch.feedback(pid,assistant,input.receipt,input.helpful)
+  })
+  app.get('/api/projects/:projectId/memory-governance',governance)
+  app.post('/api/projects/:projectId/memory-governance/feedback',governance)
+
+  const instance = randomUUID()
+  async function searchScope(request: Request, pid?: string, assistant?: string) {
+    const actor = extractActor(request)
+    const team = ctx.teamBridge.team
+    const identity = team.memoryIdentity()
+    const ids = (pid ? [pid] : ctx.botSearch.projectIds()).filter(id =>
+      !actor.allowedProjectIds || actor.allowedProjectIds.has(id))
+    const bindings = ids.map(id => [id,ctx.deliveryRepo.teamIdsForProject(id)] as const)
+    const access = bindings.some(([,bound]) => bound.length) ? await team.projects() : null
+    if (team.memoryIdentity() !== identity) throw new WorkbenchError('CONFLICT','身份已变化，请重新检索。',409)
+    const allowed = new Set(bindings.filter(([id,bound]) =>
+      bound.join() === ctx.deliveryRepo.teamIdsForProject(id).join() &&
+      (!bound.length || access?.freshness === 'online' && !access.value.delegatedBy && access.value.accountId &&
+        bound.every(key => access.value.items.some(p => p.id === key && p.permissions.includes('view'))))
+    ).map(([id])=>id))
+    if (pid && !allowed.has(pid)) throw new WorkbenchError('FORBIDDEN','当前范围不可检索。',403)
+    ctx.assertActive()
+    const principal = JSON.stringify([instance,identity,access?.value.accountId,request.get('authorization'),actor.delegatedBy])
+    return { allowed, version: (enhanced:boolean) =>
+      ctx.botSearch.searchVersion(principal,allowed,pid,assistant,enhanced) }
+  }
+
+  app.post('/api/bots/search/evolution',ctx.localRead(async request => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!view || !['owner','local'].includes(view.kind) || view.readOnly || extractActor(request).delegatedBy)
+      throw new WorkbenchError('FORBIDDEN','当前范围不可检索。',403)
+    const {projectId,assistantId,id,version} = request.body ?? {}
+    const pid = identifier.parse(projectId)
+    await checkProjectAccess(ctx, request, pid,'read')
+    request.res?.set('Cache-Control','no-store')
+    return ctx.botSearch.evolution(String(id),String(version),pid,assistantId ? identifier.parse(assistantId) : undefined)
+  }))
+
+  app.post('/api/bots/search/validate', ctx.localRead(async request => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!view || !['owner','local'].includes(view.kind) || view.readOnly || extractActor(request).delegatedBy)
+      throw new WorkbenchError('FORBIDDEN','当前范围不可检索。',403)
+    const { projectId, assistantId, receipts } = request.body ?? {}
+    if (!Array.isArray(receipts) || receipts.length > 100) throw new WorkbenchError('INVALID_INPUT','核验范围无效。',400)
+    const scope = await searchScope(request, projectId ? identifier.parse(projectId) : undefined,
+      assistantId ? identifier.parse(assistantId) : undefined)
+    request.res?.set('Cache-Control','no-store')
+    const original = scope.version(false), enhanced = scope.version(true)
+    return { valid: receipts.map(item => item?.version === (item?.enhanced ? enhanced : original)) }
+  }))
+
+  app.get('/api/bots/search', ctx.localRead(async request => {
     const actor = extractActor(request)
     const view = ctx.sessionView(request.get('authorization'))
     const q = typeof request.query.q === 'string' ? request.query.q : ''
@@ -333,13 +416,23 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
       || rawType === 'delivery_summary'
       || rawType === 'personal_memory'
       || rawType === 'project_fact'
-      ? rawType : undefined
+      ? rawType : rawType === 'experience' ? 'project_fact' : undefined
     const since = typeof request.query.since === 'string' && request.query.since ? request.query.since : undefined
     const until = typeof request.query.until === 'string' && request.query.until ? request.query.until : undefined
     const limit = typeof request.query.limit === 'string' && request.query.limit ? Number(request.query.limit) : undefined
 
-    response.json(ctx.botSearch.search({
-      q,
+    request.res?.set('Cache-Control','no-store')
+    const desktopSearch = (view?.kind === 'owner' || view?.kind === 'local') && !view.readOnly && !actor.delegatedBy
+    const scope = desktopSearch ? await searchScope(request,projectId,assistantId) : null
+    const before = scope?.version(false)
+    const group = request.query.group
+    if (group !== undefined && group !== 'primary' && group !== 'related')
+      throw new WorkbenchError('INVALID_INPUT','请选择主要结果或相关线索。',400)
+    const result = await ctx.botSearch.searchWithMemory({
+      group,
+      logicalId:typeof request.query.queryId==='string' && /^[a-zA-Z0-9_-]{16,80}$/.test(request.query.queryId) ?
+        request.query.queryId : undefined,
+      q, desktopSearch, experienceOnly: rawType === 'experience',
       projectId,
       assistantId,
       type,
@@ -347,11 +440,35 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
       until,
       offset: typeof request.query.offset === 'string' ? Number(request.query.offset) : undefined,
       limit,
-      allowedProjectIds: actor.allowedProjectIds,
+      allowedProjectIds: scope?.allowed ?? actor.allowedProjectIds,
       dshReadOnly: Boolean(view?.kind === 'dsh' && view.readOnly),
       delegatedBy: actor.delegatedBy,
-    }))
-  })
+    })
+    if (result.denied) throw new WorkbenchError('FORBIDDEN','当前范围不可检索，请核对权限或筛选类型。',403)
+    if (scope && before !== scope.version(false)) throw new WorkbenchError('CONFLICT','资料已变化，请重新检索。',409)
+    return { ...result, scopeVersion: scope?.version(result.memoryTrace?.state === 'used') }
+  }))
+
+  app.post('/api/bots/conversations/:id/history-references/validate',ctx.localRead(async request=>{
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!view || !['owner','local'].includes(view.kind) || view.readOnly || extractActor(request).delegatedBy)
+      throw new WorkbenchError('FORBIDDEN','当前范围不可核对引用。',403)
+    const cid = opaqueId.parse(request.params.id)
+    const refs = request.body?.references
+    if (!Array.isArray(refs) || refs.length>3) throw new WorkbenchError('INVALID_INPUT','本轮最多三项历史引用。',400)
+    const conversation = ctx.bots.conversation(cid).conversation
+    const pid = (conversation.checkout as {projectId?:string}|null)?.projectId ||
+      (typeof conversation.projectId === 'string' ? conversation.projectId : undefined)
+    if (pid) await checkProjectAccess(ctx,request,pid,'read')
+    const scope = await searchScope(request,pid)
+    request.res?.set('Cache-Control','no-store')
+    return {valid:refs.map(ref=>{
+      if (!ref || typeof ref.id!=='string' || ref.id.length>512 || typeof ref.query!=='string' || ref.query.length>256 ||
+          typeof ref.fingerprint!=='string') return false
+      try { return ctx.botSearch.resolveHistoryReference(cid,ref.id,ref.query,scope.allowed).fingerprint===ref.fingerprint }
+      catch { return false }
+    })}
+  }))
 
   // === FR-03: Overview Inline Editable Proposal Cards (Strictly 3 Low-Risk Categories) ===
   app.post('/api/bots/overview/proposals/answer-question', (request, response) => {
@@ -418,9 +535,14 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
     const q = request.body?.q ?? ''
     if (!['history', 'decision', 'project_fact', 'delivery_summary'].includes(kind) || typeof q !== 'string' || q.length > 256)
       throw new WorkbenchError('INVALID_INPUT', '请核对引用类别和检索词。', 400)
-    const pid = (ctx.bots.conversation(cid).conversation.checkout as { projectId?: string } | null)?.projectId
+    const conversation = ctx.bots.conversation(cid).conversation
+    const pid = (conversation.checkout as { projectId?: string } | null)?.projectId ||
+      (typeof conversation.projectId === 'string' ? conversation.projectId : undefined)
     if (pid) await checkProjectAccess(ctx, request, pid, 'read')
-    return ctx.botSearch.historyReferences(cid, q, kind, actor.allowedProjectIds)
+    const scope = await searchScope(request,pid)
+    request.res?.set('Cache-Control','no-store')
+    return {...ctx.botSearch.historyReferences(cid, q, kind, scope.allowed),
+      projectId:pid,scopeVersion:scope.version(false)}
   }))
 
   app.post('/api/bots/overview/proposals/review-memory', ctx.localRead(async (request) => {

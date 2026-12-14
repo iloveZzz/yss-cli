@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { experienceDraft } from '../../domain/experience.js'
 import type { HandoffCoverage } from '../handoff/conversation-history.js'
 import type { JobLedgerPort } from '../../../../kernel/storage/job-ledger-repository.js'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
@@ -65,6 +66,7 @@ export const distillModelOutputSchema = z.object({
     text: z.string().trim().min(1).max(2000),
     aliases: z.array(z.string().trim().min(1).max(64)).max(8).optional(),
     pathPrefixes: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
+    experience: experienceDraft.optional(),
     sourceNumbers: z.array(z.number().int().positive()).min(1).max(8),
     category: z.enum(['preference', 'rule', 'decision', 'correction', 'fact']).optional(),
     sourceExcerpt: z.string().trim().max(400).optional(),

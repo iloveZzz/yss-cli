@@ -154,6 +154,7 @@ export interface ActiveRun {
 }
 
 export interface ExecuteRoundParams {
+  allowDesktopMemory?: boolean
   matterId?: string
   matterExpert?: boolean
   matterManualSummary?: boolean

@@ -806,6 +806,8 @@ export interface BotOverviewSnapshot {
       updatedAt: string
     }>
     projectFacts: Array<{
+      experience?: boolean
+      replacementReason?: string
       projectId: string
       projectName: string
       factId: string
@@ -955,7 +957,16 @@ export interface CognitiveReviewItem {
   updatedAt: string
 }
 
+export interface WorkExperience {
+  title:string; symptom:string; conditions:string; cause?:string; solution:string; result:string
+  evidence?:string; exclusions?:string; proof?:'manual'|'acceptance'
+}
 export interface ProjectFactItem {
+  experience?: WorkExperience
+  supersedes?: string
+  supersededBy?: string
+  conflictCandidate?: string
+  replacementReason?: string
   revision?: number
   sourceRefs?: BotMemorySource[]
   category?: 'decision' | 'fact'
@@ -1009,7 +1020,38 @@ export interface ProjectFactsResponse {
   repoFacts?: RepoFactsBundle | null
 }
 
+export interface DesktopMemoryStatus {
+  catalog: string
+  projectId: string
+  rss?: number
+  updatedAt?: string
+  phase: 'unsupported' | 'off' | 'restoring' | 'sleeping' | 'starting' | 'ready' | 'fallback' | 'clearing' | 'retry' | 'cleared'
+  facts: number
+  personal: number
+  revision: string
+}
+export type MemoryAction = 'rebuild' | 'enable' | 'disable' | 'retry' | 'cleanup'
+export const desktopMemory = (projectId: string, signal: AbortSignal,
+  body?: { action: MemoryAction; revision: string }) =>
+  apiRequest<DesktopMemoryStatus>(`/api/projects/${encodeURIComponent(projectId)}/claude-mem`, { signal, body })
+
+export interface MemorySearchTrace {
+  state: 'used' | 'discarded' | 'unavailable' | 'excluded' | 'off' | 'unsafe'
+  original: number
+  enhanced: number
+  semantic: number
+  related?: number
+}
+
+export type SearchGroup = 'primary' | 'related'
 export interface BotSearchHit {
+  relevance?: SearchGroup
+  matchReasons?: string[]
+  experience?: WorkExperience
+  evolution?: { revision:number; updatedAt:string; reason?:string; source?:string; prior?:boolean }[]
+  evidence?: string
+  memoryMatch?: 'exact' | 'semantic' | 'both' | 'related'
+  original?: boolean
   sourceVersion?: string
   active?: boolean
   referenceable?: boolean
@@ -1187,8 +1229,11 @@ export const sendConversationQueuedNotes = (
 export const batchReviewBotMemories = (assistantId: string, body: {
   revision: number; ids: string[]; scope: BotMemoryScope | 'archive'; projectId?: string | null
 }) => apiRequest<unknown>(`/api/bots/assistants/${encodeURIComponent(assistantId)}/memories/batch-review`, { body })
+export const checkHistoryReferences = (conversationId: string, refs: BotComposerReference[], signal: AbortSignal) =>
+  apiRequest<{ valid: boolean[] }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/history-references/validate`,
+    { body: { references: refs.flatMap(r => r.kind==='history' ? [{id:r.id,query:r.query,fingerprint:r.fingerprint}] : []) }, signal, trackIntent:false })
 export const previewHistoryReferences = (conversationId: string, q: string, kind: BotHistoryKind, signal?: AbortSignal) =>
-  apiRequest<{ hits: BotHistoryHit[] }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/history-references/preview`,
+  apiRequest<{ hits: BotHistoryHit[]; projectId?:string; scopeVersion:string }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/history-references/preview`,
     { body: { q, kind }, signal, trackIntent: false })
 export const getBotMemoryJournal = (assistantId: string, signal?: AbortSignal) =>
   apiRequest<{ items: BotMemoryJournalItem[] }>(`/api/bots/assistants/${encodeURIComponent(assistantId)}/memory-journal`, { signal })
@@ -1253,12 +1298,33 @@ export const dismissTidyPlan = (planId: string) =>
 export const stopTidyPlan = (planId: string) =>
   apiRequest<{ plan: BotTidyPlanItem; stalledNotice: string | null }>(`/api/bots/tidy-plans/${encodeURIComponent(planId)}/stop`, { body: {} })
 
+export interface MemoryCounters {
+  queries: number; hits: number; exact: number; semantic: number; clues: number; successes: number
+  fallbacks: number; attempts: number; candidates: number; selected: number; replies: number
+  cited: number; helpful: number; feedback: number
+}
+export interface MemoryReport {
+  total: MemoryCounters
+  days: (MemoryCounters & { day: string })[]
+  health: { active: number; pending: number; conflict: number; expired: number; superseded: number; duplicates: number; unverified: number }
+}
+const governancePath = (id: string) => '/api/projects/' + encodeURIComponent(id) + '/memory-governance'
+export const memoryReport = (project: string, assistantId: string, signal: AbortSignal) =>
+  apiRequest<MemoryReport>(governancePath(project) + '?assistantId=' + encodeURIComponent(assistantId), { signal })
+export const memoryFeedback = (project: string, assistantId: string, receipt: string, helpful: boolean) =>
+  apiRequest<{ accepted: boolean }>(governancePath(project) + '/feedback', { body: { assistantId, receipt, helpful } })
+
+export const validateBotSearch = (projectId: string, assistantId: string, version: string, enhanced: boolean, signal?: AbortSignal) =>
+  apiRequest<{valid:boolean[]}>('/api/bots/search/validate', { signal, body: {projectId, assistantId, receipts:[{version, enhanced}]} })
+
 export const searchBotRecords = (
   q: string,
-  options?: { projectId?: string; assistantId?: string; type?: string; since?: string; until?: string; offset?: number; limit?: number },
+  options?: { group?: SearchGroup; queryId?: string; projectId?: string; assistantId?: string; type?: string; since?: string; until?: string; offset?: number; limit?: number },
   signal?: AbortSignal,
 ) => {
   const params = new URLSearchParams({ q })
+  if (options?.group) params.set('group', options.group)
+  if (options?.queryId) params.set('queryId', options.queryId)
   if (options?.projectId) params.set('projectId', options.projectId)
   if (options?.assistantId) params.set('assistantId', options.assistantId)
   if (options?.type && options.type !== 'all') params.set('type', options.type)
@@ -1266,7 +1332,7 @@ export const searchBotRecords = (
   if (options?.until) params.set('until', options.until)
   if (options?.offset) params.set('offset', String(options.offset))
   if (options?.limit) params.set('limit', String(options.limit))
-  return apiRequest<{ query: string; total: number; hits: BotSearchHit[]; hasMore?: boolean }>(`/api/bots/search?${params}`, { signal })
+  return apiRequest<{ query: string; total: number; primaryTotal?:number; relatedTotal?:number; hits: BotSearchHit[]; hasMore?: boolean; scopeVersion?:string; feedbackId?:string; memoryTrace?: MemorySearchTrace }>(`/api/bots/search?${params}`, { signal })
 }
 
 export const submitOverviewAnswerProposal = (body: { jobId: string; requestId: string; value: unknown }) =>
