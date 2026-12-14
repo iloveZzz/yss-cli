@@ -31,9 +31,9 @@ const emit = defineEmits<{
 const origin = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
 const item = props.action === 'create' ? undefined : props.matters.current
 const change = shallowRef<InstanceType<typeof BotMatterChange>>()
-const initialHost = props.channel.settings.defaultAssistantId
+const initialHost = props.channel.settings.coordinatorId ?? props.channel.settings.defaultAssistantId
 const changed = computed(() => item ? item.id !== props.matters.current?.id || item.version !== props.matters.current.version
-  : initialHost !== props.channel.settings.defaultAssistantId)
+  : initialHost !== (props.channel.settings.coordinatorId ?? props.channel.settings.defaultAssistantId))
 const selectable = computed(() => props.matters.canManage
   || (props.matters.canCoordinate && ['create','takeover','resume','summarize'].includes(props.action))
   || (props.matters.emergencyOnly && (props.action === 'takeover' || (props.matters.canStop && ['terminate','revokeInvite','revokeScope'].includes(props.action)))))
@@ -61,7 +61,9 @@ const form = reactive({
 const assistants = computed(() => props.catalog.catalog.assistants.filter(bot => !bot.archived
   && (props.action === 'invite' ? !props.channel.settings.memberIds.includes(bot.id) && !item?.invitations.some(row => row.assistantId === bot.id && row.status === 'active')
     : props.channel.settings.memberIds.includes(bot.id) && bot.id !== item?.hostId)))
-const writable = computed(() => props.matters.projectOptions.filter(option => option.canWrite))
+const writable = computed(() => props.matters.projectOptions.filter(option => option.canWrite && item?.projectId
+  && item.plan?.confirmation !== 'required' && !item.plan?.steps.some(s => s.assistantId === option.assistantId
+    && (s.projectChanged || s.projectId !== option.projectId || s.remaining || s.independent))))
 const projectKey = (row: { assistantId: string; projectId: string; checkout: string }) => JSON.stringify([row.assistantId, row.projectId, row.checkout])
 const target = computed(() => writable.value.find(row => projectKey(row) === form.project))
 const project = (id: string) => props.catalog.projects.find(row => row.id === id)?.name || id
@@ -227,7 +229,7 @@ function focusBack(event: Event) {
     <DialogContent class="matter-dialog sm:max-w-xl" :show-close-button="!saving" @close-auto-focus="focusBack">
       <DialogHeader class="pe-6">
         <DialogTitle>{{ title }}</DialogTitle>
-        <DialogDescription>{{ item ? '当前事项 · ' + item.id.slice(0,8) : channel.settings.name + ' · 由 ' + name(channel.settings.defaultAssistantId) + ' 主持' }}</DialogDescription>
+        <DialogDescription>{{ item ? '当前事项 · ' + item.id.slice(0,8) : channel.settings.name + ' · 由 ' + name(initialHost) + ' 主持' }}</DialogDescription>
       </DialogHeader>
       <form class="matter-dialog-form" novalidate :aria-busy="saving" @submit.prevent="submit()">
         <div class="matter-dialog-body grid content-start gap-3 px-1 py-1 text-[13px]" :inert="saving || (!inspecting && !!matters.pending)">
@@ -332,7 +334,8 @@ function focusBack(event: Event) {
               <SelectContent><SelectItem v-for="row in writable" :key="projectKey(row)" :value="projectKey(row)">{{ name(row.assistantId) }} · {{ row.projectName }}</SelectItem></SelectContent>
             </Select>
             <p v-if="target">检出 · {{ target.checkout }}</p>
-            <p v-if="!writable.length">当前没有允许申请修改的执行者和工程，请核对成员权限与工程绑定。</p>
+            <p v-if="item?.plan?.confirmation === 'required'">请先返回事项卡，确认本版规则后再逐人申请写入。</p>
+            <p v-else-if="!writable.length">当前没有允许申请修改的执行者和工程，请核对成员权限与工程绑定。</p>
             <label for="matter-scope">修改范围<Input id="matter-scope" v-model="form.scope" size="lg" placeholder="相对文件或以 / 结尾的目录" :aria-invalid="errorField === 'scope'" /></label>
             <label for="matter-impact">修改动作和影响<Textarea id="matter-impact" v-model="form.impact" :aria-invalid="errorField === 'impact'" /></label>
             <p class="hint">提交申请后仍需确认范围，本轮文件审批单独办理。</p>

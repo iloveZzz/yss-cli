@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { stepState } from '@yss/protocol/contracts/bot-channel-plan.js'
 import { computed, shallowRef } from 'vue'
 import { useClipboard } from '@vueuse/core'
 import { CircleCheck, CircleDashed, FileCheck, Hand, History, PauseCircle, Play, TriangleAlert } from '@lucide/vue'
@@ -10,11 +11,12 @@ import { checkLabel, describeGap, formatVersions, isClosedMatter, matterStatusLa
 import BotAvatar from './BotAvatar.vue'
 
 const props = defineProps<{
+  mainProject?: string
   item: ChannelMatter; catalog: BotCatalog; nodes: DelegationTreeNodeView[]
   coordinate: boolean; manage: boolean; summaryOnly: boolean; emergencyOnly: boolean
 }>()
 const emit = defineEmits<{
-  action: [action: MatterDialog]; manual: []; trace: [traceId: string, id: string]; respond: [conversationId: string]
+  confirmRules: [revision: number]; adopt: [projectId: string]; action: [action: MatterDialog]; manual: []; trace: [traceId: string, id: string]; respond: [conversationId: string]
 }>()
 const live = computed(() => !isClosedMatter(props.item) && props.item.status !== 'stopping')
 const missingApproval = computed(() => props.item.scopes.some(scope => scope.status === 'pending'))
@@ -63,6 +65,29 @@ const resultText = computed(() => {
         {{ matterStatusLabel(item) }}
       </span>
     </header>
+    <div v-if="item.plan && !summaryOnly" class="space-y-1 rounded-md border px-3 py-2 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <strong>分工与依赖 · 第 {{ item.plan.revision }} 版</strong>
+        <Button v-if="live && manage && item.plan.confirmation === 'required'" size="sm" variant="outline"
+          :disabled="item.plan.steps.some(s => s.role === 'spec' && stepState(item, s) !== '已核实')"
+          @click="emit('confirmRules', item.plan.revision)">确认本版规则 · 不授权写入</Button>
+        <span v-if="item.plan.confirmation === 'confirmed'">规则已确认</span>
+      </div>
+      <div v-for="s in item.plan.steps" :key="s.key" class="flex flex-wrap items-center gap-x-2 py-1">
+        <span>{{ nameOf(s.assistantId, catalog.catalog.assistants) }} · {{ project(s.projectId) }}</span>
+        <span class="text-muted-foreground">{{ s.write ? '按范围修改' : s.independent ? '独立验收' : '只读核对' }}</span>
+        <span v-if="s.needs.length" class="text-muted-foreground">依赖 {{ s.needs.map(key => nameOf(item.plan?.steps.find(step => step.key === key)?.assistantId ?? key, catalog.catalog.assistants)).join('、') }}</span>
+        <strong class="ms-auto">{{ stepState(item, s) }}</strong>
+        <p v-if="s.remaining" class="w-full">改派自 {{ s.replaced.map(id => nameOf(id, catalog.catalog.assistants)).join('、') }} · {{ s.remaining }}</p>
+      </div>
+    </div>
+    <div v-if="live && !item.projectId" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      仅本次材料 · 不读取工程
+      <Button v-if="manage && mainProject" type="button" size="sm" variant="outline" @click="emit('adopt', mainProject)">
+        仅本事项采用「{{ project(mainProject) }}」并复核范围
+      </Button>
+      <span v-else-if="manage">需要代码时，在运行设置首次绑定主工程。</span>
+    </div>
     <ol v-if="!summaryOnly && (live || item.status === 'completed')" class="matter-steps">
       <li v-for="(label,index) in steps" :key="label" :class="{ done: index < progress, active: index === progress }">
         <CircleCheck v-if="index < progress" :size="14" aria-hidden="true" />

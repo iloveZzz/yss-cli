@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
+import type { ChannelIntent } from '@yss/protocol/contracts/bot-channel-routing.js'
 import type { Assistant, BotDraft } from '@/services/workbench-bots'
 import type { ChannelMatter } from '@/services/workbench-matters'
 import { matterStatusLabel, nameOf } from '../schemas/channel-matter'
@@ -15,6 +16,8 @@ const props = defineProps<{
   members: Assistant[]
   recipientIds: string[]
   hostId?: string
+  intent: ChannelIntent
+  answerId?: string
   defaultId: string
   sourceId: string
   target?: ChannelMatter
@@ -81,7 +84,10 @@ function focusInput(event: Event) {
     <span v-if="invalid.length" class="text-destructive">所选成员已失效，请重新点名。原稿已保留。</span>
     <span v-else-if="recipientIds.length === 1" role="status">直达 {{ name(recipientIds[0]!) }}</span>
     <span v-else-if="recipientIds.length" role="status">{{ host }} 主持分工 · {{ recipientIds.map(name).join('、') }}</span>
-    <span v-else role="status">{{ host }} {{ target || draft.newMatter ? '主持' : '接收' }}</span>
+    <Button v-else-if="intent.chooseMatter" type="button" size="sm" variant="outline" :disabled="disabled" @click="open('target')">
+      有 {{ candidates.length }} 件未结事项，选择要继续的事项
+    </Button>
+    <span v-else role="status" :class="!answerId && 'text-amber-800'">{{ intent.reason }}{{ answerId ? ' · ' + name(answerId) : intent.mode === 'clarify' ? '' : ' · 接手人不可用，请核对设置' }}</span>
     <div class="ms-auto flex items-center gap-1">
       <Button type="button" size="sm" variant="ghost" aria-label="点名成员" :disabled="disabled" @click="open('recipients')"><AtSign />点名成员</Button>
       <Button type="button" size="sm" variant="ghost" :disabled="disabled" @click="open('new')"><Plus />另建事项</Button>
@@ -111,7 +117,7 @@ function focusInput(event: Event) {
             <Textarea id="matter-new-draft" v-model="draftText" :aria-invalid="!!error && !draftText.trim()" maxlength="32000" />
           </label>
           <p class="text-xs text-muted-foreground">
-            {{ ids.length === 1 ? '直达 ' + name(ids[0]!) : (mode === 'new' ? name(defaultId) : host) + (ids.length ? ' 主持分工' : ' 接收') }}
+            {{ ids.length === 1 ? '直达 ' + name(ids[0]!) : (mode === 'new' ? name(hostId || defaultId) : host) + (ids.length ? ' 主持分工' : ' 接收') }}
           </p>
           <Button v-for="id in missing" :key="id" variant="outline" type="button" size="lg" class="text-destructive" @click="toggle(id)">{{ name(id) }} · 已失效，移除<X /></Button>
           <label v-for="member in available" :key="member.id" class="flex cursor-pointer items-center gap-3 rounded-lg p-2 text-[13px] hover:bg-muted">

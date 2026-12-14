@@ -182,6 +182,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     isConversationBusy: convId => botRoundsInstance?.isConversationBusy(convId) ?? false,
   })
   const conversationalSetup = new BotConversationalSetupService(deps.workbench, {
+    checkout: id => botsAdmin.checkout(id),
     memoryFacts,
     bundleProfiles: deps.bundleProfiles,
     inFlightChecker: {

@@ -451,7 +451,7 @@ export async function resolveTurnContext(
     await ctx.bundleProfiles.ensureCatalog().catch(() => null)
   }
   const bundleCatalog = ctx.bundleProfiles?.cachedCatalogSync() ?? null
-  const loadRoundSkills = () => discoverAssistantSkillsWithContent(
+  const loadRoundSkills = () => !boundProjectId && (channel || input.matterId) ? [] : discoverAssistantSkillsWithContent(
     ctx.workbench,
     options,
     boundProjectId,

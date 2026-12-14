@@ -1,3 +1,4 @@
+import { makePlan, type reassignRead } from './matter-plan.js'
 import { isDeepStrictEqual } from 'node:util'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import {
@@ -14,7 +15,7 @@ import { applyCommand, changeVersion, updateDeliveries } from './matter-actions.
 import { accrue, begin, recordFiles, syncAttempt, syncReceipt, update, type MatterRoundUpdate, type StartMatterRound } from './matter-activity.js'
 import type { Observation, ProofResult } from './matter-proof.js'
 import { held, pause, review, targets } from './matter-write-control.js'
-import { writeRestriction } from '../../../../protocol/contracts/bot-matter-control.js'
+import { instructionText, writeRestriction } from '../../../../protocol/contracts/bot-matter-control.js'
 import { evolve } from './matter-objective.js'
 import { routeSelection, type MatterContext, type MatterRoute, type MatterSelection } from './matter-selection.js'
 import {
@@ -204,6 +205,32 @@ export class ChannelMatterService {
       evolve(record, input.prompt, at)
     }
     if (recipientIds.length) record.recipientIds = recipientIds
+    if (recipientIds.length !== 1 && (create || (!record.plan && !record.tasks.length && recipientIds.length > 1))) {
+      record.plan = makePlan(record, context, input.prompt, recipientIds)
+    }
+    const instruction = instructionText(input.prompt)
+    if (selectedId && record.plan && /(?:变更|更改|修改|更新|重新确认).{0,8}(?:规则|方案|需求)|(?:规则|方案|需求).{0,6}(?:变化|变更|调整)/.test(instruction)
+        && !/^(?:请问|解释|请解释|是否|有没有)|(?:有无|是否|有没有)(?:变化|变更|调整)|(?:不要|无需|禁止|不用).{0,6}(?:变更|修改|调整|更新)/.test(instruction)) {
+      if (!record.goal.endsWith(input.prompt.trim())) {
+        const revised = record.goal + '；' + input.prompt.trim()
+        if (revised.length > 32_768) throw new WorkbenchError('INVALID_INPUT', '更新后的事项目标过长，请精简规则变更说明。', 400)
+        record.originalGoal ??= record.goal
+        record.goal = revised
+      }
+      record.plan.revision++
+      record.plan.confirmation = 'required'
+      for (const step of record.plan.steps) {
+        step.priorTasks = record.tasks.map(t => t.id)
+        step.excludedEvidence = record.evidence.filter(e => e.assistantId === step.assistantId).map(e => e.id)
+        step.gated = step.role !== 'spec'
+      }
+      for (const scope of record.scopes) {
+        if (scope.status !== 'pending' && scope.status !== 'approved') continue
+        scope.status = 'revoked'
+        scope.decidedAt = at
+      }
+      log(record, at, 'rulesChanged', '规则变化，等待重新确认，旧范围不再用于新工作。')
+    }
     reconcileMembers(record, context, at)
     record.requests.push({ requestId: input.requestId, digest: fingerprint, assistantId, recipientIds })
     if (preview) {
@@ -228,13 +255,20 @@ export class ChannelMatterService {
     if (command.action === 'create') {
       if (context.actorId) denied('助手不能代替用户手动建项。')
       record = newMatter(context, command.requestId, command.goal, 'manual', at)
+      record.plan = makePlan(record, context, command.goal, [])
     } else {
       record = this.record(command.matterId)
       if (record.conversationId !== context.conversationId || record.channelId !== context.channelId) denied('事项不属于当前频道对话。')
       if (record.version !== command.version) {
         throw new WorkbenchError('CONCURRENT_CHANGE', '事项已有更新，请核对最新状态后重试。', 409, { version: String(record.version) })
       }
-      if (record.projectId !== context.projectId && !['takeover', 'terminate', 'reconcileStop', 'revokeInvite', 'revokeScope', 'rejectScope'].includes(command.action)) {
+      if (!record.projectId && command.action !== 'adoptProject') {
+        if (['requestScope','approveScope','linkDelivery','replaceSource','proposeSource','confirmSource'].includes(command.action) ||
+            (command.action === 'evidence' && command.files?.length)) denied('本事项仅限所提供的材料，请先明确采用主工程。')
+        context = { ...context, projectId: '', projectIds: [], projectsByMember: {}, canWrite: () => false,
+          matchingDeliveries: () => [], delivery: () => null }
+      }
+      if (record.projectId && record.projectId !== context.projectId && !['takeover', 'terminate', 'reconcileStop', 'revokeInvite', 'revokeScope', 'rejectScope'].includes(command.action)) {
         conflict('原事项绑定工程已改变，不能沿用旧授权。')
       }
       if (context.actorId) {
@@ -420,6 +454,28 @@ export class ChannelMatterService {
     if (item) item.reason = '原工程已写回 · 待按约定复验'
     log(record, at, 'worktreeWriteback', task.title + ' 已核实写回 ' + paths.length + ' 个文件，未提交。')
     this.save(record, at, records)
+  }
+
+  noteBlockedPlan(id: string, reason: string) {
+    const record = this.record(id)
+    if (!record.plan || closed(record) || record.history.at(-1)?.message === reason) return
+    const at = this.clock()
+    log(record, at, 'planBlocked', reason)
+    this.save(record, at)
+  }
+
+  replaceRead(id: string, version: number, change: NonNullable<ReturnType<typeof reassignRead>>) {
+    const record = this.record(id)
+    const step = record.plan?.steps.find(s => s.key === change.key)
+    if (!step || record.version !== version || step.pinned || step.assistantId !== change.from) conflict('分工已变化，不能沿用改派。')
+    checkStart(record, true)
+    step.replaced.push(change.from)
+    step.assistantId = change.to
+    step.remaining = change.reason
+    record.acknowledgedFailures.push('task:' + change.taskId + '/' + change.attempt)
+    const at = this.clock()
+    log(record, at, 'reassignRead', change.from + ' → ' + change.to + '，只读补办剩余工作。' + change.reason)
+    return this.save(record, at)
   }
 
   syncTask(task: DelegationTaskRecord) {

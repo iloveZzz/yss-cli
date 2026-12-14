@@ -80,6 +80,7 @@ export interface DelegationViewAccess {
 export type DelegationJobLedger = Pick<JobLedgerPort, 'findJob' | 'listJobs' | 'listJobsByConversationId'>
 
 export interface DelegationMatterPolicy {
+  targetProject?: (matterId: string, id: string, explicit?: string) => string
   canDelegate: (caller: DelegationCallerContext) => boolean
   canTarget: (caller: DelegationCallerContext, targetAssistantId: string) => boolean
   authorize: (

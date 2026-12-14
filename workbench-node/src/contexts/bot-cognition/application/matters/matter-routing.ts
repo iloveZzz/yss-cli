@@ -14,7 +14,7 @@ type RecordWrite = { kind: string; id: string; payload: ModelRow }
 export function matterRequest(req: Request): string {
   if (!req.matterId && !req.newMatter && !req.replyMatterId && !req.recipientIds?.length && !req.draftMatterId && !req.expectedHostId && !req.confirmedMatterVersion) return ''
   return sha256(JSON.stringify([req.matterId, req.replyMatterId, req.newMatter === true, [...new Set(req.recipientIds)],
-    req.draftMatterId, req.expectedHostId, req.expectedDefaultId, req.draftVersion, ...(req.confirmedMatterVersion ? [req.confirmedMatterVersion] : [])]))
+    req.draftMatterId, ...(req.channelProject ? [req.channelProject] : []), req.expectedHostId, req.expectedDefaultId, req.draftVersion, ...(req.confirmedMatterVersion ? [req.confirmedMatterVersion] : [])]))
 }
 
 export function draftFor(conv: ModelRow, matterId?: string) {
@@ -60,7 +60,7 @@ export function planMatter(
     const route = runtime.service.select(context, selection, !records, records)
     const host = route.matter?.hostId ?? context.hostId
     if (req.assistantId !== route.assistantId || (req.expectedHostId && req.expectedHostId !== host)) {
-      if (route.matter && !req.matterId && !req.replyMatterId && req.assistantId === context.hostId) {
+      if (route.matter && !req.matterId && !req.replyMatterId && route.matter.sourceRequestId !== selection.requestId) {
         throw new WorkbenchError('MATTER_SELECTION_REQUIRED', '续办事项保留原主持，请先核对后发送。', 409, { candidateIds: route.matter.id })
       }
       conflict('主持或接手成员已改变，请核对后重发。')
@@ -69,7 +69,7 @@ export function planMatter(
       const hostPolicy = runtime.options(host).delegation
       for (const target of route.recipientIds) {
         if (target === host) continue
-        if (!runtime.isEligible(target, context.projectId) || !runtime.options(target).delegation.allowBeingDelegated ||
+        if (!runtime.isEligible(target, route.matter?.projectId ?? context.projectId, convId) || !runtime.options(target).delegation.allowBeingDelegated ||
           (hostPolicy.allowedTargetMode === 'selected' && !hostPolicy.allowedTargetIds.includes(target))) {
           conflict('所选成员的宿主或委派权限已变化，没有派出任何分工。')
         }
@@ -130,16 +130,16 @@ export function planMatter(
     const live = asArray(catalog?.channels).find(c => c.id === conv.ownerId)
     // A direct, ordinary answer does not depend on the default coordinator.
     const channelRevision = !matter && selection?.recipientIds?.length === 1
-      ? [live?.archived, asObject(live?.settings).memberIds] : live?.version
+      ? [live?.archived, asObject(live?.settings).memberIds, asObject(live?.settings).memberProjects, asObject(live?.settings).channelReadOnly] : live?.version
     return JSON.stringify([channelRevision, asArray(catalog?.assistants).filter(a => selected.has(String(a.id)))
       .map(a => [a.id, a.archived, a.version, runtime.options(String(a.id)).revision])])
   }
   const before = signature()
   return {
-    id, expert, assignedIds, readOnly: (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
+    id, expert, assignedIds, materialsOnly: !!matter && !matter.projectId, readOnly: (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
       (matter?.objective === 'repair' && !matter.scopes.some(s => s.status === 'approved' && s.assistantId === req.assistantId)),
     preflight: assignedIds?.length && matter
-      ? () => runtime.verifyRecipients(assignedIds!, matter!.projectId, ctx.store.directory) : undefined,
+      ? () => runtime.verifyRecipients(assignedIds!, matter!.projectId, ctx.store.directory, convId) : undefined,
     manualSummary: !!(internal?.delegationWakeup?.manualSummary || internal?.matterContinuation?.manual),
     fields: {
       ...(fingerprint ? { matterRequest: fingerprint } : {}),
@@ -152,7 +152,7 @@ export function planMatter(
       verifyTarget()
       if (before !== signature()) conflict('频道、接手成员或权限已变化，请核对后发送。')
       if (selection) {
-        if (!internal?.fromGuidance && !internal?.fromOriginAllowRetry && JSON.stringify(draftFor(live, req.draftMatterId)) !== JSON.stringify(draft)) {
+        if (!internal?.fromGuidance && JSON.stringify(draftFor(live, req.draftMatterId)) !== JSON.stringify(draft)) {
           conflict('草稿已更新，原内容未投递。')
         }
         if (read(records)?.id !== id) conflict('事项归属已变化，请核对后继续。')

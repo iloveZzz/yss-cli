@@ -355,8 +355,9 @@ export class DelegationDispatcher {
     const targetId = 'targetAssistantId' in input ? input.targetAssistantId : previous!.calleeAssistantId
     const scanText = 'taskBrief' in input ? [input.title, input.taskBrief, input.expectedOutputHint].join('\n') : input.prompt
     const options = this.assertCanDispatch(caller, targetId, scanText, kind)
-    const project = this.resolveTargetProject(caller, options.targetOptions,
-      'projectTarget' in input ? input.projectTarget : previous ? previous.targetProjectId ?? 'no_project' : undefined)
+    const explicit = 'projectTarget' in input ? input.projectTarget : previous ? previous.targetProjectId ?? 'no_project' : undefined
+    const target = caller.matterId ? this.ledger.matterPolicy(caller.matterId)?.targetProject?.(caller.matterId, targetId, explicit) : undefined
+    const project = this.resolveTargetProject(caller, options.targetOptions, target ?? explicit)
     return { ...options, previous, project }
   }
 

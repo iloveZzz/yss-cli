@@ -29,6 +29,8 @@ export const sendSchema = z.object({
   }).optional(),
   expectedDefaultId: identifier.optional(),
   expectedHostId: identifier.optional(),
+  channelProject: identifier.optional(),
+  expectedChannelProject: identifier.optional(),
   recipientIds: z.array(identifier).max(100).optional(),
   matterId: opaqueId.optional(),
   draftMatterId: opaqueId.optional(),

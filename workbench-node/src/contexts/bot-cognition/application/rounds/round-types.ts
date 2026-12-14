@@ -157,6 +157,8 @@ export interface ExecuteRoundParams {
   allowDesktopMemory?: boolean
   matterId?: string
   matterExpert?: boolean
+  channelMaterials?: boolean
+  channelTarget?: { main: string; explicit?: string }
   matterManualSummary?: boolean
   receivingSummary?: boolean
   onMatterWrite?: (path: string) => void

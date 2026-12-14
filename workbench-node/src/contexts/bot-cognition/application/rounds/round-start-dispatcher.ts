@@ -225,7 +225,25 @@ export async function startRound(
       }
       let checkoutSnapshot: Awaited<ReturnType<LocalBotsAdmin['checkout']>> | null = null
       let folderScope: BotFolderScope | null = null
-      const storedCheckout = asObject(conv.checkout)
+      const channelSettings = asObject(channel?.settings)
+      const dedicated = assistantSettings.scenarioId === 'channel-coordinator' ||
+        Array.isArray(channelSettings.coordinationOnlyIds) && channelSettings.coordinationOnlyIds.includes(parsed.assistantId)
+      const originalCheckout = asObject(conv.checkout)
+      const main = String(originalCheckout.projectId ?? '')
+      const isDirect = !!channel && !isMobileClient && !externalRequest && !fromQueuedNote && !internal?.restrictMatters &&
+        (!matter?.id || parsed.recipientIds?.length === 1)
+      if (parsed.channelProject && (!isDirect || !main || matter?.materialsOnly)) {
+        throw new WorkbenchError('CONFLICT','请先在本频道采用主工程，单次切换仅对直接接手有效。',409)
+      }
+      const projectForTurn = () => matter?.materialsOnly ? '' : isDirect && main
+        ? parsed.channelProject ?? ctx.matters?.projectFor(parsed.assistantId, main, convId) ?? main : main
+      const target = projectForTurn()
+      const materialOnly = !target || target === 'no_project'
+      if (parsed.expectedChannelProject && parsed.expectedChannelProject !== (target || 'no_project')) {
+        throw new WorkbenchError('CONCURRENT_CHANGE','实际成员工程已改变，请核对后重发。',409)
+      }
+      const channelMaterials = materialOnly && (!!channel || !!matter?.id)
+      const storedCheckout = materialOnly ? {} : target === main ? originalCheckout : { projectId: target } as ModelRow
       const homeMaps = !channel && !fromQueuedNote && runtimeRegistry.get(host)?.supportsHomeWorkspace && internal?.homeOwner && ctx.home
         ? await ctx.home.discover(conv, parsed.homeId) : []
       const useHome = homeMaps.length > 0
@@ -233,14 +251,8 @@ export async function startRound(
         throw new WorkbenchError('CONFLICT', '默认绑定项目已失效，请在运行设置中重新选择项目。', 409)
       }
 
-      if (channel && typeof storedCheckout.projectId !== 'string') {
-        throw new WorkbenchError(
-          'CONFLICT',
-          rounds.length
-            ? '本会话没有绑定项目。请新建会话并绑定项目后发送，原历史和草稿已保留。'
-            : '请在运行设置绑定项目后发送，原草稿已保留。',
-          409,
-        )
+      if (channelMaterials && (pickedReferences.length || parsed.homeId)) {
+        throw new WorkbenchError('FORBIDDEN','仅材料模式不能调用工程或技能，请先绑定工程。',403)
       }
       if (typeof storedCheckout.projectId === 'string') {
         try {
@@ -272,6 +284,10 @@ export async function startRound(
           typeof storedCheckout.identity==='string') checkoutSnapshot={...checkoutSnapshot,identity:storedCheckout.identity}
       if (matter?.id && (matter.readOnly || !checkoutSnapshot || matter.expert || matter.manualSummary ||
         !ctx.matters?.canWrite(matter.id, parsed.assistantId, checkoutSnapshot.projectId, checkoutSnapshot.identity))) accessMode = 'readOnly'
+      if (target !== main && !materialOnly && (folderScope?.reason || folderScope?.mode === 'blocked')) {
+        throw new WorkbenchError('FORBIDDEN', '成员对本次所选工程没有可用范围，请重新核对。', 403)
+      }
+      if (dedicated || channelSettings.channelReadOnly || channelMaterials || target !== main) accessMode = 'readOnly'
       const edit = accessMode === 'fullAccess'
       const needsUpfrontWriteClaim = !useHome && edit && !isDelegationRun
       if (internal?.delegation && !internal.delegation.homeDelegation && accessMode !== 'readOnly' && !internal.delegation.treeRoot)
@@ -348,7 +364,7 @@ export async function startRound(
         workingDir = effectiveRoot
       }
 
-      if (matter?.id || internal?.delegation?.treeRoot) {
+      if (channelMaterials || dedicated || matter?.id || internal?.delegation?.treeRoot) {
         extensionPolicy = 'none'
         extensionSkipReason = 'controlled_tools_only'
         if (matter?.expert) workingDir = null
@@ -457,10 +473,11 @@ export async function startRound(
         fromQueuedNote,
         resolvedModelVision,
         matterId: matter?.id,
-        controlledOnly: runtimeRegistry.get(host)?.ordinaryOnly || matter?.expert || matter?.manualSummary,
+        controlledOnly: channelMaterials || dedicated || runtimeRegistry.get(host)?.ordinaryOnly || matter?.expert || matter?.manualSummary,
         actualModel,
       })
 
+      if (channelMaterials) turnContext.staticBaselineDigest += ':materials:' + parsed.requestId
       if (matter?.id) turnContext.staticBaselineDigest += ':' + matter.id + ':' + (matter.expert ? parsed.requestId : parsed.assistantId)
       const expectedDelivery = !fromQueuedNote && Array.isArray(rawDraft.expectedDelivery)
         ? rawDraft.expectedDelivery.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
@@ -583,7 +600,7 @@ export async function startRound(
 
         const { assembled, plan } = fitTurn(reduceHistory => assembleTurnPromptAndSession(ctx, {
           historyBlock, historyReferenceBytes: bytes, reduceHistory,
-          matterId: matter?.id, expert: matter?.expert,
+          matterId: matter?.id, expert: matter?.expert || channelMaterials,
           convId,
           conv,
           channel,
@@ -640,6 +657,7 @@ export async function startRound(
         if (isMobileClient && accessMode === 'fullAccess' && !internal?.recheckMobile)
           throw new WorkbenchError('FORBIDDEN', '完全访问权限已变化，请核对原会话并重新核验。', 403)
         internal?.recheckMobile?.()
+        if (target !== projectForTurn()) throw new WorkbenchError('CONCURRENT_CHANGE', '成员工程已变化，请重新核对。', 409)
         const guards = matter?.stage(recordsToSave, latestConv, jobId, checkoutSnapshot?.projectId ?? null, checkoutSnapshot?.identity, accessMode !== 'readOnly')
         const boundImages: UserImageAttachmentDto[] = pickedImages.length > 0 && ctx.chatMedia
           ? ctx.chatMedia.bindDraftImagesToRound(convId, jobId, pickedImages.map(i => i.mediaId))
@@ -697,6 +715,8 @@ export async function startRound(
           channelId: channel ? String(channel.id) : null,
           convTitle: String(conv.title ?? assistantName),
           boundProjectId: turnContext.boundProjectId,
+          channelMaterials,
+          channelTarget: isDirect && main && !materialOnly ? { main, explicit: parsed.channelProject } : undefined,
           isChannel: Boolean(channel),
           isFirstRunShaping: assembled.isFirstRunShaping,
           rawPrompt: trimmedPrompt,

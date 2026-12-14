@@ -1,3 +1,4 @@
+import { supportsCoordination } from './channel-membership.js'
 import { z } from 'zod'
 import { botProfiles, type BotProfile } from '../../../protocol/contracts/bot-profiles.js'
 import {
@@ -45,6 +46,9 @@ const instantiateScenarioBodySchema = z.object({
   projectId: identifier.nullable().optional(),
   runtime: runtimeInputSchema.optional(),
   reuseExistingMembers: z.boolean().optional().default(true),
+  coordinatorRole: identifier.optional(),
+  defaultRole: identifier.optional(),
+  memberProjects: z.record(identifier, identifier).optional(),
   memberOverrides: z.record(z.string(), z.string().trim().min(1).max(128)).optional(),
   idempotencyKey: z.string().trim().min(1).max(128).optional(),
 })
@@ -107,11 +111,16 @@ export class SetupScenarioService {
       .map((a) => {
         const settings = asObject(a.settings)
         const av = asObject(settings.avatar)
+        const policy = parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions', String(a.id))).delegation
+        const supported = supportsCoordination(settings)
         return {
           id: String(a.id),
           name: String(settings.name ?? a.id),
           title: String(settings.title ?? ''),
           profile: normalizeProfile(settings.profile),
+          scenarioId: typeof settings.scenarioId === 'string' ? settings.scenarioId : undefined,
+          canCoordinate: supported && policy.canDelegate,
+          canReceive: supported && policy.allowBeingDelegated,
           avatar: typeof av.icon === 'string' || typeof av.tint === 'string'
             ? { icon: typeof av.icon === 'string' ? av.icon : undefined, tint: typeof av.tint === 'string' ? av.tint : undefined }
             : null,
@@ -391,6 +400,7 @@ export class SetupScenarioService {
       folders,
       skillCandidates: candidates,
       memberOverrides: input.memberOverrides,
+      coordinatorRole: input.coordinatorRole, defaultRole: input.defaultRole, memberProjects: input.memberProjects,
       reuseExistingMembers: input.reuseExistingMembers,
     })
 

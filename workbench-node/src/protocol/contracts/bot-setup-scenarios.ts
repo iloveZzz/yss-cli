@@ -13,7 +13,13 @@ export type SetupScenarioIcon =
   | 'wiki'
   | 'bot'
 
+export const coordinatorScenarioId = 'channel-coordinator'
+export const coordinationDuty = '只读协调，澄清目标、核对依赖与授权、跟进回执并统一汇报。不得自行写入、批准或代替独立验收。'
+
 export interface SetupScenarioExample {
+  recipientRoles?: string[]
+  recipientIds?: string[]
+  recipientRefs?: string[]
   title: string
   prompt: string
   expectedOutcome: string
@@ -369,6 +375,13 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     ],
   },
   {
+    id: coordinatorScenarioId, kind: 'assistant', category: 'channel', name: '频道协调员',
+    title: '分工、依赖跟进与统一汇报', icon: 'changes', tint: '#86dfcf', cliProfile: 'custom',
+    description: coordinationDuty, instruction: coordinationDuty + '只在获准的频道事项中分工。等待用户确认和上游证据，未知结果先核对，不能凭成员口头结论报结。',
+    recommendedSkills: [], defaultPermission: 'readOnly',
+    promptTemplate: '创建只读的频道协调员，负责依赖、授权核对、回执与汇报。', examples: [],
+  },
+  {
     id: 'channel-rnd-delivery',
     kind: 'channel',
     category: 'channel',
@@ -381,14 +394,15 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     folderName: '研发协作',
     description: '组合 Spec 规划、前端开发、Java 后端与测试验收 4 类核心角色，形成从规则到验收的闭环协作。',
     instruction:
-      '频道内所有成员只承接明确 @ 委派或默认协调人分发的分段任务：Spec 负责规则与验收边界定稿，Backend/Frontend 各自按真实工程实现与单仓自验，Test 负责跨仓终态验收与缺陷回流；各成员交接必须附版本、已验证项与未决项。',
+      '频道内所有成员只承接输入区明确指定的工作或事项主持分发的分段任务：Spec 负责规则与验收边界定稿，Backend/Frontend 各自按真实工程实现与单仓自验，Test 负责跨仓终态验收与缺陷回流；各成员交接必须附版本、已验证项与未决项。',
     purpose: '承接完整特性或需求从业务规格澄清、前后端开发联调到跨仓验收的全流程协作。',
     expectedDelivery: '经确认的 Spec 与原型、前后端可验证实现、跨仓验收结果及明确的剩余待办。',
     recommendedSkills: [],
     defaultPermission: 'readOnly',
     promptTemplate:
-      '帮我搭建一个「研发协作」频道并归入同名文件夹。先盘点可复用的 Spec、前端、后端和测试助手，仅为缺失角色新建，默认协调人为 Spec 助手。',
+      '帮我搭建一个「研发协作」频道并归入同名文件夹。先盘点可复用的 Spec、前端、后端和测试助手，仅为缺失角色新建，默认答复为 Spec，另配专职只读频道协调员。',
     members: [
+      { scenarioId: coordinatorScenarioId, duty: coordinationDuty },
       { scenarioId: 'spec-analyst', duty: '梳理需求、业务规则与验收条款，澄清未决项并协调交接' },
       { scenarioId: 'backend-engineer', duty: '负责领域建模、应用服务、接口契约与后端单仓验证' },
       { scenarioId: 'frontend-engineer', duty: '负责 Vue 页面与交互还原、加载反馈及前端工程验证' },
@@ -398,11 +412,13 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     examples: [
       {
         title: '启动新需求从规格到联调排期',
+        recipientRoles: ['spec-analyst', 'backend-engineer', 'frontend-engineer', 'test-verifier'],
         prompt: '@Spec 需求与规格助手 请先梳理本需求的业务规则与验收边界；明确后交由 @Java 后端研发助手 与 @前端开发助手 评估实现影响，@测试验收助手 提前列出跨仓必验场景。',
         expectedOutcome: '各角色按分工依次给出规则摘要、前后端影响面与测试预案',
       },
       {
         title: '组织跨仓缺陷定位与复验',
+        recipientRoles: ['test-verifier', 'backend-engineer', 'frontend-engineer'],
         prompt: '@测试验收助手 请汇总当前联调失败的输入与实际数据终态；@Java 后端研发助手 和 @前端开发助手 对照定位根因与修复边界。',
         expectedOutcome: '形成带实测证据的缺陷定责与回归复验路径',
       },
@@ -427,8 +443,9 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     recommendedSkills: [],
     defaultPermission: 'readOnly',
     promptTemplate:
-      '帮我搭建一个「发布与运维值班」频道并归入「发布与运维」文件夹，组合部署、运维与测试验收助手，明确发布核对、冒烟和线上止损交接分工。',
+      '帮我搭建一个「发布与运维值班」频道并归入「发布与运维」文件夹，配备专职只读协调员，组合部署、运维与测试验收助手，明确发布核对、冒烟和线上止损交接分工。',
     members: [
+      { scenarioId: coordinatorScenarioId, duty: coordinationDuty },
       { scenarioId: 'deploy-operator', duty: '核实候选制品与授权，经已有通道发布并回读运行版本' },
       { scenarioId: 'test-verifier', duty: '执行发布后关键路径冒烟与验收条款核验' },
       { scenarioId: 'maintain-responder', duty: '监测运行影响与告警，按有效手册与授权执行缓解并复验' },
@@ -437,11 +454,13 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     examples: [
       {
         title: '执行一次标准发布前核对与冒烟方案',
+        recipientRoles: ['deploy-operator', 'test-verifier', 'maintain-responder'],
         prompt: '@应用部署助手 请先核对候选版本、环境授权与回退预案；@测试验收助手 列出发布后必跑冒烟用例与终态核查项；@运行维护助手 说明上线后重点观测指标。',
         expectedOutcome: '输出发布准入清单、冒烟步骤与上线观测要点',
       },
       {
         title: '发布后异常影响止损联动',
+        recipientRoles: ['maintain-responder', 'deploy-operator', 'test-verifier'],
         prompt: '@运行维护助手 请先核查当前用户影响范围与报错版本；@应用部署助手 评估是否满足手册回退条件与回退授权；@测试验收助手 准备回退后复验路径。',
         expectedOutcome: '形成先核实影响、再按授权决策缓解或回退的联动处置记录',
       },
@@ -466,8 +485,9 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     recommendedSkills: [],
     defaultPermission: 'readOnly',
     promptTemplate:
-      '帮我搭建一个「代码审查与验收」频道并归入「审查与验收」文件夹，组合独立代码审查、测试验收与 Spec 审查助手。',
+      '帮我搭建一个「代码审查与验收」频道并归入「审查与验收」文件夹，配备专职只读协调员，组合独立代码审查、测试验收与 Spec 审查助手。',
     members: [
+      { scenarioId: coordinatorScenarioId, duty: coordinationDuty },
       { scenarioId: 'review-auditor', duty: '执行受控 OCR 辅助或纯 YSS 三轴只读代码审查并输出覆盖率' },
       { scenarioId: 'test-verifier', duty: '对照原 AC 核查现有测试覆盖缺口与动态复验结果' },
       { scenarioId: 'spec-reviewer', duty: '核对改动是否偏离已确认业务规格与交互边界' },
@@ -476,6 +496,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     examples: [
       {
         title: '合并前多视角只读门禁核查',
+        recipientRoles: ['review-auditor', 'spec-reviewer', 'test-verifier'],
         prompt: '@独立代码审查助手 请先审查本次候选改动并给出三轴报告；@Spec 审查助手 核对是否存在未登记的规则偏移；@测试验收助手 标明仍缺的动态验证项。',
         expectedOutcome: '输出三方联合质量结论，清晰分离已证实问题与未验证范围',
       },

@@ -54,7 +54,9 @@ const projects = computed(() => [...new Set([props.item.projectId,
       </details>
       <div class="flex flex-wrap gap-1">
         <Button v-if="editable && !item.deliveryAmbiguous && pendingScopes.length" type="button" variant="link" @click="emit('action','approveScope')">核对待确认范围</Button>
-        <Button v-if="editable && !item.deliveryAmbiguous && (!item.readOnly || item.objective === 'phased') && !item.proposedGoal && !item.deliveries.length" type="button" variant="link" @click="emit('action','requestScope')"><Shield />申请修改范围</Button>
+        <span v-if="editable && !item.projectId" class="text-xs text-muted-foreground">采用主工程后可核对修改范围。</span>
+        <span v-else-if="editable && item.plan?.confirmation === 'required'" class="text-xs text-muted-foreground">确认本版规则后可逐人申请写入。</span>
+        <Button v-else-if="editable && !item.deliveryAmbiguous && (!item.readOnly || item.objective === 'phased') && !item.proposedGoal && !item.deliveries.length" type="button" variant="link" @click="emit('action','requestScope')"><Shield />申请修改范围</Button>
         <Button v-if="editable && item.scopes.some(s => withdrawable(item,s))" type="button" variant="link" @click="emit('action','withdrawScope')">撤回非必要动作</Button>
         <Button v-if="live && canStop && item.scopes.some(row => row.status === 'approved')" type="button" variant="link" @click="emit('action','revokeScope')">撤销许可</Button>
         <Button v-if="editable" type="button" variant="link" @click="emit('action','handover')">移交主持</Button>

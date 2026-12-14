@@ -1,3 +1,4 @@
+import { planGaps } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { randomBytes } from 'node:crypto'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import type { ChannelMatter, MatterRound, MatterTask } from '../../../../protocol/contracts/bot-matter.js'
@@ -28,14 +29,14 @@ export function newMatter(
   context: MatterContext, requestId: string, goal: string, source: ChannelMatter['source'], at: string,
 ): MatterRecord {
   if (!goal.trim()) reject('请填写事项的具体目标。')
-  if (!context.projectId || !context.channelId) reject('请在已绑定工程的频道建立事项。')
+  if (!context.channelId) reject('请在频道建立事项。')
   const deliveries = context.matchingDeliveries?.(instructionText(goal)) ?? []
   const automatic = deliveries.length === 1 && deliveries[0]?.trusted
   const record: MatterRecord = {
     id: sha256(JSON.stringify([context.conversationId, requestId])).slice(0, 32), version: 1,
     channelId: context.channelId, projectId: context.projectId, conversationId: context.conversationId,
     goal: goal.trim(), source, sourceRequestId: requestId, hostId: context.hostId, recipientIds: [],
-    takenOver: false, readOnly: explicitReadOnly(goal), hostUnavailable: !availableHost(context, context.hostId),
+    takenOver: false, readOnly: !!context.channelReadOnly || explicitReadOnly(goal), hostUnavailable: !availableHost(context, context.hostId),
     unavailableMemberIds: [], status: 'pending', nextStep: '', blockers: [], signoff: 'default', final: null,
     budget: {
       maxRounds: 12, usedRounds: 0, maxActiveMs: 30 * 60_000, usedActiveMs: 0,
@@ -48,7 +49,10 @@ export function newMatter(
     writtenWithoutAutoSignoff: false, needsRepair: requiresRepair(goal),
   }
   log(record, at, 'create', source === 'manual' ? '用户手动建立事项。' : '按频道消息建立事项。')
-  if (record.needsRepair) upgrade(record, goal.trim(), at, phasedRepair(goal))
+  if (record.needsRepair) {
+    upgrade(record, goal.trim(), at, phasedRepair(goal))
+    if (context.channelReadOnly) record.readOnly = true
+  }
   if (/研发.{0,12}(?:QA|测试)|(?:QA|测试).{0,12}研发/i.test(instructionText(goal))) {
     addCheck(record, '研发排查结果')
     addCheck(record, 'QA 独立核查结果')
@@ -146,7 +150,7 @@ export function expireInvitations(matter: MatterRecord, at: string) {
 
 export function reconcileMembers(matter: MatterRecord, context: MatterContext, at: string) {
   publishSources(matter, context)
-  if (!matter.deliveries.length && context.matchingDeliveries) {
+  if (matter.projectId && !matter.deliveries.length && context.matchingDeliveries) {
     const matches = context.matchingDeliveries(instructionText(matter.goal))
     if (matches.length === 1 && matches[0]?.trusted && !matter.deliveryAmbiguous) matter.deliveries = matches
     matter.candidates = matter.deliveries.length ? [] : matches
@@ -156,10 +160,16 @@ export function reconcileMembers(matter: MatterRecord, context: MatterContext, a
   if (unavailable && !matter.hostUnavailable) log(matter, at, 'paused', '原主持不可用，等待用户接管或移交。')
   // Loss of the host is sticky: regaining credentials alone cannot resume execution.
   matter.hostUnavailable ||= unavailable
-  matter.unavailableMemberIds = matter.recipientIds.filter(id => !context.memberIds.includes(id))
+  matter.unavailableMemberIds = [...new Set([...matter.recipientIds, ...matter.plan?.steps.map(s => s.assistantId) ?? []])]
+    .filter(id => !context.memberIds.includes(id))
+  for (const step of matter.plan?.steps ?? []) {
+    const changed = !!matter.projectId && !!context.projectsByMember && step.projectId !== context.projectsByMember[step.assistantId]
+    if (changed !== !!step.projectChanged) step.projectChanged = changed
+  }
   for (const scope of matter.scopes) {
     if (scope.status !== 'approved') continue
     if (context.memberIds.includes(scope.assistantId) && context.projectId === matter.projectId &&
+        !matter.plan?.steps.some(s => s.assistantId === scope.assistantId && s.projectChanged) &&
         (!context.canWrite || context.canWrite(scope))) continue
     scope.status = 'revoked'
     scope.decidedAt = at
@@ -223,7 +233,7 @@ export function missingReceipt(matter: MatterRecord) {
 }
 
 export function readyToClose(matter: MatterRecord, checking = false) {
-  return !matter.writeHolds?.length && !matter.sourceChange && !matter.proposedGoal && matter.objective !== 'phased' && !inFlight(matter) && !unprocessed(matter).length && !missingReceipt(matter) && !unresolved(matter).length &&
+  return !planGaps(matter).length && !matter.writeHolds?.length && !matter.sourceChange && !matter.proposedGoal && matter.objective !== 'phased' && !inFlight(matter) && !unprocessed(matter).length && !missingReceipt(matter) && !unresolved(matter).length &&
     !pendingScope(matter) &&
     !matter.unavailableMemberIds.length && (!matter.hostUnavailable || matter.takenOver) &&
     !matter.budget.blockReason && !matter.deliveryAmbiguous && (!matter.needsRepair || matter.repairFiles?.length || matter.deliveries.some(d => d.accepted)) &&
@@ -276,6 +286,7 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
   if (matter.hostUnavailable) gaps.push('原主持不可用，请接管或移交。')
   if (matter.unavailableMemberIds.length) gaps.push('指定成员已不可用，请重新核对选人。')
   if (uncertain) gaps.push('尚有执行未证实退出。')
+  for (const gap of planGaps(matter)) if (gap !== '办理中') gaps.push(gap)
   if (scope) gaps.push(scope.status === 'pending' ? '请确认工程和动作。' : '部分工程修改未获许可，请核对缺失范围。')
   if (blocked) gaps.push(blocked)
   if (matter.budget.blockReason) gaps.push(matter.budget.blockReason)

@@ -1,3 +1,5 @@
+import { materialVersion } from './matter-materials.js'
+import { requiredProofProjects, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { isDeepStrictEqual } from 'node:util'
 import type { MatterCommand, MatterDelivery, MatterScope } from '../../../../protocol/contracts/bot-matter.js'
 import { assertNoStructuredSecrets, normalizeForSuppression } from '../../domain/bot-memory-security.js'
@@ -72,7 +74,14 @@ function addEvidence(
       !command.files?.some(file => matter.repairFiles?.some(f => f.projectId === file.projectId && f.path === file.path))) {
     reject('修复依据需包含本次实际修改的目标文件。')
   }
+  if (!matter.projectId) {
+    if (command.files?.length) denied('材料核对不能引用工程文件。')
+    command = { ...command, versions: { materials: materialVersion(matter) }, dependsOn: ['materials'] }
+  }
   const { actual, passed, source, environment, steps, versions, independent, uncovered } = command
+  if (independent && context.actorId && matter.rounds.some(r => r.assistantId === context.actorId && r.changedFiles.length)) {
+    denied('修改作者不能替代独立验收人。')
+  }
   if (passed && matter.needsRepair && (check.purpose === 'repair' || check.purpose === 'retest') &&
       !matter.repairFiles?.length && !matter.deliveries.some(d => d.accepted)) conflict('请先完成本目标的实际修复，再提交修复与复验结果。')
   const versionNames = Object.keys(versions)
@@ -88,6 +97,11 @@ function addEvidence(
     if (!Object.hasOwn(matter.versions, name)) changeVersion(matter, name, version)
   }
   const dependsOn = dependencies(matter, command.dependsOn.length ? command.dependsOn : versionNames)
+  const planned = matter.plan?.steps.find(s => s.assistantId === context.actorId)
+  if (passed && independent && planned?.independent) {
+    const missing = requiredProofProjects(matter, planned).filter(id => !dependsOn.includes(id))
+    if (missing.length) reject('独立验收仍缺上游工程的当前版本与证据。请核对 ' + missing.join('、'))
+  }
   const adopted = Object.fromEntries(Object.entries(versions).filter(([name]) => dependsOn.includes(name)))
   const supplied = { names: dependsOn, files: command.files ?? [] }
   const gap = coverage(check, supplied)
@@ -104,7 +118,7 @@ function addEvidence(
     item.environment === environment && item.steps === steps && isDeepStrictEqual(item.versions, adopted))
   const evidenceId = uniqueId()
   if (context.evidencePins) (matter.pins ??= {})[evidenceId] = context.evidencePins
-  const unavailable = context.projectIds ? dependsOn.filter(name =>
+  const unavailable = matter.projectId && context.projectIds ? dependsOn.filter(name =>
     !context.projectIds!.includes(name) && !matter.verifiedLabels?.some(v =>
       v.name === name && v.value === versions[name] && v.checkIds.includes(check.id))) : []
   matter.evidence.push({
@@ -123,6 +137,11 @@ function addEvidence(
 }
 
 function allowScope(matter: MatterRecord, context: MatterContext, scope: MatterScope) {
+  const planned = matter.plan?.steps.find(s => s.assistantId === scope.assistantId)
+  if (matter.plan?.confirmation === 'required') denied('规则待确认，尚不能申请或批准写入。')
+  if (planned && (planned.projectChanged || planned.projectId !== scope.projectId || planned.remaining || planned.independent)) {
+    denied('请先核对接手人与工程。只读改派和独立验收不能申请写入。')
+  }
   if (matter.proposedGoal || (matter.readOnly && matter.objective !== 'phased')) denied('事项明确限定只读，无法申请修改。')
   if (matter.deliveries.length || matter.deliveryAmbiguous) denied('已有同目标正式交付，请在原交付核对并办理写入。')
   if (!validScope(scope.scope)) reject('请指定单个相对文件或以 / 结尾的相对目录。')
@@ -146,8 +165,25 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
   assertOpen(matter)
   const note = (message: string) => log(matter, at, command.action, message)
   switch (command.action) {
+    case 'confirmRules':
+      if (context.actorId || !matter.plan || matter.plan.confirmation !== 'required' || matter.plan.revision !== command.revision ||
+          matter.plan.steps.some(s => s.role === 'spec' && stepState(matter,s) !== '已核实')) conflict('请先核实当前版本的规则成果。')
+      matter.plan.confirmation = 'confirmed'
+      note('用户确认第 ' + command.revision + ' 版规则，未授予任何写入权限。')
+      break
+    case 'adoptProject':
+      if (context.actorId || matter.projectId || command.projectId !== context.projectId ||
+          matter.rounds.some(r => ['running','waiting'].includes(r.status)) ||
+          matter.tasks.some(t => ['queued','running','waiting_children','waiting_human','unverifiable','canceling'].includes(t.status))) {
+        conflict('仅可在本事项无在途分工时首次采用当前主工程。请重新核对。')
+      }
+      matter.projectId = context.projectId
+      publishSources(matter, context)
+      for (const step of matter.plan?.steps ?? []) step.projectId = context.projectsByMember?.[step.assistantId] || context.projectId
+      note('用户为本事项选择主工程 ' + context.projectId + '。保留原材料，写入仍需另行核对。')
+      break
     case 'create':
-      if (!availableHost(context, matter.hostId)) conflict('默认助手无法主持协作，请先更换。')
+      if (!availableHost(context, matter.hostId)) conflict('协调员无法主持协作，请先更换。')
       addChecks(matter, command.checks ?? [])
       publishSources(matter, context)
       matter.signoff = command.signoff ?? matter.signoff
@@ -158,6 +194,7 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       }
       break
     case 'unlockRepair':
+      if (context.channelReadOnly) denied('本频道只读，不能解除写入限制。')
       if (matter.objective !== 'conflict' || !matter.proposedGoal) conflict('当前没有待解除的只读限制。')
       upgrade(matter, matter.proposedGoal, at)
       note('用户解除全程只读并确认升级，仍需逐项批准写入。')

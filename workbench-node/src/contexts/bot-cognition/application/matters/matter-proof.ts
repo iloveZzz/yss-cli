@@ -1,3 +1,4 @@
+import { materialVersion } from './matter-materials.js'
 import { createHash } from 'node:crypto'
 import { open, realpath } from 'node:fs/promises'
 import { constants } from 'node:fs'
@@ -63,6 +64,8 @@ export class ProofReader {
     const result: ProofResult = { unavailable: [] }
     if (!e.dependsOn.length) result.unavailable.push('缺少原取证依赖，请补充实测')
     for (const name of e.dependsOn) {
+      if (name === 'materials' && !e.projectId && !e.files?.length && e.versions[name] === materialVersion(m)) continue
+      if (!m.projectId) { result.unavailable.push(name); continue }
       if (projects.has(name)) {
         const root = await this.root(name)
         observed.set(name, { previous: e.versions[name]!, head: root?.head ?? null })

@@ -59,7 +59,7 @@ export async function executeRound(
     rmSync(privateCwd, { recursive: true, force: true })
     mkdirSync(privateCwd, { recursive: true })
 
-    if (!params.matterExpert && !getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) guiBroker = await createRoundGuiBroker(ctx, params)
+    if (!params.channelMaterials && !params.matterExpert && !getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) guiBroker = await createRoundGuiBroker(ctx, params)
 
     let liveContextUsage = params.nativeResumed ? ctx.contextSync?.getSession(convId)?.contextUsage ?? null : null
     let lastPersistedUsageRatio: number | null = liveContextUsage?.ratio ?? null

@@ -3,7 +3,7 @@ export function instructionText(text: string): string {
   return text.normalize('NFKC')
     .replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g, ' ')
     .replace(/^\s*(?:>|日志(?:内容)?\s*[:：]|\[(?:INFO|WARN|ERROR|DEBUG)\]).*$/gim, ' ')
-    .replace(/`[^`\n]*`|“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^'\n]*'|@[\p{L}\p{N}_.-]+/gu, ' ')
+    .replace(/`[^`\n]*`|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^'\n]*'|@[\p{L}\p{N}_.-]+/gu, ' ')
     .trim()
 }
 

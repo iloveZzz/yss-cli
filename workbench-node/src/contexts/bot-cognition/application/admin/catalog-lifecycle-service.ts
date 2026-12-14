@@ -1,3 +1,5 @@
+import { checkCoordinator } from '../channel-membership.js'
+import { coordinationDuty, coordinatorScenarioId } from '../../../../protocol/contracts/bot-setup-scenarios.js'
 import { z } from 'zod'
 import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../../protocol/bot-avatar.js'
@@ -142,7 +144,7 @@ export class CatalogLifecycleService {
           }
           catalog.assistants[idx] = {
             ...prior,
-            settings: { ...mergedSettings, avatar: priorSettings.avatar },
+            settings: { ...mergedSettings, scenarioId: priorSettings.scenarioId, avatar: priorSettings.avatar },
             version: (typeof prior.version === 'number' ? prior.version : 0) + 1,
           }
           if (instructionChanged) {
@@ -267,6 +269,41 @@ export class CatalogLifecycleService {
         }
         if (!settings.memberIds.includes(settings.defaultAssistantId) || assistants.get(settings.defaultAssistantId)?.archived === true) {
           throw new WorkbenchError('INVALID_INPUT', '请选择一位在用成员作为默认接手助手。')
+        }
+        const prior = (channel?.settings ?? {}) as ModelRow
+        const previousHost = String(prior.coordinatorId ?? prior.defaultAssistantId ?? settings.defaultAssistantId)
+        settings.coordinatorId ??= previousHost
+        if (settings.addCoordinator) {
+          const id = newId()
+          const source = assistants.get(settings.defaultAssistantId)!.settings as ModelRow
+          const base = (settings.name.slice(0, 110) + '协调员')
+          const taken = new Set(catalog.assistants.map(item => (item.settings as ModelRow).name))
+          let name = base
+          for (let i = 2; taken.has(name); i++) name = base + ' ' + i
+          const assistant = { id, version: 0, folderId: channel?.folderId ?? null, archived: false,
+            settings: { name, title: '频道协调员', profile: 'custom', scenarioId: coordinatorScenarioId,
+              instruction: coordinationDuty, runtime: source.runtime, avatar: chooseBotAvatar(occupiedBotAvatars(catalog), id) } }
+          const options: StoredOptions = { ...defaultOptions(), permission: 'readOnly', memoryEnabled: false }
+          const conv = freshAssistantConversation(assistant, options)
+          records.push({ kind: BOT_OPTIONS_KIND, id, payload: options }, { kind: BOT_CONVERSATION_KIND, id: String(conv.id), payload: conv })
+          catalog.assistants.push(assistant)
+          assistants.set(id, assistant)
+          settings.memberIds.push(id)
+          settings.coordinatorId = id
+          settings.memberDuties[id] = coordinationDuty
+        }
+        delete settings.addCoordinator
+        if (settings.memberIds.length > 100) throw new WorkbenchError('INVALID_INPUT', '频道人数已达上限。')
+        const host = settings.coordinatorId
+        checkCoordinator(settings.memberIds, host, assistants.get(host), parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, host)).delegation.canDelegate)
+        settings.channelReadOnly = prior.channelReadOnly === true || !!settings.channelReadOnly
+        settings.coordinationOnlyIds = settings.memberIds.filter(id =>
+          (assistants.get(id)?.settings as ModelRow)?.scenarioId === coordinatorScenarioId ||
+          (Array.isArray(prior.coordinationOnlyIds) && prior.coordinationOnlyIds.includes(id)))
+        settings.memberProjects ??= { ...prior.memberProjects as Record<string, string> }
+        for (const [id, pid] of Object.entries(settings.memberProjects)) {
+          if (!settings.memberIds.includes(id)) delete settings.memberProjects[id]
+          else if (this.ctx.workbench.project(pid).active !== true) throw new WorkbenchError('CONFLICT', '成员工程已停用，请重新选择。', 409)
         }
         if (channel) {
           const removed = new Set(previous.filter(id => !settings.memberIds.includes(id)))

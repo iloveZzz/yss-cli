@@ -78,13 +78,16 @@ export async function startRoundEditServer(input: {
     const { assistant, channel, conversation, memberIds } = verifyRecipient()
     const options = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, assistantId))
     const scope = computeBotFolderScope(options, current.projectId, current.path)
+    const mainId = asObject(conversation?.checkout).projectId
+    const effectiveId = params.channelTarget && mainId === params.channelTarget.main
+      ? params.channelTarget.explicit ?? ctx.matters?.projectFor(assistantId, params.channelTarget.main, convId) : mainId
     const ceiling = params.host === 'opencode'
       ? limitBotPermission(options.permission, maxPermissionForBotProfile(String(asObject(assistant?.settings).profile)))
       : options.permission
     if (
       !assistant || !conversation || conversation.archived === true ||
       (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId))) ||
-      (params.delegation?.treeRoot ? current.managedIdentity !== checkout.managedIdentity : current.identity !== checkout.identity) || asObject(conversation.checkout).projectId !== current.projectId ||
+      (params.delegation?.treeRoot ? current.managedIdentity !== checkout.managedIdentity : current.identity !== checkout.identity) || effectiveId !== current.projectId || (params.channelTarget && mainId !== params.channelTarget.main) ||
       (writing && limitBotPermission(conversation.permission, ceiling) !== params.accessMode) || scope.reason ||
       scope.mode !== params.folderScope?.mode ||
       JSON.stringify(Object.keys(scope.directories).sort()) !== JSON.stringify(Object.keys(params.folderScope.directories).sort()) ||
@@ -257,7 +260,7 @@ export async function startRoundEditServer(input: {
   const allowedDirs = params.folderScope?.mode === 'selected' ? Object.keys(params.folderScope.directories) : []
   const scopeBlocked = params.folderScope?.mode === 'blocked'
 
-  const scopedReadOnlyTools = !params.matterExpert && ctx.botSearch
+  const scopedReadOnlyTools = !params.channelMaterials && !params.matterExpert && ctx.botSearch
     ? createScopedReadOnlyTools({
         sessionKey: `${convId}:${jobId}`,
         restrictHistoryToConversation: adapter?.conversationHistoryOnly,
@@ -480,7 +483,7 @@ export async function startRoundEditServer(input: {
     onContextExcerpt: payload => {
       ctx.store.commitEffects({ events: [{ jobId, kind: 'botContextExcerpt', payload, createdAt: new Date().toISOString() }] })
     },
-    ...(!params.matterExpert && (params.host !== 'opencode' || (hasCheckout && !scopeBlocked)) ? wordTools : {}),
+    ...(!params.channelMaterials && !params.matterExpert && (params.host !== 'opencode' || (hasCheckout && !scopeBlocked)) ? wordTools : {}),
     ...(ocrTools ? { ocrTools } : {}),
     ...(delegationTools ? { delegationTools } : {}),
     ...(guiBroker
@@ -739,7 +742,7 @@ export async function startRoundEditServer(input: {
           }
         }
       : undefined,
-    onInspectBotSetup: adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
+    onInspectBotSetup: !params.channelMaterials && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
       ? async (setupInput) => {
           try {
             const res = await ctx.conversationalSetup!.inspectBotSetup(setupInput)
@@ -749,7 +752,7 @@ export async function startRoundEditServer(input: {
           }
         }
       : undefined,
-    onProposeBotSetup: adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
+    onProposeBotSetup: !params.channelMaterials && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
       ? async (args) => {
           try {
             const proposal = await ctx.conversationalSetup!.createProposal({

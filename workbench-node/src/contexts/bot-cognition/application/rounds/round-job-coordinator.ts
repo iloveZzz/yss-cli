@@ -460,6 +460,8 @@ export function finalizeRound(
       delegationId: params.delegation?.delegationId ?? null,
       errorText: finalError?.message ?? null,
       changedFiles: files.map(f => f.path),
+    }).then(() => {
+      if (params.matterId && finalStatus === 'completed' && params.receivingSummary) ctx.matters?.queueProgress(params.matterId)
     })
   }
   ctx.onChanged?.()

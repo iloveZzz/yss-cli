@@ -26,6 +26,7 @@ export function memberRole(ctx: MatterContext, id: string) {
 // Seed unambiguous cross-project checks before the first report. Legacy cards retain the
 // original successful proof, including indirect dependencies, even after it became stale.
 export function publishSources(m: MatterRecord, ctx: MatterContext) {
+  if (!m.projectId) return
   for (const c of m.checks) {
     if (c.requiredSources) continue
     const original = m.evidence.find(e => e.checkId === c.id && e.passed && !c.needsSources)
@@ -39,10 +40,17 @@ export function publishSources(m: MatterRecord, ctx: MatterContext) {
       /请求|响应|返回行|返回结果|清空|第二页|契约/.test(c.expected) && !/仅前端|独立/.test(c.expected)))
     if (!linked && !(sample && joint.test(m.goal))) continue
     const names = new Set<string>()
-    for (const role of sample ? ['frontend'] : ['frontend', 'backend']) {
-      const projects = new Set(ctx.memberIds.filter(id => memberRole(ctx,id) === role)
-        .map(id => ctx.projectsByMember?.[id]).filter((v): v is string => !!v))
-      if (projects.size === 1) names.add([...projects][0]!)
+    const roles = sample ? ['frontend'] : ['frontend', 'backend']
+    let resolved = 0
+    for (const role of roles) {
+      const planned = m.plan?.steps.filter(s => s.role === role) ?? []
+      const projects = new Set((planned.length ? planned.map(s => s.projectId)
+        : ctx.memberIds.filter(id => memberRole(ctx, id) === role).map(id => ctx.projectsByMember?.[id]))
+        .filter((v): v is string => !!v))
+      if (projects.size === 1) {
+        names.add([...projects][0]!)
+        resolved++
+      }
     }
     const ids = ctx.projectIds ?? []
     if (sample) {
@@ -52,7 +60,8 @@ export function publishSources(m: MatterRecord, ctx: MatterContext) {
     if (!names.size && ids.length === 2) ids.forEach(id => names.add(id))
     const mentioned = c.expected.split(/[^a-zA-Z0-9._-]+/u)
     for (const id of ids) if (mentioned.includes(id)) names.add(id)
-    if (names.size < 2) { c.needsSources = true; continue }
+    const sharedProject = resolved === 2 && names.size === 1 && !/跨(?:仓|工程|项目)/.test(c.expected + ' ' + m.goal)
+    if (names.size < 2 && !sharedProject) { c.needsSources = true; continue }
     const files: File[] = []
     for (const match of c.expected.matchAll(/(?:后端|前端)?\s*([a-zA-Z0-9._-]+)\s*(?:的|:|：|\/)\s*([a-zA-Z0-9_./-]+\.[a-z0-9]+)/gi)) {
       if (names.has(match[1]!) && validScope(match[2]!)) files.push({ projectId: match[1]!, path: match[2]! })

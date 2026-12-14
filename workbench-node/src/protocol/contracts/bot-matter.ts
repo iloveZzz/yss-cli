@@ -79,7 +79,7 @@ const round = z.object({
 export type MatterRound = z.infer<typeof round>
 
 const task = z.object({
-  id, title: z.string(), attempt: z.int().positive(), jobId: id.nullable(), parentJobId: id,
+  id, title: z.string(), readOnly: z.boolean().optional(), attempt: z.int().positive(), jobId: id.nullable(), parentJobId: id,
   callerAssistantId: id, calleeAssistantId: id, projectId: id.nullable(), batchId: id.nullable(),
   status: z.enum(DELEGATION_STATUSES), reason: z.string().nullable(), summary: z.string().nullable(),
   inputVersion: z.string().nullable(), evidenceRef: z.string().nullable(), changedFiles: z.array(z.string()),
@@ -99,8 +99,16 @@ const receipt = z.object({
 export type MatterReceipt = z.infer<typeof receipt>
 
 export const channelMatterSchema = z.object({
-  id, channelId: id, conversationId: id, projectId: id, version: z.int().positive(),
+  id, channelId: id, conversationId: id, projectId: z.string().max(128), version: z.int().positive(),
   goal: required, source: z.enum(['manual', 'message']), sourceRequestId: id, hostId: id, recipientIds: ids,
+  plan: z.object({
+    revision: z.int().positive(), confirmation: z.enum(['none','required','confirmed']),
+    steps: z.array(z.object({
+      key: id, assistantId: id, role: id, projectId: z.string(), pinned: z.boolean(),
+      needs: ids, gated: z.boolean(), write: z.boolean(), independent: z.boolean(),
+      projectChanged: z.boolean().optional(), excludedEvidence: ids.optional(), priorTasks: ids, replaced: ids, remaining: z.string().optional(),
+    })),
+  }).optional(),
   writeHolds: z.array(z.object({
     id, role: z.enum(['frontend', 'backend', 'all']), actors: ids, scopeIds: ids, jobIds: ids,
     group: ids, prompt: required, at: timestamp,
@@ -140,6 +148,8 @@ export const matterCommandSchema = z.discriminatedUnion('action', [
     action: z.literal('create'), requestId, goal: required, checks: checks.optional(),
     signoff: signoff.optional(), readOnly: z.boolean().optional(),
   }),
+  z.object({ ...common, action: z.literal('confirmRules'), revision: z.int().positive() }),
+  z.object({ ...common, action: z.literal('adoptProject'), projectId: id }),
   z.object({ ...common, action: z.enum(['takeover', 'resume', 'terminate', 'sign']) }),
   z.object({ ...common, action: z.enum(['unlockRepair', 'narrowGoal', 'verifySources', 'finish', 'keepGoal', 'addRepair']) }),
   z.object({ action: z.literal('pauseWrites'), requestId, prompt: required, targetId: id.optional() }),

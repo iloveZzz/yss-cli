@@ -1,5 +1,7 @@
+import { WorkbenchError } from '../../../protocol.js'
 import { type BotProfile } from '../../../protocol/contracts/bot-profiles.js'
 import {
+  coordinatorScenarioId,
   findSetupScenarioPreset,
   type SetupScenarioExample,
   type SetupScenarioPreset,
@@ -9,6 +11,9 @@ export interface ExistingAssistantRef {
   readonly id: string
   readonly name: string
   readonly title: string
+  readonly scenarioId?: string
+  readonly canCoordinate?: boolean
+  readonly canReceive?: boolean
   readonly profile: BotProfile
   readonly avatar?: { readonly icon?: string; readonly tint?: string } | null
 }
@@ -70,6 +75,9 @@ export interface ScenarioPlanInput {
   readonly activeChannels: readonly ExistingChannelRef[]
   readonly folders: readonly ExistingFolderRef[]
   readonly skillCandidates: readonly AvailableSkillCandidate[]
+  readonly coordinatorRole?: string
+  readonly defaultRole?: string
+  readonly memberProjects?: Readonly<Record<string, string>>
   readonly memberOverrides?: Readonly<Record<string, string>>
   readonly reuseExistingMembers?: boolean
 }
@@ -165,13 +173,23 @@ export function analyzeChannelReuse(
     const memberPreset = findSetupScenarioPreset(member.scenarioId)
     const cliProfile: BotProfile = memberPreset?.cliProfile ?? 'custom'
     const roleName = memberPreset?.name ?? member.scenarioId
-    const matchedAssistants = activeAssistants.filter(a => a.profile === cliProfile)
+    const coordinator = member.scenarioId === coordinatorScenarioId
+    const matchedAssistants = activeAssistants.filter(a => {
+      if (coordinator) return a.canCoordinate === true
+      if (a.profile !== cliProfile || a.canReceive === false) return false
+      if (a.scenarioId) return a.scenarioId === member.scenarioId
+      return a.name === roleName && !!memberPreset?.title && a.title === memberPreset.title
+    })
+    // A reused coordinator is explicitly chosen and becomes read-only in this channel only.
+    if (coordinator) matchedAssistants.sort((a, b) =>
+      Number(b.scenarioId === coordinatorScenarioId) - Number(a.scenarioId === coordinatorScenarioId))
     const availableMatches = matchedAssistants.filter(a => !assignedIds.has(a.id))
     const override = memberOverrides?.[member.scenarioId]?.trim()
     const isDefaultMember = preset.defaultMemberScenarioId === member.scenarioId
 
     if (override && override !== '__create__') {
-      const chosen = activeAssistants.find(a => a.id === override && !assignedIds.has(a.id))
+      const chosen = availableMatches.find(a => a.id === override)
+      if (!chosen) throw new WorkbenchError('CONCURRENT_CHANGE', '成员已变化、职责不符或重复选择，请重新核对“' + roleName + '”。', 409)
       if (chosen) {
         assignedIds.add(chosen.id)
         members.push({
@@ -190,7 +208,7 @@ export function analyzeChannelReuse(
       }
     }
 
-    if (reuseExistingMembers && override !== '__create__' && availableMatches.length === 1) {
+    if (!coordinator && reuseExistingMembers && override !== '__create__' && availableMatches.length === 1) {
       const only = availableMatches[0]!
       assignedIds.add(only.id)
       members.push({
@@ -208,9 +226,7 @@ export function analyzeChannelReuse(
       continue
     }
 
-    if (reuseExistingMembers && override !== '__create__' && availableMatches.length > 1) {
-      const first = availableMatches[0]!
-      assignedIds.add(first.id)
+    if (!coordinator && reuseExistingMembers && override !== '__create__' && availableMatches.length > 1) {
       members.push({
         roleScenarioId: member.scenarioId,
         roleName,
@@ -218,8 +234,8 @@ export function analyzeChannelReuse(
         duty: member.duty,
         status: 'reuse_ambiguous',
         matchedAssistants,
-        selectedAssistantId: first.id,
-        selectedAssistantName: first.name,
+        selectedAssistantId: null,
+        selectedAssistantName: '',
         createName: null,
         defaultMember: isDefaultMember,
       })
@@ -247,7 +263,7 @@ export function analyzeChannelReuse(
     folderId: matchedFolder?.id ?? null,
     folderName: matchedFolder?.name ?? targetFolderName,
     members,
-    reuseCount: members.filter(m => m.status === 'reuse_unique' || m.status === 'reuse_ambiguous').length,
+    reuseCount: members.filter(m => m.status === 'reuse_unique').length,
     ambiguousCount: members.filter(m => m.status === 'reuse_ambiguous').length,
     createCount: members.filter(m => m.status === 'create_new').length,
   }
@@ -278,6 +294,7 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     const picked = pickSkillIdsForPreset(preset.recommendedSkills, preset.cliProfile, skillCandidates, projectId)
     const { suggestedPrompts, suggestedCases } = serializeCases(preset.examples)
     const createOp: Record<string, unknown> = {
+      scenarioId: preset.id,
       kind: 'create_assistant',
       name: primaryName,
       title: preset.title,
@@ -326,6 +343,20 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
       ? { folderName: reusePlan.folderName }
       : {}
 
+  const hostRole = input.coordinatorRole ?? coordinatorScenarioId
+  const answerRole = input.defaultRole ?? preset.defaultMemberScenarioId
+  const roles = reusePlan.members.filter(m => hostRole === coordinatorScenarioId || m.roleScenarioId !== coordinatorScenarioId)
+  const seats = new Map(roles.map(m => [m.roleScenarioId, m]))
+  const host = seats.get(hostRole)
+  if (!host || !answerRole || !seats.has(answerRole) || roles.some(m => m.status === 'reuse_ambiguous')) {
+    throw new WorkbenchError('INVALID_INPUT','请核对默认答复、协调员及所有有多个候选的成员。')
+  }
+  const ref = (role: string) => {
+    const seat = seats.get(role)
+    if (!seat) throw new WorkbenchError('INVALID_INPUT','所选工程或起步案例对应的成员已变化。')
+    return seat.selectedAssistantId ? 'id:' + seat.selectedAssistantId : 'name:' + seat.createName
+  }
+  const memberProjects = Object.fromEntries(Object.entries(input.memberProjects ?? {}).map(([role,pid]) => [ref(role),pid]))
   const memberIds: string[] = []
   const memberNames: string[] = []
   const memberDuties: Record<string, string> = {}
@@ -333,11 +364,11 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
   let defaultAssistantId: string | undefined
   let defaultAssistantName: string | undefined
 
-  for (const member of reusePlan.members) {
+  for (const member of roles) {
     if (member.selectedAssistantId) {
       memberIds.push(member.selectedAssistantId)
       memberDuties[member.selectedAssistantId] = member.duty
-      if (member.defaultMember) defaultAssistantId = member.selectedAssistantId
+      if (member.roleScenarioId === answerRole) defaultAssistantId = member.selectedAssistantId
       continue
     }
     const createName = member.createName ?? member.selectedAssistantName
@@ -353,6 +384,7 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     const memberExamples = serializeCases(memberPreset?.examples ?? [])
     operations.push({
       kind: 'create_assistant',
+      scenarioId: member.roleScenarioId,
       name: createName,
       title: memberPreset?.title ?? '',
       profile: memberProfile,
@@ -361,19 +393,30 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
       skills: picked.resolvedIds,
       permission: 'readOnly',
       includeBundleSkills: true,
-      ...(projectId ? { projectBindingId: projectId } : {}),
       ...folderRef,
       suggestedPrompts: memberExamples.suggestedPrompts,
       suggestedCases: memberExamples.suggestedCases,
     })
     memberNames.push(createName)
     memberDuties[createName] = member.duty
-    if (member.defaultMember) defaultAssistantName = createName
+    if (member.roleScenarioId === answerRole) defaultAssistantName = createName
   }
 
-  const channelExamples = serializeCases(preset.examples)
+  // Display names follow the actual seats. Only the stable references below select recipients.
+  const channelExamples = serializeCases(preset.examples.map(example => ({
+    ...example,
+    prompt: example.prompt.split('@').map((part, index) => {
+      const seat = index && roles.find(m => part.startsWith(m.roleName))
+      return seat ? (seat.selectedAssistantName || seat.createName) + part.slice(seat.roleName.length) : part
+    }).join('@'),
+  })))
   operations.push({
     kind: 'create_channel',
+    ...(host.selectedAssistantId ? { coordinatorId: host.selectedAssistantId } : { coordinatorName: host.createName }),
+    dedicatedCoordinator: hostRole === coordinatorScenarioId,
+    channelReadOnly: preset.id === 'channel-review-qa',
+    ...(projectId ? { mainProjectId: projectId } : {}),
+    memberProjects,
     name: primaryName,
     title: preset.title,
     purpose: preset.purpose ?? preset.description,
@@ -385,12 +428,14 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     ...(defaultAssistantId ? { defaultAssistantId } : defaultAssistantName ? { defaultAssistantName } : {}),
     ...folderRef,
     suggestedPrompts: channelExamples.suggestedPrompts,
-    suggestedCases: channelExamples.suggestedCases,
+    suggestedCases: channelExamples.suggestedCases.map((example, i) => ({
+      ...example, recipientRefs: preset.examples[i]?.recipientRoles?.map(ref),
+    })),
   })
 
   return {
     title: `创建${primaryName}`,
-    summary: `搭建协作频道「${primaryName}」（复用 ${reusePlan.reuseCount} 个在用角色，新建 ${reusePlan.createCount} 个只读角色，并配置 ${channelExamples.suggestedCases.length} 个协作案例）。`,
+    summary: `搭建协作频道「${primaryName}」（复用 ${memberIds.length} 个在用角色，新建 ${memberNames.length} 个只读角色，并配置 ${channelExamples.suggestedCases.length} 个协作案例）。`,
     operations,
     primaryKind: 'channel',
     primaryName,

@@ -42,6 +42,7 @@ const projectFolderRuleInputSchema = z.object({
 })
 
 const suggestedCaseSchema = z.object({
+  recipientRefs: z.array(z.string().trim().min(1).max(136)).max(50).optional(),
   title: z.string().trim().min(1).max(128),
   prompt: z.string().trim().min(1).max(800),
   expectedOutcome: z.string().trim().min(1).max(400),
@@ -49,6 +50,7 @@ const suggestedCaseSchema = z.object({
 
 const createAssistantOpSchema = z.object({
   kind: z.literal('create_assistant'),
+  scenarioId: identifier.optional(),
   name: z.string().trim().min(1, '助手名称不能为空').max(128, '助手名称过长'),
   title: z.string().trim().max(256).optional().default(''),
   avatar: avatarSchema.optional(),
@@ -85,6 +87,9 @@ const updateAssistantOpSchema = z.object({
 
 const createChannelOpSchema = z.object({
   kind: z.literal('create_channel'),
+  mainProjectId: identifier.optional(),
+  dedicatedCoordinator: z.boolean().optional(),
+  channelReadOnly: z.boolean().optional(),
   name: z.string().trim().min(1, '频道名称不能为空').max(128, '频道名称过长'),
   title: z.string().trim().max(256).optional().default(''),
   purpose: z.string().max(32 * 1024).optional().default(''),
@@ -94,6 +99,9 @@ const createChannelOpSchema = z.object({
   memberNames: z.array(z.string().trim().min(1).max(128)).max(50).optional().default([]),
   memberDuties: z.record(z.string(), z.string().max(2048)).optional().default({}),
   defaultAssistantId: identifier.optional(),
+  coordinatorId: identifier.optional(),
+  coordinatorName: z.string().trim().min(1).max(128).optional(),
+  memberProjects: z.record(z.string().min(1).max(136), identifier).optional(),
   defaultAssistantName: z.string().trim().min(1).max(128).optional(),
   folderId: identifier.nullable().optional(),
   folderName: z.string().trim().min(1).max(64).optional(),
@@ -114,6 +122,9 @@ const updateChannelOpSchema = z.object({
   removeMemberIds: z.array(identifier).max(50).optional(),
   memberDuties: z.record(z.string(), z.string().max(2048)).optional(),
   defaultAssistantId: identifier.optional(),
+  coordinatorId: identifier.optional(),
+  coordinatorName: z.string().trim().min(1).max(128).optional(),
+  memberProjects: z.record(z.string().min(1).max(136), identifier).optional(),
   defaultAssistantName: z.string().trim().min(1).max(128).optional(),
   folderId: identifier.nullable().optional(),
   folderName: z.string().trim().min(1).max(64).optional(),

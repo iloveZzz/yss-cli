@@ -441,7 +441,7 @@ function handleEscape(event: Event) {
             <Label :for="fieldId + '-project'" class="bot-run-section-label"><FolderOpen :size="16" />绑定项目</Label>
             <div class="min-w-0 space-y-1.5">
               <Select :model-value="scopeProject || (standalone ? 'standalone' : undefined)"
-                :disabled="locked || hasRounds || (!!channelOwner && !projects.length)"
+                :disabled="locked || (hasRounds && (!channelOwner || !!conv.checkout || !!conv.unavailableProject)) || (!!channelOwner && !projects.length)"
                 @update:model-value="scopeProject = typeof $event === 'string' && $event !== 'standalone' ? $event : ''">
                 <SelectTrigger :id="fieldId + '-project'" class="bot-run-project-select w-full bg-background">
                   <SelectValue :placeholder="hasRounds ? '未绑定项目' : '请选择项目'" />
@@ -459,9 +459,9 @@ function handleEscape(event: Event) {
                   <code>{{ stagedScope.head.slice(0, 8) }}</code>
                 </span>
                 <span v-else-if="!projects.length && !standalone">请先到项目页面登记项目。</span>
-                <span v-else-if="channelOwner && !scopeProject && !hasRounds">采用项目后即可发送。</span>
+                <span v-else-if="channelOwner && !scopeProject">可先讨论所提供的材料。首次绑定后，旧事项需逐件选择续办。</span>
               </div>
-              <p v-if="hasRounds" class="text-xs text-muted-foreground">
+              <p v-if="hasRounds && (!channelOwner || conv.checkout)" class="text-xs text-muted-foreground">
                 {{ homeWorkspace ? '会话按任务选择 Home 内的工程和检出。'
                   : scopeProject || standalone ? '切换项目需要新建会话。' : '请新建会话并绑定项目后发送。原历史和草稿已保留。' }}
               </p>

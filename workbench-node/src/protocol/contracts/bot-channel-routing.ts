@@ -1,0 +1,103 @@
+import { instructionText, writeRestriction } from './bot-matter-control.js'
+
+export function explicitReadOnly(text: string): boolean {
+  return /只读|只查原因|别修复|不要修复|别改|不用改|不要改|不许改|只(?:查看|查询|分析|定位|核对|排查|调查|研究)|(?:禁止|不要|不得|先不|不允许|严禁)(?:直接)?(?:写入|动手|修改|改动|改代码|改文件)|\bread[- ]only\b/i.test(instructionText(text))
+}
+
+export function phasedRepair(text: string) {
+  return /先.{0,10}(?:只读|定位|排查|找原因|不要改).{0,20}(?:(?:确认|同意|批准|授权)(?:方案)?(?:后|再).{0,8}(?:修复|修好|改好|修改)|修复前等.{0,4}确认)/.test(instructionText(text)) &&
+    !/全程|始终|严禁/.test(instructionText(text))
+}
+
+export function requiresRepair(text: string): boolean {
+  if (phasedRepair(text)) return true
+  if (explicitReadOnly(text)) return false
+  // A request for analysis or a repair proposal does not require a code change.
+  const work = instructionText(text)
+    .replace(/(?:实现|修复)(?:的)?(?:影响|边界|方案|建议|成本|难度|风险|思路|原理|细节|路径|计划|可行性|工作量)/g, '')
+    .replace(/(?:如何|怎么|是否需要|需不需要|可否|能否|评估|分析|说明|解释)(?:去|进行)?(?:实现|修复)/g, '')
+  return /修复|修好|改好|修正|解决掉|处理好|修掉|修妥|解决.{0,16}(?:回归|复验)|实现|开发并|落地|\b(?:fix|implement)\b/i.test(work)
+}
+
+export function possibleUpgrade(text: string) {
+  return /(?:能不能|可以|可否|要不要|能否|顺手|顺便).{0,14}(?:处理|改一?下|修复|修好|解决)/.test(text) &&
+    !/怎么|如何|原因|只问/.test(text)
+}
+
+export function assignedWork(text: string) {
+  const roles = text.match(/(?:前端|后端|测试|运维|研发|产品|设计|QA)(?:助手)?(?:请|负责|先|来)?(?:抓包|查日志|核对|排查|验证|复验|评估|编写|写|修复|回归|检查|提交|整理|分析)/gi) ?? []
+  return roles.length >= 2
+}
+
+function explanation(text: string) {
+  if (assignedWork(text) || possibleUpgrade(text)) return false
+  if (/不要建事项|只告诉我|是怎么|分别用什么|(?:用|传|是|有|需要)哪些参数|原因是什么|有什么区别|有何区别|如何实现|(?:怎么|如何)(?:修复|解决|分页)|^(?:请问|请解释)|怎么区分/.test(text) &&
+      !/请.{0,10}(?:修复|排查|核对|抓包)/.test(text)) return true
+  if (/分头|联合|分别|一起|请.{0,16}(?:修复|修正|复验|排查|核实|核对)|持续跟踪/.test(text)) return false
+  return /进展如何|进度如何|进展怎么样|什么进度|为什么|有什么区别|有何不同|差异是什么|怎么区分|有什么不同|是什么意思|如何理解|是什么含义|有何区别|^(?:请)?(?:解释|介绍|说明)/.test(text) &&
+    !/分头|分别.{0,10}(?:核查|查一下|排查|办理)|请.{0,12}(?:修复|修正|复验)/.test(text)
+}
+
+export function waitsForConfirmation(text: string) {
+  return /(?:等|待|经|由)(?:我|用户|本人)(?:先)?确认|(?:规则|需求|方案).{0,6}(?:我|用户)确认|(?:我|用户|本人)确认(?:通过|完毕)?(?:后|之后|再)/.test(text)
+}
+
+export function waitsForVerification(text: string) {
+  return /(?:最后|之后|然后|再交|完成后).{0,8}(?:测试|验收|复验)/.test(text)
+}
+
+export function asksToContinue(text: string) {
+  return /^(?:请|麻烦|帮我|请帮我)?(?:继续|接着|接续|跟进上次|回到上次|还是刚才)/.test(instructionText(text))
+}
+
+function asksForExplanation(text: string) {
+  if (/(?:请|帮我|需要|然后|再)(?:直接|一起|分别)?(?:修复|排查|定位|改好|抓包|实现|联调|组织|协调|安排|核对)/.test(text)) return false
+  return /^(?:请问|解释|介绍|说明|请解释|请介绍|请说明)|(?:是怎么|是如何|有什么区别|有何区别|分别是什么|分别是如何|如何理解)/.test(text) ||
+    /(?:不要|无需|不用|不必|别)(?:再)?(?:协调|组织|安排|委派).{0,30}(?:只需|只要|仅需|解释|介绍|说明|告诉我)/.test(text)
+}
+
+export function needsCoordination(text: string): boolean {
+  if (asksForExplanation(text)) return false
+  if (/^(?:请)?(?:解释|说明|介绍)|^(?:请问)?(?:怎么理解|如何理解)|(?:什么含义|什么意思|是什么意思|含义是什么)/.test(text) ||
+      /(?:不用|无需|不要|不必|别|禁止)(?:再)?(?:协调|组织|分工|派发|协作|安排|委派)/.test(text)) return false
+  if (waitsForConfirmation(text) || waitsForVerification(text) || phasedRepair(text) || assignedWork(text) || /(?:请|帮我|让你|^)(?:协调|组织|安排)(?:大家|各方|成员|团队|前后端|多人|多个|排查|解决|核对)|等我确认.{0,24}再|最后(?:再|交给)?测试/.test(text)) return true
+  if (/是什么意思|指的是什么|什么含义|怎么理解|含义是什么|^什么是|^(?:请)?(?:介绍|解释|说明)(?:一下)?|^如何(?:理解|使用)/.test(text)) return false
+  if (!/排查|查一下|检查|查明|调查|查证|梳理|给出|汇总|核对|定位|修复|修正|修好|复验|验证|处理|联调|跟进|跟踪|追踪|关注|协助|协同|分头|分工|委派|接力|一起|分别|解决|反馈|实现|开发|完成|执行|测试|确认|对齐|改动|对比|新建事项|交付|联查|协作|配合|fix|implement|verify/i.test(text)) return false
+  const roles = new Set(text.match(/前端|后端|测试|运维|研发|产品|设计|QA/gi))
+  if (roles.size > 1 && /分头|一起|同时|分别|联合|排查|核对|复验|定位|修复|协助|配合/.test(text)) return true
+  return /前后端|前端.{0,15}后端|后端.{0,15}前端|多(?:人|方|位|个助手|工程|仓库)|跨(?:仓|工程|项目|团队)|协作|协同|分工|联调|委派|接力|一起(?:核对|处理|检查|排查|解决)|让.{0,8}(?:复验|验证|确认|检查)|持续(?:追踪|跟踪|关注|办理|处理|跟进)|(?:跟踪|追踪|跟进)到|新建事项|\b(?:cross[- ]repo|multi[- ]agent)\b/i.test(text)
+}
+
+
+export interface ChannelIntent {
+  mode: 'coordinate' | 'direct' | 'answer' | 'clarify'
+  reason: string
+  chooseMatter?: boolean
+  id?: string
+}
+
+export function channelRole(profile: string, duty: string) {
+  const inferred = /前端/.test(duty) !== /后端/.test(duty) ? (/前端/.test(duty) ? 'frontend' : 'backend') : ''
+  return ['frontend','backend'].includes(profile) ? profile : inferred || profile
+}
+
+export function routeChannel(prompt: string, recipients: string[], roles: Record<string,string>, explicitMatter = false): ChannelIntent {
+  const text = instructionText(prompt)
+  if (recipients.length === 1) return { mode: 'direct', id: recipients[0], reason: '点名直达' }
+  if (explicitMatter || recipients.length > 1 || needsCoordination(text) || writeRestriction(prompt) ||
+      /另建事项|新建事项|新事项|另一个(?:问题|目标)|独立(?:目标|事项)/.test(text))
+    return { mode: 'coordinate', reason: explicitMatter ? '事项主持' : '协调分工' }
+  if (asksForExplanation(text)) return { mode: 'answer', reason: '问题解答' }
+  const work = /(?:只查|帮我查|请查|查一下|核对|排查|验证|复验|检查|定位|修复|编写|实现|改好|整理|分析|评估)/.test(text)
+  if (work && !/(?:不要|无需|禁止|不必|不用|别)(?:再)?(?:查|排查|核对|验证|修复|修改|检查|分析)/.test(text) && !/^(?:请问|请解释|解释|怎么|如何)|是什么意思|含义是什么/.test(text)) {
+    const specialists = Object.entries({ frontend: /前端/, backend: /后端/, spec: /规格|需求文档/, test: /测试用例|测试助手|QA/i,
+      review: /代码审查/, deploy: /部署助手/, maintain: /运维/ }).filter(([,pattern]) => pattern.test(text))
+    if (specialists.length > 1 || /跨(?:工程|项目|仓)|持续|跟进到底/.test(text)) return { mode: 'coordinate', reason: '跨专业或持续跟进' }
+    if (specialists.length === 1) {
+      const ids = Object.keys(roles).filter(id => roles[id] === specialists[0]![0])
+      return ids.length === 1 ? { mode: 'direct', id: ids[0], reason: '单专业直达' } :
+        { mode: 'clarify', reason: ids.length ? '有多位同专业成员，请点名选择一位。' : '缺少匹配的专业成员，请指定接手人。' }
+    }
+  }
+  return { mode: 'answer', reason: explanation(text) ? '问题解答' : '默认答复' }
+}

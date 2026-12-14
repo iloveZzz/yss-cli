@@ -3,7 +3,7 @@ import { channelMatterSchema, type ChannelMatter, type MatterCommand } from '../
 
 export type { ChannelMatter, MatterAction, MatterCommand, MatterCheck, MatterEvidence, MatterStatus, MatterScope } from '../../../workbench-node/src/protocol/contracts/bot-matter'
 
-export interface MatterProject { assistantId: string; projectId: string; projectName: string; checkout: string; canWrite: boolean }
+export interface MatterProject { effective?: boolean; assistantId: string; projectId: string; projectName: string; checkout: string; canWrite: boolean }
 
 export interface MatterList {
   projectsByAssistant?: MatterProject[]

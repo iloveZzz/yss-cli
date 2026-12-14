@@ -1,3 +1,4 @@
+import { checkCoordinator } from './channel-membership.js'
 import { botProfileMetadataList } from '../../../protocol/contracts/bot-profiles.js'
 import { assembleEffectiveContextPreview, buildCliProfileInspectList } from './effective-context-preview.js'
 import type { CliBundleProfilePort } from '../domain/bundle-profiles-port.js'
@@ -128,6 +129,7 @@ const FORBIDDEN_OP_KINDS = new Set([
 ])
 
 export class BotConversationalSetupService {
+  private checkout?: (id: string) => Promise<ModelRow>
   private memoryFacts?: BotMemoryFactsService
   private bundleProfiles?: CliBundleProfilePort
   private inFlightChecker?: SetupInFlightChecker
@@ -136,12 +138,14 @@ export class BotConversationalSetupService {
   constructor(
     private readonly workbench: Workbench,
     callbacks?: {
+      checkout?: (id: string) => Promise<ModelRow>
       memoryFacts?: BotMemoryFactsService
       bundleProfiles?: CliBundleProfilePort
       inFlightChecker?: SetupInFlightChecker
       onChanged?: () => void
     },
   ) {
+    this.checkout = callbacks?.checkout
     this.memoryFacts = callbacks?.memoryFacts
     this.bundleProfiles = callbacks?.bundleProfiles
     this.inFlightChecker = callbacks?.inFlightChecker
@@ -326,6 +330,9 @@ export class BotConversationalSetupService {
         memberIds: Array.isArray(settings.memberIds) ? settings.memberIds.map(String) : [],
         memberDuties: asObject(settings.memberDuties),
         defaultAssistantId: String(settings.defaultAssistantId ?? ''),
+        coordinatorId: String(settings.coordinatorId ?? settings.defaultAssistantId ?? ''),
+        memberProjects: asObject(settings.memberProjects),
+        channelReadOnly: !!settings.channelReadOnly,
         folderId: typeof c.folderId === 'string' ? c.folderId : null,
       }
     }
@@ -662,6 +669,17 @@ export class BotConversationalSetupService {
       }
     }
 
+    const validateCoordinator = (key: string) => {
+      if (key.startsWith('id:')) {
+        const id = key.slice(3)
+        checkCoordinator([id], id, activeAssistantById.get(id),
+          parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, id)).delegation.canDelegate)
+        return
+      }
+      const name = key.slice(5)
+      const created = normalizedOps.find(op => op.kind === 'create_assistant' && op.name.toLowerCase() === name)
+      checkCoordinator([key], key, { settings: created }, true)
+    }
     const validateFolderRef = (folderId: string | null | undefined, folderName: string | undefined, idx: number) => {
       if (folderId !== undefined && folderId !== null) {
         if (!activeFolderById.has(folderId)) {
@@ -818,6 +836,16 @@ export class BotConversationalSetupService {
         else if (op.defaultAssistantName) defaultKey = `name:${op.defaultAssistantName.toLowerCase()}`
         else defaultKey = [...resolvedMemberKeys][0]!
 
+        const hostKey = op.coordinatorId ? 'id:' + op.coordinatorId : op.coordinatorName ? 'name:' + op.coordinatorName.toLowerCase() : defaultKey
+        const refs = [...Object.keys(op.memberProjects ?? {}), ...(op.suggestedCases ?? []).flatMap(c => c.recipientRefs ?? [])]
+        if (op.coordinatorId && op.coordinatorName || !resolvedMemberKeys.has(hostKey) ||
+            refs.some(ref => !resolvedMemberKeys.has(ref.startsWith('name:') ? ref.toLowerCase() : ref.startsWith('id:') ? ref : 'id:' + ref))) {
+          throw new WorkbenchError('INVALID_INPUT', '协调员、工程和案例收件人必须对应唯一的频道成员。')
+        }
+        validateCoordinator(hostKey)
+        if ([op.mainProjectId, ...Object.values(op.memberProjects ?? {})].some(pid => pid && !visibleProjects.has(pid))) {
+          throw new WorkbenchError('FORBIDDEN','所选频道工程不可用，请重新选择。',403)
+        }
         if (!resolvedMemberKeys.has(defaultKey)) {
           throw new WorkbenchError('INVALID_INPUT', `子操作 #${i + 1}：频道「${op.name}」的默认接手助手必须属于频道成员列表。`, 400)
         }
@@ -866,6 +894,14 @@ export class BotConversationalSetupService {
           : op.defaultAssistantName
             ? `name:${op.defaultAssistantName.toLowerCase()}`
             : `id:${String(existingSettings.defaultAssistantId ?? '')}`
+        const hostKey = op.coordinatorName ? 'name:' + op.coordinatorName.toLowerCase() :
+          'id:' + String(op.coordinatorId ?? existingSettings.coordinatorId ?? existingSettings.defaultAssistantId)
+        if (op.coordinatorId && op.coordinatorName || !nextMemberKeys.has(hostKey) ||
+            Object.values(op.memberProjects ?? {}).some(pid => !visibleProjects.has(pid))) {
+          throw new WorkbenchError('INVALID_INPUT', '请核对频道协调员与成员工程，移除原协调员须明确指定接替者。')
+        }
+        validateCoordinator(hostKey)
+        if (op.coordinatorName || op.coordinatorId || op.memberProjects) riskWarnings.push('将变更频道分工，仅新事项使用新协调员。')
         if (!nextMemberKeys.has(nextDefaultKey)) {
           throw new WorkbenchError('INVALID_INPUT', `子操作 #${i + 1}：频道「${existingName}」修改后的默认助手不在有效成员中，请同步指定新默认助手。`, 400)
         }
@@ -1125,6 +1161,13 @@ export class BotConversationalSetupService {
       throw err
     }
 
+    const checkouts = new Map<string, ModelRow>()
+    for (const op of dryRun.operations) {
+      if (op.kind === 'create_channel' && op.mainProjectId) {
+        if (!this.checkout) throw new WorkbenchError('CONFLICT','无法核对频道主工程。',409)
+        checkouts.set(op.mainProjectId, await this.checkout(op.mainProjectId))
+      }
+    }
     if (cardChanged() || this.loadCatalog().version !== catalog.version) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '提案或助手目录已变化，请刷新后再核对。', 409)
     }
@@ -1244,7 +1287,7 @@ export class BotConversationalSetupService {
             revision: 0,
             memoryEnabled: true,
             memories: [],
-            permission: op.permission ?? 'readOnly',
+            permission: op.scenarioId === 'channel-coordinator' ? 'readOnly' : op.permission ?? 'readOnly',
             ...(op.projectBindingId ? { projectBinding: { enabled: true, projectId: op.projectBindingId } } : {}),
             includeGlobalSkills: needsGlobalSkills,
             includeBundleSkills: needsBundleSkills,
@@ -1260,6 +1303,7 @@ export class BotConversationalSetupService {
             name: op.name,
             title: op.title ?? '',
             profile: op.profile ?? 'custom',
+            scenarioId: op.scenarioId,
             avatar: op.avatar,
             instruction: op.instruction ?? '',
             runtime: rt,
@@ -1387,18 +1431,28 @@ export class BotConversationalSetupService {
           ...(op.memberNames ?? []).map(n => resolveBatchAssistantId(undefined, n)),
         ])]
         const defaultAssistantId = op.defaultAssistantId ?? (op.defaultAssistantName ? resolveBatchAssistantId(undefined, op.defaultAssistantName) : memberIds[0]!)
+        const coordinatorId = op.coordinatorId ?? (op.coordinatorName ? resolveBatchAssistantId(undefined, op.coordinatorName) : defaultAssistantId)
+        checkCoordinator(memberIds, coordinatorId, catalog.assistants.find(a => a.id === coordinatorId),
+          parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, coordinatorId)).delegation.canDelegate)
+        const resolveSeat = (ref: string) => {
+          const id = ref.startsWith('name:') ? resolveBatchAssistantId(undefined, ref.slice(5)) : ref.replace(/^id:/, '')
+          if (!memberIds.includes(id)) throw new WorkbenchError('CONFLICT','频道成员已变化，请重新核对。',409)
+          return id
+        }
+        const memberProjects = Object.fromEntries(Object.entries(op.memberProjects ?? {}).map(([key,pid]) => [resolveSeat(key),pid]))
         const memberDuties: Record<string, string> = {}
         for (const [key, duty] of Object.entries(op.memberDuties ?? {})) {
           const resolvedId = createdAssistantIdsByName.get(key.toLowerCase()) ?? key
           if (memberIds.includes(resolvedId)) memberDuties[resolvedId] = duty
         }
         const conv = freshConversation(cid, '话题 1', null)
+        if (op.mainProjectId) conv.checkout = checkouts.get(op.mainProjectId)
         const convId = String(conv.id)
         if (op.suggestedPrompts && op.suggestedPrompts.length > 0) {
           conv.suggestedPrompts = op.suggestedPrompts
         }
         if (op.suggestedCases && op.suggestedCases.length > 0) {
-          conv.suggestedCases = op.suggestedCases
+          conv.suggestedCases = op.suggestedCases.map(({recipientRefs, ...example}) => ({...example, recipientIds: recipientRefs?.map(resolveSeat)}))
         }
         records.push({ kind: BOT_CONVERSATION_KIND, id: convId, payload: conv })
         catalog.channels.push({
@@ -1413,12 +1467,15 @@ export class BotConversationalSetupService {
             expectedDelivery: op.expectedDelivery ?? '',
             instruction: op.instruction ?? '',
             memberIds,
-            defaultAssistantId,
+            defaultAssistantId, coordinatorId, memberProjects,
+            channelReadOnly: !!op.channelReadOnly,
+            coordinationOnlyIds: memberIds.filter(id => op.dedicatedCoordinator && id === coordinatorId ||
+              asObject(catalog.assistants.find(a => a.id === id)?.settings).scenarioId === 'channel-coordinator'),
             memberDuties,
           },
           archived: false,
           ...(op.suggestedPrompts?.length ? { suggestedPrompts: op.suggestedPrompts } : {}),
-          ...(op.suggestedCases?.length ? { suggestedCases: op.suggestedCases } : {}),
+          ...(op.suggestedCases?.length ? { suggestedCases: conv.suggestedCases } : {}),
         })
         appliedEntities.push({ opIndex: i, kind: 'channel', action: 'created', id: cid, name: op.name, conversationId: convId })
         continue
@@ -1440,6 +1497,13 @@ export class BotConversationalSetupService {
         const nextMembers = [...new Set([...currentMembers.filter(m => !removedSet.has(m)), ...addedIds])]
         const nextDefault = op.defaultAssistantId
           ?? (op.defaultAssistantName ? resolveBatchAssistantId(undefined, op.defaultAssistantName) : String(existingSettings.defaultAssistantId ?? nextMembers[0]!))
+        const coordinatorId = op.coordinatorId ?? (op.coordinatorName ? resolveBatchAssistantId(undefined, op.coordinatorName) :
+          String(existingSettings.coordinatorId ?? existingSettings.defaultAssistantId))
+        checkCoordinator(nextMembers, coordinatorId, catalog.assistants.find(a => a.id === coordinatorId),
+          parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, coordinatorId)).delegation.canDelegate)
+        const memberProjects = Object.fromEntries(Object.entries(op.memberProjects ?? asObject(existingSettings.memberProjects))
+          .map(([ref, pid]) => [ref.startsWith('name:') ? resolveBatchAssistantId(undefined, ref.slice(5)) : ref.replace(/^id:/, ''), pid] as const)
+          .filter(([id]) => nextMembers.includes(id)))
         const nextDuties: Record<string, string> = { ...asObject(existingSettings.memberDuties) as Record<string, string> }
         for (const rem of removedSet) delete nextDuties[rem]
         for (const [key, duty] of Object.entries(op.memberDuties ?? {})) {
@@ -1456,7 +1520,10 @@ export class BotConversationalSetupService {
           ...(op.expectedDelivery !== undefined ? { expectedDelivery: op.expectedDelivery } : {}),
           ...(op.instruction !== undefined ? { instruction: op.instruction } : {}),
           memberIds: nextMembers,
-          defaultAssistantId: nextDefault,
+          defaultAssistantId: nextDefault, coordinatorId, memberProjects,
+          coordinationOnlyIds: nextMembers.filter(id =>
+            (Array.isArray(existingSettings.coordinationOnlyIds) && existingSettings.coordinationOnlyIds.includes(id)) ||
+            asObject(catalog.assistants.find(a => a.id === id)?.settings).scenarioId === 'channel-coordinator'),
           memberDuties: nextDuties,
         }
         catalog.channels[idx] = {

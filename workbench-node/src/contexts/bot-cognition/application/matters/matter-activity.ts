@@ -146,7 +146,7 @@ export function syncAttempt(matter: MatterRecord, task: DelegationTaskRecord, at
     if (prior && (!current || prior.updatedAt > task.updatedAt ||
         (!unfinished(prior) && prior.status !== task.status && !resumingSummary))) continue
     const item: MatterTask = {
-      id: task.id, attempt: attempt.attempt, title: task.title, callerAssistantId: task.callerAssistantId,
+      id: task.id, readOnly: task.effectivePermission === 'readOnly', attempt: attempt.attempt, title: task.title, callerAssistantId: task.callerAssistantId,
       calleeAssistantId: task.calleeAssistantId, parentJobId: attempt.parentJobId ?? task.parentJobId,
       jobId: attempt.jobId, projectId: task.targetProjectId, batchId: attempt.batchId ?? (current ? task.batchId : null),
       status: current ? task.status : attempt.status, inputVersion: attempt.inputVersion ?? null,

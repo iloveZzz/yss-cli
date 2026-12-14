@@ -66,6 +66,7 @@ export function suggestAssistantDraft(
 }
 
 export interface ChannelSettings { name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string
+  coordinatorId?: string; addCoordinator?: boolean; coordinationOnlyIds?: string[]; channelReadOnly?: boolean; memberProjects?: Record<string,string>
   purpose: string; expectedDelivery: string; memberDuties: Record<string, string>; recentWorkEnabled?: boolean }
 export interface Assistant { id: string; version: number; folderId: string | null; settings: AssistantSettings; archived: boolean }
 export interface Channel { id: string; folderId: string | null; currentId: string; settings: ChannelSettings; archived: boolean }
@@ -605,6 +606,8 @@ export interface BotSend {
   newMatter?: boolean
   recipientIds?: string[]
   expectedHostId?: string
+  channelProject?: string
+  expectedChannelProject?: string
   expectedRuntime?: BotRuntime
   expectedDefaultId?: string
   requestId: string; prompt: string; assistantId: string; version: number; draftVersion: number; grantId: string | null
@@ -1393,6 +1396,9 @@ export type SetupOperation =
       memberIds?: string[]
       memberNames?: string[]
       memberDuties?: Record<string, string>
+      memberProjects?: Record<string,string>
+      coordinatorId?: string
+      coordinatorName?: string
       defaultAssistantId?: string
       defaultAssistantName?: string
       folderId?: string | null
@@ -1412,6 +1418,9 @@ export type SetupOperation =
       addMemberNames?: string[]
       removeMemberIds?: string[]
       memberDuties?: Record<string, string>
+      memberProjects?: Record<string,string>
+      coordinatorId?: string
+      coordinatorName?: string
       defaultAssistantId?: string
       defaultAssistantName?: string
       folderId?: string | null
@@ -1804,6 +1813,9 @@ export const instantiateSetupScenario = (
     projectId?: string | null
     runtime?: BotRuntime & { host: ExecutableAgentHost }
     reuseExistingMembers?: boolean
+    coordinatorRole?: string
+    defaultRole?: string
+    memberProjects?: Record<string,string>
     memberOverrides?: Record<string, string>
     idempotencyKey?: string
   },

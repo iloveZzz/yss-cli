@@ -28,7 +28,7 @@ function project(item: ChannelMatter, { permissions }: ReturnType<typeof rights>
   if (permissions.canCoordinate) return redactPaths(item)
   // Never attach raw briefs, private history, approval payloads, evidence, or isolated conversation IDs to summaries.
   return redactPaths({
-    ...item, goal: '频道协作事项', sourceRequestId: 'redacted',
+    ...item, plan: undefined, goal: '频道协作事项', sourceRequestId: 'redacted',
     final: null, nextStep: '请由有权的办理者在原频道核对。', blockers: [], history: [],
     scopes: [], invitations: [], tasks: [], rounds: [], receipts: [], checks: [], evidence: [],
     versions: {}, versionDependencies: {}, deliveries: [], changedFiles: [], recipientIds: [], unavailableMemberIds: [],

@@ -1,3 +1,4 @@
+import { asksToContinue, routeChannel, channelRole } from '@yss/protocol/contracts/bot-channel-routing.js'
 import { computed, reactive, shallowRef, watch } from 'vue'
 import { useDebounceFn, useEventListener } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
@@ -108,7 +109,32 @@ export function useBots() {
   })
   const targetMatterId = computed(() => editor.value?.newMatter ? '' : replyMatterId.value || matters.currentId)
   const targetMatter = computed(() => matters.items.find(row => row.id === targetMatterId.value))
-  const hostId = computed(() => targetMatter.value?.hostId ?? channelOwner.value?.settings.defaultAssistantId)
+  const continuing = computed(() => !targetMatterId.value && !editor.value?.newMatter && !selectedRecipients.value.length
+    && matters.unfinished.length > 0 && asksToContinue(editor.value?.text ?? ''))
+  const implicitMatter = computed(() => continuing.value && matters.unfinished.length === 1 ? matters.unfinished[0] : undefined)
+  const hostId = computed(() => targetMatter.value?.hostId ?? implicitMatter.value?.hostId ?? channelOwner.value?.settings.coordinatorId ?? channelOwner.value?.settings.defaultAssistantId)
+  const intent = computed(() => {
+    const settings = channelOwner.value?.settings
+    const roles = Object.fromEntries((catalog.value?.catalog.assistants ?? [])
+      .filter(a => !a.archived && settings?.memberIds.includes(a.id))
+      .map(({ id, settings: bot }) => [id, settings?.coordinationOnlyIds?.includes(id) ? 'coordinator'
+        : channelRole(bot.profile, [settings?.memberDuties?.[id], bot.name, bot.title].join(' '))]))
+    const route = routeChannel(editor.value?.text ?? '', selectedRecipients.value, roles, !!targetMatterId.value || !!editor.value?.newMatter || continuing.value)
+    if (continuing.value && matters.unfinished.length > 1) route.chooseMatter = true
+    return route
+  })
+  const channelProject = shallowRef('')
+  const resolvedRecipient = computed(() => intent.value.mode === 'clarify' ? undefined : intent.value.id ??
+    (intent.value.mode === 'coordinate' ? hostId.value : channelOwner.value?.settings.defaultAssistantId))
+  const effectiveChannelProject = computed(() => {
+    const main = view.value?.conversation.checkout?.projectId
+    if (!main || (targetMatter.value ?? implicitMatter.value)?.projectId === '') return 'no_project'
+    if (intent.value.mode === 'coordinate') return main
+    const id = resolvedRecipient.value
+    const override = id && channelOwner.value?.settings.memberProjects?.[id]
+    return channelProject.value || override || matters.projectOptions.find(p => p.assistantId === id && p.effective)?.projectId || main
+  })
+  watch([draftKey, resolvedRecipient, () => intent.value.mode], () => { channelProject.value = '' }, { flush: 'sync' })
   const selectionRequired = shallowRef<string[]>()
   const conflictingMatter = computed(() => !editor.value?.resolved && !!replyMatterId.value && !!matters.currentId
     && replyMatterId.value !== matters.currentId)
@@ -116,12 +142,14 @@ export function useBots() {
     const channel = channelOwner.value
     const conv = view.value?.conversation
     if (!channel || !conv || conv.id !== selected.value || (targetMatterId.value && !targetMatter.value)) return ''
-    const direct = !targetMatterId.value && selectedRecipients.value.length === 1
-    const participants = [...new Set(direct ? selectedRecipients.value : [hostId.value, ...selectedRecipients.value])].map(id => {
+    const coordinate = !!targetMatterId.value || intent.value.mode === 'coordinate'
+    const ids = coordinate ? channel.settings.memberIds : resolvedRecipient.value ? [resolvedRecipient.value] : []
+    const participants = [...new Set(ids)].sort().map(id => {
       const bot = catalog.value?.catalog.assistants.find(item => item.id === id)
-      return [id, bot?.version, bot?.archived, !!id && channel.settings.memberIds.includes(id)]
+      return [id, bot?.version, bot?.archived, channel.settings.memberIds.includes(id), channel.settings.memberProjects?.[id]]
     })
-    return JSON.stringify([participants, conv.checkout?.projectId, conv.checkout?.identity ?? conv.checkout?.digest, conv.permission])
+    return JSON.stringify([participants, coordinate ? hostId.value : undefined, channel.settings.channelReadOnly,
+      conv.checkout?.projectId, conv.checkout?.identity ?? conv.checkout?.digest, conv.permission])
   })
   const routeChanged = computed(() => !!editor.value?.reviewedRoute && !!dispatchRoute.value
     && dispatchRoute.value !== editor.value.reviewedRoute)
@@ -150,7 +178,7 @@ export function useBots() {
     if (!channelOwner.value) return profileOwner.value?.archived ? undefined : profileOwner.value
     if (channelOwner.value.archived) return undefined
     if (editor.value?.needsRecipient) return undefined
-    const named = selectedRecipients.value.length === 1 ? selectedRecipients.value[0] : hostId.value
+    const named = resolvedRecipient.value
     if (!named || !channelOwner.value.settings.memberIds.includes(named)) return undefined
     return catalog.value?.catalog.assistants.find(bot => bot.id === named && !bot.archived)
   })
@@ -334,8 +362,11 @@ export function useBots() {
     const id = selected.value
     const record = editor.value
     if (!record || view.value?.conversation.archived || dshReadOnlyView.value) return
+    // Editing a request can legitimately change the inferred recipient. Keep external changes pending.
+    const updateRoute = record.text !== text && !routeChanged.value
     if (record.text !== text) record.confirmedTarget = undefined
     record.text = text
+    if (updateRoute) reviewRoute()
     record.assistantId = assistantId
     if (selectRecipient) {
       if (assistantId) record.recipientIds = [assistantId]
@@ -544,6 +575,7 @@ export function useBots() {
       record.confirmedTarget = undefined
       record.assistantId = null
       record.recipientIds = []
+      if (selected.value === id) channelProject.value = ''
       record.newMatter = record.replyMatterId = undefined
       record.resolved = false
       record.reviewedRoute = undefined
@@ -626,20 +658,25 @@ export function useBots() {
       selectionRequired.value = conflictingMatter.value ? [replyMatterId.value, matters.currentId] : []
       return
     }
+    if (intent.value.chooseMatter) {
+      selectionRequired.value = matters.unfinished.map(item => item.id)
+      return
+    }
     if (!canSend.value || !recipient.value) return
     const key = draftKey.value
     const initialRecord = editor.value
     const draftMatterId = matters.currentId || undefined
     const matterId = targetMatterId.value || undefined
-    const expectedHostId = !matterId && selectedRecipients.value.length === 1 ? undefined : hostId.value
+    const expectedHostId = matterId || intent.value.mode === 'coordinate' ? hostId.value : undefined
+    const expectedChannelProject = channelOwner.value ? effectiveChannelProject.value : undefined
     const recipientIds = [...selectedRecipients.value]
     const initialConv = view.value?.conversation
     const initialBot = recipient.value
     const expectedRuntime = runtime.value
-    const expectedDefaultId = channelOwner.value && !matterId && !recipientIds.length ? channelOwner.value.settings.defaultAssistantId : undefined
+    const expectedDefaultId = channelOwner.value && intent.value.mode === 'answer' ? channelOwner.value.settings.defaultAssistantId : undefined
     if (!initialRecord || !initialConv || !initialBot || initialConv.id !== id || initialConv.archived) return
     if (!fitsDraft(id, initialRecord.text)) return
-    if ((initialConv.unavailableProject && !hasHomeWorkspace) || (channelOwner.value && !initialConv.checkout)) return
+    if ((initialConv.unavailableProject && !hasHomeWorkspace)) return
     inFlight.add(id)
     errors[id] = ''
     optimisticRounds[id] = {
@@ -659,9 +696,9 @@ export function useBots() {
       const conv = view.value?.conversation
       const bot = recipient.value
       if (!record || !conv || !bot || conv.id !== id || conv.archived || record.changes !== record.saved) return
-      if ((conv.unavailableProject && !hasHomeWorkspace) || (channelOwner.value && !conv.checkout)) return
+      if ((conv.unavailableProject && !hasHomeWorkspace)) return
       if (bot.id !== initialBot.id || conv.checkout?.projectId !== initialConv.checkout?.projectId
-        || hostId.value !== expectedHostId || (targetMatterId.value || undefined) !== matterId
+        || (expectedHostId && hostId.value !== expectedHostId) || (expectedChannelProject && effectiveChannelProject.value !== expectedChannelProject) || (targetMatterId.value || undefined) !== matterId
         || JSON.stringify(recipientIds) !== JSON.stringify(selectedRecipients.value)) {
         errors[id] = '接手助手或工程已变化，请核对后发送。'
         return
@@ -674,6 +711,7 @@ export function useBots() {
       const job = await sendBotTurn(id, {
         expectedRuntime, expectedDefaultId,
         ...(channelOwner.value ? { matterId, draftMatterId, newMatter: record.newMatter, recipientIds, expectedHostId,
+          expectedChannelProject, channelProject: channelProject.value || undefined,
           confirmedMatterVersion: record.confirmedTarget && record.confirmedTarget.id === matterId && record.confirmedTarget.text === record.text
             ? record.confirmedTarget.version : undefined } : {}),
         requestId: pending.requestId, prompt: record.text, assistantId: bot.id, version: conv.version, draftVersion: record.version,
@@ -965,7 +1003,7 @@ export function useBots() {
   }
 
   void refreshCatalog()
-  return { matters, chooseMatter, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, targetMatter, hostId,
+  return { matters, intent, channelProject, effectiveChannelProject, chooseMatter, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, targetMatter, hostId,
     routeChanged, reviewRoute, multipleWhileTaken,
     resolveMatter, selectionRequired, conflictingMatter, inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
     optimisticRounds, profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,

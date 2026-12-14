@@ -131,7 +131,7 @@ function opSubtitle(op: SetupOperation): string {
   }
   if (op.kind === 'create_channel') {
     const members = [...(op.memberIds ?? []), ...(op.memberNames ?? [])]
-    return `成员 ${members.length} 位 · 默认助手：${op.defaultAssistantName || op.defaultAssistantId || members[0] || '未定'}`
+    return `成员 ${members.length} 位 · 答复 ${op.defaultAssistantName || op.defaultAssistantId || members[0] || '未定'} · 协调 ${op.coordinatorName || op.coordinatorId || op.defaultAssistantName || op.defaultAssistantId || members[0] || '未定'}`
   }
   if (op.kind === 'update_channel') {
     return `稳定 ID ${op.channelId} · ${op.removeMemberIds?.length ? `移出 ${op.removeMemberIds.length} 人 · ` : ''}${op.instruction !== undefined ? '更新频道指令' : '调整频道配置'}`
@@ -220,6 +220,20 @@ function handleRenameOp(idx: number, nextName: string) {
           later.memberNames = later.memberNames.map(n => (n === prevName ? nextName : n))
           syncedCount++
         }
+        if (later.coordinatorName === prevName) later.coordinatorName = nextName
+        if (later.memberProjects?.['name:' + prevName]) {
+          later.memberProjects['name:' + nextName] = later.memberProjects['name:' + prevName]!
+          delete later.memberProjects['name:' + prevName]
+        }
+        for (const example of later.suggestedCases ?? []) {
+          if (!example.recipientRefs?.includes('name:' + prevName)) continue
+          example.recipientRefs = example.recipientRefs.map(ref => ref === 'name:' + prevName ? 'name:' + nextName : ref)
+          const priorPrompt = example.prompt
+          example.prompt = priorPrompt.replaceAll('@' + prevName, () => '@' + nextName)
+          if ('suggestedPrompts' in later && Array.isArray(later.suggestedPrompts)) {
+            later.suggestedPrompts = later.suggestedPrompts.map(prompt => prompt === priorPrompt ? example.prompt : prompt)
+          }
+        }
         if (later.defaultAssistantName === prevName) {
           later.defaultAssistantName = nextName
           syncedCount++
@@ -232,6 +246,20 @@ function handleRenameOp(idx: number, nextName: string) {
         if (later.addMemberNames?.some(n => n === prevName)) {
           later.addMemberNames = later.addMemberNames.map(n => (n === prevName ? nextName : n))
           syncedCount++
+        }
+        if (later.coordinatorName === prevName) later.coordinatorName = nextName
+        if (later.memberProjects?.['name:' + prevName]) {
+          later.memberProjects['name:' + nextName] = later.memberProjects['name:' + prevName]!
+          delete later.memberProjects['name:' + prevName]
+        }
+        for (const example of later.suggestedCases ?? []) {
+          if (!example.recipientRefs?.includes('name:' + prevName)) continue
+          example.recipientRefs = example.recipientRefs.map(ref => ref === 'name:' + prevName ? 'name:' + nextName : ref)
+          const priorPrompt = example.prompt
+          example.prompt = priorPrompt.replaceAll('@' + prevName, () => '@' + nextName)
+          if ('suggestedPrompts' in later && Array.isArray(later.suggestedPrompts)) {
+            later.suggestedPrompts = later.suggestedPrompts.map(prompt => prompt === priorPrompt ? example.prompt : prompt)
+          }
         }
         if (later.defaultAssistantName === prevName) {
           later.defaultAssistantName = nextName
