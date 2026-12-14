@@ -13,7 +13,7 @@ variables:
   GIT_DEPTH: "0"
   YSS_GITLAB_CA_FILE: /etc/gitlab-runner/certs/gitlab.yss.test.crt
   YSS_GITLAB_CI_AUTH: "1"
-  YSS_TEMPLATE_COMMIT: "3a6f8ef5fd7e67146e087fd42140bb3b05d80a5d"
+  YSS_TEMPLATE_COMMIT: "aa5fa66fd59e7574509ac2153a15ed8879dfbe2f"
   # Functional template source with Frontend starter; verify overrides before using artifacts.
 cache:
   key:
