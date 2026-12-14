@@ -5,7 +5,7 @@ import type { EditServerHandle } from './shared/edit-server.js'
  * Active agent runtime host identifiers. Protocol-agnostic port contract reserves
  * future extension points (e.g., standard Zed ACP / Claude Code / Codex in Phase 3).
  */
-export type AgentHostKind = 'pi' | 'dsh' | 'mcode'
+export type AgentHostKind = 'pi' | 'dsh' | 'mcode' | 'opencode'
 export type ActiveAgentHostId = AgentHostKind
 export type AgentSandboxMode = 'off' | 'required'
 export type AgentExtensionPolicy = 'none' | 'readonly_only' | 'full'
@@ -219,6 +219,8 @@ export interface AgentTurnRequest {
   readonly hasProjectCheckout?: boolean
   readonly editServer?: EditServerHandle
   readonly signal?: AbortSignal
+  /** Check live recipient and conversation grants before dispatching another model request. */
+  readonly verifyRecipient?: () => void
   readonly onConfiguration?: (config: AgentTurnConfiguration) => Promise<void> | void
   readonly onText?: (chunk: string) => void
   readonly onEvent?: (kind: string, payload: Record<string, unknown>) => Promise<void> | void
@@ -273,7 +275,9 @@ export interface AgentExecutionPort {
   /** Explicit opt-in for isolated, user-initiated analysis. Does not enable autonomous work. */
   supportsMemoryAnalysis?(purpose: MemoryAnalysisPurpose): boolean
   /** Setup may probe most hosts for discovery, even without a selected model. */
-  readonly setupProbePolicy?: 'always' | 'idleSelectedModel'
+  readonly setupProbePolicy?: 'always' | 'idleSelectedModel' | 'unsupported'
+  /** Scope automatic recall and history tools to this conversation. */
+  readonly conversationHistoryOnly?: boolean
   validateTarget?(dataDir: string, model: AgentTurnRequest['model']): void
   readonly supportsHomeWorkspace?: boolean
   readonly supportsUserImages?: boolean
@@ -295,7 +299,7 @@ export interface AgentExecutionPort {
   runTurn(request: AgentTurnRequest): Promise<AgentTurnResult>
 }
 
-const ACTIVE_HOSTS: ReadonlySet<string> = new Set<AgentHostKind>(['pi', 'dsh', 'mcode'])
+const ACTIVE_HOSTS: ReadonlySet<string> = new Set<AgentHostKind>(['pi', 'dsh', 'mcode', 'opencode'])
 const LEGACY_READONLY_HOSTS = new Set(['grok', 'grok-build', 'grok_build'])
 
 export function isActiveAgentHost(host: unknown): host is AgentHostKind {

@@ -4,10 +4,9 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import yaml from 'js-yaml'
 import { WorkbenchError } from '../../../protocol.js'
+import { object } from '../shared/acp-stdio.js'
 
-export function object(x: unknown): Record<string, unknown> {
-  return x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, unknown> : {}
-}
+export { object }
 export const digest = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex')
 export const unavailable = (message: string) => new WorkbenchError('NOT_READY', message, 503)
 export const changed = () => new WorkbenchError('CONCURRENT_CHANGE', 'MiniMax Code 的接收服务、账号或模型已变化。已暂停发送，请重新核对原配置。', 409)

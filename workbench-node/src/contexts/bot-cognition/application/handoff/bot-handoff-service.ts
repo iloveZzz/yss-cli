@@ -326,7 +326,7 @@ export class BotHandoffService {
     const { preferredRuntime, targetDigest, targetAssistantId } = this.checkTarget(conv,input.assistantId)
     const { transcript, roundCount, items, coverage, sourceDigest } = this.snapshot(conv, input.matterId)
     if (!items.length && !coverage.inherited) throw new WorkbenchError('CONFLICT', '当前范围没有可交接的已结束对话。', 409)
-    const manual = input.manual === true || preferredRuntime.host === 'mcode'
+    const manual = input.manual === true || getDefaultAgentRuntimeRegistry().get(preferredRuntime.host)?.ordinaryOnly === true
     const title = String(conv.title ?? '未命名话题')
     assertNoMemorySecrets('handoff-title', title)
     const ownerId = String(conv.ownerId)

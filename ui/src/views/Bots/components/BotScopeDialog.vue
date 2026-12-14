@@ -15,7 +15,7 @@ import {
   type Assistant, type BotCatalog, type BotCheckout, type BotConfiguration, type BotConversation,
   type BotPermission, type BotRuntime, type BotHomeWorkspace, type Channel,
 } from '@/services/workbench-bots'
-import { agentHostLabels } from '@/services/workbench-platform'
+import { agentHostLabels, isControlledBotHost } from '@/services/workbench-platform'
 import {
   defaultAssistantGuiControl,
   defaultConversationGuiControl,
@@ -90,7 +90,7 @@ const missingProject = computed(() => scopeProject.value && !props.projects.some
 const blockedReason = computed(() => scopeProject.value ? props.effectiveConfiguration?.scope.reason : '')
 const exceedsCeiling = (mode: BotPermission) => !ceiling.value || limitBotPermission(mode, ceiling.value) !== mode
 const stagedPermissionUnavailable = computed(() => Boolean(ceiling.value && permission.value &&
-  permission.value !== (props.conv?.permission ?? null) && exceedsCeiling(permission.value)))
+  (activeHost.value === 'opencode' || permission.value !== (props.conv?.permission ?? null)) && exceedsCeiling(permission.value)))
 const permissionMode = computed(() => ceiling.value && !stagedPermissionUnavailable.value
   ? limitBotPermission(permission.value, ceiling.value) : undefined)
 const locked = computed(() => !props.canChange || props.operation)
@@ -104,7 +104,7 @@ const activeHost = computed(() =>
     : (props.conv?.runtime?.host ?? props.recipient?.settings.runtime.host ?? 'pi')
 )
 const isPiHost = computed(() => activeHost.value === 'pi')
-const isMiniMaxHost = computed(() => activeHost.value === 'mcode')
+const isControlledHost = computed(() => isControlledBotHost(activeHost.value))
 const assistantDefaultSandbox = computed(() => Boolean(props.effectiveConfiguration?.options.defaultSandbox))
 const effectiveSandboxMode = computed<PiSandboxMode>(() => {
   if (props.channelOwner) {
@@ -116,7 +116,7 @@ const sandboxTriggeredByAssistant = computed(() =>
   Boolean(props.channelOwner && sandboxMode.value !== 'required' && assistantDefaultSandbox.value)
 )
 const sandboxUnavailableBlock = computed(() =>
-  effectiveSandboxMode.value === 'required' && (activeHost.value === 'mcode' || (isPiHost.value && props.sandboxReady === false))
+  effectiveSandboxMode.value === 'required' && (isControlledBotHost(activeHost.value) || (isPiHost.value && props.sandboxReady === false))
 )
 const { sourceState } = useWorkbench()
 const isStalled = computed(() =>
@@ -524,8 +524,12 @@ function handleEscape(event: Event) {
             </p>
           </section>
 
-          <p v-if="activeHost === 'mcode'" class="text-xs text-muted-foreground">
-            MiniMax Code 只使用 YSS 受控工具。完全访问可直接修改允许的文件，无法执行终端命令或操控桌面和浏览器。
+          <p v-if="isControlledHost" class="text-xs text-muted-foreground">
+            {{ agentHostLabels[activeHost] }} 只使用 YSS 受控工具，无法执行终端命令或操控桌面和浏览器。
+            <template v-if="activeHost === 'opencode' && !standalone && !blockedReason && permissionMode === 'fullAccess'">
+              可直接读写允许目录内的全部普通文件，无需确认。
+            </template>
+            <template v-else-if="activeHost !== 'opencode'">完全访问可直接修改允许的文件。</template>
           </p>
           <section v-else class="bot-run-access" :aria-labelledby="fieldId + '-gui'">
             <div class="bot-run-access-heading">
@@ -768,10 +772,10 @@ function handleEscape(event: Event) {
                 <BotRuntimeFields v-if="scopeRuntime && canEditRuntime" :model-value="scopeRuntime"
                   host-label="本会话宿主" model-label="本会话模型" :disabled="locked" :lock-host="hasRounds && needsPiModelRepair"
                   @update:model-value="scopeRuntime = $event" />
-                <Alert v-if="missingPiModelBlock && !isMiniMaxHost" variant="destructive" class="text-xs" role="status">
+                <Alert v-if="missingPiModelBlock && !isControlledHost" variant="destructive" class="text-xs" role="status">
                   此宿主不默认选择模型，请先在上方手动选择一个模型后再采用设置。
                 </Alert>
-                <div v-if="isPiHost || (activeHost === 'mcode' && sandboxUnavailableBlock)" class="rounded-md border border-border p-3 space-y-2.5 text-xs">
+                <div v-if="isPiHost || (isControlledHost && sandboxUnavailableBlock)" class="rounded-md border border-border p-3 space-y-2.5 text-xs">
                   <div class="flex items-center justify-between gap-2 flex-wrap">
                     <span class="font-medium text-foreground">运行模式与安全沙箱</span>
                     <Badge :variant="effectiveSandboxMode === 'required' ? 'secondary' : 'outline'">
@@ -796,7 +800,7 @@ function handleEscape(event: Event) {
                     当前会话存在运行中、待答复、排队中或结果待核对轮次，已锁定安全沙箱开关，请待收敛后再调整。
                   </p>
                   <Alert v-else-if="sandboxUnavailableBlock" variant="destructive" role="alert">
-                    {{ activeHost === 'mcode' ? 'MiniMax Code 不提供系统沙箱。请改选支持沙箱的助手，或核对后手动关闭沙箱要求。' : sandboxMessage || '当前宿主平台不支持 OS 安全沙箱，无法采用此设置。' }}
+                    {{ isControlledHost ? agentHostLabels[activeHost] + ' 不提供系统沙箱。请改选支持沙箱的助手，或核对后手动关闭沙箱要求。' : sandboxMessage || '当前宿主平台不支持 OS 安全沙箱，无法采用此设置。' }}
                   </Alert>
                   <p v-else-if="effectiveSandboxMode === 'required'" class="text-muted-foreground">
                     开启后本会话将在 OS 安全沙箱中运行，全部扩展与外部 MCP 将停用，文件操作仅经工作台受控工具。

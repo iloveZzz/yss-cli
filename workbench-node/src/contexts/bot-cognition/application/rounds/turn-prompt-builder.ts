@@ -85,6 +85,7 @@ export function assembleTurnPromptAndSession(
   } = input
 
   const registry = getDefaultAgentRuntimeRegistry()
+  const restricted = registry.get(host)?.ordinaryOnly === true
   const sessionRec = turnContext.priorSession
   const dshSessionsDir = join(ctx.store.directory, 'bot-dsh-sessions', convId)
   const piSessionsDir = join(ctx.store.directory, 'bot-pi-sessions', convId)
@@ -105,7 +106,7 @@ export function assembleTurnPromptAndSession(
     sessionRec
     && sessionRec.invalidatedNeedsFresh !== true
     && !wasHostCompacted && !ignoring && !scopeLost
-    && host !== 'mcode'
+    && !restricted
     && sessionRec.autoCompactionDisabled === true
     && !sessionRec.rebuildRequired
     && sessionRec.usedManualSkill !== true
@@ -133,8 +134,8 @@ export function assembleTurnPromptAndSession(
   const sessionResumed = Boolean(preparedPrior?.available)
   const coldRebuildReason = sessionResumed
     ? null
-    : host === 'mcode' && roundsCount > 0
-      ? 'MiniMax 受限续聊，按工作台依据重新构建，宿主内部整理情况未知'
+    : restricted && roundsCount > 0
+      ? registry.displayName(host) + ' 受限续聊，按工作台依据重新构建，宿主内部整理情况未知'
       : sessionRec && (sessionRec.matterId ?? null) !== (input.matterId ?? null)
         ? '事项已切换，仅恢复当前事项允许的材料'
         : sessionRec?.rebuildRequired && !wasHostCompacted
@@ -176,7 +177,7 @@ export function assembleTurnPromptAndSession(
   const recentWorkEnabled = channel
     ? turnContext.channelSettings?.recentWorkEnabled !== false
     : options.recentWorkEnabled !== false
-  const recentWorkResult = !input.reduceHistory && !ignoring && !scopeLost && !input.matterId && !input.expert && !isDelegationRun && !sessionResumed && ctx.episodicLog
+  const recentWorkResult = !registry.get(host)?.conversationHistoryOnly && !input.reduceHistory && !ignoring && !scopeLost && !input.matterId && !input.expert && !isDelegationRun && !sessionResumed && ctx.episodicLog
     ? ctx.episodicLog.buildRecentWorkBrief({
         layer: channel ? 'channel' : 'solo',
         assistantId,
@@ -250,7 +251,7 @@ export function assembleTurnPromptAndSession(
           historyReduced: !!input.reduceHistory,
           coldRebuildReason,
           recovery: {
-            host, restricted: host === 'mcode',
+            host, restricted,
             source: inherited ? 'parent' : cutoff ? 'current' : handoffSummaryBlock ? 'branch' : null,
             through: inherited ? handoffSourceObj?.sourceRoundCount : cutoff,
             rounds: history?.turns.map(t=>t.number) ?? [],
@@ -275,7 +276,7 @@ export function assembleTurnPromptAndSession(
   // FR-04.2: Explicit first-run shaping ONLY in personal solo chat, when instruction is empty,
   // NOT from queued note, and NOT manually edit-granted (edit grant respects user choice & exits eligible -> completed).
   let isFirstRunShaping = false
-  if (!channel && !fromQueuedNote && !isDelegationRun && !isDelegationWakeup) {
+  if (registry.get(host)?.setupProbePolicy !== 'unsupported' && !channel && !fromQueuedNote && !isDelegationRun && !isDelegationWakeup) {
     const state = getFirstRunShapingState(assistantId)
     if (state === 'eligible') {
       if (accessMode !== 'readOnly') {
@@ -316,7 +317,7 @@ export function assembleTurnPromptAndSession(
 
   const composedBase = composeBotPrompt({
     onBudget: budget => Object.assign(trace, { budget }),
-    prompt: trimmedPrompt || '请使用本轮选中的技能处理当前会话中的任务。',
+    prompt: trimmedPrompt || (host === 'opencode' && Array.isArray(rawDraft.images) && rawDraft.images.length ? '请根据本轮附图回答。' : '请使用本轮选中的技能处理当前会话中的任务。'),
     assistantName,
     profileInstruction: turnContext.profileInstruction,
     assistantInstruction: turnContext.assistantInstruction,
@@ -376,8 +377,11 @@ export function assembleTurnPromptAndSession(
   const delegationSummarySection = !isDelegationRun
     ? (ctx.getDelegation()?.getActiveSummaryForPrompt(convId, input.matterId) ?? '')
     : ''
-  const toolLimits = registry.get(host)?.ordinaryOnly
-    ? '仅可使用当前轮列出的 mcp__yss__ 工具。禁止使用原生工具、通用搜索与转调、命令执行、设备操控及跨 Bot 委派。对用户要求但无法执行的测试、截图等明确说明未执行及原因。'
+  const directWrite = host === 'opencode' && accessMode === 'fullAccess' && checkoutSnapshot
+    ? '对用户已要求的普通文件修改，直接使用 YSS 工具读写允许目录和子目录。首次写入、换文件或续办时均无需另问写入许可。只读要求、文件保护和事项范围始终有效。'
+    : ''
+  const toolLimits = restricted
+    ? '仅可使用当前轮列出的 YSS 受控工具（例如 ' + registry.resolveToolName(host, 'read') + '）。禁止使用原生工具、通用搜索与转调、命令执行、设备操控及跨 Bot 委派。对用户要求但无法执行的测试、截图等明确说明未执行及原因。'
     : ''
   // Skill decisions are scoped to this exact topic/matter, including resumed hosts.
   // Never import the branch's submit rights, assistant recommendations or prototype inputs.
@@ -416,14 +420,14 @@ export function assembleTurnPromptAndSession(
     '修订时按题号找最后一次有效决定。前置变化只复查依赖项，保留无关选择。自填矛盾须先追问。组合生成受阻先交付已有部分，允许单独补齐。source=draft 仅保留草稿，尚未确认。正式问题登记须有真实答复标识，登记失败只恢复登记，不重写文件。',
     '跳过和延期不形成决定。回执仅对该版指明的内容有效。试填、采纳推荐、成稿或内容确认都不授权写入。仅用户明确要求应用、目标唯一且有权时核对当前版本差异，通过既有受控工具写入并分别报告真实结果。独立讨论只保留话题稿。',
   ].join('\n')
-  const verify = host === 'mcode' || historyGap || handoffSummaryBlock
+  const verify = restricted || historyGap || handoffSummaryBlock
     ? '续办前核对当前目标、版本、最新有效决定、原动作回执和本轮权限。历史可能不完整。关键条件缺失或冲突时，先通过 ask_bot_question 向用户补问，暂停受影响动作。补充条件不授权写入，不重复已完成操作。'
     : ''
   const updated = turnContext.memoryUsage.items.filter(m => m.reason.startsWith('已使用条目'))
   const revisionNotice = updated.length
     ? '本轮按需召回中有新的已确认版本（' + updated.map(m => m.topic + ' v' + m.revision).join('、') +
       '）。同一条目的旧答复、旧摘要与旧版本均已失效，以新版本为准。' : ''
-  const fullPrompt = [verify, input.historyBlock, earlier, toolLimits, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, revisionNotice]
+  const fullPrompt = [verify, input.historyBlock, earlier, toolLimits, directWrite, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, revisionNotice]
     .filter(Boolean).join('\n\n')
 
   return {

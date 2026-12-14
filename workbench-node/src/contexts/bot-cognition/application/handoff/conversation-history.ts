@@ -171,7 +171,8 @@ export function describeTurn(
 
 /** Read original answers paired to the question. Never include write, GUI, or other approval payloads. */
 export function roundAnswers(store: WorkbenchStore, id: string, answersOnly = false) {
-  if (!store.firstJobEventPayload(id, 'botQuestionResult')) return []
+  if (!store.firstJobEventPayload(id, 'botQuestionResult') && !store.firstJobEventPayload(id, 'botSteerStatus')) return []
+  const submitted = new Map<string, string>()
   const questions = new Map<unknown, string>()
   const answers: string[] = []
   let cursor = 0
@@ -180,6 +181,14 @@ export function roundAnswers(store: WorkbenchStore, id: string, answersOnly = fa
     for (const event of page.items) {
       const p = row(event.payload)
       const request = row(p.request)
+      if (event.kind === 'botSteerSubmitted' && p.host === 'opencode' && typeof p.steerId === 'string' && typeof p.text === 'string') {
+        submitted.set(p.steerId, p.text)
+      }
+      if (event.kind === 'botSteerStatus' && p.status === 'consumed' && typeof p.steerId === 'string') {
+        const text = submitted.get(p.steerId)
+        if (text) answers.push(safeHistoryText('轮中补充 · ' + text))
+        submitted.delete(p.steerId)
+      }
       if (event.kind === 'inputRequested' && request.protocolMethod === 'bot/askQuestion') {
         const list = row(request.params).questions
         if (Array.isArray(list)) questions.set(p.requestId, list.map((q) => row(q).question).join(' / '))

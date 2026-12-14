@@ -9,7 +9,7 @@ import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/work
 import type { AgentModelOption } from '@/services/workbench-agent'
 import { getBotModels, testAssistantDraftRuntime, type BotRuntime } from '@/services/workbench-bots'
 import { classifyPiNotReady } from '@/services/workbench-pi'
-import { agentHostLabels, isExecutableAgentHost, type ExecutableAgentHost } from '@/services/workbench-platform'
+import { agentHostLabels, isControlledBotHost, isExecutableAgentHost, type ExecutableAgentHost } from '@/services/workbench-platform'
 import { PiInstallWizardDialog } from '@/features/pi-runtime'
 import BotAgentSelect from './BotAgentSelect.vue'
 import BotModelSelect from './BotModelSelect.vue'
@@ -31,10 +31,14 @@ const configDir = shallowRef('')
 const version = shallowRef('')
 const loading = shallowRef(false)
 const isMiniMax = computed(() => runtime.value.host === 'mcode')
+const controlled = computed(() => isControlledBotHost(runtime.value.host))
+const isOpenCode = computed(() => runtime.value.host === 'opencode')
+const selected = computed(() => models.value.find(m =>
+  m.provider === runtime.value.model?.provider && m.id === runtime.value.model?.id))
 const quotedDir = computed(() => "'" + configDir.value.replaceAll("'", "'\\''") + "'")
-const staleModel = computed(() => isMiniMax.value && !!runtime.value.model && !loading.value &&
-  !models.value.some(m => m.provider === runtime.value.model?.provider && m.id === runtime.value.model?.id))
+const staleModel = computed(() => controlled.value && !!runtime.value.model && !loading.value && !selected.value)
 const failure = shallowRef('')
+const catalogWarning = shallowRef('')
 const retry = shallowRef(0)
 const wizardOpen = shallowRef(false)
 const { sourceState } = useWorkbench()
@@ -45,12 +49,15 @@ const canManagePi = computed(() => !dshWorkbenchView.value && !isStalled.value)
 const canRefresh = computed(() => !dshReadOnlyView.value && !isStalled.value)
 const testRequest = shallowRef<AbortController>()
 const testResult = shallowRef<{ ok: boolean; message: string }>()
-const needsExplicitModel = computed(() => !runtime.value.model && (runtime.value.host === 'mcode' || (!props.allowPiDefault && runtime.value.host === 'pi')))
-const levels = computed(() => models.value.find(m =>
-  m.provider === runtime.value.model?.provider && m.id === runtime.value.model?.id)?.levels ?? [])
+const needsExplicitModel = computed(() => !runtime.value.model && (controlled.value || (!props.allowPiDefault && runtime.value.host === 'pi')))
+const levels = computed(() => {
+  const options = selected.value?.levels ?? []
+  return isOpenCode.value && options.length ? ['default', ...options] : options
+})
+const invalidLevel = computed(() => isOpenCode.value && !!runtime.value.thinkingLevel && !levels.value.includes(runtime.value.thinkingLevel))
 const canTest = computed(() =>
   props.allowTest && !props.disabled && canRefresh.value
-  && isExecutableAgentHost(runtime.value.host) && !needsExplicitModel.value && !staleModel.value && !loading.value,
+  && isExecutableAgentHost(runtime.value.host) && !needsExplicitModel.value && !staleModel.value && !invalidLevel.value && !loading.value,
 )
 const failureKind = computed(() =>
   runtime.value.host === 'pi' && failure.value
@@ -66,6 +73,7 @@ watch([() => runtime.value.host, retry], ([host, attempt], _, cleanup) => {
   version.value = ''
   loading.value = false
   failure.value = ''
+  catalogWarning.value = ''
   if (!isExecutableAgentHost(host)) {
     failure.value = 'Grok Build 已下线，请重新选择 CLI。'
     return
@@ -77,6 +85,7 @@ watch([() => runtime.value.host, retry], ([host, attempt], _, cleanup) => {
     configDir.value = result.configDir ?? ''
     version.value = result.version ?? ''
     if (!result.models.length) failure.value = result.message ?? ''
+    else if (host === 'opencode') catalogWarning.value = result.message ?? ''
   }).catch(cause => {
     if (!controller.signal.aborted) failure.value = errorMessage(cause)
   }).finally(() => { if (!controller.signal.aborted) loading.value = false })
@@ -132,14 +141,37 @@ async function testConnection() {
       <BotModelSelect :id="id + '-model'" :model-value="runtime.model" :host="runtime.host" :models="models"
         :allow-default-model="allowPiDefault && runtime.host === 'pi'"
         :empty-message="loading ? '正在读取模型…' : failure" :label="modelLabel" :disabled="disabled" @update:model-value="selectModel" />
-      <div v-if="!inline && isMiniMax && levels.length && !loading" class="flex flex-wrap items-center gap-1">
+      <div v-if="!inline && controlled && levels.length && !loading" class="flex flex-wrap items-center gap-1">
         <span class="mr-1 text-xs text-muted-foreground">推理档位</span>
         <Button v-for="level in levels" :key="level" type="button" size="xs"
           :variant="(runtime.thinkingLevel ?? 'default') === level ? 'secondary' : 'outline'"
           :aria-pressed="(runtime.thinkingLevel ?? 'default') === level"
-          :disabled="disabled" @click="runtime = { ...runtime, thinkingLevel: level }">
-          {{ level === 'default' ? '默认' : level }}
+          :disabled="disabled" @click="runtime = { ...runtime, thinkingLevel: isOpenCode && level === 'default' ? undefined : level }">
+          {{ level === 'default' ? '模型默认' : level }}
         </Button>
+      </div>
+      <div v-if="!inline && isOpenCode" class="grid min-w-0 gap-1 text-xs text-muted-foreground">
+        <div class="flex flex-wrap items-center gap-2">
+          <span v-if="loading" role="status" class="inline-flex items-center gap-1"><Spinner />正在检测 OpenCode…</span>
+          <span v-else-if="version">OpenCode {{ version }} · 仅限 YSS 受控工具</span>
+          <Button v-if="canRefresh" type="button" variant="outline" size="xs" :disabled="loading || disabled" @click="retry++">重新检测</Button>
+        </div>
+        <p v-if="catalogWarning" role="status">{{ catalogWarning }}</p>
+        <p v-if="selected" class="break-all">消息和所选资料将发送至 {{ selected.displayName }}。</p>
+        <p v-if="staleModel || invalidLevel" role="status" class="text-destructive">原服务、授权、模型或档位不可用。已保留选择，请核对配置。</p>
+        <details v-if="canRefresh" class="space-y-1.5">
+          <summary class="cursor-pointer text-foreground">安装与专用配置</summary>
+          <p>在 Apple 芯片 Mac 工作台主机上按
+            <a href="https://opencode.ai/docs/" class="underline" target="_blank" rel="noopener noreferrer">官方安装说明</a>
+            安装 OpenCode 2.5.1，再重新检测。完全访问也不能运行命令或操作设备。</p>
+          <p>免登录模型可直接选择。其他服务使用下方专用文件，不读取个人登录。请勿在对话中填写密钥。</p>
+          <template v-if="configDir">
+            <code class="block select-all break-all">{{ configDir }}/providers.json</code>
+            <p>文件权限设为 600。官方服务填入专用 API 密钥和模型 ID。自配兼容服务另加 baseURL，支持 HTTPS 和本机回环 HTTP。</p>
+            <code class="block select-all break-all">{"providers":[{"name":"team","apiKey":"替换为专用密钥","models":[{"id":"模型ID"}]}]}</code>
+            <p>确认模型支持图片后，可添加 "image": true，并按服务限制填写 imageLimits。保存后重新检测。密钥可用性以试连为准。</p>
+          </template>
+        </details>
       </div>
       <div v-if="!inline && isMiniMax" class="grid gap-1 text-xs text-muted-foreground">
         <div class="flex flex-wrap items-center gap-2">
@@ -186,7 +218,7 @@ async function testConnection() {
             安装 / 升级 Pi
           </Button>
           <Button
-            v-if="!isMiniMax && isExecutableAgentHost(runtime.host) && canRefresh"
+            v-if="!controlled && isExecutableAgentHost(runtime.host) && canRefresh"
             type="button"
             variant="ghost"
             size="sm"
@@ -202,7 +234,7 @@ async function testConnection() {
         <Button type="button" variant="outline" size="sm" :disabled="!canTest" @click="testRequest ? clearTest() : testConnection()">
           <Spinner v-if="testRequest" aria-hidden="true" />{{ testRequest ? '停止测试' : '测试连接' }}
         </Button>
-        <span v-if="isMiniMax" class="text-xs text-muted-foreground">仅发送固定测试内容，可能消耗所选服务的额度。</span>
+        <span v-if="controlled" class="text-xs text-muted-foreground">仅发送固定测试内容，可能消耗所选服务的额度。</span>
         <p v-if="testRequest" class="muted">正在测试所选模型…</p>
       </div>
       <p role="status" class="flex items-start gap-1.5 empty:sr-only"

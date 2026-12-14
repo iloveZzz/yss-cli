@@ -5,6 +5,7 @@ import type { EditServerOptions } from '../../../agent-runtime/index.js'
 import {
   inspectWordDocument,
   sanitizeWordOutputName,
+  renderWordDocument,
   writeWordDocument,
 } from '../../../capability-tools/index.js'
 import {
@@ -16,7 +17,7 @@ import {
 } from '../../../execution-sandbox/index.js'
 import { encodeDshRecord } from '../../../../kernel/storage/history.js'
 import { readJob } from '../../../../kernel/storage/local-activities.js'
-import { WorkbenchError } from '../../../../protocol.js'
+import { sha256, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import { asArray, asObject } from '../local-bot-prompt.js'
 import {
@@ -558,6 +559,7 @@ export async function createRoundGuiBroker(
 }
 
 export function createWordDocumentBridge(input: {
+  recordRead: (evt: { path: string, digest: string, bytes: number }) => void
   params: ExecuteRoundParams
   privateCwd: string
   hasCheckout: boolean
@@ -566,10 +568,14 @@ export function createWordDocumentBridge(input: {
   guiBroker?: GuiRoundBroker
   ensureWriteApproval: (target: { path: string; action: 'write' | 'edit' }, signal: AbortSignal) => Promise<void>
   verifyWriteScope: (path?: string) => Promise<void>
-}): Pick<EditServerOptions, 'onReadWordDocument' | 'onWriteWordDocument'> {
+}): Pick<EditServerOptions, 'onReadWordDocument' | 'onWriteWordDocument' | 'workspaceWordOnly'> {
   const { params, privateCwd, hasCheckout, allowedDirs, scopeBlocked, guiBroker, ensureWriteApproval, verifyWriteScope } = input
+  if (params.host === 'opencode' && (!hasCheckout || scopeBlocked)) return {}
   const wordStagingDir = guiBroker?.stagingDir ?? join(privateCwd, 'word-staging')
   const wordStagedFiles = new Set<string>()
+  const onRead = (path?: string) => params.host === 'opencode' && path
+    ? (buf: Buffer) => input.recordRead({ path, digest: sha256(buf), bytes: buf.length })
+    : undefined
 
   const realOrResolve = (p: string): string => {
     const abs = resolve(p)
@@ -625,11 +631,13 @@ export function createWordDocumentBridge(input: {
   }
 
   return {
+    workspaceWordOnly: params.host === 'opencode',
     onReadWordDocument: async (docInput) => {
       const safe = resolveSafeWordReadPath(docInput.path)
       if (!safe.ok) return { text: safe.reason, isError: true, errorCode: 'unsafe_path' }
       try {
         const inspected = inspectWordDocument(safe.resolvedPath, {
+          onRead: onRead(docInput.path),
           maxChars: docInput.maxChars,
           includeHeadersFooters: docInput.includeHeadersFooters,
           includeComments: docInput.includeComments,
@@ -640,7 +648,7 @@ export function createWordDocumentBridge(input: {
         return { text: `读取 Word 文档失败：${msg}`, isError: true, errorCode: 'word_read_failed' }
       }
     },
-    onWriteWordDocument: async (docInput, signal) => {
+    onWriteWordDocument: params.host === 'opencode' && params.accessMode === 'readOnly' ? undefined : async (docInput, signal) => {
       let resolvedTemplatePath: string | undefined
       if (docInput.templatePath) {
         const safeTpl = resolveSafeWordReadPath(docInput.templatePath)
@@ -667,6 +675,9 @@ export function createWordDocumentBridge(input: {
       const targetMode: 'staging' | 'workspace' =
         docInput.outputTarget ?? (hasCheckout && params.accessMode !== 'readOnly' && !guiBroker ? 'workspace' : 'staging')
 
+      if (params.host === 'opencode' && targetMode !== 'workspace') {
+        return { text: '本轮仅可写入已授权的工程文件。', isError: true, errorCode: 'unsafe_path' }
+      }
       if (targetMode === 'workspace') {
         if (!hasCheckout || !params.checkoutRoot || scopeBlocked) {
           return { text: '当前会话未绑定有效工程工作区，无法写入工作区；请改用 output_target: "staging" 写入本轮暂存目录。', isError: true, errorCode: 'no_checkout' }
@@ -690,6 +701,25 @@ export function createWordDocumentBridge(input: {
         if (existsSync(absOut) && lstatSync(absOut).isSymbolicLink()) {
           return { text: `禁止覆盖符号链接目标：${normalizedRel}`, isError: true, errorCode: 'unsafe_path' }
         }
+        const request = {
+          outputPath: absOut,
+          templatePath: resolvedTemplatePath,
+          replacements,
+          contentMarkdown: docInput.contentMarkdown,
+          appendMarkdown: docInput.appendMarkdown,
+          title: docInput.title,
+        }
+        if (params.host === 'opencode') {
+          try {
+            const result = renderWordDocument(request, onRead(docInput.templatePath))
+            return {
+              text: `已写入工作区 Word 文档：${normalizedRel}（${result.bytes} bytes，占位符替换 ${result.replacedCount} 处，新增 ${result.appendedParagraphs} 段 / ${result.appendedTables} 表）。`,
+              workspaceWrite: { path: normalizedRel, bytes: result.data },
+            }
+          } catch {
+            return { text: '生成 Word 文档失败，请核对模板和正文。', isError: true, errorCode: 'word_write_failed' }
+          }
+        }
         if (params.matterId) await verifyWriteScope(normalizedRel)
         if (params.accessMode === 'requestEdit') {
           const effSignal = signal ?? params.controller.signal
@@ -698,14 +728,7 @@ export function createWordDocumentBridge(input: {
         }
         await verifyWriteScope(normalizedRel)
         try {
-          const result = writeWordDocument({
-            outputPath: absOut,
-            templatePath: resolvedTemplatePath,
-            replacements,
-            contentMarkdown: docInput.contentMarkdown,
-            appendMarkdown: docInput.appendMarkdown,
-            title: docInput.title,
-          })
+          const result = writeWordDocument(request)
           if (params.matterId) params.onMatterWrite?.(normalizedRel)
           return {
             text: `已写入工作区 Word 文档：${normalizedRel}（${result.bytes} bytes，占位符替换 ${result.replacedCount} 处，新增 ${result.appendedParagraphs} 段 / ${result.appendedTables} 表）。`,

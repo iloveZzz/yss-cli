@@ -16,10 +16,11 @@ import type { AgentContinuationSource, AgentProjectAccess, ReviewExcerpt } from 
 
 export type { AgentHost, ExecutableAgentHost }
 export const defaultAgentHost: ExecutableAgentHost = 'pi'
-export const executableAgentHosts: readonly ExecutableAgentHost[] = ['pi', 'dsh', 'mcode']
-export const isExecutableAgentHost = (host: unknown): host is ExecutableAgentHost => host === 'pi' || host === 'dsh' || host === 'mcode'
+export const executableAgentHosts: readonly ExecutableAgentHost[] = ['pi', 'dsh', 'mcode', 'opencode']
+export const isControlledBotHost = (host: unknown): host is 'mcode' | 'opencode' => host === 'mcode' || host === 'opencode'
+export const isExecutableAgentHost = (host: unknown): host is ExecutableAgentHost => host === 'pi' || host === 'dsh' || isControlledBotHost(host)
 export const agentHostLabels: Record<AgentHost | 'codex', string> = {
-  pi: 'Pi', grok: 'Grok Build', dsh: 'DeepSeek Harness', mcode: 'MiniMax Code', codex: 'Codex'
+  pi: 'Pi', grok: 'Grok Build', dsh: 'DeepSeek Harness', mcode: 'MiniMax Code', opencode: 'OpenCode', codex: 'Codex'
 }
 export const isWorkspaceAgent = (host: unknown): host is AgentHost => host === 'grok' || isExecutableAgentHost(host)
 export function agentPhaseLabel(phase: PiPhase, host: AgentHost) {
@@ -123,6 +124,7 @@ export interface PageResult<T> {
   items: T[]
 }
 export interface PiModel {
+  displayName?: string
   provider: string
   id: string
   input?: Array<'text' | 'image'>
@@ -132,6 +134,8 @@ export interface PiModel {
     maxRequestBytes?: number
     images?: {
       maxPerMessage?: number
+      minEdge?: number
+      maxAspectRatio?: number
       maxBytesPerImage?: number
       maxPixels?: number
     }

@@ -252,7 +252,7 @@ export interface WordInspectResult {
 
 export function inspectWordDocument(
   filePath: string,
-  opts?: { maxChars?: number; includeHeadersFooters?: boolean; includeComments?: boolean },
+  opts?: { maxChars?: number; includeHeadersFooters?: boolean; includeComments?: boolean; onRead?: (buf: Buffer) => void },
 ): WordInspectResult {
   const st = statSync(filePath)
   if (!st.isFile()) throw new Error(`目标不是常规文件：${basename(filePath)}`)
@@ -260,6 +260,7 @@ export function inspectWordDocument(
     throw new Error(`Word 文件过大（${st.size} bytes > ${MAX_OOXML_INPUT_BYTES} bytes）。`)
   }
   const buf = readFileSync(filePath)
+  opts?.onRead?.(buf)
   if (!isZipBuffer(buf)) {
     const ext = extname(filePath).toLowerCase()
     if (ext === '.doc') {
@@ -597,6 +598,14 @@ export interface WordWriteResult {
 }
 
 export function writeWordDocument(req: WordWriteRequest): WordWriteResult {
+  const { data, ...result } = renderWordDocument(req)
+  mkdirSync(dirname(req.outputPath), { recursive: true, mode: 0o700 })
+  writeFileSync(req.outputPath, data, { mode: 0o600 })
+  return result
+}
+
+/** Generate bytes without touching the destination. The caller owns the write transaction. */
+export function renderWordDocument(req: WordWriteRequest, onReadTemplate?: (buf: Buffer) => void): WordWriteResult & { data: Buffer } {
   const contentMd = req.contentMarkdown?.trim() ?? ''
   const appendMd = req.appendMarkdown?.trim() ?? ''
   if (contentMd.length + appendMd.length > MAX_MARKDOWN_WRITE_CHARS) {
@@ -606,13 +615,13 @@ export function writeWordDocument(req: WordWriteRequest): WordWriteResult {
     .filter(([k]) => k.length > 0)
     .map(([k, v]) => [k, String(v ?? '')])
 
-  mkdirSync(dirname(req.outputPath), { recursive: true, mode: 0o700 })
-
   if (req.templatePath) {
     if (!existsSync(req.templatePath)) {
       throw new Error(`Word 模板文件不存在：${req.templatePath}`)
     }
+    if (statSync(req.templatePath).size > MAX_OOXML_INPUT_BYTES) throw new Error('Word 模板文件过大。')
     const buf = readFileSync(req.templatePath)
+    onReadTemplate?.(buf)
     if (!isZipBuffer(buf)) {
       throw new Error(`模板文件不是有效的 .docx 文档：${basename(req.templatePath)}`)
     }
@@ -655,8 +664,8 @@ export function writeWordDocument(req: WordWriteRequest): WordWriteResult {
     }
 
     const outZip = buildZipArchive([...entries.entries()].map(([name, data]) => ({ name, data })))
-    writeFileSync(req.outputPath, outZip, { mode: 0o600 })
     return {
+      data: outZip,
       outputPath: req.outputPath,
       format: 'docx',
       replacedCount: totalReplaced,
@@ -673,8 +682,8 @@ export function writeWordDocument(req: WordWriteRequest): WordWriteResult {
   }
   const rendered = markdownToWordBodyXml(combinedMd)
   const outZip = buildMinimalDocx(rendered.xml, req.title)
-  writeFileSync(req.outputPath, outZip, { mode: 0o600 })
   return {
+    data: outZip,
     outputPath: req.outputPath,
     format: 'docx',
     replacedCount: 0,

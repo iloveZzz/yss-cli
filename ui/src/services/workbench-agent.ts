@@ -204,6 +204,9 @@ function runtimeQuery({ selectedModel }: RuntimeModel, host: AgentHost, refresh 
   return params ? '?' + params : ''
 }
 
+export const getOpenCodeRuntime = (target: RuntimeModel, signal?: AbortSignal, refresh = false) =>
+  apiRequest<import('./workbench-bots').BotRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'opencode', refresh), { signal })
+
 export const getMiniMaxCodeRuntime = (target: RuntimeModel, signal?: AbortSignal, refresh = false) =>
   apiRequest<import('./workbench-bots').BotRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'mcode', refresh), { signal })
 

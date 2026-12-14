@@ -80,6 +80,7 @@ export interface ScopedReadOnlyToolsConfig {
   specGovernance?: Pick<SpecGovernanceRepository, 'recordedHomes' | 'listHomes'>
   store: WorkbenchStore
   searchService: BotSearchServicePort
+  restrictHistoryToConversation?: boolean
   conversationId?: string
   assistantId?: string
   matterId?: string | null
@@ -336,6 +337,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
       delegatedBy: config.delegatedBy,
       botToolScope,
       callerConversationId: config.conversationId,
+      restrictHistoryToConversation: config.restrictHistoryToConversation,
       callerAssistantId: config.assistantId,
       matterId: config.matterId,
       ignoredMemoryIds: config.ignoredMemoryIds,

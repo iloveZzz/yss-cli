@@ -101,7 +101,7 @@ export class BotSetupGuideService {
     const created: StoredSetupGuideSession = {
       id: newId(),
       status: 'idle',
-      runtime: { host: getDefaultAgentRuntimeRegistry().resolveDefaultHost(), model: null },
+      runtime: { host: 'pi', model: null },
       draft: '',
       activeJobId: null,
       roundIds: [],
@@ -214,7 +214,7 @@ export class BotSetupGuideService {
     this.assertAllowed(actor)
     const session = this.getOrCreateActiveSession()
     const registry = getDefaultAgentRuntimeRegistry()
-    const entries = await Promise.all(registry.listSupportedHosts().map(async host => {
+    const entries = await Promise.all(registry.listSupportedHosts().filter(host => registry.requirePort(host).setupProbePolicy !== 'unsupported').map(async host => {
       const selectedModel = session.runtime.host === host ? session.runtime.model : null
       const policy = registry.requirePort(host).setupProbePolicy
       if (policy === 'idleSelectedModel' && (!selectedModel || session.status !== 'idle')) {

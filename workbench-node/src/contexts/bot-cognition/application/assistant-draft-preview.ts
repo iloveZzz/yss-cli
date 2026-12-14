@@ -8,7 +8,7 @@ import { botProfileIds, botProfiles } from '../../../protocol/contracts/bot-prof
 import { newId } from '../../../store.js'
 
 const runtimeSchema = z.object({
-  host: z.enum(['pi', 'dsh', 'mcode']),
+  host: z.enum(['pi', 'dsh', 'mcode', 'opencode']),
   thinkingLevel: z.string().max(32).optional(),
   model: z.object({ provider: z.string().min(1).max(64), id: z.string().min(1).max(128) }).nullable(),
 })
@@ -87,6 +87,10 @@ export async function previewBotAssistant(
   } catch (cause) {
     if (signal.aborted) throw cause
     if (deadline.aborted) throw new WorkbenchError('TIMEOUT', '模型等待超时，请检查连接后重试。', 504)
+    if (host === 'opencode' && cause instanceof WorkbenchError) {
+      if (cause.code === 'AUTH_FAILED' || cause.code === 'CONCURRENT_CHANGE') throw cause
+      throw new WorkbenchError('MODEL_CONNECTION_FAILED', 'OpenCode 试连失败，请核对专用 providers.json 中的地址、模型、档位和服务状态后重检。', 503)
+    }
     if (cause instanceof WorkbenchError && cause.code === 'AUTH_FAILED') {
       throw new WorkbenchError('AUTH_FAILED', '模型提供方认证失败，请重新登录后重试。', 503)
     }

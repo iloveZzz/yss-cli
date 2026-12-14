@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
 import { AlertTriangle, GitBranch, MessageSquarePlus, ShieldAlert } from '@lucide/vue'
+import { agentHostLabels, isControlledBotHost } from '@/services/workbench-platform'
 import { Button } from '@/components/ui/button'
 import type { BotContextUsageSnapshot, BotConversationView, BotRuntime } from '@/services/workbench-bots'
 
@@ -28,7 +29,7 @@ const conv = computed(() => props.view.conversation)
 const contextSession = computed(() => props.view.contextSession ?? null)
 const isInvalidatedSession = computed(() => contextSession.value?.invalidatedNeedsFresh === true)
 const effectiveUsage = computed(() => props.liveContextUsage !== undefined ? props.liveContextUsage : contextSession.value?.contextUsage ?? null)
-const limitedKey = computed(() => props.runtime?.host === 'mcode' && !conv.value.archived && !isInvalidatedSession.value
+const limitedKey = computed(() => props.runtime && isControlledBotHost(props.runtime.host) && !conv.value.archived && !isInvalidatedSession.value
   ? ['bot-restricted-v1',conv.value.id,props.runtime.model?.provider,props.runtime.model?.id].join('/') : '')
 const showLimits = shallowRef(false)
 watch(limitedKey, key => {
@@ -72,10 +73,10 @@ const draftingHandoff = computed(() => Boolean(props.handoffBusy) || props.view.
 <template>
   <div v-if="limitedKey" class="mx-4 mt-1 flex flex-wrap items-center gap-2 text-xs">
     <Button variant="outline" size="sm" class="h-6 text-xs" :aria-expanded="showLimits" @click="showLimits ? acknowledgeLimits() : showLimits = true">
-      <ShieldAlert :size="13" /> MiniMax · 受限续聊
+      <ShieldAlert :size="13" /> {{ runtime && agentHostLabels[runtime.host] }} · 受限续聊
     </Button>
     <template v-if="showLimits">
-      <p role="status" class="min-w-40 flex-1">宿主可能自行整理历史，工作台无法核实完整范围。可以继续问答。执行前会核对原决定，缺失时先补问。交接可用事实预填。</p>
+      <p role="status" class="min-w-40 flex-1">{{ runtime?.host === 'opencode' ? '每轮仅从工作台获准的记录恢复上下文，历史原图不会重发。' : '宿主可能自行整理历史，工作台无法核实完整范围。' }}可以继续问答。执行前会核对原决定，缺失时先补问。交接可用事实预填。</p>
       <Button size="sm" variant="ghost" @click="acknowledgeLimits">知道了</Button>
     </template>
   </div>

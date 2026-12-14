@@ -196,7 +196,8 @@ export function buildBotRoundTrace(
       activity.eventStatus === 'failed'
       && activity.kind === 'tool'
       && typeof activity.operation === 'string'
-      && (SCOPED_READONLY_TOOLS.has(activity.operation) || activity.operation.startsWith('cua_'))
+      && (SCOPED_READONLY_TOOLS.has(activity.operation) || activity.operation.startsWith('cua_') ||
+        (runtimeHostRaw === 'opencode' && ['read', 'write', 'edit', 'list_files', 'read_word_document', 'write_word_document'].includes(activity.operation)))
       && Boolean(normalizedCode)
       && POLICY_DENIAL_CODES.has(normalizedCode)
     )
@@ -348,6 +349,18 @@ export function buildBotRoundTrace(
         case 'agentDispatching':
         case 'finished':
           // Outer request envelope is reflected in header/duration; no longer emitted as a waterfall row (FR-04 / P1-6).
+          break
+        case 'botSteerStatus':
+          if (typeof p.steerId === 'string') {
+            updateStep(at, {
+              id: 'guide-' + p.steerId,
+              kind: 'wait',
+              title: p.status === 'consumed' ? '轮中引导已进入模型处理'
+                : p.status === 'unused' ? '轮中引导未使用，已保留原文' : '轮中引导处理结果待核对',
+              eventStatus: p.status === 'consumed' ? 'completed' : 'stopped',
+              source: 'workbench', questionId: null,
+            })
+          }
           break
         case 'botModelCall':
           if (typeof p.index === 'number') {

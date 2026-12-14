@@ -12,7 +12,7 @@ export function piOccupancy(jobs: ModelRow[], deliveries: ModelRow[], mandates: 
   const byId = new Map(jobs.map(raw => [String(raw.id), recordedJob(raw)]))
   const inspect = (id: string, status: unknown, ...hosts: unknown[]) => {
     const known = hosts.filter(h => h != null && h !== '')
-    if (known.length && known.every(h => h === 'dsh' || h === 'codex' || h === 'mcode')) return
+    if (known.length && known.every(h => h === 'dsh' || h === 'codex' || h === 'mcode' || h === 'opencode')) return
     const reason = known.includes('pi') ? 'Pi' : '宿主不明，可能占用 Pi'
     blockers.set(id, `${id}（${String(status ?? '未知状态')}，${reason}）`)
   }

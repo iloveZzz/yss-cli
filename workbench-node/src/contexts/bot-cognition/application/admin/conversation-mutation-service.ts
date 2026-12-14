@@ -12,6 +12,7 @@ import {
   type ConversationGuiControlConfig,
 } from '../../../../protocol/contracts/gui-control.js'
 import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
+import { maxPermissionForBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
@@ -29,6 +30,12 @@ import {
   type StoredCatalog,
 } from './admin-types-and-options.js'
 import type { AssistantConfigService } from './assistant-config-service.js'
+
+function inheritedOpenCodeScope(conv: ModelRow, targetHost?: string) {
+  return ((conv.runtime as ModelRow | undefined)?.host === 'opencode' || targetHost === 'opencode') &&
+    Boolean(conv.branchSource || conv.handoffSource || conv.handoffSummary ||
+      (Array.isArray(conv.branchHistory) && conv.branchHistory.length))
+}
 
 /**
  * Handles conversation-level mutations (`saveConversation`, `branchConversation`, `setRuntime`,
@@ -63,7 +70,8 @@ export class ConversationMutationService {
     if (projectId === null && catalog.channels.some(channel => channel.id === conv.ownerId)) {
       throw new WorkbenchError('CONFLICT', '请选择要绑定的登记项目。', 409)
     }
-    if ((rounds.length || this.ctx.delegationGuard?.hasOpenMatters?.(id)) && projectId !== ((conv.checkout as ModelRow | null)?.projectId ?? null)) {
+    if (projectId && !conv.checkout && !conv.unavailableProject && catalog.channels.some(c => c.id === conv.ownerId)) return rounds
+    if ((rounds.length || inheritedOpenCodeScope(conv) || this.ctx.delegationGuard?.hasOpenMatters?.(id)) && projectId !== ((conv.checkout as ModelRow | null)?.projectId ?? null)) {
       throw new WorkbenchError('CONFLICT', '本段已经受理任务，换项目请开始新会话。', 409)
     }
     return rounds
@@ -293,7 +301,7 @@ export class ConversationMutationService {
     const repairingUnsetModel = runtimeRegistry.requiresExplicitModel(currentRuntime?.host)
       && !currentRuntime?.model
       && currentRuntime?.host === runtime.host
-    if ((rounds.length > 0 && !repairingUnsetModel) || conv.runtime == null) {
+    if (inheritedOpenCodeScope(conv, runtime.host) || (rounds.length > 0 && !repairingUnsetModel) || conv.runtime == null) {
       throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
     }
     this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, id, {
@@ -356,7 +364,7 @@ export class ConversationMutationService {
       const repairingUnsetModel = runtimeRegistry.requiresExplicitModel(currentRuntime?.host)
         && !currentRuntime?.model
         && currentRuntime?.host === change.runtime.host
-      if ((rounds.length && !repairingUnsetModel) || conv.runtime == null) {
+      if (inheritedOpenCodeScope(conv, change.runtime.host) || (rounds.length && !repairingUnsetModel) || conv.runtime == null) {
         throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
       }
     }
@@ -402,11 +410,18 @@ export class ConversationMutationService {
         throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
       }
     }
-    if (change.permission && change.permission !== latest.permission) {
+    if (change.expectedRecipient || (change.permission && (change.permission !== latest.permission ||
+        ((change.runtime ?? latest.runtime) as ModelRow | undefined)?.host === 'opencode'))) {
       const draft = (this.ctx.bots.conversation(change.id).conversation.draft ?? {}) as ModelRow
       const recipient = this.resolveRecipient(latestCatalog, latest, typeof draft.assistantId === 'string' ? draft.assistantId : null)
-      const ceiling = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(recipient.id))).permission
-      if (limitBotPermission(change.permission, ceiling) !== change.permission) {
+      const options = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(recipient.id)))
+      const expected = change.expectedRecipient
+      if (expected && (expected.id !== recipient.id || expected.version !== Number(recipient.version ?? 0) ||
+          expected.optionsRevision !== options.revision)) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '接手人或助手配置已变化，请重新核对运行设置。', 409)
+      }
+      const ceiling = limitBotPermission(options.permission, maxPermissionForBotProfile(String((recipient.settings as ModelRow)?.profile)))
+      if (change.permission && limitBotPermission(change.permission, ceiling) !== change.permission) {
         throw new WorkbenchError('FORBIDDEN', '所选权限超过接手助手的权限上限。', 403)
       }
     }

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
 import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
+import type { ModelRow } from '../../../../store.js'
 import { guideRecipient } from '../../../../protocol/bot-guidance.js'
 import { botRuntimeSchema } from '../admin/admin-types-and-options.js'
 import { activeTurnGuideSchema } from '../../../../protocol/contracts/mobile.js'
@@ -10,6 +11,8 @@ import { cancelRoundJob } from './round-job-coordinator.js'
 import {
   BOT_CATALOG_KIND,
   BOT_CONVERSATION_KIND,
+  BOT_EVIDENCE_KIND,
+  openCodeReadOnlyRequest,
   type RoundRuntimeContext,
 } from './round-types.js'
 
@@ -88,6 +91,7 @@ export async function guideActiveRound(
   const key = createHash('sha256').update(JSON.stringify([input, actor.deviceId])).digest('hex')
   let cursor = 0
   let pending = false
+  let replacement: ModelRow | undefined
   for (;;) {
     const page = ctx.store.jobEvents(jid, cursor)
     for (const event of page.items) {
@@ -96,10 +100,27 @@ export async function guideActiveRound(
       if (key !== p.key) throw new WorkbenchError('CONFLICT', '同一请求号不能更换指令或目标。', 409)
       if (p.result) return p.result as GuideRoundResult
       if (p.error) throw new WorkbenchError('CONFLICT', String(p.error), 409)
+      if (input.mode === 'interrupt' && p.replacement) replacement = asObject(p.replacement)
       pending = true
     }
     if (!page.hasMore || !page.items.length) break
     cursor = page.nextAfter
+  }
+  if (pending && replacement) {
+    const accepted = ctx.store.jobByRequest(input.requestId)
+    if (accepted) {
+      const next = recordedJob(accepted)
+      const recipient = asObject(next.bot)
+      const actual = asObject(recipient.requestedRuntime ?? recipient.runtime)
+      const expected = asObject(replacement.runtime)
+      if (next.kind === 'botRound' && next.id !== jid && recipient.conversationId === convId &&
+          recipient.assistantId === replacement.id && recipient.prompt === input.text &&
+          actual.host === expected.host && (actual.thinkingLevel ?? null) === (expected.thinkingLevel ?? null) &&
+          asObject(actual.model).provider === asObject(expected.model).provider && asObject(actual.model).id === asObject(expected.model).id) {
+        return { ok: true, mode: 'interrupt', delivered: 'interrupted_and_restarted', requestId: input.requestId,
+          newJobId: String(next.id), message: '原轮已中止，已核实新轮受理回执。' }
+      }
+    }
   }
   if (pending) throw new WorkbenchError('CONFLICT', '原指令送达待核对，请勿重新派发。', 409, { uncertain: 'true' })
   if (actor.lookupOnly) {
@@ -144,7 +165,8 @@ export async function guideActiveRound(
     if (input.mode === 'steer') delete running.pendingSteerRequestId
     return result
   } catch (error) {
-    if (error instanceof WorkbenchError && (input.mode !== 'steer' || !['TIMEOUT', 'NOT_READY'].includes(error.code))) {
+    if (error instanceof WorkbenchError && error.context?.uncertain !== 'true' &&
+        (input.mode !== 'steer' || !['TIMEOUT', 'NOT_READY'].includes(error.code))) {
       receipt({ error: error.message })
       if (input.mode === 'steer') delete running.pendingSteerRequestId
     }
@@ -258,6 +280,13 @@ export async function guideActiveRound(
 
       const registry = getDefaultAgentRuntimeRegistry()
       if (host && registry.supportsMidTurnSteer(host)) {
+        // Narrow access synchronously, even when a write is still awaiting its checkout check.
+        const wasReadOnly = running.openCodeReadOnly
+        if (host === 'opencode') {
+          if (openCodeReadOnlyRequest(input.text)) running.openCodeReadOnly = true
+          running.openCodeGuidance ??= new Map()
+          running.openCodeGuidance.set(steerId, { requestId: input.requestId, text: input.text, status: 'unknown' })
+        }
         const res = await registry.steerActiveRun(host, jid, {
           steerId,
           requestId: input.requestId,
@@ -265,6 +294,15 @@ export async function guideActiveRound(
           text: input.text,
           createdAt: nowIso,
         })
+        if (host === 'opencode' && !res.accepted) {
+          running.openCodeReadOnly = wasReadOnly
+          running.openCodeGuidance?.delete(steerId)
+          ctx.store.commitEffects({ events: [{ jobId: jid, kind: 'botSteerRejected',
+            payload: { steerId, requestId: input.requestId, disposition: res.disposition }, createdAt: new Date().toISOString() }] })
+          if (res.disposition !== 'unsupported_host') {
+            throw new WorkbenchError('CONFLICT', '原轮已无法接收追加指令，原文已保留，未转入下轮。', 409)
+          }
+        }
         if (res.accepted) {
           ctx.store.commitEffects({
             events: [
@@ -355,6 +393,9 @@ export async function guideActiveRound(
 
     // Validate before withdrawing a note or revoking a pending approval.
     const target = resolveRecipient()
+    if (ctx.store.jobByRequest(input.requestId)) {
+      throw new WorkbenchError('CONFLICT', '改向请求号已用于其他任务，请核对原任务。', 409)
+    }
     if (input.withdrawQueuedNoteId) {
       const note = ctx.queuedNotes?.get(input.withdrawQueuedNoteId)
       if (!note || note.targetKind !== 'conversation' || note.targetId !== convId || note.status !== 'queued' || note.content !== input.text) {
@@ -376,6 +417,10 @@ export async function guideActiveRound(
     }
 
     const previous = ctx.jobLedger.findJob(jid)
+    const evidence = ctx.directoryRepo.find(BOT_EVIDENCE_KIND, jid)
+    if (running.host === 'opencode' && Array.isArray(evidence?.uncertainPaths) && evidence.uncertainPaths.length) {
+      throw new WorkbenchError('CONFLICT', '原轮写入结果待核对，已暂停改向。新指令未派发。', 409)
+    }
     if (!previous || recordedJob(previous).status !== 'canceled' || ctx.activeJobs.has(jid)) {
       throw new WorkbenchError('CONFLICT', '未确认原轮已停止。新指令已保留，尚未派发。', 409)
     }
@@ -396,6 +441,7 @@ export async function guideActiveRound(
       if (ctx.isStalled?.()) {
         throw new WorkbenchError('SERVICE_STALLED', '主机在阶段 2 突发停滞。', 503)
       }
+      receipt({ replacement: target })
       const newJob = await ctx.startRound(
         convId,
         {
@@ -426,7 +472,13 @@ export async function guideActiveRound(
         message: '已中止上一轮次并按修订指令开启新轮次。',
       }
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err)
+      // A lost acknowledgement must never turn an accepted replacement into a resendable draft.
+      if (ctx.store.jobByRequest(input.requestId) || !(err instanceof WorkbenchError) ||
+          err.code === 'TIMEOUT' || err.context?.uncertain === 'true') {
+        throw new WorkbenchError('CONFLICT', '原轮已停止，新轮受理结果待核对。请查询原请求，勿重复派发。', 409,
+          { uncertain: 'true', phase1Stopped: 'true' })
+      }
+      const reason = err.message
       throw new WorkbenchError(
         'CONFLICT',
         `原轮次已中止，但新轮次发起失败（原因：${reason}），新指令已保留在输入框。`,

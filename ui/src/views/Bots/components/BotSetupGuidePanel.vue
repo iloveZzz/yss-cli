@@ -102,7 +102,8 @@ const isRunning = computed(() =>
   view.value?.session.status === 'running' || view.value?.session.status === 'waitingInput',
 )
 const guideRuntime = computed(() => view.value?.session.runtime)
-const guideStatus = computed(() => view.value && view.value.hostAvailability[view.value.session.runtime.host])
+const guideStatus = computed(() => view.value && view.value.session.runtime.host !== 'opencode'
+  ? view.value.hostAvailability[view.value.session.runtime.host] : undefined)
 const newAssistantRuntime = computed(() => {
   const runtime = guideRuntime.value
   if (!runtime || runtime.host !== 'pi' || runtime.model) return runtime

@@ -9,6 +9,7 @@ export {
   detectWordFormat,
   inspectWordDocument,
   sanitizeWordOutputName,
+  renderWordDocument,
   writeWordDocument,
   type WordInspectResult,
   type WordWriteResult,

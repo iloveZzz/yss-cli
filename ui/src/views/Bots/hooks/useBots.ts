@@ -2,7 +2,7 @@ import { computed, reactive, shallowRef, watch } from 'vue'
 import { useDebounceFn, useEventListener } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired, pendingRequests } from '@/services/workbench'
-import { cancelJob, getJob, terminalJob } from '@/services/workbench-platform'
+import { cancelJob, getJob, isControlledBotHost, terminalJob } from '@/services/workbench-platform'
 import {
   botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
   type BotAvatarChoice, type BotCatalog, type BotComposerReference, type BotConversationView, type BotDraft, type BotOverviewSnapshot,
@@ -116,7 +116,8 @@ export function useBots() {
     const channel = channelOwner.value
     const conv = view.value?.conversation
     if (!channel || !conv || conv.id !== selected.value || (targetMatterId.value && !targetMatter.value)) return ''
-    const participants = [...new Set([hostId.value, ...selectedRecipients.value])].map(id => {
+    const direct = !targetMatterId.value && selectedRecipients.value.length === 1
+    const participants = [...new Set(direct ? selectedRecipients.value : [hostId.value, ...selectedRecipients.value])].map(id => {
       const bot = catalog.value?.catalog.assistants.find(item => item.id === id)
       return [id, bot?.version, bot?.archived, !!id && channel.settings.memberIds.includes(id)]
     })
@@ -630,12 +631,12 @@ export function useBots() {
     const initialRecord = editor.value
     const draftMatterId = matters.currentId || undefined
     const matterId = targetMatterId.value || undefined
-    const expectedHostId = hostId.value
+    const expectedHostId = !matterId && selectedRecipients.value.length === 1 ? undefined : hostId.value
     const recipientIds = [...selectedRecipients.value]
     const initialConv = view.value?.conversation
     const initialBot = recipient.value
     const expectedRuntime = runtime.value
-    const expectedDefaultId = channelOwner.value && !matterId && !initialRecord?.assistantId ? channelOwner.value.settings.defaultAssistantId : undefined
+    const expectedDefaultId = channelOwner.value && !matterId && !recipientIds.length ? channelOwner.value.settings.defaultAssistantId : undefined
     if (!initialRecord || !initialConv || !initialBot || initialConv.id !== id || initialConv.archived) return
     if (!fitsDraft(id, initialRecord.text)) return
     if ((initialConv.unavailableProject && !hasHomeWorkspace) || (channelOwner.value && !initialConv.checkout)) return
@@ -677,7 +678,7 @@ export function useBots() {
             ? record.confirmedTarget.version : undefined } : {}),
         requestId: pending.requestId, prompt: record.text, assistantId: bot.id, version: conv.version, draftVersion: record.version,
         grantId: null,
-        ...(selectedHomeId.value && !channelOwner.value && expectedRuntime?.host !== 'mcode' ? { homeId: selectedHomeId.value } : {}),
+        ...(selectedHomeId.value && !channelOwner.value && !isControlledBotHost(expectedRuntime?.host) ? { homeId: selectedHomeId.value } : {}),
         ...(record.composerReferences?.length ? { composerReferences: record.composerReferences } : {}),
         ...(record.images?.length ? { images: record.images } : {}),
       })

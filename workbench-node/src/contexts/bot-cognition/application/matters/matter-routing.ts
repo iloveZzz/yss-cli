@@ -113,7 +113,10 @@ export function planMatter(
     const catalog = ctx.directoryRepo.find('botCatalog', 'main')
     const selected = new Set([req.assistantId, ...(assignedIds ?? []), ...(matter ? [matter.hostId] : [])])
     const live = asArray(catalog?.channels).find(c => c.id === conv.ownerId)
-    return JSON.stringify([live?.version, asArray(catalog?.assistants).filter(a => selected.has(String(a.id)))
+    // A direct, ordinary answer does not depend on the default coordinator.
+    const channelRevision = !matter && selection?.recipientIds?.length === 1
+      ? [live?.archived, asObject(live?.settings).memberIds] : live?.version
+    return JSON.stringify([channelRevision, asArray(catalog?.assistants).filter(a => selected.has(String(a.id)))
       .map(a => [a.id, a.archived, a.version, runtime.options(String(a.id)).revision])])
   }
   const before = signature()

@@ -68,7 +68,7 @@ function applySuggestion(suggestion: AssistantDraftSuggestion) {
       <p class="muted">补充助手长期遵守的职责、处理方式或交付格式。首条任务在会话里发送。</p></div>
     <AssistantDraftSuggestionPanel v-if="draftTools" :fields="fields" :disabled="pending" @apply="applySuggestion" />
     <BotRuntimeFields v-model="fields.runtime" :host-label="draftTools ? '默认 Agent' : '默认宿主'"
-      model-label="默认模型" :allow-test="draftTools" :disabled="pending" />
+      model-label="默认模型" :allow-test="draftTools || fields.runtime.host === 'opencode'" :disabled="pending" />
     <p class="muted">{{ draftTools ? '默认 Agent 和模型用于新会话和频道派发。' : '默认宿主用于该助手的新会话和频道派发。' }}</p>
   </div>
 </template>

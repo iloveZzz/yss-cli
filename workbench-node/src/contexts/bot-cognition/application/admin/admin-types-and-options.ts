@@ -126,7 +126,7 @@ export const piModelSchema = z.object({
 }).strict()
 
 export const botRuntimeSchema = z.object({
-  host: z.enum(['pi', 'dsh', 'mcode', 'grok']),
+  host: z.enum(['pi', 'dsh', 'mcode', 'opencode', 'grok']),
   model: piModelSchema.nullable().default(null),
   thinkingLevel: z.string().max(32).optional(),
 })
@@ -262,6 +262,11 @@ export const optionsChangeSchema = z.discriminatedUnion('action', [
 
 export const runSettingsChangeSchema = z.object({
   action: z.literal('setRunSettings'),
+  expectedRecipient: z.object({
+    id: identifier,
+    version: z.int().nonnegative(),
+    optionsRevision: z.int().nonnegative(),
+  }).strict().optional(),
   id: opaqueId,
   version: z.int().nonnegative(),
   projectId: identifier.nullable(),

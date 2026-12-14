@@ -96,6 +96,23 @@ export function readFullRoundAgentText(store: WorkbenchStore, jobId: string): st
   return completedParts.join('\n\n')
 }
 
+/** Older clients could change the target before the first round of a branch or handoff. */
+export function assertInheritedRecipient(ctx: RoundRuntimeContext, conv: ModelRow, runtime: ModelRow) {
+  const sourceId = asObject(conv.branchSource ?? conv.handoffSource).conversationId
+  if (typeof sourceId !== 'string') return
+  const source = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, sourceId)
+  const origin = asObject(source?.runtime)
+  if (!source || (origin.host !== 'opencode' && runtime.host !== 'opencode')) return
+  const from = asObject(origin.model)
+  const to = asObject(runtime.model)
+  if (source.ownerId !== conv.ownerId || origin.host !== runtime.host ||
+      asObject(source.checkout).projectId !== asObject(conv.checkout).projectId ||
+      from.provider !== to.provider || from.id !== to.id ||
+      (origin.thinkingLevel ?? null) !== (runtime.thinkingLevel ?? null)) {
+    throw new WorkbenchError('CONCURRENT_CHANGE', '继承记录的工程或接收方与当前选择不一致，请新建干净会话。', 409)
+  }
+}
+
 function isSoloHistory(ctx: RoundRuntimeContext, conversation: ModelRow) {
   const channels = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')?.channels
   return !asArray(channels).some(c => c.id === conversation.ownerId)

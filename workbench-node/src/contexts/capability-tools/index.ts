@@ -39,6 +39,7 @@ export {
   inspectWordDocument,
   sanitizeWordOutputName,
   writeSpreadsheetFixture,
+  renderWordDocument,
   writeWordDocument,
   type SpreadsheetInspectResult,
   type SpreadsheetWriteResult,

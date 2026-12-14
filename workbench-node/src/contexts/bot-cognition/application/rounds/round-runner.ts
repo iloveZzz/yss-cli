@@ -139,6 +139,7 @@ export async function executeRound(
         extensionSkipReason: params.extensionSkipReason,
         hasProjectCheckout: params.hasValidCheckout,
         editServer: toolBridge.editServer,
+        verifyRecipient: toolBridge.verifyRecipient,
         signal: controller.signal,
         onConfiguration: (cfg) => {
           ctx.store.commitEffects({
@@ -164,6 +165,13 @@ export async function executeRound(
           ctx.onChanged?.()
         },
         onEvent: (kind, payload) => {
+          if (host === 'opencode' && kind === 'botSteerStatus') {
+            const { steerId, requestId, status } = asObject(payload)
+            const guide = ctx.activeJobs.get(jobId)?.openCodeGuidance?.get(String(steerId))
+            if (guide && guide.requestId === requestId && (status === 'consumed' || status === 'unknown' || status === 'unused')) {
+              guide.status = status
+            }
+          }
           if (kind === 'hostCompactionState') {
             const state = asObject(payload)
             if (state.status === 'disabled') autoCompactionDisabled = true
@@ -282,7 +290,8 @@ export async function executeRound(
       } as ModelRow)
     }
     const msg = error instanceof Error ? error.message : String(error)
-    const isCancel = controller.signal.aborted || (error instanceof WorkbenchError && error.code === 'CANCELED')
+    const receiverChanged = host === 'opencode' && error instanceof WorkbenchError && error.code === 'CONCURRENT_CHANGE'
+    const isCancel = (!receiverChanged && controller.signal.aborted) || (error instanceof WorkbenchError && error.code === 'CANCELED')
     finalStatus = isCancel ? 'canceled' : 'failed'
     finalError = isCancel
       ? null
@@ -293,12 +302,16 @@ export async function executeRound(
   } finally {
     if ((toolBridge?.wasQuestionDisconnected() ?? false) || (waiters.size > 0 && !controller.signal.aborted)) {
       finalStatus = 'interrupted'
-      finalError = { code: 'INTERRUPTED', message: '等待答复时宿主连接中断。原问题可用于准备续办。' }
+      if (host !== 'opencode' || finalError?.code !== 'CONCURRENT_CHANGE') {
+        finalError = { code: 'INTERRUPTED', message: '等待答复时宿主连接中断。原问题可用于准备续办。' }
+      }
       toolBridge?.editServer.disarm()
       controller.abort()
     }
     ctx.structuredInputs?.expireForJob(jobId, finalStatus)
     await toolBridge?.editServer.close()
+    // A disconnected HTTP client can leave an async write check or rollback running.
+    if (host === 'opencode') await toolBridge?.editServer.waitSettled(Infinity)
     await guiBroker?.cleanup({ crashed: finalStatus === 'failed' || finalStatus === 'interrupted' })
     rmSync(privateCwd, { recursive: true, force: true })
     toolBridge?.releaseApprovalClaim()

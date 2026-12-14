@@ -46,6 +46,16 @@ export const BOT_EVIDENCE_KIND = 'botEvidence'
 export const BOT_SESSION_KIND = 'botConversationSession'
 export const BOT_FIRST_RUN_SHAPING_KIND = 'botFirstRunShaping'
 
+export const REVIEW_READONLY_OVERRIDE_RE =
+  /(?:只读|只审查|不要修|别修|勿改|不要改|不修改|read[- ]?only|do\s+not\s+(?:edit|modify|fix|change))/i
+
+export function openCodeReadOnlyRequest(text: string) {
+  // A file such as docs/readonly.txt is a target, not a permission instruction.
+  const instruction = text.replace(/\bread-?only(?=\.[a-z0-9_]{1,16}\b)/gi, '')
+  return REVIEW_READONLY_OVERRIDE_RE.test(instruction) ||
+    /仅查看|只查看|不要写|禁止写|不落盘|不要动文件|不允许修改|先别(?:改|写)|禁止改|不写入|do\s+not\s+write/i.test(text)
+}
+
 export type ProjectWriteClaimAcquirer = (
   rootPath: string,
   title: string,
@@ -130,6 +140,8 @@ export interface RoundWaiter {
 
 export interface ActiveRun {
   pendingSteerRequestId?: string
+  openCodeReadOnly?: boolean
+  openCodeGuidance?: Map<string, { requestId: string, text: string, status: 'consumed' | 'unused' | 'unknown' }>
   jobId: string
   conversationId: string
   host?: AgentHostKind
@@ -162,6 +174,7 @@ export interface ExecuteRoundParams {
   nativeResumed?: boolean
   historyGap?: boolean
   unknownReceipt?: boolean
+  uncertainWrites?: Set<string>
   staticBaselineDigest: string
   seenMemories: SeenBaselineItem[]
   seenProjectFacts: SeenBaselineItem[]

@@ -24,7 +24,7 @@ import ProjectOpenMenu from '@/components/ProjectOpenMenu.vue'
 import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
 import { classifyPiNotReady, type PiSandboxMode } from '@/services/workbench-pi'
 import { botModelLabel } from './components/bot-runtime-label'
-import { agentHostLabels, answerJob, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
+import { agentHostLabels, answerJob, isControlledBotHost, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
 import { getDesktopBrowserBridge } from '@/services/desktop-browser'
 import {
   botPermissionLabels, limitBotPermission, chooseBotAvatar, isBotAvatar, defaultBotHost,
@@ -796,9 +796,12 @@ const histories = computed(() => catalog.value?.conversations.filter(item => ite
 const runtimeHost = computed(() => runtime.value?.host ?? defaultBotHost)
 const runtimeLabel = computed(() => agentHostLabels[runtimeHost.value])
 const effectiveModel = computed(() => runtime.value?.model)
-const needsExplicitModel = computed(() => (runtimeHost.value === 'pi' || runtimeHost.value === 'mcode') && !effectiveModel.value)
+const needsExplicitModel = computed(() => (runtimeHost.value === 'pi' || isControlledBotHost(runtimeHost.value)) && !effectiveModel.value)
 const runtimeModelLabel = computed(() => {
   if (runtimeHost.value === 'dsh' && !effectiveModel.value) return availability.value?.model?.id ?? '默认模型'
+  if (runtimeHost.value === 'opencode' && availability.value?.model?.displayName) {
+    return availability.value.model.displayName + ' · ' + (runtime.value?.thinkingLevel ?? '模型默认')
+  }
   return runtime.value ? botModelLabel(runtime.value) : '未选择模型'
 })
 
@@ -850,6 +853,18 @@ const imageDispatchBlock = computed<null | {
   message: string
 }>(() => {
   if (totalDraftImageCount.value === 0) return null
+  if (runtimeHost.value === 'opencode') {
+    const limits = availability.value?.model?.inputLimits?.images
+    if (limits?.maxPerMessage && totalDraftImageCount.value > limits.maxPerMessage) {
+      return { kind: 'model_text_only', message: `当前模型每条消息最多支持 ${limits.maxPerMessage} 张图片。请移除多余图片后发送。` }
+    }
+    if (limits && currentReadyImages.value.some(({ width, height }) => {
+      const edge = Math.min(width, height)
+      return (limits.minEdge && edge < limits.minEdge) || (limits.maxAspectRatio && Math.max(width, height) / edge > limits.maxAspectRatio)
+    })) {
+      return { kind: 'model_text_only', message: '图片短边或宽高比不符合所选模型限制。已保留草稿，请更换图片。' }
+    }
+  }
   if (runtimeHost.value === 'mcode' && currentReadyImages.value.some(({ width, height }) =>
     Math.min(width, height) < 8 || Math.max(width, height) > Math.min(width, height) * 200)) {
     return { kind: 'model_text_only', message: 'MiniMax Code 要求图片短边至少 8 像素，长短边比例不超过 200 倍。请更换图片。' }
@@ -861,7 +876,7 @@ const imageDispatchBlock = computed<null | {
         || `当前宿主（${runtimeLabel.value}）暂不支持用户图片输入，已保留草稿与图片。`,
     }
   }
-  if (availability.value?.available && !needsExplicitModel.value && (effectiveModelVision.value === 'text_only' || (runtimeHost.value === 'mcode' && effectiveModelVision.value === 'unknown'))) {
+  if (availability.value?.available && !needsExplicitModel.value && (effectiveModelVision.value === 'text_only' || (isControlledBotHost(runtimeHost.value) && effectiveModelVision.value === 'unknown'))) {
     return {
       kind: 'model_text_only',
       message: `当前模型（${runtimeModelLabel.value}）不支持图片输入，已保留草稿与图片。`,
@@ -877,7 +892,9 @@ const visionCapabilityBadge = computed<{ label: string; tone: 'supported' | 'tex
   return { label: '视觉未标注', tone: 'unknown' }
 })
 
-const canSwitchVisionModelInCurrentConv = computed(() =>
+const inheritedOpenCodeScope = computed(() => conv.value?.runtime?.host === 'opencode' &&
+  Boolean(conv.value.branchSource || conv.value.branchHistory?.length || conv.value.handoffSource || conv.value.handoffSummary))
+const canSwitchVisionModelInCurrentConv = computed(() => !inheritedOpenCodeScope.value &&
   !channelOwner.value && (!view.value?.rounds.length || (conv.value?.runtime?.host === 'pi' && !conv.value.runtime.model)),
 )
 
@@ -1892,11 +1909,14 @@ async function saveScope() {
   } else if (channelOwner.value) return
   const original = conv.value
   const draftRuntime = scopeRuntime.value
-  const canUpdateRuntime = Boolean(draftRuntime && (!view.value?.rounds.length || (original.runtime?.host === 'pi' && !original.runtime.model)))
+  const canUpdateRuntime = Boolean(draftRuntime && !inheritedOpenCodeScope.value && (!view.value?.rounds.length || (original.runtime?.host === 'pi' && !original.runtime.model)))
   if (canUpdateRuntime && draftRuntime && draftRuntime.host !== 'dsh' && !draftRuntime.model) return
   const saved = await state.changeConversation({
     action: 'setRunSettings',
     version: scopeVersion.value,
+    ...(recipient.value && scopeConfiguration.value && (draftRuntime?.host ?? runtime.value?.host) === 'opencode'
+      ? { expectedRecipient: { id: recipient.value.id, version: recipient.value.version, optionsRevision: scopeConfiguration.value.options.revision } }
+      : {}),
     projectId,
     checkout: checkoutIdentity,
     permission: projectId ? scopePermission.value : null,
@@ -2989,7 +3009,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :key="conv.id"
           v-model:open="handoffOpen"
           :view="view"
-          :limited="runtime?.host === 'mcode'"
+          :limited="isControlledBotHost(runtime?.host)"
           :target-id="recipient?.id"
           :active="!!active || hasReceipt || Boolean(channelOwner && matters.unfinished.length)"
           :matters="matters.items"
@@ -3269,8 +3289,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
             @downgrade-g0="downgradeConversationGuiToG0"
             @retry-send="send"
           />
-          <p v-if="channelOwner && (!recipient || targetMatter?.hostUnavailable || (recipient.settings.runtime.host === 'mcode' && selectedRecipients.length !== 1))" class="bot-notice" role="status">
-            {{ recipient?.settings.runtime.host === 'mcode' ? '当前主持仅支持普通问答，协作前请更换。' : '请核对点名成员或主持。原草稿已保留。' }}
+          <p v-if="channelOwner && (!recipient || targetMatter?.hostUnavailable || (isControlledBotHost(recipient.settings.runtime.host) && (selectedRecipients.length > 1 || (!!targetMatter && !selectedRecipients.length))))" class="bot-notice" role="status">
+            {{ isControlledBotHost(recipient?.settings.runtime.host) ? '当前主持仅支持普通问答，协作前请更换。' : '请核对点名成员或主持。原草稿已保留。' }}
             <Button v-if="!dshReadOnlyView" size="sm" variant="outline" @click="showChannelSettings">频道设置</Button>
           </p>
           <div v-if="needsProject && !isInvalidatedSession && !dshReadOnlyView" class="bot-notice" role="status">
@@ -3303,7 +3323,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :key="'notes:' + conv.id"
             :initial-draft="queueDrafts[conv.id]"
             @draft="rememberQueueDraft"
-            :guidance-job="active?.bot.runtime.host === 'mcode' ? active.id : undefined"
+            :guidance-job="active && isControlledBotHost(active.bot.runtime.host) ? active.id : undefined"
             :active-assistant-id="active?.bot.assistantId"
             :channel-members="channelOwner ? composerAssistants : undefined"
             :waiting="active?.status === 'waitingInput'"
@@ -3506,7 +3526,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 aria-hidden="true"
               />
               <span v-if="availability" class="bot-runtime-label">
-                <span>{{ runtimeLabel }} · {{ runtimeHost === 'dsh' || runtimeHost === 'mcode' ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑') }}</span>
+                <span>{{ runtimeLabel }} · {{ runtimeHost === 'dsh' || isControlledBotHost(runtimeHost) ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑') }}</span>
                 <span class="bot-runtime-sep" aria-hidden="true">·</span>
                 <button
                   type="button"
@@ -3521,7 +3541,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <span v-if="visionCapabilityBadge" class="bot-vision-pill" :data-tone="visionCapabilityBadge.tone">
                   {{ visionCapabilityBadge.label }}
                 </span>
-                <template v-if="runtimeHost !== 'mcode' && conv.guiControl && conv.guiControl.level !== 'G0'">
+                <template v-if="!isControlledBotHost(runtimeHost) && conv.guiControl && conv.guiControl.level !== 'G0'">
                   <span class="bot-runtime-sep" aria-hidden="true">·</span>
                   <span>{{ guiControlLevelShortLabels[conv.guiControl.level] }}</span>
                 </template>
@@ -3804,6 +3824,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </div>
           <AssistantFields v-model="assistantForm" draft-tools :occupied="occupiedAvatars"
             :pending="creationBusy || !!creationReceipt" />
+          <p v-if="!creationSource && assistantForm.runtime.host === 'opencode' && assistantForm.profile !== 'review'" class="muted text-xs">
+            默认「完全访问」。绑定工程后，允许目录内的普通文件可直接读写，无需确认。
+          </p>
         </template>
         <ChannelFields v-else-if="form === 'channel'" v-model="channelForm" :assistants="catalog?.catalog.assistants ?? []" :loading="!catalog" creating
           @new-assistant="creation.open('assistant', true)" />
@@ -3877,7 +3900,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     v-model:sandbox-mode="scopeSandboxMode"
     v-model:gui-control="scopeGuiControl"
     :conv="conv"
-    :has-rounds="Boolean(view?.rounds.length)"
+    :has-rounds="Boolean(view?.rounds.length) || inheritedOpenCodeScope"
     :projects="catalog?.projects ?? []"
     :staged-scope="stagedScope"
     :check-busy="checkBusy"

@@ -128,6 +128,30 @@ export function hasChannelInFlight(ctx: RoundRuntimeContext, channelId: string):
   return false
 }
 
+/** Recover only recorded outcomes. An ACP acknowledgement alone is not a model receipt. */
+function recoverGuidance(ctx: RoundRuntimeContext, jobId: string) {
+  const items = new Map<string, ModelRow>()
+  let cursor = 0
+  for (;;) {
+    const page = ctx.store.jobEvents(jobId, cursor)
+    for (const event of page.items) {
+      const p = asObject(event.payload)
+      if (typeof p.steerId !== 'string') continue
+      if (event.kind === 'botSteerSubmitted' && p.host === 'opencode') {
+        items.set(p.steerId, { steerId: p.steerId, requestId: p.requestId, text: p.text, status: 'unknown' })
+      } else if (event.kind === 'botSteerDegradedToQueue' || event.kind === 'botSteerRejected') {
+        items.delete(p.steerId)
+      } else if (event.kind === 'botSteerStatus') {
+        const item = items.get(p.steerId)
+        if (item && item.requestId === p.requestId) item.status = p.status
+      }
+    }
+    if (!page.hasMore || !page.items.length) break
+    cursor = page.nextAfter
+  }
+  return [...items.values()].map(({ text, ...item }) => item.status === 'unused' ? { ...item, text } : item)
+}
+
 /** Reconcile stale running normal Bot rounds after process restart and clear leftover temp CWDs. */
 export function startupReconcileRounds(ctx: RoundRuntimeContext): void {
   const now = new Date().toISOString()
@@ -141,8 +165,10 @@ export function startupReconcileRounds(ctx: RoundRuntimeContext): void {
     ctx.structuredInputs?.expireForJob(jobId, 'service_cold_restart')
     const approval = asObject(bot.writeApproval)
     const pendingApproval = approval.status === 'pending' || approval.status === 'checking'
+    const guidance = asObject(bot.runtime).host === 'opencode' ? recoverGuidance(ctx, jobId) : []
     const nextJob: ModelRow = {
       ...rec,
+      ...(guidance.length ? { result: { ...asObject(rec.result), guidance } } : {}),
       ...(pendingApproval
         ? { bot: { ...bot, writeApproval: { ...approval, status: 'invalidated', message: '工作台已重启，原写入请求失效。' } } }
         : {}),
@@ -270,8 +296,9 @@ export function finalizeRound(
     : []
   const capturedEvidence: ModelRow = {
     id: jobId,
-    captured: true,
-    changeCount: files.length,
+    captured: !params.uncertainWrites?.size,
+    changeCount: params.uncertainWrites?.size ? null : files.length,
+    ...(params.uncertainWrites?.size ? { uncertainPaths: [...params.uncertainWrites] } : {}),
     files,
     ...(guiEvidenceIndex.length > 0 ? { guiEvidence: guiEvidenceIndex } : {}),
   }
@@ -295,7 +322,13 @@ export function finalizeRound(
       jobId,
     }))
   const hasUnconsumedSteers = drainedSteers.length > 0
-  const steerUnconfirmed = Boolean(ctx.activeJobs.get(jobId)?.pendingSteerRequestId)
+  const active = ctx.activeJobs.get(jobId)
+  const guidance = [...active?.openCodeGuidance ?? []].map(([steerId, guide]) => ({
+    steerId, requestId: guide.requestId, status: guide.status,
+    ...(guide.status === 'unused' ? { text: guide.text } : {}),
+  }))
+  const steerUnconfirmed = Boolean(active?.pendingSteerRequestId) || guidance.some(item => item.status === 'unknown')
+  if (guidance.length) resultPayload = { ...resultPayload, guidance }
 
   const finalReplyText = readLatestAgentText(ctx.store, jobId)
   const fullRoundReplyText = readFullRoundAgentText(ctx.store, jobId)
@@ -375,7 +408,7 @@ export function finalizeRound(
   // or retain as unconsumed_retained on failure/stop/cancel).
   if (!params.delegation && ctx.queuedNotes) {
     const settled = ctx.queuedNotes.onConversationRoundFinished(convId, {
-      succeeded: finalStatus === 'completed' && !hasUnconsumedSteers && !steerUnconfirmed,
+      succeeded: finalStatus === 'completed' && !hasUnconsumedSteers && !steerUnconfirmed && !params.uncertainWrites?.size,
       isHeartbeatRound: false,
       prohibitAutoContinue: params.isChannel || params.fromQueuedNote,
       reason: steerUnconfirmed ? '轮中指令送达待核对，已暂停自动接续。'
@@ -649,8 +682,12 @@ export function buildRoundEvidence(
     truncated: file.truncated === true,
   }))
 
-  const captured = stored ? stored.captured === true : false
-  const changeCount = stored && typeof stored.changeCount === 'number' ? stored.changeCount : files.length
+  const uncertainPaths = Array.isArray(stored?.uncertainPaths)
+    ? stored.uncertainPaths.filter((path): path is string => typeof path === 'string') : []
+  const complete = asObject(bot.runtime).host !== 'opencode' ||
+    (stored?.changeCount === files.length && writes.length === files.length && files.every(file => file.confirmed && file.afterDigest))
+  const captured = stored?.captured === true && !uncertainPaths.length && complete
+  const changeCount = captured ? (typeof stored?.changeCount === 'number' ? stored.changeCount : files.length) : null
   const expectedDelivery = Array.isArray(bot.expectedDelivery)
     ? bot.expectedDelivery.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
     : []
@@ -658,6 +695,7 @@ export function buildRoundEvidence(
   const report: ModelRow = {
     captured,
     changeCount,
+    ...(uncertainPaths.length ? { uncertainPaths } : {}),
     reads,
     writes,
     writeFailures,

@@ -307,7 +307,7 @@ const fieldError = computed(() => fieldDefs.find((f) => lengthOf(sections.value[
               >
             </Select>
           </div>
-          <p v-if="limited">MiniMax 无法核验受控摘要。可从答复和回执预填事实，再由你补齐六栏。</p>
+          <p v-if="limited">当前宿主无法核验受控摘要。可从答复和回执预填事实，再由你补齐六栏。</p>
           <p v-else>
             模型整理会把所选范围的对话、答复、文件回执和适用的交接摘要交给当前宿主，不使用工具。事实预填不调用模型，无法核实的内容留空。
           </p>

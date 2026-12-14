@@ -3,8 +3,8 @@ import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vu
 import { Check, ChevronDown, Search, Sparkles, X } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { AgentModelOption } from '@/services/workbench-agent'
-import { agentHostLabels, type AgentHost, type PiModel } from '@/services/workbench-platform'
-import { miniMaxModelLabel } from './minimax-model-label'
+import { agentHostLabels, isControlledBotHost, type AgentHost, type PiModel } from '@/services/workbench-platform'
+import { controlledModelLabel } from './bot-runtime-label'
 
 interface ModelChoiceItem {
   key: string
@@ -50,8 +50,8 @@ const choices = computed<AgentModelOption[]>(() =>
 const searchable = computed(() => choices.value.length >= 6)
 const selectedKey = computed(() => (model.value ? modelKey(model.value) : (allowDefault.value ? 'default' : '')))
 const selectedLabel = computed(() => {
-  if (props.host !== 'mcode' || !model.value) return
-  return miniMaxModelLabel(choices.value.find(item => modelKey(item) === selectedKey.value) ?? model.value)
+  if (!isControlledBotHost(props.host) || !model.value) return
+  return controlledModelLabel(props.host, choices.value.find(item => modelKey(item) === selectedKey.value) ?? model.value)
 })
 
 function splitModelId(id: string) {
@@ -79,7 +79,7 @@ const groupedModels = computed(() => {
   for (const option of choices.value) {
     const searchText = `${option.provider} ${option.id} ${option.displayName ?? ''}`
     if (!matchesQuery(searchText)) continue
-    const compact = props.host === 'mcode' ? miniMaxModelLabel(option) : undefined
+    const compact = isControlledBotHost(props.host) ? controlledModelLabel(props.host, option) : undefined
     const displayName = !compact && option.displayName
       && option.displayName !== option.id
       && option.displayName !== `${option.provider} / ${option.id}`
@@ -337,7 +337,7 @@ function onListKeydown(event: KeyboardEvent) {
         :aria-activedescendant="activeOptionId"
         tabindex="-1"
         class="bot-model-list workbench-scroll"
-        :class="host === 'mcode' ? 'bot-model-list-compact' : 'scroll-fade-y'"
+        :class="isControlledBotHost(host) ? 'bot-model-list-compact' : 'scroll-fade-y'"
         @keydown="onListKeydown"
       >
         <div
@@ -373,7 +373,7 @@ function onListKeydown(event: KeyboardEvent) {
         >
           <div class="bot-model-group-header">
             <span class="bot-model-group-title" :title="group.label">{{ group.label }}</span>
-            <span v-if="host !== 'mcode' || groupedModels.length > 1" class="bot-model-group-count">{{ group.items.length }}</span>
+            <span v-if="!isControlledBotHost(host) || groupedModels.length > 1" class="bot-model-group-count">{{ group.items.length }}</span>
           </div>
           <div
             v-for="item in group.items"
@@ -478,7 +478,7 @@ function onListKeydown(event: KeyboardEvent) {
   box-shadow: 0 16px 38px -12px rgba(15, 23, 42, 0.2), 0 4px 12px -4px rgba(15, 23, 42, 0.08);
 }
 
-:global(.bot-model-popover[data-host='mcode']) {
+:global(.bot-model-popover:is([data-host='mcode'], [data-host='opencode'])) {
   max-height: min(282px, var(--reka-popover-content-available-height, 282px));
 }
 

@@ -5,8 +5,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { errorMessage } from '@/services/workbench'
 import type { AgentModelOption } from '@/services/workbench-agent'
 import { getBotModels, type BotRuntime } from '@/services/workbench-bots'
-import { agentHostLabels, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
-import { miniMaxModelLabel } from './minimax-model-label'
+import { agentHostLabels, isControlledBotHost, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
+import { controlledModelLabel } from './bot-runtime-label'
 
 const props = defineProps<{
   runtime: BotRuntime
@@ -39,7 +39,7 @@ const canEdit = computed(() => !props.readOnly && !props.archived && isExecutabl
 const compactLabel = computed(() => {
   const model = props.runtime.model
   if (!model) return `${hostLabel.value} ${allowDefault.value ? '默认' : '未选择模型'}`
-  if (props.runtime.host === 'mcode') return miniMaxModelLabel(model).name
+  if (isControlledBotHost(props.runtime.host)) return controlledModelLabel(props.runtime.host, model).name
   const { id } = model
   const slash = id.lastIndexOf('/')
   return slash >= 0 && slash < id.length - 1 ? id.slice(slash + 1) : id
@@ -76,7 +76,7 @@ const groupedModels = computed(() => {
   }
   return Array.from(groups, ([provider, items]) => {
     const rows = items.map(item => {
-      const compact = props.runtime.host === 'mcode' ? miniMaxModelLabel(item) : undefined
+      const compact = isControlledBotHost(props.runtime.host) ? controlledModelLabel(props.runtime.host, item) : undefined
       return { item, compact }
     })
     return { provider, label: rows[0]?.compact?.source ?? provider, rows }
@@ -197,7 +197,7 @@ function goFullSettings() {
         </button>
       </div>
 
-      <div v-scroll-edges class="bqm-list" :class="runtime.host === 'mcode' ? 'bqm-list-compact' : 'scroll-fade-y'" role="listbox" aria-label="可用模型列表">
+      <div v-scroll-edges class="bqm-list" :class="isControlledBotHost(runtime.host) ? 'bqm-list-compact' : 'scroll-fade-y'" role="listbox" aria-label="可用模型列表">
         <p v-if="saveError" class="bqm-error" role="alert">{{ saveError }}</p>
         <p v-if="fetchError" class="bqm-note" role="status">{{ fetchError }}</p>
         <p v-if="loading && !mergedChoices.length" class="bqm-note">正在读取可用模型…</p>
@@ -313,7 +313,7 @@ function goFullSettings() {
   border: 1px solid var(--workbench-glass-edge);
   background: var(--workbench-glass-popup);
 }
-:global(.bot-quick-model-popover[data-host='mcode']) {
+:global(.bot-quick-model-popover:is([data-host='mcode'], [data-host='opencode'])) {
   width: 320px;
 }
 .bqm-head {

@@ -3,7 +3,7 @@ export { botPermissions, botPermissionLabels, limitBotPermission, type BotPermis
 import type { BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
 export { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
 import { apiRequest } from './workbench'
-import { getDshRuntime, getMiniMaxCodeRuntime, getPiModels, getPiRuntime } from './workbench-agent'
+import { getDshRuntime, getMiniMaxCodeRuntime, getOpenCodeRuntime, getPiModels, getPiRuntime } from './workbench-agent'
 import { executableAgentHosts, type AgentHost, type ExecutableAgentHost, type ConversationPage, type JobRecord, type PiModel } from './workbench-platform'
 import type { UserImageAttachment } from './workbench-media'
 export type { UserImageAttachment }
@@ -38,6 +38,7 @@ export function getBotRuntime(runtime: BotRuntime, signal?: AbortSignal, refresh
   const target = { selectedModel: runtime.model ?? undefined }
   switch (runtime.host) {
     case 'grok': return Promise.resolve({ available: false, message: 'Grok Build 已下线，请为 Bot 选择 Pi 或 DeepSeek Harness。' })
+    case 'opencode': return getOpenCodeRuntime(target, signal, refresh)
     case 'mcode': return getMiniMaxCodeRuntime(target, signal, refresh)
     case 'dsh': return getDshRuntime(target, signal, refresh)
     case 'pi': return getPiRuntime(target, signal, refresh)
@@ -579,7 +580,8 @@ export interface BotTrace {
   guiEvidence?: GuiEvidenceItem[]
 }
 export interface BotEvidence {
-  captured: boolean; changeCount?: number; reads: string[]; writes: string[]; writeFailures: { reason: string }[]
+  captured: boolean; changeCount?: number | null; uncertainPaths?: string[]
+  reads: string[]; writes: string[]; writeFailures: { path?: string; reason: string }[]
   files: { path: string; before: string | null; after: string | null; beforeDigest: string | null
     afterDigest: string | null; confirmed: boolean; truncated: boolean }[]
   delivery?: BotDeliveryItem[]

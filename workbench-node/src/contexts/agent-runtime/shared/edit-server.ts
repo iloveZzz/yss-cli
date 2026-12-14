@@ -1,6 +1,7 @@
 import { skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { excerptOutput, filePage, resultBudget, type ContextExcerpt } from './context-page.js'
 import { pendingEdit } from './pending-edit.js'
+import { wordToolDefinitions } from './word-tools.js'
 import { randomBytes } from 'node:crypto'
 import {
   chmodSync,
@@ -91,10 +92,11 @@ export interface EditServerOptions {
   canWritePath?: (relPath: string) => boolean
   verifyToolAccess?: (name: string) => Promise<void>
   skipUnchangedWrites?: boolean
+  textToolErrorCodes?: boolean
   beforeWrite?: (target: { path: string; action: 'edit' | 'write'; preview?: () => string | undefined }, signal: AbortSignal) => Promise<void>
   onFileRead?: (event: DshFileReadEvent) => Promise<void> | void
   onFileWritten: (event: DshFileWriteEvent) => Promise<void> | void
-  onFileWriteFailed?: (event: { path: string, reason: string }) => Promise<void> | void
+  onFileWriteFailed?: (event: { path: string, reason: string, uncertain?: boolean }) => Promise<void> | void
   onBoundaryViolation?: (event: { kind: 'read' | 'write', path: string, reason: string }) => Promise<void> | void
   onAskQuestion?: (input: { prompt: string, reason: string, options: string[] }, signal: AbortSignal) => Promise<string>
   onAskStructuredInput?: (input: StructuredInputRequest, signal: AbortSignal) => Promise<string>
@@ -111,6 +113,7 @@ export interface EditServerOptions {
   onReadSkill?: (input: { skillId: string, reference?: 'references/example.md' }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   /** Governed Word (.docx) document analysis & template/generation tools available across all Bot sessions. */
   onReadWordDocument?: (input: { path: string, maxChars?: number, includeHeadersFooters?: boolean, includeComments?: boolean }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  workspaceWordOnly?: boolean
   onWriteWordDocument?: (
     input: {
       outputPath: string
@@ -122,7 +125,7 @@ export interface EditServerOptions {
       title?: string
     },
     signal?: AbortSignal,
-  ) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  ) => Promise<{ text: string, isError?: boolean, errorCode?: string, workspaceWrite?: { path: string, bytes: Buffer } }>
   /** FR-08.2 / CM-Q10: Explicit authorization predicate for CONTEXT.md / docs/project-facts.md writes (default false). */
   allowRepoFactWrite?: (relPath: string) => boolean
   onContextExcerpt?: (event: ContextExcerpt) => void
@@ -608,6 +611,21 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }
 
+    let documentWrite: { bytes: Buffer, text: string } | undefined
+    if (options.workspaceWordOnly && (name === 'read_word_document' || name === 'write_word_document')) {
+      if (!allowFileTools) return mcpToolResult('本轮未关联工程。', true, 'no_checkout')
+      try {
+        const source = name === 'read_word_document' ? args.path : args.template_path
+        if (source) {
+          const path = normalizeRelativePath(source)
+          if (!allowRead(path)) return mcpToolResult('文档不在允许范围内。', true, 'unsafe_path')
+          resolveWorkspaceTarget(realRoot, path)
+        }
+        if (name === 'write_word_document') normalizeRelativePath(args.output_path)
+      } catch {
+        return mcpToolResult('仅允许使用工程内安全的相对路径。', true, 'unsafe_path')
+      }
+    }
     if (name === 'read_word_document') {
       if (!options.onReadWordDocument) {
         return mcpToolResult('当前会话未启用 Word 文档读取工具。', true, 'tool_unavailable')
@@ -655,7 +673,11 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         appendMarkdown: parsed.data.append_markdown || undefined,
         title: parsed.data.title || undefined,
       }, questionSignal)
-      return mcpToolResult(res.text, res.isError === true, res.errorCode)
+      if (!res.workspaceWrite || res.isError) return mcpToolResult(res.text, res.isError === true, res.errorCode)
+      // Only the trusted renderer can supply binary bytes. Commit through the same path as text.
+      documentWrite = { bytes: res.workspaceWrite.bytes, text: res.text }
+      name = 'write'
+      args = { path: res.workspaceWrite.path }
     }
 
     if (name.startsWith('cua_')) {
@@ -772,13 +794,14 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       }
       throw error
     }
+    const byteLimit = documentWrite ? 20 * 1024 * 1024 : MAX_EDIT_FILE_BYTES
     let existed = false
     let prevBytes: Buffer | null = null
-    let prevMode = 0o644
+    let prevMode = documentWrite ? 0o600 : 0o644
     try {
       const st = lstatSync(absPath)
       if (!st.isFile()) return mcpToolResult(`目标不是普通文件：${relPath}`, true)
-      if (st.size > MAX_EDIT_FILE_BYTES) return mcpToolResult(`原文件过大：${relPath}`, true)
+      if (st.size > byteLimit) return mcpToolResult(`原文件过大：${relPath}`, true)
       existed = true
       prevBytes = readFileSync(absPath)
       prevMode = st.mode & 0o777
@@ -793,8 +816,10 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     if (name === 'write' && progress && progress.through < progress.total)
       return mcpToolResult('尚未读完原文件，请继续读取或用 edit 精确修改已核实的片段。',true,'incomplete_read')
 
-    let nextContent: string
-    if (name === 'edit') {
+    let nextBytes: Buffer
+    if (documentWrite) {
+      nextBytes = documentWrite.bytes
+    } else if (name === 'edit') {
       if (typeof args.oldText !== 'string' || typeof args.newText !== 'string' || !args.oldText.length) {
         return mcpToolResult('edit 工具需要非空 oldText 和 newText 字符串。', true)
       }
@@ -802,19 +827,19 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       const matches = prevText.split(args.oldText).length - 1
       if (matches === 0) return mcpToolResult(`未在 ${relPath} 中找到匹配 oldText。`, true)
       if (matches > 1) return mcpToolResult(`${relPath} 中存在多处匹配 oldText，请补充更精确上下文。`, true)
-      nextContent = prevText.replace(args.oldText, () => String(args.newText))
+      nextBytes = Buffer.from(prevText.replace(args.oldText, () => String(args.newText)), 'utf8')
     } else {
       if (typeof args.content !== 'string') return mcpToolResult('write 工具需要 content 字符串。', true)
-      nextContent = args.content
+      nextBytes = Buffer.from(args.content, 'utf8')
     }
 
-    const nextBytes = Buffer.from(nextContent, 'utf8')
-    if (nextBytes.length > MAX_EDIT_FILE_BYTES) {
+    if (nextBytes.length > byteLimit) {
+      if (documentWrite) return mcpToolResult('Word 文档超过 20 MiB 限制。', true)
       return mcpToolResult(`写入内容超过 512 KiB 限制：${relPath}`, true)
     }
     if (options.beforeWrite) {
       if (!questionSignal) return mcpToolResult('缺少本次写入的审批通道。', true, 'tool_unavailable')
-      await options.beforeWrite({ path: relPath, action: name, preview: () => pendingEdit(prevBytes, nextBytes) }, questionSignal)
+      await options.beforeWrite({ path: relPath, action: name, preview: documentWrite ? undefined : () => pendingEdit(prevBytes, nextBytes) }, questionSignal)
       if (closed || !armed || questionSignal.aborted) {
         return mcpToolResult('写入请求已失效。', true, 'canceled')
       }
@@ -825,7 +850,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       let currentBytes: Buffer | null = null
       try {
         const current = lstatSync(absPath)
-        if (!current.isFile() || current.size > MAX_EDIT_FILE_BYTES || (existed && (current.mode & 0o777) !== prevMode)) {
+        if (!current.isFile() || current.size > byteLimit || (existed && (current.mode & 0o777) !== prevMode)) {
           return mcpToolResult('目标文件已变化，请重新读取。', true, 'concurrent_change')
         }
         currentBytes = readFileSync(absPath)
@@ -851,17 +876,20 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         afterDigest,
         bytesWritten: nextBytes.length,
         mode: name,
-        beforeBytes: prevBytes,
-        afterBytes: nextBytes,
+        ...(!documentWrite ? { beforeBytes: prevBytes, afterBytes: nextBytes } : {}),
       })
     } catch (persistError) {
       const reason = persistError instanceof Error ? persistError.message : String(persistError)
       try {
+        const current = resolveWorkspaceTarget(realRoot, relPath).absPath
+        if (current !== absPath || lstatSync(current).size !== nextBytes.length || !readFileSync(current).equals(nextBytes)) {
+          throw new Error('写入后文件已被其他操作更改，已保留当前内容。')
+        }
         rollbackWorkspaceFile(absPath, existed, prevBytes, prevMode)
       } catch (rollbackError) {
         const rbMsg = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
         try {
-          await options.onFileWriteFailed?.({ path: relPath, reason: `持久化及回滚均失败：${reason}; ${rbMsg}` })
+          await options.onFileWriteFailed?.({ path: relPath, uncertain: true, reason: `持久化及回滚均失败：${reason}，${rbMsg}` })
         } catch {
           // Best-effort audit record after double failure.
         }
@@ -876,6 +904,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     }
 
     paged.delete(relPath)
+    if (documentWrite) return mcpToolResult(documentWrite.text)
     return mcpToolResult(`已${name === 'edit' ? '编辑' : '写入'} ${relPath}（${nextBytes.length} bytes）`)
   }
 
@@ -1193,41 +1222,11 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
           },
         })
       }
-      if (options.onReadWordDocument) {
-        tools.push({
-          name: 'read_word_document',
-          description: '受控只读解析工作区、本轮下载目录或本轮暂存目录内的 Word (.docx) 文档，将标题、段落、表格、页眉页脚、批注与 {{占位符}} 提取为结构化 Markdown 供分析。',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              path: { type: 'string', description: '工程工作区相对路径，或本轮下载/暂存目录内的 .docx 绝对路径' },
-              max_chars: { type: 'integer', description: '可选最大返回字符数（1000–60000，默认 16000）' },
-              include_headers_footers: { type: 'boolean', description: '是否包含页眉页脚（默认 true）' },
-              include_comments: { type: 'boolean', description: '是否包含文档批注（默认 true）' },
-            },
-            required: ['path'],
-          },
-        })
-      }
-      if (options.onWriteWordDocument) {
-        tools.push({
-          name: 'write_word_document',
-          description: '基于 .docx 模板（保留原样式/页眉页脚/表格，按段落替换 {{占位符}} 或追加 Markdown 内容）或从零生成标准 Word (.docx) 文档。支持写入有效工程工作区（output_target:"workspace"）或本轮隔离暂存目录（output_target:"staging"，可直接传给 cua_browser_set_input_files 上传且轮次结束自动清理）。',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              output_path: { type: 'string', description: '输出文件名（staging 模式如 report.docx）或工作区相对路径（workspace 模式如 docs/report.docx）' },
-              output_target: { type: 'string', enum: ['staging', 'workspace'], description: '落盘目标：staging（隔离暂存，默认适合上传测试/无绑定项目）或 workspace（写入有效工程工作区）' },
-              template_path: { type: 'string', description: '可选源 .docx 模板路径（来自工作区或本轮下载目录）' },
-              replacements_json: { type: 'string', description: '可选占位符替换映射的 JSON 字符串，如 {"{{客户名称}}":"测试医院","{{日期}}":"2026-12-10"}' },
-              content_markdown: { type: 'string', description: '从零生成时的 Markdown 正文（支持 # 标题、列表与 | 表格 |）' },
-              append_markdown: { type: 'string', description: '基于模板时在文末追加的 Markdown 内容' },
-              title: { type: 'string', description: '从零生成时的文档标题元数据' },
-            },
-            required: ['output_path'],
-          },
-        })
-      }
+      tools.push(...wordToolDefinitions({
+        read: !!options.onReadWordDocument,
+        write: !!options.onWriteWordDocument,
+        workspaceWordOnly: options.workspaceWordOnly,
+      }))
       for (const def of [...(options.cuaTools?.definitions ?? []), ...(options.ocrTools?.definitions ?? []), ...(options.delegationTools?.definitions ?? [])]) {
         tools.push({ name: def.name, description: def.description, inputSchema: def.inputSchema })
       }
@@ -1250,6 +1249,16 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         res.once('close', disconnectQuestion)
         if (res.destroyed) disconnectQuestion()
       }
+      // Some ACP hosts discard MCP structuredContent on errors and forward only the text.
+      const sendToolResult = (result: ReturnType<typeof mcpToolResult>) => {
+        if (res.destroyed) return
+        const code = result.structuredContent?.errorCode
+        const first = result.content[0]
+        if (options.textToolErrorCodes && result.isError && code && first?.type === 'text') {
+          first.text = '[YSS_ERROR ' + code + '] ' + (first.text ?? '')
+        }
+        respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result })
+      }
       inFlight += 1
       try {
         const toolArgs =
@@ -1259,12 +1268,12 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         const rawToolCallId = req.headers['x-yss-tool-call-id']
         const toolCallId = typeof rawToolCallId === 'string' && rawToolCallId.trim() ? rawToolCallId.trim().slice(0, 128) : undefined
         const result = await handleToolCallWithWatermark(toolName, toolArgs, questionConnection?.signal, toolCallId)
-        if (!res.destroyed) respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result })
+        sendToolResult(result)
       } catch (error) {
         if (!res.destroyed) {
           const msg = error instanceof Error ? error.message : String(error)
           const code = error instanceof WorkbenchError ? error.code.toLowerCase() : 'tool_failed'
-          respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: mcpToolResult(msg, true, code) })
+          sendToolResult(mcpToolResult(msg, true, code))
         }
       } finally {
         if (questionConnection) res.removeListener('close', disconnectQuestion)
@@ -1316,6 +1325,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     },
     waitSettled: async (timeoutMs = 2_000) => {
       if (inFlight === 0) return true
+      if (timeoutMs === Infinity) return new Promise<boolean>(done => idleWaiters.push(() => done(true)))
       return new Promise<boolean>((resolveWait) => {
         const timer = setTimeout(() => {
           const idx = idleWaiters.indexOf(onIdle)

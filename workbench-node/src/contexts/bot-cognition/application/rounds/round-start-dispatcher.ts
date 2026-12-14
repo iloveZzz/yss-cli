@@ -41,18 +41,18 @@ import {
   BOT_OPTIONS_KIND,
   inferModelSupportsVision,
   resolveSelectedSkill,
+  openCodeReadOnlyRequest,
+  REVIEW_READONLY_OVERRIDE_RE,
   selectionKey,
   type RoundInternalOptions,
   type RoundRuntimeContext,
   type RoundWaiter,
 } from './round-types.js'
-import { resolveTurnContext } from './turn-context-assembler.js'
+import { assertInheritedRecipient, resolveTurnContext } from './turn-context-assembler.js'
 import { assembleTurnPromptAndSession } from './turn-prompt-builder.js'
 
 const REVIEW_EXPLICIT_FIX_INTENT_RE =
   /(?:审查并修|帮我修|顺手修|直接修|应用修复|修复(?:这|上述|问题|缺陷|漏洞|bug)|修改代码|改动代码|打补丁|review\s+and\s+fix|apply\s+(?:the\s+)?fix(?:es)?|fix\s+(?:this|the|these|all)?\s*(?:bug|issue|defect|finding|problem|code))/i
-const REVIEW_READONLY_OVERRIDE_RE =
-  /(?:只读|只审查|不要修|别修|勿改|不要改|不修改|read[- ]?only|do\s+not\s+(?:edit|modify|fix|change))/i
 
 /** Accept and dispatch a normal Bot conversation turn (`POST /api/bots/:id/rounds`). */
 export async function startRound(
@@ -214,7 +214,6 @@ export async function startRound(
         throw new WorkbenchError('CONFLICT', '接手助手不存在或已归档。', 409)
       }
 
-      const matter = planMatter(ctx, conv, channel, parsed, rawDraft, rounds, internal)
       const assistantSettings = asObject(assistant.settings)
       const runtime = asObject(channel ? assistantSettings.runtime : conv.runtime ?? assistantSettings.runtime)
       const host = normalizeActiveAgentHost(runtime.host)
@@ -227,8 +226,14 @@ export async function startRound(
       const requestedModel = rawModel && typeof rawModel.provider === 'string' && typeof rawModel.id === 'string'
         ? { provider: rawModel.provider, id: rawModel.id }
         : null
+      if (host === 'opencode' && (isMobileClient || internal?.matterContinuation || parsed.newMatter ||
+          new Set(parsed.recipientIds).size > 1)) {
+        throw new WorkbenchError('FORBIDDEN', 'OpenCode 仅支持工作台普通单聊、频道单人接手和 CLI 文字交办。', 403)
+      }
+      const matter = planMatter(ctx, conv, channel, parsed, rawDraft, rounds, internal)
       const runtimeRegistry = getDefaultAgentRuntimeRegistry()
       const thinkingLevel = typeof runtime.thinkingLevel === 'string' ? runtime.thinkingLevel : null
+      if (!channel) assertInheritedRecipient(ctx, conv, runtime)
       const checkRecipient = () => {
         const snapshot = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
         const current = asArray(snapshot?.assistants).find(a => a.id === parsed.assistantId && a.archived !== true)
@@ -293,6 +298,7 @@ export async function startRound(
       const rawAccessMode = useHome || (!fromQueuedNote && checkoutSnapshot && !folderScope?.reason)
         ? limitBotPermission(conv.permission, options.permission) : 'readOnly'
       let accessMode = limitBotPermission(rawAccessMode, maxPermissionForBotProfile(assistantProfile))
+      if (host === 'opencode' && openCodeReadOnlyRequest(trimmedPrompt)) accessMode = 'readOnly'
       if (isReviewBotProfile(assistantProfile)) {
         // FR-12 / AC-16: Review Bot is hard-capped to readOnly in channels, delegations, queued/external runs,
         // and any solo turn without explicit fix intent; manual requestEdit only opens per-file approval for that turn.

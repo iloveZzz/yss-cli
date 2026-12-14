@@ -107,6 +107,7 @@ export class BotSearchService {
       return !doc.repoPath || this.sources.repoAllowed(query, pid, doc.repoPath)
     }
     if (scope.kind === 'project_only' || !conversationId) return false
+    if (query.restrictHistoryToConversation && conversationId !== query.callerConversationId) return false
     const conv = this.activeConversation(conversationId)
     if (!conv || !sameProject(conversationProject(conv), pid) || (doc.matterId ?? null) !== (query.matterId ?? null)) return false
     if (scope.kind === 'channel') return channelId === scope.channelId && conv.ownerId === channelId

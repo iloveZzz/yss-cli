@@ -22,6 +22,7 @@ export interface BotSearchQuery {
   delegatedBy?: string | null
   ignoredMemoryIds?: readonly string[]
   callerConversationId?: string
+  restrictHistoryToConversation?: boolean
   callerAssistantId?: string
   matterId?: string | null
   checkoutRoot?: string

@@ -9,7 +9,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { assistantLabel, getBotRuntime, type Assistant, type ChannelSettings } from '@/services/workbench-bots'
-import { agentHostLabels } from '@/services/workbench-platform'
+import { agentHostLabels, isControlledBotHost } from '@/services/workbench-platform'
 import BotAvatar from './BotAvatar.vue'
 import BotChannelAvatar from './BotChannelAvatar.vue'
 
@@ -30,7 +30,7 @@ const matches = computed(() => candidates.value.filter(bot => [bot.settings.name
 const readiness = shallowRef<Record<string, string>>({})
 const runtimeKey = (bot: Assistant) => JSON.stringify(bot.settings.runtime)
 
-const explicitMembers = computed(() => eligible.value.filter(bot => bot.settings.runtime.host === 'pi' || bot.settings.runtime.host === 'mcode'))
+const explicitMembers = computed(() => eligible.value.filter(bot => bot.settings.runtime.host === 'pi' || isControlledBotHost(bot.settings.runtime.host)))
 
 watch(explicitMembers, (members, _, cleanup) => {
   const controller = new AbortController()
@@ -101,7 +101,7 @@ function toggle(memberId: string, include: boolean) {
                 <strong :title="assistantLabel(bot, assistants)">{{ assistantLabel(bot, assistants) }}</strong>
                 <small class="muted" :title="bot.archived ? '已归档' : readiness[runtimeKey(bot)]">
                   {{ bot.archived ? '已归档' : agentHostLabels[bot.settings.runtime.host] }}
-                  <template v-if="selectedIds.has(bot.id) && !bot.archived"> · {{ bot.settings.runtime.host === 'pi' || bot.settings.runtime.host === 'mcode' ? (readiness[runtimeKey(bot)] ?? '核对中') : '接手时核对' }}</template>
+                  <template v-if="selectedIds.has(bot.id) && !bot.archived"> · {{ bot.settings.runtime.host === 'pi' || isControlledBotHost(bot.settings.runtime.host) ? (readiness[runtimeKey(bot)] ?? '核对中') : '接手时核对' }}</template>
                 </small>
               </span>
               <span v-if="bot.id === fields.defaultAssistantId" class="bot-member-default">默认接手</span>

@@ -12,6 +12,7 @@ import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../ker
 import { readJob } from '../../../../kernel/storage/local-activities.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
+import { maxPermissionForBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import {
   computeBotFolderScope,
@@ -28,6 +29,7 @@ import {
   BOT_CATALOG_KIND,
   BOT_CONVERSATION_KIND,
   BOT_OPTIONS_KIND,
+  openCodeReadOnlyRequest,
   type ExecuteRoundParams,
   type RoundRuntimeContext,
 } from './round-types.js'
@@ -35,6 +37,7 @@ import {
 export interface RoundToolBridgeState {
   editServer: EditServerHandle
   prompt: string
+  verifyRecipient?: () => void
   wasQuestionDisconnected: () => boolean
   releaseApprovalClaim: () => void
 }
@@ -72,6 +75,28 @@ export async function startRoundEditServer(input: {
       service.trees.assertRunning(params.delegation.delegationId, params.delegation.treeRoot, params.delegation.attempt, current)
     }
     adapter?.validateTarget?.(ctx.store.directory, params.model)
+    const { assistant, channel, conversation, memberIds } = verifyRecipient()
+    const options = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, assistantId))
+    const scope = computeBotFolderScope(options, current.projectId, current.path)
+    const ceiling = params.host === 'opencode'
+      ? limitBotPermission(options.permission, maxPermissionForBotProfile(String(asObject(assistant?.settings).profile)))
+      : options.permission
+    if (
+      !assistant || !conversation || conversation.archived === true ||
+      (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId))) ||
+      (params.delegation?.treeRoot ? current.managedIdentity !== checkout.managedIdentity : current.identity !== checkout.identity) || asObject(conversation.checkout).projectId !== current.projectId ||
+      (writing && limitBotPermission(conversation.permission, ceiling) !== params.accessMode) || scope.reason ||
+      scope.mode !== params.folderScope?.mode ||
+      JSON.stringify(Object.keys(scope.directories).sort()) !== JSON.stringify(Object.keys(params.folderScope.directories).sort()) ||
+      ctx.contextSync?.isConversationInvalidated(convId)
+    ) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '检出、权限或目录范围已变化，本轮文件访问已失效。', 409)
+    }
+    if (controller.signal.aborted || ctx.isClosing()) {
+      throw new WorkbenchError('CANCELED', '本轮写入已失效。', 409)
+    }
+  }
+  function verifyRecipient() {
     const catalog = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
     const assistant = asArray(catalog?.assistants).find(bot => bot.id === assistantId && bot.archived !== true)
     const channel = asArray(catalog?.channels).find(row => row.id === params.channelId && row.archived !== true)
@@ -83,27 +108,28 @@ export async function startRoundEditServer(input: {
         (runtime.thinkingLevel ?? null) !== params.thinkingLevel)) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '本轮接手助手的模型已变化，请重新核对。', 409)
     }
-    const options = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, assistantId))
-    const scope = computeBotFolderScope(options, current.projectId, current.path)
-    if (
-      !assistant || !conversation || conversation.archived === true ||
-      (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId))) ||
-      (params.delegation?.treeRoot ? current.managedIdentity !== checkout.managedIdentity : current.identity !== checkout.identity) || asObject(conversation.checkout).projectId !== current.projectId ||
-      (writing && limitBotPermission(conversation.permission, options.permission) !== params.accessMode) || scope.reason ||
-      scope.mode !== params.folderScope?.mode ||
-      JSON.stringify(Object.keys(scope.directories).sort()) !== JSON.stringify(Object.keys(params.folderScope.directories).sort()) ||
-      ctx.contextSync?.isConversationInvalidated(convId)
-    ) {
-      throw new WorkbenchError('CONCURRENT_CHANGE', '检出、权限或目录范围已变化，本轮文件访问已失效。', 409)
+    if (params.host === 'opencode' && (!assistant || !conversation || conversation.archived === true ||
+        (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId))) ||
+        ctx.contextSync?.isConversationInvalidated(convId) || controller.signal.aborted || ctx.isClosing())) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '会话或接手成员已失效，请重新核对。', 409)
     }
-    if (controller.signal.aborted || ctx.isClosing()) {
-      throw new WorkbenchError('CANCELED', '本轮写入已失效。', 409)
-    }
+    return { assistant, channel, memberIds, conversation }
   }
 
   const verifyWriteScope = async (path?: string) => {
+    const checkGuidance = () => {
+      const guidance = ctx.activeJobs?.get(jobId)?.openCodeGuidance
+      if (guidance && [...guidance.values()].some(item => item.status !== 'consumed')) {
+        throw new WorkbenchError('CONFLICT', '轮中引导尚未处理。请先核对最新指令，再决定是否修改文件。', 409)
+      }
+      if (params.host === 'opencode' && (previewOnly || ctx.activeJobs?.get(jobId)?.openCodeReadOnly)) {
+        throw new WorkbenchError('FORBIDDEN', '当前仅允许预览和只读分析。', 403)
+      }
+    }
+    checkGuidance()
     if (params.unknownReceipt || clarificationNeeded) throw new WorkbenchError('CONFLICT', '历史依据或写入回执尚待核对，未允许写入。', 409)
     await verifyScope(true)
+    checkGuidance()
     const checkout = params.checkoutSnapshot
     if (params.matterId && (!checkout || !ctx.matters?.canWrite(params.matterId, assistantId,
       String(checkout.projectId), String(checkout.identity), path))) {
@@ -234,6 +260,7 @@ export async function startRoundEditServer(input: {
   const scopedReadOnlyTools = !params.matterExpert && ctx.botSearch
     ? createScopedReadOnlyTools({
         sessionKey: `${convId}:${jobId}`,
+        restrictHistoryToConversation: adapter?.conversationHistoryOnly,
         workbench: ctx.workbench,
         specGovernance: ctx.specGovernance,
         store: ctx.store,
@@ -342,6 +369,7 @@ export async function startRoundEditServer(input: {
       questionSignal.addEventListener('abort', onDisconnect, { once: true })
       ctx.onChanged?.()
     })
+    if (params.host === 'opencode' && typeof answer === 'string' && openCodeReadOnlyRequest(answer)) previewOnly = true
     return typeof answer === 'string' ? answer : JSON.stringify(answer ?? '')
   }
 
@@ -353,7 +381,15 @@ export async function startRoundEditServer(input: {
   if (params.matterId) params.onMatterWrite = path => {
     ctx.matters!.service.updateRound(params.matterId!, jobId, { status: 'running', changedFiles: [path] })
   }
+  const recordRead = (evt: { path: string, digest: string, bytes: number }) => {
+    if (!hasCheckout) return
+    ctx.store.commitEffects({
+      events: [{ jobId, kind: 'agentFileRead', payload: { projectId, ...evt }, createdAt: new Date().toISOString() }],
+    })
+    ctx.onChanged?.()
+  }
   const wordTools = createWordDocumentBridge({
+    recordRead,
     params,
     privateCwd,
     hasCheckout,
@@ -414,7 +450,8 @@ export async function startRoundEditServer(input: {
 
   editServer = await startEditServer({
     root: params.checkoutRoot ?? privateCwd,
-    skipUnchangedWrites: !!applying,
+    skipUnchangedWrites: !!applying || params.host === 'opencode',
+    textToolErrorCodes: params.host === 'opencode',
     allowFileTools: hasCheckout && !params.home,
     verifyToolAccess: params.matterId ? async () => {
       if (controller.signal.aborted || ctx.isClosing() || ctx.contextSync?.isConversationInvalidated(convId)) {
@@ -433,7 +470,7 @@ export async function startRoundEditServer(input: {
     onContextExcerpt: payload => {
       ctx.store.commitEffects({ events: [{ jobId, kind: 'botContextExcerpt', payload, createdAt: new Date().toISOString() }] })
     },
-    ...(params.matterExpert ? {} : wordTools),
+    ...(!params.matterExpert && (params.host !== 'opencode' || (hasCheckout && !scopeBlocked)) ? wordTools : {}),
     ...(ocrTools ? { ocrTools } : {}),
     ...(delegationTools ? { delegationTools } : {}),
     ...(guiBroker
@@ -478,7 +515,8 @@ export async function startRoundEditServer(input: {
               }, signal)
               if (answer.trim()) {
                 clarificationNeeded = false
-                needsFreshApproval = true
+                // Clarifying a history gap does not change OpenCode's existing directory grant.
+                needsFreshApproval = params.host !== 'opencode' || params.accessMode !== 'fullAccess'
                 if (/只读|不要(?:改|写)|先别(?:改|写)|禁止(?:改|写)|停止|取消/.test(answer)) previewOnly = true
               }
               throw new WorkbenchError('CONFLICT', '尚未执行。请先核对此答复并调整方案：' + answer, 409)
@@ -516,20 +554,7 @@ export async function startRoundEditServer(input: {
           onReadSkill: scopedReadOnlyTools.onReadSkill,
         }
       : {}),
-    onFileRead: (evt) => {
-      if (!hasCheckout) return
-      ctx.store.commitEffects({
-        events: [
-          {
-            jobId,
-            kind: 'agentFileRead',
-            payload: { projectId, path: evt.path, digest: evt.digest, bytes: evt.bytes },
-            createdAt: new Date().toISOString(),
-          },
-        ],
-      })
-      ctx.onChanged?.()
-    },
+    onFileRead: recordRead,
     onFileWritten: (evt: DshFileWriteEvent) => {
       if (!hasCheckout) return
       // Persist first; EditServer catches synchronous/rejected errors and atomically rolls back workspace.
@@ -572,6 +597,10 @@ export async function startRoundEditServer(input: {
       }
     },
     onFileWriteFailed: (evt) => {
+      if (evt.uncertain) {
+        (params.uncertainWrites ??= new Set()).add(evt.path)
+        params.unknownReceipt = true
+      }
       if (!hasCheckout) return
       if (params.matterId) ctx.matters!.service.updateRound(params.matterId, jobId, { status: 'running', failedPath: evt.path })
       ctx.store.commitEffects({
@@ -700,7 +729,7 @@ export async function startRoundEditServer(input: {
           }
         }
       : undefined,
-    onInspectBotSetup: !params.matterId && ctx.conversationalSetup
+    onInspectBotSetup: adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
       ? async (setupInput) => {
           try {
             const res = await ctx.conversationalSetup!.inspectBotSetup(setupInput)
@@ -710,7 +739,7 @@ export async function startRoundEditServer(input: {
           }
         }
       : undefined,
-    onProposeBotSetup: !params.matterId && ctx.conversationalSetup
+    onProposeBotSetup: adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
       ? async (args) => {
           try {
             const proposal = await ctx.conversationalSetup!.createProposal({
@@ -743,6 +772,7 @@ export async function startRoundEditServer(input: {
 
   return {
     editServer, prompt,
+    verifyRecipient: params.host === 'opencode' ? verifyRecipient : undefined,
     wasQuestionDisconnected: () => questionDisconnected,
     releaseApprovalClaim: () => {
       approvalClaim?.release()

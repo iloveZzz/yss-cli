@@ -1,6 +1,7 @@
 import { WorkbenchError } from '../../protocol.js'
 import { CapabilityPolicy } from '../../runtime/capability-policy.js'
 import { DshExecutionAdapter, type DshAdapterDeps } from './dsh/dsh-adapter.js'
+import { OpenCodeAdapter } from './opencode/adapter.js'
 import { MiniMaxCodeAdapter } from './mcode/adapter.js'
 import { PiExecutionAdapter, type PiAdapterDeps } from './pi/pi-adapter.js'
 import {
@@ -42,6 +43,7 @@ export class AgentRuntimeRegistry {
     this.register(new PiExecutionAdapter(options.pi))
     this.register(new DshExecutionAdapter(capabilities, options.dsh))
     this.register(new MiniMaxCodeAdapter())
+    this.register(new OpenCodeAdapter())
   }
 
   register(port: AgentExecutionPort): void {

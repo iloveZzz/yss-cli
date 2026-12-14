@@ -250,6 +250,19 @@ const approvalLabel = computed(() => {
   }
 })
 const hostLabel = computed(() => agentHostLabels[props.job.bot?.runtime?.host ?? 'pi'])
+const guidance = computed(() => {
+  const rows = objectValue(current.value.result).guidance
+  if (!Array.isArray(rows)) return []
+  return rows.map(item => {
+    const row = objectValue(item)
+    return {
+      id: String(row.steerId),
+      label: row.status === 'consumed' ? '已进入模型处理，执行结果请看本轮答复'
+        : row.status === 'unused' ? '本轮未使用，原文已保留' : '处理结果待核对，请勿重复发送',
+      text: row.status === 'unused' && typeof row.text === 'string' ? row.text : '',
+    }
+  })
+})
 const resultError = computed(() => {
   const message = objectValue(current.value.error).message
   return typeof message === 'string' ? message.trim() : ''
@@ -935,6 +948,12 @@ const wakeupPromptOpen = shallowRef(false)
       <div v-if="display.result" :id="'bot-conclusion-' + job.id" tabindex="-1" class="bot-round-footer">
         <p v-if="display.result.fallback" class="muted">{{ display.result.fallback }}</p>
         <p v-if="resultError" class="bot-notice" role="status">{{ resultError }}</p>
+        <ol v-if="guidance.length" aria-label="轮中引导回执" class="grid gap-2">
+          <li v-for="(item, index) in guidance" :key="item.id">
+            <p class="muted">追加 {{ index + 1 }} · {{ item.label }}</p>
+            <p v-if="item.text" class="whitespace-pre-wrap break-words select-text">{{ item.text }}</p>
+          </li>
+        </ol>
         <p v-if="display.result.incomplete.length" class="muted">未完成 · {{ display.result.incomplete.join('、') }}</p>
         <section v-if="job.bot.expectedDelivery?.length" aria-label="交付核对" class="bot-preference-card">
           <h4 class="text-sm font-semibold">交付核对</h4>
@@ -1043,9 +1062,10 @@ const wakeupPromptOpen = shallowRef(false)
             <p v-if="evidenceError" role="status">{{ evidenceError }} <Button size="sm" variant="ghost" @click="evidenceRetry++">重新读取</Button></p>
             <p v-else-if="!evidence" class="muted" role="status">正在读取原轮证据…</p>
             <template v-else>
-              <p v-if="job.bot.checkout" class="muted">{{ evidence.captured ? ('已观察 ' + (evidence.changeCount ?? 0) + ' 项工程差异') : '本轮工程快照未完整留存' }}</p>
+              <p v-if="job.bot.checkout" class="muted">{{ evidence.captured && evidence.changeCount != null ? ('已观察 ' + evidence.changeCount + ' 项工程差异') : '本轮工程快照未完整留存' }}</p>
+              <p v-if="evidence.uncertainPaths?.length" class="bot-notice">写入结果待核对 · {{ evidence.uncertainPaths.join('、') }}</p>
               <p v-if="evidence.reads.length" class="muted break-all">已读取 · {{ evidence.reads.join('、') }}</p>
-              <p v-for="(failure, index) in evidence.writeFailures" :key="'failure-' + index" class="bot-notice">写入未成功 · {{ failure.reason }}</p>
+              <p v-for="(failure, index) in evidence.writeFailures" :key="'failure-' + index" class="bot-notice">{{ failure.path && evidence.uncertainPaths?.includes(failure.path) ? '写入结果待核对' : '写入未成功' }} · {{ failure.reason }}</p>
               <p v-if="evidence.writes.length" class="muted">工具写入记录 · {{ evidence.writes.join('、') }}</p>
               <details v-for="file in evidence.files" :key="file.path">
                 <summary>{{ file.path }} · {{ file.confirmed ? '已确认写入' : '来源待核对' }}</summary>
