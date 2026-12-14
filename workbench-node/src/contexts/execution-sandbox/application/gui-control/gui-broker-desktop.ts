@@ -1,20 +1,22 @@
 import {
   checkAppRedline,
   filterEnumeratedRecords,
+  isNativeAppAllowlisted,
   type AppIdentityInput,
 } from '../../domain/gui-control-policy.js'
 import type { CuaToolCallResult } from '../../infrastructure/cua-client.js'
-import type { GuiRoundContext } from './gui-types.js'
+import type { GuiApprovalDecision, GuiRoundContext } from './gui-types.js'
 
 export async function runForegroundApprovalGate(
   ctx: GuiRoundContext,
   opts: {
     toolName: string
     decisionReason: string
+    actionDigest: string
     targetApp?: AppIdentityInput
     windowId?: string
   },
-): Promise<{ blocked: CuaToolCallResult } | { blocked: null; acquiredTemporaryForegroundLease: boolean }> {
+): Promise<{ blocked: CuaToolCallResult } | { blocked: null; acquiredTemporaryForegroundLease: boolean; mobile?: GuiApprovalDecision['mobile'] }> {
   const { toolName, decisionReason, targetApp, windowId } = opts
   const leaseRes = ctx.leases.acquireNativeDesktopLease(ctx.params)
   if (!leaseRes.ok) {
@@ -48,6 +50,7 @@ export async function runForegroundApprovalGate(
     targetAppId: targetApp?.appId ?? undefined,
     targetWindowTitle: targetApp?.title ?? undefined,
     targetWindowId: windowId,
+    actionDigest: opts.actionDigest,
   })
 
   ctx.activeRecord.waitingApproval = false
@@ -97,15 +100,18 @@ export async function runForegroundApprovalGate(
 
   // Cross-timepoint pre-execution re-verify (FR-04.4)
   const recheck = ctx.params.reverifyBeforeExecute()
-  let windowStillAlive = true
+  let windowStillAlive = !approval.mobile
   if (windowId) {
     const liveWins = await ctx.client.callTool(
       ctx.activeMode,
       'list_windows',
       { session: ctx.sessionTag },
       { expectedGeneration: ctx.boundGeneration, timeoutMs: 5000 },
-    )
-    if (liveWins.ok && Array.isArray(liveWins.structured?.windows)) {
+    ).catch(error => {
+      if (!approval.mobile) throw error
+      return null
+    })
+    if (liveWins?.ok && Array.isArray(liveWins.structured?.windows)) {
       const found = (liveWins.structured.windows as Array<Record<string, unknown>>).find(
         w => String(w.window_id ?? w.id ?? '') === windowId,
       )
@@ -117,6 +123,20 @@ export async function runForegroundApprovalGate(
         found.pid !== targetApp.pid
       ) {
         windowStillAlive = false
+      } else if (approval.mobile && targetApp?.pid && found.pid === targetApp.pid &&
+          !!targetApp.appId && found.title === targetApp.title &&
+          isNativeAppAllowlisted(targetApp, ctx.effectivePolicy)) {
+        // Some drivers expose only PID + title. Resolve the bundle live, never from the earlier cache.
+        let bundle = found.bundle_id ?? found.app_id ?? found.appId
+        if (!bundle) {
+          const apps = await ctx.client.callTool(ctx.activeMode, 'list_apps', {},
+            { expectedGeneration: ctx.boundGeneration, timeoutMs: 5000 }).catch(() => null)
+          if (apps?.ok && Array.isArray(apps.structured?.apps)) {
+            const app = (apps.structured.apps as Array<Record<string, unknown>>).find(a => a.pid === found.pid)
+            bundle = app?.bundle_id ?? app?.app_id ?? app?.appId
+          }
+        }
+        windowStillAlive = bundle === targetApp.appId
       }
     }
   }
@@ -133,11 +153,12 @@ export async function runForegroundApprovalGate(
       : ctx.sessionExpired
         ? '驱动会话空闲超时已回收'
         : !windowStillAlive
-          ? '目标窗口已关闭或进程 PID 已变更'
+          ? '无法确认原应用、进程和目标窗口仍然一致'
           : '守护进程代次已变更或轮次已停止'
     if (acquiredTemporaryForegroundLease) {
       ctx.leases.releaseNativeLeaseIfOwned(ctx.params.jobId)
     }
+    approval.mobile?.settle(false, invalidReason)
     ctx.params.traceHooks?.onApprovalState?.({
       kind: 'single_foreground',
       state: 'invalidated',
@@ -155,6 +176,7 @@ export async function runForegroundApprovalGate(
     }
   }
 
+  if (approval.mobile) return { blocked: null, acquiredTemporaryForegroundLease, mobile: approval.mobile }
   ctx.params.traceHooks?.onApprovalState?.({
     kind: 'single_foreground',
     state: 'approved',

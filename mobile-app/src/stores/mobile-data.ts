@@ -1,3 +1,4 @@
+import { PUBLIC_MOBILE_RELAY } from '@yss/mobile-e2ee'
 import { portrait, type Portrait } from '@/ui/portraits'
 import type { HostRuntimeView, OverviewItemView } from './mobile-hub'
 
@@ -50,9 +51,11 @@ export function overview(hostId: string, items: Row[]): OverviewItemView[] {
     const jobId = str(t.jobId, str(t.roundId, str(it.jobId)))
     const deliveryId = str(t.deliveryId, str(it.deliveryId))
     const id = str(it.id, [conversationId, jobId, deliveryId, str(t.questionId)].join(':'))
-    if (!id.replaceAll(':', '') || unique.has(id)) continue
-    unique.set(id, {
-      id,
+    const identity = [conversationId,jobId,deliveryId,str(t.mandateId),str(t.questionId),str(t.requestId)]
+    const key=jobId && t.questionId ? JSON.stringify(identity):id
+    if (!id.replaceAll(':', '') || (unique.has(key) && unique.get(key)!.updatedAt >= str(it.updatedAt))) continue
+    unique.set(key, {
+      id: jobId && t.questionId ? id+':'+t.questionId : id,
       hostId,
       hostLabel: '',
       conversationId,
@@ -60,6 +63,8 @@ export function overview(hostId: string, items: Row[]): OverviewItemView[] {
       deliveryId,
       inputId: str(t.questionId),
       roundRequest: str(t.requestId),
+      draftId: row(it.inlineProposal).kind === 'l1_draft' ? str(row(it.inlineProposal).targetId) : undefined,
+      coordinator: str(it.stateCode).startsWith('coordinator_'),
       mandateId: str(t.mandateId, str(it.mandateId)),
       section: ['attention', 'pending'].includes(String(it.section))
         ? 'pending'
@@ -92,7 +97,19 @@ export const busyRound = (r: Row) =>
 export const stateText = (s: unknown) =>
   (
     ({
-      running: '执行中',
+      running: '进行中',
+      waiting_children: '等待子任务',
+      waiting_human: '等你处理',
+      unverifiable: '结果待核实',
+      terminated: '已终止',
+      stopping: '正在停止',
+      authorization: '需桌面授权',
+      signoff: '待签收',
+      summary: '待汇总',
+      recheck: '待复核',
+      takenOver: '已接手',
+      waiting: '待处理',
+      timed_out: '已超时',
       succeeded: '已完成',
       approved: '已批准',
       denied: '已拒绝',
@@ -117,7 +134,17 @@ export const stateText = (s: unknown) =>
       stopped: '已停止',
     }) as Record<string, string>
   )[str(s)] ?? str(s, '待同步')
+export function relayLabel(url?: string) {
+  return !url ? '中继' : url === PUBLIC_MOBILE_RELAY ? 'YSS 公共中继' : '自定义中继'
+}
 export function connection(h: HostRuntimeView) {
+  if (h.history.blockedFingerprint) return '指纹不符'
+  if (h.history.pairingPending) return '配对待核实'
+  if (h.state === 'online' && !h.stalled) {
+    if (h.route === 'relay') return relayLabel(h.profile.relayUrl)
+    if (h.profile.relayUnavailable || (h.profile.relayUrl && !h.relayVerified)) return '仅私网可用'
+    return '私网直连'
+  }
   return h.stalled
     ? '主机停滞'
     : {
@@ -156,4 +183,13 @@ export function decisionOf(round?: Row, inputId?: string) {
 }
 export function errorText(body: unknown, fallback: string) {
   return str(row(row(body).error).message, str(row(body).message, fallback))
+}
+
+export function receiptTime(value: unknown) {
+  const date = new Date(str(value))
+  if (!Number.isFinite(date.getTime())) return ''
+  return date.toLocaleString('zh-CN', {
+    month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    ...(date.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
+  })
 }

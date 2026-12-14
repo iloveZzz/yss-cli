@@ -1,3 +1,5 @@
+import { safeHistoryText } from './handoff/conversation-history.js'
+import { readFullRoundAgentText } from './rounds/round-result-text.js'
 import { limitBotPermission } from '../../../protocol/contracts/bot-access.js'
 import { maxPermissionForBotProfile } from '../../../protocol/contracts/bot-profiles.js'
 import { z } from 'zod'
@@ -108,6 +110,17 @@ export class LocalBots {
   }
 
   /** A new conversation may inherit its permission. Never expose assistant configuration or memory here. */
+  mobilePermissionCeiling(id:string) {
+    const assistant=this.records().assistants.find(a=>a.id===id)
+    const opts=parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions',id))
+    const ceiling=maxPermissionForBotProfile(String(object(assistant?.settings).profile))
+    return limitBotPermission(limitBotPermission('requestEdit',opts.permission),ceiling)
+  }
+
+  mobileAssistantRevision(id: string) {
+    return this.directoryRepo.find('botAssistantOptions', id)?.revision
+  }
+
   mobilePermissions(conversation: ModelRow) {
     const catalog = this.records()
     const channel = catalog.channels.find(row => row.id === conversation.ownerId)
@@ -122,6 +135,37 @@ export class LocalBots {
       return [[id, permission] as const]
     })
     return Object.fromEntries(entries)
+  }
+
+  mobileQuestionReceipt(jobId: string) {
+    const last = this.store.latestJobEvent(jobId, 'botQuestionResult')
+    if (last) return { id:last.payload.requestId, answer:last.payload.answer, at:last.createdAt, by:last.payload.resolvedBy }
+  }
+
+  isChannelOwner(id:string) { return this.records().channels.some(c=>c.id===id) }
+
+  mobileResult(conversationId:string, jobId:string, offset:number) {
+    const view = this.conversation(conversationId)
+    const job = view.rounds.find(r=>r.id===jobId)
+    if (!job || view.conversation.delegationIsolated || object(job.bot).homeWorkspace)
+      throw new WorkbenchError('FORBIDDEN','仅可查看原话题的公开答复。',403)
+    const previews = offset ? [] : view.canvases.filter(c=>c.roundId===jobId).map(c=>({
+      title:c.title,version:c.version,status:c.status,summary:c.summary,
+      // Preserve document hierarchy as inert labels. No URLs, event attributes or field values.
+      thumbnail:c.status==='ready'?Array.from(String(c.html??'').slice(0,100000)
+        .replace(/<(script|style|head)\b[^>]*>[\s\S]*?<\/\1>/gi,'')
+        .matchAll(/<(h[1-4]|p|button|label|li|td|th)\b[^>]*>([^<>]{1,160})<\/\1>/gi))
+        .slice(0,10).map(m=>({kind:m[1].toLowerCase(),text:safeHistoryText(m[2].trim().slice(0,50))})):[],
+      // Static preview only. No script, markup, active controls or external resources cross the bridge.
+      text:c.status==='ready' ? safeHistoryText(String(c.html||'')
+        .replace(/<(script|style|head)\b[^>]*>[\s\S]*?<\/\1>/gi,'')
+        .replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,1200)) : c.reason,
+    }))
+    const text = safeHistoryText(readFullRoundAgentText(this.store,jobId)
+      .replace(/\x60{3}(?:canvas|yss-canvas|html)\b[\s\S]*?(?:\x60{3}|$)/gi,'〔交互内容请在桌面原话题打开〕'))
+    const part=text.slice(offset,offset+32768)
+    return {text:part, previews, offset, next:offset+part.length<text.length?offset+part.length:null,
+      version:job.updatedAt, limited:text.length>=2*1024*1024}
   }
 
   mobileQuestion(jobId: string) {

@@ -39,7 +39,12 @@ export function planMatter(
   if (conv.delegationIsolated && !internal?.delegation && !internal?.delegationWakeup) {
     throw new WorkbenchError('FORBIDDEN', '隔离执行仅可由原发起人通过对应委派续办。', 403)
   }
-  if (fingerprint && (!channel || restricted)) throw new WorkbenchError('FORBIDDEN', '该入口不能发起频道事项。', 403)
+  // Mobile can only resume an explicitly selected, versioned matter. A phone cannot
+  // create, reassign or expand one via the ordinary composer.
+  const mobileTarget = internal?.clientScope==='mobile' && !internal.restrictMatters && !background &&
+    channel && req.matterId && req.confirmedMatterVersion && !req.replyMatterId && !req.newMatter &&
+    !req.recipientIds?.length && !req.draftMatterId && !req.expectedHostId ? req.matterId : undefined
+  if (fingerprint && !mobileTarget && (!channel || restricted)) throw new WorkbenchError('FORBIDDEN', '该入口不能发起频道事项。', 403)
   if (!runtime) {
     if (fingerprint || internal?.matterId) throw new WorkbenchError('NOT_READY', '事项服务不可用。', 503)
     return
@@ -73,18 +78,28 @@ export function planMatter(
     }
     return route.matter
   }
-  if (internal?.matterId) {
-    matter = runtime.service.require(internal.matterId)
+  const fixed = mobileTarget ?? internal?.matterId
+  const verifyTarget = () => {
+    if(!mobileTarget)return
+    const live=runtime.service.require(mobileTarget)
+    if(live.conversationId!==convId || live.version!==req.confirmedMatterVersion ||
+       ['completed','terminated','stopping'].includes(live.status))
+      conflict('事项状态或版本已变化，请刷新原事项后重新核对。')
+  }
+  if (fixed) {
+    verifyTarget()
+    matter = runtime.service.require(fixed)
     runtime.reconcile(matter.conversationId)
     matter = runtime.service.require(matter.id)
+    verifyTarget()
     const origin = runtime.context(matter.conversationId)
-    expert = !!internal.delegation?.matterInvitationId
+    expert = !!internal?.delegation?.matterInvitationId
     if (expert === origin.memberIds.includes(req.assistantId)) conflict('成员或受邀身份已变化，请重新确认。')
-    if (internal.matterContinuation && (convId !== matter.conversationId || matter.hostId !== req.assistantId)) {
+    if (internal?.matterContinuation && (convId !== matter.conversationId || matter.hostId !== req.assistantId)) {
       conflict('事项主持或会话已变化。')
     }
-    if (expert && !internal.delegation) conflict('临时邀请不能发起协调。')
-    if (expert) runtime.assertAccess(matter.id, req.assistantId, null, true, internal.delegation?.matterInvitationId)
+    if (expert && !internal?.delegation) conflict('临时邀请不能发起协调。')
+    if (expert) runtime.assertAccess(matter.id, req.assistantId, null, true, internal?.delegation?.matterInvitationId)
     runtime.assertStart(matter.id, automatic)
   } else if (channel && !restricted && !background) {
     if (!req.newMatter && writeRestriction(req.prompt) && internal?.homeOwner === false && runtime.service.hasOpen(convId)) {
@@ -134,6 +149,7 @@ export function planMatter(
       ...(internal?.matterContinuation ? { matterContinuation: internal.matterContinuation } : {}),
     },
     stage(records: RecordWrite[], live: ModelRow, jobId: string, projectId: string | null, identity?: string, writing = false) {
+      verifyTarget()
       if (before !== signature()) conflict('频道、接手成员或权限已变化，请核对后发送。')
       if (selection) {
         if (!internal?.fromGuidance && !internal?.fromOriginAllowRetry && JSON.stringify(draftFor(live, req.draftMatterId)) !== JSON.stringify(draft)) {

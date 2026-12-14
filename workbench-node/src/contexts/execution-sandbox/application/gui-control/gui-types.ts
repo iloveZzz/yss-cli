@@ -39,6 +39,7 @@ export interface GuiApprovalRequestPayload {
   targetAppId?: string
   targetWindowTitle?: string
   targetWindowId?: string
+  actionDigest?: string
   targetUrl?: string
   files?: Array<{ path: string; fileName: string; bytes: number }>
   handoffCategory?: GuiHandoffCategory
@@ -57,6 +58,10 @@ export interface GuiApprovalRequestPayload {
 }
 
 export interface GuiApprovalDecision {
+  mobile?: {
+    recheck: () => void
+    settle: (approved: boolean, detail: string) => void
+  }
   decision: 'approved' | 'denied' | 'invalidated' | 'timed_out'
   reason?: string
 }

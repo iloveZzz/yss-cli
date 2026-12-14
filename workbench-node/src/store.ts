@@ -564,7 +564,14 @@ export class WorkbenchStore {
     })
   }
 
+  // Also fence asynchronous submissions that passed HTTP admission before shutdown.
+  private stopAdmission?: (kind: string, id: string, payload: ModelRow) => boolean
+  restrictForShutdown(admit: NonNullable<WorkbenchStore['stopAdmission']>) { this.stopAdmission = admit }
+
   writeExtension(kind: string, id: string, payload: ModelRow): void {
+    if (this.stopAdmission && !this.stopAdmission(kind, id, payload)) {
+      throw new WorkbenchError('UNAVAILABLE', '服务正在停止，新请求未受理。', 503)
+    }
     if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO workbench_records (kind,id,payload) VALUES (?,?,?)
       ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload`).run(kind, id, JSON.stringify(payload))
@@ -697,11 +704,8 @@ export class WorkbenchStore {
     blobs?: Array<{ sha256: string, bytes: Uint8Array }>
     events?: Array<{ jobId: string, kind: string, payload: ModelRow, createdAt: string }>
     guards?: Array<{
-      kind: string
-      id: string
-      expectedVersion?: number
-      forbiddenStatuses?: readonly string[]
-      mustNotExist?: boolean
+      kind: string, id: string, expectedVersion?: number
+      forbiddenStatuses?: readonly string[], mustNotExist?: boolean
     }>
   }): boolean {
     if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
@@ -756,19 +760,7 @@ export class WorkbenchStore {
     return changed
   }
 
-  commitEffects(effects: {
-    records?: Array<{ kind: string, id: string, payload: ModelRow | null }>
-    deleteJobEvents?: string[]
-    blobs?: Array<{ sha256: string, bytes: Uint8Array }>
-    events?: Array<{ jobId: string, kind: string, payload: ModelRow, createdAt: string }>
-    guards?: Array<{
-      kind: string
-      id: string
-      expectedVersion?: number
-      forbiddenStatuses?: readonly string[]
-      mustNotExist?: boolean
-    }>
-  }): void {
+  commitEffects(effects: Parameters<WorkbenchStore['commitEffectsInTx']>[0]): void {
     this.changeExtension(() => {
       const changed = this.commitEffectsInTx(effects)
       return { record: undefined, changed }
@@ -797,6 +789,14 @@ export class WorkbenchStore {
       payload: object(row.payload),
       createdAt: String(row.created_at),
     }))
+  }
+
+  mobileQuestionHistory(jobId:string) {
+    const history=this.db.prepare("SELECT payload,created_at FROM job_events WHERE job_id=? AND kind='botQuestionResult' ORDER BY id DESC LIMIT 100").all(jobId)
+    return history.map(r=>{
+      const answer=object(r.payload)
+      return {id:answer.requestId,answer:answer.answer,by:answer.resolvedBy,at:r.created_at,status:'answered'}
+    })
   }
 
   latestJobEvent(jobId: string, kind: string): { payload: ModelRow, createdAt: string } | null {

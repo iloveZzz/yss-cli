@@ -179,7 +179,29 @@ async function run(command: string, args: string[]) {
     const rawKind = (values['source-kind'] ?? process.env.YSS_WORKBENCH_SOURCE_KIND ?? 'manual').trim().toLowerCase()
     const sourceKind = rawKind === 'desktop' || rawKind === 'cli' ? rawKind : 'manual'
     const { startServer } = await import('./entrypoints/server.js')
-    const server = await startServer(dataDir, resolve(values.assets), port, values.initialize ?? false, expected, { sourceKind })
+    const manager = process.env.YSS_WORKBENCH_DESKTOP_MANAGER
+    delete process.env.YSS_WORKBENCH_DESKTOP_MANAGER
+    let attached = true
+    let monitor: NodeJS.Timeout | undefined
+    const initialParent = process.ppid
+    const desktopOwner = process.platform === 'darwin' && sourceKind === 'desktop' && values['parent-stream']
+      && manager && /^[a-f0-9]{64}$/.test(manager) ? {
+        manager, parentPid: initialParent,
+        onMode(mode: 'desktop' | 'daemon', parentPid: number) {
+          if (mode === 'desktop') process.kill(parentPid, 0)
+          clearInterval(monitor)
+          attached = mode === 'desktop' && parentPid === initialParent && !process.stdin.readableEnded
+          if (mode === 'desktop' && !attached) {
+            // Reopened desktop explicitly took back responsibility after the original pipe closed.
+            monitor = setInterval(() => {
+              try { process.kill(parentPid, 0) } catch { clearInterval(monitor); stop() }
+            }, 1500).unref()
+          }
+        },
+      } : undefined
+    const server = await startServer(dataDir, resolve(values.assets), port, values.initialize ?? false, expected, {
+      sourceKind, desktopOwner,
+    })
     const { token: _credential, ...status } = server.session
     const stop = () => {
       void server.close().catch(() => { process.exitCode = 1 })
@@ -187,7 +209,8 @@ async function run(command: string, args: string[]) {
     process.once('SIGINT', stop)
     process.once('SIGTERM', stop)
     if (values['parent-stream']) {
-      process.stdin.once('end', stop)
+      process.stdin.once('end', () => { if (attached) stop() })
+      if (desktopOwner) process.stdin.unref()
       process.stdin.resume()
     }
     process.stdout.write(format('workbench.serve', 'ok', status, null) + '\n')

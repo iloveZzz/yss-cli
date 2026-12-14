@@ -1,8 +1,20 @@
-import {
-  E2EE_PROTOCOL_VERSION,
-  type EncryptedEnvelope,
-  type SealedBoxPayload,
-} from './crypto.js'
+import { E2EE_PROTOCOL_VERSION, type EncryptedEnvelope, type SealedBoxPayload } from './crypto.js'
+
+const PUBLIC_RELAY_HOST = '124.222.97.51'
+export const PUBLIC_MOBILE_RELAY = `wss://${PUBLIC_RELAY_HOST}/relay/mobile`
+export const PUBLIC_PAIR_RELAY = `wss://${PUBLIC_RELAY_HOST}/relay/pair`
+
+/** Enforce the public service's TLS origin on both new invitations and restored routes. */
+export function parseMobileEndpoint(raw: string): URL {
+  const url = new URL(raw)
+  if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error('请在桌面重新生成不含共享凭据的连接地址。')
+  }
+  if (url.hostname === PUBLIC_RELAY_HOST && url.href !== PUBLIC_MOBILE_RELAY) {
+    throw new Error('公共中继需要使用固定的安全连接地址，请从工作台更新。')
+  }
+  return url
+}
 
 export type MobileHostConnectionState =
   | 'unpaired'
@@ -27,12 +39,17 @@ export interface PairingQrPayload {
   readonly expiresAt: string
   readonly relayUrl?: string
   readonly directUrl?: string
+  readonly deviceId?: string
+  readonly repairDeviceId?: string
+  readonly relayGrant?: string
+  readonly relayUnavailable?: string
   readonly platform?: string
   readonly arch?: string
   readonly canDeliver?: boolean
 }
 
 export interface PairingSealedRequest {
+  readonly challenge?: string
   readonly code: string
   readonly deviceId: string
   readonly deviceName: string
@@ -44,6 +61,7 @@ export interface PairingSealedRequest {
 }
 
 export interface PairingSealedResponse {
+  readonly challenge?: string
   readonly ok: boolean
   readonly hostId: string
   readonly hostAlias: string
@@ -64,20 +82,22 @@ export interface PairingSealedResponse {
 export type RelayWireFrame =
   | {
       readonly type: 'host_register'
+      readonly grantKey?: string
       readonly hostId: string
       readonly relayToken?: string
     }
   | {
       readonly type: 'host_registered'
+      readonly deviceGrants?: boolean
       readonly hostId: string
       readonly serverTime: string
     }
   | {
       readonly type: 'mobile_bind'
+      readonly relayGrant?: string
       readonly hostId: string
       readonly deviceId: string
       readonly sessionId: string
-      readonly relayToken?: string
     }
   | {
       readonly type: 'host_status'
@@ -86,7 +106,20 @@ export type RelayWireFrame =
       readonly lastSeenAt: string | null
     }
   | {
-      readonly type: 'pair_exchange'
+      readonly type: 'mobile_unbound'
+      readonly hostId: string
+      readonly deviceId: string
+      readonly sessionId: string
+    }
+  | {
+      readonly type: 'pair_probed'
+      readonly hostId: string
+      readonly deviceId: string
+      readonly requestId: string
+      readonly probe: string
+    }
+  | {
+      readonly type: 'pair_exchange' | 'pair_probe'
       readonly hostId: string
       readonly deviceId: string
       readonly requestId: string
@@ -112,6 +145,7 @@ export type RelayWireFrame =
     }
   | {
       readonly type: 'hello_ack'
+      readonly revoked?: boolean
       readonly hostId: string
       readonly deviceId: string
       readonly sessionId: string
@@ -166,6 +200,7 @@ export type TunnelInnerMessage =
       readonly method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
       readonly path: string
       readonly body?: unknown
+      readonly repairCode?: string
       readonly verifyLevel?: MobileVerifyLevel
       readonly verifyAttestationId?: string
       readonly verifyMethod?: 'biometric_l2_window' | 'biometric_l3_single' | 'none'
@@ -225,7 +260,12 @@ export type TunnelInnerMessage =
       readonly notice:
         | { readonly type: 'l3_grant_changed'; readonly highPrivilege: boolean; readonly at: string }
         | { readonly type: 'device_revoked'; readonly reason: string; readonly stoppedInFlightRounds: boolean }
-        | { readonly type: 'human_handoff_mask'; readonly conversationId: string; readonly jobId: string; readonly reason: string }
+        | {
+            readonly type: 'human_handoff_mask'
+            readonly conversationId: string
+            readonly jobId: string
+            readonly reason: string
+          }
         | {
             readonly type: 'unconsumed_steer'
             readonly conversationId: string
@@ -250,6 +290,10 @@ export function encodePairingUri(payload: PairingQrPayload): string {
   params.set('exp', payload.expiresAt)
   if (payload.relayUrl) params.set('relay', payload.relayUrl)
   if (payload.directUrl) params.set('direct', payload.directUrl)
+  if (payload.deviceId) params.set('device', payload.deviceId)
+  if (payload.repairDeviceId) params.set('repair', payload.repairDeviceId)
+  if (payload.relayGrant) params.set('grant', payload.relayGrant)
+  if (payload.relayUnavailable) params.set('relayUnavailable', payload.relayUnavailable)
   if (payload.platform) params.set('platform', payload.platform)
   if (payload.arch) params.set('arch', payload.arch)
   if (payload.canDeliver !== undefined) params.set('deliver', payload.canDeliver ? '1' : '0')
@@ -275,6 +319,21 @@ export function parsePairingUri(raw: string): PairingQrPayload {
   if (v !== E2EE_PROTOCOL_VERSION || !hostId || !hostPubKey || !hostFingerprint || !code || !expiresAt) {
     throw new Error('配对载荷缺少必要安全字段或版本不匹配。')
   }
+  const deviceId = params.get('device') || undefined
+  const repairDeviceId = params.get('repair') || undefined
+  const relayGrant = params.get('grant') || undefined
+  const relayUnavailable = params.get('relayUnavailable') || undefined
+  if (
+    !Number.isFinite(Date.parse(expiresAt)) ||
+    (deviceId && !/^[a-zA-Z0-9_.:-]{8,64}$/.test(deviceId)) ||
+    (repairDeviceId && deviceId !== repairDeviceId) ||
+    (relayGrant && (!deviceId || !relayUrl || !/^[\w-]{43}$/.test(relayGrant)))
+  ) {
+    throw new Error('无效的邀请时效、设备或中继凭据。')
+  }
+  for (const endpoint of [directUrl, relayUrl]) {
+    if (endpoint) parseMobileEndpoint(endpoint)
+  }
   if (!relayUrl && !directUrl) {
     throw new Error('配对载荷未包含可用的中继或直连地址。')
   }
@@ -288,6 +347,10 @@ export function parsePairingUri(raw: string): PairingQrPayload {
     code,
     expiresAt,
     ...(relayUrl ? { relayUrl } : {}),
+    deviceId,
+    repairDeviceId,
+    relayGrant,
+    relayUnavailable,
     ...(directUrl ? { directUrl } : {}),
     ...(params.get('platform') ? { platform: params.get('platform')! } : {}),
     ...(params.get('arch') ? { arch: params.get('arch')! } : {}),
@@ -341,10 +404,22 @@ export function buildZeroPlaintextPushPayload(input: {
   readonly pendingCount: number
   readonly conversationId?: string
   readonly jobId?: string
+  readonly requestId?: string
+  readonly matterId?: string
+  readonly cardVersion?: string
+  readonly mandateId?: string
   readonly createdAt?: string
 }): ZeroPlaintextPushPayload {
-  const safeAlias = input.hostAlias.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 40) || 'YSS 主机'
-  const safeSfp = input.shortFingerprint.replace(/[^0-9A-Fa-f]/g, '').toUpperCase().slice(0, 4) || '0000'
+  const safeAlias =
+    input.hostAlias
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim()
+      .slice(0, 40) || 'YSS 主机'
+  const safeSfp =
+    input.shortFingerprint
+      .replace(/[^0-9A-Fa-f]/g, '')
+      .toUpperCase()
+      .slice(0, 4) || '0000'
   const hostDisplayLabel = `${safeAlias} · ${safeSfp}`
   const copy = PUSH_CATEGORY_COPY[input.category]
   const pending = Math.max(0, Math.min(999, Math.floor(input.pendingCount)))
@@ -355,6 +430,11 @@ export function buildZeroPlaintextPushPayload(input: {
   if (input.jobId && /^[0-9a-f]{32}$/.test(input.jobId)) {
     qs.set('jobId', input.jobId)
   }
+  for (const key of ['matterId', 'requestId', 'cardVersion'] as const) {
+    const value = input[key]
+    if (value && (/^[a-f0-9]{32}$/.test(value) || (key === 'cardVersion' && /^\d{1,12}$/.test(value)))) qs.set(key, value)
+  }
+  if (input.mandateId && /^[0-9a-f]{32}$/.test(input.mandateId)) qs.set('mandateId', input.mandateId)
   return {
     schemaVersion: 1,
     hostId: input.hostId,

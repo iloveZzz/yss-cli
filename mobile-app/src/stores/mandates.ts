@@ -3,7 +3,7 @@ import { randomHex, type MobileHostTunnelClient } from '@yss/mobile-e2ee'
 import type { HostRuntimeView } from './mobile-hub'
 import { row, rows, str, errorText, type Row } from './mobile-data'
 
-type Target = { host: string; id: string; kind: 'draft' | 'mandate'; deliveryId: string }
+type Target = { version?: string; host: string; id: string; kind: 'draft' | 'mandate'; deliveryId: string }
 function blank() {
   return {
     target: null as Target | null,
@@ -21,9 +21,9 @@ function blank() {
   }
 }
 export function useMandates(hooks: {
+  submit: ReturnType<typeof import('./operation-receipts').useOperations>['submit']
   hosts: Record<string, HostRuntimeView>
   clients: Map<string, MobileHostTunnelClient>
-  verify: (host: string, title: string, details: string[]) => Promise<string | null>
   unlock: (host: string, title: string) => Promise<boolean>
   available: (host: string) => boolean
   refresh: (host: string) => Promise<void>
@@ -75,110 +75,59 @@ export function useMandates(hooks: {
       const current = await get(base)
       const issue = kind === 'draft',
         item = issue ? current : row(current.mandate)
-      if (item.id !== id || (deliveryId && item.deliveryId !== deliveryId))
+      if (
+        (target.version && String(item.version) !== target.version) ||
+        item.id !== id ||
+        (deliveryId && item.deliveryId !== deliveryId)
+      )
         throw new Error('授权目标已改变，请返回原卡。')
-      const project = str(item.projectId)
-      const checks =
-        issue && project && item.status === 'pendingReview'
-          ? rows((await get('/api/projects/' + encodeURIComponent(project) + '/verifiers')).items).filter(
-              (v) => v.enabled === true && str(v.id),
-            )
-          : []
       if (!submit) {
         state.notice = ''
         state.selected = []
-        state.choices = checks
         state.draft = issue ? current : {}
         state.mandate = row(current.mandate)
         state.cycle = row(current.cycle)
         state.verified = true
         return
       }
+      const cycle = row(current.cycle)
       if (
-        JSON.stringify(item) !== JSON.stringify(issue ? state.draft : state.mandate) ||
-        JSON.stringify(checks) !== JSON.stringify(state.choices)
-      ) {
-        state.verified = false
-        throw new Error('授权内容或验证项已变化，请刷新并核对。')
-      }
-      const question = !issue && state.cycle.suspendedCategory === 'business_question'
+        issue ||
+        h.capabilities?.collaboration !== 1 ||
+        item.status !== 'suspended' ||
+        JSON.stringify(item) !== JSON.stringify(state.mandate) ||
+        !Number.isInteger(item.version) ||
+        cycle.externalModificationDetected ||
+        cycle.suspendedCategory !== 'business_question' ||
+        JSON.stringify(cycle.pendingQuestion) !== JSON.stringify(state.cycle.pendingQuestion) ||
+        !row(cycle.pendingQuestion).prompt ||
+        !state.answer.trim()
+      )
+        throw new Error('无法核实为纯业务挂起，请在桌面核对。')
       const requestId = randomHex(16)
-      let body: Row
-      if (issue) {
-        if (
-          item.status !== 'pendingReview' ||
-          !item.deliveryId ||
-          item.draftAction === 'new_delivery' ||
-          !item.revision ||
-          !Array.isArray(item.suggestedAllowedPaths) ||
-          !item.suggestedAllowedPaths.length ||
-          !row(item.recommendedBudget).maxRounds ||
-          !row(item.recommendedBudget).maxActiveDurationMinutes ||
-          !state.selected.length ||
-          !state.selected.every((v) => checks.some((c) => c.id === v))
-        )
-          throw new Error('需有有效交付、写入路径、预算和必跑验证项。')
-        body = {
-          expectedRevision: item.revision,
-          mandateIssue: { deliveryId: item.deliveryId, requestId, requiredVerifierIds: [...state.selected] },
-        }
-      } else {
-        const cycle = row(current.cycle)
-        if (
-          item.status !== 'suspended' ||
-          !Number.isInteger(item.version) ||
-          cycle.externalModificationDetected ||
-          cycle.suspendedCategory !== state.cycle.suspendedCategory ||
-          JSON.stringify(cycle.pendingQuestion) !== JSON.stringify(state.cycle.pendingQuestion)
-        )
-          throw new Error('挂起状态或工作区已变化，请重新核对。')
-        if (question) {
-          if (!row(cycle.pendingQuestion).prompt || !state.answer.trim()) throw new Error('请填写业务答复。')
-          body = { action: 'answer_question', requestId, version: item.version, answer: state.answer.trim() }
-        } else {
-          if (
-            cycle.suspendedCategory !== 'budget_exhausted' ||
-            !Number.isInteger(state.rounds) ||
-            state.rounds < 1 ||
-            state.rounds > 24
-          )
-            throw new Error('请核对要增加的轮数。其他挂起原因请在工作台处理。')
-          body = {
-            action: 'revise_and_resume',
-            requestId,
-            version: item.version,
-            additionalRounds: state.rounds,
-          }
-        }
+      const body = {
+        action: 'answer_question',
+        requestId,
+        version: item.version,
+        answer: state.answer.trim(),
       }
-      const att = question
-        ? undefined
-        : await hooks.verify(host, issue ? '签发交付授权' : '增加轮次并恢复', [
-            issue ? project : '增加 ' + state.rounds + ' 轮',
-          ])
-      if (att === null || (question && !(await hooks.unlock(host, '提交业务答复并恢复')))) return
+      if (!(await hooks.unlock(host, '提交业务答复并恢复'))) return
       guard()
-      if (question && Number(h.l2WindowExpiresAt) <= Date.now()) throw new Error('授权窗口已结束，请重新核验。')
+      if (Number(h.l2WindowExpiresAt) <= Date.now()) throw new Error('授权窗口已结束，请重新核验。')
       sent = true
       state.verified = false
-      const res = await client.request<Row>({
+      const res = await hooks.submit(host, deliveryId, host + ':mandate:' + id + ':' + item.version, {
         method: 'POST',
-        path: base + (issue ? '/convert' : '/resolve'),
+        path: base + '/resolve',
         body,
         requestId,
-        verifyLevel: question ? 'L2' : 'L3',
-        verifyMethod: question ? 'biometric_l2_window' : 'biometric_l3_single',
-        verifyAttestationId: att,
+        verifyLevel: 'L2',
+        verifyMethod: 'biometric_l2_window',
       })
       guard()
       if (res.status >= 400) throw new Error(errorText(res.body, '请刷新核对办理结果。'))
       const updated = row(res.body)
-      if (issue) {
-        if (updated.id !== id || updated.status !== 'converted' || !str(updated.convertedMandateId))
-          throw new Error('请核对原授权记录。')
-        state.draft = updated
-        state.notice = '已签发 · ' + updated.convertedMandateId
-      } else {
+      {
         const m = row(updated.mandate)
         if (!m.id || m.deliveryId !== deliveryId || (m.id !== id && m.parentMandateId !== id))
           throw new Error('请核对原授权记录。')

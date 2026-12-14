@@ -8,6 +8,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': resolve(import.meta.dirname, 'src'),
+      '@yss/mobile-e2ee': resolve(import.meta.dirname, '../mobile-e2ee/src/index.ts'),
     },
   },
   build: {

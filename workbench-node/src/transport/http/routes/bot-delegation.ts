@@ -1,7 +1,11 @@
+import { parseSecurityConstraintObject } from '../../../protocol/wire.js'
+import { recordStop } from '../mobile-operations.js'
+import { createHash } from 'node:crypto'
 import type { Express, Request } from 'express'
 import { z } from 'zod'
 import {
   delegationFilterBucketSchema,
+  isDelegationNonTerminal,
   type DelegationViewAccess,
 } from '../../../contexts/bot-cognition/index.js'
 import { WorkbenchError } from '../../../protocol.js'
@@ -62,6 +66,9 @@ function delegationResponse<T>(ctx: BotsRoutesContext, request: Request, result:
 
 function assertDelegationMutationAllowed(ctx: BotsRoutesContext, request: Request, message: string): void {
   const access = resolveDelegationAccess(ctx, request)
+  if (access.kind === 'mobile') {
+    throw new WorkbenchError('FORBIDDEN', '请在新版手机上核对停止范围。', 403)
+  }
   if (access.delegatedBy) {
     throw new WorkbenchError('FORBIDDEN', `受托账号（delegatedBy）禁止${message}。`, 403)
   }
@@ -210,6 +217,73 @@ export function registerBotDelegationRoutes(app: Express, ctx: BotsRoutesContext
       )
     }),
   )
+
+  // Mobile uses a separate, explicit target. Never infer an all-stop from a missing id.
+  app.post('/api/bots/delegations/conversations/:conversationId([0-9a-f]{32})/stop', ctx.localRead(async request => {
+    const access = resolveDelegationAccess(ctx, request)
+    if (access.kind !== 'mobile' || access.readOnly || access.delegatedBy) {
+      throw new WorkbenchError('FORBIDDEN', '需要已配对的可办理设备。', 403)
+    }
+    const input = parseSecurityConstraintObject({
+      kind: z.enum(['branch', 'conversation']),
+      target: z.string().regex(/^[0-9a-f]{32}$/),
+      confirmation: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    }, request.body, '移动端中止范围')
+    const cid = request.params.conversationId
+    const view = ctx.bots.conversation(cid)
+    if (view.conversation.delegationIsolated || view.conversation.archived) {
+      throw new WorkbenchError('FORBIDDEN', '请返回当前原话题办理。', 403)
+    }
+    const all = input.kind === 'conversation'
+    if (all && input.target !== cid) throw new WorkbenchError('INVALID_INPUT', '会话与确认对象不符。', 400)
+    const tree = ctx.botDelegation.listForConversation(cid, access)
+    const live = tree.items.filter(n => isDelegationNonTerminal(n.task.status))
+    const scope = new Set(all ? live.map(n => n.task.id) : [input.target])
+    // Match the executor's transitive cascade through non-terminal parents.
+    for (let old = -1; old !== scope.size;) {
+      old = scope.size
+      for (const { task } of live) if (task.parentDelegationId && scope.has(task.parentDelegationId)) scope.add(task.id)
+    }
+    const selected = live.filter(n => scope.has(n.task.id))
+    const jobs = view.rounds.filter(r => ['running','waitingInput','queued','preparing','starting','inProgress','pending','stopping'].includes(String(r.status)))
+    if (tree.isolatedTask || selected.length !== scope.size || selected.some(n =>
+      !n.canCancel || n.task.rootConversationId !== cid || !n.task.id || !n.task.calleeAssistantId)
+      || (all && jobs.some(r => !r.id || r.status === 'stopping')) || (!selected.length && !(all && jobs.length))) {
+      throw new WorkbenchError('CONFLICT', '当前无法核实停止范围，请刷新原话题。', 409)
+    }
+    const list = live.map(({ task: t }) => ({
+      id: t.id, parent: t.parentDelegationId, attempt: t.attemptCount, assistant: t.calleeAssistantId,
+      title: t.title, name: t.calleeAssistantNameSnapshot, project: t.targetProjectName,
+      status: t.status, included: scope.has(t.id), matter: t.matterId, projectId: t.targetProjectId,
+    }))
+    const rounds = jobs.map(r => {
+      const bot = (r.bot ?? {}) as Record<string, unknown>
+      return { id: String(r.id), name: String(bot.assistantName || '会话原轮'), title: String(r.id).slice(-8),
+        assistant: bot.assistantId, status: r.status, matter:bot.matterId, included: all }
+    })
+    const items = [...list, ...rounds]
+    const confirmation = createHash('sha256').update(JSON.stringify([cid, input.kind, input.target, items])).digest('hex')
+    if (!input.confirmation || input.confirmation !== confirmation) {
+      return { confirmation, items: redactPaths(items), changed: !!input.confirmation }
+    }
+    // No asynchronous gap between recomputing the snapshot and initiating every cancellation.
+    const reason = '移动端已核对范围并中止'
+    recordStop(request,cid,[
+      ...list.filter(t=>t.included).map(t=>({id:t.id,name:t.name,attempt:t.attempt,type:'task' as const})),
+      ...rounds.filter(t=>t.included).map(t=>({id:t.id,name:t.name,attempt:1,type:'job' as const})),
+    ])
+    const actions: Promise<unknown>[] = all
+      ? [ctx.botDelegation.cancelAllForConversation(cid, reason)]
+      : [ctx.botDelegation.cancel(input.target, reason, { userInitiated: true })]
+    if (all) for (const job of rounds) {
+      try { actions.push(Promise.resolve(ctx.botRounds.cancelJob(job.id))) }
+      catch (e) { actions.push(Promise.reject(e)) }
+    }
+    const results = await Promise.allSettled(actions)
+    const failed = results.flatMap((r,n)=>r.status==='fulfilled'?[]:
+      n===0?selected.map(i=>i.task.id):[rounds[n-1].id])
+    return { requested: true, failed, partial: results.some(r => r.status === 'rejected'), targets: items.filter(i => i.included).map(i => i.id) }
+  }))
 
   // Cancel single delegation (+ cascade descendants); permitted during `stalled`
   app.post(

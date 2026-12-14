@@ -34,7 +34,7 @@ export function deliveryReason(h: HostRuntimeView) {
   if (h.state !== 'online') return '主机离线，请先恢复连接'
   if (h.stalled) return '主机无响应，请检查工作台'
   if (!h.profile.canDeliver) return '需要支持工程交付的 macOS ARM64 主机'
-  if (!h.profile.highPrivilege) return '请在主机为本设备开启 L3'
+  if (h.capabilities?.collaboration !== 1) return '需升级工作台以核实只读派发范围'
   if (!h.supportsDispatch) return '主机未提供单独核验的派发预览，请更新工作台'
   if (!h.botsCatalog) return '请刷新助手目录'
   return ''
@@ -43,7 +43,6 @@ export function useDeliveries(hooks: {
   hosts: Record<string, HostRuntimeView>
   clients: Map<string, MobileHostTunnelClient>
   available: (id: string) => boolean
-  verify: (id: string, title: string, details: string[]) => Promise<string | null>
   refresh: (id: string) => Promise<void>
   error: (message: string) => void
 }) {
@@ -85,7 +84,9 @@ export function useDeliveries(hooks: {
   const cancelled = Symbol()
   async function run(
     label: string,
-    action: (api: (path: string, body?: Row, verify?: string, trace?: Trace) => Promise<Row>) => Promise<void>,
+    action: (
+      api: (path: string, body?: Row, trace?: Trace) => Promise<Row>,
+    ) => Promise<void>,
   ) {
     const host = state.host,
       client = hooks.clients.get(host),
@@ -104,14 +105,9 @@ export function useDeliveries(hooks: {
     state.error = ''
     state.busy = label
     try {
-      await action(async (path, body, verify, trace) => {
+      await action(async (path, body, trace) => {
         guard()
         if (body && deliveryReason(h)) throw new Error(deliveryReason(h))
-        const att = verify
-          ? await hooks.verify(host, verify, [str(state.source.title), state.edit ? '本轮编辑' : '只读'])
-          : undefined
-        if (att === null) throw cancelled
-        guard()
         if (trace) {
           if (traces[host]) throw new Error('请先核对原请求。')
           traces[host] = trace
@@ -122,7 +118,6 @@ export function useDeliveries(hooks: {
           method: body ? 'POST' : 'GET',
           path: root + path,
           body,
-          ...(att ? { verifyMethod: 'biometric_l3_single', verifyLevel: 'L3', verifyAttestationId: att } : {}),
         })
         guard()
         if (result.status >= 400) {
@@ -170,12 +165,15 @@ export function useDeliveries(hooks: {
     })
   }
   function setView(view: Row) {
-    if (view.id !== state.id || typeof view.version !== 'number') throw new Error('主机未提供有效的交付记录。')
+    if (view.id !== state.id || typeof view.version !== 'number')
+      throw new Error('主机未提供有效的交付记录。')
     state.view = view
     state.source = row(view.source)
     state.spec = str(state.source.specId)
     const attempts = rows(view.rounds)
-    const last = state.request ? attempts.find((r) => r.requestId === state.request) : attempts[attempts.length - 1]
+    const last = state.request
+      ? attempts.find((r) => r.requestId === state.request)
+      : attempts[attempts.length - 1]
     const job = row(last?.job)
     state.progress = last?.withdrawn
       ? '主机确认未受理，请重新预览'
@@ -255,7 +253,6 @@ export function useDeliveries(hooks: {
       const response = await api(
         '/create/' + id,
         { specId: spec, specVersion: source.version, draft },
-        '核验并保存交付草稿',
         { id, step: 'create', request: '', edit: false },
       )
       if (response.id !== id) throw new Error()
@@ -301,7 +298,7 @@ export function useDeliveries(hooks: {
   }
   async function prepare() {
     const { host, id, edit } = state
-    if (!id || traces[host] || state.stale) return
+    if (edit || !id || traces[host] || state.stale) return
     state.preview = {}
     await run('核对采用版本', async (api) => {
       const source = await api('/source/' + encodeURIComponent(state.spec))
@@ -313,20 +310,6 @@ export function useDeliveries(hooks: {
       const previous = state.view.version
       setView(await api(path))
       if (previous !== state.view.version) throw new Error('交付记录已变化，请核对后再预览。')
-      const c = row(state.view.candidate)
-      if (edit && (!c.created || c.missing)) {
-        state.busy = '准备隔离工作区'
-        await api(path, { action: 'workspace', version: state.view.version }, '准备隔离工作区', {
-          id,
-          step: 'workspace',
-          request: '',
-          edit,
-        })
-        setView(await api(path))
-        if (!row(state.view.candidate).created || row(state.view.candidate).missing) throw new Error()
-        delete traces[host]
-        await persist()
-      }
       state.busy = '生成派发预览'
       const request = randomHex(16)
       state.request = request
@@ -338,7 +321,6 @@ export function useDeliveries(hooks: {
           requestId: request,
           input: { role: 'implement', edit, includeSpec: true, note: '', materials: [] },
         },
-        undefined,
         { id, step: 'prepare', request, edit },
       )
       setPreview(preview)
@@ -347,13 +329,12 @@ export function useDeliveries(hooks: {
   }
   async function send() {
     const { id, request, preview, edit, host } = state
-    if (!preview.previewDigest || traces[host] || state.stale) return
+    if (edit || !preview.previewDigest || traces[host] || state.stale) return
     await run('等待派发核验', async (api) => {
       setPreview(preview)
       const resp = await api(
         '/' + id + '/requests/' + request + '/send',
         { edit, previewDigest: preview.previewDigest },
-        edit ? '单独授权本轮编辑并派发' : '核验并只读派发',
         { id, step: 'send', request, edit },
       )
       if (!resp.jobId) throw new Error()
@@ -363,5 +344,19 @@ export function useDeliveries(hooks: {
       await finishTrace()
     })
   }
-  return { state, traces, choose, close, restore, purge, invalidate, source, save, open, prepare, send, check }
+  return {
+    state,
+    traces,
+    choose,
+    close,
+    restore,
+    purge,
+    invalidate,
+    source,
+    save,
+    open,
+    prepare,
+    send,
+    check,
+  }
 }

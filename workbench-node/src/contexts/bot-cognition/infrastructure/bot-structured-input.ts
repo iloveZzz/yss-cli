@@ -40,6 +40,7 @@ export interface StoredStructuredInputCard {
   deliveryError: string | null
   expiredReason: string | null
   createdAt: string
+  resolvedBy?: string
   updatedAt: string
 }
 
@@ -257,7 +258,7 @@ export class BotStructuredInputService {
   submit(
     cardId: string,
     body: unknown,
-    actor: { delegatedBy?: string | null, dshReadOnly?: boolean, fromOverviewInline?: boolean } = {},
+    actor: { delegatedBy?: string | null, dshReadOnly?: boolean, fromOverviewInline?: boolean, resolvedBy?: string } = {},
   ): StoredStructuredInputCard {
     if (actor.delegatedBy || actor.dshReadOnly) {
       throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止提交结构化收集卡。', 403)
@@ -288,6 +289,7 @@ export class BotStructuredInputService {
       ...card,
       status: 'submitting',
       lockedAction: 'submit',
+      resolvedBy: actor.resolvedBy ?? '桌面端',
       lockedPayload: normalizedPayload,
       readableSummary,
       deliveryError: null,

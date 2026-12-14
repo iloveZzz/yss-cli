@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -520,8 +520,13 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
 
     // Single foreground approval gate (FR-04.3 / AC-08 / RQ2)
     let acquiredTemporaryForegroundLease = false
+    let mobileApproval: import('./gui-types.js').GuiApprovalDecision['mobile']
+    const actionDigest = () => createHash('sha256').update(JSON.stringify([toolName, args, targetApp])).digest('hex')
+    let reviewedDigest = ''
     if (decision.decision === 'require_approval' && decision.approvalKind === 'single_foreground') {
+      reviewedDigest = actionDigest()
       const fg = await runForegroundApprovalGate(ctx, {
+        actionDigest: reviewedDigest,
         toolName,
         decisionReason: decision.reason,
         targetApp,
@@ -529,6 +534,7 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
       })
       if (fg.blocked) return fg.blocked
       acquiredTemporaryForegroundLease = fg.acquiredTemporaryForegroundLease
+      mobileApproval = fg.mobile
     }
 
     // Map YSS governed tool name -> cua-driver MCP tool name + sanitized args (aligned with cua-driver 0.73.7 strict schemas)
@@ -582,6 +588,22 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
 
     prepareDesktopDriverArgs(driverToolName, driverArgs, knownWin)
     const browserArgError = await prepareBrowserDriverArgs(ctx, driverToolName, driverArgs)
+    if (mobileApproval) {
+      try {
+        if (browserArgError || actionDigest() !== reviewedDigest || !ctx.params.reverifyBeforeExecute().ok ||
+            ctx.revoked || ctx.sessionExpired || client.getActiveGeneration(activeMode) !== boundGeneration ||
+            String(driverArgs.window_id) !== windowId || driverArgs.pid !== targetApp?.pid ||
+            driverArgs.delivery_mode !== 'foreground') throw Error()
+        mobileApproval.recheck()
+      } catch {
+        const detail = '窗口、操作、设备授信或执行条件已变化，本次未切换。'
+        if (acquiredTemporaryForegroundLease) leases.releaseNativeLeaseIfOwned(params.jobId)
+        mobileApproval.settle(false, detail)
+        params.traceHooks?.onApprovalState?.({ kind: 'single_foreground', state: 'invalidated', label: '已失效', detail })
+        return { ok: false, isError: true, content: [{ type: 'text', text: detail }],
+          rawText: detail, errorCode: 'APPROVAL_INVALIDATED' }
+      }
+    }
     if (browserArgError) return browserArgError
 
     const driverRes = await client.callTool(activeMode, driverToolName, driverArgs, {
@@ -593,12 +615,21 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
       leases.releaseNativeLeaseIfOwned(params.jobId)
     }
 
-    if (driverRes.errorCode === 'SESSION_EXPIRED' || driverRes.errorCode === 'DAEMON_GENERATION_MISMATCH') {
-      ctx.sessionExpired = true
+    const sessionExpired = driverRes.errorCode === 'SESSION_EXPIRED' || driverRes.errorCode === 'DAEMON_GENERATION_MISMATCH'
+    const permissionLost = !driverRes.ok && isRuntimeTccPermissionError(driverRes.errorCode, driverRes.rawText)
+    if (mobileApproval && (sessionExpired || permissionLost)) {
+      const detail = '原桌面会话或系统权限已失效，请在原主机核对本次操作。'
+      mobileApproval.settle(false, detail)
+      params.traceHooks?.onApprovalState?.({ kind: 'single_foreground', state: 'invalidated', label: '已失效', detail })
+    } else if (mobileApproval && driverRes.ok && !driverRes.isError) {
+      const detail = '主机已核实并批准本次切前台，原操作已返回。'
+      mobileApproval.settle(true, detail)
+      params.traceHooks?.onApprovalState?.({ kind: 'single_foreground', state: 'approved', label: '已批准', detail })
     }
+    if (sessionExpired) ctx.sessionExpired = true
 
     // FR-03.1 (secondary path): Clean-close & release all leases on runtime macOS TCC permission revocation (zero deadlock!)
-    if (!driverRes.ok && isRuntimeTccPermissionError(driverRes.errorCode, driverRes.rawText)) {
+    if (permissionLost) {
       const reason = `运行期检测到 macOS 系统权限（辅助功能/屏幕录制）缺失或被撤销：${driverRes.rawText.slice(0, 200)}。已安全收尾当前轮次并释放全部租约与受控浏览器，请在空闲态完成系统授权（嵌入式模式同步热重启换代）后开启新轮次。`
       ctx.revoked = true
       await releaseBrowserAndLeases()

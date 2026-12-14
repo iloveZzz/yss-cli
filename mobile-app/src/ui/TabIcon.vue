@@ -32,14 +32,7 @@ defineProps<{ index: number; active?: boolean }>()
       />
     </g>
     <g v-else-if="index === 2">
-      <circle cx="14" cy="14" r="10.7" :fill="active ? 'currentColor' : 'none'" />
-      <path
-        d="m19.8 8.2-3.6 8-8 3.6 3.6-8Z"
-        stroke-width="1.2"
-        :stroke="active ? 'var(--inverse)' : 'currentColor'"
-        :fill="active ? 'var(--inverse)' : 'currentColor'"
-      />
-      <circle cx="14" cy="14" r="1.2" stroke="none" :fill="active ? 'currentColor' : 'var(--inverse)'" />
+      <path d="m3 7 2 2 4-5m4 3h11M3 15l2 2 4-5m4 3h11M3 23l2 2 4-5m4 3h11" />
     </g>
     <g v-else>
       <path

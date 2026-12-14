@@ -27,6 +27,7 @@ export const pushCategoriesSchema = wireObject({
 })
 
 export const mobilePushBridgeConfigSchema = wireObject({
+  mode:z.enum(['off','official','self']).optional(),
   apnsGatewayUrl: optionalHttpUrl.optional(),
   apnsGatewayToken: z.string().trim().max(256).optional(),
   fcmGatewayUrl: optionalHttpUrl.optional(),
@@ -38,18 +39,29 @@ export const mobilePushBridgeConfigSchema = wireObject({
 
 export const mobileHostConfigPatchSchema = wireObject({
   hostAlias: z.string().trim().min(1).max(60).optional(),
+  relayMode: z.enum(['public', 'custom', 'off']).optional(),
   relayUrl: optionalWsUrl.optional(),
   relayToken: z.string().trim().max(256).optional(),
   directUrl: optionalWsUrl.optional(),
   directListenEnabled: z.boolean().optional(),
+  privateNetworkId: z.string().trim().max(80).optional(),
   directBindHost: z.string().trim().max(128).optional(),
   directPort: z.number().int().min(0).max(65535).optional(),
   pushBridge: mobilePushBridgeConfigSchema.optional(),
 })
 
 export const mobilePairingGenerateSchema = wireObject({
+  repairDeviceId: z.string().regex(/^[A-Za-z0-9_.:-]{8,64}$/).optional(),
   ttlSeconds: z.number().int().min(30).max(120).optional(),
 })
+
+export const mobilePairingDecisionSchema = wireObject({
+  inviteId: z.string().regex(/^[a-f0-9]{32}$/),
+  action: z.enum(['approve', 'reject', 'cancel']),
+  requestId: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+  wordsConfirmed: z.literal(true).optional(),
+})
+export type MobilePairingDecision = z.infer<typeof mobilePairingDecisionSchema>
 
 export const mobileDeviceGrantSchema = wireObject({
   highPrivilege: z.boolean(),
@@ -61,6 +73,11 @@ export const mobileDeviceRevokeSchema = wireObject({
 })
 
 export const mobileSelfPushRegisterSchema = wireObject({
+  service:z.string().length(64).optional(),
+  signature:z.string().max(64).optional(),
+  generation:z.string().length(32).optional(),
+  permission:z.enum(['allowed','denied','unknown']).optional(),
+  registration:z.enum(['registered','failed','unknown']).optional(),
   pushToken: z.string().trim().max(512),
   pushChannel: z.enum(['apns', 'fcm', 'none']),
   categories: pushCategoriesSchema.optional(),
@@ -71,6 +88,8 @@ export const mobileUnconsumedSteersAckSchema = wireObject({
 })
 
 export const activeTurnGuideSchema = wireObject({
+  matterId: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+  confirmedMatterVersion: z.number().int().positive().optional(),
   mode: z.enum(['steer', 'queue', 'interrupt']),
   text: z.string().trim().min(1).max(2000),
   requestId: z.string().trim().min(4).max(128),

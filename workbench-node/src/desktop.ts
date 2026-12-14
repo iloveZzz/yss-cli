@@ -1,4 +1,3 @@
-import { spawn, type ChildProcess } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -6,13 +5,15 @@ import { app, BrowserWindow, desktopCapturer, dialog, Menu, nativeImage, screen,
 import { z } from 'zod'
 import { browserLink, call, connect } from './client.js'
 import { localPath, rememberedSelection, type Selection } from './entrypoints/desktop/desktop-selection.js'
-import { applyDevUiOrigin, createDevMenu, isDevToolsEnabled, resolveDevUiOrigin, shouldInheritDevStdio } from './entrypoints/desktop/dev-mode.js'
+import { applyDevUiOrigin, createDevMenu, isDevToolsEnabled, resolveDevUiOrigin } from './entrypoints/desktop/dev-mode.js'
 import { CuaEmbeddedHost, inspectMacDesktopSigning, readSavedCuaPreferredMode } from './entrypoints/desktop/cua-embedded-host.js'
 import { createCuaPermissionGuide, type GuideCuaStatusSnapshot, type GuidePermissionStep } from './entrypoints/desktop/cua-permission-guide.js'
 import { createMenuBarPanel, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
 import { confirmExplicitDesktopQuit, handleMainWindowCloseToTray } from './entrypoints/desktop/tray-keepalive.js'
 import { detectInstalledProjectApps, openDirectoryInApp, registerProjectDirectoryPicker } from './entrypoints/desktop/project-open.js'
 import { createDesktopEmbeddedBrowserHost, parseSessionPort, registerEmbeddedBrowserWindowIpc } from './entrypoints/desktop/embedded-browser/desktop-ipc.js'
+import { launchService } from './entrypoints/desktop/launch-service.js'
+import { DesktopServiceManager, serviceCommand, type ManagedConnection } from './entrypoints/desktop/service-manager.js'
 import { missing, publishPrivateFile, readLocal } from './kernel/app-paths.js'
 import { type SessionInfo, WorkbenchError } from './protocol.js'
 import { menuBarOverviewResponse, type MenuBarScope } from './protocol/menu-bar.js'
@@ -52,7 +53,7 @@ function resources() {
   }
 }
 
-type Connection = { session: SessionInfo, child?: ChildProcess }
+type Connection = ManagedConnection
 let embeddedCuaHost: CuaEmbeddedHost | null = null
 const embeddedBrowserHost = createDesktopEmbeddedBrowserHost(() => window)
 
@@ -62,6 +63,24 @@ function resolveBundledCuaBinary(): string | undefined {
     return join(process.resourcesPath, 'cua-driver', binName)
   }
   return process.env.YSS_CUA_EMBEDDED_BINARY?.trim() || undefined
+}
+
+function prepareEmbeddedHost(dataDir: string) {
+  if (!embeddedCuaHost) {
+    const signing = inspectMacDesktopSigning(process.execPath, app.isPackaged, process.env)
+    embeddedCuaHost = new CuaEmbeddedHost({
+      binaryPath: resolveBundledCuaBinary(),
+      expectedBundleId: signing.bundleId,
+      isAdhocSigned: signing.isAdhocSigned,
+    })
+  }
+  if (embeddedCuaHost.available && !hiddenAtLogin) {
+    const effectiveMode = readSavedCuaPreferredMode(dataDir) ?? embeddedCuaHost.defaultMode
+    if (effectiveMode === 'embedded') {
+      embeddedCuaHost.ensureStarted(dataDir)
+    }
+  }
+  return embeddedCuaHost.buildWorkbenchEnv()
 }
 
 async function launch({ directory, initialize, databaseId }: Selection): Promise<Connection> {
@@ -83,120 +102,8 @@ async function launch({ directory, initialize, databaseId }: Selection): Promise
   const current = await connect(dataDir)
   if (current) return { session: check(current) }
   const { runtime, assets } = resources()
-  if (!embeddedCuaHost) {
-    const signing = inspectMacDesktopSigning(process.execPath, app.isPackaged, process.env)
-    embeddedCuaHost = new CuaEmbeddedHost({
-      binaryPath: resolveBundledCuaBinary(),
-      expectedBundleId: signing.bundleId,
-      isAdhocSigned: signing.isAdhocSigned,
-    })
-  }
-  if (embeddedCuaHost.available) {
-    const effectiveMode = readSavedCuaPreferredMode(dataDir) ?? embeddedCuaHost.defaultMode
-    if (effectiveMode === 'embedded') {
-      embeddedCuaHost.ensureStarted(dataDir)
-    }
-  }
-  const environment = {
-    ...process.env,
-    ...embeddedCuaHost.buildWorkbenchEnv(),
-  }
-  delete environment.NODE_OPTIONS
-  delete environment.NODE_PATH
-  delete environment.ELECTRON_RUN_AS_NODE
-  const args = [
-    join(app.getAppPath(), 'dist', 'cli.js'), 'serve', '--data-dir', dataDir, '--assets', assets, '--source-kind', 'desktop', '--parent-stream',
-  ]
-  if (initialize) args.push('--initialize')
-  if (databaseId) args.push('--expect-database', databaseId)
-  const child = spawn(runtime, args, { stdio: ['pipe', 'pipe', shouldInheritDevStdio(app.isPackaged) ? 'inherit' : 'ignore'], windowsHide: true, env: environment })
-  let failure: Error | undefined
-  let output = ''
-  let pendingLine = ''
-  let closed = false
-  let readySignalResolve: (() => void) | undefined
-  let readyEventSeen = false
-  let exitSignalResolve: (() => void) | undefined
-  const readySignal = new Promise<void>(resolve => { readySignalResolve = resolve })
-  const exitSignal = new Promise<void>(resolve => { exitSignalResolve = resolve })
-
-  child.on('error', error => {
-    failure = error
-    exitSignalResolve?.()
-  })
-  child.stdin?.on('error', () => {})
-  child.once('close', () => {
-    closed = true
-    exitSignalResolve?.()
-  })
-  child.stdout?.setEncoding('utf8').on('data', part => {
-    if (output.length < 8192) output += part
-    pendingLine += part
-    const lines = pendingLine.split('\n')
-    pendingLine = lines.pop() ?? ''
-    for (const rawLine of lines) {
-      const trimmed = rawLine.trim()
-      if (!trimmed.startsWith('{')) continue
-      try {
-        const envelope = JSON.parse(trimmed) as { command?: unknown, status?: unknown }
-        if (envelope.command === 'workbench.serve' && envelope.status === 'ok') {
-          readyEventSeen = true
-          readySignalResolve?.()
-        }
-      } catch {
-        // Ignore non-JSON or noisy stdout lines without breaking launch readiness (FR-09).
-      }
-    }
-  })
-
-  const parseChildFailure = (): { locked: boolean, message?: string } => {
-    const lines = output.trim().split('\n').reverse()
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed.startsWith('{')) continue
-      try {
-        const parsed = JSON.parse(trimmed) as { error?: { code?: unknown, message?: unknown } }
-        if (parsed.error?.code === 'LOCKED') return { locked: true }
-        if (typeof parsed.error?.message === 'string') return { locked: false, message: parsed.error.message }
-      } catch {
-        // Keep scanning for a structured error envelope.
-      }
-    }
-    return { locked: false }
-  }
-
-  try {
-    // Event-driven readiness wait (FR-09): immediately verify via HMAC challenge once
-    // `workbench.serve` emits its ready envelope, instead of fixed-interval blind polling.
-    const deadline = performance.now() + 7_500
-    await Promise.race([readySignal, exitSignal, wait(7_500)])
-    while (performance.now() < deadline) {
-      if (failure) throw failure
-      const found = await connect(dataDir)
-      const session = found && check(found)
-      if (session) {
-        if (child.pid === session.pid) return { session, child }
-        child.stdin?.end()
-        return { session }
-      }
-      if (closed) {
-        const parsed = parseChildFailure()
-        // Concurrent launcher holds the OS lock and may still be publishing its session file.
-        if (!parsed.locked) {
-          throw new Error(parsed.message ?? '随包服务已退出，请核对安装和数据目录。')
-        }
-      } else if (!readyEventSeen) {
-        await Promise.race([readySignal, exitSignal, wait(150)])
-        continue
-      }
-      await wait(75)
-    }
-    throw new Error('未能核对随包服务是否就绪。')
-  } catch (error) {
-    child.stdin?.end()
-    if (!closed) child.kill()
-    throw error
-  }
+  return launchService({ directory, initialize, databaseId }, { runtime, assets },
+    prepareEmbeddedHost(dataDir), check, serviceManager?.manager)
 }
 
 function settingsFile() {
@@ -215,6 +122,7 @@ function initialDirectory(): Selection {
 }
 
 let current: Connection | undefined
+let pendingSelection: Selection | undefined
 let window: BrowserWindow | undefined
 let tray: Tray | undefined
 let menuBar: ReturnType<typeof createMenuBarPanel> | undefined
@@ -268,6 +176,10 @@ async function showWindow(session: SessionInfo, route?: string) {
   }
   if (window && !window.isDestroyed()) {
     await window.loadURL(link)
+    if (current?.session.instanceId === session.instanceId && route === undefined && pendingRelaunchRoute) {
+      window.webContents.send('yss:desktop-spec-navigation', pendingRelaunchRoute)
+      pendingRelaunchRoute = undefined
+    }
     window.show()
     window.focus()
     return
@@ -432,6 +344,55 @@ async function showWindow(session: SessionInfo, route?: string) {
     await cuaGuide.open(step)
     return { ok: true }
   })
+  const isWorkbenchFrame = (frame: Electron.WebFrameMain | null) =>
+    !!frame && isAuthorizedFrame(frame) && /^\/(?:index\.html)?$/.test(new URL(frame.url).pathname)
+  created.webContents.ipc.handle('yss:desktop-mobile-admin', async (event, path: unknown, body?: unknown) => {
+    const selected = current
+    if (!isWorkbenchFrame(event.senderFrame) || !selected || quitting || quitPrompt ||
+        selected.service?.mode === 'stopped' || typeof path !== 'string') {
+      throw new Error('当前无法从此窗口管理移动设备。')
+    }
+    const allowed = body === undefined
+      ? /^\/api\/mobile\/admin\/(?:marks|status|pairing-status|audit(?:\?limit=(?:[1-9]\d?|1\d\d|200))?)$/.test(path)
+      : /^\/api\/mobile\/admin\/(?:marks|config|pairing-code|pairing-decision|push-test|devices\/[0-9a-f]{32}\/(?:grant|revoke))$/.test(path)
+    if (!allowed) throw new Error('不支持的移动设备管理请求。')
+    const session = await reconnectSelected(selected)
+    if (!isWorkbenchFrame(event.senderFrame) || quitting || quitPrompt || (connecting && body !== undefined)) {
+      throw new Error('工作台连接变化，请重新核对。')
+    }
+    return call(session, path, body)
+  })
+  created.webContents.ipc.handle('yss:desktop-service', async (event, input: unknown) => {
+    const selected = current
+    if (!isWorkbenchFrame(event.senderFrame) || !serviceManager || !selected || quitting || quitPrompt) {
+      return { error: '当前无法从此窗口管理服务。' }
+    }
+    try {
+      const command = serviceCommand.parse(input)
+      if (connecting && command.action !== 'status') throw new Error('正在连接工作台，请稍后重试。')
+      if (command.action === 'tray') {
+        created.hide()
+        return {}
+      }
+      if (command.action === 'start') {
+        if (selected.service?.mode !== 'stopped') throw new Error('请先核对停服结果。')
+        void switchDirectory({ directory: selected.session.dataDir, databaseId: selected.session.databaseId }, true)
+        return {}
+      }
+      const view = await serviceManager.command(selected, command)
+      if (selected !== current || (connecting && command.action !== 'status')) throw new Error('工作台已切换，请重新核对。')
+      if (command.action === 'quit' && !('changed' in view) && view.mode !== 'unknown') {
+        quitting = true
+        app.quit()
+      } else if (view.mode === 'stopped') {
+        await embeddedBrowserHost.rpc.unbindCurrentSession()
+        selected.child?.stdin?.end()
+      }
+      return { view }
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : '未完成服务操作，请核对后重试。' }
+    }
+  })
   registerEmbeddedBrowserWindowIpc(created, embeddedBrowserHost.manager, isAuthorizedFrame)
   embeddedBrowserHost.manager.attachHostWindow(created, parseSessionPort(session))
   void embeddedBrowserHost.rpc.bindSession(session)
@@ -465,24 +426,37 @@ async function showWindow(session: SessionInfo, route?: string) {
   if (isDevToolsEnabled(app.isPackaged)) created.webContents.openDevTools({ mode: 'detach' })
 }
 
-async function switchDirectory(selection: Selection) {
-  if (connecting || quitting) return
+async function switchDirectory(selection: Selection, confirmedStart = false) {
+  if (connecting || quitting || quitPrompt || serviceManager?.busy) return
   connecting = true
   let next: Connection | undefined
   const before = current
   try {
+    if (serviceManager && !confirmedStart && !(await serviceManager.allowLaunch(selection))) {
+      if (!before) pendingSelection = selection
+      return
+    }
+    if (serviceManager && before && before.session.dataDir !== selection.directory && before.service?.mode !== 'stopped') {
+      const result = await serviceManager.confirmNative(before, 'switch')
+      if (result === 'tray') window?.hide()
+      if (result !== 'confirmed') return
+    }
     next = await launch(selection)
     if (quitting) {
       next.child?.stdin?.end()
       return
     }
-    if (before?.session.instanceId === next.session.instanceId && before.child) next.child = before.child
+    if (before?.session.instanceId === next.session.instanceId) next = before
+    else await serviceManager?.initialize(next)
     if (before && before.session.instanceId !== next.session.instanceId) {
       await embeddedBrowserHost.rpc.unbindCurrentSession()
       embeddedBrowserHost.manager.resetForInstanceSwitch(parseSessionPort(next.session))
     }
+    if (!hiddenAtLogin && !next.child && next.service?.mode === 'daemon') prepareEmbeddedHost(next.session.dataDir)
+    if (confirmedStart && before?.service?.mode === 'stopped') pendingRelaunchRoute = '/settings?section=mobile'
     current = next
-    void embeddedBrowserHost.rpc.bindSession(next.session)
+    pendingSelection = undefined
+    if (!hiddenAtLogin) void embeddedBrowserHost.rpc.bindSession(next.session)
     if (!hiddenAtLogin) {
       if (before?.session.instanceId === next.session.instanceId && window && !window.isDestroyed()) {
         window.show()
@@ -496,7 +470,8 @@ async function switchDirectory(selection: Selection) {
   } catch (error) {
     if (next?.session.instanceId !== before?.session.instanceId) next?.child?.stdin?.end()
     current = before
-    if (before) {
+    if (confirmedStart) pendingRelaunchRoute = undefined
+    if (before && before.service?.mode !== 'stopped') {
       embeddedBrowserHost.manager.attachHostWindow(window && !window.isDestroyed() ? window : null, parseSessionPort(before.session))
       void embeddedBrowserHost.rpc.bindSession(before.session)
       if (window && !window.isDestroyed()) await showWindow(before.session).catch(() => {})
@@ -517,7 +492,13 @@ async function choose() {
 
 function openCurrent() {
   hiddenAtLogin = false
+  if (current?.service?.mode === 'stopped' && window && !window.isDestroyed() && !window.webContents.isCrashed()) {
+    window.show()
+    window.focus()
+    return
+  }
   if (current) void switchDirectory({ directory: current.session.dataDir, databaseId: current.session.databaseId })
+  else if (pendingSelection) void switchDirectory(pendingSelection)
   else void choose()
 }
 
@@ -536,7 +517,8 @@ async function diagnose(settings = false) {
   if (selected) {
     try {
       const session = await reconnectSelected(selected)
-      const source = session.pid === selected.child?.pid ? '桌面随包服务' : '其他入口启动的本机服务'
+      const source = selected.service?.mode === 'daemon' ? '本机受管常驻服务' :
+        session.pid === selected.child?.pid || selected.service?.mode === 'desktop' ? '随桌面运行' : '其他入口启动的本机服务'
       detail = [`数据目录  ${session.dataDir}`, `工作台版本  ${session.version}`,
         `服务来源  ${source}`, `实例  ${session.instanceId}`].join('\n')
     } catch {
@@ -556,22 +538,28 @@ async function openBrowser() {
   if (selected === current) await shell.openExternal(link)
 }
 
-async function requestQuit() {
-  if (quitPrompt || quitting) return
+async function requestQuit(relaunch = false) {
+  if (quitPrompt || quitting || connecting) return
   quitPrompt = true
   const selected = current
   try {
-    const confirmed = await confirmExplicitDesktopQuit({
+    if (selected && serviceManager) {
+      const result = await serviceManager.confirmNative(selected, relaunch ? 'restart' : 'quit')
+      if (result === 'tray') window?.hide()
+      if (result !== 'confirmed') return
+    } else if (!await confirmExplicitDesktopQuit({
       hasActiveEmbeddedRounds: embeddedBrowserHost.manager.hasActiveControlledRounds(),
       ownsBackendChild: Boolean(selected?.child),
-    })
-    if (confirmed) {
-      if (current !== selected || connecting) {
-        dialog.showErrorBox('工作台连接已变化', '请核对当前连接后重试。')
-      } else {
-        app.quit()
-      }
+    })) return
+    if (current !== selected || connecting) throw new Error('工作台连接已变化，请重新核对。')
+    if (relaunch) {
+      const args = process.argv.slice(1).filter((arg, idx, list) => arg !== '--open-route' && list[idx - 1] !== '--open-route')
+      app.relaunch({ args: [...args, '--open-route', '/settings?section=cua'] })
     }
+    quitting = true
+    app.quit()
+  } catch (error) {
+    dialog.showErrorBox('未退出工作台', error instanceof Error ? error.message : '请先退托盘并核对服务。')
   } finally {
     quitPrompt = false
   }
@@ -598,7 +586,8 @@ async function menuBarSnapshot(fresh: boolean) {
       projects,
       mergeRequests,
       serviceVersion: session.version,
-      connection: selected.child?.pid === session.pid ? 'owned' : 'external',
+      connection: selected.service?.mode === 'daemon' ? 'resident' :
+        selected.service?.mode === 'desktop' || selected.child?.pid === session.pid ? 'owned' : 'external',
       ...(runtimeHealth ? { runtimeHealth } : {}),
       ...(healthMessage ? { message: healthMessage } : {}),
     }
@@ -684,16 +673,7 @@ function nativeControls() {
         return { ok: false, message: err instanceof Error ? err.message : String(err) }
       }
     },
-    onRelaunch: () => {
-      const nextArgs = process.argv.slice(1).filter((arg, idx, list) => arg !== '--open-route' && list[idx - 1] !== '--open-route')
-      nextArgs.push('--open-route', '/settings?section=cua')
-      quitting = true
-      cuaGuide?.destroy()
-      current?.child?.stdin?.end()
-      embeddedCuaHost?.stop()
-      app.relaunch({ args: nextArgs })
-      app.exit(0)
-    },
+    onRelaunch: () => { void requestQuit(true) },
     onStatusChanged: () => {
       if (window && !window.isDestroyed()) {
         window.webContents.send('yss:desktop-cua-status-changed')
@@ -710,7 +690,7 @@ function nativeControls() {
   const quit: MenuItemConstructorOptions = { label: '退出…', accelerator: 'CmdOrCtrl+Q', click: () => { void requestQuit() } }
   const overview: MenuItemConstructorOptions = { label: '菜单栏概览', click: () => menuBar?.show(tray?.getBounds()) }
   const settings: MenuItemConstructorOptions = { label: '桌面设置', click: () => { void diagnose(true) } }
-  const login: MenuItemConstructorOptions[] = app.isPackaged && !profile && (process.platform === 'darwin' || process.platform === 'win32')
+  const login: MenuItemConstructorOptions[] = app.isPackaged && !profile && process.platform === 'win32'
     ? [{
         label: '登录时启动', type: 'checkbox',
         checked: app.getLoginItemSettings({ args: ['--hidden-at-login'] }).openAtLogin,
@@ -724,7 +704,11 @@ function nativeControls() {
     { label: 'YSS 工作台', submenu: [show, pick, info, browser, ...login, { type: 'separator' }, quit] },
     { role: 'editMenu' },
     ...createDevMenu(app.isPackaged, () => window, openCurrent),
-    { role: 'windowMenu', label: '窗口', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { type: 'separator' }, overview] },
+    { role: 'windowMenu', label: '窗口', submenu: [
+      { role: 'minimize' }, { role: 'zoom' },
+      ...(app.isPackaged ? [{ label: '重新加载工作台页面', click: () => window?.webContents.reloadIgnoringCache() }] : []),
+      { type: 'separator' }, overview,
+    ] },
   ]))
   const asTemplate = process.platform === 'darwin'
   const icon = nativeImage.createFromPath(asTemplate ? join(panelAssets, 'menuBarTemplate.png') : appIcon)
@@ -749,14 +733,24 @@ function nativeControls() {
 const profile = argument('--user-data-dir')
 if (profile) app.setPath('userData', localPath(profile))
 
+const serviceManager = process.platform === 'darwin' ? new DesktopServiceManager(
+  !!profile, () => embeddedBrowserHost.manager.controlledJobs(),
+  () => { if (window && !window.isDestroyed()) window.webContents.send('yss:desktop-service-changed') },
+) : undefined
+
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.on('second-instance', openCurrent)
   app.on('window-all-closed', () => {})
-  app.on('activate', () => { if (current && !connecting && !quitPrompt && !menuBar?.isOpen()) openCurrent() })
+  app.on('activate', () => { if ((current || pendingSelection) && !connecting && !quitPrompt && !menuBar?.isOpen()) openCurrent() })
   let cleanupDone = false
   app.on('before-quit', (event) => {
+    if (serviceManager && current && !quitting) {
+      event.preventDefault()
+      void requestQuit()
+      return
+    }
     quitting = true
     if (!cleanupDone) {
       event.preventDefault()
@@ -775,7 +769,18 @@ if (!app.requestSingleInstanceLock()) {
     platformCheck()
     nativeControls()
     try {
-      await switchDirectory(initialDirectory())
+      const login = serviceManager?.loginSelection()
+      if (login) hiddenAtLogin = true
+      await switchDirectory(login ?? initialDirectory(), !!login)
+      if (login && current?.service?.mode === 'daemon') {
+        quitting = true
+        app.quit()
+        return
+      }
+      if (login) dialog.showErrorBox('登录恢复未完成', '无法核实独立服务，请从托盘核对工作台。')
+      if (serviceManager) setInterval(() => {
+        if (current && !quitting && !connecting && !quitPrompt) void serviceManager.checkWaiting(current)
+      }, 2000).unref()
     } catch (error) {
       dialog.showErrorBox('无法打开 YSS 工作台', error instanceof Error ? error.message : '请核对原工作台目录。')
     }

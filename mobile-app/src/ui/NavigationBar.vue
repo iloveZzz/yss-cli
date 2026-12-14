@@ -18,11 +18,9 @@ let observer: ResizeObserver | undefined
 function updateSpace() {
   const el = bar.value
   const phone = el?.closest<HTMLElement>('.phone')
+  // WKWebView can update the safe area after mount without resizing the bar.
   if (el?.offsetHeight && phone)
-    phone.style.setProperty(
-      '--occupied',
-      Math.ceil(phone.getBoundingClientRect().bottom - el.getBoundingClientRect().top) + 'px',
-    )
+    phone.style.setProperty('--nav-height', Math.ceil(el.getBoundingClientRect().height) + 'px')
 }
 function reveal(event: FocusEvent) {
   const node = event.target

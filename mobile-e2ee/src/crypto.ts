@@ -223,7 +223,29 @@ async function importX25519PrivateKey(pkcs8B64Url: string): Promise<CryptoKey> {
   return getSubtle().importKey('pkcs8', toArrayBuffer(pkcs8), { name: 'X25519' }, false, ['deriveBits'])
 }
 
-async function deriveX25519Bits(privateKeyPkcs8B64Url: string, publicKeyRawB64Url: string): Promise<Uint8Array> {
+export async function pushBindingProof(
+  priv: string,
+  host: string,
+  token: string,
+  c: { challenge: string; ephemeral: string; mode: string; generation: string },
+) {
+  const secret = await deriveX25519Bits(priv, c.ephemeral)
+  const key = await getSubtle().importKey(
+    'raw',
+    toArrayBuffer(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  const digest = bytesToHex(await sha256Bytes(textEncoder.encode(token)))
+  const payload = JSON.stringify(['yss-push-device-v1', c.challenge, host, c.mode, c.generation, digest])
+  return bytesToBase64Url(new Uint8Array(await getSubtle().sign('HMAC', key, textEncoder.encode(payload))))
+}
+
+async function deriveX25519Bits(
+  privateKeyPkcs8B64Url: string,
+  publicKeyRawB64Url: string,
+): Promise<Uint8Array> {
   try {
     const [priv, pub] = await Promise.all([
       importX25519PrivateKey(privateKeyPkcs8B64Url),
@@ -236,8 +258,11 @@ async function deriveX25519Bits(privateKeyPkcs8B64Url: string, publicKeyRawB64Ur
     const der = base64UrlToBytes(privateKeyPkcs8B64Url)
     try {
       const peer = base64UrlToBytes(publicKeyRawB64Url)
-      if (peer.length !== 32 || der.length !== keyHeader.length + 32 ||
-          !constantTimeEqual(der.subarray(0, keyHeader.length), keyHeader)) {
+      if (
+        peer.length !== 32 ||
+        der.length !== keyHeader.length + 32 ||
+        !constantTimeEqual(der.subarray(0, keyHeader.length), keyHeader)
+      ) {
         throw new E2eeProtocolError('INVALID_KEY', 'X25519 密钥格式无效。')
       }
       const { x25519 } = await import('@noble/curves/ed25519.js')
@@ -296,13 +321,19 @@ export async function sealToPublicKey(
   const subtle = getSubtle()
   const eph = await generateX25519KeyPair()
   const shared = await deriveX25519Bits(eph.privateKeyPkcs8B64Url, recipientPublicKeyRawB64Url)
-  const salt = await sha256Bytes(concatBytes(base64UrlToBytes(eph.publicKeyRawB64Url), base64UrlToBytes(recipientPublicKeyRawB64Url)))
+  const salt = await sha256Bytes(
+    concatBytes(base64UrlToBytes(eph.publicKeyRawB64Url), base64UrlToBytes(recipientPublicKeyRawB64Url)),
+  )
   const key = await hkdfExpandKey(shared, salt, `yss-mobile-seal-v1|${aadContext}`, 'AES-GCM')
   const iv = randomBytes(12)
   const ptBytes = textEncoder.encode(JSON.stringify(plaintext))
   const aad = textEncoder.encode(`yss-mobile-seal-v1|${aadContext}|${eph.publicKeyRawB64Url}`)
   const ct = new Uint8Array(
-    await subtle.encrypt({ name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: toArrayBuffer(aad) }, key, toArrayBuffer(ptBytes)),
+    await subtle.encrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: toArrayBuffer(aad) },
+      key,
+      toArrayBuffer(ptBytes),
+    ),
   )
   return {
     v: E2EE_PROTOCOL_VERSION,
@@ -323,14 +354,20 @@ export async function openSealedBox<T = unknown>(
   }
   const subtle = getSubtle()
   const shared = await deriveX25519Bits(recipientPrivateKeyPkcs8B64Url, box.epk)
-  const salt = await sha256Bytes(concatBytes(base64UrlToBytes(box.epk), base64UrlToBytes(recipientPublicKeyRawB64Url)))
+  const salt = await sha256Bytes(
+    concatBytes(base64UrlToBytes(box.epk), base64UrlToBytes(recipientPublicKeyRawB64Url)),
+  )
   const key = await hkdfExpandKey(shared, salt, `yss-mobile-seal-v1|${aadContext}`, 'AES-GCM')
   const iv = base64UrlToBytes(box.iv)
   const ct = base64UrlToBytes(box.ct)
   const aad = textEncoder.encode(`yss-mobile-seal-v1|${aadContext}|${box.epk}`)
   try {
     const pt = new Uint8Array(
-      await subtle.decrypt({ name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: toArrayBuffer(aad) }, key, toArrayBuffer(ct)),
+      await subtle.decrypt(
+        { name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: toArrayBuffer(aad) },
+        key,
+        toArrayBuffer(ct),
+      ),
     )
     return JSON.parse(textDecoder.decode(pt)) as T
   } catch {
@@ -392,9 +429,24 @@ export class E2eeSessionCipher {
     const transcriptHashHex = bytesToHex(transcriptHash)
 
     const [c2hKey, h2cKey, authKey] = await Promise.all([
-      hkdfExpandKey(ikm, transcriptHash, `c2h|${params.hostId}|${params.deviceId}|${params.sessionId}`, 'AES-GCM'),
-      hkdfExpandKey(ikm, transcriptHash, `h2c|${params.hostId}|${params.deviceId}|${params.sessionId}`, 'AES-GCM'),
-      hkdfExpandKey(ikm, transcriptHash, `auth|${params.hostId}|${params.deviceId}|${params.sessionId}`, 'HMAC'),
+      hkdfExpandKey(
+        ikm,
+        transcriptHash,
+        `c2h|${params.hostId}|${params.deviceId}|${params.sessionId}`,
+        'AES-GCM',
+      ),
+      hkdfExpandKey(
+        ikm,
+        transcriptHash,
+        `h2c|${params.hostId}|${params.deviceId}|${params.sessionId}`,
+        'AES-GCM',
+      ),
+      hkdfExpandKey(
+        ikm,
+        transcriptHash,
+        `auth|${params.hostId}|${params.deviceId}|${params.sessionId}`,
+        'HMAC',
+      ),
     ])
     const sendKey = params.role === 'mobile' ? c2hKey : h2cKey
     const recvKey = params.role === 'mobile' ? h2cKey : c2hKey
@@ -410,7 +462,9 @@ export class E2eeSessionCipher {
     )
   }
 
-  async computeHandshakeProof(label: 'host-ack' | 'mobile-confirm'): Promise<string> {
+  async computeHandshakeProof(
+    label: 'code-words' | 'host-ack' | 'mobile-confirm' | 'host-revoked',
+  ): Promise<string> {
     const sig = await getSubtle().sign(
       'HMAC',
       this.authKey,
@@ -419,7 +473,10 @@ export class E2eeSessionCipher {
     return bytesToBase64Url(new Uint8Array(sig))
   }
 
-  async verifyHandshakeProof(label: 'host-ack' | 'mobile-confirm', proofB64Url: string): Promise<boolean> {
+  async verifyHandshakeProof(
+    label: 'host-ack' | 'mobile-confirm' | 'host-revoked',
+    proofB64Url: string,
+  ): Promise<boolean> {
     try {
       const expected = base64UrlToBytes(await this.computeHandshakeProof(label))
       const actual = base64UrlToBytes(proofB64Url)
@@ -435,7 +492,19 @@ export class E2eeSessionCipher {
     )
   }
 
-  async encrypt(payload: unknown): Promise<EncryptedEnvelope> {
+  // AES-GCM completions may arrive out of order. Keep wire order equal to sequence order.
+  private sending = Promise.resolve()
+
+  encrypt(payload: unknown): Promise<EncryptedEnvelope> {
+    const pending = this.sending.then(() => this.encryptNext(payload))
+    this.sending = pending.then(
+      () => undefined,
+      () => undefined,
+    )
+    return pending
+  }
+
+  private async encryptNext(payload: unknown): Promise<EncryptedEnvelope> {
     this.sendSeq += 1
     const seq = this.sendSeq
     const dir: TunnelDirection = this.role === 'mobile' ? 'c2h' : 'h2c'

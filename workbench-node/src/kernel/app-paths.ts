@@ -178,7 +178,7 @@ function readLimited(fd: number, limit: number): Buffer {
   return bytes.subarray(0, count)
 }
 
-export function acquireDirectoryLock(directory: string): { assertHeld: () => void, close: () => void } {
+export function acquireDirectoryLock(directory: string) {
   const native = require('../../build/Release/workbench_lock.node') as { tryLock(fd: number): boolean }
   const path = join(directory, 'lock')
   const identity = lstatSync(directory, { bigint: true })
@@ -223,7 +223,7 @@ export function acquireDirectoryLock(directory: string): { assertHeld: () => voi
     if (!lockMagic.equals(readLimited(fd, 64))) {
       throw new WorkbenchError('UNSAFE_PATH', '无法识别工作台锁文件。')
     }
-    return { assertHeld, close }
+    return { assertHeld, close, inheritedFD: () => { assertHeld(); return fd } }
   } catch (cause) {
     close()
     throw cause

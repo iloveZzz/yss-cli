@@ -36,20 +36,6 @@ body,
   font-size: 1.625rem;
   font-weight: 700;
 }
-.feedback {
-  position: absolute;
-  inset: calc(env(safe-area-inset-top) + 62px) 12px auto;
-  z-index: 5;
-  max-height: calc(var(--viewport, 100vh) * 0.26);
-  overflow: auto;
-  min-height: 48px;
-  border-radius: 16px;
-  background: var(--ink);
-  color: var(--panel);
-  text-align: left;
-  padding: 12px 16px;
-  box-shadow: var(--shade);
-}
 .filter-wrap {
   overflow-x: auto;
   scrollbar-width: none;
@@ -158,6 +144,34 @@ summary::after {
 details[open] > summary::after {
   content: '−';
 }
+/* Only standalone disclosure cards own a full-height summary row. */
+.content > details.box {
+  padding-block: 0;
+  border-radius: 18px;
+}
+.content > details.box[open] {
+  padding-bottom: 16px;
+}
+.content > details.box > summary {
+  min-height: 52px;
+  padding-block: 10px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.content > details.box > summary::after {
+  content: '';
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-right: 3px;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.content > details.box[open] > summary::after {
+  border-color: var(--accent);
+  transform: translateY(2px) rotate(225deg);
+}
 @keyframes spin {
   to {
     transform: rotate(360deg);
@@ -215,6 +229,13 @@ details[open] > summary::after {
 }
 .typing .native-panel {
   max-height: calc(var(--viewport) - 20px);
+}
+/* An answer editor owns the keyboard. Leave the draft mounted, out of the way. */
+.phone.ios.cockpit:has(.clarification :is(textarea, input, select):focus) .dock {
+  display: none;
+}
+.clarification :is(input,textarea,select) {
+  scroll-margin-block: 12px;
 }
 .typing .dock {
   max-height: 42%;

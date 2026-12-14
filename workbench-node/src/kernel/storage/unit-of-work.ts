@@ -117,6 +117,8 @@ export class UnitOfWork {
       }
       const seen = new Set<string>()
       for (const m of mutations) {
+        // Personal marks, locators and subscriptions must not trigger a shared change feed.
+        if (m.kind === 'mobilePrivate') continue
         const mapped = mapMutationToRealtime(m)
         const dedupeKey = `${mapped.kind}:${mapped.detail.recordKind}:${mapped.detail.aggregateId}`
         if (seen.has(dedupeKey)) continue

@@ -28,6 +28,10 @@ extraResources:
     to: workbench-cua-guide
     filter: [cua-permission-guide.html, cua-permission-guide.css, cua-permission-guide.js, 64x64.png]
 mac:
+  extendInfo:
+    NSLocalNetworkUsageDescription: 在你选定的当前私网上，让 iPhone 发现临时配对邀请并安全连接本机。
+    NSBonjourServices:
+      - _yss-pair._tcp
   icon: icons/app-icon.icns
   minimumSystemVersion: '13.5'
   hardenedRuntime: true

@@ -46,6 +46,8 @@ import { registerProgressPilotRoutes } from '../transport/http/routes/progress-p
 import { registerOpenUiSettingsRoutes } from '../transport/http/routes/openui-settings.js'
 import { registerSpecPortfolioAnalysisRoutes } from '../transport/http/routes/spec-portfolio-analysis.js'
 import { registerBotTraceDiagnosisRoutes } from '../transport/http/routes/bot-trace-diagnosis.js'
+import { registerDesktopService, type DesktopOwner } from '../transport/http/routes/desktop-service.js'
+import { terminalJobStatus } from '../kernel/storage/history.js'
 import { registerSystemAndJobRoutes } from '../transport/http/routes/system-jobs.js'
 import { registerMobileRoutes } from '../transport/http/routes/mobile.js'
 import { registerTeamRoutes } from '../transport/http/routes/team.js'
@@ -66,6 +68,7 @@ export interface StartServerOptions {
   readonly progressPilot?: { readonly enabled: boolean; readonly generator?: PilotGenerator }
   readonly sourceKind?: InstanceSourceKind
   readonly hostMode?: 'desktop' | 'daemon'
+  readonly desktopOwner?: DesktopOwner
 }
 
 export async function startServer(
@@ -274,6 +277,21 @@ export async function startServer(
   registerGuiControlRoutes(app, ctx)
   registerPiRuntimeRoutes(app, ctx)
   registerMobileRoutes(app, ctx, mobilePush)
+  if (options.desktopOwner && options.sourceKind === 'desktop') {
+    const verifyStop = registerDesktopService(app, ctx, options.desktopOwner, async impact => {
+      const jobs = new Set(impact.tasks.map(item => item.jobId))
+      const cards = new Set(impact.tasks.filter(item => item.kind === 'card').map(item => item.id))
+      const devices = new Set(impact.devices.map(item => item.id))
+      store.restrictForShutdown((kind, id, payload) => {
+        if (kind === 'job') return jobs.has(id) || terminalJobStatus(String(payload.status))
+        if (kind === 'mobilePairedDevice') return devices.has(id) || payload.status !== 'active'
+        if (kind === 'botStructuredInput') return cards.has(id) || payload.status !== 'pending'
+        return true
+      })
+      return (await close()).ok
+    })
+    lifetime.add('desktop-stop-results', verifyStop)
+  }
   registerSystemAndJobRoutes(app, ctx, engineering)
   realtime.mountHttpRoutes(app)
 
@@ -336,7 +354,16 @@ export async function startServer(
       })
     })
     lifetime.add('http-server', async () => {
-      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+      await new Promise<void>((resolve, reject) => {
+        // Chromium can retain speculative sockets with no HTTP request. The
+        // writers and realtime streams have already drained by this point.
+        const cutoff = options.desktopOwner ? setTimeout(() => server.closeAllConnections(), 750) : undefined
+        server.close(error => {
+          clearTimeout(cutoff)
+          if (error) reject(error)
+          else resolve()
+        })
+      })
     })
 
     const boundPort = (server.address() as AddressInfo).port

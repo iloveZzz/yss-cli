@@ -12,6 +12,10 @@ export type QueuedNoteTargetKind = 'mandate' | 'conversation'
 export type QueuedNoteStatus = 'queued' | 'consumed' | 'readyToSend' | 'unconsumed_retained' | 'withdrawn'
 
 export interface StoredQueuedNote {
+  matterId?: string
+  assistantId?: string
+  originJobId?: string
+  expectedRuntime?: unknown
   id: string
   revision: number
   targetKind: QueuedNoteTargetKind
@@ -30,6 +34,10 @@ export interface StoredQueuedNote {
 }
 
 const enqueueNoteSchema = z.object({
+  matterId: opaqueId.optional(),
+  assistantId: opaqueId.optional(),
+  originJobId: opaqueId.optional(),
+  expectedRuntime: z.unknown().optional(),
   targetKind: z.enum(['mandate', 'conversation']),
   targetId: opaqueId,
   projectId: z.string().max(128).nullable().optional().default(null),
@@ -88,7 +96,7 @@ export class BotQueuedNotesService {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止向他人个人单聊写入队列补充说明。', 403)
     }
     const activeForTarget = this.allNotes().filter(
-      n => n.targetKind === input.targetKind && n.targetId === input.targetId &&
+      n => n.targetKind === input.targetKind && n.targetId === input.targetId && n.matterId===input.matterId && n.assistantId===input.assistantId &&
         (n.status === 'queued' || n.status === 'readyToSend' || n.status === 'unconsumed_retained'),
     )
     if (activeForTarget.length >= MAX_UNCONSUMED_QUEUED_NOTES) {
@@ -104,6 +112,7 @@ export class BotQueuedNotesService {
       revision: 1,
       targetKind: input.targetKind,
       targetId: input.targetId,
+      matterId:input.matterId, assistantId:input.assistantId, originJobId:input.originJobId, expectedRuntime:input.expectedRuntime,
       projectId: input.projectId,
       status: 'queued',
       content: input.content,
@@ -221,9 +230,9 @@ export class BotQueuedNotesService {
   }
 
   /** FR-04.3: Retain unconsumed notes when target freezes, terminates, revokes, suspends, pauses, or fails abnormally. */
-  retainUnconsumed(targetKind: QueuedNoteTargetKind, targetId: string, reason: string): StoredQueuedNote[] {
+  retainUnconsumed(targetKind: QueuedNoteTargetKind, targetId: string, reason: string, jobId?:string): StoredQueuedNote[] {
     const pending = this.allNotes().filter(
-      n => n.targetKind === targetKind && n.targetId === targetId && n.status === 'queued',
+      n => n.targetKind === targetKind && n.targetId === targetId && (!jobId || !n.originJobId || n.originJobId===jobId) && n.status === 'queued',
     )
     if (pending.length === 0) return []
     const now = new Date().toISOString()
@@ -256,19 +265,19 @@ export class BotQueuedNotesService {
    */
   onConversationRoundFinished(
     conversationId: string,
-    outcome: { succeeded: boolean, isHeartbeatRound?: boolean, reason?: string, prohibitAutoContinue?: boolean },
+    outcome: { jobId?:string, succeeded: boolean, isHeartbeatRound?: boolean, reason?: string, prohibitAutoContinue?: boolean },
   ): {
     action: 'none' | 'auto_continue_readonly' | 'ready_to_send' | 'retained'
     notes: StoredQueuedNote[]
     combinedPrompt: string | null
   } {
     const pending = this.allNotes().filter(
-      n => n.targetKind === 'conversation' && n.targetId === conversationId && n.status === 'queued',
+      n => n.targetKind === 'conversation' && n.targetId === conversationId && (!n.originJobId || n.originJobId===outcome.jobId) && n.status === 'queued',
     )
     if (pending.length === 0) return { action: 'none', notes: [], combinedPrompt: null }
 
     if (!outcome.succeeded) {
-      const retained = this.retainUnconsumed('conversation', conversationId, outcome.reason || 'round_stopped_or_failed')
+      const retained = this.retainUnconsumed('conversation', conversationId, outcome.reason || 'round_stopped_or_failed',outcome.jobId)
       return { action: 'retained', notes: retained, combinedPrompt: null }
     }
 
@@ -377,9 +386,9 @@ export class BotQueuedNotesService {
   }
 
   /** Manual one-click send of `readyToSend` notes for a single-chat conversation (strictly read-only). */
-  consumeReadyToSend(conversationId: string, expectedNotes?: unknown): { notes: StoredQueuedNote[], combinedPrompt: string } {
+  consumeReadyToSend(conversationId: string, expectedNotes?: unknown, matterId?:string, assistantId?:string): { notes: StoredQueuedNote[], combinedPrompt: string } {
     const ready = this.allNotes().filter(
-      n => n.targetKind === 'conversation' && n.targetId === conversationId && n.status === 'readyToSend',
+      n => n.targetKind === 'conversation' && n.targetId === conversationId && n.matterId===matterId && (!matterId || n.assistantId===assistantId) && n.status === 'readyToSend',
     )
     if (ready.length === 0) {
       throw new WorkbenchError('CONFLICT', '当前会话没有待发送的队列补充条目。', 409)

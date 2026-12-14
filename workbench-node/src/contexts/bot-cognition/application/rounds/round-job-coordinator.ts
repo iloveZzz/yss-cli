@@ -407,7 +407,7 @@ export function finalizeRound(
   // FR-04.2: Settle queued notes for solo conversations (readyToSend by default, at most 1 strictly read-only auto-continue,
   // or retain as unconsumed_retained on failure/stop/cancel).
   if (!params.delegation && ctx.queuedNotes) {
-    const settled = ctx.queuedNotes.onConversationRoundFinished(convId, {
+    const settled = ctx.queuedNotes.onConversationRoundFinished(convId, { jobId,
       succeeded: finalStatus === 'completed' && !hasUnconsumedSteers && !steerUnconfirmed && !params.uncertainWrites?.size,
       isHeartbeatRound: false,
       prohibitAutoContinue: params.isChannel || params.fromQueuedNote,
@@ -501,6 +501,7 @@ export function answerRoundInput(
   homeOwner = false,
   canApproveGui = homeOwner,
   actorLabel = homeOwner ? '桌面端' : '本机浏览器',
+  recheckMobile?: () => void,
 ): ModelRow {
   const id = opaqueId.parse(jobId)
   const parsed = inputSchema.parse(body)
@@ -603,13 +604,14 @@ export function answerRoundInput(
     records: [{ kind: 'job', id, payload: encodeDshRecord('job', nextJob) }],
     events: [
       { jobId: id, kind: 'inputResolved', payload: { requestId: parsed.requestId, value: parsed.value }, createdAt: now },
-      ...(isWriteApproval || isGuiApproval ? [] : [{ jobId: id, kind: 'botQuestionResult', payload: { requestId: parsed.requestId, answer: answerText }, createdAt: now }]),
+      ...(isWriteApproval || isGuiApproval ? [] : [{ jobId: id, kind: 'botQuestionResult', payload: { requestId: parsed.requestId, answer: answerText, resolvedBy:actorLabel }, createdAt: now }]),
     ],
   })
   if (typeof bot.matterId === 'string' && active.waiters.size === 1) {
     ctx.matters?.service.updateRound(bot.matterId, id, { status: 'running' })
   }
-  waiter.resolve(parsed.value)
+  // Only the in-process waiter receives this callback. Never serialize a reusable approval.
+  waiter.resolve(isGuiApproval && parsed.value === 'allow' && recheckMobile ? recheckMobile : parsed.value)
   if (nextJob.status === 'running') {
     const delegationObj = asObject(bot.delegation)
     if (typeof delegationObj.delegationId === 'string') {

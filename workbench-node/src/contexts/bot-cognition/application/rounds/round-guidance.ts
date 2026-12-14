@@ -22,6 +22,7 @@ export interface GuideActorContext {
   readonly deviceName: string
   readonly homeOwner: boolean
   readonly lookupOnly?: boolean
+  readonly recheckMobile?: () => void
 }
 
 export interface GuideRoundResult {
@@ -139,7 +140,15 @@ export async function guideActiveRound(
     (guiApproval.kind === 'human_handoff' || guiApproval.kind === 'browser_handoff' || guiApproval.handoff === true)
   const isMandateRound = Boolean(bot.delivery || bot.mandateId)
   const currentAssistantId = String(bot.assistantId ?? '')
-  if (conv.delegationIsolated || (bot.matterId && actor.clientScope === 'mobile')) {
+  const mobileMatter=actor.clientScope==='mobile' && typeof bot.matterId==='string' && bot.matterId
+  const liveMatter=mobileMatter?ctx.matters?.service.require(mobileMatter):undefined
+  if (mobileMatter && (!liveMatter || liveMatter.conversationId!==convId || liveMatter.version!==input.confirmedMatterVersion ||
+    input.matterId!==mobileMatter || input.assistantId!==currentAssistantId || !channelMemberIds.includes(currentAssistantId) ||
+    ['completed','terminated','stopping'].includes(liveMatter.status) || resolveRecipient().id!==currentAssistantId))
+    throw new WorkbenchError('CONCURRENT_CHANGE','原事项、轮次或接收助手已变更，请刷新。',409)
+  const queueScope=typeof bot.matterId==='string'?{matterId:bot.matterId,assistantId:currentAssistantId,originJobId:jid,
+    expectedRuntime:bot.requestedRuntime??bot.runtime,projectId:asObject(conv.checkout).projectId}:{}
+  if (conv.delegationIsolated || (input.matterId && input.matterId!==bot.matterId)) {
     throw new WorkbenchError('FORBIDDEN', '请在原频道事项中跟进，不能直接改向隔离分工。', 403)
   }
 
@@ -156,6 +165,7 @@ export async function guideActiveRound(
   if (running.pendingSteerRequestId) {
     throw new WorkbenchError('CONFLICT', '仍有轮中指令待核对，请先查看原请求。', 409)
   }
+  actor.recheckMobile?.()
   receipt({})
   if (input.mode === 'steer') running.pendingSteerRequestId = input.requestId
   try {
@@ -202,7 +212,7 @@ export async function guideActiveRound(
       }
       const note = ctx.queuedNotes.enqueue({
         targetKind: 'conversation',
-        targetId: convId,
+        targetId: convId, ...queueScope,
         content: input.text,
         author: actor.deviceName || actor.deviceId,
       })
@@ -232,7 +242,7 @@ export async function guideActiveRound(
         }
         const note = ctx.queuedNotes.enqueue({
           targetKind: 'conversation',
-          targetId: convId,
+          targetId: convId, ...queueScope,
           content: input.text,
           author: actor.deviceName || actor.deviceId,
         })
@@ -332,13 +342,14 @@ export async function guideActiveRound(
         }
       }
 
+      actor.recheckMobile?.()
       // Explicit degradation to persistent `botQueuedNote` when host does not support mid-turn steer (DSH, etc.) — AC-06 / E-04!
       if (!ctx.queuedNotes) {
         throw new WorkbenchError('CONFLICT', '当前宿主暂不支持轮中注入，且下轮排队服务不可用，原指令已保留在输入框。', 409)
       }
       const note = ctx.queuedNotes.enqueue({
         targetKind: 'conversation',
-        targetId: convId,
+        targetId: convId, ...queueScope,
         content: input.text,
         author: actor.deviceName || actor.deviceId,
       })
@@ -398,7 +409,7 @@ export async function guideActiveRound(
     }
     if (input.withdrawQueuedNoteId) {
       const note = ctx.queuedNotes?.get(input.withdrawQueuedNoteId)
-      if (!note || note.targetKind !== 'conversation' || note.targetId !== convId || note.status !== 'queued' || note.content !== input.text) {
+      if (!note || note.targetKind !== 'conversation' || note.targetId !== convId || (mobileMatter && note.originJobId!==jid) || note.status !== 'queued' || note.content !== input.text) {
         throw new WorkbenchError('CONFLICT', '所选队列项已变化，请核对后再改向。', 409)
       }
       ctx.queuedNotes!.withdraw(note.id)
@@ -441,6 +452,10 @@ export async function guideActiveRound(
       if (ctx.isStalled?.()) {
         throw new WorkbenchError('SERVICE_STALLED', '主机在阶段 2 突发停滞。', 503)
       }
+      if (actor.clientScope==='mobile' && (JSON.stringify(latestConv.checkout)!==JSON.stringify(conv?.checkout) ||
+          latestConv.permission!==conv?.permission || (mobileMatter && ctx.matters?.service.require(mobileMatter).conversationId!==convId))) {
+        throw new WorkbenchError('CONCURRENT_CHANGE','工程或权限已变化，未启动改向轮。',409)
+      }
       receipt({ replacement: target })
       const newJob = await ctx.startRound(
         convId,
@@ -448,7 +463,8 @@ export async function guideActiveRound(
           requestId: input.requestId,
           prompt: input.text,
           assistantId: target.id,
-          ...(typeof bot.matterId === 'string' ? { matterId: bot.matterId, recipientIds: [target.id] } : {}),
+          ...(mobileMatter ? { matterId: mobileMatter, confirmedMatterVersion:ctx.matters?.service.require(mobileMatter).version } :
+            typeof bot.matterId === 'string' ? { matterId: bot.matterId, recipientIds: [target.id] } : {}),
           expectedRuntime: target.runtime,
           version: latestVersion,
           draftVersion: latestDraftVersion,
@@ -458,6 +474,7 @@ export async function guideActiveRound(
           fromGuidance: true,
           clientScope: actor.clientScope,
           mobileDeviceId: actor.deviceId,
+          recheckMobile: actor.recheckMobile,
           mobileDeviceName: actor.deviceName,
           homeOwner: actor.homeOwner,
         },

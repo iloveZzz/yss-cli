@@ -1,5 +1,20 @@
+import { MobilePilot } from './mobile-pilot.js'
+import { MobileUploads } from './mobile-uploads.js'
+import { diagnosis, modeOf, serviceOf, type MobilePrivate } from './mobile-private.js'
+import { MobilePairing } from './mobile-pairing.js'
+import { MobileActionProofs } from './mobile-action-proofs.js'
+import {
+  currentPrivateNetworks,
+  relayMode,
+  activeRelayUrl,
+  resolveMobileHostConfig,
+  relayEndpoint,
+  endpointUrl,
+  validInvitationEndpoint,
+  deviceGrant,
+} from './mobile-connectivity.js'
 import { hostname } from 'node:os'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { WorkbenchError } from '../../protocol.js'
 import {
   computeX25519Fingerprint,
@@ -27,16 +42,8 @@ import {
 export const MAX_PAIRED_MOBILE_DEVICES = 5
 export const DEFAULT_PAIRING_TTL_SECONDS = 120
 
-export interface ActivePairingChallenge {
-  readonly code: string
-  readonly createdAt: string
-  readonly expiresAt: string
-  readonly expiresAtMs: number
-  used: boolean
-}
-
 export interface MobileControlEvents {
-  onConfigChanged?: (config: StoredMobileHostConfig) => Promise<void> | void
+  onConfigChanged?: (config: StoredMobileHostConfig, retryDirect: boolean) => Promise<void> | void
   onDeviceGrantChanged?: (deviceId: string, highPrivilege: boolean) => void
   onDeviceRevoked?: (deviceId: string, options: { stopInFlightRounds: boolean; reason: string }) => void
   onUnconsumedSteerQueued?: (deviceId: string, receipt: StoredUnconsumedSteerReceipt) => void
@@ -63,30 +70,58 @@ function defaultPushBridge(): StoredPushBridgeConfig {
   }
 }
 
-function sameSecretStr(a: string, b: string): boolean {
-  const ab = Buffer.from(a, 'utf8')
-  const bb = Buffer.from(b, 'utf8')
-  return ab.length === bb.length && timingSafeEqual(ab, bb)
-}
-
 /**
  * Authoritative host-side mobile control plane (`FR-01` / `FR-02` / `FR-05` / `MOB-05a` / `MOB-11` / `MOB-16`).
  */
 export class MobileControlService {
-  private activeChallenge: ActivePairingChallenge | null = null
+  readonly pilot:MobilePilot
+  readonly uploads = new MobileUploads()
+  readonly pairing = new MobilePairing((id) => {
+    const device = this.findDevice(id)
+    return device?.status === 'active' ? device.devicePubKey : undefined
+  })
   private initPromise: Promise<StoredMobileHostConfig> | null = null
   private readonly tunnelTokens = new Map<string, { token: string; deviceId: string }>()
-  private readonly consumedL3Attestations = new Map<string, number>()
+  readonly actionProofs: MobileActionProofs
+  readonly receipts: Pick<
+    MobileDeviceRepository,
+    'findOperation' | 'saveOperation' | 'saveDesktopOpen' | 'desktopOpenedAt' | 'questionHistory'
+  >
   private readonly deviceInFlightJobs = new Map<string, Set<string>>()
   private readonly listeners: MobileControlEvents = {}
   private relayConnected = false
+  private relayGrants = false
+  private relayError = ''
+  private connectivityEpoch = randomBytes(16).toString('hex')
+  private configuring = false
+  private directError = ''
+  private readonly rotateEpoch = () => {
+    this.connectivityEpoch = randomBytes(16).toString('hex')
+  }
   private directListeningUrl: string | null = null
   private hostMode: 'desktop' | 'daemon' = 'desktop'
 
   constructor(
     private readonly repo: MobileDeviceRepository,
     private readonly capabilities: CapabilityPolicy,
-  ) {}
+  ) {
+    this.pilot=new MobilePilot(repo)
+    this.actionProofs = new MobileActionProofs(repo)
+    this.receipts = repo
+  }
+
+  privateFor(id:string) {
+    if(this.findDevice(id)?.status!=='active') throw new WorkbenchError('SESSION_EXPIRED','设备授权已失效。',401)
+    return this.repo.privateFor(id)
+  }
+  updatePrivate(id:string, change:MobilePrivate) {
+    this.repo.savePrivate(id,{...this.privateFor(id),...change})
+  }
+  private clearPrivate(id:string) {
+    this.pilot.retire(this.repo.privateFor(id).push?.binding)
+    this.uploads.revoke(id)
+    this.repo.clearPrivate(id)
+  }
 
   setHostMode(mode: 'desktop' | 'daemon'): void {
     this.hostMode = mode
@@ -96,9 +131,65 @@ export class MobileControlService {
     return this.hostMode
   }
 
-  setRuntimeBridgeState(state: { relayConnected?: boolean; directListeningUrl?: string | null }): void {
-    if (state.relayConnected !== undefined) this.relayConnected = state.relayConnected
-    if (state.directListeningUrl !== undefined) this.directListeningUrl = state.directListeningUrl
+  setRuntimeBridgeState(state: {
+    relayConnected?: boolean
+    relayGrants?: boolean
+    relayError?: string
+    directListeningUrl?: string | null
+    directError?: string
+  }): void {
+    if (state.relayConnected !== undefined) {
+      if (state.relayConnected !== this.relayConnected) this.rotateEpoch()
+      if (!state.relayConnected && !this.directListeningUrl) this.pairing.cancel()
+      this.relayError = state.relayError ?? ''
+      this.relayConnected = state.relayConnected
+      this.relayGrants = this.relayConnected && state.relayGrants === true
+    }
+    if (state.directListeningUrl !== undefined) {
+      if (this.directListeningUrl !== state.directListeningUrl) this.rotateEpoch()
+      this.directListeningUrl = state.directListeningUrl
+      this.directError = state.directError ?? ''
+      if (!state.directListeningUrl) this.pairing.cancel()
+    }
+  }
+
+  rememberPort(cfg: StoredMobileHostConfig, port: number) {
+    if (cfg.directPort || !port) return
+    const current = this.repo.findHostConfig()
+    if (!current || current.hostId !== cfg.hostId || current.directBindHost !== cfg.directBindHost || current.directPort) return
+    cfg.directPort = port
+    this.repo.saveHostConfig({ ...current, directPort: port })
+  }
+
+  getRouteDetails(cfg: StoredMobileHostConfig, deviceId: string) {
+    const endpoint = relayEndpoint(activeRelayUrl(cfg), 'mobile')
+    const relayUnavailable = relayMode(cfg) === 'off'
+      ? ''
+      : !validInvitationEndpoint(endpoint)
+        ? '中继地址不可用于手机，请检查工作台配置。'
+        : !this.relayConnected
+          ? this.relayError || '中继暂未连接，请检查工作台与中继。'
+          : !this.relayGrants
+            ? '旧中继不支持设备接入，请升级中继。'
+            : ''
+    const relayUrl = relayUnavailable ? '' : endpoint
+    return {
+      directEnabled: cfg.directListenEnabled,
+      directUrl: this.directEndpoint(cfg),
+      relayUrl,
+      relayGrant: relayUrl ? deviceGrant(cfg, deviceId) : '',
+      relayUnavailable,
+      relayRetryUrl: !this.relayConnected && validInvitationEndpoint(endpoint) ? endpoint : undefined,
+      connectivityEpoch: this.connectivityEpoch,
+      relayOnline: this.relayConnected && this.relayGrants,
+    }
+  }
+
+  private directEndpoint(cfg: StoredMobileHostConfig) {
+    if (!cfg.directListenEnabled || !this.directListeningUrl) return ''
+    const actual = this.directListeningUrl
+    if (cfg.directUrl && endpointUrl(cfg.directUrl)?.href !== endpointUrl(actual)?.href) return ''
+    return validInvitationEndpoint(actual) ? actual : ''
   }
 
   setEventHooks(hooks: MobileControlEvents): void {
@@ -140,36 +231,42 @@ export class MobileControlService {
   }
 
   async updateHostConfig(patch: MobileHostConfigPatch): Promise<StoredMobileHostConfig> {
+    if (this.configuring) throw new WorkbenchError('CONFLICT', '正在更新移动连接，请稍后再试。', 409)
+    this.configuring = true
+    try {
+      return await this.applyHostConfig(patch)
+    } finally {
+      this.configuring = false
+    }
+  }
+
+  private async applyHostConfig(patch: MobileHostConfigPatch) {
     const cur = await this.ensureHostConfig()
-    const nextPush: StoredPushBridgeConfig = patch.pushBridge
-      ? {
-          ...cur.pushBridge,
-          ...(patch.pushBridge.apnsGatewayUrl !== undefined ? { apnsGatewayUrl: patch.pushBridge.apnsGatewayUrl } : {}),
-          ...(patch.pushBridge.apnsGatewayToken !== undefined ? { apnsGatewayToken: patch.pushBridge.apnsGatewayToken } : {}),
-          ...(patch.pushBridge.fcmGatewayUrl !== undefined ? { fcmGatewayUrl: patch.pushBridge.fcmGatewayUrl } : {}),
-          ...(patch.pushBridge.fcmGatewayToken !== undefined ? { fcmGatewayToken: patch.pushBridge.fcmGatewayToken } : {}),
-          ...(patch.pushBridge.wecomWebhookUrl !== undefined ? { wecomWebhookUrl: patch.pushBridge.wecomWebhookUrl } : {}),
-          ...(patch.pushBridge.feishuWebhookUrl !== undefined ? { feishuWebhookUrl: patch.pushBridge.feishuWebhookUrl } : {}),
-          enabledCategories: {
-            ...cur.pushBridge.enabledCategories,
-            ...(patch.pushBridge.enabledCategories ?? {}),
+    const next = await resolveMobileHostConfig(cur, patch)
+    const routeChanged = (
+      ['directBindHost', 'directPort', 'directUrl', 'directListenEnabled', 'privateNetworkId', 'relayUrl', 'relayToken', 'relayMode'] as const
+    ).some((k) => cur[k] !== next[k])
+    if (routeChanged) {
+      this.pairing.cancel()
+      this.rotateEpoch()
+    }
+    if (serviceOf(cur.pushBridge) !== serviceOf(next.pushBridge)) {
+      for (const d of this.listActiveDevices()) {
+        if (d.pushChannel === 'fcm') continue
+        const state = this.privateFor(d.deviceId).push
+        this.pilot.retire(state?.binding)
+        this.updatePrivate(d.deviceId, {
+          push: {
+            focused: state?.focused ?? !d.pushToken,
+            service: serviceOf(next.pushBridge),
+            gateway: '通道已变更，请在手机重新订阅',
           },
-        }
-      : cur.pushBridge
-    const next: StoredMobileHostConfig = {
-      ...cur,
-      ...(patch.hostAlias !== undefined ? { hostAlias: patch.hostAlias } : {}),
-      ...(patch.relayUrl !== undefined ? { relayUrl: patch.relayUrl } : {}),
-      ...(patch.relayToken !== undefined ? { relayToken: patch.relayToken } : {}),
-      ...(patch.directUrl !== undefined ? { directUrl: patch.directUrl } : {}),
-      ...(patch.directListenEnabled !== undefined ? { directListenEnabled: patch.directListenEnabled } : {}),
-      ...(patch.directBindHost !== undefined ? { directBindHost: patch.directBindHost } : {}),
-      ...(patch.directPort !== undefined ? { directPort: patch.directPort } : {}),
-      pushBridge: nextPush,
-      updatedAt: new Date().toISOString(),
+        })
+        this.updateDevicePushRegistration(d.deviceId, { pushChannel: 'none', pushToken: '' })
+      }
     }
     this.repo.saveHostConfig(next)
-    await this.listeners.onConfigChanged?.(next)
+    await this.listeners.onConfigChanged?.(next, Boolean(patch.privateNetworkId || patch.directListenEnabled))
     return next
   }
 
@@ -189,14 +286,6 @@ export class MobileControlService {
     const cfg = await this.ensureHostConfig()
     const devices = this.repo.listDevices()
     const activeDevices = devices.filter((d) => d.status === 'active')
-    const now = Date.now()
-    const activeCode =
-      this.activeChallenge && !this.activeChallenge.used && this.activeChallenge.expiresAtMs > now
-        ? {
-            expiresAt: this.activeChallenge.expiresAt,
-            remainingSeconds: Math.max(0, Math.ceil((this.activeChallenge.expiresAtMs - now) / 1000)),
-          }
-        : null
     return {
       hostId: cfg.hostId,
       hostAlias: cfg.hostAlias,
@@ -207,15 +296,23 @@ export class MobileControlService {
       platform: this.capabilities.platform,
       arch: this.capabilities.arch,
       canDeliver: this.capabilities.canDeliver(),
-      relayUrl: cfg.relayUrl,
+      relayMode: relayMode(cfg),
+      relayUrl: activeRelayUrl(cfg),
+      customRelayUrl: endpointUrl(cfg.relayUrl) ? cfg.relayUrl : '',
+      relayUnavailable: this.getRouteDetails(cfg, '').relayUnavailable,
+      privateNetworks: await currentPrivateNetworks(),
+      privateNetworkId: cfg.privateNetworkId || '',
+      directError: this.directError,
+      directReady: Boolean(this.directEndpoint(cfg)),
       relayConnected: this.relayConnected,
       hasRelayToken: Boolean(cfg.relayToken),
-      directUrl: cfg.directUrl || this.directListeningUrl || '',
+      directUrl: endpointUrl(cfg.directUrl) ? cfg.directUrl : '',
       directListenEnabled: cfg.directListenEnabled,
       directBindHost: cfg.directBindHost,
       directPort: cfg.directPort,
       directListeningUrl: this.directListeningUrl,
       pushBridge: {
+        mode:modeOf(cfg.pushBridge),
         hasApnsGateway: Boolean(cfg.pushBridge.apnsGatewayUrl),
         apnsGatewayUrl: cfg.pushBridge.apnsGatewayUrl ?? '',
         hasFcmGateway: Boolean(cfg.pushBridge.fcmGatewayUrl),
@@ -226,12 +323,13 @@ export class MobileControlService {
       },
       activeDeviceCount: activeDevices.length,
       maxDevices: MAX_PAIRED_MOBILE_DEVICES,
-      activePairingCode: activeCode,
+      activePairingCode: this.pairing.status(),
       devices: devices.map((d) => ({
         deviceId: d.deviceId,
         deviceName: d.deviceName,
         devicePlatform: d.devicePlatform,
         deviceFingerprint: d.deviceFingerprint,
+        ...(d.status==='active' && modeOf(cfg.pushBridge)==='official' ? {pilotPublicKey:d.devicePubKey}:{}),
         highPrivilege: d.highPrivilege,
         status: d.status,
         pairedAt: d.pairedAt,
@@ -239,7 +337,8 @@ export class MobileControlService {
         revokedAt: d.revokedAt ?? null,
         revokeReason: d.revokeReason ?? null,
         pushChannel: d.pushChannel,
-        hasPushToken: Boolean(d.pushToken),
+        hasPushToken: diagnosis(cfg,d,this.repo.privateFor(d.deviceId).push).bound,
+        diagnostic:diagnosis(cfg,d,this.repo.privateFor(d.deviceId).push),
         inFlightJobIds: [...(this.deviceInFlightJobs.get(d.deviceId) ?? [])],
       })),
     }
@@ -249,10 +348,27 @@ export class MobileControlService {
    * FR-02.1 / E-01 / E-02: Generates a 120-second single-use pairing code and immediately invalidates
    * any previous unused pairing code. Hard-rejects when host already has 5 active paired devices.
    */
-  async generatePairingCode(ttlSeconds = DEFAULT_PAIRING_TTL_SECONDS) {
+  async generatePairingCode(ttlSeconds = DEFAULT_PAIRING_TTL_SECONDS, repairDeviceId?: string) {
     const cfg = await this.ensureHostConfig()
+    const epoch = this.connectivityEpoch
+    const network = cfg.privateNetworkId
+      ? (await currentPrivateNetworks()).find((n) => n.id === cfg.privateNetworkId && n.address === cfg.directBindHost)
+      : undefined
+    const privateReady = !cfg.privateNetworkId || !!network
+    if (epoch !== this.connectivityEpoch || this.configuring) {
+      throw new WorkbenchError('CONFLICT', '连接配置正在变化，请刷新后重试。', 409)
+    }
     const active = this.listActiveDevices()
-    if (active.length >= MAX_PAIRED_MOBILE_DEVICES) {
+    if (repairDeviceId && !active.some((d) => d.deviceId === repairDeviceId)) {
+      throw new WorkbenchError('FORBIDDEN', '原设备不可用，不能生成修复码。', 403)
+    }
+    const deviceId = repairDeviceId || randomBytes(16).toString('hex')
+    const { relayUrl, relayGrant, relayUnavailable } = this.getRouteDetails(cfg, deviceId)
+    const directUrl = privateReady ? this.directEndpoint(cfg) : ''
+    if (!relayUrl && !directUrl) {
+      throw new WorkbenchError('CONFLICT', relayUnavailable || this.directError || '请先选择当前私网或开启远程连接。', 409)
+    }
+    if (!repairDeviceId && active.length >= MAX_PAIRED_MOBILE_DEVICES) {
       throw new WorkbenchError(
         'CONFLICT',
         `本主机已达移动设备配对上限（${MAX_PAIRED_MOBILE_DEVICES}/${MAX_PAIRED_MOBILE_DEVICES} 台），请先吊销闲置设备后再生成新配对码。`,
@@ -261,21 +377,11 @@ export class MobileControlService {
       )
     }
     const clampedTtl = Math.max(30, Math.min(DEFAULT_PAIRING_TTL_SECONDS, Math.floor(ttlSeconds)))
-    // Immediately invalidate any previous unused code (FR-02.1)
-    if (this.activeChallenge) {
-      this.activeChallenge.used = true
-    }
     const code = randomBytes(16).toString('base64url')
     const nowMs = Date.now()
     const expiresAtMs = nowMs + clampedTtl * 1000
     const createdAt = new Date(nowMs).toISOString()
     const expiresAt = new Date(expiresAtMs).toISOString()
-    this.activeChallenge = { code, createdAt, expiresAt, expiresAtMs, used: false }
-
-    const effectiveDirectUrl = cfg.directUrl || this.directListeningUrl || undefined
-    const effectiveRelayMobileUrl = cfg.relayUrl
-      ? cfg.relayUrl.replace(/\/relay\/host(\?.*)?$/i, '/relay/mobile$1')
-      : undefined
     const qrPayload: PairingQrPayload = {
       v: 1,
       hostId: cfg.hostId,
@@ -285,27 +391,31 @@ export class MobileControlService {
       shortFingerprint: cfg.shortFingerprint,
       code,
       expiresAt,
-      ...(effectiveRelayMobileUrl ? { relayUrl: effectiveRelayMobileUrl } : {}),
-      ...(effectiveDirectUrl ? { directUrl: effectiveDirectUrl } : {}),
+      deviceId,
+      ...(repairDeviceId ? { repairDeviceId } : {}),
+      ...(relayUrl ? { relayUrl, relayGrant } : {}),
+      ...(relayUnavailable ? { relayUnavailable } : {}),
+      ...(directUrl ? { directUrl } : {}),
       platform: this.capabilities.platform,
       arch: this.capabilities.arch,
       canDeliver: this.capabilities.canDeliver(),
     }
     const pairingUri = encodeMobilePairingUri(qrPayload)
+    const status = await this.pairing.create(qrPayload, cfg.hostPrivKey, network)
     this.recordAudit({
       deviceId: 'local_admin',
       deviceName: '本机高权管理面',
       level: 'ADMIN',
-      action: 'generate_pairing_code',
+      action: repairDeviceId ? 'generate_repair_code' : 'generate_pairing_code',
       path: '/api/mobile/admin/pairing-code',
       verifyMethod: 'owner',
       outcome: 'allowed',
       detail: `ttl=${clampedTtl}s`,
     })
     return {
+      ...status,
       code,
       createdAt,
-      expiresAt,
       ttlSeconds: clampedTtl,
       pairingUri,
       qrPayload,
@@ -321,7 +431,10 @@ export class MobileControlService {
   async redeemSealedPairingRequest(
     requestId: string,
     box: SealedBoxPayload,
-  ): Promise<{ readonly ok: true; readonly box: SealedBoxPayload; readonly deviceId: string } | { readonly ok: false; readonly errorCode: string; readonly errorMessage: string }> {
+  ): Promise<
+    | { readonly ok: true; readonly box: SealedBoxPayload; readonly deviceId: string }
+    | { readonly ok: false; readonly box?: SealedBoxPayload; readonly errorCode: string; readonly errorMessage: string }
+  > {
     const cfg = await this.ensureHostConfig()
     let req: PairingSealedRequest
     try {
@@ -343,32 +456,35 @@ export class MobileControlService {
       return { ok: false, errorCode: 'INVALID_KEY', errorMessage: '移动设备公钥格式无效。' }
     }
 
+    const rejectExchange = async (errorCode: string, errorMessage: string) => {
+      const response = { ok: false as const, errorCode, errorMessage, challenge: req.challenge }
+      const box = await sealMobileBox(req.devicePubKey, response, `pair-ack|${cfg.hostId}|${requestId}`)
+      return { ...response, box }
+    }
     // Atomic synchronous check-and-consume (no await inside this critical section -> race-safe for E-01!)
-    const challenge = this.activeChallenge
     const nowMs = Date.now()
-    if (!challenge || challenge.used || challenge.expiresAtMs <= nowMs || !sameSecretStr(challenge.code, req.code)) {
-      return {
-        ok: false,
-        errorCode: 'PAIRING_CODE_INVALID',
-        errorMessage: '配对码已过期或失效，请在目标主机本机重新生成。',
-      }
+    if (!this.pairing.matches(req)) {
+      return rejectExchange('PAIRING_CODE_INVALID', '配对码已过期或失效，请在目标主机本机重新生成。')
     }
-    const activeCount = this.listActiveDevices().length
-    if (activeCount >= MAX_PAIRED_MOBILE_DEVICES) {
-      challenge.used = true
-      return {
-        ok: false,
-        errorCode: 'DEVICE_LIMIT_REACHED',
-        errorMessage: `目标主机已满额（${MAX_PAIRED_MOBILE_DEVICES} 台设备），请在目标主机本机吊销闲置设备后重试。`,
-      }
+    if (
+      !/^[A-Za-z0-9_.:-]{8,64}$/.test(req.deviceId) ||
+      this.findDevice(req.deviceId) ||
+      req.deviceFingerprint !== computedFp.fingerprint
+    ) {
+      return rejectExchange('INVALID_DEVICE', '设备身份无效或已登记，请核对原设备。')
     }
-
-    challenge.used = true
+    const approved = this.pairing.status()?.approved
+    this.pairing.cancel()
+    if (this.listActiveDevices().length >= MAX_PAIRED_MOBILE_DEVICES) {
+      return rejectExchange('DEVICE_LIMIT_REACHED', '目标主机已满额（5 台设备）。')
+    }
     const nowIso = new Date(nowMs).toISOString()
-    const deviceId = /^[A-Za-z0-9_.:-]{8,64}$/.test(req.deviceId) ? req.deviceId : `mob_${randomBytes(12).toString('hex')}`
+    const deviceId = req.deviceId
     const record: StoredPairedMobileDevice = {
       deviceId,
-      deviceName: String(req.deviceName || 'YSS 移动设备').trim().slice(0, 60),
+      deviceName: String(req.deviceName || 'YSS 移动设备')
+        .trim()
+        .slice(0, 60),
       devicePlatform: req.devicePlatform === 'ios' || req.devicePlatform === 'android' ? req.devicePlatform : 'web',
       devicePubKey: req.devicePubKey,
       deviceFingerprint: computedFp.fingerprint,
@@ -378,8 +494,8 @@ export class MobileControlService {
       lastActiveAt: nowIso,
       revokedAt: null,
       revokeReason: null,
-      pushToken: typeof req.pushToken === 'string' ? req.pushToken.slice(0, 512) : '',
-      pushChannel: req.pushChannel === 'apns' || req.pushChannel === 'fcm' ? req.pushChannel : 'none',
+      pushToken: '',
+      pushChannel: 'none',
       pushCategories: defaultPushCategories(),
       fullAccessVerifiedSessions: [],
     }
@@ -390,13 +506,14 @@ export class MobileControlService {
       level: 'ADMIN',
       action: 'device_paired',
       path: 'e2ee://pair_exchange',
-      verifyMethod: 'qr_120s_single_use',
+      verifyMethod: approved ? 'device_code_owner_confirmed' : 'qr_120s_single_use',
       outcome: 'allowed',
       detail: `platform=${record.devicePlatform},highPrivilege=false`,
     })
 
     const responsePayload: PairingSealedResponse = {
       ok: true,
+      challenge: req.challenge,
       hostId: cfg.hostId,
       hostAlias: cfg.hostAlias,
       hostPubKey: cfg.hostPubKey,
@@ -421,8 +538,9 @@ export class MobileControlService {
     const next: StoredPairedMobileDevice = {
       ...dev,
       highPrivilege,
-      // When revoking L3, immediately clear cached fullAccess session verifications!
-      fullAccessVerifiedSessions: highPrivilege ? dev.fullAccessVerifiedSessions : [],
+      iosActionKey: undefined,
+      trustVersion: (dev.trustVersion ?? 0) + 1,
+      fullAccessVerifiedSessions: [],
     }
     this.repo.saveDevice(next)
     this.recordAudit({
@@ -461,7 +579,9 @@ export class MobileControlService {
       pushChannel: 'none',
       fullAccessVerifiedSessions: [],
     }
+    this.clearPrivate(deviceId)
     this.repo.saveDevice(next)
+    this.pairing.revoke(deviceId)
     this.repo.deleteDeviceDraftSlot(deviceId)
     this.invalidateTunnelTokensForDevice(deviceId)
     const inFlightJobIds = [...(this.deviceInFlightJobs.get(deviceId) ?? [])]
@@ -483,7 +603,9 @@ export class MobileControlService {
   voluntaryUnpair(deviceId: string): { ok: true; deviceId: string } {
     const dev = this.repo.findDevice(deviceId)
     if (!dev) return { ok: true, deviceId }
+    this.clearPrivate(deviceId)
     this.repo.deleteDevice(deviceId)
+    this.pairing.revoke(deviceId)
     this.repo.deleteDeviceDraftSlot(deviceId)
     this.recordAudit({
       deviceId: dev.deviceId,
@@ -575,28 +697,11 @@ export class MobileControlService {
     }
   }
 
-  /**
-   * FR-05.2 / MOB-14: Ensures every L3 request carries a fresh, non-replayed single-use biometric attestation ID.
-   */
-  consumeSingleUseL3Attestation(deviceId: string, attestationId: string): boolean {
-    const clean = attestationId.trim()
-    if (!clean || clean.length < 8 || clean.length > 128) return false
-    const key = `${deviceId}:${clean}`
-    const now = Date.now()
-    // Evict entries older than 10 minutes
-    for (const [k, ts] of this.consumedL3Attestations) {
-      if (now - ts > 10 * 60_000) this.consumedL3Attestations.delete(k)
-    }
-    if (this.consumedL3Attestations.has(key)) return false
-    this.consumedL3Attestations.set(key, now)
-    return true
-  }
-
   /** MOB-16: Tracks which `fullAccess` conversations a specific L3 device has already passed initial L3 verification for. */
   isFullAccessSessionVerified(deviceId: string, conversationId: string): boolean {
     const dev = this.repo.findDevice(deviceId)
     if (!dev || dev.status !== 'active' || !dev.highPrivilege) return false
-    return dev.fullAccessVerifiedSessions.includes(conversationId)
+    return !!dev.iosActionKey && !this.actionProofs.reason(dev) && dev.fullAccessVerifiedSessions.includes(conversationId)
   }
 
   markFullAccessSessionVerified(deviceId: string, conversationId: string): void {

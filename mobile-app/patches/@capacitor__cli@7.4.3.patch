@@ -1,0 +1,13 @@
+diff --git a/dist/util/spm.js b/dist/util/spm.js
+index d37898c9b930d50e012ca3069621ad9dba99e0ee..f6541af38fb90ae7961ca205e24cb886d0c7133f 100644
+--- a/dist/util/spm.js
++++ b/dist/util/spm.js
+@@ -88,7 +88,7 @@ import PackageDescription
+ // DO NOT MODIFY THIS FILE - managed by Capacitor CLI commands
+ let package = Package(
+     name: "CapApp-SPM",
+-    platforms: [.iOS(.v${iosVersion})],
++    platforms: [.iOS("${iosVersion}.0")],
+     products: [
+         .library(
+             name: "CapApp-SPM",

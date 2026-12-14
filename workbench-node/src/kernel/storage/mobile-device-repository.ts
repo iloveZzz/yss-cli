@@ -1,3 +1,5 @@
+import type { MobilePrivate } from '../mobile/mobile-private-types.js'
+import { createHash } from 'node:crypto'
 import type { ModelRow, WorkbenchStore } from '../../store.js'
 import type { PushEventCategory } from '../../protocol/mobile-e2ee.js'
 import { assertRecordKindOwner } from './record-ownership.js'
@@ -6,13 +8,45 @@ const HOST_CONFIG_KIND = 'mobileHostConfig'
 const PAIRED_DEVICE_KIND = 'mobilePairedDevice'
 const AUDIT_EVENT_KIND = 'mobileAuditEvent'
 const DEVICE_DRAFT_KIND = 'mobileDeviceDraft'
+const OPERATION_KIND = 'mobileOperation'
+const DESKTOP_OPEN_KIND = 'mobileDesktopOpen'
 
+assertRecordKindOwner('mobilePrivate','kernel')
 assertRecordKindOwner(HOST_CONFIG_KIND, 'kernel')
 assertRecordKindOwner(PAIRED_DEVICE_KIND, 'kernel')
 assertRecordKindOwner(AUDIT_EVENT_KIND, 'kernel')
 assertRecordKindOwner(DEVICE_DRAFT_KIND, 'kernel')
+assertRecordKindOwner(OPERATION_KIND, 'kernel')
+assertRecordKindOwner(DESKTOP_OPEN_KIND, 'kernel')
+
+export type MobileOperationItem = {
+  id: string
+  attempt: number
+  name: string
+  type: 'job' | 'task'
+  state: string
+  settled?: boolean
+  at?: string
+  reason?: string
+}
+export type StoredMobileOperation = {
+  id: string
+  device: string
+  digest: string
+  path: string
+  state: string
+  revision: number
+  cid: string
+  items: MobileOperationItem[]
+  updatedAt: string
+}
+
+function operationKey(device: string, id: string) {
+  return createHash('sha256').update(JSON.stringify([device, id])).digest('hex').slice(0, 32)
+}
 
 export interface StoredPushBridgeConfig {
+  mode?: 'self' | 'official' | 'off'
   apnsGatewayUrl?: string
   apnsGatewayToken?: string
   fcmGatewayUrl?: string
@@ -30,10 +64,12 @@ export interface StoredMobileHostConfig {
   hostPrivKey: string
   hostFingerprint: string
   shortFingerprint: string
+  relayMode?: 'public' | 'custom' | 'off'
   relayUrl: string
   relayToken: string
   directUrl: string
   directListenEnabled: boolean
+  privateNetworkId?: string
   directBindHost: string
   directPort: number
   pushBridge: StoredPushBridgeConfig
@@ -55,6 +91,8 @@ export interface StoredPairedMobileDevice {
   pushToken: string
   pushChannel: 'apns' | 'fcm' | 'none'
   pushCategories: Record<PushEventCategory, boolean>
+  trustVersion?: number
+  iosActionKey?: { team: string; publicKey: string }
   fullAccessVerifiedSessions: string[]
 }
 
@@ -93,6 +131,48 @@ export interface StoredDeviceDraftSlot {
  */
 export class MobileDeviceRepository {
   constructor(private readonly store: WorkbenchStore) {}
+
+  retirements():string[] {
+    return (this.store.extensionById('mobilePrivate','retired')?.generations as string[]|undefined)??[]
+  }
+  enqueueRetirement(generation:string){
+    this.store.saveExtension('mobilePrivate','retired',{generations:[...new Set([...this.retirements(),generation])]})
+  }
+  dequeueRetirement(generation:string){
+    this.store.saveExtension('mobilePrivate','retired',{generations:this.retirements().filter(g=>g!==generation)})
+  }
+  privateFor(device:string):MobilePrivate {
+    return this.store.extensionById('mobilePrivate',device) ?? {}
+  }
+  savePrivate(device:string, value:MobilePrivate) {
+    this.store.saveExtension('mobilePrivate',device,{ ...value })
+  }
+  clearPrivate(device:string) {
+    this.store.deleteExtension('mobilePrivate',device)
+  }
+
+  findOperation(device: string, id: string): StoredMobileOperation | undefined {
+    const record = this.store.extensionById(OPERATION_KIND, operationKey(device, id))
+    if (!record || record.device !== device || record.id !== id) return
+    return record as StoredMobileOperation
+  }
+
+  saveOperation(op: StoredMobileOperation) {
+    this.store.saveExtension(OPERATION_KIND, operationKey(op.device, op.id), { ...op })
+  }
+
+  saveDesktopOpen(id: string, version: unknown, openedAt: string) {
+    this.store.saveExtension(DESKTOP_OPEN_KIND, id, { openedAt, version })
+  }
+
+  desktopOpenedAt(id: string, version: unknown) {
+    const record = this.store.extensionById(DESKTOP_OPEN_KIND, id)
+    return record && record.version === version ? record.openedAt : undefined
+  }
+
+  questionHistory(id: string) {
+    return this.store.mobileQuestionHistory(id)
+  }
 
   findHostConfig(): StoredMobileHostConfig | null {
     const row = this.store.extensionById(HOST_CONFIG_KIND, 'main')

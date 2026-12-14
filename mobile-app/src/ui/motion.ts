@@ -1,29 +1,38 @@
 import { resetEdge } from './edgeSpring'
 
 /** Only the new, live target is animated. No snapshots of hosts, drafts or dialogs. */
+export const spring = 'cubic-bezier(.2,.86,.24,1.06)'
 const easeOut = 'cubic-bezier(.2,.78,.2,1)'
 const motionId = 'yss-feedback'
 
 export function setReducedMotion(reduced: boolean) {
   document.documentElement.dataset.motion = reduced ? 'reduce' : 'full'
-  if (reduced) {
-    for (const effect of document.getAnimations?.() ?? []) {
-      if (effect.id === motionId) effect.cancel()
-    }
+  if (reduced) cancelMotion()
+}
+
+export function cancelMotion() {
+  document.dispatchEvent(new Event('yss-cancel-motion'))
+  document.querySelectorAll<HTMLElement>('.phone main').forEach(cancelGlide)
+  for (const effect of document.getAnimations?.() ?? []) {
+    if (effect.id === motionId || effect.id === 'yss-edge') effect.cancel()
   }
 }
 
 export function reducedMotion() {
-  return document.documentElement.dataset.motion === 'reduce'
+  return document.hidden || document.documentElement.dataset.motion === 'reduce'
 }
 
 // Each element owns just one interruptible effect. Native CSS transitions remain independent.
-export function move(el: Element | null, frames: Keyframe[], duration = 220, delay = 0) {
+export function move(el: Element | null, frames: Keyframe[], duration = 220, delay = 0, easing = easeOut) {
   if (!el?.animate || reducedMotion()) return
-  for (const effect of el.getAnimations()) {
-    if (effect.id === motionId) effect.cancel()
+  try {
+    for (const effect of el.getAnimations?.() ?? []) {
+      if (effect.id === motionId) effect.cancel()
+    }
+    return el.animate(frames, { id: motionId, duration, delay, easing, fill: 'backwards' })
+  } catch {
+    return
   }
-  el.animate(frames, { id: motionId, duration, delay, easing: easeOut, fill: 'backwards' })
 }
 
 export function enter(el: Element | null, x: number, y = 0, duration = 220) {
@@ -63,7 +72,7 @@ export function glide(view: HTMLElement, destination: number, duration = 260) {
     scrolling.delete(view)
   }
   function tick(now: number) {
-    if (!view.isConnected) return stop()
+    if (!view.isConnected || document.hidden) return stop()
     const t = reducedMotion() ? 1 : Math.min(1, Math.max(0, (now - since) / duration))
     view.scrollTop = start + delta * (1 - (1 - t) ** 3)
     if (t < 1) frame = requestAnimationFrame(tick)
@@ -76,56 +85,35 @@ export function glide(view: HTMLElement, destination: number, duration = 260) {
   frame = requestAnimationFrame(tick)
 }
 
-// Use the geometry of the action that was touched, never a copy of its content.
-export function openCard(view: HTMLElement, source?: DOMRect) {
-  const card = view.querySelector('.receipt, .decision')
-  if (!card || !source) return enter(view, 24)
-  const target = card.getBoundingClientRect()
-  const offset = Math.max(-45, Math.min(88, source.y - target.y))
-  move(
-    card,
-    [
-      { transform: 'translateY(' + offset + 'px) scale(.965)', opacity: 0.38 },
-      { transform: 'none', opacity: 1 },
-    ],
-    280,
-  )
-  enter(view.querySelector('.history-fold'), 0, 12, 260)
-}
-
-// Read the two layouts once. Text moves at its native size, without stretching glyphs.
-export function captureReview(view?: HTMLElement) {
-  if (!view || reducedMotion()) return
-  const selectors = ['.review-intro h3', '.review-intro p', '.scope-label', '.history-fold']
-  const measure = (el: Element) => {
-    const range = document.createRange()
-    range.selectNodeContents(el)
-    return el.matches('h3, p') ? range.getBoundingClientRect() : el.getBoundingClientRect()
-  }
-  const before = selectors.map((selector) => {
-    const el = view.querySelector(selector)
-    return el && { el, old: measure(el) }
-  })
+// Measure once before a Vue patch and once after it. No leaving controls or copied data.
+export function measureStack(el?: HTMLElement, selector = ':scope > *') {
+  if (!el || reducedMotion()) return
+  const height = el.offsetHeight
+  const old = new Map(Array.from(el.querySelectorAll<HTMLElement>(selector), (n) => [n, n.offsetTop]))
   return () => {
-    const items = before.filter((item) => item?.el.isConnected)
-    const after = items.map((item) => measure(item!.el))
-    items.forEach((item, i) => {
-      const { el, old } = item!
-      const dx = old.x - after[i].x
-      const dy = old.y - after[i].y
-      if (Math.abs(dx) + Math.abs(dy) < 1) return
-      move(el, [{ transform: 'translate(' + dx + 'px,' + dy + 'px)' }, { transform: 'none' }], 260)
-    })
-    const details = view.querySelector('.scope')
-    if (details) {
+    if (!el.isConnected || reducedMotion()) return
+    el.getAnimations?.()
+      .find((a) => a.id === motionId)
+      ?.cancel()
+    const next = el.offsetHeight
+    const children = Array.from(el.querySelectorAll<HTMLElement>(selector), (n) => ({ n, top: n.offsetTop }))
+    if (Math.abs(next - height) > 1) {
       move(
-        details,
+        el,
         [
-          { opacity: 0, clipPath: 'inset(96% 0 0)' },
-          { opacity: 1, clipPath: 'inset(0% 0 0)' },
+          { height: height + 'px', overflow: 'clip' },
+          { height: next + 'px', overflow: 'clip' },
         ],
-        260,
+        235,
       )
+    }
+    for (const { n, top } of children) {
+      const before = old.get(n)
+      if (before == null) enter(n, 0, 7, 180)
+      else if (Math.abs(before - top) > 1) {
+        const dy = Math.max(-48, Math.min(48, before - top))
+        move(n, [{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], 220)
+      }
     }
   }
 }

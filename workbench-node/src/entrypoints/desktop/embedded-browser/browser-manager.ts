@@ -105,6 +105,12 @@ export class EmbeddedBrowserManager {
     }
   }
 
+  controlledJobs(): string[] {
+    return [...this.pools.values()].flatMap(pool =>
+      pool.boundJobId && (pool.controlState === 'bot_driving' || pool.controlState === 'human_handoff')
+        ? [pool.boundJobId] : []).sort()
+  }
+
   hasActiveControlledRounds(): boolean {
     for (const pool of this.pools.values()) {
       if (pool.controlState === 'bot_driving' || pool.controlState === 'human_handoff') return true

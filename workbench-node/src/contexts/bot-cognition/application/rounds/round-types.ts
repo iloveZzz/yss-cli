@@ -123,6 +123,7 @@ export interface RoundInternalOptions {
   homeOwner?: boolean
   externalRequest?: boolean
   clientScope?: 'desktop' | 'mobile'
+  recheckMobile?: () => void
   mobileDeviceId?: string
   mobileDeviceName?: string
   delegation?: RoundDelegationContext

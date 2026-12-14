@@ -1,3 +1,4 @@
+import { randomHex } from '@yss/mobile-e2ee'
 import { App as CapApp } from '@capacitor/app'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { Network } from '@capacitor/network'
@@ -5,7 +6,6 @@ import { StatusBar, Style } from '@capacitor/status-bar'
 
 export interface BiometricAuthResult {
   readonly verified: boolean
-  readonly attestationId?: string
   readonly reason?: string
 }
 
@@ -14,10 +14,34 @@ export interface SpeechSessionHandle {
   cancel(): void
 }
 
+export interface PairingService {
+  name: string
+  url: string
+}
+
 interface YssNativeSecurityPluginContract {
+  discoverPairing(options: { id: string }): Promise<{ services: PairingService[] }>
+  cancelDiscovery(options: { id: string }): Promise<void>
+  hasPrivateWiFi(): Promise<{ available: boolean }>
+  scanPairing(): Promise<{ uri: string }>
+  openSettings():Promise<void>
+  registerPush(options: { ask: boolean }): Promise<{ allowed: boolean; unknown?:boolean }>
+  addListener(eventName:'pushForeground',listenerFunc:()=>void):Promise<PluginListenerHandle>
+  addListener(
+    eventName: 'pushChanged',
+    listenerFunc: (data: { token: string }) => void,
+  ): Promise<PluginListenerHandle>
+  addListener(
+    eventName: 'pushOpened',
+    listenerFunc: (data: { url: string }) => void,
+  ): Promise<PluginListenerHandle>
   secureSet(options: { key: string; value: string }): Promise<{ ok: boolean }>
   secureGet(options: { key: string }): Promise<{ value: string | null }>
   secureDelete(options: { key: string }): Promise<{ ok: boolean }>
+  proveAction(options: { challenge: string }): Promise<{
+    proof: string
+    enrollment?: { nonce: string; keyId: string; publicKey: string; attestation: string }
+  }>
   verifyBiometric(options: {
     title: string
     subtitle: string
@@ -42,6 +66,28 @@ interface YssNativeSecurityPluginContract {
 
 const YssNativeSecurity = registerPlugin<YssNativeSecurityPluginContract>('YssNativeSecurity')
 
+export async function proveAction(challenge: string) {
+  if (Capacitor.getPlatform() !== 'ios' || !Capacitor.isPluginAvailable('YssNativeSecurity'))
+    throw Error('仅支持在具备原生逐笔核验能力的 iPhone 办理。')
+  return YssNativeSecurity.proveAction({ challenge })
+}
+
+export async function discoverPairing(signal: AbortSignal): Promise<PairingService[]> {
+  if (signal.aborted || currentDevicePlatform() !== 'ios') return []
+  const id = randomHex(12)
+  const cancel = () => void YssNativeSecurity.cancelDiscovery({ id }).catch(() => {})
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const result = await YssNativeSecurity.discoverPairing({ id })
+    return signal.aborted ? [] : result.services
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
+export const scanPairing = () => YssNativeSecurity.scanPairing()
+export const openNotificationSettings=()=>YssNativeSecurity.openSettings()
+export const registerPush = (ask: boolean) => YssNativeSecurity.registerPush({ ask })
 const SECURE_PREFIX = 'yss_mobile_sec_v1:'
 
 export function isNativeCapacitor(): boolean {
@@ -77,8 +123,8 @@ export async function secureStorageDelete(key: string) {
 /**
  * FR-05.2 / MOB-14 Biometric Verification Bridge:
  * - On Android native, invokes AndroidX `BiometricPrompt`:
- *   `allowDevicePasscode: false` (L3) enforces `BIOMETRIC_STRONG` ONLY (no PIN/password fallback).
- *   `allowDevicePasscode: true` (L2/AppLock) allows `BIOMETRIC_STRONG | DEVICE_CREDENTIAL`.
+ *   `allowDevicePasscode: false` (L2) enforces `BIOMETRIC_STRONG` ONLY (no PIN/password fallback).
+ *   `allowDevicePasscode: true` (AppLock) allows `BIOMETRIC_STRONG | DEVICE_CREDENTIAL`.
  */
 export async function performBiometricVerification(input: {
   readonly title: string
@@ -178,12 +224,45 @@ export function startHoldToTalkAsr(callbacks: {
 
 export function subscribeAppLifecycle(callbacks: {
   readonly onBackground: () => void
-  readonly onNetworkChange: (online: boolean) => void
+  readonly onNetworkChange: (online: boolean, kind: 'cellular' | 'wifi' | 'unknown' | 'none') => void
+  readonly onPush: (token: string) => void
+  readonly onForegroundPush: () => void
+  readonly onNotification: (url: string) => void
   readonly onDeepLink: (url: string) => void
 }): () => void {
   const nativeHandles: PluginListenerHandle[] = []
+  let disposed = false
+  let revision = 0
+  const readNetwork = async () => {
+    const current = ++revision
+    const status = await Network.getStatus().catch(() => undefined)
+    const privateOnly =
+      !status?.connected && currentDevicePlatform() === 'ios' &&
+      (await YssNativeSecurity.hasPrivateWiFi().catch(() => undefined))?.available
+    if (current !== revision || disposed) return
+    if (privateOnly) callbacks.onNetworkChange(true, 'wifi')
+    else callbacks.onNetworkChange(status?.connected ?? navigator.onLine, status?.connectionType ?? 'unknown')
+  }
 
   if (Capacitor.isNativePlatform()) {
+    if (currentDevicePlatform() === 'ios') {
+      void YssNativeSecurity.addListener('pushForeground', callbacks.onForegroundPush).then(h=>nativeHandles.push(h))
+      void YssNativeSecurity.addListener('pushOpened', ({ url }) => callbacks.onNotification(url)).then((h) =>
+        nativeHandles.push(h),
+      )
+      void YssNativeSecurity.addListener('pushChanged', ({ token }) => callbacks.onPush(token)).then((h) =>
+        nativeHandles.push(h),
+      )
+      const refresh = () => {
+        void registerPush(false)
+          .then((status) => {
+            if (!status.allowed) callbacks.onPush(status.unknown?'unknown':'denied')
+          })
+          .catch(() => {})
+      }
+      void CapApp.addListener('resume', refresh).then((h) => nativeHandles.push(h))
+      refresh()
+    }
     const appearance = matchMedia('(prefers-color-scheme: dark)')
     const syncStyle = () => {
       void StatusBar.setStyle({ style: appearance.matches ? Style.Dark : Style.Light }).catch(() => {})
@@ -201,9 +280,13 @@ export function subscribeAppLifecycle(callbacks: {
     void CapApp.getLaunchUrl().then((launch) => {
       if (launch?.url) callbacks.onDeepLink(launch.url)
     })
-    void Network.getStatus().then((st) => callbacks.onNetworkChange(st.connected))
+    void CapApp.addListener('resume', readNetwork).then((h) => nativeHandles.push(h))
+    void readNetwork()
     void Network.addListener('networkStatusChange', (st) => {
-      callbacks.onNetworkChange(st.connected)
+      revision++
+      if (disposed) return
+      if (!st.connected && currentDevicePlatform() === 'ios') void readNetwork()
+      else callbacks.onNetworkChange(st.connected, st.connectionType)
     }).then((h) => nativeHandles.push(h))
   }
 
@@ -212,8 +295,12 @@ export function subscribeAppLifecycle(callbacks: {
       callbacks.onBackground()
     }
   }
-  const onOnline = () => callbacks.onNetworkChange(true)
-  const onOffline = () => callbacks.onNetworkChange(false)
+  const onOnline = () => isNativeCapacitor() ? void readNetwork() : callbacks.onNetworkChange(true, 'unknown')
+  const onOffline = () => {
+    revision++
+    if (currentDevicePlatform() === 'ios') void readNetwork()
+    else callbacks.onNetworkChange(false, 'none')
+  }
   const onHashOrPop = () => {
     if (location.search.includes('hostId=')) {
       callbacks.onDeepLink(`yssbot://open${location.search}`)
@@ -225,6 +312,7 @@ export function subscribeAppLifecycle(callbacks: {
   window.addEventListener('popstate', onHashOrPop)
   onHashOrPop()
   return () => {
+    disposed = true
     for (const h of nativeHandles) void h.remove()
     document.removeEventListener('visibilitychange', onVis)
     window.removeEventListener('online', onOnline)

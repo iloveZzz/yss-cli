@@ -47,12 +47,17 @@ export interface PairingQrPayload {
   readonly expiresAt: string
   readonly relayUrl?: string
   readonly directUrl?: string
+  readonly deviceId?: string
+  readonly repairDeviceId?: string
+  readonly relayGrant?: string
+  readonly relayUnavailable?: string
   readonly platform?: string
   readonly arch?: string
   readonly canDeliver?: boolean
 }
 
 export interface PairingSealedRequest {
+  readonly challenge?: string
   readonly code: string
   readonly deviceId: string
   readonly deviceName: string
@@ -64,6 +69,7 @@ export interface PairingSealedRequest {
 }
 
 export interface PairingSealedResponse {
+  readonly challenge?: string
   readonly ok: boolean
   readonly hostId: string
   readonly hostAlias: string
@@ -94,6 +100,9 @@ export interface ZeroPlaintextPushPayload {
 }
 
 export type TunnelInnerMessage =
+  | { readonly kind: 'code_request'; readonly code: string; readonly deviceName: string }
+  | { readonly kind: 'code_review'; readonly hostAlias: string }
+  | { readonly kind: 'code_approved'; readonly pairingUri: string }
   | {
       readonly kind: 'rpc_req'
       readonly id: string
@@ -104,6 +113,7 @@ export type TunnelInnerMessage =
       readonly verifyAttestationId?: string
       readonly verifyMethod?: 'biometric_l2_window' | 'biometric_l3_single' | 'none'
       readonly requestId?: string
+      readonly repairCode?: string
     }
   | {
       readonly kind: 'rpc_res'
@@ -347,12 +357,12 @@ export class HostE2eeSessionCipher {
     return new HostE2eeSessionCipher(params.hostId, params.deviceId, params.sessionId, h2cKey, c2hKey, authKey, transcriptHashHex)
   }
 
-  async computeProof(label: 'host-ack' | 'mobile-confirm'): Promise<string> {
+  async computeProof(label: 'code-words' | 'host-ack' | 'mobile-confirm' | 'host-revoked'): Promise<string> {
     const sig = await subtle().sign('HMAC', this.authKey, toArrayBuffer(textEncoder.encode(`${label}|${this.transcriptHashHex}`)))
     return mobileBytesToB64Url(new Uint8Array(sig))
   }
 
-  async verifyProof(label: 'host-ack' | 'mobile-confirm', proofB64Url: string): Promise<boolean> {
+  async verifyProof(label: 'host-ack' | 'mobile-confirm' | 'host-revoked', proofB64Url: string): Promise<boolean> {
     try {
       const expected = mobileB64UrlToBytes(await this.computeProof(label))
       const actual = mobileB64UrlToBytes(proofB64Url)
@@ -366,7 +376,16 @@ export class HostE2eeSessionCipher {
     return textEncoder.encode(`yss-mobile-e2ee-v1|${this.hostId}|${this.deviceId}|${this.sessionId}|${dir}|${seq}`)
   }
 
-  async encrypt(payload: TunnelInnerMessage): Promise<EncryptedEnvelope> {
+  // AES-GCM completions may arrive out of order. Keep wire order equal to sequence order.
+  private sending = Promise.resolve()
+
+  encrypt(payload: TunnelInnerMessage): Promise<EncryptedEnvelope> {
+    const pending = this.sending.then(() => this.encryptNext(payload))
+    this.sending = pending.then(() => undefined, () => undefined)
+    return pending
+  }
+
+  private async encryptNext(payload: TunnelInnerMessage): Promise<EncryptedEnvelope> {
     this.sendSeq += 1
     const seq = this.sendSeq
     const iv = mobileRandomBytes(12)
@@ -387,7 +406,15 @@ export class HostE2eeSessionCipher {
     }
   }
 
-  async decrypt(envelope: EncryptedEnvelope): Promise<TunnelInnerMessage> {
+  private receiving = Promise.resolve()
+
+  decrypt(envelope: EncryptedEnvelope): Promise<TunnelInnerMessage> {
+    const pending = this.receiving.then(() => this.decryptNext(envelope))
+    this.receiving = pending.then(() => undefined, () => undefined)
+    return pending
+  }
+
+  private async decryptNext(envelope: EncryptedEnvelope): Promise<TunnelInnerMessage> {
     if (
       envelope.type !== 'cipher' ||
       envelope.v !== MOBILE_E2EE_VERSION ||
@@ -423,17 +450,14 @@ export function encodeMobilePairingUri(payload: PairingQrPayload): string {
   params.set('exp', payload.expiresAt)
   if (payload.relayUrl) params.set('relay', payload.relayUrl)
   if (payload.directUrl) params.set('direct', payload.directUrl)
+  if (payload.deviceId) params.set('device', payload.deviceId)
+  if (payload.repairDeviceId) params.set('repair', payload.repairDeviceId)
+  if (payload.relayGrant) params.set('grant', payload.relayGrant)
+  if (payload.relayUnavailable) params.set('relayUnavailable', payload.relayUnavailable)
   if (payload.platform) params.set('platform', payload.platform)
   if (payload.arch) params.set('arch', payload.arch)
   if (payload.canDeliver !== undefined) params.set('deliver', payload.canDeliver ? '1' : '0')
   return `yss-mobile-pair://v1?${params.toString()}`
-}
-
-const PUSH_COPY: Readonly<Record<PushEventCategory, { title: string; body: string }>> = {
-  waitingInput: { title: '有待确认审批或提问', body: '请解锁 YSS Bot App 查看端到端加密详情并办理。' },
-  suspended: { title: 'Mandate 已挂起等待处理', body: '请解锁 YSS Bot App 查看挂起原因与可选操作。' },
-  finished: { title: 'Bot 任务轮次已完成', body: '请打开 YSS Bot App 查看结果摘要。' },
-  interrupted: { title: 'Bot 任务轮次已中断', body: '请打开 YSS Bot App 核对现场状态。' },
 }
 
 export function buildZeroPlaintextPushPayload(input: {
@@ -444,15 +468,26 @@ export function buildZeroPlaintextPushPayload(input: {
   readonly pendingCount: number
   readonly conversationId?: string
   readonly jobId?: string
+  readonly requestId?: string
+  readonly matterId?: string
+  readonly cardVersion?: string
+  readonly mandateId?: string
+  readonly resultVersion?: string
 }): ZeroPlaintextPushPayload {
   const safeAlias = input.hostAlias.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 40) || 'YSS 主机'
   const safeSfp = input.shortFingerprint.replace(/[^0-9A-Fa-f]/g, '').toUpperCase().slice(0, 4) || '0000'
   const hostDisplayLabel = `${safeAlias} · ${safeSfp}`
-  const copy = PUSH_COPY[input.category]
+
   const pending = Math.max(0, Math.min(999, Math.floor(input.pendingCount)))
   const qs = new URLSearchParams({ hostId: input.hostId, category: input.category })
   if (input.conversationId && /^[0-9a-f]{32}$/.test(input.conversationId)) qs.set('conversationId', input.conversationId)
   if (input.jobId && /^[0-9a-f]{32}$/.test(input.jobId)) qs.set('jobId', input.jobId)
+  for (const key of ['matterId','requestId','cardVersion'] as const) {
+    const value = input[key]
+    if (value && (/^[a-f0-9]{32}$/.test(value) || (key==='cardVersion' && /^\d{1,12}$/.test(value)))) qs.set(key,value)
+  }
+  if (input.resultVersion) qs.set('resultVersion',input.resultVersion)
+  if (input.mandateId && /^[0-9a-f]{32}$/.test(input.mandateId)) qs.set('mandateId', input.mandateId)
   return {
     schemaVersion: 1,
     hostId: input.hostId,
@@ -461,8 +496,8 @@ export function buildZeroPlaintextPushPayload(input: {
     category: input.category,
     pendingCount: pending,
     deepLink: `yssbot://open?${qs.toString()}`,
-    title: `[${hostDisplayLabel}] ${copy.title}`,
-    body: pending > 0 ? `当前共 ${pending} 项待处理。${copy.body}` : copy.body,
+    title: 'YSS Bot',
+    body: '有一项工作需要你查看。',
     createdAt: new Date().toISOString(),
   }
 }

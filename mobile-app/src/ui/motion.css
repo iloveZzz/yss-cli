@@ -1,6 +1,6 @@
 /* One movement per intent. Transient state never controls eligibility or navigation. */
 :root {
-  --settle: cubic-bezier(0.18, 0.85, 0.31, 1.1);
+  --settle: cubic-bezier(0.2, 0.86, 0.24, 1.06);
   --fold-duration: 270ms;
   --sheet-in: 260ms;
   --sheet-out: 160ms;
@@ -23,7 +23,7 @@ button[data-slot='button'].device-trigger {
 .seg::before,
 nav::before {
   transition:
-    transform 0.28s var(--settle),
+    transform 0.255s var(--settle),
     width 0.22s var(--ease);
 }
 nav.switched [aria-current] .nav-glyph {
@@ -84,8 +84,7 @@ nav .new-count,
 .search-open,
 .sheetbody [role='alert'],
 .phone > .notice,
-.dock .latest,
-.content > p.bubble {
+.dock .latest {
   animation: emerge 180ms var(--ease);
 }
 .delivery-path li {
@@ -135,7 +134,7 @@ nav .new-count,
   transform-origin: center 70%;
   transition: transform 0.25s var(--settle);
 }
-.device-trigger[data-state='open'] .device-art {
+.device-trigger[aria-expanded='true'] .device-art {
   transform: translateY(-1px) scale(1.065);
 }
 .device .device-trigger svg.lucide-chevron-down,
@@ -144,7 +143,7 @@ nav .new-count,
     transform var(--fold-duration) var(--ease),
     color 0.18s;
 }
-.device-trigger[data-state='open'] svg.lucide-chevron-down,
+.device-trigger[aria-expanded='true'] svg.lucide-chevron-down,
 .history-trigger[aria-expanded='true'] svg.lucide-chevron-down {
   color: var(--accent);
 }
@@ -213,7 +212,7 @@ nav .new-count,
   --pull-y: 0px !important;
 }
 :root[data-motion='reduce'] .scope-trigger:active .review-art,
-:root[data-motion='reduce'] .device-trigger[data-state='open'] .device-art {
+:root[data-motion='reduce'] .device-trigger[aria-expanded='true'] .device-art {
   transform: none;
 }
 
@@ -333,4 +332,70 @@ nav .new-count,
 .sheet[data-kind='核对交付范围'] .sheetbody,
 .sheet[data-kind='新建工程交付'] .sheetbody {
   animation: emerge 0.18s var(--ease);
+}
+
+.phone[data-sliding] {
+  background: var(--sheen);
+  background-color: var(--canvas);
+  border-radius: 22px;
+  box-shadow: -6px 0 24px #18274222;
+}
+.device-trigger[aria-expanded='true'] svg.lucide-chevron-down {
+  transform: rotate(180deg);
+}
+.phone.ios button[data-slot='button']:not(:disabled):active {
+  scale: 0.97;
+  transition-duration: 80ms;
+}
+.phone.ios button[data-slot='button']:is(.device-trigger, .item, .task-row):not(:disabled):active {
+  scale: 0.985;
+  background-color: var(--wash);
+}
+.phone.ios button[data-slot='button']:not(:active) {
+  transition-timing-function: var(--settle);
+  transition-duration: 180ms;
+}
+.branch-state,
+.receipt.resolved .stamp,
+.stop-result {
+  animation: emerge 180ms var(--ease);
+}
+.typing-dots {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.typing-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: thinking 1.15s ease-in-out infinite;
+}
+.typing-dots i:nth-child(2) {
+  animation-delay: 125ms;
+}
+.typing-dots i:nth-child(3) {
+  animation-delay: 250ms;
+}
+@keyframes thinking {
+  0%,
+  58%,
+  100% {
+    opacity: 0.45;
+    transform: none;
+  }
+  28% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+@media (prefers-contrast: more) {
+  .seg::before,
+  nav::before,
+  .clarification button[aria-pressed='true'] {
+    outline: 1.5px solid var(--ink);
+    outline-offset: -2px;
+  }
 }

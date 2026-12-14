@@ -1,3 +1,7 @@
+import {mobileSelections} from '../mobile-marks.js'
+import { executionCheck } from '../mobile-action-check.js'
+import {authorizationScope,assistantFeatures} from '../mobile-assistants.js'
+import { mobileCardIdentity } from '../mobile-card.js'
 import { checkProjectAccess } from '../project-access.js'
 import { extractActor } from './bot-handoff.js'
 import { pendingPatch } from '../../../contexts/bot-cognition/index.js'
@@ -79,6 +83,23 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   })
   const entry = (request: Request) =>
     ctx.sessionView(request.get('authorization'))?.kind === 'dsh' ? 'dsh' as const : 'workbench' as const
+  app.get('/api/mobile/self/assistants/:id',ctx.localRead(async(req,signal)=>{
+    if(ctx.sessionView(req.get('authorization'))?.kind!=='mobile')throw new WorkbenchError('FORBIDDEN','仅限配对设备查询。',403)
+    return assistantFeatures(ctx,req.params.id,String(req.query.conversation??''),signal)
+  }))
+  app.post('/api/bots/:id/rounds/:job/opened',ctx.localRead(async req=>{
+    const session=ctx.sessionView(req.get('authorization'))
+    if(!session || !['owner','local'].includes(session.kind) || session.readOnly)
+      throw new WorkbenchError('FORBIDDEN','仅限桌面原话题。',403)
+    const view=ctx.bots.conversation(req.params.id)
+    const job=view.rounds.find(r=>r.id===req.params.job)
+    if(!job || String(job.updatedAt)!==req.body.version || ((job.bot as Record<string,unknown>)?.matterId??'')!==req.body.matter ||
+      ((view.conversation.checkout as Record<string,unknown>)?.projectId??'')!==req.body.project)
+      throw new WorkbenchError('CONFLICT','原事项或成果版本已经变化。',409)
+    const openedAt=new Date().toISOString()
+    ctx.mobileControl.receipts.saveDesktopOpen(String(job.id), job.updatedAt, openedAt)
+    return {openedAt}
+  }))
   app.get('/api/agent/runtime', ctx.localRead(async (request, signal) => {
     const rawHost = typeof request.query.host === 'string' && request.query.host.trim() ? request.query.host.trim() : 'pi'
     const providerRaw = request.query.selectedProvider ?? request.query.provider
@@ -109,7 +130,18 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   const forEntry = <T>(request: Request, value: T) => entry(request) === 'dsh' ? redactPaths(value) : value
   app.get('/api/bots', (request, response) => {
     requireBotDetail(request)
-    response.json(forEntry(request, ctx.bots.catalog()))
+    const view=ctx.bots.catalog()
+    if (ctx.sessionView(request.get('authorization'))?.kind==='mobile'){
+      const member=({id,archived,avatar,currentId,settings}:Record<string,unknown>)=>{
+        const {name,title,avatar:picture,memberIds,defaultAssistantId,profile}=(settings??{}) as Record<string,unknown>
+        return {id,archived,avatar,currentId,settings:{name,title,avatar:picture,memberIds,defaultAssistantId,profile}}
+      }
+      const {assistants,channels,version}=view.catalog
+      response.json({conversations:view.conversations,projects:view.projects.map(({id,name,active})=>({id,name,active})),
+        catalog:{version,assistants:assistants.map(member),channels:channels.map(member)}})
+      return
+    }
+    response.json(forEntry(request, view))
   })
   app.get('/api/bots/overview', ctx.localRead(async (request) => {
     const teamContext = await ctx.teamBridge.overviewContext()
@@ -299,18 +331,43 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     }
     if (session?.kind === 'mobile') {
       response.set('Cache-Control', 'no-store')
-      const summaries = new Map<string, { title: string; state: string; summary: string }>()
-      for (const c of view.structuredInputs) {
-        if (!c.interaction) continue
-        summaries.set(String(c.jobId), {
-          title: String(c.title), state: String(c.status),
-          summary: String(c.readableSummary ?? c.reason ?? '').slice(0, 800),
-        })
-      }
-      response.json({ ...view, structuredInputs: view.structuredInputs.filter(c => !c.interaction),
-        conversation: { ...view.conversation, mobilePermissions: ctx.bots.mobilePermissions(view.conversation), matterDrafts: undefined }, rounds: view.rounds.map((row: Record<string, unknown>) => {
-        const skill = summaries.get(String(row.id))
-        if (skill) row = { ...row, skillSummary: skill }
+      const cards = view.structuredInputs.filter(c=>c.sessionKind==='conversation')
+      const {conversation,rounds} = view
+      const {id,ownerId,title,archived,version,permission,runtime,grant}=conversation
+      const checkout=(conversation.checkout??{}) as Record<string,unknown>
+      const verified=ctx.mobileControl.isFullAccessSessionVerified(session.deviceId,authorizationScope(ctx,conversation,session.deviceId))
+      response.json({ conversation: {id,ownerId,title,archived,version,permission,runtime,verified,projectId:checkout.projectId??null,projectName:checkout.name,grant:grant?{id:(grant as Record<string,unknown>).id}:null, mobilePermissions: ctx.bots.mobilePermissions(conversation),
+          matterDrafts: undefined, draft: {version:(conversation.draft as {version?:number})?.version} },
+        rounds: rounds.map((row: Record<string, unknown>) => {
+        const {id,status,requestId,agentHost,createdAt,updatedAt,replyExcerpt}=row
+        const original=(row.bot??{}) as Record<string,unknown>
+        const {prompt,assistantId,accessMode,writeApproval,guiApproval,matterId}=original
+        const error=(row.error??{}) as Record<string,unknown>
+        row={id,status,requestId,agentHost,createdAt,updatedAt,replyExcerpt,error:{message:error.message},
+          bot:{prompt,assistantId,accessMode,writeApproval,guiApproval,matterId,requestId:original.requestId,
+            imageCount:Array.isArray(original.images)?original.images.length:0}}
+        const openedAt = ctx.mobileControl.receipts.desktopOpenedAt(String(id), updatedAt)
+        if (openedAt) row.desktopOpenedAt = openedAt
+        const history=cards.filter(c=>c.jobId===row.id)
+        const latest=history.find(c=>c.status==='pending')??history.at(-1)
+        row.cardHistory=[...history.map(({id,status,readableSummary,reason,resolvedBy,updatedAt})=>({id,status,summary:readableSummary,reason,resolvedBy,updatedAt})),
+          ...ctx.mobileControl.receipts.questionHistory(String(id))]
+        row.cardIdentity=mobileCardIdentity(original,latest?ctx.structuredInputs.get(String(latest.id)):undefined,
+          status==='waitingInput'?ctx.bots.mobileQuestion(String(id)):undefined)
+        if (latest) {
+          const c = ctx.structuredInputs.get(String(latest.id))
+          const pack = c.interaction
+          const business = (!pack || pack.purpose==='clarify') && !pack?.prototypeHtml && !pack?.spec
+          row = { ...row, mobileCard: {
+            id:c.id, jobId:c.jobId, title:c.title, state:c.status, summary:c.readableSummary, reason:c.reason,
+            revision:c.revision, updatedAt:c.updatedAt, resolvedBy:c.resolvedBy,
+            ...(business?{ type:pack?'clarify':c.cardType, questions:pack?.questions, fields:c.fields,
+              options:c.options, multiSelect:c.multiSelect, confirmActions:c.confirmActions, confirmPreview:c.confirmPreview,
+              draftContent:c.draftContent }:{ type:'desktop' }),
+          } }
+        }
+        const receipt = ctx.bots.mobileQuestionReceipt(String(row.id))
+        if (receipt) row={...row, questionReceipt:receipt}
         const bot = row.bot as Record<string, unknown> | undefined
         const decision = bot?.writeApproval as Record<string, unknown> | undefined
         if (decision?.status !== 'pending') {
@@ -398,9 +455,20 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     }
     response.json(forEntry(request, { items }))
   })
-  app.post('/api/bots', ctx.localRead(async (request) => {
+  app.post('/api/bots', ctx.localRead(async (request,signal) => {
     const view = ctx.sessionView(request.get('authorization'))
     const bodyObj = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
+    if(view?.kind==='mobile' && bodyObj.action==='setRunSettings'){
+      const conv=ctx.bots.conversation(String(bodyObj.id)).conversation
+      bodyObj.checkout=(conv.checkout as Record<string,unknown>)?.identity??null
+      if(bodyObj.runtime){
+        const options=await assistantFeatures(ctx,String(conv.ownerId),String(conv.id),signal)
+        const choice=(bodyObj.runtime as Record<string,unknown>).model as Record<string,unknown>
+        const found=options.models.find(m=>m.id===choice?.id && m.provider===choice?.provider)
+        if(!options.canSwitch || !found)throw new WorkbenchError('CONCURRENT_CHANGE','当前会话不可切换到此模型。',409)
+        bodyObj.runtime={...(conv.runtime as Record<string,unknown>),model:{id:found.id,provider:found.provider}}
+      }
+    }
     const isDraft = bodyObj.action === 'saveDraft'
     requireBotDetail(request)
     if (isDraft && view?.kind === 'mobile' && (bodyObj.matterId || bodyObj.newMatter || bodyObj.replyMatterId || bodyObj.recipientIds)) {
@@ -425,18 +493,30 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       }
     }
     const mobileCap =
-      bodyObj.action === 'newConversation' && view?.kind === 'mobile' && !view.highPrivilege
+      bodyObj.action === 'newConversation' && view?.kind === 'mobile'
         ? ({ capPermission: 'requestEdit' as const })
         : undefined
     const result = isDraft ? ctx.bots.save(request.body) : await ctx.botsAdmin.command(request.body, undefined, mobileCap)
     if (view?.kind === 'mobile') {
-      return JSON.parse(JSON.stringify(result, (key, value) => key === 'matterDrafts' ? undefined : value))
+      return {selectedId:(result as Record<string,unknown>).selectedId}
     }
     return forEntry(request, result)
   }))
   app.post('/api/bots/:id/receipt/:requestId', (request, response) => {
     requireBotDetail(request)
-    response.json(forEntry(request, ctx.bots.receipt(request.params.id, request.params.requestId)))
+    const receipt = ctx.bots.receipt(request.params.id, request.params.requestId)
+    const session = ctx.sessionView(request.get('authorization'))
+    if (session?.kind === 'mobile') {
+      const job = receipt.job
+      const own = job && (job.bot as Record<string, unknown>)?.submittedByDeviceId === session.deviceId
+      response.json(
+        own
+          ? { state: 'accepted', job: { id: job.id, status: job.status } }
+          : { state: receipt.state === 'pending' ? 'pending' : 'missing' },
+      )
+      return
+    }
+    response.json(forEntry(request, receipt))
   })
   const localOwner = (request: Request) => ctx.sessionView(request.get('authorization'))?.kind === 'owner'
   app.get('/api/bots/:id/home-workspace', ctx.localRead(async (request) =>
@@ -452,13 +532,31 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       const pid = (ctx.bots.conversation(request.params.id).conversation.checkout as { projectId?: string } | null)?.projectId
       if (pid) await checkProjectAccess(ctx, request, pid, 'read')
     }
-    const job = await ctx.botRounds.start(request.params.id, request.body, {
+    let body = request.body
+    if (isMobile && body?.mobileUpload !== undefined) {
+      if (
+        !/^[a-f0-9]{32}$/.test(body.requestId) ||
+        body.requestId !== request.get('x-yss-mobile-request-id') ||
+        body.mobileImage !== undefined
+      )
+        throw new WorkbenchError('INVALID_INPUT', '请核对上传原请求。', 400)
+      const receipt = ctx.bots.receipt(request.params.id, body.requestId)
+      const result = ctx.mobileControl.uploads.resolve(view.deviceId, request.params.id, body, receipt.job)
+      if (result.accepted) return forEntry(request, result.accepted)
+      body = result.body
+    }
+    const job = await ctx.botRounds.start(request.params.id, body, {
       restrictMatters: Boolean(view?.readOnly || view?.specId || view?.jobId),
       homeOwner: localOwner(request),
       ...(isMobile
         ? {
             clientScope: 'mobile' as const,
             mobileDeviceId: view.deviceId,
+            recheckMobile: () => {
+              if (ctx.mobileControl.findDevice(view.deviceId)?.status !== 'active')
+                throw new WorkbenchError('FORBIDDEN', '设备授权已失效。', 403)
+              executionCheck(request)?.()
+            },
             mobileDeviceName: view.deviceName,
           }
         : {}),
@@ -475,6 +573,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     if (view?.kind === 'dsh' && view.readOnly) throw new WorkbenchError('FORBIDDEN', '只读入口不能引导或中止任务。', 403)
     const result = await ctx.botRounds.guide(request.params.id, request.params.job, request.body, {
       lookupOnly: request.query.receipt === '1',
+      recheckMobile: executionCheck(request),
       clientScope: isMobile ? 'mobile' : 'desktop',
       deviceId: isMobile ? view.deviceId : 'desktop',
       deviceName: isMobile ? view.deviceName : '桌面端',
@@ -500,6 +599,14 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         ? { restricted: true, reason: '当前处于 DSH 只读会话，已隐藏原始截图、点击落点、轨迹视频与本机绝对路径。' }
         : undefined,
     )))
+  })
+  app.get('/api/bots/:id/rounds/:job/mobile-result', (request,response)=>{
+    requireBotDetail(request)
+    const offset=Number(request.query.offset??0)
+    if(ctx.sessionView(request.get('authorization'))?.kind!=='mobile'||!Number.isSafeInteger(offset)||offset<0)
+      throw new WorkbenchError('INVALID_INPUT','正文位置无效。',400)
+    const {id,job}=request.params
+    response.set('Cache-Control','no-store').json(mobileSelections(ctx,id,job,offset))
   })
   app.get('/api/bots/:id/rounds/:job/evidence', (request, response) => {
     requireBotDetail(request)

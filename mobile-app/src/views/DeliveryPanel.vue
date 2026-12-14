@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { FolderGit2, ShieldCheck, RefreshCw } from '@lucide/vue'
 import { useMobileHubStore } from '@/stores/mobile-hub'
 import { row, rows, str, name, stateText } from '@/stores/mobile-data'
@@ -11,18 +11,58 @@ const hub = useMobileHubStore()
 const service = hub.delivery
 const d = service.state
 const h = computed(() => hub.hosts[d.host])
-const bots = computed(() => h.value?.botsCatalog?.assistants.filter((a) => !a.archived) ?? [])
+const eligible = ref<string[]>([])
+watch(
+  () => [d.host, h.value?.botsCatalog?.version, h.value?.capabilities?.assistantFeatures],
+  async (_, __, cleanup) => {
+    let stale = false
+    cleanup(() => (stale = true))
+    eligible.value = []
+    for (const a of h.value?.botsCatalog?.assistants ?? []) {
+      if (stale) return
+      if (a.archived) continue
+      const feature = await hub.features(d.host, str(a.id))
+      if (!stale && feature.delivery) eligible.value.push(str(a.id))
+    }
+  },
+  { immediate: true },
+)
+const bots = computed(
+  () =>
+    h.value?.botsCatalog?.assistants.filter((a) => !a.archived && eligible.value.includes(str(a.id))) ?? [],
+)
 const independent = computed(() => d.items.some((i) => i.independentReview && d.chosen.includes(str(i.id))))
 const trace = computed(() => service.traces[d.host])
 const plan = computed(() => row(d.preview.plan))
 const draft = computed(() => row(row(d.view.scope).draft))
 const attempts = computed(() => rows(d.view.rounds))
+const frozen = computed(() => row(d.view.frozen))
+const snapshot = computed(() => row(frozen.value.version))
+const locator = ref('')
+async function copyDelivery() {
+  const url =
+    '/bots/deliveries/' +
+    encodeURIComponent(d.id) +
+    (snapshot.value.id ? '?frozenId=' + encodeURIComponent(str(snapshot.value.id)) : '')
+  try {
+    await navigator.clipboard.writeText(url)
+    locator.value = '已复制交付路径'
+  } catch {
+    locator.value = url
+  }
+}
 const candidate = computed(() => row(d.view.candidate))
 const blocked = computed(() => !!d.busy || !!trace.value || !!deliveryReason(h.value) || d.stale)
 const error = computed(() => d.error || str(d.view.blocked) || deliveryReason(h.value))
 </script>
 <template>
-  <Panel v-if="h" :title="d.id ? '工程交付' : '新建交付'" @close="$emit('close')">
+  <Panel
+    v-if="h"
+    :busy="!!d.busy"
+    :protected="!d.id || !!d.chosen.length"
+    :title="d.id ? '工程交付' : '新建交付'"
+    @close="$emit('close')"
+  >
     <div class="row">
       <FolderGit2 /><strong class="grow">{{ h.profile.hostAlias }} · {{ h.profile.shortFingerprint }}</strong>
       <Control
@@ -97,7 +137,16 @@ const error = computed(() => d.error || str(d.view.blocked) || deliveryReason(h.
           >
           <label class="field">复核问题<input v-model="d.question" /></label>
         </template>
-        <Control :disabled="!d.chosen.length" @click="service.save">核验并保存草稿</Control>
+        <p v-if="!bots.length">尚未核实可交付的助手，请检查模型、运行宿主及工作台版本。</p>
+        <Control
+          :disabled="
+            !d.chosen.length ||
+            !eligible.includes(d.assistant) ||
+            (independent && !eligible.includes(d.reviewer))
+          "
+          @click="service.save"
+          >保存只读交付草稿</Control
+        >
       </template>
     </fieldset>
     <template v-else-if="d.view.id">
@@ -132,7 +181,10 @@ const error = computed(() => d.error || str(d.view.blocked) || deliveryReason(h.
       </div>
       <template
         v-if="
-          !d.view.blocked && !d.stale && !trace && ['draft', 'returned', 'review'].includes(str(d.view.status))
+          !d.view.blocked &&
+          !d.stale &&
+          !trace &&
+          ['draft', 'returned', 'review'].includes(str(d.view.status))
         "
       >
         <template v-if="d.preview.previewDigest">
@@ -148,32 +200,48 @@ const error = computed(() => d.error || str(d.view.blocked) || deliveryReason(h.
               <p>{{ plan.prompt }}</p>
             </details>
           </div>
-          <Control :disabled="blocked" @click="service.send"
-            ><ShieldCheck />{{ d.edit ? '单独授权本轮编辑并派发' : '核验并只读派发' }}</Control
+          <Control :disabled="blocked || d.edit" @click="service.send"
+            ><ShieldCheck />{{ d.edit ? '编辑仅限桌面' : '确认只读派发' }}</Control
           >
           <Control
             variant="ghost"
             :disabled="!!d.busy"
-            @click="() => {
-              d.preview = {}
-              d.edit = false
-            }"
+            @click="
+              () => {
+                d.preview = {}
+                d.edit = false
+              }
+            "
             >返回修改模式</Control
           >
         </template>
         <template v-else>
-          <label class="check"
-            ><input type="checkbox" v-model="d.edit" :disabled="blocked" />允许本轮编辑</label
-          >
-          <small>{{
-            d.edit ? '先准备隔离工作区，核对范围后单独授权。' : '默认只读，派发前可核对任务内容。'
-          }}</small>
-          <Control :disabled="blocked" @click="service.prepare">{{
-            d.edit ? '准备工作区并预览' : '预览只读任务'
-          }}</Control>
+          <small>手机只读派发。编辑与扩权请回桌面办理。</small>
+          <Control :disabled="blocked" @click="service.prepare">预览只读任务</Control>
         </template>
       </template>
-      <small>正式签收请回到桌面工作台。</small>
+      <section v-if="snapshot.id" class="stack">
+        <b>冻结版本 {{ snapshot.revision }}</b>
+        <small>{{ snapshot.createdAt }} · {{ str(snapshot.digest).slice(0, 12) }}</small>
+        <details v-for="change in rows(frozen.changes)" :key="str(change.path)">
+          <summary>{{ change.path }}</summary>
+          <small>变更前</small>
+          <pre>{{ change.before ?? '无可见内容' }}</pre>
+          <small>变更后</small>
+          <pre>{{ change.after ?? '无可见内容' }}</pre>
+        </details>
+        <p v-if="!rows(d.view.receipts).some((r) => row(r.frozen).id === snapshot.id)">
+          待签收 · 本版本尚无签收回执
+        </p>
+      </section>
+      <section v-for="r in rows(d.view.receipts)" :key="str(r.requestId)" class="stack">
+        <strong>{{ r.passed ? '签收通过' : '已退回' }} · 版本 {{ row(r.frozen).revision }}</strong>
+        <small>{{ r.operator }} · {{ r.createdAt }}</small>
+        <p>{{ r.reason }}</p>
+      </section>
+      <small>写回、签收与追加权限请在桌面办理。</small>
+      <Control variant="outline" @click="copyDelivery">复制桌面交付路径</Control
+      ><small v-if="locator">{{ locator }}</small>
     </template>
     <p v-if="d.busy" role="status">{{ d.busy }}…</p>
     <p v-if="error" role="alert" class="hint">{{ error }}</p>
@@ -183,3 +251,12 @@ const error = computed(() => d.error || str(d.view.blocked) || deliveryReason(h.
     >
   </Panel>
 </template>
+<style scoped>
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 32vh;
+  overflow: auto;
+  font-size: 13px;
+}
+</style>

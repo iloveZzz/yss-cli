@@ -9,6 +9,11 @@
   overflow-wrap: anywhere;
   --bottom: calc(12px + env(safe-area-inset-bottom));
   --nav-size: 66px;
+  --nav-space: calc(var(--nav-height, var(--nav-size)) + var(--bottom));
+}
+/* The rounded iOS tab bar already has an inset below the labels. */
+.phone.ios:not(.cockpit) {
+  --bottom: max(10px, calc(env(safe-area-inset-bottom, 0px) - 18px));
 }
 header {
   flex: none;
@@ -59,6 +64,7 @@ header {
   overflow: clip;
 }
 .content {
+  --content-gap: 22px;
   flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
@@ -66,7 +72,7 @@ header {
   min-height: 0;
   -webkit-overflow-scrolling: touch;
   padding: 9px var(--space) 18px;
-  gap: 22px;
+  gap: var(--content-gap);
   scrollbar-width: none;
   scroll-padding-bottom: 16px;
 }
@@ -79,6 +85,10 @@ header {
 .section {
   padding: 0 4px;
   margin-bottom: 10px;
+}
+/* A heading directly in the scroll stack already gets the page gap. */
+.content > .section {
+  margin-bottom: calc(10px - var(--content-gap));
 }
 .section h3,
 .safety h3 {
@@ -351,8 +361,11 @@ nav span {
   gap: 11px;
 }
 .line + .line,
-.recent .item + .item {
+.group-list > .item + .item {
   border-top: 1px solid var(--hair);
+}
+.group-list > button.item[data-slot] {
+  border-radius: 0;
 }
 .line strong {
   font-size: 1rem;
@@ -382,7 +395,6 @@ button.icon.create[data-slot] svg.lucide {
   height: 16px;
 }
 .recent button[data-slot].item {
-  border-radius: 0;
   min-height: 52px;
   padding: 12px 17px;
   color: var(--ink);
@@ -436,7 +448,11 @@ button.icon.create[data-slot] svg.lucide {
   padding-inline: 0;
 }
 .device.box {
+  container: device / inline-size;
   padding: 0;
+}
+.hosts-section > .device + .device {
+  margin-top: 12px;
 }
 .device button.device-trigger {
   width: 100%;
@@ -470,6 +486,9 @@ button.icon.create[data-slot] svg.lucide {
   color: var(--muted);
   font-size: 0.8125rem;
   font-weight: 500;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  white-space: nowrap;
 }
 .device-status {
   display: grid;
@@ -506,8 +525,8 @@ button.icon.create[data-slot] svg.lucide {
 .details .row b {
   margin-left: auto;
 }
-.details small {
-  margin: 10px 0 14px;
+.details details small + small {
+  margin-top: 8px;
 }
 .details .actions {
   justify-content: space-between;
@@ -535,7 +554,7 @@ button.icon.create[data-slot] svg.lucide {
     margin-top: 10px;
   }
   .content {
-    gap: 17px;
+    --content-gap: 17px;
   }
   .section h3 {
     font-size: 1.0625rem;
@@ -579,14 +598,6 @@ button.icon.create[data-slot] svg.lucide {
   nav button[data-slot] {
     font-size: 0.6875rem;
   }
-  .device button.device-trigger {
-    min-height: 78px;
-    gap: 7px;
-    padding: 12px;
-  }
-  .device button.device-trigger .device-art {
-    width: 55px;
-  }
   .device-trigger strong {
     font-size: 0.9375rem;
   }
@@ -612,8 +623,36 @@ button.icon.create[data-slot] svg.lucide {
     font-size: 0.8125rem;
   }
 }
+@media (max-width: 389px) {
+  .device button.device-trigger {
+    min-height: 78px;
+    gap: 7px;
+    padding: 12px;
+  }
+  .device button.device-trigger .device-art {
+    width: 55px;
+  }
+}
+/* Keep the fingerprint and permission together when the status no longer fits beside them. */
+@container device (max-width: 20rem) {
+  .device button.device-trigger {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: 5px;
+  }
+  .device-trigger .device-art {
+    grid-row: 1 / 3;
+  }
+  .device-trigger > .lucide-chevron-down {
+    grid-area: 1 / 3 / 3 / 4;
+  }
+  .device-status {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+}
 .phone:not(.cockpit) .scroll-window {
-  --nav-space: var(--occupied, calc(var(--nav-size) + var(--bottom)));
   mask-image: linear-gradient(
     to bottom,
     transparent,
@@ -692,7 +731,7 @@ button.icon.create[data-slot] svg.lucide {
   z-index: 1;
   bottom: 0;
   inset-inline: 0;
-  height: var(--occupied, calc(var(--nav-size) + var(--bottom)));
+  height: var(--nav-space);
   touch-action: pan-y pinch-zoom;
 }
 nav button[data-slot] {
@@ -768,7 +807,7 @@ nav button[data-slot] {
   justify-content: center;
 }
 button[data-slot='button']:focus-visible,
-.phone :focus-visible {
+.phone :focus-visible:not([tabindex='-1']) {
   outline: 2px solid var(--accent);
   outline-offset: -3px;
 }

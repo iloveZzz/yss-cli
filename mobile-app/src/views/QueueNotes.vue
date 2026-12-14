@@ -11,7 +11,15 @@ const editing = ref<Row>(),
 const locked = computed(
   () => !hub.available(c.hostId) || hub.inFlight.has('queue:' + c.hostId + ':' + c.conversationId),
 )
-const ready = computed(() => c.queuedNotes.filter((n) => n.status === 'readyToSend'))
+const recipient = ref('')
+const groups = computed(() => [
+  ...new Set(c.queuedNotes.filter((n) => n.status === 'readyToSend').map((n) => str(n.assistantId))),
+])
+const ready = computed(() =>
+  c.queuedNotes.filter(
+    (n) => n.status === 'readyToSend' && str(n.assistantId) === (recipient.value || groups.value[0]),
+  ),
+)
 const selected = ref(false)
 watch(
   () => ready.value.map((n) => str(n.id) + ':' + n.revision).join(),
@@ -35,8 +43,15 @@ async function change(action: 'edit' | 'withdraw' | 'send', notes: Row[]) {
 </script>
 <template>
   <section class="stack" v-if="c.queuedNotes.length || notice">
-    <strong>待发送 · {{ c.queuedNotes.length }} / 5</strong>
+    <strong>待发送 · 每位助手最多 5 条</strong>
+    <label v-if="groups.length > 1"
+      >接收助手<select v-model="recipient">
+        <option value="">选择接收助手</option>
+        <option v-for="g in groups" :key="g" :value="g">{{ g.slice(-8) }}</option>
+      </select></label
+    >
     <div v-for="n in c.queuedNotes" :key="str(n.id)" class="queued">
+      <small v-if="n.assistantId">接收助手 · {{ str(n.assistantId).slice(-8) }}</small>
       <template v-if="editing?.id === n.id">
         <label class="field">修改排队内容<textarea rows="3" v-model="text" /></label>
         <div class="row">
@@ -68,7 +83,10 @@ async function change(action: 'edit' | 'withdraw' | 'send', notes: Row[]) {
       </template>
     </div>
     <template v-if="!c.activeJobId && ready.length">
-      <small v-if="!c.conversation?.runtime">频道需在工作台核对接手成员及模型。</small>
+      <small
+        v-if="!c.conversation?.runtime && (!ready[0]?.expectedRuntime || (groups.length > 1 && !recipient))"
+        >频道需在工作台核对接手成员及模型。</small
+      >
       <template v-else>
         <label class="check"
           ><input type="checkbox" v-model="selected" />已核对全部 {{ ready.length }} 条待确认内容</label

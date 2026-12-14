@@ -59,7 +59,8 @@ export class EmbeddedBrowserRpcServer {
           }
           let rpcResp: EmbeddedBrowserRpcResponse
           try {
-            rpcResp = await this.manager.handleRpc(payload)
+            rpcResp = this.activeSession ? await this.manager.handleRpc(payload)
+              : { ok: false, errorCode: 'UNAVAILABLE', error: '桌面已退出，请重新打开工作台。' }
           } catch (err) {
             rpcResp = {
               ok: false,
@@ -108,6 +109,7 @@ export class EmbeddedBrowserRpcServer {
       ).catch(() => undefined)
     }
     await registerOnce()
+    if (this.activeSession?.instanceId !== session.instanceId) return
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     this.heartbeatTimer = setInterval(() => {
       void registerOnce()

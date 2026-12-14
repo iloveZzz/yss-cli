@@ -1,3 +1,4 @@
+import { operationMiddleware } from './mobile-operations.js'
 import express, { type RequestHandler } from 'express'
 import { isStalledAllowedQueueAction } from '../../contexts/delivery-autonomy/index.js'
 import { WorkbenchError } from '../../protocol.js'
@@ -245,13 +246,20 @@ export function stalledWriteGateMiddleware(ctx: ServerContext): RequestHandler {
 }
 
 export function apiJsonAndActiveMiddleware(ctx: ServerContext): RequestHandler[] {
+  const regular = express.json({ limit:'256kb', strict:true })
+  const screenshot = express.json({ limit:'1mb', strict:true })
   return [
-    express.json({ limit: '256kb', strict: true }),
+    (req,res,next) => {
+      const mobileRound = req.method==='POST' && /^\/bots\/[0-9a-f]{32}\/rounds$/.test(req.path)
+        && ctx.sessionView(req.get('authorization'))?.kind==='mobile'
+      return (mobileRound?screenshot:regular)(req,res,next)
+    },
     (_request, _response, next) => {
       ctx.assertActive()
       next()
     },
     stalledWriteGateMiddleware(ctx),
+    operationMiddleware(ctx),
     mobileActionPolicyMiddleware(ctx),
   ]
 }

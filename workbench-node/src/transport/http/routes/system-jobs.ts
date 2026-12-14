@@ -1,3 +1,5 @@
+import { executionCheck } from '../mobile-action-check.js'
+import { recordStop } from '../mobile-operations.js'
 import type { Express } from 'express'
 import { z } from 'zod'
 import { syncAllActiveProjectSpecs } from '../../../contexts/spec-governance/index.js'
@@ -137,6 +139,15 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
     response.json({ ...job, bot: { ...bot, guiApproval: g } })
   })
   app.post('/api/jobs/:id/cancel', (request, response) => {
+    if(ctx.sessionView(request.get('authorization'))?.kind==='mobile'){
+      const job=ctx.jobLedger.readJob(request.params.id,true)
+      const bot=(job.bot??{}) as Record<string,unknown>
+      if(typeof bot.conversationId!=='string'||(request.body?.conversationId && request.body.conversationId!==bot.conversationId)||
+         ctx.bots.conversation(bot.conversationId).conversation.delegationIsolated)
+        throw new WorkbenchError('FORBIDDEN','请在原会话或可核对的分支上停止。',403)
+      recordStop(request,bot.conversationId,[{id:request.params.id,type:'job',attempt:1,name:'原轮急停'}])
+      return response.json(ctx.botRounds.cancelJob(request.params.id))
+    }
     const maintenance = engineering.cancel(request.params.id)
     if (maintenance) return response.json(maintenance)
     const result = ctx.botRounds.cancelJob(request.params.id)
@@ -147,7 +158,7 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
     const canApproveGui =
       view?.kind === 'owner' ||
       view?.kind === 'local' ||
-      (view?.kind === 'mobile' && view.highPrivilege)
+      (view?.kind === 'mobile' && ((view.highPrivilege && !!executionCheck(request)) || request.body?.value === 'deny'))
     const actorLabel =
       view?.kind === 'mobile'
         ? `移动端（${view.deviceName}）`
@@ -156,10 +167,11 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
           : '本机浏览器'
     const result = ctx.botRounds.answerInput(
       request.params.id,
-      request.body,
+      view?.kind === 'mobile' ? { requestId: request.body.requestId, value: request.body.value } : request.body,
       view?.kind === 'owner',
       canApproveGui,
       actorLabel,
+      executionCheck(request),
     )
     response.json(result)
   })

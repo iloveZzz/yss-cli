@@ -10,8 +10,8 @@ const config: CapacitorConfig = {
     iosScheme: 'capacitor',
   },
   ios: {
-    contentInset: 'automatic',
-    scheme: 'yssbot',
+    contentInset: 'never',
+    scheme: 'App',
   },
   android: {
     allowMixedContent: false,

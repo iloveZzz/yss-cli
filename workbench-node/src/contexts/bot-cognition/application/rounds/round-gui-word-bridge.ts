@@ -83,6 +83,7 @@ export async function createRoundGuiBroker(
       targetAppId: req.targetAppId,
       targetWindowTitle: req.targetWindowTitle,
       targetWindowId: req.targetWindowId,
+      actionDigest: req.actionDigest,
       targetUrl: req.targetUrl,
       files: req.files,
       status: 'pending',
@@ -151,44 +152,43 @@ export async function createRoundGuiBroker(
         })
         controller.signal.addEventListener('abort', onAbort, { once: true })
       })
-      const approved = answer === 'allow'
-      const settledNow = new Date().toISOString()
-      const curRow = readJob(ctx.store, jobId, true)
-      ctx.store.commitEffects({
-        records: [
-          {
-            kind: 'job',
-            id: jobId,
+      const settle = (status: 'approved' | 'denied' | 'invalidated', detail: string) => {
+        const settledNow = new Date().toISOString()
+        const curRow = readJob(ctx.store, jobId, true)
+        const bot = asObject(curRow.bot)
+        const latest = asObject(bot.guiApproval)
+        if (latest.id !== requestId) return
+        ctx.store.commitEffects({
+          records: [{
+            kind: 'job', id: jobId,
             payload: encodeDshRecord('job', {
-              ...curRow,
-              updatedAt: settledNow,
-              bot: {
-                ...asObject(curRow.bot),
-                guiApproval: {
-                  ...approvalRecord,
-                  status: approved ? 'approved' : 'denied',
-                  answer,
-                },
-              },
+              ...curRow, updatedAt: settledNow,
+              bot: { ...bot, guiApproval: { ...latest, status, message: detail } },
             }),
-          },
-        ],
-        events: [
-          {
-            jobId,
-            kind: 'botGuiApproval',
-            createdAt: settledNow,
+          }],
+          events: [{
+            jobId, kind: 'botGuiApproval', createdAt: settledNow,
             payload: {
-              requestId,
-              kind: req.kind,
-              status: approved ? 'approved' : 'denied',
+              requestId, kind: req.kind, status,
               title: req.kind === 'cross_boundary_upload' ? '等待确认跨边界文件上传' : '等待单次切前台审批',
-              detail: approved ? '已批准单次执行' : req.kind === 'cross_boundary_upload' ? '已拒绝上传' : '已拒绝（保持后台）',
+              detail,
             },
+          }],
+        })
+        ctx.onChanged?.()
+      }
+      if (typeof answer === 'function' && req.kind === 'single_foreground') {
+        return {
+          decision: 'approved',
+          mobile: {
+            recheck: () => answer(),
+            settle: (ok, detail) => settle(ok ? 'approved' : 'invalidated', detail),
           },
-        ],
-      })
-      ctx.onChanged?.()
+        }
+      }
+      const approved = answer === 'allow'
+      settle(approved ? 'approved' : 'denied',
+        approved ? '已批准单次执行' : req.kind === 'cross_boundary_upload' ? '已拒绝上传' : '已拒绝（保持后台）')
       return approved
         ? { decision: 'approved' }
         : { decision: 'denied', reason: req.kind === 'cross_boundary_upload' ? '已拒绝上传' : '已拒绝（保持后台）' }

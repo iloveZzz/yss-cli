@@ -8,6 +8,7 @@
 #endif
 #ifdef __APPLE__
 #include <copyfile.h>
+#include "mobile_bonjour.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -271,6 +272,10 @@ static napi_value Initialize(napi_env env, napi_value exports) {
     return nullptr;
   }
 #ifdef __APPLE__
+  if (napi_create_function(env, "publishPairService", NAPI_AUTO_LENGTH, PairService::start, nullptr, &method) != napi_ok ||
+      napi_set_named_property(env, exports, "publishPairService", method) != napi_ok) {
+    return nullptr;
+  }
   if (napi_create_function(env, "replaceFile", NAPI_AUTO_LENGTH, ReplaceFile, nullptr, &method) != napi_ok ||
       napi_set_named_property(env, exports, "replaceFile", method) != napi_ok) {
     return nullptr;

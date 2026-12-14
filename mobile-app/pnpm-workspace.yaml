@@ -1,0 +1,2 @@
+patchedDependencies:
+  '@capacitor/cli@7.4.3': patches/@capacitor__cli@7.4.3.patch

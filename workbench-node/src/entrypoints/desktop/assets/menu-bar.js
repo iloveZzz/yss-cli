@@ -72,10 +72,10 @@ function showOverview(projects, mergeRequests) {
 }
 
 function showSnapshot(snapshot) {
-  const connected = snapshot.connection === 'owned' || snapshot.connection === 'external'
+  const connected = ['owned', 'resident', 'external'].includes(snapshot.connection)
   if (connected) {
     showConnection('connected', '服务已连接', snapshot.message ||
-      (snapshot.connection === 'owned' ? '由桌面应用启动' : '连接到外部工作台服务'))
+      (snapshot.connection === 'resident' ? '常驻已生效 · 普通任务可继续' : snapshot.connection === 'owned' ? '随桌面运行' : '连接到外部工作台服务'))
   } else {
     showConnection('unavailable', '服务未连接', snapshot.message || '可在桌面设置中重新连接。')
   }

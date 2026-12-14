@@ -3,13 +3,35 @@
 }
 .cockpit header {
   padding-top: calc(8px + env(safe-area-inset-top));
-  padding-inline: 14px;
+  padding-inline: var(--space);
+  padding-bottom: 6px;
+}
+.cockpit header > .seg {
+  margin-top: 13px;
+}
+.cockpit-bar .runtime {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+.cockpit-bar .runtime > span:not(.clip) {
+  flex: none;
+  white-space: nowrap;
+}
+.cockpit-bar .runtime > span + span::before {
+  content: '· ';
+}
+@container cockpit (max-width: 350px) {
+  .cockpit-bar .runtime .clip {
+    display: none;
+  }
 }
 .cockpit-bar .avatar {
   width: 34px;
 }
 .cockpit-bar:has(.avatar) {
-  gap: 5px;
+  gap: 9px;
 }
 .cockpit-bar:has(.avatar) .grow {
   margin-inline: 2px;
@@ -35,8 +57,8 @@
   margin-inline: 3px;
 }
 .cockpit-bar small {
-  margin-top: 1px;
-  letter-spacing: -0.12px;
+  margin-top: 3px;
+  letter-spacing: 0;
 }
 .cockpit-bar .stop[data-slot] {
   min-height: 44px;
@@ -45,15 +67,19 @@
   font-size: 0.875rem;
   padding: 8px 14px;
   letter-spacing: 0;
+  color: var(--danger);
+  background: var(--negative);
+  box-shadow: none;
 }
 .cockpit-bar .stop svg.lucide {
   width: 13px;
   height: 13px;
-  fill: white;
+  fill: currentColor;
   stroke-linejoin: round;
 }
 .cockpit .content {
-  gap: 14px;
+  --round-gap: 14px;
+  --content-gap: var(--round-gap);
   scroll-padding-bottom: 28px;
   padding-bottom: 14px;
 }
@@ -364,7 +390,11 @@
   font-weight: 500;
 }
 .history-list {
-  padding-top: 14px;
+  padding-top: 10px;
+}
+.history-list .card-anchor {
+  margin-bottom: calc(-1 * var(--round-gap));
+  pointer-events: none;
 }
 .bubble,
 .reply .message {
@@ -473,6 +503,17 @@ button[data-slot].latest {
   border: 0;
   outline: 0;
   box-shadow: none;
+}
+@container cockpit (max-width: 22rem) {
+  .composer {
+    gap: 2px;
+  }
+  .composer textarea[data-slot] {
+    padding-inline: 4px;
+  }
+  .composer textarea::placeholder {
+    font-size: min(1rem, 5cqw);
+  }
 }
 .composer .icon[data-slot] {
   min-height: 44px;
@@ -845,8 +886,8 @@ button[data-slot].step-rail {
     padding: 8px 10px;
   }
   .cockpit .content {
-    padding-top: 2px;
-    gap: 9px;
+    padding-top: 6px;
+    --round-gap: 9px;
   }
   button[data-slot].step-rail {
     gap: 6px;

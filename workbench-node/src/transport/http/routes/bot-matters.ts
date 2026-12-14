@@ -39,6 +39,23 @@ function project(item: ChannelMatter, { permissions }: ReturnType<typeof rights>
 export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
   const scoped = '/api/bots/conversations/:conversationId([0-9a-f]{32})/matters'
   const runtime = ctx.botMatters
+  // A deliberately narrow projection. No matter commands, private briefs or writable desktop model.
+  app.get('/api/bots/mobile-matters', ctx.localRead(async req => {
+    const access = resolveDelegationAccess(ctx, req)
+    if (access.kind !== 'mobile' || access.delegatedBy || access.allowedProjectIds)
+      throw new WorkbenchError('FORBIDDEN','仅限已配对设备查看原事项。',403)
+    return redactPaths({items:runtime.service.list().map(m=>({
+      id:m.id, conversationId:m.conversationId, channelId:m.channelId, projectId:m.projectId, goal:m.goal,
+      version:m.version, status:m.status, hostId:m.hostId, nextStep:m.nextStep, blockers:m.blockers, updatedAt:m.updatedAt,
+      rounds:m.rounds.map(({jobId,assistantId,status,projectId,summary,reason,delegationId})=>
+        ({jobId,assistantId,status,projectId,summary,reason,delegationId})),
+      tasks:m.tasks.map(({id,title,status,calleeAssistantId,projectId,reason,summary})=>
+        ({id,title,status,calleeAssistantId,projectId,reason,summary})),
+      evidence:m.evidence.map(({expected,actual,passed,source,environment,steps,versions,uncovered,stale,at})=>
+        ({expected,actual,passed,source,environment,steps,versions,uncovered,stale,at})),
+      deliveries:m.deliveries, final:m.final, changedFiles:m.changedFiles,
+    }))})
+  }))
   app.get(['/api/bots/matters', scoped], ctx.localRead(async req => {
     const auth = rights(ctx, req)
     const id = req.params.conversationId

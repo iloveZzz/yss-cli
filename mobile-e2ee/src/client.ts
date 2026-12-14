@@ -10,6 +10,7 @@ import {
   sealToPublicKey,
   type X25519IdentityKeyPair,
 } from './crypto.js'
+import { parseMobileEndpoint } from './protocol.js'
 import type {
   MobileHostConnectionState,
   MobileRouteMode,
@@ -43,24 +44,54 @@ export interface PairedHostProfile {
   readonly relayUrl?: string
   readonly directUrl?: string
   readonly relayToken?: string
+  readonly relayGrant?: string
+  readonly relayUnavailable?: string
   readonly highPrivilege: boolean
   readonly canDeliver: boolean
   readonly hostMode: 'desktop' | 'daemon'
 }
 
 export interface TunnelClientCallbacks {
-  readonly onStateChange?: (state: MobileHostConnectionState, detail?: {
-    readonly route?: MobileRouteMode | null
-    readonly reason?: string
-    readonly expectedFingerprint?: string
-    readonly actualFingerprint?: string
-    readonly stoppedInFlightRounds?: boolean
-  }) => void
+  readonly onStateChange?: (
+    state: MobileHostConnectionState,
+    detail?: {
+      readonly route?: MobileRouteMode | null
+      readonly reason?: string
+      readonly expectedFingerprint?: string
+      readonly actualFingerprint?: string
+      readonly stoppedInFlightRounds?: boolean
+    },
+  ) => void
   readonly onChangesEvent?: (state: Record<string, unknown>) => void
-  readonly onJobEvent?: (jobId: string, event: { seq: number; kind: string; payload: Record<string, unknown>; createdAt: string }) => void
-  readonly onJobEnd?: (jobId: string, status: string, unconsumedSteers?: ReadonlyArray<{ steerId: string; requestId: string; deviceId: string; text: string; createdAt: string }>) => void
+  readonly onJobEvent?: (
+    jobId: string,
+    event: { seq: number; kind: string; payload: Record<string, unknown>; createdAt: string },
+  ) => void
+  readonly onJobEnd?: (
+    jobId: string,
+    status: string,
+    unconsumedSteers?: ReadonlyArray<{
+      steerId: string
+      requestId: string
+      deviceId: string
+      text: string
+      createdAt: string
+    }>,
+  ) => void
   readonly onHostNotice?: (notice: Extract<TunnelInnerMessage, { kind: 'host_notice' }>['notice']) => void
 }
+
+export function relayCloseMessage(reason: unknown): string | undefined {
+  switch (reason) {
+    case 'monthly_quota': return '公共中继本月流量已用完，请使用私网或自定义中继。'
+    case 'rate_limited': return '尝试过于频繁，请稍后再试。'
+    case 'relay_busy':
+    case 'host_capacity': return '公共中继已满，请稍后重试或改用私网。'
+    case 'device_capacity': return '主机设备连接已满，请检查工作台的设备列表。'
+  }
+}
+
+export class RelayUnavailableError extends Error {}
 
 const WS_OPEN = 1
 
@@ -72,165 +103,241 @@ function defaultWebSocketFactory(url: string): MinimalWebSocket {
   return new Ctor(url)
 }
 
-function appendQuery(baseUrl: string, params: Record<string, string | undefined>): string {
-  const u = new URL(baseUrl)
-  for (const [k, v] of Object.entries(params)) {
-    if (v) u.searchParams.set(k, v)
+export class PairingRejectedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PairingRejectedError'
   }
-  return u.toString()
 }
 
-/**
- * Executes an E2EE pairing exchange over either `directUrl` (tried first) or `relayUrl`.
- * Even the 120s one-time code and device metadata are sealed to the host's pinned X25519 public key.
- */
-export async function executeE2eePairing(input: {
+function checkExpiry(qr: PairingQrPayload) {
+  const expiry = Date.parse(qr.expiresAt)
+  if (!Number.isFinite(expiry) || expiry <= Date.now()) {
+    throw new PairingRejectedError('配对码已过期或失效，请在目标主机本机重新生成。')
+  }
+}
+
+/** Build a candidate only. Persist it AFTER an authenticated self/status from this exact device. */
+export async function repairHostProfile(profile: PairedHostProfile, qr: PairingQrPayload): Promise<PairedHostProfile> {
+  checkExpiry(qr)
+  if (qr.hostId !== profile.hostId || qr.repairDeviceId !== profile.deviceId || qr.deviceId !== profile.deviceId) {
+    throw new PairingRejectedError('修复码不属于原主机的这台设备，请在原工作台重新生成。')
+  }
+  await assertHostFingerprintMatch(profile.hostFingerprint, qr.hostPubKey)
+  await assertHostFingerprintMatch(qr.hostFingerprint, qr.hostPubKey)
+  if (profile.hostPubKey !== qr.hostPubKey)
+    throw new HostFingerprintMismatchError(profile.hostFingerprint, qr.hostFingerprint)
+  return {
+    ...profile,
+    relayToken: undefined,
+    relayGrant: qr.relayGrant,
+    relayUrl: qr.relayUrl,
+    directUrl: qr.directUrl,
+    relayUnavailable: qr.relayUnavailable,
+  }
+}
+
+interface PairingInput {
   readonly qr: PairingQrPayload
   readonly deviceName: string
   readonly devicePlatform: 'ios' | 'android' | 'web'
   readonly deviceKeyPair?: X25519IdentityKeyPair
+  /** Deprecated. The desktop alone holds the relay's shared secret. */
   readonly relayToken?: string
   readonly pushToken?: string
   readonly pushChannel?: 'apns' | 'fcm' | 'none'
   readonly timeoutMs?: number
   readonly webSocketFactory?: WebSocketFactory
-}): Promise<{ readonly profile: PairedHostProfile; readonly response: PairingSealedResponse }> {
-  // Verify the QR's own hostPubKey matches its declared fingerprint before trusting it.
-  await assertHostFingerprintMatch(input.qr.hostFingerprint, input.qr.hostPubKey)
-  if (Date.parse(input.qr.expiresAt) <= Date.now()) {
-    throw new Error('配对码已过期或失效，请在目标主机本机重新生成。')
+  readonly beforeExchange?: (profile: PairedHostProfile) => Promise<void>
+}
+
+function endpoint(url: string, hostId: string, deviceId: string) {
+  const u = parseMobileEndpoint(url)
+  u.searchParams.set('role', 'mobile')
+  u.searchParams.set('hostId', hostId)
+  u.searchParams.set('deviceId', deviceId)
+  return u.toString()
+}
+
+function bind(profile: PairedHostProfile, mode: MobileRouteMode, sessionId: string): RelayWireFrame {
+  return {
+    type: 'mobile_bind',
+    hostId: profile.hostId,
+    deviceId: profile.deviceId,
+    sessionId,
+    ...(mode === 'relay' && profile.relayGrant ? { relayGrant: profile.relayGrant } : {}),
   }
-  const keyPair = input.deviceKeyPair ?? (await generateX25519KeyPair())
-  const deviceId = randomHex(16)
+}
+
+export async function executeE2eePairing(input: PairingInput): Promise<{
+  readonly profile: PairedHostProfile
+  readonly response: PairingSealedResponse
+  readonly route: MobileRouteMode
+}> {
+  const { qr } = input
+  if (qr.repairDeviceId) throw new PairingRejectedError('修复码只能更新原设备，不能用于登记。')
+  await assertHostFingerprintMatch(qr.hostFingerprint, qr.hostPubKey)
+  checkExpiry(qr)
+  const keys = input.deviceKeyPair ?? (await generateX25519KeyPair())
+  const deviceId = qr.deviceId || randomHex(16)
   const requestId = randomHex(16)
-  const sealedReq: PairingSealedRequest = {
-    code: input.qr.code,
+  const challenge = randomHex(24)
+  const profile: PairedHostProfile = {
+    hostId: qr.hostId,
+    hostAlias: qr.hostAlias,
+    hostPubKey: qr.hostPubKey,
+    hostFingerprint: qr.hostFingerprint,
+    shortFingerprint: qr.shortFingerprint,
+    deviceId,
+    devicePubKey: keys.publicKeyRawB64Url,
+    devicePrivKey: keys.privateKeyPkcs8B64Url,
+    relayUrl: qr.relayUrl,
+    directUrl: qr.directUrl,
+    relayGrant: qr.relayGrant,
+    relayUnavailable: qr.relayUnavailable,
+    highPrivilege: false,
+    canDeliver: false,
+    hostMode: 'desktop',
+  }
+  const request: PairingSealedRequest = {
+    code: qr.code,
     deviceId,
     deviceName: input.deviceName.trim() || 'YSS 移动设备',
     devicePlatform: input.devicePlatform,
-    devicePubKey: keyPair.publicKeyRawB64Url,
-    deviceFingerprint: keyPair.fingerprint,
-    ...(input.pushToken ? { pushToken: input.pushToken } : {}),
-    ...(input.pushChannel ? { pushChannel: input.pushChannel } : {}),
+    devicePubKey: profile.devicePubKey,
+    deviceFingerprint: keys.fingerprint,
+    pushToken: input.pushToken,
+    pushChannel: input.pushChannel,
+    challenge,
   }
-  const box = await sealToPublicKey(input.qr.hostPubKey, sealedReq, `pair-req|${input.qr.hostId}|${requestId}`)
-  const wsFactory = input.webSocketFactory ?? defaultWebSocketFactory
-  const candidates: Array<{ mode: MobileRouteMode; url: string }> = []
-  if (input.qr.directUrl) candidates.push({ mode: 'direct', url: input.qr.directUrl })
-  if (input.qr.relayUrl) candidates.push({ mode: 'relay', url: input.qr.relayUrl })
-  const timeoutMs = input.timeoutMs ?? 8000
-
-  let lastErr: Error | null = null
-  for (const candidate of candidates) {
+  const box = await sealToPublicKey(qr.hostPubKey, request, `pair-req|${qr.hostId}|${requestId}`)
+  const factory = input.webSocketFactory ?? defaultWebSocketFactory
+  const routes: MobileRouteMode[] = []
+  if (qr.directUrl) routes.push('direct')
+  if (qr.relayUrl) routes.push('relay')
+  let failure = new Error('没有可用的主机地址。')
+  // Probe the pinned host without sending the one-use code. After send, never redeem on another route.
+  for (const route of routes) {
+    const probe = randomHex(24)
+    const proofBox = qr.deviceId
+      ? await sealToPublicKey(qr.hostPubKey, { probe }, `pair-probe|${qr.hostId}|${requestId}`)
+      : null
+    let sent = false
+    let staged = false
     try {
+      const ws = factory(endpoint((route === 'direct' ? qr.directUrl : qr.relayUrl)!, qr.hostId, deviceId))
       const ack = await new Promise<Extract<RelayWireFrame, { type: 'pair_ack' }>>((resolve, reject) => {
-        const targetUrl = appendQuery(candidate.url, {
-          role: 'mobile',
-          hostId: input.qr.hostId,
-          deviceId,
-          ...(input.relayToken ? { token: input.relayToken } : {}),
+        let done = false
+        let sending = false
+        let saving = false
+        let closedDuringSave = false
+        const timeout = input.timeoutMs ?? 8000
+        let timer = setTimeout(
+          () => fail(new Error('未能核对主机身份。')),
+          routes.length > 1 && route === 'direct' ? Math.min(timeout, 1800) : timeout,
+        )
+        function close() {
+          done = true
+          clearTimeout(timer)
+          try {
+            ws.close()
+          } catch {
+            /* already closed */
+          }
+        }
+        function fail(err: Error) {
+          if (done) return
+          if (saving) {
+            closedDuringSave = true
+            return
+          }
+          close()
+          reject(err)
+        }
+        async function exchange() {
+          if (done || sending) return
+          sending = true
+          clearTimeout(timer)
+          checkExpiry(qr)
+          staged = true
+          // Let storage finish before the caller removes its staged identity. No
+          // registration was sent if this socket closed during the write.
+          saving = true
+          try {
+            await input.beforeExchange?.(profile)
+          } finally {
+            saving = false
+          }
+          if (closedDuringSave || ws.readyState !== WS_OPEN) {
+            throw new PairingRejectedError('保存期间连接中断，配对尚未提交。请核对网络后重试。')
+          }
+          checkExpiry(qr)
+          sent = true
+          timer = setTimeout(() => fail(new Error('登记结果待核实，请查询原设备。')), timeout)
+          ws.send(JSON.stringify({ type: 'pair_exchange', hostId: qr.hostId, deviceId, requestId, box }))
+        }
+        ws.addEventListener('close', (ev) => {
+          const message = route === 'relay' && relayCloseMessage(ev.reason)
+          fail(message ? new RelayUnavailableError(message) : new Error('配对通道已断开。'))
         })
-        const ws = wsFactory(targetUrl)
-        const timer = setTimeout(() => {
-          ws.close()
-          reject(new Error(`配对握手超时（${candidate.mode}）。`))
-        }, timeoutMs)
-
-        const cleanup = () => clearTimeout(timer)
-        ws.addEventListener('error', () => {
-          cleanup()
-          reject(new Error(`无法连接配对路由（${candidate.mode}）。`))
-        })
-        ws.addEventListener('close', () => {
-          cleanup()
-          reject(new Error(`配对通道意外断开（${candidate.mode}）。`))
-        })
+        ws.addEventListener('error', () => fail(new Error('配对路径不可达。')))
         ws.addEventListener('open', () => {
-          ws.send(
-            JSON.stringify({
-              type: 'mobile_bind',
-              hostId: input.qr.hostId,
-              deviceId,
-              sessionId: requestId,
-              ...(input.relayToken ? { relayToken: input.relayToken } : {}),
-            } satisfies RelayWireFrame),
-          )
-          ws.send(
-            JSON.stringify({
-              type: 'pair_exchange',
-              hostId: input.qr.hostId,
-              deviceId,
-              requestId,
-              box,
-            } satisfies RelayWireFrame),
-          )
+          if (done) return
+          try {
+            ws.send(JSON.stringify(bind(profile, route, requestId)))
+            if (proofBox)
+              ws.send(JSON.stringify({ type: 'pair_probe', hostId: qr.hostId, deviceId, requestId, box: proofBox }))
+          } catch {
+            fail(new Error('无法验证配对通道。'))
+          }
         })
         ws.addEventListener('message', (ev) => {
+          if (done) return
+          let frame
           try {
-            const raw = typeof ev.data === 'string' ? ev.data : String(ev.data)
-            const frame = JSON.parse(raw) as RelayWireFrame
-            if (frame.type === 'pair_ack' && frame.requestId === requestId) {
-              cleanup()
-              ws.close(1000, 'paired')
-              resolve(frame)
-            } else if (frame.type === 'handshake_error') {
-              cleanup()
-              ws.close()
-              reject(new Error(frame.message))
-            }
+            frame = JSON.parse(String(ev.data))
           } catch {
-            // ignore non-matching frame
+            return
+          }
+          if (frame?.hostId !== qr.hostId) return
+          if (frame.type === 'host_status' && !frame.online) return fail(new Error('主机离线。'))
+          if (
+            (!proofBox && frame.type === 'host_status' && frame.online) ||
+            (proofBox && frame.type === 'pair_probed' && frame.requestId === requestId && frame.probe === probe)
+          ) {
+            void exchange().catch(fail)
+          } else if (sent && frame.type === 'pair_ack' && frame.requestId === requestId && frame.deviceId === deviceId) {
+            close()
+            resolve(frame)
           }
         })
       })
-
-      if (!ack.box) {
-        throw new Error(ack.errorMessage || '配对失败，请重试。')
-      }
-      const decrypted = await openSealedBox<PairingSealedResponse>(
-        keyPair.privateKeyPkcs8B64Url,
-        keyPair.publicKeyRawB64Url,
+      if (!ack.box) throw new Error('未获可验证的登记结果，请核对原设备。')
+      const response = await openSealedBox<PairingSealedResponse>(
+        profile.devicePrivKey,
+        profile.devicePubKey,
         ack.box,
-        `pair-ack|${input.qr.hostId}|${requestId}`,
+        `pair-ack|${qr.hostId}|${requestId}`,
       )
-      if (!decrypted.ok) {
-        throw new Error(decrypted.errorMessage || '主机拒绝了本次配对请求。')
-      }
-      await assertHostFingerprintMatch(input.qr.hostFingerprint, decrypted.hostPubKey)
+      if (qr.deviceId && response.challenge !== challenge) throw new Error('原登记回执无法确认。')
+      if (!response.ok) throw new PairingRejectedError(response.errorMessage || '原主机已拒绝配对。')
+      await assertHostFingerprintMatch(qr.hostFingerprint, response.hostPubKey)
+      if (response.hostId !== qr.hostId || response.deviceId !== deviceId || response.hostPubKey !== qr.hostPubKey)
+        throw new Error('登记回执目标不符。')
       return {
-        response: decrypted,
-        profile: {
-          hostId: decrypted.hostId,
-          hostAlias: decrypted.hostAlias,
-          hostPubKey: decrypted.hostPubKey,
-          hostFingerprint: decrypted.hostFingerprint,
-          shortFingerprint: decrypted.shortFingerprint,
-          deviceId: decrypted.deviceId,
-          devicePubKey: keyPair.publicKeyRawB64Url,
-          devicePrivKey: keyPair.privateKeyPkcs8B64Url,
-          ...(input.qr.relayUrl ? { relayUrl: input.qr.relayUrl } : {}),
-          ...(input.qr.directUrl ? { directUrl: input.qr.directUrl } : {}),
-          ...(input.relayToken ? { relayToken: input.relayToken } : {}),
-          highPrivilege: decrypted.highPrivilege,
-          canDeliver: decrypted.canDeliver,
-          hostMode: decrypted.hostMode,
-        },
+        profile: { ...profile, hostAlias: response.hostAlias, hostMode: response.hostMode, canDeliver: response.canDeliver },
+        response,
+        route,
       }
     } catch (err) {
-      lastErr = err instanceof Error ? err : new Error(String(err))
-      if (
-        lastErr instanceof HostFingerprintMismatchError ||
-        lastErr.message.includes('过期') ||
-        lastErr.message.includes('满额') ||
-        lastErr.message.includes('5 台') ||
-        lastErr.message.includes('无效')
-      ) {
-        throw lastErr
-      }
+      if (sent || staged || err instanceof PairingRejectedError || err instanceof HostFingerprintMismatchError) throw err
+      failure = err instanceof Error ? err : new Error('配对失败。')
     }
   }
-  throw lastErr ?? new Error('无法通过直连或自托管中继连接到目标主机。')
+  throw failure
 }
+
+class VerifiedRevocation extends Error {}
 
 interface PendingRpc {
   resolve: (res: Extract<TunnelInnerMessage, { kind: 'rpc_res' }>) => void
@@ -247,7 +354,6 @@ export class MobileHostTunnelClient {
   private activeRoute: MobileRouteMode | null = null
   private ws: MinimalWebSocket | null = null
   private cipher: E2eeSessionCipher | null = null
-  private sessionId = ''
   private closedByUser = false
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private readonly pendingRpcs = new Map<string, PendingRpc>()
@@ -263,6 +369,20 @@ export class MobileHostTunnelClient {
     this.wsFactory = options.webSocketFactory ?? defaultWebSocketFactory
   }
 
+  updateProfile(next: PairedHostProfile): void {
+    if (
+      next.hostId !== this.profile.hostId ||
+      next.deviceId !== this.profile.deviceId ||
+      next.devicePubKey !== this.profile.devicePubKey ||
+      next.hostPubKey !== this.profile.hostPubKey ||
+      next.hostFingerprint !== this.profile.hostFingerprint ||
+      next.devicePrivKey !== this.profile.devicePrivKey
+    ) {
+      throw new Error('禁止跨设备或主机替换身份。')
+    }
+    this.profile = { ...next, relayToken: undefined }
+  }
+
   getState(): MobileHostConnectionState {
     return this.state
   }
@@ -275,8 +395,28 @@ export class MobileHostTunnelClient {
     return this.profile
   }
 
+  private generation = 0
+  private connecting?: Promise<void>
+  private cancelProbe?: () => void
+  private failures = 0
+
+  private stopAttempts(): void {
+    this.generation++
+    this.connecting = undefined
+    this.cancelProbe?.()
+    this.cancelProbe = undefined
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
+  }
+
+  private blocked(): boolean {
+    return this.state === 'host_revoked' || this.state === 'fingerprint_mismatch'
+  }
+
   setClientOffline(offline: boolean): void {
+    if (this.blocked()) return
     if (offline) {
+      this.stopAttempts()
       this.teardownSocket()
       this.transition('client_offline', { route: null, reason: '当前手机无网络连接' })
     } else if (this.state === 'client_offline' && !this.closedByUser) {
@@ -284,33 +424,62 @@ export class MobileHostTunnelClient {
     }
   }
 
-  async connect(preferredRoute?: MobileRouteMode): Promise<void> {
+  private retryLater() {
+    if (this.closedByUser || this.reconnectTimer || this.blocked() || this.state === 'client_offline') return
+    const delay = Math.min(30000, 1000 * 2 ** Math.min(5, this.failures++))
+    this.reconnectTimer = setTimeout(
+      () => {
+        this.reconnectTimer = null
+        void this.connect()
+      },
+      delay + Math.random() * delay * 0.2,
+    )
+  }
+
+  connect(preferredRoute?: MobileRouteMode): Promise<void> {
+    if (this.blocked()) return Promise.resolve()
+    if (this.connecting) return this.connecting
     this.closedByUser = false
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
-    }
-    const routes: Array<{ mode: MobileRouteMode; url: string }> = []
-    if (preferredRoute === 'relay') {
-      if (this.profile.relayUrl) routes.push({ mode: 'relay', url: this.profile.relayUrl })
-      if (this.profile.directUrl) routes.push({ mode: 'direct', url: this.profile.directUrl })
-    } else {
-      if (this.profile.directUrl) routes.push({ mode: 'direct', url: this.profile.directUrl })
-      if (this.profile.relayUrl) routes.push({ mode: 'relay', url: this.profile.relayUrl })
-    }
-    if (routes.length === 0) {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
+    const generation = ++this.generation
+    const attempt = Promise.resolve()
+      .then(() => this.tryRoutes(preferredRoute, generation))
+      .finally(() => {
+        if (this.connecting === attempt) this.connecting = undefined
+      })
+    this.connecting = attempt
+    return attempt
+  }
+
+  private async tryRoutes(preferred: MobileRouteMode | undefined, generation: number) {
+    if (this.generation !== generation) return
+    const order: MobileRouteMode[] = preferred === 'relay' ? ['relay', 'direct'] : ['direct', 'relay']
+    const routes = order.filter((mode) => (mode === 'relay' ? this.profile.relayUrl : this.profile.directUrl))
+    if (!routes.length) {
       this.transition('host_offline', { route: null, reason: '主机未配置直连或中继地址。' })
       return
     }
-    this.transition(this.state === 'online' ? 'reconnecting' : 'connecting', { route: null })
-
-    for (const candidate of routes) {
+    let failure = '目标主机暂不可达，正在自动重试。'
+    if (!this.ws) this.transition('connecting', { route: null })
+    for (const mode of routes) {
+      if (generation !== this.generation) return
       try {
-        await this.connectRoute(candidate.mode, candidate.url)
+        const url = mode === 'relay' ? this.profile.relayUrl : this.profile.directUrl
+        if (!url) continue
+        await this.connectRoute(mode, url, generation, routes.length > 1 && mode === 'direct' ? 2200 : 6500)
         return
       } catch (err) {
+        if (generation !== this.generation) return
+        if (err instanceof RelayUnavailableError) {
+          failure = err.message
+        } else if (err instanceof Error && (err.name === 'SecurityError' || err.message === 'ROUTE_DENIED')) {
+          failure = '连接被安全策略或接入规则拒绝，请在工作台核对授权和网络设置。'
+        } else if (err instanceof Error && err.message === 'TLS_FAILED') {
+          failure = '安全连接失败，请核对中继证书和地址。'
+        }
         if (err instanceof HostFingerprintMismatchError) {
-          this.closedByUser = true
+          this.disconnect()
           this.transition('fingerprint_mismatch', {
             route: null,
             reason: err.message,
@@ -319,35 +488,46 @@ export class MobileHostTunnelClient {
           })
           return
         }
-        const msg = err instanceof Error ? err.message : String(err)
-        if (msg.includes('REVOKED')) {
-          this.closedByUser = true
-          this.transition('host_revoked', { route: null, reason: msg })
+        if (err instanceof VerifiedRevocation) {
+          this.disconnect()
+          this.transition('host_revoked', { route: null, reason: '原主机已确认撤销此设备。' })
           return
         }
       }
     }
-    this.transition('host_offline', { route: null, reason: '目标主机当前离线或不可达。' })
+    if (generation !== this.generation) return
+    if (this.ws && this.state === 'online') {
+      try {
+        const result = await this.request({ method: 'GET', path: '/api/mobile/self/status', timeoutMs: 2500 })
+        if (result.status === 200) return
+      } catch {
+        /* old channel is no longer healthy */
+      }
+      if (generation !== this.generation) return
+    }
+    this.teardownSocket()
+    this.transition('host_offline', { route: null, reason: failure })
+    this.retryLater()
   }
 
   disconnect(): void {
     this.closedByUser = true
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
-    }
+    this.stopAttempts()
     this.teardownSocket()
+    if (!this.blocked()) this.state = 'host_offline'
   }
 
   async request<T = unknown>(input: {
     readonly method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
     readonly path: string
     readonly body?: unknown
+    readonly repairCode?: string
     readonly verifyLevel?: MobileVerifyLevel
     readonly verifyAttestationId?: string
     readonly verifyMethod?: 'biometric_l2_window' | 'biometric_l3_single' | 'none'
     readonly requestId?: string
     readonly timeoutMs?: number
+    readonly priority?: 'background'
   }): Promise<{ readonly status: number; readonly body: T; readonly bodyBase64?: string; readonly contentType?: string }> {
     if (this.state !== 'online' || !this.cipher || !this.ws || this.ws.readyState !== WS_OPEN) {
       throw new Error(
@@ -367,12 +547,23 @@ export class MobileHostTunnelClient {
       method: input.method,
       path: input.path,
       ...(input.body !== undefined ? { body: input.body } : {}),
+      ...(input.repairCode && input.method === 'GET' && input.path === '/api/mobile/self/status'
+        ? { repairCode: input.repairCode } : {}),
       ...(input.verifyLevel ? { verifyLevel: input.verifyLevel } : {}),
       ...(input.verifyAttestationId ? { verifyAttestationId: input.verifyAttestationId } : {}),
       ...(input.verifyMethod ? { verifyMethod: input.verifyMethod } : {}),
       ...(input.requestId ? { requestId: input.requestId } : {}),
     }
-    const envelope = await this.cipher.encrypt(msg)
+    const ws = this.ws
+    const cipher = this.cipher
+    // Defer only before assigning a sequence. Interactive RPCs can enter the
+    // cipher queue first, without reordering ciphertext already in flight.
+    if (input.priority === 'background') {
+      await new Promise(resolve=>setTimeout(resolve, 8))
+      if(ws!==this.ws || cipher!==this.cipher) throw Error('TUNNEL_DISCONNECTED')
+    }
+    const envelope = await cipher.encrypt(msg)
+    if (ws !== this.ws || cipher !== this.cipher || ws.readyState !== WS_OPEN) throw new Error('TUNNEL_DISCONNECTED')
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRpcs.delete(id)
@@ -390,7 +581,13 @@ export class MobileHostTunnelClient {
         reject,
         timer,
       })
-      this.ws!.send(JSON.stringify(envelope))
+      try {
+        ws.send(JSON.stringify(envelope))
+      } catch (err) {
+        clearTimeout(timer)
+        this.pendingRpcs.delete(id)
+        reject(err)
+      }
     })
   }
 
@@ -418,8 +615,9 @@ export class MobileHostTunnelClient {
 
   private async sendEncrypted(msg: TunnelInnerMessage): Promise<void> {
     if (!this.cipher || !this.ws || this.ws.readyState !== WS_OPEN) return
+    const ws = this.ws
     const env = await this.cipher.encrypt(msg)
-    this.ws.send(JSON.stringify(env))
+    if (ws === this.ws && ws.readyState === WS_OPEN) ws.send(JSON.stringify(env))
   }
 
   private transition(
@@ -449,184 +647,163 @@ export class MobileHostTunnelClient {
     }
   }
 
-  private async connectRoute(mode: MobileRouteMode, baseUrl: string): Promise<void> {
-    this.teardownSocket()
+  private async connectRoute(mode: MobileRouteMode, baseUrl: string, generation: number, timeoutMs: number): Promise<void> {
+    const profile = this.profile
+    const { hostId, deviceId } = profile
     const sessionId = randomHex(16)
     const eph = await generateX25519KeyPair()
+    if (this.generation !== generation) throw new Error('CANCELLED')
     const clientNonce = bytesToBase64Url(randomBytes(24))
-    const targetUrl = appendQuery(baseUrl, {
-      role: 'mobile',
-      hostId: this.profile.hostId,
-      deviceId: this.profile.deviceId,
-      ...(this.profile.relayToken ? { token: this.profile.relayToken } : {}),
-    })
-
+    const probeId = randomHex(12)
     await new Promise<void>((resolve, reject) => {
+      const ws = this.wsFactory(endpoint(baseUrl, hostId, deviceId))
+      let cipher: E2eeSessionCipher | undefined
+      let verifying = false
       let settled = false
-      const ws = this.wsFactory(targetUrl)
-      const timer = setTimeout(() => {
+      let inbound = Promise.resolve()
+      const timer = setTimeout(() => fail(new Error('连接或主机自查超时。')), timeoutMs)
+      const cancel = () => fail(new Error('CANCELLED'))
+      this.cancelProbe = cancel
+      const clear = () => {
+        settled = true
+        clearTimeout(timer)
+        if (this.cancelProbe === cancel) this.cancelProbe = undefined
+      }
+      const fail = (err: Error) => {
         if (!settled) {
-          settled = true
-          ws.close()
-          reject(new Error(`连接超时（${mode}）`))
-        }
-      }, 6000)
-
-      const failOnce = (err: Error) => {
-        if (!settled) {
-          settled = true
-          clearTimeout(timer)
+          clear()
           try {
             ws.close()
           } catch {
-            // ignore
+            /* already closed */
           }
           reject(err)
+        } else if (this.ws === ws) {
+          this.teardownSocket()
+          if (!this.closedByUser && !this.blocked() && this.state !== 'client_offline') {
+            this.transition('reconnecting', { route: null, reason: err instanceof RelayUnavailableError ? err.message : '主机连接已中断，正在恢复。' })
+            this.retryLater()
+          }
         }
       }
-
-      let pendingCipher: E2eeSessionCipher | null = null
-
-      ws.addEventListener('error', () => failOnce(new Error(`路由不可达（${mode}）`)))
-      ws.addEventListener('close', () => {
-        if (!settled) {
-          failOnce(new Error(`连接关闭（${mode}）`))
-          return
-        }
-        if (this.ws === ws) {
-          this.teardownSocket()
-          if (!this.closedByUser && this.state !== 'client_offline' && this.state !== 'host_revoked' && this.state !== 'fingerprint_mismatch') {
-            this.transition('reconnecting', { route: null, reason: '连接中断，正在自动切换路由重连…' })
-            this.reconnectTimer = setTimeout(() => {
-              void this.connect()
-            }, 1500)
-          }
-        }
+      const current = () => (settled ? this.ws === ws : generation === this.generation)
+      const send = (frame: unknown) => {
+        if (!current() || ws.readyState !== WS_OPEN) throw new Error('CANCELLED')
+        ws.send(JSON.stringify(frame))
+      }
+      ws.addEventListener('error', () => fail(new Error('路径不可达。')))
+      ws.addEventListener('close', (ev) => {
+        const reason = mode === 'relay' && relayCloseMessage(ev.reason)
+        fail(reason ? new RelayUnavailableError(reason)
+          : new Error(ev.code === 1008 ? 'ROUTE_DENIED' : ev.code === 1015 ? 'TLS_FAILED' : '连接关闭。'))
       })
-
       ws.addEventListener('open', () => {
-        ws.send(
-          JSON.stringify({
-            type: 'mobile_bind',
-            hostId: this.profile.hostId,
-            deviceId: this.profile.deviceId,
-            sessionId,
-            ...(this.profile.relayToken ? { relayToken: this.profile.relayToken } : {}),
-          } satisfies RelayWireFrame),
-        )
-        ws.send(
-          JSON.stringify({
+        try {
+          send(bind(profile, mode, sessionId))
+          send({
             type: 'hello',
-            hostId: this.profile.hostId,
-            deviceId: this.profile.deviceId,
+            hostId,
+            deviceId,
             sessionId,
-            devicePubKey: this.profile.devicePubKey,
+            devicePubKey: profile.devicePubKey,
             ephemeralPubKey: eph.publicKeyRawB64Url,
             nonce: clientNonce,
-          } satisfies RelayWireFrame),
-        )
+          })
+        } catch {
+          fail(new Error('握手失败。'))
+        }
       })
-
+      // The relay can fan out stale packets. Only decrypt our own session, in wire order.
       ws.addEventListener('message', (ev) => {
-        void (async () => {
-          const raw = typeof ev.data === 'string' ? ev.data : String(ev.data)
-          const frame = JSON.parse(raw) as RelayWireFrame
-
-          if (frame.type === 'host_status' && !frame.online) {
-            if (!settled) failOnce(new Error('HOST_OFFLINE'))
-            else {
-              this.teardownSocket()
-              this.transition('host_offline', { route: null, reason: '目标主机已离线。' })
-            }
-            return
-          }
-
-          if (frame.type === 'revoked') {
-            this.closedByUser = true
-            this.teardownSocket()
-            this.transition('host_revoked', {
-              route: null,
-              reason: frame.reason,
-              stoppedInFlightRounds: frame.stoppedInFlightRounds,
-            })
-            if (!settled) failOnce(new Error(`REVOKED: ${frame.reason}`))
-            return
-          }
-
-          if (frame.type === 'handshake_error') {
-            failOnce(new Error(`${frame.code}: ${frame.message}`))
-            return
-          }
-
-          if (frame.type === 'hello_ack' && frame.sessionId === sessionId) {
-            // Fail-Closed host public key fingerprint check BEFORE deriving session keys!
-            await assertHostFingerprintMatch(this.profile.hostFingerprint, frame.hostPubKey)
-            pendingCipher = await E2eeSessionCipher.create({
-              role: 'mobile',
-              hostId: this.profile.hostId,
-              deviceId: this.profile.deviceId,
-              sessionId,
-              localStaticPrivateKeyPkcs8B64Url: this.profile.devicePrivKey,
-              remoteStaticPublicKeyRawB64Url: frame.hostPubKey,
-              localEphemeralPrivateKeyPkcs8B64Url: eph.privateKeyPkcs8B64Url,
-              remoteEphemeralPublicKeyRawB64Url: frame.ephemeralPubKey,
-              hostPublicKeyRawB64Url: frame.hostPubKey,
-              devicePublicKeyRawB64Url: this.profile.devicePubKey,
-              clientEphemeralPublicKeyRawB64Url: eph.publicKeyRawB64Url,
-              hostEphemeralPublicKeyRawB64Url: frame.ephemeralPubKey,
-              clientNonceB64Url: clientNonce,
-              hostNonceB64Url: frame.nonce,
-            })
-            const ok = await pendingCipher.verifyHandshakeProof('host-ack', frame.proof)
-            if (!ok) {
-              throw new Error('主机端到端握手身份证明校验失败。')
-            }
-            const confirmProof = await pendingCipher.computeHandshakeProof('mobile-confirm')
-            ws.send(
-              JSON.stringify({
-                type: 'hello_confirm',
-                hostId: this.profile.hostId,
-                deviceId: this.profile.deviceId,
+        inbound = inbound
+          .then(async () => {
+            if (!current()) return
+            const frame = JSON.parse(String(ev.data)) as RelayWireFrame
+            if (!('hostId' in frame) || frame.hostId !== hostId) return
+            if (frame.type === 'host_status' && !frame.online) throw new Error('HOST_OFFLINE')
+            // An unauthenticated outer notice is never evidence to delete local credentials.
+            if (frame.type === 'revoked') throw new Error('需向原主机核对授权。')
+            if (!('sessionId' in frame) || frame.sessionId !== sessionId || frame.deviceId !== deviceId) return
+            if (frame.type === 'handshake_error') throw new Error('主机握手失败。')
+            if (!settled && frame.type === 'hello_ack' && !cipher) {
+              await assertHostFingerprintMatch(profile.hostFingerprint, frame.hostPubKey)
+              if (profile.hostPubKey !== frame.hostPubKey)
+                throw new HostFingerprintMismatchError(profile.hostFingerprint, '主机公钥不符')
+              cipher = await E2eeSessionCipher.create({
+                role: 'mobile',
+                hostId,
+                deviceId,
                 sessionId,
-                proof: confirmProof,
-              } satisfies RelayWireFrame),
-            )
-            return
-          }
-
-          if (frame.type === 'handshake_ready' && frame.sessionId === sessionId && pendingCipher) {
-            settled = true
-            clearTimeout(timer)
+                localStaticPrivateKeyPkcs8B64Url: profile.devicePrivKey,
+                remoteStaticPublicKeyRawB64Url: frame.hostPubKey,
+                localEphemeralPrivateKeyPkcs8B64Url: eph.privateKeyPkcs8B64Url,
+                remoteEphemeralPublicKeyRawB64Url: frame.ephemeralPubKey,
+                hostPublicKeyRawB64Url: frame.hostPubKey,
+                devicePublicKeyRawB64Url: profile.devicePubKey,
+                clientEphemeralPublicKeyRawB64Url: eph.publicKeyRawB64Url,
+                hostEphemeralPublicKeyRawB64Url: frame.ephemeralPubKey,
+                clientNonceB64Url: clientNonce,
+                hostNonceB64Url: frame.nonce,
+              })
+              if (!(await cipher.verifyHandshakeProof(frame.revoked ? 'host-revoked' : 'host-ack', frame.proof))) {
+                throw new HostFingerprintMismatchError(profile.hostFingerprint, '主机未能证明身份')
+              }
+              if (frame.revoked) throw new VerifiedRevocation()
+              send({
+                type: 'hello_confirm',
+                hostId,
+                deviceId,
+                sessionId,
+                proof: await cipher.computeHandshakeProof('mobile-confirm'),
+              })
+              return
+            }
+            if (!cipher) return
+            if (frame.type === 'handshake_ready' && !settled && !verifying) {
+              verifying = true
+              send(await cipher.encrypt({ kind: 'rpc_req', id: probeId, method: 'GET', path: '/api/mobile/self/status' }))
+              return
+            }
+            if (frame.type !== 'cipher') return
+            const inner = await cipher.decrypt<TunnelInnerMessage>(frame)
+            if (!current()) return
+            if (settled) {
+              this.handleInnerMessage(inner)
+              return
+            }
+            if (inner.kind === 'host_notice' && inner.notice.type === 'device_revoked') throw new VerifiedRevocation()
+            if (!verifying || inner.kind !== 'rpc_res' || inner.id !== probeId) return
+            const status = inner.body as {
+              hostId?: string
+              hostAlias?: string
+              hostMode?: string
+              canDeliver?: boolean
+              device?: { deviceId?: string; highPrivilege?: boolean }
+            }
+            if (inner.status !== 200 || status?.hostId !== hostId || status?.device?.deviceId !== deviceId)
+              throw new Error('主机未确认本设备。')
+            // Commit the new route only after an authenticated self-read.
+            clear()
+            this.teardownSocket()
             this.ws = ws
-            this.cipher = pendingCipher
-            this.sessionId = sessionId
+            this.cipher = cipher
             this.activeRoute = mode
+            this.failures = 0
+            if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+            this.reconnectTimer = null
             this.profile = {
               ...this.profile,
-              hostAlias: frame.hostAlias,
-              highPrivilege: frame.highPrivilege,
-              canDeliver: frame.canDeliver,
-              hostMode: frame.hostMode,
-            }
-            this.transition('online', { route: mode })
-            // Seamlessly resume subscriptions with saved cursors
-            if (this.subscribedChanges) {
-              await this.sendEncrypted({ kind: 'sub_changes' })
-            }
-            for (const [jobId, after] of this.jobCursors) {
-              await this.sendEncrypted({ kind: 'sub_job', jobId, after })
+              hostAlias: status.hostAlias || profile.hostAlias,
+              highPrivilege: status.device.highPrivilege === true,
+              canDeliver: status.canDeliver === true,
+              hostMode: status.hostMode === 'daemon' ? 'daemon' : 'desktop',
             }
             resolve()
-            return
-          }
-
-          if (frame.type === 'cipher' && this.cipher) {
-            const inner = await this.cipher.decrypt<TunnelInnerMessage>(frame)
-            this.handleInnerMessage(inner)
-          }
-        })().catch((err) => {
-          failOnce(err instanceof Error ? err : new Error(String(err)))
-        })
+            this.transition('online', { route: mode })
+            if (this.subscribedChanges) await this.sendEncrypted({ kind: 'sub_changes' })
+            for (const [jobId, after] of this.jobCursors) await this.sendEncrypted({ kind: 'sub_job', jobId, after })
+          })
+          .catch((err) => fail(err instanceof Error ? err : new Error('无效握手响应。')))
       })
     })
   }
@@ -661,8 +838,7 @@ export class MobileHostTunnelClient {
         if (msg.notice.type === 'l3_grant_changed') {
           this.profile = { ...this.profile, highPrivilege: msg.notice.highPrivilege }
         } else if (msg.notice.type === 'device_revoked') {
-          this.closedByUser = true
-          this.teardownSocket()
+          this.disconnect()
           this.transition('host_revoked', {
             route: null,
             reason: msg.notice.reason,

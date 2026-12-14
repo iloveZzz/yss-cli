@@ -1,7 +1,9 @@
+import { MobileDirectListener } from './mobile-direct-listener.js'
+import { MobileRelay } from './mobile-relay.js'
+import { openMobileSealedBox } from '../../protocol/mobile-e2ee.js'
+import { MobilePushObserver } from './mobile-push-observer.js'
 import { randomBytes } from 'node:crypto'
-import { createServer, type Server as HttpServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
-import { WebSocket, WebSocketServer } from 'ws'
+import { WebSocket } from 'ws'
 import { terminalJobStatus } from '../../kernel/storage/history.js'
 import type { StoredMobileHostConfig } from '../../kernel/storage/mobile-device-repository.js'
 import {
@@ -36,32 +38,45 @@ interface PeerSession {
  * - Single-connection multiplexed `changes` + cursor-resumed `job_events` streaming.
  */
 export class MobileTunnelBridge {
-  private relayWs: WebSocket | null = null
-  private relayReconnectTimer: NodeJS.Timeout | null = null
-  private directServer: HttpServer | null = null
-  private directWss: WebSocketServer | null = null
+  private readonly relay: MobileRelay
+  private readonly direct = new MobileDirectListener({
+    publish: (directListeningUrl, directError) =>
+      this.ctx.mobileControl.setRuntimeBridgeState({ directListeningUrl, directError }),
+    rememberPort: (cfg, port) => this.ctx.mobileControl.rememberPort(cfg, port),
+    accept: (ws) => this.acceptDirect(ws),
+  })
   private currentConfig: StoredMobileHostConfig | null = null
   private closed = false
   // key = `${deviceId}:${sessionId}`
   private readonly peers = new Map<string, PeerSession>()
   private readonly pendingHandshakes = new Map<string, PeerSession>()
   private offBusJobEvent?: () => void
-  private readonly observedJobPushState = new Map<string, string>()
 
   constructor(
     private readonly ctx: ServerContext,
     private readonly pushDispatcher: MobilePushDispatcher,
-  ) {}
+  ) {
+    this.relay = new MobileRelay(ctx.mobileControl, {
+      reset: () => this.clearRelayPeers(),
+      unbound: (key) => {
+        if (this.relayPeers.delete(key)) this.disposePeer(key)
+      },
+      message: (raw, send, current) => {
+        void this.handleIncomingWireFrame(
+          raw, send, undefined,
+          (key) => this.relayPeers.add(key),
+          (key) => current() && this.relayPeers.has(key),
+        ).catch(() => { /* malformed frame */ })
+      },
+    })
+  }
 
   async start(): Promise<void> {
     this.closed = false
     const cfg = await this.ctx.mobileControl.ensureHostConfig()
-    this.currentConfig = cfg
-
     this.ctx.mobileControl.setEventHooks({
-      onConfigChanged: async (next) => {
-        this.currentConfig = next
-        await this.reconfigure(next)
+      onConfigChanged: async (next, retryDirect) => {
+        await this.reconfigure(next, retryDirect)
       },
       onDeviceGrantChanged: (deviceId, highPrivilege) => {
         void this.broadcastNoticeToDevice(deviceId, {
@@ -83,14 +98,11 @@ export class MobileTunnelBridge {
       },
     })
 
-    // Watch domain bus for push-worthy transitions (waitingInput / suspended / finished / interrupted)
-    this.offBusJobEvent = this.ctx.bus.onAny((evt) => {
-      if (evt.kind === 'job' && evt.jobId) {
-        void this.inspectJobForPush(evt.jobId)
-      } else if (evt.kind === 'mandate' && evt.aggregateId) {
-        void this.inspectMandateForPush(evt.aggregateId)
-      }
-    })
+    this.offBusJobEvent = new MobilePushObserver(
+      this.ctx,
+      this.pushDispatcher,
+      this.notifyHumanHandoffMask.bind(this),
+    ).subscribe()
 
     await this.reconfigure(cfg)
   }
@@ -98,18 +110,9 @@ export class MobileTunnelBridge {
   async close(): Promise<void> {
     this.closed = true
     this.offBusJobEvent?.()
-    if (this.relayReconnectTimer) {
-      clearTimeout(this.relayReconnectTimer)
-      this.relayReconnectTimer = null
-    }
-    for (const key of [...this.peers.keys()]) this.disposePeer(key)
-    for (const key of [...this.pendingHandshakes.keys()]) {
-      const p = this.pendingHandshakes.get(key)
-      if (p) this.ctx.mobileControl.releaseTunnelToken(p.tunnelToken)
-      this.pendingHandshakes.delete(key)
-    }
-    this.stopRelaySocket()
-    await this.stopDirectServer()
+    for (const key of [...this.peers.keys(), ...this.pendingHandshakes.keys()]) this.disposePeer(key)
+    this.relay.stop()
+    await this.direct.close()
   }
 
   async notifyHumanHandoffMask(conversationId: string, jobId: string, reason: string): Promise<void> {
@@ -123,147 +126,53 @@ export class MobileTunnelBridge {
     }
   }
 
-  private async reconfigure(cfg: StoredMobileHostConfig): Promise<void> {
+  private async reconfigure(cfg: StoredMobileHostConfig, retryDirect = false): Promise<void> {
     if (this.closed) return
-    this.stopRelaySocket()
-    if (cfg.relayUrl) {
-      this.connectRelay(cfg)
-    } else {
-      this.ctx.mobileControl.setRuntimeBridgeState({ relayConnected: false })
+    const old = this.currentConfig
+    this.currentConfig = cfg
+    if (!old || old.relayUrl !== cfg.relayUrl || old.relayToken !== cfg.relayToken || old.relayMode !== cfg.relayMode) {
+      this.relay.stop()
+      this.relay.connect(cfg)
     }
-    await this.stopDirectServer()
-    if (cfg.directListenEnabled) {
-      await this.startDirectServer(cfg)
-    } else {
-      this.ctx.mobileControl.setRuntimeBridgeState({ directListeningUrl: null })
-    }
-  }
-
-  private stopRelaySocket(): void {
-    if (this.relayReconnectTimer) {
-      clearTimeout(this.relayReconnectTimer)
-      this.relayReconnectTimer = null
-    }
-    const ws = this.relayWs
-    this.relayWs = null
-    if (ws) {
-      try {
-        ws.close()
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  private connectRelay(cfg: StoredMobileHostConfig): void {
-    if (this.closed || !cfg.relayUrl) return
-    let url = cfg.relayUrl.trim()
-    if (!/\/relay(\/host)?(\?|$)/i.test(url)) {
-      url = url.replace(/\/+$/, '') + '/relay/host'
-    } else {
-      url = url.replace(/\/relay\/mobile(\?|$)/i, '/relay/host$1')
-    }
-    try {
-      const parsed = new URL(url)
-      if (cfg.relayToken && !parsed.searchParams.has('token')) {
-        parsed.searchParams.set('token', cfg.relayToken)
-      }
-      url = parsed.toString()
-    } catch {
+    if (
+      old &&
+      (!cfg.directListenEnabled || !retryDirect || this.direct.listening) &&
+      (['directListenEnabled', 'directBindHost', 'directPort', 'privateNetworkId'] as const).every((k) => cfg[k] === old[k])
+    )
       return
+    await this.direct.close()
+    if (cfg.directListenEnabled && !this.closed) await this.direct.listen(cfg)
+  }
+
+  private readonly relayPeers = new Set<string>()
+  private clearRelayPeers() {
+    for (const key of this.relayPeers) this.disposePeer(key)
+    this.relayPeers.clear()
+  }
+
+  private acceptDirect(ws: WebSocket): void {
+    const directKeys = new Set<string>()
+    const direct = (frame: Record<string, unknown>) => {
+      if (ws.readyState !== ws.OPEN) return false
+      ws.send(JSON.stringify(frame))
+      return true
     }
-
-    const ws = new WebSocket(url, { maxPayload: 2 * 1024 * 1024 })
-    this.relayWs = ws
-
-    ws.on('open', () => {
-      if (this.relayWs !== ws) return
-      ws.send(
-        JSON.stringify({
-          type: 'host_register',
-          hostId: cfg.hostId,
-          ...(cfg.relayToken ? { relayToken: cfg.relayToken } : {}),
-        }),
-      )
-    })
-
     ws.on('message', (raw) => {
-      if (this.relayWs !== ws) return
-      void this.handleIncomingWireFrame(String(raw), (frame) => {
-        if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame))
-      })
+      void this.handleIncomingWireFrame(
+        String(raw),
+        direct,
+        () => {
+          if (ws.readyState === ws.OPEN) ws.close(4003, 'revoked')
+        },
+        (key) => directKeys.add(key),
+        (key) => ws.readyState === ws.OPEN && directKeys.has(key),
+        direct,
+      ).catch(() => ws.terminate())
     })
-
-    const scheduleReconnect = () => {
-      if (this.relayWs === ws) {
-        this.relayWs = null
-        this.ctx.mobileControl.setRuntimeBridgeState({ relayConnected: false })
-      }
-      if (!this.closed && this.currentConfig?.relayUrl) {
-        this.relayReconnectTimer = setTimeout(() => {
-          if (this.currentConfig?.relayUrl) this.connectRelay(this.currentConfig)
-        }, 3000)
-        this.relayReconnectTimer.unref()
-      }
-    }
-
-    ws.on('close', scheduleReconnect)
-    ws.on('error', () => {
-      // close follows error
+    ws.once('close', () => {
+      this.ctx.mobileControl.pairing.disconnect(direct)
+      for (const key of directKeys) this.disposePeer(key)
     })
-  }
-
-  private async startDirectServer(cfg: StoredMobileHostConfig): Promise<void> {
-    const server = createServer((_req, res) => {
-      res.writeHead(426, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ error: 'E2EE WebSocket Upgrade Required' }))
-    })
-    const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 })
-    server.on('upgrade', (req, socket, head) => {
-      socket.on('error', () => socket.destroy())
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        const directKeys = new Set<string>()
-        ws.on('message', (raw) => {
-          void this.handleIncomingWireFrame(
-            String(raw),
-            (frame) => {
-              if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame))
-            },
-            () => {
-              if (ws.readyState === ws.OPEN) ws.close(4003, 'revoked')
-            },
-            (key) => directKeys.add(key),
-          )
-        })
-        ws.once('close', () => {
-          for (const key of directKeys) this.disposePeer(key)
-        })
-      })
-    })
-    const bindHost = cfg.directBindHost?.trim() || '127.0.0.1'
-    const bindPort = cfg.directPort ?? 0
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(bindPort, bindHost, () => {
-        server.off('error', reject)
-        resolve()
-      })
-    })
-    const addr = server.address() as AddressInfo
-    this.directServer = server
-    this.directWss = wss
-    this.ctx.mobileControl.setRuntimeBridgeState({
-      directListeningUrl: `ws://${addr.address === '::' ? '127.0.0.1' : addr.address}:${addr.port}/direct`,
-    })
-  }
-
-  private async stopDirectServer(): Promise<void> {
-    const wss = this.directWss
-    const srv = this.directServer
-    this.directWss = null
-    this.directServer = null
-    if (wss) await new Promise<void>((resolve) => wss.close(() => resolve()))
-    if (srv) await new Promise<void>((resolve) => srv.close(() => resolve()))
   }
 
   private async handleIncomingWireFrame(
@@ -271,6 +180,8 @@ export class MobileTunnelBridge {
     sendRaw: (frame: Record<string, unknown>) => void,
     closePeer?: () => void,
     onPeerCreated?: (key: string) => void,
+    ownsPeer?: (key: string) => boolean,
+    direct?: (frame: Record<string, unknown>) => boolean,
   ): Promise<void> {
     let frame: Record<string, unknown>
     try {
@@ -281,10 +192,22 @@ export class MobileTunnelBridge {
       return
     }
     const type = String(frame.type ?? '')
+    if (type.startsWith('pair_code_')) {
+      if (direct && rawText.length < 65536) this.ctx.mobileControl.pairing.receive(direct, frame)
+      return
+    }
     const cfg = await this.ctx.mobileControl.ensureHostConfig()
 
-    if (type === 'host_registered') {
-      this.ctx.mobileControl.setRuntimeBridgeState({ relayConnected: true })
+    if (type === 'pair_probe' && frame.hostId === cfg.hostId && typeof frame.requestId === 'string') {
+      const { probe } = await openMobileSealedBox<{ probe: string }>(
+        cfg.hostPrivKey,
+        cfg.hostPubKey,
+        frame.box as SealedBoxPayload,
+        `pair-probe|${cfg.hostId}|${frame.requestId}`,
+      )
+      if (typeof probe === 'string' && /^[a-f0-9]{48}$/.test(probe)) {
+        sendRaw({ type: 'pair_probed', hostId: cfg.hostId, deviceId: frame.deviceId, requestId: frame.requestId, probe })
+      }
       return
     }
     if (type === 'ping') {
@@ -312,6 +235,7 @@ export class MobileTunnelBridge {
           hostId: cfg.hostId,
           deviceId,
           requestId,
+          box: res.box,
           errorCode: res.errorCode,
           errorMessage: res.errorMessage,
         })
@@ -330,15 +254,25 @@ export class MobileTunnelBridge {
 
       const device = this.ctx.mobileControl.findDevice(deviceId)
       if (!device) {
-        sendRaw({ type: 'handshake_error', hostId, deviceId, sessionId, code: 'UNKNOWN_DEVICE', message: '未找到该移动设备的配对记录，请重新配对。' })
-        return
-      }
-      if (device.status !== 'active') {
-        sendRaw({ type: 'revoked', hostId, deviceId, reason: device.revokeReason || '该设备已被主机端吊销。', stoppedInFlightRounds: false })
+        sendRaw({
+          type: 'handshake_error',
+          hostId,
+          deviceId,
+          sessionId,
+          code: 'UNKNOWN_DEVICE',
+          message: '未找到该移动设备的配对记录，请重新配对。',
+        })
         return
       }
       if (device.devicePubKey !== devicePubKey) {
-        sendRaw({ type: 'handshake_error', hostId, deviceId, sessionId, code: 'HANDSHAKE_FAILED', message: '设备身份公钥不匹配。' })
+        sendRaw({
+          type: 'handshake_error',
+          hostId,
+          deviceId,
+          sessionId,
+          code: 'HANDSHAKE_FAILED',
+          message: '设备身份公钥不匹配。',
+        })
         return
       }
 
@@ -357,8 +291,23 @@ export class MobileTunnelBridge {
         clientNonce,
         hostNonce,
       })
+      if (this.ctx.mobileControl.findDevice(deviceId)?.status !== 'active') {
+        sendRaw({
+          type: 'hello_ack',
+          hostId,
+          deviceId,
+          sessionId,
+          revoked: true,
+          hostPubKey: cfg.hostPubKey,
+          ephemeralPubKey: hostEph.publicKeyRawB64Url,
+          nonce: hostNonce,
+          proof: await cipher.computeProof('host-revoked'),
+        })
+        return
+      }
       const proof = await cipher.computeProof('host-ack')
       const key = `${deviceId}:${sessionId}`
+      if (this.closed || this.peers.has(key) || this.pendingHandshakes.has(key)) return
       const tunnelToken = this.ctx.mobileControl.issueTunnelToken(deviceId)
       const peer: PeerSession = {
         deviceId,
@@ -371,6 +320,9 @@ export class MobileTunnelBridge {
         jobCancels: new Map(),
       }
       this.pendingHandshakes.set(key, peer)
+      setTimeout(() => {
+        if (this.pendingHandshakes.get(key) === peer) this.disposePeer(key)
+      }, 15000).unref()
       onPeerCreated?.(key)
       sendRaw({
         type: 'hello_ack',
@@ -392,14 +344,22 @@ export class MobileTunnelBridge {
       const proof = String(frame.proof ?? '')
       const key = `${deviceId}:${sessionId}`
       const peer = this.pendingHandshakes.get(key)
-      if (!peer) return
-      this.pendingHandshakes.delete(key)
+      if (!peer || !ownsPeer?.(key)) return
 
       const valid = await peer.cipher.verifyProof('mobile-confirm', proof)
       const device = this.ctx.mobileControl.findDevice(deviceId)
-      if (!valid || !device || device.status !== 'active') {
+      if (this.pendingHandshakes.get(key) !== peer) return
+      this.pendingHandshakes.delete(key)
+      if (!valid || !device || device.status !== 'active' || !ownsPeer?.(key)) {
         this.ctx.mobileControl.releaseTunnelToken(peer.tunnelToken)
-        sendRaw({ type: 'handshake_error', hostId, deviceId, sessionId, code: 'HANDSHAKE_FAILED', message: '移动端握手证明校验失败或设备已吊销。' })
+        sendRaw({
+          type: 'handshake_error',
+          hostId,
+          deviceId,
+          sessionId,
+          code: 'HANDSHAKE_FAILED',
+          message: '移动端握手证明校验失败或设备已吊销。',
+        })
         return
       }
       peer.ready = true
@@ -446,7 +406,7 @@ export class MobileTunnelBridge {
       const sessionId = String(frame.sessionId ?? '')
       const key = `${deviceId}:${sessionId}`
       const peer = this.peers.get(key)
-      if (!peer || !peer.ready) return
+      if (!peer || !peer.ready || !ownsPeer?.(key)) return
       let inner: TunnelInnerMessage
       try {
         inner = await peer.cipher.decrypt(frame as unknown as EncryptedEnvelope)
@@ -454,7 +414,7 @@ export class MobileTunnelBridge {
         this.disposePeer(key)
         return
       }
-      await this.handleTunnelMessage(peer, inner)
+      if (peer.ready && this.peers.get(key) === peer) await this.handleTunnelMessage(peer, inner)
     }
   }
 
@@ -505,10 +465,7 @@ export class MobileTunnelBridge {
     }
   }
 
-  private async dispatchLoopbackRpc(
-    peer: PeerSession,
-    req: Extract<TunnelInnerMessage, { kind: 'rpc_req' }>,
-  ): Promise<void> {
+  private async dispatchLoopbackRpc(peer: PeerSession, req: Extract<TunnelInnerMessage, { kind: 'rpc_req' }>): Promise<void> {
     const session = this.ctx.getSession()
     if (!session) {
       const env = await peer.cipher.encrypt({
@@ -526,6 +483,8 @@ export class MobileTunnelBridge {
       Authorization: `Bearer ${peer.tunnelToken}`,
       Origin: session.origin,
       'x-yss-mobile-device-id': peer.deviceId,
+      ...(cleanPath === '/api/mobile/self/status' && req.method === 'GET' && req.repairCode
+        ? { 'x-yss-repair-code': req.repairCode } : {}),
       ...(req.verifyLevel ? { 'x-yss-mobile-verify-level': req.verifyLevel } : {}),
       ...(req.verifyMethod ? { 'x-yss-mobile-verify-method': req.verifyMethod } : {}),
       ...(req.verifyAttestationId ? { 'x-yss-mobile-verify-attestation': req.verifyAttestationId } : {}),
@@ -567,6 +526,13 @@ export class MobileTunnelBridge {
   }
 
   private startJobEventStream(peer: PeerSession, jobId: string, initialAfter: number): void {
+    try {
+      const job = this.ctx.jobLedger.readJob(jobId, true)
+      const convId = String((job.bot as Record<string, unknown> | undefined)?.conversationId ?? '')
+      if (!convId || this.ctx.bots.conversation(convId).conversation.delegationIsolated) return
+    } catch {
+      return
+    }
     peer.jobCancels.get(jobId)?.abort()
     const cancel = new AbortController()
     peer.jobCancels.set(jobId, cancel)
@@ -582,13 +548,16 @@ export class MobileTunnelBridge {
         }
         for (const ev of page.items) {
           if (cancel.signal.aborted || !peer.ready) return
+          if (!['item/agentMessage/delta', 'inputRequested', 'botWriteApproval', 'botGuiApproval'].includes(String(ev.kind)))
+            continue
+          const delta = (ev.payload as Record<string, unknown> | null)?.delta
           const env = await peer.cipher.encrypt({
             kind: 'job_event',
             jobId,
             event: {
               seq: ev.id,
               kind: String(ev.kind ?? ''),
-              payload: (ev.payload && typeof ev.payload === 'object' ? ev.payload : {}) as Record<string, unknown>,
+              payload: ev.kind === 'item/agentMessage/delta' && typeof delta === 'string' ? { delta } : {},
               createdAt: String(ev.createdAt ?? ''),
             },
           })
@@ -650,7 +619,6 @@ export class MobileTunnelBridge {
   }
 
   private kickDevice(deviceId: string, reason: string, stopInFlightRounds: boolean): void {
-    const hostId = this.currentConfig?.hostId ?? ''
     if (stopInFlightRounds) {
       const inFlight = this.ctx.mobileControl.getDeviceInFlightJobs(deviceId)
       for (const jobId of inFlight) {
@@ -663,12 +631,14 @@ export class MobileTunnelBridge {
     }
     for (const [key, peer] of [...this.peers.entries()]) {
       if (peer.deviceId !== deviceId) continue
-      try {
-        peer.sendRaw({ type: 'revoked', hostId, deviceId, reason, stoppedInFlightRounds: stopInFlightRounds })
-      } catch {
-        // ignore
-      }
-      this.disposePeer(key)
+      peer.ready = false
+      void peer.cipher
+        .encrypt({ kind: 'host_notice', notice: { type: 'device_revoked', reason, stoppedInFlightRounds: stopInFlightRounds } })
+        .then((env) => peer.sendRaw(env as unknown as Record<string, unknown>))
+        .catch(() => {
+          /* reconnect verifies a signed revocation */
+        })
+        .finally(() => this.disposePeer(key))
     }
     for (const [key, peer] of [...this.pendingHandshakes.entries()]) {
       if (peer.deviceId !== deviceId) continue
@@ -678,7 +648,9 @@ export class MobileTunnelBridge {
   }
 
   private disposePeer(key: string): void {
-    const peer = this.peers.get(key)
+    this.relayPeers.delete(key)
+    const peer = this.peers.get(key) ?? this.pendingHandshakes.get(key)
+    this.pendingHandshakes.delete(key)
     if (!peer) return
     peer.ready = false
     peer.offChanges?.()
@@ -687,60 +659,6 @@ export class MobileTunnelBridge {
     this.ctx.mobileControl.releaseTunnelToken(peer.tunnelToken)
     this.peers.delete(key)
     peer.closePeer?.()
-  }
-
-  private async inspectJobForPush(jobId: string): Promise<void> {
-    let job: Record<string, unknown>
-    try {
-      job = this.ctx.jobLedger.readJob(jobId, true)
-    } catch {
-      return
-    }
-    const st = String(job.status ?? '')
-    const prev = this.observedJobPushState.get(jobId)
-    if (prev === st) return
-    this.observedJobPushState.set(jobId, st)
-
-    if (terminalJobStatus(st)) {
-      this.ctx.mobileControl.untrackInFlightJob(jobId)
-    }
-
-    const bot = job.bot && typeof job.bot === 'object' ? (job.bot as Record<string, unknown>) : {}
-    const conversationId = typeof bot.conversationId === 'string' ? bot.conversationId : undefined
-
-    // If entering human_handoff, immediately broadcast mask event to all connected mobile viewers (FR-07.2 / E-11)
-    if (st === 'waitingInput') {
-      const gui = bot.guiApproval && typeof bot.guiApproval === 'object' ? (bot.guiApproval as Record<string, unknown>) : null
-      if (gui && (gui.kind === 'human_handoff' || gui.kind === 'browser_handoff' || gui.handoff === true) && conversationId) {
-        void this.notifyHumanHandoffMask(conversationId, jobId, '桌面正在人工敏感操作中，画面已自动隐藏')
-      }
-    }
-
-    const category =
-      st === 'waitingInput'
-        ? 'waitingInput'
-        : st === 'completed'
-          ? 'finished'
-          : st === 'interrupted' || st === 'failed'
-            ? 'interrupted'
-            : null
-    if (!category) return
-    const pendingCount = this.ctx.allPendingJobs().total
-    await this.pushDispatcher.dispatchEvent({ category, pendingCount, conversationId, jobId }).catch(() => {})
-  }
-
-  private async inspectMandateForPush(mandateId: string): Promise<void> {
-    try {
-      const m = this.ctx.mandates.getMandate(mandateId) as Record<string, unknown>
-      if (m.status !== 'suspended') return
-      const key = `mandate:${mandateId}:${String(m.updatedAt ?? '')}`
-      if (this.observedJobPushState.get(key)) return
-      this.observedJobPushState.set(key, 'suspended')
-      const pendingCount = this.ctx.allPendingJobs().total
-      await this.pushDispatcher.dispatchEvent({ category: 'suspended', pendingCount }).catch(() => {})
-    } catch {
-      // ignore
-    }
   }
 }
 

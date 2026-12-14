@@ -21,7 +21,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import HelpTip from '@/components/HelpTip.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import ProjectOpenMenu from '@/components/ProjectOpenMenu.vue'
-import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
+import { apiRequest, ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
 import { classifyPiNotReady, type PiSandboxMode } from '@/services/workbench-pi'
 import { botModelLabel } from './components/bot-runtime-label'
 import { agentHostLabels, answerJob, isControlledBotHost, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
@@ -57,6 +57,7 @@ import BotMatterDialog from './components/BotMatterDialog.vue'
 import BotMatterComposer from './components/BotMatterComposer.vue'
 import { isClosedMatter, matterStatusLabel, nameOf, type MatterDialog } from './schemas/channel-matter'
 import BotTopicTabs from './components/BotTopicTabs.vue'
+import BotPersonalMarks from './components/BotPersonalMarks.vue'
 import BotOverviewPanel from './components/BotOverviewPanel.vue'
 import BotReminders from './components/BotReminders.vue'
 import BotSetupGuidePanel from './components/BotSetupGuidePanel.vue'
@@ -590,6 +591,7 @@ useResizeObserver(editorPanel, () => {
 })
 const scrolledAway = autoScroll.showJumpToLatest
 const unseenUpdates = autoScroll.unseenUpdates
+const mobileVersionWarning=shallowRef('')
 const routeReceipt = computed(() => typeof route.query.receipt === 'string' ? route.query.receipt : '')
 const routeRound = computed(() => route.query.round || (routeReceipt.value
   ? view.value?.rounds.find(row => row.requestId === routeReceipt.value)?.id : undefined))
@@ -1251,6 +1253,11 @@ watch([() => conv.value?.id, routeRound, routeReceipt], async ([id, round, recei
   if (cancelled || id !== conv.value?.id) return
   if (typeof round === 'string') {
     const card = document.getElementById('bot-round-' + round)
+    if(card && route.query.resultVersion && !dshWorkbenchView.value) {
+      void apiRequest('/api/bots/'+encodeURIComponent(id)+'/rounds/'+encodeURIComponent(round)+'/opened', {
+        body:{version:route.query.resultVersion,project:route.query.project||'',matter:route.query.matter||''},
+      }).catch(()=>{ mobileVersionWarning.value='原事项或成果版本已变化，请核对最新记录。' })
+    }
     const status = card?.querySelector<HTMLElement>('[data-bot-round-result]')
     const locator = route.query.record === 'stop' ? document.getElementById('bot-origin-stop') ?? status
       : route.query.record === 'interrupted' ? status : card
@@ -2898,6 +2905,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         @refresh="refreshDirectoryAndOverview(); matters.refresh()"
         @reset-filters="resetOverviewFilters">
         <template #matters>
+          <BotPersonalMarks v-if="!dshWorkbenchView"/>
           <BotMatterDirectory v-if="catalog && (matters.items.length || matters.readError)" overview :catalog="catalog"
             :items="matters.items" :loading="matters.loading" :error="matters.readError" @choose="selectMatter" @refresh="matters.refresh()" />
         </template>
@@ -3238,6 +3246,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <div v-else-if="errors[conv.id]" class="bot-notice" role="status">{{ errors[conv.id] }}
             <Button v-if="errors[conv.id]?.startsWith('草稿待保存')" size="sm" variant="ghost" @click="state.saveDraft(conv.id)">重试保存</Button>
           </div>
+          <p v-if="mobileVersionWarning" class="bot-notice" role="status">{{mobileVersionWarning}}</p>
           <p v-if="routeReceipt && !routeRound && routeReceipt !== pendingRequestId" id="bot-origin-receipt" class="bot-notice" role="status" tabindex="-1">此入口未找到原请求的受理记录。</p>
           <p v-if="hasReceipt && !inFlight.has(selected)" :id="!routeReceipt || routeReceipt === pendingRequestId ? 'bot-origin-receipt' : undefined"
             class="bot-notice" role="status" tabindex="-1">上次发送结果待核对，点击核对最新状态。<Button size="sm" variant="outline" :disabled="inFlight.has(selected)" @click="state.verifyReceipt()">核对回执</Button></p>

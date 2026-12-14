@@ -34,6 +34,13 @@ ipcRenderer.on('yss:desktop-spec-navigation', (_event, route: string) => {
 })
 contextBridge.exposeInMainWorld('yssDesktopNavigation', {
   platform: process.platform,
+  mobileAdmin: (path: string, body?: unknown) => ipcRenderer.invoke('yss:desktop-mobile-admin', path, body),
+  manageService: (command: unknown) => ipcRenderer.invoke('yss:desktop-service', command),
+  onServiceChanged: (listener: () => void) => {
+    const handler = () => listener()
+    ipcRenderer.on('yss:desktop-service-changed', handler)
+    return () => ipcRenderer.removeListener('yss:desktop-service-changed', handler)
+  },
   onSpecNavigation: (listener: (route: string) => void) => {
     receive = listener
     if (pending !== undefined) {

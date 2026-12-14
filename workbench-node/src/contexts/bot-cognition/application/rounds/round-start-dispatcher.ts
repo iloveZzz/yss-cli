@@ -1,3 +1,4 @@
+import { prepareRoundRequest } from './round-request.js'
 import {
   getDefaultAgentRuntimeRegistry,
   normalizeActiveAgentHost,
@@ -25,10 +26,9 @@ import {
 import {
   asArray,
   asObject,
-  sendSchema,
   type FileDiffRecord,
 } from '../local-bot-prompt.js'
-import { draftFor, matterRequest, planMatter } from '../matters/matter-routing.js'
+import { draftFor, planMatter } from '../matters/matter-routing.js'
 import { getFirstRunShapingState } from './round-job-coordinator.js'
 import { fitTurn } from './context-budget.js'
 import { prepareReferences } from './turn-references.js'
@@ -65,54 +65,10 @@ export async function startRound(
     throw new WorkbenchError('CONFLICT', '工作台正在关闭，暂不受理新任务。', 409)
   }
   const convId = opaqueId.parse(conversationId)
-  const parsed = sendSchema.parse(body)
-  const fromQueuedNote = internal?.fromQueuedNote === true
-  const fromOriginAllowRetry = internal?.fromOriginAllowRetry === true
-  const externalRequest = internal?.externalRequest === true
-  const isMobileClient = internal?.clientScope === 'mobile'
-  const isDelegationRun = Boolean(internal?.delegation)
-  const isDelegationWakeup = Boolean(internal?.delegationWakeup)
-  const usesDesktopDraft = !internal?.fromGuidance && !isMobileClient && !externalRequest && !fromQueuedNote && !fromOriginAllowRetry && !isDelegationRun && !isDelegationWakeup && !internal?.matterContinuation
-  if (!externalRequest && ctx.directoryRepo.has('botExternalRequest', parsed.requestId)) {
-    throw new WorkbenchError('CONFLICT', '请求标识已用于外部 Bot 交办。', 409, { reason: 'requestMismatch' })
-  }
-  if (fromQueuedNote && parsed.grantId !== null) {
-    throw new WorkbenchError('FORBIDDEN', '队列补充轮次必须严格只读，严禁继承或携带编辑授权。', 403)
-  }
-  const trimmedPrompt = parsed.prompt.trim()
-  const requestedReferences = parsed.composerReferences ?? []
-  const requestedSelection = selectionKey(requestedReferences)
-  const requestedImages = usesDesktopDraft ? (parsed.images ?? []) : []
-  const requestedImageKey = requestedImages.map(i => i.mediaId).join(',')
-  const replay = (stored: ModelRow) => {
-    const rec = recordedJob(stored)
-    const bot = asObject(rec.bot)
-    const requested = asObject(bot.requestedRuntime ?? bot.runtime)
-    const storedImgKey = Array.isArray(bot.images)
-      ? bot.images.map(i => (i && typeof i === 'object' ? String((i as Record<string, unknown>).mediaId ?? '') : '')).filter(Boolean).join(',')
-      : ''
-    if (
-      rec.kind === 'botRound'
-      && (bot.submissionSource === 'cli') === externalRequest
-      && bot.conversationId === convId
-      && bot.assistantId === parsed.assistantId
-      && (!parsed.expectedRuntime || (requested.host === parsed.expectedRuntime.host &&
-        (requested.thinkingLevel ?? null) === (parsed.expectedRuntime.thinkingLevel ?? null) &&
-        asObject(requested.model).provider === parsed.expectedRuntime.model?.provider &&
-        asObject(requested.model).id === parsed.expectedRuntime.model?.id))
-      && bot.prompt === trimmedPrompt
-      && (bot.matterRequest ?? '') === matterRequest(parsed)
-      && (internal?.matterId == null || bot.matterId === internal.matterId)
-      && storedImgKey === requestedImageKey
-      && (bot.grantId ?? null) === parsed.grantId
-      && bot.preferredHomeId === parsed.homeId
-      && selectionKey(asArray(bot.composerReferences)) === requestedSelection
-      && ((!requestedReferences.length && !requestedImages.length) || bot.draftVersion === parsed.draftVersion)
-    ) {
-      return rec
-    }
-    throw new WorkbenchError('CONFLICT', '请求标识已用于不同的 Bot 任务。', 409)
-  }
+  const {
+    parsed, images, imageDigest, mobileCommandDigest, fromQueuedNote, externalRequest, isMobileClient,
+    isDelegationRun, isDelegationWakeup, usesDesktopDraft, trimmedPrompt, requestedSelection, requestedImageKey, replay,
+  } = prepareRoundRequest(ctx, convId, body, internal)
   const existing = ctx.store.jobByRequest(parsed.requestId)
   if (existing) return replay(existing)
   const pendingConversation = ctx.pendingAccepts.get(parsed.requestId)
@@ -123,6 +79,7 @@ export async function startRound(
     throw new WorkbenchError('CONFLICT', '请求标识已用于其他 Bot 会话。', 409)
   }
 
+  const unbound: string[] = []
   ctx.pendingAccepts.set(parsed.requestId, convId)
   try {
     return await ctx.admin.runWithConversationLock(convId, parsed.assistantId, async () => {
@@ -167,7 +124,7 @@ export async function startRound(
         ? userImageAttachmentsSchema.safeParse(rawDraft.images ?? [])
         : { success: true as const, data: [] as UserImageAttachmentDto[] }
       const pickedImages: UserImageAttachmentDto[] = draftImagesParsed.success ? draftImagesParsed.data : []
-      if (!trimmedPrompt && !pickedReferences.some(item => item.kind === 'skill') && pickedImages.length === 0) {
+      if (!trimmedPrompt && !pickedReferences.some(item => item.kind === 'skill') && pickedImages.length === 0 && !images.length) {
         throw new WorkbenchError('INVALID_INPUT', '请输入任务描述、附带图片或选择本轮技能。')
       }
       if (usesDesktopDraft) {
@@ -425,7 +382,7 @@ export async function startRound(
         ?? (actualModel && !inferModelSupportsVision(actualModel) ? 'text_only' : 'unknown')
 
       // FR-01.2: Pre-dispatch hard block when user actively attaches images on unsupported host or non-vision model (preserves draft & images!).
-      if (pickedImages.length > 0) {
+      if (pickedImages.length > 0 || images.length) {
         const hostAdapter = runtimeRegistry.get(host)
         if (!hostAdapter?.supportsUserImages || probe.status.supportsUserImages === false) {
           const hostLabel = hostAdapter?.displayName ?? host
@@ -448,6 +405,19 @@ export async function startRound(
             `当前模型（${modelLabel}）不支持图片输入，已保留草稿与图片。${guidance}`,
             400,
           )
+        }
+        for (const image of images) {
+          if(!ctx.chatMedia || conv.delegationIsolated || parsed.recipientIds?.length)
+            throw new WorkbenchError('FORBIDDEN','当前话题无法接收截图。',403)
+          const release = ctx.chatMedia.beginUpload()
+          try {
+            const media = ctx.chatMedia.uploadDraftImage({
+              conversationId:convId, ownerId:String(conv.ownerId), assistantId:parsed.assistantId,
+              ...(channel?{channelId:String(channel.id)}:{}), name:'截图.jpg',buffer:image,
+            })
+            unbound.push(media.mediaId)
+            pickedImages.push(media)
+          } finally { release() }
         }
         const limits = matchedModelSpec?.inputLimits?.images
         for (const image of pickedImages) {
@@ -608,6 +578,7 @@ export async function startRound(
           asObject(jobRecord.bot).submittedByDeviceId = internal.mobileDeviceId
           asObject(jobRecord.bot).submittedByDeviceName = internal.mobileDeviceName ?? internal.mobileDeviceId
           asObject(jobRecord.bot).submissionSource = 'mobile'
+          if (imageDigest) Object.assign(asObject(jobRecord.bot), {mobileImageDigest:imageDigest,mobileCommandDigest})
         }
 
         const { assembled, plan } = fitTurn(reduceHistory => assembleTurnPromptAndSession(ctx, {
@@ -666,10 +637,14 @@ export async function startRound(
         runtimeRegistry.get(host)?.validateTarget?.(ctx.store.directory, requestedModel)
         if (ctx.contextSync?.isConversationInvalidated(convId)) throw new WorkbenchError('FORBIDDEN', '当前会话已失效，请新建会话。', 403)
         ctx.getDelegation()?.assertRoundMayStart(internal?.delegation, internal?.delegationWakeup)
+        if (isMobileClient && accessMode === 'fullAccess' && !internal?.recheckMobile)
+          throw new WorkbenchError('FORBIDDEN', '完全访问权限已变化，请核对原会话并重新核验。', 403)
+        internal?.recheckMobile?.()
         const guards = matter?.stage(recordsToSave, latestConv, jobId, checkoutSnapshot?.projectId ?? null, checkoutSnapshot?.identity, accessMode !== 'readOnly')
         const boundImages: UserImageAttachmentDto[] = pickedImages.length > 0 && ctx.chatMedia
           ? ctx.chatMedia.bindDraftImagesToRound(convId, jobId, pickedImages.map(i => i.mediaId))
           : pickedImages
+        unbound.length=0
         if (boundImages.length > 0) {
           asObject(jobRecord.bot).images = boundImages
         }
@@ -791,5 +766,8 @@ export async function startRound(
     })
   } finally {
     ctx.pendingAccepts.delete(parsed.requestId)
+    for (const unboundMediaId of unbound) {
+      try {ctx.chatMedia?.removeDraftImage(convId,unboundMediaId)} catch { /* expired drafts are collected separately */ }
+    }
   }
 }

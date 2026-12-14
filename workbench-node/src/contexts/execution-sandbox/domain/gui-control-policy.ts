@@ -893,7 +893,7 @@ const G3_NATIVE_MUTATION_TOOLS = new Set([
   'cua_run_script',
 ])
 
-function isNativeAppAllowlisted(
+export function isNativeAppAllowlisted(
   app: AppIdentityInput | null | undefined,
   policy: EffectiveGuiControlPolicy,
 ): boolean {

@@ -1,0 +1,129 @@
+import { createHash } from 'node:crypto'
+import { recordedJob } from '../../../../kernel/storage/history.js'
+import { WorkbenchError } from '../../../../protocol.js'
+import { BOT_MAX_USER_IMAGES_PER_TURN } from '../../../../protocol/contracts/bot-media.js'
+import type { ModelRow } from '../../../../store.js'
+import { asArray, asObject, sendSchema } from '../local-bot-prompt.js'
+import { matterRequest } from '../matters/matter-routing.js'
+import { selectionKey, type RoundInternalOptions, type RoundRuntimeContext } from './round-types.js'
+
+// Both the initial lookup and the check inside the conversation lock must
+// compare the same original request, including its device and attachment digest.
+export function prepareRoundRequest(
+  ctx: RoundRuntimeContext,
+  convId: string,
+  body: unknown,
+  internal?: RoundInternalOptions,
+) {
+  // Keep image bytes out of the ordinary command, prompt, logs, and desktop draft.
+  const { mobileImage, ...command } = asObject(body)
+  const parsed = sendSchema.parse(command)
+  const images: Buffer[] = []
+  if (mobileImage !== undefined) {
+    const inline = asObject(mobileImage)
+    const reject = () => new WorkbenchError('INVALID_INPUT', '请核对收件助手和图片大小，重新选图。', 400)
+    if (
+      internal?.clientScope !== 'mobile' ||
+      !internal.mobileDeviceId ||
+      inline.recipient !== parsed.assistantId ||
+      !Array.isArray(inline.data) ||
+      !inline.data.length ||
+      inline.data.length > BOT_MAX_USER_IMAGES_PER_TURN
+    )
+      throw reject()
+    let size = 0
+    for (const data of inline.data) {
+      if (
+        typeof data !== 'string' ||
+        (size += data.length) > 896 * 1024 ||
+        !/^data:image\/jpeg;base64,[a-zA-Z0-9+/]+={0,2}$/.test(data)
+      )
+        throw reject()
+      const image = Buffer.from(data.slice('data:image/jpeg;base64,'.length), 'base64')
+      if (image[0] !== 255 || image[1] !== 216 || image[2] !== 255 || image.at(-2)!==255 || image.at(-1)!==217 ||
+        image.toString('base64')!==data.slice('data:image/jpeg;base64,'.length)) throw reject()
+      images.push(image)
+    }
+  }
+  const imageDigest = images.length
+    ? createHash('sha256')
+        .update(JSON.stringify(asObject(mobileImage).data))
+        .digest('hex')
+    : undefined
+  const fromQueuedNote = internal?.fromQueuedNote === true
+  const externalRequest = internal?.externalRequest === true
+  const isMobileClient = internal?.clientScope === 'mobile'
+  const isDelegationRun = Boolean(internal?.delegation)
+  const isDelegationWakeup = Boolean(internal?.delegationWakeup)
+  const usesDesktopDraft =
+    !internal?.fromGuidance &&
+    !isMobileClient &&
+    !externalRequest &&
+    !fromQueuedNote &&
+    !internal?.fromOriginAllowRetry &&
+    !isDelegationRun &&
+    !isDelegationWakeup &&
+    !internal?.matterContinuation
+  if (!externalRequest && ctx.directoryRepo.has('botExternalRequest', parsed.requestId)) {
+    throw new WorkbenchError('CONFLICT', '请求标识已用于外部 Bot 交办。', 409, { reason: 'requestMismatch' })
+  }
+  if (fromQueuedNote && parsed.grantId !== null) {
+    throw new WorkbenchError('FORBIDDEN', '队列补充轮次必须严格只读，严禁继承或携带编辑授权。', 403)
+  }
+  const trimmedPrompt = parsed.prompt.trim()
+  const requestedReferences = parsed.composerReferences ?? []
+  const requestedSelection = selectionKey(requestedReferences)
+  const requestedImages = usesDesktopDraft ? (parsed.images ?? []) : []
+  const requestedImageKey = requestedImages.map((i) => i.mediaId).join(',')
+  const replay = (stored: ModelRow) => {
+    const rec = recordedJob(stored)
+    const bot = asObject(rec.bot)
+    const requested = asObject(bot.requestedRuntime ?? bot.runtime)
+    const storedImgKey = Array.isArray(bot.images)
+      ? bot.images
+          .map((i) => (i && typeof i === 'object' ? String((i as Record<string, unknown>).mediaId ?? '') : ''))
+          .filter(Boolean)
+          .join(',')
+      : ''
+    if (
+      rec.kind === 'botRound' &&
+      (bot.submissionSource === 'cli') === externalRequest &&
+      bot.conversationId === convId &&
+      bot.assistantId === parsed.assistantId &&
+      (!parsed.expectedRuntime ||
+        (requested.host === parsed.expectedRuntime.host &&
+          (requested.thinkingLevel ?? null) === (parsed.expectedRuntime.thinkingLevel ?? null) &&
+          asObject(requested.model).provider === parsed.expectedRuntime.model?.provider &&
+          asObject(requested.model).id === parsed.expectedRuntime.model?.id)) &&
+      bot.prompt === trimmedPrompt &&
+      (bot.matterRequest ?? '') === matterRequest(parsed) &&
+      (internal?.matterId == null || bot.matterId === internal.matterId) &&
+      (!isMobileClient ||
+        (bot.submittedByDeviceId === internal?.mobileDeviceId && bot.mobileImageDigest === imageDigest)) &&
+      (imageDigest ? !!storedImgKey : storedImgKey === requestedImageKey) &&
+      (bot.grantId ?? null) === parsed.grantId &&
+      bot.preferredHomeId === parsed.homeId &&
+      selectionKey(asArray(bot.composerReferences)) === requestedSelection &&
+      ((!requestedReferences.length && !requestedImages.length) || bot.draftVersion === parsed.draftVersion)
+    ) {
+      return rec
+    }
+    throw new WorkbenchError('CONFLICT', '请求标识已用于不同的 Bot 任务。', 409)
+  }
+  return {
+    parsed,
+    images,
+    imageDigest,
+    mobileCommandDigest: imageDigest ? createHash('sha256').update(JSON.stringify(command)).digest('hex') : undefined,
+    fromQueuedNote,
+    externalRequest,
+    isMobileClient,
+    isDelegationRun,
+    isDelegationWakeup,
+    usesDesktopDraft,
+    trimmedPrompt,
+    requestedSelection,
+    requestedImageKey,
+    replay,
+  }
+}
