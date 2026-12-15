@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import type { DshToolbarAction } from '../../../workbench-node/src/protocol/dsh-toolbar.js'
+import type { DshToolbarAction } from '@yss/protocol/dsh-toolbar'
 
 export interface ToolbarButton extends DshToolbarAction {
   hint?: string

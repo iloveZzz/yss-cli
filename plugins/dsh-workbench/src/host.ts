@@ -1,19 +1,13 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { access, realpath, stat } from 'node:fs/promises'
-import { constants } from 'node:fs'
-import { homedir } from 'node:os'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { realpath } from 'node:fs/promises'
+import { join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
-import { setTimeout as wait } from 'node:timers/promises'
 import { draftBlockReason, isLocalDraftId, specForDraft } from './draft-policy.js'
 import { installModelReview, type ReviewHost } from './model-review.js'
-import { callNodeWorkbench, invalidateNodeSession, NodeClientError } from './node-client.js'
+import { callNodeWorkbench, NodeClientError, requireWorkbenchCapability } from './node-client.js'
 
 export const name = 'yss-workbench'
 export const inject = ['connection', 'agents', 'llm', 'tools', 'sessions', 'sessionController']
 
-const run = promisify(execFile)
 const route = '/api/yss.workbench'
 const reviewRoute = '/api/yss.workbench.review'
 const viewRoute = '/api/yss.workbench.view'
@@ -57,32 +51,6 @@ class InvalidEdit extends Error {
   constructor(message: string, readonly status = 400) { super(message) }
 }
 
-async function executable(): Promise<string> {
-  const configured = process.env.YSS_DSH_CLI
-  const binary = process.platform === 'win32' ? 'yss.exe' : 'yss'
-  const packaged = fileURLToPath(new URL(`../bin/${process.platform}-${process.arch}/${binary}`, import.meta.url))
-  // Electron's detached spawn needs the unpacked executable on disk.
-  const packagedExecutable = process.versions.electron
-    ? packaged.replace(`${sep}app.asar${sep}`, `${sep}app.asar.unpacked${sep}`)
-    : packaged
-  const candidates = configured ? [configured] : [
-    packagedExecutable,
-    join(homedir(), '.local', 'bin', binary),
-    '/opt/homebrew/bin/yss',
-    '/usr/local/bin/yss',
-  ]
-  for (const candidate of candidates) {
-    if (!isAbsolute(candidate)) continue
-    try {
-      await access(candidate, constants.X_OK)
-      return candidate
-    } catch {
-      // Try the next known installation location.
-    }
-  }
-  throw new WorkbenchUnavailable('找不到 YSS 本机组件。请核对安装包内的组件，再重新打开 DSH。')
-}
-
 interface SpecStatus {
   specId: string
   title: string
@@ -105,99 +73,17 @@ interface SpecList {
   items: { specId: string, title: string, projectId: string, projectName: string, contentStatus: string | null, nextAction: string }[]
 }
 
-async function workbenchArgs() {
-  const custom = process.env.YSS_DSH_DATA_DIR
-  if (custom && !isAbsolute(custom)) throw new WorkbenchUnavailable('YSS 数据目录必须是本机绝对路径。')
-  if (custom) {
-    const directory = await stat(custom).catch(() => undefined)
-    if (!directory?.isDirectory()) throw new WorkbenchUnavailable('无法打开已配置的 YSS 数据目录。请核对旧工作台中的原目录。')
-  }
-  return custom ? ['workbench', '--data-dir', custom] : ['workbench']
-}
-
-async function nodeInvocation(args: string[], serve = false) {
-  const configured = process.env.YSS_DSH_NODE_RUNTIME_ROOT
-  if (!configured) return
-  const dataDir = process.env.YSS_DSH_DATA_DIR
-  if (!isAbsolute(configured) || (dataDir !== undefined && !isAbsolute(dataDir))) {
-    throw new WorkbenchUnavailable('Node.js 工作台组件和自选数据目录均须使用本机绝对路径。')
-  }
-  if (dataDir !== undefined) {
-    const data = await stat(dataDir).catch(() => undefined)
-    if (!data?.isDirectory()) throw new WorkbenchUnavailable('无法找到指定的工作台数据目录。')
-  }
-  const root = await realpath(configured)
-  async function checked(name: string) {
-    const path = await realpath(join(root, name))
-    const location = relative(root, path)
-    if (!location || location === '..' || location.startsWith('..' + sep) || isAbsolute(location)) {
-      throw new WorkbenchUnavailable('候选工作台组件不在指定目录内。')
-    }
-    return path
-  }
-  const program = await checked(join('runtime', process.platform === 'win32' ? 'node.exe' : 'node'))
-  const entry = await checked('dist/cli.js')
-  let invocation = args
-  if (serve) {
-    const assets = await checked('runtime/ui/index.html')
-    invocation = ['serve', '--port', '0', '--parent-stream', '--assets', join(assets, '..')]
-    if (dataDir === undefined) invocation.push('--initialize')
-  } else if (args[0] === 'dsh-view') {
-    invocation = ['dsh-view']
-  } else if (args[0] === 'query') {
-    invocation = ['list-specs']
-    const q = args.find(value => value.startsWith('--q='))
-    const project = args.indexOf('--project')
-    if (q) invocation.push(q)
-    if (project >= 0) invocation.push('--project', args[project + 1])
-  }
-  const environment = { ...process.env }
-  delete environment.NODE_OPTIONS
-  delete environment.NODE_PATH
-  delete environment.ELECTRON_RUN_AS_NODE
-  const selection = dataDir === undefined ? [] : ['--data-dir', dataDir]
-  return { program, args: [entry, ...invocation, ...selection], env: environment }
-}
-
 async function query<T>(args: string[], signal?: AbortSignal, input?: string): Promise<T> {
-  if (process.env.YSS_DSH_NODE_RUNTIME_ROOT) {
-    try {
-      return await callNodeWorkbench<T>(args, signal, input)
-    } catch (error) {
-      if (error instanceof NodeClientError) {
-        const definitive = ['INVALID_INPUT', 'UNSAFE_PATH', 'CONCURRENT_CHANGE', 'CONFLICT', 'LOCKED'].includes(error.code)
-        if (input !== undefined || definitive) {
-          throw new InvalidEdit(error.message, definitive ? 409 : error.status)
-        }
-        throw new WorkbenchUnavailable(error.message)
-      }
-      throw error
+  try {
+    return await callNodeWorkbench<T>(args, signal, input)
+  } catch (error) {
+    if (!(error instanceof NodeClientError)) throw error
+    if (input !== undefined) {
+      const conflict = ['INVALID_INPUT', 'UNSAFE_PATH', 'CONCURRENT_CHANGE', 'CONFLICT', 'LOCKED'].includes(error.code)
+      throw new InvalidEdit(error.message, conflict ? 409 : error.status)
     }
+    throw new WorkbenchUnavailable(error.message)
   }
-  const processArgs = { program: await executable(), args: [...await workbenchArgs(), ...args, '--json'], env: process.env }
-  const child = run(processArgs.program, processArgs.args, {
-    cwd: homedir(), encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 20000, signal, env: processArgs.env,
-  })
-  if (input !== undefined) {
-    child.child.stdin?.on('error', () => { /* exit result carries the rejection */ })
-    child.child.stdin?.end(input, 'utf8')
-  }
-  const stdout = await child.then(result => result.stdout, (error: { stdout?: string }) => {
-    if (input !== undefined && error.stdout) return error.stdout
-    throw error
-  })
-  const envelope = JSON.parse(stdout)
-  if (input !== undefined && envelope?.status === 'error' && typeof envelope.error?.message === 'string') {
-    const { message, code, context } = envelope.error
-    if (args[0] === 'dsh-view' && code === 'INVALID_INPUT' && context?.httpStatus === '404' && message === '接口不存在') {
-      throw new WorkbenchUnavailable('原数据目录仍由缺少 DSH 接口的旧版 YSS 服务管理。请处理在途作业并退出旧服务后重试。若旧服务自动重启，请先停用对应的启动任务。')
-    }
-    const definitive = context?.transaction !== 'committed'
-      && ['INVALID_INPUT', 'UNSAFE_PATH', 'CONCURRENT_CHANGE', 'CONFLICT', 'LOCKED'].includes(code)
-    throw new InvalidEdit(message, definitive ? 409 : 503)
-  }
-  if (envelope?.status !== 'ok' || !envelope.result) throw new WorkbenchUnavailable('YSS 返回了不兼容的工作台数据。')
-  return envelope.result
 }
 
 function json(payload: unknown, status = 200) {
@@ -205,49 +91,10 @@ function json(payload: unknown, status = 200) {
 }
 
 function viewConnection(ctx: Context) {
-  let owned: ChildProcess | undefined
-  let starting: Promise<void> | undefined
-  let disposed = false
-
   async function call(input: object, signal?: AbortSignal) {
-    return query<{ url?: string, bridge?: string, specId?: string | null, inactive?: boolean }>(
+    return query<{ url?: string, bridge?: string, specId?: string | null }>(
       ['dsh-view', '--input', '-'], signal, JSON.stringify(input),
     )
-  }
-
-  async function start() {
-    if (disposed) throw new WorkbenchUnavailable('YSS 插件已停用。')
-    const candidate = await nodeInvocation([], true)
-    const processArgs = candidate ?? {
-      program: await executable(), args: [...await workbenchArgs(), '--port', '0', '--no-open'], env: process.env,
-    }
-    if (disposed) throw new WorkbenchUnavailable('YSS 插件已停用。')
-    const deadline = Date.now() + 15000
-    let attempts = 0
-    let retryAfter = 0
-    while (!disposed && Date.now() < deadline) {
-      if (!(await call({ action: 'take', bridge: '' })).inactive) return
-      if (!owned && attempts < 4 && Date.now() >= retryAfter) {
-        const child = spawn(processArgs.program, processArgs.args, {
-          cwd: homedir(), detached: true, stdio: candidate ? ['pipe', 'ignore', 'ignore'] : 'ignore',
-          windowsHide: true, env: processArgs.env,
-        })
-        owned = child
-        attempts += 1
-        retryAfter = Date.now() + 1000 * attempts
-        const clear = () => {
-          if (owned === child) {
-            owned = undefined
-            invalidateNodeSession()
-          }
-        }
-        child.once('error', clear)
-        child.once('exit', clear)
-        child.unref()
-      }
-      await wait(180)
-    }
-    throw new WorkbenchUnavailable('未能启动 YSS 本机工作台服务。请核对原数据目录和服务状态。')
   }
 
   async function fetch(request: Request): Promise<Response> {
@@ -281,10 +128,11 @@ function viewConnection(ctx: Context) {
           || input.specId !== undefined || typeof input.notificationId !== 'string' || !specIdPattern.test(input.notificationId))) {
         return json({ message: '工作台连接参数无效。' }, 400)
       }
-      const grant = { action: 'grant', specId: input.specId, jobId: input.jobId, notificationId: input.notificationId }
-      const current = await call(grant, request.signal)
-      if (!current.inactive) return json(current)
-      await ensure()
+      const grant = {
+        action: 'grant', specId: input.specId, jobId: input.jobId, notificationId: input.notificationId,
+        // A read-only plugin must never widen the service's platform policy.
+        ...(!proposalEnabled() ? { readOnly: true } : {}),
+      }
       return json(await call(grant, request.signal))
     } catch (error) {
       if (error instanceof InvalidEdit) return json({ message: error.message }, error.status)
@@ -294,21 +142,10 @@ function viewConnection(ctx: Context) {
     }
   }
 
-  function ensure() {
-    starting ??= start().finally(() => { starting = undefined })
-    return starting
-  }
-
-  function dispose() {
-    disposed = true
-    owned?.stdin?.end()
-    invalidateNodeSession()
-  }
-
-  return { fetch, dispose, ensure }
+  return { fetch }
 }
 
-async function handle(request: Request, ensure: () => Promise<void>): Promise<Response> {
+async function handle(request: Request): Promise<Response> {
   const params = new URL(request.url).searchParams
   const op = params.get('op')
   const needsSpec = op === 'detail' || op === 'source' || op === 'runs' || op === 'checkout'
@@ -323,9 +160,6 @@ async function handle(request: Request, ensure: () => Promise<void>): Promise<Re
   }
   try {
     if (op === 'capabilities') return json({ proposal: proposalEnabled(), modelReview: modelReviewEnabled() })
-    if (process.env.YSS_DSH_NODE_RUNTIME_ROOT && ['projects', 'list', 'source', 'detail', 'runs', 'checkout'].some(item => item === op)) {
-      await ensure()
-    }
     if (op === 'projects') return json(await query(['project-list'], request.signal))
     if (op === 'notices') {
       const cursor = params.get('after')
@@ -381,7 +215,7 @@ async function handle(request: Request, ensure: () => Promise<void>): Promise<Re
     })
   } catch (error) {
     if (error instanceof InvalidEdit) return json({ message: error.message }, error.status)
-    const message = error instanceof WorkbenchUnavailable ? error.message : '无法连接 YSS 工作台。请核对 yss CLI 版本、数据目录和原工作台连接。'
+    const message = error instanceof WorkbenchUnavailable ? error.message : '无法连接 YSS 工作台。请启动 YSS Desktop 并核对数据目录。'
     return json({ message }, 503)
   }
 }
@@ -449,10 +283,9 @@ function isReviewMaterial(value: unknown): value is ReviewMaterial {
     && Buffer.byteLength(item.text) <= 16 * 1024
 }
 
-async function review(ctx: Context, send: ReturnType<typeof installModelReview>, ensure: () => Promise<void>, request: Request) {
+async function review(ctx: Context, send: ReturnType<typeof installModelReview>, request: Request) {
   if (!modelReviewEnabled()) return json({ message: '当前 DSH 插件仅查阅。' }, 403)
   try {
-    if (process.env.YSS_DSH_NODE_RUNTIME_ROOT) await ensure()
     const input = await readPayload(request) as (Partial<SessionInput> & { instruction?: unknown, materials?: unknown }) | null
     if (!input || !validSessionInput(input) || typeof input.instruction !== 'string'
       || !input.instruction.trim() || input.instruction.includes('\0') || Buffer.byteLength(input.instruction) > 8 * 1024
@@ -468,6 +301,7 @@ async function review(ctx: Context, send: ReturnType<typeof installModelReview>,
       })),
     ]
     await checkSession(ctx, input, request.signal)
+    await requireWorkbenchCapability('dsh-review', request.signal)
     const complete = async (id: string, signal?: AbortSignal) => {
       await query([
         'spec-review', '--spec-id', input.specId, '--dsh-session-id', input.sessionId, '--request-id', id,
@@ -477,6 +311,7 @@ async function review(ctx: Context, send: ReturnType<typeof installModelReview>,
     return json(await send(input.sessionId, content, signal => checkSession(ctx, input, signal), complete, request.signal))
   } catch (error) {
     if (error instanceof InvalidEdit) return json({ message: error.message }, error.status)
+    if (error instanceof WorkbenchUnavailable || error instanceof NodeClientError) return json({ message: error.message }, 503)
     return json({ message: '暂时无法确认原生会话是否已受理，请核对原会话。' }, 503)
   }
 }
@@ -492,10 +327,9 @@ function replacementFromModel(answer: string | undefined): string {
   return value.replacement
 }
 
-async function proposal(ctx: Context, send: ReturnType<typeof installModelReview>, ensure: () => Promise<void>, request: Request) {
+async function proposal(ctx: Context, send: ReturnType<typeof installModelReview>, request: Request) {
   if (!proposalEnabled()) return json({ message: '当前 DSH 工作台仅查阅。' }, 403)
   try {
-    if (process.env.YSS_DSH_NODE_RUNTIME_ROOT) await ensure()
     const input = await readPayload(request) as (Partial<SessionInput> & {
       action?: unknown, requestId?: unknown, path?: unknown, baseline?: unknown,
       authorization?: unknown, instruction?: unknown,
@@ -549,6 +383,7 @@ async function proposal(ctx: Context, send: ReturnType<typeof installModelReview
     return json(started.round)
   } catch (error) {
     if (error instanceof InvalidEdit) return json({ message: error.message }, error.status)
+    if (error instanceof WorkbenchUnavailable || error instanceof NodeClientError) return json({ message: error.message }, 503)
     return json({ message: '暂时无法确认原轮状态，请从原生会话核对。' }, 503)
   }
 }
@@ -556,20 +391,19 @@ async function proposal(ctx: Context, send: ReturnType<typeof installModelReview
 export function apply(ctx: Context) {
   const sendReview = installModelReview(ctx)
   const view = viewConnection(ctx)
-  ctx.effect(() => view.dispose, 'YSS 本机工作台服务')
   ctx.effect(() => ctx.connection.fetch.register({
     path: viewRoute, methods: ['POST'], requestBody: 'buffered', fetch: view.fetch,
   }), 'YSS 原工作台页面连接')
   ctx.effect(() => ctx.connection.fetch.register({
-    path: proposalRoute, methods: ['POST'], requestBody: 'buffered', fetch: request => proposal(ctx, sendReview, view.ensure, request),
+    path: proposalRoute, methods: ['POST'], requestBody: 'buffered', fetch: request => proposal(ctx, sendReview, request),
   }), 'YSS 原生修改建议')
   ctx.effect(() => ctx.tools.guard(({ agent }) =>
     isLocalDraftId(agent?.id) ? draftBlockReason : undefined), 'YSS 本地草稿工具限制')
 
   ctx.effect(() => ctx.connection.fetch.register({
-    path: route, methods: ['GET'], requestBody: 'buffered', fetch: request => handle(request, view.ensure),
+    path: route, methods: ['GET'], requestBody: 'buffered', fetch: request => handle(request),
   }), 'YSS 工作台查询')
   ctx.effect(() => ctx.connection.fetch.register({
-    path: reviewRoute, methods: ['POST'], requestBody: 'buffered', fetch: request => review(ctx, sendReview, view.ensure, request),
+    path: reviewRoute, methods: ['POST'], requestBody: 'buffered', fetch: request => review(ctx, sendReview, request),
   }), 'YSS 原生只读核对')
 }

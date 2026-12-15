@@ -9,15 +9,13 @@ use std::{
 };
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_ID_EXTD_DIR_INFORMATION, FILE_NON_DIRECTORY_FILE,
-    FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
-    FileDispositionInformationEx, FileIdExtdDirectoryInformation, FileRenameInformation,
-    NtCreateFile, NtOpenFile, NtQueryDirectoryFile, NtSetInformationFile,
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
+    FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, FileDispositionInformationEx,
+    FileRenameInformation, NtCreateFile, NtOpenFile, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, GENERIC_READ, GENERIC_WRITE, LocalFree, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
-    RtlNtStatusToDosError, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_SUCCESS,
-    UNICODE_STRING,
+    RtlNtStatusToDosError, STATUS_SUCCESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -135,14 +133,6 @@ fn descriptor_with_inheritance(user: &UserSid, inherit: bool) -> io::Result<Loca
     Ok(LocalAllocation(descriptor))
 }
 
-/// Execute while a current-user/SYSTEM-only protected descriptor is alive.
-pub(crate) fn with_private_descriptor<T>(
-    callback: impl FnOnce(PSECURITY_DESCRIPTOR) -> io::Result<T>,
-) -> io::Result<T> {
-    let descriptor = private_descriptor(&UserSid::current()?)?;
-    callback(descriptor.0)
-}
-
 /// Create a directory relative to a verified parent, with inheritable private ACLs at creation.
 pub(crate) fn create_private_directory(dir: &Dir, name: &str) -> io::Result<File> {
     let descriptor = descriptor_with_inheritance(&UserSid::current()?, true)?;
@@ -213,41 +203,6 @@ pub(crate) fn open_pinned_directory(dir: &Dir, name: &str) -> io::Result<File> {
         FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
     )
-}
-
-/// Remove a current-user private scratch tree. No pathname is reopened after
-/// its file identity is checked, and child lookup is relative to the kept handle.
-pub(crate) fn remove_private_tree(
-    parent: &Dir,
-    name: &str,
-    expected: &FileIdentity,
-    max_entries: usize,
-    max_depth: usize,
-) -> io::Result<()> {
-    let root = open_cleanup_entry(parent, &name.encode_utf16().collect::<Vec<_>>(), true)?;
-    verify_cleanup_entry(&root, expected, true)?;
-    verify_private_directory(&root)?;
-    let mut remaining = max_entries;
-    remove_cleanup_directory(&root, expected.volume, &mut remaining, max_depth)
-}
-
-struct CleanupEntry {
-    name: Vec<u16>,
-    identity: FileIdentity,
-    directory: bool,
-}
-
-fn open_cleanup_entry(
-    parent: &impl AsRawHandle,
-    name: &[u16],
-    directory: bool,
-) -> io::Result<File> {
-    let extra_access = if directory {
-        FILE_LIST_DIRECTORY | READ_CONTROL
-    } else {
-        FILE_WRITE_ATTRIBUTES
-    };
-    open_entry_for_move(parent, name, directory, extra_access)
 }
 
 pub(crate) fn open_verified_entry(
@@ -341,97 +296,6 @@ pub(crate) fn verify_cleanup_entry(
     Ok(())
 }
 
-fn cleanup_entries(
-    directory: &File,
-    volume: u64,
-    remaining: &mut usize,
-) -> io::Result<Vec<CleanupEntry>> {
-    let mut entries = Vec::new();
-    // The file-system records use 8-byte alignment and a variable UTF-16 name.
-    let mut storage = [0u64; 512];
-    let mut restart = true;
-    loop {
-        let mut status_block = IO_STATUS_BLOCK::default();
-        let status = unsafe {
-            NtQueryDirectoryFile(
-                directory.as_raw_handle(),
-                ptr::null_mut(),
-                None,
-                ptr::null(),
-                &mut status_block,
-                storage.as_mut_ptr().cast(),
-                mem::size_of_val(&storage) as u32,
-                FileIdExtdDirectoryInformation,
-                true,
-                ptr::null(),
-                restart,
-            )
-        };
-        if status == STATUS_NO_MORE_FILES || (restart && status == STATUS_NO_SUCH_FILE) {
-            return Ok(entries);
-        }
-        if status != STATUS_SUCCESS {
-            return Err(io::Error::from_raw_os_error(
-                unsafe { RtlNtStatusToDosError(status) } as i32,
-            ));
-        }
-        restart = false;
-        let start = mem::offset_of!(FILE_ID_EXTD_DIR_INFORMATION, FileName);
-        let info = unsafe { &*storage.as_ptr().cast::<FILE_ID_EXTD_DIR_INFORMATION>() };
-        let length = info.FileNameLength as usize;
-        if info.NextEntryOffset != 0
-            || length == 0
-            || length % 2 != 0
-            || status_block.Information > mem::size_of_val(&storage)
-            || start + length > status_block.Information
-        {
-            return Err(io::Error::other("invalid scratch directory record"));
-        }
-        let name = unsafe {
-            std::slice::from_raw_parts(storage.as_ptr().cast::<u8>().add(start).cast(), length / 2)
-        };
-        if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
-            continue;
-        }
-        if *remaining == 0 {
-            return Err(io::Error::other("scratch cleanup entry limit exceeded"));
-        }
-        *remaining -= 1;
-        if info.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0 {
-            return Err(io::Error::other("scratch cleanup found a special entry"));
-        }
-        entries.push(CleanupEntry {
-            name: name.to_vec(),
-            identity: FileIdentity {
-                volume,
-                index: info.FileId.Identifier,
-            },
-            directory: info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
-        });
-    }
-}
-
-fn remove_cleanup_directory(
-    directory: &File,
-    volume: u64,
-    remaining: &mut usize,
-    depth: usize,
-) -> io::Result<()> {
-    for entry in cleanup_entries(directory, volume, remaining)? {
-        if entry.directory && depth == 0 {
-            return Err(io::Error::other("scratch cleanup depth limit exceeded"));
-        }
-        let file = open_cleanup_entry(directory, &entry.name, entry.directory)?;
-        verify_cleanup_entry(&file, &entry.identity, entry.directory)?;
-        if entry.directory {
-            remove_cleanup_directory(&file, volume, remaining, depth - 1)?;
-        } else {
-            unlink_cleanup_entry(&file, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE)?;
-        }
-    }
-    unlink_cleanup_entry(directory, 0)
-}
-
 fn unlink_cleanup_entry(file: &File, flags: u32) -> io::Result<()> {
     // The disposition removes the link opened by this handle on close. Ignoring
     // the read-only attribute leaves it untouched on remaining hard links.
@@ -461,69 +325,6 @@ pub(crate) fn unlink_verified_entry(file: &File, directory: bool) -> io::Result<
         FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
     };
     unlink_cleanup_entry(file, flags)
-}
-
-pub(crate) fn open_pinned_private_file(dir: &Dir, name: &str) -> io::Result<File> {
-    let file = open_file_handle(dir, name, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
-    verify_private_inherited_file(&file)?;
-    Ok(file)
-}
-
-pub(crate) fn open_unchanging_file(dir: &Dir, name: &str) -> io::Result<File> {
-    let file = open_file_handle(dir, name, FILE_SHARE_READ)?;
-    if !has_single_link(&file)? {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "hard-linked file rejected",
-        ));
-    }
-    Ok(file)
-}
-
-fn open_file_handle(dir: &Dir, name: &str, share: u32) -> io::Result<File> {
-    let wide: Vec<u16> = name.encode_utf16().collect();
-    let length = wide
-        .len()
-        .checked_mul(2)
-        .and_then(|n| u16::try_from(n).ok())
-        .ok_or_else(|| io::Error::other("file name too long"))?;
-    let filename = UNICODE_STRING {
-        Length: length,
-        MaximumLength: length,
-        Buffer: wide.as_ptr().cast_mut(),
-    };
-    let attributes = OBJECT_ATTRIBUTES {
-        Length: mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
-        RootDirectory: dir.as_raw_handle(),
-        ObjectName: &filename,
-        Attributes: OBJ_CASE_INSENSITIVE,
-        SecurityDescriptor: ptr::null_mut(),
-        SecurityQualityOfService: ptr::null(),
-    };
-    let mut handle = ptr::null_mut();
-    let mut status_block = IO_STATUS_BLOCK::default();
-    let status = unsafe {
-        NtCreateFile(
-            &mut handle,
-            GENERIC_READ | READ_CONTROL | SYNCHRONIZE,
-            &attributes,
-            &mut status_block,
-            ptr::null(),
-            FILE_ATTRIBUTE_NORMAL,
-            share,
-            FILE_OPEN,
-            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
-            ptr::null(),
-            0,
-        )
-    };
-    if status < 0 {
-        return Err(io::Error::from_raw_os_error(
-            unsafe { RtlNtStatusToDosError(status) } as i32,
-        ));
-    }
-    let file = unsafe { File::from_raw_handle(handle) };
-    Ok(file)
 }
 
 fn open_directory_handle(dir: &Dir, name: &str, access: u32, share: u32) -> io::Result<File> {
@@ -766,23 +567,6 @@ pub(crate) fn verify_trusted_directory(file: &impl AsRawHandle) -> io::Result<()
         }
     }
     Ok(())
-}
-
-/// Check an ordinary file inheriting only the verified private directory grants.
-pub(crate) fn verify_private_inherited_file(file: &impl AsRawHandle) -> io::Result<()> {
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if info.nNumberOfLinks != 1
-        || info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "private file identity invalid",
-        ));
-    }
-    verify_private_acl(file, 0x10, false)
 }
 
 pub(crate) fn has_single_link(file: &impl AsRawHandle) -> io::Result<bool> {

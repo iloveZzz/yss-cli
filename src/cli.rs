@@ -3,12 +3,7 @@ use crate::{
     error::{ErrorCode, Result, YssError},
     model::{BuildInfo, InstallationKind, Profile},
     output::{self, OutputEnvelope},
-    workbench::{
-        model::{Action, Stage},
-        progress::{ConfirmationDecision, ConfirmationInput},
-        status::ReportKind,
-        team::TeamCommand,
-    },
+    workbench::{model::ConfirmationDecision, team::TeamCommand},
 };
 use clap::{
     Args, CommandFactory, FromArgMatches, Parser, Subcommand,
@@ -25,7 +20,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     name = "yss",
-    about = "管理 YSS 项目资源、生成 Java / Vue 工程并运行本机 Spec 工作台",
+    about = "管理 YSS 项目资源、生成 Java / Vue 工程并连接本机 Spec 工作台",
     after_help = "常用命令\n  yss version --json\n  yss init --root ./my-project --profile spec --dry-run\n  yss skills list --root ./my-project\n  yss workbench spec-status --help\n  yss help init\n\n子命令帮助列出 --dry-run 时可用该参数预览，去掉该参数执行写入。完整工程接入由 Agent 按 setup-yss-harness 的 references/project-onboarding.md 核实 Git、远程和 Issue tracker，并按需配置 Home 关系。",
     disable_version_flag = true
 )]
@@ -45,7 +40,7 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     #[command(
-        about = "启动个人本地 Spec 工作台，或查询、登记和续办 Spec",
+        about = "连接运行中的 YSS Desktop 工作台，或查询、登记和续办 Spec",
         after_help = WORKBENCH_HELP
     )]
     Workbench(WorkbenchArgs),
@@ -182,7 +177,8 @@ pub struct WorkbenchArgs {
     #[arg(
         long,
         default_value_t = 0,
-        help = "监听 127.0.0.1 的端口，0 由系统分配"
+        global = true,
+        help = "兼容旧参数，仅接受 0。监听端口由桌面工作台管理"
     )]
     pub port: u16,
     #[arg(long, help = "仅输出链接，不自动打开浏览器")]
@@ -193,11 +189,7 @@ pub struct WorkbenchArgs {
         help = "独立个人数据目录（绝对路径，不能位于 Git 工作树或项目内）"
     )]
     pub data_dir: Option<PathBuf>,
-    #[arg(
-        long,
-        global = true,
-        help = "仅复用已在线的 Node.js 工作台服务；未运行时不冷启动"
-    )]
+    #[arg(long, global = true, help = "兼容旧参数。在线命令默认只连接已有服务")]
     pub if_running: bool,
     #[command(subcommand)]
     pub command: Option<WorkbenchCommand>,
@@ -287,7 +279,7 @@ pub enum WorkbenchCommand {
     )]
     Team(TeamCommand),
     #[command(
-        about = "登记目标、上报实际成果并核实生命周期进度",
+        hide = true, about = "旧版兼容入口，已停止办理",
         subcommand,
         after_help = WORKBENCH_PROGRESS_HELP
     )]
@@ -322,8 +314,8 @@ pub enum WorkbenchCommand {
     #[command(about = "保存用户已明确给出的答复或延期；答复不等于解决")]
     Respond(WorkbenchResponseArgs),
     #[command(
-        about = "核实一个 Spec 的材料，记录参考、依赖或采用版本",
-        after_help = REVIEW_MATERIALS_HELP
+        hide = true, about = "旧版兼容入口，已停止办理",
+        after_help = WORKBENCH_PROGRESS_HELP
     )]
     ReviewMaterials(ProgressInputArgs),
     #[command(
@@ -359,9 +351,9 @@ pub enum WorkbenchCommand {
         #[arg(long, help = "建议请求 JSON 文件；使用 - 从标准输入读取")]
         input: String,
     },
-    #[command(about = "只读核对原工作台、待处理作业、队列和已保存的桌面草稿入口")]
+    #[command(hide = true, about = "旧版兼容入口，已停止办理")]
     RecoveryInventory,
-    #[command(about = "按原编辑器标识读取一份已保存的桌面 Pi 草稿")]
+    #[command(hide = true, about = "旧版兼容入口，已停止办理")]
     RecoverDesktopDraft {
         #[arg(long)]
         editor_id: String,
@@ -472,35 +464,35 @@ pub enum WorkbenchCommand {
         #[arg(long, help = "交付任务 ID")]
         delivery_id: String,
     },
-    #[command(about = "离线备份并接管旧版工作台 SQLite 数据目录")]
+    #[command(about = "迁移指引：请停服后用桌面随包维护组件执行 adopt")]
     Adopt {
         #[arg(long = "backup-dir", help = "独立的旧数据冷备目录（绝对路径）")]
-        backup_dir: PathBuf,
+        backup_dir: Option<PathBuf>,
         #[arg(
             long = "carry-recovery-required",
             help = "显式允许原样带入历史 recoveryRequired 作业，接管后在新工作台核实收口"
         )]
         carry_recovery_required: bool,
     },
-    #[command(about = "停服将已接管的 Node.js 工作台 SQLite 升级至 v4 WAL 模式")]
+    #[command(about = "迁移指引：请停服后用桌面随包维护组件执行 storage-upgrade-wal")]
     StorageUpgradeWal {
         #[arg(
             long = "cold-backup",
             help = "升级前独立 delete 冷备文件路径（绝对路径）"
         )]
-        cold_backup: PathBuf,
+        cold_backup: Option<PathBuf>,
     },
-    #[command(about = "停服将 v4 WAL 工作台 SQLite 离线降级回 v3 delete 模式（无损保留数据）")]
+    #[command(about = "迁移指引：请停服后用桌面随包维护组件执行 storage-downgrade-delete")]
     StorageDowngradeDelete,
     #[command(
-        about = "只读定位关联 Spec 的材料、报告和待处理项",
+        hide = true, about = "旧版兼容入口，已停止办理",
         after_help = WORKBENCH_IMPACT_HELP
     )]
     Impact {
         #[arg(long, help = "本轮已登记的 Spec ID")]
         spec_id: String,
         #[arg(long = "change", help = "本轮实际变更的 工程ID:相对路径，可重复指定")]
-        changes: Vec<crate::workbench::impact::ChangedPath>,
+        changes: Vec<crate::workbench::model::ChangedPath>,
         #[arg(long, help = "变更前同一 Spec 的 baseline JSON，可用 - 从标准输入读取")]
         baseline: Option<String>,
     },
@@ -578,12 +570,12 @@ pub enum WorkbenchCommand {
         input: Option<String>,
     },
     #[command(
-        about = "记录用户对 Spec 生命周期当前范围和证据的明确决定",
+        hide = true, about = "旧版兼容入口，已停止办理",
         after_help = WORKBENCH_LIFECYCLE_CONFIRM_HELP
     )]
     LifecycleConfirm(LifecycleConfirmArgs),
     #[command(
-        about = "核对本轮进展并自动记录适用的生命周期确认",
+        hide = true, about = "旧版兼容入口，已停止办理",
         after_help = WORKBENCH_LIFECYCLE_AUTO_CONFIRM_HELP
     )]
     LifecycleAutoConfirm {
@@ -625,10 +617,7 @@ pub enum WorkbenchCommand {
 
 #[derive(Subcommand)]
 pub enum WorkbenchProgressCommand {
-    #[command(
-        about = "只读采集检查采用的文件和目录摘要",
-        after_help = PROGRESS_OBSERVE_INPUTS_HELP
-    )]
+    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
     ObserveInputs {
         #[arg(long, help = "已登记的实际工程 ID")]
         project: String,
@@ -639,15 +628,9 @@ pub enum WorkbenchProgressCommand {
         )]
         paths: Vec<String>,
     },
-    #[command(
-        about = "开始记录已授权的工作，交付终点可待明确",
-        after_help = "输入 specId、specDigest 和实际 stage。仅在用户已明确委托到本地验收通过时传 localAcceptance: true。相同操作沿用请求 ID。"
-    )]
+    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
     Begin(ProgressInputArgs),
-    #[command(
-        about = "读取本地续修委托与预算，或调整当前轮的授权和额度",
-        after_help = "省略 input 为只读。编辑提供 goal-version 和 JSON，kind 为 pause、resume、revoke、setRoundLimit 或 setProjectLimit。"
-    )]
+    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
     Quality {
         #[arg(long)]
         spec_id: String,
@@ -656,30 +639,21 @@ pub enum WorkbenchProgressCommand {
         #[arg(long, requires = "goal_version")]
         input: Option<String>,
     },
-    #[command(
-        about = "保留未归属的调研来源，或认领到已有 Spec",
-        after_help = "省略 input 为只读。kind=record 提供 id、title、reference、session 及可选 notes、specId。kind=claim 提供 id、specId。"
-    )]
+    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
     ResearchSources {
         #[arg(long)]
         project_id: String,
         #[arg(long)]
         input: Option<String>,
     },
-    #[command(
-        about = "登记本次目标、适用阶段、参与工程和规格版本",
-        after_help = PROGRESS_SET_GOAL_HELP
-    )]
+    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
     SetGoal {
         #[command(flatten)]
         args: ProgressInputArgs,
         #[arg(long, help = "调整在办目标时使用开始编辑前读取的 goalVersion")]
         base_goal_version: Option<String>,
     },
-    #[command(
-        about = "取消所选本轮目标，保留历史和实际成果",
-        after_help = "从 lifecycle-status 读取当前 goalVersion。取消目标与停止作业是独立动作。相同操作重试沿用原参数及 --request-id。"
-    )]
+    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
     CancelGoal {
         #[arg(long, help = "已登记的实际 Spec ID")]
         spec_id: String,
@@ -692,25 +666,13 @@ pub enum WorkbenchProgressCommand {
         #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
         request_id: String,
     },
-    #[command(
-        about = "从已完成或已取消的目标开启独立新轮次",
-        after_help = "输入 JSON 包含 specId、当前终态的 goalVersion 及本轮采用的 goal 对象（与 set-goal 同结构）。重新采用同一范围也会创建独立轮次。相同操作重试沿用原输入及 --request-id。"
-    )]
+    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
     ReopenGoal(ProgressInputArgs),
-    #[command(
-        about = "上报带版本与证据的阶段成果，重复上报使用原 ID",
-        after_help = PROGRESS_REPORT_HELP
-    )]
+    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
     Report(ProgressInputArgs),
-    #[command(
-        about = "记录用户对当前范围、版本和证据的明确决定",
-        after_help = PROGRESS_CONFIRM_HELP
-    )]
+    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
     Confirm(ProgressInputArgs),
-    #[command(
-        about = "复核已登记 Spec 的当前事实，历史时间缺失时保留未知",
-        after_help = PROGRESS_RECONCILE_HELP
-    )]
+    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
     Reconcile {
         #[arg(long, help = "已登记的实际 Spec ID")]
         spec_id: String,
@@ -719,7 +681,7 @@ pub enum WorkbenchProgressCommand {
     },
 }
 
-const WORKBENCH_HELP: &str = r#"启动本机浏览器工作台
+const WORKBENCH_HELP: &str = r#"先启动 YSS Desktop，再打开已有工作台的浏览器页面
   yss workbench
   yss workbench --no-open
 
@@ -742,8 +704,8 @@ const WORKBENCH_HELP: &str = r#"启动本机浏览器工作台
   yss workbench ledger-retry --spec-id "<实际 Spec ID>" --json
   yss workbench team --help
 
-钩子或脚本查询请加 --if-running，仅复用运行中的工作台而不冷启动 Node 服务。
-启动持续服务时不能使用 --json。读取数据时使用对应子命令。
+仅连接运行中的工作台。离线可使用 local-scan，--if-running 继续兼容。
+浏览器入口取得一次性链接后退出。读取 JSON 请使用 snapshot 等子命令。
 如原工作台使用自定义数据目录，每条命令都在 workbench 后加原 --data-dir "<绝对路径>"。
 续办时核对查询结果对应的工程根与主文件，沿用已登记的 Spec ID。"#;
 
@@ -783,7 +745,7 @@ result.items 的 goalState 区分未设目标和待核实，--attention 筛选�
 使用自定义目录时，在 workbench 后加原 --data-dir。"#;
 
 const WORKBENCH_IMPACT_HELP: &str = r#"历史 Rust 单机工作台的关联影响分析入口。
-Node.js 3.25.x 工作台已退役该单机命令；请改用 spec-status、recommend-status 或团队工作台视图核查影响。"#;
+桌面工作台已退役该单机命令；请改用 spec-status、recommend-status 或团队工作台视图核查影响。"#;
 
 const WORKBENCH_CLAUSES_HELP: &str = r#"与工作台界面共享同一 FR/AC 解析与 9 互斥状态桶聚合口径（纯只读）：
   # 单 Spec 查询（--source、--spec-id、--team-spec-id 三者互斥）
@@ -825,10 +787,10 @@ confirmation.origin 为 automatic 时，表示由当前证据自动核实。
 使用自定义目录时，在 workbench 后加原 --data-dir。完整任务与历史可用 lifecycle 查看。"#;
 
 const WORKBENCH_LIFECYCLE_CONFIRM_HELP: &str = r#"历史 Rust 单机生命周期人工确认命令。
-Node.js 3.25.x 工作台已退役单机生命周期确认写入；团队验收决定请到团队工作台网页端办理。"#;
+桌面工作台已退役单机生命周期确认写入；团队验收决定请到团队工作台网页端办理。"#;
 
 const WORKBENCH_LIFECYCLE_AUTO_CONFIRM_HELP: &str = r#"历史 Rust 单机生命周期自动确认命令。
-Node.js 3.25.x 工作台已退役单机自动确认写入；单机模式请使用 spec-advance 推进个人进度，团队轮次请使用 yss workbench team report。"#;
+桌面工作台已退役单机自动确认写入；单机模式请使用 spec-advance 推进个人进度，团队轮次请使用 yss workbench team report。"#;
 
 const WORKBENCH_RECOMMEND_STATUS_HELP: &str = r#"按确定性优先级（1-7）只读推荐当前 Spec 状态及下一步动作
   yss workbench recommend-status --spec-id "<实际 Spec ID>" --json
@@ -844,147 +806,14 @@ const WORKBENCH_LIFECYCLE_HELP: &str = r#"  yss workbench lifecycle --spec "<实
 使用自定义目录时，在 workbench 后加原 --data-dir。"#;
 
 const WORKBENCH_PROGRESS_HELP: &str = r#"历史 Rust 单机生命周期进度写入命令组。
-Node.js 3.25.x 工作台已按 W2-DEF-01 退役该单机写入入口：
+桌面工作台已按 W2-DEF-01 退役该单机写入入口：
 - 单机模式个人阶段/状态推进：yss workbench spec-advance --help
 - 团队协作轮次上报：yss workbench team --help"#;
 
 const WORKBENCH_ISSUE_HELP: &str = r#"只读查看已登记 Spec 的工单与共享生命周期关联
   yss workbench lifecycle-issue --spec-id "<实际 Spec ID>" --json
 
-Node.js 3.25.x 工作台仅保留只读查询；传入 --input 的历史单机工单写入已退役，请改用团队工作台或 yss workbench team。"#;
-
-const PROGRESS_SET_GOAL_HELP: &str = r#"先运行 yss workbench lifecycle --spec "<实际 Spec ID>" --json。
-使用自定义目录时，每条命令都在 workbench 后加原 --data-dir。
-specId 取 result.spec.record.id，specDigest 取 result.spec.content.artifactDigest。
-使用 snapshot 时，在 result.specs 中按 record.id 定位同一 Spec，再取该项的 content.artifactDigest。
-
-将以下 JSON 保存为 goal.json，替换占位值并按实际目标填写。
-{
-  "specId": "<实际 Spec ID>",
-  "scope": "<本次已授权范围>",
-  "target": {"kind": "local", "label": "<本次本地终点>"},
-  "stages": [
-    {"stage": "spec", "applicable": true, "reason": "<适用依据>"}
-  ],
-  "participants": [
-    {"projectId": "<实际 Spec 所属工程 ID>", "role": "spec", "label": "<工程名称>"}
-  ],
-  "acceptanceRefs": ["<原任务或 FR/AC 的实际引用>"],
-  "specDigest": "<当前实际 Spec 摘要>"
-}
-
-  yss workbench progress set-goal --input goal.json --request-id "<本次写入的稳定请求 ID>" --json
-
-调整在办目标时加 --base-goal-version "<开始编辑时读取的 goalVersion>"。
-可证明独立的并发改动会保留，冲突时重新核对原草稿和当前目标。
-target.kind 可用 handoff、local、merged、environment、pending。
-merged 和 environment 须填 target.reference 指明实际目标分支、合并请求或环境。
-handoff 的适用阶段须包含 spec 和 handoff。规格内容已确认且实际交接后，按现有成果上报交接完成。
-pending 用于完成终点待明确，已授权工作可以继续，结案待终点明确。
-stage 可用 research、analysis、spec、prototype、handoff、implementation、verification、delivery。
-每阶段只列一次，至少一项 applicable 为 true。applicable 为 false 时填写 reason。
-participants 使用已登记的工程 ID，见 snapshot 的 result.projects 各项的 record.id。
-role 可用 spec、backend、frontend、integration。spec 角色的 projectId 取 result.spec.record.projectId。
-相同写入重试沿用 --request-id 和原 JSON。保存后从 lifecycle 的 result.progress.goalVersion 读取目标版本。"#;
-
-const PROGRESS_REPORT_HELP: &str = r#"先运行 yss workbench lifecycle --spec "<实际 Spec ID>" --json。
-使用自定义目录时，每条命令都在 workbench 后加原 --data-dir。
-specId 取 result.spec.record.id，goalVersion 取 result.progress.goalVersion，
-specDigest 取 result.progress.goal.specDigest。选择已登记目标中的适用阶段。
-
-将以下 JSON 保存为 report.json，替换占位值并按实际进展填写。
-{
-  "id": "<本次报告的稳定 ID>",
-  "specId": "<实际 Spec ID>",
-  "goalVersion": "<实际目标版本>",
-  "specDigest": "<目标采用的 Spec 摘要>",
-  "stage": "spec",
-  "role": "spec",
-  "progress": "doing",
-  "summary": "<已取得的实际进展>"
-}
-
-  yss workbench progress report --input report.json --request-id "<本次写入的稳定请求 ID>" --json
-
-stage 可用 research、analysis、spec、prototype、handoff、implementation、verification、delivery。
-role 为 spec 时可省略 projectId。backend、frontend、integration 须填目标中与该角色匹配的实际工程 ID。
-progress 可用 unmarked、todo、doing、blocked、done、skipped。blocked 须填 blocker，skipped 在 summary 说明原因。
-validity 可省略，默认 current。结果未知时使用 unverified，需复核时使用 needsReview。
-可直接依据现有实现、工单和检查结果上报阶段判断，摘要写明实际结果及剩余事项。
-scopeRefs、versions 和 evidence 按需填写。同一工程同一阶段有多项步骤时，用 scopeRefs 绑定 step:<步骤 ID>。
-每项 evidence 记录 kind、label、reference 及可选的 outcome。
-kind 可用 document、artifact、command、test、merge、environment、acceptance、handoff、other。
-outcome 可用 passed、failed、observed。需要固定检查输入时，可用以下命令采集。
-实测可用 evidence.reference 写原 AC，evidence.replay 写复验步骤，label 写实际观察。
-已有外部检查记录时，可用 evidence.acceptanceRefs 标出其覆盖的原 AC。
-已决定定向审查时，用 targetedReview 保存 id、entries 和 state=pending，附实际候选 versions。
-结果沿同一审查 id 补报，保留 observation。state 可用 clear、needsAttribution、regression、unrelated。
-
-  yss workbench progress observe-inputs --project "<实际工程 ID>" --path "<工程相对路径>" --json
-
-把返回的 result.inputs 和 result.version 分别加入 inputPaths 和 versions 数组，保留原 observedDigest。
-相同写入重试沿用报告 id、--request-id 和原 JSON。新报告使用新的 id 和 --request-id。"#;
-
-const PROGRESS_CONFIRM_HELP: &str = r#"需要记录用户明确决定时，先运行 yss workbench lifecycle --spec "<实际 Spec ID>" --json。
-也可运行 yss workbench lifecycle-confirm --help，查看直接传入确认字段的用法。
-使用自定义目录时，每条命令都在 workbench 后加原 --data-dir。
-specId 取 result.spec.record.id，goalVersion 取 result.progress.goalVersion。
-scope 与 result.progress.goal.scope 逐字相同，evidenceDigest 取用户本次核对的 result.progress.evidenceDigest。
-
-将以下 JSON 保存为 confirmation.json，按用户已明确表达的实际决定替换占位值。
-{
-  "specId": "<实际 Spec ID>",
-  "goalVersion": "<当前目标版本>",
-  "stage": "verification",
-  "scope": "<用户核对的当前完整目标范围>",
-  "evidenceDigest": "<用户核对的当前证据摘要>",
-  "source": "<实际确认人或原始答复出处>",
-  "decision": "confirm"
-}
-
-  yss workbench progress confirm --input confirmation.json --request-id "<本次写入的稳定请求 ID>" --json
-
-stage 可用 spec（规格）、verification（业务验收）、delivery（最终交付）。
-decision 可用 confirm 或 reject。确认覆盖当前目标的完整范围。
-证据变化时先重读 lifecycle，按用户对相应范围和证据的实际决定填写。
-相同写入重试沿用 --request-id 和原 JSON。保存后可查 lifecycle 的 result.progressHistory.decisions。"#;
-
-const PROGRESS_OBSERVE_INPUTS_HELP: &str = r#"在执行检查前采集该检查采用的实际工程输入
-  yss workbench progress observe-inputs --project "<实际工程 ID>" --path "src" --path "config/check.yml" --json
-
---project 使用已登记工程的 ID，见 snapshot 的 result.projects 各项的 record.id。
-替换示例路径，可重复传入工程相对文件或目录。使用自定义目录时，在 workbench 后加原 --data-dir。
-把 result.inputs 和 result.version 分别作为条目加入 report 的 inputPaths 和 versions 数组。
-保留检查前的 observedDigest。输入发生变化后重新采集并执行检查。"#;
-
-const PROGRESS_RECONCILE_HELP: &str = r#"Spec、参与工程或采用版本变化后，写入一次复核请求。证据符合条件时自动记录生命周期确认。
-  yss workbench progress reconcile --spec-id "<实际 Spec ID>" --request-id "<本次复核的稳定请求 ID>" --json
-  yss workbench lifecycle --spec "<同一实际 Spec ID>" --json
-
-相同写入重试沿用原 --request-id。使用自定义目录时，两条命令都在 workbench 后加原 --data-dir。
-在 lifecycle 的 result.progress 核对有效进度及受影响项，历史依据可查 result.progressHistory。"#;
-
-const REVIEW_MATERIALS_HELP: &str = r#"先运行 yss workbench lifecycle --spec "<实际 Spec ID>" --json。
-使用自定义目录时，每条命令都在 workbench 后加原 --data-dir。
-specId 取 result.spec.record.id，observedDigest 取 result.spec.content.materialReviewDigest。
-摘要缺失时记录材料核实待同步。
-材料路径取 result.spec.resources 各项的 record.target 或 result.spec.content.materialChanges 各项的 target。
-
-将以下 JSON 保存为 material-review.json，替换占位值并按实际核实结果填写。
-{
-  "specId": "<实际 Spec ID>",
-  "observedDigest": "<当前材料核实摘要>",
-  "reason": "<具体核实依据>",
-  "adoptLatest": ["<已关联且当前可读的本地材料路径>"]
-}
-
-  yss workbench review-materials --input material-review.json --request-id "<本次写入的稳定请求 ID>" --json
-
-adoptLatest 选择当前可读的本地材料新版。keepConfirmed 用于仍采用原确认版本的共用资料或依赖，
-须有原确认且当前材料可核对。每个路径只选一种处理方式。
-普通核实省略 bindings，沿用现有绑定。调整时传入完整显式绑定列表，usage 可用 reference、
-follow、dependency。dependency 须填 scopeRef，可为文本指定 section 的 start 和 end。
-相同写入重试沿用 --request-id 和原 JSON。新版内容确认由用户在工作台完成。"#;
+桌面工作台仅保留只读查询；传入 --input 的历史单机工单写入已退役，请改用团队工作台或 yss workbench team。"#;
 
 #[derive(Args)]
 pub struct ProgressInputArgs {
@@ -1030,34 +859,7 @@ enum LifecycleConfirmationStage {
     Delivery,
 }
 
-impl LifecycleConfirmArgs {
-    fn action(&self) -> (Action, String) {
-        let stage = match self.stage {
-            LifecycleConfirmationStage::Spec => Stage::Spec,
-            LifecycleConfirmationStage::Verification => Stage::Verification,
-            LifecycleConfirmationStage::Delivery => Stage::Delivery,
-        };
-        (
-            Action::ConfirmProgress {
-                input: ConfirmationInput {
-                    spec_id: self.spec_id.clone(),
-                    goal_version: self.goal_version.clone(),
-                    stage,
-                    scope: self.scope.clone(),
-                    evidence_digest: self.evidence_digest.clone(),
-                    source: self.source.clone(),
-                    decision: self.decision,
-                    expected_remote_version: self.expected_remote_version.clone(),
-                    shared_reason: self.shared_reason.clone(),
-                    acceptance_refs: self.acceptance_refs.clone(),
-                },
-            },
-            self.request_id.clone(),
-        )
-    }
-}
-
-fn progress_input<T: serde::de::DeserializeOwned>(
+pub(crate) fn team_input<T: serde::de::DeserializeOwned>(
     input: &str,
     help: &str,
     required_fields: &[&str],
@@ -1106,118 +908,6 @@ fn progress_input<T: serde::de::DeserializeOwned>(
         }
         error.message.push_str(&format!("。请运行 {help} 查看示例"));
         error
-    })
-}
-
-fn progress_action(
-    command: &WorkbenchProgressCommand,
-) -> Result<(crate::workbench::model::Action, String)> {
-    use crate::workbench::model::Action;
-    Ok(match command {
-        WorkbenchProgressCommand::Begin(args) => (
-            Action::BeginLifecycleGoal {
-                input: progress_input(
-                    &args.input,
-                    "yss workbench progress begin --help",
-                    &["specId", "specDigest", "stage"],
-                )?,
-            },
-            args.request_id.clone(),
-        ),
-        WorkbenchProgressCommand::SetGoal {
-            args,
-            base_goal_version,
-        } => (
-            Action::SetLifecycleGoal {
-                input: progress_input(
-                    &args.input,
-                    "yss workbench progress set-goal --help",
-                    &["specId", "scope", "target", "specDigest"],
-                )?,
-                base_goal_version: base_goal_version.clone(),
-            },
-            args.request_id.clone(),
-        ),
-        WorkbenchProgressCommand::CancelGoal {
-            spec_id,
-            goal_version,
-            reason,
-            expected_remote_version,
-            request_id,
-        } => (
-            Action::CancelLifecycleGoal {
-                input: crate::workbench::progress::CancelGoalInput {
-                    spec_id: spec_id.clone(),
-                    goal_version: goal_version.clone(),
-                    reason: reason.clone(),
-                    source: Some("CLI".into()),
-                    expected_remote_version: expected_remote_version.clone(),
-                },
-            },
-            request_id.clone(),
-        ),
-        WorkbenchProgressCommand::ReopenGoal(args) => (
-            Action::ReopenLifecycleGoal {
-                input: progress_input(
-                    &args.input,
-                    "yss workbench progress reopen-goal --help",
-                    &["specId", "goalVersion", "goal"],
-                )?,
-            },
-            args.request_id.clone(),
-        ),
-        WorkbenchProgressCommand::Report(args) => (
-            Action::ReportProgress {
-                input: progress_input(
-                    &args.input,
-                    "yss workbench progress report --help",
-                    &[
-                        "id",
-                        "specId",
-                        "goalVersion",
-                        "specDigest",
-                        "stage",
-                        "role",
-                        "progress",
-                        "validity",
-                        "summary",
-                    ],
-                )?,
-            },
-            args.request_id.clone(),
-        ),
-        WorkbenchProgressCommand::Confirm(args) => (
-            Action::ConfirmProgress {
-                input: progress_input(
-                    &args.input,
-                    "yss workbench progress confirm --help",
-                    &[
-                        "specId",
-                        "goalVersion",
-                        "stage",
-                        "scope",
-                        "evidenceDigest",
-                        "source",
-                        "decision",
-                    ],
-                )?,
-            },
-            args.request_id.clone(),
-        ),
-        WorkbenchProgressCommand::Reconcile {
-            spec_id,
-            request_id,
-        } => (
-            Action::ReconcileProgress {
-                spec_id: spec_id.clone(),
-            },
-            request_id.clone(),
-        ),
-        WorkbenchProgressCommand::ObserveInputs { .. }
-        | WorkbenchProgressCommand::Quality { .. }
-        | WorkbenchProgressCommand::ResearchSources { .. } => {
-            unreachable!("command uses its own entry point")
-        }
     })
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
@@ -1325,7 +1015,7 @@ pub struct WorkbenchQueryArgs {
     #[arg(long, help = "可选：指定工程根目录以按仓库定位运行中工作台")]
     pub root: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "personal", help = "Spec 进度口径")]
-    pub progress_basis: crate::workbench::progress::ProgressBasis,
+    pub progress_basis: crate::workbench::model::ProgressBasis,
     #[arg(
         long,
         value_parser = PossibleValuesParser::new([
@@ -1627,15 +1317,8 @@ pub struct UpgradeArgs {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Report<'a> {
-    Workbench(crate::workbench::model::Snapshot),
-    WorkbenchMutation(crate::workbench::model::MutationResult),
-    WorkbenchRequest(Box<crate::workbench::model::AgentRequest>),
-    WorkbenchQuery(crate::workbench::model::QueryResult),
-    WorkbenchSource(crate::workbench::model::SourceDocument),
     WorkbenchStatus(serde_json::Value),
     WorkbenchRawText(String),
-    WorkbenchLifecycle(Box<crate::workbench::model::LifecycleView>),
-    WorkbenchInputs(crate::workbench::progress::InputObservation),
     Help { help: String },
     Version(&'a BuildInfo),
     Catalog(crate::scaffold::CatalogReport),
@@ -1657,522 +1340,8 @@ fn dispatch<'a>(
 ) -> Result<Report<'a>> {
     cancel.check()?;
     match command {
-        Command::Workbench(args) => {
-            let path = crate::workbench::store::resolve_data_dir(args.data_dir.as_deref())?;
-            fn legacy_spec_id(selector: &WorkbenchSpecSelector) -> Result<&str> {
-                selector.spec_id.as_deref().ok_or_else(|| {
-                    YssError::new(
-                        ErrorCode::NotReady,
-                        "--source 自然路径寻址需要 Node.js 工作台运行时",
-                    )
-                })
-            }
-            match &args.command {
-                Some(WorkbenchCommand::Team(command)) => {
-                    let result = crate::workbench::team::execute(
-                        &path,
-                        command,
-                        |input| progress_input(input, "yss workbench team --help", &["projectId"]),
-                        cancel,
-                    )?;
-                    return Ok(Report::WorkbenchStatus(result));
-                }
-                Some(WorkbenchCommand::Instances { root }) => {
-                    let result = crate::workbench::node_runtime::run_instances(root.as_deref())?;
-                    return Ok(Report::WorkbenchStatus(result));
-                }
-                Some(WorkbenchCommand::LocalScan { root, spec_path }) => {
-                    let result = crate::workbench::local_scan::execute(root, spec_path.as_deref())?;
-                    return Ok(Report::WorkbenchStatus(result));
-                }
-                Some(WorkbenchCommand::LifecycleIssue {
-                    selector,
-                    round,
-                    input,
-                }) => {
-                    let spec_id = legacy_spec_id(selector)?;
-                    let request = input
-                        .as_deref()
-                        .map(|input| {
-                            progress_input(input, "yss workbench lifecycle-issue --help", &["kind"])
-                        })
-                        .transpose()?;
-                    if let Some(result) = crate::workbench::session::issue_if_running(
-                        &path,
-                        spec_id,
-                        round.as_deref(),
-                        request.as_ref(),
-                    )? {
-                        return Ok(Report::WorkbenchStatus(result));
-                    }
-                    let store = std::sync::Arc::new(std::sync::Mutex::new(
-                        crate::workbench::store::Store::open(&path)?,
-                    ));
-                    let result = if let Some(request) = request {
-                        crate::workbench::issue_lifecycle::execute(
-                            &store, spec_id, request, cancel,
-                        )?
-                    } else {
-                        crate::workbench::issue_lifecycle::read(
-                            &store,
-                            spec_id,
-                            round.as_deref(),
-                            cancel,
-                        )?
-                    };
-                    return Ok(Report::WorkbenchStatus(result));
-                }
-                Some(WorkbenchCommand::Progress(WorkbenchProgressCommand::ObserveInputs {
-                    project,
-                    paths,
-                })) => {
-                    return Ok(Report::WorkbenchInputs(
-                        crate::workbench::progress::observe_inputs(&path, project, paths, cancel)?,
-                    ));
-                }
-                Some(WorkbenchCommand::Progress(WorkbenchProgressCommand::Quality {
-                    spec_id,
-                    goal_version,
-                    input,
-                })) => {
-                    let operation = input
-                        .as_deref()
-                        .map(|input| {
-                            progress_input(
-                                input,
-                                "yss workbench progress quality --help",
-                                &["kind"],
-                            )
-                        })
-                        .transpose()?;
-                    let change = goal_version.as_deref().zip(operation.as_ref());
-                    if let Some(result) =
-                        crate::workbench::session::quality_if_running(&path, spec_id, change)?
-                    {
-                        return Ok(Report::WorkbenchStatus(result));
-                    }
-                    let mut store = crate::workbench::store::Store::open(&path)?;
-                    let result = if let Some((version, operation)) =
-                        goal_version.as_deref().zip(operation)
-                    {
-                        crate::workbench::quality_loop::control(
-                            &mut store, spec_id, version, operation,
-                        )?
-                    } else {
-                        crate::workbench::quality_loop::read(&mut store, spec_id)?
-                    };
-                    return Ok(Report::WorkbenchStatus(result));
-                }
-                Some(WorkbenchCommand::Progress(WorkbenchProgressCommand::ResearchSources {
-                    project_id,
-                    input,
-                })) => {
-                    let operation = input
-                        .as_deref()
-                        .map(|input| {
-                            progress_input(
-                                input,
-                                "yss workbench progress research-sources --help",
-                                &["kind"],
-                            )
-                        })
-                        .transpose()?;
-                    if let Some(result) = crate::workbench::session::research_if_running(
-                        &path,
-                        project_id,
-                        operation.as_ref(),
-                    )? {
-                        return Ok(Report::WorkbenchStatus(result));
-                    }
-                    let mut store = crate::workbench::store::Store::open(&path)?;
-                    let result = if let Some(operation) = operation {
-                        crate::workbench::research_sources::update(
-                            &mut store, project_id, operation,
-                        )?
-                    } else {
-                        crate::workbench::research_sources::read(&mut store, project_id)?
-                    };
-                    return Ok(Report::WorkbenchStatus(result));
-                }
-                Some(WorkbenchCommand::Progress(_))
-                | Some(WorkbenchCommand::ConfirmContent { .. })
-                | Some(WorkbenchCommand::ReviewMaterials(_))
-                | Some(WorkbenchCommand::LifecycleAutoConfirm { .. })
-                | Some(WorkbenchCommand::LifecycleConfirm(_)) => {
-                    let (action, request_id) = match args.command.as_ref().expect("write command") {
-                        WorkbenchCommand::Progress(command) => progress_action(command)?,
-                        WorkbenchCommand::ConfirmContent {
-                            selector,
-                            scope,
-                            artifact_digest,
-                            request_id,
-                            ..
-                        } => (
-                            Action::ConfirmContent {
-                                spec_id: legacy_spec_id(selector)?.to_owned(),
-                                scope: scope.clone(),
-                                artifact_digest: artifact_digest.clone(),
-                            },
-                            request_id.clone(),
-                        ),
-                        WorkbenchCommand::LifecycleConfirm(input) => input.action(),
-                        WorkbenchCommand::LifecycleAutoConfirm {
-                            spec_id,
-                            request_id,
-                        } => (
-                            Action::ReconcileProgress {
-                                spec_id: spec_id.clone(),
-                            },
-                            request_id.clone(),
-                        ),
-                        WorkbenchCommand::ReviewMaterials(input) => (
-                            crate::workbench::model::Action::ReviewMaterials {
-                                input: progress_input(
-                                    &input.input,
-                                    "yss workbench review-materials --help",
-                                    &["specId", "observedDigest", "reason"],
-                                )?,
-                            },
-                            input.request_id.clone(),
-                        ),
-                        _ => unreachable!("write command was matched"),
-                    };
-                    if let Some(result) = crate::workbench::session::mutate_with_request_if_running(
-                        &path,
-                        action.clone(),
-                        &request_id,
-                    )? {
-                        return Ok(Report::WorkbenchMutation(result));
-                    }
-                    let store = crate::workbench::store::Store::open(&path)?;
-                    let expected_revision = store.state().revision;
-                    let store = std::sync::Arc::new(std::sync::Mutex::new(store));
-                    let result = crate::workbench::issue_lifecycle::mutate_authorized(
-                        &store,
-                        crate::workbench::model::MutationRequest {
-                            expected_revision,
-                            expected_target: None,
-                            request_id: Some(request_id),
-                            action,
-                        },
-                        cancel,
-                    )?;
-                    return Ok(Report::WorkbenchMutation(result));
-                }
-                Some(WorkbenchCommand::Register { root, source, .. }) => {
-                    let root = crate::fs::absolute(root)?;
-                    let root = root.to_str().ok_or_else(|| {
-                        YssError::new(ErrorCode::InvalidInput, "项目路径不是 UTF-8")
-                    })?;
-                    if let Some(result) =
-                        crate::workbench::session::register_if_running(&path, root, source)?
-                    {
-                        return Ok(Report::WorkbenchMutation(result));
-                    }
-                    let mut store = crate::workbench::store::Store::open(&path)?;
-                    let revision = store.state().revision;
-                    return Ok(Report::WorkbenchMutation(
-                        crate::workbench::registration::register(
-                            &mut store, root, source, revision,
-                        )?,
-                    ));
-                }
-                Some(WorkbenchCommand::Request { selector }) => {
-                    let spec_id = legacy_spec_id(selector)?;
-                    return Ok(Report::WorkbenchRequest(Box::new(
-                        crate::workbench::service::read_agent_request(&path, spec_id, cancel)?,
-                    )));
-                }
-                Some(WorkbenchCommand::SpecSource { selector }) => {
-                    let spec_id = legacy_spec_id(selector)?;
-                    let state = crate::workbench::store::read_state(&path)?;
-                    return Ok(Report::WorkbenchSource(
-                        crate::workbench::sources::read_source(&state, spec_id)?,
-                    ));
-                }
-                Some(WorkbenchCommand::RecoveryInventory) => {
-                    return Ok(Report::WorkbenchStatus(
-                        crate::workbench::legacy_recovery::inventory(&path, cancel)?,
-                    ));
-                }
-                Some(WorkbenchCommand::RecoverDesktopDraft { editor_id }) => {
-                    return Ok(Report::WorkbenchStatus(
-                        crate::workbench::legacy_recovery::desktop_draft(&path, editor_id, cancel)?,
-                    ));
-                }
-                Some(WorkbenchCommand::ProjectList { .. }) => {
-                    let state = crate::workbench::store::read_state(&path)?;
-                    let items: Vec<_> = state
-                        .projects
-                        .into_iter()
-                        .filter(|project| project.active)
-                        .map(|project| {
-                            serde_json::json!({
-                                "id": project.id,
-                                "name": project.name,
-                                "rootPath": project.root_path,
-                            })
-                        })
-                        .collect();
-                    return Ok(Report::WorkbenchStatus(serde_json::json!({
-                        "total": items.len(), "items": items,
-                    })));
-                }
-                Some(WorkbenchCommand::DshView { input }) => {
-                    let input =
-                        progress_input(input, "yss workbench dsh-view --help", &["action"])?;
-                    return Ok(Report::WorkbenchStatus(
-                        crate::workbench::session::dsh_view(&path, input)?,
-                    ));
-                }
-                Some(WorkbenchCommand::DshProposal { input }) => {
-                    let input = progress_input(
-                        input,
-                        "yss workbench dsh-proposal --help",
-                        &["basis", "operation"],
-                    )?;
-                    return Ok(Report::WorkbenchStatus(
-                        crate::workbench::session::dsh_proposal(&path, input)?,
-                    ));
-                }
-                Some(WorkbenchCommand::SpecEdit {
-                    selector,
-                    path: target,
-                    request_id,
-                    authorization,
-                    dsh_session_id,
-                    ..
-                }) => {
-                    let spec_id = legacy_spec_id(selector)?;
-                    let authorization = authorization
-                        .clone()
-                        .map(crate::model::Sha256::try_from)
-                        .transpose()?;
-                    return Ok(Report::WorkbenchStatus(
-                        crate::workbench::spec_edit::execute(
-                            &path,
-                            crate::workbench::spec_edit::Edit {
-                                spec_id,
-                                path: target,
-                                request_id: request_id.as_deref(),
-                                authorization: authorization.as_ref(),
-                                dsh_session_id: dsh_session_id.as_deref(),
-                            },
-                            cancel,
-                        )?,
-                    ));
-                }
-                Some(WorkbenchCommand::SpecCheckout { selector }) => {
-                    let spec_id = legacy_spec_id(selector)?;
-                    return Ok(Report::WorkbenchStatus(
-                        crate::workbench::spec_edit::checkout(&path, spec_id, cancel)?,
-                    ));
-                }
-                Some(WorkbenchCommand::SpecReview {
-                    selector,
-                    request_id,
-                    spec_digest,
-                    checkout_digest,
-                    dsh_session_id,
-                }) => {
-                    let spec_id = legacy_spec_id(selector)?;
-                    return Ok(Report::WorkbenchStatus(
-                        crate::workbench::spec_edit::complete_review(
-                            &path,
-                            spec_id,
-                            request_id,
-                            &crate::model::Sha256::try_from(spec_digest.clone())?,
-                            &crate::model::Sha256::try_from(checkout_digest.clone())?,
-                            dsh_session_id.as_deref(),
-                            cancel,
-                        )?,
-                    ));
-                }
-                Some(WorkbenchCommand::SpecEditResolve {
-                    selector,
-                    request_id,
-                    dsh_session_id,
-                }) => {
-                    let spec_id = legacy_spec_id(selector)?;
-                    return Ok(Report::WorkbenchStatus(
-                        crate::workbench::spec_edit::resolve(
-                            &path,
-                            spec_id,
-                            request_id,
-                            dsh_session_id.as_deref(),
-                            cancel,
-                        )?,
-                    ));
-                }
-                Some(WorkbenchCommand::SpecRuns {
-                    selector,
-                    request_id,
-                    dsh_session_id,
-                }) => {
-                    let spec_id = legacy_spec_id(selector)?;
-                    return Ok(Report::WorkbenchStatus(
-                        crate::workbench::store::read_spec_runs(
-                            &path,
-                            spec_id,
-                            request_id.as_deref(),
-                            dsh_session_id.as_deref(),
-                            cancel,
-                        )?,
-                    ));
-                }
-                Some(
-                    WorkbenchCommand::Bot(_)
-                    | WorkbenchCommand::Queue { .. }
-                    | WorkbenchCommand::Mandates { .. }
-                    | WorkbenchCommand::Mandate { .. }
-                    | WorkbenchCommand::VerifierCapability
-                    | WorkbenchCommand::VerifierCredential { .. }
-                    | WorkbenchCommand::Delivery { .. }
-                    | WorkbenchCommand::DeliveryFrozen { .. }
-                    | WorkbenchCommand::Triage { .. }
-                    | WorkbenchCommand::Adopt { .. }
-                    | WorkbenchCommand::StorageUpgradeWal { .. }
-                    | WorkbenchCommand::StorageDowngradeDelete
-                    | WorkbenchCommand::SpecAdvance(_)
-                    | WorkbenchCommand::LedgerExport { .. }
-                    | WorkbenchCommand::LedgerRetry { .. },
-                ) => {
-                    return Err(YssError::new(
-                        ErrorCode::NotReady,
-                        "该工作台命令需要 Node.js 工作台运行时",
-                    ));
-                }
-                Some(WorkbenchCommand::SpecStatus { selector }) => {
-                    let spec_id = legacy_spec_id(selector)?;
-                    return Ok(Report::WorkbenchStatus(crate::workbench::status::read(
-                        &path,
-                        spec_id,
-                        ReportKind::Spec,
-                        cancel,
-                    )?));
-                }
-                Some(WorkbenchCommand::Lifecycle { spec, .. }) => {
-                    let spec = spec.as_deref().ok_or_else(|| {
-                        YssError::new(
-                            ErrorCode::NotReady,
-                            "--source 自然路径寻址需要 Node.js 工作台运行时",
-                        )
-                    })?;
-                    return Ok(Report::WorkbenchLifecycle(Box::new(
-                        crate::workbench::service::read_lifecycle(&path, spec, cancel)?,
-                    )));
-                }
-                Some(WorkbenchCommand::LifecycleStatus { selector }) => {
-                    let spec_id = legacy_spec_id(selector)?;
-                    return Ok(Report::WorkbenchStatus(crate::workbench::status::read(
-                        &path,
-                        spec_id,
-                        ReportKind::Lifecycle,
-                        cancel,
-                    )?));
-                }
-                Some(WorkbenchCommand::RecommendStatus { selector }) => {
-                    let spec_id = legacy_spec_id(selector)?;
-                    return Ok(Report::WorkbenchStatus(crate::workbench::status::read(
-                        &path,
-                        spec_id,
-                        ReportKind::Recommendation,
-                        cancel,
-                    )?));
-                }
-                Some(WorkbenchCommand::Respond(r)) => {
-                    let action = crate::workbench::model::Action::RespondQuestion {
-                        spec_id: legacy_spec_id(&r.selector)?.to_owned(),
-                        question_id: r.question_id.clone(),
-                        question_digest: r.question_digest.clone(),
-                        response_kind: r.response_kind,
-                        answer: r.answer.clone(),
-                        reason: r.reason.clone(),
-                        impact: r.impact.clone(),
-                        excluded_scope: r.excluded_scope.clone(),
-                        review_at: r.review_at.clone(),
-                        review_when: r.review_when.clone(),
-                        review_utc_offset_minutes: r.review_utc_offset_minutes,
-                    };
-                    if let Some(result) =
-                        crate::workbench::session::mutate_if_running(&path, action.clone())?
-                    {
-                        return Ok(Report::WorkbenchMutation(result));
-                    }
-                    let mut store = crate::workbench::store::Store::open(&path)?;
-                    let expected_revision = store.state().revision;
-                    return Ok(Report::WorkbenchMutation(
-                        crate::workbench::service::mutate(
-                            &mut store,
-                            crate::workbench::model::MutationRequest {
-                                expected_revision,
-                                expected_target: None,
-                                request_id: None,
-                                action,
-                            },
-                        )?,
-                    ));
-                }
-                _ => {}
-            }
-            let snapshot = crate::workbench::service::read_snapshot(&path, cancel)?;
-            match args.command {
-                Some(WorkbenchCommand::Query(q)) => {
-                    Ok(Report::WorkbenchQuery(crate::workbench::query::query(
-                        &snapshot,
-                        &crate::workbench::model::WorkQuery {
-                            progress_basis: q.progress_basis,
-                            attention: q.attention,
-                            content_statuses: q.content_statuses,
-                            reminder_kinds: q.reminder_kinds,
-                            needs_reconfirmation: q.needs_reconfirmation,
-                            entity: q.entity,
-                            q: q.q,
-                            project_ids: q.project_ids,
-                            spec_ids: q.spec_ids,
-                            stages: q.stages,
-                            statuses: q.statuses,
-                            activity: q.activity,
-                            include_closed: q.include_closed,
-                            source_problems_only: q.source_problems_only,
-                            sort: q.sort,
-                        },
-                    )?))
-                }
-                Some(WorkbenchCommand::Clauses(_)) => Err(YssError::new(
-                    ErrorCode::NotReady,
-                    "workbench clauses 仅由 Node.js 3.25.x 工作台提供，请使用 Node.js 工作台运行",
-                )),
-                Some(WorkbenchCommand::Impact {
-                    spec_id,
-                    changes,
-                    baseline,
-                }) => {
-                    let before = baseline
-                        .as_deref()
-                        .map(|input| {
-                            progress_input(
-                                input,
-                                WORKBENCH_IMPACT_HELP,
-                                &["specId", "projectIds", "notices"],
-                            )
-                        })
-                        .transpose()?;
-                    let impact = crate::workbench::impact::query(
-                        &snapshot,
-                        &spec_id,
-                        (!changes.is_empty()).then_some(changes.as_slice()),
-                        before.as_ref(),
-                        cancel,
-                    )?;
-                    Ok(Report::WorkbenchStatus(
-                        serde_json::to_value(impact).map_err(|_| {
-                            YssError::new(ErrorCode::InvalidInput, "关联影响结果编码失败")
-                        })?,
-                    ))
-                }
-                _ => Ok(Report::Workbench(snapshot)),
-            }
+        Command::Workbench(_) => {
+            unreachable!("workbench has its own output and cancellation handling")
         }
         Command::Version => Ok(Report::Version(build)),
         Command::Scaffold(ScaffoldCommand::Catalog) => Ok(Report::Catalog(
@@ -2524,76 +1693,53 @@ pub fn run(
     let parsed = parser
         .try_get_matches_from_mut(std::iter::once(OsString::from("yss")).chain(args))
         .and_then(|mut matches| Cli::from_arg_matches_mut(&mut matches));
-    let (name, result) = match parsed {
-        Ok(cli) if cli.version => ("version", Ok(Report::Version(build))),
-        Ok(cli) => match cli.command {
-            Some(command) => {
-                let name = command.name();
-                if let Command::Workbench(ref args) = command
-                    && !matches!(
-                        args.command,
-                        Some(
-                            WorkbenchCommand::Team(_)
-                                | WorkbenchCommand::LocalScan { .. }
-                                | WorkbenchCommand::Instances { .. }
-                        )
-                    )
-                    && crate::workbench::node_runtime::selected()
-                {
-                    let raw_patch = !json
-                        && matches!(
-                            args.command,
-                            Some(WorkbenchCommand::DeliveryFrozen { patch: true, .. })
-                        );
-                    let result = crate::workbench::node_runtime::execute(args, json, cancel, err)
-                        .map(|result| match result {
-                            Some(value) if raw_patch => {
-                                if let Some(patch) = value.get("patch").and_then(|v| v.as_str()) {
-                                    Report::WorkbenchRawText(patch.to_owned())
-                                } else {
-                                    Report::WorkbenchStatus(value)
+    let (name, result) =
+        match parsed {
+            Ok(cli) if cli.version => ("version", Ok(Report::Version(build))),
+            Ok(cli) => match cli.command {
+                Some(command) => {
+                    let name = command.name();
+                    if let Command::Workbench(ref args) = command {
+                        let raw_patch = !json
+                            && matches!(
+                                args.command,
+                                Some(WorkbenchCommand::DeliveryFrozen { patch: true, .. })
+                            );
+                        let result = crate::workbench::client::execute(args, json, cancel, err)
+                            .map(|result| match result {
+                                Some(value) if raw_patch => {
+                                    if let Some(patch) = value.get("patch").and_then(|v| v.as_str())
+                                    {
+                                        Report::WorkbenchRawText(patch.to_owned())
+                                    } else {
+                                        Report::WorkbenchStatus(value)
+                                    }
                                 }
-                            }
-                            Some(value) => Report::WorkbenchStatus(value),
-                            None => Report::Help {
-                                help: String::new(),
-                            },
-                        });
-                    (name, result)
-                } else if let Command::Workbench(ref args) = command
-                    && args.command.is_none()
-                {
-                    let result = if json {
-                        Err(YssError::new(
-                            ErrorCode::Argument,
-                            "持续服务不支持 --json；请使用 workbench snapshot --json",
-                        ))
+                                Some(value) => Report::WorkbenchStatus(value),
+                                None => Report::Help {
+                                    help: String::new(),
+                                },
+                            });
+                        (name, result)
                     } else {
-                        Err(YssError::new(
-                            ErrorCode::NotReady,
-                            "旧 Rust 本地工作台 HTTP 服务端已退役；请使用含随包 Node.js 运行时的发行版或配置 YSS_WORKBENCH_NODE_ROOT",
-                        ))
-                    };
-                    (name, result)
-                } else {
-                    (name, dispatch(command, bundle_bytes, build, cancel))
+                        (name, dispatch(command, bundle_bytes, build, cancel))
+                    }
                 }
-            }
-            None => (
+                None => (
+                    "help",
+                    Ok(Report::Help {
+                        help: parser.render_long_help().to_string(),
+                    }),
+                ),
+            },
+            Err(e) if e.kind() == ErrorKind::DisplayHelp => (
                 "help",
                 Ok(Report::Help {
-                    help: parser.render_long_help().to_string(),
+                    help: e.to_string(),
                 }),
             ),
-        },
-        Err(e) if e.kind() == ErrorKind::DisplayHelp => (
-            "help",
-            Ok(Report::Help {
-                help: e.to_string(),
-            }),
-        ),
-        Err(error) => ("arguments", Err(argument_error(&parser, &error))),
-    };
+            Err(error) => ("arguments", Err(argument_error(&parser, &error))),
+        };
     let exit = result.as_ref().err().map_or(0, YssError::exit_code);
     let written = if json {
         match result {

@@ -1,37 +1,42 @@
-name: YSS release build
+name: YSS CLI release build
 
 on:
   push:
     branches: [main]
     paths:
       - 'src/**'
-      - 'ui/**'
-      - 'workbench-node/**'
       - 'Cargo.*'
       - 'build.rs'
       - 'rust-toolchain.toml'
+      - 'docs/template-release.json'
       - '.github/workflows/rust-release.yml'
   workflow_dispatch:
     inputs:
       platform:
-        description: 'macOS ARM64 CLI + desktop, or Windows x64 CLI only'
+        description: 'macos builds CLI, Desktop and DSH in parallel. Other choices build one artifact.'
         type: choice
-        options: [macos, windows]
+        options: [macos, cli, desktop, plugin, windows]
         default: macos
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}-${{ inputs.platform || 'macos' }}
+  group: cli-${{ github.ref }}-${{ inputs.platform || 'cli' }}
   cancel-in-progress: true
 
 env:
   YSS_TEMPLATE_COMMIT: aa5fa66fd59e7574509ac2153a15ed8879dfbe2f
 
 jobs:
+  desktop:
+    if: github.event_name == 'workflow_dispatch' && (inputs.platform == 'macos' || inputs.platform == 'desktop')
+    uses: ./.github/workflows/desktop-release.yml
+  plugin:
+    if: github.event_name == 'workflow_dispatch' && (inputs.platform == 'macos' || inputs.platform == 'plugin')
+    uses: ./.github/workflows/dsh-plugin.yml
   macos-arm64:
-    if: inputs.platform != 'windows'
+    if: github.event_name == 'push' || inputs.platform == 'cli' || inputs.platform == 'macos'
     runs-on: macos-15
     env:
       YSS_TARGET: aarch64-apple-darwin
@@ -48,76 +53,22 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-            ~/Library/Caches/electron
-            ~/Library/Caches/electron-builder
-            ~/Library/Caches/node-gyp
-            ~/yss-pnpm-store
-          key: mac-arm64-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '**/pnpm-lock.yaml') }}
-          restore-keys: mac-arm64-
-      - name: Verify Node and fetch the pinned template
+          key: cli-arm64-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: cli-arm64-
+      - name: Build the pinned template bundle
         run: |
           test "$(uname -m)" = arm64
           git init -q "$RUNNER_TEMP/template"
           git -C "$RUNNER_TEMP/template" fetch --depth=1 https://github.com/iloveZzz/yss-spec-project-template.git "$YSS_TEMPLATE_COMMIT"
           git -C "$RUNNER_TEMP/template" checkout --detach FETCH_HEAD
-          cd "$RUNNER_TEMP"
-          name=node-v24.14.1-darwin-arm64
-          for f in "$name.tar.gz" SHASUMS256.txt; do
-            curl -fsSL --retry 3 "https://nodejs.org/dist/v24.14.1/$f" -o "$f"
-          done
-          grep -F "  $name.tar.gz" SHASUMS256.txt | shasum -a 256 -c -
-          tar xzf "$name.tar.gz"
-          echo "$PWD/$name/bin" >> "$GITHUB_PATH"
-          mkdir -p "$GITHUB_WORKSPACE/workbench-node/runtime"
-          cp "$name/bin/node" "$name/LICENSE" "$GITHUB_WORKSPACE/workbench-node/runtime/"
-      - name: Build shared workbench and template
-        run: |
-          cargo run --locked --config 'profile.dev.package.miniz_oxide.opt-level=3' --bin yss-bundle -- --source-root "$RUNNER_TEMP/template" --out assets/bundle.tar.gz > "$RUNNER_TEMP/bundle.json" &
-          bundle_pid=$!
-          npm install -g pnpm@10.15.0
-          pnpm config set store-dir "$HOME/yss-pnpm-store" --global
-          pnpm --dir workbench-node install --frozen-lockfile
-          pnpm --dir ui install --frozen-lockfile
-          pnpm --dir workbench-node check:arch
-          pnpm --dir workbench-node build &
-          node_pid=$!
-          pnpm --dir ui typecheck
-          pnpm --dir ui lint
-          pnpm --dir ui build
-          wait "$node_pid"
-          wait "$bundle_pid"
+          cargo run --locked --config 'profile.dev.package.miniz_oxide.opt-level=3' --bin yss-bundle -- --source-root "$RUNNER_TEMP/template" --out assets/bundle.tar.gz > "$RUNNER_TEMP/bundle.json"
           jq -e '.source.commit == env.YSS_TEMPLATE_COMMIT and .source.state == "committed"' "$RUNNER_TEMP/bundle.json"
-      - name: Package Electron and reuse production files for CLI
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: |
-          out="$RUNNER_TEMP/out"
-          mkdir -p "$out"/{desktop,cli}
-          pnpm --dir workbench-node run package --mac --arm64 --config.mac.identity=-
-          cd workbench-node/release
-          app=mac-arm64/yss-workbench.app
-          codesign --verify --deep --strict "$app"
-          res="$app/Contents/Resources"
-          "$res/node-runtime/node" "$res/app/dist/cli.js" --version
-          version=$(node -p "require('../package.json').version")
-          for ext in dmg zip; do mv *."$ext" "$out/desktop/YSS-Workbench-$version-arm64.$ext"; done
-          stage="$RUNNER_TEMP/stage"
-          mkdir -p "$stage"/{runtime,build/Release}
-          cp -R "$res"/app/{node_modules,dist,package.json} "$stage/"
-          cp ../build/Release/workbench_lock.node "$stage/build/Release/"
-          cp ../runtime/{node,LICENSE} "$stage/runtime/"
-          cp -R "$res/workbench-ui" "$stage/runtime/ui"
-          cd "$out/desktop"
-          hdiutil verify *.dmg
-          unzip -tq *.zip
-          shasum -a 256 *.dmg *.zip > SHA256SUMS
       - name: Compile, verify provenance and exercise offline upgrade
         run: |
           out="$RUNNER_TEMP/out/cli"
           bundle=target/debug/yss-bundle
-          runtime="$RUNNER_TEMP/runtime.tar.gz"
-          "$bundle" workbench-runtime --source-root "$RUNNER_TEMP/stage" --out "$runtime"
-          YSS_WORKBENCH_NODE_ARCHIVE="$runtime" cargo build --locked --release --bin yss --target "$YSS_TARGET"
+          mkdir -p "$out"
+          cargo build --locked --release --bin yss --target "$YSS_TARGET"
           program="$PWD/target/$YSS_TARGET/release/yss"
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="yss-cli").version')
           archive="$out/yss_${version}_$YSS_TARGET.tar.gz"
@@ -129,12 +80,18 @@ jobs:
             .sha256 == $sha and .manifest.build.source.commit == env.GITHUB_SHA and
             .manifest.build.source.state == "committed" and .manifest.build.bundleDigest == $b[0].sha256' "$RUNNER_TEMP/package.json"
           "$program" upgrade --dry-run --artifact "$archive" --sha256 "$digest" --tool-root "$RUNNER_TEMP/install" --json
-          YSS_WORKBENCH_NODE_CACHE="$RUNNER_TEMP/cache" "$program" workbench snapshot --json | jq -e '.status == "ok"'
-          cp "$RUNNER_TEMP"/{bundle,package}.json ..
+          "$program" workbench local-scan --root "$GITHUB_WORKSPACE" --json | jq -e '.status == "ok"'
+          missing="$RUNNER_TEMP/no-workbench"
+          code=0
+          "$program" workbench --data-dir "$missing" snapshot --json > offline.json || code=$?
+          test "$code" = 1
+          test ! -e "$missing"
+          jq -e '.error.code == "NOT_READY"' offline.json
+          cp "$RUNNER_TEMP"/{bundle,package}.json .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: yss-macos-arm64
-          path: ${{ runner.temp }}/out
+          name: yss-cli-macos-arm64
+          path: ${{ runner.temp }}/out/cli
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
@@ -158,64 +115,6 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Set up Node for embedded workbench assets
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24.14.1
-
-      - name: Build the workbench UI
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          npm install --global pnpm@10.15.0
-          pnpm --dir workbench-node install --frozen-lockfile --ignore-scripts
-          pnpm --dir ui install --frozen-lockfile
-          pnpm --dir ui typecheck
-          pnpm --dir ui lint
-          pnpm --dir ui build
-
-      - name: Stage the native Node workbench
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          pnpm --dir workbench-node check:arch
-          pnpm --dir workbench-node build
-
-          $workbench = Join-Path $env:RUNNER_TEMP 'yss-workbench-runtime'
-          $dependencies = Join-Path $env:RUNNER_TEMP 'yss-workbench-dependencies'
-          $runtime = Join-Path $workbench 'runtime'
-          $native = Join-Path $workbench 'build/Release'
-          $modules = Join-Path $workbench 'node_modules'
-          New-Item -ItemType Directory -Path $dependencies, $runtime, $native, $modules -Force | Out-Null
-          Copy-Item -Path 'workbench-node/package.json', 'workbench-node/pnpm-lock.yaml' -Destination $dependencies
-          pnpm --dir $dependencies install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted --config.package-import-method=copy
-          Get-ChildItem -LiteralPath (Join-Path $dependencies 'node_modules') -Force |
-            Where-Object Name -notin '.bin', '.modules.yaml', '.pnpm' |
-            Copy-Item -Destination $modules -Recurse -Force
-
-          $nodeVersion = node -p 'process.versions.node'
-          $nodeName = "node-v$nodeVersion-win-x64"
-          $nodeUrl = "https://nodejs.org/dist/v$nodeVersion"
-          $nodeZip = Join-Path $env:RUNNER_TEMP "$nodeName.zip"
-          $nodeChecksums = Join-Path $env:RUNNER_TEMP "$nodeName-SHASUMS256.txt"
-          Invoke-WebRequest -Uri "$nodeUrl/$nodeName.zip" -OutFile $nodeZip
-          Invoke-WebRequest -Uri "$nodeUrl/SHASUMS256.txt" -OutFile $nodeChecksums
-          $pattern = '(?m)^([0-9a-f]{64})[ \t]+' + [regex]::Escape("$nodeName.zip") + '\r?$'
-          $expected = [regex]::Match((Get-Content -Raw -LiteralPath $nodeChecksums), $pattern).Groups[1].Value
-          if (!$expected -or (Get-FileHash $nodeZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
-            throw 'Official Windows Node.js archive digest mismatch'
-          }
-          $nodeDist = Join-Path $env:RUNNER_TEMP 'yss-node-dist'
-          Expand-Archive -LiteralPath $nodeZip -DestinationPath $nodeDist
-          $nodeRoot = Join-Path $nodeDist $nodeName
-          Copy-Item -LiteralPath (Join-Path $nodeRoot 'node.exe') -Destination $runtime
-          $notice = Join-Path $nodeRoot 'LICENSE'
-          if (Test-Path -LiteralPath $notice -PathType Leaf) {
-            Copy-Item -LiteralPath $notice -Destination $runtime
-          }
-          Copy-Item -LiteralPath 'workbench-node/package.json' -Destination $workbench
-          Copy-Item -LiteralPath 'workbench-node/dist' -Destination $workbench -Recurse
-          Copy-Item -LiteralPath 'workbench-node/build/Release/workbench_lock.node' -Destination $native
-          Copy-Item -LiteralPath 'ui/dist' -Destination (Join-Path $runtime 'ui') -Recurse
-
       - name: Install the pinned Rust toolchain
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -238,23 +137,19 @@ jobs:
           $bundle = cargo run @bundleArgs --bin yss-bundle -- --source-root $template --out assets/bundle.tar.gz | ConvertFrom-Json
           if ($bundle.source.commit -ne $env:YSS_TEMPLATE_COMMIT -or $bundle.source.state -ne 'committed') { throw 'Bundle source differs from the pinned template' }
           Write-Host "Template bundle SHA-256: $($bundle.sha256)"
-          $workbench = Join-Path $env:RUNNER_TEMP 'yss-workbench-runtime'
-          $runtimeArchive = Join-Path $env:RUNNER_TEMP 'yss-workbench-runtime.tar.gz'
-          cargo run @bundleArgs --bin yss-bundle -- workbench-runtime --source-root $workbench --out $runtimeArchive
-          $env:YSS_WORKBENCH_NODE_ARCHIVE = $runtimeArchive
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
           cargo build --locked --release --bin yss --target $env:YSS_TARGET
-          Remove-Item Env:RUSTFLAGS, Env:YSS_WORKBENCH_NODE_ARCHIVE
+          Remove-Item Env:RUSTFLAGS
 
           $program = "target/$env:YSS_TARGET/release/yss.exe"
-          $env:YSS_WORKBENCH_NODE_CACHE = Join-Path $env:RUNNER_TEMP 'yss-workbench-cache'
+          & $program workbench local-scan --root "$env:GITHUB_WORKSPACE" --json | ConvertFrom-Json
+          $missing = Join-Path $env:RUNNER_TEMP 'no-workbench'
           $PSNativeCommandUseErrorActionPreference = $false
-          $reply = & $program workbench snapshot --json
+          $reply = & $program workbench --data-dir $missing snapshot --json
           $exit = $LASTEXITCODE
           $PSNativeCommandUseErrorActionPreference = $true
-          $snapshot = $reply | ConvertFrom-Json
-          if ($exit -ne 0 -or $snapshot.status -ne 'ok' -or -not $snapshot.result) {
-            throw "The shipped Node workbench did not start ($exit): $reply"
+          if ($exit -ne 1 -or ($reply | ConvertFrom-Json).error.code -ne 'NOT_READY' -or (Test-Path $missing)) {
+            throw "Offline service check failed ($exit): $reply"
           }
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($metadata.packages | Where-Object name -eq 'yss-cli').version
@@ -266,13 +161,17 @@ jobs:
           if ($package.manifest.build.bundleDigest -ne $bundle.sha256) { throw 'Packaged bundle digest differs from the pinned template build' }
           if ($package.sha256 -ne $digest) { throw 'Archive digest mismatch' }
           "$digest  $([IO.Path]::GetFileName($archive))" | Set-Content -Encoding ascii dist/SHA256SUMS
+          & $program upgrade --dry-run --artifact (Resolve-Path $archive).Path --sha256 $digest --tool-root (Join-Path $env:RUNNER_TEMP 'install') --json
+          $bundle | ConvertTo-Json -Depth 16 | Set-Content dist/bundle.json
+          $package | ConvertTo-Json -Depth 16 | Set-Content dist/package.json
 
       - name: Upload the package and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yss-x86_64-pc-windows-msvc
+          name: yss-cli-windows-x64
           path: |
             dist/*.zip
+            dist/*.json
             dist/SHA256SUMS
           if-no-files-found: error
           compression-level: 0

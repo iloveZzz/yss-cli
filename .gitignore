@@ -1,5 +1,6 @@
 /bin/
 /dist/
+/ci-report/
 /yss-bin
 /yss-bin.exe
 /yss-cli

@@ -1,11 +1,10 @@
 {
   "name": "dsh-plugin-yss-workbench",
-  "version": "0.1.37",
+  "version": "0.1.38-dev",
   "description": "Open the existing YSS workbench and its native session handoff in DSH Desktop",
   "icon": "./lib/icon.png",
   "type": "module",
   "main": "./lib/host.js",
-  "bin": { "yss-dsh-sidecar": "./bin/darwin-arm64/yss" },
   "exports": {
     ".": "./lib/host.js",
     "./client": "./lib/client.js",
@@ -14,7 +13,6 @@
   },
   "files": [
     "lib/",
-    "bin/",
     "locale/*.json",
     "cordis.patch.yml"
   ],

@@ -1,6 +1,7 @@
 use crate::{
+    cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
-    workbench::node_runtime::{DirectNodeSession, ProbeOutcome},
+    workbench::connection::{DirectNodeSession, ProbeOutcome},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -261,20 +262,6 @@ fn verify_private_entry_file(path: &Path) -> bool {
     true
 }
 
-fn prune_stale_entry_if_unchanged(entry_file: &Path, expected_instance_id: &str) {
-    if !verify_private_entry_file(entry_file) {
-        return;
-    }
-    let Ok(bytes) = fs::read(entry_file) else {
-        return;
-    };
-    if let Ok(parsed) = serde_json::from_slice::<RegistryEntry>(&bytes)
-        && parsed.instance_id == expected_instance_id
-    {
-        let _ = fs::remove_file(entry_file);
-    }
-}
-
 fn extract_port_from_origin(origin: &str) -> u16 {
     origin
         .strip_prefix("http://127.0.0.1:")
@@ -290,7 +277,10 @@ fn build_live_instance(
 ) -> Option<LiveInstance> {
     let summary_val = session.call("/api/instance-summary", None).ok()?;
     let summary: InstanceSummaryPayload = serde_json::from_value(summary_val).ok()?;
-    if summary.database_id != session.database_id() || summary.instance_id != session.instance_id()
+    if summary.database_id != session.database_id()
+        || summary.instance_id != session.instance_id()
+        || summary.data_dir != session.data_dir()
+        || u64::from(summary.pid) != session.pid()
     {
         return None;
     }
@@ -322,8 +312,9 @@ fn build_live_instance(
 pub(crate) fn discover_live_instances(
     repo_root: Option<&Path>,
     include_home_related: bool,
+    cancel: &Cancellation,
 ) -> Result<DiscoveryReport> {
-    let default_data_dir = super::store::resolve_data_dir(None)?;
+    let default_data_dir = super::data_dir::resolve_data_dir(None)?;
     let repo_roots: BTreeSet<String> = match repo_root {
         Some(r) if include_home_related => collect_home_related_roots(r),
         Some(r) => {
@@ -337,6 +328,7 @@ pub(crate) fn discover_live_instances(
     let mut by_dir: BTreeMap<String, LiveInstance> = BTreeMap::new();
     let mut skipped_timeouts = Vec::new();
 
+    // Registry ownership stays with Desktop. Readers skip malformed or stale records.
     let reg_dir = registry_dir()?;
     if verify_private_dir(&reg_dir)?
         && let Ok(entries) = fs::read_dir(&reg_dir)
@@ -353,27 +345,25 @@ pub(crate) fn discover_live_instances(
                 continue;
             };
             let Ok(entry) = serde_json::from_slice::<RegistryEntry>(&bytes) else {
-                let _ = fs::remove_file(&file_path);
                 continue;
             };
             if entry.schema_version != 1 || !Path::new(&entry.data_dir).is_absolute() {
-                prune_stale_entry_if_unchanged(&file_path, &entry.instance_id);
                 continue;
             }
             if is_pid_confirmed_dead(entry.pid) {
-                prune_stale_entry_if_unchanged(&file_path, &entry.instance_id);
                 continue;
             }
 
+            cancel.check()?;
             let candidate_dir = PathBuf::from(&entry.data_dir);
-            match DirectNodeSession::try_connect_probe(&candidate_dir) {
+            match DirectNodeSession::try_connect_probe(&candidate_dir, cancel) {
                 ProbeOutcome::Live(direct) => {
                     let live_port = extract_port_from_origin(direct.origin());
-                    if direct.database_id() != entry.database_id
+                    if direct.pid() != u64::from(entry.pid)
+                        || direct.database_id() != entry.database_id
                         || direct.instance_id() != entry.instance_id
                         || (entry.port > 0 && live_port != entry.port)
                     {
-                        prune_stale_entry_if_unchanged(&file_path, &entry.instance_id);
                         continue;
                     }
                     if let Some(live) = build_live_instance(
@@ -385,14 +375,10 @@ pub(crate) fn discover_live_instances(
                         let _ = entry.is_default;
                         let key = normalize_compare_path(&live.data_dir_str);
                         by_dir.insert(key, live);
-                    } else {
-                        prune_stale_entry_if_unchanged(&file_path, &entry.instance_id);
                     }
                 }
-                ProbeOutcome::ConfirmedDead => {
-                    prune_stale_entry_if_unchanged(&file_path, &entry.instance_id);
-                }
-                ProbeOutcome::TimedOut => {
+                ProbeOutcome::ConfirmedDead => {}
+                ProbeOutcome::Unverified => {
                     skipped_timeouts.push(entry.data_dir);
                 }
             }
@@ -402,7 +388,7 @@ pub(crate) fn discover_live_instances(
     // Also probe the default data directory directly (covers any running default instance not yet in the registry).
     let default_key = normalize_compare_path(&canonical_string(&default_data_dir));
     if !by_dir.contains_key(&default_key) && default_data_dir.is_dir() {
-        match DirectNodeSession::try_connect_probe(&default_data_dir) {
+        match DirectNodeSession::try_connect_probe(&default_data_dir, cancel) {
             ProbeOutcome::Live(direct) => {
                 if let Some(live) =
                     build_live_instance(*direct, None, "default".to_owned(), &repo_roots)
@@ -411,13 +397,14 @@ pub(crate) fn discover_live_instances(
                     by_dir.insert(key, live);
                 }
             }
-            ProbeOutcome::TimedOut => {
+            ProbeOutcome::Unverified => {
                 skipped_timeouts.push(default_data_dir.to_string_lossy().into_owned());
             }
             ProbeOutcome::ConfirmedDead => {}
         }
     }
 
+    cancel.check()?;
     let instances: Vec<LiveInstance> = by_dir.into_values().collect();
     Ok(DiscoveryReport {
         instances,

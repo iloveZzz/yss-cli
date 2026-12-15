@@ -8,7 +8,7 @@ import { SessionProposal } from './session-proposal.js'
 import { JobNotice, type NoticeTarget } from './job-notice.js'
 import { mountWorkbenchGuest, workbenchUrl, type WorkbenchGuestControls } from './workbench-guest.js'
 import { WorkbenchToolbar, toolbarStyles, type ToolbarButton } from './workbench-toolbar.js'
-import type { DshToolbarAction, DshToolbarState } from '../../../ui/src/services/dsh-toolbar-model.js'
+import type { DshToolbarAction, DshToolbarState } from '@yss/protocol/dsh-toolbar'
 
 export const inject = ['slots', 'sessions', 'workspaces', 'conversation', 'uiWorkspace', 'uiSession', 'layout']
 export const name = 'yss-workbench-client'

@@ -2,9 +2,13 @@
 
 当前工作树提供本机多项目的 Spec 阅读与状态核实、自动生命周期汇总和确认、工程维护和历史执行成果接收入口。目标、证据、人工更正、确认记录、问题答复、草稿及执行记录保存在独立数据目录。工程维护和成果接收按所选目标执行文件写入。已安装版本须核对实际程序、帮助与 Bundle。
 
+请先启动 YSS Desktop 并选择原数据目录。自选目录可通过 `--data-dir` 或 `YSS_WORKBENCH_DATA_DIR` 指定，前者优先。省略时匹配已核验实例，再查默认目录。多个匹配返回 `AMBIGUOUS_WORKBENCH`。
+
 ```text
 yss workbench
 yss workbench --no-open --port 0
+yss workbench instances --root . --json
+yss workbench local-scan --root . --json
 yss workbench snapshot --json
 yss workbench query --entity spec --stage verification --json
 yss workbench spec-status --spec-id <SpecID> --json
@@ -14,9 +18,9 @@ yss workbench lifecycle --spec <SpecID> --json
 yss workbench --data-dir /absolute/personal-data
 ```
 
-默认只监听 `127.0.0.1`，端口由系统分配，打开带临时会话的浏览器链接。无法自动打开时从终端复制完整链接。会话令牌在 URL fragment 中传递，页面读取后清理 URL，并保存于当前浏览器标签页会话；每次服务重启令牌更换。不要把完整启动链接分享给其他人。关闭浏览器后服务与活动作业继续运行，重新打开同一启动链接可查看执行记录。按 Ctrl-C 或退出 CLI 会停止服务并中断活动作业，重新启动后从“执行记录”核对结果及可续接状态。
+桌面服务默认监听回环地址。CLI 从 `/api/local-view/grant` 获取一次性授权，打开浏览器后退出。`--no-open` 只在终端显示链接，`--port 0` 仅兼容旧脚本，非零端口会报错。切勿共享完整链接，使用过或过期后重新获取。关闭浏览器、退出 CLI 或 DSH 不停止在途作业。服务由桌面管理，常驻行为遵循原设置。
 
-`workbench` 持续服务不接受 `--json`；`workbench snapshot --json` 使用现有 `yss.output` 信封，command 为 `workbench.snapshot`。快照只读，不创建缺失的数据目录。
+浏览器入口不接受 `--json`。脚本使用 `workbench snapshot --json` 等子命令，保留 `yss.output` 信封和退出码。在线命令默认只复用已有服务，`--if-running` 继续兼容。离线返回 `NOT_READY`，不会自动创建目录、写库或启动服务。快速查看可用纯 Rust 的 `local-scan`，只读取工程内材料与本地账本。团队命令直接连接团队服务。
 
 ## 使用
 
@@ -38,7 +42,7 @@ yss workbench --data-dir /absolute/personal-data
 
 ## 自动生命周期跟进
 
-本次目标绑定主 Spec、规格摘要、适用阶段、多个参与工程与交付目标。同一目标可采用本地实现、合并或环境验证条件。普通 Codex／终端工作使用 `workbench progress` 写入相同身份；具体输入见随模板分发的 `.template-spec/agents/workbench-progress.md`。运行 `yss workbench progress --help` 核实当前程序能力。
+本次目标绑定主 Spec、规格摘要、适用阶段、多个参与工程与交付目标。同一目标可采用本地实现、合并或环境验证条件。个人进度用 `workbench spec-advance`，团队成果按轮次用 `workbench team report`。具体输入见模板的 `.template-spec/agents/workbench-progress.md`。
 
 `progress set-goal`、`progress report` 和 `progress reconcile` 核对当前目标和已记录的实际进展，达到条件时自动记录规格、验证及最终目标确认。报告可选附工程版本、检查输入和凭证。自动记录标为「YSS 自动核实」。当前仍适用的人工退回由工作台保留，也可用 `workbench lifecycle-confirm` 记录用户另行作出的明确决定。业务问题答复、主 Spec 内容确认和 Pi 编辑授权继续走各自入口。
 
@@ -88,7 +92,7 @@ Electron 和浏览器可按权限开轮、调整目标、逐项签收或退回�
 
 ### 建立隔离团队服务
 
-团队服务使用独立 SQLite 数据目录。先按[构建与安装](build-install.md)准备 Node 工作台，再使用私有配置启动服务。
+团队服务使用独立 SQLite 数据目录。先按[桌面构建](desktop-build.md#electron-本地候选)准备 Node 工作台，再使用私有配置启动服务。
 
 ```sh
 node workbench-node/dist/cli.js team-serve \
@@ -247,17 +251,17 @@ Spec 个人信息、问题答复和阶段进度表单支持本机草稿。看到
 
 只有 Agent 标记 ready、确认材料可读且相关问题已处理后，用户才能确认当前范围与版本。正文和采用的说明仍按字节检查。原型确认包含实际运行包，同一个构建目录由多份 Spec 关联时，各自采用其已确认的运行包。详情可同时查看已确认快照、最新版预览和变化路径。
 
-确认的共同材料或共用原型有新版时，当前 Spec 可以继续引用自己的已确认版本。声明了消费范围的依赖发生变化且影响未知时，交由 Agent 核实。Agent 可用 `workbench review-materials` 记录参考资料、依赖范围及核实依据。影响已定位且新版就绪时，列表显示一次「新版待确认」；从该筛选可找到已完成的 Spec。旧记录仅存摘要时，精确匹配可沿用。失配时显示历史缺口并核实当前材料。个人状态、内容确认和已验收目标各有独立记录。
+确认的共同材料或共用原型有新版时，当前 Spec 可以继续引用自己的已确认版本。声明了消费范围的依赖发生变化且影响未知时，交由 Agent 核实。请在工作台核对参考资料和依赖范围。影响已定位且新版就绪时，列表显示一次「新版待确认」；从该筛选可找到已完成的 Spec。旧记录仅存摘要时，精确匹配可沿用。失配时显示历史缺口并核实当前材料。个人状态、内容确认和已验收目标各有独立记录。
 
 ## 数据与恢复
 
-个人数据使用 `ProjectDirs::from("com", "ysstech", "yss-workbench").data_local_dir()`；终端启动信息显示实际路径。`workbench.sqlite3` 保存项目、Spec、任务、阶段记录、收藏视图、问题答复、范围确认和 before/after 历史。`state.json` 在迁移后只保存存储标记，用于阻止旧程序继续写 JSON；不要删除该标记。`lock` 仍保护单服务进程，SQLite 编入 CLI，用户无需安装数据库。
+个人数据使用 `ProjectDirs::from("com", "ysstech", "yss-workbench").data_local_dir()`；桌面设置显示实际路径。`workbench.sqlite3` 保存项目、Spec、任务、阶段记录、收藏视图、问题答复、范围确认和 before/after 历史。`state.json` 在迁移后只保存存储标记，用于阻止旧程序继续写 JSON；不要删除该标记。`lock` 仍保护单服务进程，SQLite 由桌面随包服务管理，CLI 通过本机 API 查询和操作记录。
 
 每条记录分别保存，变更、历史与 revision 在同一事务提交。两个页面保存同一旧版本时拒绝覆盖；数据库忙且已回滚时可以稍后重试。结果不确定时停止接受写入，须重启核实后再操作，不能反复提交。不要用数据库工具直接编辑运行中的库。
 
-主记录逻辑状态沿用 16 MiB 和最多 100 万节点等结构限制，草稿、作业、事件与确认字节对象另存于 SQLite 扩展表。“设置”展示数据库及分项用量。CLI 的离线只读查询沿用完整快照，向运行中的服务写入前仅读取当前 revision。浏览器列表、历史和日志按各入口分批读取。损坏、未知结构、数据库与标记冲突均保留文件并报错，不自动重置或回退旧备份。
+主记录逻辑状态沿用 16 MiB 和最多 100 万节点等结构限制，草稿、作业、事件与确认字节对象另存于 SQLite 扩展表。“设置”展示数据库及分项用量。CLI 只通过已核验服务访问工作台记录。
 
-SQLite v1/v2 可由新版 CLI 只读查询。首次启动服务或离线写入时，工作台校验目录、存储标记和数据库身份，再生成 `workbench.schema-v<旧版本>-backup-…sqlite3`，并在事务内升级到带作业事件索引的 v3。备份包含升级前已提交的扩展记录和事件。需要用旧程序查看时，在独立目录使用升级前的数据库副本和与它匹配的存储标记。
+CLI 升级不会迁移业务库。旧版接管与 WAL 切换由[桌面维护入口](desktop-build.md#停服维护)办理，保留目录锁和独立备份。
 
 ### 存储维护
 
@@ -274,34 +278,28 @@ SQLite v1/v2 可由新版 CLI 只读查询。首次启动服务或离线写入�
 1. 在“设置 → 备份与恢复”填写新的备份归档绝对路径，选择“创建备份”。服务运行期间通过 SQLite 在线备份生成一致数据库，归档清单校验完成后发布文件。
 2. 从执行记录确认备份完成并保存归档。个人记录、草稿、作业、冻结成果字节对象和已有迁移备份随个人数据备份保存。Pi 会话留在原工作台数据目录的私有会话路径，恢复后的数据目录用于审阅和接收冻结成果。工程源码及运行依赖按各工程的方式管理。
 3. 在目标设备选择「从归档恢复」，填写归档绝对路径并预检。给每个工程选择本机目录，核对仓库及检出版本。旧归档缺仓库身份时，核对工程和主 Spec 的相对位置后确认采用。目标数据目录可为新目录或空目录，须位于 Git 工作树及登记工程之外，父目录须已存在。依次选择「核对目录」和「校验并恢复」。
-4. 恢复完成后按返回命令以 `yss workbench --data-dir <恢复目录>` 打开新工作台，核对工程路径、Spec、答复、确认与执行记录。当前服务继续使用原数据目录。已冻结的历史运行可在执行详情选择“核对工程绑定”，确认当前登记路径、分支与 HEAD 后重新绑定，再重新审阅差异。仓内工程前缀与分组布局须对应，原隔离工作树的身份记录继续用于核对成果来源。
+4. 恢复完成后复制恢复目录，核对在途任务，在 YSS Desktop 设置中选择该目录。检查数据库身份、工程路径、Spec、答复、确认与执行记录，保留原目录作为恢复依据。
 
-### 纯 CLI 或旧版的离线目录备份
+### 停服后备份完整目录
 
-已安装版本尚无“创建备份”入口，或采用纯 CLI 维护时，先退出工作台并确认进程已停止，再复制整个个人数据目录，包括数据库、存储标记和尚存日志。恢复时保持服务退出，使用同一份完整目录备份及匹配的程序打开。异常退出留下的 SQLite 日志由新版工作台在启动时恢复，纯查询需要写入恢复时会提示启动新版工作台。
+无法在线备份时，先核对在途作业、停服并确认常驻服务已退出，再复制完整数据目录，保留数据库、存储标记和日志。选择匹配的程序在隔离目录核对恢复结果。
 
 刷新失败时保留上次快照并显示读取时间。源目录丢失、断开或文件删除不会删除个人状态。支持草稿的表单会显示本机保存状态，离开前核对保存结果，重载后可恢复已保存的草稿。
 
 ## 构建
 
-源码构建顺序见 [构建说明](build-install.md)。UI 使用 Vue 3、TypeScript、Vite、pnpm；Rust 用 AssetLoader 注入静态资源，只有用户二进制内嵌 `ui/dist`。构建摘要覆盖 UI 源码、配置、锁文件和实际产物。发布包仍只包含 `yss` 与发行清单，没有额外运行时服务。
+[桌面构建](desktop-build.md) 使用 Vue、Node.js、原生锁和 Electron。[CLI 构建](build-install.md) 只依赖 Rust 工具链、目标平台编译工具及模板 Bundle。
 
 正式平台沿用 macOS ARM64 与 Windows x64。各次实际构建、原生运行和 CI 结果分别说明，未运行的平台不能视为验证通过。
 
-## JSON 升级与恢复
+## 旧数据升级与恢复
 
-旧 JSON v1/v2/v3 均可迁入 SQLite。纯查询继续只读旧文件；首次启动新版工作台或执行写入命令时自动迁移，即使该业务操作最后没有产生状态变化。迁移保存全部已有记录，包括隐藏任务；不改变 ID、revision、历史顺序或业务状态。旧工作台运行时须先退出，不会强制停止旧进程。
-
-迁移先按原文件字节 SHA-256 保存 `state.v<原版本>-backup-<sha256>.json`，验证临时数据库后再切换存储标记和正式库。重复备份只接受完全相同的内容，不覆盖冲突文件。切换前失败时原 JSON 不变；切换开始后失败，原内容仍在已验证备份中，下次启动可续接已确认的中间状态。无法证明文件归属时明确报错，不猜测哪份最新。
-
-查询遇到 preparing 标记时提示启动新版工作台继续迁移；库缺失、损坏或标记不一致时不会自动从旧备份重建。`workbench-migrate-*.sqlite3`、`sqlite-marker-*.tmp` 和 `backup-*.tmp` 不能被手工当成最新状态使用。
-
-迁移后旧版 CLI 无法读写同一目录。确需退回旧版时，先退出工作台并完整保留当前目录，再将经过摘要核验的升级前 JSON 备份复制为另一个独立数据目录的 `state.json`，用旧版已有的 `--data-dir` 指向它。该备份不包含升级后的修改；不要覆盖当前 SQLite 数据目录。
+旧 JSON 由兼容的旧入口先转为 SQLite。保留原始 JSON 备份、存储标记和完整库，在独立副本上停服接管。身份冲突、库损坏或迁移中断时保留原目录及备份，在桌面端核对恢复状态。需回退时使用匹配的旧版程序和升级前隔离备份，保留切换后的新记录。
 
 ## 只读查询
 
 ```text
-yss workbench query --entity task --project <ProjectID> --status doing --status blocked --json
+yss workbench query --entity spec --project <ProjectID> --status doing --status blocked --json
 yss workbench query --entity spec --activity all --include-closed --json
 yss workbench query --entity task --q 接口 --stage implementation --stage verification --sort titleAsc --json
 yss workbench query --source-problems --json
@@ -312,10 +310,10 @@ yss workbench lifecycle --spec <SpecID> --json
 
 `--project`、`--spec`、`--stage`、`--status`、`--content-status`、`--reminder` 可重复；未知项目／Spec ID 返回空结果，不扩大范围。`--activity active|inactive|all` 默认 active；任务有效启用同时要求任务、父 Spec、父项目启用。排序支持 `updatedDesc`（默认）和 `titleAsc`，相同键以 ID 稳定排序。内容状态为 `unmarked|draft|ready|confirmed`，提醒为 `decision|research|overdue|writeback|ready`，`--needs-reconfirmation` 筛选确认后产物已变化的 Spec。内容筛选用于 Spec，已有任务的对应内容字段为空。外部链接不计为来源异常。CLI、HTTP 和界面复用相同查询语义；读取不创建数据目录。
 
-JSON 信封 command 分别为 `workbench.snapshot`、`workbench.query`、`workbench.lifecycle`。query 返回 revision、readAt、total、items；lifecycle 返回 Spec、八节点、任务和真实历史。HTTP 的 `/api/query`、`/api/specs/{id}/lifecycle` 使用相同的本机会话保护。没有通过 CLI 自动执行任务、提交 Git 或写回第三方平台的功能。
+JSON 信封 command 分别为 `workbench.snapshot`、`workbench.query`、`workbench.lifecycle`。query 返回 revision、readAt、total、items；lifecycle 返回 Spec、八节点、任务和真实历史。HTTP 的 `/api/node-specs`、`/api/specs/{id}/lifecycle` 使用相同的本机会话保护。查询命令不派发任务。
 
 ### 核实已登记的 Spec
 
-在终端运行 `yss workbench spec-status --spec-id <SpecID> --json`，即可只读核对一条已登记的 Spec，包括其来源诊断、内容确认条件、问题状态和有效进度。自定义数据目录沿用启动工作台时的 `yss workbench --data-dir <目录>`。只知道标题或路径时，先用 `query --entity spec --q <关键词> --activity all --include-closed --json` 获取 `result.items[].specId`。
+在终端运行 `yss workbench spec-status --spec-id <SpecID> --json`，即可只读核对一条已登记的 Spec，包括其来源诊断、内容确认条件、问题状态和有效进度。自定义目录时使用 `yss workbench --data-dir <桌面选定的绝对路径> spec-status --spec-id <SpecID> --json`。只知道标题或路径时，先用 `query --entity spec --q <关键词> --activity all --include-closed --json` 获取 `result.items[].specId`。
 
 先查 `result.sourceHealth` 和 `result.sourceMessage` 确认来源是否可读，再用 `content.status`、`content.canConfirm` 和 `content.blockers` 核对内容确认条件。已有确认的范围和版本见 `content.confirmedVersion`，可对照 `content.artifactDigest` 和 `content.observedArtifactDigest` 核实当前采用版本及登记工程的材料变化。隔离工作区的实际可读版本应在对应执行记录核对。有效阶段和下一步见 `progress`。需要阶段记录、任务和历史时用 `lifecycle`，需要接续要求和问题答复详情时用 `request`。完整参数及字段见 [命令参考](cli-help.md#核实单个-spec-状态)。

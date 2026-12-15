@@ -1,10 +1,10 @@
 # YSS CLI
 
-YSS 使用 Rust 安装项目模板、按需补装 Skills、生成 Java / Vue 空骨架和更新自身。CLI 命令与工作台界面由单个 `yss`（Windows 为 `yss.exe`）提供，无需 Go、Bun、Node 或 Python；当前源码的 Pi Agent 作业另需本机 Pi 及其运行环境，由工作台探测实际可用性。处理 Git 工作树时需要 Git；生成 Java 工程不执行 Maven，实际构建需要对应 JDK。
+YSS CLI 是独立的 Rust 工程工具，可安装项目模板、同步技能、生成 Java / Vue 工程、更新自身、离线扫描 Spec，并作为本机工作台及团队服务的命令行客户端。工程命令不需要安装 Node.js 或桌面端。
 
-当前源码版本为 Rust `3.26.6`。内嵌 Bundle 支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain`、`review` 七种 Profile，均可选择 `project` 或 `skills` 安装范围。默认仅发行 macOS ARM64，Windows x86_64 按需构建，已安装程序支持的类型可查 `yss init --help`，发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。
+当前源码版本为 Rust `4.0.0-dev`（开发候选）。内嵌 Bundle 支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain`、`review` 七种 Profile，均可选择 `project` 或 `skills` 安装范围。默认仅发行 macOS ARM64，Windows x86_64 按需构建，已安装程序支持的类型可查 `yss init --help`，发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。
 
-独立 Electron 桌面应用位于 `workbench-node/`，与 CLI 分别安装，并通过随包的 Node.js 启动工作台服务。候选的签名、公证及平台验证以实际产物为准。[桌面应用构建与发行](docs/desktop-build.md)
+[YSS Desktop](docs/desktop-build.md) 独立安装，随包提供 Node.js、工作台服务和 Vue UI。桌面、浏览器、DSH 插件与 CLI 通过同一个已核验实例访问个人数据。基础工作台独立运行，工程维护按需调用本机兼容的 CLI。
 
 ## 快速开始
 
@@ -23,17 +23,11 @@ yss sync --root ./my-project --dry-run
 初始化、已有项目接入、技能、脚手架、升级及参数示例见[命令与输出](docs/cli-help.md)。写命令直接执行；`--dry-run` 只预览，不创建根目录、锁、缓存或保存计划。未知文件不接管，即使内容相同；受管文件本地修改与来源修改冲突时整次拒绝。事务中断后先 `recover`，已提交事务只重试安全清理。
 
 ```text
-pnpm --dir workbench-node install --frozen-lockfile --ignore-scripts
-pnpm --dir ui install --frozen-lockfile
-pnpm --dir ui typecheck
-pnpm --dir ui lint
-pnpm --dir ui build
 cargo run --locked --bin yss-bundle -- --source-root /absolute/template --out assets/bundle.tar.gz
-cargo run --locked --bin yss-bundle -- workbench-runtime --source-root /absolute/workbench-staging --out /absolute/workbench-runtime.tar.gz
-YSS_WORKBENCH_NODE_ARCHIVE=/absolute/workbench-runtime.tar.gz cargo build --locked --release --bin yss
+cargo build --locked --release --bin yss
 ```
 
-Rust 工具链锁定在 `rust-toolchain.toml`。Bundle 来自实际模板内容并随程序内嵌，必须先生成。发行构建还需要暂存本机工作台组件。只分发用户程序，内部 `yss-bundle` 用于构建和打包。
+工具链锁定在 `rust-toolchain.toml`。先从实际模板来源生成 Bundle。用户程序只内嵌模板和技能，内部打包工具 `yss-bundle` 不分发。
 
 - [命令与输出](docs/cli-help.md)
 - [构建、发行包与安装](docs/build-install.md)
@@ -41,9 +35,11 @@ Rust 工具链锁定在 `rust-toolchain.toml`。Bundle 来自实际模板内容�
 - [技能选择与所有权](docs/skills-discovery.md)
 - [Java / Frontend 脚手架](docs/scaffold.md)
 
-源码构建工作台资源需要 Node 24（^24.14.1）和 pnpm 10.15.0；浏览器界面内嵌到用户程序，Pi 作业使用本机 Pi 的运行环境。内部 `yss-bundle` 可在没有 `ui/dist` 时构建；`yss` 和 `cargo clippy --all-targets` 必须先构建 UI。
+CLI 构建只读 Rust 源码和模板 Bundle。UI、桌面服务和 [DSH 插件](plugins/dsh-workbench/README.md) 具有独立的构建与更新入口。
 
 ## 最近两个版本
+
+`4.0.0-dev` 从 CLI 移除工作台运行时和旧 Rust 服务。由 3.26.6 升级时，请先阅读[迁移说明](docs/build-install.md#从-3266-切换)。
 
 `3.26.6` 内嵌 Template `5.26.6`。工作台新增频道协调员和依赖编排、OpenCode ACP 运行时，改进记忆检索、浏览器协作和报告展示。
 
@@ -53,7 +49,7 @@ Rust 工具链锁定在 `rust-toolchain.toml`。Bundle 来自实际模板内容�
 
 ## 个人 Spec 工作台
 
-已有 Rust 工作台 SQLite 数据须在停服后通过 `workbench adopt` 显式接管和备份。
+先启动 YSS Desktop 并选择原数据目录。`yss workbench` 打开一次性链接后退出，`--no-open` 只显示链接。服务离线时可运行 `yss workbench local-scan --root . --json`。旧 Rust SQLite 由[桌面随包维护组件](docs/desktop-build.md#停服维护)接管。
 
 工作台提供自动生命周期汇总、主 Spec 登记、关联文档与原型阅读、草稿问题提醒、答复与延期、Agent 回写及范围版本确认。三个 Profile 均可取得所需设计模板。来源声明与个人工作标记分别保存，草稿始终可阅读。
 
@@ -66,6 +62,6 @@ yss workbench register --root /absolute/project --source docs/spec/users/spec.md
 
 工程详情和“设置”提供工程维护，“项目”页可导入原仓库地图并绑定本机工程。在 macOS ARM64 和 Windows x64 上，可从 Spec 详情使用本机 Pi 在所选原工程运行。Pi 版本用于诊断，运行前检查实际可用性，并可按需测试模型连接。支持本机直接执行时，普通手动运行默认允许编辑主工程和在本机运行命令，本轮权限可在发送前调整。文件写入立即生效，可在执行详情审阅变化、答复问题、停止或续接。历史隔离成果仍可逐文件接收。
 
-问题答复保存后显示待回写，可复制要求或授权 Pi 在原工程更新规格与原型。支持草稿的表单显示本机保存与冲突恢复入口，新确认版本保存正文与资源快照，旧确认缺少正文时明确提示。设置页可在线备份个人数据，并恢复到新的或空的个人数据目录。关闭浏览器后作业继续，退出 CLI 会中断活动作业。工作台说明列出完整操作与旧版离线备份的适用步骤。[工作台说明](docs/workbench.md)
+问题答复保存后显示待回写，可复制要求或授权 Pi 在原工程更新规格与原型。支持草稿的表单显示本机保存与冲突恢复入口，新确认版本保存正文与资源快照，旧确认缺少正文时明确提示。设置页可在线备份个人数据，并恢复到新的或空的个人数据目录。关闭浏览器、退出 CLI 或 DSH 不影响服务和活动作业。工作台说明列出完整操作与旧版离线备份的适用步骤。[工作台说明](docs/workbench.md)
 
 当前源码使用 `workbench.sqlite3` 保存个人数据。尚处于旧 JSON v1/v2/v3 的目录先使用兼容的旧版 CLI 转为 SQLite，再由新版工作台显式接管。工作台接管及 WAL 升级均应保留独立备份。

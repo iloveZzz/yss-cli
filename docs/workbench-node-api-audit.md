@@ -1,6 +1,6 @@
 # 工作台服务接口盘点
 
-本机 Electron 候选版通过随包 Node.js 组件运行工作台。未迁移的请求得到 HTTP 501。无内嵌 Node.js 组件且未配置候选组件的 `yss workbench`，以及使用随包 `yss-dsh-sidecar` 的 DSH 插件，仍有 Rust 工作台入口。工程初始化、技能同步等独立 CLI 命令沿用原有发行方式。 [Electron 入口](../workbench-node/src/desktop.ts) · [CLI 入口](../src/cli.rs) · [DSH 组件清单](../plugins/dsh-workbench/package.json)
+Electron 随包 Node.js 提供本机工作台。CLI 与两种 DSH 插件通过协议 v2 连接已核验实例。服务未运行时不启动进程，能力缺失时不回退到其他写入者。工程初始化、技能同步和离线扫描继续由 Rust 办理。[CLI 客户端](../src/workbench/client.rs) · [DSH 客户端](../plugins/dsh-workbench/src/node-client.ts)
 
 ## 已接入 Node.js 的工作台能力
 
@@ -14,7 +14,9 @@
 | Issues | 核对工单身份后查找本机已保存的关联轮次，读取留存的采用正文 |
 | 执行记录与 Bot | 作业活动、NDJSON 事件续读、Spec 轮次的作业及成果接收状态、Bot 目录与会话、历史消息、草稿、终态提醒和已知作业回执 |
 
-## 仍需迁移的工作台能力
+## 迁移基线（历史）
+
+下表保留早期 Rust 服务的调用面，不能据此判断当前支持情况。当前接口以 [HTTP 路由](../workbench-node/src/transport/http/routes) 和服务能力声明为准。工程维护由 Node 调用 [Rust Worker](../src/workbench/engineering.rs)，CLI 不持有个人业务库或作业管理器。
 
 | 功能 | Rust 服务的接口或调用面 |
 | --- | --- |
@@ -25,6 +27,6 @@
 | Bot 配置和工程交付 | `/api/bots/creations/*`、`assistants/*/configuration`、`checkout`、`rounds` 派发及 `trace`、`evidence`，以及 `/api/bots/deliveries/*` 的完整流程。 |
 | 在途运行与历史成果办理 | `/api/jobs/:id/cancel`、`input`、`citations` 和旧 Agent 的 `diff`、`acceptance`、`verify-acceptance`、`accept` 等。Node.js 已读回历史活动及已保存的接收记录。 |
 
-Rust 工作台仍保有旧桌面进程控制、通知、工具诊断和历史 Agent 专用入口。Electron 的窗口、连接和通知由桌面主进程管理。旧 Pi 启动、原生会话及 Bot 工程交付按 DSH 迁移规格核对。 [Rust API](../src/workbench/api.rs) · [桌面迁移规格](spec/2026-12-06-workbench-electron-migration/2026-12-06-workbench-electron-migration-spec.md)
+旧 Rust 服务已退役。窗口、通知和服务归属由桌面管理，原生会话归 DSH。当前支持范围见[迁移规格](spec/2026-12-06-workbench-electron-migration/2026-12-06-workbench-electron-migration-spec.md)。
 
 本机专项验证使用了真实 GitHub 和自建 GitLab 读接口。写入、冲突和回执重放在隔离目录验证，覆盖确认前源文件更新、编辑版本冲突、SQLite 快照与旧格式 Bot 消息。候选构建以 `7c840fc` 为基线，带入两轮桌面接口修复，沿用已核验的 PR/MR 界面资源。

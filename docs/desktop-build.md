@@ -2,9 +2,9 @@
 
 桌面候选由 `workbench-node/` 构建，与独立 `yss` CLI 分别安装。桌面通过随包 Node.js 启动工作台服务，工作台数据位于独立目录。
 
-## GitHub 联合构建
+## 独立构建
 
-优先取同一提交的 `yss-macos-arm64` 产物，详见[构建与安装](build-install.md)。UI、Node 服务和锁模块各编译一次。Electron 和 CLI 共享生产依赖，CLI 直接使用签名前的原生模块和已核验的官方 Node。桌面使用 ad-hoc 签名，仅作预发布候选。Windows 手动任务仅构建 CLI。
+优先复用同一提交的 `desktop-release.yml` 或手动并行构建生成的 `yss-desktop-macos-arm64`。核对 SHA256SUMS、签名、版本与目标平台。无需 Cargo 或 Rust CLI。详见[构建与安装](build-install.md)。
 
 ## Electron 本地候选
 
@@ -12,9 +12,9 @@
 
 点击菜单栏的 Y 可打开概览。面板读取当前服务连接、工程数、本机已关联的 PR/MR 和 Spec 登记及历史记录。点击非零的 Spec 数字可以进入详情或筛选后的列表。按 Esc 或再次点击 Y 可收起面板。右键菜单提供打开工作台、桌面设置和退出。
 
-「工程维护」使用本机兼容的 `yss` CLI 及其内嵌 Bundle。由 `yss workbench` 启动服务时使用发起启动的 CLI。开发验证可在启动工作台前用 `YSS_WORKBENCH_ENGINEERING_CLI` 指定候选 CLI 的绝对路径。单独安装 Electron 后可使用基础工作台，工程维护缺少兼容 CLI 时会提示安装或升级。
+「工程维护」按需调用本机兼容的 `yss` 和内嵌模板。可在启动桌面服务前用 `YSS_WORKBENCH_ENGINEERING_CLI` 指定候选 CLI 的绝对路径。未安装时仅影响需要工程工具的功能，基本查询、登记、备份及工作台启动独立可用。
 
-界面和 Node 服务的日常开发构建推荐 Node.js 26.15.0，支持的版本范围见各自的 `package.json`。当前桌面及 CLI 发行候选仍随包使用 Node.js 24.14.1；构建发行候选前切换到该版本，并使用相同版本编译原生锁组件。
+界面和 Node 服务的日常开发构建推荐 Node.js 26.15.0，支持的版本范围见各自的 `package.json`。当前桌面发行候选仍随包使用 Node.js 24.14.1；构建发行候选前切换到该版本，并使用相同版本编译原生锁组件。
 
 将已核对官方 SHA256 的 Node.js 24.14.1 ARM64 二进制及许可证分别放入 `workbench-node/runtime/node` 和 `workbench-node/runtime/LICENSE`。从仓库根目录构建 macOS ARM64 本地候选。
 
@@ -23,6 +23,7 @@ pnpm --dir workbench-node install --frozen-lockfile
 pnpm --dir ui install --frozen-lockfile
 pnpm --dir ui build
 MACOSX_DEPLOYMENT_TARGET=13.5 pnpm --dir workbench-node build
+node workbench-node/claude-mem/prepare.mjs
 CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir workbench-node run package --mac --arm64 --config.mac.identity=-
 ```
 
@@ -48,7 +49,7 @@ CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir workbench-node run package --mac --
 - 选择「开启常驻」后，若有执行中或待答任务，可先退托盘，或取消等待。工作台空闲时会在原进程内切换，复核数据目录、实例和主机身份。显示「常驻已生效」后，退出桌面仍能处理普通任务。窗口操作或人工接管需要重新打开桌面。Mac 仍需保持唤醒、本人已登录，手机也需要可用且已授权的网络路径。
 - 安装版可另选「本人登录后自动恢复服务」。请在 macOS「系统设置 → 通用 → 登录项与扩展」核对授权。系统未批准时不会显示已启用。恢复仅针对选定的工作台，开发版和指定独立桌面配置目录时不设置登录项。
 - 「停止本次服务」会断开连接，保留配对和长期设置。本次可手动启动，下次登录按偏好恢复。停止前逐项核对任务和设备，影响变化需重新确认。结果不明确时查「本机操作记录」，恢复不会重派已中断任务。
-- 「关闭常驻及自启」取消两项偏好。运行中的服务改为随桌面退出，已停止的服务不会被启动。已由独立 CLI 管理的服务请回原入口操作，桌面不会接管或停止它。
+- 「关闭常驻及自启」取消两项偏好。运行中的服务改为随桌面退出，已停止的服务不会被启动。仍由旧版 CLI 管理的服务请回原入口操作，桌面不会接管或停止它。
 
 ### 可选内置桌面控制驱动（`cua-driver`）
 
@@ -66,31 +67,31 @@ codesign --force --sign - workbench-node/runtime/cua-driver
   - 本地无 Developer ID 证书且需要测试嵌入式 TCC 权限时，**不要跳过 codesign**（跳过会残留 Electron 默认的 `Identifier=Electron` + `Info.plist=not bound`，导致 macOS TCC 无法匹配已勾选的授权）。应显式执行绑定 Bundle ID 的 ad-hoc 签名（打包时传 `--config.mac.identity=-`，或对 `.app` 执行 `codesign --force --deep --sign -`）。
   - 未正式签名（`adhoc`）的本地开发候选即使内置驱动也默认保持 `standalone`，避免每次重打包后 CDHash 变化导致 macOS TCC 权限失效；可在设置页显式切换测试 `embedded`。
   - 使用正式 Developer ID 签名并通过 Apple 公证的桌面发行包（移除 `CSC_IDENTITY_AUTO_DISCOVERY=false` 并提供签名凭据），`desktop.ts` 会自动识别正式签名并在首次无配置时默认启用 `embedded` 模式，权限主体直接归属应用本身。
-  - 下方的「离线 CLI 候选」仅装配 `node-runtime/` 与 `workbench-ui/`，不包含 `cua-driver`。
+### 停服维护
 
-```text
-workbench-node/runtime/node workbench-node/dist/cli.js adopt --data-dir /absolute/legacy-copy --backup-dir /absolute/rollback-copy
-workbench-node/runtime/node workbench-node/dist/cli.js serve --data-dir /absolute/legacy-copy --assets /absolute/yss-cli/ui/dist
+先核对原目录、数据库身份、备份位置和在途作业。停止对应工作台服务，保留目录锁检查。关窗或关闭浏览器未必停服，需在桌面确认常驻状态。下列命令分场景选择，在 macOS 应用资源目录中运行。路径以实际安装为准。Windows 在安装目录的 `resources` 下使用 `.\node-runtime\node.exe .\app\dist\cli.js` 和相同参数。
+
+```sh
+cd /Applications/yss-workbench.app/Contents/Resources
+# 仅用于旧 Rust SQLite 的隔离副本和独立新备份目录
+./node-runtime/node ./app/dist/cli.js adopt --data-dir /absolute/legacy-copy --backup-dir /absolute/rollback-copy
+# 对已接管的库开启 WAL，需要独立冷备文件
+./node-runtime/node ./app/dist/cli.js storage-upgrade-wal --data-dir /absolute/data --cold-backup /absolute/pre-wal.sqlite3
+# 确需退回 DELETE 模式时单独执行
+./node-runtime/node ./app/dist/cli.js storage-downgrade-delete --data-dir /absolute/data
 ```
+
+维护失败保留原目录和备份。恢复后在桌面设置选择恢复目录，核对项目、Spec 与原轮回执。只有明确决定原样带入有待恢复的历史作业时，接管才附加 `--carry-recovery-required`。
 
 候选按原目录的锁和数据库标识接管受支持的 SQLite。只存在原始 JSON 的工作台可先从旧入口完成 SQLite 转换，候选接管时核对并保留旧入口留下的原始 JSON 备份。已核对的备份可用相同参数重新检查。建议在独立检出里通过备份的副本演练旧版回退。已选目录缺失时，先恢复路径或在桌面菜单重新选择。新建隔离试用目录使用 `serve --initialize`，或者在桌面选择已建好的空目录。
 
 Electron 首次启动会核对 Tauri 记住的目录及数据身份。没有选过自定义目录时，Electron、CLI 和候选 DSH 插件使用相同的本机默认目录。接入自定义目录时，CLI 使用 `--data-dir`，DSH 插件使用 `YSS_DSH_DATA_DIR` 指定同一已有目录。
 
-本地 CLI 和 DSH 插件测试均使用同一份候选组件。将当前 Vue 构建产物复制到 `workbench-node/runtime/ui/`。在 Rust CLI 测试进程设置 `YSS_WORKBENCH_NODE_ROOT` 为 `workbench-node/` 的绝对路径。DSH 插件宿主进程使用 `YSS_DSH_NODE_RUNTIME_ROOT` 指定同一组件。更新已安装的早期 Electron 候选前，从其启动入口正常停止使用旧握手协议的服务。
+CLI 和 DSH 只连接已核验的服务。开发时可独立运行 `workbench-node/runtime/node workbench-node/dist/cli.js serve --data-dir /absolute/test --assets /absolute/yss-cli/ui/dist --initialize`，仅使用授权的新测试目录。生产用户通过桌面启动服务。保留既有常驻偏好，插件卸载、关闭浏览器和 CLI 退出都不停止服务。
 
-候选支持登记工程和规格、查看历史、在 Apple 芯片 macOS 上预览并提交单一 UTF-8 文本文件的授权修改。当前采用版本需能由候选重新核对。DSH 候选提供只读入口。业务作业执行和签名桌面替换仍需完成。
+### 客户端联调
 
-### 离线 CLI 候选
-
-从同一应用包装配 CLI 运行组件。使用应用资源下 `app/` 的 `package.json`、`dist/`、`node_modules/` 与 `build/Release/workbench_lock.node`。将 `node-runtime/` 放入暂存目录的 `runtime/`，再将 `workbench-ui/` 放入该目录的 `runtime/ui/`。先从锁定模板构建 CLI 使用的 `assets/bundle.tar.gz`，再从仓库根目录执行以下命令。下列路径应指向已生成的本机组件及输出位置。
-
-```text
-cargo run --locked --bin yss-bundle -- workbench-runtime --source-root /absolute/workbench-staging --out /absolute/workbench-runtime.tar.gz
-YSS_WORKBENCH_NODE_ARCHIVE=/absolute/workbench-runtime.tar.gz cargo build --locked --release --bin yss
-```
-
-工作台归档随 `yss` 可执行文件进入现行单文件 CLI 归档格式。安装后的首次 `yss workbench` 从内嵌内容装配经过文件校验的本机组件。工程命令独立运行。已内嵌组件的试用 CLI 可设置 `YSS_WORKBENCH_NODE_CACHE` 选择独立的私有缓存目录。正式旧版本升级和跨平台安装仍需使用对应发行产物核验。
+从桌面选择隔离目录后，运行 `yss workbench instances --json` 验证身份。用 `yss workbench --data-dir /absolute/test --no-open` 获取一次性链接，在桌面与浏览器核对相同记录。DSH 用相同数据目录连接，原生会话、审查及修改建议按平台和实际授权启用。工程维护需核对 Worker 的模板摘要与预览指纹。服务停止时 CLI 不启动新实例。
 
 ## 桌面发行与 CLI latest
 

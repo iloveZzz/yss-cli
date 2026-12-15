@@ -1,8 +1,8 @@
-use super::node_runtime::DirectNodeSession;
+use super::connection::DirectNodeSession;
 use crate::{
     cancel::Cancellation,
     cli::BotCommand,
-    error::{ErrorCode, Result, YssError},
+    error::{ErrorCode, Result},
 };
 use serde_json::{Value, json};
 use std::{
@@ -15,17 +15,7 @@ pub(super) fn execute(
     action: &BotCommand,
     cancel: &Cancellation,
 ) -> Result<Value> {
-    let handshake = session.call("/api/node-session", None)?;
-    if !handshake["capabilities"]
-        .as_array()
-        .is_some_and(|caps| caps.iter().any(|v| v == "bot-cli-v1"))
-    {
-        return Err(YssError::new(
-            ErrorCode::NotReady,
-            "当前工作台尚不支持普通 Bot CLI，请升级运行中的工作台服务",
-        )
-        .context("requiredCapability", "bot-cli-v1"));
-    }
+    session.require_capability("bot-cli-v1")?;
     match action {
         BotCommand::Run {
             request,

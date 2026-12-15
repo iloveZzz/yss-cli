@@ -5,7 +5,7 @@ workflow:
       when: never
     - when: always
 
-stages: [ui, bundle, build]
+stages: [bundle, build]
 default:
   image: docker.io/library/rust:1.99.1-trixie@sha256:09027f873d45b8ecd1dc86f1fa13b7a62b875c961f017a0e331267b350430137
   tags: [yss-linux]
@@ -21,24 +21,24 @@ cache:
     files: [Cargo.lock, rust-toolchain.toml]
   paths: [target/]
 
-workbench-ui:
-  stage: ui
-  image: node:24.14.1-bookworm-slim
-  cache: []
-  script:
-    - npm install --global pnpm@10.15.0
-    - pnpm --dir workbench-node install --frozen-lockfile --ignore-scripts
-    - pnpm --dir ui install --frozen-lockfile
-    - pnpm --dir ui typecheck
-    - pnpm --dir ui lint
-    - pnpm --dir ui build
-  artifacts:
-    paths: [ui/dist/]
-    expire_in: 7 days
+# Manual web pipelines accept YSS_BUILD=cli, desktop, plugin, windows or all.
+.cli-changes:
+  rules:
+    - changes: &cli_paths
+        - src/**/*
+        - Cargo.*
+        - rust-toolchain.toml
+        - build.rs
+        - docs/template-release.json
+        - .gitlab-ci.yml
 
 bundle-source:
   stage: bundle
-  needs: [workbench-ui]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && ($YSS_BUILD == "cli" || $YSS_BUILD == "all" || $YSS_BUILD == "windows" || $YSS_BUILD == "windows-arm64" || $YSS_BUILD == null)'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: never
+    - changes: *cli_paths
   script:
     - |
       set -eu
@@ -117,7 +117,7 @@ bundle-source:
 
 .native-posix:
   stage: build
-  needs: [bundle-source, workbench-ui]
+  needs: [bundle-source]
   script:
     - |
       set -eu
@@ -139,6 +139,12 @@ bundle-source:
       mkdir -p dist ci-report
       "$program" version --json > ci-report/version.json
       "$program" help --json > ci-report/help.json
+      "$program" workbench local-scan --root "$CI_PROJECT_DIR" --json > ci-report/scan.json
+      code=0
+      "$program" workbench --data-dir "$work/unavailable" snapshot --json > ci-report/offline.json || code=$?
+      test "$code" = 1
+      test ! -e "$work/unavailable"
+      grep -q '"NOT_READY"' ci-report/offline.json
       "$program" scaffold catalog --json > ci-report/catalog.json
       "$program" init --root "$work/preview" --profile spec --installation skills --dry-run --json > ci-report/preview.json
       test ! -e "$work/preview"
@@ -159,6 +165,12 @@ bundle-source:
 
 linux-arm64:
   extends: .native-posix
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && ($YSS_BUILD == "cli" || $YSS_BUILD == "all" || $YSS_BUILD == null) && ($YSS_RUNNER_MACOS_ARM64 == null || $YSS_RUNNER_MACOS_ARM64 == "")'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: never
+    - if: '$YSS_RUNNER_MACOS_ARM64 == null || $YSS_RUNNER_MACOS_ARM64 == ""'
+      changes: *cli_paths
   variables:
     YSS_NATIVE_HOST: aarch64-unknown-linux-gnu
     YSS_TARGET: aarch64-unknown-linux-musl
@@ -167,7 +179,11 @@ linux-x86_64:
   extends: .native-posix
   tags: ['$YSS_RUNNER_LINUX_X86_64']
   rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && ($YSS_BUILD == "cli" || $YSS_BUILD == "all" || $YSS_BUILD == null) && $YSS_RUNNER_LINUX_X86_64'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: never
     - if: '$YSS_RUNNER_LINUX_X86_64'
+      changes: *cli_paths
   variables:
     YSS_NATIVE_HOST: x86_64-unknown-linux-gnu
     YSS_TARGET: x86_64-unknown-linux-musl
@@ -176,7 +192,15 @@ macos-arm64:
   extends: .native-posix
   tags: ['$YSS_RUNNER_MACOS_ARM64']
   rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && ($YSS_BUILD == "cli" || $YSS_BUILD == "all" || $YSS_BUILD == null) && $YSS_RUNNER_MACOS_ARM64'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: never
     - if: '$YSS_RUNNER_MACOS_ARM64'
+      changes: *cli_paths
+  artifacts:
+    name: yss-cli-macos-arm64
+    paths: [dist/, ci-report/]
+    expire_in: 7 days
   variables:
     YSS_NATIVE_HOST: aarch64-apple-darwin
     YSS_TARGET: aarch64-apple-darwin
@@ -185,14 +209,18 @@ macos-x86_64:
   extends: .native-posix
   tags: ['$YSS_RUNNER_MACOS_X86_64']
   rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && ($YSS_BUILD == "cli" || $YSS_BUILD == "all" || $YSS_BUILD == null) && $YSS_RUNNER_MACOS_X86_64'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: never
     - if: '$YSS_RUNNER_MACOS_X86_64'
+      changes: *cli_paths
   variables:
     YSS_NATIVE_HOST: x86_64-apple-darwin
     YSS_TARGET: x86_64-apple-darwin
 
 .native-windows:
   stage: build
-  needs: [bundle-source, workbench-ui]
+  needs: [bundle-source]
   script:
     - |
       $ErrorActionPreference = 'Stop'
@@ -232,7 +260,7 @@ windows-x86_64:
   extends: .native-windows
   tags: ['$YSS_RUNNER_WINDOWS_X86_64']
   rules:
-    - if: '$YSS_RUNNER_WINDOWS_X86_64'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $YSS_BUILD == "windows" && $YSS_RUNNER_WINDOWS_X86_64'
   variables:
     YSS_TARGET: x86_64-pc-windows-msvc
 
@@ -240,6 +268,102 @@ windows-arm64:
   extends: .native-windows
   tags: ['$YSS_RUNNER_WINDOWS_ARM64']
   rules:
-    - if: '$YSS_RUNNER_WINDOWS_ARM64'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $YSS_BUILD == "windows-arm64" && $YSS_RUNNER_WINDOWS_ARM64'
   variables:
     YSS_TARGET: aarch64-pc-windows-msvc
+
+desktop-macos-arm64:
+  stage: build
+  needs: []
+  cache: []
+  tags: ['$YSS_RUNNER_MACOS_ARM64']
+  rules:
+    - if: '$YSS_RUNNER_MACOS_ARM64 && $CI_PIPELINE_SOURCE == "web" && ($YSS_BUILD == "desktop" || $YSS_BUILD == "all")'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: never
+    - if: '$YSS_RUNNER_MACOS_ARM64'
+      changes: [ui/**/*, workbench-node/**/*, .gitlab-ci.yml]
+  script:
+    - |
+      set -eu
+      test "$(uname -m)" = arm64
+      export MACOSX_DEPLOYMENT_TARGET=13.5
+      tmp=$(mktemp -d)
+      trap 'rm -rf "$tmp"' EXIT
+      name=node-v24.14.1-darwin-arm64
+      (
+        cd "$tmp"
+        for f in "$name.tar.gz" SHASUMS256.txt; do
+          curl -fsSL --retry 3 "https://nodejs.org/dist/v24.14.1/$f" -o "$f"
+        done
+        grep -F "  $name.tar.gz" SHASUMS256.txt | shasum -a 256 -c -
+        tar xzf "$name.tar.gz"
+      )
+      export PATH="$tmp/$name/bin:$PATH"
+      npm install --global --prefix "$tmp/$name" pnpm@10.15.0
+      mkdir -p workbench-node/runtime dist
+      cp "$tmp/$name/bin/node" "$tmp/$name/LICENSE" workbench-node/runtime/
+      pnpm --dir workbench-node install --frozen-lockfile
+      pnpm --dir ui install --frozen-lockfile
+      pnpm --dir workbench-node check:arch
+      pnpm --dir workbench-node build
+      pnpm --dir ui typecheck
+      pnpm --dir ui lint
+      pnpm --dir ui build
+      node workbench-node/claude-mem/prepare.mjs
+      CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir workbench-node run package --mac --arm64 --config.mac.identity=-
+      app=workbench-node/release/mac-arm64/yss-workbench.app
+      codesign --verify --deep --strict "$app"
+      res="$app/Contents/Resources"
+      "$res/node-runtime/node" "$res/app/dist/cli.js" --version
+      version=$(node -p "require('./workbench-node/package.json').version")
+      for ext in dmg zip; do mv workbench-node/release/*."$ext" "dist/YSS-Workbench-$version-arm64.$ext"; done
+      cd dist
+      hdiutil verify *.dmg
+      unzip -tq *.zip
+      shasum -a 256 *.dmg *.zip > SHA256SUMS
+  artifacts:
+    name: yss-desktop-macos-arm64
+    paths: [dist/]
+    expire_in: 7 days
+
+dsh-plugin:
+  stage: build
+  needs: []
+  cache: []
+  image: node:24.14.1-bookworm-slim
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && ($YSS_BUILD == "plugin" || $YSS_BUILD == "all")'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: never
+    - changes:
+        - plugins/dsh-workbench/**/*
+        - workbench-node/src/protocol/dsh-toolbar.ts
+        - workbench-node/src/entrypoints/desktop/assets/64x64.png
+        - .gitlab-ci.yml
+  script:
+    - |
+      set -eu
+      out="$CI_PROJECT_DIR/dist"
+      stage="$CI_PROJECT_DIR/installation"
+      npm install --global pnpm@10.32.1
+      cd plugins/dsh-workbench
+      pnpm install --frozen-lockfile
+      pnpm run typecheck
+      pnpm run build
+      mkdir -p "$out/ordinary" "$out/installation"
+      pnpm pack --pack-destination "$out/ordinary"
+      pnpm run build --installation "$stage"
+      npm pack "$stage" --pack-destination "$out/installation" --ignore-scripts
+      cd "$out"
+      for file in */*.tgz; do
+        tar -tzf "$file" > contents.txt
+        grep -q '/lib/host.js$' contents.txt
+        if grep -Eq '/bin/|/yss(-dsh-sidecar)?(\.exe)?$' contents.txt; then exit 1; fi
+      done
+      rm contents.txt
+      sha256sum */*.tgz > SHA256SUMS
+  artifacts:
+    name: yss-dsh-plugin
+    paths: [dist/]
+    expire_in: 7 days

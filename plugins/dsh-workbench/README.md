@@ -2,19 +2,16 @@
 
 当前候选以本机指定的 DeepSeek Harness `0.2.3-alpha.4` 源码构建为宿主，对应提交 `da0d9842537f4ce472691d53ad9467eaa5a0b0a8`。在 DSH 左侧选择「YSS 工作台」，主面板直接显示现有 Vue 首页及 YSS 菜单，并在面板顶部提供与当前页面联动的返回按钮及主/次操作工具栏（窄宽时自动收纳至溢出菜单）。筛选列表、Spec 详情、工程管理、Bot 工程任务和执行记录沿用 YSS 的数据和页面，并在同一面板内打开。若旧服务暂时无法建立连接，在原入口处理在途工作并退出旧服务，再在插件中选择「重新连接」。
 
-从规格页选择「在 DSH 中继续」，在插件中核对登记工程、检出和采用版本后打开原生草稿。草稿带入必要的规格和工程引用。原会话存在仅在本窗口保存的附件时，插件保留原稿并暂停切换。原生会话的「返回关联 Spec」将原记录打开在主面板，可从规格页的「执行回执」查询历史和打开原会话。独立 CLI 使用同一数据目录读取相同回执。DSH 重开时，先核实并接回该数据目录原有的 Rust 服务，原进程在关闭宿主窗口后继续处理既有本机任务。
+从规格页选择「在 DSH 中继续」，在插件中核对登记工程、检出和采用版本后打开原生草稿。草稿带入必要的规格和工程引用。原会话存在仅在本窗口保存的附件时，插件保留原稿并暂停切换。原生会话的「返回关联 Spec」将原记录打开在主面板，可从规格页的「执行回执」查询历史和打开原会话。独立 CLI 使用同一数据目录读取相同回执。DSH 重开时向原数据目录重新核验服务身份。关闭窗口、退出或卸载插件不会停止服务或中断原任务。
 
 ## 本地构建和打包
 
-在仓库根目录构建本机 YSS CLI。前端及模板 Bundle 准备方式见[构建与安装](../../docs/build-install.md)。
+插件通过 `node-client.ts` 连接 YSS Desktop 提供的工作台，无需构建 CLI、Vue、桌面应用或原生模块。在仓库根使用 pnpm 10.32.1，保留共享工具栏类型和工作台图标。
 
 ```sh
-cargo build --locked --release --bin yss
 pnpm --dir plugins/dsh-workbench install --frozen-lockfile
 pnpm --dir plugins/dsh-workbench run typecheck
 pnpm --dir plugins/dsh-workbench run build
-mkdir -p plugins/dsh-workbench/bin/darwin-arm64
-cp target/release/yss plugins/dsh-workbench/bin/darwin-arm64/yss
 mkdir -p dist
 pnpm --dir plugins/dsh-workbench pack --pack-destination "$PWD/dist"
 ```
@@ -37,13 +34,13 @@ plugin_version="$(node -p 'require("./plugins/dsh-workbench/package.json").versi
 tar -xzf "dist/dsh-plugin-yss-workbench-$plugin_version.tgz" -C dist/dsh-workbench-local --strip-components=1
 ```
 
-插件默认使用随包的 YSS CLI 和该账号的默认工作台目录。测试或自选目录可在启动 DSH Desktop 的环境传入绝对路径 `YSS_DSH_DATA_DIR`。用外部构建排查时，可通过 `YSS_DSH_CLI` 显式指定本机 YSS 可执行文件。验证 Node.js 统一内核候选时，可传入绝对路径 `YSS_DSH_NODE_RUNTIME_ROOT` 指向构建好的 `workbench-node` 目录；团队轮次在「规格管理 → Spec 详情 → 生命周期」接续。项目授权允许上报时，可从此保存报告和核对回执。逐项签收、退回和其他团队决定在 Electron 或浏览器办理。团队连接方式见[团队 Spec 生命周期](../../docs/workbench.md#团队-spec-生命周期)。包内没有运行组件时可查找已安装的 CLI，完整体验要求 CLI 支持上述工作台命令。
+先启动 YSS Desktop。插件默认连接当前账号的默认目录，自选目录需在启动 DSH 时设置 `YSS_DSH_DATA_DIR` 为桌面选定的绝对路径。未设置该变量时可沿用 `YSS_WORKBENCH_DATA_DIR`。没有已核验服务时按提示启动桌面，再选「重新连接」。两种插件均不携带 Rust 程序，不安装依赖或启动本机服务。团队轮次可从「规格管理 → Spec 详情 → 生命周期」接续，按项目权限上报和核对回执。签收、退回等团队决定在 Electron 或浏览器办理。见[团队 Spec 生命周期](../../docs/workbench.md#团队-spec-生命周期)。
 
 在宿主的插件页面移除 YSS。工作台记录保存在原 YSS 数据目录中，可从原工作台查看。
 
 ## 为 DSH 安装包准备 YSS
 
-按上节准备 macOS Apple 芯片的 YSS CLI 后，在仓库根执行以下命令。产物供 DSH 的打包端添加到安装包，普通试点继续使用上节的插件安装方式。
+在仓库根复用上节插件依赖，为宿主打包端生成随包模块。与普通包同名，分目录存放并分别校验 SHA-256。
 
 ```sh
 bundle_dir="$(mktemp -d)"
@@ -53,11 +50,11 @@ npm pack "$bundle_dir/yss-workbench" --pack-destination "$bundle_dir" --offline 
 
 包保留原 bundle 名称和工作台入口标识，在 bundle 中声明并携带独立的 `dsh-plugin-yss-workbench-runtime`。宿主按随包 bundle 声明加载该模块，已启用试点用户可保留原插件来源和配置。包提供工作台原图标和中、英文显示元信息，供 DSH 插件管理器读取。
 
-初次安装后的启用入口由 DSH 发行方登记。该版本在 `OPTIONAL_BUNDLES` 登记随包可选插件，并通过宿主运行时依赖携带插件。默认 profile 不预选 YSS。打包时将该模块的本机二进制放入 `app.asar.unpacked`，随应用签名和升级。当前候选在 macOS Apple 芯片上从安装包内加载时，用户启用后可直接使用原生核对及修改建议，无需设置环境变量。普通本地安装沿用默认仅查阅。
+发行方通过 `OPTIONAL_BUNDLES` 登记可选模块。默认 profile 不预选 YSS。内层模块只含 JS、语言和图标，不需要额外解包本机可执行文件。Apple 芯片 macOS 的宿主安装包内加载时，可按服务声明和授权使用原生核对与修改建议。普通包默认仅查阅。
 
 ## 本机编辑验证
 
-使用隔离的 DSH profile 和脱敏工程启动本机源码构建，给桌面进程设置 `YSS_DSH_LOCAL_EDIT=1` 与 `YSS_DSH_MODEL_REVIEW=1`。从当前采用的 Spec 打开原生草稿，点击会话内的「YSS」并选择「准备修改建议」，指定已有 UTF-8 文件和本轮指令。核对将发送的文本后再明确发送。DSH 返回建议后核对原轮状态，打开对应差异。明确确认后，写入由与独立 CLI 共用的 Rust 组件办理。默认关闭面向试点的原生模型和文件编辑入口，原生会话入口标为「YSS · 仅查阅」。
+先用 YSS Desktop 选择隔离数据目录。使用隔离的 DSH profile 和脱敏工程启动本机源码构建，给桌面进程设置 `YSS_DSH_LOCAL_EDIT=1` 与 `YSS_DSH_MODEL_REVIEW=1`。从当前采用的 Spec 打开原生草稿，点击会话内的「YSS」并选择「准备修改建议」，指定已有 UTF-8 文件和本轮指令。核对将发送的文本后再明确发送。DSH 返回建议后核对原轮状态，打开对应差异。明确确认后，写入由与独立 CLI 共用的 Rust 组件办理。默认关闭面向试点的原生模型和文件编辑入口，原生会话入口标为「YSS · 仅查阅」。
 
 从「准备只读核对」可以输入单独的指令，按需选择 `.md` 或 `.txt` 文件，核对发送范围后明确发送。查看所用端点收到的实际请求和原生会话答复。附带日志和工具行为按目标适配器核对。
 

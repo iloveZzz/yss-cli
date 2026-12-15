@@ -1,6 +1,5 @@
 import { build } from 'esbuild'
-import { access, cp, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { constants } from 'node:fs'
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 const manifest = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'))
@@ -39,7 +38,6 @@ async function buildInstallation(output) {
   const patch = await readFile(new URL(patchPath, import.meta.url), 'utf8')
   const originalRow = `      name: ${name}\n`
   if (patch.split(originalRow).length !== 2) throw new Error('YSS bundle must declare one workbench row')
-  await access(new URL(manifest.bin['yss-dsh-sidecar'], import.meta.url), constants.X_OK)
 
   const runtimeDirectory = join(output, 'node_modules', runtimeName)
   await mkdir(output)
@@ -47,7 +45,6 @@ async function buildInstallation(output) {
   await buildPlugin(join(runtimeDirectory, 'lib'), runtimeName, true)
   await mkdir(join(output, 'lib'))
   await Promise.all([
-    cp(new URL('./bin', import.meta.url), join(runtimeDirectory, 'bin'), { recursive: true }),
     cp(new URL('./locale', import.meta.url), join(runtimeDirectory, 'locale'), { recursive: true }),
     cp(new URL('./locale', import.meta.url), join(output, 'locale'), { recursive: true }),
     cp(workbenchIcon, join(output, manifest.icon)),
@@ -60,10 +57,9 @@ async function buildInstallation(output) {
     icon: manifest.icon,
     type: manifest.type,
     main: manifest.main,
-    bin: manifest.bin,
     exports: manifest.exports,
     engines,
-    files: ['lib/', 'bin/', 'locale/*.json'],
+    files: ['lib/', 'locale/*.json'],
     dsh: { client: manifest.dsh.client },
   }
   const bundle = {

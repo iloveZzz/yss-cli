@@ -1,8 +1,3 @@
-use super::{
-    jobs::{JobContext, JobManager, JobRecord},
-    sources,
-    store::Store,
-};
 use crate::{
     bundle::{self, Bundle},
     cancel::Cancellation,
@@ -19,7 +14,6 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -71,21 +65,11 @@ pub struct EngineeringPreview {
     pub created_at: String,
     pub context: GenerationContext,
 }
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExecuteEngineering {
-    pub preview_id: String,
-    pub request_id: String,
-}
-
 fn invalid(message: &str) -> YssError {
     YssError::new(ErrorCode::InvalidInput, message)
 }
 fn encode<T: Serialize>(value: &T) -> Result<Value> {
     serde_json::to_value(value).map_err(|_| invalid("无法编码工程操作结果"))
-}
-fn lock(store: &Arc<Mutex<Store>>) -> Result<std::sync::MutexGuard<'_, Store>> {
-    store.lock().map_err(|_| invalid("工作台存储锁异常"))
 }
 fn checked_root(path: &str, data_dir: &Path) -> Result<PathBuf> {
     let path = Path::new(path);
@@ -419,7 +403,7 @@ pub fn inspect(bundle_bytes: &[u8], root: &str) -> Result<Value> {
     let doctor = project::doctor(path, &bundle);
     let skills = project::list_skills(path, &bundle);
     let tool = updater::doctor(path);
-    let tracker = super::integrations::tracker(root)?;
+    let tracker = read_tracker(root)?;
     Ok(
         json!({"root":fs::absolute(path)?,"doctor":doctor.as_ref().ok(),"doctorError":doctor.err(),
         "skills":skills.as_ref().ok(),"skillsError":skills.err(),"tool":tool.as_ref().ok(),
@@ -663,17 +647,6 @@ fn fingerprint(
         .transpose()?;
     Ok(Sha256::of(&codec::encode_json(&json!({"request":request,"report":report,"context":context,"bundle":bundle.digest,"identity":identity,"files":files,"artifact":artifact}))?).as_str().into())
 }
-pub fn preview(
-    store: &Arc<Mutex<Store>>,
-    bundle_bytes: &[u8],
-    request: EngineeringRequest,
-) -> Result<EngineeringPreview> {
-    let data_dir = lock(store)?.data_dir().to_owned();
-    let preview = build_preview(&data_dir, bundle_bytes, request, &Cancellation::new())?;
-    lock(store)?.put_record("engineeringPreview", &preview.id, &preview)?;
-    Ok(preview)
-}
-
 fn build_preview(
     data_dir: &Path,
     bundle_bytes: &[u8],
@@ -700,34 +673,15 @@ fn build_preview(
         request,
         report,
         bundle_digest: bundle.digest.as_str().into(),
-        created_at: sources::now(),
+        created_at: super::now(),
         context,
     })
 }
-fn execute(context: JobContext, bundle_bytes: &[u8], preview: EngineeringPreview) -> Result<Value> {
-    let data_dir = lock(&context.store)?.data_dir().to_owned();
-    let result = run_preview(
-        &data_dir,
-        bundle_bytes,
-        preview,
-        &context.cancel,
-        |id, report| {
-            context.emit("plan", json!({"previewId":id,"report":report}))?;
-            context.set_status("running")
-        },
-    )?;
-    if needs_recovery(&result) {
-        context.set_status("recoveryRequired")?;
-    }
-    Ok(result)
-}
-
 fn run_preview(
     data_dir: &Path,
     bundle_bytes: &[u8],
     preview: EngineeringPreview,
     cancel: &Cancellation,
-    ready: impl FnOnce(&str, &Value) -> Result<()>,
 ) -> Result<Value> {
     checked_root(&preview.request.root, data_dir)?;
     cancel.check()?;
@@ -759,7 +713,7 @@ fn run_preview(
             "工程、Bundle、参数或文件已改变，请重新预览",
         ));
     }
-    ready(&preview.id, &current)?;
+    cancel.check()?;
     cancel.check()?;
     let request = &preview.request;
     let result = match request.operation {
@@ -896,35 +850,75 @@ pub fn worker(bundle_bytes: &[u8], bytes: &[u8], cancel: &Cancellation) -> Resul
             cancel,
         )?),
         WorkerRequest::Execute { data_dir, preview } => {
-            let report = run_preview(
-                &fs::absolute(&data_dir)?,
-                bundle_bytes,
-                *preview,
-                cancel,
-                |_, _| Ok(()),
-            )?;
+            let report = run_preview(&fs::absolute(&data_dir)?, bundle_bytes, *preview, cancel)?;
             Ok(json!({"recoveryRequired": needs_recovery(&report), "report": report}))
         }
     }
 }
 
-pub fn start(
-    manager: Arc<JobManager>,
-    bundle_bytes: Arc<[u8]>,
-    request: ExecuteEngineering,
-) -> Result<JobRecord> {
-    let preview: EngineeringPreview = manager
-        .store
-        .lock()
-        .map_err(|_| invalid("工作台存储锁异常"))?
-        .record("engineeringPreview", &request.preview_id)?
-        .ok_or_else(|| invalid("工程预览不存在，请重新预览"))?;
-    let roots = vec![preview.request.root.clone()];
-    manager.start(
-        "engineering".into(),
-        format!("{:?} · {}", preview.request.operation, preview.id),
-        request.request_id,
-        roots,
-        move |context| execute(context, &bundle_bytes, preview),
-    )
+fn text(root: &Root, path: &str) -> Result<String> {
+    let checked = root.read_checked(&RelPath::new(path)?, 2 * 1024 * 1024)?;
+    String::from_utf8(checked.bytes).map_err(|_| invalid("资料必须为 UTF-8"))
+}
+fn read_tracker(root: &str) -> Result<Value> {
+    let root = Root::open(Path::new(root))?;
+    let path = project::ISSUE_TRACKER_PATH;
+    if root.inspect(&RelPath::new(path)?)? == fs::FileSnapshot::Missing {
+        return Ok(Value::Null);
+    }
+    let source = match text(&root, path) {
+        Ok(source) => source,
+        Err(error) if error.context.get("kind").is_some_and(|k| k == "NotFound") => {
+            return Ok(Value::Null);
+        }
+        Err(error) => return Err(error),
+    };
+    let mut fields = BTreeMap::new();
+    for line in source.lines() {
+        let line = line.trim().trim_start_matches('-').trim();
+        if let Some((key, value)) = line.split_once(':').or_else(|| line.split_once('：')) {
+            let key = key.trim().trim_matches('`').to_ascii_lowercase();
+            if [
+                "platform",
+                "provider",
+                "host",
+                "url",
+                "project",
+                "projectid",
+                "projectpath",
+                "repository",
+                "root",
+                "平台",
+                "实例",
+                "项目",
+                "项目路径",
+            ]
+            .contains(&key.as_str())
+            {
+                let value = value.trim().trim_matches(['`', '\"', '\'']);
+                let safe_url = if value.contains("://") {
+                    reqwest::Url::parse(value).is_ok_and(|url| {
+                        url.username().is_empty()
+                            && url.password().is_none()
+                            && url.query().is_none()
+                    })
+                } else {
+                    true
+                };
+                if value.len() < 2048 && safe_url && !value.chars().any(char::is_control) {
+                    fields.insert(key, value.to_owned());
+                }
+            }
+        }
+    }
+    // 旧模板的 GitHub 空仓库和可选 root 只是占位。
+    if fields.get("platform").map(String::as_str) == Some("github")
+        && fields.get("repository").map(String::as_str) == Some("")
+        && fields
+            .keys()
+            .all(|key| matches!(key.as_str(), "platform" | "repository" | "root"))
+    {
+        fields.clear();
+    }
+    Ok(json!({"sourcePath":path,"fields":fields,"sourceDigest":Sha256::of(source.as_bytes())}))
 }

@@ -1,40 +1,34 @@
 # 构建、发行包与安装
 
-当前源码为 Rust CLI `3.26.6`，发行构建固定 Template `v5.26.6` 的完整提交。新建 Backend 默认采用 YSS `4.0.0-SNAPSHOT`、Boot `4.1.2` 和 Java `17`，支持显式版本选择。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。发行版的 yss 二进制包含 CLI、模板资源和完整的 Node.js 工作台组件。Apple 芯片上的新版工作台需要 macOS 13.5 或以上。macOS ARM64 和 Windows x64 的 Agent 作业使用本机 Pi 及其运行依赖，实际可用性由工作台探测。
+当前源码为 Rust CLI `4.0.0-dev`（开发候选），发行构建固定 Template `v5.26.6` 的完整提交。新建 Backend 默认采用 YSS `4.0.0-SNAPSHOT`、Boot `4.1.2` 和 Java `17`，支持显式版本选择。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。
 
-新版工作台使用随包 Node.js 提供的 SQLite；CLI 的 Rust SQLite 代码使用 `rusqlite` 的 `bundled` 功能，在构建时编译并链接 SQLite C 源码。构建机需要对应目标平台的 C 编译/链接工具；用户运行时不需安装 SQLite 服务、命令行程序或动态库。依赖版本随 `Cargo.lock` 固定，不使用用户机器上的任意 SQLite 版本。
+CLI 编译和运行无需 Vue、Node.js、Electron、工作台归档或 SQLite。工作台由 [YSS Desktop](desktop-build.md) 独立提供。CLI 模板包含 Vue 脚手架源码，生成项目的依赖按目标工程安装。
 
 ## 本地构建
 
 模板源必须是明确的 Git 工作树，生成器读取实际文件；支持未提交的修改和删除，记录 HEAD、工作树状态、内容摘要。源在生成过程中发生变化会拒绝本次构建；不要把旧标签指向工作树。
 
-界面和 Node 服务的本地开发构建推荐 Node.js 26.15.0，也支持 24.14.1 起的 24.x；两者均使用 pnpm 10.15.0。下述发行构建与现行 CI 随包工作台保持 Node.js 24.14.1，并用相同版本编译原生锁组件；开发机默认版本为 26 时，执行发行构建前需切换。
+在 CLI 仓库根执行。下例构建 macOS ARM64。
 
 ```text
-pnpm --dir workbench-node install --frozen-lockfile --ignore-scripts
-pnpm --dir ui install --frozen-lockfile
-pnpm --dir ui typecheck
-pnpm --dir ui lint
-pnpm --dir ui build
 cargo run --locked --bin yss-bundle -- --source-root /absolute/yss-spec-project-template --out assets/bundle.tar.gz
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo run --locked --bin yss-bundle -- workbench-runtime --source-root /absolute/workbench-staging --out /absolute/workbench-runtime.tar.gz
-YSS_WORKBENCH_NODE_ARCHIVE=/absolute/workbench-runtime.tar.gz cargo build --locked --release --bin yss --target aarch64-apple-darwin
+cargo build --locked --release --bin yss --target aarch64-apple-darwin
 ```
 
-暂存目录包含已校验的 Node.js 24.14.1、Vue 产物、Node 服务、生产依赖和本机锁组件。上游归档提供的许可声明可随运行时携带。装配布局见[离线 CLI 候选](desktop-build.md#离线-cli-候选)。Bundle 缺失时用户程序编译失败；内部 Bundle 工具可先独立构建。只分发 `yss`，不分发 `yss-bundle`。JSON 输出不混入进度日志，`version --json` 展示实际构建来源。
+内部 `yss-bundle` 可以先编译，用户程序编译需要有效的模板 Bundle。工程维护 Worker 使用同一份 Bundle 和事务保护。CLI 构建记录中的源码摘要只覆盖 Rust 构建输入，真实 Git 提交、工作树状态和 Bundle 摘要另行记录。
 
 ## 打包
 
 ```text
-cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 3.26.6 --target aarch64-apple-darwin --out /absolute/dist/yss_3.26.6_aarch64-apple-darwin.tar.gz
-shasum -a 256 /absolute/dist/yss_3.26.6_aarch64-apple-darwin.tar.gz
+cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 4.0.0-dev --target aarch64-apple-darwin --out /absolute/dist/yss_4.0.0-dev_aarch64-apple-darwin.tar.gz
+shasum -a 256 /absolute/dist/yss_4.0.0-dev_aarch64-apple-darwin.tar.gz
 ```
 
 输出父目录应存在，已有归档不会被覆盖。内部工具读取实际 ELF/Mach-O/PE 程序的专用构建记录，核对目标架构、版本、Bundle 和源码来源，不能通过参数伪造来源或执行外平台程序。压缩包只包含程序与 `release-manifest.json`；Windows 使用 ZIP。以真实归档生成统一 SHA256SUMS，完整归档和逐条载荷均校验 SHA-256、长度、路径与模式。
 
-归档和累计解压上限均为 256 MiB，清单为 8 MiB。拒绝额外载荷、重复/别名路径、链接、设备、加密、尾随流和错误目标。15 MiB 是体积目标，不以削弱文件保护换取大小。
+归档和累计解压上限均为 256 MiB，清单为 8 MiB。拒绝额外载荷、重复/别名路径、链接、设备、加密、尾随流和错误目标。对比体积时固定平台、模板摘要和打包方式，约 17 MiB 仅作估算。
 
 ## 安装和升级
 
@@ -49,6 +43,13 @@ shasum -a 256 /absolute/dist/yss_3.26.6_aarch64-apple-darwin.tar.gz
 工具目录不能位于 Git 工作树内，不能兼作项目；初装仅新目录或空目录。默认工具根为实际运行程序所在目录，必须已有 `.yss/tool.json` Rust 收据。现有 Go 工具目录只读拒绝，不修改旧程序或旧收据。确认新目录后，按用户的安装授权配置 PATH 或入口链接。
 
 已有 Rust 安装可离线更新或运行 `yss upgrade --to <正式SemVer> --tool-root <目录>`。不允许降级；同版本且同归档、程序完整时 unchanged；同版本来源不同或受管程序已修改会拒绝。`--to` 只接受稳定版本，可带 v；本地开发包可省略 `--to`。预览不会创建目标、锁、事务材料、缓存或执行计划。
+
+## 从 3.26.6 切换
+
+1. 先在独立目录保留旧 CLI、安装收据和工作台备份。核对桌面端能按原目录启动或连接协议 v2 服务。需要 DSH 时安装对应的纯客户端插件，离线时按提示重连。
+2. 按上文核实包、预览并升级 CLI。开发包使用离线归档，不指定 `--to`。核对 `yss version --json`、工具收据、Bundle 摘要与原工程的 `doctor`。升级不会接管业务库、删除旧缓存、停止已有服务或重派作业。
+3. 通过 `workbench instances --json`、`spec-status` 及原请求号核对历史和回执。原脚本可保留 `--if-running` 和 `--port 0`，移除非零端口、等待 CLI 常驻及杀进程的逻辑。无服务时在线命令返回 `NOT_READY`。停服维护见[桌面入口](desktop-build.md#停服维护)。
+4. 回退先保全切换后新增的结果，再用独立旧安装和匹配备份在隔离目录核对。禁止用旧程序直接打开已改变的业务库，升级器拒绝降级。
 
 在线默认使用 GitHub 固定仓库 `iloveZzz/yss-cli` 的公开正式 Release；`--source github|gitlab` 显式选源，不能与 `--artifact` 混用。GitHub 请求不读取或携带 GitLab 凭据，只允许已核验的同仓同版本下载地址跳转到 GitHub 资产 CDN，保留长度和摘要检查。
 
@@ -78,9 +79,17 @@ CI 镜像锁定 `rust:1.99.1-trixie@sha256:09027f873d45b8ecd1dc86f1fa13b7a62b875
 
 GitHub 构建使用 Template 正式版本 `v5.26.6` 的提交 `aa5fa66fd59e7574509ac2153a15ed8879dfbe2f`。`docs/template-release.json` 记录对应标签。GitLab 默认使用同一提交，也可通过 `YSS_TEMPLATE_COMMIT` 覆盖。两者均核对实际检出提交，构建产物记录实际模板来源。
 
-GitHub 的 rust-release.yml 默认仅构建 macOS ARM64。main 上涉及 CLI、桌面或工作流的改动触发联合构建，也可手动选择 macos。按 headSha 查找已有运行，下载 yss-macos-arm64 后分别在 cli 和 desktop 目录执行 `shasum -a 256 -c SHA256SUMS`。根目录 bundle.json、package.json 用于核对固定模板和 CLI 提交。工作流仅上传构建产物，GitHub Release 另按授权发布。
+GitHub 的 main 推送按路径触发独立工作流。按 headSha 查找匹配产物，分别核对 SHA256SUMS 和构建来源。模板重新固定时同步核对两套 CI、模板标签及对应提交，未提交的模板改动仅能用于本地候选。
 
-仅需 Windows x64 CLI 时手动选择 windows。仅发布 Mac 的版本不提供 Windows 在线升级包，Windows 用户应继续使用有对应归档的版本。Windows 发行构建为指定 `--target` 的 Cargo build 设置 `RUSTFLAGS=-C target-feature=+crt-static`，静态链接 C 运行库。正式发行使用最终主分支提交的产物，仅为本次实际发布的 CLI 归档提供 SHA256SUMS。
+| 入口 | 构建输入 | 产物 |
+| --- | --- | --- |
+| `rust-release.yml` | Rust、Cargo、工具链、模板固定版本 | `yss-cli-macos-arm64` |
+| `desktop-release.yml` | Vue UI、Node 服务、桌面配置 | `yss-desktop-macos-arm64` |
+| `dsh-plugin.yml` | 插件、共享工具栏类型、图标 | `yss-dsh-plugin` 下 ordinary 和 installation 两种 TGZ |
+
+手动触发 `rust-release.yml` 时 `macos` 并行生成三类产物，`cli`、`desktop` 或 `plugin` 仅构建对应一类。GitLab 网页流水线可指定 `YSS_BUILD=cli|desktop|plugin|windows|all`。Windows 单独手动选择。CI 只构建，正式 CLI 使用 latest，桌面使用独立标签。
+
+仅需 Windows x64 CLI 时手动选择 `windows`，下载 `yss-cli-windows-x64`。仅发布 Mac 的版本不提供 Windows 在线升级包，Windows 用户应继续使用有对应归档的版本。Windows 发行构建为指定 `--target` 的 Cargo build 设置 `RUSTFLAGS=-C target-feature=+crt-static`，静态链接 C 运行库。正式发行使用最终主分支提交的产物，仅为本次实际发布的 CLI 归档提供 SHA256SUMS。
 
 现有 `yss-linux` 作业按 ARM64 原生主机校验。其他原生作业使用实际注册 runner 的变量 `YSS_RUNNER_LINUX_X86_64`、`YSS_RUNNER_MACOS_ARM64`、`YSS_RUNNER_MACOS_X86_64`、`YSS_RUNNER_WINDOWS_ARM64`、`YSS_RUNNER_WINDOWS_X86_64`；变量缺失意味着对应目标未验证，不代表整个矩阵完成。CI artifacts 不自动发布为正式 Release。
 
@@ -108,4 +117,4 @@ GitHub 的 rust-release.yml 默认仅构建 macOS ARM64。main 上涉及 CLI、�
 
 在空 PATH 下已实际执行 help/version/catalog、init/attach/sync/skills/doctor/recover、DDD/MVC 生成、离线预览/初装/重复升级。输入和目标使用非 Git 临时目录，未调用 Go/Bun/Node/Python；涉及 Git 工作树的保护性操作仍需系统 Git，缺失时拒绝继续。Rust 程序本身不会启动解释器来完成这些流程；Maven 编译所需 JDK/Maven 环境另算。
 
-源码构建工作台资源支持 Node.js `^24.14.1 || ^26.15.0` 和 pnpm 10.15.0；本地开发推荐 26.15.0，发行构建按上文使用 24.14.1。浏览器界面内嵌到用户程序，Pi 作业使用本机 Pi 的运行环境。内部 `yss-bundle` 可在没有 `ui/dist` 时构建；`yss` 和 `cargo clippy --all-targets` 必须先构建 UI。
+当前桌面端的 Node 版本、Vue 构建和原生模块要求见[桌面构建说明](desktop-build.md)。

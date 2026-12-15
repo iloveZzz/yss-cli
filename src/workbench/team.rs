@@ -156,7 +156,15 @@ pub fn execute(
     input: impl FnOnce(&str) -> Result<Value>,
     cancel: &Cancellation,
 ) -> Result<Value> {
-    let directory = super::store::prepare_dir(directory)?;
+    super::data_dir::reject_git(directory)?;
+    if !directory.try_exists()? {
+        return Err(YssError::new(
+            ErrorCode::NotReady,
+            "尚未配置团队账号，请核对数据目录及 team-client.json",
+        ));
+    }
+    let directory = std::fs::canonicalize(directory)?;
+    super::data_dir::reject_git(&directory)?;
     let root = Root::open(&directory)?;
     let settings = config(&root)?;
     let service_origin = origin(&settings.url)?;
@@ -197,6 +205,7 @@ pub fn execute(
     let client = Client::builder()
         .tls_backend_rustls()
         .no_proxy()
+        .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
         .timeout(Duration::from_secs(4))
@@ -321,7 +330,8 @@ impl Team {
         let file = self.file("cache", &json!("projects"))?;
         match self.online("/projects", None).await {
             Ok(value) => {
-                let result = json!({ "freshness": "online", "readAt": super::sources::now(), "value": value });
+                let result =
+                    json!({ "freshness": "online", "readAt": super::now(), "value": value });
                 self.write(&file, &result)?;
                 Ok(result)
             }
@@ -357,7 +367,8 @@ impl Team {
         if access["freshness"] == "online" {
             match self.online(path, body).await {
                 Ok(value) => {
-                    let result = json!({ "freshness": "online", "readAt": super::sources::now(), "value": value });
+                    let result =
+                        json!({ "freshness": "online", "readAt": super::now(), "value": value });
                     self.write(&file, &result)?;
                     return Ok(result);
                 }
@@ -539,7 +550,8 @@ impl Team {
         {
             return Err(conflict("报告未对应当前可核对的轮次、版本或上报权限"));
         }
-        let result = json!({ "specId": spec, "action": action, "state": "saved", "savedAt": super::sources::now() });
+        let result =
+            json!({ "specId": spec, "action": action, "state": "saved", "savedAt": super::now() });
         rows.push(result.clone());
         self.record(spec, project, &rows)?;
         Ok(result)

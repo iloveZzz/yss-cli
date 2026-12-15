@@ -77,7 +77,6 @@ struct Parent {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PathLookup {
     Project,
-    BundleSource,
     ProjectInventory,
 }
 
@@ -315,9 +314,7 @@ impl Root {
         let mut components = path.as_str().split('/').peekable();
         let mut parent = String::new();
         while let Some(name) = components.next() {
-            if lookup != PathLookup::BundleSource {
-                aliases(&dir, name)?;
-            }
+            aliases(&dir, name)?;
             if components.peek().is_none() {
                 return Ok(Some(Parent {
                     identity: platform::identity_dir(&dir)?,
@@ -370,11 +367,6 @@ impl Root {
     }
     pub(crate) fn open_dir(&self, path: &RelPath) -> Result<Dir> {
         self.open_dir_checked(path, PathLookup::Project)
-    }
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub(crate) fn pin_directory(&self) -> Result<Dir> {
-        self.revalidate()?;
-        Ok(self.dir.try_clone()?)
     }
     fn open_dir_checked(&self, path: &RelPath, lookup: PathLookup) -> Result<Dir> {
         let parent = self
@@ -429,34 +421,6 @@ impl Root {
         }
         Ok(self.read_checked(path, MAX_ASSET)?.snapshot)
     }
-    /// Inspect mutable database files without reading their entire contents.
-    pub(crate) fn regular_file_identity(&self, path: &RelPath) -> Result<FileIdentity> {
-        let parent = self
-            .parent(path)?
-            .ok_or_else(|| unsafe_path("文件父目录不存在"))?;
-        self.revalidate_parent(&parent)?;
-        let metadata = parent
-            .dir
-            .symlink_metadata(&parent.name)
-            .map_err(|e| io_at(e, path))?;
-        plain(&metadata)?;
-        if !metadata.is_file() {
-            return Err(unsafe_path("数据库路径不是普通文件").at(path));
-        }
-        #[cfg(unix)]
-        {
-            use cap_std::fs::MetadataExt;
-            if metadata.nlink() != 1 || platform::mode(&metadata) & 0o077 != 0 {
-                return Err(unsafe_path("数据库文件须为私有文件且不能有硬链接").at(path));
-            }
-        }
-        let identity = platform::identity_at(&parent.dir, &parent.name)?;
-        self.revalidate_parent(&parent)?;
-        if platform::identity_at(&parent.dir, &parent.name)? != identity {
-            return Err(drift().at(path));
-        }
-        Ok(identity)
-    }
     pub fn read_checked(&self, path: &RelPath, limit: u64) -> Result<CheckedFile> {
         let parent = self
             .parent(path)?
@@ -502,90 +466,6 @@ impl Root {
             return Err(drift().at(path));
         }
         Ok(checked)
-    }
-    // Read-only traversal avoids repeated whole-directory alias scans; writes retain them.
-    pub(crate) fn source_read(&self, path: &RelPath, limit: u64) -> Result<CheckedFile> {
-        let parent = self
-            .parent_checked(path, PathLookup::BundleSource)?
-            .ok_or_else(|| YssError::from(std::io::Error::from(std::io::ErrorKind::NotFound)))?;
-        let file = read_in_dir(&parent.dir, &parent.name, limit)?;
-        if self
-            .parent_checked(path, PathLookup::BundleSource)?
-            .is_none_or(|p| p.identity != parent.identity)
-        {
-            return Err(drift());
-        }
-        Ok(file)
-    }
-    pub(crate) fn source_read_single_link(
-        &self,
-        path: &RelPath,
-        limit: u64,
-    ) -> Result<CheckedFile> {
-        let parent = self
-            .parent_checked(path, PathLookup::BundleSource)?
-            .ok_or_else(|| YssError::from(std::io::Error::from(std::io::ErrorKind::NotFound)))?;
-        let file = read_in_dir_impl(&parent.dir, &parent.name, limit, false, true)?;
-        if self
-            .parent_checked(path, PathLookup::BundleSource)?
-            .is_none_or(|p| p.identity != parent.identity)
-        {
-            return Err(drift());
-        }
-        Ok(file)
-    }
-    pub(crate) fn source_metadata(&self, path: &RelPath) -> Result<Metadata> {
-        let parent = self
-            .parent_checked(path, PathLookup::BundleSource)?
-            .ok_or_else(|| YssError::from(std::io::Error::from(std::io::ErrorKind::NotFound)))?;
-        let metadata = parent.dir.symlink_metadata(&parent.name)?;
-        plain(&metadata)?;
-        if metadata.is_file() {
-            let before = platform::identity_at(&parent.dir, &parent.name)?;
-            let mut options = OpenOptions::new();
-            options.read(true).follow(FollowSymlinks::No);
-            let file = parent.dir.open_with(&parent.name, &options)?;
-            if platform::identity_file(&file)? != before {
-                return Err(drift());
-            }
-        }
-        Ok(metadata)
-    }
-    pub(crate) fn source_entries(
-        &self,
-        path: Option<&RelPath>,
-        budget: &mut usize,
-        cancel: &crate::cancel::Cancellation,
-    ) -> Result<(Vec<(String, Metadata)>, bool)> {
-        let dir = match path {
-            Some(p) => self.open_dir_checked(p, PathLookup::BundleSource)?,
-            None => self.dir.try_clone()?,
-        };
-        let mut entries = Vec::new();
-        let mut complete = true;
-        for entry in dir.entries()?.take(*budget) {
-            cancel.check()?;
-            *budget -= 1;
-            let entry = entry?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| unsafe_path("目录包含非 UTF-8 名称"))?;
-            let metadata = dir.symlink_metadata(&name)?;
-            entries.push((name, metadata));
-        }
-        let current = match path {
-            Some(p) => self.open_dir_checked(p, PathLookup::BundleSource)?,
-            None => self.dir.try_clone()?,
-        };
-        if platform::identity_dir(&current)? != platform::identity_dir(&dir)? {
-            return Err(drift());
-        }
-        if *budget == 0 {
-            complete = false;
-        }
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok((entries, complete))
     }
     pub fn list(&self, path: Option<&RelPath>) -> Result<Vec<String>> {
         let dir = if let Some(path) = path {
@@ -659,23 +539,6 @@ impl Root {
         }
         Ok(())
     }
-    /// Remove a directly owned private scratch child without reading its contents.
-    #[cfg(windows)]
-    pub(crate) fn remove_private_tree(
-        &self,
-        name: &RelPath,
-        identity: &FileIdentity,
-        max_entries: usize,
-        max_depth: usize,
-    ) -> Result<()> {
-        if name.as_str().contains('/') {
-            return Err(unsafe_path("暂存目录须是直接子目录").at(name));
-        }
-        self.verify_trusted_dir()?;
-        platform::remove_private_tree(&self.dir, name.as_str(), identity, max_entries, max_depth)
-            .map_err(|error| io_at(error, name))?;
-        self.revalidate()
-    }
     /// Verify that a Windows directory has no untrusted modification grants.
     #[cfg(windows)]
     pub fn verify_trusted_dir(&self) -> Result<()> {
@@ -732,116 +595,6 @@ impl Root {
         parent.revalidate()?;
         self.revalidate()?;
         Ok(directory)
-    }
-    /// Pin an inherited private file against replacement while retaining write sharing.
-    #[cfg(windows)]
-    pub(crate) fn pin_private_file(&self, path: &RelPath) -> Result<std::fs::File> {
-        let parent = self
-            .parent(path)?
-            .ok_or_else(|| unsafe_path("私有文件父目录不存在"))?;
-        self.revalidate_parent(&parent)?;
-        let file = platform::open_pinned_private_file(&parent.dir, &parent.name)?;
-        let identity = platform::identity_std_file(&file)?;
-        if platform::identity_at(&parent.dir, &parent.name)? != identity {
-            return Err(drift().at(path));
-        }
-        self.revalidate_parent(&parent)?;
-        Ok(file)
-    }
-    /// Pin a linked-worktree .git pointer before reading its external Git directories.
-    #[cfg(windows)]
-    pub(crate) fn pin_git_marker(&self) -> Result<Option<std::fs::File>> {
-        self.revalidate()?;
-        let metadata = self.dir.symlink_metadata(".git")?;
-        plain(&metadata)?;
-        if metadata.is_dir() {
-            return Ok(None);
-        }
-        if !metadata.is_file() {
-            return Err(unsafe_path("Git 工作树入口无效"));
-        }
-        let before = platform::identity_at(&self.dir, ".git")?;
-        let file = platform::open_unchanging_file(&self.dir, ".git")?;
-        if platform::identity_std_file(&file)? != before
-            || platform::identity_at(&self.dir, ".git")? != before
-        {
-            return Err(drift());
-        }
-        self.revalidate()?;
-        Ok(Some(file))
-    }
-    /// Resolve containment by directory identity, including an absent final path.
-    #[cfg(windows)]
-    pub(crate) fn relative_windows_path(&self, target: &Path) -> Result<Option<String>> {
-        use std::ffi::OsString;
-        if !target.is_absolute()
-            || target
-                .components()
-                .any(|part| matches!(part, Component::ParentDir))
-        {
-            return Err(unsafe_path("路径不在授权范围内"));
-        }
-        self.revalidate()?;
-        let mut current = target.to_owned();
-        let mut tail: Vec<OsString> = Vec::new();
-        loop {
-            match std::fs::canonicalize(&current) {
-                Ok(canonical) => {
-                    if canonical.is_dir() {
-                        current = canonical;
-                        break;
-                    }
-                    tail.push(
-                        canonical
-                            .file_name()
-                            .ok_or_else(|| unsafe_path("路径无效"))?
-                            .to_owned(),
-                    );
-                    current = canonical
-                        .parent()
-                        .ok_or_else(|| unsafe_path("路径无效"))?
-                        .to_owned();
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    if std::fs::symlink_metadata(&current).is_ok() {
-                        return Err(unsafe_path("路径包含无效重解析点"));
-                    }
-                    tail.push(
-                        current
-                            .file_name()
-                            .ok_or_else(|| unsafe_path("路径无效"))?
-                            .to_owned(),
-                    );
-                    current = current
-                        .parent()
-                        .ok_or_else(|| unsafe_path("路径无效"))?
-                        .to_owned();
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        for ancestor in current.ancestors() {
-            let opened = Root::open(ancestor)?;
-            if opened.identity == self.identity {
-                let mut suffix = current
-                    .strip_prefix(ancestor)
-                    .map_err(|_| unsafe_path("路径无效"))?
-                    .to_owned();
-                for part in tail.iter().rev() {
-                    suffix.push(part);
-                }
-                let text = suffix
-                    .to_str()
-                    .ok_or_else(|| unsafe_path("路径不是 UTF-8"))?
-                    .replace('\\', "/");
-                if !text.is_empty() {
-                    RelPath::new(&text)?;
-                }
-                self.revalidate()?;
-                return Ok(Some(text));
-            }
-        }
-        Ok(None)
     }
     pub fn create_file(&self, path: &RelPath, bytes: &[u8], mode: u32) -> Result<FileSnapshot> {
         if bytes.len() as u64 > MAX_ASSET || mode & !0o777 != 0 {
@@ -909,84 +662,6 @@ impl Root {
             }
             Ok(actual)
         }
-    }
-    pub(crate) fn create_streamed<F>(&self, path: &RelPath, write: F) -> Result<FileIdentity>
-    where
-        F: FnOnce(&mut std::fs::File) -> Result<()>,
-    {
-        let parent = self
-            .parent(path)?
-            .ok_or_else(|| unsafe_path("创建文件的父目录不存在"))?;
-        self.revalidate_parent(&parent)?;
-        let mut options = OpenOptions::new();
-        options
-            .write(true)
-            .create_new(true)
-            .follow(FollowSymlinks::No);
-        #[cfg(unix)]
-        {
-            use cap_std::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let file = parent.dir.open_with(&parent.name, &options)?;
-        let identity = platform::identity_file(&file)?;
-        let mut file = file.into_std();
-        write(&mut file)?;
-        file.sync_all()?;
-        drop(file);
-        platform::sync_dir(&parent.dir)?;
-        self.revalidate_parent(&parent)?;
-        if self.regular_file_identity(path)? != identity {
-            return Err(drift());
-        }
-        Ok(identity)
-    }
-    pub(crate) fn open_streamed(&self, path: &RelPath) -> Result<std::fs::File> {
-        let parent = self
-            .parent(path)?
-            .ok_or_else(|| unsafe_path("文件父目录不存在"))?;
-        self.revalidate_parent(&parent)?;
-        let before = parent.dir.symlink_metadata(&parent.name)?;
-        plain(&before)?;
-        if !before.is_file() {
-            return Err(unsafe_path("只能读取普通文件"));
-        }
-        let mut options = OpenOptions::new();
-        options.read(true).follow(FollowSymlinks::No);
-        let file = parent.dir.open_with(&parent.name, &options)?;
-        let identity = platform::identity_file(&file)?;
-        if platform::identity_at(&parent.dir, &parent.name)? != identity {
-            return Err(drift());
-        }
-        self.revalidate_parent(&parent)?;
-        Ok(file.into_std())
-    }
-    pub(crate) fn publish_streamed(
-        &self,
-        from: &RelPath,
-        to: &RelPath,
-        identity: &FileIdentity,
-    ) -> Result<()> {
-        let source = self
-            .parent(from)?
-            .ok_or_else(|| unsafe_path("源父目录不存在"))?;
-        let target = self
-            .parent(to)?
-            .ok_or_else(|| unsafe_path("目标父目录不存在"))?;
-        self.revalidate_parent(&source)?;
-        self.revalidate_parent(&target)?;
-        if self.regular_file_identity(from)? != *identity
-            || self.inspect(to)? != FileSnapshot::Missing
-        {
-            return Err(drift());
-        }
-        platform::rename_no_replace(&source.dir, &source.name, &target.dir, &target.name)?;
-        platform::sync_dir(&target.dir)?;
-        self.revalidate_parent(&target)?;
-        if self.regular_file_identity(to)? != *identity {
-            return Err(drift());
-        }
-        Ok(())
     }
     pub fn append(&self, path: &RelPath, bytes: &[u8], identity: &FileIdentity) -> Result<()> {
         let parent = self
@@ -1192,10 +867,6 @@ pub fn lock_root(path: &Path) -> Result<RootLock> {
         _ => return Err(unsafe_path("YSS 控制目录不安全")),
     };
     acquire_lock(root, &RelPath::new(".yss/lock")?, !created)
-}
-
-pub(crate) fn lock_file(root: Root, path: &RelPath) -> Result<RootLock> {
-    acquire_lock(root, path, true)
 }
 
 fn acquire_lock(mut root: Root, lock: &RelPath, allow_existing: bool) -> Result<RootLock> {

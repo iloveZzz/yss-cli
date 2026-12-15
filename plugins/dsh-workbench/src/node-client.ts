@@ -43,7 +43,7 @@ function defaultDataDir(): string {
 }
 
 async function resolveDataDir(): Promise<string> {
-  const custom = process.env.YSS_DSH_DATA_DIR
+  const custom = process.env.YSS_DSH_DATA_DIR ?? process.env.YSS_WORKBENCH_DATA_DIR
   if (custom !== undefined && !isAbsolute(custom)) {
     throw new NodeClientError('INVALID_INPUT', '工作台数据目录必须使用本机绝对路径。', 400)
   }
@@ -77,16 +77,11 @@ function parseSession(value: unknown, directory: string): NodeSession | null {
     || typeof record.databaseId !== 'string' || !opaqueIdPattern.test(record.databaseId)
     || typeof record.instanceId !== 'string' || !opaqueIdPattern.test(record.instanceId)
     || typeof record.origin !== 'string' || !originPattern.test(record.origin)
+    || Number(record.origin.split(':').at(-1)) < 1 || Number(record.origin.split(':').at(-1)) > 65535
     || typeof record.token !== 'string' || !digestPattern.test(record.token)) {
     return null
   }
   return record as NodeSession
-}
-
-let cached: { directory: string, session: NodeSession } | undefined
-
-export function invalidateNodeSession(): void {
-  cached = undefined
 }
 
 async function verifySession(session: NodeSession, signal?: AbortSignal): Promise<boolean> {
@@ -109,7 +104,6 @@ async function verifySession(session: NodeSession, signal?: AbortSignal): Promis
 
 export async function connectNodeSession(signal?: AbortSignal): Promise<NodeSession | null> {
   const directory = await resolveDataDir()
-  if (cached?.directory === directory) return cached.session
   const path = join(directory, sessionFile)
   let bytes: string
   try {
@@ -128,7 +122,7 @@ export async function connectNodeSession(signal?: AbortSignal): Promise<NodeSess
   const session = parseSession(raw, directory)
   if (!session) return null
   if (!await verifySession(session, signal)) return null
-  cached = { directory, session }
+  if (await readFile(path, 'utf8').catch(() => null) !== bytes) return null
   return session
 }
 
@@ -237,29 +231,40 @@ async function fetchRoute<T>(session: NodeSession, route: ReturnType<typeof rout
   if (response.ok) return value as T
   const code = typeof value?.error?.code === 'string' ? value.error.code : 'IO'
   const message = typeof value?.error?.message === 'string' ? value.error.message : '工作台响应无法核对。'
-  if (response.status === 401 || code === 'RECOVERY_REQUIRED') invalidateNodeSession()
   throw new NodeClientError(code, message, response.status)
+}
+
+async function verifiedSession(signal?: AbortSignal): Promise<NodeSession> {
+  // Re-read and re-verify on every request so a restarted service cannot inherit an old grant.
+  const session = await connectNodeSession(signal)
+  if (!session) throw new NodeClientError('NOT_READY', '未找到已核验的工作台。请启动 YSS Desktop，选择相同的数据目录，然后点「重新连接」。', 503)
+  return session
+}
+
+async function assertCapability(session: NodeSession, name: string, signal?: AbortSignal) {
+  const info = await fetchRoute<{ capabilities?: string[] }>(session, { path: '/api/node-session', timeoutMs: 5000 }, signal)
+  if (!Array.isArray(info?.capabilities) || !info.capabilities.includes(name)) {
+    throw new NodeClientError('CAPABILITY_UNSUPPORTED', '工作台未声明能力 ' + name + '，请核对 YSS Desktop 版本及平台。', 501)
+  }
+}
+
+export async function requireWorkbenchCapability(name: string, signal?: AbortSignal) {
+  await assertCapability(await verifiedSession(signal), name, signal)
 }
 
 export async function callNodeWorkbench<T>(args: string[], signal?: AbortSignal, input?: string): Promise<T> {
   const route = routeForArgs(args, input)
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const session = await connectNodeSession(signal)
-    if (!session) {
-      if (args[0] === 'dsh-view') return { inactive: true } as T
-      throw new NodeClientError('NOT_READY', '未发现已核验的 Node.js 工作台服务。', 503)
+  try {
+    const session = await verifiedSession(signal)
+    if (args[0] === 'dsh-view' && route.path.endsWith('/grant')) {
+      await assertCapability(session, 'dsh-view', signal)
+    } else if (args[0] === 'spec-review' || args[0] === 'dsh-proposal') {
+      await assertCapability(session, args[0] === 'spec-review' ? 'dsh-review' : 'dsh-proposal', signal)
     }
-    try {
-      return await fetchRoute<T>(session, route, signal)
-    } catch (error) {
-      if (signal?.aborted || error instanceof NodeClientError) throw error
-      // Cached long-lived server may have restarted; invalidate and retry once.
-      invalidateNodeSession()
-      if (attempt === 1) {
-        if (args[0] === 'dsh-view') return { inactive: true } as T
-        throw new NodeClientError('UNAVAILABLE', '无法连接长驻 Node.js 工作台服务。', 503)
-      }
-    }
+    return await fetchRoute<T>(session, route, signal)
+  } catch (error) {
+    if (signal?.aborted || error instanceof NodeClientError) throw error
+    // Never replay an ambiguous write or one-shot grant on a replacement service.
+    throw new NodeClientError('UNAVAILABLE', '工作台连接中断。请核对 YSS Desktop 和原轮回执后重新连接。', 503)
   }
-  throw new NodeClientError('UNAVAILABLE', '无法连接长驻 Node.js 工作台服务。', 503)
 }

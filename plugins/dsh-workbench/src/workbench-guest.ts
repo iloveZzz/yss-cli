@@ -214,4 +214,4 @@ export async function mountWorkbenchGuest(container: HTMLElement, url: URL, even
     },
   } satisfies WorkbenchGuestControls
 }
-import type { DshToolbarAction, DshToolbarState } from '../../../ui/src/services/dsh-toolbar-model.js'
+import type { DshToolbarAction, DshToolbarState } from '@yss/protocol/dsh-toolbar'

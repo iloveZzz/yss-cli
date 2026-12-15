@@ -49,9 +49,6 @@ const directory = computed(() => {
   const result = job.value?.result as { dataDir?: string } | null
   return job.value?.status === 'completed' ? result?.dataDir : undefined
 })
-const command = computed(() => directory.value
-  ? "yss workbench --data-dir '" + directory.value.replaceAll("'", /^[a-z]:|^\\\\/i.test(directory.value) ? "''" : "'\\''") + "'"
-  : '')
 const fieldId = (name: string) => name.startsWith('mappings.') ? 'restore-map-' + name.slice(9) : name === 'targetPath' ? 'restore-target' : 'restore-archive'
 
 function reset(clearMappings = false) {
@@ -156,11 +153,12 @@ async function restore() {
     action.value = undefined
   }
 }
-async function copyCommand() {
+async function copyDirectory() {
   try {
-    await navigator.clipboard.writeText(command.value)
+    if (!directory.value) return
+    await navigator.clipboard.writeText(directory.value)
   } catch {
-    error.value = '无法复制，请选择下方命令文本。'
+    error.value = '无法复制，请选择上方的目录路径。'
   }
 }
 onUnmounted(() => {
@@ -250,9 +248,9 @@ onUnmounted(() => {
       <code>{{ directory }}</code>
       <div class="restore-row">
         <Button v-if="desktopSettings" as-child variant="outline"><a :href="desktopSettings">打开桌面设置选择恢复目录</a></Button>
-        <Button type="button" variant="outline" @click="copyCommand">复制打开命令</Button>
+        <Button type="button" variant="outline" @click="copyDirectory">复制恢复目录</Button>
       </div>
-      <code>{{ command }}</code>
+      <p>请在 YSS Desktop 设置中选择上方恢复目录。切换前请先核对正在运行的任务。</p>
     </Alert>
   </div>
 </template>
