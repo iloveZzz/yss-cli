@@ -11,20 +11,23 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
-import { canSignItem, type Evidence, type TeamDetail, type TeamRound } from '@/services/workbench-team'
+import TeamEvidenceBasis from './TeamEvidenceBasis.vue'
+import TeamChangeScope from './TeamChangeScope.vue'
+import { canSignItem, evidenceBasis, type EvidenceBasis, type Evidence, type TeamDetail, type TeamRound } from '@/services/workbench-team'
 
 const props = defineProps<{
   request: ReviewRequest; round: TeamRound; detail: TeamDetail; busy: boolean; error: string
-  manage: boolean; report: boolean; decide: boolean
+  manage: boolean; report: boolean; decide: boolean; accept: boolean
 }>()
 const emit = defineEmits<{ close: []; submit: [payload: object] }>()
 const action = props.request
 const item = computed(() => 'item' in action ? props.round.progress.items.find(row => row.id === action.item) : undefined)
 const hold = computed(() => action.kind === 'resolveHold' ? props.round.holds?.find(row => row.id === action.holdId) : undefined)
-const title = { accept: '签收', return: '退回', hold: '记录待定变更', resolveHold: '解除等待', reverify: '补核原候选凭证' }[action.kind]
+const title = { accept: '签收', return: '退回', hold: '记录待定变更', resolveHold: '维持原要求', reverify: '补核原候选凭证' }[action.kind]
 const isDecision = action.kind === 'accept' || action.kind === 'return'
 const permitted = computed(() => {
-  if (isDecision) return props.decide && !!item.value && canSignItem(props.detail, item.value)
+  if (action.kind === 'resolveHold' && hold.value?.declaration) return props.decide && props.round.active && !hold.value.resolution
+  if (isDecision) return props.accept && !!item.value && canSignItem(props.detail, item.value)
   if (!props.manage) return false
   if (action.kind === 'reverify') return !props.round.active && props.report && item.value?.state === 'review'
   return props.round.active && (action.kind === 'hold' || (!!hold.value && !hold.value.resolution))
@@ -46,6 +49,12 @@ const environment = ref('')
 const observation = ref('')
 const checked = ref<string[]>([])
 const steps = ref<string[]>([])
+const items = ref<string[]>([])
+const repository = computed(() => props.round.goal.value.steps.find(step => step.id === item.value?.step)?.repository ?? '')
+const measured = ref<EvidenceBasis>({ repository: repository.value, version: '', inputs: [] })
+const needsBasis = computed(() => action.kind === 'reverify' && props.round.basisPolicy === 'delivery')
+const emptyInputs = ref(false)
+const missingInputs = computed(() => needsBasis.value && !emptyInputs.value && !measured.value.inputs.length)
 const originals = computed(() => item.value?.evidence.filter(e => e.result === 'pass' && (e.originalUrl || e.managedArtifacts?.length)) ?? [])
 const needsOriginal = computed(() => action.kind === 'accept' && item.value?.originalRequired)
 const invalid = ref(false)
@@ -60,7 +69,7 @@ function reviewLatest() {
   checked.value = []
 }
 function submit() {
-  if (props.busy || !permitted.value || stale.value) return
+  if (props.busy || !permitted.value || stale.value || missingInputs.value) return
   const { roundId, goalVersion, revision, itemVersion } = reviewed.value
   if (action.kind === 'reverify') {
     if (!item.value) return
@@ -69,7 +78,8 @@ function submit() {
       observation: observation.value.trim(), reference: source.value.trim(), environment: environment.value.trim() || undefined,
       originalUrl: original.value.trim() || undefined, originProjectId: originProject.value.trim() || undefined,
     }
-    emit('submit', { kind: action.kind, roundId, goalVersion, revision, candidate: props.round.goal.value.candidate, evidence })
+    emit('submit', { kind: action.kind, roundId, goalVersion, revision, candidate: props.round.goal.value.candidate, evidence,
+      basis: needsBasis.value ? evidenceBasis(measured.value, repository.value) : undefined })
     return
   }
   if (action.kind !== 'accept' && !reason.value.trim()) {
@@ -86,7 +96,7 @@ function submit() {
     return
   }
   emit('submit', { ...action, roundId, goalVersion, revision, source: source.value.trim(), reason: reason.value.trim(),
-    ...(action.kind === 'hold' ? { steps: steps.value } : {}) })
+    ...(action.kind === 'hold' ? { steps: steps.value, items: items.value.length ? items.value : undefined } : {}) })
 }
 </script>
 
@@ -100,16 +110,12 @@ function submit() {
       <p v-if="action.kind === 'resolveHold'" class="muted">如需改变本轮要求，请在调整目标时一并纳入。此处只解除等待，沿用原规则。</p>
       <template v-if="action.kind === 'hold'">
         <p>仅对本轮确需核对的变化暂停收尾。未选择步骤时，其他工作照常进行。</p>
-        <fieldset class="grid gap-2">
-          <legend class="mb-1">同时暂停的受影响步骤</legend>
-          <label v-for="step in round.goal.value.steps" :key="step.id" class="flex items-center gap-2">
-            <Checkbox :model-value="steps.includes(step.id)" @update:model-value="steps = toggle(steps, step.id, $event)" />{{ step.title }} · {{ step.id }}
-          </label>
-        </fieldset>
+        <TeamChangeScope v-model:steps="steps" v-model:items="items" :previous="round.goal.value" />
       </template>
       <template v-if="action.kind === 'reverify'">
         <p>仅补核原候选验收时已满足条件的独立凭证。不会恢复写入或再次结案。</p>
         <code>{{ round.goal.value.candidate }}</code>
+        <TeamEvidenceBasis v-if="needsBasis" v-model="measured" v-model:empty-inputs="emptyInputs" :round="round" :repository="repository" />
         <label class="grid gap-1">实测操作<Textarea v-model="check" required maxlength="4000" /></label>
         <label class="grid gap-1">观察结果<Textarea v-model="observation" required maxlength="4000" /></label>
         <label class="grid gap-1">实测环境<Input v-model="environment" :placeholder="item?.environment || round.goal.value.target.reference" /></label>
@@ -135,7 +141,7 @@ function submit() {
       <div class="form-actions">
         <Button type="button" variant="outline" :disabled="busy" @click="emit('close')">取消</Button>
         <Button v-if="isDecision && stale && permitted" type="button" @click="reviewLatest">按最新依据复核</Button>
-        <Button v-else type="submit" :disabled="busy || stale || !permitted || (needsOriginal && !checked.length)">
+        <Button v-else type="submit" :disabled="busy || stale || !permitted || missingInputs || (needsOriginal && !checked.length)">
           <LoadingIndicator :active="busy" />确认{{ title }}
         </Button>
       </div>

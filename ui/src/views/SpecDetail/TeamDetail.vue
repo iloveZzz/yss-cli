@@ -41,7 +41,7 @@ function select(tab: string) {
 function openTeamEvidence(link?: ClauseTargetLink) {
   void router.replace({ query: {
     ...route.query, tab: 'lifecycle', round: link?.roundId || route.query.round,
-    item: link ? link.itemId || undefined : next.value?.item, stage: undefined,
+    item: link ? link.itemId || undefined : next.value?.item, task: link ? undefined : next.value?.task, stage: undefined,
   } })
 }
 </script>

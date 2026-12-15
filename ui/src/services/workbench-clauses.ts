@@ -93,7 +93,7 @@ export interface ProjectedAcClause {
   id: string
   title: string
   summary: string
-  sourceKind: 'table' | 'combinedTable' | 'heading' | 'list' | 'adoptedOnly'
+  sourceKind: 'table' | 'combinedTable' | 'heading' | 'list' | 'boldParagraph' | 'adoptedOnly'
   line: number | null
   sectionHeading: string
   frRefs: string[]

@@ -51,7 +51,9 @@ function showSpecOverview(specs) {
   }
   specStatus.hidden = verification === 'current' && hasCounts
   if (verification === 'recorded') {
-    specStatus.textContent = '本机登记与历史记录'
+    const total = ['pendingConfirmation', 'pendingVerification', 'pendingHandling']
+      .reduce((sum, key) => sum + (specs.buckets?.[key]?.count ?? 0), 0)
+    specStatus.textContent = total + ' 件待办' + (specs.pending ? ' · 待签 ' + specs.pending + ' 条' : '')
   } else if (verification === 'pending') {
     specStatus.textContent = '正在核验…'
   } else if (verification === 'stale' && hasCounts) {

@@ -2,12 +2,21 @@ import { BrowserWindow, dialog, ipcMain, screen, type IpcMainInvokeEvent, type R
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
-import { menuBarScope, type MenuBarScope } from '../../protocol/menu-bar.js'
+import { menuBarScope, type MenuBarBucket, type MenuBarScope } from '../../protocol/menu-bar.js'
 
-export function menuBarSpecDestination(scope: MenuBarScope, bucket: { count: number, specId?: string }) {
+export function menuBarSpecDestination(scope: MenuBarScope, bucket: MenuBarBucket) {
   if (bucket.count === 0) throw new Error('这个范围目前没有 Spec，请刷新概览。')
   if (bucket.count === 1 && bucket.specId) {
     const path = '/specs/' + bucket.specId
+    if (bucket.round) {
+      const query = new URLSearchParams({ tab: 'lifecycle', team: '1', round: bucket.round })
+      if (bucket.item) query.set('item', bucket.item)
+      if (bucket.task) query.set('task', bucket.task)
+      return path + '?' + query
+    }
+    if (bucket.questionId && bucket.category) {
+      return path + '?' + new URLSearchParams({ tab: 'content', category: bucket.category, questionId: bucket.questionId })
+    }
     if (scope === 'pendingConfirmation') return path + '?tab=content&category=ready'
     if (scope === 'pendingVerification') return path + '?tab=lifecycle'
     if (scope === 'pendingHandling') return path
@@ -15,8 +24,8 @@ export function menuBarSpecDestination(scope: MenuBarScope, bucket: { count: num
   }
   const path = '/specs?scope=all&'
   if (scope === 'pendingConfirmation') return path + 'reminder=ready&showClosed=true'
-  if (scope === 'pendingVerification') return path + 'attention=unverified&attention=needsReview&attention=awaitingConfirmation&showClosed=true'
-  if (scope === 'pendingHandling') return path + 'status=todo'
+  if (scope === 'pendingVerification') return path + 'reminder=overdue&reminder=research&reminder=writeback&showClosed=true'
+  if (scope === 'pendingHandling') return path + 'reminder=decision&reminder=signoff&showClosed=true'
   return path + 'stage=' + scope
 }
 

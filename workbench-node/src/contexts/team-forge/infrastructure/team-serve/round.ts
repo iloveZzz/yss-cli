@@ -4,7 +4,11 @@ import {
   conflict, fingerprint, type DecisionInput, type DeliveryArtifact, type Goal, type OldRound, type ReportInput, type TeamAction,
 } from '../../domain/team-protocol.js'
 import { MAX_MANAGED_LOG_BYTES, MAX_MANAGED_PATCH_BYTES } from '../../../../kernel/security/sanitize.js'
-import { adoptGoal, affectedSteps, independentFrom, itemsIn, mergeIndependentConditions, requiredEnvironment } from './adoption.js'
+import {
+  adoptGoal, affectedScope, coverageGaps, independentFrom, itemsIn, mergeIndependentConditions,
+  protectDeclarations, requiredEnvironment, ruleContent, stepTitle,
+} from './adoption.js'
+import { basisGap, contributes, delivered, obsoleteDelivery, reportGaps, strictBasis, valid } from './evidence-basis.js'
 
 import type { Entry, Version, Report, Hold, Decision, Legacy, Binding, Invalidation, Outcome, Round } from './round-model.js'
 export type { Round } from './round-model.js'
@@ -26,30 +30,37 @@ const stepOf = (version: Version | undefined, id: string) => version?.value.step
 const versionOf = (round: Round, version: string) => round.versions.find(value => value.version === version)
 const stepCondition = (version: Version | undefined, stepId: string) => {
   const step = stepOf(version, stepId)
-  return step && fingerprint([version?.value.candidate, step.id, step.repository, step.stage, step.title])
+  return step && version && fingerprint([version.value.candidate, step.id, step.repository, step.stage,
+    stepTitle(version.value, step.id, step.title)])
 }
 const itemRule = (version: Version | undefined, itemId: string) => {
   const item = version && itemsIn(version.value).find(item => item.id === itemId)
   const step = item && stepOf(version, item.step)
-  return item && step && fingerprint([item.id, item.rule, item.evidenceKind, item.originalRequired, step.repository, step.stage])
+  return item && step && fingerprint([item.id, ruleContent(item), item.evidenceKind, item.originalRequired, step.repository, step.stage])
 }
 const itemCondition = (version: Version | undefined, itemId: string) => {
   const item = version?.value.items.find(item => item.id === itemId)
   const rule = itemRule(version, itemId)
   return item && rule && fingerprint([rule, stepCondition(version, item.step)])
 }
-const valid = (round: Round, reportId: string, item?: string) => !round.invalidations.some(entry =>
-  entry.reportId === reportId && (entry.item === undefined || entry.item === item))
+const hasOriginal = (input: ReportInput, entry: ReportInput['evidence'][number], historical = false) =>
+  !!entry.originalUrl || !!entry.managedArtifacts?.some(digest => historical ||
+    input.deliveryArtifact?.logArtifacts.some(log => log.digest === digest))
 
-const contributes = (report: Report) => report.attribution === 'current' ||
-  (report.attribution === 'late' && report.reusable === true)
-const hasOriginal = (entry: ReportInput['evidence'][number]) => !!entry.originalUrl || !!entry.managedArtifacts?.length
+function replays(round: Round, item: string, evidence: ReportInput['evidence'][number], id: string) {
+  const original = round.decisions.find(row => row.id === id && row.input.item === item)?.check ??
+    round.reports.find(row => row.id === id)?.input.evidence.find(row => row.item === item)?.check
+  const normalized = (value: string) => value.replace(/\s+/g, ' ').trim()
+  return !original || normalized(evidence.check).includes(normalized(original))
+}
 
-function verification(round: Round, item: Goal['items'][number], affected = affectedSteps(round)) {
+function verification(round: Round, item: Goal['items'][number], affected = affectedScope(round), deliveries = delivered(round)) {
   const version = currentVersion(round)
   const condition = itemCondition(version, item.id)
   const rule = itemRule(version, item.id)
-  const applicable = new Set([version.version, ...independentFrom(round, item.step, item.id, true)])
+  const applicable = new Set([version.version, ...independentFrom(round, item.step, item.id, !strictBasis(round))])
+  const uncertain = item.uncertain || item.mode === 'unknown'
+  const gaps = new Set<string>()
   const failures = new Set<string>()
   const observations = round.reports.flatMap(report => {
     if ((!contributes(report) && report.attribution !== 'reverified') || !valid(round, report.id, item.id)) return []
@@ -60,29 +71,40 @@ function verification(round: Round, item: Goal['items'][number], affected = affe
     const tested = original?.value.items.find(entry => entry.id === item.id)
     if (!original || !tested || row.kind !== tested.evidenceKind) return []
     const environment = requiredEnvironment(original.value, tested)
-    if (round.acceptancePolicy && environment && row.environment !== environment) return []
-    // Failures travel with the requirement until an actual retest references them.
-    if (row.result === 'fail') failures.add(report.id)
-    else if (!tested.originalRequired || hasOriginal(row)) for (const id of row.resolves) failures.delete(id)
-    const current = !!condition && applicable.has(input.goalVersion) && input.step === item.step &&
+    if (round.acceptancePolicy && environment && (row.environment ?? input.basis?.environment) !== environment) return []
+    const relevant = !!condition && applicable.has(input.goalVersion) && input.step === item.step &&
       condition === itemCondition(original, item.id)
+    const gap = strictBasis(round) && relevant ? basisGap(version.value, input, deliveries, item) : undefined
+    if (gap) gaps.add(gap)
+    const current = relevant && !gap
+    // A failure follows its requirement. Only a still valid current retest can
+    // discharge it, so invalidation cannot silently revive an earlier pass.
+    const originalVerified = !item.originalRequired || hasOriginal(input, row, !strictBasis(round))
+    if (row.result === 'fail') failures.add(report.id)
+    else if (current && originalVerified) for (const id of row.resolves) {
+      if (!strictBasis(round) || replays(round, item.id, row, id)) failures.delete(id)
+    }
     const artifact = input.deliveryArtifact
     const artifactStamp = artifact
       ? [artifact.frozenDigest, artifact.losslessTreeOid, artifact.patchArtifact?.digest ?? null, artifact.logArtifacts.map(row => row.digest)]
       : null
-    return [{ reportId: report.id, reportAt: report.at, artifactStamp, current, ...row }]
+    return [{ reportId: report.id, reportAt: report.at, artifactStamp, current, originalVerified, ...row }]
   })
   const evidence = observations.filter(row => row.current || failures.has(row.reportId))
   const latest = round.decisions.findLast(entry => entry.input.item === item.id)
-  const returned = latest?.input.decision === 'return'
-  const passes = evidence.filter(row => row.current && row.result === 'pass' && (!item.originalRequired || hasOriginal(row)) &&
-    (!returned || row.resolves.includes(latest.id)))
-  const sufficient = passes.length > 0 && !failures.size
-  const returnedHasNewEvidence = returned && sufficient
+  // The last return remains an obligation after signature. Losing the retest
+  // restores this return, never an earlier observation or a previous signature.
+  const lastReturn = round.decisions.findLast(entry => entry.input.item === item.id && entry.input.decision === 'return')
+  const passes = evidence.filter(row => row.current && row.result === 'pass' && row.originalVerified &&
+    (!lastReturn || row.resolves.includes(lastReturn.id) &&
+      (!strictBasis(round) || replays(round, item.id, row, lastReturn.id))))
+  const sufficient = !uncertain && passes.length > 0 && !failures.size
   const accepted = latest?.input.decision === 'accept' && latest.condition === condition &&
     latest.evidence.length > 0 && latest.evidence.every(id => passes.some(entry => entry.reportId === id))
+  const returned = !!lastReturn && !accepted
+  const returnedHasNewEvidence = returned && sufficient
   const ownership = pending(round, item.id, item.step)
-  const paused = !condition || affected.has(item.step)
+  const paused = !condition || affected.steps.has(item.step) || affected.items.has(item.id)
   const passed = !ownership && !paused && !returned && sufficient && (!item.manual || accepted)
   const revoked = round.invalidations.some(entry => entry.item === item.id ||
     (!entry.item && round.reports.some(report => report.id === entry.reportId &&
@@ -92,33 +114,52 @@ function verification(round: Round, item: Goal['items'][number], affected = affe
       : returned ? 'returned'
         : failures.size ? 'failed'
           : passed ? 'passed'
+            : uncertain ? 'proofPending'
             : sufficient ? 'awaitingAcceptance'
               : revoked || latest?.input.decision === 'accept' ? 'review' : 'missing'
   return {
-    item, state, passed, returnedHasNewEvidence, decision: latest, condition, rule, evidence, passes, sufficient,
+    item, state, passed, returnedHasNewEvidence, decision: returned ? lastReturn : latest,
+    condition, rule, evidence, passes, sufficient, gaps: sufficient ? [] : [...gaps],
     unresolved: returned || failures.size > 0,
     itemVersion: fingerprint([version.version, latest?.id, evidence, round.invalidations.filter(entry =>
       entry.item === item.id || evidence.some(row => row.reportId === entry.reportId)),
     round.conflicts.filter(entry => covers(entry.observed, item.id, item.step)).map(entry => [entry.id, entry.state]),
-    round.holds?.filter(hold => hold.steps.includes(item.step)).map(hold => [hold.id, hold.resolution?.id])]),
+    paused, round.holds?.filter(hold => hold.steps.includes(item.step) || hold.items?.includes(item.id))
+      .map(hold => [hold.id, hold.resolution?.id])]),
   }
 }
 
 function progress(round: Round) {
   const version = currentVersion(round)
-  const affected = affectedSteps(round)
+  const affected = affectedScope(round)
+  const deliveries = delivered(round)
+  const gaps = strictBasis(round) ? coverageGaps(version) : []
   const holds = round.holds?.filter(hold => !hold.resolution) ?? []
-  const items = [...itemsIn(version.value), ...version.detached ?? []].map(item => verification(round, item, affected))
+  const items = [...itemsIn(version.value), ...version.detached ?? []].map(item => verification(round, item, affected, deliveries))
   const required = items.filter(row => row.item.required)
+  const missing = new Set([...version.value.coverage?.required ?? [], ...version.omitted ?? []].filter(id =>
+    !required.some(row => row.item.id === id) && !version.value.exclusions.some(row => row.id === id)))
   const steps = version.value.steps.map(step => {
-    const prior = new Set([version.version, ...independentFrom(round, step.id, undefined, true)])
-    const latest = round.reports.findLast(row => contributes(row) && row.input.step === step.id && valid(round, row.id))
-    const report = round.reports.findLast(row => contributes(row) && row.input.goalVersion === version.version &&
-      row.input.step === step.id && valid(round, row.id)) ??
-      (latest && (latest.input.state === 'blocked' || (prior.has(latest.input.goalVersion) &&
-        stepCondition(versionOf(round, latest.input.goalVersion), step.id) === stepCondition(version, step.id))) ? latest : undefined)
-    const state = pending(round, undefined, step.id) ? 'ownershipPending' : affected.has(step.id) ? 'impactPending'
-      : report?.input.state ?? 'todo'
+    const scope = items.filter(row => row.item.step === step.id)
+    const paused = scope.filter(row => ['impactPending', 'ownershipPending'].includes(row.state))
+    const reports = round.reports.filter(row => contributes(row) && row.input.step === step.id && valid(round, row.id))
+    const segments = (scope.length ? scope.map(row => row.item.id) : [undefined]).map(item => {
+      const prior = new Set(independentFrom(round, step.id, item, !strictBasis(round)))
+      const allowed = (row: Report) => (!row.input.items || !!item && row.input.items.includes(item))
+      return reports.findLast(row => allowed(row) && row.input.goalVersion === version.version) ??
+        reports.findLast(row => allowed(row) && (row.input.state === 'blocked' || prior.has(row.input.goalVersion) &&
+          stepCondition(versionOf(round, row.input.goalVersion), step.id) === stepCondition(version, step.id)))
+    })
+    const report = reports.findLast(row => segments.includes(row))
+    if (strictBasis(round) && step.required && segments.some(row => row?.input.state === 'done' && !row.input.basis)) {
+      gaps.push(step.id + ' 已记录进度，待补实际受测交付版本和输入清单。')
+    }
+    const state = pending(round, undefined, step.id) ? 'ownershipPending'
+      : affected.steps.has(step.id) ? 'impactPending'
+      : paused.length && paused.length === scope.length ? paused[0].state
+      : paused.length ? 'partial'
+      : segments.some(row => row?.input.state === 'blocked') ? 'blocked'
+      : segments.every(row => row?.input.state === 'done') ? 'done' : report ? 'doing' : 'todo'
     return { ...step, state, lastReport: report?.id, next: report?.input.next,
       independentFrom: independentFrom(round, step.id) }
   })
@@ -130,44 +171,60 @@ function progress(round: Round) {
   })
   const target = version.value.target
   const endpoint = target.kind === 'pending' ? undefined : round.reports.findLast(row =>
+    row.input.endpoint?.kind === target.kind && (!target.reference || row.input.endpoint.reference === target.reference) &&
     row.attribution === 'current' && valid(round, row.id) && row.input.candidate === version.value.candidate &&
     (!version.impact || row.input.goalVersion === version.version) &&
     stepCondition(versionOf(round, row.input.goalVersion), row.input.step) === stepCondition(version, row.input.step) &&
-    !pending(round, undefined, row.input.step) && !affected.has(row.input.step) &&
-    row.input.endpoint?.kind === target.kind && (!target.reference || row.input.endpoint.reference === target.reference))
+    !pending(round, undefined, row.input.step) && !affected.steps.has(row.input.step) &&
+    (!strictBasis(round) || !basisGap(version.value, row.input, deliveries)))
   const ownership = required.some(row => row.state === 'ownershipPending') ||
     steps.some(step => step.required && step.state === 'ownershipPending')
-  const blocked = ownership || !!holds.length || steps.some(step => step.state === 'blocked') ||
-    items.some(row => row.unresolved || row.state === 'impactPending')
-  const canClose = !blocked && !!endpoint && required.every(row => row.passed) &&
+  const blocked = !!gaps.length || ownership || !!holds.length || steps.some(step => step.state === 'blocked') ||
+    items.some(row => row.unresolved || row.state === 'impactPending' || row.item.required && row.state === 'proofPending')
+  const canClose = !blocked && !!endpoint && required.length > 0 && required.every(row => row.passed) &&
     steps.every(step => !step.required || step.state === 'done')
   const outcome = round.outcomes.at(-1)
   const status = !round.active
     ? outcome?.kind === 'closed' ? 'done' : outcome?.kind === 'cancelled' ? 'cancelled' : 'blocked'
-    : blocked ? 'blocked' : round.reports.some(contributes) ? 'doing' : 'todo'
+    : blocked ? 'blocked' : 'doing'
   const blockers = [
+    ...gaps,
     ...holds.map(hold => hold.reason),
     ...(ownership ? ['有适用验收项或步骤归属待核对。'] : []),
     ...steps.filter(step => step.state === 'blocked').map(step => step.id + ' 阻塞'),
     ...steps.filter(step => step.required && ['doing', 'todo'].includes(step.state)).map(step => step.id + ' 尚未完成'),
     ...items.filter(row => (row.item.required && !row.passed) || row.unresolved).map(row =>
       row.item.id + (row.state === 'returned' ? ' 待复核退回' : row.state === 'impactPending' ? ' 影响范围待核对' :
-        row.state === 'failed' ? ' 失败待复验' : ' 尚无当前有效通过结果')),
+        row.state === 'failed' ? ' 失败待复验' : row.state === 'proofPending' ? ' 验收方式待核对' :
+          row.gaps.length ? ' ' + row.gaps.join(' ') : ' 尚无当前有效通过结果')),
     ...(target.kind === 'pending' ? ['交付终点待明确。'] : !endpoint ? ['待核对当前候选达到约定终点的证据。'] : []),
   ]
   return {
-    status, canClose, steps, stages, items, blockers, endpoint,
-    acceptance: { passed: required.filter(row => row.passed).length, total: required.length },
+    status, canClose, steps, stages, items, blockers, endpoint, gaps,
+    deliveries: [...deliveries.values()].filter(row => row.verified).map(({ repository, version, reportId }) =>
+      ({ repository, version, reportId })),
+    acceptance: { passed: required.filter(row => row.passed).length, total: required.length + missing.size },
   }
 }
 
 export function makeRound(specId: string, projectId: string, entry: Entry, goal: Goal): Round {
   return {
     id: entry.id, specId, projectId, revision: 1, active: true,
-    acceptancePolicy: 'evidence', holds: [],
+    acceptancePolicy: 'evidence', basisPolicy: 'delivery', holds: [],
     versions: [{ ...entry, version: entry.id, revision: 1, value: { ...goal, autoClose: true }, reason: '开轮采用' }],
     reports: [], decisions: [], conflicts: [], bindings: [], invalidations: [], outcomes: [],
   }
+}
+
+function selectedItems(goal: Goal, step: string, items?: string[]) {
+  const scope = itemsIn(goal).filter(row => row.step === step).map(row => row.id)
+  if (items?.some(id => !scope.includes(id))) conflict('作业范围包含未采用或不属于此步骤的条目。')
+  return items ?? scope
+}
+
+function held(round: Round, step: string, items: string[], holds?: Hold[]) {
+  const affected = affectedScope(round, holds)
+  return affected.steps.has(step) || items.some(id => affected.items.has(id))
 }
 
 function verifyReport(round: Round, input: ReportInput, entry: Entry) {
@@ -179,6 +236,13 @@ function verifyReport(round: Round, input: ReportInput, entry: Entry) {
     binding.candidate === input.candidate && binding.step === input.step
   if (input.bindingId && !attributed) conflict('无法将结果核对为该账号的原在途作业。')
   if (!step || !version || input.candidate !== version.value.candidate) conflict('报告所用候选、步骤或目标版本不适用。')
+  const scope = selectedItems(version.value, input.step, input.items)
+  if (binding?.items && scope.some(id => !binding.items!.includes(id)) ||
+    input.evidence.some(row => !scope.includes(row.item))) conflict('报告超出原作业绑定或本次选定条目。')
+  if (input.basis && (input.basis.repository !== step.repository ||
+    input.deliveryArtifact && input.basis.version !== input.deliveryArtifact.frozenDigest)) {
+    conflict('实测仓库、交付版本与该步骤或冻结产物不一致。')
+  }
   const late = input.goalVersion !== currentVersion(round).version
   if (round.active && late && !attributed) conflict('目标版本已变化，缺少可核对的原在途作业绑定。')
   if (input.handoffOrigin && entry.delegatedBy) {
@@ -189,6 +253,12 @@ function verifyReport(round: Round, input: ReportInput, entry: Entry) {
     if (input.deliveryArtifact.repository !== step.repository) {
       conflict('步骤交付产物仓库与团队步骤目标仓库不一致。')
     }
+    const artifact = input.deliveryArtifact
+    if (round.reports.some(report => {
+      const before = report.input.deliveryArtifact
+      return before && before.repository === artifact.repository && before.frozenDigest === artifact.frozenDigest &&
+        (before.losslessTreeOid !== artifact.losslessTreeOid || before.baselineHead !== artifact.baselineHead)
+    })) conflict('同一冻结版本对应的基线或交付树不一致。')
     if (input.deliveryArtifact.patchArtifact) {
       if (input.deliveryArtifact.patchArtifact.kind !== 'patch' ||
         input.deliveryArtifact.patchArtifact.byteLength > MAX_MANAGED_PATCH_BYTES) {
@@ -224,32 +294,34 @@ function verifyReport(round: Round, input: ReportInput, entry: Entry) {
   }
 
   const items = itemsIn(version.value).filter(item => item.step === input.step)
-  if (input.evidence.some(evidence => !items.some(item => item.id === evidence.item))) {
-    conflict('报告引用了该步骤不适用的验收项。')
-  }
   if (new Set(input.evidence.map(evidence => evidence.item)).size !== input.evidence.length) {
     conflict('每次报告对每个验收项只能提供一条观察。')
   }
-  if (late && !independentFrom(round, input.step).includes(input.goalVersion)) {
+  const independent = input.items
+    ? input.items.every(id => independentFrom(round, input.step, id).includes(input.goalVersion))
+    : independentFrom(round, input.step).includes(input.goalVersion)
+  if (late && !independent || obsoleteDelivery(round, input)) {
     return { attribution: 'late', reusable: false } as const
   }
-  if (affectedSteps(round).has(input.step)) conflict('依赖变化的影响尚未核清，请保留原报告。')
-  if (pending(round, undefined, input.step) ||
-    (input.evidence.length ? input.evidence.some(row => pending(round, row.item, input.step))
-      : items.length > 0 && items.every(item => pending(round, item.id, input.step)))) {
+  if (held(round, input.step, scope) && (!attributed ||
+    held(round, input.step, scope, round.holds?.filter(row => !row.declaration)))) {
+    conflict('依赖变化的影响尚未核清，请保留原报告。独立条目可单独上报。')
+  }
+  if (pending(round, undefined, input.step) || scope.some(id => pending(round, id, input.step))) {
     conflict('该范围归属待核对。独立范围可单独上报。')
   }
   for (const evidence of input.evidence) {
     const item = items.find(row => row.id === evidence.item)!
     const environment = requiredEnvironment(version.value, item)
-    if (round.acceptancePolicy && item.evidenceKind === evidence.kind &&
-      ((environment && evidence.environment !== environment) || (evidence.kind === 'environment' && !environment))) {
+    const testedEnvironment = evidence.environment ?? input.basis?.environment
+    if (item.evidenceKind === evidence.kind && environment && testedEnvironment && testedEnvironment !== environment) {
       conflict('请核实该验收项约定的环境及实际受测环境。', { item: item.id })
     }
     if (evidence.resolves.length) {
       const status = verification(round, item)
       if (evidence.result !== 'pass' || evidence.kind !== item.evidenceKind ||
-        (item.originalRequired && !hasOriginal(evidence)) ||
+        (item.originalRequired && !hasOriginal(input, evidence)) ||
+        evidence.resolves.some(id => !replays(round, item.id, evidence, id)) ||
         evidence.resolves.some(id => !(status.decision?.input.decision === 'return' && status.decision.id === id &&
           (!late || status.decision.input.goalVersion === input.goalVersion)) &&
           !status.evidence.some(row => row.reportId === id && row.result === 'fail' &&
@@ -318,7 +390,8 @@ function reverify(round: Round, action: Extract<TeamAction, { kind: 'reverify' }
   }
   const environment = requiredEnvironment(version.value, item)
   if (evidence.result !== 'pass' || evidence.kind !== item.evidenceKind ||
-    (environment && evidence.environment !== environment) || (item.originalRequired && !evidence.originalUrl) ||
+    (environment && (evidence.environment ?? action.basis?.environment) !== environment) ||
+    (item.originalRequired && !evidence.originalUrl) ||
     evidence.managedArtifacts.length || evidence.resolves.length) {
     conflict('补核须提供适用原条件和环境的独立实测凭证。')
   }
@@ -326,11 +399,24 @@ function reverify(round: Round, action: Extract<TeamAction, { kind: 'reverify' }
     (row.reference === evidence.reference || (row.originalUrl && row.originalUrl === evidence.originalUrl))))) {
     conflict('请提供独立凭证，不能重复使用已有凭证。')
   }
-  round.reports.push({ ...entry, attribution: 'reverified', input: {
+  const input: ReportInput = {
     kind: 'report', projectId: round.projectId, roundId: round.id, operationId: action.operationId,
     step: item.step, candidate: action.candidate, goalVersion: version.version, state: 'done',
-    historicalObservation: false, summary: '补核原候选验收依据', evidence: [evidence],
-  } })
+    historicalObservation: false, summary: '补核原候选验收依据', evidence: [evidence], basis: action.basis,
+  }
+  if (strictBasis(round)) {
+    const latest = delivered(round)
+    const original = latest.get(stepOf(version, item.step)!.repository)
+    if (!original || action.basis?.repository !== original.repository || action.basis.version !== original.version) {
+      conflict('补核须对应结案时的实际交付版本及原输入。')
+    }
+    // If the sole delivery receipt was revoked, an independent replacement
+    // for that exact package can establish it again without moving the round.
+    latest.set(original.repository, { ...original, verified: true })
+    const gap = basisGap(version.value, input, latest, item)
+    if (gap) conflict(gap)
+  }
+  round.reports.push({ ...entry, attribution: 'reverified', input })
 }
 
 export function applyRound(
@@ -343,17 +429,27 @@ export function applyRound(
   const version = currentVersion(round)
   const rebasedFrom = action.kind === 'goal' && action.goalVersion !== version.version ? action.goalVersion : undefined
   if (action.kind === 'goal' && rebasedFrom) action = mergeIndependentConditions(round, action)
+  if (!round.active && action.kind === 'declareChange')
+    conflict('原轮已先结束，未纳入本次变化。请保留原业务决定，交由下一轮办理。')
   if (action.kind !== 'report' && action.goalVersion !== version.version) conflict('目标版本已变化，请重新核对。')
   if ('revision' in action && action.revision !== round.revision) conflict('团队修订已经更新，请保留输入并重新核对。')
   if (!round.active && !['report', 'reverify', 'invalidate'].includes(action.kind)) conflict('此团队轮已经结束。')
   if (round.active && !latest) conflict('这已经不是当前在办轮次。')
+  if (round.active) round.basisPolicy = 'delivery'
   switch (action.kind) {
     case 'goal': {
+      const guarded = protectDeclarations(round, action)
       const status = progress(round)
-      if (status.steps.some(step => step.state === 'blocked' && !action.goal.steps.some(next => next.id === step.id))) {
+      if (status.steps.some(step => step.state === 'blocked' && !guarded.goal.steps.some(next => next.id === step.id))) {
         conflict('不能移除尚未处理阻塞的步骤。')
       }
-      const next = adoptGoal(version, action, new Set(status.items.filter(row => row.unresolved).map(row => row.item.id)))
+      const next = adoptGoal(version, guarded, new Set(status.items.filter(row => row.unresolved).map(row => row.item.id)))
+      for (const item of itemsIn(next.value)) {
+        if (!item.manual && round.versions.some(prior => prior.value.items.some(row => row.id === item.id &&
+          row.manual && !row.uncertain && row.mode !== 'unknown'))) {
+          conflict('不能通过过渡版本取消原轮的人工签收约定。', { item: item.id })
+        }
+      }
       for (const row of round.conflicts.filter(row => row.state !== 'resolved')) {
         const covered = row.verified ?? row.observed
         const oldKeys = new Set(itemsIn(version.value).filter(item => covers(covered, item.id, item.step)).map(item => item.id))
@@ -365,22 +461,36 @@ export function applyRound(
       }
       for (const id of action.resolveHolds ?? []) resolveHold(round, id, { ...entry, reason: action.reason, source: entry.id })
       if (fingerprint(next.value) === fingerprint(version.value) &&
-        fingerprint(next.detached) === fingerprint(version.detached ?? [])) {
+        fingerprint(next.detached) === fingerprint(version.detached ?? []) &&
+        fingerprint(next.omitted) === fingerprint(version.omitted ?? [])) {
         if (!action.resolveHolds?.length) return
       } else {
         round.versions.push({ ...entry, ...next, version: entry.id, revision: round.revision + 1, rebasedFrom, reason: action.reason })
       }
       break
     }
+    case 'declareChange':
     case 'hold': {
-      if (new Set(action.steps).size !== action.steps.length || action.steps.some(id => !stepOf(version, id))) {
-        conflict('暂停范围须对应当前可核对的步骤。')
+      if (new Set(action.steps).size !== action.steps.length || action.steps.some(id => !stepOf(version, id)) ||
+        action.items?.some(id => !itemsIn(version.value).some(item => item.id === id))) {
+        conflict('暂停范围须对应当前可核对的步骤或条目。')
       }
-      const { steps, source, reason, goalVersion } = action
+      const { steps, items, source, reason, goalVersion } = action
       const holds = round.holds ??= []
-      if (holds.some(row => !row.resolution && row.source === source && row.reason === reason &&
-        fingerprint(row.steps) === fingerprint(steps))) return
-      holds.push({ ...entry, steps, source, reason, goalVersion })
+      const declaration = action.kind === 'declareChange'
+      if (action.kind === 'declareChange') {
+        for (const id of action.supersedes ?? []) {
+          if (!holds.some(row => row.id === id && row.declaration && !row.resolution)) conflict('原声明已处理或不存在。')
+        }
+        for (const id of action.supersedes ?? []) resolveHold(round, id, { ...entry, reason, source })
+      }
+      const goal = action.kind === 'declareChange' ? action.goal : undefined
+      if (!(action.kind === 'declareChange' && action.supersedes?.length) &&
+        holds.some(row => !row.resolution && !!row.declaration === declaration &&
+        row.source === source && row.reason === reason && fingerprint([row.steps, row.items, row.goal]) ===
+        fingerprint([steps, items, goal]))) return
+      holds.push({ ...entry, steps, items, source, reason, goalVersion,
+        ...(declaration ? { declaration: true, goal } : {}) })
       break
     }
     case 'resolveHold':
@@ -388,27 +498,36 @@ export function applyRound(
       break
     case 'bindWork': {
       const step = stepOf(version, action.step)
+      const scope = selectedItems(version.value, action.step, action.items)
       if (!step || action.candidate !== version.value.candidate || pending(round, undefined, action.step) ||
-        affectedSteps(round).has(action.step) || itemsIn(version.value).some(item =>
-          item.step === step.id && pending(round, item.id, step.id))) {
+        held(round, action.step, scope) || scope.some(id => pending(round, id, action.step))) {
         conflict('作业未对应当前可办理的步骤及候选。')
       }
       if (step.assignee && step.assignee !== (entry.delegatedBy ?? entry.actor)) {
         throw new WorkbenchError('FORBIDDEN', '当前账号没有该步骤的上报授权。', 403)
       }
       const { step: stepId, goalVersion, candidate, source } = action
-      round.bindings.push({ ...entry, step: stepId, goalVersion, candidate, source })
+      round.bindings.push({ ...entry, step: stepId, goalVersion, candidate, source, items: action.items })
       break
     }
-    case 'report':
-      round.reports.push({ ...entry, input: action, ...verifyReport(round, action, entry) })
+    case 'report': {
+      const report: Report = { ...entry, input: action, ...verifyReport(round, action, entry) }
+      round.reports.push(report)
+      const gaps = reportGaps(round, report)
+      if (round.active && held(round, action.step, selectedItems(versionOf(round, action.goalVersion)!.value, action.step, action.items))) {
+        gaps.push('本轮变更尚未处理，保留报告，暂不计入当前验收。')
+      }
+      if (gaps.length) report.gaps = gaps
       break
+    }
     case 'decision': {
       const item = itemsIn(version.value).find(item => item.id === action.item)
       if (!item || pending(round, item.id, item.step)) conflict('该验收项不适用或归属待核对。')
       const status = verification(round, item)
-      if (status.state === 'impactPending') conflict('依赖影响尚未核对，该项暂不能签收或退回。')
-      if (round.acceptancePolicy && !item.manual) conflict('该验收项按适用实测依据核实，无需人工签收。')
+      if (status.state === 'impactPending' || item.uncertain || item.mode === 'unknown') {
+        conflict('依赖影响或证明方式尚未核对，该项暂不能签收或退回。')
+      }
+      if (round.acceptancePolicy && !item.manual && status.state !== 'returned') conflict('该验收项按适用实测依据核实，无需人工签收。')
       if (action.itemVersion !== status.itemVersion) conflict('该项依据或决定已变化，请重新核对。')
       const accepted = status.passes.filter(row => !item.originalRequired || (
         action.checkedOriginals.includes(row.reportId) && (
@@ -420,6 +539,8 @@ export function applyRound(
         conflict('该项缺少当前适用的实际凭证，或验收人无法读取必要原件。')
       }
       round.decisions.push({ ...entry, input: action, condition: status.condition!, rule: status.rule!,
+        ...(action.decision === 'return' ? { check: status.passes.at(-1)?.check ?? status.decision?.check ??
+          status.evidence.at(-1)?.check } : {}),
         evidence: action.decision === 'accept' ? [...new Set(accepted.map(row => row.reportId))] : [] })
       break
     }
@@ -465,7 +586,7 @@ export function applyRound(
       conflict('原轮结论和更正记录保留，补核凭证不能恢复原轮写入权限。')
   }
   if (round.active && currentVersion(round).value.autoClose &&
-    ['report', 'decision', 'goal', 'resolveLegacy', 'resolveHold'].includes(action.kind)) {
+    ['report', 'decision', 'goal', 'resolveLegacy', 'resolveHold', 'invalidate'].includes(action.kind)) {
     const status = progress(round)
     if (status.canClose) {
       round.active = false
@@ -520,6 +641,7 @@ export function roundView(round: Round, readable: (projectId?: string) => boolea
   return {
     id, specId, projectId, revision, active, goal: currentVersion(round), versions, outcomes, invalidations,
     holds: round.holds ?? [], acceptancePolicy: round.acceptancePolicy,
+    basisPolicy: strictBasis(round) ? 'delivery' as const : undefined,
     bindings: bindings.map(row => ({ ...row, specDigest: versionOf(round, row.goalVersion)?.value.specDigest })),
     conflicts: round.conflicts.map(row => ({ ...row, observed: legacyReference(row.observed),
       ...(row.verified ? { verified: legacyReference(row.verified) } : {}) })),
@@ -536,10 +658,12 @@ export function roundView(round: Round, readable: (projectId?: string) => boolea
       },
     })),
     progress: {
-      ...view, acceptance: { ...view.acceptance, pending: waiting.length, toSign }, endpointReport: endpoint?.id,
-      items: items.map(({ item, state, passed, returnedHasNewEvidence, decision, itemVersion, evidence }) => ({
+      ...view, acceptance: { ...view.acceptance, pending: toSign.length, toSign }, endpointReport: endpoint?.id,
+      items: items.map(({ item, state, passed, returnedHasNewEvidence, decision, itemVersion, evidence, gaps }) => ({
         ...item, state, passed, returnedHasNewEvidence, decision, itemVersion,
-        evidence: evidence.map(({ reportAt: _at, artifactStamp: _stamp, current: _current, ...entry }) => protectedReference(entry)),
+        independentFrom: independentFrom(round, item.step, item.id), gaps,
+        evidence: evidence.map(({ reportAt: _at, artifactStamp: _stamp, originalVerified: _original, current: _current, ...entry }) =>
+          protectedReference(entry)),
       })),
     },
   }

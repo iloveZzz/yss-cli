@@ -1,3 +1,4 @@
+import { scopeHead } from '../application/spec-scope.js'
 import { execFileSync } from 'node:child_process'
 import { accessSync, constants, lstatSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -11,7 +12,8 @@ import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } fro
 import { newId, type ModelRow } from '../../../store.js'
 import { getRoot, projectFile, type Workbench } from './workbench.js'
 
-const limit = 16 * 1024
+const limit = 2 * 1024 * 1024
+const generatedLimit=16 * 1024 * 1024
 const recordKind = 'nodeSpecEdit'
 const reviewKind = 'specReadOnlyReview'
 const proposalKind = 'specDshProposal'
@@ -20,7 +22,7 @@ const unacceptedKind = 'specFileEditUnaccepted'
 const uuidV4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const editShape = {
   specId: opaqueId, path: z.string().min(1).max(1024),
-  text: z.string().max(limit).refine(value => !value.includes('\0') && Buffer.byteLength(value) <= limit),
+  text: z.string().max(generatedLimit).refine(value => !value.includes('\0') && Buffer.byteLength(value) <= generatedLimit),
   dshSessionId: z.string().min(1).max(250).nullable().optional(),
 }
 const edit = z.object(editShape)
@@ -116,16 +118,16 @@ function gitCheckout(projectRoot: string) {
   return { checkout, checkoutDigest, gitRoot }
 }
 
-function checkoutBasis(workbench: Workbench, specId: string) {
+function checkoutBasis(workbench: Workbench, specId: string, scopedVersion?: string) {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') {
-    throw new WorkbenchError('NOT_IMPLEMENTED', '此候选仅在 Apple 芯片 macOS 支持本机检出及单文件事务。', 501)
+    throw new WorkbenchError('NOT_IMPLEMENTED', '当前平台可通过已有授权编辑工具修改文件，再回到工作台核对。受控文件写入仅支持 Apple 芯片 macOS。', 501)
   }
   const spec = workbench.spec(specId)
   const projectId = String(spec.projectId)
   const project = workbench.project(projectId)
   if (!spec.active || !project.active) throw conflict('规格或所属工程已停用。')
   const projectRoot = getRoot(project)
-  const specDigest = workbench.adoptedVersion(spec, projectRoot)
+  const specDigest = scopedVersion ?? scopeHead(workbench,spec)?.version ?? workbench.adoptedVersion(spec, projectRoot)
   const { checkout, checkoutDigest, gitRoot } = gitCheckout(projectRoot)
   return {
     data: { specId, specDigest, projectId, projectRoot, sourcePath: spec.sourcePath, checkout, checkoutDigest },
@@ -133,18 +135,22 @@ function checkoutBasis(workbench: Workbench, specId: string) {
   }
 }
 
+export function scopedCheckout(workbench: Workbench, specId: string, version: string) {
+  return checkoutBasis(workbench,specId,version).data
+}
+
 export function specCheckout(workbench: Workbench, specId: string) {
   return checkoutBasis(workbench, specId).data
 }
 
-function editBasis(workbench: Workbench, { specId, path, text, dshSessionId }: z.infer<typeof edit>) {
+function editBasis(workbench: Workbench, { specId, path, text, dshSessionId }: z.infer<typeof edit>, scopedVersion?: string) {
   if (dshSessionId && !validDshSessionId(dshSessionId, specId)) {
     throw new WorkbenchError('INVALID_INPUT', 'DSH 原生草稿会话与 Spec 不匹配。')
   }
   if (path.split('/').some(protectedName) || /[\x00-\x1f]/.test(path)) {
     throw new WorkbenchError('UNSAFE_PATH', '所选路径受保护。')
   }
-  const { data, gitRoot } = checkoutBasis(workbench, specId)
+  const { data, gitRoot } = checkoutBasis(workbench, specId, scopedVersion)
   const target = projectFile(data.projectRoot, path)
   assertHomeWriteAllowed(workbench.store, data.projectId, target)
   const parent = dirname(target)
@@ -163,7 +169,9 @@ function editBasis(workbench: Workbench, { specId, path, text, dshSessionId }: z
   try { accessSync(target, constants.W_OK) } catch {
     throw new WorkbenchError('FORBIDDEN', '当前账号无权写入所选文件。', 403)
   }
-  const original = readLocal(target, limit)
+  const allowed = scopedVersion && path.endsWith('/dist/index.html') ? generatedLimit : limit
+  if(Buffer.byteLength(text)>allowed) throw new WorkbenchError('INVALID_INPUT','文件超出受控回写上限。')
+  const original = readLocal(target, allowed)
   const after = Buffer.from(text, 'utf8')
   let before: string
   try { before = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(original) } catch {
@@ -203,10 +211,10 @@ function recoveryEvidence(workbench: Workbench, record: ModelRow) {
   return { ...receipt, disk: { status: 'unavailable' } }
 }
 
-export function specEdit(workbench: Workbench, input: unknown) {
+export function specEdit(workbench: Workbench, input: unknown, scopedVersion?: string) {
   const command = parseSpecEditInput(input)
   const store = workbench.store
-  if (command.action === 'preview') return editBasis(workbench, command).preview
+  if (command.action === 'preview') return editBasis(workbench, command, scopedVersion).preview
   const { requestId, specId } = command
   const dshSessionId = command.dshSessionId ?? null
   if (dshSessionId && !validDshSessionId(dshSessionId, specId)) {
@@ -241,7 +249,7 @@ export function specEdit(workbench: Workbench, input: unknown) {
     }
     return previous ? recoveryEvidence(workbench, previous) : editHistory(prior)
   }
-  const original = editBasis(workbench, command)
+  const original = editBasis(workbench, command, scopedVersion)
   if (!sameSecret(command.authorization, original.preview.authorization)) {
     throw new WorkbenchError('CONCURRENT_CHANGE', '采用版本、检出或目标文件已变化，请重新预览和授权。', 409)
   }
@@ -267,7 +275,7 @@ export function specEdit(workbench: Workbench, input: unknown) {
   }
   store.saveExtension(recordKind, requestId, record)
   let matching = false
-  try { matching = editBasis(workbench, command).preview.authorization === command.authorization } catch {
+  try { matching = editBasis(workbench, command, scopedVersion).preview.authorization === command.authorization } catch {
     // A failed recheck has not touched the project file.
   }
   store.assertCurrent()
@@ -419,7 +427,8 @@ const proposalBasis = z.object(proposalBasisShape)
 
 const proposalOpTargetShape = { action: z.literal('target'), path: z.string().min(1).max(1024) }
 const proposalOpStartShape = { action: z.literal('start'), path: z.string().min(1).max(1024), baseline: digest }
-const proposalOpCompleteShape = { action: z.literal('complete'), replacement: z.string() }
+const patchShape=z.object({path:z.string().min(1).max(1024),before:z.string().min(1),after:z.string()}).strict()
+const proposalOpCompleteShape = { action: z.literal('complete'), replacement: z.string().optional(), patches:z.array(patchShape).min(1).max(128).optional() }
 const proposalOpFailedShape = { action: z.literal('failed') }
 const proposalOpStatusShape = { action: z.literal('status') }
 const proposalOpPreviewShape = { action: z.literal('preview') }
@@ -468,7 +477,7 @@ function parseProposalRequest(input: unknown) {
       operation = parseSecurityConstraintObject(proposalOpStartShape, rawOp, 'DSH 修改建议启动')
       break
     case 'complete':
-      assertMandatorySecurityConstraints(rawOp, ['replacement'], 'DSH 修改建议完成')
+      if ((rawOp.replacement===undefined)===(rawOp.patches===undefined)) throw conflict('每轮只能提交一种文件建议。')
       operation = parseSecurityConstraintObject(proposalOpCompleteShape, rawOp, 'DSH 修改建议完成')
       break
     case 'failed':
@@ -517,7 +526,7 @@ function sameBasis(stored: ModelRow, incoming: ProposalBasis): boolean {
     && stored.checkoutDigest === incoming.checkoutDigest
 }
 
-function proposalTarget(workbench: Workbench, basis: ProposalBasis, path: string) {
+function fileTarget(workbench: Workbench, basis: ProposalBasis, path: string) {
   const proofText = `YSS proposal baseline ${basis.requestId}`
   const { preview } = editBasis(workbench, {
     specId: basis.specId,
@@ -529,6 +538,113 @@ function proposalTarget(workbench: Workbench, basis: ProposalBasis, path: string
     throw conflict('采用版本或检出已变化，请重新核对目标文件。')
   }
   return { path, before: preview.before, baseline: preview.authorization }
+}
+
+function proposalTarget(w:Workbench,basis:ProposalBasis,selection:string) {
+  const entries=selection.trim().split(/\r?\n/)
+  if(entries.length>12) throw conflict('一轮最多选择 12 份文件。')
+  const paths=new Set<string>()
+  const files=entries.map(line=>{
+    const match=/^(.+?)#L([1-9]\d*)(?:-L?([1-9]\d*))?$/.exec(line)
+    const path=match?.[1]??line
+    const key=path.toLowerCase().normalize('NFC')
+    if(paths.has(key) || /(?:^|\/)(?:dist|node_modules)\//i.test(path) || /\.html?$/i.test(path))
+      throw conflict('请选择互不重复的正文、交互说明或原型源码，不能直接编辑生成结果。')
+    paths.add(key)
+    const target=fileTarget(w,basis,path)
+    let before=target.before
+    if(match) {
+      const lines=before.split('\n')
+      const start=Number(match[2]),end=Number(match[3]??match[2])
+      if(start>end || end>lines.length) throw conflict('选定行号超出文件范围。')
+      before=lines.slice(start-1,end).join('\n')
+    }
+    return {...target,before}
+  })
+  const before=files.length===1?files[0].before:JSON.stringify(files.map(({path,before})=>({path,before})),null,2)
+  if(Buffer.byteLength(before)>192*1024) throw conflict('选入片段超过 192 KiB。可在文件名后加 #L10-L50 仅发送相关行。')
+  const baseline=sha256(JSON.stringify([selection,files.map(f=>f.baseline)]))
+  return {path:selection,before,baseline,files}
+}
+
+type ProposalFile={path:string,authorization:string,requestId:string,afterDigest:string,beforeDigest:string}
+function proposedFiles(w:Workbench,basis:ProposalBasis,prior:ModelRow) {
+  const selected=proposalTarget(w,basis,String(prior.path))
+  if(selected.baseline!==prior.baseline) throw conflict('文件或检出已变化，请重新核对差异。')
+  const patches=z.array(patchShape).parse(prior.patches)
+  if(patches.some(p=>!selected.files.some(f=>f.path===p.path && f.before.includes(p.before)))) throw conflict('修改建议超出了已选文件或片段。')
+  const files:ProposalFile[]=[]
+  for(const {path} of selected.files) {
+    const items=patches.filter(p=>p.path===path)
+    if(!items.length) continue
+    const original=fileTarget(w,basis,path).before
+    const edits=items.map(p=>({...p,start:original.indexOf(p.before)})).sort((a,b)=>b.start-a.start)
+    let text=original, boundary=text.length
+    for(const edit of edits) {
+      if(edit.start<0 || original.indexOf(edit.before,edit.start+1)!==-1 || edit.start+edit.before.length>boundary)
+        throw conflict('建议片段重复、重叠或无法定位。请使用唯一原文。')
+      text=text.slice(0,edit.start)+edit.after+text.slice(edit.start+edit.before.length)
+      boundary=edit.start
+    }
+    const preview=editBasis(w,{specId:basis.specId,path,text,dshSessionId:basis.sessionId}).preview
+    if(preview.before!==original || preview.checkoutDigest!==basis.checkoutDigest || preview.specDigest!==basis.specDigest)
+      throw conflict('核对文件时检出或内容已变化。')
+    files.push({path,authorization:preview.authorization,requestId:'dsh-file-'+sha256(JSON.stringify([basis,path])),
+      beforeDigest:sha256(original),afterDigest:sha256(text)})
+  }
+  const checkout=specCheckout(w,basis.specId)
+  return {files,preview:{authorizedPath:files.map(f=>f.path).join('、'),specDigest:basis.specDigest,checkout:checkout.checkout,
+    authorization:sha256(JSON.stringify([basis,files,patches])),patches}}
+}
+
+// An earlier file in a group can legitimately make the working tree differ from
+// the adopted snapshot. Check the actual adoption and checkout, then each receipt.
+function proposalCheckout(w: Workbench, basis: ProposalBasis) {
+  const spec = w.spec(basis.specId)
+  const current = scopedCheckout(w, basis.specId, basis.specDigest)
+  const ctx = w.specLedgerContext(spec, current.projectRoot)
+  const version = scopeHead(w, spec)?.version ?? ctx.confirmations.at(-1)?.artifactDigest
+  if (version !== basis.specDigest || current.checkoutDigest !== basis.checkoutDigest ||
+      ctx.renameChain.ambiguous || ctx.anomalies.length) throw conflict('原采用版本或工程已变化，请核对原回执。')
+  return current
+}
+
+function finishProposed(w:Workbench,basis:ProposalBasis,prior:ModelRow,authorization:string) {
+  const store=w.store
+  const patches=z.array(patchShape).parse(prior.patches)
+  let record=prior
+  if(prior.status==='proposed') {
+    const {files,preview}=proposedFiles(w,basis,prior)
+    if(preview.authorization!==authorization) throw conflict('整组差异已改变，未写入。')
+    record={...prior,status:'applying',files,authorization}
+    store.saveExtension(proposalKind,basis.requestId,record)
+  }
+  if(record.authorization!==authorization) throw conflict('原建议授权不匹配。')
+  const files=record.files as ProposalFile[]
+  const writes:unknown[]=[]
+  for(const f of files) {
+    const checkout = proposalCheckout(w, basis)
+    const current=readLocal(projectFile(checkout.projectRoot,f.path),limit)
+    const previous=store.extensionById(recordKind,f.requestId)
+    if (previous?.status === 'completed') {
+      if (previous.authorization !== f.authorization || sha256(current) !== f.afterDigest)
+        throw conflict('已写入的文件有后续变化，保留后续编辑。')
+      writes.push(...editHistory(previous).writes.items)
+      continue
+    }
+    if(sha256(current)!==f.beforeDigest) throw conflict('文件在写入期间发生变化，请核对已完成部分。')
+    const original=current.toString('utf8')
+    const edits=patches.filter(p=>p.path===f.path).map(p=>({...p,start:original.indexOf(p.before)})).sort((a,b)=>b.start-a.start)
+    const text=edits.reduce((result,e)=>result.slice(0,e.start)+e.after+result.slice(e.start+e.before.length),original)
+    if(sha256(text)!==f.afterDigest) throw conflict('建议内容与授权不一致。')
+    const result=specEdit(w,{specId:basis.specId,path:f.path,requestId:f.requestId,authorization:f.authorization,
+      text,dshSessionId:basis.sessionId,action:'execute'},basis.specDigest)
+    if(!('writes' in result) || result.status!=='completed') throw conflict('写入中断，请先核实原回执。')
+    writes.push(...result.writes.items)
+  }
+  const completed={...record,updatedAt:new Date().toISOString(),status:'completed'}
+  store.saveExtension(proposalKind,basis.requestId,completed)
+  return {...proposalHistory(completed),writes:{items:writes,truncated:false}}
 }
 
 export function dshProposal(workbench: Workbench, input: unknown) {
@@ -560,7 +676,7 @@ export function dshProposal(workbench: Workbench, input: unknown) {
     for (const other of store.extensionRows(proposalKind)) {
       const otherBasis = other.basis as ModelRow
       if (otherBasis.sessionId === basis.sessionId
-        && (other.status === 'generating' || other.status === 'proposed')
+        && (other.status === 'generating' || other.status === 'proposed' || other.status==='applying')
         && !store.extensionById(recordKind, String(otherBasis.requestId))
         && !store.extensionById('specFileEdit', String(otherBasis.requestId))) {
         throw conflict('该会话已有待核对的修改建议。')
@@ -598,8 +714,29 @@ export function dshProposal(workbench: Workbench, input: unknown) {
     store.saveExtension(proposalKind, basis.requestId, updated)
     return proposalHistory(updated)
   }
-  if (operation.action === 'status') return proposalHistory(prior)
+  if (operation.action === 'status') {
+    let recovery
+    if (prior.status === 'applying') {
+      try {
+        const { projectRoot, specDigest, checkoutDigest } = proposalCheckout(workbench, basis)
+        recovery = { projectRoot, specDigest, checkoutDigest }
+      } catch { /* Keep original file receipts readable after a checkout change. */ }
+    }
+    return { ...proposalHistory(prior), recovery, files: (prior.files as ProposalFile[] | undefined)?.map(f => ({
+      path: f.path, status: store.extensionById(recordKind, f.requestId)?.status ?? 'pending',
+    })) }
+  }
+  if (operation.action==='apply' && prior.status==='completed' && operation.authorization===prior.authorization) return proposalHistory(prior)
+  if (operation.action==='apply' && prior.status==='applying') return finishProposed(workbench,basis,prior,operation.authorization)
+  if (operation.action==='preview' && prior.status==='applying') return {authorization:prior.authorization,
+    patches:prior.patches,authorizedPath:prior.path,specDigest:basis.specDigest,checkout:proposalCheckout(workbench, basis).checkout}
   if (operation.action === 'complete' && prior.status === 'generating') {
+    if(operation.patches) {
+      if(Buffer.byteLength(JSON.stringify(operation.patches))>192*1024) throw conflict('补丁已超过发送范围。')
+      proposedFiles(workbench,basis,{...prior,patches:operation.patches})
+      return save({...prior,patches:operation.patches,status:'proposed'})
+    }
+    if(!operation.replacement || /[\r\n]|#L\d/.test(String(prior.path))) throw conflict('多个文件或局部修改需要逐项核对片段。')
     if (Buffer.byteLength(operation.replacement) > limit || operation.replacement.includes('\0')) {
       throw new WorkbenchError('INVALID_INPUT', '模型建议超过支持的文本范围。')
     }
@@ -609,9 +746,11 @@ export function dshProposal(workbench: Workbench, input: unknown) {
     return save({ ...prior, status: 'failed' })
   }
   if (operation.action === 'cancel' && (prior.status === 'generating' || prior.status === 'proposed')) {
-    return save({ ...prior, status: 'canceled', replacement: null })
+    return save({ ...prior, status: 'canceled', replacement: null, patches:undefined })
   }
   if ((operation.action === 'preview' || operation.action === 'apply') && prior.status === 'proposed') {
+    if(prior.patches) return operation.action==='apply' ? finishProposed(workbench,basis,prior,operation.authorization)
+      : proposedFiles(workbench,basis,prior).preview
     if (typeof prior.replacement !== 'string') {
       throw new WorkbenchError('INVALID_INPUT', '原轮缺少可核对的文本建议。')
     }

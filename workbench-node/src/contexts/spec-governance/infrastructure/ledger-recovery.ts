@@ -53,7 +53,7 @@ function verifyTarget(store: WorkbenchStore, item: PendingLedgerRecord) {
     throw new Error('原问题的账本依据存在冲突，须人工核实。')
   if (event.kind === 'confirm' && ledger.tamperedConfirmSpecPaths.has(event.specPath))
     throw new Error('原确认依据存在冲突，须人工核实。')
-  const all = [...ledger.confirmations, ...ledger.decisions, ...ledger.renames]
+  const all = [...ledger.confirmations, ...ledger.decisions, ...ledger.renames, ...ledger.scopes ?? []]
   if (ledger.tamperedIds.has(item.id) || all.some(e => e.id === item.id && canonicalLedgerJson(e) !== canonicalLedgerJson(event)))
     throw new Error('同一账本事件存在不同内容，须人工核实。')
   const filename = ledgerEventFilename(event)
@@ -131,7 +131,7 @@ function verifiedCompletion(ledger: RepoLedgerSnapshot, done: ModelRow, file: Le
 export function ledgerEvidence(store: WorkbenchStore, spec: ModelRow, ledger: RepoLedgerSnapshot,
   pending: LedgerPendingItem[], confirmations: ModelRow[]) {
   const specId = String(spec.id)
-  const files = new Map([...ledger.confirmations, ...ledger.decisions, ...ledger.renames].map(e => [e.id, e]))
+  const files = new Map([...ledger.confirmations, ...ledger.decisions, ...ledger.renames, ...ledger.scopes ?? []].map(e => [e.id, e]))
   const done = store.extensionRows('specLedgerCompleted', '$.specId', specId)
   const known = new Set([...files.keys(), ...pending.map(p => p.id), ...done.map(d => String(d.id))])
   const local = [...confirmations.filter(c => c.specId === specId), ...store.questionResponses(specId)]
@@ -171,7 +171,7 @@ export function checkedReceipt(store: WorkbenchStore, specId: string, result: Mo
       const root = String(project.rootPath)
       const ledger = cache?.get(root) ?? readRepoLedger(root)
       cache?.set(root, ledger)
-      const file = [...ledger.confirmations, ...ledger.decisions, ...ledger.renames].find(e => e.id === id)
+      const file = [...ledger.confirmations, ...ledger.decisions, ...ledger.renames, ...ledger.scopes ?? []].find(e => e.id === id)
       verified = verifiedCompletion(ledger, done, file, spec)
     } catch { /* the original receipt remains authoritative */ }
   }

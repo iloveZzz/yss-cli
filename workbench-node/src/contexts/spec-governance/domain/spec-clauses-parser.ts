@@ -1,7 +1,8 @@
+import { stripFencesAndComments } from './spec-markdown-lines.js'
 import { sha256 } from '../../../protocol.js'
 
 export type FrSourceKind = 'heading' | 'table' | 'boldParagraph' | 'combinedTable'
-export type AcSourceKind = 'table' | 'combinedTable' | 'heading' | 'list'
+export type AcSourceKind = 'boldParagraph' | 'table' | 'combinedTable' | 'heading' | 'list'
 
 export type ParseWarningKind =
   | 'noStandardIds'
@@ -33,6 +34,7 @@ export interface ParsedAcClause {
   title: string
   summary: string
   rawRowText: string
+  endLine?: number
   normalizedFingerprint: string
   sourceKind: AcSourceKind
   line: number
@@ -53,7 +55,7 @@ export interface ParsedSpecClauses {
 
 const FR_ID_BODY = 'FR(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\\d+'
 const FR_ID_STRICT = new RegExp(`^${FR_ID_BODY}$`)
-const AC_ID_BODY = '(?:AC(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\\d+|AV-AC\\d+)'
+const AC_ID_BODY = '(?:AC(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\\d+[a-z]?|AV-AC\\d+)'
 const AC_ID_STRICT = new RegExp(`^${AC_ID_BODY}$`)
 
 const HEADING_FR_RE = new RegExp(
@@ -80,8 +82,9 @@ const LIST_AC_RE = new RegExp(
 const SUB_CLAUSE_RE = new RegExp(`\\b(${FR_ID_BODY})((?:\\.\\d+)+)\\b`, 'g')
 const OQ_REF_RE = /\b((?:OQ|RQ|CQ|Q|AV-Q|CM-Q|CBC-Q|OPT-Q)(?:-[A-Z0-9]+)*-?\d+)\b/g
 
+const BOLD_AC_RE = new RegExp('^\\*\\*(' + AC_ID_BODY + ')(?:[\\s·:：—–-]+([^*]*))?\\*\\*(.*)$')
 const ACCEPTANCE_SECTION_RE = /(?:验收|acceptance|\bAC\b)/i
-const RESULT_WRITEBACK_SECTION_RE = /(?:实测结果|实测回写|实测验证|实测记录|实测矩阵|闭环实测|补验[\s\S]*实测|验收结果回写|测试回写|运行实测|回写记录)/
+const RESULT_WRITEBACK_SECTION_RE = /(?:对照与闭环边界说明|验收执行记录|验收历史|实测结果|实测回写|实测验证|实测记录|实测矩阵|闭环实测|补验[\s\S]*实测|验收结果回写|测试回写|运行实测|回写记录)/
 const NON_RULE_TABLE_SECTION_RE = /(?:已采纳|决策|澄清|未决|问题|来源|采用版本|依据|确认|非目标|范围与非目标|审查|修订|变更)/
 const RULE_COL_HEADER_RE = /^(?:规则|规则引用|对应规则|覆盖规则|关联规则|关联|关联\s*FR|FR|规则编号|需求编号|对应\s*FR)$/i
 const NON_FR_HEADER_RE = /^(?:题号|问题|OQ|材料|来源|确认事项|类别|角色|状态|阶段|AC|验收)/i
@@ -159,7 +162,7 @@ function splitFrParts(id: string): { prefix: string, num: number, padLen: number
 }
 
 function splitAcParts(id: string): { prefix: string, num: number, padLen: number } | null {
-  const m = /^((?:AC(?:-[A-Z][A-Z0-9]*)*-[A-Z]?|AV-AC))(\d+)$/.exec(id)
+  const m = /^((?:AC(?:-[A-Z][A-Z0-9]*)*-[A-Z]?|AV-AC))(\d+)[a-z]?$/.exec(id)
   if (!m) return null
   return { prefix: m[1]!, num: Number.parseInt(m[2]!, 10), padLen: m[2]!.length }
 }
@@ -376,60 +379,12 @@ export function expandClauseReferences(
   return { frIds: frOut, acIds: acOut, undefinedFrRefs: undefinedFrs, invalidRanges }
 }
 
-interface RawLine {
-  lineNumber: number // 1-based
-  raw: string
-  trimmed: string
-}
-
-function stripFencesAndComments(source: string): RawLine[] {
-  const out: RawLine[] = []
-  let fence: { marker: string, size: number } | undefined
-  let inComment = false
-  const lines = source.split(/\r?\n/)
-
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i]!
-    const trimmedStart = line.trimStart()
-    if (inComment) {
-      const end = line.indexOf('-->')
-      if (end < 0) continue
-      inComment = false
-      line = line.slice(end + 3)
-    }
-    const fenceMatch = /^(?:`{3,}|~{3,})/.exec(trimmedStart)?.[0]
-    if (fenceMatch) {
-      if (fence) {
-        if (fenceMatch[0] === fence.marker && fenceMatch.length >= fence.size && !trimmedStart.slice(fenceMatch.length).trim()) {
-          fence = undefined
-        }
-      } else {
-        fence = { marker: fenceMatch[0]!, size: fenceMatch.length }
-      }
-      continue
-    }
-    if (fence) continue
-
-    const commentStart = line.indexOf('<!--')
-    if (commentStart >= 0) {
-      const commentEnd = line.indexOf('-->', commentStart + 4)
-      if (commentEnd < 0) {
-        inComment = true
-        line = line.slice(0, commentStart)
-      } else {
-        line = line.slice(0, commentStart) + line.slice(commentEnd + 3)
-      }
-    }
-    out.push({ lineNumber: i + 1, raw: line, trimmed: line.trim() })
-  }
-  return out
-}
-
 interface PendingAc {
   id: string
   title: string
   summary: string
   rawRowText: string
+  endLine?: number
   sourceKind: AcSourceKind
   line: number
   sectionHeading: string
@@ -548,7 +503,7 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
       if (inAcceptanceSection && depth <= acceptanceDepth) {
         inAcceptanceSection = false
       }
-      if (ACCEPTANCE_SECTION_RE.test(headingText) && !RESULT_WRITEBACK_SECTION_RE.test(headingText)) {
+      if (!inAcceptanceSection && ACCEPTANCE_SECTION_RE.test(headingText) && !RESULT_WRITEBACK_SECTION_RE.test(headingText)) {
         inAcceptanceSection = true
         acceptanceDepth = depth
       }
@@ -561,7 +516,7 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
         // Collect following body lines until next heading for summary & fingerprint
         const bodyLines: string[] = [trimmed]
         let look = idx + 1
-        while (look < lines.length && !/^#{1,6}\s+/.test(lines[look]!.trimmed)) {
+        while (look < lines.length && !/^#{1,6}\s+/.test(lines[look]!.trimmed) && !BOLD_AC_RE.test(lines[look]!.trimmed) && !LIST_AC_RE.test(lines[look]!.trimmed)) {
           if (lines[look]!.trimmed) {
             captureSubClauses(lines[look]!.trimmed)
             bodyLines.push(lines[look]!.trimmed)
@@ -575,11 +530,11 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
             id,
             title: title || id,
             summary: bodySummary || title || id,
-            rawRowText: rawBlock,
+            rawRowText: rawBlock, endLine: lines[look - 1]!.lineNumber,
             sourceKind: 'heading',
             line: lineNumber,
             sectionHeading: currentH2 || headingText,
-            rawFrRefText: title,
+            rawFrRefText: [title, ...(rawBlock.match(/\bFR(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+/g) ?? [])].join('、'),
             oqRefs: [...new Set([...rawBlock.matchAll(OQ_REF_RE)].map(m => m[1]!))],
           })
           acOrder.push(id)
@@ -589,6 +544,12 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
             line: lineNumber,
             message: `${id} 为非表格标题定义，已按兼容模式纳入并标注来源形态。`,
           })
+        } else if (/补充对照|比较与通过标准|补充条件|验收细则/.test(title)) {
+          const existing = acMap.get(id)!
+          existing.rawRowText += '\n' + rawBlock
+          existing.oqRefs.push(...[...rawBlock.matchAll(OQ_REF_RE)].map(m => m[1]!))
+        } else if (clauseFingerprint(acMap.get(id)!.rawRowText) !== clauseFingerprint(rawBlock)) {
+          warnings.push({ kind: 'duplicateAc', clauseId: id, line: lineNumber, message: id + ' 存在多处不同的定义。' })
         }
         idx = look
         continue
@@ -616,7 +577,12 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
         }
         if (!lines[idx]!.trimmed.startsWith('|')) break
         if (idx + 1 < lines.length && isTableSeparator(lines[idx + 1]!.trimmed)) break
-        const rowItem = lines[idx]!
+        const rowItem = { ...lines[idx]! }
+        // A continuation cell or an indented paragraph belongs to the same definition.
+        while (idx + 1 < lines.length && !inResultWritebackSection &&
+          (/^\|\s*\|/.test(lines[idx + 1]!.trimmed) || /^\s{2,}[^|\s*#-]/.test(lines[idx + 1]!.raw))) {
+          rowItem.trimmed += '\n' + lines[++idx]!.trimmed
+        }
         const cells = splitTableRow(rowItem.trimmed)
         if (!cells || cells.length === 0) {
           idx++
@@ -626,6 +592,9 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
         const firstCell = cleanInlineMarkdown(cells[0] ?? '')
         const restSummary = cells.slice(1).map(c => cleanInlineMarkdown(c)).filter(Boolean).join(' · ')
 
+        if (inResultWritebackSection || /实测结果|验证回写|完成记录|执行结果/.test(headers.join(' '))) { idx++; continue }
+        const key = COMBINED_CELL_RE.exec(firstCell)?.[2] ?? TABLE_AC_CELL_RE.exec(firstCell)?.[1]
+        if (key && acMap.get(key)?.rawRowText === rowItem.trimmed) { idx++; continue }
         // 2a. Combined FR / AC row: "| FR-01 / AC-01 | 规则 | 验收 |"
         const combined = COMBINED_CELL_RE.exec(firstCell)
         if (combined && !inResultWritebackSection) {
@@ -647,7 +616,7 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
               id: acId,
               title: colAc.slice(0, 80) || acId,
               summary: colAc.slice(0, 260),
-              rawRowText: rowItem.trimmed,
+              rawRowText: rowItem.trimmed, endLine: lines[idx]!.lineNumber,
               sourceKind: 'combinedTable',
               line: rowItem.lineNumber,
               sectionHeading: currentH2 || currentSection,
@@ -704,7 +673,7 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
             id: acId,
             title: acTitle || acId,
             summary: acSummary || acTitle || acId,
-            rawRowText: rowItem.trimmed,
+            rawRowText: rowItem.trimmed, endLine: lines[idx]!.lineNumber,
             sourceKind: 'table',
             line: rowItem.lineNumber,
             sectionHeading: currentH2 || currentSection,
@@ -764,22 +733,33 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
     }
 
     // 4. Non-table list AC inside acceptance section (explicitly ignore Markdown task checkboxes `- [ ]` / `- [x]`)
-    if (inAcceptanceSection && !inResultWritebackSection && !/^(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(trimmed)) {
-      const listAc = LIST_AC_RE.exec(trimmed)
+    const boldAc = BOLD_AC_RE.exec(trimmed)
+    if ((inAcceptanceSection || boldAc) && !inResultWritebackSection && !/^(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(trimmed)) {
+      const listAc = boldAc ?? LIST_AC_RE.exec(trimmed)
       if (listAc) {
         const acId = listAc[1]!
-        const tail = cleanInlineMarkdown(listAc[2] ?? '')
+        const parts = [trimmed]
+        while (idx + 1 < lines.length) {
+          const next = lines[idx + 1]!
+          if (!next.trimmed || /^(?:#{1,6}\s|\||\*\*FR-)/.test(next.trimmed) || LIST_AC_RE.test(next.trimmed) ||
+              BOLD_AC_RE.test(next.trimmed) || (!boldAc && /^(?:[-*+]|\d+[.)])\s+/.test(next.trimmed) && !/^\s{2}/.test(next.raw))) break
+          parts.push(next.trimmed)
+          idx++
+        }
+        const rawBlock = parts.join('\n')
+        const tail = cleanInlineMarkdown([listAc[2], listAc[3], ...parts.slice(1)].filter(Boolean).join(' '))
+        if (!tail || /^(?:说明|已完成|实测结果|回写|复验结果)[：:]/.test(tail) || acMap.get(acId)?.rawRowText === rawBlock) { idx++; continue }
         if (!acMap.has(acId)) {
           acMap.set(acId, {
             id: acId,
             title: tail.slice(0, 120) || acId,
             summary: tail.slice(0, 280) || acId,
-            rawRowText: trimmed,
-            sourceKind: 'list',
+            rawRowText: rawBlock, endLine: lines[idx]!.lineNumber,
+            sourceKind: boldAc ? 'boldParagraph' : 'list',
             line: lineNumber,
             sectionHeading: currentH2 || currentSection,
             rawFrRefText: tail,
-            oqRefs: [...new Set([...trimmed.matchAll(OQ_REF_RE)].map(m => m[1]!))],
+            oqRefs: [...new Set([...rawBlock.matchAll(OQ_REF_RE)].map(m => m[1]!))],
           })
           acOrder.push(acId)
           warnings.push({
@@ -828,7 +808,8 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
   // Expand FR references for each AC and emit warnings
   const acs: ParsedAcClause[] = acOrder.map(id => {
     const raw = acMap.get(id)!
-    const expanded = expandClauseReferences(raw.rawFrRefText, frOrder, [])
+    const references = raw.rawFrRefText || (raw.rawRowText.match(/\bFR(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+/g) ?? []).join('、')
+    const expanded = expandClauseReferences(references, frOrder, [])
     for (const undef of expanded.undefinedFrRefs) {
       warnings.push({
         kind: 'undefinedFrRef',
@@ -852,7 +833,7 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
       id: raw.id,
       title: raw.title,
       summary: raw.summary,
-      rawRowText: raw.rawRowText,
+      rawRowText: raw.rawRowText, endLine: raw.endLine ?? raw.line,
       normalizedFingerprint: clauseFingerprint(raw.rawRowText),
       sourceKind: raw.sourceKind,
       line: raw.line,

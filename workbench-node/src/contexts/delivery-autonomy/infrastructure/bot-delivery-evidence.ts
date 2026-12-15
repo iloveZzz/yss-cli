@@ -1,3 +1,4 @@
+import { parseSpecClauses } from '../../spec-governance/index.js'
 import { z } from 'zod'
 import { sha256, WorkbenchError } from '../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
@@ -51,72 +52,17 @@ function hasMarkedSuffix(line: string, words: readonly string[]): boolean {
   return false
 }
 
-/**
- * Extract `AC-*` acceptance declarations from Spec Markdown text, preserving declaration order and flags.
- */
+export function acceptanceItem(id: string, text: string): DeliveryAcceptanceItem {
+  const independentReview = hasMarkedSuffix(text, INDEPENDENT_MARKERS)
+  const mandatory = independentReview || hasMarkedSuffix(text, MANDATORY_MARKERS)
+  return { id, text, mandatory, independentReview }
+}
+
 export function parseSpecAcceptanceItems(markdown: string): DeliveryAcceptanceItem[] {
-  const withoutComments = markdown.replace(/<!--[\s\S]*?-->/g, '')
-  const lines = withoutComments.split(/\r?\n/)
-  const byId = new Map<string, DeliveryAcceptanceItem>()
-  const acRegex = /^(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|\|\s*)?(?:\*\*|`)?\b(AC-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)\b/
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const rawLine = lines[i]
-    const trimmed = rawLine.trim()
-    if (!trimmed) continue
-
-    const match = trimmed.match(acRegex)
-    if (!match?.[1]) continue
-    const id = match[1].toUpperCase()
-    if (byId.has(id)) continue
-
-    let body = ''
-    if (trimmed.startsWith('|')) {
-      const cells = trimmed
-        .split('|')
-        .map(c => c.trim())
-        .filter((cell, idx, arr) => !(idx === 0 && cell === '') && !(idx === arr.length - 1 && cell === ''))
-      if (cells.length >= 2 && /^AC-/i.test(cells[0].replace(/[*`]/g, ''))) {
-        body = cells.slice(1).join(' | ')
-      } else {
-        body = cells.filter(c => !/^[-:]+$/.test(c)).join(' | ')
-      }
-    } else if (/^#{1,6}\s+/.test(trimmed)) {
-      const headingText = trimmed.replace(/^#{1,6}\s+/, '').trim()
-      const nextLines: string[] = []
-      for (let j = i + 1; j < lines.length; j += 1) {
-        const sub = lines[j].trim()
-        if (!sub) {
-          if (nextLines.length > 0) break
-          continue
-        }
-        if (/^#{1,6}\s+/.test(sub) || acRegex.test(sub)) break
-        nextLines.push(sub)
-        if (nextLines.length >= 6) break
-      }
-      body = [headingText, ...nextLines].join(' ')
-    } else {
-      body = trimmed
-        .replace(/^[-*+]\s+/, '')
-        .replace(/^\d+[.)]\s+/, '')
-        .replace(/^(?:\[[ xX]\]\s+)?/, '')
-        .replace(/\*\*/g, '')
-        .trim()
-    }
-
-    const combined = `${trimmed}\n${body}`
-    const independentReview = hasMarkedSuffix(combined, INDEPENDENT_MARKERS)
-    const mandatory = independentReview || hasMarkedSuffix(combined, MANDATORY_MARKERS)
-    const cleanText = body.replace(new RegExp(`^\\s*${id}\\s*[:：\\-—]?\\s*`, 'i'), '').trim() || trimmed
-    byId.set(id, {
-      id,
-      text: cleanText,
-      mandatory,
-      independentReview,
-    })
-  }
-
-  return Array.from(byId.values())
+  const { acs, warnings } = parseSpecClauses(markdown)
+  const duplicate = warnings.find(row => row.kind === 'duplicateAc')
+  if (duplicate) throw new WorkbenchError('CONFLICT', duplicate.message, 409)
+  return acs.map(ac => acceptanceItem(ac.id, ac.rawRowText))
 }
 
 /** Validate and encode an operator or CI evidence basis payload bound to a frozen revision digest. */

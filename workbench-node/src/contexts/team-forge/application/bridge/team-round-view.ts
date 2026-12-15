@@ -2,6 +2,7 @@ export interface TeamRoundGoalItem {
   id: string
   step: string
   rule: string
+  paths?: string[]
   required: boolean
   manual: boolean
   originalRequired: boolean
@@ -39,7 +40,7 @@ export interface TeamRoundReportView {
       patchArtifact?: { digest?: string, kind: string, name: string, byteLength: number, restricted?: boolean }
       logArtifacts?: Array<{ digest?: string, kind: string, name: string, byteLength: number, restricted?: boolean }>
     }
-    evidence?: Array<{ item: string, result: string }>
+    evidence?: Array<{ item: string, result: string, check: string }>
   }
 }
 
@@ -70,6 +71,7 @@ export interface TeamRoundView {
     goalVersion: string
     specDigest?: string
     candidate: string
+    items?: string[]
   }>
   versions?: Array<TeamRoundView['goal']>
   outcomes: Array<{ kind: string, reason: string, at: string }>
@@ -87,6 +89,7 @@ export interface TeamRoundView {
     items: Array<TeamRoundGoalItem & {
       state: string
       passed: boolean
+      independentFrom?: string[]
       returnedHasNewEvidence?: boolean
       itemVersion: string
       decision?: { actor: string, at: string, input: { decision: string, reason: string } }

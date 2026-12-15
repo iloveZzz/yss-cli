@@ -424,7 +424,7 @@ export class ProgressPilot {
           }
         }
       }
-      result = teamFacts(read.value, read.readAt, previous, selected)
+      result = teamFacts(read.value, read.readAt, previous, selected, read)
       if (comparisonProblem) result.facts.comparisonProblem = comparisonProblem
       if (result.team) result.team.account = read.accountId
     } else if (localId && view.readOnly) {

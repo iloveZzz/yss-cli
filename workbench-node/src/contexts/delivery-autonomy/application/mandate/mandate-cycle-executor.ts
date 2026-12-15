@@ -13,7 +13,7 @@ import {
   terminateProcessGroup,
   type StoredQueueItem,
 } from '../../infrastructure/unified-queue.js'
-import type { StoredFrozenSnapshot } from '../bot-delivery-types.js'
+import type { DeliveryWindow, StoredFrozenSnapshot } from '../bot-delivery-types.js'
 import {
   asMandate,
   BOT_MANDATE_KIND,
@@ -24,6 +24,7 @@ import {
 import { handlePostFreezeReview } from './mandate-auto-review.js'
 import {
   assertCapabilitiesReady,
+  belongsToMandate,
   detectRuntimeDrift,
   evaluateVerifierOutcome,
   getMandateRecord,
@@ -66,6 +67,10 @@ async function executeMandateQueueDispatch(
 ): Promise<void> {
   const loaded = getMandateRecord(ctx, mandateId)
   const { mandate, cycle } = loaded
+  if (!belongsToMandate(queueItem, mandate)) {
+    ctx.queue.transitionInternal(queueItem.id, 'terminated', { pauseReason: '原队列与委托修订不一致，禁止继续。' })
+    return
+  }
   if (mandate.status !== 'queued' && mandate.status !== 'running') {
     return
   }
@@ -218,8 +223,9 @@ async function runSelfDriveLoop(
     }
 
     // Drift check before each sub-turn.
+    let window: DeliveryWindow | undefined
     try {
-      await ctx.delivery.verifySpecUnchanged(mandate.deliveryId, mandate)
+      window = await ctx.delivery.verifySpecUnchanged(mandate.deliveryId, mandate)
     } catch (error) {
       await suspendMandate(
         ctx,
@@ -281,6 +287,7 @@ async function runSelfDriveLoop(
       controller,
       allLockedVerifiers,
       feedbackNote: nextFeedbackNote,
+      window,
     })
     nextFeedbackNote = null
 
@@ -322,6 +329,7 @@ async function runSelfDriveLoop(
           passingForLatest.set(rec.verifierId, rec.id)
           failedForLatest.delete(rec.verifierId)
         } else {
+          passingForLatest.delete(rec.verifierId)
           failedForLatest.set(rec.verifierId, rec)
         }
       }
@@ -370,6 +378,15 @@ async function runSelfDriveLoop(
         return
       }
 
+      try {
+        await ctx.delivery.verifySpecUnchanged(mandate.deliveryId, mandate)
+        if (controller.signal.aborted || getMandateRecord(ctx, mandate.id).mandate.status !== 'running') return
+      } catch (error) {
+        await suspendMandate(ctx, mandate, cycle, candidate, queueItem.id,
+          ctx.delivery.getTaskRecord(mandate.deliveryId).task.teamBinding?.mode === 'teamBound' ? 'team_goal_drifted' : 'external_drift',
+          error instanceof Error ? error.message : '补跑验证的原委托无法核实。')
+        return
+      }
       const backfillStart = Date.now()
       let cred: StoredVerifierCredential
       try {
@@ -454,21 +471,16 @@ async function runSelfDriveLoop(
     }
 
     // All required verifiers PASSED against the exact same latestTreeDigest -> run pre-freeze audit & auto-freeze (FR-04.1)!
-    const nativeCredentials = mandate.verifiers.required.map((v) => {
-      const credId = passingForLatest.get(v.id)!
-      const { credential, logText } = ctx.verifiers.getCredential(credId)
-      return {
-        id: credential.id,
-        verifierId: credential.verifierId,
-        verifierName: credential.verifierName,
-        logText,
-        durationMs: credential.durationMs,
-        argv: credential.argv,
-      }
-    })
-
     let frozen: StoredFrozenSnapshot
     try {
+      const nativeCredentials = mandate.verifiers.required.map(v => {
+        const result = ctx.verifiers.getCredential(passingForLatest.get(v.id)!)
+        if (result.credential.verifierId !== v.id || result.credential.verifierConfigDigest !== v.configDigest ||
+            result.credential.filterTarget || (result.credential.measurements?.length && !v.reportsAcceptance)) {
+          throw new WorkbenchError('CONFLICT', '验证动作与委托锁定的配置不一致。', 409)
+        }
+        return result
+      })
       const committed = await ctx.delivery.commitMandateFreeze({
         deliveryId: mandate.deliveryId,
         mandateId: mandate.id,

@@ -1,3 +1,4 @@
+import { checkIsolatedPath, continuationNote } from './delivery-continuity.js'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -28,6 +29,7 @@ import { pathCoveredBy } from '../bot-mandate-types.js'
 import {
   defaultIsRepoFactExplicitlyAuthorized,
   defaultParseAssistantOptions,
+  assertDeliveryTaskVersion,
   loadDeliveryJob,
   loadDeliveryTask,
   verifySpecSourceUnchanged,
@@ -137,6 +139,7 @@ export async function sendDeliveryRound(
         409,
       )
     }
+    if (task.teamBinding?.mode === 'teamBound') await verifySpecSourceUnchanged(ctx, task)
     if (loadDeliveryTask(ctx, task.id).version !== admissionVersion) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '派发核对期间原任务已更新，请重新读取。', 409)
     }
@@ -256,8 +259,9 @@ async function executeDeliveryAttempt(
   let observedHostCompacted = false
 
   try {
+    let note = ''
     if (task.teamBinding?.mode === 'teamBound') {
-      await verifySpecSourceUnchanged(ctx, task)
+      note = continuationNote(await verifySpecSourceUnchanged(ctx, task))
       if (signal.aborted || attempt.stopRequested || task.status !== 'running') {
         throw new WorkbenchError('CONFLICT', '任务已要求停写，禁止开始执行。', 409)
       }
@@ -312,8 +316,15 @@ async function executeDeliveryAttempt(
     editServer = await startEditServer({
       root: editRoot,
       readOnly: !attempt.input.edit,
-      beforeWrite: task.teamBinding?.mode !== 'teamBound' ? undefined : async () => {
-        await verifySpecSourceUnchanged(ctx, task)
+      beforeWrite: async change => {
+        const window = await verifySpecSourceUnchanged(ctx, task)
+        if (window?.paths) {
+          await checkIsolatedPath(candidate!, window.paths, change)
+          if (JSON.stringify(window) !== JSON.stringify(await verifySpecSourceUnchanged(ctx, task))) {
+            throw new WorkbenchError('CONFLICT', '续办范围已变化，请按当前范围重试。', 409)
+          }
+          assertDeliveryTaskVersion(ctx, task)
+        }
         if (signal.aborted || attempt.stopRequested || task.status !== 'running') {
           throw new WorkbenchError('CONFLICT', '原任务已停写。', 409)
         }
@@ -462,7 +473,7 @@ async function executeDeliveryAttempt(
       sessionId: preparedSession?.sessionId ?? null,
       sessionFile: preparedSession?.sessionFile ?? null,
       sessionRef: preparedSession?.sessionRef ?? null,
-      prompt: attempt.prompt,
+      prompt: note ? [note, attempt.prompt, note].join('\n\n') : attempt.prompt,
       model: attempt.model,
       thinkingLevel: attempt.thinkingLevel,
       readOnly: !attempt.input.edit,

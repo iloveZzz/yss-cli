@@ -116,6 +116,7 @@ impl Command {
                 Some(WorkbenchCommand::StorageDowngradeDelete) => {
                     "workbench.storage-downgrade-delete"
                 }
+                Some(WorkbenchCommand::SpecChange { .. }) => "workbench.spec-change",
                 Some(WorkbenchCommand::SpecEdit { .. }) => "workbench.spec-edit",
                 Some(WorkbenchCommand::SpecEditResolve { .. }) => "workbench.spec-edit-resolve",
                 Some(WorkbenchCommand::SpecReview { .. }) => "workbench.spec-review",
@@ -362,6 +363,20 @@ pub enum WorkbenchCommand {
     SpecSource {
         #[command(flatten)]
         selector: WorkbenchSpecSelector,
+    },
+    #[command(
+        about = "按已决定的业务范围预览、采用或查询规格调整",
+        after_help = "status 返回当前条款与基线，带 --operation-id 查询本人回执。preview 和 apply 从标准输入读取局部变更 JSON，重试可传 operationId 与 resume=true。"
+    )]
+    SpecChange {
+        #[arg(value_parser = ["status", "preview", "apply"])]
+        action: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
+        #[arg(long)]
+        operation_id: Option<String>,
+        #[arg(long, requires = "operation_id", help = "查询团队变更声明的实际回执")]
+        team: bool,
     },
     #[command(
         about = "预览或执行一个 Spec 授权范围内的单文件文本编辑",
@@ -1041,7 +1056,7 @@ pub struct WorkbenchQueryArgs {
     pub statuses: Vec<crate::workbench::model::Status>,
     #[arg(long = "content-status", value_enum)]
     pub content_statuses: Vec<crate::workbench::model::ContentStatus>,
-    #[arg(long="reminder",value_parser=["decision","research","overdue","writeback","ready"])]
+    #[arg(long="reminder",value_parser=["decision","research","overdue","writeback","ready","signoff"])]
     pub reminder_kinds: Vec<String>,
     #[arg(long)]
     pub needs_reconfirmation: bool,

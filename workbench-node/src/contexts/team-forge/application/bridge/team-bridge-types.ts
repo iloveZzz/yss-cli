@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type {
   DeliveryHandoffOrigin,
   DeliveryTeamBinding,
+  DeliveryWindow,
   draftSchema,
   StoredDeliveryTask,
   StoredFrozenChange,
@@ -25,6 +26,7 @@ export interface TeamSpecDetailView {
 }
 
 export interface TeamConsistencyResult {
+  window?: DeliveryWindow
   ok: boolean
   offline?: boolean
   canRebind: boolean
@@ -122,7 +124,8 @@ export interface TeamBridgeDeliveryPort {
 
 export interface TeamBridgeDeliveryServicePort {
   listActiveTeamCandidatesForSpec(specId: string): ActiveDeliveryCandidate[]
-  readBoundSpec(task: StoredDeliveryTask): string
+  readBoundSpec(task: StoredDeliveryTask, items?: readonly string[]): string
+  verifyFrozenInputs(task: StoredDeliveryTask, snapshot: StoredFrozenSnapshot): void
   getTaskRecord(deliveryId: string): { task: StoredDeliveryTask }
   source(specId: string): Promise<{ source: { version: string }, items: Array<{ id: string }> }>
   createHandoffTask(params: {

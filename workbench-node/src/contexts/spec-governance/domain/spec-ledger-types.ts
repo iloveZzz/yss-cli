@@ -74,10 +74,28 @@ export const ledgerRenameEvent = z.object({
   message: '更名事件的原路径与新路径不能相同。',
 })
 
+// A scope is a set of hashes, never a copy of the working document or a private discussion.
+const scopePart = z.object({
+  id: identifier, kind: z.enum(['fr','ac']), source: digest.optional(), hash: digest, condition: digest.optional(), inherited: z.literal(true).optional(), bytes: z.int().nonnegative().max(2097152),
+  refs: z.array(identifier).max(500), line: z.int().positive(),
+  materials: z.array(digest).max(500),
+}).strict()
+export const ledgerScopeEvent = z.object({
+  schemaVersion: z.literal(1), kind: z.literal('adoptScope'), id: identifier, specPath: safeRelativePath,
+  parent: digest.nullable(), actor: z.string().min(1).max(200), createdAt: z.iso.datetime(),
+  decision: identifier, operation: identifier, group: identifier, version: digest, requestHash: digest,
+  exclusions: z.array(z.object({id:identifier, reason:z.string().min(1).max(500)}).strict()).max(500),
+  parts: z.array(scopePart).min(1).max(5000),
+  materials: z.array(z.object({ key: digest, path: safeRelativePath, sha256: digest, size: z.int().nonnegative(),
+    build: digest.optional(), inputs: z.array(z.object({ path: safeRelativePath, sha256: digest }).strict()).max(500),
+  }).strict()).max(500),
+}).strict()
+export type LedgerScopeEvent = z.infer<typeof ledgerScopeEvent>
+
 export const ledgerEventSchema = z.discriminatedUnion('kind', [
   ledgerConfirmEvent,
   ledgerQuestionDecisionEvent,
-  ledgerRenameEvent,
+  ledgerRenameEvent, ledgerScopeEvent,
 ])
 
 export type LedgerFileEntry = z.infer<typeof ledgerFileEntry>

@@ -110,6 +110,7 @@ export interface SharedHttpContext {
 
 /** Scoped route context for `spec-governance` routes (projects-specs, spec-portfolio-analysis, progress-pilot). */
 export interface SpecRoutesContext extends SharedHttpContext {
+  refreshProjection():number
   readonly teamBridge: BotTeamBridgeService
   readonly deliveryRepo: DeliveryRepository
   readonly workbench: Workbench
@@ -171,6 +172,8 @@ export interface DeliveryRoutesContext extends SharedHttpContext {
 
 /** Scoped route context for `team-forge` & wiki routes (team, wiki-forge). */
 export interface TeamRoutesContext extends SharedHttpContext {
+  readonly specReads: SpecReadModel
+  refreshProjection():number
   readonly workbench: Workbench
   readonly teamBridge: BotTeamBridgeService
   readonly teamForgeRepo: TeamForgeRepository

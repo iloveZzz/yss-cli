@@ -2,9 +2,11 @@ import { existsSync } from 'node:fs'
 import {
   asDeliveryTask,
   asMandate,
+  frozenDigest,
   type DeliveryReturnedOrigin,
   type DeliveryScope,
   type StoredDeliveryTask,
+  type StoredEvidence,
   type StoredFrozenSnapshot,
 } from '../../../delivery-autonomy/index.js'
 import { inspectCandidateAudit, type DeliveryCandidate } from '../../../execution-sandbox/index.js'
@@ -55,7 +57,8 @@ export function loadFrozenAndCandidate(
   if (!snapshot) throw new WorkbenchError('RECOVERY_REQUIRED', '冻结版本快照记录缺失。', 409)
   const scope = task.scopes.find(s => s.revision === ref.revision)
   if (!scope || snapshot.deliveryId !== task.id || snapshot.version.id !== fid ||
-      snapshot.version.revision !== ref.revision || snapshot.version.digest !== ref.digest) {
+      snapshot.version.revision !== ref.revision || snapshot.version.digest !== ref.digest ||
+      (ref.format === 2 && (snapshot.version.format !== 2 || frozenDigest(snapshot) !== ref.digest))) {
     throw new WorkbenchError('RECOVERY_REQUIRED', '冻结快照与原任务修订不一致。', 409)
   }
   const candidate = deliveryPort.findDeliveryCandidate(scope.candidateKey)
@@ -67,21 +70,67 @@ function verifyFrozenBinding(task: StoredDeliveryTask, snapshot: StoredFrozenSna
   if (!binding?.bindingId || binding.mode !== 'teamBound' ||
       ['exitedReadOnly', 'ended', 'draftOffline'].includes(binding.bindingState ?? '') ||
       ['stopPending', 'canceling', 'canceled', 'passed'].includes(task.status) ||
+      task.scopes.at(-1)?.revision !== snapshot.version.revision || task.freezes.at(-1)?.id !== snapshot.version.id ||
       (snapshot.teamBindingId ? snapshot.teamBindingId !== binding.bindingId :
         !binding.boundAt || snapshot.version.createdAt < binding.boundAt)) {
     throw new WorkbenchError('CONFLICT', '原作业已停写、结束或重绑，不能用新绑定上报旧候选。', 409)
   }
 }
 
+// A single report carries one observation per item. Preserve all operations of the
+// same measured kind and environment. A later success cannot hide an observed failure.
+function measurement(rows: StoredEvidence[], itemId: string, readable: Set<string>) {
+  const candidates = rows.filter(row => row.input.itemId === itemId &&
+    (row.input.outcome === 'failed' || (row.input.outcome === 'passed' && row.input.kind && readable.has(row.id))))
+  const latest = candidates.findLast(row => row.input.outcome === 'failed') ?? candidates.at(-1)
+  if (!latest) return
+  const matching = candidates.filter(row => row.input.outcome === latest.input.outcome &&
+    row.input.kind === latest.input.kind && row.input.environment === latest.input.environment)
+  const ops = [...new Map(matching.map(row => [row.input.method, row])).values()]
+  const check = ops.map(row => row.input.method).join('\n')
+  const observation = ops.map(row => row.input.observation).join('\n')
+  if (check.length > 4000 || observation.length > 4000) {
+    throw new WorkbenchError('CONFLICT', itemId + ' 的逐项操作或结果超过团队上报长度，须核对原件，不能截断。', 409)
+  }
+  return { latest, ops, check, observation }
+}
+
 /** Also runs when a saved report is retried outside the original Bot screen. */
 export function verifyPendingDelivery(ctx: TeamReportDraftContext, row: Pending, accountId: string): void {
   if (!row.deliveryId || !row.frozenId) throw new WorkbenchError('CONFLICT', '无法核对原 Bot 报告来源。', 409)
   const { task } = ctx.delivery.getTaskRecord(row.deliveryId)
-  const { snapshot } = loadFrozenAndCandidate(ctx.deliveryPort, task, row.frozenId)
+  const { snapshot, candidate, scope } = loadFrozenAndCandidate(ctx.deliveryPort, task, row.frozenId)
   verifyFrozenBinding(task, snapshot)
+  if (!candidate || candidate.deliveryId !== task.id || candidate.key !== scope.candidateKey ||
+      candidate.revision !== scope.revision || candidate.gitRoot !== scope.implement.checkout.gitRoot ||
+      candidate.prefix !== scope.implement.checkout.prefix || candidate.baseHead !== snapshot.baseline) {
+    throw new WorkbenchError('CONFLICT', '无法核对原隔离候选和冻结基线，暂缓上送。', 409)
+  }
   const binding = task.teamBinding!
   const { action } = row
   const artifact = action.deliveryArtifact
+  ctx.delivery.verifyFrozenInputs(task, snapshot)
+  const reportedItems = action.items ?? binding.lockedItemIds
+  const frozenItems = snapshot.itemIds ?? binding.lockedItemIds
+  if (!reportedItems || !frozenItems || reportedItems.length !== frozenItems.length ||
+      reportedItems.some(id => !frozenItems.includes(id)) ||
+      (action.basis && (snapshot.version.format !== 2 || !snapshot.inputs || action.basis.repository !== binding.repository || action.basis.version !== snapshot.version.digest ||
+        action.basis.component !== snapshot.component || fingerprint(action.basis.inputs) !== fingerprint(snapshot.inputs ?? [])))) {
+    throw new WorkbenchError('CONFLICT', '原报告与实际受测交付版本、上游输入或冻结范围不一致。', 409)
+  }
+  if (action.basis) {
+    const rows = task.evidences.filter(entry => entry.frozenId === row.frozenId && entry.revision === snapshot.version.revision)
+    const readable = new Set(rows.filter(entry => ctx.deliveryPort.readEvidenceBasisText(entry.id, snapshot.version)).map(entry => entry.id))
+    for (const entry of action.evidence) {
+      const measured = measurement(rows, entry.item, readable)
+      if (!measured || (measured.latest.input.kind ?? 'actual') !== entry.kind ||
+          measured.check !== entry.check || measured.observation !== entry.observation ||
+          measured.latest.input.environment !== entry.environment ||
+          (measured.latest.input.outcome === 'passed' ? 'pass' : 'fail') !== entry.result) {
+        throw new WorkbenchError('CONFLICT', '待上送凭证与原操作、结果或实际受测环境不符。', 409)
+      }
+    }
+  }
   if (binding.accountId !== accountId || binding.teamSpecId !== row.specId || binding.projectId !== action.projectId ||
       binding.roundId !== action.roundId || binding.stepId !== action.step || binding.goalVersion !== action.goalVersion ||
       binding.bindingId !== action.bindingId || binding.roundCandidate !== action.candidate ||
@@ -90,7 +139,7 @@ export function verifyPendingDelivery(ctx: TeamReportDraftContext, row: Pending,
         artifact.baselineHead !== snapshot.baseline || artifact.losslessTreeOid !== snapshot.losslessTreeOid))) {
     throw new WorkbenchError('CONFLICT', '当前账号、原作业或冻结候选与待上送报告不一致。', 409)
   }
-  ctx.delivery.readBoundSpec(task)
+  ctx.delivery.readBoundSpec(task, frozenItems)
 }
 
 /**
@@ -124,7 +173,7 @@ export async function previewTeamReportDraft(
   const excludedSet = new Set(options.excludedLogIds ?? [])
 
   // 1. Check lossless frozen patch (ZERO byte alteration!)
-  let worktreeDrifted = false
+  let worktreeDrifted = true
   if (candidate && existsSync(candidate.worktree) && snapshot.worktreeDigest) {
     try {
       const audit = await inspectCandidateAudit(candidate, {
@@ -133,7 +182,7 @@ export async function previewTeamReportDraft(
       })
       worktreeDrifted = audit.worktreeDigest !== snapshot.worktreeDigest
     } catch {
-      worktreeDrifted = false
+      worktreeDrifted = true
     }
   }
 
@@ -176,6 +225,7 @@ export async function previewTeamReportDraft(
   const logPreviews: ManagedArtifactPreview[] = []
   const logBlobs = new Map<string, { ref: ManagedArtifactRef, bytes: Uint8Array, evidenceId: string, itemId: string }>()
   const evidenceExternalUrl = new Map<string, string>()
+  const readable = new Set<string>()
 
   for (const ev of frozenEvidences) {
     const basisData = ctx.deliveryPort.readEvidenceBasisText(ev.id, {
@@ -188,6 +238,7 @@ export async function previewTeamReportDraft(
     const extUrl = isHttpUrl(rawRef)
     if (extUrl) evidenceExternalUrl.set(ev.id, extUrl)
     if (!basisText) continue
+    readable.add(ev.id)
 
     const { text: relativized, replacements } = relativizeLogText(basisText, {
       projectRoot,
@@ -255,40 +306,45 @@ export async function previewTeamReportDraft(
     teamRound?.versions?.find(row => row.version === binding.goalVersion)
   const roundItemsMap = new Map((originalGoal?.value.items ?? []).filter(item => item.step === binding.stepId)
     .map(item => [item.id, item]))
-  const stepItemIds = binding.lockedItemIds?.length ? binding.lockedItemIds : scope.items.map(i => i.id)
+  const stepItemIds = snapshot.itemIds ?? binding.lockedItemIds ?? scope.items.map(i => i.id)
   const items: TeamReportDraftPreview['items'] = []
 
   for (const itemId of stepItemIds) {
     const roundItem = roundItemsMap.get(itemId)
-    const latestEv = frozenEvidences.findLast(e => e.input.itemId === itemId && (e.input.outcome === 'passed' || e.input.outcome === 'failed'))
+    const measured = measurement(frozenEvidences, itemId, readable)
+    const latestEv = measured?.latest
     const attachedDigests: string[] = []
-    if (includePatch && patchLosslessAvailable && patchDigest && !patchOversize && (patchScan?.clean ?? false)) {
-      attachedDigests.push(patchDigest)
-    }
-    if (latestEv) {
-      const logEntry = logBlobs.get(latestEv.id)
-      const logPrev = logPreviews.find(l => l.id === latestEv.id)
+    for (const op of measured?.ops ?? []) {
+      const logEntry = logBlobs.get(op.id)
+      const logPrev = logPreviews.find(l => l.id === op.id)
       if (logEntry && logPrev && !logPrev.oversize && logPrev.findings.length === 0) {
         attachedDigests.push(logEntry.ref.digest)
       }
     }
     const originalUrl = latestEv ? evidenceExternalUrl.get(latestEv.id) : undefined
     const originalRequired = Boolean(roundItem?.originalRequired)
-    // Note: if the item requires an original AND has an excluded log / no patch / no external URL, warn explicitly.
-    const missingOriginalWarning = originalRequired && attachedDigests.length === 0 && !originalUrl
+    const missingOriginalWarning = originalRequired && !originalUrl &&
+      (!measured || measured.ops.length !== attachedDigests.length)
+    if (missingOriginalWarning) attachedDigests.length = 0
 
     // A new pass cannot silently resolve failures that this repair did not address.
     const returned = task.returnedOrigin
-    const unresolvedFails = teamRound?.goal.version === binding.goalVersion && latestEv?.input.outcome === 'passed' &&
+    const replayed = (reportId?: string) => {
+      const original = teamRound?.reports.findLast(report => (!reportId || report.id === reportId) &&
+        report.input.evidence?.some(row => row.item === itemId))?.input.evidence?.find(row => row.item === itemId)
+      return !!original?.check && measured?.check.includes(original.check)
+    }
+    const passed = latestEv?.input.outcome === 'passed' && latestEv.input.kind === roundItem?.evidenceKind && !missingOriginalWarning
+    const unresolvedFails = teamRound?.goal.version === binding.goalVersion && passed &&
       returned && returned.roundId === binding.roundId &&
       returned.stepId === binding.stepId && returned.itemIds.includes(itemId)
       ? (teamRound?.progress.items.find(item => item.id === itemId && item.step === binding.stepId)?.evidence ?? [])
-          .filter(entry => entry.result === 'fail' && returned.resolvesReportIds.includes(entry.reportId))
+          .filter(entry => entry.result === 'fail' && returned.resolvesReportIds.includes(entry.reportId) && replayed(entry.reportId))
           .map(entry => entry.reportId)
       : []
 
     const decision = teamRound?.decisions.findLast(row => row.input.item === itemId)
-    if (teamRound?.goal.version === binding.goalVersion && latestEv?.input.outcome === 'passed' &&
+    if (teamRound?.goal.version === binding.goalVersion && passed && replayed() &&
         decision?.input.decision === 'return' && returned?.roundId === binding.roundId && returned?.stepId === binding.stepId &&
         returned?.reasons.some(reason => reason.itemId === itemId && reason.at === decision.at &&
           reason.actor === decision.actor && reason.reason === decision.input.reason)) {
@@ -297,20 +353,26 @@ export async function previewTeamReportDraft(
     items.push({
       itemId,
       outcome: latestEv ? (latestEv.input.outcome === 'passed' ? 'pass' : 'fail') : 'missing',
-      evidenceKind: roundItem?.evidenceKind ?? 'actual',
+      evidenceKind: latestEv?.input.kind ?? 'actual',
       originalRequired,
       missingOriginalWarning,
       managedArtifacts: attachedDigests,
       ...(originalUrl ? { originalUrl } : {}),
       resolves: unresolvedFails,
-      check: latestEv?.input.method || 'Bot 冻结与验证核对',
-      observation: latestEv?.input.observation || '尚无当前冻结版本的验证记录',
+      check: measured?.check || '缺少当前条目的实测操作',
+      observation: measured?.observation || '当前冻结版本尚无可核实的逐项结果与原件',
       environment: latestEv?.input.environment,
-      reference: `frozen:${frozenId}:${snapshot.version.digest.slice(0, 12)}`,
+      reference: `frozen:${frozenId}:${snapshot.version.digest}:${latestEv?.id ?? 'missing'}`,
     })
   }
 
   const blockingReasons: string[] = []
+  for (const item of items) {
+    const text = [item.check, item.observation, item.environment].join('\n')
+    if (scanManagedContent('evidence.txt', Buffer.from(text, 'utf8')).findings.length) {
+      blockingReasons.push(item.itemId + ' 的实测操作、结果或环境包含敏感凭据，请先核对原件。')
+    }
+  }
   if (includePatch) {
     if (!patchLosslessAvailable) {
       blockingReasons.push('当前冻结版本仅含旧版摘要，缺少无损 .patch 与 losslessTreeOid，禁止上传受控 .patch 原件（请取消勾选改为仅报摘要或附外部 MR/CI 链接）。')
@@ -454,6 +516,7 @@ export async function submitTeamReportDraft(
     }))
 
   const summary = input.summary || `Bot 交付 ${task.id} 冻结版本 ${frozenId.slice(0, 8)} 上报（${files.length} 个文件变更）`
+  const environments = new Set(evidence.map(row => row.environment).filter(Boolean))
   const action: ReportInput = {
     kind: 'report',
     operationId: '',
@@ -463,6 +526,12 @@ export async function submitTeamReportDraft(
     step: binding.stepId,
     candidate: binding.roundCandidate,
     state: input.state,
+    ...(snapshot.itemIds?.length && { items: snapshot.itemIds }),
+    ...(deliveryArtifact && snapshot.version.format === 2 && snapshot.inputs && { basis: {
+      repository: binding.repository, version: snapshot.version.digest, inputs: snapshot.inputs,
+      ...(snapshot.component && { component: snapshot.component }),
+      ...(environments.size === 1 && { environment: [...environments][0] }),
+    } }),
     summary,
     ...(input.next ? { next: input.next } : {}),
     ...(binding.bindingId ? { bindingId: binding.bindingId } : {}),

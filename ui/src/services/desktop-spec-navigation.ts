@@ -4,8 +4,10 @@ import { lifecycleStages } from './workbench-model'
 const launchKey = 'desktopSpecRoute'
 const navigateEvent = 'yss:desktop-spec-navigate'
 const stages = new Set<string>(lifecycleStages)
+const reminders = new Set(['ready', 'decision', 'signoff', 'overdue', 'research', 'writeback'])
+const teamId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 const listFilters: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ['reminder', new Set(['ready'])],
+  ['reminder', reminders],
   ['attention', new Set(['unverified', 'needsReview', 'awaitingConfirmation'])],
   ['showClosed', new Set(['true'])],
   ['scope', new Set(['all'])],
@@ -23,7 +25,7 @@ export function specRoute(value: unknown): string | undefined {
     const seen = new Set<string>()
     for (const [key, filter] of query) {
       if (!listFilters.get(key)?.has(filter)) return
-      const entry = key === 'attention' ? filter : key
+      const entry = key === 'attention' || key === 'reminder' ? key + ':' + filter : key
       if (seen.has(entry)) return
       seen.add(entry)
     }
@@ -31,7 +33,14 @@ export function specRoute(value: unknown): string | undefined {
     const count = Array.from(query).length
     const tab = query.get('tab')
     const stage = query.get('stage')
-    if (count && !(
+    const keys = new Set(query.keys())
+    if (keys.size !== count) return
+    const team = tab === 'lifecycle' && query.get('team') === '1' && teamId.test(query.get('round') ?? '') &&
+      [...keys].every(key => ['tab', 'team', 'round'].includes(key) ||
+        (['task', 'item'].includes(key) && teamId.test(query.get(key) ?? '')))
+    const question = tab === 'content' && count === 3 && reminders.has(query.get('category') ?? '') &&
+      /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(query.get('questionId') ?? '')
+    if (count && !team && !question && !(
       (tab === 'content' && count === 2 && query.get('category') === 'ready') ||
       (tab === 'lifecycle' && (count === 1 || (count === 2 && stage !== null && stages.has(stage))))
     )) return

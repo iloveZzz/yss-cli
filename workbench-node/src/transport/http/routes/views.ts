@@ -164,14 +164,15 @@ export function registerViewRoutes(app: Express, ctx: SystemRoutesContext): void
       ? { found: true, editorId: result.editorId, ok: result.ok } : { found: false })
   })
 
-  app.get('/api/desktop/overview', (request, response) => {
+  app.get('/api/desktop/overview', ctx.localRead(async (request, signal) => {
     const fresh = request.query.fresh === '1'
+    await ctx.specReads.syncTeam(fresh, signal)
     const view = ctx.sessionView(request.get('authorization'))
     const summary = ctx.homeSummary(undefined, view, fresh, {
       includeSpecReminders: false,
       includeFacilityAlerts: false,
     })
-    response.json({
+    return {
       ...ctx.specReads.menuBar(fresh),
       runtimeHealth: ctx.health.snapshot(),
       ai: {
@@ -179,6 +180,6 @@ export function registerViewRoutes(app: Express, ctx: SystemRoutesContext): void
         runningCount: summary.running.total,
         hardBlockerCount: summary.shellBadges.workbenchHardBlockers,
       },
-    })
-  })
+    }
+  }))
 }

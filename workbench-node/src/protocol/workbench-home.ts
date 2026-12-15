@@ -147,6 +147,7 @@ export interface WorkbenchHomeSummaryResponse {
   }
   specReminders: {
     total: number
+    pending?: number
     questionTotal: number
     items: HomeSpecReminderItem[]
   }

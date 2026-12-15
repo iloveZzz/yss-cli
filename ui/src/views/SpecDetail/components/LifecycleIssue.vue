@@ -317,6 +317,7 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
 
 <template>
   <Card
+    v-if="enabled || !rail || selected || state?.history.length || state?.rounds.length || error || state?.problem"
     class="grid gap-3 shadow-none"
     :class="[
       rail ? 'rounded-xl p-4' : 'rounded-xl p-4 sm:p-5',
@@ -343,7 +344,7 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
             <Badge v-else variant="secondary" class="text-[11px] font-normal">未共享</Badge>
           </div>
           <p v-if="selected" class="mt-0.5 break-words text-xs text-muted-foreground">{{ [issueLabel, state?.title].filter(Boolean).join(' · ') }}</p>
-          <p v-else class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+          <p v-else-if="enabled" class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
             {{
               progress?.goalVersion
                 ? '可选：将本轮进度同步到 GitHub / GitLab 工单，方便外部协作者查看。'
@@ -360,7 +361,7 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
         <Button v-if="selected" type="button" variant="ghost" size="sm" :disabled="loading || busy" @click="refresh">
           <RefreshCw aria-hidden="true" />刷新
         </Button>
-        <Button v-if="state?.canRetry && !open" type="button" size="sm" variant="outline" :disabled="busy || loading" @click="modify('retry')">核对上次提交</Button>
+        <Button v-if="enabled && state?.canRetry && !open" type="button" size="sm" variant="outline" :disabled="busy || loading" @click="modify('retry')">核对上次提交</Button>
       </div>
     </div>
     <div

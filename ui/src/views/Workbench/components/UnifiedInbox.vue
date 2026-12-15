@@ -35,7 +35,8 @@ const headingId = useId()
 const specTotal = computed(() =>
   contentReminders(undefined).reduce((sum, group) => sum + (props.reminders[group.id]?.total ?? 0), 0),
 )
-const aiTotal = computed(() => props.aiAttention?.total ?? 0)
+const aiItems = computed(() => props.aiAttention?.items.filter(item => !item.reminderDismissed) ?? [])
+const aiTotal = computed(() => props.aiAttention?.undismissedTotal ?? aiItems.value.length)
 const hasAnyAttention = computed(
   () => specTotal.value > 0 || aiTotal.value > 0 || !!props.readyRefreshing,
 )
@@ -115,12 +116,12 @@ const specFilterLink = computed(() => ({
       <AlertTriangle v-if="aiError" class="home-status-icon is-warning" aria-hidden="true" />
       <CircleCheck v-else class="home-status-icon" aria-hidden="true" />
       <div class="home-status-copy">
-        <h2 :id="headingId">需要你处理</h2>
+        <h2 :id="headingId">需要我处理</h2>
         <p v-if="aiError">
-          暂无 Spec 内容待办；AI 待办读取失败（{{ aiError }}）
+          暂无 Spec 待办；AI 待办读取失败（{{ aiError }}）
         </p>
         <p v-else>
-          暂无 AI 审批与 Spec 内容待办
+          暂无 AI 审批与 Spec 待办
           <template v-if="hasHiddenScopeItems">
             · {{ hiddenScopeCopy }}
           </template>
@@ -153,14 +154,14 @@ const specFilterLink = computed(() => ({
       <div class="home-panel-heading unified-inbox-heading">
         <div class="home-panel-title">
           <span class="home-panel-icon"><ListTodo :size="17" aria-hidden="true" /></span>
-          <h2 :id="headingId">需要你处理</h2>
+          <h2 :id="headingId">需要我处理</h2>
           <TabsList class="inbox-domain-switch" aria-label="待办领域切换">
             <TabsTrigger value="ai" class="inbox-domain-btn">
               <span>AI 审批与协同</span>
               <Badge variant="secondary" class="tab-count">{{ aiTotal }}</Badge>
             </TabsTrigger>
             <TabsTrigger value="spec" class="inbox-domain-btn">
-              <span>Spec 内容待办</span>
+              <span>Spec 待办</span>
               <Badge variant="secondary" class="tab-count">{{ specTotal }}</Badge>
             </TabsTrigger>
           </TabsList>
@@ -186,7 +187,7 @@ const specFilterLink = computed(() => ({
 
       <TabsContent value="ai" class="unified-inbox-content min-w-0">
         <AiAttentionPanel
-          :items="aiAttention?.items ?? []"
+          :items="aiItems"
           :total="aiTotal"
           :scoped-hidden-global-count="hiddenGlobal"
           :scoped-hidden-other-count="hiddenOther"

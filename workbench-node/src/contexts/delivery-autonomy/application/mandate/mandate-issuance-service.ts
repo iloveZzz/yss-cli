@@ -29,6 +29,7 @@ import { defaultParseAssistantOptions } from '../delivery/delivery-helpers.js'
 import { lockAutoReviewConfig } from './mandate-auto-review.js'
 import {
   assertCapabilitiesReady,
+  belongsToMandate,
   captureLockedSkills,
   getMandateRecord,
   hasOccupyingMandate,
@@ -64,7 +65,7 @@ export function syncMandateFromQueueItem(ctx: MandateRuntimeContext, item: Store
   const mandateId = item.ref.mandateId
   if (!mandateId) return
   const mandate = asMandate(ctx.mandateRepo.find(BOT_MANDATE_KIND, mandateId))
-  if (!mandate) return
+  if (!mandate || !belongsToMandate(item, mandate)) return
 
   const map: Partial<Record<StoredQueueItem['status'], MandateStatus>> = {
     queued: 'queued',
@@ -105,11 +106,14 @@ export async function verifyBeforeQueueResume(
   if (!mandateId) return
   await assertCapabilitiesReady(ctx, '暂停恢复前')
   const { mandate, cycle } = getMandateRecord(ctx, mandateId)
+  if (!belongsToMandate(queueItem, mandate) || !['paused', 'queued'].includes(mandate.status)) {
+    throw new WorkbenchError('CONFLICT', '原队列、委托修订或授权状态不一致，禁止恢复。', 409)
+  }
   if (cycle.rollbackLocked) {
     throw new WorkbenchError('CONFLICT', '上次验证源码副作用自动回滚失败，请人工清污并退出回归手工后再处理。', 409)
   }
   const { task, candidate } = ctx.delivery.getTaskRecord(mandate.deliveryId)
-  if (task.teamBinding?.mode === 'teamBound') await ctx.delivery.verifySpecUnchanged(task.id, mandate)
+  await ctx.delivery.verifySpecUnchanged(task.id, mandate)
   if (!candidate || !existsSync(candidate.worktree)) {
     throw new WorkbenchError('CONFLICT', '候选工作区目录已丢失，阻断恢复并保留历史可查证据。', 409)
   }
@@ -162,6 +166,7 @@ export async function issueMandate(
     acknowledgeExistingChanges: parsed.acknowledgeExistingChanges,
     autoReview: parsed.autoReview,
     triageSource: parsed.triageSource ?? null,
+    ...(parsed.upstreamFreezeSummaries && { upstreamFreezeSummaries: parsed.upstreamFreezeSummaries }),
   }
   const expectedRequestDigest = sha256(JSON.stringify(canonicalRequestPayload))
 
@@ -182,7 +187,7 @@ export async function issueMandate(
   await assertCapabilitiesReady(ctx, '签发前')
 
   const { task, scope, candidate } = ctx.delivery.getTaskRecord(deliveryId)
-  if (task.status === 'passed' || task.status === 'returned' || task.status === 'canceled' || task.status === 'canceling') {
+  if (task.status === 'stopPending' || task.status === 'passed' || task.status === 'returned' || task.status === 'canceled' || task.status === 'canceling') {
     throw new WorkbenchError('CONFLICT', `当前交付状态（${task.status}）已终结或撤回中，禁止签发新 Mandate。`, 409)
   }
   if (ctx.delivery.hasActiveManualRound(task.id)) {
@@ -306,6 +311,7 @@ export async function issueMandate(
     queueItemId: null,
     specId: task.source.specId,
     specVersion: task.source.version,
+    candidateKey: scope.candidateKey,
     ...(task.teamBinding?.bindingId && { teamBindingId: task.teamBinding.bindingId }),
     specDigest: typeof task.source.artifactDigest === 'string' ? task.source.artifactDigest : '',
     selectedItemIds: scope.items.map(i => i.id),
@@ -396,12 +402,16 @@ export async function issueMandate(
     throw new WorkbenchError('CONFLICT', '该 requestId 已被其他队列请求占用，拒绝复用。', 409)
   }
 
+  await ctx.delivery.verifySpecUnchanged(task.id, mandate)
+  if (ctx.delivery.getTaskRecord(task.id).task.version !== task.version) {
+    throw new WorkbenchError('CONCURRENT_CHANGE', '排队前原交付任务已变化，请重新核对。', 409)
+  }
   // Re-check occupancy synchronously right before committing to prevent async TOCTOU double-issuance (FR-07.3).
   if (ctx.delivery.hasActiveManualRound(task.id) || hasOccupyingMandate(ctx, task.id)) {
     throw new WorkbenchError('CONCURRENT_CHANGE', '当前候选工作区并发状态已变化，请刷新后重试。', 409)
   }
   const latestTask = ctx.delivery.getTaskRecord(deliveryId).task
-  if (latestTask.status === 'passed' || latestTask.status === 'returned' || latestTask.status === 'canceled' || latestTask.status === 'canceling') {
+  if (latestTask.status === 'stopPending' || latestTask.status === 'passed' || latestTask.status === 'returned' || latestTask.status === 'canceled' || latestTask.status === 'canceling') {
     throw new WorkbenchError('CONFLICT', `当前交付状态（${latestTask.status}）已终结或撤回中，禁止签发新 Mandate。`, 409)
   }
 

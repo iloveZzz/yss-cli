@@ -64,6 +64,7 @@ export interface SpecRecommendationInput {
     verificationReason?: string
     roundId?: string
     toSign?: string[]
+    tasks?: Array<{ kind: 'decision' | 'adopt' | 'review' | 'blocked' | 'close', id: string, title: string, source?: string, item?: string }>
     pending?: number
     goalVersion?: string | null
     goalSpecDigest?: string | null
@@ -125,7 +126,7 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
   if (content.needsReconfirmation || content.materialChanges.some(c => c.kind === 'historyUnavailable' || c.kind === 'dependencyReview')) {
     attention.add('needsReview')
   }
-  if (content.ledger.anomalies.length > 0 || content.ledger.renameAmbiguous || content.ledger.pendingFlushCount > 0 ||
+  if (content.ledger.anomalies.length > 0 || content.ledger.renameAmbiguous ||
       content.questions.some(q => q.conflict || q.tampered)) {
     attention.add('needsReview')
   }
@@ -182,7 +183,7 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
       projectId: project.id,
     })
   }
-  const conflictQuestions = content.questions.filter(q => q.conflict).map(q => q.question.id)
+  const conflictQuestions = content.questions.filter(q => content.canDecide !== false && q.conflict).map(q => q.question.id)
   if (conflictQuestions.length > 0) {
     items.push({
       priority: 2,
@@ -198,43 +199,37 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
   const writebackQuestions = content.questions.filter(q => q.state === 'pendingWriteback').map(q => q.question.id)
   if (writebackQuestions.length > 0) {
     items.push({
-      priority: 3,
+      priority: 5,
       action: 'reviewContent',
-      reason: `存在待回写到正文的已答复/已裁决问题（${writebackQuestions.join('、')}），请同步正文并对齐 appliedDecisionId。`,
+      reason: `已有答复（${writebackQuestions.join('、')}）。由 Agent 在授权范围内回写正文并核对 appliedDecisionId，无需再次答复。`,
       stage: 'spec',
       projectId: project.id,
       questionIds: writebackQuestions,
     })
   }
   const blockingQuestions = content.questions
-    .filter(q => !q.conflict && !q.tampered && q.state !== 'pendingWriteback' && q.state !== 'resolved' &&
-      (q.question.blocking || q.state === 'overdue' || q.state === 'responseUnverified' || q.state === 'needsReview'))
+    .filter(q => content.canDecide !== false && !q.conflict && !q.tampered &&
+      ((q.question.kind === 'decision' && (q.state === 'open' || q.state === 'needsReview')) ||
+        q.state === 'overdue' || q.state === 'responseUnverified') &&
+      !effective.tasks?.some(task => task.id === q.question.id || task.source?.split(/[^A-Za-z0-9_.-]+/).includes(q.question.id)))
     .map(q => q.question.id)
   if (blockingQuestions.length > 0) {
     items.push({
       priority: 3,
       action: 'reviewContent',
-      reason: `存在阻塞或待复核问题（${blockingQuestions.join('、')}），请先由业务方答复或明确排除受影响范围。`,
+      reason: `存在待决定或待复核问题（${blockingQuestions.join('、')}），请先由业务方答复或明确排除受影响范围。`,
       stage: 'spec',
       projectId: project.id,
       questionIds: blockingQuestions,
     })
   }
 
-  // Priority 4: Ready awaiting user confirmation / needsReconfirmation / legacy historyUnavailable re-sign
-  const hasHistoryUnavailable = content.materialChanges.some(c => c.kind === 'historyUnavailable')
-  if (content.canDecide !== false && ((content.canConfirm && !content.hasUnadoptedChanges && !effective.source) || content.needsReconfirmation || (hasHistoryUnavailable && content.status === 'ready'))) {
-    const reason = hasHistoryUnavailable
-      ? '原历史冻结基线无法核对，当前规格已就绪，请由用户核对最新材料后确认新版以解除旧锁定（不可自动确认）。'
-      : content.needsReconfirmation
-        ? '规格内容或纳入确认材料已更新，等待用户核对范围并确认新版（不可自动确认）。'
-        : '规格内容已就绪，等待用户明确确认业务规格与验收（不可自动确认）。'
+  // Only the initial, explicit review request is actionable. File drift does not request a new adoption.
+  if (content.canDecide !== false && content.canConfirm && !content.hasUnadoptedChanges &&
+      !effective.source && effective.goalState === 'missing' && !blockingQuestions.length && !writebackQuestions.length) {
     items.push({
-      priority: 4,
-      action: 'awaitingUserConfirm',
-      reason,
-      stage: 'spec',
-      projectId: project.id,
+      priority: 4, action: 'awaitingUserConfirm', reason: '规格待首次采用，请核对已明确的范围、验收与适用材料。',
+      stage: 'spec', projectId: project.id,
     })
   }
 
@@ -255,14 +250,25 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
       items.push({ priority: 6, action: 'canceled', reason: '团队原轮已取消，仅保留历史记录。', projectId: project.id })
     } else if (effective.validity === 'unverified' || effective.attention.includes('unverified')) {
       items.push({ priority: 6, action: 'reviewEvidence', reason: '当前为离线记录，请先核实团队授权和有效进度。', projectId: project.id })
-    } else if (effective.toSign?.length) {
-      items.push({ priority: 6, action: 'awaitingSignoff', reason: '待本人签收：' + effective.toSign.join('、'),
-        stage: 'verification', projectId: project.id })
+    } else if (effective.tasks?.length || effective.toSign?.length) {
+      for (const task of effective.tasks ?? []) {
+        const actions = { decision: 'reviewContent', adopt: 'reviewContent', close: 'reviewEvidence',
+          review: 'reviewEvidence', blocked: 'resolveBlocker' } as const
+        items.push({
+          priority: 3, action: actions[task.kind], reason: [task.title, task.source].filter(Boolean).join(' · '),
+          stage: task.kind === 'close' ? 'delivery' : task.kind === 'review' ? 'verification' : effective.primaryStage,
+          projectId: project.id,
+        })
+      }
+      if (effective.toSign?.length) items.push({
+        priority: 3, action: 'awaitingSignoff', reason: '在工作台逐项签收 ' + effective.toSign.join('、'),
+        stage: 'verification', projectId: project.id,
+      })
     } else if (effective.status === 'blocked' || effective.attention.includes('needsReview')) {
       items.push({
         priority: 6,
         action: 'resolveBlocker',
-        reason: effective.blocker || '团队执行轮次存在退回或阻塞项，请先核查并解除阻塞。',
+        reason: effective.blocker || '团队进度待核对，由有权办理者处理。',
         stage: effective.primaryStage !== 'unmarked' ? effective.primaryStage : null,
         projectId: project.id,
       })
@@ -278,7 +284,7 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
       items.push({
         priority: 6,
         action: 'continue',
-        reason: effective.nextAction || '团队执行轮次进行中，请继续推进剩余步骤并通过 yss workbench team report 上报。',
+        reason: effective.nextAction || '团队轮次进行中，请按当前权限和归属核对下一步。',
         stage: effective.primaryStage !== 'unmarked' ? effective.primaryStage : 'implementation',
         projectId: project.id,
       })
@@ -376,7 +382,8 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
   let recommendedStatus: string | null = null
   if (primary.action === 'complete') recommendedStatus = 'done'
   else if (primary.action === 'resolveBlocker') recommendedStatus = 'blocked'
-  else if (primary.action === 'continue' || primary.action === 'startPersonalProgress') recommendedStatus = 'doing'
+  else if (primary.action === 'continue' || primary.action === 'startPersonalProgress') recommendedStatus =
+    effective.source === 'team' || observedStatus === 'doing' ? 'doing' : observedStatus === 'todo' ? 'todo' : null
   else if (primary.action === 'awaitingUserConfirm') recommendedStatus = null
 
   const validity = effective.validity ?? (effective.goalState === 'unverified' ? 'unverified' : (attention.has('needsReview') ? 'needsReview' : 'current'))
@@ -393,7 +400,7 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
     metadataError: content.metadataError,
     blockers: content.blockers,
     artifactDigest: content.artifactDigest,
-    hasUnadoptedChanges: content.hasUnadoptedChanges ?? false,
+    hasUnadoptedChanges: content.canDecide !== false && !!content.hasUnadoptedChanges,
     adopted: content.adopted ?? null,
     goalSpecDigest: effective.goalSpecDigest ?? null,
     goalVersion: effective.goalVersion ?? null,

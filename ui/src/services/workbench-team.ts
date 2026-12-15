@@ -10,11 +10,21 @@ export type OldRound = {
   coverage: 'all' | 'selected' | 'unknown'; items: string[]; steps: string[]; reference: string;
   url?: string; originProjectId?: string; originalRestricted?: boolean
 }
+export type AcceptanceMode = 'objective' | 'experience' | 'mixed' | 'unknown'
+export type TeamCoverage = { kind: 'spec' | 'commission'; source: string; specDigest: string; required: string[]; problems?: string[] }
+export type TeamClause = {
+  id: string; rule: string; conditionDigest?:string; line?: number; frRefs?: string[]; group?: string; groupTitle?: string
+  mode?: AcceptanceMode; manual?: boolean; evidenceKind?: 'actual' | 'integration' | 'environment'
+  uncertain?: boolean; dependsOn?: string[]
+}
+export type TeamTask = { kind: 'decision' | 'adopt' | 'review' | 'blocked' | 'close'; id: string; title: string; source?: string; item?: string }
 export type TeamGoal = {
+  coverage?: TeamCoverage
   scope: string; candidate: string; specDigest: string; autoClose: boolean;
   target: { kind: 'pending' | 'specHandoff' | 'localAcceptance' | 'merge' | 'environment'; reference?: string };
   steps: { id: string; repository: string; title: string; stage: string; assignee?: string; required: boolean; dependsOn?: string[] }[];
   items: { id: string; step: string; rule: string; required: boolean; manual: boolean; originalRequired: boolean;
+    conditionDigest?:string; mode?: AcceptanceMode; uncertain?: boolean; dependsOn?: string[]; frRefs?: string[]; paths?: string[]
     evidenceKind: 'actual' | 'integration' | 'environment'; environment?: string }[];
   exclusions: { id: string; reason: string; source: string }[]
 }
@@ -45,7 +55,10 @@ export type Evidence = {
   environment?: string; observation: string; result: 'pass' | 'fail'; reference: string; originalUrl?: string; originProjectId?: string;
   managedArtifacts?: string[]; resolves?: string[]
 }
+export type DeliveredVersion = { repository: string; version: string }
+export type EvidenceBasis = DeliveredVersion & { inputs: DeliveredVersion[]; component?: string; environment?: string }
 export type Report = {
+  items?: string[]; basis?: EvidenceBasis
   kind: 'report'; operationId: string; projectId: string; roundId: string; goalVersion: string; step: string;
   candidate: string; state: 'doing' | 'done' | 'blocked'; summary: string; next?: string;
   evidence?: Evidence[]; bindingId?: string; historicalObservation?: boolean;
@@ -58,15 +71,17 @@ export type TeamImpact = {
   independent: { step: string; source: string; reason: string; items?: string[] }[]
 }
 export type TeamHold = Entry & {
+  declaration?: boolean; items?: string[]; goal?: TeamGoal
   steps: string[]; reason: string; source: string; resolution?: Entry & { reason: string; source: string }
 }
 export type TeamAcceptance = { passed: number; total: number; pending?: number; toSign?: string[] }
 export type RoundSummary = {
+  tasks?: TeamTask[]; active?: boolean; closedAt?: string; specDigest?: string
   id: string; revision: number; goalVersion: string; status: string; acceptance: TeamAcceptance;
   blockers: string[]; stages: { stage: string; completed: number; total: number }[]
 }
 export type TeamRound = {
-  id: string; active: boolean; revision: number; acceptancePolicy?: 'evidence';
+  id: string; active: boolean; revision: number; acceptancePolicy?: 'evidence'; basisPolicy?: 'delivery';
   goal: Entry & { version: string; value: TeamGoal };
   versions: (Entry & { version: string; reason: string; value: TeamGoal })[];
   outcomes: Outcome[]; holds?: TeamHold[];
@@ -76,15 +91,17 @@ export type TeamRound = {
   invalidations: (Entry & { reason: string; source: string; reportId: string })[];
   conflicts: (Entry & { state: string; observed: OldRound; verified?: OldRound; reason?: string; source?: string })[];
   progress: {
+    tasks?: TeamTask[]; gaps?: string[]
+    deliveries?: (DeliveredVersion & { reportId: string })[]
     status: string; canClose: boolean; blockers: string[]; acceptance: TeamAcceptance;
     endpointReport?: string; stages: RoundSummary['stages']; steps: (TeamGoal['steps'][number] & { state: string; next?: string; independentFrom?: string[] })[];
-    items: (TeamGoal['items'][number] & { state: string; passed: boolean; returnedHasNewEvidence?: boolean; itemVersion: string; decision?: Decision;
+    items: (TeamGoal['items'][number] & { state: string; passed: boolean; gaps?: string[]; independentFrom?: string[]; returnedHasNewEvidence?: boolean; itemVersion: string; decision?: Decision;
       evidence: (Omit<Evidence, 'item'> & { reportId: string; originalRestricted?: boolean })[] })[]
   }
 }
 export type TeamItem = TeamRound['progress']['items'][number]
 export function waitingForSignoff(item: TeamItem) {
-  return item.manual && !item.passed && (item.state === 'awaitingAcceptance' ||
+  return !item.passed && !item.uncertain && item.mode !== 'unknown' && (item.state === 'awaitingAcceptance' ||
     (item.state === 'returned' && item.returnedHasNewEvidence === true))
 }
 export function canSignItem(detail: TeamDetail, item: TeamItem) {
@@ -98,7 +115,7 @@ export type TeamRoundSummary = {
   title: string; specId: string; id: string; number?: number; label: string; active: boolean; revision: number
   version: string; online: boolean; canAdopt: boolean; readAt: string; scope: string; pending: number; exclusions: TeamGoal['exclusions']
   acceptance: TeamAcceptance; steps: TeamRound['progress']['steps']; holds: TeamHold[]
-  review: string[]; toSign: string[]; returned: string[]; blockers: string[]
+  tasks?: TeamTask[]; waitingForOthers?: boolean; canManage?: boolean; review: string[]; toSign: string[]; returned: string[]; blockers: string[]
 }
 export type TeamDetail = {
   spec: TeamSpec; round: TeamRound | null; permissions: TeamRole[];
@@ -107,19 +124,20 @@ export type TeamDetail = {
 }
 export type TeamLocation = { state: 'found' | 'unopened' | 'ambiguous'; permissions: TeamRole[]; legacy?: OldRound[];
   spec?: TeamSpec; candidates?: TeamSpec[] }
-type Read<T> = { freshness: 'online' | 'cached'; readAt: string; value: T; accountId?: string }
+type Read<T> = { freshness: 'online' | 'cached'; readAt: string; value: T; accountId?: string; delegatedBy?: string | null }
 export type LocalTeam = {
-  configured: boolean; accountId?: string; projects?: TeamProject[]; projectId?: string; freshness?: Read<unknown>['freshness']; readAt?: string;
+  configured: boolean; delegatedBy?: string | null; accountId?: string; projects?: TeamProject[]; projectId?: string; freshness?: Read<unknown>['freshness']; readAt?: string;
   value?: TeamLocation;
   local?: { source: TeamSource; title: string; specDigest?: string; sourceDigest?: string; candidate: string;
     dirty: boolean; sourceProblem?: string; equivalentSpecDigests?: string[];
-    active: boolean; oldCandidates: OldRound[]; clauses: { id: string; rule: string }[] };
+    scope?: string; coverage?: TeamCoverage; clauseProblems?: string[]; ambiguousItems?: string[]
+    active: boolean; oldCandidates: OldRound[]; clauses: TeamClause[] };
 }
 export type PendingReport = {
   action: Report; savedAt: string; state: 'saved' | 'unknown' | 'review' | 'accepted';
-  message?: string; canSubmit?: boolean;
+  message?: string; canSubmit?: boolean; receipt?: TeamReceipt
 }
-export type TeamReceipt = { operationId: string; actor: string; recordId: string; revision?: number; roundId?: string; specId?: string }
+export type TeamReceipt = { gaps?: string[]; operationId: string; actor: string; recordId: string; revision?: number; roundId?: string; specId?: string }
 
 export const teamId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
 const api = <T>(path: string, body?: unknown, signal?: AbortSignal) =>
@@ -179,7 +197,7 @@ export const teamReceipt = (project: string, operation: string) =>
 export const teamStatus: Record<string, string> = {
   todo: '待办', doing: '进行中', blocked: '阻塞', done: '已完成', cancelled: '已取消',
   passed: '已通过', awaitingAcceptance: '待签收', returned: '已退回', failed: '未通过',
-  impactPending: '影响待核对', review: '待复核', missing: '缺少适用凭证', ownershipPending: '归属待核对',
+  partial: '部分暂停', proofPending: '验收方式待核对', uncertain: '验收方式待核对', impactPending: '影响待核对', review: '待复核', missing: '缺少适用凭证', ownershipPending: '归属待核对',
 }
 export const teamStageName = (stage: string) => stages[stage as keyof typeof stages] ?? stage
 export const teamStages = Object.entries(stages).filter(([id]) => id !== 'unmarked')
@@ -188,13 +206,23 @@ export const teamTargets: Record<TeamGoal['target']['kind'], string> = {
 }
 
 
-export function nextTeamAction(team: TeamRoundSummary): { label: string; item?: string } {
+export function nextTeamAction(team: TeamRoundSummary): { label: string; item?: string; task?: string } {
   if (!team.online) return { label: '核对最近团队结果' }
+  if (team.tasks?.length) return { label: team.tasks[0]!.title, item: team.tasks[0]!.item, task: team.tasks[0]!.id }
   if (team.review.length) return { label: team.review[0] + ' 证据待复核', item: team.review[0] }
   if (!team.active) return { label: team.label === '已完成' ? '查看本轮结案依据' : '查看原轮记录' }
-  if (team.holds.length) return { label: '查看待定变更' }
+  if (team.holds.some(hold => hold.goal) && team.canManage) return { label: '核对并纳入本轮变化' }
+  if (team.holds.some(hold => !hold.goal) && team.canAdopt) return { label: '决定本轮变化' }
+  if (team.toSign.length) return { label: team.toSign.length + ' 项待你签收', item: team.toSign[0] }
+  if (team.holds.length) return { label: team.holds[0]?.goal ? '等待管理员纳入' : '等待负责人决定' }
   if (team.returned.length) return { label: '按原操作复验', item: team.returned[0] }
-  if (team.toSign.length) return { label: team.toSign.length + ' 项体验待你签收', item: team.toSign[0] }
-  if (team.pending) return { label: '等待获准验收人签收' }
+  if (team.pending || team.waitingForOthers) return { label: '等待获准验收人签收' }
   return { label: team.blockers.length ? '核对本轮条件' : '查看交付终点' }
+}
+
+export function evidenceBasis(input: EvidenceBasis, repository: string): EvidenceBasis {
+  return {
+    repository, version: input.version, inputs: input.inputs,
+    component: input.component || undefined, environment: input.environment || undefined,
+  }
 }

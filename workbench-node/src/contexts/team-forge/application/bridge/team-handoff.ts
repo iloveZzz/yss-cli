@@ -160,6 +160,7 @@ export async function initCrossMemberHandoff(
       roundId: round.id,
       goalVersion: round.goal.version,
       step: input.stepId,
+      ...(finalItems.length && { items: finalItems }),
       candidate: round.goal.value.candidate,
       source: `跨成员接力修复 ${deliveryId}（源自 ${sourceReport.actor}/${sourceReport.id}）`,
     }) as { recordId: string }

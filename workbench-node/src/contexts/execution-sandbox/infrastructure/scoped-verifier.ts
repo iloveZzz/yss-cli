@@ -1,8 +1,9 @@
 import { execFile, spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   chmodSync,
   copyFileSync,
+  createReadStream,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -19,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
-import { homedir, tmpdir } from 'node:os'
+import { homedir, release, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
@@ -37,6 +38,11 @@ import { identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import { getRoot } from '../../../kernel/app-paths.js'
 
+import {
+  MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, verifierMeasurements, verifierSpecInputSchema, type VerifierSpecInput,
+} from './verifier-protocol.js'
+export { verifierMeasurements, verifierSpecInputSchema, type VerifierSpecInput }
+
 const execFileAsync = promisify(execFile)
 
 export const PROJECT_VERIFIERS_KIND = 'projectVerifiers'
@@ -45,11 +51,8 @@ export const ACTIVE_PROCESS_LEASE_KIND = 'activeProcessLease'
 
 const MAX_LOG_BLOB_BYTES = 512 * 1024
 const MAX_LOG_EXCERPT_BYTES = 16 * 1024
-const MAX_TIMEOUT_MS = 30 * 60 * 1000
-const MIN_TIMEOUT_MS = 1_000
 const CAPABILITY_CACHE_TTL_MS = 60_000
 
-const VERIFIER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const SAFE_PATTERN_RE = /^[A-Za-z0-9_.:/@ -]{1,128}$/
 const SHELL_META_RE = /[;|&$`()<>\\\r\n\0"']/
 const SENSITIVE_ENV_KEY_RE =
@@ -118,36 +121,6 @@ function isForbiddenHomeParentDir(realDir: string, homeReal: string): boolean {
   )
 }
 
-const filterSchema = z.discriminatedUnion('mode', [
-  z.object({ mode: z.literal('none') }).strict(),
-  z.object({
-    mode: z.literal('file'),
-    prefixArgs: z.array(z.string().min(1).max(128)).max(8).default([]),
-    separator: z.enum(['--', 'none']).default('none'),
-    allowedDirs: z.array(z.string().min(1).max(256)).max(32).default([]),
-    allowedExtensions: z.array(z.string().regex(/^\.[A-Za-z0-9._-]{1,16}$/)).max(16).default([]),
-  }).strict(),
-  z.object({
-    mode: z.literal('pattern'),
-    flag: z.string().regex(/^--?[A-Za-z0-9][A-Za-z0-9-]{0,63}$/),
-    maxLength: z.int().min(1).max(128).default(128),
-  }).strict(),
-])
-
-export const verifierSpecInputSchema = z.object({
-  id: z.string().regex(VERIFIER_ID_RE),
-  name: z.string().trim().min(1).max(128),
-  enabled: z.boolean().default(true),
-  command: z.array(z.string().min(1).max(512)).min(1).max(32),
-  filter: filterSchema.default({ mode: 'none' }),
-  expectedArtifactPaths: z.array(z.string().min(1).max(256)).max(32).default([]),
-  readOnlyCacheDirs: z.array(z.string().min(1).max(1024)).max(16).default([]),
-  extraEnv: z.record(z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/), z.string().max(512)).default({}),
-  defaultTimeoutMs: z.int().min(MIN_TIMEOUT_MS).max(MAX_TIMEOUT_MS).default(120_000),
-}).strict()
-
-export type VerifierSpecInput = z.infer<typeof verifierSpecInputSchema>
-
 export interface StoredVerifierSpec extends VerifierSpecInput {
   configDigest: string
 }
@@ -186,6 +159,7 @@ export interface StoredVerifierCredential {
   verifierId: string
   verifierName: string
   verifierConfigDigest: string
+  runnerDigest?: string
   argv: string[]
   filterTarget: string | null
   worktreeDigestBefore: string
@@ -203,6 +177,7 @@ export interface StoredVerifierCredential {
     rollbackError: string | null
   }
   artifactPathsObserved: string[]
+  measurements?: ReturnType<typeof verifierMeasurements>
   logBlobSha256: string
   logBytes: number
   logTruncated: boolean
@@ -922,6 +897,15 @@ export async function probeScopedVerifierCapability(options: { force?: boolean }
   return result
 }
 
+async function runnerDigest(executable: string) {
+  try {
+    if (!statSync(executable).isFile()) return
+    const hash = createHash('sha256').update(JSON.stringify([process.platform, process.arch, release()]))
+    for await (const part of createReadStream(executable)) hash.update(part)
+    return hash.digest('hex')
+  } catch { return undefined }
+}
+
 /**
  * Execute one locked Scoped Verifier command inside an isolated macOS Seatbelt sandbox,
  * detect & automatically roll back any business source side effects, and persist an immutable native credential.
@@ -988,6 +972,9 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
     })
   }
 
+  // A cache or an excluded artifact tree is not part of the frozen source manifest.
+  const runner = safeCacheDirs.length || options.verifier.expectedArtifactPaths.length
+    ? undefined : await runnerDigest(executableReal)
   const argv = [executableReal, ...options.verifier.command.slice(1), ...filterArgs]
 
   // Prepare ephemeral isolated directories and backup pre-existing modified/untracked files for deterministic rollback.
@@ -1204,6 +1191,7 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
     return persistCredential(options, {
       id: runId,
       argv,
+      runnerDigest: runner && runner === await runnerDigest(executableReal) ? runner : undefined,
       filterTarget: options.filterTarget?.trim() || null,
       worktreeDigestBefore: preAudit.worktreeDigest,
       worktreeDigestAfter: postAudit.worktreeDigest,
@@ -1233,6 +1221,7 @@ function persistCredential(
   data: {
     id: string
     argv: string[]
+    runnerDigest?: string
     filterTarget: string | null
     worktreeDigestBefore: string
     worktreeDigestAfter: string
@@ -1266,6 +1255,7 @@ function persistCredential(
     verifierName: options.verifier.name,
     verifierConfigDigest: options.verifier.configDigest,
     argv: data.argv,
+    runnerDigest: data.runnerDigest,
     filterTarget: data.filterTarget,
     worktreeDigestBefore: data.worktreeDigestBefore,
     worktreeDigestAfter: data.worktreeDigestAfter,
@@ -1277,6 +1267,8 @@ function persistCredential(
     status: data.status,
     sideEffect: data.sideEffect,
     artifactPathsObserved: data.artifactPathsObserved,
+    measurements: options.verifier.reportsAcceptance && !data.logTruncated && boundedBuf.length === logBytesBuf.length
+      ? verifierMeasurements(data.logText) : [],
     logBlobSha256,
     logBytes: boundedBuf.length,
     logTruncated: Boolean(data.logTruncated || logBytesBuf.length > MAX_LOG_BLOB_BYTES),
@@ -1365,9 +1357,12 @@ export class ScopedVerifierService {
       throw new WorkbenchError('NOT_FOUND', '找不到指定的原生验证凭证。', 404)
     }
     const bytes = this.store.readArtifactBlob(raw.logBlobSha256)
-    return {
-      credential: raw,
-      logText: new TextDecoder('utf-8', { fatal: false }).decode(bytes),
+    if (sha256(bytes) !== raw.logBlobSha256) throw new WorkbenchError('RECOVERY_REQUIRED', '原生验证日志摘要不符。', 409)
+    const logText = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+    if (raw.measurements?.length && (raw.logTruncated ||
+        JSON.stringify(raw.measurements) !== JSON.stringify(verifierMeasurements(logText)))) {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '原生验证的逐项结果与实际日志不符。', 409)
     }
+    return { credential: raw, logText }
   }
 }

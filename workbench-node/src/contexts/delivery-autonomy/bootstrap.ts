@@ -130,6 +130,13 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
     deliveryRepo,
     findAssistantOptions,
     findTriageItem,
+    recheckCoordinator: async mandate => {
+      for (const rec of coordinatorMandates.list({ specId: mandate.specId })) {
+        if (rec.children.some(c => c.beforeTeamDrift && c.activeMandateId === mandate.id && c.deliveryId === mandate.deliveryId)) {
+          await coordinatorMandates.handleTeamDrift(rec.id, { kind: 'spec_digest_changed' })
+        }
+      }
+    },
     cognition: cognitionPorts,
     get teamBridge() { return deps.teamBridge() },
     triageFreshnessChecker: (deliveryId, source, specDigest) =>
@@ -164,6 +171,21 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
     {
       queue,
       verifiers: deps.verifiers,
+      checkChild: async child => {
+        if (!child.deliveryId) throw new WorkbenchError('CONFLICT', '尚未绑定原作业。', 409)
+        const { task, scope } = delivery.getTaskRecord(child.deliveryId)
+        if (scope.implement.projectId !== child.projectId || child.teamBinding?.bindingId !== task.teamBinding?.bindingId &&
+            (child.teamBinding?.mode === 'teamBound' || task.teamBinding?.mode === 'teamBound')) {
+          throw new WorkbenchError('CONFLICT', '原任务工程或团队绑定已变化。', 409)
+        }
+        if (task.teamBinding?.mode === 'teamBound') {
+          const state = await deps.teamBridge().checkTeamConsistency(task)
+          if (!state.ok) throw new WorkbenchError('CONFLICT', state.reason ?? '团队未确认该范围独立。', 409)
+        } else {
+          const current = await delivery.source(task.source.specId)
+          if (current.source.version !== task.source.version) throw new WorkbenchError('CONFLICT', '本机规格或材料已变化。', 409)
+        }
+      },
       childDispatcher: async ({ coordinator, child, upstreamFreezeSummaries }) => {
         if (!child.deliveryId) {
           throw new WorkbenchError('CONFLICT', `子仓 ${child.projectId} 尚未绑定交付任务。`, 409)

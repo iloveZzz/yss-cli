@@ -248,9 +248,12 @@ export function stalledWriteGateMiddleware(ctx: ServerContext): RequestHandler {
 
 export function apiJsonAndActiveMiddleware(ctx: ServerContext): RequestHandler[] {
   const regular = express.json({ limit:'256kb', strict:true })
+  const fullText = express.json({limit:'13mb',strict:true})
   const screenshot = express.json({ limit:'1mb', strict:true })
   return [
     (req,res,next) => {
+      if(req.method==='POST' && req.path==='/spec-edit' && ['owner','local'].includes(ctx.sessionView(req.get('authorization'))?.kind??''))
+        return fullText(req,res,next)
       const mobileRound = req.method==='POST' && /^\/bots\/[0-9a-f]{32}\/rounds$/.test(req.path)
         && ctx.sessionView(req.get('authorization'))?.kind==='mobile'
       return (mobileRound?screenshot:regular)(req,res,next)

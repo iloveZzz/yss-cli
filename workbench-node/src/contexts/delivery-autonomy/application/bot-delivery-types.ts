@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { MAX_ACCEPTANCE_ITEMS, type DeliveryAcceptanceItem } from '../infrastructure/bot-delivery-evidence.js'
 import { WORKTREES_DIR, type PinnedCheckout } from '../../execution-sandbox/index.js'
-import { digest as digestSchema, identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
+import { digest as digestSchema, identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import type { ModelRow } from '../../../store.js'
 
 export const DELIVERY_TASK_KIND = 'botDelivery'
@@ -41,9 +41,10 @@ export const evidenceInputSchema = z.object({
   itemId: z.string().min(1).max(128),
   jobId: opaqueId,
   outcome: z.enum(['passed', 'failed', 'notRun', 'unverified']),
-  method: z.string().min(1).max(2048),
-  environment: z.string().min(1).max(2048),
-  observation: z.string().min(1).max(8 * 1024),
+  kind: z.enum(['actual', 'integration', 'environment']).optional(),
+  method: z.string().trim().min(1).max(2048),
+  environment: z.string().trim().min(1).max(2048),
+  observation: z.string().trim().min(1).max(8 * 1024),
 }).strict()
 
 export const basisInputOptionalSchema = z.object({
@@ -61,6 +62,13 @@ export const teamBindingInputSchema = z.object({
   stepId: z.string().min(1).max(100).optional(),
   offlineDraft: z.boolean().optional(),
 }).strict()
+
+/** Intersection with the original authorization, recalculated for each operation. */
+export interface DeliveryWindow {
+  items: string[]
+  paused: string[]
+  paths?: string[]
+}
 
 export interface DeliveryTeamBinding {
   mode: 'teamBound' | 'localOnly'
@@ -276,6 +284,7 @@ export interface StoredAttempt {
 }
 
 export interface StoredFrozenRef {
+  format?: 2
   id: string
   digest: string
   revision: number
@@ -298,6 +307,11 @@ export interface StoredFrozenChange {
 export interface StoredFrozenSnapshot {
   [key: string]: unknown
   version: StoredFrozenRef
+  itemIds?: string[]
+  component?: string
+  dependencyDigest?: string
+  inputs?: Array<{ repository: string, version: string }>
+  teamBindingId?: string
   deliveryId: string
   baseline: string
   prefix?: string
@@ -312,7 +326,17 @@ export interface StoredFrozenSnapshot {
   diffText?: string
 }
 
+export function frozenDigest(snapshot: StoredFrozenSnapshot, diff = snapshot.diffText, baseline = snapshot.baseline) {
+  const material: unknown[] = [baseline]
+  if (snapshot.losslessTreeOid) material.push(snapshot.losslessTreeOid)
+  material.push(snapshot.changes, diff, snapshot.manualBasis ?? null)
+  if (snapshot.version.format === 2) material.push(2, snapshot.teamBindingId, snapshot.itemIds,
+    snapshot.component, snapshot.dependencyDigest, snapshot.inputs, snapshot.worktreeDigest, snapshot.patchBlobSha256)
+  return sha256(JSON.stringify(material))
+}
+
 export interface StoredEvidence {
+  credentialId?: string
   id: string
   revision: number
   frozenId: string

@@ -92,14 +92,14 @@ export const STAGE_GUIDE_META: Record<Exclude<Stage, 'unmarked'>, StageGuideMeta
     phase: 'deliver',
     shortGoal: '在各参与工程（前端 / 后端 / 联调）中落实代码改动并上报阶段进展。',
     doneCriteria: '范围内工程代码已完成实现并附带提交或构建凭据。',
-    defaultHint: '可通过 DSH / Bot 工程任务推进，或在此补录实际开发进展。',
+    defaultHint: '通过 DSH 会话或 Bot 工程任务推进，团队按步骤上报开发进展。',
   },
   verification: {
     stage: 'verification',
     phase: 'deliver',
     shortGoal: '对照本轮必验条款（AC）逐项执行实测验证、定向审查与业务方签收。',
     doneCriteria: '全部必验项均取得当前候选的实测通过结果且无未处理退回。',
-    defaultHint: '可在「规则与验收」查看逐条 AC 覆盖，并在此完成实测签收。',
+    defaultHint: '可在「规则与验收」查看逐条 AC 覆盖，在团队轮次中按需签收。',
   },
   delivery: {
     stage: 'delivery',
@@ -116,7 +116,7 @@ export interface ReferenceClue {
   tone?: 'ok' | 'warn' | 'info'
   action?: {
     label: string
-    target: 'overview' | 'clauses' | 'content' | 'resources' | 'delivery' | 'setGoal' | 'recordProgress'
+    target: 'overview' | 'clauses' | 'content' | 'resources' | 'delivery'
   }
 }
 
@@ -130,14 +130,14 @@ export function buildReferencePipelineNodes(
   )
   const content = spec?.content
   const openQuestions = content?.questions.filter((q) =>
-    ['open', 'overdue', 'needsReview', 'pendingWriteback', 'responseUnverified'].includes(q.state),
+    q.question.kind === 'decision' && ['open', 'overdue', 'needsReview', 'responseUnverified'].includes(q.state),
   ) ?? []
   const blockingQuestions = openQuestions.filter((q) => q.question.blocking)
   const hasPrototype = (spec?.resources ?? []).some((r) =>
     r.record.kind === 'prototype' || r.record.kind === 'interaction',
   )
   const sourceReadable = spec?.sourceHealth === 'available'
-  const specConfirmed = content?.status === 'confirmed' && !content.needsReconfirmation
+  const specConfirmed = !!content?.adoptedScope || !!content?.confirmedVersion || (content?.status === 'confirmed' && !content.needsReconfirmation)
   const specNeedsReconfirm = Boolean(content?.needsReconfirmation)
 
   const orderedStages: Exclude<Stage, 'unmarked'>[] = [
@@ -187,11 +187,11 @@ export function buildReferencePipelineNodes(
         return {
           stage,
           label: stages[stage],
-          stateLabel: '规格已确认',
+          stateLabel: content?.adoptedScope ? '已部分采用' : '规格已确认',
           tone: 'reference',
           isReference: true,
           badge: '参考',
-          hint: '主规格已完成内容确认，可开启本轮交付跟踪',
+          hint: '团队开轮按当前已采用的范围生成目标和验收建议',
         }
       }
       if (specNeedsReconfirm) {
@@ -279,7 +279,7 @@ export function buildStageReferenceClues(
   const clues: ReferenceClue[] = []
   const content = spec?.content
   const openQuestions = content?.questions.filter((q) =>
-    ['open', 'overdue', 'needsReview', 'pendingWriteback', 'responseUnverified'].includes(q.state),
+    q.question.kind === 'decision' && ['open', 'overdue', 'needsReview', 'responseUnverified'].includes(q.state),
   ) ?? []
   const blockingCount = openQuestions.filter((q) => q.question.blocking).length
   const prototypeResources = (spec?.resources ?? []).filter((r) =>
@@ -305,10 +305,10 @@ export function buildStageReferenceClues(
       action: { label: '阅读规格正文', target: 'overview' },
     })
     if (content) {
-      const confirmed = content.status === 'confirmed' && !content.needsReconfirmation
+      const confirmed = !!content.adoptedScope || !!content.confirmedVersion || (content.status === 'confirmed' && !content.needsReconfirmation)
       clues.push({
         label: '规格确认状态',
-        value: content.needsReconfirmation ? '正文已更新，新版待复核确认' : contentStatuses[content.status],
+        value: content.adoptedScope ? '已部分采用' : content.hasUnadoptedChanges ? '存在未采用的材料差异' : content.needsReconfirmation ? '采用材料需核对' : contentStatuses[content.status],
         tone: confirmed ? 'ok' : content.needsReconfirmation || content.canConfirm ? 'warn' : 'info',
         action: !confirmed ? { label: content.canConfirm ? '去确认规格' : '查看确认条件', target: 'content' } : undefined,
       })
@@ -335,13 +335,13 @@ export function buildStageReferenceClues(
   }
 
   if (stage === 'handoff') {
-    const confirmed = content?.status === 'confirmed' && !content.needsReconfirmation
+    const confirmed = !!content?.adoptedScope || !!content?.confirmedVersion || (content?.status === 'confirmed' && !content.needsReconfirmation)
     clues.push({
       label: '交接前置条件',
-      value: confirmed ? '规格已完成确认，可直接设定本轮目标与交付终点' : '建议先在「待确认事项」完成规格确认，再正式交接研发',
+      value: confirmed ? '已有采用范围，可核对本轮目标与交付终点' : '建议先在「待确认事项」完成规格确认，再正式交接研发',
       tone: confirmed ? 'ok' : 'warn',
       action: confirmed
-        ? { label: '设置本轮目标', target: 'setGoal' }
+        ? { label: '查看已采用范围', target: 'overview' }
         : { label: '先去确认规格', target: 'content' },
     })
   }
@@ -349,7 +349,7 @@ export function buildStageReferenceClues(
   if (stage === 'implementation') {
     clues.push({
       label: '研发推进入口',
-      value: '可通过 Bot 工程任务、DSH 会话推进编码，或在此直接补录各参与工程的开发进展。',
+      value: '通过 Bot 工程任务或 DSH 会话推进编码，按团队步骤提交开发进展。',
       tone: 'info',
       action: { label: '查看 Bot 工程任务', target: 'delivery' },
     })
@@ -360,9 +360,9 @@ export function buildStageReferenceClues(
       label: '验收条款基线',
       value: knownAcCount > 0
         ? `主规格包含 ${knownAcCount} 条验收项（AC），设置本轮目标后可自动引入并逐项跟踪实测结果。`
-        : '设置本轮目标并引入验收项后，可在此记录实测凭据与业务方签收。',
+        : '团队开轮前可先核对委托中的交付条件。',
       tone: 'info',
-      action: knownAcCount > 0 ? { label: '查看规则与验收', target: 'clauses' } : { label: '设置本轮目标', target: 'setGoal' },
+      action: knownAcCount > 0 ? { label: '查看规则与验收', target: 'clauses' } : { label: '查看已采用范围', target: 'overview' },
     })
   }
 
@@ -371,7 +371,7 @@ export function buildStageReferenceClues(
       label: '交付终点条件',
       value: '开启本轮时可约定交付终点（本地实现 / 分支合并 / 指定环境验收），达成条件后即可核实结案。',
       tone: 'info',
-      action: { label: '设置本轮目标', target: 'setGoal' },
+      action: { label: '查看已采用范围', target: 'overview' },
     })
   }
 

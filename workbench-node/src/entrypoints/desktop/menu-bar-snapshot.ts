@@ -11,7 +11,7 @@ export function menuBarSnapshotData(payload: unknown, serviceVersion: string, co
     healthMessage = runtimeHealth.message ?? '本机服务异步 I/O 状态暂无法核验。'
   }
   return {
-    specs: { verification: specs.verification, buckets }, projects, mergeRequests, ...(ai ? { ai } : {}),
+    specs: { verification: specs.verification, buckets, pending: specs.pending }, projects, mergeRequests, ...(ai ? { ai } : {}),
     serviceVersion,
     connection,
     ...(runtimeHealth ? { runtimeHealth } : {}), ...(healthMessage ? { message: healthMessage } : {}),

@@ -1,10 +1,11 @@
+import { deliveryInputs } from './delivery-continuity.js'
 import { existsSync } from 'node:fs'
 import {
   inspectCandidateAudit,
   verifyPinnedCheckout,
   type DeliveryCandidate,
 } from '../../../execution-sandbox/index.js'
-import { sha256, WorkbenchError } from '../../../../protocol.js'
+import { WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import { assertDeliveryTransition } from '../../domain/delivery-state-machine.js'
 import {
@@ -18,6 +19,7 @@ import {
   DELIVERY_FROZEN_KIND,
   DELIVERY_MAX_ROUNDS,
   DELIVERY_TASK_KIND,
+  frozenDigest,
   receiptMatches,
   type AcceptanceEntry,
   type AcceptanceFields,
@@ -272,24 +274,7 @@ async function applyAcceptanceDecision(
     if (audit.stagedFiles.length > 0 || audit.protectedFiles.length > 0 || audit.unexpectedIgnoredFiles.length > 0) {
       throw new WorkbenchError('CONFLICT', '候选工作区在冻结后出现暂存区或越界文件变化，请重新冻结后再做决定。', 409)
     }
-    const recomputed = sha256(
-      JSON.stringify(
-        snap.losslessTreeOid
-          ? [
-              candidate.baseHead,
-              snap.losslessTreeOid,
-              snap.changes,
-              diff.diff,
-              snap.manualBasis ?? null,
-            ]
-          : [
-              candidate.baseHead,
-              snap.changes,
-              diff.diff,
-              snap.manualBasis ?? null,
-            ],
-      ),
-    )
+    const recomputed = frozenDigest(snap, diff.diff, candidate.baseHead)
     const liveFiles = diff.allFiles ?? diff.files
     const liveByPath = new Map(liveFiles.map(f => [f.path, f]))
     const manifestMatches =
@@ -301,7 +286,8 @@ async function applyAcceptanceDecision(
         return liveAfter === c.after
       })
     const treeMatches = !snap.worktreeDigest || snap.worktreeDigest === audit.worktreeDigest
-    if (!manifestMatches || !treeMatches || recomputed !== snap.version.digest) {
+    deliveryInputs(ctx.store, task, undefined, snap)
+    if (!manifestMatches || !treeMatches || recomputed !== snap.version.digest || recomputed !== frozenRef.digest) {
       throw new WorkbenchError('CONFLICT', '候选工作区改动在冻结后发生了漂移，请重新冻结后再做决定。', 409)
     }
   }

@@ -37,7 +37,7 @@ export function specIncrement(workbench: Workbench, id: string, identity: string
   const path = String(spec.sourcePath)
   const capture = workbench.captureVersion(spec, root)
   const primary = capture.files.find(file => file.path === path)
-  if (!primary || primary.bytes.length > 16 * 1024)
+  if (!primary || primary.bytes.length > 2 * 1024 * 1024)
     stop('正文超过直接编辑范围。请在工程中按原编号更新正文和验收，再核对材料差异。')
   const before = primary.bytes.toString('utf8')
   const { frs, acs, warnings } = parseSpecClauses(before)

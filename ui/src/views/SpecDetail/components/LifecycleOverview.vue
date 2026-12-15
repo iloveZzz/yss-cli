@@ -8,7 +8,6 @@ import {
   Circle,
   Clock,
   Flag,
-  RefreshCw,
   ShieldAlert,
   Sparkles,
   Target,
@@ -16,11 +15,9 @@ import {
 } from '@lucide/vue'
 import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
-import ProgressOverrideForm from '@/components/ProgressOverrideForm.vue'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import {
   platformNames,
@@ -33,7 +30,6 @@ import {
 } from '@/services/workbench-issue-lifecycle'
 import {
   dateLabel,
-  errorMessage,
   lifecycleStages,
   progressLabels,
   sourceLabels,
@@ -42,7 +38,6 @@ import {
   statuses,
   targetLabel,
   validityLabels,
-  type Progress as StageProgressValue,
   type ProgressSummary,
   type SpecView,
   type Stage,
@@ -59,17 +54,11 @@ import {
 import LifecycleHeroCard, { type HeroMetaItem, type HeroTone } from './LifecycleHeroCard.vue'
 import LifecyclePipeline from './LifecyclePipeline.vue'
 import LifecycleHelpDialog from './LifecycleHelpDialog.vue'
-import LifecycleGoalForm from './LifecycleGoalForm.vue'
-import LifecycleReportForm from './LifecycleReportForm.vue'
 import ProgressEvidence from './ProgressEvidence.vue'
 import ParticipantProgressList from './ParticipantProgressList.vue'
 import ProgressConfirmation from './ProgressConfirmation.vue'
 import LifecycleProgressHistory from './LifecycleProgressHistory.vue'
 import LifecycleRunActivities from './LifecycleRunActivities.vue'
-import LifecycleGoalCancel from './LifecycleGoalCancel.vue'
-import LocalQualityLoop from './LocalQualityLoop.vue'
-import ResearchSources from './ResearchSources.vue'
-import { useLifecycleGoalChange } from '../hooks/useLifecycleGoalChange'
 
 const { reveal } = useWorkbenchFeedback()
 const props = defineProps<{
@@ -101,30 +90,12 @@ const emit = defineEmits<{
   navigateTab: [target: 'overview' | 'clauses' | 'content' | 'resources' | 'delivery']
 }>()
 
-const { snapshot, submit, saving, expired } = useWorkbench()
-const change = useLifecycleGoalChange(props.specId)
+const { snapshot } = useWorkbench()
 const id = useId()
 const chosenStage = shallowRef<Stage>()
 const stageHeading = useTemplateRef<HTMLElement>('stage-heading')
 const goalStatus = useTemplateRef<HTMLElement>('goal-status')
-const goalOpen = shallowRef(false)
-const cancelOpen = shallowRef(false)
-const reopen = shallowRef(false)
-const overrideOpen = shallowRef(false)
-const overrideProject = shallowRef<string>()
-const overrideValue = shallowRef<StageProgressValue>()
-const error = shallowRef('')
-const notice = shallowRef('')
-const recoverInput = shallowRef(false)
-
-const busy = computed(() => saving.value || change.busy.value)
-const writable = computed(() => !expired.value && props.registrationActive)
 const hasGoal = computed(() => Boolean(props.progress?.goal && props.progress?.goalVersion))
-const ended = computed(() => props.progress?.status === 'done' || props.progress?.status === 'canceled')
-const canCancel = computed(() => writable.value && !!props.progress?.goalVersion && !ended.value && !props.progress.remoteIssue)
-const canReopen = computed(() => writable.value && props.sourceUsable && !!props.progress?.goalVersion && ended.value && !props.progress.remoteIssue)
-const canEditGoal = computed(() => writable.value && props.sourceUsable && !ended.value && !props.progress?.remoteIssue && !props.waitingForSharedGoal)
-const pending = computed(() => change.pending.value[0])
 
 const specStageRecords = computed(() =>
   (snapshot.value?.stageRecords ?? []).filter((record) => record.specId === props.specId),
@@ -132,12 +103,12 @@ const specStageRecords = computed(() =>
 
 const openQuestions = computed(() =>
   (props.spec?.content.questions ?? []).filter((q) =>
-    ['open', 'overdue', 'needsReview', 'pendingWriteback', 'responseUnverified'].includes(q.state),
+    q.question.kind === 'decision' && ['open', 'overdue', 'needsReview', 'responseUnverified'].includes(q.state),
   ),
 )
 const blockingQuestions = computed(() => openQuestions.value.filter((q) => q.question.blocking))
 const specConfirmed = computed(() =>
-  props.spec?.content.status === 'confirmed' && !props.spec?.content.needsReconfirmation,
+  !!props.spec?.content.adoptedScope || (props.spec?.content.status === 'confirmed' && !props.spec?.content.needsReconfirmation),
 )
 
 const defaultReferenceStage = computed<Exclude<Stage, 'unmarked'>>(() => {
@@ -319,12 +290,20 @@ const heroState = computed<{
     value: verifiedAt ? dateLabel(verifiedAt) : '尚未核实',
   })
 
-  if (!props.sourceUsable) {
+  if (props.spec?.content.adoptedScope?.unavailable.length) {
+    return {
+      tone: 'warning', badge: '材料待核实',
+      title: '部分已采用的条款缺少原材料',
+      description: props.spec.content.adoptedScope.unavailable.join('、'), meta,
+      primary: { label: '查看已采用范围', run: () => emit('navigateTab', 'clauses') },
+    }
+  }
+  if (!props.sourceUsable && !props.spec?.content.adoptedScope) {
     return {
       tone: 'warning',
       badge: '来源异常',
       title: '主规格来源暂不可用，请先修复来源后再推进生命周期',
-      description: '当前无法读取有效规格正文或元数据，导致无法开启本轮交付目标或核对阶段凭据。',
+      description: '请检查主规格正文和元数据。历史凭据保留原有记录。',
       meta,
       primary: { label: '查看规格来源', run: () => emit('navigateTab', 'overview') },
     }
@@ -335,7 +314,7 @@ const heroState = computed<{
       tone: 'info',
       badge: '同步等待中',
       title: '正在等待拉取共享交付目标',
-      description: '已检测到共享同步配置但尚未读取到远端记录。请先展开底部的同步工具拉取远端目标，以免产生双份冲突目标。',
+      description: '尚未读取到远端记录。可查看历史凭据并核对当前团队权限。',
       meta,
     }
   }
@@ -346,10 +325,9 @@ const heroState = computed<{
       badge: '已取消',
       title: '本轮交付目标已取消',
       description: progress.cancellation?.reason
-        ? `取消原因：${progress.cancellation.reason}。原有记录已归档在下方时间轴，随时可开启新一轮。`
-        : '本轮已终止并归档，你可以查阅历史凭据或重新开启新一轮交付。',
+        ? `取消原因：${progress.cancellation.reason}。原有记录保留在下方时间轴。`
+        : '本轮已终止并归档，可查阅历史凭据。',
       meta,
-      primary: canReopen.value ? { label: '开启新一轮', run: () => openGoal(true) } : undefined,
     }
   }
 
@@ -362,58 +340,25 @@ const heroState = computed<{
         ? `已于 ${dateLabel(progress.lastDelivery.recordedAt)} 完成${progress.lastDelivery.origin === 'automatic' ? '自动核实' : '验收结案'}。后续如有新变更或二期迭代，可开启独立新一轮。`
         : '本轮范围内适用阶段与验收条件均已满足。如需继续演进，可开启独立新一轮。',
       meta,
-      primary: canReopen.value ? { label: '开启新一轮', run: () => openGoal(true) } : undefined,
     }
   }
 
   if (!hasGoal.value) {
-    if (props.spec?.content.needsReconfirmation) {
+    if (blockingQuestions.value.length) {
       return {
-        tone: 'warning',
-        badge: '新版待确认',
-        title: '规格已更新，建议先复核并确认新版后再开启本轮',
-        description: '下方 8 阶段管线当前展示的是基于规格文件的静态参考线索。确认新版规格后，即可设置本轮交付目标开始正式进度跟踪。',
-        meta,
-        primary: { label: '去核对新版规格', run: () => emit('confirmContent') },
+        tone: 'warning', badge: '待决定',
+        title: `还有 ${blockingQuestions.value.length} 项影响交接的问题`,
+        description: '核对问题和已有答复，其他范围可继续推进。', meta,
+        primary: { label: '查看业务问题', run: () => emit('confirmContent') },
       }
     }
-    if (blockingQuestions.value.length > 0) {
-      return {
-        tone: 'warning',
-        badge: '待业务确认',
-        title: `还有 ${blockingQuestions.value.length} 项阻塞待确认事项，建议先拍板再交接研发`,
-        description: '处理完阻塞问题并确认规格后，再设定本轮交付目标与验收项；你也可以先直接记录前期调研或分析进展。',
-        meta,
-        primary: { label: '处理待确认事项', run: () => emit('confirmContent') },
-      }
-    }
-    if (!specConfirmed.value && props.spec?.content.canConfirm) {
-      return {
-        tone: 'info',
-        badge: '可确认规格',
-        title: '规格已具备确认条件，确认后即可正式开启本轮交付跟踪',
-        description: '点击右侧按钮完成规格内容确认，或直接设置本轮交付目标，将「实施 → 验证 → 交付」纳入自动进度核实。',
-        meta,
-        primary: { label: '前往确认规格', run: () => emit('confirmContent') },
-      }
-    }
-    if (!specConfirmed.value) {
-      return {
-        tone: 'info',
-        badge: '未开启本轮',
-        title: '尚未开启本轮交付跟踪 · 可继续完善规格或直接立项跟踪',
-        description: '下方 8 阶段流程展示了完整研发路径与当前规格静态线索。随时可点击「设置本轮目标」明确参与工程与必验项，或点「记录进展」自动开启本轮。',
-        meta,
-        primary: canEditGoal.value ? { label: '设置本轮目标', run: () => openGoal(false) } : undefined,
-      }
-    }
+    const adopted = specConfirmed.value || !!props.spec?.content.confirmedVersion
     return {
-      tone: 'info',
-      badge: '规格已确认 · 待开轮',
-      title: '规格已完成确认，可以设置本轮交付目标并开始跟踪研发',
-      description: '设定交付范围、参与工程与验收项（支持一键导入规格 AC）后，工作台将按真实提交与测试凭据自动汇总 8 阶段进度。',
+      tone: 'info', badge: props.spec?.content.adoptedScope ? '已部分采用' : adopted ? '已有采用版' : '探索中',
+      title: adopted ? '按已采用范围查看规则与验收条件' : '可以继续完善规格和验收条件',
+      description: '下方按阶段展示已有材料和个人备忘。团队启动新轮后，进度以团队受理的报告和验收结果为准。',
       meta,
-      primary: canEditGoal.value ? { label: '设置本轮目标', run: () => openGoal(false) } : undefined,
+      primary: { label: '查看规则与验收', run: () => emit('navigateTab', 'clauses') },
     }
   }
 
@@ -446,9 +391,9 @@ const heroState = computed<{
       tone: 'warning',
       badge: '待业务签收',
       title: `验证阶段有 ${pendingSignoffCount.value} 项必验条款已取得实测，等待业务方签收`,
-      description: '请切到「验证」阶段核对实测凭据，并完成逐项业务签收以推进结案。',
+      description: '可在「验证」阶段查看历史实测和签收记录。',
       meta,
-      primary: { label: '前往验证阶段签收', run: () => select('verification') },
+      primary: { label: '查看验证记录', run: () => select('verification') },
     }
   }
 
@@ -500,7 +445,7 @@ const remoteStepFacts = computed(() =>
 )
 
 const onboardingSteps = computed(() => {
-  const step1Done = specConfirmed.value
+  const step1Done = specConfirmed.value || !!props.spec?.content.confirmedVersion
   const step2Done = hasGoal.value
   return [
     {
@@ -509,7 +454,7 @@ const onboardingSteps = computed(() => {
       done: step1Done,
       current: !step1Done,
       detail: step1Done
-        ? '主规格已完成确认，边界清晰。'
+        ? props.spec?.content.adoptedScope ? '已部分采用，未纳入的条件可继续讨论。' : '已确认主规格。'
         : blockingQuestions.value.length
           ? `尚有 ${blockingQuestions.value.length} 项阻塞问题待答复。`
           : '在「待确认事项」核对范围并确认主规格。',
@@ -518,41 +463,25 @@ const onboardingSteps = computed(() => {
     },
     {
       index: 2,
-      title: '设置本轮交付目标（或直接记录进展）',
+      title: '核对团队目标与验收条件',
       done: step2Done,
       current: step1Done && !step2Done,
       detail: '明确交付范围、参与工程与必验 AC（交付终点可稍后补充）。',
-      actionLabel: !step2Done && canEditGoal.value ? '设置本轮目标' : '',
-      run: () => openGoal(false),
+      actionLabel: '查看规则与验收',
+      run: () => emit('navigateTab', 'clauses'),
     },
     {
       index: 3,
       title: '追踪研发凭据、实测验收与结案',
       done: false,
       current: false,
-      detail: '通过 Bot / DSH 或手工补录提交与测试凭据，自动汇总必验覆盖率。',
+      detail: '团队按步骤提交报告和实测凭据，体验部分由有权人逐项签收。',
       actionLabel: '',
       run: () => {},
     },
   ]
 })
 
-function openGoal(isReopen: boolean) {
-  reopen.value = isReopen
-  goalOpen.value = true
-}
-function openPending() {
-  if (pending.value?.body.action.kind === 'cancelLifecycleGoal') cancelOpen.value = true
-  else openGoal(true)
-}
-function openRejected() {
-  recoverInput.value = true
-  if (change.rejected.value?.body.action.kind === 'cancelLifecycleGoal') cancelOpen.value = true
-  else openGoal(true)
-}
-watch([goalOpen, cancelOpen], ([goal, cancel]) => {
-  if (!goal && !cancel) recoverInput.value = false
-})
 const focusGoalStatus = () => (props.active ? goalStatus.value : null)
 watch(
   () => props.initialStage,
@@ -580,11 +509,6 @@ function select(stage: Stage) {
 }
 
 function handleClueAction(target: NonNullable<ReferenceClue['action']>['target']) {
-  if (target === 'setGoal') {
-    if (canEditGoal.value) openGoal(false)
-    return
-  }
-  if (target === 'recordProgress') return
   if (target === 'content') {
     emit('confirmContent')
     return
@@ -592,44 +516,6 @@ function handleClueAction(target: NonNullable<ReferenceClue['action']>['target']
   emit('navigateTab', target)
 }
 
-function correct(projectId?: string, value?: StageProgressValue) {
-  overrideProject.value = projectId
-  overrideValue.value = value
-  overrideOpen.value = true
-}
-
-async function clearOverride(projectId?: string) {
-  if (!props.progress?.goalVersion || !selected.value) return
-  error.value = ''
-  try {
-    await submit({
-      kind: 'clearProgressOverride',
-      input: {
-        specId: props.specId,
-        goalVersion: props.progress.goalVersion,
-        stage: selected.value.stage,
-        projectId,
-      },
-    })
-    notice.value = '已清除人工更正，恢复自动汇总。'
-    emit('saved')
-  } catch (cause) {
-    error.value = errorMessage(cause)
-  }
-}
-
-async function reconcile() {
-  if (busy.value || !writable.value || !props.sourceUsable || props.progress?.status === 'canceled') return
-  error.value = ''
-  notice.value = ''
-  try {
-    await submit({ kind: 'reconcileProgress', specId: props.specId })
-    notice.value = '已重新核对本轮进展。'
-    emit('saved')
-  } catch (cause) {
-    error.value = errorMessage(cause)
-  }
-}
 </script>
 
 <template>
@@ -646,17 +532,6 @@ async function reconcile() {
       :meta="heroState.meta"
     >
       <template #utility>
-        <Button
-          v-if="writable && sourceUsable && progress?.goalVersion && progress.status !== 'canceled' && !progress.remoteIssue"
-          type="button"
-          variant="ghost"
-          size="sm"
-          :disabled="busy || !!pending"
-          @click="reconcile"
-        >
-          <RefreshCw :size="14" aria-hidden="true" />
-          重新核实
-        </Button>
         <LifecycleHelpDialog />
       </template>
 
@@ -665,66 +540,13 @@ async function reconcile() {
           v-if="heroState.primary"
           type="button"
           size="sm"
-          :disabled="busy"
           @click="heroState.primary.run()"
         >
           {{ heroState.primary.label }}
           <ArrowRight :size="14" aria-hidden="true" />
         </Button>
-
-        <Button
-          v-if="pending"
-          type="button"
-          size="sm"
-          variant="outline"
-          @click="openPending"
-        >
-          核对待确认操作
-        </Button>
-        <Button
-          v-else-if="canEditGoal && heroState.primary?.label !== '设置本轮目标'"
-          type="button"
-          size="sm"
-          variant="outline"
-          :disabled="busy"
-          @click="openGoal(false)"
-        >
-          {{
-            progress?.goal?.target.kind === 'pending'
-              ? '明确交付终点'
-              : progress?.goal
-                ? '编辑交付目标'
-                : '设置本轮目标'
-          }}
-        </Button>
-
-        <LifecycleReportForm
-          v-if="writable && sourceUsable && !waitingForSharedGoal && !ended"
-          :spec-id="specId"
-          :project-id="projectId"
-          :goal="progress?.goal ?? undefined"
-          :spec-digest="specDigest"
-          :initial-stage="selectedStage"
-          :disabled="busy"
-          @saved="emit('saved')"
-        />
-
-        <Button
-          v-if="!pending && change.rejected.value"
-          type="button"
-          size="sm"
-          variant="ghost"
-          :disabled="busy"
-          @click="openRejected"
-        >
-          查看未保存输入
-        </Button>
       </template>
     </LifecycleHeroCard>
-
-    <p v-if="change.notice.value" role="status" class="notice">{{ change.notice.value }}</p>
-    <p v-if="notice" role="status" class="notice">{{ notice }}</p>
-    <Alert v-if="error" role="alert" class="notice error">{{ error }}</Alert>
 
     <ul v-if="progress?.conflicts?.length" class="notice warning lifecycle-alert-list">
       <li v-for="conflict in progress.conflicts" :key="conflict">
@@ -776,28 +598,6 @@ async function reconcile() {
               </div>
               <p class="stage-purpose">{{ selectedGuideMeta.shortGoal }}</p>
             </div>
-            <div class="stage-card-actions">
-              <Button
-                v-if="selected.hasOverride && canCancel"
-                type="button"
-                size="sm"
-                variant="ghost"
-                :disabled="busy || !!pending"
-                @click="clearOverride()"
-              >
-                清除更正
-              </Button>
-              <Button
-                v-if="selected.applicable && canCancel"
-                type="button"
-                size="sm"
-                variant="outline"
-                :disabled="busy || !!pending"
-                @click="correct()"
-              >
-                人工更正
-              </Button>
-            </div>
           </header>
 
           <p v-if="sharedStages.has(selected.stage)" class="stage-source-banner">
@@ -838,7 +638,7 @@ async function reconcile() {
             <p class="stage-summary-text">
               {{
                 selected.applicable
-                  ? selected.summary || '该阶段尚未上报具体进展摘要，可点击顶部「记录进展」补录，或由研发/Bot 自动上报。'
+                  ? selected.summary || '当前阶段没有已记录的摘要。'
                   : selected.stage === 'delivery' && selected.confirmationRequired
                     ? '执行范围 · ' + (selected.scopeReason || '交付阶段未纳入执行范围')
                     : selected.scopeReason || '本轮目标中未纳入此阶段'
@@ -913,7 +713,7 @@ async function reconcile() {
               :spec-id="specId"
               :progress="progress"
               :stage="selected"
-              :can-act="!progress.remoteIssue || remoteCanWrite === true"
+              :can-act="false"
               @content="emit('confirmContent')"
               @saved="emit('saved')"
             />
@@ -921,10 +721,8 @@ async function reconcile() {
 
           <ParticipantProgressList
             :participants="selected.participants ?? []"
-            :busy="busy || !!pending"
-            :can-correct="canCancel"
-            @correct="correct"
-            @clear="clearOverride"
+            :busy="false"
+            :can-correct="false"
           />
         </section>
 
@@ -982,12 +780,9 @@ async function reconcile() {
 
           <div class="reference-footer-cta">
             <p>
-              开启本轮目标后，系统会基于实际提交、测试与签收凭据自动核实 8 阶段状态，不再只是静态线索。
+              团队轮次会根据实测与签收凭据显示各阶段进度。
             </p>
             <div class="flex flex-wrap gap-2">
-              <Button v-if="canEditGoal" type="button" size="sm" @click="openGoal(false)">
-                设置本轮目标
-              </Button>
               <Button type="button" size="sm" variant="outline" @click="emit('navigateTab', 'clauses')">
                 查看规则与验收
               </Button>
@@ -1121,17 +916,6 @@ async function reconcile() {
             </CollapsibleContent>
           </Collapsible>
 
-          <div v-if="canEditGoal || canCancel || canReopen" class="rail-card-actions">
-            <Button v-if="canEditGoal" type="button" size="sm" variant="outline" :disabled="busy" @click="openGoal(false)">
-              {{ progress.goal.target.kind === 'pending' ? '明确交付终点' : '编辑目标' }}
-            </Button>
-            <Button v-if="canCancel" type="button" size="sm" variant="ghost" :disabled="busy" @click="cancelOpen = true">
-              取消本轮
-            </Button>
-            <Button v-if="canReopen" type="button" size="sm" variant="outline" :disabled="busy" @click="openGoal(true)">
-              开启新一轮
-            </Button>
-          </div>
         </section>
 
         <!-- Onboarding Card when no goal exists yet -->
@@ -1192,14 +976,6 @@ async function reconcile() {
 
         <!-- Slot for Remote Issue Card -->
         <slot name="issue" />
-
-        <!-- Optional Extras: Research Sources & Local Quality Loop -->
-        <LocalQualityLoop
-          v-if="progress?.goalVersion && !progress.remoteIssue"
-          :spec-id="specId"
-          :goal-version="progress.goalVersion"
-        />
-        <ResearchSources :project-id="projectId" :spec-id="specId" :writable="writable" />
       </aside>
     </div>
 
@@ -1209,43 +985,6 @@ async function reconcile() {
       :goal-version="progress?.goalVersion ?? null"
       :round-id="progress?.roundId"
       @current-round="focusGoalStatus()?.focus()"
-    />
-
-    <LifecycleGoalForm
-      v-model="goalOpen"
-      :spec-id="specId"
-      :project-id="projectId"
-      :spec-digest="specDigest"
-      :progress="progress"
-      :default-scope="spec?.content.scope || spec?.record.title"
-      :suggested-acceptance-refs="knownAcIds"
-      :confirm-leave="confirmLeave"
-      :round="reopen ? { change, canReopen } : undefined"
-      :recover-input="recoverInput"
-      :focus-fallback="focusGoalStatus"
-      @dirty="emit('dirty', $event)"
-      @saved="emit('saved')"
-    />
-    <LifecycleGoalCancel
-      v-model="cancelOpen"
-      :spec-id="specId"
-      :progress="progress"
-      :can-cancel="canCancel"
-      :change="change"
-      :recover-input="recoverInput"
-      :focus-fallback="focusGoalStatus"
-      @saved="emit('saved')"
-    />
-    <ProgressOverrideForm
-      v-model="overrideOpen"
-      :spec-id="specId"
-      :progress="progress"
-      :stage="selected?.stage ?? 'research'"
-      :project-id="overrideProject"
-      :initial-progress="overrideValue"
-      :confirm-leave="confirmLeave"
-      @dirty="emit('dirty', $event)"
-      @saved="emit('saved')"
     />
   </section>
 </template>

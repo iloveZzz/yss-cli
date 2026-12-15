@@ -1,6 +1,7 @@
 import { apiRequest } from './workbench'
 import type {
   ChangeEvent,
+  ContentView,
   MaterialChange,
   ProjectRecord,
   ProjectView,
@@ -11,6 +12,7 @@ import type {
   WorkQuery
 } from './workbench-model'
 import type { DeliveryTarget, ProgressSummary, StageSummary } from './workbench-progress'
+import type { TeamTask } from './workbench-team'
 import type { JobRecord } from './workbench-platform'
 
 export type Verification = 'pending' | 'current' | 'stale' | 'failed'
@@ -67,7 +69,21 @@ export type CompactProgress = Pick<
   stages: Pick<StageSummary, 'stage' | 'progress'>[]
 }
 
-export type CompactWorkItem = Omit<WorkItem, 'progress'> & { progress?: CompactProgress }
+export interface WorkReminder {
+  kind: string
+  question?: { id: string; title: string; blocking: boolean }
+  round?: string
+  item?: string
+  pending?: number
+  task?: TeamTask
+}
+
+export type CompactWorkItem = Omit<WorkItem, 'progress'> & {
+  progress?: CompactProgress
+  effectiveStatus?: WorkItem['status']
+  adoptedScope?: ContentView['adoptedScope']
+  reminders?: WorkReminder[]
+}
 
 export function withSavedContentConfirmation(item: CompactWorkItem): CompactWorkItem {
   if (item.entity !== 'spec' || item.contentStatus === 'confirmed') return item
@@ -76,6 +92,7 @@ export function withSavedContentConfirmation(item: CompactWorkItem): CompactWork
     contentStatus: 'confirmed',
     hasUnadoptedChanges: false,
     needsReconfirmation: false,
+    reminders: item.reminders?.filter(reminder => reminder.kind !== 'ready'),
     reminderCounts: { ...item.reminderCounts, ready: 0 }
   }
 }
@@ -84,6 +101,7 @@ export type WorkbenchJob = Pick<JobRecord, 'id' | 'title' | 'roots' | 'status' |
 export type WorkbenchJobs = Group<WorkbenchJob> & { version: string }
 
 export interface ReminderItem {
+  task?: TeamTask
   round?: string
   item?: string
   pending?: number
@@ -109,7 +127,7 @@ export interface WorkbenchOverview extends ProjectionState {
   projectCount: number
   activeSpecCount: number
   groups: Record<'attention' | 'blocked' | 'doing' | 'exploring' | 'completed' | 'source', Group<CompactWorkItem>>
-  reminders: Record<string, Group<ReminderItem> & { specTotal: number }>
+  reminders: Record<string, Group<ReminderItem> & { specTotal: number; pending?: number }>
   recent: SpecRecord[]
   activity: ChangeEvent[]
 }

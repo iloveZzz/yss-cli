@@ -7,14 +7,14 @@ import { Empty, EmptyDescription } from '@/components/ui/empty'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { dateLabel, dshWorkbenchView } from '@/services/workbench'
 import { runningSourceKindLabel, type WorkbenchHomeSummary } from '@/services/workbench-home'
-import type { SpecRecord } from '@/services/workbench-model'
+import type { CompactWorkItem } from '@/services/workbench-read'
 
 type SideTab = 'running' | 'recent'
 
 const props = defineProps<{
   running?: WorkbenchHomeSummary['running']
-  recent: SpecRecord[]
-  activeSpecCount?: number
+  recent: CompactWorkItem[]
+  completedCount?: number
   recentSpecList: { path: string; query: LocationQueryRaw }
 }>()
 
@@ -82,15 +82,15 @@ function selectTab(value: string | number) {
             <FileClock v-else :size="17" aria-hidden="true" />
           </span>
           <h2 :id="headingId" class="sr-only">
-            {{ selected === 'running' ? '正在运行与成果' : '最近更新的规格' }}
+            {{ selected === 'running' ? '正在自动推进' : '最近完成的规格' }}
           </h2>
           <TabsList class="side-tab-switch" aria-label="右侧动态视图切换">
             <TabsTrigger value="running" class="side-tab-btn">
-              <span>正在运行</span>
+              <span>正在自动推进</span>
               <Badge v-if="runningTotal > 0" variant="secondary" class="tab-count">{{ runningTotal }}</Badge>
             </TabsTrigger>
             <TabsTrigger value="recent" class="side-tab-btn">
-              <span>最近更新</span>
+              <span>最近完成</span>
             </TabsTrigger>
           </TabsList>
         </div>
@@ -164,17 +164,23 @@ function selectTab(value: string | number) {
             class="workbench-scroll recent-scroll"
             tabindex="0"
             role="region"
-            aria-label="最近更新的规格"
+            aria-label="最近完成的规格"
           >
             <ul class="compact-records">
-              <li v-for="spec in recent" :key="spec.id">
+              <li v-for="spec in recent" :key="spec.specId">
                 <RouterLink
                   class="home-recent-link"
-                  :to="{ path: `/specs/${spec.id}`, query: { return: route.fullPath } }"
+                  :to="{ path: `/specs/${spec.specId}`, query: { return: route.fullPath } }"
                 >
                   <div class="home-recent-copy">
                     <span class="home-recent-title">{{ spec.title }}</span>
-                    <time :datetime="spec.updatedAt">{{ dateLabel(spec.updatedAt) }}</time>
+                    <span class="running-meta">
+                      {{ spec.projectName }}
+                      <time v-if="spec.progress?.lastDelivery" :datetime="spec.progress.lastDelivery.recordedAt">
+                        · {{ dateLabel(spec.progress.lastDelivery.recordedAt) }}
+                      </time>
+                      <span v-else>· {{ spec.progress ? '历史归档' : '个人记录' }}</span>
+                    </span>
                   </div>
                   <ChevronRight :size="14" aria-hidden="true" />
                 </RouterLink>
@@ -184,15 +190,15 @@ function selectTab(value: string | number) {
         </div>
 
         <Empty v-else class="side-empty">
-          <EmptyDescription>当前范围暂无最近更新的规格</EmptyDescription>
+          <EmptyDescription>当前范围暂无最近完成的规格</EmptyDescription>
         </Empty>
 
         <footer class="home-panel-footer">
           <RouterLink :to="recentSpecList" class="home-panel-link">
-            查看完整规格列表 <ArrowRight :size="14" aria-hidden="true" />
+            查看已完成规格 <ArrowRight :size="14" aria-hidden="true" />
           </RouterLink>
-          <span v-if="activeSpecCount" class="home-panel-footer-count muted">
-            共 {{ activeSpecCount }} 个 Spec
+          <span v-if="completedCount" class="home-panel-footer-count muted">
+            共 {{ completedCount }} 个 Spec
           </span>
         </footer>
       </TabsContent>

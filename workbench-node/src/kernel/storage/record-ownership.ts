@@ -39,6 +39,7 @@ export const ADOPT_LEGACY_LEASE_KINDS = [
 export const SPEC_GOVERNANCE_RECORD_KINDS = [
   'confirmationSnapshot',
   'privateSpecDiscussion',
+  'specChangeReceipt',
   'draft',
   'dshDraftLink',
   'externalLink',

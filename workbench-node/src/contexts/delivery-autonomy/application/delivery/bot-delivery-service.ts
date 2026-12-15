@@ -1,4 +1,6 @@
 import type { z } from 'zod'
+import { deliveryInputs } from './delivery-continuity.js'
+import type { StoredMandate } from '../bot-mandate-types.js'
 import { readBoundSpec } from './team-source.js'
 import type { DeliveryCandidate } from '../../../execution-sandbox/index.js'
 import type { Workbench } from '../../../spec-governance/index.js'
@@ -151,14 +153,28 @@ export class BotDeliveryService {
     return inspectAssistantScope(this.ctx, assistantId, projectId, paths, requireEdit)
   }
 
-  readBoundSpec(task: StoredDeliveryTask): string {
-    return readBoundSpec(this.ctx.workbench, task)
+  readBoundSpec(task: StoredDeliveryTask, items?: readonly string[]): string {
+    return readBoundSpec(this.ctx.workbench, task, items)
   }
 
-  async verifySpecUnchanged(deliveryId: string, mandate?: {
-    specVersion: string, teamBindingId?: unknown, issuedAt: string
-  }): Promise<void> {
+  verifyFrozenInputs(task: StoredDeliveryTask, frozen: StoredFrozenSnapshot): void {
+    deliveryInputs(this.ctx.store, task, undefined, frozen)
+  }
+
+  async verifySpecUnchanged(deliveryId: string, mandate?: StoredMandate) {
     const task = loadDeliveryTask(this.ctx, deliveryId)
+    if (mandate) {
+      const scope = task.scopes.at(-1)
+      if (!scope || mandate.deliveryId !== task.id || mandate.specId !== task.source.specId ||
+          mandate.specVersion !== task.source.version || mandate.specDigest !== task.source.artifactDigest ||
+          mandate.implement.projectId !== scope.implement.projectId || mandate.implement.assistantId !== scope.implement.assistantId ||
+          (mandate.candidateKey ? mandate.candidateKey !== scope.candidateKey : task.scopes.length > 1) ||
+          mandate.selectedItemIds.length !== scope.items.length || scope.items.some(item => !mandate.selectedItemIds.includes(item.id)) ||
+          (mandate.teamBindingId && task.teamBinding?.mode !== 'teamBound') ||
+          ['stopPending', 'canceling', 'canceled', 'passed', 'returned'].includes(task.status)) {
+        throw new WorkbenchError('CONFLICT', '原委托与当前执行人、范围、候选或授权状态不一致。', 409)
+      }
+    }
     if (mandate && task.teamBinding?.mode === 'teamBound') {
       const binding = task.teamBinding
       const sameBinding = mandate.teamBindingId ? binding.bindingId === mandate.teamBindingId
@@ -167,26 +183,12 @@ export class BotDeliveryService {
         throw new WorkbenchError('CONFLICT', '原委托与当前团队作业绑定不一致，不能沿用旧授权。', 409)
       }
     }
-    await verifySpecSourceUnchanged(this.ctx, task)
+    const window = await verifySpecSourceUnchanged(this.ctx, task)
+    if (mandate) deliveryInputs(this.ctx.store, task, mandate)
+    return window
   }
 
-  commitMandateFreeze(params: {
-    deliveryId: string
-    mandateId: string
-    mandateRevision: number
-    stillRunning: () => boolean
-    expectedArtifactPaths: readonly string[]
-    allowedWritePaths: readonly string[]
-    acknowledgedStartingPaths?: readonly string[]
-    nativeCredentials: ReadonlyArray<{
-      id: string
-      verifierId: string
-      verifierName: string
-      logText: string
-      durationMs: number
-      argv: string[]
-    }>
-  }): Promise<{ frozen: StoredFrozenSnapshot, evidenceIds: string[] }> {
+  commitMandateFreeze(params: Parameters<typeof commitMandateFreeze>[1]): Promise<{ frozen: StoredFrozenSnapshot, evidenceIds: string[] }> {
     return commitMandateFreeze(this.ctx, params)
   }
 

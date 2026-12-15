@@ -1,3 +1,4 @@
+import { readChange, specChange } from './spec-change.js'
 import { discussion } from './spec-discussion.js'
 import { specIncrement } from './spec-increment.js'
 import type { z } from 'zod'
@@ -135,6 +136,14 @@ export class SpecGovernanceRepository {
 
   discussion(specId: string, identity: string, input?: unknown) {
     return discussion(this.workbench, specId, identity, input)
+  }
+
+  changeStatus(id:string, identity:string, operation?:string) {
+    return readChange(this.workbench,id,identity,operation)
+  }
+
+  specChange(id:string, identity:string, body:unknown, preview:boolean,verify?:()=>Promise<void>) {
+    return specChange(this.workbench,id,identity,body,preview,verify)
   }
 
   specIncrement(specId: string, identity: string, input: unknown) {

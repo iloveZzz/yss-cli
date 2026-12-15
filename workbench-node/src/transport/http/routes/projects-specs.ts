@@ -3,6 +3,7 @@ import { checkProjectAccess } from '../project-access.js'
 import type { Express, Request, Response } from 'express'
 import { z } from 'zod'
 import {
+  acceptedClauses,
   currentArtifactFile,
   discoverProjectSpecs,
   getRoot,
@@ -71,11 +72,13 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   app.get('/api/specs/:id/clauses', ctx.localRead(async (request, signal) => {
     const specId = identifier.parse(request.params.id)
     const query = specClausesQuerySchema.parse(request.query)
-    return ctx.specClauses.readSpecClauses(specId, {
+    const result=await ctx.specClauses.readSpecClauses(specId, {
       scope: query.scope,
       includeInactive: query.includeInactive === 'true' || query.includeInactive === '1',
       signal,
     })
+    const scope=acceptedClauses(ctx.workbench,ctx.workbench.spec(specId))
+    return {...result,adoptedScope:scope&&{...scope,text:undefined}}
   }))
 
   app.get('/api/team/specs/:id/clauses', ctx.localRead(async (request) => {
@@ -115,18 +118,10 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   }
 
   app.get('/api/clauses', ctx.localRead(async (request, signal) => {
-    const view = ctx.sessionView(request.get('authorization'))
-    if (!view?.readOnly && ctx.health.snapshot().status !== 'stalled') {
-      await syncAllActiveProjectSpecs(ctx.workbench, signal)
-    }
     return ctx.specClauses.queryGlobalClauses(parseGlobalClausesGetQuery(request.query), signal)
   }))
 
   app.post('/api/clauses/query', ctx.localRead(async (request, signal) => {
-    const view = ctx.sessionView(request.get('authorization'))
-    if (!view?.readOnly && ctx.health.snapshot().status !== 'stalled') {
-      await syncAllActiveProjectSpecs(ctx.workbench, signal)
-    }
     return ctx.specClauses.queryGlobalClauses(request.body ?? {}, signal)
   }))
 
@@ -210,9 +205,9 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
       attention: row?.attention ?? [],
       goalState,
       ...(verificationReason ? { verificationReason } : {}),
-      goalVersion: effectiveProgress?.goalVersion ?? null,
+      goalVersion: effectiveProgress?.goalVersion ?? null, goalSpecDigest:effectiveProgress?.specDigest,
       roundId: effectiveProgress?.roundId,
-      toSign: effectiveProgress?.toSign,
+      toSign: effectiveProgress?.toSign, tasks: effectiveProgress?.tasks,
       pending: effectiveProgress?.pending,
       nextAction: effectiveProgress?.nextAction ?? '',
       blocker: effectiveProgress?.blocker ?? '',
@@ -287,10 +282,10 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
       content: {
         status: view.content.status,
         scope: view.content.scope,
-        canConfirm: view.content.canConfirm,
+        canConfirm: !view.content.adoptedScope && view.content.canConfirm,
         canDecide: row?.canDecide,
         hasUnadoptedChanges: view.content.hasUnadoptedChanges,
-        adopted: view.content.confirmedVersion ? {
+        adopted: view.content.adoptedScope ? {scope:view.content.adoptedScope.scope,artifactDigest:view.content.adoptedScope.digest} : view.content.confirmedVersion ? {
           scope: String(view.content.confirmedVersion.scope),
           artifactDigest: String(view.content.confirmedVersion.artifactDigest),
         } : undefined,
@@ -311,9 +306,9 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
         attention: row?.attention ?? [],
         goalState,
         verificationReason: row?.item.verificationReason,
-        goalVersion: effectiveProgress?.goalVersion ?? null,
+        goalVersion: effectiveProgress?.goalVersion ?? null, goalSpecDigest:effectiveProgress?.specDigest,
         roundId: effectiveProgress?.roundId,
-        toSign: effectiveProgress?.toSign,
+        toSign: effectiveProgress?.toSign, tasks: effectiveProgress?.tasks,
         pending: effectiveProgress?.pending,
         nextAction: effectiveProgress?.nextAction ?? '',
         blocker: effectiveProgress?.blocker ?? '',
@@ -365,9 +360,9 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
         attention: row?.attention ?? [],
         goalState,
         ...(row?.item.verificationReason ? { verificationReason: row.item.verificationReason } : {}),
-        goalVersion: effectiveProgress?.goalVersion ?? null,
+        goalVersion: effectiveProgress?.goalVersion ?? null, goalSpecDigest:effectiveProgress?.specDigest,
         roundId: effectiveProgress?.roundId,
-        toSign: effectiveProgress?.toSign,
+        toSign: effectiveProgress?.toSign, tasks: effectiveProgress?.tasks,
         pending: effectiveProgress?.pending,
         nextAction: effectiveProgress?.nextAction ?? '',
         blocker: effectiveProgress?.blocker ?? '',
@@ -406,17 +401,35 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
     response.json(ctx.specGovernance.specView(spec).content)
   })
 
-  app.get('/api/specs/:id/request', (request, response) => {
+  app.get('/api/specs/:id/request', ctx.localRead(async(request,signal) => {
     const view = ctx.sessionView(request.get('authorization'))
     const hideHostPaths = view?.kind === 'dsh' && view.readOnly
-    response.json(ctx.workbench.requestMaterial(identifier.parse(request.params.id), { hideHostPaths }))
-  })
+    const id=identifier.parse(request.params.id)
+    await ctx.specReads.syncTeam(false,signal)
+    const material=ctx.workbench.requestMaterial(id,{hideHostPaths})
+    const row=ctx.specReads.specRow(id)
+    const progress=row?.progress
+    const accepted=acceptedClauses(ctx.workbench,ctx.workbench.spec(id))
+    const adopted = accepted?.digest ??
+      (material.confirmation?.appliesTo !== 'historical' ? material.confirmation?.artifactDigest : undefined)
+    const executable = progress?.roundId
+      ? Boolean(adopted && !accepted?.unavailable.length && progress.specDigest === adopted && progress.teamFreshness === 'online')
+      : undefined
+    const lines=[material.text]
+    if(progress?.roundId) lines.push('团队轮次 '+progress.roundId+' · '+progress.goalVersion+' · '+progress.teamFreshness)
+    if(progress?.blocker) lines.push('当前阻塞 '+progress.blocker)
+    if(progress?.nextAction) lines.push('下一步 '+progress.nextAction)
+    if(accepted) {
+      lines.push('本机按条款采用 '+accepted.scope+' · '+accepted.digest)
+      if(accepted.changed.length) lines.push('文件另有未纳入变化 '+accepted.changed.join('、'))
+      if(accepted.unavailable.length) lines.push('材料待核对 '+accepted.unavailable.join('、'))
+      if(executable === false) lines.push('本机采用和团队执行范围尚未核实一致，请按实际受理范围续办。')
+    }
+    return {...material,adoptedScope:accepted,teamScopeMatched:executable,progress,effectiveStatus:row?.effectiveStatus,
+      attention:row?.attention,text:lines.join('\n')}
+  }))
 
   app.post('/api/work-items', ctx.localRead(async (request, signal) => {
-    const view = ctx.sessionView(request.get('authorization'))
-    if (!(view?.kind === 'dsh' && view.readOnly) && ctx.health.snapshot().status !== 'stalled') {
-      await syncAllActiveProjectSpecs(ctx.workbench, signal)
-    }
     await ctx.specReads.syncTeam(false, signal)
     return ctx.specReads.workItems(request.body)
   }))
@@ -467,11 +480,12 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   })
 
   app.post('/api/dsh-proposal', ctx.localRead(async (request) => {
-    const body = request.body as { specId?: unknown } | undefined
+    const body = request.body as { basis?:{specId?: unknown},operation?:{action?:string} } | undefined
+    const specId=body?.basis?.specId
     const writeClaim =
-      typeof body?.specId === 'string'
+      typeof specId === 'string' && body?.operation?.action==='apply'
         ? await ctx.queue.acquireImmediateWrite(
-            getRoot(ctx.workbench.project(String(ctx.workbench.spec(opaqueId.parse(body.specId)).projectId))),
+            getRoot(ctx.workbench.project(String(ctx.workbench.spec(opaqueId.parse(specId)).projectId))),
             'DSH 提案直接写入',
           )
         : null

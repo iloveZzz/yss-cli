@@ -29,6 +29,7 @@ pub(super) fn command_spec_selector(command: &WorkbenchCommand) -> Option<Workbe
         | WorkbenchCommand::ConfirmContent { selector, .. }
         | WorkbenchCommand::LedgerExport { selector, .. }
         | WorkbenchCommand::LedgerRetry { selector, .. }
+        | WorkbenchCommand::SpecChange { selector, .. }
         | WorkbenchCommand::SpecEdit { selector, .. }
         | WorkbenchCommand::SpecEditResolve { selector, .. }
         | WorkbenchCommand::SpecReview { selector, .. }

@@ -95,6 +95,8 @@ export interface StoredMandate {
   status: MandateStatus
   queueItemId: string | null
   // Immutable issuance snapshot
+  teamBindingId?: string
+  candidateKey?: string
   specId: string
   specVersion: string
   specDigest: string

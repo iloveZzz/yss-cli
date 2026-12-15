@@ -2,7 +2,6 @@ import { executionCheck } from '../mobile-action-check.js'
 import { recordStop } from '../mobile-operations.js'
 import type { Express } from 'express'
 import { z } from 'zod'
-import { syncAllActiveProjectSpecs } from '../../../contexts/spec-governance/index.js'
 import type { EngineeringService } from '../../../kernel/storage/engineering-worker.js'
 import { jobCursor } from '../../../kernel/storage/local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -19,20 +18,12 @@ const engineeringInspection = wireObject({ root: z.string().min(1).max(4096) })
 
 export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContext, engineering: EngineeringService): void {
   app.get('/api/snapshot', ctx.localRead(async (request, signal) => {
-    const view = ctx.sessionView(request.get('authorization'))
-    if (!(view?.kind === 'dsh' && view.readOnly) && ctx.health.snapshot().status !== 'stalled') {
-      await syncAllActiveProjectSpecs(ctx.workbench, signal)
-    }
     await ctx.specReads.syncTeam(false, signal)
     return ctx.workbench.snapshot(undefined, ctx.specReads.progressBySpecId())
   }))
   app.get('/api/workbench/catalog', (_request, response) => response.json(ctx.workbench.catalog()))
   app.get('/api/workbench/overview', ctx.localRead(async (request, signal) => {
     const fresh = request.query.fresh === '1'
-    const view = ctx.sessionView(request.get('authorization'))
-    if (!(view?.kind === 'dsh' && view.readOnly) && ctx.health.snapshot().status !== 'stalled') {
-      await syncAllActiveProjectSpecs(ctx.workbench, signal, { force: fresh })
-    }
     await ctx.specReads.syncTeam(fresh, signal)
     return ctx.specReads.overview(identifier.optional().parse(request.query.project), fresh)
   }))

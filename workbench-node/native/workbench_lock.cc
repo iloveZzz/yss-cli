@@ -64,7 +64,7 @@ static napi_value TryLock(napi_env env, napi_callback_info info) {
 
 #ifdef __APPLE__
 namespace {
-constexpr size_t TextLimit = 16 * 1024;
+constexpr size_t TextLimit = 16 * 1024 * 1024;
 constexpr int DirectoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
 
 struct Descriptor {
@@ -139,16 +139,15 @@ bool contentMatches(int parent, const std::string& name, const Identity& identit
   if (file.fd < 0 || fstat(file.fd, &before) < 0 || !S_ISREG(before.st_mode) ||
       !identity.matches(before) || before.st_nlink != 1 || before.st_uid != geteuid() ||
       (before.st_mode & 07000) != 0 || before.st_size != static_cast<off_t>(size)) return false;
-  std::array<char, TextLimit> buffer{};
+  std::array<char, 16384> buffer{};
   size_t count = 0;
   while (count < size) {
-    const ssize_t part = read(file.fd, buffer.data() + count, size - count);
+    const ssize_t part = read(file.fd, buffer.data(), size - count < buffer.size() ? size - count : buffer.size());
     if (part < 0 && errno == EINTR) continue;
-    if (part <= 0) return false;
+    if (part <= 0 || std::memcmp(buffer.data(), static_cast<const char*>(bytes) + count, part) != 0) return false;
     count += static_cast<size_t>(part);
   }
-  if ((size && std::memcmp(buffer.data(), bytes, size) != 0) ||
-      fstat(file.fd, &after) < 0 || after.st_size != before.st_size ||
+  if (fstat(file.fd, &after) < 0 || after.st_size != before.st_size ||
       before.st_mtimespec.tv_sec != after.st_mtimespec.tv_sec ||
       before.st_mtimespec.tv_nsec != after.st_mtimespec.tv_nsec ||
       before.st_ctimespec.tv_sec != after.st_ctimespec.tv_sec ||

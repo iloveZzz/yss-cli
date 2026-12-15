@@ -1,4 +1,3 @@
-import { relative, sep } from 'node:path'
 import { sha256 } from '../../../protocol.js'
 import type { ProjectedProgressSummary, TeamProgressResolution, TeamProgressResolver } from '../../spec-governance/index.js'
 import { command } from '../infrastructure/forge.js'
@@ -7,7 +6,7 @@ import { teamRepositoryIdentity } from '../infrastructure/repository-sources.js'
 export interface TeamProgressSourcePort {
   configured(): boolean
   memoryIdentity?(): string
-  projects(): Promise<{ freshness?: string, value: { delegatedBy?: string, items: Array<{ repositories: string[], permissions?: string[] }> } }>
+  projects(): Promise<{ freshness?: string, value: { delegatedBy?: string, items: Array<{ id?: string, repositories: string[], permissions?: string[] }> } }>
   list(query: string): Promise<unknown>
 }
 
@@ -21,15 +20,16 @@ export async function resolveGitRepoIdentity(
 ): Promise<{ repo: string, prefix: string } | null> {
   const activeSignal = signal ?? new AbortController().signal
   try {
-    const [topOut, remoteOut] = await Promise.all([
-      command('git', ['-C', root, 'rev-parse', '--show-toplevel'], activeSignal),
+    const [prefixOut, remoteOut] = await Promise.all([
+      command('git', ['-C', root, 'rev-parse', '--show-prefix'], activeSignal),
       command('git', ['-C', root, 'remote', 'get-url', '--all', 'origin'], activeSignal),
     ])
     const repositories = remoteOut.code === 0
       ? [...new Set(remoteOut.stdout.trim().split('\n').map(teamRepositoryIdentity).filter((v): v is string => !!v))]
       : []
-    if (repositories.length === 1 && topOut.code === 0) {
-      const prefix = relative(topOut.stdout.trim(), root).split(sep).filter(Boolean).join('/')
+    if (repositories.length === 1 && prefixOut.code === 0) {
+      // Git resolves aliases such as /var → /private/var before computing the repository path.
+      const prefix = prefixOut.stdout.replace(/\r?\n$/, '').replace(/\/$/, '')
       return { repo: repositories[0]!, prefix }
     }
     return null
@@ -51,16 +51,18 @@ export function createTeamProgressResolver(
   let failedReason: string | null = null
   let projectsAvailable = false
   let decisionRepos = new Set<string>()
+  let projectPermissions = new Map<string, Set<string>>()
   let knownTeamRepos = new Set<string>()
   let itemsByRepoPath = new Map<string, ProjectedProgressSummary>()
   const repoIdentityCache = new Map<string, { repo: string, prefix: string } | null>()
 
-  const mapStatus = (raw: unknown): ProjectedProgressSummary['status'] => {
+  const mapStatus = (raw: unknown, active?: boolean): ProjectedProgressSummary['status'] => {
     if (raw === 'done' || raw === 'closed') return 'done'
     if (raw === 'canceled' || raw === 'cancelled') return 'canceled'
     if (raw === 'blocked') return 'blocked'
-    if (raw === 'doing' || raw === 'inProgress' || raw === 'active') return 'doing'
-    return 'todo'
+    // A round is already under way before its first step report arrives.
+    if (active === true || raw === 'doing' || raw === 'inProgress' || raw === 'active' || raw === 'todo') return 'doing'
+    return 'unmarked'
   }
 
   const computeDigest = () => sha256(JSON.stringify({
@@ -82,6 +84,7 @@ export function createTeamProgressResolver(
         itemsByRepoPath.clear()
         knownTeamRepos.clear()
         decisionRepos.clear()
+        projectPermissions.clear()
         projectsAvailable = false
         failedReason = null
       }
@@ -104,13 +107,16 @@ export function createTeamProgressResolver(
           for (const repo of item.repositories) nextKnown.add(repo)
         }
         if (binding !== team.memoryIdentity?.()) return true
-        decisionRepos = new Set(projectList.freshness === 'online' && !projectList.value.delegatedBy
-          ? projectList.value.items.flatMap(p => p.permissions?.includes('decide') ? p.repositories : []) : [])
+        const current = projectList.freshness === 'online' && !projectList.value.delegatedBy ? projectList.value.items : []
+        projectPermissions = new Map(current.flatMap(project => project.id ? [[project.id, new Set(project.permissions)]] : []))
+        decisionRepos = new Set([...nextKnown].filter(repo => current.length &&
+          current.filter(project => project.repositories.includes(repo)).every(project => project.permissions?.includes('decide'))))
         knownTeamRepos = nextKnown
         projectsAvailable = true
       } catch {
         if (binding !== team.memoryIdentity?.()) return true
         decisionRepos.clear()
+        projectPermissions.clear()
         if (knownTeamRepos.size === 0) projectsAvailable = false
       }
       try {
@@ -120,12 +126,18 @@ export function createTeamProgressResolver(
           readAt: string
           value: {
             items?: Array<{
+              id?: string
+              projectId?: string
               source?: { kind?: string, repository?: string, path?: string }
               round?: {
                 id: string
                 revision: number
                 goalVersion: string
                 status: string
+                active?: boolean
+                closedAt?: string
+                specDigest?: string
+                tasks?: ProjectedProgressSummary['tasks']
                 acceptance?: { passed: number, total: number, toSign?: string[], pending?: number }
                 stages?: Array<{ stage: string, completed: number, total: number }>
                 blockers?: string[]
@@ -137,7 +149,17 @@ export function createTeamProgressResolver(
         for (const item of result.value.items ?? []) {
           if (item.source?.repository) knownTeamRepos.add(item.source.repository)
           if (!item.round || item.source?.kind !== 'file' || !item.source.repository || !item.source.path) continue
-          const status = mapStatus(item.round.status)
+          const status = mapStatus(item.round.status, item.round.active)
+          const roles = item.projectId ? projectPermissions.get(item.projectId) : undefined
+          const online = !result.delegatedBy && result.freshness === 'online'
+          const toSign = online && roles?.has('accept') && (status === 'doing' || status === 'blocked')
+            ? [...new Set(item.round.acceptance?.toSign)] : []
+          const tasks = online && roles ? item.round.tasks?.filter(task => {
+            if (task.kind === 'decision') return roles.has('decide')
+            if (task.kind === 'adopt' || task.kind === 'close') return roles.has('manage')
+            return roles.has('manage') || roles.has('report') || roles.has('decide')
+          }) ?? [] : []
+          const canDecide = online && !!roles?.has('decide')
           const stages = (item.round.stages ?? [])
             .filter((s): s is { stage: ProjectedProgressSummary['stages'][number]['stage'], completed: number, total: number } =>
               ['research', 'analysis', 'spec', 'prototype', 'handoff', 'implementation', 'verification', 'delivery'].includes(s.stage))
@@ -149,24 +171,28 @@ export function createTeamProgressResolver(
             ? 'delivery'
             : (stages.find(s => s.progress !== 'done' && s.progress !== 'skipped')?.stage ?? 'implementation')
           const blocker = item.round.blockers?.[0] ?? ''
+          const unverified = result.freshness !== 'online' || status === 'unmarked'
+          const review = tasks.some(task => task.kind === 'review')
           const summaryCore = {
             sourceKind: 'team' as const,
+            teamProjectId: item.projectId, teamSpecId:item.id, teamRevision: item.round.revision,
             goalVersion: item.round.goalVersion,
             roundId: item.round.id,
-            toSign: !result.delegatedBy && result.freshness === 'online' && status !== 'done' && status !== 'canceled'
-              ? item.round.acceptance?.toSign ?? [] : [],
-            pending: item.round.acceptance?.pending,
+            specDigest: item.round.specDigest,
+            canDecide, tasks, toSign, pending: toSign.length,
+            ...(item.round.closedAt ? { lastDelivery: { recordedAt: item.round.closedAt } } : {}),
             primaryStage,
             status,
-            validity: (result.freshness === 'online' ? 'current' : 'unverified') as ProjectedProgressSummary['validity'],
-            attention: result.freshness === 'online' ? [] : ['unverified'],
+            validity: (unverified ? 'unverified' : review ? 'needsReview' : 'current') as ProjectedProgressSummary['validity'],
+            attention: unverified ? ['unverified'] : review ? ['needsReview'] : [],
             summary: result.freshness === 'online' ? '团队轮次' : '团队轮次（离线缓存）',
             blocker,
-            nextAction: blocker || '',
+            nextAction: unverified ? '核对最近团队结果' : tasks[0]?.title ||
+              (toSign.length ? toSign.length + ' 项待你签收' : blocker || (status === 'done' ? '查看本轮结案依据' : '')),
             lastVerifiedAt: result.readAt,
             hasOverride: false,
             materialReview: false,
-            activeStages: [primaryStage],
+            activeStages: stages.filter(row => row.progress === 'doing' || row.stage === primaryStage).map(row => row.stage),
             stages,
             acceptance: item.round.acceptance
               ? { passed: item.round.acceptance.passed, total: item.round.acceptance.total, items: [] }
@@ -176,7 +202,7 @@ export function createTeamProgressResolver(
           }
           next.set(`${item.source.repository}::${item.source.path}`, {
             ...summaryCore,
-            evidenceDigest: sha256(JSON.stringify(summaryCore)),
+            evidenceDigest: sha256(JSON.stringify({ ...summaryCore, lastVerifiedAt: undefined, teamReadAt: undefined })),
           })
         }
         if (binding !== team.memoryIdentity?.()) return true
@@ -197,7 +223,8 @@ export function createTeamProgressResolver(
     canDecide(projectRoot: string) {
       if (!team.configured()) return true
       const repo = repoIdentityCache.get(projectRoot)?.repo
-      return identity === team.memoryIdentity?.() && (!repo || decisionRepos.has(repo))
+      return identity === team.memoryIdentity?.() &&
+        (repo ? decisionRepos.has(repo) : repoIdentityCache.has(projectRoot))
     },
     resolve(projectRoot: string, sourcePath: string): TeamProgressResolution {
       if (!team.configured()) return { kind: 'none' }

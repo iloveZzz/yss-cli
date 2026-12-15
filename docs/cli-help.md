@@ -218,7 +218,7 @@ CLI `3.3.0` 新增 `yss scaffold frontend --project-name my-frontend --output-di
 
 **轻量 CLI 的工作台能力**
 - **现役只读查询**：`instances`（查看本机全部存活工作台实例，不冷启动）、`snapshot`、`project-list`、`query --entity spec`、`clauses`（与界面共享同一 FR/AC 解析与 9 互斥状态桶统计口径，支持 `--source` / `--spec-id` / `--team-spec-id` 单 Spec 查询及按 `--root` 跨 Spec 汇总查询）、`spec-status`、`spec-source`、`spec-checkout`、`spec-runs`、`lifecycle`、`lifecycle-status`、`recommend-status`、`request`、`lifecycle-issue`（纯只读），以及无需 Node 工作台的纯离线 `local-scan`。
-- **现役单机与账本写入**：`register`（支持 `--refresh-only` 仅刷新已登记启用项，不新建重复条目）、`spec-advance`（推进单机个人 8 阶段记录与 `stage`/`status`/`nextAction`/`blocker`）、`confirm-content`（仅限用户明确确认后，支持 `--expected-revision`）、`respond`（仅限用户真实答复/延期后，支持 `--request-id` 与 `--expected-revision`）、`ledger-export`、`ledger-retry`、`spec-edit`、`spec-edit-resolve`、`spec-review`。
+- **现役单机与账本写入**：`register`（支持 `--refresh-only` 仅刷新已登记启用项，不新建重复条目）、`spec-advance`（推进单机个人 8 阶段记录与 `stage`/`status`/`nextAction`/`blocker`）、`confirm-content`（仅限用户明确确认后，支持 `--expected-revision`）、`respond`（仅限用户真实答复/延期后，支持 `--request-id` 与 `--expected-revision`）、`ledger-export`、`ledger-retry`、`spec-change`、`spec-edit`、`spec-edit-resolve`、`spec-review`。
 - **单 Spec 自然路径寻址（`--source` / `--root`）**：现役单 Spec 读写命令均支持 `--source <主Spec相对路径>`（配合可选 `--root <工程目录>`）与原有 `--spec-id <SpecID>`（`lifecycle` 为 `--spec <SpecID>`）二选一互斥；同时传入或均未传入返回 `ARGUMENT`（退出码 `2`）。未登记路径返回 `NOT_FOUND`（退出码 `1`，绝不自动新建重复 Spec），停用记录返回 `CONFLICT`，包含 `..`/`.git`/符号链接返回 `UNSAFE_PATH`；主 Spec 文件已删除时仍可通过 `--source` 查询 `spec-status` 获得 `sourceHealth: missing` 诊断。
 - **数据目录解析优先级与活跃实例自动发现**：CLI 依次按「① 显式 `--data-dir` > ② 环境变量 `YSS_WORKBENCH_DATA_DIR` > ③ 本机已核验的活跃运行中工作台实例（按 `--root`/当前仓、按 `--spec-id`、或仓库外唯一在线只读实例）> ④ 默认工作台数据目录」定位目标实例。命中多个候选或新仓执行新建 `register` 时存在非默认运行中实例，统一阻断并返回 `AMBIGUOUS_WORKBENCH`（退出码 `1`，附结构化 `details.candidates` 列表），绝不静默串库。全部依赖数据目录的 CLI 命令均在 stdout JSON 中回显 `dataDir`（及 `databaseId`）；非默认实例自动命中的人类提示仅输出到 stderr，不污染 stdout JSON。
 - **现役团队协作**：`yss workbench team`（`projects`/`list`/`show`/`locate`/`report`/`submit`/`pending`/`receipt`/`bind`）。
@@ -242,7 +242,7 @@ yss workbench lifecycle --spec <SpecID> --json
 yss workbench local-scan --root /absolute/project --json
 ```
 
-`query` 现役仅支持 `--entity spec`（`--entity task` 返回明确的退役错误），支持 `--q`、可重复的 `--project` / `--spec` / `--stage` / `--status`、`--activity active|inactive|all`、`--include-closed`、`--source-problems`、`--sort updatedDesc|titleAsc`，以及可重复的 `--content-status unmarked|draft|ready|confirmed`、`--reminder decision|research|overdue|writeback|ready` 和布尔参数 `--needs-reconfirmation`。`--progress-basis effective` 按「活跃团队轮次 > 个人/归档证据 > 个人标记」三层投影汇总有效进度；缺省 `personal` 仅使用个人标记。`--attention` 可重复传入 `awaitingConfirmation`、`unverified`、`needsReview`、`conflict`。默认启用记录、隐藏终态、最近更新排序；显式选择 done/canceled 时会包含终态。参数完整枚举以 `yss workbench query --help` 为准。
+`query` 现役仅支持 `--entity spec`（`--entity task` 返回明确的退役错误），支持 `--q`、可重复的 `--project` / `--spec` / `--stage` / `--status`、`--activity active|inactive|all`、`--include-closed`、`--source-problems`、`--sort updatedDesc|titleAsc`，以及可重复的 `--content-status unmarked|draft|ready|confirmed`、`--reminder decision|research|overdue|writeback|ready|signoff` 和布尔参数 `--needs-reconfirmation`。`--progress-basis effective` 按「活跃团队轮次 > 个人/归档证据 > 个人标记」三层投影汇总有效进度；缺省 `personal` 仅使用个人标记。`--attention` 可重复传入 `awaitingConfirmation`、`unverified`、`needsReview`、`conflict`。默认启用记录、隐藏终态、最近更新排序；显式选择 done/canceled 时会包含终态。参数完整枚举以 `yss workbench query --help` 为准。
 
 `snapshot`、`query`、`lifecycle`、`spec-status`、`lifecycle-status`、`recommend-status`、`request` 与 `lifecycle-issue`（不带 `--input`）均为只读查询；工作台已运行时直接复用运行中的本机 HTTP 会话。
 
@@ -635,9 +635,39 @@ yss workbench respond --spec-id <SpecID> --question-id OQ-02 --question-digest <
 这些能力从 3.4.1 起提供，未升级的旧版不会自动拥有；先以实际 `yss workbench --help` 核对。
 
 
+### 按条款调整并采用 Spec
+
+本节适用于声明 `spec-change` 能力的本机服务和配套 CLI。先核对 `yss workbench spec-change --help`。自定义数据目录时，在每个 `workbench` 后带同一个 `--data-dir`。查询不会登记新规格。下例假设主文中「可清空标签」和「清空后内容为空」各自唯一，分别属于 FR-01、AC-01。
+
+```sh
+status="$(yss workbench spec-change status --spec-id "$spec_id" --json)"
+change="$(printf '%s' "$status" | jq -c --arg op "$operation_id" --arg decision "$decision_id" '
+  .result | {operationId:$op, decisionId:$decision, baseDigest, sourceDigest, checkoutDigest,
+    groups:[{id:"labels",clauses:["FR-01","AC-01"],edits:[
+      {path:.sourcePath,before:"可清空标签",after:"清空标签后回焦"},
+      {path:.sourcePath,before:"清空后内容为空",after:"清空后内容为空且焦点返回输入框"}
+    ]}]}')"
+printf '%s' "$change" | yss workbench spec-change preview --spec-id "$spec_id" --json
+```
+
+由原会话提供真实决定标识 `decision_id` 和稳定的请求标识 `operation_id`。首次采用的 `baseDigest` 为 null。正文支持 2 MiB 以内的 UTF-8 文件，命令从标准输入接收最多 256 KiB 的局部修改 JSON。每个 `before` 必须在应用前一片段后仍唯一。新增可将原定位片段连同新增文字放入 `after`。删除片段需说明 `reason`，删除已采用条款还要在同组 `exclude` 中给出 `id` 和获准排除的理由。只核对外部工具已保存的修改时可省略 `edits`。
+
+同一组一起采用，只有可独立生效的变化才分组。每组可带 `answers`，按 `questionId`、`responseId` 引用已有答复。关联材料默认取本规格的本地非参考资源。通过 `materials` 指明对应的 `path`，原型可附 `inputs` 列出实际使用的页面源码路径。原型修改指向源码，生成文件由构建产生。预览不启动构建，也不写入采用记录。
+
+已有写权的直接会话可提交原请求。需核对差异的入口同时传入预览返回的 `authorization`，版本或材料变化后先重新核对。检查各组 `state` 和 `impact`，仅 `adopted` 表示本机已采用。
+
+```sh
+printf '%s' "$change" | yss workbench spec-change apply --spec-id "$spec_id" --json
+yss workbench spec-change status --spec-id "$spec_id" --operation-id "$operation_id" --json
+```
+
+断线先查原回执。修复所列缺口后可重送同一命令，或给 `apply` 传入仅含原 `operationId` 和 `"resume":true` 的对象。请求标识相同但内容不同会被拒绝。账本待落盘时沿用 `ledger-retry`。普通查询用 `request` 查看已采用正文、未纳入条款和团队进度，`query --reminder signoff` 可筛选待本人签收事项。
+
+**提交团队变更**需要独立的明确共享指令。给同一 `preview` 或 `apply` 传入 `kind` 为 `declareChange` 的团队动作。使用单独的 `operationId`，将 `request` 的 `progress.teamProjectId`、`roundId`、`goalVersion`、`teamRevision` 分别填入 `projectId`、`roundId`、`goalVersion`、`revision`。只带获准共享的 `reason`、决定来源 `source`、受影响步骤 `steps` 及按需限定的 `items`。本机补丁和私人草稿均留在原处。结果不明时用 `yss workbench spec-change status --spec-id "$spec_id" --team --operation-id "$team_op" --json` 核对团队回执。收到声明和正式纳入目标分别记录。
+
 ### 从独立 CLI 编辑 Spec 指定文件
 
-`workbench spec-edit` 从标准输入读取完整的新内容，适用于已采用 Spec 所属 Git 工作树中的已有 UTF-8 文本文件。文件上限为 16 KiB。传入工作台实际使用的数据目录时，在每条命令的 `workbench` 后加同一个 `--data-dir`。
+`workbench spec-edit` 从标准输入读取完整的新内容，适用于已采用 Spec 所属 Git 工作树中的已有 UTF-8 文本文件。文件上限为 2 MiB。传入工作台实际使用的数据目录时，在每条命令的 `workbench` 后加同一个 `--data-dir`。
 
 ```sh
 yss workbench spec-edit --spec-id "$spec_id" --path docs/example.md --dry-run --json < revised.md

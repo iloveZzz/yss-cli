@@ -8,7 +8,7 @@ import { useDiscussionMarkers } from '@/hooks/useSpecDiscussion'
 import ProgressSummary from './ProgressSummary.vue'
 import TableLoadingOverlay from './TableLoadingOverlay.vue'
 import { dateLabel, contentStatuses, validityLabels } from '@/services/workbench'
-import type { CompactWorkItem } from '@/services/workbench-read'
+import type { CompactWorkItem, WorkReminder } from '@/services/workbench-read'
 import { contentReminders, lifecycleLabel } from '@/services/workbench-content'
 const props = withDefaults(defineProps<{
   items: CompactWorkItem[]
@@ -25,6 +25,26 @@ const route = useRoute()
 const drafts = useDiscussionMarkers(() => props.items.map(item => item.specId))
 const id = useId()
 const reminders = contentReminders(undefined).filter((reminder) => reminder.id !== 'ready')
+function reminderLinks(item: CompactWorkItem) {
+  const questions: WorkReminder[] = item.reminders ?? reminders
+    .filter(reminder => item.reminderCounts?.[reminder.id])
+    .map(reminder => ({ kind: reminder.id }))
+  return questions.filter(entry => entry.kind !== 'ready').map(entry => {
+    const sign = entry.kind === 'signoff'
+    const round = entry.round ?? (sign ? item.progress?.roundId : undefined)
+    const count = entry.pending ?? item.progress?.toSign?.length ?? 0
+    const label = sign ? `待签收 ${count} 条`
+      : entry.task?.title || entry.question?.title || reminders.find(reminder => reminder.id === entry.kind)?.label
+    const to = round
+      ? detail(item, {
+          team: '1', tab: 'lifecycle', round,
+          ...(entry.item || sign ? { item: entry.item ?? item.progress?.toSign?.[0] ?? '' } : {}),
+          ...(entry.task ? { task: entry.task.id } : {})
+        })
+      : detail(item, { tab: 'content', category: entry.kind, ...(entry.question ? { questionId: entry.question.id } : {}) })
+    return { id: entry.task?.id ?? entry.question?.id ?? entry.kind, label, to }
+  })
+}
 const rows = computed(() => {
   const projectNames = new Map<string, Set<string>>()
   for (const { projectName, projectId } of props.items) {
@@ -37,10 +57,7 @@ const rows = computed(() => {
     path: item.projectRoot && (projectNames.get(item.projectName)?.size ?? 0) > 1
       ? `${item.projectRoot}/${item.sourcePath}`
       : item.sourcePath,
-    reminders: reminders.flatMap((reminder) => {
-      const count = item.reminderCounts?.[reminder.id] ?? 0
-      return count ? [{ ...reminder, count }] : []
-    })
+    reminders: reminderLinks(item)
   }))
 })
 function detail(item: CompactWorkItem, query: Record<string, string> = {}) {
@@ -71,7 +88,7 @@ function review(item: CompactWorkItem) {
       <TableHeader>
         <TableRow>
           <TableHead scope="col">Spec / 工程</TableHead>
-          <TableHead scope="col">自动进度</TableHead>
+          <TableHead scope="col">有效进度</TableHead>
           <TableHead scope="col">内容与待办</TableHead>
           <TableHead scope="col">下一步与阻塞</TableHead>
           <TableHead scope="col">最近更新</TableHead>
@@ -110,15 +127,17 @@ function review(item: CompactWorkItem) {
             </span>
           </TableCell>
           <TableCell class="item-content">
-            <RouterLink v-if="drafts.has(item.specId) || item.hasUnadoptedChanges" class="row-sub"
-              :to="detail(item, drafts.has(item.specId) ? { draft: '1' } : { tab: 'content', focus: 'materials' })">
+            <RouterLink v-if="drafts.has(item.specId)" class="row-sub"
+              :to="detail(item, { draft: '1' })">
               <Badge variant="secondary">有新草稿</Badge>
             </RouterLink>
             <RouterLink
-              :to="detail(item, { tab: 'content', category: 'ready', ...((item.needsReconfirmation || item.materialReview) ? { focus: 'materials' } : {}) })"
-              :class="item.needsReconfirmation || item.materialReview || item.ledgerIssue ? 'reconfirm-link' : 'content-state'"
+              :to="detail(item, item.adoptedScope ? { tab: 'clauses', cScope: 'adopted', cView: 'ac' }
+                : { tab: 'content', category: 'ready', ...((item.hasUnadoptedChanges || item.needsReconfirmation || item.materialReview) ? { focus: 'materials' } : {}) })"
+              :class="(!item.hasUnadoptedChanges && item.needsReconfirmation) || item.materialReview || item.ledgerIssue ? 'reconfirm-link' : 'content-state'"
             >
-              {{ item.needsReconfirmation ? '新版待确认' : item.hasUnadoptedChanges ? '查看采用差异' : item.materialReview
+              {{ item.adoptedScope ? (item.adoptedScope.unavailable.length ? '部分采用 · 材料待核对' : '已部分采用')
+                : item.hasUnadoptedChanges ? '查看未采用差异' : item.needsReconfirmation ? '材料待核实' : item.materialReview
                 ? '材料待核实' : item.ledgerIssue
                   ? '账本待核对' : contentStatuses[item.contentStatus ?? 'unmarked'] }}
             </RouterLink>
@@ -126,17 +145,23 @@ function review(item: CompactWorkItem) {
               <RouterLink
                 v-for="reminder in pending"
                 :key="reminder.id"
-                :to="detail(item, reminder.id === 'signoff' ? { tab: 'lifecycle', round: item.progress?.roundId ?? '', item: item.progress?.toSign?.[0] ?? '' } : { tab: 'content', category: reminder.id })"
+                :to="reminder.to"
               >
-                {{ reminder.label }} {{ reminder.count }}
+                {{ reminder.label }}
               </RouterLink>
             </div>
           </TableCell>
           <TableCell class="item-next">
-            <RouterLink v-if="item.progress?.status === 'done' && item.progress.validity === 'current'"
+            <RouterLink v-if="pending[0]" :to="pending[0].to">
+              {{ item.progress?.toSign?.length ? '逐项签收' : '办理事项' }}
+            </RouterLink>
+            <RouterLink v-else-if="item.progress?.status === 'done' && item.progress.validity === 'current'"
               :to="detail(item, { tab: 'lifecycle' })">查看结案依据</RouterLink>
-            <RouterLink v-else-if="item.progress?.toSign?.length" :to="detail(item, { tab: 'lifecycle',
-              round: item.progress.roundId ?? '', item: item.progress.toSign[0] ?? '' })">签收 {{ item.progress.toSign[0] }}</RouterLink>
+            <RouterLink v-else-if="item.goalState === 'unverified'" :to="detail(item, { tab: 'lifecycle' })">
+              {{ item.verificationReason || '核实进度' }}
+            </RouterLink>
+            <RouterLink v-else-if="!item.progress && item.adoptedScope"
+              :to="detail(item, { tab: 'clauses', cView: 'ac', cScope: 'adopted' })">查看采用条款</RouterLink>
             <ProgressSummary v-else :progress="item.progress" :review-to="review(item)" compact />
           </TableCell>
           <TableCell class="item-updated">

@@ -1,4 +1,6 @@
 import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
+import { specActionRevision } from '@/hooks/useWorkbenchHomeSummary'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { useVerifiedWorkbenchRefresh } from '@/hooks/useWorkbenchVerification'
@@ -16,12 +18,18 @@ interface Settled {
   scope?: string
 }
 const cache = new Map<string, Settled>()
+let cachedActionRevision = 0
 const depths = new Map<string, number>()
 
 export function useSpecWorkItems(
   query: Readonly<Ref<WorkQuery>>,
   enabled?: Readonly<Ref<boolean>>
 ) {
+  function invalidateTeam() {
+    cache.clear()
+    cachedActionRevision = specActionRevision.value
+  }
+  if (cachedActionRevision !== specActionRevision.value) invalidateTeam()
   const { expired, sourceState, pendingContentConfirmation, contentConfirmationPending } = useWorkbench()
   const { catalog } = useWorkbenchCatalog()
   const view = computed<View>(() => ({
@@ -256,6 +264,12 @@ export function useSpecWorkItems(
   }
 
   function reload() { return read('replace') }
+  function rereadTeam() {
+    invalidateTeam()
+    void reload()
+  }
+  watch(specActionRevision, rereadTeam)
+  useRealtimeTopic('team', rereadTeam, { includeResync: true })
 
   watch([() => view.value.key, expired, () => enabled?.value], reconcile, { immediate: true })
   watch([observedProjection, scope, () => sourceState.value?.revision, () => sourceState.value?.verification, () => sourceState.value?.projectionObservationId, refreshing], () => {

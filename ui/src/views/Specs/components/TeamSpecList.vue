@@ -106,10 +106,12 @@ onUnmounted(() => { controller?.abort() })
         <li v-for="item in items" :key="item.id" class="grid gap-1 py-2">
           <div class="flex flex-wrap items-center gap-2">
             <RouterLink class="underline" :to="'/specs/team/' + encodeURIComponent(item.id)">{{ item.title }}</RouterLink>
-            <Badge v-if="item.round" variant="outline">{{ teamStatus[item.round.status] }} · 修订 {{ item.round.revision }}</Badge>
+            <Badge v-if="item.round" variant="outline">{{ freshness === 'cached' ? '离线 · 待核实' : item.round.status === 'todo' ? '进行中' : teamStatus[item.round.status] ?? '待核实' }} · 修订 {{ item.round.revision }}</Badge>
           </div>
           <span class="text-sm text-muted-foreground">{{ projects.find(row => row.id === item.projectId)?.title }}
-            <template v-if="item.round"> · 必验 {{ item.round.acceptance.passed }}/{{ item.round.acceptance.total }}
+            <template v-if="item.round">
+              <template v-if="item.round.acceptance.total"> · 必验 {{ item.round.acceptance.passed }}/{{ item.round.acceptance.total }}</template>
+              <template v-else> · 验收条件待核实</template>
               · {{ item.round.stages.map(row => teamStageName(row.stage) + ' ' + row.completed + '/' + row.total).join(' · ') }}
             </template>
           </span>

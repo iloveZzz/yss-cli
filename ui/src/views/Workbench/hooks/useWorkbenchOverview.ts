@@ -1,4 +1,6 @@
 import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
+import { specActionRevision } from '@/hooks/useWorkbenchHomeSummary'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useVerifiedWorkbenchRefresh } from '@/hooks/useWorkbenchVerification'
 import { ApiError, errorMessage } from '@/services/workbench'
@@ -6,12 +8,18 @@ import { loadWorkbenchOverview, type WorkbenchOverview } from '@/services/workbe
 
 const ALL_PROJECTS_SCOPE = ''
 const cachedOverviews = new Map<string, WorkbenchOverview>()
+let cachedActionRevision = 0
 
 function cacheKey(projectId?: string) {
   return projectId ?? ALL_PROJECTS_SCOPE
 }
 
 export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
+  const invalidateTeam = () => {
+    cachedOverviews.clear()
+    cachedActionRevision = specActionRevision.value
+  }
+  if (cachedActionRevision !== specActionRevision.value) invalidateTeam()
   const { sourceState, expired, contentConfirmationPending } = useWorkbench()
   const overview = shallowRef(expired.value ? undefined : cachedOverviews.get(cacheKey(projectId.value)))
   const reading = shallowRef(false)
@@ -101,6 +109,13 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
       })
     return pending
   }
+
+  const rereadTeam = () => {
+    invalidateTeam()
+    if (!expired.value) void read(true, true)
+  }
+  watch(specActionRevision, rereadTeam)
+  useRealtimeTopic('team', rereadTeam, { includeResync: true })
 
   watch(expired, (isExpired) => {
     if (!isExpired) return

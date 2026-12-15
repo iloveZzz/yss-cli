@@ -35,6 +35,8 @@ import {
   verifyLockedVerifiersUnchanged,
   type MandateRuntimeContext,
 } from './mandate-helpers.js'
+import { checkIsolatedPath } from '../delivery/delivery-continuity.js'
+import type { DeliveryWindow } from '../bot-delivery-types.js'
 import { buildMandateSubTurnPrompt } from './mandate-prompt.js'
 
 export interface MandateSubTurnOutcome {
@@ -53,6 +55,7 @@ export async function runMandateSubTurn(
     controller: AbortController
     allLockedVerifiers: ReadonlyMap<string, StoredVerifierSpec>
     feedbackNote: string | null
+    window?: DeliveryWindow
   },
 ): Promise<MandateSubTurnOutcome> {
   const {
@@ -109,24 +112,30 @@ export async function runMandateSubTurn(
       })
     : null
 
-  const bound = ctx.delivery.getTaskRecord(mandate.deliveryId).task.teamBinding?.mode === 'teamBound'
   const checkWriter = async () => {
-    if (bound) await ctx.delivery.verifySpecUnchanged(mandate.deliveryId, mandate)
+    const window = await ctx.delivery.verifySpecUnchanged(mandate.deliveryId, mandate)
+    const current = ctx.delivery.inspectAssistantConfig(mandate.implement.assistantId, mandate.implement.projectId,
+      mandate.implement.writePaths, true)
+    if (current.effectiveConfigDigest !== mandate.implement.effectiveConfigDigest) throw new Error('助手配置或授权已变动。')
     const latest = getMandateRecord(ctx, mandate.id).mandate
     if (controller.signal.aborted || latest.status !== 'running' || latest.revisionNo !== mandate.revisionNo) {
       throw new Error('原委托已暂停、撤权或更换修订。')
     }
+    return window
   }
   const editServer = await startEditServer({
     root: candidateDir,
     readOnly: false,
-    beforeWrite: !bound ? undefined : async () => {
-      try {
-        await checkWriter()
-      } catch (error) {
+    beforeWrite: async change => {
+      const verify = () => checkWriter().catch(error => {
         triggerSuspendNow('team_goal_drifted', error instanceof Error ? error.message : '无法核实团队步骤。')
         throw error
-      }
+      })
+      const window = await verify()
+      if (!window?.paths) return
+      // A denied paused item must not cancel a proven independent write in this same job.
+      await checkIsolatedPath(candidate, window.paths, change)
+      if (JSON.stringify(window) !== JSON.stringify(await verify())) throw new Error('续办范围已变化，请按当前范围重试。')
     },
     // FR-08.2 / CM-Q10: CONTEXT.md / docs/project-facts.md writable ONLY when explicitly listed in mandate.implement.writePaths!
     allowRepoFactWrite: rel => allowRepoFactFn(rel, mandate.implement.writePaths),
@@ -209,6 +218,13 @@ export async function runMandateSubTurn(
         return { text: vDrift, isError: true }
       }
 
+      try {
+        await checkWriter()
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '原团队步骤或委托不可用。'
+        triggerSuspendNow('team_goal_drifted', message)
+        return { text: message, isError: true }
+      }
       verifiersCalled.push(locked.id)
       let cred: StoredVerifierCredential
       try {
@@ -265,7 +281,7 @@ export async function runMandateSubTurn(
   const usage = {}
   let prompt: string
   try {
-    prompt = buildMandateSubTurnPrompt(ctx, mandate, cycle, roundNo, mergedFeedback, candidateDir, topicHitReasons, usage)
+    prompt = buildMandateSubTurnPrompt(ctx, mandate, cycle, roundNo, mergedFeedback, candidateDir, topicHitReasons, usage, params.window)
   } catch (error) {
     controller.signal.removeEventListener('abort', linkAbort)
     await editServer.close()

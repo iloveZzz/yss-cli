@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { computed, reactive, useId } from 'vue'
+import { computed, ref, reactive, useId } from 'vue'
 import { Button } from '@/components/ui/button'
 import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
-import { teamId, type Evidence, type Report, type TeamRound } from '@/services/workbench-team'
+import TeamEvidenceBasis from './TeamEvidenceBasis.vue'
+import { teamId, evidenceBasis, type EvidenceBasis, type Evidence, type Report, type TeamRound } from '@/services/workbench-team'
 
 const props = defineProps<{ round: TeamRound; projectId: string; account?: string; busy: boolean; online: boolean; draft?: Report }>()
 const emit = defineEmits<{ save: [value: Report, submit: boolean]; cancel: [] }>()
 const basis = { roundId: props.round.id, goalVersion: props.round.goal.version, candidate: props.round.goal.value.candidate }
-const steps = props.round.progress.steps.filter(step => !['ownershipPending', 'impactPending'].includes(step.state) &&
-  (!step.assignee || !props.account || step.assignee === props.account))
-const items = props.round.progress.items
+const steps = computed(() => props.round.progress.steps.filter(step => !['ownershipPending', 'impactPending'].includes(step.state) &&
+  (!step.assignee || !props.account || step.assignee === props.account)))
+const items = computed(() => props.round.progress.items)
 const endpoint = props.round.goal.value.target
 const endpointOriginalRequired = endpoint.kind === 'merge' || endpoint.kind === 'environment'
 const endpointOriginalId = useId()
@@ -17,14 +18,31 @@ const endpointOriginId = useId()
 let lastInput = ''
 let operation = teamId()
 const form = reactive({
-  step: steps.find(step => step.id === props.draft?.step)?.id ?? steps[0]?.id ?? '',
+  step: steps.value.find(step => step.id === props.draft?.step)?.id ?? steps.value[0]?.id ?? '',
   state: props.draft?.state ?? 'doing' as Report['state'], summary: props.draft?.summary ?? '', next: props.draft?.next ?? '', item: '',
   check: '', environment: '', observation: '', result: 'pass' as Evidence['result'], reference: '', original: '', origin: '',
   kind: 'actual' as Evidence['kind'], endpoint: false, endpointSource: '', endpointRef: endpoint.reference ?? '',
   endpointObservation: '', endpointOriginal: '', endpointOrigin: '', bindingId: '', observationOnly: false, failureIds: '',
 })
-const selected = computed(() => items.find(item => item.id === form.item))
-const stepSelectOptions: SingleSelectOption[] = steps.map(step => ({ value: step.id, label: `${step.id} ${step.title}`.trim() }))
+const step = computed(() => steps.value.find(row => row.id === form.step))
+const available = computed(() => items.value.filter(row => row.step === form.step && !['ownershipPending', 'impactPending'].includes(row.state)))
+const selected = computed(() => available.value.find(item => item.id === form.item))
+const selectedItems = ref<string[]>([])
+const measured = ref<EvidenceBasis>({ repository: '', version: '', inputs: [] })
+const emptyInputs = ref(false)
+const showBasis = computed(() => !!form.item || form.endpoint || form.state === 'done')
+const partial = computed(() => step.value?.state === 'partial')
+const invalid = computed(() => {
+  if (!step.value || props.round.id !== basis.roundId || props.round.goal.version !== basis.goalVersion)
+    return '本轮归属或采用版本已变化，请保留输入并核对最新要求。'
+  if (form.item && !selected.value || selectedItems.value.some(id => !available.value.some(row => row.id === id)))
+    return '选定条款已暂停或归属变化，不能按原范围提交。'
+  if (partial.value && !selectedItems.value.length) return '本步骤部分暂停，请明确选择本次上报涉及的条款。'
+  if (form.item && selectedItems.value.length && !selectedItems.value.includes(form.item)) return '对应条款不在本次上报范围。'
+  if (showBasis.value && !measured.value.inputs.length && !emptyInputs.value) return '请列出实际输入，或明确本次没有其他仓库输入。'
+  return ''
+})
+const stepSelectOptions = computed<SingleSelectOption[]>(() => steps.value.map(step => ({ value: step.id, label: `${step.id} ${step.title}`.trim() })))
 const stepStateOptions: SingleSelectOption[] = [
   { value: 'doing', label: '进行中' },
   { value: 'done', label: '已完成' },
@@ -32,8 +50,8 @@ const stepStateOptions: SingleSelectOption[] = [
 ]
 const itemSelectOptions = computed<SingleSelectOption[]>(() => [
   { value: '', label: '一般阶段进展' },
-  ...items
-    .filter(item => item.step === form.step && !['ownershipPending', 'impactPending'].includes(item.state))
+  ...available.value
+    .filter(item => !selectedItems.value.length || selectedItems.value.includes(item.id))
     .map(item => ({ value: item.id, label: item.id })),
 ])
 const evidenceKindOptions: SingleSelectOption[] = [
@@ -49,19 +67,25 @@ const resultOptions: SingleSelectOption[] = [
 ]
 function onSelectStep(value: string) {
   form.step = value
+  selectedItems.value = []
+  measured.value = { repository: '', version: '', inputs: [] }
+  emptyInputs.value = false
   onSelectItem('')
 }
 function onSelectItem(value: string) {
   form.item = value
-  const matched = items.find(item => item.id === value)
+  const matched = available.value.find(item => item.id === value)
   form.kind = matched?.evidenceKind ?? 'actual'
   form.failureIds = ''
   form.environment = form.check = form.observation = form.reference = form.original = form.origin = ''
   form.result = 'pass'
 }
 function save(event: SubmitEvent) {
+  if (invalid.value || props.busy || !step.value) return
   const action: Report = {
     kind: 'report', operationId: '', projectId: props.projectId, ...basis, step: form.step,
+    items: selectedItems.value.length ? selectedItems.value : undefined,
+    basis: showBasis.value ? evidenceBasis(measured.value, step.value.repository) : undefined,
     state: form.state, summary: form.summary, next: form.next || undefined,
     bindingId: form.bindingId || undefined, historicalObservation: form.observationOnly,
   }
@@ -109,6 +133,14 @@ function save(event: SubmitEvent) {
         @update:model-value="value => { form.state = value as Report['state'] }"
       />
     </div>
+    <fieldset v-if="available.length" class="grid min-w-0 gap-1 text-xs md:col-span-2">
+      <legend>本次上报范围 · {{ partial ? '仅可选择未暂停的条款' : '未选择时代表整步' }}</legend>
+      <div class="flex flex-wrap gap-2">
+        <label v-for="row in available" :key="row.id" class="flex items-center gap-1" :title="row.rule">
+          <input v-model="selectedItems" type="checkbox" :value="row.id" />{{ row.id }}
+        </label>
+      </div>
+    </fieldset>
     <label class="grid gap-1 md:col-span-2">实际结果或阻塞（必填）
       <textarea v-model="form.summary" required maxlength="4000" class="team-control" />
     </label>
@@ -189,9 +221,12 @@ function save(event: SubmitEvent) {
         <input :id="endpointOriginId" v-model.trim="form.endpointOrigin" name="endpointOrigin" maxlength="100" class="team-control" />
       </div>
     </template>
+    <TeamEvidenceBasis v-if="showBasis && step" v-model="measured" v-model:empty-inputs="emptyInputs" :round="round"
+      :repository="step.repository" class="md:col-span-2" />
+    <p v-if="invalid" role="status" class="text-xs text-amber-700 md:col-span-2">{{ invalid }}</p>
     <div class="flex flex-wrap gap-2 md:col-span-2">
-      <Button v-if="online" type="submit" value="send" :disabled="busy">核对并提交报告</Button>
-      <Button type="submit" value="save" variant="outline" :disabled="busy">仅保存到本机</Button>
+      <Button v-if="online"  type="submit" value="send" :disabled="busy || !!invalid">核对并提交报告</Button>
+      <Button type="submit" value="save" variant="outline" :disabled="busy || !!invalid">仅保存到本机</Button>
       <Button type="button" variant="ghost" @click="emit('cancel')">返回</Button>
     </div>
   </form>

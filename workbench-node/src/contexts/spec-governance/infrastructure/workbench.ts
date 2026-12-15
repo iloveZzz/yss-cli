@@ -1,3 +1,4 @@
+import { acceptedClauses } from '../application/spec-scope.js'
 import { lstatSync, realpathSync } from 'node:fs'
 import { basename, extname, isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -486,7 +487,7 @@ export class Workbench {
     lines.push('', ...questions.filter(item => item.state !== 'resolved').map(item => '- ' + item.question.id + '  ' + item.question.title))
     const { content } = view
     const confirmation = content.confirmedVersion
-    if (confirmation) lines.push('最近采用范围  ' + confirmation.scope, '采用材料摘要  ' + confirmation.artifactDigest)
+    if (confirmation && !content.adoptedScope) lines.push('最近采用范围  ' + confirmation.scope, '采用材料摘要  ' + confirmation.artifactDigest)
     if (content.hasUnadoptedChanges) lines.push('磁盘修改尚未纳入。沿用已采用范围，核实具体差异和授权后再变更。')
     for (const entry of questions) {
       if (entry.state === 'pendingWriteback' && entry.response)
@@ -505,7 +506,7 @@ export class Workbench {
       contentStatus: content.status, observedArtifactDigest: content.observedArtifactDigest,
       confirmation: confirmation ? { id: confirmation.id, scope: confirmation.scope, createdAt: confirmation.createdAt,
         artifactDigest: confirmation.artifactDigest, source: confirmation._source,
-        appliesTo: content.status !== 'confirmed' ? 'historical' : content.ledger.frozenLegacyConfirmed ? 'frozen' : 'observed',
+        appliesTo: content.adoptedScope || content.status !== 'confirmed' ? 'historical' : content.ledger.frozenLegacyConfirmed ? 'frozen' : 'observed',
       } : null,
       needsReconfirmation: content.needsReconfirmation, hasUnadoptedChanges: content.hasUnadoptedChanges, confirmationImpact, materialChanges: content.materialChanges,
       text: lines.join('\n'),
@@ -1045,9 +1046,22 @@ export class Workbench {
 
     // The on-disk candidate is independent of the adopted snapshot. A digest
     // change alone carries no request to replace the current scope.
-    const hasUnadoptedChanges = displayConfirmations.length > 0 && !confirmedVersion &&
+    let adoptedScope: {scope:string,digest:string,unavailable:string[],changed:string[]}|undefined
+    if (ledgerCtx.ledger.scopes?.some(e=>ledgerCtx.renameChain.paths.has(e.specPath))) {
+      try {
+        const accepted=acceptedClauses(this,record)
+        if (accepted) {
+          const {scope,digest,unavailable,changed}=accepted
+          adoptedScope={scope,digest,unavailable,changed}
+        }
+      } catch {
+        blockers.push('本轮采用范围或必要材料无法核对。')
+        canConfirm=false
+      }
+    }
+    const hasUnadoptedChanges = adoptedScope ? adoptedScope.changed.length>0 || adoptedScope.unavailable.length>0 : displayConfirmations.length > 0 && !confirmedVersion &&
       sourceHealth === 'available' && !metadataError
-    const needsReconfirmation = hasUnadoptedChanges && canConfirm &&
+    const needsReconfirmation = adoptedScope ? adoptedScope.unavailable.length>0 : hasUnadoptedChanges && canConfirm &&
       materialChanges.some(change => change.kind === 'dependencyReview' || change.kind === 'historyUnavailable')
     const hasLocalOnlyConfirmation = Boolean(
       capturedForExport && !frozenLegacyConfirmed &&
@@ -1071,6 +1085,7 @@ export class Workbench {
         observedArtifactDigest: currentDigest,
         normalizedArtifactDigest: observedNormalizedDigest,
         confirmations: displayConfirmations,
+        adoptedScope,
         confirmedVersion: confirmedVersion ?? displayConfirmations.at(-1),
         canConfirm,
         blockers,

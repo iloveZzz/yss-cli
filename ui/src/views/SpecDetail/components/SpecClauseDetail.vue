@@ -203,7 +203,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
         <span class="muted">
           <template v-if="props.ac.line">第 {{ props.ac.line }} 行（{{ props.ac.sectionHeading || '验收' }}）</template>
           <template v-else>{{ props.ac.sectionHeading || '本轮采用验收条款' }}</template>
-          <template v-if="props.ac.sourceKind === 'heading' || props.ac.sourceKind === 'list'"> · 非表格兼容定义</template>
+          <template v-if="props.ac.sourceKind === 'heading' || props.ac.sourceKind === 'list' || props.ac.sourceKind === 'boldParagraph'"> · 非表格兼容定义</template>
         </span>
         <div class="detail-actions">
           <Button

@@ -1,20 +1,21 @@
 import { z } from 'zod'
 import { identifier, lifecycleStages, sha256, WorkbenchError, workStatuses } from '../../../protocol.js'
-import { menuBarOverviewResponse, menuBarScope, type MenuBarScope } from '../../../protocol/menu-bar.js'
+import { menuBarOverviewResponse, menuBarScope, type MenuBarBucket, type MenuBarScope } from '../../../protocol/menu-bar.js'
 import { wireObject } from '../../../protocol/wire.js'
 import { SpecGovernanceRepository } from '../infrastructure/spec-governance-repository.js'
 import type { ModelRow } from '../../../store.js'
 import {
   projectLocalArchiveSummary,
-  type ProjectedProgressSummary,
+  type ProjectedProgressSummary as BaseProgressSummary,
 } from '../infrastructure/archive-progress-projection.js'
 import type { RepoLedgerSnapshot } from '../infrastructure/spec-ledger.js'
 import type { Workbench } from '../infrastructure/workbench.js'
 
 export { lifecycleStages, menuBarOverviewResponse, menuBarScope, workStatuses, type MenuBarScope }
-export type { ProjectedProgressSummary }
-type Bucket = { count: number, specId?: string }
-
+type TeamTask = { kind: 'decision' | 'adopt' | 'review' | 'blocked' | 'close', id: string, title: string, source?: string, item?: string }
+export type ProjectedProgressSummary = BaseProgressSummary & {
+  teamProjectId?: string, teamSpecId?:string, teamRevision?: number, specDigest?: string, canDecide?: boolean, tasks?: TeamTask[]
+}
 export type TeamProgressResolution =
   | { kind: 'none' }
   | { kind: 'unavailable', reason: string, unconfirmedMembership?: boolean }
@@ -30,6 +31,20 @@ const closed = (status: string) => status === 'done' || status === 'canceled'
 const reminderKinds = ['decision', 'signoff', 'research', 'overdue', 'writeback', 'ready'] as const
 type ReminderKind = typeof reminderKinds[number]
 type ReminderQuestion = { id: string, title: string, blocking: boolean }
+type Reminder = {
+  kind: ReminderKind, question?: ReminderQuestion, round?: string, item?: string, pending?: number, task?: TeamTask
+}
+
+// Only merge an explicit reference to the same decision, never merely similar prose.
+function referencesQuestion(task: TeamTask, questionId: string) {
+  return task.id === questionId || !!task.source?.split(/[^A-Za-z0-9_.-]+/).includes(questionId)
+}
+
+function reminderScope(kind: ReminderKind): MenuBarScope {
+  if (kind === 'ready') return 'pendingConfirmation'
+  if (kind === 'overdue' || kind === 'research' || kind === 'writeback') return 'pendingVerification'
+  return 'pendingHandling'
+}
 const previewLimit = 20
 const filter = wireObject({
   entity: z.literal('spec'), progressBasis: z.enum(['effective', 'personal']).optional(), q: z.string().max(1024),
@@ -91,37 +106,30 @@ function specRows(
     let goalState: 'present' | 'missing' | 'unverified' = 'missing'
     let verificationReason: string | undefined
 
-    if (sourceHealth !== 'available') {
+    const teamRes = teamResolver?.resolve(projectRoot, sourcePath) ?? { kind: 'none' as const }
+    if (teamRes.kind === 'projected') {
+      progress = teamRes.progress
+      goalState = 'present'
+    } else if (sourceHealth !== 'available') {
       goalState = 'unverified'
       verificationReason = sourceProblem?.message ?? '规格来源不可读，待核实。'
+    } else if (teamRes.kind === 'unavailable') {
+      goalState = 'unverified'
+      verificationReason = teamRes.reason
     } else {
-      const teamRes = teamResolver?.resolve(projectRoot, sourcePath) ?? { kind: 'none' as const }
-      if (teamRes.kind === 'projected') {
-        progress = teamRes.progress
+      const archiveRes = projectLocalArchiveSummary(workbench.store, specId)
+      if (archiveRes.kind === 'projected') {
+        progress = archiveRes.progress
         goalState = 'present'
-      } else if (teamRes.kind === 'unavailable' && !teamRes.unconfirmedMembership) {
+      } else if (archiveRes.kind === 'corrupt') {
         goalState = 'unverified'
-        verificationReason = teamRes.reason
-      } else {
-        const archiveRes = projectLocalArchiveSummary(workbench.store, specId)
-        if (archiveRes.kind === 'projected') {
-          progress = archiveRes.progress
-          goalState = 'present'
-        } else if (archiveRes.kind === 'corrupt') {
-          goalState = 'unverified'
-          verificationReason = archiveRes.reason
-        } else if (teamRes.kind === 'unavailable') {
-          goalState = 'unverified'
-          verificationReason = teamRes.reason
-        } else {
-          goalState = 'missing'
-        }
+        verificationReason = archiveRes.reason
       }
     }
 
     const effectiveStatus = progress?.status ?? (goalState === 'unverified' ? 'unmarked'
       : manualStatus !== 'unmarked' ? manualStatus
-      : stagesInSpec(stages.get(spec.id) ?? [], content.status))
+      : stagesInSpec(stages.get(spec.id) ?? [], content.adoptedScope ? 'adopted' : content.status))
     const effectiveStage = progress ? progress.primaryStage : 'unmarked'
     const stagesInProgress = (stages.get(spec.id) ?? []).filter(row => row.progress === 'doing' || row.progress === 'blocked')
     const personalActiveStages = new Set([manualStage, ...stagesInProgress.map(row => String(row.stage))])
@@ -129,8 +137,9 @@ function specRows(
       ? new Set<string>([effectiveStage, ...progress.activeStages])
       : new Set<string>()
 
-    const needsReconfirmation = content.needsReconfirmation
-    const hasMaterialReview = content.materialChanges.some(change =>
+    const canDecide = teamRes.kind !== 'unavailable' && (progress?.canDecide ?? teamResolver?.canDecide?.(projectRoot) ?? true)
+    const needsReconfirmation = canDecide && content.needsReconfirmation
+    const hasMaterialReview = !!content.adoptedScope?.unavailable.length || content.materialChanges.some(change =>
       change.kind === 'dependencyReview' || change.kind === 'historyUnavailable')
     const primaryMaterialChange = needsReconfirmation
       ? (content.materialChanges.find(change =>
@@ -140,11 +149,10 @@ function specRows(
       : null
     const hasLedgerIssue = content.ledger.anomalies.length > 0 ||
       content.ledger.renameAmbiguous ||
-      content.ledger.pendingFlushCount > 0 ||
       content.questions.some(q => q.conflict || q.tampered)
 
     const attentionSet = new Set<string>()
-    if (needsReconfirmation || hasMaterialReview || hasLedgerIssue) attentionSet.add('needsReview')
+    if (canDecide && (hasMaterialReview || hasLedgerIssue)) attentionSet.add('needsReview')
     if (progress) {
       for (const flag of progress.attention) attentionSet.add(flag)
     } else if (goalState === 'unverified') {
@@ -153,29 +161,34 @@ function specRows(
     const attention = [...attentionSet]
 
     const reminderCounts: Record<ReminderKind, number> = { decision: 0, signoff: 0, research: 0, overdue: 0, writeback: 0, ready: 0 }
-    const reminderQuestions = new Map<ReminderKind, ReminderQuestion[]>()
-    for (const record of content.questions) {
-      const { state, question } = record
-      const kinds: ReminderKind[] = []
-      if (state === 'pendingWriteback') kinds.push('writeback')
-      if (state === 'open' || state === 'needsReview') kinds.push(question.kind)
-      else if (['responseUnverified', 'overdue'].includes(state) ||
-          state === 'deferred' && String(record.response?.reviewWhen ?? '').trim()) kinds.push('overdue')
-      for (const kind of kinds) {
-        reminderCounts[kind]++
-        const questions = reminderQuestions.get(kind) ?? []
-        if (questions.length < 3) {
-          questions.push({ id: question.id, title: question.title, blocking: question.blocking })
-          reminderQuestions.set(kind, questions)
-        }
+    const reminders: Reminder[] = []
+    const tasks = progress?.tasks ?? []
+    const seen = new Set<string>()
+    const pending = progress?.toSign ?? []
+    if (pending.length) reminders.push({ kind: 'signoff', round: progress?.roundId, item: pending[0], pending: pending.length })
+    for (const task of tasks) {
+      if (seen.has(task.id) || (task.item && pending.includes(task.item))) continue
+      seen.add(task.id)
+      reminders.push({
+        kind: task.kind === 'decision' || task.kind === 'adopt' ? 'decision' : 'overdue',
+        round: progress?.roundId, item: task.item, task,
+      })
+    }
+    if (canDecide) {
+      for (const { state, question, conflict, tampered } of content.questions) {
+        if (tasks.some(task => referencesQuestion(task, question.id))) continue
+        let kind: ReminderKind | undefined
+        // Pending Agent work, a future review condition and a pending ledger flush are not a request to the user.
+        if (conflict || tampered || state === 'responseUnverified' || state === 'overdue') kind = 'overdue'
+        else if (state === 'pendingWriteback' && sourceProblem) kind = 'writeback'
+        else if ((state === 'open' || state === 'needsReview') && question.kind === 'decision') kind = 'decision'
+        else if (state === 'needsReview' && question.blocking && sourceProblem) kind = 'research'
+        if (!kind) continue
+        reminders.push({ kind, question: { id: question.id, title: question.title, blocking: question.blocking } })
       }
+      if (!content.adoptedScope && !reminders.length && content.canConfirm && !content.hasUnadoptedChanges && !progress) reminders.push({ kind: 'ready' })
     }
-    if (content.canConfirm && (!content.hasUnadoptedChanges && !progress || needsReconfirmation)) reminderCounts.ready = 1
-    if (progress?.toSign?.length) reminderCounts.signoff = progress.toSign.length
-    const canDecide = teamResolver?.canDecide?.(projectRoot) ?? true
-    if (!canDecide) {
-      reminderCounts.decision = reminderCounts.overdue = reminderCounts.ready = 0
-    }
+    for (const entry of reminders) reminderCounts[entry.kind]++
 
     return [{
       spec,
@@ -185,7 +198,7 @@ function specRows(
       effectiveActiveStages,
       personalActiveStages,
       attention,
-      reminderQuestions,
+      reminders,
       primaryMaterialChange: primaryMaterialChange
         ? { target: String(primaryMaterialChange.target), reason: String(primaryMaterialChange.reason) }
         : null,
@@ -204,15 +217,17 @@ function specRows(
         stage: manualStage,
         status: manualStatus,
         updatedAt: String(spec.updatedAt),
-        nextAction: progress?.nextAction || String(spec.nextAction ?? ''),
-        blocker: progress?.blocker || String(spec.blocker ?? ''),
+        nextAction: progress?.nextAction ?? String(spec.nextAction ?? ''),
+        blocker: progress?.blocker ?? String(spec.blocker ?? ''),
+        effectiveStatus, reminders,
         notes: String(spec.notes ?? ''),
         contentStatus: content.status,
-        hasUnadoptedChanges: content.hasUnadoptedChanges,
+        adoptedScope: canDecide ? content.adoptedScope : undefined,
+        hasUnadoptedChanges: canDecide && content.hasUnadoptedChanges,
         reminderCounts,
         needsReconfirmation,
-        materialReview: hasMaterialReview,
-        ledgerIssue: hasLedgerIssue,
+        materialReview: canDecide && hasMaterialReview,
+        ledgerIssue: canDecide && hasLedgerIssue,
         hasSourceProblem: !!sourceProblem,
         sourceProblem,
         progress,
@@ -304,8 +319,8 @@ export class SpecReadModel {
     const revision = this.workbench.store.revision()
     if (fresh || !this.cached || this.cached.revision !== revision || performance.now() >= this.cached.expiresAt) {
       const rows = specRows(this.workbench, this.teamResolver)
-      const version = sha256(JSON.stringify(rows.map(({ item, effectiveActiveStages, attention, reminderQuestions, primaryMaterialChange }) =>
-        [item, [...effectiveActiveStages], attention, [...reminderQuestions], primaryMaterialChange])))
+      const version = sha256(JSON.stringify(rows.map(({ item, effectiveActiveStages, attention, primaryMaterialChange }) =>
+        [item, [...effectiveActiveStages], attention, primaryMaterialChange])))
       this.cached = {
         revision,
         specFingerprint: this.specDataFingerprint(),
@@ -323,7 +338,7 @@ export class SpecReadModel {
    * Only refreshes from disk when `fresh` is requested, cache is cold, or Spec SQLite tables changed.
    */
   private readForSummary(fresh = false) {
-    if (fresh || !this.cached) return this.read(fresh)
+    if (fresh || !this.cached || performance.now() >= this.cached.expiresAt) return this.read(fresh)
     const fp = this.specDataFingerprint()
     if (this.cached.specFingerprint !== fp) {
       return this.read(true)
@@ -366,40 +381,32 @@ export class SpecReadModel {
       .sort((a, b) => b.item.updatedAt.localeCompare(a.item.updatedAt) || a.item.id.localeCompare(b.item.id))
     const group = (matches: typeof active) => ({ total: matches.length, items: matches.slice(0, previewLimit).map(row => row.item) })
     const reminders = Object.fromEntries(reminderKinds.map(kind => {
-      // Research and ordinary writebacks are agent work. Keep them searchable
-      // on the spec, and surface only actual obstacles in the person's inbox.
-      const matches = active.filter(({ item }) => item.reminderCounts[kind] > 0 &&
-        (!['research', 'writeback'].includes(kind) || item.ledgerIssue || item.hasSourceProblem))
+      const entries = active.flatMap(({ item, reminders, primaryMaterialChange }) =>
+        reminders.filter(entry => entry.kind === kind).map(({ question, task, round, item: acceptanceId, pending }) => ({
+          specId: item.specId, title: item.title, sourcePath: item.sourcePath, projectName: item.projectName,
+          count: 1, questions: question ? [question] : [], task, round, item: acceptanceId, pending,
+          ...(kind === 'ready' ? { needsReconfirmation: item.needsReconfirmation, materialChange: primaryMaterialChange } : {}),
+        })))
       return [kind, {
-        total: matches.reduce((sum, { item }) => sum + item.reminderCounts[kind], 0),
-        specTotal: matches.length,
-        items: matches.slice(0, previewLimit).map(({ item, reminderQuestions, primaryMaterialChange }) => ({
-          specId: item.specId,
-          title: item.title,
-          sourcePath: item.sourcePath,
-          projectName: item.projectName,
-          count: item.reminderCounts[kind],
-          questions: reminderQuestions.get(kind) ?? [],
-          ...(kind === 'signoff' ? { round: item.progress?.roundId, item: item.progress?.toSign?.[0],
-            pending: item.progress?.toSign?.length } : {}),
-          ...(kind === 'ready'
-            ? {
-                needsReconfirmation: item.needsReconfirmation,
-                materialChange: primaryMaterialChange,
-              }
-            : {}),
-        })),
-      }]
+        total: entries.length,
+        questionTotal: entries.filter(entry => entry.questions.length).length,
+        specTotal: new Set(entries.map(entry => entry.specId)).size,
+        pending: entries.reduce((sum, entry) => sum + (entry.pending ?? 0), 0),
+        items: entries.slice(0, previewLimit),
+      }] as const
     }))
+    const completed = active.filter(({ effectiveStatus }) => effectiveStatus === 'done')
+      .sort((a, b) => (b.progress?.lastDelivery?.recordedAt ?? b.item.updatedAt)
+        .localeCompare(a.progress?.lastDelivery?.recordedAt ?? a.item.updatedAt))
     return {
       revision, changeSequence: revision, readAt, readBasis: 'recorded', projectionVersion: version, verification: 'current',
       projectCount, activeSpecCount: active.length, reminders,
       groups: {
         attention: group(active.filter(({ attention }) => attention.length > 0)),
         blocked: group(active.filter(({ effectiveStatus }) => effectiveStatus === 'blocked')),
-        doing: group(active.filter(({ effectiveStatus }) => effectiveStatus === 'doing')),
+        doing: group(active.filter(({ effectiveStatus }) => effectiveStatus === 'doing' || effectiveStatus === 'blocked')),
         exploring: group(active.filter(({ effectiveStatus }) => effectiveStatus === 'todo')),
-        completed: group(active.filter(({ effectiveStatus }) => effectiveStatus === 'done')),
+        completed: group(completed),
         source: group(active.filter(({ item }) => item.hasSourceProblem)),
       },
       recent: active.slice(0, previewLimit).map(row => row.spec),
@@ -408,17 +415,21 @@ export class SpecReadModel {
   }
 
   menuBar(fresh: boolean) {
-    const buckets = Object.fromEntries(menuBarScope.options.map(scope => [scope, { count: 0 }])) as Record<MenuBarScope, Bucket>
-    const add = (scope: MenuBarScope, specId: string) => {
+    const buckets = Object.fromEntries(menuBarScope.options.map(scope => [scope, { count: 0 }])) as Record<MenuBarScope, MenuBarBucket>
+    const add = (scope: MenuBarScope, specId: string, reminder?: Reminder) => {
       const bucket = buckets[scope]
       bucket.count++
-      bucket.specId = bucket.count === 1 ? specId : undefined
+      if (bucket.count === 1) {
+        bucket.specId = specId
+        if (reminder) Object.assign(bucket, { category: reminder.kind, round: reminder.round, item: reminder.item,
+          questionId: reminder.question?.id, task: reminder.task?.id })
+      } else buckets[scope] = { count: bucket.count }
     }
-    for (const { item, effectiveStatus, effectiveActiveStages, attention } of this.read(fresh).rows) {
+    let pending = 0
+    for (const { item, effectiveStatus, effectiveActiveStages, reminders } of this.read(fresh).rows) {
       if (!item.active) continue
-      if (item.reminderCounts.ready) add('pendingConfirmation', item.id)
-      if (attention.length) add('pendingVerification', item.id)
-      if (item.reminderCounts.signoff || item.reminderCounts.decision) add('pendingHandling', item.id)
+      pending += item.progress?.toSign?.length ?? 0
+      for (const reminder of reminders) add(reminderScope(reminder.kind), item.id, reminder)
       if (!closed(effectiveStatus)) {
         for (const stage of lifecycleStages) if (effectiveActiveStages.has(stage)) add(stage, item.id)
       }
@@ -426,7 +437,7 @@ export class SpecReadModel {
     const projects = this.workbench.store.rows('projects')
     const active = projects.filter(project => project.active).length
     return { projects: { total: projects.length, active, inactive: projects.length - active },
-      mergeRequests: linkedReviews(this.externalRepo), specs: { verification: 'recorded' as const, buckets } }
+      mergeRequests: linkedReviews(this.externalRepo), specs: { verification: 'recorded' as const, buckets, pending } }
   }
 
   workItems(input: unknown) {
@@ -443,14 +454,14 @@ export class SpecReadModel {
       (!query.specIds.length || query.specIds.includes(item.id)))
     const keyword = query.q.trim().toLowerCase()
     const includeClosed = query.includeClosed || query.statuses.some(closed) || query.attention.length > 0 ||
-      query.needsReconfirmation || query.reminderKinds.some(kind => kind === 'ready' || kind === 'signoff') || query.sourceProblemsOnly
+      query.needsReconfirmation || query.reminderKinds.length > 0 || query.sourceProblemsOnly
     const matches = scope.filter(({ item, effectiveStatus, effectiveActiveStages, personalActiveStages, attention }) => {
       const rowStatus = usePersonal ? item.status : effectiveStatus
       const rowStages = usePersonal ? personalActiveStages : effectiveActiveStages
       return (query.activity === 'all' || item.active === (query.activity === 'active')) &&
         (includeClosed || !closed(rowStatus)) &&
         (!query.stages.length || query.stages.some(stage => usePersonal ? item.stage === stage : rowStages.has(stage))) &&
-        (!query.statuses.length || query.statuses.includes(rowStatus)) &&
+        (!query.statuses.length || query.statuses.includes(rowStatus) || (!usePersonal && rowStatus === 'blocked' && query.statuses.includes('doing'))) &&
         (!query.sourceProblemsOnly || item.hasSourceProblem) &&
         (!query.contentStatuses.length || query.contentStatuses.includes(item.contentStatus)) &&
         (!query.reminderKinds.length || reminderKinds.some(kind => query.reminderKinds.includes(kind) && item.reminderCounts[kind])) &&

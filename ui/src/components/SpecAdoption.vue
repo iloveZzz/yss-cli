@@ -3,6 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useEventListener } from '@vueuse/core'
 import { FilePenLine, LockKeyhole, ArrowRight } from '@lucide/vue'
+import SpecChangePanel from './SpecChangePanel.vue'
 import SpecIncrement from './SpecIncrement.vue'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -113,6 +114,8 @@ function openMaterials() {
 }
 </script>
 <template>
+  <SpecChangePanel v-if="!readOnly" :spec="spec" :owner="editing ? base?.owner : undefined"
+    :selection="editing ? note.slice(range.start,range.end) : undefined" @adopted="emit('adopted')" />
   <div v-if="editing" class="discussion-grid">
     <section class="panel stack discussion-panel">
       <h2 class="inline-actions"><FilePenLine :size="16" />个人草稿</h2>
@@ -127,9 +130,9 @@ function openMaterials() {
           {{ saving ? '正在保存…' : dirty ? '尚未保存' : !note.trim() && base.text ? '空白不会覆盖原文。删除请点放弃草稿。' : base.text ? '已保存到当前账号的本机草稿。' : '输入后自动保存，只有本人可见。' }}
         </p>
         <p v-if="notice" role="status">{{ notice }}</p>
-        <p v-if="!readOnly && base.text && adopted && base.base === adopted.artifactDigest && !content.hasUnadoptedChanges" class="muted">选中一句可验收的补充，可只纳入这一项。</p>
+        <p v-if="!readOnly && !content.adoptedScope && base.text && adopted && base.base === adopted.artifactDigest && !content.hasUnadoptedChanges" class="muted">选中一句可验收的补充，可只纳入这一项。</p>
         <div class="inline-actions">
-          <SpecIncrement v-if="!readOnly && base.text && adopted && base.base === adopted.artifactDigest && !content.hasUnadoptedChanges && !dirty && !saving && !issue"
+          <SpecIncrement v-if="!readOnly && !content.adoptedScope && base.text && adopted && base.base === adopted.artifactDigest && !content.hasUnadoptedChanges && !dirty && !saving && !issue"
             :id="spec.record.id" :draft="base" :range="range" @adopted="complete" />
           <Button v-if="adopted && base.text && base.base !== adopted.artifactDigest && !content.hasUnadoptedChanges"
             variant="outline" :disabled="saving || dirty || !!issue" @click="save(false, true)">已核对，按当前采用版续写</Button>
@@ -142,10 +145,10 @@ function openMaterials() {
     </section>
     <aside class="panel stack discussion-panel">
       <h2 class="inline-actions"><LockKeyhole :size="16" />采用范围保持不变</h2>
-      <p>{{ adopted?.scope || '尚未采用' }}</p>
+      <p>{{ content.adoptedScope?.scope || adopted?.scope || '尚未采用' }}</p>
       <p v-if="base?.base" class="muted">起草依据 {{ base.base.slice(0,12) }}{{ adopted?.artifactDigest !== base.base ? ' · 采用范围已变化，请核对差异' : '' }}</p>
       <p class="muted">讨论不会修改主规格、验收分母和团队轮次。确定后只把选定的变化写入正文、验收及适用的交互材料。</p>
-      <Button v-if="!readOnly && (content.hasUnadoptedChanges || content.canConfirm)" variant="outline" @click="openMaterials">{{ adopted ? '核对已写回的差异' : '核对首次采用范围' }}</Button>
+      <Button v-if="!readOnly && !content.adoptedScope && (content.hasUnadoptedChanges || content.canConfirm)" variant="outline" @click="openMaterials">{{ adopted ? '核对已写回的差异' : '核对首次采用范围' }}</Button>
     </aside>
     <Dialog v-model:open="discarding">
       <DialogContent>
@@ -154,7 +157,7 @@ function openMaterials() {
       </DialogContent>
     </Dialog>
   </div>
-  <div v-else-if="!readOnly && (content.hasUnadoptedChanges || content.canConfirm)" class="notice adoption">
+  <div v-else-if="!readOnly && !content.adoptedScope && (content.hasUnadoptedChanges || content.canConfirm)" class="notice adoption">
     <div>
       <strong>{{ adopted ? '当前材料有未采用的修改' : '首次采用' }}</strong>
       <p>{{ adopted?.scope || content.scope }}</p>

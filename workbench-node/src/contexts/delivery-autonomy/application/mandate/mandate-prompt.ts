@@ -1,3 +1,5 @@
+import { continuationNote } from '../delivery/delivery-continuity.js'
+import type { DeliveryWindow } from '../bot-delivery-types.js'
 import { readBoundSpec } from '../delivery/team-source.js'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
 import { fenceReferenceBlock } from '../../../../kernel/runtime/memory-security.js'
@@ -46,6 +48,7 @@ export function buildMandateSubTurnPrompt(
   candidateDir?: string,
   outTopicHitReasons?: string[],
   usage?: { memoryUsage?: import('../../../../kernel/runtime/memory-security.js').MemoryUsage },
+  window?: DeliveryWindow,
 ): string {
   const lines = [
     `# Mandate v${mandate.revisionNo} 有界自驱子轮（第 ${roundNo}/${mandate.budget.maxRounds} 轮）`,
@@ -57,6 +60,7 @@ export function buildMandateSubTurnPrompt(
     mandate.verifiers.optional.length ? `- 可选受控验证项：${mandate.verifiers.optional.map(v => `${v.id}(${v.name})`).join(', ')}` : '',
     getDefaultAgentRuntimeRegistry().formatToolHint(mandate.implement.runtimeHost ?? 'dsh', 'mandate_subturn'),
   ]
+  if (window) lines.push(continuationNote(window))
   if (mandate.implement.instruction.trim()) {
     lines.push('', '## 助手角色指令', mandate.implement.instruction.trim())
   }
@@ -65,15 +69,15 @@ export function buildMandateSubTurnPrompt(
   let scopeAcText = ''
   const { task, scope } = ctx.delivery.getTaskRecord(mandate.deliveryId)
   try {
-    const selectedSet = new Set(mandate.selectedItemIds)
+    const selectedSet = new Set(window?.items ?? mandate.selectedItemIds)
     const targetItems = scope.items.filter(i => selectedSet.size === 0 || selectedSet.has(i.id))
     if (targetItems.length > 0) {
       const acLines = targetItems.map(i => `- ${i.id} [${i.mandatory ? '必验' : '可选'}]: ${i.text}`)
       scopeAcText = acLines.join('\n')
       lines.push('', '## 目标验收清单（Target AC）', scopeAcText)
     }
-    const specText = (task.teamBinding?.mode === 'teamBound'
-      ? readBoundSpec(ctx.workbench, task)
+    const specText = window?.paused.length ? '' : (task.teamBinding?.mode === 'teamBound' || task.source.partial
+      ? readBoundSpec(ctx.workbench, task, window?.items)
       : ctx.workbench.source(task.source.specId).text).trim()
     if (specText) {
       const maxSpecBytes = 12 * 1024
@@ -83,7 +87,7 @@ export function buildMandateSubTurnPrompt(
       lines.push('', `## Spec 核心摘要（${task.source.title} · ${task.source.specId}）`, excerpt)
     }
   } catch (error) {
-    if (task.teamBinding?.mode === 'teamBound') throw error
+    if (task.teamBinding?.mode === 'teamBound' || task.source.partial) throw error
     // Unbound tasks retain best-effort prompt enrichment.
   }
 

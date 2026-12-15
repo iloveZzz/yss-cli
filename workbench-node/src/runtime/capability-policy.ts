@@ -9,6 +9,7 @@ export const BASE_CAPABILITIES = [
   'project-registration',
   'spec-registration',
   'spec-read',
+  'spec-change',
   'receipts',
   'bot-cli-v1',
   'dsh-view',

@@ -95,7 +95,9 @@ const groups = computed(() => [
   {
     key: 'statuses' as const,
     label: '状态',
-    options: Object.entries(statuses).map(([value, label]) => ({ value, label }))
+    options: Object.entries(statuses).map(([value, label]) => ({
+      value, label: value === 'todo' && props.query.progressBasis !== 'personal' ? '探索中' : label,
+    }))
   },
   {
     key: 'contentStatuses' as const,
@@ -104,7 +106,7 @@ const groups = computed(() => [
   },
   {
     key: 'reminderKinds' as const,
-    label: '内容待办',
+    label: 'Spec 待办',
     options: [
       { value: 'decision', label: '待你决定' },
       { value: 'signoff', label: '待签收' },

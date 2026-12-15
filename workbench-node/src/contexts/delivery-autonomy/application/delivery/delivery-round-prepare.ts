@@ -34,6 +34,7 @@ import {
   type StoredFrozenSnapshot,
 } from '../bot-delivery-types.js'
 import { pathCoveredBy } from '../bot-mandate-types.js'
+import { continuationNote } from './delivery-continuity.js'
 import { readBoundSpec } from './team-source.js'
 import {
   assertDeliveryTaskVersion,
@@ -162,7 +163,7 @@ export async function prepareDeliveryRound(
   if (input.role === 'review' && input.edit) {
     throw new WorkbenchError('INVALID_INPUT', '独立核对轮次只能以只读方式执行。')
   }
-  await verifySpecSourceUnchanged(ctx, task)
+  const window = await verifySpecSourceUnchanged(ctx, task)
   const target = input.role === 'review' ? scope.review : scope.implement
   if (!target) {
     throw new WorkbenchError('CONFLICT', '当前交付任务未配置独立核对助手。', 409)
@@ -200,9 +201,9 @@ export async function prepareDeliveryRound(
   }
   const actualModel = probe.status.model ?? target.model
   let specMarkdown = ''
-  if (input.includeSpec) {
-    specMarkdown = task.teamBinding?.mode === 'teamBound'
-      ? readBoundSpec(ctx.workbench, task)
+  if (input.includeSpec && !window?.paused.length) {
+    specMarkdown = task.teamBinding?.mode === 'teamBound' || task.source.partial
+      ? readBoundSpec(ctx.workbench, task, window?.items)
       : ctx.workbench.source(task.source.specId).text
   }
 
@@ -244,9 +245,9 @@ export async function prepareDeliveryRound(
         repoFactsRoot, rawTargetOpts, path => pathCoveredBy(path, target.paths))
     : []
 
-  const prompt = buildRoundPrompt({
+  const prompt = [continuationNote(window), buildRoundPrompt({
     task,
-    scope,
+    scope: window ? { ...scope, items: scope.items.filter(item => window.items.includes(item.id)) } : scope,
     target,
     input,
     specMarkdown,
@@ -256,7 +257,7 @@ export async function prepareDeliveryRound(
     repoFactsBlock,
     recentWorkBrief,
     skillIndex: targetSkills.map(s => ({ id: s.id, name: s.name, description: s.description, source: s.source })),
-  })
+  })].filter(Boolean).join('\n\n')
   const previewDigest = sha256(
     JSON.stringify([
       task.id,

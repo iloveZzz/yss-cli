@@ -1,3 +1,4 @@
+import { acceptedClauses, projectAdoptedScope } from './spec-scope.js'
 import { z } from 'zod'
 import { identifier, sha256, WorkbenchError } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
@@ -1158,6 +1159,11 @@ export class SpecClausesService {
       }
     }
 
+    const localScope=view.content.adoptedScope && sourceHealth==='available' ? acceptedClauses(this.workbench,specRow) : undefined
+    if(localScope && (authoritySource==='none' || localScope.digest===adoptedSpecDigest)) {
+      ;({adoptedSpecDigest,adoptedScope,adoptedFingerprints,adoptedSummaries,effectiveSpecDigestDrifted,materialOnlyDrifted} =
+        projectAdoptedScope(localScope,authorityAcs,authoritySource==='none'))
+    }
     // Compute same-caliber archiveAcceptanceRules fingerprints on current disk text when needed
     let currentArchiveFingerprints: Map<string, string> | null = null
     if (effectiveSpecDigestDrifted && !adoptedFingerprints && hasArchiveFingerprints && diskText !== null) {
@@ -1186,13 +1192,7 @@ export class SpecClausesService {
       return '无法还原旧版原文逐条定位变更'
     })()
 
-    const questions = view.content.questions.map(q => ({
-      id: q.question.id,
-      title: q.question.title,
-      state: q.state,
-      blocking: q.question.blocking,
-      affectedScope: q.question.affectedScope,
-    }))
+    const questions = view.content.questions.map(({question,state}) => ({...question,state}))
 
     // When disk source is unreadable/missing but cached adopted authority records exist, render read-only adopted degradation (FR-04 #4 / AC-14)
     const diskUnavailableWithAdopted = sourceHealth !== 'available' && authorityAcs.size > 0
@@ -1213,10 +1213,10 @@ export class SpecClausesService {
     const effectiveScope: 'disk' | 'adopted' = diskUnavailableWithAdopted
       ? 'adopted'
       : (options.scope ?? 'disk')
-    const activeAcs = effectiveScope === 'adopted' && projected.adoptedScopeAcs.length > 0
+    const activeAcs = effectiveScope === 'adopted' && (projected.adoptedScopeAcs.length > 0 || !!localScope)
       ? projected.adoptedScopeAcs
       : projected.acs
-    const activeBucketCounts = effectiveScope === 'adopted' && projected.adoptedScopeAcs.length > 0
+    const activeBucketCounts = effectiveScope === 'adopted' && (projected.adoptedScopeAcs.length > 0 || !!localScope)
       ? projected.adoptedBucketCounts
       : projected.bucketCounts
 

@@ -168,7 +168,7 @@ export function contentReminders(content: ContentView | undefined) {
   return [...reminders, {
     id: 'ready',
     label: content?.needsReconfirmation ? '新版待确认' : '可确认',
-    count: content && (!content.hasUnadoptedChanges || content.needsReconfirmation) && canPrepareContentConfirmation(content) ? 1 : 0,
+    count: content && !content.adoptedScope && (!content.hasUnadoptedChanges || content.needsReconfirmation) && canPrepareContentConfirmation(content) ? 1 : 0,
   }]
 }
 
@@ -182,16 +182,20 @@ export function canPrepareContentConfirmation(content: ContentView) {
 }
 
 export function lifecycleLabel(item: {
-  progress?: { status: string; validity?: string; teamFreshness?: string } | null
+  progress?: { status: string; sourceKind?: string; validity?: string; teamFreshness?: string } | null
+  effectiveStatus?: string
+  adoptedScope?: ContentView['adoptedScope']
   status?: string; contentStatus?: string | null; goalState?: string; hasSourceProblem?: boolean
 }) {
-  const status = item.progress?.status ?? item.status
+  const status = item.effectiveStatus ?? item.progress?.status ?? item.status
   if (item.progress?.teamFreshness === 'cached') return '待核实 · 离线缓存'
-  if (item.hasSourceProblem) return '来源异常'
-  if (item.goalState === 'unverified') return '待核实'
+  const team = item.progress?.sourceKind === 'team'
+  if (item.goalState === 'unverified' || item.progress?.validity === 'unverified') return '待核实'
+  if (!team && item.hasSourceProblem) return '来源异常'
+  if (team && status === 'todo') return '进行中'
   if (status === 'canceled') return '已取消'
   if (status === 'done') return '已完成'
   if (status === 'doing' || status === 'blocked') return '进行中'
-  if (status === 'todo' || (item.contentStatus && item.contentStatus !== 'unmarked')) return '探索中'
+  if (status === 'todo' || item.adoptedScope || (item.contentStatus && item.contentStatus !== 'unmarked')) return '探索中'
   return '无记录'
 }

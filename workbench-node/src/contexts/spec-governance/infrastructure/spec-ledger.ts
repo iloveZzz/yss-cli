@@ -26,6 +26,7 @@ const MAX_LEDGER_FILES = 5000
 const GIT_READ_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
 
 export interface RepoLedgerSnapshot {
+  scopes?: import('../domain/spec-ledger-types.js').LedgerScopeEvent[]
   confirmations: LedgerConfirmEvent[]
   decisions: LedgerQuestionDecisionEvent[]
   renames: LedgerRenameEvent[]
@@ -368,7 +369,7 @@ export function readRepoLedger(root: string): RepoLedgerSnapshot {
             if (ev.kind === 'questionDecision') {
               result.tamperedQuestionKeys.add(`${ev.specPath}::${ev.questionId}`)
               affectedPaths.add(ev.specPath)
-            } else if (ev.kind === 'confirm') {
+            } else if (ev.kind === 'confirm' || ev.kind === 'adoptScope') {
               result.tamperedConfirmSpecPaths.add(ev.specPath)
               affectedPaths.add(ev.specPath)
             } else if (ev.kind === 'renameSpec') {
@@ -401,6 +402,7 @@ export function readRepoLedger(root: string): RepoLedgerSnapshot {
     if (result.tamperedIds.has(event.id)) continue
     if (event.kind === 'confirm') result.confirmations.push(event)
     else if (event.kind === 'questionDecision') result.decisions.push(event)
+    else if (event.kind === 'adoptScope') (result.scopes ??= []).push(event)
     else result.renames.push(event)
   }
 

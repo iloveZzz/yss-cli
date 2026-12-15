@@ -141,7 +141,8 @@ export function pilotDelivery(ctx: PilotServerContext, view: PilotSessionView, l
         const project = str(shared.repository)
         const link = action('查看原版本任务', [task.id, original.id], pilotPath('local', task.source.specId), taskQuery(delivery))
         access.observations.set(link.id, taskKey({ task: delivery, project, scope, specId: task.source.specId }))
-        state.push({ project, label: original.step, state: '独立步骤 · 原版本 ' + original.goalVersion, link })
+        const allowed = original.items?.length ? '独立条目 ' + original.items.join('、') : '独立步骤'
+        state.push({ project, label: original.step, state: allowed + ' · 原版本 ' + original.goalVersion, link })
         continue
       }
       const explicitScope = team ? shared.mode === 'teamBound' && shared.teamSpecId === basis.original &&

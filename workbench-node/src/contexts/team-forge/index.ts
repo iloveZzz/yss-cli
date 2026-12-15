@@ -42,7 +42,7 @@ export {
   type UntrustedRemotePayload,
 } from './domain/triage-guardrails.js'
 export { MrTriageService } from './application/triage/mr-triage-service.js'
-export { bindingBlocker } from './application/bridge/team-step-continuity.js'
+export { bindingBlocker, bindingWindow } from './application/bridge/team-step-continuity.js'
 export {
   BotTeamBridgeService,
 } from './application/bridge/bot-team-bridge-service.js'
@@ -90,6 +90,7 @@ export {
   configuration,
   conflict,
   digest,
+  evidenceBasis,
   fingerprint,
   id,
   inaccessible,
@@ -104,6 +105,7 @@ export {
   type Configuration,
   type DecisionInput,
   type DeliveryArtifact,
+  type EvidenceBasis,
   type Goal,
   type Grant,
   type Locator,

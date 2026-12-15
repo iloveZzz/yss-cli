@@ -4,7 +4,7 @@ import { createTypedCollection, type TypedCollection } from '../../../kernel/sto
 import type { RegisteredRecordKind } from '../../../kernel/storage/record-ownership.js'
 import type { SpecGovernanceRepository } from '../../spec-governance/index.js'
 import { issueSources, mergeRequestSources, saveMergeRequestSources } from './repository-sources.js'
-import type { ModelRow, WorkbenchStore } from '../../../store.js'
+import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 
 export type TeamForgeRecordKind =
   | 'mrTriageBinding'
@@ -70,6 +70,11 @@ export class TeamForgeRepository {
     return this.collection(kind).save(id, payload)
   }
 
+  pendingReview(deliveryId: string) {
+    const row = this.findForWrite('teamPendingReport', 'review:' + deliveryId)
+    return row ? { generation: String(row.generation), reason: String(row.reviewReason) } : undefined
+  }
+
   /**
    * Type B (Same-transaction strong-consistency cross-aggregate flip — Wave 2 FR-04.2).
    * Flips saved offline `teamPendingReport` rows referencing a stale downstream delivery
@@ -77,10 +82,14 @@ export class TeamForgeRepository {
    */
   markTeamPendingReportsReviewInTx(deliveryId: string, reason: string): number {
     const col = this.collection('teamPendingReport')
+    // The durable barrier is authoritative even if the account is offline, not selected,
+    // or the process stops between SQLite commit and the private queue file update.
+    const id = 'review:' + deliveryId
+    col.writeInTx(id, { id, deliveryId, status: 'review', generation: newId(), reviewReason: reason, updatedAt: new Date().toISOString() })
     let flipped = 0
     for (const row of col.listAll()) {
       const payload = row.payload as Record<string, unknown> | undefined
-      if (row.status === 'saved' && (row.deliveryId === deliveryId || payload?.deliveryId === deliveryId)) {
+      if ((row.status === 'saved' || row.status === 'unknown') && (row.deliveryId === deliveryId || payload?.deliveryId === deliveryId)) {
         col.writeInTx(String(row.id), {
           ...row,
           status: 'review',

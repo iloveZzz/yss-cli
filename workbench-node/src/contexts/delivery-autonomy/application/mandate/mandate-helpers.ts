@@ -122,6 +122,7 @@ export interface BotMandateServiceDeps extends BotMandateServiceOptions {
   readonly findAssistantOptions?: (assistantId: string) => ModelRow | null
   readonly findTriageItem?: (itemId: string) => ModelRow | null
   readonly teamBridge?: MandateTeamBridgePort
+  readonly recheckCoordinator?: (mandate: StoredMandate) => Promise<void>
   readonly triageFreshnessChecker?: (
     deliveryId: string,
     source: { triageItemId: string, sourceItemIds?: string[], mrId: string, headSha: string, contentDigest: string },
@@ -193,6 +194,13 @@ export function getMandateRecord(
       })()
     : null
   return { mandate, cycle, queueItem }
+}
+
+export function belongsToMandate(item: StoredQueueItem, mandate: StoredMandate): boolean {
+  return item.kind === 'botMandate' && item.id === mandate.queueItemId &&
+    item.ref.mandateId === mandate.id && item.ref.mandateRevision === mandate.revisionNo &&
+    item.ref.deliveryId === mandate.deliveryId && item.ref.specId === mandate.specId &&
+    item.projectId === mandate.implement.projectId
 }
 
 export function saveMandateAndCycle(

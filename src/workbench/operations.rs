@@ -740,6 +740,40 @@ pub(super) fn execute_direct_http(
                 None,
             )
         }
+        WorkbenchCommand::SpecChange {
+            action,
+            selector,
+            operation_id,
+            team,
+        } => {
+            let id = resolve_id(selector)?;
+            direct.require_capability("spec-change")?;
+            let mut url = format!("/api/specs/{}/changes", encode_uri_segment(&id));
+            if let Some(op) = operation_id {
+                if action != "status" || !valid_identifier(op) {
+                    return Err(YssError::new(
+                        ErrorCode::InvalidInput,
+                        "仅 status 支持有效的 --operation-id",
+                    ));
+                }
+                url.push('/');
+                url.push_str(&encode_uri_segment(op));
+                if *team {
+                    url.push_str("?team=1");
+                }
+            }
+            if action == "status" {
+                direct.call(&url, None)
+            } else {
+                if action == "preview" {
+                    url.push_str("/preview");
+                }
+                let input = read_json_input("-", 256 * 1024)?;
+                let value: Value = serde_json::from_slice(&input)
+                    .map_err(|_| YssError::new(ErrorCode::InvalidInput, "变更须为 JSON 对象"))?;
+                direct.call(&url, Some(&value))
+            }
+        }
         WorkbenchCommand::SpecEdit {
             selector,
             path,
@@ -750,14 +784,14 @@ pub(super) fn execute_direct_http(
         } => {
             let id = resolve_id(selector)?;
             direct.require_capability("spec-file-edit")?;
-            const LIMIT: u64 = 16 * 1024;
+            const LIMIT: u64 = 2 * 1024 * 1024;
             let mut bytes = Vec::new();
             std::io::stdin().take(LIMIT + 1).read_to_end(&mut bytes)?;
             let text = std::str::from_utf8(&bytes)
                 .ok()
                 .filter(|s| s.len() <= LIMIT as usize && !s.contains('\0'))
                 .ok_or_else(|| {
-                    YssError::new(ErrorCode::InvalidInput, "仅支持不超过 16 KiB 的 UTF-8 文本")
+                    YssError::new(ErrorCode::InvalidInput, "仅支持不超过 2 MiB 的 UTF-8 文本")
                 })?;
             let mut body = json!({"specId":id,"path":path,"text":text});
             if let Some(session) = dsh_session_id {

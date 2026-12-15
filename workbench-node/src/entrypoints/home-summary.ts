@@ -629,7 +629,7 @@ export class HomeSummaryAggregator {
       ? []
       : collectLiveFacilityAlerts(ctx, session, cuaStatus)
 
-    const specReminders = options.includeSpecReminders === false
+    const specReminders = options.includeSpecReminders === false || session.readOnly
       ? { total: 0, questionTotal: 0, items: [] }
       : collectSpecReminders(ctx, scopeProjectId, isDsh, base.lookup, fresh)
 

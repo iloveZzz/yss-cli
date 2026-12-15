@@ -46,7 +46,7 @@ const isEmpty = computed(() => overview.value?.projectCount === 0)
 const hasHomeAiContent = computed(() => {
   const s = homeSummary.value
   if (!s) return false
-  return s.aiAttention.total > 0
+  return (s.aiAttention.undismissedTotal ?? s.aiAttention.total) > 0
     || s.running.total > 0
     || s.running.worktrees.occupied > 0
     || s.running.worktrees.candidateCount > 0
@@ -75,11 +75,11 @@ registerWorkbenchRouteReads({
   refresh,
 })
 const definitions: { id: keyof WorkbenchOverview['groups']; label: string; query: LocationQueryRaw }[] = [
-  { id: 'attention', label: '进展提醒', query: { attention: 'any', progressBasis: 'effective', showClosed: 'true' } },
-  { id: 'blocked', label: '需要解除阻塞', query: { status: 'blocked', progressBasis: 'effective' } },
   { id: 'doing', label: '进行中', query: { status: 'doing', progressBasis: 'effective' } },
   { id: 'exploring', label: '探索中', query: { status: 'todo', progressBasis: 'effective' } },
   { id: 'completed', label: '已完成', query: { status: 'done', progressBasis: 'effective', showClosed: 'true' } },
+  { id: 'blocked', label: '有阻塞', query: { status: 'blocked', progressBasis: 'effective' } },
+  { id: 'attention', label: '待核实', query: { attention: 'any', progressBasis: 'effective', showClosed: 'true' } },
   { id: 'source', label: '来源异常', query: { sourceProblems: 'true', progressBasis: 'effective', showClosed: 'true' } }
 ]
 const groups = computed(() => {
@@ -97,11 +97,15 @@ const reminders = computed(() => {
   if (!current) return {}
   const readyGroup = current.reminders.ready
   if (!confirmationUpdating.value || !readyGroup) return current.reminders
+  const items = readyGroup.items.filter((item) => !pendingContentConfirmation(item.specId, current.revision))
+  const removed = readyGroup.items.length - items.length
   return {
     ...current.reminders,
     ready: {
       ...readyGroup,
-      items: readyGroup.items.filter((item) => !pendingContentConfirmation(item.specId, current.revision))
+      items,
+      total: readyGroup.total - removed,
+      specTotal: readyGroup.specTotal - removed
     }
   }
 })
@@ -117,7 +121,7 @@ const focus = computed(() =>
   groups.value[0]!
 )
 const progressItems = computed(() => focus.value.items)
-const recent = computed(() => overview.value?.recent ?? [])
+const recent = computed(() => overview.value?.groups.completed?.items ?? [])
 function specList(query: LocationQueryRaw = {}) {
   return { path: '/specs', query: { ...query, project: projectId.value } }
 }
@@ -126,7 +130,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
   { id: 'projects', label: '工程管理', run: () => router.push('/projects') },
   { id: 'specs', label: projectId.value ? '工程 Spec' : '全部 Spec', primary: true, run: () => router.push(specList()) }
 ])
-const recentSpecList = computed(() => specList({ progressBasis: 'effective', showClosed: 'true', sort: 'updatedDesc' }))
+const recentSpecList = computed(() => specList({ status: 'done', progressBasis: 'effective', showClosed: 'true', sort: 'updatedDesc' }))
 function selectFocus(value: string | number) {
   if (typeof value === 'string' && value !== route.query.focus)
     void router.replace({ query: { ...route.query, focus: value } })
@@ -149,7 +153,7 @@ function selectFocus(value: string | number) {
               <span v-if="overview?.readAt" class="home-read-at home-meta-detail">
                 最近读取 <time :datetime="overview.readAt">{{ dateLabel(overview.readAt) }}</time>
               </span>
-              <span v-if="overview?.readBasis === 'recorded'" class="home-meta-detail">本机登记与历史记录</span>
+              <span v-if="overview?.readBasis === 'recorded'" class="home-meta-detail">团队进度与本机记录</span>
             </template>
           </p>
         </div>
@@ -213,7 +217,7 @@ function selectFocus(value: string | number) {
       <RunningAndRecentPanel
         :running="homeSummary?.running"
         :recent="recent"
-        :active-spec-count="overview?.activeSpecCount"
+        :completed-count="overview?.groups.completed?.total"
         :recent-spec-list="recentSpecList"
       />
     </div>
@@ -277,7 +281,8 @@ function selectFocus(value: string | number) {
                             ? '当前没有阻塞事项'
                             : focus.id === 'doing'
                               ? '当前没有进行中的 Spec'
-                              : overview?.readBasis === 'recorded' ? '本机记录中暂无来源异常' : '当前来源均可访问'
+                              : focus.id === 'completed' ? '暂无已完成的 Spec'
+                                : focus.id === 'exploring' ? '暂无探索中的 Spec' : '当前没有来源异常'
                       }}
                     </EmptyDescription>
                   </EmptyHeader>
@@ -296,7 +301,7 @@ function selectFocus(value: string | number) {
           <RunningAndRecentPanel
             :running="homeSummary?.running"
             :recent="recent"
-            :active-spec-count="overview?.activeSpecCount"
+            :completed-count="overview?.groups.completed?.total"
             :recent-spec-list="recentSpecList"
           />
           </div>

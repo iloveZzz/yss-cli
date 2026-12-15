@@ -1,7 +1,7 @@
 import { WorkbenchError } from '../../protocol.js'
 import { fingerprint, pilotPath } from './progress-pilot-local.js'
 import type { PilotBasis, PilotCompare, PilotEvidence, PilotFacts, PilotItem, PilotLink, PilotRoute } from '../../protocol/progress-pilot.js'
-import type { TeamDevice, TeamTarget } from '../../contexts/team-forge/index.js'
+import { bindingWindow, type TeamDevice, type TeamTarget } from '../../contexts/team-forge/index.js'
 
 type SharedRound = NonNullable<TeamTarget['round']>
 type ReportEvidence = SharedRound['progress']['items'][number]['evidence'][number]
@@ -25,7 +25,7 @@ export async function onlineTeam(team: TeamDevice, id: string, round?: string) {
 
 const teamState: Record<string, PilotItem['state']> = {
   passed: 'passed', missing: 'missing', awaitingAcceptance: 'awaitingAcceptance',
-  failed: 'failed', returned: 'failed', review: 'review', ownershipPending: 'review', impactPending: 'review',
+  failed: 'failed', returned: 'failed', review: 'review', ownershipPending: 'review', impactPending: 'review', proofPending: 'review',
 }
 
 function webUrl(input: string) {
@@ -44,7 +44,8 @@ export type SharedPilot = {
   };
 }
 
-export function teamFacts(target: TeamTarget, readAt: string, comparison?: TeamTarget, selected?: PilotBasis): SharedPilot {
+export function teamFacts(target: TeamTarget, readAt: string, comparison?: TeamTarget, selected?: PilotBasis,
+  identity?: { accountId?: string, delegatedBy?: string | null }): SharedPilot {
   const { spec, round } = target
   const links = new Map<string, PilotRoute>()
   const evidence = new Map<string, PilotEvidence>()
@@ -80,7 +81,8 @@ export function teamFacts(target: TeamTarget, readAt: string, comparison?: TeamT
     const basis: PilotBasis = {
       source: 'team', original: spec.id, round: on.id, target: goal.version, adopted: goal.value.specDigest,
       endpoint: [goal.value.target.kind, goal.value.target.reference].filter(Boolean).join(' · '),
-      candidate: [goal.value.candidate], status: actual ? on.progress.status : 'historical',
+      candidate: [...new Set([goal.value.candidate, ...(actual ? on.progress.deliveries?.map(row => row.version) ?? [] : [])])],
+      status: actual ? on.progress.status : 'historical',
       revision: actual ? String(on.revision) : goal.version, readAt: actual ? readAt : goal.at,
     }
     const steps = new Map(goal.value.steps.map(step => [step.id, step]))
@@ -124,7 +126,10 @@ export function teamFacts(target: TeamTarget, readAt: string, comparison?: TeamT
   const canContinue = effective && round.active && round.progress.steps.some(step =>
     !['ownershipPending', 'impactPending'].includes(step.state))
   const assigned = new Set(round.progress.acceptance.toSign ?? [])
-  const holdReasons = effective && round.active ? round.holds?.filter(row => !row.resolution).map(row => row.reason) ?? [] : []
+  const gaps = effective && round.active ? round.progress.gaps ?? [] : []
+  const holdReasons = effective && round.active ? [
+    ...round.holds?.filter(row => !row.resolution).map(row => row.reason) ?? [], ...gaps,
+  ] : []
   const restricted = side.items.some(item => item.state === 'restricted')
   const projects = [...new Map(version.value.steps.map(step => [step.repository, {
     id: step.repository, label: step.repository.split('/').at(-1) || step.repository,
@@ -148,21 +153,21 @@ export function teamFacts(target: TeamTarget, readAt: string, comparison?: TeamT
   const continuations = new Map<string, SharedRound['bindings'][number]>()
   for (const binding of round.bindings) {
     if (binding.candidate !== version.value.candidate) continue
-    const step = round.progress.steps.find(row => row.id === binding.step)
-    const paused = !step || ['impactPending', 'ownershipPending'].includes(step.state) ||
-      round.progress.items.some(item => item.step === binding.step && ['impactPending', 'ownershipPending'].includes(item.state))
-    if (!selected && paused) continue
-    if (binding.goalVersion === version.version) bindings.add(binding.id)
-    else if (!selected && canContinue && target.permissions.includes('report') &&
-      step?.independentFrom?.includes(binding.goalVersion) && binding.specDigest &&
-      round.versions.some(old => old.version === binding.goalVersion && old.value.specDigest === binding.specDigest &&
-        old.value.candidate === binding.candidate)) continuations.set(binding.id, binding)
+    if (selected) {
+      if (binding.goalVersion === version.version) bindings.add(binding.id)
+      continue
+    }
+    if (!canContinue || !binding.specDigest || !target.permissions.includes('report') || !identity?.accountId) continue
+    const result = bindingWindow(round, { ...binding, bindingId: binding.id }, identity.accountId, identity.delegatedBy, true)
+    if ('reason' in result) continue
+    if (binding.goalVersion === version.version && !result.window.paused.length) bindings.add(binding.id)
+    else continuations.set(binding.id, { ...binding, items: [...result.window.items] })
   }
   return { links, evidence, canContinue,
     team: { project: spec.projectId, bindings, continuations }, facts: {
     basis: side.basis, state: overlap ? 'conflict' : 'ready', stages: side.stages, items: side.items, original,
     projects, comparisons, recommendations, delivery,
-    coverage: effective && !restricted && !overlap ?
+    coverage: effective && !restricted && !overlap && !gaps.length ?
       { passed: round.progress.acceptance.passed, total: round.progress.acceptance.total } : null,
     ...(holdReasons.length && { problem: holdReasons.join('。') }),
     ...(restricted && { problem: '部分凭证访问受限，相关验收及覆盖待核对。' }),

@@ -292,7 +292,7 @@ watch(issueManaged, (active) => {
   if (active) waitingForSharedGoal.value = false
 }, { immediate: true })
 const sourceReadable = computed(() => spec.value?.sourceHealth === 'available')
-const sourceUsable = computed(() => sourceReadable.value && !spec.value?.content.metadataError && !!spec.value?.content.artifactDigest)
+const sourceUsable = computed(() => sourceReadable.value && !spec.value?.content.metadataError && !!(spec.value?.content.adoptedScope?.digest || spec.value?.content.artifactDigest))
 const sourceRefreshKey = shallowRef(0)
 async function refreshSource() {
   if (await refresh()) sourceRefreshKey.value += 1
@@ -328,7 +328,7 @@ const lifecycleStatus = computed(() => {
   const current = spec.value
   const team = teamSummary.value
   if (team) return team.online ? team.label : '待核实 · 离线缓存'
-  return lifecycleLabel({ progress: progress.value, contentStatus: current?.content.status,
+  return lifecycleLabel({ progress: progress.value, contentStatus: current?.content.status, adoptedScope:current?.content.adoptedScope,
     status: current?.record.status, hasSourceProblem: current?.sourceHealth !== 'available' })
 })
 const nextAction = computed(() => {
@@ -336,8 +336,9 @@ const nextAction = computed(() => {
   if (question && (!teamSummary.value || teamSummary.value.canAdopt)) return { label: '核对待定范围', query: { tab: 'content', questionId: question.question.id, category: undefined } }
   if (teamSummary.value) {
     const next = nextTeamAction(teamSummary.value)
-    return { label: next.label, query: { tab: 'lifecycle', team: teamRound.value ? '1' : undefined, item: next.item, stage: undefined } }
+    return { label: next.label, query: { tab: 'lifecycle', team: teamRound.value ? '1' : undefined, item: next.item, task:next.task, stage: undefined } }
   }
+  if (spec.value?.content.adoptedScope && !progress.value) return {label:'查看采用条款',query:{tab:'clauses',cView:'ac',cScope:'adopted'}}
   if (contentReminderReady.value) return { label: '核对采用范围', query: { tab: 'content', category: 'ready' } }
   const pending = progress.value?.acceptance?.items?.find(row => row.status !== 'passed')
   if (pending) return { label: '核对 ' + pending.reference, query: { tab: 'clauses', cView: 'ac', clause: pending.reference, cQ: undefined, cBucket: undefined, cFilter: undefined } }
@@ -577,7 +578,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         </div>
       </div>
       <RoundSummaryStrip :team="teamSummary" :progress="progress" :label="lifecycleStatus"
-        :version="spec.content.confirmedVersion?.artifactDigest" :next="nextAction.label" @follow="followNext" />
+        :version="spec.content.adoptedScope?.digest || spec.content.confirmedVersion?.artifactDigest" :next="nextAction.label" @follow="followNext" />
       <Alert v-if="snapshotError" role="alert" class="notice error">
         {{ snapshotError }}
         <span v-if="progress?.lastVerifiedAt">上次核实 {{ dateLabel(progress.lastVerifiedAt) }}。</span>
@@ -659,7 +660,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             </div>
           </Alert>
           <div v-if="sourceReadable" class="notice source-strip">
-            <span>正文可读{{ spec.content.hasUnadoptedChanges ? ' · 磁盘材料尚未采用' : '' }}</span>
+            <span>正文可读{{ spec.content.hasUnadoptedChanges ? ' · 有未纳入的变化' : '' }}</span>
             <Button v-if="discussionAvailable && hasDraft" variant="link" size="sm" @click="toggleDiscussion">查看草稿</Button>
             <Button variant="link" size="sm" @click="tab = 'clauses'">规则与验收</Button>
             <span>文件修改 {{ dateLabel(spec.sourceModifiedAt) }}</span>
@@ -752,7 +753,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               :round="remoteRound"
               :issue-source="issueSource"
               :issue-number="issueNumber"
-              :enabled="spec.record.active && project?.record.active === true && sourceUsable"
+              :enabled="false"
               @refresh="refresh"
               @round="setQuery({ round: $event, issueSource: undefined, issueNumber: undefined, adopted: undefined })"
               @adopted="setQuery({ tab: undefined, adopted: $event })"
@@ -800,7 +801,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 :round="remoteRound"
                 :issue-source="issueSource"
                 :issue-number="issueNumber"
-                :enabled="spec.record.active && project?.record.active === true && sourceUsable"
+                :enabled="false"
                 @refresh="refresh"
                 @round="setQuery({ round: $event, issueSource: undefined, issueNumber: undefined, adopted: undefined })"
                 @adopted="setQuery({ tab: undefined, adopted: $event })"
@@ -822,8 +823,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <span class="lifecycle-tools-hint">
                 {{
                   teamSummary
-                    ? '本机与历史工单记录 · 个人阶段备忘 · Git 分支同步（旧版）'
-                    : '个人阶段备忘 · Git 分支同步（旧版）'
+                    ? '本机与历史工单记录 · 个人阶段备忘 · Git 同步历史'
+                    : '个人阶段备忘 · Git 同步历史'
                 }}
               </span>
             </CollapsibleTrigger>
@@ -875,7 +876,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                         :round="remoteRound"
                         :issue-source="issueSource"
                         :issue-number="issueNumber"
-                        :enabled="spec.record.active && project?.record.active === true && sourceUsable"
+                        :enabled="false"
                         @refresh="refresh"
                         @round="setQuery({ round: $event, issueSource: undefined, issueNumber: undefined, adopted: undefined })"
                         @adopted="setQuery({ tab: undefined, adopted: $event })"
@@ -915,8 +916,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 class="tool-sub-panel"
               >
                 <CollapsibleTrigger class="tool-sub-trigger">
-                  <strong>{{ issueManaged || historicalRound ? '切换前的 Git 同步记录' : 'Git 分支同步（旧版兼容）' }}</strong>
-                  <span>旧版跨设备同步通道，新协作请优先使用远程工单或团队生命周期</span>
+                  <strong>{{ issueManaged || historicalRound ? '切换前的 Git 同步记录' : 'Git 同步历史' }}</strong>
+                  <span>此处只读。当前协作请查看团队轮次。</span>
                 </CollapsibleTrigger>
                 <CollapsibleContent class="tool-sub-content">
                   <LifecycleSync
@@ -925,8 +926,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
                     :spec-id="spec.record.id"
                     :round="remoteRound"
                     :refresh-key="[snapshot?.revision, progress?.evidenceDigest, progress?.status].join(':')"
-                    :enabled="!issueManaged && !historicalRound && spec.record.active && project?.record.active === true && sourceUsable"
-                    :archived="issueManaged || historicalRound"
+                    :enabled="false"
+                    :archived="true"
                     @refresh="refresh"
                     @waiting="waitingForSharedGoal = $event && !issueManaged"
                   />

@@ -346,7 +346,7 @@ export function collectSpecReminders(
   redactPaths: boolean,
   lookup: ProjectLookup,
   fresh = false,
-): { total: number; questionTotal: number; items: HomeSpecReminderItem[] } {
+): { total: number; questionTotal: number; pending: number; items: HomeSpecReminderItem[] } {
   try {
     const overview = ctx.specReads.overviewCached(scopeProjectId, fresh)
     let rowTotal = 0
@@ -355,8 +355,8 @@ export function collectSpecReminders(
     for (const def of SPEC_REMINDER_ORDER) {
       const group = overview.reminders?.[def.kind]
       if (!group) continue
-      rowTotal += group.specTotal
-      questionTotal += group.total
+      rowTotal += group.total
+      questionTotal += group.questionTotal
       for (const entry of group.items) {
         if (items.length >= SPEC_REMINDER_MAX_ITEMS) break
         const firstQuestion = entry.questions[0]
@@ -381,18 +381,35 @@ export function collectSpecReminders(
           tab: 'content',
           category: def.kind,
         }
-        const signoffEntry = entry as typeof entry & { round?: string; item?: string; pending?: number }
-        if (def.kind === 'signoff' && signoffEntry.round && signoffEntry.item) {
-          detail = `${signoffEntry.pending ?? entry.count} 项体验需要你签收`
+        if (entry.task && entry.round) {
+          title = entry.task.title
+          detail = [entry.title, entry.task.source].filter(Boolean).join(' · ')
+          const labels = {
+            decision: ['待你决定', '查看变化'], adopt: ['待你纳入', '受理决定'],
+            review: ['证据待复核', '核对凭证'], blocked: ['有阻塞', '核对阻塞'], close: ['待结案', '查看终点'],
+          } as const
+          ;[categoryLabel, actionLabel] = labels[entry.task.kind]
+          blocking = entry.task.kind !== 'close'
           query.tab = 'lifecycle'
           delete query.category
+          query.team = '1'
+          query.round = entry.round
+          query.task = entry.task.id
+          if (entry.item) query.item = entry.item
+        }
+        const signoffEntry = entry
+        if (def.kind === 'signoff' && signoffEntry.round && signoffEntry.item) {
+          detail = `${signoffEntry.pending ?? entry.count} 条需逐项签收`
+          query.tab = 'lifecycle'
+          delete query.category
+          query.team = '1'
           query.round = signoffEntry.round
           query.item = signoffEntry.item
         }
         if (firstQuestion) query.questionId = firstQuestion.id
         if (needsReconfirm) query.focus = 'materials'
         items.push({
-          id: `spec-rem:${def.kind}:${entry.specId}`,
+          id: ['spec-rem', def.kind, entry.specId, firstQuestion?.id ?? entry.task?.id].filter(Boolean).join(':'),
           category: def.kind,
           categoryLabel,
           specId: entry.specId,
@@ -409,9 +426,9 @@ export function collectSpecReminders(
         })
       }
     }
-    return { total: rowTotal, questionTotal, items }
+    return { total: rowTotal, questionTotal, pending: overview.reminders.signoff?.pending ?? 0, items }
   } catch (cause) {
     warnHomeSummary('spec-reminders', cause)
-    return { total: 0, questionTotal: 0, items: [] }
+    return { total: 0, questionTotal: 0, pending: 0, items: [] }
   }
 }

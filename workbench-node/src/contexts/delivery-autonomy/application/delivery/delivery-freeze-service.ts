@@ -1,3 +1,6 @@
+import { checkIsolatedPath, deliveryInputs } from './delivery-continuity.js'
+import { MandateRepository } from '../../infrastructure/delivery-autonomy-repositories.js'
+import { asMandate, BOT_MANDATE_KIND } from '../bot-mandate-types.js'
 import { existsSync } from 'node:fs'
 import type { z } from 'zod'
 import {
@@ -5,6 +8,8 @@ import {
   inspectCandidateAudit,
   verifyPinnedCheckout,
   type DeliveryCandidate,
+  type CandidateAuditResult,
+  type StoredVerifierCredential,
 } from '../../../execution-sandbox/index.js'
 import { opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
@@ -24,6 +29,7 @@ import {
   DELIVERY_MAX_ROUNDS,
   DELIVERY_TASK_KIND,
   evidenceInputSchema,
+  frozenDigest,
   toBotCheckout,
   type StoredDeliveryTask,
   type StoredEvidence,
@@ -41,6 +47,49 @@ import {
   type DeliveryRuntimeContext,
 } from './delivery-helpers.js'
 
+async function confirmFrozenScope(
+  ctx: DeliveryRuntimeContext, task: StoredDeliveryTask, candidate: DeliveryCandidate,
+  audit: CandidateAuditResult, snapshot: StoredFrozenSnapshot,
+  automatic?: { mandateId: string, mandateRevision: number, nativeCredentials: ReadonlyArray<{ credential: StoredVerifierCredential }> },
+) {
+  const window = await verifySpecSourceUnchanged(ctx, task)
+  if (window?.paths) {
+    for (const file of audit.diff.allFiles ?? audit.diff.files) await checkIsolatedPath(candidate, window.paths, file)
+  }
+  const live = await inspectCandidateAudit(candidate, {
+    includePatch: false, expectedArtifactPaths: snapshot.expectedArtifactPaths,
+  })
+  if (live.worktreeDigest !== audit.worktreeDigest || live.stagedFiles.length ||
+      live.protectedFiles.length || live.unexpectedIgnoredFiles.length) {
+    throw new WorkbenchError('CONFLICT', '冻结期间候选或文件范围已变化，保留现有成果并重新核对。', 409)
+  }
+  const latest = task.teamBinding?.mode === 'teamBound' ? await verifySpecSourceUnchanged(ctx, task) : window
+  if (JSON.stringify(latest) !== JSON.stringify(window)) throw new WorkbenchError('CONFLICT', '冻结范围已变化，请重新核对。', 409)
+  const mandate = automatic ? asMandate(new MandateRepository(ctx.store).find(BOT_MANDATE_KIND, automatic.mandateId)) : null
+  if (automatic && (!mandate || mandate.deliveryId !== task.id || mandate.status !== 'running' ||
+      mandate.revisionNo !== automatic.mandateRevision || mandate.specVersion !== task.source.version ||
+      (mandate.candidateKey && mandate.candidateKey !== candidate.key) ||
+      (mandate.teamBindingId && mandate.teamBindingId !== task.teamBinding?.bindingId))) {
+    throw new WorkbenchError('CONFLICT', '原委托已撤权、暂停或绑定已变化。', 409)
+  }
+  snapshot.itemIds = window?.items ?? currentScope(task).items.map(row => row.id)
+  Object.assign(snapshot, deliveryInputs(ctx.store, task, mandate ?? undefined))
+  if (mandate && automatic) {
+    const runs = automatic.nativeCredentials.map(row => row.credential)
+    const locked = mandate.verifiers.required
+    if (!locked.length || runs.length !== locked.length || locked.some(v => !runs.some(run =>
+      run.verifierId === v.id && run.verifierConfigDigest === v.configDigest && !run.filterTarget &&
+      (!run.measurements?.length || v.reportsAcceptance)))) {
+      throw new WorkbenchError('CONFLICT', '冻结凭证与本次必跑验证及其配置不一致。', 409)
+    }
+    if (snapshot.losslessTreeOid && snapshot.inputs && runs.every(run => run.runnerDigest)) {
+      snapshot.component = sha256(JSON.stringify([snapshot.losslessTreeOid, candidate.baseHead, candidate.prefix,
+        runs.map(run => [run.verifierConfigDigest, run.runnerDigest])]))
+    }
+  }
+  snapshot.version.digest = frozenDigest(snapshot)
+}
+
 /**
  * Auto-freeze candidate changes from a passing Mandate cycle and attach native Scoped Verifier credentials
  * directly into the delivery task's acceptance evidence model (FR-04.1, FR-09.2).
@@ -55,14 +104,7 @@ export async function commitMandateFreeze(
     expectedArtifactPaths: readonly string[]
     allowedWritePaths: readonly string[]
     acknowledgedStartingPaths?: readonly string[]
-    nativeCredentials: ReadonlyArray<{
-      id: string
-      verifierId: string
-      verifierName: string
-      logText: string
-      durationMs: number
-      argv: string[]
-    }>
+    nativeCredentials: ReadonlyArray<{ credential: StoredVerifierCredential, logText: string }>
   },
 ): Promise<{ frozen: StoredFrozenSnapshot, evidenceIds: string[] }> {
   const task = loadDeliveryTask(ctx, params.deliveryId)
@@ -93,8 +135,8 @@ export async function commitMandateFreeze(
     throw new WorkbenchError('CONFLICT', '冻结核查未通过：候选工作区有效业务差异为空。', 409)
   }
   const permittedPaths = [...params.allowedWritePaths, ...(params.acknowledgedStartingPaths ?? [])]
-  const outOfScope = diff.files
-    .map(f => f.path)
+  const outOfScope = (diff.allFiles ?? diff.files)
+    .flatMap(f => f.previousPath ? [f.path, f.previousPath] : [f.path])
     .filter(rel => !permittedPaths.some(p => rel === p || rel.startsWith(`${p}/`)))
   if (outOfScope.length > 0) {
     throw new WorkbenchError('CONFLICT', `冻结核查未通过：包含 Mandate 白名单外改动（${outOfScope.slice(0, 6).join(', ')}）。`, 409)
@@ -119,12 +161,12 @@ export async function commitMandateFreeze(
     }
   })
   const manualBasis = `Mandate ${params.mandateId} (v${params.mandateRevision}) 自动冻结`
-  const frozenDigest = sha256(JSON.stringify([candidate.baseHead, lossless.losslessTreeOid, changes, diff.diff, manualBasis]))
   const project = ctx.workbench.project(scope.implement.projectId)
   const checkout = toBotCheckout(project, scope.implement.checkout)
   const version: StoredFrozenRef = {
     id: frozenId,
-    digest: frozenDigest,
+    digest: '',
+    format: 2,
     revision: scope.revision,
     createdAt: now,
     anchor: `${candidate.branch}@${candidate.baseHead.slice(0, 8)}`,
@@ -152,44 +194,41 @@ export async function commitMandateFreeze(
   const blobs: Array<{ sha256: string, bytes: Uint8Array }> = [...lossless.blobs]
   const evidenceIds: string[] = []
 
-  // Attach passing native verifier credentials to all selected acceptance items (FR-09.2).
-  if (params.nativeCredentials.length > 0) {
-    const combinedLog = params.nativeCredentials
-      .map(c => `=== [${c.verifierId}] ${c.verifierName} (${c.durationMs}ms) ===\n$ ${c.argv.join(' ')}\n${c.logText}`)
-      .join('\n\n')
-      .slice(0, 90 * 1024)
-    for (const item of scope.items) {
+  const runs = []
+  await confirmFrozenScope(ctx, task, candidate, audit, snapshot, params)
+  const selected = new Set(snapshot.itemIds)
+  for (const { credential: run, logText } of params.nativeCredentials) {
+    if (run.deliveryId !== task.id || run.mandateId !== params.mandateId || run.mandateRevision !== params.mandateRevision ||
+        run.projectId !== scope.implement.projectId || run.status !== 'passed' || run.sideEffect.detected ||
+        run.worktreeDigestBefore !== audit.worktreeDigest || run.worktreeDigestAfter !== audit.worktreeDigest) {
+      throw new WorkbenchError('CONFLICT', '原生验证凭证与本次委托或实际受测候选不一致，须重新验证。', 409)
+    }
+    const covered = (run.measurements ?? []).filter(row => row.specDigest === task.source.version && selected.has(row.item))
+    runs.push({ id: run.id, verifierId: run.verifierId, logDigest: run.logBlobSha256, covered })
+    // Keep the full native log by reference. Each evidence basis contains only its own observed check.
+    for (const row of covered) {
+      if (run.logTruncated || sha256(logText) !== run.logBlobSha256) continue
       const evidenceId = newId()
-      const built = buildEvidenceBasis(
-        {
-          kind: 'commandOutput',
-          reference: `mandate:${params.mandateId}:v${params.mandateRevision}:${params.nativeCredentials.map(c => c.id).join(',')}`,
-          text: combinedLog || '(Scoped Verifier passed)',
-        },
-        { id: version.id, revision: version.revision, digest: version.digest },
-      )
+      const built = buildEvidenceBasis({
+        kind: 'commandOutput',
+        reference: `mandate:${params.mandateId}:v${params.mandateRevision}:${run.id}`,
+        text: JSON.stringify({ verifier: run.verifierId, logDigest: run.logBlobSha256, ...row }),
+      }, version)
       records.push({ kind: 'botDeliveryEvidenceBasis', id: evidenceId, payload: basisToRecord(built.basis) })
       blobs.push({ sha256: built.basis.digest, bytes: built.bytes })
       task.evidences.push({
-        id: evidenceId,
-        revision: scope.revision,
-        frozenId: version.id,
+        id: evidenceId, revision: scope.revision, frozenId: version.id, credentialId: run.id,
         input: {
-          itemId: item.id,
-          jobId: params.mandateId,
-          outcome: 'passed',
-          method: `Scoped Verifier 原生受控验证（${params.nativeCredentials.map(c => c.verifierId).join(', ')}）`,
-          environment: 'macOS Apple Silicon Seatbelt 双重凭据隔离 + 断网',
-          observation: `Mandate v${params.mandateRevision} 全部必跑受控验证项针对同一候选工作树摘要通过，零源码副作用。`,
+          itemId: row.item, jobId: params.mandateId, kind: 'actual',
+          outcome: row.result === 'pass' ? 'passed' : 'failed', method: row.check,
+          environment: 'macOS Apple Silicon Seatbelt 断网沙箱', observation: row.observation,
         },
-        checkout,
-        operator: `Scoped Verifier (${params.mandateId})`,
-        createdAt: now,
-        basisKind: built.basis.kind,
+        checkout, operator: `Scoped Verifier (${params.mandateId})`, createdAt: now, basisKind: built.basis.kind,
       })
       evidenceIds.push(evidenceId)
     }
   }
+  snapshot.verifierRuns = runs
 
   if (!params.stillRunning()) throw new WorkbenchError('CONFLICT', '委托已暂停或撤权，禁止冻结。', 409)
   assertDeliveryTaskVersion(ctx, task)
@@ -198,7 +237,9 @@ export async function commitMandateFreeze(
   task.version += 1
   task.updatedAt = now
   records.push({ kind: DELIVERY_TASK_KIND, id: task.id, payload: task as ModelRow })
-  ctx.store.commitEffects({ records, blobs })
+  ctx.store.commitEffects({
+    records, blobs, guards: [{ kind: DELIVERY_TASK_KIND, id: task.id, expectedVersion: task.version - 1 }],
+  })
   ctx.onChanged?.()
   return { frozen: snapshot, evidenceIds }
 }
@@ -356,8 +397,8 @@ export async function freezeDeliveryCandidate(
     throw new WorkbenchError('CONFLICT', '当前候选工作区相对于基线没有任何文件改动，无法冻结。', 409)
   }
   if (scope.implement.paths.length > 0) {
-    const outOfScope = diff.files
-      .map(f => f.path)
+    const outOfScope = (diff.allFiles ?? diff.files)
+      .flatMap(f => f.previousPath ? [f.path, f.previousPath] : [f.path])
       .filter(rel => !scope.implement.paths.some(p => rel === p || rel.startsWith(`${p}/`)))
     if (outOfScope.length > 0) {
       throw new WorkbenchError(
@@ -402,12 +443,12 @@ export async function freezeDeliveryCandidate(
 
   const manualBasis = manualBasisInput?.trim() || null
   const frozenId = newId()
-  const frozenDigest = sha256(JSON.stringify([candidate.baseHead, lossless.losslessTreeOid, changes, diff.diff, manualBasis]))
   const now = new Date().toISOString()
   const project = ctx.workbench.project(scope.implement.projectId)
   const version: StoredFrozenRef = {
     id: frozenId,
-    digest: frozenDigest,
+    digest: '',
+    format: 2,
     revision: scope.revision,
     createdAt: now,
     anchor: `${candidate.branch}@${candidate.baseHead.slice(0, 8)}`,
@@ -428,6 +469,7 @@ export async function freezeDeliveryCandidate(
     diffText: diff.diff,
   }
 
+  await confirmFrozenScope(ctx, task, candidate, audit, snapshot)
   assertDeliveryTaskVersion(ctx, task)
   task.freezes.push(version)
   task.status = 'review'
@@ -439,6 +481,7 @@ export async function freezeDeliveryCandidate(
       { kind: DELIVERY_TASK_KIND, id: task.id, payload: task as ModelRow },
     ],
     blobs: lossless.blobs,
+    guards: [{ kind: DELIVERY_TASK_KIND, id: task.id, expectedVersion: task.version - 1 }],
   })
   ctx.deps?.episodicLog?.record({
     scopeKind: 'delivery',
@@ -451,6 +494,18 @@ export async function freezeDeliveryCandidate(
     outcome: 'frozen',
   })
   return buildDeliveryTaskView(ctx, task)
+}
+
+async function verifyEvidenceScope(ctx: DeliveryRuntimeContext, task: StoredDeliveryTask, ref: StoredFrozenRef, item: string) {
+  const snapshot = ctx.deliveryRepo.find(DELIVERY_FROZEN_KIND, ref.id) as StoredFrozenSnapshot | null
+  const window = await verifySpecSourceUnchanged(ctx, task)
+  if (!snapshot || snapshot.version.digest !== ref.digest || snapshot.deliveryId !== task.id ||
+      (ref.format === 2 && (snapshot.version.format !== 2 || frozenDigest(snapshot) !== ref.digest)) ||
+      (snapshot.itemIds && !snapshot.itemIds.includes(item)) || (window && !window.items.includes(item)) ||
+      (snapshot.teamBindingId && snapshot.teamBindingId !== task.teamBinding?.bindingId)) {
+    throw new WorkbenchError('CONFLICT', '验收项与原作业的冻结范围不符或已暂停。', 409)
+  }
+  deliveryInputs(ctx.store, task, undefined, snapshot)
 }
 
 export async function recordDeliveryEvidence(
@@ -485,6 +540,7 @@ export async function recordDeliveryEvidence(
   }
   await verifyPinnedCheckout(scope.implement.checkout)
 
+  await verifyEvidenceScope(ctx, task, frozenRef, cmd.input.itemId)
   const evidenceId = newId()
   const now = new Date().toISOString()
   const project = ctx.workbench.project(scope.implement.projectId)
@@ -507,7 +563,7 @@ export async function recordDeliveryEvidence(
     id: evidenceId,
     revision: scope.revision,
     frozenId: frozenRef.id,
-    input: cmd.input,
+    input: { ...cmd.input, kind: cmd.input.kind ?? 'actual' },
     checkout: toBotCheckout(project, scope.implement.checkout),
     operator: currentOperator(),
     createdAt: now,
@@ -537,6 +593,7 @@ export async function attachDeliveryEvidenceBasis(
   if (!frozenRef) throw new WorkbenchError('CONFLICT', '关联冻结版本已失效。', 409)
   await verifyPinnedCheckout(scope.implement.checkout)
 
+  await verifyEvidenceScope(ctx, task, frozenRef, ev.input.itemId)
   const built = buildEvidenceBasis(cmd.basis, frozenRef)
   assertDeliveryTaskVersion(ctx, task)
   ev.basisKind = built.basis.kind
@@ -701,6 +758,7 @@ export async function verifyDeliveryCiEvidence(
     } satisfies FrozenBasisRef,
   )
 
+  await verifyEvidenceScope(ctx, task, frozenRef, cmd.itemId)
   const evidenceId = newId()
   const now = new Date().toISOString()
   const project = ctx.workbench.project(scope.implement.projectId)
@@ -711,10 +769,11 @@ export async function verifyDeliveryCiEvidence(
     input: {
       itemId: cmd.itemId,
       jobId: cmd.jobId,
-      outcome,
+      outcome: 'unverified',
       method: (cmd.method?.trim() || defaultMethod).slice(0, 2048),
       environment: (cmd.environment?.trim() || defaultEnv).slice(0, 2048),
-      observation: (cmd.observation?.trim() ? `${cmd.observation.trim()}\n${reason}` : reason).slice(0, 8 * 1024),
+      observation: (outcome === 'passed' ? 'CI 作业通过，尚缺对应验收项的操作和实测结果。' : '') +
+        (cmd.observation?.trim() ? `${cmd.observation.trim()}\n${reason}` : reason).slice(0, 8 * 1024),
     },
     checkout: toBotCheckout(project, scope.implement.checkout),
     operator: currentOperator(),

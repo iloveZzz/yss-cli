@@ -126,10 +126,9 @@ export function registerAutonomyPhase2Routes(app: Express, ctx: DeliveryRoutesCo
     response.json(out)
   })
 
-  app.post('/api/coordinator-mandates/:id/team-drift', (request, response) => {
-    const rec = ctx.coordinatorMandates.handleTeamDrift(opaqueId.parse(request.params.id), request.body)
-    response.json(rec)
-  })
+  app.post('/api/coordinator-mandates/:id/team-drift', ctx.localRead(async request => {
+    return ctx.coordinatorMandates.handleTeamDrift(opaqueId.parse(request.params.id), request.body)
+  }))
 
   app.post('/api/coordinator-mandates/:id/revoke', (request: Request, response) => {
     const stalled = ctx.health.snapshot().status === 'stalled'

@@ -259,12 +259,13 @@ function validSessionInput<T extends Partial<SessionInput>>(input: T): input is 
     && typeof input.checkoutDigest === 'string' && digestPattern.test(input.checkoutDigest)
 }
 
-async function checkSession(ctx: Context, input: SessionInput, signal?: AbortSignal) {
+type CheckedProject = { checkoutDigest: string, specDigest: string, projectRoot: string }
+async function checkSession(ctx: Context, input: SessionInput, signal?: AbortSignal, recovery?: CheckedProject) {
   const session = ctx.sessions.get(input.sessionId)
   if (!session?.header.cwd || session.header.parentSession || session.header.isSeeded) {
     throw new InvalidEdit('请从当前原生草稿核对本轮操作。', 409)
   }
-  const current = await query<{ checkoutDigest: string, specDigest: string, projectRoot: string }>(
+  const current = recovery ?? await query<CheckedProject>(
     ['spec-checkout', '--spec-id', input.specId], signal,
   )
   if (current.checkoutDigest !== input.checkoutDigest || current.specDigest !== input.specDigest
@@ -316,15 +317,16 @@ async function review(ctx: Context, send: ReturnType<typeof installModelReview>,
   }
 }
 
-function replacementFromModel(answer: string | undefined): string {
+function patchesFromModel(answer: string | undefined) {
   const text = answer?.trim() ?? ''
   const body = /^\x60\x60\x60(?:json)?\s*\n([\s\S]*?)\n\x60\x60\x60$/i.exec(text)?.[1] ?? text
-  const value = JSON.parse(body) as { replacement?: unknown } | null
-  if (!value || Object.keys(value).length !== 1 || typeof value.replacement !== 'string'
-    || value.replacement.includes('\0') || Buffer.byteLength(value.replacement) > 16 * 1024) {
-    throw new Error('模型回复没有可核对的单文件修改建议。')
+  const value = JSON.parse(body) as { patches?: unknown } | null
+  if (!value || Object.keys(value).length !== 1 || !Array.isArray(value.patches) || !value.patches.length ||
+      Buffer.byteLength(body)>104*1024 || value.patches.some(p=>!p || typeof p.path!=='string' || !p.before ||
+        typeof p.before!=='string' || typeof p.after!=='string' || p.after.includes('\0'))) {
+    throw new Error('模型回复没有可核对的局部修改建议。')
   }
-  return value.replacement
+  return value.patches
 }
 
 async function proposal(ctx: Context, send: ReturnType<typeof installModelReview>, request: Request) {
@@ -346,13 +348,16 @@ async function proposal(ctx: Context, send: ReturnType<typeof installModelReview
       query<T>(['dsh-proposal', '--input', '-'], signal, JSON.stringify({ basis, operation }))
     const { action } = input
     if (action === 'status' || action === 'cancel') return json(await call({ action }, request.signal))
-    await checkSession(ctx, input, request.signal)
+    const original = action === 'apply' || action === 'preview'
+      ? await call<{ status: string, recovery?: CheckedProject }>({ action: 'status' }, request.signal)
+      : undefined
+    await checkSession(ctx, input, request.signal, original?.status === 'applying' ? original.recovery : undefined)
     if (action === 'preview') return json(await call({ action }, request.signal))
     if (action === 'apply' && typeof input.authorization === 'string' && digestPattern.test(input.authorization)) {
       return json(await call({ action, authorization: input.authorization }))
     }
     if (typeof input.path !== 'string' || !input.path || input.path.length > 1024) {
-      throw new InvalidEdit('请指定一个登记工程中的文本文件。')
+      throw new InvalidEdit('请指定登记工程中要修改的文本文件。')
     }
     const path = input.path
     if (action === 'target') return json(await call({ action, path }, request.signal))
@@ -373,12 +378,12 @@ async function proposal(ctx: Context, send: ReturnType<typeof installModelReview
       if (target.baseline !== baseline) throw new Error('目标文件已变化，请重新核对发送范围。')
     }
     const content = [
-      { type: 'text' as const, text: '仅根据本轮提供的文件和指令提出修改。返回单个 JSON 对象，唯一字段 replacement 为该文件完整的新内容。请保留与指令无关的内容。' },
+      { type: 'text' as const, text: '仅根据本轮提供的文件和指令提出修改。返回 JSON {"patches":[{"path":"文件路径","before":"唯一原片段","after":"新片段"}]}。路径不含选行后缀。可含多项，不得重叠或更改未选择的片段。保留无关内容。' },
       { type: 'text' as const, text: '本轮指令\n' + input.instruction },
       { type: 'text' as const, text: '选入文件 ' + path + '\n' + started.before },
     ]
     await send(input.sessionId, content, validate, async (_id, _signal, answer) => {
-      await call({ action: 'complete', replacement: replacementFromModel(answer) })
+      await call({ action: 'complete', patches: patchesFromModel(answer) })
     }, request.signal, { id: input.requestId, failed })
     return json(started.round)
   } catch (error) {

@@ -1,9 +1,9 @@
+import { teamCatalog } from './team-catalog.js'
 import { isUtf8 } from 'node:buffer'
-import { relative, sep } from 'node:path'
 import { command } from '../infrastructure/forge.js'
 import { teamRepositoryIdentity } from '../infrastructure/repository-sources.js'
 import {
-  getRoot,
+  getRoot, acceptedClauses,
   materialDigest,
   type CapturedFile,
   type SpecGovernanceRepository,
@@ -102,42 +102,46 @@ export async function localIdentity(
     return output.stdout
   }
   const [top, head, remotes, status] = await Promise.all([
-    run('rev-parse', '--show-toplevel'), run('rev-parse', '--verify', 'HEAD'),
+    run('rev-parse', '--show-prefix'), run('rev-parse', '--verify', 'HEAD'),
     run('remote', 'get-url', '--all', 'origin'), run('status', '--porcelain', '--untracked-files=normal'),
   ])
   const repositories = [...new Set(remotes.trim().split('\n').map(teamRepositoryIdentity))]
   if (repositories.length !== 1 || !repositories[0]) {
     throw new WorkbenchError('RECOVERY_REQUIRED', '登记工程的 Git 来源不能唯一核实，请核对 origin。', 409)
   }
-  const path = relative(top.trim(), root).split(sep).filter(Boolean).concat(String(spec.sourcePath)).join('/')
+  const path = top.replace(/\r?\n$/,'') + String(spec.sourcePath)
   const dirty = !!status.trim()
   let specDigest: string | undefined
   let sourceDigest: string | undefined
   let sourceProblem: string | undefined
   let equivalentSpecDigests: string[] | undefined
-  let clauses: { id: string, rule: string }[] = []
+  let catalog = teamCatalog('', '', path, '')
   try {
-    const captured = workbench.captureVersion(spec, root)
-    specDigest = captured.digest
-    const primary = captured.files.find(file => file.path === spec.sourcePath)
-    sourceDigest = primary ? sha256(primary.bytes) : undefined
-    const text = primary?.bytes.toString('utf8') ?? ''
-    const acceptance = new Map<string, string>()
-    for (const line of text.split('\n')) {
-      const match = /^\s*\|\s*(?:\*\*)?(AC-[A-Za-z0-9-]+)[^|]*\|([^|]+)\|([^|]+)\|/i.exec(line)
-      if (match && !acceptance.has(match[1])) acceptance.set(match[1], match[2].trim() + ' · ' + match[3].trim())
-    }
-    clauses = Array.from(acceptance, ([id, rule]) => ({ id, rule }))
-    if (!dirty) {
-      const digests = await equivalentCheckoutDigests(root, captured.scope, captured.files, signal)
-      equivalentSpecDigests = digests.filter(digest => digest !== specDigest)
+    const partial = workbench.store && acceptedClauses(workbench,spec)
+    if (partial) {
+      specDigest = partial.digest
+      sourceDigest = partial.sourceDigest
+      catalog = teamCatalog(partial.text,partial.scope,path,partial.digest,partial)
+    } else {
+      const captured = workbench.captureVersion(spec, root)
+      const primary = captured.files.find(file => file.path === spec.sourcePath)
+      if (!primary || !isUtf8(primary.bytes)) throw new Error('主文不可读')
+      if (workbench.store && workbench.adoptedVersion(spec,root) !== captured.digest &&
+          workbench.adoptedVersion(spec,root) !== captured.normalizedDigest) throw new Error('当前文件尚未采用')
+      specDigest = captured.digest
+      sourceDigest = sha256(primary.bytes)
+      catalog = teamCatalog(primary.bytes.toString('utf8'),captured.scope,path,captured.digest)
+      if (!dirty) {
+        const digests = await equivalentCheckoutDigests(root, captured.scope, captured.files, signal)
+        equivalentSpecDigests = digests.filter(digest => digest !== specDigest)
+      }
     }
   } catch {
-    sourceProblem = '当前设备无法完整核对规格材料。'
+    sourceProblem = '当前设备无法核实已采用材料，请核对来源和未纳入的差异。'
   }
   return {
     source: { kind: 'file' as const, repository: repositories[0], path }, title: String(spec.title), specDigest, sourceDigest,
-    clauses, candidate: head.trim(), dirty, sourceProblem, equivalentSpecDigests,
+    ...catalog, candidate: head.trim(), dirty, sourceProblem, equivalentSpecDigests,
     active: spec.active === true && project.active === true, oldCandidates: oldCandidates(workbench, specId, sources),
   }
 }

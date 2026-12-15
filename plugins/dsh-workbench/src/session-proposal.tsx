@@ -4,10 +4,15 @@ import { sessionDialogStyles } from './session-dialog-styles.js'
 
 interface Target { path: string, before: string, baseline: string }
 interface Preview {
+  patches?: {path:string,before:string,after:string}[]
   authorization: string, authorizedPath: string, before: string, after: string,
   specDigest: string, checkout: { branch: string | null, head: string },
 }
-interface Round { id: string, sessionId: string, status: string }
+interface Round {
+  id: string, sessionId: string, status: string,
+  files?: Array<{ path: string, status: string }>,
+  recovery?: { checkoutDigest: string, specDigest: string },
+}
 
 export function SessionProposal({ link }: { link: Link }) {
   const title = useId()
@@ -47,7 +52,7 @@ export function SessionProposal({ link }: { link: Link }) {
     }
   }
 
-  async function act(action: 'target' | 'start' | 'status' | 'preview' | 'cancel' | 'apply') {
+  async function act(action: 'target' | 'start' | 'status' | 'preview' | 'cancel' | 'apply' | 'resume') {
     if (working.current) return
     working.current = true
     setBusy(true)
@@ -67,10 +72,13 @@ export function SessionProposal({ link }: { link: Link }) {
           return
         }
         readResult(await request<Round>(id, action, { path: target.path, baseline: target.baseline, instruction }), id)
+      } else if (active && action === 'resume' && round?.status === 'applying' && round.recovery) {
+        const authorized = await request<Preview>(active, 'preview')
+        readResult(await request<Round>(active, 'apply', { authorization: authorized.authorization }), active)
       } else if (active && action === 'preview') {
         setDiff(await request<Preview>(active, action))
       } else if (active && action === 'apply' && diff) {
-        // Require a status check and a fresh preview if the confirmation response is lost.
+        // On a lost response, recover the original authorized group by checking its status.
         setDiff(undefined)
         setRound(undefined)
         readResult(await request<Round>(active, action, { authorization: diff.authorization }), active)
@@ -87,6 +95,7 @@ export function SessionProposal({ link }: { link: Link }) {
 
   const labels: Record<string, string> = {
     generating: '模型请求已受理，等待建议',
+    applying: '部分写入已受理，核对原操作后继续',
     proposed: '修改建议已生成，等待确认写入',
     canceled: '本轮已取消，文件保持原样',
     completed: '已完成。回执',
@@ -105,7 +114,7 @@ export function SessionProposal({ link }: { link: Link }) {
       <h2 id={title}>DSH 修改建议</h2>
       <p>{link.spec.title}</p>
       {!active && <>
-        <label>本轮文件<input value={path} disabled={busy} onChange={event => {
+        <label>本轮文件，每行一份，可加 #L10-L50 限定行号<textarea value={path} disabled={busy} onChange={event => {
           setPath(event.target.value)
           setTarget(undefined)
         }} placeholder="docs/example.md" /></label>
@@ -126,6 +135,12 @@ export function SessionProposal({ link }: { link: Link }) {
       </>}
       {active && <>
         <button type="button" disabled={busy} onClick={() => void act('status')}>核对原轮状态</button>
+        {round?.status === 'applying' && <>
+          {round.files?.map(file => <p key={file.path}>{file.path} · {file.status === 'completed' ? '已写入' :
+            file.status === 'pending' ? '待写入' : '待核对'}</p>)}
+          {round.recovery ? <button type="button" disabled={busy} onClick={() => void act('resume')}>继续已确认的写入</button>
+            : <p>工程或采用范围已变化，请核对原回执。</p>}
+        </>}
         {round?.status === 'proposed' && !diff && <button type="button" disabled={busy} onClick={() => void act('preview')}>核对建议差异</button>}
         {(round?.status === 'generating' || round?.status === 'proposed') &&
           <button type="button" disabled={busy} onClick={() => void act('cancel')}>取消本轮</button>}
@@ -134,11 +149,13 @@ export function SessionProposal({ link }: { link: Link }) {
         <p>授权文件 <code>{diff.authorizedPath}</code></p>
         <p>检出 {diff.checkout.branch ?? '分离 HEAD'} · <code>{diff.checkout.head}</code></p>
         <p>采用版本 <code>{diff.specDigest}</code></p>
+        {(diff.patches ?? [{path:diff.authorizedPath,before:diff.before,after:diff.after}]).map((item,i)=><div key={i}>
+        <code>{item.path}</code>
         <div className="yss-edit-diff">
-          <div><strong>写入前</strong><pre>{diff.before}</pre></div>
-          <div><strong>写入后</strong><pre>{diff.after}</pre></div>
-        </div>
-        <button type="button" disabled={busy} onClick={() => void act('apply')}>确认并写入此文件</button>
+          <div><strong>写入前</strong><pre>{item.before}</pre></div>
+          <div><strong>写入后</strong><pre>{item.after}</pre></div>
+        </div></div>)}
+        <button type="button" disabled={busy} onClick={() => void act('apply')}>确认并写入整组差异</button>
       </section>}
       {round && <p role="status">{labels[round.status] ?? round.status} · <code>{round.id}</code></p>}
       {notice && <p role="alert">{notice}</p>}

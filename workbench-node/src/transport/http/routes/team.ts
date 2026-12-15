@@ -42,6 +42,8 @@ export function registerTeamRoutes(app: Express, ctx: TeamRoutesContext) {
   }
   const notifyTeamChange = async <T>(operation: Promise<T>) => {
     const result = await operation
+    // A projection outage must not turn an accepted action into a failed submission.
+    void ctx.specReads.syncTeam(true).then(()=>ctx.refreshProjection()).catch(()=>undefined)
     return result
   }
   app.get('/api/team/config', (_req, res) => res.json({ configured: team.configured() }))
@@ -79,6 +81,16 @@ export function registerTeamRoutes(app: Express, ctx: TeamRoutesContext) {
       JSON.stringify(input.source) !== JSON.stringify(local.source)) {
       throw new WorkbenchError('CONFLICT', '本机材料或来源已改变，请重新核对开轮输入。', 409)
     }
+    // Coverage comes from the server's current read of the adopted source, not from the form.
+    const missing = local.clauses.filter(clause => !input.goal.items.some(row =>
+      row.id === clause.id && row.rule.trim() === clause.rule.trim() && row.required))
+    if (missing.length) throw new WorkbenchError('CONFLICT',
+      '开轮输入缺少已采用的完整验收条件，请重新核对：' + missing.map(row=>row.id).join('、'), 409)
+    for(const item of input.goal.items) {
+      const source=local.clauses.find(c=>c.id===item.id)
+      if(source) Object.assign(item,{conditionDigest:source.conditionDigest,frRefs:source.frRefs})
+    }
+    input.goal.coverage = local.coverage
     if (local.oldCandidates.length) {
       // Recheck that each local candidate has an explicit, shared disposition. Old data remains owned by its entry point.
       const result = await team.locate({ projectId: input.projectId, source: local.source, title: local.title, specDigest: local.specDigest })
@@ -106,8 +118,7 @@ export function registerTeamRoutes(app: Express, ctx: TeamRoutesContext) {
   }))
   app.post('/api/team/report/submit', read(async req => {
     const { spec, project, operation } = submitQuery.parse(req.body)
-    const result = await team.submit(spec, project, operation)
-    return result
+    return notifyTeamChange(team.submit(spec, project, operation))
   }))
   app.post('/api/team/report/abandon', read(req => {
     const { spec, project, operation } = submitQuery.parse(req.body)
@@ -146,11 +157,11 @@ export function registerTeamRoutes(app: Express, ctx: TeamRoutesContext) {
     return preview
   }))
   app.post('/api/team/deliveries/:id/frozen/:version/submit', read(req =>
-    ctx.teamBridge.submitTeamReportDraft(
+    notifyTeamChange(ctx.teamBridge.submitTeamReportDraft(
       opaqueId.parse(req.params.id),
       opaqueId.parse(req.params.version),
       req.body ?? {},
-    )))
+    ))))
   app.post('/api/team/local/:id/return-draft', read(req =>
     ctx.teamBridge.draftFromTeamReturn(opaqueId.parse(req.params.id), req.body)))
   app.post('/api/team/handoff', read(req =>

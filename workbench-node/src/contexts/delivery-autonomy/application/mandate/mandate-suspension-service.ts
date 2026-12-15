@@ -27,6 +27,7 @@ import {
 } from '../bot-mandate-types.js'
 import {
   assertCapabilitiesReady,
+  belongsToMandate,
   captureLockedSkills,
   getMandateRecord,
   markLatestEscalationResolved,
@@ -172,11 +173,16 @@ export async function resolveMandateSuspension(
   }
 
   // Recheck original materials and accepted team continuity before resuming.
-  await ctx.delivery.verifySpecUnchanged(task.id, cmd.action === 'answer_question' ? mandate : undefined)
+  if (cycle.suspendedCategory === 'team_goal_drifted') await ctx.deps.recheckCoordinator?.(mandate)
+  await ctx.delivery.verifySpecUnchanged(task.id, mandate)
   await verifyPinnedCheckout(mandate.implement.checkout)
 
-  if (cmd.action === 'answer_question') {
-    if (cycle.suspendedCategory !== 'business_question' || !cycle.pendingQuestion) {
+  const resumeOriginal = cmd.action === 'revise_and_resume' && cycle.suspendedCategory === 'team_goal_drifted' &&
+    cmd.contextMode === 'continue' && !cmd.addReadPaths.length && !cmd.addWritePaths.length &&
+    !cmd.additionalRounds && !cmd.additionalActiveDurationMs && !cmd.requiredVerifierIds && !cmd.optionalVerifierIds &&
+    cmd.verifierTimeoutMs === undefined && cmd.sameErrorThreshold === undefined && cmd.maxTokens === undefined
+  if (cmd.action === 'answer_question' || resumeOriginal) {
+    if (cmd.action === 'answer_question' && (cycle.suspendedCategory !== 'business_question' || !cycle.pendingQuestion)) {
       throw new WorkbenchError('CONFLICT', '仅「业务待答问题」挂起单可沿用原修订答复续跑。', 409)
     }
     // Verify no drift on Bot config or locked verifiers.
@@ -199,7 +205,7 @@ export async function resolveMandateSuspension(
     if (!queueItem) {
       preparedQueue = await ctx.queue.prepareEnqueue({
         requestId: cmd.requestId,
-        requestPayload: { deliveryId: mandate.deliveryId, mandateId: mandate.id, action: 'answer_question' },
+        requestPayload: { deliveryId: mandate.deliveryId, mandateId: mandate.id, action: cmd.action },
         requestDigest: receiptDigest ?? undefined,
         kind: 'botMandate',
         writesProject: true,
@@ -214,17 +220,20 @@ export async function resolveMandateSuspension(
       }
     }
 
+    await ctx.delivery.verifySpecUnchanged(task.id, mandate)
     const liveAnswerCheck = getMandateRecord(ctx, mandateId)
     if (liveAnswerCheck.mandate.version !== cmd.version || liveAnswerCheck.mandate.status !== 'suspended') {
       throw new WorkbenchError('CONCURRENT_CHANGE', '挂起升级单已被另一入口处理，请刷新查看最新权威状态。', 409)
     }
 
-    cycle.pendingQuestion.answer = cmd.answer
-    cycle.pendingQuestion.answeredAt = now
+    if (cmd.action === 'answer_question' && cycle.pendingQuestion) {
+      cycle.pendingQuestion.answer = cmd.answer
+      cycle.pendingQuestion.answeredAt = now
+    }
     cycle.suspendedCategory = null
     cycle.suspendedMessage = null
     cycle.suspendedTreeDigest = null
-    markLatestEscalationResolved(cycle, `answered:${cmd.answer.slice(0, 120)}`, now)
+    markLatestEscalationResolved(cycle, cmd.action === 'answer_question' ? `answered:${cmd.answer.slice(0, 120)}` : 'team_scope_verified', now)
     transitionMandateStatus(mandate, 'queued')
     mandate.version += 1
     mandate.updatedAt = now
@@ -261,6 +270,10 @@ export async function resolveMandateSuspension(
     let updatedQueue: StoredQueueItem
     if (queueItem) {
       const liveQueue = ctx.queue.getItem(queueItem.id)
+      if (!belongsToMandate(liveQueue, mandate) || liveQueue.status !== 'suspended' ||
+          liveQueue.version !== queueItem.version) {
+        throw new WorkbenchError('CONFLICT', '原队列已停写、改派或发生变化，禁止恢复。', 409)
+      }
       updatedQueue = {
         ...liveQueue,
         status: 'queued',
@@ -426,6 +439,7 @@ export async function resolveMandateSuspension(
   }
 
   // Re-verify persisted mandate version/status right before commit to eliminate async TOCTOU (FR-07.3 / AC-12).
+  await ctx.delivery.verifySpecUnchanged(task.id, mandate)
   const recheckBeforeCommit = getMandateRecord(ctx, mandateId)
   if (recheckBeforeCommit.mandate.version !== cmd.version || recheckBeforeCommit.mandate.status !== 'suspended') {
     throw new WorkbenchError('CONCURRENT_CHANGE', '挂起升级单已被另一入口处理，请刷新查看最新权威状态。', 409)

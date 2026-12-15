@@ -382,7 +382,7 @@ async function confirmContent() {
         <h3>{{ priority.question.title }}</h3>
         <p v-if="priority.question.impact" class="preserve-lines">{{ priority.question.impact }}</p>
         <div class="scope-diff">
-          <div><small>当前采用范围</small><b>{{ team?.scope || confirmedVersion?.scope || '尚未采用' }}</b></div>
+          <div><small>当前采用范围</small><b>{{ team?.scope || content.adoptedScope?.scope || confirmedVersion?.scope || '尚未采用' }}</b></div>
           <ArrowRight aria-hidden="true" :size="16" />
           <div><small>本次涉及范围</small><b>{{ priority.question.affectedScope || '待核对' }}</b></div>
         </div>
@@ -391,12 +391,12 @@ async function confirmContent() {
           <Button class="ml-auto" :disabled="saving" @click="openPriority">查看影响并决定<ArrowRight :size="15" /></Button>
         </div>
         </article>
-        <article v-if="team || confirmedVersion" class="team-card">
+        <article v-if="team || content.adoptedScope || confirmedVersion" class="team-card">
           <div class="team-card-header">
             <h2>{{ team ? '本轮范围' : '已采用范围' }}</h2>
             <Button variant="link" @click="related('overview')">查阅正文<ArrowRight :size="15" /></Button>
           </div>
-          <p class="preserve-lines">{{ team?.scope || confirmedVersion?.scope }}</p>
+          <p class="preserve-lines">{{ team?.scope || content.adoptedScope?.scope || confirmedVersion?.scope }}</p>
           <small v-for="item in team?.exclusions" :key="item.id">不含 {{ item.id }} · {{ item.reason }} · {{ item.source }}</small>
         </article>
       </div>
@@ -644,7 +644,7 @@ async function confirmContent() {
     <QuestionResponseForm
       :spec-id="specId"
       :item="selected"
-      :adopted-scope="team?.scope || confirmedVersion?.scope"
+      :adopted-scope="team?.scope || content.adoptedScope?.scope || confirmedVersion?.scope"
       :confirm-leave="confirmLeave"
       @close="closeQuestion"
       @dirty="emit('dirty', $event)"
@@ -673,7 +673,7 @@ async function confirmContent() {
           <p class="preserve-lines">{{ confirmedVersion.scope }}</p>
         </div>
         <div>
-          <strong>{{ confirmedVersion ? '本次采用范围' : '首次采用范围' }}</strong>
+          <strong>{{ content.adoptedScope ? '完整采用将替换当前条款范围' : confirmedVersion ? '本次采用范围' : '首次采用范围' }}</strong>
           <p class="preserve-lines">{{ confirmation.scope }}</p>
         </div>
         <div>

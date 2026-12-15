@@ -11,9 +11,10 @@ import { getRoot, type Workbench } from '../../../spec-governance/index.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import type { WorkbenchStore } from '../../../../store.js'
 import { fingerprint, type ManagedArtifactRef } from '../../domain/team-protocol.js'
+import { TeamForgeRepository } from '../../infrastructure/team-forge-repository.js'
 import { command } from '../../infrastructure/forge.js'
 import { teamRepositoryIdentity } from '../../infrastructure/repository-sources.js'
-import { bindingBlocker, stepBlocker } from './team-step-continuity.js'
+import { bindingBlocker, bindingWindow, stepBlocker } from './team-step-continuity.js'
 import { TeamDevice, type Pending } from '../team-device.js'
 import type { ActiveDeliveryCandidate } from '../team-local-source.js'
 import type {
@@ -47,8 +48,12 @@ export class BotTeamBridgeService {
     l1DraftSink?: TeamBridgeL1DraftSink,
     deliveryPort?: TeamBridgeDeliveryPort,
   ) {
+    const repo = new TeamForgeRepository(workbench.store)
     this.team = new TeamDevice(workbench.store.directory, (row, accountId) =>
-      verifyPendingDelivery(this.reportDraftContext(), row, accountId))
+      verifyPendingDelivery(this.reportDraftContext(), row, accountId), id => repo.pendingReview(id))
+    workbench.store.onPostCommit(batch => {
+      if (batch.mutations.some(row => row.kind === 'teamPendingReport')) this.team.refreshPendingReviews()
+    })
     this.l1DraftSink = l1DraftSink
     if (!deliveryPort) throw new Error('TeamBridgeDeliveryPort must be injected into BotTeamBridgeService')
     this.deliveryPort = deliveryPort
@@ -143,7 +148,7 @@ export class BotTeamBridgeService {
     if (!step) {
       throw new WorkbenchError('CONFLICT', `团队轮次中不存在步骤 ${stepId}。`, 409)
     }
-    const blocked = stepBlocker(round, stepId, detailRes.delegatedBy ?? detailRes.accountId)
+    const blocked = stepBlocker(round, stepId, detailRes.delegatedBy ?? detailRes.accountId, params.selectedItems)
     if (blocked) throw new WorkbenchError('CONFLICT', blocked, 409)
 
     const localRepo = await this.projectRepositoryIdentity(params.implementProjectId)
@@ -159,7 +164,8 @@ export class BotTeamBridgeService {
     const stepItems = goal.items.filter(item => item.step === stepId && !excluded.has(item.id))
     const requiredStepItemIds = stepItems.filter(item => item.required).map(item => item.id)
     const missingRequired = requiredStepItemIds.filter(id => !params.selectedItems.includes(id))
-    if (missingRequired.length > 0) {
+    if (missingRequired.length > 0 && (!params.selectedItems.length ||
+        stepItems.some(item => params.selectedItems.includes(item.id) && !item.paths?.length))) {
       throw new WorkbenchError(
         'CONFLICT',
         `绑定步骤 ${stepId} 时不可放宽剔除必验 AC：${missingRequired.join(', ')}。`,
@@ -201,6 +207,7 @@ export class BotTeamBridgeService {
       roundId: round.id,
       goalVersion: round.goal.version,
       step: stepId,
+      ...(lockedItemIds.length && { items: lockedItemIds }),
       candidate: goal.candidate,
       source: `Bot 工程交付 ${params.deliveryId}`,
     }) as { recordId: string }
@@ -292,11 +299,12 @@ export class BotTeamBridgeService {
     const changed = round.goal.version !== binding.goalVersion
     const step = goal.steps.find(s => s.id === binding.stepId)
     const principal = detailRes.delegatedBy ?? detailRes.accountId
-    const reason = bindingBlocker(round, {
+    const continuity = bindingWindow(round, {
       bindingId: binding.bindingId, step: binding.stepId, goalVersion: binding.goalVersion,
       candidate: binding.roundCandidate, specDigest: binding.specDigest,
-    }, detailRes.accountId, detailRes.delegatedBy)
-    if (reason || !step || step.repository !== binding.repository) {
+      items: binding.lockedItemIds,
+    }, detailRes.accountId, detailRes.delegatedBy, true)
+    if ('reason' in continuity || !step || step.repository !== binding.repository) {
       const canRebind = Boolean(changed && !specDigestChanged && step?.repository === binding.repository &&
         !stepBlocker(round, binding.stepId, principal))
       if (options.persistDrift && changed && round.active && step && (!step.assignee || step.assignee === principal)) {
@@ -304,7 +312,7 @@ export class BotTeamBridgeService {
       }
       return this.recordDrift(task, {
         ok: false, canRebind, specDigestChanged,
-        reason: reason ?? '原步骤的目标仓库已变化，禁止原地续跑。',
+        reason: 'reason' in continuity ? continuity.reason : '原步骤的目标仓库已变化，禁止原地续跑。',
         latestGoalVersion: round.goal.version,
         latestCandidate: goal.candidate,
       }, options.persistDrift)
@@ -312,21 +320,20 @@ export class BotTeamBridgeService {
 
     const scope = task.scopes.at(-1)
     const selected = new Set(binding.lockedItemIds)
-    const items = round.progress.items.filter(item => item.step === step.id)
     if (!scope || scope.items.some(item => !selected.has(item.id)) ||
-        binding.lockedItemIds.some(id => !items.some(item => item.id === id) || !scope.items.some(item => item.id === id)) ||
-        items.some(item => item.required && !selected.has(item.id))) {
+        binding.lockedItemIds.some(id => !scope.items.some(item => item.id === id))) {
       return deny('任务验收范围与团队步骤不一致，请核对关联项。')
     }
     const candidate = this.deliveryPort.findDeliveryCandidate(scope.candidateKey)
     if ((candidate && (candidate.deliveryId !== task.id || candidate.key !== scope.candidateKey ||
         candidate.revision !== scope.revision || candidate.gitRoot !== scope.implement.checkout.gitRoot ||
-        !existsSync(candidate.worktree))) || (!candidate && (task.attempts.some(row => row.revision === scope.revision) ||
+        candidate.baseHead !== (task.handoffOrigin?.baselineHead ?? scope.implement.checkout.expectedHead) ||
+        candidate.prefix !== scope.implement.checkout.prefix || !existsSync(candidate.worktree))) || (!candidate && (task.attempts.some(row => row.revision === scope.revision) ||
         task.freezes.some(row => row.revision === scope.revision)))) {
       return deny('原隔离候选与任务修订无法核对，暂停后续动作。')
     }
     try {
-      this.delivery.readBoundSpec(task)
+      this.delivery.readBoundSpec(task, continuity.window.items)
     } catch {
       return deny('无法读取并核实原规格及关联材料，恢复原件后重新核对。')
     }
@@ -337,7 +344,7 @@ export class BotTeamBridgeService {
       task.teamBinding = { ...binding, bindingState: 'bound', driftReason: null, driftSpecChanged: false }
       this.saveBinding(task)
     }
-    return { ok: true, canRebind: false, specDigestChanged,
+    return { ok: true, canRebind: false, specDigestChanged, window: continuity.window,
       latestGoalVersion: round.goal.version, latestCandidate: goal.candidate }
   }
 
@@ -463,6 +470,7 @@ export class BotTeamBridgeService {
       roundId: round.id,
       goalVersion: round.goal.version,
       step: binding.stepId,
+      ...(binding.lockedItemIds?.length && { items: binding.lockedItemIds }),
       candidate: goal.candidate,
       source: `Bot 工程交付重绑 ${task.id}`,
     }) as { recordId: string }

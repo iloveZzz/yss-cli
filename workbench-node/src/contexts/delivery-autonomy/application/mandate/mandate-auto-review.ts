@@ -80,7 +80,7 @@ export async function verifyAutoReviewStillValid(
     return '预批准链式核对配置不完整。'
   }
   try {
-    await ctx.delivery.verifySpecUnchanged(mandate.deliveryId)
+    await ctx.delivery.verifySpecUnchanged(mandate.deliveryId, mandate)
   } catch (error) {
     return error instanceof Error ? error.message : '原 Spec 已换版。'
   }

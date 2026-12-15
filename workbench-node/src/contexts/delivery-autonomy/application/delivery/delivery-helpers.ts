@@ -1,3 +1,4 @@
+import { deliveryInputs } from './delivery-continuity.js'
 import { existsSync } from 'node:fs'
 import type { z } from 'zod'
 import {
@@ -9,12 +10,13 @@ import {
   pinProjectCheckout,
   type DeliveryCandidate,
 } from '../../../execution-sandbox/index.js'
-import { getRoot, type Workbench } from '../../../spec-governance/index.js'
+import { acceptedClauses, getRoot, type Workbench } from '../../../spec-governance/index.js'
 import { isRepoFactFile, normalizeRelativePath } from '../../../../kernel/paths.js'
 import { recordedJob } from '../../../../kernel/storage/history.js'
 import { opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
 import {
+  acceptanceItem,
   isEvidenceBasisAvailable,
   MAX_ACCEPTANCE_ITEMS,
   MAX_ACCEPTANCE_TEXT_BYTES,
@@ -36,6 +38,7 @@ import {
   targetSchema,
   toBotCheckout,
   type DeliveryTeamBinding,
+  type DeliveryWindow,
   type InFlightRun,
   type ResolvedTarget,
   type StoredDeliveryTask,
@@ -63,7 +66,7 @@ export interface DeliveryTeamBridgePort {
   checkTeamConsistency: (
     task: StoredDeliveryTask,
     options?: { allowCachedWhenOffline?: boolean, persistDrift?: boolean },
-  ) => Promise<{ ok: boolean, reason?: string }>
+  ) => Promise<{ ok: boolean, reason?: string, window?: DeliveryWindow }>
 }
 
 export interface DeliveryMemoryFactsPort {
@@ -324,12 +327,13 @@ export async function resolveDeliverySource(ctx: DeliveryRuntimeContext, specId:
   const spec = ctx.workbench.spec(opaqueId.parse(specId))
   const project = ctx.workbench.project(String(spec.projectId))
   const rootPath = getRoot(project)
-  const src = ctx.workbench.source(specId)
-  const markdown = typeof src.text === 'string' ? src.text : ''
-  const version = ctx.workbench.adoptedVersion(spec, rootPath)
+  const adopted = acceptedClauses(ctx.workbench, spec)
+  const markdown = adopted?.text ?? ctx.workbench.source(specId).text
+  const version = adopted?.digest ?? ctx.workbench.adoptedVersion(spec, rootPath)
   const pinned = await pinProjectCheckout(String(project.id), rootPath)
-  const items = parseSpecAcceptanceItems(markdown)
-  const artifactDigest = typeof spec.artifactDigest === 'string' ? spec.artifactDigest : sha256(markdown)
+  const items = adopted ? adopted.clauses.filter(clause => !adopted.unavailable.includes(clause.id))
+    .map(clause => acceptanceItem(clause.id, clause.rule)) : parseSpecAcceptanceItems(markdown)
+  const artifactDigest = adopted?.sourceDigest ?? (typeof spec.artifactDigest === 'string' ? spec.artifactDigest : sha256(markdown))
   return {
     source: {
       specId,
@@ -337,6 +341,7 @@ export async function resolveDeliverySource(ctx: DeliveryRuntimeContext, specId:
       checkout: toBotCheckout(project, pinned),
       version,
       artifactDigest,
+      ...(adopted && { partial: true, unavailable: adopted.unavailable }),
     },
     items,
     markdown,
@@ -447,14 +452,22 @@ export function verifyTargetStillValid(
 export async function verifySpecSourceUnchanged(
   ctx: DeliveryRuntimeContext,
   task: StoredDeliveryTask,
-): Promise<void> {
+): Promise<DeliveryWindow | undefined> {
   if (task.teamBinding?.mode === 'teamBound') {
     const check = await ctx.deps?.teamBridge?.checkTeamConsistency(task, { persistDrift: true })
     if (!check?.ok) throw new WorkbenchError('CONFLICT', check?.reason || '无法在线核实团队原步骤及授权，已暂停。', 409)
     assertDeliveryTaskVersion(ctx, task)
+    deliveryInputs(ctx.store, task)
+    return check.window
+  }
+  deliveryInputs(ctx.store, task)
+  const resolved = await resolveDeliverySource(ctx, task.source.specId)
+  if (task.source.partial && resolved.source.partial && resolved.source.version === task.source.version) {
+    if (currentScope(task).items.some(item => !resolved.items.some(row => row.id === item.id && row.text === item.text))) {
+      throw new WorkbenchError('CONFLICT', '委托采用的原条款或关联材料待核对。', 409)
+    }
     return
   }
-  const resolved = await resolveDeliverySource(ctx, task.source.specId)
   const expectedDigest = typeof task.source.artifactDigest === 'string' ? task.source.artifactDigest : null
   const currentDigest = typeof resolved.source.artifactDigest === 'string' ? resolved.source.artifactDigest : null
   if (resolved.source.version !== task.source.version || (expectedDigest && currentDigest && expectedDigest !== currentDigest)) {
@@ -535,14 +548,15 @@ export function computeAcceptanceBasis(
   let readyAt = frozen.createdAt
   for (const item of scope.items) {
     const rows = evidence.filter(row => row.input.itemId === item.id)
-    const valid = rows.find(row => row.input.outcome === 'passed'
+    const failed = rows.some(row => row.input.outcome === 'failed')
+    const valid = !failed && rows.findLast(row => row.input.outcome === 'passed' && row.input.kind
       && isEvidenceBasisAvailable(ctx.store, row.id, frozen))
     if (valid) {
       if (valid.createdAt > readyAt) readyAt = valid.createdAt
       continue
     }
-    const outcome = rows.at(-1)?.input.outcome
-    const reason = outcome === 'passed' ? '凭证原件缺失'
+    const outcome = failed ? 'failed' : rows.at(-1)?.input.outcome
+    const reason = outcome === 'passed' ? '逐项实测依据或原件缺失'
       : outcome === 'failed' ? '验证失败'
         : outcome === 'unverified' ? '待核实'
           : outcome === 'notRun' ? '尚未执行'
@@ -656,7 +670,7 @@ export function buildDeliveryTaskView(
         : false
       const current = latestFrozenRef !== null && ev.frozenId === latestFrozenRef.id
       const effectiveOutcome =
-        ev.input.outcome === 'passed' && !basisAvailable ? 'unverified' : ev.input.outcome
+        ev.input.outcome === 'passed' && (!ev.input.kind || !basisAvailable) ? 'unverified' : ev.input.outcome
       return {
         id: ev.id,
         frozenId: ev.frozenId,

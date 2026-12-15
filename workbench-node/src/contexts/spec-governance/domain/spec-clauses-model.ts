@@ -338,7 +338,7 @@ export function projectSpecClauses(input: ProjectClausesInput): ProjectClausesOu
     questions,
   } = input
 
-  const hasAuthorityRecord = authoritySource !== 'none' && authoritySource !== 'teamOfflineUnverified'
+  const hasAuthorityRecord = (authoritySource !== 'none' || authorityAcs.size > 0) && authoritySource !== 'teamOfflineUnverified'
 
   const frOrder = parsedFrs.map(f => f.id)
   const acOrder = parsedAcs.map(a => a.id)
@@ -364,7 +364,7 @@ export function projectSpecClauses(input: ProjectClausesInput): ProjectClausesOu
     if (authoritySource === 'teamOfflineUnverified') {
       bucket = 'offlineUnverified'
       rawState = 'offlineUnverified'
-    } else if (authoritySource === 'none') {
+    } else if (authoritySource === 'none' && !hasAuthorityRecord) {
       bucket = 'noEvidenceSource'
       rawState = null
     } else if (!auth) {

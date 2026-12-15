@@ -10,7 +10,7 @@ import {
   type Locator, type ManagedArtifactKind, type ReportInput, type Role,
 } from '../domain/team-protocol.js'
 import { managedArtifactByteLimit, scanManagedContent } from '../../../kernel/security/sanitize.js'
-import { bindingBlocker } from './bridge/team-step-continuity.js'
+import { bindingBlocker, checkReportTarget } from './bridge/team-step-continuity.js'
 import type { roundView } from '../infrastructure/team-serve/round.js'
 
 const teamConfig = z.object({ url: z.string().url(), token: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
@@ -43,6 +43,7 @@ export type Pending = {
   specId: string, action: ReportInput, savedAt: string,
   state: 'saved' | 'unknown' | 'review' | 'accepted', message?: string, receipt?: unknown,
   stagedArtifacts?: StagedArtifactRecord[], deliveryId?: string, frozenId?: string,
+  reviewGeneration?: string, receiptPending?: boolean,
 }
 
 function read<T>(path: string): T | undefined {
@@ -106,7 +107,32 @@ export class TeamDevice {
   constructor(
     private readonly directory: string,
     private readonly verifyDelivery?: (row: Pending, accountId: string) => void,
+    private readonly pendingReview?: (deliveryId: string) => { generation: string, reason: string } | undefined,
   ) {}
+
+  private applyPendingReview(row: Pending): Pending {
+    if (!row.deliveryId || row.state === 'accepted') return row
+    const barrier = this.pendingReview?.(row.deliveryId)
+    if (!barrier || row.reviewGeneration === barrier.generation) return row
+    return { ...row, state: 'review', message: barrier.reason, receiptPending: row.receiptPending || row.state === 'unknown' }
+  }
+
+  /** Called after the SQLite transaction. Private queue files remain account-scoped. */
+  refreshPendingReviews() {
+    this.localPendingCache = undefined
+    const client = connection(this.directory, false)
+    if (!client) return
+    for (const name of readdirSync(client.directory)) {
+      if (!/^pending-[a-f0-9]{64}\.json$/.test(name)) continue
+      const path = join(client.directory, name)
+      const rows = read<Pending[]>(path) ?? []
+      const projected = rows.map(row => this.applyPendingReview(row))
+      if (rows.some((row, i) => row.state !== projected[i].state || row.message !== projected[i].message)) {
+        this.check(client)
+        write(path, projected)
+      }
+    }
+  }
 
   configured() { return !!connection(this.directory, false) }
 
@@ -294,12 +320,13 @@ export class TeamDevice {
     const items: Array<Pending & { canSubmit: boolean }> = []
     for (const name of files) {
       const rows = read<Pending[]>(join(client.directory, name)) ?? []
-      for (const row of rows) {
+      for (const raw of rows) {
+        const row = this.applyPendingReview(raw)
         const project = allowedMap.get(row.action.projectId)
         if (!project) continue
         items.push({
           ...row,
-          canSubmit: access.freshness === 'online' && project.permissions.includes('report'),
+          canSubmit: row.state !== 'review' && access.freshness === 'online' && project.permissions.includes('report'),
         })
       }
     }
@@ -396,8 +423,9 @@ export class TeamDevice {
       try {
         const rows = read<Pending[]>(join(client.directory, name))
         if (!Array.isArray(rows)) continue
-        for (const row of rows) {
-          if (!row) continue
+        for (const raw of rows) {
+          if (!raw) continue
+          const row = this.applyPendingReview(raw)
           const projectId = String(row.action?.projectId ?? '')
           if (allowedMap && projectId && !allowedMap.has(projectId)) continue
           if (allowedMap) {
@@ -469,13 +497,14 @@ export class TeamDevice {
       throw new WorkbenchError('NOT_FOUND', '当前账号无法查看此团队项目的待提交报告。', 404)
     }
     this.check(client)
-    return (read<Pending[]>(file(client, 'pending', [projectId, specId])) ?? []).map(row => ({
-      ...row, canSubmit: access.freshness === 'online' && access.value.items.some(item =>
+    return (read<Pending[]>(file(client, 'pending', [projectId, specId])) ?? []).map(raw => this.applyPendingReview(raw)).map(row => ({
+      ...row, canSubmit: row.state !== 'review' && access.freshness === 'online' && access.value.items.some(item =>
         item.id === projectId && item.permissions.includes('report')),
     }))
   }
 
   private change(client: Connection, project: string, spec: string, operation: string, replacement: Pending) {
+    this.localPendingCache = undefined
     const path = file(client, 'pending', [project, spec])
     const prior = read<Pending[]>(path) ?? []
     const current = prior.find(row => row.action.operationId === operation)
@@ -591,15 +620,17 @@ export class TeamDevice {
       const reason = bindingBlocker(value.round, { ...action, bindingId: action.bindingId }, exact.accountId, exact.delegatedBy)
       if (reason) conflict(reason)
     }
+    const generation = meta.deliveryId ? this.pendingReview?.(meta.deliveryId)?.generation : undefined
+    const pending: Pending = { specId, action, state: 'saved', savedAt: new Date().toISOString(), ...meta,
+      ...(generation && { reviewGeneration: generation }) }
+    if (meta.deliveryId) {
+      if (!this.verifyDelivery) conflict('无法核对已绑定的原交付任务。')
+      this.verifyDelivery(pending, exact.accountId)
+    }
     const stagedArtifacts = this.stageBlobs(client, action.operationId, staged)
     const draft: Pending = {
-      specId,
-      action,
-      state: 'saved',
-      savedAt: new Date().toISOString(),
+      ...pending,
       ...(stagedArtifacts.length ? { stagedArtifacts } : {}),
-      ...(meta.deliveryId ? { deliveryId: meta.deliveryId } : {}),
-      ...(meta.frozenId ? { frozenId: meta.frozenId } : {}),
     }
     // A parallel request may have saved this operation while the target was being read.
     const concurrent = read<Pending[]>(file(client, 'pending', [action.projectId, specId]))
@@ -621,6 +652,9 @@ export class TeamDevice {
     const target = prior.find(row => row.action.operationId === operationId)
     if (!target) throw new WorkbenchError('NOT_FOUND', '找不到此账号的待提交报告。', 404)
     if (target.state === 'accepted') conflict('已受理的团队报告不可放弃。')
+    if (this.submitting.has(fingerprint([client.directory, projectId, specId, operationId]))) {
+      conflict('原报告尚在提交，须先核对回执。')
+    }
     for (const staged of target.stagedArtifacts ?? []) {
       rmSync(staged.localPath, { force: true })
     }
@@ -658,6 +692,7 @@ export class TeamDevice {
       ...(stagedArtifacts.length ? { stagedArtifacts } : {}),
       ...(row.deliveryId ? { deliveryId: row.deliveryId } : {}),
       ...(row.frozenId ? { frozenId: row.frozenId } : {}),
+      ...(row.deliveryId && { reviewGeneration: this.pendingReview?.(row.deliveryId)?.generation }),
     }
     // Preserve original operationId row untouched (immutable audit trail per FR-05.3 / AC-13).
     this.change(client, projectId, specId, newOperationId, created)
@@ -682,55 +717,52 @@ export class TeamDevice {
     this.check(client)
     if (!row) throw new WorkbenchError('NOT_FOUND', '找不到此账号的待提交报告。', 404)
     if (row.state === 'accepted') return row
+    const stale = () => row.deliveryId && this.pendingReview?.(row.deliveryId)?.generation !== row.reviewGeneration
+    if (stale() && !row.receiptPending && row.state !== 'unknown') return this.applyPendingReview(row)
     const save = (patch: Partial<Pending>) => {
       this.check(client)
-      const result = { ...row, ...patch }
+      const prior = read<Pending[]>(file(client, 'pending', [projectId, specId]))
+        ?.find(entry => entry.action.operationId === operationId)
+      if (!prior || fingerprint(prior.action) !== fingerprint(row.action)) conflict('原报告已移除或变化，请核对原回执。')
+      const result = this.applyPendingReview({ ...row, ...patch })
       this.change(client, projectId, specId, operationId, result)
       return result
     }
     let sent = false
     try {
-      let verifiedBlobs: Array<{ record: StagedArtifactRecord, bytes: Buffer }> = []
-      if (row.state !== 'unknown' && row.stagedArtifacts?.length) {
-        verifiedBlobs = this.verifyStagedSnapshots(client, row.stagedArtifacts)
-      }
+      // Reconcile an uncertain response before examining stale artifacts; no new action
+      // may be sent under the old dependency generation, even after a process restart.
       const receipt = await online(client, '/report-receipt', row.action)
-      if (receipt) return save({ state: 'accepted', receipt, message: undefined })
-      if (row.state === 'unknown' && row.stagedArtifacts?.length) {
-        verifiedBlobs = this.verifyStagedSnapshots(client, row.stagedArtifacts)
-      }
+      if (receipt) return save({ state: 'accepted', receipt, message: undefined, receiptPending: false })
+      if (stale()) return save({ state: 'review', receiptPending: false })
+      const verifiedBlobs = this.verifyStagedSnapshots(client, row.stagedArtifacts ?? [])
       const detail = await this.detail(specId, row.action.roundId)
-      if (detail.freshness !== 'online') throw new WorkbenchError('UNAVAILABLE', '重连后需先读回本轮。', 503)
-      this.check(client)
-      const { round, spec, permissions } = detail.value
       const { action } = row
-      if (!permissions.includes('report') || spec.id !== specId || spec.projectId !== projectId ||
-          !round || round.id !== action.roundId || round.projectId !== projectId || round.specId !== specId ||
-          (!round.active && !action.bindingId && !action.historicalObservation) ||
-          (round.active && !action.bindingId && round.goal.version !== action.goalVersion)) {
-        return save({ state: 'review', message: '原轮次、目标版本或当前上报权限已变化，报告待核对。' })
-      }
-      if (row.deliveryId && !action.historicalObservation) {
-        if (!round.active || !action.bindingId || !this.verifyDelivery) {
-          return save({ state: 'review', message: '原轮已结束或无法核对原 Bot 作业。已保留本机报告。' })
+      const initial = checkReportTarget(detail, action, specId, verifiedBlobs.length > 0)
+      const checkLive = () => {
+        this.check(client)
+        if (stale()) conflict('原上游输入已变化，停止上送。')
+        const persisted = read<Pending[]>(file(client, 'pending', [projectId, specId]))
+          ?.find(entry => entry.action.operationId === operationId)
+        if (!persisted || fingerprint(persisted.action) !== fingerprint(action)) conflict('原报告已移除或变化，停止上送。')
+        if (!row.deliveryId || action.historicalObservation) return
+        if (!initial.active || !action.bindingId || !this.verifyDelivery) {
+          conflict('原轮已结束或无法核对原 Bot 作业。已保留本机报告。')
         }
         this.verifyDelivery(row, detail.accountId)
       }
-      if (round.active && action.bindingId) {
-        const reason = bindingBlocker(round, { ...action, bindingId: action.bindingId }, detail.accountId, detail.delegatedBy)
-        if (reason) return save({ state: 'review', message: reason })
-      }
-      if (verifiedBlobs.length && detail.delegatedBy) {
-        return save({ state: 'review', message: '当前账号无受控原件权限，已阻止发送。' })
-      }
       for (const { record, bytes } of verifiedBlobs) {
-        this.check(client)
+        checkLive()
         await onlineBinaryUpload(client, projectId, operationId, {
           digest: record.digest,
           kind: record.kind,
           name: record.name,
         }, bytes)
+        // A grant, assignee or accepted scope may change during an upload.
+        const fresh = await this.detail(specId, action.roundId)
+        checkReportTarget(fresh, action, specId, true, initial)
       }
+      checkLive()
       save({ state: 'unknown', message: '已准备发送，待核对原回执。' })
       sent = true
       const accepted = await online(client, '/actions', row.action)

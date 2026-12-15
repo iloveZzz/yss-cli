@@ -610,10 +610,11 @@ function specRowMeta(item: HomeSpecReminderItem): string {
           </p>
         </section>
 
-        <section v-if="showSpecSection" class="workbench-reminders-section" aria-label="Spec 内容提醒">
+        <section v-if="showSpecSection" class="workbench-reminders-section" aria-label="Spec 待办">
           <h3>
             <FileCheck2 :size="15" aria-hidden="true" />
-            Spec 内容提醒
+            Spec 待办
+            <span v-if="summary?.specReminders?.pending">· 待签收 {{ summary.specReminders.pending }} 条</span>
           </h3>
           <ul class="workbench-reminders-list" role="list">
             <li v-for="item in specItems" :key="item.id" class="workbench-reminders-row">

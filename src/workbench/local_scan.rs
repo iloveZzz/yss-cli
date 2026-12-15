@@ -540,7 +540,12 @@ fn scan_repo_ledger(root: &Path) -> LedgerSummary {
         };
         let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("");
         let id = obj.get("id").and_then(Value::as_str).unwrap_or("");
-        if id.is_empty() || !matches!(kind, "confirm" | "questionDecision" | "renameSpec") {
+        if id.is_empty()
+            || !matches!(
+                kind,
+                "confirm" | "questionDecision" | "renameSpec" | "adoptScope"
+            )
+        {
             summary.anomalies.push(json!({
                 "path": rel,
                 "kind": "invalidSchema",

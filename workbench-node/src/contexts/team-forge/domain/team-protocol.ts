@@ -44,15 +44,28 @@ export type Configuration = z.infer<typeof configuration>
 export type Account = Configuration['accounts'][number]
 
 const terminal = z.enum(['pending', 'specHandoff', 'localAcceptance', 'merge', 'environment'])
+const itemScope = z.array(id).min(1).max(200).refine(rows => new Set(rows).size === rows.length, '条目不能重复。')
+const coverage = z.object({
+  kind: z.enum(['spec', 'commission']), source: note, specDigest: digest,
+  required: z.array(id).max(200), problems: z.array(note).max(200).optional(),
+}).strict()
+const itemPath = path.refine(value => {
+  const range = /#L([1-9]\d*)-L([1-9]\d*)$/.exec(value)
+  return !value.includes('#L') || !!range && range.index > 0 && value.indexOf('#L') === range.index &&
+    Number.isSafeInteger(+range[2]) && +range[1] <= +range[2]
+}, '条目路径应为相对路径或带起止行的相对路径。')
 export const goalSchema = z.object({
-  scope: note, specDigest: digest, candidate,
+  scope: note, specDigest: digest, candidate, coverage: coverage.optional(),
   target: z.object({ kind: terminal, reference: note.optional() }).strict(),
   steps: z.array(z.object({
     id, stage: z.enum(lifecycleStages), repository: repo, title: note, assignee: id.optional(),
     required: z.boolean().default(true), dependsOn: z.array(id).max(79).optional(),
   }).strict()).min(1).max(80),
   items: z.array(z.object({
-    id, step: id, rule: note, required: z.boolean().default(true), manual: z.boolean().default(true),
+    id, step: id, rule: note, conditionDigest: digest.optional(), required: z.boolean().default(true), manual: z.boolean().default(true),
+    mode: z.enum(['objective', 'experience', 'mixed', 'unknown']).optional(), uncertain: z.boolean().optional(),
+    frRefs: z.array(id).max(200).optional(), paths: z.array(itemPath).max(200).optional(),
+    dependsOn: z.array(id).max(199).optional(),
     originalRequired: z.boolean().default(false),
     evidenceKind: z.enum(['actual', 'integration', 'environment']).default('actual'), environment: note.optional(),
   }).strict()).max(200),
@@ -85,6 +98,25 @@ export const goalSchema = z.object({
   }
   if (!goal.steps.every(step => validStep(step.id))) {
     ctx.addIssue({ code: 'custom', message: '步骤依赖必须指向已采用的上游步骤，不能重复或循环依赖。' })
+  }
+  const active = goal.items.filter(item => !goal.exclusions.some(row => row.id === item.id))
+  dependencies.clear()
+  checked.clear()
+  visiting.clear()
+  for (const item of active) {
+    const parents = goal.steps.find(step => step.id === item.step)?.dependsOn ?? []
+    if (new Set(item.dependsOn).size !== (item.dependsOn?.length ?? 0)) {
+      ctx.addIssue({ code: 'custom', message: '条目依赖不能重复。' })
+    }
+    dependencies.set(item.id, [...new Set([...(item.dependsOn ?? []),
+      ...active.filter(row => parents.includes(row.step)).map(row => row.id)])])
+  }
+  if (!active.every(item => validStep(item.id))) {
+    ctx.addIssue({ code: 'custom', message: '条目依赖必须指向本轮适用的条目，不能重复或循环依赖。' })
+  }
+  if (goal.items.some(row => (row.mode === 'mixed' || row.mode === 'experience') && !row.manual ||
+    row.mode === 'objective' && row.manual)) {
+    ctx.addIssue({ code: 'custom', message: '验收方式与人工签收约定不一致。' })
   }
 })
 export type Goal = z.infer<typeof goalSchema>
@@ -136,6 +168,15 @@ export const deliveryArtifactSchema = z.object({
 }).strict()
 export type DeliveryArtifact = z.infer<typeof deliveryArtifactSchema>
 
+// candidate identifies the round's planned baseline. The actually tested delivery may
+// change many times without a goal amendment. An absent input list is not an empty list.
+const deliveredVersion = z.object({ repository: repo, version: candidate }).strict()
+export const evidenceBasis = deliveredVersion.extend({
+  inputs: z.array(deliveredVersion).max(199), component: digest.optional(), environment: note.optional(),
+}).strict().refine(value => new Set([value.repository, ...value.inputs.map(row => row.repository)]).size ===
+  value.inputs.length + 1, '交付版本和输入必须按仓库唯一标明。')
+export type EvidenceBasis = z.infer<typeof evidenceBasis>
+
 export const handoffOriginSchema = z.object({
   roundId: id,
   step: id,
@@ -174,10 +215,13 @@ const action = z.discriminatedUnion('kind', [
   z.object({ ...base, ...current, kind: z.literal('goal'), goal: goalSchema, reason: note,
     impact: impact.optional(), resolveHolds: z.array(id).max(80).optional() }).strict(),
   z.object({ ...base, ...current, kind: z.literal('hold'), reason: note, source: note,
-    steps: z.array(id).max(80) }).strict(),
+    steps: z.array(id).max(80), items: itemScope.optional() }).strict(),
+  z.object({ ...base, ...current, kind: z.literal('declareChange'), reason: note, source: note,
+    steps: z.array(id).max(80), items: itemScope.optional(), goal: goalSchema.optional(), supersedes: itemScope.optional() }).strict(),
   z.object({ ...base, ...current, kind: z.literal('resolveHold'), holdId: id, reason: note, source: note }).strict(),
-  z.object({ ...base, ...round, kind: z.literal('bindWork'), step: id, candidate, source: note }).strict(),
+  z.object({ ...base, ...round, kind: z.literal('bindWork'), step: id, candidate, source: note, items: itemScope.optional() }).strict(),
   z.object({ ...base, ...round, kind: z.literal('report'), step: id, candidate,
+    items: itemScope.optional(), basis: evidenceBasis.optional(),
     state: z.enum(['doing', 'done', 'blocked']), summary: note, next: note.optional(), bindingId: id.optional(),
     historicalObservation: z.boolean().default(false),
     evidence: z.array(itemEvidence).max(30).default([]),
@@ -194,7 +238,7 @@ const action = z.discriminatedUnion('kind', [
   z.object({ ...base, ...current, kind: z.enum(['cancel', 'close', 'restore']), reason: note, source: note }).strict(),
   z.object({ ...base, ...current, kind: z.literal('invalidate'), reportId: id, item: id.optional(),
     reason: note, source: note, wrongResult: z.boolean().optional() }).strict(),
-  z.object({ ...base, ...current, kind: z.literal('reverify'), candidate, evidence: itemEvidence }).strict(),
+  z.object({ ...base, ...current, kind: z.literal('reverify'), candidate, evidence: itemEvidence, basis: evidenceBasis.optional() }).strict(),
 ])
 export const parseAction = (value: unknown): TeamAction => action.parse(value)
 export type TeamAction = z.infer<typeof action>

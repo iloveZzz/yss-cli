@@ -98,7 +98,7 @@ export interface EditServerOptions {
   verifyToolAccess?: (name: string) => Promise<void>
   skipUnchangedWrites?: boolean
   textToolErrorCodes?: boolean
-  beforeWrite?: (target: { path: string; currentDigest: string | null; action: 'edit' | 'write'; preview?: () => string | undefined }, signal: AbortSignal) => Promise<void>
+  beforeWrite?: (target: { path: string; currentDigest: string | null; action: 'edit' | 'write'; proposedText?: () => string; preview?: () => string | undefined }, signal: AbortSignal) => Promise<void>
   onFileRead?: (event: DshFileReadEvent) => Promise<void> | void
   onFileWritten: (event: DshFileWriteEvent) => Promise<void> | void
   onFileWriteFailed?: (event: { path: string, reason: string, uncertain?: boolean }) => Promise<void> | void
@@ -849,7 +849,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     }
     if (options.beforeWrite) {
       if (!questionSignal) return mcpToolResult('缺少本次写入的审批通道。', true, 'tool_unavailable')
-      await options.beforeWrite({ path: relPath, currentDigest: prevBytes ? sha256(prevBytes) : null, action: name, preview: documentWrite ? undefined : () => pendingEdit(prevBytes, nextBytes) }, questionSignal)
+      await options.beforeWrite({ path: relPath, currentDigest: prevBytes ? sha256(prevBytes) : null, action: name,
+        proposedText: documentWrite ? undefined : () => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(nextBytes),
+        preview: documentWrite ? undefined : () => pendingEdit(prevBytes, nextBytes) }, questionSignal)
       if (closed || !armed || questionSignal.aborted) {
         return mcpToolResult('写入请求已失效。', true, 'canceled')
       }

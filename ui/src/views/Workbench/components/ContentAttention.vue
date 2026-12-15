@@ -27,11 +27,9 @@ function category(value: unknown) {
   return typeof value === 'string' && categories.has(value) ? value : undefined
 }
 const selected = shallowRef(category(route.query.attention) ?? 'decision')
-const touched = shallowRef(!!category(route.query.attention))
 function select(kind: string | number) {
-  if (typeof kind !== 'string' || !categories.has(kind) || kind === route.query.attention) return
+  if (typeof kind !== 'string' || !categories.has(kind)) return
   selected.value = kind
-  touched.value = true
   void router.replace({ query: { ...route.query, attention: kind } })
 }
 const counts = computed(() =>
@@ -39,7 +37,7 @@ const counts = computed(() =>
     ...group,
     count: props.reminders[group.id]?.total ?? 0,
     refreshing: group.id === 'ready' && !!props.readyRefreshing
-  }))
+  })).filter(group => group.count || group.refreshing)
 )
 const selectedLabel = computed(() => counts.value.find((group) => group.id === selected.value)?.label ?? '内容待办')
 const hasReminders = computed(() => counts.value.some((group) => group.count > 0 || group.refreshing))
@@ -56,14 +54,13 @@ watch(
   () => route.query.attention,
   (value) => {
     const next = category(value)
-    touched.value = !!next
-    selected.value = next ?? defaultCategory.value
+    selected.value = counts.value.find(group => group.id === next)?.id ?? defaultCategory.value
   }
 )
 watch(
   counts,
   (value) => {
-    if (!touched.value && !value.some((group) => group.id === selected.value && (group.count || group.refreshing)))
+    if (!value.some((group) => group.id === selected.value))
       selected.value = defaultCategory.value
   },
   { immediate: true }
@@ -76,9 +73,9 @@ watch(
   { immediate: true }
 )
 function location(item: ReminderItem, questionId?: string) {
-  if (item.item && item.round) return {
+  if (item.round) return {
     path: `/specs/${item.specId}`,
-    query: { return: route.fullPath, tab: 'lifecycle', round: item.round, item: item.item }
+    query: { return: route.fullPath, tab: 'lifecycle', team: '1', round: item.round, item: item.item, task: item.task?.id }
   }
   return {
     path: `/specs/${item.specId}`,
@@ -86,7 +83,7 @@ function location(item: ReminderItem, questionId?: string) {
       return: route.fullPath,
       tab: 'content',
       category: selected.value,
-      questionId,
+      questionId: questionId ?? item.questions[0]?.id,
       ...(item.needsReconfirmation ? { focus: 'materials' } : {})
     }
   }
@@ -108,10 +105,10 @@ function location(item: ReminderItem, questionId?: string) {
   </section>
   <div v-else-if="!hasReminders && embedded" class="embedded-attention-empty">
     <Empty class="attention-empty">
-      <EmptyDescription>当前没有待处理的 Spec 内容待办</EmptyDescription>
+      <EmptyDescription>当前没有需要我处理的 Spec</EmptyDescription>
     </Empty>
     <div class="attention-footer embedded-empty-footer">
-      <span class="muted">暂无待决、待回写或待确认规格</span>
+      <span class="muted">问题答复后由 Agent 继续回写</span>
       <RouterLink :to="{ path: '/specs', query: { project: projectId } }" class="home-panel-link">
         查看 Spec <ArrowRight :size="14" aria-hidden="true" />
       </RouterLink>
@@ -126,7 +123,7 @@ function location(item: ReminderItem, questionId?: string) {
     <div v-if="!embedded" class="home-panel-heading">
       <div class="home-panel-title">
         <span class="home-panel-icon"><ListTodo :size="17" aria-hidden="true" /></span>
-        <h2 :id="id">需要你处理</h2>
+        <h2 :id="id">需要我处理</h2>
       </div>
       <RouterLink :to="{ path: '/specs', query: { reminder: selected, progressBasis: 'effective', showClosed: 'true', project: projectId } }"
         class="home-panel-link" :aria-label="`查看筛选列表 · ${selectedLabel}`">
@@ -160,7 +157,7 @@ function location(item: ReminderItem, questionId?: string) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                <TableRow v-for="item in items" :key="item.specId">
+                <TableRow v-for="item in items" :key="[item.specId, item.task?.id || item.questions[0]?.id || selected].join(':')">
                   <TableHead scope="row">
                     <RouterLink :to="location(item)" :title="item.sourcePath">
                       {{ item.title }}
@@ -176,7 +173,8 @@ function location(item: ReminderItem, questionId?: string) {
                         <Badge v-if="question.blocking" variant="outline" class="blocking-label">阻塞</Badge>
                       </li>
                     </ul>
-                    <p v-else-if="item.item">{{ item.pending }} 项体验需要你签收</p>
+                    <p v-else-if="item.task">{{ item.task.title }}</p>
+                    <p v-else-if="item.pending">{{ item.pending }} 条验收条件待逐项签收</p>
                     <div v-else-if="item.needsReconfirmation">
                       <strong>新版待确认</strong>
                       <p class="muted">
@@ -196,13 +194,14 @@ function location(item: ReminderItem, questionId?: string) {
                   <TableCell class="attention-action">
                     <RouterLink :to="location(item)" class="attention-row-link">
                       {{
-                        selected === 'signoff' ? '逐项签收' : selected === 'ready'
+                        item.task?.kind === 'adopt' ? '受理变更'
+                          : item.task?.kind === 'close' ? '核对结案'
+                          : selected === 'signoff' ? '逐项签收' : selected === 'ready'
                           ? (item.needsReconfirmation ? '核对新版' : '检查并确认')
                           : selected === 'writeback'
                             ? '核对回写'
                             : '处理事项'
                       }}
-                      <span v-if="selected !== 'ready' && selected !== 'signoff'">{{ item.count }}</span>
                       <ArrowRight :size="13" aria-hidden="true" />
                     </RouterLink>
                   </TableCell>
@@ -221,7 +220,7 @@ function location(item: ReminderItem, questionId?: string) {
         <CollapsibleTrigger>提醒规则</CollapsibleTrigger>
         <div class="attention-footer-right">
           <p v-if="!refreshing && preview && preview.specTotal > 0" class="attention-preview-count">
-            {{ items.length < preview.specTotal ? `已显示 ${items.length} / ${preview.specTotal} 个 Spec` : `共 ${preview.specTotal} 个 Spec` }}
+            {{ items.length < preview.total ? `已显示 ${items.length} / ${preview.total} 项` : `共 ${preview.total} 项` }} · {{ preview.specTotal }} 份规格
           </p>
           <RouterLink
             :to="{ path: '/specs', query: { reminder: selected, progressBasis: 'effective', showClosed: 'true', project: projectId } }"
@@ -233,7 +232,7 @@ function location(item: ReminderItem, questionId?: string) {
       </div>
       <CollapsibleContent class="workbench-scroll reminder-help-copy" tabindex="0" role="region" aria-label="提醒规则">
         <p>
-          答复保存后进入待回写。到期或设有复查条件的延期列入需要复查，条件是否满足由你核对。提醒随工作台读取更新，不发送后台通知。
+          仅列出当前需要你办理的事项。同一轮的多条签收合并为一项，进入后逐条决定。普通草稿、自动同步和等候 Agent 回写的答复不计入待办。
         </p>
       </CollapsibleContent>
     </Collapsible>
