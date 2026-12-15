@@ -410,6 +410,18 @@ function command(body: object) {
   return deliveryCommand(task.id, { version: task.version, ...body })
 }
 
+function refreshDraftOptions() {
+  const form = draftForm.value
+  if (!form) return
+  void operate(async signal => {
+    const bots = await getBotCatalog(signal)
+    if (!signal.aborted && draftForm.value === form) {
+      draftForm.value = { ...form, bots }
+      status.value = '已刷新 Bot 和工程列表。'
+    }
+  }, false)
+}
+
 function openDraft(mode: 'create' | 'revise') {
   const specId = props.specId ?? current.value?.source.specId
   const task = current.value
@@ -819,7 +831,7 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
     <p v-if="failure" role="alert" class="notice error">{{ failure }}</p>
     <p role="status" class="delivery-feedback">{{ status || (loading && !current ? '正在读取记录…' : '') }}</p>
     <DeliveryDraftForm v-if="draftForm" :source-items="draftForm.data.items" :catalog="draftForm.bots"
-      :initial="draftForm.revision?.draft" :team-round="draftForm.teamRound" :busy="busy" @save="saveDraft" @cancel="draftForm = undefined" />
+      :initial="draftForm.revision?.draft" :team-round="draftForm.teamRound" :busy="busy" @refresh-options="refreshDraftOptions" @save="saveDraft" @cancel="draftForm = undefined" />
     <ul v-if="!selected && list.length" v-scroll-edges class="delivery-list delivery-list-scroll workbench-scroll scroll-fade-y">
       <li v-for="item in list" :key="item.id">
         <button v-if="embedded" type="button" class="text-left font-medium text-primary underline-offset-4 hover:underline"
