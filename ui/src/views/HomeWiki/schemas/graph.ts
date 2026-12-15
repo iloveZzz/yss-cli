@@ -126,30 +126,3 @@ export function traceCitations(graph: WikiGraph, from: string, to: string) {
   }
   return path.reverse()
 }
-
-export const nodeKindLabel: Record<GraphNode['kind'], string> = {
-  home: 'Wiki 首页', directory: '主题目录', page: 'Wiki 页面', material: '关联资料'
-}
-export const materialLabel: Record<MaterialNode['material'], string> = {
-  local: '仓内资料', bound: '跨仓资料', web: '外部链接', binding: '工程待绑定'
-}
-
-export type Placement = { node: GraphNode; x: number; y: number; width: number; height: number }
-export function layoutGraph(nodes: GraphNode[]) {
-  const groups = (['home', 'directory', 'page', 'material'] as const)
-    .map(kind => ({ label: nodeKindLabel[kind], nodes: nodes.filter(node => node.kind === kind) }))
-    .filter(group => group.nodes.length)
-  const row = 67
-  const width = 164
-  const height = 49
-  const rows = Math.max(1, ...groups.map(group => group.nodes.length))
-  const columns = groups.map((group, index) => ({
-    ...group, x: 24 + index * (width + 56)
-  }))
-  const placements = columns.flatMap(column => column.nodes.map((node, index): Placement => ({
-    node, x: column.x, y: 45 + (index + Math.min(2, (rows - column.nodes.length) / 2)) * row, width, height
-  })))
-  return { columns, placements, width: Math.max(220, columns.length * (width + 56) + 18), height: 57 + rows * row }
-}
-
-export type GraphLayout = ReturnType<typeof layoutGraph>

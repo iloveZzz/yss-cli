@@ -40,6 +40,12 @@ ipcRenderer.on('yss:desktop-spec-navigation', (_event, route: string) => {
 })
 contextBridge.exposeInMainWorld('yssDesktopNavigation', {
   platform: process.platform,
+  onConnectionState: (listener: (state: { message: string, pending: boolean }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: { message: string, pending: boolean }) => listener(state)
+    ipcRenderer.on('yss:connection-state', handler)
+    return () => ipcRenderer.removeListener('yss:connection-state', handler)
+  },
+  connectionAction: (action: 'retry' | 'diagnose') => ipcRenderer.send('yss:connection-action', action),
   mobileAdmin: (path: string, body?: unknown) => ipcRenderer.invoke('yss:desktop-mobile-admin', path, body),
   manageService: (command: unknown) => ipcRenderer.invoke('yss:desktop-service', command),
   onServiceChanged: (listener: () => void) => {

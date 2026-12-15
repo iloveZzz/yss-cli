@@ -350,7 +350,7 @@ export async function resolveMandateSuspension(
   const nextId = newId()
   const nextRevNo = mandate.revisionNo + 1
   const revCandidateDir = candidateProjectDirectory(candidate)
-  const nextLockedSkills = captureLockedSkills(ctx, mandate.implement.assistantId, mandate.implement.projectId,
+  const nextLockedSkills = await captureLockedSkills(ctx, mandate.implement.assistantId, mandate.implement.projectId,
     revCandidateDir, nextReadPaths, mandate.implement.forbiddenDirs)
   const nextRepoFacts = ctx.deps.cognition?.loadRepoProjectFacts
     ? ctx.deps.cognition.loadRepoProjectFacts(revCandidateDir)

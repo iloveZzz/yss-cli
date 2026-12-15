@@ -4,7 +4,6 @@ import { largestResidentBudget, retire, reviewMemories } from './memory-lifecycl
 import { existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  isSuppressedExternalCuaSkill,
   pinProjectCheckout,
   sanitizeAssistantGuiControlConfig,
 } from '../../../execution-sandbox/index.js'
@@ -21,6 +20,7 @@ import type { StagedDomainEventInput } from '../../../../kernel/storage/unit-of-
 import type { ModelRow } from '../../../../store.js'
 import { getRoot } from '../../../spec-governance/index.js'
 import {
+  BOT_CATALOG_KIND,
   BOT_CONVERSATION_KIND,
   BOT_OPTIONS_KIND,
   computeBotFolderScope,
@@ -34,7 +34,9 @@ import {
   type LocalBotsAdminContext,
   type StoredOptions,
 } from './admin-types-and-options.js'
-import { discoverAssistantSkills, roleSkillStatus } from './skill-discovery-service.js'
+import { findSetupScenarioPreset } from '../../../../protocol/contracts/bot-setup-scenarios.js'
+import { bindSkill, readComposition, legacyChoices, emptyComposition } from '../../domain/skill-composition.js'
+import { compositionFor, prepareSkillImport, skillCatalog, skillMetadata, selectedBindingIds, resolveComposition, PROFILE_DEFAULT_SKILLS, roleSkillStatus } from './skill-discovery-service.js'
 
 /**
  * Handles assistant checkout pinning, preference/memory configuration, directory scope revocations,
@@ -70,15 +72,17 @@ export class AssistantConfigService {
   }
 
   /** Load assistant preferences, directory scope, and discovered skills. */
-  configuration(assistantId: string, query: { projectId?: unknown, path?: unknown, channel?: unknown, composer?: unknown }) {
+  configuration(assistantId: string, query: { projectId?: unknown, path?: unknown, channel?: unknown, channelId?: unknown, importName?: unknown, composer?: unknown, manageSkills?: boolean }) {
     const id = identifier.parse(assistantId)
-    const rawOptions = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, id))
-    const channelView = query.channel === '1' || query.channel === 'true'
+    const stored = this.ctx.directoryRepo.find(BOT_OPTIONS_KIND,id)
+    const rawOptions = parseOptions(stored)
+    const channelView = !!query.channelId || query.channel === '1' || query.channel === 'true'
     const options: StoredOptions = channelView
       ? { ...rawOptions, memories: [] }
       : rawOptions
     const catalog = loadBotCatalog(this.ctx.directoryRepo)
     const bot = catalog.assistants.find(item => item.id === id)
+    if (!bot) throw new WorkbenchError('NOT_FOUND','助手不存在。',404)
     const profile = typeof (bot?.settings as ModelRow | undefined)?.profile === 'string'
       ? String((bot?.settings as ModelRow).profile)
       : 'custom'
@@ -102,26 +106,49 @@ export class AssistantConfigService {
     }
 
     const composer = query.composer === '1'
-    const enrichedSkills = discoverAssistantSkills(
-      this.ctx.workbench,
-      options,
-      projectId,
-      undefined,
-      profile,
-      scope,
-      composer,
-      this.ctx.bundleProfiles?.cachedCatalogSync(),
-    )
+    const channel = query.channelId ? catalog.channels.find(row=>row.id === query.channelId && !row.archived) : undefined
+    const settings = channel?.settings as ModelRow | undefined
+    if (query.channelId && (!Array.isArray(settings?.memberIds) || !settings.memberIds.includes(id)))
+      throw new WorkbenchError('FORBIDDEN','频道成员已变化，请刷新。',403)
+    const independent = readComposition(settings?.skillComposition) ?? emptyComposition('inherit')
+    const own = compositionFor(options,profile)
+    const group = independent.mode === 'independent' ? independent : own
+    const bundle = this.ctx.bundleProfiles?.cachedCatalogSync()
+    const selected = composer || query.manageSkills === false ? selectedBindingIds(group,projectId) : undefined
+    const pool = (key: string) => skillCatalog(this.ctx.workbench,options,projectId,null,key,scope,undefined,bundle,selected)
+    const candidates = pool(channel ? 'custom' : profile)
+    const inherited = channel && profile !== 'custom' ? candidates.filter(s=>!s.id.startsWith('bundle:') || s.id.startsWith('bundle:'+profile+'/')) : candidates
+    const rows = group === own ? inherited : candidates
+    const enrichedSkills = channelView && !projectId ? [] : resolveComposition(this.ctx.workbench,group,projectId,rows).map(skillMetadata)
+    const managing = !composer && query.manageSkills !== false
+    const scenario = findSetupScenarioPreset(String((bot?.settings as ModelRow | undefined)?.scenarioId ?? ''))
+    const importPreview = managing && typeof query.importName === 'string' && query.importName
+      ? skillMetadata(prepareSkillImport(query.importName).skill) : undefined
     const memoryBudget = largestResidentBudget(options.memories)
     const memoryJournal = channelView ? [] : (this.ctx.memoryFacts?.listJournal('personal', id) ?? [])
     const activeMemoryCount = countActiveSavedMemories(options.memories)
     const suppressionCount = channelView ? 0 : (this.ctx.memoryFacts?.listSuppressions('personal', id).length ?? 0)
 
     return {
-      options,
+      options: { ...options, skillMigration: undefined, skillComposition: undefined, skills: Object.fromEntries(enrichedSkills.filter(s=>s.available).map(s=>[s.id,{name:s.name,enabled:s.selectable,fingerprint:s.fingerprint}])) },
+      ...(managing ? {
+        skillRevision: channel ? Number(channel.version ?? 0) : options.revision,
+        skillComposition: { ownerId:query.channelId ?? id, version:group.version, revision:channel ? independent.revision : own.revision,
+          mode: channel ? independent.mode : 'independent', projectId },
+        skillMode: channel ? independent.mode : 'independent',
+        skillMigration: channel ? undefined : stored?.skillMigration,
+        skillCandidates: candidates.map(skillMetadata),
+        initialBundleSkills: !channel && !projectId && !own.items.some(i=>i.bindings.some(b=>b.scope !== null))
+          ? enrichedSkills.filter(s=>s.available && s.id.startsWith('bundle:') && own.items.some(i=>i.name === s.name && i.origin === 'template')) : [],
+        inheritedSkills: channel ? resolveComposition(this.ctx.workbench,own,projectId,inherited).map(skillMetadata) : undefined,
+        independentSkills: channel ? resolveComposition(this.ctx.workbench,independent,projectId,candidates).map(skillMetadata) : undefined,
+        templateSkills: channel ? [] : scenario?.recommendedSkills ?? PROFILE_DEFAULT_SKILLS[profile] ?? [],
+        importPreview,
+      } : {}),
       scope,
       directories,
-      skills: composer ? enrichedSkills.filter(skill => !skill.manualOnly) : enrichedSkills,
+      skills: enrichedSkills,
+      skillOwner: channel && independent.mode === 'independent' ? 'channel' : 'assistant',
       roleSkill: channelView ? null : roleSkillStatus(profile, enrichedSkills.filter(skill => !skill.manualOnly), options.skills),
       ...(composer ? { composerSkills: enrichedSkills.filter(skill => skill.selectable) } : {}),
       memoryBudget,
@@ -198,6 +225,55 @@ export class AssistantConfigService {
     }
     const options = parseOptions(this.ctx.directoryRepo.findForWrite(BOT_OPTIONS_KIND, id))
 
+    if (change.action === 'skillComposition') {
+      const target = change.channelId ? loadBotCatalog(this.ctx.directoryRepo,true) : undefined
+      const channel = target?.channels.find(c=>c.id === change.channelId && !c.archived)
+      const settings = channel?.settings as ModelRow | undefined
+      if (target && (!channel || !Array.isArray(settings?.memberIds) || !settings.memberIds.includes(id)))
+        throw new WorkbenchError('FORBIDDEN','无权修改此频道组合。',403)
+      if (!channel && change.mode !== 'independent') throw new WorkbenchError('INVALID_INPUT','助手必须持有独立组合。')
+      if (change.revision !== (channel ? Number(channel.version ?? 0) : options.revision))
+        throw new WorkbenchError('CONCURRENT_CHANGE','技能组合已变化，请刷新后重试。',409)
+      const profile = channel ? 'custom' : String((bot.settings as ModelRow).profile ?? 'custom')
+      const group = channel ? readComposition(settings?.skillComposition) ?? emptyComposition() : compositionFor(options,profile)
+      const scope = change.projectId
+      const project = scope ? this.ctx.workbench.project(scope) : null
+      if (project && !project.active) throw new WorkbenchError('CONFLICT','目标工程已停用。',409)
+      const folders = scope && project ? computeBotFolderScope(options,scope,getRoot(project)) : null
+      const candidates = skillCatalog(this.ctx.workbench,options,scope,null,profile,folders,undefined,this.ctx.bundleProfiles?.cachedCatalogSync())
+      if (new Set(change.edits.map(e=>e.name)).size !== change.edits.length || (change.mode === 'inherit' && change.edits.length))
+        throw new WorkbenchError('CONFLICT','同名技能只能修改一次，继承模式下不可改动成员组合。',409)
+      const records = this.ctx.onManualConfigSnapshot?.(channel ? 'channel' : 'assistant',change.channelId ?? id,channel ?? bot,channel ? undefined : structuredClone(options),'修改技能组合') ?? []
+      for (const edit of change.edits) {
+        const before = group.items.find(x=>x.name === edit.name)
+        const copy = edit.importName ? prepareSkillImport(edit.importName) : null
+        const row = copy?.skill ?? candidates.find(s=>s.id === edit.id)
+        if (edit.id || copy) {
+          if (!row || !row.available || row.id !== edit.id || row.fingerprint !== edit.fingerprint || row.name !== edit.name)
+            throw new WorkbenchError('CONCURRENT_CHANGE','技能来源、版本或范围已变化，请重新预览。',409)
+          if (copy && !this.ctx.directoryRepo.findForWrite('botSkillSnapshot',copy.record.id)) records.push(copy.record)
+        } else if (!before) throw new WorkbenchError('INVALID_INPUT','添加技能需选择来源。')
+        bindSkill(group,edit.name,scope,row,edit.enabled)
+      }
+      group.mode = change.mode
+      group.revision++
+      if (target && channel) {
+        channel.settings = { ...settings, skillComposition: group }
+        channel.version = change.revision + 1
+        target.version++
+        records.push({kind: BOT_CATALOG_KIND, id:'main',payload:{ ...target }})
+        this.ctx.store.commitEffects({records})
+        return { ...options, memories: [], skillComposition: group, revision: change.revision + 1 }
+      }
+      options.skillComposition = group
+      options.skills = legacyChoices(group)
+      options.includeBundleSkills = false
+      options.revision++
+      records.push({kind:BOT_OPTIONS_KIND,id,payload:options})
+      this.ctx.store.commitEffects({records})
+      return options
+    }
+
     // Idempotent duplicate confirmation of an already-saved candidate memory (FR-19 / AC-30).
     if (
       change.action === 'confirmMemory'
@@ -225,7 +301,6 @@ export class AssistantConfigService {
     const suppressionTextsToRecord: string[] = []
     const lifted: string[] = []
     let undo: MemoryJournalEntry | undefined
-    let skillDelta: { disabledSkillIds: string[], addedSkillIds: string[], changedSkillIds: string[] } | null = null
 
     switch (change.action) {
       case 'memoryEnabled': {
@@ -391,6 +466,21 @@ export class AssistantConfigService {
           if (this.ctx.onManualConfigSnapshot) {
             extraRecords.push(...this.ctx.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '修改新会话的默认项目'))
           }
+          if (change.initialBundleSkills?.length) {
+            const group = options.skillComposition
+            if (!change.projectId || options.projectBinding.projectId || !group || group.items.some(i=>i.bindings.some(b=>b.scope !== null)))
+              throw new WorkbenchError('CONFLICT','仅首次关联工程可沿用已确认的模板来源。',409)
+            const rows = skillCatalog(this.ctx.workbench,options,null,null,String((bot.settings as ModelRow).profile),null,undefined,this.ctx.bundleProfiles?.cachedCatalogSync())
+            const eligible = resolveComposition(this.ctx.workbench,group,null,rows)
+            for (const sid of change.initialBundleSkills) {
+              const source = eligible.find(s=>s.id === sid && s.available && s.id.startsWith('bundle:'))
+              const item = group.items.find(i=>i.name === source?.name && i.origin === 'template')
+              if (!item || !source) throw new WorkbenchError('CONFLICT','首次关联的技能已变化，请刷新。',409)
+              bindSkill(group,item.name,change.projectId,source,item.enabled,'template')
+            }
+            group.revision++
+            options.skills = legacyChoices(group)
+          }
           options.projectBinding = { enabled: change.enabled, projectId: change.projectId }
         }
         break
@@ -460,44 +550,10 @@ export class AssistantConfigService {
         }
         break
       }
-      case 'skills': {
-        const prevSkills = options.skills
-        if (this.ctx.onManualConfigSnapshot) {
-          extraRecords.push(...this.ctx.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '手工修改已分配技能'))
-        }
-        const disabledSkillIds: string[] = []
-        const addedSkillIds: string[] = []
-        const changedSkillIds: string[] = []
-        for (const [skillId, nextChoice] of Object.entries(change.choices)) {
-          const derived = nextChoice.name ?? skillId.split('/').pop() ?? skillId
-          if (nextChoice.enabled && isSuppressedExternalCuaSkill(derived)) {
-            throw new WorkbenchError(
-              'FORBIDDEN',
-              '原版 cua-driver 外部技能已由工作台内置受控桌面控制纪律接管，无需且不允许手动启用。',
-              403,
-            )
-          }
-          const prevChoice = prevSkills[skillId]
-          if (nextChoice.enabled === false && (!prevChoice || prevChoice.enabled !== false)) {
-            disabledSkillIds.push(skillId)
-          } else if (nextChoice.enabled === true && (!prevChoice || prevChoice.enabled === false)) {
-            addedSkillIds.push(skillId)
-          } else if (prevChoice && prevChoice.fingerprint !== nextChoice.fingerprint) {
-            changedSkillIds.push(skillId)
-          }
-        }
-        options.skills = { ...options.skills, ...change.choices }
-        if (disabledSkillIds.length || addedSkillIds.length || changedSkillIds.length) {
-          skillDelta = { disabledSkillIds, addedSkillIds, changedSkillIds }
-        }
-        break
-      }
+      case 'skills':
       case 'includeGlobalSkills':
-        options.includeGlobalSkills = change.enabled
-        break
       case 'includeBundleSkills':
-        options.includeBundleSkills = change.enabled
-        break
+        throw new WorkbenchError('CONFLICT','旧版来源开关已停用，请刷新后使用技能组合。',409)
       case 'guiControl': {
         const hasActiveAssistantRound = this.ctx.jobLedger.listJobs().some(row => {
           if (terminalJobStatus(String(row.status ?? ''))) return false
@@ -541,13 +597,6 @@ export class AssistantConfigService {
         category: personalSyncCategory,
         reason: personalSyncReason,
         summary: memorySummary || personalSyncReason,
-      }))
-    }
-    if (skillDelta) {
-      optEvents.push(toContextEvent({
-        scope: 'skill',
-        assistantId: id,
-        ...skillDelta,
       }))
     }
     const optEffects = {

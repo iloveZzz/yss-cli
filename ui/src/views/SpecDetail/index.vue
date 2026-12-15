@@ -637,7 +637,12 @@ const pageActionsInToolbar = useDshPageActions(() => {
         </Alert>
         <p v-if="notice" role="status" class="notice">{{ notice }}</p>
         <TabsContent value="overview" as="section">
-          <SpecAdoption v-if="tab === 'overview' && !adopted" :key="spec.record.id" :spec="spec" :read-only="teamSummary && !teamSummary.canAdopt" @adopted="refreshSource" />
+          <SpecAdoption v-if="tab === 'overview'" :key="spec.record.id" :spec="spec"
+            :snapshot="!!adopted" :read-only="teamSummary && !teamSummary.canAdopt" @adopted="refreshSource">
+            <Button v-if="discussionAvailable && hasDraft" variant="link" size="sm" @click="toggleDiscussion">查看草稿</Button>
+            <Button variant="link" size="sm" @click="tab = 'clauses'">规则与验收</Button>
+            <span>文件修改 {{ dateLabel(spec.sourceModifiedAt) }}</span>
+          </SpecAdoption>
           <template v-if="!discussionOpen || adopted">
           <Alert v-if="!spec.record.active || !sourceReadable || spec.content.metadataError || spec.sourceProblem" class="notice warning">
             <h2 ref="source-diagnostic" tabindex="-1">
@@ -659,12 +664,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <Button type="button" variant="ghost" :disabled="snapshotLoading" @click="refreshSource">重新读取来源</Button>
             </div>
           </Alert>
-          <div v-if="sourceReadable" class="notice source-strip">
-            <span>正文可读{{ spec.content.hasUnadoptedChanges ? ' · 有未纳入的变化' : '' }}</span>
-            <Button v-if="discussionAvailable && hasDraft" variant="link" size="sm" @click="toggleDiscussion">查看草稿</Button>
-            <Button variant="link" size="sm" @click="tab = 'clauses'">规则与验收</Button>
-            <span>文件修改 {{ dateLabel(spec.sourceModifiedAt) }}</span>
-          </div>
           <div v-if="spec.resources.length" class="resource-shortcuts">
             <strong>一并阅读</strong>
             <template v-for="(resource, index) in spec.resources" :key="index">
@@ -1068,6 +1067,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
       </Tabs>
       <ResourceViewer
         v-model="resourceTarget"
+        spec-layout
         :refresh-key="spec.content.artifactDigest"
         :spec-id="spec.record.id"
         :source-path="spec.record.sourcePath"
@@ -1126,8 +1126,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
   flex-wrap: wrap;
   gap: 4px 8px;
 }
-.source-strip { flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-.source-strip button { margin-top: 0; }
 .spec-status-badge {
   height: 20px;
   padding: 0 7px;

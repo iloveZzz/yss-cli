@@ -51,6 +51,8 @@ const suggestedCaseSchema = z.object({
 
 const createAssistantOpSchema = z.object({
   kind: z.literal('create_assistant'),
+  skillVersions: z.record(z.string().max(768), z.string().length(64)).optional(),
+  manualSkills: z.array(z.string().max(768)).max(64).optional(),
   scenarioId: identifier.optional(),
   name: z.string().trim().min(1, '助手名称不能为空').max(128, '助手名称过长'),
   title: z.string().trim().max(256).optional().default(''),
@@ -61,6 +63,8 @@ const createAssistantOpSchema = z.object({
   skills: z.array(z.string().trim().min(1).max(128)).max(32).optional().default([]),
   permission: z.enum(['readOnly', 'requestEdit']).optional().default('readOnly'),
   includeBundleSkills: z.boolean().optional(),
+  skillProjectId: identifier.nullable().optional(),
+  pendingSkills: z.array(identifier).max(32).optional(),
   projectBindingId: identifier.nullable().optional(),
   projectFolders: z.array(projectFolderRuleInputSchema).max(16).optional().default([]),
   folderId: identifier.nullable().optional(),
@@ -71,6 +75,8 @@ const createAssistantOpSchema = z.object({
 
 const updateAssistantOpSchema = z.object({
   kind: z.literal('update_assistant'),
+  skillVersions: z.record(z.string().max(768), z.string().length(64)).optional(),
+  manualSkills: z.array(z.string().max(768)).max(64).optional(),
   assistantId: identifier,
   name: z.string().trim().min(1).max(128).optional(),
   title: z.string().trim().max(256).optional(),
@@ -206,7 +212,7 @@ export interface StoredBotConfigSnapshot {
   targetKind: 'assistant' | 'channel'
   targetId: string
   revision: number
-  source: 'manual' | 'proposal' | 'rollback'
+  source: 'manual' | 'proposal' | 'rollback' | 'migration'
   summary: string
   windowStartedAt: string
   mergeClosed?: boolean
@@ -220,6 +226,7 @@ export interface StoredBotConfigSnapshot {
     options?: {
       permission: BotPermission
       projectBinding?: { enabled: boolean; projectId: string | null }
+      skillComposition?: import('./skill-composition.js').SkillComposition
       includeGlobalSkills: boolean
       includeBundleSkills?: boolean
       skills: Record<string, { fingerprint: string, enabled: boolean }>

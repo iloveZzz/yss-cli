@@ -1,3 +1,5 @@
+import { compositionFor, initializeProfile } from './skill-discovery-service.js'
+import { emptyComposition } from '../../domain/skill-composition.js'
 import { checkCoordinator } from '../channel-membership.js'
 import { coordinationDuty, coordinatorScenarioId } from '../../../../protocol/contracts/bot-setup-scenarios.js'
 import { z } from 'zod'
@@ -73,6 +75,7 @@ export class CatalogLifecycleService {
     }
     const body = input as Record<string, unknown>
     const action = typeof body.action === 'string' ? body.action : ''
+    if (action === 'saveAssistant' && !body.id) await this.ctx.bundleProfiles?.ensureCatalog().catch(()=>null)
     const catalog = loadBotCatalog(this.ctx.directoryRepo, true)
 
     const conversationResult = await this.conversations.handleCommand(action, body, catalog)
@@ -179,6 +182,7 @@ export class CatalogLifecycleService {
             // Private memories and workspace association do not follow a copied assistant.
             newOptions = {
               ...sourceOpts,
+              skillComposition: { ...structuredClone(compositionFor(sourceOpts,String((source?.settings as ModelRow)?.profile ?? 'custom'))), revision: 0 },
               guiControl: defaultOptions().guiControl,
               permission: isReviewBotProfile(settings.profile) ? 'readOnly' : sourceOpts.permission,
               revision: 0,
@@ -187,6 +191,7 @@ export class CatalogLifecycleService {
               projectBinding: defaultOptions().projectBinding,
             }
           }
+          initializeProfile(this.ctx.workbench, newOptions, settings.profile, this.ctx.bundleProfiles?.cachedCatalogSync(), body.skillPreviewDigest)
           records.push({ kind: BOT_OPTIONS_KIND, id, payload: newOptions })
           const conv = freshAssistantConversation({ id, settings }, newOptions)
           selectedId = String(conv.id)
@@ -284,7 +289,7 @@ export class CatalogLifecycleService {
           const assistant = { id, version: 0, folderId: channel?.folderId ?? null, archived: false,
             settings: { name, title: '频道协调员', profile: 'custom', scenarioId: coordinatorScenarioId,
               instruction: coordinationDuty, runtime: source.runtime, avatar: chooseBotAvatar(occupiedBotAvatars(catalog), id) } }
-          const options: StoredOptions = { ...defaultOptions(), permission: 'readOnly', memoryEnabled: false }
+          const options: StoredOptions = { ...defaultOptions(), permission: 'readOnly', memoryEnabled: false, skillComposition: emptyComposition() }
           const conv = freshAssistantConversation(assistant, options)
           records.push({ kind: BOT_OPTIONS_KIND, id, payload: options }, { kind: BOT_CONVERSATION_KIND, id: String(conv.id), payload: conv })
           catalog.assistants.push(assistant)
@@ -334,7 +339,7 @@ export class CatalogLifecycleService {
           if (this.ctx.onManualConfigSnapshot && existingId) {
             records.push(...this.ctx.onManualConfigSnapshot('channel', existingId, channel, undefined, '手工编辑频道设置与成员分工'))
           }
-          catalog.channels[idx] = { ...channel, settings, version: (typeof channel.version === 'number' ? channel.version : 0) + 1 }
+          catalog.channels[idx] = { ...channel, settings: { ...settings, skillComposition: prevChSettings.skillComposition }, version: (typeof channel.version === 'number' ? channel.version : 0) + 1 }
           if (channelRuleChanged && existingId) {
             stagedEvents.push(toContextEvent({
               scope: 'channel',

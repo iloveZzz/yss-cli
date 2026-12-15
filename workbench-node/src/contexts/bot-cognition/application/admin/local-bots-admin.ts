@@ -123,7 +123,7 @@ export class LocalBotsAdmin {
   }
 
   /** Load assistant preferences, directory scope, and discovered skills. */
-  configuration(assistantId: string, query: { projectId?: unknown, path?: unknown, channel?: unknown, composer?: unknown }) {
+  configuration(assistantId: string, query: { projectId?: unknown, path?: unknown, channel?: unknown, channelId?: unknown, importName?: unknown, composer?: unknown, manageSkills?: boolean }) {
     return this.config.configuration(assistantId, query)
   }
 

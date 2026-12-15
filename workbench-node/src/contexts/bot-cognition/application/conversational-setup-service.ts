@@ -17,6 +17,9 @@ import {
   assertNoMemorySecrets,
   type BotMemoryFactsService,
 } from '../infrastructure/bot-memory-facts.js'
+import { bindSkill, emptyComposition, initialSource, legacyChoices, readComposition } from '../domain/skill-composition.js'
+import { normalizeHistory } from './admin/skill-migration.js'
+import { compositionFor, PROFILE_DEFAULT_SKILLS, skillCatalog, resolveComposition } from './admin/skill-discovery-service.js'
 import { scanOperationSecrets } from './setup-operation-security.js'
 import { probeAvailableRuntimes, resolveSetupRuntime, sameSetupRuntime } from './setup-runtime.js'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
@@ -25,7 +28,6 @@ import { recordedJob, terminalJobStatus } from '../../../kernel/storage/history.
 import { MAX_SKILL_INDEX_BYTES, PROFILE_INSTRUCTIONS, formatSkillPointerIndexBlock } from './memory-context-compiler.js'
 import {
   computeBotFolderScope,
-  discoverAssistantSkillsWithContent,
   parseBotAssistantOptions,
 } from './admin/local-bots-admin.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -184,41 +186,56 @@ export class BotConversationalSetupService {
     })
   }
 
-  private discoverVisibleSkillsMap(allowedProjectIds?: ReadonlySet<string> | null): Map<string, { id: string, name: string, source: string, fingerprint: string, projectId: string | null }> {
-    const map = new Map<string, { id: string, name: string, source: string, fingerprint: string, projectId: string | null }>()
-    const emptyOpts = parseBotAssistantOptions(null)
-    for (const p of this.listVisibleProjects(allowedProjectIds)) {
-      const pid = String(p.id)
-      try {
-        const rootPath = getRoot(p)
-        const skills = discoverAssistantSkillsWithContent(this.workbench, emptyOpts, pid, rootPath, 'custom', null)
-        for (const s of skills) {
-          if (s.available && !map.has(s.id)) {
-            map.set(s.id, { id: s.id, name: s.name, source: s.source, fingerprint: s.fingerprint, projectId: pid })
-          }
-        }
-      } catch {
-        // Ignore projects whose root directory is temporarily unreachable.
-      }
+  private discoverVisibleSkillsMap(allowedProjectIds?: ReadonlySet<string> | null, targets?: Set<string>) {
+    const opts = parseBotAssistantOptions(null)
+    const bundle = this.bundleProfiles?.cachedCatalogSync()
+    const rows = skillCatalog(this.workbench,opts,null,null,'custom',null,undefined,bundle)
+    for (const project of this.listVisibleProjects(allowedProjectIds)) {
+      const pid = String(project.id)
+      if (!targets || targets.has(pid)) rows.push(...skillCatalog(this.workbench,opts,pid))
     }
-    const globalOpts = { ...emptyOpts, includeGlobalSkills: true }
-    for (const s of discoverAssistantSkillsWithContent(this.workbench, globalOpts, null, null, 'custom', null)) {
-      if (s.available && !map.has(s.id)) {
-        map.set(s.id, { id: s.id, name: s.name, source: s.source, fingerprint: s.fingerprint, projectId: null })
-      }
+    return new Map(rows.map(s=>[s.id,s]))
+  }
+
+  /** Project only recorded choices. Never use today's scenario to infer historical consent. */
+  async migrateSkillCompositions(previewOnly = false) {
+    const catalog = this.loadCatalog()
+    const records: Array<{kind: string,id: string,payload: ModelRow | null}> = []
+    const changes: Array<{id:string,previous:number,assigned:number,pending:string[]}> = []
+    const archived = new Set(catalog.assistants.filter(a=>a.archived).map(a=>a.id))
+    const pending = catalog.assistants.filter(a => !this.directoryRepo.findForWrite(BOT_OPTIONS_KIND,String(a.id))?.skillComposition)
+    if (!pending.length) return changes
+    const evidence = {proposals:this.directoryRepo.list(BOT_SETUP_PROPOSAL_KIND),sessions:this.directoryRepo.list('botConversationSession'),
+      snapshots:this.directoryRepo.list(BOT_CONFIG_SNAPSHOT_KIND)}
+    await this.bundleProfiles?.ensureCatalog().catch(()=>null)
+    for (const bot of pending) {
+      const id = String(bot.id)
+      const raw = this.directoryRepo.findForWrite(BOT_OPTIONS_KIND,id)
+      const opts = parseBotAssistantOptions(raw)
+      if (opts.skillComposition) continue
+      const settings = asObject(bot.settings)
+      const group = normalizeHistory(this.workbench,this.bundleProfiles?.cachedCatalogSync(),id,opts,settings,evidence,!archived.has(id))
+      changes.push({id,previous:Object.keys(opts.skills).length,assigned:group.items.length,
+        pending:group.items.filter(i=>!i.bindings.length || i.bindings.some(b=>b.legacy || i.bindings.filter(t=>t.scope === b.scope).length>1)).map(i=>i.name)})
+      const snapshots = this.prepareSnapshotRecord('assistant',id,bot,{...opts,includeGlobalSkills:raw?.includeGlobalSkills === true,includeBundleSkills:raw?.includeBundleSkills === true},'migration','技能组合迁移前的配置')
+      records.push(...snapshots.filter(r=>r.payload !== null))
+      records.push({kind:BOT_OPTIONS_KIND,id,payload:{
+        ...raw,revision:opts.revision+1,includeBundleSkills:false,includeGlobalSkills:false,
+        skillComposition:group,skills:legacyChoices(group),skillMigration:changes.at(-1),
+      }})
     }
-    const bundleCatalog = this.bundleProfiles?.cachedCatalogSync()
-    if (bundleCatalog) {
-      for (const [profileId, entry] of Object.entries(bundleCatalog.profileCatalog)) {
-        for (const [dirName, fingerprint] of Object.entries(entry.skills)) {
-          const skillName = bundleCatalog.skillCatalog[fingerprint]?.name || dirName
-          if (isSuppressedExternalCuaSkill(skillName) || isSuppressedExternalCuaSkill(dirName)) continue
-          const id = `bundle:${profileId}/${dirName}`
-          if (!map.has(id)) map.set(id, { id, name: skillName, source: 'CLI Bundle', fingerprint, projectId: null })
-        }
-      }
+    if (records.length && !previewOnly) this.store.commitEffects({records})
+    return changes
+  }
+
+  private skillTargets(operations: SetupOperation[]) {
+    const ids = new Set<string>()
+    for (const op of operations) {
+      const id = op.kind === 'create_assistant' ? op.projectBindingId ?? op.skillProjectId :
+        op.kind === 'update_assistant' ? parseBotAssistantOptions(this.directoryRepo.findForWrite(BOT_OPTIONS_KIND,op.assistantId)).projectBinding.projectId : null
+      if (id) ids.add(id)
     }
-    return map
+    return ids
   }
 
   /**
@@ -242,9 +259,13 @@ export class BotConversationalSetupService {
     const serializeAssistant = (a: ModelRow) => {
       const settings = asObject(a.settings)
       const opts = parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, String(a.id)))
-      const enabledSkills = Object.entries(opts.skills)
-        .filter(([, choice]) => choice.enabled)
-        .map(([sid]) => sid)
+      const scope = opts.projectBinding.enabled ? opts.projectBinding.projectId : null
+      const profile = String(settings.profile ?? 'custom')
+      const project = scope ? visibleProjects.find(p=>p.id === scope) : null
+      const rows = scope && !project ? [] : skillCatalog(this.workbench,opts,scope,null,profile,
+        project && scope ? computeBotFolderScope(opts,scope,getRoot(project)) : null,undefined,this.bundleProfiles?.cachedCatalogSync())
+      const enabledSkills = resolveComposition(this.workbench,compositionFor(opts,profile),scope,rows)
+        .filter(s=>s.selectable).map(s=>s.id)
       return {
         id: String(a.id),
         version: Number(a.version ?? 0),
@@ -321,7 +342,7 @@ export class BotConversationalSetupService {
       const pid = String(p.id)
       let skills: string[] = []
       try {
-        skills = discoverAssistantSkillsWithContent(this.workbench, emptyOpts, pid, getRoot(p), 'custom', null)
+        skills = skillCatalog(this.workbench, emptyOpts, pid, getRoot(p), 'custom', null)
           .map(s => s.id)
       } catch {
         skills = []
@@ -332,15 +353,6 @@ export class BotConversationalSetupService {
         discoveredSkills: skills,
       }
     })
-    const globalSkills = discoverAssistantSkillsWithContent(
-      this.workbench,
-      { ...emptyOpts, includeGlobalSkills: true },
-      null,
-      null,
-      'custom',
-      null,
-    ).map(s => s.id)
-
     return {
       scope: 'overview',
       profiles: botProfileMetadataList,
@@ -351,7 +363,7 @@ export class BotConversationalSetupService {
       channels: activeChannels.map(serializeChannel),
       folders: catalog.folders.map(f => ({ id: String(f.id), name: String(f.name ?? f.id) })),
       projects: projectsSummary,
-      globalSkills,
+      globalSkills: [],
     }
   }
 
@@ -449,7 +461,7 @@ export class BotConversationalSetupService {
     const catalog = this.loadCatalog()
     const visibleProjects = new Map(this.listVisibleProjects(options.actor?.allowedProjectIds).map(p => [String(p.id), p]))
     await this.bundleProfiles?.ensureCatalog().catch(() => null)
-    const discoveredSkills = this.discoverVisibleSkillsMap(options.actor?.allowedProjectIds)
+    const discoveredSkills = this.discoverVisibleSkillsMap(options.actor?.allowedProjectIds,this.skillTargets(operations))
     const creates = operations.filter(op => op.kind === 'create_assistant')
     let creationRuntime: SetupRuntime | undefined
     if (creates.length && options.guideProposal?.sessionKind === 'setup_guide') {
@@ -518,44 +530,25 @@ export class BotConversationalSetupService {
       return effective
     }
 
-    const validateSkills = (skillRefs: readonly string[], idx: number, profileHint?: string): string[] => {
-      const resolved: string[] = []
-      for (const ref of skillRefs) {
-        const byId = discoveredSkills.get(ref)
-        if (byId) {
-          resolved.push(byId.id)
-          continue
-        }
-        const nonBundle = [...discoveredSkills.values()].filter(s => s.name === ref && s.source !== 'CLI Bundle')
-        if (nonBundle.length > 1) {
-          throw new WorkbenchError('CONFLICT', `技能「${ref}」有多个来源，请选择具体的技能 ID：${nonBundle.map(s => s.id).join('、')}。`, 409)
-        }
-        if (nonBundle.length === 1) {
-          resolved.push(nonBundle[0]!.id)
-          continue
-        }
-        const preferredBundle = profileHint ? discoveredSkills.get(`bundle:${profileHint}/${ref}`) : undefined
-        if (preferredBundle) {
-          resolved.push(preferredBundle.id)
-          continue
-        }
-        const bundleMatches = [...discoveredSkills.values()].filter(s => s.name === ref && s.source === 'CLI Bundle')
-        if (bundleMatches.length === 1) {
-          resolved.push(bundleMatches[0]!.id)
-          continue
-        }
-        if (bundleMatches.length > 1) {
-          throw new WorkbenchError('CONFLICT', `技能「${ref}」存在于多个 CLI Profile 中，请选择具体的技能 ID：${bundleMatches.map(s => s.id).join('、')}。`, 409)
-        }
-        const sample = [...discoveredSkills.values()].slice(0, 8).map(s => s.id).join('、')
-        throw new WorkbenchError(
-          'INVALID_INPUT',
-          `子操作 #${idx + 1}：未发现技能「${ref}」（严禁引用未发现或外部技能）。当前已发现候选：${sample || '暂无'}。`,
-          400,
-        )
+    const validateSkills = (refs: readonly string[], idx: number, profile: string, scope: string | null,
+      versions?: Record<string,string>) => {
+      const names = new Map<string,string>()
+      const pool = [...discoveredSkills.values()].filter(s => s.projectId ? s.projectId === scope :
+        profile === 'custom' || s.id.startsWith('bundle:' + profile + '/'))
+      for (const ref of refs) {
+        const exact = pool.find(s=>s.id === ref)
+        const matched = pool.filter(s=>s.name === ref)
+        const row = exact ?? (matched.length === 1 ? matched[0] : undefined)
+        if (!row?.available) throw new WorkbenchError('CONFLICT',`子操作 #${idx+1}：请为「${ref}」指定当前范围内唯一可用的来源。${matched.map(s=>s.id).join('、')}`,409)
+        const prior = names.get(row.name)
+        if (prior && prior !== row.id) throw new WorkbenchError('CONFLICT',`「${row.name}」只能选择一个来源，请从 ${prior}、${row.id} 中选择。`,409)
+        if (versions?.[row.id] && versions[row.id] !== row.fingerprint)
+          throw new WorkbenchError('CONFLICT','技能版本已变化，请刷新提案。',409)
+        names.set(row.name,row.id)
       }
-      return [...new Set(resolved)]
+      return [...names.values()]
     }
+    const skillVersions = (ids: string[]) => Object.fromEntries(ids.map(id=>[id,discoveredSkills.get(id)!.fingerprint]))
 
     const validateProjectFolders = (rules: Array<{ projectId: string, mode: 'default' | 'selected' | 'blocked', directories: string[] }>, idx: number) => {
       for (const rule of rules) {
@@ -624,7 +617,18 @@ export class BotConversationalSetupService {
           throw new WorkbenchError('CONFLICT', `子操作 #${i + 1}：助手名称「${op.name}」与在用助手或同批次新建助手重名，请使用唯一名称。`, 409)
         }
         const effectiveRuntime = creationRuntime ?? await validateRuntime(op.runtime, i)
-        const resolvedSkills = validateSkills(op.skills, i, op.profile)
+        const skillScope = op.projectBindingId ?? op.skillProjectId ?? null
+        if (skillScope && !visibleProjects.has(skillScope)) throw new WorkbenchError('FORBIDDEN','无法使用该工程来源。',403)
+        const pending = new Set(op.pendingSkills ?? [])
+        const refs = [...op.skills]
+        if (!Object.hasOwn((rawInput as {operations: object[]}).operations[i]!, 'skills') && !op.scenarioId) {
+          for (const name of PROFILE_DEFAULT_SKILLS[op.profile] ?? []) {
+            const pick = initialSource(name,skillScope,op.profile,[...discoveredSkills.values()])
+            if (pick) refs.push(pick.id)
+            else pending.add(name)
+          }
+        }
+        const resolvedSkills = validateSkills(refs,i,op.profile,skillScope,op.skillVersions)
         if (op.projectBindingId && !visibleProjects.has(op.projectBindingId)) {
           throw new WorkbenchError('FORBIDDEN', `子操作 #${i + 1}：工程「${op.projectBindingId}」不存在、已停用或当前账号无 view 权。`, 403)
         }
@@ -648,7 +652,7 @@ export class BotConversationalSetupService {
           ...op,
           avatar: chosenAvatar,
           runtime: effectiveRuntime,
-          skills: resolvedSkills,
+          skills: resolvedSkills, skillVersions: skillVersions(resolvedSkills), manualSkills: resolvedSkills.filter(id=>discoveredSkills.get(id)?.manualOnly), pendingSkills: [...pending],
         })
         continue
       }
@@ -675,9 +679,12 @@ export class BotConversationalSetupService {
           throw new WorkbenchError('INVALID_INPUT', `请在助手设置中将既有助手改为 ${op.runtime.host === 'mcode' ? 'MiniMax Code' : 'OpenCode'}。`, 400)
         }
         const effectiveRuntime = op.runtime ? await validateRuntime(op.runtime, i) : undefined
-        const resolvedEnableSkills = op.enableSkills ? validateSkills(op.enableSkills, i, targetProfile) : undefined
-        const resolvedDisableSkills = op.disableSkills?.map(ref =>
-          Object.hasOwn(existingOpts.skills, ref) ? ref : validateSkills([ref], i, targetProfile)[0])
+        const resolvedEnableSkills = op.enableSkills ? validateSkills(op.enableSkills,i,targetProfile,existingOpts.projectBinding.projectId,op.skillVersions) : undefined
+        const resolvedDisableSkills = op.disableSkills?.map(ref => {
+          const item = compositionFor(existingOpts,targetProfile).items.find(row => row.name === ref || row.bindings.some(b=>b.id === ref))
+          if (!item) throw new WorkbenchError('INVALID_INPUT','仅能停用已分配的技能。')
+          return item.name
+        })
         if (op.projectFolders) validateProjectFolders(op.projectFolders, i)
         validateFolderRef(op.folderId, op.folderName, i)
 
@@ -713,7 +720,7 @@ export class BotConversationalSetupService {
         normalizedOps.push({
           ...op,
           ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
-          ...(resolvedEnableSkills ? { enableSkills: resolvedEnableSkills } : {}),
+          ...(resolvedEnableSkills ? { enableSkills: resolvedEnableSkills, skillVersions: skillVersions(resolvedEnableSkills), manualSkills: resolvedEnableSkills.filter(id=>discoveredSkills.get(id)?.manualOnly) } : {}),
           ...(resolvedDisableSkills ? { disableSkills: resolvedDisableSkills } : {}),
         })
         continue
@@ -1080,10 +1087,18 @@ export class BotConversationalSetupService {
     }
 
     const checkouts = new Map<string, ModelRow>()
+    const unavailable = new Map<string, ModelRow>()
     for (const op of dryRun.operations) {
-      if (op.kind === 'create_channel' && op.mainProjectId) {
-        if (!this.checkout) throw new WorkbenchError('CONFLICT','无法核对频道主工程。',409)
-        checkouts.set(op.mainProjectId, await this.checkout(op.mainProjectId))
+      // A member's skillProjectId is a channel scope, never permission to bind a solo topic.
+      const pid = op.kind === 'create_channel' ? op.mainProjectId : op.kind === 'create_assistant' ? op.projectBindingId : null
+      if (!pid || checkouts.has(pid)) continue
+      try {
+        if (!this.checkout) throw new WorkbenchError('CONFLICT', '无法核对绑定工程。', 409)
+        checkouts.set(pid, await this.checkout(pid))
+      } catch (cause) {
+        if (op.kind === 'create_channel') throw cause
+        unavailable.set(pid, { id: pid, name: this.workbench.project(pid).name ?? pid,
+          reason: cause instanceof WorkbenchError ? cause.message : '绑定项目当前无法核对。' })
       }
     }
     if (cardChanged() || this.loadCatalog().version !== catalog.version) {
@@ -1129,7 +1144,7 @@ export class BotConversationalSetupService {
     const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = []
     const createdFolderIdsByName = new Map<string, string>()
     const createdAssistantIdsByName = new Map<string, string>()
-    const discoveredSkills = this.discoverVisibleSkillsMap(actor.allowedProjectIds)
+    const discoveredSkills = this.discoverVisibleSkillsMap(actor.allowedProjectIds,this.skillTargets(dryRun.operations))
     const appliedEntities: AppliedSetupEntity[] = []
     const affectedAssistantIds = new Set<string>()
     const channelMemberUpdates = new Map<string, { removed: Set<string>, defaultChanged: boolean }>()
@@ -1165,6 +1180,10 @@ export class BotConversationalSetupService {
         const rt = op.runtime
         if (!rt) throw new WorkbenchError('INVALID_INPUT', '新助手缺少 Agent 设置，请重新生成提案。', 400)
         const conv = freshConversation(aid, '新话题', rt)
+        if (op.projectBindingId) {
+          conv.checkout = checkouts.get(op.projectBindingId) ?? null
+          if (!conv.checkout) conv.unavailableProject = unavailable.get(op.projectBindingId)
+        }
         conv.guiControl = deriveDefaultConversationGuiControlConfig(defaultAssistantGuiControlConfig())
         const convId = String(conv.id)
         if (op.suggestedPrompts && op.suggestedPrompts.length > 0) {
@@ -1175,17 +1194,14 @@ export class BotConversationalSetupService {
         }
         records.push({ kind: BOT_CONVERSATION_KIND, id: convId, payload: conv })
 
-        const skillsRecord: Record<string, { name: string, fingerprint: string, enabled: boolean }> = {}
-        let needsGlobalSkills = false
-        let needsBundleSkills = Boolean(op.includeBundleSkills)
-        for (const sid of op.skills ?? []) {
-          const meta = discoveredSkills.get(sid)
-          if (meta) {
-            skillsRecord[meta.id] = { name: meta.name, fingerprint: meta.fingerprint, enabled: true }
-            if (meta.source === 'user') needsGlobalSkills = true
-            if (meta.source === 'CLI Bundle') needsBundleSkills = true
-          }
+        const group = emptyComposition()
+        const scope = op.projectBindingId ?? op.skillProjectId ?? null
+        for (const sid of op.skills) {
+          const row = discoveredSkills.get(sid)
+          if (!row || op.skillVersions?.[sid] !== row.fingerprint) throw new WorkbenchError('CONFLICT','技能来源已变化，请重新预览。',409)
+          bindSkill(group,row.name,scope,row,true,op.scenarioId ? 'template' : 'user')
         }
+        for (const name of op.pendingSkills ?? []) bindSkill(group,name,scope,undefined,true,'template')
         // FR-03.2 / FR-25 Guardrail: ALL project folders preset via conversational proposal MUST land as review=true (待核对关闭)!
         const foldersRecord: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }> = {}
         for (const rule of op.projectFolders ?? []) {
@@ -1209,9 +1225,8 @@ export class BotConversationalSetupService {
             guiControl: defaultAssistantGuiControlConfig(),
             permission: op.scenarioId === 'channel-coordinator' ? 'readOnly' : op.permission ?? 'readOnly',
             ...(op.projectBindingId ? { projectBinding: { enabled: true, projectId: op.projectBindingId } } : {}),
-            includeGlobalSkills: needsGlobalSkills,
-            includeBundleSkills: needsBundleSkills,
-            skills: skillsRecord,
+            includeGlobalSkills: false, includeBundleSkills: false,
+            skillComposition: group, skills: legacyChoices(group),
             folders: foldersRecord,
           },
         })
@@ -1282,26 +1297,18 @@ export class BotConversationalSetupService {
         const switchingToReview = op.profile === 'review' && String(existingSettings.profile ?? 'custom') !== 'review'
         const targetPerm = switchingToReview ? 'readOnly' : (op.permission ?? (op.profile === 'review' ? 'readOnly' : undefined))
         if (targetPerm !== undefined && targetPerm !== nextOpts.permission) { nextOpts.permission = targetPerm; optsChanged = true }
-        if (op.enableSkills?.length) {
-          for (const sid of op.enableSkills) {
-            const meta = discoveredSkills.get(sid)
-            if (meta) {
-              nextOpts.skills[meta.id] = { name: meta.name, fingerprint: meta.fingerprint, enabled: true }
-              if (meta.source === 'user') nextOpts.includeGlobalSkills = true
-              optsChanged = true
-              requireNewChatHint = true
-            }
+        if (op.enableSkills?.length || op.disableSkills?.length) {
+          const group = compositionFor(nextOpts,String(existingSettings.profile ?? 'custom'))
+          for (const sid of op.enableSkills ?? []) {
+            const row = discoveredSkills.get(sid)
+            if (!row || op.skillVersions?.[sid] !== row.fingerprint) throw new WorkbenchError('CONFLICT','技能版本已变化。',409)
+            bindSkill(group,row.name,nextOpts.projectBinding.projectId,row,true)
           }
-        }
-        if (op.disableSkills?.length) {
-          for (const sid of op.disableSkills) {
-            const choice = nextOpts.skills[sid] ?? discoveredSkills.get(sid)
-            if (choice) {
-              nextOpts.skills[sid] = { name: choice.name, fingerprint: choice.fingerprint, enabled: false }
-              optsChanged = true
-              requireNewChatHint = true
-            }
-          }
+          for (const item of group.items) if (op.disableSkills?.includes(item.name)) item.enabled = false
+          group.revision++
+          nextOpts.skillComposition = group
+          nextOpts.skills = legacyChoices(group)
+          optsChanged = true
         }
         if (op.projectFolders?.length) {
           for (const rule of op.projectFolders) {
@@ -1723,7 +1730,7 @@ export class BotConversationalSetupService {
     targetId: string,
     beforeObject: ModelRow,
     beforeOptions: ReturnType<typeof parseBotAssistantOptions> | undefined,
-    source: 'manual' | 'proposal' | 'rollback',
+    source: 'manual' | 'proposal' | 'rollback' | 'migration',
     summary: string,
   ): Array<{ kind: string, id: string, payload: ModelRow | null }> {
     const nowMs = Date.now()
@@ -1770,6 +1777,7 @@ export class BotConversationalSetupService {
                 includeGlobalSkills: beforeOptions.includeGlobalSkills,
                 includeBundleSkills: beforeOptions.includeBundleSkills,
                 skills: structuredClone(beforeOptions.skills),
+                skillComposition: structuredClone(beforeOptions.skillComposition),
                 folders: structuredClone(beforeOptions.folders),
                 guiControl: structuredClone(beforeOptions.guiControl),
               },
@@ -1931,10 +1939,11 @@ export class BotConversationalSetupService {
           }
         }
       }
-      const discovered = this.discoverVisibleSkillsMap(actor.allowedProjectIds)
+      const restoreGroup = readComposition(snapOpts.skillComposition) ?? normalizeHistory(this.workbench,this.bundleProfiles?.cachedCatalogSync(),targetId,parseBotAssistantOptions(snapOpts),snap.snapshot.settings,undefined,false)
+      const discovered = this.discoverVisibleSkillsMap(actor.allowedProjectIds,new Set(restoreGroup.items.flatMap(item=>item.bindings.flatMap(b=>b.scope?[b.scope]:[]))))
       for (const [sid, choice] of Object.entries(snapOpts.skills)) {
         if (!choice.enabled) continue
-        const found = discovered.get(sid)
+        const found = sid.startsWith('snapshot/') ? resolveComposition(this.workbench,restoreGroup,snapOpts.projectBinding?.projectId ?? null,[]).find(s=>s.id===sid && s.available) : discovered.get(sid)
         if (!found) {
           warnings.push(`技能「${sid}」当前未发现，将保留分配记录并标为「不可用待核对」（不静默换源）。`)
         } else if (found.fingerprint !== choice.fingerprint) {
@@ -2106,7 +2115,10 @@ export class BotConversationalSetupService {
           if (!visibleProjectIds.has(pid)) continue // Never restore revoked/unregistered project!
           nextFolders[pid] = structuredClone(rule)
         }
-        if (JSON.stringify(snapOpts.skills) !== JSON.stringify(curOpts.skills) || guiChanged) {
+        const restored = readComposition(snapOpts.skillComposition) ??
+          normalizeHistory(this.workbench,this.bundleProfiles?.cachedCatalogSync(),targetId,parseBotAssistantOptions(snapOpts),preview.snapshot.snapshot.settings)
+        restored.revision = (curOpts.skillComposition?.revision ?? 0) + 1
+        if (JSON.stringify(restored.items) !== JSON.stringify(curOpts.skillComposition?.items) || guiChanged) {
           requireNewChatHint = true
         }
         records.push({
@@ -2118,9 +2130,9 @@ export class BotConversationalSetupService {
             permission: snapOpts.permission,
             ...(snapOpts.projectBinding && (!snapOpts.projectBinding.projectId ||
               visibleProjectIds.has(snapOpts.projectBinding.projectId)) ? { projectBinding: snapOpts.projectBinding } : {}),
-            includeGlobalSkills: snapOpts.includeGlobalSkills,
-            ...(snapOpts.includeBundleSkills !== undefined ? { includeBundleSkills: snapOpts.includeBundleSkills } : {}),
-            skills: structuredClone(snapOpts.skills),
+            includeGlobalSkills: false, includeBundleSkills: false,
+            skillComposition: restored,
+            skills: legacyChoices(restored),
             folders: nextFolders,
             guiControl: structuredClone(snapGui),
           },

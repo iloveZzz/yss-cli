@@ -16,6 +16,7 @@ const props = defineProps<{
   nextRound?: boolean
   references: BotComposerReference[]
   assistants: Assistant[]
+  manageSkills?: boolean
   skills: BotSkill[]
   channel: boolean
   disabled: boolean
@@ -27,6 +28,7 @@ const emit = defineEmits<{
   text: [string]
   references: [text: string, references: BotComposerReference[]]
   recipient: [text: string, id: string]
+  manageSkills: []
   skillsOpen: []
   pasteFiles: [File[]]
   send: []
@@ -77,7 +79,7 @@ const candidates = computed<Candidate[]>(() => {
     ? props.skills.map(skill => ({
         reference: { kind: 'skill', id: skill.id, name: skill.name.slice(0, 240), fingerprint: skill.fingerprint },
         description: skill.description,
-        source: (skill.source === 'user' ? '全局' : skill.source) + (skill.manualOnly ? ' · 手动调用' : ''),
+        source: skill.source + (skill.manualOnly ? ' · 手动调用' : ''),
       }))
     : props.assistants.map(assistant => ({
         reference: { kind: 'assistant', id: assistant.id, name: assistant.settings.name },
@@ -249,7 +251,8 @@ function handlePaste(event: ClipboardEvent) {
       <header class="bot-picker-header">
         <span>{{ label }}<template v-if="isMention && history"> · 输入关键词筛选（{{ historyRefs.length }}/3 项，共 12 KiB）</template>
           <template v-if="isMention && source === 'ignore_memory'"> · 仅对下一次发送生效，届时重建上下文</template></span>
-        <span v-if="!status">{{ candidates.length }}</span>
+        <button v-if="manageSkills && trigger?.character === '$'" type="button" class="text-primary" @mousedown.prevent @click="emit('manageSkills')">＋ 添加技能</button>
+        <span v-else-if="!status">{{ candidates.length }}</span>
       </header>
       <p v-if="status" class="bot-picker-status" role="status">{{ status }}</p>
       <ul v-else :id="popupId" role="listbox" :aria-label="'选择' + label" class="bot-picker-list">

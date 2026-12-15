@@ -1231,7 +1231,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
             type: 'object',
             properties: {
               skillId: { type: 'string', description: '技能索引中提供的带命名空间技能标识' },
-              reference: { type: 'string', description: '正文声明的相对路径，例如 references/ingest.md。随包示例仅支持 references/example.md。' },
+              reference: { type: 'string', description: '正文声明的相对路径，例如 references/ingest.md。仅可读取该技能当前绑定来源中已校验的文档。' },
             },
             required: ['skillId'],
           },

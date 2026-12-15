@@ -16,6 +16,8 @@ import {
 import type { ModelRow } from '../../../../store.js'
 import { personalForTurn } from '../../domain/memory-policy.js'
 import { recallTopics } from '../../domain/memory-recall.js'
+import { readComposition } from '../../domain/skill-composition.js'
+import { matchesBundleVersion } from '../../infrastructure/bot-skill-source.js'
 import { parseBundleSkillId } from '../../domain/bundle-profiles-port.js'
 import { BOT_HOME_SELECTION_KIND } from '../../infrastructure/home-workspace-repository.js'
 import {
@@ -448,31 +450,33 @@ export async function resolveTurnContext(
   const skillReferences = pickedReferences.filter(
     (item): item is { kind: 'skill', id: string, name: string, fingerprint: string } => item.kind === 'skill',
   )
-  if ((options.includeBundleSkills || Object.keys(options.skills).some(id => id.startsWith('bundle:'))) && ctx.bundleProfiles) {
+  const channelGroup = readComposition(channelSettings?.skillComposition)
+  const independent = channelGroup?.mode === 'independent'
+  const selectedOptions = independent ? { ...options, skillComposition: channelGroup } : options
+  if (ctx.bundleProfiles) {
     await ctx.bundleProfiles.ensureCatalog().catch(() => null)
   }
-  const bundleCatalog = ctx.bundleProfiles?.cachedCatalogSync() ?? null
   const loadRoundSkills = () => !boundProjectId && (channel || input.matterId) ? [] : discoverAssistantSkillsWithContent(
     ctx.workbench,
-    options,
+    selectedOptions,
     boundProjectId,
     folderScope?.mode === 'blocked' ? null : checkoutRoot,
-    profile,
+    independent ? 'custom' : profile,
     folderScope,
     skillReferences.length > 0,
     undefined,
-    bundleCatalog,
+    ctx.bundleProfiles?.cachedCatalogSync() ?? null,
   )
   const discoveredSkills = loadRoundSkills()
   const enabledSkills = discoveredSkills.filter(skill => skill.available && skill.enabled)
-  const selectedSkills = skillReferences.map(ref => resolveSelectedSkill(ref, discoveredSkills))
+  const selectedSkills = [...new Map(skillReferences.map(ref => [ref.id, resolveSelectedSkill(ref, discoveredSkills)])).values()]
   if (ctx.bundleProfiles) {
     for (const skill of selectedSkills) {
       if (!skill.content && skill.id.startsWith('bundle:')) {
         const parsed = parseBundleSkillId(skill.id)
         if (!parsed) continue
         const payload = await ctx.bundleProfiles.readBundleSkill(parsed.profile, parsed.skill).catch(() => null)
-        if (!payload || payload.fingerprint !== skill.fingerprint) {
+        if (!payload || !matchesBundleVersion(skill, payload)) {
           throw new WorkbenchError('CONFLICT', `CLI 随包技能「${skill.name}」摘要已变化或不可用，请重新核对后发送。`, 409)
         }
         skill.content = payload.content

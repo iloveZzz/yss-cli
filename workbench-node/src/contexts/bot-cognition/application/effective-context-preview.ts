@@ -40,7 +40,7 @@ export function assembleEffectiveContextPreview(input: {
   const { workbench, memoryFacts, bundleCatalog, assistantId, settings, options, allowedProjectIds } = input
   const projectId = options.projectBinding.projectId
   const bindingIssue = { kind: 'assistantProjectBinding' }
-  const allowNoProject = !projectId && (options.includeBundleSkills || hasEnabledBundleSkill(options))
+  const allowNoProject = !projectId && (!!options.skillComposition || hasEnabledBundleSkill(options))
   if (!projectId && !allowNoProject) {
     throw new WorkbenchError('CONFLICT', '助手尚未绑定项目，无法生成预览。', 409, bindingIssue)
   }
@@ -131,7 +131,7 @@ export function assembleEffectiveContextPreview(input: {
     ...(options.permission === 'requestEdit' ? ['首次实际写入时由工作台请求本轮确认。'] : []),
   ]
   if (!projectId || !projectName || !folderScope) {
-    boundaries.push('当前助手未绑定本地工程（采用 CLI Bundle 随包技能）：无法读写本地工程文件，仅可只读查阅已启用的随包 CLI Bundle 或全局技能。')
+    boundaries.push('未绑定本地工程时无法读写工程文件。仅可使用未绑定范围内已选定的 CLI 技能和导入副本。')
   } else if (options.folders[projectId]?.review) {
     boundaries.push(`对工程「${projectName}」的目录范围当前处于「待核对关闭」状态，工程文件访问已关闭，绝不自动回退工程默认范围。`)
   } else if (folderScope.mode === 'blocked') {

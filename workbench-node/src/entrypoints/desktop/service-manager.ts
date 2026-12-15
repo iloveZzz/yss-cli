@@ -131,13 +131,13 @@ export class DesktopServiceManager {
     }
   }
 
-  async allowLaunch(selection: Selection) {
+  async allowLaunch(selection: Selection, check = connect) {
     let canonical = selection.directory
     try { canonical = dataDirectory(canonical) } catch (error) { if (!missing(error)) throw error }
     selection.directory = canonical
     const prefs = this.read(canonical)
     if (!prefs?.stopped && !prefs?.pending) return true
-    if (await connect(selection.directory)) return true
+    if (await check(selection.directory)) return true
     const state = prefs.pending ? '上次停服结果待核实。重新启动后只核对原记录。' : '本次服务已停止，配对和登录偏好保留。'
     const response = await dialog.showMessageBox({ type: 'question', message: state,
       detail: '手动启动不会重派中断任务。', buttons: ['取消', '手动启动服务'], defaultId: 0, cancelId: 0 })

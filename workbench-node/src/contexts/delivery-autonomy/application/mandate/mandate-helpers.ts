@@ -100,7 +100,8 @@ export interface MandateCognitionPorts {
     root: string,
     options: DeliveryAssistantOptions,
     projectPathAllowed?: (relPath: string) => boolean,
-  ) => DeliverySkillDescriptor[]
+  ) => Promise<DeliverySkillDescriptor[]>
+  readonly freezeSkill?: (row: DeliverySkillDescriptor,root:string)=>Promise<{content:string,referenceContents:Record<string,string>,referenceDigests?:Record<string,string>}>
   readonly createScopedReadOnlyTools?: (config: {
     sessionKey: string
     workbench: Workbench
@@ -280,36 +281,36 @@ export async function assertCapabilitiesReady(ctx: MandateRuntimeContext, checkp
   }
 }
 
-export function captureLockedSkills(
+export async function captureLockedSkills(
   ctx: MandateRuntimeContext,
   assistantId: string,
   projectId: string,
   rootDir: string,
   readPaths: readonly string[],
   forbiddenDirs: readonly string[],
-): MandateLockedSkill[] {
+): Promise<MandateLockedSkill[]> {
   const cognition = ctx.deps.cognition
   if (!cognition?.discoverDeliverySkills) return []
   const parseOpts = cognition.parseBotAssistantOptions ?? defaultParseAssistantOptions
   const rawOpts = parseOpts(ctx.findAssistantOptions(assistantId))
-  return cognition.discoverDeliverySkills(
+  const effective = await cognition.discoverDeliverySkills(
     ctx.workbench,
     assistantId,
     projectId,
     rootDir,
     rawOpts,
     path => pathCoveredBy(path, readPaths) && !pathHitsForbidden(path, forbiddenDirs),
-  ).map(s => ({
+  )
+  return Promise.all(effective.map(async s => ({
     id: s.id,
     name: s.name,
     description: s.description,
     source: s.source,
     projectId: s.projectId,
     relPath: s.relPath,
-    ...(s.absPath ? { absPath: s.absPath } : {}),
     fingerprint: s.fingerprint,
-    content: s.content,
-  }))
+    ...(cognition.freezeSkill ? await cognition.freezeSkill(s,rootDir) : {content:s.content}),
+  })))
 }
 
 export function resolveLockedVerifiers(

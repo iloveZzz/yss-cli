@@ -50,6 +50,7 @@ import { useBotCreation } from './hooks/useBotCreation'
 import { useBackgroundDelegations } from './hooks/useBackgroundDelegations'
 import { useBotOverviewState } from './hooks/useBotOverviewState'
 import AssistantFields from './components/AssistantFields.vue'
+import SkillCompositionPanel from './components/SkillCompositionPanel.vue'
 import AssistantConfiguration, { type AssistantSettingSection } from './components/AssistantConfiguration.vue'
 import { useMemoryDistill } from '@/hooks/useMemoryDistill'
 import type { PreferenceDraft } from './components/AssistantPreferences.vue'
@@ -732,6 +733,10 @@ async function handleConversationCardChanged() {
 }
 const preferenceDrafts = reactive<Record<string, PreferenceDraft>>({})
 const effectiveConfiguration = shallowRef<BotConfiguration>()
+const skillProjectId = computed(() => {
+  if (!channelOwner.value) return conv.value?.checkout?.projectId
+  return effectiveChannelProject.value === 'no_project' ? undefined : effectiveChannelProject.value
+})
 const configurationError = shallowRef('')
 const configurationRevision = shallowRef(0)
 const needsProject = computed(() => {
@@ -799,7 +804,7 @@ const accessSummary = computed(() => {
 const channelDrafts = reactive<Record<string, ChannelSettings>>({})
 const creation = useBotCreation()
 const { assistantForm, channelForm, active: creationKind, receipt: creationReceipt, nested: nestedCreation,
-  busy: creationBusy, error: creationError, sourceId: creationSource } = creation
+  busy: creationBusy, error: creationError, sourceId: creationSource, profilePreview, previewError: profilePreviewError } = creation
 const copyPreview = shallowRef<BotConfiguration>()
 const copyError = shallowRef('')
 const copyRefresh = shallowRef(0)
@@ -1286,14 +1291,14 @@ watch([profileOwner, channelOwner], ([bot, channel]) => {
   }
 }, { immediate: true })
 // Compare the inputs to each check by value. Saving a draft replaces the conversation snapshot.
-watch([() => recipient.value?.id, () => recipient.value?.version, () => conv.value?.checkout?.projectId,
-  () => !!channelOwner.value, () => view.value?.rounds.at(-1)?.status, () => configurationRevision.value], ([assistant, , project, channel], _, cleanup) => {
+watch([() => recipient.value?.id, () => recipient.value?.version, skillProjectId,
+  () => channelOwner.value?.id, () => view.value?.rounds.at(-1)?.status, () => configurationRevision.value, () => channelOwner.value?.version], ([assistant, , project, channel], _, cleanup) => {
   effectiveConfiguration.value = undefined
   configurationError.value = ''
   if (!assistant) return
   const controller = new AbortController()
   cleanup(() => controller.abort())
-  void getBotConfiguration(assistant, project, undefined, controller.signal, channel, true)
+  void getBotConfiguration(assistant, project, undefined, controller.signal, !!channel, true, channel)
     .then(value => { if (!controller.signal.aborted) effectiveConfiguration.value = value })
     .catch(cause => { if (!controller.signal.aborted) configurationError.value = errorMessage(cause) })
 }, { immediate: true })
@@ -2033,7 +2038,7 @@ watch([scopeProject, scopeOpen, recipient, configurationRevision, scopeRefresh],
   const controller = new AbortController()
   cleanup(() => controller.abort())
   scopeConfigBusy.value = true
-  void getBotConfiguration(bot.id, id || undefined, undefined, controller.signal, !!channelOwner.value)
+  void getBotConfiguration(bot.id, id || undefined, undefined, controller.signal, !!channelOwner.value, false, channelOwner.value?.id)
     .then(data => { if (!controller.signal.aborted) scopeConfiguration.value = data })
     .catch(cause => { if (!controller.signal.aborted) scopeConfigError.value = errorMessage(cause) })
     .finally(() => { if (!controller.signal.aborted) scopeConfigBusy.value = false })
@@ -2695,6 +2700,16 @@ watch(() => matters.items.map(row => row.version + ':' + row.id).join(','), (nex
   const recorded = matters.items.flatMap(row => row.rounds).filter(round => !round.delegationId)
   if (recorded.some(round => !view.value?.rounds.some(job => job.id === round.jobId))) void state.open(selected.value)
 })
+const channelSkillsOpen = shallowRef(false)
+function openSkillSettings() {
+  if (channelOwner.value) {
+    showChannelSettings()
+    channelSkillsOpen.value = true
+  } else {
+    toggleSettingsPane(true)
+    assistantSection.value = 'skills'
+  }
+}
 function showChannelSettings() {
   hideMatterPane.value = true
   toggleSettingsPane(true)
@@ -2846,7 +2861,15 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </AssistantConfiguration>
     <div v-else-if="channelOwner && channelDrafts[channelOwner.id] && catalog" :key="channelOwner.id" class="bot-channel-settings">
       <div v-scroll-edges class="bot-channel-scroll scroll-fade-y">
-        <form id="bot-channel-settings-form" @submit.prevent="saveSettings()">
+        <Collapsible v-if="recipient" v-model:open="channelSkillsOpen" class="bot-channel-extra">
+          <CollapsibleTrigger as-child><Button type="button" variant="ghost" class="bot-channel-disclosure">技能组合<ChevronDown aria-hidden="true" /></Button></CollapsibleTrigger>
+          <CollapsibleContent>
+            <SkillCompositionPanel :key="channelOwner.id + recipient.id" :assistant-id="recipient.id" :channel-id="channelOwner.id"
+              :projects="catalog.projects" :current-project="skillProjectId" :read-only="dshReadOnlyView"
+              @changed="refreshConfiguration(); state.refreshCatalog()" />
+          </CollapsibleContent>
+        </Collapsible>
+        <form id="bot-channel-settings-form"  @submit.prevent="saveSettings()">
           <ChannelFields v-model="channelDrafts[channelOwner.id]!" :projects="catalog.projects" :assistants="catalog.catalog.assistants" />
         </form>
         <Collapsible class="bot-channel-extra">
@@ -3816,7 +3839,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               :disabled="isInvalidatedSession || dshReadOnlyView || Boolean(optimisticRound) || (Boolean(channelOwner) && !!matters.currentId && !matters.current)"
               :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : matters.current?.takenOver ? '输入要手动办理的一步，发送后保持接管…' : matters.current ? '跟进当前事项…' : referenceConversationId ? '发送任务，@ 引用历史或忽略记忆，$ 选择技能…' : '向助手发送任务，可粘贴或拖入图片…')"
               @text="state.changeDraft($event)" @references="(text, composerReferences) => state.changeTaskDetails({ text, composerReferences })"
-              @recipient="(text, id) => selectAssistant(id, text)" @skills-open="configurationRevision++"
+              @recipient="(text, id) => selectAssistant(id, text)" @skills-open="configurationRevision++" :manage-skills="!dshReadOnlyView" @manage-skills="openSkillSettings"
               @paste-files="handleAddImageFiles" @send="send" />
             <input
               ref="imageFileInput"
@@ -4170,7 +4193,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <template v-else-if="form === 'assistant'">
           <div v-if="creationSource" class="bot-scope-facts">
             <p>{{ catalog?.catalog.assistants.find(bot => bot.id === creationSource)?.settings.name }} · {{ copyError || (copyPreview ? '核对复用配置' : '正在读取配置…') }}</p>
-            <p v-if="copyPreview">{{ botPermissionLabels[copyPreview.options.permission] }} · {{ copyPreview.skills.filter(skill => skill.enabled).map(skill => skill.name).join('、') || '暂未发现技能' }}</p>
+            <p v-if="copyPreview">{{ botPermissionLabels[copyPreview.options.permission] }} · {{ copyPreview.skills.filter(skill => skill.assigned).map(skill => skill.name).join('、') || '暂未发现技能' }}</p>
             <template v-if="copyPreview && Object.keys(copyPreview.options.folders).length">
               <p>复制的目录限制需重新核对后生效。</p>
               <p v-for="(rule, project) in copyPreview.options.folders" :key="project" class="break-all">
@@ -4181,6 +4204,16 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </div>
           <AssistantFields v-model="assistantForm" draft-tools :occupied="occupiedAvatars"
             :pending="creationBusy || !!creationReceipt" />
+          <div v-if="!creationSource && assistantForm.profile !== 'custom'" class="bot-scope-facts">
+            <details v-if="profilePreview">
+              <summary class="cursor-pointer">初始技能 {{ profilePreview.items.length }} 项 · 未绑定工程</summary>
+              <p v-for="item in profilePreview.items" :key="item.name" class="break-all">
+                {{ item.name }} · {{ item.id ? 'CLI 内置 · ' + item.fingerprint?.slice(0,8) + (item.manualOnly ? ' · 仅手动' : ' · 自动') : '待指定' }}
+              </p>
+            </details>
+            <p v-else-if="profilePreviewError">{{ profilePreviewError }} <Button type="button" size="sm" variant="link" @click="creation.refreshProfile">重试</Button></p>
+            <p v-else>正在核对初始技能…</p>
+          </div>
           <p v-if="!creationSource && assistantForm.runtime.host === 'opencode' && assistantForm.profile !== 'review'" class="muted text-xs">
             默认「完全访问」。绑定工程后，允许目录内的普通文件可直接读写，无需确认。
           </p>

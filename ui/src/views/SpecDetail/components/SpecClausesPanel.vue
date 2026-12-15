@@ -12,6 +12,8 @@ import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingRegion from '@/components/LoadingRegion.vue'
+import { useFrReading } from '../hooks/useFrReading'
+import { frAcceptance, frStatuses } from '../hooks/frAcceptance'
 import SpecClauseDetail from './SpecClauseDetail.vue'
 import { ChevronRight, Info, RefreshCw, Search, ShieldAlert, X } from '@lucide/vue'
 import { dateLabel, dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
@@ -83,13 +85,19 @@ const viewMode = computed<'fr' | 'ac'>({
   },
   set: (v) => {
     if (v === viewMode.value) return
-    selectedClauseId.value = ''
-    patchQuery({
+    if (v === 'fr' && returnRule.value) {
+      router.back()
+      return
+    }
+    const query = {
+      ...route.query,
       cView: v === 'fr' ? undefined : v,
       cBucket: undefined,
-      cFilter: quickFilter.value === 'drift' ? 'drift' : undefined,
+      cFilter: hasDriftFilter.value ? 'drift' : undefined,
       clause: undefined,
-    })
+    }
+    if (v === 'ac') void router.push({ query })
+    else void router.replace({ query })
   },
 })
 
@@ -204,30 +212,51 @@ const hasZeroAcBuckets = computed(() => AC_STATUS_BUCKETS.some(bucket =>
 const acMapById = computed(() => new Map((data.value?.acs ?? []).map(ac => [ac.id, ac])))
 const frMapById = computed(() => new Map((data.value?.frs ?? []).map(fr => [fr.id, fr])))
 
-const filteredFrs = computed<ProjectedFrClause[]>(() => {
-  if (!data.value) return []
-  const q = searchText.value.trim().toLowerCase()
-  const focusSet = isMultiClauseFilter.value ? new Set(focusedClauseIds.value) : null
-  return data.value.frs.filter(fr => {
-    if (focusSet && !focusSet.has(fr.id) && !fr.acRefs.some(acId => focusSet.has(acId))) {
-      return false
-    }
-    if (quickFilter.value === 'uncovered' && fr.covered) return false
-    if (quickFilter.value === 'pendingOq' && fr.pendingOqs.length === 0) return false
-    if (quickFilter.value === 'drift') {
-      const hasDriftAc = fr.unadoptedAddedCount > 0 || fr.acRefs.some(id => {
-        const ac = acMapById.value.get(id)
-        return ac && ac.driftState !== 'none'
-      })
-      if (!hasDriftAc) return false
-    }
-    if (q) {
-      const hay = `${fr.id} ${fr.title} ${fr.summary} ${fr.acRefs.join(' ')} ${fr.sectionHeading}`.toLowerCase()
-      if (!hay.includes(q)) return false
-    }
-    return true
-  })
+const showMoreFr = shallowRef(false)
+const frFilters = computed(() => {
+  const raw = route.query.cFilter
+  const keys = new Set(typeof raw === 'string' ? raw.split(',') : [])
+  return new Set(['uncovered', 'pendingOq', 'drift', ...frStatuses.map(s => s.id)].filter(key => keys.has(key)))
 })
+const hasDriftFilter = computed(() => viewMode.value === 'fr' ? frFilters.value.has('drift') : quickFilter.value === 'drift')
+const acceptanceByFr = computed(() => new Map(data.value?.frs.map(fr => [fr.id, frAcceptance(fr, acMapById.value)])))
+const selectedFrStates = computed(() => frStatuses.map(s => s.id).filter(id => frFilters.value.has(id)))
+const noSource = computed(() => data.value?.authoritySource === 'none')
+const conditions = computed(() => [
+  { id: 'uncovered', label: '无 AC 覆盖', tone: 'danger', test: (fr: ProjectedFrClause) => !fr.covered },
+  { id: 'pendingOq', label: '受 OQ 影响', tone: 'warning', test: (fr: ProjectedFrClause) => fr.pendingOqs.length > 0 },
+  { id: 'drift', label: '版本差异', tone: 'warning', test: (fr: ProjectedFrClause) =>
+    fr.unadoptedAddedCount > 0 || fr.acRefs.some(id => (acMapById.value.get(id)?.driftState ?? 'none') !== 'none') },
+].filter(condition => condition.id !== 'drift' || data.value?.hasDrift || frFilters.value.has('drift')))
+
+// 每个筛选项的数量忽略自身条件，保留搜索、定位和其余维度。一个 FR 在每项中只计一次。
+const frResults = computed(() => {
+  const q = searchText.value.trim().toLowerCase()
+  const focus = isMultiClauseFilter.value ? new Set(focusedClauseIds.value) : null
+  const flags = conditions.value.map(condition => ({ ...condition, count: 0, selected: frFilters.value.has(condition.id) }))
+  const counts = new Map<string, number>()
+  const rows: ProjectedFrClause[] = []
+  let total = 0
+  for (const fr of data.value?.frs ?? []) {
+    if (focus && !focus.has(fr.id) && !fr.acRefs.some(id => focus.has(id))) continue
+    if (q && ![fr.id, fr.title, fr.summary, ...fr.acRefs, fr.sectionHeading].join(' ').toLowerCase().includes(q)) continue
+    const states = acceptanceByFr.value.get(fr.id)?.states
+    const matches = !selectedFrStates.value.length || selectedFrStates.value.some(id => states?.has(id))
+    const present = flags.filter(flag => flag.test(fr))
+    if (flags.some(flag => flag.selected && !present.includes(flag))) continue
+    total++
+    states?.forEach(id => counts.set(id, (counts.get(id) ?? 0) + 1))
+    if (matches) {
+      rows.push(fr)
+      for (const flag of present) flag.count++
+    }
+  }
+  return { rows, total, counts, flags }
+})
+const visibleFrChips = computed(() => frStatuses.map(status => ({
+  ...status, count: frResults.value.counts.get(status.id) ?? 0, selected: frFilters.value.has(status.id),
+})).filter(chip => chip.selected || showMoreFr.value || (chip.primary && chip.count > 0)))
+const filteredFrs = computed(() => frResults.value.rows)
 
 function requiresCheck(ac: ProjectedAcClause) {
   return !['passed', 'excluded', 'unadoptedAdded'].includes(ac.bucket)
@@ -256,6 +285,22 @@ const activeFr = computed<ProjectedFrClause | undefined>(() => {
   return filteredFrs.value.find(fr => fr.id === selectedClauseId.value) ?? filteredFrs.value[0]
 })
 
+const ruleId = computed(() => activeFr.value?.id ?? '')
+const { expanded, all, returnRule } = useFrReading(ruleId, listPane, detailPane, showMoreFr, selectedClauseId)
+const hits = computed(() => {
+  const fr = activeFr.value
+  if (!fr || !selectedFrStates.value.length) return []
+  const linked = acceptanceByFr.value.get(fr.id)?.linked
+  return fr.acRefs.filter(id => {
+    const state = linked?.get(id)
+    return state && selectedFrStates.value.includes(state)
+  })
+})
+function toggleAll() {
+  all.value = !all.value
+  if (!all.value && !hits.value.includes(expanded.value)) expanded.value = ''
+}
+
 const activeAc = computed<ProjectedAcClause | undefined>(() => {
   if (viewMode.value !== 'ac' || filteredAcs.value.length === 0) return undefined
   return filteredAcs.value.find(ac => ac.id === selectedClauseId.value) ?? filteredAcs.value[0]
@@ -266,7 +311,7 @@ const activeSelectedId = computed(() =>
 )
 
 const hasStructuredFilters = computed(() =>
-  Boolean(selectedAcBucket.value || quickFilter.value !== 'all' || isMultiClauseFilter.value),
+  Boolean(selectedAcBucket.value || (viewMode.value === 'fr' ? frFilters.value.size : quickFilter.value !== 'all') || isMultiClauseFilter.value),
 )
 const hasActiveFilters = computed(() => Boolean(searchText.value.trim()) || hasStructuredFilters.value)
 const resultCount = computed(() => viewMode.value === 'fr' ? filteredFrs.value.length : filteredAcs.value.length)
@@ -326,6 +371,10 @@ async function syncFocusFromQuery() {
     patchQuery({ cView: undefined })
     return
   }
+  if (isMultiClauseFilter.value && selectedClauseId.value && activeSelectedId.value === selectedClauseId.value) {
+    await scrollSelectedItemIntoView(selectedClauseId.value)
+    return
+  }
   if (selectedClauseId.value !== first) {
     selectedClauseId.value = first
   }
@@ -368,6 +417,7 @@ function handleListKeydown(event: KeyboardEvent) {
 }
 
 function clearFilters() {
+  showMoreFr.value = false
   searchText.value = ''
   selectedClauseId.value = ''
   patchQuery({ cQ: undefined, cBucket: undefined, cFilter: undefined, clause: undefined })
@@ -379,24 +429,29 @@ function selectBucketPill(bucket: AcStatusBucket | '') {
   patchQuery({
     cView: 'ac',
     cBucket: !bucket ? undefined : (bucketFilter.value === bucket ? undefined : bucket),
-    cFilter: quickFilter.value === 'drift' ? 'drift' : undefined,
+    cFilter: hasDriftFilter.value ? 'drift' : undefined,
     clause: undefined,
   })
 }
 
-function selectFrPill(kind: 'all' | 'uncovered' | 'pendingOq') {
+function selectFrPill(kind: string) {
   selectedClauseId.value = ''
-  patchQuery({
-    cScope: undefined,
-    cView: undefined,
-    cBucket: undefined,
-    cFilter: kind === 'all' ? undefined : (quickFilter.value === kind ? undefined : kind),
-    clause: undefined,
-  })
+  const next = new Set(frFilters.value)
+  if (kind === 'all') frStatuses.forEach(status => next.delete(status.id))
+  else if (next.has(kind)) next.delete(kind)
+  else next.add(kind)
+  patchQuery({ cFilter: [...next].join(',') || undefined, clause: isMultiClauseFilter.value ? focusedClauseQuery.value : undefined, cBucket: undefined })
+}
+
+function toggleDrift() {
+  quickFilter.value = hasDriftFilter.value ? 'all' : 'drift'
 }
 
 function jumpToClauseInOtherView(targetView: 'fr' | 'ac', id: string) {
-  selectedClauseId.value = id
+  if (targetView === 'fr' && returnRule.value === id) {
+    router.back()
+    return
+  }
   void router.push({
     query: {
       ...route.query,
@@ -594,6 +649,9 @@ defineExpose({ refresh, data })
                 AC 验收 <strong class="tabular-nums">{{ activeAcTotal }}</strong>
               </span>
 
+              <Button v-if="viewMode === 'ac' && returnRule" type="button" variant="outline" size="xs" @click="router.back()">
+                ← 返回 {{ returnRule }}
+              </Button>
               <div class="clauses-search">
                 <Search :size="14" class="search-icon" aria-hidden="true" />
                 <Input
@@ -678,42 +736,52 @@ defineExpose({ refresh, data })
               </div>
             </div>
 
-            <!-- 第 2 行：当前视角客观统计筛选胶囊（零下拉框重复） -->
-            <div class="controls-stats" role="group" :aria-label="viewMode === 'fr' ? 'FR 覆盖与 OQ 筛选' : 'AC 验收状态筛选'">
+            <div v-if="viewMode === 'fr'" class="controls-stats" role="group" aria-label="验收状态">
+              <strong class="filter-label">验收状态</strong>
+              <button type="button" class="stat-chip" :aria-pressed="!selectedFrStates.length" @click="selectFrPill('all')">
+                全部 <strong class="tabular-nums">{{ frResults.total }}</strong>
+              </button>
+              <button
+                v-for="chip in visibleFrChips"
+                :key="chip.id"
+                type="button"
+                class="stat-chip"
+                :class="`tone-${chip.count ? chip.tone : 'muted'}`"
+                :aria-pressed="chip.selected"
+                :disabled="!chip.selected && !chip.count"
+                title="可多选，匹配任一状态。每项按规则去重，同一规则可命中多项。"
+                @click="selectFrPill(chip.id)"
+              >
+                <span aria-hidden="true">{{ chip.symbol }}</span>
+                <span>{{ chip.label }}</span>
+                <strong class="tabular-nums">{{ chip.count }}</strong>
+              </button>
+              <button
+                type="button"
+                class="stat-more"
+                :aria-expanded="showMoreFr"
+                @click="showMoreFr = !showMoreFr"
+              >
+                <ChevronRight :size="12" class="stat-more-chevron" :class="{ open: showMoreFr }" aria-hidden="true" />
+                {{ showMoreFr ? '收起状态' : '更多状态' }}
+              </button>
+            </div>
+            <div class="controls-stats" role="group" :aria-label="viewMode === 'fr' ? '规则条件' : 'AC 验收状态筛选'">
               <template v-if="viewMode === 'fr'">
+                <strong class="filter-label">规则条件</strong>
                 <button
+                  v-for="flag in frResults.flags"
+                  :key="flag.id"
                   type="button"
                   class="stat-chip"
-                  :aria-pressed="quickFilter === 'all' && !isMultiClauseFilter"
-                  @click="selectFrPill('all')"
+                  :class="`tone-${flag.count ? flag.tone : 'muted'}`"
+                  :aria-pressed="flag.selected"
+                  :disabled="!flag.selected && !flag.count"
+                  @click="selectFrPill(flag.id)"
                 >
-                  <span>全部规则</span>
-                  <strong class="tabular-nums">{{ data.summary.frTotal }}</strong>
-                </button>
-                <button
-                  type="button"
-                  class="stat-chip"
-                  :class="data.summary.uncoveredFrCount > 0 ? 'tone-danger' : 'tone-muted'"
-                  :aria-pressed="quickFilter === 'uncovered'"
-                  @click="selectFrPill('uncovered')"
-                >
-                  <span aria-hidden="true">!</span>
-                  <span>无 AC 覆盖</span>
-                  <strong class="tabular-nums">{{ data.summary.uncoveredFrCount }}</strong>
-                </button>
-                <button
-                  type="button"
-                  class="stat-chip"
-                  :class="data.summary.pendingOqFrCount > 0 ? 'tone-warning' : 'tone-muted'"
-                  :aria-pressed="quickFilter === 'pendingOq'"
-                  @click="selectFrPill('pendingOq')"
-                >
-                  <span aria-hidden="true">?</span>
-                  <span>受 OQ 影响</span>
-                  <strong class="tabular-nums">{{ data.summary.pendingOqFrCount }}</strong>
+                  {{ flag.label }} <strong class="tabular-nums">{{ flag.count }}</strong>
                 </button>
               </template>
-
               <template v-else-if="activeBucketCounts">
                 <button
                   type="button"
@@ -760,11 +828,11 @@ defineExpose({ refresh, data })
               </template>
 
               <button
-                v-if="data.hasDrift"
+                v-if="viewMode === 'ac' && data.hasDrift"
                 type="button"
                 class="stat-chip tone-warning"
-                :aria-pressed="quickFilter === 'drift'"
-                @click="quickFilter = quickFilter === 'drift' ? 'all' : 'drift'"
+                :aria-pressed="hasDriftFilter"
+                @click="toggleDrift"
               >
                 仅看版本差异
               </button>
@@ -829,16 +897,30 @@ defineExpose({ refresh, data })
                       <span class="item-title"><MarkdownReading mode="summary" :source="fr.title === fr.id ? fr.summary : fr.title" /></span>
                     </div>
                     <div class="item-line-2">
-                      <Badge variant="outline" class="item-status-badge" :class="`tone-${FR_SUMMARY_META[fr.summaryState].tone}`">
-                        <span aria-hidden="true">{{ FR_SUMMARY_META[fr.summaryState].symbol }}</span>
-                        {{ FR_SUMMARY_META[fr.summaryState].label }}
-                        <template v-if="frRatioText(fr)"> {{ frRatioText(fr) }}</template>
-                      </Badge>
+                      <div v-if="!noSource || fr.summaryState !== 'noEvidenceSource'" class="item-status-group">
+                        <Badge variant="outline" class="item-status-badge" :class="`tone-${FR_SUMMARY_META[fr.summaryState].tone}`">
+                          <span aria-hidden="true">{{ FR_SUMMARY_META[fr.summaryState].symbol }}</span>
+                          {{ FR_SUMMARY_META[fr.summaryState].label }}
+                          {{ acceptanceByFr.get(fr.id)?.mainCount }}
+                        </Badge>
+                        <Badge
+                          v-for="issue in acceptanceByFr.get(fr.id)?.extra"
+                          :key="issue.id"
+                          variant="outline"
+                          class="item-status-badge"
+                          :class="`tone-${issue.tone}`"
+                        >
+                          {{ issue.shortLabel }} {{ issue.count }}
+                        </Badge>
+                      </div>
                       <div class="item-counts">
-                        <span v-if="fr.acRefs.length > 0" class="count-tag tabular-nums">
+                        <span v-if="frRatioText(fr)" class="count-tag tabular-nums" :title="`关联 AC 共 ${fr.acRefs.length} 条`">
+                          必验通过 {{ frRatioText(fr) }}
+                        </span>
+                        <span v-else-if="fr.acRefs.length > 0" class="count-tag tabular-nums">
                           AC {{ fr.acRefs.length }}
                         </span>
-                        <span v-else class="count-tag tone-danger">! 无覆盖</span>
+
                         <span
                           v-if="fr.pendingOqs.length > 0"
                           class="count-tag count-tag-oq tabular-nums"
@@ -855,6 +937,12 @@ defineExpose({ refresh, data })
                       mode="fr"
                       inline
                       :fr="fr"
+                      :hits="hits"
+                      :no-source="noSource"
+                      :show-all="all"
+                      :expanded="expanded"
+                      @expand="expanded = $event"
+                      @toggle-all="toggleAll"
                       :ac-map-by-id="acMapById"
                       :fr-map-by-id="frMapById"
                       :pure-team-no-disk="data.pureTeamNoDisk"
@@ -889,7 +977,7 @@ defineExpose({ refresh, data })
                     </div>
                     <div class="item-line-2">
                       <div class="item-status-group">
-                        <Badge variant="outline" class="item-status-badge" :class="`tone-${AC_BUCKET_META[ac.bucket].tone}`">
+                        <Badge v-if="!noSource || ac.bucket !== 'noEvidenceSource'" variant="outline" class="item-status-badge" :class="`tone-${AC_BUCKET_META[ac.bucket].tone}`">
                           <span aria-hidden="true">{{ AC_BUCKET_META[ac.bucket].symbol }}</span>
                           {{ AC_BUCKET_META[ac.bucket].shortLabel }}
                         </Badge>
@@ -917,6 +1005,7 @@ defineExpose({ refresh, data })
                       mode="ac"
                       inline
                       :ac="ac"
+                      :no-source="noSource"
                       :ac-map-by-id="acMapById"
                       :fr-map-by-id="frMapById"
                       :pure-team-no-disk="data.pureTeamNoDisk"
@@ -935,6 +1024,12 @@ defineExpose({ refresh, data })
               <SpecClauseDetail
                 :mode="viewMode"
                 :fr="activeFr"
+                :hits="hits"
+                :no-source="noSource"
+                :show-all="all"
+                :expanded="expanded"
+                @expand="expanded = $event"
+                @toggle-all="toggleAll"
                 :ac="activeAc"
                 :ac-map-by-id="acMapById"
                 :fr-map-by-id="frMapById"
@@ -1166,6 +1261,8 @@ defineExpose({ refresh, data })
   padding: 0 9px;
   font-size: 12px;
 }
+.filter-label { font-size: 12px; color: var(--brand-color-text-secondary); }
+.stat-chip:disabled { cursor: default; opacity: .6; }
 .controls-stats {
   display: flex;
   flex-wrap: wrap;
@@ -1324,6 +1421,7 @@ defineExpose({ refresh, data })
   white-space: nowrap;
 }
 .item-line-2 {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;

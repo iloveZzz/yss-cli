@@ -70,7 +70,7 @@ export interface ChannelSettings { name: string; title: string; instruction: str
   coordinatorId?: string; addCoordinator?: boolean; coordinationOnlyIds?: string[]; channelReadOnly?: boolean; memberProjects?: Record<string,string>
   purpose: string; expectedDelivery: string; memberDuties: Record<string, string>; recentWorkEnabled?: boolean }
 export interface Assistant { id: string; version: number; folderId: string | null; settings: AssistantSettings; archived: boolean }
-export interface Channel { id: string; folderId: string | null; currentId: string; settings: ChannelSettings; archived: boolean }
+export interface Channel { id: string; version?: number; folderId: string | null; currentId: string; settings: ChannelSettings; archived: boolean }
 export interface BotFolder { id: string; name: string; collapsed: boolean }
 export interface BotProject { id: string; name: string; rootPath: string }
 export interface BotCheckout { projectId: string; name: string; path: string; branch: string | null; head: string; digest: string; identity?: string }
@@ -272,7 +272,21 @@ export interface BotMemory {
   state: 'candidate' | 'saved' | 'ignored'; conversationId: string | null; roundId: string | null; updatedAt: string
 }
 export interface BotSkillChoice { fingerprint: string; enabled: boolean; name?: string }
+export interface SkillEdit {
+  name: string
+  enabled: boolean
+  id?: string
+  fingerprint?: string
+  importName?: string
+}
 export interface BotSkill extends BotSkillChoice {
+  assigned?: boolean
+  selectable?: boolean
+  status?: 'ready' | 'missing' | 'unassigned' | 'conflict' | 'changed' | 'migration' | 'restricted'
+  limitation?: string
+  bindingIds?: string[]
+  referenceDigests?: Record<string,string>
+  assetDigests?: Record<string,string>
   id: string; name: string; description: string; source: string; available: boolean; reason: string | null
   projectId?: string | null
   manualOnly?: boolean
@@ -306,6 +320,16 @@ export function botRoleSkillText(status?: RoleSkillStatus | null) {
 export interface BotConfiguration {
   options: BotOptions; scope: BotDirectoryScope; directories: string[]; skills: BotSkill[]
   composerSkills?: BotSkill[]
+  skillOwner?: string
+  skillMigration?: {previous:number;assigned:number;pending:string[]}
+  skillMode?: 'inherit' | 'independent'
+  skillRevision?: number
+  skillCandidates?: BotSkill[]
+  initialBundleSkills?: BotSkill[]
+  independentSkills?: BotSkill[]
+  inheritedSkills?: BotSkill[]
+  templateSkills?: string[]
+  importPreview?: BotSkill
   roleSkill?: RoleSkillStatus | null
   memoryBudget?: BotMemoryBudget; memoryJournal?: BotMemoryJournalItem[]
   activeMemoryCount?: number; maxMemoryEntries?: number; suppressionCount?: number
@@ -323,11 +347,9 @@ export type BotOptionsChange =
   | { action: 'forgetMemory'; id: string }
   | { action: 'permission'; permission: BotPermission }
   | { action: 'sandbox'; enabled: boolean }
-  | ({ action: 'projectBinding' } & BotProjectBinding)
+  | ({ action: 'projectBinding'; initialBundleSkills?: string[] } & BotProjectBinding)
   | { action: 'folders'; projectId: string; mode: BotFolderMode; directories: string[] }
-  | { action: 'skills'; choices: Record<string, BotSkillChoice> }
-  | { action: 'includeGlobalSkills'; enabled: boolean }
-  | { action: 'includeBundleSkills'; enabled: boolean }
+  | { action: 'skillComposition'; projectId: string | null; channelId?: string; mode: 'inherit' | 'independent'; edits: SkillEdit[] }
   | { action: 'guiControl'; guiControl: AssistantGuiControlConfig }
   | { action: 'delegation'; delegation: AssistantDelegationPolicy }
 interface BotDecision {
@@ -625,18 +647,20 @@ export const botCatalogCommand = (body: object) =>
   }>('/api/bots', { body })
 export const botConversationCommand = (body: object) => apiRequest<BotConversationView>('/api/bots', { body })
 const configurationPath = (id: string) => '/api/bots/assistants/' + encodeURIComponent(id) + '/configuration'
-export const getBotConfiguration = (id: string, projectId?: string, path?: string, signal?: AbortSignal, channel = false, composer = false) => {
+export const getBotConfiguration = (id: string, projectId?: string, path?: string, signal?: AbortSignal, channel = false, composer = false, channelId?: string, importName?: string) => {
   const query = new URLSearchParams()
   if (projectId) query.set('projectId', projectId)
   if (path !== undefined) query.set('path', path)
   if (channel) query.set('channel', '1')
   if (composer) query.set('composer', '1')
+  if (channelId) query.set('channelId', channelId)
+  if (importName) query.set('importName', importName)
   return apiRequest<BotConfiguration>(configurationPath(id) + (query.size ? '?' + query : ''), { signal })
 }
 export const updateBotOptions = (id: string, revision: number, change: BotOptionsChange) =>
   apiRequest<BotOptions>(configurationPath(id), { body: { revision, ...change } })
 export type BotCreation = { version: number } & (
-  | { action: 'saveAssistant'; settings: AssistantSettings; sourceId?: string; sourceRevision?: number }
+  | { action: 'saveAssistant'; settings: AssistantSettings; sourceId?: string; sourceRevision?: number; skillPreviewDigest?: string }
   | { action: 'saveChannel'; settings: ChannelSettings }
 )
 export type BotCreationReceipt = { state: 'saved'; selectedId: string } | { state: 'notSaved' | 'deleted' }
@@ -1356,6 +1380,10 @@ export type SetupOperation =
       instruction?: string
       runtime?: BotRuntime & { host: ExecutableAgentHost }
       skills?: string[]
+      skillVersions?: Record<string,string>
+      manualSkills?: string[]
+      pendingSkills?: string[]
+      skillProjectId?: string | null
       permission?: BotPermission
       projectFolders?: Array<{ projectId: string; mode: BotFolderMode; directories: string[] }>
       includeBundleSkills?: boolean
@@ -1375,6 +1403,8 @@ export type SetupOperation =
       instruction?: string
       runtime?: BotRuntime & { host: ExecutableAgentHost }
       enableSkills?: string[]
+      skillVersions?: Record<string,string>
+      manualSkills?: string[]
       disableSkills?: string[]
       permission?: BotPermission
       projectFolders?: Array<{ projectId: string; mode: BotFolderMode; directories: string[] }>
@@ -1563,7 +1593,7 @@ export interface BotConfigSnapshot {
   targetKind: 'assistant' | 'channel'
   targetId: string
   revision: number
-  source: 'manual' | 'proposal' | 'rollback'
+  source: 'manual' | 'proposal' | 'rollback' | 'migration'
   summary: string
   windowStartedAt: string
   createdAt: string
@@ -1710,7 +1740,13 @@ export const executeBotConfigRollback = (
 export const getBotEffectiveContext = (assistantId: string, signal?: AbortSignal) =>
   apiRequest<BotEffectiveContextPreview>(`/api/bots/assistants/${encodeURIComponent(assistantId)}/effective-context`, { signal })
 
+export interface InitialSkillPreview {
+  digest: string
+  items: Array<{ name: string; id?: string; fingerprint?: string; manualOnly?: boolean }>
+}
+
 export interface CliProfileCatalogSummary {
+  initialSkills?: InitialSkillPreview
   id: BotProfile
   label: string
   description: string
@@ -1726,6 +1762,7 @@ export interface CliProfileCatalogSummary {
 export interface SetupScenarioResolvedSkill {
   name: string
   resolvedId: string | null
+  fingerprint?: string
   source: string | null
   available: boolean
   description: string
@@ -1757,6 +1794,7 @@ export interface SetupScenarioChannelReusePlan {
 }
 
 export interface SetupScenarioCatalogItem {
+  skillPreviewDigest?: string
   id: string
   kind: 'assistant' | 'channel'
   category: SetupScenarioCategory
@@ -1819,6 +1857,7 @@ export const instantiateSetupScenario = (
   scenarioId: string,
   body: {
     mode?: 'apply_now' | 'create_proposal'
+    skillPreviewDigest?: string
     customName?: string
     projectId?: string | null
     runtime?: BotRuntime & { host: ExecutableAgentHost }

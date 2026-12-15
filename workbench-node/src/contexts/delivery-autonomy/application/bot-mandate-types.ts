@@ -43,6 +43,8 @@ export type MandateSuspendCategory =
   | 'project_facts_invalidated'
 
 export interface MandateLockedSkill {
+  referenceContents?: Record<string,string>
+  referenceDigests?: Record<string,string>
   id: string
   name: string
   description: string

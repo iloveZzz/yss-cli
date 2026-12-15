@@ -1,9 +1,11 @@
+import { statSync } from 'node:fs'
+import { missing } from '../../kernel/app-paths.js'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { app } from 'electron'
-import { connect } from '../../client.js'
-import type { SessionInfo } from '../../protocol.js'
+import { probeDesktop } from './connection-check.js'
+import { WorkbenchError, type SessionInfo } from '../../protocol.js'
 import { shouldInheritDevStdio } from './dev-mode.js'
 import type { Selection } from './desktop-selection.js'
 
@@ -90,7 +92,7 @@ export async function launchService(
     await Promise.race([readySignal, exitSignal, wait(7_500)])
     while (performance.now() < deadline) {
       if (failure) throw failure
-      const found = await connect(dataDir)
+      const found = await probeDesktop(dataDir, 'ready', { deadline, databaseId })
       const session = found && check(found)
       if (session) {
         if (child.pid === session.pid) return { session, child }
@@ -115,4 +117,33 @@ export async function launchService(
     if (!closed) child.kill()
     throw error
   }
+}
+
+export async function openService(
+  { directory, initialize, databaseId }: Selection,
+  verify: (directory: string) => Promise<SessionInfo | null>,
+  resources: () => { runtime: string, assets: string },
+  prepareEmbeddedHost: (directory: string) => NodeJS.ProcessEnv,
+  manager?: string,
+): Promise<{ session: SessionInfo, child?: ChildProcess }> {
+  if (!initialize) {
+    try {
+      if (!statSync(directory).isDirectory()) throw new WorkbenchError('UNSAFE_PATH', '所选工作台位置不是目录。')
+    } catch (error) {
+      if (!missing(error)) throw error
+      throw new WorkbenchError('RECOVERY_REQUIRED', '找不到所选数据目录。请恢复原目录或在菜单中重新选择。')
+    }
+  }
+  const dataDir = directory
+  function check(session: SessionInfo) {
+    if (databaseId && session.databaseId !== databaseId) {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '所选位置已不是原工作台。请恢复原数据目录后重试。')
+    }
+    return session
+  }
+  const current = await verify(dataDir)
+  if (current) return { session: check(current) }
+  const { runtime, assets } = resources()
+  return launchService({ directory, initialize, databaseId }, { runtime, assets },
+    prepareEmbeddedHost(dataDir), check, manager)
 }

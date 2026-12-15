@@ -1,3 +1,4 @@
+import { initialSource } from './skill-composition.js'
 import type { BotAvatarChoice } from '../../../protocol/bot-avatar.js'
 import { WorkbenchError } from '../../../protocol.js'
 import { type BotProfile } from '../../../protocol/contracts/bot-profiles.js'
@@ -34,6 +35,8 @@ export interface AvailableSkillCandidate {
   readonly id: string
   readonly name: string
   readonly source: string
+  readonly available?: boolean
+  readonly fingerprint?: string
   readonly projectId: string | null
 }
 
@@ -107,19 +110,6 @@ export function resolveDeduplicatedName(desiredName: string, existingNames: read
   return `${base} ${suffix}`
 }
 
-function scoreSkillCandidate(
-  candidate: AvailableSkillCandidate,
-  cliProfile: BotProfile,
-  boundProjectId: string | null | undefined,
-): number {
-  if (boundProjectId && candidate.projectId === boundProjectId) return 0
-  if (candidate.id === `bundle:${cliProfile}/${candidate.name}`) return 1
-  if (candidate.source === 'project' && !boundProjectId) return 2
-  if (candidate.id.startsWith('bundle:')) return 3
-  if (candidate.source === 'user') return 4
-  return 5
-}
-
 export function pickSkillIdsForPreset(
   recommendedSkills: readonly string[],
   cliProfile: BotProfile,
@@ -134,10 +124,7 @@ export function pickSkillIdsForPreset(
   const seenIds = new Set<string>()
 
   for (const requested of recommendedSkills) {
-    const matches = candidates
-      .filter(candidate => candidate.name === requested)
-      .sort((a, b) => scoreSkillCandidate(a, cliProfile, boundProjectId) - scoreSkillCandidate(b, cliProfile, boundProjectId))
-    const chosen = matches[0]
+    const chosen = initialSource(requested,boundProjectId,cliProfile,candidates)
     if (!chosen) {
       resolvedDetails.push({ requested, skillId: null, source: null })
       continue
@@ -310,8 +297,10 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
       instruction: preset.instruction,
       ...(cleanRuntime ? { runtime: cleanRuntime } : {}),
       skills: picked.resolvedIds,
+      skillVersions: Object.fromEntries(skillCandidates.filter(c=>c.fingerprint && picked.resolvedIds.includes(c.id)).map(c=>[c.id,c.fingerprint!])),
+
       permission: 'readOnly',
-      includeBundleSkills: true,
+      pendingSkills: picked.resolvedDetails.filter(r=>!r.skillId).map(r=>r.requested),
       ...(projectId ? { projectBindingId: projectId } : {}),
       suggestedPrompts,
       suggestedCases,
@@ -382,25 +371,30 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     const createName = member.createName ?? member.selectedAssistantName
     const memberPreset = findSetupScenarioPreset(member.roleScenarioId)
     const memberProfile = memberPreset?.cliProfile ?? member.cliProfile
+    const memberTarget = input.memberProjects?.[member.roleScenarioId] ?? projectId
+    const skillProjectId = memberTarget === 'no_project' ? null : memberTarget ?? null
     const picked = pickSkillIdsForPreset(
       memberPreset?.recommendedSkills ?? [],
       memberProfile,
       skillCandidates,
-      projectId,
+      skillProjectId,
     )
     resolvedSkills.push(...picked.resolvedDetails)
     const memberExamples = serializeCases(memberPreset?.examples ?? [])
     operations.push({
       kind: 'create_assistant',
       scenarioId: member.roleScenarioId,
+      skillProjectId,
       name: createName,
       title: memberPreset?.title ?? '',
       profile: memberProfile,
       instruction: memberPreset?.instruction ?? '',
       ...(cleanRuntime ? { runtime: cleanRuntime } : {}),
       skills: picked.resolvedIds,
+      skillVersions: Object.fromEntries(skillCandidates.filter(c=>c.fingerprint && picked.resolvedIds.includes(c.id)).map(c=>[c.id,c.fingerprint!])),
+
       permission: 'readOnly',
-      includeBundleSkills: true,
+      pendingSkills: picked.resolvedDetails.filter(r=>!r.skillId).map(r=>r.requested),
       ...folderRef,
       suggestedPrompts: memberExamples.suggestedPrompts,
       suggestedCases: memberExamples.suggestedCases,

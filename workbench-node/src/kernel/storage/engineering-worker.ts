@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { lstatSync } from 'node:fs'
+import { lstatSync, statSync } from 'node:fs'
 import { dirname, isAbsolute } from 'node:path'
 import { z } from 'zod'
 import { toolPath } from '../runtime/process-exec.js'
@@ -116,6 +116,7 @@ export interface CliBundleSkillSummary {
 }
 
 export interface CliBundleProfileEntry {
+  readonly resources?: Record<string, { references: Record<string,string>; assets: Record<string,string>; missing: string[] }>
   readonly id: string
   readonly defaultSkills: readonly string[]
   readonly optionalSkills: readonly string[]
@@ -139,6 +140,8 @@ export interface CliBundleSkillPayload {
   readonly manualOnly: boolean
   readonly hasExample: boolean
   readonly fingerprint: string
+  readonly reference?: string | null
+  readonly resources?: { references: Record<string,string>; assets: Record<string,string>; missing: string[] }
   readonly contentDigest: string
   readonly content: string
   readonly bundleDigest: string
@@ -148,6 +151,17 @@ export class EngineeringService {
   private readonly running = new Map<string, { controller: AbortController, done: Promise<void> }>()
   private readonly accepting = new Map<string, { previewId: string, result: Promise<ModelRow> }>()
   private readonly bundleSkillCache = new Map<string, CliBundleSkillPayload>()
+  private cliIdentity = ''
+  private currentBinary() {
+    const binary = executable()
+    const stat = statSync(binary)
+    const identity = [binary, stat.ino, stat.size, stat.mtimeMs].join(':')
+    if (this.cliIdentity !== identity) {
+      this.bundleSkillCache.clear()
+      this.cachedBundleCatalog = null
+      this.cliIdentity = identity
+    }
+  }
   private cachedBundleCatalog: CliBundleCatalogSnapshot | null = null
   private inflightCatalogWarm: Promise<CliBundleCatalogSnapshot | null> | null = null
   private closing = false
@@ -159,17 +173,23 @@ export class EngineeringService {
   ) {}
 
   async catalog(signal: AbortSignal) {
+    this.currentBinary()
+    const started = this.cliIdentity
     const res = await this.read({ action: 'catalog' }, signal)
+    this.currentBinary()
+    if (started !== this.cliIdentity) throw new WorkbenchError('CONCURRENT_CHANGE','CLI 已升级，请重新读取技能清单。',409)
     const snap = this.extractBundleCatalogSnapshot(res)
     if (snap) this.cachedBundleCatalog = snap
     return res
   }
 
   cachedCatalogSync(): CliBundleCatalogSnapshot | null {
+    if (this.cachedBundleCatalog) try { this.currentBinary() } catch { return null }
     return this.cachedBundleCatalog
   }
 
   async ensureBundleCatalog(signal?: AbortSignal): Promise<CliBundleCatalogSnapshot | null> {
+    try { this.currentBinary() } catch { this.cachedBundleCatalog = null; this.bundleSkillCache.clear(); return null }
     if (this.cachedBundleCatalog) return this.cachedBundleCatalog
     if (this.inflightCatalogWarm) return this.inflightCatalogWarm
     this.inflightCatalogWarm = this.catalog(signal ?? AbortSignal.timeout(15_000))
@@ -188,7 +208,9 @@ export class EngineeringService {
     const cleanProfile = input.profile.trim().toLowerCase()
     const cleanSkill = input.skill.trim()
     if (!cleanProfile || !cleanSkill) return null
-    const digestKey = this.cachedBundleCatalog?.bundleDigest ?? 'unknown'
+    await this.ensureBundleCatalog(signal)
+    const digestKey = this.cachedBundleCatalog?.bundleDigest
+    if (!digestKey) return null
     const cacheKey = `${digestKey}:${cleanProfile}:${cleanSkill}:${input.reference ?? ''}`
     const cached = this.bundleSkillCache.get(cacheKey)
     if (cached) return cached
@@ -201,10 +223,16 @@ export class EngineeringService {
       },
       signal ?? AbortSignal.timeout(15_000),
     ) as unknown as CliBundleSkillPayload
+    if (payload?.bundleDigest !== digestKey || this.cachedCatalogSync()?.bundleDigest !== digestKey) {
+      this.cachedBundleCatalog = null
+      this.bundleSkillCache.clear()
+      return null
+    }
+    if (payload.profile !== cleanProfile || payload.skill !== cleanSkill ||
+      (payload.resources && (payload.reference ?? '') !== (input.reference ?? ''))) return null
     if (payload && typeof payload.content === 'string' && typeof payload.fingerprint === 'string') {
       const boundDigestKey = `${payload.bundleDigest || digestKey}:${cleanProfile}:${cleanSkill}:${input.reference ?? ''}`
       this.bundleSkillCache.set(boundDigestKey, payload)
-      this.bundleSkillCache.set(cacheKey, payload)
       return payload
     }
     return null

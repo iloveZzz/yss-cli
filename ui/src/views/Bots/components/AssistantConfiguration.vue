@@ -11,6 +11,7 @@ import { guiControlLevelShortLabels } from '@/services/workbench-cua'
 import { botRuntimeLabel } from './bot-runtime-label'
 import AssistantDelegationPanel from './AssistantDelegationPanel.vue'
 import AssistantGuiControlPanel from './AssistantGuiControlPanel.vue'
+import SkillCompositionPanel from './SkillCompositionPanel.vue'
 import AssistantPreferences, { type PreferenceDraft, type PreferenceSection } from './AssistantPreferences.vue'
 import BotConfigHistoryPanel from './BotConfigHistoryPanel.vue'
 import BotEffectiveContextPanel from './BotEffectiveContextPanel.vue'
@@ -41,7 +42,7 @@ const titles: Record<Exclude<AssistantSettingSection, ''>, string> = {
   basic: '基础与模型',
   instruction: '指令',
   memory: '记忆',
-  skills: '技能',
+  skills: '技能组合',
   permission: '访问权限',
   projectBinding: '绑定项目',
   folders: '文件夹',
@@ -60,13 +61,13 @@ const groups = computed(() => {
     ? ((options.memoryEnabled ? '' : '已暂停 · ') + `已保存 ${savedMem} 条` + (pendingMem ? ` · ${pendingMem} 条待确认` : ''))
     : unknown
   const skillSummary = props.configuration
-    ? `已分配 ${props.configuration.skills.filter(row => row.enabled).length} 个`
+    ? `已分配 ${props.configuration.skills.length} 个`
     : unknown
   return [
     { title: '知识', rows: [
       { key: 'instruction', icon: FileText, summary: saved.value ? '已配置' : '未配置' },
       { key: 'memory', icon: BookMarked, summary: memorySummary },
-      { key: 'skills', icon: Puzzle, summary: botRoleSkillText(props.configuration?.roleSkill) || (!props.currentProject && settingsProject.value ? '查看工程技能' : skillSummary) }
+      { key: 'skills', icon: Puzzle, summary: botRoleSkillText(props.configuration?.roleSkill) || skillSummary }
     ] },
     { title: '规则', rows: [
       { key: 'projectBinding', icon: Folder, summary: options ? (options.projectBinding?.projectId
@@ -169,6 +170,9 @@ function save() {
       @changed="emit('changed')" />
     <AssistantDelegationPanel v-else-if="section === 'delegation'" :bot="bot" :assistants="assistants ?? []" :configuration="configuration" :read-only="readOnly"
       @changed="emit('changed')" />
+    <SkillCompositionPanel v-else-if="section === 'skills'" :key="bot.id" :assistant-id="bot.id" :projects="projects"
+      :current-project="currentProject"
+      :read-only="readOnly || dshWorkbenchView" @changed="emit('changed')" />
     <AssistantPreferences v-else :assistant-id="bot.id" :profile="bot.settings.profile" :section="section" :projects="projects"
       :current-project="currentProject" :settings-project="settingsProject" :read-only="readOnly || (dshWorkbenchView && section === 'memory')"
       v-model:draft="preferences" @changed="emit('changed')"

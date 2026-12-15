@@ -1,9 +1,33 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { scanStructuredSecrets } from '../../domain/bot-memory-security.js'
+import { projectFile, readLocal } from '../../../../kernel/app-paths.js'
+import { WorkbenchError, sha256 } from '../../../../protocol.js'
+import {
+  bindSkill,
+  emptyComposition,
+  initialSource,
+  legacyChoices,
+  migrateSkills,
+  scopedBindings,
+  type SkillComposition,
+} from '../../domain/skill-composition.js'
 import { join, relative, sep } from 'node:path'
-import { botProfileIds, deliveryRoleSkill, deliveryRoleSkills, type RoleSkillStatus } from '../../../../protocol/contracts/bot-profiles.js'
-import type { CliBundleCatalogSnapshot } from '../../domain/bundle-profiles-port.js'
-import { MAX_SKILL_FILE_BYTES, projectSkillReferences, readSkillVersion } from '../../infrastructure/bot-skill-source.js'
+import {
+  botProfileIds,
+  deliveryRoleSkill,
+  deliveryRoleSkills,
+  type RoleSkillStatus,
+} from '../../../../protocol/contracts/bot-profiles.js'
+import { parseBundleSkillId, type CliBundleProfilePort, type CliBundleCatalogSnapshot } from '../../domain/bundle-profiles-port.js'
+import {
+  MAX_SKILL_FILE_BYTES,
+  assetDigests,
+  combinedFingerprint,
+  matchesBundleVersion,
+  projectSkillReferences,
+  readSkillVersion,
+} from '../../infrastructure/bot-skill-source.js'
 import { isSuppressedExternalCuaSkill } from '../../../execution-sandbox/index.js'
 import { inside, missing } from '../../../../kernel/paths.js'
 import type { ModelRow } from '../../../../store.js'
@@ -19,7 +43,7 @@ import {
 
 export { MAX_SKILL_FILE_BYTES } from '../../infrastructure/bot-skill-source.js'
 
-const PROFILE_DEFAULT_SKILLS: Record<string, readonly string[]> = {
+export const PROFILE_DEFAULT_SKILLS: Record<string, readonly string[]> = {
   custom: [],
   test: [deliveryRoleSkills.test],
   deploy: [deliveryRoleSkills.deploy],
@@ -41,14 +65,7 @@ const PROFILE_DEFAULT_SKILLS: Record<string, readonly string[]> = {
     'domain-modeling',
     'yss-write-docs',
   ],
-  frontend: [
-    'implement',
-    'yss-frontend-application',
-    'yss-frontend-loading',
-    'shadcn-vue',
-    'vue-best-practices',
-    'formkit',
-  ],
+  frontend: ['implement', 'yss-frontend-application', 'yss-frontend-loading', 'shadcn-vue', 'vue-best-practices', 'formkit'],
   backend: [
     'implement',
     'yss-technical-design',
@@ -61,6 +78,13 @@ const PROFILE_DEFAULT_SKILLS: Record<string, readonly string[]> = {
 }
 
 export interface DiscoveredBotSkill {
+  sourceFingerprint?: string
+  assetDigests?: Record<string, string>
+  limitation?: string
+  assigned?: boolean
+  status?: 'ready' | 'missing' | 'unassigned' | 'conflict' | 'changed' | 'migration' | 'restricted'
+  bindingIds?: string[]
+  referenceContents?: Record<string, string>
   id: string
   name: string
   description: string
@@ -80,14 +104,10 @@ export interface DiscoveredBotSkill {
 }
 
 function fingerprintMatches(stored: string, current: string): boolean {
+  if (!stored) return false
   if (stored === current) return true
   // Backward compatibility for legacy 16-hex prefix fingerprints stored before full SHA-256 alignment.
   return stored.length === 16 && current.startsWith(stored)
-}
-
-function isProfileDefaultSkill(profile: string | undefined, name: string): boolean {
-  const defaults = PROFILE_DEFAULT_SKILLS[profile ?? 'custom'] ?? []
-  return defaults.includes(name)
 }
 
 function parseSkillFrontmatter(text: string): {
@@ -122,43 +142,32 @@ function discoverSkillFiles(
   projectId: string | null,
   includeManual = false,
   allowed?: (relPath: string) => boolean,
-): Array<{
-  id: string
-  rawDirName: string
-  name: string
-  description: string
-  source: string
-  projectId: string | null
-  relPath: string
-  absPath: string
-  available: boolean
-  reason: string | null
-  fingerprint: string
-  content: string
-  manualOnly?: boolean
-  referenceDigests?: Record<string, string>
-}> {
+  importDir?: string,
+  selectedIds?: ReadonlySet<string>,
+): DiscoveredBotSkill[] {
   const skillsDir = join(dir, '.agents', 'skills')
-  const items: Array<{
-    id: string
-    rawDirName: string
-    name: string
-    description: string
-    source: string
-    projectId: string | null
-    relPath: string
-    absPath: string
-    available: boolean
-    reason: string | null
-    fingerprint: string
-    content: string
-    manualOnly?: boolean
-    referenceDigests?: Record<string, string>
-  }> = []
+  const items: DiscoveredBotSkill[] = []
+  const unavailable = (dirName: string) => {
+    if (importDir || !projectId) return
+    items.push({
+      id: namespacePrefix + '/' + dirName,
+      name: dirName,
+      description: '',
+      source: sourceLabel,
+      projectId,
+      relPath: '',
+      fingerprint: '',
+      content: '',
+      enabled: false,
+      available: false,
+      reason: '工程来源无法核验，请检查文件、引用和目录范围',
+    })
+  }
   let realBaseRoot: string
   let realSkillsDir: string
   try {
     realBaseRoot = realpathSync(dir)
+    if (!importDir && realBaseRoot === homedir()) return items
     if (!existsSync(skillsDir)) return items
     realSkillsDir = realpathSync(skillsDir)
     // Fail-Closed: reject `.agents/skills` symlink escaping outside project/home root (GAP-09 / FR-20).
@@ -168,43 +177,68 @@ function discoverSkillFiles(
     return items
   }
   try {
-    for (const entry of readdirSync(realSkillsDir, { withFileTypes: true })) {
+    for (const entry of importDir
+      ? [{ name: importDir, isDirectory: () => true, isSymbolicLink: () => false }]
+      : readdirSync(realSkillsDir, { withFileTypes: true })) {
+      if (selectedIds && !selectedIds.has(namespacePrefix + '/' + entry.name)) continue
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
       const entryDir = join(realSkillsDir, entry.name)
       const skillMd = join(entryDir, 'SKILL.md')
-      if (!existsSync(skillMd)) continue
+      if (!existsSync(skillMd)) {
+        unavailable(entry.name)
+        continue
+      }
       try {
         // Canonical realpath containment: reject any symlinked skill folder or SKILL.md escaping outside base root!
         const realEntryDir = realpathSync(entryDir)
         const realSkillMd = realpathSync(skillMd)
-        if (!inside(realBaseRoot, realEntryDir) || !inside(realBaseRoot, realSkillMd)) continue
+        if (
+          !inside(realBaseRoot, realEntryDir) ||
+          !inside(realEntryDir, realSkillMd) ||
+          realEntryDir !== entryDir ||
+          realSkillMd !== skillMd
+        ) {
+          unavailable(entry.name)
+          continue
+        }
         const relPath = `.agents/skills/${entry.name}/SKILL.md`
         if (allowed && (!allowed(relPath) || !allowed(relative(realBaseRoot, realSkillMd).split(sep).join('/')))) continue
-        const st = statSync(realSkillMd)
-        if (!st.isFile() || st.size > MAX_SKILL_FILE_BYTES) continue
-        const text = readFileSync(realSkillMd, 'utf8')
+        if (importDir && realSkillMd !== join(realBaseRoot, relPath)) continue
+        const text = readLocal(projectFile(realBaseRoot, relPath), MAX_SKILL_FILE_BYTES).toString('utf8')
+        if (!text.trim()) {
+          unavailable(entry.name)
+          continue
+        }
         const meta = parseSkillFrontmatter(text)
         if (meta.disableModelInvocation && !includeManual) continue
         const skillName = meta.name || entry.name
         const version = readSkillVersion(skillName, text, realBaseRoot, relPath, allowed)
+        const references = projectSkillReferences(text, realBaseRoot, relPath, allowed)
+        const assets = assetDigests(realBaseRoot, relPath, allowed)
+        const absent = [...text.matchAll(/\]\((?:\.\/)?(references\/[^)#]+\.md)(?:#[^)]*)?\)/g)]
+          .map((m) => m[1]!)
+          .filter((k) => !Object.hasOwn(references, k))
+        const reason = version.reason ?? (absent.length ? '引用不可用：' + absent.join('、') : null)
         items.push({
           id: `${namespacePrefix}/${entry.name}`,
-          rawDirName: entry.name,
+          enabled: false,
           name: skillName,
           description: (meta.description ?? '').slice(0, 240),
           source: sourceLabel,
           projectId,
           relPath,
           absPath: realSkillMd,
-          available: !version.reason,
-          reason: version.reason ?? null,
-          fingerprint: version.fingerprint,
-          ...(projectId ? { referenceDigests: projectSkillReferences(text, realBaseRoot, relPath, allowed) } : {}),
+          available: !reason,
+          reason,
+          sourceFingerprint: version.fingerprint,
+          fingerprint: combinedFingerprint(version.fingerprint, references, assets),
+          referenceDigests: references,
+          assetDigests: assets,
           content: text,
           ...(meta.disableModelInvocation ? { manualOnly: true } : {}),
         })
       } catch {
-        // Ignore unreadable or escaping skill manifest.
+        unavailable(entry.name)
       }
     }
   } catch (error) {
@@ -214,7 +248,7 @@ function discoverSkillFiles(
 }
 
 export function discoverBotSkills(dir: string, sourceLabel: string, namespacePrefix = 'project') {
-  return discoverSkillFiles(dir, sourceLabel, namespacePrefix, null).map(({ content: _content, absPath: _abs, referenceDigests: _digests, ...rest }) => rest)
+  return discoverSkillFiles(dir, sourceLabel, namespacePrefix, null).map(skillMetadata)
 }
 
 /**
@@ -224,259 +258,395 @@ export function discoverBotSkills(dir: string, sourceLabel: string, namespacePre
  * same-name overwrites, enforces canonical realpath containment against symlink escapes,
  * and removes the old 48 KiB truncation loop (skills are now pointer-indexed & read on demand).
  */
-export function discoverAssistantSkillsWithContent(
+export function skillCatalog(
   workbench: Workbench,
   options: StoredOptions,
   currentProjectId?: string | null,
   currentCheckoutRoot?: string | null,
   profile?: string,
   folderScope?: BotFolderScope | null,
-  includeManual = false,
   projectPathAllowed?: (relPath: string) => boolean,
-  bundleCatalog?: CliBundleCatalogSnapshot | null,
+  catalog?: CliBundleCatalogSnapshot | null,
+  selectedIds?: ReadonlySet<string>,
 ): DiscoveredBotSkill[] {
-  const seenIds = new Set<string>()
-  const collected: Array<ReturnType<typeof discoverSkillFiles>[number]> = []
-
-  const collectFromRoot = (
-    rootPath: string,
-    sourceLabel: string,
-    namespacePrefix: string,
-    projectId: string | null,
-    allowedRelCheck?: (relPath: string) => boolean,
-  ) => {
-    if (!rootPath) return
-    for (const skill of discoverSkillFiles(rootPath, sourceLabel, namespacePrefix, projectId, includeManual, allowedRelCheck)) {
-      if (seenIds.has(skill.id)) continue
-      seenIds.add(skill.id)
-      collected.push(skill)
-    }
-  }
-
-  const currentScopeAllows = (relPath: string) => {
-    if (projectPathAllowed && !projectPathAllowed(relPath)) return false
-    if (!folderScope || folderScope.mode === 'default') return true
-    if (folderScope.mode === 'blocked') return false
-    const dirs = Object.keys(folderScope.directories)
-    return dirs.some(prefix => relPath === prefix || relPath.startsWith(`${prefix}/`))
-  }
-
-  // Strictly scan ONLY the currently bound active project (never unrelated or archived projects).
-  if (currentProjectId && options.folders[currentProjectId]?.mode !== 'blocked' && folderScope?.mode !== 'blocked') {
+  const rows: DiscoveredBotSkill[] = []
+  const allowed = (path: string) =>
+    (!projectPathAllowed || projectPathAllowed(path)) &&
+    (!folderScope ||
+      folderScope.mode === 'default' ||
+      (folderScope.mode === 'selected' &&
+        Object.keys(folderScope.directories).some((dir) => path === dir || path.startsWith(dir + '/'))))
+  if (
+    currentProjectId &&
+    (!selectedIds || [...selectedIds].some((id) => id.startsWith('project:' + currentProjectId + '/'))) &&
+    options.folders[currentProjectId]?.mode !== 'blocked' &&
+    folderScope?.mode !== 'blocked'
+  ) {
     try {
-      const project = workbench.project(currentProjectId)
-      if (project.active === true) {
-        const name = typeof project.name === 'string' && project.name.trim() ? project.name.trim() : currentProjectId
-        collectFromRoot(
-          currentCheckoutRoot || getRoot(project),
-          `工程 · ${name}`,
-          `project:${currentProjectId}`,
-          currentProjectId,
-          currentScopeAllows,
+      const p = workbench.project(currentProjectId)
+      if (p.active === true && !folderScope && options.folders[currentProjectId])
+        folderScope = computeBotFolderScope(options, currentProjectId, currentCheckoutRoot || getRoot(p))
+      if (p.active === true && folderScope?.mode !== 'blocked')
+        rows.push(
+          ...discoverSkillFiles(
+            currentCheckoutRoot || getRoot(p),
+            '工程 · ' + String(p.name ?? currentProjectId),
+            'project:' + currentProjectId,
+            currentProjectId,
+            true,
+            allowed,
+            undefined,
+            selectedIds,
+          ),
         )
-      }
     } catch {
-      // A checkout alone cannot establish that the bound project is active.
-    }
-  } else if (!currentProjectId && currentCheckoutRoot && folderScope?.mode !== 'blocked') {
-    collectFromRoot(currentCheckoutRoot, 'project', 'project:local', null, currentScopeAllows)
-  }
-
-  if (options.includeGlobalSkills) {
-    for (const skill of discoverSkillFiles(homedir(), 'user', 'user', null, includeManual)) {
-      if (seenIds.has(skill.id)) continue
-      seenIds.add(skill.id)
-      collected.push(skill)
+      /* Keep unavailable bindings in the result, never substitute a different checkout. */
     }
   }
-
-  const hasExplicitBundleChoice = Object.keys(options.skills).some(id => id.startsWith('bundle:'))
-  if ((options.includeBundleSkills || hasExplicitBundleChoice) && bundleCatalog) {
-    const projectSkillNames = new Set(
-      collected.filter(skill => skill.projectId !== null || skill.source === 'project').map(skill => skill.name),
-    )
-    const targetProfiles: string[] = profile && profile !== 'custom' && bundleCatalog.profileCatalog[profile]
-      ? [profile]
-      : botProfileIds.filter(id => id !== 'custom' && Boolean(bundleCatalog.profileCatalog[id]))
-    const seenBundleNamesForCustom = new Set<string>()
-    for (const pKey of targetProfiles) {
-      const entry = bundleCatalog.profileCatalog[pKey]
+  if (catalog) {
+    const profiles = profile && profile !== 'custom' ? [profile] : botProfileIds.filter((id) => id !== 'custom')
+    for (const key of profiles) {
+      const entry = catalog.profileCatalog[key]
       if (!entry) continue
-      for (const [dirName, fingerprint] of Object.entries(entry.skills)) {
-        const meta = bundleCatalog.skillCatalog[fingerprint]
+      for (const [dir, fp] of Object.entries(entry.skills)) {
+        if (selectedIds && !selectedIds.has('bundle:' + key + '/' + dir)) continue
+        const meta = catalog.skillCatalog[fp]
         if (!meta) continue
-        if (meta.manualOnly && !includeManual) continue
-        const skillId = `bundle:${pKey}/${dirName}`
-        if (seenIds.has(skillId)) continue
-        const explicitlyConfigured = Boolean(options.skills[skillId])
-        if (!options.includeBundleSkills && !explicitlyConfigured) continue
-        // Project local skills take precedence over unchosen bundle fallbacks.
-        if (projectSkillNames.has(meta.name) && !explicitlyConfigured) continue
-        if (profile === 'custom' && seenBundleNamesForCustom.has(meta.name) && !explicitlyConfigured) continue
-        seenBundleNamesForCustom.add(meta.name)
-        seenIds.add(skillId)
-        collected.push({
-          id: skillId,
-          rawDirName: dirName,
+        const resources = entry.resources?.[dir]
+        const reason = resources?.missing.length ? '引用不可用：' + resources.missing.join('、') : null
+        rows.push({
+          id: 'bundle:' + key + '/' + dir,
           name: meta.name,
-          description: meta.description,
-          source: `CLI Bundle (${pKey})`,
+          source: 'CLI Bundle (' + key + ')',
           projectId: null,
           relPath: '',
-          absPath: '',
-          available: true,
-          reason: null,
-          fingerprint,
+          description: meta.description,
           content: '',
-          ...(meta.manualOnly ? { manualOnly: true } : {}),
+          manualOnly: meta.manualOnly,
+          sourceFingerprint: fp,
+          fingerprint: combinedFingerprint(fp, resources?.references, resources?.assets),
+          referenceDigests: resources?.references,
+          assetDigests: resources?.assets,
+          limitation: resources ? undefined : '旧版 CLI 仅支持专项示例，其他引用需升级 CLI',
+          reason,
+          available: !reason,
+          enabled: false,
         })
       }
     }
   }
+  return rows.filter((row) => !suppressed(row.id, row.name))
+}
 
-  // Keep a persisted source choice even when that source disappears or its content changes.
-  const hasExplicitChoiceForName = (skillName: string): boolean =>
-    Object.entries(options.skills).some(([id, choice]) =>
-      choice.name === skillName || id === skillName || id.endsWith('/' + skillName))
-    || collected.some(skill => skill.name === skillName && Boolean(options.skills[skill.id]))
+function suppressed(id: string, name: string) {
+  return isSuppressedExternalCuaSkill(name) || isSuppressedExternalCuaSkill(id.split('/').at(-1) ?? '')
+}
 
-  const requiredSkill = deliveryRoleSkill(profile)
-  const hasSourceChoice = requiredSkill ? hasExplicitChoiceForName(requiredSkill) : false
-  const defaultSource = requiredSkill && !hasSourceChoice
-    ? collected.find(skill => skill.name === requiredSkill && skill.rawDirName === requiredSkill
-      && skill.available && !skill.manualOnly)?.id
-    : undefined
+export function initialComposition(
+  profile: string,
+  scope: string | null,
+  rows: DiscoveredBotSkill[],
+  names = PROFILE_DEFAULT_SKILLS[profile] ?? [],
+) {
+  const group = emptyComposition()
+  for (const name of names) bindSkill(group, name, scope, initialSource(name, scope, profile, rows), true, 'template')
+  return group
+}
 
-  // For multi-skill role profiles (e.g. `review`), resolve a single default source per default skill name
-  // while respecting explicit user overrides and avoiding duplicate/untrusted auto-enabling.
-  const defaultRoleSkillSources = new Map<string, string>()
-  if (requiredSkill && profile && profile !== 'custom') {
-    for (const skill of collected) {
-      if (skill.name === requiredSkill) continue
-      if (!isProfileDefaultSkill(profile, skill.name)) continue
-      if (defaultRoleSkillSources.has(skill.name) || hasExplicitChoiceForName(skill.name)) continue
-      if (skill.rawDirName === skill.name && skill.available && !skill.manualOnly) {
-        defaultRoleSkillSources.set(skill.name, skill.id)
-      }
-    }
-  }
-
-  const result: DiscoveredBotSkill[] = collected.map((skill) => {
-    // FR-02.3 / AC-15: Non-destructively suppress canonical external `cua-driver` skill
-    if (isSuppressedExternalCuaSkill(skill.name) || isSuppressedExternalCuaSkill(skill.rawDirName)) {
-      return {
-        id: skill.id,
-        name: skill.name,
-        description: skill.description,
-        source: skill.source,
-        projectId: skill.projectId,
-        relPath: skill.relPath,
-        absPath: skill.absPath,
-        fingerprint: skill.fingerprint,
-        enabled: false,
-        ...(includeManual ? { manualOnly: false, selectable: false } : {}),
-        available: false,
-        suppressedByWorkbench: true,
-        reason: '已由工作台内置受控桌面控制纪律接管，无需手动启用',
-        content: '',
-      }
-    }
-    const legacyChoice = options.skills[skill.rawDirName]
-    // A legacy name-only opt-in cannot identify which delivery method the user selected.
-    const chosen = options.skills[skill.id] ?? (skill.name === requiredSkill && legacyChoice?.enabled ? undefined : legacyChoice)
-    const drifted = chosen?.enabled && !skill.manualOnly && !fingerprintMatches(chosen.fingerprint, skill.fingerprint)
-    const reason = skill.reason ?? (drifted ? '技能内容已更新，请重新核对这一版本' : null)
-    const defaultEnabled = requiredSkill
-      ? (skill.name === requiredSkill
-        ? skill.id === defaultSource
-        : defaultRoleSkillSources.get(skill.name) === skill.id)
-      : (skill.source !== 'user' && (!profile || profile === 'custom')) || isProfileDefaultSkill(profile, skill.name)
-    const enabled = !skill.manualOnly && (chosen ? chosen.enabled : defaultEnabled)
-    return {
-      id: skill.id,
-      name: skill.name,
-      description: skill.description,
-      source: skill.source,
-      projectId: skill.projectId,
-      relPath: skill.relPath,
-      absPath: skill.absPath,
-      fingerprint: skill.fingerprint,
-      enabled,
-      ...(includeManual ? {
-        manualOnly: skill.manualOnly === true,
-        selectable: reason === null && (skill.manualOnly ? chosen?.enabled !== false : enabled),
-      } : {}),
-      available: reason === null,
-      reason,
-      content: skill.content,
-      referenceDigests: skill.referenceDigests,
-    }
+export function creationSkillPreview(group: SkillComposition) {
+  const items = group.items.map(({ name, bindings }) => {
+    const pin = bindings[0]
+    return { name, id: pin?.id, fingerprint: pin?.fingerprint, manualOnly: pin?.manualOnly }
   })
+  return { items, digest: sha256(JSON.stringify(items)) }
+}
 
-  // Preserve explicitly configured skills whose source belongs to current scope/global but is missing/unlinked (FR-20).
-  const coveredRawNames = new Set(collected.map(s => s.rawDirName))
-  for (const [id, choice] of Object.entries(options.skills)) {
-    if (result.some(skill => skill.id === id)) continue
-    if (!id.includes('/') && coveredRawNames.has(id)) continue
-    // Do not expose another project's namespaced skill inside an unrelated project view.
-    if (id.startsWith('project:') && currentProjectId && !id.startsWith(`project:${currentProjectId}/`)) {
-      continue
+export function verifyCreationPreview(group: SkillComposition, expected: unknown) {
+  if (expected !== undefined && expected !== creationSkillPreview(group).digest)
+    throw new WorkbenchError('CONCURRENT_CHANGE', '技能预选来源或版本已变化，请刷新并重新核对。', 409)
+}
+
+export function initializeProfile(
+  workbench: Workbench,
+  options: StoredOptions,
+  profile: string,
+  bundle?: CliBundleCatalogSnapshot | null,
+  expectedPreview?: unknown,
+) {
+  options.skillComposition ??= initialComposition(
+    profile,
+    null,
+    skillCatalog(workbench, options, null, null, profile, null, undefined, bundle),
+  )
+  verifyCreationPreview(options.skillComposition, expectedPreview)
+  options.skills = legacyChoices(options.skillComposition)
+}
+
+export function compositionFor(options: StoredOptions, profile: string): SkillComposition {
+  return (
+    options.skillComposition ??
+    migrateSkills(
+      options.skills,
+      Object.keys(options.skills).length ? [] : (PROFILE_DEFAULT_SKILLS[profile] ?? []),
+      options.projectBinding.projectId,
+    )
+  )
+}
+
+export function skillMetadata({ content: _text, absPath: _path, referenceContents: _refs, ...row }: DiscoveredBotSkill) {
+  return row
+}
+
+export function prepareSkillImport(dir: string) {
+  if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(dir))
+    throw new WorkbenchError('INVALID_INPUT', '请选择 ~/.agents/skills 下的单个技能目录。')
+  const root = realpathSync(homedir())
+  const row = discoverSkillFiles(root, '导入副本', 'import', null, true, undefined, dir)[0]
+  if (!row || !row.available || suppressed(row.id, row.name) || !row.name || row.name.length > 512)
+    throw new WorkbenchError('INVALID_INPUT', row?.reason ?? '该技能无法安全导入，请核对目录、正文和引用。')
+  if (!scanStructuredSecrets('SKILL.md', row.content).clean || /\]\((?:\.\/)?(?:\.\.\/|\/|[A-Za-z]:[\\/])/.test(row.content))
+    throw new WorkbenchError('UNSAFE_PATH', '技能正文包含敏感内容或越界引用。')
+  const references: Record<string, string> = {}
+  for (const key of Object.keys(row.referenceDigests ?? {})) {
+    const bytes = readLocal(projectFile(root, '.agents/skills/' + dir + '/' + key), MAX_SKILL_FILE_BYTES)
+    if (sha256(bytes) !== row.referenceDigests![key]) throw new WorkbenchError('CONCURRENT_CHANGE', '技能引用已变化。', 409)
+    references[key] = bytes.toString('utf8')
+    if (!scanStructuredSecrets(key, references[key]!).clean) throw new WorkbenchError('INVALID_INPUT', '引用包含敏感信息，不能导入。')
+  }
+  const assets: Record<string, string> = {}
+  const digests = assetDigests(root, row.relPath, undefined, assets)
+  if (combinedFingerprint(row.sourceFingerprint!, row.referenceDigests, digests) !== row.fingerprint)
+    throw new WorkbenchError('CONCURRENT_CHANGE', '技能资产已变化。', 409)
+  if (Buffer.byteLength(JSON.stringify({ references, assets })) > 8 * 1024 * 1024)
+    throw new WorkbenchError('INVALID_INPUT', '副本资源合计超过 8 MiB。')
+  const id = 'snapshot/' + sha256(dir + ':' + row.fingerprint)
+  const { absPath: _abs, ...copy } = row
+  const skill = { ...copy, id, relPath: '', referenceContents: references }
+  return {
+    skill,
+    record: {
+      kind: 'botSkillSnapshot',
+      id: id.slice(9),
+      payload: {
+        skill,
+        assets,
+        original: dir,
+        importedAt: new Date().toISOString(),
+      },
+    },
+  }
+}
+
+function snapshot(workbench: Workbench, id: string) {
+  const saved = new BotDirectoryRepository(workbench.store).find('botSkillSnapshot', id.slice(9))
+  const row = saved?.skill as DiscoveredBotSkill | undefined
+  if (
+    !row ||
+    row.id !== id ||
+    row.absPath ||
+    row.projectId ||
+    suppressed(id, row.name) ||
+    id !== 'snapshot/' + sha256(String(saved?.original) + ':' + row.fingerprint)
+  )
+    return
+  const refs = Object.fromEntries(Object.entries(row.referenceContents ?? {}).map(([path, data]) => [path, sha256(data)]))
+  const assets = Object.fromEntries(
+    Object.entries((saved?.assets ?? {}) as Record<string, string>).map(([path, data]) => [path, sha256(Buffer.from(data, 'base64'))]),
+  )
+  const manifest = sha256(row.content)
+  const example = refs['references/example.md']
+  const version =
+    example && Object.values(deliveryRoleSkills).some((n) => n === row.name) && row.content.includes('](references/example.md)')
+      ? sha256([manifest, 'references/example.md', example].join('\0'))
+      : manifest
+  if (combinedFingerprint(version, refs, assets) !== row.fingerprint) return
+  return { ...row, referenceDigests: refs, assetDigests: assets }
+}
+
+export function resolveComposition(
+  workbench: Workbench,
+  group: SkillComposition,
+  projectId: string | null,
+  rows: DiscoveredBotSkill[],
+) {
+  const result: DiscoveredBotSkill[] = []
+  for (const item of group.items) {
+    const pins = scopedBindings(item, projectId)
+    const pin = pins[0]
+    const history = pins
+    const suppressedByWorkbench = suppressed(pin?.id ?? '', item.name)
+    let match: DiscoveredBotSkill | undefined
+    try {
+      match = pin?.id.startsWith('snapshot/') ? snapshot(workbench, pin.id) : rows.find((row) => row.id === pin?.id)
+    } catch {
+      /* An invalid snapshot only makes this assignment unavailable. */
     }
-    const segments = id.split('/')
-    const derivedName = segments.length >= 2 ? (segments[segments.length - 1] || id) : id
-    const derivedSource = segments.length >= 2 ? segments[0] : '原来源'
-    const suppressed = isSuppressedExternalCuaSkill(choice.name ?? derivedName)
+    let status: DiscoveredBotSkill['status'] = 'ready'
+    let reason: string | null = null
+    if (suppressedByWorkbench) {
+      status = 'restricted'
+      reason = '已由工作台内置受控纪律接管'
+    } else if (pins.length > 1) {
+      status = 'conflict'
+      reason = '多个历史来源已启用，请指定唯一来源'
+    } else if (!pin) {
+      status = 'unassigned'
+      reason = item.pending ?? '当前范围未指定来源'
+    } else if (pin.id.startsWith('user/')) {
+      status = 'migration'
+      reason = '旧全局绑定已暂停，请主动导入副本或选择其他来源'
+    } else if (!pin.id.includes('/')) {
+      status = 'unassigned'
+      reason = '历史选择未记录来源，请核对'
+    } else if (!match || match.name !== item.name || (!match.fingerprint && !match.available)) {
+      status = 'missing'
+      reason = '原来源缺失或不在当前允许范围'
+    } else if (!match.available) {
+      status = 'restricted'
+      reason = match.reason ?? '当前来源不可用'
+    } else if (
+      !fingerprintMatches(pin.fingerprint, match.fingerprint) ||
+      (pin.manualOnly !== undefined && pin.manualOnly !== !!match.manualOnly)
+    ) {
+      status = 'changed'
+      reason = '技能内容已更新，请重新核对这一版本'
+    }
+    const enabled = item.enabled && !suppressedByWorkbench
+    const manualOnly = !!(match?.manualOnly ?? pin?.manualOnly)
     result.push({
-      id,
-      name: choice.name ?? derivedName,
-      description: '',
-      source: derivedSource,
-      projectId: id.startsWith('project:') ? (id.slice('project:'.length).split('/')[0] ?? null) : null,
-      relPath: '',
-      fingerprint: choice.fingerprint,
-      enabled: suppressed ? false : choice.enabled,
-      ...(includeManual ? { selectable: false } : {}),
-      available: false,
-      ...(suppressed ? { suppressedByWorkbench: true } : {}),
-      reason: suppressed ? '已由工作台内置受控桌面控制纪律接管，无需手动启用' : '原来源当前未发现或未关联该工程',
-      content: '',
+      ...(status === 'ready' && match
+        ? match
+        : {
+            id: pin?.id ?? 'pending/' + item.name,
+            name: item.name,
+            description: '',
+            content: '',
+            projectId: null,
+            relPath: '',
+            source: match?.source ?? pin?.id.split('/')[0] ?? '待指定',
+            fingerprint: pin?.fingerprint ?? '',
+          }),
+      name: item.name,
+      assigned: enabled,
+      enabled: enabled && !manualOnly,
+      manualOnly,
+      available: !reason,
+      selectable: enabled && !reason,
+      status,
+      reason,
+      suppressedByWorkbench,
+      bindingIds: history.map((b) => b.id),
     })
   }
-
-  result.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
   return result
 }
 
+export function selectedBindingIds(group: SkillComposition, scope: string | null) {
+  return new Set(group.items.flatMap((item) => scopedBindings(item, scope).map((b) => b.id)))
+}
+
+export function discoverAssistantSkillsWithContent(
+  workbench: Workbench,
+  options: StoredOptions,
+  currentProjectId?: string | null,
+  currentCheckoutRoot?: string | null,
+  profile = 'custom',
+  folderScope?: BotFolderScope | null,
+  includeManual = false,
+  projectPathAllowed?: (rel: string) => boolean,
+  bundleCatalog?: CliBundleCatalogSnapshot | null,
+): DiscoveredBotSkill[] {
+  const group = compositionFor(options, profile)
+  if (!group.items.length) return []
+  const rows = skillCatalog(
+    workbench,
+    options,
+    currentProjectId,
+    currentCheckoutRoot,
+    profile,
+    folderScope,
+    projectPathAllowed,
+    bundleCatalog,
+    selectedBindingIds(group, currentProjectId ?? null),
+  )
+  return resolveComposition(workbench, group, currentProjectId ?? null, rows).filter((s) => includeManual || !s.manualOnly)
+}
+
 export function discoverDeliverySkills(
-  workbench: Workbench, assistantId: string, projectId: string, root: string,
-  options: StoredOptions, projectPathAllowed?: (relPath: string) => boolean,
+  workbench: Workbench,
+  assistantId: string,
+  projectId: string,
+  root: string,
+  options: StoredOptions,
+  projectPathAllowed?: (relPath: string) => boolean,
   directoryRepo?: BotDirectoryRepository,
   bundleCatalog?: CliBundleCatalogSnapshot | null,
 ) {
   const repo = directoryRepo ?? new BotDirectoryRepository(workbench.store)
   const catalog = repo.find(BOT_CATALOG_KIND, 'main')
-  const assistant = asArray(catalog?.assistants).find(row => row.id === assistantId && row.archived !== true)
+  const assistant = asArray(catalog?.assistants).find((row) => row.id === assistantId && row.archived !== true)
   if (!assistant) return []
   const profile = (assistant.settings as ModelRow | undefined)?.profile
   const scope = computeBotFolderScope(options, projectId, root)
-  return discoverAssistantSkillsWithContent(workbench, options, projectId, root,
-    typeof profile === 'string' ? profile : 'custom', scope, false, projectPathAllowed, bundleCatalog,
-  ).filter(skill => skill.available && skill.enabled)
+  return discoverAssistantSkillsWithContent(
+    workbench,
+    options,
+    projectId,
+    root,
+    typeof profile === 'string' ? profile : 'custom',
+    scope,
+    false,
+    projectPathAllowed,
+    bundleCatalog,
+  ).filter((skill) => skill.available && skill.enabled)
+}
+
+/** Capture the validated bytes at issuance. A frozen mandate must never read a newer checkout or bundle. */
+export async function freezeSkill(
+  row: Pick<
+    DiscoveredBotSkill,
+    'id' | 'name' | 'fingerprint' | 'content' | 'referenceDigests' | 'referenceContents' | 'sourceFingerprint' | 'absPath' | 'relPath'
+  >,
+  root: string,
+  bundle: CliBundleProfilePort,
+) {
+  const parsed = parseBundleSkillId(row.id)
+  const read = async (path?: string) => {
+    if (parsed) {
+      const payload = await bundle.readBundleSkill(parsed.profile, parsed.skill, path)
+      if (!payload || !matchesBundleVersion(row, payload))
+        throw new WorkbenchError('CONFLICT', '冻结时 CLI 技能已变化。', 409)
+      return payload.content
+    }
+    if (!path) return row.content
+    if (row.absPath) return readLocal(projectFile(root, row.relPath.slice(0, -8) + path), MAX_SKILL_FILE_BYTES).toString('utf8')
+    return row.referenceContents?.[path]
+  }
+  const content = await read()
+  if (!content) throw new WorkbenchError('CONFLICT', '无法冻结空技能。', 409)
+  const referenceContents: Record<string, string> = {}
+  for (const [path, digest] of Object.entries(row.referenceDigests ?? {})) {
+    const text = await read(path)
+    if (!text || sha256(text) !== digest) throw new WorkbenchError('CONFLICT', '冻结时技能引用已变化。', 409)
+    referenceContents[path] = text
+  }
+  return { content, referenceContents, referenceDigests: row.referenceDigests }
 }
 
 export function roleSkillStatus(
-  profile: string, skills: Pick<DiscoveredBotSkill, 'id' | 'name' | 'enabled' | 'available' | 'reason'>[],
+  profile: string,
+  skills: Pick<DiscoveredBotSkill, 'id' | 'name' | 'enabled' | 'available' | 'reason'>[],
   choices: StoredOptions['skills'],
 ): RoleSkillStatus | null {
   const name = deliveryRoleSkill(profile)
   if (!name) return null
-  const matches = skills.filter(skill => skill.name === name)
-  if (matches.some(skill => skill.enabled && skill.available)) return { name, state: 'ready' }
-  if (matches.some(skill => skill.reason?.startsWith('技能内容已更新'))) return { name, state: 'review' }
-  if (matches.some(skill => skill.available && (choices[skill.id] ?? choices[name])?.enabled === false)) {
+  const matches = skills.filter((skill) => skill.name === name)
+  if (matches.some((skill) => skill.enabled && skill.available)) return { name, state: 'ready' }
+  if (matches.some((skill) => skill.reason?.startsWith('技能内容已更新'))) return { name, state: 'review' }
+  if (matches.some((skill) => skill.available && (choices[skill.id] ?? choices[name])?.enabled === false)) {
     return { name, state: 'disabled' }
   }
-  if (choices[name]?.enabled && matches.some(skill => skill.available)) return { name, state: 'review' }
+  if (choices[name]?.enabled && matches.some((skill) => skill.available)) return { name, state: 'review' }
   return { name, state: 'missing' }
 }
 
@@ -500,5 +670,5 @@ export function discoverAssistantSkills(
     includeManual,
     undefined,
     bundleCatalog,
-  ).map(({ content: _content, absPath: _abs, referenceDigests: _digests, ...rest }) => rest)
+  ).map(skillMetadata)
 }

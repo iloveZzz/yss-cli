@@ -216,8 +216,39 @@ export const documents: WikiDocument[] = [
   { id: 'restricted', title: '受限工程材料', path: 'private/工程核对记录.md', kind: 'engineering', failure: 'denied' },
 ]
 
+// 演示密集引用、同名页面和孤立文档。所有演示引用在正文均可回源。
+const examples = ['联系人与公海', '患者与诊疗流程', '权限与企微', '设计历史', '业务词汇', '数据模型基线与工程生成物核对记录', '验证记录', '验证记录']
+examples.forEach((title, index) => {
+  const id = 'example-' + index
+  const topic = wikiTopics[index % 3]
+  topic.pages.push({ page: id, label: title })
+  const links = index === 0 ? [{ page: 'workbook', label: '历史基线' }] : []
+  documents.push({
+    id, title, path: 'wiki/' + topic.id + '/' + id + '.md', kind: 'wiki',
+    sections: [{ id: '说明', title: '说明', paragraphs: [topic.summary], links }],
+  })
+})
 export const directory = ['index', ...wikiTopics.flatMap(topic => topic.pages.map(page => page.page))]
 export const searchablePages = documents.filter(doc => directory.includes(doc.id))
+const pairs = new Set<string>()
+const pair = (a: string, b: string) => [a, b].sort().join('/')
+for (const doc of searchablePages) {
+  for (const link of doc.sections?.flatMap(section => section.links ?? []) ?? []) {
+    if (directory.includes(link.page) && doc.id !== link.page) pairs.add(pair(doc.id, link.page))
+  }
+}
+const linked = searchablePages.slice(0, -1)
+for (let offset = 1; offset <= 7; offset++) {
+  linked.forEach((doc, index) => {
+    const target = linked[(index + offset) % linked.length]
+    const key = pair(doc.id, target.id)
+    if (pairs.size >= 64 || pairs.has(key)) return
+    pairs.add(key)
+    const section = doc.sections![0]
+    section.links ??= []
+    section.links.push({ page: target.id, label: target.title })
+  })
+}
 export const wikiReferences = searchablePages.flatMap(doc =>
   (doc.sections ?? []).flatMap(section =>
     (section.links ?? []).map(link => ({ link, citingPage: doc, citingSection: section })),

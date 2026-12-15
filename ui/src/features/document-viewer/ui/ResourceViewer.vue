@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Alert } from '@/components/ui/alert'
-import { computed, shallowRef, watch } from 'vue'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import DockedModalDialog from '@/components/DockedModalDialog.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
@@ -11,10 +11,12 @@ const props = defineProps<{
   specId: string
   sourcePath: string
   label?: string
+  specLayout?: boolean
   runId?: string
   jobId?: string
   refreshKey?: string | number | null
 }>()
+const body = useTemplateRef<HTMLElement>('body')
 const target = defineModel<{ path: string; fragment: string } | null>({ required: true })
 const open = computed({
   get: () => !!target.value,
@@ -74,10 +76,11 @@ function frameLoaded(event: Event) {
 </script>
 <template>
   <DockedModalDialog v-model="open" :title="title">
-    <div v-if="target" class="resource-body" :class="{ 'prototype-body': !markdown && !!url }">
+    <div v-if="target" ref="body" class="resource-body" :class="{ 'prototype-body': !markdown && !!url }">
       <SourcePreview
         v-if="markdown"
-        embedded
+        :embedded="!specLayout"
+        :scroll-container="specLayout ? body : undefined"
         :spec-id="specId"
         :source-path="sourcePath"
         :run-id="runId"

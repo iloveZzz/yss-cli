@@ -47,6 +47,7 @@ const sourceLabel: Record<BotConfigSnapshot['source'], string> = {
   proposal: '对话提案',
   manual: '手工编辑',
   rollback: '一键回滚',
+  migration: '技能迁移',
 }
 
 async function load() {
@@ -207,6 +208,12 @@ async function confirmRollback() {
           <p v-if="typeof snap.snapshot.settings.instruction === 'string'" class="whitespace-pre-wrap">
             <strong>指令：</strong>{{ snap.snapshot.settings.instruction || '（空）' }}
           </p>
+          <details v-if="snap.snapshot.options && Object.keys(snap.snapshot.options.skills).length" class="text-xs">
+            <summary class="cursor-pointer">技能来源记录 · {{ Object.keys(snap.snapshot.options.skills).length }}</summary>
+            <p v-for="(choice,id) in snap.snapshot.options.skills" :key="id" class="break-all">
+              {{ id }} · {{ choice.enabled ? '已选' : '停用或待核对' }} · {{ choice.fingerprint?.slice(0,12) || '未记录' }}
+            </p>
+          </details>
           <p v-if="snap.snapshot.options">
             <strong>权限上限：</strong>{{ botPermissionLabels[snap.snapshot.options.permission] }}
             · <strong>工程目录规则：</strong>{{ Object.keys(snap.snapshot.options.folders).length }} 项

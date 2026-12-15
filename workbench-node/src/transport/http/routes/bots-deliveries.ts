@@ -202,11 +202,21 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   })
   app.get('/api/bots/assistants/:id/configuration', ctx.localRead(async (request, signal) => {
     await ctx.setupScenarios.warmBundleCatalog(signal)
-    return ctx.botsAdmin.configuration(request.params.id, request.query)
+    const view = ctx.sessionView(request.get('authorization'))
+    const manageSkills = (view?.kind === 'owner' || view?.kind === 'local') && !extractActor(request).delegatedBy
+    if (!manageSkills && request.query.importName) throw new WorkbenchError('FORBIDDEN','仅本人可在本机导入技能。',403)
+    if (typeof request.query.projectId === 'string' && request.query.projectId) await checkProjectAccess(ctx,request,request.query.projectId,'read')
+    return ctx.botsAdmin.configuration(request.params.id, { ...request.query, manageSkills })
   }))
   app.post('/api/bots/assistants/:id/configuration', ctx.localRead(async (request) => {
     const view = ctx.sessionView(request.get('authorization'))
     const bodyObj = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
+    if (bodyObj.action === 'skillComposition' || (bodyObj.action === 'projectBinding' && bodyObj.initialBundleSkills)) {
+      if ((view?.kind !== 'owner' && view?.kind !== 'local') || extractActor(request).delegatedBy)
+        throw new WorkbenchError('FORBIDDEN','仅本人可在本机维护技能组合。',403)
+      if (typeof bodyObj.projectId === 'string') await checkProjectAccess(ctx,request,bodyObj.projectId,'read')
+      await ctx.setupScenarios.warmBundleCatalog()
+    }
     if (bodyObj.action === 'guiControl' && view?.kind !== 'owner' && view?.kind !== 'local') {
       throw new WorkbenchError(
         'FORBIDDEN',

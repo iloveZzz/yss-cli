@@ -295,7 +295,7 @@ export async function issueMandate(
   const mandateId = newId()
   const now = new Date().toISOString()
   const candidateRootDir = candidateProjectDirectory(candidate)
-  const lockedSkills = captureLockedSkills(ctx, scope.implement.assistantId, scope.implement.projectId,
+  const lockedSkills = await captureLockedSkills(ctx, scope.implement.assistantId, scope.implement.projectId,
     candidateRootDir, readPaths, forbiddenDirs)
   const initialRepoFacts = ctx.deps.cognition?.loadRepoProjectFacts
     ? ctx.deps.cognition.loadRepoProjectFacts(candidateRootDir)

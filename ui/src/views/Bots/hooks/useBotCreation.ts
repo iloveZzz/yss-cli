@@ -1,6 +1,6 @@
 import { ref, shallowRef, watch } from 'vue'
 import { ApiError, errorMessage } from '@/services/workbench'
-import { createBotObject, defaultBotHost, verifyBotCreation, type AssistantSettings, type ChannelSettings } from '@/services/workbench-bots'
+import { createBotObject, defaultBotHost, getSetupScenarios, verifyBotCreation, type InitialSkillPreview, type AssistantSettings, type ChannelSettings } from '@/services/workbench-bots'
 
 export type CreationKind = 'assistant' | 'channel'
 const key = 'yss.bot.creation'
@@ -26,6 +26,24 @@ export function useBotCreation() {
   const sourceId = shallowRef(saved.sourceId)
   const busy = shallowRef(false)
   const error = shallowRef('')
+  const profilePreview = shallowRef<InitialSkillPreview>()
+  const previewError = shallowRef('')
+  const refresh = shallowRef(0)
+  function refreshProfile() { refresh.value++ }
+  watch([active, sourceId, () => assistantForm.value.profile, refresh], ([kind, source, profile], _, cleanup) => {
+    previewError.value = ''
+    profilePreview.value = undefined
+    if (kind !== 'assistant' || source || profile === 'custom') return
+    const request = new AbortController()
+    cleanup(() => request.abort())
+    void getSetupScenarios(null, request.signal).then(data => {
+      if (request.signal.aborted) return
+      profilePreview.value = data.cliProfiles.find(p => p.id === profile)?.initialSkills
+      if (!profilePreview.value) previewError.value = '当前版本无法预览角色技能。'
+    }).catch(cause => {
+      if (!request.signal.aborted) previewError.value = errorMessage(cause)
+    })
+  }, { immediate: true })
   function persist() {
     try {
       localStorage.setItem(key, JSON.stringify({ assistant: assistantForm.value, channel: channelForm.value,
@@ -62,18 +80,23 @@ export function useBotCreation() {
   async function save(version: number, sourceRevision?: number) {
     const kind = active.value
     if (!kind || receipt.value || busy.value) return
+    if (kind === 'assistant' && !sourceId.value && assistantForm.value.profile !== 'custom' && !profilePreview.value) {
+      error.value = previewError.value || '正在核对角色技能，请稍候。'
+      return
+    }
     error.value = ''
     busy.value = true
     const request = { id: crypto.randomUUID(), kind }
     receipt.value = request
     try {
       const reply = await createBotObject(request.id, kind === 'assistant'
-        ? { action: 'saveAssistant', version, settings: assistantForm.value, sourceId: sourceId.value, sourceRevision }
+        ? { action: 'saveAssistant', version, settings: assistantForm.value, sourceId: sourceId.value, sourceRevision, skillPreviewDigest: profilePreview.value?.digest }
         : { action: 'saveChannel', version, settings: channelForm.value })
       return accept(kind, reply.selectedId)
     } catch (cause) {
       if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 408) {
         receipt.value = undefined
+        if (cause.status === 409) refreshProfile()
       }
       error.value = errorMessage(cause)
     } finally { busy.value = false }
@@ -91,5 +114,5 @@ export function useBotCreation() {
       error.value = errorMessage(cause)
     } finally { busy.value = false }
   }
-  return { assistantForm, channelForm, active, nested, receipt, sourceId, busy, error, open, close, save, check }
+  return { assistantForm, channelForm, active, nested, receipt, sourceId, busy, error, open, close, save, check, profilePreview, previewError, refreshProfile }
 }

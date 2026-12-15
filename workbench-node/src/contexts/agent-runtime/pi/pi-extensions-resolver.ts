@@ -541,7 +541,7 @@ export function resolveTurnExtensionPlan(input: {
  * 1. Never mutates user's real `~/.pi/agent/settings.json` or `web-search.json`;
  * 2. Disables host silent auto-compaction inside the run copy of `settings.json`;
  * 3. Non-invasively suppresses `pi-web-access` popup curator / auto-open-browser in the run copy;
- * 4. Symlinks shared state directories (`npm`, `git`, `pi-web-access`, `pi-subagents`, `skills`) in direct mode
+ * 4. Symlinks shared state directories (`npm`, `git`, `pi-web-access`, `pi-subagents`) in direct mode
  *    so loaded extensions retain access to their dependencies & caches.
  */
 export function preparePiRunConfigDir(input: {
@@ -566,7 +566,7 @@ export function preparePiRunConfigDir(input: {
           input.linkSharedDirs &&
           input.sandboxMode === 'off' &&
           entry.isDirectory() &&
-          ['npm', 'git', 'pi-web-access', 'pi-subagents', 'pi-background-tasks', 'background-tasks', 'web-search-cache', 'skills', 'bin'].includes(entry.name)
+          ['npm', 'git', 'pi-web-access', 'pi-subagents', 'pi-background-tasks', 'background-tasks', 'web-search-cache', 'bin'].includes(entry.name)
         ) {
           try {
             symlinkSync(src, dest, 'dir')

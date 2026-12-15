@@ -166,6 +166,32 @@ fn compute_skill_version(
     (manifest_hash, has_example_file)
 }
 
+// Only direct Markdown links in this skill can be fetched. Assets participate
+// in version checks but are never served as executable content.
+fn declared_references(text: &str) -> BTreeSet<&str> {
+    text.split("](")
+        .skip(1)
+        .filter_map(|part| {
+            let (path, _) = part.split_once(')')?;
+            let path = path.split('#').next()?;
+            let path = path.strip_prefix("./").unwrap_or(path);
+            (path.starts_with("references/")
+                && path.ends_with(".md")
+                && path.len() <= 512
+                && path.split('/').all(|segment| {
+                    !segment.is_empty()
+                        && segment != "."
+                        && segment != ".."
+                        && segment
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                })
+                && RelPath::new(path).is_ok())
+            .then_some(path)
+        })
+        .collect()
+}
+
 pub fn catalog(bundle_bytes: &[u8]) -> Result<Value> {
     let bundle = bundle::load(bundle_bytes)?;
     let root = field("root", "工程绝对路径", "path", true, json!([]));
@@ -290,6 +316,7 @@ pub fn catalog(bundle_bytes: &[u8]) -> Result<Value> {
             .unwrap_or_default();
         let optional: BTreeSet<String> = available.difference(&defaults).cloned().collect();
         let mut skill_refs = BTreeMap::new();
+        let mut resources = BTreeMap::new();
         for dir_name in &available {
             let rel = format!(".agents/skills/{dir_name}/SKILL.md");
             if let Ok(bytes) = bundle.read(profile, &rel)
@@ -300,6 +327,10 @@ pub fn catalog(bundle_bytes: &[u8]) -> Result<Value> {
                 let skill_name = parsed_name.unwrap_or_else(|| dir_name.clone());
                 let (fingerprint, has_example) =
                     compute_skill_version(&bundle, profile, dir_name, &skill_name, text);
+                resources.insert(
+                    dir_name.clone(),
+                    skill_resources(&bundle, profile, dir_name, text)?,
+                );
                 skill_refs.insert(dir_name.clone(), fingerprint.clone());
                 skill_catalog.entry(fingerprint).or_insert_with(|| {
                     json!({
@@ -321,6 +352,7 @@ pub fn catalog(bundle_bytes: &[u8]) -> Result<Value> {
                 "optionalSkills": optional,
                 "retiredSkills": pb.retired_skills,
                 "skills": skill_refs,
+                "resources": resources,
             }),
         );
     }
@@ -333,6 +365,31 @@ pub fn catalog(bundle_bytes: &[u8]) -> Result<Value> {
         "bundleDigest": bundle.digest,
         "processVersion": BuildInfo::current().version,
     }))
+}
+
+fn skill_resources(bundle: &Bundle, profile: Profile, dir_name: &str, text: &str) -> Result<Value> {
+    let pb = bundle.profile(profile)?;
+    let prefix = format!(".agents/skills/{dir_name}/");
+    let declared = declared_references(text);
+    let mut references = BTreeMap::new();
+    let mut assets = BTreeMap::new();
+    for (path, file) in &pb.files {
+        let Some(relative) = path.as_str().strip_prefix(&prefix) else {
+            continue;
+        };
+        if declared.contains(relative) && file.descriptor.size <= MAX_BUNDLE_SKILL_BYTES as u64 {
+            references.insert(relative, &file.descriptor.sha256);
+        } else if relative.starts_with("assets/") {
+            assets.insert(relative, &file.descriptor.sha256);
+        }
+    }
+    let missing: Vec<_> = declared
+        .iter()
+        .filter(|path| !references.contains_key(**path))
+        .collect();
+    Ok(
+        json!({"references":references,"assets":assets,"missing":missing,"capabilities":{"declaredReferences":true,"assetDigests":true}}),
+    )
 }
 
 fn read_bundle_skill(
@@ -349,11 +406,6 @@ fn read_bundle_skill(
     {
         return Err(invalid("技能名称不合法"));
     }
-    if let Some(ref_path) = reference
-        && ref_path != SKILL_EXAMPLE_REF
-    {
-        return Err(invalid("不支持的技能参考文件"));
-    }
     let bundle = bundle::load(bundle_bytes)?;
     let skill_rel = format!(".agents/skills/{skill}/SKILL.md");
     let skill_bytes = bundle.read(profile, &skill_rel)?;
@@ -368,13 +420,16 @@ fn read_bundle_skill(
         compute_skill_version(&bundle, profile, skill, &skill_name, skill_text);
 
     let (body, content_digest) = if let Some(ref_path) = reference {
+        if !declared_references(skill_text).contains(ref_path) {
+            return Err(invalid("引用不在技能正文声明的参考资料范围内"));
+        }
         let ref_rel = format!(".agents/skills/{skill}/{ref_path}");
         let ref_bytes = bundle.read(profile, &ref_rel)?;
         if ref_bytes.len() > MAX_BUNDLE_SKILL_BYTES {
-            return Err(invalid("技能示例文件超出 64 KiB 上限"));
+            return Err(invalid("技能引用文件超出 64 KiB 上限"));
         }
         let ref_text =
-            std::str::from_utf8(ref_bytes).map_err(|_| invalid("技能示例文件不是有效 UTF-8"))?;
+            std::str::from_utf8(ref_bytes).map_err(|_| invalid("技能引用文件不是有效 UTF-8"))?;
         (ref_text.to_owned(), Sha256::of(ref_bytes).to_string())
     } else {
         (skill_text.to_owned(), Sha256::of(skill_bytes).to_string())
@@ -390,6 +445,8 @@ fn read_bundle_skill(
         "hasExample": has_example,
         "fingerprint": fingerprint,
         "contentDigest": content_digest,
+        "reference": reference,
+        "resources": skill_resources(&bundle, profile, skill, skill_text)?,
         "content": body,
         "bundleDigest": bundle.digest,
     }))

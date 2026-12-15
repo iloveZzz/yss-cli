@@ -325,3 +325,5 @@ export {
 } from './application/memory-evolution/bot-memory-evolution-service.js'
 
 export { preparePersonalMemoryUpgrade } from './bootstrap.js'
+
+export { freezeSkill } from './application/admin/skill-discovery-service.js'

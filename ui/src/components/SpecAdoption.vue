@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, useId, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useEventListener } from '@vueuse/core'
-import { FilePenLine, LockKeyhole, ArrowRight } from '@lucide/vue'
+import { FilePenLine, LockKeyhole, ChevronRight } from '@lucide/vue'
 import SpecChangePanel from './SpecChangePanel.vue'
 import SpecIncrement from './SpecIncrement.vue'
 import { Button } from '@/components/ui/button'
@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogFooter, Di
 import { ApiError, apiRequest, errorMessage, type SpecView } from '@/services/workbench'
 import { discussionPath, notifyDiscussion, useSpecDiscussion, type Discussion } from '@/hooks/useSpecDiscussion'
 
-const props = defineProps<{spec: SpecView; readOnly?: boolean}>()
+const props = defineProps<{spec: SpecView; readOnly?: boolean; snapshot?: boolean}>()
 const emit = defineEmits<{adopted: []}>()
 const route = useRoute()
 const range = ref({start: 0, end: 0})
@@ -30,10 +30,21 @@ function complete(next: Discussion) {
   emit('adopted')
 }
 const router = useRouter()
-const editing = computed(() => route.query.draft === '1')
+const editing = computed(() => !props.snapshot && route.query.draft === '1')
 const { saved, refresh, loading, error } = useSpecDiscussion(() => editing.value ? props.spec.record.id : undefined)
 const content = computed(() => props.spec.content)
 const adopted = computed(() => content.value.confirmedVersion)
+const expanded = ref(false)
+const detailsId = useId()
+const readable = computed(() => props.spec.sourceHealth === 'available')
+const canReview = computed(() => !props.snapshot && !props.readOnly && !content.value.adoptedScope
+  && (content.value.hasUnadoptedChanges || content.value.canConfirm))
+const showInfo = computed(() => !editing.value && (readable.value || canReview.value))
+const summary = computed(() => {
+  if (canReview.value && !adopted.value) return '首次采用'
+  if (canReview.value || content.value.hasUnadoptedChanges) return '有未采用的修改'
+  return '正文可读'
+})
 const base = shallowRef<Discussion>()
 const note = ref('')
 const issue = ref('')
@@ -114,8 +125,31 @@ function openMaterials() {
 }
 </script>
 <template>
-  <SpecChangePanel v-if="!readOnly" :spec="spec" :owner="editing ? base?.owner : undefined"
-    :selection="editing ? note.slice(range.start,range.end) : undefined" @adopted="emit('adopted')" />
+  <div :class="{ 'spec-info': showInfo }">
+    <div class="info-row">
+      <div v-if="showInfo" class="inline-actions">
+        <button type="button" class="info-toggle" :aria-expanded="expanded" :aria-controls="detailsId"
+          @click="expanded = !expanded">
+          <ChevronRight :size="15" aria-hidden="true" />{{ summary }}
+        </button>
+        <Button v-if="canReview" variant="link" size="sm" @click="openMaterials">
+          {{ adopted ? '查看差异' : '核对采用范围' }}
+        </Button>
+      </div>
+      <SpecChangePanel v-if="!snapshot && !readOnly" :spec="spec" :owner="editing ? base?.owner : undefined"
+        :selection="editing ? note.slice(range.start,range.end) : undefined" @adopted="emit('adopted')" />
+    </div>
+    <div v-if="showInfo" v-show="expanded" :id="detailsId" class="info-details">
+      <template v-if="canReview">
+        <p>{{ adopted?.scope || content.scope }}</p>
+        <p class="muted">{{ adopted ? '原采用范围继续保留。查看差异不会改变本轮。' : '核对范围、验收和适用原型。采用不会自动启动研发。' }}</p>
+      </template>
+      <div v-if="readable" class="inline-actions muted">
+        <span v-if="canReview || content.hasUnadoptedChanges">正文可读</span>
+        <slot />
+      </div>
+    </div>
+  </div>
   <div v-if="editing" class="discussion-grid">
     <section class="panel stack discussion-panel">
       <h2 class="inline-actions"><FilePenLine :size="16" />个人草稿</h2>
@@ -157,20 +191,18 @@ function openMaterials() {
       </DialogContent>
     </Dialog>
   </div>
-  <div v-else-if="!readOnly && !content.adoptedScope && (content.hasUnadoptedChanges || content.canConfirm)" class="notice adoption">
-    <div>
-      <strong>{{ adopted ? '当前材料有未采用的修改' : '首次采用' }}</strong>
-      <p>{{ adopted?.scope || content.scope }}</p>
-      <p class="muted">{{ adopted ? '原采用范围继续保留。查看差异不会改变本轮。' : '核对范围、验收和适用原型。采用不会自动启动研发。' }}</p>
-    </div>
-    <Button variant="outline" @click="openMaterials">{{ adopted ? '查看差异' : '核对采用范围' }}<ArrowRight :size="14"/></Button>
-  </div>
 </template>
 <style scoped>
 .discussion-grid { display:grid; grid-template-columns:minmax(0,2fr) minmax(260px,1fr); align-items:start; gap:16px }
 .discussion-panel { display:flex; flex-direction:column; align-items:stretch; padding:16px; gap:10px; overflow-wrap:anywhere }
 .discussion-panel textarea { min-height:180px; resize:vertical }
-.adoption { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; overflow-wrap:anywhere }
-.adoption p { margin:4px 0 0 }
+.spec-info { margin-bottom:12px; padding:6px 12px; border:1px solid #dfe7f9; border-radius:8px; background:#f3f6fd; }
+.info-row { display:flex; align-items:center; justify-content:space-between; gap:6px 16px; flex-wrap:wrap; }
+.info-toggle { display:inline-flex; align-items:center; gap:5px; min-height:28px; font-weight:600; }
+.info-toggle:hover { color:var(--yss-color-primary-control-hover); }
+.info-toggle[aria-expanded=true] svg { transform:rotate(90deg); }
+.info-details { display:grid; gap:6px; margin-top:6px; padding:10px 0 2px; border-top:1px solid #dfe7f9; overflow-wrap:anywhere; }
+.info-details p { max-width:80ch; line-height:1.7; }
+.info-details .inline-actions { font-size:12px; gap:4px 12px; }
 @media(max-width:850px){.discussion-grid{grid-template-columns:minmax(0,1fr)}}
 </style>

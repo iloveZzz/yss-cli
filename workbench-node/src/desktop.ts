@@ -1,7 +1,6 @@
-import { statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { app, BrowserWindow, desktopCapturer, dialog, Menu, nativeImage, screen, shell, systemPreferences, Tray, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, desktopCapturer, dialog, Menu, nativeImage, powerMonitor, screen, shell, systemPreferences, Tray, type MenuItemConstructorOptions } from 'electron'
 import { z } from 'zod'
 import { browserLink, call, connect } from './client.js'
 import { localPath, rememberedSelection, type Selection } from './entrypoints/desktop/desktop-selection.js'
@@ -12,10 +11,11 @@ import { createMenuBarPanel, menuBarSpecDestination, type MenuBarAction } from '
 import { confirmExplicitDesktopQuit, handleMainWindowCloseToTray } from './entrypoints/desktop/tray-keepalive.js'
 import { detectInstalledProjectApps, openDirectoryInApp, registerProjectDirectoryPicker } from './entrypoints/desktop/project-open.js'
 import { createDesktopEmbeddedBrowserHost, parseSessionPort, registerEmbeddedBrowserWindowIpc } from './entrypoints/desktop/embedded-browser/desktop-ipc.js'
-import { launchService } from './entrypoints/desktop/launch-service.js'
-import { existingServiceDifference } from './entrypoints/desktop/service-compatibility.js'
+import { ProbeFailure, probeDesktop, assertSameInstance } from './entrypoints/desktop/connection-check.js'
+import { WindowConnection, showDiagnostic, confirmRetry, confirmCompatibility } from './entrypoints/desktop/window-connection.js'
+import { openService } from './entrypoints/desktop/launch-service.js'
 import { DesktopServiceManager, serviceCommand, type ManagedConnection } from './entrypoints/desktop/service-manager.js'
-import { missing, publishPrivateFile, readLocal } from './kernel/app-paths.js'
+import { publishPrivateFile, readLocal } from './kernel/app-paths.js'
 import { type SessionInfo, WorkbenchError } from './protocol.js'
 import { menuBarSnapshotData, menuBarSnapshotFailure } from './entrypoints/desktop/menu-bar-snapshot.js'
 import { menuBarOverviewResponse } from './protocol/menu-bar.js'
@@ -85,29 +85,6 @@ function prepareEmbeddedHost(dataDir: string) {
   return embeddedCuaHost.buildWorkbenchEnv()
 }
 
-async function launch({ directory, initialize, databaseId }: Selection): Promise<Connection> {
-  if (!initialize) {
-    try {
-      if (!statSync(directory).isDirectory()) throw new WorkbenchError('UNSAFE_PATH', '所选工作台位置不是目录。')
-    } catch (error) {
-      if (!missing(error)) throw error
-      throw new WorkbenchError('RECOVERY_REQUIRED', '找不到所选数据目录。请恢复原目录或在菜单中重新选择。')
-    }
-  }
-  const dataDir = directory
-  function check(session: SessionInfo) {
-    if (databaseId && session.databaseId !== databaseId) {
-      throw new WorkbenchError('RECOVERY_REQUIRED', '所选位置已不是原工作台。请恢复原数据目录后重试。')
-    }
-    return session
-  }
-  const current = await connect(dataDir)
-  if (current) return { session: check(current) }
-  const { runtime, assets } = resources()
-  return launchService({ directory, initialize, databaseId }, { runtime, assets },
-    prepareEmbeddedHost(dataDir), check, serviceManager?.manager)
-}
-
 function settingsFile() {
   return join(app.getPath('userData'), 'workbench.json')
 }
@@ -130,6 +107,8 @@ let tray: Tray | undefined
 let menuBar: ReturnType<typeof createMenuBarPanel> | undefined
 let cuaGuide: ReturnType<typeof createCuaPermissionGuide> | undefined
 let pendingRelaunchRoute: string | undefined = argument('--open-route') === '/settings?section=cua' ? '/settings?section=cua' : undefined
+const windowConnection = new WindowConnection(() => current, () => window)
+let opening: AbortController | undefined
 let connecting = false
 let quitting = false
 let quitPrompt = false
@@ -357,6 +336,11 @@ async function showWindow(session: SessionInfo, route?: string) {
   })
   const isWorkbenchFrame = (frame: Electron.WebFrameMain | null) =>
     !!frame && isAuthorizedFrame(frame) && /^\/(?:index\.html)?$/.test(new URL(frame.url).pathname)
+  created.webContents.ipc.on('yss:connection-action', (event, action: unknown) => {
+    if (!isWorkbenchFrame(event.senderFrame) || created !== window || quitting || connecting || quitPrompt) return
+    if (action === 'diagnose' && windowConnection.failure) void showDiagnostic(windowConnection.failure)
+    if (action === 'retry' && !serviceManager?.busy) void windowConnection.retry(switchDirectory)
+  })
   created.webContents.ipc.handle('yss:desktop-mobile-admin', async (event, path: unknown, body?: unknown) => {
     const selected = current
     if (!isWorkbenchFrame(event.senderFrame) || !selected || quitting || quitPrompt ||
@@ -396,6 +380,7 @@ async function showWindow(session: SessionInfo, route?: string) {
         quitting = true
         app.quit()
       } else if (view.mode === 'stopped') {
+        windowConnection.cancel()
         await embeddedBrowserHost.rpc.unbindCurrentSession()
         selected.child?.stdin?.end()
       }
@@ -439,11 +424,27 @@ async function showWindow(session: SessionInfo, route?: string) {
 
 async function switchDirectory(selection: Selection, confirmedStart = false) {
   if (connecting || quitting || quitPrompt || serviceManager?.busy) return
+  windowConnection.cancel()
   connecting = true
+  const control = new AbortController()
+  let checked: SessionInfo | undefined
+  const verify = async (directory: string, expected?: SessionInfo) => {
+    // A pending stop can require a live check before launch. Reuse it only for this same-directory open.
+    if (!expected && checked?.dataDir === directory && (!current || current.session.dataDir === directory)) return checked
+    opening = control
+    try {
+      return await probeDesktop(directory, 'open', { signal: control.signal, databaseId: selection.databaseId, expected })
+    } finally { opening = undefined }
+  }
+  let retry = false
   let next: Connection | undefined
   const before = current
   try {
-    if (serviceManager && !confirmedStart && !(await serviceManager.allowLaunch(selection))) {
+    if (serviceManager && !confirmedStart && !(await serviceManager.allowLaunch(selection, async directory => {
+      const live = await verify(directory)
+      checked = live ?? undefined
+      return live
+    }))) {
       if (!before) pendingSelection = selection
       return
     }
@@ -452,30 +453,19 @@ async function switchDirectory(selection: Selection, confirmedStart = false) {
       if (result === 'tray') window?.hide()
       if (result !== 'confirmed') return
     }
-    next = await launch(selection)
+    next = await openService(selection, verify, resources, prepareEmbeddedHost, serviceManager?.manager)
     if (quitting) {
       next.child?.stdin?.end()
       return
     }
     if (app.isPackaged && !hiddenAtLogin && !next.child &&
         (before?.session.instanceId !== next.session.instanceId || !window)) {
-      const difference = await existingServiceDifference(next.session, app.getVersion(), resources().assets)
-      if (difference) {
-        const choice = await dialog.showMessageBox({
-          type: 'warning', message: '此工作台已有服务在运行',
-          detail: `${difference}\n继续连接会使用现有服务提供的页面和功能。要使用随包版本，请先核对在途任务，从原启动入口停止服务，再从菜单打开工作台。\n本次不会自动停止服务。`,
-          buttons: ['暂不连接', '继续使用现有服务'], defaultId: 0, cancelId: 0,
-        })
-        if (choice.response !== 1 || quitting) {
-          if (!before) pendingSelection = selection
-          return
-        }
-        const live = await connect(next.session.dataDir)
-        if (live?.instanceId !== next.session.instanceId || live.databaseId !== next.session.databaseId) {
-          throw new WorkbenchError('NOT_READY', '服务已变化，请从菜单重新打开工作台。', 409)
-        }
+      if (!await confirmCompatibility(next.session, resources().assets, verify, () => quitting)) {
+        if (!before) pendingSelection = selection
+        return
       }
     }
+    assertSameInstance(before?.session, next.session)
     if (before?.session.instanceId === next.session.instanceId) next = before
     else await serviceManager?.initialize(next)
     if (before && before.session.instanceId !== next.session.instanceId) {
@@ -488,7 +478,7 @@ async function switchDirectory(selection: Selection, confirmedStart = false) {
     pendingSelection = undefined
     if (!hiddenAtLogin) void embeddedBrowserHost.rpc.bindSession(next.session)
     if (!hiddenAtLogin) {
-      if (before?.session.instanceId === next.session.instanceId && window && !window.isDestroyed()) {
+      if (before?.session.instanceId === next.session.instanceId && window && !window.isDestroyed() && !window.webContents.isCrashed()) {
         window.show()
         window.focus()
       } else {
@@ -501,18 +491,28 @@ async function switchDirectory(selection: Selection, confirmedStart = false) {
     if (next?.session.instanceId !== before?.session.instanceId) next?.child?.stdin?.end()
     current = before
     if (confirmedStart) pendingRelaunchRoute = undefined
-    if (before && before.service?.mode !== 'stopped') {
+    if (control.signal.aborted || quitting) return
+    if (next && before && before.service?.mode !== 'stopped') {
       embeddedBrowserHost.manager.attachHostWindow(window && !window.isDestroyed() ? window : null, parseSessionPort(before.session))
       void embeddedBrowserHost.rpc.bindSession(before.session)
-      if (window && !window.isDestroyed()) await showWindow(before.session).catch(() => {})
+      if (window && !window.isDestroyed() && URL.parse(window.webContents.getURL())?.origin !== (resolveDevUiOrigin(app.isPackaged) ?? before.session.origin)) {
+        await showWindow(before.session).catch(() => {})
+      }
     }
-    dialog.showErrorBox('无法打开 YSS 工作台', error instanceof Error ? error.message : '请核对安装和数据目录。')
+    if (error instanceof ProbeFailure) {
+      if (!before) pendingSelection = selection
+      retry = await confirmRetry(error, () => quitting)
+    } else {
+      dialog.showErrorBox('无法打开 YSS 工作台', error instanceof Error ? error.message : '请核对安装和数据目录。')
+    }
   } finally {
     connecting = false
   }
+  if (retry && !quitting) await switchDirectory(selection)
 }
 
 async function choose() {
+  windowConnection.cancel()
   const result = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
   if (!result.canceled && result.filePaths.length === 1) {
     hiddenAtLogin = false
@@ -522,9 +522,13 @@ async function choose() {
 
 function openCurrent() {
   hiddenAtLogin = false
-  if (current?.service?.mode === 'stopped' && window && !window.isDestroyed() && !window.webContents.isCrashed()) {
+  if (quitting || quitPrompt || connecting) return
+  if (current && window && !window.isDestroyed() && !window.webContents.isCrashed() &&
+      URL.parse(window.webContents.getURL())?.origin === (resolveDevUiOrigin(app.isPackaged) ?? current.session.origin)) {
+    if (window.isMinimized()) window.restore()
     window.show()
     window.focus()
+    if (!serviceManager?.busy) void windowConnection.check('activate')
     return
   }
   if (current) void switchDirectory({ directory: current.session.dataDir, databaseId: current.session.databaseId })
@@ -542,23 +546,7 @@ async function reconnectSelected(selected: Connection): Promise<SessionInfo> {
 }
 
 async function diagnose(settings = false) {
-  const selected = current
-  let detail = '请从菜单选择工作台数据目录。'
-  if (selected) {
-    try {
-      const session = await reconnectSelected(selected)
-      const source = selected.service?.mode === 'daemon' ? '本机受管常驻服务' :
-        session.pid === selected.child?.pid || selected.service?.mode === 'desktop' ? '随桌面运行' : '其他入口启动的本机服务'
-      detail = [`数据目录  ${session.dataDir}`, `工作台版本  ${session.version}`,
-        `服务来源  ${source}`, `实例  ${session.instanceId}`].join('\n')
-    } catch {
-      detail = `无法核对当前服务。\n${selected.session.dataDir}`
-    }
-  }
-  const title = settings ? '桌面设置' : '工作台连接'
-  const choice = await dialog.showMessageBox({ title, message: title, detail,
-    buttons: settings ? ['关闭', '选择数据目录…'] : ['关闭'], cancelId: 0 })
-  if (settings && choice.response === 1) await choose()
+  await windowConnection.diagnose(settings, reconnectSelected, choose)
 }
 
 async function openBrowser() {
@@ -569,7 +557,14 @@ async function openBrowser() {
 }
 
 async function requestQuit(relaunch = false) {
-  if (quitPrompt || quitting || connecting) return
+  if (quitPrompt || quitting) return
+  if (opening) {
+    opening.abort()
+    setImmediate(() => { void requestQuit(relaunch) })
+    return
+  }
+  if (connecting) return
+  windowConnection.cancel()
   quitPrompt = true
   const selected = current
   try {
@@ -749,6 +744,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('activate', () => { if ((current || pendingSelection) && !connecting && !quitPrompt && !menuBar?.isOpen()) openCurrent() })
   let cleanupDone = false
   app.on('before-quit', (event) => {
+    windowConnection.cancel()
+    opening?.abort()
     if (serviceManager && current && !quitting) {
       event.preventDefault()
       void requestQuit()
@@ -771,6 +768,9 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(async () => {
     platformCheck()
     nativeControls()
+    powerMonitor.on('resume', () => {
+      if (!connecting && !quitting && !quitPrompt && !serviceManager?.busy) void windowConnection.check('resume')
+    })
     try {
       const login = serviceManager?.loginSelection()
       if (login) hiddenAtLogin = true

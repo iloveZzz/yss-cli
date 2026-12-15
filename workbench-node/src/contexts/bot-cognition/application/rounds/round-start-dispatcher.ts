@@ -47,10 +47,8 @@ import {
 } from './round-types.js'
 import { assertInheritedRecipient, resolveTurnContext } from './turn-context-assembler.js'
 import { assembleTurnPromptAndSession } from './turn-prompt-builder.js'
-
 const REVIEW_EXPLICIT_FIX_INTENT_RE =
   /(?:审查并修|帮我修|顺手修|直接修|应用修复|修复(?:这|上述|问题|缺陷|漏洞|bug)|修改代码|改动代码|打补丁|review\s+and\s+fix|apply\s+(?:the\s+)?fix(?:es)?|fix\s+(?:this|the|these|all)?\s*(?:bug|issue|defect|finding|problem|code))/i
-
 /** Accept and dispatch a normal Bot conversation turn (`POST /api/bots/:id/rounds`). */
 export async function startRound(
   ctx: RoundRuntimeContext,
@@ -75,7 +73,6 @@ export async function startRound(
   if (pendingConversation) {
     throw new WorkbenchError('CONFLICT', '请求标识已用于其他 Bot 会话。', 409)
   }
-
   const unbound: string[] = []
   ctx.pendingAccepts.set(parsed.requestId, convId)
   try {
@@ -84,7 +81,6 @@ export async function startRound(
       if (raced) {
         return replay(raced)
       }
-
       const conv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
       if (!conv) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
       const catalogRaw = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
@@ -103,18 +99,15 @@ export async function startRound(
       if (ctx.handoff?.isDraftingForConversation(convId)) {
         throw new WorkbenchError('CONFLICT', '当前正在生成结构化交接摘要，请等待完成或停止后再继续。', 409)
       }
-
       const convVersion = typeof conv.version === 'number' ? conv.version : 0
       if (convVersion !== parsed.version) {
         throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
       }
-
       const view = ctx.bots.conversation(convId)
       const rounds = view.rounds
       if (rounds.some(r => !terminalJobStatus(String(r.status ?? '')))) {
         throw new WorkbenchError('CONFLICT', '当前仍有未结束的执行轮次。', 409, { reason: 'conversationBusy' })
       }
-
       const rawDraft = usesDesktopDraft ? draftFor(conv, parsed.draftMatterId) : {}
       const pickedReferences = fromQueuedNote ? [] : composerReferences.parse(rawDraft.composerReferences ?? [])
       const draftImagesParsed = usesDesktopDraft
@@ -145,7 +138,6 @@ export async function startRound(
           throw new WorkbenchError('CONFLICT', '点名助手已移出过，请重新选择接手助手。', 409)
         }
       }
-
       const channel = channels.find(c => c.id === conv.ownerId)
       if (channel && pickedReferences.some(item => item.kind === 'assistant')) {
         throw new WorkbenchError('CONFLICT', '频道请通过成员选择器指定接手助手。', 409)
@@ -167,7 +159,6 @@ export async function startRound(
       if (!assistant) {
         throw new WorkbenchError('CONFLICT', '接手助手不存在或已归档。', 409)
       }
-
       const assistantSettings = asObject(assistant.settings)
       const runtime = asObject(channel ? assistantSettings.runtime : conv.runtime ?? assistantSettings.runtime)
       const host = normalizeActiveAgentHost(runtime.host)
@@ -201,7 +192,7 @@ export async function startRound(
           asObject(target.model).provider === expected.model?.provider)
         if (!current || !live || live.archived === true || !matches(parsed.expectedRuntime) ||
             !matches({ host, model: requestedModel, thinkingLevel }) ||
-            (channel && (!Array.isArray(settings.memberIds) || !settings.memberIds.includes(parsed.assistantId) ||
+            (channel && (currentChannel?.version !== channel.version || !Array.isArray(settings.memberIds) || !settings.memberIds.includes(parsed.assistantId) ||
               (parsed.expectedDefaultId && (settings.defaultAssistantId !== parsed.expectedDefaultId || parsed.assistantId !== parsed.expectedDefaultId))))) {
           throw new WorkbenchError('CONCURRENT_CHANGE', '接手助手或所选模型已变化，请重新核对后发送。', 409)
         }
@@ -214,7 +205,6 @@ export async function startRound(
         const hostName = runtimeRegistry.get(host)?.displayName ?? host
         throw new WorkbenchError('INVALID_INPUT', `请先为 ${hostName} 助手手动选择模型后再发送。`, 400)
       }
-
       const options = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, parsed.assistantId))
 
       if (parsed.grantId) {
@@ -493,6 +483,12 @@ export async function startRound(
         memoryCount: turnContext.residentMemories.length + turnContext.dynamicMemories.length,
         projectFactCount: turnContext.residentProjectFacts.length + turnContext.dynamicProjectFacts.length,
         repoFactFiles: turnContext.repoFactsBundle?.files.filter(f => f.status === 'loaded' || f.status === 'truncated_budget').map(f => f.path) ?? [],
+        skillEvidence: {
+          owner: asObject(channelSettings.skillComposition).mode === 'independent' ? channel?.id : parsed.assistantId,
+          projectId: turnContext.boundProjectId, automatic: turnContext.enabledSkills.length,
+          references: turnContext.selectedSkills.map(s=>s.id),
+          sources: [...new Map([...turnContext.enabledSkills,...turnContext.selectedSkills].map(s=>[s.id,{id:s.id,name:s.name,version:s.fingerprint,manual:!!s.manualOnly}])).values()],
+        },
         skills: [...new Set([...turnContext.enabledSkills, ...turnContext.selectedSkills].map(s => s.name))],
         guiControl: {
           level: turnContext.effectiveGuiPolicy.level,
@@ -581,8 +577,10 @@ export async function startRound(
           if (latestOptions.revision !== options.revision) {
             throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变化，请重新核对权限和技能后发送。', 409)
           }
-          if (writeClaim) {
+          if (writeClaim || turnContext.enabledSkills.length || turnContext.skillReferences.length) {
             const liveSkills = turnContext.loadRoundSkills()
+            if (turnContext.enabledSkills.some(old=>!liveSkills.some(s=>s.available && s.enabled && s.id === old.id && s.fingerprint === old.fingerprint)))
+              throw new WorkbenchError('CONCURRENT_CHANGE','当前技能已变化，请核对后发送。',409)
             for (const ref of turnContext.skillReferences) resolveSelectedSkill(ref, liveSkills)
           }
         }

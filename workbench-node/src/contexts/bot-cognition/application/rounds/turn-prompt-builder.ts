@@ -103,10 +103,14 @@ export function assembleTurnPromptAndSession(
   })
   const scopeLost = stale(sessionRec?.seenMemories, turnContext.currentSeenMemories)
     || stale(sessionRec?.seenProjectFacts, turnContext.currentSeenProjectFacts)
+  const skillRevoked = sessionRec?.readSkillIds?.some(id => {
+    const seen = sessionRec.seenSkills?.find(s=>s.id === id)
+    return !seen || !turnContext.currentSeenSkills.some(s=>s.id === id && s.fingerprint === seen.fingerprint)
+  })
   const canResumeConsecutiveTurn = Boolean(
     sessionRec
     && sessionRec.invalidatedNeedsFresh !== true
-    && !wasHostCompacted && !ignoring && !scopeLost
+    && !wasHostCompacted && !ignoring && !scopeLost && !skillRevoked
     && !restricted
     && sessionRec.autoCompactionDisabled === true
     && !sessionRec.rebuildRequired
@@ -141,6 +145,7 @@ export function assembleTurnPromptAndSession(
         ? '事项已切换，仅恢复当前事项允许的材料'
         : sessionRec?.rebuildRequired && !wasHostCompacted
         ? '宿主自动压缩开关或结果未核实，已重新构建'
+    : skillRevoked ? '已读取技能的来源、启停或版本已变化，已重建上下文'
     : sessionRec?.usedManualSkill === true
       ? '上轮使用了仅本轮生效的手动技能，已重新加载正常会话上下文'
       : wasHostCompacted
@@ -178,7 +183,7 @@ export function assembleTurnPromptAndSession(
   const recentWorkEnabled = channel
     ? turnContext.channelSettings?.recentWorkEnabled !== false
     : options.recentWorkEnabled !== false
-  const recentWorkResult = !registry.get(host)?.conversationHistoryOnly && !input.reduceHistory && !ignoring && !scopeLost && !input.matterId && !input.expert && !isDelegationRun && !sessionResumed && ctx.episodicLog
+  const recentWorkResult = !registry.get(host)?.conversationHistoryOnly && !input.reduceHistory && !ignoring && !scopeLost && !skillRevoked && !input.matterId && !input.expert && !isDelegationRun && !sessionResumed && ctx.episodicLog
     ? ctx.episodicLog.buildRecentWorkBrief({
         layer: channel ? 'channel' : 'solo',
         assistantId,
@@ -280,7 +285,7 @@ export function assembleTurnPromptAndSession(
   // FR-04.2: Explicit first-run shaping ONLY in personal solo chat, when instruction is empty,
   // NOT from queued note, and NOT manually edit-granted (edit grant respects user choice & exits eligible -> completed).
   let isFirstRunShaping = false
-  if (registry.get(host)?.setupProbePolicy !== 'unsupported' && !channel && !fromQueuedNote && !isDelegationRun && !isDelegationWakeup) {
+  if (!registry.get(host)?.setupToolsGuideOnly && registry.get(host)?.setupProbePolicy !== 'unsupported' && !channel && !fromQueuedNote && !isDelegationRun && !isDelegationWakeup) {
     const state = getFirstRunShapingState(assistantId)
     if (state === 'eligible') {
       if (accessMode !== 'readOnly') {

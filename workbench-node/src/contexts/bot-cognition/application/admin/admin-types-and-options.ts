@@ -2,6 +2,7 @@ import { reviewLegacy, isActiveMemory, withPendingConflicts } from '../../domain
 import { detectLiveWorkStatePollution } from '../../domain/bot-memory-security.js'
 import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { compositionChange, legacyChoices, readComposition, type SkillComposition } from '../../domain/skill-composition.js'
 import { z } from 'zod'
 import { botProfileIds } from '../../../../protocol/contracts/bot-profiles.js'
 import { botAvatarColors, botAvatarShapes, isBotAvatar, type BotAvatarChoice } from '../../../../protocol/bot-avatar.js'
@@ -168,6 +169,7 @@ export const creationBodySchema = z.discriminatedUnion('action', [
     settings: assistantSettingsSchema,
     sourceId: identifier.optional(),
     sourceRevision: z.int().nonnegative().optional(),
+    skillPreviewDigest: z.string().length(64).optional(),
   }).strict(),
   z.object({
     action: z.literal('saveChannel'),
@@ -183,6 +185,7 @@ export const skillChoiceSchema = z.object({
 }).strict()
 
 export const optionsChangeSchema = z.discriminatedUnion('action', [
+  compositionChange,
   z.object({ action: z.literal('memoryEnabled'), revision: z.int().nonnegative(), enabled: z.boolean() }).strict(),
   z.object({ action: z.literal('recentWorkEnabled'), revision: z.int().nonnegative(), enabled: z.boolean() }).strict(),
   z.object({
@@ -224,6 +227,7 @@ export const optionsChangeSchema = z.discriminatedUnion('action', [
   }).strict(),
   z.object({
     action: z.literal('projectBinding'),
+    initialBundleSkills: z.array(z.string().max(768)).max(512).optional(),
     revision: z.int().nonnegative(),
     enabled: z.boolean(),
     projectId: identifier.nullable(),
@@ -293,6 +297,7 @@ export interface StoredCatalog {
 }
 
 export interface StoredOptions {
+  skillComposition?: SkillComposition
   [key: string]: unknown
   revision: number
   memoryEnabled: boolean
@@ -412,6 +417,7 @@ export function parseOptions(raw: ModelRow | null): StoredOptions {
   if (!raw) return { ...defaultOptions(), guiControl: disabledAssistantGuiControlConfig() }
   const binding = z.object({ enabled: z.boolean(), projectId: identifier.nullable() }).safeParse(raw.projectBinding)
   const guiControl = readAssistantGui(raw.guiControl)
+  const skillComposition = readComposition(raw.skillComposition)
   return {
     revision: typeof raw.revision === 'number' ? raw.revision : 0,
     memoryEnabled: raw.memoryEnabled !== false,
@@ -420,9 +426,11 @@ export function parseOptions(raw: ModelRow | null): StoredOptions {
     permission: z.enum(botPermissions).safeParse(raw.permission).data ?? 'requestEdit',
     projectBinding: binding.data ?? defaultOptions().projectBinding,
     defaultSandbox: raw.defaultSandbox === true,
-    includeGlobalSkills: raw.includeGlobalSkills === true,
-    includeBundleSkills: raw.includeBundleSkills === true,
-    skills:
+    skillComposition,
+    ...(raw.skillMigration ? {skillMigration: raw.skillMigration} : {}),
+    includeGlobalSkills: false,
+    includeBundleSkills: false,
+    skills: skillComposition ? legacyChoices(skillComposition) :
       raw.skills && typeof raw.skills === 'object' && !Array.isArray(raw.skills)
         ? (raw.skills as StoredOptions['skills'])
         : {},

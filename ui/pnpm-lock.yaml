@@ -52,6 +52,9 @@ importers:
       clsx:
         specifier: 2.1.1
         version: 2.1.1
+      d3-force:
+        specifier: 3.0.1
+        version: 3.0.1
       katex:
         specifier: 0.19.1
         version: 0.19.1
@@ -95,6 +98,9 @@ importers:
       '@tailwindcss/vite':
         specifier: 4.3.3
         version: 4.3.3(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+      '@types/d3-force':
+        specifier: ^3.0.10
+        version: 3.0.10
       '@types/markdown-it':
         specifier: ^14.2.0
         version: 14.2.0

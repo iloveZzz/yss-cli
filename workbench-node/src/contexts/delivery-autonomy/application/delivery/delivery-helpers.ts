@@ -106,6 +106,9 @@ export interface DeliveryRepoFactsBundle {
 }
 
 export interface DeliverySkillDescriptor {
+  readonly sourceFingerprint?: string
+  readonly referenceContents?: Record<string,string>
+  readonly referenceDigests?: Record<string,string>
   readonly id: string
   readonly name: string
   readonly description: string
@@ -156,7 +159,8 @@ export interface DeliveryCognitionPorts {
     root: string,
     options: DeliveryAssistantOptions,
     projectPathAllowed?: (relPath: string) => boolean,
-  ) => DeliverySkillDescriptor[]
+  ) => Promise<DeliverySkillDescriptor[]>
+  readonly freezeSkill?: (row: DeliverySkillDescriptor,root:string)=>Promise<{content:string,referenceContents:Record<string,string>,referenceDigests?:Record<string,string>}>
   readonly createScopedReadOnlyTools?: (config: {
     sessionKey: string
     workbench: Workbench

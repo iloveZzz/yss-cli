@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { Archive, Brain, ChevronDown, Clock4, History, Lock, Plus, RotateCcw, Search, Unlock, X } from '@lucide/vue'
-import { Badge } from '@/components/ui/badge'
+import { Archive, Brain, ChevronDown, Clock4, History, Lock, Plus, RotateCcw, Unlock } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -13,11 +11,10 @@ import SingleSelect from '@/components/SingleSelect.vue'
 import BotMemoryEditor from './BotMemoryEditor.vue'
 import BotMemoryDetails from './BotMemoryDetails.vue'
 import { activeMemory, scopeLabel, memoryDraft, resolveScope, scopeOptions, type MemoryChange, type MemoryDraft } from '../schemas/memory'
-import HelpTip from '@/components/HelpTip.vue'
 import { ApiError, errorMessage } from '@/services/workbench'
 import {
   botPermissions, botPermissionLabels, botPermissionDescriptions, batchReviewBotMemories, getBotConfiguration, updateBotOptions, type BotConfiguration, type BotFolderMode, type BotMemory, type BotOptionsChange,
-  botRoleSkillText, type BotPermission, type BotProject, type BotProjectBinding, type BotSkill, type BotSkillChoice
+  type BotPermission, type BotProject, type BotProjectBinding
 } from '@/services/workbench-bots'
 import BotMemoryTidyDrawer from './BotMemoryTidyDrawer.vue'
 
@@ -28,7 +25,6 @@ export interface PreferenceDraft {
   memory?: MemoryDraft
   permission?: BotPermission
   folders?: Record<string, { mode: BotFolderMode; directories: string[] }>
-  skills?: Record<string, BotSkillChoice>
 }
 
 const props = defineProps<{
@@ -52,95 +48,12 @@ const showArchivedMemories = shallowRef(false)
 const showMemoryJournal = shallowRef(false)
 const memoryContinuationHint = shallowRef('')
 const folderProject = computed(() => props.projects.find(item => item.id === projectId.value))
-const configurationProject = computed(() => props.section === 'folders' || props.section === 'skills'
+const configurationProject = computed(() => props.section === 'folders'
   ? props.settingsProject : undefined)
 const configurationDirectory = computed(() => props.section === 'folders' && projectId.value ? directory.value : undefined)
 const storedFolder = computed(() => data.value?.options.folders[projectId.value])
 const folderDraft = computed(() => draft.value.folders?.[projectId.value]
   ?? { mode: storedFolder.value?.mode ?? 'default', directories: Object.keys(storedFolder.value?.directories ?? {}) })
-const projectSkills = computed(() => data.value?.skills.filter(skill => skill.projectId === projectId.value) ?? [])
-const availableProjectSkills = computed(() => projectSkills.value.filter(skill => skill.available).length)
-const skillSearch = shallowRef('')
-const selectedSkillsOpen = shallowRef(true)
-const unselectedSkillsOpen = shallowRef(true)
-
-function isSkillDrifted(skill: BotSkill): boolean {
-  return Boolean(skill.reason?.startsWith('技能内容已更新'))
-}
-
-function isSkillRestricted(skill: BotSkill): boolean {
-  return skill.suppressedByWorkbench === true || (!skill.available && !isSkillDrifted(skill))
-}
-
-function sortSkillsDefault(list: BotSkill[]): BotSkill[] {
-  const rank = (skill: BotSkill): number => {
-    if (isSkillDrifted(skill)) return 0
-    if (!isSkillRestricted(skill)) return 1
-    return 2
-  }
-  return [...list].sort((a, b) => {
-    const diff = rank(a) - rank(b)
-    if (diff !== 0) return diff
-    return a.name.localeCompare(b.name, 'zh-CN', { sensitivity: 'base' })
-  })
-}
-
-const filteredSkills = computed(() => {
-  const list = data.value?.skills ?? []
-  const q = skillSearch.value.trim().toLowerCase()
-  if (!q) return list
-  return list.filter(skill =>
-    skill.name.toLowerCase().includes(q) ||
-    skill.description.toLowerCase().includes(q) ||
-    skill.source.toLowerCase().includes(q),
-  )
-})
-
-const skillGroups = computed(() => {
-  const selected: BotSkill[] = []
-  const unselected: BotSkill[] = []
-  for (const skill of filteredSkills.value) {
-    // Group by persisted selection state so toggling checkboxes before saving never causes items to jump mid-click
-    if (skill.enabled && !skill.suppressedByWorkbench) {
-      selected.push(skill)
-    } else {
-      unselected.push(skill)
-    }
-  }
-  return [
-    { key: 'selected' as const, label: '已选技能', items: sortSkillsDefault(selected) },
-    { key: 'unselected' as const, label: '未选技能', items: sortSkillsDefault(unselected) },
-  ]
-})
-
-function isSkillChecked(skill: BotSkill): boolean {
-  if (skill.suppressedByWorkbench) return false
-  return draft.value.skills?.[skill.id]?.enabled ?? skill.enabled
-}
-
-function skillPendingBadge(skill: BotSkill): string {
-  const pending = draft.value.skills?.[skill.id]
-  if (!pending) return ''
-  if (pending.enabled !== skill.enabled) return pending.enabled ? '待启用' : '待取消'
-  if (isSkillDrifted(skill)) return '待采用新版'
-  return '待保存'
-}
-
-function skillMetaText(skill: BotSkill): string {
-  const parts = [
-    skill.source === 'user' ? '全局 (~/.agents/skills)' : skill.source,
-    skill.fingerprint.slice(0, 8),
-  ]
-  if (skill.suppressedByWorkbench) parts.push('已由工作台内置纪律接管')
-  else if (skill.reason) parts.push(skill.reason)
-  return parts.join(' · ')
-}
-
-const visibleSkillChanges = computed(() => Object.fromEntries(
-  Object.entries(draft.value.skills ?? {}).filter(([id]) => data.value?.skills.some(skill => skill.id === id)),
-))
-const skillsChanged = computed(() => Object.keys(visibleSkillChanges.value).length > 0)
-const skillsChangedCount = computed(() => Object.keys(visibleSkillChanges.value).length)
 const memorySearch = shallowRef('')
 const memoryFilter = shallowRef('all')
 const memoryFilters = [
@@ -195,13 +108,15 @@ const projectBinding = computed(() => draft.value.projectBinding ?? data.value?.
 const currentProjectName = computed(() => props.projects.find(project => project.id === props.currentProject)?.name)
 const boundProjectMissing = computed(() => Boolean(projectBinding.value.projectId &&
   !props.projects.some(project => project.id === projectBinding.value.projectId)))
+const carryTemplate = ref(true)
+const firstBindingSkills = computed(()=>projectBinding.value.projectId && !data.value?.options.projectBinding?.projectId
+  ? data.value?.initialBundleSkills ?? [] : [])
 async function saveBinding() {
-  if (await save({ action: 'projectBinding', ...projectBinding.value })) delete draft.value.projectBinding
+  if (await save({ action: 'projectBinding', ...projectBinding.value, initialBundleSkills: carryTemplate.value && firstBindingSkills.value.length ? firstBindingSkills.value.map(s=>s.id) : undefined })) delete draft.value.projectBinding
 }
 
 watch([() => props.assistantId, projectId], () => {
   directory.value = ''
-  skillSearch.value = ''
   memoryContinuationHint.value = ''
   confirmDeleteMemoryId.value = ''
   batchSaved.value = false
@@ -342,17 +257,6 @@ async function saveFolders() {
   const project = projectId.value
   if (await save({ action: 'folders', projectId: project, ...folderDraft.value })) delete draft.value.folders?.[project]
 }
-function changeSkill(skill: BotSkill, enabled: boolean) {
-  if (!isSkillDrifted(skill) && enabled === skill.enabled) {
-    if (draft.value.skills && skill.id in draft.value.skills) {
-      const next = { ...draft.value.skills }
-      delete next[skill.id]
-      draft.value.skills = Object.keys(next).length ? next : undefined
-    }
-    return
-  }
-  draft.value.skills = { ...draft.value.skills, [skill.id]: { enabled, fingerprint: skill.fingerprint, name: skill.name } }
-}
 async function forgetMemoryItem(row: BotMemory) {
   if (row.state === 'saved' && confirmDeleteMemoryId.value !== row.id) {
     confirmDeleteMemoryId.value = row.id
@@ -373,20 +277,11 @@ function cancelFolders() {
     draft.value.folders = Object.keys(next).length ? next : undefined
   }
 }
-function clearSkillChanges(changes: Record<string, BotSkillChoice> = visibleSkillChanges.value) {
-  const remaining = { ...draft.value.skills }
-  for (const id of Object.keys(changes)) delete remaining[id]
-  draft.value.skills = Object.keys(remaining).length ? remaining : undefined
-}
-async function saveSkills() {
-  const choices = visibleSkillChanges.value
-  if (await save({ action: 'skills', choices })) clearSkillChanges(choices)
-}
 </script>
 
 <template>
   <div class="bot-fields bot-preferences">
-    <div v-if="(section === 'folders' || section === 'skills') && projects.length" class="space-y-1.5">
+    <div v-if="section === 'folders' && projects.length" class="space-y-1.5">
       <Label :for="uid + '-project'">登记工程</Label>
       <Select :model-value="projectId" :disabled="busy" @update:model-value="draft.projectId = String($event)">
         <SelectTrigger :id="uid + '-project'" class="w-full"><SelectValue placeholder="选择登记工程" /></SelectTrigger>
@@ -636,6 +531,13 @@ async function saveSkills() {
             <Label :for="uid + '-inherit'">新会话使用绑定项目</Label>
           </div>
           <p v-if="currentProjectName" class="muted">当前会话 · {{ currentProjectName }}</p>
+          <div v-if="firstBindingSkills.length" class="space-y-1">
+            <label class="flex items-center gap-2 text-xs">
+              <Checkbox v-model="carryTemplate" :disabled="readOnly || busy" /> 首次绑定时沿用下面 {{ firstBindingSkills.length }} 项已选 CLI 来源
+            </label>
+            <p class="muted">{{ firstBindingSkills.map(s=>s.name + ' · ' + s.fingerprint.slice(0,8) + (s.manualOnly ? ' 仅手动' : '')).join('、') }}</p>
+            <p class="muted">取消后需在技能组合中指定来源。以后切换工程时不会复制。</p>
+          </div>
           <p class="muted">{{ boundProjectMissing ? '绑定项目当前不可用，请重新选择。' : '默认项目用于新建单聊。' }}</p>
         </div>
         <div v-if="!readOnly" class="flex flex-wrap justify-end gap-2">
@@ -709,177 +611,6 @@ async function saveSkills() {
             <Button type="button" :disabled="busy || loading" @click="saveFolders">保存文件夹</Button>
           </div>
         </template>
-      </template>
-      <template v-else>
-        <div class="space-y-2.5 text-xs">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-1.5 text-muted-foreground">
-              <template v-if="folderProject">
-                <span v-if="!data.scope.reason && projectSkills.length">
-                  工程技能 {{ projectSkills.length }}（可用 {{ availableProjectSkills }}）
-                </span>
-                <span v-else-if="!data.scope.reason">该工程未发现可分配技能</span>
-              </template>
-              <span v-else>登记工程后可查看工程技能</span>
-              <HelpTip
-                v-if="data.roleSkill"
-                title="角色默认技能说明"
-                :text="botRoleSkillText(data.roleSkill)"
-                label="查看角色技能说明"
-              />
-              <HelpTip
-                v-if="folderProject && projectId !== currentProject"
-                :text="`要在会话中使用这些技能，请在新会话的「运行设置」中关联 ${folderProject.name}。`"
-                label="查看工程关联提示"
-              />
-            </div>
-            <div class="flex items-center gap-1.5">
-              <Checkbox
-                :id="uid + '-global-skills'"
-                :model-value="Boolean(data.options.includeGlobalSkills)"
-                :disabled="busy || loading"
-                @update:model-value="save({ action: 'includeGlobalSkills', enabled: $event === true })"
-              />
-              <Label :for="uid + '-global-skills'" class="text-xs font-normal cursor-pointer">全局技能</Label>
-              <HelpTip text="开启后可选用 ~/.agents/skills 中的全局技能。" label="查看全局技能说明" />
-            </div>
-            <div class="flex items-center gap-1.5">
-              <Checkbox
-                :id="uid + '-bundle-skills'"
-                :model-value="Boolean(data.options.includeBundleSkills)"
-                :disabled="busy || loading"
-                @update:model-value="save({ action: 'includeBundleSkills', enabled: $event === true })"
-              />
-              <Label :for="uid + '-bundle-skills'" class="text-xs font-normal cursor-pointer">CLI 内置技能</Label>
-              <HelpTip text="开启后可从 yss-cli 随包内置的 7 类 Profile 目录只读选用技能；绑定工程存在同名本地技能时自动优先采用工程版本。" label="查看 CLI 内置技能说明" />
-            </div>
-          </div>
-
-          <div v-if="folderProject && data.scope.reason" class="bot-notice">
-            <p>{{ data.scope.reason }}</p>
-            <Button type="button" variant="ghost" size="sm" @click="emit('openFolders')">查看目录范围</Button>
-          </div>
-
-          <div v-if="(data.skills.length > 8)" class="relative">
-            <Search
-              :size="12"
-              class="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <Input
-              v-model="skillSearch"
-              size="mini"
-              type="text"
-              role="searchbox"
-              aria-label="搜索技能"
-              placeholder="搜索技能名称或简介…"
-              style="padding-left: 1.75rem; padding-right: 1.5rem;"
-              spellcheck="false"
-            />
-            <button
-              v-if="skillSearch"
-              type="button"
-              class="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-              aria-label="清除搜索"
-              @click="skillSearch = ''"
-            >
-              <X :size="11" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div v-if="data.skills.length" class="space-y-2.5">
-            <Collapsible
-              v-for="group in skillGroups"
-              :key="group.key"
-              :open="group.key === 'selected' ? selectedSkillsOpen : unselectedSkillsOpen"
-              class="rounded-md border border-border/80 bg-background/60"
-              @update:open="val => { if (group.key === 'selected') selectedSkillsOpen = val; else unselectedSkillsOpen = val }"
-            >
-              <CollapsibleTrigger as-child>
-                <button
-                  type="button"
-                  class="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-xs font-medium hover:bg-accent/40 transition-colors"
-                >
-                  <span class="flex items-center gap-1.5">
-                    <ChevronDown
-                      :size="14"
-                      class="text-muted-foreground transition-transform"
-                      :class="(group.key === 'selected' ? selectedSkillsOpen : unselectedSkillsOpen) ? '' : '-rotate-90'"
-                      aria-hidden="true"
-                    />
-                    <span>{{ group.label }}</span>
-                    <Badge variant="secondary" class="h-4 px-1.5 text-[10px] font-normal tabular-nums">
-                      {{ group.items.length }}
-                    </Badge>
-                  </span>
-                  <span v-if="group.key === 'selected' && group.items.some(isSkillDrifted)" class="text-[11px] font-normal text-amber-700 dark:text-amber-300">
-                    含待核对更新
-                  </span>
-                </button>
-              </CollapsibleTrigger>
-              <CollapsibleContent class="border-t border-border/70 divide-y divide-border/50">
-                <p v-if="!group.items.length" class="px-3 py-2 text-[11px] text-muted-foreground m-0">
-                  {{ skillSearch.trim() ? '无匹配技能' : (group.key === 'selected' ? '暂未启用任何技能' : '所有技能均已启用') }}
-                </p>
-                <div
-                  v-for="skill in group.items"
-                  :key="skill.id"
-                  class="flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-accent/30 transition-colors"
-                  :class="isSkillRestricted(skill) ? 'opacity-60' : ''"
-                >
-                  <Label class="flex min-w-0 flex-1 items-center gap-2 font-normal cursor-pointer">
-                    <Checkbox
-                      :model-value="isSkillChecked(skill)"
-                      :disabled="busy || loading || isSkillRestricted(skill)"
-                      class="shrink-0"
-                      @update:model-value="changeSkill(skill, $event === true)"
-                    />
-                    <span class="truncate text-xs font-medium text-foreground">{{ skill.name }}</span>
-                  </Label>
-                  <div class="flex shrink-0 items-center gap-1.5">
-                    <Badge v-if="skillPendingBadge(skill)" variant="default" class="h-4 px-1.5 text-[10px] font-normal">
-                      {{ skillPendingBadge(skill) }}
-                    </Badge>
-                    <Badge v-if="skill.source === 'user'" variant="outline" class="h-4 px-1.5 text-[10px] font-normal text-muted-foreground">
-                      全局
-                    </Badge>
-                    <Badge v-else-if="skill.source.startsWith('CLI Bundle')" variant="outline" class="h-4 px-1.5 text-[10px] font-normal text-primary border-primary/40">
-                      CLI Bundle
-                    </Badge>
-                    <Badge v-if="skill.suppressedByWorkbench" variant="outline" class="h-4 px-1.5 text-[10px] font-normal text-muted-foreground">
-                      内置接管
-                    </Badge>
-                    <Button
-                      v-else-if="isSkillDrifted(skill)"
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      class="h-6 px-2 text-[11px] border-amber-500/40 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
-                      :disabled="busy || loading"
-                      @click="changeSkill(skill, isSkillChecked(skill))"
-                    >
-                      采用新版
-                    </Button>
-                    <HelpTip
-                      mode="popover"
-                      :title="skill.name"
-                      :text="skill.description || '暂无技能简介。'"
-                      :meta="skillMetaText(skill)"
-                      :label="`查看 ${skill.name} 详情`"
-                    />
-                  </div>
-                </div>
-              </CollapsibleContent>
-            </Collapsible>
-          </div>
-
-          <div v-if="data.skills.length" class="flex flex-wrap items-center justify-end gap-2 pt-1">
-            <Button v-if="skillsChanged" type="button" variant="outline" size="sm" :disabled="busy || loading" @click="clearSkillChanges()">取消修改</Button>
-            <Button type="button" size="sm" :disabled="!skillsChanged || busy || loading" @click="saveSkills">
-              {{ skillsChangedCount > 0 ? `保存技能 (${skillsChangedCount})` : '保存技能' }}
-            </Button>
-          </div>
-        </div>
       </template>
     </template>
     <p v-if="notice" role="status">{{ notice }}</p>

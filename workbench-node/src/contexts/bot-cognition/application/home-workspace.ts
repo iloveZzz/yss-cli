@@ -1,5 +1,4 @@
-import { readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { discoverAssistantSkillsWithContent } from './admin/skill-discovery-service.js'
 import { z } from 'zod'
 import { startEditServer } from '../../agent-runtime/index.js'
 import { computeBotFolderScope, parseBotAssistantOptions } from './admin/local-bots-admin.js'
@@ -348,12 +347,9 @@ export class BotHomeService {
         contextRead.add(target.root)
         emit('homeProjectSelected', { ...evidence, terminal: canRun })
         const rules = allowed('AGENTS.md') ? await fileTool('read', { path: 'AGENTS.md' }).catch(() => null) : null
-        let skills: string[] = []
-        try {
-          skills = readdirSync(join(target.root, '.agents', 'skills'), { withFileTypes: true })
-            .filter(entry => entry.isDirectory() && allowed('.agents/skills/' + entry.name + '/SKILL.md'))
-            .slice(0, 80).map(entry => '.agents/skills/' + entry.name + '/SKILL.md')
-        } catch { /* Some repositories have no project skills. */ }
+        const skills = target.projectId ? discoverAssistantSkillsWithContent(this.workbench,current().settings,
+          target.projectId,target.root,'custom',folder,false,allowed)
+          .filter(s=>s.projectId === target.projectId && s.enabled && s.available).map(s=>s.relPath) : []
         return { text: JSON.stringify({ ...evidence, terminal: canRun, write: canEdit, skills,
           rules: rules?.content[0]?.text?.slice(0, 24000) ?? null }, null, 2) }
       }

@@ -326,7 +326,7 @@ const readerProblem = computed(() => {
         </div>
 
         <KeepAlive>
-          <WikiGraph v-if="graphShown" :focus-id="graphFocus" :web-bound="webBound" :read-href="fromGraph" />
+          <KeepAlive><WikiGraph v-if="graphShown" :focus-id="graphFocus" :web-bound="webBound" :read-href="fromGraph" /></KeepAlive>
         </KeepAlive>
 
         <nav v-if="isKnowledge && bookAvailable && !graphShown" ref="paneNavigation" class="pane-nav" aria-label="知识库区域">

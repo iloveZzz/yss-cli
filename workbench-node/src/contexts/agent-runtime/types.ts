@@ -278,6 +278,8 @@ export interface AgentExecutionPort {
   supportsMemoryAnalysis?(purpose: MemoryAnalysisPurpose): boolean
   /** Setup may probe most hosts for discovery, even without a selected model. */
   readonly setupProbePolicy?: 'always' | 'idleSelectedModel' | 'unsupported'
+  /** Setup tools are only supported by the dedicated setup guide on this host. */
+  readonly setupToolsGuideOnly?: boolean
   /** Scope automatic recall and history tools to this conversation. */
   readonly conversationHistoryOnly?: boolean
   validateTarget?(dataDir: string, model: AgentTurnRequest['model']): void

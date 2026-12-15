@@ -241,7 +241,7 @@ export async function prepareDeliveryRound(
   const parseOpts = cognition?.parseBotAssistantOptions ?? defaultParseAssistantOptions
   const rawTargetOpts = parseOpts(ctx.findAssistantOptions(target.assistantId))
   const targetSkills = cognition?.discoverDeliverySkills
-    ? cognition.discoverDeliverySkills(ctx.workbench, target.assistantId, target.projectId,
+    ? await cognition.discoverDeliverySkills(ctx.workbench, target.assistantId, target.projectId,
         repoFactsRoot, rawTargetOpts, path => pathCoveredBy(path, target.paths))
     : []
 
@@ -277,6 +277,7 @@ export async function prepareDeliveryRound(
     revision: scope.revision,
     input,
     previewDigest,
+    skillPins: targetSkills.map(({id,fingerprint})=>({id,fingerprint})),
     runtimeHost: host,
     runtimeIdentity: probe.runtimeIdentity,
     model: actualModel,

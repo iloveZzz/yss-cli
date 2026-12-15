@@ -823,9 +823,13 @@ function handleEscape(event: Event) {
                   <template v-if="effectiveConfiguration">
                     <dt>记忆</dt><dd>{{ channelOwner ? '频道不使用私有记忆' : effectiveConfiguration.options.memoryEnabled
                       ? '已启用 · ' + effectiveConfiguration.options.memories.filter(row => row.state === 'saved').length + ' 条' : '已暂停' }}</dd>
-                    <dt>可用技能</dt><dd>{{ effectiveConfiguration.skills.filter(skill => skill.enabled && skill.available).map(skill => skill.name).join('、') || '暂无' }}</dd>
-                    <template v-if="effectiveConfiguration.skills.some(skill => skill.enabled && !skill.available)">
-                      <dt>待核对技能</dt><dd>{{ effectiveConfiguration.skills.filter(skill => skill.enabled && !skill.available).map(skill => skill.name + ' · ' + skill.reason).join('、') }}</dd>
+                    <dt>技能组合</dt><dd>{{ effectiveConfiguration.skillOwner === 'channel' ? '频道独立组合' : '接手助手' }} · 已分配 {{ effectiveConfiguration.skills.length }} 项</dd>
+                    <dt>自动技能</dt><dd>{{ effectiveConfiguration.skills.filter(skill => skill.enabled && skill.available).map(skill => skill.name).join('、') || '暂无' }}</dd>
+                    <template v-if="effectiveConfiguration.composerSkills?.some(s=>s.manualOnly)">
+                      <dt>仅手动</dt><dd>{{ effectiveConfiguration.composerSkills.filter(s=>s.manualOnly).map(s=>s.name).join('、') }}</dd>
+                    </template>
+                    <template v-if="effectiveConfiguration.skills.some(skill => skill.assigned && !skill.available)">
+                      <dt>待核对技能</dt><dd>{{ effectiveConfiguration.skills.filter(skill => skill.assigned && !skill.available).map(skill => skill.name + ' · ' + skill.reason).join('、') }}</dd>
                     </template>
                     <template v-if="scopeProject">
                       <dt>目录范围</dt><dd>{{ effectiveConfiguration.scope.reason || Object.keys(effectiveConfiguration.scope.directories).join('、') || '工程默认范围' }}</dd>

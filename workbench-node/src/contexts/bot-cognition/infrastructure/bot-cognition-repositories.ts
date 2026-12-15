@@ -25,6 +25,7 @@ export const matterRecordSchema = channelMatterSchema.extend({
 export type MatterRecord = z.infer<typeof matterRecordSchema>
 
 type BotDirectoryKind =
+  | 'botSkillSnapshot'
   | 'botAssistantOptions'
   | 'botAttentionReviewed'
   | 'botOverviewDisposition'
@@ -97,14 +98,14 @@ export class BotDirectoryRepository {
 
   constructor(private readonly store: WorkbenchStore) {
     const kinds: BotDirectoryKind[] = [
-      'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botReminderDismissal', 'botCanvasSnapshot',
+      'botSkillSnapshot', 'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botReminderDismissal', 'botCanvasSnapshot',
       'botCatalog', 'botChannelMatter', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
       'botCreation', 'botDelegationBatch', 'botDelegationGuardrails', 'botDelegationTask', 'botDelegationWorktree', 'botDelegationWrite', 'botDelegationTrial', 'botCandidateRevision', 'botIntegrationSnapshot', 'botEvidence',
       'botExternalRequest', 'botFirstRunShaping', 'botHomeRestore', 'botHomeSelection', 'botQueuedNote',
       'botSetupGuide', 'botSetupProposal', 'botSetupReceipt', 'botStructuredInput', 'botWatcher',
     ]
     const looseKinds = new Set<BotDirectoryKind>([
-      'botCatalog', 'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition',
+      'botCatalog', 'botSkillSnapshot', 'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition',
       'botConversationSession', 'botCreation', 'botEvidence', 'botExternalRequest',
       'botFirstRunShaping', 'botHomeSelection', 'botHomeRestore',
       'botDelegationGuardrails', 'botSetupGuide',

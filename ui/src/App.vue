@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onBeforeUnmount, shallowRef, useTemplate
 import { useEventListener, useMediaQuery, usePreferredReducedMotion } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
+import DesktopConnectionNotice from '@/components/DesktopConnectionNotice.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingRegion from '@/components/LoadingRegion.vue'
@@ -504,6 +505,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         @pointercancel="finishSkipLinkDrag"
         @click.prevent="onSkipLinkClick"
       >跳到主内容</a>
+      <DesktopConnectionNotice />
       <WorkbenchTopBar
         :conversation-workspace="conversationWorkspace"
         :rail-collapsed="railCollapsed"

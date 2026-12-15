@@ -101,8 +101,14 @@ export class LocalBots {
         }
         return String(b.createdAt).localeCompare(String(a.createdAt))
       })
+    const publicCatalog = this.records()
+    // Source pins and resource manifests are available only in the scoped settings endpoint.
+    publicCatalog.channels = publicCatalog.channels.map(channel => {
+      const { skillComposition: _private, ...settings } = (channel.settings ?? {}) as ModelRow
+      return { ...channel, settings }
+    })
     return {
-      catalog: this.records(),
+      catalog: publicCatalog,
       conversations,
       projects: this.workbench.catalog().projects.filter(row => row.active),
       capabilities: { deleteArchivedConversation: true, deleteArchivedChannel: true },

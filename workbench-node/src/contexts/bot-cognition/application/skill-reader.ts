@@ -1,12 +1,11 @@
 import { lstatSync, realpathSync } from 'node:fs'
 import { dirname, join, posix, relative, sep } from 'node:path'
-import { homedir } from 'node:os'
 import { inside, missing, projectFile, readLocal } from '../../../kernel/app-paths.js'
 import { sha256, WorkbenchError } from '../../../protocol.js'
 import { getRoot } from '../../spec-governance/index.js'
 import { fenceReferenceBlock, scanStructuredSecrets } from '../domain/bot-memory-security.js'
 import { parseBundleSkillId } from '../domain/bundle-profiles-port.js'
-import { MAX_SKILL_FILE_BYTES, readSkillVersion, SKILL_EXAMPLE } from '../infrastructure/bot-skill-source.js'
+import { assetDigests, combinedFingerprint, matchesBundleVersion, projectSkillReferences, MAX_SKILL_FILE_BYTES, readSkillVersion, SKILL_EXAMPLE } from '../infrastructure/bot-skill-source.js'
 import type { RetrievalAudit, ScopedReadOnlyToolHandlers, ScopedReadOnlyToolsConfig, ReadOnlyToolTraceEvent } from './readonly-tool-types.js'
 
 export function createSkillReader(
@@ -39,7 +38,7 @@ export function createSkillReader(
 
     // Exact namespaced match first; fallback to unique name match ONLY if unambiguous in current enabled set
     let matched = readable.get(requestedId)
-    if (!matched) {
+    if (!matched && !requestedId.includes('/')) {
       const byName = [...readable.values()].filter(s => s.name === requestedId)
       if (byName.length === 1) matched = byName[0]
     }
@@ -62,21 +61,23 @@ export function createSkillReader(
     }
 
     // Re-verify live file on disk against SHA-256 fingerprint & realpath symlink containment (FR-20)
+    if (matched.id.startsWith('user/') || matched.source === 'user') return deny('旧全局技能已暂停，请先导入副本。')
     let body = matched.content
-    let contentDigest = matched.fingerprint
+    let contentDigest = sha256(body)
     const reference = input.reference
-    const referenceDigest = reference && matched.projectId && matched.absPath && Object.hasOwn(matched.referenceDigests ?? {}, reference)
+    const referenceDigest = reference && Object.hasOwn(matched.referenceDigests ?? {}, reference)
       ? matched.referenceDigests?.[reference] : undefined
-    if (reference && reference !== SKILL_EXAMPLE && !referenceDigest) {
+    if (reference && !referenceDigest && !(reference === SKILL_EXAMPLE && (!matched.sourceFingerprint || matched.limitation))) {
       return deny('该引用未在技能正文中声明、不可用或超出本轮范围。')
     }
-    if (reference && !matched.absPath && !matched.id.startsWith('bundle:')) {
-      return deny('当前技能快照不包含该引用。')
-    }
-    if (!matched.absPath && matched.id.startsWith('bundle:')) {
-      if (reference !== undefined && reference !== SKILL_EXAMPLE) {
-        return deny('该技能没有可从此入口读取的专项场景示例。', 'invalid_input')
+    if (!matched.absPath && (!matched.id.startsWith('bundle:') || !!matched.referenceContents)) {
+      if (reference) {
+        const data = matched.referenceContents?.[reference]
+        if (!data || sha256(data) !== referenceDigest) return deny('当前技能快照不包含已核验的引用。')
+        body = data
+        contentDigest = sha256(data)
       }
+    } else if (!matched.absPath && matched.id.startsWith('bundle:')) {
       const parsed = parseBundleSkillId(matched.id)
       if (!parsed || !config.readBundleSkill) {
         return deny(`CLI 随包技能「${matched.id}」当前不可用，请核对 YSS CLI 安装。`, 'not_found')
@@ -86,7 +87,7 @@ export function createSkillReader(
         if (!bundleSkill) {
           return deny(`CLI 随包技能「${matched.id}」的 ${reference ?? 'SKILL.md'} 不存在。`, 'not_found')
         }
-        if (bundleSkill.fingerprint !== matched.fingerprint) {
+        if (!matchesBundleVersion(matched, bundleSkill) || (referenceDigest && bundleSkill.contentDigest !== referenceDigest)) {
           return deny(`CLI 随包技能「${matched.id}」摘要已变化（需重新核对），按 FR-20 红线拒绝读取（403）。`)
         }
         body = bundleSkill.content
@@ -100,8 +101,8 @@ export function createSkillReader(
         const realSkillPath = realpathSync(matched.absPath)
         const baseRoot = matched.projectId
           ? realpathSync(config.skillCheckoutRoot ?? getRoot(config.workbench.project(matched.projectId)))
-          : matched.source === 'user' ? realpathSync(homedir()) : dirname(realSkillPath)
-        const manifest = matched.projectId || matched.source === 'user' ? matched.relPath : 'SKILL.md'
+          : dirname(realSkillPath)
+        const manifest = matched.projectId ? matched.relPath : 'SKILL.md'
         if (realSkillPath !== matched.absPath || !inside(baseRoot, realSkillPath)
           || realpathSync(join(baseRoot, manifest)) !== realSkillPath) {
           return deny(`技能路径越出工程根目录边界（符号链接逃逸，Fail-Closed 403）：${matched.id}`, 'unsafe_path')
@@ -125,7 +126,8 @@ export function createSkillReader(
         const version = readSkillVersion(matched.name, liveText, baseRoot, manifest, allowed)
         contentDigest = sha256(liveText)
         // Older locked rounds selected the manifest alone. They may still read those exact bytes.
-        if (version.fingerprint !== matched.fingerprint && (reference || contentDigest !== matched.fingerprint)) {
+        const current = combinedFingerprint(version.fingerprint,projectSkillReferences(liveText,baseRoot,manifest,allowed),assetDigests(baseRoot,manifest,allowed))
+        if (current !== matched.fingerprint && (matched.sourceFingerprint || (version.fingerprint !== matched.fingerprint && (reference || contentDigest !== matched.fingerprint)))) {
           return deny(`技能「${matched.id}」内容摘要已漂移（需重新核对），按 FR-20 红线拒绝读取（403）。`)
         }
         body = liveText
@@ -149,6 +151,7 @@ export function createSkillReader(
       }
     }
 
+    if (reference && !scanStructuredSecrets(reference,body).clean) return deny('技能引用包含敏感信息。')
     if (Buffer.byteLength(body, 'utf8') > MAX_SKILL_FILE_BYTES) {
       return deny(`技能正文超过 64 KiB 上限（403）：${matched.id}`)
     }
@@ -167,7 +170,7 @@ export function createSkillReader(
         'ENABLED_SKILL_CONTENT',
         reference
           ? `已核验技能「${matched.name}」的 ${reference}（来源 ${matched.source}，SHA-256 ${contentDigest}）。请按本轮任务和授权范围使用。`
-          : `以下为已核验启用技能「${matched.name}」(id=${matched.id}, source=${matched.source}, sha256=${contentDigest.slice(0, 12)}) 正文；仅在任务适用且不越过本轮权限边界时遵循：`,
+          : `以下为已核验启用技能「${matched.name}」(id=${matched.id}, source=${matched.source}, sha256=${contentDigest.slice(0, 12)}) 正文。仅在任务适用且不越过本轮权限边界时遵循。`,
         body,
       ),
     }

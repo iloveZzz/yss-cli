@@ -103,6 +103,11 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   })
 
   const deliveryCtx = createDeliveryAutonomyContext({
+    bundleProfiles: {
+      cachedCatalogSync: () => engineering.cachedCatalogSync(),
+      ensureCatalog: signal => engineering.ensureBundleCatalog(signal),
+      readBundleSkill: (profile,skill,reference,signal) => engineering.readBundleSkill({profile,skill,reference},signal),
+    },
     store,
     workbench: specCtx.workbench,
     specGovernance: specCtx.specGovernance,

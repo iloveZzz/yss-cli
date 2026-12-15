@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import ClauseEvidence from './ClauseEvidence.vue'
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import { ArrowUpRight, ChevronRight, ExternalLink, LocateFixed } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
@@ -20,16 +22,27 @@ const props = withDefaults(defineProps<{
   frMapById: Map<string, ProjectedFrClause>
   pureTeamNoDisk: boolean
   inline?: boolean
+  hits?: string[]
+  expanded?: string
+  showAll?: boolean
+  noSource?: boolean
 }>(), {
   inline: false,
+  hits: () => [],
+  expanded: '',
 })
 
 const emit = defineEmits<{
+  expand: [id: string]
+  toggleAll: []
   locateSource: [clauseId: string, sectionHeading: string]
   jumpClause: [targetView: 'fr' | 'ac', id: string]
   openQuestion: [questionId: string]
   openEvidence: [ac: ProjectedAcClause]
 }>()
+
+const visibleIds = computed(() => props.hits.length && !props.showAll ? props.hits : props.fr?.acRefs ?? [])
+const record = computed(() => props.acMapById.get(props.expanded))
 
 function frRatioText(fr: ProjectedFrClause): string {
   if (!fr.covered || fr.authoritySource === 'none' || fr.authoritySource === 'teamOfflineUnverified') return ''
@@ -65,7 +78,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
     <header class="detail-header">
       <div class="detail-meta-row">
         <span class="detail-id tabular-nums">{{ props.fr.id }}</span>
-        <Badge variant="outline" :class="`tone-${FR_SUMMARY_META[props.fr.summaryState].tone}`">
+        <Badge v-if="!props.noSource || props.fr.summaryState !== 'noEvidenceSource'" variant="outline" :class="`tone-${FR_SUMMARY_META[props.fr.summaryState].tone}`">
           <span aria-hidden="true">{{ FR_SUMMARY_META[props.fr.summaryState].symbol }}</span>
           {{ FR_SUMMARY_META[props.fr.summaryState].label }}
           <template v-if="frRatioText(props.fr)">（{{ frRatioText(props.fr) }}）</template>
@@ -108,14 +121,20 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
     <section class="detail-section">
       <div class="detail-section-head">
         <h4 class="detail-section-title">关联的 AC 明细</h4>
-        <span class="muted tabular-nums detail-section-count">{{ props.fr.acRefs.length }} 条</span>
+        <span class="muted tabular-nums detail-section-count">
+          <template v-if="props.hits.length">命中 {{ props.hits.length }} / </template>{{ props.fr.acRefs.length }} 条
+          <Button v-if="props.hits.length && props.hits.length < props.fr.acRefs.length" variant="link" size="xs" @click="emit('toggleAll')">
+            {{ props.showAll ? '仅看命中' : '显示全部' }}
+          </Button>
+        </span>
       </div>
       <ul v-if="props.fr.acRefs.length > 0" class="linked-clause-list">
-        <li v-for="acId in props.fr.acRefs" :key="acId">
+        <li v-for="acId in visibleIds" :key="acId">
           <button
             type="button"
             class="linked-clause-item"
-            @click="emit('jumpClause', 'ac', acId)"
+            :aria-expanded="props.expanded === acId"
+            @click="emit('expand', props.expanded === acId ? '' : acId)"
           >
             <div class="linked-clause-main">
               <span class="linked-id tabular-nums">{{ acId }}</span>
@@ -130,8 +149,9 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
               </span>
             </div>
             <div class="linked-clause-side">
+              <Badge v-if="props.acMapById.get(acId)?.required === false && !props.acMapById.get(acId)?.excluded" variant="secondary">可选</Badge>
               <Badge
-                v-if="props.acMapById.get(acId)"
+                v-if="props.acMapById.has(acId) && !(props.noSource && props.acMapById.get(acId)?.bucket === 'noEvidenceSource')"
                 variant="outline"
                 :class="`tone-${AC_BUCKET_META[props.acMapById.get(acId)!.bucket].tone}`"
               >
@@ -141,6 +161,16 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
               <ChevronRight :size="14" class="linked-arrow" aria-hidden="true" />
             </div>
           </button>
+          <div v-if="props.expanded === acId && record" class="ac-record">
+            <MarkdownReading :source="record.summary || record.title" />
+            <ClauseEvidence :ac="record" />
+            <div class="detail-actions">
+              <Button type="button" variant="outline" size="xs" @click="emit('jumpClause', 'ac', acId)">查看完整验收</Button>
+              <Button v-if="record.targetLink" type="button" variant="outline" size="xs" @click="emit('openEvidence', record)">
+                {{ evidenceActionLabel(record) }}
+              </Button>
+            </div>
+          </div>
         </li>
       </ul>
       <div v-else class="detail-empty-callout tone-danger">
@@ -186,7 +216,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
     <header class="detail-header">
       <div class="detail-meta-row">
         <span class="detail-id tabular-nums">{{ props.ac.id }}</span>
-        <Badge variant="outline" :class="`tone-${AC_BUCKET_META[props.ac.bucket].tone}`">
+        <Badge v-if="!props.noSource || props.ac.bucket !== 'noEvidenceSource'" variant="outline" :class="`tone-${AC_BUCKET_META[props.ac.bucket].tone}`">
           <span aria-hidden="true">{{ AC_BUCKET_META[props.ac.bucket].symbol }}</span>
           {{ AC_BUCKET_META[props.ac.bucket].label }}
         </Badge>
@@ -252,9 +282,6 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
       <p v-if="props.ac.historicalPassedNote" class="detail-warning-note">
         {{ props.ac.historicalPassedNote }}
       </p>
-      <p v-if="props.ac.originRestricted" class="muted detail-sub-meta">
-        凭证原件访问受限（当前账号无项目原件查阅权，仅展示共享状态与摘要）。
-      </p>
     </section>
 
     <section v-if="!props.pureTeamNoDisk" class="detail-section">
@@ -279,7 +306,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
             </div>
             <div class="linked-clause-side">
               <Badge
-                v-if="props.frMapById.get(frId)"
+                v-if="props.frMapById.has(frId) && !(props.noSource && props.frMapById.get(frId)?.summaryState === 'noEvidenceSource')"
                 variant="outline"
                 :class="`tone-${FR_SUMMARY_META[props.frMapById.get(frId)!.summaryState].tone}`"
               >
@@ -325,14 +352,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
 
     <section class="detail-section">
       <h4 class="detail-section-title">实测证据与签收</h4>
-      <div v-if="props.ac.decisionSummary || props.ac.evidenceSummary || props.ac.exclusionReason" class="evidence-stack">
-        <p v-if="props.ac.decisionSummary" class="detail-body">{{ props.ac.decisionSummary }}</p>
-        <p v-if="props.ac.evidenceSummary" class="detail-body">{{ props.ac.evidenceSummary }}</p>
-        <p v-if="props.ac.exclusionReason" class="detail-body">
-          授权排除：{{ props.ac.exclusionReason }}<template v-if="props.ac.exclusionSource">（出处：{{ props.ac.exclusionSource }}）</template>
-        </p>
-      </div>
-      <p v-else class="muted detail-sub-meta">暂无实测证据或签收记录。</p>
+      <ClauseEvidence :ac="props.ac" />
     </section>
   </article>
 </template>
@@ -485,6 +505,8 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
   text-align: start;
   cursor: pointer;
 }
+.linked-clause-item[aria-expanded="true"] .linked-arrow { transform: rotate(90deg); }
+.linked-clause-item[aria-expanded="true"],
 .linked-clause-item:hover,
 .oq-detail-item:hover {
   border-color: var(--yss-color-primary-control);
@@ -538,7 +560,11 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
   color: var(--brand-color-text-secondary);
   flex: none;
 }
-.evidence-stack {
+.ac-record {
+  padding: 10px 12px;
+  background: var(--brand-color-bg-layout);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 8px;

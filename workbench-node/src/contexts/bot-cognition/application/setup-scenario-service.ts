@@ -11,7 +11,6 @@ import {
 import { identifier, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import { getRoot, type Workbench } from '../../spec-governance/index.js'
-import { isSuppressedExternalCuaSkill } from '../../execution-sandbox/index.js'
 import type { CliBundleCatalogSnapshot, CliBundleProfilePort } from '../domain/bundle-profiles-port.js'
 import {
   analyzeChannelReuse,
@@ -33,7 +32,8 @@ import {
   type StoredCatalog,
 } from '../domain/setup-schema.js'
 import { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
-import { discoverAssistantSkillsWithContent, parseBotAssistantOptions } from './admin/local-bots-admin.js'
+import { creationSkillPreview, initialComposition, skillCatalog, verifyCreationPreview } from './admin/skill-discovery-service.js'
+import { parseBotAssistantOptions } from './admin/local-bots-admin.js'
 import { resolveSetupRuntime } from './setup-runtime.js'
 import type { BotSetupGuideService } from './bot-setup-guide.js'
 import type { BotConversationalSetupService } from './conversational-setup-service.js'
@@ -46,6 +46,7 @@ const instantiateScenarioBodySchema = z.object({
   customName: z.string().trim().max(128).optional(),
   projectId: identifier.nullable().optional(),
   runtime: runtimeInputSchema.optional(),
+  skillPreviewDigest: z.string().length(64).optional(),
   reuseExistingMembers: z.boolean().optional().default(true),
   starterCaseId: identifier.optional(),
   coordinatorRole: identifier.optional(),
@@ -173,62 +174,10 @@ export class SetupScenarioService {
     return project
   }
 
-  private collectSkillCandidates(
-    targetProject: ModelRow | null,
-    bundleCatalog: CliBundleCatalogSnapshot | null,
-  ): {
-    candidates: AvailableSkillCandidate[]
-    descriptions: Map<string, string>
-    metaByName: Map<string, { manualOnly: boolean; hasExample: boolean }>
-  } {
-    const candidates: AvailableSkillCandidate[] = []
-    const seenIds = new Set<string>()
-    const descriptions = new Map<string, string>()
-    const metaByName = new Map<string, { manualOnly: boolean; hasExample: boolean }>()
-    const emptyOpts = parseBotAssistantOptions(null)
-
-    if (targetProject) {
-      const pid = String(targetProject.id)
-      try {
-        const rootPath = getRoot(targetProject)
-        for (const s of discoverAssistantSkillsWithContent(this.workbench, emptyOpts, pid, rootPath, 'custom', null)) {
-          if (!s.available || seenIds.has(s.id)) continue
-          seenIds.add(s.id)
-          candidates.push({ id: s.id, name: s.name, source: s.source, projectId: pid })
-          if (s.description) descriptions.set(s.name, s.description)
-        }
-      } catch {
-        // Unreachable project root should not break scenario listing
-      }
-    }
-
-    const globalOpts = { ...emptyOpts, includeGlobalSkills: true }
-    for (const s of discoverAssistantSkillsWithContent(this.workbench, globalOpts, null, null, 'custom', null)) {
-      if (!s.available || seenIds.has(s.id)) continue
-      seenIds.add(s.id)
-      candidates.push({ id: s.id, name: s.name, source: s.source, projectId: null })
-      if (s.description && !descriptions.has(s.name)) descriptions.set(s.name, s.description)
-    }
-
-    if (bundleCatalog) {
-      for (const [profileId, entry] of Object.entries(bundleCatalog.profileCatalog)) {
-        for (const [dirName, fingerprint] of Object.entries(entry.skills)) {
-          const summary = bundleCatalog.skillCatalog[fingerprint]
-          const skillName = summary?.name || dirName
-          if (isSuppressedExternalCuaSkill(skillName) || isSuppressedExternalCuaSkill(dirName)) continue
-          const bid = `bundle:${profileId}/${dirName}`
-          if (seenIds.has(bid)) continue
-          seenIds.add(bid)
-          candidates.push({ id: bid, name: skillName, source: 'CLI Bundle', projectId: null })
-          if (summary?.description && !descriptions.has(skillName)) descriptions.set(skillName, summary.description)
-          if (summary && !metaByName.has(skillName)) {
-            metaByName.set(skillName, { manualOnly: summary.manualOnly, hasExample: summary.hasExample })
-          }
-        }
-      }
-    }
-
-    return { candidates, descriptions, metaByName }
+  private collectSkillCandidates(target: ModelRow | null, bundle: CliBundleCatalogSnapshot | null) {
+    const rows = skillCatalog(this.workbench,parseBotAssistantOptions(null),target ? String(target.id) : null,
+      target ? getRoot(target) : null,'custom',null,undefined,bundle)
+    return { candidates: rows, byId: new Map(rows.map(row=>[row.id,row])) }
   }
 
   private rememberIdempotency(key: string, value: InstantiateScenarioResult): void {
@@ -252,7 +201,7 @@ export class SetupScenarioService {
     const { activeAssistants, activeChannels, folders } = this.loadCatalogState(new Set(visibleProjects.map(p => String(p.id))))
     const targetProject = this.resolveTargetProject(query.projectId, actor)
     const selectedProjectId = targetProject ? String(targetProject.id) : null
-    const { candidates, descriptions, metaByName } = this.collectSkillCandidates(targetProject, bundleCatalog)
+    const { candidates, byId } = this.collectSkillCandidates(targetProject, bundleCatalog)
 
     const cliProfiles = CLI_PROFILE_ORDER.map((id) => {
       const entry = bundleCatalog?.profileCatalog[id]
@@ -261,6 +210,7 @@ export class SetupScenarioService {
         label: botProfiles[id].label,
         description: botProfiles[id].description,
         bundleAvailable: Boolean(entry),
+        initialSkills: creationSkillPreview(initialComposition(id, null, candidates)),
         defaultSkillsCount: entry?.defaultSkills.length ?? 0,
         optionalSkillsCount: entry?.optionalSkills.length ?? 0,
         retiredCount: entry ? Object.keys(entry.retiredSkills).length : 0,
@@ -279,15 +229,16 @@ export class SetupScenarioService {
       const nameConflict = existingSameKind.some(n => n.trim().toLowerCase() === preset.name.trim().toLowerCase())
       const picked = pickSkillIdsForPreset(preset.recommendedSkills, preset.cliProfile, candidates, selectedProjectId)
       const skills = picked.resolvedDetails.map((detail) => {
-        const meta = metaByName.get(detail.requested)
+        const meta = byId.get(detail.skillId ?? '')
         return {
           name: detail.requested,
           resolvedId: detail.skillId,
           source: detail.source,
           available: Boolean(detail.skillId),
-          description: descriptions.get(detail.requested) ?? '',
+          description: meta?.description ?? '',
+          fingerprint: meta?.fingerprint,
           manualOnly: meta?.manualOnly ?? false,
-          hasExample: meta?.hasExample ?? false,
+          hasExample: !!meta?.referenceDigests?.['references/example.md'],
         }
       })
       const reusePlan = preset.kind === 'channel'
@@ -299,6 +250,7 @@ export class SetupScenarioService {
         suggestedName,
         nameConflict,
         skills,
+        skillPreviewDigest: creationSkillPreview(initialComposition(preset.cliProfile, selectedProjectId, candidates, preset.recommendedSkills)).digest,
         profileTotalSkills: bundleProfileEntry ? Object.keys(bundleProfileEntry.skills).length : 0,
         reusePlan,
       }
@@ -392,6 +344,13 @@ export class SetupScenarioService {
     }
 
     const { candidates } = this.collectSkillCandidates(targetProject, bundleCatalog)
+    if (input.skillPreviewDigest) verifyCreationPreview(
+      initialComposition(preset.cliProfile, selectedProjectId, candidates, preset.recommendedSkills), input.skillPreviewDigest,
+    )
+    for (const pid of new Set(Object.values(input.memberProjects ?? {}))) {
+      if (pid === selectedProjectId || pid === 'no_project') continue
+      candidates.push(...this.collectSkillCandidates(this.resolveTargetProject(pid,actor),null).candidates)
+    }
     const plan = buildScenarioProposalPlan({
       preset,
       customName: input.customName ?? null,

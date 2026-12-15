@@ -286,9 +286,12 @@ async function executeDeliveryAttempt(
     const rawTargetOpts = parseOpts(ctx.findAssistantOptions(target.assistantId))
     const skillPathAllowed = (path: string) => pathCoveredBy(path, allowedPaths)
     const enabledSkills = cognition?.discoverDeliverySkills
-      ? cognition.discoverDeliverySkills(ctx.workbench, target.assistantId, target.projectId,
+      ? await cognition.discoverDeliverySkills(ctx.workbench, target.assistantId, target.projectId,
           editRoot, rawTargetOpts, skillPathAllowed)
       : []
+    if (attempt.skillPins && (attempt.skillPins.length !== enabledSkills.length ||
+      attempt.skillPins.some(pin=>!enabledSkills.some(s=>s.id === pin.id && s.fingerprint === pin.fingerprint))))
+      throw new WorkbenchError('CONCURRENT_CHANGE','本次交付的技能来源已变化，请重新预览。',409)
     const scopedReadOnlyTools = ctx.deps?.botSearch && cognition?.createScopedReadOnlyTools
       ? cognition.createScopedReadOnlyTools({
           sessionKey: `delivery:${deliveryId}:${jobId}`,

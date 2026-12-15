@@ -5,7 +5,17 @@ import { dataDirectory, missing, readLocal } from './kernel/app-paths.js'
 import { digest, opaqueId, proveSession, sameSecret, sessionFile, sessionInfo, WorkbenchError, type SessionInfo } from './protocol.js'
 import { assertServerCapability } from './protocol/wire.js'
 
-export async function connect(raw: string): Promise<SessionInfo | null> {
+export class ConnectionError extends WorkbenchError {
+  constructor(readonly reason: 'timeout' | 'interrupted' | 'transport' | 'protocol' | 'identity' | 'directory' | 'record', message: string) {
+    super('RECOVERY_REQUIRED', message, 409)
+  }
+}
+
+export async function connect(raw: string, options: {
+  timeoutMs?: number
+  signal?: AbortSignal
+  checkRecord?: (session: SessionInfo) => void
+} = {}): Promise<SessionInfo | null> {
   let directory: string
   let bytes: Buffer
   try {
@@ -17,29 +27,36 @@ export async function connect(raw: string): Promise<SessionInfo | null> {
   }
   let session: SessionInfo
   try { session = sessionInfo.parse(JSON.parse(bytes.toString('utf8'))) } catch {
-    throw new WorkbenchError('RECOVERY_REQUIRED', '工作台连接记录无法核对，请检查原入口。', 409)
+    throw new ConnectionError('record', '工作台连接记录无法核对，请检查原入口。')
   }
   if (session.dataDir !== directory) {
-    throw new WorkbenchError('RECOVERY_REQUIRED', '工作台连接记录属于其他数据目录。', 409)
+    throw new ConnectionError('directory', '工作台连接记录属于其他数据目录。')
   }
+  options.checkRecord?.(session)
   const challenge = randomBytes(32).toString('hex')
-  let response: globalThis.Response
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? 1200)
+  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout
+  let body: unknown
   try {
-    response = await fetch(`${session.origin}/api/desktop-challenge?challenge=${challenge}`, {
-      redirect: 'error', signal: AbortSignal.timeout(1200),
+    const response = await fetch(`${session.origin}/api/desktop-challenge?challenge=${challenge}`, {
+      redirect: 'error', signal,
     })
+    if (!response.ok) throw new ConnectionError('protocol', '原服务协议无法核对，暂不接管。')
+    body = await response.json()
   } catch (error) {
-    // A crashed instance may no longer be listening. Starting a replacement
-    // still requires the same OS lock. Other failures do not grant ownership.
+    options.signal?.throwIfAborted()
+    if (error instanceof ConnectionError) throw error
+    if (error instanceof SyntaxError) throw new ConnectionError('protocol', '原服务返回了无法识别的响应。')
     const code = ((error as Error).cause as NodeJS.ErrnoException | undefined)?.code
     if (code === 'ECONNREFUSED') return null
-    throw new WorkbenchError('RECOVERY_REQUIRED', '未能核对原服务，暂不接管其数据。', 409)
+    const reason = timeout.aborted || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT' ? 'timeout'
+      : code === 'ECONNRESET' || code === 'EPIPE' || code === 'UND_ERR_SOCKET' ? 'interrupted' : 'transport'
+    throw new ConnectionError(reason, '未能核对原服务，暂不接管其数据。')
   }
-  if (!response.ok) throw new WorkbenchError('RECOVERY_REQUIRED', '原服务协议无法核对，暂不接管。', 409)
-  const proof = z.object({ proof: z.string(), instanceId: opaqueId }).safeParse(await response.json())
+  const proof = z.object({ proof: z.string(), instanceId: opaqueId }).safeParse(body)
   if (!proof.success || proof.data.instanceId !== session.instanceId ||
       !sameSecret(proof.data.proof, proveSession(session, challenge))) {
-    throw new WorkbenchError('RECOVERY_REQUIRED', '原工作台服务身份无法验证。', 409)
+    throw new ConnectionError('identity', '原工作台服务身份无法验证。')
   }
   return session
 }

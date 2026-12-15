@@ -110,6 +110,7 @@ export async function startServer(
 
   try {
     await services.migratePersonalMemory(archive)
+    await services.conversationalSetup.migrateSkillCompositions()
   } catch (error) {
     unitOfWork.close()
     store.close()

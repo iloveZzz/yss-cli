@@ -245,6 +245,7 @@ export interface DeliveryScope {
 }
 
 export interface StoredAttempt {
+  skillPins?: Array<{id:string,fingerprint:string}>
   id: string
   requestId: string
   revision: number

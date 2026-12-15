@@ -7,7 +7,7 @@ import { DOMAIN_EVENT_TYPES } from '../../kernel/ports/cross-context-ports.js'
 import { WorkbenchError } from '../../protocol.js'
 import {
   createScopedReadOnlyTools,
-  discoverDeliverySkills,
+  discoverDeliverySkills, freezeSkill, type CliBundleProfilePort,
   formatRepoFactsForPrompt,
   isRepoFactExplicitlyAuthorized,
   loadRepoProjectFacts,
@@ -32,6 +32,7 @@ import { DeliveryRepository, MandateRepository, QueueRepository } from './infras
 import { UnifiedQueueService, type StoredQueueItem } from './infrastructure/unified-queue.js'
 
 export interface DeliveryAutonomyContextDeps {
+  readonly bundleProfiles: CliBundleProfilePort
   readonly store: WorkbenchStore
   readonly workbench: Workbench
   readonly specGovernance: SpecGovernanceRepository
@@ -74,7 +75,8 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
       formatRepoFactsForPrompt(bundle as Parameters<typeof formatRepoFactsForPrompt>[0], allowReadOriginal),
     isRepoFactExplicitlyAuthorized,
     parseBotAssistantOptions,
-    discoverDeliverySkills: (
+    freezeSkill: (row: Parameters<typeof freezeSkill>[0],root: string)=>freezeSkill(row,root,deps.bundleProfiles),
+    discoverDeliverySkills: async (
       workbench: Workbench,
       assistantId: string,
       projectId: string,
@@ -87,12 +89,13 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
       projectId,
       root,
       options as Parameters<typeof discoverDeliverySkills>[4],
-      projectPathAllowed,
+      projectPathAllowed, undefined, await deps.bundleProfiles.ensureCatalog(),
     ),
     createScopedReadOnlyTools: (config: unknown) =>
       createScopedReadOnlyTools({
         ...(config as Parameters<typeof createScopedReadOnlyTools>[0]),
         specGovernance: deps.specGovernance,
+        readBundleSkill: (profile,skill,reference)=>deps.bundleProfiles.readBundleSkill(profile,skill,reference),
       }),
   }
 

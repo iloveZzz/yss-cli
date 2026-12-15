@@ -212,7 +212,7 @@ export async function handlePostFreezeReview(
   }
 }
 
-export function runDefaultAutoReviewExecutor(
+export async function runDefaultAutoReviewExecutor(
   ctx: MandateRuntimeContext,
   execCtx: AutoReviewExecutionContext,
 ): Promise<{ report: string }> {
@@ -224,7 +224,7 @@ export function runDefaultAutoReviewExecutor(
     const reviewOpts = parseOpts(ctx.findAssistantOptions(cfg.assistantId))
     const skillPathAllowed = (path: string) => pathCoveredBy(path, cfg.paths ?? [])
     const reviewSkills = cognition.discoverDeliverySkills
-      ? cognition.discoverDeliverySkills(ctx.workbench, cfg.assistantId, cfg.projectId,
+      ? await cognition.discoverDeliverySkills(ctx.workbench, cfg.assistantId, cfg.projectId,
           execCtx.reviewRoot, reviewOpts, skillPathAllowed)
       : []
     readonlyTools = cognition.createScopedReadOnlyTools({

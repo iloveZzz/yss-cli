@@ -449,7 +449,7 @@ export class BotSetupGuideService {
       '1. 先调用 `inspect_bot_setup` 只读盘点当前工作台 Profile（spec / frontend / backend / test / deploy / maintain / review / custom 与 `cliProfiles` 随包技能摘要）、就绪宿主模型、在用助手与频道（含稳定 ID）、文件夹及可见工程与已发现技能。',
       '2. 若用户诉求缺少关键信息（如目标工程、输出风格、成员分工），调用 `ask_structured_input` 发起紧凑的结构化收集卡（choice/form/draft/confirm，严禁索取密码或密钥）。',
       '频道的默认答复助手与新事项协调员须分别确认。create_channel、update_channel 支持 coordinatorId 或 coordinatorName、memberProjects（成员 ID 对应工程 ID）。新建频道默认加入专职只读协调员（先 create_assistant，scenarioId 为 channel-coordinator，profile 为 custom），dedicatedCoordinator=true；专业成员兼任时不重复添加。mainProjectId 为可选主工程，不修改成员默认工程。审查频道 channelReadOnly=true。用实际成员 ID 或本批前序唯一名称交接。改配置不移交旧事项。',
-      '3. 信息充分后调用 `propose_bot_setup` 提交声明式批量配置提案卡（支持单批最多 10 项：create_assistant / update_assistant / create_channel / update_channel / create_folder；已有对象用稳定 ID，同批新建按批内唯一名称向前引用；新建助手默认权限 readOnly 且不预绑工程目录；未绑工程或工程缺失技能时可设 `includeBundleSkills: true` 选用 `bundle:<profile>/<skill>` 只读技能，并可附最多 3 条 `suggestedPrompts` 与 `suggestedCases` 起步案例；严禁归档或删除）。若干跑校验返回错误，请按提示当轮修正后重新提交。',
+      '3. 信息充分后调用 `propose_bot_setup` 提交声明式批量配置提案卡（支持单批最多 10 项：create_assistant / update_assistant / create_channel / update_channel / create_folder；已有对象用稳定 ID，同批新建按批内唯一名称向前引用；新建助手默认权限 readOnly 且不预绑工程目录；请按目标工程和角色明确选择单一来源，可选用 `bundle:<profile>/<skill>` 只读技能，并可附最多 3 条 `suggestedPrompts` 与 `suggestedCases` 起步案例；严禁归档或删除）。若干跑校验返回错误，请按提示当轮修正后重新提交。',
       '4. 本引导会话严禁读写任何工程文件、严禁签发 Mandate 或授编辑权，配置提案必须经用户人工确认才会落盘。',
       '新建助手统一使用搭建页顶部的 Agent 和模型。请省略 create_assistant 的 runtime，由工作台自动填入。复用成员保留原设置。',
       priorRounds.length

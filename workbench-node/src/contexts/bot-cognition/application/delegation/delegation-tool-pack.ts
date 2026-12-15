@@ -16,7 +16,6 @@ import {
   isDelegationNonTerminal,
 } from '../../domain/delegation-state-machine.js'
 import {
-  discoverAssistantSkills,
   parseBotAssistantOptions,
 } from '../admin/local-bots-admin.js'
 import type { DelegationBatchService } from './delegation-batch-service.js'
@@ -175,7 +174,7 @@ export class DelegationToolPack {
       const profile = typeof settings.profile === 'string' ? settings.profile : 'custom'
       let enabledSkillNames: string[] = []
       try {
-        const discovered = discoverAssistantSkills(this.state.workbench, opts, defaultProjectId, undefined, profile, null, false)
+        const discovered = this.state.admin.configuration(id,{projectId:defaultProjectId,composer:'1'}).skills
         enabledSkillNames = discovered.filter(s => s.enabled && s.available).map(s => s.name).slice(0, 16)
       } catch {
         enabledSkillNames = []

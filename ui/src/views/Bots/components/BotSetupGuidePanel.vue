@@ -12,7 +12,6 @@ import {
   ChevronUp,
   CornerDownLeft,
   FolderCheck,
-  Globe,
   Layers,
   Package,
   PlusCircle,
@@ -529,6 +528,7 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
       ...(selectedProjectId.value ? { projectId: selectedProjectId.value } : {}),
       runtime,
       reuseExistingMembers: config?.reuseExistingMembers ?? true,
+      skillPreviewDigest: scenario.skillPreviewDigest,
     }
     const key = JSON.stringify([scenario.id, payload])
     if (attempt?.payload !== key) attempt = { payload: key, id: 'ui_' + crypto.randomUUID() }
@@ -554,7 +554,7 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
     }
   } catch (err) {
     error.value = errorMessage(err)
-    if (config) void loadScenarios()
+    void loadScenarios()
   } finally {
     instantiatingId.value = null
   }
@@ -563,7 +563,6 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
 function sourceLabel(source: string | null): string {
   if (!source) return '暂缺'
   if (source === 'CLI Bundle' || source.startsWith('CLI Bundle')) return 'CLI Bundle 随包只读技能'
-  if (source === 'user') return '全局 ~/.agents/skills'
   return `本地工程技能 (${source})`
 }
 </script>
@@ -740,7 +739,7 @@ function sourceLabel(source: string | null): string {
                   @update:model-value="handleProjectFilterChange"
                 />
                 <HelpTip
-                  text="可选仅作只读技能对照与默认绑定工程；同名本地工程技能自动优先于随包版本。"
+                  text="仅在创建时预选当前工程内唯一可验证的版本。缺少工程来源时才预选对应角色的 CLI 内置版。"
                   label="查看关联工程说明"
                 />
               </div>
@@ -979,9 +978,9 @@ function sourceLabel(source: string | null): string {
                   <div v-else class="setup-detail-section">
                     <div class="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
                       <Wrench :size="11" aria-hidden="true" />
-                      <span>启用技能 ({{ selectedScenario.skills.length }})</span>
+                      <span>初始技能 ({{ selectedScenario.skills.length }})</span>
                       <HelpTip
-                        :text="`${selectedScenario.cliProfile} Profile 随包共 ${selectedScenario.profileTotalSkills} 项技能；蓝色图标=CLI Bundle 随包只读，绿色=绑定工程本地覆盖，灰色=全局。`"
+                        :text="`${selectedScenario.cliProfile} Profile 随包共 ${selectedScenario.profileTotalSkills} 项技能；只使用下列已核对的来源。未指定项保留在组合中，等待选择。`"
                         label="查看技能来源与预算说明"
                       />
                     </div>
@@ -993,10 +992,10 @@ function sourceLabel(source: string | null): string {
                         :class="sk.available ? '' : 'opacity-55'"
                         :title="sourceLabel(sk.source)"
                       >
-                        <FolderCheck v-if="sk.source && !sk.source.startsWith('CLI Bundle') && sk.source !== 'user'" :size="11" class="shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                        <Globe v-else-if="sk.source === 'user'" :size="11" class="shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <FolderCheck v-if="sk.source && !sk.source.startsWith('CLI Bundle')" :size="11" class="shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                         <Package v-else :size="11" class="shrink-0 text-primary" aria-hidden="true" />
                         <span class="font-medium text-foreground">{{ sk.name }}</span>
+                        <span>{{ sk.available ? (sk.manualOnly ? '仅手动' : '自动') + ' · ' + sk.fingerprint?.slice(0,8) : '待指定' }}</span>
                         <HelpTip
                           v-if="sk.description"
                           :text="`${sk.description}${sk.hasExample ? '（含官方 example）' : ''} — ${sourceLabel(sk.source)}`"

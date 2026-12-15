@@ -358,3 +358,6 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
   .reference-tabs [data-slot="tabs-list"] { height: 49px; }
   .reference-tabs [data-slot="tabs-trigger"] { min-height: 44px; }
 }
+.workspace:has(.wg){max-width:none;padding:12px}
+.workspace .wg{height:calc(100dvh - 146px);min-height:370px}
+.workspace .wg-full{height:100dvh}

@@ -23,6 +23,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
   readonly requiresExplicitModel = true
   readonly supportsUserImages = true
   readonly supportsMidTurnSteer = true
+  readonly setupToolsGuideOnly = true
   readonly setupProbePolicy = 'idleSelectedModel' as const
   readonly conversationHistoryOnly = true
   readonly unavailableMessage = 'OpenCode 未就绪，请核对主机、专用配置和所选模型。'

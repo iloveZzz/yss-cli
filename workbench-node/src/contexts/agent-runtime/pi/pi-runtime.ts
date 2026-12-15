@@ -1227,7 +1227,7 @@ export default function yssEditBridge(pi) {
     description: "读取已启用或本轮手选的技能正文及其允许的引用。",
     parameters: Type.Object({
       skillId: Type.String({ description: "技能索引中提供的带命名空间技能标识" }),
-      reference: Type.Optional(Type.String({ description: "正文声明的 references/ 下 Markdown 相对路径。随包示例仅支持 references/example.md。" })),
+      reference: Type.Optional(Type.String({ description: "正文声明的 references/ 下 Markdown 相对路径。仅可读取该技能当前绑定来源中已校验的文档。" })),
     }),
     async execute(_id, args, signal) { return callMcp("read_skill", args, signal, false, _id); }
   });` : ''}

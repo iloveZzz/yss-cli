@@ -71,6 +71,7 @@ const libraryRepoOptions = computed(() =>
 )
 const libraryDirectory = ref('')
 const currentChapter = ref('')
+const graphExplorer = ref<InstanceType<typeof WikiGraph>>()
 const graphVisited = ref(graphView.value)
 const preview = ref<{ path: string; fragment: string } | null>(null)
 const originalBusy = ref(false)
@@ -275,7 +276,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             </RouterLink>
           </Button>
           <Button as-child variant="ghost">
-            <RouterLink :to="viewLocation('graph')" :aria-current="graphView ? 'page' : undefined">
+            <RouterLink @click="!graphView && graphExplorer?.enterFromReader()" :to="viewLocation('graph')" :aria-current="graphView ? 'page' : undefined">
               <Network aria-hidden="true" />关系图
             </RouterLink>
           </Button>
@@ -329,7 +330,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         </Button>
       </nav>
       <p v-if="layoutSaveError && !graphView" class="wiki-layout-message muted" role="status">栏宽未能保存，当前布局仍可使用。</p>
-      <SplitterGroup v-if="widths" v-show="!graphView" class="wiki-grid" :data-pane="pane" direction="horizontal"
+      <SplitterGroup v-if="widths && !graphView" class="wiki-grid" :data-pane="pane" direction="horizontal"
         :keyboard-resize-by="1" @layout="paneLayout = $event">
         <SplitterPanel class="wiki-panel scroll-frame" data-wiki-pane="directory" size-unit="px"
           :default-size="canResize ? widths.directory : 0"
@@ -528,7 +529,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         </aside>
         </SplitterPanel>
       </SplitterGroup>
-      <WikiGraph v-if="graph" v-show="graphView" :key="libraryKey" :graph="graph" :focus="graphFocus"
+      <WikiGraph ref="graphExplorer" v-if="graph" v-show="graphView" :key="libraryKey" :storage="libraryKey" :project-title="catalog.homeTitle" :graph="graph" :focus="graphFocus"
         :complete="catalog.complete" @read="selectPage" @follow="followLink" />
     </div>
     <ResourceViewer v-if="work?.kind === 'prototype' && work.specId" v-model="preview"

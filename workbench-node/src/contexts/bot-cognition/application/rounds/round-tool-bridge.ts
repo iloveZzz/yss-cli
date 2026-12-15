@@ -413,13 +413,7 @@ export async function startRoundEditServer(input: {
   const delegationTools = adapter?.ordinaryOnly ? undefined : matterTools(ctx, params, base)
   const prompt = await prepareMatterPrompt(ctx, params, caller)
 
-  const assistantOptions = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, assistantId))
-  const delegateSkillEntries = Object.entries(assistantOptions.skills)
-    .filter(([id, choice]) =>
-      choice.name === 'open-code-review-delegate'
-      || id === 'open-code-review-delegate'
-      || id.endsWith('/open-code-review-delegate'))
-  const allowDelegateTools = !params.matterId && !(delegateSkillEntries.length > 0 && delegateSkillEntries.every(([, c]) => c.enabled === false))
+  const allowDelegateTools = !params.matterId && params.enabledSkills.some(s=>s.name === 'open-code-review-delegate' && s.available && s.enabled)
 
   const ocrTools = !adapter?.ordinaryOnly && hasCheckout && params.checkoutRoot && !scopeBlocked
     ? createReadOnlyOcrTools({
@@ -729,7 +723,7 @@ export async function startRoundEditServer(input: {
           }
         }
       : undefined,
-    onInspectBotSetup: !params.channelMaterials && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
+    onInspectBotSetup: !params.channelMaterials && !adapter?.setupToolsGuideOnly && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
       ? async (setupInput) => {
           try {
             const res = await ctx.conversationalSetup!.inspectBotSetup(setupInput)
@@ -739,7 +733,7 @@ export async function startRoundEditServer(input: {
           }
         }
       : undefined,
-    onProposeBotSetup: !params.channelMaterials && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
+    onProposeBotSetup: !params.channelMaterials && !adapter?.setupToolsGuideOnly && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
       ? async (args) => {
           try {
             const proposal = await ctx.conversationalSetup!.createProposal({

@@ -491,8 +491,12 @@ async function handleRetryReceipt() {
         </div>
         <div v-if="expanded" class="mt-2 space-y-1 border-t border-border/50 pt-1.5 text-muted-foreground">
           <p v-if="'instruction' in op && op.instruction" class="whitespace-pre-wrap"><strong>指令：</strong>{{ op.instruction }}</p>
-          <p v-if="op.kind === 'create_assistant' && op.skills?.length"><strong>推荐技能：</strong>{{ op.skills.join('、') }}</p>
-          <p v-if="op.kind === 'create_assistant' && op.includeBundleSkills"><strong>随包内置技能：</strong>已启用 CLI Bundle 只读回退</p>
+          <template v-if="op.kind === 'create_assistant' || op.kind === 'update_assistant'">
+            <p v-for="sid in op.kind === 'create_assistant' ? op.skills : op.enableSkills" :key="sid">
+              {{ sid }} · {{ op.manualSkills?.includes(sid) ? '仅手动' : '自动' }} · {{ op.skillVersions?.[sid]?.slice(0,10) || '版本待核对' }}
+            </p>
+            <p v-if="op.kind === 'create_assistant' && op.pendingSkills?.length">待指定来源 {{ op.pendingSkills.join('、') }}</p>
+          </template>
           <p v-if="op.kind === 'create_assistant' && op.suggestedPrompts?.length"><strong>首条任务建议：</strong>{{ op.suggestedPrompts.join(' / ') }}</p>
           <p v-if="op.kind === 'create_channel' && op.purpose"><strong>频道用途：</strong>{{ op.purpose }}</p>
           <p v-if="op.kind === 'create_channel' && op.suggestedPrompts?.length"><strong>频道示例任务：</strong>{{ op.suggestedPrompts.join(' / ') }}</p>
