@@ -36,3 +36,41 @@ export async function resolveSetupRuntime(
   }
   return resolved
 }
+
+export async function probeAvailableRuntimes(dataDir: string): Promise<{
+  hosts: Array<{ host: 'pi' | 'dsh', available: boolean, defaultModel: { provider: string, id: string } | null, models: Array<{ provider: string, id: string, displayName?: string }>, message: string | null }>
+  defaultRuntime: { host: 'pi' | 'dsh', model: { provider: string, id: string } | null }
+}> {
+  const registry = getDefaultAgentRuntimeRegistry()
+  const [piRes, dshRes] = await Promise.all([
+    registry.probe('pi', { dataDir }).catch(() => null),
+    registry.probe('dsh', { dataDir }).catch(() => null),
+  ])
+  const hosts: Array<{
+    host: 'pi' | 'dsh'
+    available: boolean
+    defaultModel: { provider: string, id: string } | null
+    models: Array<{ provider: string, id: string, displayName?: string }>
+    message: string | null
+  }> = [
+    {
+      host: 'pi',
+      available: Boolean(piRes?.status.available),
+      defaultModel: piRes?.status.model ?? null,
+      models: (piRes?.models ?? []).map(m => ({ provider: m.provider, id: m.id, ...(m.displayName ? { displayName: m.displayName } : {}) })),
+      message: piRes?.status.message ?? null,
+    },
+    {
+      host: 'dsh',
+      available: Boolean(dshRes?.status.available),
+      defaultModel: dshRes?.status.model ?? null,
+      models: (dshRes?.models ?? []).map(m => ({ provider: m.provider, id: m.id, ...(m.displayName ? { displayName: m.displayName } : {}) })),
+      message: dshRes?.status.message ?? null,
+    },
+  ]
+  const ready = hosts.find(h => h.available) ?? hosts[0]!
+  return {
+    hosts,
+    defaultRuntime: { host: ready.host, model: ready.defaultModel },
+  }
+}

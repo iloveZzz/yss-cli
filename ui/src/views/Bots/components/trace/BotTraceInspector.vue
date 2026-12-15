@@ -495,6 +495,10 @@ const compactions: Record<string, string> = {
               <dt>执行宿主</dt>
               <dd>{{ trace.runtime?.hostLabel ?? '未知宿主' }}<span v-if="trace.runtime?.thinkingLevel"> · 思考强度 {{ trace.runtime.thinkingLevel }}</span></dd>
             </div>
+            <div v-if="selectedRow.outcome && selectedRow.step.detail">
+              <dt>响应状态</dt>
+              <dd>{{ selectedRow.step.detail }}</dd>
+            </div>
             <div v-if="tokenBreakdown">
               <dt>轮次累计用量</dt>
               <dd class="tabular-nums">

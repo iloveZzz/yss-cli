@@ -1,3 +1,4 @@
+import { acpToolEvents } from '../shared/tool-diagnostics.js'
 import { acpCompactionStatus } from '../shared/compaction.js'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -15,6 +16,7 @@ const count = (x: unknown) => typeof x === 'number' && Number.isFinite(x) && x >
 type Steer = (input: AgentSteerInput) => Promise<AgentSteerResult>
 
 export class MiniMaxCodeAdapter implements AgentExecutionPort {
+  readonly tracksWorkspaceWrites = true
   readonly hostId = 'mcode' as const
   readonly displayName = 'MiniMax Code'
   readonly supportsUserImages = true
@@ -102,6 +104,7 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
     let conn: ReturnType<typeof connect> | undefined
     let monitor: NodeJS.Timeout | undefined
     let events = Promise.resolve()
+    let endPendingModel: ((error: unknown) => void) | undefined
     let evidenceError: WorkbenchError | undefined
     const configDigest = analysis ? digest(source.config) : null
     const verify = () => {
@@ -144,7 +147,7 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
       let size: number | null = null
       let hostCompacted = false
       const itemId = 'msg-' + req.runId
-      const calls = new Map<string, string>()
+      const toolEvent = acpToolEvents('mcp__yss__', editServer?.retrievalKey)
       const emit = (kind: string, payload: Record<string, unknown>) => {
         events = events.then(async () => {
           if (evidenceError) return
@@ -184,13 +187,8 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
             emit('hostCompacted', { host: this.hostId })
           }
         } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-          const id = String(u.toolCallId ?? '')
-          const start = kind === 'tool_call'
-          if (start) calls.set(id, /^mcp__yss__[\w-]+$/.test(String(u.title)) ? String(u.title) : '受限工具')
-          if (!start && !['completed', 'failed', 'canceled', 'stopped'].includes(String(u.status))) return
-          const name = calls.get(id) ?? '工具'
-          emit('piTool', { type: start ? 'start' : 'end', id, toolCallId: id, name, operation: name.replace(/^mcp__yss__/, ''),
-            status: start ? 'running' : u.status, isError: u.status === 'failed' })
+          const event = toolEvent(u)
+          if (event) emit('piTool', event)
         }
       })
       if (!analysis) this.active.set(req.runId, async input => {
@@ -210,6 +208,15 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
       verify()
       editServer?.arm()
       emit('botModelCall', { index: 0, status: 'running' })
+      endPendingModel = error => {
+        const canceled = signal?.aborted || (error instanceof WorkbenchError && error.code === 'CANCELED')
+        const known = error instanceof WorkbenchError && ['AUTH_FAILED', 'CONCURRENT_CHANGE'].includes(error.code)
+        emit('botModelCall', { index: 0, status: canceled ? 'stopped' : 'failed',
+          ...(!canceled ? {
+            errorCode: known ? error.code.toLowerCase() : 'host_ended_early',
+            error: known ? error.message : 'MiniMax Code 未确认完整结果，请核对原轮。',
+          } : {}) })
+      }
       const result = await client.rpc('session/prompt', {
         sessionId: sid, prompt: [{ type: 'text', text: req.prompt }, ...req.images ?? []],
       }, 30 * 60_000)
@@ -222,6 +229,7 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
       if (actual.providerId !== source.native || actual.modelId !== model.id.split('#')[0]) throw changed()
       if (result.stopReason !== 'end_turn') throw unavailable('MiniMax Code 未完整结束，已保留产生的结果。')
       const usage = object(result.usage)
+      endPendingModel = undefined
       emit('botModelCall', { index: 0, status: 'completed', inputTokens: count(usage.inputTokens), outputTokens: count(usage.outputTokens) })
       if (text) emit('item/completed', { item: { id: itemId, type: 'agentMessage', phase: 'final_answer', text } })
       await events
@@ -240,6 +248,7 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
         latestContextUsed: used, latestContextSize: size, hostCompacted,
       }
     } catch (e) {
+      endPendingModel?.(e)
       if (e instanceof WorkbenchError) throw e
       throw unavailable('MiniMax Code 无法完成请求，请核对专用配置与原轮结果。')
     } finally {

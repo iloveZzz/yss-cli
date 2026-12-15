@@ -1,3 +1,4 @@
+import { WorkbenchError } from '../../../protocol.js'
 import { existsSync } from 'node:fs'
 import {
   findLatestPiSessionFile,
@@ -49,6 +50,7 @@ const PI_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
 }
 
 export class PiExecutionAdapter implements AgentExecutionPort {
+  readonly tracksWorkspaceWrites = true
   readonly hostId = 'pi' as const
   readonly supportsHomeWorkspace = true
   readonly supportsUserImages = true
@@ -220,6 +222,9 @@ export class PiExecutionAdapter implements AgentExecutionPort {
       onProcessSpawned: request.onProcessSpawned,
       onProcessExited: request.onProcessExited ? () => request.onProcessExited?.() : undefined,
     })
+    if (request.purpose === 'bot-round' && result.stopReason === 'length') {
+      throw new WorkbenchError('STREAM_INCOMPLETE', 'Pi 达到输出长度限制，请核对原轮已完成的操作。', 503)
+    }
     return {
       host: this.hostId,
       sessionId: result.sessionId,

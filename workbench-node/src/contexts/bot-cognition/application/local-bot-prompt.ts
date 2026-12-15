@@ -100,6 +100,8 @@ export function epochMs(value: unknown): number | null {
 
 export function failureLabel(code: unknown): string {
   switch (typeof code === 'string' ? code : '') {
+    case 'host_permission_denied':
+      return '宿主权限策略拒绝了本次调用。'
     case 'permission_denied':
     case 'read_only':
     case 'project_read_only':

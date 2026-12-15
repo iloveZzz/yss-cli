@@ -8,7 +8,7 @@ import { localPath, rememberedSelection, type Selection } from './entrypoints/de
 import { applyDevUiOrigin, createDevMenu, isDevToolsEnabled, resolveDevUiOrigin } from './entrypoints/desktop/dev-mode.js'
 import { CuaEmbeddedHost, inspectMacDesktopSigning, readSavedCuaPreferredMode } from './entrypoints/desktop/cua-embedded-host.js'
 import { createCuaPermissionGuide, type GuideCuaStatusSnapshot, type GuidePermissionStep } from './entrypoints/desktop/cua-permission-guide.js'
-import { createMenuBarPanel, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
+import { createMenuBarPanel, menuBarSpecDestination, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
 import { confirmExplicitDesktopQuit, handleMainWindowCloseToTray } from './entrypoints/desktop/tray-keepalive.js'
 import { detectInstalledProjectApps, openDirectoryInApp, registerProjectDirectoryPicker } from './entrypoints/desktop/project-open.js'
 import { createDesktopEmbeddedBrowserHost, parseSessionPort, registerEmbeddedBrowserWindowIpc } from './entrypoints/desktop/embedded-browser/desktop-ipc.js'
@@ -17,7 +17,8 @@ import { existingServiceDifference } from './entrypoints/desktop/service-compati
 import { DesktopServiceManager, serviceCommand, type ManagedConnection } from './entrypoints/desktop/service-manager.js'
 import { missing, publishPrivateFile, readLocal } from './kernel/app-paths.js'
 import { type SessionInfo, WorkbenchError } from './protocol.js'
-import { menuBarOverviewResponse, type MenuBarScope } from './protocol/menu-bar.js'
+import { menuBarSnapshotData, menuBarSnapshotFailure } from './entrypoints/desktop/menu-bar-snapshot.js'
+import { menuBarOverviewResponse } from './protocol/menu-bar.js'
 
 function argument(name: string): string | undefined {
   const position = process.argv.indexOf(name)
@@ -603,46 +604,13 @@ async function menuBarSnapshot(fresh: boolean) {
     const session = await reconnectSelected(selected)
     const payload = await call(session, '/api/desktop/overview' + (fresh ? '?fresh=1' : ''), undefined, 2500)
     if (current !== selected || connecting || quitting) throw new Error()
-    const { specs, projects, mergeRequests, runtimeHealth } = menuBarOverviewResponse.parse(payload)
-    const buckets = Object.fromEntries(Object.entries(specs.buckets).map(([scope, { count }]) => [scope, { count }]))
-    const healthMessage = runtimeHealth?.status === 'stalled'
-      ? (runtimeHealth.message ?? '本机服务异步 I/O 停滞，请核对在途作业后手动重启。')
-      : runtimeHealth?.status === 'unverifiable'
-        ? (runtimeHealth.message ?? '本机服务异步 I/O 状态暂无法核验。')
-        : undefined
-    return {
-      specs: { verification: specs.verification, buckets },
-      projects,
-      mergeRequests,
-      serviceVersion: session.version,
-      connection: selected.service?.mode === 'daemon' ? 'resident' :
-        selected.service?.mode === 'desktop' || selected.child?.pid === session.pid ? 'owned' : 'external',
-      ...(runtimeHealth ? { runtimeHealth } : {}),
-      ...(healthMessage ? { message: healthMessage } : {}),
-    }
+    const connection = selected.service?.mode === 'daemon' ? 'resident' :
+      selected.service?.mode === 'desktop' || selected.child?.pid === session.pid ? 'owned' : 'external'
+    return menuBarSnapshotData(payload, session.version, connection)
   } catch (error) {
-    if (error instanceof WorkbenchError && error.status === 501 && current === selected && !connecting) {
-      return { connection: selected.child?.pid === selected.session.pid ? 'owned' : 'external',
-        serviceVersion: selected.session.version, message: '当前服务版本暂无菜单栏概览。' }
-    }
-    return { connection: 'disconnected', message: '暂时无法核对服务，请刷新或打开桌面设置。' }
+    return menuBarSnapshotFailure(error, current === selected && !connecting,
+      selected.child?.pid === selected.session.pid, selected.session.version)
   }
-}
-
-function specDestination(scope: MenuBarScope, bucket: { count: number, specId?: string }) {
-  if (bucket.count === 0) throw new Error('这个范围目前没有 Spec，请刷新概览。')
-  if (bucket.count === 1 && bucket.specId) {
-    const path = '/specs/' + bucket.specId
-    if (scope === 'pendingConfirmation') return path + '?tab=content&category=ready'
-    if (scope === 'pendingVerification') return path + '?tab=lifecycle'
-    if (scope === 'pendingHandling') return path
-    return path + '?tab=lifecycle&stage=' + scope
-  }
-  const path = '/specs?scope=all&'
-  if (scope === 'pendingConfirmation') return path + 'reminder=ready&showClosed=true'
-  if (scope === 'pendingVerification') return path + 'attention=unverified&attention=needsReview&attention=awaitingConfirmation&showClosed=true'
-  if (scope === 'pendingHandling') return path + 'status=todo'
-  return path + 'stage=' + scope
 }
 
 async function menuBarAction(input: MenuBarAction) {
@@ -652,7 +620,7 @@ async function menuBarAction(input: MenuBarAction) {
     const session = await reconnectSelected(selected)
     const result = menuBarOverviewResponse.parse(await call(session, '/api/desktop/overview?fresh=1', undefined, 2500))
     if (current !== selected || connecting || quitting) throw new Error('工作台连接已变化，请刷新概览。')
-    await showWindow(session, specDestination(input.scope, result.specs.buckets[input.scope]))
+    await showWindow(session, menuBarSpecDestination(input.scope, result.specs.buckets[input.scope]))
     menuBar?.hide()
     hiddenAtLogin = false
     return

@@ -178,6 +178,7 @@ export interface ExecuteRoundParams {
   historyGap?: boolean
   unknownReceipt?: boolean
   uncertainWrites?: Set<string>
+  priorWrites?: { paths: Set<string>, unknown: boolean }
   staticBaselineDigest: string
   seenMemories: SeenBaselineItem[]
   seenProjectFacts: SeenBaselineItem[]

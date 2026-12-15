@@ -1,55 +1,15 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
-import { dirname, extname, join, relative, resolve, sep } from 'node:path'
-import { homedir } from 'node:os'
+import { extname, join, resolve } from 'node:path'
+import { createSkillReader } from './skill-reader.js'
 import { assertNoMemorySecrets, fenceReferenceBlock, scanStructuredSecrets } from '../domain/bot-memory-security.js'
-import { parseBundleSkillId, type CliBundleProfilePort } from '../domain/bundle-profiles-port.js'
-import type { BotSearchQuery, BotSearchRecordType, MemoryMatch, MemoryTrace } from './search/types.js'
-import type { SeenBaselineItem } from './bot-context-sync.js'
-export type { BotSearchRecordType } from './search/types.js'
-
-export interface BotSearchServicePort {
-  searchWithMemory?(query:BotSearchQuery):Promise<import('./search/types.js').BotSearchResponse>
-  search(query: BotSearchQuery): {
-    total: number
-    hasMore?: boolean
-    denied?: boolean
-    conditionOwner?:string
-    clarification?: import('./search/types.js').BotSearchResponse['clarification']
-    currentSource?:(version:string)=>boolean
-    selectSource?: (fingerprint:string)=>string | undefined
-    memoryTrace?: MemoryTrace
-    hits: Array<{
-      sourceVersion?:string
-      evidenceStatus?:string
-      relevance?: 'primary' | 'related'
-      memoryMatch?: MemoryMatch
-      memoryBaseline?: SeenBaselineItem
-      id: string
-      type: BotSearchRecordType
-      title: string
-      snippet: string
-      updatedAt: string
-      projectId: string | null
-      assistantId: string | null
-      conversationId: string | null
-      deliveryId: string | null
-      sourceRef?: string
-      sourceKind?: string
-    }>
-  }
-}
-import type { SpecGovernanceRepository } from '../../spec-governance/index.js'
-import {
-  MAX_SKILL_FILE_BYTES,
-  type BotFolderScope,
-  type DiscoveredBotSkill,
-} from './admin/local-bots-admin.js'
+import type { BotFolderScope } from './admin/local-bots-admin.js'
+import type { BotSearchQuery, BotSearchRecordType } from './search/types.js'
+import type { RetrievalAudit, ReadOnlyToolTraceEvent, ScopedReadOnlyToolHandlers, ScopedReadOnlyToolsConfig } from './readonly-tool-types.js'
+export type { BotSearchRecordType, BotSearchServicePort, ReadOnlyToolTraceEvent, ScopedReadOnlyToolHandlers, ScopedReadOnlyToolsConfig } from './readonly-tool-types.js'
 import { inside, missing } from '../../../kernel/app-paths.js'
-import { readSkillVersion, SKILL_EXAMPLE } from '../infrastructure/bot-skill-source.js'
 import { sha256 } from '../../../protocol.js'
-import { newId, type WorkbenchStore } from '../../../store.js'
-import { wikiPathKey } from '../../spec-governance/index.js'
-import { getRoot, type Workbench } from '../../spec-governance/index.js'
+import { newId } from '../../../store.js'
+import { getRoot, wikiPathKey } from '../../spec-governance/index.js'
 
 const SEARCH_CURSOR_TTL_MS = 15 * 60 * 1000
 const SEARCH_MAX_HITS = 12
@@ -76,78 +36,6 @@ function pruneExpiredCursors(): void {
   for (const [k, v] of activeSearchCursors) {
     if (v.expiresAt <= now) activeSearchCursors.delete(k)
   }
-}
-
-export interface ReadOnlyToolTraceEvent {
-  tool: 'search_memory_and_history' | 'read_project_wiki' | 'read_skill'
-  query?: string
-  target?: string
-  scope: string
-  hitCount: number
-  denied: boolean
-  reason?: string
-}
-
-export interface ScopedReadOnlyToolsConfig {
-  sessionKey: string
-  workbench: Workbench
-  specGovernance?: Pick<SpecGovernanceRepository, 'recordedHomes' | 'listHomes'>
-  store: WorkbenchStore
-  searchService: BotSearchServicePort
-  desktopSearch?: boolean
-  askMemoryCondition?:(input:{prompt:string;reason:string;options:string[]},signal:AbortSignal)=>Promise<string>
-  originalPrompt?: string
-  restrictHistoryToConversation?: boolean
-  conversationId?: string
-  assistantId?: string
-  matterId?: string | null
-  ignoredMemoryIds?: readonly string[]
-  /** Server-locked caller identity scope. */
-  scope:
-    | { kind: 'solo', assistantId: string, projectId: string | null }
-    | { kind: 'channel', channelId: string, projectId: string | null }
-    | { kind: 'delivery', projectId: string }
-    | { kind: 'mandate', projectId: string }
-    | { kind: 'auto_review', projectId: string }
-  /** Optional FR-22 folder scope for solo/channel sessions. */
-  folderScope?: BotFolderScope | null
-  /** Checkout and path scope selected by the server for this project round. */
-  skillCheckoutRoot?: string
-  skillPathAllowed?: (relPath: string) => boolean
-  /** Optional Mandate forbidden directories list. */
-  forbiddenDirs?: readonly string[]
-  /** Team/delegatedBy access control. */
-  teamMode?: boolean
-  delegatedBy?: string | null
-  allowedProjectIds?: ReadonlySet<string> | null
-  /** Enabled & available skills for this session (or Mandate locked skill snapshot!). */
-  enabledSkills: readonly DiscoveredBotSkill[]
-  /** Optional read-only loader for CLI Bundle fallback skills (`bundle:<profile>/<skill>`). */
-  readBundleSkill?: CliBundleProfilePort['readBundleSkill']
-  /** Called whenever a skill body is successfully read (tracks `readSkillIds` for FR-02.2 Category B). */
-  onSkillRead?: (skillId: string) => void
-  /** Called on every tool invocation for Trace observability (FR-04.2). */
-  onTrace?: (evt: ReadOnlyToolTraceEvent) => void
-  onMemoryRead?: (type: 'personal_memory' | 'project_fact', item: SeenBaselineItem) => void
-}
-
-export interface ScopedReadOnlyToolHandlers {
-  onSearchMemoryAndHistory: (input: {
-    query: string
-    scope?: string
-    since?: string
-    cursor?: string
-  }, signal?:AbortSignal, budget?:number) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
-  onReadProjectWiki: (input: {
-    action: 'list' | 'search' | 'read'
-    target?: 'project' | 'home'
-    path?: string
-    query?: string
-  }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
-  onReadSkill: (input: {
-    skillId: string
-    reference?: 'references/example.md'
-  }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
 }
 
 function checkWikiAllowedByScope(
@@ -203,7 +91,7 @@ function listMarkdownUnderWiki(realWikiRoot: string): string[] {
   return results
 }
 
-function readSafeWikiFile(realWikiRoot: string, rawPath: string): { ok: true, relPath: string, text: string, truncated: boolean, totalBytes: number } | { ok: false, reason: string } {
+function readSafeWikiFile(realWikiRoot: string, rawPath: string): { ok: true, relPath: string, text: string, truncated: boolean, totalBytes: number } | { ok: false, reason: string, code?: 'not_found' } {
   let clean = rawPath.trim().replace(/^\/+/, '')
   if (clean.startsWith('wiki/')) clean = clean.slice('wiki/'.length)
   if (!clean || clean.includes('\\') || clean.includes('\0') || clean.split('/').some(seg => !seg || seg === '.' || seg === '..')) {
@@ -235,7 +123,7 @@ function readSafeWikiFile(realWikiRoot: string, rawPath: string): { ok: true, re
       }
       cur = real
     } catch (error) {
-      if (missing(error)) return { ok: false, reason: `未找到 Wiki 页面：wiki/${clean}` }
+      if (missing(error)) return { ok: false, code: 'not_found', reason: `未找到 Wiki 页面：wiki/${clean}` }
       return { ok: false, reason: `无法安全读取 Wiki 页面：wiki/${clean}` }
     }
   }
@@ -276,6 +164,8 @@ function readSafeWikiFile(realWikiRoot: string, rawPath: string): { ok: true, re
  * Mandate's `onBoundaryViolation` write-bounds suspension!
  */
 export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): ScopedReadOnlyToolHandlers {
+  const trace = (audit: RetrievalAudit | undefined, event: ReadOnlyToolTraceEvent) =>
+    config.onTrace?.({ ...event, ...audit })
   const scopeLabel = config.scope.kind === 'solo'
     ? `solo:${config.scope.assistantId}${config.scope.projectId ? `+proj:${config.scope.projectId}` : ''}`
     : config.scope.kind === 'channel'
@@ -292,7 +182,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
   // Scoped to this job. A retry joins the existing card even if two calls race.
   const conditions=new Map<string,{answer:Promise<string>,owner?:string}>()
   // 1. Historical & Memory Scoped Read-Only Search Tool
-  const onSearchMemoryAndHistory: ScopedReadOnlyToolHandlers['onSearchMemoryAndHistory'] = async (input,signal=new AbortController().signal,budget=SEARCH_MAX_TOTAL_CHARS) => {
+  const onSearchMemoryAndHistory: ScopedReadOnlyToolHandlers['onSearchMemoryAndHistory'] = async (input,signal=new AbortController().signal,budget=SEARCH_MAX_TOTAL_CHARS, audit) => {
     pruneExpiredCursors()
     const scopeKey = sha256(JSON.stringify([botToolScope,config.assistantId,config.conversationId,config.matterId,config.delegatedBy]))
     let logicalId:string
@@ -302,7 +192,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     let offset = 0
 
     const deny = (reason: string) => {
-      config.onTrace?.({ tool: 'search_memory_and_history', scope: scopeLabel, hitCount: 0, denied: true, reason })
+      trace(audit, { tool: 'search_memory_and_history', scope: scopeLabel, hitCount: 0, denied: true, reason })
       return { text: reason, isError: true, errorCode: 'permission_denied' }
     }
     try { assertNoMemorySecrets('search-query', queryText) } catch {
@@ -311,7 +201,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     if (input.cursor) {
       const cur = activeSearchCursors.get(input.cursor)
       if (!cur) {
-        config.onTrace?.({
+        trace(audit, {
           tool: 'search_memory_and_history',
           query: config.desktopSearch ? undefined : queryText,
           scope: scopeLabel,
@@ -322,7 +212,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
         return { text: '检索游标无效或已过期（15 分钟有效期），请重新发起查询。', isError: true, errorCode: 'cursor_expired' }
       }
       if (cur.sessionKey !== config.sessionKey || cur.scopeKey !== scopeKey) {
-        config.onTrace?.({
+        trace(audit, {
           tool: 'search_memory_and_history',
           query: config.desktopSearch ? undefined : queryText,
           scope: scopeLabel,
@@ -466,7 +356,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
       })
     }
 
-    config.onTrace?.({
+    trace(audit, {
       tool: 'search_memory_and_history',
       query: memory ? undefined : queryText,
       scope: scopeLabel + (request.conditionAnswer ? ' · 已补充条件并重新核验' : '') +
@@ -498,16 +388,16 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
   }
 
   // 2. Project & Unique Active Product Home Own `wiki/` Read-Only Tool
-  const onReadProjectWiki: ScopedReadOnlyToolHandlers['onReadProjectWiki'] = async (input) => {
+  const onReadProjectWiki: ScopedReadOnlyToolHandlers['onReadProjectWiki'] = async (input, audit) => {
     const projectId = config.scope.projectId
     const deny = (reason: string, code = 'permission_denied') => {
-      config.onTrace?.({
+      trace(audit, {
         tool: 'read_project_wiki',
         query: input.query,
         target: `${input.target ?? 'project'}:${input.path ?? input.action}`,
         scope: scopeLabel,
         hitCount: 0,
-        denied: true,
+        denied: !['not_found', 'invalid_input', 'concurrent_change', 'no_checkout'].includes(code),
         reason,
       })
       return { text: reason, isError: true, errorCode: code }
@@ -520,7 +410,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
       return deny('当前账号无该绑定工程的 view 权，禁止访问项目 Wiki（403）。')
     }
     const scopeDeny = checkWikiAllowedByScope(config.folderScope, config.forbiddenDirs)
-    if (scopeDeny) return deny(scopeDeny)
+    if (scopeDeny) return deny(scopeDeny, 'path_outside_scope')
 
     let project
     try {
@@ -592,7 +482,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
 
     if (input.action === 'list') {
       const files = listMarkdownUnderWiki(realWikiRoot)
-      config.onTrace?.({
+      trace(audit, {
         tool: 'read_project_wiki',
         target: `${targetLabel}:list`,
         scope: scopeLabel,
@@ -629,7 +519,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
           matched.push(`- ${page.relPath}：${excerpt}`)
         }
       }
-      config.onTrace?.({
+      trace(audit, {
         tool: 'read_project_wiki',
         query: input.query,
         target: `${targetLabel}:search`,
@@ -659,9 +549,9 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     }
     const page = readSafeWikiFile(realWikiRoot, input.path)
     if (!page.ok) {
-      return deny(page.reason, 'unsafe_path')
+      return deny(page.reason, page.code ?? 'unsafe_path')
     }
-    config.onTrace?.({
+    trace(audit, {
       tool: 'read_project_wiki',
       target: `${targetLabel}:${page.relPath}`,
       scope: scopeLabel,
@@ -680,143 +570,6 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     }
   }
 
-  // 3. Enabled Skill On-Demand Read-Only Tool (FR-04.2.3 & FR-20)
-  const onReadSkill: ScopedReadOnlyToolHandlers['onReadSkill'] = async (input) => {
-    const requestedId = (input.skillId ?? '').trim()
-    const deny = (reason: string, code = 'permission_denied') => {
-      config.onTrace?.({
-        tool: 'read_skill',
-        target: requestedId,
-        scope: scopeLabel,
-        hitCount: 0,
-        denied: true,
-        reason,
-      })
-      return { text: reason, isError: true, errorCode: code }
-    }
-
-    if (!requestedId) return deny('请提供启用技能标识 skillId。', 'invalid_input')
-
-    // Exact namespaced match first; fallback to unique name match ONLY if unambiguous in current enabled set
-    let matched = config.enabledSkills.find(s => s.id === requestedId)
-    if (!matched) {
-      const byName = config.enabledSkills.filter(s => s.name === requestedId)
-      if (byName.length === 1) matched = byName[0]
-    }
-    if (!matched || !matched.enabled || !matched.available) {
-      return deny(`技能「${requestedId}」未在当前会话/Mandate 合法启用范围内或已失效（403）。`)
-    }
-
-    // Re-verify project scope for project-provided skills (FR-20)
-    if (matched.projectId) {
-      if (config.scope.projectId !== matched.projectId) {
-        return deny(`技能「${matched.id}」属于其他工程，严禁跨工程读取（403）。`)
-      }
-      if (config.allowedProjectIds && !config.allowedProjectIds.has(matched.projectId)) {
-        return deny(`当前账号缺少工程 ${matched.projectId} 的 view 权，禁止读取其技能（403）。`)
-      }
-      const proj = config.store.find('projects', matched.projectId)
-      if (!proj || proj.active !== true) {
-        return deny(`技能所属工程 ${matched.projectId} 已归档，禁止读取（403）。`)
-      }
-    }
-
-    // Re-verify live file on disk against SHA-256 fingerprint & realpath symlink containment (FR-20)
-    let body = matched.content
-    let contentDigest = matched.fingerprint
-    const reference = input.reference
-    if (reference && matched.absPath && reference !== SKILL_EXAMPLE) {
-      return deny('该技能没有可从此入口读取的专项场景示例。', 'invalid_input')
-    }
-    if (!matched.absPath && matched.id.startsWith('bundle:')) {
-      if (reference && reference !== SKILL_EXAMPLE) {
-        return deny('该技能没有可从此入口读取的专项场景示例。', 'invalid_input')
-      }
-      const parsed = parseBundleSkillId(matched.id)
-      if (!parsed || !config.readBundleSkill) {
-        return deny(`CLI 随包技能「${matched.id}」当前不可用，请核对 YSS CLI 安装。`, 'not_found')
-      }
-      try {
-        const bundleSkill = await config.readBundleSkill(parsed.profile, parsed.skill, reference)
-        if (!bundleSkill) {
-          return deny(`CLI 随包技能「${matched.id}」的 ${reference ?? 'SKILL.md'} 不存在。`, 'not_found')
-        }
-        if (bundleSkill.fingerprint !== matched.fingerprint) {
-          return deny(`CLI 随包技能「${matched.id}」摘要已变化（需重新核对），按 FR-20 红线拒绝读取（403）。`)
-        }
-        body = bundleSkill.content
-        contentDigest = bundleSkill.contentDigest
-      } catch {
-        return deny(`CLI 随包技能「${matched.id}」读取失败。`, 'not_found')
-      }
-    }
-    if (matched.absPath) {
-      try {
-        const realSkillPath = realpathSync(matched.absPath)
-        const baseRoot = matched.projectId
-          ? realpathSync(config.skillCheckoutRoot ?? getRoot(config.workbench.project(matched.projectId)))
-          : matched.source === 'user' ? realpathSync(homedir()) : dirname(realSkillPath)
-        const manifest = matched.projectId || matched.source === 'user' ? matched.relPath : 'SKILL.md'
-        if (realSkillPath !== matched.absPath || !inside(baseRoot, realSkillPath)
-          || realpathSync(join(baseRoot, manifest)) !== realSkillPath) {
-          return deny(`技能路径越出工程根目录边界（符号链接逃逸，Fail-Closed 403）：${matched.id}`, 'unsafe_path')
-        }
-        const st = lstatSync(realSkillPath)
-        if (!st.isFile() || st.size > MAX_SKILL_FILE_BYTES) {
-          return deny(`技能文件超出 64 KiB 上限或不是普通文件（403）：${matched.id}`)
-        }
-        const allowed = (path: string) => {
-          if (!matched.projectId) return true
-          const within = (dir: string) => path === dir || path.startsWith(dir + '/')
-          const selected = config.folderScope
-          return selected?.mode !== 'blocked'
-            && (selected?.mode !== 'selected' || Object.keys(selected.directories).some(within))
-            && !config.forbiddenDirs?.some(within) && (config.skillPathAllowed?.(path) ?? true)
-        }
-        if (!allowed(manifest) || !allowed(relative(baseRoot, realSkillPath).split(sep).join('/'))) {
-          return deny('技能不在本轮获准的工程目录内。')
-        }
-        const liveText = readFileSync(realSkillPath, 'utf8')
-        const version = readSkillVersion(matched.name, liveText, baseRoot, manifest, allowed)
-        contentDigest = sha256(liveText)
-        // Older locked rounds selected the manifest alone. They may still read those exact bytes.
-        if (version.fingerprint !== matched.fingerprint && (reference || contentDigest !== matched.fingerprint)) {
-          return deny(`技能「${matched.id}」内容摘要已漂移（需重新核对），按 FR-20 红线拒绝读取（403）。`)
-        }
-        body = liveText
-        if (reference) {
-          if (!version.example) return deny(version.reason ?? '当前技能版本未引用该示例。', 'not_found')
-          body = version.example.toString('utf8')
-          contentDigest = sha256(version.example)
-        }
-      } catch {
-        return deny(`技能「${matched.id}」的 ${reference ?? 'SKILL.md'} 不可读或路径已改变。`, 'not_found')
-      }
-    }
-
-    if (Buffer.byteLength(body, 'utf8') > MAX_SKILL_FILE_BYTES) {
-      return deny(`技能正文超过 64 KiB 上限（403）：${matched.id}`)
-    }
-
-    config.onSkillRead?.(matched.id)
-    config.onTrace?.({
-      tool: 'read_skill',
-      target: reference ? matched.id + '/' + reference : matched.id,
-      scope: scopeLabel,
-      hitCount: 1,
-      denied: false,
-    })
-
-    return {
-      text: fenceReferenceBlock(
-        'ENABLED_SKILL_CONTENT',
-        reference
-          ? `已核验技能「${matched.name}」的 ${reference}（来源 ${matched.source}，SHA-256 ${contentDigest}）。请按本轮任务和授权范围使用。`
-          : `以下为已核验启用技能「${matched.name}」(id=${matched.id}, source=${matched.source}, sha256=${contentDigest.slice(0, 12)}) 正文；仅在任务适用且不越过本轮权限边界时遵循：`,
-        body,
-      ),
-    }
-  }
-
+  const onReadSkill = createSkillReader(config, scopeLabel, trace)
   return { onSearchMemoryAndHistory, onReadProjectWiki, onReadSkill }
 }

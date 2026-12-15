@@ -1,7 +1,9 @@
+import { normalizeMcodeResource } from './mcode-resource.js'
 import { skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { excerptOutput, filePage, resultBudget, type ContextExcerpt } from './context-page.js'
 import { pendingEdit } from './pending-edit.js'
 import { wordToolDefinitions } from './word-tools.js'
+import { createRetrievalKey, turnFailureHints } from './tool-diagnostics.js'
 import { randomBytes } from 'node:crypto'
 import {
   chmodSync,
@@ -26,6 +28,8 @@ import { z } from 'zod'
 import { assertNoMemorySecrets } from '../../../kernel/runtime/memory-security.js'
 import { inside, isProtectedFileName, isRelativeWithinRoot, isRepoFactFile, missing, normalizeRelativePath } from '../../../kernel/paths.js'
 import { sameSecret, sha256, WorkbenchError } from '../../../protocol.js'
+
+type RetrievalAudit = { toolCallId?: string; retrievalKey?: string }
 
 const MAX_EDIT_FILE_BYTES = 512 * 1024
 const MAX_MCP_BODY_BYTES = 16 * 1024 * 1024
@@ -84,6 +88,7 @@ export interface TextToolPack {
   invoke: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<{ text: string; isError?: boolean; errorCode?: string }>
 }
 export interface EditServerOptions {
+  host?: 'pi' | 'dsh' | 'mcode' | 'opencode'
   root: string
   readOnly?: boolean
   allowFileTools?: boolean
@@ -93,7 +98,7 @@ export interface EditServerOptions {
   verifyToolAccess?: (name: string) => Promise<void>
   skipUnchangedWrites?: boolean
   textToolErrorCodes?: boolean
-  beforeWrite?: (target: { path: string; action: 'edit' | 'write'; preview?: () => string | undefined }, signal: AbortSignal) => Promise<void>
+  beforeWrite?: (target: { path: string; currentDigest: string | null; action: 'edit' | 'write'; preview?: () => string | undefined }, signal: AbortSignal) => Promise<void>
   onFileRead?: (event: DshFileReadEvent) => Promise<void> | void
   onFileWritten: (event: DshFileWriteEvent) => Promise<void> | void
   onFileWriteFailed?: (event: { path: string, reason: string, uncertain?: boolean }) => Promise<void> | void
@@ -108,9 +113,9 @@ export interface EditServerOptions {
   onInspectBotSetup?: (input: { scope?: 'overview' | 'assistant' | 'channel', id?: string, name?: string }) => Promise<{ text: string, isError?: boolean }>
   onProposeBotSetup?: (input: Record<string, unknown>) => Promise<{ text: string, isError?: boolean }>
   /** FR-04.2: Strictly read-only retrieval tools — denials NEVER trigger Mandate onBoundaryViolation! */
-  onSearchMemoryAndHistory?: (input: { query: string, scope?: string, since?: string, cursor?: string }, signal?:AbortSignal, budget?:number) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
-  onReadProjectWiki?: (input: { action: 'list' | 'search' | 'read', target?: 'project' | 'home', path?: string, query?: string }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
-  onReadSkill?: (input: { skillId: string, reference?: 'references/example.md' }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  onSearchMemoryAndHistory?: (input: { query: string, scope?: string, since?: string, cursor?: string }, signal?:AbortSignal, budget?:number, audit?: RetrievalAudit) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  onReadProjectWiki?: (input: { action: 'list' | 'search' | 'read', target?: 'project' | 'home', path?: string, query?: string }, audit?: RetrievalAudit) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  onReadSkill?: (input: { skillId: string, reference?: string }, audit?: RetrievalAudit) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   /** Governed Word (.docx) document analysis & template/generation tools available across all Bot sessions. */
   onReadWordDocument?: (input: { path: string, maxChars?: number, includeHeadersFooters?: boolean, includeComments?: boolean }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   workspaceWordOnly?: boolean
@@ -151,6 +156,7 @@ export interface EditServerOptions {
 }
 
 export interface EditServerHandle {
+  retrievalKey?: ReturnType<typeof createRetrievalKey>
   port: number
   token: string
   allowFileTools: boolean
@@ -366,8 +372,10 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     return results
   }
 
+  const hint = turnFailureHints()
+  const retrieval = options.host === 'mcode' || options.host === 'opencode' ? createRetrievalKey() : undefined
   const paged = new Map<string, { digest:string; through:number; total:number }>()
-  const handleToolCall = async (name: string, args: Record<string, unknown>, questionSignal?: AbortSignal, toolCallId?: string) => {
+  const handleToolCall = async (name: string, args: Record<string, unknown>, questionSignal?: AbortSignal, toolCallId?: string, retrievalKey?: string) => {
     if (!armed || closed || questionSignal?.aborted) return mcpToolResult('工具通道当前未启用或已撤回。', true, 'tool_unavailable')
 
     if (name === 'ask_bot_question') {
@@ -577,7 +585,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (!parsed.success) {
         return mcpToolResult('search_memory_and_history 参数无效。', true, 'invalid_input')
       }
-      const res = await options.onSearchMemoryAndHistory(parsed.data,questionSignal,resultBudget(options.getContextWatermark?.()))
+      const res = await options.onSearchMemoryAndHistory(parsed.data, questionSignal, resultBudget(options.getContextWatermark?.()), { toolCallId, retrievalKey })
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }
 
@@ -592,9 +600,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         query: z.string().max(256).optional(),
       }).safeParse(args)
       if (!parsed.success) {
-        return mcpToolResult('read_project_wiki 参数无效。', true, 'invalid_input')
+        return mcpToolResult('read_project_wiki 参数无效，请检查 ' + parsed.error.issues[0]?.path.join('.') + '。', true, 'invalid_input')
       }
-      const res = await options.onReadProjectWiki(parsed.data)
+      const res = await options.onReadProjectWiki(parsed.data, { toolCallId, retrievalKey })
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }
 
@@ -604,12 +612,12 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       }
       const parsed = z.object({
         skillId: z.string().trim().min(1, 'skillId 不能为空').max(256),
-        reference: z.literal('references/example.md').optional(),
+        reference: z.string().max(512).regex(/^references\/(?:[\p{L}\p{N}_-]+\/)*[\p{L}\p{N}_.-]+\.md$/u, '请使用技能正文声明的 references/ 下的 Markdown 文件。').optional(),
       }).safeParse(args)
       if (!parsed.success) {
         return mcpToolResult(parsed.error.issues[0]?.message ?? 'read_skill 参数无效。', true, 'invalid_input')
       }
-      const res = await options.onReadSkill(parsed.data)
+      const res = await options.onReadSkill(parsed.data, { toolCallId, retrievalKey })
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }
 
@@ -746,7 +754,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         throw error
       }
       const st = lstatSync(absPath)
-      if (!st.isFile()) return mcpToolResult(`路径不是可读取文件：${relPath}`, true)
+      if (!st.isFile()) return mcpToolResult(`路径不是可读取文件：${relPath}`, true, 'invalid_input')
       if (st.size > MAX_EDIT_FILE_BYTES) return mcpToolResult(`文件过大（超过 512 KiB）：${relPath}`, true)
       const bytes = readFileSync(absPath)
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
@@ -792,7 +800,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     } catch (error) {
       if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
         await options.onBoundaryViolation?.({ kind: 'write', path: relPath, reason: error.message })
-        return mcpToolResult(error.message, true)
+        return mcpToolResult(error.message, true, 'unsafe_path')
       }
       throw error
     }
@@ -802,14 +810,14 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     let prevMode = documentWrite ? 0o600 : 0o644
     try {
       const st = lstatSync(absPath)
-      if (!st.isFile()) return mcpToolResult(`目标不是普通文件：${relPath}`, true)
+      if (!st.isFile()) return mcpToolResult(`目标不是普通文件：${relPath}`, true, 'invalid_input')
       if (st.size > byteLimit) return mcpToolResult(`原文件过大：${relPath}`, true)
       existed = true
       prevBytes = readFileSync(absPath)
       prevMode = st.mode & 0o777
     } catch (error) {
       if (!missing(error)) throw error
-      if (name === 'edit') return mcpToolResult(`待编辑文件不存在：${relPath}`, true)
+      if (name === 'edit') return mcpToolResult(`待编辑文件不存在：${relPath}`, true, 'not_found')
     }
 
     const progress = paged.get(relPath)
@@ -823,15 +831,15 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       nextBytes = documentWrite.bytes
     } else if (name === 'edit') {
       if (typeof args.oldText !== 'string' || typeof args.newText !== 'string' || !args.oldText.length) {
-        return mcpToolResult('edit 工具需要非空 oldText 和 newText 字符串。', true)
+        return mcpToolResult('edit 工具需要非空 oldText 和 newText 字符串。', true, 'invalid_input')
       }
       const prevText = new TextDecoder('utf-8', { fatal: true }).decode(prevBytes!)
       const matches = prevText.split(args.oldText).length - 1
-      if (matches === 0) return mcpToolResult(`未在 ${relPath} 中找到匹配 oldText。`, true)
-      if (matches > 1) return mcpToolResult(`${relPath} 中存在多处匹配 oldText，请补充更精确上下文。`, true)
+      if (matches === 0) return mcpToolResult(`未在 ${relPath} 中找到匹配 oldText。`, true, 'edit_match')
+      if (matches > 1) return mcpToolResult(`${relPath} 中存在多处匹配 oldText，请补充更精确上下文。`, true, 'edit_match')
       nextBytes = Buffer.from(prevText.replace(args.oldText, () => String(args.newText)), 'utf8')
     } else {
-      if (typeof args.content !== 'string') return mcpToolResult('write 工具需要 content 字符串。', true)
+      if (typeof args.content !== 'string') return mcpToolResult('write 工具需要 content 字符串。', true, 'invalid_input')
       nextBytes = Buffer.from(args.content, 'utf8')
     }
 
@@ -841,7 +849,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     }
     if (options.beforeWrite) {
       if (!questionSignal) return mcpToolResult('缺少本次写入的审批通道。', true, 'tool_unavailable')
-      await options.beforeWrite({ path: relPath, action: name, preview: documentWrite ? undefined : () => pendingEdit(prevBytes, nextBytes) }, questionSignal)
+      await options.beforeWrite({ path: relPath, currentDigest: prevBytes ? sha256(prevBytes) : null, action: name, preview: documentWrite ? undefined : () => pendingEdit(prevBytes, nextBytes) }, questionSignal)
       if (closed || !armed || questionSignal.aborted) {
         return mcpToolResult('写入请求已失效。', true, 'canceled')
       }
@@ -917,10 +925,10 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     name: string,
     args: Record<string, unknown>,
     questionSignal?: AbortSignal,
-    toolCallId?: string,
+    toolCallId?: string, retrievalKey?: string,
   ) {
     if (options.verifyToolAccess) await options.verifyToolAccess(name)
-    const result = await handleToolCall(name, args, questionSignal, toolCallId)
+    const result = await handleToolCall(name, args, questionSignal, toolCallId, retrievalKey)
     // Keep structured input, approvals, media and write receipts intact.
     if (options.onContextExcerpt && excerptTools.has(name)) {
       const limit = resultBudget(options.getContextWatermark?.())
@@ -987,6 +995,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     }
 
     if (rpc.method === 'tools/list') {
+      const projectPath = options.host === 'mcode' ? 'projectPath' : 'path'
+      const projectDir = options.host === 'mcode' ? 'projectDir' : 'dir'
+      const wikiPath = options.host === 'mcode' ? 'wikiPath' : 'path'
       const tools: Array<Record<string, unknown>> = []
       if (allowFileTools) {
         tools.push(
@@ -995,22 +1006,22 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
             description: '列出工作区允许读取范围内的普通文件路径（最多 200 条）。',
             inputSchema: {
               type: 'object',
-              properties: { dir: { type: 'string', description: '可选相对目录路径，默认工作区根路径' } },
+              properties: { [projectDir]: { type: 'string', description: '可选相对目录路径，默认工作区根路径' } },
             },
           },
           {
             name: 'read',
-            description: '读取工作区允许范围内的文本文件。',
+            description: '首次读取只提供工程相对路径。续读时原样传入上一段返回的 offset 和完整 digest，不要猜测版本。',
             inputSchema: {
               type: 'object',
               properties: {
-                path: { type: 'string', description: '相对工作区根路径的文件路径' },
+                [projectPath]: { type: 'string', description: '相对工作区根路径的文件路径' },
                 ...(options.onContextExcerpt ? {
                   offset: { type: 'integer', minimum: 0, description: '片段续读的起点，与 digest 同用' },
-                  digest: { type: 'string', description: '上一段返回的文件版本' },
+                  digest: { type: 'string', pattern: '^[a-f0-9]{64}$', description: '续读时使用上一段返回的完整 SHA-256（64 位小写十六进制），首次省略' },
                 } : {}),
               },
-              required: ['path'],
+              required: [projectPath],
             },
           },
         )
@@ -1022,11 +1033,11 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
               inputSchema: {
                 type: 'object',
                 properties: {
-                  path: { type: 'string' },
+                  [projectPath]: { type: 'string' },
                   oldText: { type: 'string' },
                   newText: { type: 'string' },
                 },
-                required: ['path', 'oldText', 'newText'],
+                required: [projectPath, 'oldText', 'newText'],
               },
             },
             {
@@ -1035,10 +1046,10 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
               inputSchema: {
                 type: 'object',
                 properties: {
-                  path: { type: 'string' },
+                  [projectPath]: { type: 'string' },
                   content: { type: 'string' },
                 },
-                required: ['path', 'content'],
+                required: [projectPath, 'content'],
               },
             },
           )
@@ -1203,7 +1214,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
             properties: {
               action: { type: 'string', enum: ['list', 'search', 'read'], description: '操作类型' },
               target: { type: 'string', enum: ['project', 'home'], description: 'project=当前绑定工程 wiki/；home=唯一活跃产品 Home 自身 wiki/' },
-              path: { type: 'string', description: 'action=read 时的 wiki 相对路径，如 index.md' },
+              [wikiPath]: { type: 'string', description: 'action=read 时的 wiki 相对路径，如 index.md' },
               query: { type: 'string', description: 'action=search 时的检索关键词' },
             },
             required: ['action'],
@@ -1213,12 +1224,12 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (options.onReadSkill) {
         tools.push({
           name: 'read_skill',
-          description: '读取已启用的技能正文。读取测试或部署技能引用的随包示例时可指定 reference。',
+          description: '读取已启用或本轮手选的技能正文，reference 仅限已声明的工程 Markdown 引用或随包示例。',
           inputSchema: {
             type: 'object',
             properties: {
               skillId: { type: 'string', description: '技能索引中提供的带命名空间技能标识' },
-              reference: { type: 'string', enum: ['references/example.md'] },
+              reference: { type: 'string', description: '正文声明的相对路径，例如 references/ingest.md。随包示例仅支持 references/example.md。' },
             },
             required: ['skillId'],
           },
@@ -1252,10 +1263,16 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         if (res.destroyed) disconnectQuestion()
       }
       // Some ACP hosts discard MCP structuredContent on errors and forward only the text.
+      const toolArgs = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
+        ? params.arguments as Record<string, unknown> : {}
       const sendToolResult = (result: ReturnType<typeof mcpToolResult>) => {
         if (res.destroyed) return
         const code = result.structuredContent?.errorCode
         const first = result.content[0]
+        if (options.host && ['pi', 'mcode', 'opencode'].includes(options.host) && first?.type === 'text') {
+          const guidance = hint(toolName, toolArgs, result.isError ? code ?? 'tool_failed' : undefined)
+          if (guidance) first.text = (first.text ?? '') + guidance
+        }
         if (options.textToolErrorCodes && result.isError && code && first?.type === 'text') {
           first.text = '[YSS_ERROR ' + code + '] ' + (first.text ?? '')
         }
@@ -1263,18 +1280,16 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       }
       inFlight += 1
       try {
-        const toolArgs =
-          params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
-            ? (params.arguments as Record<string, unknown>)
-            : {}
         const rawToolCallId = req.headers['x-yss-tool-call-id']
         const toolCallId = typeof rawToolCallId === 'string' && rawToolCallId.trim() ? rawToolCallId.trim().slice(0, 128) : undefined
-        const result = await handleToolCallWithWatermark(toolName, toolArgs, questionConnection?.signal, toolCallId)
+        const retrievalKey = retrieval?.(toolName, toolArgs)
+        if (options.host === 'mcode') normalizeMcodeResource(toolName, toolArgs)
+        const result = await handleToolCallWithWatermark(toolName, toolArgs, questionConnection?.signal, toolCallId, retrievalKey)
         sendToolResult(result)
       } catch (error) {
         if (!res.destroyed) {
-          const msg = error instanceof Error ? error.message : String(error)
-          const code = error instanceof WorkbenchError ? error.code.toLowerCase() : 'tool_failed'
+          const msg = missing(error) ? '目标文件或目录不存在。' : error instanceof Error ? error.message : String(error)
+          const code = missing(error) ? 'not_found' : error instanceof WorkbenchError ? error.code.toLowerCase() : 'tool_failed'
           sendToolResult(mcpToolResult(msg, true, code))
         }
       } finally {
@@ -1300,6 +1315,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
   return {
     port: addr.port,
+    retrievalKey: retrieval,
     token,
     allowFileTools,
     interactiveTools,

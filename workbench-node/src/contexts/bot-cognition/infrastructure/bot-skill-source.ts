@@ -26,3 +26,21 @@ export function readSkillVersion(
     return { fingerprint: manifestHash, reason: '技能引用的场景示例不可用，请核对当前来源' }
   }
 }
+
+// Lock project attachments separately so existing manifest-only opt-ins and
+// CLI bundle versions retain their fingerprints. Never traverse linked files.
+export function projectSkillReferences(content: string, root: string, manifest: string, allowed?: (rel: string) => boolean) {
+  const digests: Record<string, string> = {}
+  const links = content.matchAll(/\]\((?:\.\/)?(references\/(?:[\p{L}\p{N}_-]+\/)*[\p{L}\p{N}_.-]+\.md)(?:#[^\s)]*)?\)/gu)
+  for (const [, reference] of links) {
+    if (reference.length > 512 || Object.hasOwn(digests, reference)) continue
+    const path = posix.join(posix.dirname(manifest), reference)
+    if (allowed && !allowed(path)) continue
+    try {
+      digests[reference] = sha256(readLocal(projectFile(root, path), MAX_SKILL_FILE_BYTES))
+    } catch {
+      // Missing or unsafe optional references must not disable the manifest.
+    }
+  }
+  return digests
+}

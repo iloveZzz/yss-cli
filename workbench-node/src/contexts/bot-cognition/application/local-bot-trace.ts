@@ -1,3 +1,4 @@
+import { correlateRetrievals } from './trace-retrieval.js'
 import { contextTrace } from './rounds/context-trace.js'
 import { terminalJobStatus } from '../../../kernel/storage/history.js'
 import { readJob } from '../../../kernel/storage/local-activities.js'
@@ -68,12 +69,11 @@ const DEFAULT_HOST_PROFILE: HostCapabilityProfile = {
 }
 
 const SCOPED_READONLY_TOOLS = new Set([
-  'search_memory_and_history',
-  'read_project_wiki',
-  'read_skill',
+  'search_memory_and_history', 'read_project_wiki', 'read_skill',
 ])
 
 const POLICY_DENIAL_CODES = new Set([
+  'host_permission_denied',
   'permission_denied',
   'policy_denied',
   'forbidden',
@@ -157,6 +157,7 @@ export function buildBotRoundTrace(
   let usage: ModelRow | null = null
   const usageTimeline: ModelRow[] = []
   const context = contextTrace(restricted)
+  const retrievalKeys = new Map<string, string>()
   const readOnlyToolCalls: ModelRow[] = []
   const guiEvidence: ModelRow[] = []
   let model: { provider: string, id: string } | null = null
@@ -196,8 +197,8 @@ export function buildBotRoundTrace(
       activity.eventStatus === 'failed'
       && activity.kind === 'tool'
       && typeof activity.operation === 'string'
-      && (SCOPED_READONLY_TOOLS.has(activity.operation) || activity.operation.startsWith('cua_') ||
-        (runtimeHostRaw === 'opencode' && ['read', 'write', 'edit', 'list_files', 'read_word_document', 'write_word_document'].includes(activity.operation)))
+      && (normalizedCode === 'host_permission_denied' || SCOPED_READONLY_TOOLS.has(activity.operation) || activity.operation.startsWith('cua_') ||
+        (['pi', 'opencode', 'mcode'].includes(runtimeHostRaw ?? '') && ['read', 'write', 'edit', 'list_files', 'read_word_document', 'write_word_document'].includes(activity.operation)))
       && Boolean(normalizedCode)
       && POLICY_DENIAL_CODES.has(normalizedCode)
     )
@@ -223,7 +224,7 @@ export function buildBotRoundTrace(
     if (finished === 'failed' || finished === 'denied') {
       const normalized = normalizeTraceErrorSummary(
         activity.errorMessage,
-        isPolicyDenial ? '受控只读检索因作用域或权限策略被拒绝。' : failureLabel(activity.code),
+        isPolicyDenial && !normalizedCode ? '本轮权限策略不允许此操作。' : failureLabel(activity.code),
       )
       errorSummary = normalized.summary
       errorDetail = normalized.detail
@@ -275,7 +276,7 @@ export function buildBotRoundTrace(
     }
     if (activity.source && !existing.source) existing.source = activity.source
     if (activity.operation && !existing.operation) existing.operation = activity.operation
-    if (activity.target && !existing.target) existing.target = activity.target
+    if (activity.target && !existing.target) { existing.target = activity.target; existing.title = activity.title }
     if (activity.detail) existing.detail = activity.detail
     if (activity.waitType && !existing.waitType) existing.waitType = activity.waitType
     if (activity.waitResolution) existing.waitResolution = activity.waitResolution
@@ -367,7 +368,15 @@ export function buildBotRoundTrace(
             updateStep(at, {
               id: `model-${p.index}`,
               kind: 'model',
-              title: '模型调用',
+              title: '模型调用 · 第 ' + (p.index + 1) + ' 次',
+              code: p.errorCode,
+              errorMessage: !restricted && typeof p.error === 'string' ? p.error : undefined,
+              detail: typeof p.hasOutput === 'boolean' ? [
+                p.doneSeen || p.finishReasonSeen ? '阶段：结束核对' : p.hasOutput ? '阶段：响应传输' : '阶段：等待有效输出',
+                p.hasOutput ? '已收到有效输出' : '未收到有效输出',
+                p.finishReasonSeen ? '有结束原因' : '无结束原因',
+                p.doneSeen ? '已收到 [DONE]' : '未收到 [DONE]',
+              ].join(' · ') : null,
               eventStatus: typeof p.status === 'string' ? p.status : '',
               questionId: null,
             })
@@ -425,6 +434,7 @@ export function buildBotRoundTrace(
         case 'botToolFinished':
         case 'piTool':
           if (typeof p.id === 'string' && p.id) {
+            if (typeof p.retrievalKey === 'string') retrievalKeys.set(p.id, p.retrievalKey)
             const s = evt.kind === 'botToolStarted'
               ? 'running'
               : evt.kind === 'botToolCompleted'
@@ -447,8 +457,8 @@ export function buildBotRoundTrace(
               eventStatus: s,
               code: p.errorCode,
               exitCode: asFiniteNumber(p.exitCode) ?? null,
-              errorMessage: typeof p.error === 'string' && p.error.trim() ? p.error.trim() : undefined,
-              errorDetail: typeof p.errorDetail === 'string' && p.errorDetail.trim() ? p.errorDetail.trim() : undefined,
+              errorMessage: !restricted && typeof p.error === 'string' && p.error.trim() ? p.error.trim() : undefined,
+              errorDetail: !restricted && typeof p.errorDetail === 'string' && p.errorDetail.trim() ? p.errorDetail.trim() : undefined,
               questionId: null,
               source: normalizeToolSource(p.source),
               operation,
@@ -776,12 +786,14 @@ export function buildBotRoundTrace(
           const rawQuery = typeof p.query === 'string' ? p.query : undefined
           const rawTarget = typeof p.target === 'string' ? p.target : undefined
           const rawReason = typeof p.reason === 'string' ? p.reason : undefined
-          const cleanQuery = rawQuery ? redactTraceText(rawQuery, 200) : null
+          const cleanQuery = !restricted && rawQuery ? redactTraceText(rawQuery, 200) : null
           const cleanTarget = rawTarget
             ? (restricted ? { text: '[受限目标已收起]', masked: true, truncated: false } : redactTraceText(rawTarget, 220))
             : null
-          const cleanReason = rawReason ? redactTraceText(rawReason, 240) : null
+          const cleanReason = !restricted && rawReason ? redactTraceText(rawReason, 240) : null
           readOnlyToolCalls.push({
+            ...(typeof p.retrievalKey === 'string' ? { retrievalKey: p.retrievalKey } : {}),
+            ...(typeof p.toolCallId === 'string' && p.toolCallId ? { toolCallId: p.toolCallId } : {}),
             at,
             tool: rawTool,
             scope: typeof p.scope === 'string' ? p.scope : '',
@@ -835,47 +847,7 @@ export function buildBotRoundTrace(
     cursor = page[page.length - 1].id
   }
 
-  // Correlate read-only retrieval audit records with matching tool steps (FR-03 & RQ1).
-  const matchedStepIds = new Set<string>()
-  const allSteps = [...steps.values()]
-  for (const call of readOnlyToolCalls) {
-    const callAt = asFiniteNumber(call.at) ?? 0
-    const callTool = typeof call.tool === 'string' ? call.tool : ''
-    let best: TraceStep | null = null
-    let bestDist = Infinity
-    for (const step of allSteps) {
-      if (step.kind !== 'tool' || matchedStepIds.has(step.id)) continue
-      const opMatches = step.operation === callTool || (callTool && step.title.includes(toolTitle(callTool)))
-      if (!opMatches) continue
-      const stepEnd = step.end ?? step.start
-      const dist = callAt >= step.start && callAt <= stepEnd
-        ? 0
-        : Math.min(Math.abs(callAt - step.start), Math.abs(callAt - stepEnd))
-      if (dist <= 5000 && dist < bestDist) {
-        bestDist = dist
-        best = step
-      }
-    }
-    if (best) {
-      matchedStepIds.add(best.id)
-      call.stepId = best.id
-      if (call.denied === true) {
-        best.outcome = 'denied'
-        best.errorCode = best.errorCode || 'policy_denied'
-        const reasonText = typeof call.reason === 'string' && call.reason.trim()
-          ? call.reason.trim()
-          : '受控只读检索因作用域或权限策略被拒绝（403）。'
-        best.error = reasonText
-        if (!best.errorDetail) {
-          const scopeText = typeof call.scope === 'string' && call.scope ? `作用域：${call.scope}\n` : ''
-          const targetText = typeof call.target === 'string' && call.target
-            ? `目标：${call.target}\n`
-            : (typeof call.query === 'string' && call.query ? `查询：${call.query}\n` : '')
-          best.errorDetail = `${scopeText}${targetText}原因：${reasonText}`.trim()
-        }
-      }
-    }
-  }
+  correlateRetrievals(readOnlyToolCalls, [...steps.values()], retrievalKeys)
 
   const terminal = terminalJobStatus(String(job.status ?? ''))
   if (terminal) {
@@ -891,10 +863,10 @@ export function buildBotRoundTrace(
     }
     for (const step of steps.values()) {
       if (step.end !== null) continue
-      if (job.status === 'canceled' && step.kind === 'wait') {
+      if (job.status === 'canceled') {
         step.end = duration
         step.outcome = 'stopped'
-        step.waitResolution = 'stopped'
+        if (step.kind === 'wait') step.waitResolution = 'stopped'
       } else {
         step.outcome = 'unknown'
         partial = true
@@ -911,9 +883,7 @@ export function buildBotRoundTrace(
     duration = Math.max(duration, Date.now() - origin)
   }
 
-  if (terminal && steps.size > 0 && ![...steps.values()].some(s => s.kind === 'model')) {
-    partial = true
-  } else if (!terminal && steps.size > 0 && ![...steps.values()].some(s => s.kind === 'model')) {
+  if (steps.size > 0 && ![...steps.values()].some(s => s.kind === 'model')) {
     partial = true
   }
 

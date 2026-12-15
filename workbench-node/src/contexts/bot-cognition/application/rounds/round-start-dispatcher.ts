@@ -1,3 +1,4 @@
+import { priorWrites } from './write-receipts.js'
 import { prepareRoundRequest } from './round-request.js'
 import {
   getDefaultAgentRuntimeRegistry,
@@ -23,11 +24,7 @@ import {
   type BotFolderScope,
   type LocalBotsAdmin,
 } from '../admin/local-bots-admin.js'
-import {
-  asArray,
-  asObject,
-  type FileDiffRecord,
-} from '../local-bot-prompt.js'
+import { asArray, asObject, type FileDiffRecord } from '../local-bot-prompt.js'
 import { draftFor, planMatter } from '../matters/matter-routing.js'
 import { getFirstRunShapingState } from './round-job-coordinator.js'
 import { fitTurn } from './context-budget.js'
@@ -599,8 +596,10 @@ export async function startRound(
           if (imageDigest) Object.assign(asObject(jobRecord.bot), {mobileImageDigest:imageDigest,mobileCommandDigest})
         }
 
+        const receipts = checkoutSnapshot && !useHome && !isDelegationRun && !matter?.expert && runtimeRegistry.get(host)?.tracksWorkspaceWrites
+          ? priorWrites(ctx, rounds, conv, !channel, matter?.id) : undefined
         const { assembled, plan } = fitTurn(reduceHistory => assembleTurnPromptAndSession(ctx, {
-          historyBlock, historyReferenceBytes: bytes, reduceHistory,
+          historyBlock, historyReferenceBytes: bytes, reduceHistory, priorWrites: receipts,
           matterId: matter?.id, expert: matter?.expert || channelMaterials,
           convId,
           conv,
@@ -724,6 +723,7 @@ export async function startRound(
           nativeResumed: assembled.sessionResumed,
           historyGap: assembled.historyGap,
           unknownReceipt: assembled.unknownReceipt,
+          priorWrites: receipts,
           staticBaselineDigest: turnContext.staticBaselineDigest,
           transientContext: !!historyBlock || !!turnContext.ignoredMemoryIds.length, ignoredMemoryIds: turnContext.ignoredMemoryIds,
           seenMemories: usedBaseline(turnContext.currentSeenMemories, assembled.sessionRec?.seenMemories),

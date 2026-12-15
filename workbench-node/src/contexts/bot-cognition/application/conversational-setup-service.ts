@@ -17,7 +17,8 @@ import {
   assertNoMemorySecrets,
   type BotMemoryFactsService,
 } from '../infrastructure/bot-memory-facts.js'
-import { resolveSetupRuntime, sameSetupRuntime } from './setup-runtime.js'
+import { scanOperationSecrets } from './setup-operation-security.js'
+import { probeAvailableRuntimes, resolveSetupRuntime, sameSetupRuntime } from './setup-runtime.js'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { isProtectedFileName } from '../../../kernel/paths.js'
 import { recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
@@ -220,44 +221,6 @@ export class BotConversationalSetupService {
     return map
   }
 
-  private async probeAvailableRuntimes(): Promise<{
-    hosts: Array<{ host: 'pi' | 'dsh', available: boolean, defaultModel: { provider: string, id: string } | null, models: Array<{ provider: string, id: string, displayName?: string }>, message: string | null }>
-    defaultRuntime: { host: 'pi' | 'dsh', model: { provider: string, id: string } | null }
-  }> {
-    const registry = getDefaultAgentRuntimeRegistry()
-    const [piRes, dshRes] = await Promise.all([
-      registry.probe('pi', { dataDir: this.store.directory }).catch(() => null),
-      registry.probe('dsh', { dataDir: this.store.directory }).catch(() => null),
-    ])
-    const hosts: Array<{
-      host: 'pi' | 'dsh'
-      available: boolean
-      defaultModel: { provider: string, id: string } | null
-      models: Array<{ provider: string, id: string, displayName?: string }>
-      message: string | null
-    }> = [
-      {
-        host: 'pi',
-        available: Boolean(piRes?.status.available),
-        defaultModel: piRes?.status.model ?? null,
-        models: (piRes?.models ?? []).map(m => ({ provider: m.provider, id: m.id, ...(m.displayName ? { displayName: m.displayName } : {}) })),
-        message: piRes?.status.message ?? null,
-      },
-      {
-        host: 'dsh',
-        available: Boolean(dshRes?.status.available),
-        defaultModel: dshRes?.status.model ?? null,
-        models: (dshRes?.models ?? []).map(m => ({ provider: m.provider, id: m.id, ...(m.displayName ? { displayName: m.displayName } : {}) })),
-        message: dshRes?.status.message ?? null,
-      },
-    ]
-    const ready = hosts.find(h => h.available) ?? hosts[0]!
-    return {
-      hosts,
-      defaultRuntime: { host: ready.host, model: ready.defaultModel },
-    }
-  }
-
   /**
    * FR-02.2: Controlled read-only setup inspection returning stable IDs and strictly sanitized metadata.
    * NEVER exposes private personal memories, chat transcripts, delivery diffs, credentials, or unauthorized/archived projects.
@@ -274,7 +237,7 @@ export class BotConversationalSetupService {
     const activeChannels = catalog.channels.filter(c => c.archived !== true)
     const visibleProjects = this.listVisibleProjects(actor.allowedProjectIds)
     await this.bundleProfiles?.ensureCatalog().catch(() => null)
-    const runtimes = await this.probeAvailableRuntimes()
+    const runtimes = await probeAvailableRuntimes(this.store.directory)
 
     const serializeAssistant = (a: ModelRow) => {
       const settings = asObject(a.settings)
@@ -389,37 +352,6 @@ export class BotConversationalSetupService {
       folders: catalog.folders.map(f => ({ id: String(f.id), name: String(f.name ?? f.id) })),
       projects: projectsSummary,
       globalSkills,
-    }
-  }
-
-  private scanOperationSecrets(op: SetupOperation, idx: number): void {
-    const fields: Array<[string, string | undefined]> = []
-    if (op.kind === 'create_assistant' || op.kind === 'update_assistant') {
-      fields.push(['name', op.name], ['title', op.title], ['instruction', op.instruction])
-      if (op.kind === 'create_assistant') {
-        op.suggestedPrompts?.forEach((p, i) => fields.push([`suggestedPrompts[${i}]`, p]))
-        op.suggestedCases?.forEach((c, i) => fields.push([`suggestedCases[${i}].title`, c.title], [`suggestedCases[${i}].prompt`, c.prompt], [`suggestedCases[${i}].expectedOutcome`, c.expectedOutcome]))
-      }
-    } else if (op.kind === 'create_channel' || op.kind === 'update_channel') {
-      fields.push(['name', op.name], ['title', op.title], ['purpose', op.purpose], ['expectedDelivery', op.expectedDelivery], ['instruction', op.instruction])
-      if (op.kind === 'create_channel') {
-        op.suggestedPrompts?.forEach((p, i) => fields.push([`suggestedPrompts[${i}]`, p]))
-        op.suggestedCases?.forEach((c, i) => fields.push([`suggestedCases[${i}].title`, c.title], [`suggestedCases[${i}].prompt`, c.prompt], [`suggestedCases[${i}].expectedOutcome`, c.expectedOutcome]))
-      }
-      if (op.memberDuties) {
-        for (const [k, v] of Object.entries(op.memberDuties)) fields.push([`memberDuties.${k}`, v])
-      }
-    } else if (op.kind === 'create_folder') {
-      fields.push(['name', op.name])
-    }
-    for (const [fieldName, value] of fields) {
-      if (!value) continue
-      try {
-        assertNoMemorySecrets(`setup-proposal-op-${idx + 1}-${fieldName}`, value)
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '检测到敏感凭据'
-        throw new WorkbenchError('FORBIDDEN', `子操作 #${idx + 1}（${fieldName}）触发敏感凭据拦截：${msg}`, 403)
-      }
     }
   }
 
@@ -556,9 +488,9 @@ export class BotConversationalSetupService {
     const inFlightTargets: string[] = []
     const targetRevisions: Record<string, number> = {}
 
-    let runtimeProbe: ReturnType<BotConversationalSetupService['probeAvailableRuntimes']> | undefined
+    let runtimeProbe: ReturnType<typeof probeAvailableRuntimes> | undefined
     const validateRuntime = async (rt: SetupRuntime | undefined, idx: number): Promise<SetupRuntime> => {
-      runtimeProbe ??= this.probeAvailableRuntimes()
+      runtimeProbe ??= probeAvailableRuntimes(this.store.directory)
       const runtimes = await runtimeProbe
       const effective = rt ?? runtimes.defaultRuntime
       if (effective.host === 'mcode' || effective.host === 'opencode') {
@@ -674,7 +606,7 @@ export class BotConversationalSetupService {
 
     for (let i = 0; i < operations.length; i += 1) {
       const op = operations[i]!
-      this.scanOperationSecrets(op, i)
+      scanOperationSecrets(op, i)
 
       if (op.kind === 'create_folder') {
         const lower = op.name.toLowerCase()

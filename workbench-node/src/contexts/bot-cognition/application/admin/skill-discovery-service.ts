@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { botProfileIds, deliveryRoleSkill, deliveryRoleSkills, type RoleSkillStatus } from '../../../../protocol/contracts/bot-profiles.js'
 import type { CliBundleCatalogSnapshot } from '../../domain/bundle-profiles-port.js'
-import { MAX_SKILL_FILE_BYTES, readSkillVersion } from '../../infrastructure/bot-skill-source.js'
+import { MAX_SKILL_FILE_BYTES, projectSkillReferences, readSkillVersion } from '../../infrastructure/bot-skill-source.js'
 import { isSuppressedExternalCuaSkill } from '../../../execution-sandbox/index.js'
 import { inside, missing } from '../../../../kernel/paths.js'
 import type { ModelRow } from '../../../../store.js'
@@ -73,6 +73,7 @@ export interface DiscoveredBotSkill {
   fingerprint: string
   enabled: boolean
   manualOnly?: boolean
+  referenceDigests?: Record<string, string>
   selectable?: boolean
   suppressedByWorkbench?: boolean
   content: string
@@ -135,6 +136,7 @@ function discoverSkillFiles(
   fingerprint: string
   content: string
   manualOnly?: boolean
+  referenceDigests?: Record<string, string>
 }> {
   const skillsDir = join(dir, '.agents', 'skills')
   const items: Array<{
@@ -151,6 +153,7 @@ function discoverSkillFiles(
     fingerprint: string
     content: string
     manualOnly?: boolean
+    referenceDigests?: Record<string, string>
   }> = []
   let realBaseRoot: string
   let realSkillsDir: string
@@ -196,6 +199,7 @@ function discoverSkillFiles(
           available: !version.reason,
           reason: version.reason ?? null,
           fingerprint: version.fingerprint,
+          ...(projectId ? { referenceDigests: projectSkillReferences(text, realBaseRoot, relPath, allowed) } : {}),
           content: text,
           ...(meta.disableModelInvocation ? { manualOnly: true } : {}),
         })
@@ -210,7 +214,7 @@ function discoverSkillFiles(
 }
 
 export function discoverBotSkills(dir: string, sourceLabel: string, namespacePrefix = 'project') {
-  return discoverSkillFiles(dir, sourceLabel, namespacePrefix, null).map(({ content: _content, absPath: _abs, ...rest }) => rest)
+  return discoverSkillFiles(dir, sourceLabel, namespacePrefix, null).map(({ content: _content, absPath: _abs, referenceDigests: _digests, ...rest }) => rest)
 }
 
 /**
@@ -405,6 +409,7 @@ export function discoverAssistantSkillsWithContent(
       available: reason === null,
       reason,
       content: skill.content,
+      referenceDigests: skill.referenceDigests,
     }
   })
 
@@ -495,5 +500,5 @@ export function discoverAssistantSkills(
     includeManual,
     undefined,
     bundleCatalog,
-  ).map(({ content: _content, absPath: _abs, ...rest }) => rest)
+  ).map(({ content: _content, absPath: _abs, referenceDigests: _digests, ...rest }) => rest)
 }

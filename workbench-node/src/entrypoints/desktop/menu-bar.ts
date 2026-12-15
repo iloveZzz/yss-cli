@@ -2,7 +2,23 @@ import { BrowserWindow, dialog, ipcMain, screen, type IpcMainInvokeEvent, type R
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
-import { menuBarScope } from '../../protocol/menu-bar.js'
+import { menuBarScope, type MenuBarScope } from '../../protocol/menu-bar.js'
+
+export function menuBarSpecDestination(scope: MenuBarScope, bucket: { count: number, specId?: string }) {
+  if (bucket.count === 0) throw new Error('这个范围目前没有 Spec，请刷新概览。')
+  if (bucket.count === 1 && bucket.specId) {
+    const path = '/specs/' + bucket.specId
+    if (scope === 'pendingConfirmation') return path + '?tab=content&category=ready'
+    if (scope === 'pendingVerification') return path + '?tab=lifecycle'
+    if (scope === 'pendingHandling') return path
+    return path + '?tab=lifecycle&stage=' + scope
+  }
+  const path = '/specs?scope=all&'
+  if (scope === 'pendingConfirmation') return path + 'reminder=ready&showClosed=true'
+  if (scope === 'pendingVerification') return path + 'attention=unverified&attention=needsReview&attention=awaitingConfirmation&showClosed=true'
+  if (scope === 'pendingHandling') return path + 'status=todo'
+  return path + 'stage=' + scope
+}
 
 const actions = z.discriminatedUnion('action', [
   z.object({ action: z.literal('specOverview'), scope: menuBarScope }).strict(),

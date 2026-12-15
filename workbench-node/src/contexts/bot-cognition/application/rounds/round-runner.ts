@@ -1,3 +1,4 @@
+import { redactToolFields } from '../../domain/trace-redaction.js'
 import { personalForTurn } from '../../domain/memory-policy.js'
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -184,6 +185,7 @@ export async function executeRound(
           ctx.onChanged?.()
         },
         onEvent: (kind, payload) => {
+          if (kind === 'piTool' || kind === 'botModelCall') payload = redactToolFields(payload)
           if (host === 'opencode' && kind === 'botSteerStatus') {
             const { steerId, requestId, status } = asObject(payload)
             const guide = ctx.activeJobs.get(jobId)?.openCodeGuidance?.get(String(steerId))
@@ -319,7 +321,7 @@ export async function executeRound(
           message: msg,
         }
   } finally {
-    if ((toolBridge?.wasQuestionDisconnected() ?? false) || (waiters.size > 0 && !controller.signal.aborted)) {
+    if (!controller.signal.aborted && (toolBridge?.wasQuestionDisconnected() || waiters.size > 0)) {
       finalStatus = 'interrupted'
       if (host !== 'opencode' || finalError?.code !== 'CONCURRENT_CHANGE') {
         finalError = { code: 'INTERRUPTED', message: '等待答复时宿主连接中断。原问题可用于准备续办。' }
@@ -330,7 +332,16 @@ export async function executeRound(
     ctx.structuredInputs?.expireForJob(jobId, finalStatus)
     await toolBridge?.editServer.close()
     // A disconnected HTTP client can leave an async write check or rollback running.
-    if (host === 'opencode') await toolBridge?.editServer.waitSettled(Infinity)
+    if (toolBridge && getDefaultAgentRuntimeRegistry().get(host)?.tracksWorkspaceWrites) {
+      await toolBridge.editServer.waitSettled(Infinity)
+      if (params.uncertainWrites?.size && finalStatus === 'completed') {
+        finalStatus = 'interrupted'
+        finalError = { code: 'INTERRUPTED', message: '写入回执不完整，请核对原轮结果，勿重复提交。' }
+      }
+      if (finalStatus !== 'completed' && (params.diffs.size || params.uncertainWrites?.size)) {
+        resultPayload = { ...resultPayload, writeReceipt: await toolBridge.checkWrites() }
+      }
+    }
     await guiBroker?.cleanup({ crashed: finalStatus === 'failed' || finalStatus === 'interrupted' })
     rmSync(privateCwd, { recursive: true, force: true })
     toolBridge?.releaseApprovalClaim()

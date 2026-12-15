@@ -536,6 +536,7 @@ export async function createRoundGuiBroker(
 }
 
 export function createWordDocumentBridge(input: {
+  controlledWorkspace: boolean
   recordRead: (evt: { path: string, digest: string, bytes: number }) => void
   params: ExecuteRoundParams
   privateCwd: string
@@ -550,9 +551,13 @@ export function createWordDocumentBridge(input: {
   if (params.host === 'opencode' && (!hasCheckout || scopeBlocked)) return {}
   const wordStagingDir = guiBroker?.stagingDir ?? join(privateCwd, 'word-staging')
   const wordStagedFiles = new Set<string>()
-  const onRead = (path?: string) => params.host === 'opencode' && path
-    ? (buf: Buffer) => input.recordRead({ path, digest: sha256(buf), bytes: buf.length })
-    : undefined
+  const { controlledWorkspace } = input
+  const onRead = (path?: string) => {
+    if (!controlledWorkspace || !path || !params.checkoutRoot) return
+    const rel = relative(params.checkoutRoot, resolve(params.checkoutRoot, path)).split(sep).join('/')
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return
+    return (buf: Buffer) => input.recordRead({ path: rel, digest: sha256(buf), bytes: buf.length })
+  }
 
   const realOrResolve = (p: string): string => {
     const abs = resolve(p)
@@ -686,7 +691,7 @@ export function createWordDocumentBridge(input: {
           appendMarkdown: docInput.appendMarkdown,
           title: docInput.title,
         }
-        if (params.host === 'opencode') {
+        if (controlledWorkspace) {
           try {
             const result = renderWordDocument(request, onRead(docInput.templatePath))
             return {

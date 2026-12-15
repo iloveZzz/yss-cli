@@ -19,7 +19,8 @@ import {
   parseBotAssistantOptions,
 } from '../admin/local-bots-admin.js'
 import type { ContextUsageSnapshot } from '../bot-context-sync.js'
-import { createScopedReadOnlyTools } from '../bot-readonly-tools.js'
+import { checkWrittenFiles, receiptGuard } from './write-receipts.js'
+import { roundRetrieval } from './round-retrieval.js'
 import { wantsPlainTextOnly, wantsNoCanvas } from '../../domain/canvas-snapshots.js'
 import { asArray, asObject, decodePreview } from '../local-bot-prompt.js'
 import { matterTools, prepareMatterPrompt } from '../matters/matter-tools.js'
@@ -40,6 +41,7 @@ export interface RoundToolBridgeState {
   verifyRecipient?: () => void
   wasQuestionDisconnected: () => boolean
   releaseApprovalClaim: () => void
+  checkWrites: () => ReturnType<typeof checkWrittenFiles>
 }
 
 // Match instructions at clause boundaries, not domain labels such as “年龄字段只读”.
@@ -58,6 +60,7 @@ export async function startRoundEditServer(input: {
   const { ctx, params, privateCwd, readSkillsInTurn, guiBroker, getContextWatermark } = input
   const { jobId, convId, assistantId, controller, diffs, waiters } = params
 
+  const receipts = receiptGuard(params)
   let clarificationNeeded = params.historyGap === true
   let needsFreshApproval = false
   const applying = parseSkillApplication(params.rawPrompt)
@@ -77,7 +80,7 @@ export async function startRoundEditServer(input: {
   const verifyScope = async (writing: boolean) => {
     const checkout = params.checkoutSnapshot
     if (!checkout || typeof checkout.projectId !== 'string' || controller.signal.aborted || ctx.isClosing()) {
-      throw new WorkbenchError('CANCELED', '本轮写入已失效。', 409)
+      throw new WorkbenchError('CANCELED', '本轮工程访问已失效。', 409)
     }
     const current = await ctx.admin.checkout(checkout.projectId)
     if (params.delegation?.treeRoot) {
@@ -107,7 +110,7 @@ export async function startRoundEditServer(input: {
       throw new WorkbenchError('CONCURRENT_CHANGE', '检出、权限或目录范围已变化，本轮文件访问已失效。', 409)
     }
     if (controller.signal.aborted || ctx.isClosing()) {
-      throw new WorkbenchError('CANCELED', '本轮写入已失效。', 409)
+      throw new WorkbenchError('CANCELED', '本轮工程访问已失效。', 409)
     }
   }
   function verifyRecipient() {
@@ -272,59 +275,8 @@ export async function startRoundEditServer(input: {
   const allowedDirs = params.folderScope?.mode === 'selected' ? Object.keys(params.folderScope.directories) : []
   const scopeBlocked = params.folderScope?.mode === 'blocked'
 
-  const scopedReadOnlyTools = !params.channelMaterials && !params.matterExpert && ctx.botSearch
-    ? createScopedReadOnlyTools({
-        sessionKey: `${convId}:${jobId}`,
-        restrictHistoryToConversation: adapter?.conversationHistoryOnly,
-        workbench: ctx.workbench,
-        specGovernance: ctx.specGovernance,
-        store: ctx.store,
-        searchService: ctx.botSearch,
-        desktopSearch: params.allowDesktopMemory,
-        askMemoryCondition: async (input,signal) => {
-          const answer=await askQuestion(input,signal)
-          const job=ctx.jobLedger.findJob(jobId)
-          if (!job || terminalJobStatus(String(recordedJob(job).status)) || signal.aborted ||
-              controller.signal.aborted || ctx.isClosing() || ctx.contextSync?.isConversationInvalidated(convId)) return ''
-          return answer
-        },
-        originalPrompt: params.rawPrompt,
-        conversationId: convId, assistantId, matterId: params.matterId, ignoredMemoryIds: params.ignoredMemoryIds,
-        scope: params.isChannel && params.channelId
-          ? { kind: 'channel', channelId: params.channelId, projectId: params.boundProjectId }
-          : { kind: 'solo', assistantId, projectId: params.boundProjectId },
-        folderScope: params.folderScope,
-        enabledSkills: params.enabledSkills,
-        readBundleSkill: ctx.bundleProfiles
-          ? (profile, skill, reference) => ctx.bundleProfiles!.readBundleSkill(profile, skill, reference)
-          : undefined,
-        onMemoryRead: (type, item) => {
-          // Track dynamically retrieved items even when prompt assembly skipped them.
-          // Session comparisons use the same content-free digest as usedBaseline.
-          const seen = type === 'project_fact' ? params.seenProjectFacts : params.seenMemories
-          const index = seen.findIndex(old => old.id === item.id)
-          if (index < 0) seen.push(item)
-          else seen[index] = item
-        },
-        onSkillRead: (skillId) => {
-          readSkillsInTurn.add(skillId)
-          ctx.contextSync?.recordSkillRead(convId, skillId)
-        },
-        onTrace: (evt) => {
-          ctx.store.commitEffects({
-            events: [
-              {
-                jobId,
-                kind: 'botReadOnlyToolCall',
-                payload: evt as unknown as ModelRow,
-                createdAt: new Date().toISOString(),
-              },
-            ],
-          })
-          ctx.onChanged?.()
-        },
-      })
-    : null
+  const scopedReadOnlyTools = roundRetrieval(ctx, params, readSkillsInTurn, adapter?.conversationHistoryOnly,
+    (request, signal) => askQuestion(request, signal))
 
   const askQuestion = async (
     { prompt, reason, options }: { prompt: string, reason: string, options: string[] },
@@ -415,12 +367,14 @@ export async function startRoundEditServer(input: {
   }
   const recordRead = (evt: { path: string, digest: string, bytes: number }) => {
     if (!hasCheckout) return
+    receipts.read(evt.path, evt.digest)
     ctx.store.commitEffects({
       events: [{ jobId, kind: 'agentFileRead', payload: { projectId, ...evt }, createdAt: new Date().toISOString() }],
     })
     ctx.onChanged?.()
   }
   const wordTools = createWordDocumentBridge({
+    controlledWorkspace: !!adapter?.tracksWorkspaceWrites,
     recordRead,
     params,
     privateCwd,
@@ -482,8 +436,9 @@ export async function startRoundEditServer(input: {
 
   editServer = await startEditServer({
     root: params.checkoutRoot ?? privateCwd,
-    skipUnchangedWrites: !!applying || params.host === 'opencode',
-    textToolErrorCodes: params.host === 'opencode',
+    skipUnchangedWrites: !!applying || params.host === 'opencode' || !!params.priorWrites?.paths.size,
+    host: params.host,
+    textToolErrorCodes: params.host === 'opencode' || params.host === 'mcode',
     allowFileTools: hasCheckout && !params.home,
     verifyToolAccess: params.matterId ? async () => {
       if (controller.signal.aborted || ctx.isClosing() || ctx.contextSync?.isConversationInvalidated(convId)) {
@@ -496,7 +451,7 @@ export async function startRoundEditServer(input: {
       if (hasCheckout && !scopeBlocked) await verifyScope(false)
       else adapter.validateTarget?.(ctx.store.directory, params.model)
     } : hasCheckout && !scopeBlocked ? async name => {
-      if (name === 'read' || name === 'list_files') await verifyScope(false)
+      if (['read', 'list_files', 'read_skill', 'read_project_wiki'].includes(name)) await verifyScope(false)
     } : undefined,
     getContextWatermark,
     onContextExcerpt: payload => {
@@ -539,6 +494,7 @@ export async function startRoundEditServer(input: {
           beforeWrite: async (target, signal) => {
             if (params.unknownReceipt)
               throw new WorkbenchError('CONFLICT', '历史写入结果尚未核实，先回查原请求，禁止重放写入。', 409)
+            if (!applying) receipts.check(target.path, target.currentDigest)
             if (clarificationNeeded) {
               if (params.delegation) throw new WorkbenchError('CONFLICT', '历史依据有缺口，请返回原话题补充。', 409)
               const answer = await askQuestion({
@@ -609,6 +565,7 @@ export async function startRoundEditServer(input: {
       })
       ctx.onChanged?.()
       params.onMatterWrite?.(evt.path)
+      receipts.read(evt.path, evt.afterDigest)
       const prev = diffs.get(evt.path)
       const afterDec = decodePreview(evt.afterBytes)
       if (!prev) {
@@ -640,7 +597,7 @@ export async function startRoundEditServer(input: {
           {
             jobId,
             kind: 'agentFileWriteFailed',
-            payload: { projectId, path: evt.path, reason: evt.reason },
+            payload: { projectId, path: evt.path, reason: evt.reason, uncertain: !!evt.uncertain },
             createdAt: new Date().toISOString(),
           },
         ],
@@ -816,6 +773,7 @@ export async function startRoundEditServer(input: {
   editServer.browserUnavailable = params.guiPolicy?.browserUnavailable
   return {
     editServer, prompt,
+    checkWrites: () => checkWrittenFiles(params, () => verifyScope(false)),
     verifyRecipient: params.host === 'opencode' ? verifyRecipient : undefined,
     wasQuestionDisconnected: () => questionDisconnected,
     releaseApprovalClaim: () => {

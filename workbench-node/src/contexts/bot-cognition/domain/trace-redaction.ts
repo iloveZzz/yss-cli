@@ -171,3 +171,17 @@ export function summarizeInlineText(raw: string, maxChars = 110): RedactedText {
   const flattened = raw.replace(/\s+/g, ' ').trim()
   return redactTraceText(flattened, maxChars)
 }
+
+/** Redact before storing a tool event, including a read-only audit event. */
+export function redactToolFields(payload: Record<string, unknown>) {
+  const row = { ...payload }
+  for (const field of ['error', 'errorDetail', 'message', 'displayPath', 'target', 'reason', 'query']) {
+    const value = row[field]
+    if (typeof value !== 'string') continue
+    const clean = value
+      .replace(/(?<![\w.])\/(?:Users|home|private|var|tmp)\/[^\s，。；]+/g, '[已脱敏路径]')
+      .replace(/("(?:api[_-]?key|authorization|password|token|secret|access_token)"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"***"')
+    row[field] = redactTraceText(clean, field === 'errorDetail' ? TRACE_DETAIL_MAX_CHARS : TRACE_SUMMARY_MAX_CHARS).text
+  }
+  return row
+}

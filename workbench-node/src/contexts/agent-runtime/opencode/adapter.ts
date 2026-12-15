@@ -1,3 +1,4 @@
+import { acpToolEvents } from '../shared/tool-diagnostics.js'
 import { watch, type FSWatcher } from 'node:fs'
 import { WorkbenchError } from '../../../protocol.js'
 import { object } from '../shared/acp-stdio.js'
@@ -15,6 +16,7 @@ type Steer = (input: AgentSteerInput) => Promise<AgentSteerResult>
 const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
 
 export class OpenCodeAdapter implements AgentExecutionPort {
+  readonly tracksWorkspaceWrites = true
   readonly hostId = 'opencode' as const
   readonly displayName = 'OpenCode'
   readonly ordinaryOnly = true
@@ -97,7 +99,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
     }
     const emit = (kind: string, payload: Record<string, unknown>) => {
       events = events.then(async () => {
-        if (failure && kind !== 'botModelCall' && kind !== 'botSteerStatus') return
+        if (failure && kind !== 'botModelCall' && kind !== 'botSteerStatus' && kind !== 'piTool') return
         try { await req.onEvent?.(kind, payload) } catch { fail(unavailable('工作台无法保存执行证据，请先核对原轮。')) }
       })
     }
@@ -119,7 +121,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
           emit('botSteerStatus', { steerId, requestId: input.requestId, index, status: 'consumed' })
         }
       }
-    }, fail, (index, status) => emit('botModelCall', { index, status }))
+    }, fail, (index, status, evidence) => emit('botModelCall', { index, status, ...evidence }))
     try {
       const conn = client = connect(exe, signal, relay, !!editServer)
       if (conn.pid) req.onProcessSpawned?.({ pid: conn.pid, pgid: conn.pid })
@@ -137,7 +139,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
       let size: number | null = null
       let hostCompacted = false
       const itemId = 'msg-' + runId
-      const names = new Map<string, string>()
+      const toolEvent = acpToolEvents('yss_', editServer?.retrievalKey)
       conn.listen(sessionId, u => {
         const kind = u.sessionUpdate
         const delta = object(u.content).text
@@ -161,17 +163,8 @@ export class OpenCodeAdapter implements AgentExecutionPort {
             emit('hostCompacted', { host: this.hostId })
           }
         } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-          const id = String(u.toolCallId ?? '')
-          const start = kind === 'tool_call'
-          if (start) names.set(id, String(u.title).match(/^yss_[\w-]+/)?.[0] ?? '受控工具')
-          if (!start && !['completed', 'failed', 'canceled', 'stopped'].includes(String(u.status))) return
-          const name = names.get(id) ?? '工具'
-          const rawError = object(u.rawOutput).error
-          const code = u.status === 'failed' && typeof rawError === 'string'
-            ? /^\[YSS_ERROR (path_outside_scope|protected_path|unsafe_path|read_only|forbidden)\]/.exec(rawError)?.[1] : undefined
-          emit('piTool', { type: start ? 'start' : 'end', id, toolCallId: id, name, operation: name.replace(/^yss_/, ''),
-            ...(code ? { errorCode: code, error: code === 'path_outside_scope' ? '目标不在本轮允许的目录范围内。' : '本轮权限不允许此操作。' } : {}),
-            status: start ? 'running' : u.status, isError: u.status === 'failed' })
+          const event = toolEvent(u)
+          if (event) emit('piTool', event)
         }
       })
       if (!preview && !setupGuide) this.active.set(runId, async input => {
@@ -209,7 +202,8 @@ export class OpenCodeAdapter implements AgentExecutionPort {
       conn.assertNoTools()
       conn.unlisten()
       verify()
-      if (!relay.calls || result.stopReason !== 'end_turn') throw unavailable('OpenCode 未完整结束，请核对原轮已产生的结果。')
+      relay.seal()
+      if (result.stopReason !== 'end_turn') throw new WorkbenchError('HOST_ENDED_EARLY', 'OpenCode 未完整结束，请核对原轮已产生的结果。', 503)
       const usage = object(result.usage)
       if (text) emit('item/completed', { item: { id: itemId, type: 'agentMessage', phase: 'final_answer', text } })
       await events

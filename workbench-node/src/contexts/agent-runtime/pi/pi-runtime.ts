@@ -1,3 +1,4 @@
+import { toolValidationFailure } from '../shared/tool-diagnostics.js'
 import { piCompactionStatus } from '../shared/compaction.js'
 import { extractPiToolErrorDetail } from './pi-tool-error-detail.js'
 import { skillInteractionToolSchema } from '../../../protocol/bot-skill-interaction.js'
@@ -132,7 +133,7 @@ function summarizePiToolCall(op: string, rawArgs: unknown): { displayPath?: stri
 
   if (op === 'read_skill') {
     const skillId = str('skillId') || str('name')
-    return skillId ? { message: truncateInline(skillId, 120) } : {}
+    return skillId ? { message: truncateInline([skillId, str('reference')].filter(Boolean).join('/'), 160) } : {}
   }
 
   if (op === 'read_project_wiki') {
@@ -1069,8 +1070,8 @@ export default function yssEditBridge(pi) {
   pi.registerTool({
     name: "read",
     label: "读取文件",
-    description: "读取允许范围内的工程文本文件。",
-    parameters: Type.Object({ path: Type.String(), offset: Type.Optional(Type.Integer({minimum:0})), digest: Type.Optional(Type.String()) }),
+    description: "首次只传 path。续读时原样传入上一段提供的 offset 和完整 SHA-256 digest，不要猜测版本。",
+    parameters: Type.Object({ path: Type.String(), offset: Type.Optional(Type.Integer({minimum:0})), digest: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$", description: "仅续读时传入完整的 64 位小写十六进制版本" })) }),
     async execute(_id, args, signal) { return callMcp("read", args, signal); }
   });${options.readOnly ? '' : `
   pi.registerTool({
@@ -1206,7 +1207,7 @@ export default function yssEditBridge(pi) {
       since: Type.Optional(Type.String({ description: "可选 ISO 起始时间" })),
       cursor: Type.Optional(Type.String({ description: "可选本会话翻页游标（15 分钟有效）" })),
     }),
-    async execute(_id, args, signal) { return callMcp("search_memory_and_history", args, signal, true); }
+    async execute(_id, args, signal) { return callMcp("search_memory_and_history", args, signal, true, _id); }
   });
   pi.registerTool({
     name: "read_project_wiki",
@@ -1218,17 +1219,17 @@ export default function yssEditBridge(pi) {
       path: Type.Optional(Type.String()),
       query: Type.Optional(Type.String()),
     }),
-    async execute(_id, args, signal) { return callMcp("read_project_wiki", args, signal); }
+    async execute(_id, args, signal) { return callMcp("read_project_wiki", args, signal, false, _id); }
   });
   pi.registerTool({
     name: "read_skill",
     label: "读取启用技能",
-    description: "读取已启用的技能正文。读取测试或部署技能引用的随包示例时可指定 reference。",
+    description: "读取已启用或本轮手选的技能正文及其允许的引用。",
     parameters: Type.Object({
       skillId: Type.String({ description: "技能索引中提供的带命名空间技能标识" }),
-      reference: Type.Optional(Type.Literal("references/example.md")),
+      reference: Type.Optional(Type.String({ description: "正文声明的 references/ 下 Markdown 相对路径。随包示例仅支持 references/example.md。" })),
     }),
-    async execute(_id, args, signal) { return callMcp("read_skill", args, signal); }
+    async execute(_id, args, signal) { return callMcp("read_skill", args, signal, false, _id); }
   });` : ''}
   ${options.wordDocumentTools ? `
   pi.registerTool({
@@ -1851,7 +1852,17 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
                 finalReason = 'aborted'
               }
               modelCallOpen = false
-              queueEvent('botModelCall', { index: modelCallIndex, status: stopReason === 'error' ? 'failed' : 'completed' })
+              const stopped = stopReason === 'aborted' || options.signal?.aborted
+              const failed = stopReason === 'error' || stopReason === 'length'
+              queueEvent('botModelCall', {
+                index: modelCallIndex, status: stopped ? 'stopped' : failed ? 'failed' : 'completed',
+                ...(!stopped && failed ? {
+                  errorCode: stopReason === 'length' ? 'stream_incomplete' : modelAuthRejected ? 'auth_failed'
+                    : modelConnectionFailed ? 'upstream_disconnected' : 'stream_error',
+                  error: stopReason === 'length' ? 'Pi 达到输出长度限制，答复不完整。' : modelAuthRejected
+                    ? 'Pi 模型授权失败。' : modelConnectionFailed ? 'Pi 模型连接中断。' : 'Pi 模型返回错误。',
+                } : {}),
+              })
               modelCallIndex += 1
             }
             continue
@@ -1918,7 +1929,9 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             if (callId) toolCallMeta.delete(callId)
             const durationMs = prev ? Math.max(0, Date.now() - prev.startedAt) : undefined
             const errorMsg = isError ? extractPiToolError(evt.result) : undefined
-            const errorMeta = isError ? extractPiToolErrorDetail(evt.result) : {}
+            const detail = isError ? extractPiToolErrorDetail(evt.result) : {}
+            const validation = isError && !errorCode ? toolValidationFailure(detail.detail ?? errorMsg) : undefined
+            const errorMeta = validation ? {} : detail
             queueEvent('piTool', {
               id: callId,
               toolCallId: callId,
@@ -1927,8 +1940,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
               source,
               status: isError ? 'failed' : 'completed',
               isError,
-              errorCode,
-              ...(errorMsg ? { error: errorMsg } : {}),
+              errorCode: errorCode ?? validation?.errorCode ?? (isError ? 'tool_failed' : undefined),
+              ...(errorMsg || validation ? { error: validation?.error ?? errorMsg } : {}),
               ...(errorMeta.detail ? { errorDetail: errorMeta.detail } : {}),
               ...(errorMeta.exitCode !== undefined ? { exitCode: errorMeta.exitCode } : {}),
               ...(durationMs !== undefined ? { durationMs } : {}),
@@ -2000,7 +2013,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     if (modelCallOpen) {
       modelCallOpen = false
       const isCancel = options.signal?.aborted || (error instanceof WorkbenchError && error.code === 'CANCELED')
-      queueEvent('botModelCall', { index: modelCallIndex, status: isCancel ? 'stopped' : 'failed' })
+      queueEvent('botModelCall', { index: modelCallIndex, status: isCancel ? 'stopped' : 'failed',
+        ...(!isCancel ? { errorCode: 'host_ended_early', error: 'Pi 在返回完整结果前结束。' } : {}) })
     }
     await eventQueue
     const tail = stderrRing.snapshot()

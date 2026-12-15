@@ -1,40 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { pipeline } from 'node:stream/promises'
+import { ResponseStream, streamErrors, type StreamCode } from './response-stream.js'
 import { WorkbenchError } from '../../../protocol.js'
 import { object } from '../shared/acp-stdio.js'
 import type { AgentTurnRequest } from '../types.js'
 import { changed, unavailable, type Target } from './profile.js'
-
-// An HTTP success, a role-only delta or a stream error does not prove model processing.
-// Inspect a bounded copy of each SSE line, forwarding the original bytes untouched.
-async function* observeStream(source: AsyncIterable<Uint8Array>, confirm: () => void) {
-  const decoder = new TextDecoder()
-  let line = ''
-  let confirmed = false
-  for await (const chunk of source) {
-    if (!confirmed) {
-      const lines = (line + decoder.decode(chunk, { stream: true })).split(/\r?\n/)
-      line = lines.pop() ?? ''
-      if (line.length > 2 * 1024 * 1024) line = 'oversize'
-      for (const entry of lines) {
-        if (!entry.startsWith('data:')) continue
-        try {
-          const { choices, error } = object(JSON.parse(entry.slice(5)))
-          if (error || !Array.isArray(choices)) continue
-          const delta = object(object(choices[0]).delta)
-          if (![delta.content, delta.reasoning_content].some(value => typeof value === 'string' && value.length) &&
-              !(Array.isArray(delta.tool_calls) && delta.tool_calls.some(item => object(object(item).function).name))) continue
-        } catch { continue }
-        confirmed = true
-        confirm()
-        break
-      }
-    }
-    yield chunk
-  }
-}
 
 function steeringMarkers(messages: unknown[]) {
   const ids = new Set<string>()
@@ -55,23 +26,33 @@ function steeringMarkers(messages: unknown[]) {
 export async function openRelay(req: AgentTurnRequest, target: Target, verify: () => void,
   track: (ids: Set<string>, index: number, state: 'sending' | 'confirmed' | 'rejected') => void,
   fail: (error: WorkbenchError) => void,
-  recordCall: (index: number, status: 'running' | 'completed' | 'failed') => void) {
+  recordCall: (index: number, status: 'running' | 'completed' | 'failed' | 'stopped', evidence?: Record<string, unknown>) => void) {
   const token = randomBytes(32).toString('hex')
   const controller = new AbortController()
   const signal = req.signal ? AbortSignal.any([req.signal, controller.signal]) : controller.signal
   let armed = false
   let calls = 0
-  const inFlight = new Set<number>()
-  const finish = (index: number, status: 'completed' | 'failed') => {
-    if (inFlight.delete(index)) recordCall(index, status)
+  let sealed = false
+  const inFlight = new Map<number, ResponseStream>()
+  const finish = (index: number, code?: StreamCode, extra?: Record<string, unknown>) => {
+    const stream = inFlight.get(index)
+    if (!stream) return
+    inFlight.delete(index)
+    recordCall(index, code === 'canceled' ? 'stopped' : code || extra?.errorCode ? 'failed' : 'completed',
+      { ...stream.evidence(code), ...extra })
   }
   const server = createServer(async (request, response) => {
-    if (!armed || signal.aborted || request.method !== 'POST' || request.url !== '/v1/chat/completions' ||
+    if (!armed || sealed || signal.aborted || request.method !== 'POST' || request.url !== '/v1/chat/completions' ||
         request.headers.authorization !== 'Bearer ' + token) {
       response.writeHead(403).end()
       return
     }
     let call: number | undefined
+    const peer = new AbortController()
+    const transport = AbortSignal.any([signal, peer.signal])
+    response.once('close', () => {
+      if (!response.writableFinished) peer.abort()
+    })
     try {
       const chunks: Buffer[] = []
       let size = 0
@@ -95,15 +76,19 @@ export async function openRelay(req: AgentTurnRequest, target: Target, verify: (
         throw unavailable('图片数量与原请求不符或超过模型限制，已阻止发送。')
       }
       signal.throwIfAborted()
-      if (!armed) throw changed()
+      if (!armed || sealed) throw changed()
       verify()
       call = calls++
-      inFlight.add(call)
-      recordCall(call, 'running')
+      const index = call
       const ids = steeringMarkers(messages)
-      track(ids, call, 'sending')
+      const stream = new ResponseStream(() => {
+        if (armed && !signal.aborted) track(ids, index, 'confirmed')
+      })
+      inFlight.set(index, stream)
+      recordCall(index, 'running')
+      track(ids, index, 'sending')
       const upstream = await fetch(target.url, {
-        method: 'POST', redirect: 'error', signal, body,
+        method: 'POST', redirect: 'error', signal: transport, body,
         headers: { 'content-type': 'application/json', accept: 'text/event-stream',
           ...(target.key ? { authorization: 'Bearer ' + target.key } : {}) },
       })
@@ -118,18 +103,31 @@ export async function openRelay(req: AgentTurnRequest, target: Target, verify: (
       }
       verify()
       response.writeHead(200, { 'content-type': upstream.headers.get('content-type') ?? 'text/event-stream' })
-      const index = call
-      let confirmed = false
-      await pipeline(observeStream(upstream.body, () => {
-        if (!armed || signal.aborted) return
-        confirmed = true
-        track(ids, index, 'confirmed')
-      }), response, { signal })
-      if (!confirmed) throw unavailable('所选服务未返回有效的模型响应，请核对原轮。')
-      finish(index, 'completed')
+      // End the downstream HTTP response at the protocol boundary. Waiting for
+      // upstream TCP close here can turn a delivered [DONE] into a false failure.
+      for await (const chunk of upstream.body) {
+        transport.throwIfAborted()
+        stream.push(chunk)
+        if (stream.done) {
+          response.end(chunk)
+          finish(index)
+          return
+        }
+        if (!response.write(chunk)) await once(response, 'drain', { signal: transport })
+      }
+      transport.throwIfAborted()
+      stream.end()
+      response.end()
+      finish(index)
     } catch (error) {
-      if (call !== undefined) finish(call, 'failed')
-      if (armed && !signal.aborted) fail(error instanceof WorkbenchError ? error : unavailable('无法连接所选服务，请核对 OpenCode 服务地址及授权。'))
+      const stream = call === undefined ? undefined : inFlight.get(call)
+      const code = signal.aborted ? 'canceled' : stream?.error ?? (peer.signal.aborted ? 'downstream_disconnected'
+        : error instanceof WorkbenchError ? undefined : 'upstream_disconnected')
+      const failure = code ? unavailable(streamErrors[code]) : error as WorkbenchError
+      if (call !== undefined) finish(call, code, code ? undefined : {
+        errorCode: failure.code.toLowerCase(), error: failure.message,
+      })
+      if (armed && !signal.aborted) fail(failure)
       if (!response.headersSent) response.writeHead(502)
       response.end()
     }
@@ -142,10 +140,15 @@ export async function openRelay(req: AgentTurnRequest, target: Target, verify: (
     target, token, baseURL: 'http://127.0.0.1:' + address.port + '/v1',
     arm() { armed = true },
     get calls() { return calls },
+    seal() {
+      sealed = true
+      signal.throwIfAborted()
+      if (!calls || inFlight.size) throw unavailable(streamErrors.host_ended_early)
+    },
     close() {
       armed = false
+      for (const index of inFlight.keys()) finish(index, req.signal?.aborted ? 'canceled' : 'host_ended_early')
       controller.abort()
-      for (const index of inFlight) finish(index, 'failed')
       server.close()
       server.closeAllConnections()
     },

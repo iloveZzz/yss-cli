@@ -45,6 +45,7 @@ export function assembleTurnPromptAndSession(
     rawDraft: ModelRow
     recordedReferences: ModelRow[]
     historyBlock?: string
+    priorWrites?: { paths: Set<string>, unknown: boolean }
     historyReferenceBytes?: number
     reduceHistory?: boolean
     expectedDelivery: string[]
@@ -245,7 +246,10 @@ export function assembleTurnPromptAndSession(
   }
   const history = ignoring || scopeLost || sessionResumed || input.expert || isDelegationRun ? null :
     recoverHistory(ctx, convId, jobId, input.matterId, cutoff, !!handoffSummaryBlock)
-  const historyGap = !!(history?.partial || history?.unknownReceipt)
+  const unknownReceipt = !!(input.priorWrites?.unknown || history?.unknownReceipt)
+  const historyGap = !!(history?.partial || unknownReceipt)
+  const receiptGuide = unknownReceipt ? '原操作回执尚未核实。仅可核对原结果，不得重新提交写入。'
+    : input.priorWrites?.paths.size ? '中断的原轮已有写入回执。请先读当前文件，保留已完成内容，仅执行本轮仍需的变更。' : ''
   const trace = {
           sessionResumed, memoryUsage: turnContext.memoryUsage, historyReferenceBytes: input.historyReferenceBytes ?? 0,
           historyReduced: !!input.reduceHistory,
@@ -256,7 +260,7 @@ export function assembleTurnPromptAndSession(
             through: inherited ? handoffSourceObj?.sourceRoundCount : cutoff,
             rounds: history?.turns.map(t=>t.number) ?? [],
             earlier: history?.earlier.length ?? 0, omitted: history?.omitted ?? 0,
-            historyGap, unknownReceipt: !!history?.unknownReceipt,
+            historyGap, unknownReceipt,
           },
           deltaSummary: deltaResult.summary,
           residentMemoryCount: sessionResumed ? 0 : turnContext.residentMemories.length,
@@ -360,11 +364,21 @@ export function assembleTurnPromptAndSession(
         assistantReferences.map(ref => `- ${ref.name}（${ref.id}）`).join('\n'),
       )
     : ''
-  const skillSections = turnContext.selectedSkills.map(skill => fenceReferenceBlock(
-    'BOT_SELECTED_SKILL',
-    `用户明确选用了技能「${skill.name}」（${skill.source}）。请在本轮按任务和已有权限使用以下正文。`,
-    skill.content,
-  ))
+  const skillSections = turnContext.selectedSkills.map(skill => {
+    const references = Object.keys(skill.referenceDigests ?? {})
+    return fenceReferenceBlock(
+      'BOT_SELECTED_SKILL',
+      [
+        `用户明确选用了技能「${skill.name}」（${skill.source}，skillId=${skill.id}）。正文已注入，仅本轮按授权使用，无需重复读取。`,
+        ...(references.length
+          ? [`需要引用时使用 ${registry.resolveToolName(host, 'read_skill')}，reference 可选 ${references.join('、')}`] : []),
+      ].join('\n'),
+      skill.content,
+    )
+  })
+  const retryGuide = checkoutSnapshot && ['pi', 'opencode', 'mcode'].includes(host)
+    ? '宿主或工作台拒访时停止原样重试，不换工具绕过。参数错误先按当前工具定义修正。文件版本冲突须重新读取，勿拼接旧片段或覆盖并发修改。'
+    : ''
   const homePrompt = useHome
     ? [
         '本轮使用个人 Home 工作区。通过 home_workspace 按任务选择成员（除 spec_list / spec_request 外，均须传 project 参数为当前 Home 地图中的成员标识，例如 home）。先 select 并阅读目标仓 AGENTS.md 和适用技能，再编辑或运行命令。',
@@ -430,7 +444,7 @@ export function assembleTurnPromptAndSession(
   const writeGuidance = canInteract
     ? '普通澄清仅延续原任务和已有权限。要求预览、试用或评审时只保留话题成果。工程写入被拒绝后，说明原因和未写入的目标，不得换路径或通过后台任务绕过限制。'
     : ''
-  const fullPrompt = [verify, input.historyBlock, earlier, toolLimits, directWrite, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice]
+  const fullPrompt = [verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, directWrite, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice]
     .filter(Boolean).join('\n\n')
 
   return {
@@ -441,6 +455,6 @@ export function assembleTurnPromptAndSession(
     sessionResumed,
     sessionRec,
     isFirstRunShaping,
-    fullPrompt, trace, shapingState, historyGap, unknownReceipt: !!history?.unknownReceipt,
+    fullPrompt, trace, shapingState, historyGap, unknownReceipt,
   }
 }

@@ -271,6 +271,8 @@ export interface AgentTrackedSteer {
 
 export interface AgentExecutionPort {
   readonly hostId: AgentHostKind
+  /** Project writes use EditServer receipts, including generated files. */
+  readonly tracksWorkspaceWrites?: boolean
   readonly ordinaryOnly?: boolean
   /** Explicit opt-in for isolated, user-initiated analysis. Does not enable autonomous work. */
   supportsMemoryAnalysis?(purpose: MemoryAnalysisPurpose): boolean

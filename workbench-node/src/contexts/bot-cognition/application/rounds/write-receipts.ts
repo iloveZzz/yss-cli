@@ -1,0 +1,58 @@
+import { projectFile, readLocal } from '../../../../kernel/app-paths.js'
+import { sha256, WorkbenchError } from '../../../../protocol.js'
+import type { ModelRow } from '../../../../store.js'
+import { hasUnknownResult, historicalTurns, matterOf, withinConversationScope } from '../handoff/conversation-history.js'
+import { asArray, asObject } from '../local-bot-prompt.js'
+import { BOT_EVIDENCE_KIND, type ExecuteRoundParams, type RoundRuntimeContext } from './round-types.js'
+
+// File guards are independent of history compaction and native session reuse.
+// Keep paths in memory only, never inject prior file contents or approval decisions.
+export function priorWrites(ctx: RoundRuntimeContext, rounds: ModelRow[], conv: ModelRow, solo: boolean, matterId?: string) {
+  const paths = new Set<string>()
+  let unknown = false
+  for (const round of historicalTurns(rounds)) {
+    if (!withinConversationScope(conv, round, solo) || matterOf(round) !== (matterId ?? null)) continue
+    const evidence = ctx.directoryRepo.find(BOT_EVIDENCE_KIND, String(round.id))
+    const bot = asObject(round.bot)
+    unknown ||= hasUnknownResult(round, evidence) || (Array.isArray(evidence?.uncertainPaths) && evidence.uncertainPaths.length > 0) ||
+      (bot.accessMode === 'requestEdit' && asObject(bot.writeApproval).status === 'approved' && !evidence?.captured)
+    for (const file of asArray(evidence?.files)) {
+      if (typeof file.path !== 'string') continue
+      if (round.status === 'completed') paths.delete(file.path)
+      else paths.add(file.path)
+    }
+  }
+  return { paths, unknown }
+}
+
+export function receiptGuard(params: ExecuteRoundParams) {
+  const prior = params.priorWrites
+  if (prior?.unknown) params.unknownReceipt = true
+  const observed = new Map<string, string>()
+  return {
+    read(path: string, digest: string) {
+      if (prior?.paths.has(path)) observed.set(path, digest)
+    },
+    check(path: string, digest: string | null) {
+      if (!prior?.paths.has(path)) return
+      if (!observed.has(path)) throw new WorkbenchError('READ_BEFORE_WRITE', '原轮已写入此文件。请先读取并核对当前内容，勿重复写入。', 409)
+      if (observed.get(path) !== digest) throw new WorkbenchError('CONCURRENT_CHANGE', '核对后文件已变化，请重新读取。', 409)
+    },
+  }
+}
+
+// A durable receipt proves a write took place. A later mismatch does not undo it.
+export async function checkWrittenFiles(params: ExecuteRoundParams, verify: () => Promise<void>) {
+  const summary = { recorded: params.diffs.size, verified: 0, changed: 0, uncertain: params.uncertainWrites?.size ?? 0 }
+  if (!summary.recorded || !params.checkoutRoot || params.controller.signal.aborted) return summary
+  try { await verify() } catch { return summary }
+  for (const file of params.diffs.values()) {
+    if (!file.afterDigest || params.controller.signal.aborted) continue
+    try {
+      const bytes = readLocal(projectFile(params.checkoutRoot, file.path), 20 * 1024 * 1024)
+      if (sha256(bytes) === file.afterDigest) summary.verified++
+      else summary.changed++
+    } catch { /* Missing, protected or unreadable. Keep the receipt without claiming verification. */ }
+  }
+  return summary
+}

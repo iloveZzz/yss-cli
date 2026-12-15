@@ -25,7 +25,7 @@ export function filePage(value: string, path: string, digest: string, args: Reco
   const start = args.offset ?? 0
   const total = value.length
   if (args.digest != null && (typeof args.digest !== 'string' || !/^[a-f0-9]{64}$/.test(args.digest)))
-    return { error: 'invalid_input', text: '请提供上一段返回的完整文件版本。' }
+    return { error: 'invalid_input', text: '首次读取请省略 digest 和 offset。续读请原样提供上一段返回的 offset 与完整 64 位小写 SHA-256 digest。' }
   if (args.digest != null && args.digest !== digest) {
     return {
       error: 'concurrent_change',

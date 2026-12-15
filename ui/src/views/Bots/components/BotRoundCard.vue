@@ -256,6 +256,17 @@ const guidance = computed(() => {
     }
   })
 })
+const writeNotice = computed(() => {
+  if (!terminal.value) return ''
+  const receipt = objectValue(objectValue(current.value.result).writeReceipt)
+  if (typeof receipt.recorded !== 'number') return ''
+  const parts = []
+  if (receipt.recorded) parts.push(`已记录 ${receipt.recorded} 个文件的写入回执`)
+  if (receipt.verified) parts.push(`${receipt.verified} 个文件与写入版本一致`)
+  if (receipt.changed) parts.push(`${receipt.changed} 个文件随后发生变化`)
+  if (receipt.uncertain) parts.push(`${receipt.uncertain} 个文件的写入结果待核对`)
+  return parts.length ? parts.join('，') + '。续办前请核对当前内容，勿重复写入。' : ''
+})
 const resultError = computed(() => {
   const message = objectValue(current.value.error).message
   return typeof message === 'string' ? message.trim() : ''
@@ -1009,6 +1020,7 @@ const wakeupPromptOpen = shallowRef(false)
       </div>
       <div v-if="display.result" :id="'bot-conclusion-' + job.id" tabindex="-1" class="bot-round-footer">
         <p v-if="display.result.fallback" class="muted">{{ display.result.fallback }}</p>
+        <p v-if="writeNotice" class="bot-notice" role="status">{{ writeNotice }}</p>
         <p v-if="resultError" class="bot-notice" role="status">{{ resultError }}</p>
         <ol v-if="guidance.length" aria-label="轮中引导回执" class="grid gap-2">
           <li v-for="(item, index) in guidance" :key="item.id">
