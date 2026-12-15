@@ -1,7 +1,7 @@
 import { WorkbenchError } from '../../../protocol.js'
 import type { AgentModelSpec, AgentProbeInput, AgentProbeResult } from '../types.js'
 import { connect, option, select } from './acp.js'
-import { catalog, changed, configDirectory, digest, executable, supported } from './profile.js'
+import { catalog, changed, configDirectory, digest, executable, refreshModelCatalog, supported } from './profile.js'
 
 type ProbeTask = { result: Promise<AgentProbeResult>, controller: AbortController, readers: number }
 const pending = new Map<string, ProbeTask>()
@@ -18,12 +18,18 @@ export async function probe(input: AgentProbeInput): Promise<AgentProbeResult> {
   const { signal } = input
   signal?.throwIfAborted()
   if (!supported()) return inspect(input)
-  let key: string
-  try { key = snapshot(input) } catch { return inspect(input) }
+  let discoveryWarning: string | null = null
+  try { discoveryWarning = await refreshModelCatalog(input.dataDir, signal) } catch {
+    signal?.throwIfAborted()
+    return inspect(input)
+  }
+  let state: string
+  try { state = snapshot(input) } catch { return inspect(input) }
+  const key = digest([state, discoveryWarning])
   let task = input.force ? undefined : pending.get(key)
   if (!task) {
     const controller = new AbortController()
-    const result = inspect({ ...input, signal: controller.signal }).finally(() => {
+    const result = inspect({ ...input, signal: controller.signal }, discoveryWarning).finally(() => {
       if (pending.get(key)?.result === result) pending.delete(key)
     })
     task = { result, controller, readers: 0 }
@@ -38,7 +44,7 @@ export async function probe(input: AgentProbeInput): Promise<AgentProbeResult> {
       signal.addEventListener('abort', cancel, { once: true })
     })]) : shared.result)
     signal?.throwIfAborted()
-    if (snapshot(input) !== key) throw changed()
+    if (snapshot(input) !== state) throw changed()
     return result
   } finally {
     if (cancel) signal?.removeEventListener('abort', cancel)
@@ -49,7 +55,7 @@ export async function probe(input: AgentProbeInput): Promise<AgentProbeResult> {
   }
 }
 
-async function inspect({ dataDir, selectedModel, signal }: AgentProbeInput): Promise<AgentProbeResult> {
+async function inspect({ dataDir, selectedModel, signal }: AgentProbeInput, discoveryWarning: string | null = null): Promise<AgentProbeResult> {
   signal?.throwIfAborted()
   const exe = supported() ? executable() : null
   let issue: string | null = null
@@ -104,6 +110,7 @@ async function inspect({ dataDir, selectedModel, signal }: AgentProbeInput): Pro
           message ??= '没有可选模型，请在专用配置中添加服务和模型后重新检测。'
         } else if (!selectedModel) {
           const warnings: string[] = []
+          if (discoveryWarning) warnings.push(discoveryWarning)
           if (unauthorized.size) warnings.push('部分服务缺少专用 API 密钥，请核对 providers.json 并重检。')
           if (targets.some(t => t.free) && !models.some(m => m.provider.startsWith('OpenCode-Free@'))) {
             warnings.push(message ?? '暂未检测到兼容的免登录模型。')
