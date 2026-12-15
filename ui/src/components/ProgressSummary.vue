@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, shallowRef } from 'vue'
 import { ChevronDown } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
@@ -141,10 +142,10 @@ const distinctVerificationNote = computed(() => {
         </span>
         <span v-if="acceptance" class="strip-meta">必验 {{ acceptanceLabel }}</span>
         <span v-if="progress?.blocker" class="strip-blocker" :title="progress.blocker">
-          阻塞：{{ progress.blocker }}
+          阻塞：<MarkdownReading mode="summary" :source="progress.blocker" />
         </span>
         <span v-else-if="progress?.nextAction" class="strip-next" :title="progress.nextAction">
-          下一步：{{ progress.nextAction }}
+          下一步：<MarkdownReading mode="summary" :source="progress.nextAction" />
         </span>
         <span v-if="attention.length" class="strip-attention">
           <Badge variant="outline" class="summary-tag">
@@ -213,7 +214,7 @@ const distinctVerificationNote = computed(() => {
               <small v-if="item.signedBy">签收来源 {{ item.signedBy }}</small>
               <small v-if="item.rejection">
                 退回 {{ item.rejection.source }} · {{ dateLabel(item.rejection.recordedAt) }}
-                <template v-if="item.rejection.reason"> · {{ item.rejection.reason }}</template>
+                <template v-if="item.rejection.reason"> · <MarkdownReading mode="summary" :source="item.rejection.reason" /></template>
               </small>
             </li>
           </ul>
@@ -222,17 +223,17 @@ const distinctVerificationNote = computed(() => {
       <ul v-if="reviews.length" class="summary-acceptance">
         <li v-for="review in reviews" :key="review.id">
           <strong>{{ reviewText[review.state] }}</strong> · {{ review.entries.join('、') }}
-          <small v-if="review.observation">{{ review.observation }}</small>
+          <small v-if="review.observation"><MarkdownReading mode="summary" :source="review.observation" /></small>
         </li>
       </ul>
       <dl class="summary-facts">
         <div v-if="progress?.blocker || hasGoal">
           <dt>{{ progress?.remoteIssue ? '本机阻塞' : '阻塞' }}</dt>
-          <dd>{{ progress?.blocker || '尚无已核实阻塞' }}</dd>
+          <dd><MarkdownReading :source="progress?.blocker || '尚无已核实阻塞'" mode="disclosure" label="阻塞说明" /></dd>
         </div>
         <div v-if="progress?.nextAction">
           <dt>{{ progress?.remoteIssue ? '本机下一步' : '下一步' }}</dt>
-          <dd>{{ progress.nextAction }}</dd>
+          <dd><MarkdownReading :source="progress.nextAction" mode="disclosure" label="下一步" /></dd>
         </div>
         <div>
           <dt>最近核实</dt>
@@ -309,7 +310,7 @@ const distinctVerificationNote = computed(() => {
             <small v-if="item.signedBy">签收来源 {{ item.signedBy }}</small>
             <small v-if="item.rejection">
               退回 {{ item.rejection.source }} · {{ dateLabel(item.rejection.recordedAt) }}
-              <template v-if="item.rejection.reason"> · {{ item.rejection.reason }}</template>
+              <template v-if="item.rejection.reason"> · <MarkdownReading mode="summary" :source="item.rejection.reason" /></template>
             </small>
           </li>
         </ul>
@@ -318,17 +319,17 @@ const distinctVerificationNote = computed(() => {
     <ul v-if="reviews.length" class="summary-acceptance">
       <li v-for="review in reviews" :key="review.id">
         <strong>{{ reviewText[review.state] }}</strong> · {{ review.entries.join('、') }}
-        <small v-if="!compact && review.observation">{{ review.observation }}</small>
+        <small v-if="!compact && review.observation"><MarkdownReading mode="summary" :source="review.observation" /></small>
       </li>
     </ul>
     <dl class="summary-facts">
       <div v-if="progress?.blocker || (!compact && hasGoal)">
         <dt>{{ progress?.remoteIssue ? '本机阻塞' : '阻塞' }}</dt>
-        <dd>{{ progress?.blocker || '尚无已核实阻塞' }}</dd>
+        <dd><MarkdownReading :source="progress?.blocker || '尚无已核实阻塞'" mode="disclosure" label="阻塞说明" /></dd>
       </div>
       <div v-if="progress?.nextAction">
         <dt>{{ progress?.remoteIssue ? '本机下一步' : '下一步' }}</dt>
-        <dd>{{ progress.nextAction }}</dd>
+        <dd><MarkdownReading :source="progress.nextAction" mode="disclosure" label="下一步" /></dd>
       </div>
       <div v-if="!compact">
         <dt>最近核实</dt>

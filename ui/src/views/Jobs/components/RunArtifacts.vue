@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
@@ -134,16 +135,16 @@ function safeWeb(value: string) {
           class="run-question gap-2 py-3 shadow-none"
         >
           <CardHeader class="px-4">
-            <CardTitle class="text-sm leading-snug">{{ question.question.id }} · {{ question.question.title }}</CardTitle>
+            <CardTitle class="text-sm leading-snug">{{ question.question.id }} · <MarkdownReading mode="summary" :source="question.question.title" /></CardTitle>
             <Badge variant="outline">{{ questionStateLabel(question) }}</Badge>
           </CardHeader>
           <CardContent class="grid gap-2 px-4">
-            <p v-if="response" class="preserve-lines">
-              {{ responseUse(question, response) }} · {{ response.id }}<br />
-              {{ responseText(response) }}
-            </p>
+            <div v-if="response">
+              {{ responseUse(question, response) }} · {{ response.id }}
+              <MarkdownReading :source="responseText(response)" />
+            </div>
             <p v-if="question.question.resolution" class="preserve-lines">
-              {{ question.state === 'resolved' || question.state === 'deferred' ? '已回写结论' : '来源中的既有记录，供复查' }} · {{ question.question.resolution }}
+              {{ question.state === 'resolved' || question.state === 'deferred' ? '已回写结论' : '来源中的既有记录，供复查' }} · <MarkdownReading mode="summary" :source="question.question.resolution" />
             </p>
             <QuestionHistory :entries="history" />
           </CardContent>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed } from 'vue'
 import { ArrowRight } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
@@ -54,7 +55,7 @@ const hiddenScopeCopy = computed(() => hiddenScopeSummary(hiddenGlobal.value, hi
           <TableBody>
             <TableRow v-for="item in items" :key="item.id">
               <TableHead scope="row">
-                <RouterLink :to="item.route">{{ item.title }}</RouterLink>
+                <RouterLink :to="item.route"><MarkdownReading mode="summary" :source="item.title" /></RouterLink>
                 <span class="row-sub">
                   {{ aiSourceKindLabel(item.sourceKind) }}
                   <template v-if="item.botName"> · {{ item.botName }}</template>
@@ -71,7 +72,7 @@ const hiddenScopeCopy = computed(() => hiddenScopeSummary(hiddenGlobal.value, hi
                   </Badge>
                   <time class="ai-time" :datetime="item.updatedAt">{{ dateLabel(item.updatedAt) }}</time>
                 </div>
-                <p class="ai-detail">{{ item.detail }}</p>
+                <p class="ai-detail"><MarkdownReading mode="summary" :source="item.detail" /></p>
               </TableCell>
               <TableCell class="ai-action-cell">
                 <RouterLink :to="item.route" class="ai-action-link">

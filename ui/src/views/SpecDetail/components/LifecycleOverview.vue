@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import {
   AlertTriangle,
@@ -608,7 +609,7 @@ function handleClueAction(target: NonNullable<ReferenceClue['action']>['target']
             <AlertTriangle :size="15" class="callout-icon" aria-hidden="true" />
             <div>
               <strong>当前阻塞</strong>
-              <p class="preserve-lines">{{ selected.blocker }}</p>
+              <MarkdownReading mode="disclosure" :source="selected.blocker" />
             </div>
           </div>
 
@@ -616,7 +617,7 @@ function handleClueAction(target: NonNullable<ReferenceClue['action']>['target']
             <ArrowRight :size="15" class="callout-icon" aria-hidden="true" />
             <div>
               <strong>建议下一步</strong>
-              <p class="preserve-lines">{{ selected.nextAction }}</p>
+              <MarkdownReading mode="disclosure" :source="selected.nextAction" />
             </div>
           </div>
 
@@ -624,7 +625,7 @@ function handleClueAction(target: NonNullable<ReferenceClue['action']>['target']
             <ShieldAlert :size="15" class="callout-icon" aria-hidden="true" />
             <div>
               <strong>人工更正原因</strong>
-              <p class="preserve-lines">{{ selected.overrideRecord.reason }}</p>
+              <MarkdownReading mode="disclosure" :source="selected.overrideRecord.reason" />
             </div>
           </div>
 
@@ -899,7 +900,7 @@ function handleClueAction(target: NonNullable<ReferenceClue['action']>['target']
           <ul v-if="progress.targetedReviews?.length" class="rail-review-list">
             <li v-for="review in progress.targetedReviews" :key="review.id">
               <strong>{{ reviewText[review.state] ?? review.state }}</strong> · {{ review.entries.join('、') }}
-              <p v-if="review.observation" class="text-[11px] text-muted-foreground">{{ review.observation }}</p>
+              <p v-if="review.observation" class="text-[11px] text-muted-foreground"><MarkdownReading mode="summary" :source="review.observation" /></p>
             </li>
           </ul>
 
@@ -958,7 +959,7 @@ function handleClueAction(target: NonNullable<ReferenceClue['action']>['target']
         <!-- Cancellation or Last Delivery Summary if present -->
         <div v-if="progress?.cancellation" class="notice warning rounded-xl p-3 text-xs">
           <strong>已取消 · {{ dateLabel(progress.cancellation.recordedAt) }}</strong>
-          <p class="preserve-lines mt-1">{{ progress.cancellation.reason }}</p>
+          <p class="preserve-lines mt-1"><MarkdownReading mode="summary" :source="progress.cancellation.reason" /></p>
           <p v-if="progress.cancellation.source" class="muted mt-1">记录来源 · {{ progress.cancellation.source }}</p>
         </div>
 

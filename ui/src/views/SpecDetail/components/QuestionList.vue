@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
 import { computed, nextTick, shallowRef, useId, watch } from 'vue'
@@ -126,7 +127,7 @@ const rows = computed(() => props.items.map((item) => {
                 @click="toggle(item.question.id)"
               >
                 <span class="question-id">{{ item.question.id }}</span>
-                <strong>{{ item.question.title }}</strong>
+                <strong><MarkdownReading mode="summary" :source="item.question.title" /></strong>
                 <span class="expand-label">
                   {{ expanded.includes(item.question.id) ? '收起详情' : '展开详情' }}
                   <span aria-hidden="true">
@@ -163,7 +164,7 @@ const rows = computed(() => props.items.map((item) => {
             <TableCell role="cell" data-label="答复摘要" class="question-response">
               <span v-if="response" class="summary-label">{{ responseUse(item, response) }}</span>
               <span v-else-if="state === 'responseUnverified'" class="summary-label">规格已记录结论，可先核对原工作台答复</span>
-              <p :title="summary">{{ summary }}</p>
+              <p :title="summary"><MarkdownReading mode="summary" :source="summary" /></p>
             </TableCell>
             <TableCell role="cell" data-label="操作" class="question-actions">
               <Button
@@ -222,11 +223,11 @@ const rows = computed(() => props.items.map((item) => {
                     </div>
                     <div>
                       <dt>影响</dt>
-                      <dd>{{ item.question.impact || '未说明' }}</dd>
+                      <dd><MarkdownReading :source="item.question.impact || '未说明'" /></dd>
                     </div>
                     <div>
                       <dt>推荐答案</dt>
-                      <dd>{{ item.question.recommendation || '暂无建议，请补充依据后判断。' }}</dd>
+                      <dd><MarkdownReading :source="item.question.recommendation || '暂无建议，请补充依据后判断。'" /></dd>
                     </div>
                   </dl>
                 </section>
@@ -240,17 +241,15 @@ const rows = computed(() => props.items.map((item) => {
                     <template v-if="response.createdAt"> · {{ dateLabel(response.createdAt) }}</template>
                     <template v-if="response._source"> · {{ response._source === 'local' ? '仅本机留存' : '已落盘账本' }}</template>
                   </p>
-                  <p class="preserve-lines">
-                    {{ response.kind === 'answer' ? response.answer : response.reason }}
-                  </p>
+                  <MarkdownReading :source="(response.kind === 'answer' ? response.answer : response.reason) || ''" />
                   <dl v-if="response.kind === 'defer'">
                     <div>
                       <dt>影响</dt>
-                      <dd>{{ response.impact }}</dd>
+                      <dd><MarkdownReading :source="response.impact" /></dd>
                     </div>
                     <div>
                       <dt>本次排除</dt>
-                      <dd>{{ response.excludedScope }}</dd>
+                      <dd><MarkdownReading :source="response.excludedScope" /></dd>
                     </div>
                     <div>
                       <dt>复查日期</dt>
@@ -284,10 +283,10 @@ const rows = computed(() => props.items.map((item) => {
                 延期已到期，请复查后重新答复或安排延期。
               </p>
               <p v-if="state === 'pendingWriteback'" class="muted">待 Agent 回写并核验。</p>
-              <p v-if="item.question.resolution" class="preserve-lines resolution-text">
+              <div v-if="item.question.resolution" class="resolution-text">
                 {{ state === 'resolved' || state === 'deferred' ? '已回写结论' : '来源中的既有记录，供复查' }} ·
-                {{ item.question.resolution }}
-              </p>
+                <MarkdownReading :source="item.question.resolution" />
+              </div>
               <p class="path-text">{{ sourcePath }} · {{ item.question.id }}</p>
             </TableCell>
           </TableRow>

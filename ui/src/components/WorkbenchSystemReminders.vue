@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import {
@@ -478,7 +479,7 @@ function specRowMeta(item: HomeSpecReminderItem): string {
                   {{ blockerKindLabel(blocker.kind) }}
                 </span>
               </div>
-              <p class="workbench-reminders-row-description">{{ blocker.detail }}</p>
+              <MarkdownReading class="workbench-reminders-row-description" :source="blocker.detail" mode="disclosure" label="阻塞详情" />
               <div class="workbench-reminders-row-meta">
                 <span v-if="blocker.projectName">{{ blocker.projectName }}</span>
                 <span v-else>全局</span>
@@ -548,12 +549,12 @@ function specRowMeta(item: HomeSpecReminderItem): string {
           <TransitionGroup name="wb-reminder-row" tag="ul" class="workbench-reminders-list" role="list">
             <li v-for="item in aiItems" :key="item.id" class="workbench-reminders-row">
               <div class="workbench-reminders-row-heading">
-                <h4>{{ item.title }}</h4>
+                <h4><MarkdownReading mode="summary" :source="item.title" /></h4>
                 <span class="workbench-reminder-status" :data-tone="item.urgent ? 'error' : 'info'">
                   {{ item.stateLabel }}
                 </span>
               </div>
-              <p class="workbench-reminders-row-description">{{ item.detail }}</p>
+              <MarkdownReading class="workbench-reminders-row-description" :source="item.detail" mode="disclosure" label="提醒详情" />
               <div class="workbench-reminders-row-meta">
                 <span>{{ aiSourceKindLabel(item.sourceKind) }}</span>
                 <span v-if="item.botName">{{ item.botName }}</span>
@@ -619,12 +620,12 @@ function specRowMeta(item: HomeSpecReminderItem): string {
           <ul class="workbench-reminders-list" role="list">
             <li v-for="item in specItems" :key="item.id" class="workbench-reminders-row">
               <div class="workbench-reminders-row-heading">
-                <h4>{{ item.title }}</h4>
+                <h4><MarkdownReading mode="summary" :source="item.title" /></h4>
                 <span class="workbench-reminder-status" :data-tone="item.blocking || item.needsReconfirmation ? 'warning' : 'info'">
                   {{ item.categoryLabel }}<template v-if="item.blocking"> · 阻塞</template>
                 </span>
               </div>
-              <p class="workbench-reminders-row-description">{{ item.detail }}</p>
+              <MarkdownReading class="workbench-reminders-row-description" :source="item.detail" mode="disclosure" label="提醒详情" />
               <div class="workbench-reminders-row-meta">
                 <span>{{ specRowMeta(item) }}</span>
                 <span v-if="item.count > 1">共 {{ item.count }} 项</span>
@@ -865,6 +866,7 @@ function specRowMeta(item: HomeSpecReminderItem): string {
   background: var(--workbench-warning-bg, #fff5e4);
 }
 .workbench-reminders-row-description {
+  min-width: 0;
   margin: 0;
   color: var(--brand-color-text);
   font-size: 13px;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { ArrowUpRight, ChevronRight, ExternalLink, LocateFixed } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -75,7 +76,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
         </Badge>
       </div>
       <h3 v-if="!props.inline" class="detail-heading">
-        {{ props.fr.title === props.fr.id ? props.fr.id : props.fr.title }}
+        <MarkdownReading mode="summary" :source="props.fr.title === props.fr.id ? props.fr.id : props.fr.title" />
       </h3>
       <div class="detail-location-bar">
         <span class="muted">
@@ -98,7 +99,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
 
     <section class="detail-section">
       <h4 class="detail-section-title">规则正文</h4>
-      <p class="detail-body">{{ props.fr.summary || props.fr.title }}</p>
+      <MarkdownReading class="detail-body" :source="props.fr.summary || props.fr.title" />
       <p v-if="props.fr.subClauseRefs.length > 0" class="muted detail-sub-meta">
         文中子条款引用：{{ props.fr.subClauseRefs.join('、') }}
       </p>
@@ -119,7 +120,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
             <div class="linked-clause-main">
               <span class="linked-id tabular-nums">{{ acId }}</span>
               <span v-if="props.acMapById.get(acId)?.title && props.acMapById.get(acId)!.title !== acId" class="linked-title">
-                {{ props.acMapById.get(acId)!.title }}
+                <MarkdownReading mode="summary" :source="props.acMapById.get(acId)!.title" />
               </span>
               <span
                 v-if="(props.acMapById.get(acId)?.frRefs.length ?? 0) > 1"
@@ -161,7 +162,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
           >
             <div class="oq-detail-main">
               <span class="oq-detail-id tabular-nums">{{ oq.questionId }}</span>
-              <span class="oq-detail-title">{{ oq.title }}</span>
+              <span class="oq-detail-title"><MarkdownReading mode="summary" :source="oq.title" /></span>
               <span v-if="oq.via === 'ac'" class="muted oq-via">经关联 AC 影响</span>
             </div>
             <div class="oq-detail-side">
@@ -197,7 +198,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
         </Badge>
       </div>
       <h3 v-if="!props.inline" class="detail-heading">
-        {{ props.ac.title === props.ac.id ? props.ac.id : props.ac.title }}
+        <MarkdownReading mode="summary" :source="props.ac.title === props.ac.id ? props.ac.id : props.ac.title" />
       </h3>
       <div class="detail-location-bar">
         <span class="muted">
@@ -247,7 +248,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
           <p class="detail-body muted">{{ props.ac.adoptedSummary }}</p>
         </div>
       </div>
-      <p v-else class="detail-body">{{ props.ac.summary || props.ac.title }}</p>
+      <MarkdownReading v-else class="detail-body" :source="props.ac.summary || props.ac.title" />
       <p v-if="props.ac.historicalPassedNote" class="detail-warning-note">
         {{ props.ac.historicalPassedNote }}
       </p>
@@ -273,7 +274,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
             <div class="linked-clause-main">
               <span class="linked-id tabular-nums">{{ frId }}</span>
               <span v-if="props.frMapById.get(frId)?.title && props.frMapById.get(frId)!.title !== frId" class="linked-title">
-                {{ props.frMapById.get(frId)!.title }}
+                <MarkdownReading mode="summary" :source="props.frMapById.get(frId)!.title" />
               </span>
             </div>
             <div class="linked-clause-side">
@@ -309,7 +310,7 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
           >
             <div class="oq-detail-main">
               <span class="oq-detail-id tabular-nums">{{ oq.questionId }}</span>
-              <span class="oq-detail-title">{{ oq.title }}</span>
+              <span class="oq-detail-title"><MarkdownReading mode="summary" :source="oq.title" /></span>
             </div>
             <div class="oq-detail-side">
               <Badge variant="outline" class="tone-warning">

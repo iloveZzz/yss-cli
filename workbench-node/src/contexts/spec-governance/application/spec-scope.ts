@@ -7,7 +7,7 @@ import type { WorkbenchStore } from '../../../store.js'
 import type { AuthorityAcRecord } from '../domain/spec-clauses-model.js'
 import type { RenameChainResolution } from '../domain/spec-ledger-types.js'
 import { canonicalLedgerJson, type LedgerScopeEvent } from '../domain/spec-ledger-types.js'
-import { parseSpecClauses, clauseFingerprint, normalizeClauseText } from '../domain/spec-clauses-parser.js'
+import { type TableRows, parseSpecClauses, clauseFingerprint, normalizeClauseText } from '../domain/spec-clauses-parser.js'
 
 interface ScopeReader {
   store: Pick<WorkbenchStore, 'readArtifactBlob'>
@@ -27,8 +27,8 @@ interface ScopeReader {
 export type ScopePart = LedgerScopeEvent['parts'][number]
 export type Material = LedgerScopeEvent['materials'][number]
 export type Fragment = { id: string; kind: 'fr' | 'ac'; text: string; refs: string[]; line: number }
-export function fragments(text: string) {
-  const parsed = parseSpecClauses(text)
+export function fragments(text: string, tables?: TableRows) {
+  const parsed = parseSpecClauses(text, tables)
   const lines = text.replace(/<!--[\s\S]*?-->/g, (value) => value.replace(/[^\r\n]/g, '')).split(/\r?\n/)
   const rows = [...parsed.frs, ...parsed.acs].sort((a, b) => a.line - b.line)
   const parts = new Map<string, Fragment>()

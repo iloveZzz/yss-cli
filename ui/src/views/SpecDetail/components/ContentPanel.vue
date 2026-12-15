@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { ArrowRight, ClipboardCheck, FilePenLine, ShieldAlert } from '@lucide/vue'
 import type { TeamRoundSummary } from '@/services/workbench-team'
 import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
@@ -379,8 +380,8 @@ async function confirmContent() {
           <h2>待你决定</h2><Badge v-if="priority.question.blocking" variant="secondary">影响本轮</Badge>
           <small class="ml-auto text-muted-foreground">{{ priority.question.id }}</small>
         </div>
-        <h3>{{ priority.question.title }}</h3>
-        <p v-if="priority.question.impact" class="preserve-lines">{{ priority.question.impact }}</p>
+        <h3><MarkdownReading mode="summary" :source="priority.question.title" /></h3>
+        <MarkdownReading v-if="priority.question.impact" :source="priority.question.impact" />
         <div class="scope-diff">
           <div><small>当前采用范围</small><b>{{ team?.scope || content.adoptedScope?.scope || confirmedVersion?.scope || '尚未采用' }}</b></div>
           <ArrowRight aria-hidden="true" :size="16" />
@@ -405,7 +406,7 @@ async function confirmContent() {
         <h2 class="inline-actions"><ClipboardCheck :size="17" />本轮影响</h2>
         <template v-if="team">
           <b>有效通过 {{ team.acceptance.passed }} / {{ team.acceptance.total }} 项</b>
-          <p v-for="hold in team.holds" :key="hold.id">{{ hold.reason }} · {{ hold.source }}</p>
+          <p v-for="hold in team.holds" :key="hold.id"><MarkdownReading mode="summary" :source="hold.reason" /> · {{ hold.source }}</p>
           <p v-if="team.pending">{{ team.pending }} 项体验等待指定验收人签收。</p>
           <p>团队受理前，原范围和权限保持不变。</p>
           <div class="inline-actions">

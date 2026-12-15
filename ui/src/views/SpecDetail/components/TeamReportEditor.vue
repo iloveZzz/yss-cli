@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, ref, reactive, useId } from 'vue'
 import { Button } from '@/components/ui/button'
 import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
@@ -161,7 +162,7 @@ function save(event: SubmitEvent) {
       />
     </div>
     <template v-if="form.item">
-      <p class="text-sm text-muted-foreground md:col-span-2">{{ selected?.rule }}</p>
+      <MarkdownReading v-if="selected" class="text-sm text-muted-foreground md:col-span-2" :source="selected.rule" />
       <div class="grid gap-1">
         <span class="text-xs text-muted-foreground">凭证类型</span>
         <SingleSelect

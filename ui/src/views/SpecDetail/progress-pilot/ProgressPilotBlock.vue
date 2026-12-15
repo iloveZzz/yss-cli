@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, inject, ref, useId } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -269,7 +270,7 @@ function requestLocalAction(linkId: string, actionType: 'resume_delivery' | 'ope
                   >定位正文</Button>
                 </div>
                 <div v-show="effectiveExpanded.has(item.id)" :id="ids + '-' + item.id" class="pilot-item-body">
-                  <p v-if="item.rule">{{ item.rule }}</p>
+                  <MarkdownReading v-if="item.rule" mode="disclosure" :source="item.rule" label="验收规则" />
                   <p class="pilot-candidate">候选 {{ facts.basis?.candidate.join('、') || '待核对' }}</p>
                   <ul v-if="item.evidence.length" class="pilot-proof-list">
                     <li v-for="proof in item.evidence" :key="proof.id">

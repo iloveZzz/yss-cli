@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { Textarea } from '@/components/ui/textarea'
@@ -146,12 +147,12 @@ async function copy() {
             <p v-if="!section.items.length" class="muted">当前没有可回写的答复。</p>
             <article v-for="item in section.items" :key="item.question.id" :class="{ active: section.active }">
               <p class="muted">{{ item.question.id }} · <template v-if="item.response">{{ item.response.id }} · </template>{{ item.usage }}</p>
-              <strong class="preserve-lines">{{ item.question.title }}</strong>
+              <strong class="preserve-lines"><MarkdownReading mode="summary" :source="item.question.title" /></strong>
               <p class="muted">当前问题摘要 · {{ item.digest || '未知' }}</p>
               <p class="preserve-lines">涉及范围 · {{ item.question.affectedScope || '未说明' }}</p>
-              <p v-if="item.response" class="preserve-lines">{{ responseText(item.response) }}</p>
+              <MarkdownReading v-if="item.response" :source="responseText(item.response)" />
               <p v-if="item.response?.reviewWhen" class="muted">请核对复查条件。已触发时转入复查。</p>
-              <p v-if="item.question.resolution" class="preserve-lines">来源结论 · {{ item.question.resolution }}</p>
+              <p v-if="item.question.resolution" class="preserve-lines">来源结论 · <MarkdownReading mode="summary" :source="item.question.resolution" /></p>
             </article>
           </section>
           <QuestionHistory :entries="request.history ?? []" title="历史原文" show-question-id />

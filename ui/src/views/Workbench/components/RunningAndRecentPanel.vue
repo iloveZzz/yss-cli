@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, shallowRef, useId, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { Activity, ArrowRight, ChevronRight, FileClock, GitBranch } from '@lucide/vue'
@@ -127,7 +128,7 @@ function selectTab(value: string | number) {
               <li v-for="item in running?.items ?? []" :key="item.id">
                 <RouterLink class="home-recent-link" :to="item.route">
                   <div class="home-recent-copy">
-                    <span class="home-recent-title">{{ item.title }}</span>
+                    <span class="home-recent-title"><MarkdownReading mode="summary" :source="item.title" /></span>
                     <span class="running-meta">
                       <span class="running-pill">{{ item.stateLabel }}</span>
                       <span>{{ runningSourceKindLabel(item.sourceKind) }}</span>
@@ -173,7 +174,7 @@ function selectTab(value: string | number) {
                   :to="{ path: `/specs/${spec.specId}`, query: { return: route.fullPath } }"
                 >
                   <div class="home-recent-copy">
-                    <span class="home-recent-title">{{ spec.title }}</span>
+                    <span class="home-recent-title"><MarkdownReading mode="summary" :source="spec.title" /></span>
                     <span class="running-meta">
                       {{ spec.projectName }}
                       <time v-if="spec.progress?.lastDelivery" :datetime="spec.progress.lastDelivery.recordedAt">

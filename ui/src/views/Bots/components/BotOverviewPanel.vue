@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Archive, ArchiveRestore, ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitBranch, GitMerge, Inbox, ListTodo, RotateCcw, SlidersHorizontal, Trash2 } from '@lucide/vue'
@@ -804,9 +805,9 @@ defineExpose({ readScroll, focusPosition })
                     <span v-if="row.teamSync?.status === 'cached'" class="bot-overview-local-tag">团队同步待更新 · {{ formatTime(row.teamSync.readAt) }}</span>
                     <span v-if="row.unconsumedQueuedCount" class="bot-overview-local-tag">未消费队列 {{ row.unconsumedQueuedCount }} 条</span>
                     <span v-if="row.disagreementBadge" class="bot-overview-local-tag">{{ row.disagreementBadge }}</span>
-                    <h4>{{ row.title }}</h4>
-                    <p v-if="row.description">{{ row.description }}</p>
-                    <p v-if="row.context" class="bot-overview-row-context">{{ row.context }}</p>
+                    <h4><MarkdownReading mode="summary" :source="row.title" /></h4>
+                    <p v-if="row.description"><MarkdownReading mode="summary" :source="row.description" /></p>
+                    <p v-if="row.context" class="bot-overview-row-context"><MarkdownReading mode="summary" :source="row.context" /></p>
                   </div>
                   <div class="bot-overview-row-meta">
                     <span v-if="row.ownerName">{{ row.ownerName }}</span>

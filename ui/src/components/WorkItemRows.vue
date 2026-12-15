@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
 import { computed, useId } from 'vue'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
@@ -97,7 +98,7 @@ function review(item: CompactWorkItem) {
       <TableBody>
         <TableRow v-for="{ item, path, reminders: pending } in rows" :key="item.id" :data-spec-id="item.specId">
           <TableHead scope="row" class="item-title">
-            <RouterLink :to="detail(item)">{{ item.title }}</RouterLink>
+            <RouterLink :to="detail(item)"><MarkdownReading mode="summary" :source="item.title" /></RouterLink>
             <span class="row-sub">{{ item.projectName }}{{ !item.active ? ' · 已停用' : '' }}</span>
             <span class="row-sub item-path" :title="path">{{ path }}</span>
             <RouterLink

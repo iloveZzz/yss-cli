@@ -3,6 +3,7 @@ export type ReviewRequest = { kind: 'hold' } | { kind: 'resolveHold'; holdId: st
   | { kind: 'reverify' | 'accept' | 'return'; item: string }
 </script>
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, ref, watch } from 'vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
@@ -104,8 +105,8 @@ function submit() {
   <ModalDialog :model-value="true" :title="[title, item?.id].join(' ')" :busy="busy"
     :focus-fallback="focusFallback" @update:model-value="emit('close')">
     <form class="form-stack [overflow-wrap:anywhere]" @submit.prevent="submit">
-      <p v-if="item">{{ item.rule }}</p>
-      <p v-if="hold">{{ hold.reason }} · {{ hold.source }}</p>
+      <MarkdownReading v-if="item" :source="item.rule" />
+      <div v-if="hold"><MarkdownReading :source="hold.reason" /><span>{{ hold.source }}</span></div>
       <p v-if="action.kind === 'return'" class="muted">退回后需按原操作复验，由获准验收人复签。</p>
       <p v-if="action.kind === 'resolveHold'" class="muted">如需改变本轮要求，请在调整目标时一并纳入。此处只解除等待，沿用原规则。</p>
       <template v-if="action.kind === 'hold'">

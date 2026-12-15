@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { dateLabel, type QuestionHistoryEntry } from '@/services/workbench'
 import { responseText } from '@/services/workbench-content'
 
@@ -19,8 +20,8 @@ withDefaults(defineProps<{ entries: QuestionHistoryEntry[]; title?: string; show
         · {{ entry.reason }}
       </p>
       <p class="history-meta">原问题摘要 · {{ entry.response.questionDigest || '未知' }}</p>
-      <p class="preserve-lines">{{ responseText(entry.response) }}</p>
-      <p v-if="entry.sourceResolution" class="preserve-lines">原规格回写记录 · {{ entry.sourceResolution }}</p>
+      <MarkdownReading :source="responseText(entry.response)" />
+      <p v-if="entry.sourceResolution" class="preserve-lines">原规格回写记录 · <MarkdownReading mode="summary" :source="entry.sourceResolution" /></p>
     </article>
   </section>
 </template>

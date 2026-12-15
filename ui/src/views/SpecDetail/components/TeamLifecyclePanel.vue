@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { acceptanceMode, goalFromAdoption, modeLabels } from './team-goal'
 import { notifySpecAction } from '@/hooks/useWorkbenchHomeSummary'
 import { notifyDiscussion } from '@/hooks/useSpecDiscussion'
@@ -947,7 +948,7 @@ const filteredTeamSteps = computed(() => {
             <h3 class="font-semibold">待定变更 · 暂缓结案</h3>
             <div v-for="hold in holds" :id="'team-task-' + hold.id" :key="hold.id" tabindex="-1"
               class="grid gap-1 rounded-md bg-muted/40 p-2 text-xs">
-              <b>{{ hold.goal ? '已决定 · 等待管理员纳入' : '待决定' }} · {{ hold.reason }}</b>
+              <b>{{ hold.goal ? '已决定 · 等待管理员纳入' : '待决定' }} · <MarkdownReading mode="summary" :source="hold.reason" /></b>
               <p>由 {{ hold.actor }} 提出 · {{ hold.source }}</p>
               <p v-if="hold.steps.length">暂停整步 · {{ hold.steps.join('、') }}</p>
               <p v-if="hold.items?.length">暂停条款 · {{ hold.items.join('、') }}</p>
@@ -955,8 +956,8 @@ const filteredTeamSteps = computed(() => {
               <details v-if="hold.goal">
                 <summary class="cursor-pointer">查看拟纳入的完整范围</summary>
                 <p>{{ hold.goal.scope }}</p>
-                <p v-for="entry in hold.goal.items" :key="entry.id">{{ entry.id }} · {{ entry.rule }}</p>
-                <p v-for="entry in hold.goal.exclusions" :key="entry.id">排除 {{ entry.id }} · {{ entry.reason }} · {{ entry.source }}</p>
+                <p v-for="entry in hold.goal.items" :key="entry.id">{{ entry.id }} · <MarkdownReading mode="summary" :source="entry.rule" /></p>
+                <p v-for="entry in hold.goal.exclusions" :key="entry.id">排除 {{ entry.id }} · <MarkdownReading mode="summary" :source="entry.reason" /> · {{ entry.source }}</p>
               </details>
               <div v-if="round.active" class="flex flex-wrap gap-2">
                 <Button v-if="hold.declaration ? canDecide : canManage" size="sm" variant="outline"
@@ -991,7 +992,7 @@ const filteredTeamSteps = computed(() => {
                   <Clock v-else :size="15" class="text-amber-600 shrink-0" aria-hidden="true" />
                 </template>
                 <small>{{ item.id }} · {{ modeLabels[acceptanceMode(item)] }}</small>
-                <span class="team-rule" :class="{ 'font-semibold': item.manual }">{{ item.rule }}</span>
+                <MarkdownReading class="team-rule" mode="disclosure" :label="item.id" :class="{ 'font-semibold': item.manual }" :source="item.rule" />
                 <span v-if="highlightedItemId === item.id" class="sr-only">已定位</span>
                 <Badge v-if="!item.required" variant="outline">非必验</Badge>
                 <small class="item-state" :class="{
@@ -1017,7 +1018,7 @@ const filteredTeamSteps = computed(() => {
               </small>
               <p v-if="item.decision" class="rounded bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground" :class="{ 'text-destructive': item.decision.input.decision === 'return' }">
                 {{ item.decision.actor }} · {{ dateLabel(item.decision.at) }} · {{ item.decision.input.decision === 'accept' ? '签收' : '退回' }} ·
-                {{ item.decision.input.reason }} · {{ item.decision.input.source }} · {{ item.decision.input.goalVersion.slice(0, 10) }}
+                <MarkdownReading mode="summary" :source="item.decision.input.reason" /> · {{ item.decision.input.source }} · {{ item.decision.input.goalVersion.slice(0, 10) }}
               </p>
               <details v-if="item.evidence.length" class="team-proof text-xs" :class="{ 'compact-proof': !item.manual && !item.environment && !item.decision }">
                 <summary class="cursor-pointer text-muted-foreground">查看实测依据（{{ item.evidence.length }}）</summary>
@@ -1071,7 +1072,7 @@ const filteredTeamSteps = computed(() => {
             <p v-if="teamView?.pending" class="text-xs">待你签收 {{ teamView.pending }} 条</p>
             <p v-else-if="teamView?.waitingForOthers" class="text-xs">等待获准验收人签收。</p>
             <p v-for="entry in round.goal.value.exclusions" :key="entry.id" class="text-xs text-muted-foreground">
-              已排除 {{ entry.id }} · {{ entry.reason }} · {{ entry.source }}
+              已排除 {{ entry.id }} · <MarkdownReading mode="summary" :source="entry.reason" /> · {{ entry.source }}
             </p>
 
             <div class="flex items-center gap-1.5 rounded-lg border bg-muted/30 px-2.5 py-1.5 text-xs">
@@ -1132,7 +1133,7 @@ const filteredTeamSteps = computed(() => {
           <section v-if="pending.length" class="team-card" data-glass-surface="" aria-label="本机报告回执">
             <h3 class="text-xs font-semibold">本机待提交报告与回执（{{ pending.length }}）</h3>
             <div v-for="row in pending" :key="row.action.operationId" class="space-y-1.5 rounded-lg border bg-background/70 p-2.5 text-xs">
-              <p class="font-medium">{{ pendingLabel[row.state] }} · {{ row.action.summary }}</p>
+              <p class="font-medium">{{ pendingLabel[row.state] }} · <MarkdownReading mode="summary" :source="row.action.summary" /></p>
               <p class="text-[11px] text-muted-foreground">{{ dateLabel(row.savedAt) }}</p>
               <p v-if="row.message" class="text-amber-700">{{ row.message }}</p>
               <details>
@@ -1164,7 +1165,7 @@ const filteredTeamSteps = computed(() => {
                 <strong>{{ entry.state === 'pending' ? '归属待核对' : entry.state === 'redirected' ? '回原轮办理' : '已核对' }}</strong>
                 · {{ oldLabel[entry.observed.kind] }} {{ entry.observed.id }}
               </p>
-              <p class="text-muted-foreground">{{ entry.observed.reference }} · {{ entry.actor }} · {{ entry.reason }} {{ entry.source }}</p>
+              <p class="text-muted-foreground">{{ entry.observed.reference }} · {{ entry.actor }} · <MarkdownReading v-if="entry.reason" mode="summary" :source="entry.reason" /> {{ entry.source }}</p>
               <div class="flex flex-wrap gap-2 pt-1">
                 <a v-if="entry.verified?.url || entry.observed.url" :href="entry.verified?.url || entry.observed.url" target="_blank" rel="noopener noreferrer" class="text-primary underline">打开原轮</a>
                 <Button v-if="canManage && entry.state === 'pending'" size="sm" variant="outline" class="h-7 text-xs" @click="editOwnership('resolve', entry.observed)">处理归属</Button>
@@ -1236,7 +1237,7 @@ const filteredTeamSteps = computed(() => {
             <strong>采用版本 {{ version.version }}</strong> · {{ version.actor }} · {{ version.reason }}
           </li>
           <li v-for="entry in round.outcomes" :key="entry.id" class="rounded border bg-muted/20 p-2">
-            <strong>{{ entry.kind }}</strong> · {{ entry.actor }} · {{ entry.reason }} {{ entry.source }} · {{ dateLabel(entry.at) }}
+            <strong>{{ entry.kind }}</strong> · {{ entry.actor }} · <MarkdownReading mode="summary" :source="entry.reason" /> {{ entry.source }} · {{ dateLabel(entry.at) }}
           </li>
           <li v-for="entry in round.reports" :key="entry.id" class="space-y-1 break-words rounded border p-2.5">
             <div class="flex flex-wrap items-center gap-2">
@@ -1289,12 +1290,12 @@ const filteredTeamSteps = computed(() => {
               @click="command = { basis: basis(), kind: 'invalidate', reason: '', source: '', reportId: entry.id, item: '' }">纠正该报告</Button>
           </li>
           <li v-for="entry in round.holds" :key="entry.id" class="rounded border bg-muted/20 p-2">
-            待定变更 · {{ entry.reason }} · {{ entry.actor }} · {{ entry.source }}
-            <p v-if="entry.resolution">已处理 · {{ entry.resolution.reason }} · {{ entry.resolution.actor }} · {{ entry.resolution.source }}</p>
+            待定变更 · <MarkdownReading mode="summary" :source="entry.reason" /> · {{ entry.actor }} · {{ entry.source }}
+            <p v-if="entry.resolution">已处理 · <MarkdownReading mode="summary" :source="entry.resolution.reason" /> · {{ entry.resolution.actor }} · {{ entry.resolution.source }}</p>
           </li>
           <li v-for="entry in round.decisions" :key="entry.id" class="rounded border bg-muted/20 p-2">{{ entry.input.item }} · {{ entry.input.decision === 'accept' ? '签收' : '退回' }} · {{ entry.actor }} · {{ dateLabel(entry.at) }} · {{ entry.input.reason }} · {{ entry.input.source }}</li>
           <li v-for="entry in round.bindings" :key="entry.id" class="rounded border bg-muted/20 p-2">在途作业 {{ entry.id }} · {{ entry.step }} · {{ entry.source }}</li>
-          <li v-for="entry in round.invalidations" :key="entry.id" class="rounded border bg-muted/20 p-2">证据纠正 {{ entry.reportId }} · {{ entry.actor }} · {{ entry.reason }} {{ entry.source }}</li>
+          <li v-for="entry in round.invalidations" :key="entry.id" class="rounded border bg-muted/20 p-2">证据纠正 {{ entry.reportId }} · {{ entry.actor }} · <MarkdownReading mode="summary" :source="entry.reason" /> {{ entry.source }}</li>
         </ul>
       </details>
 

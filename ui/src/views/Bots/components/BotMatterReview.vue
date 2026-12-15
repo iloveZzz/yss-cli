@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed } from 'vue'
 import { Button } from '@/components/ui/button'
 import { dateLabel, dshReadOnlyView } from '@/services/workbench'
@@ -56,7 +57,7 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
       <div v-if="mode === 'control'" class="rounded-lg bg-muted/60 p-2">
         <strong>在途 {{ openRounds.length }} 轮 · 排队 {{ queued.length }} 项 · 待处理 {{ outstanding.length }} 批</strong>
         <p v-for="row in openRounds" :key="row.jobId">{{ name(row.assistantId) }} · {{ project(row.projectId) }} · {{ roundStates[row.status] }}</p>
-        <p v-for="row in queued" :key="row.id">{{ name(row.calleeAssistantId) }} · {{ row.title }} · 排队中</p>
+        <p v-for="row in queued" :key="row.id">{{ name(row.calleeAssistantId) }} · <MarkdownReading mode="summary" :source="row.title" /> · 排队中</p>
         <p v-for="row in outstanding" :key="row.batchId">{{ name(row.recipientId) }} · {{ delegationReceiptLabels[row.status] }} · {{ row.reason }}</p>
       </div>
       <details v-if="item.rounds.length || item.tasks.length || item.receipts.length" :open="mode === 'trace'">
@@ -65,21 +66,21 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
           <div v-for="row in [...item.rounds].reverse()" :key="row.jobId" class="border-t pt-2">
             <strong>{{ name(row.assistantId) }} · {{ project(row.projectId) }} · {{ roundStates[row.status] }}</strong>
             <p>{{ row.automatic ? '自动' : '手动' }} · 已启动 {{ dateLabel(row.startedAt) }} · {{ minutes(row.activeMs) }} 分钟</p>
-            <p class="whitespace-pre-wrap">{{ row.reason || row.summary }}</p>
+            <MarkdownReading v-if="row.reason || row.summary" mode="disclosure" label="回执内容" :source="row.reason || row.summary || ''" />
             <Button v-if="!row.delegationId" type="button" variant="link" @click="emit('round', row.jobId)">返回原轮次</Button>
           </div>
           <div v-for="row in [...item.tasks].reverse()" :key="row.id + ':' + row.attempt" class="border-t pt-2">
             <strong>{{ name(row.callerAssistantId) }} → {{ name(row.calleeAssistantId) }} · {{ project(row.projectId) }} · 第 {{ row.attempt }} 次</strong>
-            <p>{{ row.title }} · {{ DELEGATION_STATUS_LABELS[row.status] }} · {{ row.startedAt ? '启动于 ' + dateLabel(row.startedAt) : '尚未启动' }}</p>
+            <p><MarkdownReading mode="summary" :source="row.title" /> · {{ DELEGATION_STATUS_LABELS[row.status] }} · {{ row.startedAt ? '启动于 ' + dateLabel(row.startedAt) : '尚未启动' }}</p>
             <p>采用 {{ row.inputVersion || '未记录版本' }} · {{ row.evidenceRef || '尚未提供证据' }}</p>
-            <p class="whitespace-pre-wrap">{{ row.reason || row.summary }}</p>
+            <MarkdownReading v-if="row.reason || row.summary" mode="disclosure" label="回执内容" :source="row.reason || row.summary || ''" />
             <Button v-if="!dshReadOnlyView && traceNodes.has(row.id)" variant="link" type="button" @click="emit('trace', traceNodes.get(row.id)!, row.id)">查看分工与回执全文</Button>
           </div>
           <div v-for="receipt in item.receipts" :key="receipt.batchId" class="space-y-1 border-t pt-2">
             <p>{{ delegationReceiptLabels[receipt.status] }} · 原接收者 {{ name(receipt.recipientId) }} · {{ dateLabel(receipt.updatedAt) }} {{ receipt.reason }}</p>
             <p v-for="(decision, taskId) in receipt.decisions" :key="taskId">
               {{ item.tasks.find(task => task.id === taskId)?.title || taskId }} · 第 {{ decision.attempt }} 次 · {{ decisionLabels[decision.decision] }} · {{ dateLabel(decision.at) }}
-              <span class="block whitespace-pre-wrap">{{ decision.reason }}</span>
+              <MarkdownReading v-if="decision.reason" mode="summary" class="block" :source="decision.reason" />
             </p>
           </div>
         </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { useRoute } from 'vue-router'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -34,7 +35,7 @@ const projectName = (id: string) =>
             class="spec-title"
             :to="{ path: `/specs/${spec.record.id}`, query: { return: route.fullPath } }"
           >
-            {{ spec.record.title }}
+            <MarkdownReading mode="summary" :source="spec.record.title" />
           </RouterLink>
           <span class="row-sub">{{ projectName(spec.record.projectId) }}</span>
         </TableHead>
@@ -42,7 +43,7 @@ const projectName = (id: string) =>
         <TableCell><StatusBadge :status="spec.record.status" /></TableCell>
         <TableCell>{{ spec.content ? contentStatuses[spec.content.status] : '未标记' }}</TableCell>
         <TableCell v-if="!compact" class="truncate-cell" :title="spec.record.nextAction">
-          {{ spec.record.nextAction || '—' }}
+          <MarkdownReading mode="summary" :source="spec.record.nextAction || '—'" />
         </TableCell>
         <TableCell>
           <span :class="{ 'warning-text': hasSourceProblem(spec) }">

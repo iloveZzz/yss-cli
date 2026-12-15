@@ -336,3 +336,80 @@ export function renderDocumentParts(text: string) {
     body: markdown.renderer.render(tokens.slice(at), markdown.options, env)
   }
 }
+
+// A detached Spec row has no Markdown delimiter row. Only treat clause-shaped
+// paragraphs as rows. Literal pipes, code spans and fences remain user content.
+function clauseCells(line: string): string[] | undefined {
+  const text = line.trim()
+  if (!/^\|\s*[*_\x60]*(?:FR-|AC-|AV-AC)/i.test(text)) return
+  const cells: string[] = []
+  let start = 1
+  let code = 0
+  for (let i = 1; i < text.length; i++) {
+    if (text[i] === '\\') { i++; continue }
+    if (text[i] === '\x60') {
+      let size = 1
+      while (text[i + size] === '\x60') size++
+      if (!code) code = size
+      else if (size === code) code = 0
+      i += size - 1
+    } else if (!code && text[i] === '|') {
+      cells.push(text.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  if (start < text.length) cells.push(text.slice(start).trim())
+  return cells.length > 1 ? cells : undefined
+}
+
+// Summaries also appear inside labels, buttons and router links. Keep just
+// formatted inline content, never interactive children or active destinations.
+export function renderReadingSummary(source: string): string {
+  const env = { staticExternalLink: () => undefined }
+  const input = source.slice(0, 1024).trim()
+  if (!input) return ''
+  const parts: string[] = []
+  let length = 0
+  for (const token of staticMarkdown.parse(input, env)) {
+    if (token.type === 'inline') {
+      const cells = clauseCells(token.content)
+      const value = (cells ? cells.join(' · ') : token.content).replace(/\s*\n\s*/g, ' ')
+      parts.push(staticMarkdown.renderInline(value, env))
+      length += value.length
+    } else if (token.type === 'code_block' || token.type === 'fence') {
+      parts.push('<code>' + staticMarkdown.utils.escapeHtml(token.content.trim()) + '</code>')
+      length += token.content.length
+    }
+    if (length >= 180) break
+  }
+  return parts.join(' · ') || staticMarkdown.utils.escapeHtml(input)
+}
+
+export function renderReadingBody(source: string, allowLink: (href: string) => string | undefined, headers?: string[]) {
+  const env = { staticExternalLink: allowLink }
+  const tokens = staticMarkdown.parse(source, env)
+  const render = (start: number, end?: number) =>
+    staticMarkdown.renderer.render(tokens.slice(start, end), staticMarkdown.options, env)
+  const inline = (cell: string) => staticMarkdown.renderInline(cell, env)
+  let html = ''
+  let start = 0
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!
+    if (token.type !== 'paragraph_open' || token.level !== 0 || tokens[i + 1]?.type !== 'inline') continue
+    const lines = tokens[i + 1]!.content.split('\n')
+    const cells = clauseCells(lines[0]!)
+    if (!cells) continue
+    html += render(start, i)
+    // Every piece of user-provided content goes through the same static renderer.
+    // A missing/mismatched header must not relabel or truncate any cell.
+    html += '<div class="markdown-table-scroll" role="region" aria-label="条款表格，可横向滚动" tabindex="0"><table>'
+    if (headers?.length === cells.length) {
+      html += '<thead><tr>' + headers.map(h => '<th scope="col">' + inline(h) + '</th>').join('') + '</tr></thead>'
+    }
+    html += '<tbody><tr>' + cells.map(cell => '<td>' + inline(cell) + '</td>').join('') + '</tr></tbody></table></div>'
+    if (lines.length > 1) html += staticMarkdown.render(lines.slice(1).join('\n'), env)
+    start = i + 3
+    i += 2
+  }
+  return html + render(start)
+}

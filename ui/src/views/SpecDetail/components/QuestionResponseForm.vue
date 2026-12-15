@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { Alert } from '@/components/ui/alert'
 import { Textarea } from '@/components/ui/textarea'
 import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
@@ -102,10 +103,10 @@ async function submitForm() {
     <form v-if="question" class="form-stack" aria-label="答复与延期" novalidate @submit.prevent="submitForm">
       <header class="question-heading">
         <p class="muted">{{ question.question.id }} · 当前问题摘要 {{ question.digest || '未知' }}</p>
-        <h3 class="preserve-lines">{{ question.question.title }}</h3>
+        <h3 class="preserve-lines"><MarkdownReading mode="summary" :source="question.question.title" /></h3>
         <p v-if="adoptedScope && question.question.kind === 'decision'" class="preserve-lines">当前采用范围 · {{ adoptedScope }}</p>
         <p class="preserve-lines">涉及范围 · {{ question.question.affectedScope || '未说明' }}</p>
-        <p v-if="question.question.impact" class="muted preserve-lines">影响 · {{ question.question.impact }}</p>
+        <div v-if="question.question.impact" class="muted">影响<MarkdownReading :source="question.question.impact" /></div>
       </header>
       <section v-if="question.conflict && question.conflictEntries?.length" class="conflict-candidates" aria-label="并发冲突候选决定">
         <header>
@@ -171,7 +172,7 @@ async function submitForm() {
             <Textarea :id="`${id}-answer`" ref="answerField" v-model="form.answer" name="answer" rows="3"
               placeholder="填写适用于当前问题的答复" required v-bind="fieldState('answer', `${id}-hint`)" />
           </div>
-          <p v-if="question.question.recommendation" class="preserve-lines muted">建议 · {{ question.question.recommendation }}</p>
+          <div v-if="question.question.recommendation" class="muted">建议<MarkdownReading :source="question.question.recommendation" /></div>
           <Button v-if="question.question.recommendation" type="button" variant="outline" class="recommendation"
             @click="form.answer = question.question.recommendation">填入建议，核对后保存</Button>
         </template>

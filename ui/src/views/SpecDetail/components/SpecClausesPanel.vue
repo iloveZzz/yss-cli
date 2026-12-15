@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Alert } from '@/components/ui/alert'
@@ -825,7 +826,7 @@ defineExpose({ refresh, data })
                   >
                     <div class="item-line-1">
                       <span class="item-id tabular-nums">{{ fr.id }}</span>
-                      <span class="item-title">{{ fr.title === fr.id ? fr.summary : fr.title }}</span>
+                      <span class="item-title"><MarkdownReading mode="summary" :source="fr.title === fr.id ? fr.summary : fr.title" /></span>
                     </div>
                     <div class="item-line-2">
                       <Badge variant="outline" class="item-status-badge" :class="`tone-${FR_SUMMARY_META[fr.summaryState].tone}`">
@@ -883,7 +884,7 @@ defineExpose({ refresh, data })
                   >
                     <div class="item-line-1">
                       <span class="item-id tabular-nums">{{ ac.id }}</span>
-                      <span class="item-title">{{ ac.title === ac.id ? ac.summary : ac.title }}</span>
+                      <span class="item-title"><MarkdownReading mode="summary" :source="ac.title === ac.id ? ac.summary : ac.title" /></span>
                       <span v-if="!ac.required && !ac.excluded" class="muted item-optional">可选</span>
                     </div>
                     <div class="item-line-2">
@@ -984,7 +985,7 @@ defineExpose({ refresh, data })
                 <TableBody>
                   <TableRow v-for="rem in data.adoptedOnlyRemovedAcs" :key="rem.id">
                     <TableCell class="col-id tabular-nums"><strong>{{ rem.id }}</strong></TableCell>
-                    <TableCell>{{ rem.summary }}</TableCell>
+                    <TableCell><MarkdownReading mode="summary" :source="rem.summary" /></TableCell>
                     <TableCell>
                       <Badge variant="outline" :class="`tone-${AC_BUCKET_META[rem.bucket].tone}`">
                         {{ AC_BUCKET_META[rem.bucket].symbol }} {{ AC_BUCKET_META[rem.bucket].label }}

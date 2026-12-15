@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Alert } from '@/components/ui/alert'
@@ -508,8 +509,8 @@ defineExpose({ refresh: () => runQuery(false), loading })
                   <div class="muted spec-sub">{{ row.projectName }}</div>
                 </TableCell>
                 <TableCell>
-                  <div class="row-title">{{ row.title }}</div>
-                  <p v-if="row.summary && row.summary !== row.title" class="row-summary muted">{{ row.summary }}</p>
+                  <div class="row-title"><MarkdownReading mode="summary" :source="row.title" /></div>
+                  <p v-if="row.summary && row.summary !== row.title" class="row-summary muted"><MarkdownReading mode="summary" :source="row.summary" /></p>
                 </TableCell>
                 <TableCell class="col-links">
                   <span v-if="row.acRefs.length > 0" class="tabular-nums">{{ row.acRefs.join('、') }}</span>
@@ -579,8 +580,8 @@ defineExpose({ refresh: () => runQuery(false), loading })
                   </div>
                 </TableCell>
                 <TableCell>
-                  <div class="row-title">{{ row.title }}</div>
-                  <p v-if="row.summary && row.summary !== row.title" class="row-summary muted">{{ row.summary }}</p>
+                  <div class="row-title"><MarkdownReading mode="summary" :source="row.title" /></div>
+                  <p v-if="row.summary && row.summary !== row.title" class="row-summary muted"><MarkdownReading mode="summary" :source="row.summary" /></p>
                   <p v-if="row.historicalPassedNote" class="oq-note">{{ row.historicalPassedNote }}</p>
                 </TableCell>
                 <TableCell class="col-links">

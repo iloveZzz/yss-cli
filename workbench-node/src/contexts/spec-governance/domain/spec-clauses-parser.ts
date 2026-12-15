@@ -392,10 +392,9 @@ interface PendingAc {
   oqRefs: string[]
 }
 
-/**
- * Unified read-only multi-mode parser for YSS Spec FR / AC / OQ structure (FR-01).
- */
-export function parseSpecClauses(source: string): ParsedSpecClauses {
+/** Optional display context. It never contributes to fingerprints or the persisted scope. */
+export type TableRows = Map<number, { line: number; headers: string[]; cells: string[] }>
+export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpecClauses {
   const lines = stripFencesAndComments(source)
   const warnings: ParseWarning[] = []
   const frMap = new Map<string, ParsedFrClause>()
@@ -561,7 +560,8 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
 
     // 2. Markdown tables
     if (trimmed.startsWith('|') && idx + 1 < lines.length && isTableSeparator(lines[idx + 1]!.trimmed)) {
-      const headers = (splitTableRow(trimmed) ?? []).map(h => cleanInlineMarkdown(h))
+      const columns = splitTableRow(trimmed) ?? []
+      const headers = columns.map(h => cleanInlineMarkdown(h))
       const firstHeader = headers[0] ?? ''
       const ruleColIdx = headers.findIndex((h, i) => i > 0 && RULE_COL_HEADER_RE.test(h))
       const isNonRuleHeader = NON_FR_HEADER_RE.test(firstHeader)
@@ -584,10 +584,8 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
           rowItem.trimmed += '\n' + lines[++idx]!.trimmed
         }
         const cells = splitTableRow(rowItem.trimmed)
-        if (!cells || cells.length === 0) {
-          idx++
-          continue
-        }
+        if (!cells?.length) { idx++; continue }
+        tables?.set(rowItem.lineNumber, { line: lineNumber, headers: columns, cells })
         captureSubClauses(rowItem.trimmed)
         const firstCell = cleanInlineMarkdown(cells[0] ?? '')
         const restSummary = cells.slice(1).map(c => cleanInlineMarkdown(c)).filter(Boolean).join(' · ')

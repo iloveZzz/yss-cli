@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { ArrowUpRight, Bell, BellOff, Building2, CircleAlert, MessageSquare, Radio, RotateCcw } from '@lucide/vue'
 import type { RouteLocationRaw } from 'vue-router'
@@ -275,10 +276,10 @@ async function markRead(id: string) {
                 :model-value="selected.has(rowKey(row))" :disabled="busy"
                 @update:model-value="checked => checked ? selected.add(rowKey(row)) : selected.delete(rowKey(row))" />
               <div class="bot-reminders-row-heading">
-                <h4>{{ row.title }}</h4>
+                <h4><MarkdownReading mode="summary" :source="row.title" /></h4>
                 <span class="bot-overview-status" :data-tone="row.tone">{{ row.stateLabel }}</span>
               </div>
-              <p v-if="row.description" class="bot-reminders-row-description">{{ row.description }}</p>
+              <MarkdownReading v-if="row.description" class="bot-reminders-row-description" mode="disclosure" :source="row.description" label="提醒详情" />
               <div class="bot-reminders-row-meta">
                 <span>{{ row.ownerName || row.botName }}</span><span v-if="row.projectName">{{ row.projectName }}</span>
                 <time v-if="row.updatedAt" :datetime="row.updatedAt">{{ dateLabel(row.updatedAt) }}</time>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { ArrowRight, CircleCheck, ListTodo } from '@lucide/vue'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
 import { computed, shallowRef, useId, watch } from 'vue'
@@ -160,7 +161,7 @@ function location(item: ReminderItem, questionId?: string) {
                 <TableRow v-for="item in items" :key="[item.specId, item.task?.id || item.questions[0]?.id || selected].join(':')">
                   <TableHead scope="row">
                     <RouterLink :to="location(item)" :title="item.sourcePath">
-                      {{ item.title }}
+                      <MarkdownReading mode="summary" :source="item.title" />
                     </RouterLink>
                     <span class="row-sub">{{ item.projectName }}</span>
                   </TableHead>
@@ -168,12 +169,12 @@ function location(item: ReminderItem, questionId?: string) {
                     <ul v-if="item.questions.length" class="attention-questions">
                       <li v-for="question in item.questions" :key="question.id">
                         <RouterLink :to="location(item, question.id)">
-                          {{ question.title }}
+                          <MarkdownReading mode="summary" :source="question.title" />
                         </RouterLink>
                         <Badge v-if="question.blocking" variant="outline" class="blocking-label">阻塞</Badge>
                       </li>
                     </ul>
-                    <p v-else-if="item.task">{{ item.task.title }}</p>
+                    <p v-else-if="item.task"><MarkdownReading mode="summary" :source="item.task.title" /></p>
                     <p v-else-if="item.pending">{{ item.pending }} 条验收条件待逐项签收</p>
                     <div v-else-if="item.needsReconfirmation">
                       <strong>新版待确认</strong>

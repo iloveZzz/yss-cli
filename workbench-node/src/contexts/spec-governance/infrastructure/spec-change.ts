@@ -8,7 +8,7 @@ import {
   safeRelativePath,
   MAX_LEDGER_EVENT_BYTES,
 } from '../domain/spec-ledger-types.js'
-import { expandClauseReferences } from '../domain/spec-clauses-parser.js'
+import { expandClauseReferences, type TableRows } from '../domain/spec-clauses-parser.js'
 import { settleLedger, stageLedger } from './ledger-recovery.js'
 import { resolveGitHistoricalText, resolveLedgerActor } from './spec-ledger.js'
 import { discussion } from './spec-discussion.js'
@@ -182,7 +182,20 @@ export function readChange(w: Workbench, id: string, identity: string, op?: stri
   const spec = w.spec(id)
   const root = getRoot(w.project(String(spec.projectId)))
   const first = scopeHead(w, spec)?.version ?? w.specLedgerContext(spec, root).confirmations.at(-1)?.artifactDigest ?? null
-  const rows = fragments(source.text)
+  const tables: TableRows = new Map()
+  const rows = fragments(source.text, tables)
+  // Preserve the full source. Share headers by line instead of copying them for every row.
+  const tableHeaders: Record<number, string[]> = {}
+  const clauses = Array.from(rows.parts.values(), (r) => {
+    const table = tables.get(r.line)
+    if (table) tableHeaders[table.line] = table.headers
+    const label = table ? table.cells.join(' · ') : r.text.replace(/^#{1,6}\s+/, '')
+    return {
+      id: r.id, kind: r.kind, line: r.line, refs: r.refs,
+      title: label.replace(/\s+/g, ' ').trim().slice(0, 180),
+      markdown: r.text, headerLine: table?.line,
+    }
+  })
   const latest = (w.store.extensionRows(recordKind) as Receipt[])
     .filter((r) => r.owner === owner)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
@@ -202,18 +215,8 @@ export function readChange(w: Workbench, id: string, identity: string, op?: stri
     accepted,
     latest: latest && summary(latest),
     warnings: rows.parsed.warnings,
-    clauses: Array.from(rows.parts.values(), (r) => ({
-      id: r.id,
-      kind: r.kind,
-      line: r.line,
-      refs: r.refs,
-      title: r.text
-        .replace(/^#{1,6}\s+|\*\*|^\s*\||\|\s*$/g, '')
-        .replace(/\s*\|\s*/g, ' · ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 180),
-    })),
+    clauses,
+    tableHeaders,
   }
 }
 

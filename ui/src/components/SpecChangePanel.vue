@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
@@ -16,7 +17,7 @@ import {
   checkBotReceipt,
 } from '@/services/workbench-bots'
 
-type Clause = { id: string; line: number; refs: string[]; title: string }
+type Clause = { id: string; line: number; refs: string[]; title: string; markdown?: string; headerLine?: number }
 type Receipt = {
   operationId: string
   completed: boolean
@@ -36,6 +37,7 @@ type Context = {
   baseDigest: string | null
   checkoutDigest?: string
   clauses: Clause[]
+  tableHeaders?: Record<number, string[]>
   latest?: Receipt
   accepted?: { scope: string; text: string; changed: string[]; unavailable: string[] }
 }
@@ -57,10 +59,13 @@ const conversation = ref('')
 const dispatched = ref('')
 const sentId = ref('')
 const filter = ref('')
-const rows = computed(
-  () =>
-    context.value?.clauses.filter((c) => !filter.value || c.title.toLowerCase().includes(filter.value.toLowerCase())) ?? [],
-)
+const adoptedOpen = ref(false)
+watch(open, () => { adoptedOpen.value = false })
+const rows = computed(() => {
+  const query = filter.value.trim().toLowerCase()
+  const clauses = context.value?.clauses ?? []
+  return query ? clauses.filter(c => (c.markdown ?? c.title).toLowerCase().includes(query)) : clauses
+})
 const display = computed(() => {
   const latest = context.value?.latest
   if (mode.value === 'agent') return sentId.value && receipt.value?.operationId === sentId.value ? receipt.value : undefined
@@ -305,10 +310,10 @@ function nextChange() {
       <template v-if="details?.changed.length"> · {{ details.changed.length }} 条文件变化未纳入</template>
     </span>
     <Dialog v-model:open="open">
-      <DialogContent class="change-dialog" :style="{ width: 'min(94vw, 42rem)', maxWidth: '94vw' }">
+      <DialogContent class="change-dialog">
         <DialogHeader>
           <DialogTitle>{{ mode === 'agent' ? '交给 Agent 调整' : '本次变化与采用范围' }}</DialogTitle>
-          <DialogDescription>{{ spec.record.title }} · 本机采用与团队纳入分别核对</DialogDescription>
+          <DialogDescription><MarkdownReading mode="summary" :source="spec.record.title" /> · 本机采用与团队纳入分别核对</DialogDescription>
         </DialogHeader>
         <div class="change-body">
           <template v-if="mode === 'agent'">
@@ -341,9 +346,9 @@ function nextChange() {
             </template>
           </template>
           <template v-else>
-            <details v-if="details">
+            <details v-if="details" @toggle="adoptedOpen = ($event.target as HTMLDetailsElement).open">
               <summary>本机采用范围 · {{ details.scope }}</summary>
-              <pre class="whitespace-pre-wrap">{{ details.text }}</pre>
+              <MarkdownReading v-if="adoptedOpen" :source="details.text" />
             </details>
             <p v-if="details?.unavailable.length" role="alert">原材料待核实 {{ details.unavailable.join('、') }}</p>
             <p v-if="details?.changed.length">尚未纳入 {{ details.changed.join('、') }}</p>
@@ -355,10 +360,16 @@ function nextChange() {
               placeholder="按编号或内容筛选"
             />
             <div class="clause-list">
-              <label v-for="item in rows" :key="item.id" class="clause-choice">
-                <input v-model="chosen" type="checkbox" :disabled="busy" :value="item.id" />
-                <span>{{ item.title }}</span>
-              </label>
+              <MarkdownReading
+                v-for="item in rows" :key="item.id" :source="item.markdown ?? item.title"
+                :headers="item.headerLine ? context.tableHeaders?.[item.headerLine] : undefined"
+                :label="item.id" mode="clause"
+              >
+                <label class="clause-choice">
+                  <input v-model="chosen" type="checkbox" :disabled="busy" :value="item.id" />
+                  <MarkdownReading mode="summary" :source="item.markdown ?? item.title" />
+                </label>
+              </MarkdownReading>
               <p v-if="!rows.length" class="muted">没有匹配的编号条款，可按原入口核对完整委托。</p>
             </div>
           </template>
@@ -366,7 +377,7 @@ function nextChange() {
             <strong>{{ preview ? '本次预览' : '办理结果' }}</strong>
             <div v-for="group in display.groups" :key="group.id" class="py-1">
               <p>{{ labels[group.state] }} · {{ group.id === 'selected' ? '所选范围' : group.id }}</p>
-              <p v-if="group.reason">{{ group.reason }}</p>
+              <MarkdownReading v-if="group.reason" mode="disclosure" :source="group.reason" label="办理说明" />
               <p v-for="file in group.files" :key="file.path">{{ file.written ? '已写入' : '待写入' }} {{ file.path }}</p>
               <template v-if="group.impact">
                 <p v-if="group.impact.changed.length">变化 {{ group.impact.changed.join('、') }}</p>
@@ -410,9 +421,13 @@ function nextChange() {
 </template>
 
 <style scoped>
-.change-dialog {
-  width: min(94vw, 44rem);
+/* DialogContent teleports outside the scoped component root. */
+:global([data-slot="dialog-content"].change-dialog) {
+  width: min(94vw, 42rem);
+  max-width: 94vw;
   max-height: 91dvh;
+  overflow: hidden;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
 .change-body {
@@ -420,9 +435,12 @@ function nextChange() {
   flex-direction: column;
   gap: 10px;
   overflow: auto;
+  min-height: 0;
   min-width: 0;
+  overscroll-behavior: contain;
   overflow-wrap: anywhere;
 }
+.change-body > * { flex-shrink: 0; }
 .change-body input:not([type='checkbox']) {
   width: 100%;
   min-height: 30px;
@@ -433,16 +451,24 @@ function nextChange() {
   line-height: 1.7;
 }
 .clause-list {
-  flex-shrink: 0;
-  max-height: 34dvh;
+  max-height: 40dvh;
   overflow: auto;
 }
 .clause-choice {
   display: flex;
+  flex: 1;
+  min-width: 0;
   align-items: baseline;
   gap: 8px;
   padding: 5px 3px;
   cursor: pointer;
+}
+.clause-choice input { flex: none; }
+.clause-choice .md-inline {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 .clause-choice:hover {
   background: var(--muted);

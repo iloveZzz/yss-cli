@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { writeRestriction } from '../../../../workbench-node/src/protocol/contracts/bot-matter-control'
 import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { useBotPaneMotion } from './hooks/useBotPaneMotion'
@@ -3128,7 +3129,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <p v-if="sessionActionError" class="bot-notice" role="alert">{{ sessionActionError }}</p>
       <div v-if="visualDraftNotice" class="bot-notice" role="status">{{ visualDraftNotice }}</div>
       <div v-if="newVersionToast" class="bot-canvas-toast" role="status">
-        <span class="truncate">《{{ newVersionToast.title }}》已更新至 <strong class="tabular-nums">v{{ newVersionToast.version }}</strong></span>
+        <span class="truncate">《<MarkdownReading mode="summary" :source="newVersionToast.title" />》已更新至 <strong class="tabular-nums">v{{ newVersionToast.version }}</strong></span>
         <Button
           type="button"
           size="sm"

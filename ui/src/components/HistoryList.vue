@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, onBeforeUnmount, reactive, shallowRef } from 'vue'
 import {
   ArrowRight,
@@ -203,15 +204,11 @@ function categoryIcon(category: HistoryCategory) {
                     {{ expandedTexts[event.id] ? '收起' : '展开全文' }}
                   </button>
                 </div>
-                <p
-                  class="history-callout-text"
-                  :class="{
-                    'history-clamped':
-                      isLongText(event.primaryText.text) && !expandedTexts[event.id]
-                  }"
-                >
-                  {{ event.primaryText.text }}
-                </p>
+                <MarkdownReading
+                  v-if="isLongText(event.primaryText.text) && !expandedTexts[event.id]"
+                  class="history-callout-text history-clamped" mode="summary" :source="event.primaryText.text"
+                />
+                <MarkdownReading v-else class="history-callout-text" :source="event.primaryText.text" />
               </div>
 
               <dl v-if="event.metaItems.length" class="history-meta-grid">
