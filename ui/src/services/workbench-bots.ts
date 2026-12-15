@@ -1553,6 +1553,7 @@ export interface BotSetupGuideView {
     pi: { available: boolean; message: string | null; model: PiModel | null }
     dsh: { available: boolean; message: string | null; model: PiModel | null }
     mcode?: { available: boolean | null; message: string | null; model: PiModel | null }
+    opencode?: { available: boolean | null; message: string | null; model: PiModel | null }
   }
   anyHostReady: boolean
 }

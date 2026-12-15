@@ -21,7 +21,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
   readonly requiresExplicitModel = true
   readonly supportsUserImages = true
   readonly supportsMidTurnSteer = true
-  readonly setupProbePolicy = 'unsupported' as const
+  readonly setupProbePolicy = 'idleSelectedModel' as const
   readonly conversationHistoryOnly = true
   readonly unavailableMessage = 'OpenCode 未就绪，请核对主机、专用配置和所选模型。'
   readonly configChangedMessage = 'OpenCode 接收方已变化，请核对原配置。'
@@ -61,11 +61,19 @@ export class OpenCodeAdapter implements AgentExecutionPort {
   async runTurn(req: AgentTurnRequest): Promise<AgentTurnResult> {
     const { model, editServer, dataDir, signal, runId } = req
     const preview = req.purpose === 'assistant-preview'
-    if ((!preview && req.purpose !== 'bot-round') || req.delivery || req.sessionRef || req.sessionFile || req.sessionId ||
+    const setupGuide = req.purpose === 'bot-setup-guide'
+    if ((!preview && !setupGuide && req.purpose !== 'bot-round') || req.delivery || req.sessionRef || req.sessionFile || req.sessionId ||
         (preview && (!req.readOnly || editServer || req.images?.length || req.hasProjectCheckout || req.workingDir || req.sessionsDir)) ||
-        req.sandboxMode === 'required' || editServer?.setupTools || editServer?.verifierTools || editServer?.delegationTools ||
+        req.sandboxMode === 'required' || (!setupGuide && editServer?.setupTools) || editServer?.verifierTools || editServer?.delegationTools ||
         editServer?.cuaTools || editServer?.homeWorkspaceTools || editServer?.ocrTools) {
       throw unavailable('本轮要求超出 OpenCode 普通 Bot 的能力。')
+    }
+    if (setupGuide && (
+      !req.readOnly || req.hasProjectCheckout || req.workingDir || req.images?.length || req.sessionsDir ||
+      !editServer?.setupTools || !editServer.structuredInputTools || editServer.allowFileTools ||
+      editServer.wordDocumentTools || editServer.interactiveTools || editServer.readonlyRetrievalTools
+    )) {
+      throw unavailable('搭建引导仅支持受控配置盘点、提案和结构化答复。')
     }
     if (!model) throw unavailable('请先选择 OpenCode 服务和模型。')
     const target = validateTarget(dataDir, model)
@@ -166,7 +174,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
             status: start ? 'running' : u.status, isError: u.status === 'failed' })
         }
       })
-      if (!preview) this.active.set(runId, async input => {
+      if (!preview && !setupGuide) this.active.set(runId, async input => {
         verify()
         const id = input.steerId
         if (!caps.steer) return { accepted: false, steerId: id, disposition: 'unsupported_host' }

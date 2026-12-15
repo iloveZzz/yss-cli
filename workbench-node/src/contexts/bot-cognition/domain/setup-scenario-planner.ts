@@ -63,7 +63,7 @@ export interface ChannelReusePlan {
 }
 
 export interface ScenarioRuntimeSelection {
-  readonly host?: 'pi' | 'dsh' | 'mcode'
+  readonly host?: 'pi' | 'dsh' | 'mcode' | 'opencode'
   readonly model?: { readonly provider: string; readonly id: string } | null
   readonly thinkingLevel?: string
 }

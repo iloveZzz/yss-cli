@@ -271,6 +271,14 @@ export class BotSetupGuideService {
     if (session.status === 'running' || session.status === 'waitingInput') {
       throw new WorkbenchError('CONFLICT', '系统搭建引导正在运行或等待输入，请停止后再切换宿主模型。', 409)
     }
+    if ((session.runtime.host === 'opencode' || input.host === 'opencode') && !sameSetupRuntime(session.runtime, input)) {
+      if (session.roundIds.length) {
+        throw new WorkbenchError('CONFLICT', '该搭建会话已有对话记录，请先开启新搭建，再选择 OpenCode 或其他接收方。', 409)
+      }
+      if (session.draft.trim() && (session.runtime.host !== 'opencode' || session.runtime.model)) {
+        throw new WorkbenchError('CONFLICT', '请先清空或复制当前草稿，再选择 OpenCode 或其他接收方。', 409)
+      }
+    }
     const updated: StoredSetupGuideSession = {
       ...session,
       runtime: input,

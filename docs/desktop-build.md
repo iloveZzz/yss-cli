@@ -14,6 +14,8 @@
 
 「工程维护」使用本机兼容的 `yss` CLI 及其内嵌 Bundle。由 `yss workbench` 启动服务时使用发起启动的 CLI。开发验证可在启动工作台前用 `YSS_WORKBENCH_ENGINEERING_CLI` 指定候选 CLI 的绝对路径。单独安装 Electron 后可使用基础工作台，工程维护缺少兼容 CLI 时会提示安装或升级。
 
+界面和 Node 服务的日常开发构建推荐 Node.js 26.15.0，支持的版本范围见各自的 `package.json`。当前桌面及 CLI 发行候选仍随包使用 Node.js 24.14.1；构建发行候选前切换到该版本，并使用相同版本编译原生锁组件。
+
 将已核对官方 SHA256 的 Node.js 24.14.1 ARM64 二进制及许可证分别放入 `workbench-node/runtime/node` 和 `workbench-node/runtime/LICENSE`。从仓库根目录构建 macOS ARM64 本地候选。
 
 ```text

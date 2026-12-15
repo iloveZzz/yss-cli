@@ -87,6 +87,7 @@ const notice = ref('')
 const lastCreatedEntity = ref<AppliedSetupEntity | null>(null)
 const composer = useTemplateRef('composer')
 const panelId = useId()
+const runtimeFieldsRevision = ref(0)
 
 const manualCatalogOpen = ref<boolean | null>(null)
 const activeCategory = ref<SetupScenarioCategory | 'all'>('all')
@@ -137,13 +138,18 @@ const isRunning = computed(() =>
   view.value?.session.status === 'running' || view.value?.session.status === 'waitingInput',
 )
 const guideRuntime = computed(() => view.value?.session.runtime)
-const guideStatus = computed(() => view.value && view.value.session.runtime.host !== 'opencode'
-  ? view.value.hostAvailability[view.value.session.runtime.host] : undefined)
+const guideStatus = computed(() => view.value?.hostAvailability[view.value.session.runtime.host])
 const newAssistantRuntime = computed(() => {
   const runtime = guideRuntime.value
   if (!runtime || runtime.host !== 'pi' || runtime.model) return runtime
   const model = guideStatus.value?.model
   return model ? { ...runtime, model: { provider: model.provider, id: model.id } } : runtime
+})
+const guideRuntimeLabel = computed(() => {
+  const runtime = newAssistantRuntime.value
+  if (!runtime) return ''
+  const model = runtime.host === 'opencode' ? guideStatus.value?.model ?? runtime.model : runtime.model
+  return botRuntimeLabel({ ...runtime, model })
 })
 const guideReady = computed(() => {
   const runtime = newAssistantRuntime.value
@@ -156,6 +162,7 @@ const guideUnavailableMessage = computed(() => {
   const runtime = newAssistantRuntime.value
   if (!runtime) return ''
   if (runtime.host === 'mcode' && !runtime.model) return '请在顶部选择 MiniMax Code 的服务商和模型。'
+  if (runtime.host === 'opencode' && !runtime.model) return '请在顶部选择 OpenCode 的服务和模型。'
   if (runtime.host === 'pi' && !runtime.model) return '无法确认 Pi 的默认模型，请在顶部选择具体模型。'
   return guideStatus.value?.message || `${agentHostLabels[runtime.host]} 尚未就绪，请核对配置或选择其他宿主。`
 })
@@ -401,6 +408,19 @@ async function handleDraftBlur() {
 async function handleGuideRuntimeChange(runtime: BotRuntime) {
   const { host, model, thinkingLevel } = runtime
   if (!isExecutableAgentHost(host) || !view.value || busy.value || isRunning.value || isStalled.value) return
+  const previous = view.value.session.runtime
+  const changed = host !== previous.host || model?.provider !== previous.model?.provider ||
+    model?.id !== previous.model?.id || thinkingLevel !== previous.thinkingLevel
+  if (changed && (host === 'opencode' || previous.host === 'opencode')) {
+    if (view.value.rounds.length) {
+      error.value = '该搭建会话已有对话记录，请先开启新搭建，再选择 OpenCode 或其他接收方。'
+      return
+    }
+    if (draft.value.trim() && (previous.host !== 'opencode' || previous.model)) {
+      error.value = '请先清空或复制当前草稿，再选择 OpenCode 或其他接收方。'
+      return
+    }
+  }
   busy.value = true
   error.value = ''
   try {
@@ -578,6 +598,7 @@ function sourceLabel(source: string | null): string {
         </Button>
         <BotRuntimeFields
           v-if="view"
+          :key="runtimeFieldsRevision"
           class="w-[22rem] max-w-full"
           inline
           allow-pi-default
@@ -648,7 +669,7 @@ function sourceLabel(source: string | null): string {
               size="xs"
               variant="outline"
               :disabled="loading"
-              @click="load(false)"
+              @click="runtimeFieldsRevision++; load(false)"
             >
               重检
             </Button>
@@ -659,9 +680,10 @@ function sourceLabel(source: string | null): string {
         <div v-if="newAssistantRuntime && guideReady" class="flex flex-wrap items-center gap-x-2 pb-2 text-[12px] text-muted-foreground" role="status">
           <span>{{ catalogExpanded ? '新助手将使用' : '下次搭建将使用' }}</span>
           <strong class="font-medium text-foreground [overflow-wrap:anywhere]">
-            {{ botRuntimeLabel(newAssistantRuntime) }}
+            {{ guideRuntimeLabel }}
           </strong>
           <span v-if="channel && catalogExpanded">复用的成员保留各自设置。</span>
+          <span v-if="newAssistantRuntime.host === 'opencode'">搭建消息及盘点到的工作台配置会发送至所选服务；更换接收方请开启新搭建。</span>
         </div>
 
         <div v-if="loadingLabel" class="setup-scenario-workspace">

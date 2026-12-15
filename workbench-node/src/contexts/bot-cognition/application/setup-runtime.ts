@@ -18,7 +18,7 @@ export async function resolveSetupRuntime(
   const registry = getDefaultAgentRuntimeRegistry()
   const port = registry.requirePort(host)
   if (port.setupProbePolicy === 'idleSelectedModel' && !model) {
-    throw new WorkbenchError('INVALID_INPUT', '请在顶部选择 MiniMax Code 的服务商和模型。', 400)
+    throw new WorkbenchError('INVALID_INPUT', `请在顶部选择 ${port.displayName} 的服务商和模型。`, 400)
   }
   const { status } = await registry.probe(host, { dataDir, selectedModel: model })
   const actual = status.model
@@ -28,7 +28,7 @@ export async function resolveSetupRuntime(
     throw new WorkbenchError('INVALID_INPUT', status.message ? hint + ' ' + status.message : hint, 400)
   }
   if (port.ordinaryOnly && thinkingLevel && !status.thinkingLevels.includes(thinkingLevel)) {
-    throw new WorkbenchError('INVALID_INPUT', '所选 MiniMax Code 模型不支持当前推理档位。', 400)
+    throw new WorkbenchError('INVALID_INPUT', `所选 ${port.displayName} 模型不支持当前推理档位。`, 400)
   }
   const resolved = runtimeInputSchema.parse({ ...selection, model: port.requiresExplicitModel ? actual : model })
   if (expected && !sameSetupRuntime(expected, selection) && !sameSetupRuntime(expected, resolved)) {

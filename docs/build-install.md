@@ -8,6 +8,8 @@
 
 模板源必须是明确的 Git 工作树，生成器读取实际文件；支持未提交的修改和删除，记录 HEAD、工作树状态、内容摘要。源在生成过程中发生变化会拒绝本次构建；不要把旧标签指向工作树。
 
+界面和 Node 服务的本地开发构建推荐 Node.js 26.15.0，也支持 24.14.1 起的 24.x；两者均使用 pnpm 10.15.0。下述发行构建与现行 CI 随包工作台保持 Node.js 24.14.1，并用相同版本编译原生锁组件；开发机默认版本为 26 时，执行发行构建前需切换。
+
 ```text
 pnpm --dir workbench-node install --frozen-lockfile --ignore-scripts
 pnpm --dir ui install --frozen-lockfile
@@ -106,4 +108,4 @@ GitHub 的 rust-release.yml 默认仅构建 macOS ARM64。main 上涉及 CLI、�
 
 在空 PATH 下已实际执行 help/version/catalog、init/attach/sync/skills/doctor/recover、DDD/MVC 生成、离线预览/初装/重复升级。输入和目标使用非 Git 临时目录，未调用 Go/Bun/Node/Python；涉及 Git 工作树的保护性操作仍需系统 Git，缺失时拒绝继续。Rust 程序本身不会启动解释器来完成这些流程；Maven 编译所需 JDK/Maven 环境另算。
 
-源码构建工作台资源需要 Node 24（^24.14.1）和 pnpm 10.15.0；浏览器界面内嵌到用户程序，Pi 作业使用本机 Pi 的运行环境。内部 `yss-bundle` 可在没有 `ui/dist` 时构建；`yss` 和 `cargo clippy --all-targets` 必须先构建 UI。
+源码构建工作台资源支持 Node.js `^24.14.1 || ^26.15.0` 和 pnpm 10.15.0；本地开发推荐 26.15.0，发行构建按上文使用 24.14.1。浏览器界面内嵌到用户程序，Pi 作业使用本机 Pi 的运行环境。内部 `yss-bundle` 可在没有 `ui/dist` 时构建；`yss` 和 `cargo clippy --all-targets` 必须先构建 UI。

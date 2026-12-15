@@ -561,8 +561,8 @@ export class BotConversationalSetupService {
       runtimeProbe ??= this.probeAvailableRuntimes()
       const runtimes = await runtimeProbe
       const effective = rt ?? runtimes.defaultRuntime
-      if (effective.host === 'mcode') {
-        throw new WorkbenchError('INVALID_INPUT', '请在「用对话搭建」顶部选择 MiniMax Code 来新建普通助手。', 400)
+      if (effective.host === 'mcode' || effective.host === 'opencode') {
+        throw new WorkbenchError('INVALID_INPUT', `请在「用对话搭建」顶部选择 ${effective.host === 'mcode' ? 'MiniMax Code' : 'OpenCode'} 来新建普通助手。`, 400)
       }
       const hostInfo = runtimes.hosts.find(h => h.host === effective.host)
       if (!hostInfo) {
@@ -739,8 +739,8 @@ export class BotConversationalSetupService {
           }
         }
         const targetProfile = op.profile ?? String(existingSettings.profile ?? 'custom')
-        if (op.runtime?.host === 'mcode') {
-          throw new WorkbenchError('INVALID_INPUT', '请在助手设置中将既有助手改为 MiniMax Code。', 400)
+        if (op.runtime?.host === 'mcode' || op.runtime?.host === 'opencode') {
+          throw new WorkbenchError('INVALID_INPUT', `请在助手设置中将既有助手改为 ${op.runtime.host === 'mcode' ? 'MiniMax Code' : 'OpenCode'}。`, 400)
         }
         const effectiveRuntime = op.runtime ? await validateRuntime(op.runtime, i) : undefined
         const resolvedEnableSkills = op.enableSkills ? validateSkills(op.enableSkills, i, targetProfile) : undefined
