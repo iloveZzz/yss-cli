@@ -279,6 +279,7 @@ export class RealtimeHub {
         )
       case 'bots:overview':
         return (
+          (event.kind === 'job' && event.recordKind !== 'jobEvent') ||
           event.kind === 'delivery' ||
           event.kind === 'mandate' ||
           event.kind === 'queue' ||

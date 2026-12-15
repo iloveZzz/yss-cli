@@ -98,18 +98,30 @@ export class ChatMediaStore {
     }
   }
 
+  private cachedIndex?: { mtimeMs: number; size: number; value: ChatMediaIndexFile; totalBytes: number }
+
   private ensureRoot(): void {
     mkdirSync(this.rootDir, { recursive: true, mode: 0o700 })
   }
 
   private readIndex(): ChatMediaIndexFile {
     try {
+      const stat = lstatSync(this.indexPath)
+      if (this.cachedIndex && this.cachedIndex.mtimeMs === stat.mtimeMs && this.cachedIndex.size === stat.size) {
+        return this.cachedIndex.value
+      }
       const raw = readLocal(this.indexPath, 8 * 1024 * 1024, { privateFile: true }).toString('utf8')
       const parsed = JSON.parse(raw) as ChatMediaIndexFile
       if (parsed && typeof parsed.items === 'object' && parsed.items !== null) {
+        let totalBytes = 0
+        for (const item of Object.values(parsed.items)) {
+          if (item.status !== 'purged') totalBytes += item.bytes
+        }
+        this.cachedIndex = { mtimeMs: stat.mtimeMs, size: stat.size, value: parsed, totalBytes }
         return parsed
       }
     } catch {
+      this.cachedIndex = undefined
       // missing or empty index
     }
     return { items: {} }
@@ -117,7 +129,21 @@ export class ChatMediaStore {
 
   private writeIndex(index: ChatMediaIndexFile): void {
     this.ensureRoot()
+    this.cachedIndex = undefined
     publishPrivateFile(this.indexPath, `${JSON.stringify(index, null, 2)}\n`)
+  }
+
+  /** Lightweight quota summary backed by index mtime/size cache (zero DB scans). */
+  getCachedQuotaSnapshot(): { totalBytes: number; quotaBytes: number } {
+    const index = this.readIndex()
+    if (this.cachedIndex) {
+      return { totalBytes: this.cachedIndex.totalBytes, quotaBytes: this.quotaBytes }
+    }
+    let totalBytes = 0
+    for (const item of Object.values(index.items)) {
+      if (item.status !== 'purged') totalBytes += item.bytes
+    }
+    return { totalBytes, quotaBytes: this.quotaBytes }
   }
 
   private itemFilePath(entry: Pick<ChatMediaIndexEntry, 'conversationId' | 'mediaId' | 'ext'>): string {

@@ -165,9 +165,20 @@ export function registerViewRoutes(app: Express, ctx: SystemRoutesContext): void
   })
 
   app.get('/api/desktop/overview', (request, response) => {
+    const fresh = request.query.fresh === '1'
+    const view = ctx.sessionView(request.get('authorization'))
+    const summary = ctx.homeSummary(undefined, view, fresh, {
+      includeSpecReminders: false,
+      includeFacilityAlerts: false,
+    })
     response.json({
-      ...ctx.specReads.menuBar(request.query.fresh === '1'),
+      ...ctx.specReads.menuBar(fresh),
       runtimeHealth: ctx.health.snapshot(),
+      ai: {
+        attentionCount: summary.shellBadges.botsAttention,
+        runningCount: summary.running.total,
+        hardBlockerCount: summary.shellBadges.workbenchHardBlockers,
+      },
     })
   })
 }

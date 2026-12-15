@@ -241,6 +241,14 @@ export class BotDelegationService {
     return this.views.listOverview(query, access)
   }
 
+  listSummaryTasks(access: DelegationViewAccess) {
+    return this.views.listSummaryTasks(access)
+  }
+
+  summarizeWorktrees(access: DelegationViewAccess, projectId?: string) {
+    return this.views.summarizeWorktrees(access, projectId)
+  }
+
   getTraceTree(traceId: string, access: DelegationViewAccess) {
     return this.views.getTraceTree(traceId, access)
   }

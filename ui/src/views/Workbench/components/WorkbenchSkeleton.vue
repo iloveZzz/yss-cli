@@ -379,7 +379,7 @@ const recentRows = ['84%', '74%', '88%', '66%', '80%', '72%']
   }
   .workbench-skeleton-layout {
     flex: 1;
-    grid-template-columns: minmax(0, 1fr) clamp(252px, 26%, 384px);
+    grid-template-columns: minmax(0, 1fr) clamp(276px, 28%, 400px);
     grid-template-rows: minmax(0, 1fr);
     align-items: stretch;
     min-block-size: 0;

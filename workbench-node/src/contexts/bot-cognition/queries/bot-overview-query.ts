@@ -454,10 +454,14 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
     for (const w of watchers) {
       if (w.kind === 'conversation_heartbeat' && !conversationMap.has(w.conversationId ?? '')) continue
       if (w.status === 'paused' && w.pauseReason === 'restart_paused') {
-        pausedReminderIds.push(reminderId('restart_paused', w.id, w.revision, w.updatedAt))
+        const remId = reminderId('restart_paused', w.id, w.revision, w.updatedAt)
+        pausedReminderIds.push(remId)
+        const dismissed = this.store.hasExtension('botReminderDismissal', remId)
         restartPausedList.push({
           id: w.id, kind: w.kind, title: w.title,
           projectId: w.projectId, conversationId: w.conversationId, expiresAt: w.expiresAt,
+          updatedAt: w.updatedAt,
+          ...(dismissed ? {} : { reminderId: remId }),
         })
         continue
       }

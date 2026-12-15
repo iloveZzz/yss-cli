@@ -124,6 +124,8 @@ export interface BotOverviewSnapshot {
       projectId: string | null
       conversationId: string | null
       expiresAt: string
+      updatedAt?: string
+      reminderId?: string
     }>
   }
   pendingProposals: {

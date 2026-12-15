@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { FolderGit2, RefreshCw } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -7,8 +8,10 @@ import { dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { worktrees } from '@/services/workbench-worktrees'
 import BotWorktreeResults from './BotWorktreeResults.vue'
 
-defineProps<{stalled?:boolean}>()
+const props = defineProps<{stalled?:boolean}>()
 const emit=defineEmits<{changed:[]}>()
+const route = useRoute()
+const router = useRouter()
 const open=ref(false)
 const loading=ref(false)
 const error=ref('')
@@ -31,13 +34,31 @@ async function refresh(release?:string) {
   } catch(e){error.value=errorMessage(e)}
   finally{loading.value=false}
 }
+function setOpen(next: boolean) {
+  open.value = next
+  if (!next && route.query.worktrees) {
+    const nextQuery = { ...route.query }
+    delete nextQuery.worktrees
+    void router.replace({ query: nextQuery })
+  }
+}
+watch(
+  [() => route.query.worktrees, () => props.stalled, dshWorkbenchView],
+  ([flag, stalled, isDsh]) => {
+    if (flag === '1' && !stalled && !isDsh && !open.value) {
+      open.value = true
+      void refresh()
+    }
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
   <Button v-if="!dshWorkbenchView" size="sm" variant="outline" class="h-7 text-xs" :disabled="stalled" @click="open=true;refresh()">
     <FolderGit2/>工作树管理
   </Button>
-  <Sheet :open="open" @update:open="open=$event">
+  <Sheet :open="open" @update:open="setOpen">
     <SheetContent side="right" class="delegation-sheet-solid flex flex-col gap-0 p-0 sm:max-w-[680px]">
       <SheetHeader class="border-b px-4 py-3 pe-12 text-start">
         <SheetTitle class="flex items-center gap-2 text-sm">

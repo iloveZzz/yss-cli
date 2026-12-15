@@ -20,6 +20,7 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/node-session',
   '/workbench/catalog',
   '/workbench/overview',
+  '/workbench/home-summary',
   '/clauses',
   '/projects',
   '/changes',

@@ -37,6 +37,8 @@ export function specRoute(value: unknown): string | undefined {
     )) return
   } else if (path === '/settings' && ['cua', 'mobile'].includes(query.get('section') ?? '') && Array.from(query).length === 1) {
     // Only known desktop permission and service restart destinations.
+  } else if ((path === '/bots' || path === '/workbench') && Array.from(query).length === 0) {
+    // Menu bar AI & Home workbench destinations.
   } else {
     return
   }

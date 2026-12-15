@@ -24,7 +24,7 @@ import type {
   TeamRoundView,
   TeamSpecDetailView,
 } from './team-bridge-types.js'
-import { buildTeamOverviewContext, initCrossMemberHandoff } from './team-handoff.js'
+import { buildCachedTeamOverviewContext, buildTeamOverviewContext, initCrossMemberHandoff } from './team-handoff.js'
 import {
   draftFromTeamReturn,
   previewTeamReportDraft,
@@ -618,5 +618,9 @@ export class BotTeamBridgeService {
    */
   overviewContext(): Promise<TeamOverviewContext> {
     return buildTeamOverviewContext(this.team, this.deliveryPort)
+  }
+
+  cachedOverviewContext(): TeamOverviewContext {
+    return buildCachedTeamOverviewContext(this.team, this.deliveryPort)
   }
 }

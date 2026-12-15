@@ -161,17 +161,18 @@ export class MobileControlService {
     this.repo.saveHostConfig({ ...current, directPort: port })
   }
 
+  private computeRelayUnavailableReason(cfg: StoredMobileHostConfig): string {
+    if (relayMode(cfg) === 'off') return ''
+    const endpoint = relayEndpoint(activeRelayUrl(cfg), 'mobile')
+    if (!validInvitationEndpoint(endpoint)) return '中继地址不可用于手机，请检查工作台配置。'
+    if (!this.relayConnected) return this.relayError || '中继暂未连接，请检查工作台与中继。'
+    if (!this.relayGrants) return '旧中继不支持设备接入，请升级中继。'
+    return ''
+  }
+
   getRouteDetails(cfg: StoredMobileHostConfig, deviceId: string) {
     const endpoint = relayEndpoint(activeRelayUrl(cfg), 'mobile')
-    const relayUnavailable = relayMode(cfg) === 'off'
-      ? ''
-      : !validInvitationEndpoint(endpoint)
-        ? '中继地址不可用于手机，请检查工作台配置。'
-        : !this.relayConnected
-          ? this.relayError || '中继暂未连接，请检查工作台与中继。'
-          : !this.relayGrants
-            ? '旧中继不支持设备接入，请升级中继。'
-            : ''
+    const relayUnavailable = this.computeRelayUnavailableReason(cfg)
     const relayUrl = relayUnavailable ? '' : endpoint
     return {
       directEnabled: cfg.directListenEnabled,
@@ -280,6 +281,25 @@ export class MobileControlService {
 
   findDevice(deviceId: string): StoredPairedMobileDevice | null {
     return this.repo.findDevice(deviceId)
+  }
+
+  getFacilityHealthSnapshot() {
+    const cfg = this.repo.findHostConfig()
+    const activePairingCode = this.pairing.status()
+    const activeDeviceCount = this.listActiveDevices().length
+    const mode = cfg ? relayMode(cfg) : 'off'
+    const relayReason = cfg ? this.computeRelayUnavailableReason(cfg) : ''
+    return {
+      configured: Boolean(cfg),
+      relayMode: mode,
+      relayConnected: this.relayConnected,
+      relayUnavailable: Boolean(relayReason),
+      relayError: relayReason || null,
+      directError: this.directError,
+      activeDeviceCount,
+      pendingPairingCount: activePairingCode?.pending ? 1 : 0,
+      pendingPairingDeviceName: activePairingCode?.pending?.deviceName ?? null,
+    }
   }
 
   async getAdminStatus() {
@@ -713,12 +733,9 @@ export class MobileControlService {
   }
 
   trackDeviceInFlightJob(deviceId: string, jobId: string): void {
-    let set = this.deviceInFlightJobs.get(deviceId)
-    if (!set) {
-      set = new Set()
-      this.deviceInFlightJobs.set(deviceId, set)
-    }
+    const set = this.deviceInFlightJobs.get(deviceId) ?? new Set<string>()
     set.add(jobId)
+    this.deviceInFlightJobs.set(deviceId, set)
   }
 
   untrackInFlightJob(jobId: string): void {
@@ -766,11 +783,7 @@ export class MobileControlService {
   }
 
   recordAudit(input: Omit<StoredMobileAuditEvent, 'id' | 'createdAt'>): StoredMobileAuditEvent {
-    const event: StoredMobileAuditEvent = {
-      id: `maud_${Date.now().toString(36)}_${randomBytes(6).toString('hex')}`,
-      ...input,
-      createdAt: new Date().toISOString(),
-    }
+    const event: StoredMobileAuditEvent = { id: `maud_${Date.now().toString(36)}_${randomBytes(6).toString('hex')}`, ...input, createdAt: new Date().toISOString() }
     this.repo.appendAuditEvent(event)
     return event
   }

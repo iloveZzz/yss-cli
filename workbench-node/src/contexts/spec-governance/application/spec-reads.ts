@@ -123,6 +123,12 @@ function specRows(
     const needsReconfirmation = content.needsReconfirmation
     const hasMaterialReview = content.materialChanges.some(change =>
       change.kind === 'dependencyReview' || change.kind === 'historyUnavailable')
+    const primaryMaterialChange = needsReconfirmation
+      ? (content.materialChanges.find(change =>
+          change.kind === 'historyUnavailable' || change.kind === 'dependencyReview') ??
+          content.materialChanges[0] ??
+          null)
+      : null
     const hasLedgerIssue = content.ledger.anomalies.length > 0 ||
       content.ledger.renameAmbiguous ||
       content.ledger.pendingFlushCount > 0 ||
@@ -165,6 +171,9 @@ function specRows(
       personalActiveStages,
       attention,
       reminderQuestions,
+      primaryMaterialChange: primaryMaterialChange
+        ? { target: String(primaryMaterialChange.target), reason: String(primaryMaterialChange.reason) }
+        : null,
       progress,
       item: {
         entity: 'spec' as const,
@@ -216,13 +225,52 @@ function linkedReviews(externalRepo: SpecGovernanceRepository) {
 }
 
 export class SpecReadModel {
-  private cached?: { revision: number, readAt: string, expiresAt: number, version: string, rows: ReturnType<typeof specRows> }
+  private cached?: {
+    revision: number
+    specFingerprint: string
+    readAt: string
+    expiresAt: number
+    version: string
+    rows: ReturnType<typeof specRows>
+  }
   private readonly externalRepo: SpecGovernanceRepository
   private teamResolver?: TeamProgressResolver
 
   constructor(private readonly workbench: Workbench, teamResolver?: TeamProgressResolver) {
     this.externalRepo = new SpecGovernanceRepository(workbench.store, workbench)
     this.teamResolver = teamResolver
+  }
+
+  private specDataFingerprint(): string {
+    const projects = this.workbench.store.rows('projects')
+    const specs = this.workbench.store.rows('specs')
+    const confirmations = this.workbench.store.rows('confirmations')
+    const stages = this.workbench.store.rows('stage_records')
+    let latestProject = ''
+    let activeProjects = 0
+    for (const p of projects) {
+      if (p.active) activeProjects += 1
+      const ts = typeof p.updatedAt === 'string' ? p.updatedAt : ''
+      if (ts > latestProject) latestProject = ts
+    }
+    let latestSpec = ''
+    let activeSpecs = 0
+    for (const s of specs) {
+      if (s.active) activeSpecs += 1
+      const ts = typeof s.updatedAt === 'string' ? s.updatedAt : ''
+      if (ts > latestSpec) latestSpec = ts
+    }
+    let latestConf = ''
+    for (const c of confirmations) {
+      const ts = typeof c.confirmedAt === 'string' ? c.confirmedAt : (typeof c.updatedAt === 'string' ? c.updatedAt : '')
+      if (ts > latestConf) latestConf = ts
+    }
+    let latestStage = ''
+    for (const st of stages) {
+      const ts = typeof st.updatedAt === 'string' ? st.updatedAt : ''
+      if (ts > latestStage) latestStage = ts
+    }
+    return `${projects.length}:${activeProjects}:${latestProject}|${specs.length}:${activeSpecs}:${latestSpec}|${confirmations.length}:${latestConf}|${stages.length}:${latestStage}`
   }
 
   setTeamResolver(resolver: TeamProgressResolver) {
@@ -240,9 +288,29 @@ export class SpecReadModel {
     const revision = this.workbench.store.revision()
     if (fresh || !this.cached || this.cached.revision !== revision || performance.now() >= this.cached.expiresAt) {
       const rows = specRows(this.workbench, this.teamResolver)
-      const version = sha256(JSON.stringify(rows.map(({ item, effectiveActiveStages, attention, reminderQuestions }) =>
-        [item, [...effectiveActiveStages], attention, [...reminderQuestions]])))
-      this.cached = { revision, readAt: new Date().toISOString(), expiresAt: performance.now() + 2500, version, rows }
+      const version = sha256(JSON.stringify(rows.map(({ item, effectiveActiveStages, attention, reminderQuestions, primaryMaterialChange }) =>
+        [item, [...effectiveActiveStages], attention, [...reminderQuestions], primaryMaterialChange])))
+      this.cached = {
+        revision,
+        specFingerprint: this.specDataFingerprint(),
+        readAt: new Date().toISOString(),
+        expiresAt: performance.now() + 2500,
+        version,
+        rows,
+      }
+    }
+    return this.cached
+  }
+
+  /**
+   * Read cached spec rows without rescanning markdown/ledger files on unrelated Bot/Job revisions.
+   * Only refreshes from disk when `fresh` is requested, cache is cold, or Spec SQLite tables changed.
+   */
+  private readForSummary(fresh = false) {
+    if (fresh || !this.cached) return this.read(fresh)
+    const fp = this.specDataFingerprint()
+    if (this.cached.specFingerprint !== fp) {
+      return this.read(true)
     }
     return this.cached
   }
@@ -264,7 +332,18 @@ export class SpecReadModel {
   }
 
   overview(projectId: string | undefined, fresh: boolean) {
-    const { rows, version, revision, readAt } = this.read(fresh)
+    return this.buildOverview(this.read(fresh), projectId)
+  }
+
+  overviewCached(projectId: string | undefined, fresh: boolean) {
+    return this.buildOverview(this.readForSummary(fresh), projectId)
+  }
+
+  private buildOverview(
+    snapshot: NonNullable<SpecReadModel['cached']>,
+    projectId: string | undefined,
+  ) {
+    const { rows, version, revision, readAt } = snapshot
     const projectCount = this.workbench.store.rows('projects')
       .filter(project => project.active && (!projectId || project.id === projectId)).length
     const active = rows.filter(({ item }) => item.active && (!projectId || item.projectId === projectId))
@@ -275,13 +354,22 @@ export class SpecReadModel {
       return [kind, {
         total: matches.reduce((sum, { item }) => sum + item.reminderCounts[kind], 0),
         specTotal: matches.length,
-        items: matches.slice(0, previewLimit).map(({ item, reminderQuestions }) => ({
-          specId: item.specId, title: item.title, sourcePath: item.sourcePath, projectName: item.projectName,
-          count: item.reminderCounts[kind], questions: reminderQuestions.get(kind) ?? [],
+        items: matches.slice(0, previewLimit).map(({ item, reminderQuestions, primaryMaterialChange }) => ({
+          specId: item.specId,
+          title: item.title,
+          sourcePath: item.sourcePath,
+          projectName: item.projectName,
+          count: item.reminderCounts[kind],
+          questions: reminderQuestions.get(kind) ?? [],
+          ...(kind === 'ready'
+            ? {
+                needsReconfirmation: item.needsReconfirmation,
+                materialChange: primaryMaterialChange,
+              }
+            : {}),
         })),
       }]
     }))
-    const history = this.workbench.store.rows('history')
     return {
       revision, changeSequence: revision, readAt, readBasis: 'recorded', projectionVersion: version, verification: 'current',
       projectCount, activeSpecCount: active.length, reminders,
@@ -292,7 +380,7 @@ export class SpecReadModel {
         source: group(active.filter(({ item }) => item.hasSourceProblem)),
       },
       recent: active.slice(0, previewLimit).map(row => row.spec),
-      activity: history.filter(event => !projectId || event.projectId === projectId).slice(-previewLimit).reverse(),
+      activity: [],
     }
   }
 

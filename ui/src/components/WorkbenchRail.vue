@@ -23,6 +23,10 @@ const props = defineProps<{
   refreshDisabled: boolean
   terminalUrl?: string
   terminalVisible: boolean
+  badges?: {
+    workbench?: number
+    bots?: number
+  }
 }>()
 const emit = defineEmits<{ refresh: []; toggleCollapse: [] }>()
 const route = useRoute()
@@ -69,6 +73,23 @@ async function copyDataDirFlag() {
   }
 }
 
+function badgeCount(path: string): number {
+  if (path === '/workbench') return props.badges?.workbench ?? 0
+  if (path === '/bots') return props.badges?.bots ?? 0
+  return 0
+}
+
+function badgeLabel(path: string, baseLabel: string): string {
+  const count = badgeCount(path)
+  if (count <= 0) return baseLabel
+  if (path === '/workbench') return `${baseLabel}（${count} 项高危阻断）`
+  return `${baseLabel}（${count} 项待处理）`
+}
+
+function formatBadge(count: number): string {
+  return count > 99 ? '99+' : String(count)
+}
+
 function indicateCurrent(path: string) {
   if (route.path === path) return 'page'
   if (route.name === 'home-wiki') return path === '/wiki' ? 'location' : undefined
@@ -107,16 +128,32 @@ function restoreMenuFocus(event: Event) {
 <template>
   <aside id="workbench-rail" v-scroll-edges class="workbench-rail scroll-fade-y" :data-collapsed="collapsed" aria-label="工作台侧栏">
     <nav class="rail-nav" aria-label="主导航">
-      <ControlTooltip v-for="item in navigation" :key="item.path" :label="item.label" side="right">
+      <ControlTooltip v-for="item in navigation" :key="item.path" :label="badgeLabel(item.path, item.label)" side="right">
         <Button variant="ghost" as-child>
           <RouterLink
             :to="item.path"
             class="rail-link"
-            :aria-label="item.label"
+            :aria-label="badgeLabel(item.path, item.label)"
             :aria-current="indicateCurrent(item.path)"
           >
-            <WorkbenchRailIcon :name="item.icon" />
+            <span class="rail-icon-badge-wrap">
+              <WorkbenchRailIcon :name="item.icon" />
+              <span
+                v-if="collapsed && badgeCount(item.path) > 0"
+                class="rail-badge-compact"
+                aria-hidden="true"
+              >
+                {{ formatBadge(badgeCount(item.path)) }}
+              </span>
+            </span>
             <span class="rail-label-wide">{{ item.label }}</span>
+            <span
+              v-if="!collapsed && badgeCount(item.path) > 0"
+              class="rail-badge-wide"
+              aria-hidden="true"
+            >
+              {{ formatBadge(badgeCount(item.path)) }}
+            </span>
           </RouterLink>
         </Button>
       </ControlTooltip>
@@ -337,6 +374,47 @@ function restoreMenuFocus(event: Event) {
   align-items: center;
   justify-content: center;
 }
+.rail-icon-badge-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.rail-badge-compact {
+  position: absolute;
+  inset-block-start: -4px;
+  inset-inline-end: -5px;
+  min-inline-size: 15px;
+  block-size: 15px;
+  padding-inline: 3px;
+  border-radius: 999px;
+  background: var(--yss-color-primary-control-active);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 1.5px var(--workbench-glass-pane, #ffffff);
+}
+.rail-badge-wide {
+  margin-inline-start: auto;
+  min-inline-size: 18px;
+  block-size: 17px;
+  padding-inline: 5px;
+  border-radius: 999px;
+  background: var(--yss-colors-primary-bg);
+  color: var(--yss-color-primary-control-active);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 17px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.workbench-rail .rail-link[aria-current] .rail-badge-wide {
+  background: var(--brand-color-bg-container);
+}
 .custom-dir-dot {
   position: absolute;
   inset-block-start: -1px;
@@ -393,6 +471,10 @@ function restoreMenuFocus(event: Event) {
 }
 @media (forced-colors: active) {
   .workbench-rail { border-inline-end-color: CanvasText; }
+  .rail-badge-compact,
+  .rail-badge-wide {
+    border: 1px solid CanvasText;
+  }
   .rail-link[aria-current], .rail-menu-item[data-highlighted] {
     outline: 2px solid Highlight;
     outline-offset: -2px;

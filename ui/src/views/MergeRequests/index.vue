@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleAlert, ExternalLink, FolderOpen, RefreshCw, Search, X } from '@lucide/vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
@@ -38,8 +39,42 @@ const saving = shallowRef(false)
 const sourcesOpen = shallowRef(false)
 let sourceRequest: AbortController | undefined
 
+const route = useRoute()
+const router = useRouter()
 const activeTab = shallowRef<MergeRequestTab>('open')
-const query = shallowRef<string | number>('')
+const query = shallowRef<string | number>(typeof route.query.q === 'string' ? route.query.q : '')
+let querySyncTimer: ReturnType<typeof setTimeout> | undefined
+onScopeDispose(() => {
+  if (querySyncTimer) clearTimeout(querySyncTimer)
+})
+watch(
+  () => route.query.q,
+  (val) => {
+    const next = typeof val === 'string' ? val : ''
+    if (next.trim() !== String(query.value ?? '').trim()) {
+      query.value = next
+    }
+  },
+)
+watch(
+  query,
+  (val) => {
+    if (querySyncTimer) clearTimeout(querySyncTimer)
+    const next = String(val ?? '').trim()
+    const current = typeof route.query.q === 'string' ? route.query.q.trim() : ''
+    if (next === current) return
+    querySyncTimer = setTimeout(() => {
+      querySyncTimer = undefined
+      const latest = String(query.value ?? '').trim()
+      const currentRouteQ = typeof route.query.q === 'string' ? route.query.q.trim() : ''
+      if (latest === currentRouteQ) return
+      const nextQuery = { ...route.query }
+      if (latest) nextQuery.q = latest
+      else delete nextQuery.q
+      void router.replace({ query: nextQuery })
+    }, 250)
+  },
+)
 const queryValue = computed(() => String(query.value ?? '').trim().toLocaleLowerCase())
 const platform = shallowRef('')
 const repositoryId = shallowRef('')

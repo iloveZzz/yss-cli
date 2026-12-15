@@ -14,6 +14,10 @@ const props = defineProps<{
   readyRefreshing?: boolean
   readyRefreshFailed?: boolean
   projectId?: string
+  embedded?: boolean
+}>()
+const emit = defineEmits<{
+  activeCategory: [id: string, label: string]
 }>()
 const route = useRoute()
 const router = useRouter()
@@ -64,6 +68,13 @@ watch(
   },
   { immediate: true }
 )
+watch(
+  [selected, selectedLabel],
+  ([cat, label]) => {
+    emit('activeCategory', cat, label)
+  },
+  { immediate: true }
+)
 function location(item: ReminderItem, questionId?: string) {
   return {
     path: `/specs/${item.specId}`,
@@ -79,7 +90,7 @@ function location(item: ReminderItem, questionId?: string) {
 </script>
 <template>
   <p class="sr-only" role="status">{{ readyStatus }}</p>
-  <section v-if="!hasReminders" class="home-status" :aria-labelledby="id">
+  <section v-if="!hasReminders && !embedded" class="home-status" :aria-labelledby="id">
     <div class="home-status-row">
       <CircleCheck class="home-status-icon" aria-hidden="true" />
       <div class="home-status-copy">
@@ -91,8 +102,24 @@ function location(item: ReminderItem, questionId?: string) {
       </RouterLink>
     </div>
   </section>
-  <section v-else class="panel home-primary-panel content-attention" :aria-labelledby="id" data-glass-surface>
-    <div class="home-panel-heading">
+  <div v-else-if="!hasReminders && embedded" class="embedded-attention-empty">
+    <Empty class="attention-empty">
+      <EmptyDescription>当前没有待处理的 Spec 内容待办</EmptyDescription>
+    </Empty>
+    <div class="attention-footer embedded-empty-footer">
+      <span class="muted">暂无待决、待回写或待确认规格</span>
+      <RouterLink :to="{ path: '/specs', query: { project: projectId } }" class="home-panel-link">
+        查看 Spec <ArrowRight :size="14" aria-hidden="true" />
+      </RouterLink>
+    </div>
+  </div>
+  <section
+    v-else
+    :class="embedded ? 'content-attention content-attention-embedded' : 'panel home-primary-panel content-attention'"
+    :aria-labelledby="embedded ? undefined : id"
+    :data-glass-surface="embedded ? undefined : ''"
+  >
+    <div v-if="!embedded" class="home-panel-heading">
       <div class="home-panel-title">
         <span class="home-panel-icon"><ListTodo :size="17" aria-hidden="true" /></span>
         <h2 :id="id">需要你处理</h2>
@@ -209,6 +236,19 @@ function location(item: ReminderItem, questionId?: string) {
 </template>
 <style scoped>
 .content-attention { container: attention-panel / inline-size; }
+.content-attention-embedded,
+.embedded-attention-empty {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+.embedded-empty-footer {
+  border-block-start: 1px solid var(--yss-colors-border);
+  padding-inline: var(--home-gutter);
+  font-size: 12px;
+}
 .attention-table {
   flex: 1;
   min-block-size: 0;
@@ -315,5 +355,10 @@ function location(item: ReminderItem, questionId?: string) {
   max-inline-size: 68ch;
   padding-block: 2px 10px;
   line-height: 1.7;
+}
+@media (width < 720px), (pointer: coarse) {
+  .attention-row-link {
+    min-block-size: var(--yss-control-min-height, 44px);
+  }
 }
 </style>

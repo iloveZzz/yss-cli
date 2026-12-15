@@ -44,6 +44,24 @@
         <span id="service-version" hidden></span>
       </section>
 
+      <article class="summary-card ai-overview" aria-labelledby="ai-title">
+        <header class="card-heading">
+          <h2 id="ai-title">AI 协作</h2>
+          <p id="ai-status" class="card-meta">本机实时态</p>
+        </header>
+        <div class="ai-todos" role="group" aria-label="AI 协作概览">
+          <button class="spec-action" type="button" data-action="bots" id="ai-attention-btn" disabled>
+            <span>待处理</span><span id="ai-attention" class="spec-count">—</span>
+          </button>
+          <button class="spec-action" type="button" data-action="bots" id="ai-running-btn" disabled>
+            <span>进行中</span><span id="ai-running" class="spec-count">—</span>
+          </button>
+          <button class="spec-action" type="button" data-action="workbenchHome" id="ai-blocker-btn" disabled>
+            <span>高危阻断</span><span id="ai-blocker" class="spec-count">—</span>
+          </button>
+        </div>
+      </article>
+
       <article class="summary-card spec-overview" aria-labelledby="spec-title" aria-busy="true">
         <header class="card-heading">
           <h2 id="spec-title">Spec 概览</h2>

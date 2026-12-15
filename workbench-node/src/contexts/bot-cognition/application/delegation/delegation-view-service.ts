@@ -21,6 +21,13 @@ import type {
   RestartInterruptNotice,
 } from './delegation-types.js'
 import { atAttempt } from './delegation-types.js'
+import type { ManagedWorktree } from './worktree-records.js'
+
+const WORKTREE_STATUS_RANK: Record<'attention' | 'candidate' | 'running', number> = {
+  attention: 0,
+  candidate: 1,
+  running: 2,
+}
 
 function hideLocalPaths(text: string): string {
   return text.replace(/(?:\/(?:Users|home|private|tmp|var|Volumes|opt|mnt|root|srv|Applications)\/|[A-Za-z]:[\\/])[^\s"'，；。]*/gu, '[本机路径]')
@@ -244,6 +251,104 @@ export class DelegationViewService {
       counts,
       items: visible.slice(offset, offset + limit),
       hasMore: offset + limit < visible.length,
+    }
+  }
+
+  listSummaryTasks(access: DelegationViewAccess): DelegationTreeNodeView[] {
+    const relevant: DelegationTreeNodeView[] = []
+    for (const raw of this.ledger.allTasks()) {
+      const s = this.sanitizeTaskForView(raw, access)
+      if (!s.visible) continue
+      const bucket = computeDelegationFilterBucket(s.task.status)
+      if (bucket !== 'active' && bucket !== 'waiting_human' && bucket !== 'failed_or_interrupted') continue
+      relevant.push({ ...this.decorateTreeNode(s.task, access, s.masked), children: [] })
+    }
+    return relevant
+  }
+
+  summarizeWorktrees(access: DelegationViewAccess, projectId?: string) {
+    const WORKTREE_PROJECT_LIMIT = 2
+    const WORKTREE_GLOBAL_LIMIT = 4
+    const WORKTREE_PREVIEW_LIMIT = 5
+    const rawTrees = this.state.directoryRepo.list('botDelegationWorktree')
+    const restricted = Boolean(access.delegatedBy || access.allowedProjectIds || access.readOnly)
+    const activeWriteTaskIds = new Set<string>(this.state.activeWriteClaims.keys())
+
+    let occupied = 0
+    let candidateCount = 0
+    let attentionCount = 0
+    const items: Array<{
+      id: string
+      taskId: string
+      title: string
+      status: 'running' | 'candidate' | 'attention'
+      projectId: string | null
+      projectName: string | null
+      updatedAt: string
+    }> = []
+
+    for (const row of rawTrees) {
+      if (!row || typeof row !== 'object') continue
+      const tree = row as ManagedWorktree
+      if (typeof tree.removed === 'string' && tree.removed) continue
+      const taskId = typeof tree.taskId === 'string' ? tree.taskId : ''
+      const rawTask = taskId ? this.ledger.getTask(taskId) : null
+      if (!rawTask && restricted) continue
+      let effectiveTask = rawTask
+      if (rawTask) {
+        const sanitized = this.sanitizeTaskForView(rawTask, access)
+        if (!sanitized.visible) continue
+        effectiveTask = sanitized.task
+      }
+      const taskProjectId = effectiveTask?.targetProjectId ?? null
+      if (projectId && taskProjectId !== projectId) continue
+
+      const isRunning = Boolean(rawTask && isDelegationNonTerminal(rawTask.status))
+      const hasApplied = Array.isArray(tree.applied) && tree.applied.length > 0 && !tree.unconfirmed
+      const needsAttention = Boolean(
+        tree.review ||
+        tree.pending ||
+        rawTask?.status === 'unverifiable' ||
+        rawTask?.status === 'failed' ||
+        rawTask?.status === 'interrupted',
+      )
+      const isCandidate = Boolean(!isRunning && !hasApplied && (tree.revision || tree.unconfirmed))
+
+      if (isRunning || (taskId && activeWriteTaskIds.has(taskId))) {
+        occupied += 1
+      }
+      if (needsAttention) attentionCount += 1
+      else if (isCandidate) candidateCount += 1
+
+      if (needsAttention || isCandidate || isRunning) {
+        let status: 'attention' | 'candidate' | 'running' = 'running'
+        if (needsAttention) status = 'attention'
+        else if (isCandidate) status = 'candidate'
+        items.push({
+          id: typeof tree.id === 'string' ? tree.id : taskId,
+          taskId,
+          title: effectiveTask?.title || '受管工作树',
+          status,
+          projectId: taskProjectId,
+          projectName: effectiveTask?.targetProjectName ?? null,
+          updatedAt:
+            (typeof tree.last === 'string' && tree.last) ||
+            effectiveTask?.updatedAt ||
+            new Date(0).toISOString(),
+        })
+      }
+    }
+
+    items.sort((a, b) =>
+      WORKTREE_STATUS_RANK[a.status] - WORKTREE_STATUS_RANK[b.status] || b.updatedAt.localeCompare(a.updatedAt),
+    )
+
+    return {
+      occupied,
+      limit: projectId ? WORKTREE_PROJECT_LIMIT : WORKTREE_GLOBAL_LIMIT,
+      candidateCount,
+      attentionCount,
+      items: items.slice(0, WORKTREE_PREVIEW_LIMIT),
     }
   }
 

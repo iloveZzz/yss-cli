@@ -106,6 +106,34 @@ export class GuiPermissionManager {
     return dto
   }
 
+  getCachedStatusSummary(opts: { redactPaths?: boolean } = {}) {
+    const rawLeases = this.deps.getActiveLeases()
+    const activeLeases = opts.redactPaths
+      ? rawLeases.map(lease => ({
+          leaseKind: lease.leaseKind,
+          holderType: lease.holderType,
+          assistantName: lease.assistantName,
+          waitingApproval: lease.waitingApproval,
+          waitingReason: lease.waitingReason,
+          handoffExpiresAt: lease.handoffExpiresAt,
+          acquiredAt: lease.acquiredAt,
+        }))
+      : rawLeases
+    const cached = this.lastProbeStatus
+    return {
+      probed: Boolean(cached),
+      installed: cached?.installed ?? false,
+      ready: cached?.ready ?? true,
+      permissions: cached?.permissions ?? null,
+      issues: (cached?.issues ?? []).map(issue => ({
+        code: issue.code,
+        severity: issue.severity,
+        message: opts.redactPaths ? '桌面控制权限或组件待核对。' : issue.message,
+      })),
+      activeLeases,
+    }
+  }
+
   async getStatus(opts: { refresh?: boolean; redactPaths?: boolean } = {}): Promise<GuiRuntimeStatusDto> {
     this.syncEmbeddedDescriptorFromHost()
     const defaultMode = readDefaultGuiHostingMode(this.deps.env)

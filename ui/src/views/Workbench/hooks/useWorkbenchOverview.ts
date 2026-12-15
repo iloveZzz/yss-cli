@@ -43,7 +43,11 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
   function matchesObservation() {
     const observed = sourceState.value
     const current = overview.value
-    if (current?.readBasis === 'recorded') return !!observed && !readError.value && current.revision >= observed.revision
+    if (current?.readBasis === 'recorded') {
+      return !!observed && !readError.value &&
+        current.revision >= observed.revision &&
+        (!observed.projectionVersion || current.projectionVersion === observed.projectionVersion)
+    }
     return current && observed && !readError.value && (
       (current.changeSequence ?? 0) > (observed.changeSequence ?? 0) ||
       (current.revision === observed.revision &&

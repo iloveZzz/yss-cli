@@ -1,28 +1,47 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, type LocationQueryRaw } from 'vue-router'
 import {
+  Activity,
   BookOpen,
+  Bookmark,
   Bot,
   CircleDot,
   CornerDownLeft,
   FileText,
   FolderKanban,
+  GitBranch,
   GitPullRequest,
   Hash,
   History,
   LayoutDashboard,
+  MessageSquareText,
   Pin,
   PinOff,
   RefreshCw,
   Search,
   Settings,
+  Sparkles,
   X,
 } from '@lucide/vue'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
-import { getBotCatalog, type BotCatalog } from '@/services/workbench-bots'
+import { encodeWorkQuery, savedSpecQuery } from '@/domains/spec'
+import {
+  getBotCatalog,
+  searchBotRecords,
+  type BotCatalog,
+  type BotSearchHit,
+} from '@/services/workbench-bots'
+import {
+  DELEGATION_STATUS_LABELS,
+  listOverviewDelegations,
+  type DelegationTreeNodeView,
+} from '@/services/workbench-delegation'
+import { listBotMatters, type ChannelMatter } from '@/services/workbench-matters'
+import { listWikiLibraries, type WikiLibraryEntry } from '@/services/workbench-wiki'
 import { isMacPlatform } from '@/services/desktop-window'
-import type { ProjectRecord } from '@/services/workbench-model'
+import type { HomeRunningItem } from '@/services/workbench-home'
+import type { ProjectRecord, SavedView } from '@/services/workbench-model'
 
 interface SpecEntry {
   id: string
@@ -31,9 +50,22 @@ interface SpecEntry {
   status?: string
 }
 
+type PaletteGroup =
+  | '导航'
+  | '运行中'
+  | '收藏视图'
+  | '工程'
+  | '规格'
+  | '知识库'
+  | '助手与频道'
+  | '记忆与对话命中'
+  | '频道事项与委派'
+  | '跨模块搜索'
+  | '快捷操作'
+
 interface PaletteItem {
   id: string
-  group: '导航' | '工程' | '规格' | '助手与频道' | '快捷操作'
+  group: PaletteGroup
   title: string
   subtitle?: string
   keywords: string
@@ -53,12 +85,21 @@ interface PaletteItem {
     | 'channel'
     | 'pin'
     | 'refresh'
+    | 'savedView'
+    | 'running'
+    | 'memory'
+    | 'matter'
+    | 'delegation'
+    | 'search'
   run: () => void
 }
 
 const props = defineProps<{
   projects: readonly ProjectRecord[]
   specs: readonly SpecEntry[]
+  savedViews?: readonly SavedView[]
+  runningItems?: readonly HomeRunningItem[]
+  currentProjectId?: string
   isDesktop: boolean
   alwaysOnTop: boolean
   canRefresh: boolean
@@ -76,29 +117,123 @@ const activeIndex = shallowRef(0)
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
 const listRef = useTemplateRef<HTMLElement>('listRef')
 const botCatalog = shallowRef<BotCatalog | null>(null)
-let botFetchController: AbortController | undefined
+const wikiLibraries = shallowRef<WikiLibraryEntry[]>([])
+const channelMatters = shallowRef<ChannelMatter[]>([])
+const deepSearchHits = shallowRef<BotSearchHit[]>([])
+const delegationHits = shallowRef<DelegationTreeNodeView[]>([])
+const deepSearching = shallowRef(false)
+let openFetchController: AbortController | undefined
+let deepSearchController: AbortController | undefined
+let deepSearchTimer: ReturnType<typeof setTimeout> | undefined
 
 const shortcutHint = isMacPlatform ? '⌘K' : 'Ctrl+K'
 
+const EMPTY_QUERY_GROUP_LIMITS: Record<PaletteGroup, number> = {
+  导航: 9,
+  运行中: 4,
+  收藏视图: 4,
+  工程: 5,
+  规格: 6,
+  知识库: 4,
+  助手与频道: 5,
+  记忆与对话命中: 4,
+  频道事项与委派: 4,
+  跨模块搜索: 4,
+  快捷操作: 4,
+}
+
+const MATTER_STATUS_LABELS: Record<string, string> = {
+  pending: '待启动',
+  running: '进行中',
+  authorization: '待审批',
+  blocked: '阻塞待处理',
+  takenOver: '人工接管',
+  summary: '待汇总',
+  recheck: '待复核',
+  signoff: '待签收',
+  stopping: '停止中',
+  terminated: '已终止',
+  completed: '已完成',
+}
+
 const projectNameMap = computed(() => new Map(props.projects.map(p => [p.id, p.name])))
 
-function go(target: string | { path: string; query?: Record<string, string> }) {
+function go(target: string | { path: string; query?: LocationQueryRaw }) {
   open.value = false
   void router.push(target)
 }
 
-const allItems = computed<PaletteItem[]>(() => {
+function searchHitTypeLabel(hit: BotSearchHit): string {
+  if (hit.experience) return '工作经验'
+  switch (hit.type) {
+    case 'personal_memory':
+      return '个人记忆'
+    case 'project_fact':
+      return '工程事实'
+    case 'delivery_summary':
+      return '交付摘要'
+    case 'episodic_log':
+      return '情景日志'
+    case 'conversation_round':
+      return '对话回合'
+  }
+}
+
+function openSearchHit(hit: BotSearchHit) {
+  if (hit.conversationId) {
+    const q: Record<string, string> = { conversation: hit.conversationId }
+    if (hit.roundId) q.round = hit.roundId
+    go({ path: '/bots', query: q })
+    return
+  }
+  if (hit.deliveryId) {
+    go(`/bots/deliveries/${encodeURIComponent(hit.deliveryId)}`)
+    return
+  }
+  if (hit.specId) {
+    go(`/specs/${encodeURIComponent(hit.specId)}`)
+    return
+  }
+  go('/bots')
+}
+
+const staticItems = computed<PaletteItem[]>(() => {
   const items: PaletteItem[] = [
-    { id: 'nav-workbench', group: '导航', title: '工作台首页', subtitle: '待办、执行与 Spec 推进', keywords: 'workbench home 首页 工作台', icon: 'workbench', run: () => go('/workbench') },
+    { id: 'nav-workbench', group: '导航', title: '工作台首页', subtitle: '统一待办、Spec 推进与运行态', keywords: 'workbench home 首页 工作台', icon: 'workbench', run: () => go('/workbench') },
     { id: 'nav-projects', group: '导航', title: '产品工程', subtitle: '已登记工程与 Home 地图', keywords: 'projects repos 工程 项目', icon: 'projects', run: () => go('/projects') },
-    { id: 'nav-specs', group: '导航', title: '规格管理', subtitle: '全部业务规格与进度', keywords: 'specs 规格 需求', icon: 'specs', run: () => go('/specs') },
+    { id: 'nav-specs', group: '导航', title: '规格管理', subtitle: '全部业务规格、FR/AC 条款与态势问答', keywords: 'specs 规格 需求 clauses portfolio 条款 态势', icon: 'specs', run: () => go('/specs') },
     { id: 'nav-wiki', group: '导航', title: '知识库', subtitle: '工程与产品 Wiki 文档', keywords: 'wiki docs 知识库 文档', icon: 'wiki', run: () => go('/wiki') },
     { id: 'nav-mr', group: '导航', title: 'PR / MR', subtitle: '合并请求列表', keywords: 'merge requests pr mr 合并请求', icon: 'mr', run: () => go('/merge-requests') },
     { id: 'nav-issues', group: '导航', title: 'Issues', subtitle: '问题与工单追踪', keywords: 'issues 工单 缺陷', icon: 'issues', run: () => go('/issues') },
-    { id: 'nav-bots', group: '导航', title: 'Bot 工作区', subtitle: '助手、频道与对话画布', keywords: 'bots assistant agent 助手 频道 机器人', icon: 'bots', run: () => go('/bots') },
-    { id: 'nav-jobs', group: '导航', title: '执行记录', subtitle: '历史运行日志与成果', keywords: 'jobs runs 执行 记录 日志', icon: 'jobs', run: () => go('/jobs') },
-    { id: 'nav-settings', group: '导航', title: '本机设置', subtitle: '诊断、备份恢复与环境配置', keywords: 'settings config 设置 配置', icon: 'settings', run: () => go('/settings') },
+    { id: 'nav-bots', group: '导航', title: 'Bot 工作区', subtitle: '助手、频道、事项与对话画布', keywords: 'bots assistant agent 助手 频道 机器人', icon: 'bots', run: () => go('/bots') },
+    { id: 'nav-jobs', group: '导航', title: '执行记录', subtitle: '后台作业、崩溃安全队列与历史日志', keywords: 'jobs runs queue 执行 记录 日志 队列', icon: 'jobs', run: () => go('/jobs') },
+    { id: 'nav-settings', group: '导航', title: '本机设置', subtitle: '诊断、桌面控制、移动设备与备份恢复', keywords: 'settings config cua mobile 设置 配置', icon: 'settings', run: () => go('/settings') },
   ]
+
+  for (const runItem of (props.runningItems ?? []).slice(0, 8)) {
+    items.push({
+      id: `run-${runItem.id}`,
+      group: '运行中',
+      title: runItem.title,
+      subtitle: [runItem.stateLabel, runItem.projectName, runItem.botName].filter(Boolean).join(' · '),
+      keywords: `${runItem.title} ${runItem.stateLabel} ${runItem.projectName ?? ''} ${runItem.botName ?? ''} running 运行中 job`,
+      icon: 'running',
+      run: () => go(runItem.route),
+    })
+  }
+
+  for (const view of props.savedViews ?? []) {
+    if (view.query.entity !== 'spec') continue
+    items.push({
+      id: `view-${view.id}`,
+      group: '收藏视图',
+      title: view.name,
+      subtitle: 'Spec 收藏筛选视图',
+      keywords: `${view.name} saved view 视图 收藏 筛选`,
+      icon: 'savedView',
+      run: () => go({ path: '/specs', query: encodeWorkQuery(savedSpecQuery(view), view.id) }),
+    })
+  }
 
   for (const project of props.projects) {
     items.push({
@@ -112,7 +247,7 @@ const allItems = computed<PaletteItem[]>(() => {
     })
   }
 
-  for (const spec of props.specs.slice(0, 120)) {
+  for (const spec of props.specs) {
     const projectName = projectNameMap.value.get(spec.projectId) ?? ''
     items.push({
       id: `spec-${spec.id}`,
@@ -122,6 +257,22 @@ const allItems = computed<PaletteItem[]>(() => {
       keywords: `${spec.title} ${projectName} ${spec.id} spec 规格`,
       icon: 'spec',
       run: () => go(`/specs/${encodeURIComponent(spec.id)}`),
+    })
+  }
+
+  for (const lib of wikiLibraries.value) {
+    items.push({
+      id: `wiki-${lib.kind}-${lib.id}`,
+      group: '知识库',
+      title: lib.title,
+      subtitle: lib.kind === 'home' ? '产品 Home 知识库' : '工程知识库',
+      keywords: `${lib.title} ${lib.root} wiki 知识库 文档`,
+      icon: 'wiki',
+      run: () => go(
+        lib.kind === 'home'
+          ? `/projects/homes/${encodeURIComponent(lib.id)}/wiki`
+          : `/wiki/projects/${encodeURIComponent(lib.id)}`,
+      ),
     })
   }
 
@@ -185,13 +336,14 @@ const allItems = computed<PaletteItem[]>(() => {
   return items
 })
 
-const filteredItems = computed(() => {
-  const tokens = query.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
+const filteredItems = computed<PaletteItem[]>(() => {
+  const rawQuery = query.value.trim()
+  const tokens = rawQuery.toLocaleLowerCase().split(/\s+/).filter(Boolean)
   if (!tokens.length) {
     const quick: PaletteItem[] = []
     const byGroup = new Map<string, number>()
-    for (const item of allItems.value) {
-      const limit = item.group === '导航' ? 9 : item.group === '工程' ? 6 : item.group === '助手与频道' ? 6 : item.group === '规格' ? 6 : 4
+    for (const item of staticItems.value) {
+      const limit = EMPTY_QUERY_GROUP_LIMITS[item.group] ?? 4
       const count = byGroup.get(item.group) ?? 0
       if (count >= limit) continue
       byGroup.set(item.group, count + 1)
@@ -199,12 +351,105 @@ const filteredItems = computed(() => {
     }
     return quick
   }
-  return allItems.value
-    .filter(item => {
-      const hay = `${item.title} ${item.subtitle ?? ''} ${item.keywords}`.toLocaleLowerCase()
-      return tokens.every(token => hay.includes(token))
+
+  const localMatches: PaletteItem[] = []
+  const byGroup = new Map<string, number>()
+  for (const item of staticItems.value) {
+    const hay = `${item.title} ${item.subtitle ?? ''} ${item.keywords}`.toLocaleLowerCase()
+    if (!tokens.every(token => hay.includes(token))) continue
+    const limit = item.group === '规格' ? 12 : 6
+    const count = byGroup.get(item.group) ?? 0
+    if (count >= limit) continue
+    byGroup.set(item.group, count + 1)
+    localMatches.push(item)
+  }
+
+  const matterMatches: PaletteItem[] = []
+  for (const matter of channelMatters.value) {
+    const projectName = matter.projectId ? projectNameMap.value.get(matter.projectId) ?? '' : ''
+    const statusLabel = MATTER_STATUS_LABELS[matter.status] ?? matter.status
+    const hay = `${matter.goal} ${matter.nextStep ?? ''} ${projectName} ${statusLabel} ${matter.status}`.toLocaleLowerCase()
+    if (!tokens.every(token => hay.includes(token))) continue
+    matterMatches.push({
+      id: `matter-${matter.id}`,
+      group: '频道事项与委派',
+      title: matter.goal || '频道协作事项',
+      subtitle: [projectName, statusLabel, matter.nextStep].filter(Boolean).join(' · '),
+      keywords: hay,
+      icon: 'matter',
+      run: () => go({ path: '/bots', query: { conversation: matter.conversationId, matter: matter.id } }),
     })
-    .slice(0, 40)
+    if (matterMatches.length >= 6) break
+  }
+
+  const delegationItems: PaletteItem[] = delegationHits.value.slice(0, 6).map(node => ({
+    id: `dlg-${node.task.id}`,
+    group: '频道事项与委派',
+    title: node.task.title,
+    subtitle: [
+      DELEGATION_STATUS_LABELS[node.task.status] ?? node.task.status,
+      node.task.targetProjectName,
+    ].filter(Boolean).join(' · '),
+    keywords: node.task.title,
+    icon: 'delegation',
+    run: () => go(
+      node.canOpenConversation && !node.maskedUnauthorized && node.task.calleeConversationId
+        ? { path: '/bots', query: { conversation: node.task.calleeConversationId } }
+        : { path: '/bots', query: { overviewTab: 'delegations' } },
+    ),
+  }))
+
+  const memoryItems: PaletteItem[] = deepSearchHits.value.slice(0, 8).map(hit => {
+    const pName = hit.projectId ? projectNameMap.value.get(hit.projectId) : undefined
+    const label = searchHitTypeLabel(hit)
+    return {
+      id: `hit-${hit.type}-${hit.id}`,
+      group: '记忆与对话命中',
+      title: hit.title || hit.snippet.slice(0, 48),
+      subtitle: [label, pName, hit.snippet.slice(0, 68)].filter(Boolean).join(' · '),
+      keywords: hit.title,
+      icon: 'memory',
+      run: () => openSearchHit(hit),
+    }
+  })
+
+  const projectParam = props.currentProjectId ? { project: props.currentProjectId } : {}
+  const crossModuleJumps: PaletteItem[] = [
+    {
+      id: 'jump-specs',
+      group: '跨模块搜索',
+      title: `在 Spec 列表搜索「${rawQuery}」`,
+      subtitle: '跳转到规格管理全文筛选',
+      keywords: rawQuery,
+      icon: 'search',
+      run: () => go({ path: '/specs', query: { q: rawQuery, progressBasis: 'effective', ...projectParam } }),
+    },
+    {
+      id: 'jump-mr',
+      group: '跨模块搜索',
+      title: `在 PR / MR 中搜索「${rawQuery}」`,
+      subtitle: '按需打开 PR/MR 页检索（不自动拉远端）',
+      keywords: rawQuery,
+      icon: 'mr',
+      run: () => go({ path: '/merge-requests', query: { q: rawQuery, ...projectParam } }),
+    },
+    {
+      id: 'jump-issues',
+      group: '跨模块搜索',
+      title: `在 Issues 中搜索「${rawQuery}」`,
+      subtitle: '按需打开 Issues 页检索（不自动拉远端）',
+      keywords: rawQuery,
+      icon: 'issues',
+      run: () => go({ path: '/issues', query: { q: rawQuery, ...projectParam } }),
+    },
+  ]
+
+  const remoteMatches = [...memoryItems, ...matterMatches, ...delegationItems].slice(0, 20)
+  return [
+    ...localMatches.slice(0, 32),
+    ...remoteMatches,
+    ...crossModuleJumps,
+  ]
 })
 
 const groupedItems = computed(() => {
@@ -221,21 +466,68 @@ watch(filteredItems, (list) => {
   if (activeIndex.value >= list.length) activeIndex.value = 0
 })
 
+watch(query, (val) => {
+  if (deepSearchTimer) clearTimeout(deepSearchTimer)
+  deepSearchController?.abort()
+  const trimmed = val.trim()
+  if (!open.value || trimmed.length < 2) {
+    deepSearchHits.value = []
+    delegationHits.value = []
+    deepSearching.value = false
+    return
+  }
+  deepSearching.value = true
+  deepSearchTimer = setTimeout(() => {
+    const controller = new AbortController()
+    deepSearchController = controller
+    void Promise.allSettled([
+      searchBotRecords(trimmed, { limit: 8 }, controller.signal),
+      listOverviewDelegations({ q: trimmed, limit: 6 }, controller.signal),
+    ])
+      .then(([botRes, dlgRes]) => {
+        if (controller.signal.aborted) return
+        deepSearchHits.value = botRes.status === 'fulfilled' ? botRes.value.hits : []
+        delegationHits.value = dlgRes.status === 'fulfilled' ? dlgRes.value.items : []
+      })
+      .finally(() => {
+        if (deepSearchController === controller) {
+          deepSearching.value = false
+        }
+      })
+  }, 200)
+})
+
 watch(open, (visible) => {
   if (!visible) {
     query.value = ''
     activeIndex.value = 0
+    deepSearchHits.value = []
+    delegationHits.value = []
+    deepSearching.value = false
+    if (deepSearchTimer) clearTimeout(deepSearchTimer)
+    openFetchController?.abort()
+    deepSearchController?.abort()
     return
   }
   void nextTick(() => {
     inputRef.value?.focus({ preventScroll: true })
   })
-  botFetchController?.abort()
+  openFetchController?.abort()
   const controller = new AbortController()
-  botFetchController = controller
+  openFetchController = controller
   void getBotCatalog(controller.signal)
     .then(data => {
       if (!controller.signal.aborted) botCatalog.value = data
+    })
+    .catch(() => {})
+  void listWikiLibraries(controller.signal)
+    .then(data => {
+      if (!controller.signal.aborted) wikiLibraries.value = data
+    })
+    .catch(() => {})
+  void listBotMatters('', controller.signal)
+    .then(data => {
+      if (!controller.signal.aborted) channelMatters.value = data.matters
     })
     .catch(() => {})
 })
@@ -287,7 +579,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
-  botFetchController?.abort()
+  if (deepSearchTimer) clearTimeout(deepSearchTimer)
+  openFetchController?.abort()
+  deepSearchController?.abort()
 })
 </script>
 
@@ -305,8 +599,10 @@ onBeforeUnmount(() => {
           type="text"
           role="combobox"
           aria-expanded="true"
-          aria-label="搜索工程、规格、助手或页面"
-          placeholder="搜索工程、Spec、Bot 助手或页面…"
+          aria-controls="command-palette-listbox"
+          :aria-activedescendant="filteredItems[activeIndex] ? `command-palette-opt-${activeIndex}` : undefined"
+          aria-label="搜索工程、规格、记忆、事项、知识库或页面"
+          placeholder="搜索工程、Spec、记忆、事项、视图、Wiki…"
           autocomplete="off"
           spellcheck="false"
           class="palette-search-input"
@@ -324,22 +620,29 @@ onBeforeUnmount(() => {
         <kbd class="palette-kbd">Esc</kbd>
       </div>
 
-      <div ref="listRef" v-scroll-edges class="palette-results workbench-scroll scroll-fade-y" role="listbox" aria-label="快捷搜索结果">
-        <template v-if="groupedItems.length">
-          <div v-for="section in groupedItems" :key="section.group" class="palette-group" role="group" :aria-label="section.group">
-            <div class="palette-group-title">{{ section.group }}</div>
-            <button
-              v-for="{ item, index } in section.entries"
-              :key="item.id"
-              type="button"
-              role="option"
-              :data-palette-index="index"
-              :data-active="index === activeIndex || undefined"
-              :aria-selected="index === activeIndex"
-              class="palette-item"
-              @pointermove="activeIndex = index"
-              @click="item.run()"
-            >
+      <div
+        id="command-palette-listbox"
+        ref="listRef"
+        v-scroll-edges
+        class="palette-results workbench-scroll scroll-fade-y"
+        role="listbox"
+        aria-label="快捷搜索结果"
+      >
+        <div v-for="section in groupedItems" :key="section.group" class="palette-group" role="group" :aria-label="section.group">
+          <div class="palette-group-title">{{ section.group }}</div>
+          <button
+            v-for="{ item, index } in section.entries"
+            :id="`command-palette-opt-${index}`"
+            :key="item.id"
+            type="button"
+            role="option"
+            :data-palette-index="index"
+            :data-active="index === activeIndex || undefined"
+            :aria-selected="index === activeIndex"
+            class="palette-item"
+            @pointermove="activeIndex = index"
+            @click="item.run()"
+          >
               <span class="palette-item-icon" aria-hidden="true">
                 <LayoutDashboard v-if="item.icon === 'workbench'" :size="14" />
                 <FolderKanban v-else-if="item.icon === 'projects' || item.icon === 'project'" :size="14" />
@@ -351,6 +654,12 @@ onBeforeUnmount(() => {
                 <Hash v-else-if="item.icon === 'channel'" :size="14" />
                 <History v-else-if="item.icon === 'jobs'" :size="14" />
                 <Settings v-else-if="item.icon === 'settings'" :size="14" />
+                <Bookmark v-else-if="item.icon === 'savedView'" :size="14" />
+                <Activity v-else-if="item.icon === 'running'" :size="14" />
+                <Sparkles v-else-if="item.icon === 'memory'" :size="14" />
+                <MessageSquareText v-else-if="item.icon === 'matter'" :size="14" />
+                <GitBranch v-else-if="item.icon === 'delegation'" :size="14" />
+                <Search v-else-if="item.icon === 'search'" :size="14" />
                 <RefreshCw v-else-if="item.icon === 'refresh'" :size="14" />
                 <PinOff v-else-if="item.icon === 'pin' && alwaysOnTop" :size="14" />
                 <Pin v-else :size="14" />
@@ -360,16 +669,15 @@ onBeforeUnmount(() => {
                 <span v-if="item.subtitle" class="palette-item-sub truncate">{{ item.subtitle }}</span>
               </span>
               <CornerDownLeft v-if="index === activeIndex" :size="13" class="palette-enter-hint" aria-hidden="true" />
-            </button>
-          </div>
-        </template>
-        <p v-else class="palette-empty">未找到匹配「{{ query.trim() }}」的工程、规格或助手</p>
+          </button>
+        </div>
       </div>
 
-      <div class="palette-footer" aria-hidden="true">
-        <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
-        <span><kbd>↵</kbd> 打开</span>
-        <span class="ms-auto">快捷键 <kbd>{{ shortcutHint }}</kbd></span>
+      <div class="palette-footer">
+        <span aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+        <span aria-hidden="true"><kbd>↵</kbd> 打开</span>
+        <span role="status" class="palette-searching-hint">{{ deepSearching ? '正在检索记忆与事项…' : '' }}</span>
+        <span class="ms-auto" aria-hidden="true">快捷键 <kbd>{{ shortcutHint }}</kbd></span>
       </div>
     </DialogContent>
   </Dialog>
@@ -565,6 +873,13 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px;
   white-space: nowrap;
+}
+.palette-searching-hint {
+  color: var(--yss-color-primary-control-active);
+  font-weight: 500;
+}
+.palette-searching-hint:empty {
+  display: none;
 }
 .palette-footer kbd {
   display: inline-flex;

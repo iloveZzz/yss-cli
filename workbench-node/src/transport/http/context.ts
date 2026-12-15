@@ -53,6 +53,7 @@ import type { LocalBotsAdmin } from '../../contexts/bot-cognition/index.js'
 import type { LocalDrafts } from '../../contexts/spec-governance/index.js'
 import type { LocalRunActivities } from '../../kernel/storage/local-run-activities.js'
 import type { SessionInfo } from '../../protocol.js'
+import type { WorkbenchHomeSummaryResponse } from '../../protocol/workbench-home.js'
 import type { CapabilityPolicy } from '../../runtime/capability-policy.js'
 import type { DomainEventBus } from '../../runtime/event-bus.js'
 import type { ScopedVerifierService } from '../../contexts/execution-sandbox/index.js'
@@ -205,7 +206,18 @@ export interface SystemRoutesContext extends SharedHttpContext {
   readonly desktopFlushes: Map<string, { editorId: string, ok: boolean, at: number }>
   sourceState(): SourceStatePayload
   allPendingJobs(): ReturnType<typeof loadJobPreview>
+  homeSummary(
+    projectId: string | undefined,
+    session: SessionView | undefined,
+    fresh?: boolean,
+    options?: HomeSummaryReadOptions,
+  ): WorkbenchHomeSummaryResponse
   refreshProjection(): number
+}
+
+export interface HomeSummaryReadOptions {
+  includeSpecReminders?: boolean
+  includeFacilityAlerts?: boolean
 }
 
 /** Full composite server context owned exclusively by `entrypoints/server.ts` and `RealtimeHub`. */

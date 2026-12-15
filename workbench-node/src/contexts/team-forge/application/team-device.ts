@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { dataDirectory, inside, missing, publishPrivateFile, readLocal } from '../../../kernel/app-paths.js'
@@ -392,6 +392,138 @@ export class TeamDevice {
     if (!cached || cached.value.spec.projectId !== projectId) return null
     if (!permissions.includes('view')) return null
     return cached
+  }
+
+  private localPendingCache?: {
+    directory: string
+    dirMtimeMs: number
+    projectsMtimeMs: number
+    cachedAtMs: number
+    accountId: string | null
+    readAt: string | null
+    projects: ProjectList['items']
+    pendingFull: Array<Pending & { canSubmit: boolean }>
+    items: Array<{
+      specId: string
+      projectId: string
+      operationId: string
+      state: Pending['state']
+      savedAt: string
+      message?: string
+    }>
+  }
+
+  private readLocalCachedBundle() {
+    const client = connection(this.directory, false)
+    if (!client) return null
+    let dirMtimeMs = 0
+    try {
+      dirMtimeMs = statSync(client.directory).mtimeMs
+    } catch {
+      return null
+    }
+    const projectsCachePath = file(client, 'cache', '/projects')
+    let projectsMtimeMs = -1
+    try {
+      projectsMtimeMs = statSync(projectsCachePath).mtimeMs
+    } catch {
+      projectsMtimeMs = -1
+    }
+    const now = performance.now()
+    if (
+      this.localPendingCache
+      && this.localPendingCache.directory === client.directory
+      && this.localPendingCache.dirMtimeMs === dirMtimeMs
+      && this.localPendingCache.projectsMtimeMs === projectsMtimeMs
+      && now - this.localPendingCache.cachedAtMs < 1500
+    ) {
+      return this.localPendingCache
+    }
+    let names: string[]
+    try {
+      names = readdirSync(client.directory)
+    } catch {
+      return null
+    }
+    const cachedProjects = read<Cache<ProjectList>>(projectsCachePath)
+    const allowedMap = cachedProjects
+      ? new Map(cachedProjects.value.items.map(item => [item.id, item]))
+      : null
+    const pendingFull: Array<Pending & { canSubmit: boolean }> = []
+    const items: Array<{
+      specId: string
+      projectId: string
+      operationId: string
+      state: Pending['state']
+      savedAt: string
+      message?: string
+    }> = []
+    for (const name of names) {
+      if (!name.startsWith('pending-') || !name.endsWith('.json')) continue
+      try {
+        const rows = read<Pending[]>(join(client.directory, name))
+        if (!Array.isArray(rows)) continue
+        for (const row of rows) {
+          if (!row) continue
+          const projectId = String(row.action?.projectId ?? '')
+          if (allowedMap && projectId && !allowedMap.has(projectId)) continue
+          if (allowedMap) {
+            pendingFull.push({ ...row, canSubmit: false })
+          }
+          if (row.state === 'accepted') continue
+          items.push({
+            specId: String(row.specId),
+            projectId,
+            operationId: String(row.action?.operationId ?? ''),
+            state: row.state,
+            savedAt: String(row.savedAt ?? ''),
+            ...(row.message ? { message: row.message } : {}),
+          })
+        }
+      } catch {
+        // Ignore unreadable pending entry so home summary never fails closed.
+      }
+    }
+    this.localPendingCache = {
+      directory: client.directory,
+      dirMtimeMs,
+      projectsMtimeMs,
+      cachedAtMs: now,
+      accountId: cachedProjects?.value.accountId ?? null,
+      readAt: cachedProjects?.readAt ?? null,
+      projects: cachedProjects?.value.items ?? [],
+      pendingFull,
+      items,
+    }
+    return this.localPendingCache
+  }
+
+  /** Pure-local cached snapshot for zero-network TeamOverviewContext projection. */
+  listCachedOverviewSnapshot(): {
+    accountId: string
+    readAt: string
+    projects: ProjectList['items']
+    items: Array<Pending & { canSubmit: boolean }>
+  } | null {
+    const bundle = this.readLocalCachedBundle()
+    if (!bundle || !bundle.accountId || !bundle.readAt) return null
+    return {
+      accountId: bundle.accountId,
+      readAt: bundle.readAt,
+      projects: bundle.projects,
+      items: bundle.pendingFull,
+    }
+  }
+
+  listLocalPending(): Array<{
+    specId: string
+    projectId: string
+    operationId: string
+    state: Pending['state']
+    savedAt: string
+    message?: string
+  }> {
+    return this.readLocalCachedBundle()?.items ?? []
   }
 
   async pending(specId: string, projectId: string) {

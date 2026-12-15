@@ -20,6 +20,7 @@ import SpecPortfolioOpenUi, { portfolioHostKey, type PortfolioViewAction } from 
 
 const props = defineProps<{
   projects: Array<{ id: string; name: string }>
+  initialProjectId?: string
   initialQuestion?: string
 }>()
 
@@ -31,10 +32,17 @@ const router = useRouter()
 const api = portfolioAnalysisApi()
 const owner = new AbortController()
 
-const projectId = shallowRef('')
+const projectId = shallowRef(props.initialProjectId ?? '')
 const sourceFilter = shallowRef<'all' | 'local' | 'team'>('all')
 const includeInactive = shallowRef(false)
 const question = shallowRef(props.initialQuestion ?? '')
+watch(
+  () => props.initialProjectId,
+  (val) => {
+    const next = val ?? ''
+    if (next !== projectId.value) projectId.value = next
+  },
+)
 const questionField = ref<InstanceType<typeof Input>>()
 
 const projectSelectOptions = computed<SingleSelectOption[]>(() => [

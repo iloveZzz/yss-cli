@@ -182,6 +182,10 @@ export class GuiControlService {
     return await round.focusBrowser()
   }
 
+  getCachedStatusSummary(opts: { redactPaths?: boolean } = {}) {
+    return this.permissions.getCachedStatusSummary(opts)
+  }
+
   async getStatus(opts: { refresh?: boolean; redactPaths?: boolean } = {}): Promise<GuiRuntimeStatusDto> {
     const st = await this.permissions.getStatus(opts)
     return {

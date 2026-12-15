@@ -258,6 +258,7 @@ function all() {
     v-else-if="specsViewMode === 'portfolio'"
     ref="portfolio-analysis-view"
     :projects="projects"
+    :initial-project-id="typeof route.query.project === 'string' ? route.query.project : undefined"
     :initial-question="typeof route.query.q === 'string' ? route.query.q : undefined"
     @switch-to-clauses="specsViewMode = 'clauses'"
   />

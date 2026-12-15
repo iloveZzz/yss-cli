@@ -6,6 +6,7 @@ import { syncAllActiveProjectSpecs } from '../../../contexts/spec-governance/ind
 import type { EngineeringService } from '../../../kernel/storage/engineering-worker.js'
 import { jobCursor } from '../../../kernel/storage/local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
+import { workbenchHomeSummaryQuery } from '../../../protocol/workbench-home.js'
 import { wireObject } from '../../../protocol/wire.js'
 import type { SystemRoutesContext } from '../context.js'
 
@@ -35,6 +36,11 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
     await ctx.specReads.syncTeam(fresh, signal)
     return ctx.specReads.overview(identifier.optional().parse(request.query.project), fresh)
   }))
+  app.get('/api/workbench/home-summary', (request, response) => {
+    const parsed = workbenchHomeSummaryQuery.parse(request.query)
+    const view = ctx.sessionView(request.get('authorization'))
+    response.json(ctx.homeSummary(parsed.project, view, parsed.fresh === '1'))
+  })
   app.post('/api/workbench/refresh', (request, response) => {
     wireObject({}).parse(request.body ?? {})
     const observation = ctx.refreshProjection()

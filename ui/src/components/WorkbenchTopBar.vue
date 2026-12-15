@@ -13,10 +13,13 @@ import {
   Search,
 } from '@lucide/vue'
 import ControlTooltip from '@/components/ControlTooltip.vue'
+import FacilityHealthPill from '@/components/FacilityHealthPill.vue'
 import ProjectOpenMenu from '@/components/ProjectOpenMenu.vue'
+import WorkbenchSystemReminders from '@/components/WorkbenchSystemReminders.vue'
 import { Button } from '@/components/ui/button'
 import { useWorkbenchHistory } from '@/hooks/useWorkbenchHistory'
 import { useDesktopWindow } from '@/services/desktop-window'
+import type { HomeFacilityAlert, WorkbenchHomeSummary } from '@/services/workbench-home'
 
 export interface TopBarCrumb {
   label: string
@@ -36,6 +39,15 @@ defineProps<{
   currentProjectPath?: string
   isCustomDataDir: boolean
   dataDir?: string
+  facilityAlerts?: readonly HomeFacilityAlert[]
+  homeSummary?: WorkbenchHomeSummary
+  homeSummaryLoading?: boolean
+  homeSummaryError?: string
+  expired?: boolean
+  desktopDraftError?: string
+  changesError?: string
+  refreshReminders: () => Promise<unknown> | void
+  retryDrafts: () => Promise<unknown> | void
 }>()
 
 const emit = defineEmits<{
@@ -167,7 +179,7 @@ function onHeaderDoubleClick(event: MouseEvent) {
           @click="emit('openCommandPalette')"
         >
           <Search :size="13" class="topbar-search-pill-icon" aria-hidden="true" />
-          <span class="topbar-search-pill-text">搜索工程、Spec、助手…</span>
+          <span class="topbar-search-pill-text">搜索工程、Spec、记忆、事项…</span>
           <kbd class="topbar-search-pill-kbd">{{ searchShortcut }}</kbd>
         </button>
       </div>
@@ -175,6 +187,7 @@ function onHeaderDoubleClick(event: MouseEvent) {
 
     <div class="topbar-trailing">
       <template v-if="conversationWorkspace">
+        <FacilityHealthPill v-if="facilityAlerts?.length" :alerts="facilityAlerts" />
         <ControlTooltip :label="`全局搜索 (${searchShortcut})`" side="bottom">
           <Button
             type="button"
@@ -201,6 +214,17 @@ function onHeaderDoubleClick(event: MouseEvent) {
             <span>自定义目录</span>
           </RouterLink>
         </ControlTooltip>
+        <WorkbenchSystemReminders
+          :summary="homeSummary"
+          :loading="Boolean(homeSummaryLoading)"
+          :error="homeSummaryError ?? ''"
+          :expired="expired"
+          :desktop-draft-error="desktopDraftError"
+          :changes-error="changesError"
+          :current-project-name="currentProjectName"
+          :refresh-reminders="refreshReminders"
+          :retry-drafts="retryDrafts"
+        />
         <ControlTooltip v-if="showRefresh" :label="refreshBusy ? '正在刷新…' : '刷新当前页面'" side="bottom">
           <Button
             type="button"
@@ -211,7 +235,7 @@ function onHeaderDoubleClick(event: MouseEvent) {
             aria-label="刷新当前页面"
             @click="emit('refresh')"
           >
-            <RefreshCw :size="14" :class="{ 'animate-spin': refreshBusy }" aria-hidden="true" />
+            <RefreshCw :size="14" :class="{ 'motion-safe:animate-spin': refreshBusy }" aria-hidden="true" />
           </Button>
         </ControlTooltip>
       </template>

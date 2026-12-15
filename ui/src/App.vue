@@ -19,6 +19,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
 import { useGlassHighlight } from '@/hooks/useGlassHighlight'
 import { useWorkbench } from '@/hooks/useWorkbench'
+import { useGlobalWorkbenchHomeSummary } from '@/hooks/useWorkbenchHomeSummary'
 import { provideDshPageActions } from '@/hooks/useDshPageActions'
 import { provideWorkbenchMotion, useWorkbenchWaitMotion } from '@/hooks/useWorkbenchMotion'
 import { provideWorkbenchRefreshAction, provideWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
@@ -41,6 +42,18 @@ const { catalog, catalogLoading, catalogError, refreshCatalog } = useWorkbenchCa
 const route = useRoute()
 const router = useRouter()
 const { homes, selectedHomeId, homeProjectIds, homeLabel, refreshHomes, selectHome } = useWorkbenchHomes()
+const {
+  summary: globalHomeSummary,
+  loading: globalHomeSummaryLoading,
+  error: globalHomeSummaryError,
+  refresh: refreshGlobalHomeSummary,
+} = useGlobalWorkbenchHomeSummary()
+const railBadges = computed(() => ({
+  workbench: globalHomeSummary.value?.shellBadges.workbenchHardBlockers ?? 0,
+  bots: globalHomeSummary.value?.shellBadges.botsAttention ?? 0,
+}))
+const topBarFacilityAlerts = computed(() => globalHomeSummary.value?.facilityAlerts ?? [])
+const savedViews = computed(() => catalog.value?.savedViews ?? [])
 const wikiWorkspace = computed(() => route.name === 'project-wiki' || route.name === 'home-wiki')
 const lightweight = computed(() => route.meta.lightweight === true)
 const specDetail = computed(() => route.meta.specDetail === true)
@@ -172,6 +185,7 @@ let railReportFrame = 0
 let reportedRailWidth: number | undefined
 const resumeRefresh = new AbortController()
 let lastResumeRefresh = -Infinity
+let lastHomeSummaryResume = -Infinity
 const refreshAction = shallowRef<{ type: 'manual' | 'retry' }>()
 const projects = computed(() => {
   if (expired.value) return []
@@ -362,12 +376,20 @@ async function refreshFrom(action: 'manual' | 'retry', event?: MouseEvent) {
   refreshAction.value = owner
   try {
     if (lightweight.value) {
-      if (specDetail.value || route.meta.projectDetail === true) await routeReads.value?.refresh()
-      else await Promise.all([routeReads.value?.refresh(), refreshCatalog(), homeSection.value && route.path !== '/projects' ? refreshHomes() : undefined])
+      if (specDetail.value || route.meta.projectDetail === true) {
+        await Promise.all([routeReads.value?.refresh(), refreshGlobalHomeSummary()])
+      } else {
+        await Promise.all([
+          routeReads.value?.refresh(),
+          refreshCatalog(),
+          isHome.value && !currentProjectId.value ? undefined : refreshGlobalHomeSummary(),
+          homeSection.value && route.path !== '/projects' ? refreshHomes() : undefined,
+        ])
+      }
       return
     }
     if (action === 'manual') {
-      await Promise.all([refresh(), routeReads.value?.refresh()])
+      await Promise.all([refresh(), routeReads.value?.refresh(), refreshGlobalHomeSummary()])
       return
     }
     const recovered = await refresh()
@@ -433,9 +455,14 @@ onBeforeUnmount(() => {
 function onWorkbenchResume() {
   if (document.visibilityState !== 'visible' || expired.value) return
   void checkChanges()
+  const now = performance.now()
+  if (now - lastHomeSummaryResume >= 5_000) {
+    lastHomeSummaryResume = now
+    void refreshGlobalHomeSummary()
+  }
   if (!routeReady.value || (!isHome.value && route.path !== '/specs' && !specDetail.value) ||
-    performance.now() - lastResumeRefresh < 5_000) return
-  lastResumeRefresh = performance.now()
+    now - lastResumeRefresh < 5_000) return
+  lastResumeRefresh = now
   const request = withTimeout(resumeRefresh.signal, 5_000)
   void requestWorkbenchReadRefresh(request.signal)
     .catch(() => { /* The regular background observation also checks external changes. */ })
@@ -490,6 +517,15 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         :current-project-path="currentProject?.rootPath"
         :is-custom-data-dir="isCustomDataDir"
         :data-dir="visibleDataDir"
+        :facility-alerts="topBarFacilityAlerts"
+        :home-summary="globalHomeSummary"
+        :home-summary-loading="globalHomeSummaryLoading"
+        :home-summary-error="globalHomeSummaryError"
+        :expired="expired"
+        :desktop-draft-error="expired ? '' : desktopDraftError"
+        :changes-error="expired ? '' : changesError"
+        :refresh-reminders="refreshGlobalHomeSummary"
+        :retry-drafts="flushDesktopDrafts"
         @toggle-rail="railPreference = !railCollapsed"
         @refresh="refreshCurrentPage"
         @open-command-palette="commandPaletteOpen = true"
@@ -503,6 +539,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         :refresh-disabled="refreshDisabled"
         :terminal-url="terminalOpen"
         :terminal-visible="terminalMode !== 'hidden'"
+        :badges="railBadges"
         @refresh="refreshCurrentPage"
         @toggle-collapse="railPreference = !railCollapsed"
       />
@@ -529,7 +566,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         :aria-hidden="terminalMaximized ? 'true' : undefined"
         tabindex="-1"
       >
-        <Alert v-if="desktopDraftError" variant="destructive" class="notice error" role="alert">
+        <Alert v-if="desktopDraftError && conversationWorkspace" variant="destructive" class="notice error" role="alert">
           <AlertTitle>{{ desktopDraftError }}</AlertTitle>
           <Button type="button" variant="outline" @click="flushDesktopDrafts">重试保存</Button>
         </Alert>
@@ -558,9 +595,6 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
               {{ refreshAction?.type === 'retry' ? '重试中…' : '重试读取' }}
             </Button>
           </div>
-        </Alert>
-        <Alert v-if="!expired && changesError && !conversationWorkspace" class="notice warning" role="status">
-          {{ changesError }}
         </Alert>
         <Alert v-if="!expired && failedRoute" variant="destructive" class="notice error">
           <AlertTitle>页面加载失败</AlertTitle>
@@ -592,6 +626,9 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
       v-model:open="commandPaletteOpen"
       :projects="projects"
       :specs="allSpecs"
+      :saved-views="savedViews"
+      :running-items="globalHomeSummary?.running.items ?? []"
+      :current-project-id="currentProjectId"
       :is-desktop="isDesktopElectron"
       :always-on-top="windowState.alwaysOnTop"
       :can-refresh="!conversationWorkspace && !refreshDisabled"

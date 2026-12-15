@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import TableLoadingOverlay from '@/components/TableLoadingOverlay.vue'
-import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
+import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ChevronLeft, ChevronRight, Clock3, FolderOpen, RefreshCw, Search, TriangleAlert, X } from '@lucide/vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
@@ -27,7 +28,20 @@ const {
 registerWorkbenchRouteReads({ busy, readAt, refresh: refreshSources })
 useDshPageActions(() => [{ id: 'refresh', label: '刷新', disabled: busy.value, run: refreshSources }])
 
-const draft = shallowRef<string | number>('')
+const route = useRoute()
+const router = useRouter()
+const draft = shallowRef<string | number>(typeof route.query.q === 'string' ? route.query.q : '')
+watch(
+  () => route.query.q,
+  (val) => {
+    const next = typeof val === 'string' ? val.trim() : ''
+    if (next !== query.value) {
+      draft.value = next
+      search(next)
+    }
+  },
+  { immediate: true },
+)
 const composing = shallowRef(false)
 const filtersCollapsed = shallowRef(false)
 const activeFilterCount = computed(() => (query.value ? 1 : 0))
@@ -62,10 +76,22 @@ function preventCompositionSubmit(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229 || composing.value) event.preventDefault()
 }
 
+function syncRouteQuery(raw: string) {
+  const trimmed = raw.trim()
+  const current = typeof route.query.q === 'string' ? route.query.q.trim() : ''
+  if (trimmed === current) return
+  const nextQuery = { ...route.query }
+  if (trimmed) nextQuery.q = trimmed
+  else delete nextQuery.q
+  void router.replace({ query: nextQuery })
+}
+
 function submitSearch() {
   if (composing.value) return
   const field = searchField.value?.$el
-  search(field instanceof HTMLInputElement ? field.value : String(draft.value))
+  const value = field instanceof HTMLInputElement ? field.value : String(draft.value)
+  search(value)
+  syncRouteQuery(value)
 }
 
 function focusSearch(preventScroll = false) {
@@ -78,6 +104,7 @@ function focusSearch(preventScroll = false) {
 async function clearSearch() {
   draft.value = ''
   search('')
+  syncRouteQuery('')
   await nextTick()
   focusSearch()
 }

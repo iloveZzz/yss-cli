@@ -8,7 +8,7 @@ const ticketDuration = 45_000
 const viewDuration = 8 * 60 * 60 * 1000
 const limit = 32
 const localGrant = z.object({
-  route: z.string().max(256).regex(/^\/specs(?:\/[0-9a-f]{32})?(?:\?[a-zA-Z0-9=&]+)?$/).optional(),
+  route: z.string().max(256).regex(/^(?:\/specs(?:\/[0-9a-f]{32})?(?:\?[a-zA-Z0-9=&]+)?|\/bots|\/workbench)$/).optional(),
 }).strict()
 const handoff = z.object({ specId: opaqueId, sessionId: z.string().min(1).max(250).nullable().optional() }).strict()
 type Handoff = z.infer<typeof handoff>

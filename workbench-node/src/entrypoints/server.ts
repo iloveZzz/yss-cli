@@ -9,6 +9,7 @@ import express, { type Request, type Response } from 'express'
 import type { AsyncIoProbeOptions } from '../adapters/health/async-io-probe.js'
 import type { AgentRuntimeRegistryOptions } from '../contexts/agent-runtime/index.js'
 import { composeWorkbenchServices } from './composition.js'
+import { HomeSummaryAggregator } from './home-summary.js'
 import { loadJobPreview } from '../kernel/storage/job-preview.js'
 import { missing, publishPrivateFile, readLocal } from '../kernel/app-paths.js'
 import {
@@ -150,6 +151,7 @@ export async function startServer(
   let projection: ReturnType<SpecReadModel['refresh']> | undefined
   let globalJobPreview: { revision: number, value: ReturnType<typeof loadJobPreview> } | undefined
   let lastExternal: { revision: number, version: string } | undefined
+  const homeSummaryAggregator = new HomeSummaryAggregator()
 
   function allPendingJobs() {
     const revision = store.revision()
@@ -253,8 +255,10 @@ export async function startServer(
     activeStream,
     sourceState,
     allPendingJobs,
+    homeSummary: (projectId, view, fresh = false, options) => homeSummaryAggregator.read(ctx, projectId, view, fresh, options),
     refreshProjection: () => {
       projection = specReads.refresh()
+      homeSummaryAggregator.invalidate()
       observation += 1
       bus.emit('directory', { aggregateId: 'projection' })
       return observation

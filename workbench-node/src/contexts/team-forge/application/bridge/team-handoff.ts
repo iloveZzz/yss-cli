@@ -287,3 +287,78 @@ export async function buildTeamOverviewContext(
     roundsBySpecKey,
   }
 }
+
+/**
+ * Pure-local zero-network cached TeamOverviewContext for home summary aggregation.
+ * Respects account & cached project permission isolation (never invokes remote HTTP).
+ */
+export function buildCachedTeamOverviewContext(
+  team: TeamDevice,
+  deliveryPort: TeamBridgeDeliveryPort,
+): TeamOverviewContext {
+  if (!team.configured()) {
+    return {
+      configured: false,
+      accountId: null,
+      freshness: 'unavailable',
+      readAt: null,
+      permissionsByProject: new Map(),
+      pendingByDelivery: new Map(),
+      roundsBySpecKey: new Map(),
+    }
+  }
+  const snap = team.listCachedOverviewSnapshot()
+  if (!snap) {
+    return {
+      configured: true,
+      accountId: null,
+      freshness: 'unavailable',
+      readAt: null,
+      permissionsByProject: new Map(),
+      pendingByDelivery: new Map(),
+      roundsBySpecKey: new Map(),
+    }
+  }
+  const permissionsByProject = new Map<string, Role[]>(
+    snap.projects.map(p => [p.id, p.permissions]),
+  )
+  const pendingByDelivery = new Map<string, Array<Pending & { canSubmit: boolean }>>()
+  for (const item of snap.items) {
+    const key = item.deliveryId || `${item.action.projectId}:${item.specId}:${item.action.roundId}:${item.action.step}`
+    const list = pendingByDelivery.get(key) ?? []
+    list.push(item)
+    pendingByDelivery.set(key, list)
+  }
+  const roundsBySpecKey = new Map<string, { detail: TeamSpecDetailView, freshness: 'online' | 'cached', readAt: string }>()
+  const deliveries = deliveryPort.listDeliveryTaskRows().map(asDeliveryTask)
+  for (const task of deliveries) {
+    const b = task?.teamBinding
+    if (!b || b.mode !== 'teamBound' || !b.projectId || !b.teamSpecId || !b.roundId) continue
+    const perms = permissionsByProject.get(b.projectId)
+    if (!perms) continue
+    if (b.accountId && b.accountId !== snap.accountId) continue
+    const key = `${b.projectId}:${b.teamSpecId}:${b.roundId}`
+    if (roundsBySpecKey.has(key)) continue
+    try {
+      const cached = team.readCachedDetail(b.teamSpecId, b.projectId, perms, b.roundId)
+      if (cached) {
+        roundsBySpecKey.set(key, {
+          detail: cached.value as unknown as TeamSpecDetailView,
+          freshness: 'cached',
+          readAt: cached.readAt,
+        })
+      }
+    } catch {
+      // Ignore unreadable local round cache.
+    }
+  }
+  return {
+    configured: true,
+    accountId: snap.accountId,
+    freshness: 'cached',
+    readAt: snap.readAt,
+    permissionsByProject,
+    pendingByDelivery,
+    roundsBySpecKey,
+  }
+}

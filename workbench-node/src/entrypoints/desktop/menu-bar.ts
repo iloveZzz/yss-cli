@@ -22,7 +22,7 @@ export function menuBarSpecDestination(scope: MenuBarScope, bucket: { count: num
 
 const actions = z.discriminatedUnion('action', [
   z.object({ action: z.literal('specOverview'), scope: menuBarScope }).strict(),
-  z.object({ action: z.enum(['workbench', 'settings', 'exit', 'dismiss']) }).strict(),
+  z.object({ action: z.enum(['workbench', 'workbenchHome', 'bots', 'settings', 'exit', 'dismiss']) }).strict(),
 ])
 export type MenuBarAction = z.infer<typeof actions>
 
@@ -34,7 +34,7 @@ function panelBounds(anchor?: Rectangle): Rectangle {
   const work = display.workArea
   const margin = 8
   const width = Math.max(1, Math.min(392, work.width - 2 * margin))
-  const height = Math.max(1, Math.min(384, work.height - 2 * margin))
+  const height = Math.max(1, Math.min(496, work.height - 2 * margin))
   const clamp = (value: number, min: number, max: number) => Math.round(Math.max(min, Math.min(value, max)))
   const screenBounds = display.bounds
   if (!anchor || !center || center.x < screenBounds.x || center.x >= screenBounds.x + screenBounds.width ||
@@ -84,7 +84,7 @@ export function createMenuBarPanel(assets: string, preload: string, snapshot: (f
 
   function createWindow() {
     const created = new BrowserWindow({
-      title: 'YSS 工作台菜单栏', width: 392, height: 384,
+      title: 'YSS 工作台菜单栏', width: 392, height: 496,
       frame: false, resizable: false, maximizable: false, minimizable: false, fullscreenable: false,
       skipTaskbar: true, alwaysOnTop: true, transparent: true, hasShadow: true,
       type: process.platform === 'darwin' ? 'panel' : undefined,

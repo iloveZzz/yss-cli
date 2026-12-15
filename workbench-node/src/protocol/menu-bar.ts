@@ -16,4 +16,9 @@ export const menuBarOverviewResponse = wireObject({
     status: z.enum(['healthy', 'stalled', 'unverifiable']),
     message: z.string().nullable().optional(),
   }).optional(),
+  ai: wireObject({
+    attentionCount: z.int().nonnegative(),
+    runningCount: z.int().nonnegative(),
+    hardBlockerCount: z.int().nonnegative(),
+  }).optional(),
 })

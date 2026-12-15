@@ -614,13 +614,19 @@ async function menuBarSnapshot(fresh: boolean) {
 }
 
 async function menuBarAction(input: MenuBarAction) {
-  if (input.action === 'specOverview') {
+  if (input.action === 'specOverview' || input.action === 'bots' || input.action === 'workbenchHome') {
     const selected = current
     if (!selected || connecting || quitting) throw new Error('请先核对工作台连接。')
     const session = await reconnectSelected(selected)
-    const result = menuBarOverviewResponse.parse(await call(session, '/api/desktop/overview?fresh=1', undefined, 2500))
+    let destination = '/workbench'
+    if (input.action === 'bots') {
+      destination = '/bots'
+    } else if (input.action === 'specOverview') {
+      const result = menuBarOverviewResponse.parse(await call(session, '/api/desktop/overview?fresh=1', undefined, 2500))
+      destination = menuBarSpecDestination(input.scope, result.specs.buckets[input.scope])
+    }
     if (current !== selected || connecting || quitting) throw new Error('工作台连接已变化，请刷新概览。')
-    await showWindow(session, menuBarSpecDestination(input.scope, result.specs.buckets[input.scope]))
+    await showWindow(session, destination)
     menuBar?.hide()
     hiddenAtLogin = false
     return

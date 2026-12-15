@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Archive, ArchiveRestore, ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitBranch, GitMerge, Inbox, ListTodo, RotateCcw, SlidersHorizontal, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -30,6 +30,7 @@ import BotDelegationOverviewPanel from './BotDelegationOverviewPanel.vue'
 import BotIterationWorkspace from './BotIterationWorkspace.vue'
 import { overviewDestination, type OverviewFilters, type OverviewPosition } from '@/domains/bot'
 
+const route = useRoute()
 const router = useRouter()
 
 const props = defineProps<{
@@ -73,7 +74,24 @@ const emit = defineEmits<{
   resetFilters: []
 }>()
 
-const overviewViewTab = shallowRef<'todo' | 'delegations'>('todo')
+const overviewViewTab = shallowRef<'todo' | 'delegations'>(
+  route.query.overviewTab === 'delegations' ? 'delegations' : 'todo',
+)
+watch(
+  () => route.query.overviewTab,
+  (val) => {
+    overviewViewTab.value = val === 'delegations' ? 'delegations' : 'todo'
+  },
+)
+function selectOverviewTab(tab: 'todo' | 'delegations') {
+  if (tab === overviewViewTab.value) return
+  overviewViewTab.value = tab
+  const nextQuery = { ...route.query }
+  if (tab === 'delegations') nextQuery.overviewTab = 'delegations'
+  else delete nextQuery.overviewTab
+  delete nextQuery.worktrees
+  void router.replace({ query: nextQuery })
+}
 
 const region = useTemplateRef<HTMLElement>('overviewRegion')
 
@@ -479,7 +497,7 @@ defineExpose({ readScroll, focusPosition })
               role="tab"
               :data-active="overviewViewTab === 'todo' || undefined"
               :aria-selected="overviewViewTab === 'todo'"
-              @click="overviewViewTab = 'todo'"
+              @click="selectOverviewTab('todo')"
             >
               总览待办
             </button>
@@ -489,7 +507,7 @@ defineExpose({ readScroll, focusPosition })
               role="tab"
               :data-active="overviewViewTab === 'delegations' || undefined"
               :aria-selected="overviewViewTab === 'delegations'"
-              @click="overviewViewTab = 'delegations'"
+              @click="selectOverviewTab('delegations')"
             >
               <GitBranch :size="12" aria-hidden="true" />
               <span>跨 Bot 委派记录</span>

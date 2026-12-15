@@ -63,12 +63,25 @@ function showSpecOverview(specs) {
   }
 }
 
-function showOverview(projects, mergeRequests) {
+function showOverview(projects, mergeRequests, ai) {
   const projectCounts = validCount(projects?.total) ? projects : null
   const projectsAvailable = showCounts(projectCounts, ['active', 'inactive'], 'project-')
   byId('project-total').textContent = projectsAvailable ? `登记 ${numberFormat.format(projects.total)}` : '暂不可用'
   const linksAvailable = showCounts(mergeRequests, ['github', 'gitlab'], 'merge-')
   byId('merge-status').textContent = linksAvailable ? '本机已关联' : '暂不可用'
+  const aiAvailable = ai && validCount(ai.attentionCount) && validCount(ai.runningCount) && validCount(ai.hardBlockerCount)
+  byId('ai-attention').textContent = aiAvailable ? numberFormat.format(ai.attentionCount) : '—'
+  byId('ai-running').textContent = aiAvailable ? numberFormat.format(ai.runningCount) : '—'
+  byId('ai-blocker').textContent = aiAvailable ? numberFormat.format(ai.hardBlockerCount) : '—'
+  byId('ai-attention-btn').disabled = !aiAvailable
+  byId('ai-running-btn').disabled = !aiAvailable
+  byId('ai-blocker-btn').disabled = !aiAvailable || ai.hardBlockerCount === 0
+  byId('ai-blocker-btn').dataset.urgent = aiAvailable && ai.hardBlockerCount > 0 ? 'true' : 'false'
+  let aiStatusText = '暂不可用'
+  if (aiAvailable) {
+    aiStatusText = ai.hardBlockerCount > 0 ? `${numberFormat.format(ai.hardBlockerCount)} 项高危阻断` : '本机实时态'
+  }
+  byId('ai-status').textContent = aiStatusText
 }
 
 function showSnapshot(snapshot) {
@@ -83,7 +96,7 @@ function showSnapshot(snapshot) {
   version.hidden = !connected || !snapshot.serviceVersion
   version.textContent = version.hidden ? '' : '服务 ' + snapshot.serviceVersion
   showSpecOverview(connected ? snapshot.specs : null)
-  showOverview(connected ? snapshot.projects : null, connected ? snapshot.mergeRequests : null)
+  showOverview(connected ? snapshot.projects : null, connected ? snapshot.mergeRequests : null, connected ? snapshot.ai : null)
   byId('updated').textContent = '更新于 ' + clockFormat.format(new Date())
 }
 
@@ -117,7 +130,7 @@ async function refresh(manual = false) {
     showConnection('unavailable', '暂时无法读取状态', '请刷新重试，或打开桌面设置查看连接。')
     byId('service-version').hidden = true
     showSpecOverview(null)
-    showOverview(null, null)
+    showOverview(null, null, null)
     byId('updated').textContent = '更新失败'
     if (manual) byId('announcement').textContent = '状态更新失败'
   } finally {
@@ -147,15 +160,17 @@ async function runAction(action, scope) {
   } catch (failure) {
     if (action === 'dismiss') {
       error.textContent = '无法关闭菜单栏面板，请点按菜单栏图标。'
-    } else if (action === 'specOverview' && typeof failure === 'string' && failure.trim()) {
+    } else if ((action === 'specOverview' || action === 'bots' || action === 'workbenchHome') && typeof failure === 'string' && failure.trim()) {
       error.textContent = failure
     } else if (action === 'specOverview' && electronPanel) {
       error.textContent = '无法定位当前结果，请刷新概览。'
+    } else if ((action === 'bots' || action === 'workbenchHome') && electronPanel) {
+      error.textContent = '无法打开工作台页面，请检查连接后重试。'
     } else {
       error.textContent = '无法打开窗口，请稍后重试。'
     }
     error.hidden = false
-    if (action === 'specOverview') void refresh()
+    if (action === 'specOverview' || action === 'bots' || action === 'workbenchHome') void refresh()
   } finally {
     if (action !== 'dismiss') {
       opening = false
