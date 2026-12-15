@@ -2,7 +2,7 @@
 
 YSS CLI 是独立的 Rust 工程工具，可安装项目模板、同步技能、生成 Java / Vue 工程、更新自身、离线扫描 Spec，并作为本机工作台及团队服务的命令行客户端。工程命令不需要安装 Node.js 或桌面端。
 
-当前源码版本为 Rust `4.0.0`。内嵌 Bundle 支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain`、`review` 七种 Profile，均可选择 `project` 或 `skills` 安装范围。默认仅发行 macOS ARM64，Windows x86_64 按需构建，已安装程序支持的类型可查 `yss init --help`，发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。
+当前源码版本为 Rust `4.1.0`。内嵌 Bundle 支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain`、`review` 七种 Profile，均可选择 `project` 或 `skills` 安装范围。默认仅发行 macOS ARM64，Windows x86_64 按需构建，已安装程序支持的类型可查 `yss init --help`，发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。
 
 [YSS Desktop](docs/desktop-build.md) 独立安装，随包提供 Node.js、工作台服务和 Vue UI。桌面、浏览器、DSH 插件与 CLI 通过同一个已核验实例访问个人数据。基础工作台独立运行，工程维护按需调用本机兼容的 CLI。
 
@@ -38,6 +38,8 @@ cargo build --locked --release --bin yss
 CLI 构建只读 Rust 源码和模板 Bundle。UI、桌面服务和 [DSH 插件](plugins/dsh-workbench/README.md) 具有独立的构建与更新入口。
 
 ## 近期版本
+
+`4.1.0` 内嵌 Template `5.28.0`，更新已确认范围内的规格维护与研发接续技能。桌面工作台独立构建和安装。
 
 `4.0.0` 内嵌 Template `5.27.0`，从 CLI 移除工作台运行时和旧 Rust 服务。由 3.26.6 升级时，请先阅读[迁移说明](docs/build-install.md#从-3266-切换)。
 
