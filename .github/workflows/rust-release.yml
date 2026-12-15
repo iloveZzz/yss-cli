@@ -13,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: 'macos builds CLI, Desktop and DSH in parallel. Other choices build one artifact.'
+        description: 'macos builds CLI and DSH in parallel. Other choices build one artifact.'
         type: choice
-        options: [macos, cli, desktop, plugin, windows]
+        options: [macos, cli, plugin, windows]
         default: macos
 
 permissions:
@@ -29,9 +29,6 @@ env:
   YSS_TEMPLATE_COMMIT: b79f87f77427310a33f137a032a599cc72fb2009
 
 jobs:
-  desktop:
-    if: github.event_name == 'workflow_dispatch' && (inputs.platform == 'macos' || inputs.platform == 'desktop')
-    uses: ./.github/workflows/desktop-release.yml
   plugin:
     if: github.event_name == 'workflow_dispatch' && (inputs.platform == 'macos' || inputs.platform == 'plugin')
     uses: ./.github/workflows/dsh-plugin.yml

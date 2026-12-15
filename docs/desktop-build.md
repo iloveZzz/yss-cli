@@ -4,7 +4,7 @@
 
 ## 独立构建
 
-优先复用同一提交的 `desktop-release.yml` 或手动并行构建生成的 `yss-desktop-macos-arm64`。核对 SHA256SUMS、签名、版本与目标平台。无需 Cargo 或 Rust CLI。详见[构建与安装](build-install.md)。
+GitHub Actions 不构建可视化桌面端。按下文在本地打包，核对 SHA256SUMS、签名、版本与目标平台。无需 Cargo 或 Rust CLI。详见[构建与安装](build-install.md)。
 
 ## Electron 本地候选
 

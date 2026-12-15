@@ -84,10 +84,9 @@ GitHub 的 main 推送按路径触发独立工作流。按 headSha 查找匹配�
 | 入口 | 构建输入 | 产物 |
 | --- | --- | --- |
 | `rust-release.yml` | Rust、Cargo、工具链、模板固定版本 | `yss-cli-macos-arm64` |
-| `desktop-release.yml` | Vue UI、Node 服务、桌面配置 | `yss-desktop-macos-arm64` |
 | `dsh-plugin.yml` | 插件、共享工具栏类型、图标 | `yss-dsh-plugin` 下 ordinary 和 installation 两种 TGZ |
 
-手动触发 `rust-release.yml` 时 `macos` 并行生成三类产物，`cli`、`desktop` 或 `plugin` 仅构建对应一类。GitLab 网页流水线可指定 `YSS_BUILD=cli|desktop|plugin|windows|all`。Windows 单独手动选择。CI 只构建，正式 CLI 使用 latest，桌面使用独立标签。
+手动触发 `rust-release.yml` 时 `macos` 并行构建 CLI 和 DSH 插件，`cli` 或 `plugin` 仅构建对应一类。GitHub Actions 不构建可视化桌面端。GitLab 网页流水线可指定 `YSS_BUILD=cli|desktop|plugin|windows|all`。Windows 单独手动选择。CI 只构建，正式 CLI 使用 latest，桌面使用独立标签。
 
 仅需 Windows x64 CLI 时手动选择 `windows`，下载 `yss-cli-windows-x64`。仅发布 Mac 的版本不提供 Windows 在线升级包，Windows 用户应继续使用有对应归档的版本。Windows 发行构建为指定 `--target` 的 Cargo build 设置 `RUSTFLAGS=-C target-feature=+crt-static`，静态链接 C 运行库。正式发行使用最终主分支提交的产物，仅为本次实际发布的 CLI 归档提供 SHA256SUMS。
 
