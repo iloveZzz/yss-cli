@@ -260,6 +260,8 @@ export interface StageSummary {
 }
 export interface ProgressSummary {
   sourceKind?: 'team' | 'archive'
+  toSign?: string[]
+  pending?: number
   teamFreshness?: 'online' | 'cached'
   teamReadAt?: string
   remoteIssue?: RemoteRound | null

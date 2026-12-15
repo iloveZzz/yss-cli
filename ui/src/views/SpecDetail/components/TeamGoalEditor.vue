@@ -2,12 +2,14 @@
 import { computed, reactive, useId } from 'vue'
 import { Button } from '@/components/ui/button'
 import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
-import { teamStages, teamTargets, type TeamGoal } from '@/services/workbench-team'
+import { teamStages, teamTargets, type TeamGoal, type TeamHold, type TeamImpact } from '@/services/workbench-team'
 
-const props = defineProps<{ initial: TeamGoal; repositories: string[]; busy: boolean; changing: boolean }>()
-const emit = defineEmits<{ save: [goal: TeamGoal, reason: string]; cancel: [] }>()
+const props = defineProps<{ initial: TeamGoal; repositories: string[]; busy: boolean; changing: boolean; holds?: TeamHold[] }>()
+const emit = defineEmits<{ save: [goal: TeamGoal, reason: string, impact?: TeamImpact, resolveHolds?: string[]]; cancel: [] }>()
 const form = reactive(JSON.parse(JSON.stringify(props.initial)) as TeamGoal)
-const explanation = reactive({ reason: '' })
+const explanation = reactive({ reason: '', resolveHolds: [] as string[] })
+const proofs = reactive<Record<string, { source: string; reason: string; items: string }>>(Object.create(null))
+const splitIds = (text: string) => [...new Set(text.trim().split(/\s+/).filter(Boolean))]
 const id = useId()
 const syntax = '[A-Za-z0-9][A-Za-z0-9_.:\\-]*'
 const targetKindOptions: SingleSelectOption[] = Object.entries(teamTargets).map(([key, label]) => ({ value: key, label }))
@@ -30,8 +32,16 @@ const itemSelectOptions = computed<SingleSelectOption[]>(() =>
 function save() {
   const goal = JSON.parse(JSON.stringify(form)) as TeamGoal
   if (!goal.target.reference) delete goal.target.reference
+  for (const item of goal.items) if (!item.environment) delete item.environment
   for (const step of goal.steps) if (!step.assignee) delete step.assignee
-  emit('save', goal, explanation.reason)
+  const independent = goal.steps.flatMap(({ id }) => {
+    const proof = proofs[id]
+    if (!proof) return []
+    const items = splitIds(proof.items)
+    return [{ step: id, reason: proof.reason, source: proof.source, items: items.length ? items : undefined }]
+  })
+  emit('save', goal, explanation.reason, independent.length ? { independent } : undefined,
+    explanation.resolveHolds.length ? explanation.resolveHolds : undefined)
 }
 </script>
 
@@ -94,12 +104,39 @@ function save() {
           <label class="inline-flex items-center gap-2"><input v-model="step.required" type="checkbox" />必须完成</label>
           <Button v-if="form.steps.length > 1" type="button" variant="ghost" size="sm" @click="form.steps.splice(index, 1)">移除此步骤</Button>
         </div>
+        <label class="grid gap-1 md:col-span-3">依赖的上游步骤
+          <input :value="step.dependsOn?.join(' ')" placeholder="步骤编号，多个用空格分隔" class="team-control"
+            @change="step.dependsOn = splitIds(($event.target as HTMLInputElement).value)" />
+        </label>
+        <template v-if="changing && initial.steps.some(old => old.id === step.id)">
+          <label class="flex items-center gap-2 md:col-span-3">
+            <input type="checkbox" :checked="!!proofs[step.id]"
+              @change="($event.target as HTMLInputElement).checked ? proofs[step.id] = { reason: '', source: '', items: '' } : delete proofs[step.id]" />
+            已核实独立性，可沿用原版依据
+          </label>
+          <template v-if="proofs[step.id]">
+            <label class="grid gap-1">独立范围
+              <input v-model="proofs[step.id]!.items" class="team-control" placeholder="默认整步，或填写条款编号" />
+            </label>
+            <label class="grid gap-1">依赖、候选与权限核对结果
+              <input v-model.trim="proofs[step.id]!.reason" required class="team-control" />
+            </label>
+            <label class="grid gap-1">依据出处
+              <input v-model.trim="proofs[step.id]!.source" required class="team-control" />
+            </label>
+          </template>
+        </template>
       </div>
       <Button type="button" size="sm" variant="outline"
         @click="form.steps.push({ id: '', repository: repositories[0] ?? '', stage: 'implementation', title: '', required: true })">添加步骤</Button>
     </fieldset>
     <fieldset class="space-y-2">
       <legend class="font-medium">验收项</legend>
+      <p class="text-xs text-muted-foreground">体验项保留人工签收。明确可由实测证明的项目可取消人工签收，证明方式不明时先核对。</p>
+      <div v-if="!changing && form.items.length" class="flex flex-wrap items-center gap-2">
+        <Button type="button" variant="outline" size="sm" @click="form.items.forEach(item => item.manual = false)">全部设为客观实测</Button>
+        <span class="text-xs">客观实测 {{ form.items.filter(item => !item.manual).length }} 项 · 人工签收 {{ form.items.filter(item => item.manual).length }} 项</span>
+      </div>
       <div v-for="(item, index) in form.items" :key="index" class="grid gap-2 rounded border p-3 md:grid-cols-3">
         <label class="grid gap-1">条款编号 <input v-model="item.id" required :pattern="syntax" class="team-control" /></label>
         <div class="grid gap-1">
@@ -117,10 +154,13 @@ function save() {
             @update:model-value="value => { item.evidenceKind = value as typeof item.evidenceKind }"
           />
         </div>
+        <label class="grid gap-1 md:col-span-3">适用环境
+          <input v-model.trim="item.environment" class="team-control" placeholder="未单独指定时，沿用交付终点约定的环境" />
+        </label>
         <label class="grid gap-1 md:col-span-3">通过条件 <textarea v-model="item.rule" required rows="2" maxlength="4000" class="team-control" /></label>
         <div class="flex flex-wrap items-center gap-4 md:col-span-3">
           <label class="inline-flex items-center gap-2"><input v-model="item.required" type="checkbox" />必验项</label>
-          <label class="inline-flex items-center gap-2"><input v-model="item.manual" type="checkbox" />人工签收</label>
+          <label class="inline-flex items-center gap-2"><input v-model="item.manual" type="checkbox" :disabled="changing && initial.items.some(old => old.id === item.id && old.manual)" />人工签收</label>
           <label class="inline-flex items-center gap-2"><input v-model="item.originalRequired" type="checkbox" />验收时须读原件</label>
           <Button type="button" variant="ghost" size="sm" @click="form.items.splice(index, 1)">移除此项</Button>
         </div>
@@ -142,7 +182,14 @@ function save() {
       </div>
       <Button type="button" size="sm" variant="outline" @click="form.exclusions.push({ id: '', reason: '', source: '' })">添加排除</Button>
     </fieldset>
-    <label class="flex items-center gap-2"><input v-model="form.autoClose" type="checkbox" />全部条件核实时自动结案</label>
+    <p class="text-xs text-muted-foreground">{{ form.autoClose ? '全部必验、工作和终点均核实且无阻塞后自动结案。' : '本轮沿用原人工结案约定。' }}</p>
+    <fieldset v-if="changing && holds?.length" class="space-y-2">
+      <legend>随本次调整一并解决的待定事项</legend>
+      <label v-for="hold in holds" :key="hold.id" class="flex items-center gap-2">
+        <input v-model="explanation.resolveHolds" type="checkbox" :value="hold.id" />
+        {{ hold.reason }} · {{ hold.source }}
+      </label>
+    </fieldset>
     <label v-if="changing" :for="id + '-reason'" class="grid gap-1">调整理由（必填）
       <textarea :id="id + '-reason'" v-model="explanation.reason" required rows="2" maxlength="4000" class="team-control" />
     </label>

@@ -76,6 +76,10 @@ watch(
   { immediate: true }
 )
 function location(item: ReminderItem, questionId?: string) {
+  if (item.item && item.round) return {
+    path: `/specs/${item.specId}`,
+    query: { return: route.fullPath, tab: 'lifecycle', round: item.round, item: item.item }
+  }
   return {
     path: `/specs/${item.specId}`,
     query: {
@@ -172,6 +176,7 @@ function location(item: ReminderItem, questionId?: string) {
                         <Badge v-if="question.blocking" variant="outline" class="blocking-label">阻塞</Badge>
                       </li>
                     </ul>
+                    <p v-else-if="item.item">{{ item.pending }} 项体验需要你签收</p>
                     <div v-else-if="item.needsReconfirmation">
                       <strong>新版待确认</strong>
                       <p class="muted">
@@ -191,13 +196,13 @@ function location(item: ReminderItem, questionId?: string) {
                   <TableCell class="attention-action">
                     <RouterLink :to="location(item)" class="attention-row-link">
                       {{
-                        selected === 'ready'
+                        selected === 'signoff' ? '逐项签收' : selected === 'ready'
                           ? (item.needsReconfirmation ? '核对新版' : '检查并确认')
                           : selected === 'writeback'
                             ? '核对回写'
                             : '处理事项'
                       }}
-                      <span v-if="selected !== 'ready'">{{ item.count }}</span>
+                      <span v-if="selected !== 'ready' && selected !== 'signoff'">{{ item.count }}</span>
                       <ArrowRight :size="13" aria-hidden="true" />
                     </RouterLink>
                   </TableCell>

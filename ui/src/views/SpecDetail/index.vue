@@ -4,7 +4,7 @@ import { Alert } from '@/components/ui/alert'
 import { Checkbox } from '@/components/ui/checkbox'
 import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Copy } from '@lucide/vue'
+import { Copy, FilePenLine, Layers } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
@@ -16,6 +16,11 @@ import LoadingRegion from '@/components/LoadingRegion.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import ProgressSummary from '@/components/ProgressSummary.vue'
+import SpecAdoption from '@/components/SpecAdoption.vue'
+import { useSpecDiscussion } from '@/hooks/useSpecDiscussion'
+import { nextTeamAction, teamStatus, type TeamRoundSummary } from '@/services/workbench-team'
+import RoundSummaryStrip from './components/RoundSummaryStrip.vue'
+import './components/detail-tabs.css'
 import LifecycleOverview from './components/LifecycleOverview.vue'
 import LifecycleSync from './components/LifecycleSync.vue'
 import TeamLifecyclePanel from './components/TeamLifecyclePanel.vue'
@@ -31,7 +36,6 @@ import {
   stages,
   healthLabels,
   dateLabel,
-  contentStatuses,
   errorMessage,
   type Stage
 } from '@/services/workbench'
@@ -47,7 +51,7 @@ import type { ClauseTargetLink, SpecClausesResponse } from '@/services/workbench
 import { DeliveryPanel } from '@/features/bot-delivery'
 import { ResourceViewer } from '@/features/document-viewer'
 import PagedHistory from './components/PagedHistory.vue'
-import { canPrepareContentConfirmation, contentReminders, materialNeedsReview } from '@/services/workbench-content'
+import { canPrepareContentConfirmation, contentReminders, lifecycleLabel, matchesContentReminder, materialNeedsReview } from '@/services/workbench-content'
 import { isWebLink } from '@/domains/markdown'
 import { readAdoptedSpec } from '@/services/workbench-issue-lifecycle'
 import { dshWorkbenchView, type SourceDocument } from '@/services/workbench'
@@ -83,14 +87,14 @@ async function retryDetail(event: MouseEvent) {
 const stageDirty = shallowRef(false)
 const questionDirty = shallowRef(false)
 const lifecycleDirty = shallowRef(false)
-const teamSummary = shallowRef<{ label: string; revision: number; passed: number; total: number; online: boolean }>()
+const teamSummary = shallowRef<TeamRoundSummary>()
 const waitingForSharedGoal = shallowRef(false)
 const tabs = computed(() => [
   { id: 'overview', label: '规格' },
   { id: 'clauses', label: '规则与验收' },
   { id: 'content', label: '待确认事项' },
   { id: 'lifecycle', label: '生命周期' },
-  ...(progressPilot.value ? [{ id: 'analysis', label: '下一步与依据' }] : []),
+  { id: 'analysis', label: '下一步与依据' },
   { id: 'resources', label: '关联资源' },
   { id: 'development', label: '研发关联' },
   { id: 'delivery', label: 'Bot 工程任务' },
@@ -105,9 +109,17 @@ function pushQuery(patch: Record<string, string | undefined>) {
 }
 const tab = computed({
   get: () =>
-    tabs.value.some((item) => item.id === route.query.tab) ? String(route.query.tab) : 'overview',
-  set: (value) => setQuery({ tab: value === 'overview' ? undefined : value })
+    tabs.value.some((item) => item.id === route.query.tab) ? String(route.query.tab)
+      : route.query.round && route.query.item ? 'lifecycle' : 'overview',
+  set: (value) => setQuery({ tab: value === 'overview' ? undefined : value, draft: undefined, focus: undefined,
+    ...(value === 'overview' ? { round: undefined, item: undefined, team: undefined } : {}) })
 })
+const detailTabs = useTemplateRef<InstanceType<typeof TabsList>>('detail-tabs')
+watch([tab, detailTabs], ([, list]) => {
+  if (!list) return
+  const selected = list.$el.querySelector('[aria-selected=true]')
+  selected?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+}, { flush: 'post' })
 const resourceEdit = shallowRef(false)
 const lifecycleToolsOpen = shallowRef(false)
 const localArchiveOpen = shallowRef(false)
@@ -144,6 +156,12 @@ const {
   showEditor,
   computed(() => stageDirty.value || questionDirty.value || lifecycleDirty.value)
 )
+const { available: discussionAvailable, hasDraft } = useSpecDiscussion(() => spec.value?.record.id)
+const discussionOpen = computed(() => route.query.draft === '1' && tab.value === 'overview')
+function toggleDiscussion() {
+  pushQuery({ tab: undefined, draft: discussionOpen.value ? undefined : '1', round: undefined, item: undefined,
+    team: undefined, focus: undefined, adopted: undefined, locate: undefined, locateSection: undefined })
+}
 const { homes, selectedHomeId, selectHome } = useWorkbenchHomes()
 const specHome = computed(() => {
   const projectId = spec.value?.record.projectId
@@ -164,7 +182,7 @@ const resourceTarget = computed({
 const selectedStage = computed(() =>
   typeof route.query.stage === 'string' && Object.hasOwn(stages, route.query.stage)
     ? (route.query.stage as Stage)
-    : undefined
+    : (Object.keys(stages) as Stage[]).find(key => stages[key] === route.query.stage)
 )
 const stageFocus = shallowRef<{ stage: Stage }>()
 const sourceSection = computed(() =>
@@ -178,7 +196,7 @@ const sourceClauseSection = computed(() =>
 )
 function locateClauseInSource(clauseId: string, sectionHeading: string) {
   pushQuery({
-    tab: undefined,
+    tab: undefined, draft: undefined, team: undefined, round: undefined, item: undefined,
     locate: clauseId,
     locateSection: sectionHeading || undefined,
   })
@@ -196,7 +214,7 @@ function openClauseEvidence(link: ClauseTargetLink) {
   if (link.kind === 'team') {
     pushQuery({
       tab: 'lifecycle',
-      round: link.roundId || undefined,
+      round: link.roundId || undefined, team: '1', stage: undefined,
       item: link.itemId || undefined,
     })
   } else if (link.kind === 'archive') {
@@ -233,7 +251,9 @@ const progress = computed(
 const localLifecycleProgress = computed(() =>
   progress.value?.sourceKind === 'team' ? undefined : progress.value
 )
-const remoteRound = computed(() => typeof route.query.round === 'string' ? route.query.round : undefined)
+const teamRound = computed(() => (route.query.team === '1' || route.query.item || progress.value?.sourceKind === 'team') &&
+  !route.query.issueSource && !route.query.issueNumber && typeof route.query.round === 'string' ? route.query.round : undefined)
+const remoteRound = computed(() => !teamRound.value && typeof route.query.round === 'string' ? route.query.round : undefined)
 const issueSource = computed(() => typeof route.query.issueSource === 'string' ? route.query.issueSource : undefined)
 const issueNumber = computed(() => {
   const value = Number(route.query.issueNumber)
@@ -247,7 +267,7 @@ const historicalRound = computed(() => !!remoteRound.value && progress.value?.re
 const sharedRound = shallowRef<{ summary: RemoteRound; scope: RoundScope | null; outcome: RoundOutcome | null } | null>(null)
 const issueManaged = computed(() => !!(sharedRound.value?.summary ?? progress.value?.remoteIssue))
 watch(() => spec.value?.record.id, () => { sharedRound.value = null })
-const remoteOnly = computed(() => !!sharedRound.value && sharedRound.value.summary.round !== progress.value?.remoteIssue?.round)
+const remoteOnly = computed(() => !teamRound.value && !!sharedRound.value && sharedRound.value.summary.round !== progress.value?.remoteIssue?.round)
 const remoteCanWrite = shallowRef(false)
 const remoteOutcome = shallowRef<RoundOutcome | null>(null)
 
@@ -294,7 +314,7 @@ watch(
   { flush: 'post' }
 )
 const reminders = computed(() => contentReminders(spec.value?.content))
-const activeReminders = computed(() => reminders.value.filter((item) => item.count > 0))
+const activeReminders = computed(() => reminders.value.filter((item) => item.count > 0 && !['writeback', 'research'].includes(item.id)))
 const contentReminderTotal = computed(() =>
   activeReminders.value.filter((item) => item.id !== 'ready').reduce((sum, item) => sum + item.count, 0)
 )
@@ -304,13 +324,30 @@ const contentReminderReady = computed(() =>
 const contentReminderTitle = computed(() =>
   activeReminders.value.map((item) => (item.id === 'ready' ? item.label : `${item.label} ${item.count}`)).join(' · ')
 )
-const showProgressStrip = computed(() =>
-  tab.value !== 'analysis'
-  && tab.value !== 'lifecycle'
-  && !teamSummary.value
-)
+const lifecycleStatus = computed(() => {
+  const current = spec.value
+  const team = teamSummary.value
+  if (team) return team.online ? team.label : '待核实 · 离线缓存'
+  return lifecycleLabel({ progress: progress.value, contentStatus: current?.content.status,
+    status: current?.record.status, hasSourceProblem: current?.sourceHealth !== 'available' })
+})
+const nextAction = computed(() => {
+  const question = spec.value?.content.questions.find(q => matchesContentReminder(q, 'decision') || matchesContentReminder(q, 'overdue'))
+  if (question && (!teamSummary.value || teamSummary.value.canAdopt)) return { label: '核对待定范围', query: { tab: 'content', questionId: question.question.id, category: undefined } }
+  if (teamSummary.value) {
+    const next = nextTeamAction(teamSummary.value)
+    return { label: next.label, query: { tab: 'lifecycle', team: teamRound.value ? '1' : undefined, item: next.item, stage: undefined } }
+  }
+  if (contentReminderReady.value) return { label: '核对采用范围', query: { tab: 'content', category: 'ready' } }
+  const pending = progress.value?.acceptance?.items?.find(row => row.status !== 'passed')
+  if (pending) return { label: '核对 ' + pending.reference, query: { tab: 'clauses', cView: 'ac', clause: pending.reference, cQ: undefined, cBucket: undefined, cFilter: undefined } }
+  return { label: progress.value?.status === 'done' ? '查看本轮结案依据' : '查看本轮进展', query: { tab: 'lifecycle' } }
+})
+function followNext() {
+  pushQuery({ ...nextAction.value.query, draft: undefined })
+}
 const verificationNotice = computed(() => {
-  if (tab.value === 'analysis' || teamSummary.value) return ''
+  if (tab.value === 'analysis' || teamSummary.value || !progress.value) return ''
   if (sourceState.value?.verification !== 'pending' && sourceState.value?.verification !== 'stale') return ''
   return progress.value?.lastVerifiedAt
     ? `正在核对，暂显示上次核实结果（${dateLabel(progress.value.lastVerifiedAt)}）。`
@@ -329,7 +366,7 @@ const back = computed(() =>
 )
 const breadcrumb = computed(() => {
   const origin = router.resolve(back.value)
-  if (origin.path === '/workbench') return { home: back.value, ancestors: [] }
+  if (origin.path === '/workbench') return { home: back.value, ancestors: [{ label: '规格管理', to: '/specs' }] }
   if (origin.name === 'home-wiki') {
     return { ancestors: [{ label: '产品工程', to: '/projects' }, { label: '知识库', to: back.value }] }
   }
@@ -452,10 +489,10 @@ async function openContent(kind: 'questions' | 'confirm' | 'materials') {
 
 function nextSpecAction(current: NonNullable<typeof spec.value>, available: typeof dshActions.value) {
   const { content } = current
-  if (reminders.value.some(item => item.id !== 'ready' && item.count > 0)) {
+  if (contentReminderTotal.value > 0) {
     return { id: 'questions', label: '处理待办', primary: true, focusContent: true, run: () => openContent('questions') }
   }
-  if (canPrepareContentConfirmation(content)) {
+  if (contentReminderReady.value && canPrepareContentConfirmation(content)) {
     return { id: 'confirm', label: '查看范围并确认', primary: true, disabled: saving.value,
       focusContent: true, run: () => openContent('confirm') }
   }
@@ -494,8 +531,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <WorkbenchBreadcrumb ref="detail-heading" :title="spec.record.title" v-bind="breadcrumb" />
             <div class="inline-meta">
               <Badge variant="secondary" class="spec-status-badge">
-                {{ spec.content.needsReconfirmation ? '新版待确认' : contentStatuses[spec.content.status] }}
+                {{ lifecycleStatus }}
               </Badge>
+              <Badge v-if="teamSummary?.review.length" variant="outline">证据待复核</Badge>
+              <Badge v-if="spec.content.hasUnadoptedChanges" variant="outline">有未采用的材料变化</Badge>
               <Button v-if="specHome" type="button" variant="ghost" size="xs" class="spec-home-btn" @click="selectHome(specHome.id)">
                 {{ homeName(specHome) }}<span v-if="selectedHomeId !== specHome.id"> · 进入 Home</span>
               </Button>
@@ -523,7 +562,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <span v-if="copyNotice" role="status" class="copy-path-notice">{{ copyNotice }}</span>
           </p>
         </div>
-        <div v-if="dshWorkbenchView || (!pageActionsInToolbar && draft && (dirty || showEditor))" class="inline-actions">
+        <div v-if="discussionAvailable || dshWorkbenchView || (!pageActionsInToolbar && draft && (dirty || showEditor))" class="inline-actions">
+          <Button v-if="discussionAvailable" variant="outline" size="sm" @click="toggleDiscussion">
+            <FilePenLine :size="15" aria-hidden="true" />{{ discussionOpen ? '返回规格' : hasDraft ? '有新草稿' : '新建草稿' }}
+          </Button>
           <DshSpecActions v-if="dshWorkbenchView" ref="dsh-actions" :key="spec.record.id" :spec-id="spec.record.id"
             :can-continue="canRequestDsh" :actions-in-toolbar="pageActionsInToolbar" />
           <template v-if="!pageActionsInToolbar">
@@ -534,28 +576,18 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </template>
         </div>
       </div>
-      <Button v-if="teamSummary && tab !== 'lifecycle'" size="sm" variant="outline" class="team-summary-pill justify-self-start" @click="tab = 'lifecycle'">
-        团队轮次 · {{ teamSummary.label }} · 必验 {{ teamSummary.passed }}/{{ teamSummary.total }} · 修订 {{ teamSummary.revision }}
-        {{ teamSummary.online ? '' : ' · 离线缓存' }}
-      </Button>
-      <ProgressSummary
-        v-if="showProgressStrip"
-        strip
-        :progress="progress"
-        :target="progress?.goal?.target"
-        :shared="sharedRound"
-        :verification-note="verificationNotice"
-      />
+      <RoundSummaryStrip :team="teamSummary" :progress="progress" :label="lifecycleStatus"
+        :version="spec.content.confirmedVersion?.artifactDigest" :next="nextAction.label" @follow="followNext" />
       <Alert v-if="snapshotError" role="alert" class="notice error">
         {{ snapshotError }}
         <span v-if="progress?.lastVerifiedAt">上次核实 {{ dateLabel(progress.lastVerifiedAt) }}。</span>
         <Button variant="outline" :disabled="snapshotLoading" @click="refresh()">重试</Button>
       </Alert>
-      <p v-else-if="!showProgressStrip && verificationNotice" role="status" class="notice compact-notice">
+      <p v-else-if="verificationNotice" role="status" class="notice compact-notice">
         {{ verificationNotice }}
       </p>
-      <Tabs :model-value="tab" :unmount-on-hide="false" @update:model-value="tab = String($event)">
-        <TabsList v-scroll-edges class="tabs spec-detail-tabs scroll-fade-x" aria-label="Spec 内容" moving-indicator>
+      <Tabs :model-value="tab" activation-mode="manual" :unmount-on-hide="false" @update:model-value="tab = String($event)">
+        <TabsList ref="detail-tabs" v-scroll-edges class="tabs spec-detail-tabs scroll-fade-x" aria-label="Spec 内容">
           <TabsTrigger
             v-for="item in tabs"
             :key="item.id"
@@ -563,6 +595,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :title="item.id === 'content' && contentReminderTitle ? contentReminderTitle : undefined"
           >
             {{ item.label }}
+            <span v-if="item.id === 'lifecycle' && teamSummary?.pending" class="tab-badge tab-badge-ready">待签 {{ teamSummary.pending }}</span>
             <span
               v-if="item.id === 'content' && contentReminderTotal > 0"
               class="tab-badge tabular-nums"
@@ -603,6 +636,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
         </Alert>
         <p v-if="notice" role="status" class="notice">{{ notice }}</p>
         <TabsContent value="overview" as="section">
+          <SpecAdoption v-if="tab === 'overview' && !adopted" :key="spec.record.id" :spec="spec" :read-only="teamSummary && !teamSummary.canAdopt" @adopted="refreshSource" />
+          <template v-if="!discussionOpen || adopted">
           <Alert v-if="!spec.record.active || !sourceReadable || spec.content.metadataError || spec.sourceProblem" class="notice warning">
             <h2 ref="source-diagnostic" tabindex="-1">
               {{ !spec.record.active ? '登记已停用' : spec.sourceProblem?.resourcePath ? '关联资源待处理' : '来源待处理' }}
@@ -624,7 +659,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
             </div>
           </Alert>
           <div v-if="sourceReadable" class="notice source-strip">
-            <span>正文可读</span>
+            <span>正文可读{{ spec.content.hasUnadoptedChanges ? ' · 磁盘材料尚未采用' : '' }}</span>
+            <Button v-if="discussionAvailable && hasDraft" variant="link" size="sm" @click="toggleDiscussion">查看草稿</Button>
+            <Button variant="link" size="sm" @click="tab = 'clauses'">规则与验收</Button>
             <span>文件修改 {{ dateLabel(spec.sourceModifiedAt) }}</span>
           </div>
           <div v-if="spec.resources.length" class="resource-shortcuts">
@@ -663,6 +700,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             @position="setQuery({ section: $event })"
             @clear-clause="setQuery({ locate: undefined, locateSection: undefined })"
           />
+          </template>
         </TabsContent>
         <TabsContent value="clauses" as="section">
           <SpecClausesPanel
@@ -689,6 +727,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :source-path="spec.record.sourcePath"
             :project-root="project?.record.rootPath"
             :content="spec.content"
+            :team="teamSummary"
+            :can-discuss="discussionAvailable"
+            :has-discussion="hasDraft"
+            @discussion="toggleDiscussion"
             :focus-materials="tab === 'content' && route.query.focus === 'materials'"
             :known-fr-ids="knownFrIds"
             :known-ac-ids="knownAcIds"
@@ -698,7 +740,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           />
         </TabsContent>
         <TabsContent value="lifecycle" as="section" class="lifecycle-tab-content">
-          <TeamLifecyclePanel v-if="!remoteOnly" :key="spec.record.id" :local-id="spec.record.id"
+          <TeamLifecyclePanel v-if="!remoteOnly" :key="spec.record.id" :local-id="spec.record.id" :team-round="teamRound" :team-expected="progress?.sourceKind === 'team'"
             @summary="teamSummary = $event" />
 
           <template v-if="historicalRound || remoteOnly">
@@ -721,7 +763,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </template>
 
           <LifecycleOverview
-            v-else-if="(!teamSummary && tab === 'lifecycle') || lifecycleDirty"
+            v-else-if="(!teamRound && !teamSummary && progress?.sourceKind !== 'team' && tab === 'lifecycle') || lifecycleDirty"
             :key="spec.record.id"
             :active="tab === 'lifecycle'"
             :spec-id="spec.record.id"
@@ -740,6 +782,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :initial-stage="selectedStage"
             :stage-focus="stageFocus"
             :confirm-leave="allowLeave"
+            @clear="setQuery({ stage: undefined, focus: undefined })"
             @select="setQuery({ stage: $event, focus: undefined })"
             @focused="stageFocus = undefined"
             @dirty="lifecycleDirty = $event"
@@ -815,6 +858,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                     :initial-stage="selectedStage"
                     :stage-focus="stageFocus"
                     :confirm-leave="allowLeave"
+                    @clear="setQuery({ stage: undefined, focus: undefined })"
                     @select="setQuery({ stage: $event, focus: undefined })"
                     @focused="stageFocus = undefined"
                     @dirty="lifecycleDirty = $event"
@@ -891,8 +935,17 @@ const pageActionsInToolbar = useDshPageActions(() => {
             </CollapsibleContent>
           </Collapsible>
         </TabsContent>
-        <TabsContent v-if="progressPilot && tab === 'analysis'" value="analysis" as="section">
-          <ProgressPilotPanel
+        <TabsContent v-if="tab === 'analysis'" value="analysis" as="section">
+          <div class="team-card mb-3">
+            <h2>下一步与依据</h2>
+            <p>{{ teamSummary?.holds[0]?.reason || teamSummary?.blockers[0] || teamSummary?.scope || progress?.blocker || progress?.summary || spec.content.scope }}</p>
+            <div class="inline-actions">
+              <Button size="sm" @click="followNext">{{ nextAction.label }}</Button>
+              <Button size="sm" variant="outline" @click="setQuery({ tab: 'lifecycle', stage: 'spec', item: undefined })">查看八阶段依据</Button>
+            </div>
+          </div>
+          <ProgressSummary v-if="!teamSummary" strip :progress="progress" :target="progress?.goal?.target" :shared="sharedRound" :verification-note="verificationNotice" />
+          <ProgressPilotPanel v-if="progressPilot"
             :key="spec.record.id"
             source="local"
             :spec-id="spec.record.id"
@@ -943,9 +996,31 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <ExternalLinks v-if="tab === 'development'" :project-id="spec.record.projectId" :spec-id="spec.record.id" />
         </TabsContent>
         <TabsContent v-if="tab === 'delivery'" value="delivery" as="section">
+          <section v-if="teamSummary" class="team-card mb-3" aria-label="本轮影响">
+            <div class="team-card-header">
+              <h3>本轮影响</h3>
+              <Button variant="outline" size="sm" @click="tab = 'lifecycle'">本轮验收</Button>
+            </div>
+            <p v-if="!teamSummary.online">当前显示离线缓存，执行前须重新核对授权和依赖。</p>
+            <p v-for="hold in teamSummary.holds" :key="hold.id">{{ hold.reason }} · {{ hold.source }}</p>
+            <div v-for="step in teamSummary.steps" :key="step.id" class="flex flex-wrap items-center gap-2 border-t pt-2">
+              <strong>{{ step.title }}</strong>
+              <Badge variant="outline">{{ teamStatus[step.state] ?? step.state }}</Badge>
+              <span v-if="!teamSummary.active">原轮任务只供查阅</span>
+              <span v-else-if="['impactPending', 'ownershipPending'].includes(step.state)">暂停相关写入，先核对影响和归属</span>
+              <span v-else-if="step.independentFrom?.length">已核实独立，保留原版本依据</span>
+              <small v-if="step.next">{{ step.next }}</small>
+            </div>
+          </section>
           <DeliveryPanel :spec-id="spec.record.id" />
         </TabsContent>
         <TabsContent value="history" as="section">
+          <div class="inline-actions mb-3">
+            <Button variant="outline" size="sm" @click="setQuery({ tab: 'lifecycle', stage: 'spec', item: undefined })">
+              <Layers :size="15" />查看八阶段依据
+            </Button>
+            <Button v-if="teamSummary" variant="outline" size="sm" @click="tab = 'lifecycle'">查看团队采用与验收记录</Button>
+          </div>
           <PagedHistory
             v-if="tab === 'history'"
             :spec-id="spec.record.id"
@@ -1050,6 +1125,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
   flex-wrap: wrap;
   gap: 4px 8px;
 }
+.source-strip { flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.source-strip button { margin-top: 0; }
 .spec-status-badge {
   height: 20px;
   padding: 0 7px;
@@ -1096,17 +1173,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
   color: #278064;
   font-size: 11.5px;
 }
-.team-summary-pill {
-  margin-bottom: 10px;
-}
 .compact-notice {
   padding: 8px 12px;
   margin-bottom: 10px;
   font-size: 12px;
-}
-.spec-detail-tabs {
-  height: 36px;
-  margin-bottom: 12px;
 }
 .tab-badge {
   display: inline-flex;

@@ -3,12 +3,13 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCap
 import { computed, useId } from 'vue'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
 import { useRoute } from 'vue-router'
-import StatusBadge from './StatusBadge.vue'
+import { Badge } from '@/components/ui/badge'
+import { useDiscussionMarkers } from '@/hooks/useSpecDiscussion'
 import ProgressSummary from './ProgressSummary.vue'
 import TableLoadingOverlay from './TableLoadingOverlay.vue'
-import { dateLabel, stages, contentStatuses, validityLabels } from '@/services/workbench'
+import { dateLabel, contentStatuses, validityLabels } from '@/services/workbench'
 import type { CompactWorkItem } from '@/services/workbench-read'
-import { contentReminders } from '@/services/workbench-content'
+import { contentReminders, lifecycleLabel } from '@/services/workbench-content'
 const props = withDefaults(defineProps<{
   items: CompactWorkItem[]
   caption?: string
@@ -21,6 +22,7 @@ const props = withDefaults(defineProps<{
   bounded: false
 })
 const route = useRoute()
+const drafts = useDiscussionMarkers(() => props.items.map(item => item.specId))
 const id = useId()
 const reminders = contentReminders(undefined).filter((reminder) => reminder.id !== 'ready')
 const rows = computed(() => {
@@ -91,6 +93,8 @@ function review(item: CompactWorkItem) {
             <span v-if="item.sourceProblem?.resourcePath" class="row-sub">{{ item.sourceProblem.resourcePath }}</span>
           </TableHead>
           <TableCell class="item-progress">
+            <Badge variant="secondary">{{ lifecycleLabel(item) }}</Badge>
+            <span v-if="item.progress?.acceptance?.total" class="row-sub">必验 {{ item.progress.acceptance.passed }}/{{ item.progress.acceptance.total }}</span>
             <template v-if="item.progress?.goalVersion">
               <span v-if="item.progress.sourceKind === 'archive'" class="row-sub">历史归档</span>
               <span v-else-if="item.progress.sourceKind === 'team'" class="row-sub">
@@ -98,20 +102,23 @@ function review(item: CompactWorkItem) {
                   ? `团队轮次（离线缓存${item.progress.teamReadAt ? ` · ${dateLabel(item.progress.teamReadAt)}` : ''}）`
                   : '团队轮次' }}
               </span>
-              <StatusBadge :status="item.progress.status" />
-              <span v-if="item.progress.primaryStage !== 'unmarked'" class="row-sub">{{ stages[item.progress.primaryStage] }}</span>
-              <span class="row-sub">进展 {{ validityLabels[item.progress.validity] }}</span>
+              <span v-if="item.progress.status==='blocked'" class="source-warning">有阻塞</span>
+              <span v-if="item.progress.validity !== 'current'" class="row-sub">进展 {{ validityLabels[item.progress.validity] }}</span>
             </template>
             <span v-else class="row-sub" :title="item.verificationReason">
-              {{ item.goalState === 'missing' || (!item.goalState && item.progress) ? '未设置本轮目标' : '待核实' }}
+              {{ item.goalState === 'unverified' ? '进度待核实' : '个人记录' }}
             </span>
           </TableCell>
           <TableCell class="item-content">
+            <RouterLink v-if="drafts.has(item.specId) || item.hasUnadoptedChanges" class="row-sub"
+              :to="detail(item, drafts.has(item.specId) ? { draft: '1' } : { tab: 'content', focus: 'materials' })">
+              <Badge variant="secondary">有新草稿</Badge>
+            </RouterLink>
             <RouterLink
               :to="detail(item, { tab: 'content', category: 'ready', ...((item.needsReconfirmation || item.materialReview) ? { focus: 'materials' } : {}) })"
               :class="item.needsReconfirmation || item.materialReview || item.ledgerIssue ? 'reconfirm-link' : 'content-state'"
             >
-              {{ item.needsReconfirmation ? '新版待确认' : item.materialReview
+              {{ item.needsReconfirmation ? '新版待确认' : item.hasUnadoptedChanges ? '查看采用差异' : item.materialReview
                 ? '材料待核实' : item.ledgerIssue
                   ? '账本待核对' : contentStatuses[item.contentStatus ?? 'unmarked'] }}
             </RouterLink>
@@ -119,14 +126,18 @@ function review(item: CompactWorkItem) {
               <RouterLink
                 v-for="reminder in pending"
                 :key="reminder.id"
-                :to="detail(item, { tab: 'content', category: reminder.id })"
+                :to="detail(item, reminder.id === 'signoff' ? { tab: 'lifecycle', round: item.progress?.roundId ?? '', item: item.progress?.toSign?.[0] ?? '' } : { tab: 'content', category: reminder.id })"
               >
                 {{ reminder.label }} {{ reminder.count }}
               </RouterLink>
             </div>
           </TableCell>
           <TableCell class="item-next">
-            <ProgressSummary :progress="item.progress" :review-to="review(item)" compact />
+            <RouterLink v-if="item.progress?.status === 'done' && item.progress.validity === 'current'"
+              :to="detail(item, { tab: 'lifecycle' })">查看结案依据</RouterLink>
+            <RouterLink v-else-if="item.progress?.toSign?.length" :to="detail(item, { tab: 'lifecycle',
+              round: item.progress.roundId ?? '', item: item.progress.toSign[0] ?? '' })">签收 {{ item.progress.toSign[0] }}</RouterLink>
+            <ProgressSummary v-else :progress="item.progress" :review-to="review(item)" compact />
           </TableCell>
           <TableCell class="item-updated">
             <time :datetime="item.updatedAt">{{ dateLabel(item.updatedAt) }}</time>

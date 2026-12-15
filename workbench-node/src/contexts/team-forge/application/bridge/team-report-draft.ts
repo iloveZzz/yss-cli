@@ -11,8 +11,8 @@ import { inspectCandidateAudit, type DeliveryCandidate } from '../../../executio
 import type { Workbench } from '../../../spec-governance/index.js'
 import { MAX_MANAGED_LOG_BYTES, MAX_MANAGED_PATCH_BYTES, relativizeLogText, scanManagedContent } from '../../../../kernel/security/sanitize.js'
 import { opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
-import { newId, type WorkbenchStore } from '../../../../store.js'
-import type { DeliveryArtifact, ManagedArtifactRef, ReportInput } from '../../domain/team-protocol.js'
+import type { WorkbenchStore } from '../../../../store.js'
+import { fingerprint, type DeliveryArtifact, type ManagedArtifactRef, type ReportInput } from '../../domain/team-protocol.js'
 import type { Pending, StagedArtifactInput, TeamDevice } from '../team-device.js'
 import {
   formatReturnReasonLines,
@@ -53,9 +53,44 @@ export function loadFrozenAndCandidate(
   if (!ref) throw new WorkbenchError('NOT_FOUND', '找不到指定的冻结版本。', 404)
   const snapshot = deliveryPort.findFrozenSnapshot(fid)
   if (!snapshot) throw new WorkbenchError('RECOVERY_REQUIRED', '冻结版本快照记录缺失。', 409)
-  const scope = task.scopes.find(s => s.revision === ref.revision) ?? task.scopes.at(-1)!
+  const scope = task.scopes.find(s => s.revision === ref.revision)
+  if (!scope || snapshot.deliveryId !== task.id || snapshot.version.id !== fid ||
+      snapshot.version.revision !== ref.revision || snapshot.version.digest !== ref.digest) {
+    throw new WorkbenchError('RECOVERY_REQUIRED', '冻结快照与原任务修订不一致。', 409)
+  }
   const candidate = deliveryPort.findDeliveryCandidate(scope.candidateKey)
   return { scope, snapshot, candidate }
+}
+
+function verifyFrozenBinding(task: StoredDeliveryTask, snapshot: StoredFrozenSnapshot): void {
+  const binding = task.teamBinding
+  if (!binding?.bindingId || binding.mode !== 'teamBound' ||
+      ['exitedReadOnly', 'ended', 'draftOffline'].includes(binding.bindingState ?? '') ||
+      ['stopPending', 'canceling', 'canceled', 'passed'].includes(task.status) ||
+      (snapshot.teamBindingId ? snapshot.teamBindingId !== binding.bindingId :
+        !binding.boundAt || snapshot.version.createdAt < binding.boundAt)) {
+    throw new WorkbenchError('CONFLICT', '原作业已停写、结束或重绑，不能用新绑定上报旧候选。', 409)
+  }
+}
+
+/** Also runs when a saved report is retried outside the original Bot screen. */
+export function verifyPendingDelivery(ctx: TeamReportDraftContext, row: Pending, accountId: string): void {
+  if (!row.deliveryId || !row.frozenId) throw new WorkbenchError('CONFLICT', '无法核对原 Bot 报告来源。', 409)
+  const { task } = ctx.delivery.getTaskRecord(row.deliveryId)
+  const { snapshot } = loadFrozenAndCandidate(ctx.deliveryPort, task, row.frozenId)
+  verifyFrozenBinding(task, snapshot)
+  const binding = task.teamBinding!
+  const { action } = row
+  const artifact = action.deliveryArtifact
+  if (binding.accountId !== accountId || binding.teamSpecId !== row.specId || binding.projectId !== action.projectId ||
+      binding.roundId !== action.roundId || binding.stepId !== action.step || binding.goalVersion !== action.goalVersion ||
+      binding.bindingId !== action.bindingId || binding.roundCandidate !== action.candidate ||
+      action.evidence.some(entry => !binding.lockedItemIds?.includes(entry.item)) ||
+      (artifact && (artifact.repository !== binding.repository || artifact.frozenDigest !== snapshot.version.digest ||
+        artifact.baselineHead !== snapshot.baseline || artifact.losslessTreeOid !== snapshot.losslessTreeOid))) {
+    throw new WorkbenchError('CONFLICT', '当前账号、原作业或冻结候选与待上送报告不一致。', 409)
+  }
+  ctx.delivery.readBoundSpec(task)
 }
 
 /**
@@ -216,7 +251,10 @@ export async function previewTeamReportDraft(
     teamRound = null
   }
 
-  const roundItemsMap = new Map((teamRound?.progress.items ?? []).map(item => [item.id, item]))
+  const originalGoal = teamRound?.goal.version === binding.goalVersion ? teamRound.goal :
+    teamRound?.versions?.find(row => row.version === binding.goalVersion)
+  const roundItemsMap = new Map((originalGoal?.value.items ?? []).filter(item => item.step === binding.stepId)
+    .map(item => [item.id, item]))
   const stepItemIds = binding.lockedItemIds?.length ? binding.lockedItemIds : scope.items.map(i => i.id)
   const items: TeamReportDraftPreview['items'] = []
 
@@ -239,16 +277,23 @@ export async function previewTeamReportDraft(
     // Note: if the item requires an original AND has an excluded log / no patch / no external URL, warn explicitly.
     const missingOriginalWarning = originalRequired && attachedDigests.length === 0 && !originalUrl
 
-    // Collect unresolved `fail` report IDs on this AC from team round so new pass report resolves them cleanly (FR-07.1 / AC-09).
-    const unresolvedFails: string[] = []
-    if (latestEv?.input.outcome === 'passed' && roundItem) {
-      const failReports = new Set<string>()
-      for (const row of roundItem.evidence) {
-        if (row.result === 'fail') failReports.add(row.reportId)
-      }
-      unresolvedFails.push(...failReports)
-    }
+    // A new pass cannot silently resolve failures that this repair did not address.
+    const returned = task.returnedOrigin
+    const unresolvedFails = teamRound?.goal.version === binding.goalVersion && latestEv?.input.outcome === 'passed' &&
+      returned && returned.roundId === binding.roundId &&
+      returned.stepId === binding.stepId && returned.itemIds.includes(itemId)
+      ? (teamRound?.progress.items.find(item => item.id === itemId && item.step === binding.stepId)?.evidence ?? [])
+          .filter(entry => entry.result === 'fail' && returned.resolvesReportIds.includes(entry.reportId))
+          .map(entry => entry.reportId)
+      : []
 
+    const decision = teamRound?.decisions.findLast(row => row.input.item === itemId)
+    if (teamRound?.goal.version === binding.goalVersion && latestEv?.input.outcome === 'passed' &&
+        decision?.input.decision === 'return' && returned?.roundId === binding.roundId && returned?.stepId === binding.stepId &&
+        returned?.reasons.some(reason => reason.itemId === itemId && reason.at === decision.at &&
+          reason.actor === decision.actor && reason.reason === decision.input.reason)) {
+      unresolvedFails.push(decision.id)
+    }
     items.push({
       itemId,
       outcome: latestEv ? (latestEv.input.outcome === 'passed' ? 'pass' : 'fail') : 'missing',
@@ -260,6 +305,7 @@ export async function previewTeamReportDraft(
       resolves: unresolvedFails,
       check: latestEv?.input.method || 'Bot 冻结与验证核对',
       observation: latestEv?.input.observation || '尚无当前冻结版本的验证记录',
+      environment: latestEv?.input.environment,
       reference: `frozen:${frozenId}:${snapshot.version.digest.slice(0, 12)}`,
     })
   }
@@ -344,6 +390,7 @@ export async function submitTeamReportDraft(
   }
 
   const { snapshot } = loadFrozenAndCandidate(ctx.deliveryPort, task, frozenId)
+  verifyFrozenBinding(task, snapshot)
   const { preview, patchBytes, logBlobs } = await previewTeamReportDraft(ctx, deliveryId, frozenId, {
     includePatch: input.includePatch,
     excludedLogIds: input.excludedLogIds,
@@ -391,7 +438,6 @@ export async function submitTeamReportDraft(
       }
     : undefined
 
-  const operationId = newId()
   const evidence: ReportInput['evidence'] = preview.items
     .filter(row => row.outcome !== 'missing')
     .map(row => ({
@@ -399,6 +445,7 @@ export async function submitTeamReportDraft(
       kind: row.evidenceKind,
       check: row.check,
       observation: row.observation,
+      ...(row.environment ? { environment: row.environment } : {}),
       result: row.outcome as 'pass' | 'fail',
       reference: row.reference,
       ...(row.originalUrl ? { originalUrl: row.originalUrl } : {}),
@@ -409,7 +456,7 @@ export async function submitTeamReportDraft(
   const summary = input.summary || `Bot 交付 ${task.id} 冻结版本 ${frozenId.slice(0, 8)} 上报（${files.length} 个文件变更）`
   const action: ReportInput = {
     kind: 'report',
-    operationId,
+    operationId: '',
     projectId: binding.projectId,
     roundId: binding.roundId,
     goalVersion: binding.goalVersion,
@@ -436,6 +483,12 @@ export async function submitTeamReportDraft(
       : {}),
   }
 
+  if (ctx.delivery.getTaskRecord(task.id).task.version !== task.version) {
+    throw new WorkbenchError('CONCURRENT_CHANGE', '组装报告期间交付任务已变化，保留原成果并重新核对。', 409)
+  }
+  // Identical retries, including retries after a goal amendment, reconcile the original receipt.
+  const operationId = fingerprint([deliveryId, frozenId, action])
+  action.operationId = operationId
   const saved = await ctx.team.saveReport(binding.teamSpecId, action, staged, {
     deliveryId: task.id,
     frozenId,

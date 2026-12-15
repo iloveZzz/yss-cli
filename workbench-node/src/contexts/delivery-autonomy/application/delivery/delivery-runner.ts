@@ -50,7 +50,7 @@ export async function sendDeliveryRound(
     : undefined
   const task = loadDeliveryTask(ctx, taskId)
   const attempt = task.attempts.find(a => a.requestId === rid)
-  if (!attempt || attempt.withdrawn) {
+  if (!attempt || attempt.withdrawn || (attempt.stopRequested && !attempt.jobId)) {
     throw new WorkbenchError('NOT_FOUND', '找不到或已撤回指定的发轮请求。', 404)
   }
   if (attempt.jobId) return { jobId: attempt.jobId }
@@ -77,12 +77,6 @@ export async function sendDeliveryRound(
       '当前候选工作区存在占用中的 Mandate，禁止并发派发逐轮编辑。',
       409,
     )
-  }
-  if (attempt.input.role === 'implement' && attempt.input.edit && task.teamBinding?.mode === 'teamBound' && ctx.deps?.teamBridge) {
-    const consistency = await ctx.deps.teamBridge.checkTeamConsistency(task, { allowCachedWhenOffline: false, persistDrift: true })
-    if (!consistency.ok) {
-      throw new WorkbenchError('CONFLICT', consistency.reason || '团队目标已漂移或尚未在线建绑，禁止启动写入。', 409)
-    }
   }
 
   const scope = currentScope(task)
@@ -244,10 +238,6 @@ async function executeDeliveryAttempt(
   const scope = task.scopes.find(s => s.revision === attempt.revision) ?? currentScope(task)
   const target = attempt.input.role === 'review' && scope.review ? scope.review : scope.implement
   const candidate = ctx.deliveryRepo.find(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
-  if (attempt.input.role === 'implement' && attempt.input.edit && !candidate) {
-    writeClaim?.release()
-    return
-  }
 
   let editServer: EditServerHandle | undefined
   const privateCwd = join(
@@ -266,6 +256,15 @@ async function executeDeliveryAttempt(
   let observedHostCompacted = false
 
   try {
+    if (task.teamBinding?.mode === 'teamBound') {
+      await verifySpecSourceUnchanged(ctx, task)
+      if (signal.aborted || attempt.stopRequested || task.status !== 'running') {
+        throw new WorkbenchError('CONFLICT', '任务已要求停写，禁止开始执行。', 409)
+      }
+    }
+    if (attempt.input.edit && (!candidate || !existsSync(candidate.worktree))) {
+      throw new WorkbenchError('CONFLICT', '隔离候选已丢失，禁止在原工程写入。', 409)
+    }
     const editRoot =
       attempt.input.role === 'review'
         ? target.checkout.rootPath
@@ -313,6 +312,13 @@ async function executeDeliveryAttempt(
     editServer = await startEditServer({
       root: editRoot,
       readOnly: !attempt.input.edit,
+      beforeWrite: task.teamBinding?.mode !== 'teamBound' ? undefined : async () => {
+        await verifySpecSourceUnchanged(ctx, task)
+        if (signal.aborted || attempt.stopRequested || task.status !== 'running') {
+          throw new WorkbenchError('CONFLICT', '原任务已停写。', 409)
+        }
+        verifyTargetStillValid(ctx, target, true)
+      },
       // FR-08.2 / CM-Q10: CONTEXT.md & docs/project-facts.md writable ONLY when explicitly listed in allowedPaths inside isolated candidate worktree.
       allowRepoFactWrite: relPath => attempt.input.edit && allowRepoFactFn(relPath, allowedPaths),
       allowedPath: skillPathAllowed,

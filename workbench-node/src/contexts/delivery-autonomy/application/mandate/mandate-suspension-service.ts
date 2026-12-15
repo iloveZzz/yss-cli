@@ -145,18 +145,6 @@ export async function resolveMandateSuspension(
   // Checkpoint #3: Fail-Closed capability check before recovery (FR-08.3 / AC-15).
   await assertCapabilitiesReady(ctx, '挂起恢复前')
 
-  const { task: resumeTask } = ctx.delivery.getTaskRecord(mandate.deliveryId)
-  if (ctx.deps.teamBridge && resumeTask.teamBinding?.mode === 'teamBound') {
-    const teamCheck = await ctx.deps.teamBridge.checkTeamConsistency(resumeTask, { allowCachedWhenOffline: false, persistDrift: true })
-    if (!teamCheck.ok) {
-      throw new WorkbenchError(
-        'CONFLICT',
-        teamCheck.reason || '团队目标或 specDigest 已变更，严禁原地续跑；若仅目标微调且 specDigest 未变请先执行重绑，否则仅可退出保留本机只读或取消任务。',
-        409,
-      )
-    }
-  }
-
   if (cycle.rollbackLocked) {
     throw new WorkbenchError('CONFLICT', '上次验证源码副作用自动回滚失败，请人工清污并退出回归手工后再处理。', 409)
   }
@@ -183,8 +171,8 @@ export async function resolveMandateSuspension(
     cycle.externalModificationDetected = false
   }
 
-  // Spec adopted new version -> strictly forbid renewing old task (FR-02.3 / AC-14)!
-  await ctx.delivery.verifySpecUnchanged(task.id)
+  // Recheck original materials and accepted team continuity before resuming.
+  await ctx.delivery.verifySpecUnchanged(task.id, cmd.action === 'answer_question' ? mandate : undefined)
   await verifyPinnedCheckout(mandate.implement.checkout)
 
   if (cmd.action === 'answer_question') {
@@ -338,7 +326,13 @@ export async function resolveMandateSuspension(
     throw new WorkbenchError('INVALID_INPUT', '原活跃自驱时长预算已耗尽，签发新修订续跑须至少追加 1000ms 活跃时长。')
   }
   const nextMaxActiveMs = Math.min(WORKBENCH_BUDGET_CEILINGS.maxActiveDurationMs, rawNextActiveMs)
-  const nextMaxTokens = cmd.maxTokens === undefined ? (mandate.budget.maxTokens ?? null) : cmd.maxTokens
+  const remainingTokens = task.teamBinding?.mode === 'teamBound' && mandate.budget.maxTokens != null
+    ? mandate.budget.maxTokens - (cycle.tokensReported ?? 0)
+    : mandate.budget.maxTokens ?? null
+  const nextMaxTokens = cmd.maxTokens === undefined ? remainingTokens : cmd.maxTokens
+  if (nextMaxTokens !== null && nextMaxTokens <= 0) {
+    throw new WorkbenchError('INVALID_INPUT', '原委托的 Token 额度已耗尽，不能按原额度继续。')
+  }
 
   const nextId = newId()
   const nextRevNo = mandate.revisionNo + 1
@@ -350,6 +344,7 @@ export async function resolveMandateSuspension(
     : { files: [], securityState: 'clean' as const }
   const nextMandate: StoredMandate = {
     ...mandate,
+    ...(task.teamBinding?.bindingId && { teamBindingId: task.teamBinding.bindingId }),
     id: nextId,
     revisionNo: nextRevNo,
     parentMandateId: mandate.id,

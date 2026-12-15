@@ -40,6 +40,7 @@ import {
   loadDeliveryTask,
   resolveDeliverySource,
   resolveDeliveryTarget,
+  verifySpecSourceUnchanged,
   type DeliveryRuntimeContext,
 } from './delivery-helpers.js'
 
@@ -175,7 +176,7 @@ export async function createDeliveryTask(ctx: DeliveryRuntimeContext, id: string
   if (resolved.source.version !== parsed.specVersion) {
     throw new WorkbenchError('CONCURRENT_CHANGE', 'Spec 版本已更新，请刷新后重建交付任务。', 409)
   }
-  const items = filterScopeItems(resolved.items, parsed.draft.items)
+  const items = filterScopeItems(resolved.items, parsed.draft.items, parsed.teamBinding?.mode)
   const implement = await resolveDeliveryTarget(ctx, parsed.draft.implement, String(resolved.spec.projectId), 'implement')
   ctx.deps?.assertProjectNotLockedByRecovery?.(ctx.store, implement.projectId)
   const review = parsed.draft.review
@@ -196,7 +197,7 @@ export async function createDeliveryTask(ctx: DeliveryRuntimeContext, id: string
         specId: parsed.specId,
         specDigest,
         implementProjectId: parsed.draft.implement.projectId,
-        selectedItems: parsed.draft.items,
+        selectedItems: items.map(item => item.id),
         input: parsed.teamBinding,
       })
     }
@@ -257,7 +258,7 @@ export async function createHandoffDeliveryTask(
   if (resolved.source.version !== params.specVersion) {
     throw new WorkbenchError('CONCURRENT_CHANGE', 'Spec 版本已更新，请刷新后重试跨成员接力。', 409)
   }
-  const items = filterScopeItems(resolved.items, params.draft.items)
+  const items = filterScopeItems(resolved.items, params.draft.items, params.teamBinding.mode)
   const implement = await resolveDeliveryTarget(ctx, params.draft.implement, String(resolved.spec.projectId), 'implement')
   const now = new Date().toISOString()
   const task: StoredDeliveryTask = {
@@ -307,7 +308,14 @@ export async function reviseDeliveryTask(
     throw new WorkbenchError('CONFLICT', '当前交付存在占用中的 Mandate，禁止修改交付范围。', 409)
   }
   const resolved = await resolveDeliverySource(ctx, task.source.specId)
-  const items = filterScopeItems(resolved.items, draft.items)
+  const items = filterScopeItems(resolved.items, draft.items, task.teamBinding?.mode)
+  if (task.teamBinding?.mode === 'teamBound') {
+    const locked = new Set(task.teamBinding.lockedItemIds)
+    if (task.source.version !== resolved.source.version || draft.implement.projectId !== currentScope(task).implement.projectId ||
+        locked.size !== items.length || items.some(item => !locked.has(item.id))) {
+      throw new WorkbenchError('CONFLICT', '不能把已绑定任务改为其他版本、工程或验收范围，请按新版范围另行接续。', 409)
+    }
+  }
   const implement = await resolveDeliveryTarget(ctx, draft.implement, String(resolved.spec.projectId), 'implement')
   const review = draft.review
     ? await resolveDeliveryTarget(ctx, draft.review, String(resolved.spec.projectId), 'review')
@@ -348,6 +356,7 @@ export async function prepareDeliveryWorkspace(ctx: DeliveryRuntimeContext, task
   ctx.preparingWorkspaces.add(scope.candidateKey)
   let candidate: DeliveryCandidate | undefined
   try {
+    if (task.teamBinding?.mode === 'teamBound') await verifySpecSourceUnchanged(ctx, task)
     candidate = await prepareCandidateWorktree({
       dataDir: ctx.store.directory,
       deliveryId: task.id,

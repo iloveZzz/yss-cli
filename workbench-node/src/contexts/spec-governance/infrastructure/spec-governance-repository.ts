@@ -1,3 +1,5 @@
+import { discussion } from './spec-discussion.js'
+import { specIncrement } from './spec-increment.js'
 import type { z } from 'zod'
 import { receiptHistory } from '../../../kernel/storage/history.js'
 import {
@@ -36,7 +38,7 @@ const WIKI_READER_LAYOUT_ID = 'wikiReaderLayout'
 
 /**
  * Single-writer repository & application facade for `spec-governance`
- * (8 business core tables + 27 extension record kinds).
+ * (8 business core tables + 28 extension record kinds).
  */
 export class SpecGovernanceRepository {
   constructor(
@@ -129,6 +131,14 @@ export class SpecGovernanceRepository {
 
   specCheckout(specId: string) {
     return specCheckout(this.workbench, specId)
+  }
+
+  discussion(specId: string, identity: string, input?: unknown) {
+    return discussion(this.workbench, specId, identity, input)
+  }
+
+  specIncrement(specId: string, identity: string, input: unknown) {
+    return specIncrement(this.workbench, specId, identity, input)
   }
 
   specEdit(body: unknown) {

@@ -56,7 +56,7 @@ export type CatalogSpec = Pick<
 
 export type CompactProgress = Pick<
   ProgressSummary,
-  'sourceKind' | 'teamFreshness' | 'teamReadAt' | 'goalVersion' | 'primaryStage' | 'status' | 'validity' | 'attention' | 'summary' | 'blocker' |
+  'sourceKind' | 'roundId' | 'toSign' | 'pending' | 'teamFreshness' | 'teamReadAt' | 'goalVersion' | 'primaryStage' | 'status' | 'validity' | 'attention' | 'summary' | 'blocker' |
   'nextAction' | 'lastVerifiedAt' | 'evidenceDigest' | 'hasOverride' | 'materialReview' | 'activeStages' | 'remoteIssue' |
   'acceptance' | 'completion' | 'targetedReviews'
 > & {
@@ -74,6 +74,7 @@ export function withSavedContentConfirmation(item: CompactWorkItem): CompactWork
   return {
     ...item,
     contentStatus: 'confirmed',
+    hasUnadoptedChanges: false,
     needsReconfirmation: false,
     reminderCounts: { ...item.reminderCounts, ready: 0 }
   }
@@ -83,6 +84,9 @@ export type WorkbenchJob = Pick<JobRecord, 'id' | 'title' | 'roots' | 'status' |
 export type WorkbenchJobs = Group<WorkbenchJob> & { version: string }
 
 export interface ReminderItem {
+  round?: string
+  item?: string
+  pending?: number
   specId: string
   title: string
   sourcePath: string
@@ -104,7 +108,7 @@ export interface WorkbenchOverview extends ProjectionState {
   nextReviewAt?: string | null
   projectCount: number
   activeSpecCount: number
-  groups: Record<'attention' | 'blocked' | 'doing' | 'source', Group<CompactWorkItem>>
+  groups: Record<'attention' | 'blocked' | 'doing' | 'exploring' | 'completed' | 'source', Group<CompactWorkItem>>
   reminders: Record<string, Group<ReminderItem> & { specTotal: number }>
   recent: SpecRecord[]
   activity: ChangeEvent[]

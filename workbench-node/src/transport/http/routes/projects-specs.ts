@@ -1,3 +1,4 @@
+import { registerDiscussionRoutes } from './spec-discussion.js'
 import { checkProjectAccess } from '../project-access.js'
 import type { Express, Request, Response } from 'express'
 import { z } from 'zod'
@@ -56,6 +57,7 @@ function sendArtifact(response: Response, file: CapturedFile): void {
 }
 
 export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContext, previews: PrototypePreview): void {
+  const checkBusinessAuthority = registerDiscussionRoutes(app, ctx)
   app.post('/api/register', (request, response) => {
     const result = ctx.workbench.register(request.body)
     response.json(result)
@@ -200,7 +202,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
     const verificationReason = row?.item.verificationReason
     const effectiveProgress = row?.progress
     const effective = {
-      status: effectiveProgress?.status ?? 'unmarked',
+      status: row?.effectiveStatus ?? 'unmarked',
       primaryStage: effectiveProgress?.primaryStage ?? 'unmarked',
       activeStages: effectiveProgress?.activeStages ?? [],
       source: effectiveProgress?.sourceKind ?? null,
@@ -209,6 +211,9 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
       goalState,
       ...(verificationReason ? { verificationReason } : {}),
       goalVersion: effectiveProgress?.goalVersion ?? null,
+      roundId: effectiveProgress?.roundId,
+      toSign: effectiveProgress?.toSign,
+      pending: effectiveProgress?.pending,
       nextAction: effectiveProgress?.nextAction ?? '',
       blocker: effectiveProgress?.blocker ?? '',
       ...(effectiveProgress?.acceptance ? { acceptance: effectiveProgress.acceptance } : {}),
@@ -283,6 +288,12 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
         status: view.content.status,
         scope: view.content.scope,
         canConfirm: view.content.canConfirm,
+        canDecide: row?.canDecide,
+        hasUnadoptedChanges: view.content.hasUnadoptedChanges,
+        adopted: view.content.confirmedVersion ? {
+          scope: String(view.content.confirmedVersion.scope),
+          artifactDigest: String(view.content.confirmedVersion.artifactDigest),
+        } : undefined,
         blockers: view.content.blockers,
         metadataError: view.content.metadataError,
         artifactDigest: view.content.artifactDigest,
@@ -292,7 +303,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
         ledger: view.content.ledger,
       },
       effective: {
-        status: effectiveProgress?.status ?? 'unmarked',
+        status: row?.effectiveStatus ?? 'unmarked',
         primaryStage: effectiveProgress?.primaryStage ?? 'unmarked',
         activeStages: effectiveProgress?.activeStages ?? [],
         source: effectiveProgress?.sourceKind ?? null,
@@ -301,6 +312,9 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
         goalState,
         verificationReason: row?.item.verificationReason,
         goalVersion: effectiveProgress?.goalVersion ?? null,
+        roundId: effectiveProgress?.roundId,
+        toSign: effectiveProgress?.toSign,
+        pending: effectiveProgress?.pending,
         nextAction: effectiveProgress?.nextAction ?? '',
         blocker: effectiveProgress?.blocker ?? '',
       },
@@ -343,7 +357,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
       goalState,
       ...(row?.item.verificationReason ? { verificationReason: row.item.verificationReason } : {}),
       effective: {
-        status: effectiveProgress?.status ?? 'unmarked',
+        status: row?.effectiveStatus ?? 'unmarked',
         primaryStage: effectiveProgress?.primaryStage ?? 'unmarked',
         activeStages: effectiveProgress?.activeStages ?? [],
         source: effectiveProgress?.sourceKind ?? null,
@@ -352,6 +366,9 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
         goalState,
         ...(row?.item.verificationReason ? { verificationReason: row.item.verificationReason } : {}),
         goalVersion: effectiveProgress?.goalVersion ?? null,
+        roundId: effectiveProgress?.roundId,
+        toSign: effectiveProgress?.toSign,
+        pending: effectiveProgress?.pending,
         nextAction: effectiveProgress?.nextAction ?? '',
         blocker: effectiveProgress?.blocker ?? '',
         ...(effectiveProgress?.acceptance ? { acceptance: effectiveProgress.acceptance } : {}),
@@ -523,6 +540,8 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
       const spec = ctx.workbench.spec(identifier.parse(action.specId))
       const prior = ctx.jobLedger.requestReceipt(identifier.parse(request.body.requestId))
       await checkProjectAccess(ctx, request, String(spec.projectId), prior.requestDigest ? 'read' : 'write')
+      if (!prior.requestDigest && (action.kind === 'confirmContent' || action.kind === 'respondQuestion'))
+        await checkBusinessAuthority(request, action.specId, signal)
     }
     const result = ctx.workbench.command(request.body)
     const actionKind = (request.body as { action?: { kind?: unknown } } | undefined)?.action?.kind

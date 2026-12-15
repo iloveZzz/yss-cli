@@ -131,6 +131,19 @@ export function pilotDelivery(ctx: PilotServerContext, view: PilotSessionView, l
       const pin = row(task.source.lifecycle)
       const shared = row(task.teamBinding)
       if (shared.mode === 'teamBound' && (!team?.account || shared.accountId !== team.account || shared.projectId !== team.project)) continue
+      // Keep the original task visible. Its evidence and local commands never move to the new version.
+      const original = team?.continuations.get(str(shared.bindingId))
+      if (original && !selected && shared.mode === 'teamBound' && shared.bindingState === 'bound' &&
+        shared.teamSpecId === basis.original && shared.roundId === basis.round && shared.accountId === original.actor &&
+        shared.stepId === original.step && shared.goalVersion === original.goalVersion && shared.roundCandidate === original.candidate &&
+        shared.specDigest === original.specDigest && task.source.version === original.specDigest) {
+        const delivery = ctx.delivery.get(task.id, task.source.specId, entry)
+        const project = str(shared.repository)
+        const link = action('查看原版本任务', [task.id, original.id], pilotPath('local', task.source.specId), taskQuery(delivery))
+        access.observations.set(link.id, taskKey({ task: delivery, project, scope, specId: task.source.specId }))
+        state.push({ project, label: original.step, state: '独立步骤 · 原版本 ' + original.goalVersion, link })
+        continue
+      }
       const explicitScope = team ? shared.mode === 'teamBound' && shared.teamSpecId === basis.original &&
         shared.roundId === basis.round && shared.goalVersion === basis.target && shared.specDigest === basis.adopted &&
         basis.candidate.includes(str(shared.roundCandidate)) && team.bindings.has(str(shared.bindingId)) &&
@@ -174,7 +187,7 @@ export function pilotDelivery(ctx: PilotServerContext, view: PilotSessionView, l
   const selection = selectable[0]
   if (!selection) {
     if (uncertain) return fallbackState('任务归属或候选待核对')
-    if (localId && items.some(item => item.state !== 'passed')) return fallbackState('本轮暂无已核对的可接续任务')
+    if (localId && !state.length && items.some(item => item.state !== 'passed')) return fallbackState('本轮暂无已核对的可接续任务')
     return { facts, ...access }
   }
   const { task, project, scope, specId, dispatchRequestId } = selection

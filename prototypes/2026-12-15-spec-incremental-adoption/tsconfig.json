@@ -1,0 +1,74 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2024",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "skipLibCheck": true,
+    "lib": [
+      "ES2024",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "types": [
+      "vite/client",
+      "node"
+    ],
+    "paths": {
+      "@/services/workbench-agent": [
+        "./src/offline.ts"
+      ],
+      "@/lib/renderMermaid": [
+        "./src/offline.ts"
+      ],
+      "@/services/workbench-session-info": [
+        "./src/offline.ts"
+      ],
+      "@/services/workbench-model": [
+        "./src/offline.ts"
+      ],
+      "@/services/workbench-engineering": [
+        "./src/offline.ts"
+      ],
+      "@/services/workbench-home": [
+        "./src/offline.ts"
+      ],
+      "@/services/workbench": [
+        "./src/offline.ts"
+      ],
+      "@/services/desktop-window": [
+        "./src/offline.ts"
+      ],
+      "@/hooks/useWorkbenchHomes": [
+        "./src/offline.ts"
+      ],
+      "@/hooks/useWorkbench": [
+        "./src/offline.ts"
+      ],
+      "@/lib/project-icons": [
+        "./src/offline.ts"
+      ],
+      "@/router": [
+        "./src/offline.ts"
+      ],
+      "@/components/WorkbenchSystemReminders.vue": [
+        "./src/DemoControls.vue"
+      ],
+      "@/components/ProjectOpenMenu.vue": [
+        "./src/OpenProject.vue"
+      ],
+      "@/components/FacilityHealthPill.vue": [
+        "./src/OfflineOnly.vue"
+      ],
+      "@/*": [
+        "../../ui/src/*"
+      ]
+    },
+    "resolveJsonModule": true
+  },
+  "include": [
+    "src/*.ts",
+    "src/*.vue",
+    "vite.config.ts"
+  ]
+}

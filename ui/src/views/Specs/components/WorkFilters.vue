@@ -107,6 +107,7 @@ const groups = computed(() => [
     label: '内容待办',
     options: [
       { value: 'decision', label: '待你决定' },
+      { value: 'signoff', label: '待签收' },
       { value: 'research', label: '待补充' },
       { value: 'overdue', label: '需要复查' },
       { value: 'writeback', label: '待回写' },

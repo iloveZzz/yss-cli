@@ -78,6 +78,8 @@ const definitions: { id: keyof WorkbenchOverview['groups']; label: string; query
   { id: 'attention', label: '进展提醒', query: { attention: 'any', progressBasis: 'effective', showClosed: 'true' } },
   { id: 'blocked', label: '需要解除阻塞', query: { status: 'blocked', progressBasis: 'effective' } },
   { id: 'doing', label: '进行中', query: { status: 'doing', progressBasis: 'effective' } },
+  { id: 'exploring', label: '探索中', query: { status: 'todo', progressBasis: 'effective' } },
+  { id: 'completed', label: '已完成', query: { status: 'done', progressBasis: 'effective', showClosed: 'true' } },
   { id: 'source', label: '来源异常', query: { sourceProblems: 'true', progressBasis: 'effective', showClosed: 'true' } }
 ]
 const groups = computed(() => {
@@ -756,6 +758,7 @@ function selectFocus(value: string | number) {
     flex: 1 1 0;
     grid-template-columns: minmax(0, 1fr);
     grid-auto-rows: auto;
+    align-content: start;
     gap: var(--home-gap);
     min-block-size: 0;
   }
@@ -772,6 +775,12 @@ function selectFocus(value: string | number) {
   .home-datasets:has(> .home-overview .home-layout) > .home-overview :deep(.home-primary-panel) {
     block-size: max(var(--home-panel-min), 46dvh);
     min-block-size: 0;
+  }
+  .home-datasets:has(> .home-inbox > .home-status) {
+    grid-template-rows: auto minmax(var(--home-panel-min), 1fr);
+  }
+  .home-datasets:has(> .home-inbox > .home-status) > .home-overview :deep(.home-primary-panel) {
+    block-size: 100%;
   }
   .home-layout {
     flex: 1;

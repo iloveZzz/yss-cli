@@ -11,7 +11,7 @@ import {
   type StoredMandateCycle,
   type StoredQueueItem,
 } from '../../delivery-autonomy/index.js'
-import type { StoredTriageBinding, StoredTriageItem, TeamOverviewContext } from '../../team-forge/index.js'
+import { bindingBlocker, type StoredTriageBinding, type StoredTriageItem, type TeamOverviewContext } from '../../team-forge/index.js'
 import {
   asObject,
   asString,
@@ -310,7 +310,8 @@ export function projectEngineeringItems(
       const stepItems = teamRound?.progress.items.filter(item => item.step === teamStepId) ?? []
       const returnedItems = stepItems.filter(item => item.state === 'returned')
       const ownReports = teamRound?.reports.filter(r =>
-        r.input.step === teamStepId && r.actor === teamContext.accountId && r.attribution === 'current') ?? []
+        r.input.step === teamStepId && r.actor === teamContext.accountId &&
+        (r.attribution === 'current' || (r.attribution === 'late' && r.reusable === true))) ?? []
       const latestOwnReport = ownReports.at(-1)
       const latestReportInvalidated = Boolean(
         latestOwnReport && (latestOwnReport.invalidated
@@ -321,6 +322,17 @@ export function projectEngineeringItems(
       const requiredStepItems = stepItems.filter(item => item.required)
       const requiredPassedCount = requiredStepItems.filter(item => item.passed).length
 
+      const hasManual = stepItems.some(item => item.manual)
+      const blocker = teamBinding.bindingState === 'exitedReadOnly' ? '已退出团队任务，当前仅保留原成果。'
+        : !canReport ? '当前账号已失去上报权限，不能继续原任务。'
+          : !teamRound ? '当前团队轮次无法读取，恢复连接后核对原任务。'
+            : teamBinding.bindingId && teamBinding.goalVersion && teamBinding.roundCandidate && teamBinding.accountId
+              ? bindingBlocker(teamRound, {
+                bindingId: teamBinding.bindingId, step: teamStepId, goalVersion: teamBinding.goalVersion,
+                candidate: teamBinding.roundCandidate, specDigest: teamBinding.specDigest,
+              }, teamBinding.accountId, teamContext.delegatedBy)
+              : '原作业尚未取得有效的团队绑定，请联网核对。'
+
       if (unknownPending) {
         add({
           id: `delivery:${task.id}:team:unknown:${unknownPending.action.operationId}`,
@@ -330,20 +342,6 @@ export function projectEngineeringItems(
           context: `步骤 ${teamStepId} · ${revisionLabel}`,
           updatedAt: unknownPending.savedAt, sortTime: unknownPending.savedAt,
           actionLabel: '核对上报回执', target: { ...teamTargetBase, view: 'task' },
-        })
-      } else if (actionablePending) {
-        const reason = !canReport
-          ? '当前账号已失去 report 权限，本地草稿仅可只读查阅或放弃，不可提交。'
-          : actionablePending.state === 'review'
-            ? (actionablePending.message || '团队版本漂移、原件复检失败或权限变更，待核对处置。')
-            : '已落盘离线待提交队列，连网后可核对并提交。'
-        add({
-          id: `delivery:${task.id}:team:pending:${actionablePending.action.operationId}`,
-          section: 'attention', stateCode: 'team_report_pending', stateLabel: '待上送团队轮次',
-          tone: 'attention', teamSync, description: `${reason}${syncSuffix}`,
-          context: `步骤 ${teamStepId} · ${revisionLabel}`,
-          updatedAt: actionablePending.savedAt, sortTime: actionablePending.savedAt,
-          actionLabel: canReport ? '核对并上送' : '只读查看草稿', target: { ...teamTargetBase, view: 'task' },
         })
       } else if (teamRound && !teamRound.active) {
         const cancelled = teamRound.outcomes.at(-1)?.kind === 'cancelled'
@@ -356,6 +354,29 @@ export function projectEngineeringItems(
           updatedAt: teamRound.outcomes.at(-1)?.at || task.updatedAt,
           sortTime: teamRound.outcomes.at(-1)?.at || task.updatedAt,
           actionLabel: '只读回看', target: { ...teamTargetBase, view: entry === 'dsh' ? 'task' : 'team' },
+        })
+      } else if (blocker) {
+        const readOnly = teamBinding.bindingState === 'exitedReadOnly' || !canReport
+        add({
+          id: `delivery:${task.id}:team:paused:${teamStepId}`,
+          section: readOnly ? 'recent' : 'attention', stateCode: 'team_paused',
+          stateLabel: readOnly ? '原任务只读' : '团队步骤暂停',
+          tone: readOnly ? 'neutral' : 'attention', teamSync, description: blocker + syncSuffix,
+          context: `步骤 ${teamStepId} · ${revisionLabel}`,
+          updatedAt: task.updatedAt, sortTime: task.updatedAt,
+          actionLabel: '查看原任务', target: { ...teamTargetBase, view: 'task' },
+        })
+      } else if (actionablePending) {
+        const reason = actionablePending.state === 'review'
+          ? (actionablePending.message || '团队版本漂移、原件复检失败或权限变更，待核对处置。')
+          : '已保存为本机待提交报告，联网核对后可上送。'
+        add({
+          id: `delivery:${task.id}:team:pending:${actionablePending.action.operationId}`,
+          section: 'attention', stateCode: 'team_report_pending', stateLabel: '待上送团队轮次',
+          tone: 'attention', teamSync, description: `${reason}${syncSuffix}`,
+          context: `步骤 ${teamStepId} · ${revisionLabel}`,
+          updatedAt: actionablePending.savedAt, sortTime: actionablePending.savedAt,
+          actionLabel: actionablePending.canSubmit ? '核对并上送' : '只读查看草稿', target: { ...teamTargetBase, view: 'task' },
         })
       } else if (returnedItems.length > 0 || latestReportInvalidated) {
         const isReturned = returnedItems.length > 0
@@ -374,9 +395,9 @@ export function projectEngineeringItems(
       } else if (allStepPassed) {
         add({
           id: `delivery:${task.id}:team:passed:${teamStepId}`,
-          section: 'recent', stateCode: 'team_settled', stateLabel: '团队已签收',
+          section: 'recent', stateCode: 'team_settled', stateLabel: hasManual ? '团队验收已通过' : '客观验收已通过',
           tone: 'success', teamSync,
-          description: `步骤 ${teamStepId} 全部 ${passedCount} 项适用 AC 已获团队签收通过。${syncSuffix}`,
+          description: `步骤 ${teamStepId} 全部 ${passedCount} 项适用验收已通过。${syncSuffix}`,
           context: `步骤 ${teamStepId} · ${revisionLabel}`,
           updatedAt: task.updatedAt, sortTime: task.updatedAt,
           actionLabel: '只读回看', target: { ...teamTargetBase, view: entry === 'dsh' ? 'task' : 'team' },
@@ -388,13 +409,14 @@ export function projectEngineeringItems(
           : `已通过 ${passedCount}/${stepItems.length} 适用 AC`
         add({
           id: `delivery:${task.id}:team:awaiting:${teamStepId}`,
-          section: 'running', stateCode: 'team_awaiting_accept', stateLabel: '等待团队签收',
+          section: 'running', stateCode: 'team_awaiting_accept',
+          stateLabel: stepItems.some(item => item.state === 'awaitingAcceptance') ? '等待团队签收' : '待补验收依据',
           tone: 'running', teamSync,
-          description: `${countText}${entry === 'dsh' ? '；团队逐 AC 签收请至 Electron 桌面或浏览器办理' : ''}${syncSuffix}`,
+          description: `${countText}${syncSuffix}`,
           context: `步骤 ${teamStepId} · ${revisionLabel}`,
           updatedAt: latestOwnReport?.at || acceptedPending?.savedAt || task.updatedAt,
           sortTime: latestOwnReport?.at || acceptedPending?.savedAt || task.updatedAt,
-          actionLabel: entry === 'dsh' ? '请至 Electron/浏览器签收' : '前往团队生命周期页',
+          actionLabel: entry === 'dsh' ? '查看验收进度' : '前往团队生命周期页',
           target: { ...teamTargetBase, view: entry === 'dsh' ? 'task' : 'team' },
         })
       } else if (frozen && !['canceled', 'passed', 'returned'].includes(task.status)

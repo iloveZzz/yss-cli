@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { basename, extname, isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { artifactFile, materialDigest, observedWithArchivedMaterials, saveSnapshot, type CapturedFile } from './local-artifacts.js'
+import { artifactFile, confirmationHistory, capturedPrimary, materialDigest, observedWithArchivedMaterials, saveSnapshot, type CapturedFile } from './local-artifacts.js'
 import { activeQuestionLeafIds, checkQuestionResponse, contentQuestion, inspectQuestions, questionAction, questionView } from '../application/local-questions.js'
 import {
   deterministicLedgerConfirmId,
@@ -255,13 +255,6 @@ function confirmationMatchesCaptured(
   return false
 }
 
-function confirmationDedupeKey(record: ModelRow): string {
-  const digestKey = typeof record.normalizedDigest === 'string' && record.normalizedDigest
-    ? record.normalizedDigest
-    : String(record.artifactDigest ?? '')
-  return `${String(record.scope ?? '')}::${digestKey}`
-}
-
 export class Workbench {
   constructor(readonly store: WorkbenchStore) {}
 
@@ -342,55 +335,7 @@ export class Workbench {
     const matchedPaths = renameChain.paths
 
     const matchedLedgerConfirmations = ledger.confirmations.filter(item => matchedPaths.has(item.specPath))
-    const mergedConfirmations: ModelRow[] = []
-    const seenConfirmKeys = new Map<string, number>()
-
-    for (const row of ownLocalConfirmations) {
-      if (ledger.tamperedIds.has(String(row.id))) continue
-      const key = confirmationDedupeKey(row)
-      seenConfirmKeys.set(key, mergedConfirmations.length)
-      mergedConfirmations.push(row)
-    }
-
-    for (const item of matchedLedgerConfirmations) {
-      const asRow: ModelRow = {
-        id: item.id,
-        specId,
-        scope: item.scope,
-        artifactDigest: item.artifactDigest,
-        normalizedDigest: item.normalizedDigest,
-        createdAt: item.createdAt,
-        actor: item.actor,
-        ledgerFiles: item.files,
-        _ledgerSpecPath: item.specPath,
-        _source: 'ledger',
-      }
-      const exactKey = `${item.scope}::${item.artifactDigest}`
-      const normKey = item.normalizedDigest ? `${item.scope}::${item.normalizedDigest}` : exactKey
-      const existingIdx = seenConfirmKeys.get(normKey) ?? seenConfirmKeys.get(exactKey)
-      if (existingIdx !== undefined) {
-        const existing = mergedConfirmations[existingIdx]!
-        mergedConfirmations[existingIdx] = {
-          ...existing,
-          normalizedDigest: item.normalizedDigest ?? existing.normalizedDigest,
-          ledgerEventId: item.id,
-          ledgerFiles: item.files,
-          _ledgerSpecPath: item.specPath,
-          actor: item.actor,
-          _source: 'both',
-        }
-        seenConfirmKeys.set(exactKey, existingIdx)
-        seenConfirmKeys.set(normKey, existingIdx)
-      } else {
-        const idx = mergedConfirmations.length
-        mergedConfirmations.push(asRow)
-        seenConfirmKeys.set(exactKey, idx)
-        seenConfirmKeys.set(normKey, idx)
-      }
-    }
-    mergedConfirmations.sort((a, b) =>
-      String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')) ||
-      String(a.id ?? '').localeCompare(String(b.id ?? '')))
+    const history = confirmationHistory(specId, ownLocalConfirmations, matchedLedgerConfirmations, ledger.tamperedIds)
 
     const responseById = new Map<string, ModelRow>()
     for (const row of ownLocalResponses) {
@@ -437,7 +382,7 @@ export class Workbench {
     return {
       ledger,
       renameChain,
-      confirmations: mergedConfirmations,
+      confirmations: history,
       ledgerConfirmations: matchedLedgerConfirmations,
       responses: mergedResponses,
       anomalies,
@@ -541,7 +486,14 @@ export class Workbench {
     lines.push('', ...questions.filter(item => item.state !== 'resolved').map(item => '- ' + item.question.id + '  ' + item.question.title))
     const { content } = view
     const confirmation = content.confirmedVersion
-    const confirmationImpact = content.needsReconfirmation ? '当前材料需要重新确认。'
+    if (confirmation) lines.push('最近采用范围  ' + confirmation.scope, '采用材料摘要  ' + confirmation.artifactDigest)
+    if (content.hasUnadoptedChanges) lines.push('磁盘修改尚未纳入。沿用已采用范围，核实具体差异和授权后再变更。')
+    for (const entry of questions) {
+      if (entry.state === 'pendingWriteback' && entry.response)
+        lines.push('待回写  ' + entry.question.id + ' · 关联答复 ' + entry.response.id + '，保留原答复，无需重问。')
+    }
+    const confirmationImpact = content.needsReconfirmation ? '历史材料或依赖需要核对。'
+      : content.hasUnadoptedChanges ? '磁盘修改尚未纳入。'
       : content.ledger.frozenLegacyConfirmed ? '当前确认沿用历史冻结快照。' : null
     return {
       specId,
@@ -555,7 +507,7 @@ export class Workbench {
         artifactDigest: confirmation.artifactDigest, source: confirmation._source,
         appliesTo: content.status !== 'confirmed' ? 'historical' : content.ledger.frozenLegacyConfirmed ? 'frozen' : 'observed',
       } : null,
-      needsReconfirmation: content.needsReconfirmation, confirmationImpact, materialChanges: content.materialChanges,
+      needsReconfirmation: content.needsReconfirmation, hasUnadoptedChanges: content.hasUnadoptedChanges, confirmationImpact, materialChanges: content.materialChanges,
       text: lines.join('\n'),
     }
   }
@@ -874,14 +826,16 @@ export class Workbench {
     }
   }
 
+  capturedPrimary(specId: string, version: string, digest: string) {
+    return capturedPrimary(this.store, specId, version, digest)
+  }
+
   adoptedVersion(spec: ModelRow, root: string): string {
     const captured = this.captureVersion(spec, root)
     const ledgerCtx = this.specLedgerContext(spec, root)
     const sourcePath = String(spec.sourcePath)
-    const confirmation = [...ledgerCtx.confirmations]
-      .reverse()
-      .find(item => confirmationMatchesCaptured(item, captured.scope, captured, sourcePath))
-    if (!confirmation) {
+    const confirmation = ledgerCtx.confirmations.at(-1)
+    if (!confirmation || !confirmationMatchesCaptured(confirmation, captured.scope, captured, sourcePath)) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '当前资料与原采用版本不一致，请先独立核对。', 409)
     }
     return String(confirmation.artifactDigest)
@@ -966,8 +920,8 @@ export class Workbench {
                 capturedForExport = captured
                 currentDigest = captured.digest
                 observedNormalizedDigest = captured.normalizedDigest
-                const matched = [...historical].reverse().find(item => confirmationMatchesCaptured(item, scope, captured, String(record.sourcePath)))
-                if (matched) {
+                const matched = historical.at(-1)
+                if (matched && confirmationMatchesCaptured(matched, scope, captured, String(record.sourcePath))) {
                   status = 'confirmed'
                   confirmedVersion = matched
                 } else {
@@ -977,7 +931,7 @@ export class Workbench {
                     try {
                       const archived = this.observeArchivedVersion(record, root)
                       const archivedMatch = archived
-                        ? [...historical].reverse().find(item => item.scope === archived.scope && item.artifactDigest === archived.digest)
+                        ? historical.slice(-1).find(item => item.scope === archived.scope && item.artifactDigest === archived.digest)
                         : undefined
                       if (archivedMatch) {
                         status = 'confirmed'
@@ -1078,7 +1032,7 @@ export class Workbench {
     // Minor #1: Deduplicate legacy local raw-byte confirmation against equivalent ledger confirmation matching current capture
     let displayConfirmations = historical
     if (capturedForExport) {
-      const matchedLedger = historical.find(item =>
+      const matchedLedger = historical.slice(-1).find(item =>
         (item._source === 'ledger' || item._source === 'both') &&
         confirmationMatchesCaptured(item, scope, capturedForExport!, String(record.sourcePath)))
       if (matchedLedger) {
@@ -1089,10 +1043,15 @@ export class Workbench {
       }
     }
 
-    const needsReconfirmation = displayConfirmations.length > 0 && canConfirm
+    // The on-disk candidate is independent of the adopted snapshot. A digest
+    // change alone carries no request to replace the current scope.
+    const hasUnadoptedChanges = displayConfirmations.length > 0 && !confirmedVersion &&
+      sourceHealth === 'available' && !metadataError
+    const needsReconfirmation = hasUnadoptedChanges && canConfirm &&
+      materialChanges.some(change => change.kind === 'dependencyReview' || change.kind === 'historyUnavailable')
     const hasLocalOnlyConfirmation = Boolean(
       capturedForExport && !frozenLegacyConfirmed &&
-      displayConfirmations.some(item => item._source === 'local' && confirmationMatchesCaptured(item, scope, capturedForExport!, String(record.sourcePath))),
+      displayConfirmations.slice(-1).some(item => item._source === 'local' && confirmationMatchesCaptured(item, scope, capturedForExport!, String(record.sourcePath))),
     )
     const hasLocalOnlyResponse = questions.some(item => item.response && item.response._source === 'local')
     const canExportLocal = !ledgerCtx.pendingEvents.length && !ledgerCtx.renameChain.ambiguous && !frozenLegacyConfirmed && (hasLocalOnlyConfirmation || hasLocalOnlyResponse) &&
@@ -1116,6 +1075,7 @@ export class Workbench {
         canConfirm,
         blockers,
         needsReconfirmation,
+        hasUnadoptedChanges,
         materialChanges,
         ledger: {
           pendingFlushCount: ledgerCtx.pendingEvents.length,
@@ -1391,10 +1351,8 @@ export class Workbench {
         if (ledgerCtx.anomalies.some(item => item.kind === 'tamperedId')) {
           throw new WorkbenchError('CONFLICT', '仓库账本存在同标识篡改隔离记录，请先人工核查后再确认。', 409)
         }
-        const prior = [...ledgerCtx.confirmations]
-          .reverse()
-          .find(item => confirmationMatchesCaptured(item, captured.scope, captured, String(before.sourcePath)))
-        if (prior) {
+        const prior = ledgerCtx.confirmations.at(-1)
+        if (prior && confirmationMatchesCaptured(prior, captured.scope, captured, String(before.sourcePath))) {
           return { changed: false, result: { projectId, specId: action.specId, taskIds: [], viewId: null, confirmation: prior } }
         }
         // Blocker #2: Use unique event ID per host confirmation so parallel offline confirmations

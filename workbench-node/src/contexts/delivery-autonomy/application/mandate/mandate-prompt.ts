@@ -1,3 +1,4 @@
+import { readBoundSpec } from '../delivery/team-source.js'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
 import { fenceReferenceBlock } from '../../../../kernel/runtime/memory-security.js'
 import { formatSkillPointerIndexBlock as formatSkillPointerIndex } from '../../../../kernel/runtime/skill-pointer-format.js'
@@ -62,8 +63,8 @@ export function buildMandateSubTurnPrompt(
 
   // GAP-04: Inject Target AC Checklist + Spec Core Summary (<= 12 KiB budget).
   let scopeAcText = ''
+  const { task, scope } = ctx.delivery.getTaskRecord(mandate.deliveryId)
   try {
-    const { task, scope } = ctx.delivery.getTaskRecord(mandate.deliveryId)
     const selectedSet = new Set(mandate.selectedItemIds)
     const targetItems = scope.items.filter(i => selectedSet.size === 0 || selectedSet.has(i.id))
     if (targetItems.length > 0) {
@@ -71,8 +72,9 @@ export function buildMandateSubTurnPrompt(
       scopeAcText = acLines.join('\n')
       lines.push('', '## 目标验收清单（Target AC）', scopeAcText)
     }
-    const src = ctx.workbench.source(task.source.specId)
-    const specText = typeof src.text === 'string' ? src.text.trim() : ''
+    const specText = (task.teamBinding?.mode === 'teamBound'
+      ? readBoundSpec(ctx.workbench, task)
+      : ctx.workbench.source(task.source.specId).text).trim()
     if (specText) {
       const maxSpecBytes = 12 * 1024
       const excerpt = Buffer.byteLength(specText, 'utf8') > maxSpecBytes
@@ -80,8 +82,9 @@ export function buildMandateSubTurnPrompt(
         : specText
       lines.push('', `## Spec 核心摘要（${task.source.title} · ${task.source.specId}）`, excerpt)
     }
-  } catch {
-    // Best-effort Spec/AC context enrichment; Mandate execution continues safely if source is unavailable.
+  } catch (error) {
+    if (task.teamBinding?.mode === 'teamBound') throw error
+    // Unbound tasks retain best-effort prompt enrichment.
   }
 
   // GAP-03: Inject Project Shared Facts strictly isolated by implement.projectId.

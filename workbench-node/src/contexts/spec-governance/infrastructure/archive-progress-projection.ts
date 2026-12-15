@@ -31,6 +31,9 @@ export interface ProjectedProgressSummary {
   acceptance?: { total: number | null, passed: number, items: unknown[] }
   teamFreshness?: 'online' | 'cached'
   teamReadAt?: string
+  roundId?: string
+  toSign?: string[]
+  pending?: number
 }
 
 export type LocalArchiveProjectionResult =

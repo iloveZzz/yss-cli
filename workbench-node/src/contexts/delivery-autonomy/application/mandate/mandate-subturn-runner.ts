@@ -28,6 +28,7 @@ import {
 } from '../delivery/delivery-helpers.js'
 import {
   assertCapabilitiesReady,
+  getMandateRecord,
   evaluateVerifierOutcome,
   persistCycleSnapshotOnly,
   recordCredentialOnCycle,
@@ -108,9 +109,25 @@ export async function runMandateSubTurn(
       })
     : null
 
+  const bound = ctx.delivery.getTaskRecord(mandate.deliveryId).task.teamBinding?.mode === 'teamBound'
+  const checkWriter = async () => {
+    if (bound) await ctx.delivery.verifySpecUnchanged(mandate.deliveryId, mandate)
+    const latest = getMandateRecord(ctx, mandate.id).mandate
+    if (controller.signal.aborted || latest.status !== 'running' || latest.revisionNo !== mandate.revisionNo) {
+      throw new Error('原委托已暂停、撤权或更换修订。')
+    }
+  }
   const editServer = await startEditServer({
     root: candidateDir,
     readOnly: false,
+    beforeWrite: !bound ? undefined : async () => {
+      try {
+        await checkWriter()
+      } catch (error) {
+        triggerSuspendNow('team_goal_drifted', error instanceof Error ? error.message : '无法核实团队步骤。')
+        throw error
+      }
+    },
     // FR-08.2 / CM-Q10: CONTEXT.md / docs/project-facts.md writable ONLY when explicitly listed in mandate.implement.writePaths!
     allowRepoFactWrite: rel => allowRepoFactFn(rel, mandate.implement.writePaths),
     canReadPath: rel =>
@@ -235,13 +252,25 @@ export async function runMandateSubTurn(
     await editServer.close()
     return { suspendTrigger: { category: 'project_facts_invalidated', message: invalidation } }
   }
+  if (controller.signal.aborted || getMandateRecord(ctx, mandate.id).mandate.status !== 'running') {
+    controller.signal.removeEventListener('abort', linkAbort)
+    await editServer.close()
+    return { suspendTrigger: null }
+  }
   const queuedBatch = ctx.deps.queuedNotes
     ? ctx.deps.queuedNotes.consumeForMandateSubTurn(mandate.id, roundNo)
     : { consumed: [], promptSection: null }
   const mergedFeedback = [feedbackNote, queuedBatch.promptSection].filter(Boolean).join('\n\n') || null
   const topicHitReasons: string[] = []
   const usage = {}
-  const prompt = buildMandateSubTurnPrompt(ctx, mandate, cycle, roundNo, mergedFeedback, candidateDir, topicHitReasons, usage)
+  let prompt: string
+  try {
+    prompt = buildMandateSubTurnPrompt(ctx, mandate, cycle, roundNo, mergedFeedback, candidateDir, topicHitReasons, usage)
+  } catch (error) {
+    controller.signal.removeEventListener('abort', linkAbort)
+    await editServer.close()
+    return { suspendTrigger: { category: 'external_drift', message: error instanceof Error ? error.message : '原材料不可用。' } }
+  }
 
   let lastSpawnedPgid: number | null = null
   let observedHostCompacted = false

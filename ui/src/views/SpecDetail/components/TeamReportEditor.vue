@@ -7,7 +7,7 @@ import { teamId, type Evidence, type Report, type TeamRound } from '@/services/w
 const props = defineProps<{ round: TeamRound; projectId: string; account?: string; busy: boolean; online: boolean; draft?: Report }>()
 const emit = defineEmits<{ save: [value: Report, submit: boolean]; cancel: [] }>()
 const basis = { roundId: props.round.id, goalVersion: props.round.goal.version, candidate: props.round.goal.value.candidate }
-const steps = props.round.progress.steps.filter(step => step.state !== 'ownershipPending' &&
+const steps = props.round.progress.steps.filter(step => !['ownershipPending', 'impactPending'].includes(step.state) &&
   (!step.assignee || !props.account || step.assignee === props.account))
 const items = props.round.progress.items
 const endpoint = props.round.goal.value.target
@@ -19,7 +19,7 @@ let operation = teamId()
 const form = reactive({
   step: steps.find(step => step.id === props.draft?.step)?.id ?? steps[0]?.id ?? '',
   state: props.draft?.state ?? 'doing' as Report['state'], summary: props.draft?.summary ?? '', next: props.draft?.next ?? '', item: '',
-  check: '', observation: '', result: 'pass' as Evidence['result'], reference: '', original: '', origin: '',
+  check: '', environment: '', observation: '', result: 'pass' as Evidence['result'], reference: '', original: '', origin: '',
   kind: 'actual' as Evidence['kind'], endpoint: false, endpointSource: '', endpointRef: endpoint.reference ?? '',
   endpointObservation: '', endpointOriginal: '', endpointOrigin: '', bindingId: '', observationOnly: false, failureIds: '',
 })
@@ -33,7 +33,7 @@ const stepStateOptions: SingleSelectOption[] = [
 const itemSelectOptions = computed<SingleSelectOption[]>(() => [
   { value: '', label: '一般阶段进展' },
   ...items
-    .filter(item => item.step === form.step && item.state !== 'ownershipPending')
+    .filter(item => item.step === form.step && !['ownershipPending', 'impactPending'].includes(item.state))
     .map(item => ({ value: item.id, label: item.id })),
 ])
 const evidenceKindOptions: SingleSelectOption[] = [
@@ -49,12 +49,15 @@ const resultOptions: SingleSelectOption[] = [
 ]
 function onSelectStep(value: string) {
   form.step = value
-  form.item = ''
+  onSelectItem('')
 }
 function onSelectItem(value: string) {
   form.item = value
   const matched = items.find(item => item.id === value)
   form.kind = matched?.evidenceKind ?? 'actual'
+  form.failureIds = ''
+  form.environment = form.check = form.observation = form.reference = form.original = form.origin = ''
+  form.result = 'pass'
 }
 function save(event: SubmitEvent) {
   const action: Report = {
@@ -64,8 +67,8 @@ function save(event: SubmitEvent) {
   }
   if (form.item) action.evidence = [{
     item: form.item, kind: form.kind, check: form.check, observation: form.observation, result: form.result,
-    reference: form.reference, originalUrl: form.original || undefined, originProjectId: form.origin || undefined,
-    resolves: form.failureIds.split(/\s+/).filter(Boolean),
+    environment: form.environment || undefined, reference: form.reference, originalUrl: form.original || undefined, originProjectId: form.origin || undefined,
+    resolves: form.result === 'pass' ? form.failureIds.split(/\s+/).filter(Boolean) : [],
   }]
   if (form.endpoint) action.endpoint = {
     kind: endpoint.kind, reference: form.endpointRef, observation: form.endpointObservation, source: form.endpointSource,
@@ -149,12 +152,25 @@ function save(event: SubmitEvent) {
           @update:model-value="value => { form.result = (value === 'fail' ? 'fail' : 'pass') }"
         />
       </div>
+      <label class="grid gap-1">实测环境
+        <input v-model.trim="form.environment" class="team-control" :placeholder="selected?.environment || (endpoint.kind === 'environment' ? endpoint.reference : '')" />
+      </label>
       <label class="grid gap-1">实际检查（必填） <textarea v-model="form.check" required class="team-control" /></label>
       <label class="grid gap-1">观察细节（必填） <textarea v-model="form.observation" required class="team-control" /></label>
       <label class="grid gap-1">可核对的凭证出处（必填） <input v-model="form.reference" required class="team-control" /></label>
       <label class="grid gap-1">原件网址 <input v-model="form.original" type="url" class="team-control" /></label>
       <label class="grid gap-1">原件所属团队项目 ID <input v-model="form.origin" class="team-control" /></label>
-      <label class="grid gap-1">复验对应的失败报告编号 <input v-model="form.failureIds" class="team-control" /></label>
+      <div v-if="selected" class="grid gap-1 md:col-span-2">
+        <p v-if="selected.decision?.input.decision === 'return'" class="text-destructive">
+          退回 {{ selected.decision.id }} · {{ selected.decision.input.reason }}
+        </p>
+        <p v-for="failure in selected.evidence.filter(e => e.result === 'fail')" :key="failure.reportId">
+          失败 {{ failure.reportId }} · {{ failure.check }} · {{ failure.observation }}
+        </p>
+        <label v-if="form.result === 'pass'" class="grid gap-1">已按原操作复验的退回决定或失败报告编号
+          <input v-model="form.failureIds" placeholder="逐项核实后填写，多个编号用空格分隔" class="team-control" />
+        </label>
+      </div>
     </template>
     <label v-if="round.active && endpoint.kind !== 'pending'" class="flex items-center gap-2 md:col-span-2">
       <input v-model="form.endpoint" type="checkbox" />附上已达到约定终点的证据

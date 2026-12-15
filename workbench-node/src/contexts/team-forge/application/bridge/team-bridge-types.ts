@@ -15,91 +15,8 @@ import { id as teamIdSchema, type Role } from '../../domain/team-protocol.js'
 import type { Pending } from '../team-device.js'
 import type { ActiveDeliveryCandidate } from '../team-local-source.js'
 
-export interface TeamRoundGoalItem {
-  id: string
-  step: string
-  rule: string
-  required: boolean
-  manual: boolean
-  originalRequired: boolean
-  evidenceKind: 'actual' | 'integration' | 'environment'
-}
-
-export interface TeamRoundStep {
-  id: string
-  stage: string
-  repository: string
-  title: string
-  assignee?: string
-  required: boolean
-}
-
-export interface TeamRoundReportView {
-  id: string
-  actor: string
-  at: string
-  delegatedBy?: string
-  attribution: string
-  invalidated?: boolean
-  input: {
-    step: string
-    goalVersion: string
-    state: string
-    summary: string
-    deliveryArtifact?: {
-      repository: string
-      baselineHead: string
-      losslessTreeOid: string
-      frozenDigest: string
-      files: Array<{ path: string, kind: string, previousPath?: string, beforeMode?: number, afterMode?: number }>
-      patchArtifact?: { digest?: string, kind: string, name: string, byteLength: number, restricted?: boolean }
-      logArtifacts?: Array<{ digest?: string, kind: string, name: string, byteLength: number, restricted?: boolean }>
-    }
-    evidence?: Array<{ item: string, result: string }>
-  }
-}
-
-export interface TeamRoundView {
-  id: string
-  specId: string
-  projectId: string
-  revision: number
-  active: boolean
-  goal: {
-    version: string
-    value: {
-      scope: string
-      specDigest: string
-      candidate: string
-      target: { kind: string, reference?: string }
-      steps: TeamRoundStep[]
-      items: TeamRoundGoalItem[]
-      exclusions: Array<{ id: string }>
-      autoClose: boolean
-    }
-  }
-  outcomes: Array<{ kind: string, reason: string, at: string }>
-  reports: TeamRoundReportView[]
-  decisions: Array<{
-    id: string
-    actor: string
-    at: string
-    input: { item: string, decision: 'accept' | 'return', reason: string, goalVersion: string }
-  }>
-  invalidations: Array<{ id: string, actor: string, at: string, reportId: string, item?: string, reason: string }>
-  progress: {
-    status: string
-    steps: Array<TeamRoundStep & { state: string, lastReport?: string }>
-    items: Array<TeamRoundGoalItem & {
-      state: string
-      passed: boolean
-      returnedHasNewEvidence?: boolean
-      itemVersion: string
-      decision?: { actor: string, at: string, input: { decision: string, reason: string } }
-      evidence: Array<{ reportId: string, result: string, originalUrl?: string, managedArtifacts?: string[] }>
-    }>
-  }
-}
+import type { TeamRoundView } from './team-round-view.js'
+export type { TeamRoundGoalItem, TeamRoundStep, TeamRoundReportView, TeamRoundView } from './team-round-view.js'
 
 export interface TeamSpecDetailView {
   spec: { id: string, projectId: string, title: string, source: { kind: string, repository: string } }
@@ -162,6 +79,7 @@ export interface TeamReportDraftPreview {
     resolves: string[]
     check: string
     observation: string
+    environment?: string
     reference: string
   }>
   canSubmitWithSelectedArtifacts: boolean
@@ -171,6 +89,7 @@ export interface TeamReportDraftPreview {
 export interface TeamOverviewContext {
   configured: boolean
   accountId: string | null
+  delegatedBy?: string
   freshness: 'online' | 'cached' | 'unavailable'
   readAt: string | null
   permissionsByProject: Map<string, Role[]>
@@ -203,6 +122,7 @@ export interface TeamBridgeDeliveryPort {
 
 export interface TeamBridgeDeliveryServicePort {
   listActiveTeamCandidatesForSpec(specId: string): ActiveDeliveryCandidate[]
+  readBoundSpec(task: StoredDeliveryTask): string
   getTaskRecord(deliveryId: string): { task: StoredDeliveryTask }
   source(specId: string): Promise<{ source: { version: string }, items: Array<{ id: string }> }>
   createHandoffTask(params: {

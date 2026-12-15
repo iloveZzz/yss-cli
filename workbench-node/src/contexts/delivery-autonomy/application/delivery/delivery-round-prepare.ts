@@ -34,6 +34,7 @@ import {
   type StoredFrozenSnapshot,
 } from '../bot-delivery-types.js'
 import { pathCoveredBy } from '../bot-mandate-types.js'
+import { readBoundSpec } from './team-source.js'
 import {
   assertDeliveryTaskVersion,
   assertProjectReadable,
@@ -158,12 +159,6 @@ export async function prepareDeliveryRound(
       409,
     )
   }
-  if (input.role === 'implement' && input.edit && task.teamBinding?.mode === 'teamBound' && ctx.deps?.teamBridge) {
-    const consistency = await ctx.deps.teamBridge.checkTeamConsistency(task, { allowCachedWhenOffline: false, persistDrift: true })
-    if (!consistency.ok) {
-      throw new WorkbenchError('CONFLICT', consistency.reason || '团队目标已漂移或尚未在线建绑，禁止启动写入。', 409)
-    }
-  }
   if (input.role === 'review' && input.edit) {
     throw new WorkbenchError('INVALID_INPUT', '独立核对轮次只能以只读方式执行。')
   }
@@ -206,8 +201,9 @@ export async function prepareDeliveryRound(
   const actualModel = probe.status.model ?? target.model
   let specMarkdown = ''
   if (input.includeSpec) {
-    const src = ctx.workbench.source(task.source.specId)
-    specMarkdown = typeof src.text === 'string' ? src.text : ''
+    specMarkdown = task.teamBinding?.mode === 'teamBound'
+      ? readBoundSpec(ctx.workbench, task)
+      : ctx.workbench.source(task.source.specId).text
   }
 
   // GAP-03 & FR-08: Inject local project shared facts + Git repo project facts (strictly from isolated candidate worktree for implement edit, or checkout for read-only/review).

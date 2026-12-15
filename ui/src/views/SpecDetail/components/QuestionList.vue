@@ -15,6 +15,7 @@ const props = defineProps<{
   sourcePath: string
   items: QuestionView[]
   saving: boolean
+  readOnly?: boolean
   knownFrIds?: string[]
   knownAcIds?: string[]
 }>()
@@ -166,7 +167,7 @@ const rows = computed(() => props.items.map((item) => {
             </TableCell>
             <TableCell role="cell" data-label="操作" class="question-actions">
               <Button
-                v-if="state !== 'resolved' || response"
+                v-if="!readOnly && (state !== 'resolved' || response)"
                 type="button"
                 :variant="state === 'responseUnverified' ? 'ghost' : 'outline'"
                 :disabled="saving || !!item.tampered"

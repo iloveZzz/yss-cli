@@ -114,10 +114,10 @@ const bucketFilter = computed<AcStatusBucket | ''>({
   set: (v) => patchQuery({ cBucket: v || undefined, clause: undefined }),
 })
 
-const quickFilter = computed<'all' | 'uncovered' | 'pendingOq' | 'drift'>({
+const quickFilter = computed<'all' | 'uncovered' | 'pendingOq' | 'drift' | 'missing'>({
   get: () => {
     const raw = route.query.cFilter
-    return raw === 'uncovered' || raw === 'pendingOq' || raw === 'drift' ? raw : 'all'
+    return raw === 'missing' || raw === 'uncovered' || raw === 'pendingOq' || raw === 'drift' ? raw : 'all'
   },
   set: (v) => patchQuery({ cFilter: v === 'all' ? undefined : v, clause: undefined }),
 })
@@ -228,6 +228,9 @@ const filteredFrs = computed<ProjectedFrClause[]>(() => {
   })
 })
 
+function requiresCheck(ac: ProjectedAcClause) {
+  return !['passed', 'excluded', 'unadoptedAdded'].includes(ac.bucket)
+}
 const filteredAcs = computed<ProjectedAcClause[]>(() => {
   const q = searchText.value.trim().toLowerCase()
   const focusSet = isMultiClauseFilter.value ? new Set(focusedClauseIds.value) : null
@@ -235,6 +238,7 @@ const filteredAcs = computed<ProjectedAcClause[]>(() => {
     if (focusSet && !focusSet.has(ac.id) && !ac.frRefs.some(frId => focusSet.has(frId))) {
       return false
     }
+    if (quickFilter.value === 'missing' && !requiresCheck(ac)) return false
     if (bucketFilter.value && ac.bucket !== bucketFilter.value) return false
     if (quickFilter.value === 'pendingOq' && ac.pendingOqs.length === 0) return false
     if (quickFilter.value === 'drift' && ac.driftState === 'none') return false
@@ -718,6 +722,15 @@ defineExpose({ refresh, data })
                 >
                   <span>全部状态</span>
                   <strong class="tabular-nums">{{ activeAcTotal }}</strong>
+                </button>
+                <button
+                  type="button"
+                  class="stat-chip tone-warning"
+                  :aria-pressed="quickFilter === 'missing'"
+                  @click="patchQuery({ cFilter: quickFilter === 'missing' ? undefined : 'missing', cBucket: undefined, clause: undefined })"
+                >
+                  <span>只看未通过</span>
+                  <strong class="tabular-nums">{{ activeAcs.filter(requiresCheck).length }}</strong>
                 </button>
                 <button
                   v-for="bucket in shownAcBuckets"

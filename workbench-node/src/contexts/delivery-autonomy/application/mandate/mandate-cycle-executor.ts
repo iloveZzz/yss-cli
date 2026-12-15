@@ -71,28 +71,16 @@ async function executeMandateQueueDispatch(
   }
   const { task: dispatchTask, candidate } = ctx.delivery.getTaskRecord(mandate.deliveryId)
 
-  // Checkpoint #2: Pre-dequeue checks (Spec version change -> terminate; team drift / other drift / capability -> suspend).
-  if (ctx.deps.teamBridge && dispatchTask.teamBinding?.mode === 'teamBound') {
-    const teamCheck = await ctx.deps.teamBridge.checkTeamConsistency(dispatchTask, { allowCachedWhenOffline: true, persistDrift: true })
-    if (!teamCheck.ok) {
-      await suspendMandate(
-        ctx,
-        mandate,
-        cycle,
-        candidate,
-        queueItem.id,
-        'team_goal_drifted',
-        teamCheck.reason || '团队目标已漂移，已挂起等待处置。',
-        teamCheck.canRebind
-          ? '仅团队目标微调且 specDigest 未变，请核对差异后显式重绑新版目标并重签继续。'
-          : '团队 specDigest 已变或步骤/权限不再适用，仅可退出保留本机只读或取消任务。',
-      )
+  // Missing team proof suspends the original mandate and leaves its remaining budget intact.
+  const teamBound = dispatchTask.teamBinding?.mode === 'teamBound'
+  try {
+    await ctx.delivery.verifySpecUnchanged(mandate.deliveryId, mandate)
+  } catch (error) {
+    if (teamBound) {
+      await suspendMandate(ctx, mandate, cycle, candidate, queueItem.id, 'team_goal_drifted',
+        error instanceof Error ? error.message : '无法核实原团队作业。')
       return
     }
-  }
-  try {
-    await ctx.delivery.verifySpecUnchanged(mandate.deliveryId)
-  } catch (error) {
     transitionMandateStatus(mandate, 'terminated')
     mandate.terminatedReason = error instanceof Error ? error.message : '原 Spec 已换版，排队 Mandate 作废。'
     saveMandateAndCycle(ctx, mandate, cycle, {
@@ -229,32 +217,9 @@ async function runSelfDriveLoop(
       return
     }
 
-    // Team consistency check before each sub-turn (FR-02 / AC-03).
-    if (ctx.deps.teamBridge) {
-      const { task: liveTask } = ctx.delivery.getTaskRecord(mandate.deliveryId)
-      if (liveTask.teamBinding?.mode === 'teamBound') {
-        const teamCheck = await ctx.deps.teamBridge.checkTeamConsistency(liveTask, { allowCachedWhenOffline: true, persistDrift: true })
-        if (!teamCheck.ok) {
-          await suspendMandate(
-            ctx,
-            mandate,
-            cycle,
-            candidate,
-            queueItem.id,
-            'team_goal_drifted',
-            teamCheck.reason || '团队目标已漂移，已停止后续自驱子轮并挂起。',
-            teamCheck.canRebind
-              ? '仅团队目标微调且 specDigest 未变，请核对差异后显式重绑新版目标并重签继续。'
-              : '团队 specDigest 已变或步骤/权限不再适用，仅可退出保留本机只读或取消任务。',
-          )
-          return
-        }
-      }
-    }
-
     // Drift check before each sub-turn.
     try {
-      await ctx.delivery.verifySpecUnchanged(mandate.deliveryId)
+      await ctx.delivery.verifySpecUnchanged(mandate.deliveryId, mandate)
     } catch (error) {
       await suspendMandate(
         ctx,
@@ -262,7 +227,7 @@ async function runSelfDriveLoop(
         cycle,
         candidate,
         queueItem.id,
-        'external_drift',
+        ctx.delivery.getTaskRecord(mandate.deliveryId).task.teamBinding?.mode === 'teamBound' ? 'team_goal_drifted' : 'external_drift',
         error instanceof Error ? error.message : '原 Spec 版本已变更。',
       )
       return
@@ -502,35 +467,14 @@ async function runSelfDriveLoop(
       }
     })
 
-    // Team consistency check right before auto-freeze (FR-02 / AC-03).
-    if (ctx.deps.teamBridge) {
-      const { task: preFreezeTask } = ctx.delivery.getTaskRecord(mandate.deliveryId)
-      if (preFreezeTask.teamBinding?.mode === 'teamBound') {
-        const teamCheck = await ctx.deps.teamBridge.checkTeamConsistency(preFreezeTask, { allowCachedWhenOffline: true, persistDrift: true })
-        if (!teamCheck.ok) {
-          await suspendMandate(
-            ctx,
-            mandate,
-            cycle,
-            candidate,
-            queueItem.id,
-            'team_goal_drifted',
-            teamCheck.reason || '团队目标已漂移，已阻断自动冻结并挂起等待处置。',
-            teamCheck.canRebind
-              ? '仅团队目标微调且 specDigest 未变，请核对差异后显式重绑新版目标并重签继续。'
-              : '团队 specDigest 已变或步骤/权限不再适用，仅可退出保留本机只读或取消任务。',
-          )
-          return
-        }
-      }
-    }
-
     let frozen: StoredFrozenSnapshot
     try {
       const committed = await ctx.delivery.commitMandateFreeze({
         deliveryId: mandate.deliveryId,
         mandateId: mandate.id,
         mandateRevision: mandate.revisionNo,
+        stillRunning: () => !controller.signal.aborted &&
+          asMandate(ctx.mandateRepo.find(BOT_MANDATE_KIND, mandate.id))?.status === 'running',
         expectedArtifactPaths: mandate.verifiers.expectedArtifactPaths,
         allowedWritePaths: mandate.implement.writePaths,
         acknowledgedStartingPaths: mandate.startingPaths,

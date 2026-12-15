@@ -38,6 +38,7 @@ export const ADOPT_LEGACY_LEASE_KINDS = [
 
 export const SPEC_GOVERNANCE_RECORD_KINDS = [
   'confirmationSnapshot',
+  'privateSpecDiscussion',
   'draft',
   'dshDraftLink',
   'externalLink',
@@ -65,7 +66,7 @@ export const SPEC_GOVERNANCE_RECORD_KINDS = [
   'lifecycleReportDetails',
   'lifecycleSyncBinding',
   'lifecycleSyncProjection',
-] as const // 27
+] as const // 28
 
 export const DELIVERY_AUTONOMY_RECORD_KINDS = [
   'botDelivery',

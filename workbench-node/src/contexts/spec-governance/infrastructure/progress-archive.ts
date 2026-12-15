@@ -220,7 +220,7 @@ export async function readLocalArchive(workbench: Workbench, id: string, signal:
     spec.content.status = confirmed ? 'confirmed' : 'ready'
     spec.content.scope = source.scope
     spec.content.blockers = []
-    spec.content.needsReconfirmation = !confirmed && spec.content.confirmations.length > 0
+    spec.content.hasUnadoptedChanges = !confirmed && spec.content.confirmations.length > 0
   }
   const context: ArchiveEvidenceContext = { records: archive, owner: String(spec.record.projectId),
     sourceDigest: source?.digest ?? null, sourceRules: source ? archiveAcceptanceRules(source.text) : new Map(),

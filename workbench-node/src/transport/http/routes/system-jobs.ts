@@ -36,11 +36,12 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
     await ctx.specReads.syncTeam(fresh, signal)
     return ctx.specReads.overview(identifier.optional().parse(request.query.project), fresh)
   }))
-  app.get('/api/workbench/home-summary', (request, response) => {
+  app.get('/api/workbench/home-summary', ctx.localRead(async (request, signal) => {
     const parsed = workbenchHomeSummaryQuery.parse(request.query)
     const view = ctx.sessionView(request.get('authorization'))
-    response.json(ctx.homeSummary(parsed.project, view, parsed.fresh === '1'))
-  })
+    await ctx.specReads.syncTeam(parsed.fresh === '1', signal)
+    return ctx.homeSummary(parsed.project, view, parsed.fresh === '1')
+  }))
   app.post('/api/workbench/refresh', (request, response) => {
     wireObject({}).parse(request.body ?? {})
     const observation = ctx.refreshProjection()

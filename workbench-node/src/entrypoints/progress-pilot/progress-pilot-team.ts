@@ -25,7 +25,7 @@ export async function onlineTeam(team: TeamDevice, id: string, round?: string) {
 
 const teamState: Record<string, PilotItem['state']> = {
   passed: 'passed', missing: 'missing', awaitingAcceptance: 'awaitingAcceptance',
-  failed: 'failed', returned: 'failed', review: 'review', ownershipPending: 'review',
+  failed: 'failed', returned: 'failed', review: 'review', ownershipPending: 'review', impactPending: 'review',
 }
 
 function webUrl(input: string) {
@@ -38,7 +38,10 @@ function webUrl(input: string) {
 export type SharedPilot = {
   facts: Partial<PilotFacts>; links: Map<string, PilotRoute>; evidence: Map<string, PilotEvidence>;
   canContinue: boolean;
-  team?: { project: string; account?: string; bindings: Set<string> };
+  team?: {
+    project: string; account?: string; bindings: Set<string>;
+    continuations: Map<string, SharedRound['bindings'][number]>;
+  };
 }
 
 export function teamFacts(target: TeamTarget, readAt: string, comparison?: TeamTarget, selected?: PilotBasis): SharedPilot {
@@ -85,7 +88,8 @@ export function teamFacts(target: TeamTarget, readAt: string, comparison?: TeamT
       const proof = item.evidence.map(entry => citation(on, item.id, entry))
       const project = steps.get(item.step)?.repository
       const restricted = proof.find(entry => entry.state === 'restricted')
-      const state = restricted ? 'restricted' : (teamState[item.state] ?? 'review')
+      const state = restricted ? 'restricted' : item.state === 'returned' && item.returnedHasNewEvidence
+        ? 'awaitingAcceptance' : (teamState[item.state] ?? 'review')
       return { id: item.id, rule: item.rule, projects: project ? [project] : [], state,
         evidence: restricted ? [...proof.filter(entry => entry.state !== 'restricted'), restricted] : proof }
     }) : goal.value.items.filter(item => !goal.value.exclusions.some(ex => ex.id === item.id)).map(item => ({
@@ -109,8 +113,7 @@ export function teamFacts(target: TeamTarget, readAt: string, comparison?: TeamT
   }
 
   const side = comparisonSide(round, version)
-  const previous = round.versions.slice(0, round.versions.findIndex(entry => entry.version === version.version))
-    .findLast(old => old.value.candidate !== version.value.candidate)
+  const previous = round.versions.slice(0, round.versions.findIndex(entry => entry.version === version.version)).at(-1)
   const prior = comparison?.round
   const comparisons = [
     ...(previous ? [comparisonSide(round, previous)] : []),
@@ -118,31 +121,50 @@ export function teamFacts(target: TeamTarget, readAt: string, comparison?: TeamT
   ]
   const effective = version.version === round.goal.version
   const overlap = effective && round.conflicts.some(entry => entry.state !== 'resolved')
-  const canContinue = effective && round.active && !overlap
+  const canContinue = effective && round.active && round.progress.steps.some(step =>
+    !['ownershipPending', 'impactPending'].includes(step.state))
+  const assigned = new Set(round.progress.acceptance.toSign ?? [])
+  const holdReasons = effective && round.active ? round.holds?.filter(row => !row.resolution).map(row => row.reason) ?? [] : []
   const restricted = side.items.some(item => item.state === 'restricted')
   const projects = [...new Map(version.value.steps.map(step => [step.repository, {
     id: step.repository, label: step.repository.split('/').at(-1) || step.repository,
   }])).values()]
   const recommendations = side.items.filter(item => item.state !== 'passed').map(item => ({
-    label: canContinue && item.state === 'awaitingAcceptance' ? '在团队轮次核对签收资格'
+    label: canContinue && item.state === 'awaitingAcceptance'
+      ? assigned.has(item.id) ? '在团队轮次核对并签收' : '等待获准验收人签收'
       : item.state === 'restricted' ? '凭证访问受限，覆盖待核对' : '核对当前候选凭证',
     items: [item.id], projects: item.projects,
   }))
   const stepByItem = new Map(version.value.items.map(item => [item.id, item.step]))
   const delivery = (canContinue ? side.items : []).flatMap(item => {
-    if (item.state !== 'awaitingAcceptance') return []
+    if (item.state !== 'awaitingAcceptance' || !assigned.has(item.id)) return []
     const step = version.value.steps.find(step => step.id === stepByItem.get(item.id))
     if (!step) return []
     const link = add({ id: fingerprint(['team-review', side.basis.round, side.basis.target, version.value.candidate, item.id]), label: '打开原团队验收项' },
       teamRoute(round.id, item.id))
-    return [{ project: step.repository, label: item.id, state: '待签收', assignee: step.assignee, link }]
+    return [{ project: step.repository, label: item.id, state: '待签收', link }]
   })
-  const bindings = round.bindings.filter(binding => binding.goalVersion === version.version && binding.candidate === version.value.candidate)
+  const bindings = new Set<string>()
+  const continuations = new Map<string, SharedRound['bindings'][number]>()
+  for (const binding of round.bindings) {
+    if (binding.candidate !== version.value.candidate) continue
+    const step = round.progress.steps.find(row => row.id === binding.step)
+    const paused = !step || ['impactPending', 'ownershipPending'].includes(step.state) ||
+      round.progress.items.some(item => item.step === binding.step && ['impactPending', 'ownershipPending'].includes(item.state))
+    if (!selected && paused) continue
+    if (binding.goalVersion === version.version) bindings.add(binding.id)
+    else if (!selected && canContinue && target.permissions.includes('report') &&
+      step?.independentFrom?.includes(binding.goalVersion) && binding.specDigest &&
+      round.versions.some(old => old.version === binding.goalVersion && old.value.specDigest === binding.specDigest &&
+        old.value.candidate === binding.candidate)) continuations.set(binding.id, binding)
+  }
   return { links, evidence, canContinue,
-    team: { project: spec.projectId, bindings: new Set(bindings.map(binding => binding.id)) }, facts: {
+    team: { project: spec.projectId, bindings, continuations }, facts: {
     basis: side.basis, state: overlap ? 'conflict' : 'ready', stages: side.stages, items: side.items, original,
     projects, comparisons, recommendations, delivery,
-    coverage: effective && !restricted && !overlap ? round.progress.acceptance : null,
+    coverage: effective && !restricted && !overlap ?
+      { passed: round.progress.acceptance.passed, total: round.progress.acceptance.total } : null,
+    ...(holdReasons.length && { problem: holdReasons.join('。') }),
     ...(restricted && { problem: '部分凭证访问受限，相关验收及覆盖待核对。' }),
     ...(overlap && { problem: '团队轮次有未处置的范围重叠，请在原入口核对归属。' }),
   } }

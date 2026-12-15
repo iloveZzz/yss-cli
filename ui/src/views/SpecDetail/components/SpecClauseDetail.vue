@@ -48,7 +48,7 @@ function frZeroDetail(fr: ProjectedFrClause): string {
 
 function evidenceActionLabel(ac: ProjectedAcClause): string {
   if (!ac.targetLink) return ''
-  if (ac.targetLink.kind === 'team') return '查看团队验收'
+  if (ac.targetLink.kind === 'team') return '定位本轮'
   if (ac.targetLink.kind === 'bot') return '查看 Bot 证据'
   return '查看归档证据'
 }

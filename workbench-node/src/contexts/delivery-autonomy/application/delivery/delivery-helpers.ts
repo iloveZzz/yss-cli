@@ -448,6 +448,12 @@ export async function verifySpecSourceUnchanged(
   ctx: DeliveryRuntimeContext,
   task: StoredDeliveryTask,
 ): Promise<void> {
+  if (task.teamBinding?.mode === 'teamBound') {
+    const check = await ctx.deps?.teamBridge?.checkTeamConsistency(task, { persistDrift: true })
+    if (!check?.ok) throw new WorkbenchError('CONFLICT', check?.reason || '无法在线核实团队原步骤及授权，已暂停。', 409)
+    assertDeliveryTaskVersion(ctx, task)
+    return
+  }
   const resolved = await resolveDeliverySource(ctx, task.source.specId)
   const expectedDigest = typeof task.source.artifactDigest === 'string' ? task.source.artifactDigest : null
   const currentDigest = typeof resolved.source.artifactDigest === 'string' ? resolved.source.artifactDigest : null
@@ -503,13 +509,15 @@ export async function resolveDeliveryTarget(
 export function filterScopeItems(
   allItems: DeliveryAcceptanceItem[],
   selectedIds: string[],
+  mode?: DeliveryTeamBinding['mode'],
 ): DeliveryAcceptanceItem[] {
   const selected = new Set(selectedIds.map(s => s.trim().toUpperCase()))
   const missingId = [...selected].find(id => !allItems.some(item => item.id === id))
   if (missingId) {
     throw new WorkbenchError('INVALID_INPUT', `Spec 中不存在验收项：${missingId}`)
   }
-  const filtered = allItems.filter(item => selected.has(item.id) || item.mandatory)
+  // Team mandatory items are enforced by the bound step, never by another step in the same document.
+  const filtered = allItems.filter(item => selected.has(item.id) || (mode !== 'teamBound' && item.mandatory))
   if (filtered.length > MAX_ACCEPTANCE_ITEMS || filtered.some(i => Buffer.byteLength(i.text, 'utf8') > MAX_ACCEPTANCE_TEXT_BYTES)) {
     throw new WorkbenchError('INVALID_INPUT', '选定验收范围超过单轮可核对上限（48 项 / 12 KiB）。')
   }

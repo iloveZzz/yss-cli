@@ -1,6 +1,6 @@
 import { apiRequest, stages } from '@/services/workbench'
 
-export type TeamRole = 'view' | 'manage' | 'report' | 'accept' | 'admin' | 'origin'
+export type TeamRole = 'view' | 'manage' | 'report' | 'accept' | 'admin' | 'origin' | 'decide'
 export type TeamSource = { kind: 'file'; repository: string; path: string } |
   { kind: 'issue'; repository: string; number: number }
 export type TeamProject = { id: string; title: string; repositories: string[]; permissions: TeamRole[] }
@@ -13,9 +13,9 @@ export type OldRound = {
 export type TeamGoal = {
   scope: string; candidate: string; specDigest: string; autoClose: boolean;
   target: { kind: 'pending' | 'specHandoff' | 'localAcceptance' | 'merge' | 'environment'; reference?: string };
-  steps: { id: string; repository: string; title: string; stage: string; assignee?: string; required: boolean }[];
+  steps: { id: string; repository: string; title: string; stage: string; assignee?: string; required: boolean; dependsOn?: string[] }[];
   items: { id: string; step: string; rule: string; required: boolean; manual: boolean; originalRequired: boolean;
-    evidenceKind: 'actual' | 'integration' | 'environment' }[];
+    evidenceKind: 'actual' | 'integration' | 'environment'; environment?: string }[];
   exclusions: { id: string; reason: string; source: string }[]
 }
 type Entry = { id: string; actor: string; at: string; delegatedBy?: string }
@@ -42,7 +42,7 @@ export type HandoffOrigin = {
 }
 export type Evidence = {
   item: string; kind: 'actual' | 'integration' | 'environment' | 'simulation' | 'ci'; check: string;
-  observation: string; result: 'pass' | 'fail'; reference: string; originalUrl?: string; originProjectId?: string;
+  environment?: string; observation: string; result: 'pass' | 'fail'; reference: string; originalUrl?: string; originProjectId?: string;
   managedArtifacts?: string[]; resolves?: string[]
 }
 export type Report = {
@@ -52,28 +52,53 @@ export type Report = {
   deliveryArtifact?: DeliveryArtifact; handoffOrigin?: HandoffOrigin;
   endpoint?: { kind: string; reference: string; observation: string; source: string; originalUrl?: string; originProjectId?: string }
 }
-type Decision = Entry & { input: { decision: 'accept' | 'return'; goalVersion: string; reason: string; source: string }; evidence: string[] }
-type Outcome = Entry & { kind: 'closed' | 'cancelled' | 'corrected' | 'restored'; reason: string; source?: string; endpointReport?: string }
+type Decision = Entry & { input: { item: string; decision: 'accept' | 'return'; goalVersion: string; reason: string; source: string }; evidence: string[] }
+type Outcome = Entry & { method?: 'automatic' | 'authorized'; kind: 'closed' | 'cancelled' | 'corrected' | 'restored'; reason: string; source?: string; endpointReport?: string }
+export type TeamImpact = {
+  independent: { step: string; source: string; reason: string; items?: string[] }[]
+}
+export type TeamHold = Entry & {
+  steps: string[]; reason: string; source: string; resolution?: Entry & { reason: string; source: string }
+}
+export type TeamAcceptance = { passed: number; total: number; pending?: number; toSign?: string[] }
 export type RoundSummary = {
-  id: string; revision: number; goalVersion: string; status: string; acceptance: { passed: number; total: number };
+  id: string; revision: number; goalVersion: string; status: string; acceptance: TeamAcceptance;
   blockers: string[]; stages: { stage: string; completed: number; total: number }[]
 }
 export type TeamRound = {
-  id: string; active: boolean; revision: number;
+  id: string; active: boolean; revision: number; acceptancePolicy?: 'evidence';
   goal: Entry & { version: string; value: TeamGoal };
   versions: (Entry & { version: string; reason: string; value: TeamGoal })[];
-  outcomes: Outcome[];
+  outcomes: Outcome[]; holds?: TeamHold[];
   reports: (Entry & { attribution: string; invalidated?: boolean; input: Report & { endpoint?: { originalRestricted?: boolean } } })[];
   decisions: Decision[];
   bindings: (Entry & { step: string; source: string })[];
   invalidations: (Entry & { reason: string; source: string; reportId: string })[];
   conflicts: (Entry & { state: string; observed: OldRound; verified?: OldRound; reason?: string; source?: string })[];
   progress: {
-    status: string; canClose: boolean; blockers: string[]; acceptance: { passed: number; total: number };
-    endpointReport?: string; stages: RoundSummary['stages']; steps: (TeamGoal['steps'][number] & { state: string; next?: string })[];
+    status: string; canClose: boolean; blockers: string[]; acceptance: TeamAcceptance;
+    endpointReport?: string; stages: RoundSummary['stages']; steps: (TeamGoal['steps'][number] & { state: string; next?: string; independentFrom?: string[] })[];
     items: (TeamGoal['items'][number] & { state: string; passed: boolean; returnedHasNewEvidence?: boolean; itemVersion: string; decision?: Decision;
       evidence: (Omit<Evidence, 'item'> & { reportId: string; originalRestricted?: boolean })[] })[]
   }
+}
+export type TeamItem = TeamRound['progress']['items'][number]
+export function waitingForSignoff(item: TeamItem) {
+  return item.manual && !item.passed && (item.state === 'awaitingAcceptance' ||
+    (item.state === 'returned' && item.returnedHasNewEvidence === true))
+}
+export function canSignItem(detail: TeamDetail, item: TeamItem) {
+  const round = detail.round
+  return !!round?.active && detail.permissions.includes('accept') &&
+    (!detail.acceptanceScope || detail.acceptanceScope.includes(item.id)) &&
+    (!round.progress.acceptance.toSign || round.progress.acceptance.toSign.includes(item.id)) &&
+    waitingForSignoff(item)
+}
+export type TeamRoundSummary = {
+  title: string; specId: string; id: string; number?: number; label: string; active: boolean; revision: number
+  version: string; online: boolean; canAdopt: boolean; readAt: string; scope: string; pending: number; exclusions: TeamGoal['exclusions']
+  acceptance: TeamAcceptance; steps: TeamRound['progress']['steps']; holds: TeamHold[]
+  review: string[]; toSign: string[]; returned: string[]; blockers: string[]
 }
 export type TeamDetail = {
   spec: TeamSpec; round: TeamRound | null; permissions: TeamRole[];
@@ -154,7 +179,7 @@ export const teamReceipt = (project: string, operation: string) =>
 export const teamStatus: Record<string, string> = {
   todo: '待办', doing: '进行中', blocked: '阻塞', done: '已完成', cancelled: '已取消',
   passed: '已通过', awaitingAcceptance: '待签收', returned: '已退回', failed: '未通过',
-  review: '待复核', missing: '缺少适用凭证', ownershipPending: '归属待核对',
+  impactPending: '影响待核对', review: '待复核', missing: '缺少适用凭证', ownershipPending: '归属待核对',
 }
 export const teamStageName = (stage: string) => stages[stage as keyof typeof stages] ?? stage
 export const teamStages = Object.entries(stages).filter(([id]) => id !== 'unmarked')
@@ -162,3 +187,14 @@ export const teamTargets: Record<TeamGoal['target']['kind'], string> = {
   pending: '待明确', specHandoff: '规格交接', localAcceptance: '本地验收', merge: '合并指定分支', environment: '指定环境验收',
 }
 
+
+export function nextTeamAction(team: TeamRoundSummary): { label: string; item?: string } {
+  if (!team.online) return { label: '核对最近团队结果' }
+  if (team.review.length) return { label: team.review[0] + ' 证据待复核', item: team.review[0] }
+  if (!team.active) return { label: team.label === '已完成' ? '查看本轮结案依据' : '查看原轮记录' }
+  if (team.holds.length) return { label: '查看待定变更' }
+  if (team.returned.length) return { label: '按原操作复验', item: team.returned[0] }
+  if (team.toSign.length) return { label: team.toSign.length + ' 项体验待你签收', item: team.toSign[0] }
+  if (team.pending) return { label: '等待获准验收人签收' }
+  return { label: team.blockers.length ? '核对本轮条件' : '查看交付终点' }
+}

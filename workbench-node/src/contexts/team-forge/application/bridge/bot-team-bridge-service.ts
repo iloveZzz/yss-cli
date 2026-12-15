@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import type {
   DeliveryHandoffOrigin,
   DeliveryReturnedOrigin,
@@ -8,10 +9,11 @@ import type {
 import type { DeliveryCandidate } from '../../../execution-sandbox/index.js'
 import { getRoot, type Workbench } from '../../../spec-governance/index.js'
 import { WorkbenchError } from '../../../../protocol.js'
-import { newId, type WorkbenchStore } from '../../../../store.js'
-import type { ManagedArtifactRef } from '../../domain/team-protocol.js'
+import type { WorkbenchStore } from '../../../../store.js'
+import { fingerprint, type ManagedArtifactRef } from '../../domain/team-protocol.js'
 import { command } from '../../infrastructure/forge.js'
 import { teamRepositoryIdentity } from '../../infrastructure/repository-sources.js'
+import { bindingBlocker, stepBlocker } from './team-step-continuity.js'
 import { TeamDevice, type Pending } from '../team-device.js'
 import type { ActiveDeliveryCandidate } from '../team-local-source.js'
 import type {
@@ -27,6 +29,7 @@ import type {
 import { buildCachedTeamOverviewContext, buildTeamOverviewContext, initCrossMemberHandoff } from './team-handoff.js'
 import {
   draftFromTeamReturn,
+  verifyPendingDelivery,
   previewTeamReportDraft,
   submitTeamReportDraft,
   type TeamReportDraftContext,
@@ -44,7 +47,8 @@ export class BotTeamBridgeService {
     l1DraftSink?: TeamBridgeL1DraftSink,
     deliveryPort?: TeamBridgeDeliveryPort,
   ) {
-    this.team = new TeamDevice(workbench.store.directory)
+    this.team = new TeamDevice(workbench.store.directory, (row, accountId) =>
+      verifyPendingDelivery(this.reportDraftContext(), row, accountId))
     this.l1DraftSink = l1DraftSink
     if (!deliveryPort) throw new Error('TeamBridgeDeliveryPort must be injected into BotTeamBridgeService')
     this.deliveryPort = deliveryPort
@@ -116,12 +120,13 @@ export class BotTeamBridgeService {
     }
 
     const detailRes = await this.team.detail(teamSpecId, roundId) as unknown as {
-      value: TeamSpecDetailView, freshness: 'online' | 'cached', readAt: string, accountId: string
+      value: TeamSpecDetailView, freshness: 'online' | 'cached', readAt: string, accountId: string, delegatedBy?: string | null
     }
 
     const detail = detailRes.value
     const round = detail.round
-    if (!round || !round.active || detail.spec.projectId !== projectId) {
+    if (!round || !round.active || detail.spec.projectId !== projectId || detail.spec.id !== teamSpecId ||
+        round.projectId !== projectId || round.specId !== teamSpecId || round.id !== roundId) {
       throw new WorkbenchError('CONFLICT', '目标团队轮次不存在、已结束或与项目不匹配。', 409)
     }
     if (!detail.permissions.includes('report')) {
@@ -138,13 +143,8 @@ export class BotTeamBridgeService {
     if (!step) {
       throw new WorkbenchError('CONFLICT', `团队轮次中不存在步骤 ${stepId}。`, 409)
     }
-    if (step.assignee && step.assignee !== detailRes.accountId) {
-      throw new WorkbenchError('FORBIDDEN', `步骤 ${stepId} 已指派给 ${step.assignee}，当前账号无权绑定。`, 403)
-    }
-    const stepProgress = round.progress.steps.find(s => s.id === stepId)
-    if (stepProgress?.state === 'ownershipPending') {
-      throw new WorkbenchError('CONFLICT', `步骤 ${stepId} 当前处于「归属待核对」暂停态，不可绑定。`, 409)
-    }
+    const blocked = stepBlocker(round, stepId, detailRes.delegatedBy ?? detailRes.accountId)
+    if (blocked) throw new WorkbenchError('CONFLICT', blocked, 409)
 
     const localRepo = await this.projectRepositoryIdentity(params.implementProjectId)
     if (localRepo !== step.repository) {
@@ -169,6 +169,10 @@ export class BotTeamBridgeService {
 
     const lockedItemIds = stepItems.map(i => i.id).filter(id => params.selectedItems.includes(id))
 
+    if (params.selectedItems.some(id => !lockedItemIds.includes(id))) {
+      throw new WorkbenchError('CONFLICT', '所选验收项超出绑定步骤，请只选择该步骤的适用项。', 409)
+    }
+
     if (detailRes.freshness !== 'online' || offlineDraft) {
       return {
         mode: 'teamBound',
@@ -180,7 +184,7 @@ export class BotTeamBridgeService {
         repository: step.repository,
         specDigest: goal.specDigest,
         roundCandidate: goal.candidate,
-        lockedItemIds: lockedItemIds.length > 0 ? lockedItemIds : [...params.selectedItems],
+        lockedItemIds,
         bindingId: null,
         bindingState: 'draftOffline',
         driftReason: null,
@@ -192,7 +196,7 @@ export class BotTeamBridgeService {
 
     const receipt = await this.team.action({
       kind: 'bindWork',
-      operationId: newId(),
+      operationId: fingerprint(['bindWork', params.deliveryId, round.id, round.goal.version, stepId]),
       projectId,
       roundId: round.id,
       goalVersion: round.goal.version,
@@ -211,7 +215,7 @@ export class BotTeamBridgeService {
       repository: step.repository,
       specDigest: goal.specDigest,
       roundCandidate: goal.candidate,
-      lockedItemIds: lockedItemIds.length > 0 ? lockedItemIds : [...params.selectedItems],
+      lockedItemIds,
       bindingId: receipt.recordId,
       bindingState: 'bound',
       driftReason: null,
@@ -232,37 +236,27 @@ export class BotTeamBridgeService {
     if (!binding || binding.mode !== 'teamBound') {
       return { ok: true, canRebind: false, specDigestChanged: false }
     }
-    if (binding.bindingState === 'exitedReadOnly') {
-      return {
-        ok: false,
-        canRebind: false,
-        specDigestChanged: true,
-        reason: '该任务已退出团队自驱并保留为本机只读参考，禁止继续绑定写入或重签。',
-      }
+    const deny = (reason: string): TeamConsistencyResult =>
+      ({ ok: false, canRebind: false, specDigestChanged: false, reason })
+    if (binding.bindingState === 'exitedReadOnly' || binding.bindingState === 'ended' ||
+        ['stopPending', 'canceling', 'canceled', 'passed'].includes(task.status)) {
+      return deny('原任务已停写、退出或结束，禁止继续执行或重签。')
     }
     if (!binding.bindingId || binding.bindingState === 'draftOffline') {
-      return {
-        ok: false,
-        canRebind: false,
-        specDigestChanged: false,
-        reason: '离线绑定草稿尚未取得在线团队 bindingId，请联网建立绑定后再启动候选写入或签发 Mandate。',
-      }
+      return deny('离线草稿尚无团队作业绑定，请联网核对原步骤。')
     }
-    if (!binding.projectId || !binding.teamSpecId || !binding.roundId || !binding.stepId) {
-      return {
-        ok: false,
-        canRebind: false,
-        specDigestChanged: true,
-        reason: '团队绑定元数据不完整，请核对后另开新任务。',
-      }
+    if (!binding.projectId || !binding.teamSpecId || !binding.roundId || !binding.stepId ||
+        !binding.accountId || !binding.goalVersion || !binding.roundCandidate || !binding.repository ||
+        !binding.specDigest || !binding.lockedItemIds || binding.specDigest !== task.source.version) {
+      return deny('原任务的团队绑定、账号或采用材料不完整，暂停待核。')
     }
 
-    let detailRes: { value: TeamSpecDetailView, freshness: 'online' | 'cached', readAt: string, accountId: string }
+    let detailRes: { value: TeamSpecDetailView, freshness: 'online' | 'cached', readAt: string, accountId: string, delegatedBy?: string | null }
     try {
       detailRes = await this.team.detail(binding.teamSpecId, binding.roundId) as unknown as typeof detailRes
     } catch (error) {
-      if (error instanceof WorkbenchError && error.status === 503 && options.allowCachedWhenOffline) {
-        return { ok: true, offline: true, canRebind: false, specDigestChanged: false }
+      if (error instanceof WorkbenchError && error.status === 503) {
+        return { ...deny('团队共享服务离线，无法核实原步骤与当前授权。'), offline: true }
       }
       const message = error instanceof Error ? error.message : '团队服务校验失败'
       const lostAccess = error instanceof WorkbenchError && [401, 403, 404].includes(error.status)
@@ -274,7 +268,7 @@ export class BotTeamBridgeService {
       }, options.persistDrift && lostAccess)
     }
 
-    if (detailRes.freshness !== 'online' && !options.allowCachedWhenOffline) {
+    if (detailRes.freshness !== 'online') {
       return {
         ok: false,
         offline: true,
@@ -286,103 +280,65 @@ export class BotTeamBridgeService {
 
     const detail = detailRes.value
     const round = detail.round
-    if (binding.accountId && detailRes.accountId !== binding.accountId) {
-      return this.recordDrift(task, {
-        ok: false,
-        canRebind: false,
-        specDigestChanged: true,
-        reason: `当前团队账号已切换（当前 ${detailRes.accountId}，原绑定 ${binding.accountId}），已挂起。`,
-      }, options.persistDrift)
-    }
-    if (!detail.permissions.includes('report')) {
-      return this.recordDrift(task, {
-        ok: false,
-        canRebind: false,
-        specDigestChanged: true,
-        reason: '当前账号已失去该项目 report 上报权限，严禁续跑或上报。',
-      }, options.persistDrift)
-    }
-    if (!round || !round.active) {
-      return this.recordDrift(task, {
-        ok: false,
-        canRebind: false,
-        specDigestChanged: true,
-        reason: '团队共享轮次已取消或已结案，严禁续跑原绑定任务。',
-      }, options.persistDrift)
+    if (detailRes.accountId !== binding.accountId) return deny('当前团队账号已切换，已挂起原绑定任务。')
+    if (!detail.permissions.includes('report')) return deny('当前账号已失去项目上报权限，禁止续跑或上报。')
+    if (!round || detail.spec.id !== binding.teamSpecId || detail.spec.projectId !== binding.projectId ||
+        round.id !== binding.roundId || round.projectId !== binding.projectId || round.specId !== binding.teamSpecId) {
+      return deny('无法核实原团队、规格或轮次，已暂停。')
     }
 
     const goal = round.goal.value
-    const step = goal.steps.find(s => s.id === binding.stepId)
-    if (!step) {
-      return this.recordDrift(task, {
-        ok: false,
-        canRebind: false,
-        specDigestChanged: true,
-        reason: `步骤 ${binding.stepId} 已从团队轮次中移除，严禁续跑。`,
-      }, options.persistDrift)
-    }
-    if (step.assignee && step.assignee !== detailRes.accountId) {
-      return this.recordDrift(task, {
-        ok: false,
-        canRebind: false,
-        specDigestChanged: true,
-        reason: `步骤 ${binding.stepId} 已改派给 ${step.assignee}，当前账号不可继续办理。`,
-      }, options.persistDrift)
-    }
-    if (step.repository !== binding.repository) {
-      return this.recordDrift(task, {
-        ok: false,
-        canRebind: false,
-        specDigestChanged: true,
-        reason: `步骤 ${binding.stepId} 目标仓库已变更（当前 ${step.repository}），严禁原地续跑。`,
-      }, options.persistDrift)
-    }
-    const stepProgress = round.progress.steps.find(s => s.id === binding.stepId)
-    if (stepProgress?.state === 'ownershipPending') {
-      return this.recordDrift(task, {
-        ok: false,
-        canRebind: false,
-        specDigestChanged: false,
-        reason: `步骤 ${binding.stepId} 已进入「归属待核对」暂停态，待负责人处置后方可继续。`,
-      }, options.persistDrift)
-    }
-    const pendingItems = round.progress.items.filter(item =>
-      (binding.lockedItemIds ?? []).includes(item.id) && item.state === 'ownershipPending')
-    if (pendingItems.length > 0) {
-      return this.recordDrift(task, {
-        ok: false,
-        canRebind: false,
-        specDigestChanged: false,
-        reason: `所涉验收项（${pendingItems.map(i => i.id).join(', ')}）进入「归属待核对」暂停态，已挂起。`,
-      }, options.persistDrift)
-    }
-
     const specDigestChanged = goal.specDigest !== binding.specDigest
-    if (specDigestChanged) {
-      this.notifyTeamDrift(task, binding, round, step, detail, detailRes.accountId, binding.specDigest || '', goal.specDigest)
+    const changed = round.goal.version !== binding.goalVersion
+    const step = goal.steps.find(s => s.id === binding.stepId)
+    const principal = detailRes.delegatedBy ?? detailRes.accountId
+    const reason = bindingBlocker(round, {
+      bindingId: binding.bindingId, step: binding.stepId, goalVersion: binding.goalVersion,
+      candidate: binding.roundCandidate, specDigest: binding.specDigest,
+    }, detailRes.accountId, detailRes.delegatedBy)
+    if (reason || !step || step.repository !== binding.repository) {
+      const canRebind = Boolean(changed && !specDigestChanged && step?.repository === binding.repository &&
+        !stepBlocker(round, binding.stepId, principal))
+      if (options.persistDrift && changed && round.active && step && (!step.assignee || step.assignee === principal)) {
+        this.notifyTeamDrift(task, binding, round, step, detail, principal, binding.specDigest, goal.specDigest)
+      }
       return this.recordDrift(task, {
-        ok: false,
-        canRebind: false,
-        specDigestChanged: true,
-        reason: `团队轮次采用 Spec 已换版（specDigest 已变更为 ${goal.specDigest.slice(0, 12)}），严禁原任务续跑或原地重签。`,
+        ok: false, canRebind, specDigestChanged,
+        reason: reason ?? '原步骤的目标仓库已变化，禁止原地续跑。',
         latestGoalVersion: round.goal.version,
         latestCandidate: goal.candidate,
       }, options.persistDrift)
     }
 
-    if (round.goal.version !== binding.goalVersion) {
-      this.notifyTeamDrift(task, binding, round, step, detail, detailRes.accountId, binding.specDigest || goal.specDigest, goal.specDigest)
-      return this.recordDrift(task, {
-        ok: false,
-        canRebind: true,
-        specDigestChanged: false,
-        reason: `团队目标版本已升级（原 ${binding.goalVersion} → 新 ${round.goal.version}，specDigest 未变），请核对变更后显式重绑新版目标继续。`,
-        latestGoalVersion: round.goal.version,
-        latestCandidate: goal.candidate,
-      }, options.persistDrift)
+    const scope = task.scopes.at(-1)
+    const selected = new Set(binding.lockedItemIds)
+    const items = round.progress.items.filter(item => item.step === step.id)
+    if (!scope || scope.items.some(item => !selected.has(item.id)) ||
+        binding.lockedItemIds.some(id => !items.some(item => item.id === id) || !scope.items.some(item => item.id === id)) ||
+        items.some(item => item.required && !selected.has(item.id))) {
+      return deny('任务验收范围与团队步骤不一致，请核对关联项。')
     }
-
-    return { ok: true, canRebind: false, specDigestChanged: false }
+    const candidate = this.deliveryPort.findDeliveryCandidate(scope.candidateKey)
+    if ((candidate && (candidate.deliveryId !== task.id || candidate.key !== scope.candidateKey ||
+        candidate.revision !== scope.revision || candidate.gitRoot !== scope.implement.checkout.gitRoot ||
+        !existsSync(candidate.worktree))) || (!candidate && (task.attempts.some(row => row.revision === scope.revision) ||
+        task.freezes.some(row => row.revision === scope.revision)))) {
+      return deny('原隔离候选与任务修订无法核对，暂停后续动作。')
+    }
+    try {
+      this.delivery.readBoundSpec(task)
+    } catch {
+      return deny('无法读取并核实原规格及关联材料，恢复原件后重新核对。')
+    }
+    if (this.delivery.getTaskRecord(task.id).task.version !== task.version) {
+      return deny('在线核对期间原任务已变化，请重新读取。')
+    }
+    if (options.persistDrift && binding.bindingState === 'drifted') {
+      task.teamBinding = { ...binding, bindingState: 'bound', driftReason: null, driftSpecChanged: false }
+      this.saveBinding(task)
+    }
+    return { ok: true, canRebind: false, specDigestChanged,
+      latestGoalVersion: round.goal.version, latestCandidate: goal.candidate }
   }
 
   private notifyTeamDrift(
@@ -416,19 +372,25 @@ export class BotTeamBridgeService {
   }
 
   private recordDrift(task: StoredDeliveryTask, result: TeamConsistencyResult, persist?: boolean): TeamConsistencyResult {
-    if (persist && task.teamBinding && task.teamBinding.mode === 'teamBound') {
+    if (persist && task.teamBinding?.mode === 'teamBound' &&
+        this.delivery.getTaskRecord(task.id).task.version === task.version &&
+        (task.teamBinding.bindingState !== 'drifted' || task.teamBinding.driftReason !== result.reason)) {
       task.teamBinding = {
         ...task.teamBinding,
         bindingState: 'drifted',
         driftReason: result.reason ?? '团队目标已漂移',
         driftSpecChanged: result.specDigestChanged,
       }
-      task.version += 1
-      task.updatedAt = new Date().toISOString()
-      this.deliveryPort.saveDeliveryTask(task)
-      this.onChanged?.()
+      this.saveBinding(task)
     }
     return result
+  }
+
+  private saveBinding(task: StoredDeliveryTask): void {
+    task.version += 1
+    task.updatedAt = new Date().toISOString()
+    this.deliveryPort.saveDeliveryTask(task)
+    this.onChanged?.()
   }
 
   /**
@@ -448,7 +410,7 @@ export class BotTeamBridgeService {
     }
 
     const detailRes = await this.team.detail(binding.teamSpecId, binding.roundId) as unknown as {
-      value: TeamSpecDetailView, freshness: 'online' | 'cached', accountId: string
+      value: TeamSpecDetailView, freshness: 'online' | 'cached', accountId: string, delegatedBy?: string | null
     }
     if (detailRes.freshness !== 'online') {
       throw new WorkbenchError('UNAVAILABLE', '团队服务离线，无法在线重绑新版目标。', 503)
@@ -465,27 +427,38 @@ export class BotTeamBridgeService {
       throw new WorkbenchError('FORBIDDEN', '当前团队账号已切换，禁止跨账号重绑原任务。', 403)
     }
     const goal = round.goal.value
-    if (goal.specDigest !== binding.specDigest) {
-      throw new WorkbenchError('CONFLICT', '团队轮次 specDigest 已变更，严禁原地重绑或续跑；请退出保留只读或从新版 Spec 另开新任务。', 409)
-    }
     const step = goal.steps.find(s => s.id === binding.stepId)
     if (!step) {
       throw new WorkbenchError('CONFLICT', `步骤 ${binding.stepId} 已移除，严禁重绑。`, 409)
     }
-    if (step.assignee && step.assignee !== detailRes.accountId) {
-      throw new WorkbenchError('FORBIDDEN', `步骤 ${binding.stepId} 已改派给 ${step.assignee}，严禁重绑。`, 403)
+    const blocked = stepBlocker(round, binding.stepId, detailRes.delegatedBy ?? detailRes.accountId)
+    if (blocked) throw new WorkbenchError('CONFLICT', blocked, 409)
+    if (step.repository !== binding.repository || round.id !== binding.roundId || round.specId !== binding.teamSpecId ||
+        round.projectId !== binding.projectId || binding.accountId !== detailRes.accountId ||
+        !['draft', 'review', 'returned'].includes(task.status)) {
+      throw new WorkbenchError('CONFLICT', '任务状态、原轮次、账号或目标仓库已变化，禁止重绑。', 409)
     }
-    if (step.repository !== binding.repository) {
-      throw new WorkbenchError('CONFLICT', `步骤 ${binding.stepId} 目标仓库已变更，严禁重绑。`, 409)
+    this.delivery.readBoundSpec(task)
+    if (binding.bindingId && binding.goalVersion && binding.roundCandidate && !bindingBlocker(round, {
+      bindingId: binding.bindingId, step: binding.stepId, goalVersion: binding.goalVersion,
+      candidate: binding.roundCandidate, specDigest: binding.specDigest,
+    }, detailRes.accountId, detailRes.delegatedBy)) {
+      return { task, binding }
     }
-    const stepProgress = round.progress.steps.find(s => s.id === binding.stepId)
-    if (stepProgress?.state === 'ownershipPending') {
-      throw new WorkbenchError('CONFLICT', `步骤 ${binding.stepId} 归属待核对，暂不可重绑。`, 409)
+
+    if (goal.specDigest !== binding.specDigest) {
+      throw new WorkbenchError('CONFLICT', '原任务缺少独立性依据，请保留原成果并按新范围接续。', 409)
+    }
+    const locked = new Set(binding.lockedItemIds)
+    const applicable = round.progress.items.filter(item => item.step === binding.stepId)
+    if (applicable.some(item => item.required && !locked.has(item.id)) ||
+        [...locked].some(id => !applicable.some(item => item.id === id))) {
+      throw new WorkbenchError('CONFLICT', '步骤适用的验收范围已变化，请按当前范围接续。', 409)
     }
 
     const receipt = await this.team.action({
       kind: 'bindWork',
-      operationId: newId(),
+      operationId: fingerprint(['rebindWork', task.id, round.id, round.goal.version, binding.stepId]),
       projectId: binding.projectId,
       roundId: round.id,
       goalVersion: round.goal.version,
@@ -494,6 +467,9 @@ export class BotTeamBridgeService {
       source: `Bot 工程交付重绑 ${task.id}`,
     }) as { recordId: string }
 
+    if (this.delivery.getTaskRecord(task.id).task.version !== task.version) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '重绑期间任务已变化，请先核对原回执。', 409)
+    }
     const nextBinding: DeliveryTeamBinding = {
       ...binding,
       goalVersion: round.goal.version,

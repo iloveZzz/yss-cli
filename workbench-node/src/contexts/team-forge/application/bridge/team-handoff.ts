@@ -11,6 +11,7 @@ import { getRoot, type Workbench } from '../../../spec-governance/index.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import { newId, type WorkbenchStore } from '../../../../store.js'
 import type { Role } from '../../domain/team-protocol.js'
+import { stepBlocker } from './team-step-continuity.js'
 import { command } from '../../infrastructure/forge.js'
 import type { Pending, TeamDevice } from '../team-device.js'
 import {
@@ -54,7 +55,8 @@ export async function initCrossMemberHandoff(
   }
   const detail = detailRes.value
   const round = detail.round
-  if (!round || !round.active || detail.spec.projectId !== input.projectId) {
+  if (!round || !round.active || detail.spec.projectId !== input.projectId || detail.spec.id !== input.teamSpecId ||
+      round.id !== input.roundId || round.specId !== input.teamSpecId || round.projectId !== input.projectId) {
     throw new WorkbenchError('CONFLICT', '目标团队轮次不存在、已结束或项目不匹配。', 409)
   }
   if (!detail.permissions.includes('report') || !detail.permissions.includes('origin')) {
@@ -72,6 +74,8 @@ export async function initCrossMemberHandoff(
     )
   }
 
+  const blocked = stepBlocker(round, input.stepId, detailRes.accountId)
+  if (blocked) throw new WorkbenchError('CONFLICT', blocked, 409)
   const sourceReport = round.reports.find(r => r.id === input.reportId && r.input.step === input.stepId)
   if (!sourceReport) {
     throw new WorkbenchError('NOT_FOUND', '找不到指定的来源步骤报告。', 404)
@@ -86,7 +90,7 @@ export async function initCrossMemberHandoff(
 
   // Check local project repository matches artifact.repository AND has baselineHead commit
   const localRepo = await ctx.projectRepositoryIdentity(input.implementProjectId)
-  if (localRepo !== artifact.repository) {
+  if (localRepo !== artifact.repository || localRepo !== step.repository) {
     throw new WorkbenchError(
       'CONFLICT',
       `本机所选工程仓库（${localRepo}）与来源补丁仓库（${artifact.repository}）不一致。`,
@@ -105,8 +109,25 @@ export async function initCrossMemberHandoff(
     )
   }
 
+  const sourceInfo = await ctx.delivery.source(input.localSpecId)
+  const excluded = new Set(round.goal.value.exclusions.map(e => e.id))
+  const stepItems = round.goal.value.items.filter(item => item.step === input.stepId && !excluded.has(item.id))
+  const selected = new Set(sourceInfo.items.map(i => i.id))
+  if (sourceInfo.source.version !== round.goal.value.specDigest ||
+      stepItems.some(item => item.required && !selected.has(item.id))) {
+    throw new WorkbenchError('CONFLICT', '接力任务的本机材料或必验项与当前团队步骤不匹配。', 409)
+  }
+  const finalItems = stepItems.filter(item => selected.has(item.id)).map(item => item.id)
+
   // Download managed .patch (verifies origin permission + SHA-256)
   const downloaded = await ctx.team.downloadArtifact(input.projectId, artifact.patchArtifact.digest)
+
+  const fresh = await ctx.team.detail(input.teamSpecId, input.roundId)
+  if (fresh.freshness !== 'online' || fresh.accountId !== detailRes.accountId || fresh.delegatedBy ||
+      !fresh.value.permissions.includes('report') || !fresh.value.permissions.includes('origin') ||
+      fresh.value.round?.revision !== round.revision || fresh.value.round?.id !== input.roundId) {
+    throw new WorkbenchError('CONFLICT', '下载期间团队轮次、账号或授权已变化，请重新核对接力来源。', 409)
+  }
 
   // Prepare isolated worktree at baselineHead and verify lossless patch application + tree OID
   const deliveryId = newId()
@@ -153,13 +174,6 @@ export async function initCrossMemberHandoff(
       losslessTreeOid: artifact.losslessTreeOid,
     }
 
-    const excluded = new Set(round.goal.value.exclusions.map(e => e.id))
-    const stepItems = round.goal.value.items.filter(item => item.step === input.stepId && !excluded.has(item.id)).map(i => i.id)
-    const sourceInfo = await ctx.delivery.source(input.localSpecId)
-    const validSpecItemIds = sourceInfo.items.map(i => i.id)
-    const selectedItems = stepItems.filter(id => validSpecItemIds.includes(id))
-    const finalItems = selectedItems.length > 0 ? selectedItems : validSpecItemIds
-
     // Create brand-new read-only starting delivery task attributed to B (zero session/grant inheritance!)
     await ctx.delivery.createHandoffTask({
       deliveryId,
@@ -189,7 +203,7 @@ export async function initCrossMemberHandoff(
         repository: step.repository,
         specDigest: round.goal.value.specDigest,
         roundCandidate: round.goal.value.candidate,
-        lockedItemIds: stepItems.length > 0 ? stepItems : finalItems,
+        lockedItemIds: finalItems,
         bindingId: bindingReceipt.recordId,
         bindingState: 'bound',
         driftReason: null,
@@ -269,8 +283,9 @@ export async function buildTeamOverviewContext(
   await Promise.all([...roundKeys.entries()].map(async ([key, ref]) => {
     try {
       const res = await team.detail(ref.teamSpecId, ref.roundId) as unknown as {
-        value: TeamSpecDetailView, freshness: 'online' | 'cached', readAt: string
+        value: TeamSpecDetailView, freshness: 'online' | 'cached', readAt: string, accountId: string
       }
+      if (res.accountId !== pendingSnap.accountId) return
       roundsBySpecKey.set(key, { detail: res.value, freshness: res.freshness, readAt: res.readAt })
     } catch {
       // Offline or revoked: keep absent so revoked project stays hidden and offline uses cached if detail returned cached.
@@ -280,6 +295,7 @@ export async function buildTeamOverviewContext(
   return {
     configured: true,
     accountId: pendingSnap.accountId,
+    delegatedBy: pendingSnap.delegatedBy,
     freshness: pendingSnap.freshness,
     readAt: pendingSnap.readAt,
     permissionsByProject,
@@ -355,6 +371,7 @@ export function buildCachedTeamOverviewContext(
   return {
     configured: true,
     accountId: snap.accountId,
+    delegatedBy: snap.delegatedBy,
     freshness: 'cached',
     readAt: snap.readAt,
     permissionsByProject,

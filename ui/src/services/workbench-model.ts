@@ -60,7 +60,7 @@ export interface WorkQuery {
   sort: 'updatedDesc' | 'titleAsc'
 }
 export interface SavedView {id:string;name:string;query:WorkQuery;layout:Layout;groupBy:GroupBy;createdAt:string;updatedAt:string}
-export interface WorkItem {progress?:ProgressSummary;goalState?:EffectiveGoalState;verificationReason?:string;entity:WorkEntity;id:string;projectId:string;projectName:string;projectRoot?:string;specId:string;specTitle:string;sourcePath:string;title:string;stage:Stage;status:Status;nextAction:string;blocker:string;notes:string;active:boolean;updatedAt:string;hasSourceProblem:boolean;sourceProblem?:SourceProblem;contentStatus:ContentStatus|null;reminderCounts:Record<string,number>;needsReconfirmation:boolean;materialReview?:boolean;ledgerIssue?:boolean}
+export interface WorkItem {hasUnadoptedChanges?:boolean;progress?:ProgressSummary;goalState?:EffectiveGoalState;verificationReason?:string;entity:WorkEntity;id:string;projectId:string;projectName:string;projectRoot?:string;specId:string;specTitle:string;sourcePath:string;title:string;stage:Stage;status:Status;nextAction:string;blocker:string;notes:string;active:boolean;updatedAt:string;hasSourceProblem:boolean;sourceProblem?:SourceProblem;contentStatus:ContentStatus|null;reminderCounts:Record<string,number>;needsReconfirmation:boolean;materialReview?:boolean;ledgerIssue?:boolean}
 export interface QueryResult {revision:number;readAt:string;total:number;items:WorkItem[]}
 export type TaskCounts = Record<Status | 'total',number>
 export interface LifecycleView {progressHistory?:ProgressHistory;progress?:ProgressSummary;revision:number;spec:SpecView;stages:{stage:Stage;record:StageRecord|null;taskCounts:TaskCounts}[];tasks:TaskView[];events:ChangeEvent[]}
@@ -101,6 +101,6 @@ export interface SpecLedgerSummary {
   canExportLocal: boolean
   exportBlockedReason: string | null
 }
-export interface ContentView { status: ContentStatus; scope: string; artifactDigest: string | null; metadataError: string | null; questions: QuestionView[]; confirmations: ConfirmationRecord[]; canConfirm: boolean; blockers: string[]; needsReconfirmation: boolean; confirmedVersion?: ConfirmationRecord; observedArtifactDigest?: string; materialReviewDigest?: string; materialChanges?: MaterialChange[]; ledger?: SpecLedgerSummary }
+export interface ContentView { hasUnadoptedChanges?: boolean; status: ContentStatus; scope: string; artifactDigest: string | null; metadataError: string | null; questions: QuestionView[]; confirmations: ConfirmationRecord[]; canConfirm: boolean; blockers: string[]; needsReconfirmation: boolean; confirmedVersion?: ConfirmationRecord; observedArtifactDigest?: string; materialReviewDigest?: string; materialChanges?: MaterialChange[]; ledger?: SpecLedgerSummary }
 export interface RespondQuestionAction { kind: 'respondQuestion'; specId: string; questionId: string; questionDigest: string; responseKind: 'answer' | 'defer'; answer: string; reason: string; impact: string; excludedScope: string; reviewAt: string; reviewUtcOffsetMinutes: number; reviewWhen: string }
 export interface ProjectDocument extends SourceDocument { sourcePath: string }

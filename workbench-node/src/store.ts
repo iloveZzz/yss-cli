@@ -560,7 +560,7 @@ export class WorkbenchStore {
     return this.changeExtension(() => {
       const record = typeof payload === 'function' ? payload() : payload
       this.writeExtension(kind, id, record)
-      return { record, changed: true }
+      return { record, changed: kind !== 'privateSpecDiscussion' }
     })
   }
 
@@ -575,7 +575,7 @@ export class WorkbenchStore {
     if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO workbench_records (kind,id,payload) VALUES (?,?,?)
       ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload`).run(kind, id, JSON.stringify(payload))
-    this.recordMutation(kind, id, 'write')
+    if (kind !== 'privateSpecDiscussion') this.recordMutation(kind, id, 'write')
   }
 
   appendJobEvent(id: string, kind: string, payload: ModelRow, at: string): void {

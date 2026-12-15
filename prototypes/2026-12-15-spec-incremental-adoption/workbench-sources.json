@@ -1,0 +1,250 @@
+{
+  "base": "yss-cli f5e39655be73 + local ui working tree",
+  "dist_sha256": "2e5721ecc11bac8816cff599f73b649e7de6fb153d2a1945355accaefd605fb6",
+  "files": [
+    {
+      "path": "../../ui/src/App.vue",
+      "sha256": "aa999c4faaf1b616e69c4ec3ef0777f6981d0df4c6ce14fc31dff9bb41190426"
+    },
+    {
+      "path": "../../ui/src/components/WorkbenchRail.vue",
+      "sha256": "5227d904374702672abd1e70eda32b483d39bcd07a04ddd88b8ef7526f8c2368"
+    },
+    {
+      "path": "../../ui/src/components/WorkbenchProjectRail.vue",
+      "sha256": "9fb5193c984481bbbb96dd594010a066089daff4ad820041685439deda18ff3f"
+    },
+    {
+      "path": "../../ui/src/components/WorkbenchTopBar.vue",
+      "sha256": "67456f985753c9e4f403e1fe820763030a449b0f44d8ffa91e5829777554d5de"
+    },
+    {
+      "path": "../../ui/src/components/WorkbenchBreadcrumb.vue",
+      "sha256": "6c680879648e9bba7100af83aa4c42d83f9f2112a202318d1eb4a2388ecb105d"
+    },
+    {
+      "path": "../../ui/src/components/WorkbenchRailIcon.vue",
+      "sha256": "29fa093cfaf6e75e1de3c80515c37bbf0af5f448d3bd03b42d64fa27c7a6accb"
+    },
+    {
+      "path": "../../ui/src/components/ReaderFind.vue",
+      "sha256": "1a65bf653c430c07e5905043f00e517e8c741046c69b6f3f7f377d5861b8194a"
+    },
+    {
+      "path": "../../ui/src/features/document-viewer/ui/SourcePreview.vue",
+      "sha256": "dfee1dc2ba8dce59259ebe0f16ff955037eac83f35794cf774cb6f4227272187"
+    },
+    {
+      "path": "../../ui/src/features/document-viewer/ui/DocumentOutline.vue",
+      "sha256": "6848f2ca92e3a58e89adff9a663a7dd05efd54dc0ebbdbaa776f9adfc2358a2d"
+    },
+    {
+      "path": "../../ui/src/views/SpecDetail/index.vue",
+      "sha256": "2a806a7b2162b315c2e07ab594bc28fa776d066fc3dc20906a8fc8a79c1f32f5"
+    },
+    {
+      "path": "../../ui/src/views/SpecDetail/TeamDetail.vue",
+      "sha256": "68a145b04e0f066bc406a59b034475bcfc3980bf2330d9fde5a3ce4ad97ad793"
+    },
+    {
+      "path": "../../ui/src/views/Specs/index.vue",
+      "sha256": "3eb1ed68d7b83b2a7be8e2c123f391d74bdfec2780b608c027784dcbbebfda76"
+    },
+    {
+      "path": "../../ui/src/styles/main.css",
+      "sha256": "2c548f472328615010efe696020f6b82913e8fa2bff502e458fc4693d315cf25"
+    },
+    {
+      "path": "../../ui/src/styles/glass.css",
+      "sha256": "7f99518e0d3413680450cd950b7f33f4e1ab7ab03495f450f02c6bfcefa057b3"
+    },
+    {
+      "path": "../../ui/src/domains/markdown/markdown.ts",
+      "sha256": "1e6dd6040545590dd1da879b20f48322fb9efe663c4e4f85f8b1e630ad460745"
+    },
+    {
+      "path": "../../ui/src/components/ui/badge/Badge.vue",
+      "sha256": "248ec80e93ea910c072e08139bd1ebf881b1c6db9fb1b7960fd07079550c9880"
+    },
+    {
+      "path": "../../ui/src/components/ui/badge/index.ts",
+      "sha256": "40059c209ec5a43b52aed1339767bfb9801d76a837aeed9b5a6991608c501c67"
+    },
+    {
+      "path": "../../ui/src/components/ui/button/Button.vue",
+      "sha256": "846e7710827787de757335038d199d166f233ec2fe01f425c26441db61367193"
+    },
+    {
+      "path": "../../ui/src/components/ui/button/index.ts",
+      "sha256": "51a4b808079bab1565fb30f58cbc473b5e8284fdb60db65ab11a160299fec24a"
+    },
+    {
+      "path": "../../ui/src/components/ui/tabs/Tabs.vue",
+      "sha256": "238d07f2c8762d8a92ae1057f1d744bd8adb2d7437073043e4e1df82e158b6ac"
+    },
+    {
+      "path": "../../ui/src/components/ui/tabs/TabsContent.vue",
+      "sha256": "7507c728a49286ef60c9bf0310413ba6fdbe00f66c236b11312cb5a1bb951a22"
+    },
+    {
+      "path": "../../ui/src/components/ui/tabs/TabsList.vue",
+      "sha256": "c2d815d930168c1d68de010b52025b78c92310a78740ce9cf1e35225d79a50ec"
+    },
+    {
+      "path": "../../ui/src/components/ui/tabs/TabsTrigger.vue",
+      "sha256": "e7f5f6bfcce431c8faf457cfde1352ee4bf5b1422f9be19dda4a986dac8c5f67"
+    },
+    {
+      "path": "../../ui/src/components/ui/tabs/index.ts",
+      "sha256": "5e98735f90589ee6b48c4932a7b939b014d657ae346a7b07a99ffef6ba2fa437"
+    },
+    {
+      "path": "../../ui/src/components/ui/checkbox/Checkbox.vue",
+      "sha256": "df1fa1edb103cea0ca5b6d207d28fd0f42708221d7534283096993e2f3a28bcd"
+    },
+    {
+      "path": "../../ui/src/components/ui/checkbox/index.ts",
+      "sha256": "5348cc51dbc04b363f3ac552969d85bcbf674764d5f3b6c265495c0cdbbef0f8"
+    },
+    {
+      "path": "../../ui/src/components/ui/dialog/Dialog.vue",
+      "sha256": "e42a0978a57dd1891ed40778e9c77f8b2feec3dd35ba1dd8acbb44c4f229f050"
+    },
+    {
+      "path": "../../ui/src/components/ui/dialog/DialogClose.vue",
+      "sha256": "bd8526926a98c67f0efd358693eca331252271bf6ad78cd99abacf51184025c4"
+    },
+    {
+      "path": "../../ui/src/components/ui/dialog/DialogContent.vue",
+      "sha256": "a8f8ab722a56eae73516e7f2059fbfc6d244443ddb71e5a25e76ffe4b56ce466"
+    },
+    {
+      "path": "../../ui/src/components/ui/dialog/DialogDescription.vue",
+      "sha256": "5f1233f040ed8a31d457b5cbb598e5da6a496be434fb60ae8c446626bedf7229"
+    },
+    {
+      "path": "../../ui/src/components/ui/dialog/DialogFooter.vue",
+      "sha256": "6135ed672dca5b26526a32eb47578cfc554d962595f6a98fb91ff36e014a3e18"
+    },
+    {
+      "path": "../../ui/src/components/ui/dialog/DialogHeader.vue",
+      "sha256": "4fb8d011323046b26b423149fd0b074e47dd6db2eebf0d0aa8882694ee15923c"
+    },
+    {
+      "path": "../../ui/src/components/ui/dialog/DialogOverlay.vue",
+      "sha256": "2d1fb75f7e55ce2e6e62ce03cc34258335f32c9d9194aa7f0f737180e89266e3"
+    },
+    {
+      "path": "../../ui/src/components/ui/dialog/DialogScrollContent.vue",
+      "sha256": "c63d9fd935f3532801d7e61f32e424c357b97ae0504c1e0c7114d66cab2ca56b"
+    },
+    {
+      "path": "../../ui/src/components/ui/dialog/DialogTitle.vue",
+      "sha256": "f64ee2c636574aa9a9aef7a602ded7e55426a7f4f105ecf58d7f225465fd1e36"
+    },
+    {
+      "path": "../../ui/src/components/ui/dialog/DialogTrigger.vue",
+      "sha256": "6458b0ad97b9f9345942869d84a3b8a6ed22bc545760f5bd95d4949dadc0fae6"
+    },
+    {
+      "path": "../../ui/src/components/ui/dialog/index.ts",
+      "sha256": "0eb610cf650df70f213447e4d86f818c22f3785f72dccbaf0d88b411c210b9bc"
+    },
+    {
+      "path": "../../ui/src/components/ui/label/Label.vue",
+      "sha256": "6bb2e95050b07a34bd6bdd743f78717c05f44b87e76f4540bc867605651a40c6"
+    },
+    {
+      "path": "../../ui/src/components/ui/label/index.ts",
+      "sha256": "66c26173360bc6213b18473375aaa22debd4cc493f26e5331a6087851ff03ec7"
+    },
+    {
+      "path": "../../ui/src/components/ui/input/Input.vue",
+      "sha256": "83f491922552c64d8664924fff748e0a9a16f5516e7e01b5665001a3fa57ffdf"
+    },
+    {
+      "path": "../../ui/src/components/ui/input/index.ts",
+      "sha256": "ba728db29f97b894318836d094705b34c0f792352548189703224c694d29ed5b"
+    },
+    {
+      "path": "../../ui/src/components/ui/progress/Progress.vue",
+      "sha256": "4f7ae0c9a9d66156b4ab4340eaec95c476acdc7edc3a790c006d027faf14b38c"
+    },
+    {
+      "path": "../../ui/src/components/ui/progress/index.ts",
+      "sha256": "c7a63e05c3f5851c0f7be1a91d57062aa833448ac649d7b974f43ac66bd54e96"
+    },
+    {
+      "path": "../../ui/src/components/ui/textarea/Textarea.vue",
+      "sha256": "5b984408a65a94d1ac4656cd446656f1bbcba73ee3fca52388c091bd74427c4b"
+    },
+    {
+      "path": "../../ui/src/components/ui/textarea/index.ts",
+      "sha256": "9212587988979849b3bbcddebdf46d9b1f80a513c0cf92391d83c9d50b648007"
+    },
+    {
+      "path": "../../ui/src/components/ui/dropdown-menu/DropdownMenu.vue",
+      "sha256": "ad0759b7b6d57e02444a4ba3f00412400a77d49262fd6f2b186f18d83f7fb0cc"
+    },
+    {
+      "path": "../../ui/src/components/ui/dropdown-menu/DropdownMenuContent.vue",
+      "sha256": "4fd3ef29b270612220fc8d31e0431768b8097e574acb3dca96922d41b3a980cb"
+    },
+    {
+      "path": "../../ui/src/components/ui/dropdown-menu/DropdownMenuItem.vue",
+      "sha256": "3284fde316e77ab23c650ec242333e8a685b56eef4d3692e1a875d0d6a8b7521"
+    },
+    {
+      "path": "../../ui/src/components/ui/dropdown-menu/DropdownMenuLabel.vue",
+      "sha256": "4158b4ec3f7cf4da14fa7adade7ff87a5e78d31ae9d3ea3cc0ebe45af78e80f2"
+    },
+    {
+      "path": "../../ui/src/components/ui/dropdown-menu/DropdownMenuSeparator.vue",
+      "sha256": "03b94000ea1d6d1d8b0adead07d3d38ed6f8382564cc3a30d1ce8e08e45c20f6"
+    },
+    {
+      "path": "../../ui/src/components/ui/dropdown-menu/DropdownMenuTrigger.vue",
+      "sha256": "052aeba71e7accc3f4b1e733f98592d7c7f9eabedaf82ba25caaac7f651e6ba2"
+    },
+    {
+      "path": "../../ui/src/components/ui/dropdown-menu/index.ts",
+      "sha256": "17a6ff45671063775f8ec36fa0f914cf49bf833f67d3bc42416785a4641ea861"
+    },
+    {
+      "path": "../../ui/src/components/ui/tooltip/Tooltip.vue",
+      "sha256": "674df497bf245dcbbcdccd5f35e0b349276241f8fcde9a75e4e7900da0e72088"
+    },
+    {
+      "path": "../../ui/src/components/ui/tooltip/TooltipContent.vue",
+      "sha256": "6bb1adcf1f856e18245d2e4f3952c07dfae9a692c5e441b63a5793c286c1311a"
+    },
+    {
+      "path": "../../ui/src/components/ui/tooltip/TooltipProvider.vue",
+      "sha256": "80df7529706596c9f5df586e4a4c23efb774dc45961680da83864e76c2f139d1"
+    },
+    {
+      "path": "../../ui/src/components/ui/tooltip/TooltipTrigger.vue",
+      "sha256": "0d5d1a131ed71e06ec50464f1d814084b4cbea6c3a30543307e939e15885f3a1"
+    },
+    {
+      "path": "../../ui/src/components/ui/tooltip/index.ts",
+      "sha256": "3fe07cbcde58fa5cb95582566192e833d4c171184c7d3d338519c2b95784f627"
+    },
+    {
+      "path": "../../ui/src/components/ui/collapsible/Collapsible.vue",
+      "sha256": "406994e9c3a494f3b381c9fc3938280118097710b99bc841153fc4132b5d5f94"
+    },
+    {
+      "path": "../../ui/src/components/ui/collapsible/CollapsibleContent.vue",
+      "sha256": "2181117891ba385deec2904fa6d2f44a8566c30855e20aeb89963a107aae1964"
+    },
+    {
+      "path": "../../ui/src/components/ui/collapsible/CollapsibleTrigger.vue",
+      "sha256": "4f8db2f4016161fa39c91373e7f75522d7a24461072828827ecf04fbc385687a"
+    },
+    {
+      "path": "../../ui/src/components/ui/collapsible/index.ts",
+      "sha256": "a34935867d65ede4cf683d8aa763a7983c089ae1dea8e82699fe3b34b8743592"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+.tabs.spec-detail-tabs {
+  margin-bottom: 13px;
+  gap: 22px;
+  overflow-y: hidden;
+  flex-wrap: nowrap;
+}
+.spec-detail-tabs [data-slot='tabs-trigger'] {
+  font-size: 13px;
+  gap: 6px;
+}
+.tabs.spec-detail-tabs [data-slot='tabs-trigger'][aria-selected='true'] {
+  border-bottom-color: transparent;
+  color: var(--yss-color-primary-control);
+  font-weight: 650;
+}
+.spec-detail-tabs [data-slot='tabs-trigger']::after { display: none; }
+@media (width < 900px) {
+  .tabs.spec-detail-tabs { gap: 15px; }
+}

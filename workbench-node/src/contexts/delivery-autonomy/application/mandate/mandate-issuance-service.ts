@@ -109,12 +109,7 @@ export async function verifyBeforeQueueResume(
     throw new WorkbenchError('CONFLICT', '上次验证源码副作用自动回滚失败，请人工清污并退出回归手工后再处理。', 409)
   }
   const { task, candidate } = ctx.delivery.getTaskRecord(mandate.deliveryId)
-  if (ctx.deps.teamBridge && task.teamBinding?.mode === 'teamBound') {
-    const check = await ctx.deps.teamBridge.checkTeamConsistency(task, { allowCachedWhenOffline: false, persistDrift: true })
-    if (!check.ok) {
-      throw new WorkbenchError('CONFLICT', check.reason || '团队目标已漂移，请先核对处置后再恢复队列。', 409)
-    }
-  }
+  if (task.teamBinding?.mode === 'teamBound') await ctx.delivery.verifySpecUnchanged(task.id, mandate)
   if (!candidate || !existsSync(candidate.worktree)) {
     throw new WorkbenchError('CONFLICT', '候选工作区目录已丢失，阻断恢复并保留历史可查证据。', 409)
   }
@@ -187,12 +182,6 @@ export async function issueMandate(
   await assertCapabilitiesReady(ctx, '签发前')
 
   const { task, scope, candidate } = ctx.delivery.getTaskRecord(deliveryId)
-  if (ctx.deps.teamBridge && task.teamBinding?.mode === 'teamBound') {
-    const check = await ctx.deps.teamBridge.checkTeamConsistency(task, { allowCachedWhenOffline: false, persistDrift: true })
-    if (!check.ok) {
-      throw new WorkbenchError('CONFLICT', check.reason || '团队目标已漂移或尚未在线建绑，禁止签发 Mandate。', 409)
-    }
-  }
   if (task.status === 'passed' || task.status === 'returned' || task.status === 'canceled' || task.status === 'canceling') {
     throw new WorkbenchError('CONFLICT', `当前交付状态（${task.status}）已终结或撤回中，禁止签发新 Mandate。`, 409)
   }
@@ -317,6 +306,7 @@ export async function issueMandate(
     queueItemId: null,
     specId: task.source.specId,
     specVersion: task.source.version,
+    ...(task.teamBinding?.bindingId && { teamBindingId: task.teamBinding.bindingId }),
     specDigest: typeof task.source.artifactDigest === 'string' ? task.source.artifactDigest : '',
     selectedItemIds: scope.items.map(i => i.id),
     mandatoryItemIds: scope.items.filter(i => i.mandatory).map(i => i.id),

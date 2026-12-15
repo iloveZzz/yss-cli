@@ -6,7 +6,7 @@ export const id = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*
 const note = z.string().trim().min(1).max(4000)
 export const digest = z.string().regex(/^[a-f0-9]{64}$/)
 export const candidate = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
-export const roles = z.enum(['view', 'manage', 'report', 'accept', 'admin', 'origin'])
+export const roles = z.enum(['view', 'manage', 'report', 'accept', 'admin', 'origin', 'decide'])
 export type Role = z.infer<typeof roles>
 const repo = z.string().min(3).max(512).regex(/^[a-z0-9.-]+(?::[0-9]+)?\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/)
   .refine(value => !value.split('/').some(part => ['.', '..'].includes(part)))
@@ -29,7 +29,7 @@ export const locator = z.object({ projectId: id, source, title: note.optional(),
 export type Locator = z.infer<typeof locator>
 
 export const grant = z.object({
-  accountId: id, roles: z.array(roles).max(6),
+  accountId: id, roles: z.array(roles).max(7),
   acceptance: z.array(id).max(200).optional(),
 }).strict().refine(input => input.roles.length === 0 || input.roles.includes('view'), '项目角色须包含查看权限。')
 export type Grant = z.infer<typeof grant>
@@ -49,15 +49,15 @@ export const goalSchema = z.object({
   target: z.object({ kind: terminal, reference: note.optional() }).strict(),
   steps: z.array(z.object({
     id, stage: z.enum(lifecycleStages), repository: repo, title: note, assignee: id.optional(),
-    required: z.boolean().default(true),
+    required: z.boolean().default(true), dependsOn: z.array(id).max(79).optional(),
   }).strict()).min(1).max(80),
   items: z.array(z.object({
     id, step: id, rule: note, required: z.boolean().default(true), manual: z.boolean().default(true),
     originalRequired: z.boolean().default(false),
-    evidenceKind: z.enum(['actual', 'integration', 'environment']).default('actual'),
+    evidenceKind: z.enum(['actual', 'integration', 'environment']).default('actual'), environment: note.optional(),
   }).strict()).max(200),
   exclusions: z.array(z.object({ id, reason: note, source: note }).strict()).max(200).default([]),
-  autoClose: z.boolean().default(false),
+  autoClose: z.boolean().default(true),
 }).strict().superRefine((goal, ctx) => {
   const stepIds = new Set(goal.steps.map(step => step.id))
   const itemIds = new Set(goal.items.map(item => item.id))
@@ -69,6 +69,22 @@ export const goalSchema = z.object({
   }
   if (['merge', 'environment'].includes(goal.target.kind) && !goal.target.reference) {
     ctx.addIssue({ code: 'custom', message: '请明确目标分支或指定环境。' })
+  }
+  const dependencies = new Map(goal.steps.map(step => [step.id, step.dependsOn ?? []]))
+  const checked = new Set<string>()
+  const visiting = new Set<string>()
+  function validStep(key: string): boolean {
+    if (checked.has(key)) return true
+    const parents = dependencies.get(key)
+    if (!parents || visiting.has(key) || new Set(parents).size !== parents.length) return false
+    visiting.add(key)
+    if (!parents.every(validStep)) return false
+    visiting.delete(key)
+    checked.add(key)
+    return true
+  }
+  if (!goal.steps.every(step => validStep(step.id))) {
+    ctx.addIssue({ code: 'custom', message: '步骤依赖必须指向已采用的上游步骤，不能重复或循环依赖。' })
   }
 })
 export type Goal = z.infer<typeof goalSchema>
@@ -132,9 +148,16 @@ export type HandoffOrigin = z.infer<typeof handoffOriginSchema>
 const evidence = z.object({
   kind: z.enum(['actual', 'integration', 'environment', 'simulation', 'ci']),
   check: note, observation: note, result: z.enum(['pass', 'fail']),
+  environment: note.optional(),
   reference: note, originalUrl: reference.optional(), originProjectId: id.optional(),
   managedArtifacts: z.array(digest).max(16).default([]),
   resolves: z.array(id).max(30).default([]),
+}).strict()
+const itemEvidence = evidence.extend({ item: id })
+const impact = z.object({
+  independent: z.array(z.object({
+    step: id, items: z.array(id).min(1).max(200).optional(), source: note, reason: note,
+  }).strict()).max(80),
 }).strict()
 const endpointEvidence = z.object({
   kind: terminal.exclude(['pending']), reference: note, observation: note,
@@ -148,12 +171,16 @@ const action = z.discriminatedUnion('kind', [
   z.object({ ...base, kind: z.literal('open'), source, title: note, goal: goalSchema, sourceDigest: digest.optional(),
     distinctSource: note.optional(), legacy: z.array(oldRoundSchema).max(30).default([]) }).strict(),
   z.object({ ...base, ...current, kind: z.literal('alias'), source, specDigest: digest, sourceDigest: digest.optional(), reference: note }).strict(),
-  z.object({ ...base, ...current, kind: z.literal('goal'), goal: goalSchema, reason: note }).strict(),
+  z.object({ ...base, ...current, kind: z.literal('goal'), goal: goalSchema, reason: note,
+    impact: impact.optional(), resolveHolds: z.array(id).max(80).optional() }).strict(),
+  z.object({ ...base, ...current, kind: z.literal('hold'), reason: note, source: note,
+    steps: z.array(id).max(80) }).strict(),
+  z.object({ ...base, ...current, kind: z.literal('resolveHold'), holdId: id, reason: note, source: note }).strict(),
   z.object({ ...base, ...round, kind: z.literal('bindWork'), step: id, candidate, source: note }).strict(),
   z.object({ ...base, ...round, kind: z.literal('report'), step: id, candidate,
     state: z.enum(['doing', 'done', 'blocked']), summary: note, next: note.optional(), bindingId: id.optional(),
     historicalObservation: z.boolean().default(false),
-    evidence: z.array(z.object({ ...evidence.shape, item: id }).strict()).max(30).default([]),
+    evidence: z.array(itemEvidence).max(30).default([]),
     endpoint: endpointEvidence.optional(),
     deliveryArtifact: deliveryArtifactSchema.optional(),
     handoffOrigin: handoffOriginSchema.optional(),
@@ -166,7 +193,8 @@ const action = z.discriminatedUnion('kind', [
     resolution: z.enum(['redirect', 'resume']), reason: note, source: note }).strict(),
   z.object({ ...base, ...current, kind: z.enum(['cancel', 'close', 'restore']), reason: note, source: note }).strict(),
   z.object({ ...base, ...current, kind: z.literal('invalidate'), reportId: id, item: id.optional(),
-    reason: note, source: note }).strict(),
+    reason: note, source: note, wrongResult: z.boolean().optional() }).strict(),
+  z.object({ ...base, ...current, kind: z.literal('reverify'), candidate, evidence: itemEvidence }).strict(),
 ])
 export const parseAction = (value: unknown): TeamAction => action.parse(value)
 export type TeamAction = z.infer<typeof action>

@@ -146,7 +146,7 @@ export function formatQuestionReplies(
     '',
     replies.join('\n\n'),
     '',
-    '先核对当前问题摘要、答复 ID、范围与复查期限。只处理仍待回写的记录。业务答复落实到相关规格、验收、交互说明及原型，核验后写为 resolved。延期仅回写原因、影响、排除范围与复查日期（含时区）或条件，写为 deferred。以 appliedDecisionId 引用实际采用的答复 ID，在 resolution 记录回写结果。已回写项引用已有条款，整份规格由用户另外确认。'
+    '先核对当前问题摘要、答复 ID、范围与复查期限。只处理仍待回写的记录。业务答复落实到相关规格、验收、交互说明及原型，核验后写为 resolved。延期仅回写原因、影响、排除范围与复查日期（含时区）或条件，写为 deferred。以 appliedDecisionId 引用实际采用的答复 ID，在 resolution 记录回写结果。已回写项引用已有条款，已有明确指令直接沿用，只补核未覆盖的范围与后果。'
   ].join('\n')
 }
 export function matchesContentReminder(item: QuestionView, kind: string): boolean {
@@ -154,21 +154,21 @@ export function matchesContentReminder(item: QuestionView, kind: string): boolea
   if (kind === 'decision' || kind === 'research')
     return (state === 'open' || state === 'needsReview') && item.question.kind === kind
   if (kind === 'overdue')
-    return state === 'needsReview' || state === 'overdue' || state === 'responseUnverified' ||
+    return state === 'overdue' || state === 'responseUnverified' ||
       (state === 'deferred' && !!item.response?.reviewWhen.trim())
   if (kind === 'writeback') return state === 'pendingWriteback'
-  return kind !== 'ready'
+  return kind !== 'ready' && kind !== 'signoff'
 }
 export function contentReminders(content: ContentView | undefined) {
   const questions = content?.questions ?? []
   const reminders = [
-    { id: 'decision', label: '待你决定' }, { id: 'research', label: '待补充' },
+    { id: 'decision', label: '待你决定' }, ...(!content ? [{ id: 'signoff', label: '待签收' }] : []), { id: 'research', label: '待补充' },
     { id: 'overdue', label: '需要复查' }, { id: 'writeback', label: '待回写' }
   ].map((item) => ({ ...item, count: questions.filter((q) => matchesContentReminder(q, item.id)).length }))
   return [...reminders, {
     id: 'ready',
     label: content?.needsReconfirmation ? '新版待确认' : '可确认',
-    count: content && canPrepareContentConfirmation(content) ? 1 : 0,
+    count: content && (!content.hasUnadoptedChanges || content.needsReconfirmation) && canPrepareContentConfirmation(content) ? 1 : 0,
   }]
 }
 
@@ -179,4 +179,19 @@ export function materialNeedsReview(content: ContentView | undefined) {
 
 export function canPrepareContentConfirmation(content: ContentView) {
   return content.status !== 'confirmed' && content.canConfirm && !!content.artifactDigest
+}
+
+export function lifecycleLabel(item: {
+  progress?: { status: string; validity?: string; teamFreshness?: string } | null
+  status?: string; contentStatus?: string | null; goalState?: string; hasSourceProblem?: boolean
+}) {
+  const status = item.progress?.status ?? item.status
+  if (item.progress?.teamFreshness === 'cached') return '待核实 · 离线缓存'
+  if (item.hasSourceProblem) return '来源异常'
+  if (item.goalState === 'unverified') return '待核实'
+  if (status === 'canceled') return '已取消'
+  if (status === 'done') return '已完成'
+  if (status === 'doing' || status === 'blocked') return '进行中'
+  if (status === 'todo' || (item.contentStatus && item.contentStatus !== 'unmarked')) return '探索中'
+  return '无记录'
 }

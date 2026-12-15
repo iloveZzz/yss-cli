@@ -201,7 +201,8 @@ class TeamStore {
       .all(spec.id).map(row => ({ source: parse(row.source), author: row.author, reference: row.reference, digest: row.digest }))
     return { spec, workbenchPath: '/#/specs/team/' + specId, permissions: access.roles, acceptanceScope: access.acceptance, history, aliases,
       legacy: this.legacyRows(spec).map(row => this.safeLegacy(account, spec.projectId, row)),
-      round: round ? roundView(round, origin => this.readable(account, spec.projectId, origin)) : null }
+      round: round ? roundView(round, origin => this.readable(account, spec.projectId, origin),
+        item => access.roles.includes('accept') && (!access.acceptance || access.acceptance.includes(item))) : null }
   }
 
   list(account: Account, selected?: string, query?: string) {
@@ -210,7 +211,8 @@ class TeamStore {
     const items = this.projects(account).filter(row => !selected || selected === row.id).flatMap(project =>
       this.allSpecs(project.id).flatMap(spec => {
         const row = this.latest(spec.id)
-        const round = row && roundView(row, origin => this.readable(account, project.id, origin))
+        const round = row && roundView(row, origin => this.readable(account, project.id, origin),
+          item => project.permissions.includes('accept') && (!project.acceptance || project.acceptance.includes(item)))
         const searchable = [spec.title, JSON.stringify(spec.source), round?.goal.value.scope ?? '',
           ...round?.goal.value.items.map(item => item.rule) ?? [],
           ...round?.reports.map(report => report.input.summary) ?? [],
@@ -412,6 +414,7 @@ class TeamStore {
       : action.kind === 'decision' ? 'accept' : action.kind === 'grant' ? 'admin' : 'manage'
     return this.transaction(() => {
       const access = this.require(account, action.projectId, role)
+      if (action.kind === 'reverify') this.require(account, action.projectId, 'report')
       if (action.kind === 'decision' && access.acceptance && !access.acceptance.includes(action.item)) {
         throw new WorkbenchError('FORBIDDEN', '当前账号无权决定该验收项。', 403)
       }
@@ -484,6 +487,7 @@ class TeamStore {
       round.revision++
     } else {
       if (kind === 'goal') this.adoptable(projectId, action.goal)
+      if (kind === 'reverify') this.checkReference(account, projectId, action.evidence)
       if (kind === 'legacy' || kind === 'resolveLegacy') this.checkReference(account, projectId, action.legacy)
       if (kind === 'report') {
         for (const row of action.evidence) this.checkReference(account, projectId, row)

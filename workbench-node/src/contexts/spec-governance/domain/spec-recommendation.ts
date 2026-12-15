@@ -34,7 +34,10 @@ export interface SpecRecommendationInput {
     blockers: string[]
     metadataError: string | null
     artifactDigest: string | null
+    canDecide?: boolean
     needsReconfirmation: boolean
+    hasUnadoptedChanges?: boolean
+    adopted?: { scope: string; artifactDigest: string }
     materialChanges: Array<{ kind: string; reason?: string }>
     questions: Array<{
       state: string
@@ -59,6 +62,9 @@ export interface SpecRecommendationInput {
     attention: string[]
     goalState: 'present' | 'missing' | 'unverified'
     verificationReason?: string
+    roundId?: string
+    toSign?: string[]
+    pending?: number
     goalVersion?: string | null
     goalSpecDigest?: string | null
     nextAction?: string
@@ -84,6 +90,8 @@ export interface SpecRecommendationResult {
   metadataError: string | null
   blockers: string[]
   artifactDigest: string | null
+  hasUnadoptedChanges: boolean
+  adopted: { scope: string; artifactDigest: string } | null
   goalSpecDigest: string | null
   goalVersion: string | null
   goalState: 'present' | 'missing' | 'unverified'
@@ -215,7 +223,7 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
 
   // Priority 4: Ready awaiting user confirmation / needsReconfirmation / legacy historyUnavailable re-sign
   const hasHistoryUnavailable = content.materialChanges.some(c => c.kind === 'historyUnavailable')
-  if (content.canConfirm || content.needsReconfirmation || (hasHistoryUnavailable && content.status === 'ready')) {
+  if (content.canDecide !== false && ((content.canConfirm && !content.hasUnadoptedChanges && !effective.source) || content.needsReconfirmation || (hasHistoryUnavailable && content.status === 'ready'))) {
     const reason = hasHistoryUnavailable
       ? '原历史冻结基线无法核对，当前规格已就绪，请由用户核对最新材料后确认新版以解除旧锁定（不可自动确认）。'
       : content.needsReconfirmation
@@ -243,7 +251,14 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
 
   // Priority 6: Active Team Round
   if (effective.source === 'team') {
-    if (effective.status === 'blocked' || effective.attention.includes('needsReview')) {
+    if (effective.status === 'canceled') {
+      items.push({ priority: 6, action: 'canceled', reason: '团队原轮已取消，仅保留历史记录。', projectId: project.id })
+    } else if (effective.validity === 'unverified' || effective.attention.includes('unverified')) {
+      items.push({ priority: 6, action: 'reviewEvidence', reason: '当前为离线记录，请先核实团队授权和有效进度。', projectId: project.id })
+    } else if (effective.toSign?.length) {
+      items.push({ priority: 6, action: 'awaitingSignoff', reason: '待本人签收：' + effective.toSign.join('、'),
+        stage: 'verification', projectId: project.id })
+    } else if (effective.status === 'blocked' || effective.attention.includes('needsReview')) {
       items.push({
         priority: 6,
         action: 'resolveBlocker',
@@ -322,6 +337,8 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
         stage: spec.stage !== 'unmarked' ? spec.stage : 'delivery',
         projectId: project.id,
       })
+    } else if (spec.status === 'canceled') {
+      items.push({ priority: 7, action: 'canceled', reason: '个人记录已取消，不自动恢复执行。', projectId: project.id })
     } else if (spec.status === 'blocked' || blockedStage) {
       items.push({
         priority: 7,
@@ -342,7 +359,9 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
       items.push({
         priority: 7,
         action: 'startPersonalProgress',
-        reason: content.status === 'confirmed'
+        reason: content.hasUnadoptedChanges
+          ? '保留原采用范围。新稿尚未纳入，只有明确要求改变本轮时才核对差异。'
+          : content.status === 'confirmed'
           ? '规格已确认且尚未开启团队轮次，可在完成阶段工作后记录个人阶段进展或接入团队轮次。'
           : '规格尚处草稿态且未记录个人阶段，可继续完善规格并同步个人阶段进展。',
         stage: content.status === 'confirmed' ? 'implementation' : 'spec',
@@ -353,7 +372,7 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
 
   items.sort((a, b) => a.priority - b.priority)
   const primary = items[0]!
-  const observedStatus = effective.source ? effective.status : spec.status
+  const observedStatus = effective.status === 'unmarked' && effective.goalState === 'missing' ? spec.status : effective.status
   let recommendedStatus: string | null = null
   if (primary.action === 'complete') recommendedStatus = 'done'
   else if (primary.action === 'resolveBlocker') recommendedStatus = 'blocked'
@@ -374,6 +393,8 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
     metadataError: content.metadataError,
     blockers: content.blockers,
     artifactDigest: content.artifactDigest,
+    hasUnadoptedChanges: content.hasUnadoptedChanges ?? false,
+    adopted: content.adopted ?? null,
     goalSpecDigest: effective.goalSpecDigest ?? null,
     goalVersion: effective.goalVersion ?? null,
     goalState: effective.goalState,

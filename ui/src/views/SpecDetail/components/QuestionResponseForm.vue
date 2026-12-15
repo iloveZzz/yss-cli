@@ -19,6 +19,7 @@ import { QuestionHistory } from '@/features/document-viewer'
 const props = defineProps<{
   specId: string
   item: QuestionView | null
+  adoptedScope?: string
   confirmLeave: (required: boolean) => boolean | Promise<boolean>
 }>()
 const emit = defineEmits<{ close: []; saved: [id?: string | null]; dirty: [value: boolean] }>()
@@ -97,11 +98,12 @@ async function submitForm() {
 }
 </script>
 <template>
-  <ModalDialog ref="dialog" v-model="open" title="答复与延期" :busy="(busy && !reading) || saving" :before-close="canClose">
+  <ModalDialog ref="dialog" v-model="open" :title="item?.question.kind === 'decision' ? '核对影响并决定' : '答复与延期'" :busy="(busy && !reading) || saving" :before-close="canClose">
     <form v-if="question" class="form-stack" aria-label="答复与延期" novalidate @submit.prevent="submitForm">
       <header class="question-heading">
         <p class="muted">{{ question.question.id }} · 当前问题摘要 {{ question.digest || '未知' }}</p>
         <h3 class="preserve-lines">{{ question.question.title }}</h3>
+        <p v-if="adoptedScope && question.question.kind === 'decision'" class="preserve-lines">当前采用范围 · {{ adoptedScope }}</p>
         <p class="preserve-lines">涉及范围 · {{ question.question.affectedScope || '未说明' }}</p>
         <p v-if="question.question.impact" class="muted preserve-lines">影响 · {{ question.question.impact }}</p>
       </header>
@@ -169,8 +171,9 @@ async function submitForm() {
             <Textarea :id="`${id}-answer`" ref="answerField" v-model="form.answer" name="answer" rows="3"
               placeholder="填写适用于当前问题的答复" required v-bind="fieldState('answer', `${id}-hint`)" />
           </div>
+          <p v-if="question.question.recommendation" class="preserve-lines muted">建议 · {{ question.question.recommendation }}</p>
           <Button v-if="question.question.recommendation" type="button" variant="outline" class="recommendation"
-            @click="form.answer = question.question.recommendation">采用推荐答案</Button>
+            @click="form.answer = question.question.recommendation">填入建议，核对后保存</Button>
         </template>
         <template v-else>
           <label :for="`${id}-reason`">

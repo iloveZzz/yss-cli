@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import { readBoundSpec } from './team-source.js'
 import type { DeliveryCandidate } from '../../../execution-sandbox/index.js'
 import type { Workbench } from '../../../spec-governance/index.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
@@ -150,14 +151,30 @@ export class BotDeliveryService {
     return inspectAssistantScope(this.ctx, assistantId, projectId, paths, requireEdit)
   }
 
-  verifySpecUnchanged(deliveryId: string): Promise<void> {
-    return verifySpecSourceUnchanged(this.ctx, loadDeliveryTask(this.ctx, deliveryId))
+  readBoundSpec(task: StoredDeliveryTask): string {
+    return readBoundSpec(this.ctx.workbench, task)
+  }
+
+  async verifySpecUnchanged(deliveryId: string, mandate?: {
+    specVersion: string, teamBindingId?: unknown, issuedAt: string
+  }): Promise<void> {
+    const task = loadDeliveryTask(this.ctx, deliveryId)
+    if (mandate && task.teamBinding?.mode === 'teamBound') {
+      const binding = task.teamBinding
+      const sameBinding = mandate.teamBindingId ? binding.bindingId === mandate.teamBindingId
+        : Boolean(binding.boundAt && binding.boundAt <= mandate.issuedAt)
+      if (task.source.version !== mandate.specVersion || !sameBinding) {
+        throw new WorkbenchError('CONFLICT', '原委托与当前团队作业绑定不一致，不能沿用旧授权。', 409)
+      }
+    }
+    await verifySpecSourceUnchanged(this.ctx, task)
   }
 
   commitMandateFreeze(params: {
     deliveryId: string
     mandateId: string
     mandateRevision: number
+    stillRunning: () => boolean
     expectedArtifactPaths: readonly string[]
     allowedWritePaths: readonly string[]
     acknowledgedStartingPaths?: readonly string[]

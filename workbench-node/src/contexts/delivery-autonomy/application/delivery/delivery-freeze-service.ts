@@ -51,6 +51,7 @@ export async function commitMandateFreeze(
     deliveryId: string
     mandateId: string
     mandateRevision: number
+    stillRunning: () => boolean
     expectedArtifactPaths: readonly string[]
     allowedWritePaths: readonly string[]
     acknowledgedStartingPaths?: readonly string[]
@@ -130,6 +131,7 @@ export async function commitMandateFreeze(
   }
   const snapshot: StoredFrozenSnapshot = {
     version,
+    ...(task.teamBinding?.bindingId && { teamBindingId: task.teamBinding.bindingId }),
     deliveryId: task.id,
     baseline: candidate.baseHead,
     prefix: candidate.prefix,
@@ -189,6 +191,8 @@ export async function commitMandateFreeze(
     }
   }
 
+  if (!params.stillRunning()) throw new WorkbenchError('CONFLICT', '委托已暂停或撤权，禁止冻结。', 409)
+  assertDeliveryTaskVersion(ctx, task)
   task.freezes.push(version)
   task.status = 'review'
   task.version += 1
@@ -410,6 +414,7 @@ export async function freezeDeliveryCandidate(
   }
   const snapshot: StoredFrozenSnapshot = {
     version,
+    ...(task.teamBinding?.bindingId && { teamBindingId: task.teamBinding.bindingId }),
     deliveryId: task.id,
     baseline: candidate.baseHead,
     prefix: candidate.prefix,

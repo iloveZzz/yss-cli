@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "kind": "confirm",
+  "id": "b53fdd242a9f02f1660460969b537619",
+  "specPath": "docs/spec/2026-12-15-spec-incremental-adoption/2026-12-15-spec-incremental-adoption-spec.md",
+  "scope": "个人和团队的首次与增量采用、变更影响、Bot 续办、证据验收、工作台和 Template 协作",
+  "artifactDigest": "9d86ea14729cc2492cbe51626a56f717438851a9835fcbb28b722519cb611324",
+  "normalizedDigest": "9d86ea14729cc2492cbe51626a56f717438851a9835fcbb28b722519cb611324",
+  "files": [
+    {
+      "path": "docs/spec/2026-12-15-spec-incremental-adoption/2026-12-15-spec-incremental-adoption-interaction.md",
+      "kind": "interaction",
+      "size": 12056,
+      "sha256": "e26ddbe187654c0d7ee06fa573e6a3dc9d5abaa43ea53cc7423881f92fbf40af",
+      "normalizedSha256": "e26ddbe187654c0d7ee06fa573e6a3dc9d5abaa43ea53cc7423881f92fbf40af",
+      "isText": true
+    },
+    {
+      "path": "docs/spec/2026-12-15-spec-incremental-adoption/2026-12-15-spec-incremental-adoption-spec.md",
+      "kind": "spec",
+      "size": 27840,
+      "sha256": "e61f7ba57582bc3c58a5a5a829d15f6e265f7c5c50531f96467013a522e39bd6",
+      "normalizedSha256": "e61f7ba57582bc3c58a5a5a829d15f6e265f7c5c50531f96467013a522e39bd6",
+      "isText": true
+    },
+    {
+      "path": "prototypes/2026-12-15-spec-incremental-adoption/dist/index.html",
+      "kind": "prototype",
+      "size": 901952,
+      "sha256": "2e5721ecc11bac8816cff599f73b649e7de6fb153d2a1945355accaefd605fb6",
+      "normalizedSha256": "2e5721ecc11bac8816cff599f73b649e7de6fb153d2a1945355accaefd605fb6",
+      "isText": true
+    }
+  ],
+  "actor": "zhudaoming <daomingzhu@icloud.com>",
+  "createdAt": "2026-12-15T06:38:57.638Z"
+}

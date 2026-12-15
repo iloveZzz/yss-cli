@@ -95,6 +95,7 @@ const emit = defineEmits<{
   dirty: [value: boolean]
   saved: []
   select: [stage: Stage]
+  clear: []
   focused: []
   confirmContent: []
   navigateTab: [target: 'overview' | 'clauses' | 'content' | 'resources' | 'delivery']
@@ -733,10 +734,10 @@ async function reconcile() {
 
     <LifecyclePipeline
       :nodes="pipelineNodes"
-      :selected-stage="selectedStage"
-      :reference-mode="!hasGoal"
+      :selected-stage="initialStage"
       :completion="completion"
       @select="select"
+      @clear="emit('clear')"
     />
 
     <div class="lifecycle-workspace">

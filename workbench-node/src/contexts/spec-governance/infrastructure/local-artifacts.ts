@@ -350,3 +350,79 @@ export function confirmationDiff(
   return { baselineAvailable: true, baseConfirmationId, baseDigest: baseline.artifactDigest,
     currentDigest: observed.digest, files, sourceErrors: [], basis }
 }
+
+function confirmationDedupeKey(record: ModelRow): string {
+  const digestKey = typeof record.normalizedDigest === 'string' && record.normalizedDigest
+    ? record.normalizedDigest
+    : String(record.artifactDigest ?? '')
+  return `${String(record.scope ?? '')}::${digestKey}`
+}
+
+export function confirmationHistory(specId: string, ownLocalConfirmations: ModelRow[],
+  matchedLedgerConfirmations: LedgerConfirmEvent[], tamperedIds: Set<string>) {
+  const mergedConfirmations: ModelRow[] = []
+  const localById = new Map(ownLocalConfirmations.map(row => [String(row.id), row]))
+
+  for (const item of matchedLedgerConfirmations) {
+    const asRow: ModelRow = {
+      id: item.id,
+      specId,
+      scope: item.scope,
+      artifactDigest: item.artifactDigest,
+      normalizedDigest: item.normalizedDigest,
+      createdAt: item.createdAt,
+      actor: item.actor,
+      ledgerFiles: item.files,
+      _ledgerSpecPath: item.specPath,
+      _source: 'ledger',
+    }
+    const local = localById.get(item.id)
+    mergedConfirmations.push(local
+      ? { ...local, ...asRow, ledgerEventId: item.id, _source: 'both' }
+      : asRow)
+    localById.delete(item.id)
+  }
+  for (const row of localById.values()) {
+    if (!tamperedIds.has(String(row.id))) mergedConfirmations.push(row)
+  }
+  mergedConfirmations.sort((a, b) =>
+    String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')) ||
+    String(a.id ?? '').localeCompare(String(b.id ?? '')))
+
+  // Coalesce adjacent imports only. A → B → A is a new decision, even if its
+  // bytes equal the first A. Never bind an old actor to the latest decision.
+  const history: ModelRow[] = []
+  for (const row of mergedConfirmations) {
+    const prior = history.at(-1)
+    if (!prior || confirmationDedupeKey(prior) !== confirmationDedupeKey(row)) {
+      history.push(row)
+    } else if (prior._source === 'ledger' && row._source !== 'ledger') {
+      history[history.length - 1] = { ...row, ledgerFiles: row.ledgerFiles ?? prior.ledgerFiles,
+        ledgerEventId: row.ledgerEventId ?? prior.id, _ledgerSpecPath: row._ledgerSpecPath ?? prior._ledgerSpecPath, _source: 'both' }
+    } else if (prior._source === 'local' && row._source === 'ledger') {
+      history[history.length - 1] = { ...prior, ledgerFiles: row.ledgerFiles,
+        ledgerEventId: row.id, _ledgerSpecPath: row._ledgerSpecPath, _source: 'both' }
+    }
+  }
+  return history
+}
+
+/** Validate every linked file in the original snapshot, even when only the primary text is requested. */
+export function capturedPrimary(store: WorkbenchStore, specId: string, version: string, artifactDigest: string) {
+  const confirmations = store.rows('confirmations').filter(row => row.specId === specId && row.artifactDigest === version)
+  for (const record of confirmations.reverse()) {
+    try {
+      const saved = manifest(store, String(record.id)).snapshot
+      if (!saved || saved.specId !== specId || saved.confirmationId !== record.id || saved.artifactDigest !== version ||
+          saved.files.filter(file => file.kind === 'spec').length !== 1) continue
+      let text = ''
+      for (const file of saved.files) {
+        const bytes = store.readArtifactBlob(file.sha256, file.size)
+        if (file.kind === 'spec') text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+      }
+      if (sha256(text) === artifactDigest) return text
+    } catch {
+      // An independently verified copy or checkout can still supply the same version.
+    }
+  }
+}

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ArrowRight, ClipboardCheck, FilePenLine, ShieldAlert } from '@lucide/vue'
+import type { TeamRoundSummary } from '@/services/workbench-team'
 import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
@@ -42,6 +44,9 @@ const props = defineProps<{
   sourcePath: string
   projectRoot?: string
   content: ContentView
+  team?: TeamRoundSummary
+  canDiscuss?: boolean
+  hasDiscussion?: boolean
   focusMaterials?: boolean
   knownFrIds?: string[]
   knownAcIds?: string[]
@@ -121,7 +126,7 @@ const visibleQuestions = computed(() =>
     return item.state !== 'resolved' || showResolved.value
   })
 )
-const emit = defineEmits<{ dirty: [value: boolean]; saved: []; locateClause: [clauseIds: string[]] }>()
+const emit = defineEmits<{ discussion: []; dirty: [value: boolean]; saved: []; locateClause: [clauseIds: string[]] }>()
 const { snapshot, submit, saving } = useWorkbench()
 const selected = shallowRef<QuestionView | null>(null)
 let responseTrigger: HTMLButtonElement | undefined
@@ -129,7 +134,9 @@ let mounted = true
 onBeforeUnmount(() => {
   mounted = false
 })
+const canAdopt = computed(() => !props.team || props.team.canAdopt)
 function openQuestion(item: QuestionView, trigger: HTMLButtonElement) {
+  if (!canAdopt.value) return
   responseTrigger = trigger
   selected.value = item
 }
@@ -190,6 +197,27 @@ const changeLabels = {
   dependencyReview: '依赖待核实',
   unavailable: '来源异常',
   historyUnavailable: '当前适用性待核实'
+}
+const decisions = computed(() => visibleQuestions.value.filter(item =>
+  !item.tampered && !item.conflict && matchesContentReminder(item, 'decision')))
+const priority = computed(() => {
+  if (!canAdopt.value || props.focusMaterials || category.value === 'ready') return
+  return route.query.questionId
+    ? decisions.value.find(item => item.question.id === route.query.questionId)
+    : decisions.value[0]
+})
+const remaining = computed(() => visibleQuestions.value.filter(item => item !== priority.value))
+const priorityPanel = useTemplateRef<HTMLElement>('priority-panel')
+watch([priorityPanel, () => priority.value?.question.id], ([panel, questionId]) => {
+  if (!panel || !questionId || route.query.questionId !== questionId) return
+  panel.focus({ preventScroll: true })
+  panel.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
+function openPriority(event: MouseEvent) {
+  if (priority.value && event.currentTarget instanceof HTMLButtonElement) openQuestion(priority.value, event.currentTarget)
+}
+function related(tab: string) {
+  void router.push({ query: { ...route.query, tab, draft: undefined, focus: undefined } })
 }
 const pending = computed(() => props.content.questions.filter((item) => item.state !== 'resolved'))
 const copyable = computed(() => props.content.questions.filter(canCopyQuestionResponse))
@@ -264,7 +292,7 @@ async function copyReplies(selected?: QuestionView) {
 }
 function prepareConfirmation() {
   const artifactDigest = props.content.artifactDigest
-  if (!artifactDigest || !canPrepareContentConfirmation(props.content) || saving.value) return
+  if (!canAdopt.value || !artifactDigest || !canPrepareContentConfirmation(props.content) || saving.value) return
   confirmation.value = {
     scope: props.content.scope,
     artifactDigest,
@@ -330,7 +358,7 @@ async function confirmContent() {
       confirmation.value.revision
     )
     confirmOpen.value = false
-    notice.value = { text: '已确认本次范围与所采用的材料版本。', saved: ++saveCount }
+    notice.value = { text: '本次范围与材料已采用，未启动研发或变更团队轮次。', saved: ++saveCount }
     emit('saved')
   } catch (e) {
     error.value = errorMessage(e)
@@ -339,11 +367,76 @@ async function confirmContent() {
 </script>
 <template>
   <div class="content-panel">
+    <p v-if="!canAdopt" class="notice mb-3">{{ team?.online ? '业务决定由获授权的负责人处理，你可以查阅范围和依据。' : '团队授权待核实，当前仅可查阅。' }}</p>
+    <section v-if="priority" ref="priority-panel" tabindex="-1" class="decision-panel mb-4">
+      <div class="grid min-w-0 gap-3">
+        <div class="inline-actions">
+          <h2>待确认事项</h2><Badge variant="secondary">待决定 {{ decisions.length }} 项</Badge>
+        </div>
+        <article class="team-card">
+        <div class="inline-actions">
+          <ShieldAlert class="text-amber-700" :size="18" />
+          <h2>待你决定</h2><Badge v-if="priority.question.blocking" variant="secondary">影响本轮</Badge>
+          <small class="ml-auto text-muted-foreground">{{ priority.question.id }}</small>
+        </div>
+        <h3>{{ priority.question.title }}</h3>
+        <p v-if="priority.question.impact" class="preserve-lines">{{ priority.question.impact }}</p>
+        <div class="scope-diff">
+          <div><small>当前采用范围</small><b>{{ team?.scope || confirmedVersion?.scope || '尚未采用' }}</b></div>
+          <ArrowRight aria-hidden="true" :size="16" />
+          <div><small>本次涉及范围</small><b>{{ priority.question.affectedScope || '待核对' }}</b></div>
+        </div>
+        <div class="inline-actions">
+          <Button variant="link" @click="related('clauses')">规则与验收</Button>
+          <Button class="ml-auto" :disabled="saving" @click="openPriority">查看影响并决定<ArrowRight :size="15" /></Button>
+        </div>
+        </article>
+        <article v-if="team || confirmedVersion" class="team-card">
+          <div class="team-card-header">
+            <h2>{{ team ? '本轮范围' : '已采用范围' }}</h2>
+            <Button variant="link" @click="related('overview')">查阅正文<ArrowRight :size="15" /></Button>
+          </div>
+          <p class="preserve-lines">{{ team?.scope || confirmedVersion?.scope }}</p>
+          <small v-for="item in team?.exclusions" :key="item.id">不含 {{ item.id }} · {{ item.reason }} · {{ item.source }}</small>
+        </article>
+      </div>
+      <aside class="grid min-w-0 gap-3">
+        <article class="team-card">
+        <h2 class="inline-actions"><ClipboardCheck :size="17" />本轮影响</h2>
+        <template v-if="team">
+          <b>有效通过 {{ team.acceptance.passed }} / {{ team.acceptance.total }} 项</b>
+          <p v-for="hold in team.holds" :key="hold.id">{{ hold.reason }} · {{ hold.source }}</p>
+          <p v-if="team.pending">{{ team.pending }} 项体验等待指定验收人签收。</p>
+          <p>团队受理前，原范围和权限保持不变。</p>
+          <div class="inline-actions">
+            <Button variant="outline" @click="related('delivery')">查看 Bot 任务</Button>
+            <Button variant="link" @click="related('lifecycle')">本轮验收<ArrowRight :size="15" /></Button>
+          </div>
+        </template>
+        <template v-else>
+          <p>决定只针对本次问题。答复保存后可在原问题查看回写状态。</p>
+          <Button variant="outline" class="justify-self-start" @click="related('history')">查看决定记录</Button>
+        </template>
+        </article>
+        <article v-if="canDiscuss" class="team-card">
+          <div class="team-card-header">
+            <h2 class="inline-actions"><FilePenLine :size="17" />个人草稿</h2>
+            <Button variant="link" @click="emit('discussion')">{{ hasDiscussion ? '查看草稿' : '新建草稿' }}</Button>
+          </div>
+          <p>仅本人可见，不计入本轮待办。</p>
+        </article>
+        <article v-if="team && confirmedVersion" class="team-card">
+          <div class="team-card-header"><h2>最近记录</h2><Button variant="link" @click="related('history')">全部记录</Button></div>
+          <p>采用范围 · {{ confirmedVersion.scope }}</p>
+          <small>{{ dateLabel(confirmedVersion.createdAt) }}<template v-if="confirmedVersion.actor"> · {{ confirmedVersion.actor }}</template></small>
+        </article>
+      </aside>
+    </section>
     <Card class="confirmation-summary block shadow-none" role="region" aria-label="内容确认">
       <div class="section-heading">
         <div>
           <h2>
-            内容确认
+            {{ content.hasUnadoptedChanges ? '核对采用范围' : '内容确认' }}
             <Badge variant="secondary" class="content-status" :data-status="content.status">
               {{ content.needsReconfirmation ? '新版待确认' : contentStatuses[content.status] }}
             </Badge>
@@ -367,10 +460,11 @@ async function confirmContent() {
           </Button>
           <Button type="button" variant="outline" @click="requestOpen = true">查看 Agent 续办文本</Button>
           <Button
+            v-if="canAdopt"
             :disabled="!canPrepareContentConfirmation(content) || saving"
             @click="prepareConfirmation"
           >
-            {{ content.status === 'confirmed' ? '已确认此版本' : '查看范围并确认' }}
+            {{ content.status === 'confirmed' ? '已确认此版本' : content.hasUnadoptedChanges ? '核对并采用本次范围' : '查看范围并确认' }}
           </Button>
         </div>
       </div>
@@ -422,7 +516,11 @@ async function confirmContent() {
           </li>
         </ul>
       </Alert>
-      <div v-if="content.needsReconfirmation || materialsNeedReview" class="notice warning">
+      <div v-if="content.hasUnadoptedChanges && !materialsNeedReview && !content.needsReconfirmation" class="notice">
+        <h3 ref="material-heading" tabindex="-1">材料有未采用的修改</h3>
+        <p>当前采用范围保持不变。请对照下方差异核对涉及的规则、验收和原型。</p>
+      </div>
+      <div v-else-if="content.needsReconfirmation || materialsNeedReview" class="notice warning">
         <h3 ref="material-heading" tabindex="-1">{{ content.needsReconfirmation ? '新版待确认' : '材料待核实' }}</h3>
         <p v-if="content.needsReconfirmation">本 Spec 有新版材料或范围。核对本轮采用的内容后确认。</p>
         <p v-if="materialsNeedReview">由 Agent 核实关联材料及相关条款。已确认版本可在下方回看。</p>
@@ -513,13 +611,14 @@ async function confirmContent() {
     <p v-if="notice" v-workbench-arrival="notice.saved" role="status" class="copy-notice">{{ notice.text }}</p>
     <Alert v-if="error && !confirmOpen" role="alert" class="notice error">{{ error }}</Alert>
     <p v-if="category === 'ready'" class="confirmation-category">
-      {{ canPrepareContentConfirmation(content) ? '请在上方核对范围与版本后确认。' : '当前没有可提交的内容确认。' }}
+      {{ canAdopt && canPrepareContentConfirmation(content) ? '请在上方核对范围与版本后确认。' : '当前没有可提交的内容确认。' }}
     </p>
     <QuestionList
-      v-else-if="visibleQuestions.length"
+      v-else-if="remaining.length"
       :spec-id="specId"
       :source-path="sourcePath"
-      :items="visibleQuestions"
+      :items="remaining"
+      :read-only="!canAdopt"
       :saving="saving"
       :known-fr-ids="resolvedFrIds"
       :known-ac-ids="resolvedAcIds"
@@ -527,7 +626,7 @@ async function confirmContent() {
       @copy="copyReplies"
       @locate-clause="emit('locateClause', $event)"
     />
-    <Empty v-else class="question-empty">
+    <Empty v-else-if="!priority" class="question-empty">
       <EmptyDescription v-if="!content.questions.length">主规格尚未列出待确认事项。</EmptyDescription>
       <EmptyDescription v-else>
         {{ category === 'all' ? '当前没有未解决事项，可显示已解决记录。' : '当前类别没有待处理事项。' }}
@@ -545,6 +644,7 @@ async function confirmContent() {
     <QuestionResponseForm
       :spec-id="specId"
       :item="selected"
+      :adopted-scope="team?.scope || confirmedVersion?.scope"
       :confirm-leave="confirmLeave"
       @close="closeQuestion"
       @dirty="emit('dirty', $event)"
@@ -568,8 +668,12 @@ async function confirmContent() {
     </ModalDialog>
     <ModalDialog v-model="confirmOpen" title="确认本次内容范围" :busy="saving">
       <form v-if="confirmation" class="form-stack" @submit.prevent="confirmContent">
+        <div v-if="confirmedVersion">
+          <strong>原采用范围</strong>
+          <p class="preserve-lines">{{ confirmedVersion.scope }}</p>
+        </div>
         <div>
-          <strong>确认范围</strong>
+          <strong>{{ confirmedVersion ? '本次采用范围' : '首次采用范围' }}</strong>
           <p class="preserve-lines">{{ confirmation.scope }}</p>
         </div>
         <div>
@@ -589,7 +693,7 @@ async function confirmContent() {
           />
           我已阅读并确认上述范围、排除项与当前内容版本。
         </label>
-        <p class="muted">本 Spec 的确认范围或采用的材料变化后，需要确认新版本。</p>
+        <p class="muted">只采用上述范围和材料，不会启动研发或改变团队轮次。</p>
         <Alert v-if="error" role="alert" class="notice error">{{ error }}</Alert>
         <div class="form-actions">
           <Button type="button" variant="outline" :disabled="saving" @click="confirmOpen = false">
@@ -605,6 +709,23 @@ async function confirmContent() {
   </div>
 </template>
 <style scoped>
+.decision-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(300px, 30%, 375px);
+  align-items: start;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.decision-panel h3 { margin-top: 4px; font-size: 17px; font-weight: 650; }
+.decision-panel p, .scope-diff small { color: var(--brand-color-text-secondary); }
+.scope-diff { display: grid; grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1.25fr); align-items: center; gap: 11px; margin: 6px 0; }
+.scope-diff > div { display: grid; gap: 4px; padding: 12px; border-radius: 8px; background: var(--brand-color-fill-secondary); }
+.scope-diff > div:last-child { background: var(--yss-colors-primary-bg); }
+@media (width < 900px) { .decision-panel { grid-template-columns: minmax(0, 1fr); } }
+@media (width < 720px) {
+  .scope-diff { grid-template-columns: minmax(0, 1fr); }
+  .scope-diff svg { display: none; }
+}
 .content-panel {
   margin-bottom: 20px;
   min-width: 0;
