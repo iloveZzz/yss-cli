@@ -169,6 +169,7 @@ async function testConnection() {
             <code class="block select-all break-all">{{ configDir }}/providers.json</code>
             <p>文件权限设为 600。官方服务填入专用 API 密钥和模型 ID。自配兼容服务另加 baseURL，支持 HTTPS 和本机回环 HTTP。</p>
             <code class="block select-all break-all">{"providers":[{"name":"team","apiKey":"替换为专用密钥","models":[{"id":"模型ID"}]}]}</code>
+            <p>本机 Magpie 可设置 <code>"discoverMagpie": true</code>，点击「重新检测」时刷新其模型列表。服务地址使用本机回环地址，API 密钥填 Magpie 的固定客户端标识 <code>magpie</code>。</p>
             <p>确认模型支持图片后，可添加 "image": true，并按服务限制填写 imageLimits。保存后重新检测。密钥可用性以试连为准。</p>
           </template>
         </details>
