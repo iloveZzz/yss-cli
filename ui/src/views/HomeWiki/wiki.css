@@ -196,7 +196,7 @@
 .wiki-tree-page span, .wiki-tree-folder span, .wiki-tree-page small { overflow-wrap: anywhere; }
 .wiki-home { margin-bottom: 4px; }
 .wiki-tree-page[aria-current="page"], .wiki-home[aria-current="page"],
-.wiki-outline-link[aria-current="location"], .wiki-pane-navigation [aria-pressed="true"] {
+.wiki-pane-navigation [aria-pressed="true"] {
   color: var(--yss-color-primary-control-active);
   background-color: var(--yss-colors-primary-bg);
 }
@@ -311,21 +311,17 @@
   text-align: start;
 }
 .wiki-topic .wiki-topic-more { padding-inline: 4px; }
-.wiki-references h2 { display: flex; align-items: center; gap: 7px; margin: 0 0 9px; font-size: .98rem; font-weight: 650; }
-.wiki-references [data-slot="tabs-list"] { inline-size: 100%; block-size: auto; }
-.wiki-references [data-slot="tabs-trigger"] { flex: 1; min-inline-size: 0; padding-inline: 4px; min-block-size: 30px; gap: 3px; font-size: .78rem; }
-.wiki-outline-link,
-[data-slot="button"].wiki-outline-link:not([data-size="__none__"]) {
-  justify-content: flex-start;
-  inline-size: 100%;
-  min-height: 32px;
-  min-block-size: 32px;
-  height: auto;
-  block-size: auto;
-  text-align: start;
-  white-space: normal;
-  overflow-wrap: anywhere;
+.wiki-references {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow: auto;
 }
+.wiki-references [data-slot="tabs"] { flex: 1; min-block-size: 0; gap: 10px; }
+.wiki-references [data-slot="tabs-content"] { min-block-size: 0; }
+.wiki-references h2 { display: flex; align-items: center; gap: 7px; margin: 0 0 9px; font-size: .98rem; font-weight: 650; }
+.wiki-references [data-slot="tabs-list"] { flex: none; inline-size: 100%; block-size: auto; }
+.wiki-references [data-slot="tabs-trigger"] { flex: 1; min-inline-size: 0; padding-inline: 4px; min-block-size: 30px; gap: 3px; font-size: .78rem; }
 .wiki-reference-link:is(:hover, :focus-visible), .wiki-topic:focus-within {
   background-color: var(--workbench-glass-card);
 }
@@ -354,7 +350,7 @@
   .wiki-pane-navigation button, .wiki-search input, .wiki-search-results button,
   .wiki-tree :is(.wiki-tree-page, .wiki-tree-folder), .wiki-home,
   .wiki-topic li [data-slot="button"], .wiki-references [data-slot="tabs-trigger"],
-  .wiki-reference-link, .wiki-outline-link, .wiki-actions [data-slot="button"] { min-height: 44px; }
+  .wiki-reference-link, .wiki-actions [data-slot="button"] { min-height: 44px; }
   .wiki-page-header { gap: 6px; padding: 7px 8px; }
   .wiki-heading-icon { inline-size: 32px; block-size: 32px; }
   .wiki-page-header .wiki-actions { gap: 4px; }

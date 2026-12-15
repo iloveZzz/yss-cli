@@ -171,7 +171,7 @@ export function documentHeadings(text: string) {
   const headings = tokens.flatMap((token, index) => {
     if (token.type !== 'heading_open') return []
     const title = tokens[index + 1]?.children?.map(child => child.content).join('') ?? ''
-    return [{ id: headingId(title, env), title, line: token.map?.[0] ?? 0 }]
+    return [{ id: headingId(title, env), title, level: Number(token.tag.slice(1)), line: token.map?.[0] ?? 0 }]
   })
   return headings.map((heading, index) => ({
     ...heading, text: lines.slice(heading.line, headings[index + 1]?.line).join('\n')

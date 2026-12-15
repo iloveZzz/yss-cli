@@ -19,8 +19,7 @@ import { registerWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWor
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { dateLabel, dshWorkbenchPanel, errorFeedback, type ErrorFeedback } from '@/services/workbench'
 import { readWikiOriginal, type WikiAddress } from '@/services/workbench-wiki'
-import { ResourceViewer } from '@/features/document-viewer'
-import { SourcePreview } from '@/features/document-viewer'
+import { PageOutline, ResourceViewer, SourcePreview } from '@/features/document-viewer'
 import { documentHeadings, isWebLink } from '@/domains/markdown'
 import { useWikiReader } from './hooks/useWikiReader'
 import { useWikiReaderLayout, wikiPaneLimits } from './hooks/useWikiReaderLayout'
@@ -31,6 +30,7 @@ import WikiGraph from './components/WikiGraph.vue'
 import './wiki.css'
 
 const reader = useTemplateRef<HTMLElement>('reader')
+const referencePane = useTemplateRef<HTMLElement>('referencePane')
 const documentScroll = useTemplateRef<HTMLElement>('documentScroll')
 const readerControls = useTemplateRef<HTMLElement>('readerControls')
 const sourcePreview = useTemplateRef<InstanceType<typeof SourcePreview>>('sourcePreview')
@@ -51,11 +51,11 @@ function onSplitterKey(event: KeyboardEvent) {
 }
 
 const {
-  scope, repo, directory, queryText, pane, catalog, document: work, catalogBusy, documentBusy, busy, catalogReadAt,
+  scope, repo, directory, queryText, pane, references, catalog, document: work, catalogBusy, documentBusy, busy, catalogReadAt,
   catalogError, catalogProblem, catalogBindingProblem, openError, openProblem, bindingProblem, fragment, previousWiki, returnPath, switchPane,
   graphView, previousGraph, libraryKey, viewLocation,
   selectPage, followLink, wholePage, back, selectLibrary, retry
-} = useWikiReader(reader, heading, documentScroll)
+} = useWikiReader(reader, heading, documentScroll, referencePane)
 registerWorkbenchRouteReads({ busy, readAt: computed(() => work.value?.readAt ?? catalogReadAt.value), refresh: retry })
 const route = useRoute()
 const router = useRouter()
@@ -70,7 +70,6 @@ const libraryRepoOptions = computed(() =>
   })),
 )
 const libraryDirectory = ref('')
-const references = ref('sources')
 const currentChapter = ref('')
 const graphVisited = ref(graphView.value)
 const preview = ref<{ path: string; fragment: string } | null>(null)
@@ -479,7 +478,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <SplitterPanel class="wiki-panel scroll-frame" data-wiki-pane="references" size-unit="px"
           :default-size="canResize ? widths.references : 0"
           :min-size="canResize ? wikiPaneLimits.references.min : 0" :max-size="wikiPaneLimits.references.max">
-        <aside v-scroll-edges.frame class="wiki-references wiki-scroll wiki-glass wiki-frosted" aria-label="目录与引用" tabindex="0">
+        <aside ref="referencePane" class="wiki-references wiki-glass wiki-frosted" aria-label="目录与引用">
           <h2><Link2 :size="16" aria-hidden="true" />目录与引用</h2>
           <Alert v-if="!catalog.complete" class="wiki-partial" role="status">当前仅展示本次成功读取的 Wiki 页面和引用。</Alert>
           <Tabs v-if="work && !openError" v-model="references">
@@ -488,19 +487,12 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <TabsTrigger value="sources">来源 <span>{{ outgoing.length }}</span></TabsTrigger>
               <TabsTrigger value="incoming">反向引用 <span>{{ incoming.length }}</span></TabsTrigger>
             </TabsList>
-            <TabsContent value="outline">
-              <nav v-if="toc.length" aria-label="本页章节">
-                <ul class="wiki-link-list">
-                  <li v-for="section in toc" :key="section.id">
-                    <Button variant="ghost" class="wiki-outline-link"
-                      :aria-current="(currentChapter || fragment || toc[0]?.id) === section.id ? 'location' : undefined"
-                      @click="jumpToChapter(section.id)">{{ section.title }}</Button>
-                  </li>
-                </ul>
-              </nav>
+            <TabsContent v-show="references === 'outline'" force-mount value="outline">
+              <PageOutline v-if="toc.length" :key="documentKey" wiki :headings="toc"
+                :current="currentChapter || fragment || toc[0].id" @select="jumpToChapter" />
               <p v-else class="muted">此页暂无章节。</p>
             </TabsContent>
-            <TabsContent value="sources">
+            <TabsContent value="sources" v-scroll-edges class="wiki-scroll scroll-fade-y">
               <ul v-if="outgoing.length" class="wiki-link-list">
                 <li v-for="(link, index) in outgoing" :key="index">
                   <a v-if="isWebLink(link.href)" class="wiki-reference-link" :href="link.href" target="_blank" rel="noopener noreferrer">
@@ -517,7 +509,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </ul>
               <p v-else class="muted">此页没有其他资料的链接。</p>
             </TabsContent>
-            <TabsContent value="incoming">
+            <TabsContent value="incoming" v-scroll-edges class="wiki-scroll scroll-fade-y">
               <ul v-if="incoming.length" class="wiki-link-list">
                 <li v-for="({ page, link, section }, index) in incoming" :key="index">
                   <Button variant="ghost" class="wiki-reference-link" @click="selectPage(page.address, section?.id)">

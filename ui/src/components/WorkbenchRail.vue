@@ -230,6 +230,7 @@ function restoreMenuFocus(event: Event) {
 <style scoped>
 .workbench-rail {
   --workbench-rail-icon-size: 26px;
+  --rail-symbol-size: 20px;
   position: fixed;
   z-index: 20;
   inset-block: var(--workbench-topbar-height, 0px) 0;
@@ -255,7 +256,7 @@ function restoreMenuFocus(event: Event) {
 }
 .rail-nav {
   --workbench-rail-icon-size: 30px;
-  --workbench-rail-glyph-size: .94em;
+  --rail-symbol-size: 22px;
 }
 .rail-divider[data-slot='separator'] {
   flex: none;
@@ -272,7 +273,7 @@ function restoreMenuFocus(event: Event) {
   inline-size: 100%;
   min-block-size: 48px;
   padding: 8px 10px;
-  color: var(--brand-color-text-secondary);
+  color: #676b72;
   font-size: var(--workbench-nav-font-size);
   line-height: 1.2;
   text-decoration: none;
@@ -288,9 +289,29 @@ function restoreMenuFocus(event: Event) {
   outline-offset: -2px;
 }
 .workbench-rail .rail-link[aria-current] {
-  color: var(--yss-color-primary-control-active);
-  background: var(--yss-colors-primary-bg);
+  --rail-stroke: 1.95px;
+  color: #17191d;
+  background: transparent;
   font-weight: 650;
+  isolation: isolate;
+}
+.workbench-rail .rail-link[aria-current]::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 4px 0;
+  border-radius: 9px;
+  background: rgb(35 39 48 / 8%);
+}
+.workbench-rail[data-collapsed='true'] .rail-link[aria-current]::before {
+  inline-size: 40px;
+  margin-inline: auto;
+}
+.rail-nav .rail-badge-compact { translate: 1px -2px; }
+.rail-nav .rail-icon:has(+ .rail-badge-compact) { translate: 0 2px; }
+@media (prefers-contrast: more) {
+  .workbench-rail .rail-link { color: var(--brand-color-text); }
+  .workbench-rail .rail-link[aria-current]::before { background: rgb(35 39 48 / 16%); }
 }
 .rail-actions {
   margin-block-start: auto;
@@ -351,9 +372,13 @@ function restoreMenuFocus(event: Event) {
 
 .workbench-rail[data-collapsed='true'] {
   --workbench-rail-icon-size: 32px;
+  --rail-symbol-size: 22px;
   padding-inline: 4px;
 }
-.workbench-rail[data-collapsed='true'] .rail-nav { --workbench-rail-icon-size: 36px; }
+.workbench-rail[data-collapsed='true'] .rail-nav {
+  --workbench-rail-icon-size: 36px;
+  --rail-symbol-size: 24px;
+}
 .workbench-rail[data-collapsed='true'] .rail-link { justify-content: center; padding-inline: 8px; }
 .workbench-rail[data-collapsed='true'] .rail-label-wide { display: none; }
 @media (prefers-reduced-motion: no-preference) {

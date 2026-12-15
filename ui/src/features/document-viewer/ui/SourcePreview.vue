@@ -22,6 +22,7 @@ import { renderDocumentParts, renderMarkdown, resolveDocumentLink } from '@/doma
 import { loadAgentSource, loadAgentDocument } from '@/services/workbench-agent'
 import { useMermaid } from '../hooks/useMermaid'
 import DocumentOutline from './DocumentOutline.vue'
+import PageOutline from './PageOutline.vue'
 
 const { reveal } = useWorkbenchFeedback()
 const props = withDefaults(defineProps<{
@@ -520,8 +521,10 @@ function followLink(event: MouseEvent) {
       </div>
     </div>
     <LoadingRegion :loading="loading && !source" variant="text" :rows="5" label="正在读取正文…" class="source-read">
-      <div v-if="source && mode === 'preview'" class="reader-layout" :class="{ 'with-outline': showOutline && headings.length > 1 }">
-        <DocumentOutline
+      <div v-if="source && mode === 'preview'" class="reader-layout" :class="{ 'spec-layout': !embedded, 'with-outline': showOutline && headings.length > 1 }">
+        <component
+          :is="embedded ? DocumentOutline : PageOutline"
+          :key="documentKey"
           v-if="showOutline && headings.length > 1"
           :headings="headings"
           :current="activeOutlineHeading"
@@ -787,6 +790,9 @@ function followLink(event: MouseEvent) {
     grid-template-columns: minmax(0, 1fr) 190px;
     grid-template-areas: 'body outline';
     gap: clamp(24px, 3cqi, 40px);
+  }
+  .reader-layout.spec-layout.with-outline {
+    grid-template-columns: minmax(0, 1fr) clamp(216px, 23cqi, 260px);
   }
   .with-outline .document-markdown { grid-area: body; }
 }

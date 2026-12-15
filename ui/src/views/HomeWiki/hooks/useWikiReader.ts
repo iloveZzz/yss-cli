@@ -13,7 +13,7 @@ import {
 } from '@/services/workbench-wiki'
 
 type Pane = 'directory' | 'reader' | 'references'
-type ReadingVisit = { query: string; top?: number }
+type ReadingVisit = { query: string; top?: number; references: string; referenceTop?: number }
 const visits = new Map<string, ReadingVisit>()
 const trimmed = (value: unknown) => typeof value === 'string' ? value : ''
 const visitLimit = 96
@@ -37,7 +37,7 @@ function needsBinding(context?: Record<string, unknown>) {
 }
 
 export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTMLElement | null>,
-  scrollport: Ref<HTMLElement | null>) {
+  scrollport: Ref<HTMLElement | null>, referencePane: Ref<HTMLElement | null>) {
   const router = useRouter()
   const route = useRoute()
   const { capture, highlight } = useWorkbenchFeedback()
@@ -48,6 +48,8 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
   const priorLocation = shallowRef(trimmed(window.history.state?.back))
   const queryText = ref(visits.get(visit.value)?.query ?? trimmed(route.query.q))
   const pane = ref<Pane>('reader')
+  const references = ref(visits.get(visit.value)?.references ?? 'outline')
+  const referenceList = () => referencePane.value?.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"]')
   const catalog = shallowRef<WikiCatalog>()
   const document = shallowRef<WikiDocument>()
   const catalogBusy = shallowRef(true)
@@ -128,10 +130,14 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
   function remember() {
     const id = visit.value
     const port = scrollport.value
+    const previous = visits.get(id)
     const top = document.value && !openError.value && port?.getClientRects().length
-      ? port.scrollTop : visits.get(id)?.top
+      ? port.scrollTop : previous?.top
+    const list = referenceList()
+    const referenceTop = list?.getClientRects().length ? list.scrollTop
+      : previous?.references === references.value ? previous.referenceTop : undefined
     visits.delete(id)
-    visits.set(id, { query: queryText.value, top })
+    visits.set(id, { query: queryText.value, top, references: references.value, referenceTop })
     if (visits.size > visitLimit) {
       const oldest = visits.keys().next().value
       if (oldest !== undefined) visits.delete(oldest)
@@ -176,6 +182,7 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
     if (changed) {
       document.value = undefined
       restoreTop.value = visits.get(id)?.top
+      references.value = visits.get(id)?.references ?? 'outline'
     }
     documentBusy.value = !!target
     openError.value = undefined
@@ -190,6 +197,7 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
       if (focusAfterRead) {
         pane.value = 'reader'
         await focusDocument(restoreTop.value, controller.signal)
+        if (!controller.signal.aborted) restoreReferenceList(id)
         if (!controller.signal.aborted && restoreTop.value === undefined && !fragment.value)
           highlight(receipt, heading.value)
       }
@@ -216,15 +224,20 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
     void focusDocument(top, controller.signal)
   })
 
+  function restoreReferenceList(id: string) {
+    const list = referenceList()
+    const previous = visits.get(id)
+    if (list && previous?.references === references.value) list.scrollTop = previous.referenceTop ?? 0
+  }
+
   async function switchPane(next: Pane) {
     if (pane.value === next) return
     remember()
     pane.value = next
     const top = visits.get(visit.value)?.top
-    if (next === 'reader' && top !== undefined) {
-      await nextTick()
-      if (scrollport.value) scrollport.value.scrollTop = top
-    }
+    await nextTick()
+    if (next === 'references') restoreReferenceList(visit.value)
+    if (next === 'reader' && top !== undefined && scrollport.value) scrollport.value.scrollTop = top
   }
 
   function pathQuery(address: WikiAddress, anchor?: string): LocationQueryRaw {
@@ -286,7 +299,7 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
   }
 
   return {
-    scope, repo, directory, queryText, pane, catalog, document, catalogBusy, documentBusy, busy, catalogReadAt,
+    scope, repo, directory, queryText, pane, references, catalog, document, catalogBusy, documentBusy, busy, catalogReadAt,
     catalogError, catalogProblem, catalogBindingProblem, openError, openProblem, bindingProblem, fragment, previousWiki, returnPath,
     graphView, previousGraph, libraryKey, viewLocation,
     switchPane, selectPage, followLink, wholePage, back, selectLibrary, retry

@@ -1,3 +1,4 @@
+export { default as PageOutline } from './ui/PageOutline.vue'
 export { default as SourcePreview } from './ui/SourcePreview.vue'
 export { default as DocumentOutline } from './ui/DocumentOutline.vue'
 export { default as ResourceViewer } from './ui/ResourceViewer.vue'
