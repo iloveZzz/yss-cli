@@ -427,7 +427,10 @@ export function assembleTurnPromptAndSession(
   const revisionNotice = updated.length
     ? '本轮按需召回中有新的已确认版本（' + updated.map(m => m.topic + ' v' + m.revision).join('、') +
       '）。同一条目的旧答复、旧摘要与旧版本均已失效，以新版本为准。' : ''
-  const fullPrompt = [verify, input.historyBlock, earlier, toolLimits, directWrite, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, revisionNotice]
+  const writeGuidance = canInteract
+    ? '普通澄清仅延续原任务和已有权限。要求预览、试用或评审时只保留话题成果。工程写入被拒绝后，说明原因和未写入的目标，不得换路径或通过后台任务绕过限制。'
+    : ''
+  const fullPrompt = [verify, input.historyBlock, earlier, toolLimits, directWrite, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice]
     .filter(Boolean).join('\n\n')
 
   return {

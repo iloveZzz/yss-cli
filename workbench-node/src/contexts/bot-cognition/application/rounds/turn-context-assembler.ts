@@ -407,7 +407,7 @@ export async function resolveTurnContext(
     source: String(m.source), id: String(m.id), text: String(m.text), topic: String(m.topic || '默认'),
     pinned: m.pinned !== false, revision: Number(m.revision ?? 1), category: m.category,
     updatedAt: m.updatedAt, lastVerifiedAt: m.lastVerifiedAt,
-    aliases: Array.isArray(m.aliases) ? m.aliases : [], pathPrefixes: Array.isArray(m.pathPrefixes) ? m.pathPrefixes : [],
+    keywords: Array.isArray(m.keywords) ? m.keywords : [], aliases: Array.isArray(m.aliases) ? m.aliases : [], pathPrefixes: Array.isArray(m.pathPrefixes) ? m.pathPrefixes : [],
   }))
   const dynamic = rows.filter(m => !m.pinned).map(m => {
     const old = previous.get(m.source + ':' + m.id)

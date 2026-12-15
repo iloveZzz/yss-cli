@@ -48,7 +48,7 @@ const emit = defineEmits<{
 
 const busyId = shallowRef<string | null>(null)
 const actionError = shallowRef('')
-const collapsed = shallowRef(false)
+const manualCollapse = shallowRef<boolean>()
 
 const completedCount = computed(() => props.items.filter(i => i.task.status === 'completed').length)
 const activeCount = computed(() => props.items.filter(i => isDelegationNonTerminalStatus(i.task.status)).length)
@@ -62,6 +62,8 @@ const progressPercent = computed(() =>
   props.items.length > 0 ? Math.round((completedCount.value / props.items.length) * 100) : 0,
 )
 const allDone = computed(() => props.items.length > 0 && completedCount.value === props.items.length)
+
+const collapsed = computed(() => manualCollapse.value ?? allDone.value)
 
 function statusToneClasses(status: DelegationTreeNodeView['task']['status']): string {
   switch (delegationStatusTone(status)) {
@@ -129,7 +131,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
 <template>
   <section
     v-if="items.length > 0"
-    class="bot-dlg-card"
+    class="bot-dlg-card" data-bot-card :data-preserve="!!busyId || undefined"
     :data-active="activeCount > 0 || undefined"
     aria-label="跨 Bot 委派任务"
   >
@@ -138,7 +140,8 @@ async function handleReconcile(node: DelegationTreeNodeView) {
         type="button"
         class="bot-dlg-card-toggle"
         :aria-expanded="!collapsed"
-        @click="collapsed = !collapsed"
+        :title="collapsed ? '展开委派' : '收起委派'"
+        @click="manualCollapse = !collapsed"
       >
         <ChevronRight v-if="collapsed" :size="13" class="text-muted-foreground shrink-0" aria-hidden="true" />
         <ChevronDown v-else :size="13" class="text-muted-foreground shrink-0" aria-hidden="true" />

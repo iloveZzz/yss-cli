@@ -74,6 +74,10 @@ function definitiveRejection(error: unknown) {
     && error.context.uncertain !== true && String(error.context.botRequestPending) !== 'true'
 }
 
+export function deliveryRequirements(lines: readonly string[] = []) {
+  return [...new Set(lines.map(line => line.trim()).filter(Boolean))]
+}
+
 export function useBots() {
   const route = useRoute()
   const router = useRouter()
@@ -442,7 +446,7 @@ export function useBots() {
       : {}
     const selectRecipient = record.selectRecipient
     const reference = record.reference ?? null
-    const expectedDelivery = record.expectedDelivery ?? []
+    const expectedDelivery = deliveryRequirements(record.expectedDelivery)
     const composerReferences = record.composerReferences ?? []
     const images = record.images ?? []
     const save = async () => {

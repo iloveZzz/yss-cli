@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="data:," />
+    <title>搭建助手与频道 · YSS Bot 桌面演练</title>
+  </head>
+  <body>
+    <div id="app"><a href="./dist/index.html">打开 YSS Bot 桌面演练</a></div>
+    <script type="module">
+      // Vite supplies import.meta.env when serving or building the Vue app.
+      // A plain browser opening this source file must use the compiled page.
+      if (import.meta.env?.MODE) {
+        import('./src/main.ts')
+      } else {
+        const target = new URL('./dist/index.html', location.href)
+        target.search = location.search
+        target.hash = location.hash
+        location.replace(target)
+      }
+    </script>
+  </body>
+</html>

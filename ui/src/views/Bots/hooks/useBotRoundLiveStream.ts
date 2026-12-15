@@ -1,4 +1,5 @@
-import { onScopeDispose, shallowReactive, shallowRef, type ShallowRef } from 'vue'
+import { inject, onScopeDispose, shallowReactive, shallowRef, type ShallowRef } from 'vue'
+import { botHistoryKey } from './botHistory'
 import { useEventListener } from '@vueuse/core'
 import { activityKey, conversationEvent } from '@/features/assistant-conversation'
 import type { WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
@@ -22,6 +23,8 @@ export interface UseBotRoundLiveStreamOptions {
   conversationId: () => string
   jobId: () => string
   isTerminal: () => boolean
+  version: () => string
+  priority: () => number
   currentContextModel: () => BotContextUsageSnapshot['model']
   captureFeedback: () => WorkbenchFeedbackReceipt | undefined
   onTraceJobUpdated: (job: BotRound) => void
@@ -37,6 +40,7 @@ export interface UseBotRoundLiveStreamReturn {
   checkingConnection: ShallowRef<boolean>
   checkingResult: ShallowRef<boolean>
   liveUpdate: ShallowRef<BotRoundLiveUpdate | undefined>
+  older: (before: number, signal: AbortSignal) => ReturnType<typeof getBotMessages>
   mergeSnapshot: (incoming: readonly JobActivity[]) => void
   refreshNow: () => Promise<void>
   attach: (jobId: string, signal: AbortSignal) => void
@@ -74,6 +78,13 @@ function planKey(steps: unknown[]): string {
  *   open, structural transitions (tools/plans/questions/approvals/completion), and reconnect.
  */
 export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): UseBotRoundLiveStreamReturn {
+  const history = inject(botHistoryKey, () => undefined)
+  function cached() {
+    const session = history()
+    if (options.isTerminal() && session?.owner === options.conversationId()) {
+      return session.round(options.jobId(), options.version(), options.priority)
+    }
+  }
   const page = shallowRef<Awaited<ReturnType<typeof getBotMessages>>>()
   const rows = shallowRef<JobActivity[]>([])
   const trace = shallowRef<BotTrace>()
@@ -111,6 +122,11 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
     for (const [id, source] of pendingText) {
       const view = displayed.get(id)
       if (view && rowMap.get(id) === source) {
+        // Visibility is structural. Only re-partition the round when a blank
+        // message becomes visible (or is cleared), not for every token.
+        if (source.kind === 'message' && Boolean(view.row.text.trim()) !== Boolean(source.text.trim())) {
+          structureChanged = true
+        }
         view.row.text = source.text
         view.row.updatedEventId = source.updatedEventId
         view.source = source
@@ -281,9 +297,10 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
       }
       request ??= (async () => {
         readingThrough = newest
+        const round = cached()
         const results = await Promise.allSettled([
-          getBotMessages(owner, jobId, undefined, signal),
-          getBotTrace(owner, jobId, signal),
+          round?.messages() ?? getBotMessages(owner, jobId, undefined, signal),
+          round?.trace() ?? getBotTrace(owner, jobId, signal),
         ])
         if (signal.aborted) return
         if (results[0].status === 'fulfilled' && results[0].value.cursor >= (page.value?.cursor ?? 0)) {
@@ -424,6 +441,7 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
     checkingConnection,
     checkingResult,
     liveUpdate,
+    older: (before, signal) => cached()?.messages(before) ?? getBotMessages(options.conversationId(), options.jobId(), before, signal),
     mergeSnapshot,
     refreshNow: () => activeRefresh?.() ?? Promise.resolve(),
     attach,

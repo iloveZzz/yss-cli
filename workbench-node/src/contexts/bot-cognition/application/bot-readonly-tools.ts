@@ -13,10 +13,14 @@ export interface BotSearchServicePort {
     total: number
     hasMore?: boolean
     denied?: boolean
+    conditionOwner?:string
+    clarification?: import('./search/types.js').BotSearchResponse['clarification']
+    currentSource?:(version:string)=>boolean
     selectSource?: (fingerprint:string)=>string | undefined
     memoryTrace?: MemoryTrace
     hits: Array<{
       sourceVersion?:string
+      evidenceStatus?:string
       relevance?: 'primary' | 'related'
       memoryMatch?: MemoryMatch
       memoryBaseline?: SeenBaselineItem
@@ -91,6 +95,7 @@ export interface ScopedReadOnlyToolsConfig {
   store: WorkbenchStore
   searchService: BotSearchServicePort
   desktopSearch?: boolean
+  askMemoryCondition?:(input:{prompt:string;reason:string;options:string[]},signal:AbortSignal)=>Promise<string>
   originalPrompt?: string
   restrictHistoryToConversation?: boolean
   conversationId?: string
@@ -132,7 +137,7 @@ export interface ScopedReadOnlyToolHandlers {
     scope?: string
     since?: string
     cursor?: string
-  }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  }, signal?:AbortSignal, budget?:number) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   onReadProjectWiki: (input: {
     action: 'list' | 'search' | 'read'
     target?: 'project' | 'home'
@@ -284,8 +289,10 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
         ? { kind: 'channel' as const, channelId: config.scope.channelId, projectId: config.scope.projectId }
         : { kind: 'project_only' as const, projectId: config.scope.projectId }
 
+  // Scoped to this job. A retry joins the existing card even if two calls race.
+  const conditions=new Map<string,{answer:Promise<string>,owner?:string}>()
   // 1. Historical & Memory Scoped Read-Only Search Tool
-  const onSearchMemoryAndHistory: ScopedReadOnlyToolHandlers['onSearchMemoryAndHistory'] = async (input) => {
+  const onSearchMemoryAndHistory: ScopedReadOnlyToolHandlers['onSearchMemoryAndHistory'] = async (input,signal=new AbortController().signal,budget=SEARCH_MAX_TOTAL_CHARS) => {
     pruneExpiredCursors()
     const scopeKey = sha256(JSON.stringify([botToolScope,config.assistantId,config.conversationId,config.matterId,config.delegatedBy]))
     let logicalId:string
@@ -340,13 +347,13 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
         }
       }
       // Retries within this turn share one ticket, as do all cursor pages.
-      logicalId = sha256(JSON.stringify([config.sessionKey,scopeKey,queryText,typeFilter,since]))
+      logicalId = sha256(JSON.stringify([config.sessionKey,scopeKey,queryText.normalize('NFKC').toLowerCase().replace(/\s+/g,' '),typeFilter,since]))
     }
 
     if (typeFilter === 'personal_memory' && (config.scope.kind !== 'solo' || config.delegatedBy))
       return deny('当前会话无权访问个人记忆。')
     const request: BotSearchQuery = {
-      logicalId, roundKey:config.sessionKey, group:'primary',
+      logicalId, signal, roundKey:config.sessionKey, group:'primary',
       desktopSearch:config.desktopSearch, originalPrompt:config.originalPrompt,
       q: queryText,
       type: typeFilter,
@@ -368,8 +375,46 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
         return config.skillPathAllowed?.(path) ?? true
       },
     }
-    const res = config.desktopSearch && config.searchService.searchWithMemory
-      ? await config.searchService.searchWithMemory(request) : config.searchService.search(request)
+    const retrieve = () => config.desktopSearch && config.searchService.searchWithMemory
+      ? config.searchService.searchWithMemory(request) : config.searchService.search(request)
+    const canceled = () => ({text:'本次未完成条件核验，不得引用资料。'})
+    const canAsk=!!(config.desktopSearch && config.askMemoryCondition && !config.matterId &&
+      !config.delegatedBy && botToolScope.kind!=='project_only' && botToolScope.projectId)
+    const pending=conditions.get(logicalId)
+    if (pending) {
+      request.conditionOwner=pending.owner
+      request.conditionAnswer=await pending.answer
+      if(!request.conditionAnswer || signal.aborted) return canceled()
+    }
+    if(signal.aborted) return canceled()
+    request.allowClarification=canAsk && !pending && !offset
+    let res=await retrieve()
+    if(signal.aborted) return canceled()
+    if(res.clarification && request.allowClarification && config.askMemoryCondition) {
+      const field=res.clarification
+      let response=conditions.get(logicalId)
+      if(!response) {
+        const member=field==='会员身份'
+        const answerPromise=config.askMemoryCondition({
+          prompt:member?'请确认适用身份，是会员还是非会员？': '请补充本次检索适用的'+field+'。'+(field==='运行环境'?'请注明当前系统和版本。':''),
+          reason:'需要补充条件才能核实适用的记忆。',options:member?['会员','非会员']:[],
+        },signal).then(value=>{
+          const answer=value.trim()
+          if(!answer || /^(?:取消|跳过|null|""|取消操作)$/.test(answer) || answer.length>240) return ''
+          if (member && !/^(?:我|您)?(?:是|属于)?(?:会员|非会员)[。！!]?$/.test(answer)) return '不确定'
+          assertNoMemorySecrets('memory-condition',answer)
+          return answer
+        }).catch(()=>'')
+        response={answer:answerPromise,owner:res.conditionOwner}
+        conditions.set(logicalId,response)
+      }
+      request.conditionOwner=response.owner
+      request.conditionAnswer=await response.answer
+      if(!request.conditionAnswer || signal.aborted) return canceled()
+      request.allowClarification=false
+      res=await retrieve()
+    }
+    if(signal.aborted || res.clarification) return canceled()
     const memory = res.memoryTrace
     if (res.denied) return deny(typeFilter === 'personal_memory'
       ? '个人记忆已暂停或当前会话没有读取权限。' : '当前会话已失效或失去访问权限。')
@@ -377,16 +422,26 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     const lines: string[] = []
     let totalChars = 0
     let returnedEnhanced = 0
+    let skippedBudget = 0
     let scanned = 0
     for (const hit of res.hits) {
       if (hit.relevance === 'related' || hit.memoryMatch === 'related') { scanned++; continue }
-      const snippet = [...hit.snippet].slice(0, SEARCH_MAX_SNIPPET_CHARS).join('')
+      const evidence=hit.type==='personal_memory' || hit.type==='project_fact'
+      if(evidence && (hit.evidenceStatus && hit.evidenceStatus!=='supported' ||
+          hit.sourceVersion && res.currentSource && !res.currentSource(hit.sourceVersion))) { scanned++; continue }
+      const snippet = evidence ? hit.snippet : [...hit.snippet].slice(0, SEARCH_MAX_SNIPPET_CHARS).join('')
       if (!scanStructuredSecrets('tool-search-hit', `${hit.title}\n${snippet}`).clean) { scanned++; continue }
       const title = [...hit.title].slice(0, 160).join('')
       const match = hit.memoryMatch
       const label = match ? ' | Claude-Mem ' + (match === 'semantic' ? '语义候选，须核对适用条件' : match === 'both' ? '精确与语义' : '精确') : ''
       const row = `- [${hit.type} | ${hit.updatedAt.slice(0, 16)}${label}] ${title}：${snippet}`
-      if (totalChars + row.length + (match ? 20 : 1) > SEARCH_MAX_TOTAL_CHARS && lines.length > 0) break
+      // Account for both fences, citation marker, instructions and the longest cursor footer.
+      if (totalChars + row.length + 32 > Math.min(SEARCH_MAX_TOTAL_CHARS,budget)-350) {
+        if(lines.length) break
+        skippedBudget++
+        scanned++
+        continue
+      }
       scanned++
       const citation = match && hit.sourceVersion ? res.selectSource?.(hit.sourceVersion) : undefined
       lines.push(citation ? row + ' ' + citation : row)
@@ -414,14 +469,18 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     config.onTrace?.({
       tool: 'search_memory_and_history',
       query: memory ? undefined : queryText,
-      scope: !memory ? scopeLabel : scopeLabel + ' · ' + (memory.state === 'used'
+      scope: scopeLabel + (request.conditionAnswer ? ' · 已补充条件并重新核验' : '') +
+        (skippedBudget ? ' · 预算不足，跳过 '+skippedBudget+' 条完整资料' : '') +
+        (!memory ? '' : ' · ' + (memory.state === 'used'
         ? 'Claude-Mem 已调用，精确原搜索 ' + memory.original + '，增强 ' + memory.enhanced +
           '（含语义 ' + memory.semantic + '），本页选入工具结果 ' + returnedEnhanced + ' 条增强资料' + (returnedEnhanced ? '，未判定模型采纳' : '')
-        : '仅原搜索 · ' + ({discarded:'已调用 Claude-Mem，结果失效或超时',off:'未启用',excluded:'范围不适用',unavailable:'增强不可用或准备中',unsafe:'无合规短词'} as const)[memory.state]),
+        : '仅原搜索 · ' + ({discarded:'已调用 Claude-Mem，结果失效或超时',off:'未启用',excluded:'范围不适用',unavailable:'增强不可用或准备中',unsafe:'无合规短词'} as const)[memory.state])),
       hitCount: lines.length,
       denied: false,
     })
 
+    if (!lines.length && skippedBudget && !nextCursor)
+      return {text:'当前上下文不足以放入完整依据及例外条件，本次不提供引用。'}
     if (lines.length === 0 && !nextCursor) {
       return { text: `在当前合法作用域（${scopeLabel}）内未找到足够依据。请明确说明依据不足，不要将相似话题当作结论。` }
     }

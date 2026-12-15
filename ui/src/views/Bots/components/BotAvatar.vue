@@ -1,9 +1,27 @@
 <script setup lang="ts">
 import { renderPortrait } from '../schemas/portrait'
-import { computed } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '@/services/workbench-bots'
 
-const props = withDefaults(defineProps<{ avatar?: BotAvatarChoice; identity?: string; size?: number; swatch?: boolean }>(), { size: 32 })
+export type AvatarActivity = { id: string; phase: 'thinking' | 'running' | 'checking' | 'completed' }
+
+const props = withDefaults(defineProps<{ activity?: AvatarActivity; avatar?: BotAvatarChoice; identity?: string; size?: number; swatch?: boolean }>(), { size: 32 })
+// Only celebrate a live transition for the same task, never a history render.
+const settling = shallowRef(false)
+watch(() => props.activity, (next, last) => {
+  if (next?.id === last?.id && next?.phase === last?.phase) return
+  settling.value = next?.phase === 'completed' && last?.id === next.id && !document.hidden
+})
+const phase = computed(() => {
+  const state = props.activity?.phase
+  if (state === 'checking') return
+  if (state === 'completed') return settling.value ? 'settle' : undefined
+  return state
+})
+const stagger = computed(() => {
+  const seed = [...(props.identity ?? '')].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0)
+  return (seed % 701) + 'ms'
+})
 const appearance = computed(() => isBotAvatar(props.avatar) ? props.avatar : props.identity
   ? chooseBotAvatar([], props.identity)
   : { shape: 'side-part', color: 'slate' })
@@ -11,8 +29,8 @@ const felt = computed(() => !props.swatch && isBotAvatar(props.avatar) ? renderP
 </script>
 
 <template>
-  <span class="bot-avatar" :data-felt="felt ? true : undefined" :data-shape="appearance.shape" :data-color="appearance.color" :data-swatch="swatch || undefined"
-    :style="{ '--bot-avatar-size': size + 'px' }" aria-hidden="true">
+  <span class="bot-avatar" :data-motion="phase" @animationend.self="settling = false" :data-felt="felt ? true : undefined" :data-shape="appearance.shape" :data-color="appearance.color" :data-swatch="swatch || undefined"
+    :style="{ '--bot-avatar-size': size + 'px', '--bot-stagger': phase ? stagger : undefined }" aria-hidden="true">
     <img v-if="felt" :src="felt.src" :style="{ filter: felt.filter }" alt="" draggable="false" />
     <template v-else-if="!swatch">
       <span class="bot-avatar-back-hair"></span>
@@ -133,4 +151,34 @@ const felt = computed(() => !props.swatch && isBotAvatar(props.avatar) ? renderP
 .bot-avatar[data-swatch][data-color="gold"] { background: #efbb40; }
 .bot-avatar[data-swatch][data-color="moss"] { background: #8caf56; }
 .bot-avatar[data-swatch][data-color="slate"] { background: #728294; }
+/* Keep the layout box and the workbench's existing portrait scale intact. */
+@media (prefers-reduced-motion: no-preference) {
+  .bot-avatar[data-motion] { transform-origin: 50% 85%; }
+  .bot-avatar:is([data-motion="thinking"], [data-motion="running"]) {
+    animation: bot-wake 380ms ease-out, bot-breathe 2.6s ease-in-out calc(380ms + var(--bot-stagger)) infinite;
+  }
+  .bot-avatar[data-motion="running"] {
+    animation-name: bot-wake, bot-bob;
+    animation-duration: 380ms, 1.65s;
+  }
+  .bot-avatar[data-motion="settle"] { animation: bot-settle 380ms ease-out; }
+}
+@keyframes bot-wake {
+  35% { translate: 0 -11%; rotate: -5deg; }
+  72% { translate: 0 2%; rotate: 2deg; }
+}
+@keyframes bot-breathe {
+  30% { translate: 0 -5%; rotate: -4deg; }
+  68% { translate: 0 -2%; rotate: 3deg; }
+}
+@keyframes bot-bob {
+  22% { translate: 0 -9%; rotate: 4deg; }
+  44% { translate: 0 0; rotate: -2deg; }
+  64% { translate: 0 -5%; rotate: -4deg; }
+  88% { translate: 0 0; rotate: 0deg; }
+}
+@keyframes bot-settle {
+  32% { translate: 0 -8%; rotate: 4deg; }
+  70% { translate: 0 2%; rotate: -2deg; }
+}
 </style>

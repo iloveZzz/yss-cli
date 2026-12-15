@@ -27,6 +27,11 @@ export interface BotSearchQuery {
   logicalId?: string
   roundKey?: string
   originalPrompt?: string
+  /** Internal only. Never read from a model argument or query string. */
+  conditionOwner?:string
+  conditionAnswer?: string
+  signal?:AbortSignal
+  allowClarification?: boolean
   q: string
   projectId?: string
   assistantId?: string
@@ -61,6 +66,9 @@ export interface BotSearchHit {
   evolution?: { revision:number; updatedAt:string; reason?:string; source?:string; prior?:boolean }[]
   /** Only the scoped tool receives a digest for session invalidation, never the full text. */
   memoryBaseline?: import('../bot-context-sync.js').SeenBaselineItem
+  evidenceStatus?: import('./evidence.js').EvidenceStatus
+  fragments?: string[]
+  limitation?: string
   relevance?: ResultGroup
   matchReasons?: string[]
   evidence?: string
@@ -88,6 +96,9 @@ export interface BotSearchResponse {
   relatedTotal?: number
   feedbackId?: string
   /** In-process tool accounting only. Never populated for HTTP searches. */
+  conditionOwner?:string
+  clarification?: import('../../../../kernel/runtime/memory-chinese.js').MissingCondition
+  currentSource?: (version:string)=>boolean
   toolCandidates?: ReadonlySet<string>
   selectSource?: (fingerprint:string)=>string | undefined
   memoryTrace?:MemoryTrace

@@ -1,3 +1,4 @@
+import { topicMatches as promptMatchesToken } from './memory-chinese.js'
 import { sha256, WorkbenchError } from '../../protocol.js'
 import { scanManagedContent, type SecretScanResult } from '../security/sanitize.js'
 
@@ -78,23 +79,12 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function promptMatchesToken(normalizedPrompt: string, rawToken: string): boolean {
-  const token = rawToken.trim().toLowerCase()
-  if (!token) return false
-  // For pure ASCII alphanumeric/underscore tokens (e.g. "SQL", "DB", "API"), enforce ASCII word boundaries
-  // so "SQL" never false-matches "noSQL" while still matching "SQL 查询优化" or "sql".
-  if (/^[a-z0-9_]+$/i.test(token)) {
-    return new RegExp(`(?<![a-z0-9_])${escapeRegExp(token)}(?![a-z0-9_])`, 'i').test(normalizedPrompt)
-  }
-  return normalizedPrompt.includes(token)
-}
-
 export function matchTopicRecall<T extends TopicRecallCandidate>(
   candidates: readonly T[],
   promptText: string,
   limit = MAX_TOPIC_RECALL_PER_TURN,
 ): Array<TopicRecallMatch<T>> {
-  const normalizedPrompt = promptText.trim().toLowerCase()
+  const normalizedPrompt = promptText.trim().normalize('NFKC').toLowerCase()
   if (!normalizedPrompt) return []
 
   const hits: Array<TopicRecallMatch<T>> = []
@@ -124,7 +114,7 @@ export function matchTopicRecall<T extends TopicRecallCandidate>(
     const prefixes = Array.isArray(item.pathPrefixes) ? item.pathPrefixes : []
     let matchedPrefix: string | null = null
     for (const rawPrefix of prefixes) {
-      const prefix = typeof rawPrefix === 'string' ? rawPrefix.trim().replace(/^\/+|\/+$/g, '') : ''
+      const prefix = typeof rawPrefix === 'string' ? rawPrefix.trim().normalize('NFKC').replace(/^\/+|\/+$/g, '') : ''
       if (prefix.length >= 2 && new RegExp('(?:^|[/\\s\\x60"\'‘“(（:：])' +
         escapeRegExp(prefix.replace(/\\/g, '/')) + '(?=$|[/\\s\\x60"\'’”）)、，。,:：])', 'iu').test(normalizedPrompt.replace(/\\/g, '/'))) {
         matchedPrefix = prefix

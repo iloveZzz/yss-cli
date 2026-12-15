@@ -33,6 +33,7 @@ import {
 import BotAvatar from './BotAvatar.vue'
 import BotDelegationReconcile from './BotDelegationReconcile.vue'
 import BotWorktreeResults from './BotWorktreeResults.vue'
+import DelegationMarkdown from './DelegationMarkdown.vue'
 import BotDelegationReceipt from './BotDelegationReceipt.vue'
 
 const props = defineProps<{
@@ -188,10 +189,13 @@ const currentSummary = computed(() => {
   return task?.attempts.at(-1)?.summary || (!task?.failureDetail && task?.resultSummary) || ''
 })
 
+const receiptSource = computed(() => replyLoadedForId.value === selectedNode.value?.task.id
+  ? replyText.value : currentSummary.value)
+
 async function copyCurrentReceipt() {
   const node = selectedNode.value
   if (!node || props.readOnly || node.maskedUnauthorized || !node.canViewTrace) return
-  const text = replyLoadedForId.value === node.task.id ? replyText.value : currentSummary.value
+  const text = receiptSource.value
   if (!text) return
   try {
     await navigator.clipboard.writeText(text)
@@ -426,7 +430,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
 
               <div v-if="detailTab === 'output'" class="flex items-center gap-1.5">
                 <button
-                  v-if="!readOnly && selectedNode.canViewTrace && !selectedNode.maskedUnauthorized && (currentSummary || replyText)"
+                  v-if="!readOnly && selectedNode.canViewTrace && !selectedNode.maskedUnauthorized && receiptSource"
                   type="button"
                   class="dlg-inline-btn"
                   @click="copyCurrentReceipt"
@@ -456,14 +460,10 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
               <strong v-if="replyAttempt" class="text-xs">第 {{ replyAttempt }} 次尝试的原始回执</strong>
               <p v-else-if="selectedNode.task.failureDetail" class="text-xs text-destructive">本次失败 · {{ selectedNode.task.failureDetail }}。历史成功见执行记录。</p>
               <Alert v-if="replyError" variant="destructive" class="text-xs" role="alert">{{ replyError }}</Alert>
-              <pre
-                v-if="replyLoadedForId === selectedNode.task.id"
-                class="dlg-code-box"
-              >{{ replyText || '（无正文输出）' }}</pre>
-              <pre
-                v-else
-                class="dlg-code-box"
-              >{{ currentSummary || '（本次尚无最终回执）' }}</pre>
+              <DelegationMarkdown v-if="receiptSource" :source="receiptSource" />
+              <p v-else class="text-xs text-muted-foreground">
+                {{ replyLoadedForId === selectedNode.task.id ? '（无正文输出）' : '（本次尚无最终回执）' }}
+              </p>
               <Button
                 v-if="replyLoadedForId === selectedNode.task.id && replyHasMore"
                 type="button"
@@ -478,7 +478,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
             </div>
 
             <div v-else-if="detailTab === 'brief'">
-              <pre class="dlg-code-box">{{ selectedNode.task.taskBrief }}</pre>
+              <DelegationMarkdown :source="selectedNode.task.taskBrief" />
             </div>
 
             <div v-else-if="detailTab === 'files'">
@@ -519,7 +519,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
                   <p v-if="att.evidenceRef" class="break-all">证据 {{ att.evidenceRef }}</p>
                   <p v-if="att.changeFilePaths?.length" class="break-all">{{ att.changeFilePaths.join('、') }}</p>
                   <p v-if="att.failureDetail" class="text-destructive">{{ att.failureDetail }}</p>
-                  <p v-else-if="att.summary" class="text-muted-foreground whitespace-pre-wrap break-words">{{ att.summary }}</p>
+                  <DelegationMarkdown v-else-if="att.summary" :source="att.summary" />
                   <Button v-if="att.jobId && !readOnly && selectedNode.canViewTrace && !selectedNode.maskedUnauthorized && selectedNode.task.failureCode !== 'secret_detected'"
                     type="button" size="sm" variant="outline" :disabled="replyLoading" @click="loadReplyPage(false, att.attempt)">核对本次全文</Button>
                 </li>
@@ -626,18 +626,6 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
   color: var(--foreground);
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
-}
-.dlg-code-box {
-  margin: 0;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--muted) 32%, var(--card));
-  font-size: 12.5px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-family: inherit;
 }
 .dlg-inline-btn {
   display: inline-flex;

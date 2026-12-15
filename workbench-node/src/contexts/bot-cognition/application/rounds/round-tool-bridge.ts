@@ -1,4 +1,4 @@
-import { parseSkillApplication } from '../../../../protocol/bot-skill-interaction.js'
+import { parseSkillApplication, skillAnswerSchema } from '../../../../protocol/bot-skill-interaction.js'
 import { currentSkillDraft, resolveSkillTarget } from './apply-skill-draft.js'
 import { retainPatch } from './write-preview.js'
 import {
@@ -42,6 +42,11 @@ export interface RoundToolBridgeState {
   releaseApprovalClaim: () => void
 }
 
+// Match instructions at clause boundaries, not domain labels such as “年龄字段只读”.
+function restrictsRoundWrite(value: string) {
+  return /(?:^|[，。；,;\n])\s*(?:请|本轮|这次|先)*(?:(?:仅|只)(?:做)?预览|留在话题预览|先别(?:改|写)|不要(?:修改|写入)|禁止(?:修改|写入)|不写入|不落盘|(?:只读|停止|取消)(?:执行|操作|写入|本轮|任务)?(?:$|[，。；,;！!\s]))/u.test(value)
+}
+
 export async function startRoundEditServer(input: {
   ctx: RoundRuntimeContext
   params: ExecuteRoundParams
@@ -57,6 +62,12 @@ export async function startRoundEditServer(input: {
   let needsFreshApproval = false
   const applying = parseSkillApplication(params.rawPrompt)
   let previewOnly = /(?:仅起草规格与验收预览|留在话题预览|不写入项目|只做预览|不要写入)/u.test(params.rawPrompt)
+  previewOnly ||= restrictsRoundWrite(params.rawPrompt)
+  const pendingInteractions = new Set<string>()
+  const checkInteractionWrite = () => {
+    if (pendingInteractions.size) throw new WorkbenchError('CONFLICT', '请等待当前交互答复后再写入工程。', 409)
+    if (previewOnly) throw new WorkbenchError('FORBIDDEN', '本轮仅预览或未确认继续，本次写入已阻止。请勿换路径或使用后台任务重试。', 403)
+  }
   let editServer: EditServerHandle | undefined
   let questionDisconnected = false
   let writeApproval: Promise<void> | undefined
@@ -125,7 +136,8 @@ export async function startRoundEditServer(input: {
       if (guidance && [...guidance.values()].some(item => item.status !== 'consumed')) {
         throw new WorkbenchError('CONFLICT', '轮中引导尚未处理。请先核对最新指令，再决定是否修改文件。', 409)
       }
-      if (params.host === 'opencode' && (previewOnly || ctx.activeJobs?.get(jobId)?.openCodeReadOnly)) {
+      checkInteractionWrite()
+      if (params.host === 'opencode' && ctx.activeJobs?.get(jobId)?.openCodeReadOnly) {
         throw new WorkbenchError('FORBIDDEN', '当前仅允许预览和只读分析。', 403)
       }
     }
@@ -269,6 +281,13 @@ export async function startRoundEditServer(input: {
         store: ctx.store,
         searchService: ctx.botSearch,
         desktopSearch: params.allowDesktopMemory,
+        askMemoryCondition: async (input,signal) => {
+          const answer=await askQuestion(input,signal)
+          const job=ctx.jobLedger.findJob(jobId)
+          if (!job || terminalJobStatus(String(recordedJob(job).status)) || signal.aborted ||
+              controller.signal.aborted || ctx.isClosing() || ctx.contextSync?.isConversationInvalidated(convId)) return ''
+          return answer
+        },
         originalPrompt: params.rawPrompt,
         conversationId: convId, assistantId, matterId: params.matterId, ignoredMemoryIds: params.ignoredMemoryIds,
         scope: params.isChannel && params.channelId
@@ -535,7 +554,7 @@ export async function startRoundEditServer(input: {
               throw new WorkbenchError('CONFLICT', '尚未执行。请先核对此答复并调整方案：' + answer, 409)
             }
             if (params.matterId) await verifyWriteScope(target.path)
-            if (previewOnly) throw new WorkbenchError('FORBIDDEN', '当前话题预览和内容答复不授权工程写入。', 403)
+            checkInteractionWrite()
             if (applying) {
               const destination = resolveSkillTarget(ctx, params, applying)
               if (target.preview?.() !== '内容未改变' || (!destination.found && target.path === destination.sourcePath)) {
@@ -664,7 +683,6 @@ export async function startRoundEditServer(input: {
             if (req.interaction && params.matterExpert) {
               throw new WorkbenchError('CONFLICT', '请将需要决定的取舍交给事项主持合并提问。', 409)
             }
-            if (req.interaction) previewOnly = true
             const { wireText, card: accepted } = await ctx.structuredInputs!.createAndWait(
               {
                 jobId,
@@ -693,6 +711,7 @@ export async function startRoundEditServer(input: {
               },
               mergedCtrl.signal,
               (card) => {
+                if (req.interaction) pendingInteractions.add(card.id)
                 const askAt = new Date().toISOString()
                 const waitingJob: ModelRow = { ...current, status: 'waitingInput', updatedAt: askAt }
                 ctx.store.commitEffects({
@@ -722,6 +741,17 @@ export async function startRoundEditServer(input: {
                 ctx.onChanged?.()
               },
             )
+            if (req.interaction) {
+              // A clarification can resume an existing grant, never create one or undo a restriction.
+              const answer = skillAnswerSchema.safeParse(accepted.lockedPayload).data
+              if (req.interaction.purpose !== 'clarify' || accepted.status !== 'answered' ||
+                  !answer || answer.cardId !== accepted.id || answer.next ||
+                  !['selection', 'text', 'recommendation'].includes(answer.source) ||
+                  Object.values(answer.answers).some(restrictsRoundWrite)) {
+                previewOnly = true
+              }
+              pendingInteractions.delete(accepted.id)
+            }
             const afterRow = ctx.jobLedger.findJob(jobId)
             if (afterRow) {
               const after = recordedJob(afterRow)

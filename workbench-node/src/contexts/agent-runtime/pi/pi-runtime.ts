@@ -1206,7 +1206,7 @@ export default function yssEditBridge(pi) {
       since: Type.Optional(Type.String({ description: "可选 ISO 起始时间" })),
       cursor: Type.Optional(Type.String({ description: "可选本会话翻页游标（15 分钟有效）" })),
     }),
-    async execute(_id, args, signal) { return callMcp("search_memory_and_history", args, signal); }
+    async execute(_id, args, signal) { return callMcp("search_memory_and_history", args, signal, true); }
   });
   pi.registerTool({
     name: "read_project_wiki",

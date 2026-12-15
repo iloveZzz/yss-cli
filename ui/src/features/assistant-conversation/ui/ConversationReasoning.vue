@@ -15,13 +15,13 @@ import type { JobActivity } from '@/services/workbench-platform'
 import { splitFadeTailTokens } from '../model/paced-text'
 import { usePacedText } from '../model/usePacedText'
 
-const props = defineProps<{ row: JobActivity; terminal: boolean }>()
+const props = defineProps<{ row: JobActivity; terminal: boolean; manualOnly?: boolean; singleInGroup?: boolean }>()
 const emit = defineEmits<{ manualToggle: [open: boolean] }>()
 
 const reducedMotion = usePreferredReducedMotion()
 const streaming = computed(() => !props.terminal && props.row.status === 'inProgress')
-const open = shallowRef(streaming.value)
-const manual = shallowRef(false)
+const open = shallowRef(props.manualOnly ? props.singleInGroup === true : streaming.value)
+const manual = shallowRef(props.manualOnly)
 const startedAt = shallowRef(props.row.createdAt ? new Date(props.row.createdAt).valueOf() : Date.now())
 const now = shallowRef(Date.now())
 
@@ -39,6 +39,7 @@ const paced = usePacedText(
   streaming,
   {
     container: viewportRef,
+    enabled: () => !props.manualOnly || open.value,
     revealDelayMs: 220,
   },
 )
@@ -215,7 +216,7 @@ function toggle(next: boolean) {
 <template>
   <Trace class="conversation-reasoning" :data-live="liveActive || undefined">
     <TraceCollapsible :open="open" @update:open="toggle">
-      <TraceCollapsibleTrigger class="reasoning-trigger">
+      <TraceCollapsibleTrigger v-if="!singleInGroup" class="reasoning-trigger">
         <TraceLine :status="streaming ? 'running' : undefined" class="reasoning-line">
           <TraceIcon>
             <LoaderCircle v-if="streaming" class="size-3.5 animate-spin" aria-hidden="true" />
@@ -228,6 +229,7 @@ function toggle(next: boolean) {
         <div
           ref="viewportRef"
           class="reasoning-viewport"
+          :data-fixed="manualOnly || undefined"
           :class="liveActive ? 'reasoning-viewport-live' : 'reasoning-viewport-settled'"
           :data-fade-top="fadeTop || undefined"
           :data-fade-bottom="fadeBottom || undefined"
@@ -280,6 +282,12 @@ function toggle(next: boolean) {
   overscroll-behavior: contain;
   scrollbar-width: thin;
   transition: max-height 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms ease;
+}
+
+.reasoning-viewport[data-fixed] {
+  height: min(184px, 36vh);
+  max-height: none;
+  transition: none;
 }
 
 .reasoning-viewport-live {

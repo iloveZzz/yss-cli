@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { composerReferenceLabel, type BotRound } from '@/services/workbench-bots'
 
 const props = defineProps<{
   rounds: BotRound[]
+  topFor: (id: string) => number | undefined
   viewport: HTMLElement
   list: HTMLElement
   dshReadOnly: boolean
@@ -38,8 +39,8 @@ function updatePosition() {
   const bottom = panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2
   // Multiple short messages can share the same clamped end position.
   if (bottom) {
-    const selected = chosen && document.getElementById('bot-round-' + chosen)
-    active.value = selected && selected.getBoundingClientRect().top >= top ? chosen : rows[rows.length - 1]!.id
+    const selected = chosen ? props.topFor(chosen) : undefined
+    active.value = selected !== undefined && selected >= top ? chosen : rows[rows.length - 1]!.id
     return
   }
   chosen = ''
@@ -48,19 +49,28 @@ function updatePosition() {
   let hi = rows.length
   while (lo < hi) {
     const mid = (lo + hi) >>> 1
-    const card = document.getElementById('bot-round-' + rows[mid]!.id)
-    if (card && card.getBoundingClientRect().top > line) hi = mid
+    const position = props.topFor(rows[mid]!.id)
+    if (position !== undefined && position > line) hi = mid
     else lo = mid + 1
   }
   const previous = rows[lo - 1]
-  active.value = previous && document.getElementById('bot-round-' + previous.id)
+  active.value = previous && props.topFor(previous.id) !== undefined
     ? previous.id
     : (rows[lo] ?? rows[rows.length - 1])!.id
 }
-useEventListener(() => props.viewport, 'scroll', updatePosition, { passive: true })
-useResizeObserver(() => [props.viewport, props.list], updatePosition)
+let frame: number | undefined
+function schedulePosition() {
+  if (frame !== undefined) return
+  frame = requestAnimationFrame(() => {
+    frame = undefined
+    updatePosition()
+  })
+}
+onScopeDispose(() => { if (frame !== undefined) cancelAnimationFrame(frame) })
+useEventListener(() => props.viewport, 'scroll', schedulePosition, { passive: true })
+useResizeObserver(() => [props.viewport, props.list], schedulePosition)
 watch(() => props.rounds.at(-1)?.id, () => { chosen = '' })
-watch(messages, updatePosition, { immediate: true, flush: 'post' })
+watch(messages, schedulePosition, { immediate: true, flush: 'post' })
 
 watch(active, () => {
   const current = track.value?.querySelector<HTMLElement>('[aria-current]')
@@ -96,7 +106,7 @@ function jump(id: string) {
 <template>
   <nav v-if="messages.length" class="bot-history" aria-label="定位我的消息">
     <div ref="track" class="history-track" @pointerleave="preview = undefined" @keydown.esc="preview = undefined">
-      <button v-for="(message, index) in messages" :key="message.id" type="button"
+      <button v-for="(message, index) in messages" :key="message.id" v-memo="[message.id, message.text, index, active === message.id]" type="button"
         :aria-label="'第 ' + (index + 1) + ' 条消息，' + message.text" :aria-current="active === message.id ? 'location' : undefined"
         :tabindex="active === message.id ? 0 : -1"
         @pointerenter="showPreview($event, index)" @focus="showPreview($event, index)" @blur="preview = undefined"

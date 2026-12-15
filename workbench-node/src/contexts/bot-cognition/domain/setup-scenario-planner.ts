@@ -1,3 +1,4 @@
+import type { BotAvatarChoice } from '../../../protocol/bot-avatar.js'
 import { WorkbenchError } from '../../../protocol.js'
 import { type BotProfile } from '../../../protocol/contracts/bot-profiles.js'
 import {
@@ -12,10 +13,11 @@ export interface ExistingAssistantRef {
   readonly name: string
   readonly title: string
   readonly scenarioId?: string
+  readonly boundProjectId?: string | null
   readonly canCoordinate?: boolean
   readonly canReceive?: boolean
   readonly profile: BotProfile
-  readonly avatar?: { readonly icon?: string; readonly tint?: string } | null
+  readonly avatar?: BotAvatarChoice
 }
 
 export interface ExistingChannelRef {
@@ -75,6 +77,7 @@ export interface ScenarioPlanInput {
   readonly activeChannels: readonly ExistingChannelRef[]
   readonly folders: readonly ExistingFolderRef[]
   readonly skillCandidates: readonly AvailableSkillCandidate[]
+  readonly starterCaseId?: string
   readonly coordinatorRole?: string
   readonly defaultRole?: string
   readonly memberProjects?: Readonly<Record<string, string>>
@@ -271,12 +274,13 @@ export function analyzeChannelReuse(
 
 function serializeCases(examples: readonly SetupScenarioExample[]): {
   suggestedPrompts: string[]
-  suggestedCases: Array<{ title: string; prompt: string; expectedOutcome: string }>
+  suggestedCases: SetupScenarioExample[]
 } {
   const sliced = examples.slice(0, 3)
   return {
     suggestedPrompts: sliced.map(item => item.prompt.slice(0, 800)),
     suggestedCases: sliced.map(item => ({
+      ...(item.caseId ? { caseId: item.caseId } : {}),
       title: item.title.slice(0, 128),
       prompt: item.prompt.slice(0, 800),
       expectedOutcome: item.expectedOutcome.slice(0, 400),
@@ -288,6 +292,10 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
   const { preset, customName, projectId, runtime, activeAssistants, activeChannels, folders, skillCandidates } = input
   const cleanRuntime = runtime?.host ? { host: runtime.host, model: runtime.model ?? null, thinkingLevel: runtime.thinkingLevel } : undefined
   const trimmedCustom = customName?.trim()
+  if (input.starterCaseId && (preset.kind !== 'channel' ||
+      !preset.examples.some(example => example.caseId === input.starterCaseId))) {
+    throw new WorkbenchError('INVALID_INPUT', '起步案例与模板不匹配，请重新选择。')
+  }
 
   if (preset.kind === 'assistant') {
     const primaryName = trimmedCustom || resolveDeduplicatedName(preset.name, activeAssistants.map(a => a.name))
@@ -412,6 +420,7 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
   })))
   operations.push({
     kind: 'create_channel',
+    ...(input.starterCaseId ? { starterCaseId: input.starterCaseId } : {}),
     ...(host.selectedAssistantId ? { coordinatorId: host.selectedAssistantId } : { coordinatorName: host.createName }),
     dedicatedCoordinator: hostRole === coordinatorScenarioId,
     channelReadOnly: preset.id === 'channel-review-qa',

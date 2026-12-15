@@ -2,6 +2,7 @@ import { reactive } from 'vue'
 
 export const botPaneLimits = {
   nav: { min: 200, max: 420, default: 260 },
+  matter: { min: 300, max: 480, default: 356 },
   settings: { min: 280, max: 520, default: 340 },
   canvas: { min: 380, max: 920, default: 560 },
 } as const
@@ -9,6 +10,7 @@ export const botPaneLimits = {
 export interface BotLayoutPreferences {
   navWidth: number
   settingsWidth: number
+  matterWidth: number
   canvasWidth: number
   navCollapsed: boolean
   navManual?: boolean
@@ -26,6 +28,7 @@ function readStoredLayout(): BotLayoutPreferences {
   const defaults: BotLayoutPreferences = {
     navWidth: botPaneLimits.nav.default,
     settingsWidth: botPaneLimits.settings.default,
+    matterWidth: botPaneLimits.matter.default,
     canvasWidth: botPaneLimits.canvas.default,
     navCollapsed: false,
     settingsCollapsed: false,
@@ -39,6 +42,7 @@ function readStoredLayout(): BotLayoutPreferences {
     return {
       navWidth: clamp(Number(parsed.navWidth), botPaneLimits.nav.min, botPaneLimits.nav.max, defaults.navWidth),
       settingsWidth: clamp(Number(parsed.settingsWidth), botPaneLimits.settings.min, botPaneLimits.settings.max, defaults.settingsWidth),
+      matterWidth: clamp(Number(parsed.matterWidth), botPaneLimits.matter.min, botPaneLimits.matter.max, defaults.matterWidth),
       canvasWidth: clamp(Number(parsed.canvasWidth), botPaneLimits.canvas.min, botPaneLimits.canvas.max, defaults.canvasWidth),
       navCollapsed: parsed.navCollapsed === true,
       navManual: parsed.navManual === true || parsed.navCollapsed === true,
@@ -58,6 +62,7 @@ export function useBotLayout() {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
         navWidth: state.navWidth,
         settingsWidth: state.settingsWidth,
+        matterWidth: state.matterWidth,
         canvasWidth: state.canvasWidth,
         navCollapsed: state.navCollapsed,
         navManual: state.navManual,
@@ -68,25 +73,10 @@ export function useBotLayout() {
     }
   }
 
-  function recordNavWidth(size: number) {
-    if (!Number.isFinite(size)) return
-    const next = Math.round(size)
-    if (next < botPaneLimits.nav.min || next > botPaneLimits.nav.max) return
-    state.navWidth = next
-  }
-
-  function recordSettingsWidth(size: number) {
-    if (!Number.isFinite(size)) return
-    const next = Math.round(size)
-    if (next < botPaneLimits.settings.min || next > botPaneLimits.settings.max) return
-    state.settingsWidth = next
-  }
-
-  function recordCanvasWidth(size: number) {
-    if (!Number.isFinite(size)) return
-    const next = Math.round(size)
-    if (next < botPaneLimits.canvas.min || next > botPaneLimits.canvas.max) return
-    state.canvasWidth = next
+  function saveWidth(pane: keyof typeof botPaneLimits, width: number) {
+    const limits = botPaneLimits[pane]
+    state[`${pane}Width`] = clamp(width, limits.min, limits.max, limits.default)
+    persist()
   }
 
   function setNavCollapsed(collapsed: boolean) {
@@ -100,34 +90,5 @@ export function useBotLayout() {
     persist()
   }
 
-  function resetNavWidth() {
-    state.navWidth = botPaneLimits.nav.default
-    persist()
-    return state.navWidth
-  }
-
-  function resetSettingsWidth() {
-    state.settingsWidth = botPaneLimits.settings.default
-    persist()
-    return state.settingsWidth
-  }
-
-  function resetCanvasWidth() {
-    state.canvasWidth = botPaneLimits.canvas.default
-    persist()
-    return state.canvasWidth
-  }
-
-  return {
-    layout: state,
-    persist,
-    recordNavWidth,
-    recordSettingsWidth,
-    recordCanvasWidth,
-    setNavCollapsed,
-    setSettingsCollapsed,
-    resetNavWidth,
-    resetSettingsWidth,
-    resetCanvasWidth,
-  }
+  return { layout: state, saveWidth, setNavCollapsed, setSettingsCollapsed }
 }

@@ -1,3 +1,4 @@
+import { fold, matchesTerm } from '../../../kernel/runtime/memory-chinese.js'
 import { z } from 'zod'
 import { assertNoMemorySecrets } from './bot-memory-security.js'
 
@@ -20,23 +21,26 @@ export function experienceText(item:Experience) {
     '已验证解法：'+item.solution, '验证结果：'+item.result].filter(Boolean).join('\n')
 }
 
-export function applicable(item:Experience, context:string) {
-  const norm = (s:string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim()
+/** Past environments and negated exclusions must not count as current evidence. */
+export function experienceScope(item:Experience, context:string) {
+  const norm = (s:string) => fold(s).replace(/\s+/g,' ').replace(/(node(?:\.js)?|python|jdk)\s*v?\s*(?=\d)/g,'$1 ').trim()
   const text = norm(context)
-  const contains = (condition:string) => {
-    const word = norm(condition)
-    let start = text.indexOf(word)
-    while (start >= 0) {
-      const end = start + word.length
-      if (!(/[a-z0-9]$/.test(text.slice(0,start)) && /^[a-z0-9]/.test(word)) &&
-          !(/[a-z0-9]$/.test(word) && /^[a-z0-9]/.test(text.slice(end))) &&
-          !(/\d$/.test(word) && /^\.\d/.test(text.slice(end)))) return true
-      start = text.indexOf(word,start+1)
-    }
-    return false
-  }
-  const parts = (s:string) => s.split(/[,，、;；\n]/).map(p=>p.trim()).filter(Boolean)
+    .replace(/(?:从|由)[^，。；\n]{1,60}?(?:切换|升级|迁移|降级|换|改|更新)(?:到|至|为|成)/g,' ')
+    .replace(/(?:过去|当时|之前|以前|曾经|原来|原先|此前|曾用|原为)[^。；\n]*?(?=现在|当前|目前|现为|已换|已改|[，。；\n]|$)/g,' ')
+    .replace(/(?:node|python|jdk) [\d.]+\s*(?:→|->|升级到|改用|换成|切换到|升级至)/g,' ')
+  const parts = (s:string) => s.split(/[,，、;；\n]/).map(norm).filter(Boolean)
   const required = parts(item.conditions)
-  if (/不适用|并非|不是|除了|排除|尚未确认|不确定/.test(text)) return false
-  return required.length > 0 && required.every(contains) && !parts(item.exclusions ?? '').some(contains)
+  if (!required.length || parts(item.exclusions ?? '').some(word=>matchesTerm(text,word))) return 'excluded'
+  if (/尚未确认|不确定|未明确|不清楚|待确认|未知/.test(text.split(/当前|现在|目前/).at(-1)!)) return 'unknown'
+  for(const word of required) {
+    const version=word.match(/^(node|python|jdk) (\d+(?:\.\d+)*)$/)
+    if(version && Array.from(text.matchAll(/\b(node|python|jdk) (\d+(?:\.\d+)*)/g))
+      .some(m=>m[1]===version[1] && m[2]!==version[2] && matchesTerm(text,m[0]))) return 'excluded'
+    if(!matchesTerm(text,word)) return text.includes(word) ? 'excluded' : 'unknown'
+  }
+  return 'applicable'
+}
+
+export function applicable(item:Experience, context:string) {
+  return experienceScope(item,context)==='applicable'
 }

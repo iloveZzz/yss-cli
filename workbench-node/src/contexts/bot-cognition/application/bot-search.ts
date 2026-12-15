@@ -1,6 +1,6 @@
 import { sha256, WorkbenchError } from '../../../protocol.js'
 import { assertNoMemorySecrets } from '../domain/bot-memory-security.js'
-import { applicable } from '../domain/experience.js'
+import { experienceScope } from '../domain/experience.js'
 import { Governance, health } from './search/governance.js'
 import { ClaudeMem, type SearchAuthority } from './search/claude-mem.js'
 import { rankEvidence } from './search/relevance.js'
@@ -143,7 +143,8 @@ export class BotSearchService {
     if (query.type && query.type !== type) return false
     if (query.experienceOnly && !doc.experience) return false
     if (doc.experience && query.botToolScope && (!query.desktopSearch || query.botToolScope.kind === 'project_only' ||
-        !applicable(doc.experience,query.originalPrompt ?? ''))) return false
+        experienceScope(doc.experience,query.conditionAnswer
+          ? query.originalPrompt+'，当前'+query.conditionAnswer : query.originalPrompt ?? '')!=='applicable' && !query.allowClarification)) return false
     if (query.projectId && query.projectId !== pid) return false
     if (query.assistantId && query.assistantId !== assistantId) return false
     if (query.channelId && query.channelId !== channelId) return false
@@ -223,8 +224,17 @@ export class BotSearchService {
       // A failed authority check must not be downgraded to a literal read.
       return {query:query.q.trim(),hits:[],total:0,denied:true}
     }
+    if (scope && query.conditionOwner && query.conditionOwner!==key)
+      return {query:query.q,hits:[],total:0,denied:true}
     const result = await this.retrieve(query)
-    if (!result.denied) this.metrics.record(key,query,result)
+    if(scope && result.clarification) result.conditionOwner=key
+    if(scope && query.conditionAnswer) {
+      try {
+        if(await this.metricsKey(pid,assistant)!==key) return {query:query.q,hits:[],total:0,denied:true}
+      } catch { return {query:query.q,hits:[],total:0,denied:true} }
+    }
+    if (query.signal?.aborted || (scope && query.allowedProjectIds && !query.allowedProjectIds.has(pid))) return {query:query.q,hits:[],total:0,denied:true}
+    if (!result.denied && !result.clarification) this.metrics.record(key,query,result)
     return result
   }
 
@@ -287,11 +297,32 @@ export class BotSearchService {
       const matches = index.ranked(terms, doc => !doc.card && this.permitted(doc, query, ignored) &&
         (!doc.updatedMs || !(doc.updatedMs < since || doc.updatedMs > until)))
       const {primary,related} = rankEvidence(q,matches,enhancement?.matches,
-        enhancement?.pid ? index.approvedMemory(enhancement.pid) : [],enhancement?.eligible)
+        enhancement?.pid ? index.approvedMemory(enhancement.pid) : [],enhancement?.eligible,scope ? query.originalPrompt : undefined,query.conditionAnswer)
+      let needsEnvironment=false
+      if(scope && query.allowClarification) {
+        for(const rows of [primary,related]) {
+          for(let i=rows.length-1;i>=0;i--) {
+            const item=rows[i].doc.experience
+            if(!item) continue
+            const status=experienceScope(item,query.originalPrompt??'')
+            if(status==='applicable') continue
+            if(status==='unknown' && rows===primary) needsEnvironment=true
+            rows.splice(i,1)
+          }
+        }
+      }
+      const missing=scope && query.allowClarification && !query.conditionAnswer && !primary.length
+        ? related.find(r=>r.assessment?.missing)?.assessment?.missing ?? (needsEnvironment?'运行环境':undefined) : undefined
       const clues = scope ? [] : related
       const page = scope || query.group === 'primary' ? primary : query.group === 'related' ? clues : [...primary,...clues]
-      const hits = page.slice(offset,offset + limit).map(({doc,method,original,relevance,matchReasons}) => ({
+      const hits = page.slice(offset,offset + limit).map(({doc,method,original,relevance,matchReasons,assessment}) => ({
         ...toHit(doc, terms, scope ? 280 : 200), relevance, matchReasons,
+        ...(assessment && {
+          evidenceStatus:relevance==='related' && assessment.status==='supported' ? 'insufficient' as const : assessment.status,
+          ...(relevance==='primary' && assessment.fragments && {fragments:assessment.fragments,snippet:assessment.fragments.join('\n')}),
+          ...(relevance==='related' && {limitation:matchReasons[0]}),
+          ...(!scope && query.desktopSearch && {evidence:doc.body}),
+        }),
         ...(relevance === 'related' && {referenceable:false}),
         ...(query.desktopSearch && !scope && doc.evolution ? { evolution:doc.evolution, experience:doc.experience } : {}),
         ...(scope && doc.experience ? {snippet:'已核验经验，仅作参考，不授予操作权限。适用：'+doc.experience.conditions+
@@ -307,7 +338,14 @@ export class BotSearchService {
         primary:counted.length,literal:counted.filter(r=>r.original).length,
         additional:semantic.some(r=>!r.original),semantic:semantic.length,related:clues.length}
       const toolCandidates = scope && query.roundKey ? new Set(enhanced.map(r=>r.doc.fingerprint)) : undefined
-      return {query:q, toolCandidates, total:page.length, primaryTotal:primary.length, relatedTotal:clues.length,
+      return {query:q, toolCandidates,
+        ...(scope && {clarification:missing,currentSource:(version:string)=>this.withIndex(live=>{
+          if(!this.validScope(scope,query)) return false
+          const hit=hits.find(row=>row.sourceVersion===version)
+          const doc=hit && live.get(hit.id)
+          return !!doc && doc.fingerprint===version && this.permitted(doc,{...query,allowClarification:false},ignored)
+        })}),
+        total:page.length, primaryTotal:primary.length, relatedTotal:clues.length,
         hits, hasMore:offset + hits.length < page.length, memoryTrace}
     })
   }

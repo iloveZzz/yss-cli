@@ -27,6 +27,7 @@ const preferences = defineModel<PreferenceDraft>('preferences', { required: true
 const id = useId()
 const heading = useTemplateRef<HTMLElement>('heading')
 const overview = useTemplateRef<HTMLElement>('overview')
+let overviewScroll = 0
 const saved = computed(() => props.bot.settings.instruction)
 const changed = computed(() => !!draft.value && draft.value.baseline !== saved.value)
 const settingsProject = computed(() => {
@@ -107,14 +108,17 @@ function edit(text: string) {
   draft.value = { baseline: draft.value?.baseline ?? saved.value, text }
 }
 async function open(value: Exclude<typeof section.value, ''>) {
+  if (!section.value) overviewScroll = overview.value?.parentElement?.scrollTop ?? 0
   section.value = value
   await nextTick()
-  heading.value?.focus()
+  heading.value?.closest('.bot-settings-body')?.scrollTo(0, 0)
+  heading.value?.focus({ preventScroll: true })
 }
 async function back() {
   const previous = section.value
   section.value = ''
   await nextTick()
+  if (overview.value?.parentElement) overview.value.parentElement.scrollTop = overviewScroll
   overview.value?.querySelector<HTMLElement>('[data-setting="' + previous + '"]')?.focus()
 }
 function save() {
@@ -124,20 +128,20 @@ function save() {
 
 <template>
   <div v-if="!section" ref="overview" class="bot-assistant-options">
-    <Button type="button" variant="outline" class="bot-setting-entry" data-setting="basic" @click="open('basic')">
-      <SlidersHorizontal />基础与模型<span class="muted ms-auto" :title="basicSummary">{{ basicSummary }}</span><ChevronRight />
+    <Button type="button" variant="ghost" class="bot-setting-entry" data-setting="basic" @click="open('basic')">
+      <span class="bot-setting-icon"><SlidersHorizontal /></span>基础与模型<span class="muted ms-auto" :title="basicSummary">{{ basicSummary }}</span><ChevronRight />
     </Button>
     <template v-for="group in groups" :key="group.title">
       <h3>{{ group.title }}</h3>
       <div class="bot-setting-group">
         <Button v-for="item in group.rows" :key="item.key" type="button" variant="ghost" class="bot-setting-entry"
           :data-setting="item.key" @click="open(item.key)">
-          <component :is="item.icon" />{{ titles[item.key] }}<span class="muted ms-auto" :title="item.summary">{{ item.summary }}</span><ChevronRight />
+          <span class="bot-setting-icon"><component :is="item.icon" /></span>{{ titles[item.key] }}<span class="muted ms-auto" :title="item.summary">{{ item.summary }}</span><ChevronRight />
         </Button>
       </div>
     </template>
   </div>
-  <template v-else>
+  <div v-else :key="section" class="bot-setting-page">
     <div class="flex items-center gap-2">
       <Button type="button" size="icon-sm" variant="ghost" aria-label="返回助手设置" @click="back"><ArrowLeft /></Button>
       <h3 ref="heading" tabindex="-1" class="m-0 text-sm font-semibold">{{ titles[section] }}</h3>
@@ -170,5 +174,5 @@ function save() {
       v-model:draft="preferences" @changed="emit('changed')"
       @open-folders="open('folders')"
       @source="(conversation, round) => emit('source', conversation, round)" />
-  </template>
+  </div>
 </template>

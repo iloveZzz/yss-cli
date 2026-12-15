@@ -18,3 +18,7 @@
 [MEM6.1 记忆检索纠错与 Bot 召回](../2026-12-14-bot-memory-relevance/2026-12-14-bot-memory-relevance-spec.md)　·　[交互说明](../2026-12-14-bot-memory-relevance/2026-12-14-bot-memory-relevance-interaction.md)　·　[独立离线原型](../../../prototypes/2026-12-14-bot-memory-enhancements/mem61/dist/index.html)
 
 手动检索将可作答的主要结果和供核对的线索分组。Bot 只取适用的主要结果。查询、选入与引用分别统计，保留以上四期原型供对照。
+
+## 中文检索增量
+
+[MEM6.1 检索纠错](../2026-12-14-bot-memory-relevance/2026-12-14-bot-memory-relevance-spec.md) · [MEM6.2 中文记忆理解与检索可靠性](../2026-12-14-bot-memory-chinese/2026-12-14-bot-memory-chinese-spec.md) · [交互说明](../2026-12-14-bot-memory-chinese/2026-12-14-bot-memory-chinese-interaction.md) · [离线原型](../../../prototypes/2026-12-14-bot-memory-enhancements/mem62/dist/index.html)

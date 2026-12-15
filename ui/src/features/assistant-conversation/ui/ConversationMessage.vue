@@ -40,6 +40,7 @@ import { assistantCitations } from '../model/conversation'
 import { usePacedText } from '../model/usePacedText'
 
 const props = defineProps<{
+  botHistory?: boolean
   text?: string
   user?: boolean
   row?: Readonly<JobActivity>
@@ -259,6 +260,7 @@ function onSourceEscape(event: KeyboardEvent) {
             <AssistantA2uiText v-if="plainCard !== undefined" :content="plainCard" text-only />
             <div v-else-if="formatted.html !== undefined" ref="fallbackContent" v-html="formatted.html" />
             <component v-else-if="markdown" :is="markdown.default" :nodes="formatted.nodes" :streaming="effectiveStreaming"
+              :bot-history="botHistory" :source-length="effectiveText.length"
               :fade-tail-length="fadeTailLength"
               :assistant-ui="allowAssistantUi" :append-assistant-ui="appendAssistantUi"
               :assistant-ui-owner="jobId && rowId !== undefined ? jobId + ':' + rowId : undefined"

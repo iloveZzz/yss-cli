@@ -1,5 +1,4 @@
 import {
-  nextTick,
   onScopeDispose,
   shallowRef,
   toValue,
@@ -17,6 +16,9 @@ export interface UseSmoothAutoScrollOptions {
   showJumpDebounceMs?: number
   /** Only count detached height growth as unseen updates when a turn is actively streaming. */
   hasLiveUpdates?: MaybeRefOrGetter<boolean>
+  /** Keep the bottom anchored during interactive reflow without chasing it with a spring. */
+  instantResize?: MaybeRefOrGetter<boolean>
+  interactionSelector?: string
   /** Callback fired on genuine user scroll position changes (for persisting per-conversation scroll). */
   onScrollSettled?: (state: { atBottom: boolean; scrollTop: number }) => void
 }
@@ -28,7 +30,7 @@ export interface UseSmoothAutoScrollReturn {
   scrollToLatest: (options?: { instant?: boolean }) => void
   detachToPosition: (scrollTop: number) => void
   setFollowing: (enabled: boolean) => void
-  preservePrependScroll: (mutate: () => void | Promise<void>) => Promise<void>
+  pin: (node: HTMLElement) => void
   resetUnseen: () => void
 }
 
@@ -61,6 +63,14 @@ export function useSmoothAutoScroll(
   const showJumpToLatest = shallowRef(false)
   const unseenUpdates = shallowRef(0)
 
+  type Anchor = { node: HTMLElement; top: number }
+  let anchor: Anchor | undefined
+  let fallback: Anchor | undefined
+  function releaseAnchor() {
+    anchor?.node.removeAttribute('data-scroll-anchor')
+    anchor = undefined
+    fallback = undefined
+  }
   let rafId: number | undefined
   let showPillTimer: ReturnType<typeof setTimeout> | undefined
   let expectedScrollTop: number | null = null
@@ -128,6 +138,30 @@ export function useSmoothAutoScroll(
     options.onScrollSettled?.({ atBottom: false, scrollTop: el.scrollTop })
   }
 
+  // Keep a field (or an existing history row) at its screen coordinate.
+  // Measure the residual after native browser anchoring to avoid double compensation.
+  const pin = (node: HTMLElement) => {
+    const el = getViewport()
+    if (!el?.contains(node)) return
+    detach(el)
+    releaseAnchor()
+    node.setAttribute('data-scroll-anchor', '')
+    anchor = { node, top: node.getBoundingClientRect().top }
+    const card = options.interactionSelector && node.closest<HTMLElement>(options.interactionSelector)
+    fallback = card && card !== node ? { node: card, top: card.getBoundingClientRect().top } : undefined
+    showJumpToLatest.value = true
+  }
+
+  const pinInteraction = (event: Event) => {
+    if (!options.interactionSelector || !(event.target instanceof Element)) return
+    const card = event.target.closest<HTMLElement>(options.interactionSelector)
+    if (!card) return
+    const field = event.target.closest<HTMLElement>('input, textarea, select, button, [contenteditable], [role="combobox"]')
+    pin(field ?? card)
+  }
+  useEventListener(viewport, 'focusin', pinInteraction)
+  useEventListener(viewport, 'pointerdown', pinInteraction)
+
   const stepFollow = () => {
     rafId = undefined
     const el = getViewport()
@@ -138,7 +172,7 @@ export function useSmoothAutoScroll(
     const target = Math.max(0, el.scrollHeight - el.clientHeight)
     const remaining = target - el.scrollTop
 
-    if (remaining <= 1.25 || remaining > INSTANT_SNAP_DISTANCE_PX || reducedMotion.value === 'reduce') {
+    if (remaining <= 1.25 || remaining > INSTANT_SNAP_DISTANCE_PX || reducedMotion.value === 'reduce' || toValue(options.instantResize)) {
       writeProgrammaticScrollTop(el, target)
       return
     }
@@ -151,7 +185,7 @@ export function useSmoothAutoScroll(
   const requestSmoothFollow = (instant = false) => {
     const el = getViewport()
     if (!el || !following.value) return
-    if (instant || reducedMotion.value === 'reduce') {
+    if (instant) {
       stopAnimation()
       writeProgrammaticScrollTop(el, el.scrollHeight - el.clientHeight)
       return
@@ -161,6 +195,7 @@ export function useSmoothAutoScroll(
   }
 
   const scrollToLatest = (opts: { instant?: boolean } = {}) => {
+    releaseAnchor()
     following.value = true
     unseenUpdates.value = 0
     hideJumpPillNow()
@@ -172,6 +207,7 @@ export function useSmoothAutoScroll(
   }
 
   const detachToPosition = (scrollTop: number) => {
+    releaseAnchor()
     stopAnimation()
     following.value = false
     unseenUpdates.value = 0
@@ -186,6 +222,7 @@ export function useSmoothAutoScroll(
   }
 
   const setFollowing = (enabled: boolean) => {
+    releaseAnchor()
     following.value = enabled
     if (enabled) {
       unseenUpdates.value = 0
@@ -196,29 +233,16 @@ export function useSmoothAutoScroll(
     }
   }
 
-  const preservePrependScroll = async (mutate: () => void | Promise<void>) => {
-    const el = getViewport()
-    if (!el) {
-      await mutate()
-      return
-    }
-    stopAnimation()
-    following.value = false
-    const beforeHeight = el.scrollHeight
-    const beforeTop = el.scrollTop
-    await mutate()
-    await nextTick()
-    const delta = el.scrollHeight - beforeHeight
-    writeProgrammaticScrollTop(el, beforeTop + Math.max(0, delta))
-    if (distanceFromBottom(el) > jumpThreshold) {
-      showJumpToLatest.value = true
-    }
-  }
-
   // Gesture listeners: detach immediately on explicit upward reader intent.
   useEventListener(viewport, 'wheel', (event: WheelEvent) => {
     const el = getViewport()
     if (!el || event.ctrlKey || event.deltaY === 0) return
+    if (event.target instanceof Element) {
+      const inner = event.target.closest<HTMLElement>('.reasoning-viewport, .process-group-timeline, textarea')
+      if (inner && inner.scrollHeight > inner.clientHeight &&
+        (event.deltaY < 0 ? inner.scrollTop > 0 : distanceFromBottom(inner) > 1)) return
+    }
+    releaseAnchor()
     if (event.deltaY < 0 && el.scrollTop > 0) {
       detach(el)
     }
@@ -232,6 +256,7 @@ export function useSmoothAutoScroll(
     const el = getViewport()
     const currentY = event.touches[0]?.clientY
     if (!el || touchStartY === null || currentY === undefined) return
+    if (Math.abs(currentY - touchStartY) > 4) releaseAnchor()
     // Finger moving downward scrolls content upward away from the tail.
     if (currentY - touchStartY > 4 && el.scrollTop > 0) {
       detach(el)
@@ -244,6 +269,7 @@ export function useSmoothAutoScroll(
     const rect = el.getBoundingClientRect()
     // Clicking the scrollbar track immediately hands scroll control to the user.
     if (event.clientX > rect.left + el.clientWidth) {
+      releaseAnchor()
       detach(el)
     }
   }, { passive: true })
@@ -251,6 +277,9 @@ export function useSmoothAutoScroll(
   useEventListener(viewport, 'keydown', (event: KeyboardEvent) => {
     const el = getViewport()
     if (!el || event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], [role="combobox"]')) return
+    if (event.key === ' ' && event.target instanceof Element && event.target.closest('button, summary')) return
+    if (AWAY_KEYS.has(event.key) || ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key)) releaseAnchor()
     const isAwayKey = AWAY_KEYS.has(event.key) || (event.key === ' ' && event.shiftKey)
     if (isAwayKey && el.scrollTop > 0) {
       detach(el)
@@ -267,7 +296,7 @@ export function useSmoothAutoScroll(
       && now <= programmaticUntil
       && Math.abs(el.scrollTop - expectedScrollTop) <= 3
 
-    if (isProgrammatic) {
+    if (isProgrammatic || anchor) {
       previousScrollTop = el.scrollTop
       previousScrollHeight = el.scrollHeight
       previousClientHeight = el.clientHeight
@@ -283,7 +312,7 @@ export function useSmoothAutoScroll(
         detach(el)
       }
     } else {
-      if (dist <= rearmThreshold && dist <= previousDistance) {
+      if (extentUnchanged && dist <= rearmThreshold && dist <= previousDistance) {
         following.value = true
         unseenUpdates.value = 0
         hideJumpPillNow()
@@ -303,12 +332,30 @@ export function useSmoothAutoScroll(
     previousDistance = dist
   }, { passive: true })
 
-  useResizeObserver(content, () => {
+  useResizeObserver(() => [toValue(content), getViewport()], entries => {
     const el = getViewport()
     if (!el) return
+    if (anchor && !el.contains(anchor.node)) {
+      anchor = fallback && el.contains(fallback.node) ? fallback : undefined
+      anchor?.node.setAttribute('data-scroll-anchor', '')
+      fallback = undefined
+    }
+    if (anchor) {
+      if (entries.some(entry => entry.target === toValue(content)) && el.scrollHeight > previousScrollHeight && toValue(options.hasLiveUpdates)) {
+        unseenUpdates.value += 1
+      }
+      previousScrollHeight = el.scrollHeight
+      const delta = anchor.node.getBoundingClientRect().top - anchor.top
+      if (Math.abs(delta) > 0.5) {
+        writeProgrammaticScrollTop(el, el.scrollTop + delta)
+        options.onScrollSettled?.({ atBottom: false, scrollTop: el.scrollTop })
+      }
+      return
+    }
+    const resizing = toValue(options.instantResize) === true
     if (following.value) {
-      requestSmoothFollow(false)
-    } else {
+      requestSmoothFollow()
+    } else if (!resizing && entries.some(entry => entry.target === toValue(content))) {
       const dist = distanceFromBottom(el)
       if (dist > jumpThreshold) {
         if (options.hasLiveUpdates === undefined || Boolean(toValue(options.hasLiveUpdates))) {
@@ -320,6 +367,7 @@ export function useSmoothAutoScroll(
   })
 
   onScopeDispose(() => {
+    releaseAnchor()
     stopAnimation()
     clearShowPillTimer()
   })
@@ -331,7 +379,7 @@ export function useSmoothAutoScroll(
     scrollToLatest,
     detachToPosition,
     setFollowing,
-    preservePrependScroll,
+    pin,
     resetUnseen: () => { unseenUpdates.value = 0 },
   }
 }

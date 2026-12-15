@@ -13,6 +13,7 @@ import { confirmExplicitDesktopQuit, handleMainWindowCloseToTray } from './entry
 import { detectInstalledProjectApps, openDirectoryInApp, registerProjectDirectoryPicker } from './entrypoints/desktop/project-open.js'
 import { createDesktopEmbeddedBrowserHost, parseSessionPort, registerEmbeddedBrowserWindowIpc } from './entrypoints/desktop/embedded-browser/desktop-ipc.js'
 import { launchService } from './entrypoints/desktop/launch-service.js'
+import { existingServiceDifference } from './entrypoints/desktop/service-compatibility.js'
 import { DesktopServiceManager, serviceCommand, type ManagedConnection } from './entrypoints/desktop/service-manager.js'
 import { missing, publishPrivateFile, readLocal } from './kernel/app-paths.js'
 import { type SessionInfo, WorkbenchError } from './protocol.js'
@@ -454,6 +455,25 @@ async function switchDirectory(selection: Selection, confirmedStart = false) {
     if (quitting) {
       next.child?.stdin?.end()
       return
+    }
+    if (app.isPackaged && !hiddenAtLogin && !next.child &&
+        (before?.session.instanceId !== next.session.instanceId || !window)) {
+      const difference = await existingServiceDifference(next.session, app.getVersion(), resources().assets)
+      if (difference) {
+        const choice = await dialog.showMessageBox({
+          type: 'warning', message: '此工作台已有服务在运行',
+          detail: `${difference}\n继续连接会使用现有服务提供的页面和功能。要使用随包版本，请先核对在途任务，从原启动入口停止服务，再从菜单打开工作台。\n本次不会自动停止服务。`,
+          buttons: ['暂不连接', '继续使用现有服务'], defaultId: 0, cancelId: 0,
+        })
+        if (choice.response !== 1 || quitting) {
+          if (!before) pendingSelection = selection
+          return
+        }
+        const live = await connect(next.session.dataDir)
+        if (live?.instanceId !== next.session.instanceId || live.databaseId !== next.session.databaseId) {
+          throw new WorkbenchError('NOT_READY', '服务已变化，请从菜单重新打开工作台。', 409)
+        }
+      }
     }
     if (before?.session.instanceId === next.session.instanceId) next = before
     else await serviceManager?.initialize(next)

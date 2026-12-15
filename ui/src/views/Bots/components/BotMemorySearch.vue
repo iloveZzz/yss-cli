@@ -144,7 +144,13 @@ async function refresh(action?:MemoryAction) {
       action && previous ? {action,revision:previous.revision} : undefined)
     if (controller.signal.aborted) return
     if (previous && previous.revision !== result.revision) {
-      if (done.value && (previous.catalog !== result.catalog || trace.value?.state === 'used')) expireResults()
+      // The status poll can lag behind a successful search. Validate that
+      // search's own receipt before dropping newly verified evidence.
+      if (done.value && (previous.catalog !== result.catalog || trace.value?.state === 'used')) {
+        if (receipt) await verifyCurrent(true)
+        else expireResults()
+        if (controller.signal.aborted) return
+      }
       if (dialog.value && !action) controlError.value = '资料已变化，请重新核对后确认。'
       else controlError.value = ''
       dialog.value = undefined
@@ -451,7 +457,9 @@ function origin(hit:BotSearchHit) {
                   <span class="bot-ui-pill ml-auto" :data-tone="hit.memoryMatch && hit.memoryMatch !== 'exact' ? 'brand' : 'neutral'">{{ match(hit) }}</span>
                 </span>
                 <strong>{{ hit.title }}</strong>
-                <span class="muted line-clamp-3">{{ hit.snippet }}</span>
+                <span v-if="hit.limitation" class="muted">{{ hit.limitation }}</span>
+                <span v-else-if="hit.fragments && hit.snippet.length > 68" class="muted">包含多项条件，请展开核对完整依据</span>
+                <span v-else class="muted" :class="{ 'line-clamp-3': !hit.fragments }">{{ hit.snippet }}</span>
                 <span v-if="origin(hit)" class="muted">{{ origin(hit) }}</span>
               </Button>
               <nav v-if="pages[group].total > pageSize" class="row" :aria-label="groupNames[group]+'翻页'">
@@ -474,10 +482,18 @@ function origin(hit:BotSearchHit) {
               版本 {{ selected.sourceVersion.slice(0, 8) }}
             </span>
           </div>
-          <p v-if="selected.memoryMatch === 'related'" class="notice">相关线索仅供核对，Bot 不会选入或引用。</p>
-          <p v-if="selected.matchReasons?.length" class="reasons">{{ selected.matchReasons.join(' · ') }}</p>
+          <p v-if="selected.relevance === 'related'" class="notice">相关线索仅供核对，Bot 不会选入或引用。</p>
+          <p v-if="selected.matchReasons?.length" class="reasons">{{ selected.limitation || selected.matchReasons.join(' · ') }}</p>
           <strong>{{ selected.title }}</strong>
-          <p class="whitespace-pre-wrap">{{ selected.evidence || selected.snippet }}</p>
+          <section v-if="selected.fragments?.length" class="space-y-1" aria-label="本次可引用依据">
+            <span class="muted">本次依据 · 适用条件及例外</span>
+            <blockquote v-for="(part, index) in selected.fragments" :key="index" class="whitespace-pre-wrap border-l-2 pl-2">{{ part }}</blockquote>
+          </section>
+          <details v-if="selected.evidenceStatus && selected.evidence" :key="'source-'+selected.id+'-'+selected.sourceVersion" class="rounded-lg border p-2">
+            <summary class="cursor-pointer font-semibold">查看完整原件</summary>
+            <p class="mt-2 whitespace-pre-wrap">{{ selected.evidence }}</p>
+          </details>
+          <p v-else class="whitespace-pre-wrap">{{ selected.evidence || selected.snippet }}</p>
           <p v-if="selected.experience" class="muted">验证依据 · {{ selected.experience.evidence }}</p>
           <div class="row muted">
             <template v-if="selected.memoryMatch"><Check :size="14" />YSS 已确认 · </template>{{ dateLabel(selected.updatedAt) }}

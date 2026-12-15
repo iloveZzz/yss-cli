@@ -76,7 +76,7 @@ export class Governance {
     if (!m || result.denied || this.failed || !query.q.trim()) return
     this.prune()
     const id = sha256(JSON.stringify([key,query.roundKey,query.logicalId || randomUUID(),
-      query.q.trim(),query.type,query.experienceOnly,query.since,query.until]))
+      query.roundKey && query.logicalId ? undefined : query.q.trim(),query.type,query.experienceOnly,query.since,query.until]))
     let ticket = this.queries.get(id)
     if (!ticket) {
       if (query.offset) return

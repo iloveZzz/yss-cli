@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BotCardDisclosure from '../BotCardDisclosure.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { Check, PanelRight, Send, History } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -190,11 +191,8 @@ async function locate() {
 </script>
 
 <template>
-  <section :id="'skill-' + card.id" tabindex="-1" :class="{ 'skill-card': !card.textOnly }" class="my-3 min-w-0 space-y-3 text-sm">
-    <header class="flex flex-wrap items-center justify-between gap-1">
-      <h3 class="font-semibold">{{ card.title }} · 第 {{ card.revision }} 版</h3>
-      <span class="text-xs text-muted-foreground" role="status">{{ busy ? '正在核对送达' : uncertain ? '结果待核实' : revising ? '修订中 · 原答复仍有效' : replaced ? '历史只读' : labels[card.status] }}</span>
-    </header>
+  <section data-bot-card :data-preserve="revising || application || busy || !!dialog || undefined" :id="'skill-' + card.id" tabindex="-1" :class="{ 'skill-card': !card.textOnly }" class="my-3 min-w-0 space-y-3 text-sm">
+    <BotCardDisclosure :card="card" :label="busy ? '正在核对送达' : uncertain ? '结果待核实' : revising ? '修订中 · 原答复仍有效' : replaced ? '历史只读' : labels[card.status]">
     <p v-if="card.reason" class="text-xs text-muted-foreground">{{ card.reason }}</p>
     <div v-if="!card.textOnly" class="flex flex-wrap gap-1.5">
       <Button size="sm" variant="outline" @click="inspect('impact')"><PanelRight />{{ review ? '查看草稿' : '分析' }}</Button>
@@ -319,6 +317,7 @@ async function locate() {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    </BotCardDisclosure>
   </section>
 </template>
 

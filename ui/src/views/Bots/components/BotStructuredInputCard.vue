@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BotCardDisclosure from './BotCardDisclosure.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { Check, ChevronDown, ChevronRight, Copy, RotateCcw, SkipForward } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -17,6 +18,7 @@ import {
 
 const props = defineProps<{
   card: BotStructuredInputCard
+  collapsible?: boolean
   readOnly?: boolean
 }>()
 
@@ -139,23 +141,8 @@ async function copyText(text: string) {
 </script>
 
 <template>
-  <article class="my-2 rounded-lg border border-border bg-card p-3.5 text-xs shadow-xs" :aria-label="`结构化收集卡：${card.title}`">
-    <header class="flex flex-wrap items-center justify-between gap-2">
-      <strong class="text-sm">{{ card.title }}</strong>
-      <span class="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
-        {{
-          card.status === 'pending'
-            ? '等待填写'
-            : card.status === 'answered'
-              ? '已答复'
-              : card.status === 'cancelled'
-                ? '已跳过本次收集'
-                : card.status === 'deliveryFailed'
-                  ? '送达失败待重试'
-                  : '已过期'
-        }}
-      </span>
-    </header>
+  <article :data-bot-card="collapsible || undefined" tabindex="-1" class="my-2 rounded-lg border border-border bg-card p-3.5 text-xs shadow-xs" :aria-label="`结构化收集卡：${card.title}`">
+    <BotCardDisclosure :card="card" :fixed="!collapsible">
     <p v-if="card.reason" class="mt-1 text-muted-foreground">{{ card.reason }}</p>
 
     <!-- Pending interactive controls -->
@@ -317,5 +304,6 @@ async function copyText(text: string) {
     </div>
 
     <p v-if="error" role="alert" class="mt-2 text-destructive">{{ error }}</p>
+    </BotCardDisclosure>
   </article>
 </template>

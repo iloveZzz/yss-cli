@@ -86,19 +86,20 @@ export type PartitionedConversationItem<T> =
 
 /**
  * Group contiguous reasoning / tool / command / files / progress rows into
- * collapsible process groups (when >= 2 rows) so multi-step execution stays
- * rhythmic during streaming and cleanly collapses once the reply begins.
+ * collapsible process groups. Grouping from the first step keeps the same
+ * keyed component and its manual expansion state as more steps arrive.
  */
 export function partitionConversationEntries<T>(
   entries: readonly T[],
   inspect: (entry: T) => { key: string; processRow?: JobActivity; settlesProcess?: boolean },
+  options: { groupSingleSteps?: boolean } = {},
 ): PartitionedConversationItem<T>[] {
   const result: PartitionedConversationItem<T>[] = []
   let buffer: Array<{ key: string; entry: T; row: JobActivity }> = []
 
   const flush = (settledByFollowingContent: boolean) => {
     if (!buffer.length) return
-    if (buffer.length >= 2) {
+    if (options.groupSingleSteps || buffer.length >= 2) {
       result.push({
         kind: 'process-group',
         key: `process:${buffer[0]!.row.id}`,

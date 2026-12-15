@@ -8,3 +8,4 @@
 /assets/bundle.tar.gz.*.tmp
 
 /ui/.yss/
+node_modules/

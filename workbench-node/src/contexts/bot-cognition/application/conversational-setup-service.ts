@@ -816,6 +816,13 @@ export class BotConversationalSetupService {
         else defaultKey = [...resolvedMemberKeys][0]!
 
         const hostKey = op.coordinatorId ? 'id:' + op.coordinatorId : op.coordinatorName ? 'name:' + op.coordinatorName.toLowerCase() : defaultKey
+        if (op.starterCaseId) {
+          const selected = op.suggestedCases.filter(example => example.caseId === op.starterCaseId)
+          const recipients = selected[0]?.recipientRefs
+          if (selected.length !== 1 || !recipients?.length || new Set(recipients).size !== recipients.length) {
+            throw new WorkbenchError('INVALID_INPUT', '起步案例或指定成员已变化，请重新核对。')
+          }
+        }
         const refs = [...Object.keys(op.memberProjects ?? {}), ...(op.suggestedCases ?? []).flatMap(c => c.recipientRefs ?? [])]
         if (op.coordinatorId && op.coordinatorName || !resolvedMemberKeys.has(hostKey) ||
             refs.some(ref => !resolvedMemberKeys.has(ref.startsWith('name:') ? ref.toLowerCase() : ref.startsWith('id:') ? ref : 'id:' + ref))) {
@@ -1433,7 +1440,23 @@ export class BotConversationalSetupService {
           conv.suggestedPrompts = op.suggestedPrompts
         }
         if (op.suggestedCases && op.suggestedCases.length > 0) {
-          conv.suggestedCases = op.suggestedCases.map(({recipientRefs, ...example}) => ({...example, recipientIds: recipientRefs?.map(resolveSeat)}))
+          const cases = op.suggestedCases.map(({ recipientRefs, ...example }) => ({
+            ...example, recipientIds: recipientRefs?.map(resolveSeat),
+          }))
+          conv.suggestedCases = cases
+          // Only seed the new conversation, in the same transaction as channel creation.
+          // Opening an applied proposal or a later topic must never replace an edited draft.
+          if (op.starterCaseId) {
+            const starter = cases.find(example => example.caseId === op.starterCaseId)
+            const ids = starter?.recipientIds
+            if (!starter || !ids?.length || new Set(ids).size !== ids.length) {
+              throw new WorkbenchError('CONFLICT', '起步案例收件人已变化，请重新核对。', 409)
+            }
+            conv.draft = {
+              ...asObject(conv.draft), text: starter.prompt, recipientIds: ids,
+              assistantId: ids.length === 1 ? ids[0] : null, newMatter: true,
+            }
+          }
         }
         records.push({ kind: BOT_CONVERSATION_KIND, id: convId, payload: conv })
         catalog.channels.push({

@@ -108,7 +108,7 @@ export interface EditServerOptions {
   onInspectBotSetup?: (input: { scope?: 'overview' | 'assistant' | 'channel', id?: string, name?: string }) => Promise<{ text: string, isError?: boolean }>
   onProposeBotSetup?: (input: Record<string, unknown>) => Promise<{ text: string, isError?: boolean }>
   /** FR-04.2: Strictly read-only retrieval tools — denials NEVER trigger Mandate onBoundaryViolation! */
-  onSearchMemoryAndHistory?: (input: { query: string, scope?: string, since?: string, cursor?: string }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  onSearchMemoryAndHistory?: (input: { query: string, scope?: string, since?: string, cursor?: string }, signal?:AbortSignal, budget?:number) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   onReadProjectWiki?: (input: { action: 'list' | 'search' | 'read', target?: 'project' | 'home', path?: string, query?: string }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   onReadSkill?: (input: { skillId: string, reference?: 'references/example.md' }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   /** Governed Word (.docx) document analysis & template/generation tools available across all Bot sessions. */
@@ -577,7 +577,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (!parsed.success) {
         return mcpToolResult('search_memory_and_history 参数无效。', true, 'invalid_input')
       }
-      const res = await options.onSearchMemoryAndHistory(parsed.data)
+      const res = await options.onSearchMemoryAndHistory(parsed.data,questionSignal,resultBudget(options.getContextWatermark?.()))
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }
 
@@ -910,7 +910,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     return mcpToolResult(`已${name === 'edit' ? '编辑' : '写入'} ${relPath}（${nextBytes.length} bytes）`)
   }
 
-  const excerptTools = new Set(['list_files', 'run_verifier', 'search_memory_and_history', 'read_project_wiki',
+  const excerptTools = new Set(['list_files', 'run_verifier', 'read_project_wiki',
     'read_skill', 'read_word_document', 'ocr_git_diff', 'ocr_review'])
 
   async function handleToolCallWithWatermark(
@@ -1238,7 +1238,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
     if (rpc.method === 'tools/call') {
       const toolName = typeof params.name === 'string' ? params.name : ''
-      const observeDisconnect = toolName === 'home_workspace' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
+      const observeDisconnect = toolName === 'search_memory_and_history' || toolName === 'home_workspace' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
         || toolName.startsWith('cua_')
         || toolName === 'delegate_to_bot' || toolName === 'follow_up_delegation'
         || toolName === 'ocr_review'

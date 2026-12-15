@@ -10,6 +10,7 @@ import ConversationTool, { type ToolScreenshotItem } from './ConversationTool.vu
 import GrokProgress from './GrokProgress.vue'
 
 const props = defineProps<{
+  manualOnly?: boolean
   jobId: string
   rows: readonly JobActivity[]
   terminal: boolean
@@ -32,11 +33,12 @@ const isSettled = computed(() =>
   && metrics.value.runningCount === 0,
 )
 
-// Expand while running or when screenshots need review; auto-collapse once settled unless user interacted.
-const open = shallowRef(!isSettled.value || hasVisualScreenshots.value)
+// Bot conversations keep a single summary until the user opens it.
+const open = shallowRef(!props.manualOnly && (!isSettled.value || hasVisualScreenshots.value))
 const manual = shallowRef(false)
 
 watch(isSettled, (settled, previous) => {
+  if (props.manualOnly) return
   if (!settled) {
     if (!manual.value) open.value = true
   } else if (previous === false && !manual.value && !hasVisualScreenshots.value) {
@@ -56,6 +58,11 @@ function formatReasoningDuration(ms: number): string {
 
 const summaryText = computed(() => {
   const m = metrics.value
+  if (props.manualOnly && m.stepCount === 1 && m.reasoningCount === 1) {
+    if (m.hasRunningReasoning) return '思考中…'
+    const duration = formatReasoningDuration(m.totalReasoningMs)
+    return duration ? `已思考 ${duration}` : '查看思考过程'
+  }
   const parts: string[] = []
   if (m.runningCount > 0) {
     parts.push(`正在执行过程 · 第 ${m.stepCount} 步`)
@@ -88,6 +95,7 @@ function onChildManualToggle(childOpened: boolean) {
 <template>
   <section
     class="process-group"
+    :data-manual-only="manualOnly || undefined"
     :data-open="open || undefined"
     :data-running="(metrics.runningCount > 0 && !terminal) || undefined"
     :data-settled="isSettled || undefined"
@@ -124,6 +132,8 @@ function onChildManualToggle(childOpened: boolean) {
               v-if="row.kind === 'reasoning'"
               :row="row"
               :terminal="terminal"
+              :manual-only="manualOnly"
+              :single-in-group="manualOnly && rows.length === 1"
               @manual-toggle="onChildManualToggle"
             />
             <ConversationTool
@@ -252,6 +262,22 @@ function onChildManualToggle(childOpened: boolean) {
   padding-left: 12px;
   padding-block: 2px 4px;
   border-left: 1.5px solid color-mix(in srgb, var(--border) 78%, transparent);
+}
+
+.process-group[data-manual-only] .process-group-trigger {
+  display: flex;
+  height: 28px;
+}
+
+.process-group[data-manual-only] .process-group-fail-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.process-group[data-manual-only] .process-group-timeline {
+  max-height: min(360px, 50vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .process-group-step {

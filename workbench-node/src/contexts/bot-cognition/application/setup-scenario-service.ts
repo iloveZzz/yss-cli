@@ -1,3 +1,4 @@
+import { isBotAvatar } from '../../../protocol/bot-avatar.js'
 import { supportsCoordination } from './channel-membership.js'
 import { z } from 'zod'
 import { botProfiles, type BotProfile } from '../../../protocol/contracts/bot-profiles.js'
@@ -46,6 +47,7 @@ const instantiateScenarioBodySchema = z.object({
   projectId: identifier.nullable().optional(),
   runtime: runtimeInputSchema.optional(),
   reuseExistingMembers: z.boolean().optional().default(true),
+  starterCaseId: identifier.optional(),
   coordinatorRole: identifier.optional(),
   defaultRole: identifier.optional(),
   memberProjects: z.record(identifier, identifier).optional(),
@@ -94,7 +96,7 @@ export class SetupScenarioService {
     return this.bundleProfiles.ensureCatalog(signal).catch(() => this.bundleProfiles?.cachedCatalogSync() ?? null)
   }
 
-  private loadCatalogState(): {
+  private loadCatalogState(visibleProjectIds?: ReadonlySet<string>): {
     activeAssistants: ExistingAssistantRef[]
     activeChannels: ExistingChannelRef[]
     folders: ExistingFolderRef[]
@@ -110,8 +112,7 @@ export class SetupScenarioService {
       .filter(a => a.archived !== true)
       .map((a) => {
         const settings = asObject(a.settings)
-        const av = asObject(settings.avatar)
-        const policy = parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions', String(a.id))).delegation
+        const { delegation: policy, projectBinding } = parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions', String(a.id)))
         const supported = supportsCoordination(settings)
         return {
           id: String(a.id),
@@ -119,11 +120,12 @@ export class SetupScenarioService {
           title: String(settings.title ?? ''),
           profile: normalizeProfile(settings.profile),
           scenarioId: typeof settings.scenarioId === 'string' ? settings.scenarioId : undefined,
+          ...(projectBinding.enabled && projectBinding.projectId && visibleProjectIds
+            ? { boundProjectId: visibleProjectIds.has(projectBinding.projectId) ? projectBinding.projectId : null }
+            : {}),
           canCoordinate: supported && policy.canDelegate,
           canReceive: supported && policy.allowBeingDelegated,
-          avatar: typeof av.icon === 'string' || typeof av.tint === 'string'
-            ? { icon: typeof av.icon === 'string' ? av.icon : undefined, tint: typeof av.tint === 'string' ? av.tint : undefined }
-            : null,
+          avatar: isBotAvatar(settings.avatar) ? settings.avatar : undefined,
         }
       })
     const activeChannels: ExistingChannelRef[] = catalog.channels
@@ -246,8 +248,8 @@ export class SetupScenarioService {
     }
 
     const bundleCatalog = await this.warmBundleCatalog()
-    const { activeAssistants, activeChannels, folders } = this.loadCatalogState()
     const visibleProjects = this.listVisibleActiveProjects(actor.allowedProjectIds)
+    const { activeAssistants, activeChannels, folders } = this.loadCatalogState(new Set(visibleProjects.map(p => String(p.id))))
     const targetProject = this.resolveTargetProject(query.projectId, actor)
     const selectedProjectId = targetProject ? String(targetProject.id) : null
     const { candidates, descriptions, metaByName } = this.collectSkillCandidates(targetProject, bundleCatalog)
@@ -400,6 +402,7 @@ export class SetupScenarioService {
       folders,
       skillCandidates: candidates,
       memberOverrides: input.memberOverrides,
+      starterCaseId: input.starterCaseId,
       coordinatorRole: input.coordinatorRole, defaultRole: input.defaultRole, memberProjects: input.memberProjects,
       reuseExistingMembers: input.reuseExistingMembers,
     })

@@ -1042,6 +1042,9 @@ export interface MemorySearchTrace {
 
 export type SearchGroup = 'primary' | 'related'
 export interface BotSearchHit {
+  evidenceStatus?: 'supported' | 'missing' | 'conflict' | 'insufficient'
+  fragments?: string[]
+  limitation?: string
   relevance?: SearchGroup
   matchReasons?: string[]
   experience?: WorkExperience
@@ -1382,6 +1385,10 @@ export type SetupOperation =
     }
   | {
       kind: 'create_channel'
+      starterCaseId?: string
+      mainProjectId?: string
+      dedicatedCoordinator?: boolean
+      channelReadOnly?: boolean
       name: string
       title?: string
       purpose?: string
@@ -1731,7 +1738,7 @@ export interface PlannedChannelMemberReuse {
   cliProfile: BotProfile
   duty: string
   status: 'reuse_unique' | 'reuse_ambiguous' | 'create_new'
-  matchedAssistants: Array<{ id: string; name: string; title: string; profile: BotProfile }>
+  matchedAssistants: SetupScenarioCatalogView['activeAssistants']
   selectedAssistantId: string | null
   selectedAssistantName: string
   createName: string | null
@@ -1781,7 +1788,15 @@ export interface SetupScenarioCatalogView {
   selectedProject: { id: string; name: string } | null
   cliProfiles: CliProfileCatalogSummary[]
   projects: Array<{ id: string; name: string }>
-  activeAssistants: Array<{ id: string; name: string; title: string; profile: BotProfile }>
+  activeAssistants: Array<{
+    id: string
+    name: string
+    title: string
+    profile: BotProfile
+    canCoordinate?: boolean
+    boundProjectId?: string | null
+    avatar?: BotAvatarChoice
+  }>
   scenarios: SetupScenarioCatalogItem[]
 }
 
@@ -1807,6 +1822,7 @@ export const instantiateSetupScenario = (
     projectId?: string | null
     runtime?: BotRuntime & { host: ExecutableAgentHost }
     reuseExistingMembers?: boolean
+    starterCaseId?: string
     coordinatorRole?: string
     defaultRole?: string
     memberProjects?: Record<string,string>

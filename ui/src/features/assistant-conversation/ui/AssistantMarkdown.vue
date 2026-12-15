@@ -80,11 +80,14 @@ setCustomComponents(assistantMarkdownScope, {
 
 <script setup lang="ts">
 import { computed, provide, shallowRef, watch } from 'vue'
-import type { TextNode } from 'stream-markdown-parser'
+import DeferredMarkdownBlock from './DeferredMarkdownBlock.vue'
+import type { ListNode, TextNode } from 'stream-markdown-parser'
 import { splitFadeTailTokens } from '../model/paced-text'
 
 const props = defineProps<{
   nodes: ParsedNode[]
+  botHistory?: boolean
+  sourceLength?: number
   streaming?: boolean
   /** Length of the freshly revealed tail slice eligible for gentle CSS fade-in. */
   fadeTailLength?: number
@@ -104,8 +107,49 @@ const props = defineProps<{
 const liveBlocks = shallowRef(props.streaming === true)
 watch(() => props.streaming, (streaming) => { if (streaming) liveBlocks.value = true })
 const singleNodes = new WeakMap<ParsedNode, ParsedNode[]>()
-const blocks = computed(() => {
-  if (!liveBlocks.value) return [{ nodes: props.nodes }]
+const history = computed(() => props.botHistory && !liveBlocks.value)
+const batch = computed(() => history.value && ((props.sourceLength ?? 0) > 8000 || props.nodes.length > 80))
+type Block = { nodes?: ParsedNode[]; text?: string; fence?: AssistantFenceNode; defer?: boolean }
+const historyBlocks = computed<Block[]>(() => {
+  if (!history.value) return [{ nodes: props.nodes }]
+  const chunks: Block[] = []
+  let group: ParsedNode[] = []
+  const flush = () => {
+    if (group.length) chunks.push({ nodes: group })
+    group = []
+  }
+  for (const node of props.nodes) {
+    if (node.type === 'list' && 'items' in node && Array.isArray(node.items) && node.items.length > 64) {
+      flush()
+      const list = node as ListNode
+      for (let i = 0; i < list.items.length; i += 32) {
+        const part = { ...list, items: list.items.slice(i, i + 32) }
+        if (part.ordered) part.start = (list.start ?? 1) + i
+        chunks.push({ nodes: [part] })
+      }
+    } else if ((node.type === 'code_block' || node.type === 'table') && node.raw.length > 2000) {
+      flush()
+      chunks.push({ nodes: [node], defer: true })
+    } else {
+      group.push(node)
+    }
+  }
+  flush()
+  return chunks
+})
+const shown = shallowRef(1)
+watch(historyBlocks, (chunks, _, cleanup) => {
+  shown.value = 1
+  if (chunks.length < 2) return
+  let frame = requestAnimationFrame(advance)
+  function advance() {
+    shown.value++
+    if (shown.value < chunks.length) frame = requestAnimationFrame(advance)
+  }
+  cleanup(() => cancelAnimationFrame(frame))
+}, { immediate: true })
+const blocks = computed<Block[]>(() => {
+  if (!liveBlocks.value) return historyBlocks.value.slice(0, shown.value)
   return props.nodes.map((node) => {
     if (node.type === 'code_block' || node.type === 'mermaid' || node.type === 'chart') {
       return { fence: node as AssistantFenceNode }
@@ -168,7 +212,8 @@ provide(assistantMediaContextKey, {
         <template v-else>{{ block.text }}</template>
       </p>
       <AssistantFence v-else-if="block.fence" :node="block.fence" />
-      <div
+      <component
+        :is="block.defer ? DeferredMarkdownBlock : 'div'"
         v-else
         class="assistant-markdown-block"
         :class="streaming && index === blocks.length - 1 ? 'assistant-markdown-tail-block' : undefined"
@@ -184,14 +229,17 @@ provide(assistantMediaContextKey, {
           :smooth-streaming="false"
           :render-as-fragment="liveBlocks"
           :index-key="liveBlocks ? `${assistantUiOwner ?? 'reply'}:${index}` : undefined"
-          :batch-rendering="false"
+          :batch-rendering="batch"
+          :initial-render-batch-size="12"
+          :render-batch-size="12"
+          :render-batch-budget-ms="6"
           :defer-nodes-until-visible="false"
           :node-virtual="false"
           :max-live-nodes="0"
           :fade="false"
           :show-tooltips="false"
         />
-      </div>
+      </component>
     </template>
   </div>
 </template>

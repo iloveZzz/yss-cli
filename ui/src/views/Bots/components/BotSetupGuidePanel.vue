@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import {
@@ -12,7 +12,6 @@ import {
   ChevronUp,
   CornerDownLeft,
   FolderCheck,
-  FolderPlus,
   Globe,
   Layers,
   Package,
@@ -22,7 +21,6 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
-  Star,
   Trash2,
   Users,
   Wand2,
@@ -31,7 +29,6 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group'
 import { Label } from '@/components/ui/label'
@@ -61,13 +58,13 @@ import {
   type AppliedSetupEntity,
   type BotSetupGuideView,
   type BotRuntime,
-  type PlannedChannelMemberReuse,
   type SetupScenarioCatalogItem,
   type SetupScenarioCatalogView,
   type SetupScenarioCategory,
 } from '@/services/workbench-bots'
 import { botRuntimeLabel } from './bot-runtime-label'
 import BotRuntimeFields from './BotRuntimeFields.vue'
+import BotChannelSetup, { type ChannelSetupInput } from './BotChannelSetup.vue'
 import BotSetupProposalCard from './BotSetupProposalCard.vue'
 import BotStructuredInputCard from './BotStructuredInputCard.vue'
 
@@ -97,18 +94,44 @@ const activeProfileFilter = ref<BotProfile | 'all'>('all')
 const selectedScenarioId = ref<string>('spec-analyst')
 const selectedProjectId = ref<string>('')
 const customNameInput = ref('')
-const reuseExistingMembers = ref(true)
-const memberOverrides = ref<Record<string, string>>({})
-const hostRole = ref<string>(coordinatorScenarioId)
-const answerRole = ref('')
-const projectRoles = ref<Record<string,string>>({})
-const activeMembers = computed(() => (selectedScenario.value?.reusePlan?.members ?? [])
-  .filter(m => hostRole.value === coordinatorScenarioId || m.roleScenarioId !== coordinatorScenarioId))
-const memberRoles = computed(() => (selectedScenario.value?.reusePlan?.members ?? [])
-  .map(m => ({label: m.roleName, value: m.roleScenarioId})))
-const answerRoles = computed(() => memberRoles.value.filter(r => r.value !== coordinatorScenarioId))
-const effectiveAnswer = computed(() => answerRole.value || activeMembers.value.find(m => m.defaultMember)?.roleScenarioId)
+const scrollArea = useTemplateRef('scrollArea')
+const channelId = ref('')
+const channelTemplates = computed(() => activeCatalog.value?.scenarios.filter(item => item.kind === 'channel') ?? [])
+const channel = computed(() => channelTemplates.value.find(item => item.id === channelId.value))
 let attempt: { payload: string; id: string } | undefined
+let lastChannel = ''
+let previousScroll = 0
+
+function configureChannel(id = lastChannel) {
+  if (!channel.value) previousScroll = scrollArea.value?.scrollTop ?? 0
+  channelId.value = channelTemplates.value.find(item => item.id === id)?.id ?? channelTemplates.value[0]?.id ?? ''
+  lastChannel = channelId.value
+  error.value = ''
+  void nextTick(() => {
+    scrollArea.value?.scrollTo(0, 0)
+    scrollArea.value?.querySelector<HTMLElement>('.channel-presets [aria-pressed=true]')?.focus({ preventScroll: true })
+  })
+}
+
+function returnToGrid(showCoordinator = false) {
+  channelId.value = ''
+  if (showCoordinator) {
+    resetScenarioFilters()
+    selectedScenarioId.value = coordinatorScenarioId
+  }
+  void nextTick(() => {
+    scrollArea.value?.scrollTo(0, previousScroll)
+    const card = scrollArea.value?.querySelector<HTMLElement>('[data-template="' + (showCoordinator ? coordinatorScenarioId : lastChannel) + '"]')
+    card?.focus({ preventScroll: true })
+    if (showCoordinator) card?.scrollIntoView({ block: 'nearest' })
+  })
+}
+
+function selectTemplate(item: SetupScenarioCatalogItem, create = false) {
+  if (item.kind === 'channel') return configureChannel(item.id)
+  selectedScenarioId.value = item.id
+  if (create) void handleInstantiate('apply_now')
+}
 
 const isRunning = computed(() =>
   view.value?.session.status === 'running' || view.value?.session.status === 'waitingInput',
@@ -246,6 +269,7 @@ const categoryTabs = computed<Array<{ id: SetupScenarioCategory | 'all'; label: 
   const labels = catalog?.categoryLabels ?? SETUP_SCENARIO_CATEGORY_LABELS
   const counts: Record<string, number> = { all: items.length, spec: 0, engineering: 0, delivery: 0, channel: 0 }
   for (const item of items) {
+    if (item.id === coordinatorScenarioId) continue
     counts[item.category] = (counts[item.category] ?? 0) + 1
   }
   return (['all', 'spec', 'engineering', 'delivery', 'channel'] as const).map(id => ({
@@ -270,23 +294,21 @@ const filteredScenarios = computed(() => {
 
 const selectedScenario = computed<SetupScenarioCatalogItem | null>(() => {
   const all = activeCatalog.value?.scenarios ?? []
-  const visible = filteredScenarios.value
+  const visible = filteredScenarios.value.filter(item => item.kind === 'assistant')
   const current = all.find(s => s.id === selectedScenarioId.value)
   if (current && visible.some(v => v.id === current.id)) return current
-  return visible[0] ?? current ?? all[0] ?? null
+  return visible[0] ?? null
 })
 
+// 卡片可在同一次点击中切换模板并创建，必须在读取新模板的配置前清空旧选择。
 watch(
   () => selectedScenario.value?.id,
   (nextId, prevId) => {
     if (nextId && nextId !== prevId) {
       customNameInput.value = ''
-      memberOverrides.value = {}
-      hostRole.value = coordinatorScenarioId
-      answerRole.value = ''
-      projectRoles.value = {}
     }
   },
+  { flush: 'sync' },
 )
 
 const totalBundleSkillsCount = computed(() =>
@@ -300,37 +322,6 @@ const projectSelectOptions = computed<SingleSelectOption[]>(() => [
     label: `工程：${p.name}`,
   })),
 ])
-
-function memberReuseOptions(member: PlannedChannelMemberReuse): SingleSelectOption[] {
-  const occupied = new Set(activeMembers.value.filter(m => m.roleScenarioId !== member.roleScenarioId)
-    .map(m => effectiveMemberSelection(m.roleScenarioId, m.selectedAssistantId)))
-  return [
-    ...member.matchedAssistants.map(cand => ({
-      value: cand.id,
-      label: `复用：${cand.name} · ${cand.title || cand.profile} · ${cand.id.slice(0, 8)}`,
-      disabled: occupied.has(cand.id),
-    })),
-    {
-      value: '__create__',
-      label: `新建：${member.createName || member.roleName}`,
-    },
-  ]
-}
-
-function effectiveMemberSelection(roleScenarioId: string, defaultAssistantId: string | null): string {
-  if (!reuseExistingMembers.value) return '__create__'
-  const override = memberOverrides.value[roleScenarioId]
-  if (override) return override
-  if (activeMembers.value.some(m => m.roleScenarioId === roleScenarioId && m.status === 'reuse_ambiguous')) return ''
-  return defaultAssistantId ?? '__create__'
-}
-
-function setMemberOverride(roleScenarioId: string, value: string) {
-  memberOverrides.value = {
-    ...memberOverrides.value,
-    [roleScenarioId]: value,
-  }
-}
 
 let scenarioLoadVersion = 0
 async function loadScenarios(projectId = selectedProjectId.value) {
@@ -491,45 +482,33 @@ function handleFillDraft(text: string) {
 
 function handleCustomizeInChat(scenario: SetupScenarioCatalogItem) {
   if (busy.value || isRunning.value) return
-  const parts = [scenario.promptTemplate]
-  if (customNameInput.value.trim()) {
-    parts.push(`名称请设为「${customNameInput.value.trim()}」。`)
+  const projectName = (id: string) => activeCatalog.value?.projects.find(p => p.id === id)?.name
+  const name = customNameInput.value.trim()
+  const mainProject = projectName(selectedProjectId.value)
+  if (scenario.kind === 'assistant') {
+    const parts = [scenario.promptTemplate]
+    if (name) parts.push(`名称请设为「${name}」。`)
+    if (mainProject) parts.push(`关联工程「${mainProject}」（只读视野参考）。`)
+    handleFillDraft(parts.join('\n'))
+    return
   }
-  if (selectedProjectId.value) {
-    const proj = scenarioCatalog.value?.projects.find(p => p.id === selectedProjectId.value)
-    if (proj) parts.push(`关联工程「${proj.name}」（只读视野参考）。`)
-  }
-  handleFillDraft(parts.join('\n'))
 }
 
-async function handleInstantiate(scenario: SetupScenarioCatalogItem, mode: 'apply_now' | 'create_proposal') {
+async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?: ChannelSetupInput) {
+  const scenario = config ? channel.value : selectedScenario.value
   const runtime = newAssistantRuntime.value
-  if (cannotInstantiate.value || !runtime) return
+  if (!scenario || cannotInstantiate.value || !runtime) return
   instantiatingId.value = scenario.id
   error.value = ''
   notice.value = ''
   lastCreatedEntity.value = null
   try {
-    const selected = scenario.id === selectedScenario.value?.id
-    const members = selected ? activeMembers.value : scenario.reusePlan?.members ?? []
-    const ambiguous = members.find(m => m.status === 'reuse_ambiguous' && reuseExistingMembers.value &&
-      (!selected || !memberOverrides.value[m.roleScenarioId]))
-    if (ambiguous) throw new Error('请先为「' + ambiguous.roleName + '」明确选择成员或新建。')
-    const cleanOverrides = scenario.kind === 'channel' ? Object.fromEntries(members.map(m =>
-      [m.roleScenarioId, selected ? effectiveMemberSelection(m.roleScenarioId,m.selectedAssistantId) :
-        reuseExistingMembers.value && m.selectedAssistantId || '__create__'])) : undefined
     const payload = {
-      ...(selected && scenario.kind === 'channel' ? { coordinatorRole: hostRole.value, defaultRole: effectiveAnswer.value,
-        memberProjects: Object.fromEntries(members.filter(m => projectRoles.value[m.roleScenarioId])
-          .map(m => [m.roleScenarioId, projectRoles.value[m.roleScenarioId]!])) } : {}),
+      ...(config ?? (customNameInput.value.trim() ? { customName: customNameInput.value.trim() } : {})),
       mode,
-      ...(scenario.id === selectedScenario.value?.id && customNameInput.value.trim()
-        ? { customName: customNameInput.value.trim() }
-        : {}),
       ...(selectedProjectId.value ? { projectId: selectedProjectId.value } : {}),
       runtime,
-      reuseExistingMembers: scenario.kind === 'channel' ? reuseExistingMembers.value : true,
-      ...(cleanOverrides && Object.keys(cleanOverrides).length ? { memberOverrides: cleanOverrides } : {}),
+      reuseExistingMembers: config?.reuseExistingMembers ?? true,
     }
     const key = JSON.stringify([scenario.id, payload])
     if (attempt?.payload !== key) attempt = { payload: key, id: 'ui_' + crypto.randomUUID() }
@@ -540,6 +519,7 @@ async function handleInstantiate(scenario: SetupScenarioCatalogItem, mode: 'appl
     emit('catalogChanged')
 
     if (mode === 'create_proposal') {
+      channelId.value = ''
       manualCatalogOpen.value = false
       notice.value = `已生成「${scenario.name}」提案卡，可在下方微调并应用。`
       return
@@ -547,12 +527,14 @@ async function handleInstantiate(scenario: SetupScenarioCatalogItem, mode: 'appl
 
     lastCreatedEntity.value = res.primaryEntity
     const targetName = res.primaryEntity?.name || scenario.name
-    notice.value = `已创建「${targetName}」（只读 · 含起步案例）。`
+    notice.value = `已创建「${targetName}」。`
     if (res.primaryEntity?.conversationId) {
+      channelId.value = ''
       emit('openEntity', res.primaryEntity)
     }
   } catch (err) {
     error.value = errorMessage(err)
+    if (config) void loadScenarios()
   } finally {
     instantiatingId.value = null
   }
@@ -590,7 +572,7 @@ function sourceLabel(source: string | null): string {
           @click="toggleCatalog"
         >
           <Layers :size="12" aria-hidden="true" />
-          <span>场景库 ({{ activeCatalog?.scenarios.length ?? 12 }})</span>
+          <span>场景库 ({{ activeCatalog?.scenarios.length ?? SETUP_SCENARIO_PRESETS.length }})</span>
           <ChevronUp v-if="catalogExpanded" :size="12" aria-hidden="true" />
           <ChevronDown v-else :size="12" aria-hidden="true" />
         </Button>
@@ -618,7 +600,7 @@ function sourceLabel(source: string | null): string {
       </div>
     </header>
 
-    <div class="flex-1 overflow-y-auto px-4 py-3">
+    <div ref="scrollArea" class="flex-1 overflow-y-auto px-4 py-3">
       <div class="w-full space-y-3">
         <Alert v-if="error" role="alert" class="rounded-[8px]">
           <AlertTitle>操作未完成</AlertTitle>
@@ -679,7 +661,7 @@ function sourceLabel(source: string | null): string {
           <strong class="font-medium text-foreground [overflow-wrap:anywhere]">
             {{ botRuntimeLabel(newAssistantRuntime) }}
           </strong>
-          <span v-if="selectedScenario?.kind === 'channel' && catalogExpanded">复用的成员保留各自设置。</span>
+          <span v-if="channel && catalogExpanded">复用的成员保留各自设置。</span>
         </div>
 
         <div v-if="loadingLabel" class="setup-scenario-workspace">
@@ -726,7 +708,7 @@ function sourceLabel(source: string | null): string {
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5">
-              <div v-if="activeCatalog?.projects.length" class="flex items-center gap-1">
+              <div v-if="!channel && activeCatalog?.projects.length" class="flex items-center gap-1">
                 <SingleSelect
                   :model-value="selectedProjectId"
                   :options="projectSelectOptions"
@@ -761,7 +743,7 @@ function sourceLabel(source: string | null): string {
               <AlertCircle :size="13" class="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
               <span>当前连接的工作台服务暂未提供场景库接口，已进入只读预览模式</span>
               <HelpTip
-                :text="`${scenariosError}。请重启工作台服务后再试；当前仍可浏览全部 12 套预设与起步案例，并点击「填入定制」通过对话搭建。`"
+                :text="`${scenariosError}。请重启工作台服务后再试。当前仍可浏览全部 ${fallbackScenarioCatalog.scenarios.length} 套预设与起步案例，并点击「填入定制」通过对话搭建。`"
                 label="查看接口说明"
               />
             </span>
@@ -769,7 +751,15 @@ function sourceLabel(source: string | null): string {
           </div>
 
           <!-- Split Master-Detail Body: Left = Template Catalog, Right = Selected Template Info -->
-          <div v-if="activeCatalog" class="setup-scenario-split">
+          <BotChannelSetup
+            v-if="channel && activeCatalog" :key="channel.id"
+            :scenario="channel" :templates="channelTemplates" :catalog="activeCatalog"
+            :project-id="selectedProjectId" :disabled="cannotInstantiate || scenariosLoading || !!scenariosError"
+            :busy="busy || isRunning || !!instantiatingId" :error="error"
+            @back="returnToGrid()" @coordinator="returnToGrid(true)" @select="configureChannel"
+            @project="handleProjectFilterChange" @instantiate="handleInstantiate" @customize="handleFillDraft"
+          />
+          <div v-else-if="activeCatalog" class="setup-scenario-split">
             <!-- Left Pane: Filters + Template Card Catalog -->
             <div class="setup-catalog-pane">
               <div class="setup-catalog-toolbar">
@@ -783,7 +773,7 @@ function sourceLabel(source: string | null): string {
                       :aria-selected="activeCategory === tab.id"
                       size="xs"
                       :variant="activeCategory === tab.id ? 'default' : 'ghost'"
-                      @click="activeCategory = tab.id"
+                      @click="tab.id === 'channel' ? configureChannel() : activeCategory = tab.id"
                     >
                       <span>{{ tab.label }}</span>
                       <span class="ms-0.5 text-[10px] opacity-75 tabular-nums">{{ tab.count }}</span>
@@ -834,6 +824,7 @@ function sourceLabel(source: string | null): string {
               <div v-if="filteredScenarios.length" class="setup-scenario-grid" role="listbox" aria-label="预设场景列表">
                 <div
                   v-for="item in filteredScenarios"
+                  :data-template="item.id"
                   :key="item.id"
                   role="option"
                   tabindex="0"
@@ -841,9 +832,9 @@ function sourceLabel(source: string | null): string {
                   class="setup-scenario-card"
                   :class="{ 'setup-scenario-card--selected': selectedScenario?.id === item.id }"
                   :style="{ '--template-tint': item.tint }"
-                  @click="selectedScenarioId = item.id"
-                  @keydown.enter.self.prevent="selectedScenarioId = item.id"
-                  @keydown.space.self.prevent="selectedScenarioId = item.id"
+                  @click="selectTemplate(item)"
+                  @keydown.enter.self.prevent="selectTemplate(item)"
+                  @keydown.space.self.prevent="selectTemplate(item)"
                 >
                   <div class="flex items-start gap-2.5 min-w-0">
                     <WorkbenchRailIcon :name="item.icon" class="setup-scenario-icon" />
@@ -851,7 +842,7 @@ function sourceLabel(source: string | null): string {
                       <div class="flex items-center gap-1 min-w-0">
                         <span class="truncate text-xs font-semibold text-foreground">{{ item.name }}</span>
                         <Badge variant="outline" class="h-4 shrink-0 px-1 text-[10px] font-normal">
-                          {{ item.kind === 'channel' ? '频道' : item.cliProfile }}
+                          {{ item.kind === 'channel' ? '频道' : item.id === coordinatorScenarioId ? '协调' : item.cliProfile }}
                         </Badge>
                         <Badge v-if="item.nameConflict" variant="secondary" class="h-4 shrink-0 px-1 text-[10px] font-normal">
                           重名
@@ -861,7 +852,7 @@ function sourceLabel(source: string | null): string {
                             mode="popover"
                             :title="item.name"
                             :text="item.description"
-                            :meta="item.kind === 'channel' ? `归入目录「${item.folderName || '默认'}」` : `CLI Profile：${item.cliProfile} · 默认只读`"
+                            :meta="item.id === coordinatorScenarioId ? '只读协调 · 可单独创建后加入频道' : item.kind === 'channel' ? `归入目录「${item.folderName || '默认'}」` : `CLI Profile：${item.cliProfile} · 默认只读`"
                             :label="`查看 ${item.name} 简介`"
                           />
                         </span>
@@ -874,8 +865,11 @@ function sourceLabel(source: string | null): string {
 
                   <div class="setup-scenario-card-foot">
                     <div class="flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
+                      <span v-if="item.id === coordinatorScenarioId" class="inline-flex items-center gap-1">
+                        <ShieldCheck :size="12" /> 只读协调
+                      </span>
                       <span
-                        v-if="item.kind === 'assistant'"
+                        v-else-if="item.kind === 'assistant'"
                         class="inline-flex items-center gap-1"
                         :title="`推荐技能 ${item.skills.filter(s => s.available).length}/${item.skills.length}`"
                       >
@@ -883,14 +877,12 @@ function sourceLabel(source: string | null): string {
                         <span>{{ item.skills.filter(s => s.available).length }}/{{ item.skills.length }}</span>
                       </span>
                       <span
-                        v-else-if="item.reusePlan"
-                        class="inline-flex items-center gap-1"
-                        :title="`复用 ${item.reusePlan.reuseCount} · 新建 ${item.reusePlan.createCount}`"
+                        v-else-if="item.reusePlan" class="inline-flex items-center gap-1"
                       >
                         <Users :size="11" aria-hidden="true" />
-                        <span>{{ item.reusePlan.reuseCount }}/{{ item.reusePlan.members.length }}</span>
+                        <span>{{ item.reusePlan.members.length }} 人 · 含协调员</span>
                       </span>
-                      <span class="inline-flex items-center gap-1" :title="`${item.examples.length} 个起步案例`">
+                      <span v-if="item.examples.length" class="inline-flex items-center gap-1" :title="`${item.examples.length} 个起步案例`">
                         <BookOpen :size="11" aria-hidden="true" />
                         <span>{{ item.examples.length }}</span>
                       </span>
@@ -899,11 +891,11 @@ function sourceLabel(source: string | null): string {
                       type="button"
                       size="xs"
                       :variant="selectedScenario?.id === item.id ? 'outline' : 'secondary'"
-                      :disabled="cannotInstantiate"
+                      :disabled="item.kind === 'channel' ? !!instantiatingId : cannotInstantiate"
                       :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
-                      @click.stop="selectedScenarioId = item.id; handleInstantiate(item, 'apply_now')"
+                      @click.stop="selectTemplate(item, true)"
                     >
-                      {{ instantiatingId === item.id ? '创建中…' : '一键创建' }}
+                      {{ item.kind === 'channel' ? '配置并创建' : instantiatingId === item.id ? '创建中…' : '一键创建' }}
                     </Button>
                   </div>
                 </div>
@@ -935,7 +927,7 @@ function sourceLabel(source: string | null): string {
                             {{ selectedScenario.name }}
                           </h4>
                           <Badge variant="outline" class="h-4 px-1.5 text-[10px] font-normal">
-                            {{ selectedScenario.kind === 'channel' ? (selectedScenario.cliProfiles?.join(' + ') || '协作') : selectedScenario.cliProfile }}
+                            {{ selectedScenario.id === coordinatorScenarioId ? '协调' : selectedScenario.cliProfile }}
                           </Badge>
                           <HelpTip
                             mode="popover"
@@ -959,7 +951,10 @@ function sourceLabel(source: string | null): string {
 
                 <div class="setup-scenario-detail-body">
                   <!-- Skills Breakdown with source icons -->
-                  <div v-if="selectedScenario.kind === 'assistant'" class="setup-detail-section">
+                  <div v-if="selectedScenario.id === coordinatorScenarioId" class="setup-detail-section text-xs leading-relaxed">
+                    {{ selectedScenario.description }}
+                  </div>
+                  <div v-else class="setup-detail-section">
                     <div class="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
                       <Wrench :size="11" aria-hidden="true" />
                       <span>启用技能 ({{ selectedScenario.skills.length }})</span>
@@ -989,88 +984,6 @@ function sourceLabel(source: string | null): string {
                     </div>
                   </div>
 
-                  <!-- Compact Channel Reuse Preview -->
-                  <div v-else-if="selectedScenario.reusePlan" class="setup-detail-section">
-                    <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span class="inline-flex items-center gap-1 font-medium text-muted-foreground">
-                        <Users :size="11" aria-hidden="true" />
-                        <span>成员编排 ({{ activeMembers.length }})</span>
-                        <template v-if="selectedScenario.reusePlan.folderName">
-                          <span class="mx-0.5 opacity-50">·</span>
-                          <FolderPlus :size="11" aria-hidden="true" />
-                          <span>{{ selectedScenario.reusePlan.folderName }}</span>
-                          <HelpTip
-                            :text="selectedScenario.reusePlan.folderAction === 'reuse_existing' ? '目标文件夹已存在，将直接归入复用。' : '将自动新建该文件夹归类成员与频道。'"
-                            label="查看目录说明"
-                          />
-                        </template>
-                      </span>
-                      <div class="flex items-center gap-1">
-                        <Checkbox
-                          :id="`${panelId}-reuse`"
-                          :model-value="reuseExistingMembers"
-                          @update:model-value="reuseExistingMembers = $event === true"
-                        />
-                        <Label :for="`${panelId}-reuse`" class="text-[11px] font-normal cursor-pointer">复用已有助手</Label>
-                      </div>
-                    </div>
-
-                    <div class="grid grid-cols-2 gap-2 my-2 text-xs">
-                      <div class="min-w-0 space-y-1">
-                        <Label>默认答复</Label>
-                        <SingleSelect :model-value="effectiveAnswer || ''" :options="answerRoles" size="mini" aria-label="默认答复" @update:model-value="answerRole = $event" />
-                      </div>
-                      <div class="min-w-0 space-y-1">
-                        <Label>新事项协调员</Label>
-                        <SingleSelect v-model="hostRole" :options="memberRoles" size="mini" aria-label="新事项协调员" />
-                      </div>
-                    </div>
-                    <p class="mb-2 text-xs text-muted-foreground">{{ hostRole === coordinatorScenarioId ? '专职协调员只读，负责分工和汇报。' : '成员兼任协调员，专业工作单独核对授权。' }}</p>
-                    <ul class="m-0 space-y-1.5 p-0 list-none">
-                      <li
-                        v-for="m in activeMembers"
-                        :key="m.roleScenarioId"
-                        class="setup-member-row"
-                      >
-                        <div class="flex min-w-0 items-center gap-1">
-                          <Badge v-if="m.roleScenarioId === hostRole" variant="secondary">协调</Badge>
-                          <Star v-if="m.roleScenarioId === effectiveAnswer" :size="10" class="shrink-0 text-amber-500" title="默认接手助手" />
-                          <span class="truncate font-medium text-foreground">{{ m.roleName }}</span>
-                          <Badge variant="outline" class="h-4 px-1 text-[10px]">{{ m.cliProfile }}</Badge>
-                          <HelpTip mode="popover" :title="m.roleName" :text="m.duty" label="查看职责详情" />
-                        </div>
-
-                        <div class="flex items-center gap-1">
-                          <SingleSelect v-if="activeCatalog?.projects.length && m.roleScenarioId !== coordinatorScenarioId"
-                            :model-value="projectRoles[m.roleScenarioId] || ''" :aria-label="m.roleName + ' 的频道工程'"
-                            :options="[{value:'',label:'沿用工程'}, ...projectSelectOptions.slice(1)]"
-                            size="mini" class="max-w-32" @update:model-value="projectRoles[m.roleScenarioId] = $event" />
-                          <template v-if="m.matchedAssistants.length > 0 && reuseExistingMembers">
-                            <Badge
-                              v-if="m.status === 'reuse_ambiguous' && !memberOverrides[m.roleScenarioId]"
-                              variant="outline"
-                              class="h-4 px-1 text-[10px] text-amber-700 border-amber-500/40 dark:text-amber-300"
-                              title="有多位候选，请明确选择或新建"
-                            >
-                              多匹配
-                            </Badge>
-                            <SingleSelect
-                              :model-value="effectiveMemberSelection(m.roleScenarioId, m.selectedAssistantId)"
-                              :options="memberReuseOptions(m)" placeholder="选成员或新建"
-                              size="mini"
-                              :aria-label="`${m.roleName} 成员选择`"
-                              class="w-36 max-w-full"
-                              @update:model-value="setMemberOverride(m.roleScenarioId, $event)"
-                            />
-                          </template>
-                          <span v-else class="text-[11px] text-primary">
-                            + {{ m.createName || m.roleName }}
-                          </span>
-                        </div>
-                      </li>
-                    </ul>
-                  </div>
-
                   <!-- Mini Inline Rename Input -->
                   <div class="setup-detail-section">
                     <div class="flex items-center gap-2">
@@ -1094,7 +1007,7 @@ function sourceLabel(source: string | null): string {
                   </div>
 
                   <!-- Compact Examples (Cases) -->
-                  <div class="setup-detail-section">
+                  <div v-if="selectedScenario.examples.length" class="setup-detail-section">
                     <div class="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
                       <BookOpen :size="11" aria-hidden="true" />
                       <span>起步案例 ({{ selectedScenario.examples.length }})</span>
@@ -1145,7 +1058,7 @@ function sourceLabel(source: string | null): string {
                     size="xs"
                     :disabled="cannotInstantiate"
                     :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
-                    @click="handleInstantiate(selectedScenario, 'apply_now')"
+                    @click="handleInstantiate('apply_now')"
                   >
                     <Wand2 :size="12" aria-hidden="true" />
                     <span>{{ instantiatingId === selectedScenario.id ? '创建中…' : '一键创建并打开' }}</span>
@@ -1156,7 +1069,7 @@ function sourceLabel(source: string | null): string {
                     variant="outline"
                     :disabled="cannotInstantiate"
                     :title="isFallbackCatalog ? '请先重启工作台服务以启用提案卡生成' : undefined"
-                    @click="handleInstantiate(selectedScenario, 'create_proposal')"
+                    @click="handleInstantiate('create_proposal')"
                   >
                     生成提案卡
                   </Button>
@@ -1201,7 +1114,7 @@ function sourceLabel(source: string | null): string {
             <BotSetupProposalCard
               v-for="prop in view.proposals.filter(p => p.jobId === round.id)"
               :key="prop.id"
-              :proposal="prop"
+              :proposal="prop" :scenario-catalog="activeCatalog"
               :guide-runtime="newAssistantRuntime"
               @changed="handleProposalChanged"
               @open-entity="emit('openEntity', $event)"
@@ -1218,7 +1131,7 @@ function sourceLabel(source: string | null): string {
           <BotSetupProposalCard
             v-for="prop in view.proposals.filter(p => !view!.rounds.some(r => r.id === p.jobId))"
             :key="prop.id"
-            :proposal="prop"
+            :proposal="prop" :scenario-catalog="activeCatalog"
             :guide-runtime="newAssistantRuntime"
             @changed="handleProposalChanged"
             @open-entity="emit('openEntity', $event)"
@@ -1457,6 +1370,22 @@ function sourceLabel(source: string | null): string {
   gap: 8px;
 }
 
+@container (min-width: 610px) {
+  .setup-scenario-card[data-template="channel-coordinator"] {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .setup-scenario-card[data-template="channel-coordinator"] .setup-scenario-card-foot {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    gap: 14px;
+  }
+}
+
 .setup-scenario-icon {
   flex: none;
   --workbench-rail-icon-size: 28px;
@@ -1518,18 +1447,7 @@ function sourceLabel(source: string | null): string {
   line-height: 1.3;
 }
 
-.setup-member-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 8px;
-  padding: 6px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--setup-border-soft);
-  background: var(--setup-surface-canvas);
-  font-size: 11px;
-}
+
 
 .setup-example-row {
   display: flex;

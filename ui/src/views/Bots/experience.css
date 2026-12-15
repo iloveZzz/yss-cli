@@ -52,6 +52,11 @@
     --brand-color-text-secondary: var(--desk-secondary);
   }
 
+  .bot-channel-fields .bot-member-default {
+    color: var(--desk-action);
+    background: color-mix(in srgb, var(--desk-action) 9%, transparent);
+  }
+  .bot-channel-fields .bot-add-coordinator { color: var(--desk-action); }
   .bot-pane-settings,
   .bot-pane-settings .bot-settings {
     --bot-surface-right: var(--desk-frost);
@@ -64,6 +69,7 @@
   .bot-settings-body :is(.bot-member, [data-slot='input'], [data-slot='select-trigger']) {
     border-color: var(--desk-hairline);
   }
+  .bot-composer-dialog [data-slot='button'][data-variant='default'],
   .bot-settings-body [data-slot='button'][data-variant='default'],
   .bot-settings-body [data-slot='checkbox'][data-state='checked'] {
     background: var(--desk-action);
@@ -86,6 +92,10 @@
   .bot-navigation .bot-nav-badge {
     color: #fff;
     background: var(--desk-action);
+  }
+  .bot-navigation .bot-nav-badge[data-empty] {
+    color: var(--desk-secondary);
+    background: color-mix(in srgb, var(--desk-secondary) 9%, transparent);
   }
   .bot-navigation .bot-nav-search input {
     background: #ffffffeb;
@@ -114,11 +124,11 @@
     background: linear-gradient(180deg, #fafcff4d, #f6f8fdeb 41%, #f8f9fdbd 73%, #f8faff24);
   }
   .bot-nav-sheet .bot-navigation,
-  .bot-settings-body:where([data-slot='sheet-content']) {
+  .bot-settings-sheet[data-slot='sheet-content'] {
     --primary: var(--desk-action);
     --muted-foreground: var(--desk-secondary);
     --border: var(--desk-hairline);
-    background-color: var(--desk-frost);
+    background-color: var(--workbench-surface);
   }
   .bot-stage .bot-overview-heading h2 {
     color: #15243e;
@@ -459,10 +469,10 @@
     :is(.bot-entry-main, .bot-overview-row-content, .bot-topic-tab-main):active .bot-avatar[data-felt] {
       transform: translateY(1px) rotate(-4deg);
     }
-    .bot-avatar-live[data-feedback='waiting'] .bot-avatar[data-felt] {
+    .bot-avatar-live[data-feedback='waiting']:has(.bot-avatar[data-felt]) {
       animation: desk-wait 440ms ease-out 1;
     }
-    .bot-avatar-live:is([data-feedback='replied'], [data-feedback='finished']) .bot-avatar[data-felt] {
+    .bot-avatar-live[data-feedback='replied']:has(.bot-avatar[data-felt]) {
       animation: desk-reply 360ms ease-out 1;
     }
   }

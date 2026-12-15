@@ -42,6 +42,7 @@ const projectFolderRuleInputSchema = z.object({
 })
 
 const suggestedCaseSchema = z.object({
+  caseId: identifier.optional(),
   recipientRefs: z.array(z.string().trim().min(1).max(136)).max(50).optional(),
   title: z.string().trim().min(1).max(128),
   prompt: z.string().trim().min(1).max(800),
@@ -87,6 +88,7 @@ const updateAssistantOpSchema = z.object({
 
 const createChannelOpSchema = z.object({
   kind: z.literal('create_channel'),
+  starterCaseId: identifier.optional(),
   mainProjectId: identifier.optional(),
   dedicatedCoordinator: z.boolean().optional(),
   channelReadOnly: z.boolean().optional(),

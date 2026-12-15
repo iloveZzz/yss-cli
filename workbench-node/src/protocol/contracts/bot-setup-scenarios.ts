@@ -17,6 +17,7 @@ export const coordinatorScenarioId = 'channel-coordinator'
 export const coordinationDuty = '只读协调，澄清目标、核对依赖与授权、跟进回执并统一汇报。不得自行写入、批准或代替独立验收。'
 
 export interface SetupScenarioExample {
+  caseId?: string
   recipientRoles?: string[]
   recipientIds?: string[]
   recipientRefs?: string[]
@@ -412,12 +413,14 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     examples: [
       {
         title: '启动新需求从规格到联调排期',
+        caseId: 'dev-planning',
         recipientRoles: ['spec-analyst', 'backend-engineer', 'frontend-engineer', 'test-verifier'],
         prompt: '@Spec 需求与规格助手 请先梳理本需求的业务规则与验收边界；明确后交由 @Java 后端研发助手 与 @前端开发助手 评估实现影响，@测试验收助手 提前列出跨仓必验场景。',
         expectedOutcome: '各角色按分工依次给出规则摘要、前后端影响面与测试预案',
       },
       {
         title: '组织跨仓缺陷定位与复验',
+        caseId: 'dev-defect',
         recipientRoles: ['test-verifier', 'backend-engineer', 'frontend-engineer'],
         prompt: '@测试验收助手 请汇总当前联调失败的输入与实际数据终态；@Java 后端研发助手 和 @前端开发助手 对照定位根因与修复边界。',
         expectedOutcome: '形成带实测证据的缺陷定责与回归复验路径',
@@ -454,12 +457,14 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     examples: [
       {
         title: '执行一次标准发布前核对与冒烟方案',
+        caseId: 'release-check',
         recipientRoles: ['deploy-operator', 'test-verifier', 'maintain-responder'],
         prompt: '@应用部署助手 请先核对候选版本、环境授权与回退预案；@测试验收助手 列出发布后必跑冒烟用例与终态核查项；@运行维护助手 说明上线后重点观测指标。',
         expectedOutcome: '输出发布准入清单、冒烟步骤与上线观测要点',
       },
       {
         title: '发布后异常影响止损联动',
+        caseId: 'incident-response',
         recipientRoles: ['maintain-responder', 'deploy-operator', 'test-verifier'],
         prompt: '@运行维护助手 请先核查当前用户影响范围与报错版本；@应用部署助手 评估是否满足手册回退条件与回退授权；@测试验收助手 准备回退后复验路径。',
         expectedOutcome: '形成先核实影响、再按授权决策缓解或回退的联动处置记录',
@@ -496,6 +501,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     examples: [
       {
         title: '合并前多视角只读门禁核查',
+        caseId: 'review-acceptance',
         recipientRoles: ['review-auditor', 'spec-reviewer', 'test-verifier'],
         prompt: '@独立代码审查助手 请先审查本次候选改动并给出三轴报告；@Spec 审查助手 核对是否存在未登记的规则偏移；@测试验收助手 标明仍缺的动态验证项。',
         expectedOutcome: '输出三方联合质量结论，清晰分离已证实问题与未验证范围',

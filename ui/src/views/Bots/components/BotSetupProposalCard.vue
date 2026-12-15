@@ -19,6 +19,7 @@ import {
   type AppliedSetupEntity,
   type BotSetupProposal,
   type BotRuntime,
+  type SetupScenarioCatalogView,
   type SetupOperation,
 } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
@@ -26,6 +27,7 @@ import BotAvatarPicker from './BotAvatarPicker.vue'
 
 const props = defineProps<{
   proposal: BotSetupProposal
+  scenarioCatalog?: SetupScenarioCatalogView | null
   guideRuntime?: BotRuntime
   readOnly?: boolean
 }>()
@@ -69,7 +71,7 @@ const clientIdempotencyKey = ref(`prop_${props.proposal.id}_${crypto.randomUUID(
 
 // Path B tweak drawer state
 const tweakOpen = ref(false)
-const tweakItems = ref<Array<{ included: boolean; op: SetupOperation }>>([])
+const tweakItems = ref<Array<{ included: boolean; op: SetupOperation; referenceName?: string }>>([])
 const tweakRiskWarnings = ref<string[]>([])
 const tweakRequiresRiskAck = ref(false)
 const tweakRiskAck = ref(false)
@@ -108,6 +110,18 @@ function opTitle(op: SetupOperation): string {
   }
 }
 
+function assistantLabel(id?: string) {
+  return id && (props.scenarioCatalog?.activeAssistants.find(item => item.id === id)?.name ?? id)
+}
+
+function projectLabel(id?: string) {
+  return id ? props.scenarioCatalog?.projects.find(item => item.id === id)?.name ?? '工程待核对' : '暂不绑定'
+}
+
+function seatLabel(ref: string) {
+  return ref.startsWith('name:') ? ref.slice(5) : assistantLabel(ref.replace(/^id:/, ''))
+}
+
 function opSubtitle(op: SetupOperation): string {
   if (op.kind === 'create_assistant') {
     const profileLabel = botProfiles[op.profile ?? 'custom']?.label ?? op.profile ?? '自定义'
@@ -130,8 +144,10 @@ function opSubtitle(op: SetupOperation): string {
     return `稳定 ID ${op.assistantId} · 调整：${changes.join('、') || '配置微调'}`
   }
   if (op.kind === 'create_channel') {
-    const members = [...(op.memberIds ?? []), ...(op.memberNames ?? [])]
-    return `成员 ${members.length} 位 · 答复 ${op.defaultAssistantName || op.defaultAssistantId || members[0] || '未定'} · 协调 ${op.coordinatorName || op.coordinatorId || op.defaultAssistantName || op.defaultAssistantId || members[0] || '未定'}`
+    const members = [...(op.memberIds ?? []).map(assistantLabel), ...(op.memberNames ?? [])]
+    const answer = op.defaultAssistantName || assistantLabel(op.defaultAssistantId) || members[0] || '未定'
+    const coordinator = op.coordinatorName || assistantLabel(op.coordinatorId) || answer
+    return `成员 ${members.length} 位 · 答复 ${answer} · ${op.dedicatedCoordinator ? '专职协调' : '兼任协调'} ${coordinator}`
   }
   if (op.kind === 'update_channel') {
     return `稳定 ID ${op.channelId} · ${op.removeMemberIds?.length ? `移出 ${op.removeMemberIds.length} 人 · ` : ''}${op.instruction !== undefined ? '更新频道指令' : '调整频道配置'}`
@@ -150,6 +166,9 @@ const danglingRefs = computed(() => {
     if (!item.included) continue
     const op = item.op
     const errs: string[] = []
+    if ((op.kind === 'create_assistant' || op.kind === 'create_folder') && op.name.trim() !== item.referenceName) {
+      errs.push('请填写未重复的名称，再核对成员引用。')
+    }
     if (op.kind === 'create_folder') {
       createdFolders.add(op.name.trim().toLowerCase())
     } else if (op.kind === 'create_assistant') {
@@ -193,6 +212,7 @@ const includedTweakOps = computed(() => tweakItems.value.filter(it => it.include
 function openTweakDrawer() {
   tweakItems.value = props.proposal.operations.map(op => ({
     included: true,
+    referenceName: 'name' in op ? op.name : undefined,
     op: JSON.parse(JSON.stringify(op)) as typeof op,
   }))
   tweakRiskWarnings.value = [...props.proposal.riskWarnings]
@@ -207,9 +227,15 @@ function handleRenameOp(idx: number, nextName: string) {
   const item = tweakItems.value[idx]
   if (!item) return
   const op = item.op
-  const prevName = 'name' in op && typeof op.name === 'string' ? op.name : ''
+  const prevName = item.referenceName
   if ('name' in op) op.name = nextName
-  if (!prevName || prevName === nextName) return
+  // Selecting all and typing a replacement can pass through an empty or duplicate name.
+  // Keep references attached to the last unambiguous seat until the new name is usable.
+  nextName = nextName.trim()
+  if (!prevName || !nextName || prevName === nextName) return
+  if (tweakItems.value.some((row, index) => index !== idx && row.op.kind === op.kind &&
+    row.referenceName?.toLowerCase() === nextName.toLowerCase())) return
+  item.referenceName = nextName
 
   let syncedCount = 0
   for (let j = idx + 1; j < tweakItems.value.length; j += 1) {
@@ -456,6 +482,11 @@ async function handleRetryReceipt() {
           <div class="min-w-0 flex-1">
             <div class="font-medium">{{ idx + 1 }}. {{ opTitle(op) }}</div>
             <div class="text-muted-foreground [overflow-wrap:anywhere]">{{ opSubtitle(op) }}</div>
+            <template v-if="op.kind === 'create_channel'">
+              <p>主工程 · {{ projectLabel(op.mainProjectId) }} · {{ op.channelReadOnly ? '频道只读' : '写入需另行授权' }}</p>
+              <p v-for="(pid, refId) in op.memberProjects" :key="refId">{{ seatLabel(refId) }} · {{ projectLabel(pid) }}（频道指定）</p>
+              <p v-if="op.starterCaseId" class="font-medium">首条草稿 · {{ op.suggestedCases?.find(item => item.caseId === op.starterCaseId)?.title }}（不会自动发送）</p>
+            </template>
           </div>
         </div>
         <div v-if="expanded" class="mt-2 space-y-1 border-t border-border/50 pt-1.5 text-muted-foreground">

@@ -5,10 +5,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import type { Assistant, BotCatalog, BotFolder, Channel } from '@/services/workbench-bots'
-import BotAvatar from './BotAvatar.vue'
+import BotAvatar, { type AvatarActivity } from './BotAvatar.vue'
 import BotChannelAvatar from './BotChannelAvatar.vue'
 
 const props = defineProps<{
+  activity: ReadonlyMap<string, AvatarActivity>
   source: BotCatalog
   owner?: string
   lastSeen: Record<string, string>
@@ -169,7 +170,7 @@ function entryCaption(entry: Entry) {
         @click="emit('openOverview')">
         <LayoutGrid :size="16" aria-hidden="true" />
         <span class="min-w-0 flex-1 text-left"><strong>总览</strong></span>
-        <span v-if="overviewTotal !== undefined" class="bot-nav-badge tabular-nums" :data-unknown="overviewTotal === null">
+        <span v-if="overviewTotal !== undefined" class="bot-nav-badge tabular-nums" :data-empty="overviewTotal === 0 || undefined" :data-unknown="overviewTotal === null">
           {{ overviewTotal === null ? '?' : overviewTotal }}
         </span>
       </Button>
@@ -223,53 +224,59 @@ function entryCaption(entry: Entry) {
             </DropdownMenuContent>
           </DropdownMenu>
         </header>
-        <div v-if="!folder.collapsed || query.trim()" :class="folder.id ? 'bot-folder-children' : 'bot-folder-unfiled-list'">
-          <div v-for="entry in matching(folder.id)" :key="entry.value.id">
-            <div
-              class="bot-entry"
-              :data-active="entry.value.id === owner"
-              :data-draggable="(!readOnly && !pending) || undefined"
-              :data-dragging="draggingEntry?.id === entry.value.id || undefined"
-              :draggable="!readOnly && !pending"
-              @dragstart="onEntryDragStart(entry, $event)"
-              @dragend="onEntryDragEnd"
-            >
-              <Button type="button" variant="ghost" class="bot-entry-main" :aria-current="entry.value.id === owner ? 'location' : undefined" @click="launch(entry)">
-                <BotAvatar v-if="entry.kind === 'assistant'" :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="30" />
-                <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="30" />
-                <span class="min-w-0 flex-1 text-left"><strong class="block truncate">{{ entry.value.settings.name }}</strong>
-                  <small v-if="entryCaption(entry)" class="muted block truncate">{{ entryCaption(entry) }}</small></span>
-                <span v-if="entry.kind === 'assistant' && activeTopicCount(entry.value.id) > 1" class="bot-entry-topic-count tabular-nums" :title="activeTopicCount(entry.value.id) + ' 个活跃话题'">
-                  {{ activeTopicCount(entry.value.id) }}
-                </span>
-              </Button>
-              <div class="bot-entry-actions">
-                <Button v-if="entry.kind === 'assistant' && !readOnly" type="button" variant="ghost" size="icon-sm"
-                  class="bot-entry-action bot-entry-quick-add" :disabled="pending"
-                  :aria-label="'在 ' + entry.value.settings.name + ' 下新建话题'" title="新建话题"
-                  @click.stop="emit('session', entry.value.id)">
-                  <Plus :size="15" aria-hidden="true" />
-                </Button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger as-child>
-                    <Button type="button" variant="ghost" size="icon-sm" class="bot-entry-action" :aria-label="entry.value.settings.name + ' 操作'">
-                      <MoreHorizontal :size="15" />
+        <Transition name="bot-fold">
+          <div v-if="!folder.collapsed || query.trim()" class="bot-fold">
+            <div class="bot-fold-clip">
+              <div :class="folder.id ? 'bot-folder-children' : 'bot-folder-unfiled-list'">
+                <div v-for="entry in matching(folder.id)" :key="entry.value.id">
+                  <div
+                    class="bot-entry"
+                    :data-active="entry.value.id === owner"
+                    :data-draggable="(!readOnly && !pending) || undefined"
+                    :data-dragging="draggingEntry?.id === entry.value.id || undefined"
+                    :draggable="!readOnly && !pending"
+                    @dragstart="onEntryDragStart(entry, $event)"
+                    @dragend="onEntryDragEnd"
+                  >
+                    <Button type="button" variant="ghost" class="bot-entry-main" :aria-current="entry.value.id === owner ? 'location' : undefined" @click="launch(entry)">
+                      <BotAvatar v-if="entry.kind === 'assistant'" :activity="activity.get(entry.value.id)" :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="30" />
+                      <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="30" />
+                      <span class="min-w-0 flex-1 text-left"><strong class="block truncate">{{ entry.value.settings.name }}</strong>
+                        <small v-if="entryCaption(entry)" class="muted block truncate">{{ entryCaption(entry) }}</small></span>
+                      <span v-if="entry.kind === 'assistant' && activeTopicCount(entry.value.id) > 1" class="bot-entry-topic-count tabular-nums" :title="activeTopicCount(entry.value.id) + ' 个活跃话题'">
+                        {{ activeTopicCount(entry.value.id) }}
+                      </span>
                     </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem v-if="entry.kind === 'assistant'" @select="emit('session', entry.value.id)">新建话题</DropdownMenuItem>
-                    <DropdownMenuItem v-if="entry.kind === 'assistant'" @select="emit('copy', entry.value)">复用配置新建</DropdownMenuItem>
-                    <DropdownMenuItem @select="emit('move', entry.value.id, entry.value.settings.name, entry.value.folderId)">移动到文件夹</DropdownMenuItem>
-                    <DropdownMenuItem @select="emit('archive', entry.value.id, entry.value.settings.name, false)">{{ entry.kind === 'assistant' ? '归档助手' : '归档频道' }}</DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                    <div class="bot-entry-actions">
+                      <Button v-if="entry.kind === 'assistant' && !readOnly" type="button" variant="ghost" size="icon-sm"
+                        class="bot-entry-action bot-entry-quick-add" :disabled="pending"
+                        :aria-label="'在 ' + entry.value.settings.name + ' 下新建话题'" title="新建话题"
+                        @click.stop="emit('session', entry.value.id)">
+                        <Plus :size="15" aria-hidden="true" />
+                      </Button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger as-child>
+                          <Button type="button" variant="ghost" size="icon-sm" class="bot-entry-action" :aria-label="entry.value.settings.name + ' 操作'">
+                            <MoreHorizontal :size="15" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem v-if="entry.kind === 'assistant'" @select="emit('session', entry.value.id)">新建话题</DropdownMenuItem>
+                          <DropdownMenuItem v-if="entry.kind === 'assistant'" @select="emit('copy', entry.value)">复用配置新建</DropdownMenuItem>
+                          <DropdownMenuItem @select="emit('move', entry.value.id, entry.value.settings.name, entry.value.folderId)">移动到文件夹</DropdownMenuItem>
+                          <DropdownMenuItem @select="emit('archive', entry.value.id, entry.value.settings.name, false)">{{ entry.kind === 'assistant' ? '归档助手' : '归档频道' }}</DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </div>
+                </div>
+                <p v-if="!matching(folder.id).length && !query.trim()" class="bot-folder-empty">
+                  {{ folder.id ? '拖入助手或频道到此文件夹' : '拖放到此处移出文件夹' }}
+                </p>
               </div>
             </div>
           </div>
-          <p v-if="!matching(folder.id).length && !query.trim()" class="bot-folder-empty">
-            {{ folder.id ? '拖入助手或频道到此文件夹' : '拖放到此处移出文件夹' }}
-          </p>
-        </div>
+        </Transition>
       </section>
       <section v-if="entries.some(entry => entry.value.archived)" class="bot-folder">
         <Button type="button" variant="ghost" size="sm" :aria-expanded="showObjectsArchive" @click="showObjectsArchive = !showObjectsArchive">
