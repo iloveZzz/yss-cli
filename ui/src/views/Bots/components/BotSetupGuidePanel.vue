@@ -21,13 +21,13 @@ import {
   Sparkles,
   Square,
   Trash2,
-  Users,
   Wand2,
   Wrench,
 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group'
 import { Label } from '@/components/ui/label'
@@ -62,6 +62,7 @@ import {
   type SetupScenarioCategory,
 } from '@/services/workbench-bots'
 import { botRuntimeLabel } from './bot-runtime-label'
+import BotAvatar from './BotAvatar.vue'
 import BotRuntimeFields from './BotRuntimeFields.vue'
 import BotChannelSetup, { type ChannelSetupInput } from './BotChannelSetup.vue'
 import BotSetupProposalCard from './BotSetupProposalCard.vue'
@@ -78,6 +79,10 @@ const scenarioCatalog = ref<SetupScenarioCatalogView | null>(null)
 const scenariosLoading = ref(false)
 const scenariosError = ref('')
 const draft = ref('')
+const draftSaveFailed = ref(false)
+const draftLimit = 16000
+const confirmation = ref<{ mode: 'fill'; text: string } | { mode: 'clear' | 'new' } | null>(null)
+const combinedDraft = computed(() => confirmation.value?.mode === 'fill' ? draft.value + '\n\n' + confirmation.value.text : '')
 const loading = ref(false)
 const busy = ref(false)
 const instantiatingId = ref<string | null>(null)
@@ -90,6 +95,7 @@ const runtimeFieldsRevision = ref(0)
 
 const manualCatalogOpen = ref<boolean | null>(null)
 const activeCategory = ref<SetupScenarioCategory | 'all'>('all')
+const showProfiles = ref(false)
 const activeProfileFilter = ref<BotProfile | 'all'>('all')
 const selectedScenarioId = ref<string>('spec-analyst')
 const selectedProjectId = ref<string>('')
@@ -101,15 +107,22 @@ const channel = computed(() => channelTemplates.value.find(item => item.id === c
 let attempt: { payload: string; id: string } | undefined
 let lastChannel = ''
 let previousScroll = 0
+let channelOrigin: string | undefined
 
-function configureChannel(id = lastChannel) {
-  if (!channel.value) previousScroll = scrollArea.value?.scrollTop ?? 0
-  channelId.value = channelTemplates.value.find(item => item.id === id)?.id ?? channelTemplates.value[0]?.id ?? ''
+function configureChannel(id?: string) {
+  if (!channel.value) {
+    previousScroll = scrollArea.value?.scrollTop ?? 0
+    channelOrigin = id
+  }
+  channelId.value = channelTemplates.value.find(item => item.id === (id ?? lastChannel))?.id ?? channelTemplates.value[0]?.id ?? ''
   lastChannel = channelId.value
   error.value = ''
   void nextTick(() => {
     scrollArea.value?.scrollTo(0, 0)
-    scrollArea.value?.querySelector<HTMLElement>('.channel-presets [aria-pressed=true]')?.focus({ preventScroll: true })
+    const toggle = scrollArea.value?.querySelector<HTMLElement>('.preset-toggle')
+    const active = scrollArea.value?.querySelector<HTMLElement>('.channel-presets [aria-pressed=true]')
+    const target = toggle?.getClientRects().length ? toggle : active
+    target?.focus({ preventScroll: true })
   })
 }
 
@@ -121,16 +134,28 @@ function returnToGrid(showCoordinator = false) {
   }
   void nextTick(() => {
     scrollArea.value?.scrollTo(0, previousScroll)
-    const card = scrollArea.value?.querySelector<HTMLElement>('[data-template="' + (showCoordinator ? coordinatorScenarioId : lastChannel) + '"]')
-    card?.focus({ preventScroll: true })
-    if (showCoordinator) card?.scrollIntoView({ block: 'nearest' })
+    focusTemplate(showCoordinator ? coordinatorScenarioId : channelOrigin)
   })
+}
+
+function focusTemplate(id?: string) {
+  const target = scrollArea.value?.querySelector<HTMLElement>(`[data-template="${id}"] .setup-card-title`)
+    ?? scrollArea.value?.querySelector<HTMLElement>('[data-category="channel"]')
+  target?.focus({ preventScroll: true })
+  target?.closest('[data-template]')?.scrollIntoView({ block: 'nearest' })
 }
 
 function selectTemplate(item: SetupScenarioCatalogItem, create = false) {
   if (item.kind === 'channel') return configureChannel(item.id)
   selectedScenarioId.value = item.id
-  if (create) void handleInstantiate('apply_now')
+  if (create) return void handleInstantiate('apply_now')
+  void nextTick(() => {
+    const back = scrollArea.value?.querySelector<HTMLElement>('.setup-detail-back')
+    if (back?.getClientRects().length) {
+      back.focus({ preventScroll: true })
+      back.closest('aside')?.scrollIntoView({ block: 'start' })
+    }
+  })
 }
 
 const isRunning = computed(() =>
@@ -306,6 +331,16 @@ const selectedScenario = computed<SetupScenarioCatalogItem | null>(() => {
   return visible[0] ?? null
 })
 
+const skillCounts = computed(() => {
+  const counts = { auto: 0, manual: 0, missing: 0 }
+  for (const skill of selectedScenario.value?.skills ?? []) {
+    if (!skill.available) counts.missing++
+    else if (skill.manualOnly) counts.manual++
+    else counts.auto++
+  }
+  return counts
+})
+
 // 卡片可在同一次点击中切换模板并创建，必须在读取新模板的配置前清空旧选择。
 watch(
   () => selectedScenario.value?.id,
@@ -395,13 +430,24 @@ function handleProjectFilterChange(value: string) {
   void loadScenarios(selectedProjectId.value)
 }
 
-async function handleDraftBlur() {
-  if (!view.value || draft.value === view.value.session.draft) return
-  try {
-    await saveSetupGuideDraft(draft.value)
-  } catch {
-    // Non-blocking draft autosave
-  }
+// A blur and the following template click can save two different drafts in one turn.
+let savingDraft = Promise.resolve()
+function handleDraftBlur() {
+  const sessionId = view.value?.session.id
+  if (!sessionId || busy.value || isRunning.value) return
+  const text = draft.value
+  savingDraft = savingDraft.then(async () => {
+    if (view.value?.session.id !== sessionId || (!draftSaveFailed.value && view.value.session.draft === text)) return
+    try {
+      const saved = await saveSetupGuideDraft(text)
+      if (view.value?.session.id === saved.id) {
+        view.value.session.draft = saved.draft
+        draftSaveFailed.value = false
+      }
+    } catch {
+      if (view.value?.session.id === sessionId) draftSaveFailed.value = true
+    }
+  })
 }
 
 async function handleGuideRuntimeChange(runtime: BotRuntime) {
@@ -432,14 +478,22 @@ async function handleGuideRuntimeChange(runtime: BotRuntime) {
   }
 }
 
+function handleComposerKey(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return
+  event.preventDefault()
+  if (!event.repeat) void handleSend()
+}
+
 async function handleSend() {
   if (!draft.value.trim() || busy.value || isRunning.value || !guideReady.value) return
   busy.value = true
   error.value = ''
   notice.value = ''
   try {
+    await savingDraft
     if (!newAssistantRuntime.value) return
     await sendSetupGuideMessage(draft.value.trim(), newAssistantRuntime.value)
+    draftSaveFailed.value = false
     draft.value = ''
     manualCatalogOpen.value = false
     await load(false)
@@ -464,14 +518,31 @@ async function handleStop() {
   }
 }
 
+let resetTrigger: HTMLElement | undefined
+function requestReset(mode: 'clear' | 'new', event: MouseEvent) {
+  if (!draft.value && !hasConversationContent.value) return void handleReset(mode)
+  resetTrigger = event.currentTarget as HTMLElement
+  confirmation.value = { mode }
+}
+
+function restoreDialogFocus() {
+  if (resetTrigger) {
+    resetTrigger.focus()
+    resetTrigger = undefined
+  } else focusComposer()
+}
+
 async function handleReset(mode: 'clear' | 'new') {
-  if (isRunning.value || busy.value) return
+  confirmation.value = null
+  if (isRunning.value || busy.value || instantiatingId.value) return
   busy.value = true
   error.value = ''
   notice.value = ''
   lastCreatedEntity.value = null
   try {
+    await savingDraft
     const res = await resetSetupGuide(mode)
+    draftSaveFailed.value = false
     draft.value = ''
     manualCatalogOpen.value = null
     notice.value = mode === 'new'
@@ -493,10 +564,30 @@ function handleProposalChanged() {
 }
 
 function handleFillDraft(text: string) {
+  if (isRunning.value || busy.value) return
+  if (text.length > draftLimit) {
+    error.value = '内容超出输入框上限，请精简后再填入。'
+    return
+  }
+  if (draft.value.trim() && draft.value !== text) {
+    confirmation.value = { mode: 'fill', text }
+    return
+  }
+  applyDraft(text)
+}
+
+function applyDraft(text: string) {
+  const fromDialog = !!confirmation.value
+  confirmation.value = null
   draft.value = text
-  void handleDraftBlur()
-  const el = composer.value?.$el as HTMLElement | undefined
+  handleDraftBlur()
+  if (!fromDialog) void nextTick(focusComposer)
+}
+
+function focusComposer() {
+  const el = composer.value?.$el as HTMLTextAreaElement | undefined
   el?.focus()
+  el?.setSelectionRange(draft.value.length, draft.value.length)
 }
 
 function handleCustomizeInChat(scenario: SetupScenarioCatalogItem) {
@@ -582,7 +673,7 @@ function sourceLabel(source: string | null): string {
         />
       </div>
 
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div class="setup-actions flex flex-wrap items-center gap-1.5">
         <Button
           type="button"
           size="xs"
@@ -598,7 +689,7 @@ function sourceLabel(source: string | null): string {
         <BotRuntimeFields
           v-if="view"
           :key="runtimeFieldsRevision"
-          class="w-[22rem] max-w-full"
+          class="setup-runtime w-[22rem] max-w-full"
           inline
           allow-pi-default
           host-label="搭建对话和新助手的 Agent"
@@ -608,11 +699,12 @@ function sourceLabel(source: string | null): string {
           :disabled="isRunning || busy || !!instantiatingId || isStalled"
           @update:model-value="handleGuideRuntimeChange"
         />
-        <Button type="button" size="xs" variant="outline" :disabled="loading || isRunning || busy || !!instantiatingId" @click="handleReset('new')">
-          <PlusCircle :size="12" aria-hidden="true" /><span>开启新搭建</span>
+        <Button type="button" size="xs" variant="outline" :disabled="loading || isRunning || busy || !!instantiatingId" @click="requestReset('new', $event)">
+          <PlusCircle :size="12" aria-hidden="true" /><span>新搭建</span>
         </Button>
-        <Button type="button" size="xs" variant="ghost" :disabled="loading || isRunning || busy || !!instantiatingId" @click="handleReset('clear')">
-          <Trash2 :size="12" aria-hidden="true" /><span>清空</span>
+        <Button type="button" size="icon-xs" variant="ghost" aria-label="清空搭建记录" title="清空搭建记录"
+          :disabled="loading || isRunning || busy || !!instantiatingId" @click="requestReset('clear', $event)">
+          <Trash2 :size="12" aria-hidden="true" />
         </Button>
         <Button type="button" size="icon-xs" variant="ghost" aria-label="刷新引导会话" :disabled="loading" @click="load(false); loadScenarios()">
           <RotateCcw :size="12" />
@@ -620,7 +712,7 @@ function sourceLabel(source: string | null): string {
       </div>
     </header>
 
-    <div ref="scrollArea" class="flex-1 overflow-y-auto px-4 py-3">
+    <div ref="scrollArea" class="setup-scroll flex-1 overflow-y-auto px-4 py-3">
       <div class="w-full space-y-3">
         <Alert v-if="error" role="alert" class="rounded-[8px]">
           <AlertTitle>操作未完成</AlertTitle>
@@ -676,12 +768,9 @@ function sourceLabel(source: string | null): string {
         </div>
         <PiInstallWizardDialog v-model:open="wizardOpen" @completed="load(false)" />
 
-        <div v-if="newAssistantRuntime && guideReady" class="flex flex-wrap items-center gap-x-2 pb-2 text-[12px] text-muted-foreground" role="status">
-          <span>{{ catalogExpanded ? '新助手默认使用' : '下次搭建将使用' }}</span>
-          <strong class="font-medium text-foreground [overflow-wrap:anywhere]">
-            {{ guideRuntimeLabel }}
-          </strong>
-          <span v-if="channel && catalogExpanded">复用的成员保留各自设置。</span>
+        <div v-if="newAssistantRuntime && guideReady && (!catalogExpanded || isControlledBotHost(newAssistantRuntime.host))"
+          class="flex flex-wrap items-center gap-x-2 pb-2 text-[12px] text-muted-foreground" role="status">
+          <span v-if="!catalogExpanded">下次搭建将使用 <strong class="font-medium text-foreground [overflow-wrap:anywhere]">{{ guideRuntimeLabel }}</strong></span>
           <span v-if="isControlledBotHost(newAssistantRuntime.host)">搭建消息及盘点到的工作台配置会发送至所选服务；更换接收方请开启新搭建。</span>
         </div>
 
@@ -704,13 +793,18 @@ function sourceLabel(source: string | null): string {
                 text="内置覆盖 yss-cli 全 7 类工程 Profile（含 maintain 运维及多角色协作频道）。未绑定工程时自动提供 CLI Bundle 只读技能与典型案例。"
                 label="查看场景模板库说明"
               />
+              <span v-if="guideReady" role="status" class="inline-flex items-center gap-1 text-[11px] text-muted-foreground [overflow-wrap:anywhere]"
+                title="搭建对话和新助手使用此模型，复用成员保留各自设置">
+                <CheckCircle2 :size="13" class="shrink-0 text-emerald-600" aria-hidden="true" />
+                新助手 · {{ guideRuntimeLabel }}
+              </span>
               <Badge
                 v-if="activeCatalog?.cliBundleReady"
                 variant="secondary"
                 class="h-5 gap-1 px-1.5 text-[11px] font-normal"
               >
                 <ShieldCheck :size="11" class="text-primary" aria-hidden="true" />
-                <span>7 Profile · {{ totalBundleSkillsCount }} 随包技能</span>
+                <span>{{ totalBundleSkillsCount }} 项随包技能</span>
               </Badge>
               <Badge
                 v-else-if="isFallbackCatalog"
@@ -785,24 +879,40 @@ function sourceLabel(source: string | null): string {
             <div class="setup-catalog-pane">
               <div class="setup-catalog-toolbar">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div class="flex flex-wrap items-center gap-1" role="tablist" aria-label="场景分类">
+                  <div class="flex flex-wrap items-center gap-1" role="group" aria-label="场景分类">
                     <Button
                       v-for="tab in categoryTabs"
                       :key="tab.id"
                       type="button"
-                      role="tab"
-                      :aria-selected="activeCategory === tab.id"
+                      :data-category="tab.id"
+                      :aria-pressed="tab.id === 'channel' ? undefined : activeCategory === tab.id"
                       size="xs"
                       :variant="activeCategory === tab.id ? 'default' : 'ghost'"
                       @click="tab.id === 'channel' ? configureChannel() : activeCategory = tab.id"
                     >
                       <span>{{ tab.label }}</span>
-                      <span class="ms-0.5 text-[10px] opacity-75 tabular-nums">{{ tab.count }}</span>
+                      <span class="category-count ms-0.5 text-[10px] opacity-75 tabular-nums">{{ tab.count }}</span>
                     </Button>
                   </div>
 
                   <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
-                    <span>模板 {{ filteredScenarios.length }}/{{ activeCatalog.scenarios.length }}</span>
+                    <Button
+                      v-if="activeCatalog.cliProfiles.length"
+                      type="button"
+                      size="xs"
+                      :variant="activeProfileFilter === 'all' ? 'outline' : 'secondary'"
+                      :aria-expanded="showProfiles"
+                      :aria-label="activeProfileFilter === 'all' ? '角色筛选' : '角色筛选 · ' + activeProfileFilter"
+                      title="角色筛选"
+                      :aria-controls="`${panelId}-profiles`"
+                      @click="showProfiles = !showProfiles"
+                    >
+                      <SlidersHorizontal :size="13" aria-hidden="true" />
+                      <span class="filter-label">角色筛选</span>
+                      <span v-if="activeProfileFilter !== 'all'">{{ activeProfileFilter }}</span>
+                      <ChevronDown :size="12" :class="{ 'rotate-180': showProfiles }" aria-hidden="true" />
+                    </Button>
+                    <span v-if="hasActiveScenarioFilters">{{ filteredScenarios.length }}/{{ activeCatalog.scenarios.length }}</span>
                     <button
                       v-if="hasActiveScenarioFilters"
                       type="button"
@@ -814,18 +924,16 @@ function sourceLabel(source: string | null): string {
                   </div>
                 </div>
 
-                <div v-if="activeCatalog.cliProfiles.length" class="mt-2 flex flex-wrap items-center gap-1">
-                  <span class="inline-flex items-center gap-1 text-[11px] text-muted-foreground me-0.5">
-                    <SlidersHorizontal :size="11" aria-hidden="true" />
-                    <HelpTip text="按 CLI Profile 能力筛选单助手或相关协作频道" label="Profile 筛选说明" />
-                  </span>
+                <div v-show="showProfiles" :id="`${panelId}-profiles`" class="mt-2 flex flex-wrap items-center gap-1" role="group" aria-label="角色筛选">
+                  <HelpTip text="按 CLI Profile 能力筛选单助手或相关协作频道" label="Profile 筛选说明" />
                   <button
                     type="button"
                     class="setup-profile-pill"
                     :class="activeProfileFilter === 'all' ? 'setup-profile-pill--active' : ''"
+                    :aria-pressed="activeProfileFilter === 'all'"
                     @click="activeProfileFilter = 'all'"
                   >
-                    all
+                    全部
                   </button>
                   <button
                     v-for="prof in activeCatalog.cliProfiles"
@@ -833,6 +941,7 @@ function sourceLabel(source: string | null): string {
                     type="button"
                     class="setup-profile-pill"
                     :class="activeProfileFilter === prof.id ? 'setup-profile-pill--active' : ''"
+                    :aria-pressed="activeProfileFilter === prof.id"
                     :title="`${prof.label}：${prof.description}${prof.bundleAvailable ? `（默认 ${prof.defaultSkillsCount} / 可选 ${prof.optionalSkillsCount}）` : ''}`"
                     @click="handleProfilePillClick(prof.id)"
                   >
@@ -842,33 +951,29 @@ function sourceLabel(source: string | null): string {
                 </div>
               </div>
 
-              <div v-if="filteredScenarios.length" class="setup-scenario-grid" role="listbox" aria-label="预设场景列表">
+              <div v-if="filteredScenarios.length" class="setup-scenario-grid" role="list" aria-label="预设场景列表">
                 <div
                   v-for="item in filteredScenarios"
                   :data-template="item.id"
                   :key="item.id"
-                  role="option"
-                  tabindex="0"
-                  :aria-selected="selectedScenario?.id === item.id"
+                  role="listitem"
                   class="setup-scenario-card"
                   :class="{ 'setup-scenario-card--selected': selectedScenario?.id === item.id }"
                   :style="{ '--template-tint': item.tint }"
                   @click="selectTemplate(item)"
-                  @keydown.enter.self.prevent="selectTemplate(item)"
-                  @keydown.space.self.prevent="selectTemplate(item)"
                 >
                   <div class="flex items-start gap-2.5 min-w-0">
                     <WorkbenchRailIcon :name="item.icon" class="setup-scenario-icon" />
                     <div class="min-w-0 flex-1 space-y-0.5">
                       <div class="flex items-center gap-1 min-w-0">
-                        <span class="truncate text-xs font-semibold text-foreground">{{ item.name }}</span>
-                        <Badge variant="outline" class="h-4 shrink-0 px-1 text-[10px] font-normal">
-                          {{ item.kind === 'channel' ? '频道' : item.id === coordinatorScenarioId ? '协调' : item.cliProfile }}
-                        </Badge>
+                        <button type="button" class="setup-card-title truncate text-xs font-semibold text-foreground"
+                          :aria-pressed="item.kind === 'assistant' ? selectedScenario?.id === item.id : undefined">
+                          {{ item.name }}
+                        </button>
                         <Badge v-if="item.nameConflict" variant="secondary" class="h-4 shrink-0 px-1 text-[10px] font-normal">
                           重名
                         </Badge>
-                        <span class="shrink-0" @click.stop>
+                        <span class="setup-card-action shrink-0" @click.stop>
                           <HelpTip
                             mode="popover"
                             :title="item.name"
@@ -900,8 +1005,16 @@ function sourceLabel(source: string | null): string {
                       <span
                         v-else-if="item.reusePlan" class="inline-flex items-center gap-1"
                       >
-                        <Users :size="11" aria-hidden="true" />
-                        <span>{{ item.reusePlan.members.length }} 人 · 含协调员</span>
+                        <span class="setup-faces" title="含频道协调员">
+                          <BotAvatar
+                            v-for="member in item.reusePlan.members"
+                            :key="member.roleScenarioId"
+                            :avatar="member.matchedAssistants.find(a => a.id === member.selectedAssistantId)?.avatar"
+                            :identity="member.selectedAssistantId ?? member.roleScenarioId"
+                            :size="18"
+                          />
+                        </span>
+                        <span>{{ item.reusePlan.members.length }} 人</span>
                       </span>
                       <span v-if="item.examples.length" class="inline-flex items-center gap-1" :title="`${item.examples.length} 个起步案例`">
                         <BookOpen :size="11" aria-hidden="true" />
@@ -912,11 +1025,13 @@ function sourceLabel(source: string | null): string {
                       type="button"
                       size="xs"
                       :variant="selectedScenario?.id === item.id ? 'outline' : 'secondary'"
+                      :class="{ 'setup-card-action': item.kind === 'assistant' && instantiatingId !== item.id }"
+                      :aria-label="(item.kind === 'channel' ? '配置频道 ' : '一键创建 ') + item.name"
                       :disabled="item.kind === 'channel' ? !!instantiatingId : cannotInstantiate"
                       :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
                       @click.stop="selectTemplate(item, true)"
                     >
-                      {{ item.kind === 'channel' ? '配置并创建' : instantiatingId === item.id ? '创建中…' : '一键创建' }}
+                      {{ item.kind === 'channel' ? '配置频道' : instantiatingId === item.id ? '创建中…' : '一键创建' }}
                     </Button>
                   </div>
                 </div>
@@ -937,8 +1052,11 @@ function sourceLabel(source: string | null): string {
               :style="{ '--template-tint': selectedScenario.tint }"
               :aria-label="`${selectedScenario.name} 详情与案例`"
             >
-              <div class="setup-scenario-detail-inner">
+              <div :key="selectedScenario.id" class="setup-scenario-detail-inner">
                 <div class="setup-scenario-detail-header">
+                  <button type="button" class="setup-detail-back" @click="focusTemplate(selectedScenario.id)">
+                    <ArrowLeft :size="14" aria-hidden="true" />返回模板列表
+                  </button>
                   <div class="flex items-start justify-between gap-2">
                     <div class="flex items-start gap-2.5 min-w-0">
                       <WorkbenchRailIcon :name="selectedScenario.icon" class="setup-scenario-icon setup-scenario-icon--lg" />
@@ -963,9 +1081,9 @@ function sourceLabel(source: string | null): string {
                         </p>
                       </div>
                     </div>
-                    <Badge variant="secondary" class="shrink-0 h-5 gap-1 px-1.5 text-[10px] font-normal" title="创建后默认仅只读，绝不自动运行模型">
+                    <Badge variant="secondary" class="shrink-0 h-5 gap-1 px-1.5 text-[10px] font-normal" title="创建后默认只读，不自动运行模型">
                       <ShieldCheck :size="10" aria-hidden="true" />
-                      <span>仅只读</span>
+                      <span>只读</span>
                     </Badge>
                   </div>
                 </div>
@@ -978,31 +1096,44 @@ function sourceLabel(source: string | null): string {
                   <div v-else class="setup-detail-section">
                     <div class="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
                       <Wrench :size="11" aria-hidden="true" />
-                      <span>初始技能 ({{ selectedScenario.skills.length }})</span>
+                      <span>初始技能</span>
                       <HelpTip
                         :text="`${selectedScenario.cliProfile} Profile 随包共 ${selectedScenario.profileTotalSkills} 项技能；只使用下列已核对的来源。未指定项保留在组合中，等待选择。`"
                         label="查看技能来源与预算说明"
                       />
                     </div>
-                    <div class="flex flex-wrap gap-1.5">
+                    <details v-if="selectedScenario.skills.length" class="setup-skills" :open="skillCounts.missing > 0">
+                      <summary>
+                        <span class="skill-meter" aria-hidden="true">
+                          <span v-for="sk in selectedScenario.skills" :key="sk.name"
+                            :class="{ missing: !sk.available, manual: sk.available && sk.manualOnly }" />
+                        </span>
+                        <span>{{ skillCounts.auto }} 自动</span>
+                        <span v-if="skillCounts.manual">{{ skillCounts.manual }} 手动</span>
+                        <strong v-if="skillCounts.missing" class="text-amber-700 dark:text-amber-300">{{ skillCounts.missing }} 待指定</strong>
+                        <ChevronDown :size="14" aria-hidden="true" />
+                      </summary>
                       <div
                         v-for="sk in selectedScenario.skills"
                         :key="sk.name"
-                        class="setup-skill-chip"
-                        :class="sk.available ? '' : 'opacity-55'"
+                        class="setup-skill-row"
                         :title="sourceLabel(sk.source)"
                       >
-                        <FolderCheck v-if="sk.source && !sk.source.startsWith('CLI Bundle')" :size="11" class="shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                        <Package v-else :size="11" class="shrink-0 text-primary" aria-hidden="true" />
-                        <span class="font-medium text-foreground">{{ sk.name }}</span>
-                        <span>{{ sk.available ? (sk.manualOnly ? '仅手动' : '自动') + ' · ' + sk.fingerprint?.slice(0,8) : '待指定' }}</span>
+                        <AlertCircle v-if="!sk.available" :size="13" class="text-amber-600" aria-hidden="true" />
+                        <FolderCheck v-else-if="sk.source && !sk.source.startsWith('CLI Bundle')" :size="13" class="text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                        <Package v-else :size="13" class="text-primary" aria-hidden="true" />
+                        <span class="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{{ sk.name }}</span>
+                        <span>{{ !sk.available ? '待指定' : sk.manualOnly ? '仅手动' : '自动' }}</span>
                         <HelpTip
-                          v-if="sk.description"
-                          :text="`${sk.description}${sk.hasExample ? '（含官方 example）' : ''} — ${sourceLabel(sk.source)}`"
-                          :label="`查看 ${sk.name} 说明`"
+                          mode="popover"
+                          :title="sk.name"
+                          :text="sk.description + (sk.hasExample ? '（含官方示例）' : '')"
+                          :meta="sourceLabel(sk.source) + (sk.fingerprint ? ' · 指纹 ' + sk.fingerprint.slice(0, 8) : '')"
+                          :label="`查看 ${sk.name} 说明与来源`"
                         />
                       </div>
-                    </div>
+                    </details>
+                    <span v-else class="text-xs text-muted-foreground">无初始技能</span>
                   </div>
 
                   <!-- Mini Inline Rename Input -->
@@ -1045,7 +1176,7 @@ function sourceLabel(source: string | null): string {
                       >
                         <div class="min-w-0 flex-1 space-y-0.5">
                           <div class="truncate text-[11px] font-medium text-foreground">{{ ex.title }}</div>
-                          <div class="line-clamp-2 text-[11px] leading-snug text-muted-foreground">{{ ex.prompt }}</div>
+                          <div class="line-clamp-1 text-[11px] leading-snug text-muted-foreground">{{ ex.prompt }}</div>
                         </div>
                         <div class="flex shrink-0 items-center gap-0.5">
                           <HelpTip
@@ -1169,19 +1300,22 @@ function sourceLabel(source: string | null): string {
     </div>
 
     <footer :aria-busy="loading" class="border-t border-border/80 bg-background/70 px-4 py-3">
+      <div v-if="draftSaveFailed" role="alert" class="mb-1 flex items-center gap-2 text-xs text-destructive">
+        <AlertCircle :size="14" aria-hidden="true" />草稿未保存
+        <Button variant="outline" size="xs" :disabled="busy || isRunning" @click="handleDraftBlur">重试保存</Button>
+      </div>
       <div class="w-full">
-        <InputGroup class="bot-input">
+        <InputGroup class="bot-input" :class="{ 'setup-composer-compact': !draft && !isRunning }">
           <InputGroupTextarea
             ref="composer"
             v-model="draft"
-            rows="2"
-            maxlength="16000"
+            :rows="draft ? 2 : 1"
+            :maxlength="draftLimit"
             :disabled="!view || isRunning || busy"
             aria-label="搭建需求"
-            placeholder="描述想搭建或调整的助手、频道、分工，或从上方场景库填入案例定制…"
+            placeholder="描述需求，或从场景库填入案例…"
             @blur="handleDraftBlur"
-            @keydown.meta.enter.prevent="handleSend"
-            @keydown.ctrl.enter.prevent="handleSend"
+            @keydown="handleComposerKey"
           />
           <InputGroupAddon align="block-end" class="bot-composer-tools">
             <div class="bot-composer-options text-[11px] text-muted-foreground">
@@ -1216,10 +1350,63 @@ function sourceLabel(source: string | null): string {
         </InputGroup>
       </div>
     </footer>
+    <Dialog :open="!!confirmation" @update:open="open => { if (!open) confirmation = null }">
+      <DialogContent class="sm:max-w-md" @close-auto-focus.prevent="restoreDialogFocus">
+        <template v-if="confirmation?.mode === 'fill'">
+          <DialogHeader>
+            <DialogTitle>已有未发送的草稿</DialogTitle>
+            <DialogDescription>
+              {{ combinedDraft.length > draftLimit ? '追加后将超过 16000 字，请先精简草稿或选择替换。' : '可以追加到草稿末尾，或替换原有内容。填入后不会自动发送。' }}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" @click="confirmation = null">取消</Button>
+            <Button variant="outline" :disabled="busy || isRunning" @click="applyDraft(confirmation.text)">替换草稿</Button>
+            <Button :disabled="busy || isRunning || combinedDraft.length > draftLimit" @click="applyDraft(combinedDraft)">追加到末尾</Button>
+          </DialogFooter>
+        </template>
+        <template v-else-if="confirmation">
+          <DialogHeader>
+            <DialogTitle>{{ confirmation.mode === 'new' ? '开启新搭建？' : '清空搭建记录？' }}</DialogTitle>
+            <DialogDescription>当前搭建记录和草稿会被清空，未应用的提案会作废。已创建的助手和频道会保留。</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" @click="confirmation = null">取消</Button>
+            <Button variant="destructive" :disabled="busy || isRunning || !!instantiatingId" @click="handleReset(confirmation.mode)">
+              {{ confirmation.mode === 'new' ? '开启新搭建' : '清空记录' }}
+            </Button>
+          </DialogFooter>
+        </template>
+      </DialogContent>
+    </Dialog>
   </section>
 </template>
 
 <style scoped>
+.setup-scroll { container-type: size; }
+
+@media (max-width: 640px) {
+  .setup-actions { width: 100%; }
+  .setup-runtime { order: 1; width: 100%; }
+}
+
+.setup-composer-compact:not(:focus-within) {
+  flex-direction: row;
+  min-height: 40px;
+}
+.setup-composer-compact:not(:focus-within) textarea {
+  min-width: 0;
+  min-height: 38px;
+  padding: 8px 12px;
+}
+.setup-composer-compact:not(:focus-within) .bot-composer-tools {
+  width: auto;
+  padding: 4px;
+  border: none;
+  background: transparent;
+}
+.setup-composer-compact:not(:focus-within) .bot-composer-options { display: none; }
+
 .setup-scenario-workspace {
   --setup-border: var(--bot-divider, var(--yss-colors-border, #e2e4e8));
   --setup-border-soft: var(--border, var(--yss-colors-border, #e6e8ec));
@@ -1357,8 +1544,10 @@ function sourceLabel(source: string | null): string {
   transform: translateY(-1px);
 }
 
-.setup-scenario-card:focus-visible {
-  outline: none;
+@media not (forced-colors: active) {
+  .setup-card-title:focus-visible { outline: none; }
+}
+.setup-scenario-card:has(.setup-card-title:focus-visible) {
   border-color: var(--setup-accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--setup-accent) 26%, transparent);
 }
@@ -1382,16 +1571,41 @@ function sourceLabel(source: string | null): string {
 }
 
 .setup-scenario-card-foot {
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid color-mix(in srgb, var(--setup-border-soft) 75%, transparent);
+  margin-top: 6px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
-@container (min-width: 610px) {
+.setup-faces { display: inline-flex; }
+.setup-faces > * + * {
+  margin-inline-start: -4px;
+  outline: 1px solid var(--setup-surface-card);
+}
+
+@container (780px <= width < 990px) {
+  .setup-catalog-toolbar .category-count, .setup-catalog-toolbar .filter-label { display: none; }
+}
+
+@container (780px <= width < 1120px) {
+  .setup-faces > * + * { margin-inline-start: -7px; }
+  .setup-scenario-card-foot { gap: 4px; }
+}
+
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .setup-scenario-card:not(:hover):not(:focus-within) .setup-card-action {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+@container (min-width: 1260px) {
+  .setup-scenario-card-foot { padding-inline-start: 36px; }
+}
+
+@container (min-width: 1020px) {
   .setup-scenario-card[data-template="channel-coordinator"] {
     grid-column: 1 / -1;
     flex-direction: row;
@@ -1420,6 +1634,15 @@ function sourceLabel(source: string | null): string {
   min-width: 0;
   border-top: 1px solid var(--setup-border);
   background: var(--setup-surface-detail);
+}
+
+.setup-detail-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 10px;
+  color: var(--setup-ink-muted);
+  font-size: 12px;
 }
 
 .setup-scenario-detail-inner {
@@ -1456,19 +1679,21 @@ function sourceLabel(source: string | null): string {
   border-top: 1px solid color-mix(in srgb, var(--setup-border-soft) 80%, transparent);
 }
 
-.setup-skill-chip {
-  display: inline-flex;
+.setup-skills summary, .setup-skill-row {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 7px;
-  border-radius: 6px;
-  border: 1px solid var(--setup-border-soft);
-  background: var(--setup-surface-canvas);
-  font-size: 11px;
-  line-height: 1.3;
+  gap: 7px;
+  padding-block: 5px;
+  font-size: 12px;
 }
-
-
+.setup-skills summary { cursor: pointer; list-style: none; }
+.setup-skills summary::-webkit-details-marker { display: none; }
+.setup-skills[open] summary svg { transform: rotate(180deg); }
+.setup-skill-row { border-top: 1px solid var(--setup-border-soft); }
+.skill-meter { display: flex; gap: 3px; flex: 1; }
+.skill-meter span { height: 6px; flex: 1; border-radius: 3px; background: #33947c; }
+.skill-meter .manual { background: #7894df; }
+.skill-meter .missing { background: #d98931; }
 
 .setup-example-row {
   display: flex;
@@ -1504,9 +1729,11 @@ function sourceLabel(source: string | null): string {
   }
 }
 
-@container (min-width: 860px) {
+@container (min-width: 780px) {
+  .setup-detail-back { display: none; }
+
   .setup-scenario-split {
-    grid-template-columns: minmax(0, 1fr) 368px;
+    grid-template-columns: minmax(0, 1fr) clamp(312px, 33cqi, 420px);
   }
 
   .setup-scenario-detail {
@@ -1518,7 +1745,9 @@ function sourceLabel(source: string | null): string {
   .setup-scenario-detail-inner {
     position: sticky;
     top: 0;
-    max-height: calc(100vh - 12rem);
+    height: 100%;
+    /* Keep actions visible as the composer or the toolbar grows. */
+    max-height: max(280px, calc(100cqh - 6rem));
   }
 
   .setup-scenario-detail-body {
@@ -1526,11 +1755,7 @@ function sourceLabel(source: string | null): string {
   }
 }
 
-@container (min-width: 1160px) {
-  .setup-scenario-split {
-    grid-template-columns: minmax(0, 1fr) 420px;
-  }
-
+@container (min-width: 1020px) {
   .setup-scenario-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
