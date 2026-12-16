@@ -1,22 +1,51 @@
+export const HOME_FILE_ACTIONS = ['select', 'list', 'read', 'search', 'edit', 'write'] as const
+export const HOME_ACTIONS = [...HOME_FILE_ACTIONS, 'run', 'stop', 'spec_list', 'spec_request'] as const
+
+type HomeMode = { host?: string, readOnly?: boolean, filesOnly?: boolean }
+
+export function homeActions({ readOnly, filesOnly }: HomeMode) {
+  const actions = filesOnly ? HOME_FILE_ACTIONS : HOME_ACTIONS
+  return actions.filter(action => !readOnly || !['edit', 'write', 'run'].includes(action))
+}
+
+export function homeActionHint(mode: HomeMode) {
+  return '可用 action：' + homeActions(mode).join('、') + '。列目录用 list，查文件内容用 search 并提供 query，读全文用 read。'
+}
+
+export function homeWorkspaceDefinition(mode: HomeMode) {
+  const path = mode.host === 'mcode' ? 'projectPath' : 'path'
+  const description = [
+    '访问本轮关联工程。project 传地图中的成员标识，' + path + ' 传工程内相对路径。每轮先 select 核对目标规则和检出。',
+    homeActionHint(mode),
+    'search 在指定目录或文件内按区分大小写的单行字面量查找，省略路径从工程根开始。每文件最多 3 行，总计最多 40 行。结果不完整时缩小范围。',
+    mode.readOnly ? '' : '编辑前 read 目标原文。edit 用唯一的 oldText 和 newText，write 用 content。',
+    mode.filesOnly ? '' : 'spec_list 查询工作台未关闭 Spec，spec_request 使用返回的 specId。这两项可省略 project。已移除成员会询问恢复。',
+    mode.filesOnly || mode.readOnly ? '' : 'run 用 argv 参数数组，background 为 true 时后台运行，stop 停止该成员的服务。',
+  ].filter(Boolean).join('')
+  return {
+    name: 'home_workspace', description,
+    inputSchema: {
+      type: 'object', required: mode.filesOnly ? ['action', 'project'] : ['action'], additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: homeActions(mode) },
+        project: { type: 'string', minLength: 1, maxLength: 128 },
+        [path]: { type: 'string', maxLength: 4096 },
+        query: { type: 'string', maxLength: 256, description: mode.filesOnly ? 'search 必填的非空关键词' : 'search 必填的非空关键词，或 spec_list 的筛选词' },
+        ...(mode.readOnly ? {} : { oldText: { type: 'string' }, newText: { type: 'string' }, content: { type: 'string' } }),
+        ...(mode.filesOnly ? {} : { specId: { type: 'string' }, offset: { type: 'integer', minimum: 0, maximum: 20000 } }),
+        ...(mode.filesOnly || mode.readOnly ? {} : { argv: { type: 'array', items: { type: 'string' } }, background: { type: 'boolean' } }),
+      },
+    },
+  }
+}
+
 export function fileToolDefinitions(options: {
   host?: string; readOnly?: boolean; excerpts: boolean; workspaceFiles: boolean
 }, allowFileTools: boolean) {
   const projectPath = options.host === 'mcode' ? 'projectPath' : 'path'
   const projectDir = options.host === 'mcode' ? 'projectDir' : 'dir'
   const tools: Array<Record<string, unknown>> = []
-  if (options.workspaceFiles) {
-    tools.push({
-      name: 'home_workspace',
-      description: '访问本轮关联工程。先用 select 查看目标规则，project 传目标标识，路径参数传该目标内的相对路径。edit 使用 oldText 和 newText，write 使用 content。',
-      inputSchema: { type: 'object', required: ['action', 'project'], additionalProperties: false,
-        properties: {
-          action: { type: 'string', enum: ['select', 'list', 'read', ...(options.readOnly ? [] : ['edit', 'write'])] },
-          project: { type: 'string' }, [projectPath]: { type: 'string' }, content: { type: 'string' },
-          oldText: { type: 'string' }, newText: { type: 'string' },
-        },
-      },
-    })
-  }
+  if (options.workspaceFiles) tools.push(homeWorkspaceDefinition({ ...options, filesOnly: true }))
   if (allowFileTools) {
     tools.push(
       {

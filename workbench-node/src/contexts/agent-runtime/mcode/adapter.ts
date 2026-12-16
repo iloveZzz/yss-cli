@@ -169,7 +169,7 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
       let size: number | null = null
       let hostCompacted = false
       const itemId = 'msg-' + req.runId
-      const toolEvent = acpToolEvents('mcp__yss__', editServer?.retrievalKey)
+      const toolEvent = acpToolEvents('mcp__yss__', editServer?.retrievalKey, editServer?.readOnly)
       const emit = (kind: string, payload: Record<string, unknown>) => {
         events = events.then(async () => {
           if (evidenceError) return

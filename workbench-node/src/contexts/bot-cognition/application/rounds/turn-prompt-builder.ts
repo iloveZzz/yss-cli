@@ -395,7 +395,9 @@ export function assembleTurnPromptAndSession(
   const homePrompt = useHome
     ? [
         '本轮使用个人关联工程。通过 ' + registry.resolveToolName(host, 'home_workspace') +
-          ' 访问文件。project 使用下列目标标识，路径参数按工具定义传入目标内相对路径。先 select 读取目标规则，再 list、read、edit 或 write。手动添加目录仅提供文件操作。',
+          ' 访问文件。project 使用下列目标标识，路径参数按工具定义传入目标内相对路径。每轮先 select 核对目标规则和检出，上一轮的 select 不算本轮核验。手动添加目录仅提供文件操作。',
+        '列目录用 list，查文件内容用 search（query 为非空单行关键词），按需 read 命中文件。搜索结果仅为片段，注意 skipped 和 truncated，不能据此断言全量覆盖。',
+        ...(accessMode === 'readOnly' ? [] : ['编辑前须已收到本轮目标规则，并 read 最新原文。edit 的 oldText 必须唯一，连续编辑以最新结果为准，匹配失败先重新读取。']),
         ...(input.filesOnly ? ['关联工程工具仅执行上述文件动作，不支持终端或 Spec 实时查询。绑定工程的受控 Git 操作按本轮工具清单执行。'] : [
         '用户询问未关闭 Spec 时调用 spec_list，分页覆盖所需清单，按需用 spec_request 读取当前答复。需要时附上工具返回的工作台规格链接。不要用 Markdown 状态代替工作台数据。',
         '遇到多个工作树或已移除成员，home_workspace 会在当前轮次获取用户选择。用户取消时继续独立部分。',

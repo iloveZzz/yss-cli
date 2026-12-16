@@ -1,3 +1,5 @@
+import { scanManagedContent } from '../../../kernel/security/sanitize.js'
+import { homeActionHint } from './file-tool-definitions.js'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { posix } from 'node:path'
 import { object } from './acp-stdio.js'
@@ -28,10 +30,10 @@ const trustedCodes = new Set([...guidance.keys(), 'tool_failed', 'no_checkout', 
 export function turnFailureHints() {
   const seen = new Map<string, string>()
   return (name: string, args: Record<string, unknown>, code?: string) => {
-    if (!['list_files', 'read', 'edit', 'write', 'read_skill', 'read_project_wiki'].includes(name)) return ''
+    if (!['list_files', 'read', 'edit', 'write', 'read_skill', 'read_project_wiki', 'home_workspace'].includes(name)) return ''
     const path = args.path ?? args.dir ?? args.projectPath ?? args.projectDir ?? args.wikiPath
     const key = createHash('sha256').update(JSON.stringify([name, typeof path === 'string' ? posix.normalize(path) : name === 'list_files' ? '.' : '',
-      args.skillId, args.reference, args.target, args.action, args.query])).digest('hex')
+      args.skillId, args.reference, args.target, args.project, args.action, args.query])).digest('hex')
     if (!code) { seen.delete(key); return '' }
     const hint = guidance.get(code)
     if (!hint) return ''
@@ -49,9 +51,15 @@ function textBlock(value: unknown) {
 
 // Validation frames can include a complete write request after the diagnostic.
 // Only retain the name of the offending parameter.
-export function toolValidationFailure(text: string | undefined) {
+export function toolValidationFailure(text: string | undefined, homeMode?: { readOnly?: boolean, filesOnly?: boolean }) {
   if (!text || !/^(?:Validation failed for tool|Invalid arguments for tool)\b/.test(text)) return
   const field = /^\s*-\s*([a-zA-Z_]\w{0,48}):/m.exec(text.split(/Received arguments:/, 1)[0])?.[1]
+  if (homeMode) {
+    const error = field === 'query' ? 'search 请提供非空单行 query，最多 256 字符。'
+      : field === 'project' ? '请用 project 指定当前 Home 地图中的成员标识。'
+      : 'Home 工具参数' + (field ? ' ' + field + ' ' : '') + '不符合声明。' + homeActionHint(homeMode)
+    return { errorCode: 'invalid_input', error }
+  }
   const error = field === 'digest' || field === 'offset'
     ? '首次读取请省略 digest 和 offset。续读须原样使用上一段返回的 offset 和完整 64 位小写十六进制 SHA-256 digest。'
     : '工具参数' + (field ? ' ' + field + ' ' : '') + '不符合声明，请修正后重试。'
@@ -59,13 +67,13 @@ export function toolValidationFailure(text: string | undefined) {
 }
 
 // Only failed tool frames, never model text or successful file content.
-function acpFailure(update: Record<string, unknown>, controlled: boolean) {
+function acpFailure(update: Record<string, unknown>, controlled: boolean, homeMode?: { readOnly: boolean, filesOnly: boolean }) {
   const raw = object(update.rawOutput)
   const value = raw.error ?? textBlock(raw.content) ?? textBlock(update.content)
   const text = typeof value === 'string' ? value.trim() : ''
   const rule = /^Permission denied for [\w-]+: Blocked: matched (?:global|session|project) deny permission rule for ([\w-]+)\./i.exec(text)
   if (rule) return { errorCode: 'host_permission_denied', error: '宿主策略拒访，命中 ' + rule[1] + ' 拒绝规则。请停止原样重试。' }
-  const validation = toolValidationFailure(text)
+  const validation = toolValidationFailure(text, homeMode)
   if (validation) return validation
   if (controlled && /^(?:MCP error -32000: Connection closed|MCP server disconnected|MCP connection closed)\b/i.test(text)) {
     return { errorCode: 'tool_connection_lost', error: '工作台工具连接中断，请核对上次操作结果。' }
@@ -76,6 +84,19 @@ function acpFailure(update: Record<string, unknown>, controlled: boolean) {
   // Never include the request dump that a host can append after the first line.
   const error = text.slice(prefix?.[0].length ?? 0).split(/\r?\n/, 1)[0]?.slice(0, 220)
   return { errorCode, ...(error ? { error } : {}) }
+}
+
+export function homeSearchSummary(args: Record<string, unknown>) {
+  if (args.action !== 'search') return
+  const label = (value: unknown, limit: number) => {
+    if (typeof value !== 'string') return ''
+    if (value.length > 4096 || !scanManagedContent('home_search', value).clean) return '[已隐藏]'
+    const text = value.replace(/\s+/g, ' ').trim()
+    return text.length > limit ? text.slice(0, limit - 1) + '…' : text
+  }
+  const query = label(args.query, 60)
+  return ['搜索文件', label(args.project, 25), label(args.projectPath ?? args.path, 58) || '.', query && '“' + query + '”']
+    .filter(Boolean).join(' · ')
 }
 
 function target(operation: string, input: unknown) {
@@ -101,8 +122,8 @@ export function createRetrievalKey() {
   }
 }
 
-export function acpToolEvents(prefix: 'mcp__yss__' | 'yss_', retrieval?: ReturnType<typeof createRetrievalKey>) {
-  const calls = new Map<string, { name: string; operation: string; displayPath?: string; retrievalKey?: string }>()
+export function acpToolEvents(prefix: 'mcp__yss__' | 'yss_', retrieval?: ReturnType<typeof createRetrievalKey>, readOnly = false) {
+  const calls = new Map<string, { name: string; operation: string; displayPath?: string; message?: string; retrievalKey?: string }>()
   return (update: Record<string, unknown>) => {
     const id = String(update.toolCallId ?? '')
     const start = update.sessionUpdate === 'tool_call'
@@ -118,6 +139,7 @@ export function acpToolEvents(prefix: 'mcp__yss__' | 'yss_', retrieval?: ReturnT
     if (!call) return
     if (update.status === 'in_progress' || start || terminal) {
       call.displayPath = target(call.operation, update.rawInput) ?? call.displayPath
+      if (call.operation === 'home_workspace') call.message = homeSearchSummary(object(update.rawInput)) ?? call.message
       if (update.rawInput && (!terminal || !call.retrievalKey)) call.retrievalKey = retrieval?.(call.operation, object(update.rawInput))
     }
     if (!start && !terminal) return
@@ -129,6 +151,6 @@ export function acpToolEvents(prefix: 'mcp__yss__' | 'yss_', retrieval?: ReturnT
     const controlled = call.name.startsWith(prefix)
     return { ...call, type: terminal ? 'end' : 'start', id, toolCallId: id,
       source: controlled ? 'workbench' : 'builtin', status: terminal ? update.status : 'running', isError,
-      ...(isError ? acpFailure(update, controlled) : {}) }
+      ...(isError ? acpFailure(update, controlled, call.operation === 'home_workspace' ? { filesOnly: true, readOnly } : undefined) : {}) }
   }
 }

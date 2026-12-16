@@ -1,4 +1,5 @@
-import { fileToolDefinitions } from './file-tool-definitions.js'
+import { listAllowedFiles, resolveWorkspaceTarget, MAX_EDIT_FILE_BYTES } from './workspace-files.js'
+import { fileToolDefinitions, homeActions, homeActionHint, HOME_ACTIONS } from './file-tool-definitions.js'
 import { normalizeMcodeResource } from './mcode-resource.js'
 import { skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { excerptOutput, filePage, resultBudget, type ContextExcerpt } from './context-page.js'
@@ -13,7 +14,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readdirSync,
   readFileSync,
   readSync,
   realpathSync,
@@ -24,15 +24,14 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import { assertNoMemorySecrets, assertNoStructuredSecrets } from '../../../kernel/runtime/memory-security.js'
-import { inside, isProtectedFileName, isRelativeWithinRoot, isRepoFactFile, missing, normalizeRelativePath } from '../../../kernel/paths.js'
+import { isProtectedFileName, isRelativeWithinRoot, isRepoFactFile, missing, normalizeRelativePath } from '../../../kernel/paths.js'
 import { sameSecret, sha256, WorkbenchError } from '../../../protocol.js'
 
 type RetrievalAudit = { toolCallId?: string; retrievalKey?: string }
 
-const MAX_EDIT_FILE_BYTES = 512 * 1024
 const MAX_MCP_BODY_BYTES = 16 * 1024 * 1024
 
 function realpathChecked(path: string): string {
@@ -111,7 +110,7 @@ export interface EditServerOptions {
   onUpdatePlan?: (steps: Array<{ title: string, status: 'pending' | 'inProgress' | 'completed' }>) => Promise<void> | void
   workspaceFilesOnly?: boolean
   onHomeWorkspace?: (args: Record<string, unknown>, signal: AbortSignal) => Promise<{
-    text: string, isError?: boolean, errorCode?: string
+    text: string, memberContext?: string, isError?: boolean, errorCode?: string
   }>
   onRunVerifier?: (input: { verifierId: string, target?: string }) => Promise<{ text: string, isError?: boolean }>
   onInspectBotSetup?: (input: { scope?: 'overview' | 'assistant' | 'channel', id?: string, name?: string }) => Promise<{ text: string, isError?: boolean }>
@@ -191,43 +190,6 @@ export interface EditServerHandle {
 }
 
 export { isProtectedFileName, isRelativeWithinRoot, normalizeRelativePath }
-
-function resolveWorkspaceTarget(realRoot: string, relPath: string): { absPath: string, realParent: string } {
-  const segments = relPath.split('/')
-  let current = realRoot
-  for (let i = 0; i < segments.length; i += 1) {
-    const next = join(current, segments[i])
-    try {
-      const st = lstatSync(next)
-      if (st.isSymbolicLink()) throw new WorkbenchError('UNSAFE_PATH', `禁止经过符号链接访问：${relPath}`)
-      if (i < segments.length - 1 && !st.isDirectory()) {
-        throw new WorkbenchError('UNSAFE_PATH', `父路径不是目录：${relPath}`)
-      }
-      if (i === segments.length - 1 && !st.isFile()) {
-        throw new WorkbenchError('UNSAFE_PATH', `目标不是普通文件：${relPath}`)
-      }
-      current = realpathSync(next)
-      if (!inside(realRoot, current)) {
-        throw new WorkbenchError('UNSAFE_PATH', `路径越出工作区边界：${relPath}`)
-      }
-    } catch (error) {
-      if (!missing(error)) throw error
-      for (let j = i; j < segments.length - 1; j += 1) {
-        current = join(current, segments[j])
-      }
-      const absPath = resolve(realRoot, relPath)
-      if (!inside(realRoot, absPath) || absPath === realRoot) {
-        throw new WorkbenchError('UNSAFE_PATH', `路径越出工作区边界：${relPath}`)
-      }
-      return { absPath, realParent: dirname(absPath) }
-    }
-  }
-  const absPath = resolve(realRoot, relPath)
-  if (!inside(realRoot, absPath) || absPath === realRoot) {
-    throw new WorkbenchError('UNSAFE_PATH', `路径越出工作区边界：${relPath}`)
-  }
-  return { absPath, realParent: dirname(absPath) }
-}
 
 function writeAtomicRegularFile(absPath: string, bytes: Buffer, mode = 0o644): void {
   const dir = dirname(absPath)
@@ -339,47 +301,6 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     if (options.canWritePath) return options.canWritePath(relPath)
     if (options.allowedPath) return options.allowedPath(relPath)
     return true
-  }
-
-  const listAllowedFiles = (subDirRaw: unknown, limit = 200): string[] => {
-    let baseRel = ''
-    if (typeof subDirRaw === 'string' && subDirRaw.trim() && subDirRaw.trim() !== '.') {
-      baseRel = normalizeRelativePath(subDirRaw)
-    }
-    const startDir = baseRel ? resolve(realRoot, baseRel) : realRoot
-    const results: string[] = []
-    const walk = (dir: string, relPrefix: string) => {
-      if (results.length >= limit) return
-      let entries
-      try {
-        entries = readdirSync(dir, { withFileTypes: true })
-      } catch {
-        return
-      }
-      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-      for (const entry of entries) {
-        if (results.length >= limit) break
-        if (entry.isSymbolicLink() || isProtectedFileName(entry.name) || entry.name === 'node_modules') continue
-        const childRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
-        const childAbs = join(dir, entry.name)
-        if (entry.isDirectory()) {
-          walk(childAbs, childRel)
-        } else if (entry.isFile() && allowRead(childRel)) {
-          results.push(childRel)
-        }
-      }
-    }
-    try {
-      const st = lstatSync(startDir)
-      if (st.isSymbolicLink() || !st.isDirectory() || !inside(realRoot, realpathSync(startDir))) {
-        throw new WorkbenchError('UNSAFE_PATH', `目录不在允许范围内：${baseRel || '.'}`)
-      }
-    } catch (error) {
-      if (error instanceof WorkbenchError) throw error
-      throw new WorkbenchError('NOT_FOUND', `目录不存在：${baseRel || '.'}`, 404)
-    }
-    walk(startDir, baseRel)
-    return results
   }
 
   const hint = turnFailureHints()
@@ -562,12 +483,15 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
     if (name === 'home_workspace') {
       if (!options.onHomeWorkspace || !questionSignal) return mcpToolResult('当前会话没有 Home 工作区。', true, 'tool_unavailable')
-      const action = String(args.action)
-      if ((options.workspaceFilesOnly && !['select', 'list', 'read', 'edit', 'write'].includes(action)) ||
-          (options.readOnly && ['edit', 'write', 'run'].includes(action)))
-        return mcpToolResult('当前工作区不支持此操作。', true, 'forbidden')
+      const mode = { filesOnly: options.workspaceFilesOnly, readOnly: options.readOnly }
+      if (!homeActions(mode).some(action => action === args.action)) {
+        const forbidden = HOME_ACTIONS.some(action => action === args.action)
+        return mcpToolResult('当前工作区不支持此操作。' + homeActionHint(mode), true, forbidden ? 'forbidden' : 'invalid_input')
+      }
       const result = await options.onHomeWorkspace(args, questionSignal)
-      return mcpToolResult(result.text, result.isError, result.errorCode)
+      const response = mcpToolResult(result.text, result.isError, result.errorCode)
+      if (result.memberContext) response.content.push({ type: 'text', text: result.memberContext })
+      return response
     }
 
     if (name === 'run_verifier') {
@@ -735,7 +659,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
     if (name === 'list_files') {
       try {
-        const files = listAllowedFiles(args.dir)
+        const { files } = listAllowedFiles(realRoot, args.dir, allowRead)
         return mcpToolResult(files.length ? files.join('\n') : '(无匹配文件)')
       } catch (error) {
         if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {

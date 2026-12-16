@@ -1,5 +1,6 @@
+import { homeWorkspaceDefinition } from '../shared/file-tool-definitions.js'
 import { hostProcess } from '../shared/host-process.js'
-import { toolValidationFailure } from '../shared/tool-diagnostics.js'
+import { homeSearchSummary, toolValidationFailure } from '../shared/tool-diagnostics.js'
 import { piCompactionStatus } from '../shared/compaction.js'
 import { extractPiToolErrorDetail } from './pi-tool-error-detail.js'
 import { skillInteractionToolSchema } from '../../../protocol/bot-skill-interaction.js'
@@ -96,6 +97,8 @@ function summarizePiToolCall(op: string, rawArgs: unknown): { displayPath?: stri
   }
 
   if (op === 'home_workspace') {
+    const search = homeSearchSummary(args)
+    if (search) return { message: search }
     const action = str('action')
     const actionLabel = HOME_WORKSPACE_ACTION_LABELS[action] ?? action
     const project = str('project')
@@ -996,6 +999,7 @@ function buildPiEditExtensionSource(
     ocrTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
   },
 ): string {
+  const home = homeWorkspaceDefinition({ readOnly: options.readOnly, filesOnly: options.workspaceFileTools })
   return `import { Type } from "typebox";
 import { request } from "node:http";
 
@@ -1161,29 +1165,8 @@ export default function yssEditBridge(pi) {
   pi.registerTool({
     name: "home_workspace",
     label: "Home 工程与规格",
-    description: ${options.readOnly
-      ? options.workspaceFileTools
-        ? '"只读访问关联工程。先用 select 选择工程，使用 list 和 read 查阅普通文件。"'
-        : '"只读访问 Home 成员。先用 select 选择工程，使用 list 和 read 查阅普通文件。spec_request 使用 spec_list 返回的 ID。"'
-      : options.workspaceFileTools ? '"访问关联工程，project 传工程标识，path 相对于目标目录。先 select 阅读目标规则，再操作普通文件。"' : '"当前 Home 内选择仓库、读写文件、运行有界本地开发命令，或读取工作台的未关闭 Spec。除 spec_list / spec_request 外，必须传入 project 参数为当前 Home 地图中的成员标识（如 home、web）。首次进入成员先调用 select，读取目标仓 AGENTS.md 和适用技能。已移除成员由工作台在原轮次询问恢复。文件路径以成员根为基准。run 的 argv 是直接参数数组。启动本地开发服务时可用 background: true，stop 停止该成员的服务。spec_request 使用 spec_list 返回的 ID。"'},
-    parameters: Type.Object({
-      action: Type.Union([
-        Type.Literal("select"), Type.Literal("list"), Type.Literal("read")
-        ${options.readOnly ? '' : ', Type.Literal("edit"), Type.Literal("write")'}
-        ${options.workspaceFileTools || options.readOnly ? '' : ', Type.Literal("run")'}
-        ${options.workspaceFileTools ? '' : ', Type.Literal("stop"), Type.Literal("spec_list"), Type.Literal("spec_request")'}
-      ]),
-      project: Type.Optional(Type.String()),
-      path: Type.Optional(Type.String()),
-      ${options.readOnly ? '' : `oldText: Type.Optional(Type.String()),
-      newText: Type.Optional(Type.String()),
-      content: Type.Optional(Type.String()),`}
-      ${options.readOnly || options.workspaceFileTools ? '' : `argv: Type.Optional(Type.Array(Type.String())),
-      background: Type.Optional(Type.Boolean()),`}
-      specId: Type.Optional(Type.String()),
-      offset: Type.Optional(Type.Number()),
-      query: Type.Optional(Type.String()),
-    }),
+    description: ${JSON.stringify(home.description)},
+    parameters: ${JSON.stringify(home.inputSchema)},
     async execute(_id, args, signal) { return callMcp("home_workspace", args, signal, args.action === "select" || args.action === "run"); }
   });` : ''}
   ${options.verifierTools ? `
@@ -1919,7 +1902,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             const durationMs = prev ? Math.max(0, Date.now() - prev.startedAt) : undefined
             const errorMsg = isError ? extractPiToolError(evt.result) : undefined
             const detail = isError ? extractPiToolErrorDetail(evt.result) : {}
-            const validation = isError && !errorCode ? toolValidationFailure(detail.detail ?? errorMsg) : undefined
+            const validation = isError && !errorCode ? toolValidationFailure(detail.detail ?? errorMsg,
+              op === 'home_workspace' ? { readOnly: options.editServer?.readOnly, filesOnly: options.editServer?.workspaceFileTools } : undefined) : undefined
             const errorMeta = validation ? {} : detail
             queueEvent('piTool', {
               id: callId,

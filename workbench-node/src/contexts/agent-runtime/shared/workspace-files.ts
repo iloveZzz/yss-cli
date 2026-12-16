@@ -1,0 +1,161 @@
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
+import { inside, isProtectedFileName, missing, normalizeRelativePath } from '../../../kernel/paths.js'
+import { WorkbenchError } from '../../../protocol.js'
+
+export const MAX_EDIT_FILE_BYTES = 512 * 1024
+
+export function resolveWorkspaceTarget(realRoot: string, relPath: string, directory = false): { absPath: string, realParent: string } {
+  const segments = relPath.split('/')
+  let current = realRoot
+  for (let i = 0; i < segments.length; i += 1) {
+    const next = join(current, segments[i])
+    try {
+      const st = lstatSync(next)
+      if (st.isSymbolicLink()) throw new WorkbenchError('UNSAFE_PATH', `禁止经过符号链接访问：${relPath}`)
+      if ((directory || i < segments.length - 1) && !st.isDirectory()) {
+        throw new WorkbenchError('UNSAFE_PATH', `父路径不是目录：${relPath}`)
+      }
+      if (!directory && i === segments.length - 1 && !st.isFile()) {
+        throw new WorkbenchError('UNSAFE_PATH', `目标不是普通文件：${relPath}`)
+      }
+      current = realpathSync(next)
+      if (!inside(realRoot, current)) {
+        throw new WorkbenchError('UNSAFE_PATH', `路径越出工作区边界：${relPath}`)
+      }
+    } catch (error) {
+      if (!missing(error)) throw error
+      for (let j = i; j < segments.length - 1; j += 1) {
+        current = join(current, segments[j])
+      }
+      const absPath = resolve(realRoot, relPath)
+      if (!inside(realRoot, absPath) || absPath === realRoot) {
+        throw new WorkbenchError('UNSAFE_PATH', `路径越出工作区边界：${relPath}`)
+      }
+      return { absPath, realParent: dirname(absPath) }
+    }
+  }
+  const absPath = resolve(realRoot, relPath)
+  if (!inside(realRoot, absPath) || absPath === realRoot) {
+    throw new WorkbenchError('UNSAFE_PATH', `路径越出工作区边界：${relPath}`)
+  }
+  return { absPath, realParent: dirname(absPath) }
+}
+
+type PathFilter = (path: string) => boolean
+
+export function listAllowedFiles(realRoot: string, raw: unknown, allowRead: PathFilter,
+  search?: { mayDescend: PathFilter, signal: AbortSignal }) {
+  const base = typeof raw === 'string' && raw.trim() && raw.trim() !== '.' ? normalizeRelativePath(raw) : ''
+  const files: string[] = []
+  const limit = search ? 500 : 200
+  let skipped = 0
+  let truncated = false
+  let remaining = 12000
+  const walk = (prefix: string) => {
+    search?.signal.throwIfAborted()
+    let entries
+    try {
+      const dir = prefix ? resolveWorkspaceTarget(realRoot, prefix, true).absPath : realRoot
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch (error) {
+      if (prefix === base) {
+        if (error instanceof WorkbenchError) throw error
+        throw new WorkbenchError('NOT_FOUND', `目录不存在或无法读取：${base || '.'}`, 404)
+      }
+      skipped++
+      return
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const entry of entries) {
+      if (truncated || files.length >= limit || (search && --remaining < 0)) {
+        truncated = true
+        break
+      }
+      if (entry.isSymbolicLink() || isProtectedFileName(entry.name) || entry.name === 'node_modules') continue
+      const path = prefix ? prefix + '/' + entry.name : entry.name
+      if (entry.isDirectory()) {
+        if (!search || search.mayDescend(path)) walk(path)
+      } else if (entry.isFile() && allowRead(path)) files.push(path)
+    }
+  }
+  if (search && base) {
+    if (!search.mayDescend(base) || base.split('/').includes('node_modules'))
+      throw new WorkbenchError('FORBIDDEN', '请在本轮允许读取的目录中搜索。', 403)
+    // Validate all components before inspecting a directly specified file.
+    const parent = dirname(base)
+    if (parent !== '.') resolveWorkspaceTarget(realRoot, parent, true)
+    if (lstatSync(join(realRoot, base), { throwIfNoEntry: false })?.isFile()) {
+      if (!allowRead(base)) throw new WorkbenchError('FORBIDDEN', '文件不在允许读取范围内。', 403)
+      return { files: [base], skipped, truncated }
+    }
+  }
+  walk(base)
+  return { files, skipped, truncated }
+}
+
+// A search excerpt is never a full-file read receipt and cannot authorize an edit.
+export async function searchWorkspaceFiles(root: string, path: string | undefined, query: string,
+  allowRead: PathFilter, mayDescend: PathFilter, signal: AbortSignal) {
+  const realRoot = realpathSync(root)
+  const listing = listAllowedFiles(realRoot, path, allowRead, { mayDescend, signal })
+  type Match = { path: string, line: number, excerpt: string }
+  const byRank: Match[][] = [[], [], []]
+  let { skipped, truncated: scanTruncated } = listing
+  let scanned = 0
+  let omittedLines = false
+  let bytesLeft = 16 * 1024 * 1024
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const buffer = Buffer.allocUnsafe(MAX_EDIT_FILE_BYTES)
+  for (const [index, file] of listing.files.entries()) {
+    if (index % 8 === 0) await setImmediate()
+    signal.throwIfAborted()
+    let text: string
+    try {
+      if (normalizeRelativePath(file) !== file || !allowRead(file)) { skipped++; continue }
+      const { absPath } = resolveWorkspaceTarget(realRoot, file)
+      const fd = openSync(absPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      try {
+        const stat = fstatSync(fd)
+        if (!stat.isFile() || stat.size > buffer.length) { skipped++; continue }
+        if (stat.size > bytesLeft) { scanTruncated = true; break }
+        bytesLeft -= stat.size
+        const size = readSync(fd, buffer, 0, stat.size, 0)
+        const bytes = buffer.subarray(0, size)
+        if (size !== stat.size || bytes.includes(0)) { skipped++; continue }
+        text = decoder.decode(bytes)
+      } finally {
+        closeSync(fd)
+      }
+    } catch {
+      skipped++
+      continue
+    }
+    scanned++
+    if (!text.includes(query)) continue
+    let hits = 0
+    for (const [i, line] of text.split(/\r\n?|\n/).entries()) {
+      const at = line.indexOf(query)
+      if (at < 0) continue
+      if (hits === byRank.length) { omittedLines = true; break }
+      const from = Math.max(0, at - 60)
+      const end = at + query.length + 100
+      const excerpt = (from ? '…' : '') + line.slice(from, end).trim() + (end < line.length ? '…' : '')
+      byRank[hits++].push({ path: file, line: i + 1, excerpt })
+    }
+  }
+  // Give each matching file one excerpt before spending the budget on additional lines.
+  const matches: Match[] = []
+  let outputLeft = 12000
+  for (const match of byRank.flat()) {
+    outputLeft -= JSON.stringify(match).length
+    if (matches.length === 40 || outputLeft < 0) { omittedLines = true; break }
+    matches.push(match)
+  }
+  const matchedFiles = byRank[0].length
+  const omittedFiles = matchedFiles - new Set(matches.map(match => match.path)).size
+  return JSON.stringify({ scanned, skipped, matchedFiles, omittedFiles, scanTruncated,
+    truncated: scanTruncated || omittedLines, matches,
+    ...(scanTruncated || omittedLines || skipped ? { hint: '结果不完整。请缩小目录或关键词，按需用 read 读取目标文件。' } : {}) })
+}

@@ -1,3 +1,5 @@
+export { HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint } from './shared/file-tool-definitions.js'
+export { searchWorkspaceFiles } from './shared/workspace-files.js'
 export {
   classifyAgentError,
   isActiveAgentHost,

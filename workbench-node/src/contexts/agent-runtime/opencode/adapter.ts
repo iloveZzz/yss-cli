@@ -157,7 +157,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
       let size: number | null = null
       let hostCompacted = false
       const itemId = 'msg-' + runId
-      const toolEvent = acpToolEvents('yss_', editServer?.retrievalKey)
+      const toolEvent = acpToolEvents('yss_', editServer?.retrievalKey, editServer?.readOnly)
       conn.listen(sessionId, u => {
         const kind = u.sessionUpdate
         const delta = object(u.content).text
