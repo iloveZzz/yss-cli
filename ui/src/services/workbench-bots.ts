@@ -1524,7 +1524,7 @@ export interface AppliedSetupEntity {
 }
 
 export interface BotSetupProposal {
-  scenarioRequest?: { perSeat: boolean }
+  scenarioRequest?: { key?: string; perSeat: boolean }
   id: string
   conversationId: string
   jobId: string
@@ -1910,6 +1910,7 @@ export const getSetupScenarios = (projectId?: string | null, signal?: AbortSigna
 export const instantiateSetupScenario = (
   scenarioId: string,
   body: {
+    setupSessionId?: string
     mode?: 'apply_now' | 'create_proposal'
     skillPreviewDigest?: string
     customName?: string

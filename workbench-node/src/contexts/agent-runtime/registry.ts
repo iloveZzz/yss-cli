@@ -47,6 +47,12 @@ export class AgentRuntimeRegistry {
     this.register(new OpenCodeAdapter())
   }
 
+  channelCapabilities() {
+    return [...this.ports.values()].map(port => ({
+      name: port.displayName, host: port.hostId, capabilities: port.channelCollaboration ?? null,
+    }))
+  }
+
   register(port: AgentExecutionPort): void {
     this.ports.set(port.hostId, port)
   }

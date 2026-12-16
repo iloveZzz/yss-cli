@@ -57,6 +57,8 @@ export async function startRoundEditServer(input: {
   const { ctx, params, privateCwd, readSkillsInTurn, guiBroker, getContextWatermark } = input
   if (params.receiptTransfer) return transferBridge(ctx, params, privateCwd)
   const { jobId, convId, assistantId, controller, diffs, waiters } = params
+  // A receipt must finish before the rules or scope controls can advance the plan.
+  const receiptOnly = !!params.matterId && (params.receivingSummary || params.matterManualSummary)
   const receipts = receiptGuard(params)
   let clarificationNeeded = params.historyGap === true
   let needsFreshApproval = false
@@ -570,8 +572,8 @@ export async function startRoundEditServer(input: {
       })
       ctx.onChanged?.()
     },
-    onAskQuestion: params.automatedMatter || params.delegation ? undefined : askQuestion,
-    onAskStructuredInput: !params.automatedMatter && !params.delegation && ctx.structuredInputs
+    onAskQuestion: params.automatedMatter || params.delegation || receiptOnly ? undefined : askQuestion,
+    onAskStructuredInput: !params.automatedMatter && !params.delegation && !receiptOnly && ctx.structuredInputs
       ? async (req, questionSignal) => {
           if (controller.signal.aborted || ctx.isClosing() || questionSignal.aborted) {
             throw new WorkbenchError('CANCELED', '本轮已停止。', 409)

@@ -22,6 +22,7 @@ import {
 import { createServer } from 'node:net'
 import { materializeInputs, type VerificationInputs } from './verification-inputs.js'
 import { homedir, release, tmpdir } from 'node:os'
+import { canonicalExistingPath, isManagedTrial } from './verifier-paths.js'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
@@ -211,14 +212,6 @@ interface SnapshotEntry {
   size: number
   isSymlink: boolean
   symlinkTarget?: string
-}
-
-function canonicalExistingPath(raw: string): string {
-  try {
-    return realpathSync(raw)
-  } catch {
-    return resolve(raw)
-  }
 }
 
 /** Validate that a declared read-only cache directory is safe and never exposes host credentials or main checkout. */
@@ -418,6 +411,7 @@ function collectSafeRuntimeDirs(executableReal: string, extraDirs: readonly stri
 
 /** Build a macOS deny-default Seatbelt SBPL policy with dual credential isolation and zero outbound network. */
 export function buildVerifierSeatbeltPolicy(params: {
+  managedTrial?: boolean
   worktreeReal: string
   candidateProjectReal?: string
   ephemeralHomeReal: string
@@ -526,7 +520,12 @@ export function buildVerifierSeatbeltPolicy(params: {
     '  (subpath (param "COMMON_GIT_DIR"))',
     '  (subpath (param "HOST_SSH"))',
     '  (subpath (param "HOST_KEYCHAINS"))',
-    '  (subpath (param "HOST_APP_SUPPORT"))',
+    // A desktop trial may itself live in Application Support. Only its already
+    // authorized project subtree is exempt. The Git pointer and main checkout
+    // remain separate hard denies, as do all other application data.
+    params.managedTrial
+      ? '  (require-all (subpath (param "HOST_APP_SUPPORT")) (require-not (subpath (param "WORKTREE"))))'
+      : '  (subpath (param "HOST_APP_SUPPORT"))',
     '  (subpath "/Library/Keychains")',
     '  (subpath (param "HOST_AWS"))',
     '  (subpath (param "HOST_GNUPG"))',
@@ -1029,10 +1028,11 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
   try {
     const worktreeReal = realpathSync(options.candidate.worktree)
     const candidateProjectReal = realpathSync(candidateProjectDir)
+    const managedTrial = isManagedTrial(options.store.directory, worktreeReal, candidateProjectReal)
     const upstream = materializeInputs(runRoot, options.upstream)
     const runtimeToolDirs = collectSafeRuntimeDirs(executableReal, options.extraReadableToolDirs)
     const { policy, defines } = buildVerifierSeatbeltPolicy({
-      worktreeReal,
+      worktreeReal, managedTrial,
       candidateProjectReal,
       ephemeralHomeReal: realpathSync(ephemeralHome),
       ephemeralTmpReal: realpathSync(ephemeralTmp),

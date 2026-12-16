@@ -119,7 +119,7 @@ function addEvidence(
   const supplied = { names: dependsOn, files: command.files ?? [] }
   const gap = coverage(check, supplied)
   if (passed && !gap) retainSources(check, supplied)
-  if (command.files?.some(file => !dependsOn.includes(file.projectId))) reject('取证文件必须属于实际采用的工程。')
+  if (command.files?.some(file => !dependsOn.includes(file.projectId))) reject('请将每个取证文件的 projectId 列入 dependsOn，并在 versions 提供对应工程的实际版本。')
   if (dependsOn.some(name => matter.versions[name] !== versions[name])) {
     conflict('实际取证版本与当前依赖不符，请先核对采用的全部工程版本。')
   }
@@ -152,7 +152,7 @@ function addEvidence(
 function allowScope(matter: MatterRecord, context: MatterContext, scope: MatterScope) {
   const planned = matter.plan?.steps.find(s => s.assistantId === scope.assistantId)
   if (matter.plan?.confirmation === 'required') denied('规则待确认，尚不能申请或批准写入。')
-  if (planned && (planned.projectChanged || planned.projectId !== scope.projectId || planned.remaining || planned.independent)) {
+  if (planned && (planned.projectChanged || planned.projectId !== scope.projectId || planned.remaining || planned.readOnly || planned.independent)) {
     denied('请先核对接手人与工程。只读改派和独立验收不能申请写入。')
   }
   if (matter.proposedGoal || (matter.readOnly && matter.objective !== 'phased')) denied('事项明确限定只读，无法申请修改。')

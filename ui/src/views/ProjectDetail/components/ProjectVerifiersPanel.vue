@@ -202,33 +202,33 @@ onUnmounted(() => abortCtrl?.abort())
 </script>
 
 <template>
-  <section class="panel space-y-4">
+  <section class="panel @container space-y-3 p-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <div>
+      <div class="min-w-0 flex-auto basis-96">
         <h3 class="text-base font-semibold">受控验证器（Scoped Verifier）</h3>
         <p class="text-sm text-muted-foreground">
           仅接受参数化命令（每行一个 argv 参数，不经 Shell 解释）。执行时自动隔离宿主凭据与出站网络，并检测回滚业务源码副作用。
         </p>
       </div>
-      <div class="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" size="sm" :disabled="loading" @click="load(true)">
-          重新探测沙箱能力
-        </Button>
-        <Button type="button" variant="outline" size="sm" :disabled="saving" @click="addRow">
-          新增验证项
-        </Button>
-      </div>
+      <Button type="button" size="sm" :disabled="saving" @click="addRow">
+        新增验证项
+      </Button>
     </div>
 
-    <Alert v-if="capability" :variant="capability.ready ? 'default' : 'destructive'">
-      <AlertDescription class="flex flex-wrap items-center gap-2 text-current">
+    <Alert
+      class="flex-row flex-wrap items-center justify-between gap-2 px-3 py-2"
+      :variant="capability && !capability.ready ? 'destructive' : 'default'"
+    >
+      <AlertDescription v-if="capability" class="flex min-w-0 flex-auto basis-96 flex-wrap items-center gap-2 text-current">
         <Badge :variant="capability.ready ? 'secondary' : 'destructive'">
           {{ capability.ready ? '沙箱隔离已就绪' : 'Fail-Closed 未就绪' }}
         </Badge>
         <span>{{ capability.platform }}/{{ capability.arch }}</span>
-        <span v-if="capability.reason">· {{ capability.reason }}</span>
-        <span v-else>· 支持 macOS Seatbelt 无网络/无凭据验证与原子回滚</span>
+        <span class="text-muted-foreground">{{ capability.reason || '支持 macOS Seatbelt 无网络/无凭据验证与原子回滚' }}</span>
       </AlertDescription>
+      <Button type="button" variant="outline" size="sm" :disabled="loading" @click="load(true)">
+        重新探测沙箱能力
+      </Button>
     </Alert>
 
     <Alert v-if="error" variant="destructive">
@@ -236,12 +236,12 @@ onUnmounted(() => abortCtrl?.abort())
     </Alert>
     <p v-if="notice" class="text-sm text-muted-foreground" role="status">{{ notice }}</p>
 
-    <div v-if="!rows.length && !loading" class="rounded-md border p-4 text-sm text-muted-foreground">
+    <div v-if="!rows.length && !loading" class="text-sm text-muted-foreground">
       当前工程尚未登记受控验证项。签发有界自驱 Mandate 至少需要 1 项启用的受控验证项。
     </div>
 
     <form v-if="rows.length || version > 0" class="space-y-4" @submit.prevent="save">
-      <article v-for="(row, index) in rows" :key="index" class="space-y-3 rounded-md border p-4">
+      <article v-for="(row, index) in rows" :key="index" class="space-y-3 rounded-md border p-3 wrap-anywhere [&_input]:min-w-0 [&_textarea]:min-w-0">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <strong class="text-sm">验证项 #{{ index + 1 }}</strong>
           <div class="flex items-center gap-3">
@@ -251,7 +251,7 @@ onUnmounted(() => abortCtrl?.abort())
             <Button type="button" variant="ghost" size="sm" @click="removeRow(index)">移除</Button>
           </div>
         </div>
-        <div class="grid gap-3 md:grid-cols-3">
+        <div class="grid gap-3 @2xl:grid-cols-3">
           <label class="grid gap-1 text-sm">
             <span>唯一标识（ID）</span>
             <input v-model="row.id" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" class="rounded border bg-background px-2.5 py-1.5" />
@@ -269,7 +269,7 @@ onUnmounted(() => abortCtrl?.abort())
           <span>命令参数向量（每行一个参数，首行为可执行文件）</span>
           <textarea v-model="row.commandText" rows="3" required class="rounded border bg-background px-2.5 py-1.5 font-mono text-xs" />
         </label>
-        <div class="grid gap-3 md:grid-cols-2">
+        <div class="grid gap-3 @3xl:grid-cols-2">
           <label class="grid gap-1 text-sm">
             <span>允许产出的构建产物路径（可选，每行一个相对路径）</span>
             <textarea v-model="row.expectedArtifactPathsText" rows="2" placeholder="例如 target/ 或 dist/" class="rounded border bg-background px-2.5 py-1.5 font-mono text-xs" />
@@ -279,8 +279,8 @@ onUnmounted(() => abortCtrl?.abort())
             <textarea v-model="row.readOnlyCacheDirsText" rows="2" placeholder="例如 /Users/.../.m2/repository" class="rounded border bg-background px-2.5 py-1.5 font-mono text-xs" />
           </label>
         </div>
-        <div class="grid gap-3 md:grid-cols-2">
-          <div class="space-y-2 rounded border p-2.5 text-sm">
+        <div class="grid gap-3 @3xl:grid-cols-2">
+          <div class="@container space-y-2 rounded border p-2.5 text-sm">
             <div class="grid gap-1">
               <span>结构化目标筛选策略（Filter）</span>
               <SingleSelect
@@ -293,7 +293,7 @@ onUnmounted(() => abortCtrl?.abort())
               />
             </div>
             <template v-if="row.filterMode === 'file'">
-              <div class="grid gap-2 sm:grid-cols-2">
+              <div class="grid gap-2 @sm:grid-cols-2">
                 <label class="grid gap-1 text-xs">
                   <span>前缀参数（每行一个，如 --testNamePattern 前导参数）</span>
                   <textarea v-model="row.filterPrefixArgsText" rows="2" class="rounded border bg-background px-2 py-1 font-mono" />
@@ -320,7 +320,7 @@ onUnmounted(() => abortCtrl?.abort())
               </div>
             </template>
             <template v-else-if="row.filterMode === 'pattern'">
-              <div class="grid gap-2 sm:grid-cols-2">
+              <div class="grid gap-2 @sm:grid-cols-2">
                 <label class="grid gap-1 text-xs">
                   <span>筛选参数 Flag（如 -Dtest= 或 -k）</span>
                   <input v-model="row.filterFlag" required maxlength="64" class="rounded border bg-background px-2 py-1 font-mono" />
@@ -339,7 +339,7 @@ onUnmounted(() => abortCtrl?.abort())
         </div>
       </article>
 
-      <div class="flex items-center gap-3">
+      <div class="flex flex-wrap items-center gap-3">
         <Button type="submit" :disabled="saving || loading">
           {{ saving ? '保存中…' : '保存工程受控验证项' }}
         </Button>

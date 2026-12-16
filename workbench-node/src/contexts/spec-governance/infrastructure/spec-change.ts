@@ -7,6 +7,7 @@ import {
   ledgerScopeEvent,
   safeRelativePath,
   MAX_LEDGER_EVENT_BYTES,
+  MAX_PROTOTYPE_INPUTS,
 } from '../domain/spec-ledger-types.js'
 import { expandClauseReferences, type TableRows } from '../domain/spec-clauses-parser.js'
 import { settleLedger, stageLedger } from './ledger-recovery.js'
@@ -49,7 +50,7 @@ const groupInput = z
       .max(500)
       .default([]),
     materials: z
-      .array(z.object({ path: safeRelativePath, inputs: z.array(safeRelativePath).max(500).default([]) }).strict())
+      .array(z.object({ path: safeRelativePath, inputs: z.array(safeRelativePath).max(MAX_PROTOTYPE_INPUTS).default([]) }).strict())
       .max(50)
       .optional(),
   })

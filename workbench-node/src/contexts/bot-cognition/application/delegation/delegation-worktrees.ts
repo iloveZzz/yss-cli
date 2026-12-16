@@ -531,7 +531,7 @@ export class DelegationWorktrees {
         digest: plan.digest, checks, failed: checks.some(r => r.status === 'failed'),
         verified: result.verified && plan.checks.some(c => c.kind === 'automatic') && checks.length === plan.checks.length &&
           checks.every(r => r.status === 'passed' && !!r.evidence),
-      })
+      }, extraChecks.length === 0)
     }
     return { results:result.results, token:result.token }
   }

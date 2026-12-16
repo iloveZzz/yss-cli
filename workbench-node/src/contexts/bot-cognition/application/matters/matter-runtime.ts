@@ -90,8 +90,8 @@ export class ChannelMatterRuntime extends MatterAudience {
     return eligibleHomes(this.ports, ctx.projectId, ctx.projectIds ?? [])
   }
 
-  verifyHome(id: string, projectId?: string | null) {
-    return verifyHome(this.ports, this.service.require(id), projectId)
+  verifyHome(id: string | ChannelMatter, projectId?: string | null) {
+    return verifyHome(this.ports, typeof id === 'string' ? this.service.require(id) : id, projectId)
   }
 
   isEligible(id: string, projectId: string, conversationId?: string) {
@@ -412,7 +412,7 @@ export class ChannelMatterRuntime extends MatterAudience {
     if (!m.projectId || context.channelReadOnly || context.coordinationOnlyIds?.includes(assistantId) || !context.projectIds?.includes(projectId)) return false
     const step = m.plan?.steps.find(s => s.assistantId === assistantId)
     if (m.plan?.confirmation === 'required') return false
-    if (step && (step.projectId !== projectId || step.projectChanged || step.remaining || step.independent ||
+    if (step && (step.projectId !== projectId || step.projectChanged || step.remaining || step.readOnly || step.independent ||
         (step.gated && m.plan?.confirmation !== 'confirmed') || stepState(m,step).includes('等待上游'))) return false
     const linked = !!m.deliveries.length || m.deliveryAmbiguous
     const sameGoal = matchingDeliveries(this.ports.listDeliveries(), instructionText(m.goal), this.readable)
@@ -516,8 +516,8 @@ export class ChannelMatterRuntime extends MatterAudience {
         const starting = phase === 'start' && m.tasks.some(t => t.id === task.id && t.status === 'queued')
         if (state !== '可派发' && !(starting && state === '办理中')) forbidden('暂不能派发。' + state)
         const diagnosis = locating(m, step) || (starting && task.effectivePermission === 'readOnly' &&
-          !step.gated && !m.scopes.some(s => s.status === 'approved' && s.assistantId === id && s.projectId === pid))
-        if (step.independent || diagnosis) return { permission: 'readOnly' }
+          (!step.gated || m.plan?.confirmation === 'confirmed') && !m.scopes.some(s => s.status === 'approved' && s.assistantId === id && s.projectId === pid))
+        if (step.readOnly || step.independent || diagnosis) return { permission: 'readOnly' }
         if (step.write && (task.effectivePermission === 'readOnly' || !pid || !task.attempts.at(-1)?.checkoutIdentity ||
             !this.canWrite(m.id, id, pid, task.attempts.at(-1)!.checkoutIdentity!))) forbidden('该份开发尚未获得当前检出的有效写入许可。')
         if (step.remaining && task.effectivePermission !== 'readOnly' && phase === 'start') forbidden('改派仅限只读核对。')

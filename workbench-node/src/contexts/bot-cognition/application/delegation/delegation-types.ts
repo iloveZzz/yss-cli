@@ -150,7 +150,7 @@ export interface DelegationRuntimePorts {
   matterChecks?: (id: string) => string[]
   onWriteback?: (matterId: string) => void
   onCandidateValidation?: (task: DelegationTaskRecord, validation:
-    NonNullable<import('../../../../protocol/contracts/bot-matter.js').ChannelMatter['tasks'][number]['validation']>) => void
+    NonNullable<import('../../../../protocol/contracts/bot-matter.js').ChannelMatter['tasks'][number]['validation']>, interactive: boolean) => void
   stageWriteback?: (task: DelegationTaskRecord, paths: string[], records: Array<{kind:string;id:string;payload:ModelRow}>,
     validation: import('../../../../protocol/contracts/bot-matter.js').ChannelMatter['tasks'][number]['validation']) => void
   acquireProjectWriteLock: (

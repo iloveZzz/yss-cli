@@ -66,6 +66,21 @@ const rows = computed(() => {
   const clauses = context.value?.clauses ?? []
   return query ? clauses.filter(c => (c.markdown ?? c.title).toLowerCase().includes(query)) : clauses
 })
+const selectedCount = computed(() => {
+  const selected = new Set(chosen.value)
+  return rows.value.filter(row => selected.has(row.id)).length
+})
+const allSelected = computed(() => rows.value.length > 0 && selectedCount.value === rows.value.length)
+function toggleAll() {
+  const selected = new Set(chosen.value)
+  const clear = allSelected.value
+  for (const row of rows.value) {
+    if (clear) selected.delete(row.id)
+    else selected.add(row.id)
+  }
+  chosen.value = [...selected]
+}
+const ready = computed(() => preview.value?.groups.every(group => group.state === 'ready'))
 const display = computed(() => {
   const latest = context.value?.latest
   if (mode.value === 'agent') return sentId.value && receipt.value?.operationId === sentId.value ? receipt.value : undefined
@@ -359,6 +374,22 @@ function nextChange() {
               aria-label="筛选条款"
               placeholder="按编号或内容筛选"
             />
+            <div class="flex items-center justify-between gap-2">
+              <label class="clause-choice">
+                <input
+                  type="checkbox"
+                  :checked="allSelected"
+                  :indeterminate="selectedCount > 0 && !allSelected"
+                  :disabled="busy || !rows.length"
+                  @change="toggleAll"
+                />
+                {{ filter.trim() ? '全选筛选结果' : '全选' }}
+              </label>
+              <span class="muted" aria-live="polite">
+                <template v-if="filter.trim()">匹配 {{ rows.length }} 条 · </template>
+                已选 {{ chosen.length }} / {{ context.clauses.length }} 条
+              </span>
+            </div>
             <div class="clause-list">
               <MarkdownReading
                 v-for="item in rows" :key="item.id" :source="item.markdown ?? item.title"
@@ -405,11 +436,15 @@ function nextChange() {
           <Button v-if="mode === 'agent' && !dispatched" :disabled="busy || !text.trim() || !conversation" @click="send"
             >发送给所选会话</Button
           >
-          <Button v-if="mode === 'manual' && !preview" :disabled="busy || !chosen.length" @click="handle('preview')"
-            >核对 {{ chosen.length }} 条变化</Button
+          <p v-if="mode === 'manual' && chosen.length > 500" role="alert">每次最多核对 500 条，请缩小选择范围。</p>
+          <Button
+            v-if="mode === 'manual' && !ready"
+            :disabled="busy || !chosen.length || chosen.length > 500"
+            @click="handle('preview')"
+            >{{ preview ? '重新核对' : '核对' }} {{ chosen.length }} 条变化</Button
           >
           <Button
-            v-if="mode === 'manual' && preview?.groups.every((g) => g.state === 'ready')"
+            v-if="mode === 'manual' && ready"
             :disabled="busy"
             @click="handle('apply')"
             >采用所选范围</Button

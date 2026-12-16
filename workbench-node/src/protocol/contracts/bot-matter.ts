@@ -136,15 +136,19 @@ const member = z.object({
   projectId: z.string(), project: z.string(), permission: z.string(),
 })
 export const audienceChoice = z.object({
+  home: z.object({ id, mapDigest: id, projectIds: ids }).optional(),
   revision: count, members: z.array(member.pick({ id: true, digest: true })).min(1).max(100),
 })
 export type AudienceChoice = z.infer<typeof audienceChoice>
 export type AudienceMember = z.infer<typeof member>
 export interface AudiencePreview {
+  home?: AudienceChoice['home']
+  homeLabel?: string
+  alternatives?: AudiencePreview[]
   revision: number
   hostId: string
   required: string[]
-  members: (AudienceMember & { approved: boolean; changed: boolean; issue?: string })[]
+  members: (AudienceMember & { approved: boolean; changed: boolean; changes?: string[]; issue?: string })[]
   removed: string[]
   needsConfirmation: boolean
 }
@@ -165,7 +169,7 @@ export const channelMatterSchema = z.object({
     revision: z.int().positive(), confirmation: z.enum(['none','required','confirmed']),
     steps: z.array(z.object({
       key: id, assistantId: id, role: id, projectId: z.string(), pinned: z.boolean(),
-      needs: ids, gated: z.boolean(), write: z.boolean(), independent: z.boolean(),
+      needs: ids, gated: z.boolean(), readOnly: z.boolean().optional(), write: z.boolean(), independent: z.boolean(),
       projectChanged: z.boolean().optional(), excludedEvidence: ids.optional(), priorTasks: ids, replaced: ids, remaining: z.string().optional(),
     })),
   }).optional(),

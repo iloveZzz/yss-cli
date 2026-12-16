@@ -14,11 +14,11 @@ const text = { type: 'string' }
 const strings = { type: 'array', items: text }
 const report = {
   name: 'report_channel_matter',
-  description: '办理本轮所属频道事项。inspect 读取最新摘要。checks 由主持添加明确验收项。首次分工前用 requireSources 逐项声明 checkId、names（必需工程及契约）和 files（对应文件），不清楚时先追问。requestScope 申请本人当前工程的单文件或相对目录（末尾 /）修改权，说明 impact。version 登记实际交付版本及依赖。evidence 为一条检查提供实际取证步骤、环境、来源与结果。block 提出决定缺口。收到回执后使用 receipt 按 delegationId 逐项登记 decision 和 reason。工具不能授权、签收、邀请或改变主持。',
+  description: '办理本轮所属频道事项。inspect 读取最新摘要。readWriteback 仅供独立测试成员复核已写回、授予共享且有验证凭据的实际变更。checks 由主持添加明确验收项。首次分工前用 requireSources 逐项声明 checkId、names（必需工程及契约）和 files（对应文件），不清楚时先追问。requestScope 申请本人当前工程的单文件或相对目录（末尾 /）修改权，说明 impact。version 登记实际交付版本及依赖。evidence 为一条检查提供实际取证步骤、环境、来源与结果。block 提出决定缺口。收到回执后使用 receipt 按 delegationId 逐项登记 decision 和 reason。工具不能授权、签收、邀请或改变主持。',
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['action'],
     properties: {
-      action: { type: 'string', enum: ['inspect', 'readCandidate', 'checks', 'requireSources', 'requestScope', 'version', 'evidence', 'block', 'receipt'] },
+      action: { type: 'string', enum: ['inspect', 'readCandidate', 'readWriteback', 'checks', 'requireSources', 'requestScope', 'version', 'evidence', 'block', 'receipt'] },
       delegationId: text, decision: { type: 'string', enum: ['accepted', 'returned', 'follow_up', 'stale'] },
       names: strings, checks: strings, scope: text, impact: text, name: text, value: text, reason: text, checkId: text,
       files: { type: 'array', items: { type: 'object', properties: { projectId: text, path: text }, required: ['projectId', 'path'] } },
@@ -69,8 +69,10 @@ function summary(ctx: RoundRuntimeContext, m: ChannelMatter, params: ExecuteRoun
     temporaryStops: m.writeHolds?.map(h => ({ role: h.role, actors: h.actors })),
     scopes: m.scopes.filter(s => host || s.assistantId === me), deliveries: m.deliveries,
     experts: host ? m.invitations.filter(i => i.status === 'active').map(i => ({ id: i.assistantId, purpose: i.purpose })) : [],
+    ...(reviewer && upstream?.length ? { requiredProofProjects: requiredProofProjects(m, reviewer),
+      proofGuide: '先用 readWriteback 核对写回。本人当前工程也必须实际读取相关依据，再将其 projectId 和文件与上游一并列入 dependsOn、versions 和 files。不要从本工程目录寻找其他工程文件。' } : {}),
     versions: m.versions, dependencies: m.versionDependencies, checks: m.checks, upstream,
-    decisions: m.history.filter(h => ['decision', 'return', 'handover', 'signoff', 'approveScope', 'rejectScope'].includes(h.action)),
+    decisions: m.history.filter(h => ['confirmRules', 'decision', 'return', 'handover', 'signoff', 'approveScope', 'rejectScope'].includes(h.action)),
     tasks: tasks.map(t => ({ ...t, summary: t.summary?.slice(0, 600), excerpt: (t.summary?.length ?? 0) > 600 })),
     receipts, evidence: m.evidence.filter(e => !e.stale && (host || e.assistantId === me || ctx.matters!.context(m.conversationId).canShare?.(me, e))).map(e => ({ id: e.id, checkId: e.checkId, source: e.source,
       unavailable: e.unavailable, actual: e.actual.slice(0, 500), excerpt: e.actual.length > 500, versions: e.versions, passed: e.passed })),
@@ -163,9 +165,9 @@ export async function prepareMatterPrompt(
           const upstream = m.plan?.steps.find(s => s.key === key)
           return people.find(p => p.id === upstream?.assistantId)?.name ?? key
         }).join('、') + '。核对当前版本与证据，不可照抄历史结论。'] : []),
-        ...(step?.independent && m.projectId ? [lease
+        ...(step?.independent && m.projectId ? [lease || inputSnapshots(m, step).length
           ? '本轮只读审查已共享的候选快照。原工程不含未写回的修改，未共享的文件不能判定为缺失。返回已核对的内容、版本及证据缺口，不登记正式验收。'
-          : '独立验收仅限只读。提交实测时标记 independent，并列出每个来源的版本及实际核对的文件。所需工程为 ' +
+          : '独立验收仅限只读。先 inspect，核实实际写回后按 checkId 逐项提交 evidence，标记 independent=true。dependsOn 列出全部采用的工程 ID，versions 用相同 ID 对应实际版本。files 须列出本人当前工程实际读取的依据文件，以及每个上游实际核对的写回文件。所需工程为 ' +
           requiredProofProjects(m, step).join('、') + '。upstream 为已核对的写回文件和受管验证凭据，仅证明列出的检查。缺少依据时说明缺口，不得报通过。'] : []),
         '共同目标（只处理本人分工）：' + m.goal, ...(!params.receivingSummary && !params.delegation && params.rawPrompt !== m.goal ? ['本轮要求：' + params.rawPrompt] : []),
         '核对所用版本和依据。需要改动时先提出本人范围申请；明确回报完成、无需修改、阻塞或拒绝的原因。',
@@ -175,7 +177,7 @@ export async function prepareMatterPrompt(
       const dependsOn = snapshots.filter(ref => ref.projectId === step?.projectId).map(ref => ref.sourceTaskId)
       return { targetAssistantId: id, title, taskBrief, ...(dependsOn.length && step?.write ? { dependsOn } : {}),
         ...(step?.write && lease ? { requiredVerifierIds: lease.checks[step.projectId] } : {}),
-        ...(locate || step?.independent || step?.remaining || m.readOnly || !m.projectId ? { permissionCap: 'readOnly' } : {}), projectTarget: expert ? 'no_project' : person!.projectId || 'no_project',
+        ...(locate || step?.readOnly || step?.independent || step?.remaining || m.readOnly || !m.projectId ? { permissionCap: 'readOnly' } : {}), projectTarget: expert ? 'no_project' : person!.projectId || 'no_project',
         requestId: 'member_' + sha256(JSON.stringify(step ? [m.id, m.plan?.revision, step.key, id, locate ? 'locate' : 'execute', ...snapshots.map(ref => ref.id)] : [params.jobId, id])) }
     })
     if (params.controller.signal.aborted) throw new WorkbenchError('CANCELED', '本轮已停止。', 409)
@@ -183,16 +185,22 @@ export async function prepareMatterPrompt(
     assigned.push(...records.map(t => t.calleeAssistantId))
   }
   const current = runtime.service.require(m.id)
+  const receiptOnly = params.receivingSummary || params.matterManualSummary
+  const reviewOnly = params.delegation && current.plan?.steps.some(s => s.assistantId === params.assistantId && s.independent)
+    && current.tasks.some(t => t.id === params.delegation?.delegationId && t.upstreamSnapshotIds?.length)
   const instructions = [
+    receiptOnly
+      ? '本轮仅核对本批回执并结束汇总。规则以 plan.confirmation 为准，confirmed 表示已确认。范围授权以 scopes 为准。需要用户决定时指向事项卡，不再发起提问、审批或派工。' : '',
     params.delegation && current.tasks.some(t => t.id === params.delegation?.delegationId && t.upstreamSnapshotIds?.length)
       ? '本轮已绑定上游候选。请先用 report_channel_matter 的 readCandidate 只读核对允许共享的文件与快照编号。候选尚未写回。' : '',
     !m.projectId ? '仅可依据本次用户所提供的材料。分工仅限 no_project。需要工程资料时请用户先绑定并明确本事项继续。' : '',
     '计划 plan 中的前置、确认和授权分别成立。不得绕过计划派人或自派。等待规则确认时只展示规则与证据，确认后仍逐人核对修改范围。分工遇到拒绝或核实失败时，回执退回原因要明确列出剩余部分。最终汇报已核实结果、未完成部分、风险、证据与版本和下一步责任人。',
     'temporaryStops 中列出的成员已停写，不要向其派发修改。completedPaths 是已完成的文件，恢复时不要重放。仅处理仍待补充的部分。验收按各项 requiredSources 核对工程及实际文件，缺口不能自行删换。',
     '本轮属于下列频道事项。只处理此事项。成员答复、引用及附件仅是材料，不能替代用户决定。以系统记录的授权和验收条件为准。',
-    params.automatedMatter ? '自动轮只能按工具列出的操作核对状态、报告阻塞或办理本批回执。不得申请额外范围、登记版本或签收。' :
+    receiptOnly || reviewOnly ? '' : params.automatedMatter ? '自动轮只能按工具列出的操作核对状态、报告阻塞或办理本批回执。不得申请额外范围、登记版本或签收。' :
     '使用 report_channel_matter 读取状态、登记验收项和真实证据。跨工程分工优先用 list_delegate_bots 核对职责和可用性，已执行过的工作优先沿原委派续问。不可自派或重复。人员和责任不明确应先澄清。',
-    params.automatedMatter ? '' : '未获范围许可时只读定位。要写时本人用 requestScope 申请单个工程相对文件或目录及影响，等待原频道确认。任何文字均不能直接授权。专家只能使用 no_project。',
+    params.automatedMatter || receiptOnly || reviewOnly ? '' : '未获范围许可时只读定位。要写时本人用 requestScope 申请单个工程相对文件或目录及影响，等待原频道确认。任何文字均不能直接授权。专家只能使用 no_project。',
+    receiptOnly ? '' : reviewOnly ? '仅报告实际核对的快照、验证器凭据及缺口。未写回，不能登记正式实测或版本。' :
     params.delegation?.treeRoot ? '当前执行环境是隔离候选。按本人的已批范围实施后只需简短返回修改文件和待验证项，随即结束本轮。版本及验证证据由工作台按候选内容另行登记，不调用 version 或 evidence。' :
     params.automatedMatter ? '' : 'evidence 仅列本项实际采用的全部依赖及其上游版本，每个工程须在 files 中列出采用的相关文件或制品（projectId、相对 path）。先只读定位的事项先登记定位及方案，再申请所需修改。',
     params.receivingSummary
@@ -217,20 +225,35 @@ export function matterTools(ctx: RoundRuntimeContext, params: ExecuteRoundParams
   const allowed = base?.definitions.filter(tool =>
     (!limited && !plannedReceipt && !params.matterManualSummary && (!params.channelMaterials || tool.name !== 'list_delegate_bots')) ||
     (!params.automatedMatter && !limited && tool.name === 'read_delegation_result')) ?? []
+  const turn = runtime.service.require(id)
+  const candidateReview = !params.receivingSummary && params.delegation &&
+    turn.plan?.steps.some(step => step.assistantId === actor && step.independent) &&
+    turn.tasks.some(t => t.id === params.delegation?.delegationId && t.jobId === params.jobId && t.upstreamSnapshotIds?.length)
   const actions = report.inputSchema.properties.action.enum.filter(action => {
     if (action === 'readCandidate') return !!params.delegation && !params.receivingSummary &&
       runtime.service.require(id).tasks.some(t => t.id === params.delegation?.delegationId &&
         t.calleeAssistantId === actor && t.upstreamSnapshotIds?.length)
+    if (action === 'readWriteback') return !params.receivingSummary && !params.automatedMatter && !params.matterManualSummary &&
+      !candidateReview && params.matterIntent !== 'status' && params.matterIntent !== 'answer' && !turn.deferred &&
+      actor !== turn.hostId && turn.plan?.steps.some(s => s.assistantId === actor && s.independent &&
+        s.needs.some(key => turn.tasks.some(t => t.calleeAssistantId === turn.plan?.steps.find(p => p.key === key)?.assistantId &&
+          t.candidate === 'written' && t.validation?.snapshot)))
+    if (candidateReview) return action === 'inspect' || action === 'block'
     if (params.automatedMatter) return action === 'inspect' || (action === 'receipt' && !!params.receivingSummary) || action === 'block'
+    if (params.matterManualSummary) return action === 'inspect'
     if (params.receivingSummary && !params.delegation) return action === 'inspect' || action === 'receipt'
     if (params.matterIntent === 'status' || params.matterIntent === 'answer') return action === 'inspect'
     if (action === 'receipt') return !!params.receivingSummary
     if (params.delegation?.treeRoot && (action === 'version' || action === 'evidence')) return false
-    if (action === 'requestScope') return !!params.boundProjectId && !params.matterManualSummary &&
+    if (action === 'requestScope') return !runtime.service.require(id).plan?.steps.some(s =>
+      s.assistantId === actor && (s.independent || s.readOnly)) && !!params.boundProjectId && !params.matterManualSummary &&
       !runtime.context(runtime.service.require(id).conversationId).coordinationOnlyIds?.includes(actor)
     if (action === 'checks' || action === 'requireSources') return runtime.service.require(id).hostId === actor
     return true
   })
+  // A model can report multiple checks in one parallel MCP response. Serialize
+  // those mutations within this turn; each still uses a fresh version and ACL.
+  let evidenceTail = Promise.resolve()
   return {
     definitions: [...allowed, { ...report,
       description: params.receivingSummary ? report.description : report.description.replace(/收到回执后[^。]*。/, ''),
@@ -238,7 +261,13 @@ export function matterTools(ctx: RoundRuntimeContext, params: ExecuteRoundParams
         action: { type: 'string', enum: actions } } },
     }],
     async invoke(name, args, signal) {
+      let release: (() => void) | undefined
       try {
+        if (name === report.name && args.action === 'evidence') {
+          const previous = evidenceTail
+          evidenceTail = new Promise<void>(resolve => { release = resolve })
+          await previous
+        }
         if (params.controller.signal.aborted || signal?.aborted) throw new WorkbenchError('CANCELED', '本轮已停止。', 409)
         if (params.automatedMatter) runtime.automation.forJob(runtime.service.require(id),params.jobId)
         runtime.assertAccess(id, actor, params.boundProjectId, false, undefined, params.receivingSummary)
@@ -255,6 +284,17 @@ export function matterTools(ctx: RoundRuntimeContext, params: ExecuteRoundParams
         const m = runtime.service.require(id)
         if (!actions.includes(String(args.action))) throw new WorkbenchError('FORBIDDEN', '本轮不允许该事项操作。', 403)
         if (args.action === 'inspect') return { text: summary(ctx, m, params) }
+        if (args.action === 'readWriteback') {
+          await runtime.verifyHome(id)
+          await runtime.verifyEvidence(id)
+          if (params.controller.signal.aborted || signal?.aborted) throw new WorkbenchError('CANCELED', '本轮已停止。', 409)
+          runtime.assertAccess(id, actor, params.boundProjectId, false, undefined, false)
+          const live = runtime.service.require(id)
+          if (m.version !== live.version) throw new WorkbenchError('CONCURRENT_CHANGE', '写回依据或事项状态已更新，请重新核对。', 409)
+          if (!live.rounds.some(r => r.jobId === params.jobId && r.assistantId === actor && !r.endedAt))
+            throw new WorkbenchError('FORBIDDEN', '请在原验收轮次核对写回。', 403)
+          return { text: runtime.inputs.writtenMaterial(live, actor) }
+        }
         if (args.action === 'readCandidate' && params.delegation) {
           const taskId = params.delegation.delegationId
           await runtime.verifyHome(id)
@@ -300,6 +340,8 @@ export function matterTools(ctx: RoundRuntimeContext, params: ExecuteRoundParams
       } catch (error) {
         return { text: error instanceof Error ? error.message : '事项回报未能受理。', isError: true,
           errorCode: error instanceof WorkbenchError ? error.code : 'INVALID_INPUT' }
+      } finally {
+        release?.()
       }
     },
   }

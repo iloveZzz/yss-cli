@@ -23,7 +23,7 @@ export function requiredProofProjects(m: ChannelMatter, step: ChannelStep) {
 }
 
 export function locating(m: ChannelMatter, step: ChannelStep) {
-  return step.write && !step.gated && !m.readOnly && !!step.projectId &&
+  return step.write && (!step.gated || m.plan?.confirmation === 'confirmed') && !m.readOnly && !!step.projectId &&
     !m.scopes.some(s => s.assistantId === step.assistantId && s.projectId === step.projectId &&
       ['pending', 'approved', 'rejected', 'revoked'].includes(s.status)) && !currentTask(m, step)
 }
@@ -99,6 +99,7 @@ export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = 
   const awaitingRules = step.gated && m.plan?.confirmation === 'required'
   if (awaitingRules && !step.independent) return '等待用户确认规则'
   const inputs = currentTask(m,step)?.upstreamSnapshotIds ?? []
+  if (inputs.length && (m.takenOver || m.writeHolds?.length)) return '已暂停使用上游候选，请核对接管或停写范围'
   let usingCandidate = false
   for (const key of step.needs) {
     const before = m.plan?.steps.find(s => s.key === key)
@@ -138,6 +139,13 @@ export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = 
         (e.jobId === task.jobId || (task.endedAt && e.at > task.endedAt))))) {
       if (m.takenOver || m.proposedGoal || m.writeHolds?.length || m.budget.blockReason) return '自动分工已暂停'
       return usingCandidate ? '候选已核对，等待写回和复验' : '可派发'
+    }
+    // An accepted review of a frozen candidate does not verify the eventual
+    // checkout. Start one independent retest only after every input is written.
+    if (step.independent && inputs.length) {
+      if (usingCandidate) return '候选已核对，等待写回和复验'
+      if (m.takenOver || m.proposedGoal || m.writeHolds?.length || m.budget.blockReason) return '自动分工已暂停'
+      return hasProof(m, step) ? '已核实' : '可派发'
     }
     if (step.write && task.managed) {
       if (task.candidate === 'candidate') {

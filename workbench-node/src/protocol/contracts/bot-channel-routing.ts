@@ -1,7 +1,39 @@
 import { instructionText, writeRestriction } from './bot-matter-control.js'
 
-export function explicitReadOnly(text: string): boolean {
+function restricted(text: string) {
   return /只读|只查原因|别修复|不要修复|别改|不用改|不要改|不许改|只(?:查看|查询|分析|定位|核对|排查|调查|研究)|(?:禁止|不要|不得|先不|不允许|严禁)(?:直接)?(?:写入|动手|修改|改动|改代码|改文件)|\bread[- ]only\b/i.test(instructionText(text))
+}
+
+type Side = 'frontend' | 'backend'
+
+// Carry subjects into a shared positive instruction. A standalone prohibition
+// always applies to the entire matter, even after a named clause.
+export function implementationIntent(prompt: string) {
+  const requested = new Set<Side>()
+  const blocked = new Set<Side>()
+  let allReadOnly = false
+  let subjects: Side[] = []
+  const text = instructionText(prompt)
+  for (const clause of text.split(/[,。;\n]|(?:同时|并且|而|以及)(?=由?(?:前端|后端))/)) {
+    const named: Side[] = []
+    if (/前后端|前端/.test(clause)) named.push('frontend')
+    if (/后端/.test(clause)) named.push('backend')
+    if (named.length) subjects = named
+    if (restricted(clause) || /(?:不|(?<!分)别|暂不|不要|禁止|无需|不用|不得)(?:再|进行|开始)?(?:开发|实现|修复)/.test(clause)) {
+      if (named.length === 1 && /^(?:请|再|由|让|安排|协调|交给|仅|其中|只|\s)*(前端|后端)/.test(clause) &&
+          !/所有|全程|全员|整个|一律|大家|始终/.test(clause)) blocked.add(named[0]!)
+      else allReadOnly = true
+    } else if (/(?:开发|实现|修复)(?!(?:的)?(?:助手|方案|建议|成本|难度|风险|影响|边界|思路|原理|细节|路径|计划|可行性|工作量))/.test(clause) &&
+        !/如何|怎么|是否|能否|可否|评估|分析.{0,8}(?:开发|实现|修复)|解释|讨论|请问/.test(clause)) {
+      for (const id of subjects) requested.add(id)
+    }
+  }
+  if (blocked.size && ![...requested].some(id => !blocked.has(id))) allReadOnly = true
+  return { allReadOnly, writes: (side: Side) => !allReadOnly && requested.has(side) && !blocked.has(side) }
+}
+
+export function explicitReadOnly(text: string): boolean {
+  return implementationIntent(text).allReadOnly
 }
 
 export function phasedRepair(text: string) {
@@ -11,7 +43,9 @@ export function phasedRepair(text: string) {
 
 export function requiresRepair(text: string): boolean {
   if (phasedRepair(text)) return true
-  if (explicitReadOnly(text)) return false
+  const intent = implementationIntent(text)
+  if (intent.allReadOnly) return false
+  if (intent.writes('frontend') || intent.writes('backend')) return true
   // A request for analysis or a repair proposal does not require a code change.
   const work = instructionText(text)
     .replace(/(?:实现|修复)(?:的)?(?:影响|边界|方案|建议|成本|难度|风险|思路|原理|细节|路径|计划|可行性|工作量)/g, '')
@@ -25,7 +59,7 @@ export function possibleUpgrade(text: string) {
 }
 
 export function assignedWork(text: string) {
-  const roles = text.match(/(?:前端|后端|测试|运维|研发|产品|设计|QA)(?:助手)?(?:请|负责|先|来)?(?:抓包|查日志|核对|排查|验证|复验|评估|编写|写|修复|回归|检查|提交|整理|分析)/gi) ?? []
+  const roles = text.match(/(?:前端|后端|测试|运维|研发|产品|设计|QA)(?:助手)?(?:请|负责|先|来)?(?:抓包|查日志|核对|排查|验证|复验|评估|编写|写|开发|实现|修复|回归|检查|提交|整理|分析)/gi) ?? []
   return roles.length >= 2
 }
 
@@ -45,13 +79,16 @@ function explanation(text: string) {
 }
 
 export function waitsForConfirmation(text: string) {
-  if (/(?:先(?:梳理|明确|核对)?(?:业务)?(?:规则|需求|方案).{0,8}确认|先确认(?:业务)?(?:规则|需求|方案)|(?:规则|需求|方案)确认后)[，,\s]*(?:再|然后|之后|才|开始|安排|由|交给|前后端)/.test(text) &&
+  if (/(?:先(?:梳理|明确|核对)?(?:业务)?(?:规则|需求|方案).{0,8}确认|先确认(?:业务)?(?:规则|需求|方案)|(?:规则|需求|方案)[, ]*(?:确认|明确)后)[，,\s]*(?:再|然后|之后|才|开始|安排|由|交给|前后端)/.test(text) &&
       !/(?:无需|不用|不要|不必|不需要)(?:等|先)?确认/.test(text)) return true
   return /(?:等|待|经|由)(?:我|用户|本人)(?:先)?确认|(?:规则|需求|方案).{0,6}(?:我|用户)确认|(?:我|用户|本人)确认(?:通过|完毕)?(?:后|之后|再)/.test(text)
 }
 
 export function waitsForVerification(text: string) {
-  return /(?:最后|之后|然后|再交|完成后).{0,8}(?:测试|验收|复验)/.test(text)
+  if (/(?:最后|之后|然后|再交|完成后).{0,8}(?:测试|验收|复验)/.test(text)) return true
+  if (!/(?:开发|实现|修复)(?:和|与|并|及)(?:测试|验收|复验)/.test(text)) return false
+  const intent = implementationIntent(text)
+  return intent.writes('frontend') || intent.writes('backend')
 }
 
 /** A request for progress must not wake workers or change the objective. */

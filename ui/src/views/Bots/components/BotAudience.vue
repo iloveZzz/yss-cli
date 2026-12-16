@@ -12,6 +12,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ confirm: [choice: AudienceChoice]; cancel: [] }>()
 const panel = shallowRef<AudiencePreview>()
+const choices = computed(() => props.preview ? [props.preview, ...props.preview.alternatives ?? []] : [])
 const loading = ref(false)
 const error = ref('')
 const selected = ref<string[]>([])
@@ -35,7 +36,7 @@ async function adjust() {
 }
 async function confirm() {
   if (!panel.value || invalid.value) return
-  const audience = { revision: panel.value.revision,
+  const audience = { home: panel.value.home, revision: panel.value.revision,
     members: panel.value.members.filter(m => selected.value.includes(m.id)).map(({ id, digest }) => ({ id, digest })) }
   if (!props.item || !props.submit) return emit('confirm', audience)
   loading.value = true
@@ -57,12 +58,19 @@ async function confirm() {
     </div>
     <template v-if="panel">
       <p class="text-muted-foreground">共享本次请求、各自分工和获准的相关材料。候补仅在接到分工时接收。工程写入需另行授权。</p>
+      <label v-if="choices.length > 1" class="flex flex-wrap items-center gap-2">本事项工程
+        <select class="max-w-full rounded border bg-background p-1" :value="choices.indexOf(panel)" :disabled="busy || loading"
+          @change="display(choices[Number(($event.target as HTMLSelectElement).value)])">
+          <option v-for="(choice, index) in choices" :key="index" :value="index">{{ choice.homeLabel }}</option>
+        </select>
+      </label>
+      <p v-else-if="panel.home" class="font-medium">本次确认 Home 工程 · {{ panel.homeLabel }}</p>
       <div class="grid max-h-44 gap-1 overflow-auto">
         <label v-for="m in panel.members" :key="m.id" class="flex flex-wrap items-center gap-x-2 py-0.5">
           <input v-model="selected" type="checkbox" :value="m.id" :disabled="busy || loading || !!m.issue || panel.required.includes(m.id)" />
           <strong>{{ m.id === panel.hostId ? '主持' : panel.required.includes(m.id) ? '参与' : '候补' }} · {{ m.name }}</strong>
           <span class="text-muted-foreground break-all">{{ m.service }} · {{ m.project || '仅材料' }} · {{ m.permission }}</span>
-          <span v-if="m.changed || m.issue" class="text-destructive">{{ m.issue || '配置已变化' }}</span>
+          <span v-if="m.changed || m.issue" class="text-destructive">{{ m.issue || m.changes?.join('、') || '配置已变化' }}</span>
         </label>
       </div>
       <p v-if="panel.removed.length" class="text-destructive">已退出 · {{ panel.removed.join('、') }}</p>

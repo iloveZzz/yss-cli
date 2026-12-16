@@ -161,7 +161,7 @@ export async function startRound(
       if (host === 'opencode' && isMobileClient) {
         throw new WorkbenchError('FORBIDDEN', 'OpenCode 未开放移动端执行。', 403)
       }
-      const matter = planMatter(ctx, conv, channel, parsed, rawDraft, rounds, internal)
+      const matter = await planMatter(ctx, conv, channel, parsed, rawDraft, rounds, internal)
       const runtimeRegistry = getDefaultAgentRuntimeRegistry()
       const thinkingLevel = typeof runtime.thinkingLevel === 'string' ? runtime.thinkingLevel : null
       if (!channel) assertInheritedRecipient(ctx, conv, runtime)

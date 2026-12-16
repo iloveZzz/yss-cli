@@ -115,7 +115,13 @@ export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
     }
     const route = runtime.service.select(context, body, true)
     if (!route.matter) return { needsConfirmation: false }
-    return runtime.previewAudience(route.matter, requiredRecipients(route.matter, route.assistantId, route.recipientIds, body.prompt))
+    const m = route.matter
+    const required = requiredRecipients(m, route.assistantId, route.recipientIds, body.prompt)
+    if (m.sourceRequestId === body.requestId && m.projectId && !m.home && !m.deliveries.length && !m.deliveryAmbiguous &&
+        context.memberIds.some(member => runtime.projectFor(member, m.projectId, id) !== m.projectId)) {
+      return runtime.firstAudience(m, required, await runtime.homes(id))
+    }
+    return runtime.previewAudience(m, required)
   }))
 
   app.post(scoped, ctx.localRead(async req => {

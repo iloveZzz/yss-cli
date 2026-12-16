@@ -4,6 +4,7 @@ import { digest, identifier, sha256 } from '../../../protocol.js'
 
 export const SPEC_LEDGER_DIR = '.yss/spec-ledger'
 export const SPEC_LEDGER_PENDING_KIND = 'specLedgerPending'
+export const MAX_PROTOTYPE_INPUTS = 2048
 export const MAX_LEDGER_EVENT_BYTES = 512 * 1024
 
 export function isSafeLedgerRelativePath(value: string): boolean {
@@ -87,7 +88,7 @@ export const ledgerScopeEvent = z.object({
   exclusions: z.array(z.object({id:identifier, reason:z.string().min(1).max(500)}).strict()).max(500),
   parts: z.array(scopePart).min(1).max(5000),
   materials: z.array(z.object({ key: digest, path: safeRelativePath, sha256: digest, size: z.int().nonnegative(),
-    build: digest.optional(), inputs: z.array(z.object({ path: safeRelativePath, sha256: digest }).strict()).max(500),
+    build: digest.optional(), inputs: z.array(z.object({ path: safeRelativePath, sha256: digest }).strict()).max(MAX_PROTOTYPE_INPUTS),
   }).strict()).max(500),
 }).strict()
 export type LedgerScopeEvent = z.infer<typeof ledgerScopeEvent>

@@ -1,6 +1,15 @@
+import { readFileSync } from 'node:fs'
 import { command, toolPath } from './process-exec.js'
 import { getDefaultAgentRuntimeRegistry } from '../../contexts/agent-runtime/index.js'
 import type { WorkbenchStore } from '../../store.js'
+
+function buildIdentity() {
+  try {
+    return JSON.parse(readFileSync(new URL('../../build-identity.json', import.meta.url), 'utf8'))
+  } catch {
+    return { commit: null, state: 'node', snapshot: null }
+  }
+}
 
 async function tool(name: 'git' | 'gh' | 'glab', signal: AbortSignal) {
   const path = toolPath(name)
@@ -20,7 +29,8 @@ export async function localSystem(store: WorkbenchStore, version: string, signal
   const { databaseBytes, storage } = store.storageUsage()
   return {
     version: { version, target: `${process.platform}-${process.arch} · Node.js ${process.versions.node}`,
-      bundleDigest: null, source: { commit: null, state: 'node', snapshot: null } },
+      bundleDigest: null, source: buildIdentity() },
+    channelCapabilities: getDefaultAgentRuntimeRegistry().channelCapabilities(),
     dataDir: store.directory, executable: process.execPath, databaseBytes, storage, tools,
     pi: piProbe.status,
   }

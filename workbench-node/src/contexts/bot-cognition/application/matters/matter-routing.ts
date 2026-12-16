@@ -7,6 +7,7 @@ import type { RoundInternalOptions, RoundRuntimeContext } from '../rounds/round-
 import { writeRestriction } from '../../../../protocol/contracts/bot-matter-control.js'
 import { asksForAnswer, asksForStatus, asksToContinue } from '../../../../protocol/contracts/bot-channel-routing.js'
 import type { MatterTurnIntent } from '../../../../protocol/contracts/bot-matter.js'
+import { chooseHome } from './matter-home.js'
 import { held } from './matter-write-control.js'
 import type { MatterSelection } from './matter-selection.js'
 
@@ -49,7 +50,7 @@ function conflict(message: string): never {
 
 /** A preview has no side effects. After the runtime probe, re-read selection and permissions without yielding
  * and stage the versioned matter alongside the job in the same WorkbenchStore commit. */
-export function planMatter(
+export async function planMatter(
   ctx: RoundRuntimeContext, conv: ModelRow, channel: ModelRow | undefined, req: Request, draft: ModelRow,
   rounds: ModelRow[], internal?: RoundInternalOptions,
 ) {
@@ -72,6 +73,10 @@ export function planMatter(
     return
   }
   const automatic = !!background && !internal?.delegationWakeup?.manualSummary && !internal?.matterContinuation?.manual
+  const home = req.audience?.home
+  if (home && (!internal?.manageAudience || restricted || !channel || background || internal.homeOwner === false))
+    conflict('仅本机管理者可在首次发送时确认跨仓范围。')
+  const homes = home ? await runtime.homes(convId) : []
   let matter: ChannelMatter | null = null
   let selection: MatterSelection | undefined
   let assignedIds: string[] | undefined
@@ -104,8 +109,17 @@ export function planMatter(
       const required = requiredRecipients(m, req.assistantId, route.recipientIds, req.prompt)
       if (req.audience) {
         if (!internal?.manageAudience || restricted) conflict('仅本机管理者可确认接收范围。')
+        if (home) {
+          const projects = new Set([m.projectId, ...context.memberIds.map(id => runtime.projectFor(id, m.projectId, convId))])
+          if (m.sourceRequestId !== req.requestId || m.home || m.tasks.length || m.rounds.length || m.scopes.length ||
+              m.deliveries.length || m.deliveryAmbiguous || home.projectIds.some(id => !projects.has(id)) ||
+              m.plan?.steps.some(s => s.projectId && !home.projectIds.includes(s.projectId)))
+            conflict('仅可在首次发送时选择匹配分工的频道工程，请重新核对。')
+          m.home = chooseHome(homes, home.id, home.mapDigest, home.projectIds, m.projectId)
+        }
         m.audience = runtime.confirmAudience(m, req.audience, required)
         const pending = records?.find(r => r.kind === BOT_CHANNEL_MATTER_KIND && r.id === m.id)
+        if (pending && home) pending.payload.home = m.home
         if (pending) pending.payload.audience = m.audience
       }
       for (const id of required) runtime.assertRecipient(m, id)
@@ -189,7 +203,7 @@ export function planMatter(
     id, intent, automation, expert, assignedIds, materialsOnly: !!internal?.delegationWakeup?.transfer || !!matter && !matter.projectId, readOnly: (!!automation && !internal?.delegation?.treeRoot) || intent === 'status' || intent === 'answer' || (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
       (matter?.objective === 'repair' && !matter.scopes.some(s => s.status === 'approved' && s.assistantId === req.assistantId)),
     preflight: matter && (preflightIds.length || matter.home) ? async () => {
-      if (matter!.home) await runtime.verifyHome(matter!.id)
+      if (matter!.home) await runtime.verifyHome(home ? matter! : matter!.id)
       if (preflightIds.length) await runtime.verifyRecipients(preflightIds, matter!.projectId, ctx.store.directory, convId)
     } : undefined,
     manualSummary: !!(internal?.delegationWakeup?.manualSummary || internal?.matterContinuation?.manual),

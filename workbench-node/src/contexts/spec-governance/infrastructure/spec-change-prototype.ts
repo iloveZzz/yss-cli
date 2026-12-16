@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { projectFile, readLocal } from '../../../kernel/app-paths.js'
 import { sha256, WorkbenchError } from '../../../protocol.js'
+import { MAX_PROTOTYPE_INPUTS } from '../domain/spec-ledger-types.js'
 
+const maxInputMiB = 64
 const max = 16 * 1024 * 1024
 function fail(reason: string): never {
   throw new WorkbenchError('RECOVERY_REQUIRED', reason, 409)
@@ -102,7 +104,7 @@ export async function prototypeMaterial(
   const files = new Map<string, Buffer>()
   let total = 0
   function collect(path: string, depth: number) {
-    if (depth > 20 || total > 64 * 1024 * 1024 || files.size >= 500) fail('原型输入超过支持范围，未截断。')
+    if (depth > 20) fail(`原型 ${dir} 的目录超过 20 层，请简化目录后重新核对。`)
     for (const entry of readdirSync(projectFile(root, path), { withFileTypes: true })) {
       const child = path + '/' + entry.name
       if (entry.isSymbolicLink()) fail('原型输入包含无法核对的链接。')
@@ -113,10 +115,13 @@ export async function prototypeMaterial(
           !/^(?:package\.json|.*lock.*|vite\.config\.[cm]?[jt]s|tsconfig(?:\..+)?\.json|index\.html)$/.test(entry.name))
       )
         continue
+      if (files.size >= MAX_PROTOTYPE_INPUTS)
+        fail(`原型 ${dir} 至少有 ${files.size + 1} 个输入文件，上限为 ${MAX_PROTOTYPE_INPUTS} 个。请拆分原型或移出无关文件后重新核对。`)
       const data = patches.has(child) ? Buffer.from(patches.get(child)!) : readLocal(projectFile(root, child), max)
       total += data.length
       files.set(child, data)
-      if (total > 64 * 1024 * 1024 || files.size > 500) fail('原型输入超过 500 个文件或 64 MiB。')
+      if (total > maxInputMiB * 1024 * 1024)
+        fail(`原型 ${dir} 已读取 ${total} 字节，超过 ${maxInputMiB} MiB 上限。请压缩资源或移出无关文件后重新核对。`)
     }
   }
   collect(dir, 0)

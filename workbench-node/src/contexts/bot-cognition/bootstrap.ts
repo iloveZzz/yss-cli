@@ -245,7 +245,12 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     matchingDelivery: (goal, projectId) => botMatters.matchingDelivery(goal, projectId),
     canWriteMatter: (...args) => botMatters.canWrite(...args),
     onWriteback: id => botMatters.queueProgress(id),
-    onCandidateValidation: (task, result) => botMatters.inputs.record(task, result),
+    onCandidateValidation: (task, result, interactive) => {
+      botMatters.inputs.record(task, result)
+      // Scheduled checks have their own continuation and budget. A manual
+      // verification can unblock an independent test before writeback.
+      if (interactive && task.matterId && result.verified && result.snapshot) botMatters.queueProgress(task.matterId)
+    },
     verificationInputs: task => botMatters.inputs.verification(task),
     verifyMatterInputs: (task, writingBack) => botMatters.inputs.verify(task, writingBack),
     stageWriteback: (task,paths,records,validation) => botMatters.service.stageWriteback(task,paths,records,validation),

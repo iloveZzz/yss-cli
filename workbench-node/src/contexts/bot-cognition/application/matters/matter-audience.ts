@@ -1,7 +1,7 @@
-import { checkHome } from './matter-home.js'
+import { checkHome, chooseHome } from './matter-home.js'
 import { supportsCoordination } from '../channel-membership.js'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
-import type { AudienceChoice, AudienceMember, AudiencePreview, ChannelMatter } from '../../../../protocol/contracts/bot-matter.js'
+import type { AudienceChoice, AudienceMember, AudiencePreview, ChannelMatter, MatterHome } from '../../../../protocol/contracts/bot-matter.js'
 import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
 import { getRoot, type Workbench } from '../../../spec-governance/index.js'
@@ -44,7 +44,7 @@ export abstract class MatterAudience {
     const options = this.options(id)
     const projectId = this.projectFor(id, m.projectId, m.conversationId)
     const folder = projectId ? this.folder(id, projectId) : null
-    const permission = !projectId || m.readOnly || ctx.channelReadOnly || m.home?.members.some(p => p.projectId === projectId && p.readOnly) ||
+    const permission = !projectId || m.readOnly || ctx.channelReadOnly || m.plan?.steps.some(s => s.assistantId === id && (s.readOnly || s.independent)) || m.home?.members.some(p => p.projectId === projectId && p.readOnly) ||
       ctx.coordinationOnlyIds?.includes(id) ||
       !this.mayEdit(id, projectId) ? '只读' : '需单独授权'
     let issue: string | undefined
@@ -53,7 +53,7 @@ export abstract class MatterAudience {
         (receipt && !supportsCoordination(cfg, 'reportMatter'))) issue = '运行时不支持频道协作'
     else if (!receipt && m.hostId === id && !ctx.canHost?.(id)) issue = '请核对主持模型和委派权限'
     else if (!receipt && m.hostId !== id && !options.delegation.allowBeingDelegated) issue = '不允许接收委派'
-    else if (projectId && !checkHome(m,projectId)) issue = m.home ? '未选择该 Home 成员' : '跨仓请先手动建立事项，从 Home 选择工程'
+    else if (projectId && !checkHome(m,projectId)) issue = m.home ? '未选择该 Home 成员' : '缺少匹配的 Home，请核对仓库地图、工程登记和当前检出'
     else if (projectId && !folder) issue = '工程或目录不可用'
     else try {
       port.validateTarget?.(this.ports.dataDir, model.id && model.provider ? { id: String(model.id), provider: String(model.provider) } : null)
@@ -72,13 +72,46 @@ export abstract class MatterAudience {
     return { row, issue, host, fingerprint }
   }
 
+  // Return separate, signed-by-content previews for the minimum and optional
+  // channel projects. The browser never supplies checkout paths or baselines.
+  firstAudience(m: ChannelMatter, required: string[], homes: MatterHome[]): AudiencePreview {
+    const preview = this.previewAudience(m, required)
+    const projects = (rows: AudiencePreview['members']) => [...new Set([m.projectId,
+      ...rows.map(row => row.projectId).filter(Boolean)])]
+    const needed = projects(preview.members.filter(row => required.includes(row.id)))
+    const options: AudiencePreview[] = []
+    for (const home of homes) {
+      const available = projects(preview.members.filter(row => home.members.some(p => p.projectId === row.projectId)))
+      if (needed.some(id => !available.includes(id))) continue
+      for (const ids of available.length > needed.length ? [needed, available] : [needed]) {
+        if (ids.length === 1) continue
+        const selected = chooseHome([home], home.id, home.mapDigest, ids, m.projectId)
+        const members = selected.members.map(p => p.name + (p.readOnly ? '（只读）' : ''))
+        options.push({ ...this.previewAudience({ ...m, home: selected }, required),
+          home: { id: home.id, mapDigest: home.mapDigest, projectIds: ids },
+          homeLabel: home.name + ' · ' + members.join('、') })
+      }
+    }
+    if (needed.length === 1) options.unshift({ ...preview, homeLabel: '仅主工程' })
+    const [first, ...alternatives] = options
+    return first ? { ...first, alternatives } : preview
+  }
+
   previewAudience(m: ChannelMatter, required: string[]): AudiencePreview {
     const ctx = this.context(m.conversationId)
     const members = ctx.memberIds.map(id => {
       const { row, issue, fingerprint } = this.recipient(m, id, ctx)
       const prior = m.audience?.members.find(x => x.id === id)
       const matches = prior && (prior.digest === row.digest || prior.digest === fingerprint(m.hostId === id))
-      return { ...row, issue, approved: !!matches && !issue, changed: !!prior && !matches }
+      const changes: string[] = []
+      if (prior && !matches) {
+        if (prior.service !== row.service) changes.push('原服务 ' + prior.service)
+        if (prior.projectId !== row.projectId) changes.push('原工程 ' + (prior.project || '仅材料'))
+        if (prior.permission !== row.permission) changes.push('原权限 ' + prior.permission)
+        if (!changes.length) changes.push(prior.recipientIdentityDigest !== row.recipientIdentityDigest
+          ? '账号或服务配置已变化' : '共享范围或工程检出已变化')
+      }
+      return { ...row, issue, changes, approved: !!matches && !issue, changed: !!prior && !matches }
     })
     return {
       hostId: m.hostId, revision: m.audience?.revision ?? 0, required, members,

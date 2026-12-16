@@ -186,6 +186,25 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
                 <TableCell>{{ info.version.target }}</TableCell>
               </TableRow>
               <TableRow>
+                <TableHead scope="row">服务构建</TableHead>
+                <TableCell class="break-all">
+                  {{ info.version.source.commit?.slice(0, 10) || '未记录提交' }}
+                  {{ info.version.source.state === 'modified' ? '· 含本地改动' : info.version.source.state === 'snapshot' ? '· 本地快照' : '' }}
+                  <span v-if="info.version.source.snapshot" :title="info.version.source.snapshot"> · 程序摘要 {{ info.version.source.snapshot.slice(0, 12) }}</span>
+                  <span v-if="info.version.source.builtAt"> · {{ new Date(info.version.source.builtAt).toLocaleString() }}</span>
+                </TableCell>
+              </TableRow>
+              <TableRow v-if="info.channelCapabilities?.length">
+                <TableHead scope="row">频道协作能力</TableHead>
+                <TableCell>
+                  <div v-for="{ host, name, capabilities: cap } in info.channelCapabilities" :key="host">
+                    <strong>{{ name }}</strong> · {{ cap ? [cap.coordinate && '主持', cap.delegate && '派工', cap.receiveDelegation && '接手',
+                      cap.receiveSummary && '接收回执', cap.reportMatter && '报告事项', cap.managedWorkspaceWrite && '受管写入'].filter(Boolean).join('、') : '未开放' }}
+                  </div>
+                  <p class="text-muted-foreground">实际可用范围还取决于模型、成员设置和事项授权。</p>
+                </TableCell>
+              </TableRow>
+              <TableRow>
                 <TableHead scope="row">数据目录</TableHead>
                 <TableCell class="path-text">
                   <div class="data-dir-cell">

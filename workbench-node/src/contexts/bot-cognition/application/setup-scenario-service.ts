@@ -56,6 +56,7 @@ const instantiateScenarioBodySchema = z.object({
   memberPermissions: z.record(identifier, z.enum(['readOnly','requestEdit'])).optional(),
   riskAcknowledged: z.boolean().default(false),
   memberOverrides: z.record(z.string(), z.string().trim().min(1).max(128)).optional(),
+  setupSessionId: identifier.optional(),
   idempotencyKey: z.string().trim().min(1).max(128).optional(),
 })
 
@@ -296,6 +297,9 @@ export class SetupScenarioService {
 
     const input = instantiateScenarioBodySchema.parse(body ?? {})
     const { id: sessionId, runtime } = this.guide.activeSelection(actor)
+    if (input.setupSessionId && sessionId !== input.setupSessionId) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '搭建会话已切换，请先核对原会话的创建结果。', 409)
+    }
     const digest = sha256(JSON.stringify([preset.id, input]))
     const cacheKey = input.idempotencyKey ? sessionId + ':' + input.idempotencyKey : null
     if (cacheKey) {

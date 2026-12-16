@@ -1,7 +1,7 @@
 import { WorkbenchError } from '../../../../protocol.js'
-import { waitsForConfirmation, waitsForVerification } from '../../../../protocol/contracts/bot-channel-routing.js'
+import { implementationIntent, waitsForConfirmation, waitsForVerification } from '../../../../protocol/contracts/bot-channel-routing.js'
 import { instructionText } from '../../../../protocol/contracts/bot-matter-control.js'
-import { currentTask, stepState, type ChannelPlan } from '../../../../protocol/contracts/bot-channel-plan.js'
+import { currentTask, locating, stepState, type ChannelPlan } from '../../../../protocol/contracts/bot-channel-plan.js'
 import type { ChannelMatter } from '../../../../protocol/contracts/bot-matter.js'
 import type { MatterContext } from './matter-selection.js'
 
@@ -33,8 +33,7 @@ export function makePlan(m: ChannelMatter, ctx: MatterContext, prompt: string, p
   const roles = ctx.roles ?? {}
   const confirm = waitsForConfirmation(text)
   const paired = /前后端|前端.{0,30}后端|后端.{0,30}前端/.test(text)
-  const develop = /(?:再|开始|进行|负责|并行|并|后|安排|交由|交给|前后端|前端|后端)[^，,；;。\n]{0,24}(?:开发|实现|修复)(?!助手|方案|建议|成本|难度|风险|影响|边界)/.test(text)
-    && !/(?:不|(?<!分)别|暂不|不要|禁止|无需)(?:再|进行|开始)?(?:开发|实现|修复)/.test(text)
+  const intent = implementationIntent(text)
   const verify = waitsForVerification(text)
   const rulesFirst = confirm || /先梳理.{0,20}(规则|边界).{0,10}明确后/.test(text)
   const ids = new Set(pinned)
@@ -60,7 +59,8 @@ export function makePlan(m: ChannelMatter, ctx: MatterContext, prompt: string, p
     const role = roles[id] || 'custom'
     const implementation = role === 'frontend' || role === 'backend'
     return { key: id, role, assistantId: id, pinned: pinned.includes(id), projectId: m.projectId ? ctx.projectsByMember?.[id] || m.projectId : '',
-      needs: [], gated: confirm && role !== 'spec', independent: verify && role === 'test', write: implementation && develop,
+      needs: [], gated: confirm && role !== 'spec', independent: verify && role === 'test', write: implementation && intent.writes(role),
+      readOnly: implementation && !intent.writes(role),
       priorTasks: m.tasks.map(t => t.id), replaced: [] }
   })
   for (const step of steps) {
@@ -88,8 +88,10 @@ export function readyMembers(m: ChannelMatter, ctx: MatterContext) {
   return m.plan.steps.filter(step => {
     if (stepState(m, step) !== '可派发' || !ctx.memberIds.includes(step.assistantId) ||
       (m.projectId && step.projectId !== ctx.projectsByMember?.[step.assistantId])) return false
-    if (step.write && writing.has(step.projectId)) return false
-    if (step.write) writing.add(step.projectId)
+    if (step.write && !locating(m, step)) {
+      if (writing.has(step.projectId)) return false
+      writing.add(step.projectId)
+    }
     return true
   }).map(s => s.assistantId)
 }

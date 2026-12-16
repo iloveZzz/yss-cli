@@ -220,11 +220,15 @@ export function piCommandCapability(runtime: PiRuntimeStatus, execution: PiComma
   }
 }
 export interface SystemInfo {
+  channelCapabilities?: { host: string; name: string; capabilities: null | {
+    coordinate: boolean; delegate: boolean; receiveDelegation: boolean; receiveSummary: boolean
+    reportMatter: boolean; managedWorkspaceWrite: boolean
+  } }[]
   version: {
     version: string
     target: string
     bundleDigest: string
-    source: { commit: string; state: string; snapshot: string }
+    source: { commit: string | null; state: string; snapshot: string | null; builtAt?: string }
   }
   dataDir: string
   executable: string

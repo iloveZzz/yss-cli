@@ -41,7 +41,7 @@ import {
   SETUP_SCENARIO_CATEGORY_LABELS,
   SETUP_SCENARIO_PRESETS,
 } from '@yss/protocol/contracts/bot-setup-scenarios.js'
-import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
+import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { classifyPiNotReady } from '@/services/workbench-pi'
 import { agentHostLabels, isControlledBotHost, isExecutableAgentHost, isWorkspaceAgent } from '@/services/workbench-platform'
 import { PiInstallWizardDialog } from '@/features/pi-runtime'
@@ -104,7 +104,30 @@ const scrollArea = useTemplateRef('scrollArea')
 const channelId = ref('')
 const channelTemplates = computed(() => activeCatalog.value?.scenarios.filter(item => item.kind === 'channel') ?? [])
 const channel = computed(() => channelTemplates.value.find(item => item.id === channelId.value))
-let attempt: { payload: string; id: string } | undefined
+// Keep only a digest and a request key. Never store the draft or approval.
+const pending = shallowRef<{ id: string; digest: string }>()
+const previousRequest = computed(() => pending.value && view.value?.proposals.find(p =>
+  p.scenarioRequest?.key === pending.value?.id || p.appliedIdempotencyKey === pending.value?.id))
+const recovered = computed(() => previousRequest.value?.appliedEntities.find(e => e.kind === 'channel') ??
+  previousRequest.value?.appliedEntities[0])
+function storageKey(id: string) { return 'yss.setup.pending.' + id }
+function restoreAttempt(id: string) {
+  const raw = localStorage.getItem(storageKey(id))
+  pending.value = raw ? JSON.parse(raw) : undefined
+}
+function clearAttempt(id = view.value?.session.id, key = pending.value?.id) {
+  if (!id) return
+  restoreAttempt(id)
+  if (pending.value?.id !== key) return
+  localStorage.removeItem(storageKey(id))
+  pending.value = undefined
+}
+function openRecovered() {
+  const entity = recovered.value
+  if (!entity?.conversationId) return
+  clearAttempt()
+  emit('openEntity', entity)
+}
 let lastChannel = ''
 let previousScroll = 0
 let channelOrigin: string | undefined
@@ -389,6 +412,7 @@ async function load(syncDraft = false) {
     if (version !== loadVersion) return
     if (syncDraft || !view.value) draft.value = res.session.draft || ''
     view.value = res
+    restoreAttempt(res.session.id)
     if (manualCatalogOpen.value === null) {
       manualCatalogOpen.value = !(res.rounds.length || res.proposals.length || res.receipts.length)
     }
@@ -607,7 +631,9 @@ function handleCustomizeInChat(scenario: SetupScenarioCatalogItem) {
 async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?: ChannelSetupInput) {
   const scenario = config ? channel.value : selectedScenario.value
   const runtime = newAssistantRuntime.value
-  if (!scenario || cannotInstantiate.value || !runtime) return
+  const sessionId = view.value?.session.id
+  if (!scenario || cannotInstantiate.value || !runtime || !sessionId) return
+  let key: string | undefined
   instantiatingId.value = scenario.id
   error.value = ''
   notice.value = ''
@@ -621,10 +647,16 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
       reuseExistingMembers: config?.reuseExistingMembers ?? true,
       skillPreviewDigest: scenario.skillPreviewDigest,
     }
-    const key = JSON.stringify([scenario.id, payload])
-    if (attempt?.payload !== key) attempt = { payload: key, id: 'ui_' + crypto.randomUUID() }
-    const res = await instantiateSetupScenario(scenario.id, { ...payload, mode, idempotencyKey: attempt.id })
-    attempt = undefined
+    const bytes = new TextEncoder().encode(JSON.stringify([scenario.id, payload]))
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).join('-')
+    restoreAttempt(sessionId)
+    if (pending.value && pending.value.digest !== digest) {
+      throw new Error('上次请求尚未核对，请先查看原提案或明确开始另一项创建。')
+    }
+    key = pending.value?.id ?? 'ui_' + crypto.randomUUID()
+    localStorage.setItem(storageKey(sessionId), JSON.stringify({ id: key, digest }))
+    const res = await instantiateSetupScenario(scenario.id, { ...payload, mode, setupSessionId: sessionId, idempotencyKey: key })
+    clearAttempt(sessionId, key)
     customNameInput.value = ''
     await Promise.all([load(false), loadScenarios()])
     emit('catalogChanged')
@@ -644,7 +676,13 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
       emit('openEntity', res.primaryEntity)
     }
   } catch (err) {
-    error.value = errorMessage(err)
+    if (key && err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408) {
+      clearAttempt(sessionId, key)
+    } else if (key) {
+      await load()
+      if (previousRequest.value?.status === 'applied') emit('catalogChanged')
+    }
+    error.value = previousRequest.value?.status === 'applied' ? '' : errorMessage(err)
     void loadScenarios()
   } finally {
     instantiatingId.value = null
@@ -714,6 +752,13 @@ function sourceLabel(source: string | null): string {
 
     <div ref="scrollArea" class="setup-scroll flex-1 overflow-y-auto px-4 py-3">
       <div class="w-full space-y-3">
+        <div v-if="pending && !instantiatingId" role="status" class="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-2 text-xs">
+          <span v-if="recovered">已找回上次创建的「{{ recovered.name }}」{{ recovered.lifecycleState === 'archived' ? '（已归档）' : '' }}，无需重复创建。</span>
+          <span v-else-if="previousRequest">已找回上次提案，请在下方核对处理结果。</span>
+          <span v-else>上次创建结果待核对。请刷新引导会话，或用相同配置重试原请求。</span>
+          <Button v-if="recovered?.conversationId && (!recovered.lifecycleState || recovered.lifecycleState === 'active')" size="xs" @click="openRecovered">打开原会话</Button>
+          <Button variant="outline" size="xs" @click="clearAttempt()">开始另一项创建</Button>
+        </div>
         <Alert v-if="error" role="alert" class="rounded-[8px]">
           <AlertTitle>操作未完成</AlertTitle>
           <AlertDescription>{{ error }}</AlertDescription>
