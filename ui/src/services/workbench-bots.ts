@@ -652,7 +652,7 @@ export interface BotHomeWorkspace {
   terminal: boolean
   permission: BotPermission
   homes: Array<{ id: string; name: string; localOnly: boolean; members: Array<{
-    key: string; description: string; readOnly: boolean; reason?: string
+    key: string; repositoryName?: string; description: string; readOnly: boolean; reason?: string
     choices: BotWorkspaceChoice[]
   }> }>
 }

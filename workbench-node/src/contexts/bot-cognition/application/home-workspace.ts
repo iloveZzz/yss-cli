@@ -185,6 +185,8 @@ export class BotHomeService {
         const selected = worktrees[member.key]
         const multiple = choices.filter(choice => !choice.denied).length > 1
         return { key: member.key, description: member.description, readOnly: member.readOnly, reason: member.reason,
+          // Only the settings preview needs the label. Keep existing conversation scope digests stable.
+          repositoryName: conversation.id ? undefined : member.repositoryName,
           choices: choices.map(choice => ({ ...choice, pending: selected ? choice.root !== selected : multiple })) }
       })),
     })))

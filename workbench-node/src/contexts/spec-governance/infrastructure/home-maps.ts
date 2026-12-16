@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import { inside, missing, readLocal } from '../../../kernel/app-paths.js'
-import { digest, identifier, sha256, WorkbenchError } from '../../../protocol.js'
+import { digest, identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type WorkbenchStore } from '../../../store.js'
 import { absoluteDirectory, projectFile, type Workbench } from './workbench.js'
 
@@ -383,6 +383,7 @@ export function assertHomeWriteAllowed(store: WorkbenchStore, projectId: string,
 
 export interface BotHomeMember {
   key: string
+  repositoryName?: string
   description: string
   readOnly: boolean
   choices: { root: string, projectId?: string, disposition: string, active: boolean, updatedAt?: string }[]
@@ -464,6 +465,23 @@ function upstreamHomeRoots(root: string) {
   return roots
 }
 
+// Git also reports worktrees owned by other Workbench instances. Match the
+// managed layout and its data directory, including projects below a Git root.
+function internalCheckout(dataDir: string, path: string) {
+  if (inside(dataDir, path)) return true
+  if (!path.includes('worktrees')) return false
+  for (let tree = path; tree !== dirname(tree); tree = dirname(tree)) {
+    const parent = dirname(tree)
+    if (!['delegation-worktrees', 'bot-delivery-worktrees'].includes(basename(parent)) ||
+        !opaqueId.safeParse(basename(tree)).success) continue
+    const owner = dirname(parent)
+    try {
+      if (['state.json', 'workbench.sqlite3'].some(file => lstatSync(join(owner, file), { throwIfNoEntry: false })?.isFile())) return true
+    } catch { return true }
+  }
+  return false
+}
+
 async function gitWorktreePaths(path: string, row: HomeRow, exclude: string) {
   try {
     const { stdout } = await runGit('git', ['-C', path, 'worktree', 'list', '--porcelain', '-z'], {
@@ -473,7 +491,7 @@ async function gitWorktreePaths(path: string, row: HomeRow, exclude: string) {
     })
     const subpath = rowSubpath(row) ?? '.'
     return stdout.split('\0').filter(line => line.startsWith('worktree '))
-      .map(line => resolve(line.slice(9), subpath)).filter(root => !inside(exclude, root)).slice(0, 32)
+      .map(line => resolve(line.slice(9), subpath)).filter(root => !internalCheckout(exclude, root)).slice(0, 32)
   } catch {
     return []
   }
@@ -481,13 +499,12 @@ async function gitWorktreePaths(path: string, row: HomeRow, exclude: string) {
 
 export async function discoverBotHomeMaps(store: WorkbenchStore, anchor: string, pinned?: string, priorAnchor?: string): Promise<BotHomeMap[]> {
   const root = checkoutDirectory(anchor).path
-  // Trials, delegation worktrees and delivery candidates are never additional user checkouts.
   const internal = absoluteDirectory(store.directory)
-  if (inside(internal, root)) return []
+  if (internalCheckout(internal, root)) return []
   const imports = recordedHomes(store)
   const candidates = new Map<string, { root: string, sourcePath: string, home?: Home }>()
   const add = (rootPath: string, sourcePath = 'REPOSITORIES.md', home?: Home) => {
-    if (inside(internal, rootPath)) return
+    if (internalCheckout(internal, rootPath)) return
     candidates.set(JSON.stringify([rootPath, sourcePath]), { root: rootPath, sourcePath, home })
   }
   const siblingRoots: string[] = []
@@ -520,6 +537,7 @@ export async function discoverBotHomeMaps(store: WorkbenchStore, anchor: string,
     const members = await Promise.all(rootRows.map(async row => {
       const remote = rowRemote(row)!
       const checkoutName = basename(remote)
+      const subpath = rowSubpath(row) ?? '.'
       const links = linkedDirectories(row.documents, dir.path)
       const inProject = projects.filter(p => {
         const path = String(p.rootPath)
@@ -527,16 +545,23 @@ export async function discoverBotHomeMaps(store: WorkbenchStore, anchor: string,
       }).map(p => String(p.rootPath))
       const stored = binding?.bindings.find(entry => entry.entryId === row.id)?.rootPath
       const likely = new Set([dir.path, root, ...(priorAnchor ? [priorAnchor] : []), ...links, ...inProject,
-        resolve(dirname(dir.path), checkoutName, rowSubpath(row) ?? '.')])
-      const saved = stored && !inside(internal, stored) ? await candidateCheckout(row, stored) : null
-      if (saved) likely.add(saved)
-      const verified = (await Promise.all([...likely].filter(path => !inside(internal, path)).map(path => candidateCheckout(row, path)))).filter(Boolean) as string[]
-      const otherTrees = saved ? [] : (await Promise.all(verified.map(path => gitWorktreePaths(path, row, internal)))).flat()
-      const verifiedRoots = saved ? [saved] : [...new Set([...verified, ...(await Promise.all(
-        [...new Set(otherTrees)].filter(path => !verified.includes(path)).map(path => candidateCheckout(row, path)),
-      )).filter(Boolean) as string[]])]
+        resolve(dirname(dir.path), checkoutName, subpath)])
+      const saved = stored && !internalCheckout(internal, stored) ? await candidateCheckout(row, stored) : null
+      const verifiedRoots: string[] = []
+      if (saved) {
+        verifiedRoots.push(saved)
+      } else {
+        const paths = [...likely].filter(path => !internalCheckout(internal, path))
+        const verified = await Promise.all(paths.map(path => candidateCheckout(row, path)))
+        verifiedRoots.push(...new Set(verified.filter(path => path !== null)))
+        const trees = await Promise.all(verifiedRoots.map(path => gitWorktreePaths(path, row, internal)))
+        const extra = [...new Set(trees.flat())].filter(path => !verifiedRoots.includes(path))
+        const checked = await Promise.all(extra.map(path => candidateCheckout(row, path)))
+        verifiedRoots.push(...checked.filter(path => path !== null))
+      }
       return {
         key: row.id,
+        repositoryName: subpath === '.' ? checkoutName : checkoutName + '/' + subpath,
         description: row.responsibility,
         readOnly: row.readOnly === true,
         fingerprint: memberFingerprint(row),
@@ -559,7 +584,9 @@ export async function verifyBotHomeMember(store: WorkbenchStore, map: BotHomeMap
   const existing = recordedHomes(store).find(home => home.root === map.root && home.sourcePath === map.sourcePath)
   const { rows } = botMapRows(store, checkoutDirectory(map.root), map.sourcePath, existing)
   const row = rows.find(item => item.id === member.key)
-  if (!row || inside(absoluteDirectory(store.directory), root) || memberFingerprint(row) !== member.fingerprint || !await candidateCheckout(row, root)) {
+  const internal = absoluteDirectory(store.directory)
+  if (!row || internalCheckout(internal, root) || internalCheckout(internal, map.root) ||
+      memberFingerprint(row) !== member.fingerprint || !await candidateCheckout(row, root)) {
     throw issue('Home 成员或检出身份已变化，请重新核对。', member.key, 409, 'CONCURRENT_CHANGE')
   }
 }

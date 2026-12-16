@@ -3,14 +3,25 @@ import { computed, ref } from 'vue'
 import { Folder, Plus, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import type { BotFolderWorkspace, BotProject, BotSibling } from '@/services/workbench-bots'
-import { accessLabel, workspaceStatus } from '../schemas/workspace-access'
+import type { BotFolderWorkspace, BotProject, BotSibling, BotWorkspaceChoice } from '@/services/workbench-bots'
+import { accessLabel } from '../schemas/workspace-access'
+import HomeFolderRow from './HomeFolderRow.vue'
 
 const props = defineProps<{ workspace: BotFolderWorkspace; project: BotProject; selected: BotSibling[]; disabled?: boolean }>()
 const emit = defineEmits<{ change: [value: BotSibling[]] }>()
 const open = ref(false)
-const current = computed(() => props.workspace.homes.flatMap(home => home.members)
-  .flatMap(member => member.choices).find(choice => choice.source === 'project'))
+const folders = computed(() => {
+  const current = new Map<string, BotWorkspaceChoice>()
+  const homes = props.workspace.homes.map(home => {
+    const members = home.members.filter(member => {
+      if (!member.choices.some(choice => choice.source === 'project')) return true
+      for (const choice of member.choices) current.set(choice.root, choice)
+      return false
+    })
+    return { ...home, members }
+  }).filter(home => home.members.length)
+  return { current: [...current.values()], homes }
+})
 const candidates = computed(() => new Map(props.workspace.candidates.map(item => [item.id, item])))
 const selectedIds = computed(() => new Set(props.selected.map(item => item.id)))
 function pick({ id, name }: BotSibling, include: boolean) {
@@ -28,21 +39,12 @@ function savedStatus(id: string) {
 <template>
   <div class="related-folders">
     <p class="text-xs text-muted-foreground">本机个人单聊自动识别同一 Home 的工程。</p>
-    <div class="folder-row" :title="project.rootPath">
-      <Folder :size="14" /><span class="truncate">{{ project.name }}</span>
-      <span class="folder-right">本工程 · {{ current ? workspaceStatus(current) : accessLabel(workspace.permission) }}</span>
-    </div>
-    <template v-for="home in workspace.homes" :key="home.id">
+    <HomeFolderRow :name="project.name" :choices="folders.current" current
+      :fallback="accessLabel(workspace.permission)" />
+    <template v-for="home in folders.homes" :key="home.id">
       <p class="folder-heading">{{ workspace.homes.length > 1 ? home.name + ' · ' : '' }}Home 关联工程</p>
-      <template v-for="member in home.members" :key="member.key">
-        <div v-if="!member.choices.length" class="folder-row"><Folder :size="14" />{{ member.key }}<span class="folder-right">{{ member.reason || '已失效' }}</span></div>
-        <template v-for="choice in member.choices" :key="choice.root">
-          <div v-if="choice.source !== 'project'" class="folder-row" :title="choice.root">
-            <Folder :size="14" /><span class="truncate">{{ choice.root.split(/[\\/]/).pop() }}</span>
-            <span class="folder-right">{{ workspaceStatus(choice) }}</span>
-          </div>
-        </template>
-      </template>
+      <HomeFolderRow v-for="member in home.members" :key="member.key" :name="member.repositoryName || member.key"
+        :choices="member.choices" :fallback="member.reason" />
     </template>
     <p class="folder-heading">其他同级文件夹</p>
     <div v-for="item in selected" :key="item.id" class="folder-row">
