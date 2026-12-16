@@ -1,16 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, shallowRef, watch, type Component } from 'vue'
+import { computed, nextTick, onScopeDispose, shallowRef, watch } from 'vue'
 import {
-  ArrowRight,
-  Ban,
-  CheckCircle2,
-  FileCode2,
-  GitBranchPlus,
-  LoaderCircle,
-  ShieldAlert,
-  Square,
-  Target,
-  Waypoints,
+  ArrowRight, BookOpen, CircleAlert, GitBranchPlus, LoaderCircle, PencilLine, ShieldCheck, Square,
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import {
@@ -29,8 +20,8 @@ import {
   getHandoffEvidence,
   type HandoffEvidence,
   type BotConversationView,
-  type BotHandoffSections,
 } from '@/services/workbench-bots'
+import { fields } from '../hooks/handoff-form'
 import { useHandoffReview } from '../hooks/useHandoffReview'
 
 const props = defineProps<{
@@ -38,7 +29,7 @@ const props = defineProps<{
   active: boolean
   limited: boolean
   targetId?: string
-  matters: Array<{ id: string; goal: string }>
+  matters: Array<{ id: string; goal: string; status?: string }>
   currentMatter?: string | null
   saveDraft: (id: string) => Promise<boolean>
 }>()
@@ -51,9 +42,11 @@ const {
   drafting,
   draft,
   sections,
-  review,
+  form,
+  rule,
+  outcome,
   note,
-  needsNote,
+  remark,
   error,
   notice,
   busy,
@@ -93,86 +86,102 @@ watch(
 )
 function matterLabel(id: string) {
   if (id === '-') return '普通对话'
-  return (props.matters.find((m) => m.id === id)?.goal || '原事项') + ' · ' + id.slice(-8)
+  const matter = props.matters.find((m) => m.id === id)
+  const state = matter?.status === 'completed' ? '已签收' : matter?.status === 'terminated' ? '已终止' : '签收状态待核实'
+  return (matter?.goal || '原事项') + ' · ' + id.slice(-8) + ' · ' + state
 }
 function start(manual: boolean) {
   if (!selected.value && choices.value.length > 1) return
   void generate(manual, selected.value === '-' ? null : selected.value)
 }
 
-const fieldDefs: Array<{ key: keyof BotHandoffSections; label: string; icon: Component; hint: string }> = [
-  { key: 'goalAndStage', label: '任务目标与当前阶段', icon: Target, hint: '明确交接终点与当前进展' },
-  { key: 'confirmedDecisions', label: '已确认的业务决策与口径', icon: CheckCircle2, hint: '新会话须直接沿用的共识' },
-  { key: 'filesAndState', label: '涉及文件路径与当前状态', icon: FileCode2, hint: '关键文件、分支与修改现状' },
-  { key: 'excludedAttempts', label: '已尝试并排除的方案及原因', icon: Ban, hint: '避免新会话重复踩坑' },
-  { key: 'pendingConstraints', label: '必须保留的未决约束与红线', icon: ShieldAlert, hint: '合规、安全与架构边界' },
-  { key: 'nextSteps', label: '推荐的下一步动作', icon: Waypoints, hint: '写明下一步，涉及操作时重新核权' },
-]
-
 const evidence = shallowRef<HandoffEvidence>()
 const inspecting = shallowRef('')
 const evidenceError = shallowRef('')
 let trigger: HTMLElement | null = null
+let evidenceRequest = 0
 async function inspect(id: string, event: Event) {
-  if (!ready.value || !draft.value) return
+  if (!open.value || !reviewing.value || !draft.value) return
+  const request = ++evidenceRequest
   trigger = event.currentTarget as HTMLElement
   inspecting.value = id
   evidence.value = undefined
   evidenceError.value = ''
   try {
     const detail = await getHandoffEvidence(draft.value.id, id)
-    if (inspecting.value === id && ready.value) evidence.value = detail
+    if (request === evidenceRequest && reviewing.value) evidence.value = detail
   } catch (cause) {
-    if (inspecting.value === id) evidenceError.value = errorMessage(cause)
+    if (request === evidenceRequest && reviewing.value) evidenceError.value = errorMessage(cause)
   }
 }
 function leaveEvidence() {
+  evidenceRequest++
   inspecting.value = ''
   evidence.value = undefined
-  void nextTick(() => trigger?.focus())
+  evidenceError.value = ''
 }
-watch([ready, open], () => {
-  if (!ready.value || !open.value) leaveEvidence()
+const expanded = shallowRef(false)
+const sourcesOpen = shallowRef(false)
+const discardOpen = shallowRef(false)
+const sourceButton = shallowRef<HTMLButtonElement>()
+const discardButton = shallowRef<HTMLButtonElement>()
+const phone = computed(() => coverage.value?.phoneChoice)
+const sourceCount = computed(() => coverage.value?.sources.filter(s => s.kind !== 'omitted').length ?? 0)
+const manual = computed(() => draft.value?.hostUsed === 'manual')
+const stale = computed(() => draft.value?.status === 'handoffStaleRegular')
+const reviewing = computed(() => ready.value && !pending.value && !props.active && !!props.targetId &&
+  (!draft.value?.targetAssistantId || draft.value.targetAssistantId === props.targetId))
+const showProgress = computed(() => /(?:\bspec\b|规格|进展|签收)/i.test([props.view.conversation.title, draft.value?.sections.goalAndStage].join(' ')))
+const issue = computed(() => reviewing.value ? form.value.issue : undefined)
+
+watch([open, reviewing, () => draft.value?.id, () => draft.value?.revision], () => {
+  sourcesOpen.value = discardOpen.value = expanded.value = false
+  leaveEvidence()
 })
-const conflict = computed(() => coverage.value?.sources.some((s) => s.conflict))
-function decide(value: (typeof outcomes)[number]['value']) {
-  review.value = value
-  note.value = ''
+function inspectRound(number: number, event: Event) {
+  const source = coverage.value?.sources.find(s => s.number === number)
+  if (source) void inspect(source.id, event)
+}
+async function focusIssue() {
+  const field = issue.value?.field
+  if (!field) return
+  if (field !== 'remark' && field !== 'resolution' && !(manual.value && field === 'nextSteps')) expanded.value = true
+  await nextTick()
+  document.getElementById('handoff-' + field)?.focus()
+}
+function requestDiscard(event: Event) {
+  discardButton.value = event.currentTarget as HTMLButtonElement
+  discardOpen.value = true
+}
+function showSources(event: Event) {
+  sourceButton.value = event.currentTarget as HTMLButtonElement
+  sourcesOpen.value = true
 }
 function openRelated(id: string) {
   open.value = false
   emit('openedNewConversation', id)
 }
-const outcomes = [
-  { value: 'verified', label: '已核对，无关键冲突' },
-  { value: 'resolved', label: '已解决冲突' },
-  { value: 'excluded', label: '排除部分工作' },
-] as const
-const lengthOf = (value: string) => [...value.trim()].length
-const missingField = computed(() =>
-  fieldDefs.find((f) => f.key !== 'excludedAttempts' && !sections.value[f.key].trim()),
-)
-const fieldError = computed(() => fieldDefs.find((f) => lengthOf(sections.value[f.key]) > 2500))
 </script>
 
 <template>
   <Dialog v-model:open="open">
     <DialogContent
-      class="max-h-[90dvh] gap-0 overflow-hidden p-0 sm:max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto]"
+      class="handoff-panel max-h-[90dvh] max-w-[min(528px,calc(100vw-24px))] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-[528px]"
+      :show-close-button="!busy" @escape-key-down="busy && $event.preventDefault()" @interact-outside="busy && $event.preventDefault()"
       data-a2ui-surface="handoff"
     >
-      <DialogHeader class="border-b px-5 py-4 pr-10 text-left">
+      <DialogHeader class="gap-1 border-b py-4 pr-10 pl-4 text-left sm:pl-5">
         <DialogTitle class="flex items-center gap-2 text-base"
-          ><GitBranchPlus class="size-4 text-primary" />{{ ready ? '审阅交接摘要' : '整理交接' }}</DialogTitle
+          ><GitBranchPlus class="size-4 text-primary" />{{ reviewing ? '交接到新话题' : stale ? '摘要已过期' : '整理交接' }}</DialogTitle
         >
-        <DialogDescription class="truncate text-xs"
-          >{{ view.conversation.title }} · 只在确认后创建关联新话题，不继承批准或发送草稿</DialogDescription
+        <DialogDescription class="text-xs leading-relaxed [overflow-wrap:anywhere]"
+          ><template v-if="blocked">来源已失效</template><template v-else>{{ view.conversation.title }}<template v-if="coverage?.matterId"> · {{ matterLabel(coverage.matterId) }}</template><template v-if="draft?.sourceRoundCount"> · 截至第 {{ draft.sourceRoundCount }} 轮</template></template></DialogDescription
         >
       </DialogHeader>
-      <div class="min-w-0 space-y-3 overflow-y-auto px-5 py-4 text-xs leading-relaxed">
+      <div class="handoff-body min-w-0 space-y-3.5 overflow-y-auto p-4 text-xs leading-relaxed [overflow-wrap:anywhere] sm:px-5">
         <p v-if="blocked" role="alert">来源已失效，请新建干净话题。已撤回的内容无法重新使用。</p>
         <div v-else-if="pending" class="space-y-2">
-          <strong>确认结果待核对</strong>
+          <strong>正在等待交接回执</strong>
           <p>只查询这次确认是否受理，不会再次创建话题。</p>
           <Button size="sm" :disabled="busy" @click="reconcile">核对原请求</Button>
         </div>
@@ -190,98 +199,84 @@ const fieldError = computed(() => fieldDefs.find((f) => lengthOf(sections.value[
           role="alert"
         >
           请返回话题核对接手助手。原稿已保留，恢复原目标后可继续审阅。
-          <Button v-if="ready" variant="ghost" size="sm" :disabled="disabled" @click="discard">放弃原稿</Button>
+          <Button v-if="ready" variant="ghost" size="sm" :disabled="disabled" @click="requestDiscard">放弃原稿</Button>
         </p>
-        <template v-else-if="ready && draft">
-          <div class="space-y-2 rounded-lg bg-muted/60 p-3">
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <strong>{{
-                draft.hostUsed === 'manual' ? '事实预填 · 未调用模型' : (draft.hostUsed || '模型') + ' · 只读整理'
-              }}</strong>
-              <span>{{ matterLabel(coverage?.matterId || '-') }} · 截至本话题第 {{ draft.sourceRoundCount }} 轮</span>
-            </div>
-            <p v-if="coverage">
-              本次 {{ coverage.total }} 轮 · 摘录 {{ coverage.partial }} 轮 · 未纳入 {{ coverage.omitted }} 轮{{
-                coverage.inherited ? ' · 含上次交接' : ''
-              }}。点轮次核对依据，回执仅代表当时状态。
-            </p>
-            <div class="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
-              <Button
-                v-for="s in coverage?.sources"
-                :key="s.id"
-                size="sm"
-                variant="outline"
-                class="h-6 px-2 text-xs"
-                @click="inspect(s.id, $event)"
-                >第 {{ s.number }} 轮{{ s.kind === 'excerpt' ? ' · 摘录' : s.kind === 'omitted' ? ' · 未纳入' : ''
-                }}{{ s.hasFiles ? ' · 文件' : ''
-                }}{{ s.supersededBy ? ' · 答复已由第 ' + s.supersededBy + ' 轮修订' : ''
-                }}{{ s.suggestedRevision ? ' · 请与第 ' + s.suggestedRevision + ' 轮对照' : ''
-                }}{{ s.conflict ? ' · 待裁决' : '' }}</Button
-              >
-            </div>
-            <p v-if="conflict" role="alert">
-              来源之间可能有冲突。请打开标有“待裁决”的依据，并写明采用的规则或排除范围。
-            </p>
-            <details v-if="coverage?.inherited && view.conversation.handoffSummary">
-              <summary class="cursor-pointer">查看上次确认内容</summary>
-              <p class="whitespace-pre-wrap break-words">{{ view.conversation.handoffSummary }}</p>
-            </details>
+        <template v-else-if="reviewing && draft">
+          <div class="handoff-bar flex flex-wrap items-center gap-0.5 sm:gap-1.5">
+            <h3 class="mr-auto text-[13px] font-semibold">{{ manual ? '事实预填' : '交接摘要' }}</h3>
+            <Button v-if="coverage" variant="ghost" size="xs" class="h-7 gap-1 px-1.5 text-muted-foreground" @click="showSources">
+              <BookOpen class="size-3.5" />来源 · {{ sourceCount }} 轮
+            </Button>
+            <Button variant="ghost" size="xs" class="h-7 gap-1 px-1.5 text-primary" :aria-expanded="expanded"
+              aria-controls="handoff-details" @click="expanded = !expanded">
+              <PencilLine class="size-3.5" />{{ expanded ? '收起' : '编辑摘要' }}
+            </Button>
           </div>
-          <p class="text-muted-foreground">
-            请补齐空白栏，无相关内容可填“无”。旧决定已被修改时，写明最终口径。缺失的无关材料请在约束中注明。
-          </p>
-          <div class="grid gap-x-4 gap-y-3 sm:grid-cols-2">
-            <div v-for="(field, idx) in fieldDefs" :key="field.key" class="min-w-0 space-y-1.5">
-              <Label :for="'handoff-' + field.key" class="flex items-center gap-1.5 text-xs">
-                <component :is="field.icon" class="size-3.5 text-primary" />{{ idx + 1 }}. {{ field.label }}
-                <span v-if="draft.sections[field.key] !== sections[field.key]" class="ml-auto text-primary"
-                  >已编辑</span
-                >
-              </Label>
-              <Textarea
-                :id="'handoff-' + field.key"
-                v-model="sections[field.key]"
-                :rows="3"
-                class="min-h-20 text-sm leading-5"
-                :placeholder="field.hint"
-                :disabled="disabled"
-                :aria-invalid="lengthOf(sections[field.key]) > 2500"
-              />
-              <span v-if="lengthOf(sections[field.key]) > 2300" class="text-muted-foreground"
-                >{{ lengthOf(sections[field.key]) }} / 2500 字</span
-              >
+          <fieldset v-if="phone" :disabled="disabled" class="handoff-conflict" aria-label="本次交接的手机号规则">
+            <div class="flex flex-wrap items-center justify-between gap-x-3">
+              <strong class="flex items-center gap-1"><CircleAlert class="size-3.5" />手机号规则冲突</strong>
+              <span>
+                <button class="underline underline-offset-2" @click="inspectRound(phone.maskedRound, $event)">第 {{ phone.maskedRound }} 轮脱敏</button> ·
+                <button class="underline underline-offset-2" @click="inspectRound(phone.plainRound, $event)">第 {{ phone.plainRound }} 轮明文</button>
+              </span>
             </div>
-          </div>
-          <fieldset class="space-y-2 border-t pt-2">
-            <legend class="pr-2 font-medium">核对决定、回执和缺口</legend>
-            <div class="flex flex-wrap gap-1.5">
-              <Button
-                v-for="option in outcomes"
-                :key="option.value"
-                size="sm"
-                :variant="review === option.value ? 'default' : 'outline'"
-                :disabled="disabled || (option.value === 'verified' && conflict)"
-                :aria-pressed="review === option.value"
-                @click="decide(option.value)"
-                >{{ option.label }}</Button
-              >
+            <div class="flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-foreground">
+              <label><input v-model="rule" type="radio" name="phone-rule" value="mask" />隐藏中间四位</label>
+              <label><input v-model="rule" type="radio" name="phone-rule" value="omit" />排除手机号</label>
             </div>
-            <Textarea
-              v-if="needsNote"
-              v-model="note"
-              :disabled="disabled"
-              aria-label="处理结论"
-              class="min-h-16"
-              :placeholder="
-                review === 'excluded' ? '写明不再执行的部分，将追加到第 5 栏' : '写明最终采用的规则，将追加到第 5 栏'
-              "
-            />
-            <p class="text-muted-foreground">每栏最多 2,500 字，含标题合计最多 8,000 字。改动六栏后请重新核对。</p>
           </fieldset>
+          <fieldset v-else-if="form.conflict" :disabled="disabled" class="handoff-conflict" aria-label="处理冲突">
+            <strong>来源有冲突，请核对后写明处理结论</strong>
+            <div class="flex flex-wrap gap-3 text-foreground">
+              <label><input v-model="outcome" type="radio" name="resolution" value="resolved" />采用最终决定</label>
+              <label><input v-model="outcome" type="radio" name="resolution" value="excluded" />排除部分工作</label>
+            </div>
+            <Textarea id="handoff-resolution" v-model="note" aria-label="处理结论" class="bg-background text-foreground"
+              :placeholder="outcome === 'resolved' ? '写明最终决定' : '写明不执行的范围'" />
+          </fieldset>
+          <div id="handoff-details">
+            <div v-if="expanded" class="grid gap-3">
+              <div v-for="[key, label] in fields" :key="key" class="grid gap-1.5">
+                <Label :for="'handoff-' + key" class="text-xs">
+                  {{ label }}
+                  <span v-if="key === 'confirmedDecisions' && phone" class="text-muted-foreground">按上方选择预览</span>
+                  <span v-else-if="manual && key === 'nextSteps'" class="text-muted-foreground">人工补充</span>
+                  <span v-else-if="key === 'excludedAttempts'" class="text-muted-foreground">选填</span>
+                </Label>
+                <Textarea :id="'handoff-' + key" :model-value="key === 'confirmedDecisions' && phone ? form.sections[key] : sections[key]"
+                  :readonly="key === 'confirmedDecisions' && !!phone" :disabled="disabled" :aria-invalid="issue?.field === key"
+                  :aria-required="key !== 'excludedAttempts'" rows="2" @update:model-value="sections[key] = String($event)" />
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-1 text-muted-foreground">
+                <span>{{ form.total.toLocaleString('en-US') }} / 8,000 字 · 每栏最多 2,500 字</span>
+                <Button size="xs" variant="ghost" :disabled="disabled" @click="requestDiscard">放弃交接</Button>
+              </div>
+            </div>
+            <dl v-else class="brief-list">
+              <template v-if="showProgress"><dt>进展</dt><dd>{{ sections.goalAndStage || '待补充' }}</dd></template>
+              <dt>{{ showProgress ? '约定' : '范围' }}</dt><dd>{{ form.sections.confirmedDecisions || sections.goalAndStage || '待补充' }}</dd>
+              <dt><label v-if="manual" for="handoff-nextSteps">下一步</label><template v-else>下一步</template></dt>
+              <dd>
+                <Textarea v-if="manual" id="handoff-nextSteps" v-model="sections.nextSteps" :disabled="disabled"
+                  :aria-invalid="issue?.field === 'nextSteps'" rows="2" placeholder="补充下一步…" />
+                <template v-else>{{ sections.nextSteps || '待补充' }}</template>
+              </dd>
+            </dl>
+          </div>
+          <div class="grid gap-1.5">
+            <Label for="handoff-remark" class="text-[13px] font-semibold">备注
+              <span class="text-xs font-normal text-muted-foreground">选填</span>
+            </Label>
+            <Textarea id="handoff-remark" v-model="remark" rows="2" class="min-h-[68px]" placeholder="补充想带到新话题的内容…"
+              :disabled="disabled" :aria-invalid="issue?.field === 'remark'" />
+          </div>
         </template>
         <template v-else>
-          <p v-if="draft?.status === 'handoffStaleRegular'" role="alert">
+          <details v-if="stale && draft" class="space-y-2">
+            <summary class="cursor-pointer text-primary">查看详情</summary>
+            <p v-for="[key, label] in fields" :key="key" class="whitespace-pre-wrap"><strong>{{ label }}</strong>　{{ draft.sections[key] }}</p>
+          </details>
+          <p v-if="stale && draft" role="alert">
             原稿截至第 {{ draft.sourceRoundCount }} 轮。{{ draft.staleReason || '原话题有更新，请重新整理。' }}
           </p>
           <p
@@ -307,7 +302,7 @@ const fieldError = computed(() => fieldDefs.find((f) => lengthOf(sections.value[
               >
             </Select>
           </div>
-          <p v-if="limited">当前宿主无法核验受控摘要。可从答复和回执预填事实，再由你补齐六栏。</p>
+          <p v-if="limited">当前宿主无法核验受控摘要。可从答复和回执预填事实，再由你补齐缺项。</p>
           <p v-else>
             模型整理会把所选范围的对话、答复、文件回执和适用的交接摘要交给当前宿主，不使用工具。事实预填不调用模型，无法核实的内容留空。
           </p>
@@ -317,7 +312,7 @@ const fieldError = computed(() => fieldDefs.find((f) => lengthOf(sections.value[
               size="sm"
               :disabled="disabled || (!selected && choices.length > 1)"
               @click="start(false)"
-              >模型整理</Button
+              >{{ stale ? '重新整理' : '模型整理' }}</Button
             >
             <Button
               size="sm"
@@ -331,35 +326,64 @@ const fieldError = computed(() => fieldDefs.find((f) => lengthOf(sections.value[
               size="sm"
               variant="ghost"
               :disabled="disabled"
-              @click="discard"
+              @click="requestDiscard"
               >放弃旧稿</Button
             >
           </div>
         </template>
         <p v-if="notice" role="status">{{ notice }}</p>
       </div>
-      <DialogFooter class="flex-wrap items-center border-t px-5 py-3">
-        <p v-if="error || (ready && fieldError)" class="mr-auto flex-1 text-xs text-destructive" role="alert">
-          {{ error || fieldError?.label + '超过 2500 字' }}
-        </p>
-        <span v-else-if="ready && missingField && !pending && !active" class="mr-auto text-xs text-muted-foreground"
-          >请补齐{{ missingField.label }}</span
-        >
-        <Button v-if="ready && !pending && !active" variant="ghost" size="sm" :disabled="disabled" @click="discard"
-          >放弃交接</Button
-        >
-        <Button variant="outline" size="sm" :disabled="busy" @click="open = false">返回原话题</Button>
-        <Button
-          v-if="ready && !pending && !active"
-          size="sm"
-          :disabled="disabled || !!fieldError || !!missingField || !review || (needsNote && !note.trim())"
-          @click="confirm"
-        >
-          确认并开关联新话题 <ArrowRight class="size-3.5" />
-        </Button>
-      </DialogFooter>
+      <footer class="handoff-footer flex flex-wrap items-center justify-end gap-2 border-t px-4 py-3 sm:px-5">
+        <p v-if="error" class="mr-auto text-xs text-destructive" role="alert">{{ error }}</p>
+        <button v-else-if="issue" class="mr-auto flex items-center gap-1 text-left text-xs text-destructive" aria-live="polite" @click="focusIssue">
+          <CircleAlert class="size-3.5 shrink-0" />{{ issue.text }}
+        </button>
+        <span v-else-if="reviewing" class="mr-auto flex items-center gap-1 text-xs text-muted-foreground">
+          <ShieldCheck class="size-3.5" />草稿与授权留在原话题
+        </span>
+        <div class="flex items-center gap-2">
+          <Button variant="outline" size="sm" :disabled="busy" @click="open = false">{{ reviewing ? '取消' : '返回原话题' }}</Button>
+          <Button v-if="reviewing" size="sm" :disabled="disabled || !!issue" @click="confirm">
+            <LoaderCircle v-if="busy" class="size-3.5 animate-spin" />{{ busy ? '交接中…' : form.label }}<ArrowRight v-if="!busy" class="size-3.5" />
+          </Button>
+        </div>
+      </footer>
+      <Dialog v-model:open="discardOpen">
+        <DialogContent class="sm:max-w-sm" @close-auto-focus.prevent="discardButton?.focus()">
+          <DialogHeader><DialogTitle>放弃交接？</DialogTitle>
+            <DialogDescription>将丢弃摘要和备注。原话题和未发送的消息会保留。</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button size="sm" variant="outline" @click="discardOpen = false">继续编辑</Button>
+            <Button size="sm" variant="destructive" :disabled="disabled" @click="discardOpen = false; discard()">确认放弃</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog v-model:open="sourcesOpen">
+        <DialogContent v-if="coverage && reviewing" class="max-h-[82dvh] overflow-y-auto sm:max-w-md"
+          @close-auto-focus.prevent="sourceButton?.focus()">
+          <DialogHeader>
+            <DialogTitle>摘要来源</DialogTitle>
+            <DialogDescription>共 {{ coverage.total }} 轮 · 已纳入 {{ sourceCount }} 轮 · 未纳入 {{ coverage.omitted }} 轮</DialogDescription>
+          </DialogHeader>
+          <div class="grid gap-1">
+            <Button v-for="s in coverage.sources" :key="s.id" variant="ghost" size="sm"
+              class="h-auto justify-start py-2 text-left whitespace-normal" @click="inspect(s.id, $event)">
+              第 {{ s.number }} 轮 · {{ s.kind === 'excerpt' ? '摘录' : s.kind === 'omitted' ? '未纳入' : '完整' }}
+              {{ s.hasFiles ? ' · 文件' : '' }}{{ s.conflict ? ' · 待裁决' : '' }}
+              {{ s.supersededBy ? ' · 已由第 ' + s.supersededBy + ' 轮修订' : '' }}
+              {{ s.suggestedRevision ? ' · 请与第 ' + s.suggestedRevision + ' 轮对照' : '' }}
+            </Button>
+          </div>
+          <details v-if="coverage.inherited && view.conversation.handoffSummary">
+            <summary class="cursor-pointer">查看上次确认内容</summary>
+            <p class="text-sm whitespace-pre-wrap break-words">{{ view.conversation.handoffSummary }}</p>
+          </details>
+          <DialogFooter><Button size="sm" @click="sourcesOpen = false">返回摘要</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog :open="!!inspecting" @update:open="(value) => !value && leaveEvidence()">
-        <DialogContent class="max-h-[82dvh] overflow-y-auto sm:max-w-xl" @close-auto-focus.prevent="trigger?.focus()">
+        <DialogContent class="max-h-[82dvh] overflow-y-auto sm:max-w-xl" @close-auto-focus.prevent="open && reviewing && trigger?.focus()">
           <DialogHeader
             ><DialogTitle>原轮依据{{ evidence ? ' · 第 ' + evidence.number + ' 轮' : '' }}</DialogTitle>
             <DialogDescription>仅供核对，未重新执行原操作。</DialogDescription>
@@ -383,9 +407,56 @@ const fieldError = computed(() => fieldDefs.find((f) => lengthOf(sections.value[
             </div>
           </div>
           <p v-else role="status">{{ evidenceError || '正在核对来源…' }}</p>
-          <DialogFooter><Button size="sm" @click="leaveEvidence">返回编辑</Button></DialogFooter>
+          <DialogFooter><Button size="sm" @click="leaveEvidence">{{ sourcesOpen ? '返回来源' : '返回摘要' }}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
     </DialogContent>
   </Dialog>
 </template>
+
+<style scoped>
+.handoff-panel .handoff-body :deep(textarea) {
+  font-size: 13px !important;
+  line-height: 1.6;
+  max-height: 12rem;
+  resize: vertical;
+}
+[data-a2ui-surface="handoff"] .handoff-body { font-size: 12px; padding-block: 16px; }
+.handoff-panel .handoff-bar h3 { margin-right: auto; }
+.handoff-panel .handoff-bar :deep(button) { min-height: 26px; height: 26px; font-size: 12px; }
+.handoff-panel .handoff-body > * + * { margin-top: 12px; }
+.handoff-panel .handoff-body :deep(label) { font-size: 13px; line-height: 1.55; }
+.handoff-panel .handoff-body :deep(#handoff-remark) { min-height: 68px; }
+.handoff-panel .handoff-footer { padding-block: 12px; }
+.handoff-panel .handoff-footer > :first-child:not(div) { font-size: 12px; }
+.handoff-panel .handoff-footer > span { margin-right: auto; }
+.handoff-panel .handoff-conflict {
+  font-size: 12px;
+  background-color: rgb(255 179 41 / 13%) !important;
+}
+.brief-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0,1fr);
+  gap: 8px 14px;
+  align-items: baseline;
+  line-height: 1.65;
+  font-size: 13px;
+}
+.brief-list dt { color: var(--muted-foreground); font-size: 12px; }
+.brief-list dd { white-space: pre-wrap; max-height: 7em; overflow: auto; }
+.brief-list dd:has(textarea) { max-height: none; overflow: visible; }
+.handoff-conflict {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  color: light-dark(#90540a,#ffd38f);
+
+}
+.handoff-conflict label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.handoff-conflict input { width: 14px; height: 14px; accent-color: var(--primary); }
+@media(max-width: 460px) {
+  .handoff-footer > :first-child:not(div) { width: 100%; }
+  .brief-list { gap: 7px 10px; }
+}
+</style>

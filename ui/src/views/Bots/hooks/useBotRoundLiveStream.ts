@@ -8,6 +8,7 @@ import {
   getBotMessages,
   getBotTrace,
   type BotContextUsageSnapshot,
+  type BotAutomaticContext,
   type BotRound,
   type BotTrace,
 } from '@/services/workbench-bots'
@@ -78,6 +79,7 @@ function planKey(steps: unknown[]): string {
  *   open, structural transitions (tools/plans/questions/approvals/completion), and reconnect.
  */
 export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): UseBotRoundLiveStreamReturn {
+  let automaticContext: BotAutomaticContext | undefined
   const history = inject(botHistoryKey, () => undefined)
   function cached() {
     const session = history()
@@ -374,14 +376,20 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
           } else if (event.kind === 'inputRequested' && objectValue(payload.request).protocolMethod === 'bot/askQuestion') {
             const receipt = options.captureFeedback()
             if (receipt) questions.set(event.id, receipt)
+          } else if (event.kind === 'botContextReduced' || event.kind === 'hostCompacted' ||
+              (event.kind === 'botContextInjection' && payload.automaticContext)) {
+            automaticContext = event.kind === 'hostCompacted' ? undefined :
+              (event.kind === 'botContextReduced' ? payload : payload.automaticContext) as BotAutomaticContext
+            options.onContextUsage({ used:null, size:null, ratio:null, warningLevel:'unknown', automaticContext,
+              model:options.currentContextModel(), reportedAt:new Date().toISOString() })
           } else if (event.kind === 'acpContextUsage') {
-            const used = typeof payload.used === 'number' && Number.isFinite(payload.used) ? Math.max(0, Math.round(payload.used)) : null
+            const used = typeof payload.used === 'number' && Number.isFinite(payload.used) && payload.used >= 0 ? Math.round(payload.used) : null
             const size = typeof payload.size === 'number' && Number.isFinite(payload.size) && payload.size > 0 ? Math.round(payload.size) : null
             if (used !== null && size !== null) {
-              const ratio = Math.min(1, Math.max(0, used / size))
+              const ratio = used / size
               const warningLevel: BotContextUsageSnapshot['warningLevel'] = ratio >= 0.9 ? 'warn90' : ratio >= 0.75 ? 'warn75' : 'none'
               options.onContextUsage({
-                used,
+                automaticContext, used,
                 size,
                 ratio,
                 warningLevel,
@@ -389,7 +397,7 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
                 reportedAt: new Date().toISOString(),
               })
             } else {
-              options.onContextUsage({ used, size, ratio:null, warningLevel:'unknown',
+              options.onContextUsage({ automaticContext, used, size, ratio:null, warningLevel:'unknown',
                 model:options.currentContextModel(), reportedAt:new Date().toISOString() })
             }
           } else if (event.kind === 'finished') {

@@ -3,7 +3,8 @@ export type ContextExcerpt = {
   total: number
   start: number
   end: number
-  kind: 'file' | 'changed' | 'excerpt'
+  kind: 'file' | 'changed' | 'excerpt' | 'inventory'
+  inventory?: { rows: import('./spec-inventory.js').InventoryRow[]; truncated: boolean }
   previousDigest?: string
   digest?: string
   path?: string
@@ -13,7 +14,9 @@ export type ContextExcerpt = {
 export function resultBudget(watermark?: { used: number | null; size: number | null } | null) {
   if (watermark?.used == null || !watermark.size) return 12_000
   const room = watermark.size - watermark.used - Math.max(2048, Math.ceil(watermark.size / 10))
-  return Math.min(16_000, Math.max(800, Math.floor(room / 2)))
+  const ratio = watermark.used / watermark.size
+  const limit = ratio >= 0.9 ? 800 : ratio >= 0.8 ? 4000 : ratio >= 0.7 ? 6000 : ratio >= 0.5 ? 10_000 : 16_000
+  return Math.min(limit, Math.max(800, Math.floor(room / 2)))
 }
 
 function boundary(value: string, index: number) {
@@ -70,4 +73,45 @@ export function excerptOutput(value: string, limit: number) {
   const excerpt = diagnostic ? `\n…（中间诊断片段）…\n${diagnostic}` : ''
   const end = diagnostic ? head : boundary(value, head + reserve)
   return `[工具输出节选，共 ${value.length} 字符。无法凭片段确认全文。请按权限核对原件或补问，不得自动重跑。]\n${value.slice(0, end)}${excerpt}\n…（部分省略）…\n${value.slice(tail)}`
+}
+
+export type PageLedger = Map<string, { digest: string; through: number; total: number }>
+type WindowReading = { used: number | null; size: number | null } | null | undefined
+
+/** One ledger for the results between two actual model readings, including concurrent calls.
+ * Debit synchronously at delivery, never use the character estimate as a token measurement. */
+export function createResultBatch(read: () => WindowReading) {
+  let last: WindowReading
+  let remaining: number | undefined
+  function allocate(requested: number) {
+    const current = read()
+    const size = current?.size
+    const used = current?.used
+    const perResult = resultBudget(current)
+    const high = !!size && used != null && used / size >= 0.9
+    // A missing usage value may arrive in a fresh wrapper on every read.
+    const changed = current !== last && (used != null || last?.used != null || size !== last?.size)
+    if (remaining === undefined || changed) {
+      last = current
+      if (!size || used == null) {
+        // An absent reading is not an unlimited window. Use a conservative
+        // shared allowance until the next observable model request.
+        remaining = Math.min(24_000, size ? Math.floor(size / 4) : 24_000)
+      } else {
+        const reserve = Math.max(2048, Math.ceil(size / 10))
+        const room = size - used
+        remaining = high && room >= 4096
+          ? 1056 : Math.max(0, Math.min(48_000, Math.floor((room - reserve) / 2)))
+      }
+    }
+    if (high && requested > perResult) return 0
+    const limit = Math.min(perResult, requested, Math.max(0, remaining - 256))
+    remaining = Math.max(0, remaining - limit - 256)
+    return limit
+  }
+  return Object.assign(allocate, {
+    nextRequest() {
+      if (!last?.size || last.used == null) remaining = undefined
+    },
+  })
 }

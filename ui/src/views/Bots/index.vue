@@ -83,6 +83,7 @@ import { skillInteractionSchema, type SkillValues } from '@yss/protocol/bot-skil
 import SkillCard from './components/skill/SkillCard.vue'
 const SkillPane = defineAsyncComponent(() => import('./components/skill/SkillPane.vue'))
 import BotConfigHistoryPanel from './components/BotConfigHistoryPanel.vue'
+import BotHandoffSummary from './components/BotHandoffSummary.vue'
 import BotHandoffPanel from './components/BotHandoffPanel.vue'
 import BotContextBanners from './components/BotContextBanners.vue'
 import BotContextStatus from './components/BotContextStatus.vue'
@@ -2266,10 +2267,7 @@ const handoffOpen = shallowRef(false)
 watch(selected, () => { handoffOpen.value = false })
 function handleGenerateHandoff() {
   if (!conv.value || active.value || isInvalidatedSession.value || dshReadOnlyView.value) return
-  if (channelOwner.value && matters.unfinished.length) {
-    showForm('new-dialogue')
-    return
-  }
+  if (hasReceipt.value || (channelOwner.value && matters.unfinished.length)) return
   handoffOpen.value = true
 }
 
@@ -3096,6 +3094,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :read-only="dshReadOnlyView"
           :has-active-round="Boolean(active)"
           :handoff-busy="handoffBusy"
+          :handoff-blocker="hasReceipt ? '请先核实原请求回执。' : channelOwner && matters.unfinished.length ? '请先办结原事项。' : ''"
           :live-context-usage="effectiveLiveContextUsage"
           @choose-conversation="readConversation"
           @generate-handoff="handleGenerateHandoff"
@@ -3472,11 +3471,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :distill-busy="distillBusy"
           :distill-error="distillError"
           :distill-notice="distillNotice"
-          :has-active-round="Boolean(active)"
-          :handoff-busy="handoffBusy"
-          :live-context-usage="effectiveLiveContextUsage"
           @open-fresh-conversation="openFreshConversationForOwner"
-          @generate-handoff="handleGenerateHandoff"
           @retry-distill="handleLearnDistill"
           @clear-distill-banner="clearDistill"
         />
@@ -3497,7 +3492,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
         />
         <div class="bot-conversation-shell">
           <div ref="messageArea" v-scroll-edges class="bot-conversation scroll-fade-y" :aria-label="channelOwner ? '频道消息' : '助手消息'">
-            <div v-if="!matters.current && !view.rounds.length && !(view.setupProposals?.length) && !(conv.branchHistory?.length) && !optimisticRound" class="bot-start" :class="{ 'channel-start': channelOwner }" :style="starterCases.length ? 'max-width: 620px' : undefined">
+            <BotHandoffSummary
+              v-if="conv.handoffSource && conv.handoffSummary && !isInvalidatedSession && !view.rounds.length && !optimisticRound && !matters.current"
+              :conversation="conv" introduction @choose-conversation="readConversation"
+            />
+            <div v-else-if="!matters.current && !view.rounds.length && !(view.setupProposals?.length) && !(conv.branchHistory?.length) && !optimisticRound" class="bot-start" :class="{ 'channel-start': channelOwner }" :style="starterCases.length ? 'max-width: 620px' : undefined">
               <template v-if="!channelOwner">
                 <BotAvatar :avatar="profileOwner?.settings.avatar" :identity="profileOwner?.id" :size="60" />
                 <h2>与 {{ profileOwner?.settings.name ?? '助手' }} 开启新话题</h2>
@@ -3882,7 +3881,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </template>
               <template v-else>
                 <Button size="sm" variant="outline" type="button" :disabled="operation || Boolean(active)" @click="openFreshConversationForOwner">新建视觉话题</Button>
-                <Button v-if="view.rounds.length > 0" size="sm" variant="ghost" type="button" :disabled="Boolean(active)" @click="handleGenerateHandoff">整理交接</Button>
+                <Button v-if="view.rounds.length > 0" size="sm" variant="ghost" type="button" :disabled="!!active || hasReceipt || Boolean(channelOwner && matters.unfinished.length)" @click="handleGenerateHandoff">整理交接</Button>
               </template>
               <Button size="sm" variant="ghost" type="button" @click="clearAllDraftImages">移除全部图片</Button>
             </div>

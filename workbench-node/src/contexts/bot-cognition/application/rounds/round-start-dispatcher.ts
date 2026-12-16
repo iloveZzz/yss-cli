@@ -722,6 +722,7 @@ export async function startRound(
           ...(ordinary ? { operations: intent, projectAccess: interactive || undefined } : {}),
           rawPrompt: trimmedPrompt,
           nativeResumed: assembled.sessionResumed,
+          automaticContext: assembled.trace.automaticContext as ModelRow | undefined,
           historyGap: assembled.historyGap,
           unknownReceipt: assembled.unknownReceipt,
           priorWrites: receipts,

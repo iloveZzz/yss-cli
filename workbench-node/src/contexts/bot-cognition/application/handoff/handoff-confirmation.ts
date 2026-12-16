@@ -1,3 +1,4 @@
+import { finishReview } from './handoff-decisions.js'
 import { childOverrides } from '../admin/run-inheritance.js'
 import { computeHandoffGuiControlConfig } from '../../../execution-sandbox/index.js'
 import { WorkbenchError } from '../../../../protocol.js'
@@ -40,7 +41,8 @@ export function prepareChild(
     )
   })
   const mergedSections = handoffSectionsSchema.parse(merged)
-  const reviewedAs = validateReview(mergedSections, body.review)
+  const reviewedAs = validateReview(mergedSections, body.review, !!draft.coverage?.phoneChoice)
+  const { remarkLength, phoneRule } = finishReview(draft.coverage, mergedSections, body.review, draft.sections.confirmedDecisions)
   if (reviewedAs === 'verified' && draft.coverage?.sources.some((s) => s.conflict))
     throw new WorkbenchError('CONFLICT', '原审阅仍有冲突，请写明最终决定或明确排除受影响的工作。', 409)
   const rendered = renderHandoffMarkdown(mergedSections)
@@ -103,6 +105,8 @@ export function prepareChild(
     },
     handoffSummary: rendered,
     handoffSections: mergedSections,
+    ...(remarkLength ? { handoffRemarkLength: remarkLength } : {}),
+    ...(phoneRule ? { handoffPhoneRule: phoneRule } : {}),
   }
 
   newConv.runOverrides = childOverrides(sourceConv, newConv, targetOwnerOpts)

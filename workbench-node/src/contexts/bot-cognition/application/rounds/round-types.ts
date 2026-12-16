@@ -174,6 +174,7 @@ export interface ExecuteRoundParams {
   transientContext?: boolean
   rawPrompt: string
   nativeResumed?: boolean
+  automaticContext?: ModelRow
   historyGap?: boolean
   unknownReceipt?: boolean
   uncertainWrites?: Set<string>

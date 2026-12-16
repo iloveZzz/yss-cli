@@ -793,6 +793,7 @@ export function buildBotRoundTrace(
           break
         }
         case 'acpContextUsage':
+        case 'botContextReduced':
         case 'botContextInjection':
         case 'hostCompactionState':
         case 'botContextExcerpt':

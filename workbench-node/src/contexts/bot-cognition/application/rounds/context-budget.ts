@@ -23,7 +23,7 @@ export function assertFitsTurn(input: {
   return { estimatedInput: estimated, estimatedRoom: room }
 }
 
-export function fitTurn<T extends { fullPrompt: string, sessionResumed: boolean,
+export function fitTurn<T extends { fullPrompt: string, sessionResumed: boolean, reduced?: boolean,
   sessionRec: { contextUsage?: { used: number | null } | null } | null }>(
   build: (reduceHistory: boolean) => T, limits: Omit<Parameters<typeof assertFitsTurn>[0], 'prompt' | 'used'>,
 ) {
@@ -33,7 +33,8 @@ export function fitTurn<T extends { fullPrompt: string, sessionResumed: boolean,
   try {
     return { assembled, plan: check() }
   } catch (error) {
-    if (!(error instanceof WorkbenchError) || assembled.sessionResumed) throw error
+    if (!(error instanceof WorkbenchError) || assembled.reduced) throw error
+    // Retry only local planning. No new job, model request, or replay of a tool.
     assembled = build(true)
     return { assembled, plan: check() }
   }

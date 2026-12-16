@@ -1,10 +1,11 @@
+import { proposePhoneChoice } from './handoff-decisions.js'
 import { prepareChild } from './handoff-confirmation.js'
 import { historicalJob, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { JobLedgerRepository, type JobLedgerPort } from '../../../../kernel/storage/job-ledger-repository.js'
 import { opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../../store.js'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
-import { readLatestAgentText, decisionsByJob, describeTurn, historicalTurns, historyDigest, matterOf, packHistory, prefillFacts, roundAnswers, withinConversationScope } from './conversation-history.js'
+import { historicalTurns, prefillFacts, snapshotHistory } from './conversation-history.js'
 import { assertNoMemorySecrets } from '../../domain/bot-memory-security.js'
 import { BotDirectoryRepository, BotMemoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
 import type { BotContextSyncService } from '../bot-context-sync.js'
@@ -133,14 +134,15 @@ export class BotHandoffService {
       } else if (draft.status === 'handoffReady' && draft.sourceConversationId) {
         const conv = this.directoryRepo.find('botConversation', draft.sourceConversationId)
         const invalidated = !conv || conv.archived === true || this.contextSync.isConversationInvalidated(draft.sourceConversationId)
-        if (!invalidated && draft.targetDigest) {
-          // A temporarily unavailable target does not revoke or erase a lawful draft.
-          try { this.checkTarget(conv,draft.targetAssistantId) } catch { continue }
-        }
-        if (!invalidated && (!draft.targetDigest || draft.sourceDigest !== historyDigest(this.turns(draft.sourceConversationId)))) {
-          this.onConversationRoundAdded(draft.sourceConversationId)
-        }
-        if (invalidated) {
+        if (!invalidated) {
+          try {
+            if (draft.targetDigest) this.checkTarget(conv, draft.targetAssistantId)
+            this.verifyEvidence(draft, conv)
+          } catch (error) {
+            // Leave unavailable targets or unresolved receipts pending. Surface storage errors.
+            if (!(error instanceof WorkbenchError) || error.status >= 500) throw error
+          }
+        } else {
           this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draft.id, {
             ...draft,
             revision: draft.revision + 1,
@@ -239,41 +241,31 @@ export class BotHandoffService {
   }
 
   private snapshot(conv: ModelRow, selection?: string | null) {
-    const cid = String(conv.id)
-    const rounds = this.turns(cid)
-    const assistants = this.directoryRepo.find('botCatalog', 'main')?.assistants
-    const solo = Array.isArray(assistants) && assistants.some(a => a.id === conv.ownerId)
-    const allowed = rounds.filter(round => withinConversationScope(conv, round, solo))
-    const scopes = new Set(allowed.map(matterOf))
-    if (scopes.size > 1 && selection === undefined)
-      throw new WorkbenchError('CONFLICT', '该话题包含多个事项，请先选择本次交接的事项。', 409)
-    const matterId = selection === undefined ? matterOf(allowed.at(-1) ?? {}) : selection
-    if (rounds.length && !scopes.has(matterId)) throw new WorkbenchError('CONFLICT', '原事项已变化，请重新选择。', 409)
-    const { decisions, changes, conflicts } = decisionsByJob(this.directoryRepo.list('botStructuredInput'), cid, matterId)
-    const ranks = new Map(rounds.map((r,i) => [String(r.id), i + 1]))
-    const items = rounds.flatMap((r, i) => {
-      if (matterOf(r) !== matterId || !withinConversationScope(conv, r, solo)) return []
-      const id = String(r.id)
-      const item = describeTurn(r, i + 1, this.directoryRepo.find('botEvidence', id),
-        () => readLatestAgentText(this.store, id), [...roundAnswers(this.store,id), ...decisions.get(id) ?? []])
-      item.supersededBy = ranks.get(changes.get(id) ?? '')
-      item.conflict = conflicts.has(id)
-      return [item]
-    })
-    if (items.some(r => r.missingReceipt)) throw new WorkbenchError('CONFLICT', '原操作结果尚未核实，请先回到原请求核对写入回执。', 409)
-    const inherited = !conv.contextStart && matterId === null ? String(conv.handoffSummary ?? '') : ''
-    return { ...packHistory(items, inherited, matterId), items, roundCount: rounds.length, sourceDigest: historyDigest(rounds) }
+    return snapshotHistory(this.store, this.directoryRepo, conv, this.turns(String(conv.id)), selection)
+  }
+
+  private verifyEvidence(draft: StoredHandoffDraft, conv: ModelRow) {
+    const current = this.snapshot(conv, draft.coverage?.matterId)
+    if (draft.targetDigest && draft.sourceDigest === current.sourceDigest && draft.evidenceDigest === current.evidenceDigest)
+      return current
+    if (draft.status === 'handoffReady') {
+      this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draft.id, {
+        ...draft, status: 'handoffStaleRegular', revision: draft.revision + 1,
+        staleReason: '来源轮次、答复或回执已变化，或旧稿缺少核对依据。请重新整理。',
+        updatedAt: new Date().toISOString(),
+      })
+      this.callbacks.onChanged?.()
+    }
+    throw new WorkbenchError('CONCURRENT_CHANGE', '交接依据已变化，请重新整理。', 409)
   }
 
   private assertCurrent(draft: StoredHandoffDraft, conv: ModelRow) {
     const { targetDigest } = this.checkTarget(conv,draft.targetAssistantId)
     if (!draft.targetDigest || draft.targetDigest !== targetDigest)
       throw new WorkbenchError('CONCURRENT_CHANGE', '助手、模型、成员或工程已变化，请先核对原目标，未转交材料。', 409)
-    const rounds = this.turns(String(conv.id))
-    if (draft.sourceDigest !== historyDigest(rounds))
-      throw new WorkbenchError('CONCURRENT_CHANGE', '来源轮次或结果已变化，请重新整理。', 409)
     if (this.callbacks.hasPendingCoordination?.(String(conv.id)) || this.callbacks.isStalled?.())
       throw new WorkbenchError('CONFLICT', '仍有未结事项、委派或服务不可用，已保留原话题。', 409)
+    return this.verifyEvidence(draft, conv)
   }
 
   /** FR-03.2: Trigger zero-tool read-only structured 6-section handoff summary generation for an idle conversation. */
@@ -320,13 +312,15 @@ export class BotHandoffService {
     }
 
     if (existing?.status === 'handoffReady') {
+      if (input.assistantId && input.assistantId !== existing.targetAssistantId)
+        throw new WorkbenchError('CONFLICT', '待审交接稿属于另一位助手，请先核对原接收方。', 409)
       this.assertCurrent(existing, conv)
       if (input.matterId !== undefined && existing.coverage?.matterId !== input.matterId)
         throw new WorkbenchError('CONFLICT', '请先处理原事项的待审稿。', 409)
       return existing
     }
     const { preferredRuntime, targetDigest, targetAssistantId } = this.checkTarget(conv,input.assistantId)
-    const { transcript, roundCount, items, coverage, sourceDigest } = this.snapshot(conv, input.matterId)
+    const { transcript, roundCount, items, coverage, sourceDigest, evidenceDigest } = this.snapshot(conv, input.matterId)
     if (!items.length && !coverage.inherited) throw new WorkbenchError('CONFLICT', '当前范围没有可交接的已结束对话。', 409)
     const manual = input.manual === true || getDefaultAgentRuntimeRegistry().get(preferredRuntime.host)?.ordinaryOnly === true
     const title = String(conv.title ?? '未命名话题')
@@ -334,6 +328,7 @@ export class BotHandoffService {
     const ownerId = String(conv.ownerId)
     const projectId = (conv.checkout as ModelRow | null)?.projectId
     const sections = manual ? prefillFacts(items, coverage.inherited ? conv.handoffSections as HandoffSixSections : undefined) : emptyHandoffSections()
+    if (manual) proposePhoneChoice(coverage, items, sections.confirmedDecisions)
     if (manual) assertNoMemorySecrets('handoff-prefill', renderHandoffMarkdown(sections))
     const now = new Date().toISOString()
     const draftId = newId()
@@ -345,7 +340,7 @@ export class BotHandoffService {
       sourceMandateId: null,
       sourceDeliveryId: null,
       projectId: typeof projectId === 'string' ? projectId : null,
-      ownerId, coverage, sourceDigest, targetDigest, targetAssistantId,
+      ownerId, coverage, sourceDigest, evidenceDigest, targetDigest, targetAssistantId,
       sourceTitle: title,
       sourceRoundCount: roundCount,
       status: manual ? 'handoffReady' : 'handoffDrafting',
@@ -398,6 +393,7 @@ export class BotHandoffService {
         if (old && !old.supersededBy && change.current > change.old && evidence.has(change.current))
           old.suggestedRevision = change.current
       }
+      proposePhoneChoice(coverage, items, result.sections.confirmedDecisions)
       const rendered = renderHandoffMarkdown(result.sections)
       assertNoMemorySecrets('handoff-result', rendered)
       const finished: StoredHandoffDraft = {
@@ -509,12 +505,10 @@ export class BotHandoffService {
       throw new WorkbenchError('FORBIDDEN', '原依据已不可用。', 403)
     const conv = this.directoryRepo.find('botConversation', cid)
     if (!conv) throw new WorkbenchError('NOT_FOUND', '来源已删除。', 404)
-    this.assertCurrent(draft, conv)
-    const turns = this.turns(cid)
-    const index = turns.findIndex(r => r.id === jobId && matterOf(r) === draft.coverage?.matterId)
-    if (index < 0) throw new WorkbenchError('NOT_FOUND', '未找到原轮次。', 404)
-    return describeTurn(turns[index]!, index + 1, this.directoryRepo.find('botEvidence', jobId),
-      () => readLatestAgentText(this.store, jobId), [...roundAnswers(this.store,jobId), ...decisionsByJob(this.directoryRepo.list('botStructuredInput'),cid,draft.coverage.matterId).decisions.get(jobId) ?? []])
+    const { items } = this.assertCurrent(draft, conv)
+    const source = items.find(item => item.id === jobId)
+    if (!source) throw new WorkbenchError('NOT_FOUND', '未找到原轮次。', 404)
+    return source
   }
 
   // Serialize the status check with confirmation. Bumping the revision fences a late
@@ -590,7 +584,6 @@ export class BotHandoffService {
 
     const now = new Date().toISOString()
     this.assertCurrent(draft, sourceConv)
-    this.snapshot(sourceConv, draft.coverage?.matterId)
     const newConvId = newId()
     const ownerOptions = this.directoryRepo.find('botAssistantOptions', String(sourceConv.ownerId))
     const { newConv, reviewedAs, mergedSections, rendered } = prepareChild(draft, body, sourceConv, ownerOptions, newConvId, now)

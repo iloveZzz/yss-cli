@@ -1,8 +1,9 @@
+import { inventoryOutput, specInventory } from './spec-inventory.js'
 import { listAllowedFiles, resolveWorkspaceTarget, MAX_EDIT_FILE_BYTES } from './workspace-files.js'
 import { fileToolDefinitions, homeActions, homeActionHint, HOME_ACTIONS } from './file-tool-definitions.js'
 import { normalizeMcodeResource } from './mcode-resource.js'
 import { skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
-import { excerptOutput, filePage, resultBudget, type ContextExcerpt } from './context-page.js'
+import { createResultBatch, excerptOutput, filePage, resultBudget, type ContextExcerpt, type PageLedger } from './context-page.js'
 import { pendingEdit } from './pending-edit.js'
 import { wordToolDefinitions } from './word-tools.js'
 import { createRetrievalKey, turnFailureHints } from './tool-diagnostics.js'
@@ -137,6 +138,10 @@ export interface EditServerOptions {
   /** FR-08.2 / CM-Q10: Explicit authorization predicate for CONTEXT.md / docs/project-facts.md writes (default false). */
   allowRepoFactWrite?: (relPath: string) => boolean
   onContextExcerpt?: (event: ContextExcerpt) => void
+  onContextReduction?: (stats: { changed:number; removed:number; used:number; size:number }) => void
+  resultBatch?: (requested: number) => number
+  pageLedger?: PageLedger
+  searchVersions?: ReadonlyMap<string, string>
   /** Live context watermark provider for mid-turn context explosion alerts. */
   getContextWatermark?: () => {
     used: number | null
@@ -305,7 +310,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
   const hint = turnFailureHints()
   const retrieval = options.host === 'mcode' || options.host === 'opencode' ? createRetrievalKey() : undefined
-  const paged = new Map<string, { digest:string; through:number; total:number }>()
+  const paged: PageLedger = options.pageLedger ?? new Map()
+  const allocate = options.resultBatch ?? createResultBatch(() => options.getContextWatermark?.())
+  const deferred = '已暂缓大批读取。请先核对在途回执和已读范围，整理后从未读位置继续。'
   const handleToolCall = async (name: string, args: Record<string, unknown>, questionSignal?: AbortSignal, toolCallId?: string, retrievalKey?: string) => {
     if (!armed || closed || questionSignal?.aborted) return mcpToolResult('工具通道当前未启用或已撤回。', true, 'tool_unavailable')
 
@@ -523,7 +530,10 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (!parsed.success) {
         return mcpToolResult('search_memory_and_history 参数无效。', true, 'invalid_input')
       }
-      const res = await options.onSearchMemoryAndHistory(parsed.data, questionSignal, resultBudget(options.getContextWatermark?.()), { toolCallId, retrievalKey })
+      const requested = Math.min(6000, resultBudget(options.getContextWatermark?.()))
+      const budget = options.onContextExcerpt ? allocate(requested) : requested
+      if (budget < 800) return mcpToolResult(deferred, true, 'context_budget')
+      const res = await options.onSearchMemoryAndHistory(parsed.data, questionSignal, budget, { toolCallId, retrievalKey })
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }
 
@@ -659,8 +669,20 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
     if (name === 'list_files') {
       try {
-        const { files } = listAllowedFiles(realRoot, args.dir, allowRead)
-        return mcpToolResult(files.length ? files.join('\n') : '(无匹配文件)')
+        const listing = listAllowedFiles(realRoot, args.dir, allowRead)
+        if (args.inventory === true && options.onContextExcerpt) {
+          const inventory = await specInventory(realRoot, listing, allowRead, questionSignal, options.searchVersions)
+          questionSignal?.throwIfAborted()
+          if (closed || !armed) return mcpToolResult('工具通道已撤回。', true, 'tool_unavailable')
+          await options.verifyToolAccess?.(name)
+          if (inventory.rows.some(row => !allowRead(row.path))) return mcpToolResult('可见范围已变化。', true, 'unsafe_path')
+          const { text, shown } = inventoryOutput(inventory, allocate)
+          options.onContextExcerpt({ kind: 'inventory', tool: name, inventory,
+            start: 0, end: shown, total: inventory.rows.length })
+          return mcpToolResult(text)
+        }
+        const suffix = listing.skipped || listing.truncated ? '\n清单未完整返回，请缩小目录。' : ''
+        return mcpToolResult((listing.files.join('\n') || '(无匹配文件)') + suffix)
       } catch (error) {
         if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
           await options.onBoundaryViolation?.({ kind: 'read', path: String(args.dir ?? ''), reason: error.message })
@@ -704,17 +726,25 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       const bytes = readFileSync(absPath)
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
       const digest = sha256(bytes)
-      const page = options.onContextExcerpt
-        ? filePage(text, relPath, digest, args, resultBudget(options.getContextWatermark?.()))
-        : { text }
+      const offset = typeof args.offset === 'number' ? args.offset : 0
+      const seen = paged.get(relPath)
+      if (options.onContextExcerpt && offset > 0 && (!seen || seen.digest !== args.digest || offset > seen.through))
+        return mcpToolResult('该范围尚未连续读取，请从本工程、当前检出的已读位置继续。', true, 'incomplete_read')
+      const length = Math.max(0, text.length - offset)
+      const limit = options.onContextExcerpt ? allocate(length) : length
+      if (limit < 256 && length > limit && (args.digest == null || args.digest === digest)) {
+        options.onContextExcerpt?.({ tool: 'read', kind: 'file', path: relPath, digest, start: offset, end: offset, total: text.length })
+        return mcpToolResult(deferred, true, 'context_budget')
+      }
+      const page = options.onContextExcerpt ? filePage(text, relPath, digest, args, limit) : { text }
       if (page.event) options.onContextExcerpt?.(page.event)
       if (page.error) return mcpToolResult(page.text, true, page.error)
+      await options.onFileRead?.({ path: relPath, digest, bytes: bytes.length })
       if (page.event?.kind === 'file') {
         const last = paged.get(relPath)
         const through = last?.digest === digest ? last.through : 0
         paged.set(relPath, { digest, total:text.length, through:page.event.start <= through ? Math.max(through,page.event.end) : through })
-      } else paged.delete(relPath)
-      await options.onFileRead?.({ path: relPath, digest, bytes: bytes.length })
+      } else if (options.onContextExcerpt) paged.set(relPath, { digest, total: text.length, through: text.length })
       return mcpToolResult(page.text)
     }
 
@@ -768,6 +798,8 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     const progress = paged.get(relPath)
     if (progress && (!prevBytes || sha256(prevBytes) !== progress.digest))
       return mcpToolResult('原件与已读片段版本不同，请按权限重新核对。',true,'concurrent_change')
+    if (options.onContextExcerpt && prevBytes && !documentWrite && !progress)
+      return mcpToolResult('请先用 read 核对当前版本，搜索结果不能代替原文。', true, 'incomplete_read')
     if (name === 'write' && progress && progress.through < progress.total)
       return mcpToolResult('尚未读完原文件，请继续读取或用 edit 精确修改已核实的片段。',true,'incomplete_read')
 
@@ -779,6 +811,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         return mcpToolResult('edit 工具需要非空 oldText 和 newText 字符串。', true, 'invalid_input')
       }
       const prevText = new TextDecoder('utf-8', { fatal: true }).decode(prevBytes!)
+      const match = prevText.indexOf(args.oldText)
+      if (progress && match >= 0 && match + args.oldText.length > progress.through)
+        return mcpToolResult('修改范围尚未读到，请继续核对原文。', true, 'incomplete_read')
       const matches = prevText.split(args.oldText).length - 1
       if (matches === 0) return mcpToolResult(`未在 ${relPath} 中找到匹配 oldText。`, true, 'edit_match')
       if (matches > 1) return mcpToolResult(`${relPath} 中存在多处匹配 oldText，请补充更精确上下文。`, true, 'edit_match')
@@ -863,12 +898,15 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       return mcpToolResult(`写入记录持久化失败，已自动回滚工作区文件 ${relPath}：${reason}`, true)
     }
 
-    paged.delete(relPath)
+    if (options.onContextExcerpt && !documentWrite && (!progress || progress.through === progress.total)) {
+      const length = new TextDecoder().decode(nextBytes).length
+      paged.set(relPath, { digest: sha256(nextBytes), total: length, through: length })
+    } else paged.delete(relPath)
     if (documentWrite) return mcpToolResult(documentWrite.text)
     return mcpToolResult(`已${name === 'edit' ? '编辑' : '写入'} ${relPath}（${nextBytes.length} bytes）`)
   }
 
-  const excerptTools = new Set(['list_files', 'run_verifier', 'read_project_wiki',
+  const excerptTools = new Set(['git_diff', 'git_status', 'list_files', 'run_verifier', 'read_project_wiki',
     'read_skill', 'read_word_document', 'ocr_git_diff', 'ocr_review'])
 
   async function handleToolCallWithWatermark(
@@ -881,12 +919,18 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     const result = await handleToolCall(name, args, questionSignal, toolCallId, retrievalKey)
     options.verifyToolResult?.()
     // Keep structured input, approvals, media and write receipts intact.
-    if (options.onContextExcerpt && excerptTools.has(name)) {
-      const limit = resultBudget(options.getContextWatermark?.())
+    const homeAction = name === 'home_workspace' ? String(args.action) : ''
+    if (name === 'list_files' && args.inventory === true) return result
+    if (options.onContextExcerpt && (excerptTools.has(name) || homeAction === 'run')) {
       for (const block of result.content) {
-        if (block.type !== 'text' || !block.text || block.text.length <= limit) continue
-        options.onContextExcerpt({ tool: name, kind: 'excerpt', total: block.text.length, start: 0, end: limit })
-        block.text = excerptOutput(block.text, limit)
+        if (block.type !== 'text' || !block.text || block.text.length < 256) continue
+        const limit = allocate(block.text.length)
+        if (block.text.length <= limit) continue
+        const keep = homeAction === 'run' || name === 'run_verifier' || result.isError
+        const budget = keep ? Math.max(800, limit) : limit
+        if (block.text.length <= budget) continue
+        options.onContextExcerpt({ tool: homeAction || name, kind: 'excerpt', total: block.text.length, start: 0, end: budget })
+        block.text = budget < 256 ? deferred : excerptOutput(block.text, budget)
       }
     }
     return result
@@ -920,6 +964,13 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       return
     }
     if (rpc.id === undefined) {
+      if (armed && !closed && options.host === 'pi' && rpc.method === 'notifications/yss/context-reduced') {
+        const positive = z.number().int().positive().safe()
+        const stats = z.object({ changed: positive, removed: positive, used: positive, size: positive }).strict().safeParse(rpc.params)
+        if (stats.success && stats.data.used / stats.data.size >= 0.7) {
+          try { options.onContextReduction?.(stats.data) } catch { /* Telemetry cannot interrupt the model request. */ }
+        }
+      }
       res.writeHead(202).end()
       return
     }

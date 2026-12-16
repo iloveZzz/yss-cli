@@ -38,6 +38,7 @@ export interface StoredHandoffDraft {
   coverage?: import('./conversation-history.js').HandoffCoverage
   targetAssistantId?: string
   sourceDigest?: string
+  evidenceDigest?: string
   targetDigest?: string
   reviewedAs?: 'verified' | 'resolved' | 'excluded'
   confirmationId?: string

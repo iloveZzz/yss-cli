@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
+import BotInventoryEvidence from './BotInventoryEvidence.vue'
 import BotTraceChildren from './BotTraceChildren.vue'
 import {
   AlertTriangle,
@@ -806,6 +807,12 @@ const compactions: Record<string, string> = {
               </span>
             </div>
 
+            <div v-if="trace.contextInjection.automaticContext" class="bt-sub-block space-y-1 text-xs">
+              <strong>工作台自动整理 · 原话题接续</strong>
+              <p v-if="trace.contextInjection.automaticContext.deferredBulk">已暂缓大批读取，优先保留操作回执。</p>
+              <p v-if="trace.contextInjection.automaticContext.changed">已收起 {{ trace.contextInjection.automaticContext.changed }} 项早期工具返回，保留原调用定位。</p>
+              <p v-else>按当前权限核对原话、决定和回执，没有另开话题或发送草稿。</p>
+            </div>
             <div v-if="recovery" class="bt-sub-block space-y-1 text-xs">
               <strong>{{ recovery.host }} · {{ recovery.restricted ? '部分上下文恢复，文件权限见消息头' : '恢复依据' }}</strong>
               <p v-if="recovery.source">{{ recovery.source === 'parent' ? '原话题交接' : recovery.source === 'current' ? '本话题确认摘要' : '分支记录' }}{{ recovery.through ? ' · 至第 ' + recovery.through + ' 轮' : '' }}</p>
@@ -816,7 +823,14 @@ const compactions: Record<string, string> = {
               <p>{{ trace.contextInjection.compactionStates?.map(s => compactions[s] || '状态未知').join(' → ') || '自动压缩状态未核实' }}</p>
             </div>
             <div v-for="(part,i) in trace.contextInjection.excerpts" :key="i" class="bt-sub-block break-all text-xs">
-              {{ part.path || part.tool }} · {{ part.kind === 'changed' ? '原件版本已变化' : part.kind === 'file' ? '读取字符 ' + (part.start+1) + '–' + part.end : '只保留节选，未另存全文' }} / {{ part.total }}
+              <BotInventoryEvidence v-if="part.inventory" :data="part.inventory" :project="part.project" :shown="part.end" />
+              <template v-else>
+                {{ part.path || part.tool }} ·
+                <span v-if="part.kind === 'changed'">原件版本已变化</span>
+                <span v-else-if="part.end === part.start">暂缓返回 · 已读 {{ part.start }} / {{ part.total }} 字符</span>
+                <span v-else-if="part.kind === 'file'">读取字符 {{ part.start + 1 }}–{{ part.end }} / {{ part.total }}<template v-if="part.end < part.total"> · 未读 {{ part.end + 1 }}–{{ part.total }}</template></span>
+                <span v-else>仅保留节选 · 原文 {{ part.total }} 字符</span>
+              </template>
               <span v-if="part.previousDigest"> · 旧版本 {{ part.previousDigest.slice(0,12) }} 无法续读</span>
               <span v-if="part.digest"> · 版本 {{ part.digest.slice(0,12) }}</span>
             </div>
@@ -827,7 +841,7 @@ const compactions: Record<string, string> = {
                   <li v-for="ref in historyRefs" :key="ref.id" class="break-words">{{ ref.name }} · 版本 {{ ref.fingerprint.slice(0, 8) }}</li>
                 </ul>
               </template>
-              <p v-if="trace.contextInjection.historyReduced">上下文预算不足，已精简历史内容。</p>
+              <p v-if="trace.contextInjection.historyReduced">已精简历史内容，按需回查原件。</p>
             </div>
             <div v-if="usage" class="bt-sub-block">
               <strong>动态召回 · {{ usage.items.length }}/8 条 · {{ byteLabel(usage.bytes) }} / {{ byteLabel(usage.limitBytes) }}</strong>

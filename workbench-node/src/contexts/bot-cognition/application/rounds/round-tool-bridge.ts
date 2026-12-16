@@ -3,6 +3,7 @@ import { parseSkillApplication, skillAnswerSchema } from '../../../../protocol/b
 import { currentSkillDraft, resolveSkillTarget } from './apply-skill-draft.js'
 import { roundApproval } from './round-approval.js'
 import {
+  createResultBatch,
   getDefaultAgentRuntimeRegistry,
   startEditServer,
   type DshFileWriteEvent,
@@ -38,6 +39,7 @@ import {
 } from './round-types.js'
 
 export interface RoundToolBridgeState {
+  nextModelRequest?: () => void
   editServer: EditServerHandle
   prompt: string
   verifyRecipient?: () => void
@@ -52,6 +54,7 @@ export async function startRoundEditServer(input: {
   privateCwd: string
   readSkillsInTurn: Set<string>
   guiBroker?: GuiRoundBroker
+  onContextReduction: (stats: { changed:number; removed:number; used:number; size:number }) => void
   getContextWatermark: () => ContextUsageSnapshot | null
 }): Promise<RoundToolBridgeState> {
   const { ctx, params, privateCwd, readSkillsInTurn, guiBroker, getContextWatermark } = input
@@ -389,6 +392,7 @@ export async function startRoundEditServer(input: {
       })
     : undefined
 
+  const resultBatch = createResultBatch(getContextWatermark)
   editServer = await startEditServer({
     root: params.checkoutRoot ?? privateCwd,
     skipUnchangedWrites: !!applying || params.host === 'opencode' || !!params.priorWrites?.paths.size,
@@ -410,7 +414,8 @@ export async function startRoundEditServer(input: {
     } : hasCheckout && !scopeBlocked ? async name => {
       if (['read', 'list_files', 'read_skill', 'read_project_wiki'].includes(name)) await verifyScope(false)
     } : undefined,
-    getContextWatermark,
+    resultBatch, getContextWatermark,
+    onContextReduction: input.onContextReduction,
     onContextExcerpt: payload => {
       ctx.store.commitEffects({ events: [{ jobId, kind: 'botContextExcerpt', payload, createdAt: new Date().toISOString() }] })
     },
@@ -460,6 +465,7 @@ export async function startRoundEditServer(input: {
               recordDiff(diffs, key, event, { root: String(evidence.checkout), relative: event.path, verify })
             },
             ...params.home,
+            resultBatch, getContextWatermark,
             assistantId,
             sandboxMode: params.sandboxMode,
             ask: askQuestion,
@@ -737,6 +743,7 @@ export async function startRoundEditServer(input: {
   editServer.browserUnavailable = params.guiPolicy?.browserUnavailable
   return {
     editServer, prompt,
+    nextModelRequest: resultBatch.nextRequest,
     checkWrites: () => checkWrittenFiles(params, () => verifyScope(false)),
     verifyRecipient: params.matterId || params.host === 'opencode' ? verifyRecipient : undefined,
     wasQuestionDisconnected: () => questionDisconnected,

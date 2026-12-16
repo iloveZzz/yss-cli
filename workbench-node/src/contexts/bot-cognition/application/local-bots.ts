@@ -276,6 +276,7 @@ export class LocalBots {
           hostCompacted: rawSession.hostCompacted === true,
           waitingRoundInvalidated: rawSession.waitingRoundInvalidated === true,
           host:rawSession.host, roundCount:rawSession.roundCount,
+          automaticContext: sameTarget && !rawSession.invalidatedNeedsFresh ? rawSession.automaticContext : undefined,
           contextUsage: sameTarget && !rawSession.invalidatedNeedsFresh ? rawSession.contextUsage ?? null : null,
         }
       : {
@@ -360,7 +361,7 @@ export class LocalBots {
       grant,
       contextSession,
       handoffDraft: latestHandoff,
-      ...(contextSession.invalidatedNeedsFresh ? { handoffSummary: null, handoffSections: null, handoffSource: null } : {}),
+      ...(contextSession.invalidatedNeedsFresh ? { handoffSummary: null, handoffSections: null, handoffRemarkLength: null, handoffPhoneRule: null, handoffSource: null } : {}),
       ...(handoffSource && !contextSession.invalidatedNeedsFresh ? { handoffSource } : {}),
       ...(branchSource ? { branchSource } : {}),
       ...(branchHistory.length ? { branchHistory } : {}),

@@ -2,7 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, read
 import { dirname, join, resolve } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { inside, isProtectedFileName, missing, normalizeRelativePath } from '../../../kernel/paths.js'
-import { WorkbenchError } from '../../../protocol.js'
+import { sha256, WorkbenchError } from '../../../protocol.js'
 
 export const MAX_EDIT_FILE_BYTES = 512 * 1024
 
@@ -95,45 +95,60 @@ export function listAllowedFiles(realRoot: string, raw: unknown, allowRead: Path
   return { files, skipped, truncated }
 }
 
-// A search excerpt is never a full-file read receipt and cannot authorize an edit.
-export async function searchWorkspaceFiles(root: string, path: string | undefined, query: string,
-  allowRead: PathFilter, mayDescend: PathFilter, signal: AbortSignal) {
-  const realRoot = realpathSync(root)
-  const listing = listAllowedFiles(realRoot, path, allowRead, { mayDescend, signal })
-  type Match = { path: string, line: number, excerpt: string }
-  const byRank: Match[][] = [[], [], []]
-  let { skipped, truncated: scanTruncated } = listing
-  let scanned = 0
-  let omittedLines = false
+// Shared bounded reader for file evidence. No read-for-edit receipt is issued.
+export function workspaceSampler(realRoot: string, allowRead: PathFilter) {
   let bytesLeft = 16 * 1024 * 1024
   const decoder = new TextDecoder('utf-8', { fatal: true })
   const buffer = Buffer.allocUnsafe(MAX_EDIT_FILE_BYTES)
-  for (const [index, file] of listing.files.entries()) {
-    if (index % 8 === 0) await setImmediate()
-    signal.throwIfAborted()
-    let text: string
+  return (file: string) => {
     try {
-      if (normalizeRelativePath(file) !== file || !allowRead(file)) { skipped++; continue }
+      if (normalizeRelativePath(file) !== file || !allowRead(file)) return null
       const { absPath } = resolveWorkspaceTarget(realRoot, file)
       const fd = openSync(absPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       try {
         const stat = fstatSync(fd)
-        if (!stat.isFile() || stat.size > buffer.length) { skipped++; continue }
-        if (stat.size > bytesLeft) { scanTruncated = true; break }
+        if (!stat.isFile() || stat.size > buffer.length) return null
+        if (stat.size > bytesLeft) return undefined
         bytesLeft -= stat.size
         const size = readSync(fd, buffer, 0, stat.size, 0)
         const bytes = buffer.subarray(0, size)
-        if (size !== stat.size || bytes.includes(0)) { skipped++; continue }
-        text = decoder.decode(bytes)
+        if (size !== stat.size || bytes.includes(0)) return null
+        const text = decoder.decode(bytes)
+        const after = fstatSync(fd)
+        if (stat.mtimeMs !== after.mtimeMs || stat.size !== after.size) return null
+        return { text, bytes }
       } finally {
         closeSync(fd)
       }
     } catch {
-      skipped++
-      continue
+      return null
     }
+  }
+}
+
+// A search excerpt is never a full-file read receipt and cannot authorize an edit.
+export async function searchWorkspaceFiles(root: string, path: string | undefined, query: string,
+  allowRead: PathFilter, mayDescend: PathFilter, signal: AbortSignal, returned?: Map<string, string>,
+  allocate?: (requested: number) => number) {
+  const realRoot = realpathSync(root)
+  const listing = listAllowedFiles(realRoot, path, allowRead, { mayDescend, signal })
+  type Match = { path: string, line: number, excerpt: string }
+  const versions = new Map<string, string>()
+  const byRank: Match[][] = [[], [], []]
+  let { skipped, truncated: scanTruncated } = listing
+  let scanned = 0
+  let omittedLines = false
+  const sample = workspaceSampler(realRoot, allowRead)
+  for (const [index, file] of listing.files.entries()) {
+    if (index % 8 === 0) await setImmediate()
+    signal.throwIfAborted()
+    const result = sample(file)
+    if (result === undefined) { scanTruncated = true; break }
+    if (!result) { skipped++; continue }
+    const { text } = result
     scanned++
     if (!text.includes(query)) continue
+    if (returned) versions.set(file, sha256(result.bytes))
     let hits = 0
     for (const [i, line] of text.split(/\r\n?|\n/).entries()) {
       const at = line.indexOf(query)
@@ -147,12 +162,19 @@ export async function searchWorkspaceFiles(root: string, path: string | undefine
   }
   // Give each matching file one excerpt before spending the budget on additional lines.
   const matches: Match[] = []
-  let outputLeft = 12000
-  for (const match of byRank.flat()) {
-    outputLeft -= JSON.stringify(match).length
-    if (matches.length === 40 || outputLeft < 0) { omittedLines = true; break }
+  const candidates = byRank.flat()
+  const requested = Math.min(12_000, candidates.slice(0, 40).reduce((n, hit) => n + JSON.stringify(hit).length + 1, 320))
+  // Budget whole records before publishing their versions to the inventory.
+  // Text slicing after this point would corrupt JSON and invent returned hits.
+  let outputLeft = (allocate?.(requested) ?? requested) - 320
+  for (const match of candidates) {
+    const length = JSON.stringify(match).length + 1
+    if (matches.length === 40) { omittedLines = true; break }
+    if (length > outputLeft) { omittedLines = true; continue }
+    outputLeft -= length
     matches.push(match)
   }
+  if (returned) for (const match of matches) returned.set(match.path, versions.get(match.path)!)
   const matchedFiles = byRank[0].length
   const omittedFiles = matchedFiles - new Set(matches.map(match => match.path)).size
   return JSON.stringify({ scanned, skipped, matchedFiles, omittedFiles, scanTruncated,

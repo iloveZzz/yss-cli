@@ -141,7 +141,17 @@ export interface BotBranchTurn {
   imageCount?: number
   sourceConversationId?: string
 }
+export interface BotAutomaticContext {
+  trigger: 'budget' | 'watermark' | 'projection'
+  previousUsed?: number | null
+  previousSize?: number | null
+  changed?: number
+  deferredBulk?: boolean
+  historyGap?: boolean
+  unknownReceipt?: boolean
+}
 export interface BotContextUsageSnapshot {
+  automaticContext?: BotAutomaticContext
   used: number | null
   size: number | null
   ratio: number | null
@@ -150,6 +160,7 @@ export interface BotContextUsageSnapshot {
   reportedAt: string
 }
 export interface BotContextSessionSummary {
+  automaticContext?: BotAutomaticContext
   host: ExecutableAgentHost
   roundCount: number
   hostCompacted: boolean
@@ -168,7 +179,12 @@ export interface BotHandoffSections {
   pendingConstraints: string
   nextSteps: string
 }
-export type HandoffReview = { kind:'verified' | 'resolved' | 'excluded'; note?:string }
+export type HandoffReview = {
+  kind: 'verified' | 'resolved' | 'excluded'
+  note?: string
+  remark?: string
+  phoneRule?: 'mask' | 'omit'
+}
 export interface HandoffEvidence {
   number:number
   user:string
@@ -177,11 +193,18 @@ export interface HandoffEvidence {
   receipt:string
   assistant:string
 }
+export interface BotFileInventory {
+  rows: Array<{ path: string; supplement?: boolean; digest?: string; line?: number; reason: string; status: 'done' | 'todo' | 'gap' | 'waiting' }>
+  truncated: boolean
+}
 export interface BotHandoffDraft {
+  sourceDigest?: string
   confirmationId?: string
   targetAssistantId?: string
   sourceRoundCount?: number
   coverage?: {
+    phoneRestriction?: 'mask' | 'omit'
+    phoneChoice?: { maskedRound: number; plainRound: number; mask: string; omit: string }
     total:number; omitted:number; partial:number; inherited:boolean; requiresReview:boolean; matterId:string|null
     sources:Array<{ id:string; number:number; kind:'full'|'excerpt'|'omitted'; hasFiles:boolean; missingReceipt:boolean; supersededBy?:number; suggestedRevision?:number; conflict?:boolean }>
   }
@@ -243,6 +266,9 @@ export interface BotConversation extends ConversationSummary {
   grant: { id: string; assistantId: string } | null
   handoffSource?: BotHandoffSource | null
   handoffSummary?: string | null
+  handoffSections?: BotHandoffSections | null
+  handoffRemarkLength?: number | null
+  handoffPhoneRule?: 'mask' | 'omit' | null
   branchSource?: BotBranchSource | null
   branchHistory?: BotBranchTurn[]
   suggestedPrompts?: string[]
@@ -628,6 +654,7 @@ export interface BotTrace {
     dynamicMemoryCount: number
     historyReferenceBytes?: number
     historyReduced?: boolean
+    automaticContext?: BotAutomaticContext
     memoryUsage?: {
       items: Array<{ id: string; revision: number; source: string; topic: string; reason: string; bytes: number }>
       bytes: number; omitted: number; limitBytes: number; omittedReasons?: string[]
@@ -642,7 +669,7 @@ export interface BotTrace {
     recovery?: { host:string; restricted:boolean; source:'parent'|'current'|'branch'|null; through?:number; rounds:number[]
       earlier:number; omitted:number; historyGap:boolean; unknownReceipt:boolean }
     compactionStates?: string[]
-    excerpts?: Array<{tool:string; kind:'file'|'changed'|'excerpt'; path?:string; digest?:string; previousDigest?:string; start:number; end:number; total:number}>
+    excerpts?: Array<{tool:string; kind:'file'|'changed'|'excerpt'|'inventory'; inventory?: BotFileInventory; project?: string; path?:string; digest?:string; previousDigest?:string; start:number; end:number; total:number}>
   } | null
   hostCompacted?: boolean
   homeCommands?: BotTraceHomeCommand[]

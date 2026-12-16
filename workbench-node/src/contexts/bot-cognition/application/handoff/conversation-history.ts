@@ -1,3 +1,4 @@
+import type { BotDirectoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
 import { terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { WorkbenchError, sha256 } from '../../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
@@ -16,6 +17,8 @@ export interface HistorySource {
   conflict?: boolean
 }
 export interface HandoffCoverage {
+  phoneRestriction?: 'mask' | 'omit'
+  phoneChoice?: import('./handoff-decisions.js').PhoneChoice
   sources: HistorySource[]
   total: number
   matterId: string | null
@@ -68,9 +71,12 @@ export function matterOf(job: ModelRow) {
 }
 
 export function hasUnknownResult(job: ModelRow, evidence: ModelRow | null | undefined) {
+  const bot = row(job.bot)
   return (
-    job.status === 'recoveryRequired' ||
-    (row(job.bot).edit === true && (evidence?.captured !== true || typeof evidence.changeCount !== 'number'))
+    job.status === 'recoveryRequired' || !!bot.gitPending || !!bot.gitPushPending ||
+    (Array.isArray(evidence?.uncertainPaths) && evidence.uncertainPaths.length > 0) ||
+    (bot.accessMode === 'requestEdit' && row(bot.writeApproval).status === 'approved' && !evidence?.captured) ||
+    (bot.edit === true && (evidence?.captured !== true || typeof evidence.changeCount !== 'number'))
   )
 }
 
@@ -302,6 +308,47 @@ function wholeLines(lines: string[], limit = 2100) {
   return text
 }
 
+export function snapshotHistory(
+  store: WorkbenchStore,
+  directory: Pick<BotDirectoryRepository, 'find' | 'list'>,
+  conv: ModelRow,
+  rounds: ModelRow[],
+  selection?: string | null,
+) {
+  const cid = String(conv.id)
+  const assistants = directory.find('botCatalog', 'main')?.assistants
+  const solo = Array.isArray(assistants) && assistants.some(a => a.id === conv.ownerId)
+  const allowed = rounds.filter(round => withinConversationScope(conv, round, solo))
+  const scopes = new Set(allowed.map(matterOf))
+  if (scopes.size > 1 && selection === undefined)
+    throw new WorkbenchError('CONFLICT', '该话题包含多个事项，请先选择本次交接的事项。', 409)
+  const matterId = selection === undefined ? matterOf(allowed.at(-1) ?? {}) : selection
+  if (rounds.length && !scopes.has(matterId)) throw new WorkbenchError('CONFLICT', '原事项已变化，请重新选择。', 409)
+  const { decisions, changes, conflicts } = decisionsByJob(directory.list('botStructuredInput'), cid, matterId)
+  const ranks = new Map(rounds.map((r, i) => [String(r.id), i + 1]))
+  const versions: unknown[] = []
+  const items = rounds.flatMap((r, i) => {
+    if (matterOf(r) !== matterId || !withinConversationScope(conv, r, solo)) return []
+    const id = String(r.id)
+    const receipt = directory.find('botEvidence', id)
+    const files = Array.isArray(receipt?.files) ? receipt.files as ModelRow[] : []
+    versions.push([id, files.map(file => [file?.path, file?.beforeDigest, file?.afterDigest])])
+    const item = describeTurn(r, i + 1, receipt,
+      () => readLatestAgentText(store, id), [...roundAnswers(store, id), ...(decisions.get(id) ?? [])])
+    item.supersededBy = ranks.get(changes.get(id) ?? '')
+    item.conflict = conflicts.has(id)
+    return [item]
+  })
+  if (items.some(r => r.missingReceipt)) throw new WorkbenchError('CONFLICT', '原操作结果尚未核实，请先回到原请求核对写入回执。', 409)
+  const inherited = !conv.contextStart && matterId === null ? String(conv.handoffSummary ?? '') : ''
+  // Job timestamps do not change when a card is corrected or a receipt is
+  // reconciled separately. Bind exactly the evidence used for this handoff.
+  const evidenceDigest = sha256(JSON.stringify([matterId, items, versions, inherited,
+    inherited ? conv.handoffSections : null]))
+  return { ...packHistory(items, inherited, matterId), items, roundCount: rounds.length,
+    sourceDigest: historyDigest(rounds), evidenceDigest }
+}
+
 export function prefillFacts(items: HistoryItem[], inherited?: HandoffSixSections): HandoffSixSections {
   const latest = items.at(-1)
   const facts = items.flatMap((r) => r.decisions.map((v) => `第 ${r.number} 轮用户答复 · ${v}`))
@@ -319,7 +366,7 @@ export function prefillFacts(items: HistoryItem[], inherited?: HandoffSixSection
   }
 }
 
-export function validateReview(sections: HandoffSixSections, review: unknown) {
+export function validateReview(sections: HandoffSixSections, review: unknown, structuredChoice = false) {
   if (
     !sections.goalAndStage ||
     !sections.nextSteps ||
@@ -335,10 +382,13 @@ export function validateReview(sections: HandoffSixSections, review: unknown) {
   const input = row(review)
   if (input.kind !== 'verified' && input.kind !== 'resolved' && input.kind !== 'excluded')
     throw new WorkbenchError('CONFLICT', '请核对原话、已变更决定和执行回执，先解决影响本次任务的缺口。', 409)
-  if (
-    input.kind !== 'verified' &&
-    (typeof input.note !== 'string' || !input.note.trim() || !sections.pendingConstraints.includes(input.note.trim()))
-  )
-    throw new WorkbenchError('CONFLICT', '请在约束栏明确写入本次采用的裁决或排除的工作。', 409)
+  if (!structuredChoice && input.kind !== 'verified') {
+    const note = typeof input.note === 'string' ? input.note.trim() : ''
+    const label = input.kind === 'excluded' ? '本次排除，不执行' : '核对后采用'
+    if (!note || !sections.pendingConstraints.includes(note))
+      throw new WorkbenchError('CONFLICT', '请在约束栏明确写入本次采用的裁决或排除的工作。', 409)
+    if (sections.pendingConstraints === label + ' · ' + note)
+      throw new WorkbenchError('INVALID_INPUT', '处理结论不能代替约束，请补充约束或明确填“无”。', 400)
+  }
   return input.kind
 }

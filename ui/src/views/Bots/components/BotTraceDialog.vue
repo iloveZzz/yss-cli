@@ -303,16 +303,24 @@ const readOnlyDeniedCount = computed(() => readOnlyCallsAtCursor.value.filter(ca
 
 const wallClockPreview = computed(() => computeWallClockBreakdown(rowsAtCursor.value, at.value))
 
+const peakAtCursor = computed(() => {
+  let peak: number | null = null
+  for (const reading of props.trace?.contextUsageTimeline ?? []) {
+    if (!isFullView.value && reading.reportedAt > at.value) continue
+    if (reading.used != null) peak = Math.max(peak ?? 0, reading.used)
+  }
+  return peak
+})
 const contextRatioPct = computed(() => {
   const cu = contextUsageAtCursor.value
   if (!cu || cu.ratio === null || cu.ratio === undefined) return null
   return Math.min(100, Math.round(cu.ratio * 1000) / 10)
 })
 const contextWarningTone = computed<'normal' | 'warn' | 'danger'>(() => {
-  const pct = contextRatioPct.value
-  if (pct === null) return 'normal'
-  if (pct >= 90) return 'danger'
-  if (pct >= 75) return 'warn'
+  const pct = contextUsageAtCursor.value?.ratio
+  if (pct == null) return 'normal'
+  if (pct >= 0.9) return 'danger'
+  if (pct >= 0.75) return 'warn'
   return 'normal'
 })
 
@@ -960,6 +968,9 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
                 </template>
                 <template v-else>窗口占用未上报</template>
               </div>
+              <div class="bt-kpi-sub">
+                已报峰值 {{ peakAtCursor == null ? '未知' : formatCount(peakAtCursor) + ' tokens' }}
+              </div>
             </div>
 
             <!-- Token breakdown (adaptive for Pi / capable hosts) -->
@@ -1053,7 +1064,8 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
               :data-tone="trace.contextInjection.coldRebuildReason ? 'warn' : 'normal'"
               @click="openOverviewTab"
             >
-              <span>{{ trace.contextInjection.sessionResumed ? '原生续接' : '冷启动基线' }}</span>
+              <span v-if="trace.contextInjection.automaticContext">工作台自动整理 · 原话题接续</span>
+              <span v-else>{{ trace.contextInjection.sessionResumed ? '原生续接' : '冷启动基线' }}</span>
               <strong v-if="trace.contextInjection.coldRebuildReason">· {{ trace.contextInjection.coldRebuildReason }}</strong>
               <span class="bt-capsule-meta tabular-nums">· 注入 {{ totalInjectedCount }} 项</span>
             </button>

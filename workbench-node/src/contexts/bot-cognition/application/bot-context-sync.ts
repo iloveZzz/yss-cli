@@ -351,7 +351,7 @@ export class BotContextSyncService {
         id: conversationId,
         payload: {
           ...conv,
-          handoffSummary: null, handoffSource: null, handoffSections: null,
+          handoffSummary: null, handoffSource: null, handoffSections: null, handoffRemarkLength: null, handoffPhoneRule: null,
           branchSource: null,
           draft: { ...rawDraft, composerReferences: kept, reference: null, version: Number(rawDraft?.version ?? 0) + 1 },
           version: Number(conv.version ?? 0) + 1,

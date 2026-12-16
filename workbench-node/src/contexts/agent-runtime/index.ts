@@ -78,3 +78,5 @@ export {
   type StructuredInputField,
   type StructuredInputRequest,
 } from './shared/edit-server.js'
+
+export { createResultBatch, type PageLedger } from './shared/context-page.js'

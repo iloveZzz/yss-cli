@@ -72,7 +72,11 @@ export async function executeRound(
       }
     }
 
+    const isolated = params.receiptTransfer || params.automatedMatter
     let liveContextUsage = params.nativeResumed ? ctx.contextSync?.getSession(convId)?.contextUsage ?? null : null
+    let automaticContext = params.automaticContext
+    let observedReading = false
+    let waitingForReading = false
     let lastPersistedUsageRatio: number | null = liveContextUsage?.ratio ?? null
     let lastPersistedWarningLevel = liveContextUsage?.warningLevel ?? 'unknown'
 
@@ -83,6 +87,15 @@ export async function executeRound(
       readSkillsInTurn,
       guiBroker,
       getContextWatermark: () => liveContextUsage,
+      onContextReduction: stats => {
+        if (isolated || controller.signal.aborted || ctx.contextSync?.isConversationInvalidated(convId)) return
+        liveContextUsage = null
+        waitingForReading = true
+        automaticContext = { trigger: 'projection', previousUsed: stats.used, previousSize: stats.size,
+          changed: stats.changed, removed: stats.removed, deferredBulk: stats.used / stats.size >= 0.9 }
+        ctx.store.commitEffects({ events: [{ jobId, kind: 'botContextReduced', payload: automaticContext, createdAt: new Date().toISOString() }] })
+        ctx.onChanged?.()
+      },
     })
 
     const application = !params.automatedMatter && !params.receiptTransfer && parseSkillApplication(params.rawPrompt)
@@ -148,7 +161,6 @@ export async function executeRound(
           (automatedSandbox !== 'required' && params.sandboxMode === 'required'))) {
         throw new WorkbenchError('FORBIDDEN', '不能降低当前沙箱限制或向自动任务传递个人材料。', 403)
       }
-      const isolated = params.receiptTransfer || params.automatedMatter
       const res = await registry.runTurn(host, {
         purpose: 'bot-round',
         dataDir: ctx.store.directory,
@@ -210,6 +222,7 @@ export async function executeRound(
           ctx.onChanged?.()
         },
         onEvent: (kind, payload) => {
+          if (kind === 'botModelCall' && asObject(payload).status === 'running') toolBridge?.nextModelRequest?.()
           if (kind === 'piTool' || kind === 'botModelCall') payload = redactToolFields(payload)
           if (host === 'opencode' && kind === 'botSteerStatus') {
             const { steerId, requestId, status } = asObject(payload)
@@ -228,6 +241,7 @@ export async function executeRound(
           }
           if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
             observedHostCompacted = true
+            waitingForReading = true
             liveContextUsage = null
           }
           if (kind === 'acpContextUsage' && payload && typeof payload === 'object') {
@@ -241,6 +255,8 @@ export async function executeRound(
                 model: params.model,
               })
               liveContextUsage = nextUsage
+              observedReading = true
+              waitingForReading = false
               const levelChanged = nextUsage.warningLevel !== lastPersistedWarningLevel
               const ratioDelta =
                 nextUsage.ratio !== null && lastPersistedUsageRatio !== null
@@ -271,8 +287,9 @@ export async function executeRound(
       const nextSessionFile = isolated ? undefined : res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
       const liveSession = ctx.contextSync?.getSession(convId)
       const usageSnapshot = computeContextUsageSnapshot({
-        used: res.latestContextUsed,
-        size: res.latestContextSize,
+        used: waitingForReading || (res.hostCompacted && !observedHostCompacted)
+          ? null : res.latestContextUsed ?? (observedReading ? liveContextUsage?.used : null),
+        size: res.latestContextSize ?? liveContextUsage?.size,
         model: res.model ?? params.model,
       })
       const turnCompacted = observedHostCompacted || Boolean(res.hostCompacted)
@@ -303,7 +320,7 @@ export async function executeRound(
         seenRepoFactsSecurityState: params.seenRepoFactsSecurityState,
         readSkillIds: [...readSkillsInTurn],
         hostCompacted: turnCompacted,
-        rebuildRequired: !!params.transientContext || !autoCompactionDisabled || compactionState === 'started' || compactionState === 'failed' || params.historyGap || turnCompacted,
+        rebuildRequired: automaticContext?.trigger === 'projection' || !!params.transientContext || !autoCompactionDisabled || compactionState === 'started' || compactionState === 'failed' || params.historyGap || turnCompacted,
         compactionState: turnCompacted ? 'completed' : compactionState,
         autoCompactionDisabled,
         ...(params.usedManualSkill ? { usedManualSkill: true } : {}),
@@ -311,6 +328,7 @@ export async function executeRound(
         invalidatedReason: liveSession?.invalidatedReason ?? null,
         invalidatedAt: liveSession?.invalidatedAt ?? null,
         contextUsage: usageSnapshot,
+        ...(automaticContext ? { automaticContext } : {}),
         updatedAt: new Date().toISOString(),
       }
       if (!isolated && !liveSession?.invalidatedNeedsFresh)

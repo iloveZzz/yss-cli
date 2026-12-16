@@ -3,7 +3,7 @@ import { sha256, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
 import { hasUnknownResult, historicalTurns, matterOf, withinConversationScope } from '../handoff/conversation-history.js'
 import type { DshFileWriteEvent } from '../../../agent-runtime/index.js'
-import { asArray, asObject, decodePreview } from '../local-bot-prompt.js'
+import { asArray, decodePreview } from '../local-bot-prompt.js'
 import { BOT_EVIDENCE_KIND, type ExecuteRoundParams, type RoundRuntimeContext } from './round-types.js'
 
 // File guards are independent of history compaction and native session reuse.
@@ -14,9 +14,7 @@ export function priorWrites(ctx: RoundRuntimeContext, rounds: ModelRow[], conv: 
   for (const round of historicalTurns(rounds)) {
     if (!withinConversationScope(conv, round, solo) || matterOf(round) !== (matterId ?? null)) continue
     const evidence = ctx.directoryRepo.find(BOT_EVIDENCE_KIND, String(round.id))
-    const bot = asObject(round.bot)
-    unknown ||= hasUnknownResult(round, evidence) || (Array.isArray(evidence?.uncertainPaths) && evidence.uncertainPaths.length > 0) ||
-      (bot.accessMode === 'requestEdit' && asObject(bot.writeApproval).status === 'approved' && !evidence?.captured)
+    unknown ||= hasUnknownResult(round, evidence)
     for (const file of asArray(evidence?.files)) {
       if (typeof file.path !== 'string') continue
       if (round.status === 'completed') paths.delete(file.path)

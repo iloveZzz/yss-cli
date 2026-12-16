@@ -1,3 +1,4 @@
+import { installContextProjection } from './context-projection.js'
 import { homeWorkspaceDefinition } from '../shared/file-tool-definitions.js'
 import { hostProcess } from '../shared/host-process.js'
 import { homeSearchSummary, toolValidationFailure } from '../shared/tool-diagnostics.js'
@@ -1058,12 +1059,13 @@ async function callMcp(name, args, signal, longRunning = false, toolCallId = und
 }
 
 export default function yssEditBridge(pi) {
+  ${installContextProjection}
   ${options.allowFileTools ? `
   pi.registerTool({
     name: "list_files",
     label: "列出文件",
     description: "列出工作区允许读取范围内的普通文件路径（最多 200 条）。",
-    parameters: Type.Object({ dir: Type.Optional(Type.String()) }),
+    parameters: Type.Object({ dir: Type.Optional(Type.String()), inventory: Type.Optional(Type.Boolean({description: "盘点规格时按清单逐份核对本版状态"})) }),
     async execute(_id, args, signal) { return callMcp("list_files", args, signal); }
   });
   pi.registerTool({

@@ -15,9 +15,14 @@ export function contextTrace(restricted: boolean) {
           const size = typeof p.size === 'number' && Number.isFinite(p.size) && p.size > 0 ? p.size : null
           const used = typeof p.used === 'number' && Number.isFinite(p.used) && p.used >= 0 ? p.used : null
           contextUsage = used === null ? null : { reportedAt: at, used, size, ratio: size ? used / size : null }
-          if (contextUsage) contextUsageTimeline.push(contextUsage)
+          contextUsageTimeline.push(contextUsage ?? { reportedAt: at, used: null, size, ratio: null })
           break
         }
+        case 'botContextReduced':
+          contextUsage = null
+          injection = { ...injection, automaticContext: p }
+          contextUsageTimeline.push({ reportedAt: at, used: null, size: null, ratio: null })
+          break
         case 'botContextInjection':
           injection = p
           break
@@ -29,6 +34,7 @@ export function contextTrace(restricted: boolean) {
           break
         case 'hostCompacted':
           contextUsage = null
+          contextUsageTimeline.push({ reportedAt: at, used: null, size: null, ratio: null })
           hostCompacted = true
           break
       }

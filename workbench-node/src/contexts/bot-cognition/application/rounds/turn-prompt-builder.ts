@@ -79,6 +79,7 @@ export function assembleTurnPromptAndSession(
   shapingState: ModelRow | null
   historyGap: boolean
   unknownReceipt: boolean
+  reduced?: boolean
 } {
   const {
     convId, conv, channel, assistantId, assistantName, jobId, now, host, roundsCount,
@@ -114,9 +115,17 @@ export function assembleTurnPromptAndSession(
     const seen = sessionRec.seenSkills?.find(s=>s.id === id)
     return !seen || !turnContext.currentSeenSkills.some(s=>s.id === id && s.fingerprint === seen.fingerprint)
   })
+  const previous = sessionRec?.contextUsage
+  const sameScope = sessionRec && !sessionRec.invalidatedNeedsFresh && !ignoring && !scopeLost && !skillRevoked &&
+    sessionRec.host === host && sessionRec.assistantId === assistantId &&
+    (sessionRec.matterId ?? null) === (input.matterId ?? null) && !isDelegationRun && !input.expert &&
+    previous?.model?.provider === input.model?.provider && previous?.model?.id === input.model?.id
+  const ratio = sameScope && previous?.size && previous.used != null ? previous.used / previous.size : null
+  const high = ratio != null && ratio >= 0.8
+  const reduced = high || !!input.reduceHistory
   const canResumeConsecutiveTurn = Boolean(
     sessionRec
-    && sessionRec.invalidatedNeedsFresh !== true
+    && !reduced && sessionRec.invalidatedNeedsFresh !== true
     && !wasHostCompacted && !ignoring && !scopeLost && !skillRevoked
     && !restricted
     && sessionRec.autoCompactionDisabled === true
@@ -146,6 +155,8 @@ export function assembleTurnPromptAndSession(
   const sessionResumed = Boolean(preparedPrior?.available)
   const coldRebuildReason = sessionResumed
     ? null
+    : reduced && sameScope && roundsCount > 0
+      ? (high ? '上下文达到整理线' : '预计本轮空间不足') + '，按本话题可核对的事实和回执重建'
     : restricted && roundsCount > 0
       ? registry.displayName(host) + ' 受限续聊，按工作台依据重新构建，宿主内部整理情况未知'
       : sessionRec && (sessionRec.matterId ?? null) !== (input.matterId ?? null)
@@ -190,7 +201,7 @@ export function assembleTurnPromptAndSession(
   const recentWorkEnabled = channel
     ? turnContext.channelSettings?.recentWorkEnabled !== false
     : options.recentWorkEnabled !== false
-  const recentWorkResult = !registry.get(host)?.conversationHistoryOnly && !input.reduceHistory && !ignoring && !scopeLost && !skillRevoked && !input.matterId && !input.expert && !isDelegationRun && !sessionResumed && ctx.episodicLog
+  const recentWorkResult = !registry.get(host)?.conversationHistoryOnly && !reduced && !ignoring && !scopeLost && !skillRevoked && !input.matterId && !input.expert && !isDelegationRun && !sessionResumed && ctx.episodicLog
     ? ctx.episodicLog.buildRecentWorkBrief({
         layer: channel ? 'channel' : 'solo',
         assistantId,
@@ -257,14 +268,18 @@ export function assembleTurnPromptAndSession(
     }
   }
   const history = ignoring || scopeLost || sessionResumed || input.expert || isDelegationRun ? null :
-    recoverHistory(ctx, convId, jobId, input.matterId, cutoff, !!handoffSummaryBlock)
+    recoverHistory(ctx, convId, jobId, input.matterId, cutoff, !!handoffSummaryBlock, reduced)
   const unknownReceipt = !!(input.priorWrites?.unknown || history?.unknownReceipt)
   const historyGap = !!(history?.partial || unknownReceipt)
   const receiptGuide = unknownReceipt ? '原操作回执尚未核实。仅可核对原结果，不得重新提交写入。'
     : input.priorWrites?.paths.size ? '中断的原轮已有写入回执。请先读当前文件，保留已完成内容，仅执行本轮仍需的变更。' : ''
   const trace = {
           sessionResumed, memoryUsage: turnContext.memoryUsage, historyReferenceBytes: input.historyReferenceBytes ?? 0,
-          historyReduced: !!input.reduceHistory,
+          historyReduced: reduced,
+          ...(reduced && history && sameScope ? { automaticContext: {
+            trigger: high ? 'watermark' : 'budget', previousUsed: previous?.used, previousSize: previous?.size,
+            deferredBulk: ratio != null && ratio >= 0.9, historyGap, unknownReceipt,
+          } } : {}),
           coldRebuildReason,
           recovery: {
             host, restricted,
@@ -326,7 +341,7 @@ export function assembleTurnPromptAndSession(
       ].join('\n')
     : ''
 
-  const priorTurns = (history?.turns ?? []).map((turn, i, turns) => input.reduceHistory && i < turns.length - 1
+  const priorTurns = (history?.turns ?? []).map((turn, i, turns) => reduced && i < turns.length - 1
     ? { ...turn, reply: turn.evidence + '\n（已略去先前助手正文，保留用户决定和操作回执。）' } : turn)
   const earlier = history?.earlier.length || historyGap ? fenceReferenceBlock('EARLIER_CONSTRAINTS',
     '仅供核对范围和原动作结果。以下早期用户原话按时间排序，已省略助手回复。新决定只替换同一范围的旧决定。不得复用批准、重放操作或把证据缺失视为没有改动。',
@@ -451,7 +466,7 @@ export function assembleTurnPromptAndSession(
     '修订时按题号找最后一次有效决定。前置变化只复查依赖项，保留无关选择。自填矛盾须先追问。组合生成受阻先交付已有部分，允许单独补齐。source=draft 仅保留草稿，尚未确认。正式问题登记须有真实答复标识，登记失败只恢复登记，不重写文件。',
     '跳过和延期不形成决定。回执仅对该版指明的内容有效。试填、采纳推荐、成稿或内容确认都不授权写入。仅用户明确要求应用、目标唯一且有权时核对当前版本差异，通过既有受控工具写入并分别报告真实结果。独立讨论只保留话题稿。',
   ].join('\n')
-  const verify = restricted || historyGap || handoffSummaryBlock
+  const verify = restricted || historyGap || handoffSummaryBlock || reduced
     ? '续办前核对当前目标、版本、最新有效决定、原动作回执和本轮权限。历史可能不完整。关键条件缺失或冲突时，先通过 ask_bot_question 向用户补问，暂停受影响动作。补充条件不授权写入，不重复已完成操作。'
     : ''
   const updated = turnContext.memoryUsage.items.filter(m => m.reason.startsWith('已使用条目'))
@@ -461,7 +476,19 @@ export function assembleTurnPromptAndSession(
   const writeGuidance = canInteract
     ? '普通澄清仅延续原任务和已有权限。要求预览、试用或评审时只保留话题成果。工程写入被拒绝后，说明原因和未写入的目标，不得换路径或通过后台任务绕过限制。'
     : ''
-  const fullPrompt = [verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, directWrite, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice]
+  const continuation = reduced && history ? [
+    '# 原话题续办 · 工作台按已结束轮次自动整理',
+    '目标与阶段以本轮任务及最近一轮为准。按轮次核对下方用户决定、文件变更回执和已排除方案。',
+    '保留未决约束。已有写入只查原结果，接着做尚未完成的下一步。不得自动发送草稿或沿用批准。',
+  ].join('\n') : ''
+  const materialGuide = useHome || checkoutSnapshot ? [
+    '只按需读取。分段用原工程、路径、digest 和 offset 续读，换版重新核对，不拼接；未读完整不可整份覆盖。',
+    ratio != null && ratio >= 0.5 ? '优先复用已核实同版本、仍有权限的区间，仅补缺口。' : '',
+    /盘点|通读|逐份|全部|所有|未完成|未关闭|进度|审计|状态|inventory/i.test(trimmedPrompt)
+      ? '批量核对先建可见清单，按工程、检出和文件去重。文件规格盘点用 list 或 list_files 传 inventory=true 逐份补查目录（含 wiki/scope.md 和 docs/spec）。其他命名另用普通清单核对。清单截断则缩小目录继续列举。逐项先查状态、当前版确认、修订和未决项。搜索漏项自动分批补查，旧版批准不能代替新版。要求通读时覆盖同一版本全部区间，标出未读部分。按已判定、依据不足、尚未核对分别计数，给出依据与缺口。文件证据不等于工作台签收。'
+      : '',
+  ].filter(Boolean).join('\n') : ''
+  const fullPrompt = [continuation, materialGuide, verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, directWrite, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice]
     .filter(Boolean).join('\n\n')
 
   return {
@@ -472,6 +499,6 @@ export function assembleTurnPromptAndSession(
     sessionResumed,
     sessionRec,
     isFirstRunShaping,
-    fullPrompt, trace, shapingState, historyGap, unknownReceipt,
+    fullPrompt, trace, shapingState, historyGap, unknownReceipt, reduced,
   }
 }

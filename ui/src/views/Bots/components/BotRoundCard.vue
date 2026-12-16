@@ -35,6 +35,7 @@ import BotQuestionCard from './BotQuestionCard.vue'
 import { roundSurface, roundSurfaceStructureKey, type Published, type RoundSurfaceInput } from '../schemas/bot-round'
 import { useBotRoundLiveStream } from '../hooks/useBotRoundLiveStream'
 import { cleanCommandLog } from './trace/trace-model'
+import BotInventoryEvidence from './trace/BotInventoryEvidence.vue'
 import BotTraceDialog from './BotTraceDialog.vue'
 
 const props = defineProps<{ job: BotRound; unreadEventId?: number; liveHintReady: boolean; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean;
@@ -1034,6 +1035,12 @@ const wakeupPromptOpen = shallowRef(false)
             ? makeQuestionContinuation(part.entry.question) : undefined"
           @accepted="retry++" />
       </BotWindow>
+      <template v-if="!trace?.viewerAccess?.restricted">
+        <template v-for="(part, index) in trace?.contextInjection?.excerpts" :key="index">
+          <BotInventoryEvidence v-if="part.inventory?.rows.length || part.inventory?.truncated"
+            :data="part.inventory" :project="part.project" :shown="part.end" inline />
+        </template>
+      </template>
       <div v-if="showNext && decisionComplete" class="bot-round-actions">
         <Button type="button" variant="ghost" size="sm" class="next-task" aria-keyshortcuts="Alt+J"
           :title="(nextTitle ? '下一条待办 · ' + nextTitle : '返回总览') + '（Option / Alt + J）'" @click="emit('next')">

@@ -6,7 +6,7 @@ import { maxPermissionForBotProfile } from '../../../protocol/contracts/bot-prof
 import { asObject } from './local-bot-prompt.js'
 import { attachSiblings, folderIdentity, mountedRoots, overlapsProtectedRoot, projectChoice, resolveChoice, siblingAt, siblingCandidates,
   type WorkspaceMap, type WorkspaceChoice, type WorkspaceMember, type ScopeAccess } from './related-folders.js'
-import { HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint, searchWorkspaceFiles, startEditServer, type DshFileWriteEvent } from '../../agent-runtime/index.js'
+import { HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint, searchWorkspaceFiles, startEditServer, type EditServerOptions, type PageLedger, type DshFileWriteEvent } from '../../agent-runtime/index.js'
 import { computeBotFolderScope, parseBotAssistantOptions } from './admin/local-bots-admin.js'
 import { homeCommandAvailable, pinProjectCheckout, runHomeCommand } from '../../execution-sandbox/index.js'
 import { syncConventionalProjectSpecs, type BotHomeMap, type BotHomeMember, type SpecGovernanceRepository, type SpecReadModel, type Workbench } from '../../spec-governance/index.js'
@@ -30,11 +30,13 @@ const argsSchema = z.object({
   argv: z.array(z.string().max(4096).refine(value => !value.includes('\0'))).min(1).max(64).optional(),
   background: z.boolean().optional(),
   specId: identifier.optional(),
-  offset: z.number().int().min(0).max(20000).optional(),
+  offset: z.number().int().min(0).max(524288).optional(),
+  digest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  inventory: z.boolean().optional(),
   query: z.string().trim().max(256).optional(),
 }).strict()
 
-type RoundOptions = {
+type RoundOptions = Pick<EditServerOptions, 'getContextWatermark' | 'resultBatch'> & {
   conversation: ModelRow
   assistantId: string
   maps: WorkspaceMap[]
@@ -223,6 +225,8 @@ export class BotHomeService {
     const pathSelections = new Map<string, string>()
     const priorSelection = this.repository.selection(convId)
     const contextRead = new Map<string, string>()
+    const pages = new Map<string, PageLedger>()
+    const searches = new Map<string, Map<string, string>>()
     const selectedForCommand = new Set<string>()
     const mode = { filesOnly: options.fileOnly, readOnly: options.accessMode === 'readOnly' }
     const writesApproved = new Map<string, boolean>()
@@ -294,6 +298,11 @@ export class BotHomeService {
 
     const run = async (raw: Record<string, unknown>, connection: AbortSignal) => {
       const args = argsSchema.parse(raw)
+      if (args.inventory !== undefined && args.action !== 'list')
+        throw new WorkbenchError('INVALID_INPUT', '仅 list 可按清单核对规格。', 400)
+      if ((args.action !== 'read' && args.digest !== undefined) ||
+          (args.action !== 'read' && args.offset !== undefined && (args.action !== 'spec_list' || args.offset > 20000)))
+        throw new WorkbenchError('INVALID_INPUT', '仅 read 续读允许文件版本和区间，规格列表偏移最多 20000。', 400)
       if (args.action === 'search' && (!args.query || /[\r\n\0]/.test(args.query)))
         throw new WorkbenchError('INVALID_INPUT', 'search 需要非空的单行 query（最多 256 字符）。列目录请用 list。', 400)
       const signal = AbortSignal.any([connection, options.signal])
@@ -486,9 +495,18 @@ export class BotHomeService {
         if (!options.claim) throw new WorkbenchError('NOT_READY', '工程写入占用服务不可用。', 503)
         return options.claim(target.root, 'Home · ' + member.key)
       }
+      const checkoutKey = JSON.stringify([identity, checkout?.expectedHead, checkout?.expectedBranch])
+      const ledgerKey = JSON.stringify([map.id, member.key, target.projectId, checkoutKey])
       const fileTool = async (action: string, input: Record<string, unknown>) => {
         let release: (() => void) | undefined
+        const pageLedger = pages.get(ledgerKey) ?? new Map()
+        pages.set(ledgerKey, pageLedger)
         const bridge = await startEditServer({
+          pageLedger, resultBatch: options.resultBatch, getContextWatermark: options.getContextWatermark,
+          searchVersions: searches.get(ledgerKey),
+          verifyToolAccess: action === 'list_files' && input.inventory === true ? async () => recheck() : undefined,
+          onContextExcerpt: event => emit('botContextExcerpt', { ...event, project: member.key,
+            ...(event.path ? { path: fileKey(event.path) } : {}) }),
           root: target.root, readOnly: !canEdit, allowedPath: allowed,
           allowRepoFactWrite: path => target.projectId === boundId && options.allowFact(target.root,path),
           skipUnchangedWrites: true,
@@ -525,7 +543,6 @@ export class BotHomeService {
         }
       }
 
-      const checkoutKey = JSON.stringify([identity, checkout?.expectedHead, checkout?.expectedBranch])
       if (contextRead.has(target.root) && contextRead.get(target.root) !== checkoutKey) {
         contextRead.delete(target.root)
         selectedForCommand.delete(target.root)
@@ -541,18 +558,26 @@ export class BotHomeService {
           target.projectId,target.root,'custom',folder,false,allowed)
           .filter(s=>s.projectId === target.projectId && s.enabled && s.available).map(s=>s.relPath) : []
         await recheck()
+        const progress = pages.get(ledgerKey)?.get('AGENTS.md')
+        if (rules && progress && progress.through < progress.total) {
+          contextRead.delete(target.root)
+          selectedForCommand.delete(target.root)
+          return JSON.stringify({ ...evidence, terminal: false, write: false, rules: rules.content[0]?.text,
+            next: '规则未读完，请用 read 续读 AGENTS.md 到末尾，再 select 核对当前检出。' })
+        }
         emit('homeProjectSelected', { ...evidence, terminal: canRun })
         contextRead.set(target.root, checkoutKey)
         return JSON.stringify({ ...evidence, terminal: canRun, write: canEdit, skills,
-          rules: rules?.content[0]?.text?.slice(0, 24000) ?? null }, null, 2)
+          rules: rules?.content[0]?.text ?? null }, null, 2)
       }
       if (args.action === 'select') {
         const text = await selectMember()
-        selectedForCommand.add(target.root)
+        if (contextRead.has(target.root)) selectedForCommand.add(target.root)
         return { text }
       }
       const isWrite = args.action === 'write' || args.action === 'edit'
       if (isWrite && !canEdit) throw new WorkbenchError('FORBIDDEN', '该成员或会话为只读。', 403)
+      const canRefresh = priorSelection?.homeId === map.id && asObject(priorSelection.worktrees)[member.key] === target.root
       if ((isWrite && !contextRead.has(target.root)) || (args.action === 'run' && !selectedForCommand.has(target.root))) {
         throw new WorkbenchError('CONFLICT', '本轮须先调用 ' + JSON.stringify({ action: 'select', project: member.key }) +
           ' 核对当前规则和检出。' + (isWrite ? '请再用 read 读取目标原文后编辑。' : ''), 409)
@@ -606,19 +631,22 @@ export class BotHomeService {
           const intersects = (dirs: string[], rel: string) => within(dirs, rel) || dirs.some(dir => dir.startsWith(rel + '/'))
           const mayDescend = (rel: string) => (!target.allowedDirectories || intersects(target.allowedDirectories, rel)) &&
             (folder.mode !== 'selected' || intersects(Object.keys(folder.directories), rel))
-          const text = await searchWorkspaceFiles(target.root, args.path, args.query!, allowed, mayDescend, signal)
+          const hits = new Map<string, string>()
+          const text = await searchWorkspaceFiles(target.root, args.path, args.query!, allowed, mayDescend, signal, hits, options.resultBatch)
           await recheck()
+          searches.set(ledgerKey, hits)
           result = { text }
         } else {
           const response = await fileTool(args.action === 'list' ? 'list_files' : args.action,
-            args.action === 'list' ? { dir: args.path } : args)
+            args.action === 'list' ? { dir: args.path, inventory: args.inventory } : args)
+          if (!isWrite) await recheck()
           result = { text: response.content[0]?.text ?? '', isError: response.isError, errorCode: response.structuredContent?.errorCode }
         }
-        // A resumed model can remember a previous select. Refresh the pinned member's rules
-        // alongside its first successful read, never on a write or in lieu of command selection.
-        if (!result.isError && !isWrite && canEdit && !contextRead.has(target.root) &&
-            priorSelection?.homeId === map.id && asObject(priorSelection.worktrees)[member.key] === target.root) {
-          return { ...result, memberContext: '本轮已重新核对该工程的规则和检出。\n' + await selectMember() }
+        // Refresh only the same authorized worktree. Terminal selection stays explicit.
+        if (!result.isError && !isWrite && canEdit && !contextRead.has(target.root) && canRefresh) {
+          const rules = await selectMember()
+          const status = contextRead.has(target.root) ? '本轮已重新核对该工程的规则和检出。' : '工程规则尚未读完，不可执行写入。'
+          return { ...result, memberContext: status + '\n' + rules }
         }
         return result
       } finally {

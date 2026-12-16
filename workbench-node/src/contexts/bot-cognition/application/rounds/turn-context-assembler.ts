@@ -51,7 +51,7 @@ import {
   type RoundRuntimeContext,
 } from './round-types.js'
 
-import { withinConversationScope, safeHistoryText, historicalTurns, matterOf, describeTurn, excerpt, roundAnswers, readLatestAgentText } from '../handoff/conversation-history.js'
+import { decisionsByJob, withinConversationScope, safeHistoryText, historicalTurns, matterOf, describeTurn, excerpt, roundAnswers, readLatestAgentText } from '../handoff/conversation-history.js'
 
 export { readLatestAgentText }
 
@@ -121,18 +121,20 @@ export function resolveReferenceExcerpt(
 }
 
 /** Only the current topic has a local cutoff. A parent topic's count never indexes its child. */
-export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: string, matterId?: string, cutoff = 0, hasSummary = false) {
+export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: string, matterId?: string, cutoff = 0, hasSummary = false, compact = false) {
   const view = ctx.bots.conversation(cid)
   const all = historicalTurns(view.rounds, jobId)
   const solo = isSoloHistory(ctx, view.conversation)
   const eligible = all.map((r, i) => ({ r, number: i + 1 }))
     .filter(({r,number}) => number > cutoff && withinConversationScope(view.conversation, r, solo) && matterOf(r) === (matterId ?? null))
-  let remaining = 30_000
+  const records = compact ? decisionsByJob(ctx.directoryRepo.list('botStructuredInput'), cid, matterId ?? null) : null
+  const eligibleIds = new Set(eligible.map(({r}) => String(r.id)))
+  let remaining = compact ? 12_000 : 30_000
   let partial = false
   let unknownReceipt = false
   const turns: Array<{assistantName:string, prompt:string, reply:string, number:number, evidence:string}> = []
   const earlier: string[] = []
-  const recent = hasSummary ? eligible.length : 6
+  const recent = compact ? 2 : hasSummary ? eligible.length : 6
   let omitted = 0
   let earlierBudget = 12_000
   const missing:number[] = []
@@ -144,6 +146,16 @@ export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: str
     const item = describeTurn(r, number, ctx.directoryRepo.find(BOT_EVIDENCE_KIND, id), () => full ? readLatestAgentText(ctx.store, id) : '')
     unknownReceipt ||= item.missingReceipt
     const answers = roundAnswers(ctx.store,id)
+    if (records) {
+      const superseded = records.changes.get(id)
+      if (superseded && eligibleIds.has(superseded)) answers.push('原表单决定已修订，仅按后续有效答复处理。')
+      for (const answer of records.decisions.get(id) ?? []) answers.push(safeHistoryText(answer))
+      if (records.conflicts.has(id)) {
+        partial = true
+        missing.unshift(number)
+        answers.push('存在未解决的冲突，暂停受影响的工作。')
+      }
+    }
     const reply = [...answers.map(a=>'用户答复 · ' + a), item.reply, '原轮回执 · ' + item.receipt].filter(Boolean).join('\n')
     const chars = item.user.length + reply.length
     if (full && chars <= remaining) {
@@ -160,7 +172,8 @@ export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: str
     const header = `第 ${number} 轮 · ${item.receipt} · `
     const detail = [...answers.map(a=>'用户答复 · '+a), item.user].join('\n')
     const available = Math.max(150, Math.floor(earlierBudget / (left + 1)) - header.length)
-    const line = header + excerpt(detail, available)
+    // A partial decision cannot replace the original. Keep whole facts or explicitly mark a gap.
+    const line = header + (compact && detail.length > available ? '〔本轮限制未完整载入，需核对〕' : excerpt(detail, available))
     if (line.length > earlierBudget || line.includes('〔')) {
       omitted++
       partial = true

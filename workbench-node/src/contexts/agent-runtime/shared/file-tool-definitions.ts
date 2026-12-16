@@ -9,7 +9,7 @@ export function homeActions({ readOnly, filesOnly }: HomeMode) {
 }
 
 export function homeActionHint(mode: HomeMode) {
-  return '可用 action：' + homeActions(mode).join('、') + '。列目录用 list，查文件内容用 search 并提供 query，读全文用 read。'
+  return '可用 action：' + homeActions(mode).join('、') + '。列目录用 list，查文件内容用 search 并提供 query，分段读取用 read。续读原样传上页的 offset 和 digest。'
 }
 
 export function homeWorkspaceDefinition(mode: HomeMode) {
@@ -30,9 +30,12 @@ export function homeWorkspaceDefinition(mode: HomeMode) {
         action: { type: 'string', enum: homeActions(mode) },
         project: { type: 'string', minLength: 1, maxLength: 128 },
         [path]: { type: 'string', maxLength: 4096 },
+        inventory: { type: 'boolean', description: '仅 list 盘点规格时设 true，按可见清单逐份核对本版状态' },
         query: { type: 'string', maxLength: 256, description: mode.filesOnly ? 'search 必填的非空关键词' : 'search 必填的非空关键词，或 spec_list 的筛选词' },
         ...(mode.readOnly ? {} : { oldText: { type: 'string' }, newText: { type: 'string' }, content: { type: 'string' } }),
-        ...(mode.filesOnly ? {} : { specId: { type: 'string' }, offset: { type: 'integer', minimum: 0, maximum: 20000 } }),
+        offset: { type: 'integer', minimum: 0, maximum: 524288 },
+        digest: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+        ...(mode.filesOnly ? {} : { specId: { type: 'string' } }),
         ...(mode.filesOnly || mode.readOnly ? {} : { argv: { type: 'array', items: { type: 'string' } }, background: { type: 'boolean' } }),
       },
     },
@@ -53,7 +56,10 @@ export function fileToolDefinitions(options: {
         description: '列出工作区允许读取范围内的普通文件路径（最多 200 条）。',
         inputSchema: {
           type: 'object',
-          properties: { [projectDir]: { type: 'string', description: '可选相对目录路径，默认工作区根路径' } },
+          properties: {
+            [projectDir]: { type: 'string', description: '可选相对目录路径，默认工作区根路径' },
+            ...(options.excerpts ? { inventory: { type: 'boolean', description: '盘点规格时设 true，按可见清单逐份核对本版状态' } } : {}),
+          },
         },
       },
       {

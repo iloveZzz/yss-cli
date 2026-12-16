@@ -1,3 +1,4 @@
+import { handoffForm } from './handoff-form'
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { ApiError, errorMessage } from '@/services/workbench'
 import {
@@ -10,7 +11,6 @@ import {
   type BotConversationView,
   type BotHandoffDraft,
   type BotHandoffSections,
-  type HandoffReview,
 } from '@/services/workbench-bots'
 
 interface Receipt {
@@ -36,7 +36,9 @@ export function useHandoffReview(
     pendingConstraints: '',
     nextSteps: '',
   })
-  const review = shallowRef<HandoffReview['kind']>()
+  const outcome = shallowRef<'resolved' | 'excluded'>('resolved')
+  const rule = shallowRef<'mask' | 'omit'>('mask')
+  const remark = shallowRef('')
   const note = shallowRef('')
   const error = shallowRef('')
   const notice = shallowRef('')
@@ -47,7 +49,7 @@ export function useHandoffReview(
   )
   const ready = computed(() => draft.value?.status === 'handoffReady' && !blocked.value)
   const drafting = computed(() => generating.value || draft.value?.status === 'handoffDrafting')
-  const needsNote = computed(() => review.value === 'resolved' || review.value === 'excluded')
+  const form = computed(() => handoffForm(sections.value, draft.value?.coverage, remark.value, rule.value, outcome.value, note.value, draft.value?.sections.confirmedDecisions))
   const disabled = computed(
     () => busy.value || props.active || !!pending.value || blocked.value || props.view.conversation.archived,
   )
@@ -75,12 +77,18 @@ export function useHandoffReview(
   }
 
   function sync(next?: BotHandoffDraft | null) {
-    if (next?.id && draft.value?.id === next.id && draft.value.revision > next.revision) return
-    if (next?.id !== draft.value?.id || (next?.status === 'handoffReady' && !ready.value) || blocked.value) {
-      if (next?.sections && !blocked.value) sections.value = { ...next.sections }
+    if (props.view.contextSession?.invalidatedNeedsFresh) next = null
+    else if (next?.id && draft.value?.id === next.id && next.status !== 'handoffStaleBlocked' &&
+        draft.value.revision > next.revision) return
+    if (next?.id !== draft.value?.id || next?.status !== draft.value?.status || blocked.value ||
+        (next?.revision !== draft.value?.revision && (next?.sourceDigest !== draft.value?.sourceDigest ||
+          JSON.stringify(next?.sections) !== JSON.stringify(draft.value?.sections) ||
+          JSON.stringify(next?.coverage) !== JSON.stringify(draft.value?.coverage)))) {
+      if (next?.sections && next.status === 'handoffReady' && !props.view.contextSession?.invalidatedNeedsFresh) sections.value = { ...next.sections }
       else for (const key of Object.keys(sections.value) as Array<keyof BotHandoffSections>) sections.value[key] = ''
-      review.value = undefined
-      note.value = ''
+      outcome.value = 'resolved'
+      rule.value = 'mask'
+      note.value = remark.value = ''
     }
     draft.value = next
   }
@@ -91,20 +99,13 @@ export function useHandoffReview(
   )
   watch(blocked, (value) => {
     if (value) {
-      sync(props.view.handoffDraft)
+      if (props.view.contextSession?.invalidatedNeedsFresh) sync(null)
       remember()
       error.value = ''
       notice.value = ''
     }
-  })
-  watch(
-    sections,
-    () => {
-      review.value = undefined
-      note.value = ''
-    },
-    { deep: true, flush: 'sync' },
-  )
+  }, { immediate: true })
+  watch(form, () => { error.value = '' })
 
   async function generate(manual: boolean, matterId?: string | null) {
     if (!props.targetId || disabled.value || drafting.value) return
@@ -180,23 +181,17 @@ export function useHandoffReview(
       !current ||
       !ready.value ||
       disabled.value ||
-      !review.value ||
+      form.value.issue ||
       !props.targetId ||
       (current.targetAssistantId && current.targetAssistantId !== props.targetId)
     )
       return
-    const decision: HandoffReview = { kind: review.value, note: needsNote.value ? note.value.trim() : undefined }
-    if (needsNote.value && !decision.note) return
-    const payload = { ...sections.value }
-    if (decision.note) {
-      const label = decision.kind === 'excluded' ? '本次排除，不执行' : '核对后采用'
-      payload.pendingConstraints = [payload.pendingConstraints.trim(), label + ' · ' + decision.note]
-        .filter(Boolean)
-        .join('\n')
-    }
+    const { sections: payload, review: decision } = form.value
+    const target = props.targetId
     return run(async () => {
       if (!(await props.saveDraft(cid))) throw new Error('未发输入尚未保存，请返回原话题核对后再确认。')
-      if (!alive || !ready.value || blocked.value || props.active || current.revision !== draft.value?.revision) return
+      if (!alive || !ready.value || blocked.value || props.active || props.view.conversation.archived ||
+          target !== props.targetId || current.id !== draft.value?.id || current.revision !== draft.value?.revision) return
       const request = {
         draftId: current.id,
         confirmationId: crypto.randomUUID().replaceAll('-', ''),
@@ -211,10 +206,11 @@ export function useHandoffReview(
           review: decision,
         })
         remember()
-        if (alive) opened(result.conversation.id)
+        if (alive && !blocked.value) opened(result.conversation.id)
       } catch (cause) {
-        if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 408) {
+        if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 408 && !cause.context.uncertain) {
           remember()
+          if (cause.status === 403 || cause.status === 409) refresh()
           throw cause
         }
         notice.value = '未收到确认回执，请核对原请求。'
@@ -223,15 +219,19 @@ export function useHandoffReview(
   }
   function reconcile() {
     const request = pending.value
-    if (!request) return
+    if (!request || blocked.value) return
     return run(async () => {
       const result = await reconcileHandoff(request.draftId, request)
-      remember()
-      if (result.accepted && result.conversationId) {
-        if (alive) opened(result.conversationId)
+      if (!alive || blocked.value) return
+      if (result.accepted) {
+        if (!result.conversationId) throw new Error('尚未找到关联话题，请继续核对原请求。')
+        remember()
+        opened(result.conversationId)
       } else {
         const latest = await getConversationHandoff(cid)
+        if (!alive || blocked.value) return
         sync(latest.draft)
+        remember()
         notice.value = '已核实原请求未受理，请检查最新状态后再决定是否确认。'
         refresh()
       }
@@ -243,9 +243,11 @@ export function useHandoffReview(
     drafting,
     draft,
     sections,
-    review,
+    form,
+    rule,
+    outcome,
     note,
-    needsNote,
+    remark,
     error,
     notice,
     busy,
