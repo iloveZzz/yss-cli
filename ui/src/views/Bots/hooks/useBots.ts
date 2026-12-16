@@ -6,7 +6,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired, pendingRequests } from '@/services/workbench'
 import { cancelJob, getJob, terminalJob } from '@/services/workbench-platform'
 import {
-  botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
+  botSendScope, type BotHomeWorkspace, botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
   type BotAvatarChoice, type BotCatalog, type BotComposerReference, type BotConversationView, type BotDraft, type BotOverviewSnapshot,
   type BotReference, type BotRound, type ConversationSummary, type UserImageAttachment
 } from '@/services/workbench-bots'
@@ -550,10 +550,13 @@ export function useBots() {
         const current = view.value
         if (selected.value !== convId || current?.conversation.id !== convId ||
             job.id !== current.rounds.at(-1)?.id || job.id !== res.rounds.at(-1)?.id) return
+        const source = job.bot.verificationSource && res.rounds.find(row => row.id === job.bot.verificationSource)
         const newerDraft = current.handoffDraft && res.handoffDraft &&
           current.handoffDraft.updatedAt > res.handoffDraft.updatedAt
         view.value = {
-          ...current, canvases:res.canvases ?? current.canvases, contextSession:res.contextSession,
+          ...current,
+          ...(source ? { rounds: current.rounds.map(row => row.id === source.id && row.updatedAt <= source.updatedAt ? source : row) } : {}),
+          canvases:res.canvases ?? current.canvases, contextSession:res.contextSession,
           ...(current.structuredInputs === activeView.structuredInputs && res.structuredInputs
             ? { structuredInputs: res.structuredInputs } : {}),
           handoffDraft:newerDraft ? current.handoffDraft : res.handoffDraft,
@@ -681,7 +684,9 @@ export function useBots() {
     selectedRecipients.value, targetMatterId.value, effectiveChannelProject.value, resolvedRecipient.value]))
   watch(audienceKey, () => { audiencePrompt.value = undefined }, { flush: 'sync' })
 
-  async function send(hasHomeWorkspace = false, audience?: AudienceChoice, scopeVersion?: string) {
+  async function send(workspace?: BotHomeWorkspace | null, audience?: AudienceChoice) {
+    const hasHomeWorkspace = Boolean(workspace?.homeCount)
+    const scope = botSendScope(workspace, selectedHomeId.value)
     const id = selected.value
     if (audiencePrompt.value && !audience || audience && !audiencePrompt.value) return
     if (!hasTask.value || active.value || hasReceipt.value || inFlight.has(id)) return
@@ -760,8 +765,7 @@ export function useBots() {
           confirmedMatterVersion, audience } : {}),
         requestId: pending.requestId, prompt: record.text, assistantId: bot.id, version: conv.version, draftVersion: record.version,
         grantId: null,
-        ...(selectedHomeId.value && hasHomeWorkspace && !channelOwner.value ? { homeId: selectedHomeId.value } : {}),
-        ...(!channelOwner.value && scopeVersion ? { scopeVersion } : {}),
+        ...(!channelOwner.value ? scope : {}),
         ...(record.composerReferences?.length ? { composerReferences: record.composerReferences } : {}),
         ...(record.images?.length ? { images: record.images } : {}),
       })

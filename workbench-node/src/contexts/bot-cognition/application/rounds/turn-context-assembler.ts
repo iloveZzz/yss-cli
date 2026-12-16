@@ -229,8 +229,9 @@ export async function getHomeWorkspace(
   const full = owner && !!adapter.supportsHomeWorkspace
   const bound = Boolean(conv.checkout || conv.unavailableProject)
   if (!bound && !full) return null
-  const { preview } = await ctx.home.workspace(conv, preferredHome, access, full)
-  return bound || preview.homeCount ? preview : null
+  const workspace = await ctx.home.workspace(conv, preferredHome, access, full)
+  return bound || workspace.preview.homeCount
+    ? { ...workspace.preview, scopeRef: ctx.home.rememberScope(conv, full, workspace) } : null
 }
 
 /** Resolves deterministic Home root & mounted member worktrees for controlled workspace image reading (FR-03.1.1). */
@@ -340,6 +341,8 @@ export async function resolveAvailableGuiPolicy(
   guiControl: RoundRuntimeContext['guiControl'],
   policy: EffectiveGuiControlPolicy,
 ): Promise<EffectiveGuiControlPolicy> {
+  // Pure browser rounds resolve the live host only when a tool actually needs it.
+  if (guiControl && withoutUnavailableBrowser(policy)) return policy
   if (policy.level === 'G0' || guiControl?.canBypassCuaDriverForPolicy(policy)) return policy
   const status = await guiControl?.getStatus({ refresh: true }).catch(err => {
     if (!withoutUnavailableBrowser(policy)) throw err
@@ -538,7 +541,9 @@ export async function resolveTurnContext(
     throw new WorkbenchError(resolvedGui.code, resolvedGui.message, 409)
   }
   const effectiveGuiPolicy = await resolveAvailableGuiPolicy(ctx.guiControl, resolvedGui.policy)
-  const builtinGuiGuidance = buildBuiltinGuiGuidance(effectiveGuiPolicy)
+  const builtinGuiGuidance = [buildBuiltinGuiGuidance(effectiveGuiPolicy),
+    withoutUnavailableBrowser(effectiveGuiPolicy) && '无需浏览器时不要提前准备。静态原型用 prototype_file 单独打开，自动临时隔离。受阻时先完成其余事项，勿绕过或重复派发。准备成功后须读取实际页面再判断结果。'
+  ].filter(Boolean).join('\\n')
 
   // FR-02.1 & FR-02.3: Static/resident baseline digest EXCLUDES dynamic topic-recalled items, visual metadata (avatar), and GUI recording toggles.
   const staticBaselineDigest = computeStaticBaselineDigest({

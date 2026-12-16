@@ -41,6 +41,7 @@ import {
 } from '../../infrastructure/gui-prototype-preview.js'
 import { GuiMediaStore } from '../../../capability-tools/index.js'
 import { GuiPermissionManager } from './gui-permission-manager.js'
+import { deferredBrowser } from './deferred-browser.js'
 import { createGuiRoundBroker } from './gui-round-broker.js'
 import type {
   ActiveGuiRoundRecord,
@@ -60,6 +61,13 @@ export class GuiControlService {
   private attachChromeLease: GuiLeaseHolderSummary | null = null
   private recorderLease: GuiLeaseHolderSummary | null = null
   private readonly isolatedNamedLeases = new Map<string, GuiLeaseHolderSummary>()
+  private readonly released = new Set<(key: string) => void>()
+  private releaseProfile(jobId: string, key: string) {
+    if (this.isolatedNamedLeases.get(key)?.jobId !== jobId) return
+    this.isolatedNamedLeases.delete(key)
+    for (const signal of [...this.released]) signal(key)
+  }
+
   private readonly activeRounds = new Map<string, ActiveGuiRoundRecord>()
 
   constructor(opts: {
@@ -361,7 +369,26 @@ export class GuiControlService {
     return { ok: true }
   }
 
+  namedProfileInUse(assistantId: string, scopeId: string, name?: string) {
+    return this.isolatedNamedLeases.has(buildIsolatedProfileKey(assistantId, scopeId, name || 'default'))
+  }
+
   async createRoundBroker(params: GuiRoundBrokerParams): Promise<GuiRoundBroker> {
+    const policy = params.policy
+    if (policy.level === 'G2' && !policy.allowedNativeApps.length && !policy.recordVideo &&
+        policy.browserProfileMode !== 'attach_chrome') {
+      const key = buildIsolatedProfileKey(params.assistantId, params.scopeId, policy.browserProfileName || 'default')
+      return deferredBrowser(params, this.mediaStore, p => this.bindRoundBroker(p),
+        () => this.isolatedNamedLeases.get(key), callback => {
+          const release = (released: string) => { if (released === key) callback() }
+          this.released.add(release)
+          return () => this.released.delete(release)
+        })
+    }
+    return this.bindRoundBroker(params)
+  }
+
+  private async bindRoundBroker(params: GuiRoundBrokerParams): Promise<GuiRoundBroker> {
     if (params.policy.level === 'G0') {
       throw new WorkbenchError('GUI_DISABLED', 'G0 档位不创建 GUI 控制代理。', 400)
     }
@@ -398,7 +425,7 @@ export class GuiControlService {
       if (ephemeralPreview) {
         await ephemeralPreview.close().catch(() => undefined)
       }
-      if (acquiredProfileKey) this.isolatedNamedLeases.delete(acquiredProfileKey)
+      if (acquiredProfileKey) this.releaseProfile(params.jobId, acquiredProfileKey)
       if (acquiredAttachChrome && this.attachChromeLease?.jobId === params.jobId) this.attachChromeLease = null
       if (acquiredRecorder && this.recorderLease?.jobId === params.jobId) this.recorderLease = null
       if (acquiredNative && this.nativeDesktopLease?.jobId === params.jobId) this.nativeDesktopLease = null
@@ -565,10 +592,7 @@ export class GuiControlService {
           },
           getHandoffTimeoutMinutes: () => this.getHandoffTimeoutMinutes(),
           releaseRoundLeases: (jobId, profileKey) => {
-            if (profileKey) {
-              const lease = this.isolatedNamedLeases.get(profileKey)
-              if (lease?.jobId === jobId) this.isolatedNamedLeases.delete(profileKey)
-            }
+            if (profileKey) this.releaseProfile(jobId, profileKey)
             if (this.attachChromeLease?.jobId === jobId) {
               this.attachChromeLease = null
             }
@@ -599,6 +623,7 @@ export class GuiControlService {
    * isolated browser sessions, and leases. NEVER stops external standalone `cua-driver` daemon or external recordings.
    */
   async shutdownAllActiveRounds(opts?: { crashed?: boolean }): Promise<void> {
+    this.released.clear()
     const cleanups = [...this.activeRounds.values()].map(r => r.cleanup(opts))
     await Promise.allSettled(cleanups)
     this.activeRounds.clear()

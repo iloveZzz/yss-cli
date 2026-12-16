@@ -2341,7 +2341,7 @@ function sendConfirmed(audience?: AudienceChoice) {
   if (selected.value) resetBrowserManualSuppression(selected.value)
   if (!distillBusy.value) clearDistill()
   if (checkingWorkspace.value || homeWorkspaceError.value) { scopeOpen.value = true; return }
-  void state.send(Boolean(homeWorkspace.value?.homeCount), audience, homeWorkspace.value?.scopeVersion)
+  void state.send(homeWorkspace.value, audience)
   autoScroll.setFollowing(true)
   void nextTick(() => scrollToLatest(false))
 }
@@ -2356,7 +2356,7 @@ async function sendTraceFixTurn(text: string): Promise<boolean> {
   if (!clean) return false
   state.changeDraft(clean, currentEditor.assistantId, false)
   if (checkingWorkspace.value || homeWorkspaceError.value) return false
-  void state.send(Boolean(homeWorkspace.value?.homeCount), undefined, homeWorkspace.value?.scopeVersion)
+  void state.send(homeWorkspace.value, undefined)
   autoScroll.setFollowing(true)
   void nextTick(() => scrollToLatest(false))
   return true

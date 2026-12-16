@@ -646,6 +646,15 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     }
     return forEntry(request, job)
   }))
+  app.post('/api/bots/:id/rounds/:job/verifications/:item/retry', ctx.localRead(async request => {
+    requireBotDetail(request)
+    const access = workspaceAccess(request)
+    if (!access) throw new WorkbenchError('FORBIDDEN', '仅本机个人会话可补充验证。', 403)
+    const { requestId } = parseSecurityConstraintObject({ requestId: identifier }, request.body, '补验请求')
+    const job = await ctx.botRounds.retryVerification(request.params.id, request.params.job,
+      identifier.parse(request.params.item), requestId, access)
+    return forEntry(request, job)
+  }))
   app.post('/api/bots/:id/rounds/:job/guide', ctx.localRead(async (request) => {
     const view = ctx.sessionView(request.get('authorization'))
     const isMobile = view?.kind === 'mobile'

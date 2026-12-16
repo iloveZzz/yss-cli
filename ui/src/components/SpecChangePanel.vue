@@ -8,6 +8,9 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogFooter, Di
 import SingleSelect from '@/components/SingleSelect.vue'
 import { apiRequest, errorMessage, type SpecView } from '@/services/workbench'
 import {
+  botSendScope,
+  getBotHomeWorkspace,
+  type BotHomeWorkspace,
   getBotCatalog,
   getBotConfiguration,
   limitBotPermission,
@@ -16,6 +19,8 @@ import {
   sendBotTurn,
   checkBotReceipt,
 } from '@/services/workbench-bots'
+
+import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 
 type Clause = { id: string; line: number; refs: string[]; title: string; markdown?: string; headerLine?: number }
 type Receipt = {
@@ -58,6 +63,90 @@ const agents = ref<{ label: string; value: string }[]>([])
 const conversation = ref('')
 const dispatched = ref('')
 const sentId = ref('')
+const { selectedHomeId } = useWorkbenchHomes()
+const workspace = shallowRef<BotHomeWorkspace | null>()
+const scopeError = ref('')
+type Dispatch = {
+  id: string
+  requestId: string
+  hash: string
+  version: number
+  baseline: string
+  scope: ReturnType<typeof botSendScope>
+  checking: boolean
+}
+const attempt = shallowRef<Dispatch>()
+const dispatchKey = computed(() => 'yss.spec.dispatch.' + context.value?.owner + '.' + props.spec.record.id)
+function remember(item?: Dispatch) {
+  attempt.value = item
+  try {
+    if (item) sessionStorage.setItem(dispatchKey.value, JSON.stringify(item))
+    else sessionStorage.removeItem(dispatchKey.value)
+  } catch { /* Current tab can still recover in memory. */ }
+}
+function baseline(ctx: Context) {
+  return JSON.stringify([ctx.sourceDigest, ctx.baseDigest, ctx.checkoutDigest, ctx.sourcePath])
+}
+async function promptHash(prompt: string) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(prompt))
+  return Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join('')
+}
+const scopeReload = ref(0)
+watch([conversation, selectedHomeId, open, scopeReload], ([id, home, visible], _, cleanup) => {
+  workspace.value = undefined
+  scopeError.value = ''
+  if (!id || !visible || mode.value !== 'agent' || dispatched.value) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  void getBotHomeWorkspace(id, home, controller.signal).then(value => {
+    if (!controller.signal.aborted) workspace.value = value
+  }).catch(error => {
+    if (!controller.signal.aborted) scopeError.value = errorMessage(error)
+  })
+}, { flush: 'sync' })
+function confirmCurrentScope() {
+  const item = attempt.value
+  if (!item || item.checking || !workspace.value || item.id !== conversation.value || !context.value) return
+  if (item.baseline !== baseline(context.value)) {
+    problem.value = '规格基线已变化，请先核对原会话草稿。'
+    return
+  }
+  remember({ ...item, scope: botSendScope(workspace.value, selectedHomeId.value) })
+  problem.value = '已更新为当前目录范围，请核对后发送。'
+}
+async function reconcile(item: Dispatch) {
+  const current = () => attempt.value?.requestId === item.requestId && conversation.value === item.id
+  try {
+    const check = await checkBotReceipt(item.id, item.requestId)
+    if (!current()) return
+    if (check.state === 'accepted') {
+      sentId.value = item.requestId
+      dispatched.value = item.id
+      text.value = problem.value = ''
+      await load()
+      return
+    }
+    if (check.state === 'pending') {
+      remember({ ...item, checking: true })
+      problem.value = '原请求仍在办理，请核对发送结果。'
+      return
+    }
+    const { conversation: c } = await getBotConversation(item.id)
+    const matches = c.draft.version === item.version && await promptHash(c.draft.text) === item.hash
+    if (!current()) return
+    if (!matches) {
+      remember()
+      problem.value = '原请求未受理，原会话草稿已变化，请核对。'
+      return
+    }
+    if (!text.value) text.value = c.draft.text.split('\n').slice(3).join('\n')
+    remember({ ...item, checking: false })
+  } catch {
+    if (!current()) return
+    remember({ ...item, checking: true })
+    problem.value = '发送结果待核对，请勿重复发送。'
+  }
+}
 const filter = ref('')
 const adoptedOpen = ref(false)
 watch(open, () => { adoptedOpen.value = false })
@@ -99,6 +188,7 @@ let generation = 0
 function reset() {
   open.value = false
   text.value = conversation.value = dispatched.value = sentId.value = operation.value = problem.value = filter.value = ''
+  attempt.value = undefined
   agents.value = []
   chosen.value = []
   receipt.value = preview.value = undefined
@@ -121,8 +211,6 @@ async function load() {
     if (!open.value && !sentId.value) receipt.value = undefined
   } catch (cause) {
     if (seq !== generation) return
-    context.value = undefined
-    reset()
     problem.value = errorMessage(cause)
   }
 }
@@ -158,6 +246,17 @@ async function begin(kind: 'agent' | 'manual') {
   if (dispatched.value) {
     await load()
     return
+  }
+  if (!attempt.value) {
+    try {
+      const item: Dispatch | null = JSON.parse(sessionStorage.getItem(dispatchKey.value) ?? 'null')
+      if (item?.id && item.requestId && item.hash && item.scope) attempt.value = item
+    } catch { /* Ignore invalid local receipts. */ }
+  }
+  if (attempt.value) {
+    conversation.value = attempt.value.id
+    await reconcile(attempt.value)
+    if (dispatched.value || owner !== context.value?.owner) return
   }
   if (props.selection?.trim() && !text.value.trim()) text.value = props.selection
   try {
@@ -215,53 +314,76 @@ async function handle(action: 'preview' | 'apply' | 'resume') {
     busy.value = false
   }
 }
+function dispatchPrompt(ctx: Context, requestId: string, instruction: string) {
+  return [
+    '请按本次明确决定办理规格调整。仅在原授权内更新正文、验收及必要的交互与原型，保留其他编辑。遇到新增后果只问缺口。',
+    '规格 ' + props.spec.record.id + ' · ' + ctx.sourcePath,
+    '用 yss workbench spec-change status 核实本机来源和基线，使用操作和决定标识 ' +
+      requestId +
+      '。只采用本次明确范围，返回回执。未授予团队提交、工程实施或发布权限。',
+    instruction.trim(),
+  ].join('\n')
+}
 async function send() {
   const id = conversation.value
   const ctx = context.value
-  if (!ctx || busy.value || !id || !text.value.trim() || dispatched.value) return
+  const previous = attempt.value
+  const key = dispatchKey.value
+  const active = () => key === dispatchKey.value && id === conversation.value && context.value?.owner === ctx?.owner
+  if (!ctx || busy.value || !id || dispatched.value) return
   busy.value = true
   problem.value = ''
   try {
+    if (previous?.checking) return await reconcile(previous)
+    if (!text.value.trim() || workspace.value === undefined || scopeError.value) return
+    const scope = previous?.scope ?? botSendScope(workspace.value, selectedHomeId.value)
     const { conversation: c } = await getBotConversation(id)
+    if (!active()) return
     const draft = c.draft
-    if (
-      c.archived ||
-      c.unavailableProject ||
-      c.checkout?.projectId !== props.spec.record.projectId ||
-      c.permission === 'readOnly' ||
-      c.delegationIsolated
-    )
+    if (c.archived || c.unavailableProject || c.checkout?.projectId !== props.spec.record.projectId ||
+        c.permission === 'readOnly' || c.delegationIsolated || workspace.value?.permission === 'readOnly')
       throw new Error('请在原会话核实工程与编辑权限，未发送任何内容。')
-    if (
-      draft.text ||
-      draft.images?.length ||
-      draft.reference ||
-      draft.composerReferences?.length ||
-      draft.expectedDelivery?.length ||
-      draft.needsRecipient
-    )
+    if (previous && (previous.id !== id || previous.version !== draft.version ||
+        previous.hash !== await promptHash(draft.text) || previous.baseline !== baseline(ctx)))
+      throw new Error('原草稿或规格基线已变化，请在原会话核对。')
+    const otherContent = draft.images?.length || draft.reference || draft.composerReferences?.length ||
+      draft.expectedDelivery?.length || draft.needsRecipient
+    // A previous client could save this exact prompt but lose its receipt metadata.
+    // Never adopt an arbitrary existing draft, or silently send it after a reload.
+    if (!previous && !otherContent && draft.text && draft.assistantId === c.ownerId) {
+      const oldId = /使用操作和决定标识 ([0-9a-f-]{36})。/.exec(draft.text)?.[1]
+      if (oldId && draft.text === dispatchPrompt(ctx, oldId, text.value)) {
+        const hash = await promptHash(draft.text)
+        if (!active()) return
+        const item = { id, requestId: oldId, version: draft.version, hash, scope, baseline: baseline(ctx), checking: true }
+        remember(item)
+        await reconcile(item)
+        if (active() && !dispatched.value && attempt.value && !attempt.value.checking)
+          problem.value = '已找回内容相同的原草稿。请核对当前规格和目录范围后再发送。'
+        return
+      }
+    }
+    if ((!previous && draft.text) || otherContent)
       throw new Error('该会话有未发送内容，请先在原会话处理。')
     const config = await getBotConfiguration(c.ownerId, c.checkout.projectId, undefined, undefined, false, true)
     if (config.scope.reason || limitBotPermission(c.permission, config.options.permission) === 'readOnly')
       throw new Error('当前助手没有本工程的编辑权限，未发送任何内容。')
+    if (!active()) return
     const current = await apiRequest<Context>(endpoint.value)
     if (
       current.owner !== ctx.owner ||
       context.value?.owner !== ctx.owner ||
-      current.sourceDigest !== ctx.sourceDigest ||
-      current.baseDigest !== ctx.baseDigest
+      !active() || baseline(current) !== baseline(ctx)
     )
       throw new Error('账号、正文或采用范围已变化，请重新核对。')
-    const requestId = crypto.randomUUID()
-    const prompt = [
-      '请按本次明确决定办理规格调整。仅在原授权内更新正文、验收及必要的交互与原型，保留其他编辑。遇到新增后果只问缺口。',
-      '规格 ' + props.spec.record.id + ' · ' + ctx.sourcePath,
-      '用 yss workbench spec-change status 核实本机来源和基线，使用操作和决定标识 ' +
-        requestId +
-        '。只采用本次明确范围，返回回执。未授予团队提交、工程实施或发布权限。',
-      text.value.trim(),
-    ].join('\n')
-    const { conversation: saved } = await botConversationCommand({
+    const requestId = previous?.requestId ?? crypto.randomUUID()
+    const prompt = dispatchPrompt(ctx, requestId, text.value)
+    const hash = await promptHash(prompt)
+    if (!active()) return
+    const reuse = previous && hash === previous.hash
+    const intent = { id, requestId, version: draft.version + 1, hash, scope, baseline: baseline(ctx), checking: true }
+    if (!reuse) remember(intent)
+    const { conversation: saved } = reuse ? { conversation: c } : await botConversationCommand({
       action: 'saveDraft',
       id,
       version: draft.version,
@@ -272,7 +394,13 @@ async function send() {
       expectedDelivery: [],
       composerReferences: [],
       images: [],
+    }).catch(async cause => {
+      if (active()) await reconcile(intent)
+      throw cause
     })
+    if (!active()) return
+    const item = { id, requestId, version: saved.draft.version, hash, scope, baseline: baseline(ctx), checking: false }
+    if (saved.draft.text === prompt) remember(item)
     if (
       saved.archived ||
       saved.unavailableProject ||
@@ -285,8 +413,14 @@ async function send() {
       current.owner !== context.value?.owner
     )
       throw new Error('原会话已变化，保留草稿，请核实。')
+    const fresh = await apiRequest<Context>(endpoint.value)
+    if (!active() || fresh.owner !== ctx.owner || baseline(fresh) !== baseline(ctx))
+      throw new Error('规格、检出或采用范围已变化，草稿已保留。')
+    remember({ ...item, checking: true })
     try {
       await sendBotTurn(id, {
+        ...scope,
+        specChange: { specId: props.spec.record.id, sourceDigest: ctx.sourceDigest },
         requestId,
         prompt,
         assistantId: c.ownerId,
@@ -296,20 +430,25 @@ async function send() {
         grantId: null,
       })
     } catch (cause) {
-      const check = await checkBotReceipt(id, requestId).catch(() => undefined)
-      if (check?.state !== 'accepted') throw cause
+      if (!active()) return
+      await reconcile(item)
+      if (!dispatched.value && !attempt.value?.checking) scopeReload.value++
+      if (dispatched.value || attempt.value?.checking) return
+      throw cause
     }
-    if (context.value?.owner !== ctx.owner) return
+    if (!active()) return
     sentId.value = requestId
     dispatched.value = id
     text.value = ''
   } catch (cause) {
-    problem.value = errorMessage(cause)
+    if (active()) problem.value = errorMessage(cause)
   } finally {
     busy.value = false
   }
 }
 function nextChange() {
+  remember()
+  conversation.value = ''
   dispatched.value = sentId.value = ''
   receipt.value = undefined
   void begin('agent')
@@ -333,13 +472,13 @@ function nextChange() {
         <div class="change-body">
           <template v-if="mode === 'agent'">
             <template v-if="dispatched">
-              <p role="status">已交给原会话办理，可随时核对原回执。</p>
+              <p role="status">原会话已受理。{{ display ? '下方为本机采用回执。' : '暂未取得本机采用回执。' }}</p>
               <RouterLink :to="{ name: 'workbench-bots', query: { conversation: dispatched } }">查看原会话</RouterLink>
             </template>
             <template v-else>
               <Textarea
                 v-model="text"
-                :disabled="busy"
+                :disabled="busy || attempt?.checking"
                 :maxlength="8000"
                 rows="5"
                 aria-label="明确的业务调整"
@@ -347,10 +486,25 @@ function nextChange() {
               />
               <SingleSelect
                 v-if="agents.length"
+                :disabled="busy || !!attempt"
                 v-model="conversation"
                 :options="agents"
                 placeholder="选择已授权本工程的原会话"
               />
+              <p v-if="scopeError" role="alert">
+                {{ scopeError }}
+                <Button variant="outline" size="sm" :disabled="busy" @click="scopeReload++">重试加载</Button>
+              </p>
+              <p v-else-if="conversation && workspace === undefined" role="status">正在核对会话目录…</p>
+              <p v-else-if="workspace" class="muted" role="status">
+                {{ workspace.homeCount ? '本工程及已授权关联目录' : '当前工程范围' }} ·
+                {{ workspace.permission === 'readOnly' ? '只读' : workspace.permission === 'requestEdit' ? '写入前询问' : '可编辑' }}
+              </p>
+              <Button v-if="attempt && !attempt.checking && workspace && attempt.scope.scopeRef !== workspace.scopeRef"
+                variant="outline" size="sm" :disabled="busy || workspace.permission === 'readOnly'" @click="confirmCurrentScope">
+                改用当前目录范围
+              </Button>
+              <RouterLink v-if="conversation && problem" :to="{ name: 'workbench-bots', query: { conversation } }">查看原会话草稿</RouterLink>
               <p class="muted">
                 {{
                   agents.length
@@ -422,7 +576,7 @@ function nextChange() {
           <p v-if="problem" role="alert">{{ problem }}</p>
         </div>
         <DialogFooter class="flex-wrap">
-          <Button variant="outline" :disabled="busy" @click="load">核对回执</Button>
+          <Button v-if="mode !== 'agent' || dispatched" variant="outline" :disabled="busy" @click="load">核对回执</Button>
           <Button
             v-if="display && !display.completed && !preview"
             variant="outline"
@@ -433,8 +587,8 @@ function nextChange() {
           <Button v-if="mode === 'agent' && dispatched" variant="outline" :disabled="busy" @click="nextChange"
             >发起另一项调整</Button
           >
-          <Button v-if="mode === 'agent' && !dispatched" :disabled="busy || !text.trim() || !conversation" @click="send"
-            >发送给所选会话</Button
+          <Button v-if="mode === 'agent' && !dispatched" :disabled="busy || !conversation || (!attempt?.checking && (!text.trim() || workspace === undefined || workspace?.permission === 'readOnly'))" @click="send"
+            >{{ attempt?.checking ? '核对发送结果' : '发送给所选会话' }}</Button
           >
           <p v-if="mode === 'manual' && chosen.length > 500" role="alert">每次最多核对 500 条，请缩小选择范围。</p>
           <Button

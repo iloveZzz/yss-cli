@@ -234,11 +234,12 @@ export function buildGuiToolDefinitions(
     defs.push(
       {
         name: 'cua_browser_prepare',
-        description: '按本轮显式配置的连接模式（isolated_named 隔离持久化档案 / isolated_new 每次全新隔离 / 显式允许的 attach_chrome 本机 Chrome）准备并绑定受控浏览器会话，返回持久化标识、target_id、tab_id 与可操作的标签页；attach_chrome 失败绝不静默回退无状态浏览器。',
+        description: '纯 G2 工程静态原型用 prototype_file 单独打开，采用临时隔离分区。普通网站按本轮显式配置的连接模式（isolated_named 隔离持久化档案 / isolated_new 每次全新隔离 / 显式允许的 attach_chrome 本机 Chrome）准备并绑定受控浏览器会话，返回持久化标识、target_id、tab_id 与可操作的标签页；attach_chrome 失败绝不静默回退无状态浏览器。',
         inputSchema: {
           type: 'object',
           properties: {
             url: { type: 'string', description: '可选：计划访问的 HTTP/HTTPS 网址，附着 Chrome 时仅操作本轮新开的标签页' },
+            verify_text: { type: 'string', maxLength: 120, description: '可选：此页面应显示的非敏感固定文案，用于补充验证。' },
             prototype_file: { type: 'string', description: '可选：绑定工程有效工作区内的静态原型绝对路径' },
           },
         },

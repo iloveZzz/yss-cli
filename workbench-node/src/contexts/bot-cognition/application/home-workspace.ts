@@ -56,6 +56,71 @@ type RoundOptions = Pick<EditServerOptions, 'getContextWatermark' | 'resultBatch
 
 export class BotHomeService {
   private readonly repository: BotHomeWorkspaceRepository
+  // References represent a server-observed ceiling. Losing one never grants access.
+  private readonly scopes = new Map<string, {
+    anchor: string; version: string; permission: RoundOptions['accessMode']; maps: WorkspaceMap[]
+  }>()
+
+  private scopeAnchor(conv: ModelRow, full: boolean) {
+    const checkout = asObject(conv.checkout)
+    const rule = parseBotAssistantOptions(this.repository.assistantOptions(String(conv.ownerId))).folders[String(checkout.projectId)]
+    const bound = rule && { ...rule, siblings: undefined }
+    return sha256(JSON.stringify([conv.id, conv.ownerId, checkout, full, bound,
+      checkout.path ? folderIdentity(String(checkout.path)) : null]))
+  }
+
+  rememberScope(conv: ModelRow, full: boolean, workspace: Awaited<ReturnType<BotHomeService['workspace']>>) {
+    if (!asObject(conv.checkout).path) return undefined
+    const anchor = this.scopeAnchor(conv, full)
+    const { permission, scopeVersion: version } = workspace.preview
+    const ref = sha256(JSON.stringify([anchor, version]))
+    this.scopes.delete(ref)
+    this.scopes.set(ref, { anchor, permission, version, maps: structuredClone(workspace.maps) })
+    if (this.scopes.size > 256) this.scopes.delete(this.scopes.keys().next().value!)
+    return ref
+  }
+
+  intersectScope(conv: ModelRow, full: boolean, ref: string, version: string,
+    workspace: Awaited<ReturnType<BotHomeService['workspace']>>) {
+    const anchor = this.scopeAnchor(conv, full)
+    // After a restart only an identical, freshly computed scope is recoverable.
+    if (workspace.preview.scopeVersion === version && sha256(JSON.stringify([anchor, version])) === ref) return
+    const original = this.scopes.get(ref)
+    if (!original || original.version !== version || original.anchor !== anchor)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '原目录范围已失效或绑定工程已改变，请重新核对。', 409, {reason:'scopeExpired'})
+    const { preview, maps } = workspace
+    preview.permission = limitBotPermission(preview.permission, original.permission)
+    const allowedMaps = maps.filter(map => {
+      const oldMap = original.maps.find(m => m.id === map.id && m.root === map.root && m.localOnly === map.localOnly)
+      if (!oldMap) return false
+      map.members = map.members.filter(member => {
+        const old = oldMap.members.find(m => m.key === member.key && m.extra === member.extra)
+        if (!old || old.reason || member.reason) return false
+        member.choices = member.choices.filter(choice => {
+          const prior = old.choices.find(c => !c.denied && c.identity && c.identity === choice.identity &&
+            c.projectId === choice.projectId && c.root === choice.root && c.source === choice.source)
+          if (!prior || choice.denied) return false
+          choice.viewOnly ||= prior.viewOnly || old.readOnly
+          if (prior.allowedDirectories) {
+            const next = choice.allowedDirectories
+            choice.allowedDirectories = next ? [...new Set(prior.allowedDirectories.flatMap(a =>
+              next.flatMap(b => a === b || a.startsWith(b + '/') ? [a] : b.startsWith(a + '/') ? [b] : [])))] : prior.allowedDirectories
+            if (!choice.allowedDirectories.length) return false
+          }
+          return true
+        })
+        return !!member.choices.length
+      })
+      return map.members.some(m => m.choices.some(c => c.source === 'project'))
+    })
+    if (original.maps.some(m => !m.localOnly) && !allowedMaps.length)
+      throw new WorkbenchError('CONCURRENT_CHANGE','原 Home 或目标检出已失效，请重新核对。',409,{reason:'checkoutChanged'})
+    maps.splice(0, maps.length, ...allowedMaps)
+    // Restricted maps must not be bypassed by terminal, extensions or unfiltered Spec lookups.
+    workspace.fileOnly = true
+    preview.scopeVersion = sha256(JSON.stringify([version, preview.scopeVersion, ref]))
+  }
+
   private readonly services = new Map<string, { cancel: AbortController, done: Promise<unknown> }>()
 
   async close() {

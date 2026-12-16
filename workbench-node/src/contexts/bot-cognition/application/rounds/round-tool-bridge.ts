@@ -429,6 +429,10 @@ export async function startRoundEditServer(input: {
           cuaTools: {
             definitions: guiBroker.toolDefinitions,
             invoke: async (name, args, _signal, toolCallId) => {
+              if (name === 'cua_browser_prepare' && hasCheckout && !scopeBlocked) {
+                await verifyScope(false)
+                await params.projectAccess?.(params.boundProjectId ?? undefined, 'read')
+              }
               const res = await guiBroker.invokeTool(name, args, toolCallId)
               return {
                 content: res.content,

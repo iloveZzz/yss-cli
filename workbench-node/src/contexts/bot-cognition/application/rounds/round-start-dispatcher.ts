@@ -2,11 +2,11 @@ import { applyDefaults, type RunInheritance } from '../admin/run-inheritance.js'
 import { reconcileLocalCommit } from './round-git.js'
 import { operationIntent } from './operation-intent.js'
 import { priorWrites } from './write-receipts.js'
-import { prepareRoundRequest, resolveRoundWorkspace } from './round-request.js'
+import { prepareRoundRequest, resolveRoundWorkspace, verifySpecDispatch } from './round-request.js'
 import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost, type AgentExtensionPolicy, type AgentSandboxMode } from '../../../agent-runtime/index.js'
 import { getRoot } from '../../../spec-governance/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
-import { opaqueId, WorkbenchError } from '../../../../protocol.js'
+import { opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
 import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
 import { isReviewBotProfile, maxPermissionForBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { composerReferences } from '../../../../protocol/contracts/bot-composer.js'
@@ -468,8 +468,8 @@ export async function startRound(
         controlledOnly: channelMaterials || dedicated || runtimeRegistry.get(host)?.ordinaryOnly || matter?.expert || matter?.manualSummary,
         actualModel,
       })
-
-      if (useHome && workspace) turnContext.staticBaselineDigest += ':scope:' + workspace.preview.scopeVersion
+      await verifySpecDispatch(ctx, parsed, internal, checkoutSnapshot?.projectId, folderScope, requested)
+      if (workspace && (useHome || parsed.scopeRef)) turnContext.staticBaselineDigest += ':scope:' + workspace.preview.scopeVersion
       if (channelMaterials) turnContext.staticBaselineDigest += ':materials:' + parsed.requestId
       if (matter?.id) turnContext.staticBaselineDigest += ':' + matter.id + ':' + (matter.expert ? parsed.requestId : parsed.assistantId)
       const expectedDelivery = !fromQueuedNote && Array.isArray(rawDraft.expectedDelivery)
@@ -551,8 +551,8 @@ export async function startRound(
           },
           checkout: checkoutSnapshot,
           ...(useHome ? { homeWorkspace: true, workspaceFilesOnly: !!workspace?.fileOnly } : {}),
-          ...(parsed.scopeVersion ? { scopeVersion: parsed.scopeVersion } : {}),
-          ...(parsed.homeId ? { preferredHomeId: parsed.homeId } : {}),
+          browserPolicyDigest: sha256(JSON.stringify([conv.guiControl, options.guiControl])),
+          specChange: parsed.specChange, scopeRef: parsed.scopeRef, scopeVersion: parsed.scopeVersion, preferredHomeId: parsed.homeId,
           edit,
           effectiveSettings,
           ...(referenceObj ? { reference: referenceObj } : {}),

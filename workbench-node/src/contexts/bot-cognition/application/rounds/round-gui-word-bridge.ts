@@ -19,6 +19,7 @@ import { encodeDshRecord } from '../../../../kernel/storage/history.js'
 import { readJob } from '../../../../kernel/storage/local-activities.js'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
+import { matchesPreviewCheckout } from './browser-verification.js'
 import { asArray, asObject } from '../local-bot-prompt.js'
 import {
   BOT_CATALOG_KIND,
@@ -416,6 +417,12 @@ export async function createRoundGuiBroker(
     return { requestId, waitForAnswer, reopenPending, settleFinal }
   }
 
+  const originalConv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
+  const guiInputs = (conv: ModelRow | null | undefined) => {
+    const opts = ctx.directoryRepo.find('botAssistantOptions', assistantId)
+    return JSON.stringify([conv?.ownerId, conv?.guiControl, asObject(conv?.checkout).identity, opts?.guiControl, asObject(opts?.folders)[params.boundProjectId ?? '']])
+  }
+  const initialGui = guiInputs(originalConv)
   return ctx.guiControl.createRoundBroker({
     jobId,
     conversationId: convId,
@@ -423,15 +430,23 @@ export async function createRoundGuiBroker(
     channelId: params.channelId ?? undefined,
     assistantId,
     assistantName: params.assistantName,
+    checkoutRoot: params.checkoutRoot ?? undefined,
     scopeId: params.boundProjectId ?? 'solo',
     policy: params.guiPolicy,
+    checkRetryAccess: async () => {
+      if (!params.boundProjectId) return
+      await params.projectAccess?.(params.boundProjectId, 'read')
+      const current = await ctx.admin.checkout(params.boundProjectId)
+      if (!params.checkoutSnapshot || !matchesPreviewCheckout(params.checkoutSnapshot, current))
+        throw new WorkbenchError('CONCURRENT_CHANGE', '原工程或分支已变化。', 409)
+    },
     hasBoundValidProject: Boolean(params.hasValidCheckout),
     effectiveWorkspaceRoots,
     isWorkspaceStillValid: () => {
       if (controller.signal.aborted || ctx.isClosing()) return false
       if (ctx.contextSync?.isConversationInvalidated(convId)) return false
       const liveConv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
-      if (!liveConv || liveConv.archived === true) return false
+      if (!liveConv || liveConv.archived === true || guiInputs(liveConv) !== initialGui) return false
       return true
     },
     reverifyBeforeExecute: () => {
@@ -451,7 +466,7 @@ export async function createRoundGuiBroker(
       const catalogLive = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
       const botLive = asArray(catalogLive?.assistants).find(a => a.id === assistantId && a.archived !== true)
       const convLive = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
-      if (!botLive || !convLive || convLive.archived === true) {
+      if (!botLive || !convLive || convLive.archived === true || guiInputs(convLive) !== initialGui) {
         return { ok: false, reason: '助手或会话已归档或不存在。' }
       }
       if (params.channelId) {
@@ -471,6 +486,24 @@ export async function createRoundGuiBroker(
       }
     },
     traceHooks: {
+      onBrowserProgress: progress => {
+        const latest = readJob(ctx.store, jobId, true)
+        const bot = asObject(latest.bot)
+        for (const item of progress.items) {
+          if (typeof bot.scopeVersion === 'string') item.scopeVersion = bot.scopeVersion
+          const specId = asObject(bot.specChange).specId
+          if (typeof specId === 'string') item.specId = specId
+        }
+        const now = new Date().toISOString()
+        ctx.store.commitEffects({
+          records: [{ kind: 'job', id: jobId, payload: encodeDshRecord('job', {
+            ...latest, updatedAt: now, bot: { ...bot, browserProgress: progress },
+          }) }],
+          events: [{ jobId, kind: 'botBrowserAvailability', createdAt: now,
+            payload: { state: progress.state, pending: progress.items.filter(i => i.status === 'pending').length } }],
+        })
+        ctx.onChanged?.()
+      },
       onPolicyDenied: (ev) => {
         const now = new Date().toISOString()
         ctx.store.commitEffects({

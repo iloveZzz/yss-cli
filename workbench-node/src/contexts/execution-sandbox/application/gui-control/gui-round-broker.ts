@@ -398,13 +398,13 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     }
   }
 
-  const cleanup = async (cleanupOpts?: { crashed?: boolean }) => {
+  const cleanup = async (cleanupOpts?: { crashed?: boolean; switching?: boolean }) => {
     ctx.revoked = true
     unsubEmbeddedDisconnect?.()
     if (keepaliveTimer) clearInterval(keepaliveTimer)
     leases.deleteActiveRound(params.jobId)
     await releaseBrowserAndLeases(cleanupOpts)
-    cleanupStagingDir()
+    if (!cleanupOpts?.switching) cleanupStagingDir()
   }
   cleanupImpl = cleanup
 

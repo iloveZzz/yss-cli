@@ -147,6 +147,8 @@ export async function dispatchEmbeddedBrowserRpc(
     if (requestedUrl && !host.isOriginAllowedByPool({ ...pool, boundBlockedSites: blockedSites }, requestedUrl)) {
       return { ok: false, errorCode: 'BLOCKED_BROWSER_SITE', error: '网站访问策略禁止助手打开此页面。' }
     }
+    if (pool.boundJobId && pool.boundJobId !== jobId)
+      return { ok: false, errorCode: 'BROWSER_BUSY', error: '该会话已有受控页面。' }
     pool.boundJobId = jobId
     pool.boundPartitionKey = partitionKey
     pool.boundBlockedSites = blockedSites
@@ -202,10 +204,12 @@ export async function dispatchEmbeddedBrowserRpc(
         const check = checkEmbeddedBrowserKernelUrl(requestedUrl, host.getSelfWorkbenchPort())
         if (!check.allowed) return { ok: false, errorCode: check.code, error: check.reason }
         let t: ReturnType<typeof setTimeout> | undefined
-        await Promise.race([
-          chosen.view.webContents.loadURL(check.normalizedUrl).catch(() => undefined),
-          new Promise<void>(r => { t = setTimeout(r, 12_000) }),
+        const loaded = await Promise.race([
+          chosen.view.webContents.loadURL(check.normalizedUrl).then(() => true, () => false),
+          new Promise<boolean>(r => { t = setTimeout(() => r(false), 12_000) }),
         ]).finally(() => { if (t) clearTimeout(t) })
+        if (!loaded && !chosen.lastBlockedCrossOriginUrl)
+          return { ok: false, errorCode: 'PREPARE_FAILED', error: '未能确认目标页面加载完成。' }
       }
     }
     if (chosen.lastBlockedCrossOriginUrl || !host.isOriginAllowedByPool(pool, chosen.view.webContents.getURL())) {
@@ -292,6 +296,7 @@ export async function dispatchEmbeddedBrowserRpc(
   }
 
   if (req.method === 'release_round') {
+    if (pool.boundJobId !== p.jobId) return { ok: true, result: { keptAlive: true } }
     const closedPreviewOrigin = typeof p.closedPreviewOrigin === 'string' ? p.closedPreviewOrigin : pool.boundEphemeralPreviewOrigin
     for (const tid of pool.tabIds) {
       const tab = host.getTab(tid)

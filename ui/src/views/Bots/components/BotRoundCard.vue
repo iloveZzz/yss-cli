@@ -26,7 +26,7 @@ import BotDecisionReceipt from './BotDecisionReceipt.vue'
 import { useBotDecision } from '../hooks/useBotDecision'
 import { jobStatusLabels, objectValue, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
-import { botPermissionLabels, composerReferenceLabel, getBotConversation, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotStructuredInputCard } from '@/services/workbench-bots'
+import { retryBrowserVerification, botPermissionLabels, composerReferenceLabel, getBotConversation, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotStructuredInputCard } from '@/services/workbench-bots'
 import BotWindow from './BotWindow.vue'
 import BotReply from './BotReply.vue'
 import BotAvatar, { type AvatarActivity } from './BotAvatar.vue'
@@ -149,11 +149,37 @@ async function copyCommandOutput(commandId: string, output: string) {
 const refreshLiveRound = () => { void liveStream.refreshNow() }
 const current = computed(() => {
   const snapshot = trace.value?.job
+  if (snapshot && props.job.updatedAt > snapshot.updatedAt && props.job.bot.browserProgress) return props.job
   if (!snapshot || terminalJob(props.job.status) && !terminalJob(snapshot.status)) return props.job
   if (props.job.status === 'stopping' && !terminalJob(snapshot.status)) return props.job
   return snapshot
 })
 const terminal = computed(() => terminalJob(current.value.status))
+const browserProgress = computed(() => current.value.bot.browserProgress)
+const verificationBusy = shallowRef('')
+const verificationError = shallowRef('')
+const requests = new Map<string, string>()
+const verificationLabels = { pending: '待补充验证', running: '正在补验', passed: '已取得页面证据', failed: '补验未通过', stale: '目标已变化' }
+async function verifyPage(item: string) {
+  if (verificationBusy.value) return
+  const { id, bot } = current.value
+  const requestId = requests.get(item) ?? crypto.randomUUID()
+  requests.set(item, requestId)
+  verificationBusy.value = item
+  verificationError.value = ''
+  try {
+    const job = await retryBrowserVerification(bot.conversationId, id, item, requestId)
+    if (props.job.id !== id) return
+    requests.delete(item)
+    emit('updated', job)
+  } catch (error) {
+    if (props.job.id === id) verificationError.value = errorMessage(error)
+  } finally {
+    const source = await getBotConversation(bot.conversationId).then(view => view.rounds.find(row => row.id === id)).catch(() => undefined)
+    if (source && props.job.id === id) emit('updated', source)
+    verificationBusy.value = ''
+  }
+}
 const approval = computed(() => current.value.bot.writeApproval)
 // A pending patch is intentionally absent from durable events, including trace snapshots.
 const patch = shallowRef<{ id: string; text?: string }>()
@@ -372,6 +398,11 @@ const status = computed(() => {
     }
     return approval.value?.status === 'pending' ? '待你答复 · 写入确认' : '待你答复'
   }
+  if (current.value.status === 'completed') {
+    const bot = current.value.bot
+    if (bot.browserProgress?.items.some(item => item.status === 'running')) return '正在补验'
+    if (bot.browserProgress?.items.some(item => item.status !== 'passed')) return '待补充验证'
+  }
   if (current.value.status === 'completed' && unanswered.value) return '本轮已结束 · 有问题待补充'
   return jobStatusLabels[current.value.status] ?? current.value.status
 })
@@ -428,7 +459,7 @@ const display = computed(() => {
   }
 })
 const showLiveHint = computed(() =>
-  props.liveHintReady && current.value.status === 'running' && !props.archived && !checkingConnection.value && !checkingResult.value
+  props.liveHintReady && !current.value.bot.verificationSource && current.value.status === 'running' && !props.archived && !checkingConnection.value && !checkingResult.value
   && !error.value && !display.value.plan.length && !display.value.published.length
   && approval.value?.status !== 'pending' && guiApproval.value?.status !== 'pending')
 const partitionedEntries = computed(() =>
@@ -820,6 +851,7 @@ const wakeupPromptOpen = shallowRef(false)
           <span ref="round-status" class="muted" role="status" tabindex="-1" data-bot-round-result>
             <span v-if="runningStep" class="workbench-run-dot text-emerald-700" :data-workbench-run-motion="playing || undefined" aria-hidden="true" />
             <template v-if="checkingResult && !terminal">本轮已结束，正在核对结果</template>
+            <template v-else-if="!terminal && current.bot.verificationSource">正在核验页面</template>
             <template v-else>
               <template v-if="checkingConnection && !terminal">实时连接待核对 · 最近已知：</template>
               {{ status }}<template v-if="runningStep"> · {{ runningStep.title }}</template>
@@ -834,6 +866,33 @@ const wakeupPromptOpen = shallowRef(false)
           <Workflow aria-hidden="true" />查看追踪
         </Button>
       </header>
+      <div v-if="browserProgress?.items.length && !trace?.viewerAccess?.restricted"
+        role="status" class="my-1 grid gap-1 text-xs text-muted-foreground">
+        <div v-if="!terminal && browserProgress.state === 'busy'" class="flex flex-wrap items-center gap-2">
+          <span>浏览器由其他会话使用，正在继续其余工作。</span>
+          <RouterLink v-if="browserProgress.holderConversationId && !dshWorkbenchView"
+            :to="{ name: 'workbench-bots', query: { conversation: browserProgress.holderConversationId } }"
+            class="underline underline-offset-2">查看占用会话</RouterLink>
+        </div>
+        <div v-else-if="!terminal && browserProgress.state === 'retrying'">浏览器已释放，正在重新准备。</div>
+        <span v-else-if="!terminal && browserProgress.state === 'unavailable'">浏览器暂不可用，可先继续其他工作。</span>
+        <template v-else-if="terminal">
+          <div v-for="item in browserProgress.items" :key="item.id" class="flex flex-wrap items-center gap-2">
+            <span class="break-all">{{ verificationLabels[item.status] }} · {{ item.target }}</span>
+            <span v-if="item.status !== 'running'" class="muted">{{ item.reason }}</span>
+            <Button v-if="!archived && !dshWorkbenchView && !current.bot.matterId && !current.bot.delegation &&
+              current.status !== 'canceled' && current.bot.checkout && item.kind !== 'manual' &&
+              (item.status === 'pending' || item.status === 'failed')"
+              variant="outline" size="sm" :disabled="!!verificationBusy || stalled" @click="verifyPage(item.id)">
+              {{ verificationBusy === item.id ? '正在核对…' : '补充验证' }}
+            </Button>
+            <Button v-if="item.status === 'passed' && !item.verificationRoundId" variant="ghost" size="sm" @click="openTrace">查看验证结果</Button>
+            <Button v-if="item.verificationRoundId" variant="ghost" size="sm"
+              @click="emit('source', { kind: 'conclusion', roundId: item.verificationRoundId })">查看补验记录</Button>
+          </div>
+        </template>
+        <span v-if="verificationError" role="alert">{{ verificationError }}</span>
+      </div>
       <div v-if="error" class="bot-notice bot-round-read-error"
         :class="{ 'bot-round-read-note': current.status === 'completed' && final }">
         <span role="status">{{ error }}</span>
@@ -1085,10 +1144,10 @@ const wakeupPromptOpen = shallowRef(false)
               :disabled="branchBusy" title="复制截至本轮的上下文并分支到独立新话题" @click="emit('branch', job.id)">
               <GitBranchPlus :size="13" aria-hidden="true" /><span>{{ branchBusy ? '分支中…' : '分支到新话题' }}</span>
             </Button>
-            <Button type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary" @click="emit('continue', job, remaining, false)">
+            <Button v-if="!current.bot.verificationSource" type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary" @click="emit('continue', job, remaining, false)">
               <CornerDownRight :size="13" aria-hidden="true" /><span>继续处理</span>
             </Button>
-            <Button v-if="current.status !== 'completed'" type="button" size="sm" variant="ghost" class="bot-round-action-btn"
+            <Button v-if="current.status !== 'completed' && !current.bot.verificationSource" type="button" size="sm" variant="ghost" class="bot-round-action-btn"
               @click="emit('continue', job, job.bot.expectedDelivery ?? [], true)">
               <RotateCcw :size="13" aria-hidden="true" /><span>再次尝试</span>
             </Button>

@@ -25,6 +25,7 @@ import {
 } from './round-embedded-browser.js'
 import { runReadOnlyHeartbeat } from './round-runner.js'
 import { guideActiveRound, type GuideActorContext, type GuideRoundResult } from './round-guidance.js'
+import { startBrowserVerification } from './browser-verification.js'
 import { startRound } from './round-start-dispatcher.js'
 import type {
   ActiveRun,
@@ -95,6 +96,22 @@ export class BotRoundsService {
       },
       startRound: (conversationId, body, internal) => this.start(conversationId, body, internal),
     }
+  }
+
+  private readonly verifying = new Map<string, Promise<ModelRow>>()
+
+  async retryVerification(id: string, jobId: string, item: string, requestId: string, access: import('../related-folders.js').ScopeAccess) {
+    const key = JSON.stringify([id, jobId, item])
+    const pending = this.verifying.get(key)
+    if (pending) {
+      const job = await pending
+      await access(String(job.projectId), 'read')
+      if (!this.store.jobByRequest(requestId) || job.requestId === requestId) return job
+    }
+    const work = startBrowserVerification(this.ctx, id, jobId, item, requestId, access)
+    this.verifying.set(key, work)
+    try { return await work }
+    finally { if (this.verifying.get(key) === work) this.verifying.delete(key) }
   }
 
   private get store(): WorkbenchStore {

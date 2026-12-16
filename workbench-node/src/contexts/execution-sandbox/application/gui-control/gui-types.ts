@@ -1,4 +1,5 @@
 import type {
+  BrowserProgress,
   EffectiveGuiControlPolicy,
   GuiApprovalKind,
   GuiBrowserProfileMode,
@@ -78,6 +79,7 @@ export interface GuiHandoffWaitHandle {
 }
 
 export interface GuiRoundTraceHooks {
+  onBrowserProgress?: (state: BrowserProgress) => void
   onPolicyDenied?: (event: {
     toolName: string
     redlineCode: GuiRedlineCode
@@ -107,6 +109,9 @@ export interface GuiRoundBrokerParams {
   assistantId: string
   assistantName?: string
   scopeId: string
+  checkoutRoot?: string
+  verificationOnly?: boolean
+  checkRetryAccess?: () => Promise<void>
   policy: EffectiveGuiControlPolicy
   hasBoundValidProject: boolean
   effectiveWorkspaceRoots: readonly string[]
@@ -119,6 +124,7 @@ export interface GuiRoundBrokerParams {
 }
 
 export interface GuiRoundBroker {
+  readonly browserProgress?: BrowserProgress
   readonly jobId: string
   readonly sessionTag: string
   readonly policy: EffectiveGuiControlPolicy
@@ -130,7 +136,7 @@ export interface GuiRoundBroker {
   readonly stagingDir: string
   registerStagedFile(filePath: string): void
   invokeTool(toolName: string, args: Record<string, unknown>, toolCallId?: string): Promise<CuaToolCallResult>
-  cleanup(opts?: { crashed?: boolean }): Promise<void>
+  cleanup(opts?: { crashed?: boolean; switching?: boolean }): Promise<void>
 }
 
 export interface ActiveGuiRoundRecord {

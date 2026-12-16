@@ -456,6 +456,9 @@ export interface BotRound extends JobRecord {
     gitReceipt?: { project: string; branch: string; sha: string; message: string; files: string[]; remaining: number | null }
     gitPending?: { sha: string }
     gitFailure?: string
+    browserProgress?: import('@yss/protocol/contracts/gui-control.js').BrowserProgress
+    verificationSource?: string
+    verificationId?: string
     accessMode?: BotPermission; writeApproval?: BotWriteApproval; guiApproval?: BotGuiApproval
     effectiveSettings?: BotEffectiveSettings; reference?: BotReference; expectedDelivery?: string[]
     composerReferences?: (BotComposerReference & { source?: string })[]
@@ -688,6 +691,7 @@ export interface BotWorkspaceChoice {
   source: 'project' | 'home' | 'manual'; permission: BotPermission; pending: boolean; denied?: string; directories: string[]
 }
 export interface BotHomeWorkspace {
+  scopeRef?: string
   scopeVersion: string
   specQueries: boolean
   lastCheckout: string | null
@@ -717,8 +721,18 @@ export interface BotSend {
   composerReferences?: BotComposerReference[]
   images?: UserImageAttachment[]
   homeId?: string
+  specChange?: { specId: string; sourceDigest: string }
   scopeVersion?: string
+  scopeRef?: string
 }
+
+export function botSendScope(workspace?: BotHomeWorkspace | null, home?: string) {
+  return {
+    ...(workspace?.homeCount && home ? { homeId: home } : {}),
+    ...(workspace?.scopeVersion ? { scopeVersion: workspace.scopeVersion, scopeRef: workspace.scopeRef } : {}),
+  }
+}
+
 type BotReceipt = { state: 'accepted'; job: BotRound } | { state: 'pending' | 'notAccepted' }
 
 const resource = (id: string) => '/api/bots/' + encodeURIComponent(id)
@@ -769,6 +783,10 @@ export const sendBotTurn = (id: string, body: BotSend) =>
 export const checkBotReceipt = (id: string, requestId: string, options: { signal?: AbortSignal; priority?: RequestPriority } = {}) =>
   apiRequest<BotReceipt>(resource(id) + '/receipt/' + encodeURIComponent(requestId), {
     body: {}, ...options,
+  })
+export const retryBrowserVerification = (conversation: string, id: string, item: string, requestId: string) =>
+  apiRequest<BotRound>(round(conversation, id) + '/verifications/' + encodeURIComponent(item) + '/retry', {
+    body: { requestId }, trackIntent: false, retryUncertain: false,
   })
 export const getBotTrace = (id: string, job: string, signal?: AbortSignal) => apiRequest<BotTrace>(round(id, job) + '/trace', { signal })
 export const getBotMessages = (id: string, job: string, before?: number, signal?: AbortSignal) =>

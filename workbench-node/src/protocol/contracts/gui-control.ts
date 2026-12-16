@@ -130,6 +130,28 @@ export interface GuiPermissionResetResultDto {
   status: GuiRuntimeStatusDto
 }
 
+export type BrowserAvailability = 'unused' | 'preparing' | 'ready' | 'busy' | 'unavailable' | 'retrying' | 'released'
+export interface PendingVerification {
+  id: string
+  sourceRoundId: string
+  target: string
+  targetDigest: string
+  specId?: string
+  scopeVersion?: string
+  kind: 'prototype' | 'website' | 'manual'
+  reason: string
+  status: 'pending' | 'running' | 'passed' | 'failed' | 'stale'
+  retryCount: number
+  verificationRoundId?: string
+  evidence?: string[]
+  expectedText?: string
+}
+export interface BrowserProgress {
+  state: BrowserAvailability
+  holderConversationId?: string
+  items: PendingVerification[]
+}
+
 export interface EffectiveGuiControlPolicy {
   level: BotGuiControlLevel
   blockedSites: string[]

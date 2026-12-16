@@ -216,3 +216,7 @@
 - [OpenSpec 对同一变更的处理](https://github.com/Fission-AI/OpenSpec/blob/v2.4.1/docs/faq.md)与 [Fuchsia 对既有设计的修订](https://fuchsia.dev/fuchsia-src/contribute/governance/rfcs/rfc_process)都允许继续完善原有设计。这里沿用同一业务意图的条款与决定出处，新增独立目标时关联其来源。
 
 具体采用权限、Bot 续办条件与自动结案规则以本次 Q1 至 Q8 为准。
+
+## 2026-12-17 · 任务连续性与验收
+
+交给 Agent 调整时核对有效目录、正文、采用基线和检出，以同一操作标识分别查询任务受理及本机采用。保留失败草稿，不覆盖用户编辑。预览忙时继续独立事项。点击「补充验证」仅核验原目标与版本，不改稿、不提交、不重复采纳。目标变更则原验证过期。

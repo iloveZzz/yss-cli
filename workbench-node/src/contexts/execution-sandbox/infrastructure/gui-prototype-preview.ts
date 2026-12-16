@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { extname, join, relative, resolve, sep } from 'node:path'
@@ -39,6 +40,18 @@ export interface EphemeralPrototypePreviewServer {
   readonly roots: readonly string[]
   urlForFile(absPath: string): string | null
   close(): Promise<void>
+}
+
+export function prototypeDigest(root: string, file: string) {
+  try {
+    const target = resolve(file)
+    if (realpathSync(root) !== root || !target.startsWith(root + sep) ||
+        hasSymlinkInChain(root, target) || isProtectedFileName(target.split(sep).pop()!, target) ||
+        !/\.html?$/i.test(target)) return
+    const stat = lstatSync(target)
+    if (!stat.isFile() || stat.size > MAX_STATIC_ASSET_BYTES) return
+    return createHash('sha256').update(readFileSync(target)).digest('hex')
+  } catch { return }
 }
 
 function hasSymlinkInChain(rootReal: string, targetPath: string): boolean {
@@ -105,7 +118,9 @@ export async function startEphemeralPrototypePreviewServer(opts: {
     }
 
     // URL format: /r/<rootIndex>/<relative/path>
-    const decodedPath = decodeURIComponent(reqUrl.pathname)
+    let decodedPath: string
+    try { decodedPath = decodeURIComponent(reqUrl.pathname) }
+    catch { res.writeHead(400).end('Bad Request'); return }
     const match = decodedPath.match(/^\/r\/(\d+)\/(.*)$/)
     if (!match) {
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
@@ -236,7 +251,7 @@ export async function startEphemeralPrototypePreviewServer(opts: {
         }
         if (rel !== null) {
           const mappedUnderReal = resolve(pair.real, rel)
-          if (hasSymlinkInChain(pair.real, mappedUnderReal)) return null
+          if (!prototypeDigest(pair.real, mappedUnderReal)) return null
           const encoded = rel.split(sep).map(encodeURIComponent).join('/')
           return `${origin}/r/${idx}/${encoded}`
         }

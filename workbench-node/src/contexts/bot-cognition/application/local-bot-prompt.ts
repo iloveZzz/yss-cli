@@ -45,6 +45,8 @@ export const sendSchema = z.object({
   composerReferences: composerReferences.optional(),
   images: userImageAttachmentsSchema.optional(),
   homeId: identifier.optional(),
+  specChange: z.object({ specId: identifier, sourceDigest: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
+  scopeRef: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   scopeVersion: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict()
 

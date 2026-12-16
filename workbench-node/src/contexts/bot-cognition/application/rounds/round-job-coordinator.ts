@@ -161,6 +161,14 @@ export function startupReconcileRounds(ctx: RoundRuntimeContext): void {
     if (rec.kind !== 'botRound') continue
     const bot = asObject(rec.bot)
     if (bot.delivery) continue
+    const progress = asObject(bot.browserProgress)
+    const interrupted = asArray(progress.items).some(item => item.status === 'running')
+    if (interrupted) {
+      const items = asArray(progress.items).map(item => item.status === 'running'
+        ? { ...item, status: 'pending', reason: '工作台重启，补验中断' } : item)
+      bot.browserProgress = { ...progress, state: 'released', items }
+      ctx.store.commitEffects({ records: [{ kind: 'job', id: String(rec.id), payload: encodeDshRecord('job', rec) }] })
+    }
     if (terminalJobStatus(String(rec.status ?? ''))) continue
     const jobId = String(rec.id)
     ctx.structuredInputs?.expireForJob(jobId, 'service_cold_restart')
@@ -431,10 +439,11 @@ export function finalizeRound(
   // FR-04.2: Settle queued notes for solo conversations (readyToSend by default, at most 1 strictly read-only auto-continue,
   // or retain as unconsumed_retained on failure/stop/cancel).
   if (!params.delegation && ctx.queuedNotes) {
+    const pendingBrowser = !!guiBroker?.browserProgress?.items.some(item => item.status !== 'passed')
     const settled = ctx.queuedNotes.onConversationRoundFinished(convId, { jobId,
       succeeded: finalStatus === 'completed' && !hasUnconsumedSteers && !steerUnconfirmed && !params.uncertainWrites?.size,
       isHeartbeatRound: false,
-      prohibitAutoContinue: params.isChannel || params.fromQueuedNote,
+      prohibitAutoContinue: params.isChannel || params.fromQueuedNote || pendingBrowser,
       reason: steerUnconfirmed ? '轮中指令送达待核对，已暂停自动接续。'
         : hasUnconsumedSteers ? 'unconsumed_steer_paused_auto_continue' : finalStatus,
     })

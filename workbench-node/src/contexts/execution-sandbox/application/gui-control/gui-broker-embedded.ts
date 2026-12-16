@@ -88,9 +88,11 @@ export async function handleEmbeddedBrowserPrepare(
   const partitionKey =
     isPersistent && ctx.acquiredDriverProfileName
       ? ctx.acquiredDriverProfileName
-      : `ephem-${ctx.params.jobId}-${randomUUID().slice(0, 6)}`
+      : ctx.activeBrowserPartitionKey ?? `ephem-${ctx.params.jobId}-${randomUUID().slice(0, 6)}`
   const persistence = formatBrowserPersistenceInfo(configuredMode, ctx.effectivePolicy.browserProfileName, { isEmbedded: true })
 
+  // The host can bind a pool before tab creation/navigation fails. Cleanup must release that job too.
+  ctx.browserOpened = true
   const rpc = await ctx.embeddedBridge.callRpc('prepare', {
     conversationId: ctx.params.conversationId ?? ctx.params.jobId,
     jobId: ctx.params.jobId,
@@ -107,7 +109,6 @@ export async function handleEmbeddedBrowserPrepare(
     return makeErrorResult(rpc.errorCode ?? 'PREPARE_FAILED', rpc.error ?? '内置浏览器准备失败。')
   }
 
-  ctx.browserOpened = true
   ctx.attachedExistingChrome = false
   ctx.activeBrowserPartitionKey = partitionKey
   ctx.executionCarrier = carrier

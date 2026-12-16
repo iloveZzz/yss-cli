@@ -104,7 +104,8 @@ export function prepareRoundRequest(
         (bot.submittedByDeviceId === internal?.mobileDeviceId && bot.mobileImageDigest === imageDigest)) &&
       (imageDigest ? !!storedImgKey : storedImgKey === requestedImageKey) &&
       (bot.grantId ?? null) === parsed.grantId &&
-      bot.preferredHomeId === parsed.homeId && bot.scopeVersion === parsed.scopeVersion &&
+      !bot.verificationSource && JSON.stringify(bot.specChange) === JSON.stringify(parsed.specChange) &&
+      bot.preferredHomeId === parsed.homeId && bot.scopeVersion === parsed.scopeVersion && bot.scopeRef === parsed.scopeRef &&
       selectionKey(asArray(bot.composerReferences)) === requestedSelection &&
       ((!requestedReferences.length && !requestedImages.length) || bot.draftVersion === parsed.draftVersion)
     ) {
@@ -146,12 +147,35 @@ export async function resolveRoundWorkspace(ctx: RoundRuntimeContext, conv: Mode
   const fullHome = !!port?.supportsHomeWorkspace && !!internal?.homeOwner
   const workspace = interactive && ctx.home
     ? await ctx.home.workspace(conv, parsed.homeId, interactive, fullHome) : null
+  if (parsed.scopeRef) {
+    if (!parsed.scopeVersion || !workspace || !ctx.home)
+      throw new WorkbenchError('CONCURRENT_CHANGE','未取得原工作区，请重新核对。',409,{reason:'scopeMissing'})
+    ctx.home.intersectScope(conv, fullHome, parsed.scopeRef, parsed.scopeVersion, workspace)
+  }
   // Existing external Pi submissions retain their own map, never the interactive sibling list.
   const homeMaps = workspace?.maps ?? (externalRequest && fullHome && !channel && !fromQueuedNote && ctx.home &&
     (!legacy || (!legacy.review && ['default', 'related'].includes(legacy.mode))) ? await ctx.home.discover(conv, parsed.homeId) : [])
-  if ((parsed.scopeVersion && workspace?.preview.scopeVersion !== parsed.scopeVersion) ||
+  if ((!parsed.scopeRef && parsed.scopeVersion && workspace?.preview.scopeVersion !== parsed.scopeVersion) ||
       (workspace?.maps.length && !parsed.scopeVersion && legacy?.mode !== 'default')) {
-    throw new WorkbenchError('CONCURRENT_CHANGE', '目录范围已变化，请刷新运行设置后重发。', 409)
+    throw new WorkbenchError('CONCURRENT_CHANGE', parsed.scopeVersion ? '目录范围已变化，请重新核对。' : '缺少目录范围版本，请重新加载会话。', 409,
+      {reason: parsed.scopeVersion ? 'scopeChanged' : 'scopeMissing'})
   }
   return { workspace, interactive, homeMaps }
+}
+
+export async function verifySpecDispatch(ctx: RoundRuntimeContext, input: ReturnType<typeof sendSchema.parse>,
+  internal: RoundInternalOptions | undefined, projectId: string | undefined,
+  folder: import('../admin/admin-types-and-options.js').BotFolderScope | null, permission: string) {
+  const target = input.specChange
+  if (!target) return
+  if (!internal?.workspaceAccess || !projectId || permission === 'readOnly' || !folder || folder.reason ||
+      folder.mode === 'blocked' || input.matterId || internal.delegation || internal.externalRequest || internal.fromQueuedNote)
+    throw new WorkbenchError('FORBIDDEN', '原会话没有规格调整权限，已保留草稿。', 403)
+  await internal.workspaceAccess(projectId, 'write')
+  const spec = ctx.workbench.spec(target.specId)
+  if (spec.projectId !== projectId || !spec.active ||
+      (folder.mode === 'selected' && !Object.keys(folder.directories).some(dir => String(spec.sourcePath).startsWith(dir + '/'))))
+    throw new WorkbenchError('FORBIDDEN', '原规格已不在可编辑目录，已保留草稿。', 403)
+  if (ctx.workbench.source(target.specId).digest !== target.sourceDigest)
+    throw new WorkbenchError('CONCURRENT_CHANGE', '规格正文已变化，请核对原会话草稿。', 409)
 }
