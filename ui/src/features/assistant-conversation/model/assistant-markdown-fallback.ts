@@ -8,6 +8,7 @@ export function renderAssistantMarkdownFallback(
   const useCitationRules = candidates.length > 0 || needsAssistantCitationRules(text, pending)
   const html = renderMarkdown(text, {
     documentLinks: false,
+    markStandaloneStrong: true,
     hideSpecMetadata: false,
     headingPrefix: `${id}-`,
     scrollTables: true,

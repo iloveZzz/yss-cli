@@ -5,6 +5,7 @@ const markdown = new MarkdownIt({ html: false, linkify: false, typographer: fals
 type MarkdownOptions = {
   documentLinks?: boolean
   headingPrefix?: string
+  markStandaloneStrong?: boolean
   hideSpecMetadata?: boolean
   assistantCitations?: AssistantCitationRenderState
   documentPreview?: boolean
@@ -261,6 +262,13 @@ markdown.renderer.rules.tr_open = (tokens, index, options, rawEnv, renderer) => 
 
 markdown.renderer.rules.paragraph_open = (tokens, index, options, rawEnv, renderer) => {
   const env = rawEnv as MarkdownEnvironment
+  if (env.markStandaloneStrong && tokens[index]?.level === 0) {
+    // Plain trailing text is invisible to CSS :only-child, e.g. "**Result**: passed".
+    const parts = tokens[index + 1]?.children?.filter(part => part.type !== 'text' || part.content.trim())
+    if (parts?.[0]?.type === 'strong_open' && parts.findIndex(part => part.type === 'strong_close') === parts.length - 1) {
+      tokens[index]?.attrSet('data-standalone-strong', '')
+    }
+  }
   if (env.documentPreview && !env.inResultWriteback && !env.inAcceptanceSection) {
     const inline = tokens[index + 1]
     const children = inline?.type === 'inline' ? (inline.children ?? []) : []

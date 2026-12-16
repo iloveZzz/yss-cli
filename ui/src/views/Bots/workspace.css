@@ -1431,7 +1431,12 @@
     animation: none;
   }
 }
-.bot-round-assistant { gap: 4px; }
+.bot-round-assistant {
+  --bot-prose-color: #1f1f1f;
+  --bot-prose-size: 14px;
+  --bot-prose-leading: calc(23 / 14);
+  gap: 4px;
+}
 .bot-user {
   justify-self: end;
   max-width: 90%;
@@ -1477,8 +1482,27 @@
   padding: 6px 0 4px;
   border: 0;
   background: transparent;
-  font-size: var(--bot-message-font-size);
-  line-height: 1.74;
+  font-size: var(--bot-prose-size);
+  line-height: var(--bot-prose-leading);
+}
+.bot-round .bot-round-assistant .process-group-trigger {
+  padding-inline-start: 0;
+  font-size: 13px;
+  color: #686868;
+}
+.bot-round-assistant .process-group[data-settled="true"] .process-group-icon svg {
+  color: inherit;
+}
+.bot-round-assistant .process-group[data-settled="true"]:not([data-open="true"]) button.process-group-trigger {
+  background: transparent;
+  border-color: transparent;
+  &:hover {
+    background: rgb(0 0 0 / 4%);
+    color: var(--bot-prose-color);
+  }
+}
+.bot-round .bot-round-assistant .process-group-title {
+  font-weight: 400;
 }
 .bot-round-assistant .assistant-a2ui .a2ui-surface {
   padding: 12px 14px;
@@ -1491,19 +1515,55 @@
   background: transparent;
   box-shadow: none;
 }
-.bot-round-assistant .source-markdown.typeset {
-  --typeset-flow: 0.84em;
-  --typeset-leading: 1.74;
-  --typeset-heading-gap: 1.42em;
-  --typeset-block-gap: 1em;
+.bot-round .bot-round-assistant .source-markdown.typeset {
+  --typeset-flow: 16px;
+  --typeset-leading: var(--bot-prose-leading);
+  --typeset-heading-gap: 24px;
+  --typeset-block-gap: 16px;
+  --bot-heading-after: 8px;
+  color: var(--bot-prose-color);
+
+  & :is(h1, h2, h3, h4, h5, h6, strong) {
+    color: inherit;
+    font-weight: 600;
+  }
+  & h1 { font-size: 17px; }
+  & h2 {
+    font-size: 16px;
+    padding-block-end: 0;
+    border-block-end: 0;
+  }
+  & h3 { font-size: 15px; }
+  & li + li { margin-block-start: 7px; }
+
+  /* Before the Markdown renderer loads, headings are direct HTML siblings. */
+  &.assistant-markdown-fallback > div > pre + p { margin-block-start: var(--typeset-flow); }
+  &.assistant-markdown-fallback > div > :is(h1, h2, h3, p[data-standalone-strong]) {
+    &:not(:first-child) { margin-block-start: var(--typeset-heading-gap); }
+    & + :not(h1, h2, h3, p[data-standalone-strong]) { margin-block-start: var(--bot-heading-after); }
+  }
+
+  /* History wraps each paragraph in a node slot. Live replies use individual blocks. */
+  & .markstream-vue > :is(.node-slot, .assistant-markdown-block):has(
+    > :is(h1, h2, h3), > .node-content > :is(h1, h2, h3),
+    > p.paragraph-node > strong:only-child, > .node-content > p.paragraph-node > strong:only-child
+  ) {
+    &:not(:first-child) { margin-block-start: var(--typeset-heading-gap); }
+    & + * { margin-block-start: var(--bot-heading-after); }
+  }
+
+  & :not(pre) > code {
+    padding: 0.08em 0.25em;
+    border: 0;
+    background: rgb(0 0 0 / 4%);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.875em;
+  }
+  & :is(h1, h2, h3, h4, h5, h6, p[data-standalone-strong], p.paragraph-node:has(> strong:only-child)) code {
+    font-weight: 400;
+  }
 }
-.bot-round-assistant .source-markdown.typeset strong { font-weight: 620; }
-.bot-round-assistant .source-markdown.typeset :not(pre) > code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.875em;
-}
-.bot-round-assistant .source-markdown.typeset li + li { margin-block-start: 0.4em; }
-.bot-round-assistant .typeset .assistant-table-scroll > table :is(th, td) { padding: 0.52em 0.82em; }
+.bot-round-assistant .source-markdown.typeset .assistant-table-scroll > table :is(th, td) { padding: 0.52em 0.82em; }
 .bot-round-assistant .source-markdown.typeset .assistant-table-scroll > table th { font-weight: 620; }
 .bot-round-assistant .source-markdown.typeset .assistant-code-block,
 .bot-round-assistant .source-markdown.typeset .assistant-table-scroll,
