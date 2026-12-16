@@ -1,49 +1,45 @@
 <script setup lang="ts">
-import MarkdownReading from '@/components/MarkdownReading.vue'
-import { computed, ref, shallowRef, watch } from 'vue'
+import ClauseOverview from './ClauseOverview.vue'
+import ClauseResults from './ClauseResults.vue'
+import ClauseDrawer from './ClauseDrawer.vue'
+import type { GlobalClause } from './clauseStatus'
+import { computed, ref, shallowRef, watch, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Empty, EmptyContent, EmptyDescription, EmptyTitle } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import LoadingIndicator from '@/components/LoadingIndicator.vue'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import LoadingRegion from '@/components/LoadingRegion.vue'
 import SingleSelect from '@/components/SingleSelect.vue'
-import { ExternalLink, LocateFixed, RefreshCw, Search } from '@lucide/vue'
-import { dateLabel, dshReadOnlyView, errorMessage, type ProjectRecord } from '@/services/workbench'
+import { FolderOpen, Search, SlidersHorizontal, X, CloudOff, LockKeyhole } from '@lucide/vue'
+import { dateLabel, errorMessage, type ProjectRecord } from '@/services/workbench'
 import {
   AC_BUCKET_META,
   AC_STATUS_BUCKETS,
   AUTHORITY_SOURCE_LABELS,
-  DRIFT_LABELS,
-  FR_SUMMARY_META,
-  OQ_STATE_LABELS,
   queryGlobalClauses,
   type AcStatusBucket,
   type AuthoritySourceKind,
-  type GlobalAcRow,
   type GlobalClausesQuery,
   type GlobalClausesResponse,
-  type GlobalFrRow,
 } from '@/services/workbench-clauses'
 
-const props = withDefaults(defineProps<{
-  projects: ProjectRecord[]
-  homeProjectIds?: string[]
-  hideRefreshButton?: boolean
-}>(), {
-  hideRefreshButton: false,
-})
+const props = withDefaults(
+  defineProps<{
+    projects: ProjectRecord[]
+    homeProjectIds?: string[]
+    hideRefreshButton?: boolean
+  }>(),
+  {
+    hideRefreshButton: false,
+  },
+)
 
 const route = useRoute()
 const router = useRouter()
 
 const data = shallowRef<GlobalClausesResponse | null>(null)
-const items = ref<Array<GlobalFrRow | GlobalAcRow>>([])
+const items = shallowRef<GlobalClause[]>([])
 const loading = shallowRef(false)
 const loadingMore = shallowRef(false)
 const error = shallowRef('')
@@ -54,7 +50,7 @@ function patchQuery(patch: Record<string, string | undefined>) {
 
 const dimension = computed<'fr' | 'ac'>({
   get: () => (route.query.cDim === 'fr' ? 'fr' : 'ac'),
-  set: (v) => patchQuery({ cDim: v === 'ac' ? undefined : v }),
+  set: (v) => patchQuery({ cDim: v === 'ac' ? undefined : v, cBucket: undefined, cCov: undefined }),
 })
 
 const searchText = computed({
@@ -64,11 +60,11 @@ const searchText = computed({
 
 const selectedProjectId = computed({
   get: () => {
-    if (typeof route.query.cProject === 'string' && route.query.cProject) return route.query.cProject
-    if (typeof route.query.project === 'string' && route.query.project) return route.query.project
-    return ''
+    const chosen = route.query.cProject ?? route.query.project
+    if (typeof chosen !== 'string' || (props.homeProjectIds && !props.homeProjectIds.includes(chosen))) return ''
+    return chosen
   },
-  set: (v) => patchQuery({ cProject: v || undefined, cSpec: undefined }),
+  set: (v) => patchQuery({ cProject: v, cSpec: undefined }),
 })
 
 const selectedSpecId = computed({
@@ -76,18 +72,15 @@ const selectedSpecId = computed({
   set: (v) => patchQuery({ cSpec: v || undefined }),
 })
 
-const selectedBucket = computed<AcStatusBucket | ''>({
-  get: () => {
-    const raw = typeof route.query.cBucket === 'string' ? route.query.cBucket : ''
-    return (AC_STATUS_BUCKETS as readonly string[]).includes(raw) ? (raw as AcStatusBucket) : ''
-  },
-  set: (v) => patchQuery({ cBucket: v || undefined }),
+const selectedBucket = computed<AcStatusBucket | ''>(() => {
+  const raw = typeof route.query.cBucket === 'string' ? route.query.cBucket : ''
+  return (AC_STATUS_BUCKETS as readonly string[]).includes(raw) ? (raw as AcStatusBucket) : ''
 })
 
 const selectedAuthority = computed<AuthoritySourceKind | ''>({
   get: () => {
     const raw = typeof route.query.cSource === 'string' ? route.query.cSource : ''
-    return raw in AUTHORITY_SOURCE_LABELS ? (raw as AuthoritySourceKind) : ''
+    return Object.hasOwn(AUTHORITY_SOURCE_LABELS, raw) ? (raw as AuthoritySourceKind) : ''
   },
   set: (v) => patchQuery({ cSource: v || undefined }),
 })
@@ -120,25 +113,22 @@ const includeInactive = computed({
 const scopedProjectIds = computed<string[]>(() => {
   const home = props.homeProjectIds
   const chosen = selectedProjectId.value ? [selectedProjectId.value] : []
-  if (home && home.length > 0) {
-    if (chosen.length > 0) {
-      return chosen.filter(id => home.includes(id))
-    }
-    return home
-  }
-  return chosen
+  return chosen.length ? chosen : (home ?? [])
 })
 
 const scopedEmptyByHome = computed(() => Boolean(props.homeProjectIds && props.homeProjectIds.length === 0))
 
+// A stale project in a deep link must never turn an empty Home intersection into a global query.
 const effectiveQuery = computed<GlobalClausesQuery>(() => ({
   dimension: dimension.value,
+  sort: route.query.cSort === 'number' ? 'number' : 'risk',
   q: searchText.value.trim(),
   projectIds: scopedProjectIds.value,
+  includeSpecOptions: !!selectedSpecId.value,
   specIds: selectedSpecId.value ? [selectedSpecId.value] : [],
-  statusBuckets: selectedBucket.value ? [selectedBucket.value] : [],
+  statusBuckets: dimension.value === 'ac' && selectedBucket.value ? [selectedBucket.value] : [],
   authoritySources: selectedAuthority.value ? [selectedAuthority.value] : [],
-  coverage: coverageFilter.value,
+  coverage: dimension.value === 'fr' ? coverageFilter.value : 'all',
   ...(pendingOqOnly.value ? { hasPendingOq: true } : {}),
   ...(driftOnly.value ? { hasDrift: true } : {}),
   activity: includeInactive.value ? 'all' : 'active',
@@ -147,35 +137,20 @@ const effectiveQuery = computed<GlobalClausesQuery>(() => ({
   limit: 100,
 }))
 
-const hasActiveFilters = computed(() =>
-  Boolean(
-    searchText.value.trim() ||
-    selectedProjectId.value ||
-    selectedSpecId.value ||
-    selectedBucket.value ||
-    selectedAuthority.value ||
-    coverageFilter.value !== 'all' ||
-    pendingOqOnly.value ||
-    driftOnly.value ||
-    includeClosed.value ||
-    includeInactive.value,
-  ),
-)
-
 const projectOptions = computed(() => {
   const allowed = props.homeProjectIds ? new Set(props.homeProjectIds) : null
-  const list = props.projects.filter(p => (includeInactive.value || p.active) && (!allowed || allowed.has(p.id)))
+  const list = props.projects.filter((p) => (includeInactive.value || p.active) && (!allowed || allowed.has(p.id)))
   return [
     { value: '', label: '全部工程' },
-    ...list.map(p => ({ value: p.id, label: p.active ? p.name : `${p.name}（已停用）` })),
+    ...list.map((p) => ({ value: p.id, label: p.active ? p.name : `${p.name}（已停用）` })),
   ]
 })
 
 const specOptions = computed(() => {
-  const list = (data.value?.availableSpecs ?? []).filter(s => s.specId)
+  const list = (data.value?.availableSpecs ?? []).filter((s) => s.specId)
   return [
     { value: '', label: '全部 Spec' },
-    ...list.map(s => ({ value: s.specId!, label: `${s.title} · ${s.projectName}` })),
+    ...list.map((s) => ({ value: s.specId!, label: `${s.title} · ${s.projectName}` })),
   ]
 })
 
@@ -189,10 +164,36 @@ const authorityOptions = [
   { value: 'none', label: AUTHORITY_SOURCE_LABELS.none },
 ]
 
+const position = ref(-1)
+const pageChanged = ref(false)
+const linked = ref('')
+const trigger = shallowRef<HTMLElement>()
+const row = computed(() => items.value[position.value])
+function closeDrawer() {
+  position.value = -1
+  linked.value = ''
+}
+function open(i: number, element: HTMLElement, link = '') {
+  trigger.value = element
+  position.value = i
+  linked.value = link
+}
+async function move(step: number) {
+  const target = position.value + step
+  const origin = row.value
+  if (target >= items.value.length && data.value?.hasMore) await runQuery(true)
+  if (origin !== row.value) return
+  if (position.value >= 0 && items.value[target] && target === position.value + step) {
+    linked.value = ''
+    position.value = target
+  }
+}
 let activeAbort: AbortController | null = null
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
 
 async function runQuery(append = false) {
+  clearTimeout(debounceTimer)
+  if (!append) closeDrawer()
   if (scopedEmptyByHome.value) {
     data.value = null
     items.value = []
@@ -203,7 +204,10 @@ async function runQuery(append = false) {
   const controller = new AbortController()
   activeAbort = controller
   if (append) loadingMore.value = true
-  else loading.value = true
+  else {
+    loading.value = true
+    loadingMore.value = false
+  }
   error.value = ''
   try {
     const payload: GlobalClausesQuery = {
@@ -212,10 +216,27 @@ async function runQuery(append = false) {
     }
     const res = await queryGlobalClauses(payload, controller.signal)
     if (controller.signal.aborted) return
+    if (
+      append &&
+      data.value &&
+      (res.snapshot !== data.value.snapshot ||
+        res.total !== data.value.total ||
+        JSON.stringify(res.availableSpecs) !== JSON.stringify(data.value.availableSpecs))
+    ) {
+      pageChanged.value = true
+      await runQuery(false)
+      return
+    }
     data.value = res
     items.value = append ? [...items.value, ...res.items] : [...res.items]
   } catch (e) {
-    if (!controller.signal.aborted) error.value = errorMessage(e)
+    if (!controller.signal.aborted) {
+      error.value = errorMessage(e)
+      if (!append) {
+        data.value = null
+        items.value = []
+      }
+    }
   } finally {
     if (!controller.signal.aborted) {
       loading.value = false
@@ -228,38 +249,45 @@ watch(
   () => JSON.stringify([effectiveQuery.value, scopedEmptyByHome.value]),
   () => {
     clearTimeout(debounceTimer)
-    debounceTimer = setTimeout(() => { void runQuery(false) }, 120)
+    activeAbort?.abort()
+    closeDrawer()
+    loading.value = true
+    loadingMore.value = false
+    error.value = ''
+    pageChanged.value = false
+    items.value = []
+    debounceTimer = setTimeout(() => {
+      void runQuery(false)
+    }, 120)
   },
   { immediate: true },
 )
 
-function clearFilters() {
-  patchQuery({
-    cQ: undefined,
-    cProject: undefined,
-    cSpec: undefined,
-    cBucket: undefined,
-    cSource: undefined,
-    cCov: undefined,
-    cOq: undefined,
-    cDrift: undefined,
-    cClosed: undefined,
-    cInactive: undefined,
-  })
+const clearedDetails = {
+  cQ: undefined,
+  cBucket: undefined,
+  cSource: undefined,
+  cCov: undefined,
+  cOq: undefined,
+  cDrift: undefined,
+}
+function clearFilters(all = false) {
+  patchQuery({ ...clearedDetails, ...(all ? { cClosed: undefined, cInactive: undefined } : {}) })
 }
 
-function clickBucketCard(bucket: AcStatusBucket) {
+function clickBucketCard(bucket: AcStatusBucket | '') {
   patchQuery({
+    ...(!bucket ? clearedDetails : {}),
     cDim: undefined, // 'ac'
-    cBucket: selectedBucket.value === bucket ? undefined : bucket,
+    cBucket: !bucket || selectedBucket.value === bucket ? undefined : bucket,
     cCov: undefined,
   })
 }
 
 function clickFrMetric(kind: 'all' | 'uncovered' | 'pendingOq') {
   patchQuery({
+    ...clearedDetails,
     cDim: 'fr',
-    cBucket: undefined,
     cCov: kind === 'uncovered' ? (coverageFilter.value === 'uncovered' ? undefined : 'uncovered') : undefined,
     cOq: kind === 'pendingOq' ? (pendingOqOnly.value ? undefined : '1') : undefined,
   })
@@ -291,9 +319,7 @@ function scopeFootnote(summary: GlobalClausesResponse['summary']): string {
     summary.activity === 'all' ? '含停用记录' : '仅启用记录',
     summary.includesClosed ? '含已完成/已取消' : '仅活跃未关闭',
   ]
-  const details: string[] = [
-    `本地 ${summary.localSpecCount} 篇`,
-  ]
+  const details: string[] = [`本地 ${summary.localSpecCount} 篇`]
   if (summary.pureTeamSpecCount > 0) {
     details.push(
       `纯团队未检出 ${summary.pureTeamSpecCount} 篇（仅计 AC，未解析 FR${summary.offlinePureTeamSpecCount > 0 ? `；其中 ${summary.offlinePureTeamSpecCount} 篇离线待刷新` : ''}）`,
@@ -302,567 +328,445 @@ function scopeFootnote(summary: GlobalClausesResponse['summary']): string {
   const skips: string[] = []
   if (summary.noStandardIdSpecCount > 0) skips.push(`${summary.noStandardIdSpecCount} 篇无标准编号`)
   if (summary.unreadableSpecCount > 0) skips.push(`${summary.unreadableSpecCount} 篇源不可读`)
-  if (summary.adoptedOnlyRemovedCount > 0) skips.push(`另含 ${summary.adoptedOnlyRemovedCount} 条仅采用版存在差异行未计入正文 AC 总数`)
+  if (summary.adoptedOnlyRemovedCount > 0)
+    skips.push(`另含 ${summary.adoptedOnlyRemovedCount} 条仅采用版存在差异行未计入正文 AC 总数`)
   return `当前统计基于 ${summary.visibleSpecCount} 篇可见 Spec（${modeParts.join(' · ')}；${details.join('，')}）${skips.length ? `；${skips.join('，')}` : ''}。`
 }
 
-const frRows = computed(() => items.value.filter((item): item is GlobalFrRow => item.kind === 'fr'))
-const acRows = computed(() => items.value.filter((item): item is GlobalAcRow => item.kind === 'ac'))
-
+onBeforeUnmount(() => {
+  activeAbort?.abort()
+  clearTimeout(debounceTimer)
+})
+const chips = computed(() =>
+  [
+    [
+      'cBucket',
+      dimension.value === 'ac' && selectedBucket.value ? AC_BUCKET_META[selectedBucket.value].label : '',
+    ],
+    [
+      'cCov',
+      dimension.value === 'fr' && coverageFilter.value !== 'all'
+        ? coverageFilter.value === 'covered'
+          ? '有 AC 覆盖'
+          : '无 AC 覆盖'
+        : '',
+    ],
+    ['cSource', selectedAuthority.value ? AUTHORITY_SOURCE_LABELS[selectedAuthority.value] : ''],
+    ['cOq', pendingOqOnly.value ? '受待确认事项影响' : ''],
+    ['cDrift', driftOnly.value ? '版本差异' : ''],
+    ['cClosed', includeClosed.value ? '含已完成 / 已取消' : ''],
+    ['cInactive', includeInactive.value ? '含停用记录' : ''],
+  ].filter(([, label]) => label),
+)
+const scopeMessage = computed(() => {
+  const s = data.value?.summary
+  if (!s) return ''
+  return [
+    s.pureTeamSpecCount && '纯团队 ' + s.pureTeamSpecCount + ' 篇仅计 AC',
+    s.offlinePureTeamSpecCount && '离线待刷新 ' + s.offlinePureTeamSpecCount + ' 篇',
+    s.noStandardIdSpecCount && '无标准编号 ' + s.noStandardIdSpecCount + ' 篇',
+    s.unreadableSpecCount && '不可读取 ' + s.unreadableSpecCount + ' 篇',
+    s.adoptedOnlyRemovedCount && '仅采用版存在 ' + s.adoptedOnlyRemovedCount + ' 条，未计入正文',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+})
 defineExpose({ refresh: () => runQuery(false), loading })
 </script>
-
 <template>
-  <section class="global-clauses" aria-label="全局 FR 与 AC 索引与统计">
-    <Alert v-if="error" role="alert" class="notice error">
-      {{ error }}
-      <Button type="button" variant="outline" size="sm" @click="runQuery(false)">重试</Button>
-    </Alert>
-
-    <Empty v-if="scopedEmptyByHome" class="clauses-empty">
-      <EmptyTitle>当前产品 Home 尚未关联本地工程</EmptyTitle>
-      <EmptyDescription>切换产品 Home 或查看全部范围后即可统计对应工程的 FR 与 AC。</EmptyDescription>
-    </Empty>
-
-    <LoadingRegion v-else :loading="loading && !data" variant="table" :rows="6" label="正在聚合全局 FR 与 AC 统计…">
-      <template v-if="data">
-        <!-- 全局 9 桶闭合实数统计区（无单一百分比） -->
-        <Card class="global-stats-card" data-glass-surface>
-          <div class="stats-header">
-            <div class="stats-title-group">
-              <strong>全局 FR / AC 实数统计</strong>
-              <Badge v-if="data.teamFreshness === 'cached'" variant="outline" class="tone-warning">
-                团队离线缓存<template v-if="data.teamReadAt"> · {{ dateLabel(data.teamReadAt) }}</template>
-              </Badge>
-              <Badge v-else-if="data.teamFreshness === 'offlineUnverified'" variant="outline" class="tone-warning">
-                团队服务不可达 · 归属项标为待核对
-              </Badge>
-            </div>
-            <Button
-              v-if="!hideRefreshButton"
-              type="button"
-              variant="outline"
-              size="sm"
-              :disabled="loading"
-              @click="runQuery(false)"
+  <section class="global-clauses" aria-label="全局 FR 与 AC 索引与统计" :aria-busy="loading">
+    <div v-if="error" class="notice" role="alert">
+      {{ error }}<Button variant="outline" @click="runQuery(!!data)">重试</Button>
+    </div>
+    <div v-if="scopedEmptyByHome" class="empty panel">
+      <FolderOpen />
+      <h2>当前产品 Home 尚未关联本地工程</h2>
+      请切换产品 Home 或查看全部范围。
+    </div>
+    <LoadingRegion v-else-if="!data && loading" :loading="true" variant="table" :rows="6" label="正在读取规格…" />
+    <template v-else-if="data">
+      <div v-if="data.teamFreshness === 'cached' || data.teamFreshness === 'offlineUnverified'" class="notice">
+        <CloudOff />{{ data.teamFreshness === 'cached' ? '团队离线，显示缓存数据' : '团队服务不可达，归属待核对' }}
+        {{ data.teamReadAt ? dateLabel(data.teamReadAt) : '' }}
+      </div>
+      <div v-if="pageChanged" role="status" class="notice">
+        条款列表已变化，已从第一页重新加载。<Button variant="ghost" @click="pageChanged = false">知道了</Button>
+      </div>
+      <div v-if="scopeMessage" class="notice">{{ scopeMessage }}</div>
+      <ClauseOverview
+        v-if="data.summary.visibleSpecCount"
+        :summary="data.summary"
+        :scope="scopeFootnote(data.summary)"
+        :bucket="dimension === 'ac' ? selectedBucket : ''"
+        :active="
+          dimension === 'fr'
+            ? pendingOqOnly
+              ? 'pendingOq'
+              : coverageFilter === 'uncovered'
+                ? 'uncovered'
+                : 'all'
+            : ''
+        "
+        :hide-refresh="hideRefreshButton"
+        :loading="loading"
+        :updated="new Date(data.readAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })"
+        @metric="clickFrMetric"
+        @select="clickBucketCard"
+        @refresh="runQuery()"
+      />
+      <section class="panel list">
+        <div class="bar">
+          <div class="seg">
+            <Button variant="ghost" :aria-pressed="dimension === 'ac'" @click="dimension = 'ac'"
+              >验收项 <small>{{ data.summary.acTotal }}</small></Button
             >
-              <RefreshCw :size="14" :class="{ 'animate-spin': loading }" aria-hidden="true" />
-              刷新统计
-            </Button>
+            <Button variant="ghost" :aria-pressed="dimension === 'fr'" @click="dimension = 'fr'"
+              >规则 <small>{{ data.summary.frTotal }}</small></Button
+            >
           </div>
-
-          <p class="scope-footnote muted">{{ scopeFootnote(data.summary) }}</p>
-
-          <div class="stat-rows">
-            <div class="stat-row" role="group" aria-label="全局 FR 统计">
-              <span class="stat-row-label">FR 规则</span>
-              <button
-                type="button"
-                class="stat-chip"
-                :class="{ active: dimension === 'fr' && coverageFilter === 'all' && !pendingOqOnly }"
-                @click="clickFrMetric('all')"
-              >
-                <span>FR 总数</span>
-                <strong class="tabular-nums">{{ data.summary.frTotal }}</strong>
-              </button>
-              <button
-                type="button"
-                class="stat-chip"
-                :class="[data.summary.uncoveredFrCount > 0 ? 'tone-danger' : 'tone-muted', { active: dimension === 'fr' && coverageFilter === 'uncovered' }]"
-                @click="clickFrMetric('uncovered')"
-              >
-                <span aria-hidden="true">!</span>
-                <span>无 AC 覆盖</span>
-                <strong class="tabular-nums">{{ data.summary.uncoveredFrCount }}</strong>
-              </button>
-              <button
-                type="button"
-                class="stat-chip"
-                :class="[data.summary.pendingOqFrCount > 0 ? 'tone-warning' : 'tone-muted', { active: dimension === 'fr' && pendingOqOnly }]"
-                @click="clickFrMetric('pendingOq')"
-              >
-                <span aria-hidden="true">?</span>
-                <span>受待处理 OQ 影响</span>
-                <strong class="tabular-nums">{{ data.summary.pendingOqFrCount }}</strong>
-              </button>
-              <Badge v-if="data.summary.driftSpecCount > 0" variant="outline" class="tone-warning">
-                版本差异 Spec：{{ data.summary.driftSpecCount }} 篇
-              </Badge>
-            </div>
-
-            <div class="stat-row" role="group" aria-label="全局 AC 9 互斥状态桶统计">
-              <span class="stat-row-label">
-                AC 验收（共 <strong class="tabular-nums">{{ data.summary.acTotal }}</strong> 条 · 9 桶闭合）
-              </span>
-              <button
-                v-for="bucket in AC_STATUS_BUCKETS"
-                :key="bucket"
-                type="button"
-                class="stat-chip"
-                :class="[
-                  `tone-${AC_BUCKET_META[bucket].tone}`,
-                  { active: dimension === 'ac' && selectedBucket === bucket, zero: data.summary.bucketCounts[bucket] === 0 },
-                ]"
-                :title="`${AC_BUCKET_META[bucket].label}：${data.summary.bucketCounts[bucket]} 条`"
-                @click="clickBucketCard(bucket)"
-              >
-                <span aria-hidden="true">{{ AC_BUCKET_META[bucket].symbol }}</span>
-                <span>{{ AC_BUCKET_META[bucket].shortLabel }}</span>
-                <strong class="tabular-nums">{{ data.summary.bucketCounts[bucket] }}</strong>
-              </button>
-            </div>
+          <div class="search">
+            <Search /><Input
+              v-model="searchText"
+              aria-label="搜索条款"
+              placeholder="搜索编号、标题或内容"
+            /><Button v-if="searchText" variant="ghost" aria-label="清空搜索" @click="searchText = ''"
+              ><X
+            /></Button>
           </div>
-        </Card>
-
-        <!-- 全局筛选工具栏（与 Spec 列表筛选参数完全隔离） -->
-        <Card class="global-filter-card" data-glass-surface>
-          <div class="filter-bar">
-            <div class="segmented" role="group" aria-label="明细维度切换">
-              <Button type="button" variant="ghost" size="sm" :aria-pressed="dimension === 'ac'" @click="dimension = 'ac'">
-                AC 验收明细（{{ data.summary.acTotal }}）
-              </Button>
-              <Button type="button" variant="ghost" size="sm" :aria-pressed="dimension === 'fr'" @click="dimension = 'fr'">
-                FR 规则明细（{{ data.summary.frTotal }}）
-              </Button>
-            </div>
-
-            <div class="filter-search">
-              <Search :size="14" class="search-icon" aria-hidden="true" />
-              <Input
-                v-model="searchText"
-                type="search"
-                placeholder="跨 Spec 搜索编号、标题、规则或 Spec 名称…"
-                aria-label="全局搜索 FR 或 AC"
-                class="filter-search-input"
-              />
-            </div>
-
-            <SingleSelect
-              v-model="selectedProjectId"
-              :options="projectOptions"
-              name="cProject"
-              aria-label="按工程筛选"
-              class="filter-select"
-            />
-            <SingleSelect
-              v-model="selectedSpecId"
-              :options="specOptions"
-              name="cSpec"
-              aria-label="按 Spec 筛选"
-              class="filter-select"
-            />
-            <SingleSelect
-              v-model="selectedAuthority"
-              :options="authorityOptions"
-              name="cSource"
-              aria-label="按权威来源筛选"
-              class="filter-select"
-            />
-          </div>
-
-          <div class="filter-toggles">
-            <label class="toggle-item">
-              <Checkbox :model-value="includeClosed" @update:model-value="includeClosed = $event === true" />
-              <span>显示已完成/已取消</span>
-            </label>
-            <label class="toggle-item">
-              <Checkbox :model-value="includeInactive" @update:model-value="includeInactive = $event === true" />
-              <span>包含停用记录</span>
-            </label>
-            <label class="toggle-item">
-              <Checkbox :model-value="pendingOqOnly" @update:model-value="pendingOqOnly = $event === true" />
-              <span>仅看受 OQ 影响</span>
-            </label>
-            <label class="toggle-item">
-              <Checkbox :model-value="driftOnly" @update:model-value="driftOnly = $event === true" />
-              <span>仅看存在版本差异</span>
-            </label>
-            <Button v-if="hasActiveFilters" type="button" variant="ghost" size="sm" @click="clearFilters">
-              重置全部筛选
-            </Button>
-            <span class="muted result-count tabular-nums">
-              命中 {{ data.total }} 条（已加载 {{ items.length }}）
-            </span>
-          </div>
-        </Card>
-
-        <!-- 全局明细表：FR 维度 -->
-        <div v-if="dimension === 'fr'" class="global-table-wrap" tabindex="0" role="region" aria-label="全局 FR 规则明细表">
-          <Table v-if="frRows.length > 0" class="global-table">
-            <TableHeader>
-              <TableRow>
-                <TableHead scope="col" class="col-id">FR 编号</TableHead>
-                <TableHead scope="col" class="col-spec">所属工程 / Spec</TableHead>
-                <TableHead scope="col">规则标题与摘要</TableHead>
-                <TableHead scope="col" class="col-links">覆盖 AC</TableHead>
-                <TableHead scope="col" class="col-state">关联 AC 汇总态</TableHead>
-                <TableHead scope="col" class="col-actions">定位</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow v-for="row in frRows" :key="row.key">
-                <TableCell class="col-id tabular-nums"><strong>{{ row.id }}</strong></TableCell>
-                <TableCell class="col-spec">
-                  <button type="button" class="spec-link-btn" @click="openSpecClauses(row.specId, null, row.id, 'fr')">
-                    {{ row.specTitle }}
-                  </button>
-                  <div class="muted spec-sub">{{ row.projectName }}</div>
-                </TableCell>
-                <TableCell>
-                  <div class="row-title"><MarkdownReading mode="summary" :source="row.title" /></div>
-                  <p v-if="row.summary && row.summary !== row.title" class="row-summary muted"><MarkdownReading mode="summary" :source="row.summary" /></p>
-                </TableCell>
-                <TableCell class="col-links">
-                  <span v-if="row.acRefs.length > 0" class="tabular-nums">{{ row.acRefs.join('、') }}</span>
-                  <Badge v-else variant="outline" class="tone-danger">! 无 AC 覆盖</Badge>
-                </TableCell>
-                <TableCell class="col-state">
-                  <div class="state-stack">
-                    <Badge variant="outline" :class="`tone-${FR_SUMMARY_META[row.summaryState].tone}`">
-                      {{ FR_SUMMARY_META[row.summaryState].symbol }} {{ FR_SUMMARY_META[row.summaryState].label }}
-                      <template v-if="row.applicableCount > 0">（{{ row.passedCount }}/{{ row.applicableCount }}）</template>
-                    </Badge>
-                    <span v-if="row.unadoptedAddedCount > 0" class="muted sub-note">另含 {{ row.unadoptedAddedCount }} 条正文新增</span>
-                    <span v-if="row.pendingOqs.length > 0" class="oq-note">
-                      OQ：{{ row.pendingOqs.map(o => `${o.questionId}(${OQ_STATE_LABELS[o.state]})`).join('、') }}
-                    </span>
-                  </div>
-                </TableCell>
-                <TableCell class="col-actions">
-                  <div class="action-pair">
-                    <Button type="button" variant="ghost" size="sm" @click="locateClauseInSpecSource(row.specId, row.id, row.sectionHeading)">
-                      <LocateFixed :size="14" aria-hidden="true" />
-                      正文
-                    </Button>
-                    <Button type="button" variant="outline" size="sm" @click="openSpecClauses(row.specId, null, row.id, 'fr')">
-                      <ExternalLink :size="13" aria-hidden="true" />
-                      详情
-                    </Button>
-                  </div>
-                </TableCell>
-              </TableRow>
-            </TableBody>
-          </Table>
-          <Empty v-else class="clauses-empty">
-            <EmptyDescription>当前作用域与筛选条件下没有匹配的 FR 条款。</EmptyDescription>
-            <EmptyContent v-if="hasActiveFilters">
-              <Button type="button" variant="ghost" size="sm" @click="clearFilters">重置筛选</Button>
-            </EmptyContent>
-          </Empty>
+          <span class="grow" />
+          <SingleSelect
+            v-model="selectedProjectId"
+            :options="projectOptions"
+            name="cProject"
+            aria-label="按工程筛选"
+            class="ctrl"
+          />
+          <SingleSelect
+            v-model="selectedSpecId"
+            :options="specOptions"
+            name="cSpec"
+            aria-label="按 Spec 筛选"
+            class="ctrl"
+          />
+          <Popover
+            ><PopoverTrigger as-child
+              ><Button variant="outline" class="ctrl"
+                ><SlidersHorizontal />筛选 {{ chips.length || '' }}</Button
+              ></PopoverTrigger
+            >
+            <PopoverContent align="end" class="global-clause-filters"
+              ><div class="filter">
+                <strong>统计范围</strong>
+                <label><Checkbox v-model="includeClosed" />包含已完成 / 已取消</label>
+                <label><Checkbox v-model="includeInactive" />包含停用记录</label>
+                <strong>明细条件</strong>
+                <SingleSelect
+                  v-model="selectedAuthority"
+                  :options="authorityOptions"
+                  name="cSource"
+                  aria-label="按权威来源筛选"
+                />
+                <label><Checkbox v-model="pendingOqOnly" />受待确认事项影响</label>
+                <label><Checkbox v-model="driftOnly" />存在版本差异</label>
+                <Button variant="outline" @click="clearFilters()">清除明细条件</Button>
+              </div></PopoverContent
+            ></Popover
+          >
+          <SingleSelect
+            :model-value="effectiveQuery.sort"
+            @update:model-value="patchQuery({ cSort: $event === 'number' ? 'number' : undefined })"
+            :options="[
+              { value: 'risk', label: '异常优先' },
+              { value: 'number', label: '编号顺序' },
+            ]"
+            class="ctrl"
+            aria-label="排序"
+          />
         </div>
-
-        <!-- 全局明细表：AC 维度 -->
-        <div v-else class="global-table-wrap" tabindex="0" role="region" aria-label="全局 AC 验收明细表">
-          <Table v-if="acRows.length > 0" class="global-table">
-            <TableHeader>
-              <TableRow>
-                <TableHead scope="col" class="col-id">AC 编号</TableHead>
-                <TableHead scope="col" class="col-spec">所属工程 / Spec</TableHead>
-                <TableHead scope="col">验收场景与摘要</TableHead>
-                <TableHead scope="col" class="col-links">关联 FR</TableHead>
-                <TableHead scope="col" class="col-state">状态桶与权威来源</TableHead>
-                <TableHead scope="col" class="col-actions">定位</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow v-for="row in acRows" :key="row.key">
-                <TableCell class="col-id tabular-nums">
-                  <strong>{{ row.id }}</strong>
-                  <Badge v-if="!row.required && !row.excluded" variant="outline" class="tone-muted ml-1">可选</Badge>
-                </TableCell>
-                <TableCell class="col-spec">
-                  <button type="button" class="spec-link-btn" @click="openSpecClauses(row.specId, row.teamSpecId, row.id, 'ac')">
-                    {{ row.specTitle }}
-                  </button>
-                  <div class="muted spec-sub">
-                    {{ row.projectName }}
-                    <Badge v-if="row.pureTeamNoDisk" variant="outline" class="tone-info ml-1">纯团队·无磁盘正文</Badge>
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <div class="row-title"><MarkdownReading mode="summary" :source="row.title" /></div>
-                  <p v-if="row.summary && row.summary !== row.title" class="row-summary muted"><MarkdownReading mode="summary" :source="row.summary" /></p>
-                  <p v-if="row.historicalPassedNote" class="oq-note">{{ row.historicalPassedNote }}</p>
-                </TableCell>
-                <TableCell class="col-links">
-                  <span v-if="row.pureTeamNoDisk" class="muted">未解析 FR</span>
-                  <span v-else-if="row.frRefs.length > 0" class="tabular-nums">{{ row.frRefs.join('、') }}</span>
-                  <span v-else-if="row.undefinedFrRefs.length > 0" class="oq-note">未定义：{{ row.undefinedFrRefs.join('、') }}</span>
-                  <span v-else class="muted">未关联特定 FR</span>
-                </TableCell>
-                <TableCell class="col-state">
-                  <div class="state-stack">
-                    <Badge variant="outline" :class="`tone-${AC_BUCKET_META[row.bucket].tone}`">
-                      {{ AC_BUCKET_META[row.bucket].symbol }} {{ AC_BUCKET_META[row.bucket].label }}
-                    </Badge>
-                    <span class="muted sub-note">{{ AUTHORITY_SOURCE_LABELS[row.authoritySource] }}</span>
-                    <Badge v-if="row.driftState !== 'none'" variant="outline" class="tone-warning">
-                      {{ DRIFT_LABELS[row.driftState] }}
-                    </Badge>
-                  </div>
-                </TableCell>
-                <TableCell class="col-actions">
-                  <div class="action-pair">
-                    <Button
-                      v-if="row.specId && !row.pureTeamNoDisk && row.line"
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      @click="locateClauseInSpecSource(row.specId, row.id, row.sectionHeading)"
-                    >
-                      <LocateFixed :size="14" aria-hidden="true" />
-                      正文
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      @click="openSpecClauses(row.specId, row.teamSpecId, row.id, 'ac')"
-                    >
-                      <ExternalLink :size="13" aria-hidden="true" />
-                      详情
-                    </Button>
-                  </div>
-                </TableCell>
-              </TableRow>
-            </TableBody>
-          </Table>
-          <Empty v-else class="clauses-empty">
-            <EmptyDescription>当前作用域与筛选条件下没有匹配的 AC 条款。</EmptyDescription>
-            <EmptyContent v-if="hasActiveFilters">
-              <Button type="button" variant="ghost" size="sm" @click="clearFilters">重置筛选</Button>
-            </EmptyContent>
-          </Empty>
+        <div v-if="chips.length || searchText" class="chips">
+          <Button
+            v-for="[key, label] in chips"
+            :key="key"
+            variant="secondary"
+            @click="patchQuery({ [key]: undefined })"
+            >{{ label }}<X /></Button
+          ><Button variant="link" @click="clearFilters(true)">清除条件</Button><span class="grow" />命中
+          {{ data.total }} 条
         </div>
-
-        <div v-if="data.hasMore" class="load-more-row">
-          <Button type="button" variant="outline" :disabled="loadingMore" @click="runQuery(true)">
-            <LoadingIndicator :active="loadingMore" />
-            {{ loadingMore ? '正在加载更多…' : `加载更多（剩余 ${data.total - items.length} 条）` }}
-          </Button>
+        <LoadingRegion v-if="loading" :loading="true" variant="table" :rows="6" label="正在查询…" />
+        <div v-else-if="!data.summary.visibleSpecCount" class="empty">
+          <FolderOpen />
+          <h2>当前范围暂无可统计的规格</h2>
+          <p>切换工程或调整统计范围，查看规则覆盖和验收状态。</p>
+          <Button v-if="selectedProjectId || selectedSpecId" @click="selectedProjectId = ''"
+            >重置工程和规格</Button
+          >
+          <Button v-else @click="router.push('/projects')">查看关联工程</Button
+          ><Button variant="ghost" @click="runQuery()">刷新</Button>
         </div>
-
-        <p v-if="!dshReadOnlyView && data.readAt" class="muted global-foot">
-          纯只读聚合视图 · 不修改 Spec 文件与确认摘要 · 最近读取 {{ dateLabel(data.readAt) }}
-        </p>
-      </template>
-      <LoadingIndicator :active="loading && !!data" placement="overlay" />
-    </LoadingRegion>
+        <ClauseResults
+          v-else-if="items.length"
+          :items="items"
+          :dimension="dimension"
+          :has-more="data.hasMore"
+          :busy="loadingMore"
+          @more="runQuery(true)"
+          @open="open"
+          @locate="locateClauseInSpecSource"
+        />
+        <div v-else class="empty">
+          <Search />
+          <h2>
+            {{
+              data.summary.frTotal + data.summary.acTotal
+                ? '没有匹配的' + (dimension === 'fr' ? '规则' : '验收项')
+                : '暂无可识别条款'
+            }}
+          </h2>
+          <Button
+            v-if="chips.some(([key]) => !['cClosed', 'cInactive'].includes(key)) || searchText"
+            variant="outline"
+            @click="clearFilters()"
+            >清除明细条件</Button
+          ><Button v-else variant="outline" @click="router.replace({ query: { ...route.query, view: undefined } })"
+            >查看 Spec 列表</Button
+          >
+        </div>
+        <footer>
+          共 {{ data.total }} 条 · 已加载 {{ items.length }} 条<span class="grow" /><LockKeyhole />只读
+        </footer>
+      </section>
+      <ClauseDrawer
+        v-if="row"
+        :row="row"
+        :link="linked"
+        :include-inactive="includeInactive"
+        :position="position"
+        :total="data.total"
+        :busy="loadingMore"
+        :error="error"
+        :trigger="trigger"
+        @close="closeDrawer"
+        @move="move"
+        @locate="locateClauseInSpecSource"
+        @detail="openSpecClauses"
+      />
+    </template>
   </section>
 </template>
 
 <style scoped>
+.global-clauses,
+.drawer,
+.filter {
+  --ink: #192943;
+  --mut: #62728b;
+  --line: #e2e8f1;
+  --blue: #335cdb;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.grow {
+  flex: 1;
+}
+svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+small,
+.refresh,
+.info,
+footer {
+  font-size: 12px;
+  color: var(--mut);
+  font-weight: 400;
+}
+.panel {
+  border-radius: 13px;
+  background: #fffffff5;
+  border: 1px solid #dbe3ee;
+  box-shadow: 0 2px 5px #19294304;
+}
+.list {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  overflow: hidden;
+}
+.bar,
+.chips {
+  padding: 13px 17px;
+  flex-wrap: wrap;
+}
+.chips {
+  padding-top: 0;
+  color: var(--mut);
+  font-size: 12px;
+}
+.seg {
+  background: #eef2f8;
+  padding: 3px;
+  border-radius: 8px;
+  gap: 2px;
+}
+.seg button {
+  height: 27px;
+  font-size: 13px;
+  padding: 0 13px;
+  gap: 7px;
+  color: #52607b;
+}
+.seg button[aria-pressed='true'] {
+  background: white;
+  box-shadow: 0 1px 4px #25304b20;
+  color: var(--blue);
+  font-weight: 600;
+}
+.seg small {
+  color: inherit;
+}
+.search {
+  position: relative;
+  flex: 1 1 210px;
+  max-width: 410px;
+}
+.search input {
+  height: 32px;
+  font-size: 13px;
+  padding-inline: 32px;
+  border: 1px solid #d6dfec;
+  box-shadow: none;
+}
+.search > svg,
+.search button {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--mut);
+}
+.search button {
+  left: auto;
+  right: 6px;
+}
+button.ctrl {
+  font-size: 12.5px;
+  height: 32px;
+  gap: 7px;
+  padding: 0 11px;
+  border-color: #d9e1ee;
+  box-shadow: none;
+  border-radius: 7px;
+  color: #384963;
+}
+.ctrl svg,
+.refresh svg,
+.chips svg {
+  width: 15px !important;
+  height: 15px !important;
+}
+.filter {
+  display: grid;
+  gap: 13px;
+}
+footer {
+  padding: 10px 20px;
+  border-top: 1px solid var(--line);
+  gap: 6px;
+}
+footer svg {
+  width: 13px;
+}
+.empty {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  flex: 1;
+  color: var(--mut);
+  padding: 20px;
+  text-align: center;
+}
+.empty > svg {
+  width: 78px;
+  height: 78px;
+  padding: 16px;
+  background: #eff5ff;
+  color: #4a75e1;
+  border-radius: 24px;
+  stroke-width: 1.4;
+}
+.notice,
+.hint {
+  background: #fff6e3;
+  color: #916019;
+  padding: 6px 14px;
+  border-radius: 7px;
+}
+@container clauses (max-width: 1090px) {
+  .bar .grow {
+    display: none;
+  }
+  .bar {
+    gap: 6px;
+  }
+  .seg button {
+    padding: 0 8px;
+  }
+  .search {
+    flex-basis: 145px;
+  }
+}
+@container clauses (max-width: 610px) {
+  .bar {
+    padding: 10px;
+  }
+  .search {
+    max-width: none;
+  }
+  .ctrl {
+    max-width: 100%;
+  }
+}
 .global-clauses {
+  container: clauses / inline-size;
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  min-height: 420px;
+  overflow-y: auto;
+  height: calc(100dvh - 140px);
+  flex: 1;
 }
-.global-stats-card,
-.global-filter-card {
-  padding: 14px 16px;
+.bar,
+.seg,
+.chips,
+footer,
+.notice,
+.filter label {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.stats-header {
-  display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 9px;
 }
-.stats-title-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.bar .ctrl {
+  width: auto;
+  max-width: 160px;
+  min-height: 32px;
 }
-.scope-footnote {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
+:global(.global-clause-filters) {
+  width: 235px;
 }
-.stat-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.list {
+  min-height: 235px;
 }
-.stat-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.stat-row-label {
-  font-size: 12px;
-  color: var(--brand-color-text-secondary);
-  margin-inline-end: 4px;
-}
-.stat-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-block-size: 28px;
-  padding: 3px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--yss-colors-border);
-  background: var(--brand-color-bg-container);
-  color: var(--brand-color-text);
-  font-size: 12px;
-  cursor: pointer;
-}
-.stat-chip:hover {
-  border-color: var(--yss-color-primary-control);
-}
-.stat-chip.active {
-  border-color: var(--yss-color-primary-control);
-  background: var(--yss-colors-primary-bg);
-  font-weight: 600;
-}
-.stat-chip.zero {
-  opacity: 0.65;
-}
-.tone-danger {
-  border-color: color-mix(in srgb, #bd3037 45%, var(--yss-colors-border));
-  color: #a6262c;
-}
-.tone-warning {
-  border-color: color-mix(in srgb, #c27803 45%, var(--yss-colors-border));
-  color: #8f5600;
-}
-.tone-info {
-  border-color: color-mix(in srgb, #3e6ae1 45%, var(--yss-colors-border));
-  color: #2952be;
-}
-.tone-success {
-  border-color: color-mix(in srgb, #1c7d48 45%, var(--yss-colors-border));
-  color: #16663a;
-}
-.tone-muted {
-  color: var(--brand-color-text-secondary);
-}
-.filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.filter-search {
-  position: relative;
-  flex: 1 1 220px;
-  min-inline-size: 200px;
-}
-.search-icon {
-  position: absolute;
-  inset-inline-start: 10px;
-  inset-block-start: 50%;
-  transform: translateY(-50%);
-  color: var(--brand-color-text-secondary);
-  pointer-events: none;
-}
-.filter-search-input {
-  padding-inline-start: 30px;
-  block-size: 34px;
-}
-.filter-select {
-  min-inline-size: 145px;
-}
-.filter-toggles {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 14px;
-  font-size: 12.5px;
-}
-.toggle-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-}
-.result-count {
-  margin-inline-start: auto;
-  font-size: 12px;
-}
-.global-table-wrap {
-  border: 1px solid var(--yss-colors-border);
-  border-radius: 12px;
-  background: var(--brand-color-bg-container);
-  overflow-x: auto;
-}
-.global-table {
-  font-size: 13px;
-}
-.col-id {
-  inline-size: 120px;
-  white-space: nowrap;
-}
-.col-spec {
-  min-inline-size: 185px;
-  max-inline-size: 250px;
-}
-.col-links {
-  min-inline-size: 130px;
-}
-.col-state {
-  min-inline-size: 165px;
-}
-.col-actions {
-  inline-size: 145px;
-  white-space: nowrap;
-}
-.spec-link-btn {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--yss-color-primary-control);
-  font-weight: 550;
-  text-align: start;
-  cursor: pointer;
-}
-.spec-link-btn:hover {
-  text-decoration: underline;
-}
-.spec-sub,
-.sub-note {
-  font-size: 11.5px;
-}
-.row-title {
-  font-weight: 550;
-  color: var(--brand-color-text-heading);
-}
-.row-summary {
-  margin: 2px 0 0;
-  font-size: 12px;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.state-stack {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-}
-.oq-note {
-  margin: 2px 0 0;
-  color: #8f5600;
-  font-size: 11.5px;
-}
-.action-pair {
-  display: flex;
-  gap: 4px;
-}
-.load-more-row {
-  display: flex;
-  justify-content: center;
-}
-.clauses-empty {
-  padding: 28px 16px;
-}
-.global-foot {
-  margin: 0;
-  font-size: 12px;
+@container clauses (max-width:900px) {
+  .list {
+    flex: none;
+    min-height: 390px;
+  }
 }
 </style>

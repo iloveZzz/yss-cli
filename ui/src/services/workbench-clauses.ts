@@ -139,6 +139,7 @@ export interface ProjectedFrClause {
 }
 
 export interface SpecClausesResponse {
+  sourceDigest?: string
   specId: string | null
   teamSpecId: string | null
   projectId: string | null
@@ -188,6 +189,8 @@ export interface SpecClausesResponse {
 }
 
 export interface GlobalClausesQuery {
+  includeSpecOptions?: boolean
+  sort?: 'risk' | 'number'
   dimension: 'fr' | 'ac'
   q?: string
   projectIds?: string[]
@@ -223,6 +226,7 @@ export interface GlobalFrRow {
   summary: string
   line: number
   sectionHeading: string
+  acStatuses?: Array<AcStatusBucket | null>
   acRefs: string[]
   covered: boolean
   pendingOqs: OqImpactRef[]
@@ -272,6 +276,7 @@ export interface GlobalAcRow {
 }
 
 export interface GlobalClausesResponse {
+  snapshot?: string
   dimension: 'fr' | 'ac'
   summary: {
     visibleSpecCount: number

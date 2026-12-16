@@ -1,3 +1,4 @@
+import { clauseSnapshot, orderClauses } from './clause-order.js'
 import { acceptedClauses, projectAdoptedScope } from './spec-scope.js'
 import { z } from 'zod'
 import { identifier, sha256, WorkbenchError } from '../../../protocol.js'
@@ -42,6 +43,7 @@ import { getRoot, type Workbench } from '../infrastructure/workbench.js'
 import type { SpecReadModel } from './spec-reads.js'
 
 export interface SpecClausesResponse {
+  sourceDigest?: string
   specId: string | null
   teamSpecId: string | null
   projectId: string | null
@@ -91,6 +93,8 @@ export interface SpecClausesResponse {
 }
 
 export const globalClausesQuerySchema = wireObject({
+  includeSpecOptions: z.boolean().optional(),
+  sort: z.enum(['risk', 'number']).optional(),
   dimension: z.enum(['fr', 'ac']).default('ac'),
   q: z.string().max(1024).default(''),
   projectIds: z.array(identifier).default([]),
@@ -128,6 +132,7 @@ export interface GlobalFrRow {
   summary: string
   line: number
   sectionHeading: string
+  acStatuses?: Array<AcStatusBucket | null>
   acRefs: string[]
   covered: boolean
   pendingOqs: OqImpactRef[]
@@ -176,6 +181,7 @@ export interface GlobalAcRow {
 }
 
 export interface GlobalClausesResponse {
+  snapshot?: string
   dimension: 'fr' | 'ac'
   summary: {
     visibleSpecCount: number
@@ -252,6 +258,10 @@ interface TeamListSpecItem {
     acceptance?: { passed: number, total: number }
     blockers?: string[]
   } | null
+}
+
+function teamAccessLost(error: unknown) {
+  return error instanceof WorkbenchError && [401, 403, 404].includes(error.status)
 }
 
 interface TeamContextSnapshot {
@@ -1030,13 +1040,7 @@ export class SpecClausesService {
         const projPerm = teamCtx.allowedProjects.get(teamListMatch.projectId)?.permissions ?? []
         originRestricted = !projPerm.includes('origin')
 
-        if (!teamListMatch.round) {
-          // Confirmed online that team round is not opened -> fall through to archive/bot below
-          if (teamCtx.freshness === 'cached') {
-            // Cached list might be stale, keep none unless archive exists
-          }
-        } else {
-          // Fetch full per-AC detail (online or cached)
+        if (teamListMatch.round) {
           try {
             const detailRes = await this.team!.detail(teamListMatch.id)
             teamFreshness = detailRes.freshness
@@ -1058,18 +1062,17 @@ export class SpecClausesService {
             )
             materialDigestChanged = Boolean(adoptedSpecDigest && currentMaterialDigests.size > 0 && !matchesCurrentMaterial)
             specDigestDrifted = Boolean(adoptedSpecDigest && !matchesCurrentMaterial && !matchesDiskRaw)
-          } catch {
-            // Offline without per-AC detail cache -> LOCK to teamOfflineUnverified, NEVER downgrade!
-            authoritySource = 'teamOfflineUnverified'
-            teamFreshness = 'offlineUnverified'
-            teamRoundId = teamListMatch.round.id
-            teamRoundStatus = teamListMatch.round.status
-            if (teamListMatch.round.acceptance) {
-              offlineListSummary = {
-                passed: teamListMatch.round.acceptance.passed,
-                total: teamListMatch.round.acceptance.total,
-                readAt: teamCtx.readAt,
-              }
+          } catch (error) {
+            if (teamAccessLost(error)) {
+              // A stale listing does not authorize a round ID or its acceptance summary.
+              teamSpecId = null
+            } else {
+              authoritySource = 'teamOfflineUnverified'
+              teamFreshness = 'offlineUnverified'
+              const { id, status, acceptance } = teamListMatch.round
+              teamRoundId = id
+              teamRoundStatus = status
+              if (acceptance) offlineListSummary = { passed: acceptance.passed, total: acceptance.total, readAt: teamCtx.readAt }
             }
           }
         }
@@ -1081,7 +1084,7 @@ export class SpecClausesService {
     }
 
     // Only fall back to Local Archive -> Bot Local when NOT locked by team round or offline team unverified
-    if (authoritySource === 'none') {
+    if (authoritySource === 'none' && !teamListMatch?.round) {
       const archive = await this.extractArchiveAuthorityRecords(specId, signal)
       if (archive) {
         authoritySource = 'localArchive'
@@ -1239,7 +1242,7 @@ export class SpecClausesService {
       ...(teamRoundId ? { teamRoundId } : {}),
       ...(teamRoundStatus ? { teamRoundStatus } : {}),
       ...(adoptedSpecDigest ? { adoptedSpecDigest } : {}),
-      ...(diskDigest ? { currentSpecDigest: view.content.artifactDigest ?? diskDigest } : {}),
+      ...(diskDigest ? { sourceDigest: diskDigest, currentSpecDigest: view.content.artifactDigest ?? diskDigest } : {}),
       ...(offlineListSummary ? { offlineListSummary } : {}),
       hasStandardIds: parsed.hasStandardIds,
       hasDrift: projected.hasDrift,
@@ -1434,7 +1437,8 @@ export class SpecClausesService {
       if (query.activity === 'active' && !isActive) continue
       if (query.activity === 'inactive' && isActive) continue
       if (selectedProjectIds.size > 0 && !selectedProjectIds.has(projectId)) continue
-      if (selectedSpecIds.size > 0 && !selectedSpecIds.has(specId)) continue
+      const selected = !selectedSpecIds.size || selectedSpecIds.has(specId)
+      if (!selected && !query.includeSpecOptions) continue
 
       const rowMeta = this.specReads.specRow(specId)
       const effectiveStatus = rowMeta?.progress
@@ -1458,7 +1462,7 @@ export class SpecClausesService {
           ledgerCache,
         })
       } catch {
-        unreadableSpecCount++
+        if (selected) unreadableSpecCount++
         continue
       }
 
@@ -1470,8 +1474,6 @@ export class SpecClausesService {
         isClosedStatus(String(clauses.teamRoundStatus ?? ''))
       )) continue
 
-      visibleSpecCount++
-      localSpecCount++
       availableSpecs.push({
         specId,
         teamSpecId: clauses.teamSpecId,
@@ -1480,7 +1482,9 @@ export class SpecClausesService {
         projectName: clauses.projectName,
         pureTeamNoDisk: false,
       })
-
+      if (!selected) continue
+      visibleSpecCount++
+      localSpecCount++
       if (clauses.sourceHealth !== 'available') {
         unreadableSpecCount++
         continue
@@ -1498,6 +1502,7 @@ export class SpecClausesService {
       adoptedOnlyRemovedCount += clauses.summary.adoptedOnlyRemovedCount
       if (clauses.hasDrift) driftSpecCount++
 
+      const bucketsById = query.dimension === 'fr' ? new Map(clauses.acs.map(ac => [ac.id, ac.bucket])) : null
       for (const fr of clauses.frs) {
         allFrRows.push({
           kind: 'fr',
@@ -1517,6 +1522,7 @@ export class SpecClausesService {
           line: fr.line,
           sectionHeading: fr.sectionHeading,
           acRefs: fr.acRefs,
+          ...(bucketsById ? { acStatuses: fr.acRefs.map(id => bucketsById.get(id) ?? null) } : {}),
           covered: fr.covered,
           pendingOqs: fr.pendingOqs,
           summaryState: fr.summaryState,
@@ -1639,7 +1645,8 @@ export class SpecClausesService {
               targetLink: ac.targetLink,
             })
           }
-        } catch {
+        } catch (error) {
+          if (teamAccessLost(error)) continue
           // Offline without per-AC detail cache for pure team spec: never fabricate AC rows
           visibleSpecCount++
           pureTeamSpecCount++
@@ -1653,43 +1660,31 @@ export class SpecClausesService {
     const bucketFilter = new Set(query.statusBuckets)
     const sourceFilter = new Set(query.authoritySources)
 
-    let filtered: Array<GlobalFrRow | GlobalAcRow>
-    if (query.dimension === 'fr') {
-      filtered = allFrRows.filter(row => {
-        if (sourceFilter.size > 0 && !sourceFilter.has(row.authoritySource)) return false
-        if (query.coverage === 'covered' && !row.covered) return false
-        if (query.coverage === 'uncovered' && row.covered) return false
-        if (query.hasPendingOq === true && row.pendingOqs.length === 0) return false
-        if (query.hasPendingOq === false && row.pendingOqs.length > 0) return false
-        if (query.hasDrift === true && !row.hasDrift) return false
-        if (query.hasDrift === false && row.hasDrift) return false
-        if (keyword) {
-          const hay = `${row.id} ${row.title} ${row.summary} ${row.specTitle} ${row.projectName} ${row.acRefs.join(' ')}`.toLowerCase()
-          if (!hay.includes(keyword)) return false
-        }
-        return true
-      })
-    } else {
-      filtered = allAcRows.filter(row => {
-        if (bucketFilter.size > 0 && !bucketFilter.has(row.bucket)) return false
-        if (sourceFilter.size > 0 && !sourceFilter.has(row.authoritySource)) return false
-        if (query.hasPendingOq === true && row.pendingOqs.length === 0) return false
-        if (query.hasPendingOq === false && row.pendingOqs.length > 0) return false
-        if (query.hasDrift === true && row.driftState === 'none') return false
-        if (query.hasDrift === false && row.driftState !== 'none') return false
-        if (keyword) {
-          const hay = `${row.id} ${row.title} ${row.summary} ${row.specTitle} ${row.projectName} ${row.frRefs.join(' ')}`.toLowerCase()
-          if (!hay.includes(keyword)) return false
-        }
-        return true
-      })
-    }
+    const rows = query.dimension === 'fr' ? allFrRows : allAcRows
+    const filtered = rows.filter(row => {
+      if (sourceFilter.size && !sourceFilter.has(row.authoritySource)) return false
+      if (query.hasPendingOq !== undefined && query.hasPendingOq !== (row.pendingOqs.length > 0)) return false
+      if (row.kind === 'fr') {
+        if (query.coverage !== 'all' && row.covered !== (query.coverage === 'covered')) return false
+        if (query.hasDrift !== undefined && query.hasDrift !== row.hasDrift) return false
+      } else {
+        if (bucketFilter.size && !bucketFilter.has(row.bucket)) return false
+        if (query.hasDrift !== undefined && query.hasDrift !== (row.driftState !== 'none')) return false
+      }
+      if (!keyword) return true
+      const refs = row.kind === 'fr' ? row.acRefs : row.frRefs
+      return [row.id, row.title, row.summary, row.specTitle, row.projectName, ...refs].join(' ').toLowerCase().includes(keyword)
+    })
 
     const acTotal = sumBucketCounts(summaryBucketCounts)
+    // Keep legacy callers in traversal order. Sort the full authorized result before paging.
+    if (query.sort) orderClauses(filtered, query.sort)
     const page = filtered.slice(query.offset, query.offset + query.limit)
 
     return {
       dimension: query.dimension,
+      // Scope and counts alone cannot detect reordering between page reads.
+      ...(query.sort && (query.offset || filtered.length > query.limit) ? { snapshot: clauseSnapshot(filtered) } : {}),
       summary: {
         visibleSpecCount,
         localSpecCount,
