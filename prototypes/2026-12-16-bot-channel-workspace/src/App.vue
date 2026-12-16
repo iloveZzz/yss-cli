@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import {Button} from './components/ui/button'
 import {Sheet,SheetContent,SheetTitle,SheetDescription} from './components/ui/sheet'
-import {PanelLeft,Search,RotateCcw,Bell, Settings2, FlaskConical, MessagesSquare, Gauge, CircleHelp, ChevronDown} from '@lucide/vue'
-import {nav,cases,modes,scene,reset,changeScene,ui,desk,pinned,modal,notice,phase} from './model'
+import {PanelLeft,Search,RotateCcw,Bell,Settings2,FlaskConical,MessagesSquare,Gauge,LayoutDashboard,ListTodo} from '@lucide/vue'
+import {nav,cases,modes,scene,reset,resetVersion,changeScene,ui,desk,pinned,modal,notice} from './model'
 import Direct from './Direct.vue'
 import Side from './Side.vue'
 import Tool from './Tool.vue'
@@ -19,10 +19,12 @@ const afterProgress=useOverlayFocus(()=>ui.drawer)
  <header class="system row">
   <div class="lights"><i/><i/><i/></div>
   <Tool label="切换左侧导航" @click="desk?ui.left=!ui.left:ui.nav=true"><PanelLeft/></Tool>
+  <Tool label="总览" @click="modal='overview'"><LayoutDashboard/></Tool>
+  <Tool label="工程任务" @click="modal='tasks'"><ListTodo/></Tool>
   <div class="topic row"><MessagesSquare/>话题 1</div>
   <div class="scenarios row" aria-label="本地演示场景">
    <Button variant="ghost" class="sim" @click="modal='help'" title="场景切换会重置演示数据"><FlaskConical/><span>演示</span></Button>
-   <Button variant="ghost" v-for="k in cases" :key="k" :aria-pressed="scene===k" @click="changeScene(k)">{{modes[k].label}}</Button>
+   <Button variant="ghost" v-for="k in cases" :key="k" :aria-pressed="scene===k" @click="changeScene(k)">{{k==='handoff'?'接力':modes[k].label}}</Button>
    <Tool label="重置演示" @click="reset"><RotateCcw/></Tool>
   </div>
   <div class="utility row">
@@ -32,7 +34,7 @@ const afterProgress=useOverlayFocus(()=>ui.drawer)
    <Tool label="成员与设置" @click="modal='roster'"><Settings2/></Tool>
   </div>
  </header>
- <div class="workspace">
+ <div class="workspace" :key="resetVersion">
   <aside v-if="desk&&ui.left" class="navDock"><Side/></aside>
   <Direct v-if="nav.active!==5"/><Conversation v-else/>
   <aside v-if="pinned&&nav.active===5" class="dock"><Panel/></aside>

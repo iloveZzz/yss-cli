@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, reactive, shallowRef, watch } from 'vue'
+import { pendingScope } from '@yss/protocol/contracts/bot-channel-activity.js'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -18,6 +19,7 @@ import BotMatterChange from './BotMatterChange.vue'
 import BotMatterReview from './BotMatterReview.vue'
 
 const props = defineProps<{
+  scopeIds?: string[]
   initialGoal?: string
   action: MatterDialog
   channel: Channel
@@ -30,11 +32,12 @@ const emit = defineEmits<{
 }>()
 const origin = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
 const item = props.action === 'create' ? undefined : props.matters.current
+const requested = item?.scopes.filter(s => pendingScope(item,s) && (!props.scopeIds || props.scopeIds.includes(s.id))) ?? []
 const change = shallowRef<InstanceType<typeof BotMatterChange>>()
 const initialHost = props.channel.settings.coordinatorId ?? props.channel.settings.defaultAssistantId
 const changed = computed(() => item ? item.id !== props.matters.current?.id || item.version !== props.matters.current.version
   : initialHost !== (props.channel.settings.coordinatorId ?? props.channel.settings.defaultAssistantId))
-const selectable = computed(() => props.matters.canManage
+const selectable = computed(() => (props.matters.canManage && (props.action !== 'approveScope' || !props.matters.uncertain))
   || (props.matters.canCoordinate && ['create','takeover','resume','summarize'].includes(props.action))
   || (props.matters.emergencyOnly && (props.action === 'takeover' || (props.matters.canStop && ['terminate','revokeInvite','revokeScope'].includes(props.action)))))
 const inspecting = ['proof','trace'].includes(props.action)
@@ -55,7 +58,7 @@ const form = reactive({
   limitSharing: false, sharedFiles: '',
   displayTitle: item?.displayTitle ?? '', defer: false, goal: props.initialGoal || '', checks: '', readOnly: false, signoff: item?.signoff ?? 'default', assistant: '', reason: '', scope: '', impact: '',
   project: '', rounds: '', minutes: '', purpose: '', brief: '', expires: '', inviteId: '', deliveryId: '',
-  selected: props.action === 'approveScope' ? item?.scopes.filter(scope => scope.status === 'pending' && !item.writeHolds?.some(h => h.role === 'all' || h.actors.includes(scope.assistantId))).map(scope => scope.id) ?? [] : [] as string[],
+  selected: props.action === 'approveScope' && requested.length === 1 ? [requested[0]!.id] : [] as string[],
   versionName: '', version: '', dependsOn: props.action === 'evidence' ? Object.keys(item?.versions ?? {}) : [] as string[],
   files: '', exitJob: '', checkedExit: false, independent: false, checkId: '', environment: '', source: '', steps: '', actual: '', uncovered: '', outcome: '',
 })
@@ -80,11 +83,11 @@ const name = (id: string) => nameOf(id, props.catalog.catalog.assistants)
 const diagnosis = item?.checks.find(c => c.purpose === 'diagnosis')
 const finding = item?.evidence.find(e => e.id === diagnosis?.evidenceId && !e.stale && !e.unavailable?.length)
 const selectedCandidate = computed(() => item?.candidates?.find(d => d.id === form.deliveryId))
-const selectableScopes = computed(() => item?.scopes.filter(scope => props.action === 'withdrawScope'
+const selectableScopes = computed(() => props.action === 'approveScope' && props.scopeIds ? requested : item?.scopes.filter(scope => props.action === 'withdrawScope'
   ? withdrawable(item,scope) : props.action === 'revokeScope'
-  ? scope.status === 'approved' : ['approved','pending'].includes(scope.status)) ?? [])
+  ? scope.status === 'approved' : scope.status === 'approved' || requested.includes(scope)) ?? [])
 const availableEvidence = computed(() => item?.evidence.filter(e => !e.stale && (!preview.value || form.selected.includes(e.id))))
-const canReject = computed(() => props.action === 'approveScope' && !saving.value && !changed.value && props.matters.canManage)
+const canReject = computed(() => props.action === 'approveScope' && !saving.value && !changed.value && selectable.value)
 const canWithdraw = computed(() => canReject.value && item && form.selected.length > 0 &&
   form.selected.every(id => item.scopes.some(s => s.id === id && withdrawable(item,s))))
 const load = new AbortController()
@@ -180,6 +183,8 @@ function buildCommand(reject: boolean, withdraw: boolean): MatterCommand {
     }
     case 'approveScope': case 'rejectScope': case 'revokeScope':
       if (!form.selected.length) invalid('choices','请至少选择一项范围。')
+      if (props.action === 'approveScope' && form.selected.some(id => !requested.some(s => s.id === id)))
+        invalid('choices','申请范围已变化，请重新核对。')
       return { ...base, action, scopeIds: form.selected, defer: action === 'approveScope' && form.defer || undefined,
         sharedFiles: action === 'approveScope' && form.limitSharing ? form.sharedFiles.split('\n').map(line => line.trim()).filter(Boolean) : undefined,
         signoff: action === 'approveScope' ? form.signoff : undefined }
@@ -496,7 +501,7 @@ function focusBack(event: Event) {
           <p v-if="changed && !inspecting" role="alert" class="text-[12px] text-amber-800">{{ changeNotice }}</p>
           <p v-if="matters.readError || (error && !(changed && action === 'sign'))" class="text-xs text-destructive" role="alert">{{ error || matters.readError }}</p>
           <DialogFooter class="flex-wrap">
-            <Button v-if="canReject" type="button" size="lg" variant="ghost" class="me-auto text-destructive" @click="submit(true)">拒绝所选申请</Button>
+            <Button v-if="canReject" type="button" size="lg" variant="ghost" class="me-auto text-destructive" :disabled="!form.selected.length" @click="submit(true)">拒绝所选申请</Button>
             <Button v-if="preview" type="button" size="lg" variant="outline" :disabled="saving" @click="preview = false">返回编辑</Button>
             <Button type="button" size="lg" variant="outline" :disabled="saving" @click="emit('close')">{{ inspecting ? '关闭' : '取消' }}</Button>
             <Button v-if="matters.pending && !saving" type="button" size="lg" :disabled="matters.loading" @click="verify">核对原操作</Button>

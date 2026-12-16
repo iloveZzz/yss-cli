@@ -1,3 +1,4 @@
+import { channelActivity } from '../../../../protocol/contracts/bot-channel-activity.js'
 import { currentTask } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { asksForAnswer, asksForStatus } from '../../../../protocol/contracts/bot-channel-routing.js'
 import { makePlan, type reassignRead } from './matter-plan.js'
@@ -118,6 +119,11 @@ export class ChannelMatterService {
   list(conversationId?: string): ChannelMatter[] {
     const at = this.clock()
     return this.all(conversationId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(row => view(row, at))
+  }
+
+  // Skip full evidence/receipt projection for sidebar-only reads.
+  activity(canManage: boolean) {
+    return channelActivity(this.all(), canManage)
   }
 
   hasOpen(conversationId: string) {

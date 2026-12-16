@@ -2,7 +2,7 @@ import { onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 import { useDocumentVisibility } from '@vueuse/core'
 import { listOverviewDelegations } from '@/services/workbench-delegation'
 
-type RunningDelegate = { id: string; assistantId: string; root: string; conversation: string | null }
+type RunningDelegate = { id: string; matterRound: boolean; assistantId: string; root: string; conversation: string | null }
 
 // Isolated delegation sessions are deliberately absent from the regular overview.
 // Only retain the IDs needed for sidebar motion, never the reply or task content.
@@ -36,7 +36,7 @@ export function useBackgroundDelegations(selected: Ref<string>, enabled: Ref<boo
           if (maskedUnauthorized || calleeArchived) continue
           if (task.rootConversationId !== selected.value) pending = true
           if (task.status !== 'running') continue
-          next.push({ id: task.id, assistantId: task.calleeAssistantId,
+          next.push({ id: task.id, matterRound: !!task.matterId, assistantId: task.calleeAssistantId,
             root: task.rootConversationId, conversation: task.calleeConversationId })
         }
         offset += page.items.length

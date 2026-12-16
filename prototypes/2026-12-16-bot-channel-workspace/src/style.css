@@ -117,6 +117,7 @@ footer.column{flex:none;padding:10px 0 5px}
 button.compactState{width:100%;height:31px;justify-content:flex-start;background:#ffffffba;border:1px solid #dbe4f2;margin-bottom:6px;font-size:12px}.compactState .push{margin-left:auto;color:var(--blue)}
 .dock{width:clamp(338px,24.7vw,380px);flex:none;background:#ffffffed;border-left:1px solid var(--line)}
 .panel .heading{min-height:44px;border-bottom:1px solid var(--line);padding:0 12px 0 18px;gap:3px;font-size:14px}
+.panel .heading:focus-visible,.panelTabs [data-slot=tabs-trigger]:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
 .heading small{font-family:ui-monospace,monospace;margin-right:6px;font-size:11px}
 .panelScroll{overflow:auto;min-height:0;flex:1}
 .summary{padding:17px 18px 10px}
@@ -152,17 +153,6 @@ button.compactState{width:100%;height:31px;justify-content:flex-start;background
 .panelTabs [data-slot=tabs-trigger][data-state=active]:after{content:"";position:absolute;width:34px;height:2px;background:var(--blue);bottom:-1px}
 .panelTabs [data-slot=tabs-content]{padding:12px 18px 18px;min-width:0}
 .subhead{font-weight:600;font-size:13px;margin:1px 0 11px}.subhead small{font-size:11px}
-.tree{padding:0 0 16px}
-.branch{display:flex;position:relative;justify-content:center;gap:12px}
-.branch button[data-slot=button]{font-size:12px;height:48px;width:calc(50% - 6px);justify-content:flex-start;text-align:left;line-height:1.4;gap:7px;padding:5px 9px;box-shadow:0 2px 5px #30476105;border-color:#dfe5ef}
-.branch svg{margin-left:auto;width:14px!important}
-.branch small{font-size:11px;display:block}
-.branch:nth-child(2){margin:19px 0}
-.branch:nth-child(2):before,.branch:nth-child(2):after{content:"";position:absolute;height:11px;width:calc(50% + 6px);border:1.5px solid #bdcde5}
-.branch:nth-child(2):before{top:-11px;border-bottom:0;border-radius:7px 7px 0 0}
-.branch:nth-child(2):after{bottom:-11px;border-top:0;border-radius:0 0 7px 7px}
-.branch:first-child:after,.branch:last-child:before{content:"";position:absolute;height:9px;width:1.5px;background:#bdcde5}
-.branch:first-child:after{bottom:-9px}.branch:last-child:before{top:-9px}
 .fold{border-top:1px solid #e6ebf3}
 .fold>button{width:100%;font-weight:500;color:#34445d;height:39px;font-size:13px}
 .fold>button svg{color:#607592;width:15px}
@@ -240,7 +230,7 @@ button,button[data-slot=button]{min-height:0;padding-block:0}
 [data-slot=dialog-overlay],[data-slot=sheet-overlay]{background:#192b4847;backdrop-filter:blur(3px)}
 [data-slot=dialog-content]{grid-template-columns:minmax(0,1fr)}
 .toast{pointer-events:none}
-@container(max-width:510px){.tableWrap td,.tableWrap th{font-size:11px}.historyTag{display:none}}
+@container(max-width:510px){.tableWrap td,.tableWrap th{font-size:11px}.author{gap:6px}.author .tiny{font-size:11px;gap:2px}.historyTag{font-size:11px}}
 /* 频道与助手目录 */
 .navDock{width:clamp(296px,21.5vw,336px);background:rgba(247,248,250,.84)}
 .catalog{padding:0;gap:0;overflow:hidden}
@@ -263,9 +253,6 @@ button,button[data-slot=button]{min-height:0;padding-block:0}
 .mosaic b{font-size:10px;background:#6176c4;border-radius:50%;line-height:1;color:white;display:grid;place-items:center}
 .favorites i,.navInfo i{background:#416de0;border-radius:50%;width:7px;height:7px;flex:none}
 .favorites i{position:absolute;right:14px;top:7px;box-shadow:0 0 0 2px #fff}
-.shortcuts{gap:6px;padding-bottom:9px;border-bottom:1px solid #aebbd238}
-.shortcuts button[data-slot=button]{background:#ffffff73;flex:1;font-weight:500;font-size:12px;gap:8px;padding:0;height:33px}
-.shortcuts svg{color:#597098}
 .catalog .sectionTitle{margin-top:5px;padding:0 4px 0 6px;color:#475a72}
 .catalog .matter.chosen{height:36px;background:#fff9}
 /* 标题和头像共用左边线。展开状态由右侧文件夹表示。 */

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import {computed} from 'vue'
-import {Search, Plus, FolderOpen, FolderClosed, ChevronDown,LayoutGrid,ListTodo,SlidersHorizontal,Pin,PinOff,X,FolderPlus,ArrowRightLeft,Info,MessagesSquare,Clock,LoaderCircle,CircleAlert,Check} from '@lucide/vue'
+import {Search,Plus,FolderOpen,FolderClosed,ChevronDown,SlidersHorizontal,Pin,PinOff,X,FolderPlus,ArrowRightLeft,Info,MessagesSquare,Clock,LoaderCircle,ShieldQuestion,CircleAlert} from '@lucide/vue'
 import {Input} from './components/ui/input'
 import {Button} from './components/ui/button'
 import {PopoverClose} from 'reka-ui'
 import {Popover,PopoverContent,PopoverTrigger} from './components/ui/popover'
 import {Collapsible, CollapsibleContent, CollapsibleTrigger} from './components/ui/collapsible'
-import {display,users,ui,modal,index,samples,modes,switchTo,inspect,memberState,nav,names,shortNames,clocks,snippet,launch,pin,selected} from './model'
+import {display,ui,modal,index,samples,modes,switchTo,inspect,nav,names,shortNames,clocks,snippet,launch,pin,selected,runningFor,activeHere,activityLabel,still,busyCount,waitingCount} from './model'
 import Face from './Face.vue'
 import Tool from './Tool.vue'
 // 列表使用简短展示名。打开、查找和菜单仍用原始身份。
@@ -23,6 +23,7 @@ const match=(text:string)=>text.toLowerCase().includes(q.value)
 const filtered=(g:number)=>[5,0,1,2,3,4].filter(i=>nav.group[i]===g&&(!nav.onlyUnread||nav.unread.includes(i))&&match(names[i]+shortNames[i]+rows[i].join('')+nav.folders[g]))
 const matches=computed(()=>!nav.onlyUnread?samples.value.filter(c=>match(c.title+c.id)):[])
 const found=computed(()=>matches.value.length||nav.folders.some((_,g)=>filtered(g).length))
+const accessibleName=(i:number)=>[names[i],activityLabel(i),nav.unread.includes(i)?'未读':''].filter(Boolean).join('，')
 function fold(g:number){
  if(q.value||nav.onlyUnread)return
  nav.collapsed=nav.collapsed.includes(g)?nav.collapsed.filter(v=>v!==g):[...nav.collapsed,g]
@@ -45,12 +46,19 @@ function fold(g:number){
  <div class="navList">
  <template v-if="!q&&!nav.onlyUnread">
  <div v-if="nav.pinned.length" class="favorites" aria-label="常用助手与频道">
-  <Button v-for="i in nav.pinned" :key="i" :aria-pressed="nav.active===i" :aria-label="'打开常用 · '+names[i]" :title="names[i]" variant="ghost" @click="launch(i)">
+  <Button v-for="i in nav.pinned" :key="i" :aria-pressed="nav.active===i" :aria-label="'打开常用 · '+accessibleName(i)" :title="accessibleName(i)" variant="ghost" @click="launch(i)">
    <span v-if="i===5" class="mosaic"><Face v-for="j in [0,1,3]" :key="j" :i="j" :size="19"/><b>+2</b></span>
-   <Face v-else :i="i" :size="39"/><span class="cut">{{shortNames[i]}}</span><i v-if="nav.unread.includes(i)"/>
+   <span v-else class="orbit" :class="{moving:runningFor(activeHere,i),still}"><Face :i="i" :size="39"/></span>
+   <span v-if="i===5 && (busyCount||waitingCount)" class="pinState" aria-hidden="true">
+    <b v-if="busyCount"><LoaderCircle/>{{busyCount}}</b><b v-if="waitingCount" class="amber"><ShieldQuestion/>{{waitingCount}}</b>
+   </span>
+   <span v-else-if="i!==5 && activityLabel(i) && !runningFor(activeHere,i)" class="pinState" aria-hidden="true">
+    <b v-if="activityLabel(i)==='受阻'" class="red"><CircleAlert/></b>
+    <b v-else class="amber"><ShieldQuestion/></b>
+   </span>
+   <span class="cut">{{shortNames[i]}}</span><i v-if="nav.unread.includes(i)"/>
   </Button>
  </div>
- <div class="row shortcuts"><Button variant="ghost" @click="modal='overview'"><LayoutGrid/>总览</Button><Button variant="ghost" @click="modal='tasks'"><ListTodo/>工程任务</Button></div>
  </template>
  <template v-if="matches.length">
  <div class="sectionTitle row">协作事项 <small>{{samples.filter(c=>c.mode!=='done').length}} 未结</small><Tool class="push" label="添加协作事项" @click="modal='new'"><Plus/></Tool></div>
@@ -67,12 +75,12 @@ function fold(g:number){
  </div>
  <CollapsibleContent>
  <div v-for="i in filtered(g)" :key="i" class="entryWrap" :class="{active:nav.active===i,compact:nav.compact}">
- <Button variant="ghost" class="row navItem" :title="names[i]+' · '+rows[i][1]" :aria-label="'打开 '+names[i]" :aria-current="nav.active===i?'location':undefined" @click="launch(i)">
+ <Button variant="ghost" class="row navItem" :title="[names[i],rows[i][1],activityLabel(i)].filter(Boolean).join(' · ')" :aria-label="'打开 '+accessibleName(i)" :aria-current="nav.active===i?'location':undefined" @click="launch(i)">
  <span v-if="i===5" class="mosaic"><Face v-for="j in [0,1,3]" :key="j" :i="j" :size="nav.compact?14:20"/><b>+2</b></span>
- <Face v-else :i="i" :size="nav.compact?29:42"/>
+ <span v-else class="orbit" :class="{moving:runningFor(activeHere,i),still}" :style="{'--delay':i===3?'-1.1s':'0s'}"><Face :i="i" :size="nav.compact?29:42"/></span>
  <span class="navInfo"><span class="row navTitle"><strong class="cut">{{nav.compact?names[i]:rows[i][0]}}</strong>
- <span class="roleTag" v-if="!nav.compact">{{rows[i][1]}}</span>
- <LoaderCircle v-if="i<5&&memberState(i)==='执行中'" aria-label="执行中" class="blue spin"/><CircleAlert v-if="i<5&&memberState(i)==='受阻'" aria-label="受阻" class="red"/>
+ <span v-if="activityLabel(i)" class="activityTag" :class="{warn:activityLabel(i).includes('待')||activityLabel(i)==='已暂缓',red:activityLabel(i)==='受阻'}">{{activityLabel(i)}}</span>
+ <span class="roleTag" v-else-if="!nav.compact">{{rows[i][1]}}</span>
  <small class="push">{{i===5?samples[index].sent.length?'刚刚':clocks[i]:nav.history[i].length?'刚刚':clocks[i]}}</small></span>
  <span class="row" v-if="!nav.compact"><small class="cut">{{snippet(i)}}</small><i v-if="nav.unread.includes(i)" class="push" aria-label="未读"/></span>
  <i v-else-if="nav.unread.includes(i)" aria-label="未读" class="compactDot"/></span>

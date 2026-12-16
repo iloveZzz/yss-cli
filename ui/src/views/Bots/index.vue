@@ -65,6 +65,9 @@ import BotChannelMembers from './components/BotChannelMembers.vue'
 import BotSidebar from './components/BotSidebar.vue'
 import BotAudience from './components/BotAudience.vue'
 import type { AudienceChoice } from '@/services/workbench-matters'
+import { canReviewScopes, pendingScope } from '@yss/protocol/contracts/bot-channel-activity.js'
+import { channelFlow } from './schemas/channel-flow'
+import BotMatterCrew from './components/BotMatterCrew.vue'
 import BotMatterCard from './components/BotMatterCard.vue'
 import BotMatterDetails from './components/BotMatterDetails.vue'
 import BotMatterDirectory from './components/BotMatterDirectory.vue'
@@ -2376,7 +2379,7 @@ watch(selected, (_, previous) => {
   if (conv.value?.id === previous) {
     for (const job of view.value?.rounds ?? []) {
       const phase = roundActivity.get(job.id)?.phase
-      if (phase === 'running' || phase === 'thinking') departing.set(job.id, job.bot.assistantId)
+      if (!job.bot.matterId && (phase === 'running' || phase === 'thinking')) departing.set(job.id, job.bot.assistantId)
     }
   }
   departingRounds.value = departing
@@ -2389,7 +2392,7 @@ const backgroundRounds = computed(() => (overviewSnapshot.value?.items ?? []).fl
   if (!item.botId || target.kind !== 'conversation' || !target.jobId || item.stateCode !== 'running') return []
   if (target.conversationId === selected.value && conv.value?.id === selected.value
     && (active.value?.id !== target.jobId || active.value.status !== 'running' || liveHintReady.value || isInvalidatedSession.value)) return []
-  return [{ id: target.jobId, assistantId: item.botId }]
+  return [{ id: target.jobId, assistantId: item.botId, matterRound: target.matterRound }]
 }))
 // Realtime invalidation is primary. Reconcile only while a background job may still be running.
 watch(() => avatarEnabled.value && backgroundRounds.value.length > 0, (busy, _, cleanup) => {
@@ -2419,25 +2422,35 @@ const sidebarActivity = computed(() => {
       && (activity.phase === 'checking' || activity.phase === 'completed')) return
     activities.set(assistantId, activity)
   }
+  // A channel can also have ordinary conversations. Suppress only events covered by the matter projection.
+  const hasProjection = matters.activity !== undefined || matters.uncertain
+  if (!matters.uncertain) {
+    for (const row of matters.activity ?? []) {
+      for (const id of row.running) add(id, { id: row.channelId, phase: 'running' })
+    }
+  }
   if (!overviewStale.value) {
     for (const [id, assistantId] of departingRounds.value) add(assistantId, { id, phase: 'running' })
-    for (const { id, assistantId } of backgroundRounds.value) add(assistantId, { id, phase: 'running' })
+    for (const { id, assistantId, matterRound } of backgroundRounds.value) {
+      if (!(hasProjection && matterRound)) add(assistantId, { id, phase: 'running' })
+    }
   }
   for (const task of backgroundDelegations.value) {
-    if ((task.root === selected.value && task.root === convDelegations.value?.conversationId)
+    if ((hasProjection && task.matterRound) || (task.root === selected.value && task.root === convDelegations.value?.conversationId)
       || (task.conversation && task.conversation === conv.value?.id)) continue
     add(task.assistantId, { id: task.id, phase: 'running' })
   }
   if (conv.value?.id !== selected.value || conv.value?.archived || isInvalidatedSession.value) return activities
   if (delegationStatusFresh.value && convDelegations.value?.conversationId === selected.value) {
     for (const { task, maskedUnauthorized, calleeArchived } of convDelegations.value.items) {
-      if (maskedUnauthorized || calleeArchived) continue
+      if (maskedUnauthorized || calleeArchived || (hasProjection && task.matterId)) continue
       if (task.status === 'running' || task.status === 'completed') {
         add(task.calleeAssistantId, { id: task.id, phase: task.status })
       }
     }
   }
   for (const job of view.value?.rounds ?? []) {
+    if (job.bot.matterId && hasProjection) continue
     const activity = roundActivity.get(job.id)
     if (activity) add(job.bot.assistantId, activity)
   }
@@ -2592,6 +2605,36 @@ function newBotConversation() {
 }
 const matterDialog = shallowRef<MatterDialog>()
 const matterDrawer = shallowRef(false)
+const approvalIds = shallowRef<string[]>()
+const checkingApproval = shallowRef(false)
+const targetStep = shallowRef<string>()
+const locatedStep = shallowRef<string>()
+let drawerOrigin: HTMLElement | undefined
+const flow = computed(() => matters.current?.plan?.steps.length && !matters.summaryOnly && catalog.value
+  ? channelFlow(matters.current,catalog.value.catalog.assistants,matters.uncertain) : undefined)
+watch([() => flow.value?.id, () => flow.value?.revision], () => {
+  targetStep.value = locatedStep.value = undefined
+  drawerOrigin = undefined
+})
+watch(() => matters.canInspectScopes, (canInspect, previous) => {
+  // Every matter dialog captures the original item. Drop that snapshot on a privilege change.
+  if (previous && !canInspect) {
+    matterDialog.value = undefined
+    approvalIds.value = undefined
+  }
+}, { flush: 'sync' })
+function locateStep(key: string, launcher: EventTarget | null) {
+  targetStep.value = locatedStep.value = key
+  revealMatterDetails(launcher)
+}
+function returnFromProgress(event: Event) {
+  event.preventDefault()
+  targetStep.value = undefined
+  if (desktopMatter.value || matterDialog.value || !matters.current) return
+  const element = drawerOrigin?.isConnected ? drawerOrigin : document.querySelector<HTMLElement>('[aria-label="查看进度"]')
+  element?.focus({ preventScroll: true })
+  drawerOrigin = undefined
+}
 const hideMatterPane = shallowRef(false)
 const { width: workspaceWidth } = useElementSize(useTemplateRef<HTMLElement>('workspaceRoot'))
 const wideMatter = computed(() => (workspaceWidth.value || windowWidth.value) >= Math.max(showDesktopNav.value ? 1360 : 1120,
@@ -2802,9 +2845,27 @@ function toggleChannelSettings() {
   if (desktopMatter.value || (matters.current && !allowSettings.value)) showChannelSettings()
   else toggleSettingsPane()
 }
-function openMatterDialog(action: MatterDialog) {
+async function openMatterDialog(action: MatterDialog, ids?: string[]) {
   if (!channelOwner.value || !catalog.value || matters.summaryOnly) return
   navOpen.value = false
+  if (action === 'approveScope') {
+    const initial = matters.current
+    if (!initial || !matters.canManage || matters.uncertain || checkingApproval.value) return
+    const origin = document.activeElement
+    checkingApproval.value = true
+    try { await matters.refresh() }
+    finally { checkingApproval.value = false }
+    const latest = matters.current
+    if (!latest || latest.id !== initial.id || !matters.canManage || matters.uncertain ||
+        document.activeElement !== origin || matterDialog.value) return
+    const eligible = latest.scopes.filter(s => pendingScope(latest,s))
+    if (latest === initial || latest.version !== initial.version || !canReviewScopes(latest) || !eligible.length ||
+        ids?.some(id => !eligible.some(s => s.id === id))) {
+      matters.notice = '事项或申请已变化，请重新核对当前分工。'
+      return
+    }
+  }
+  approvalIds.value = action === 'approveScope' ? ids : undefined
   matterDialog.value = action
 }
 async function selectMatter(conversationId: string, matterId = '') {
@@ -2860,17 +2921,21 @@ function manualStep() {
   document.getElementById('bot-draft')?.focus()
   pulseComposer()
 }
-function revealMatterDetails() {
+function revealMatterDetails(launcher: EventTarget | null) {
   if (wideMatter.value && !showDesktopVisualPane.value) {
     if (!wideSettings.value && settingsOpen.value) toggleSettingsPane(false)
     explicitSettings.value = false
     hideMatterPane.value = false
+    if (targetStep.value) return
     void nextTick(() => {
       const pane = document.getElementById('matter-progress')
       pane?.focus({ preventScroll: true })
       pane?.scrollIntoView({ block: 'start' })
     })
-  } else matterDrawer.value = true
+  } else {
+    drawerOrigin = launcher instanceof HTMLElement ? launcher : undefined
+    matterDrawer.value = true
+  }
 }
 watch(desktopMatter, visible => { if (visible) matterDrawer.value = false })
 function openMatterTrace(trace: string, id: string) {
@@ -2900,6 +2965,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
   </DefineMatterIndex>
   <DefineMatterDetails>
     <BotMatterCard v-if="matters.current && catalog && !matters.summaryOnly" :key="matters.current.id"
+      :flow="flow" :target="targetStep" :located="locatedStep" :checking-approval="checkingApproval" :covered="!!matterDialog || delegationTraceOpen" :uncertain="matters.uncertain"
+      @located="targetStep = undefined" @approve="ids => openMatterDialog('approveScope',ids)" @round="openMatterRound"
       :item="matters.current" :label="matterLabels.get(matters.current.id)" :catalog="catalog" :nodes="matterNodes" :submit="matters.submit" :main-project="conv?.checkout?.projectId"
       :coordinate="matters.canCoordinate" :manage="matters.canManage" :can-stop="matters.canStop" :busy="matters.busy"
       :emergency-only="matters.emergencyOnly" @projects="decidePlan" @confirm-rules="revision => decidePlan({ action: 'confirmRules', revision })"
@@ -3245,7 +3312,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <template v-if="navMounted && catalog && wideNav">
         <SplitterPanel ref="navPanelRef" id="bot-nav-pane" :order="1" class="bot-pane bot-pane-nav" :inert="!showDesktopNav" size-unit="px"
           :default-size="layout.navWidth" :min-size="botPaneLimits.nav.min" :max-size="botPaneLimits.nav.max">
-          <BotSidebar :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
+          <BotSidebar :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :channels="matters.activity" :uncertain="matters.uncertain" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
             :read-only="dshReadOnlyView"
             @open-setup-guide="openSetupGuide"
             @pick="selectChannel" @create="newEntry" @move="move"
@@ -3365,10 +3432,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 :can-mention="!!editor && !isInvalidatedSession && !hasReceipt && !optimisticRound && matters.canCoordinate"
                 @mention="id => state.chooseRecipients([...new Set([...selectedRecipients, id])])" />
               <button type="button" :title="'调整默认答复助手 · ' + (channelAnswer?.name || '待指定')" :disabled="!canChange" aria-label="默认答复" @click="memberDialog?.show('default')">
-                <Star class="text-amber-500" /><span>答复</span><b>{{ channelAnswer?.name || '待指定' }}</b>
+                <Star class="text-amber-500" /><BotAvatar v-if="channelAnswer" :identity="channelAnswer.id" :avatar="channelAnswer.avatar" :size="20" /><span>答复</span><b>{{ channelAnswer?.name || '待指定' }}</b>
               </button>
               <button type="button" :title="'调整新事项协调员 · ' + (channelCoordinator?.name || '待指定') + '，已有事项保留原主持'" :disabled="!canChange" aria-label="新事项协调" @click="memberDialog?.show('coordinator')">
-                <Route class="text-blue-600" /><span>{{ channelCoordinator?.dedicated ? '专职协调' : '兼任协调' }}</span>
+                <Route class="text-blue-600" /><BotAvatar v-if="channelCoordinator" :identity="channelCoordinator.id" :avatar="channelCoordinator.avatar" :size="20" /><span>{{ channelCoordinator?.dedicated ? '专职协调' : '兼任协调' }}</span>
                 <b>{{ channelCoordinator?.name || '待指定' }}</b>
               </button>
             </div>
@@ -3386,7 +3453,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button v-if="matters.current && !desktopMatter" type="button" size="sm" variant="ghost" aria-label="查看进度" title="查看进度" @click="revealMatterDetails">
+            <Button v-if="matters.current && !desktopMatter" type="button" size="sm" variant="ghost" aria-label="查看进度" title="查看进度" @click="revealMatterDetails($event.currentTarget)">
               <ListChecks /><span class="channel-action-label">查看进度</span>
             </Button>
             <Button v-if="matters.canCoordinate" type="button" size="sm" variant="ghost" class="text-primary" title="新建事项" aria-label="新建协作事项" @click="openMatterDialog('create')">
@@ -3655,12 +3722,13 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <p v-for="rc in (view.setupReceipts ?? [])" :key="rc.id" class="my-1 rounded bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
                 {{ rc.text }}
               </p>
-              <article v-if="matters.current && !desktopMatter && !matterDrawer" id="bot-matter-card" class="channel-progress-summary" aria-label="协作事项摘要">
+              <BotMatterCrew v-if="flow" :flow="flow" :located="locatedStep" @locate="locateStep" />
+              <article v-if="matters.current && !desktopMatter" id="bot-matter-card" class="channel-progress-summary" aria-label="协作事项摘要">
                 <Layers :size="17" aria-hidden="true" />
                 <div class="min-w-0 flex-1">
-                  <p class="truncate">{{ matterStatusLabel(matters.current) }}<template v-if="!matters.summaryOnly"> · {{ matters.current.blockers[0] || matters.current.nextStep }}</template></p>
+                  <p class="truncate">{{ matters.uncertain ? '待核对' : matterStatusLabel(matters.current) }}<template v-if="!matters.summaryOnly"> · {{ matters.current.blockers[0] || matters.current.nextStep }}</template></p>
                 </div>
-                <Button type="button" size="sm" variant="outline" @click="revealMatterDetails">查看进度</Button>
+                <Button type="button" size="sm" variant="outline" @click="revealMatterDetails($event.currentTarget)">查看进度</Button>
               </article>
               <article v-if="optimisticRound" class="bot-round bot-round-optimistic" aria-live="polite">
                 <div class="bot-user">
@@ -4260,7 +4328,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
   <Sheet v-if="catalog" v-model:open="navOpen">
     <SheetContent side="left" class="bot-nav-sheet" @close-auto-focus="restorePaneFocus($event, 'bot-open-navigation')"><SheetTitle class="sr-only">助手与频道</SheetTitle>
       <SheetDescription class="sr-only">选择助手、频道或话题</SheetDescription>
-      <BotSidebar :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
+      <BotSidebar :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :channels="matters.activity" :uncertain="matters.uncertain" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
         :read-only="dshReadOnlyView"
         @open-setup-guide="openSetupGuide"
         @pick="selectChannel" @create="newEntry" @move="move"
@@ -4275,13 +4343,15 @@ const pageActionsInToolbar = useDshPageActions(() => {
   </Sheet>
 
   <Sheet v-if="matters.current" v-model:open="matterDrawer">
-    <SheetContent class="w-[min(360px,95vw)] overflow-y-auto p-5" side="right">
+    <SheetContent class="w-[min(360px,95vw)] overflow-y-auto p-4 sm:max-w-[360px]" side="right"
+      @open-auto-focus="targetStep && $event.preventDefault()" @close-auto-focus="returnFromProgress">
       <SheetHeader class="p-0 pe-6"><SheetTitle>协作进度</SheetTitle><SheetDescription class="sr-only">事项分工、待办与验收</SheetDescription></SheetHeader>
       <ReuseMatterDetails />
     </SheetContent>
   </Sheet>
-  <BotMatterDialog v-if="matterDialog && catalog && channelOwner && !matters.summaryOnly && (matters.current || matterDialog === 'create')" :key="matterDialog"
-    :action="matterDialog" :matters="matters" :channel="channelOwner" :catalog="catalog" :nodes="matterNodes" :initial-goal="transfer?.text"
+  <BotMatterDialog v-if="matterDialog && catalog && channelOwner && !matters.summaryOnly &&
+    (matterDialog !== 'approveScope' || matters.canInspectScopes) && (matters.current || matterDialog === 'create')" :key="matterDialog"
+    :action="matterDialog" :scope-ids="approvalIds" :matters="matters" :channel="channelOwner" :catalog="catalog" :nodes="matterNodes" :initial-goal="transfer?.text"
     @close="matterDialog = undefined; transfer = undefined" @action="openMatterDialog" @accepted="matterAccepted" @trace="openMatterTrace" @round="openMatterRound" />
 
   <Dialog :open="!!pendingTopicArchive" @update:open="!$event && (pendingTopicArchive = undefined)">

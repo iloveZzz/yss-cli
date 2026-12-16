@@ -805,6 +805,7 @@ export type BotOverviewTarget =
   | {
     kind: 'conversation'
     conversationId: string
+    matterRound?: boolean
     roundId: string | null
     jobId: string | null
     requestId: string | null

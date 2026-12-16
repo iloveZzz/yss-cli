@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { latestAttempts } from '@yss/protocol/contracts/bot-channel-activity.js'
 import { ChevronDown, CircleCheck, CircleDashed, Files, GitBranch, ShieldCheck, TriangleAlert } from '@lucide/vue'
 import BotMatterEvidence from './BotMatterEvidence.vue'
 import BotMatterCoverage from './BotMatterCoverage.vue'
@@ -17,7 +18,8 @@ const props = defineProps<{
 const emit = defineEmits<{ trace: [traceId: string, id: string]; round: [id: string] }>()
 const project = (id: string | null) => props.catalog.projects.find(row => row.id === id)?.name || id || '未绑定工程'
 const name = (id: string) => nameOf(id, props.catalog.catalog.assistants)
-const traceNodes = computed(() => new Map(props.nodes.filter(node => node.canViewTrace && !node.maskedUnauthorized).map(row => [row.task.id, row.task.traceId])))
+const latest = computed(() => latestAttempts(props.item))
+const traceNodes = computed(() => new Map(props.nodes.filter(node => node.canViewTrace && !node.maskedUnauthorized).map(row => [row.task.id, row.task])))
 const changedFiles = computed(() => {
   const edits = new Set<string>()
   const attributed = new Set<string>()
@@ -44,8 +46,8 @@ const fileSummary = computed(() => {
   return files.map(file => file.split(' · ').at(-1)).join('、')
 })
 const checkedWrites = computed(() => {
-  const written = props.item.tasks.filter(task => task.managed && task.candidate === 'written')
-  const checked = written.filter(task => task.validation?.verified && task.validation.checkedHead)
+  const written = latest.value.filter(task => task.managed && task.candidate === 'written')
+  const checked = written.filter(task => task.validation?.verified && !task.validation.failed && task.validation.checkedHead)
   return written.length ? checked.length + '/' + written.length + ' 已核实' : '尚未写回'
 })
 const checks = computed(() => props.item.checks.map(check => {
@@ -58,7 +60,7 @@ const checks = computed(() => props.item.checks.map(check => {
 const passed = computed(() => checks.value.filter(row => row.passed).length)
 const decisionLabels = { accepted: '已采纳', returned: '已退回', follow_up: '继续跟进', stale: '已过期' }
 const openRounds = computed(() => props.item.rounds.filter(row => !row.endedAt))
-const queued = computed(() => props.item.tasks.filter(row => row.status === 'queued'))
+const queued = computed(() => latest.value.filter(row => row.status === 'queued'))
 const outstanding = computed(() => props.item.receipts.filter(row => !['processed', 'aborted'].includes(row.status)))
 const roundStates = { running: '执行中', waiting: '等待中', completed: '已结束', failed: '失败', interrupted: '已中断', canceled: '已中止', unverifiable: '退出待核对' }
 </script>
@@ -89,7 +91,7 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
     <details v-if="mode === 'proof' && item.tasks.some(t => t.managed)" class="meta">
       <summary><ShieldCheck :size="15" />写回与验证凭据<span class="ms-auto">{{ checkedWrites }}</span><ChevronDown :size="14" /></summary>
       <div v-for="task in item.tasks.filter(t => t.managed)" :key="task.id + ':' + task.attempt" class="mt-2 border-t pt-2">
-        <strong>{{ name(task.calleeAssistantId) }} · {{ project(task.projectId) }} · 第 {{ task.attempt }} 次</strong>
+        <strong>{{ name(task.calleeAssistantId) }} · {{ project(task.projectId) }} · 第 {{ task.attempt }} 次<template v-if="!latest.includes(task)"> · 历史</template></strong>
         <p>检出版本 · {{ task.inputVersion || '未记录' }}</p>
         <p>{{ task.candidate === 'written' ? '已写回，提交状态以工程为准' : '未写回' }} · {{ task.changedFiles.join('、') || '未记录文件' }}</p>
         <p>验证凭据 · {{ task.validation?.digest || '未提供' }}</p>
@@ -133,7 +135,7 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
             <p><MarkdownReading mode="summary" :source="row.title" /> · {{ DELEGATION_STATUS_LABELS[row.status] }} · {{ row.startedAt ? '启动于 ' + dateLabel(row.startedAt) : '尚未启动' }}</p>
             <p>检出版本 {{ row.inputVersion || '未记录' }}<template v-if="row.candidate === 'written'"> · 已写回，提交状态以工程为准</template> · {{ row.evidenceRef || '尚未提供证据' }}</p>
             <MarkdownReading v-if="row.reason || row.summary" mode="disclosure" label="回执内容" :source="row.reason || row.summary || ''" />
-            <Button v-if="!dshReadOnlyView && traceNodes.has(row.id)" variant="link" type="button" @click="emit('trace', traceNodes.get(row.id)!, row.id)">查看分工与回执全文</Button>
+            <Button v-if="!dshReadOnlyView && traceNodes.get(row.id)?.attemptCount === row.attempt" variant="link" type="button" @click="emit('trace', traceNodes.get(row.id)!.traceId, row.id)">查看分工与回执全文</Button>
           </div>
           <div v-for="receipt in item.receipts" :key="receipt.batchId" class="space-y-1 border-t pt-2">
             <p>{{ delegationReceiptLabels[receipt.status] }} · 原接收者 {{ name(receipt.recipientId) }} · {{ dateLabel(receipt.updatedAt) }} {{ receipt.reason }}</p>

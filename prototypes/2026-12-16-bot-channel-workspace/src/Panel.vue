@@ -6,17 +6,21 @@ import Face from './Face.vue'
 import Tool from './Tool.vue'
 import Fold from './Fold.vue'
 import Proof from './Proof.vue'
-import {current as c,users,state as s,phase,modal,tab,inspect,ui,timeline,memberState,pinned} from './model'
+import HandoffGraph from './HandoffGraph.vue'
+import {handoff,openStep,sequence,workPhase} from './model'
+import {current as c,users,state as s,phase,modal,tab,hidePanel,showPanel,timeline} from './model'
 defineProps<{sheet?:boolean}>()
 function primary(){
- if(phase.value==='done')tab.value='proof'
- else if(phase.value==='running'||phase.value==='recheck')modal.value='activity'
+ if(phase.value==='done')showPanel('proof')
+ else if(phase.value==='reviewing')openStep(3)
+ else if(phase.value==='askBack')openStep(3)
+ else if(phase.value==='running'||phase.value==='recheck'||phase.value==='testing'||phase.value==='handoff')modal.value='activity'
  else modal.value=phase.value
 }
 </script>
 <template>
-<section class="panel">
- <div class="row heading">协作进度<small class="push">#{{c.id}}</small><Tool label="事项管理" @click="modal='manage'"><Ellipsis/></Tool><Tool v-if="!sheet" label="收起事项详情" @click="ui.right=false"><X/></Tool></div>
+<section class="panel" :class="{demoFlow:handoff}">
+ <div class="row heading" tabindex="-1" role="group" :aria-label="'协作进度 · '+c.title">协作进度<small class="push">#{{c.id}}</small><Tool label="事项管理" @click="modal='manage'"><Ellipsis/></Tool><Tool v-if="!sheet" label="收起事项详情" @click="hidePanel"><X/></Tool></div>
  <div class="panelScroll">
  <div class="summary">
   <div class="row"><h2>{{c.title}}</h2><Tool label="编辑显示标题" @click="modal='edit'"><Pencil/></Tool>
@@ -29,17 +33,17 @@ function primary(){
    </div>
   </div>
   <div class="stats">
-   <Button variant="ghost" @click="tab='proof'"><FileCheck2 :class="s.count===3?'green':'muted'"/>检查通过 <b>{{s.count}}/3</b></Button>
-   <Button variant="ghost" @click="tab='proof'"><Files :class="s.written===2?'green':'muted'"/>已写回 <b>{{s.written}}/2</b></Button>
+   <Button variant="ghost" @click="showPanel('proof')"><FileCheck2 :class="s.count===3?'green':'muted'"/>检查通过 <b>{{s.count}}/3</b></Button>
+   <Button variant="ghost" @click="showPanel('proof')"><Files :class="s.written===2?'green':'muted'"/>已写回 <b>{{s.written}}/2</b></Button>
   </div>
-  <p class="hint row" v-if="!['signoff','done'].includes(phase)" :class="s.tone"><CircleAlert/>{{c.denied?'已暂缓前端授权，未执行修改':s.info}}</p>
+  <p class="hint row" v-if="!['signoff','done'].includes(phase)" :class="s.tone" aria-live="polite"><CircleAlert/>{{c.denied&&phase!=='stopped'?'已暂缓'+(phase==='askBack'?'后端':'前端')+'授权，未执行该项修改':s.info}}</p>
   <div class="actions row">
    <Button class="primary" @click="primary"><ShieldCheck v-if="phase==='signoff'"/>{{s.action}}</Button>
    <Button variant="outline" v-if="phase==='signoff'" @click="modal='return'">退回复验</Button>
-   <Button variant="outline" v-if="phase==='running'" class="danger" @click="modal='stop'"><Pause/>停止写入</Button>
-   <Button variant="outline" v-if="phase==='blocked'" @click="tab='proof'">查看缺口</Button>
+   <Button variant="outline" v-if="['running','handoff','askBack'].includes(phase)" class="danger" @click="modal='stop'"><Pause/>停止写入</Button>
+   <Button variant="outline" v-if="phase==='blocked'" @click="showPanel('proof')">查看缺口</Button>
   </div>
-  <div class="row controls" v-if="phase!=='done'">
+  <div class="row controls" v-if="phase!=='done'&&(!handoff||!sequence.some(k=>k===phase))">
     <Button variant="ghost" @click="modal='take'"><Hand/>{{c.taken?'交还主持':'接管'}}</Button>
     <Button v-if="phase==='signoff'" variant="ghost" @click="modal='verify'"><RotateCcw/>重新核对来源</Button>
     <Button v-else variant="ghost" @click="modal='manage'">管理事项<ChevronRight/></Button>
@@ -50,20 +54,14 @@ function primary(){
  <Tabs v-if="!c.custom" v-model="tab" class="panelTabs">
   <TabsList><TabsTrigger v-for="(v,k) in {progress:'进度',proof:'证据',log:'记录'}" :value="k" :key="k">{{v}}</TabsTrigger></TabsList>
   <TabsContent value="progress">
-   <div class="row subhead">分工与依赖 <small class="push">规则已确认 · v1</small></div>
-   <div class="tree">
-     <div v-for="(group,j) in [[1],[2,3],[4]]" :key="j" class="branch">
-       <Button v-for="i in group" :key="i" variant="outline" @click="inspect(i)" :title="users[i].project+' · '+memberState(i)">
-         <Face :i="i" :size="24"/><span>{{users[i].short}}<small>{{memberState(i)}}</small></span>
-         <CircleCheck v-if="memberState(i).startsWith('已')" class="green"/><CircleAlert v-else-if="memberState(i)==='受阻'" class="red"/><Clock3 v-else class="amber"/>
-       </Button>
-     </div>
-   </div>
+   <HandoffGraph/>
    <Fold title="协作范围" value="3 个工程"><template #icon><Network/></template>
-    <p>pd-spec · 只读</p><p>pd-frontend · empty.txt · {{phase==='approval'?'未授权':'限定修改'}}</p><p>pd-backend · result.txt · {{phase==='stopped'?'临时停写':'限定修改'}}</p>
+    <p>pd-spec · 只读</p>
+    <p>pd-frontend · empty.txt · {{phase==='approval'?'未授权':phase==='stopped'&&workPhase!=='running'?'临时停写':'限定修改'}}</p>
+    <p>pd-backend · result.txt · {{workPhase==='handoff'||workPhase==='askBack'?'只读':phase==='stopped'?'临时停写':'限定修改'}}</p>
    </Fold>
    <Fold title="执行回执" :value="timeline.length+' 条'"><template #icon><History/></template>
-     <p v-for="event in timeline" :key="event">{{event}}</p><Button variant="link" @click="tab='log'">查看记录</Button>
+     <p v-for="event in timeline" :key="event">{{event}}</p><Button variant="link" @click="showPanel('log')">查看记录</Button>
    </Fold>
    <Fold title="自动预算" :value="(s.count===3?16:s.step*4+3)+' / 18 轮'"><template #icon><Gauge/></template>
      <progress :value="s.count===3?16:s.step*4+3" max="18" aria-label="自动轮次"/><p>活跃 {{s.count===3?'8.28':'4.12'}} / 30 分钟</p>

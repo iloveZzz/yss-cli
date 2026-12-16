@@ -28,7 +28,7 @@ export function locating(m: ChannelMatter, step: ChannelStep) {
       ['pending', 'approved', 'rejected', 'revoked'].includes(s.status)) && !currentTask(m, step)
 }
 
-function hasProof(m: ChannelMatter, step: ChannelStep) {
+export function hasStepProof(m: ChannelMatter, step: ChannelStep) {
   const task = currentTask(m, step)
   // Delivery of a development step can be proven by the writeback and verifier.
   // Independent checks and final acceptance still require their own evidence.
@@ -106,7 +106,7 @@ export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = 
     if (!before) return '缺少上游分工'
     const state = stepState(m, before, [...path, step.key])
     if (state.includes('循环')) return state
-    if (state !== '已核实' || (step.independent && !hasProof(m, before))) {
+    if (state !== '已核实' || (step.independent && !hasStepProof(m, before))) {
       if (!canConsumeCandidate(m,before) || currentTask(m,before)?.candidate !== 'candidate') return '等待上游有效成果'
       if (before.projectId !== step.projectId && !m.home) return '跨仓候选需先确认 Home 成员'
       usingCandidate = true
@@ -145,7 +145,7 @@ export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = 
     if (step.independent && inputs.length) {
       if (usingCandidate) return '候选已核对，等待写回和复验'
       if (m.takenOver || m.proposedGoal || m.writeHolds?.length || m.budget.blockReason) return '自动分工已暂停'
-      return hasProof(m, step) ? '已核实' : '可派发'
+      return hasStepProof(m, step) ? '已核实' : '可派发'
     }
     if (step.write && task.managed) {
       if (task.candidate === 'candidate') {
@@ -159,12 +159,12 @@ export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = 
       if (!task.validation.checkedHead) return '待复核写回文件和验证凭据'
     }
     const needsProof = step.independent || step.write || m.evidence.some(e => e.jobId === task.jobId && e.assistantId === step.assistantId)
-    if ((step.write && task.readOnly) || (needsProof && !hasProof(m, step))) return '待补本次有效证据'
+    if ((step.write && task.readOnly) || (needsProof && !hasStepProof(m, step))) return '待补本次有效证据'
     return usingCandidate ? '等待上游写回和复验' : '已核实'
   }
   if (step.write && !locating(m, step) && (m.readOnly || !m.projectId || !m.scopes.some(s => s.assistantId === step.assistantId &&
     s.status === 'approved' && s.projectId === step.projectId))) return !m.projectId ? '等待采用主工程' : m.readOnly ? '只读限制' : '等待个人写入授权'
-  if (step.assistantId === m.hostId) return !usingCandidate && hasProof(m, step) ? '已核实' : '主持兼任，待专业回报'
+  if (step.assistantId === m.hostId) return !usingCandidate && hasStepProof(m, step) ? '已核实' : '主持兼任，待专业回报'
   if (m.takenOver || m.proposedGoal || m.hostUnavailable || m.writeHolds?.length || m.budget.blockReason) return '自动分工已暂停'
   return '可派发'
 }

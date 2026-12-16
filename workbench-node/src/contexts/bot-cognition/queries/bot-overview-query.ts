@@ -259,7 +259,8 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         const stateLabel = status === 'queued' ? '排队中' : status === 'preparing' ? '准备中' : '运行中'
         items.push({
           ...common, section: 'running', stateCode: status, stateLabel, tone: 'running',
-          description: '', sortTime: updatedAt, actionLabel: '查看原轮次', target: { ...target, state: status },
+          description: '', sortTime: updatedAt, actionLabel: '查看原轮次',
+          target: { ...target, state: status, ...(bot.matterId ? { matterRound: true } : {}) },
         })
       } else if (terminalJobStatus(status)) {
         const completed = status === 'completed' || status === 'succeeded'

@@ -36,7 +36,8 @@ export function checkLabel(item: ChannelMatter, check: MatterCheck) {
   if (check.status !== 'passed') return checkLabels[check.status]
   const evidence = item.evidence.find(e => e.id === check.evidenceId)
   if (!evidence || evidence.checkId !== check.id || !evidence.passed || evidence.unavailable?.length) return '暂无法核对'
-  return evidence.stale ? '旧版' : checkLabels.passed
+  if (check.needsSources || !evidence.dependsOn.length || evidence.dependsOn.some(id => !evidence.versions[id] || !item.versions[id])) return '暂无法核对'
+  return evidence.stale || evidence.dependsOn.some(id => evidence.versions[id] !== item.versions[id]) ? '旧版' : checkLabels.passed
 }
 
 export function describeGap(item: ChannelMatter, message: string, project: (id: string) => string) {

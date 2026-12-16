@@ -13,6 +13,7 @@ import {evidence,files,state,phase,accepted} from './model'
     <div class="row"><FileText/><strong>{{f[1]}}</strong><code class="push">{{f[3]}}</code></div>
     <template v-if="state.written>i">
       <p v-if="phase==='blocked' && i===1" class="red">已写回，验证凭据暂不可读</p>
+      <p v-else-if="phase==='reviewing' && i===1">已写回，后端回执已送达，待主持核对</p>
       <p v-else>写回 <code>{{f[2]}}\n</code> · 凭据 <code>{{f[4]}}</code></p>
     </template>
     <p v-else>尚未写回</p>

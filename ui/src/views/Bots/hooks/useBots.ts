@@ -100,7 +100,8 @@ export function useBots() {
   const inFlight = reactive(new Set<string>())
   const profileOwner = computed(() => catalog.value?.catalog.assistants.find(item => item.id === view.value?.conversation.ownerId))
   const channelOwner = computed(() => catalog.value?.catalog.channels.find(item => item.id === view.value?.conversation.ownerId))
-  const matters = useBotMatters(selected, computed(() => !!channelOwner.value), computed(() => !!view.value?.conversation.archived))
+  const matters = useBotMatters(selected, computed(() => !!selected.value && (catalog.value?.catalog.channels.some(
+    channel => channel.currentId === selected.value) || (view.value?.conversation.id === selected.value && !!channelOwner.value))), computed(() => !!view.value?.conversation.archived))
   const draftKey = computed(() => editorKey(selected.value, matters.currentId))
   const editor = computed(() => editors[draftKey.value])
   const selectedRecipients = computed(() => editor.value?.recipientIds ?? [])

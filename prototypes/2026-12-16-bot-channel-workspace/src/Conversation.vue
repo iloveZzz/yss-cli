@@ -5,21 +5,33 @@ import {Button} from './components/ui/button'
 import {Textarea} from './components/ui/textarea'
 import {Popover,PopoverContent,PopoverTrigger} from './components/ui/popover'
 import {Hash, Star, Network, Layers, ChevronDown, Plus, Ellipsis, PanelRight, CircleCheck, ShieldCheck, AtSign, SlidersHorizontal, ListChecks, Sparkles, ArrowUp, CornerUpLeft, History, Copy, FileCheck2, ChevronRight, Shield, Paperclip, Files, FileText, Clock3, MessagesSquare} from '@lucide/vue'
-import {display,users,current as c,index,modal,ui,pinned,showPanel,files,toast,route,state as s,phase,modes,inspect} from './model'
+import {display,users,current as c,index,modal,ui,pinned,showPanel,files,toast,route,state as s,phase,handoff,focusStep,locateStep,memberState,draftBody} from './model'
 import Face from './Face.vue'
 import Tool from './Tool.vue'
 import Fold from './Fold.vue'
 const stream=ref<HTMLElement>()
 const reply=computed(()=>{
  if(c.value.custom)return '尚未派发，补充需求后可以在当前事项继续讨论。'
- return {approval:'规则已确认，前端修改还需要你的授权。',running:'前端文件已写回，后端正在处理。',blocked:'后端验证凭据暂不可读，尚不能签收。',signoff:'前后端均已写回，3 项检查全部通过。',done:'已签收本次合成样例。',recheck:'已退回复验。',stopped:'已暂停写入。'}[c.value.result]
+ if(c.value.result==='handoff')return '规则已确认，前后端已接手。'
+ return {approval:'规则已确认，前端修改还需要你的授权。',running:'前端文件已写回，后端正在处理。',blocked:'后端验证凭据暂不可读，尚不能签收。',signoff:'前后端均已写回，3 项检查全部通过。',done:'已签收本次合成样例。',recheck:'已退回复验。',stopped:'已暂停写入。',testing:'正在复验。',reviewing:'正在核对回执。',askBack:'后端等待授权。'}[c.value.result]
 })
 const original=ref(false)
-watch([index,()=>c.value.result],()=>{original.value=false;if(stream.value)stream.value.scrollTop=0})
+watch(index,()=>{original.value=false;if(stream.value)stream.value.scrollTop=0})
+function quoteReply(){
+ const item=c.value
+ const body=draftBody(item)
+ item.quote='> '+reply.value+'\n'
+ item.draft=item.quote+body
+}
+function editDraft(value:string|number){
+ const item=c.value
+ item.draft=String(value)
+ if(!item.draft.startsWith(item.quote))item.quote=''
+}
 async function send(){
  const item=c.value
  if(!item.draft.trim()||phase.value==='done')return
- item.sent.push({body:item.draft,to:route.value});item.draft='';item.to=[]
+ item.sent.push({body:item.draft,to:route.value});item.draft=item.quote='';item.to=[]
  await nextTick()
  if(stream.value)stream.value.scrollTop=stream.value.scrollHeight
 }
@@ -43,7 +55,7 @@ async function copy(){
  <Button variant="ghost" aria-label="调整新事项协调员" :title="'新事项协调 · '+users[ui.lead].name" @click="modal='lead'"><Network class="blue"/><Face :i="ui.lead" :size="20"/></Button>
  </div>
  <Button variant="ghost" class="push switch" aria-label="切换协作事项" :title="c.title" @click="modal='switch'"><Layers/><span class="cut">{{display(c)}}</span><ChevronDown/></Button>
- <Tool v-if="!pinned" label="打开进度" @click="showPanel()"><PanelRight/></Tool>
+ <Tool v-if="!pinned" data-open-panel label="打开进度" @click="showPanel()"><PanelRight/></Tool>
  <Tool label="新建协作事项" @click="modal='new'"><Plus/></Tool>
  <Tool label="频道设置" @click="modal='roster'"><Ellipsis/></Tool>
  </header>
@@ -69,6 +81,7 @@ async function copy(){
  <p>已读取 <code>pd-spec</code> 中的 README.md 和 REPOSITORIES.md，核对示例内容、修改范围与空列表结果。两端的验证凭据分别为 <code>ee6e36fa</code> 和 <code>c51ec43a</code>。</p>
  <p class="boundary"><strong>未覆盖范围</strong>　仅验证合成样例的文件内容，未运行真实服务、浏览器或运行时测试。文件已写回，未暂存、未提交。</p>
  </template>
+ <template v-else-if="c.result==='handoff'"><p>前端已获准修改 <code>empty.txt</code>，后端先只读定位 <code>result.txt</code>。我会分别核对两份回执，等测试接手后再汇报复验结果。</p></template>
  <template v-else-if="c.result==='approval'"><p>Spec 已确认空列表的业务规则。前端与后端分别定位了目标文件，后端已单独获得许可。</p><h3>本次申请</h3><p>前端开发助手只需要修改 <code>pd-frontend / empty.txt</code>，写入 <code>[]\n</code>。其他文件不在申请范围内。</p></template>
  <template v-else-if="c.result==='running'"><p>前端已完成 <code>empty.txt</code>，内容为 <code>[]\n</code>。后端正在受管工作树修改 <code>result.txt</code>。</p><p>等待后端写回后，测试验收助手再核对两端的实际结果。</p></template>
  <template v-else><p>两端均已写回。本工程示例内容已核对，另外两项检查仍缺后端证据。请恢复凭据读取后再安排独立复验。</p><p class="boundary">当前证据不足，无法据此判断后端实现是否有缺陷。已写回的工作无需重做。</p></template>
@@ -76,10 +89,17 @@ async function copy(){
  <div class="messageActions row">
  <Tool label="复制完整回复" @click="copy"><Copy/></Tool>
  <Button variant="ghost" @click="showPanel('log')"><History/>追踪</Button>
- <Button variant="ghost" @click="c.draft='> '+reply+'\n'+c.draft"><CornerUpLeft/>引用结论</Button>
+ <Button variant="ghost" @click="quoteReply"><CornerUpLeft/>引用结论</Button>
  <Button variant="ghost" @click="showPanel('proof')"><FileCheck2/>查看证据</Button>
  </div>
- </article></template>
+ </article>
+ <section class="crew" v-if="handoff" aria-label="定位本事项成员的分工">
+  <div class="row"><strong>本事项成员</strong><small class="push">点击定位分工</small></div>
+  <div class="crewGrid"><Button v-for="i in [1,2,3,4]" :key="i" variant="ghost" :aria-pressed="focusStep===i" @click="locateStep(i)">
+   <Face :i="i" :size="30"/><span>{{users[i].short}}<small>{{memberState(i)}}</small></span>
+  </Button></div>
+ </section>
+ </template>
  <div v-else class="previous">{{c.goal}}</div>
  <div v-for="(msg,i) in c.sent" :key="i" class="question">{{msg.body}}<small>{{msg.to}} · 仅在本地演示</small></div>
  </div></div>
@@ -91,7 +111,7 @@ async function copy(){
     <Button variant="ghost" class="to" @click="modal='mention'"><Face :i="c.to.length===1?c.to[0]:c.host" :size="18"/>{{route}}</Button>
     <Button variant="ghost" class="push" @click="modal='mention'"><AtSign/>点名</Button>
    </div>
-   <Textarea v-model="c.draft" @keydown="key" rows="2" placeholder="跟进当前事项…" aria-label="本轮任务"/>
+   <Textarea :model-value="c.draft" @update:model-value="editDraft" @keydown="key" rows="2" placeholder="跟进当前事项…" aria-label="本轮任务"/>
    <div class="row tools">
     <Tool label="添加材料" @click="modal='material'"><Plus/></Tool>
     <Tool label="运行设置" @click="modal='runtime'"><SlidersHorizontal/></Tool>

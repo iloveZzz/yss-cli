@@ -1,0 +1,107 @@
+/* Keep the avatar's layout box still. Only the rim loops. */
+.orbit{display:inline-grid;place-items:center;position:relative;flex:none;isolation:isolate;line-height:1}
+.orbit.moving:before,.orbit.moving:after{content:"";position:absolute;inset:-3px;pointer-events:none;border-radius:50%}
+.orbit.moving:before{box-shadow:inset 0 0 0 1.5px #4474ec20,0 0 9px #5d91fd22}
+.orbit.moving:after{
+  background:conic-gradient(transparent 25%,#93c7ff69 45%,#5667df 74%,#2573ef 90%,#43ccb0 98%,transparent);
+  mask:radial-gradient(closest-side,transparent calc(100% - 2.7px),#000 calc(100% - 2px),#000 calc(100% - .55px),transparent);
+  animation:rim 2.45s linear var(--delay,0s) infinite
+}
+@keyframes rim{to{transform:rotate(1turn)}}
+.navInfo .activityTag{color:#2656c7;font-size:11.5px;font-weight:500;flex:none}
+.navInfo .activityTag.warn{color:#95550a}
+.favorites .pinState{position:absolute;left:1px;top:6px;display:grid;gap:3px;pointer-events:none}
+.favorites .pinState b{display:inline-flex;align-items:center;justify-content:center;gap:1px;font-size:10px;line-height:16px;font-weight:600;background:#fff;color:#2656c7;padding:0 2px;border-radius:5px}
+.favorites .pinState b svg{width:11px;height:11px;stroke-width:2.2}
+.crew{margin:18px 0 6px 42px;padding:14px 0 0;border-top:1px solid #ccd7ea9c}
+.crew strong{font-size:13px}
+.crewGrid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:7px}
+.crewGrid button[data-slot=button]{height:56px;padding:4px 6px;justify-content:flex-start;gap:8px;font-size:12px;text-align:left}
+.crewGrid button[aria-pressed=true]{box-shadow:inset 0 0 0 1px #b1c9f8;background:#edf3ff}
+.crewGrid small{display:block;font-size:11px}
+@container(max-width:575px){.crew{margin-left:0}.crewGrid{grid-template-columns:1fr 1fr}}
+.demoFlow .summary{padding-block:10px 8px}
+.demoFlow .steps{margin-block:8px 12px}
+.demoFlow .stats{padding:0;margin-block:4px 8px}
+.demoFlow .hint{margin:6px 0 10px}
+.demoFlow .summary .hint{min-height:20px}
+.demoFlow .panelTabs [data-slot=tabs-content]{padding-top:6px}
+.flowBox .subhead{gap:4px;margin:0 0 7px}
+.flowBox .subhead .tool{height:26px;width:26px}
+.flowPlayer{padding:3px;border-radius:10px;background:#f0f4fa;gap:1px;margin-bottom:14px}
+.flowPlayer button[data-slot=button]{padding:0;flex:1;min-width:0;height:27px;gap:3px;font-size:12px;color:#54627c;border-radius:7px}
+.flowPlayer button.play{color:#fff;flex:1.35;background:#365fd5}
+.flowPlayer button.play:hover{background:#284ebc;color:#fff}
+.flowPlayer button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #4257871c;color:#254db0;font-weight:600}
+.flowPlayer button.play svg{width:12px;height:12px;fill:currentColor}
+.routeMap{padding:0 0 16px}
+.seats{display:flex;justify-content:center;gap:4%}
+.routeMap button.seat{
+  --color:#5a6981;--tint:#f9fbff;--edge:#d5deeb;
+  position:relative;width:48%;min-width:0;height:55px;line-height:1.44;
+  text-align:left;font-size:12px;letter-spacing:0;justify-content:flex-start;
+  gap:8px;padding:4px 10px;border-radius:11px;border-color:var(--edge);
+  background:var(--tint);box-shadow:0 2px 4px #20376208;
+  transition:background-color .21s,border-color .21s,box-shadow .21s
+}
+.seat .seatText{color:var(--ink);font-weight:600}
+.seat small{display:block;color:var(--color);font-size:11.5px}
+.routeMap .seat svg,.routeMap .seat .liveDot{margin-left:auto;color:var(--color);width:14px;height:14px}
+.routeMap .seat .liveDot{width:6px;height:6px;background:var(--color);box-shadow:0 0 0 3px #5379d51a;border-radius:50%;margin-right:3px}
+.routeMap .seat[data-state=active]{--color:#285acc;--tint:#f3f7ff;--edge:#9bbaff}
+.routeMap .seat[data-state=done]{--color:#08775c;--tint:#fff;--edge:#ceeddf}
+.routeMap .seat[data-state=ask]{--color:#985107;--edge:#eab963;--tint:#fff7e7}
+.routeMap [data-state=ask] .orbit:before{content:"";position:absolute;inset:-3px;box-shadow:inset 0 0 0 1.5px #d89639;border-radius:50%}
+.routeMap .seat[data-state=blocked]{--color:#b43d36;--edge:#e3aaa8;--tint:#fff5f5}
+.routeMap .seat.located,.routeMap button.seat:hover{border-color:var(--color);box-shadow:0 0 0 2.5px color-mix(in srgb,var(--color) 10%,transparent)}
+.routeMap .seat .face{transform-origin:50% 90%}
+.routeMap .cables{display:block;width:100%;height:33px;overflow:visible;stroke-linecap:round;pointer-events:none}
+.routeMap .join{height:43px}
+.cables .line{stroke:#acbdd8;stroke-width:1.6}
+.cables .line.waiting{stroke:#c3cde0;stroke-dasharray:3 4}
+.cables .line.related{stroke:#5982da;stroke-width:2}
+.cables .joint{fill:#9aafcf}
+.comet path{stroke-dasharray:var(--streak) 125;animation:send .84s cubic-bezier(.38,.02,.54,1) both}
+.comet .aura{--streak:13;--peak:.23;stroke:#5186ff;stroke-width:10;filter:blur(2px)}
+.comet .tail{--streak:21;--peak:.9;stroke:#5576f1;stroke-width:2.8}
+.comet .spark{--streak:2;--peak:1;stroke:#1fbcaf;stroke-width:5}
+.stem path{animation-duration:.25s;animation-delay:.75s}
+@keyframes send{0%{stroke-dashoffset:var(--streak);opacity:0}12%,85%{opacity:var(--peak)}100%{stroke-dashoffset:-100;opacity:0}}
+@keyframes collect{0%,100%{r:3;fill:#9aafcf}50%{r:5;fill:#16b7a0}}
+[data-flash=join] .joint{animation:collect .32s .63s both}
+@keyframes land{
+  0%,100%{transform:none}
+  16%{transform:translateY(1px) scale(1.04,.92)}
+  46%{transform:translateY(-5px) rotate(-4deg) scale(.98,1.04)}
+  71%{transform:translateY(1px) rotate(1deg) scale(1.05,.96)}
+  87%{transform:translateY(-1px)}
+}
+@keyframes ripple{0%{opacity:.85;transform:scale(.88)}100%{opacity:0;transform:scale(1.75)}}
+@keyframes request{25%{box-shadow:0 0 0 3px #fac36244,0 2px 10px #d7922921}100%{box-shadow:0 0 0 6px transparent}}
+[data-flash=request] [data-seat="3"]{animation:request .8s ease-out}
+.routeMap[data-flash=join] [data-seat="4"]{--arrival:.95s}
+.routeMap[data-flash=fork] :is([data-seat="2"],[data-seat="3"]){--arrival:.8s}
+.routeMap[data-flash=resume] [data-seat="3"]{--arrival:0s}
+.routeMap:is([data-flash=join],[data-flash=fork],[data-flash=resume]) .moving .face{animation:land .54s var(--arrival,0s) cubic-bezier(.32,.03,.22,1) both}
+.routeMap:is([data-flash=join],[data-flash=fork],[data-flash=resume]) .moving:before{box-shadow:inset 0 0 0 1.5px #5b8ffbaa;animation:ripple .75s var(--arrival,0s) ease-out backwards}
+.routeMap.asList .seats{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;margin-bottom:5px}
+.routeMap.asList .seat{width:100%;height:48px}
+.routeMap.asList .seat>small{margin-left:auto;color:var(--sub)}
+.routeMap.asList .seat svg,.routeMap.asList .seat .liveDot{margin-left:2px}
+.still *,.still *:before,.still *:after,.still.orbit:after{animation:none!important;transition:none!important}
+@media(min-width:961px) and (max-width:1050px){.system .topic{display:none}}
+@media(max-width:410px){
+ .system{gap:0}
+ .system>button.tool[data-slot=button]{width:27px}
+ .scenarios button[data-slot=button]{padding-inline:3px}
+ .scenarios .sim{display:none}
+ .routeMap button.seat{padding-inline:7px;gap:7px}
+}
+@media(max-width:720px),(pointer:coarse){
+ .panel .actions button[data-slot=button],.dialogBox .end button[data-slot=button],.flowPlayer button[data-slot=button]{min-height:44px}
+ .flowBox .subhead .tool{width:36px;height:36px}
+}
+@media(max-width:345px){.scenarios button[data-slot=button]{padding-inline:2px}.scenarios .tool[data-slot=button]{width:24px}}
+@media(max-height:730px){.demoFlow .cables{height:28px}.demoFlow .join{height:35px}.demoFlow .seat{height:50px}.demoFlow .steps{margin-block:5px}.flowPlayer{margin-bottom:9px}}
+@media(prefers-reduced-motion:reduce){.comet{display:none}}
+@media(forced-colors:active){.comet{display:none}.cables .line{stroke:CanvasText}.orbit.moving:after{border:2px solid Highlight;mask:none;animation:none}}

@@ -1,3 +1,4 @@
+import { channelActivitySchema, type ChannelActivity } from '@yss/protocol/contracts/bot-channel-activity.js'
 import { apiRequest } from './workbench'
 import { channelMatterSchema, type ChannelMatter, type MatterCommand } from '../../../workbench-node/src/protocol/contracts/bot-matter'
 
@@ -6,6 +7,7 @@ export type { ChannelMatter, MatterAction, MatterCommand, MatterCheck, MatterEvi
 export interface MatterProject { effective?: boolean; assistantId: string; projectId: string; projectName: string; checkout: string; canWrite: boolean }
 
 export interface MatterList {
+  activity?: ChannelActivity[]
   projectsByAssistant?: MatterProject[]
   matters: ChannelMatter[]
   permissions: { canCoordinate: boolean; canManage: boolean }
@@ -13,6 +15,9 @@ export interface MatterList {
 }
 
 const path = (conversationId: string) => '/api/bots/conversations/' + encodeURIComponent(conversationId) + '/matters'
+// An invalid optional projection must not block emergency actions on a valid matter.
+const activitySchema = channelActivitySchema.array().optional().catch([])
+export class InvalidMatterSnapshot extends Error {}
 
 export type MatterHome = NonNullable<ChannelMatter['home']>
 export type ProjectDecision = { action: 'selectHome'; homeId: string; mapDigest: string; projectIds: string[]; checkouts: string[] }
@@ -45,12 +50,17 @@ export function verifyHomeProject(conversationId:string, body:HomeCheckRequest) 
     { body, trackIntent:false, retryUncertain:false })
 }
 
-export async function listBotMatters(id: string, signal?: AbortSignal, requestId?: string) {
+export async function listBotMatters(id: string, signal?: AbortSignal, requestId?: string, activity?: 'only' | 'include') {
   const url = id ? path(id) : '/api/bots/matters'
-  const snapshot = await apiRequest<MatterList>(url + (requestId ? '?' + new URLSearchParams({ requestId }) : ''), { signal })
-  if (!Array.isArray(snapshot.matters) || snapshot.matters.some(item => !channelMatterSchema.safeParse(item).success
-    || (id && item.conversationId !== id))) throw new Error('事项记录不完整，请重新读取。')
-  return snapshot
+  const params = new URLSearchParams()
+  if (activity) params.set('activity', activity)
+  if (requestId) params.set('requestId', requestId)
+  const snapshot = await apiRequest<MatterList>(url + (params.size ? '?' + params : ''), { signal })
+  if (typeof snapshot?.permissions?.canManage !== 'boolean' || typeof snapshot.permissions.canCoordinate !== 'boolean' ||
+    (snapshot.permissions.canManage && !snapshot.permissions.canCoordinate) ||
+    !Array.isArray(snapshot.matters) || snapshot.matters.some(item => !channelMatterSchema.safeParse(item).success
+    || (id && item.conversationId !== id))) throw new InvalidMatterSnapshot('事项记录不完整，请重新读取。')
+  return { ...snapshot, activity: activitySchema.parse(snapshot.activity) }
 }
 
 export async function submitBotMatter(id: string, command: MatterCommand) {

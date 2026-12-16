@@ -74,3 +74,10 @@ body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="dialog-ove
   }
 }
 body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="sheet-content"],[data-slot="popover-content"],[data-slot="dropdown-menu-content"],[data-slot="select-content"])[data-state=open]::before { animation: none !important; content: none; }
+.bot-catalog .catalog-role { max-width: 40%; color: var(--muted-foreground, var(--ap-dim,#65748c)); font-size: 11px; font-weight: 400; }
+.bot-catalog .catalog-line:has(.counts) strong { flex: 0 1 auto; }
+.bot-catalog .catalog-line:has(.counts) { min-width: 0; }
+@container bot-catalog (width < 280px) {
+  .bot-catalog .catalog-role, .bot-catalog .catalog-line:has(.counts) time { display: none; }
+  .bot-catalog .catalog-line:has(.counts) { padding-right: 23px; }
+}

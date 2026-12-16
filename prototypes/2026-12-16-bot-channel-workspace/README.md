@@ -1,6 +1,8 @@
 # YSS Bot 频道工作区交互原型
 
-用 Chrome 打开 [dist/index.html](dist/index.html)。[体验步骤](../../docs/spec/2026-12-16-bot-channel-workspace/2026-12-16-bot-channel-workspace-interaction.md)包含场景与模拟边界。默认 #signoff，另支持 #approval、#running、#blocked。仅在内存演练，刷新清空。复制回复会调用本机剪贴板。
+用 Chrome 打开 [dist/index.html](dist/index.html)。[体验步骤](../../docs/spec/2026-12-16-bot-channel-workspace/2026-12-16-bot-channel-workspace-interaction.md)包含场景与模拟边界。默认 #signoff，另支持 [#handoff](dist/index.html#handoff)、#approval、#running、#blocked。仅在内存演练，刷新清空。复制回复会调用本机剪贴板。
+
+点击顶部“接力”，在进度页播放五个模拟状态，或直接选“待批”“回执”“复验”。点本事项成员定位分工，点图或列表中的节点查看申请、任务和回执。右侧分工区由 [HandoffGraph.vue](src/HandoffGraph.vue) 和 [handoff.css](src/handoff.css) 表达。播放模拟预设的外部事件，实际不产生写入、授权或签收。
 
 使用 Node 26.15.0、pnpm 10.32.1 进行本次构建。安装与运行均在当前目录执行。
 

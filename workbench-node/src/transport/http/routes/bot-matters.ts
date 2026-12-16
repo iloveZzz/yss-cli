@@ -1,3 +1,4 @@
+import { channelActivity } from '../../../protocol/contracts/bot-channel-activity.js'
 import { requiredRecipients } from '../../../contexts/bot-cognition/index.js'
 import type { Express, Request } from 'express'
 import { z } from 'zod'
@@ -74,7 +75,8 @@ export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
       if (ctx.health.snapshot().status !== 'stalled') runtime.reconcile(id)
     }
     const pid = access.allowedProjectIds
-    const visible = runtime.service.list(id).filter(m => {
+    const onlyActivity = !id && req.query.activity === 'only'
+    const visible = onlyActivity ? [] : runtime.service.list(id).filter(m => {
       if (!id && ['completed', 'terminated'].includes(m.status)) return false
       if (access.delegatedBy && !pid?.has(m.projectId)) return false
       if (!pid) return true
@@ -83,8 +85,12 @@ export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
     })
     const receipt = id && req.query.requestId && permissions.canCoordinate
       ? runtime.receipt(id, identifier.parse(req.query.requestId)) : undefined
+    const activity = permissions.canCoordinate && !pid && !access.delegatedBy && (onlyActivity || req.query.activity === 'include')
+      ? id || onlyActivity ? runtime.service.activity(permissions.canManage) : channelActivity(visible, permissions.canManage)
+      : undefined
     const projectsByAssistant = id && permissions.canManage ? await runtime.projects(id) : []
     return {
+      ...(activity ? { activity } : {}),
       permissions, matters: visible.map(m => project(m, auth)), projectsByAssistant, ...(receipt ? { receipt } : {}),
     }
   }))

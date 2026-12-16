@@ -43,12 +43,14 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
       "
     >
       <slot name="header" />
-      <SelectViewport
-        v-scroll-edges
-        data-slot="select-viewport"
-        :class="cn('scroll-fade-y min-h-0 flex-1 overflow-y-auto p-1.5', position === 'popper' && 'w-full scroll-my-1')"
-      >
-        <slot />
+      <SelectViewport as-child>
+        <div
+          v-scroll-edges
+          data-slot="select-viewport"
+          :class="cn('scroll-fade-y min-h-0 flex-1 overflow-y-auto p-1.5', position === 'popper' && 'w-full scroll-my-1')"
+        >
+          <slot />
+        </div>
       </SelectViewport>
       <slot name="footer" />
     </SelectContent>
