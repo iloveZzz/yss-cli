@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { RunChoices } from '@yss/protocol/contracts/bot-run-inheritance'
 import { layoutRect } from '@/lib/layout-geometry'
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import { writeRestriction } from '../../../../workbench-node/src/protocol/contracts/bot-matter-control'
@@ -709,7 +710,7 @@ const piNotReadyKind = computed(() =>
 )
 const scopeConfiguration = shallowRef<BotConfiguration>()
 const scopeConfigBusy = shallowRef(false)
-const scopeAssistantRefreshing = shallowRef(false)
+const scopeRecipient = shallowRef<{ id: string; version: number; optionsRevision: number }>()
 const scopeConfigError = shallowRef('')
 const scopeVersion = shallowRef<number>()
 let scopeTrigger: HTMLElement | undefined
@@ -1848,26 +1849,6 @@ async function refreshConfiguration() {
   configurationRevision.value++
   if (selected.value) await state.open(selected.value)
 }
-async function refreshScopeAssistantSetting(section: 'projectBinding' | 'permission') {
-  const previous = conv.value
-  if (section !== 'permission' || !previous?.grant || previous.version !== scopeVersion.value) {
-    await refreshConfiguration()
-    return
-  }
-  scopeAssistantRefreshing.value = true
-  try {
-    await refreshConfiguration()
-    const latest = conv.value
-    // A permissions update can revoke an old one-time grant and bump the conversation revision.
-    if (scopeOpen.value && latest?.id === previous.id && !errors[previous.id] &&
-      scopeVersion.value === previous.version && latest.version === previous.version + 1 && !latest.grant &&
-      JSON.stringify({ ...latest, version: previous.version, grant: previous.grant, draft: previous.draft }) === JSON.stringify(previous)) {
-      scopeVersion.value = latest.version
-    }
-  } finally {
-    scopeAssistantRefreshing.value = false
-  }
-}
 async function openSource(conversation: string, round?: string | null) {
   if (!wideSettings.value) settingsOpen.value = false
   await state.choose(conversation)
@@ -2031,6 +2012,8 @@ function showScope(event: MouseEvent, focusModel = false) {
     ...effectiveSessionGui.value,
     allowedNativeApps: effectiveSessionGui.value.allowedNativeApps.map(app => ({ ...app })),
   }
+  const plan = current.inheritance
+  scopeRecipient.value = plan ? { id: current.ownerId, version: plan.assistantVersion, optionsRevision: plan.optionsRevision } : undefined
   scopeVersion.value = current.version
   scopeError.value = ''
   errors[current.id] = ''
@@ -2077,30 +2060,38 @@ async function recheckScope() {
   const id = selected.value
   await state.open(id)
   if (selected.value !== id || !conv.value || errors[id]) return
+  const plan = conv.value.inheritance
+  if (plan && (plan.assistantVersion !== scopeRecipient.value?.version ||
+      plan.optionsRevision !== scopeRecipient.value?.optionsRevision || conv.value.version !== scopeVersion.value)) {
+    scopeError.value = '话题或助手设置已变化，请关闭并重新打开运行设置。'
+    return
+  }
   scopeVersion.value = conv.value.version
   scopeRefresh.value++
 }
-async function saveScope() {
+async function saveScope(choices: RunChoices, confirmSwitch: boolean) {
   const projectId = scopeProject.value || null
   const checkoutIdentity = projectId && stagedScope.value?.projectId === projectId ? stagedScope.value.identity : null
   if (!conv.value || !canChange.value) return
   if (projectId) {
-    if (!checkoutIdentity || checkBusy.value || scopeConfigBusy.value || scopeAssistantRefreshing.value ||
+    if (!checkoutIdentity || checkBusy.value || scopeConfigBusy.value ||
       (recipient.value && (!scopeConfiguration.value || scopeConfigError.value))) return
   } else if (channelOwner.value) return
   const original = conv.value
   const draftRuntime = scopeRuntime.value
-  const canUpdateRuntime = Boolean(draftRuntime && !inheritedOpenCodeScope.value && (!view.value?.rounds.length || (original.runtime?.host === 'pi' && !original.runtime.model)))
+  const canUpdateRuntime = Boolean(draftRuntime && (original.inheritance || (!inheritedOpenCodeScope.value && (!view.value?.rounds.length || (original.runtime?.host === 'pi' && !original.runtime.model)))))
   if (canUpdateRuntime && draftRuntime && draftRuntime.host !== 'dsh' && !draftRuntime.model) return
   const saved = await state.changeConversation({
     action: 'setRunSettings',
     version: scopeVersion.value,
-    ...(recipient.value && scopeConfiguration.value && (draftRuntime?.host ?? runtime.value?.host) === 'opencode'
+    ...(scopeRecipient.value && !dshWorkbenchView.value
+      ? { expectedRecipient: scopeRecipient.value, choices, confirmSwitch }
+      : recipient.value && scopeConfiguration.value && (draftRuntime?.host ?? runtime.value?.host) === 'opencode'
       ? { expectedRecipient: { id: recipient.value.id, version: recipient.value.version, optionsRevision: scopeConfiguration.value.options.revision } }
       : {}),
     projectId,
     checkout: checkoutIdentity,
-    permission: projectId ? scopePermission.value : null,
+    permission: projectId || original.inheritance ? scopePermission.value : null,
     sandboxMode: scopeSandboxMode.value,
     ...(JSON.stringify(effectiveSessionGui.value) !== JSON.stringify(scopeGuiControl.value)
       ? { guiControl: scopeGuiControl.value }
@@ -2203,7 +2194,7 @@ async function downgradeConversationGuiToG0() {
     version: current.version,
     projectId: current.checkout?.projectId ?? null,
     checkout: current.checkout?.identity ?? null,
-    permission: current.checkout?.projectId ? (current.permission ?? 'readOnly') : null,
+    permission: current.permission ?? null,
     sandboxMode: current.sandboxMode ?? 'off',
     guiControl: nextGui,
   })
@@ -3762,11 +3753,16 @@ const pageActionsInToolbar = useDshPageActions(() => {
             {{ coordinatorUnsupported ? '当前主持的运行时不支持协调，请更换。' : '请核对点名成员或主持。原草稿已保留。' }}
             <Button v-if="!dshReadOnlyView" size="sm" variant="outline" @click="showChannelSettings">频道设置</Button>
           </p>
-          <div v-if="needsProject && !isInvalidatedSession && !dshReadOnlyView" class="bot-notice" role="status">
-            <span v-if="view.rounds.length">当前话题没有可用项目。请新建话题并绑定项目后发送。原历史和草稿已保留。</span>
+          <div v-if="conv.inheritance?.pending.length && !isInvalidatedSession && !active" class="bot-notice" role="status">
+            <span>本话题与助手设置有差异，请在发送前核对。</span>
+            <Button type="button" size="sm" variant="outline" :disabled="!canChange" @click="showScope">核对运行设置</Button>
+          </div>
+          <div v-else-if="needsProject && !isInvalidatedSession && !dshReadOnlyView" class="bot-notice" role="status">
+            <span v-if="conv.inheritance">请重新选择可用项目，或切换为独立范围。</span>
+            <span v-else-if="view.rounds.length">当前话题没有可用项目。请新建话题并绑定项目后发送。原历史和草稿已保留。</span>
             <span v-else-if="!catalog?.projects.length">请先在项目页面登记项目，再绑定并发送任务。</span>
             <span v-else>发送前请绑定项目。</span>
-            <Button v-if="view.rounds.length" type="button" size="sm" variant="ghost" :disabled="!canChange || !!active"
+            <Button v-if="view.rounds.length && !conv.inheritance" type="button" size="sm" variant="ghost" :disabled="!canChange || !!active"
               @click="openFreshConversationForOwner">新建话题</Button>
             <Button v-else-if="!catalog?.projects.length" type="button" size="sm" variant="ghost"
               @click="openReminderSource('/projects')">前往项目</Button>
@@ -4423,7 +4419,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     :recipient="recipient"
     :channel-owner="channelOwner"
     :effective-configuration="scopeConfiguration"
-    :configuration-busy="scopeConfigBusy || scopeAssistantRefreshing"
+    :configuration-busy="scopeConfigBusy"
     :configuration-error="scopeConfigError"
     :home-workspace="homeWorkspace?.homeCount ? homeWorkspace : null"
     :home-error="homeWorkspaceError"
@@ -4433,7 +4429,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
     :initial-details-open="scopeFocusModel"
     :runtime-reason="availability?.available === false ? (availability.message ?? '宿主暂不可用。') : ''"
     @save-scope="saveScope"
-    @assistant-setting-changed="refreshScopeAssistantSetting"
     @recheck="recheckScope"
     @return-focus="closeScopeFocus"
   />

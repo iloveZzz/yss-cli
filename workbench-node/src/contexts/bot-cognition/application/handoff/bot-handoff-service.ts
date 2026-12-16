@@ -100,15 +100,17 @@ export class BotHandoffService {
 
   getLatestForConversation(conversationId: string): StoredHandoffDraft | null {
     const cid = opaqueId.parse(conversationId)
-    const latest = this.allDrafts().find(d => d.targetKind === 'conversation' && d.sourceConversationId === cid)
+    const since = String(this.directoryRepo.find('botConversation', cid)?.contextStart ?? '')
+    const latest = this.allDrafts().find(d => d.targetKind === 'conversation' && d.sourceConversationId === cid && d.createdAt >= since)
     return latest && latest.status !== 'discarded' && latest.status !== 'failed' ? latest : null
   }
 
   /** Latest confirmed (non-blocked) handoff summary for cold recovery fallback (FR-03.3). */
   getLatestConfirmedForConversation(conversationId: string): StoredHandoffDraft | null {
     if (this.contextSync.isConversationInvalidated(conversationId)) return null
+    const since = String(this.directoryRepo.find('botConversation', conversationId)?.contextStart ?? '')
     return this.allDrafts().find(
-      d => d.targetKind === 'conversation' && d.sourceConversationId === conversationId && d.status === 'confirmed',
+      d => d.targetKind === 'conversation' && d.sourceConversationId === conversationId && d.createdAt >= since && d.status === 'confirmed',
     ) ?? null
   }
 
@@ -259,7 +261,7 @@ export class BotHandoffService {
       return [item]
     })
     if (items.some(r => r.missingReceipt)) throw new WorkbenchError('CONFLICT', '原操作结果尚未核实，请先回到原请求核对写入回执。', 409)
-    const inherited = matterId === null ? String(conv.handoffSummary ?? '') : ''
+    const inherited = !conv.contextStart && matterId === null ? String(conv.handoffSummary ?? '') : ''
     return { ...packHistory(items, inherited, matterId), items, roundCount: rounds.length, sourceDigest: historyDigest(rounds) }
   }
 

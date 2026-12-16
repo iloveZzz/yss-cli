@@ -1209,6 +1209,7 @@ export class BotConversationalSetupService {
         const rt = op.runtime
         if (!rt) throw new WorkbenchError('INVALID_INPUT', '新助手缺少 Agent 设置，请重新生成提案。', 400)
         const conv = freshConversation(aid, '新话题', rt)
+        conv.runOverrides = []
         if (op.projectBindingId) {
           conv.checkout = checkouts.get(op.projectBindingId) ?? null
           if (!conv.checkout) conv.unavailableProject = unavailable.get(op.projectBindingId)

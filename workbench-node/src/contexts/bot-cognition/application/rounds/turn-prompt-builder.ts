@@ -211,14 +211,14 @@ export function assembleTurnPromptAndSession(
     if (own?.renderedMarkdown && !own.coverage?.matterId && own.sourceDigest) {
       cutoff = own.sourceRoundCount
       handoffSummaryBlock = formatConfirmedHandoffForPrompt(own.renderedMarkdown, String(conv.title ?? '当前话题'))
-    } else if (typeof conv.handoffSummary === 'string' && conv.handoffSummary.trim()) {
+    } else if (!conv.contextStart && typeof conv.handoffSummary === 'string' && conv.handoffSummary.trim()) {
       inherited = true
       const sourceExists = typeof handoffSourceObj?.conversationId === 'string' && ctx.directoryRepo.find('botConversation', handoffSourceObj.conversationId)
       handoffSummaryBlock = formatConfirmedHandoffForPrompt(
         conv.handoffSummary,
         sourceExists ? String(handoffSourceObj?.sourceTitle ?? '原话题') : '原交接话题已删除',
       )
-    } else if (Array.isArray(conv.branchHistory) && conv.branchHistory.length > 0) {
+    } else if (!conv.contextStart && Array.isArray(conv.branchHistory) && conv.branchHistory.length > 0) {
       const rawTurns = (conv.branchHistory as ModelRow[]).filter(item => item && typeof item === 'object')
       const MAX_BRANCH_PROMPT_CHARS = 24_000
       const formattedTurns: string[] = []
@@ -312,8 +312,9 @@ export function assembleTurnPromptAndSession(
     }
   }
 
+  const contextStart = String(conv.contextStart ?? '')
   const dismissReceipts = ctx.conversationalSetup
-    ? ctx.conversationalSetup.listReceiptsForConversation(convId).slice(-5)
+    ? ctx.conversationalSetup.listReceiptsForConversation(convId).filter(r => !contextStart || r.createdAt >= contextStart).slice(-5)
     : []
   const shapingGuidance = isFirstRunShaping
     ? [
@@ -415,7 +416,7 @@ export function assembleTurnPromptAndSession(
   // Never import the branch's submit rights, assistant recommendations or prototype inputs.
   const canInteract = !!ctx.structuredInputs && !isDelegationRun && !input.expert
   const decisions = canInteract ? ctx.structuredInputs!.listForConversation(convId)
-    .filter(c => c.interaction && c.status === 'answered' && c.matterId === input.matterId) : []
+    .filter(c => (!contextStart || c.createdAt >= contextStart) && c.interaction && c.status === 'answered' && c.matterId === input.matterId) : []
   const replaced = new Set(decisions.map(c => c.revises).filter(Boolean))
   const recent: string[] = []
   let room = 12000

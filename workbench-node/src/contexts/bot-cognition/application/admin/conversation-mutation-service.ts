@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { BotHomeWorkspaceRepository } from '../../infrastructure/home-workspace-repository.js'
+import { BOT_SESSION_KIND } from '../bot-context-sync.js'
+import { BOT_HOME_SELECTION_KIND, BotHomeWorkspaceRepository } from '../../infrastructure/home-workspace-repository.js'
 import { BotCanvasSnapshotRepository } from '../../infrastructure/canvas-snapshot-repository.js'
 import { BOT_QUEUED_NOTE_KIND } from '../../infrastructure/bot-queued-notes.js'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
@@ -14,6 +15,7 @@ import {
 import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
 import { maxPermissionForBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { terminalJobStatus } from '../../../../kernel/storage/history.js'
+import { applyDefaults, childOverrides, different, hasContext, projectOf, resolveOverrides, runInheritance, targetOf } from './run-inheritance.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
 import {
@@ -114,6 +116,8 @@ export class ConversationMutationService {
         return this.setRuntime(body, catalog)
       case 'setCheckout':
         return this.setCheckout(body, catalog)
+      case 'syncRunSettings':
+        return this.syncRunSettings(body, catalog)
       case 'setRunSettings':
         return this.setRunSettings(body, catalog)
       case 'grantEdit':
@@ -179,20 +183,20 @@ export class ConversationMutationService {
     if (assistant.archived === true) {
       throw new WorkbenchError('CONFLICT', '请先恢复已归档助手后再分支话题。', 409)
     }
-    const sourceSession = this.ctx.directoryRepo.find('botConversationSession', id)
+    const sourceSession = this.ctx.directoryRepo.find(BOT_SESSION_KIND, id)
     if (sourceSession?.invalidatedNeedsFresh === true) {
       throw new WorkbenchError('FORBIDDEN', '当前话题上下文已失效，无法从中分支，请新建干净话题继续。', 403)
     }
     const rounds = this.ctx.bots.conversation(id).rounds
       .filter(row => {
         const status = String(row.status ?? '')
-        return status !== 'queued' && status !== 'draft'
+        return status !== 'queued' && status !== 'draft' && (row.bot as ModelRow)?.contextStart === conv.contextStart
       })
     const targetIndex = rounds.findIndex(row => String(row.id) === roundId)
     if (targetIndex < 0) {
       throw new WorkbenchError('NOT_FOUND', '指定的分支轮次不存在于当前话题中。', 404)
     }
-    const priorBranchHistory = Array.isArray(conv.branchHistory)
+    const priorBranchHistory = !conv.contextStart && Array.isArray(conv.branchHistory)
       ? (conv.branchHistory as ModelRow[]).filter(item => item && typeof item === 'object')
       : []
     const assistantSettings = (assistant.settings ?? {}) as Record<string, unknown>
@@ -239,6 +243,7 @@ export class ConversationMutationService {
     if (conv.unavailableProject && typeof conv.unavailableProject === 'object') {
       nextConv.unavailableProject = structuredClone(conv.unavailableProject)
     }
+    nextConv.runOverrides = childOverrides(conv, nextConv, assistantOpts)
     nextConv.titleSource = 'branch'
     nextConv.branchSource = {
       conversationId: id,
@@ -301,11 +306,17 @@ export class ConversationMutationService {
     const repairingUnsetModel = runtimeRegistry.requiresExplicitModel(currentRuntime?.host)
       && !currentRuntime?.model
       && currentRuntime?.host === runtime.host
+    if (catalog.assistants.some(a => a.id === conv.ownerId) && !conv.delegationIsolated &&
+        (hasContext(conv, rounds.length) || !Array.isArray(conv.runOverrides))) {
+      throw new WorkbenchError('CONFLICT', '请在运行设置中核对宿主和模型。', 409)
+    }
     if (inheritedOpenCodeScope(conv, runtime.host) || (rounds.length > 0 && !repairingUnsetModel) || conv.runtime == null) {
       throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
     }
     this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, id, {
       ...conv,
+      runOverrides: [...new Set([...(Array.isArray(conv.runOverrides) ? conv.runOverrides : []), 'runtime',
+        ...(runtime.thinkingLevel !== (conv.runtime as ModelRow)?.thinkingLevel ? ['thinkingLevel'] : [])])],
       runtime,
       grant: null,
       version: currentVersion + 1,
@@ -323,6 +334,10 @@ export class ConversationMutationService {
     }
     const requestedProjectId = typeof body.projectId === 'string' && body.projectId.trim() ? body.projectId.trim() : null
     this.assertCheckoutChange(conv, catalog, id, requestedProjectId)
+    if (catalog.assistants.some(a => a.id === conv.ownerId) && !conv.delegationIsolated &&
+        (!Array.isArray(conv.runOverrides) || (hasContext(conv, 0) && projectOf(conv) !== requestedProjectId))) {
+      throw new WorkbenchError('CONFLICT', '请在运行设置中核对项目。', 409)
+    }
     const checkout = requestedProjectId ? await this.config.checkout(requestedProjectId) : null
     if (checkout && typeof body.checkout === 'string' && checkout.digest !== body.checkout) {
       throw new WorkbenchError('CONFLICT', '工程检出已变化，请重新核对。', 409)
@@ -334,12 +349,80 @@ export class ConversationMutationService {
     this.assertCheckoutChange(latest, loadBotCatalog(this.ctx.directoryRepo), id, requestedProjectId)
     this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, id, {
       ...latest,
+      runOverrides: [...new Set([...(Array.isArray(latest.runOverrides) ? latest.runOverrides : []), 'project'])],
       checkout,
       unavailableProject: null,
       grant: null,
       version: currentVersion + 1,
     })
     return this.ctx.bots.conversation(id)
+  }
+
+  private hasQueue(id: string) {
+    return this.ctx.directoryRepo.list(BOT_QUEUED_NOTE_KIND).some(note =>
+      note.targetKind === 'conversation' && note.targetId === id &&
+      ['queued', 'readyToSend', 'unconsumed_retained'].includes(String(note.status)))
+  }
+
+  // Materialise only unambiguous inherited values. GETs never change a conversation.
+  private async syncRunSettings(body: Record<string, unknown>, catalog: StoredCatalog) {
+    const { id, version } = z.object({ id: opaqueId, version: z.int().nonnegative() }).parse(body)
+    const current = this.ctx.directoryRepo.findForWrite(BOT_CONVERSATION_KIND, id)
+    const owner = catalog.assistants.find(a => a.id === current?.ownerId)
+    if (!current || !owner || current.delegationIsolated || current.archived || owner.archived || Number(current.version ?? 0) !== version)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '话题已变化，请刷新运行设置。', 409)
+    const rounds = this.assertEditableConversation(current, catalog, id)
+    const options = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(owner.id)))
+    const plan = runInheritance(current, owner, options, rounds.length)
+    if (!plan.needsSync) return this.ctx.bots.conversation(id)
+    const patch: ModelRow = {
+      ...applyDefaults(current, { ...plan, overrides: [...plan.overrides, ...plan.pending] }),
+      runOverrides: plan.overrides,
+    }
+    const projectId = plan.defaults.project
+    if (plan.automatic.includes('project')) {
+      patch.checkout = null
+      patch.unavailableProject = null
+      if (projectId) {
+        try { patch.checkout = await this.config.checkout(projectId) }
+        catch (error) {
+          patch.unavailableProject = { id: projectId, name: projectId,
+            reason: error instanceof WorkbenchError ? error.message : '绑定项目无法核对。' }
+        }
+      }
+    }
+    const live = this.ctx.directoryRepo.findForWrite(BOT_CONVERSATION_KIND, id)
+    const latest = loadBotCatalog(this.ctx.directoryRepo)
+    const bot = latest.assistants.find(a => a.id === owner.id)
+    if (!live || Number(live.version ?? 0) !== version || !bot || bot.version !== owner.version ||
+        (plan.legacy && (live.draft as ModelRow)?.version !== (current.draft as ModelRow)?.version) ||
+        parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(owner.id))).revision !== options.revision ||
+        this.assertEditableConversation(live, latest, id).length !== rounds.length)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '助手或话题已变化，请刷新运行设置。', 409)
+    if (plan.automatic.length && (this.hasQueue(id) || this.ctx.delegationGuard?.hasOpenMatters?.(id)))
+      throw new WorkbenchError('CONFLICT', '请先处理排队消息或协作事项，再同步运行设置。', 409)
+    this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, id, { ...live, ...patch, grant: null, version: version + 1 })
+    return this.ctx.bots.conversation(id)
+  }
+
+  private switchContext(id: string, next: ModelRow) {
+    const view = this.ctx.bots.conversation(id).conversation
+    const draft = view.draft as ModelRow
+    if (this.ctx.directoryRepo.find(BOT_SESSION_KIND, id)?.invalidatedNeedsFresh)
+      throw new WorkbenchError('FORBIDDEN', '原话题已因敏感配置失效，请新建话题。', 403)
+    if (this.hasQueue(id) || this.ctx.delegationGuard?.hasOpenMatters?.(id) ||
+        this.ctx.delegationGuard?.hasBlockingForConversation(id) ||
+        (view.handoffDraft as ModelRow)?.status === 'handoffDrafting')
+      throw new WorkbenchError('CONFLICT', '请先处理排队消息、交接或协作事项，再切换上下文。', 409)
+    if (draft.reference || [draft.images, draft.composerReferences].some(a => Array.isArray(a) && a.length))
+      throw new WorkbenchError('CONFLICT', '切换上下文前请先移除草稿里的附件和引用，文字会保留。', 409)
+    // Keep job history visible. New turns carry a distinct boundary even when switching back to A.
+    const now = new Date().toISOString()
+    this.ctx.store.commitEffects({ records: [
+      { kind: BOT_CONVERSATION_KIND, id, payload: { ...next, contextStart: now } },
+      { kind: BOT_SESSION_KIND, id, payload: null },
+      { kind: BOT_HOME_SELECTION_KIND, id, payload: null },
+    ] })
   }
 
   private async setRunSettings(body: Record<string, unknown>, catalog: StoredCatalog): Promise<Record<string, unknown>> {
@@ -353,7 +436,13 @@ export class ConversationMutationService {
       return current
     }
     const conv = readCurrent()
-    const rounds = this.assertCheckoutChange(conv, catalog, change.id, change.projectId)
+    const personal = !conv.delegationIsolated && catalog.assistants.some(a => a.id === conv.ownerId)
+    if (personal && change.expectedRecipient && change.expectedRecipient.id !== conv.ownerId)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '所属助手已变化，请刷新运行设置。', 409)
+    const confirmed = Boolean(personal && change.confirmSwitch && change.expectedRecipient)
+    const sameTarget = personal && !different(targetOf(conv.runtime), targetOf(change.runtime))
+    const rounds = confirmed ? this.assertEditableConversation(conv, catalog, change.id)
+      : this.assertCheckoutChange(conv, catalog, change.id, change.projectId)
     const runtimeRegistry = getDefaultAgentRuntimeRegistry()
     if (change.runtime) {
       if (runtimeRegistry.requiresExplicitModel(change.runtime.host) && !change.runtime.model) {
@@ -364,19 +453,14 @@ export class ConversationMutationService {
       const repairingUnsetModel = runtimeRegistry.requiresExplicitModel(currentRuntime?.host)
         && !currentRuntime?.model
         && currentRuntime?.host === change.runtime.host
-      if (inheritedOpenCodeScope(conv, change.runtime.host) || (rounds.length && !repairingUnsetModel) || conv.runtime == null) {
+      if (!confirmed && !sameTarget && (inheritedOpenCodeScope(conv, change.runtime.host) || (rounds.length && !repairingUnsetModel) || conv.runtime == null)) {
         throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
       }
     }
     const currentSandboxMode = conv.sandboxMode === 'required' ? 'required' : 'off'
     const sandboxChanged = change.sandboxMode !== undefined && change.sandboxMode !== currentSandboxMode
     if (sandboxChanged) {
-      const hasQueuedOrPaused = this.ctx.directoryRepo.list(BOT_QUEUED_NOTE_KIND).some(
-        note => note.targetKind === 'conversation'
-          && note.targetId === change.id
-          && (note.status === 'queued' || note.status === 'readyToSend' || note.status === 'unconsumed_retained'),
-      )
-      if (hasQueuedOrPaused) {
+      if (this.hasQueue(change.id)) {
         throw new WorkbenchError('CONFLICT', '存在排队中或暂停待核对的队列项，暂不能修改安全沙箱设置。', 409)
       }
       if (change.sandboxMode === 'required') {
@@ -400,13 +484,14 @@ export class ConversationMutationService {
     }
     const latest = readCurrent()
     const latestCatalog = loadBotCatalog(this.ctx.directoryRepo)
-    const latestRounds = this.assertCheckoutChange(latest, latestCatalog, change.id, change.projectId)
+    const latestRounds = confirmed ? this.assertEditableConversation(latest, latestCatalog, change.id)
+      : this.assertCheckoutChange(latest, latestCatalog, change.id, change.projectId)
     if (change.runtime) {
       const latestRuntime = (latest.runtime && typeof latest.runtime === 'object' ? latest.runtime : null) as { host?: unknown; model?: unknown } | null
       const repairingLatestModel = runtimeRegistry.requiresExplicitModel(latestRuntime?.host)
         && !latestRuntime?.model
         && latestRuntime?.host === change.runtime.host
-      if (latestRounds.length && !repairingLatestModel) {
+      if (!confirmed && !sameTarget && latestRounds.length && !repairingLatestModel) {
         throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
       }
     }
@@ -421,18 +506,15 @@ export class ConversationMutationService {
         throw new WorkbenchError('CONCURRENT_CHANGE', '接手人或助手配置已变化，请重新核对运行设置。', 409)
       }
       const ceiling = limitBotPermission(options.permission, maxPermissionForBotProfile(String((recipient.settings as ModelRow)?.profile)))
-      if (change.permission && limitBotPermission(change.permission, ceiling) !== change.permission) {
+      if (change.permission && (change.permission !== latest.permission || !personal ||
+          ((change.runtime ?? latest.runtime) as ModelRow)?.host === 'opencode') &&
+          limitBotPermission(change.permission, ceiling) !== change.permission) {
         throw new WorkbenchError('FORBIDDEN', '所选权限超过接手助手的权限上限。', 403)
       }
     }
     let nextGuiControl = latest.guiControl
     if (change.guiControl !== undefined) {
-      const hasQueuedOrPaused = this.ctx.directoryRepo.list(BOT_QUEUED_NOTE_KIND).some(
-        note => note.targetKind === 'conversation'
-          && note.targetId === change.id
-          && (note.status === 'queued' || note.status === 'readyToSend' || note.status === 'unconsumed_retained'),
-      )
-      if (hasQueuedOrPaused) {
+      if (this.hasQueue(change.id)) {
         throw new WorkbenchError('CONFLICT', '存在排队中或暂停待核对的队列项，已锁定会话 GUI 控制设置禁止修改。', 409)
       }
       const draft = (this.ctx.bots.conversation(change.id).conversation.draft ?? {}) as ModelRow
@@ -447,13 +529,36 @@ export class ConversationMutationService {
       }
       nextGuiControl = validatedGui.value
     }
-    this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, change.id, {
+    const next: ModelRow = {
       ...latest, checkout, unavailableProject: null, permission: change.permission,
       sandboxMode: change.sandboxMode ?? (latest.sandboxMode === 'required' ? 'required' : 'off'),
       runtime: change.runtime ?? latest.runtime,
       ...(nextGuiControl !== undefined ? { guiControl: nextGuiControl } : {}),
       grant: null, version: change.version + 1,
-    })
+    }
+    if (personal) {
+      const owner = this.resolveRecipient(latestCatalog, latest)
+      const options = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(owner.id)))
+      const plan = runInheritance(latest, owner, options, latestRounds.length)
+      if (plan.pending.some(k => !change.choices?.[k]) || (change.choices && !change.expectedRecipient))
+        throw new WorkbenchError('CONFLICT', '请逐项确认跟随助手或保留本话题设置。', 409)
+      const overrides = resolveOverrides(latest, next, options, plan, change.choices ?? {})
+      if (overrides.includes('permission') && next.permission == null) next.permission = latest.permission ?? options.permission
+      const patch = applyDefaults(next, { ...plan, overrides })
+      if ((!overrides.includes('project') && change.projectId !== plan.defaults.project) ||
+          different(targetOf(patch.runtime), targetOf(next.runtime)) ||
+          (patch.sandboxMode ?? 'off') !== next.sandboxMode)
+        throw new WorkbenchError('CONCURRENT_CHANGE', '助手默认设置有变化，请重新核对。', 409)
+      Object.assign(next, patch)
+      const switching = hasContext(latest, latestRounds.length) &&
+        (projectOf(latest) !== change.projectId || different(targetOf(latest.runtime), targetOf(next.runtime)))
+      if (switching) {
+        if (!confirmed) throw new WorkbenchError('CONFLICT', '请确认在本话题使用新上下文。', 409)
+        this.switchContext(change.id, next)
+        return this.ctx.bots.conversation(change.id)
+      }
+    }
+    this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, change.id, next)
     return this.ctx.bots.conversation(change.id)
   }
 

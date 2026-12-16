@@ -28,6 +28,7 @@ import {
   parseAssistantDelegationPolicy,
   type AssistantDelegationPolicy,
 } from '../../../../protocol/contracts/bot-delegation.js'
+import { runFields } from '../../../../protocol/contracts/bot-run-inheritance.js'
 import { botPermissions, type BotPermission } from '../../../../protocol/contracts/bot-access.js'
 import type { CliBundleProfilePort } from '../../domain/bundle-profiles-port.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../../protocol.js'
@@ -274,6 +275,8 @@ export const optionsChangeSchema = z.discriminatedUnion('action', [
 
 export const runSettingsChangeSchema = z.object({
   action: z.literal('setRunSettings'),
+  choices: z.partialRecord(z.enum(runFields), z.enum(['keep', 'follow'])).optional(),
+  confirmSwitch: z.boolean().optional(),
   expectedRecipient: z.object({
     id: identifier,
     version: z.int().nonnegative(),
@@ -364,6 +367,7 @@ export function freshAssistantConversation(assistant: ModelRow, options: StoredO
   const settings = (assistant.settings ?? {}) as ModelRow
   return {
     ...freshConversation(String(assistant.id), '新话题', settings.runtime),
+    runOverrides: [],
     sandboxMode: options.defaultSandbox ? 'required' : 'off',
     guiControl: deriveDefaultConversationGuiControlConfig(options.guiControl),
   }

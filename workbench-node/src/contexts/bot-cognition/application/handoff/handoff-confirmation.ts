@@ -1,3 +1,4 @@
+import { childOverrides } from '../admin/run-inheritance.js'
 import { computeHandoffGuiControlConfig } from '../../../execution-sandbox/index.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import { conversationGuiControlConfigSchema } from '../../../../protocol/contracts/gui-control.js'
@@ -76,6 +77,8 @@ export function prepareChild(
     version: 0,
     runtime: sourceConv.runtime ?? null,
     checkout: sourceConv.checkout ?? null,
+    permission: sourceConv.permission ?? null,
+    sandboxMode: sourceConv.sandboxMode ?? 'off',
     guiControl: inheritedGuiControl,
     draft: {
       version: 0,
@@ -102,5 +105,6 @@ export function prepareChild(
     handoffSections: mergedSections,
   }
 
+  newConv.runOverrides = childOverrides(sourceConv, newConv, targetOwnerOpts)
   return { newConv, reviewedAs, mergedSections, rendered } as const
 }

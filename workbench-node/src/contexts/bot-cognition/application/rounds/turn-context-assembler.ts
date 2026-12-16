@@ -59,6 +59,7 @@ export { readFullRoundAgentText } from './round-result-text.js'
 
 /** Older clients could change the target before the first round of a branch or handoff. */
 export function assertInheritedRecipient(ctx: RoundRuntimeContext, conv: ModelRow, runtime: ModelRow) {
+  if (conv.contextStart) return
   const sourceId = asObject(conv.branchSource ?? conv.handoffSource).conversationId
   if (typeof sourceId !== 'string') return
   const source = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, sourceId)

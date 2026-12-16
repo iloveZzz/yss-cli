@@ -398,7 +398,7 @@ async function save() {
         <Label class="text-xs font-medium">助手控制权限</Label>
         <HelpTip
           title="档位层级（G0 ⊂ G1 ⊂ G2 ⊂ G3）"
-          text="新会话自动使用这里的设置。已有会话可收窄权限，不能超过助手当前档位。"
+          text="所有话题按项跟随，只在本话题收窄的权限会保留。"
           label="查看助手控制权限说明"
         />
       </div>
@@ -428,7 +428,7 @@ async function save() {
           />
         </Label>
       </RadioGroup>
-      <p class="text-xs text-muted-foreground">新会话自动沿用以上档位和浏览器设置。</p>
+      <p class="text-xs text-muted-foreground">所有未单独设置的话题从下一轮沿用以上档位和浏览器设置，收紧权限立即生效。</p>
     </div>
 
     <details v-if="draft.maxLevel === 'G2' || draft.maxLevel === 'G3'" class="rounded-md border border-border px-3 py-2 text-xs">

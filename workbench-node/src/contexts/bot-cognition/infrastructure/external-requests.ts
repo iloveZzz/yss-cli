@@ -162,6 +162,7 @@ export class BotExternalRequests {
         const options = parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', String(live.assistant.id)))
         conversation = freshAssistantConversation(live.assistant, options)
         conversation.checkout = checkout
+        conversation.runOverrides = ['project']
         records.push({ kind: 'botConversation', id: String(conversation.id), payload: conversation },
           { kind: 'botCatalog', id: 'main', payload: { ...live.catalog, version: Number(live.catalog.version) + 1 } })
       }

@@ -1,3 +1,4 @@
+import { runInheritance } from './admin/run-inheritance.js'
 import { channelRuntimeCatalog } from './channel-membership.js'
 import { safeHistoryText } from './handoff/conversation-history.js'
 import { readFullRoundAgentText } from './rounds/round-result-text.js'
@@ -287,7 +288,7 @@ export class LocalBots {
         }
     const latest = this.memoryRepo.list(BOT_HANDOFF_DRAFT_KIND)
       .map(r => r as unknown as StoredHandoffDraft)
-      .filter(d => d.targetKind === 'conversation' && d.sourceConversationId === id)
+      .filter(d => d.targetKind === 'conversation' && d.sourceConversationId === id && String(d.createdAt ?? '') >= String(saved.contextStart ?? ''))
       .sort((a,b) => b.updatedAt.localeCompare(a.updatedAt))[0]
     const latestHandoff = latest && !contextSession.invalidatedNeedsFresh && latest.status !== 'discarded' && latest.status !== 'failed'
       ? latest : null
@@ -336,8 +337,18 @@ export class LocalBots {
 
     const isArchived = saved.archived === true || owner?.archived === true
     const isPinned = !isArchived && saved.pinned === true
+    const personal = !isArchived && target && target.id === saved.ownerId && !saved.delegationIsolated
+    const preferences = personal ? this.directoryRepo.find('botAssistantOptions', String(target.id)) : null
+    // A topic refresh needs only runtime defaults. Avoid cloning the assistant's memory and skill history.
+    const defaults = preferences && {
+      revision: preferences.revision, projectBinding: preferences.projectBinding, permission: preferences.permission,
+      defaultSandbox: preferences.defaultSandbox, guiControl: preferences.guiControl,
+    }
     const conversation: ModelRow & { archived: boolean, draft: ModelRow } = {
       ...saved,
+      ...(personal ? {
+        inheritance: runInheritance(saved, target, parseBotAssistantOptions(defaults), rounds.length),
+      } : {}),
       archived: isArchived,
       pinned: isPinned,
       pinnedAt: isPinned && typeof saved.pinnedAt === 'string' ? saved.pinnedAt : null,
@@ -441,8 +452,9 @@ export class LocalBots {
     if (sessRow?.invalidatedNeedsFresh === true && fields.reference) {
       throw new WorkbenchError('FORBIDDEN', '当前会话已触发类别 B 敏感失效，禁止引用失效前轮次或准备续办，请新建干净会话继续。', 403)
     }
-    if (fields.reference && !view.rounds.some(row => row.id === fields.reference?.roundId))
-      throw new WorkbenchError('INVALID_INPUT', '引用须来自当前 Bot 会话。')
+    if (fields.reference && !view.rounds.some(row =>
+      row.id === fields.reference?.roundId && object(row.bot).contextStart === conversation.contextStart))
+      throw new WorkbenchError('INVALID_INPUT', '只能引用本话题当前上下文中的轮次。')
     for (const id of [fields.matterId, fields.replyMatterId]) {
       if (id && this.directoryRepo.find('botChannelMatter', id)?.conversationId !== fields.id)
         throw new WorkbenchError('NOT_FOUND', '该事项不属于当前频道对话。', 404)

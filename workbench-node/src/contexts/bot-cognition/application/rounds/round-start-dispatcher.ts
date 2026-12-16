@@ -1,3 +1,4 @@
+import { applyDefaults, type RunInheritance } from '../admin/run-inheritance.js'
 import { reconcileLocalCommit } from './round-git.js'
 import { operationIntent } from './operation-intent.js'
 import { priorWrites } from './write-receipts.js'
@@ -91,6 +92,13 @@ export async function startRound(
         throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
       }
       const view = ctx.bots.conversation(convId)
+      const inheritance = view.conversation.inheritance as RunInheritance | undefined
+      if (inheritance?.pending.length || inheritance?.automatic.some(key =>
+        key === 'project' || key === 'runtime' || key === 'thinkingLevel' || fromQueuedNote || isMobileClient || externalRequest)) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变化，请先在本话题的运行设置中核对后发送。', 409)
+      }
+      // Capture unambiguous defaults for this turn even if the desktop has not been reopened.
+      if (inheritance?.needsSync) Object.assign(conv, applyDefaults(conv, inheritance))
       const rounds = view.rounds
       if (rounds.some(r => !terminalJobStatus(String(r.status ?? '')))) {
         throw new WorkbenchError('CONFLICT', '当前仍有未结束的执行轮次。', 409, { reason: 'conversationBusy' })
@@ -176,7 +184,7 @@ export async function startRound(
           target.host === expected.host && (target.thinkingLevel ?? null) === (expected.thinkingLevel ?? null) &&
           asObject(target.model).id === expected.model?.id &&
           asObject(target.model).provider === expected.model?.provider)
-        if (!current || !live || live.archived === true || !matches(parsed.expectedRuntime) ||
+        if (!current || (!channel && current.version !== assistant?.version) || !live || live.archived === true || !matches(parsed.expectedRuntime) ||
             !matches({ host, model: requestedModel, thinkingLevel }) ||
             (channel && (currentChannel?.version !== channel.version || !Array.isArray(settings.memberIds) || !settings.memberIds.includes(parsed.assistantId) ||
               (parsed.expectedDefaultId && (settings.defaultAssistantId !== parsed.expectedDefaultId || parsed.assistantId !== parsed.expectedDefaultId))))) {
@@ -192,6 +200,9 @@ export async function startRound(
       }
       const options = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, parsed.assistantId))
 
+      if (inheritance && options.revision !== inheritance.optionsRevision) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变化，请重新核对后发送。', 409)
+      }
       if (parsed.grantId) {
         throw new WorkbenchError('CONFLICT', '旧编辑授权已失效。请重新核对运行设置后发送。', 409)
       }
@@ -395,7 +406,7 @@ export async function startRound(
           const guidance = channel
             ? '请改 @ 具备视觉能力的频道成员、核对成员模型配置或移除全部图片后重发。'
             : rounds.length > 0
-              ? '本单聊首轮后已锁定模型，请移除全部图片继续本会话，或新建/交接至视觉模型会话。'
+              ? '请移除图片，或在运行设置里确认切换至支持视觉输入的模型。'
               : '请先切换至支持视觉输入的模型，或移除全部图片后重发。'
           throw new WorkbenchError(
             'MULTIMODAL_MODEL_UNSUPPORTED',
@@ -511,6 +522,7 @@ export async function startRound(
         projectId: checkoutSnapshot?.projectId ?? null,
         bot: {
           conversationId: convId,
+          ...(conv.contextStart ? { contextStart: conv.contextStart } : {}),
           assistantId: parsed.assistantId,
           assistantName,
           assistantProfile: turnContext.profile,

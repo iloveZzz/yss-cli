@@ -71,7 +71,7 @@ function applySuggestion(suggestion: AssistantDraftSuggestion) {
       <Textarea :id="id + '-instruction'" v-model="fields.instruction" :rows="4" maxlength="16000" placeholder="例如，先给结论，再列依据和待确认事项" />
       <p class="muted">补充助手长期遵守的职责、处理方式或交付格式。首条任务在会话里发送。</p></div>
     <AssistantDraftSuggestionPanel v-if="draftTools" :fields="fields" :disabled="pending" @apply="applySuggestion" />
-    <p class="border-t pt-2 text-muted-foreground">默认设置用于新会话和频道派发</p>
+    <p class="border-t pt-2 text-muted-foreground">未单独设置的所有话题跟随此模型。已有任务的话题切换前需确认。频道按接手助手派发。</p>
     <BotRuntimeFields v-model="fields.runtime" :host-label="draftTools ? '默认 Agent' : '默认宿主'"
       model-label="默认模型" :allow-test="draftTools || fields.runtime.host === 'opencode'" :disabled="pending" />
   </div>

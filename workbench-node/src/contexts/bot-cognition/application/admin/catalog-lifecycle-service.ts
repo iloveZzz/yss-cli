@@ -544,6 +544,7 @@ export class CatalogLifecycleService {
           if (commandOptions?.capPermission === 'requestEdit' && options.permission === 'fullAccess') {
             conv.permission = 'requestEdit'
             conv.downgradedFromFullAccess = true
+            conv.runOverrides = ['permission']
           }
           const binding = options.projectBinding
           if (binding.enabled && binding.projectId) {

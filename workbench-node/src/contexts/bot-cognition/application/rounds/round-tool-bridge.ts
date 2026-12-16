@@ -110,12 +110,14 @@ export async function startRoundEditServer(input: {
     const ceiling = params.operations || params.host === 'opencode'
       ? limitBotPermission(options.permission, maxPermissionForBotProfile(String(asObject(assistant?.settings).profile)))
       : options.permission
+    const livePermission = limitBotPermission(conversation?.permission, ceiling)
+    const permitted = params.operations ? limitBotPermission(params.accessMode, livePermission) : livePermission
     if (
       !assistant || !conversation || conversation.archived === true ||
       (params.operations && writing && asObject(conversation.checkout).identity !== checkout.identity) ||
       (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId))) ||
       (params.delegation?.treeRoot ? current.managedIdentity !== checkout.managedIdentity : current.identity !== checkout.identity) || effectiveId !== current.projectId || (params.channelTarget && mainId !== params.channelTarget.main) ||
-      (writing && limitBotPermission(conversation.permission, ceiling) !== params.accessMode) || scope.reason ||
+      (writing && permitted !== params.accessMode) || scope.reason ||
       scope.mode !== params.folderScope?.mode ||
       JSON.stringify(Object.keys(scope.directories).sort()) !== JSON.stringify(Object.keys(params.folderScope.directories).sort()) ||
       ctx.contextSync?.isConversationInvalidated(convId)

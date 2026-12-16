@@ -508,6 +508,11 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   app.post('/api/bots', ctx.localRead(async (request,signal) => {
     const view = ctx.sessionView(request.get('authorization'))
     const bodyObj = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
+    if ((bodyObj.action === 'syncRunSettings' || (bodyObj.action === 'setRunSettings' &&
+        (bodyObj.confirmSwitch || bodyObj.choices))) &&
+        (view?.readOnly || (view?.kind !== 'owner' && view?.kind !== 'local'))) {
+      throw new WorkbenchError('FORBIDDEN', '请在本机工作台确认话题运行设置。', 403)
+    }
     if(view?.kind==='mobile' && bodyObj.action==='setRunSettings'){
       const conv=ctx.bots.conversation(String(bodyObj.id)).conversation
       bodyObj.checkout=(conv.checkout as Record<string,unknown>)?.identity??null

@@ -214,7 +214,24 @@ import type {
 import type { AssistantDelegationPolicy } from '../../../workbench-node/src/protocol/contracts/bot-delegation'
 export type { AssistantGuiControlConfig, ConversationGuiControlConfig, GuiApprovalKind, GuiEvidenceItem, AssistantDelegationPolicy }
 
+import type { RunField } from '@yss/protocol/contracts/bot-run-inheritance'
 export interface BotConversation extends ConversationSummary {
+  inheritance?: {
+    assistantVersion: number
+    optionsRevision: number
+    pending: RunField[]
+    overrides: RunField[]
+    used: boolean
+    legacy: boolean
+    needsSync: boolean
+    defaults: {
+      runtime: BotRuntime
+      permission: BotPermission
+      project: string | null
+      sandboxMode: 'required' | 'off'
+      guiControl: ConversationGuiControlConfig
+    }
+  }
   matterDrafts?: Record<string, BotDraft>
   draft: BotDraft; runtime: BotRuntime | null; checkout: BotCheckout | null
   permission?: BotPermission | null

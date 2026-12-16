@@ -40,7 +40,8 @@ import {
   type PiSandboxMode,
   type TurnExtensionPlanPreview,
 } from '@/services/workbench-pi'
-import AssistantPreferences, { type PreferenceDraft } from './AssistantPreferences.vue'
+import { inheritedGuiFields, type RunChoices, type RunField } from '@yss/protocol/contracts/bot-run-inheritance'
+import RunInheritance from './RunInheritance.vue'
 import BotHomeVerification from './BotHomeVerification.vue'
 import BotRuntimeFacts from './BotRuntimeFacts.vue'
 import { compactModelLabel } from './bot-runtime-label'
@@ -79,18 +80,72 @@ const scopeRuntime = defineModel<BotRuntime | undefined>('scopeRuntime', { requi
 const permission = defineModel<BotPermission | null>('permission', { required: true })
 const sandboxMode = defineModel<PiSandboxMode>('sandboxMode', { default: 'off' })
 const guiControl = defineModel<ConversationGuiControlConfig>('guiControl', { default: () => defaultConversationGuiControl() })
-type AssistantSetting = 'projectBinding' | 'permission'
-const emit = defineEmits<{ saveScope: []; recheck: []; returnFocus: [event: Event]; assistantSettingChanged: [section: AssistantSetting] }>()
+const emit = defineEmits<{ saveScope: [choices: RunChoices, confirmSwitch: boolean]; recheck: []; returnFocus: [event: Event] }>()
+const choices = ref<RunChoices>({})
+const confirmed = shallowRef(false)
+const inheritance = computed(() => dshWorkbenchView.value ? undefined : props.conv?.inheritance)
+const unresolved = computed(() => inheritance.value?.pending.some(key => !choices.value[key]))
+const target = (runtime?: BotRuntime | null) => [runtime?.host, runtime?.model?.provider, runtime?.model?.id]
+const switchKey = computed(() => {
+  const c = props.conv
+  if (!c || !inheritance.value?.used) return ''
+  const current = [c.checkout?.projectId ?? c.unavailableProject?.id ?? '', ...target(c.runtime)]
+  const next = [scopeProject.value, ...target(scopeRuntime.value)]
+  return JSON.stringify(current) === JSON.stringify(next) ? '' : JSON.stringify(next)
+})
+watch(switchKey, () => { confirmed.value = false })
+
+// Editing after “follow” is a new local selection. Do not discard it on save.
+watch(() => {
+  const d = inheritance.value?.defaults
+  if (!d) return []
+  const changed: RunField[] = []
+  if ((scopeProject.value || null) !== d.project) changed.push('project')
+  if (JSON.stringify(target(scopeRuntime.value)) !== JSON.stringify(target(d.runtime))) changed.push('runtime')
+  if (scopeRuntime.value?.thinkingLevel !== d.runtime?.thinkingLevel) changed.push('thinkingLevel')
+  if (permission.value !== null && permission.value !== d.permission) changed.push('permission')
+  if (sandboxMode.value !== d.sandboxMode) changed.push('sandboxMode')
+  for (const field of inheritedGuiFields) {
+    if (JSON.stringify(guiControl.value[field]) !== JSON.stringify(d.guiControl[field])) changed.push(field)
+  }
+  return changed
+}, changed => {
+  for (const field of changed) if (choices.value[field] === 'follow') choices.value[field] = 'keep'
+})
+
+watch(() => [props.conv?.version, inheritance.value?.assistantVersion, inheritance.value?.optionsRevision] as const,
+  (current, previous) => {
+    if (current.some((value, i) => value !== previous[i])) {
+      confirmed.value = false
+      choices.value = {}
+    }
+  })
+
+function choose(field: RunField, value: 'keep' | 'follow') {
+  const c = props.conv
+  const d = inheritance.value?.defaults
+  if (!c || !d) return
+  const follow = value === 'follow'
+  const runtime = follow ? d.runtime : c.runtime
+  switch (field) {
+    case 'project': scopeProject.value = (follow ? d.project : c.checkout?.projectId ?? c.unavailableProject?.id) ?? ''; break
+    case 'permission': permission.value = follow ? null : c.permission ?? null; break
+    case 'sandboxMode': sandboxMode.value = (follow ? d.sandboxMode : c.sandboxMode) ?? 'off'; break
+    case 'runtime':
+      if (runtime) scopeRuntime.value = { ...runtime, thinkingLevel: scopeRuntime.value?.thinkingLevel }
+      break
+    case 'thinkingLevel':
+      if (scopeRuntime.value) scopeRuntime.value = { ...scopeRuntime.value, thinkingLevel: runtime?.thinkingLevel }
+      break
+    default: {
+      const source = follow ? d.guiControl : c.guiControl
+      if (source) guiControl.value = { ...guiControl.value, [field]: source[field] }
+    }
+  }
+  choices.value[field] = value
+}
 const fieldId = useId()
 const ceiling = computed(() => props.effectiveConfiguration?.options.permission)
-const defaultBinding = computed(() => props.effectiveConfiguration?.options.projectBinding)
-const defaultProjectName = computed(() => {
-  const id = defaultBinding.value?.projectId
-  if (!id) return '未设置'
-  return props.projects.find(project => project.id === id)?.name ?? id + ' · 不可用'
-})
-const defaultDiffers = computed(() => defaultBinding.value &&
-  (defaultBinding.value.projectId !== (scopeProject.value || null) || !defaultBinding.value.enabled))
 const missingProject = computed(() => scopeProject.value && !props.projects.some(project => project.id === scopeProject.value)
   ? props.conv?.unavailableProject?.name ?? props.conv?.checkout?.name ?? scopeProject.value : '')
 const blockedReason = computed(() => scopeProject.value ? props.effectiveConfiguration?.scope.reason : '')
@@ -168,11 +223,11 @@ function toggleGuiApp(app: { appId: string; label?: string }, checked: boolean) 
 }
 
 const needsPiModelRepair = computed(() => Boolean(props.conv?.runtime && props.conv.runtime.host === 'pi' && !props.conv.runtime.model))
-const canEditRuntime = computed(() => Boolean(scopeRuntime.value && (!props.hasRounds || needsPiModelRepair.value)))
+const canEditRuntime = computed(() => Boolean(scopeRuntime.value && (inheritance.value || !props.hasRounds || needsPiModelRepair.value)))
 const missingPiModelBlock = computed(() => Boolean(
   scopeRuntime.value && canEditRuntime.value && scopeRuntime.value.host !== 'dsh' && !scopeRuntime.value.model,
 ))
-const canAdoptScope = computed(() => !sandboxUnavailableBlock.value && !missingPiModelBlock.value && (standalone.value || (
+const canAdoptScope = computed(() => !unresolved.value && (!switchKey.value || confirmed.value) && !sandboxUnavailableBlock.value && !missingPiModelBlock.value && (standalone.value || (
   checkoutReady.value && !stagedPermissionUnavailable.value && (!props.recipient || configurationReady.value))))
 
 const previewPlan = shallowRef<TurnExtensionPlanPreview | null>(null)
@@ -200,11 +255,7 @@ const previewPolicyInfo = computed<{ policy: PiExtensionPolicy; skipReason: stri
   }
   return { policy: 'readonly_only', skipReason: 'request_edit' }
 })
-const assistantSetting = shallowRef<{ assistant: Assistant; section: AssistantSetting }>()
-const assistantDraft = ref<PreferenceDraft>({})
-const savingAssistant = shallowRef(false)
-const savedAssistantSetting = shallowRef<AssistantSetting>()
-const busy = computed(() => props.operation || savingAssistant.value)
+const busy = computed(() => props.operation)
 const stagedRuntimeChanged = computed(() => Boolean(scopeRuntime.value && canEditRuntime.value &&
   JSON.stringify(scopeRuntime.value) !== JSON.stringify(props.conv?.runtime)))
 const pendingSkills = computed(() => props.effectiveConfiguration?.skills.filter(skill => skill.assigned && !skill.available) ?? [])
@@ -219,14 +270,13 @@ const limitNotice = computed(() => blockedReason.value || (!stagedRuntimeChanged
 const detailsOpen = shallowRef(false)
 const openHomeIds = ref<Record<string, boolean>>({})
 const scrollArea = useTemplateRef<HTMLElement>('scrollArea')
-const title = useTemplateRef<InstanceType<typeof DialogTitle>>('title')
 watch(open, shown => {
   if (shown) {
-    const shouldOpenDetails = Boolean(props.initialDetailsOpen || missingPiModelBlock.value)
+    const shouldOpenDetails = !inheritance.value?.pending.length && Boolean(props.initialDetailsOpen || missingPiModelBlock.value)
     detailsOpen.value = shouldOpenDetails
     openHomeIds.value = {}
-    assistantSetting.value = undefined
-    savedAssistantSetting.value = undefined
+    choices.value = {}
+    confirmed.value = false
     previewPlan.value = null
     previewError.value = ''
     if (shouldOpenDetails) {
@@ -276,30 +326,6 @@ watch(
   },
 )
 
-async function showAssistantSetting(section?: AssistantSetting) {
-  if (section && !props.recipient) return
-  if (section) {
-    assistantDraft.value = section === 'projectBinding'
-      ? { projectBinding: { enabled: true, projectId: scopeProject.value || null } }
-      : {}
-  }
-  const setting = section && props.recipient ? { assistant: props.recipient, section } : undefined
-  assistantSetting.value = setting
-  await nextTick()
-  if (!open.value || assistantSetting.value !== setting) return
-  scrollArea.value?.scrollTo({ top: 0 })
-  const heading = title.value?.$el
-  if (heading instanceof HTMLElement) heading.focus({ preventScroll: true })
-}
-
-function assistantSettingChanged() {
-  const section = assistantSetting.value?.section
-  if (!section) return
-  savedAssistantSetting.value = section
-  emit('assistantSettingChanged', section)
-  void showAssistantSetting()
-}
-
 async function toggleDetails(value: boolean) {
   const area = scrollArea.value
   detailsOpen.value = value
@@ -314,37 +340,23 @@ async function toggleDetails(value: boolean) {
 }
 
 
-function handleEscape(event: Event) {
-  if (busy.value || assistantSetting.value) event.preventDefault()
-  if (!busy.value && assistantSetting.value) void showAssistantSetting()
-}
 </script>
 
 <template>
   <Dialog :open="open" @update:open="value => { if (!busy) open = value }">
     <DialogContent class="bot-run-dialog" :show-close-button="!busy"
-      :aria-busy="busy" @escape-key-down="handleEscape" @interact-outside.prevent
+      :aria-busy="busy" @escape-key-down="busy && $event.preventDefault()" @interact-outside.prevent
       @close-auto-focus="emit('returnFocus', $event)">
       <DialogHeader class="bot-run-header">
         <span class="bot-run-header-icon" aria-hidden="true"><Settings2 :size="20" /></span>
         <div class="min-w-0 space-y-1">
-          <DialogTitle ref="title" tabindex="-1" class="text-lg leading-tight font-semibold focus:outline-none">
-            {{ assistantSetting ? (assistantSetting.section === 'permission' ? '助手权限' : '助手默认项目') +
-              ' · ' + assistantSetting.assistant.settings.name : '运行设置' }}
-          </DialogTitle>
-          <DialogDescription v-if="assistantSetting?.section === 'permission'">此设置决定该助手的默认权限和会话可选上限。</DialogDescription>
-          <DialogDescription v-else-if="assistantSetting">为该助手的新单聊设置默认项目。</DialogDescription>
-          <DialogDescription v-else>核对本会话的项目、访问权限和运行详情。</DialogDescription>
+          <DialogTitle class="text-lg leading-tight font-semibold">运行设置</DialogTitle>
+          <DialogDescription>{{ channelOwner ? '仅对当前频道话题生效。' : '只修改当前话题。未单独设置的项目、权限和运行选项跟随助手。' }}</DialogDescription>
         </div>
       </DialogHeader>
       <div v-if="conv" ref="scrollArea" class="bot-run-scroll">
-        <AssistantPreferences v-if="assistantSetting" :section="assistantSetting.section"
-          :assistant-id="assistantSetting.assistant.id" :profile="assistantSetting.assistant.settings.profile"
-          :projects="projects" :read-only="!canChange"
-          :current-project="conv.checkout?.projectId"
-          v-model:draft="assistantDraft" v-model:saving="savingAssistant"
-          @changed="assistantSettingChanged" />
-        <template v-else>
+        <RunInheritance v-if="inheritance" :conversation="conv" :projects="projects" :choices="choices"
+          :disabled="locked" @choose="choose" />
           <section v-if="homeWorkspace || homeError" class="bot-run-home-section" aria-label="Home 工作区">
             <p v-if="homeError" role="status" class="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">{{ homeError }}</p>
             <template v-if="homeWorkspace">
@@ -433,7 +445,7 @@ function handleEscape(event: Event) {
             <Label :for="fieldId + '-project'" class="bot-run-section-label"><FolderOpen :size="16" />绑定项目</Label>
             <div class="min-w-0 space-y-1.5">
               <Select :model-value="scopeProject || (standalone ? 'standalone' : undefined)"
-                :disabled="locked || (hasRounds && (!channelOwner || !!conv.checkout || !!conv.unavailableProject)) || (!!channelOwner && !projects.length)"
+                :disabled="locked || (!inheritance && hasRounds && (!channelOwner || !!conv.checkout || !!conv.unavailableProject)) || (!!channelOwner && !projects.length)"
                 @update:model-value="scopeProject = typeof $event === 'string' && $event !== 'standalone' ? $event : ''">
                 <SelectTrigger :id="fieldId + '-project'" class="bot-run-project-select w-full bg-background">
                   <SelectValue :placeholder="hasRounds ? '未绑定项目' : '请选择项目'" />
@@ -453,17 +465,11 @@ function handleEscape(event: Event) {
                 <span v-else-if="!projects.length && !standalone">请先到项目页面登记项目。</span>
                 <span v-else-if="channelOwner && !scopeProject">可先讨论所提供的材料。首次绑定后，旧事项需逐件选择续办。</span>
               </div>
-              <p v-if="hasRounds && (!channelOwner || conv.checkout)" class="text-xs text-muted-foreground">
-                {{ homeWorkspace ? '会话按任务选择已授权的工程和文件夹。'
-                  : scopeProject || standalone ? '切换项目需要新建会话。' : '请新建会话并绑定项目后发送。原历史和草稿已保留。' }}
-              </p>
-              <div v-if="!channelOwner && defaultDiffers" class="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                <span>助手默认项目 · {{ defaultProjectName }}{{ defaultBinding?.projectId && !defaultBinding.enabled ? ' · 已关闭继承' : '' }}</span>
-                <Button v-if="recipient && checkoutReady && !locked" type="button" variant="link" size="sm"
-                  class="h-auto p-0 text-xs" @click="showAssistantSetting('projectBinding')">设为助手默认项目</Button>
-              </div>
-              <p v-if="savedAssistantSetting === 'projectBinding'" class="text-xs text-muted-foreground" role="status">
-                助手默认项目已保存。
+              <p v-if="hasRounds && channelOwner && conv.checkout" class="text-xs text-muted-foreground">切换频道项目需要新建话题。</p>
+              <p v-if="inheritance" class="text-xs text-muted-foreground">
+                {{ inheritance.pending.includes('project') && !choices.project ? '待核对'
+                  : (scopeProject || null) === inheritance.defaults.project && choices.project !== 'keep' &&
+                  (!inheritance.overrides.includes('project') || choices.project === 'follow') ? '跟随助手' : '仅本话题' }}
               </p>
             </div>
           </div>
@@ -474,8 +480,6 @@ function handleEscape(event: Event) {
               <span v-if="!standalone && configurationBusy" role="status" class="text-xs text-muted-foreground">正在核对助手权限…</span>
               <div v-else-if="!standalone && ceiling && ceiling !== 'fullAccess'" class="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
                 <span>助手上限 · {{ botPermissionLabels[ceiling] }}</span>
-                <Button v-if="canChange && recipient" variant="link" size="sm" class="h-auto p-0 text-xs"
-                  type="button" :disabled="busy" @click="showAssistantSetting('permission')">调整助手权限</Button>
               </div>
               <Badge v-else-if="!standalone && permissionMode" variant="outline" class="h-5 px-2 text-[11px] font-normal text-muted-foreground">
                 当前：{{ botPermissionLabels[permissionMode] }}
@@ -483,10 +487,7 @@ function handleEscape(event: Event) {
             </div>
             <p v-if="standalone && !homeWorkspace" class="text-xs text-muted-foreground">本会话可继续讨论，工程文件工具已关闭。</p>
             <p v-else-if="stagedPermissionUnavailable" role="status" class="text-xs text-muted-foreground">
-              待采用的权限已超过助手上限。请重新选择档位或调整助手权限。
-            </p>
-            <p v-else-if="savedAssistantSetting === 'permission' && configurationReady" role="status" class="text-xs text-muted-foreground">
-              助手权限已保存。请选择本会话的档位并采用设置。
+              待采用的权限已超过助手上限。请重新选择档位，或前往助手设置调整上限。
             </p>
             <RadioGroup v-if="!standalone" :model-value="permissionMode" :disabled="locked || !checkoutReady || !configurationReady"
               orientation="horizontal" class="grid grid-cols-1 gap-2 sm:grid-cols-3"
@@ -760,7 +761,7 @@ function handleEscape(event: Event) {
             <CollapsibleContent class="bot-run-details-content">
               <div class="bot-run-details-inner">
                 <BotRuntimeFields v-if="scopeRuntime && canEditRuntime" :model-value="scopeRuntime"
-                  host-label="本会话宿主" model-label="本会话模型" tool-limit-shown :disabled="locked" :lock-host="hasRounds && needsPiModelRepair"
+                  host-label="本会话宿主" model-label="本会话模型" tool-limit-shown :disabled="locked" :lock-host="!inheritance && hasRounds && needsPiModelRepair"
                   @update:model-value="scopeRuntime = $event" />
                 <p v-else class="text-xs text-muted-foreground wrap-anywhere">{{ runtimeSummary }}</p>
                 <Alert v-if="missingPiModelBlock && !isControlledHost" variant="destructive" class="text-xs" role="status">
@@ -844,17 +845,16 @@ function handleEscape(event: Event) {
               </div>
             </CollapsibleContent>
           </Collapsible>
-        </template>
       </div>
       <DialogFooter class="bot-run-actions">
-        <Button v-if="assistantSetting" type="button" variant="ghost" :disabled="busy"
-          @click="showAssistantSetting()">返回运行设置</Button>
-        <template v-else>
+        <label v-if="switchKey" class="mr-auto flex max-w-sm items-center gap-2 text-xs leading-5">
+          <Checkbox v-model="confirmed" :disabled="locked" />
+          <span>确认在本话题切换到新上下文。原消息可回看，旧工程材料和授权不会带入。</span>
+        </label>
           <Button type="button" variant="ghost" :disabled="operation" @click="open = false">{{ canChange ? '取消' : '关闭' }}</Button>
           <Button v-if="canChange || operation" type="button"
             :disabled="locked || !canAdoptScope"
-            @click="emit('saveScope')">{{ operation ? '正在采用…' : '采用设置' }}</Button>
-        </template>
+            @click="emit('saveScope', choices, confirmed)">{{ operation ? '正在采用…' : '采用设置' }}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

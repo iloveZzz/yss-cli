@@ -160,7 +160,7 @@ export class AssistantConfigService {
     }
   }
 
-  collectScopeRevocations(assistantId: string, projectId: string | null, narrowing = false): Array<{ kind: string, id: string, payload: ModelRow }> {
+  collectScopeRevocations(assistantId: string, projectId: string | null, narrowing = false, permissionOnly = false): Array<{ kind: string, id: string, payload: ModelRow }> {
     const applies = (checkout: unknown) => {
       if (!checkout || typeof checkout !== 'object' || Array.isArray(checkout)) return false
       const pid = (checkout as ModelRow).projectId
@@ -183,7 +183,8 @@ export class AssistantConfigService {
       if (!bot || bot.assistantId !== assistantId) continue
       if (!applies(bot.checkout)) continue
       if (typeof bot.conversationId === 'string' && bot.conversationId) {
-        // Only interactive workspace rounds recheck every member at tool time, including after a pending approval.
+        // Interactive tools cap writes at the accepted permission and recheck the live ceiling.
+        if (permissionOnly && (bot.operations || (bot.homeWorkspace === true && bot.scopeVersion))) continue
         if (narrowing && bot.homeWorkspace === true && bot.scopeVersion) blocked.delete(bot.conversationId)
         else inFlight.add(bot.conversationId)
       }
@@ -469,7 +470,7 @@ export class AssistantConfigService {
         }
         if (JSON.stringify(options.projectBinding) !== JSON.stringify({ enabled: change.enabled, projectId: change.projectId })) {
           if (this.ctx.onManualConfigSnapshot) {
-            extraRecords.push(...this.ctx.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '修改新会话的默认项目'))
+            extraRecords.push(...this.ctx.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '修改助手话题默认项目'))
           }
           if (change.initialBundleSkills?.length) {
             const group = options.skillComposition
@@ -515,7 +516,7 @@ export class AssistantConfigService {
             extraRecords.push(...this.ctx.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '手工修改工程权限上限'))
           }
           const narrowing = change.permission === 'readOnly' || options.permission === 'fullAccess'
-          extraRecords.push(...this.collectScopeRevocations(id, null, narrowing))
+          extraRecords.push(...this.collectScopeRevocations(id, null, narrowing, true))
           options.permission = change.permission
         }
         break

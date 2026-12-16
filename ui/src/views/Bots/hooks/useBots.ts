@@ -164,7 +164,8 @@ export function useBots() {
   const multipleWhileTaken = computed(() => !!targetMatter.value?.takenOver && selectedRecipients.value.length > 1)
   const inputPending = computed(() => pendingRequests.value.some(item => view.value?.rounds.some(round =>
     item.path === '/api/jobs/' + encodeURIComponent(round.id) + '/input')))
-  const canSend = computed(() => !inputPending.value && !expired.value && !dshReadOnlyView.value && !matters.stalled && (!channelOwner.value
+  const canSend = computed(() => !view.value?.conversation.inheritance?.pending.length &&
+    !view.value?.conversation.inheritance?.needsSync && !inputPending.value && !expired.value && !dshReadOnlyView.value && !matters.stalled && (!channelOwner.value
     || (matters.canCoordinate && !matters.busy && !invalidRecipients.value.length && !routeChanged.value && !multipleWhileTaken.value
       && (!matters.currentId || !!matters.current)
       && (!targetMatterId.value || !!targetMatter.value && !isClosedMatter(targetMatter.value) && targetMatter.value.status !== 'stopping'))))
@@ -321,8 +322,23 @@ export function useBots() {
     if (!view.value) errors[id] = ''
     const stillCurrent = () => request === conversationRead && !signal?.aborted && selected.value === id
     try {
-      const data = await getBotConversation(id, signal)
+      let data = await getBotConversation(id, signal)
       if (!stillCurrent()) return
+      if (data.conversation.inheritance?.needsSync && !dshWorkbenchView.value && !dshReadOnlyView.value &&
+          data.rounds.every(round => terminalJob(round.status))) {
+        try {
+          data = await botConversationCommand({ action: 'syncRunSettings', id, version: data.conversation.version })
+        } catch (cause) {
+          if (!stillCurrent()) return
+          data = await getBotConversation(id, signal)
+          if (!stillCurrent()) return
+          if (data.conversation.inheritance?.needsSync) {
+            applyView(id, data)
+            throw cause
+          }
+        }
+        if (!stillCurrent()) return
+      }
       applyView(id, data)
       errors[id] = ''
     } catch (cause) {
@@ -965,7 +981,10 @@ export function useBots() {
           if (selected.value === id) conversationRead++
           applyView(id, result)
           const actual = result.conversation
-          if ((actual.checkout?.projectId ?? null) === command.projectId &&
+          const resolved = Object.entries(command.choices ?? {}).every(([key, choice]) =>
+            actual.inheritance && !actual.inheritance.pending.some(field => field === key) &&
+            actual.inheritance.overrides.some(field => field === key) === (choice === 'keep'))
+          if (resolved && actual.version > Number(command.version) && (actual.checkout?.projectId ?? null) === command.projectId &&
               (actual.checkout?.identity ?? null) === command.checkout &&
               (actual.permission ?? null) === command.permission &&
               (!command.sandboxMode || (actual.sandboxMode ?? 'off') === command.sandboxMode) &&

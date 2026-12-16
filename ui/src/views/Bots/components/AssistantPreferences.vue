@@ -532,7 +532,7 @@ function cancelFolders() {
           <div class="bot-inline-choice">
             <Checkbox :id="uid + '-inherit'" :model-value="projectBinding.enabled" :disabled="readOnly || busy || loading"
               @update:model-value="draft.projectBinding = { ...projectBinding, enabled: $event === true }" />
-            <Label :for="uid + '-inherit'">新会话使用绑定项目</Label>
+            <Label :for="uid + '-inherit'">未单独设置的话题跟随绑定项目</Label>
           </div>
           <p v-if="currentProjectName" class="muted">当前会话 · {{ currentProjectName }}</p>
           <div v-if="firstBindingSkills.length" class="space-y-1">
@@ -542,7 +542,7 @@ function cancelFolders() {
             <p class="muted">{{ firstBindingSkills.map(s=>s.name + ' · ' + s.fingerprint.slice(0,8) + (s.manualOnly ? ' 仅手动' : '')).join('、') }}</p>
             <p class="muted">取消后需在技能组合中指定来源。以后切换工程时不会复制。</p>
           </div>
-          <p class="muted">{{ boundProjectMissing ? '绑定项目当前不可用，请重新选择。' : '默认项目用于新建单聊。' }}</p>
+          <p class="muted">{{ boundProjectMissing ? '绑定项目当前不可用，请重新选择。' : '对该助手的所有单聊生效。已有任务的话题换项目时需确认，单独选择的项目和独立范围会保留。' }}</p>
         </div>
         <div v-if="!readOnly" class="flex flex-wrap justify-end gap-2">
           <Button v-if="draft.projectBinding" type="button" variant="outline" :disabled="busy" @click="delete draft.projectBinding">取消修改</Button>
@@ -558,7 +558,7 @@ function cancelFolders() {
             <span>{{ botPermissionLabels[mode] }}<span class="muted block text-xs">{{ botPermissionDescriptions[mode] }}<template v-if="props.profile === 'review' && mode === 'fullAccess'">（代码审查助手权限上限为按次审批修改，禁止设为完全访问）</template></span></span>
           </Label>
         </RadioGroup>
-        <p class="muted">新会话默认采用此档，可在运行设置降低权限。普通单聊中，修改工程词汇表或随仓项目事实、本地 Git 提交均需明确指令，仅对绑定工程生效。</p>
+        <p class="muted">这是所有话题的默认权限和上限。提高权限从下一轮生效，单独降档的话题保留原选择。普通单聊中，修改工程词汇表或随仓项目事实、本地 Git 提交均需明确指令，仅对绑定工程生效。</p>
         <div v-if="!readOnly" class="flex flex-wrap gap-2">
           <Button v-if="draft.permission" type="button" variant="outline" :disabled="busy || loading" @click="cancelPermission">取消修改</Button>
           <Button type="button" :disabled="!draft.permission || busy || loading" @click="savePermission">保存权限</Button>
@@ -574,7 +574,7 @@ function cancelFolders() {
             <Label :for="uid + '-default-sandbox'" class="cursor-pointer font-medium">默认启用安全沙箱隔离</Label>
           </div>
           <p class="muted text-xs leading-relaxed">
-            开启后，该助手新建的单聊、交付任务默认在 OS 安全沙箱中运行，且在频道中由该助手接手时自动按安全沙箱执行，全部扩展与外部 MCP 将停用。不改写已存在的存量单聊。
+            开启后，未单独设置的单聊和交付任务默认在 OS 安全沙箱中运行，且在频道中由该助手接手时自动按安全沙箱执行，全部扩展与外部 MCP 将停用。
           </p>
         </div>
       </template>

@@ -71,10 +71,11 @@ function candidates(ctx: RoundRuntimeContext, params: ExecuteRoundParams) {
   const current = writes(ctx, params.jobId, params.checkoutSnapshot!)
   if (current.length || params.diffs.size || !params.operations?.followup)
     return { source: params.jobId, files: current }
+  const boundary = ctx.directoryRepo.find('botConversation', params.convId)?.contextStart
   const prior = ctx.jobLedger
     .listJobsByConversationId(params.convId)
     .map(recordedJob)
-    .filter((job) => job.id !== params.jobId && job.kind === 'botRound')
+    .filter((job) => job.id !== params.jobId && job.kind === 'botRound' && asObject(job.bot).contextStart === boundary)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
   for (const job of prior) {
     const bot = asObject(job.bot)
