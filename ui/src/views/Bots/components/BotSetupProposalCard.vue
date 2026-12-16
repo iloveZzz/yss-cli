@@ -40,7 +40,7 @@ const emit = defineEmits<{
 
 const differsFromGuide = computed(() => {
   const current = props.guideRuntime
-  if (!current || !['pending', 'stale'].includes(props.proposal.status)) return false
+  if (props.proposal.scenarioRequest?.perSeat || !current || !['pending', 'stale'].includes(props.proposal.status)) return false
   return props.proposal.operations.some(op => op.kind === 'create_assistant' && (
     op.runtime?.host !== current.host || op.runtime.model?.provider !== current.model?.provider ||
     op.runtime.model?.id !== current.model?.id || op.runtime.thinkingLevel !== current.thinkingLevel
@@ -419,6 +419,7 @@ async function handleRetryReceipt() {
         <Sparkles :size="15" class="text-primary" aria-hidden="true" />
         <strong class="text-sm">配置变更提案</strong>
         <span class="rounded px-1.5 py-0.5 font-medium" :class="statusBadge.cls">{{ statusBadge.label }}</span>
+        <span v-if="proposal.appliedAt" class="text-muted-foreground">历史记录 · {{ new Date(proposal.appliedAt).toLocaleString() }}</span>
       </div>
       <span class="text-muted-foreground">{{ proposal.operations.length }} 项原子操作</span>
     </header>

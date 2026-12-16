@@ -1,21 +1,15 @@
+import { reconcileLocalCommit } from './round-git.js'
+import { operationIntent } from './operation-intent.js'
 import { priorWrites } from './write-receipts.js'
-import { prepareRoundRequest } from './round-request.js'
-import {
-  getDefaultAgentRuntimeRegistry,
-  normalizeActiveAgentHost,
-  type AgentExtensionPolicy,
-  type AgentSandboxMode,
-} from '../../../agent-runtime/index.js'
+import { prepareRoundRequest, resolveRoundWorkspace } from './round-request.js'
+import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost, type AgentExtensionPolicy, type AgentSandboxMode } from '../../../agent-runtime/index.js'
 import { getRoot } from '../../../spec-governance/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
 import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
 import { isReviewBotProfile, maxPermissionForBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { composerReferences } from '../../../../protocol/contracts/bot-composer.js'
-import {
-  userImageAttachmentsSchema,
-  type UserImageAttachmentDto,
-} from '../../../../protocol/contracts/bot-media.js'
+import { userImageAttachmentsSchema, type UserImageAttachmentDto } from '../../../../protocol/contracts/bot-media.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import { BOT_HOME_SELECTION_KIND } from '../../infrastructure/home-workspace-repository.js'
 import {
@@ -25,22 +19,15 @@ import {
   type LocalBotsAdmin,
 } from '../admin/local-bots-admin.js'
 import { asArray, asObject, type FileDiffRecord } from '../local-bot-prompt.js'
-import { draftFor, planMatter } from '../matters/matter-routing.js'
+import { assertMatterRole, draftFor, planMatter } from '../matters/matter-routing.js'
 import { getFirstRunShapingState } from './round-job-coordinator.js'
 import { fitTurn } from './context-budget.js'
 import { prepareReferences } from './turn-references.js'
 import { usedBaseline } from '../bot-context-sync.js'
 import { executeRound } from './round-runner.js'
 import {
-  BOT_CATALOG_KIND,
-  BOT_FIRST_RUN_SHAPING_KIND,
-  BOT_CONVERSATION_KIND,
-  BOT_OPTIONS_KIND,
-  inferModelSupportsVision,
-  resolveSelectedSkill,
-  openCodeReadOnlyRequest,
-  REVIEW_READONLY_OVERRIDE_RE,
-  selectionKey,
+  BOT_CATALOG_KIND, BOT_FIRST_RUN_SHAPING_KIND, BOT_CONVERSATION_KIND, BOT_OPTIONS_KIND,
+  inferModelSupportsVision, resolveSelectedSkill, selectionKey,
   type RoundInternalOptions,
   type RoundRuntimeContext,
   type RoundWaiter,
@@ -171,9 +158,8 @@ export async function startRound(
       const requestedModel = rawModel && typeof rawModel.provider === 'string' && typeof rawModel.id === 'string'
         ? { provider: rawModel.provider, id: rawModel.id }
         : null
-      if (host === 'opencode' && (isMobileClient || internal?.matterContinuation || parsed.newMatter ||
-          new Set(parsed.recipientIds).size > 1)) {
-        throw new WorkbenchError('FORBIDDEN', 'OpenCode 仅支持工作台普通单聊、频道单人接手和 CLI 文字交办。', 403)
+      if (host === 'opencode' && isMobileClient) {
+        throw new WorkbenchError('FORBIDDEN', 'OpenCode 未开放移动端执行。', 403)
       }
       const matter = planMatter(ctx, conv, channel, parsed, rawDraft, rounds, internal)
       const runtimeRegistry = getDefaultAgentRuntimeRegistry()
@@ -198,9 +184,8 @@ export async function startRound(
         }
       }
       checkRecipient()
-      if (runtimeRegistry.get(host)?.ordinaryOnly && (internal?.delegation || internal?.delegationWakeup || parsed.homeId || (matter?.id && !parsed.recipientIds?.length))) {
-        throw new WorkbenchError('FORBIDDEN', '所选宿主仅支持普通 Bot 会话，不能跨工程或跨 Bot 执行。', 403)
-      }
+      const port = runtimeRegistry.get(host)
+      assertMatterRole(port, parsed, matter?.id, internal)
       if (runtimeRegistry.requiresExplicitModel(host) && !requestedModel) {
         const hostName = runtimeRegistry.get(host)?.displayName ?? host
         throw new WorkbenchError('INVALID_INPUT', `请先为 ${hostName} 助手手动选择模型后再发送。`, 400)
@@ -218,7 +203,7 @@ export async function startRound(
       const originalCheckout = asObject(conv.checkout)
       const main = String(originalCheckout.projectId ?? '')
       const isDirect = !!channel && !isMobileClient && !externalRequest && !fromQueuedNote && !internal?.restrictMatters &&
-        (!matter?.id || parsed.recipientIds?.length === 1)
+        (!matter?.id || parsed.recipientIds?.length === 1 || !!internal?.delegationWakeup)
       if (parsed.channelProject && (!isDirect || !main || matter?.materialsOnly)) {
         throw new WorkbenchError('CONFLICT','请先在本频道采用主工程，单次切换仅对直接接手有效。',409)
       }
@@ -231,8 +216,8 @@ export async function startRound(
       }
       const channelMaterials = materialOnly && (!!channel || !!matter?.id)
       const storedCheckout = materialOnly ? {} : target === main ? originalCheckout : { projectId: target } as ModelRow
-      const homeMaps = !channel && !fromQueuedNote && runtimeRegistry.get(host)?.supportsHomeWorkspace && internal?.homeOwner && ctx.home
-        ? await ctx.home.discover(conv, parsed.homeId) : []
+      const { workspace, interactive, homeMaps } = await resolveRoundWorkspace(ctx, conv, port, parsed, internal,
+        !!channel, matter?.id, options.folders[main])
       const useHome = homeMaps.length > 0
       if (conv.unavailableProject && !useHome) {
         throw new WorkbenchError('CONFLICT', '默认绑定项目已失效，请在运行设置中重新选择项目。', 409)
@@ -254,13 +239,22 @@ export async function startRound(
       const rawAccessMode = useHome || (!fromQueuedNote && checkoutSnapshot && !folderScope?.reason)
         ? limitBotPermission(conv.permission, options.permission) : 'readOnly'
       let accessMode = limitBotPermission(rawAccessMode, maxPermissionForBotProfile(assistantProfile))
-      if (host === 'opencode' && openCodeReadOnlyRequest(trimmedPrompt)) accessMode = 'readOnly'
+      if (workspace) accessMode = limitBotPermission(accessMode, workspace.preview.permission)
+      // A managed brief may describe an earlier read-only attempt. Its grant is enforced below.
+      const intent = operationIntent(trimmedPrompt)
+      const requested = accessMode
+      const ordinary = !!interactive && !!checkoutSnapshot && !folderScope?.reason && !dedicated && !isReviewBotProfile(assistantProfile)
+      if (ordinary && checkoutSnapshot && rounds.some(row => asObject(row.bot).gitPending)) {
+        if (interactive) await interactive(main,'read')
+        reconcileLocalCommit(ctx,conv,rounds,checkoutSnapshot)
+      }
+      if ((ordinary || host === 'opencode') && !(matter?.id && internal?.delegation?.treeRoot) && intent.readOnly) accessMode = 'readOnly'
       if (isReviewBotProfile(assistantProfile)) {
         // FR-12 / AC-16: Review Bot is hard-capped to readOnly in channels, delegations, queued/external runs,
         // and any solo turn without explicit fix intent; manual requestEdit only opens per-file approval for that turn.
         const soloExplicitFix = !channel && !isDelegationRun && !fromQueuedNote && !externalRequest
           && REVIEW_EXPLICIT_FIX_INTENT_RE.test(trimmedPrompt)
-          && !REVIEW_READONLY_OVERRIDE_RE.test(trimmedPrompt)
+          && !intent.readOnly
         if (!soloExplicitFix) {
           accessMode = 'readOnly'
         }
@@ -269,7 +263,7 @@ export async function startRound(
       // Keep channel approval bound to its original attempt across unrelated staging.
       if (internal?.delegation?.treeRoot && checkoutSnapshot && checkoutSnapshot.managedIdentity===storedCheckout.managedIdentity &&
           typeof storedCheckout.identity==='string') checkoutSnapshot={...checkoutSnapshot,identity:storedCheckout.identity}
-      if (matter?.id && (matter.readOnly || !checkoutSnapshot || matter.expert || matter.manualSummary ||
+      if (matter?.id && (matter.readOnly || !!internal?.delegationWakeup && !internal.delegation || !checkoutSnapshot || matter.expert || matter.manualSummary ||
         !ctx.matters?.canWrite(matter.id, parsed.assistantId, checkoutSnapshot.projectId, checkoutSnapshot.identity))) accessMode = 'readOnly'
       if (target !== main && !materialOnly && (folderScope?.reason || folderScope?.mode === 'blocked')) {
         throw new WorkbenchError('FORBIDDEN', '成员对本次所选工程没有可用范围，请重新核对。', 403)
@@ -309,7 +303,7 @@ export async function startRound(
       let extensionPolicy: AgentExtensionPolicy = 'readonly_only'
       let extensionSkipReason: string | null = null
       let workingDir: string | null = null
-      if (runtimeRegistry.get(host)?.ordinaryOnly) {
+      if (runtimeRegistry.get(host)?.ordinaryOnly || workspace?.fileOnly && useHome) {
         extensionPolicy = 'none'
         extensionSkipReason = 'controlled_tools_only'
       } else if (sandboxMode === 'required') {
@@ -464,6 +458,7 @@ export async function startRound(
         actualModel,
       })
 
+      if (useHome && workspace) turnContext.staticBaselineDigest += ':scope:' + workspace.preview.scopeVersion
       if (channelMaterials) turnContext.staticBaselineDigest += ':materials:' + parsed.requestId
       if (matter?.id) turnContext.staticBaselineDigest += ':' + matter.id + ':' + (matter.expert ? parsed.requestId : parsed.assistantId)
       const expectedDelivery = !fromQueuedNote && Array.isArray(rawDraft.expectedDelivery)
@@ -502,6 +497,7 @@ export async function startRound(
         ...(turnContext.memberDuty ? { memberDuty: turnContext.memberDuty } : {}),
       }
 
+      const recordedPrompt = internal?.delegationWakeup?.transfer ? '已授权转交本批回执。' : trimmedPrompt
       const jobRecord: ModelRow = {
         id: jobId,
         kind: 'botRound',
@@ -518,7 +514,7 @@ export async function startRound(
           assistantId: parsed.assistantId,
           assistantName,
           assistantProfile: turnContext.profile,
-          prompt: trimmedPrompt,
+          prompt: recordedPrompt,
           ...matter?.fields,
           // Only a desktop submission consumes its matching draft revision.
           draftVersion: usesDesktopDraft ? parsed.draftVersion : -1,
@@ -526,6 +522,13 @@ export async function startRound(
           fromQueuedNote,
           grantId: null,
           accessMode,
+          ...(ordinary ? { operations: { ...intent,
+            facts: accessMode === 'readOnly' ? [] : intent.facts.filter(path => folderScope?.mode !== 'selected' ||
+              Object.keys(folderScope.directories).some(dir => path.startsWith(dir + '/'))),
+            commit: accessMode !== 'readOnly' && intent.commit } } : {}),
+          ...(accessMode !== requested || accessMode !== limitBotPermission(conv.permission, options.permission)
+            ? { accessReason: intent.readOnly ? '本轮明确要求只读或预览' : fromQueuedNote ? '排队接续只读'
+                : folderScope?.reason || (!checkoutSnapshot && !useHome ? '未绑定有效工程' : '受角色、目录或任务范围限制') } : {}),
           // A host default may resolve to a concrete model. Compare retries
           // against the original selection and retain the resolved one for history.
           requestedRuntime: { host, model: requestedModel, ...(thinkingLevel ? { thinkingLevel } : {}) },
@@ -535,7 +538,8 @@ export async function startRound(
             ...(thinkingLevel ? { thinkingLevel } : {}),
           },
           checkout: checkoutSnapshot,
-          ...(useHome ? { homeWorkspace: true } : {}),
+          ...(useHome ? { homeWorkspace: true, workspaceFilesOnly: !!workspace?.fileOnly } : {}),
+          ...(parsed.scopeVersion ? { scopeVersion: parsed.scopeVersion } : {}),
           ...(parsed.homeId ? { preferredHomeId: parsed.homeId } : {}),
           edit,
           effectiveSettings,
@@ -594,36 +598,22 @@ export async function startRound(
           if (imageDigest) Object.assign(asObject(jobRecord.bot), {mobileImageDigest:imageDigest,mobileCommandDigest})
         }
 
-        const receipts = checkoutSnapshot && !useHome && !isDelegationRun && !matter?.expert && runtimeRegistry.get(host)?.tracksWorkspaceWrites
+        const receipts = useHome || (checkoutSnapshot && !isDelegationRun && !matter?.expert && port?.tracksWorkspaceWrites)
           ? priorWrites(ctx, rounds, conv, !channel, matter?.id) : undefined
         const { assembled, plan } = fitTurn(reduceHistory => assembleTurnPromptAndSession(ctx, {
           historyBlock, historyReferenceBytes: bytes, reduceHistory, priorWrites: receipts,
+          receiptTransfer: !!internal?.delegationWakeup?.transfer,
           matterId: matter?.id, expert: matter?.expert || channelMaterials,
-          convId,
-          conv,
-          channel,
+          convId, conv, channel,
           assistantId: parsed.assistantId,
-          assistantName,
-          jobId,
-          now,
-          host,
+          assistantName, jobId, now, host,
           model: actualModel,
           roundsCount: rounds.length,
-          trimmedPrompt,
-          rawDraft,
-          recordedReferences,
-          expectedDelivery,
-          checkoutSnapshot,
-          folderScope,
-          accessMode,
-          edit,
-          useHome,
-          homeMaps,
-          options,
-          fromQueuedNote,
-          isDelegationRun,
-          isDelegationWakeup,
-          turnContext,
+          trimmedPrompt, rawDraft, recordedReferences, expectedDelivery,
+          checkoutSnapshot, folderScope, accessMode, edit,
+          useHome, homeMaps,
+          filesOnly: workspace?.fileOnly,
+          options, fromQueuedNote, isDelegationRun, isDelegationWakeup, turnContext,
           getFirstRunShapingState: id => getFirstRunShapingState(ctx, id),
         }), {
           window: matchedModelSpec?.contextWindow ?? probe.status.contextWindow,
@@ -636,11 +626,11 @@ export async function startRound(
         if (assembled.shapingState) recordsToSave.push({
           kind: BOT_FIRST_RUN_SHAPING_KIND, id: parsed.assistantId, payload: assembled.shapingState,
         })
-        if (homeMaps.length === 1 && !ctx.directoryRepo.has(BOT_HOME_SELECTION_KIND, convId)) {
+        if (homeMaps.length === 1 && !workspace?.maps[0]?.localOnly && !ctx.directoryRepo.has(BOT_HOME_SELECTION_KIND, convId)) {
           const map = homeMaps[0]!
           recordsToSave.push({ kind: BOT_HOME_SELECTION_KIND, id: convId, payload: { homeId: map.id, root: map.root } })
         }
-        if (latestConv.grant && !externalRequest) {
+        if (latestConv.grant && !matter?.automation && !externalRequest && !internal?.delegationWakeup?.transfer) {
           recordsToSave.push({
             kind: BOT_CONVERSATION_KIND,
             id: convId,
@@ -651,7 +641,7 @@ export async function startRound(
         checkRecipient()
         runtimeRegistry.get(host)?.validateTarget?.(ctx.store.directory, requestedModel)
         if (ctx.contextSync?.isConversationInvalidated(convId)) throw new WorkbenchError('FORBIDDEN', '当前会话已失效，请新建会话。', 403)
-        ctx.getDelegation()?.assertRoundMayStart(internal?.delegation, internal?.delegationWakeup)
+        ctx.getDelegation()?.assertRoundMayStart(internal?.delegation, internal?.delegationWakeup, parsed)
         if (isMobileClient && accessMode === 'fullAccess' && !internal?.recheckMobile)
           throw new WorkbenchError('FORBIDDEN', '完全访问权限已变化，请核对原会话并重新核验。', 403)
         internal?.recheckMobile?.()
@@ -664,7 +654,7 @@ export async function startRound(
         if (boundImages.length > 0) {
           asObject(jobRecord.bot).images = boundImages
         }
-        const promptReadableSummary = trimmedPrompt
+        const promptReadableSummary = recordedPrompt
           || (boundImages.length === 1 ? '[图片]' : boundImages.length > 1 ? `[${boundImages.length} 张图片]` : '')
 
         ctx.store.commitEffects({
@@ -675,7 +665,7 @@ export async function startRound(
               jobId,
               kind: 'userMessage',
               payload: {
-                text: trimmedPrompt,
+                text: recordedPrompt,
                 ...(boundImages.length > 0 ? { images: boundImages } : {}),
               },
               createdAt: now,
@@ -704,9 +694,9 @@ export async function startRound(
           allowDesktopMemory: !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
             !matter && !internal?.matterId &&
             !isDelegationRun && !isDelegationWakeup && !internal?.delegation && !internal?.matterContinuation,
-          matterId: matter?.id, matterExpert: matter?.expert, assignedIds: matter?.assignedIds,
+          matterId: matter?.id, matterIntent: matter?.intent, automatedMatter: !!matter?.automation, matterExpert: matter?.expert, assignedIds: matter?.assignedIds,
           matterManualSummary: matter?.manualSummary, invitedId: internal?.matterContinuation?.expertId,
-          receivingSummary: !!internal?.delegationWakeup,
+          receivingSummary: !!internal?.delegationWakeup, receiptTransfer: internal?.delegationWakeup?.transfer,
           jobId,
           convId,
           assistantId: parsed.assistantId,
@@ -717,6 +707,7 @@ export async function startRound(
           channelTarget: isDirect && main && !materialOnly ? { main, explicit: parsed.channelProject } : undefined,
           isChannel: Boolean(channel),
           isFirstRunShaping: assembled.isFirstRunShaping,
+          ...(ordinary ? { operations: intent, projectAccess: interactive || undefined } : {}),
           rawPrompt: trimmedPrompt,
           nativeResumed: assembled.sessionResumed,
           historyGap: assembled.historyGap,
@@ -742,7 +733,8 @@ export async function startRound(
           modelImageResize: matchedModelSpec?.inputLimits?.images?.resize,
           checkoutSnapshot,
           checkoutRoot,
-          ...(useHome ? { home: { conversation: conv, maps: homeMaps } } : {}),
+          ...(useHome ? { home: { conversation: conv, maps: homeMaps, fileOnly: !!workspace?.fileOnly,
+            access: interactive || undefined } } : {}),
           folderScope,
           accessMode,
           sandboxMode,

@@ -1,0 +1,140 @@
+import { checkHome } from './matter-home.js'
+import { supportsCoordination } from '../channel-membership.js'
+import { sha256, WorkbenchError } from '../../../../protocol.js'
+import type { AudienceChoice, AudienceMember, AudiencePreview, ChannelMatter } from '../../../../protocol/contracts/bot-matter.js'
+import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
+import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
+import { getRoot, type Workbench } from '../../../spec-governance/index.js'
+import type { BotDirectoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
+import { computeBotFolderScope, parseBotAssistantOptions } from '../admin/local-bots-admin.js'
+import type { BotDelegationService } from '../delegation/bot-delegation-service.js'
+import { asArray, asObject } from '../local-bot-prompt.js'
+import type { MatterContext } from './matter-selection.js'
+
+function forbidden(reason: string): never {
+  throw new WorkbenchError('FORBIDDEN', reason, 403)
+}
+
+export abstract class MatterAudience {
+  protected abstract readonly ports: {
+    dataDir: string
+    directory: BotDirectoryRepository
+    workbench: Workbench
+    delegation: () => BotDelegationService
+  }
+  abstract context(conversationId: string): MatterContext
+  abstract projectFor(id: string, fallback: string, conversationId?: string): string
+
+  options(id: string) {
+    return parseBotAssistantOptions(this.ports.directory.find('botAssistantOptions', id))
+  }
+
+  protected settings(id: string) {
+    const entry = asArray(this.ports.directory.find('botCatalog', 'main')?.assistants)
+      .find(row => row.id === id && !row.archived)
+    return asObject(entry?.settings)
+  }
+
+  recipient(m: ChannelMatter, id: string, ctx: MatterContext, receipt = false) {
+    const cfg = this.settings(id)
+    const runtime = asObject(cfg.runtime)
+    const model = asObject(runtime.model)
+    const host = normalizeActiveAgentHost(runtime.host)
+    const port = host && getDefaultAgentRuntimeRegistry().get(host)
+    const options = this.options(id)
+    const projectId = this.projectFor(id, m.projectId, m.conversationId)
+    const folder = projectId ? this.folder(id, projectId) : null
+    const permission = !projectId || m.readOnly || ctx.channelReadOnly || m.home?.members.some(p => p.projectId === projectId && p.readOnly) ||
+      ctx.coordinationOnlyIds?.includes(id) ||
+      !this.mayEdit(id, projectId) ? '只读' : '需单独授权'
+    let issue: string | undefined
+    if (!ctx.memberIds.includes(id)) issue = '成员已退出或停用'
+    else if (!host || !port || !supportsCoordination(cfg, receipt ? 'receiveSummary' : 'receiveDelegation') ||
+        (receipt && !supportsCoordination(cfg, 'reportMatter'))) issue = '运行时不支持频道协作'
+    else if (!receipt && m.hostId === id && !ctx.canHost?.(id)) issue = '请核对主持模型和委派权限'
+    else if (!receipt && m.hostId !== id && !options.delegation.allowBeingDelegated) issue = '不允许接收委派'
+    else if (projectId && !checkHome(m,projectId)) issue = m.home ? '未选择该 Home 成员' : '跨仓请先手动建立事项，从 Home 选择工程'
+    else if (projectId && !folder) issue = '工程或目录不可用'
+    else try {
+      port.validateTarget?.(this.ports.dataDir, model.id && model.provider ? { id: String(model.id), provider: String(model.provider) } : null)
+    } catch { issue = '模型或服务配置已变化，请重新选择' }
+    const service = [port?.displayName || host, String(model.provider ?? '').replace(/@([a-f0-9]{6})[a-f0-9]{14,18}$/, ' · $1'), model.id || '当前默认模型'].filter(Boolean).join(' / ')
+    const project = projectId && folder ? String(asObject(this.ports.workbench.project(projectId)).name || projectId) : projectId
+    // Bind the actual target and data categories. Never serialize credentials or directory roots into a card.
+    const endpoint = port?.channelServiceTag?.(this.ports.dataDir)
+    const fingerprint = (hosting: boolean) => sha256(JSON.stringify(['request,assignment,related-materials/v1', m.id, id, runtime.host,
+      model.provider, model.id, runtime.thinkingLevel, endpoint, cfg.profile,
+      hosting, m.projectId, projectId, folder, permission, ...(m.home ? [m.home] : [])]))
+    const recipientIdentityDigest = sha256(JSON.stringify([id, runtime.host, model.provider, model.id, runtime.thinkingLevel, endpoint]))
+    const materialScopeDigest = sha256(JSON.stringify([m.id, m.projectId, projectId, folder, m.home, cfg.profile]))
+    const digest = sha256(JSON.stringify(['recipient/v2', recipientIdentityDigest, materialScopeDigest]))
+    const row: AudienceMember = { recipientIdentityDigest, materialScopeDigest, id, name: String(cfg.name || id), projectId, project, service, permission, digest }
+    return { row, issue, host, fingerprint }
+  }
+
+  previewAudience(m: ChannelMatter, required: string[]): AudiencePreview {
+    const ctx = this.context(m.conversationId)
+    const members = ctx.memberIds.map(id => {
+      const { row, issue, fingerprint } = this.recipient(m, id, ctx)
+      const prior = m.audience?.members.find(x => x.id === id)
+      const matches = prior && (prior.digest === row.digest || prior.digest === fingerprint(m.hostId === id))
+      return { ...row, issue, approved: !!matches && !issue, changed: !!prior && !matches }
+    })
+    return {
+      hostId: m.hostId, revision: m.audience?.revision ?? 0, required, members,
+      removed: m.audience?.members.filter(x => !ctx.memberIds.includes(x.id)).map(x => x.name) ?? [],
+      needsConfirmation: required.some(id => !members.some(x => x.id === id && x.approved)),
+    }
+  }
+
+  confirmAudience(m: ChannelMatter, choice: AudienceChoice, required: string[]) {
+    const ctx = this.context(m.conversationId)
+    const selected = new Set(choice.members.map(x => x.id))
+    if (choice.revision !== (m.audience?.revision ?? 0) || selected.size !== choice.members.length ||
+        required.some(id => !selected.has(id))) forbidden('接收名单或版本已变化，请重新核对。')
+    const members = choice.members.map(x => {
+      const { row, issue } = this.recipient(m, x.id, ctx)
+      if (issue || row.digest !== x.digest) forbidden(row.name + '：' + (issue || '服务或共享范围已变化，请重新核对。'))
+      return row
+    })
+    return { revision: choice.revision + 1, members }
+  }
+
+  assertRecipient(m: ChannelMatter, id: string, project?: string | null, pinned?: string, receipt = false) {
+    const { row, issue, host, fingerprint } = this.recipient(m, id, this.context(m.conversationId), receipt)
+    const approved = m.audience?.members.find(x => x.id === id)
+    // A v1 fingerprint includes the old hosting flag. Only a receipt can retain that flag.
+    // The service, project, folder, permission and the user's current approval must still match.
+    const matches = (pin?: string) => pin === row.digest || pin === fingerprint(m.hostId === id) || (receipt && pin === fingerprint(m.hostId !== id))
+    const port = host && getDefaultAgentRuntimeRegistry().get(host)
+    const legacy = !m.audience && !m.revokedRecipientIds?.includes(id) && port?.channelCollaboration && !port.ordinaryOnly &&
+      matches(pinned ?? this.ports.delegation().audienceProof(m.id, id))
+    if (issue || (!legacy && !matches(approved?.digest)) || (pinned && !matches(pinned)) ||
+        (project !== undefined && (project ?? '') !== row.projectId))
+      forbidden(row.name + '：' + (issue || '接收范围或服务已变化，请在事项中核对接收范围。'))
+    return row
+  }
+
+  protected readable = (id: string) => {
+    try {
+      return this.ports.workbench.project(id).active === true && this.ports.workbench.projectDirectoryStatus(id).available
+    } catch {
+      return false
+    }
+  }
+
+  folder(id: string, projectId: string) {
+    if (!this.readable(projectId)) return null
+    const folder = computeBotFolderScope(this.options(id), projectId, getRoot(this.ports.workbench.project(projectId)))
+    return !folder.reason && folder.mode !== 'blocked' ? folder : null
+  }
+
+  protected mayEdit(id: string, projectId: string, path?: string): boolean {
+    if (!supportsCoordination(this.settings(id), 'managedWorkspaceWrite') || isReviewBotProfile(String(this.settings(id).profile)) ||
+        this.options(id).permission === 'readOnly') return false
+    const folder = this.folder(id, projectId)
+    return !!folder && (!path || folder.mode !== 'selected' ||
+      Object.keys(folder.directories).some(dir => path === dir || path.startsWith(dir + '/')))
+  }
+
+}

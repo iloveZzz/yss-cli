@@ -1,3 +1,4 @@
+import { probeMcp } from '../shared/controlled-turn.js'
 import { WorkbenchError } from '../../../protocol.js'
 import type { AgentModelSpec, AgentProbeInput, AgentProbeResult } from '../types.js'
 import { connect, option, select } from './acp.js'
@@ -61,6 +62,7 @@ async function inspect({ dataDir, selectedModel, signal }: AgentProbeInput, disc
   let issue: string | null = null
   let message: string | null = null
   let version: string | null = null
+  let controlledToolsReady = false
   let images = false
   let models: AgentModelSpec[] = []
   if (!supported()) {
@@ -77,17 +79,19 @@ async function inspect({ dataDir, selectedModel, signal }: AgentProbeInput, disc
       const chosen = targets.find(t => t.model.provider === selectedModel?.provider && t.model.id === selectedModel.id)
       // Verify dedicated model projection without exposing credentials or issuing a prompt.
       const conn = connect(exe, signal, chosen && !chosen.free
-        ? { target: chosen, baseURL: 'http://127.0.0.1:1/v1', token: 'probe' } : undefined)
+        ? { target: chosen, baseURL: 'http://127.0.0.1:1/v1', token: 'probe' } : undefined, !!chosen && !chosen.free)
       try {
         const caps = await conn.initialize()
         version = caps.version
         images = caps.images
         if (chosen && !chosen.free) {
           issue = 'configuration'
-          const session = await conn.rpc('session/new', { cwd: conn.cwd, mcpServers: [] })
-          await select(conn, session, chosen)
-          const efforts = option(session, 'effort').values
-          if (chosen.model.levels?.some(level => !efforts.includes(level))) throw changed()
+          controlledToolsReady = await probeMcp('opencode', async descriptor => {
+            const session = await conn.rpc('session/new', { cwd: conn.cwd, mcpServers: [descriptor] })
+            await select(conn, session, chosen)
+            const efforts = option(session, 'effort').values
+            if (chosen.model.levels?.some(level => !efforts.includes(level))) throw changed()
+          })
         }
         let available: unknown[] = []
         if (targets.some(t => t.free && (!selectedModel || selectedModel.provider === t.model.provider))) {
@@ -137,6 +141,7 @@ async function inspect({ dataDir, selectedModel, signal }: AgentProbeInput, disc
     status: {
       host: 'opencode', available: !!chosen, supportsUserImages: images, lifecycleState: chosen ? 'idle' : 'error',
       version, executable: exe, configDir: configDirectory(dataDir), legacyReadOnly: false,
+      controlledToolsReady: !!chosen && controlledToolsReady,
       sandboxReady: false, sandboxMessage: 'OpenCode 不支持工作台要求的额外系统沙箱。', issue, message,
       model: chosen, thinkingLevels: chosen?.levels ?? [], thinkingLevel: null, contextWindow: chosen?.contextWindow,
       credentialsReady: issue === 'credentials' ? false : null,

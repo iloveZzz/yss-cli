@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { WorkbenchError } from '../../../protocol.js'
 import type { AgentModelSpec, AgentProbeInput, AgentProbeResult } from '../types.js'
 import { connect } from './acp.js'
-import { changed, digest, executable, object, prepareProfile, privateDir, sources, type Source } from './profile.js'
+import { controlledProfileReady, changed, digest, executable, object, prepareProfile, privateDir, sources, type Source } from './profile.js'
 
 export interface ModelChoice extends AgentModelSpec {
   readonly levels: string[]
@@ -40,6 +40,7 @@ export async function probe(input: AgentProbeInput): Promise<AgentProbeResult> {
   const exe = supported ? executable() : null
   const configDir = join(dataDir, 'minimax-code')
   let version: string | null = null
+  let controlledToolsReady = false
   let issue: string | null = null
   let message: string | null = null
   const models: ModelChoice[] = []
@@ -67,7 +68,15 @@ export async function probe(input: AgentProbeInput): Promise<AgentProbeResult> {
             version = (await conn.initialize()).version
             if (!src) continue
             const session = await conn.rpc('session/new', { cwd: conn.cwd, mcpServers: [] })
-            models.push(...modelsFor(session, src))
+            const choices = modelsFor(session, src)
+            if (selectedModel && !src.oauthDir && choices.some(m => m.id === selectedModel.id)) {
+              const native = src.native + '/' + selectedModel.id
+              const selected = await conn.rpc('session/set_model', { sessionId: session.sessionId, modelId: native })
+              controlledToolsReady = object(selected.models).currentModelId === native && Array.isArray(selected.configOptions) &&
+                selected.configOptions.some(x => x.id === 'permissionMode' && x.currentValue === 'default') &&
+                controlledProfileReady(profile)
+            }
+            models.push(...choices)
           } finally { await conn.close() }
         } catch (e) {
           signal?.throwIfAborted()
@@ -96,6 +105,7 @@ export async function probe(input: AgentProbeInput): Promise<AgentProbeResult> {
       lifecycleState: chosen ? 'idle' : 'error', version, executable: exe, configDir,
       errorCategory: chosen ? null : issue === 'platform_unsupported' ? 'platform_unsupported'
         : issue === 'host_missing' ? 'host_missing' : 'auth_or_connection_failed',
+      controlledToolsReady: !!chosen && controlledToolsReady,
       sandboxReady: false, sandboxMessage: 'MiniMax Code 仅支持 YSS 受控工具，无法满足额外的系统沙箱要求。',
       legacyReadOnly: false, model: chosen ?? null,
       thinkingLevels: chosen?.levels ?? [], thinkingLevel: null, credentialsReady: models.length > 0,

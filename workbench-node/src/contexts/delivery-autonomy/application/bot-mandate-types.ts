@@ -1,3 +1,4 @@
+import type { AgentHostKind } from '../../agent-runtime/index.js'
 import { join } from 'node:path'
 import { z } from 'zod'
 import {
@@ -77,7 +78,7 @@ export interface LockedAutoReviewConfig {
   projectId?: string
   assistantId?: string
   assistantName?: string
-  runtimeHost?: 'dsh' | 'pi'
+  runtimeHost?: AgentHostKind
   model?: { provider: string, id: string } | null
   thinkingLevel?: string | null
   effectiveConfigDigest?: string
@@ -88,6 +89,10 @@ export interface LockedAutoReviewConfig {
 }
 
 export interface StoredMandate {
+  /** Assigned by the trusted issuer only, never accepted in the request body. */
+  automation?: { runId: string, grantId: string }
+  coordinatorId?: string
+  upstreamSnapshots?: import('../../../protocol/contracts/bot-matter.js').CandidateSnapshotRef[]
   [key: string]: unknown
   id: string
   deliveryId: string
@@ -108,7 +113,9 @@ export interface StoredMandate {
     projectId: string
     assistantId: string
     assistantName: string
-    runtimeHost?: 'dsh' | 'pi'
+    runtimeHost?: AgentHostKind
+    runtimeIdentity?: string
+    serviceDigest?: string
     model: { provider: string, id: string } | null
     thinkingLevel: string | null
     instruction: string
@@ -245,6 +252,7 @@ export interface SubTurnExecutionContext {
   sessionsDir: string
   sessionId: string | null
   signal: AbortSignal
+  verifyRecipient?: () => void
   onHostCompacted?: () => void
   onProcessSpawned: (info: { pid: number, pgid: number }) => void
   onProcessExited: (closed?: boolean) => void
@@ -279,6 +287,8 @@ export interface BotMandateServiceOptions {
   capabilityProbe?: (force?: boolean) => Promise<VerifierCapabilityResult>
   subTurnExecutor?: MandateSubTurnExecutor
   autoReviewExecutor?: MandateAutoReviewExecutor
+  requireRuntimeProbeOnIssue?: boolean
+  /** Backwards-compatible injection for existing manual test harnesses only. */
   requireDshProbeOnIssue?: boolean
 }
 

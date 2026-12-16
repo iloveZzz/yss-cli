@@ -180,6 +180,9 @@ export interface DelegationSourceTombstone {
 }
 
 export interface DelegationTaskRecord {
+  callerIdentityDigest?: string
+  callerScopeDigest?: string
+  roleRevision?: number
   /** Only trusted dispatch may assign a managed workspace. Never expose a filesystem path here. */
   homeDelegation?: boolean
   dependencyVersions?: Record<string,string>
@@ -193,6 +196,10 @@ export interface DelegationTaskRecord {
   worktreeResult?: 'candidate' | 'written' | 'reclaimed' | 'review'
   worktreeNote?: string
   id: string
+  audienceRevision?: number
+  callerDigest?: string
+  recipientDigest?: string
+  recipientService?: string
   matterId?: string | null
   /** Pinned to the original invitation even when the same assistant is later invited again. */
   matterInvitationId?: string
@@ -259,8 +266,24 @@ export type DelegationReceiptStatus = 'generated' | 'pending' | 'unknown' | 'acc
 export const DELEGATION_RECEIPT_DECISIONS = ['accepted', 'returned', 'follow_up', 'stale'] as const
 export type DelegationReceiptDecision = typeof DELEGATION_RECEIPT_DECISIONS[number]
 
+export interface TransferWakeup {
+  requestId: string
+  recipientId: string
+  digest: string
+}
+
 export interface DelegationBatchRecord {
+  originalRecipientId?: string
+  recipientIdentityDigest?: string
+  materialScopeDigest?: string
+  roleRevision?: number
+  transfer?: import('./bot-matter.js').ReceiptTransfer
+  recipientBlocked?: boolean
   id: string
+  audienceRevision?: number
+  callerDigest?: string
+  recipientDigest?: string
+  recipientService?: string
   matterId?: string | null
   parentAttempt?: number
   memberAttempts?: Record<string, number>

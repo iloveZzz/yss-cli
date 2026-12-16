@@ -52,7 +52,8 @@ const preview = shallowRef(false)
 const deliveries = shallowRef<DeliverySummary[]>([])
 const loadingDeliveries = shallowRef(false)
 const form = reactive({
-  goal: props.initialGoal || '', checks: '', readOnly: false, signoff: item?.signoff ?? 'default', assistant: '', reason: '', scope: '', impact: '',
+  limitSharing: false, sharedFiles: '',
+  defer: false, goal: props.initialGoal || '', checks: '', readOnly: false, signoff: item?.signoff ?? 'default', assistant: '', reason: '', scope: '', impact: '',
   project: '', rounds: '', minutes: '', purpose: '', brief: '', expires: '', inviteId: '', deliveryId: '',
   selected: props.action === 'approveScope' ? item?.scopes.filter(scope => scope.status === 'pending' && !item.writeHolds?.some(h => h.role === 'all' || h.actors.includes(scope.assistantId))).map(scope => scope.id) ?? [] : [] as string[],
   versionName: '', version: '', dependsOn: props.action === 'evidence' ? Object.keys(item?.versions ?? {}) : [] as string[],
@@ -170,7 +171,9 @@ function buildCommand(reject: boolean, withdraw: boolean): MatterCommand {
     }
     case 'approveScope': case 'rejectScope': case 'revokeScope':
       if (!form.selected.length) invalid('choices','请至少选择一项范围。')
-      return { ...base, action, scopeIds: form.selected, signoff: action === 'approveScope' ? form.signoff : undefined }
+      return { ...base, action, scopeIds: form.selected, defer: action === 'approveScope' && form.defer || undefined,
+        sharedFiles: action === 'approveScope' && form.limitSharing ? form.sharedFiles.split('\n').map(line => line.trim()).filter(Boolean) : undefined,
+        signoff: action === 'approveScope' ? form.signoff : undefined }
     case 'checks':
       if (!checks.length) invalid('checks','请填写至少一条验收条件。')
       return { ...base, action, checks }
@@ -351,7 +354,8 @@ function focusBack(event: Event) {
               <Checkbox :model-value="form.selected.includes(row.id) || (action === 'approveScope' && row.status === 'approved')"
                 :disabled="action === 'approveScope' && row.status === 'approved'" @update:model-value="value => toggle(form.selected, row.id, value)" />
               <span><strong>{{ project(row.projectId) }} · {{ name(row.assistantId) }} · {{ scopeLabels[row.status] }}</strong>
-                <span class="block">检出 {{ row.checkout }}</span>修改 {{ row.scope }} · {{ row.impact }}</span>
+                <span class="block">检出 {{ row.checkout }}</span>修改 {{ row.scope }} · {{ row.impact }}
+                <span v-if="row.sharedFiles" class="block">下游共享 · {{ row.sharedFiles.join('、') || '不共享此范围的文件' }}</span></span>
             </label>
             <p class="hint">限定于本事项和上列检出。仅有事项许可时，仍需遵守每轮文件审批和实际工程权限。</p>
           </fieldset>
@@ -366,6 +370,20 @@ function focusBack(event: Event) {
             <label for="matter-minutes">追加活跃分钟数<Input id="matter-minutes" v-model="form.minutes" type="number" min="1" size="lg" /></label>
             <p class="hint">至少追加一项。接管、权限与已用预算保持不变，无进展暂停还需补充决定或新证据。</p>
           </template>
+          <template v-if="action === 'approveScope' && item?.plan">
+            <label class="flex items-center gap-2 text-sm">
+              <Checkbox v-model="form.limitSharing" />
+              限定下游可读取的候选文件
+            </label>
+            <label v-if="form.limitSharing" for="matter-shared-files">共享文件
+              <Textarea id="matter-shared-files" v-model="form.sharedFiles" placeholder="每行一个相对文件路径，如 docs/api/contract.json" />
+              <span class="hint">每次选择同一成员在同一工程检出的范围。只共享明确列出的已验证变更，留空则本次不新增共享文件。</span>
+            </label>
+          </template>
+          <label v-if="action === 'approveScope' && item?.plan" class="flex items-center gap-2 text-sm">
+            <Checkbox v-model="form.defer" />
+            仅保存本次许可，等待定时授权或手动恢复
+          </label>
           <template v-if="['approveScope','signoff','create'].includes(action) && matters.canManage">
             <label for="matter-signoff">轻量事项签收方式</label>
             <Select v-model="form.signoff">

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { hostProcess } from './host-process.js'
 import { WorkbenchError } from '../../../protocol.js'
 
 export function object(x: unknown): Record<string, unknown> {
@@ -20,6 +21,7 @@ export function connectStdio(label: string, exe: string, args: string[], cwd: st
   let denied: WorkbenchError | undefined
   let session = ''
   let onUpdate: ((row: Row) => void) | undefined
+  let guard: ((method: string, params: Row) => WorkbenchError | undefined) | undefined
   const pending = new Map<number, Pending>()
   const disconnected = () => unavailable(label + ' 连接已中断，请核对原轮结果。')
   const write = (message: Row) => {
@@ -37,7 +39,17 @@ export function connectStdio(label: string, exe: string, args: string[], cwd: st
     stop(new WorkbenchError('CANCELED', '已停止 ' + label + '。', 409))
   }
   signal?.addEventListener('abort', cancel, { once: true })
-  const closed = new Promise<void>(resolve => proc.once('close', () => { stop(disconnected()); resolve() }))
+  const group = hostProcess(proc, label)
+  let drain: NodeJS.Timeout | undefined
+  proc.once('exit', () => {
+    // Allow buffered replies to drain, but a descendant holding stdout cannot
+    // keep the original RPC alive until its (potentially 30 minute) deadline.
+    drain = setTimeout(() => stop(disconnected()), 100)
+  })
+  proc.once('close', () => {
+    clearTimeout(drain)
+    stop(disconnected())
+  })
   proc.on('error', () => stop(disconnected()))
   proc.stdin.on('error', () => stop(disconnected()))
   proc.stdout.on('error', () => stop(disconnected()))
@@ -46,6 +58,12 @@ export function connectStdio(label: string, exe: string, args: string[], cwd: st
     try {
       const msg = object(JSON.parse(line))
       if (typeof msg.method === 'string') {
+        const rejected = guard?.(msg.method, object(msg.params))
+        if (rejected) {
+          denied = rejected
+          if (session) write({ method: 'session/cancel', params: { sessionId: session } })
+          return stop(rejected)
+        }
         if (denyToolsMessage) {
           const update = object(object(msg.params).update)
           if (msg.id != null || msg.method === 'session/request_permission' ||
@@ -89,24 +107,15 @@ export function connectStdio(label: string, exe: string, args: string[], cwd: st
       write({ id, method, params })
     })
   }
-  async function close() {
+  function close() {
     signal?.removeEventListener('abort', cancel)
     stop(disconnected())
-    const kill = (sig: NodeJS.Signals) => {
-      if (proc.pid && proc.exitCode == null && !proc.signalCode) {
-        try { process.kill(-proc.pid, sig) } catch { proc.kill(sig) }
-      }
-    }
-    const terminate = setTimeout(() => kill('SIGTERM'), 300)
-    const force = setTimeout(() => kill('SIGKILL'), 1600)
-    await closed
-    clearTimeout(terminate)
-    clearTimeout(force)
+    return group.close(300, 1300)
   }
   return {
     pid: proc.pid, cwd, rpc, close,
-    listen(id: string, fn: (row: Row) => void) { session = id; onUpdate = fn },
-    unlisten() { onUpdate = undefined },
+    listen(id: string, fn: (row: Row) => void, check?: typeof guard) { session = id; onUpdate = fn; guard = check },
+    unlisten() { onUpdate = guard = undefined },
     assertNoTools() { if (denied) throw denied },
     fail: stop,
   }

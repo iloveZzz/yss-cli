@@ -59,6 +59,7 @@ export interface CheckResult {
   detail?:string
 }
 export interface IntegrationSnapshot extends ModelRow {
+  upstreamDigest?:string
   id:string
   head:string
   target:string

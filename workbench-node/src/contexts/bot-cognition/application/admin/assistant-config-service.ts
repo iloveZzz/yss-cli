@@ -1,3 +1,4 @@
+import { checkSiblingSelection } from '../related-folders.js'
 import { reviewLegacy, safeFields, withPendingConflicts } from '../../domain/memory-policy.js'
 import { commitPersonal } from './personal-memory-transaction.js'
 import { largestResidentBudget, retire, reviewMemories } from './memory-lifecycle.js'
@@ -159,13 +160,14 @@ export class AssistantConfigService {
     }
   }
 
-  collectScopeRevocations(assistantId: string, projectId: string | null): Array<{ kind: string, id: string, payload: ModelRow }> {
+  collectScopeRevocations(assistantId: string, projectId: string | null, narrowing = false): Array<{ kind: string, id: string, payload: ModelRow }> {
     const applies = (checkout: unknown) => {
       if (!checkout || typeof checkout !== 'object' || Array.isArray(checkout)) return false
       const pid = (checkout as ModelRow).projectId
       return typeof pid === 'string' && (projectId === null || pid === projectId)
     }
     const blocked = new Set<string>()
+    const inFlight = new Set<string>()
     for (const convId of this.ctx.busyConversations.keys()) {
       const conv = this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
       if (!conv || !applies(conv.checkout)) continue
@@ -181,9 +183,12 @@ export class AssistantConfigService {
       if (!bot || bot.assistantId !== assistantId) continue
       if (!applies(bot.checkout)) continue
       if (typeof bot.conversationId === 'string' && bot.conversationId) {
-        blocked.add(bot.conversationId)
+        // Only interactive workspace rounds recheck every member at tool time, including after a pending approval.
+        if (narrowing && bot.homeWorkspace === true && bot.scopeVersion) blocked.delete(bot.conversationId)
+        else inFlight.add(bot.conversationId)
       }
     }
+    for (const id of inFlight) blocked.add(id)
     if (blocked.size > 0) {
       throw new WorkbenchError(
         'CONFLICT',
@@ -212,7 +217,7 @@ export class AssistantConfigService {
   }
 
   /** Mutate assistant preferences (`POST /api/bots/assistants/:id/configuration`). */
-  changeConfiguration(assistantId: string, body: unknown): StoredOptions {
+  changeConfiguration(assistantId: string, body: unknown, siblings?: import('../related-folders.js').SavedSibling[]): StoredOptions {
     const id = identifier.parse(assistantId)
     const change = optionsChangeSchema.parse(body)
     const catalog = loadBotCatalog(this.ctx.directoryRepo)
@@ -509,7 +514,8 @@ export class AssistantConfigService {
           if (this.ctx.onManualConfigSnapshot) {
             extraRecords.push(...this.ctx.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '手工修改工程权限上限'))
           }
-          extraRecords.push(...this.collectScopeRevocations(id, null))
+          const narrowing = change.permission === 'readOnly' || options.permission === 'fullAccess'
+          extraRecords.push(...this.collectScopeRevocations(id, null, narrowing))
           options.permission = change.permission
         }
         break
@@ -540,12 +546,17 @@ export class AssistantConfigService {
             dirMap[clean] = true
           }
         }
-        const nextRule = { mode: change.mode, directories: dirMap, review: false }
+        const nextRule = { mode: change.mode, directories: dirMap, review: false,
+          ...(change.mode === 'related' ? { siblings: checkSiblingSelection(projectRoot, change.siblingIds ?? [], siblings) } : {}) }
         if (JSON.stringify(options.folders[change.projectId] ?? null) !== JSON.stringify(nextRule)) {
           if (this.ctx.onManualConfigSnapshot) {
             extraRecords.push(...this.ctx.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), `手工修改工程 ${change.projectId} 目录范围`))
           }
-          extraRecords.push(...this.collectScopeRevocations(id, change.projectId))
+          const previous = options.folders[change.projectId]
+          const narrowing = (!previous || previous.mode === 'related' && !previous.review) &&
+            (change.mode === 'blocked' || change.mode === 'project' || change.mode === 'selected' ||
+              change.mode === 'related' && (nextRule.siblings ?? []).every(item => previous?.siblings?.some(old => old.id === item.id)))
+          extraRecords.push(...this.collectScopeRevocations(id, change.projectId, narrowing))
           options.folders[change.projectId] = nextRule
         }
         break

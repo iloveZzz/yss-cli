@@ -2,8 +2,10 @@ import { piOccupancy } from './pi-occupancy.js'
 import { AsyncIoHealthProbe, type AsyncIoProbeOptions } from '../adapters/health/async-io-probe.js'
 import { createAgentRuntimeContext } from '../contexts/agent-runtime/bootstrap.js'
 import type { AgentRuntimeRegistryOptions } from '../contexts/agent-runtime/index.js'
+import { analyzeScheduleSummary, automationActor } from '../contexts/bot-cognition/index.js'
 import { createBotCognitionContext } from '../contexts/bot-cognition/bootstrap.js'
 import { createCapabilityToolsContext } from '../contexts/capability-tools/bootstrap.js'
+import { AutomationService } from '../contexts/delivery-autonomy/index.js'
 import { createDeliveryAutonomyContext } from '../contexts/delivery-autonomy/bootstrap.js'
 import { createExecutionSandboxContext } from '../contexts/execution-sandbox/bootstrap.js'
 import { createSpecGovernanceContext } from '../contexts/spec-governance/bootstrap.js'
@@ -103,6 +105,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   })
 
   const deliveryCtx = createDeliveryAutonomyContext({
+    assertAutomation: (mandate, round) => automation.assertMandate(mandate, round),
     bundleProfiles: {
       cachedCatalogSync: () => engineering.cachedCatalogSync(),
       ensureCatalog: signal => engineering.ensureBundleCatalog(signal),
@@ -177,6 +180,13 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   const { watchers, overview } = botCtx.createWatchersAndOverview()
 
   const runActivity = new LocalRunActivities(specCtx.workbench)
+  const automation: AutomationService = new AutomationService({
+    store, ...deliveryCtx, verifiers: sandboxCtx.verifiers, runtimes: agentCtx.agentRuntimes,
+    stalled: () => health.snapshot().status === 'stalled',
+    actor: id => automationActor(botCtx.botDirectoryRepo.find('botCatalog', 'main'), id),
+    analyze: (...args) => analyzeScheduleSummary(agentCtx.agentRuntimes, store.directory, ...args),
+    matters: botCtx.botMatters,
+  })
 
   return {
     dataDir: store.directory,
@@ -191,6 +201,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     health,
     engineering,
     runActivity,
+    automation,
     ...agentCtx,
     ...specCtx,
     specClauses,

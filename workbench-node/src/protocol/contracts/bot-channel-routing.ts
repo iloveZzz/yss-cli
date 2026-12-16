@@ -29,6 +29,12 @@ export function assignedWork(text: string) {
   return roles.length >= 2
 }
 
+export function asksForAnswer(prompt: string) {
+  const text = instructionText(prompt)
+  return !asksToContinue(text) && !needsCoordination(text) && (explanation(text) || asksForExplanation(text) ||
+    /^(?:请问|为什么|什么是|如何理解)|(?:是什么意思|有什么区别|是否完成|能解释一下)[？?]?$/.test(text))
+}
+
 function explanation(text: string) {
   if (assignedWork(text) || possibleUpgrade(text)) return false
   if (/不要建事项|只告诉我|是怎么|分别用什么|(?:用|传|是|有|需要)哪些参数|原因是什么|有什么区别|有何区别|如何实现|(?:怎么|如何)(?:修复|解决|分页)|^(?:请问|请解释)|怎么区分/.test(text) &&
@@ -39,11 +45,20 @@ function explanation(text: string) {
 }
 
 export function waitsForConfirmation(text: string) {
+  if (/(?:先(?:梳理|明确|核对)?(?:业务)?(?:规则|需求|方案).{0,8}确认|先确认(?:业务)?(?:规则|需求|方案)|(?:规则|需求|方案)确认后)[，,\s]*(?:再|然后|之后|才|开始|安排|由|交给|前后端)/.test(text) &&
+      !/(?:无需|不用|不要|不必|不需要)(?:等|先)?确认/.test(text)) return true
   return /(?:等|待|经|由)(?:我|用户|本人)(?:先)?确认|(?:规则|需求|方案).{0,6}(?:我|用户)确认|(?:我|用户|本人)确认(?:通过|完毕)?(?:后|之后|再)/.test(text)
 }
 
 export function waitsForVerification(text: string) {
   return /(?:最后|之后|然后|再交|完成后).{0,8}(?:测试|验收|复验)/.test(text)
+}
+
+/** A request for progress must not wake workers or change the objective. */
+export function asksForStatus(prompt: string) {
+  const text = instructionText(prompt).trim()
+  return /进度|进展|状态|做到哪|做完了?吗|完成了?吗|怎么样了|还差什么|还剩多少|\bstatus\b/i.test(text) &&
+    !/(?:然后|同时|并且|顺便|并|再|继续|接着|恢复|立即)(?:请|帮我)?(?:执行|修复|处理|派|做|协调|分工|跟进|开发|实现|修改|推进)|(?:请|要求|安排|让).{0,10}(?:开发|实现|修复|排查|核对|回归|派工|修改)/.test(text)
 }
 
 export function asksToContinue(text: string) {

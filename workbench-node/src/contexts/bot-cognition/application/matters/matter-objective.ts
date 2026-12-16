@@ -38,9 +38,10 @@ export function upgrade(m: MatterRecord, text: string, at: string, phased = fals
   m.readOnly = phased
   m.needsRepair = true
   if (phased) addCheck(m, '定位故障原因并提出修复方案', 'diagnosis')
-  addCheck(m, '完成目标缺陷的实际修复并核对修改范围', 'repair')
-  addCheck(m, '按原复现步骤复验修复结果', 'retest')
-  m.history.push({ at, action: 'upgrade', message: '保留有效定位证据，追加修复和复验要求。' + text })
+  const feature = /实现|开发|落地|\bimplement\b/i.test(text) && !/修复|缺陷|故障|复现|修正|\b(?:fix|bug)\b/i.test(text)
+  addCheck(m, feature ? '核对目标功能的实现及实际修改范围' : '完成目标缺陷的实际修复并核对修改范围', 'repair')
+  addCheck(m, feature ? '按需求验收条件验证功能结果' : '按原复现步骤复验修复结果', 'retest')
+  m.history.push({ at, action: 'upgrade', message: (feature ? '追加实现和验证要求。' : '保留有效定位证据，追加修复和复验要求。') + text })
 }
 
 export function evolve(m: MatterRecord, prompt: string, at: string) {

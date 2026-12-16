@@ -21,6 +21,7 @@ const childSpecShape = {
   projectId: identifier,
   dependsOn: z.array(identifier).default([]),
   deliveryId: opaqueId.nullable().optional().default(null),
+  sharedPaths: z.array(z.string().min(1).max(512)).max(64).default([]),
   allowedPaths: z.array(z.string().min(1)).min(1),
   requiredVerifiers: z.array(z.string().min(1)).min(1),
   budget: z.object(childBudgetShape),

@@ -467,6 +467,8 @@ export async function startServer(
     triage.startPolling(true)
     health.start()
     lifetime.add('health-probe', () => { health.stop() })
+    lifetime.add('automation', () => services.automation.close())
+    await services.automation.start()
     await mobileBridge.start()
     lifetime.add('mobile-bridge', () => mobileBridge.close())
 

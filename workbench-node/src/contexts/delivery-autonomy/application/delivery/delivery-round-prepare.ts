@@ -192,7 +192,9 @@ export async function prepareDeliveryRound(
     dataDir: ctx.store.directory,
     selectedModel: target.model,
   })
-  if (!probe.status.available || !probe.runtimeIdentity) {
+  if (!probe.status.available || !probe.runtimeIdentity ||
+      (registry.get(host)?.ordinaryOnly && !registry.isIsolatedReady(host, probe,
+        { sandboxMode: ctx.findAssistantOptions(target.assistantId)?.defaultSandbox ? 'required' : 'off' }))) {
     throw new WorkbenchError(
       'NOT_READY',
       probe.status.message || registry.unavailableMessage(host),

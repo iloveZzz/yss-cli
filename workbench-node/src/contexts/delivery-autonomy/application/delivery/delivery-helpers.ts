@@ -367,7 +367,7 @@ export function inspectAssistantScope(
   folderMode: 'default' | 'selected' | 'blocked'
   allowedFolders: string[]
   effectiveConfigDigest: string
-  runtimeHost: 'dsh' | 'pi'
+  runtimeHost: AgentHostKind
 } {
   const catalog = ctx.findBotCatalog()
   const assistants = Array.isArray(catalog?.assistants) ? (catalog.assistants as ModelRow[]) : []
@@ -377,9 +377,16 @@ export function inspectAssistantScope(
   }
   const settings = (assistant.settings ?? {}) as Record<string, unknown>
   const runtime = (settings.runtime ?? {}) as Record<string, unknown>
-  if (!isActiveAgentHost(runtime.host) || runtime.host === 'mcode' || runtime.host === 'opencode') {
-    throw new WorkbenchError('INVALID_INPUT', `Bot 交付当前要求助手 ${String(settings.name ?? assistantId)} 使用 DeepSeek Harness 或受隔离的 Pi 运行时。`)
+  const adapter = typeof runtime.host === 'string' && getDefaultAgentRuntimeRegistry().get(runtime.host)
+  if (!isActiveAgentHost(runtime.host) || !adapter || !adapter.automation?.isolatedExecution ||
+      !(requireEdit ? adapter.automation.candidateWrite : adapter.automation.readOnly)) {
+    throw new WorkbenchError('INVALID_INPUT', '当前助手的运行时不支持本次隔离交付。')
   }
+  const model = runtime.model as { provider?: unknown; id?: unknown } | undefined
+  if (adapter.requiresExplicitModel && (!model || typeof model.id !== 'string' || typeof model.provider !== 'string')) {
+    throw new WorkbenchError('INVALID_INPUT', '请先为交付助手选择服务商和模型。')
+  }
+  adapter.validateTarget?.(ctx.store.directory, model as { provider: string; id: string } | undefined)
   const runtimeHost: AgentHostKind = runtime.host
   const rawOpts = ctx.findAssistantOptions(assistantId)
   const permissionLimit: 'readOnly' | 'requestEdit' =

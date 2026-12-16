@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ArrowLeft, Check, ChevronRight, CircleAlert, Route, ShieldCheck, Star, Users } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -8,12 +8,16 @@ import SingleSelect from '@/components/SingleSelect.vue'
 import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
 import { coordinatorScenarioId } from '@yss/protocol/contracts/bot-setup-scenarios.js'
 import type { SetupScenarioCatalogItem, SetupScenarioCatalogView, instantiateSetupScenario } from '@/services/workbench-bots'
+import type { BotRuntime } from '@/services/workbench-bots'
+import BotRuntimeFields from './BotRuntimeFields.vue'
+import { botRuntimeLabel } from './bot-runtime-label'
 import BotAvatar from './BotAvatar.vue'
 
 export type ChannelSetupInput = Pick<Parameters<typeof instantiateSetupScenario>[1],
-  'customName' | 'starterCaseId' | 'coordinatorRole' | 'defaultRole' | 'memberOverrides' | 'memberProjects' | 'reuseExistingMembers'>
+  'customName' | 'starterCaseId' | 'coordinatorRole' | 'defaultRole' | 'memberOverrides' | 'memberProjects' | 'reuseExistingMembers' | 'memberRuntimes' | 'memberPermissions' | 'riskAcknowledged'>
 
 const props = defineProps<{
+  defaultRuntime?: BotRuntime | null
   scenario: SetupScenarioCatalogItem
   templates: SetupScenarioCatalogItem[]
   catalog: SetupScenarioCatalogView
@@ -87,11 +91,47 @@ function candidates(member: Member) {
   }))
 }
 
+const channelRuntimes = computed(() => props.catalog.channelRuntimes?.filter(rt => rt.receiveDelegation) ?? [])
+const runtimeChoices = computed(() => Object.fromEntries(channelRuntimes.value.map(rt => [rt.host, { available: null }])))
+const custom = ref<Record<string, BotRuntime>>({})
+const permissions = ref<Record<string, string>>({})
+const confirmed = ref(false)
+const created = computed(() => activeMembers.value.filter(m => m.selection === '__create__'))
+function runtimeFor(m: Member) {
+  return m.selection === '__create__' ? custom.value[m.roleScenarioId] ?? props.defaultRuntime : m.existing?.runtime
+}
+function toggleRuntime(m: Member) {
+  const id = m.roleScenarioId
+  if (custom.value[id]) delete custom.value[id]
+  else {
+    const first = channelRuntimes.value[0]
+    if (props.defaultRuntime) custom.value[id] = { ...props.defaultRuntime }
+    else if (first) custom.value[id] = { host: first.host, model: null }
+  }
+}
+function mayRequest(m: Member) {
+  return !m.dedicated && m.cliProfile !== 'review' && props.scenario.id !== 'channel-review-qa'
+}
+function seatProblem(m: Member) {
+  if (m.selection !== '__create__' && !m.existing) return '成员不可用，请重新选择。'
+  const rt = runtimeFor(m)
+  const support = channelRuntimes.value.find(s => s.host === rt?.host)
+  if (!rt || !support) return '请选择支持频道协作的运行时。'
+  if (m.roleScenarioId === hostRole.value && (!support.coordinate || !support.delegate)) return '该运行时不支持协调。'
+  if (support.requiresExplicitModel && !rt.model) return '请先选择服务商和模型。'
+  if (m.roleScenarioId === hostRole.value && m.existing?.canCoordinate === false) return '请启用主动委派或更换成员。'
+  if (!m.dedicated && m.existing?.canReceive === false) return '该成员已关闭接收委派。'
+  if (m.projectId && !projectName(m.projectId)) return '工程不可用，请重新指定。'
+  return ''
+}
+const elevated = computed(() => created.value.filter(m => mayRequest(m) && permissions.value[m.roleScenarioId] === 'requestEdit'))
+watch(() => JSON.stringify([activeMembers.value, custom.value, permissions.value, props.defaultRuntime, props.projectId, hostRole.value]), () => { confirmed.value = false })
 const problem = computed(() => {
   if (!answer.value || !coordinator.value) return '请重新指定默认答复与协调员。'
   if (props.projectId && !projectName(props.projectId)) return '主工程不可用，请重新选择。'
   const used = new Set<string>()
   for (const m of activeMembers.value) {
+    if (seatProblem(m)) return m.roleName + '：' + seatProblem(m)
     if (m.selection !== '__create__') {
       if (!m.selection && m.dedicated && !candidates(m).some(a => !a.disabled)) return '没有可复用的协调员，请新建专职或选择成员兼任。'
       if (!m.selection) return '请为「' + m.roleName + '」选择一位助手。'
@@ -109,7 +149,11 @@ const problem = computed(() => {
 
 function submit(action: 'apply_now' | 'create_proposal') {
   if (problem.value || props.disabled || props.busy) return
+  if (action === 'apply_now' && elevated.value.length && !confirmed.value) return
   emit('instantiate', action, {
+    memberRuntimes: Object.fromEntries(created.value.filter(m => custom.value[m.roleScenarioId]).map(m => [m.roleScenarioId, custom.value[m.roleScenarioId]!])),
+    memberPermissions: Object.fromEntries(elevated.value.map(m => [m.roleScenarioId, 'requestEdit' as const])),
+    riskAcknowledged: !!elevated.value.length && confirmed.value,
     customName: nameInput.value.trim() || undefined,
     starterCaseId: starterCaseId.value || undefined,
     coordinatorRole: hostRole.value, defaultRole: effectiveAnswer.value,
@@ -231,8 +275,29 @@ function customize() {
               :aria-label="m.roleName + '负责工程'" :options="[{ label: m.scope, value: '' }, ...projectOptions.map(p => ({ ...p, label: p.label + ' · 频道指定' }))]" />
             <span v-else>{{ m.scope }}</span>
           </div>
+          <div class="seat-runtime">
+            <button v-if="m.selection === '__create__'" type="button" :disabled="busy" class="accent"
+              :aria-label="m.roleName + (custom[m.roleScenarioId] ? '恢复跟随' : '单独设置运行时')" @click="toggleRuntime(m)">
+              {{ custom[m.roleScenarioId] ? '恢复跟随' : '单独设置' }}
+            </button>
+            <BotRuntimeFields v-if="m.selection === '__create__' && custom[m.roleScenarioId]"
+              :model-value="custom[m.roleScenarioId]!" @update:model-value="custom[m.roleScenarioId] = $event"
+              :availability="runtimeChoices" inline :disabled="busy" :host-label="m.roleName + '运行时'" :model-label="m.roleName + '模型'" />
+            <small v-else class="truncate" :title="runtimeFor(m) ? botRuntimeLabel(runtimeFor(m)!) : ''">
+              {{ m.existing ? '原设置' : '跟随顶部' }} · {{ runtimeFor(m) ? botRuntimeLabel(runtimeFor(m)!) : '待选择' }}
+            </small>
+            <SingleSelect v-if="m.selection === '__create__' && mayRequest(m)" :aria-label="m.roleName + '权限上限'"
+              :model-value="permissions[m.roleScenarioId] || 'readOnly'" :disabled="busy"
+              @update:model-value="permissions[m.roleScenarioId] = $event"
+              :options="[{ label: '只读', value: 'readOnly' }, { label: '先询问', value: 'requestEdit' }]" />
+            <small v-else>{{ !mayRequest(m) ? '本频道只读' : m.existing?.permission === 'fullAccess' ? '完全访问' : m.existing?.permission === 'requestEdit' ? '先询问' : '只读' }}</small>
+          </div>
+          <small v-if="seatProblem(m) || error.startsWith(m.name + '：')" class="seat-error">{{ seatProblem(m) || error }}</small>
         </li>
       </ul>
+      <label v-if="elevated.length" class="line text-xs">
+        <Checkbox v-model="confirmed" :disabled="busy" />我已核对 {{ elevated.map(m => m.name).join('、') }} 可申请编辑。实际写入仍需事项授权与本轮审批。
+      </label>
       <small>{{ projectId ? '指定工程只对本频道生效，读写范围需另行核对。' : '未绑定前仅使用本次材料，可在原话题首次绑定。' }}
         {{ mode === '成员兼任' ? '兼任者的专业工作单独授权，不能自行批准。' : '专职协调员不执行写入或代替验收。' }}</small>
       <footer>
@@ -241,7 +306,7 @@ function customize() {
         <div class="line wrap justify-end">
           <Button type="button" size="sm" variant="ghost" :disabled="busy" @click="customize">填入定制</Button>
           <Button type="button" size="sm" variant="outline" :disabled="disabled || !!problem" @click="submit('create_proposal')">生成提案卡</Button>
-          <Button type="button" size="sm" :disabled="disabled || !!problem" @click="submit('apply_now')">创建并打开<ChevronRight /></Button>
+          <Button type="button" size="sm" :disabled="(!!elevated.length && !confirmed) || disabled || !!problem" @click="submit('apply_now')">创建并打开<ChevronRight /></Button>
         </div>
       </footer>
     </section>
@@ -304,6 +369,9 @@ button:not(:disabled) { cursor: pointer; }
 .seat { align-items: center; padding: 10px 0; grid-template-columns: minmax(0, 1fr) minmax(102px, 22%) minmax(115px, 24%); }
 .mark { padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--setup-accent) 10%, transparent); color: var(--setup-accent); font-size: 10px; }
 .reply { color: var(--setup-ink); background: var(--muted); }
+.seat-runtime { grid-column: 1 / -1; display: grid; grid-template-columns: auto minmax(0,1fr) minmax(92px, 24%); align-items: center; gap: 8px; font-size: 11px; }
+.seat-runtime > small:first-child { grid-column: span 2; }
+.seat-error { grid-column: 1 / -1; color: var(--destructive); }
 .source, .binding { font-size: 11px; min-width: 0; color: var(--setup-ink-muted); }
 .roster :deep([role=combobox]) { width: 100%; min-width: 0; max-width: 100%; }
 footer {

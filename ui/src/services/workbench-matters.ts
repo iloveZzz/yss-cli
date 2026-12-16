@@ -14,6 +14,37 @@ export interface MatterList {
 
 const path = (conversationId: string) => '/api/bots/conversations/' + encodeURIComponent(conversationId) + '/matters'
 
+export type MatterHome = NonNullable<ChannelMatter['home']>
+export type ProjectDecision = { action: 'selectHome'; homeId: string; mapDigest: string; projectIds: string[]; checkouts: string[] }
+  | { action: 'createRelatedMatter'; deliveryId: string; goal: string }
+
+export function matterHomes(id: string) {
+  return apiRequest<{ homes: MatterHome[] }>(path(id) + '/homes')
+}
+
+export interface HomeCheckRequest {
+  action:'list'|'run'|'stop'
+  homeId:string
+  projectId:string
+  scopeVersion:string
+  checkout?:string
+  verifierId?:string
+  configDigest?:string
+}
+export interface HomeCheckResult {
+  running?:boolean
+  head?:string
+  checkout?:string
+  items?:{ id:string; name:string; configDigest:string }[]
+  id?:string
+  status?:string
+  stopping?:boolean
+}
+export function verifyHomeProject(conversationId:string, body:HomeCheckRequest) {
+  return apiRequest<HomeCheckResult>('/api/bots/' + encodeURIComponent(conversationId) + '/home-workspace/verify',
+    { body, trackIntent:false, retryUncertain:false })
+}
+
 export async function listBotMatters(id: string, signal?: AbortSignal, requestId?: string) {
   const url = id ? path(id) : '/api/bots/matters'
   const snapshot = await apiRequest<MatterList>(url + (requestId ? '?' + new URLSearchParams({ requestId }) : ''), { signal })
@@ -27,6 +58,24 @@ export async function submitBotMatter(id: string, command: MatterCommand) {
     body: command, trackIntent: false, retryUncertain: false,
   })
   if (!channelMatterSchema.safeParse(matter).success || matter.conversationId !== id
-    || ('matterId' in command && command.matterId !== matter.id)) throw new Error('事项结果待核对。')
+    || ('matterId' in command && command.matterId !== (command.action === 'createRelatedMatter' ? matter.related?.matterId : matter.id))) throw new Error('事项结果待核对。')
   return { matter, notice }
+}
+
+export type { AudiencePreview, AudienceChoice } from '../../../workbench-node/src/protocol/contracts/bot-matter'
+export function previewRecipients(id: string, body: {
+  requestId: string; prompt: string; recipientIds?: string[]; newMatter?: boolean
+  matterId?: string; replyMatterId?: string; confirmedMatterVersion?: number; manage?: boolean
+}) {
+  return apiRequest<import('../../../workbench-node/src/protocol/contracts/bot-matter').AudiencePreview>(
+    path(id) + '/recipients', { body, trackIntent: false, retryUncertain: false })
+}
+
+export type { ReceiptTransfer, TransferPreview } from '../../../workbench-node/src/protocol/contracts/bot-matter'
+export function previewReceiptTransfer(id: string, body: {
+  matterId: string; batchId: string; recipientId?: string
+  parts: import('../../../workbench-node/src/protocol/contracts/bot-matter').ReceiptTransfer['parts']
+}) {
+  return apiRequest<import('../../../workbench-node/src/protocol/contracts/bot-matter').TransferPreview>(
+    path(id) + '/receipt-transfer', { body, trackIntent: false, retryUncertain: false })
 }

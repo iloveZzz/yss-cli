@@ -6,7 +6,8 @@ import type {
 import type { ChatMediaStore } from '../../../capability-tools/index.js'
 import type { GuiControlService } from '../../../execution-sandbox/index.js'
 import { isSuppressedExternalCuaSkill } from '../../../execution-sandbox/index.js'
-import type { BotHomeMap, SpecGovernanceRepository, Workbench } from '../../../spec-governance/index.js'
+import type { ScopeAccess, WorkspaceMap } from '../related-folders.js'
+import type { SpecGovernanceRepository, Workbench } from '../../../spec-governance/index.js'
 import type { JobLedgerPort } from '../../../../kernel/storage/job-ledger-repository.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import type { BotPermission } from '../../../../protocol/contracts/bot-access.js'
@@ -45,16 +46,6 @@ export const BOT_OPTIONS_KIND = 'botAssistantOptions'
 export const BOT_EVIDENCE_KIND = 'botEvidence'
 export const BOT_SESSION_KIND = 'botConversationSession'
 export const BOT_FIRST_RUN_SHAPING_KIND = 'botFirstRunShaping'
-
-export const REVIEW_READONLY_OVERRIDE_RE =
-  /(?:只读|只审查|不要修|别修|勿改|不要改|不修改|read[- ]?only|do\s+not\s+(?:edit|modify|fix|change))/i
-
-export function openCodeReadOnlyRequest(text: string) {
-  // A file such as docs/readonly.txt is a target, not a permission instruction.
-  const instruction = text.replace(/\bread-?only(?=\.[a-z0-9_]{1,16}\b)/gi, '')
-  return REVIEW_READONLY_OVERRIDE_RE.test(instruction) ||
-    /仅查看|只查看|不要写|禁止写|不落盘|不要动文件|不允许修改|先别(?:改|写)|禁止改|不写入|do\s+not\s+write/i.test(text)
-}
 
 export type ProjectWriteClaimAcquirer = (
   rootPath: string,
@@ -115,11 +106,13 @@ export interface RoundDelegationContext {
 
 export interface RoundInternalOptions {
   matterId?: string | null
-  matterContinuation?: { manual: boolean; requestId: string; expertId?: string }
+  matterContinuation?: { manual: boolean; requestId: string; expertId?: string; scheduled?: boolean }
   restrictMatters?: boolean
   fromGuidance?: boolean
   fromQueuedNote?: boolean
   homeOwner?: boolean
+  workspaceAccess?: ScopeAccess
+  manageAudience?: boolean
   externalRequest?: boolean
   clientScope?: 'desktop' | 'mobile'
   recheckMobile?: () => void
@@ -127,6 +120,7 @@ export interface RoundInternalOptions {
   mobileDeviceName?: string
   delegation?: RoundDelegationContext
   delegationWakeup?: {
+    transfer?: import('../../../../protocol/contracts/bot-delegation.js').TransferWakeup
     manualSummary?: boolean
     batchId: string
     summaryLabel: string
@@ -140,7 +134,7 @@ export interface RoundWaiter {
 
 export interface ActiveRun {
   pendingSteerRequestId?: string
-  openCodeReadOnly?: boolean
+  restrictions?: import('./operation-intent.js').OperationIntent[]
   openCodeGuidance?: Map<string, { requestId: string, text: string, status: 'consumed' | 'unused' | 'unknown' }>
   jobId: string
   conversationId: string
@@ -153,14 +147,19 @@ export interface ActiveRun {
 }
 
 export interface ExecuteRoundParams {
+  operations?: import('./operation-intent.js').OperationIntent
+  projectAccess?: import('../related-folders.js').ScopeAccess
   allowDesktopMemory?: boolean
   matterId?: string
   matterExpert?: boolean
   channelMaterials?: boolean
   channelTarget?: { main: string; explicit?: string }
   matterManualSummary?: boolean
+  receiptTransfer?: import('../../../../protocol/contracts/bot-delegation.js').TransferWakeup
   receivingSummary?: boolean
   onMatterWrite?: (path: string) => void
+  automatedMatter?: boolean
+  matterIntent?: import('../../../../protocol/contracts/bot-matter.js').MatterTurnIntent
   assignedIds?: string[]
   invitedId?: string
   jobId: string
@@ -196,7 +195,7 @@ export interface ExecuteRoundParams {
   modelImageResize?: { readonly maxDimension?: number, readonly maxBytes?: number }
   checkoutSnapshot: ModelRow | null
   checkoutRoot: string | null
-  home?: { conversation: ModelRow, maps: BotHomeMap[] }
+  home?: { conversation: ModelRow, maps: WorkspaceMap[], access?: ScopeAccess, fileOnly: boolean }
   folderScope: BotFolderScope | null
   accessMode: BotPermission
   sandboxMode: AgentSandboxMode

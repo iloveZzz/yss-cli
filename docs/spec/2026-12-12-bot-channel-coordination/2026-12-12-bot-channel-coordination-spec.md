@@ -40,7 +40,7 @@
 | [运行设置](../2026-12-09-bot-runtime-settings/2026-12-09-bot-runtime-settings-spec.md) FR-03 至 FR-05 与 [个人 Home 范围](../2026-12-09-bot-home-workspace/2026-12-09-bot-home-workspace-spec.md) | 频道仍绑定一个工程，子任务明示各自工程。保留助手权限上限、写入前确认、目录与检出复核。个人 Home 的权限不自动带入频道 |
 | [多智能体互调阶段一](../2026-12-10-bot-multi-agent-delegation/2026-12-10-bot-multi-agent-delegation-spec.md) FR-01 至 FR-10 | 本文承接后续规划中的主持、追问、分工与处理记录。对频道自动链增加成员、事项授权和总预算限制。个人显式委派原有策略维持。原隔离会话、单父轮护栏、停止、恢复与查看限制继续适用 |
 | [跨仓协同授权](../2026-12-07-bot-bounded-autonomy-phase2/2026-12-07-bot-bounded-autonomy-phase2-spec.md) FR-03 至 FR-05 及 [团队交付桥接](../2026-12-07-bot-team-collaboration-bridge/2026-12-07-bot-team-collaboration-bridge-spec.md) | 复用正式交付的执行归属、版本变化、验收和团队身份。频道不另行签发或更改原授权 |
-| [MiniMax Code](../2026-12-12-bot-minimax-code/2026-12-12-bot-minimax-code-spec.md) MC-01 及 [移动端伴侣](../2026-12-12-yss-bot-mobile/2026-12-12-yss-bot-mobile-spec.md) | 普通轮次专用宿主不承担跨 Bot 协作。移动端原有可见、审批及中止能力保持原边界 |
+| [MiniMax Code](../2026-12-12-bot-minimax-code/2026-12-12-bot-minimax-code-spec.md) MC-01 及 [移动端伴侣](../2026-12-12-yss-bot-mobile/2026-12-12-yss-bot-mobile-spec.md) | Pi、OpenCode、DSH、MiniMax Code 按运行时能力、频道职责和本次授权参与跨 Bot 协作。移动端原有可见、审批及中止能力保持原边界 |
 
 采用以上材料在 `yss-cli` 于 2026-12-12 的工作树版本，基线 `04e7736`，含本地未提交内容。调研报告内容摘要 SHA-256 前 12 位为 `03990b86093b`。发生差异时，本期已澄清的频道业务规则以本文明确覆盖的范围为准。
 

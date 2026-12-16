@@ -241,7 +241,8 @@ export const optionsChangeSchema = z.discriminatedUnion('action', [
     action: z.literal('folders'),
     revision: z.int().nonnegative(),
     projectId: identifier,
-    mode: z.enum(['default', 'selected', 'blocked']),
+    mode: z.enum(['default', 'related', 'project', 'selected', 'blocked']),
+    siblingIds: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(64).optional(),
     directories: z.array(z.string().max(512)).max(200),
   }).strict(),
   z.object({
@@ -309,7 +310,7 @@ export interface StoredOptions {
   includeGlobalSkills: boolean
   includeBundleSkills: boolean
   skills: Record<string, z.infer<typeof skillChoiceSchema>>
-  folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>
+  folders: Record<string, { mode: 'default' | 'related' | 'project' | 'selected' | 'blocked', siblings?: { id: string, name: string }[], directories: Record<string, unknown>, review: boolean }>
   guiControl: AssistantGuiControlConfig
   delegation: AssistantDelegationPolicy
 }

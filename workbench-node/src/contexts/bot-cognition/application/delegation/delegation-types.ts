@@ -80,6 +80,8 @@ export interface DelegationViewAccess {
 export type DelegationJobLedger = Pick<JobLedgerPort, 'findJob' | 'listJobs' | 'listJobsByConversationId'>
 
 export interface DelegationMatterPolicy {
+  canRetryReturned?: (task: DelegationTaskRecord) => boolean
+  preflight?: (matterId: string, target: string) => Promise<void>
   targetProject?: (matterId: string, id: string, explicit?: string) => string
   canDelegate: (caller: DelegationCallerContext) => boolean
   canTarget: (caller: DelegationCallerContext, targetAssistantId: string) => boolean
@@ -87,8 +89,8 @@ export interface DelegationMatterPolicy {
     task: DelegationTaskRecord,
     phase: 'dispatch' | 'start' | 'read',
     manualSummary?: boolean,
-  ) => { permission?: BotPermission; pauseReason?: string; approvedBrief?: string; matterInvitationId?: string }
-  authorizeSummary: (batch: DelegationBatchRecord, tasks: DelegationTaskRecord[], manual?: boolean) => { pauseReason?: string }
+  ) => { requiredVerifierIds?: string[]; permission?: BotPermission; pauseReason?: string; approvedBrief?: string; matterInvitationId?: string }
+  authorizeSummary: (batch: DelegationBatchRecord, tasks: DelegationTaskRecord[], manual?: boolean) => { pauseReason?: string; recipientBlocked?: boolean; brief?: string }
   onTask?: (task: DelegationTaskRecord) => void
   onBatch?: (batch: DelegationBatchRecord) => void
 }
@@ -125,6 +127,7 @@ export interface DelegationRuntimePorts {
         holdsProjectWriteLock: string | null
       }
       delegationWakeup?: {
+        transfer?: import('../../../../protocol/contracts/bot-delegation.js').TransferWakeup
         batchId: string
         summaryLabel: string
         manualSummary?: boolean
@@ -138,12 +141,18 @@ export interface DelegationRuntimePorts {
   isStalled: () => boolean
   acquireTree?: (root: string, tree: string, title: string) => Promise<{ canonicalKey: string; release: () => void }>
   restoreTree?: (key: string, tree: string, title: string) => { release: () => void }
+  verificationInputs?: (task: DelegationTaskRecord) => import('../../../execution-sandbox/index.js').VerificationInputs | undefined
+  verifyMatterInputs?: (task: DelegationTaskRecord, writingBack: boolean) => Promise<void>
   canReviewMatterTree?: (task: DelegationTaskRecord, paths: string[], cleanup: boolean) => boolean
   matchingDelivery?: (goal: string, projectId: string) => string | undefined
   canWriteMatter?: (id: string, actor: string, project: string, checkout: string, path?: string) => boolean
-  matterGrants?: (task:DelegationTaskRecord)=>unknown
+  matterGrants?: (task: DelegationTaskRecord) => import('../../../../protocol/contracts/bot-matter.js').MatterScope[]
   matterChecks?: (id: string) => string[]
-  stageWriteback?: (task: DelegationTaskRecord, paths: string[], records: Array<{kind:string;id:string;payload:ModelRow}>) => void
+  onWriteback?: (matterId: string) => void
+  onCandidateValidation?: (task: DelegationTaskRecord, validation:
+    NonNullable<import('../../../../protocol/contracts/bot-matter.js').ChannelMatter['tasks'][number]['validation']>) => void
+  stageWriteback?: (task: DelegationTaskRecord, paths: string[], records: Array<{kind:string;id:string;payload:ModelRow}>,
+    validation: import('../../../../protocol/contracts/bot-matter.js').ChannelMatter['tasks'][number]['validation']) => void
   acquireProjectWriteLock: (
     projectRootPath: string,
     title: string,

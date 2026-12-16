@@ -108,3 +108,7 @@ export type {
 export { formatCompactBrowserState } from './application/gui-control/gui-tool-pack.js'
 
 export * as delegationTree from './worktree/delegation-worktree.js'
+
+export { boundGit } from './worktree/bound-git.js'
+
+export type { VerificationInputs } from './infrastructure/verification-inputs.js'

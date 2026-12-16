@@ -3,7 +3,7 @@ import { accessSync, closeSync, constants, fstatSync, openSync, readSync, realpa
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { inside } from '../../../kernel/paths.js'
-import { WorkbenchError } from '../../../protocol.js'
+import { sha256, WorkbenchError } from '../../../protocol.js'
 import { isPiVersionCompatible, piVersionCompatibilityReason } from './pi-catalog.js'
 import {
   readPiWorkbenchConfig,
@@ -12,6 +12,22 @@ import {
   type PiPreferredSource,
   type ResolvedManagedPi,
 } from './pi-workbench-config.js'
+
+export function statTag(path: string): string {
+  try {
+    const st = statSync(path)
+    return `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`
+  } catch {
+    return 'missing'
+  }
+}
+
+export const channelConfigDirs = new Map<string, string>()
+
+export function channelServiceTag(dataDir: string) {
+  const configDir = channelConfigDirs.get(dataDir) || process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent')
+  return sha256(JSON.stringify([configDir, ...['settings.json', 'auth.json', 'models.json'].map(file => statTag(join(configDir, file)))]))
+}
 
 const loginKeys = ['PATH', 'YSS_PI_EXECUTABLE', 'PI_CODING_AGENT_DIR', 'PNPM_HOME', 'NPM_CONFIG_PREFIX', 'npm_config_prefix'] as const
 type LoginEnvironment = Partial<Record<typeof loginKeys[number], string>>

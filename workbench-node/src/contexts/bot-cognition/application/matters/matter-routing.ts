@@ -5,16 +5,38 @@ import type { ModelRow } from '../../../../store.js'
 import { asArray, asObject, type sendSchema } from '../local-bot-prompt.js'
 import type { RoundInternalOptions, RoundRuntimeContext } from '../rounds/round-types.js'
 import { writeRestriction } from '../../../../protocol/contracts/bot-matter-control.js'
+import { asksForAnswer, asksForStatus, asksToContinue } from '../../../../protocol/contracts/bot-channel-routing.js'
+import type { MatterTurnIntent } from '../../../../protocol/contracts/bot-matter.js'
 import { held } from './matter-write-control.js'
 import type { MatterSelection } from './matter-selection.js'
 
 type Request = z.infer<typeof sendSchema>
 type RecordWrite = { kind: string; id: string; payload: ModelRow }
 
+export function assertMatterRole(port: import('../../../agent-runtime/index.js').AgentExecutionPort | undefined,
+  parsed: Request, matterId: string | undefined, internal?: RoundInternalOptions) {
+  const ability = port?.channelCollaboration
+  if (port?.ordinaryOnly && ((parsed.homeId && (!port.supportsWorkspaceFiles || !internal?.workspaceAccess || matterId)) || (!matterId && (internal?.delegation || internal?.delegationWakeup || internal?.matterContinuation)))) {
+    throw new WorkbenchError('FORBIDDEN', '该宿主不能在频道事项之外委派或执行 Home 任务。', 403)
+  }
+  if (matterId && (!ability?.reportMatter || (internal?.delegation && !ability.receiveDelegation) ||
+      (internal?.delegationWakeup && !ability.receiveSummary) ||
+      (!internal?.delegation && !internal?.delegationWakeup && parsed.recipientIds?.length !== 1 && !ability.coordinate))) {
+    throw new WorkbenchError('FORBIDDEN', '当前运行时不能承担本次事项职责。', 403)
+  }
+}
+
+export function requiredRecipients(m: ChannelMatter, assistantId: string, explicit: string[], prompt = '') {
+  if (m.deferred || explicit.length === 1 || (explicit.length < 2 && (asksForStatus(prompt) || asksForAnswer(prompt))) || m.deliveries.length || m.deliveryAmbiguous) return [assistantId]
+  const planned = m.plan?.steps.filter(s => !m.tasks.some(t => t.calleeAssistantId === s.assistantId &&
+    !s.priorTasks.includes(t.id) && t.status === 'completed')).map(s => s.assistantId) ?? []
+  return [...new Set([m.hostId, assistantId, ...explicit, ...planned])]
+}
+
 export function matterRequest(req: Request): string {
-  if (!req.matterId && !req.newMatter && !req.replyMatterId && !req.recipientIds?.length && !req.draftMatterId && !req.expectedHostId && !req.confirmedMatterVersion) return ''
+  if (!req.audience && !req.matterId && !req.newMatter && !req.replyMatterId && !req.recipientIds?.length && !req.draftMatterId && !req.expectedHostId && !req.confirmedMatterVersion) return ''
   return sha256(JSON.stringify([req.matterId, req.replyMatterId, req.newMatter === true, [...new Set(req.recipientIds)],
-    req.draftMatterId, ...(req.channelProject ? [req.channelProject] : []), req.expectedHostId, req.expectedDefaultId, req.draftVersion, ...(req.confirmedMatterVersion ? [req.confirmedMatterVersion] : [])]))
+    req.draftMatterId, ...(req.audience ? [req.audience] : []), ...(req.channelProject ? [req.channelProject] : []), req.expectedHostId, req.expectedDefaultId, req.draftVersion, ...(req.confirmedMatterVersion ? [req.confirmedMatterVersion] : [])]))
 }
 
 export function draftFor(conv: ModelRow, matterId?: string) {
@@ -54,6 +76,7 @@ export function planMatter(
   let selection: MatterSelection | undefined
   let assignedIds: string[] | undefined
   let expert = false
+  let preflightIds: string[] = []
   const read = (records?: RecordWrite[]) => {
     if (!selection) return
     const context = runtime.context(convId)
@@ -76,6 +99,18 @@ export function planMatter(
       }
       assignedIds = route.recipientIds.filter(id => id !== host)
     }
+    if (route.matter) {
+      const m = route.matter
+      const required = requiredRecipients(m, req.assistantId, route.recipientIds, req.prompt)
+      if (req.audience) {
+        if (!internal?.manageAudience || restricted) conflict('仅本机管理者可确认接收范围。')
+        m.audience = runtime.confirmAudience(m, req.audience, required)
+        const pending = records?.find(r => r.kind === BOT_CHANNEL_MATTER_KIND && r.id === m.id)
+        if (pending) pending.payload.audience = m.audience
+      }
+      for (const id of required) runtime.assertRecipient(m, id)
+      preflightIds = required.filter(id => id !== req.assistantId)
+    } else if (req.audience) conflict('事项归属已变化，请重新发送。')
     return route.matter
   }
   const fixed = mobileTarget ?? internal?.matterId
@@ -92,6 +127,9 @@ export function planMatter(
     runtime.reconcile(matter.conversationId)
     matter = runtime.service.require(matter.id)
     verifyTarget()
+    if (internal?.delegationWakeup?.transfer && (convId !== matter.conversationId || !channel || internal.delegation ||
+        !internal.delegationWakeup.manualSummary || internal.delegationWakeup.transfer.recipientId !== req.assistantId ||
+        !ctx.getDelegation())) conflict('转交必须由原频道发起，且接收人须与授权一致。')
     const origin = runtime.context(matter.conversationId)
     expert = !!internal?.delegation?.matterInvitationId
     if (expert === origin.memberIds.includes(req.assistantId)) conflict('成员或受邀身份已变化，请重新确认。')
@@ -135,15 +173,29 @@ export function planMatter(
       .map(a => [a.id, a.archived, a.version, runtime.options(String(a.id)).revision])])
   }
   const before = signature()
+  const intent: MatterTurnIntent = !id ? 'answer'
+    : internal?.delegationWakeup ? 'receipt'
+    : internal?.matterContinuation?.manual || mobileTarget ? 'manualStep'
+    : internal?.matterContinuation?.scheduled ? 'scheduledContinue'
+    : internal?.delegation || internal?.matterContinuation ? 'continue'
+    : matter?.deliveries.length || matter?.deliveryAmbiguous || ((selection?.recipientIds?.length ?? 0) < 2 && asksForStatus(req.prompt)) ? 'status'
+    : selection?.recipientIds?.length === 1 ? 'direct'
+    : !selection?.recipientIds?.length && asksForAnswer(req.prompt) ? 'answer'
+    : !selection?.recipientIds?.length && asksToContinue(req.prompt) ? 'continue' : 'coordinate'
+  const automation = matter && background && !internal?.delegationWakeup?.transfer && !internal?.delegationWakeup?.manualSummary
+    ? runtime.automation.resolve(matter, !!internal?.matterContinuation?.scheduled,
+      internal?.delegation?.delegationId, internal?.delegationWakeup?.batchId) : undefined
   return {
-    id, expert, assignedIds, materialsOnly: !!matter && !matter.projectId, readOnly: (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
+    id, intent, automation, expert, assignedIds, materialsOnly: !!internal?.delegationWakeup?.transfer || !!matter && !matter.projectId, readOnly: (!!automation && !internal?.delegation?.treeRoot) || intent === 'status' || intent === 'answer' || (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
       (matter?.objective === 'repair' && !matter.scopes.some(s => s.status === 'approved' && s.assistantId === req.assistantId)),
-    preflight: assignedIds?.length && matter
-      ? () => runtime.verifyRecipients(assignedIds!, matter!.projectId, ctx.store.directory, convId) : undefined,
+    preflight: matter && (preflightIds.length || matter.home) ? async () => {
+      if (matter!.home) await runtime.verifyHome(matter!.id)
+      if (preflightIds.length) await runtime.verifyRecipients(preflightIds, matter!.projectId, ctx.store.directory, convId)
+    } : undefined,
     manualSummary: !!(internal?.delegationWakeup?.manualSummary || internal?.matterContinuation?.manual),
     fields: {
       ...(fingerprint ? { matterRequest: fingerprint } : {}),
-      ...(id ? { matterId: id } : {}),
+      ...(id ? { matterId: id, matterIntent: intent } : {}),
       ...(req.draftMatterId ? { draftMatterId: req.draftMatterId } : {}),
       ...(selection?.recipientIds?.length ? { recipientIds: [...new Set(selection.recipientIds)] } : {}),
       ...(internal?.matterContinuation ? { matterContinuation: internal.matterContinuation } : {}),
@@ -160,13 +212,18 @@ export function planMatter(
       if (!id) return []
       if (!selection) {
         runtime.assertStart(id, automatic)
-        runtime.assertAccess(id, req.assistantId, projectId, expert, internal?.delegation?.matterInvitationId)
+        if (!internal?.delegationWakeup?.transfer) runtime.assertAccess(id, req.assistantId, projectId, expert, internal?.delegation?.matterInvitationId, !!internal?.delegationWakeup)
       }
+      if (selection && matter) runtime.assertRecipient(matter, req.assistantId, projectId)
       if (writing && (matter?.proposedGoal || matter?.readOnly || !projectId || !identity || !runtime.canWrite(id, req.assistantId, projectId, identity))) {
         conflict('事项授权已变化，未启动写入。')
       }
+      if (automation) {
+        if (writing && !internal?.delegation?.treeRoot) conflict('仅可在原委派隔离工作树写入候选。')
+        runtime.automation.stage(id, automation, jobId, records)
+      }
       runtime.service.startRound(id, {
-        writable: writing, jobId, assistantId: req.assistantId, automatic, projectId,
+        automation, intent, writable: writing, jobId, assistantId: req.assistantId, automatic, projectId,
         delegationId: internal?.delegation?.delegationId, batchId: internal?.delegationWakeup?.batchId,
         requestId: req.requestId,
       }, records)

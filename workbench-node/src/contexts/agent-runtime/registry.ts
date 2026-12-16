@@ -1,3 +1,4 @@
+import { runWithExploration } from './shared/native-exploration.js'
 import { WorkbenchError } from '../../protocol.js'
 import { CapabilityPolicy } from '../../runtime/capability-policy.js'
 import { DshExecutionAdapter, type DshAdapterDeps } from './dsh/dsh-adapter.js'
@@ -182,7 +183,7 @@ export class AgentRuntimeRegistry {
   }
 
   runTurn(rawHost: string, request: AgentTurnRequest): Promise<AgentTurnResult> {
-    return this.requirePort(rawHost).runTurn(request)
+    return runWithExploration(this.requirePort(rawHost), request)
   }
 
   supportsMidTurnSteer(rawHost: string): boolean {

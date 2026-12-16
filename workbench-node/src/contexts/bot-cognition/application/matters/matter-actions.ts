@@ -1,5 +1,5 @@
 import { materialVersion } from './matter-materials.js'
-import { requiredProofProjects, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
+import { currentTask, requiredProofProjects, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { isDeepStrictEqual } from 'node:util'
 import type { MatterCommand, MatterDelivery, MatterScope } from '../../../../protocol/contracts/bot-matter.js'
 import { assertNoStructuredSecrets, normalizeForSuppression } from '../../domain/bot-memory-security.js'
@@ -79,6 +79,9 @@ function addEvidence(
     command = { ...command, versions: { materials: materialVersion(matter) }, dependsOn: ['materials'] }
   }
   const { actual, passed, source, environment, steps, versions, independent, uncovered } = command
+  if (independent && context.actorId && (matter.hostId === context.actorId || context.coordinationOnlyIds?.includes(context.actorId))) {
+    denied('主持不能替代独立验收人。')
+  }
   if (independent && context.actorId && matter.rounds.some(r => r.assistantId === context.actorId && r.changedFiles.length)) {
     denied('修改作者不能替代独立验收人。')
   }
@@ -99,6 +102,16 @@ function addEvidence(
   const dependsOn = dependencies(matter, command.dependsOn.length ? command.dependsOn : versionNames)
   const planned = matter.plan?.steps.find(s => s.assistantId === context.actorId)
   if (passed && independent && planned?.independent) {
+    for (const key of planned.needs) {
+      const before = matter.plan?.steps.find(s => s.key === key)
+      const task = before && currentTask(matter, before)
+      if (!before || stepState(matter, before) !== '已核实') reject('上游依据已变化，请先复核后再验收。')
+      if (!before.write || !task?.managed) continue
+      if (!task.validation?.checkedHead || versions[before.projectId] !== task.validation.checkedHead ||
+          task.changedFiles.some(path => !command.files?.some(f => f.projectId === before.projectId && f.path === path))) {
+        reject('独立验收必须绑定本次写回的版本和实际变更文件。')
+      }
+    }
     const missing = requiredProofProjects(matter, planned).filter(id => !dependsOn.includes(id))
     if (missing.length) reject('独立验收仍缺上游工程的当前版本与证据。请核对 ' + missing.join('、'))
   }
@@ -165,10 +178,52 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
   assertOpen(matter)
   const note = (message: string) => log(matter, at, command.action, message)
   switch (command.action) {
+    case 'transferReceipt': {
+      const receipt = matter.receipts.find(r => r.batchId === command.batchId)
+      const approval = context.transfer
+      if (context.actorId || !receipt || !approval || approval.requestId !== command.requestId ||
+          approval.digest !== command.digest || approval.recipientId !== command.recipientId ||
+          approval.originalId !== receipt.recipientId || approval.batchId !== receipt.batchId ||
+          !context.memberIds.includes(approval.recipientId) || ['processed','aborted'].includes(receipt.status)) {
+        conflict('请由本机管理者核对原批次、接收人及共享内容。')
+      }
+      checkStart(matter, false)
+      receipt.transfers = [...receipt.transfers ?? [], approval]
+      note(approval.authorizedBy + ' 将批次 ' + receipt.batchId + ' 的回执从 ' + receipt.recipientId +
+        ' 转交给 ' + approval.recipientId + '，共享内容摘要 ' + approval.digest + '。')
+      break
+    }
+    case 'selectHome': {
+      const selected = context.selectedHome
+      if (context.actorId || !selected || selected.id !== command.homeId || selected.mapDigest !== command.mapDigest ||
+          selected.members.some(p => p.checkout !== command.checkouts[command.projectIds.indexOf(p.projectId)]) ||
+          !selected.members.some(p => p.projectId === matter.projectId) || matter.tasks.length || matter.changedFiles.length ||
+          matter.rounds.some(r => !r.endedAt) || matter.invitations.some(i => i.status === 'active') ||
+          matter.scopes.some(s => ['approved','pending'].includes(s.status)) || matter.deliveries.length)
+        conflict('请在分工派出、授权写入及邀请专家前选择本事项工程。')
+      if (matter.plan?.steps.some(step => step.projectId && !selected.members.some(p => p.projectId === step.projectId)))
+        conflict('存在未选中的计划工程，请核对分工。')
+      if (JSON.stringify(matter.home) !== JSON.stringify(selected)) {
+        matter.home = selected
+        matter.audience = { revision: (matter.audience?.revision ?? 0) + 1, members: [] }
+      }
+      note('从 ' + selected.name + ' 引用 ' + selected.members.map(p => p.name).join('、') + '。仍需核对接收范围和写入许可。')
+      break
+    }
+    case 'confirmRecipients':
+      if (context.actorId || !context.chooseAudience) conflict('仅本机管理者可核对接收范围。')
+      matter.audience = context.chooseAudience(matter, command.audience)
+      matter.revokedRecipientIds = matter.revokedRecipientIds?.filter(id => !matter.audience?.members.some(r => r.id === id))
+      note('确认第 ' + matter.audience.revision + ' 版接收范围，包含 ' + matter.audience.members.map(p => p.name).join('、'))
+      break
     case 'confirmRules':
       if (context.actorId || !matter.plan || matter.plan.confirmation !== 'required' || matter.plan.revision !== command.revision ||
           matter.plan.steps.some(s => s.role === 'spec' && stepState(matter,s) !== '已核实')) conflict('请先核实当前版本的规则成果。')
       matter.plan.confirmation = 'confirmed'
+      if (command.defer) {
+        matter.deferred = true
+        note('等待限时计划或用户恢复，暂不接续分工。')
+      }
       note('用户确认第 ' + command.revision + ' 版规则，未授予任何写入权限。')
       break
     case 'adoptProject':
@@ -303,7 +358,8 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       note('用户接管，已启动的轮次保留，暂停新自动工作。')
       break
     case 'resume': {
-      if (!matter.takenOver && !matter.hostUnavailable) conflict('此事项未处于接管或主持暂停状态。')
+      if (!matter.deferred && !matter.takenOver && !matter.hostUnavailable) conflict('此事项未处于接管或主持暂停状态。')
+      matter.deferred = false
       if (!availableHost(context, matter.hostId)) conflict('原主持仍不可用，请先移交。')
       matter.hostUnavailable = false
       const other = pendingScope({ ...matter, scopes: matter.scopes.filter(s => !held(matter, s.assistantId)) })
@@ -322,6 +378,7 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
     case 'handover':
       if (matter.hostId === command.hostId || !availableHost(context, command.hostId)) conflict('请指定其他仍能主持的频道成员。')
       note('主持由 ' + matter.hostId + ' 移交给 ' + command.hostId + '。保留原回执接收者。')
+      matter.roleRevision = (matter.roleRevision ?? 0) + 1
       matter.hostId = command.hostId
       matter.hostUnavailable = false
       break
@@ -424,8 +481,16 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       if (selected.length !== new Set(command.scopeIds).size || selected.some(scope => scope.status !== before)) {
         conflict('原申请状态已变化，请重新核对。')
       }
+      const files = command.sharedFiles
+      if (files && (command.action !== 'approveScope' ||
+          selected.some(s => s.assistantId !== selected[0].assistantId || s.projectId !== selected[0].projectId ||
+            s.checkout !== selected[0].checkout) ||
+          files.some(path => path.endsWith('/') || !selected.some(s => scopeCovers(s.scope,path))))) {
+        denied('请只列出本次同一成员、同一工程和检出范围内可共享的具体文件。')
+      }
       for (const scope of selected) {
         if (command.action === 'approveScope') {
+          if (files) scope.sharedFiles = [...new Set(files.filter(path => scopeCovers(scope.scope,path)))]
           if (held(matter, scope.assistantId)) conflict('已临时停写，不能批准此范围。请先核对恢复决定。')
           allowScope(matter, context, scope)
           for (const grant of matter.scopes) {
@@ -448,6 +513,11 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       }
       if (command.action === 'approveScope' && !pendingScope(matter) &&
           /授权|写入|许可|审批/.test(matter.budget.blockReason ?? '')) clearBlock(matter)
+      if (command.action === 'approveScope' && command.defer) {
+        if (!matter.plan) conflict('请先建立分工计划。')
+        matter.deferred = true
+        note('保留本次许可，等待限时自动化计划或用户明确恢复。')
+      }
       if (command.action === 'approveScope' && command.signoff) matter.signoff = command.signoff
       const action = command.action === 'approveScope' ? '批准' : command.action === 'rejectScope' ? '拒绝' : '撤销'
       note('用户' + action + '修改许可：' + selected.map(item => item.projectId + '/' + item.scope).join('、'))

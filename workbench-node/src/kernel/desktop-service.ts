@@ -5,7 +5,7 @@ import { publishPrivateFile, readLocal } from './app-paths.js'
 import { digest, opaqueId, type SessionInfo, WorkbenchError } from '../protocol.js'
 
 export const serviceTask = z.object({
-  id: z.string(), jobId: z.string(), kind: z.enum(['job', 'question', 'card', 'maintenance']),
+  id: z.string(), jobId: z.string(), kind: z.enum(['job', 'question', 'card', 'maintenance', 'schedule', 'automation']),
   title: z.string(), status: z.string(),
 })
 const serviceDevice = z.object({ id: z.string(), name: z.string() })

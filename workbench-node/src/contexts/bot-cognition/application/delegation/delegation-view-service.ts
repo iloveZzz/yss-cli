@@ -149,7 +149,7 @@ export class DelegationViewService {
       task,
       receipt,
       calleeArchived,
-      canRetry: task.worktreeResult !== 'reclaimed' && canOperate && !isStalled && !calleeArchived && !task.summaryBatchId && isDelegationRetryable(task.status),
+      canRetry: task.worktreeResult !== 'reclaimed' && canOperate && !isStalled && !calleeArchived && !task.summaryBatchId && (isDelegationRetryable(task.status) || this.ledger.matterPolicy(task.matterId)?.canRetryReturned?.(task) === true),
       canCancel: (canOperate || (access.kind === 'mobile' && !access.readOnly && !access.delegatedBy && !masked))
         && isDelegationNonTerminal(task.status) && task.status !== 'canceling',
       canReconcileUnverifiable: canOperate && isLocalOwner && !isStalled && task.status === 'unverifiable',

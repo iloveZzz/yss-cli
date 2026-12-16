@@ -1,5 +1,5 @@
 import { freshConversation } from './setup-conversation.js'
-import { checkCoordinator } from './channel-membership.js'
+import { checkCoordinator, collaborationIssue } from './channel-membership.js'
 import { deriveDefaultConversationGuiControlConfig } from '../../execution-sandbox/index.js'
 import { botProfileMetadataList } from '../../../protocol/contracts/bot-profiles.js'
 import { assembleEffectiveContextPreview, buildCliProfileInspectList } from './effective-context-preview.js'
@@ -21,7 +21,7 @@ import { bindSkill, emptyComposition, initialSource, legacyChoices, readComposit
 import { normalizeHistory } from './admin/skill-migration.js'
 import { compositionFor, PROFILE_DEFAULT_SKILLS, skillCatalog, resolveComposition } from './admin/skill-discovery-service.js'
 import { scanOperationSecrets } from './setup-operation-security.js'
-import { probeAvailableRuntimes, resolveSetupRuntime, sameSetupRuntime } from './setup-runtime.js'
+import { probeAvailableRuntimes, resolveChannelSeats, resolveSetupRuntime, sameSetupRuntime } from './setup-runtime.js'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { isProtectedFileName } from '../../../kernel/paths.js'
 import { recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
@@ -377,6 +377,7 @@ export class BotConversationalSetupService {
     options: {
       actor?: SetupActorContext
       shapingOnlyAssistantId?: string | null
+      perSeat?: boolean
       guideRuntime?: SetupRuntime
       guideProposal?: StoredBotSetupProposal
     } = {},
@@ -464,7 +465,24 @@ export class BotConversationalSetupService {
     const discoveredSkills = this.discoverVisibleSkillsMap(options.actor?.allowedProjectIds,this.skillTargets(operations))
     const creates = operations.filter(op => op.kind === 'create_assistant')
     let creationRuntime: SetupRuntime | undefined
-    if (creates.length && options.guideProposal?.sessionKind === 'setup_guide') {
+    const activeAssistantById = new Map(catalog.assistants.filter(a => a.archived !== true).map(a => [String(a.id), a]))
+    let seats = new Map<string, SetupRuntime>()
+    const perSeat = options.perSeat || options.guideProposal?.scenarioRequest?.perSeat
+    if (perSeat) {
+      const reviewOnly = operations.some(op => op.kind === 'create_channel' && op.channelReadOnly) ||
+        options.guideProposal?.operations.some(op => op.kind === 'create_channel' && op.channelReadOnly)
+      for (const op of operations) {
+        if (op.kind !== 'create_channel') continue
+        for (const id of op.memberIds ?? []) {
+          const member = activeAssistantById.get(id)
+          const settings = member?.settings as ModelRow | undefined
+          const issue = collaborationIssue(settings, 'receiveDelegation', this.store.directory)
+          if (issue || !parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, id)).delegation.allowBeingDelegated && id !== op.coordinatorId)
+            throw new WorkbenchError('CONFLICT', String(settings?.name || id) + '：' + (issue || '该成员没有开启接收委派。'),409)
+        }
+      }
+      seats = await resolveChannelSeats(this.store.directory, creates, !!reviewOnly, options.guideProposal)
+    } else if (creates.length && options.guideProposal?.sessionKind === 'setup_guide') {
       // Even a renamed or reduced batch must use the reviewed card, never today's toolbar.
       const pinned = options.guideProposal.operations.find(op => op.kind === 'create_assistant')?.runtime
       if (!pinned || (getDefaultAgentRuntimeRegistry().requiresExplicitModel(pinned.host) && !pinned.model) ||
@@ -486,7 +504,6 @@ export class BotConversationalSetupService {
     const activeFolderNames = new Set(
       catalog.folders.map(f => String(f.name ?? '').trim().toLowerCase()),
     )
-    const activeAssistantById = new Map(catalog.assistants.filter(a => a.archived !== true).map(a => [String(a.id), a]))
     const activeChannelById = new Map(catalog.channels.filter(c => c.archived !== true).map(c => [String(c.id), c]))
     const activeFolderById = new Map(catalog.folders.map(f => [String(f.id), f]))
 
@@ -505,12 +522,13 @@ export class BotConversationalSetupService {
       runtimeProbe ??= probeAvailableRuntimes(this.store.directory)
       const runtimes = await runtimeProbe
       const effective = rt ?? runtimes.defaultRuntime
-      if (effective.host === 'mcode' || effective.host === 'opencode') {
-        throw new WorkbenchError('INVALID_INPUT', `请在「用对话搭建」顶部选择 ${effective.host === 'mcode' ? 'MiniMax Code' : 'OpenCode'} 来新建普通助手。`, 400)
+      const port = getDefaultAgentRuntimeRegistry().get(effective.host)
+      if (port?.setupProbePolicy === 'idleSelectedModel') {
+        throw new WorkbenchError('INVALID_INPUT', `请在「用对话搭建」顶部或对应频道席位选择 ${port.displayName} 的服务商和模型。`, 400)
       }
       const hostInfo = runtimes.hosts.find(h => h.host === effective.host)
       if (!hostInfo) {
-        throw new WorkbenchError('INVALID_INPUT', `子操作 #${idx + 1}：不支持的宿主「${effective.host}」，合法候选：pi、dsh。`, 400)
+        throw new WorkbenchError('INVALID_INPUT', `子操作 #${idx + 1}：不支持的宿主「${effective.host}」。`, 400)
       }
       if (!hostInfo.available) {
         advisoryNotes.push(`子操作 #${idx + 1} 所选宿主「${effective.host}」当前尚未登录或未就绪（仍可先保存配置，待宿主就绪后再使用）。`)
@@ -577,12 +595,12 @@ export class BotConversationalSetupService {
       if (key.startsWith('id:')) {
         const id = key.slice(3)
         checkCoordinator([id], id, activeAssistantById.get(id),
-          parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, id)).delegation.canDelegate)
+          parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, id)).delegation.canDelegate, this.store.directory)
         return
       }
       const name = key.slice(5)
       const created = normalizedOps.find(op => op.kind === 'create_assistant' && op.name.toLowerCase() === name)
-      checkCoordinator([key], key, { settings: created }, true)
+      checkCoordinator([key], key, { settings: created }, true, this.store.directory)
     }
     const validateFolderRef = (folderId: string | null | undefined, folderName: string | undefined, idx: number) => {
       if (folderId !== undefined && folderId !== null) {
@@ -616,7 +634,7 @@ export class BotConversationalSetupService {
         if (activeAssistantNames.has(lower) || batchCreatedAssistants.has(lower)) {
           throw new WorkbenchError('CONFLICT', `子操作 #${i + 1}：助手名称「${op.name}」与在用助手或同批次新建助手重名，请使用唯一名称。`, 409)
         }
-        const effectiveRuntime = creationRuntime ?? await validateRuntime(op.runtime, i)
+        const effectiveRuntime = seats.get(op.scenarioId ?? '') ?? creationRuntime ?? await validateRuntime(op.runtime, i)
         const skillScope = op.projectBindingId ?? op.skillProjectId ?? null
         if (skillScope && !visibleProjects.has(skillScope)) throw new WorkbenchError('FORBIDDEN','无法使用该工程来源。',403)
         const pending = new Set(op.pendingSkills ?? [])
@@ -641,6 +659,9 @@ export class BotConversationalSetupService {
           : chooseBotAvatar(occupiedAvatars, `proposal:${op.name}:${i}`)
         occupiedAvatars.push(chosenAvatar)
 
+        if (op.permission === 'requestEdit' && (op.scenarioId === 'channel-coordinator' || op.profile === 'review')) {
+          throw new WorkbenchError('FORBIDDEN', op.name + '：此角色仅限只读。',403)
+        }
         if (op.permission === 'requestEdit') {
           riskWarnings.push(`新建助手「${op.name}」请求将工程权限上限设为「可申请本轮编辑（requestEdit）」。`)
         }
@@ -675,8 +696,9 @@ export class BotConversationalSetupService {
           }
         }
         const targetProfile = op.profile ?? String(existingSettings.profile ?? 'custom')
-        if (op.runtime?.host === 'mcode' || op.runtime?.host === 'opencode') {
-          throw new WorkbenchError('INVALID_INPUT', `请在助手设置中将既有助手改为 ${op.runtime.host === 'mcode' ? 'MiniMax Code' : 'OpenCode'}。`, 400)
+        const targetPort = op.runtime && getDefaultAgentRuntimeRegistry().get(op.runtime.host)
+        if (targetPort?.setupProbePolicy === 'idleSelectedModel') {
+          throw new WorkbenchError('INVALID_INPUT', `请在助手设置中将既有助手改为 ${targetPort.displayName}。`, 400)
         }
         const effectiveRuntime = op.runtime ? await validateRuntime(op.runtime, i) : undefined
         const resolvedEnableSkills = op.enableSkills ? validateSkills(op.enableSkills,i,targetProfile,existingOpts.projectBinding.projectId,op.skillVersions) : undefined
@@ -868,6 +890,7 @@ export class BotConversationalSetupService {
     params: {
       conversationId: string
       jobId: string
+      scenarioRequest?: StoredBotSetupProposal['scenarioRequest']
       rawInput: unknown
       actor?: SetupActorContext
       shapingOnlyAssistantId?: string | null
@@ -879,6 +902,7 @@ export class BotConversationalSetupService {
     const dryRun = await this.dryRunProposal(params.rawInput, {
       actor: params.actor,
       shapingOnlyAssistantId: params.shapingOnlyAssistantId,
+      perSeat: params.scenarioRequest?.perSeat,
       guideRuntime: params.sessionKind === 'setup_guide' ? params.guideRuntime : undefined,
     })
     if (params.sessionKind === 'setup_guide') {
@@ -888,7 +912,12 @@ export class BotConversationalSetupService {
       }
     }
     const now = new Date().toISOString()
+    if (params.scenarioRequest?.key && this.setupRepo.listProposalsForConversation(params.conversationId)
+      .some(p => p.scenarioRequest?.key === params.scenarioRequest?.key)) {
+      throw new WorkbenchError('CONCURRENT_CHANGE','创建请求已受理，请核对原请求。',409)
+    }
     const proposal: StoredBotSetupProposal = {
+      scenarioRequest: params.scenarioRequest,
       id: newId(),
       conversationId: params.conversationId,
       jobId: params.jobId,
@@ -1220,7 +1249,7 @@ export class BotConversationalSetupService {
           id: aid,
           payload: {
             revision: 0,
-            memoryEnabled: true,
+            memoryEnabled: op.scenarioId !== 'channel-coordinator',
             memories: [],
             guiControl: defaultAssistantGuiControlConfig(),
             permission: op.scenarioId === 'channel-coordinator' ? 'readOnly' : op.permission ?? 'readOnly',
@@ -1360,7 +1389,7 @@ export class BotConversationalSetupService {
         const defaultAssistantId = op.defaultAssistantId ?? (op.defaultAssistantName ? resolveBatchAssistantId(undefined, op.defaultAssistantName) : memberIds[0]!)
         const coordinatorId = op.coordinatorId ?? (op.coordinatorName ? resolveBatchAssistantId(undefined, op.coordinatorName) : defaultAssistantId)
         checkCoordinator(memberIds, coordinatorId, catalog.assistants.find(a => a.id === coordinatorId),
-          parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, coordinatorId)).delegation.canDelegate)
+          parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, coordinatorId)).delegation.canDelegate, this.store.directory)
         const resolveSeat = (ref: string) => {
           const id = ref.startsWith('name:') ? resolveBatchAssistantId(undefined, ref.slice(5)) : ref.replace(/^id:/, '')
           if (!memberIds.includes(id)) throw new WorkbenchError('CONFLICT','频道成员已变化，请重新核对。',409)
@@ -1443,7 +1472,7 @@ export class BotConversationalSetupService {
         const coordinatorId = op.coordinatorId ?? (op.coordinatorName ? resolveBatchAssistantId(undefined, op.coordinatorName) :
           String(existingSettings.coordinatorId ?? existingSettings.defaultAssistantId))
         checkCoordinator(nextMembers, coordinatorId, catalog.assistants.find(a => a.id === coordinatorId),
-          parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, coordinatorId)).delegation.canDelegate)
+          parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, coordinatorId)).delegation.canDelegate, this.store.directory)
         const memberProjects = Object.fromEntries(Object.entries(op.memberProjects ?? asObject(existingSettings.memberProjects))
           .map(([ref, pid]) => [ref.startsWith('name:') ? resolveBatchAssistantId(undefined, ref.slice(5)) : ref.replace(/^id:/, ''), pid] as const)
           .filter(([id]) => nextMembers.includes(id)))

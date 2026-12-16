@@ -26,6 +26,7 @@ import {
   type StoredMandateCycle,
 } from '../bot-mandate-types.js'
 import {
+  assertMandateAuthority,
   assertCapabilitiesReady,
   belongsToMandate,
   captureLockedSkills,
@@ -142,6 +143,11 @@ export async function resolveMandateSuspension(
     return { mandate, cycle, queueItem: updatedQueue }
   }
 
+  if (cycle.suspendedCategory === 'team_goal_drifted') await ctx.deps.recheckCoordinator?.(mandate)
+  assertMandateAuthority(ctx, mandate)
+  if (mandate.automation && cmd.action === 'revise_and_resume') {
+    throw new WorkbenchError('CONFLICT', '限时授权不能扩大范围或追加预算。请先回归手工，再核对原任务。', 409)
+  }
   // Resume paths (`answer_question` or `revise_and_resume`):
   // Checkpoint #3: Fail-Closed capability check before recovery (FR-08.3 / AC-15).
   await assertCapabilitiesReady(ctx, '挂起恢复前')
@@ -173,7 +179,6 @@ export async function resolveMandateSuspension(
   }
 
   // Recheck original materials and accepted team continuity before resuming.
-  if (cycle.suspendedCategory === 'team_goal_drifted') await ctx.deps.recheckCoordinator?.(mandate)
   await ctx.delivery.verifySpecUnchanged(task.id, mandate)
   await verifyPinnedCheckout(mandate.implement.checkout)
 
@@ -290,6 +295,7 @@ export async function resolveMandateSuspension(
       guards.push(...preparedQueue!.guards)
     }
 
+    assertMandateAuthority(ctx, mandate)
     ctx.store.commitEffects({ records, guards })
     preparedQueue?.onCommitted()
     ctx.onChanged?.()
@@ -297,6 +303,9 @@ export async function resolveMandateSuspension(
     return { mandate, cycle, queueItem: updatedQueue }
   }
 
+  if (mandate.coordinatorId) {
+    throw new WorkbenchError('CONFLICT', '跨仓子委托须在原跨仓委托中调整授权和预算。', 409)
+  }
   // Incremental revision `v(n) -> v(n+1)` (FR-01.4 / FR-02.3 / AC-03)!
   const nextReadPaths = [...new Set([...mandate.implement.readPaths, ...cmd.addReadPaths.map(normalizeRelativePath)])].sort()
   const nextWritePaths = [...new Set([...mandate.implement.writePaths, ...cmd.addWritePaths.map(normalizeRelativePath)])].sort()

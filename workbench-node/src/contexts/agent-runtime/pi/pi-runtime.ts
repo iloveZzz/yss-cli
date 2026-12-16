@@ -1,3 +1,4 @@
+import { hostProcess } from '../shared/host-process.js'
 import { toolValidationFailure } from '../shared/tool-diagnostics.js'
 import { piCompactionStatus } from '../shared/compaction.js'
 import { extractPiToolErrorDetail } from './pi-tool-error-detail.js'
@@ -12,7 +13,7 @@ import { DSH_SANDBOX_EXEC_PATH } from '../shared/constants.js'
 import type { EditServerHandle } from '../shared/edit-server.js'
 import { StderrRingBuffer } from '../shared/stderr-ring-buffer.js'
 import { readLocal } from '../../../kernel/paths.js'
-import { cleanPiEnvironment, clearPiLoginCache, resolvePiLaunch, type PiLaunch, type PiLaunchSource } from './pi-environment.js'
+import { channelConfigDirs, statTag, cleanPiEnvironment, clearPiLoginCache, resolvePiLaunch, type PiLaunch, type PiLaunchSource } from './pi-environment.js'
 import { isPiVersionCompatible, piVersionCompatibilityReason } from './pi-catalog.js'
 import { registerPiSteerChannel } from './pi-steer-channel.js'
 import {
@@ -54,7 +55,7 @@ const WORKBENCH_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
   'run_verifier',
   'search_memory_and_history',
   'read_project_wiki',
-  'read_skill',
+  'read_skill', 'git_status', 'git_diff', 'git_commit',
   'read_word_document', 'write_word_document', 'ocr_health', 'ocr_delegate_preview', 'ocr_delegate_rule', 'ocr_git_diff', 'ocr_review',
 ])
 const FIRE_AND_FORGET_UI_METHODS: ReadonlySet<string> = new Set([
@@ -403,7 +404,7 @@ export interface PiPromptOptions {
   onText?: (chunk: string) => void
   onEvent?: (kind: string, payload: Record<string, unknown>) => Promise<void> | void
   onProcessSpawned?: (info: { pid: number, pgid: number }) => void
-  onProcessExited?: () => void
+  onProcessExited?: (closed?: boolean) => void
 }
 
 export interface PiPromptResult {
@@ -584,15 +585,6 @@ const piInFlight = new Map<string, Promise<LocalPiProbe>>()
 export function clearPiProbeCache(): void {
   piCache = null
   clearPiLoginCache()
-}
-
-function statTag(path: string): string {
-  try {
-    const st = statSync(path)
-    return `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`
-  } catch {
-    return 'missing'
-  }
 }
 
 async function runFreshPiProbe(dataDir: string, launch: PiLaunch | null, discoveryError: string | null): Promise<LocalPiProbe> {
@@ -895,6 +887,7 @@ async function inspectPi(dataDir: string, options: PiProbeOptions = {}): Promise
     discoveryError = cause instanceof WorkbenchError ? cause.message : '无法读取本机 Pi 环境。'
   }
   const configDir = launch?.configDir
+  if (configDir) channelConfigDirs.set(dataDir, configDir)
   const key = sha256(
     JSON.stringify([
       canonicalDir,
@@ -994,10 +987,12 @@ function buildPiEditExtensionSource(
     setupTools?: boolean
     verifierTools: boolean
     homeWorkspaceTools?: boolean
+    workspaceFileTools?: boolean
     readonlyRetrievalTools?: boolean
     wordDocumentTools?: boolean
     cuaTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
     delegationTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
+    gitTools?: EditServerHandle['gitTools']
     ocrTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
   },
 ): string {
@@ -1162,23 +1157,29 @@ export default function yssEditBridge(pi) {
     }),
     async execute(_id, args, signal) { return callMcp("propose_bot_setup", args, signal); }
   });` : ''}
-  ${options.homeWorkspaceTools ? `
+  ${options.homeWorkspaceTools || options.workspaceFileTools ? `
   pi.registerTool({
     name: "home_workspace",
     label: "Home 工程与规格",
-    description: "当前 Home 内选择仓库、读写文件、运行有界本地开发命令，或读取工作台的未关闭 Spec。除 spec_list / spec_request 外，必须传入 project 参数为当前 Home 地图中的成员标识（如 home、web）。首次进入成员先调用 select，读取目标仓 AGENTS.md 和适用技能。已移除成员由工作台在原轮次询问恢复。文件路径以成员根为基准。run 的 argv 是直接参数数组。启动本地开发服务时可用 background: true，stop 停止该成员的服务。spec_request 使用 spec_list 返回的 ID。",
+    description: ${options.readOnly
+      ? options.workspaceFileTools
+        ? '"只读访问关联工程。先用 select 选择工程，使用 list 和 read 查阅普通文件。"'
+        : '"只读访问 Home 成员。先用 select 选择工程，使用 list 和 read 查阅普通文件。spec_request 使用 spec_list 返回的 ID。"'
+      : options.workspaceFileTools ? '"访问关联工程，project 传工程标识，path 相对于目标目录。先 select 阅读目标规则，再操作普通文件。"' : '"当前 Home 内选择仓库、读写文件、运行有界本地开发命令，或读取工作台的未关闭 Spec。除 spec_list / spec_request 外，必须传入 project 参数为当前 Home 地图中的成员标识（如 home、web）。首次进入成员先调用 select，读取目标仓 AGENTS.md 和适用技能。已移除成员由工作台在原轮次询问恢复。文件路径以成员根为基准。run 的 argv 是直接参数数组。启动本地开发服务时可用 background: true，stop 停止该成员的服务。spec_request 使用 spec_list 返回的 ID。"'},
     parameters: Type.Object({
       action: Type.Union([
-        Type.Literal("select"), Type.Literal("list"), Type.Literal("read"), Type.Literal("edit"),
-        Type.Literal("write"), Type.Literal("run"), Type.Literal("stop"), Type.Literal("spec_list"), Type.Literal("spec_request")
+        Type.Literal("select"), Type.Literal("list"), Type.Literal("read")
+        ${options.readOnly ? '' : ', Type.Literal("edit"), Type.Literal("write")'}
+        ${options.workspaceFileTools || options.readOnly ? '' : ', Type.Literal("run")'}
+        ${options.workspaceFileTools ? '' : ', Type.Literal("stop"), Type.Literal("spec_list"), Type.Literal("spec_request")'}
       ]),
       project: Type.Optional(Type.String()),
       path: Type.Optional(Type.String()),
-      oldText: Type.Optional(Type.String()),
+      ${options.readOnly ? '' : `oldText: Type.Optional(Type.String()),
       newText: Type.Optional(Type.String()),
-      content: Type.Optional(Type.String()),
-      argv: Type.Optional(Type.Array(Type.String())),
-      background: Type.Optional(Type.Boolean()),
+      content: Type.Optional(Type.String()),`}
+      ${options.readOnly || options.workspaceFileTools ? '' : `argv: Type.Optional(Type.Array(Type.String())),
+      background: Type.Optional(Type.Boolean()),`}
       specId: Type.Optional(Type.String()),
       offset: Type.Optional(Type.Number()),
       query: Type.Optional(Type.String()),
@@ -1271,7 +1272,7 @@ export default function yssEditBridge(pi) {
     )},
     async execute(toolCallId, args, signal) { return callMcp(${JSON.stringify(tool.name)}, args ?? {}, signal, true, toolCallId); }
   });`).join('\n') : ''}
-  ${[...(options.delegationTools ?? []).map(t => ({ t, label: `跨 Bot 委派 · ${t.name}`, lr: true })), ...(options.ocrTools ?? []).map(t => ({ t, label: `只读代码审查 · ${t.name}`, lr: t.name === 'ocr_review' }))].map(({ t, label, lr }) => `
+  ${[...(options.delegationTools ?? []).map(t => ({ t, label: `跨 Bot 委派 · ${t.name}`, lr: true })), ...(options.gitTools ?? []).map(t => ({ t, label: '本地 Git · ' + t.name, lr: t.name === 'git_commit' })), ...(options.ocrTools ?? []).map(t => ({ t, label: `只读代码审查 · ${t.name}`, lr: t.name === 'ocr_review' }))].map(({ t, label, lr }) => `
   pi.registerTool({
     name: ${JSON.stringify(t.name)}, label: ${JSON.stringify(label)}, description: ${JSON.stringify(t.description)},
     parameters: ${JSON.stringify(t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {}, additionalProperties: true })},
@@ -1409,10 +1410,12 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         setupTools: options.editServer.setupTools,
         verifierTools: options.editServer.verifierTools,
         homeWorkspaceTools: options.editServer.homeWorkspaceTools,
+        workspaceFileTools: options.editServer.workspaceFileTools,
         readonlyRetrievalTools: options.editServer.readonlyRetrievalTools,
         wordDocumentTools: options.editServer.wordDocumentTools,
         cuaTools: options.editServer.cuaTools,
         delegationTools: options.editServer.delegationTools,
+        gitTools: options.editServer.gitTools,
         ocrTools: options.editServer.ocrTools,
       }),
       { mode: 0o600 },
@@ -1502,22 +1505,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
   if (typeof child.pid === 'number' && child.pid > 0) {
     options.onProcessSpawned?.({ pid: child.pid, pgid: child.pid })
   }
-  const killPiGroup = (sig: NodeJS.Signals) => {
-    if (process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0) {
-      try {
-        process.kill(-child.pid, sig)
-        return
-      } catch {
-        // Fallback to direct child kill.
-      }
-    }
-    try {
-      child.kill(sig)
-    } catch {
-      // Ignore already exited child.
-    }
-  }
-
+  const group = hostProcess(child, 'Pi')
   let stdoutBuf = ''
   let fullText = ''
   let finalReason = 'end_turn'
@@ -1632,7 +1620,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
           child.stdin.write(JSON.stringify({ id: 'a1', type: 'abort' }) + '\n')
         }
         abortTimer = setTimeout(() => {
-          if (child.exitCode === null) killPiGroup('SIGTERM')
+          group.terminate()
+          failPrompt(new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409))
         }, 500)
         abortTimer.unref()
       }
@@ -2032,13 +2021,15 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     throw new WorkbenchError('IO', tail && !msg.includes(tail) ? `${msg}\nPi stderr:\n${tail}` : msg, 503)
   } finally {
     options.editServer?.disarm()
-    if (options.editServer) await options.editServer.waitSettled(2_000)
-    if (child.exitCode === null) {
-      killPiGroup('SIGTERM')
-      await new Promise<void>(done => setTimeout(done, 300))
-      if (child.exitCode === null) killPiGroup('SIGKILL')
+    try {
+      const [exitError, settled] = await Promise.all([
+        group.close(0, 300).catch((error: unknown) => error),
+        options.editServer?.waitSettled(2_000) ?? true,
+      ])
+      options.onProcessExited?.(!exitError && settled)
+      if (exitError) throw exitError
+    } finally {
+      rmSync(runRoot, { recursive: true, force: true })
     }
-    options.onProcessExited?.()
-    rmSync(runRoot, { recursive: true, force: true })
   }
 }

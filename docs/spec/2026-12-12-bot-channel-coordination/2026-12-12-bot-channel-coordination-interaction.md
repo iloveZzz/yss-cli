@@ -81,7 +81,7 @@
 
 ## 4. 范围、版本与验证
 
-2026-12-12 在 `yss-cli` 工作树制作，初稿基线 `04e7736`。本轮复核时仓库更新到 `5214506`，已核对 MiniMax Code 的 MC-01 仍排除跨 Bot 委派。同一主规格下的交互与原型共同供评审。业务依据为用户 D01–D07、Q01–Q08 及各子题，详见[主规格第 7 节](./2026-12-12-bot-channel-coordination-spec.md)。C01 覆盖本次编制。最终业务与原型尚待用户分别确认。
+2026-12-12 在 `yss-cli` 工作树制作，初稿基线 `04e7736`。初稿复核基线为 `5214506`。2026-12-16 更新，MiniMax Code 已按 MC-01 与频道职责参与跨 Bot 委派。同一主规格下的交互与原型共同供评审。业务依据为用户 D01–D07、Q01–Q08 及各子题，详见[主规格第 7 节](./2026-12-12-bot-channel-coordination-spec.md)。C01 覆盖本次编制。最终业务与原型尚待用户分别确认。
 
 - 页面沿用 [工作台设计规范](../../../ui/DESIGN.md) 和同日[桌面样式参考](../2026-12-12-yss-bot-desktop-experience/2026-12-12-yss-bot-desktop-experience-design.md)的频道工作区、图标和明亮配色。Bot 图标在本原型内保存副本，原有桌面方案保持原样。
 - 独立 [Vue 原型目录](../../../prototypes/2026-12-12-bot-channel-coordination/) 包含页面、演练数据、样式、依赖锁、[组件许可](../../../prototypes/2026-12-12-bot-channel-coordination/SHADCN-LICENSE.txt)及构建结果。采用项目技能提供的 shadcn-vue New York v4 快照 `67c9a3926dc0a854507b325c6337ff2210d16379`，复用项目视觉变量、布局与组件语义主题。演练用的结构和技术选型仅服务本次原型。

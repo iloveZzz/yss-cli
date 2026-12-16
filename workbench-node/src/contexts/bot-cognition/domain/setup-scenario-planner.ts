@@ -84,6 +84,9 @@ export interface ScenarioPlanInput {
   readonly coordinatorRole?: string
   readonly defaultRole?: string
   readonly memberProjects?: Readonly<Record<string, string>>
+  readonly channelHosts?: readonly string[]
+  readonly memberRuntimes?: Readonly<Record<string, ScenarioRuntimeSelection>>
+  readonly memberPermissions?: Readonly<Record<string, 'readOnly' | 'requestEdit'>>
   readonly memberOverrides?: Readonly<Record<string, string>>
   readonly reuseExistingMembers?: boolean
 }
@@ -348,6 +351,10 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
   if (!host || !answerRole || !seats.has(answerRole) || roles.some(m => m.status === 'reuse_ambiguous')) {
     throw new WorkbenchError('INVALID_INPUT','请核对默认答复、协调员及所有有多个候选的成员。')
   }
+  for (const key of [...Object.keys(input.memberRuntimes ?? {}), ...Object.keys(input.memberPermissions ?? {})]) {
+    const seat = seats.get(key)
+    if (!seat || seat.selectedAssistantId) throw new WorkbenchError('CONFLICT','只可为本批新建成员设置运行时及权限。',409)
+  }
   const ref = (role: string) => {
     const seat = seats.get(role)
     if (!seat) throw new WorkbenchError('INVALID_INPUT','所选工程或起步案例对应的成员已变化。')
@@ -371,6 +378,13 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     const createName = member.createName ?? member.selectedAssistantName
     const memberPreset = findSetupScenarioPreset(member.roleScenarioId)
     const memberProfile = memberPreset?.cliProfile ?? member.cliProfile
+    const permission = input.memberPermissions?.[member.roleScenarioId] ?? 'readOnly'
+    if (permission !== 'readOnly' && (member.roleScenarioId === coordinatorScenarioId ||
+        memberProfile === 'review' || preset.id === 'channel-review-qa')) {
+      throw new WorkbenchError('FORBIDDEN', member.roleName + '仅允许只读。', 403)
+    }
+    const seatRuntime = input.memberRuntimes?.[member.roleScenarioId] ?? cleanRuntime
+    if (seatRuntime?.host && !input.channelHosts?.includes(seatRuntime.host)) throw new WorkbenchError('INVALID_INPUT', member.roleName + '：请选择支持频道协作的运行时。')
     const memberTarget = input.memberProjects?.[member.roleScenarioId] ?? projectId
     const skillProjectId = memberTarget === 'no_project' ? null : memberTarget ?? null
     const picked = pickSkillIdsForPreset(
@@ -389,11 +403,11 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
       title: memberPreset?.title ?? '',
       profile: memberProfile,
       instruction: memberPreset?.instruction ?? '',
-      ...(cleanRuntime ? { runtime: cleanRuntime } : {}),
+      runtime: seatRuntime,
       skills: picked.resolvedIds,
       skillVersions: Object.fromEntries(skillCandidates.filter(c=>c.fingerprint && picked.resolvedIds.includes(c.id)).map(c=>[c.id,c.fingerprint!])),
 
-      permission: 'readOnly',
+      permission,
       pendingSkills: picked.resolvedDetails.filter(r=>!r.skillId).map(r=>r.requested),
       ...folderRef,
       suggestedPrompts: memberExamples.suggestedPrompts,
@@ -438,7 +452,7 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
 
   return {
     title: `创建${primaryName}`,
-    summary: `搭建协作频道「${primaryName}」（复用 ${memberIds.length} 个在用角色，新建 ${memberNames.length} 个只读角色，并配置 ${channelExamples.suggestedCases.length} 个协作案例）。`,
+    summary: `搭建协作频道「${primaryName}」（复用 ${memberIds.length} 个在用角色，新建 ${memberNames.length} 个角色，其中 ${operations.filter(op => op.permission === 'requestEdit').length} 个先询问，并配置 ${channelExamples.suggestedCases.length} 个协作案例）。`,
     operations,
     primaryKind: 'channel',
     primaryName,

@@ -22,6 +22,7 @@ import type {
 } from '../../contexts/bot-cognition/index.js'
 import type { ChatMediaStore } from '../../contexts/capability-tools/index.js'
 import type {
+  AutomationService,
   BotCoordinatorMandateService,
   BotDeliveryService,
   BotL1DraftService,
@@ -168,6 +169,7 @@ export interface DeliveryRoutesContext extends SharedHttpContext {
   readonly verifiers: ScopedVerifierService
   readonly l1Drafts: BotL1DraftService
   readonly coordinatorMandates: BotCoordinatorMandateService
+  readonly automation: AutomationService
 }
 
 /** Scoped route context for `team-forge` & wiki routes (team, wiki-forge). */

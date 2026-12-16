@@ -10,7 +10,7 @@ import { saveStop, stopHistory, type ServiceImpact, type ServiceTask, type StopR
 import type { ServerContext } from '../context.js'
 
 type ServiceContext = Pick<ServerContext, 'getSession' | 'sessionView' | 'assertActive' | 'isClosing' |
-  'botRounds' | 'structuredInputs' | 'jobLedger' | 'piManager' | 'mobileControl'>
+  'automation' | 'botRounds' | 'structuredInputs' | 'jobLedger' | 'piManager' | 'mobileControl'>
 
 export interface DesktopOwner {
   manager: string
@@ -19,7 +19,7 @@ export interface DesktopOwner {
 }
 
 function tasks(ctx: ServiceContext): ServiceTask[] {
-  const items: ServiceTask[] = []
+  const items: ServiceTask[] = ctx.automation.impact()
   for (const job of ctx.jobLedger.listJobs()) {
     const id = String(job.id)
     const status = String(job.status)
@@ -42,6 +42,8 @@ function tasks(ctx: ServiceContext): ServiceTask[] {
 }
 
 function outcome(ctx: ServiceContext, item: ServiceTask) {
+  if (item.kind === 'schedule') return 'interrupted'
+  if (item.kind === 'automation') return ctx.automation.outcome(item.id)
   let status: string | undefined
   if (item.kind === 'maintenance') status = ctx.piManager.getJob(item.id)?.status
   else if (item.kind === 'card') {

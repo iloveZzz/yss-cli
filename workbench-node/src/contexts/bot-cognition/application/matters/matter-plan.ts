@@ -5,12 +5,26 @@ import { currentTask, stepState, type ChannelPlan } from '../../../../protocol/c
 import type { ChannelMatter } from '../../../../protocol/contracts/bot-matter.js'
 import type { MatterContext } from './matter-selection.js'
 
+// A completed turn may only have reported a refusal. Only the original, explicitly
+// returned attempt with no side effects can be retried using the same instructions.
+export function returnedWithoutChanges(m: ChannelMatter, id: string, attempt: number) {
+  const task = m.tasks.find(t => t.id === id && t.attempt === attempt)
+  if (!task || !task.managed || task.readOnly || task.candidate || task.changedFiles.length ||
+      !['completed', 'failed'].includes(task.status)) return false
+  const step = m.plan?.steps.find(s => s.assistantId === task.calleeAssistantId)
+  if (!step?.write || currentTask(m, step) !== task) return false
+  const receipt = m.receipts.find(r => r.batchId === task.batchId)
+  const decision = receipt?.decisions[id]
+  return receipt?.status === 'processed' && decision?.attempt === attempt &&
+    (decision.decision === 'returned' || decision.decision === 'follow_up')
+}
+
 export function makePlan(m: ChannelMatter, ctx: MatterContext, prompt: string, pinned: string[]): ChannelPlan | undefined {
   const text = instructionText(prompt)
   const roles = ctx.roles ?? {}
   const confirm = waitsForConfirmation(text)
   const paired = /前后端|前端.{0,30}后端|后端.{0,30}前端/.test(text)
-  const develop = confirm && /(?:再|开始|进行|负责|并行|并|后|安排|交由|交给|前后端|前端|后端)[^，,；;。\n]{0,24}(?:开发|实现|修复)(?!助手|方案|建议|成本|难度|风险|影响|边界)/.test(text)
+  const develop = /(?:再|开始|进行|负责|并行|并|后|安排|交由|交给|前后端|前端|后端)[^，,；;。\n]{0,24}(?:开发|实现|修复)(?!助手|方案|建议|成本|难度|风险|影响|边界)/.test(text)
     && !/(?:不|(?<!分)别|暂不|不要|禁止|无需)(?:再|进行|开始)?(?:开发|实现|修复)/.test(text)
   const verify = waitsForVerification(text)
   const rulesFirst = confirm || /先梳理.{0,20}(规则|边界).{0,10}明确后/.test(text)
@@ -49,6 +63,10 @@ export function makePlan(m: ChannelMatter, ctx: MatterContext, prompt: string, p
         throw new WorkbenchError('CONFLICT', '请先明确测试前由谁提供成果，尚未派发任何工作。', 409)
       }
     } else if (rulesFirst && ['frontend','backend'].includes(step.role)) step.needs = steps.filter(s => s.role === 'spec').map(s => s.key)
+  }
+  if (/先.{0,8}后端.{0,28}(?:再|然后|随后).{0,8}前端|前端.{0,12}(?:依赖|使用|消费).{0,8}后端/.test(text)) {
+    const backend = steps.filter(s => s.role === 'backend')
+    for (const step of steps.filter(s => s.role === 'frontend')) step.needs.push(...backend.map(s => s.key))
   }
   return { revision: (m.plan?.revision ?? 0) + 1, confirmation: confirm ? 'required' : 'none', steps }
 }

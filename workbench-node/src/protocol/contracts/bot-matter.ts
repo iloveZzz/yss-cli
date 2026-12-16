@@ -21,7 +21,9 @@ export type MatterStatus = z.infer<typeof status>
 const scopeFields = {
   assistantId: id, projectId: id, checkout: required, scope: required, impact: required,
 }
+const sharedFiles = z.array(required).max(256).optional()
 const scope = z.object({
+  sharedFiles,
   ...scopeFields, id, status: z.enum(['pending', 'approved', 'rejected', 'revoked']),
   completedPaths: z.array(required).optional(),
   withdrawnAt: timestamp.optional(), withdrawal: required.optional(), purpose: z.enum(['repair', 'other']).optional(),
@@ -68,7 +70,11 @@ const evidence = z.object({
 })
 export type MatterEvidence = z.infer<typeof evidence>
 
+export const matterIntents = ['answer', 'direct', 'status', 'coordinate', 'receipt', 'manualStep', 'continue', 'scheduledContinue'] as const
+export type MatterTurnIntent = (typeof matterIntents)[number]
 const round = z.object({
+  intent: z.enum(matterIntents).optional(),
+  automation: z.object({ runId: id, grantId: id, requestId, scopeDigest: id, expiresAt: timestamp }).optional(),
   writable: z.boolean().optional(), pendingPaths: z.array(z.string()).optional(),
   jobId: id, assistantId: id, projectId: id.nullable(), automatic: z.boolean(), requestId: id.nullable(),
   delegationId: id.nullable(), batchId: id.nullable(),
@@ -78,7 +84,19 @@ const round = z.object({
 })
 export type MatterRound = z.infer<typeof round>
 
+const candidateSnapshot = z.object({
+  id, sourceKind: z.enum(['matter','delivery']), sourceTaskId: id, sourceAttempt: z.int().positive(),
+  projectId: id, baseline: id, candidateRevision: id, contentDigest: id, verificationDigest: id,
+  allowedFiles: z.array(required).min(1), candidateFiles: z.array(required).min(1).optional(), upstreamSnapshotIds: ids, stale: z.boolean().optional(),
+})
+export type CandidateSnapshotRef = z.infer<typeof candidateSnapshot>
 const task = z.object({
+  upstreamSnapshotIds: ids.optional(),
+  service: z.string().optional(), audienceRevision: count.optional(),
+  managed: z.boolean().optional(), candidate: z.string().optional(),
+  validation: z.object({ snapshot: candidateSnapshot.optional(), digest: required, checkedHead: z.string().nullable().optional(), verified: z.boolean(), failed: z.boolean().optional(), checks: z.array(z.object({
+    id: required, evidence: required.optional(), at: timestamp, source: z.string(), config: z.string().optional(), status: z.string().optional(),
+  })) }).optional(),
   id, title: z.string(), readOnly: z.boolean().optional(), attempt: z.int().positive(), jobId: id.nullable(), parentJobId: id,
   callerAssistantId: id, calleeAssistantId: id, projectId: id.nullable(), batchId: id.nullable(),
   status: z.enum(DELEGATION_STATUSES), reason: z.string().nullable(), summary: z.string().nullable(),
@@ -87,7 +105,21 @@ const task = z.object({
 })
 export type MatterTask = z.infer<typeof task>
 
+const transferDigest = z.string().regex(/^[a-f0-9]{64}$/)
+export const transferParts = z.array(z.enum(['summary', 'files', 'verification', 'diff'])).min(1).max(4)
+const transfer = z.object({
+  requestId, batchId: id, conversationId: id, originalId: id, recipientId: id, digest: transferDigest,
+  parts: transferParts, taskIds: ids, authorizedBy: required, at: timestamp, priorJobId: id.nullable(),
+  result: z.enum(['pending', 'unknown', 'accepted', 'processed', 'aborted']),
+})
+export type ReceiptTransfer = z.infer<typeof transfer>
+export interface TransferPreview {
+  recipients: { id: string; name: string; service: string }[]
+  brief?: string
+  digest?: string
+}
 const receipt = z.object({
+  transfers: z.array(transfer).optional(), recipientBlocked: z.boolean().optional(),
   batchId: id, recipientId: id, jobId: id.nullable(), taskIds: ids, memberAttempts: z.record(id, count),
   status: z.enum(['generated', 'pending', 'unknown', 'accepted', 'processed', 'aborted']),
   reason: z.string().nullable(), updatedAt: timestamp,
@@ -98,8 +130,35 @@ const receipt = z.object({
 })
 export type MatterReceipt = z.infer<typeof receipt>
 
+const member = z.object({
+  recipientIdentityDigest: id.optional(), materialScopeDigest: id.optional(),
+  id, digest: z.string().regex(/^[a-f0-9]{64}$/), name: id, service: required,
+  projectId: z.string(), project: z.string(), permission: z.string(),
+})
+export const audienceChoice = z.object({
+  revision: count, members: z.array(member.pick({ id: true, digest: true })).min(1).max(100),
+})
+export type AudienceChoice = z.infer<typeof audienceChoice>
+export type AudienceMember = z.infer<typeof member>
+export interface AudiencePreview {
+  revision: number
+  hostId: string
+  required: string[]
+  members: (AudienceMember & { approved: boolean; changed: boolean; issue?: string })[]
+  removed: string[]
+  needsConfirmation: boolean
+}
+const matterHome = z.object({
+  id, name: required, mapDigest: id,
+  members: z.array(z.object({ key: id, projectId: id, name: required, checkout: id, baseline: z.string(), readOnly: z.boolean() })).min(1),
+})
+export type MatterHome = z.infer<typeof matterHome>
+
 export const channelMatterSchema = z.object({
   id, channelId: id, conversationId: id, projectId: z.string().max(128), version: z.int().positive(),
+  deferred: z.boolean().optional(), roleRevision: count.optional(), revokedRecipientIds: ids.optional(),
+  homeRequired: z.boolean().optional(), home: matterHome.optional(), related: z.object({ matterId: id, deliveryId: id }).optional(),
+  audience: z.object({ revision: count, members: z.array(member) }).optional(),
   goal: required, source: z.enum(['manual', 'message']), sourceRequestId: id, hostId: id, recipientIds: ids,
   plan: z.object({
     revision: z.int().positive(), confirmation: z.enum(['none','required','confirmed']),
@@ -148,7 +207,11 @@ export const matterCommandSchema = z.discriminatedUnion('action', [
     action: z.literal('create'), requestId, goal: required, checks: checks.optional(),
     signoff: signoff.optional(), readOnly: z.boolean().optional(),
   }),
-  z.object({ ...common, action: z.literal('confirmRules'), revision: z.int().positive() }),
+  z.object({ ...common, action: z.literal('transferReceipt'), batchId: id, recipientId: id, digest: transferDigest, parts: transferParts }),
+  z.object({ ...common, action: z.literal('selectHome'), homeId: id, mapDigest: id, projectIds: selection, checkouts: selection }),
+  z.object({ ...common, action: z.literal('createRelatedMatter'), deliveryId: id, goal: required }),
+  z.object({ ...common, action: z.literal('confirmRecipients'), audience: audienceChoice }),
+  z.object({ ...common, action: z.literal('confirmRules'), defer: z.boolean().optional(), revision: z.int().positive() }),
   z.object({ ...common, action: z.literal('adoptProject'), projectId: id }),
   z.object({ ...common, action: z.enum(['takeover', 'resume', 'terminate', 'sign']) }),
   z.object({ ...common, action: z.enum(['unlockRepair', 'narrowGoal', 'verifySources', 'finish', 'keepGoal', 'addRepair']) }),
@@ -170,7 +233,7 @@ export const matterCommandSchema = z.discriminatedUnion('action', [
   z.object({ ...common, action: z.literal('invite'), ...invitationFields }),
   z.object({ ...common, action: z.literal('revokeInvite'), invitationId: id }),
   z.object({ ...common, action: z.literal('requestScope'), ...scopeFields }),
-  z.object({ ...common, action: z.enum(['approveScope', 'rejectScope', 'revokeScope']), scopeIds: selection, signoff: signoff.optional() }),
+  z.object({ ...common, action: z.enum(['approveScope', 'rejectScope', 'revokeScope']), sharedFiles, defer: z.boolean().optional(), scopeIds: selection, signoff: signoff.optional() }),
   z.object({ ...common, action: z.literal('requireSources'), checkId: id, ...requiredSources.shape }),
   z.object({ ...common, action: z.literal('proposeSource'), from: versionName, to: versionName, reason: required, proof: required, files: evidenceFiles.min(1) }),
   z.object({ ...common, action: z.enum(['keepSource', 'replaceSource']) }),

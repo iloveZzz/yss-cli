@@ -1,5 +1,5 @@
 import { isBotAvatar } from '../../../protocol/bot-avatar.js'
-import { supportsCoordination } from './channel-membership.js'
+import { channelRuntimeCatalog, supportsCoordination } from './channel-membership.js'
 import { z } from 'zod'
 import { botProfiles, type BotProfile } from '../../../protocol/contracts/bot-profiles.js'
 import {
@@ -8,7 +8,7 @@ import {
   SETUP_SCENARIO_PRESETS,
   type SetupScenarioPreset,
 } from '../../../protocol/contracts/bot-setup-scenarios.js'
-import { identifier, WorkbenchError } from '../../../protocol.js'
+import { identifier, sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import { getRoot, type Workbench } from '../../spec-governance/index.js'
 import type { CliBundleCatalogSnapshot, CliBundleProfilePort } from '../domain/bundle-profiles-port.js'
@@ -52,6 +52,9 @@ const instantiateScenarioBodySchema = z.object({
   coordinatorRole: identifier.optional(),
   defaultRole: identifier.optional(),
   memberProjects: z.record(identifier, identifier).optional(),
+  memberRuntimes: z.record(identifier, runtimeInputSchema).optional(),
+  memberPermissions: z.record(identifier, z.enum(['readOnly','requestEdit'])).optional(),
+  riskAcknowledged: z.boolean().default(false),
   memberOverrides: z.record(z.string(), z.string().trim().min(1).max(128)).optional(),
   idempotencyKey: z.string().trim().min(1).max(128).optional(),
 })
@@ -113,7 +116,7 @@ export class SetupScenarioService {
       .filter(a => a.archived !== true)
       .map((a) => {
         const settings = asObject(a.settings)
-        const { delegation: policy, projectBinding } = parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions', String(a.id)))
+        const { delegation: policy, projectBinding, permission } = parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions', String(a.id)))
         const supported = supportsCoordination(settings)
         return {
           id: String(a.id),
@@ -124,8 +127,9 @@ export class SetupScenarioService {
           ...(projectBinding.enabled && projectBinding.projectId && visibleProjectIds
             ? { boundProjectId: visibleProjectIds.has(projectBinding.projectId) ? projectBinding.projectId : null }
             : {}),
+          runtime: settings.runtime, permission,
           canCoordinate: supported && policy.canDelegate,
-          canReceive: supported && policy.allowBeingDelegated,
+          canReceive: supportsCoordination(settings, 'receiveDelegation') && policy.allowBeingDelegated,
           avatar: isBotAvatar(settings.avatar) ? settings.avatar : undefined,
         }
       })
@@ -257,6 +261,7 @@ export class SetupScenarioService {
     })
 
     return {
+      channelRuntimes: channelRuntimeCatalog(),
       cliBundleReady: Boolean(bundleCatalog),
       bundleDigest: bundleCatalog?.bundleDigest ?? null,
       categoryLabels: SETUP_SCENARIO_CATEGORY_LABELS,
@@ -290,32 +295,27 @@ export class SetupScenarioService {
     }
 
     const input = instantiateScenarioBodySchema.parse(body ?? {})
-    const cacheKey = input.idempotencyKey ? `${preset.id}::${input.mode}::${input.idempotencyKey}` : null
+    const { id: sessionId, runtime } = this.guide.activeSelection(actor)
+    const digest = sha256(JSON.stringify([preset.id, input]))
+    const cacheKey = input.idempotencyKey ? sessionId + ':' + input.idempotencyKey : null
     if (cacheKey) {
       const cached = this.idempotencyCache.get(cacheKey)
-      if (cached) {
-        return { ...cached, idempotentReplay: true }
-      }
-    }
-
-    const { id: sessionId, runtime } = this.guide.activeSelection(actor)
-    if (input.mode === 'apply_now' && input.idempotencyKey) {
-      const persisted = this.setup.listProposalsForConversation(sessionId)
-        .find(p => p.status === 'applied' && p.appliedIdempotencyKey === input.idempotencyKey)
+      const persisted = cached?.proposal ?? this.setup.listProposalsForConversation(sessionId)
+        .find(p => p.scenarioRequest?.key === input.idempotencyKey || p.appliedIdempotencyKey === input.idempotencyKey)
       if (persisted) {
-        const primaryEntity = persisted.appliedEntities.find(e => e.kind === preset.kind)
-          ?? persisted.appliedEntities[0]
-          ?? null
-        const replay: InstantiateScenarioResult = {
-          mode: 'apply_now',
-          proposal: persisted,
-          appliedEntities: persisted.appliedEntities,
-          primaryEntity,
-          reusePlan: null,
-          idempotentReplay: true,
+        if (persisted.scenarioRequest?.digest !== digest) {
+          throw new WorkbenchError('CONFLICT', '同一创建请求不能更换模板、成员、权限或模型。请重新核对。',409)
         }
-        if (cacheKey) this.rememberIdempotency(cacheKey, replay)
-        return replay
+        if (input.mode === 'apply_now' && persisted.status !== 'applied') {
+          const applied = await this.setup.applyProposal(persisted.id, {
+            idempotencyKey: input.idempotencyKey, riskAcknowledged: input.riskAcknowledged,
+          },actor)
+          return { mode: input.mode, ...applied, primaryEntity: applied.appliedEntities.find(e => e.kind === preset.kind) ?? null,
+            reusePlan: null, idempotentReplay: true }
+        }
+        return { mode: input.mode, proposal: persisted, appliedEntities: persisted.appliedEntities,
+          primaryEntity: persisted.appliedEntities.find(e => e.kind === preset.kind) ?? null,
+          reusePlan: cached?.reusePlan ?? null, idempotentReplay: true }
       }
     }
 
@@ -352,6 +352,7 @@ export class SetupScenarioService {
       candidates.push(...this.collectSkillCandidates(this.resolveTargetProject(pid,actor),null).candidates)
     }
     const plan = buildScenarioProposalPlan({
+      channelHosts: channelRuntimeCatalog().filter(rt => rt.receiveDelegation).map(rt => rt.host),
       preset,
       customName: input.customName ?? null,
       projectId: selectedProjectId,
@@ -360,17 +361,22 @@ export class SetupScenarioService {
       activeChannels,
       folders,
       skillCandidates: candidates,
-      memberOverrides: input.memberOverrides,
+      memberOverrides: input.memberOverrides, memberPermissions: input.memberPermissions, memberRuntimes: input.memberRuntimes,
       starterCaseId: input.starterCaseId,
       coordinatorRole: input.coordinatorRole, defaultRole: input.defaultRole, memberProjects: input.memberProjects,
       reuseExistingMembers: input.reuseExistingMembers,
     })
 
+    const perSeat = preset.kind === 'channel'
+    if (input.mode === 'apply_now' && plan.operations.some(op => op.permission === 'requestEdit') && !input.riskAcknowledged) {
+      throw new WorkbenchError('CONFLICT','请先核对有权申请写入的成员。',409)
+    }
     const proposal = await this.setup.createProposal({
+      scenarioRequest: { key: input.idempotencyKey, digest, perSeat },
       conversationId: sessionId,
       jobId: `scenario:${preset.id}:${newId().slice(0, 8)}`,
       sessionKind: 'setup_guide',
-      guideRuntime: plan.operations.some(op => op.kind === 'create_assistant')
+      guideRuntime: plan.operations.some(op => op.kind === 'create_assistant' && (!perSeat || !input.memberRuntimes?.[String(op.scenarioId)]))
         ? await resolveSetupRuntime(this.store.directory, runtime, input.runtime)
         : runtime,
       rawInput: {
@@ -397,7 +403,7 @@ export class SetupScenarioService {
       proposal.id,
       {
         idempotencyKey: input.idempotencyKey ?? `scenario_${proposal.id}`,
-        riskAcknowledged: false,
+        riskAcknowledged: input.riskAcknowledged,
       },
       actor,
     )

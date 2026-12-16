@@ -46,19 +46,21 @@ export async function createRoundGuiBroker(
       effectiveWorkspaceRoots.push(params.checkoutRoot)
     }
   }
-  if (params.home?.maps?.length) {
+  if (!params.home?.fileOnly && params.home?.maps?.length) {
     for (const map of params.home.maps) {
       for (const member of map.members) {
-        if (member.reason) continue
+        if (member.reason || member.extra) continue
         for (const choice of member.choices) {
           if (
-            choice.active === true &&
+            !choice.denied && choice.active === true &&
             choice.disposition !== 'archived' &&
             choice.disposition !== 'excluded' &&
             choice.root &&
             existsSync(choice.root)
           ) {
-            effectiveWorkspaceRoots.push(choice.root)
+            if (choice.allowedDirectories) {
+              effectiveWorkspaceRoots.push(...choice.allowedDirectories.map(dir => join(choice.root, dir)))
+            } else effectiveWorkspaceRoots.push(choice.root)
           }
         }
       }

@@ -1,3 +1,4 @@
+import { permittedFile } from './operation-intent.js'
 import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
@@ -336,8 +337,28 @@ export function finalizeRound(
   if (latestRow) {
     const latest = recordedJob(latestRow)
     const latestBot = asObject(latest.bot)
+    const limits = active?.restrictions ?? []
+    const limited = limits.some(rule => rule.readOnly)
+    const noCommit = limits.some(rule => rule.noCommit)
+    const restricted = limits.some(rule => rule.denied.length || rule.only || rule.commitFiles.length)
+    const priorFacts = asObject(latestBot.operations).facts
+    const effective = params.operations && (limited || noCommit || restricted) ? {
+      ...asObject(latestBot.operations),
+      readOnly: limited || params.accessMode === 'readOnly',
+      commit: !limited && !noCommit && asObject(latestBot.operations).commit === true,
+      noCommit: noCommit || params.operations.noCommit,
+      facts: Array.isArray(priorFacts) ? priorFacts.filter(path =>
+        typeof path === 'string' && limits.every(rule => permittedFile(rule, path))) : [],
+    } : null
     const settledJob: ModelRow = {
       ...latest,
+      ...(limited || effective ? { bot: {
+        ...latestBot,
+        ...(effective ? { operations: effective } : {}),
+        ...(limited ? { accessMode: 'readOnly' } : {}),
+        accessReason: limited ? '轮中指令已收紧为只读，原写入记录保留' :
+          noCommit ? '轮中指令禁止提交' : '轮中指令已限制文件范围',
+      } } : {}),
       status: finalStatus,
       updatedAt: endAt,
       // GAP-08: Persist reply excerpt on settled job for fast FTS5 full-text search.
@@ -369,7 +390,7 @@ export function finalizeRound(
     if (hasUnconsumedSteers) {
       ctx.onUnconsumedSteers?.(drainedSteers)
     }
-    if (fullRoundReplyText) {
+    if (fullRoundReplyText && !params.receiptTransfer) {
       new BotCanvasSnapshotRepository(ctx.store).recordRoundCanvases({
         conversationId: convId,
         roundId: jobId,
@@ -446,7 +467,8 @@ export function finalizeRound(
     const safe = scanStructuredSecrets('matter-round', fullRoundReplyText).clean
     ctx.matters.reconcile(ctx.matters.service.require(params.matterId).conversationId)
     ctx.matters.service.updateRound(params.matterId, jobId, {
-      status: finalStatus === 'completed' || finalStatus === 'interrupted' || finalStatus === 'canceled' ? finalStatus : 'failed',
+      status: finalError?.code === 'native_exit_unverified' ? 'unverifiable'
+        : finalStatus === 'completed' || finalStatus === 'interrupted' || finalStatus === 'canceled' ? finalStatus : 'failed',
       reason: finalError?.message ?? null, changedFiles: files.map(f => f.path),
       summary: safe ? finalReplyText.slice(0, 4000) : '回报含敏感数据，内容已隐藏。',
     })
@@ -517,6 +539,9 @@ export function answerRoundInput(
   }
   const approval = asObject(bot.writeApproval)
   const isWriteApproval = approval.id === parsed.requestId
+  if (isWriteApproval && approval.scoped && (!canApproveGui || recheckMobile)) {
+    throw new WorkbenchError('FORBIDDEN','请在桌面或本机浏览器原话题核对并确认。',403)
+  }
   if (isWriteApproval && parsed.value === 'allow' && typeof bot.matterId === 'string') {
     const item = ctx.matters?.service.require(bot.matterId)
     const round = item?.rounds.find(r => r.jobId === jobId)
@@ -649,7 +674,7 @@ export function buildRoundEvidence(
   const writeSet = new Set<string>()
 
   for (const evt of events) {
-    const p = evt.payload
+    const p = typeof evt.payload.receiptPath === 'string' ? { ...evt.payload, path: evt.payload.receiptPath } : evt.payload
     if (evt.kind === 'agentFileRead' && typeof p.path === 'string' && !readSet.has(p.path)) {
       readSet.add(p.path)
       reads.push(p.path)

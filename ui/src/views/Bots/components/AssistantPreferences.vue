@@ -13,9 +13,10 @@ import BotMemoryDetails from './BotMemoryDetails.vue'
 import { activeMemory, scopeLabel, memoryDraft, resolveScope, scopeOptions, type MemoryChange, type MemoryDraft } from '../schemas/memory'
 import { ApiError, errorMessage } from '@/services/workbench'
 import {
-  botPermissions, botPermissionLabels, botPermissionDescriptions, batchReviewBotMemories, getBotConfiguration, updateBotOptions, type BotConfiguration, type BotFolderMode, type BotMemory, type BotOptionsChange,
+  botPermissions, botPermissionLabels, botPermissionDescriptions, batchReviewBotMemories, getBotConfiguration, updateBotOptions, type BotConfiguration, type BotFolderMode, type BotSibling, type BotMemory, type BotOptionsChange,
   type BotPermission, type BotProject, type BotProjectBinding
 } from '@/services/workbench-bots'
+import RelatedFolders from './RelatedFolders.vue'
 import BotMemoryTidyDrawer from './BotMemoryTidyDrawer.vue'
 
 export type PreferenceSection = 'memory' | 'skills' | 'permission' | 'folders' | 'projectBinding'
@@ -24,7 +25,7 @@ export interface PreferenceDraft {
   projectBinding?: BotProjectBinding
   memory?: MemoryDraft
   permission?: BotPermission
-  folders?: Record<string, { mode: BotFolderMode; directories: string[] }>
+  folders?: Record<string, { mode: BotFolderMode; directories: string[]; siblings: BotSibling[] }>
 }
 
 const props = defineProps<{
@@ -53,7 +54,7 @@ const configurationProject = computed(() => props.section === 'folders'
 const configurationDirectory = computed(() => props.section === 'folders' && projectId.value ? directory.value : undefined)
 const storedFolder = computed(() => data.value?.options.folders[projectId.value])
 const folderDraft = computed(() => draft.value.folders?.[projectId.value]
-  ?? { mode: storedFolder.value?.mode ?? 'default', directories: Object.keys(storedFolder.value?.directories ?? {}) })
+  ?? { mode: storedFolder.value?.mode ?? 'related', siblings: storedFolder.value?.siblings ?? [], directories: Object.keys(storedFolder.value?.directories ?? {}) })
 const memorySearch = shallowRef('')
 const memoryFilter = shallowRef('all')
 const memoryFilters = [
@@ -255,7 +256,9 @@ function selectDirectory(path: string, include: boolean) {
 }
 async function saveFolders() {
   const project = projectId.value
-  if (await save({ action: 'folders', projectId: project, ...folderDraft.value })) delete draft.value.folders?.[project]
+  const { mode, directories, siblings } = folderDraft.value
+  if (await save({ action: 'folders', projectId: project, mode, directories,
+    siblingIds: mode === 'related' ? siblings.map(item => item.id) : undefined })) delete draft.value.folders?.[project]
 }
 async function forgetMemoryItem(row: BotMemory) {
   if (row.state === 'saved' && confirmDeleteMemoryId.value !== row.id) {
@@ -271,6 +274,7 @@ function cancelPermission() {
   delete draft.value.permission
 }
 function cancelFolders() {
+  directory.value = ''
   if (draft.value.folders) {
     const next = { ...draft.value.folders }
     delete next[projectId.value]
@@ -554,7 +558,7 @@ function cancelFolders() {
             <span>{{ botPermissionLabels[mode] }}<span class="muted block text-xs">{{ botPermissionDescriptions[mode] }}<template v-if="props.profile === 'review' && mode === 'fullAccess'">（代码审查助手权限上限为按次审批修改，禁止设为完全访问）</template></span></span>
           </Label>
         </RadioGroup>
-        <p class="muted">新会话默认采用此档，可在运行设置降低权限。</p>
+        <p class="muted">新会话默认采用此档，可在运行设置降低权限。普通单聊中，修改工程词汇表或随仓项目事实、本地 Git 提交均需明确指令，仅对绑定工程生效。</p>
         <div v-if="!readOnly" class="flex flex-wrap gap-2">
           <Button v-if="draft.permission" type="button" variant="outline" :disabled="busy || loading" @click="cancelPermission">取消修改</Button>
           <Button type="button" :disabled="!draft.permission || busy || loading" @click="savePermission">保存权限</Button>
@@ -578,11 +582,19 @@ function cancelFolders() {
         <p v-if="!folderProject" class="muted">请选择登记工程。</p>
         <template v-else>
           <p class="muted break-all">{{ folderProject.rootPath }}</p>
-          <p class="muted">这里保存助手在该工程的访问范围。会话使用哪个工程，在「运行设置」中选择。</p>
+          <p class="muted">访问范围</p>
+          <p v-if="data.workspace?.canManage === false" class="bot-notice">你只有查看权限，无法修改文件夹。</p>
           <p v-if="storedFolder?.review" class="bot-notice">待核对关闭：复制或对话提案预设的目录范围须重新核对并保存后方可生效。</p>
           <RadioGroup :model-value="folderDraft.mode" aria-label="目录访问范围" orientation="vertical"
-            @update:model-value="setFolder({ mode: $event as BotFolderMode })">
-            <Label class="bot-inline-choice"><RadioGroupItem value="default" />工程默认范围</Label>
+            :disabled="busy || loading || readOnly || data.workspace?.canManage === false" @update:model-value="setFolder({ mode: $event as BotFolderMode }); directory = ''">
+            <Label class="bot-inline-choice"><RadioGroupItem value="related" />本工程及关联工程
+              <span class="text-xs font-normal text-muted-foreground">默认</span>
+            </Label>
+            <RelatedFolders v-if="folderDraft.mode === 'related' && data.workspace"
+              :key="projectId" :workspace="data.workspace" :project="folderProject" :selected="folderDraft.siblings"
+              :disabled="busy || loading || readOnly || !data.workspace.canManage" @change="setFolder({ siblings: $event })" />
+            <Label class="bot-inline-choice"><RadioGroupItem value="project" />仅本工程</Label>
+            <Label v-if="storedFolder?.mode === 'default'" class="bot-inline-choice"><RadioGroupItem value="default" />工程默认范围（原设置）</Label>
             <Label class="bot-inline-choice"><RadioGroupItem value="selected" />仅选定文件夹</Label>
             <Label class="bot-inline-choice"><RadioGroupItem value="blocked" />禁止访问工程文件</Label>
           </RadioGroup>
@@ -608,7 +620,7 @@ function cancelFolders() {
           </template>
           <div class="flex flex-wrap gap-2">
             <Button v-if="draft.folders?.[projectId]" type="button" variant="outline" :disabled="busy || loading" @click="cancelFolders">取消修改</Button>
-            <Button type="button" :disabled="busy || loading" @click="saveFolders">保存文件夹</Button>
+            <Button type="button" :disabled="busy || loading || readOnly || !!loadError || data.workspace?.canManage === false || (folderDraft.mode === 'related' && !data.workspace)" @click="saveFolders">保存文件夹</Button>
           </div>
         </template>
       </template>

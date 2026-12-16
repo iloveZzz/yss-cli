@@ -158,7 +158,7 @@ const approval = computed(() => current.value.bot.writeApproval)
 const patch = shallowRef<{ id: string; text?: string }>()
 const patchKey = computed(() => {
   const pending = approval.value
-  return pending?.skillRevision && pending.status === 'pending' && !terminal.value && !dshWorkbenchView.value ? pending.id : ''
+  return (pending?.skillRevision || pending?.scoped) && pending.status === 'pending' && !terminal.value && !dshWorkbenchView.value ? pending.id : ''
 })
 const reloadPatch = shallowRef(0)
 watch([patchKey, reloadPatch], async ([id], _, cleanup) => {
@@ -233,12 +233,13 @@ watch(
 )
 onScopeDispose(stopCheckingPoll)
 const approvalLabel = computed(() => {
+  const action = approval.value?.action === 'commit' ? '本地提交' : '写入'
   switch (approval.value?.status) {
-    case 'pending': return terminal.value ? '写入确认已失效' : '等待确认'
-    case 'checking': return terminal.value ? '写入确认已失效' : '正在核对写入范围'
-    case 'approved': return '已允许本轮写入'
-    case 'denied': return '本轮继续只读'
-    case 'invalidated': return '写入确认已失效'
+    case 'pending': return terminal.value ? action + '确认已失效' : '等待确认'
+    case 'checking': return terminal.value ? action + '确认已失效' : '正在核对' + action + '范围'
+    case 'approved': return approval.value.action === 'commit' ? '已批准本地提交' : approval.value.scoped ? '已允许本次文件修改' : '已允许本轮写入'
+    case 'denied': return approval.value.action === 'commit' ? '未批准提交，文件已保留' : '本轮继续只读'
+    case 'invalidated': return action + '确认已失效'
     default: return ''
   }
 })
@@ -805,6 +806,7 @@ const wakeupPromptOpen = shallowRef(false)
             {{ current.bot.delegationWakeup.summaryLabel || '委派结果自动汇总' }}
           </span>
           <span class="muted">{{ hostLabel }}<template v-if="current.bot.accessMode"> · {{ botPermissionLabels[current.bot.accessMode] }}</template></span>
+          <span v-if="current.bot.accessReason" class="muted text-xs">{{ current.bot.accessReason }}</span>
           <span ref="round-status" class="muted" role="status" tabindex="-1" data-bot-round-result>
             <span v-if="runningStep" class="workbench-run-dot text-emerald-700" :data-workbench-run-motion="playing || undefined" aria-hidden="true" />
             <template v-if="checkingResult && !terminal">本轮已结束，正在核对结果</template>
@@ -850,17 +852,27 @@ const wakeupPromptOpen = shallowRef(false)
         <PiPlan :steps="display.plan" :terminal="terminal" :waiting="current.status === 'waitingInput'" />
         <Button v-if="display.running && current.status !== 'waitingInput'" type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
       </div>
-      <section v-if="approval" class="bot-preference-card approval-card" data-art="files" aria-label="写入确认"
+      <details v-if="current.bot.gitReceipt" class="bot-preference-card min-w-0 text-xs">
+        <summary class="cursor-pointer">已本地提交 · {{ current.bot.gitReceipt.project }} / {{ current.bot.gitReceipt.branch }} · <code>{{ current.bot.gitReceipt.sha.slice(0, 10) }}</code> · {{ current.bot.gitReceipt.files.length }} 个文件</summary>
+        <p class="my-1">{{ current.bot.gitReceipt.message }}</p>
+        <code class="break-all select-text">{{ current.bot.gitReceipt.sha }}</code>
+        <ul class="my-1"><li v-for="path in current.bot.gitReceipt.files" :key="path" class="break-all">{{ path }}</li></ul>
+        <p class="muted">允许范围内未提交的文件 {{ current.bot.gitReceipt.remaining ?? '待核对' }} · 未推送</p>
+      </details>
+      <p v-else-if="current.bot.gitPending" role="status" class="muted text-xs">本地提交结果待核对 · {{ current.bot.gitPending.sha }}，请勿重复提交。</p>
+      <p v-else-if="current.bot.gitFailure" role="status" class="muted text-xs">未提交，文件已保留。{{ current.bot.gitFailure }}</p>
+      <section v-if="approval" class="bot-preference-card approval-card" data-art="files" :aria-label="approval.action === 'commit' ? '确认本地提交' : '写入确认'"
         :data-bot-question="approval.id" tabindex="-1">
         <div class="approval-heading">
-          <h4>写入确认</h4>
+          <h4>{{ approval.action === 'commit' ? '确认本地提交' : '写入确认' }}</h4>
           <span class="approval-phase">{{ terminal ? '历史记录' : approval.status === 'pending' && !approvalBusy ? '等待确认' : '' }}</span>
         </div>
         <p class="approval-path">{{ current.bot.assistantName }} · {{ approval.project }} · {{ approval.branch ?? '分离 HEAD' }}</p>
         <dl class="bot-scope-facts">
           <dt>检出</dt><dd>{{ approval.checkoutPath }} · <code>{{ approval.head }}</code></dd>
-          <dt>当前已知改动</dt><dd>{{ approval.action === 'write' ? '写入' : '编辑' }} <code>{{ approval.path }}</code></dd>
-          <dt>本轮可写目录</dt>
+          <dt>当前已知改动</dt><dd>{{ approval.action === 'commit' ? '提交' : approval.action === 'write' ? '写入' : '编辑' }} <code>{{ approval.path }}</code></dd>
+          <template v-if="approval.commitMessage"><dt>提交说明</dt><dd>{{ approval.commitMessage }}</dd></template>
+          <dt>{{ approval.scoped ? '本次范围' : '本轮可写目录' }}</dt>
           <dd class="scope-dirs">
             <code v-for="path in approval.directories" :key="path">{{ path === '.' ? '.（有效工作区内允许的文件）' : path }}</code>
             <Button v-if="approval.directories.length" type="button" size="icon-sm" variant="ghost" title="复制可写目录" aria-label="复制可写目录"
@@ -868,17 +880,18 @@ const wakeupPromptOpen = shallowRef(false)
             <span v-if="copyStatus" role="status">{{ copyStatus }}</span>
           </dd>
         </dl>
-        <details v-if="approval.skillRevision && approval.status === 'pending'" open class="min-w-0 text-xs">
-          <summary>第 {{ approval.skillRevision }} 版 · 仅本文件，其他文件保持不变</summary>
+        <details v-if="(approval.skillRevision || approval.scoped) && approval.status === 'pending'" open class="min-w-0 text-xs">
+          <summary v-if="approval.scoped">{{ approval.mixed?.length ? '以下文件包含任务开始前的改动，确认后将整份提交 · ' + approval.mixed.join('、') : '核对本次差异' }}</summary>
+          <summary v-else>第 {{ approval.skillRevision }} 版 · 仅本文件，其他文件保持不变</summary>
           <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-2">{{ dshWorkbenchView ? '请在桌面或 Web 原话题核对。' : patch ? patch.text || '未读到当前差异。' : '正在核对变更，请稍候' }}</pre>
           <Button v-if="patch && !patch.text" size="sm" variant="outline" @click="reloadPatch++">重新核对</Button>
         </details>
         <BotDecisionReceipt :approval="approval" :decision="writeDecision" :terminal="terminal" :label="approvalLabel" />
         <p v-if="approval.status === 'pending' && !terminal && dshReadOnlyView" class="muted" role="status">当前为只读视图，无法批准写入。</p>
         <div v-if="approval.status === 'pending' && !terminal && !archived && !dshReadOnlyView && !approvalBusy" class="decision-row">
-          <span class="decision-hint">{{ approval.skillRevision ? '拒绝后停止应用，已写入的文件保留。' : '拒绝后继续只读分析。批准仅对本轮目录生效。' }}</span>
-          <Button type="button" size="sm" variant="outline" :disabled="blocked()" @click="decideWrite('deny')">拒绝写入</Button>
-          <Button type="button" size="sm" :disabled="blocked() || (!!approval.skillRevision && (patch?.id !== approval.id || !patch?.text))" @click="decideWrite('allow')">{{ approval.skillRevision ? '确认写入此文件' : '允许本轮写入' }}</Button>
+          <span class="decision-hint">{{ approval.action === 'commit' ? '仅本地提交，不会推送。拒绝后保留文件。' : approval.scoped ? '仅授权本次文件修改。' : approval.skillRevision ? '拒绝后停止应用，已写入的文件保留。' : '拒绝后继续只读分析。批准仅对本轮目录生效。' }}</span>
+          <Button type="button" size="sm" variant="outline" :disabled="blocked()" @click="decideWrite('deny')">{{ approval.action === 'commit' ? '暂不提交' : '拒绝写入' }}</Button>
+          <Button type="button" size="sm" :disabled="blocked() || ((!!approval.skillRevision || approval.scoped) && (patch?.id !== approval.id || !patch?.text))" @click="decideWrite('allow')">{{ approval.action === 'commit' ? '确认本地提交' : approval.skillRevision || approval.scoped ? '确认写入此文件' : '允许本轮写入' }}</Button>
         </div>
       </section>
       <BotGuiHandoffCard

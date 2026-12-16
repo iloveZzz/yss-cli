@@ -58,7 +58,7 @@ export class WorktreePlanner {
       task.matterId && this.state.ports?.matterChecks?.(task.matterId),task.effectivePermission,
       this.hooks.scope(task,target,paths,chosen)])
   }
-  async build(ids:string[],signal?:AbortSignal) {
+  async build(ids:string[],signal?:AbortSignal,extraChecks:string[]=[]) {
     if (!ids.length || new Set(ids).size!==ids.length) return git.refuse('请选择不同的完整成果。')
     const tasks=[...ids].sort().map(id=>this.ledger.requireTask(id))
     const first=tasks[0]
@@ -75,7 +75,7 @@ export class WorktreePlanner {
     if (!origin) return git.refuse('工作树不存在。')
     const participants=new Map<string,Contribution>()
     const versions:string[]=[]
-    const labels=new Set<string>()
+    const labels=new Set<string>(extraChecks.map(id=>'verifier:'+id))
     const scopes:string[]=[]
     const bindings:Record<string,Record<string,string>>={}
     const paths=new Set<string>()
@@ -133,7 +133,12 @@ export class WorktreePlanner {
           tree.binding.prefix===origin.binding.prefix && tree.applied?.some(p=>paths.has(p.path))) add(tree.id)
     }
     const sources=[...participants.values()].sort((a,b)=>a.tree.id.localeCompare(b.tree.id))
-    const checks=this.checks(target.projectId,labels)
+    // A scheduled preview runs only registered verifiers. Human business checks remain
+    // mandatory for a separate interactive writeback preview. Explicit task checks still apply.
+    const taskChecks = extraChecks.length ? new Set(sources.flatMap(s =>
+      this.ledger.requireTask(s.tree.taskId).worktreeChecks ?? [])) : null
+    const checks=this.checks(target.projectId,labels).filter(check =>
+      !taskChecks || check.kind === 'automatic' || taskChecks.has(check.name))
     const contributors=Object.fromEntries(sources.map(s=>[s.tree.id,s.revision]))
     const previous=Object.fromEntries(sources.map(s=>[s.tree.id,s.tree.last]))
     const old=recovery && this.records.snapshot(recovery.digest)
@@ -143,13 +148,17 @@ export class WorktreePlanner {
     const {actual,full,contributions}=await background('compose',[{directory:this.state.store.directory,root:target.path,
       head:target.head,sources,recovery:recovery??undefined}],signal)
     this.assertCurrent(sources,target)
-    const identity={target:target.projectId,head:target.head,branch:target.branch,owner:origin.binding.owner,
+    const supplied = sources.filter(s => s.selected).map(s =>
+      this.state.ports?.verificationInputs?.(this.ledger.requireTask(s.tree.taskId)))
+    const upstream = supplied[0]
+    if (supplied.some(inputs => inputs?.digest !== upstream?.digest)) git.refuse('候选采用的跨仓输入不同，不能组合验证。')
+    const identity={...(upstream ? { upstreamDigest:upstream.digest } : {}),target:target.projectId,head:target.head,branch:target.branch,owner:origin.binding.owner,
       repository:origin.binding.repository,bindings,selected,previous,contributors,scopes,checks}
     const key=digest([identity,target.managedIdentity,actual,full,pending])
     const snapshot:IntegrationSnapshot={...identity,id:key,files:[]}
     this.records.saveSnapshot(snapshot,actual)
     const remaining=actual.filter(c=>!git.sameImage(c.before,c.after))
-    return {digest:key,snapshot,versions,sources,checks,remaining,actual,full,target,contributions,recovery}
+    return {digest:key,snapshot,upstream,versions,sources,checks,remaining,actual,full,target,contributions,recovery}
   }
   assertCurrent(sources:Contribution[],target:Target) {
     for (const source of sources) {

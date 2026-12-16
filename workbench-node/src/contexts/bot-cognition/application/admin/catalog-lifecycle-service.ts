@@ -301,7 +301,7 @@ export class CatalogLifecycleService {
         delete settings.addCoordinator
         if (settings.memberIds.length > 100) throw new WorkbenchError('INVALID_INPUT', '频道人数已达上限。')
         const host = settings.coordinatorId
-        checkCoordinator(settings.memberIds, host, assistants.get(host), parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, host)).delegation.canDelegate)
+        checkCoordinator(settings.memberIds, host, assistants.get(host), parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, host)).delegation.canDelegate, this.ctx.store.directory)
         settings.channelReadOnly = prior.channelReadOnly === true || !!settings.channelReadOnly
         settings.coordinationOnlyIds = settings.memberIds.filter(id =>
           (assistants.get(id)?.settings as ModelRow)?.scenarioId === coordinatorScenarioId ||

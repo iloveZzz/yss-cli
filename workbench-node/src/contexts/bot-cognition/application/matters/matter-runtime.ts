@@ -1,5 +1,11 @@
-import { readyMembers, reassignRead } from './matter-plan.js'
-import { stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
+import { MatterInputs } from './matter-inputs.js'
+import { MatterAutomation, continuationKey } from './matter-automation.js'
+import type { AutomationPermit } from '../../../../protocol/contracts/automation.js'
+import { MatterReceiptTransfers } from './matter-receipt-transfer.js'
+import { checkHome, chooseHome, eligibleHomes, verifyHome, type MatterHomePorts } from './matter-home.js'
+import { MatterAudience } from './matter-audience.js'
+import { readyMembers, reassignRead, returnedWithoutChanges } from './matter-plan.js'
+import { locating, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { channelRole } from '../../../../protocol/contracts/bot-channel-routing.js'
 import { supportsCoordination } from '../channel-membership.js'
 import { held } from './matter-write-control.js'
@@ -7,13 +13,12 @@ import { scopeCovers } from './matter-state.js'
 import type { DelegationTaskRecord } from '../../../../protocol/contracts/bot-delegation.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import type { ChannelMatter, MatterScope } from '../../../../protocol/contracts/bot-matter.js'
-import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import type { ModelRow } from '../../../../store.js'
 import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
-import { getRoot, type Workbench } from '../../../spec-governance/index.js'
+import { type Workbench } from '../../../spec-governance/index.js'
 import { scanStructuredSecrets } from '../../domain/bot-memory-security.js'
 import type { BotDirectoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
-import { computeBotFolderScope, parseBotAssistantOptions, type LocalBotsAdmin } from '../admin/local-bots-admin.js'
+import { type LocalBotsAdmin } from '../admin/local-bots-admin.js'
 import type { BotDelegationService } from '../delegation/bot-delegation-service.js'
 import type { DelegationMatterPolicy } from '../delegation/delegation-types.js'
 import { asArray, asObject } from '../local-bot-prompt.js'
@@ -23,13 +28,15 @@ import { original, ProofReader, type Observation, type ProofResult } from './mat
 import { instructionText, type MatterContext } from './matter-selection.js'
 import { ChannelMatterService, parseMatterCommand } from './matter-service.js'
 
-interface Ports extends MatterOriginPorts {
+interface MatterRuntimePorts extends MatterOriginPorts, MatterHomePorts {
+  verifiers: import('../../../execution-sandbox/index.js').ScopedVerifierService
+  dataDir: string
   directory: BotDirectoryRepository
   admin: LocalBotsAdmin
   workbench: Workbench
   rounds: () => {
     start: (conversationId: string, body: unknown,
-      internal: { matterId: string; matterContinuation: { manual: boolean; requestId: string; expertId?: string } }) => Promise<ModelRow>
+      internal: { matterId: string; matterContinuation: { manual: boolean; scheduled?: boolean; requestId: string; expertId?: string } }) => Promise<ModelRow>
     cancelJob: (id: string) => ModelRow
     isJobActive: (id: string) => boolean
   }
@@ -50,13 +57,22 @@ const isLive = (m: ChannelMatter) => !['completed', 'terminated', 'stopping'].in
 const emergency = new Set(['pauseWrites', 'takeover', 'terminate', 'revokeInvite', 'revokeScope', 'rejectScope'])
 
 /** Glue between the durable matter state, authority in the directory and the real round controllers. */
-export class ChannelMatterRuntime {
+export class ChannelMatterRuntime extends MatterAudience {
   readonly service: ChannelMatterService
+  readonly inputs = new MatterInputs(this, () => this.ports.delegation())
+  readonly automation: MatterAutomation
+  inspectAutomation(id: string, checks?: string[], inFlight?: boolean) { return this.automation.inspect(id, checks, inFlight) }
+  inspectContinuation(id: string, requestId: string) { return this.automation.status(id, requestId) }
+  revokeAutomation(id: string, grantId: string) { return this.automation.revoke(id, grantId) }
+  evaluateContinuation(id: string, permit: AutomationPermit) { return this.automation.evaluate(id, permit) }
+  readonly transfers = new MatterReceiptTransfers(this, id => this.ports.directory.find('botEvidence', id))
   private readonly origins: MatterDeliveryOrigins
   private readonly pending = new Set<string>()
   private readonly snapshots = new Map<string, { until: number, value: ReturnType<LocalBotsAdmin['checkout']> }>()
 
-  constructor(private readonly ports: Ports) {
+  constructor(protected readonly ports: MatterRuntimePorts) {
+    super()
+    this.automation = new MatterAutomation(this, ports)
     this.origins = new MatterDeliveryOrigins(ports)
     this.service = new ChannelMatterService(ports.directory, ports.onChanged, {
       verifyBeforeClose: id => queueMicrotask(() => {
@@ -69,18 +85,17 @@ export class ChannelMatterRuntime {
     })
   }
 
-  options(id: string) {
-    return parseBotAssistantOptions(this.ports.directory.find('botAssistantOptions', id))
+  homes(conversationId: string) {
+    const ctx = this.context(conversationId)
+    return eligibleHomes(this.ports, ctx.projectId, ctx.projectIds ?? [])
   }
 
-  private settings(id: string) {
-    const entry = asArray(this.ports.directory.find('botCatalog', 'main')?.assistants)
-      .find(row => row.id === id && !row.archived)
-    return asObject(entry?.settings)
+  verifyHome(id: string, projectId?: string | null) {
+    return verifyHome(this.ports, this.service.require(id), projectId)
   }
 
   isEligible(id: string, projectId: string, conversationId?: string) {
-    return this.capable(id) && (!projectId || !!this.folder(id, this.projectFor(id, projectId, conversationId)))
+    return supportsCoordination(this.settings(id), 'receiveDelegation') && (!projectId || !!this.folder(id, this.projectFor(id, projectId, conversationId)))
   }
 
   async verifyRecipients(ids: string[], projectId: string, dataDir: string, conversationId?: string) {
@@ -96,35 +111,21 @@ export class ChannelMatterRuntime {
         registry.probe(host, { dataDir, selectedModel }),
         projectId ? this.ports.admin.checkout(this.projectFor(id, projectId, conversationId)) : null,
       ])
+      if (selectedModel && (probe.status.model?.id !== selectedModel.id || probe.status.model.provider !== selectedModel.provider))
+        forbidden(String(this.settings(id).name) + '：实际模型与选择不符，未派发任何分工。')
       if (!probe.status.available) throw new WorkbenchError('NOT_READY', '有成员宿主无法执行，未派发任何分工。', 503)
     }))
   }
 
   private capable(id: string) { return supportsCoordination(this.settings(id)) }
 
-  private readable = (id: string) => {
-    try {
-      return this.ports.workbench.project(id).active === true && this.ports.workbench.projectDirectoryStatus(id).available
-    } catch {
-      return false
-    }
-  }
-
-  private folder(id: string, projectId: string) {
-    if (!this.readable(projectId)) return null
-    const folder = computeBotFolderScope(this.options(id), projectId, getRoot(this.ports.workbench.project(projectId)))
-    return !folder.reason && folder.mode !== 'blocked' ? folder : null
-  }
-
-  private mayEdit(id: string, projectId: string, path?: string): boolean {
-    if (!this.capable(id) || isReviewBotProfile(String(this.settings(id).profile)) ||
-        this.options(id).permission === 'readOnly') return false
-    const folder = this.folder(id, projectId)
-    return !!folder && (!path || folder.mode !== 'selected' ||
-      Object.keys(folder.directories).some(dir => path === dir || path.startsWith(dir + '/')))
-  }
-
   private delivery = (id: string) => projectDelivery(this.ports.findDelivery(id), this.readable, this.origins)
+
+  mayShareFiles(id: string, projectId: string, paths: string[]) {
+    const scope = this.folder(id, projectId)
+    return !!scope && paths.length > 0 && (scope.mode !== 'selected' ||
+      paths.every(path => Object.keys(scope.directories).some(dir => path.startsWith(dir + '/'))))
+  }
 
   private reader(ctx: MatterContext) {
     return new ProofReader(id => this.ports.admin.checkout(id), ({ projectId, path }) => {
@@ -139,6 +140,18 @@ export class ChannelMatterRuntime {
 
   async report(context: MatterContext, body: unknown) {
     const cmd = parseMatterCommand(body)
+    if ('matterId' in cmd && !this.service.findRequest(context.conversationId, cmd.requestId)) {
+      const source = this.service.require(cmd.matterId)
+      if (cmd.action === 'selectHome') {
+        context = { ...context, selectedHome: chooseHome(await this.homes(context.conversationId),
+          cmd.homeId, cmd.mapDigest, cmd.projectIds, source.projectId) }
+      } else if ((source.home || source.homeRequired) && !emergency.has(cmd.action)) {
+        await this.verifyHome(source.id)
+        const allowed = context.canWrite
+        context = { ...context, canWrite: s => checkHome(source, s.projectId, true, s.checkout) && !!allowed?.(s) }
+        if (cmd.action === 'evidence' && cmd.files?.some(f => !checkHome(source, f.projectId))) forbidden('证据超出事项范围。')
+      }
+    }
     if ('matterId' in cmd && cmd.action !== 'adoptProject' && !this.service.require(cmd.matterId).projectId) {
       context = { ...context, projectIds: [], projectsByMember: {}, matchingDeliveries: () => [] }
       if (cmd.action === 'confirmSource' || ['proposeSource','replaceSource','requestScope','approveScope'].includes(cmd.action) ||
@@ -154,8 +167,11 @@ export class ChannelMatterRuntime {
       }
     }
     if ((cmd.action === 'evidence' || cmd.action === 'confirmSource') && !this.service.findRequest(context.conversationId, cmd.requestId)) {
+      if (context.actorId && cmd.action === 'evidence' && cmd.independent && cmd.passed) await this.verifyEvidence(cmd.matterId)
       const reader = this.reader(context)
       const files = cmd.action === 'evidence' ? cmd.files ?? [] : [original(cmd.source)]
+      if (context.actorId && files.some(f => !this.mayShareFiles(context.actorId!, f.projectId, [f.path])))
+        forbidden('成员不能使用无权读取的工程或文件作为依据。')
       const pins = await reader.capture(files)
       if (files.some(f => !pins[f.projectId + ':' + f.path])) forbidden('相关原件暂不可读，请核对工程、相对路径和读取权限。')
       if (cmd.action === 'evidence') {
@@ -193,7 +209,13 @@ export class ChannelMatterRuntime {
       results.set(e.id, await reader.inspect(m, e, pins, projects, observed, invalid))
     }
     for (const [pid, value] of observed) if (value.head !== value.previous) this.snapshots.delete(pid)
-    this.service.observeHeads(id, observed, m.version, results, invalid, finalize)
+    const written = new Map<string, string | null>()
+    for (const task of m.tasks) {
+      if (task.candidate !== 'written' || !task.validation?.verified) continue
+      const head = await this.ports.delegation().trees.writtenHead(task.id, task.attempt, task.validation.digest).catch(() => null)
+      written.set(task.id + '/' + task.attempt, head)
+    }
+    this.service.observeHeads(id, observed, m.version, results, invalid, finalize, written)
   }
 
   async refreshOrigins(conversationId: string, signId?: string) {
@@ -221,6 +243,7 @@ export class ChannelMatterRuntime {
     const coordinationOnlyIds = memberIds.filter(id => this.settings(id).scenarioId === 'channel-coordinator' ||
       Array.isArray(settings.coordinationOnlyIds) && settings.coordinationOnlyIds.includes(id))
     return {
+      chooseAudience: (m, choice) => this.confirmAudience(m, choice, [m.hostId]),
       roles: Object.fromEntries(asArray(catalog?.assistants).filter(a => memberIds.includes(String(a.id))).map(a => {
         const cfg = asObject(a.settings)
         const profile = String(cfg.profile ?? '')
@@ -332,7 +355,7 @@ export class ChannelMatterRuntime {
     return text
   }
 
-  assertAccess(id: string, assistantId: string, projectId: string | null, expert: boolean, invitationId?: string) {
+  assertAccess(id: string, assistantId: string, projectId: string | null, expert: boolean, invitationId?: string, receipt = false) {
     const m = this.service.require(id)
     if (!isLive(m)) forbidden('事项已结束或正在停止。')
     if (expert) {
@@ -342,6 +365,8 @@ export class ChannelMatterRuntime {
       this.expertBrief(m, assistantId)
       return
     }
+    this.assertRecipient(m, assistantId, projectId, undefined, receipt)
+    if (projectId && !checkHome(m, projectId)) forbidden('该工程不属于本次选定的 Home 成员。')
     if (!m.projectId && projectId) forbidden('本事项尚未采用工程，不能访问工程资料。')
     if (!this.context(m.conversationId).memberIds.includes(assistantId) || (projectId && !this.folder(assistantId, projectId))) {
       forbidden('频道成员或工程范围已变化，不能继续访问。')
@@ -359,8 +384,11 @@ export class ChannelMatterRuntime {
     const channel = asArray(catalog?.channels).find(item => item.id === m.channelId && !item.archived)
     const members = asObject(channel?.settings).memberIds
     const ctx = this.context(m.conversationId, true)
-    if (!m.projectId || (task.effectivePermission !== 'readOnly' && (ctx.channelReadOnly || ctx.coordinationOnlyIds?.includes(actor)))) return false
+    if (!m.projectId || !checkHome(m,project) || (task.effectivePermission !== 'readOnly' && (ctx.channelReadOnly || ctx.coordinationOnlyIds?.includes(actor)))) return false
     if (!Array.isArray(members) || !members.includes(actor) || !members.includes(task.callerAssistantId)) return false
+    if (!cleanup && isLive(m)) {
+      try { this.assertRecipient(m, actor, project, task.recipientDigest) } catch { return false }
+    }
     if (!cleanup && task.effectivePermission === 'readOnly') return true
     const grants = m.scopes.filter(s => s.assistantId === actor && s.projectId === project &&
       s.checkout === task.attempts.at(-1)?.checkoutIdentity && s.status !== 'pending')
@@ -378,7 +406,7 @@ export class ChannelMatterRuntime {
 
   canWrite(id: string, assistantId: string, projectId: string, checkout: string, path?: string) {
     const m = this.service.get(id)
-    if (!m || !isLive(m) || !this.service.canWrite(id, assistantId, projectId, checkout, path)) return false
+    if (!m || !isLive(m) || !checkHome(m, projectId, true, checkout) || !this.service.canWrite(id, assistantId, projectId, checkout, path)) return false
     this.assertAccess(id, assistantId, projectId, false)
     const context = this.context(m.conversationId)
     if (!m.projectId || context.channelReadOnly || context.coordinationOnlyIds?.includes(assistantId) || !context.projectIds?.includes(projectId)) return false
@@ -386,15 +414,34 @@ export class ChannelMatterRuntime {
     if (m.plan?.confirmation === 'required') return false
     if (step && (step.projectId !== projectId || step.projectChanged || step.remaining || step.independent ||
         (step.gated && m.plan?.confirmation !== 'confirmed') || stepState(m,step).includes('等待上游'))) return false
-    const linked = m.deliveries.some(d => d.projectIds.includes(projectId))
+    const linked = !!m.deliveries.length || m.deliveryAmbiguous
     const sameGoal = matchingDeliveries(this.ports.listDeliveries(), instructionText(m.goal), this.readable)
-    return !linked && !sameGoal.some(d => d.projectIds.includes(projectId)) && this.mayEdit(assistantId, projectId, path)
+    return !linked && !sameGoal.some(d => d.projectIds.some(id => context.projectIds?.includes(id))) && this.mayEdit(assistantId, projectId, path)
   }
 
   readonly policy: DelegationMatterPolicy = {
+    canRetryReturned: task => {
+      if (!task.matterId || task.status !== 'completed' || task.changeFilePaths.length || task.worktreeResult) return false
+      const m = this.service.get(task.matterId)
+      return !!m && isLive(m) && !m.takenOver && returnedWithoutChanges(m, task.id, task.attemptCount)
+    },
+    preflight: async (matterId, target) => {
+      await this.verifyHome(matterId)
+      if (this.service.require(matterId).plan?.steps.some(s => s.assistantId === target && s.needs.length)) await this.verifyEvidence(matterId)
+      const m = this.service.require(matterId)
+      if (this.service.invitation(matterId, target)) return
+      this.assertRecipient(m, target)
+      this.inputs.material(m,target)
+      await this.verifyRecipients([target], m.projectId, this.ports.dataDir, m.conversationId)
+    },
     canDelegate: caller => {
       if (!caller.matterId) return !caller.channelId
       const m = this.service.require(caller.matterId)
+      const intent = m.rounds.find(row => row.jobId === caller.jobId)?.intent
+      const binding = this.automation.forJob(m, caller.jobId)
+      if (m.deferred && !binding) return false
+      if (binding && intent !== 'scheduledContinue') return false
+      if (m.deliveries.length || m.deliveryAmbiguous || (intent && ['status', 'answer', 'direct', 'manualStep', 'receipt'].includes(intent))) return false
       return m.conversationId === caller.rootConversationId && !this.pauseReason(m) &&
         this.context(m.conversationId).memberIds.includes(caller.assistantId)
     },
@@ -409,7 +456,8 @@ export class ChannelMatterRuntime {
     canTarget: (caller, target) => {
       if (!caller.matterId) return !caller.channelId
       const m = this.service.require(caller.matterId)
-      return this.context(m.conversationId).memberIds.includes(target) || !!this.service.invitation(m.id, target)
+      if (this.service.invitation(m.id, target)) return true
+      try { this.assertRecipient(m, target); return true } catch { return false }
     },
     authorize: (task, phase, manualSummary) => {
       if (!task.matterId) return {}
@@ -418,7 +466,29 @@ export class ChannelMatterRuntime {
       const ctx = this.context(m.conversationId)
       if (!ctx.memberIds.includes(task.callerAssistantId)) forbidden('原发起人已不在频道内。')
       if (!m.projectId && task.targetProjectId) forbidden('本事项尚未获准使用工程。')
+      const caller = this.assertRecipient(m, task.callerAssistantId, undefined, task.callerDigest, phase === 'read')
       if (phase === 'read') return {}
+      if (task.targetProjectId && !checkHome(m,task.targetProjectId)) forbidden('目标不属于事项工程。')
+      if (m.deliveries.length || m.deliveryAmbiguous || ctx.matchingDeliveries?.(m.goal).length) forbidden('请跟踪原正式交付，未覆盖的独立工作请另建关联事项。')
+      if (ctx.coordinationOnlyIds?.includes(task.calleeAssistantId)) forbidden('专职协调员不接收专业分工。')
+      if (ctx.memberIds.includes(task.calleeAssistantId)) {
+        const recipient = this.assertRecipient(m, task.calleeAssistantId, task.targetProjectId, task.recipientDigest)
+        if (phase === 'dispatch') {
+          task.recipientDigest = recipient.digest
+          task.recipientService = recipient.service
+        }
+      }
+      if (phase === 'dispatch') {
+        task.callerDigest = caller.digest
+        task.callerIdentityDigest = caller.recipientIdentityDigest
+        task.callerScopeDigest = caller.materialScopeDigest
+        task.roleRevision = m.roleRevision ?? 0
+        task.audienceRevision = m.audience?.revision
+      }
+      this.inputs.material(m, task.calleeAssistantId, phase === 'start' ? task.id : undefined)
+      const grant = this.automation.forJob(m, task.parentJobId)
+      if (m.deferred && !grant && phase === 'dispatch') forbidden('等待定时授权或用户明确恢复。')
+      if (grant) this.automation.checkDispatch(m, task, grant, phase)
       const pauseReason = this.pauseReason(m, manualSummary)
       if (pauseReason) return { pauseReason }
       const id = task.calleeAssistantId
@@ -429,9 +499,25 @@ export class ChannelMatterRuntime {
         if (!step || (step.projectId || null) !== pid || (m.projectId && ctx.projectsByMember?.[id] !== step.projectId)) {
           forbidden('接手人或实际工程与已核对的计划不符，请先复核分工。')
         }
-        const state = stepState(m, step)
+        if (phase === 'dispatch' && (m.receipts.some(r => !['processed', 'aborted'].includes(r.status)) ||
+            m.rounds.some(r => !r.endedAt && r.batchId))) {
+          forbidden('请先完成回执汇总。已就绪的计划由工作台接续。')
+        }
+        const previous = m.tasks.find(t => t.id === task.id && t.attempt === task.attemptCount - 1)
+        const retryNotStarted = phase === 'dispatch' && task.attempts.at(-1)?.kind === 'retry' &&
+          previous?.status === 'failed' && !previous.jobId && !previous.changedFiles.length
+        const retryReturned = phase === 'dispatch' && ['retry', 'follow_up'].includes(task.attempts.at(-1)?.kind ?? '') &&
+          returnedWithoutChanges(m, task.id, task.attemptCount - 1)
+        const correction = grant && task.attempts.at(-1)?.kind === 'follow_up' && previous?.validation?.failed &&
+          previous.candidate === 'candidate' && previous.managed
+        const state = retryNotStarted || retryReturned || correction
+          ? stepState({ ...m, tasks: m.tasks.filter(t => t.id !== task.id) }, step)
+          : stepState(m, step)
         const starting = phase === 'start' && m.tasks.some(t => t.id === task.id && t.status === 'queued')
         if (state !== '可派发' && !(starting && state === '办理中')) forbidden('暂不能派发。' + state)
+        const diagnosis = locating(m, step) || (starting && task.effectivePermission === 'readOnly' &&
+          !step.gated && !m.scopes.some(s => s.status === 'approved' && s.assistantId === id && s.projectId === pid))
+        if (step.independent || diagnosis) return { permission: 'readOnly' }
         if (step.write && (task.effectivePermission === 'readOnly' || !pid || !task.attempts.at(-1)?.checkoutIdentity ||
             !this.canWrite(m.id, id, pid, task.attempts.at(-1)!.checkoutIdentity!))) forbidden('该份开发尚未获得当前检出的有效写入许可。')
         if (step.remaining && task.effectivePermission !== 'readOnly' && phase === 'start') forbidden('改派仅限只读核对。')
@@ -454,14 +540,24 @@ export class ChannelMatterRuntime {
       }
       if (m.plan?.steps.some(s => s.assistantId === id && s.remaining)) return { permission: 'readOnly' }
       return pid && attempt?.checkoutIdentity && this.canWrite(m.id, id, pid, attempt.checkoutIdentity)
-        ? {} : { permission: 'readOnly' }
+        ? { requiredVerifierIds: grant?.checks[pid] } : { permission: 'readOnly' }
     },
-    authorizeSummary: (batch, _tasks, manual) => {
+    authorizeSummary: (batch, tasks, manual) => {
       if (!batch.matterId) return {}
       const m = this.service.require(batch.matterId)
-      const ctx = this.context(m.conversationId)
-      if (!ctx.memberIds.includes(batch.wakeTargetAssistantId) || !this.capable(batch.wakeTargetAssistantId)) {
-        return { pauseReason: '原回执接收人不可用，请核对交接。' }
+      try {
+        if (batch.transfer) {
+          const { brief } = this.transfers.preview(m, batch.transfer, batch.transfer)
+          return { brief, pauseReason: this.pauseReason(m, true) }
+        }
+        const pins = new Set([batch.recipientDigest, batch.callerDigest, ...tasks.map(t => t.callerDigest)])
+        if ((batch.originalRecipientId && batch.originalRecipientId !== batch.wakeTargetAssistantId) ||
+            ![...pins].some(Boolean)) forbidden('原批次缺少接收身份凭据，请人工核对。')
+        for (const pin of pins) {
+          if (pin || pins.size === 1) this.assertRecipient(m, batch.wakeTargetAssistantId, undefined, pin, true)
+        }
+      } catch {
+        return { recipientBlocked: true, pauseReason: '接收人的服务、成员资格或材料范围已变化，请核对或转交原回执。' }
       }
       return { pauseReason: this.pauseReason(m, manual) }
     },
@@ -487,14 +583,18 @@ export class ChannelMatterRuntime {
   }
 
   private async advance(id: string) {
+    if (this.automation.continueAfterReceipt(id)) return
+    if (this.service.require(id).tasks.some(t => t.candidate === 'written')) await this.verifyEvidence(id)
     let m = this.service.require(id)
-    if (!m.plan || !isLive(m) || this.ports.isStalled() || this.pauseReason(m) || m.checkingSources ||
+    if (!m.plan || m.deferred || !isLive(m) || this.ports.isStalled() || this.pauseReason(m) || m.checkingSources ||
         m.rounds.some(r => !r.endedAt) || m.tasks.some(t => ['queued','running','waiting_human','waiting_children','canceling','unverifiable'].includes(t.status)) ||
         m.receipts.some(r => !['processed','aborted'].includes(r.status))) return
     const ctx = this.context(m.conversationId)
     if (!ctx.canHost?.(m.hostId) || !ctx.memberIds.includes(m.hostId)) return
+    try { this.assertRecipient(m, m.hostId) } catch { return }
     const policy = this.options(m.hostId).delegation
     const change = reassignRead(m, ctx, (from, to, project) => {
+      try { this.assertRecipient(m, to) } catch { return false }
       if (!this.capable(to) || !this.options(to).delegation.allowBeingDelegated ||
           policy.allowedTargetMode === 'selected' && !policy.allowedTargetIds.includes(to)) return false
       if (!project) return true
@@ -503,7 +603,9 @@ export class ChannelMatterRuntime {
       return !!old && !!next && old.mode === next.mode && JSON.stringify(old.directories) === JSON.stringify(next.directories)
     })
     if (change) m = this.service.replaceRead(id, m.version, change)
-    if (!readyMembers(m,ctx).length) return
+    const ready = readyMembers(m, ctx)
+    if (!ready.length) return
+    try { for (const actor of ready) this.assertRecipient(m, actor) } catch { return }
     await this.continue(m, 'plan_' + m.version, '只接续已具备条件且未派发的份额，保留已采纳部分。', false)
   }
 
@@ -572,9 +674,25 @@ export class ChannelMatterRuntime {
         throw new WorkbenchError('SERVICE_STALLED', '服务停滞，请稍后办理。', 503)
       }
       const context = this.context(conversationId, urgent || cmd.action === 'reconcileStop')
+      if (cmd.action === 'transferReceipt' && !this.service.findRequest(conversationId, cmd.requestId)) {
+        await this.ports.delegation().checkTransfer(cmd.matterId, cmd.batchId)
+        context.transfer = this.transfers.approve(this.service.require(cmd.matterId), cmd, principal)
+      }
       const result = await this.report({ ...context, principal }, cmd)
       const m = result.matter
+      if (cmd.action === 'transferReceipt') {
+        const approval = m.receipts.find(r => r.batchId === cmd.batchId)?.transfers?.at(-1)
+        if (approval?.requestId !== cmd.requestId) return result
+        let notice: string | undefined
+        try { notice = await this.ports.delegation().transferReceipt(m.id, approval) }
+        catch (error) { notice = error instanceof Error ? error.message : '转交已登记，请核对接收状态。' }
+        return { ...result, matter: this.service.require(m.id), notice }
+      }
       if (result.replayed) return result
+      if (cmd.action === 'confirmRecipients') {
+        // A change to the list is not permission to replay an accepted delivery or a write.
+        return { ...result, notice: '接收范围已更新。可在原事项继续办理。' }
+      }
       if (cmd.action === 'verifySources') {
         await this.verifyEvidence(m.id, true)
         return { ...result, matter: this.service.require(m.id) }
@@ -583,7 +701,9 @@ export class ChannelMatterRuntime {
       const rounds = this.ports.rounds()
       let notice: string | undefined
       try {
-        if (cmd.action === 'pauseWrites') {
+        if (cmd.action === 'revokeScope') {
+          await this.inputs.stopInvalidated(m)
+        } else if (cmd.action === 'pauseWrites') {
           for (const item of this.service.list(conversationId)) {
             const hold = item.writeHolds?.find(h => h.id === cmd.requestId)
             for (const job of hold?.jobIds ?? []) {
@@ -629,7 +749,7 @@ export class ChannelMatterRuntime {
           }
         } else if (cmd.action === 'resume' && m.writeHolds?.length) {
           notice = '已恢复主持。停写范围和待批申请仍保留，请单独核对。'
-        } else if (isLive(m) && !m.takenOver && !m.checkingSources && m.status !== 'signoff' && ['resume', 'budget', 'confirmRules', 'adoptProject', 'approveScope', 'invite', 'decision', 'return', 'handover'].includes(cmd.action)) {
+        } else if (isLive(m) && !m.deferred && !m.takenOver && !m.checkingSources && m.status !== 'signoff' && ['resume', 'budget', 'confirmRules', 'adoptProject', 'approveScope', 'invite', 'decision', 'return'].includes(cmd.action)) {
           await delegate.resumeMatter(m.id)
           const current = this.service.require(m.id)
           if (current.plan && ['confirmRules', 'approveScope', 'adoptProject'].includes(cmd.action) &&
@@ -637,7 +757,7 @@ export class ChannelMatterRuntime {
           if (isLive(current) && current.status !== 'signoff' && !current.takenOver && !current.rounds.some(r => !r.endedAt) &&
               !current.tasks.some(t => ['queued', 'running', 'waiting_human', 'waiting_children', 'unverifiable'].includes(t.status)) &&
               !current.receipts.some(r => r.status !== 'processed' && r.status !== 'aborted') &&
-              (cmd.action === 'approveScope' || !current.scopes.some(s => s.status === 'pending')) && !['budget', 'handover'].includes(cmd.action)) {
+              (cmd.action === 'approveScope' || !current.scopes.some(s => s.status === 'pending')) && cmd.action !== 'budget') {
             await this.continue(current, cmd.requestId, '根据本事项最新决定，只接续尚未完成且有权的工作。不得重放已完成的写入。', false,
               cmd.action === 'invite' ? cmd.assistantId : undefined)
           }
@@ -652,12 +772,18 @@ export class ChannelMatterRuntime {
     }
   }
 
-  private async continue(m: ChannelMatter, key: string, prompt: string, manual: boolean, expertId?: string) {
+  async continue(m: ChannelMatter, key: string, prompt: string, manual: boolean, expertId?: string, scheduled = false) {
+    if (m.plan && !manual && !expertId) {
+      const current = this.service.require(m.id)
+      if (current.version !== m.version || current.rounds.some(r => !r.endedAt)) return
+      key = continuationKey(m)
+      if (current.rounds.some(r => r.requestId === key)) return
+    } else key = 'mc_' + m.id + '_' + m.version
     const conv = this.ports.directory.find('botConversation', m.conversationId)
     if (!conv) throw new WorkbenchError('NOT_FOUND', '原事项对话不可用。', 404)
     await this.ports.rounds().start(m.conversationId, {
-      assistantId: m.hostId, requestId: 'mc_' + m.id + '_' + m.version, prompt,
+      assistantId: m.hostId, requestId: key, prompt,
       version: Number(conv.version ?? 0), draftVersion: 0, grantId: null,
-    }, { matterId: m.id, matterContinuation: { manual, requestId: key, expertId } })
+    }, { matterId: m.id, matterContinuation: { manual, requestId: key, expertId, scheduled } })
   }
 }

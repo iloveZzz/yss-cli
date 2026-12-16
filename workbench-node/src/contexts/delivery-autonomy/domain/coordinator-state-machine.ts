@@ -163,7 +163,7 @@ export function computeUnlockableProjects(nodes: CoordinatorDagNode[]): string[]
     if (node.status !== 'waitingStage' && node.status !== 'blockedByDependency') continue
     const ready = node.dependsOn.every(dep => {
       const up = byId.get(dep)
-      return up !== undefined && isUpstreamSatisfied(up.status)
+      return up?.status === 'frozen'
     })
     if (ready) unlockable.push(node.projectId)
   }

@@ -243,7 +243,12 @@ export const botPermissionDescriptions: Record<BotPermission, string> = {
   requestEdit: '首次写入前询问，批准后按本轮确认范围修改。',
   fullAccess: '直接读写工作区内允许的项目文件。',
 }
-export type BotFolderMode = 'default' | 'selected' | 'blocked'
+export type BotFolderMode = 'default' | 'related' | 'project' | 'selected' | 'blocked'
+export interface BotSibling { id: string; name: string }
+export interface BotFolderWorkspace extends BotHomeWorkspace {
+  canManage: boolean
+  candidates: Array<BotSibling & { root: string; linked: boolean; reason?: string; permission: BotPermission; scope: BotFolderMode }>
+}
 export interface BotDirectoryScope {
   mode: BotFolderMode; directories: Record<string, unknown>; unavailable: string[]; reason: string | null
 }
@@ -298,7 +303,7 @@ export interface BotOptions {
   guiControl?: AssistantGuiControlConfig
   delegation?: AssistantDelegationPolicy
   skills: Record<string, BotSkillChoice>
-  folders: Record<string, { mode: BotFolderMode; directories: Record<string, unknown>; review: boolean }>
+  folders: Record<string, { mode: BotFolderMode; directories: Record<string, unknown>; review: boolean; siblings?: BotSibling[] }>
 }
 export interface BotMemoryBudget {
   residentLines: number; residentBytes: number; maxLines: number; maxBytes: number; warning: boolean; exceeded: boolean
@@ -318,6 +323,7 @@ export function botRoleSkillText(status?: RoleSkillStatus | null) {
 }
 
 export interface BotConfiguration {
+  workspace?: BotFolderWorkspace
   options: BotOptions; scope: BotDirectoryScope; directories: string[]; skills: BotSkill[]
   composerSkills?: BotSkill[]
   skillOwner?: string
@@ -348,7 +354,7 @@ export type BotOptionsChange =
   | { action: 'permission'; permission: BotPermission }
   | { action: 'sandbox'; enabled: boolean }
   | ({ action: 'projectBinding'; initialBundleSkills?: string[] } & BotProjectBinding)
-  | { action: 'folders'; projectId: string; mode: BotFolderMode; directories: string[] }
+  | { action: 'folders'; projectId: string; mode: BotFolderMode; directories: string[]; siblingIds?: string[] }
   | { action: 'skillComposition'; projectId: string | null; channelId?: string; mode: 'inherit' | 'independent'; edits: SkillEdit[] }
   | { action: 'guiControl'; guiControl: AssistantGuiControlConfig }
   | { action: 'delegation'; delegation: AssistantDelegationPolicy }
@@ -389,16 +395,24 @@ export interface BotGuiApproval extends BotDecision {
   message?: string
 }
 export interface BotWriteApproval extends BotDecision {
+  scoped?: boolean
+  commitMessage?: string
+  mixed?: string[]
   skillRevision?: number
   diff?: string
   id: string; project: string; checkoutPath: string; branch: string | null; head: string
-  path: string; action: 'write' | 'edit'; directories: string[]
+  path: string; action: 'write' | 'edit' | 'commit'; directories: string[]
   status: 'pending' | 'checking' | 'approved' | 'denied' | 'invalidated'
   message?: string
 }
 export interface BotRound extends JobRecord {
   bot: { conversationId: string; matterId?: string; recipientIds?: string[]; assistantId: string; assistantName: string; assistantProfile: BotProfile
     prompt: string; draftVersion: number; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean; homeWorkspace?: boolean
+    operations?: { facts: string[]; commit: boolean }
+    accessReason?: string
+    gitReceipt?: { project: string; branch: string; sha: string; message: string; files: string[]; remaining: number | null }
+    gitPending?: { sha: string }
+    gitFailure?: string
     accessMode?: BotPermission; writeApproval?: BotWriteApproval; guiApproval?: BotGuiApproval
     effectiveSettings?: BotEffectiveSettings; reference?: BotReference; expectedDelivery?: string[]
     composerReferences?: (BotComposerReference & { source?: string })[]
@@ -407,7 +421,19 @@ export interface BotRound extends JobRecord {
     matterContinuation?: { manual: boolean; requestId: string; expertId?: string }
     delegationWakeup?: { batchId: string; summaryLabel: string } }
 }
+export interface ChannelRuntime {
+  host: ExecutableAgentHost
+  requiresExplicitModel: boolean
+  coordinate: boolean
+  delegate: boolean
+  receiveDelegation: boolean
+  receiveSummary: boolean
+  reportMatter: boolean
+  managedWorkspaceWrite: boolean
+}
+
 export interface BotCatalog {
+  channelRuntimes?: ChannelRuntime[]
   capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean }
   catalog: { version: number; assistants: Assistant[]; channels: Channel[]; folders: BotFolder[] }
   conversations: ConversationSummary[]
@@ -553,6 +579,11 @@ export interface BotTraceReadOnlyToolCall {
   masked?: boolean
 }
 export interface BotTrace {
+  nativeExplorations?: Array<{
+    id: string; parentId: string; parentChildId?: string; depth?: number; at: number; model: string | null; tokens: number | null
+    state: 'running' | 'usage' | 'completed' | 'stopped' | 'denied' | 'unverified' | 'extension'
+    reason?: 'timeout' | 'revoked' | 'canceled' | 'parent_closed' | 'unauthorized'
+  }>
   job: BotRound
   terminal: boolean
   duration: number
@@ -603,15 +634,21 @@ export interface BotEvidence {
     afterDigest: string | null; confirmed: boolean; truncated: boolean }[]
   delivery?: BotDeliveryItem[]
 }
+export interface BotWorkspaceChoice {
+  root: string; projectId?: string; disposition: string; active: boolean; restored: boolean; scope: BotFolderMode
+  source: 'project' | 'home' | 'manual'; permission: BotPermission; pending: boolean; denied?: string; directories: string[]
+}
 export interface BotHomeWorkspace {
+  scopeVersion: string
+  specQueries: boolean
   lastCheckout: string | null
   lastProject: string | null
   homeCount: number
   terminal: boolean
   permission: BotPermission
-  homes: Array<{ id: string; name: string; members: Array<{
+  homes: Array<{ id: string; name: string; localOnly: boolean; members: Array<{
     key: string; description: string; readOnly: boolean; reason?: string
-    choices: Array<{ root: string; disposition: string; active: boolean; restored: boolean; scope: BotFolderMode }>
+    choices: BotWorkspaceChoice[]
   }> }>
 }
 export interface BotSend {
@@ -621,6 +658,7 @@ export interface BotSend {
   replyMatterId?: string
   newMatter?: boolean
   recipientIds?: string[]
+  audience?: import('./workbench-matters').AudienceChoice
   expectedHostId?: string
   channelProject?: string
   expectedChannelProject?: string
@@ -630,6 +668,7 @@ export interface BotSend {
   composerReferences?: BotComposerReference[]
   images?: UserImageAttachment[]
   homeId?: string
+  scopeVersion?: string
 }
 type BotReceipt = { state: 'accepted'; job: BotRound } | { state: 'pending' | 'notAccepted' }
 
@@ -651,6 +690,7 @@ export const getBotConfiguration = (id: string, projectId?: string, path?: strin
   const query = new URLSearchParams()
   if (projectId) query.set('projectId', projectId)
   if (path !== undefined) query.set('path', path)
+  if (path === '' && projectId && !channel && !composer) query.set('workspace', '1')
   if (channel) query.set('channel', '1')
   if (composer) query.set('composer', '1')
   if (channelId) query.set('channelId', channelId)
@@ -1183,7 +1223,11 @@ export const listCoordinatorMandates = (signal?: AbortSignal) =>
 export const createCoordinatorMandate = (body: Record<string, unknown>) =>
   apiRequest<CoordinatorMandateItem>('/api/coordinator-mandates', { body })
 export const dispatchCoordinatorMandate = (id: string) =>
-  apiRequest<{ mandate: CoordinatorMandateItem }>(`/api/coordinator-mandates/${encodeURIComponent(id)}/dispatch`, { body: {} })
+  apiRequest<{
+    mandate: CoordinatorMandateItem
+    dispatched: { projectId: string; mandateId: string }[]
+    skipped: { projectId: string; reason: string }[]
+  }>(`/api/coordinator-mandates/${encodeURIComponent(id)}/dispatch`, { body: {} })
 export const resumeCoordinatorChild = (id: string, projectId: string) =>
   apiRequest<CoordinatorMandateItem>(`/api/coordinator-mandates/${encodeURIComponent(id)}/children/${encodeURIComponent(projectId)}/resume`, { body: {} })
 export const resolveCoordinatorUpstream = (id: string, body: { projectId: string; action: 'rerun' | 'waive'; reason?: string }) =>
@@ -1475,6 +1519,7 @@ export interface AppliedSetupEntity {
 }
 
 export interface BotSetupProposal {
+  scenarioRequest?: { perSeat: boolean }
   id: string
   conversationId: string
   jobId: string
@@ -1821,6 +1866,7 @@ export interface SetupScenarioCatalogItem {
 }
 
 export interface SetupScenarioCatalogView {
+  channelRuntimes?: ChannelRuntime[]
   cliBundleReady: boolean
   bundleDigest: string | null
   categoryLabels: Record<SetupScenarioCategory | 'all', string>
@@ -1832,6 +1878,9 @@ export interface SetupScenarioCatalogView {
     name: string
     title: string
     profile: BotProfile
+    runtime?: BotRuntime
+    permission?: string
+    canReceive?: boolean
     canCoordinate?: boolean
     boundProjectId?: string | null
     avatar?: BotAvatarChoice
@@ -1866,6 +1915,9 @@ export const instantiateSetupScenario = (
     coordinatorRole?: string
     defaultRole?: string
     memberProjects?: Record<string,string>
+    memberRuntimes?: Record<string, BotRuntime>
+    memberPermissions?: Record<string, 'readOnly' | 'requestEdit'>
+    riskAcknowledged?: boolean
     memberOverrides?: Record<string, string>
     idempotencyKey?: string
   },

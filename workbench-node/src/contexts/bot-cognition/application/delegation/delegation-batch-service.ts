@@ -335,7 +335,7 @@ export class DelegationBatchService {
     }
     for (const item of this.ledger.allBatches()) {
       const batch = this.ledger.getBatch(item.id)
-      if (!batch || batch.matterId !== matterId || batch.wakeStatus !== 'wakeup_queued' || !batch.paused) continue
+      if (!batch || batch.matterId !== matterId || batch.wakeStatus !== 'wakeup_queued' || !batch.paused || batch.recipientBlocked || batch.transfer) continue
       batch.paused = false
       batch.wakeCancelReason = null
       this.ledger.saveBatch(batch)

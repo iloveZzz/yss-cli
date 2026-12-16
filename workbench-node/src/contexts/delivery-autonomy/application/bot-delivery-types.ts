@@ -1,3 +1,4 @@
+import type { AgentHostKind } from '../../agent-runtime/index.js'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { MAX_ACCEPTANCE_ITEMS, type DeliveryAcceptanceItem } from '../infrastructure/bot-delivery-evidence.js'
@@ -222,7 +223,7 @@ export interface ResolvedTarget {
   projectId: string
   assistantId: string
   assistantName: string
-  runtimeHost?: 'dsh' | 'pi'
+  runtimeHost?: AgentHostKind
   model: { provider: string, id: string } | null
   thinkingLevel: string | null
   instruction: string
@@ -251,7 +252,7 @@ export interface StoredAttempt {
   revision: number
   input: z.infer<typeof roundInputSchema>
   previewDigest: string
-  runtimeHost?: 'dsh' | 'pi'
+  runtimeHost?: AgentHostKind
   runtimeIdentity: string
   model: { provider: string, id: string } | null
   thinkingLevel: string | null
@@ -311,6 +312,9 @@ export interface StoredFrozenSnapshot {
   itemIds?: string[]
   component?: string
   dependencyDigest?: string
+  upstreamSnapshots?: import('../../../protocol/contracts/bot-matter.js').CandidateSnapshotRef[]
+  verifierRuns?: { id: string, verifierId: string, logDigest: string, covered: unknown[] }[]
+  proofVersion?: 1
   inputs?: Array<{ repository: string, version: string }>
   teamBindingId?: string
   deliveryId: string
@@ -333,6 +337,7 @@ export function frozenDigest(snapshot: StoredFrozenSnapshot, diff = snapshot.dif
   material.push(snapshot.changes, diff, snapshot.manualBasis ?? null)
   if (snapshot.version.format === 2) material.push(2, snapshot.teamBindingId, snapshot.itemIds,
     snapshot.component, snapshot.dependencyDigest, snapshot.inputs, snapshot.worktreeDigest, snapshot.patchBlobSha256)
+  if (snapshot.proofVersion === 1) material.push('verified/v1', snapshot.upstreamSnapshots, snapshot.verifierRuns)
   return sha256(JSON.stringify(material))
 }
 

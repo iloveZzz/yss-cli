@@ -2,12 +2,12 @@
 import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useMemoryDistill } from '@/hooks/useMemoryDistill'
 import { useRoute } from 'vue-router'
-import { Activity, BookOpen, Copy, Database, Download, Eye, FileCode2, GitBranch, Lock, ShieldAlert, Sparkles, Undo2, Unlock } from '@lucide/vue'
+import { Activity, BookOpen, CalendarClock, Copy, Database, Download, Eye, FileCode2, GitBranch, Lock, ShieldAlert, Sparkles, Undo2, Unlock } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
-import { dateLabel, errorMessage } from '@/services/workbench'
+import { dateLabel, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import {
   archiveProjectFact,
   checkBotWatcherOnce,
@@ -55,6 +55,7 @@ import {
   type WorkExperience,
   type ProjectFactsResponse,
 } from '@/services/workbench-bots'
+import BotAutomationPanel from './BotAutomationPanel.vue'
 import BotMemoryGovernance from './BotMemoryGovernance.vue'
 import BotMemorySearch from './BotMemorySearch.vue'
 import BotExperienceEditor from './BotExperienceEditor.vue'
@@ -67,18 +68,20 @@ const props = defineProps<{
   bots?: Array<{ id: string; name: string }>
   assistants?: ReadonlyMap<string, Assistant>
   readOnly: boolean
+  automationHistory?: boolean
   proposalTarget?:{projectId:string;factId:string}
 }>()
 
 const emit = defineEmits<{
+  leave: []
   refreshOverview: []
   navigateSearchHit: [hit: BotSearchHit]
 }>()
 
-type WorkspaceTab = 'wave3' | 'watchers' | 'cognitive' | 'memory_search' | 'governance'
+type WorkspaceTab = 'automation' | 'wave3' | 'watchers' | 'cognitive' | 'memory_search' | 'governance'
 const route = useRoute()
 const focusedWatcher = computed(() => typeof route.query.watcher === 'string' ? route.query.watcher : '')
-const activeTab = ref<WorkspaceTab>(props.proposalTarget ? 'memory_search' : focusedWatcher.value ? 'watchers' : 'wave3')
+const activeTab = ref<WorkspaceTab>(props.automationHistory && !props.readOnly && !dshWorkbenchView.value ? 'automation' : props.proposalTarget ? 'memory_search' : focusedWatcher.value ? 'watchers' : 'wave3')
 const statusBanner = ref('')
 const errorBanner = ref('')
 const busy = ref(false)
@@ -126,8 +129,8 @@ const reviewTargetKindOptions: SingleSelectOption[] = [
   { value: 'frozen_candidate', label: '已冻结候选' },
 ]
 const coordSpecId = ref('')
-const coordChildren = ref<Array<{ projectId: string; deliveryId: string; dependsOn: string; allowedPaths: string; requiredVerifiers: string; maxRounds: number }>>([
-  { projectId: '', deliveryId: '', dependsOn: '', allowedPaths: 'src/', requiredVerifiers: '', maxRounds: 4 },
+const coordChildren = ref<Array<{ projectId: string; deliveryId: string; dependsOn: string; allowedPaths: string; sharedPaths: string; requiredVerifiers: string; maxRounds: number }>>([
+  { projectId: '', deliveryId: '', dependsOn: '', sharedPaths: '', allowedPaths: 'src/', requiredVerifiers: '', maxRounds: 4 },
 ])
 
 // M6: Watchers & Heartbeats
@@ -308,7 +311,11 @@ async function handleDismissDraft(id: string) {
 }
 
 async function handleDispatchCoordinator(id: string) {
-  await runAction(async () => { await dispatchCoordinatorMandate(id) }, '已按拓扑派发就绪子仓 Mandate。')
+  await runAction(async () => {
+    const result = await dispatchCoordinatorMandate(id)
+    const details = result.skipped.map(item => item.projectId + ' · ' + item.reason)
+    return ['本次派发 ' + result.dispatched.length + ' 个子仓。', ...details].join(' ')
+  }, '已核对就绪子仓。')
 }
 
 async function handleResumeChild(id: string, projectId: string) {
@@ -334,6 +341,7 @@ function addCoordinatorChild() {
     projectId: props.projects[coordChildren.value.length]?.id ?? '',
     deliveryId: '',
     dependsOn: '',
+    sharedPaths: '',
     allowedPaths: 'src/',
     requiredVerifiers: '',
     maxRounds: 4,
@@ -351,12 +359,13 @@ async function handleCreateCoordinator() {
       projectId: c.projectId.trim(),
       ...(c.deliveryId.trim() ? { deliveryId: c.deliveryId.trim() } : {}),
       dependsOn: c.dependsOn.split(',').map(s => s.trim()).filter(Boolean),
+      sharedPaths: c.sharedPaths.split(',').map(s => s.trim()).filter(Boolean),
       allowedPaths: c.allowedPaths.split(',').map(s => s.trim()).filter(Boolean),
       requiredVerifiers: c.requiredVerifiers.split(',').map(s => s.trim()).filter(Boolean),
       budget: { maxRounds: Math.max(1, c.maxRounds), maxActiveDurationMs: 20 * 60 * 1000 },
     }))
-  if (!children.length) {
-    errorBanner.value = '请至少配置 1 个子仓阶段。'
+  if (children.length < 2 || children.some(row => !row.deliveryId || !row.requiredVerifiers.length || !row.allowedPaths.length)) {
+    errorBanner.value = '请配置至少两个工程，填写各自的原交付任务 ID、写入范围和必跑验证项。'
     return
   }
   await runAction(async () => {
@@ -641,9 +650,12 @@ onMounted(async () => {
 <template>
   <section class="min-w-0" aria-label="Bot 优化迭代工作台">
     <div class="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-border/70">
-      <div class="bot-ui-tabs" role="tablist" aria-label="迭代能力分区">
+      <div class="bot-ui-tabs flex-wrap" role="tablist" aria-label="迭代能力分区">
         <button type="button" role="tab" class="bot-ui-tab" :aria-selected="activeTab === 'wave3'" @click="activeTab = 'wave3'">
           <GitBranch :size="14" aria-hidden="true" /><span>Wave 3 闭环与基线</span>
+        </button>
+        <button v-if="!readOnly && !dshWorkbenchView" type="button" role="tab" class="bot-ui-tab" :aria-selected="activeTab === 'automation'" @click="activeTab = 'automation'">
+          <CalendarClock :size="14" aria-hidden="true" /><span>定时计划</span>
         </button>
         <button type="button" role="tab" class="bot-ui-tab" :aria-selected="activeTab === 'watchers'" @click="activeTab = 'watchers'">
           <Eye :size="14" aria-hidden="true" /><span>轻量盯盘</span>
@@ -751,12 +763,14 @@ onMounted(async () => {
           </Button>
         </div>
         <div v-if="coordFormOpen && !readOnly" class="mt-2 space-y-2 rounded-md border border-border p-3 text-xs">
+          <p class="text-muted-foreground">下游只接收明确共享且验证通过的冻结文本文件。每个下游总计最多 64 个文件、64 KiB。留空不共享。</p>
           <Input v-model="coordSpecId" placeholder="目标 Spec ID（例如 2026-12-08-xxx）" />
           <div v-for="(child, idx) in coordChildren" :key="idx" class="grid gap-2 rounded border border-border/60 p-2 sm:grid-cols-3">
             <SingleSelect v-model="child.projectId" :options="projectSelectOptions" size="sm" aria-label="子仓工程" class="w-full" />
-            <Input v-model="child.deliveryId" placeholder="绑定交付任务 ID（可选）" />
+            <Input v-model="child.deliveryId" placeholder="绑定交付任务 ID（必填）" />
             <Input v-model="child.dependsOn" placeholder="依赖工程 ID（逗号分隔）" />
             <Input v-model="child.allowedPaths" placeholder="写路径白名单（逗号分隔）" />
+            <Input v-model="child.sharedPaths" placeholder="允许下游读取的文件或目录（逗号分隔）" />
             <Input v-model="child.requiredVerifiers" placeholder="必跑验证项 ID（逗号分隔）" />
             <Input v-model.number="child.maxRounds" type="number" min="1" max="12" placeholder="最大轮次" />
           </div>
@@ -1014,6 +1028,8 @@ onMounted(async () => {
       </div>
     </div>
 
+    <BotAutomationPanel v-else-if="activeTab === 'automation' && !readOnly && !dshWorkbenchView"
+      :show-history="automationHistory" @leave="emit('leave')" @updated="emit('refreshOverview')" />
     <div v-else-if="activeTab === 'governance'" class="mt-4">
       <BotMemoryGovernance v-if="!readOnly" :projects="projects" :bots="bots" :initial-project="selectedFactProject" @manage="inspectProject" />
     </div>

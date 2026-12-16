@@ -2,7 +2,7 @@ import type { z } from 'zod'
 import { deliveryInputs } from './delivery-continuity.js'
 import type { StoredMandate } from '../bot-mandate-types.js'
 import { readBoundSpec } from './team-source.js'
-import type { DeliveryCandidate } from '../../../execution-sandbox/index.js'
+import { verifyPinnedCheckout, type ScopedVerifierService, type DeliveryCandidate } from '../../../execution-sandbox/index.js'
 import type { Workbench } from '../../../spec-governance/index.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
@@ -186,6 +186,43 @@ export class BotDeliveryService {
     const window = await verifySpecSourceUnchanged(this.ctx, task)
     if (mandate) deliveryInputs(this.ctx.store, task, mandate)
     return window
+  }
+
+  /** Only validation of the original isolated candidate. It cannot edit, freeze, or accept a delivery. */
+  async verifyScheduledCandidate(
+    deliveryId: string, verifiers: ScopedVerifierService, ids: string[], timeoutMs: number, signal: AbortSignal,
+    assertActive: () => void,
+  ) {
+    const { task, scope, candidate } = this.getTaskRecord(deliveryId)
+    const { projectId, checkout } = scope.implement
+    if (!candidate || candidate.key !== scope.candidateKey || candidate.deliveryId !== deliveryId ||
+        !this.ctx.deps?.acquireProjectWriteClaim) throw new WorkbenchError('CONFLICT', '没有可核实的独立候选。', 409)
+    this.ctx.deps.assertProjectNotLockedByRecovery?.(this.ctx.store, projectId)
+    const claim = await this.ctx.deps.acquireProjectWriteClaim(checkout.rootPath, '核验候选 · ' + task.source.title)
+    const results = []
+    try {
+      for (const id of ids) {
+        await this.verifySpecUnchanged(deliveryId)
+        await verifyPinnedCheckout(checkout)
+        assertActive()
+        signal.throwIfAborted()
+        if (this.hasActiveManualRound(deliveryId) || this.mandateOccupancyChecker?.(deliveryId) ||
+            this.getTaskRecord(deliveryId).task.version !== task.version || verifiers.hasActiveWorktreeLease(candidate.worktree)) {
+          throw new WorkbenchError('CONFLICT', '原任务有在途执行、版本变化或未核对的进程。', 409)
+        }
+        const verifier = verifiers.listProjectVerifiers(projectId).items.find(v => v.id === id && v.enabled)
+        if (!verifier) throw new WorkbenchError('CONFLICT', '受控验证项已停用。', 409)
+        const credential = await verifiers.runVerifier({
+          store: this.ctx.store, projectId, candidate, verifier, deliveryId, signal,
+          mainCheckoutRoot: checkout.rootPath, commonGitDir: checkout.gitBaseline.commonDir,
+          timeoutMs: Math.min(timeoutMs, verifier.defaultTimeoutMs),
+        })
+        results.push({ id: credential.id, name: verifier.name, status: credential.status })
+        if (credential.status !== 'passed') break
+      }
+      assertActive()
+      return results
+    } finally { claim.release() }
   }
 
   commitMandateFreeze(params: Parameters<typeof commitMandateFreeze>[1]): Promise<{ frozen: StoredFrozenSnapshot, evidenceIds: string[] }> {

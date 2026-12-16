@@ -43,7 +43,7 @@ import {
 } from '@yss/protocol/contracts/bot-setup-scenarios.js'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { classifyPiNotReady } from '@/services/workbench-pi'
-import { agentHostLabels, isExecutableAgentHost, isWorkspaceAgent } from '@/services/workbench-platform'
+import { agentHostLabels, isControlledBotHost, isExecutableAgentHost, isWorkspaceAgent } from '@/services/workbench-platform'
 import { PiInstallWizardDialog } from '@/features/pi-runtime'
 import {
   getSetupGuide,
@@ -410,13 +410,13 @@ async function handleGuideRuntimeChange(runtime: BotRuntime) {
   const previous = view.value.session.runtime
   const changed = host !== previous.host || model?.provider !== previous.model?.provider ||
     model?.id !== previous.model?.id || thinkingLevel !== previous.thinkingLevel
-  if (changed && (host === 'opencode' || previous.host === 'opencode')) {
+  if (changed && (isControlledBotHost(host) || isControlledBotHost(previous.host))) {
     if (view.value.rounds.length) {
-      error.value = '该搭建会话已有对话记录，请先开启新搭建，再选择 OpenCode 或其他接收方。'
+      error.value = '该搭建会话已有对话记录，请先开启新搭建，再选择其他接收方。'
       return
     }
-    if (draft.value.trim() && (previous.host !== 'opencode' || previous.model)) {
-      error.value = '请先清空或复制当前草稿，再选择 OpenCode 或其他接收方。'
+    if (draft.value.trim() && (!isControlledBotHost(previous.host) || previous.model)) {
+      error.value = '请先清空或复制当前草稿，再选择其他接收方。'
       return
     }
   }
@@ -677,12 +677,12 @@ function sourceLabel(source: string | null): string {
         <PiInstallWizardDialog v-model:open="wizardOpen" @completed="load(false)" />
 
         <div v-if="newAssistantRuntime && guideReady" class="flex flex-wrap items-center gap-x-2 pb-2 text-[12px] text-muted-foreground" role="status">
-          <span>{{ catalogExpanded ? '新助手将使用' : '下次搭建将使用' }}</span>
+          <span>{{ catalogExpanded ? '新助手默认使用' : '下次搭建将使用' }}</span>
           <strong class="font-medium text-foreground [overflow-wrap:anywhere]">
             {{ guideRuntimeLabel }}
           </strong>
           <span v-if="channel && catalogExpanded">复用的成员保留各自设置。</span>
-          <span v-if="newAssistantRuntime.host === 'opencode'">搭建消息及盘点到的工作台配置会发送至所选服务；更换接收方请开启新搭建。</span>
+          <span v-if="isControlledBotHost(newAssistantRuntime.host)">搭建消息及盘点到的工作台配置会发送至所选服务；更换接收方请开启新搭建。</span>
         </div>
 
         <div v-if="loadingLabel" class="setup-scenario-workspace">
@@ -774,7 +774,7 @@ function sourceLabel(source: string | null): string {
           <!-- Split Master-Detail Body: Left = Template Catalog, Right = Selected Template Info -->
           <BotChannelSetup
             v-if="channel && activeCatalog" :key="channel.id"
-            :scenario="channel" :templates="channelTemplates" :catalog="activeCatalog"
+            :default-runtime="newAssistantRuntime" :scenario="channel" :templates="channelTemplates" :catalog="activeCatalog"
             :project-id="selectedProjectId" :disabled="cannotInstantiate || scenariosLoading || !!scenariosError"
             :busy="busy || isRunning || !!instantiatingId" :error="error"
             @back="returnToGrid()" @coordinator="returnToGrid(true)" @select="configureChannel"

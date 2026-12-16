@@ -70,7 +70,7 @@ export function nameOf(id: string, assistants: Assistant[]) {
   return info ? assistantLabel(info, assistants) : id
 }
 
-export type MatterDialog = Exclude<import('@/services/workbench-matters').MatterAction, 'block' | 'adoptProject' | 'confirmRules'> | 'proof' | 'trace'
+export type MatterDialog = Exclude<import('@/services/workbench-matters').MatterAction, 'selectHome' | 'createRelatedMatter' | 'block' | 'adoptProject' | 'confirmRules' | 'confirmRecipients' | 'transferReceipt'> | 'proof' | 'trace'
 export const matterDialogTitles: Record<MatterDialog, string> = {
   pauseWrites: '暂停修改', reviewWrites: '核对停写与恢复范围', addRepair: '追加修复与复验',
   requireSources: '明确验收来源', proposeSource: '提出来源迁移', keepSource: '保留原来源', replaceSource: '核对来源迁移',

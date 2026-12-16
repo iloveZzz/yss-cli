@@ -60,7 +60,7 @@ export async function checkIsolatedPath(
   }
 }
 
-type MandateRef = Pick<StoredMandate, 'id' | 'upstreamFreezeSummaries'>
+type MandateRef = Pick<StoredMandate, 'id' | 'coordinatorId' | 'upstreamFreezeSummaries'>
 
 /** Re-read durable DAG state at every boundary, including direct requests outside the queue.
  * The set of actual transitive inputs is captured with the freeze, never inferred at upload. */
@@ -84,7 +84,7 @@ export function deliveryInputs(
   }
   if (frozen && (!isUpstreamSatisfied(child.status) || child.frozenVersionId !== frozen.version.id ||
       child.frozenOid !== frozen.losslessTreeOid)) pause('本次上报与跨仓委托最新冻结版本不符。')
-  if (mandate && ((child.activeMandateId && child.activeMandateId !== mandate.id) ||
+  if (mandate && (mandate.coordinatorId !== rec.id || child.status !== 'running' || (child.activeMandateId && child.activeMandateId !== mandate.id) ||
       (child.dependsOn.length !== (mandate.upstreamFreezeSummaries?.length ?? 0)))) {
     pause('原跨仓委托已变化，禁止沿用旧动作。')
   }
@@ -95,7 +95,7 @@ export function deliveryInputs(
   let complete = true
   for (const id of pending) {
     const up = rec.children.find(row => row.projectId === id)
-    if (!up || !isUpstreamSatisfied(up.status) || !up.deliveryId || !up.frozenVersionId || !up.frozenOid) {
+    if (!up || up.status !== 'frozen' || !up.deliveryId || !up.frozenVersionId || !up.frozenOid) {
       pause(`依赖工程 ${id} 尚无可复核的冻结版本。`)
     }
     if (mandate && child.dependsOn.includes(id) && !mandate.upstreamFreezeSummaries?.some(row =>
@@ -108,6 +108,8 @@ export function deliveryInputs(
         source.freezes.at(-1)?.id !== up.frozenVersionId || source.freezes.at(-1)?.digest !== snapshot.version.digest ||
         (source.freezes.at(-1)?.format === 2 && (snapshot.version.format !== 2 || frozenDigest(snapshot) !== snapshot.version.digest)) ||
         snapshot.losslessTreeOid !== up.frozenOid || currentScope(source).implement.projectId !== id ||
+        snapshot.proofVersion !== 1 || !snapshot.verifierRuns?.length || !snapshot.worktreeDigest || source.status === 'returned' ||
+        currentScope(source).revision !== snapshot.version.revision ||
         source.status === 'canceled' || source.status === 'canceling' || source.status === 'stopPending') {
       pause(`上游工程 ${id} 的实际冻结材料缺失或已变化。`)
     }

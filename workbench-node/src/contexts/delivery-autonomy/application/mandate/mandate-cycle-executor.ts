@@ -23,6 +23,7 @@ import {
 } from '../bot-mandate-types.js'
 import { handlePostFreezeReview } from './mandate-auto-review.js'
 import {
+  assertMandateAuthority,
   assertCapabilitiesReady,
   belongsToMandate,
   detectRuntimeDrift,
@@ -96,6 +97,7 @@ async function executeMandateQueueDispatch(
   }
 
   try {
+    assertMandateAuthority(ctx, mandate)
     await assertCapabilitiesReady(ctx, '出队启动前')
   } catch (error) {
     await suspendMandate(
@@ -277,6 +279,14 @@ async function runSelfDriveLoop(
       return
     }
 
+    try {
+      if (mandate.coordinatorId) await ctx.deps.recheckCoordinator?.(mandate)
+      assertMandateAuthority(ctx, mandate, cycle.roundsUsed + 1)
+    } catch (error) {
+      await suspendMandate(ctx, mandate, cycle, candidate, queueItem.id, 'budget_exhausted',
+        error instanceof WorkbenchError ? error.message : '自动化授权复核失败。')
+      return
+    }
     const { suspendTrigger } = await runMandateSubTurn(ctx, {
       mandate,
       cycle,
@@ -390,7 +400,10 @@ async function runSelfDriveLoop(
       const backfillStart = Date.now()
       let cred: StoredVerifierCredential
       try {
+        if (mandate.coordinatorId) await ctx.deps.recheckCoordinator?.(mandate)
+        assertMandateAuthority(ctx, mandate)
         cred = await ctx.verifiers.runVerifier({
+          upstream: ctx.deps.readUpstream?.(mandate),
           store: ctx.store,
           projectId: mandate.implement.projectId,
           mainCheckoutRoot: mandate.implement.checkout.rootPath,
@@ -485,8 +498,10 @@ async function runSelfDriveLoop(
         deliveryId: mandate.deliveryId,
         mandateId: mandate.id,
         mandateRevision: mandate.revisionNo,
-        stillRunning: () => !controller.signal.aborted &&
-          asMandate(ctx.mandateRepo.find(BOT_MANDATE_KIND, mandate.id))?.status === 'running',
+        stillRunning: () => {
+          assertMandateAuthority(ctx, mandate)
+          return !controller.signal.aborted && asMandate(ctx.mandateRepo.find(BOT_MANDATE_KIND, mandate.id))?.status === 'running'
+        },
         expectedArtifactPaths: mandate.verifiers.expectedArtifactPaths,
         allowedWritePaths: mandate.implement.writePaths,
         acknowledgedStartingPaths: mandate.startingPaths,

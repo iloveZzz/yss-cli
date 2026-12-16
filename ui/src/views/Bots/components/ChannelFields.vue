@@ -8,12 +8,12 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { assistantLabel, getBotRuntime, type Assistant, type ChannelSettings } from '@/services/workbench-bots'
-import { agentHostLabels, isControlledBotHost } from '@/services/workbench-platform'
+import { assistantLabel, getBotRuntime, type Assistant, type ChannelRuntime, type ChannelSettings } from '@/services/workbench-bots'
+import { agentHostLabels } from '@/services/workbench-platform'
 import BotAvatar from './BotAvatar.vue'
 import BotChannelAvatar from './BotChannelAvatar.vue'
 
-const props = defineProps<{ assistants: Assistant[]; projects?: { id: string; name: string }[]; creating?: boolean; loading?: boolean }>()
+const props = defineProps<{ assistants: Assistant[]; channelRuntimes?: ChannelRuntime[]; projects?: { id: string; name: string }[]; creating?: boolean; loading?: boolean }>()
 const emit = defineEmits<{ newAssistant: [] }>()
 const fields = defineModel<ChannelSettings>({ required: true })
 const id = useId()
@@ -55,7 +55,16 @@ function memberName(bot: Assistant) {
 const readiness = shallowRef<Record<string, string>>({})
 const runtimeKey = (bot: Assistant) => JSON.stringify(bot.settings.runtime)
 
-const explicitMembers = computed(() => eligible.value.filter(bot => bot.settings.runtime.host === 'pi' || isControlledBotHost(bot.settings.runtime.host)))
+function coordinationIssue(bot: Assistant) {
+  const runtime = bot.settings.runtime
+  const support = props.channelRuntimes?.find(rt => rt.host === runtime.host)
+  if (!support?.coordinate || !support.delegate) return '不支持协调'
+  if (support.requiresExplicitModel && !runtime.model) return '请先选择模型'
+  const status = readiness.value[runtimeKey(bot)]
+  return status && status !== '可运行' ? status : ''
+}
+const explicitMembers = computed(() => eligible.value.filter(bot => props.channelRuntimes?.some(rt =>
+  rt.host === bot.settings.runtime.host && rt.requiresExplicitModel)))
 
 watch(explicitMembers, (members, _, cleanup) => {
   const controller = new AbortController()
@@ -122,7 +131,10 @@ function toggle(memberId: string, include: boolean) {
         <Label :for="id + '-coordinator'">新事项协调员</Label>
         <Select v-model="coordinator" :disabled="!eligible.length || fields.addCoordinator">
           <SelectTrigger :id="id + '-coordinator'" aria-label="新事项协调员"><SelectValue placeholder="请选择协调员" /></SelectTrigger>
-          <SelectContent><SelectItem v-for="bot in eligible" :key="bot.id" :value="bot.id" :title="assistantLabel(bot, assistants)">{{ memberName(bot) }}</SelectItem></SelectContent>
+          <SelectContent>
+            <SelectItem v-for="bot in eligible" :key="bot.id" :value="bot.id" :disabled="!!coordinationIssue(bot)"
+              :title="assistantLabel(bot, assistants)">{{ memberName(bot) }} {{ coordinationIssue(bot) }}</SelectItem>
+          </SelectContent>
         </Select>
       </div>
       <div class="bot-role-note">

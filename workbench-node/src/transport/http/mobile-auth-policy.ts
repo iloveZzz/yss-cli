@@ -320,7 +320,7 @@ export function mobileActionPolicyMiddleware(ctx: ServerContext): RequestHandler
         if (writeApproval && writeApproval.id === reqId) {
           if (val !== 'allow' && val !== 'deny') return desktopOnly()
           if (val === 'allow') {
-            if (writeApproval.skillRevision || !writeApproval.head || !writeApproval.project || !writeApproval.path ||
+            if (writeApproval.scoped || writeApproval.skillRevision || !writeApproval.head || !writeApproval.project || !writeApproval.path ||
                 !Array.isArray(writeApproval.directories) || !writeApproval.directories.length) return desktopOnly()
             if (writeApproval.status === 'pending' && !pendingPatch(jobId, reqId)) {
               throw new WorkbenchError('CONFLICT', '缺少完整写入差异，请在主机上核对。', 409)

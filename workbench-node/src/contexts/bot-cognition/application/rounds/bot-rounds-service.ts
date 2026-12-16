@@ -106,8 +106,13 @@ export class BotRoundsService {
     return hasAnyInFlightBotActivity(this.ctx)
   }
 
-  async homeWorkspace(conversationId: string, preferredHome?: string) {
-    return getHomeWorkspace(this.ctx, conversationId, preferredHome)
+  async folderSettings(id: string, pid: string, access: import('../related-folders.js').ScopeAccess) {
+    return this.ctx.home!.folderSettings(id, pid, access)
+  }
+
+  async homeWorkspace(conversationId: string, preferredHome: string | undefined,
+    access: import('../related-folders.js').ScopeAccess, owner: boolean) {
+    return getHomeWorkspace(this.ctx, conversationId, preferredHome, access, owner)
   }
 
   /** Resolves deterministic Home root & mounted member worktrees for controlled workspace image reading (FR-03.1.1). */

@@ -19,16 +19,30 @@ import {
     try {
       const registry = getDefaultAgentRuntimeRegistry()
       const host = ctx.mandate.implement.runtimeHost ?? 'dsh'
-      const prepared = ctx.sessionId !== null
+      const controlled = !!registry.get(host)?.ordinaryOnly
+      const prepared = !controlled && ctx.sessionId !== null
         ? registry.prepareSession(host, { sessionsDir: ctx.sessionsDir, sessionId: ctx.sessionId })
         : null
       const candidateRootDir = candidateProjectDirectory(ctx.candidate)
+      ctx.verifyRecipient?.()
       const res = await registry.runTurn(host, {
         dataDir,
         runId: newId(),
         privateCwd,
-        workingDir: candidateRootDir,
-        sessionsDir: ctx.sessionsDir,
+        purpose: 'mandate',
+        verifyRecipient: ctx.verifyRecipient,
+        onConfiguration: config => {
+          ctx.verifyRecipient?.()
+          const { runtimeIdentity, model } = ctx.mandate.implement
+          if (config.host !== host || config.readOnly || runtimeIdentity && config.runtimeIdentity !== runtimeIdentity ||
+              (registry.get(host)?.automatedSandboxMode === 'required' && ctx.mandate.sandboxMode === 'required' && config.sandboxMode !== 'required') ||
+              (controlled && (config.sandboxMode !== 'off' || config.extensionPolicy !== 'none')) ||
+              model && (model.provider !== config.provider || model.id !== config.model)) {
+            throw new WorkbenchError('CONFLICT', '实际执行宿主或模型与原委托不一致。', 409)
+          }
+        },
+        workingDir: controlled ? null : candidateRootDir,
+        sessionsDir: controlled ? undefined : ctx.sessionsDir,
         sessionId: prepared?.sessionId ?? null,
         sessionFile: prepared?.sessionFile ?? null,
         sessionRef: prepared?.sessionRef ?? null,
@@ -38,7 +52,7 @@ import {
         readOnly: false,
         delivery: true,
         sandboxMode: ctx.mandate.sandboxMode ?? 'off',
-        extensionPolicy: 'readonly_only',
+        extensionPolicy: controlled ? 'none' : 'readonly_only',
         extensionSkipReason: 'delivery_or_mandate',
         hasProjectCheckout: true,
         editServer: ctx.editServer,
@@ -65,12 +79,15 @@ import {
 
   export async function executeDefaultMandateAutoReview(dataDir: string, ctx: AutoReviewExecutionContext): Promise<{ report: string }> {
     const cfg = ctx.mandate.autoReview
+    const registry = getDefaultAgentRuntimeRegistry()
+    const reviewHost = cfg.runtimeHost ?? registry.resolveDefaultHost()
+    const controlled = !!registry.get(reviewHost)?.ordinaryOnly
     const editServer = await startEditServer({
-      root: ctx.reviewRoot,
+      root: ctx.reviewRoot, host: reviewHost, controlledHost: 'mandate', textToolErrorCodes: controlled,
       readOnly: true,
       allowRepoFactWrite: () => false,
       canReadPath: rel => pathCoveredBy(rel, cfg.paths ?? []),
-      ocrTools: createReadOnlyOcrTools({
+      ocrTools: controlled ? undefined : createReadOnlyOcrTools({
         repoRoot: ctx.reviewRoot,
         hasScopeRestriction: Boolean(cfg.paths && cfg.paths.length > 0),
         allowedPath: rel => pathCoveredBy(rel, cfg.paths ?? []),
@@ -90,9 +107,7 @@ import {
     rmSync(privateCwd, { recursive: true, force: true })
     mkdirSync(privateCwd, { recursive: true, mode: 0o700 })
     try {
-      editServer.arm()
-      const registry = getDefaultAgentRuntimeRegistry()
-      const reviewHost = cfg.runtimeHost ?? registry.resolveDefaultHost()
+      if (!controlled) editServer.arm()
       const toolHint = `- 你处于严格只读模式，${registry.formatToolHint(reviewHost, 'mandate_review')}`
       const prompt = [
         `# 预批准只读跨仓核对（Mandate v${ctx.mandate.revisionNo}）`,
@@ -109,14 +124,15 @@ import {
         dataDir,
         runId: newId(),
         privateCwd,
-        workingDir: ctx.reviewRoot,
+        purpose: 'mandate',
+        workingDir: controlled ? null : ctx.reviewRoot,
         prompt,
         model: cfg.model ?? null,
         thinkingLevel: cfg.thinkingLevel ?? null,
         readOnly: true,
         delivery: true,
         sandboxMode: ctx.mandate.sandboxMode ?? 'off',
-        extensionPolicy: 'readonly_only',
+        extensionPolicy: controlled ? 'none' : 'readonly_only',
         extensionSkipReason: 'delivery_or_mandate',
         hasProjectCheckout: Boolean(ctx.reviewRoot),
         editServer,

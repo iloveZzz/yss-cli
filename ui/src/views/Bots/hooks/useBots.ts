@@ -1,9 +1,10 @@
+import { previewRecipients, type AudienceChoice, type AudiencePreview } from '@/services/workbench-matters'
 import { asksToContinue, routeChannel, channelRole } from '@yss/protocol/contracts/bot-channel-routing.js'
 import { computed, reactive, shallowRef, watch } from 'vue'
 import { useDebounceFn, useEventListener } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired, pendingRequests } from '@/services/workbench'
-import { cancelJob, getJob, isControlledBotHost, terminalJob } from '@/services/workbench-platform'
+import { cancelJob, getJob, terminalJob } from '@/services/workbench-platform'
 import {
   botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
   type BotAvatarChoice, type BotCatalog, type BotComposerReference, type BotConversationView, type BotDraft, type BotOverviewSnapshot,
@@ -655,8 +656,14 @@ export function useBots() {
     }))
   }
 
-  async function send(hasHomeWorkspace = false) {
+  const audiencePrompt = shallowRef<{ requestId: string; preview: AudiencePreview }>()
+  const audienceKey = computed(() => JSON.stringify([draftKey.value, editor.value?.changes, editor.value?.text,
+    selectedRecipients.value, targetMatterId.value, effectiveChannelProject.value, resolvedRecipient.value]))
+  watch(audienceKey, () => { audiencePrompt.value = undefined }, { flush: 'sync' })
+
+  async function send(hasHomeWorkspace = false, audience?: AudienceChoice, scopeVersion?: string) {
     const id = selected.value
+    if (audiencePrompt.value && !audience || audience && !audiencePrompt.value) return
     if (!hasTask.value || active.value || hasReceipt.value || inFlight.has(id)) return
     if (channelOwner.value && (conflictingMatter.value || targetMatter.value && isClosedMatter(targetMatter.value))) {
       selectionRequired.value = conflictingMatter.value ? [replyMatterId.value, matters.currentId] : []
@@ -707,8 +714,22 @@ export function useBots() {
         errors[id] = '接手助手或工程已变化，请核对后发送。'
         return
       }
+      const requestId = audiencePrompt.value?.requestId ?? crypto.randomUUID()
+      const confirmedMatterVersion = record.confirmedTarget && record.confirmedTarget.id === matterId && record.confirmedTarget.text === record.text
+        ? record.confirmedTarget.version : undefined
+      if (channelOwner.value && matters.canManage && !audience) {
+        const original = audienceKey.value
+        const preview = await previewRecipients(id, { requestId, prompt: record.text.trim(), recipientIds,
+          matterId, newMatter: record.newMatter, confirmedMatterVersion })
+        if (original !== audienceKey.value) return
+        if (preview.needsConfirmation) {
+          audiencePrompt.value = { requestId, preview }
+          return
+        }
+      }
+      audiencePrompt.value = undefined
       pending = {
-        requestId: crypto.randomUUID(), grantId: null, assistantId: bot.id, draftMatterId,
+        requestId, grantId: null, assistantId: bot.id, draftMatterId,
         createdAt: new Date().toISOString(), projectId: conv.checkout?.projectId,
       }
       rememberReceipt(id, pending)
@@ -716,17 +737,20 @@ export function useBots() {
         expectedRuntime, expectedDefaultId,
         ...(channelOwner.value ? { matterId, draftMatterId, newMatter: record.newMatter, recipientIds, expectedHostId,
           expectedChannelProject, channelProject: channelProject.value || undefined,
-          confirmedMatterVersion: record.confirmedTarget && record.confirmedTarget.id === matterId && record.confirmedTarget.text === record.text
-            ? record.confirmedTarget.version : undefined } : {}),
+          confirmedMatterVersion, audience } : {}),
         requestId: pending.requestId, prompt: record.text, assistantId: bot.id, version: conv.version, draftVersion: record.version,
         grantId: null,
-        ...(selectedHomeId.value && !channelOwner.value && !isControlledBotHost(expectedRuntime?.host) ? { homeId: selectedHomeId.value } : {}),
+        ...(selectedHomeId.value && hasHomeWorkspace && !channelOwner.value ? { homeId: selectedHomeId.value } : {}),
+        ...(!channelOwner.value && scopeVersion ? { scopeVersion } : {}),
         ...(record.composerReferences?.length ? { composerReferences: record.composerReferences } : {}),
         ...(record.images?.length ? { images: record.images } : {}),
       })
       await accept(id, job)
     } catch (cause) {
       errors[id] = errorMessage(cause)
+      if (!pending && cause instanceof ApiError && cause.context.code === 'MATTER_SELECTION_REQUIRED') {
+        selectionRequired.value = String(cause.context.candidateIds || '').split(',').filter(Boolean)
+      }
       if (pending && definitiveRejection(cause)) {
         try {
           await releaseRejectedReceipt(id, pending)
@@ -1007,7 +1031,7 @@ export function useBots() {
   }
 
   void refreshCatalog()
-  return { matters, intent, channelProject, effectiveChannelProject, chooseMatter, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, targetMatter, hostId,
+  return { audiencePrompt, matters, intent, channelProject, effectiveChannelProject, chooseMatter, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, targetMatter, hostId,
     routeChanged, reviewRoute, multipleWhileTaken,
     resolveMatter, selectionRequired, conflictingMatter, inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
     optimisticRounds, profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,

@@ -200,7 +200,9 @@ export function resolvePriorTurns(
 export async function getHomeWorkspace(
   ctx: RoundRuntimeContext,
   conversationId: string,
-  preferredHome?: string,
+  preferredHome: string | undefined,
+  access: import('../related-folders.js').ScopeAccess,
+  owner: boolean,
 ) {
   const id = identifier.parse(conversationId)
   const conv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, id)
@@ -208,9 +210,13 @@ export async function getHomeWorkspace(
   if (!conv || !ctx.home || !asArray(catalog?.assistants).some(a => a.id === conv.ownerId && !a.archived)) return null
   const assistant = asArray(catalog?.assistants).find(a => a.id === conv.ownerId)
   const host = normalizeActiveAgentHost(asObject(conv.runtime ?? asObject(assistant?.settings).runtime).host)
-  if (!host || !getDefaultAgentRuntimeRegistry().get(host)?.supportsHomeWorkspace) return null
-  const maps = await ctx.home.discover(conv, preferredHome)
-  return maps.length ? ctx.home.preview(conv, maps) : null
+  const adapter = host && getDefaultAgentRuntimeRegistry().get(host)
+  if (!adapter?.supportsWorkspaceFiles || conv.delegationIsolated) return null
+  const full = owner && !!adapter.supportsHomeWorkspace
+  const bound = Boolean(conv.checkout || conv.unavailableProject)
+  if (!bound && !full) return null
+  const { preview } = await ctx.home.workspace(conv, preferredHome, access, full)
+  return bound || preview.homeCount ? preview : null
 }
 
 /** Resolves deterministic Home root & mounted member worktrees for controlled workspace image reading (FR-03.1.1). */
@@ -228,6 +234,8 @@ export async function getHomeWorkspaceImageRoots(
   const assistant = asArray(catalog?.assistants).find(a => a.id === conv.ownerId)
   const host = normalizeActiveAgentHost(asObject(conv.runtime ?? asObject(assistant?.settings).runtime).host)
   if (!host || !getDefaultAgentRuntimeRegistry().get(host)?.supportsHomeWorkspace) return null
+  const saved = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(conv.ownerId))).folders[String(asObject(conv.checkout).projectId)]
+  if (saved && (saved.review || !['related', 'default'].includes(saved.mode))) return null
   const maps = await ctx.home.discover(conv)
   if (!maps.length) return null
   const map = maps[0]!

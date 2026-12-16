@@ -24,6 +24,9 @@ import type {
   MrTriageService,
 } from '../team-forge/index.js'
 import { BotDeliveryService } from './application/delivery/bot-delivery-service.js'
+import { CoordinatorSnapshots } from './application/delivery/coordinator-snapshots.js'
+import { MandateClosure } from './application/mandate/mandate-closure.js'
+import type { StoredMandate } from './application/bot-mandate-types.js'
 import { BotMandateService } from './application/mandate/bot-mandate-service.js'
 import { BotBaselineMetricsService } from './infrastructure/bot-baseline-metrics.js'
 import { BotCoordinatorMandateService } from './infrastructure/bot-coordinator-mandate.js'
@@ -32,6 +35,7 @@ import { DeliveryRepository, MandateRepository, QueueRepository } from './infras
 import { UnifiedQueueService, type StoredQueueItem } from './infrastructure/unified-queue.js'
 
 export interface DeliveryAutonomyContextDeps {
+  readonly assertAutomation?: (mandate: StoredMandate, round?: number) => void
   readonly bundleProfiles: CliBundleProfilePort
   readonly store: WorkbenchStore
   readonly workbench: Workbench
@@ -127,13 +131,31 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
     get botSearch() { return deps.botSearch() },
   })
 
+  const snapshots = new CoordinatorSnapshots(deps.store, delivery, deliveryRepo, mandateRepo, deps.verifiers)
   const mandates = new BotMandateService(deps.workbench, delivery, deps.verifiers, queue, undefined, {
     unitOfWork: deps.unitOfWork,
     mandateRepo,
     deliveryRepo,
     findAssistantOptions,
     findTriageItem,
+    readUpstream: mandate => mandate.coordinatorId ? snapshots.inputs(coordinatorMandates.get(mandate.coordinatorId), mandate) : undefined,
+    assertAuthority: (mandate, round) => {
+      if (mandate.automation) {
+        if (!deps.assertAutomation) throw new WorkbenchError('FORBIDDEN', '限时授权服务不可用。', 403)
+        deps.assertAutomation(mandate, round)
+      }
+      if (mandate.coordinatorId) {
+        const parent = coordinatorMandates.get(mandate.coordinatorId)
+        snapshots.inputs(parent, mandate)
+        const child = parent.children.find(c => c.projectId === mandate.implement.projectId && c.deliveryId === mandate.deliveryId)
+        if (!child || ['revoked', 'revoking', 'revoking_paused'].includes(child.status) || ['revoked', 'revoking'].includes(parent.status)) {
+          throw new WorkbenchError('FORBIDDEN', '跨仓子委托已撤权或无法核实。', 403)
+        }
+        if (round) snapshots.chargeRound(parent, child, mandate, round)
+      }
+    },
     recheckCoordinator: async mandate => {
+      if (mandate.coordinatorId) await coordinatorMandates.verifyChain(mandate.coordinatorId, mandate.implement.projectId)
       for (const rec of coordinatorMandates.list({ specId: mandate.specId })) {
         if (rec.children.some(c => c.beforeTeamDrift && c.activeMandateId === mandate.id && c.deliveryId === mandate.deliveryId)) {
           await coordinatorMandates.handleTeamDrift(rec.id, { kind: 'spec_digest_changed' })
@@ -167,13 +189,17 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
     return { mandateId: out.mandate.id }
   })
 
-  const coordinatorMandates = new BotCoordinatorMandateService(
+  const closure = new MandateClosure(mandates, queue)
+  const coordinatorMandates: BotCoordinatorMandateService = new BotCoordinatorMandateService(
     deps.store,
     deps.workbench,
     deps.markTeamPendingReportsReviewInTx,
     {
       queue,
       verifiers: deps.verifiers,
+      closure,
+      capture: child => snapshots.bind(child),
+      assertInputs: (parent, child) => { snapshots.collect(parent, child) },
       checkChild: async child => {
         if (!child.deliveryId) throw new WorkbenchError('CONFLICT', '尚未绑定原作业。', 409)
         const { task, scope } = delivery.getTaskRecord(child.deliveryId)
@@ -182,7 +208,7 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
           throw new WorkbenchError('CONFLICT', '原任务工程或团队绑定已变化。', 409)
         }
         if (task.teamBinding?.mode === 'teamBound') {
-          const state = await deps.teamBridge().checkTeamConsistency(task)
+          const state = await deps.teamBridge().checkTeamConsistency(task, { requireOrigin: !!child.sharedPaths?.length })
           if (!state.ok) throw new WorkbenchError('CONFLICT', state.reason ?? '团队未确认该范围独立。', 409)
         } else {
           const current = await delivery.source(task.source.specId)
@@ -201,15 +227,28 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
           requiredVerifierIds: child.requiredVerifiers,
           optionalVerifierIds: [],
           budget: {
-            maxRounds: child.budget.maxRounds,
+            maxRounds: Math.min(child.budget.maxRounds - child.usedRounds + 1,
+              coordinator.globalBudget.maxTotalRounds - coordinator.usedTotalRounds + 1),
             verifierTimeoutMs: 10 * 60 * 1000,
-            maxActiveDurationMs: child.budget.maxActiveDurationMs,
+            maxActiveDurationMs: Math.min(child.budget.maxActiveDurationMs - child.usedActiveDurationMs,
+              coordinator.globalBudget.maxTotalActiveDurationMs - coordinator.usedTotalActiveDurationMs, 14_400_000),
             sameErrorThreshold: 3,
           },
           acknowledgeExistingChanges: false,
           autoReview: { enabled: false },
           triageSource: null,
           upstreamFreezeSummaries,
+        }, {
+          coordinatorId: coordinator.id,
+          upstreamSnapshots: snapshots.collect(coordinator, child).refs,
+          assertActive: () => {
+            const current = coordinatorMandates.get(coordinator.id)
+            const live = current.children.find(row => row.projectId === child.projectId)
+            if (!live || live.status !== 'running' || live.usedRounds !== child.usedRounds ||
+                live.deliveryId !== child.deliveryId || current.supersededBy || ['revoked', 'revoking'].includes(current.status)) {
+              throw new WorkbenchError('CONFLICT', '原跨仓授权已失效，禁止签发子委托。', 409)
+            }
+          },
         })
         return { mandateId: out.mandate.id }
       },
@@ -254,5 +293,5 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
     { subscriberId: 'suspend-mandates' },
   )
 
-  return { deliveryRepo, mandateRepo, queueRepo, queue, delivery, mandates, l1Drafts, coordinatorMandates, baselineMetrics }
+  return { closure, deliveryRepo, mandateRepo, queueRepo, queue, delivery, mandates, l1Drafts, coordinatorMandates, baselineMetrics }
 }

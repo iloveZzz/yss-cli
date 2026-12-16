@@ -91,6 +91,7 @@ export class BotDelegationService {
   get trees() { return this.executor.trees }
 
   close(): void {
+    this.trees.closeHome()
     this.executor.close()
   }
 
@@ -139,8 +140,31 @@ export class BotDelegationService {
     return this.toolPack.createToolBridge(caller)
   }
 
+  correctCandidate(caller: DelegationCallerContext, delegationId: string, requestId: string, prompt: string, signal?: AbortSignal) {
+    return this.dispatcher.followUpFromTool(caller, { delegationId, requestId, prompt, executionMode: 'async_notify', joinPolicy: 'all' }, signal)
+  }
+
   delegateSelected(caller: DelegationCallerContext, inputs: readonly unknown[], signal?: AbortSignal): Promise<DelegationTaskRecord[]> {
     return this.dispatcher.delegateSelected(caller, inputs, signal)
+  }
+
+  audienceProof(matterId: string, id: string) {
+    const rows = this.ledger.allTasks().filter(t => t.matterId === matterId &&
+      (t.callerAssistantId === id || t.calleeAssistantId === id)).sort((a,b) => b.createdAt.localeCompare(a.createdAt))
+    const last = rows[0]
+    return last?.callerAssistantId === id ? last.callerDigest : last?.recipientDigest
+  }
+
+  checkTransfer(matterId: string, batchId: string) {
+    return this.batches.receipts.checkTransfer(matterId, batchId)
+  }
+
+  transferReceipt(matterId: string, approval: import('../../../../protocol/contracts/bot-matter.js').ReceiptTransfer) {
+    return this.batches.receipts.transfer(matterId, approval)
+  }
+
+  verifyTransfer(jobId: string, assistantId: string, digest: string) {
+    return this.batches.receipts.verifyTransfer(jobId, assistantId, digest)
   }
 
   processReceipt(jobId: string, delegationId: string, decision: DelegationReceiptDecision, reason: string) {
@@ -150,7 +174,8 @@ export class BotDelegationService {
   /** Called without yielding between the last check and the round's durable acceptance. */
   assertRoundMayStart(
     delegation?: { delegationId: string; attempt?: number; matterInvitationId?: string },
-    wakeup?: { batchId: string; manualSummary?: boolean },
+    wakeup?: { batchId: string; manualSummary?: boolean; transfer?: { requestId: string } },
+    request?: { requestId: string; assistantId: string; prompt: string },
   ): void {
     if (delegation) {
       const task = this.ledger.requireTask(delegation.delegationId)
@@ -161,7 +186,7 @@ export class BotDelegationService {
       }
       this.dispatcher.assertStart(task)
     }
-    if (wakeup) this.batches.receipts.assertSummaryMayStart(wakeup.batchId, wakeup.manualSummary)
+    if (wakeup) this.batches.receipts.assertSummaryMayStart(wakeup.batchId, wakeup.manualSummary, wakeup.transfer?.requestId, request)
   }
 
   resumeMatter(matterId: string): Promise<void> {

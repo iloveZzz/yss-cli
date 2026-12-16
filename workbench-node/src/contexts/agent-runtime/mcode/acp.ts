@@ -2,14 +2,14 @@ import { join } from 'node:path'
 import { connectStdio } from '../shared/acp-stdio.js'
 import { object, privateDir, unavailable } from './profile.js'
 
-export function connect(exe: string, root: string, profile: string, signal?: AbortSignal, analysis = false) {
+export function connect(exe: string, root: string, profile: string, signal?: AbortSignal, denyTools = false) {
   signal?.throwIfAborted()
   const cwd = privateDir(join(root, 'workspace'))
   const conn = connectStdio('MiniMax Code', exe, ['acp', '--no-ptc'], cwd, {
     HOME: privateDir(join(root, 'home')), TMPDIR: privateDir(join(root, 'tmp')),
     MINIMAX_DATA_DIR: profile, MCODE_OFFLINE: '1', DO_NOT_TRACK: '1', LANG: 'en_US.UTF-8',
     PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin',
-  }, signal, analysis ? '记忆分析检测到工具或权限请求，已丢弃结果。' : undefined)
+  }, signal, denyTools ? '零工具请求检测到工具或权限调用，已丢弃结果。' : undefined)
   async function initialize() {
     const init = await conn.rpc('initialize', { protocolVersion: 1, clientInfo: { name: 'yss', version: '1' }, clientCapabilities: { session: { compaction: {} } } })
     const info = object(init.agentInfo)

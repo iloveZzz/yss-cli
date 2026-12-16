@@ -1,14 +1,17 @@
+import { checkAutomatedMatter, checkAutomation, checkCollaboration, controlledHint, isolatedReady } from '../shared/controlled-turn.js'
+import { channelCollaboration, controlledAutomation, noNativeSubagent } from '../types.js'
 import { acpToolEvents } from '../shared/tool-diagnostics.js'
 import { watch, type FSWatcher } from 'node:fs'
 import { WorkbenchError } from '../../../protocol.js'
 import { object } from '../shared/acp-stdio.js'
 import { acpCompactionStatus } from '../shared/compaction.js'
 import type {
-  AgentCanonicalTool, AgentExecutionPort, AgentModelListInput, AgentSteerInput, AgentSteerResult,
+  AgentCanonicalTool, AgentToolHintMode, AgentExecutionPort, AgentModelListInput, AgentSteerInput, AgentSteerResult,
   AgentTurnRequest, AgentTurnResult, PreparedSessionHandle,
 } from '../types.js'
 import { connect, option, select } from './acp.js'
 import { probe } from './catalog.js'
+import { childSessionGuard } from './child-session.js'
 import { changed, configDirectory, digest, executable, unavailable, validateTarget } from './profile.js'
 import { openRelay } from './relay.js'
 
@@ -16,7 +19,13 @@ type Steer = (input: AgentSteerInput) => Promise<AgentSteerResult>
 const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
 
 export class OpenCodeAdapter implements AgentExecutionPort {
+  readonly automation = controlledAutomation
+  readonly nativeSubagent = noNativeSubagent
+  get channelCollaboration() {
+    return process.env.YSS_OPENCODE_CHANNELS === '0' ? undefined : channelCollaboration
+  }
   readonly tracksWorkspaceWrites = true
+  readonly supportsWorkspaceFiles = true
   readonly hostId = 'opencode' as const
   readonly displayName = 'OpenCode'
   readonly ordinaryOnly = true
@@ -33,12 +42,12 @@ export class OpenCodeAdapter implements AgentExecutionPort {
   private readonly active = new Map<string, Steer>()
   private readonly unconsumed = new Map<string, AgentSteerInput[]>()
 
-  isIsolatedReady() { return false }
+  readonly isIsolatedReady = isolatedReady.bind(null, 'opencode')
   resolveDefaultModel() { return null }
   resolveToolName(tool: AgentCanonicalTool) {
     return 'yss_' + (tool === 'search' || tool === 'grep' ? 'search_files' : tool)
   }
-  formatToolHint() { return '仅允许本轮 yss_ 工具，不能执行命令、操作设备或委派。' }
+  formatToolHint(mode: AgentToolHintMode) { return controlledHint('yss_', mode) }
   async listModels(input: AgentModelListInput) {
     const { status, models } = await probe(input)
     return { host: this.hostId, models, legacyReadOnly: false, configDir: status.configDir, version: status.version,
@@ -63,12 +72,15 @@ export class OpenCodeAdapter implements AgentExecutionPort {
 
   async runTurn(req: AgentTurnRequest): Promise<AgentTurnResult> {
     const { model, editServer, dataDir, signal, runId } = req
+    const automated = checkAutomation(req)
+    if (req.automatedMatter) await checkAutomatedMatter(this, req)
+    else checkCollaboration(req, this.channelCollaboration)
     const preview = req.purpose === 'assistant-preview'
     const setupGuide = req.purpose === 'bot-setup-guide'
-    if ((!preview && !setupGuide && req.purpose !== 'bot-round') || req.delivery || req.sessionRef || req.sessionFile || req.sessionId ||
+    if ((!automated && !preview && !setupGuide && req.purpose !== 'bot-round') || req.sessionRef || req.sessionFile || req.sessionId ||
         (preview && (!req.readOnly || editServer || req.images?.length || req.hasProjectCheckout || req.workingDir || req.sessionsDir)) ||
-        req.sandboxMode === 'required' || (!setupGuide && editServer?.setupTools) || editServer?.verifierTools || editServer?.delegationTools ||
-        editServer?.cuaTools || editServer?.homeWorkspaceTools || editServer?.ocrTools) {
+        req.sandboxMode === 'required' || (!setupGuide && editServer?.setupTools) || (!automated && editServer?.verifierTools) ||
+        editServer?.cuaTools || editServer?.homeWorkspaceTools || (editServer?.workspaceFileTools && (req.purpose !== 'bot-round' || setupGuide || editServer.allowFileTools)) || editServer?.ocrTools) {
       throw unavailable('本轮要求超出 OpenCode 普通 Bot 的能力。')
     }
     if (setupGuide && (
@@ -80,11 +92,15 @@ export class OpenCodeAdapter implements AgentExecutionPort {
     }
     if (!model) throw unavailable('请先选择 OpenCode 服务和模型。')
     const target = validateTarget(dataDir, model)
+    if (automated && !this.isIsolatedReady(await this.probe({ dataDir, selectedModel: model, signal }))) {
+      throw unavailable('OpenCode 自动任务要求已核对的独立模型和受控工具。')
+    }
     const exe = executable()
     if (!exe) throw unavailable(this.unavailableMessage)
     if (target.free && !(await probe({ dataDir, selectedModel: model, signal })).status.available) throw changed()
     const verify = () => {
       signal?.throwIfAborted()
+      if (req.collaboration && !this.channelCollaboration) throw changed()
       req.verifyRecipient?.()
       validateTarget(dataDir, model)
     }
@@ -100,7 +116,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
     }
     const emit = (kind: string, payload: Record<string, unknown>) => {
       events = events.then(async () => {
-        if (failure && kind !== 'botModelCall' && kind !== 'botSteerStatus' && kind !== 'piTool') return
+        if (failure && kind !== 'nativeExploration' && kind !== 'botModelCall' && kind !== 'botSteerStatus' && kind !== 'piTool') return
         try { await req.onEvent?.(kind, payload) } catch { fail(unavailable('工作台无法保存执行证据，请先核对原轮。')) }
       })
     }
@@ -126,10 +142,11 @@ export class OpenCodeAdapter implements AgentExecutionPort {
     try {
       const conn = client = connect(exe, signal, relay, !!editServer)
       if (conn.pid) req.onProcessSpawned?.({ pid: conn.pid, pgid: conn.pid })
-      const caps = await conn.initialize()
+      const caps = await conn.initialize(!!req.collaboration)
       if (req.images?.length && (!caps.images || target.model.vision !== 'supported')) throw changed()
       const session = await conn.rpc('session/new', { cwd: conn.cwd, mcpServers: editServer ? [editServer.descriptor()] : [] })
       const sessionId = await select(conn, session, target, req.thinkingLevel)
+      if ((automated || req.collaboration) && !editServer?.toolsListed) throw unavailable('OpenCode 未完成本轮受控工具发现，请核对会话。')
       await req.onConfiguration?.({
         host: this.hostId, provider: model.provider, model: model.id, version: caps.version,
         thinkingLevel: req.thinkingLevel ?? null, readOnly: req.readOnly !== false, extensionPolicy: 'none',
@@ -167,8 +184,12 @@ export class OpenCodeAdapter implements AgentExecutionPort {
           const event = toolEvent(u)
           if (event) emit('piTool', event)
         }
-      })
-      if (!preview && !setupGuide) this.active.set(runId, async input => {
+      }, req.collaboration ? childSessionGuard(sessionId, runId, (event, error) => {
+        failure = error
+        editServer?.disarm()
+        emit('nativeExploration', event)
+      }) : undefined)
+      if (!automated && !req.automatedMatter && !preview && !setupGuide) this.active.set(runId, async input => {
         verify()
         const id = input.steerId
         if (!caps.steer) return { accepted: false, steerId: id, disposition: 'unsupported_host' }
@@ -192,6 +213,8 @@ export class OpenCodeAdapter implements AgentExecutionPort {
       observer.on('error', () => fail(changed()))
       monitor = setInterval(recheck, 1000)
       relay.arm()
+      // Stop accepting tool calls synchronously, before ACP cancellation completes.
+      if (editServer) signal?.addEventListener('abort', editServer.disarm, { once: true })
       editServer?.arm()
       // ACP interprets leading slashes as native commands, including on steer.
       const prompt = /^\s*\//.test(req.prompt) ? '以下是用户的普通消息：\n' + req.prompt : req.prompt
@@ -214,6 +237,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
         tokensUsed: count(usage.totalTokens), outputTokens: count(usage.outputTokens),
         latestContextUsed: used, latestContextSize: size, hostCompacted }
     } catch (error) {
+      if (failure?.context?.nativeExit === 'unverified') throw failure
       signal?.throwIfAborted()
       if (failure) throw failure
       if (error instanceof WorkbenchError) throw error
@@ -224,7 +248,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
       this.active.delete(runId)
       editServer?.disarm()
       relay.close()
-      await client?.close()
+      const exitError = await client?.close().catch((error: unknown) => error)
       const unused: AgentSteerInput[] = []
       for (const input of pending.values()) {
         const { steerId, requestId } = input
@@ -234,7 +258,10 @@ export class OpenCodeAdapter implements AgentExecutionPort {
       }
       if (unused.length) this.unconsumed.set(runId, unused)
       await events
-      req.onProcessExited?.(true)
+      if (editServer) signal?.removeEventListener('abort', editServer.disarm)
+      const settled = await editServer?.waitSettled(2000) ?? true
+      req.onProcessExited?.(!exitError && settled && failure?.context?.nativeExit !== 'unverified')
+      if (exitError) throw exitError
     }
   }
 }

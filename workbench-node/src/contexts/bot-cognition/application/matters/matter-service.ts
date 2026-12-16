@@ -1,3 +1,5 @@
+import { currentTask } from '../../../../protocol/contracts/bot-channel-plan.js'
+import { asksForAnswer, asksForStatus } from '../../../../protocol/contracts/bot-channel-routing.js'
 import { makePlan, type reassignRead } from './matter-plan.js'
 import { isDeepStrictEqual } from 'node:util'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
@@ -89,6 +91,7 @@ export class ChannelMatterService {
     if (!closed(record) && record.deliveries.length && this.ports.delivery) {
       updateDeliveries(record, this.ports.delivery)
     }
+    this.markChangedInputs(record)
     assess(record, at, !records && (verified || !this.ports.verifyBeforeClose))
     if (records) {
       // A message and its first round share one guard/version and one commit with the job.
@@ -200,16 +203,17 @@ export class ChannelMatterService {
     if (!selectedId && !create) return { ...route, matter: null }
     const record = selectedId ? this.record(selectedId, records) : newMatter(context, input.requestId, input.prompt, 'message', at)
     assertOpen(record)
+    const query = recipientIds.length < 2 && (asksForStatus(input.prompt) || asksForAnswer(input.prompt))
     if (selectedId) {
       log(record, at, 'message', '用户续办，接手成员：' + (recipientIds.join('、') || assistantId))
-      evolve(record, input.prompt, at)
+      if (!query) evolve(record, input.prompt, at)
     }
-    if (recipientIds.length) record.recipientIds = recipientIds
+    if (!query && (!selectedId || recipientIds.length > 1)) record.recipientIds = recipientIds
     if (recipientIds.length !== 1 && (create || (!record.plan && !record.tasks.length && recipientIds.length > 1))) {
       record.plan = makePlan(record, context, input.prompt, recipientIds)
     }
     const instruction = instructionText(input.prompt)
-    if (selectedId && record.plan && /(?:变更|更改|修改|更新|重新确认).{0,8}(?:规则|方案|需求)|(?:规则|方案|需求).{0,6}(?:变化|变更|调整)/.test(instruction)
+    if (!query && selectedId && record.plan && /(?:变更|更改|修改|更新|重新确认).{0,8}(?:规则|方案|需求)|(?:规则|方案|需求).{0,6}(?:变化|变更|调整)/.test(instruction)
         && !/^(?:请问|解释|请解释|是否|有没有)|(?:有无|是否|有没有)(?:变化|变更|调整)|(?:不要|无需|禁止|不用).{0,6}(?:变更|修改|调整|更新)/.test(instruction)) {
       if (!record.goal.endsWith(input.prompt.trim())) {
         const revised = record.goal + '；' + input.prompt.trim()
@@ -252,9 +256,21 @@ export class ChannelMatterService {
       return { matter: this.pauseWrites(context, command.prompt, command.requestId, command.targetId, fingerprint), replayed: false }
     }
     let record: MatterRecord
-    if (command.action === 'create') {
+    if (command.action === 'create' || command.action === 'createRelatedMatter') {
       if (context.actorId) denied('助手不能代替用户手动建项。')
       record = newMatter(context, command.requestId, command.goal, 'manual', at)
+      if (command.action === 'createRelatedMatter') {
+        const parent = this.record(command.matterId)
+        if (parent.conversationId !== context.conversationId || parent.channelId !== context.channelId ||
+            parent.version !== command.version || !parent.deliveries.some(d => d.id === command.deliveryId))
+          conflict('原事项或关联交付已经变化，请重新核对。')
+        const normalize = (s: string) => instructionText(s).normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]+/gu, '')
+        const goal = normalize(command.goal)
+        if (!goal || [parent.goal, ...parent.deliveries.map(d => d.title)].map(normalize).some(s => s && (goal.includes(s) || s.includes(goal))) ||
+            record.deliveries.length || record.deliveryAmbiguous) conflict('请只填写正式交付未覆盖的独立目标。')
+        record.related = { matterId: parent.id, deliveryId: command.deliveryId }
+        log(record, at, command.action, '单独办理未覆盖工作。请重新确认工程、成员与权限。')
+      }
       record.plan = makePlan(record, context, command.goal, [])
     } else {
       record = this.record(command.matterId)
@@ -316,10 +332,11 @@ export class ChannelMatterService {
       update(record, command.jobId, { status: 'canceled', reason: '用户在本机确认原执行已退出，未验收。' }, at)
       log(record, at, command.action, '用户核销待确认的直接轮次 ' + command.jobId)
     } else {
-      applyCommand(record, context, command, at)
+      applyCommand(record, context, command.action === 'createRelatedMatter'
+        ? { action: 'create', requestId: command.requestId, goal: command.goal } : command, at)
     }
     record.requests.push({ requestId: command.requestId, digest: fingerprint, assistantId: null, recipientIds: [] })
-    return { matter: this.save(record, at, undefined, command.action === 'create'), replayed: false }
+    return { matter: this.save(record, at, undefined, command.action === 'create' || command.action === 'createRelatedMatter'), replayed: false }
   }
 
   reconcile(context: MatterContext) {
@@ -359,11 +376,19 @@ export class ChannelMatterService {
   proofPins(id: string) { return this.record(id).pins ?? {} }
 
   observeHeads(matterId: string, observed: Map<string, Observation>, version?: number,
-    results?: Map<string, ProofResult>, invalid = new Set<string>(), finalize = false) {
+    results?: Map<string, ProofResult>, invalid = new Set<string>(), finalize = false, written = new Map<string, string | null>()) {
     const record = this.record(matterId)
     if (closed(record) || record.status === 'stopping' || (version !== undefined && record.version !== version)) return
     const at = this.clock()
     let changed = false
+    for (const task of record.tasks) {
+      const head = written.get(task.id + '/' + task.attempt)
+      if (head === undefined || !task.validation || task.validation.checkedHead === head) continue
+      task.validation.checkedHead = head
+      task.reason = head ? '已核对写回文件和验证凭据，未提交' : '写回文件、权限或验证凭据已变化，请复验。'
+      log(record, at, 'writebackInspection', task.title + ' · ' + task.reason)
+      changed = true
+    }
     for (const [id, { previous, head }] of observed) {
       if (!head || record.versions[id] !== previous || previous === head) continue
       if (!record.evidence.some(e => !e.stale && e.dependsOn.includes(id) && e.versions[id] === previous)) continue
@@ -445,13 +470,62 @@ export class ChannelMatterService {
     return this.save(record, at)
   }
 
-  stageWriteback(task: DelegationTaskRecord, paths: string[], records: StagedRecords) {
+  // Pin loss is permanent for the old attempt. A later re-approval must not revive
+  // the withdrawn inputs. Takeover and temporary holds only pause access.
+  private markChangedInputs(row: MatterRecord) {
+    if (!row.plan || !row.tasks.some(t => t.validation?.snapshot)) return
+    const live = new Set<string>()
+    for (const step of row.plan.steps) {
+      const t = currentTask(row, step)
+      const ref = t?.validation?.snapshot
+      if (!t || !ref || ref.stale) continue
+      const grants = row.scopes.filter(s => s.status !== 'pending' && s.assistantId === step.assistantId &&
+        s.projectId === ref.projectId)
+      if (step.projectChanged || !t.validation?.verified || t.validation.failed || ref.sourceAttempt !== t.attempt ||
+          row.revokedRecipientIds?.includes(step.assistantId) ||
+          !(ref.candidateFiles ?? ref.allowedFiles).every(path => {
+            const grant = grants.findLast(s => scopeCovers(s.scope,path))
+            return grant?.status === 'approved' && !grant.withdrawnAt
+          })) ref.stale = true
+      else live.add(ref.id)
+    }
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const t of row.tasks) {
+        const ref = t.validation?.snapshot
+        if (ref && !ref.stale && ref.upstreamSnapshotIds.some(pin => !live.has(pin))) {
+          ref.stale = true
+          live.delete(ref.id)
+          changed = true
+        }
+      }
+    }
+  }
+
+  noteValidation(task: DelegationTaskRecord, result: NonNullable<ChannelMatter['tasks'][number]['validation']>) {
+    if (!task.matterId) return
+    const record = this.record(task.matterId)
+    const item = record.tasks.find(t => t.id === task.id && t.attempt === task.attemptCount)
+    if (!item || item.candidate === 'written' || closed(record)) return
+    item.validation = result
+    const at = this.clock()
+    const state = result.verified ? '候选验证通过' : result.failed ? '候选验证未通过' : '未验证'
+    log(record, at, 'candidateValidation', task.title + ' · ' + state + ' · ' + result.digest.slice(0, 12))
+    this.save(record, at)
+  }
+
+  stageWriteback(task: DelegationTaskRecord, paths: string[], records: StagedRecords, validation: ChannelMatter['tasks'][number]['validation']) {
     if (!task.matterId || !paths.length) return
     const record = this.record(task.matterId, records)
     const at = this.clock()
     recordFiles(record, paths, task.targetProjectId, task.calleeAssistantId)
     const item = record.tasks.find(t => t.id === task.id && t.attempt === task.attemptCount)
-    if (item) item.reason = '原工程已写回 · 待按约定复验'
+    if (item) {
+      if (item.validation?.digest !== validation?.digest || !item.validation?.verified) item.validation = validation
+      item.candidate = 'written'
+      item.reason = validation?.verified ? '候选已验证，原工程已写回 · 待复验' : '原工程已写回 · 未验证'
+    }
     log(record, at, 'worktreeWriteback', task.title + ' 已核实写回 ' + paths.length + ' 个文件，未提交。')
     this.save(record, at, records)
   }

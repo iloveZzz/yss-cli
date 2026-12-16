@@ -20,6 +20,7 @@ import {
   getMandateRecord,
   hasOccupyingMandate,
   listMandatesForDelivery,
+  type MandateAdmission,
   type BotMandateServiceDeps,
   type MandateCognitionPorts,
   type MandateRuntimeContext,
@@ -92,7 +93,7 @@ export class BotMandateService {
       capabilityProbe: options.capabilityProbe ?? (force => verifiers.capability(force)),
       subTurnExecutor: options.subTurnExecutor ?? (execCtx => runDefaultSubTurnExecutor(ctx, execCtx)),
       autoReviewExecutor: options.autoReviewExecutor ?? (execCtx => runDefaultAutoReviewExecutor(ctx, execCtx)),
-      requireDshProbeOnIssue: options.requireDshProbeOnIssue ?? true,
+      requireRuntimeProbeOnIssue: options.requireRuntimeProbeOnIssue ?? options.requireDshProbeOnIssue ?? true,
       findAssistantOptions: options.findAssistantOptions ?? (() => null),
       findTriageItem: options.findTriageItem ?? (() => null),
     }
@@ -143,8 +144,9 @@ export class BotMandateService {
   issue(
     deliveryId: string,
     body: unknown,
+    admission?: MandateAdmission,
   ): Promise<{ mandate: StoredMandate, cycle: StoredMandateCycle, queueItem: StoredQueueItem }> {
-    return issueMandate(this.ctx, deliveryId, body)
+    return issueMandate(this.ctx, deliveryId, body, admission)
   }
 
   revoke(mandateId: string, body: unknown): Promise<StoredMandate> {

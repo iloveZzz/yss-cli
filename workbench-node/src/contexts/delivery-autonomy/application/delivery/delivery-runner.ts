@@ -316,8 +316,15 @@ async function executeDeliveryAttempt(
           },
         })
       : null
+    const host: AgentHostKind = attempt.runtimeHost ?? target.runtimeHost ?? 'dsh'
+    const controlled = !!getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly
     editServer = await startEditServer({
-      root: editRoot,
+      root: editRoot, host, controlledHost: 'delivery', textToolErrorCodes: controlled, skipUnchangedWrites: controlled,
+      verifyToolAccess: controlled ? async () => {
+        signal.throwIfAborted()
+        verifyTargetStillValid(ctx, target, attempt.input.edit)
+        await verifyPinnedCheckout(target.checkout)
+      } : undefined,
       readOnly: !attempt.input.edit,
       beforeWrite: async change => {
         const window = await verifySpecSourceUnchanged(ctx, task)
@@ -403,7 +410,6 @@ async function executeDeliveryAttempt(
       events: [{ jobId, kind: 'agentDispatched', payload: { startedAt: startAt }, createdAt: startAt }],
     })
 
-    const host: 'dsh' | 'pi' = attempt.runtimeHost ?? target.runtimeHost ?? 'dsh'
     const onConfiguration = (cfg: {
       host: string
       provider: string
@@ -443,7 +449,7 @@ async function executeDeliveryAttempt(
     const registry = getDefaultAgentRuntimeRegistry()
     const wasHostCompacted = existingSession?.hostCompacted === true
     if (!sessionCurrent()) throw new WorkbenchError('CONCURRENT_CHANGE', '项目事实已撤回，请重新预览。', 409)
-    const preparedSession = !wasHostCompacted && (priorSessionId || existingSession?.piSessionFile)
+    const preparedSession = !controlled && !wasHostCompacted && (priorSessionId || existingSession?.piSessionFile)
       ? registry.prepareSession(host, {
           sessionsDir,
           sessionId: priorSessionId,
@@ -471,8 +477,9 @@ async function executeDeliveryAttempt(
       dataDir: ctx.store.directory,
       runId: jobId,
       privateCwd,
-      workingDir: editRoot,
-      sessionsDir,
+      purpose: 'delivery',
+      workingDir: controlled ? null : editRoot,
+      sessionsDir: controlled ? undefined : sessionsDir,
       sessionId: preparedSession?.sessionId ?? null,
       sessionFile: preparedSession?.sessionFile ?? null,
       sessionRef: preparedSession?.sessionRef ?? null,
@@ -482,7 +489,7 @@ async function executeDeliveryAttempt(
       readOnly: !attempt.input.edit,
       delivery: true,
       sandboxMode: deliverySandboxMode,
-      extensionPolicy: 'readonly_only',
+      extensionPolicy: controlled ? 'none' : 'readonly_only',
       extensionSkipReason: 'delivery_or_mandate',
       hasProjectCheckout: Boolean(editRoot),
       editServer,

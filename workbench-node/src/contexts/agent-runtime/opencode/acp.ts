@@ -62,8 +62,9 @@ export function connect(exe: string, signal?: AbortSignal, route?: { target: Tar
       OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_DISABLE_DEFAULT_PLUGINS: '1',
       ...(route ? { OPENCODE_DISABLE_FREE_MODELS: '1', YSS_RELAY_TOKEN: route.token } : {}),
     }, signal, tools ? undefined : '检测或测试时不能使用工具。')
-    async function initialize() {
-      const init = await conn.rpc('initialize', { protocolVersion: 1, clientInfo: { name: 'yss', version: '1' }, clientCapabilities: {} })
+    async function initialize(watchChildren = false) {
+      const init = await conn.rpc('initialize', { protocolVersion: 1, clientInfo: { name: 'yss', version: '1' }, clientCapabilities:
+        watchChildren ? { _meta: { 'opencode/child-session-updates': true } } : {} })
       const info = object(init.agentInfo)
       const caps = object(init.agentCapabilities)
       if (info.name !== 'OpenCode' || info.version !== '2.5.1' || init.protocolVersion !== 1 ||

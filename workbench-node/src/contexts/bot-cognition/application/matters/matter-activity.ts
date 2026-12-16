@@ -1,3 +1,4 @@
+import { inputSnapshots } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { isDeepStrictEqual } from 'node:util'
 import type { DelegationBatchRecord, DelegationTaskRecord } from '../../../../protocol/contracts/bot-delegation.js'
 import type { MatterReceipt, MatterRound, MatterTask } from '../../../../protocol/contracts/bot-matter.js'
@@ -7,6 +8,8 @@ import { repairScope } from './matter-objective.js'
 import { scopeCovers, checkStart, closed, conflict, log, running, unfinished } from './matter-state.js'
 
 export interface StartMatterRound {
+  automation?: MatterRound['automation']
+  intent?: MatterRound['intent']
   writable?: boolean
   assistantId: string
   jobId: string
@@ -50,7 +53,7 @@ export function begin(matter: MatterRecord, input: StartMatterRound, at: string)
   checkStart(matter, input.automatic)
   if (input.automatic) matter.budget.usedRounds++
   matter.rounds.push({
-    writable: input.writable, jobId: input.jobId, assistantId: input.assistantId, automatic: input.automatic,
+    automation: input.automation, intent: input.intent, writable: input.writable, jobId: input.jobId, assistantId: input.assistantId, automatic: input.automatic,
     requestId: input.requestId ?? null, projectId: input.projectId ?? null,
     delegationId: input.delegationId ?? null, batchId: input.batchId ?? null, status: 'running',
     startedAt: at, endedAt: null, activeSince: input.automatic ? at : null, activeMs: 0,
@@ -145,7 +148,12 @@ export function syncAttempt(matter: MatterRecord, task: DelegationTaskRecord, at
     const resumingSummary = prior?.status === 'interrupted' && task.summaryBatchId && task.status === 'waiting_children'
     if (prior && (!current || prior.updatedAt > task.updatedAt ||
         (!unfinished(prior) && prior.status !== task.status && !resumingSummary))) continue
+    const step = matter.plan?.steps.find(s => s.assistantId === task.calleeAssistantId)
     const item: MatterTask = {
+      upstreamSnapshotIds: prior?.upstreamSnapshotIds ?? (step && current ? inputSnapshots(matter, step).map(ref => ref.id) : []),
+      service: task.recipientService, audienceRevision: task.audienceRevision,
+      managed: !!task.worktreeId, candidate: current ? task.worktreeResult : prior?.candidate,
+      validation: prior?.validation,
       id: task.id, readOnly: task.effectivePermission === 'readOnly', attempt: attempt.attempt, title: task.title, callerAssistantId: task.callerAssistantId,
       calleeAssistantId: task.calleeAssistantId, parentJobId: attempt.parentJobId ?? task.parentJobId,
       jobId: attempt.jobId, projectId: task.targetProjectId, batchId: attempt.batchId ?? (current ? task.batchId : null),
@@ -187,7 +195,10 @@ export function syncReceipt(matter: MatterRecord, batch: DelegationBatchRecord) 
   const prior = matter.receipts.find(receipt => receipt.batchId === batch.id)
   if (prior && (prior.updatedAt > batch.updatedAt || prior.status === 'processed' || prior.status === 'aborted')) return false
   if (prior && prior.recipientId !== batch.wakeTargetAssistantId) conflict('不能改变回执的原接收者。')
+  const transfers = prior?.transfers?.map(t => batch.transfer?.requestId === t.requestId
+    ? { ...t, result: batch.receiptStatus && batch.receiptStatus !== 'generated' ? batch.receiptStatus : t.result } : t)
   const receipt: MatterReceipt = {
+    ...(transfers ? { transfers } : {}), recipientBlocked: batch.recipientBlocked,
     batchId: batch.id, taskIds: batch.delegationIds, recipientId: batch.wakeTargetAssistantId,
     jobId: batch.acceptedJobId ?? null, memberAttempts: batch.memberAttempts ?? {}, decisions: batch.decisions ?? {},
     reason: batch.wakeCancelReason, updatedAt: batch.updatedAt,

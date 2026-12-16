@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { inspectMandateHost, serviceDigest } from './mandate-runtime-identity.js'
 import {
   inspectCandidateAudit,
   verifyPinnedCheckout,
@@ -116,7 +117,27 @@ export interface MandateCognitionPorts {
   }) => DeliveryScopedReadOnlyToolHandlers
 }
 
+export interface MandateAdmission {
+  automation?: StoredMandate['automation']
+  coordinatorId?: string
+  upstreamSnapshots?: StoredMandate['upstreamSnapshots']
+  assertActive(): void
+}
+
+export function assertMandateAuthority(ctx: MandateRuntimeContext, mandate: StoredMandate, round?: number) {
+  if (!mandate.automation && !mandate.coordinatorId) return
+  const { runtimeHost, model, serviceDigest: expected } = mandate.implement
+  if (!runtimeHost || !expected || !mandate.implement.runtimeIdentity ||
+      serviceDigest(ctx.store.directory, runtimeHost, model) !== expected) {
+    throw new WorkbenchError('CONFLICT', '原执行宿主、模型或服务配置已变化，请重新核对授权。', 409)
+  }
+  if (!ctx.deps.assertAuthority) throw new WorkbenchError('FORBIDDEN', '授权核对服务未就绪。', 403)
+  ctx.deps.assertAuthority(mandate, round)
+}
+
 export interface BotMandateServiceDeps extends BotMandateServiceOptions {
+  readonly readUpstream?: (mandate: StoredMandate) => import('../../../execution-sandbox/index.js').VerificationInputs | undefined
+  readonly assertAuthority?: (mandate: StoredMandate, round?: number) => void
   readonly unitOfWork?: UnitOfWork
   readonly mandateRepo?: MandateRepository
   readonly deliveryRepo?: DeliveryRepository
@@ -153,7 +174,7 @@ export interface MandateRuntimeContext {
   readonly capabilityProbe: (force?: boolean) => Promise<VerifierCapabilityResult>
   readonly subTurnExecutor: MandateSubTurnExecutor
   readonly autoReviewExecutor: MandateAutoReviewExecutor
-  readonly requireDshProbeOnIssue: boolean
+  readonly requireRuntimeProbeOnIssue: boolean
   readonly findAssistantOptions: (assistantId: string) => ModelRow | null
   readonly findTriageItem: (itemId: string) => ModelRow | null
 }
@@ -393,6 +414,12 @@ export async function detectRuntimeDrift(
       mandate.implement.writePaths,
       true,
     )
+    if (mandate.implement.runtimeIdentity) {
+      const live = await inspectMandateHost(ctx.store.directory, inspected.runtimeHost, mandate.implement.model, mandate.sandboxMode)
+      if (live.runtimeIdentity !== mandate.implement.runtimeIdentity || live.serviceDigest !== mandate.implement.serviceDigest) {
+        return '宿主身份、模型或服务配置已变化。'
+      }
+    }
     if (inspected.effectiveConfigDigest !== mandate.implement.effectiveConfigDigest) {
       return `实现 Bot（${mandate.implement.assistantName}）生效配置、权限上限或目录范围已变化。`
     }

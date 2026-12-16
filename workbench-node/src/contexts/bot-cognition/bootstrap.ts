@@ -144,7 +144,8 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     try { return deps.mandates().getMandate(id).cycle as unknown as import('../../store.js').ModelRow } catch { return null }
   })
   const botMatters: ChannelMatterRuntime = new ChannelMatterRuntime({
-    directory: botDirectoryRepo, admin: botsAdmin, workbench: deps.workbench, findDelivery,
+    dataDir: deps.store.directory,
+    directory: botDirectoryRepo, admin: botsAdmin, workbench: deps.workbench, maps: deps.specGovernance, verifiers: deps.verifiers, findDelivery,
     listCoordinators: deps.listCoordinators, teamDetail: deps.teamDetail,
     listDeliveries: deps.listDeliveryRows, rounds: () => botRoundsInstance!, delegation: () => delegationRef!,
     recoveryStatus: id => {
@@ -243,7 +244,11 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     canReviewMatterTree: (task, paths, cleanup) => botMatters.canReviewTree(task, paths, cleanup),
     matchingDelivery: (goal, projectId) => botMatters.matchingDelivery(goal, projectId),
     canWriteMatter: (...args) => botMatters.canWrite(...args),
-    stageWriteback: (task,paths,records) => botMatters.service.stageWriteback(task,paths,records),
+    onWriteback: id => botMatters.queueProgress(id),
+    onCandidateValidation: (task, result) => botMatters.inputs.record(task, result),
+    verificationInputs: task => botMatters.inputs.verification(task),
+    verifyMatterInputs: (task, writingBack) => botMatters.inputs.verify(task, writingBack),
+    stageWriteback: (task,paths,records,validation) => botMatters.service.stageWriteback(task,paths,records,validation),
     matterGrants: task => botMatters.service.require(task.matterId!).scopes.filter(s =>
       s.assistantId===task.calleeAssistantId && s.projectId===task.targetProjectId),
     matterChecks: id => botMatters.service.require(id).checks.map(c => c.expected),

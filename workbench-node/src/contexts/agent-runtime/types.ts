@@ -82,6 +82,7 @@ export interface AgentRuntimeStatus {
   readonly thinkingLevel: string | null
   readonly contextWindow?: number | null
   readonly credentialsReady?: boolean | null
+  readonly controlledToolsReady?: boolean
   readonly sandboxReady?: boolean
   readonly sandboxMessage?: string | null
   readonly hostCommandsSupported?: boolean
@@ -148,6 +149,7 @@ export interface NormalizedModelListResult {
 
 export type AgentModelRole = 'chat' | 'delivery' | 'triage' | 'review' | 'pilot' | 'setup'
 export type AgentCanonicalTool =
+  | 'home_workspace'
   | 'list_files'
   | 'read'
   | 'search'
@@ -157,6 +159,7 @@ export type AgentCanonicalTool =
   | 'search_memory_and_history'
   | 'read_project_wiki'
   | 'read_skill'
+  | 'git_status' | 'git_diff' | 'git_commit'
 export type AgentToolHintMode =
   | 'delivery_readonly'
   | 'delivery_writable'
@@ -197,8 +200,17 @@ export interface AgentTurnConfiguration {
 export type MemoryAnalysisPurpose = 'memory-distill' | 'memory-tidy'
 
 export interface AgentTurnRequest {
+  /** Absolute deadline already charged to this read-only Bot delegation. */
+  readonly explorationDeadline?: number
+  /** Explicitly bound, unattended continuation of a channel matter. */
+  readonly automatedMatter?: boolean
+  readonly collaboration?: {
+    matterId: string
+    role: 'coordinator' | 'member' | 'expert' | 'summary'
+    tools: readonly string[]
+  }
   /** Explicit opt-in for runtimes restricted to user-directed Bot work. */
-  readonly purpose?: 'bot-round' | 'assistant-preview' | 'bot-setup-guide' | MemoryAnalysisPurpose
+  readonly purpose?: 'delivery' | 'mandate' | 'bot-round' | 'assistant-preview' | 'bot-setup-guide' | MemoryAnalysisPurpose
   readonly dataDir: string
   readonly runId: string
   readonly privateCwd: string
@@ -269,7 +281,65 @@ export interface AgentTrackedSteer {
   readonly createdAt: string
 }
 
+export interface ChannelCollaborationCapabilities {
+  readonly coordinate: boolean
+  readonly delegate: boolean
+  readonly receiveDelegation: boolean
+  readonly receiveSummary: boolean
+  readonly reportMatter: boolean
+  readonly managedWorkspaceWrite: boolean
+}
+
+export const channelCollaboration: ChannelCollaborationCapabilities = Object.freeze({
+  coordinate: true, delegate: true, receiveDelegation: true, receiveSummary: true,
+  reportMatter: true, managedWorkspaceWrite: true,
+})
+
+export interface AutomationCapabilities {
+  readonly readOnly: boolean
+  readonly controlledVerify: boolean
+  readonly candidateWrite: boolean
+  readonly isolatedExecution: boolean
+}
+
+/** Supplied only to trusted adapters implementing the complete child lifecycle.
+ * A lease never exposes parent prompts, workspace handles, or another lease. */
+export interface NativeExploration {
+  explore(input: {
+    id: string
+    depth: number
+    purpose: 'code-exploration'
+    model: { provider: string; id: string }
+    run: (grant: {
+      signal: AbortSignal
+      read: (name: 'read' | 'list_files', args: Record<string, unknown>) => ReturnType<NonNullable<EditServerHandle['invoke']>>
+      usage: (cumulativeTokens: number) => void
+    }) => Promise<string>
+    cancel: () => Promise<void>
+    /** Must verify the entire child process tree exited, not just receipt of a cancel request. */
+    waitForExit: () => Promise<boolean>
+  }): Promise<string>
+}
+
+export interface NativeSubagentCapabilities {
+  readonly observe: boolean
+  readonly cancel: boolean
+  readonly readOnly: boolean
+}
+
+// These are adapter features, not authorization, readiness, or an automatic host choice.
+export const controlledAutomation: AutomationCapabilities = Object.freeze({
+  readOnly: true, controlledVerify: true, candidateWrite: true, isolatedExecution: true,
+})
+export const noNativeSubagent: NativeSubagentCapabilities = Object.freeze({
+  observe: false, cancel: false, readOnly: false,
+})
+
 export interface AgentExecutionPort {
+  readonly automatedSandboxMode?: AgentSandboxMode
+  readonly automation?: AutomationCapabilities
+  readonly nativeSubagent?: NativeSubagentCapabilities
+  readonly channelCollaboration?: ChannelCollaborationCapabilities
   readonly hostId: AgentHostKind
   /** Project writes use EditServer receipts, including generated files. */
   readonly tracksWorkspaceWrites?: boolean
@@ -282,7 +352,9 @@ export interface AgentExecutionPort {
   readonly setupToolsGuideOnly?: boolean
   /** Scope automatic recall and history tools to this conversation. */
   readonly conversationHistoryOnly?: boolean
+  channelServiceTag?(dataDir: string): string
   validateTarget?(dataDir: string, model: AgentTurnRequest['model']): void
+  readonly supportsWorkspaceFiles?: boolean
   readonly supportsHomeWorkspace?: boolean
   readonly supportsUserImages?: boolean
   readonly supportsMidTurnSteer?: boolean
@@ -300,7 +372,7 @@ export interface AgentExecutionPort {
   steerActiveRun?(runId: string, input: AgentSteerInput): Promise<AgentSteerResult>
   drainUnconsumedSteers?(runId: string): AgentTrackedSteer[]
   prepareSession(input: SessionPrepareInput): PreparedSessionHandle
-  runTurn(request: AgentTurnRequest): Promise<AgentTurnResult>
+  runTurn(request: AgentTurnRequest, exploration?: NativeExploration): Promise<AgentTurnResult>
 }
 
 const ACTIVE_HOSTS: ReadonlySet<string> = new Set<AgentHostKind>(['pi', 'dsh', 'mcode', 'opencode'])

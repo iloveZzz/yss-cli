@@ -1,4 +1,4 @@
-import { startEditServer } from '../../../agent-runtime/index.js'
+import { getDefaultAgentRuntimeRegistry, startEditServer } from '../../../agent-runtime/index.js'
 import {
   inspectCandidateAudit,
   type DeliveryCandidate,
@@ -27,6 +27,7 @@ import {
   type DeliverySkillDescriptor,
 } from '../delivery/delivery-helpers.js'
 import {
+  assertMandateAuthority,
   assertCapabilitiesReady,
   getMandateRecord,
   evaluateVerifierOutcome,
@@ -113,19 +114,27 @@ export async function runMandateSubTurn(
     : null
 
   const checkWriter = async () => {
+    if (mandate.coordinatorId) await ctx.deps.recheckCoordinator?.(mandate)
     const window = await ctx.delivery.verifySpecUnchanged(mandate.deliveryId, mandate)
     const current = ctx.delivery.inspectAssistantConfig(mandate.implement.assistantId, mandate.implement.projectId,
       mandate.implement.writePaths, true)
     if (current.effectiveConfigDigest !== mandate.implement.effectiveConfigDigest) throw new Error('助手配置或授权已变动。')
+    assertMandateAuthority(ctx, mandate)
     const latest = getMandateRecord(ctx, mandate.id).mandate
     if (controller.signal.aborted || latest.status !== 'running' || latest.revisionNo !== mandate.revisionNo) {
       throw new Error('原委托已暂停、撤权或更换修订。')
     }
     return window
   }
+  const host = mandate.implement.runtimeHost ?? 'dsh'
+  const controlled = !!getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly
   const editServer = await startEditServer({
-    root: candidateDir,
+    root: candidateDir, host, controlledHost: 'mandate', textToolErrorCodes: controlled, skipUnchangedWrites: controlled,
     readOnly: false,
+    verifyToolAccess: controlled ? async name => {
+      controller.signal.throwIfAborted()
+      if (name !== 'edit' && name !== 'write' && name !== 'run_verifier') await checkWriter()
+    } : undefined,
     beforeWrite: async change => {
       const verify = () => checkWriter().catch(error => {
         triggerSuspendNow('team_goal_drifted', error instanceof Error ? error.message : '无法核实团队步骤。')
@@ -229,6 +238,7 @@ export async function runMandateSubTurn(
       let cred: StoredVerifierCredential
       try {
         cred = await ctx.verifiers.runVerifier({
+          upstream: ctx.deps.readUpstream?.(mandate),
           store: ctx.store,
           projectId: mandate.implement.projectId,
           mainCheckoutRoot: mandate.implement.checkout.rootPath,
@@ -292,7 +302,7 @@ export async function runMandateSubTurn(
   let observedHostCompacted = false
   let subResult: SubTurnExecutionResult = { sessionId: cycle.sessionId, text: '', stopReason: 'end_turn' }
   try {
-    editServer.arm()
+    if (!controlled) editServer.arm()
     subResult = await ctx.subTurnExecutor({
       mandate,
       cycle,
@@ -303,6 +313,11 @@ export async function runMandateSubTurn(
       sessionsDir,
       sessionId: cycle.sessionId,
       signal: subTurnAbort.signal,
+      verifyRecipient: () => {
+        subTurnAbort.signal.throwIfAborted()
+        assertMandateAuthority(ctx, mandate)
+        if (getMandateRecord(ctx, mandate.id).mandate.status !== 'running') throw new Error('原委托已停写。')
+      },
       onHostCompacted: () => {
         observedHostCompacted = true
       },

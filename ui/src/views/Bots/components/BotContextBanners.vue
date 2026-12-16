@@ -73,10 +73,10 @@ const draftingHandoff = computed(() => Boolean(props.handoffBusy) || props.view.
 <template>
   <div v-if="limitedKey" class="mx-4 mt-1 flex flex-wrap items-center gap-2 text-xs">
     <Button variant="outline" size="sm" class="h-6 text-xs" :aria-expanded="showLimits" @click="showLimits ? acknowledgeLimits() : showLimits = true">
-      <ShieldAlert :size="13" /> {{ runtime && agentHostLabels[runtime.host] }} · 受限续聊
+      <ShieldAlert :size="13" /> {{ runtime && agentHostLabels[runtime.host] }} · 上下文恢复范围
     </Button>
     <template v-if="showLimits">
-      <p role="status" class="min-w-40 flex-1">{{ runtime?.host === 'opencode' ? '每轮仅从工作台获准的记录恢复上下文，历史原图不会重发。' : '宿主可能自行整理历史，工作台无法核实完整范围。' }}可以继续问答。执行前会核对原决定，缺失时先补问。交接可用事实预填。</p>
+      <p role="status" class="min-w-40 flex-1">{{ runtime?.host === 'opencode' ? '每轮仅从工作台获准的记录恢复上下文，历史原图不会重发。' : '宿主可能自行整理历史，工作台无法核实完整范围。' }}文件权限见本轮消息头。执行前会核对原决定，缺失时先补问。交接可用事实预填。</p>
       <Button size="sm" variant="ghost" @click="acknowledgeLimits">知道了</Button>
     </template>
   </div>

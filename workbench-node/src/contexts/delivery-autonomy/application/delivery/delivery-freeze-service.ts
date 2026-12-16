@@ -46,7 +46,6 @@ import {
   verifySpecSourceUnchanged,
   type DeliveryRuntimeContext,
 } from './delivery-helpers.js'
-
 async function confirmFrozenScope(
   ctx: DeliveryRuntimeContext, task: StoredDeliveryTask, candidate: DeliveryCandidate,
   audit: CandidateAuditResult, snapshot: StoredFrozenSnapshot,
@@ -75,7 +74,18 @@ async function confirmFrozenScope(
   snapshot.itemIds = window?.items ?? currentScope(task).items.map(row => row.id)
   Object.assign(snapshot, deliveryInputs(ctx.store, task, mandate ?? undefined))
   if (mandate && automatic) {
+    snapshot.upstreamSnapshots = mandate.upstreamSnapshots
+    const expected = mandate.upstreamSnapshots?.length ? sha256(JSON.stringify(mandate.upstreamSnapshots)) : undefined
+    if (automatic.nativeCredentials.some(v => v.credential.upstreamDigest !== expected)) {
+      throw new WorkbenchError('CONFLICT', '原生凭证并未验证本次采用的上游文件组合。', 409)
+    }
     const runs = automatic.nativeCredentials.map(row => row.credential)
+    const selected = new Set(snapshot.itemIds)
+    snapshot.proofVersion = 1
+    snapshot.verifierRuns = runs.map(run => ({
+      id: run.id, verifierId: run.verifierId, logDigest: run.logBlobSha256,
+      covered: (run.measurements ?? []).filter(row => row.specDigest === task.source.version && selected.has(row.item)),
+    }))
     const locked = mandate.verifiers.required
     if (!locked.length || runs.length !== locked.length || locked.some(v => !runs.some(run =>
       run.verifierId === v.id && run.verifierConfigDigest === v.configDigest && !run.filterTarget &&
@@ -89,7 +99,6 @@ async function confirmFrozenScope(
   }
   snapshot.version.digest = frozenDigest(snapshot)
 }
-
 /**
  * Auto-freeze candidate changes from a passing Mandate cycle and attach native Scoped Verifier credentials
  * directly into the delivery task's acceptance evidence model (FR-04.1, FR-09.2).
@@ -111,12 +120,10 @@ export async function commitMandateFreeze(
   const scope = currentScope(task)
   await verifySpecSourceUnchanged(ctx, task)
   await verifyPinnedCheckout(scope.implement.checkout)
-
   const candidate = ctx.deliveryRepo.find(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
   if (!candidate || !existsSync(candidate.worktree)) {
     throw new WorkbenchError('CONFLICT', '候选工作区不存在，无法自动冻结。', 409)
   }
-
   const audit = await inspectCandidateAudit(candidate, {
     includePatch: true,
     expectedArtifactPaths: params.expectedArtifactPaths,
@@ -141,7 +148,6 @@ export async function commitMandateFreeze(
   if (outOfScope.length > 0) {
     throw new WorkbenchError('CONFLICT', `冻结核查未通过：包含 Mandate 白名单外改动（${outOfScope.slice(0, 6).join(', ')}）。`, 409)
   }
-
   const now = new Date().toISOString()
   const frozenId = newId()
   const fullFiles = diff.allFiles ?? diff.files
@@ -187,14 +193,12 @@ export async function commitMandateFreeze(
     patchByteLength: lossless.patchByteLength,
     diffText: diff.diff,
   }
-
   const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = [
     { kind: DELIVERY_FROZEN_KIND, id: frozenId, payload: snapshot as ModelRow },
   ]
   const blobs: Array<{ sha256: string, bytes: Uint8Array }> = [...lossless.blobs]
   const evidenceIds: string[] = []
 
-  const runs = []
   await confirmFrozenScope(ctx, task, candidate, audit, snapshot, params)
   const selected = new Set(snapshot.itemIds)
   for (const { credential: run, logText } of params.nativeCredentials) {
@@ -204,7 +208,6 @@ export async function commitMandateFreeze(
       throw new WorkbenchError('CONFLICT', '原生验证凭证与本次委托或实际受测候选不一致，须重新验证。', 409)
     }
     const covered = (run.measurements ?? []).filter(row => row.specDigest === task.source.version && selected.has(row.item))
-    runs.push({ id: run.id, verifierId: run.verifierId, logDigest: run.logBlobSha256, covered })
     // Keep the full native log by reference. Each evidence basis contains only its own observed check.
     for (const row of covered) {
       if (run.logTruncated || sha256(logText) !== run.logBlobSha256) continue
@@ -228,7 +231,6 @@ export async function commitMandateFreeze(
       evidenceIds.push(evidenceId)
     }
   }
-  snapshot.verifierRuns = runs
 
   if (!params.stillRunning()) throw new WorkbenchError('CONFLICT', '委托已暂停或撤权，禁止冻结。', 409)
   assertDeliveryTaskVersion(ctx, task)

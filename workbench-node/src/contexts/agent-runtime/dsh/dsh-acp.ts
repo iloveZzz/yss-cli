@@ -1,3 +1,4 @@
+import { hostProcess } from '../shared/host-process.js'
 import { acpCompactionStatus } from '../shared/compaction.js'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -643,7 +644,7 @@ function canonicalDataDir(dataDir: string): string {
   }
 }
 
-function buildProbeCacheKey(rawDataDir: string): {
+export function buildProbeCacheKey(rawDataDir: string): {
   dataDir: string
   key: string
   profileDir: string
@@ -750,18 +751,8 @@ function parseModelOption(raw: unknown): DshModelSpec | null {
 interface AcpConnection {
   sendRpc: (method: string, params: Record<string, unknown>, timeoutMs: number) => Promise<Record<string, unknown>>
   waitAccountModels: (sessionId: string, initialConfig: unknown, needAccount: boolean, timeoutMs: number) => Promise<ReturnType<typeof parseDshConfigOptions>>
-  close: () => Promise<boolean>
+  close: () => Promise<void>
   stderrTail: () => string
-}
-
-function isProcessGroupAlive(pgid: number): boolean {
-  if (!Number.isInteger(pgid) || pgid <= 0) return false
-  try {
-    process.kill(-pgid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
-  }
 }
 
 function spawnDshAcpProcess(options: {
@@ -814,22 +805,7 @@ function spawnDshAcpProcess(options: {
     options.onProcessSpawned?.({ pid: child.pid, pgid: child.pid })
   }
 
-  const killProcessTree = (sig: NodeJS.Signals) => {
-    if (child.exitCode !== null) return
-    if (process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0) {
-      try {
-        process.kill(-child.pid, sig)
-        return
-      } catch {
-        // Fallback to direct child signal if process group already exited.
-      }
-    }
-    try {
-      child.kill(sig)
-    } catch {
-      // Child already exited.
-    }
-  }
+  const group = hostProcess(child, 'DeepSeek Harness')
 
   let nextId = 1
   let stdoutBuf = ''
@@ -846,16 +822,13 @@ function spawnDshAcpProcess(options: {
   child.stderr?.on('data', (chunk: Buffer) => stderrRing.append(chunk))
   child.on('error', (err) => rejectAll(err))
   child.on('exit', (code, sig) => {
-    const pgid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : -1
-    const groupDead = process.platform === 'win32' || pgid <= 0 || !isProcessGroupAlive(pgid)
-    options.onProcessExited?.(groupDead)
     const tail = stderrRing.snapshot()
     const reason = `DSH ACP 进程已退出（code=${code ?? 'null'}, signal=${sig ?? 'none'}）${tail ? `\n${tail}` : ''}`
     rejectAll(new WorkbenchError('IO', reason, 503))
   })
 
   const onAbort = () => {
-    killProcessTree('SIGTERM')
+    group.terminate()
     rejectAll(new WorkbenchError('CANCELED', 'DeepSeek Harness 任务已取消。', 409))
   }
   options.signal?.addEventListener('abort', onAbort, { once: true })
@@ -1000,35 +973,15 @@ function spawnDshAcpProcess(options: {
     return parsed
   }
 
-  const close = async (): Promise<boolean> => {
+  const close = async (): Promise<void> => {
     options.signal?.removeEventListener('abort', onAbort)
-    const pgid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : -1
-    if (child.exitCode === null) {
-      killProcessTree('SIGTERM')
-      await new Promise<void>((done) => {
-        const timer = setTimeout(() => {
-          killProcessTree('SIGKILL')
-          done()
-        }, 1200)
-        child.once('exit', () => {
-          clearTimeout(timer)
-          done()
-        })
-      })
+    try {
+      await group.close()
+    } catch (error) {
+      options.onProcessExited?.(false)
+      throw error
     }
-    if (process.platform === 'win32' || pgid <= 0) {
-      return child.exitCode !== null
-    }
-    if (isProcessGroupAlive(pgid)) {
-      killProcessTree('SIGKILL')
-      const deadline = Date.now() + 800
-      while (Date.now() < deadline && isProcessGroupAlive(pgid)) {
-        await new Promise(r => setTimeout(r, 60))
-      }
-    }
-    const dead = !isProcessGroupAlive(pgid)
-    if (dead) options.onProcessExited?.(true)
-    return dead
+    options.onProcessExited?.(true)
   }
 
   return { sendRpc, waitAccountModels, close, stderrTail: () => stderrRing.snapshot() }
@@ -1183,8 +1136,7 @@ async function runFreshProbe(dataDir: string, signal?: AbortSignal): Promise<Dsh
     const msg = error instanceof Error ? error.message : String(error)
     return unavailableProbe('acp', msg, unknownPlugins, autoDisabledUnknown, isolationWarning, version)
   } finally {
-    await conn.close()
-    rmSync(probeRoot, { recursive: true, force: true })
+    try { await conn.close() } finally { rmSync(probeRoot, { recursive: true, force: true }) }
   }
 }
 
@@ -1338,13 +1290,14 @@ function toolOperationFromTitle(title: string): string {
     clean === 'read'
     || clean === 'edit'
     || clean === 'write'
-    || clean === 'ask_bot_question'
-    || clean === 'ask_structured_input'
+    || clean === 'ask_bot_question' || clean === 'ask_structured_input'
     || clean === 'inspect_bot_setup'
     || clean === 'propose_bot_setup'
     || clean === 'update_plan'
     || clean === 'search_memory_and_history'
+    || clean === 'home_workspace'
     || clean === 'read_project_wiki'
+    || clean === 'git_status' || clean === 'git_diff' || clean === 'git_commit'
     || clean === 'read_skill'
     || clean === 'read_word_document'
     || clean === 'write_word_document'
@@ -1684,8 +1637,7 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
     const msg = error instanceof Error ? error.message : String(error)
     throw new WorkbenchError('IO', tail && !msg.includes(tail) ? `${msg}\nDSH stderr:\n${tail}` : msg, 503)
   } finally {
-    await conn.close()
-    rmSync(runRoot, { recursive: true, force: true })
+    try { await conn.close() } finally { rmSync(runRoot, { recursive: true, force: true }) }
   }
 }
 

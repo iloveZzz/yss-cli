@@ -12,6 +12,7 @@ import { BOT_OPTIONS_KIND, BOT_DELEGATION_TASK_KIND, type DelegationLedger, type
 
 import { WorktreePlanner, type Plan } from './worktree-planner.js'
 import { WorktreeValidation, type ManualResult } from './worktree-validation.js'
+import { frozenCandidate } from './worktree-snapshots.js'
 import { WorktreeRecords, digest, now, message, TREE, WRITE, REVISION, type CandidateRevision,
   type ManagedWorktree as Tree, type WritebackReceipt as Receipt, type Target as Snapshot } from './worktree-records.js'
 import { background } from './worktree-pool.js'
@@ -31,6 +32,8 @@ export class DelegationWorktrees {
       independent:t=>this.assertIndependent(t),scope:(...args)=>this.scope(...args)})
     this.validation=new WorktreeValidation(state,this.records)
   }
+  verifyHome(...args:Parameters<WorktreeValidation['verifyHome']>) { return this.validation.verifyHome(...args) }
+  closeHome() { this.validation.closeHome() }
   pinDependencies(task:Task,existing?:Record<string,string>) { return this.planner.pin(task,existing) }
   private migrate(tree:Tree) {
     if (tree.removed || tree.revision || tree.unconfirmed || tree.review || !tree.version) return
@@ -451,13 +454,13 @@ export class DelegationWorktrees {
     return {version:row.version,changes}
   }
 
-  async preview(ids:string[],materialize=false,signal?:AbortSignal,force=false,refs?:Record<string,string>) {
-    const key=digest([[...ids].sort(),refs])
+  async preview(ids:string[],materialize=false,signal?:AbortSignal,force=false,refs?:Record<string,string>,extraChecks:string[]=[]) {
+    const key=digest([[...ids].sort(),refs,extraChecks])
     signal?.throwIfAborted()
     let entry=this.previews.get(key)
     if (!entry || entry.controller.signal.aborted) {
       const controller=new AbortController()
-      entry={controller,request:this.planner.build(ids,controller.signal),consumers:0}
+      entry={controller,request:this.planner.build(ids,controller.signal,extraChecks),consumers:0}
       this.previews.set(key,entry)
     }
     entry.consumers++
@@ -481,7 +484,7 @@ export class DelegationWorktrees {
     if (materialize) {
       trial=await this.validation.create(plan,ids,force,signal)
       try {
-        if ((await this.planner.build(ids,signal)).digest!==plan.digest) git.refuse('准备期间目标变化，原验证已失效。')
+        if ((await this.planner.build(ids,signal,extraChecks)).digest!==plan.digest) git.refuse('准备期间目标变化，原验证已失效。')
       } catch (error) {
         await this.validation.release(trial.id).catch(()=>{})
         throw error
@@ -502,11 +505,35 @@ export class DelegationWorktrees {
     const ids=row.ids.map(k=>this.tree(k)!.taskId)
     return {ids,...await this.preview(ids,false,signal)}
   }
-  async verify(ids:string[],fingerprint:string,evidence:ManualResult[],signal?:AbortSignal) {
-    const build=()=>this.planner.build(ids,signal)
+  frozen(id: string, key: string, upstreamSnapshotIds: string[]) {
+    return frozenCandidate(this.state,this.records,this.ledger.requireTask(id),key,upstreamSnapshotIds)
+  }
+  async verify(ids:string[],fingerprint:string,evidence:ManualResult[],signal?:AbortSignal,extraChecks:string[]=[]) {
+    const build=async () => {
+      for (const id of ids) {
+        const task = this.ledger.requireTask(id)
+        if (task.matterId) await this.state.ports?.verifyMatterInputs?.(task,false)
+      }
+      return this.planner.build(ids,signal,extraChecks)
+    }
     const plan=await build()
     if (plan.digest!==fingerprint) return git.refuse('预览已失效，请重新选择和检查。')
-    return this.validation.run(plan,evidence,build,signal)
+    const result = await this.validation.run(plan,evidence,build,signal,extraChecks.length === 0)
+    const checks = result.results.filter(r => r.kind !== 'basic').map(r => ({
+      id: r.id, at: r.at, source: r.source, evidence: r.evidence, status: r.status,
+      config: plan.checks.find(c => c.id === r.id)?.config,
+    }))
+    // The validation record is informational. Only consume() can authorize the exact writeback.
+    for (const id of ids) {
+      const task = this.ledger.requireTask(id)
+      if (!task.matterId) continue
+      this.state.ports?.onCandidateValidation?.(task, {
+        digest: plan.digest, checks, failed: checks.some(r => r.status === 'failed'),
+        verified: result.verified && plan.checks.some(c => c.kind === 'automatic') && checks.length === plan.checks.length &&
+          checks.every(r => r.status === 'passed' && !!r.evidence),
+      })
+    }
+    return { results:result.results, token:result.token }
   }
   async apply(ids:string[],token:string,expected?:string) {
     const key=digest([[...ids].sort(),expected])
@@ -548,6 +575,10 @@ export class DelegationWorktrees {
       const trees=plan.sources.filter(s=>s.selected).map(v=>v.tree)
       const paths=plan.actual.map(c=>c.path)
       await background('guard',[trees[0].binding,target.path,plan.target.head,paths])
+      for (const source of plan.sources) {
+        const task = this.ledger.requireTask(source.tree.taskId)
+        if (task.matterId) await this.state.ports.verifyMatterInputs?.(task, true)
+      }
       this.planner.assertCurrent(plan.sources,plan.target)
       const results=this.validation.consume(plan,token)
       const receipt:Receipt={id:token,ids:plan.snapshot.selected,target:target.projectId,head:plan.target.head,
@@ -573,6 +604,40 @@ export class DelegationWorktrees {
       this.writing.delete(token)
       return await this.reconcile(ids[0],token)
     } finally { this.writing.delete(token);claim.release() }
+  }
+
+  // Recheck the receipt in the original checkout. Never treat an unchanged HEAD
+  // alone (or a successful manual checkbox) as proof of a managed change.
+  async writtenHead(id: string, attempt: number, fingerprint: string): Promise<string | null> {
+    const { tree, task, target } = await this.context(id)
+    if (task.id !== id || task.attemptCount !== attempt || !tree.last || tree.pending || tree.unconfirmed ||
+        task.worktreeResult !== 'written' || !task.matterId || !target.head) return null
+    const row = this.receipt(tree.last)
+    if (row?.digest !== fingerprint || row.head !== target.head || row.target !== target.projectId ||
+        row.status !== 'written' || !row.ids.includes(tree.id) || !row.changes.length || !row.results?.length) return null
+    const snapshot = this.records.snapshot(fingerprint)
+    if (!snapshot || !snapshot.checks.some(c => c.kind === 'automatic') ||
+        row.results.length !== snapshot.checks.length + 1) return null
+    this.scope(task, target, row.changes.map(c => c.path), false)
+    const files = await background('inspectFiles', [tree.binding, target.path, row.head, row.changes])
+    if (files.some(f => f.status !== 'applied') || digest(this.tree(tree.id)) !== digest(tree)) return null
+    const verifiers = this.state.ports?.verifiers
+    const live = verifiers?.listProjectVerifiers(target.projectId).items
+    for (const result of row.results) {
+      if (result.status !== 'passed' || result.digest !== fingerprint) return null
+      if (result.kind === 'basic') continue
+      const check = snapshot.checks.find(c => c.id === result.id && c.kind === result.kind)
+      if (!check || !result.evidence) return null
+      if (result.kind === 'manual') {
+        this.state.store.readArtifactBlob(result.evidence)
+      } else {
+        const proof = verifiers?.getCredential(result.evidence).credential
+        if (!proof || proof.upstreamDigest !== snapshot.upstreamDigest || proof.projectId !== row.target || proof.status !== 'passed' ||
+            'verifier:' + proof.verifierId !== check.id || proof.verifierConfigDigest !== check.config ||
+            !live?.some(v => v.id === proof.verifierId && v.enabled && v.configDigest === check.config)) return null
+      }
+    }
+    return row.head
   }
 
   async reconcile(id:string,token:string) {
@@ -606,7 +671,13 @@ export class DelegationWorktrees {
           delete t.pending
           t.last=token
           t.appliedDependencies=this.records.snapshot(row.digest)?.bindings[t.id]
-          this.state.ports?.stageWriteback?.(this.ledger.requireTask(t.taskId),updated.map(c=>c.path),records)
+          const checks = (row.results ?? []).filter(check => check.kind !== 'basic' && check.status === 'passed' &&
+            check.digest === row.digest && check.evidence).map(check => ({
+            id: check.id, at: check.at, source: check.source, evidence: check.evidence!,
+          }))
+          this.state.ports?.stageWriteback?.(this.ledger.requireTask(t.taskId),updated.map(c=>c.path),records, {
+            digest: row.digest, verified: !!row.results?.some(r => r.kind === 'automatic') && checks.length === row.checks.length, checks,
+          })
           t.note='已写回 · 未暂存、未提交 · '+row.at
           for (const task of this.group(t.id)) {
             if (task.worktreeReviewVersion!==undefined) continue
@@ -619,6 +690,10 @@ export class DelegationWorktrees {
       }
       this.state.store.commitEffects({records})
       this.state.ports?.onChanged?.()
+      if (complete) for (const t of members) {
+        const matterId = this.ledger.getTask(t.taskId)?.matterId
+        if (matterId && row.ids.includes(t.id)) this.state.ports?.onWriteback?.(matterId)
+      }
     }
     return {id:row.id,status:row.status,outcomes:row.outcomes,at:row.at,resumedBy:row.resumedBy,files:row.files,
       recoverable:row.status==='partial' && !row.resumedBy && !!row.files?.every(f=>['applied','missing'].includes(f.status))}

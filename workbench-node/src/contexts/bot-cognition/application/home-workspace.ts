@@ -1,6 +1,12 @@
 import { discoverAssistantSkillsWithContent } from './admin/skill-discovery-service.js'
+import { lstatSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { z } from 'zod'
-import { startEditServer } from '../../agent-runtime/index.js'
+import { maxPermissionForBotProfile } from '../../../protocol/contracts/bot-profiles.js'
+import { asObject } from './local-bot-prompt.js'
+import { attachSiblings, folderIdentity, mountedRoots, overlapsProtectedRoot, projectChoice, resolveChoice, siblingAt, siblingCandidates,
+  type WorkspaceMap, type WorkspaceChoice, type WorkspaceMember, type ScopeAccess } from './related-folders.js'
+import { startEditServer, type DshFileWriteEvent } from '../../agent-runtime/index.js'
 import { computeBotFolderScope, parseBotAssistantOptions } from './admin/local-bots-admin.js'
 import { homeCommandAvailable, pinProjectCheckout, runHomeCommand } from '../../execution-sandbox/index.js'
 import { syncConventionalProjectSpecs, type BotHomeMap, type BotHomeMember, type SpecGovernanceRepository, type SpecReadModel, type Workbench } from '../../spec-governance/index.js'
@@ -9,7 +15,7 @@ import { identifier, sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow } from '../../../store.js'
 import { BotHomeWorkspaceRepository } from '../infrastructure/home-workspace-repository.js'
 
-type Choice = BotHomeMember['choices'][number]
+type Choice = WorkspaceChoice
 type Ask = (input: { prompt: string, reason: string, options: string[] }, signal: AbortSignal) => Promise<string>
 type Claim = (root: string, title: string) => Promise<{ release: () => void }> | { release: () => void }
 
@@ -30,7 +36,14 @@ const argsSchema = z.object({
 type RoundOptions = {
   conversation: ModelRow
   assistantId: string
-  maps: BotHomeMap[]
+  maps: WorkspaceMap[]
+  access?: ScopeAccess
+  fileOnly?: boolean
+  accessMode: import('../../../protocol/contracts/bot-access.js').BotPermission
+  allowFact: (root:string,path:string)=>boolean
+  approveFact: (event:{path:string;action:'write'|'edit';preview?:()=>string|undefined},signal:AbortSignal)=>Promise<void>
+  checkWrite: (key: string, digest: string | null, root:string, path:string) => void
+  fileWritten: (key: string, event: DshFileWriteEvent, evidence: ModelRow, verify: () => Promise<void>) => void
   sandboxMode?: 'off' | 'required'
   ask: Ask
   claim?: Claim
@@ -86,33 +99,115 @@ export class BotHomeService {
     return this.repository.restored(this.restoreId(map, member, choice))
   }
 
-  preview(conversation: ModelRow, maps: BotHomeMap[]) {
-    const snapshot = this.repository.selection(String(conversation.id))
+  private ceiling(id: string) {
+    const options = parseBotAssistantOptions(this.repository.assistantOptions(id))
+    const profile = String(asObject(this.repository.assistant(id)?.settings).profile ?? 'custom')
+    return limitBotPermission(options.permission, maxPermissionForBotProfile(profile))
+  }
+
+  async folderSettings(id: string, pid: string, access: ScopeAccess) {
+    const anchor = String(this.workbench.project(pid).rootPath)
+    const options = parseBotAssistantOptions(this.repository.assistantOptions(id))
+    // Show the proposed related mode even when the saved setting currently blocks this project.
+    options.folders = { ...options.folders }
+    delete options.folders[pid]
+    const maps: WorkspaceMap[] = (await this.specGovernance.discoverBotHomeMaps(anchor, undefined))
+      .filter(map => map.members.some(member => member.choices.some(choice => choice.root === anchor)))
+    const existing = mountedRoots(maps)
+    const projects = this.store.rows('projects')
+    const canManage = await access(pid, 'write').then(() => true, () => false)
+    const permission = canManage ? this.ceiling(id) : 'readOnly'
+    const candidates = await Promise.all(siblingCandidates(anchor).map(async ({ id, name, root }) => {
+      const choice = projectChoice(root, projects)
+      const scope = await resolveChoice(choice, 'manual', options, access)
+      const linked = existing.has(root)
+      if (!linked && overlapsProtectedRoot(root, this.store.directory, projects, existing))
+        choice.denied = '与受保护的目录重叠'
+      return { id, name, root, linked, reason: choice.denied,
+        scope: scope.mode, permission: choice.viewOnly ? 'readOnly' as const : permission }
+    }))
+    const conversation = { ownerId: id, permission, checkout: { path: anchor, projectId: pid } }
+    return { candidates, canManage, ...await this.preview(conversation, maps, access, false, options) }
+  }
+
+  async workspace(conversation: ModelRow, preferred: string | undefined, access: ScopeAccess, full: boolean) {
+    const checkout = asObject(conversation.checkout)
+    const pid = String(checkout.projectId ?? asObject(conversation.unavailableProject).id ?? '')
     const options = parseBotAssistantOptions(this.repository.assistantOptions(String(conversation.ownerId)))
-    const permission = limitBotPermission(conversation.permission, options.permission)
-    const lastProject = typeof snapshot?.lastProject === 'string' ? snapshot.lastProject : null
-    const lastCheckout = lastProject ? (snapshot?.worktrees as Record<string, string> | undefined)?.[lastProject] ?? null : null
-    const sandboxMode = conversation.sandboxMode === 'required' ? 'required' : 'off'
-    return {
-      lastProject, lastCheckout,
-      homeCount: maps.length,
-      terminal: permission === 'fullAccess' && homeCommandAvailable(sandboxMode),
-      permission,
-      homes: maps.map(map => ({ id: map.id, name: map.name, members: map.members.map(member => ({
-        key: member.key, description: member.description, readOnly: member.readOnly, reason: member.reason,
-        choices: member.choices.map(choice => {
-          const folder = computeBotFolderScope(options, choice.projectId ?? '', choice.root)
-          return { ...choice, restored: this.restored(map, member, choice), scope: folder.reason ? 'blocked' as const : folder.mode }
-        }),
-      })) })),
+    const rule = options.folders[pid]
+    const related = !rule || (!rule.review && rule.mode === 'related')
+    const legacy = full && rule?.mode === 'default' && !rule.review
+    const anchor = typeof checkout.path === 'string' ? checkout.path : ''
+    const maps: WorkspaceMap[] = []
+    if (pid && !conversation.archived && !conversation.handoffSource && !conversation.handoffSummary && (related || legacy)) {
+      await access(pid, 'read')
+      const project = this.store.find('projects', pid)
+      if (!project || project.disposition === 'archived' || (anchor && project.rootPath !== anchor))
+        throw new WorkbenchError('CONCURRENT_CHANGE', '绑定工程目录已变化或已归档，请先核对。', 409)
+      const discovered = await this.discover(conversation, preferred)
+      for (const map of discovered) {
+        if (map.members.some(m => m.choices.some(c => c.root === project.rootPath && c.projectId === pid))) maps.push(map)
+      }
+      if (related && anchor && project.disposition !== 'removed')
+        attachSiblings(maps, anchor, rule?.siblings ?? [], this.store.rows('projects'), this.store.directory)
+    } else if (!pid && full) {
+      // Desktop Pi can also start directly from a selected or pinned Home, without an assistant binding.
+      maps.push(...await this.discover(conversation, preferred))
     }
+    const preview = await this.preview(conversation, maps, access, full, options)
+    return { maps, preview, fileOnly: !full || !!maps[0]?.localOnly }
+  }
+
+  private async preview(conversation: ModelRow, maps: WorkspaceMap[], access: ScopeAccess, full: boolean,
+    options = parseBotAssistantOptions(this.repository.assistantOptions(String(conversation.ownerId)))) {
+    const snapshot = conversation.id ? this.repository.selection(String(conversation.id)) : null
+    const projectId = asObject(conversation.checkout).projectId
+    const boundReadOnly = typeof projectId === 'string' && await access(projectId, 'write').then(() => false, () => true)
+    const permission = boundReadOnly ? 'readOnly' : limitBotPermission(conversation.permission, this.ceiling(String(conversation.ownerId)))
+    const lastProject = typeof snapshot?.lastProject === 'string' ? snapshot.lastProject : null
+    const worktrees = asObject(snapshot?.worktrees)
+    const lastCheckout = lastProject ? worktrees[lastProject] ?? null : null
+    const anchor = asObject(conversation.checkout)
+    const sandboxMode = conversation.sandboxMode === 'required' ? 'required' : 'off'
+    const homes = await Promise.all(maps.map(async map => ({
+      id: map.id, name: map.name, localOnly: !!map.localOnly,
+      members: await Promise.all(map.members.map(async member => {
+        const choices = await Promise.all(member.choices.map(async choice => {
+          const source = choice.root === anchor.path ? 'project' : member.extra ?? 'home'
+          const folder = await resolveChoice(choice, source, options, access)
+          if (boundReadOnly || map.members.some(other => other.readOnly && other.choices.some(c => c.root === choice.root)))
+            choice.viewOnly = true
+          return { root: choice.root, source, active: choice.active, projectId: choice.projectId, disposition: choice.disposition,
+            updatedAt: choice.updatedAt, identity: choice.identity, denied: choice.denied, restored: this.restored(map, member, choice),
+            scope: choice.denied ? 'blocked' as const : folder.mode, directories: Object.keys(folder.directories),
+            permission: choice.viewOnly ? 'readOnly' as const : permission }
+        }))
+        const selected = worktrees[member.key]
+        const multiple = choices.filter(choice => !choice.denied).length > 1
+        return { key: member.key, description: member.description, readOnly: member.readOnly, reason: member.reason,
+          choices: choices.map(choice => ({ ...choice, pending: selected ? choice.root !== selected : multiple })) }
+      })),
+    })))
+    const specQueries = full && maps.some(map => !map.localOnly)
+    const terminal = specQueries && permission === 'fullAccess' && homeCommandAvailable(sandboxMode) &&
+      homes.some(home => home.members.some(member => member.choices.some(choice =>
+        choice.source !== 'manual' && choice.scope === 'default' && choice.permission === 'fullAccess' && !choice.pending)))
+    const scopeVersion = sha256(JSON.stringify([anchor.projectId, options.folders[String(anchor.projectId)], permission,
+      homes, maps.map(m => m.members.map(member => member.fingerprint))]))
+    return { lastProject, lastCheckout, homeCount: maps.length, terminal, specQueries, permission, homes, scopeVersion }
   }
 
   round(options: RoundOptions) {
     const { conversation, maps, emit, ask } = options
+    const bound = asObject(conversation.checkout)
+    const boundId = String(bound.projectId ?? asObject(conversation.unavailableProject).id ?? '')
+    const originalRule = parseBotAssistantOptions(this.repository.assistantOptions(options.assistantId)).folders[boundId]
+    const boundIdentity = bound.path && options.access
+      ? maps.flatMap(map => map.members).flatMap(member => member.choices).find(choice => choice.root === bound.path)?.identity
+        ?? folderIdentity(String(bound.path)) : undefined
     const convId = String(conversation.id)
     const pathSelections = new Map<string, string>()
-    const contextRead = new Set<string>()
+    const contextRead = new Map<string, string>()
     const writesApproved = new Map<string, boolean>()
     const declinedMembers = new Set<string>()
     let selectedMap = maps.length === 1 ? maps[0] : undefined
@@ -132,7 +227,18 @@ export class BotHomeService {
         throw new WorkbenchError('FORBIDDEN', '当前助手会话已不可用。', 403)
       }
       const settings = parseBotAssistantOptions(this.repository.assistantOptions(options.assistantId))
-      return { settings, permission: limitBotPermission(live.permission, settings.permission) }
+      const liveRule = settings.folders[boundId]
+      const boundProject = boundId ? this.store.find('projects', boundId) : null
+      const stillRelated = (!originalRule || originalRule.mode === 'related') && (!liveRule || liveRule.mode === 'related' && !liveRule.review)
+      if ((!stillRelated && JSON.stringify(liveRule) !== JSON.stringify(originalRule)) ||
+          asObject(live.checkout).projectId !== bound.projectId ||
+          (boundIdentity && (folderIdentity(String(bound.path)) !== boundIdentity ||
+            !boundProject || boundProject.rootPath !== bound.path || boundProject.disposition === 'archived' ||
+            (boundProject.disposition === 'removed' && maps.some(map => map.localOnly))))) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '绑定工程或助手目录范围已变化，请重新核对。', 409)
+      }
+      return { settings, permission: limitBotPermission(options.accessMode,
+        limitBotPermission(live.permission, this.ceiling(options.assistantId))) }
     }
 
     const ensureMap = async (signal: AbortSignal) => {
@@ -142,16 +248,17 @@ export class BotHomeService {
         selectedMap = maps[labels.indexOf(chosen)]
       }
       current()
-      if (this.repository.selection(convId)?.homeId !== selectedMap.id) {
+      if (!selectedMap.localOnly && this.repository.selection(convId)?.homeId !== selectedMap.id) {
         this.repository.saveSelection(convId, { homeId: selectedMap.id, root: selectedMap.root })
       }
       return selectedMap
     }
 
-    const specScope = async (map: BotHomeMap, signal: AbortSignal) => {
+    const specScope = async (map: WorkspaceMap, signal: AbortSignal) => {
       const verified = await Promise.all(map.members.flatMap(member => member.choices.map(async choice => {
-        if (!choice.projectId) return null
+        if (member.extra || choice.denied || !choice.projectId) return null
         try {
+          await options.access?.(choice.projectId, 'read')
           await this.specGovernance.verifyBotHomeMember(map, member, choice.root)
           return choice
         } catch { return null }
@@ -173,7 +280,12 @@ export class BotHomeService {
       const signal = AbortSignal.any([connection, options.signal])
       signal.throwIfAborted()
       current()
+      if (options.fileOnly && !['select', 'list', 'read', 'edit', 'write'].includes(args.action))
+        throw new WorkbenchError('FORBIDDEN', '当前入口仅允许文件操作。', 403)
+      if (boundId) await options.access?.(boundId, 'read')
       const map = await ensureMap(signal)
+      if (map.members.some(item => item.key === args.project && item.extra) && ['run', 'stop', 'spec_list', 'spec_request'].includes(args.action))
+        throw new WorkbenchError('FORBIDDEN', '手动关联范围仅支持文件操作。', 403)
       if (args.action === 'spec_list' || args.action === 'spec_request') {
         let refreshError = false
         if (args.action === 'spec_list') {
@@ -235,8 +347,8 @@ export class BotHomeService {
       if (args.action === 'run' && args.background && this.services.has(serviceKey)) {
         throw new WorkbenchError('CONFLICT', '该成员已有运行中的本地服务。', 409)
       }
-      const candidates = member.choices.filter(candidate => candidate.disposition !== 'archived')
-      if (!candidates.length) throw new WorkbenchError('NOT_READY', member.reason ?? '该工程已归档。', 503)
+      const candidates = member.choices.filter(candidate => candidate.disposition !== 'archived' && !candidate.denied)
+      if (!candidates.length) throw new WorkbenchError('NOT_READY', member.reason ?? member.choices[0]?.denied ?? '该工程已归档。', 503)
       const selection = this.repository.selection(convId)
       const selections = selection?.worktrees as Record<string, string> | undefined
       const savedChoice = pathSelections.get(member.key) ?? selections?.[member.key]
@@ -253,21 +365,41 @@ export class BotHomeService {
         choice = candidates.find(item => item.root === chosen)!
       }
       const target = choice
+      if (target.denied) throw new WorkbenchError('FORBIDDEN', target.denied, 403)
+      const identity = target.identity ?? folderIdentity(target.root)
+      const fileKey = (path: string) => member.key + '@' + identity.slice(0, 16) + '/' + path
+      const checkIdentity = () => {
+        if (folderIdentity(target.root) !== identity ||
+            (member.extra === 'manual' && siblingAt(String(bound.path), member.description).id !== member.fingerprint))
+          throw new WorkbenchError('CONCURRENT_CHANGE', '目录已替换，请重新选择。', 409)
+      }
       const scope = () => {
+        checkIdentity()
         const live = this.store.rows('projects').find(project => project.rootPath === target.root)
-        if ((target.projectId !== undefined && target.projectId !== live?.id) || live?.disposition === 'archived' ||
+        if ((target.projectId !== live?.id || (member.extra && live?.disposition === 'removed')) || live?.disposition === 'archived' ||
           live?.disposition === 'removed' && (target.disposition !== 'removed' || target.updatedAt !== live.updatedAt)) {
           throw new WorkbenchError('FORBIDDEN', '工程登记身份已变化或工程已归档。', 403)
         }
         const { settings, permission } = current()
+        if (member.extra === 'manual' && (this.store.find('projects', boundId)?.disposition === 'removed' ||
+            !settings.folders[boundId]?.siblings?.some(item => item.id === member.fingerprint))) {
+          throw new WorkbenchError('FORBIDDEN', '同级文件夹授权已撤销。', 403)
+        }
         const folder = computeBotFolderScope(settings, String(live?.id ?? ''), target.root)
         if (folder.reason || folder.mode === 'blocked') throw new WorkbenchError('FORBIDDEN', folder.reason ?? '该成员已被排除。', 403)
         return { live, folder, permission }
       }
 
-      const authorize = async () => {
+      const authorize = async (writing = false) => {
         signal.throwIfAborted()
-        await this.specGovernance.verifyBotHomeMember(map, member, target.root)
+        if (boundId) await options.access?.(boundId, writing ? 'write' : 'read')
+        await options.access?.(target.projectId, writing ? 'write' : 'read')
+        if (!member.extra) await this.specGovernance.verifyBotHomeMember(map, member, target.root)
+        if (member.extra === 'manual') {
+          const liveMaps = await this.specGovernance.discoverBotHomeMaps(String(bound.path), undefined)
+          if (overlapsProtectedRoot(target.root, this.store.directory, this.store.rows('projects'), mountedRoots(liveMaps)))
+            throw new WorkbenchError('CONCURRENT_CHANGE', '目录已被工程或 Home 覆盖，请重新核对。', 409)
+        }
         const state = scope()
         if (state.live?.disposition === 'removed' && !this.restored(map, member, target)) {
           throw new WorkbenchError('FORBIDDEN', '已移除的工程须在此 Home 恢复。', 403)
@@ -275,6 +407,7 @@ export class BotHomeService {
         signal.throwIfAborted()
         return state
       }
+      await options.access?.(target.projectId, 'read')
       const state = scope()
       if (state.live?.disposition === 'removed' && !this.restored(map, member, target)) {
         const confirm = '恢复到此 Home'
@@ -293,29 +426,33 @@ export class BotHomeService {
       }
 
       await authorize()
-      const checkout = await pinProjectCheckout(target.projectId ?? member.key, target.root)
+      const plainDirectory = member.extra === 'manual' && !lstatSync(join(target.root, '.git'), { throwIfNoEntry: false })
+      const checkout = plainDirectory ? null : await pinProjectCheckout(target.projectId ?? member.key, target.root)
       signal.throwIfAborted()
       const { folder, permission } = scope()
       pathSelections.set(member.key, target.root)
       const last = this.repository.selection(convId)
       const worktrees = last?.worktrees as Record<string, string> | undefined
-      if (last?.homeId !== map.id || last.lastProject !== member.key || worktrees?.[member.key] !== target.root) {
+      if (!map.localOnly && !member.extra && (last?.homeId !== map.id || last.lastProject !== member.key || worktrees?.[member.key] !== target.root)) {
         this.repository.saveSelection(convId, {
           homeId: map.id, root: map.root, lastProject: member.key, worktrees: { ...worktrees, [member.key]: target.root },
         })
       }
       const evidence = { home: map.name, project: member.key, projectId: target.projectId ?? null,
-        checkout: target.root, branch: checkout.expectedBranch, head: checkout.expectedHead }
+        checkout: target.root, identity, branch: checkout?.expectedBranch, head: checkout?.expectedHead }
       const effectiveSandboxMode = options.sandboxMode === 'required' ? 'required' : 'off'
-      const canEdit = !member.readOnly && permission !== 'readOnly'
-      const canRun = !member.readOnly && permission === 'fullAccess' && folder.mode === 'default' && homeCommandAvailable(effectiveSandboxMode)
-      const allowed = (rel: string) => folder.mode !== 'selected' || Object.keys(folder.directories)
-        .some(dir => rel === dir || rel.startsWith(dir + '/'))
-      const recheck = async () => {
-        const fresh = await authorize()
+      const canEdit = !target.viewOnly && !member.readOnly && permission !== 'readOnly'
+      const canRun = !options.fileOnly && !member.extra && canEdit && permission === 'fullAccess' &&
+        !target.allowedDirectories && folder.mode === 'default' && homeCommandAvailable(effectiveSandboxMode)
+      const within = (dirs: string[], rel: string) => dirs.some(dir => rel === dir || rel.startsWith(dir + '/'))
+      const allowed = (rel: string) => (!target.allowedDirectories || within(target.allowedDirectories, rel)) &&
+        (folder.mode !== 'selected' || within(Object.keys(folder.directories), rel))
+      const recheck = async (writing = false) => {
+        const fresh = await authorize(writing)
         if (fresh.permission !== permission || JSON.stringify(fresh.folder) !== JSON.stringify(folder)) {
           throw new WorkbenchError('FORBIDDEN', '成员权限已变化，请重新核对再继续。', 403)
         }
+        if (!checkout) return
         const observed = await pinProjectCheckout(target.projectId ?? member.key, target.root)
         const gitDir = checkout.gitBaseline.gitDirIdentity
         const currentGitDir = observed.gitBaseline.gitDirIdentity
@@ -326,28 +463,60 @@ export class BotHomeService {
         }
         signal.throwIfAborted()
       }
+      const acquire = () => {
+        if (!options.claim) throw new WorkbenchError('NOT_READY', '工程写入占用服务不可用。', 503)
+        return options.claim(target.root, 'Home · ' + member.key)
+      }
       const fileTool = async (action: string, input: Record<string, unknown>) => {
+        let release: (() => void) | undefined
         const bridge = await startEditServer({
           root: target.root, readOnly: !canEdit, allowedPath: allowed,
-          beforeWrite: recheck,
-          onFileRead: event => emit('agentFileRead', { ...evidence, ...event }),
-          onFileWritten: event => emit('agentFileWritten', {
-            ...evidence, path: event.path, beforeDigest: event.beforeDigest, afterDigest: event.afterDigest,
-            bytesWritten: event.bytesWritten, mode: event.mode,
-          }),
-          onFileWriteFailed: event => emit('agentFileWriteFailed', { ...evidence, ...event }),
+          allowRepoFactWrite: path => target.projectId === boundId && options.allowFact(target.root,path),
+          skipUnchangedWrites: true,
+          beforeWrite: async event => {
+            // The file bridge has validated the relative path, edit and protected objects at this point.
+            options.checkWrite(fileKey(event.path), event.currentDigest,target.root,event.path)
+            if (permission === 'requestEdit' && options.allowFact(target.root,event.path)) {
+              await options.approveFact(event,signal)
+            } else if (permission === 'requestEdit') {
+              if (!writesApproved.has(target.root)) {
+                await recheck(true)
+                const answer = await askChoice('允许本轮在 ' + basename(target.root) + ' 写入？',
+                  '首个写入目标为 ' + target.root + '/' + event.path + '，批准仅对本轮此工程的授权范围有效。',
+                  ['允许本轮写入', '拒绝此工程写入'], signal)
+                writesApproved.set(target.root, answer === '允许本轮写入')
+              }
+              if (!writesApproved.get(target.root)) throw new WorkbenchError('FORBIDDEN', '本轮未获该工程的写入批准。', 403)
+            }
+            const claim = await acquire()
+            release = () => claim.release()
+            await recheck(true)
+            options.checkWrite(fileKey(event.path), event.currentDigest,target.root,event.path)
+          },
+          onFileRead: event => emit('agentFileRead', { ...evidence, ...event, receiptPath: fileKey(event.path) }),
+          onFileWritten: event => options.fileWritten(fileKey(event.path), event, evidence, recheck),
+          onFileWriteFailed: event => emit('agentFileWriteFailed', { ...evidence, ...event, receiptPath: fileKey(event.path) }),
         })
         try {
           bridge.arm()
           return await bridge.invoke!(action, input, signal)
-        } finally { await bridge.close() }
+        } finally {
+          release?.()
+          await bridge.close()
+        }
       }
 
+      const checkoutKey = JSON.stringify([identity, checkout?.expectedHead, checkout?.expectedBranch])
+      if (contextRead.has(target.root) && contextRead.get(target.root) !== checkoutKey) {
+        contextRead.delete(target.root)
+        writesApproved.delete(target.root)
+      }
       if (args.action === 'select') {
-        contextRead.add(target.root)
+        await recheck()
+        contextRead.set(target.root, checkoutKey)
         emit('homeProjectSelected', { ...evidence, terminal: canRun })
         const rules = allowed('AGENTS.md') ? await fileTool('read', { path: 'AGENTS.md' }).catch(() => null) : null
-        const skills = target.projectId ? discoverAssistantSkillsWithContent(this.workbench,current().settings,
+        const skills = !member.extra && target.projectId ? discoverAssistantSkillsWithContent(this.workbench,current().settings,
           target.projectId,target.root,'custom',folder,false,allowed)
           .filter(s=>s.projectId === target.projectId && s.enabled && s.available).map(s=>s.relPath) : []
         return { text: JSON.stringify({ ...evidence, terminal: canRun, write: canEdit, skills,
@@ -361,30 +530,19 @@ export class BotHomeService {
       if (args.action === 'run' && (!canRun || !args.argv)) {
         throw new WorkbenchError('FORBIDDEN', '请提供命令参数，并核对成员、权限与宿主终端能力。', 403)
       }
-      if (isWrite && permission === 'requestEdit') {
-        if (!writesApproved.has(target.root)) {
-          const answer = await askChoice('允许本轮在 ' + member.key + ' 写入？',
-            '首个写入目标为 ' + args.path + '，批准后本轮在该检出的已授权目录内可继续写入。',
-            ['允许本轮写入', '继续只读'], signal)
-          writesApproved.set(target.root, answer === '允许本轮写入')
-        }
-        if (!writesApproved.get(target.root)) throw new WorkbenchError('FORBIDDEN', '本轮未获该成员仓的写入批准。', 403)
-      }
-      const needsClaim = isWrite || args.action === 'run'
-      if (needsClaim && !options.claim) throw new WorkbenchError('NOT_READY', '工程写入占用服务不可用。', 503)
-      const claim = needsClaim ? await options.claim!(target.root, 'Home · ' + member.key) : null
+      const claim = args.action === 'run' ? await acquire() : null
       let transferClaim = false
       try {
         if (args.action === 'run') {
           const argv = args.argv!
-          await recheck()
+          await recheck(true)
           const commandId = newId()
           emit('homeCommandStarted', { ...evidence, commandId, argv, background: args.background === true })
           const cancel = new AbortController()
           const commandSignal = args.background ? AbortSignal.any([signal, cancel.signal]) : signal
           let markStarted: () => void
           const started = new Promise<void>(resolve => { markStarted = resolve })
-          const execution = runHomeCommand(target.root, argv, commandSignal, recheck, {
+          const execution = runHomeCommand(target.root, argv, commandSignal, () => recheck(true), {
             onStarted: markStarted!,
             sandboxMode: effectiveSandboxMode,
             ...(args.background ? { timeoutMs: 30 * 60 * 1000 } : {}),

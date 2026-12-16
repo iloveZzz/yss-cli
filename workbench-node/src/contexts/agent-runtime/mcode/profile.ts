@@ -259,3 +259,18 @@ export function prepareProfile(path: string, selected: Source | undefined, model
   writeFileSync(file, JSON.stringify(settings), { mode: 0o600 })
   return dir
 }
+
+// 0.8.8 discovers HTTP MCP lazily on session/prompt. Check the actual effective
+// files after ACP initialization, without sending a user prompt to probe a model.
+export function controlledProfileReady(dir: string) {
+  const config = object(JSON.parse(read(join(dir, 'config.yaml'))))
+  const permissions = object(JSON.parse(read(join(dir, 'permission.json'))))
+  const agent = object(object(config.agents).default)
+  const none = (value: unknown) => Array.isArray(value) && value.length === 0
+  const denied = new Set(Array.isArray(permissions.deny) ? permissions.deny : [])
+  return config.permissionMode === 'default' && object(config.beta).ptc === false &&
+    none(agent.tools) && none(agent.builtinTools) && none(agent.skills) && object(agent.features).delegation === false &&
+    Array.isArray(permissions.allow) && permissions.allow.length === 1 && permissions.allow[0] === 'mcp__yss__*' &&
+    ['task','task_query','task_output','task_stop','task_append','tool_search','mcp_invoke','run_code','bash','read',
+      'write','edit','glob','grep','web_fetch','web_search','skill'].every(tool => denied.has(tool))
+}

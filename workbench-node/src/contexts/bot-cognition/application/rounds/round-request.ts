@@ -94,14 +94,17 @@ export function prepareRoundRequest(
           (requested.thinkingLevel ?? null) === (parsed.expectedRuntime.thinkingLevel ?? null) &&
           asObject(requested.model).provider === parsed.expectedRuntime.model?.provider &&
           asObject(requested.model).id === parsed.expectedRuntime.model?.id)) &&
-      bot.prompt === trimmedPrompt &&
+      (internal?.delegationWakeup?.transfer
+        ? asObject(asObject(bot.delegationWakeup).transfer).requestId === internal.delegationWakeup.transfer.requestId &&
+          asObject(asObject(bot.delegationWakeup).transfer).digest === internal.delegationWakeup.transfer.digest
+        : !asObject(bot.delegationWakeup).transfer && bot.prompt === trimmedPrompt) &&
       (bot.matterRequest ?? '') === matterRequest(parsed) &&
       (internal?.matterId == null || bot.matterId === internal.matterId) &&
       (!isMobileClient ||
         (bot.submittedByDeviceId === internal?.mobileDeviceId && bot.mobileImageDigest === imageDigest)) &&
       (imageDigest ? !!storedImgKey : storedImgKey === requestedImageKey) &&
       (bot.grantId ?? null) === parsed.grantId &&
-      bot.preferredHomeId === parsed.homeId &&
+      bot.preferredHomeId === parsed.homeId && bot.scopeVersion === parsed.scopeVersion &&
       selectionKey(asArray(bot.composerReferences)) === requestedSelection &&
       ((!requestedReferences.length && !requestedImages.length) || bot.draftVersion === parsed.draftVersion)
     ) {
@@ -125,4 +128,30 @@ export function prepareRoundRequest(
     requestedImageKey,
     replay,
   }
+}
+
+export async function resolveRoundWorkspace(ctx: RoundRuntimeContext, conv: ModelRow,
+  port: import('../../../agent-runtime/index.js').AgentExecutionPort | undefined,
+  parsed: ReturnType<typeof sendSchema.parse>, internal: RoundInternalOptions | undefined,
+  channel: boolean, matterId: string | undefined,
+  legacy: import('../admin/admin-types-and-options.js').StoredOptions['folders'][string] | undefined) {
+  const fromQueuedNote = internal?.fromQueuedNote
+  const externalRequest = internal?.externalRequest
+  const isMobileClient = internal?.clientScope === 'mobile'
+  const isDelegationRun = internal?.delegation
+  const isDelegationWakeup = internal?.delegationWakeup
+  const interactive = !channel && !matterId && !fromQueuedNote && !externalRequest && !isMobileClient &&
+    !isDelegationRun && !isDelegationWakeup && !conv.delegationIsolated && !internal?.restrictMatters &&
+    !internal?.matterContinuation && !!port?.supportsWorkspaceFiles && internal?.workspaceAccess
+  const fullHome = !!port?.supportsHomeWorkspace && !!internal?.homeOwner
+  const workspace = interactive && ctx.home
+    ? await ctx.home.workspace(conv, parsed.homeId, interactive, fullHome) : null
+  // Existing external Pi submissions retain their own map, never the interactive sibling list.
+  const homeMaps = workspace?.maps ?? (externalRequest && fullHome && !channel && !fromQueuedNote && ctx.home &&
+    (!legacy || (!legacy.review && ['default', 'related'].includes(legacy.mode))) ? await ctx.home.discover(conv, parsed.homeId) : [])
+  if ((parsed.scopeVersion && workspace?.preview.scopeVersion !== parsed.scopeVersion) ||
+      (workspace?.maps.length && !parsed.scopeVersion && legacy?.mode !== 'default')) {
+    throw new WorkbenchError('CONCURRENT_CHANGE', '目录范围已变化，请刷新运行设置后重发。', 409)
+  }
+  return { workspace, interactive, homeMaps }
 }

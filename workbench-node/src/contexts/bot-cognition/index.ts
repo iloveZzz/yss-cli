@@ -1,3 +1,4 @@
+export { requiredRecipients } from './application/matters/matter-routing.js'
 export {
   compileMemoryContext,
   formatSkillPointerIndexBlock,
@@ -121,7 +122,7 @@ export type {
   BotMemoryRepository,
 } from './infrastructure/bot-cognition-repositories.js'
 export type { BotSetupRepository } from './infrastructure/setup-repository.js'
-export { previewBotAssistant } from './application/assistant-draft-preview.js'
+export { previewBotAssistant, analyzeScheduleSummary, automationActor } from './application/assistant-draft-preview.js'
 export {
   createScopedReadOnlyTools,
   type ReadOnlyToolTraceEvent,

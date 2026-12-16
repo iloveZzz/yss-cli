@@ -55,11 +55,13 @@ export function assembleTurnPromptAndSession(
     edit: boolean
     useHome: boolean
     homeMaps: BotHomeMap[]
+    filesOnly?: boolean
     options: ReturnType<typeof parseBotAssistantOptions>
     fromQueuedNote: boolean
     matterId?: string
     expert?: boolean
     isDelegationRun: boolean
+    receiptTransfer?: boolean
     isDelegationWakeup: boolean
     turnContext: ResolvedTurnContext
     getFirstRunShapingState: (assistantId: string) => 'eligible' | 'shaping' | 'completed'
@@ -85,6 +87,11 @@ export function assembleTurnPromptAndSession(
     isDelegationRun, isDelegationWakeup, turnContext, getFirstRunShapingState,
   } = input
 
+  if (input.receiptTransfer) return {
+    dshSessionsDir: '', piSessionsDir: '', priorDshSessionId: null, priorPiSessionFile: null,
+    sessionResumed: false, sessionRec: null, isFirstRunShaping: false, shapingState: null,
+    fullPrompt: trimmedPrompt, trace: { receiptTransfer: true }, historyGap: false, unknownReceipt: false,
+  }
   const registry = getDefaultAgentRuntimeRegistry()
   const restricted = registry.get(host)?.ordinaryOnly === true
   const sessionRec = turnContext.priorSession
@@ -386,10 +393,12 @@ export function assembleTurnPromptAndSession(
     : ''
   const homePrompt = useHome
     ? [
-        '本轮使用个人 Home 工作区。通过 home_workspace 按任务选择成员（除 spec_list / spec_request 外，均须传 project 参数为当前 Home 地图中的成员标识，例如 home）。先 select 并阅读目标仓 AGENTS.md 和适用技能，再编辑或运行命令。',
+        '本轮使用个人关联工程。通过 ' + registry.resolveToolName(host, 'home_workspace') +
+          ' 访问文件。project 使用下列目标标识，路径参数按工具定义传入目标内相对路径。先 select 读取目标规则，再 list、read、edit 或 write。手动添加目录仅提供文件操作。',
+        ...(input.filesOnly ? ['关联工程工具仅执行上述文件动作，不支持终端或 Spec 实时查询。绑定工程的受控 Git 操作按本轮工具清单执行。'] : [
         '用户询问未关闭 Spec 时调用 spec_list，分页覆盖所需清单，按需用 spec_request 读取当前答复。需要时附上工具返回的工作台规格链接。不要用 Markdown 状态代替工作台数据。',
         '遇到多个工作树或已移除成员，home_workspace 会在当前轮次获取用户选择。用户取消时继续独立部分。',
-        '运行测试时使用目标仓脚本，返回实际命令和退出码。授权以每个工具返回的有效能力为准。',
+        '运行测试时使用目标仓脚本，返回实际命令和退出码。授权以每个工具返回的有效能力为准。']),
         ...homeMaps.map(map => map.name + ' · ' + map.members.map(member => member.key + '（' + member.description + '）').join('、')),
       ].join('\n')
     : ''
@@ -400,7 +409,7 @@ export function assembleTurnPromptAndSession(
     ? '对用户已要求的普通文件修改，直接使用 YSS 工具读写允许目录和子目录。首次写入、换文件或续办时均无需另问写入许可。只读要求、文件保护和事项范围始终有效。'
     : ''
   const toolLimits = restricted
-    ? '仅可使用当前轮列出的 YSS 受控工具（例如 ' + registry.resolveToolName(host, 'read') + '）。禁止使用原生工具、通用搜索与转调、命令执行、设备操控及跨 Bot 委派。对用户要求但无法执行的测试、截图等明确说明未执行及原因。'
+    ? '仅可使用当前轮列出的 YSS 受控工具（例如 ' + registry.resolveToolName(host, 'read') + '）。禁止使用原生工具、通用搜索与转调、命令执行、设备操控。' + (input.matterId ? '频道委派和回报仅使用本轮实际提供的 yss_ 工具，不得调用原生子代理。' : '不得跨 Bot 委派。') + '对用户要求但无法执行的测试、截图等明确说明未执行及原因。'
     : ''
   // Skill decisions are scoped to this exact topic/matter, including resumed hosts.
   // Never import the branch's submit rights, assistant recommendations or prototype inputs.

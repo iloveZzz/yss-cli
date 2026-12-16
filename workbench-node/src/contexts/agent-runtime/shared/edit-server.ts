@@ -1,3 +1,4 @@
+import { fileToolDefinitions } from './file-tool-definitions.js'
 import { normalizeMcodeResource } from './mcode-resource.js'
 import { skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { excerptOutput, filePage, resultBudget, type ContextExcerpt } from './context-page.js'
@@ -25,7 +26,7 @@ import {
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { dirname, join, relative, resolve } from 'node:path'
 import { z } from 'zod'
-import { assertNoMemorySecrets } from '../../../kernel/runtime/memory-security.js'
+import { assertNoMemorySecrets, assertNoStructuredSecrets } from '../../../kernel/runtime/memory-security.js'
 import { inside, isProtectedFileName, isRelativeWithinRoot, isRepoFactFile, missing, normalizeRelativePath } from '../../../kernel/paths.js'
 import { sameSecret, sha256, WorkbenchError } from '../../../protocol.js'
 
@@ -88,6 +89,7 @@ export interface TextToolPack {
   invoke: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<{ text: string; isError?: boolean; errorCode?: string }>
 }
 export interface EditServerOptions {
+  controlledHost?: 'delivery' | 'mandate'
   host?: 'pi' | 'dsh' | 'mcode' | 'opencode'
   root: string
   readOnly?: boolean
@@ -95,6 +97,7 @@ export interface EditServerOptions {
   allowedPath?: (relPath: string) => boolean
   canReadPath?: (relPath: string) => boolean
   canWritePath?: (relPath: string) => boolean
+  verifyToolResult?: () => void
   verifyToolAccess?: (name: string) => Promise<void>
   skipUnchangedWrites?: boolean
   textToolErrorCodes?: boolean
@@ -106,6 +109,7 @@ export interface EditServerOptions {
   onAskQuestion?: (input: { prompt: string, reason: string, options: string[] }, signal: AbortSignal) => Promise<string>
   onAskStructuredInput?: (input: StructuredInputRequest, signal: AbortSignal) => Promise<string>
   onUpdatePlan?: (steps: Array<{ title: string, status: 'pending' | 'inProgress' | 'completed' }>) => Promise<void> | void
+  workspaceFilesOnly?: boolean
   onHomeWorkspace?: (args: Record<string, unknown>, signal: AbortSignal) => Promise<{
     text: string, isError?: boolean, errorCode?: string
   }>
@@ -142,6 +146,7 @@ export interface EditServerOptions {
     warningLevel: 'none' | 'normal' | 'warn75' | 'warn90' | 'unknown'
   } | null
   /** Governed read-only OCR tools (FR-07): safe under readOnly sandbox, zero shell interpolation. */
+  gitTools?: TextToolPack
   ocrTools?: TextToolPack
   /** Governed Cua GUI control tool proxy (FR-02.1): unified across Pi (including sandboxed) and DSH. */
   cuaTools?: {
@@ -156,6 +161,9 @@ export interface EditServerOptions {
 }
 
 export interface EditServerHandle {
+  readonly toolsListed?: boolean
+  readonly readOnly?: boolean
+  readonly controlledHost?: 'delivery' | 'mandate'
   retrievalKey?: ReturnType<typeof createRetrievalKey>
   port: number
   token: string
@@ -165,11 +173,13 @@ export interface EditServerHandle {
   setupTools: boolean
   verifierTools: boolean
   homeWorkspaceTools?: boolean
+  workspaceFileTools?: boolean
   wordDocumentTools?: boolean
   /** An unavailable isolated browser must not enable a different browser extension. */
   browserUnavailable?: boolean
   cuaTools?: ReadonlyArray<McpToolDef>
   delegationTools?: ReadonlyArray<McpToolDef>
+  gitTools?: ReadonlyArray<McpToolDef>
   ocrTools?: ReadonlyArray<McpToolDef>
   invoke?: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<ReturnType<typeof mcpToolResult>>
   readonlyRetrievalTools: boolean
@@ -552,6 +562,10 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
     if (name === 'home_workspace') {
       if (!options.onHomeWorkspace || !questionSignal) return mcpToolResult('当前会话没有 Home 工作区。', true, 'tool_unavailable')
+      const action = String(args.action)
+      if ((options.workspaceFilesOnly && !['select', 'list', 'read', 'edit', 'write'].includes(action)) ||
+          (options.readOnly && ['edit', 'write', 'run'].includes(action)))
+        return mcpToolResult('当前工作区不支持此操作。', true, 'forbidden')
       const result = await options.onHomeWorkspace(args, questionSignal)
       return mcpToolResult(result.text, result.isError, result.errorCode)
     }
@@ -698,6 +712,13 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       return mcpMultimodalToolResult(res.content, res.isError === true, res.errorCode)
     }
 
+    if (name.startsWith('git_')) {
+      const pack = options.gitTools
+      if (!pack?.definitions.some(tool => tool.name === name) || (name === 'git_commit' && options.readOnly))
+        return mcpToolResult('当前轮未授权该 Git 操作。', true, 'forbidden')
+      const result = await pack.invoke(name, args, questionSignal)
+      return mcpToolResult(result.text, result.isError, result.errorCode)
+    }
     if (name === 'ocr_health' || name === 'ocr_delegate_preview' || name === 'ocr_delegate_rule' || name === 'ocr_git_diff' || name === 'ocr_review') {
       if (!options.ocrTools) return mcpToolResult('当前会话未绑定有效本地工程，无法调用受控只读 OCR 工具。', true, 'ocr_disabled')
       const res = await options.ocrTools.invoke(name, args, questionSignal)
@@ -782,9 +803,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       return mcpToolResult(`未知工具：${name}`, true)
     }
     // FR-08.2 / CM-Q10: CONTEXT.md & docs/project-facts.md are protected read-only by default (403);
-    // only explicitly listed writePaths in isolated Delivery/Mandate worktrees allow writes!
+    // Only the current caller can grant an exact, scoped fact path.
     if (isRepoFactFile(relPath) && !options.allowRepoFactWrite?.(relPath)) {
-      const reason = `随仓受控工程事实文件（${relPath}）在普通编辑轮或未显式列明 writePaths 时禁止修改（403）。`
+      const reason = `随仓受控工程事实文件（${relPath}）未获得当前工程与文件的明确授权，禁止修改（403）。`
       await options.onBoundaryViolation?.({ kind: 'write', path: relPath, reason })
       return mcpToolResult(reason, true, 'protected_path')
     }
@@ -846,6 +867,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     if (nextBytes.length > byteLimit) {
       if (documentWrite) return mcpToolResult('Word 文档超过 20 MiB 限制。', true)
       return mcpToolResult(`写入内容超过 512 KiB 限制：${relPath}`, true)
+    }
+    if (isRepoFactFile(relPath)) {
+      assertNoStructuredSecrets(relPath, nextBytes.toString('utf8'), '随仓工程事实含敏感凭据，已阻止写入。')
     }
     if (options.beforeWrite) {
       if (!questionSignal) return mcpToolResult('缺少本次写入的审批通道。', true, 'tool_unavailable')
@@ -931,6 +955,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
   ) {
     if (options.verifyToolAccess) await options.verifyToolAccess(name)
     const result = await handleToolCall(name, args, questionSignal, toolCallId, retrievalKey)
+    options.verifyToolResult?.()
     // Keep structured input, approvals, media and write receipts intact.
     if (options.onContextExcerpt && excerptTools.has(name)) {
       const limit = resultBudget(options.getContextWatermark?.())
@@ -943,6 +968,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     return result
   }
 
+  let toolsListed = false
   const server = createServer(async (req, res) => {
     if (req.headers.origin !== undefined || !sameSecret(req.headers.authorization, expectedAuth)) {
       res.writeHead(403).end()
@@ -997,66 +1023,10 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     }
 
     if (rpc.method === 'tools/list') {
-      const projectPath = options.host === 'mcode' ? 'projectPath' : 'path'
-      const projectDir = options.host === 'mcode' ? 'projectDir' : 'dir'
+      toolsListed = true
       const wikiPath = options.host === 'mcode' ? 'wikiPath' : 'path'
-      const tools: Array<Record<string, unknown>> = []
-      if (allowFileTools) {
-        tools.push(
-          {
-            name: 'list_files',
-            description: '列出工作区允许读取范围内的普通文件路径（最多 200 条）。',
-            inputSchema: {
-              type: 'object',
-              properties: { [projectDir]: { type: 'string', description: '可选相对目录路径，默认工作区根路径' } },
-            },
-          },
-          {
-            name: 'read',
-            description: '首次读取只提供工程相对路径。续读时原样传入上一段返回的 offset 和完整 digest，不要猜测版本。',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                [projectPath]: { type: 'string', description: '相对工作区根路径的文件路径' },
-                ...(options.onContextExcerpt ? {
-                  offset: { type: 'integer', minimum: 0, description: '片段续读的起点，与 digest 同用' },
-                  digest: { type: 'string', pattern: '^[a-f0-9]{64}$', description: '续读时使用上一段返回的完整 SHA-256（64 位小写十六进制），首次省略' },
-                } : {}),
-              },
-              required: [projectPath],
-            },
-          },
-        )
-        if (!options.readOnly) {
-          tools.push(
-            {
-              name: 'edit',
-              description: '对允许编辑的文件做精确唯一文本替换。',
-              inputSchema: {
-                type: 'object',
-                properties: {
-                  [projectPath]: { type: 'string' },
-                  oldText: { type: 'string' },
-                  newText: { type: 'string' },
-                },
-                required: [projectPath, 'oldText', 'newText'],
-              },
-            },
-            {
-              name: 'write',
-              description: '创建或覆写允许范围内的文本文件。',
-              inputSchema: {
-                type: 'object',
-                properties: {
-                  [projectPath]: { type: 'string' },
-                  content: { type: 'string' },
-                },
-                required: [projectPath, 'content'],
-              },
-            },
-          )
-        }
-      }
+      const tools = fileToolDefinitions({ host: options.host, readOnly: options.readOnly, excerpts: !!options.onContextExcerpt,
+        workspaceFiles: !!options.onHomeWorkspace && !!options.workspaceFilesOnly }, allowFileTools)
       if (options.onAskQuestion) {
         tools.push({
           name: 'ask_bot_question',
@@ -1242,7 +1212,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         write: !!options.onWriteWordDocument,
         workspaceWordOnly: options.workspaceWordOnly,
       }))
-      for (const def of [...(options.cuaTools?.definitions ?? []), ...(options.ocrTools?.definitions ?? []), ...(options.delegationTools?.definitions ?? [])]) {
+      for (const def of [...(options.cuaTools?.definitions ?? []), ...(options.gitTools?.definitions ?? []), ...(options.ocrTools?.definitions ?? []), ...(options.delegationTools?.definitions ?? [])]) {
         tools.push({ name: def.name, description: def.description, inputSchema: def.inputSchema })
       }
       respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: { tools } })
@@ -1254,7 +1224,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       const observeDisconnect = toolName === 'search_memory_and_history' || toolName === 'home_workspace' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
         || toolName.startsWith('cua_')
         || toolName === 'delegate_to_bot' || toolName === 'follow_up_delegation'
-        || toolName === 'ocr_review'
+        || toolName === 'ocr_review' || toolName === 'git_commit'
         || (options.beforeWrite && (toolName === 'edit' || toolName === 'write' || toolName === 'write_word_document'))
       const questionConnection = observeDisconnect ? new AbortController() : undefined
       function disconnectQuestion() {
@@ -1317,6 +1287,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
   return {
     port: addr.port,
+    get toolsListed() { return toolsListed },
+    controlledHost: options.controlledHost,
+    readOnly: !!options.readOnly,
     retrievalKey: retrieval,
     token,
     allowFileTools,
@@ -1324,10 +1297,12 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     structuredInputTools: Boolean(options.onAskStructuredInput),
     setupTools: Boolean(options.onInspectBotSetup || options.onProposeBotSetup),
     verifierTools: Boolean(options.onRunVerifier),
-    homeWorkspaceTools: Boolean(options.onHomeWorkspace),
+    homeWorkspaceTools: Boolean(options.onHomeWorkspace && !options.workspaceFilesOnly),
+    workspaceFileTools: Boolean(options.onHomeWorkspace && options.workspaceFilesOnly),
     wordDocumentTools: Boolean(options.onReadWordDocument || options.onWriteWordDocument),
     cuaTools: options.cuaTools?.definitions,
     delegationTools: options.delegationTools?.definitions,
+    gitTools: options.gitTools?.definitions,
     ocrTools: options.ocrTools?.definitions,
     invoke: handleToolCallWithWatermark,
     readonlyRetrievalTools: Boolean(options.onSearchMemoryAndHistory || options.onReadProjectWiki || options.onReadSkill),

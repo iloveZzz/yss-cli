@@ -20,6 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
+import { materializeInputs, type VerificationInputs } from './verification-inputs.js'
 import { homedir, release, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -150,6 +151,7 @@ export interface SideEffectViolation {
 export type VerifierOutcome = 'passed' | 'failed' | 'timeout' | 'runner_error' | 'side_effect_blocked'
 
 export interface StoredVerifierCredential {
+  upstreamDigest?: string
   [key: string]: unknown
   id: string
   deliveryId: string | null
@@ -185,6 +187,7 @@ export interface StoredVerifierCredential {
 }
 
 export interface RunVerifierOptions {
+  upstream?: VerificationInputs
   store: WorkbenchStore
   projectId: string
   mainCheckoutRoot: string
@@ -1026,6 +1029,7 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
   try {
     const worktreeReal = realpathSync(options.candidate.worktree)
     const candidateProjectReal = realpathSync(candidateProjectDir)
+    const upstream = materializeInputs(runRoot, options.upstream)
     const runtimeToolDirs = collectSafeRuntimeDirs(executableReal, options.extraReadableToolDirs)
     const { policy, defines } = buildVerifierSeatbeltPolicy({
       worktreeReal,
@@ -1034,22 +1038,17 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
       ephemeralTmpReal: realpathSync(ephemeralTmp),
       mainCheckoutReal: realpathSync(options.mainCheckoutRoot),
       commonGitDirReal: realpathSync(options.commonGitDir),
-      readOnlyCacheDirs: safeCacheDirs,
+      readOnlyCacheDirs: upstream ? [...safeCacheDirs, upstream] : safeCacheDirs,
       runtimeToolDirs,
     })
 
     const safeExecBin = dirname(executableReal)
     const safeNodeBin = dirname(canonicalExistingPath(process.execPath))
-    const pathBins = [
-      ...(runtimeToolDirs.includes(safeExecBin) ? [safeExecBin] : []),
-      ...(runtimeToolDirs.includes(safeNodeBin) ? [safeNodeBin] : []),
-      '/opt/homebrew/bin',
-      '/usr/local/bin',
-      '/usr/bin',
-      '/bin',
-    ]
+    const pathBins = [...[safeExecBin, safeNodeBin].filter(path => runtimeToolDirs.includes(path)),
+      '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
     const cleanEnv: Record<string, string> = {
       ...options.verifier.extraEnv,
+      ...(upstream && { YSS_UPSTREAM_DIR: upstream, YSS_UPSTREAM_DIGEST: options.upstream!.digest }),
       PATH: [...new Set(pathBins)].join(':'),
       HOME: realpathSync(ephemeralHome),
       TMPDIR: realpathSync(ephemeralTmp),
@@ -1254,6 +1253,7 @@ function persistCredential(
     verifierId: options.verifier.id,
     verifierName: options.verifier.name,
     verifierConfigDigest: options.verifier.configDigest,
+    upstreamDigest: options.upstream?.digest,
     argv: data.argv,
     runnerDigest: data.runnerDigest,
     filterTarget: data.filterTarget,

@@ -1,6 +1,6 @@
 import { WorkbenchError } from '../../../protocol.js'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
-import { runtimeInputSchema, type SetupRuntime } from '../domain/setup-schema.js'
+import { runtimeInputSchema, type SetupOperation, type StoredBotSetupProposal, type SetupRuntime } from '../domain/setup-schema.js'
 
 export function sameSetupRuntime(a: SetupRuntime, b: SetupRuntime): boolean {
   return a.host === b.host && a.model?.provider === b.model?.provider &&
@@ -35,6 +35,35 @@ export async function resolveSetupRuntime(
     throw new WorkbenchError('CONCURRENT_CHANGE', '顶部选择或默认模型已变化，请刷新并核对后再搭建。', 409)
   }
   return resolved
+}
+
+export async function resolveChannelSeats(
+  dataDir: string, creates: SetupOperation[], reviewOnly: boolean, guideProposal?: StoredBotSetupProposal,
+) {
+  const verified = new Map<string, SetupRuntime>()
+  const seats = new Map<string, SetupRuntime>()
+  for (const op of creates) {
+    if (op.kind !== 'create_assistant') continue
+    const role = op.scenarioId
+    const pinned = guideProposal?.operations.find(row => row.kind === 'create_assistant' && row.scenarioId === role)
+    if (!role || seats.has(role) || !op.runtime || !getDefaultAgentRuntimeRegistry().get(op.runtime.host)?.channelCollaboration?.receiveDelegation ||
+        (guideProposal && (pinned?.kind !== 'create_assistant' || !pinned.runtime ||
+         pinned.profile !== op.profile || !sameSetupRuntime(op.runtime, pinned.runtime)))) {
+      throw new WorkbenchError('CONFLICT', op.name + '：成员身份或模型已变化，请重新生成提案。',409)
+    }
+    if ((reviewOnly || role === 'channel-coordinator' || op.profile === 'review') && op.permission === 'requestEdit') {
+      throw new WorkbenchError('FORBIDDEN', op.name + '：此席位仅允许只读。',403)
+    }
+    const key = JSON.stringify(op.runtime)
+    try {
+      const rt = verified.get(key) ?? await resolveSetupRuntime(dataDir, op.runtime)
+      verified.set(key,rt)
+      seats.set(role,rt)
+    } catch (error) {
+      throw new WorkbenchError('CONFLICT', op.name + '：' + (error instanceof Error ? error.message : '运行时不可用。'),409)
+    }
+  }
+  return seats
 }
 
 export async function probeAvailableRuntimes(dataDir: string): Promise<{

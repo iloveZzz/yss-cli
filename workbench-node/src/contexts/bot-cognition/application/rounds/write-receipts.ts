@@ -2,7 +2,8 @@ import { projectFile, readLocal } from '../../../../kernel/app-paths.js'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
 import { hasUnknownResult, historicalTurns, matterOf, withinConversationScope } from '../handoff/conversation-history.js'
-import { asArray, asObject } from '../local-bot-prompt.js'
+import type { DshFileWriteEvent } from '../../../agent-runtime/index.js'
+import { asArray, asObject, decodePreview } from '../local-bot-prompt.js'
 import { BOT_EVIDENCE_KIND, type ExecuteRoundParams, type RoundRuntimeContext } from './round-types.js'
 
 // File guards are independent of history compaction and native session reuse.
@@ -44,15 +45,39 @@ export function receiptGuard(params: ExecuteRoundParams) {
 // A durable receipt proves a write took place. A later mismatch does not undo it.
 export async function checkWrittenFiles(params: ExecuteRoundParams, verify: () => Promise<void>) {
   const summary = { recorded: params.diffs.size, verified: 0, changed: 0, uncertain: params.uncertainWrites?.size ?? 0 }
-  if (!summary.recorded || !params.checkoutRoot || params.controller.signal.aborted) return summary
-  try { await verify() } catch { return summary }
+  if (!summary.recorded || (!params.checkoutRoot && !params.home) || params.controller.signal.aborted) return summary
+  try { if (!params.home) await verify() } catch { return summary }
   for (const file of params.diffs.values()) {
     if (!file.afterDigest || params.controller.signal.aborted) continue
     try {
-      const bytes = readLocal(projectFile(params.checkoutRoot, file.path), 20 * 1024 * 1024)
+      const root = file.workspace?.root ?? params.checkoutRoot
+      if (!root) continue
+      if (file.workspace) await file.workspace.verify()
+      const bytes = readLocal(projectFile(root, file.workspace?.relative ?? file.path), 20 * 1024 * 1024)
       if (sha256(bytes) === file.afterDigest) summary.verified++
       else summary.changed++
     } catch { /* Missing, protected or unreadable. Keep the receipt without claiming verification. */ }
   }
   return summary
+}
+
+export function recordDiff(diffs: ExecuteRoundParams['diffs'], path: string, evt: DshFileWriteEvent, workspace?: import('../local-bot-prompt.js').FileDiffRecord['workspace']) {
+  const prev = diffs.get(path)
+  const afterDec = decodePreview(evt.afterBytes)
+  if (!prev) {
+    const beforeDec = decodePreview(evt.beforeBytes)
+    diffs.set(path, {
+      path, workspace,
+      before: beforeDec.text,
+      beforeDigest: evt.beforeDigest,
+      beforeTruncated: beforeDec.truncated,
+      after: afterDec.text,
+      afterDigest: evt.afterDigest,
+      afterTruncated: afterDec.truncated,
+    })
+  } else {
+    prev.after = afterDec.text
+    prev.afterDigest = evt.afterDigest
+    prev.afterTruncated = afterDec.truncated
+  }
 }

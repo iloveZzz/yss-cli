@@ -15,6 +15,7 @@ import {
   type Assistant, type BotCatalog, type BotCheckout, type BotConfiguration, type BotConversation,
   type BotPermission, type BotRuntime, type BotHomeWorkspace, type Channel,
 } from '@/services/workbench-bots'
+import { sourceLabel, usableChoice, workspaceStatus } from '../schemas/workspace-access'
 import { agentHostLabels, isControlledBotHost } from '@/services/workbench-platform'
 import {
   defaultAssistantGuiControl,
@@ -38,6 +39,7 @@ import {
   type TurnExtensionPlanPreview,
 } from '@/services/workbench-pi'
 import AssistantPreferences, { type PreferenceDraft } from './AssistantPreferences.vue'
+import BotHomeVerification from './BotHomeVerification.vue'
 import BotRuntimeFields from './BotRuntimeFields.vue'
 import HelpTip from '@/components/HelpTip.vue'
 
@@ -240,10 +242,9 @@ function homeChoiceStatus(choice: BotHomeWorkspace['homes'][number]['members'][n
   label: string
   tone: 'ready' | 'available' | 'muted' | 'blocked'
 } {
-  if (choice.scope === 'blocked') return { label: '访问关闭', tone: 'blocked' }
-  if (choice.disposition === 'archived') return { label: '已归档', tone: 'muted' }
-  if (choice.disposition === 'removed' && !choice.restored) return { label: '首次使用时恢复', tone: 'muted' }
-  return choice.active ? { label: '可用', tone: 'ready' } : { label: 'Home 内可用', tone: 'available' }
+  return { label: workspaceStatus(choice), tone: usableChoice(choice)
+    ? choice.permission === 'readOnly' ? 'available' : 'ready'
+    : choice.pending || (choice.disposition === 'removed' && !choice.denied) ? 'muted' : 'blocked' }
 }
 
 watch(
@@ -351,7 +352,7 @@ function handleEscape(event: Event) {
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex min-w-0 items-center gap-2">
                       <span class="bot-run-home-icon" aria-hidden="true"><Layers :size="15" /></span>
-                      <h3 class="truncate text-sm font-semibold text-foreground">{{ home.name }} Home</h3>
+                      <h3 class="truncate text-sm font-semibold text-foreground">{{ home.name }}{{ home.localOnly ? ' · 关联文件夹' : ' Home' }}</h3>
                     </div>
                     <Badge variant="secondary" class="bot-run-home-perm">
                       {{ botPermissionLabels[homeWorkspace.permission] }}
@@ -362,13 +363,13 @@ function handleEscape(event: Event) {
                       <Terminal :size="12" aria-hidden="true" />
                       {{ homeWorkspace.terminal ? '支持本地终端' : '终端不可用' }}
                     </span>
-                    <span class="bot-run-home-cap">
+                    <span v-if="homeWorkspace.specQueries" class="bot-run-home-cap">
                       <FileText :size="12" aria-hidden="true" />
                       Spec 实时查询
                     </span>
                     <span class="bot-run-home-cap">
                       <FolderOpen :size="12" aria-hidden="true" />
-                      {{ home.members.length }} 个成员仓
+                      {{ home.members.filter(member => member.choices.some(usableChoice)).length }} 个工程可用
                     </span>
                   </div>
                 </div>
@@ -378,7 +379,7 @@ function handleEscape(event: Event) {
                   @update:open="value => { openHomeIds = { ...openHomeIds, [home.id]: value } }"
                 >
                   <CollapsibleTrigger type="button" class="bot-run-home-trigger">
-                    <span>查看成员仓及本机检出</span>
+                    <span>查看工程、文件夹及权限</span>
                     <ChevronDown :size="14" class="bot-run-home-arrow shrink-0" aria-hidden="true" />
                   </CollapsibleTrigger>
                   <CollapsibleContent class="bot-run-home-members-wrap">
@@ -386,7 +387,7 @@ function handleEscape(event: Event) {
                       <li v-for="member in home.members" :key="member.key" class="bot-run-home-member">
                         <div class="bot-run-home-member-top">
                           <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-                            <code class="bot-run-home-key">{{ member.key }}</code>
+                            <code class="bot-run-home-key">{{ member.key.startsWith('dir-') ? member.description : member.key }}</code>
                             <Badge v-if="member.readOnly" variant="outline" class="h-5 px-1.5 text-[10px] font-normal">只读参考</Badge>
                             <span v-if="member.reason" class="text-[11px] text-muted-foreground">{{ member.reason }}</span>
                           </div>
@@ -400,7 +401,17 @@ function handleEscape(event: Event) {
                           </Badge>
                         </div>
                         <div v-for="choice in member.choices" :key="choice.root" class="bot-run-home-choice">
-                          <code class="bot-run-home-path">{{ choice.root }}</code>
+                          <div class="min-w-0">
+                            <span class="text-xs text-muted-foreground">{{ sourceLabel[choice.source] }}
+                              <template v-if="choice.source === 'home' && choice.projectId && !choice.active && usableChoice(choice)"> · Home 内可用</template>
+                              {{ choice.directories.length ? ' · ' + choice.directories.join('、') : '' }}</span>
+                            <code class="bot-run-home-path block">{{ choice.root }}</code>
+                            <BotHomeVerification
+                              v-if="conv && !channelOwner && !home.localOnly && choice.projectId && choice.active &&
+                                choice.source !== 'manual' && choice.scope === 'default' && usableChoice(choice)"
+                              :key="conv.id + homeWorkspace.scopeVersion" :conversation-id="conv.id" :home-id="home.id"
+                              :scope-version="homeWorkspace.scopeVersion" :project-id="choice.projectId" />
+                          </div>
                           <Badge
                             v-if="member.choices.length > 1"
                             variant="outline"
@@ -442,7 +453,7 @@ function handleEscape(event: Event) {
                 <span v-else-if="channelOwner && !scopeProject">可先讨论所提供的材料。首次绑定后，旧事项需逐件选择续办。</span>
               </div>
               <p v-if="hasRounds && (!channelOwner || conv.checkout)" class="text-xs text-muted-foreground">
-                {{ homeWorkspace ? '会话按任务选择 Home 内的工程和检出。'
+                {{ homeWorkspace ? '会话按任务选择已授权的工程和文件夹。'
                   : scopeProject || standalone ? '切换项目需要新建会话。' : '请新建会话并绑定项目后发送。原历史和草稿已保留。' }}
               </p>
               <div v-if="!channelOwner && defaultDiffers" class="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
@@ -499,6 +510,11 @@ function handleEscape(event: Event) {
                 />
               </Label>
             </RadioGroup>
+            <div v-if="!standalone && !channelOwner && checkoutReady && recipient?.settings.profile !== 'review'" class="space-y-1 text-xs text-muted-foreground">
+              <p>绑定工程 · Git 状态与差异可查，工作台不提供推送。</p>
+              <p>工程词汇表、随仓项目事实与本地提交 · {{ permissionMode === 'readOnly' ? '不可修改或提交' : permissionMode === 'requestEdit' ? '明确要求后逐项确认' : '明确要求后直接执行，混合改动需确认' }}</p>
+              <p>仅限允许的目录，关联仓库不继承授权。{{ homeWorkspace?.terminal && !isControlledHost ? '可使用现有 Home 终端。' : '通用终端不可用。' }}</p>
+            </div>
             <p v-if="limitNotice" class="bot-run-limit" role="status">
               <Info :size="14" class="mt-px shrink-0" aria-hidden="true" />{{ limitNotice }}
             </p>

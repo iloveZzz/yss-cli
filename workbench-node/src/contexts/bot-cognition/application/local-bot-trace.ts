@@ -1,3 +1,4 @@
+import { explorationTrace } from './trace-exploration.js'
 import { correlateRetrievals } from './trace-retrieval.js'
 import { contextTrace } from './rounds/context-trace.js'
 import { terminalJobStatus } from '../../../kernel/storage/history.js'
@@ -331,6 +332,7 @@ export function buildBotRoundTrace(
     })
   }
 
+  const children = explorationTrace(id, restricted)
   let cursor = 0
   while (cursor < cutoff) {
     const page = store.eventsThrough(id, cursor, cutoff)
@@ -339,6 +341,7 @@ export function buildBotRoundTrace(
       const createdMs = epochMs(evt.createdAt)
       const at = createdMs !== null ? Math.max(0, createdMs - origin) : duration
       const p = evt.payload
+      children.collect(evt.kind, p, at)
 
       if (evt.kind === 'finished' && p.status === 'interrupted' && asObject(p.error).code === 'INTERRUPTED') {
         partial = true
@@ -469,6 +472,21 @@ export function buildBotRoundTrace(
             })
           }
           break
+        case 'botGitCommitted':
+        case 'botGitReconciled':
+        case 'botGitFailed': {
+          const success = evt.kind === 'botGitCommitted' || (evt.kind === 'botGitReconciled' && p.published === true)
+          const text = success ? [p.project, p.branch, p.sha, p.message, ...(Array.isArray(p.files) ? p.files : []),
+            ...(typeof p.remaining === 'number' ? ['未提交文件数 ' + p.remaining] : [])].filter(Boolean).join('\n')
+            : String(p.reason ?? '已核对，未发布本地提交。')
+          const detail = restricted ? null : redactTraceText(text, TRACE_DETAIL_MAX_CHARS)
+          updateStep(at, {
+            id: 'local-commit-' + evt.id, kind: 'tool', operation: 'git_commit', questionId: null,
+            title: success ? '已核验本地提交' : '未提交，文件已保留', eventStatus: success ? 'completed' : 'failed',
+            detail: detail?.text, masked: restricted || detail?.masked, truncated: detail?.truncated,
+          })
+          break
+        }
         case 'homeCommandStarted':
         case 'homeCommandFinished':
           if (typeof p.commandId === 'string') {
@@ -579,7 +597,7 @@ export function buildBotRoundTrace(
             const approval = asObject(req.params)
             const targetPath = typeof approval.path === 'string' ? approval.path : ''
             const project = typeof approval.project === 'string' ? approval.project : ''
-            const action = approval.action === 'write' ? '写入' : '编辑'
+            const action = approval.action === 'commit' ? '本地提交' : approval.action === 'write' ? '写入' : '编辑'
             const detailRaw = restricted
               ? `${project || '绑定工程'} · ${action}目标（权限受限已收起）`
               : [project, `${action} ${targetPath}`.trim()].filter(Boolean).join(' · ')
@@ -925,6 +943,7 @@ export function buildBotRoundTrace(
     usage,
     usageTimeline,
     ...context.snapshot(),
+    ...children.snapshot(),
     readOnlyToolCalls,
     guiEvidence,
     homeCommands: [...homeCommands.values()].slice(-20).map(command => (

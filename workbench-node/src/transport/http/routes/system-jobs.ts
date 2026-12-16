@@ -163,10 +163,18 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
         : view?.kind === 'owner'
           ? '桌面端'
           : '本机浏览器'
+    const localFiles = view?.kind === 'local' &&
+      (ctx.jobLedger.readJob(request.params.id, true).bot as Record<string, unknown> | undefined)?.workspaceFilesOnly === true
+    const bot = ctx.jobLedger.readJob(request.params.id,true).bot as Record<string,unknown> | undefined
+    const approval = bot?.writeApproval as Record<string,unknown> | undefined
+    if (approval?.scoped && approval.id === request.body?.requestId && ((view?.kind !== 'owner' && view?.kind !== 'local') ||
+        view.readOnly || view.specId || view.jobId || request.get('x-yss-delegated-by')?.trim()))
+      throw new WorkbenchError('FORBIDDEN','请在桌面或本机浏览器原话题核对并确认。',403)
     const result = ctx.botRounds.answerInput(
       request.params.id,
       view?.kind === 'mobile' ? { requestId: request.body.requestId, value: request.body.value } : request.body,
-      view?.kind === 'owner',
+      (view?.kind === 'owner' || localFiles) && !view.readOnly && !view.specId && !view.jobId &&
+        !request.get('x-yss-delegated-by')?.trim(),
       canApproveGui,
       actorLabel,
       executionCheck(request),

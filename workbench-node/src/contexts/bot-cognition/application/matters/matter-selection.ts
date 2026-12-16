@@ -1,4 +1,4 @@
-import { asksToContinue, routeChannel, needsCoordination, possibleUpgrade, requiresRepair } from '../../../../protocol/contracts/bot-channel-routing.js'
+import { asksForStatus, asksToContinue, routeChannel, needsCoordination, possibleUpgrade, requiresRepair } from '../../../../protocol/contracts/bot-channel-routing.js'
 import { stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { instructionText } from '../../../../protocol/contracts/bot-matter-control.js'
 export { instructionText } from '../../../../protocol/contracts/bot-matter-control.js'
@@ -20,11 +20,14 @@ export interface MatterContext {
   canWrite?: (scope: MatterScope) => boolean
   matchingDeliveries?: (goal: string) => MatterDelivery[]
   delivery?: (id: string) => MatterDelivery | null
+  transfer?: import('../../../../protocol/contracts/bot-matter.js').ReceiptTransfer
   principal?: string
   projectIds?: string[]
   evidencePins?: Record<string, string>
   roles?: Record<string, string>
   projectsByMember?: Record<string, string>
+  selectedHome?: ChannelMatter['home']
+  chooseAudience?: (matter: ChannelMatter, choice: import('../../../../protocol/contracts/bot-matter.js').AudienceChoice) => NonNullable<ChannelMatter['audience']>
   actorId?: string
   actorJobId?: string
   actorProjectId?: string
@@ -116,7 +119,7 @@ export function routeSelection(context: MatterContext, input: MatterSelection, o
   if (selected?.takenOver && recipientIds.length > 1) {
     throw new WorkbenchError('CONFLICT', '接管期间请明确指定一位成员办理一步，或先恢复主持。', 409)
   }
-  if (recipientIds.length === 1 && selected?.plan) {
+  if (recipientIds.length === 1 && selected?.plan && !asksForStatus(input.prompt)) {
     const step = selected.plan.steps.find(s => s.assistantId === assistantId)
     if (step) {
       const state = stepState(selected, step)

@@ -170,6 +170,7 @@ export interface AppliedSetupEntity {
 }
 
 export interface StoredBotSetupProposal {
+  scenarioRequest?: { key?: string; digest: string; perSeat: boolean }
   id: string
   conversationId: string
   jobId: string
@@ -230,7 +231,7 @@ export interface StoredBotConfigSnapshot {
       includeGlobalSkills: boolean
       includeBundleSkills?: boolean
       skills: Record<string, { fingerprint: string, enabled: boolean }>
-      folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>
+      folders: Record<string, { mode: 'default' | 'related' | 'project' | 'selected' | 'blocked', siblings?: { id: string, name: string }[], directories: Record<string, unknown>, review: boolean }>
       guiControl?: AssistantGuiControlConfig
     }
   }

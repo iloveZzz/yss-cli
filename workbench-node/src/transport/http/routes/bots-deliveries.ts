@@ -1,3 +1,4 @@
+import { matterRights } from './bot-matters.js'
 import {mobileSelections} from '../mobile-marks.js'
 import { executionCheck } from '../mobile-action-check.js'
 import {authorizationScope,assistantFeatures} from '../mobile-assistants.js'
@@ -8,7 +9,9 @@ import { pendingPatch } from '../../../contexts/bot-cognition/index.js'
 import type { Express, Request } from 'express'
 import type { BotsRoutesContext } from '../context.js'
 import { redactPaths, requireBotDetail } from './bot-projection.js'
-import { WorkbenchError } from '../../../protocol.js'
+import { parseSecurityConstraintObject } from '../../../protocol/wire.js'
+import { z } from 'zod'
+import { digest, identifier, WorkbenchError } from '../../../protocol.js'
 
 const CANVAS_SANDBOX_CSP = [
   "default-src 'none'",
@@ -59,6 +62,22 @@ const CANVAS_SANDBOX_BOOTSTRAP_HTML = `<!DOCTYPE html>
 </html>`
 
 export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContext): void {
+  // An owner flag also exists for CLI submissions. Only interactive local requests carry this capability.
+  const workspaceAccess = (request: Request) => {
+    const eligible = () => {
+      const view = ctx.sessionView(request.get('authorization'))
+      return (view?.kind === 'owner' || view?.kind === 'local') && !view.readOnly && !view.specId &&
+        !view.jobId && !extractActor(request).delegatedBy
+    }
+    if (!eligible()) return undefined
+    return async (pid: string | undefined, mode: 'read' | 'write') => {
+      if (!eligible() || (!pid && request.get('x-yss-allowed-projects') !== undefined) ||
+          (mode === 'write' && request.get('x-yss-project-role') === 'view'))
+        throw new WorkbenchError('FORBIDDEN', '无权使用该目录。', 403)
+      if (pid) await checkProjectAccess(ctx, request, pid, mode)
+      else ctx.assertActive()
+    }
+  }
   const external = ctx.botExternalRequests
   app.use('/api/bot-cli', (request, _response, next) => {
     if (ctx.sessionView(request.get('authorization'))?.kind === 'owner') return next()
@@ -206,7 +225,13 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     const manageSkills = (view?.kind === 'owner' || view?.kind === 'local') && !extractActor(request).delegatedBy
     if (!manageSkills && request.query.importName) throw new WorkbenchError('FORBIDDEN','仅本人可在本机导入技能。',403)
     if (typeof request.query.projectId === 'string' && request.query.projectId) await checkProjectAccess(ctx,request,request.query.projectId,'read')
-    return ctx.botsAdmin.configuration(request.params.id, { ...request.query, manageSkills })
+    const config = ctx.botsAdmin.configuration(request.params.id, { ...request.query, manageSkills })
+    const access = workspaceAccess(request)
+    if (request.query.workspace === '1' && access && typeof request.query.projectId === 'string' &&
+        !request.query.channel && !request.query.channelId && !request.query.composer) {
+      return { ...config, workspace: await ctx.botRounds.folderSettings(request.params.id, request.query.projectId, access) }
+    }
+    return config
   }))
   app.post('/api/bots/assistants/:id/configuration', ctx.localRead(async (request) => {
     const view = ctx.sessionView(request.get('authorization'))
@@ -236,6 +261,17 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       if ((view?.kind !== 'owner' && view?.kind !== 'local') || actor.delegatedBy || !actor.hasProjectReportPermission)
         throw new WorkbenchError('FORBIDDEN', '仅本人可在本机维护个人记忆。', 403)
       if (typeof bodyObj.projectId === 'string') await checkProjectAccess(ctx, request, bodyObj.projectId, 'write')
+    }
+    if (bodyObj.action === 'folders' && typeof bodyObj.projectId === 'string') {
+      const access = workspaceAccess(request)
+      if (!access) throw new WorkbenchError('FORBIDDEN', '仅本人可在本机维护文件夹。', 403)
+      await access(bodyObj.projectId, 'write')
+      if (bodyObj.mode === 'related' && Array.isArray(bodyObj.siblingIds) && bodyObj.siblingIds.length) {
+        const ids = new Set(bodyObj.siblingIds)
+        const { candidates } = await ctx.botRounds.folderSettings(request.params.id, bodyObj.projectId, access)
+        const verified = candidates.filter(c => ids.has(c.id) && !c.linked && !c.reason)
+        return ctx.botsAdmin.changeConfiguration(request.params.id, request.body, verified)
+      }
     }
     return ctx.botsAdmin.changeConfiguration(request.params.id, request.body)
   }))
@@ -384,7 +420,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
           const question = row.status === 'waitingInput' ? ctx.bots.mobileQuestion(String(row.id)) : undefined
           return question ? { ...row, bot: { ...bot, question } } : row
         }
-        const diff = pendingPatch(String(row.id), String(decision.id))
+        const diff = decision.scoped ? undefined : pendingPatch(String(row.id), String(decision.id))
         return { ...row, bot: { ...bot, writeApproval: { ...decision, diff: diff ?? null } } }
       }) })
       return
@@ -393,7 +429,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       for (const row of view.rounds) {
         const bot = row.bot as Record<string, unknown> | undefined
         const approval = bot?.writeApproval as Record<string, unknown> | undefined
-        if (approval?.skillRevision && approval.status === 'pending') {
+        if ((approval?.skillRevision || approval?.scoped) && approval.status === 'pending') {
           response.set('Cache-Control', 'no-store')
           row.bot = { ...bot, writeApproval: { ...approval, diff: pendingPatch(String(row.id), String(approval.id)) } }
         }
@@ -529,8 +565,31 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     response.json(forEntry(request, receipt))
   })
   const localOwner = (request: Request) => ctx.sessionView(request.get('authorization'))?.kind === 'owner'
-  app.get('/api/bots/:id/home-workspace', ctx.localRead(async (request) =>
-    localOwner(request) ? ctx.botRounds.homeWorkspace(request.params.id, typeof request.query.home === 'string' ? request.query.home : undefined) : null))
+  app.get('/api/bots/:id/home-workspace', ctx.localRead(async (request) => {
+    const access = workspaceAccess(request)
+    return access ? ctx.botRounds.homeWorkspace(request.params.id,
+      typeof request.query.home === 'string' ? request.query.home : undefined, access, localOwner(request)) : null
+  }))
+  app.post('/api/bots/:id/home-workspace/verify', ctx.localRead(async request => {
+    const access = workspaceAccess(request)
+    if (!access || request.get('x-yss-project-role') === 'view') throw new WorkbenchError('FORBIDDEN','请由本机管理者运行受控验证。',403)
+    const input = parseSecurityConstraintObject({
+      action:z.enum(['list','run','stop']), projectId:identifier, homeId:identifier, scopeVersion:digest,
+      verifierId:identifier.optional(), configDigest:digest.optional(), checkout:digest.optional(),
+    }, request.body, '成员仓验证')
+    const conversationId = identifier.parse(request.params.id)
+    return ctx.botDelegation.trees.verifyHome({ ...input, conversationId }, async () => {
+      const preview = await ctx.botRounds.homeWorkspace(conversationId,undefined,access,localOwner(request))
+      const home = preview?.homes.find(h => !h.localOnly && h.id === input.homeId)
+      const choices = home?.members.filter(m => !m.reason).flatMap(m => m.choices).filter(c =>
+        c.projectId === input.projectId && c.active && !c.pending && !c.denied && c.source !== 'manual' &&
+        c.scope === 'default' && c.disposition !== 'removed' && c.disposition !== 'archived')
+      if (!preview || preview.scopeVersion !== input.scopeVersion || choices?.length !== 1)
+        throw new WorkbenchError('FORBIDDEN','请选择一个仍有完整读取资格的 Home 成员仓。',403)
+      await access(input.projectId,'read')
+      return choices[0]!.root
+    })
+  }))
   app.post('/api/bots/:id/rounds', ctx.localRead(async (request) => {
     const view = ctx.sessionView(request.get('authorization'))
     const isMobile = view?.kind === 'mobile'
@@ -558,6 +617,8 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     const job = await ctx.botRounds.start(request.params.id, body, {
       restrictMatters: Boolean(view?.readOnly || view?.specId || view?.jobId),
       homeOwner: localOwner(request),
+      workspaceAccess: workspaceAccess(request),
+      manageAudience: !!body?.audience && matterRights(ctx, request).permissions.canManage,
       ...(isMobile
         ? {
             clientScope: 'mobile' as const,
@@ -588,6 +649,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       deviceId: isMobile ? view.deviceId : 'desktop',
       deviceName: isMobile ? view.deviceName : '桌面端',
       homeOwner: view?.kind === 'owner',
+      workspaceAccess: workspaceAccess(request),
     })
     if (isMobile && result.newJobId) {
       ctx.mobileControl.trackDeviceInFlightJob(view.deviceId, result.newJobId)

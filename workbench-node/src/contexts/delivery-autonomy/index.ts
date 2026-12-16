@@ -1,3 +1,4 @@
+export { AutomationService } from './application/automation-service.js'
 export {
   assertMandateTransition,
   canTransitionMandate,

@@ -128,8 +128,8 @@ export class LocalBotsAdmin {
   }
 
   /** Mutate assistant preferences (`POST /api/bots/assistants/:id/configuration`). */
-  changeConfiguration(assistantId: string, body: unknown): StoredOptions {
-    return this.config.changeConfiguration(assistantId, body)
+  changeConfiguration(assistantId: string, body: unknown, siblings?: import('../related-folders.js').SavedSibling[]): StoredOptions {
+    return this.config.changeConfiguration(assistantId, body, siblings)
   }
 
   /** FR-07.3: Atomic tidy-up application for personal memories with composite LIFO Undo & Category B cascade. */

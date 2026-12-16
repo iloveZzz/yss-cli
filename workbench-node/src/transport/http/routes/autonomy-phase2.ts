@@ -130,11 +130,12 @@ export function registerAutonomyPhase2Routes(app: Express, ctx: DeliveryRoutesCo
     return ctx.coordinatorMandates.handleTeamDrift(opaqueId.parse(request.params.id), request.body)
   }))
 
-  app.post('/api/coordinator-mandates/:id/revoke', (request: Request, response) => {
+  app.post('/api/coordinator-mandates/:id/revoke', ctx.localRead(async (request: Request) => {
     const stalled = ctx.health.snapshot().status === 'stalled'
     const out = ctx.coordinatorMandates.revoke(opaqueId.parse(request.params.id), request.body, stalled)
-    response.json(out)
-  })
+    await ctx.coordinatorMandates.reconcileRevocations(out.mandate.id)
+    return { ...out, mandate: ctx.coordinatorMandates.get(out.mandate.id) }
+  }))
 
   app.post('/api/coordinator-mandates/:id/children/:projectId/confirm-revoked', (request, response) => {
     const rec = ctx.coordinatorMandates.confirmChildRevoked(opaqueId.parse(request.params.id), identifier.parse(request.params.projectId))

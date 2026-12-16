@@ -237,7 +237,7 @@ export class BotTeamBridgeService {
    */
   async checkTeamConsistency(
     task: StoredDeliveryTask,
-    options: { allowCachedWhenOffline?: boolean, persistDrift?: boolean } = {},
+    options: { allowCachedWhenOffline?: boolean, persistDrift?: boolean, requireOrigin?: boolean } = {},
   ): Promise<TeamConsistencyResult> {
     const binding = task.teamBinding
     if (!binding || binding.mode !== 'teamBound') {
@@ -288,6 +288,7 @@ export class BotTeamBridgeService {
     const detail = detailRes.value
     const round = detail.round
     if (detailRes.accountId !== binding.accountId) return deny('当前团队账号已切换，已挂起原绑定任务。')
+    if (options.requireOrigin && (detailRes.delegatedBy || !detail.permissions.includes('origin'))) return deny('原件共享要求本人在线且具有原件权限。')
     if (!detail.permissions.includes('report')) return deny('当前账号已失去项目上报权限，禁止续跑或上报。')
     if (!round || detail.spec.id !== binding.teamSpecId || detail.spec.projectId !== binding.projectId ||
         round.id !== binding.roundId || round.projectId !== binding.projectId || round.specId !== binding.teamSpecId) {

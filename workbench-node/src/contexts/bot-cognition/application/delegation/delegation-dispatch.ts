@@ -260,7 +260,8 @@ export class DelegationDispatcher {
     }
     const callerRuntime = asObj(asObj(callerBot.settings).runtime)
     const callerHost = normalizeActiveAgentHost(callerRuntime.host)
-    if (!callerHost || getDefaultAgentRuntimeRegistry().get(callerHost)?.ordinaryOnly
+    if (!callerHost || (caller.matterId ? !getDefaultAgentRuntimeRegistry().get(callerHost)?.channelCollaboration?.delegate
+        : getDefaultAgentRuntimeRegistry().get(callerHost)?.ordinaryOnly)
         || (getDefaultAgentRuntimeRegistry().requiresExplicitModel(callerHost)
           && !(asObj(callerRuntime.model).id && asObj(callerRuntime.model).provider))) {
       throw new WorkbenchError('FORBIDDEN', '原发起人当前宿主不支持跨 Bot 委派。', 403)
@@ -283,7 +284,8 @@ export class DelegationDispatcher {
 
     const runtime = asObj(asObj(targetBot.settings).runtime)
     const host = normalizeActiveAgentHost(runtime.host)
-    if (host && getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) {
+    if (host && (caller.matterId ? !getDefaultAgentRuntimeRegistry().get(host)?.channelCollaboration?.receiveDelegation
+        : getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly)) {
       throw new WorkbenchError('FORBIDDEN', '目标助手的运行宿主仅支持普通会话，不能跨 Bot 委派。', 403)
     }
     if (!host) {
@@ -333,7 +335,7 @@ export class DelegationDispatcher {
           reason: 'DELEGATION_FOLLOWUP_FORBIDDEN',
         })
       }
-      if (!(kind === 'retry' ? isDelegationRetryable(previous.status) : isDelegationFollowUpAllowed(previous.status))) {
+      if (!(kind === 'retry' ? (isDelegationRetryable(previous.status) || this.ledger.matterPolicy(previous.matterId)?.canRetryReturned?.(previous) === true) : isDelegationFollowUpAllowed(previous.status))) {
         throw new WorkbenchError('CONFLICT', `当前状态「${DELEGATION_STATUS_LABELS[previous.status]}」不支持续问或重试。`, 409, {
           reason: 'DELEGATION_FOLLOWUP_CONFLICT',
         })
@@ -365,6 +367,10 @@ export class DelegationDispatcher {
     const replay = this.replay(request)
     if (replay) return { ...request, replay, projectId: replay.targetProjectId, checkout: null }
     const { project, previous } = this.check(request)
+    if (request.caller.matterId) {
+      const target = 'targetAssistantId' in request.input ? request.input.targetAssistantId : previous!.calleeAssistantId
+      await this.ledger.matterPolicy(request.caller.matterId)?.preflight?.(request.caller.matterId, target)
+    }
     const checkout = project.projectId ? await this.state.admin.checkout(project.projectId) : null
     const held = request.caller.holdsProjectWriteLock
     let sameRepository = !!held && held === project.projectId
@@ -397,6 +403,9 @@ export class DelegationDispatcher {
     }
     const batch: DelegationBatchRecord = existing ?? {
       id: retryBatchId ?? newId(), traceId: task.traceId, matterId: task.matterId, parentAttempt,
+      audienceRevision: task.audienceRevision, recipientDigest: task.callerDigest,
+      originalRecipientId: caller.assistantId, roleRevision: task.roleRevision,
+      recipientIdentityDigest: task.callerIdentityDigest, materialScopeDigest: task.callerScopeDigest,
       parentConversationId: caller.conversationId, parentJobId: caller.jobId,
       parentDelegationId: caller.parentDelegationId, wakeTargetAssistantId: caller.assistantId,
       parentChannelId: caller.channelId, joinPolicy: task.joinPolicy,
@@ -460,6 +469,7 @@ export class DelegationDispatcher {
     const task: DelegationTaskRecord = {
       id: previous?.id ?? newId(), matterId: caller.matterId ?? null, traceId: previous?.traceId ?? caller.traceId,
       matterInvitationId: previous?.matterInvitationId,
+      callerDigest: previous?.callerDigest, recipientDigest: previous?.recipientDigest,
       batchId: null, idempotencyKey: previous ? previous.idempotencyKey : input.requestId ?? null,
       rootConversationId: caller.rootConversationId, rootConversationTitle: caller.rootConversationTitle, rootJobId: caller.rootJobId,
       parentConversationId: caller.conversationId, parentJobId: caller.jobId, parentDelegationId: caller.parentDelegationId,
@@ -553,7 +563,7 @@ export class DelegationDispatcher {
       task.worktreeId = prior?.worktreeId ?? task.id
       task.linkedFrom = initial?.linkedFrom ? related(initial.linkedFrom,true).id : previous?.linkedFrom
       task.worktreeDependencies = [...new Set([...(prior?.worktreeDependencies ?? []), ...(initial?.dependsOn ?? []).map(id => related(id).worktreeId!)])]
-      task.worktreeChecks = [...new Set([...(prior?.worktreeChecks ?? []), ...(initial?.requiredChecks ?? []), ...(initial?.requiredVerifierIds ?? []).map(id=>'verifier:'+id)])]
+      task.worktreeChecks = [...new Set([...(prior?.worktreeChecks ?? []), ...(initial?.requiredChecks ?? []), ...[...initial?.requiredVerifierIds ?? [], ...policy?.requiredVerifierIds ?? []].map(id=>'verifier:'+id)])]
       const registered=this.state.ports?.verifiers?.listProjectVerifiers(task.targetProjectId!).items ?? []
       task.worktreeChecks=task.worktreeChecks.map(label=>{
         const matches=registered.filter(v=>v.id===label || v.name===label)

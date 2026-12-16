@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
+import BotTraceChildren from './BotTraceChildren.vue'
 import {
   AlertTriangle,
   Brain,
@@ -665,6 +666,7 @@ const compactions: Record<string, string> = {
 
       <!-- OVERVIEW & CONTEXT VIEW -->
       <template v-else-if="activeTab === 'overview'">
+        <BotTraceChildren :trace="trace" :cursor="totalDuration" :full="isFullView" />
         <!-- GUI Evidence Summary (spoiler-free up to replay cursor `t`, media hidden for DSH readonly) -->
         <section v-if="guiEvidenceAtCursor?.length" class="bt-card">
           <h4 class="bt-card-title">桌面控制取证（{{ guiEvidenceAtCursor.length }} 条）</h4>
@@ -805,7 +807,7 @@ const compactions: Record<string, string> = {
             </div>
 
             <div v-if="recovery" class="bt-sub-block space-y-1 text-xs">
-              <strong>{{ recovery.host }} · {{ recovery.restricted ? '受限续聊，执行前核对' : '恢复依据' }}</strong>
+              <strong>{{ recovery.host }} · {{ recovery.restricted ? '部分上下文恢复，文件权限见消息头' : '恢复依据' }}</strong>
               <p v-if="recovery.source">{{ recovery.source === 'parent' ? '原话题交接' : recovery.source === 'current' ? '本话题确认摘要' : '分支记录' }}{{ recovery.through ? ' · 至第 ' + recovery.through + ' 轮' : '' }}</p>
               <p v-if="recovery.rounds.length">本话题轮次 {{ recovery.rounds.join('、') }}</p>
               <p v-if="recovery.earlier || recovery.omitted">早期原话和回执 {{ recovery.earlier }} 轮 · 未完整带入 {{ recovery.omitted }} 轮</p>

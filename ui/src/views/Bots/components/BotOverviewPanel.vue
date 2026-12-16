@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import MarkdownReading from '@/components/MarkdownReading.vue'
-import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Archive, ArchiveRestore, ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitBranch, GitMerge, Inbox, ListTodo, RotateCcw, SlidersHorizontal, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -22,6 +22,7 @@ import {
   updateOverviewCardState,
   type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotOverviewTriageOnlyItem, type BotSearchHit, type Assistant, type ConversationSummary,
 } from '@/services/workbench-bots'
+import { readAutomationAttention } from '@/services/workbench-automation'
 import { matchesOverview } from '../schemas/overview-filter'
 import BotAvatar from './BotAvatar.vue'
 import BotOverviewTopicMenu from './BotOverviewTopicMenu.vue'
@@ -61,7 +62,23 @@ const filters = defineModel<OverviewFilters>('filters', { required: true })
 const triageOpen = defineModel<boolean>('triageOpen', { required: true })
 const iterationDrawerOpen = defineModel<boolean>('iterationDrawerOpen', { default: false })
 const proposalTarget = ref<{projectId:string;factId:string}>()
-watch(iterationDrawerOpen,open=>{ if (!open) proposalTarget.value = undefined })
+const automationHistory = ref(false)
+const automationNotice = ref({ count: 0, title: '' })
+async function refreshAutomation() {
+  if (props.readOnly || dshWorkbenchView.value || document.hidden) return
+  try { automationNotice.value = await readAutomationAttention() }
+  catch { automationNotice.value = { count: 0, title: '' } }
+}
+void refreshAutomation()
+const automationTimer = setInterval(refreshAutomation, 30_000)
+onScopeDispose(() => clearInterval(automationTimer))
+watch(iterationDrawerOpen, open => {
+  if (!open) {
+    proposalTarget.value = undefined
+    automationHistory.value = false
+    void refreshAutomation()
+  }
+})
 
 const emit = defineEmits<{
   open: [target: BotOverviewTarget, trigger: string, section?: BotOverviewSection]
@@ -631,6 +648,10 @@ defineExpose({ readScroll, focusPosition })
         </div>
 
         <!-- FR-02.4 & FR-07.1: Unified cold-restart paused watchers summary banner (counts as 1 in attentionCount) -->
+        <Button v-if="!readOnly && !dshWorkbenchView && automationNotice.count" class="w-full justify-start" variant="outline" size="sm"
+          @click="automationHistory = true; iterationDrawerOpen = true">
+          <Clock3 /><span class="truncate">定时计划 · {{ automationNotice.count }} 条未读 · {{ automationNotice.title }}</span>
+        </Button>
         <Collapsible v-if="restartPausedWatchers && restartPausedWatchers.count > 0" v-model:open="restartBannerOpen" class="bot-overview-triage-shelf">
           <CollapsibleTrigger as-child>
             <Button id="bot-overview-restart-watchers" type="button" variant="ghost" class="bot-overview-triage-toggle">
@@ -961,13 +982,15 @@ defineExpose({ readScroll, focusPosition })
         <SheetHeader class="border-b border-border py-4 pr-12 pl-4 text-start">
           <SheetTitle class="text-base font-semibold">治理与协同工具</SheetTitle>
           <SheetDescription class="text-xs">
-            闭环与基线、轻量盯盘、协同复核、项目事实与全文检索、记忆治理
+            闭环与基线、定时计划与授权、轻量盯盘、协同复核、项目事实与全文检索、记忆治理
           </SheetDescription>
         </SheetHeader>
         <div class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-2.5 md:p-4">
           <BotIterationWorkspace
             v-if="iterationDrawerOpen"
+            :automation-history="automationHistory"
             :proposal-target="proposalTarget"
+            @leave="iterationDrawerOpen = false"
             :assistants="assistants"
             :projects="projects"
             :bots="bots"

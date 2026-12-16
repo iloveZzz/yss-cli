@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { inspectMandateHost } from './mandate-runtime-identity.js'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
 import {
   candidateProjectDirectory,
@@ -28,6 +29,7 @@ import {
 import { defaultParseAssistantOptions } from '../delivery/delivery-helpers.js'
 import { lockAutoReviewConfig } from './mandate-auto-review.js'
 import {
+  assertMandateAuthority,
   assertCapabilitiesReady,
   belongsToMandate,
   captureLockedSkills,
@@ -37,6 +39,7 @@ import {
   resolveLockedVerifiers,
   saveMandateAndCycle,
   transitionMandateStatus,
+  type MandateAdmission,
   type MandateRuntimeContext,
 } from './mandate-helpers.js'
 
@@ -109,6 +112,7 @@ export async function verifyBeforeQueueResume(
   if (!belongsToMandate(queueItem, mandate) || !['paused', 'queued'].includes(mandate.status)) {
     throw new WorkbenchError('CONFLICT', '原队列、委托修订或授权状态不一致，禁止恢复。', 409)
   }
+  assertMandateAuthority(ctx, mandate)
   if (cycle.rollbackLocked) {
     throw new WorkbenchError('CONFLICT', '上次验证源码副作用自动回滚失败，请人工清污并退出回归手工后再处理。', 409)
   }
@@ -149,14 +153,20 @@ export async function issueMandate(
   ctx: MandateRuntimeContext,
   deliveryId: string,
   body: unknown,
+  admission?: MandateAdmission,
 ): Promise<{ mandate: StoredMandate, cycle: StoredMandateCycle, queueItem: StoredQueueItem }> {
   const parsed = parseIssueMandateInput(body)
+  if (parsed.upstreamFreezeSummaries?.length && !admission?.coordinatorId) {
+    throw new WorkbenchError('FORBIDDEN', '上游快照须由原跨仓委托提供。', 403)
+  }
 
   const readPaths = [...new Set(parsed.readPaths.map(normalizeRelativePath))].sort()
   const forbiddenDirs = [...new Set(parsed.forbiddenDirs.map(normalizeRelativePath))].sort()
   const writePaths = [...new Set(parsed.writePaths.map(normalizeRelativePath))].sort()
   const canonicalRequestPayload = {
     deliveryId,
+    ...(admission?.automation && { automation: admission.automation }),
+    ...(admission?.coordinatorId && { coordinatorId: admission.coordinatorId, snapshots: admission.upstreamSnapshots }),
     readPaths,
     forbiddenDirs,
     writePaths,
@@ -213,7 +223,7 @@ export async function issueMandate(
     }
   }
 
-  // Verify Spec version, checkout baseline, Bot effective config, and DSH runtime.
+  // Verify the original scope, checkout, selected model, host and isolation policy.
   await ctx.delivery.verifySpecUnchanged(task.id)
   if (parsed.triageSource) {
     const specRow = ctx.workbench.spec(task.source.specId)
@@ -248,22 +258,17 @@ export async function issueMandate(
   )
   const parseOpts = ctx.deps.cognition?.parseBotAssistantOptions ?? defaultParseAssistantOptions
   const implementOpts = parseOpts(ctx.findAssistantOptions(scope.implement.assistantId))
-  const lockedSandboxMode: 'off' | 'required' = parsed.sandboxMode ?? (implementOpts.defaultSandbox ? 'required' : 'off')
-  if (ctx.requireDshProbeOnIssue) {
-    const registry = getDefaultAgentRuntimeRegistry()
-    const host = implementInspected.runtimeHost
-    const probe = await registry.probe(host, {
-      dataDir: ctx.store.directory,
-      selectedModel: scope.implement.model,
-    })
-    if (!probe.status.available || !registry.isIsolatedReady(host, probe, { sandboxMode: lockedSandboxMode }) || !probe.runtimeIdentity) {
-      throw new WorkbenchError(
-        'NOT_READY',
-        probe.status.message || probe.status.sandboxMessage || registry.unavailableMessage(host),
-        503,
-      )
-    }
+  const host = implementInspected.runtimeHost
+  if (admission && (scope.implement.effectiveConfigDigest !== implementInspected.effectiveConfigDigest ||
+      scope.implement.runtimeHost !== host)) {
+    throw new WorkbenchError('CONFLICT', '原交付执行人、宿主或模型配置已变化，须回到原交付核对。', 409)
   }
+  const mode = getDefaultAgentRuntimeRegistry().requirePort(host).automatedSandboxMode
+  const lockedSandboxMode = admission
+    ? (implementOpts.defaultSandbox || mode === 'required' ? 'required' : 'off')
+    : parsed.sandboxMode ?? (implementOpts.defaultSandbox ? 'required' : 'off')
+  const runtime = ctx.requireRuntimeProbeOnIssue || admission
+    ? await inspectMandateHost(ctx.store.directory, host, scope.implement.model, lockedSandboxMode) : undefined
 
   const lockedVerifiers = resolveLockedVerifiers(
     ctx,
@@ -303,6 +308,9 @@ export async function issueMandate(
 
   const mandate: StoredMandate = {
     id: mandateId,
+    automation: admission?.automation,
+    coordinatorId: admission?.coordinatorId,
+    upstreamSnapshots: admission?.upstreamSnapshots,
     deliveryId: task.id,
     revisionNo: nextRevNo,
     parentMandateId: null,
@@ -322,6 +330,7 @@ export async function issueMandate(
       assistantName: scope.implement.assistantName,
       runtimeHost: implementInspected.runtimeHost,
       model: scope.implement.model,
+      ...runtime,
       thinkingLevel: scope.implement.thinkingLevel,
       instruction: scope.implement.instruction,
       effectiveConfigDigest: implementInspected.effectiveConfigDigest,
@@ -415,6 +424,8 @@ export async function issueMandate(
     throw new WorkbenchError('CONFLICT', `当前交付状态（${latestTask.status}）已终结或撤回中，禁止签发新 Mandate。`, 409)
   }
 
+  admission?.assertActive()
+  assertMandateAuthority(ctx, mandate)
   mandate.queueItemId = preparedQueue.item.id
   ctx.store.commitEffects({
     records: [

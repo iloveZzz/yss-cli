@@ -1,23 +1,33 @@
 <script setup lang="ts">
-import { stepState } from '@yss/protocol/contracts/bot-channel-plan.js'
+import { canConsumeCandidate, stepState } from '@yss/protocol/contracts/bot-channel-plan.js'
 import { computed, shallowRef } from 'vue'
 import { useClipboard } from '@vueuse/core'
 import { CircleCheck, CircleDashed, FileCheck, Hand, History, PauseCircle, Play, TriangleAlert } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import type { BotCatalog } from '@/services/workbench-bots'
-import type { ChannelMatter } from '@/services/workbench-matters'
+import type { ChannelMatter, MatterCommand } from '@/services/workbench-matters'
+import BotReceiptTransfer from './BotReceiptTransfer.vue'
 import { DELEGATION_STATUS_LABELS, type DelegationTreeNodeView } from '@/services/workbench-delegation'
 import { checkLabel, describeGap, formatVersions, isClosedMatter, matterStatusLabel, nameOf, type MatterDialog } from '../schemas/channel-matter'
+import BotMatterProjects from './BotMatterProjects.vue'
+import type { ProjectDecision } from '@/services/workbench-matters'
 import BotAvatar from './BotAvatar.vue'
 
 const props = defineProps<{
   mainProject?: string
+  submit: (command: MatterCommand) => Promise<ChannelMatter>
   item: ChannelMatter; catalog: BotCatalog; nodes: DelegationTreeNodeView[]
   coordinate: boolean; manage: boolean; canStop: boolean; busy: boolean; emergencyOnly: boolean
 }>()
 const emit = defineEmits<{
+  projects: [change: ProjectDecision]
   bind: [event: MouseEvent]; pause: []; confirmRules: [revision: number]; adopt: [projectId: string]; action: [action: MatterDialog]; manual: []; trace: [traceId: string, id: string]; respond: [conversationId: string]
 }>()
+const intent = computed(() => {
+  const last = props.item.rounds.at(-1)?.intent
+  return last && ({ answer: '问答', direct: '单人办理', status: '进度查询', coordinate: '协作分工', receipt: '回执处理',
+    manualStep: '手动一步', continue: '计划接续', scheduledContinue: '定时接续' })[last]
+})
 const live = computed(() => !isClosedMatter(props.item) && props.item.status !== 'stopping')
 const missingApproval = computed(() => props.item.scopes.some(scope => scope.status === 'pending'))
 const reports = computed(() => props.item.receipts.filter(receipt => !['processed','aborted'].includes(receipt.status)))
@@ -87,10 +97,16 @@ const resultText = computed(() => {
         <span v-else>{{ index + 1 }}</span>{{ label }}
       </li>
     </ol>
+    <p v-if="intent" class="text-muted-foreground">最近一轮 · {{ intent }}</p>
+    <BotMatterProjects v-if="manage && live && !inFlight" :item="item" :busy="busy" @decide="emit('projects', $event)" />
     <div v-if="live" class="flex flex-wrap gap-1">
       <Button v-if="(coordinate || emergencyOnly) && !item.takenOver" type="button" variant="outline" size="xs" @click="emit('action','takeover')"><Hand />接管</Button>
       <Button v-if="manage" variant="outline" size="xs" @click="emit('action','handover')">移交主持</Button>
       <Button v-if="canPause" variant="outline" size="xs" class="text-destructive" :disabled="busy" @click="emit('pause')">停止本事项写入</Button>
+    </div>
+    <div v-if="item.deferred && live && !item.takenOver" class="caution">
+      许可已保存，可在治理与协同工具设置定时计划。
+      <Button v-if="coordinate" variant="outline" size="xs" :disabled="busy" @click="emit('action','resume')">手动恢复</Button>
     </div>
     <div v-if="item.takenOver && live" class="caution flex items-center gap-2"><Hand :size="14" />暂停新派发、再派和自动汇总。已启动的轮次仍可回报。</div>
     <div v-if="item.blockers.length || item.hostUnavailable || item.unavailableMemberIds.length" class="caution" role="status">
@@ -101,6 +117,10 @@ const resultText = computed(() => {
     <p v-if="item.status === 'stopping'" class="caution">正在核对执行是否全部退出，暂不可重试或签收。</p>
     <p v-if="item.status === 'terminated'" class="caution">已终止，未验收。已发生的修改仍可在证据和追踪中核对。</p>
     <p v-if="live && reports.length" class="flex items-center gap-1 text-primary"><TriangleAlert :size="14" />有结果待汇总 · {{ reports.length }} 批</p>
+    <template v-if="manage">
+      <BotReceiptTransfer v-for="receipt in item.receipts" :key="receipt.batchId"
+        :item="item" :receipt="receipt" :member="member" :busy="busy" :live="live" :submit="submit" />
+    </template>
     <p v-if="live && item.nextStep && !item.blockers.includes(item.nextStep)" class="whitespace-pre-wrap">{{ item.nextStep }}</p>
     <p v-if="live && rulesPending && !canConfirm" class="text-muted-foreground">规则成果核实后，可确认本版规则。确认不会授予写入权限。</p>
     <div class="pending-actions">
@@ -118,7 +138,7 @@ const resultText = computed(() => {
           {{ item.objective === 'conflict' ? '补充决定' : '调整目标' }}
         </Button>
         <Button v-if="manage && item.takenOver && !item.blockers.length" type="button" size="sm" @click="emit('action','finish')">手动收尾</Button>
-        <Button v-if="manage && (item.checkingSources || awaiting.some(c => checkLabel(item,c) === '暂无法核对'))" type="button" size="sm" @click="emit('action','verifySources')">重新核对来源</Button>
+        <Button v-if="manage && (item.checkingSources || item.tasks.some(t => t.candidate === 'written') || awaiting.some(c => checkLabel(item,c) === '暂无法核对'))" type="button" size="sm" @click="emit('action','verifySources')">重新核对来源</Button>
         <Button v-if="manage && item.deliveryAmbiguous" type="button" size="sm" @click="emit('action','linkDelivery')">选择原交付</Button>
         <Button v-if="manage && !rulesPending && item.projectId && !item.deliveryAmbiguous && !item.proposedGoal && missingApproval && item.scopes.some(s => s.status === 'pending' && !item.writeHolds?.some(h => h.role === 'all' || h.actors.includes(s.assistantId)))" type="button" size="sm" @click="emit('action','approveScope')">确认工程和动作</Button>
         <template v-if="manage && item.status === 'signoff'">
@@ -151,6 +171,7 @@ const resultText = computed(() => {
         <span class="text-muted-foreground">{{ s.write ? '按范围修改' : s.independent ? '独立验收' : '只读核对' }}</span>
         <span v-if="s.needs.length" class="text-muted-foreground">依赖 {{ s.needs.map(key => member(item.plan?.steps.find(step => step.key === key)?.assistantId ?? key)).join('、') }}</span>
         <strong class="ms-auto">{{ stepState(item, s) }}</strong>
+        <span v-if="canConsumeCandidate(item,s)" class="text-muted-foreground">可供获准的下游使用</span>
         <p v-if="s.remaining" class="w-full">改派自 {{ s.replaced.map(id => nameOf(id, catalog.catalog.assistants)).join('、') }} · {{ s.remaining }}</p>
       </div>
     </div>
@@ -168,6 +189,21 @@ const resultText = computed(() => {
             </button>
             <span v-else>{{ task.inputVersion }}</span>
           </template>
+          <span v-if="task.service" class="block text-xs">{{ task.service }} · {{ task.readOnly ? '只读' : '受管写入' }} · 接收范围 v{{ task.audienceRevision }}</span>
+          <span v-if="task.managed" class="block text-xs">
+            {{ task.candidate === 'written' ? '已写回' : task.candidate === 'candidate' ? '候选待写回' : '隔离工作树' }}
+            · {{ task.validation?.snapshot?.stale ? '候选依据已过期' : task.validation?.checkedHead === null ? '写回待复验' : task.validation?.checkedHead ? '写回与验证凭据已核对' : task.validation?.verified ? '候选验证通过' : task.validation?.failed ? '候选验证未通过' : '未验证' }}
+            <span v-if="task.validation?.snapshot?.stale" class="text-destructive">上游版本已变化</span>
+            <span v-if="task.upstreamSnapshotIds?.length"> · 引用 {{ task.upstreamSnapshotIds.length }} 份候选</span>
+            <span v-if="task.validation" :title="task.validation.digest">{{ task.validation.digest.slice(0, 10) }}</span>
+          </span>
+          <details v-if="task.validation?.checks.length" class="text-xs">
+            <summary>查看该版本检查依据</summary>
+            <p v-for="check in task.validation.checks" :key="check.id" class="break-all">{{ check.source }} ·
+              {{ check.status === 'failed' ? '未通过' : check.evidence && check.status !== 'unavailable' ? '通过' : '未验证' }}
+              <span v-if="check.evidence"> · {{ check.evidence }}</span>
+            </p>
+          </details>
           <span v-if="task.reason" class="block text-xs">{{ task.reason }}</span>
         </span>
         <Button v-if="node?.canOpenConversation && node.task.calleeConversationId && task.status === 'waiting_human'"

@@ -22,8 +22,18 @@ export function requiredProofProjects(m: ChannelMatter, step: ChannelStep) {
   return [...projects]
 }
 
+export function locating(m: ChannelMatter, step: ChannelStep) {
+  return step.write && !step.gated && !m.readOnly && !!step.projectId &&
+    !m.scopes.some(s => s.assistantId === step.assistantId && s.projectId === step.projectId &&
+      ['pending', 'approved', 'rejected', 'revoked'].includes(s.status)) && !currentTask(m, step)
+}
+
 function hasProof(m: ChannelMatter, step: ChannelStep) {
   const task = currentTask(m, step)
+  // Delivery of a development step can be proven by the writeback and verifier.
+  // Independent checks and final acceptance still require their own evidence.
+  if (step.write && !step.independent && task?.status === 'completed' && task.managed && !task.readOnly &&
+      task.candidate === 'written' && task.validation?.verified && task.validation.checkedHead && task.changedFiles.length) return true
   const projects = requiredProofProjects(m, step)
   return m.evidence.some(e => {
     if (e.assistantId !== step.assistantId || !e.passed || e.stale || e.unavailable?.length ||
@@ -42,19 +52,69 @@ function hasProof(m: ChannelMatter, step: ChannelStep) {
   })
 }
 
+/** Only an accepted, verifier-backed, unchanged revision can supply a dependent step. */
+export function canConsumeCandidate(m: ChannelMatter, step: ChannelStep, path: string[] = []): boolean {
+  if (path.includes(step.key) || step.projectChanged || !step.write || step.independent ||
+      m.deliveries.length || m.deliveryAmbiguous || m.writeHolds?.length || m.takenOver ||
+      ['terminated','stopping'].includes(m.status)) return false
+  const t = currentTask(m,step)
+  const v = t?.validation
+  const ref = v?.snapshot
+  if (!t || t.status !== 'completed' || !t.managed || t.readOnly ||
+      !(t.candidate === 'candidate' || (t.candidate === 'written' && v?.checkedHead)) ||
+      !v?.verified || v.failed || !ref || ref.stale || ref.sourceKind !== 'matter' || ref.sourceTaskId !== t.id ||
+      ref.projectId !== step.projectId || t.projectId !== step.projectId || ref.sourceAttempt !== t.attempt ||
+      !ref.allowedFiles.length || !v.checks.some(c => c.id.startsWith('verifier:')) || !v.checks.every(c =>
+        (c.id.startsWith('manual:') || (c.id.startsWith('verifier:') && c.config)) && c.evidence && c.status === 'passed')) return false
+  const receipt = m.receipts.find(r => r.batchId === t.batchId)
+  const decision = receipt?.decisions[t.id]
+  if (receipt?.status !== 'processed' || decision?.decision !== 'accepted' || decision.attempt !== t.attempt ||
+      !m.scopes.some(s => s.assistantId === step.assistantId && s.projectId === step.projectId &&
+        s.status === 'approved' && !s.withdrawnAt)) return false
+  if (JSON.stringify(ref.upstreamSnapshotIds) !== JSON.stringify(t.upstreamSnapshotIds ?? [])) return false
+  return ref.upstreamSnapshotIds.every(id => step.needs.some(key => {
+    const before = m.plan?.steps.find(s => s.key === key)
+    return !!before && currentTask(m,before)?.validation?.snapshot?.id === id &&
+      canConsumeCandidate(m,before,[...path,step.key])
+  }))
+}
+
+export function inputSnapshots(m: ChannelMatter, step: ChannelStep) {
+  return step.needs.flatMap(key => {
+    const before = m.plan?.steps.find(s => s.key === key)
+    if (!before || !canConsumeCandidate(m,before)) return []
+    const task = currentTask(m,before)!
+    return task.candidate === 'candidate' ? [task.validation!.snapshot!] : []
+  })
+}
+
+export function isStepVerified(m: ChannelMatter, step: ChannelStep) {
+  return stepState(m, step) === '已核实'
+}
+
 /** A receipt confirms a particular attempt. A stale result never opens a dependent step. */
 export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = []): string {
   if (path.includes(step.key)) return '依赖循环，请调整分工'
   if (step.projectChanged) return '工程已变化，请核对分工'
   const awaitingRules = step.gated && m.plan?.confirmation === 'required'
   if (awaitingRules && !step.independent) return '等待用户确认规则'
+  const inputs = currentTask(m,step)?.upstreamSnapshotIds ?? []
+  let usingCandidate = false
   for (const key of step.needs) {
     const before = m.plan?.steps.find(s => s.key === key)
     if (!before) return '缺少上游分工'
     const state = stepState(m, before, [...path, step.key])
     if (state.includes('循环')) return state
-    if (state !== '已核实' || (step.independent && !hasProof(m, before))) return '等待上游有效成果'
+    if (state !== '已核实' || (step.independent && !hasProof(m, before))) {
+      if (!canConsumeCandidate(m,before) || currentTask(m,before)?.candidate !== 'candidate') return '等待上游有效成果'
+      if (before.projectId !== step.projectId && !m.home) return '跨仓候选需先确认 Home 成员'
+      usingCandidate = true
+    }
   }
+  if (inputs.some(id => !step.needs.some(key => {
+    const source = m.plan?.steps.find(s => s.key === key)
+    return source && currentTask(m,source)?.validation?.snapshot?.id === id && canConsumeCandidate(m,source)
+  }))) return '等待上游重新验证，原输入已过期'
   if (awaitingRules) return '等待用户确认规则'
   if (m.unavailableMemberIds.includes(step.assistantId)) return '成员不可用'
   const task = currentTask(m, step)
@@ -64,14 +124,30 @@ export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = 
     const receipt = m.receipts.find(r => r.batchId === task.batchId)
     const decision = receipt?.decisions[task.id]
     if (receipt?.status !== 'processed' || decision?.attempt !== task.attempt) return '待核对回执'
+    if (step.write && task.readOnly && task.status === 'completed' && decision.decision === 'accepted') {
+      if (m.readOnly || m.takenOver || m.writeHolds?.length || m.budget.blockReason) return '自动分工已暂停'
+      return m.scopes.some(s => s.assistantId === step.assistantId && s.projectId === step.projectId && s.status === 'approved')
+        ? '可派发' : '已定位，等待个人写入授权'
+    }
     if (task.status !== 'completed' || decision.decision !== 'accepted') return step.pinned ? '请核对点名成员的未完成工作' : '待核对剩余工作与授权'
+    if (step.write && task.managed) {
+      if (task.candidate === 'candidate') {
+        if (task.validation?.failed) return '候选验证未通过'
+        if (task.validation?.snapshot?.stale) return '候选依据已过期，待重新验证'
+        if (task.validation?.verified) return usingCandidate ? '候选已验证，等待上游写回和复验' : '候选已验证，待人工写回'
+        return '候选待验证和写回'
+      }
+      if (task.candidate !== 'written') return '待核对隔离成果'
+      if (!task.validation?.verified) return '已写回，未验证'
+      if (!task.validation.checkedHead) return '待复核写回文件和验证凭据'
+    }
     const needsProof = step.independent || step.write || m.evidence.some(e => e.jobId === task.jobId && e.assistantId === step.assistantId)
     if ((step.write && task.readOnly) || (needsProof && !hasProof(m, step))) return '待补本次有效证据'
-    return '已核实'
+    return usingCandidate ? '等待上游写回和复验' : '已核实'
   }
-  if (step.write && (m.readOnly || !m.projectId || !m.scopes.some(s => s.assistantId === step.assistantId &&
+  if (step.write && !locating(m, step) && (m.readOnly || !m.projectId || !m.scopes.some(s => s.assistantId === step.assistantId &&
     s.status === 'approved' && s.projectId === step.projectId))) return !m.projectId ? '等待采用主工程' : m.readOnly ? '只读限制' : '等待个人写入授权'
-  if (step.assistantId === m.hostId) return hasProof(m, step) ? '已核实' : '主持兼任，待专业回报'
+  if (step.assistantId === m.hostId) return !usingCandidate && hasProof(m, step) ? '已核实' : '主持兼任，待专业回报'
   if (m.takenOver || m.proposedGoal || m.hostUnavailable || m.writeHolds?.length || m.budget.blockReason) return '自动分工已暂停'
   return '可派发'
 }

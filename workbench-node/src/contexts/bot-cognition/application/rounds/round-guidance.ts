@@ -1,3 +1,4 @@
+import { operationIntent } from './operation-intent.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
 import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
@@ -12,7 +13,6 @@ import {
   BOT_CATALOG_KIND,
   BOT_CONVERSATION_KIND,
   BOT_EVIDENCE_KIND,
-  openCodeReadOnlyRequest,
   type RoundRuntimeContext,
 } from './round-types.js'
 
@@ -21,6 +21,7 @@ export interface GuideActorContext {
   readonly deviceId: string
   readonly deviceName: string
   readonly homeOwner: boolean
+  readonly workspaceAccess?: import('../related-folders.js').ScopeAccess
   readonly lookupOnly?: boolean
   readonly recheckMobile?: () => void
 }
@@ -76,6 +77,7 @@ export async function guideActiveRound(
   if (!jobRow) throw new WorkbenchError('NOT_FOUND', '未找到目标执行轮次。', 404)
   const job = recordedJob(jobRow)
   const bot = asObject(job.bot)
+  if (asObject(bot.delegationWakeup).transfer) throw new WorkbenchError('FORBIDDEN', '转交回执仅限已核对的材料，不能追加引导。', 403)
   if (String(bot.conversationId ?? '') !== convId) {
     throw new WorkbenchError('NOT_FOUND', '目标执行轮次不属于当前会话。', 404)
   }
@@ -291,9 +293,10 @@ export async function guideActiveRound(
       const registry = getDefaultAgentRuntimeRegistry()
       if (host && registry.supportsMidTurnSteer(host)) {
         // Narrow access synchronously, even when a write is still awaiting its checkout check.
-        const wasReadOnly = running.openCodeReadOnly
+        const restriction = operationIntent(input.text)
+        running.restrictions ??= []
+        running.restrictions.push(restriction)
         if (host === 'opencode') {
-          if (openCodeReadOnlyRequest(input.text)) running.openCodeReadOnly = true
           running.openCodeGuidance ??= new Map()
           running.openCodeGuidance.set(steerId, { requestId: input.requestId, text: input.text, status: 'unknown' })
         }
@@ -304,8 +307,8 @@ export async function guideActiveRound(
           text: input.text,
           createdAt: nowIso,
         })
+        if (!res.accepted) running.restrictions = running.restrictions.filter(item => item !== restriction)
         if (host === 'opencode' && !res.accepted) {
-          running.openCodeReadOnly = wasReadOnly
           running.openCodeGuidance?.delete(steerId)
           ctx.store.commitEffects({ events: [{ jobId: jid, kind: 'botSteerRejected',
             payload: { steerId, requestId: input.requestId, disposition: res.disposition }, createdAt: new Date().toISOString() }] })
@@ -466,6 +469,9 @@ export async function guideActiveRound(
           ...(mobileMatter ? { matterId: mobileMatter, confirmedMatterVersion:ctx.matters?.service.require(mobileMatter).version } :
             typeof bot.matterId === 'string' ? { matterId: bot.matterId, recipientIds: [target.id] } : {}),
           expectedRuntime: target.runtime,
+          ...(actor.workspaceAccess && typeof bot.scopeVersion === 'string' ? {
+            scopeVersion: bot.scopeVersion, homeId: bot.preferredHomeId,
+          } : {}),
           version: latestVersion,
           draftVersion: latestDraftVersion,
           grantId: null,
@@ -477,6 +483,7 @@ export async function guideActiveRound(
           recheckMobile: actor.recheckMobile,
           mobileDeviceName: actor.deviceName,
           homeOwner: actor.homeOwner,
+          workspaceAccess: bot.scopeVersion ? actor.workspaceAccess : undefined,
         },
       )
       return {

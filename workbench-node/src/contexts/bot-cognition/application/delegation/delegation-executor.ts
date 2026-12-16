@@ -13,7 +13,7 @@ import {
   isDelegationTerminal,
 } from '../../domain/delegation-state-machine.js'
 import {
-  BOT_CONVERSATION_KIND,
+  BOT_CONVERSATION_KIND, asObj,
   CANCEL_CLOSURE_GRACE_MS,
   WRITE_LOCK_RETRY_MS,
   tryExtractStructuredJson,
@@ -529,6 +529,12 @@ export class DelegationExecutor {
             this.ledger.saveTask(current)
           }
         }
+        return
+      }
+      if (asObj(this.state.jobLedger.findJob(params.jobId)?.error).code === 'native_exit_unverified') {
+        current.failureCode = 'process_exit_unverified'
+        current.failureDetail = '原生子代理退出状态待核对。请先确认执行已停止。'
+        this.transitionTask(current, 'unverifiable', 'native_exit_unverified')
         return
       }
     }

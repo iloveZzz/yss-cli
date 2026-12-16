@@ -35,6 +35,7 @@ export function newMatter(
   const record: MatterRecord = {
     id: sha256(JSON.stringify([context.conversationId, requestId])).slice(0, 32), version: 1,
     channelId: context.channelId, projectId: context.projectId, conversationId: context.conversationId,
+    homeRequired: true, audience: { revision: 0, members: [] },
     goal: goal.trim(), source, sourceRequestId: requestId, hostId: context.hostId, recipientIds: [],
     takenOver: false, readOnly: !!context.channelReadOnly || explicitReadOnly(goal), hostUnavailable: !availableHost(context, context.hostId),
     unavailableMemberIds: [], status: 'pending', nextStep: '', blockers: [], signoff: 'default', final: null,
@@ -160,6 +161,15 @@ export function reconcileMembers(matter: MatterRecord, context: MatterContext, a
   if (unavailable && !matter.hostUnavailable) log(matter, at, 'paused', '原主持不可用，等待用户接管或移交。')
   // Loss of the host is sticky: regaining credentials alone cannot resume execution.
   matter.hostUnavailable ||= unavailable
+  const removed = [...new Set([matter.hostId, ...matter.audience?.members.map(r => r.id) ?? [],
+    ...matter.tasks.flatMap(t => [t.callerAssistantId,t.calleeAssistantId])])].filter(id => !context.memberIds.includes(id))
+  if (removed.length) {
+    matter.revokedRecipientIds = [...new Set([...matter.revokedRecipientIds ?? [], ...removed])]
+    if (matter.audience?.members.some(row => removed.includes(row.id))) {
+      matter.audience.members = matter.audience.members.filter(row => !removed.includes(row.id))
+      matter.audience.revision++
+    }
+  }
   matter.unavailableMemberIds = [...new Set([...matter.recipientIds, ...matter.plan?.steps.map(s => s.assistantId) ?? []])]
     .filter(id => !context.memberIds.includes(id))
   for (const step of matter.plan?.steps ?? []) {
@@ -286,10 +296,10 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
   if (matter.hostUnavailable) gaps.push('原主持不可用，请接管或移交。')
   if (matter.unavailableMemberIds.length) gaps.push('指定成员已不可用，请重新核对选人。')
   if (uncertain) gaps.push('尚有执行未证实退出。')
+  if (matter.budget.blockReason) gaps.push(matter.budget.blockReason)
   for (const gap of planGaps(matter)) if (gap !== '办理中') gaps.push(gap)
   if (scope) gaps.push(scope.status === 'pending' ? '请确认工程和动作。' : '部分工程修改未获许可，请核对缺失范围。')
   if (blocked) gaps.push(blocked)
-  if (matter.budget.blockReason) gaps.push(matter.budget.blockReason)
   if (failures.length) gaps.push('有未处理的失败、中止、中断或退回分工，请重试或补充处理决定。')
   if (pending) gaps.push('有 ' + pending + ' 份回执待核对或汇总。')
   if (active) gaps.push('尚有任务执行中或等待确认。')

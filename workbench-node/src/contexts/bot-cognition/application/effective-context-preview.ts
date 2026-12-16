@@ -128,7 +128,7 @@ export function assembleEffectiveContextPreview(input: {
 
   const boundaries: string[] = [
     `助手的工程权限上限为「${botPermissionLabels[options.permission]}」。实际会话权限依据会话档位、有效检出及目录规则确定。`,
-    ...(options.permission === 'requestEdit' ? ['首次实际写入时由工作台请求本轮确认。'] : []),
+    ...(options.permission === 'requestEdit' ? ['本轮首次写入每个目标工程时，工作台会分别请求确认。'] : []),
   ]
   if (!projectId || !projectName || !folderScope) {
     boundaries.push('未绑定本地工程时无法读写工程文件。仅可使用未绑定范围内已选定的 CLI 技能和导入副本。')
@@ -143,6 +143,10 @@ export function assembleEffectiveContextPreview(input: {
         ? `对工程「${projectName}」仅限访问已选定目录（${validDirs.join('、')}），禁止越界读取其他目录或受保护路径（.git/.yss/.env）。`
         : `对工程「${projectName}」当前没有有效已选目录（${folderScope.reason ?? '已关闭'}），已关闭工程文件访问。`,
     )
+  } else if (!options.folders[projectId] || options.folders[projectId]?.mode === 'related') {
+    boundaries.push(`在桌面和本机浏览器的个人单聊中，可按权限访问「${projectName}」、已核验的 Home 成员和手动添加的同级文件夹。实际范围见运行设置。受保护文件始终不可访问。`)
+  } else if (options.folders[projectId]?.mode === 'project') {
+    boundaries.push(`仅可访问「${projectName}」内的普通文件，受保护文件始终不可访问。`)
   } else {
     boundaries.push(`对工程「${projectName}」按工程默认目录范围访问，始终屏蔽 .git、.yss、.env 与密钥文件。`)
   }

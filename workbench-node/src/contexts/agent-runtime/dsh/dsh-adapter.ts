@@ -1,5 +1,8 @@
+import { checkAutomatedMatter } from '../shared/controlled-turn.js'
+import { channelCollaboration, controlledAutomation, noNativeSubagent } from '../types.js'
 import type { CapabilityPolicy } from '../../../runtime/capability-policy.js'
 import {
+  buildProbeCacheKey,
   dshSessionAvailable,
   probeDsh,
   runDshAcpPrompt,
@@ -34,6 +37,7 @@ export interface DshAdapterDeps {
 }
 
 const DSH_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
+  home_workspace: 'mcp__yss__home_workspace',
   list_files: 'mcp__yss__list_files',
   read: 'mcp__yss__read',
   search: 'mcp__yss__search_files',
@@ -42,15 +46,23 @@ const DSH_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
   write: 'mcp__yss__write',
   search_memory_and_history: 'mcp__yss__search_memory_and_history',
   read_project_wiki: 'mcp__yss__read_project_wiki',
+  git_status: 'mcp__yss__git_status',
+  git_diff: 'mcp__yss__git_diff',
+  git_commit: 'mcp__yss__git_commit',
   read_skill: 'mcp__yss__read_skill',
 }
 
 export class DshExecutionAdapter implements AgentExecutionPort {
+  readonly automation = controlledAutomation
+  readonly nativeSubagent = noNativeSubagent
+  readonly channelCollaboration = channelCollaboration
+  readonly supportsWorkspaceFiles = true
   readonly hostId = 'dsh' as const
   readonly supportsUserImages = false
   readonly supportsMidTurnSteer = false
   readonly displayName = 'DSH'
   readonly unavailableMessage = 'DeepSeek Harness 隔离运行时不可用。'
+  channelServiceTag(dataDir: string) { return buildProbeCacheKey(dataDir).key }
   readonly configChangedMessage = 'DSH 运行时配置已变化，请重新预览本轮请求。'
 
   private readonly probeFn: NonNullable<DshAdapterDeps['probeFn']>
@@ -162,6 +174,7 @@ export class DshExecutionAdapter implements AgentExecutionPort {
   }
 
   async runTurn(request: AgentTurnRequest): Promise<AgentTurnResult> {
+    await checkAutomatedMatter(this, request)
     if (request.images && request.images.length > 0) {
       throw new Error('当前 DSH 运行宿主暂不支持用户图片输入，请切换至支持视觉的 Pi 助手或移除图片后发送。')
     }

@@ -1,3 +1,6 @@
+import { channelServiceTag } from './pi-environment.js'
+import { checkAutomatedMatter } from '../shared/controlled-turn.js'
+import { channelCollaboration, controlledAutomation, noNativeSubagent } from '../types.js'
 import { WorkbenchError } from '../../../protocol.js'
 import { existsSync } from 'node:fs'
 import {
@@ -38,6 +41,7 @@ export interface PiAdapterDeps {
 }
 
 const PI_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
+  home_workspace: 'home_workspace',
   list_files: 'list_files',
   read: 'read',
   search: 'search_files',
@@ -46,11 +50,19 @@ const PI_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
   write: 'write',
   search_memory_and_history: 'search_memory_and_history',
   read_project_wiki: 'read_project_wiki',
+  git_status: 'git_status',
+  git_diff: 'git_diff',
+  git_commit: 'git_commit',
   read_skill: 'read_skill',
 }
 
 export class PiExecutionAdapter implements AgentExecutionPort {
+  readonly automatedSandboxMode = 'required' as const
+  readonly automation = controlledAutomation
+  readonly nativeSubagent = noNativeSubagent
+  readonly channelCollaboration = channelCollaboration
   readonly tracksWorkspaceWrites = true
+  readonly supportsWorkspaceFiles = true
   readonly hostId = 'pi' as const
   readonly supportsHomeWorkspace = true
   readonly supportsUserImages = true
@@ -58,6 +70,7 @@ export class PiExecutionAdapter implements AgentExecutionPort {
   readonly requiresExplicitModel = true
   readonly displayName = 'Pi'
   readonly unavailableMessage = 'Pi 运行时不可用。'
+  readonly channelServiceTag = channelServiceTag
   readonly configChangedMessage = 'Pi 运行时配置已变化，请重新预览本轮请求。'
 
   private readonly probeFn: NonNullable<PiAdapterDeps['probeFn']>
@@ -198,6 +211,7 @@ export class PiExecutionAdapter implements AgentExecutionPort {
   }
 
   async runTurn(request: AgentTurnRequest): Promise<AgentTurnResult> {
+    await checkAutomatedMatter(this, request)
     const result = await this.runPromptFn({
       dataDir: request.dataDir,
       runId: request.runId,
@@ -220,7 +234,7 @@ export class PiExecutionAdapter implements AgentExecutionPort {
       onText: request.onText,
       onEvent: request.onEvent,
       onProcessSpawned: request.onProcessSpawned,
-      onProcessExited: request.onProcessExited ? () => request.onProcessExited?.() : undefined,
+      onProcessExited: request.onProcessExited,
     })
     if (request.purpose === 'bot-round' && result.stopReason === 'length') {
       throw new WorkbenchError('STREAM_INCOMPLETE', 'Pi 达到输出长度限制，请核对原轮已完成的操作。', 503)

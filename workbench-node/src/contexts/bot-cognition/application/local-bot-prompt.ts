@@ -1,4 +1,5 @@
 import type { BotPermission } from '../../../protocol/contracts/bot-access.js'
+import { audienceChoice } from '../../../protocol/contracts/bot-matter.js'
 import { z } from 'zod'
 import {
   compileMemoryContext,
@@ -28,6 +29,7 @@ export const sendSchema = z.object({
     model: z.object({ provider: z.string().max(64), id: z.string().max(128) }).nullable(),
   }).optional(),
   expectedDefaultId: identifier.optional(),
+  audience: audienceChoice.optional(),
   expectedHostId: identifier.optional(),
   channelProject: identifier.optional(),
   expectedChannelProject: identifier.optional(),
@@ -43,6 +45,7 @@ export const sendSchema = z.object({
   composerReferences: composerReferences.optional(),
   images: userImageAttachmentsSchema.optional(),
   homeId: identifier.optional(),
+  scopeVersion: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict()
 
 export const inputSchema = z.object({
@@ -51,6 +54,7 @@ export const inputSchema = z.object({
 }).strict()
 
 export interface FileDiffRecord {
+  workspace?: { root: string; relative: string; verify: () => Promise<void> }
   path: string
   before: string | null
   after: string | null
@@ -144,7 +148,13 @@ export function failureLabel(code: unknown): string {
 
 export function toolTitle(operation: unknown): string {
   const op = typeof operation === 'string' ? operation.trim() : ''
-  switch (op) {
+  switch (op.replace(/^(?:mcp__yss__|yss_)(?=git_)/, '')) {
+    case 'git_status':
+      return '查看 Git 状态'
+    case 'git_diff':
+      return '核对 Git 差异'
+    case 'git_commit':
+      return '请求本地 Git 提交'
     case 'home_workspace':
       return '操作 Home 工程与规格'
     case 'read':

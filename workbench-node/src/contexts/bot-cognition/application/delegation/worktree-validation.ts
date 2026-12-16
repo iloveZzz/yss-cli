@@ -11,6 +11,88 @@ import { digest, message, now, SNAPSHOT, TRIAL, type CheckResult, type WorktreeR
 export interface ManualResult {id:string;status:'passed'|'failed'|'unavailable';evidence:string}
 type Grant = {digest:string;generation:string;expires:number}
 export class WorktreeValidation {
+  private readonly homeRuns = new Map<string,AbortController>()
+  closeHome() { for (const controller of this.homeRuns.values()) controller.abort() }
+
+  async verifyHome(input: { action:'list'|'run'|'stop'; conversationId:string; projectId:string; homeId:string
+    verifierId?:string; checkout?:string; configDigest?:string }, recheck: () => Promise<string>) {
+    const project = input.projectId
+    const key = digest(['home',input.conversationId,input.homeId,project])
+    if (input.action === 'stop') {
+      this.homeRuns.get(key)?.abort()
+      return { stopping:this.homeRuns.has(key) }
+    }
+    const service = this.state.ports?.verifiers
+    if (!service || this.state.closed || this.state.ports?.isStalled()) return git.refuse('验证服务暂不可用。')
+    const resolve = async () => {
+      const path = await recheck()
+      const checkout = await this.state.admin.checkout(project)
+      if (path !== checkout.path || (input.action === 'run' && input.checkout !== checkout.identity))
+        return git.refuse('工程或检出已变化，请重新选择验证器。')
+      const items = service.listProjectVerifiers(project).items.filter(v => v.enabled)
+      return { checkout, items }
+    }
+    if (input.action === 'list') {
+      const {checkout,items} = await resolve()
+      return { checkout:checkout.identity, head:checkout.head, running:this.homeRuns.has(key),
+        items:items.map(({id,name,configDigest}) => ({id,name,configDigest})) }
+    }
+    if (this.homeRuns.has(key)) return git.refuse('原工程正在验证。')
+    const controller = new AbortController()
+    const signal = controller.signal
+    this.homeRuns.set(key, controller)
+    let trial: Trial | undefined
+    let checking = false
+    try {
+      const {checkout,items} = await resolve()
+      signal.throwIfAborted()
+      const verifier = items.find(v => v.id === input.verifierId && v.configDigest === input.configDigest)
+      if (!verifier) return git.refuse('验证器配置已变。')
+      const approve = async () => {
+        signal.throwIfAborted()
+        const latest = await resolve()
+        if (latest.checkout.head !== checkout.head ||
+            !latest.items.some(v => v.id === verifier.id && v.configDigest === verifier.configDigest) ||
+            this.state.closed || this.state.ports?.isStalled()) git.refuse('验证授权已失效。')
+        signal.throwIfAborted()
+      }
+      const { baseline } = await probeGitBaseline(checkout.path)
+      await approve()
+      const id = newId()
+      const binding = await git.addTree(this.directory,id,checkout.path,checkout.head)
+      trial = { id, digest:key, tasks:[], binding, source:'', stamp:'', busy:true }
+      this.save(trial)
+      const material = await background('materialize',[binding,this.directory,[]])
+      trial = { ...trial, ...material }
+      this.save(trial)
+      await approve()
+      const timer = setInterval(() => {
+        if (checking || signal.aborted) return
+        checking = true
+        void approve().catch(() => controller.abort()).finally(() => { checking = false })
+      }, 1500).unref()
+      try {
+        const receipt = await service.runVerifier({ store:this.state.store,projectId:project,
+          mainCheckoutRoot:checkout.path, commonGitDir:baseline.commonDir, signal, verifier,
+          candidate:{worktree:binding.root, prefix:binding.prefix, baseHead:binding.base} })
+        if (service.hasActiveWorktreeLease(binding.root)) return git.refuse('验证进程退出待核对，已保留临时目录。')
+        if (!signal.aborted) await approve()
+        return { id:receipt.id, head:binding.base, status:signal.aborted ? 'stopped' : receipt.status }
+      } finally { clearInterval(timer) }
+    } catch (error) {
+      if (trial && service.hasActiveWorktreeLease(trial.binding.root)) return git.refuse('验证进程退出待核对，已保留临时目录。')
+      if (signal.aborted) return { status:'stopped' as const }
+      throw error
+    } finally {
+      try {
+        if (trial && !this.state.closed) {
+          this.save({...trial,busy:false})
+          await this.release(trial.id).catch(()=>{})
+        }
+      } finally { this.homeRuns.delete(key) }
+    }
+  }
+
   private grants=new Map<string,Grant>()
   private busy=new Set<string>()
   constructor(private state:DelegationSharedState,private records:WorktreeRecords) {}
@@ -84,7 +166,7 @@ export class WorktreeValidation {
     const stamp=await background('validateTrial',[trial.binding,this.directory,plan.full],signal)
     if (stamp!==trial.source) git.refuse('验证目录已变化，请重新生成。')
   }
-  async run(plan:Plan,manual:ManualResult[],refresh:()=>Promise<Plan>,signal?:AbortSignal) {
+  async run(plan:Plan,manual:ManualResult[],refresh:()=>Promise<Plan>,signal?:AbortSignal,interactive=true) {
     const key=plan.digest
     const trial=this.find(key)
     if (this.busy.has(key) || trial?.busy) return git.refuse('验证仍在运行。')
@@ -118,7 +200,7 @@ export class WorktreeValidation {
               if ((await refresh()).digest!==key) git.refuse('授权或组合内容已失效。')
               const record=await service!.runVerifier({store:this.state.store,projectId:plan.target.projectId,
                 mainCheckoutRoot:plan.target.path,commonGitDir:baseline.commonDir,signal,verifier:verifier!,
-                candidate:{worktree:trial.binding.root,prefix:trial.binding.prefix,baseHead:trial.binding.base}})
+                upstream:plan.upstream, candidate:{worktree:trial.binding.root,prefix:trial.binding.prefix,baseHead:trial.binding.base}})
               result.status=record.status
               result.evidence=record.id
               if (record.status!=='passed') result.detail='受管检查未通过 · '+record.status
@@ -143,14 +225,15 @@ export class WorktreeValidation {
         }
       }
       signal?.throwIfAborted()
-      if (results.some(r=>r.status!=='passed')) return {results,token:undefined}
+      if (results.some(r=>r.status!=='passed')) return {results,token:undefined,verified:false}
       if ((await refresh()).digest!==key) git.refuse('验证期间版本、授权或配置变化，检查已失效。')
       signal?.throwIfAborted()
-      const token=newId()
       const grant={generation,digest:key,expires:Date.now()+600000}
       this.assertEvidence(plan,grant)
+      if (!interactive) return {results,token:undefined,verified:true}
+      const token=newId()
       this.grants.set(token,grant)
-      return {results,token}
+      return {results,token,verified:true}
     } finally {
       this.busy.delete(key)
       if (trial && !this.state.closed) {
@@ -168,7 +251,7 @@ export class WorktreeValidation {
       if (result.kind==='manual') this.state.store.readArtifactBlob(result.evidence!)
       if (result.kind==='automatic') {
         const row=this.state.ports?.verifiers?.getCredential(result.evidence!).credential
-        if (!row || row.projectId!==plan.target.projectId || row.status!=='passed' || 'verifier:'+row.verifierId!==result.id ||
+        if (!row || row.upstreamDigest!==plan.upstream?.digest || row.projectId!==plan.target.projectId || row.status!=='passed' || 'verifier:'+row.verifierId!==result.id ||
             row.verifierConfigDigest!==plan.checks.find(v=>v.id===result.id)?.config) git.refuse('受管检查凭据已失效。')
       }
     }

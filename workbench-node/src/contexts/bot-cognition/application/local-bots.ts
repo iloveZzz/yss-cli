@@ -1,3 +1,4 @@
+import { channelRuntimeCatalog } from './channel-membership.js'
 import { safeHistoryText } from './handoff/conversation-history.js'
 import { readFullRoundAgentText } from './rounds/round-result-text.js'
 import { limitBotPermission } from '../../../protocol/contracts/bot-access.js'
@@ -111,6 +112,7 @@ export class LocalBots {
       catalog: publicCatalog,
       conversations,
       projects: this.workbench.catalog().projects.filter(row => row.active),
+      channelRuntimes: channelRuntimeCatalog(),
       capabilities: { deleteArchivedConversation: true, deleteArchivedChannel: true },
     }
   }

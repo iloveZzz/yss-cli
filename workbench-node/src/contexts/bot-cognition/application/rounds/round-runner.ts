@@ -60,7 +60,7 @@ export async function executeRound(
     rmSync(privateCwd, { recursive: true, force: true })
     mkdirSync(privateCwd, { recursive: true })
 
-    if (!params.channelMaterials && !params.matterExpert && !getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) {
+    if (!params.automatedMatter && !params.channelMaterials && !params.matterExpert && !getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) {
       try {
         guiBroker = await createRoundGuiBroker(ctx, params)
       } catch (err) {
@@ -85,10 +85,10 @@ export async function executeRound(
       getContextWatermark: () => liveContextUsage,
     })
 
-    const application = parseSkillApplication(params.rawPrompt)
+    const application = !params.automatedMatter && !params.receiptTransfer && parseSkillApplication(params.rawPrompt)
     if (application) {
       resultPayload = await applySkillDraft(ctx, params, application, toolBridge.editServer)
-    } else if (params.rawPrompt.includes('申请应用话题草稿（')) {
+    } else if (!params.automatedMatter && !params.receiptTransfer && params.rawPrompt.includes('申请应用话题草稿（')) {
       throw new WorkbenchError('INVALID_INPUT', '请单独发送完整的应用请求。含其他正文或多个目标时不会应用草稿。')
     } else {
       const startAt = new Date().toISOString()
@@ -135,18 +135,32 @@ export async function executeRound(
       }
 
       const registry = getDefaultAgentRuntimeRegistry()
-      const sessionsDir = join(ctx.store.directory, `bot-${host}-sessions`, convId)
+      const sessionsDir = params.receiptTransfer ? join(privateCwd, 'receipt-session')
+        : join(ctx.store.directory, `bot-${host}-sessions`, convId)
+      if (params.receiptTransfer) {
+        mkdirSync(sessionsDir, { recursive: true })
+        toolBridge.verifyRecipient?.()
+      }
       if (ctx.contextSync?.isConversationInvalidated(convId))
         throw new WorkbenchError('CONFLICT', '原会话已失效，请新建干净会话。', 409)
+      const automatedSandbox = registry.get(host)?.automatedSandboxMode ?? 'off'
+      if (params.automatedMatter && (params.home || params.userImages?.length ||
+          (automatedSandbox !== 'required' && params.sandboxMode === 'required'))) {
+        throw new WorkbenchError('FORBIDDEN', '不能降低当前沙箱限制或向自动任务传递个人材料。', 403)
+      }
+      const isolated = params.receiptTransfer || params.automatedMatter
       const res = await registry.runTurn(host, {
         purpose: 'bot-round',
         dataDir: ctx.store.directory,
         runId: jobId,
         privateCwd,
-        workingDir: params.workingDir,
-        sessionsDir,
-        sessionId: params.priorDshSessionId,
-        sessionFile: params.priorPiSessionFile,
+        automatedMatter: params.automatedMatter,
+        explorationDeadline: params.delegation && params.matterId && !params.matterExpert && !params.receivingSummary &&
+          !params.automatedMatter && params.accessMode === 'readOnly' ? params.delegation.deadlineMs : undefined,
+        workingDir: params.automatedMatter ? null : params.workingDir,
+        sessionsDir: params.automatedMatter ? undefined : sessionsDir,
+        sessionId: isolated || params.matterId && registry.get(host)?.ordinaryOnly ? null : params.priorDshSessionId,
+        sessionFile: isolated || params.matterId && registry.get(host)?.ordinaryOnly ? null : params.priorPiSessionFile,
         prompt: params.guiPolicy?.browserUnavailable
           ? toolBridge.prompt + '\n\n本轮浏览器不可用，请继续处理可完成的部分。不要连接个人浏览器或改用其他浏览器工具。'
           : toolBridge.prompt,
@@ -154,14 +168,25 @@ export async function executeRound(
         model: params.model,
         thinkingLevel: params.thinkingLevel,
         readOnly: params.accessMode === 'readOnly',
-        sandboxMode: params.sandboxMode,
-        extensionPolicy: params.extensionPolicy,
+        sandboxMode: params.automatedMatter ? automatedSandbox : params.sandboxMode,
+        extensionPolicy: params.automatedMatter ? 'none' : params.extensionPolicy,
         extensionSkipReason: params.extensionSkipReason,
         hasProjectCheckout: params.hasValidCheckout,
+        collaboration: params.matterId ? {
+          matterId: params.matterId,
+          role: params.matterExpert ? 'expert' : params.matterManualSummary || (params.receivingSummary && !params.delegation) ? 'summary'
+            : ctx.matters?.service.require(params.matterId).hostId === assistantId ? 'coordinator' : 'member',
+          tools: toolBridge.editServer.delegationTools?.map(t => t.name) ?? [],
+        } : undefined,
         editServer: toolBridge.editServer,
         verifyRecipient: toolBridge.verifyRecipient,
         signal: controller.signal,
         onConfiguration: (cfg) => {
+          if (params.matterId) {
+            toolBridge?.verifyRecipient?.()
+            if (params.model && (cfg.provider !== params.model.provider || cfg.model !== params.model.id))
+              throw new WorkbenchError('CONCURRENT_CHANGE', '接收服务或实际模型已变化，请核对本事项接收范围。', 409)
+          }
           ctx.store.commitEffects({
             events: [
               {
@@ -227,7 +252,7 @@ export async function executeRound(
                 lastPersistedUsageRatio = nextUsage.ratio
                 lastPersistedWarningLevel = nextUsage.warningLevel
                 const existingSess = ctx.directoryRepo.find(BOT_SESSION_KIND, convId)
-                if (existingSess) {
+                if (existingSess && !isolated) {
                   ctx.directoryRepo.save(BOT_SESSION_KIND, convId, {
                     ...existingSess,
                     contextUsage: nextUsage,
@@ -243,7 +268,7 @@ export async function executeRound(
           ctx.onChanged?.()
         },
       })
-      const nextSessionFile = res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
+      const nextSessionFile = isolated ? undefined : res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
       const liveSession = ctx.contextSync?.getSession(convId)
       const usageSnapshot = computeContextUsageSnapshot({
         used: res.latestContextUsed,
@@ -288,11 +313,11 @@ export async function executeRound(
         contextUsage: usageSnapshot,
         updatedAt: new Date().toISOString(),
       }
-      if (!liveSession?.invalidatedNeedsFresh)
+      if (!isolated && !liveSession?.invalidatedNeedsFresh)
         ctx.directoryRepo.save(BOT_SESSION_KIND, convId, nextSession as unknown as ModelRow)
       resultPayload = {
-        sessionId: res.sessionId,
-        ...(nextSessionFile ? { sessionFile: nextSessionFile } : {}),
+        sessionId: isolated ? undefined : res.sessionId,
+        ...(!isolated && nextSessionFile ? { sessionFile: nextSessionFile } : {}),
         stopReason: res.stopReason,
         model: res.model,
         contextUsage: usageSnapshot,
@@ -300,7 +325,7 @@ export async function executeRound(
       }
     }
   } catch (error) {
-    if (observedHostCompacted) {
+    if (observedHostCompacted && !params.automatedMatter && !params.receiptTransfer) {
       const prevSess = ctx.directoryRepo.find(BOT_SESSION_KIND, convId)
       ctx.directoryRepo.save(BOT_SESSION_KIND, convId, {
         ...(prevSess ?? {}),
@@ -311,20 +336,23 @@ export async function executeRound(
       } as ModelRow)
     }
     const msg = error instanceof Error ? error.message : String(error)
-    const receiverChanged = host === 'opencode' && error instanceof WorkbenchError && error.code === 'CONCURRENT_CHANGE'
-    const isCancel = (!receiverChanged && controller.signal.aborted) || (error instanceof WorkbenchError && error.code === 'CANCELED')
+    const receiverChanged = (host === 'opencode' || !!params.matterId) && error instanceof WorkbenchError && error.code === 'CONCURRENT_CHANGE'
+    const unverified = error instanceof WorkbenchError && error.context?.nativeExit === 'unverified'
+    const isCancel = (!receiverChanged && !unverified && controller.signal.aborted) || (error instanceof WorkbenchError && error.code === 'CANCELED')
     finalStatus = isCancel ? 'canceled' : 'failed'
     finalError = isCancel
       ? null
       : {
-          code: error instanceof WorkbenchError ? error.code : 'IO',
+          code: unverified ? 'native_exit_unverified' : error instanceof WorkbenchError ? error.code : 'IO',
           message: msg,
         }
   } finally {
     if (!controller.signal.aborted && (toolBridge?.wasQuestionDisconnected() || waiters.size > 0)) {
-      finalStatus = 'interrupted'
-      if (host !== 'opencode' || finalError?.code !== 'CONCURRENT_CHANGE') {
-        finalError = { code: 'INTERRUPTED', message: '等待答复时宿主连接中断。原问题可用于准备续办。' }
+      if (finalError?.code !== 'native_exit_unverified') {
+        finalStatus = 'interrupted'
+        if ((!params.matterId && host !== 'opencode') || finalError?.code !== 'CONCURRENT_CHANGE') {
+          finalError = { code: 'INTERRUPTED', message: '等待答复时宿主连接中断。原问题可用于准备续办。' }
+        }
       }
       toolBridge?.editServer.disarm()
       controller.abort()
