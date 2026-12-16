@@ -9,8 +9,6 @@
 .bot-catalog .catalog-favorites { display: flex; flex: none; gap: 5px; overflow-x: auto; padding: 3px; }
 .bot-catalog .catalog-favorites button { position: relative; display: grid; justify-items: center; grid-template-columns: minmax(0,1fr); gap: 4px; width: 66px; height: auto; padding: 6px 4px; font-size: 12px; }
 .bot-catalog .catalog-favorites button[aria-pressed=true] { background: var(--pi-chrome-selected); color: var(--primary); }
-.bot-navigation.bot-catalog .bot-nav-primary { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); margin: 0; padding: 0; gap: 2px; }
-.bot-catalog .bot-nav-primary .bot-entry-main { gap: 5px; padding-inline: 6px; font-size: 12px; }
 .bot-catalog .bot-folder { grid-template-columns: minmax(0,1fr); gap: 0; padding-top: 5px; }
 .bot-catalog .bot-folder-heading { padding: 0; }
 .bot-catalog .bot-folder-toggle { padding-inline: 8px; font-weight: 650; font-size: 13px; }
@@ -38,9 +36,6 @@
 .bot-catalog .matter-directory ~ .catalog-empty { display: none; }
 @media (hover: none) { .bot-catalog time { visibility: hidden; } }
 @media (max-height: 820px) { .bot-catalog .bot-entry .bot-entry-main { height: 56px; } }
-@container bot-catalog (width < 255px) {
-  .bot-catalog .bot-nav-primary .bot-entry-main { padding-inline: 2px; gap: 2px; }
-}
 .bot-workbench .channel-identity .channel-roster { flex: none; gap: 0; width: auto; }
 .bot-workbench .channel-roster > * + * { margin-left: -4px; }
 .bot-workbench .channel-roster small { margin-left: 3px; }

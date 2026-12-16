@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { Bot, ChevronDown, Folder, FolderOpen, FolderPlus, Hash, List, Rows2, Users, Pin, CircleAlert, Plus, Search, Sparkles } from '@lucide/vue'
 import { useStorage } from '@vueuse/core'
-import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -18,13 +17,9 @@ const props = defineProps<{
   owner?: string
   lastSeen: Record<string, string>
   pending: boolean
-  overviewActive?: boolean
-  overviewTotal?: number | null
   readOnly?: boolean
 }>()
 const emit = defineEmits<{
-  openOverview: []
-  openDeliveries: []
   openSetupGuide: []
   pick: [id: string]; create: [kind: 'assistant' | 'channel' | 'folder']
   move: [id: string, name: string, folderId: string | null]
@@ -225,22 +220,6 @@ function entryCaption(entry: Entry) {
           <i v-if="inbox.unread.has(entry.value.id)" class="catalog-dot" aria-label="未读" />
         </Button>
       </div>
-    <div v-if="!filtering" class="bot-nav-primary">
-      <Button id="bot-nav-overview" type="button" variant="ghost" class="bot-entry-main bot-nav-overview"
-        :data-active="!!overviewActive" :aria-current="overviewActive ? 'page' : undefined"
-        @click="emit('openOverview')">
-        <WorkbenchRailIcon name="workbench" />
-        <span class="min-w-0 flex-1 text-left"><strong>总览</strong></span>
-        <span v-if="overviewTotal !== undefined && overviewTotal !== 0" class="bot-nav-badge tabular-nums" :data-unknown="overviewTotal === null">
-          {{ overviewTotal === null ? '?' : overviewTotal }}
-        </span>
-      </Button>
-      <Button type="button" variant="ghost" class="bot-entry-main bot-nav-deliveries"
-        aria-haspopup="dialog" @click="emit('openDeliveries')">
-        <WorkbenchRailIcon name="tasks" />
-        <span class="min-w-0 flex-1 text-left">工程任务</span>
-      </Button>
-    </div>
       <slot v-if="!onlyUnread" name="matters" :query="query" />
       <section
         v-for="folder in groups"

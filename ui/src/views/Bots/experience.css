@@ -89,29 +89,6 @@
     color: #254fbc;
     box-shadow: var(--desk-rim);
   }
-  .bot-navigation .bot-nav-primary {
-    --workbench-rail-icon-size: 20px;
-    --rail-symbol-size: 20px;
-  }
-  .bot-nav-primary .rail-icon {
-    color: #676b72;
-  }
-  .bot-nav-primary .bot-entry-main:is(:hover, :focus-visible, [aria-current]) .rail-icon {
-    color: inherit;
-  }
-  .bot-nav-primary .bot-nav-overview[aria-current] {
-    --rail-stroke: 1.95px;
-    color: #17191d;
-    background: rgb(35 39 48 / 8%);
-  }
-  .bot-navigation .bot-nav-badge {
-    color: #fff;
-    background: var(--desk-action);
-  }
-  .bot-navigation .bot-nav-badge[data-empty] {
-    color: var(--desk-secondary);
-    background: color-mix(in srgb, var(--desk-secondary) 9%, transparent);
-  }
   .bot-navigation .bot-nav-search input {
     background: #ffffffeb;
     border-color: #d8e2f1;
@@ -495,7 +472,7 @@
 }
 @media (forced-colors: active) {
   :root:has(.app-shell[data-bot-workspace]) {
-    .bot-nav-primary .bot-nav-overview[aria-current] {
+    .bot-topbar-icon-btn[data-active="true"] {
       outline: 1px solid Highlight;
       outline-offset: -2px;
     }

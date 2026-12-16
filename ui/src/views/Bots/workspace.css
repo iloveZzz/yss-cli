@@ -621,7 +621,7 @@
 .bot-context-chevron { opacity: .72; }
 .bot-context-trigger[aria-expanded="true"] .bot-context-chevron { rotate: 180deg; }
 .bot-reminder-trigger { position: relative; flex-shrink: 0; }
-.bot-reminder-count {
+:is(.bot-reminder-count, .bot-nav-badge) {
   position: absolute;
   inset-block-start: 1px;
   inset-inline-end: -1px;
@@ -638,7 +638,7 @@
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
-.bot-reminder-count[data-unknown="true"] { background: var(--brand-color-fill-secondary); color: var(--brand-color-text-secondary); }
+:is(.bot-reminder-count, .bot-nav-badge)[data-unknown="true"] { background: var(--brand-color-fill-secondary); color: var(--brand-color-text-secondary); }
 
 @media (width < 720px) {
   .pi-workspace.bot-workbench .pi-bar.bot-top { grid-template-columns: minmax(0, 1fr) auto; gap: 3px 6px; }
@@ -2652,7 +2652,6 @@
 }
 :is(.bot-nav-sheet, .bot-settings-sheet)[data-slot="sheet-content"] > button:last-child:hover { background: var(--workbench-selection); }
 
-.bot-navigation .bot-nav-primary .bot-entry-main { min-height: 36px; border-radius: 9px; }
 .bot-navigation .bot-nav-head [aria-label="新建"] { width: 26px; height: 26px; border-radius: 8px; }
 .bot-navigation .bot-nav-search input[data-slot="input"] { height: 30px; border-radius: 9px; }
 .bot-scope-facts { display: grid; gap: 4px; margin: 0; padding: 10px; background: var(--muted); border: 1px solid var(--border); border-radius: 7px; overflow-wrap: anywhere; }
@@ -4762,30 +4761,7 @@
 }
 
 
-/* Bot 总览导航与主区样式 */
-.bot-nav-primary {
-  display: grid;
-  gap: 4px;
-  padding: 0 8px 6px;
-}
-.bot-nav-overview[data-active="true"] {
-  background: var(--accent);
-}
-.bot-nav-badge {
-  margin-inline-start: auto;
-  min-inline-size: 20px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: #e1e4ea;
-  color: #1f2329;
-  font-size: 11px;
-  font-weight: 600;
-  text-align: center;
-}
-.bot-nav-badge[data-unknown="true"] {
-  background: var(--muted);
-  color: var(--muted-foreground);
-}
+/* Bot 总览主区样式 */
 .bot-overview-scroll {
   container: bot-overview / inline-size;
   display: flex;
@@ -5927,6 +5903,14 @@
   block-size: 15px;
   font-size: 10px;
 }
+#workbench-topbar .bot-nav-badge {
+  inset-block-start: -4px;
+  inset-inline-end: -1px;
+  min-inline-size: 14px;
+  block-size: 14px;
+  padding-inline: 2px;
+  font-size: 9px;
+}
 
 @media (width < 1080px) {
   .bot-topbar-seg-label {
@@ -5954,6 +5938,21 @@
   .bot-topic-bar-topbar .bot-topic-controls { padding-inline-start: 0; border: 0; }
   .bot-topic-bar-topbar .bot-topic-tab { max-width: 100%; }
   .bot-composer-options .bot-tool-btn { padding-inline: 5px; }
+}
+
+:root[data-ap-tiny] #workbench-topbar:has(.bot-topbar-center-wrap) {
+  .topbar-leading, .topbar-slot-left, .topbar-trailing, .topbar-slot-right { gap: 0; }
+  .topbar-icon-btn, .bot-topbar-icon-btn, .bot-reminder-trigger, .bot-quick-model-pill, .bot-topic-ctrl-btn {
+    width: 24px !important;
+    min-width: 24px !important;
+  }
+  .topbar-center { min-inline-size: 86px; }
+  .topbar-trailing { flex-shrink: 1; }
+  .bot-topic-track { container: topic-track / inline-size; }
+}
+@container topic-track (width < 84px) {
+  .bot-topic-tab .bot-topic-tab-main { padding-inline: 2px; }
+  .bot-topic-tab-avatar { display: none; }
 }
 
 .bot-stage .matter-channel-bar {

@@ -14,7 +14,7 @@ import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { layoutWidth as windowWidth } from '@/features/appearance'
 import { createReusableTemplate, useElementSize, useStorage, useEventListener, useOnline } from '@vueuse/core'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
-import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, Route, Star, Hash, Layers, ClipboardCheck, CornerDownRight, Ellipsis, ExternalLink, Folder, FolderInput, GitBranch, Globe, Keyboard, LayoutPanelTop, ListChecks, Loader2, MessageSquarePlus, PanelLeft, PanelLeftClose, PanelRight, PencilLine, Plus, RotateCcw, Settings2, ShieldCheck, Sparkles, Square, Trash2, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, Route, Star, Hash, Layers, ClipboardCheck, CornerDownRight, Ellipsis, ExternalLink, Folder, FolderInput, GitBranch, Globe, Keyboard, LayoutDashboard, LayoutPanelTop, ListChecks, ListTodo, Loader2, MessageSquarePlus, PanelLeft, PanelLeftClose, PanelRight, PencilLine, Plus, RotateCcw, Settings2, ShieldCheck, Sparkles, Square, Trash2, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -27,6 +27,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import ControlTooltip from '@/components/ControlTooltip.vue'
 import HelpTip from '@/components/HelpTip.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import ProjectOpenMenu from '@/components/ProjectOpenMenu.vue'
@@ -909,6 +910,11 @@ const composerAssistants = computed(() => channelOwner.value
   : (catalog.value?.catalog.assistants ?? []).filter(item => !item.archived && item.id !== profileOwner.value?.id))
 const headerTitle = computed(() => isOverview.value ? 'Bot 总览'
   : ((selectedOwner.value.channel ?? selectedOwner.value.assistant)?.settings.name ?? 'Bot 工作区'))
+const overviewTooltip = computed(() => {
+  const total = overviewTotalAttention.value
+  if (total === null) return '总览，待办数未知'
+  return total ? `总览，待办 ${total} 项` : '总览'
+})
 const ownerConversations = computed(() => {
   const ownerId = selectedSummary.value?.ownerId
   if (!ownerId || !catalog.value) return []
@@ -2993,6 +2999,42 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <PanelLeftClose v-if="wideNav && !navCollapsed" :size="15" aria-hidden="true" />
       <PanelLeft v-else :size="15" aria-hidden="true" />
     </Button>
+    <template v-if="catalog">
+      <ControlTooltip :label="overviewTooltip">
+        <Button
+          id="bot-nav-overview"
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          class="bot-topbar-icon-btn topbar-no-drag relative"
+          aria-label="总览"
+          :data-active="(isOverview && !setupGuideOpen) || undefined"
+          :aria-current="isOverview && !setupGuideOpen ? 'page' : undefined"
+          @click="setupGuideOpen = false; goOverview()"
+        >
+          <LayoutDashboard :size="15" aria-hidden="true" />
+          <small v-if="overviewTotalAttention !== 0" class="bot-nav-badge" :data-unknown="overviewTotalAttention === null" aria-hidden="true">
+            {{ overviewTotalAttention === null ? '?' : overviewTotalAttention > 99 ? '99+' : overviewTotalAttention }}
+          </small>
+        </Button>
+      </ControlTooltip>
+      <ControlTooltip label="工程任务">
+        <Button
+          id="bot-nav-deliveries"
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          class="bot-topbar-icon-btn topbar-no-drag"
+          aria-label="工程任务"
+          aria-haspopup="dialog"
+          :aria-expanded="deliveriesDrawerOpen"
+          :data-active="deliveriesDrawerOpen || undefined"
+          @click="deliveriesDrawerOpen = true"
+        >
+          <ListTodo :size="15" aria-hidden="true" />
+        </Button>
+      </ControlTooltip>
+    </template>
   </Teleport>
 
   <Teleport v-if="topbarReady" to="#workbench-topbar-center">
@@ -3205,9 +3247,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <SplitterPanel ref="navPanelRef" id="bot-nav-pane" :order="1" class="bot-pane bot-pane-nav" :inert="!showDesktopNav" size-unit="px"
           :default-size="layout.navWidth" :min-size="botPaneLimits.nav.min" :max-size="botPaneLimits.nav.max">
           <BotSidebar :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
-            :overview-active="isOverview && !setupGuideOpen" :overview-total="overviewTotalAttention" :read-only="dshReadOnlyView"
-            @open-overview="setupGuideOpen = false; goOverview()"
-            @open-deliveries="deliveriesDrawerOpen = true"
+            :read-only="dshReadOnlyView"
             @open-setup-guide="openSetupGuide"
             @pick="selectChannel" @create="newEntry" @move="move"
             @move-direct="(id, folderId) => state.changeCatalog({ action: 'move', id, folderId })"
@@ -4222,9 +4262,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     <SheetContent side="left" class="bot-nav-sheet" @close-auto-focus="restorePaneFocus($event, 'bot-open-navigation')"><SheetTitle class="sr-only">助手与频道</SheetTitle>
       <SheetDescription class="sr-only">选择助手、频道或话题</SheetDescription>
       <BotSidebar :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
-        :overview-active="isOverview && !setupGuideOpen" :overview-total="overviewTotalAttention" :read-only="dshReadOnlyView"
-        @open-overview="setupGuideOpen = false; goOverview()"
-        @open-deliveries="navOpen = false; deliveriesDrawerOpen = true"
+        :read-only="dshReadOnlyView"
         @open-setup-guide="openSetupGuide"
         @pick="selectChannel" @create="newEntry" @move="move"
         @move-direct="(id, folderId) => state.changeCatalog({ action: 'move', id, folderId })"
@@ -4433,7 +4471,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     @return-focus="closeScopeFocus"
   />
   <Sheet v-model:open="deliveriesDrawerOpen">
-    <SheetContent side="right" class="flex w-full flex-col gap-0 p-0 sm:max-w-[820px]">
+    <SheetContent side="right" class="flex w-full flex-col gap-0 p-0 sm:max-w-[820px]" @close-auto-focus="restorePaneFocus($event, 'bot-nav-deliveries')">
       <SheetHeader class="flex flex-row items-center justify-between gap-3 border-b border-border px-5 py-4 pe-12 text-start">
         <div class="min-w-0 space-y-0.5">
           <SheetTitle class="bot-delivery-title text-base font-semibold">工程任务</SheetTitle>

@@ -954,7 +954,7 @@ defineExpose({ readScroll, focusPosition })
 
         <p v-if="!items.length && !triageOnly.length && !matterCount" class="bot-overview-footnote muted">
           <ListTodo :size="14" aria-hidden="true" />
-          <span>当前没有待办或运行记录，可从左栏打开助手、频道或工程任务。</span>
+          <span>当前没有待办或运行记录。可从左栏打开助手或频道，也可从顶栏打开工程任务。</span>
         </p>
       </template>
     </div>
