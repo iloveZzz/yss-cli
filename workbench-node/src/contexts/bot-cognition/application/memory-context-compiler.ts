@@ -184,7 +184,7 @@ export function compileMemoryContext(input: MemoryContextCompileInput): Compiled
         input.accessMode === 'requestEdit'
           ? `（本续接轮访问权限为「先询问」，可读取允许的文件；首次实际写入${toolHint}时将由工作台暂停并请用户确认。）`
           : (input.edit || input.accessMode === 'fullAccess')
-            ? `（本续接轮已获「完全访问」编辑授权，可直接${toolHint}修改非受保护工程文件；严禁修改 .yss/，工程事实文件须有本轮指定文件授权。）`
+            ? `（本续接轮已获「完全访问」编辑授权，可直接${toolHint}修改允许范围内的工程文件。工程事实文件须有本轮指定文件授权。）`
             : '（本续接轮为只读模式，禁止修改工程文件。）',
       )
     }
@@ -212,7 +212,7 @@ export function compileMemoryContext(input: MemoryContextCompileInput): Compiled
       const modeLine = input.accessMode === 'requestEdit'
         ? '本轮访问权限为「先询问」，首次实际写入由工作台暂停，等用户确认本轮范围后执行。'
         : (input.edit || input.accessMode === 'fullAccess')
-          ? `本轮已获「完全访问」编辑授权，可直接通过 ${editToolHint} 在允许范围内修改工程文件（严禁修改 .yss/，工程事实文件须有本轮指定文件授权）。`
+          ? `本轮已获「完全访问」编辑授权，可直接通过 ${editToolHint} 在允许范围内修改工程文件（工程事实文件须有本轮指定文件授权）。`
           : '本轮处于只读模式，仅可通过允许的读取工具查看工程文件，禁止修改工程文件。'
       archivalSections.push(
         `# 关联工程与权限\n工程：${String(input.checkout.name ?? input.checkout.projectId)}\n分支：${String(input.checkout.branch ?? '分离 HEAD')} (${String(input.checkout.head ?? '')})\n${scopeLine}\n${modeLine}`,

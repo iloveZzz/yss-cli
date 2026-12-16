@@ -54,7 +54,6 @@ const SENSITIVE_HOME_SEGMENTS = [
   '/.kube/',
   '/.config/gh/',
   '/Library/Keychains/',
-  '/.yss/',
 ]
 
 export function isSensitiveToolPath(rawPath: string): boolean {

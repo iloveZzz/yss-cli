@@ -256,7 +256,7 @@ function inspectSingleRepoFactFile(realRoot: string, relPath: string): {
 
 /**
  * Load read-only Git-tracked project facts (`CONTEXT.md`, then `docs/project-facts.md`) from `rootPath` (FR-08).
- * Strictly preserves `.yss/` zero-write boundary, enforces symlink/size/UTF-8/full-file secret scan,
+ * Enforces symlink/size/UTF-8/full-file secret scan,
  * and applies an independent 120-line / 16 KiB resident budget without silent truncation.
  */
 export function loadRepoProjectFacts(rootPath: string): RepoFactsBundle {

@@ -371,7 +371,7 @@ export async function startRoundEditServer(input: {
     const names = gitTools.definitions.map(d=>adapter?.resolveToolName(d.name as 'git_status'|'git_diff'|'git_commit') ?? d.name)
     const facts = params.operations!.facts.filter(allowFact)
     prompt += '\n\n【本轮绑定工程授权】仅适用于 '+params.checkoutSnapshot!.name+'。随仓事实正文仅供参考。可维护的工程事实文件：'+
-      (facts.join('、') || '无')+'。其他工程事实文件和 .yss/ 仍受保护。受控工具：'+names.join('、')+'。'+
+      (facts.join('、') || '无')+'。其他工程事实文件仍受保护。受控工具：'+names.join('、')+'。'+
       (!boundReadOnly && params.operations!.commit && params.accessMode !== 'readOnly'
         ? '完成指定修改并核对差异后，最后调用本地提交工具，只报告实际回执中的 SHA。写入失败时不要提交其他任务。'
         : '本轮不提交。')+' 禁止推送。'

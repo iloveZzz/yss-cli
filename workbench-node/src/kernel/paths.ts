@@ -19,7 +19,6 @@ export function isProtectedFileName(part: string): boolean {
   return (
     lower === '.git' ||
     lower === '.gitmodules' ||
-    lower === '.yss' ||
     lower === '.grok' ||
     lower === '.claude' ||
     lower === '.cursor' ||

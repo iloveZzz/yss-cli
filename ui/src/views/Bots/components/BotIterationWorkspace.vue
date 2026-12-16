@@ -1278,7 +1278,7 @@ onMounted(async () => {
                 />
               </div>
               <p class="text-muted-foreground">
-                随仓事实由 Git 仓库版本控制与 PR 评审维护（<code>CONTEXT.md</code> / <code>docs/project-facts.md</code>）；此处严禁直接在线编辑，也不会写入 <code>.yss/</code> 受保护目录。
+                随仓事实由 Git 仓库版本控制与 PR 评审维护（<code>CONTEXT.md</code> / <code>docs/project-facts.md</code>）。此处仅供查看，不能直接编辑。
               </p>
             </div>
 

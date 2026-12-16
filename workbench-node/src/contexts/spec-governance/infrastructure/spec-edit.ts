@@ -4,6 +4,7 @@ import { accessSync, constants, lstatSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
+import { isProtectedFileName } from '../../../kernel/paths.js'
 import { editHistory } from '../../../kernel/storage/history.js'
 import { assertHomeWriteAllowed } from './home-maps.js'
 import { inside, readLocal } from '../../../kernel/app-paths.js'
@@ -81,9 +82,7 @@ function legacyIdentity(info: ReturnType<typeof fileIdentity>) {
 }
 
 function protectedName(part: string) {
-  const name = part.toLowerCase()
-  return ['.git', '.gitmodules', '.yss', '.grok', '.claude', '.cursor', '.mcp.json', '.env'].includes(name) ||
-    name.startsWith('.env.') || /\.(pem|key|p12|pfx)$/.test(name) || name.startsWith('.yss-workbench-edit-')
+  return isProtectedFileName(part) || part.toLowerCase().startsWith('.yss-workbench-edit-')
 }
 
 function git(directory: string, ...args: string[]) {

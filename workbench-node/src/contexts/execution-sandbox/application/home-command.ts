@@ -83,7 +83,7 @@ export async function runHomeCommand(
             '(allow file-read* (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random"))',
             '(allow file-write-data (literal "/dev/null"))',
             '(deny file-link)',
-            '(deny file-read* file-write* (regex #"/[.](yss|grok|claude|cursor)(/|$)") (require-all (subpath (param "ROOT")) (regex #"/[.]env([./]|$)")) (regex #"/[^/]+[.](pem|key|p12|pfx)$") (regex #"/([.]npmrc|[.]netrc|[.]mcp[.]json|[.]gitmodules)$"))',
+            '(deny file-read* file-write* (regex #"/[.](grok|claude|cursor)(/|$)") (require-all (subpath (param "ROOT")) (regex #"/[.]env([./]|$)")) (regex #"/[^/]+[.](pem|key|p12|pfx)$") (regex #"/([.]npmrc|[.]netrc|[.]mcp[.]json|[.]gitmodules)$"))',
             '(deny file-write* (regex #"/[.]git(/|$)") (literal (param "REPO_CONTEXT")) (literal (param "REPO_FACTS")))',
           ].join('\n'),
           executableNode, '-e', supervisedCommand, '--', ...command,

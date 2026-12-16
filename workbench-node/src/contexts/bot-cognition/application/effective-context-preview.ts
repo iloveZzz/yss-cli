@@ -140,7 +140,7 @@ export function assembleEffectiveContextPreview(input: {
     const validDirs = Object.keys(folderScope.directories)
     boundaries.push(
       validDirs.length > 0
-        ? `对工程「${projectName}」仅限访问已选定目录（${validDirs.join('、')}），禁止越界读取其他目录或受保护路径（.git/.yss/.env）。`
+        ? `对工程「${projectName}」仅限访问已选定目录（${validDirs.join('、')}），禁止越界读取其他目录或受保护路径（.git、.env 与密钥文件）。`
         : `对工程「${projectName}」当前没有有效已选目录（${folderScope.reason ?? '已关闭'}），已关闭工程文件访问。`,
     )
   } else if (!options.folders[projectId] || options.folders[projectId]?.mode === 'related') {
@@ -148,7 +148,7 @@ export function assembleEffectiveContextPreview(input: {
   } else if (options.folders[projectId]?.mode === 'project') {
     boundaries.push(`仅可访问「${projectName}」内的普通文件，受保护文件始终不可访问。`)
   } else {
-    boundaries.push(`对工程「${projectName}」按工程默认目录范围访问，始终屏蔽 .git、.yss、.env 与密钥文件。`)
+    boundaries.push(`对工程「${projectName}」按工程默认目录范围访问，始终屏蔽 .git、.env 与密钥文件。`)
   }
   boundaries.push(
     '个人单聊记忆严格隔离于该助手个人单聊，绝不注入频道或泄漏给其他助手；不会静默写入长期记忆。',
