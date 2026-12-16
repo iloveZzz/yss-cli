@@ -61,11 +61,10 @@
   #bot-composer-dialog { gap: 6px; padding: 12px; }
   #bot-composer-dialog [data-slot=dialog-footer] { gap: 4px; padding-top: 6px; }
 }
-/* Teleport surfaces keep their final geometry. Override vendor animation utilities
-   even when the workspace theme is loaded in Tailwind's base layer. */
+/* Keep the workbench drawer and overlay motion for system reminders. */
 body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="dialog-overlay"],
     [data-slot="alert-dialog-content"],[data-slot="alert-dialog-overlay"],
-    [data-slot="sheet-content"],[data-slot="sheet-overlay"],
+    [data-slot="sheet-content"]:not(.bot-reminders-sheet),[data-slot="sheet-overlay"]:not(:has(+ .bot-reminders-sheet)),
     [data-slot="popover-content"],[data-slot="dropdown-menu-content"],
     [data-slot="dropdown-menu-sub-content"],[data-slot="select-content"],
     [data-slot="tooltip-content"])[data-state] {
@@ -76,7 +75,7 @@ body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="dialog-ove
 @media(prefers-reduced-motion:no-preference) {
   body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="dialog-overlay"],
       [data-slot="alert-dialog-content"],[data-slot="alert-dialog-overlay"],
-      [data-slot="sheet-content"],[data-slot="sheet-overlay"])[data-state="open"] {
+      [data-slot="sheet-content"]:not(.bot-reminders-sheet),[data-slot="sheet-overlay"]:not(:has(+ .bot-reminders-sheet)))[data-state="open"] {
     animation:bot-surface-in 110ms ease-out backwards!important;
   }
 }

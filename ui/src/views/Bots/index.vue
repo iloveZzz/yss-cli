@@ -2711,11 +2711,18 @@ useEventListener('keydown', event => {
 })
 const matterLabels = computed(() => new Map(matters.items.map(row => [row.id, matterName(row, matters.items)])))
 const desktopMatter = computed(() => !!matters.current && !hideMatterPane.value && wideMatter.value && !showDesktopVisualPane.value && !setupGuideOpen.value)
-const navMounted = useBotPaneMotion('left', showDesktopNav, () => wideNav.value && !!catalog.value, splitterDragging)
+const navMounted = useBotPaneMotion('bot-nav-pane', showDesktopNav, () => wideNav.value && !!catalog.value, splitterDragging)
 const explicitSettings = shallowRef(false)
 const allowSettings = computed(() => !matters.current || explicitSettings.value)
-const settingsMounted = useBotPaneMotion('right', computed(() => showDesktopSettings.value && allowSettings.value && !desktopMatter.value),
+const settingsMounted = useBotPaneMotion('bot-settings-pane', computed(() => showDesktopSettings.value && allowSettings.value && !desktopMatter.value),
   () => wideSettings.value && allowSettings.value && hasSettingsOwner.value && !desktopMatter.value && !showDesktopVisualPane.value, splitterDragging)
+// Keep the browser alive through its exit, but release the shared slot immediately on a mode switch.
+const browserOpen = computed(() => rightPaneMode.value === 'browser' && !!conv.value)
+const canSlideBrowser = () => !!conv.value && (browserOpen.value || rightPaneMode.value === 'closed')
+const desktopBrowserMounted = useBotPaneMotion('bot-canvas-pane', computed(() => wideSettings.value && browserOpen.value),
+  () => wideSettings.value && !desktopMatter.value && canSlideBrowser(), splitterDragging)
+const browserDrawerMounted = useBotPaneMotion('bot-visual-drawer', computed(() => !wideSettings.value && browserOpen.value),
+  () => !wideSettings.value && canSlideBrowser(), splitterDragging)
 function closeSettings() {
   toggleSettingsPane(false)
   document.getElementById('bot-open-settings')?.focus({ preventScroll: true })
@@ -4056,10 +4063,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
         </SplitterPanel>
       </template>
 
-      <template v-else-if="showDesktopVisualPane">
+      <template v-else-if="showDesktopVisualPane || desktopBrowserMounted">
         <SplitterResizeHandle class="bot-splitter" :hit-area-margins="splitterMargins" aria-label="调整可视化画布区宽度" title="拖动调整宽度，双击恢复默认"
           v-on="canvasEvents" />
-        <SplitterPanel ref="canvasPanelRef" id="bot-canvas-pane" key="desktop-visual" :order="3" class="bot-pane bot-pane-canvas" size-unit="px"
+        <SplitterPanel ref="canvasPanelRef" id="bot-canvas-pane" key="desktop-visual" :inert="!showDesktopVisualPane" :order="3" class="bot-pane bot-pane-canvas" size-unit="px"
           :default-size="layout.canvasWidth" :min-size="botPaneLimits.canvas.min" :max-size="botPaneLimits.canvas.max">
           <div ref="visualPaneShellRef" class="bot-visual-pane-shell">
             <SkillPane v-if="rightPaneMode === 'skill' && skillCard && skillJob" :key="skillCard.id"
@@ -4094,7 +4101,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               @close="closeDiagram"
             />
             <BotEmbeddedBrowserPane
-              v-else-if="rightPaneMode === 'browser' && conv"
+              v-else-if="desktopBrowserMounted && conv"
               :conversation-id="conv.id"
               :fullscreen="visualFullscreen"
               :splitter-dragging="splitterDragging"
@@ -4118,7 +4125,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
 
   <!-- Non-wide (< 1280px) fullscreen drawer for Canvas, Diagram Viewer & Embedded Browser (FR-05.3 / AC-08) -->
   <div
-    v-if="showMobileVisualDrawer"
+    v-if="showMobileVisualDrawer || browserDrawerMounted"
+    id="bot-visual-drawer"
+    :inert="!showMobileVisualDrawer"
     ref="visualPaneShellRef"
     class="bot-visual-mobile-drawer"
     role="dialog"
@@ -4157,7 +4166,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
       @close="closeDiagram"
     />
     <BotEmbeddedBrowserPane
-      v-else-if="rightPaneMode === 'browser' && conv"
+      v-else-if="browserDrawerMounted && conv"
       :conversation-id="conv.id"
       :fullscreen="false"
       drawer-mode

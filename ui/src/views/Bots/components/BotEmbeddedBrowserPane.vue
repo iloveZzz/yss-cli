@@ -110,6 +110,7 @@ let toastTimer: ReturnType<typeof setTimeout> | undefined
 let resizeObserver: ResizeObserver | null = null
 let mutationObserver: MutationObserver | null = null
 let occlusionCheckRaf = 0
+let slideFrame = 0
 let loadSeq = 0
 let unsubs: Array<() => void> = []
 
@@ -227,6 +228,14 @@ function syncBoundsToDesktop() {
     fullscreen: props.fullscreen,
     bounds: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
   })
+  // ResizeObserver misses position-only motion. Keep Electron's native view
+  // aligned until the pane has settled, including interrupted slides.
+  if (visible && !slideFrame && hostSlotRef.value.closest('[data-sliding]')) {
+    slideFrame = requestAnimationFrame(() => {
+      slideFrame = 0
+      syncBoundsToDesktop()
+    })
+  }
 }
 
 function rectsIntersect(a: DOMRect, b: DOMRect): boolean {
@@ -242,6 +251,8 @@ function detectGeometricOcclusion(): boolean {
   // Fullscreen modals / sheets / alertdialogs
   const modals = document.querySelectorAll('[role="dialog"]:not(.bot-visual-mobile-drawer), [role="alertdialog"]')
   for (const el of modals) {
+    // The reminders overlay already covers the page while its sheet is still offscreen.
+    if (el.classList.contains('bot-reminders-sheet')) return true
     const r = el.getBoundingClientRect()
     if (r.width > 0 && r.height > 0 && rectsIntersect(hostRect, r)) return true
   }
@@ -475,8 +486,13 @@ onMounted(() => {
       })
       resizeObserver.observe(hostSlotRef.value)
     }
-    mutationObserver = new MutationObserver(() => scheduleOcclusionCheck())
-    mutationObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-state', 'open', 'style', 'class'] })
+    mutationObserver = new MutationObserver(records => {
+      if (records.some(record => record.attributeName === 'data-sliding' && record.target.contains(hostSlotRef.value))) {
+        syncBoundsToDesktop()
+      }
+      scheduleOcclusionCheck()
+    })
+    mutationObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-state', 'open', 'style', 'class', 'data-sliding'] })
     window.addEventListener('resize', syncBoundsToDesktop)
   }
 })
@@ -485,6 +501,7 @@ onBeforeUnmount(() => {
   if (countdownTimer) clearInterval(countdownTimer)
   clearTimeout(toastTimer)
   if (occlusionCheckRaf) cancelAnimationFrame(occlusionCheckRaf)
+  if (slideFrame) cancelAnimationFrame(slideFrame)
   resizeObserver?.disconnect()
   mutationObserver?.disconnect()
   window.removeEventListener('resize', syncBoundsToDesktop)
