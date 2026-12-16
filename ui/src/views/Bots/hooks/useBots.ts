@@ -238,13 +238,16 @@ export function useBots() {
   async function refreshCatalog() {
     const call = ++catalogRequest
     try {
-      const data = await getBotCatalog()
-      if (call !== catalogRequest || data.catalog.version < (catalog.value?.catalog.version ?? 0)) return
+      const data = await getBotCatalog(undefined, true)
+      if (expired.value || call !== catalogRequest || data.catalog.version < (catalog.value?.catalog.version ?? 0)) return
       catalog.value = data
       catalogError.value = ''
       return data
     } catch (cause) {
-      if (call === catalogRequest) catalogError.value = errorMessage(cause)
+      if (call === catalogRequest) {
+        if (catalog.value) catalog.value = { ...catalog.value, replies: undefined }
+        catalogError.value = errorMessage(cause)
+      }
     }
   }
 

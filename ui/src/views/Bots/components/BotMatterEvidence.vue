@@ -1,0 +1,28 @@
+<script setup lang="ts">
+import { dateLabel } from '@/services/workbench'
+import type { ChannelMatter } from '@/services/workbench-matters'
+import { formatVersions } from '../schemas/channel-matter'
+
+defineProps<{
+  entry: ChannelMatter['evidence'][number]
+  project: (id: string) => string
+  name: (id: string) => string
+}>()
+</script>
+
+<template>
+  <div class="mt-1 space-y-1 select-text">
+    <details>
+      <summary class="cursor-pointer">采用 · {{ formatVersions(entry.versions, project) }}</summary>
+      <p class="select-text">{{ formatVersions(entry.versions, project, false) }}</p>
+    </details>
+    <p v-if="entry.unavailable?.length && !entry.stale" class="text-amber-800">暂无法核对 · {{ entry.unavailable.join('、') }}</p>
+    <p v-for="file in entry.files" :key="file.projectId + file.path">{{ project(file.projectId) }} · {{ file.path }}</p>
+    <p>{{ entry.independent ? '独立验证' : '依赖版本 · ' + entry.dependsOn.map(project).join('、') }}</p>
+    <p>来源 · {{ entry.source }} · {{ entry.assistantId ? name(entry.assistantId) : '人工登记' }} · {{ dateLabel(entry.at) }}</p>
+    <p>环境 · {{ entry.environment }}</p>
+    <p class="whitespace-pre-wrap">步骤 · {{ entry.steps }}</p>
+    <p class="whitespace-pre-wrap">实测 · {{ entry.actual }}</p>
+    <p>未覆盖范围 · {{ entry.uncovered || '未说明' }}</p>
+  </div>
+</template>

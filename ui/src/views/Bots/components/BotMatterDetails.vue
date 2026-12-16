@@ -20,6 +20,7 @@ const active = computed(() => props.item.invitations.filter(row => row.status ==
 const project = (id: string) => props.catalog.projects.find(row => row.id === id)?.name || id
 const name = (id: string) => nameOf(id, props.catalog.catalog.assistants)
 const projects = computed(() => [...new Set([props.item.projectId,
+  ...(props.item.home?.members.map(p => p.projectId) ?? []),
   ...props.item.evidence.flatMap(e => e.files?.map(f => f.projectId) ?? []), ...props.item.scopes.map(row => row.projectId), ...props.item.tasks.map(row => row.projectId),
   ...props.item.rounds.map(row => row.projectId)].filter((id): id is string => !!id))])
 </script>
@@ -31,18 +32,20 @@ const projects = computed(() => [...new Set([props.item.projectId,
     <p>当前入口仅提供脱敏摘要，无权查看原始验收证据、审批和追踪。</p>
   </div>
   <div v-else class="matter-detail">
-    <section>
-      <h4><Users />协作范围</h4>
+    <details>
+      <summary class="flex items-center gap-2 text-[13px] font-semibold"><Users />协作范围</summary>
+      <section>
       <p class="flex items-center gap-2">
         <BotAvatar :avatar="host?.settings.avatar" :identity="item.hostId" :size="26" />
         <strong class="min-w-0">{{ name(item.hostId) }}</strong>
         <span class="ms-auto shrink-0 text-muted-foreground">{{ item.takenOver ? '已由你接管' : '主持' }}</span>
       </p>
+      <p v-if="item.home" class="text-muted-foreground">本事项 Home · {{ item.home.name }}</p>
       <p v-for="id in projects" :key="id" class="flex items-center gap-2">
         <Boxes class="size-4 shrink-0 text-muted-foreground" />{{ project(id) }}
-        <span class="ms-auto shrink-0 text-muted-foreground">{{ item.scopes.some(row => row.projectId === id && row.status === 'approved') ? '限定修改' : '只读' }}</span>
+        <span class="ms-auto shrink-0 text-muted-foreground">{{ item.scopes.some(row => row.projectId === id && row.status === 'approved' && !row.withdrawnAt && !item.writeHolds?.some(h => h.role === 'all' || h.actors.includes(row.assistantId))) ? '限定修改' : '只读' }}</span>
       </p>
-      <details v-if="item.scopes.length">
+      <details v-if="item.scopes.length" :open="pendingScopes.length > 0">
         <summary>修改范围 · {{ item.scopes.length }} 项 <span v-if="pendingScopes.length" class="font-medium text-amber-800"> · {{ pendingScopes.length }} 待确认</span></summary>
         <div v-for="scope in item.scopes" :key="scope.id" class="mt-2 rounded-md bg-muted/60 p-2">
           <strong>{{ project(scope.projectId) }} · {{ name(scope.assistantId) }}</strong>
@@ -67,10 +70,12 @@ const projects = computed(() => [...new Set([props.item.projectId,
         <p v-for="id in row.evidenceIds" :key="id">已选证据 · {{ item.evidence.find(entry => entry.id === id)?.expected || '不可读取' }}</p>
       </details>
       <Button v-if="live && canStop && active.length" type="button" variant="outline" @click="emit('action','revokeInvite')">撤销邀请</Button>
-    </section>
+      </section>
+    </details>
 
-    <section>
-      <h4><ListChecks />验收条件</h4>
+    <details>
+      <summary class="flex items-center gap-2 text-[13px] font-semibold"><ListChecks />验收条件</summary>
+      <section>
       <p v-if="Object.keys(item.versions).length" class="text-muted-foreground" :title="formatVersions(item.versions, project, false)">当前版本 · {{ formatVersions(item.versions, project) }}</p>
       <p v-if="!item.checks.length" class="text-muted-foreground">待补充验收条件，暂不能报结。</p>
       <div v-for="check in item.checks" :key="check.id" class="flex items-start gap-2 leading-5">
@@ -95,12 +100,14 @@ const projects = computed(() => [...new Set([props.item.projectId,
           <Button v-if="item.status !== 'signoff' && item.checks.some(row => row.evidenceId)" type="button" variant="link" @click="emit('action','return')">退回复验</Button>
         </template>
       </div>
-      <Button v-if="editable" type="button" size="lg" variant="secondary" class="w-full justify-start" @click="emit('action','signoff')"><SlidersHorizontal />{{ signoffLabels[item.signoff] }}</Button>
+      <Button v-if="editable" type="button" size="lg" variant="secondary" class="w-full justify-start" @click="emit('action','signoff')"><SlidersHorizontal />签收方式 · {{ signoffLabels[item.signoff] }}</Button>
       <p v-else>{{ signoffLabels[item.signoff] }}</p>
-    </section>
+      </section>
+    </details>
 
-    <section>
-      <h4><Clock3 />自动预算</h4>
+    <details>
+      <summary class="flex items-center gap-2 text-[13px] font-semibold"><Clock3 />自动预算</summary>
+      <section>
       <label>自动轮次 <span>{{ budget.usedRounds }} / {{ budget.maxRounds }} 轮</span></label>
       <progress aria-label="自动轮次" :value="budget.usedRounds" :max="budget.maxRounds" />
       <label>累计活跃 <span>{{ minutes(budget.usedActiveMs) }} / {{ minutes(budget.maxActiveMs) }} 分钟</span></label>
@@ -115,10 +122,12 @@ const projects = computed(() => [...new Set([props.item.projectId,
         <Button type="button" variant="link" @click="emit('action','budget')">追加预算</Button>
         <Button v-if="item.status !== 'blocked'" type="button" variant="link" @click="emit('action','decision')">补充决定</Button>
       </div>
-    </section>
+      </section>
+    </details>
 
-    <section v-if="item.deliveries.length || editable">
-      <h4><Boxes />独立交付</h4>
+    <details v-if="item.deliveries.length || editable">
+      <summary class="flex items-center gap-2 text-[13px] font-semibold"><Boxes />独立交付</summary>
+      <section>
       <div v-for="delivery in item.deliveries" :key="delivery.id" class="space-y-1">
         <strong>{{ delivery.title }} · {{ delivery.status === 'unavailable' ? '暂不可核对' : deliveryStatusLabel(delivery.status) }}</strong>
         <p>原负责人 {{ delivery.owner }} · {{ delivery.version }}</p>
@@ -127,7 +136,8 @@ const projects = computed(() => [...new Set([props.item.projectId,
         <RouterLink v-if="delivery.status !== 'unavailable'" class="text-primary" :to="{ name: 'bot-deliveries', params: { deliveryId: delivery.id } }">返回原交付</RouterLink>
       </div>
       <Button v-if="editable" type="button" variant="link" @click="emit('action','linkDelivery')">关联正式交付</Button>
-    </section>
+      </section>
+    </details>
     <p v-if="dshWorkbenchView && live" class="text-xs text-muted-foreground">新增授权、邀请、预算、签收与交接请回到本机办理。</p>
     <Button v-if="live && canStop" type="button" size="lg" variant="ghost" class="justify-start text-destructive" @click="emit('action','terminate')"><Square />终止事项</Button>
   </div>
@@ -136,8 +146,10 @@ const projects = computed(() => [...new Set([props.item.projectId,
 <style scoped>
 .matter-detail { display: grid; gap: 14px; padding: 0 2px 14px; font-size: 12px; overflow-wrap: anywhere; }
 .matter-detail section { display: grid; gap: 10px; border-bottom: 1px solid var(--border); padding: 0 0 14px; }
-.matter-detail h4 { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 13px; }
-.matter-detail h4 svg { width: 16px; color: var(--muted-foreground); }
+.matter-detail > details > summary::after { content: "›"; margin-left: auto; }
+.matter-detail > details[open] > summary::after { transform: rotate(90deg); }
+.matter-detail > details > summary { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 13px; }
+.matter-detail > details > summary svg { width: 16px; color: var(--muted-foreground); }
 .matter-detail label { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
 .matter-detail progress { height: 5px; width: 100%; border: 0; border-radius: 3px; overflow: hidden; accent-color: var(--primary); }
 .matter-detail progress::-webkit-progress-bar { background: color-mix(in srgb,var(--primary) 13%,var(--card)); }

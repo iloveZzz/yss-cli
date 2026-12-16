@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import {
-  BookOpen, Bot, CircleDot, CircleUserRound, FileCheck, Folders, GitPullRequest,
+  BookOpen, Bot, CircleDot, CircleUserRound, FileCheck, Folders, GitPullRequest, ListTodo,
   MonitorCog, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Settings, Terminal,
 } from '@lucide/vue'
 
 const symbols = {
   workbench: PanelsTopLeft,
   projects: Folders,
+  tasks: ListTodo,
   specs: FileCheck,
   wiki: BookOpen,
   changes: GitPullRequest,

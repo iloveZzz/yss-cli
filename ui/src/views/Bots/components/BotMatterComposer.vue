@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea'
 import type { ChannelIntent } from '@yss/protocol/contracts/bot-channel-routing.js'
 import type { Assistant, BotDraft } from '@/services/workbench-bots'
 import type { ChannelMatter } from '@/services/workbench-matters'
-import { matterStatusLabel, nameOf } from '../schemas/channel-matter'
+import { matterName, matterStatusLabel, nameOf } from '../schemas/channel-matter'
 import BotAvatar from './BotAvatar.vue'
 
 const props = defineProps<{
@@ -43,7 +43,7 @@ const search = shallowRef('')
 const selected = computed(() => new Set(props.recipientIds))
 const visibleMembers = computed(() => available.value.filter(m => !search.value.trim() ||
   name(m.id).toLowerCase().includes(search.value.trim().toLowerCase())))
-const quickMembers = computed(() => available.value.filter(m => available.value.length <= 6 || selected.value.has(m.id)))
+const quickMembers = computed(() => available.value.filter(m => selected.value.has(m.id)))
 function shortName(id: string) {
   const member = props.members.find(m => m.id === id)
   if (!member) return '已失效'
@@ -61,7 +61,6 @@ const missing = computed(() => ids.value.filter(id => !available.value.some(row 
 const name = (id: string) => nameOf(id, props.members)
 function open(next: 'recipients' | 'new' | 'target') {
   const panel = dialogOpen.value ? document.getElementById('bot-composer-dialog') : null
-  const height = panel?.offsetHeight
   if (next === 'target') targetIds.value = selection.value
   dialogOpen.value = true
   search.value = ''
@@ -69,10 +68,7 @@ function open(next: 'recipients' | 'new' | 'target') {
   ids.value = [...props.recipientIds]
   mode.value = next
   error.value = ''
-  if (panel && height) void nextTick(() => {
-    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      panel.animate([{ height: height + 'px' }, { height: panel.offsetHeight + 'px' }], { duration: 170, easing: 'ease-out' })
-    }
+  if (panel) void nextTick(() => {
     if (next === 'new') panel.querySelector('textarea')?.focus({ preventScroll: true })
   })
 }
@@ -115,8 +111,8 @@ function focusInput(event: Event) {
         <span class="truncate">{{ shortName(m.id) }}</span><X v-if="selected.has(m.id)" :size="12" />
       </button>
     </div>
-    <Button type="button" size="sm" variant="ghost" class="min-w-0 max-w-full text-primary" :disabled="disabled" @click="open('target')">
-      <Layers /><span class="truncate">{{ draft.newMatter ? '新事项' : target ? '协作 · ' + target.goal : '频道消息' }}</span>
+    <Button type="button" size="sm" variant="ghost" class="min-w-0 max-w-[36%] text-primary" :title="target ? [target.displayTitle, target.goal].filter(Boolean).join(' · ') : '选择消息归属'" :disabled="disabled" @click="open('target')">
+      <Layers /><span class="truncate">{{ draft.newMatter ? '新事项' : target ? matterName(target, props.candidates) : '频道消息' }}</span>
     </Button>
     <span v-if="conflict" class="text-amber-800">引用与当前事项不同，发送前请核对归属。</span>
     <span v-if="invalid.length" class="text-destructive">所选成员已失效，请重新点名。原稿已保留。</span>
@@ -127,8 +123,8 @@ function focusInput(event: Event) {
     </Button>
     <span v-else role="status" :class="!answerId && 'text-amber-800'">{{ intent.reason }}{{ answerId ? ' · ' + shortName(answerId) : intent.mode === 'clarify' ? '' : ' · 接手人不可用，请核对设置' }}</span>
     <div class="ms-auto flex items-center gap-1">
-      <Button type="button" size="sm" variant="ghost" aria-label="点名成员" :disabled="disabled" @click="open('recipients')"><AtSign />点名成员</Button>
-      <Button type="button" size="sm" variant="ghost" :disabled="disabled" @click="open('new')"><Plus />另建事项</Button>
+      <Button type="button" size="sm" variant="ghost" aria-label="点名成员" :disabled="disabled" @click="open('recipients')"><AtSign />点名</Button>
+      <Button type="button" size="sm" variant="ghost" title="另建事项" aria-label="另建事项" :disabled="disabled" @click="open('new')"><Plus /></Button>
     </div>
     <Dialog :open="dialogOpen" @update:open="value => { if (!value) close() }">
       <DialogContent id="bot-composer-dialog" class="bot-composer-dialog max-h-[calc(100dvh-24px)] overflow-y-auto overscroll-contain sm:max-w-[410px]" @close-auto-focus="focusInput">
@@ -146,7 +142,7 @@ function focusInput(event: Event) {
           <p v-if="!candidates.length" class="text-xs text-muted-foreground">暂无可继续的事项</p>
           <Button v-for="item in candidates" :key="item.id" variant="outline" type="button" size="lg"
             class="h-auto! min-h-12 justify-start whitespace-normal! py-2 text-start" @click="apply(item.id)">
-            <span><strong v-if="targetIds" class="block text-primary">同一缺陷，继续办理</strong>{{ item.goal }} · {{ name(item.hostId) }}主持 · {{ matterStatusLabel(item) }}</span>
+            <span><strong v-if="targetIds" class="block text-primary">同一缺陷，继续办理</strong>{{ matterName(item, props.candidates) }} · {{ name(item.hostId) }}主持 · {{ matterStatusLabel(item) }}</span>
           </Button>
         </div>
         <div v-else class="grid max-h-[55dvh] gap-2 overflow-y-auto p-1">

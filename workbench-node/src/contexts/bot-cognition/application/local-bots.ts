@@ -75,7 +75,7 @@ export class LocalBots {
       channels: rows(catalog?.channels), folders: rows(catalog?.folders) }
   }
 
-  catalog() {
+  catalog(includeReplies = false) {
     const conversations = this.directoryRepo.list('botConversation')
       .filter(conv => conv.delegationIsolated !== true)
       .map(({ id, ownerId, title, archived, pinned, pinnedAt, branchSource, createdAt, version }) => {
@@ -110,6 +110,7 @@ export class LocalBots {
     })
     return {
       catalog: publicCatalog,
+      ...(includeReplies ? { replies: this.store.botSidebarReplies(conversations.filter(c => !c.archived).map(c => String(c.id))) } : {}),
       conversations,
       projects: this.workbench.catalog().projects.filter(row => row.active),
       channelRuntimes: channelRuntimeCatalog(),

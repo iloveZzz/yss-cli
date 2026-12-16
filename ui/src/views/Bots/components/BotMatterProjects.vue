@@ -38,9 +38,8 @@ function accept() {
 </script>
 
 <template>
-  <section class="grid gap-1.5 text-xs">
+  <section class="grid gap-1.5 text-xs empty:hidden">
     <p v-if="item.related" class="text-muted-foreground">关联原事项 {{ item.related.matterId.slice(0,8) }} · 独立授权与验收</p>
-    <p v-if="item.home">{{ item.home.name }} · {{ item.home.members.map(p => p.name + (p.readOnly ? '（只读）' : '')).join('、') }}</p>
     <template v-if="item.deliveries.length">
       <p>本事项只跟踪正式交付。未覆盖的工作可单独建项，重新核对工程和授权。</p>
       <select v-model="delivery" aria-label="原正式交付" class="rounded border bg-background p-1">

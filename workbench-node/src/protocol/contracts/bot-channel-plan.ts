@@ -130,6 +130,15 @@ export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = 
         ? '可派发' : '已定位，等待个人写入授权'
     }
     if (task.status !== 'completed' || decision.decision !== 'accepted') return step.pinned ? '请核对点名成员的未完成工作' : '待核对剩余工作与授权'
+    // A different passing check must not mask a return. Reopen only the
+    // responsible review, never a writer or an already superseded attempt.
+    if (step.independent && !step.write && task.jobId && m.checks.some(check =>
+      (check.status === 'returned' || check.status === 'stale') &&
+      m.evidence.some(e => e.id === check.evidenceId && e.independent && e.assistantId === step.assistantId &&
+        (e.jobId === task.jobId || (task.endedAt && e.at > task.endedAt))))) {
+      if (m.takenOver || m.proposedGoal || m.writeHolds?.length || m.budget.blockReason) return '自动分工已暂停'
+      return usingCandidate ? '候选已核对，等待写回和复验' : '可派发'
+    }
     if (step.write && task.managed) {
       if (task.candidate === 'candidate') {
         if (task.validation?.failed) return '候选验证未通过'

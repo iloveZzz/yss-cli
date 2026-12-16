@@ -14,13 +14,29 @@ export const scopeLabels: Record<MatterScope['status'], string> = {
 export const signoffLabels: Record<ChannelMatter['signoff'], string> = {
   default: '只读自动，写后人工签收', manual: '人工签收', automatic: '按证据自动报结（含写入）',
 }
+export function matterName(item: ChannelMatter, items: ChannelMatter[] = []) {
+  const title = item.displayTitle
+  const text = item.goal.replace(/\s+/g, ' ').trim()
+  const fallback = Array.from(text).slice(0, 16).join('')
+  if (title && !items.some(row => row.id !== item.id && row.displayTitle === title)) return title
+  return (title || fallback + (fallback === text ? '' : '…')) + ' · #' + item.id.slice(0, 8)
+}
+
+export function suggestTitle(goal: string) {
+  const text = goal.replace(/\s+/g, ' ').trim()
+  const detail = text.split(/[。！？；：]/).find(line => line.trim() && !/^请先/.test(line.trim()))
+  return Array.from((detail || text).trim().replace(/^请(?:先)?/, '')).slice(0, 16).join('')
+}
+
 export function isClosedMatter(item: ChannelMatter) {
   return item.status === 'completed' || item.status === 'terminated'
 }
 
 export function checkLabel(item: ChannelMatter, check: MatterCheck) {
-  return check.status === 'passed' && item.evidence.some(e => e.id === check.evidenceId && e.unavailable?.length)
-    ? '暂无法核对' : checkLabels[check.status]
+  if (check.status !== 'passed') return checkLabels[check.status]
+  const evidence = item.evidence.find(e => e.id === check.evidenceId)
+  if (!evidence || evidence.checkId !== check.id || !evidence.passed || evidence.unavailable?.length) return '暂无法核对'
+  return evidence.stale ? '旧版' : checkLabels.passed
 }
 
 export function describeGap(item: ChannelMatter, message: string, project: (id: string) => string) {
@@ -77,7 +93,7 @@ export const matterDialogTitles: Record<MatterDialog, string> = {
   unlockRepair: '解除全程只读并确认升级', narrowGoal: '调整目标', keepGoal: '保留修复目标',
   verifySources: '重新核对来源', finish: '手动收尾', withdrawScope: '撤回非必要动作',
   confirmSource: '核实版本原件', independentGoal: '确认独立目标',
-  create: '另建事项', takeover: '接管事项', resume: '恢复主持', terminate: '终止事项', handover: '移交主持',
+  renameMatter: '编辑显示标题', create: '另建事项', takeover: '接管事项', resume: '恢复主持', terminate: '终止事项', handover: '移交主持',
   reconcileStop: '核销已退出轮次', summarize: '只恢复汇总', budget: '追加预算', decision: '补充处理决定', signoff: '签收方式', sign: '核对并签收',
   return: '退回复验', invite: '临时邀请专家', revokeInvite: '撤销邀请', requestScope: '申请修改范围',
   approveScope: '确认工程和动作', rejectScope: '拒绝所选申请', revokeScope: '撤销修改许可', checks: '补充验收条件',

@@ -10,7 +10,16 @@ import type { MatterContext } from './matter-selection.js'
 export function returnedWithoutChanges(m: ChannelMatter, id: string, attempt: number) {
   const task = m.tasks.find(t => t.id === id && t.attempt === attempt)
   if (!task || !task.managed || task.readOnly || task.candidate || task.changedFiles.length ||
-      !['completed', 'failed'].includes(task.status)) return false
+      !['completed', 'failed', 'canceled'].includes(task.status)) return false
+  if (task.status === 'canceled') {
+    // Only retry a stopped writer after exit and review of the remaining scope.
+    const round = m.rounds.find(r => r.jobId === task.jobId && r.delegationId === id)
+    if (!round?.endedAt || round.status !== 'canceled' || round.changedFiles.length || round.pendingPaths?.length ||
+        m.writeHolds?.some(h => h.role === 'all' || h.actors.includes(task.calleeAssistantId)) ||
+        !m.history.some(h => h.action === 'reviewWrites' && h.at >= round.endedAt!) ||
+        !m.scopes.some(s => s.assistantId === task.calleeAssistantId && s.projectId === task.projectId &&
+          s.status === 'approved' && !s.withdrawnAt && s.completedPaths && !s.completedPaths.includes(s.scope))) return false
+  }
   const step = m.plan?.steps.find(s => s.assistantId === task.calleeAssistantId)
   if (!step?.write || currentTask(m, step) !== task) return false
   const receipt = m.receipts.find(r => r.batchId === task.batchId)

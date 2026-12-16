@@ -1,0 +1,83 @@
+/* One column for navigation. The name and the last reply share the avatar baseline. */
+.bot-navigation.bot-catalog { container: bot-catalog / inline-size; min-width: 0; }
+.bot-catalog .bot-nav-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 4px; }
+.bot-catalog .bot-nav-search { margin: 0; flex: 1; min-width: 0; }
+.bot-catalog .catalog-filters { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--border); margin: 0 12px 6px; }
+.bot-catalog .catalog-filters button { padding: 0 6px; height: 32px; color: var(--muted-foreground); }
+.bot-catalog .catalog-filters button[aria-pressed=true] { color: var(--primary); border-radius: 0; box-shadow: inset 0 -2px; }
+.bot-catalog .bot-entries { gap: 5px; padding: 0 6px 12px; overflow-x: hidden; }
+.bot-catalog .catalog-favorites { display: flex; flex: none; gap: 5px; overflow-x: auto; padding: 3px; }
+.bot-catalog .catalog-favorites button { position: relative; display: grid; justify-items: center; grid-template-columns: minmax(0,1fr); gap: 4px; width: 66px; height: auto; padding: 6px 4px; font-size: 12px; }
+.bot-catalog .catalog-favorites button[aria-pressed=true] { background: var(--pi-chrome-selected); color: var(--primary); }
+.bot-navigation.bot-catalog .bot-nav-primary { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); margin: 0; padding: 0; gap: 2px; }
+.bot-catalog .bot-nav-primary .bot-entry-main { gap: 5px; padding-inline: 6px; font-size: 12px; }
+.bot-catalog .bot-folder { grid-template-columns: minmax(0,1fr); gap: 0; padding-top: 5px; }
+.bot-catalog .bot-folder-heading { padding: 0; }
+.bot-catalog .bot-folder-toggle { padding-inline: 8px; font-weight: 650; font-size: 13px; }
+.bot-catalog .bot-folder-count { display: none; }
+.bot-catalog .bot-folder-chevron { order: 1; opacity: 0; }
+.bot-catalog .bot-folder-toggle:is(:hover,:focus-visible,[aria-expanded=false]) .bot-folder-chevron { opacity: 1; }
+.bot-catalog .bot-folder .bot-folder-action { width: 30px; opacity: 1; transition: none; }
+.bot-catalog .bot-folder-children, .bot-catalog .bot-folder-unfiled-list { margin: 0; padding: 0; border: 0; gap: 0; }
+.bot-catalog .bot-entry { position: relative; padding: 0; min-width: 0; }
+.bot-catalog .bot-entry .bot-entry-main { width: 100%; height: 60px; padding: 6px 8px; gap: 9px; min-height: 0; }
+.bot-catalog .catalog-copy { display: grid; flex: 1; min-width: 0; grid-template-columns: minmax(0,1fr); gap: 2px; line-height: 19px; text-align: left; }
+.bot-catalog .catalog-line { display: flex; gap: 5px; align-items: center; }
+.bot-catalog .catalog-line strong { flex: 0 0 auto; max-width: calc(100% - 56px); font-size: 14px; font-weight: 550; }
+.bot-catalog .catalog-role { min-width: 0; max-width: 7em; color: var(--muted-foreground); font-size: 11px; font-weight: 400; line-height: 17px; background: color-mix(in srgb,currentColor 9%,transparent); border-radius: 4px; padding-inline: 4px; }
+.bot-catalog .catalog-copy small, .bot-catalog time { color: var(--muted-foreground); font-weight: 400; }
+.bot-catalog .catalog-copy small { padding-right: 12px; font-size: 13px; }
+.bot-catalog time { flex: none; min-width: 32px; font-size: 11px; margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
+.bot-catalog .catalog-dot { position: absolute; right: 9px; bottom: 16px; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
+.bot-catalog .bot-entry-actions { position: absolute; right: 4px; top: 6px; }
+.bot-catalog .bot-entry-actions .bot-entry-action { width: 28px; transition: none; }
+.bot-catalog .bot-entry:is(:hover,:focus-within,:has([data-state=open])) time { visibility: hidden; }
+.bot-catalog[data-compact=true] .bot-entry .bot-entry-main { height: 42px; }
+.bot-catalog[data-compact=true] .bot-entry-actions { top: 8px; }
+.bot-catalog[data-compact=true] .catalog-dot { left: 32px; bottom: 5px; }
+.bot-catalog .matter-directory ~ .catalog-empty { display: none; }
+@media (hover: none) { .bot-catalog time { visibility: hidden; } }
+@media (max-height: 820px) { .bot-catalog .bot-entry .bot-entry-main { height: 56px; } }
+@container bot-catalog (width < 255px) {
+  .bot-catalog .catalog-role, .bot-catalog .bot-nav-badge[data-empty] { display: none; }
+  .bot-catalog .bot-nav-primary .bot-entry-main { padding-inline: 2px; gap: 2px; }
+}
+.bot-workbench .channel-identity .channel-roster { flex: none; gap: 0; width: auto; }
+.bot-workbench .channel-roster > * + * { margin-left: -4px; }
+.bot-workbench .channel-roster small { margin-left: 3px; }
+.bot-workbench .channel-identity button:not(.channel-roster) b { display: none; }
+.bot-workbench .channel-progress-summary { padding: 5px 10px; font-size: 12px; }
+@container channel-bar (width < 740px) {
+  .channel-action-label, .channel-identity button:not(.channel-roster) span { display: none; }
+}
+@container channel-bar (width < 535px) {
+  .bot-workbench .channel-identity button:not(.channel-roster), .channel-project, .channel-switch span { display: none; }
+  .bot-workbench .channel-roster > :nth-child(n+2) { display: none; }
+}
+#bot-composer-dialog { height: min(420px,90dvh); max-height: 90dvh; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto; overflow: hidden; }
+#bot-composer-dialog:has([role=alert]) { grid-template-rows: auto minmax(0,1fr) auto auto; }
+#bot-composer-dialog > div:nth-child(2) { max-height: none; align-content: start; }
+@media (max-height: 440px), (max-width: 400px) {
+  #bot-composer-dialog { gap: 6px; padding: 12px; }
+  #bot-composer-dialog [data-slot=dialog-footer] { gap: 4px; padding-top: 6px; }
+}
+/* Teleport surfaces keep their final geometry. Override vendor animation utilities
+   even when the workspace theme is loaded in Tailwind's base layer. */
+body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="dialog-overlay"],
+    [data-slot="alert-dialog-content"],[data-slot="alert-dialog-overlay"],
+    [data-slot="sheet-content"],[data-slot="sheet-overlay"],
+    [data-slot="popover-content"],[data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],[data-slot="select-content"],
+    [data-slot="tooltip-content"])[data-state] {
+  animation:none!important;
+  transition:none!important;
+}
+@keyframes bot-surface-in {from {opacity:0} to {opacity:1}}
+@media(prefers-reduced-motion:no-preference) {
+  body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="dialog-overlay"],
+      [data-slot="alert-dialog-content"],[data-slot="alert-dialog-overlay"],
+      [data-slot="sheet-content"],[data-slot="sheet-overlay"])[data-state="open"] {
+    animation:bot-surface-in 110ms ease-out backwards!important;
+  }
+}
+body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="sheet-content"],[data-slot="popover-content"],[data-slot="dropdown-menu-content"],[data-slot="select-content"])[data-state=open]::before { animation: none !important; content: none; }

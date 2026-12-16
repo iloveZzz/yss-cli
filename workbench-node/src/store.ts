@@ -524,6 +524,33 @@ export class WorkbenchStore {
       .map(row => object(row.payload))
   }
 
+  // One bounded projection per conversation. Never load entire transcripts for navigation.
+  botSidebarReplies(ids: string[]) {
+    return this.db.prepare(`
+      WITH ranked AS (
+        SELECT id, json_extract(payload,'$.bot.conversationId') AS conversationId,
+          ROW_NUMBER() OVER (PARTITION BY json_extract(payload,'$.bot.conversationId')
+            ORDER BY json_extract(payload,'$.updatedAt') DESC, id DESC) AS position
+        FROM workbench_records WHERE kind='job'
+          AND json_extract(payload,'$.bot.conversationId') IN (SELECT value FROM json_each(?))
+          AND json_type(payload,'$.agentSelection.deliveryId') IS NOT 'text'
+          AND json_extract(payload,'$.status') IN ('completed','succeeded','failed','canceled','cancelled','interrupted','stopped','recoveryRequired')
+          AND json_extract(payload,'$.replyExcerpt') IS NOT ''
+      )
+      SELECT r.conversationId, e.job_id AS jobId, e.id AS eventId, e.created_at AS at,
+        substr(json_extract(e.payload,'$.item.text'),1,120) AS preview
+      FROM ranked r JOIN job_events e ON e.id=(
+        SELECT id FROM job_events WHERE job_id=r.id AND kind='item/completed'
+          AND json_extract(payload,'$.item.type')='agentMessage'
+          AND json_type(payload,'$.item.text')='text' AND trim(json_extract(payload,'$.item.text'))<>''
+        ORDER BY id DESC LIMIT 1
+      ) WHERE r.position=1
+    `).all(JSON.stringify(ids)).map(row => ({
+      conversationId: String(row.conversationId), jobId: String(row.jobId), eventId: Number(row.eventId),
+      at: String(row.at), preview: String(row.preview).replace(/\s+/gu, ' ').trim(),
+    }))
+  }
+
   extensionRowsRaw(kind: string, property?: keyof typeof WorkbenchStore.INDEXED_EXT_SQL, value?: string):
     Array<{ readonly id: string, readonly rawPayload: string }> {
     const read = (sql: string, ...params: string[]) => this.db.prepare(sql).all(...params)

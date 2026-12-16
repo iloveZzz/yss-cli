@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { ChevronDown, CircleCheck, CircleDashed, Files, GitBranch, ShieldCheck, TriangleAlert } from '@lucide/vue'
+import BotMatterEvidence from './BotMatterEvidence.vue'
+import BotMatterCoverage from './BotMatterCoverage.vue'
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed } from 'vue'
 import { Button } from '@/components/ui/button'
@@ -24,9 +27,35 @@ const changedFiles = computed(() => {
       attributed.add(path)
     }
   }
+  for (const task of props.item.tasks) {
+    if (task.candidate !== 'written') continue
+    for (const path of task.changedFiles) {
+      edits.add(project(task.projectId) + ' · ' + path)
+      attributed.add(path)
+    }
+  }
   for (const path of props.item.changedFiles) if (!attributed.has(path)) edits.add(path)
   return [...edits]
 })
+const fileSummary = computed(() => {
+  const files = changedFiles.value
+  if (!files.length) return '暂无记录'
+  if (files.length > 2) return files.length + ' 个文件'
+  return files.map(file => file.split(' · ').at(-1)).join('、')
+})
+const checkedWrites = computed(() => {
+  const written = props.item.tasks.filter(task => task.managed && task.candidate === 'written')
+  const checked = written.filter(task => task.validation?.verified && task.validation.checkedHead)
+  return written.length ? checked.length + '/' + written.length + ' 已核实' : '尚未写回'
+})
+const checks = computed(() => props.item.checks.map(check => {
+  const entries = props.item.evidence.filter(e => e.checkId === check.id).reverse()
+  const current = entries.find(e => e.id === check.evidenceId)
+  const label = checkLabel(props.item, check)
+  return { check, label, current, passed: label === '已通过',
+    history: entries.filter(e => e !== current) }
+}))
+const passed = computed(() => checks.value.filter(row => row.passed).length)
 const decisionLabels = { accepted: '已采纳', returned: '已退回', follow_up: '继续跟进', stale: '已过期' }
 const openRounds = computed(() => props.item.rounds.filter(row => !row.endedAt))
 const queued = computed(() => props.item.tasks.filter(row => row.status === 'queued'))
@@ -35,13 +64,43 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
 </script>
 
 <template>
-  <div class="review grid gap-3 text-xs">
-    <strong>{{ item.goal }}</strong>
+  <div class="review grid gap-3">
+    <details v-if="mode === 'proof'" class="goal">
+      <summary>
+        <span class="min-w-0 flex-1 truncate">{{ item.displayTitle || item.goal }}</span>
+        <span class="shrink-0 text-[12px] text-primary">原始需求</span><ChevronDown :size="14" />
+      </summary>
+      <p class="whitespace-pre-wrap pt-2">{{ item.originalGoal || item.goal }}</p>
+      <p v-if="item.originalGoal && item.originalGoal !== item.goal" class="whitespace-pre-wrap">当前目标 · {{ item.goal }}</p>
+    </details>
+    <strong v-else>{{ item.goal }}</strong>
     <p v-if="mode !== 'proof'">{{ name(item.hostId) }}主持 · 自动轮次 {{ item.budget.usedRounds }}/{{ item.budget.maxRounds }}
       · 活跃 {{ minutes(item.budget.usedActiveMs) }}/{{ minutes(item.budget.maxActiveMs) }} 分钟</p>
-    <p v-if="changedFiles.length" class="whitespace-pre-wrap">实际改动 · {{ changedFiles.join('、') }}</p>
+    <details v-if="mode === 'proof'" class="meta">
+      <summary>
+        <Files :size="15" /><span class="shrink-0">文件改动</span>
+        <span class="ms-auto truncate">{{ fileSummary }}</span><ChevronDown :size="14" />
+      </summary>
+      <p v-for="file in changedFiles" :key="file" class="select-text">{{ file }}</p>
+      <p v-if="!changedFiles.length">尚未记录文件改动。</p>
+    </details>
+    <p v-else-if="changedFiles.length" class="whitespace-pre-wrap">实际改动 · {{ changedFiles.join('、') }}</p>
     <p v-else>尚未记录文件改动。</p>
-    <details v-if="Object.keys(item.versions).length">
+    <details v-if="mode === 'proof' && item.tasks.some(t => t.managed)" class="meta">
+      <summary><ShieldCheck :size="15" />写回与验证凭据<span class="ms-auto">{{ checkedWrites }}</span><ChevronDown :size="14" /></summary>
+      <div v-for="task in item.tasks.filter(t => t.managed)" :key="task.id + ':' + task.attempt" class="mt-2 border-t pt-2">
+        <strong>{{ name(task.calleeAssistantId) }} · {{ project(task.projectId) }} · 第 {{ task.attempt }} 次</strong>
+        <p>检出版本 · {{ task.inputVersion || '未记录' }}</p>
+        <p>{{ task.candidate === 'written' ? '已写回，提交状态以工程为准' : '未写回' }} · {{ task.changedFiles.join('、') || '未记录文件' }}</p>
+        <p>验证凭据 · {{ task.validation?.digest || '未提供' }}</p>
+        <p v-for="check in task.validation?.checks" :key="check.id">{{ check.source }} · {{ check.status || '未记录结果' }} · {{ check.evidence || '待核对' }}</p>
+      </div>
+    </details>
+    <details v-if="mode === 'proof' && Object.keys(item.versions).length" class="meta">
+      <summary><GitBranch :size="15" />当前版本<span class="ms-auto">{{ Object.keys(item.versions).length }} 项</span><ChevronDown :size="14" /></summary>
+      <p class="select-text">{{ formatVersions(item.versions, project, false) }}</p>
+    </details>
+    <details v-else-if="Object.keys(item.versions).length">
       <summary class="cursor-pointer text-primary">当前版本 · {{ formatVersions(item.versions, project) }}</summary>
       <p class="select-text pt-1">{{ formatVersions(item.versions, project, false) }}</p>
     </details>
@@ -72,7 +131,7 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
           <div v-for="row in [...item.tasks].reverse()" :key="row.id + ':' + row.attempt" class="border-t pt-2">
             <strong>{{ name(row.callerAssistantId) }} → {{ name(row.calleeAssistantId) }} · {{ project(row.projectId) }} · 第 {{ row.attempt }} 次</strong>
             <p><MarkdownReading mode="summary" :source="row.title" /> · {{ DELEGATION_STATUS_LABELS[row.status] }} · {{ row.startedAt ? '启动于 ' + dateLabel(row.startedAt) : '尚未启动' }}</p>
-            <p>采用 {{ row.inputVersion || '未记录版本' }} · {{ row.evidenceRef || '尚未提供证据' }}</p>
+            <p>检出版本 {{ row.inputVersion || '未记录' }}<template v-if="row.candidate === 'written'"> · 已写回，提交状态以工程为准</template> · {{ row.evidenceRef || '尚未提供证据' }}</p>
             <MarkdownReading v-if="row.reason || row.summary" mode="disclosure" label="回执内容" :source="row.reason || row.summary || ''" />
             <Button v-if="!dshReadOnlyView && traceNodes.has(row.id)" variant="link" type="button" @click="emit('trace', traceNodes.get(row.id)!, row.id)">查看分工与回执全文</Button>
           </div>
@@ -95,43 +154,66 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
     </ol>
     <p v-else-if="mode === 'control'">已通过 {{ item.checks.filter(check => checkLabel(item, check) === '已通过').length }} / {{ item.checks.length }} 项验收条件</p>
     <template v-else>
-      <div v-for="label in item.verifiedLabels" :key="label.name + label.at" class="rounded-lg bg-muted/60 p-2">
-        {{ label.name }} · {{ label.value }} · {{ label.source }}<br>
-        {{ label.confirmedBy }} 于 {{ dateLabel(label.at) }} 核实 · {{ item.checks.filter(c => label.checkIds.includes(c.id)).map(c => c.expected).join('、') }}
-      </div>
-      <p v-if="!item.checks.length" class="text-amber-800">还没有验收条件。</p>
-      <section v-for="check in item.checks" :key="check.id" class="space-y-1 border-t pt-2">
-        <strong>{{ checkLabel(item, check) }} · {{ check.expected }}</strong>
-        <p v-if="check.needsSources" class="text-amber-800">尚需明确必需工程。</p>
-        <template v-if="check.requiredSources">
-          <p>需要 · {{ check.requiredSources.names.map(project).join(' × ') }}</p>
-          <p v-for="file in check.requiredSources.files" :key="file.projectId + file.path" class="text-muted-foreground">{{ project(file.projectId) }} · {{ file.path }}</p>
-        </template>
-        <p v-if="check.reason" class="text-amber-800">{{ check.reason }}</p>
-        <p v-if="!check.evidenceId">{{ dshReadOnlyView ? '无权查看原始证据' : '尚未提供证据' }}</p>
-        <p v-else-if="!item.evidence.some(e => e.id === check.evidenceId)">{{ dshReadOnlyView ? '无权查看原始证据' : '原始证据暂不可用' }}</p>
-        <div v-for="entry in [...item.evidence].reverse().filter(row => row.checkId === check.id)" :key="entry.id"
-          class="space-y-1 rounded-md bg-muted/60 p-2">
-          <strong>{{ entry.stale ? '未采纳或已失效' : entry.id !== check.evidenceId ? '历史证据' : check.status === 'returned' ? '已退回' : '当前证据' }}
-            · {{ entry.passed ? '上报通过' : '未通过' }}</strong>
-          <details>
-            <summary class="cursor-pointer">采用 · {{ formatVersions(entry.versions, project) }}</summary>
-            <p class="select-text">{{ formatVersions(entry.versions, project, false) }}</p>
-          </details>
-          <p v-if="entry.unavailable?.length && !entry.stale" class="text-amber-800">暂无法核对 · {{ entry.unavailable.join('、') }}</p>
-          <p v-for="file in entry.files" :key="file.projectId + file.path">{{ project(file.projectId) }} · {{ file.path }}</p>
-          <p>{{ entry.independent ? '独立验证' : '依赖版本 · ' + entry.dependsOn.map(project).join('、') }}</p>
-          <p>来源 · {{ entry.source }} · {{ entry.assistantId ? name(entry.assistantId) : '人工登记' }} · {{ dateLabel(entry.at) }}</p>
-          <p>环境 · {{ entry.environment }}</p>
-          <p class="whitespace-pre-wrap">步骤 · {{ entry.steps }}</p>
-          <p class="whitespace-pre-wrap">实测 · {{ entry.actual }}</p>
-          <p>未覆盖范围 · {{ entry.uncovered || '未说明' }}</p>
+      <details v-if="item.verifiedLabels?.length" class="meta">
+        <summary>已核实来源<ChevronDown class="ms-auto" :size="14" /></summary>
+        <div v-for="label in item.verifiedLabels" :key="label.name + label.at" class="rounded-lg bg-muted/60 p-2">
+          {{ label.name }} · {{ label.value }} · {{ label.source }}<br>
+          {{ label.confirmedBy }} 于 {{ dateLabel(label.at) }} 核实 · {{ item.checks.filter(c => label.checkIds.includes(c.id)).map(c => c.expected).join('、') }}
         </div>
-      </section>
+      </details>
+      <div v-if="checks.length" class="checks">
+        <div class="flex items-center justify-between gap-2 pb-1 font-semibold">
+          验收条件<span :class="{ verified: passed === checks.length }">{{ passed }}/{{ checks.length }} 已通过</span>
+        </div>
+        <details v-for="{ check, current, history, label, passed: valid } in checks" :key="check.id" class="check">
+          <summary>
+            <CircleCheck v-if="valid" class="verified" :size="16" />
+            <CircleDashed v-else-if="check.status === 'pending'" :size="16" />
+            <TriangleAlert v-else class="text-amber-700" :size="16" />
+            <span class="min-w-0 flex-1">{{ check.expected }}</span>
+            <span :class="valid ? 'sr-only' : 'text-[12px] text-amber-700'">{{ label }}</span>
+            <ChevronDown :size="14" />
+          </summary>
+          <div class="grid gap-2 pb-3 text-[12px]">
+            <p v-if="check.needsSources" class="text-amber-800">尚需明确必需工程。</p>
+            <template v-if="check.requiredSources">
+              <p>需要 · {{ check.requiredSources.names.map(project).join(' × ') }}</p>
+              <p v-for="file in check.requiredSources.files" :key="file.projectId + file.path" class="text-muted-foreground">{{ project(file.projectId) }} · {{ file.path }}</p>
+            </template>
+            <p v-if="check.reason" class="text-amber-800">{{ check.reason }}</p>
+            <p v-if="!check.evidenceId">{{ dshReadOnlyView ? '无权查看原始证据' : '尚未提供证据' }}</p>
+            <p v-else-if="!current">{{ dshReadOnlyView ? '无权查看原始证据' : '原始证据暂不可用' }}</p>
+            <div v-if="current" class="rounded-md bg-muted/60 p-2">
+              <strong>{{ current.stale ? '已失效' : check.status === 'returned' ? '已退回' : '当前证据' }} · {{ current.passed ? '上报通过' : '未通过' }}</strong>
+              <BotMatterEvidence :entry="current" :project="project" :name="name" />
+            </div>
+            <details v-for="entry in history" :key="entry.id" class="rounded-md bg-muted/60 p-2">
+              <summary class="cursor-pointer">历史证据 · {{ dateLabel(entry.at) }} · {{ entry.stale ? '已失效' : entry.passed ? '上报通过' : '未通过' }}</summary>
+              <BotMatterEvidence :entry="entry" :project="project" :name="name" />
+            </details>
+          </div>
+        </details>
+      </div>
+      <p v-else class="text-amber-800">还没有验收条件。</p>
+      <BotMatterCoverage :item="item" />
     </template>
   </div>
 </template>
 
 <style scoped>
-.review { overflow-wrap: anywhere; line-height: 1.6; }
+.review { grid-template-columns: minmax(0, 1fr); font-size: 12px; overflow-wrap: anywhere; line-height: 1.6; }
+.goal > summary, .meta > summary, .check > summary {
+  display: flex; align-items: center; gap: 9px; list-style: none; cursor: pointer; font-size: 13px;
+}
+.goal > summary::-webkit-details-marker, .meta > summary::-webkit-details-marker, .check > summary::-webkit-details-marker { display: none; }
+.goal > summary { font-weight: 600; }
+.meta > summary { min-height: 30px; }
+.meta > summary .ms-auto, summary > svg:last-child { color: var(--muted-foreground, #536584); }
+summary > svg { flex: none; }
+.meta[open] > summary > svg:last-child, .goal[open] > summary > svg, .check[open] > summary > svg:last-child { transform: rotate(180deg); }
+.checks { font-size: 13px; }
+.check { border-top: 1px solid var(--border, #e4e9f0); }
+.check > summary { min-height: 42px; padding-block: 7px; }
+.check > summary:hover, .meta > summary:hover { color: var(--primary); }
+.verified { color: #13765c; }
 </style>

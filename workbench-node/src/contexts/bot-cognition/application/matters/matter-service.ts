@@ -271,6 +271,7 @@ export class ChannelMatterService {
         record.related = { matterId: parent.id, deliveryId: command.deliveryId }
         log(record, at, command.action, '单独办理未覆盖工作。请重新确认工程、成员与权限。')
       }
+      if (command.action === 'create' && command.displayTitle) record.displayTitle = command.displayTitle
       record.plan = makePlan(record, context, command.goal, [])
     } else {
       record = this.record(command.matterId)
@@ -298,6 +299,17 @@ export class ChannelMatterService {
             (command.action === 'requestScope' && (command.assistantId !== context.actorId || command.projectId !== actor.projectId))) {
           denied('助手不能代表用户作决定或替其他成员申请授权。')
         }
+      }
+      // A display edit must not re-assess evidence, resume work or change the goal.
+      if (command.action === 'renameMatter') {
+        if (closed(record) || record.status === 'stopping') conflict('当前事项已关闭或正在停止。')
+        record.displayTitle = command.displayTitle
+        record.requests.push({ requestId: command.requestId, digest: fingerprint, assistantId: null, recipientIds: [] })
+        const previousVersion = record.version++
+        record.updatedAt = at
+        this.directory.saveMatter(record, previousVersion)
+        this.onChanged?.()
+        return { matter: view(record, at), replayed: false }
       }
       accrue(record, at)
       const linked = record.deliveries.length
@@ -411,11 +423,20 @@ export class ChannelMatterService {
         e.unavailable = missing
         changed = true
       }
-      if (proof?.changed) {
+      // Restoring a verifier cannot re-establish an earlier independent observation.
+      const lostWriteback = e.passed && record.plan?.steps.some(step => {
+        if (!step.write || !e.dependsOn.includes(step.projectId)) return false
+        const task = currentTask(record, step)
+        return task?.candidate === 'written' && task.validation?.checkedHead === null &&
+          task.changedFiles.some(path => e.files?.some(f => f.projectId === step.projectId && f.path === path))
+      })
+      if (proof?.changed || lostWriteback) {
         e.stale = true
-        if (check.status !== 'returned') check.status = 'stale'
-        check.reason = proof.changed + ' 内容已变化，请复验。'
-        log(record, at, 'file', check.reason)
+        if (check.status !== 'returned') {
+          check.status = 'stale'
+          check.reason = proof?.changed ? proof.changed + ' 内容已变化，请复验。' : '写回文件或验证凭据失效，请重新核对来源并复验。'
+        }
+        log(record, at, 'file', check.reason ?? '原取证已失效，请复验。')
         changed = true
       }
     }

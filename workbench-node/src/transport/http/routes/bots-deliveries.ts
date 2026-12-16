@@ -149,7 +149,11 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   const forEntry = <T>(request: Request, value: T) => entry(request) === 'dsh' ? redactPaths(value) : value
   app.get('/api/bots', (request, response) => {
     requireBotDetail(request)
-    const view=ctx.bots.catalog()
+    const session = ctx.sessionView(request.get('authorization'))
+    const includeReplies = request.query.replies === '1' && (session?.kind === 'owner' || session?.kind === 'local')
+      && !session.readOnly && !session.jobId && !session.specId && matterRights(ctx, request).permissions.canManage
+    if (includeReplies) response.set('Cache-Control', 'no-store')
+    const view = ctx.bots.catalog(includeReplies)
     if (ctx.sessionView(request.get('authorization'))?.kind==='mobile'){
       const member=({id,archived,avatar,currentId,settings}:Record<string,unknown>)=>{
         const {name,title,avatar:picture,memberIds,defaultAssistantId,profile}=(settings??{}) as Record<string,unknown>

@@ -84,10 +84,25 @@
     color: #17243a;
     box-shadow: inset -1px 0 0 #ffffff7a;
   }
-  .bot-navigation :is(.bot-entry[data-active='true'], .bot-nav-overview[data-active='true']) {
+  .bot-navigation .bot-entry[data-active='true'] {
     background: linear-gradient(145deg, #ffffffdb, #e8f2ffad);
     color: #254fbc;
     box-shadow: var(--desk-rim);
+  }
+  .bot-navigation .bot-nav-primary {
+    --workbench-rail-icon-size: 20px;
+    --rail-symbol-size: 20px;
+  }
+  .bot-nav-primary .rail-icon {
+    color: #676b72;
+  }
+  .bot-nav-primary .bot-entry-main:is(:hover, :focus-visible, [aria-current]) .rail-icon {
+    color: inherit;
+  }
+  .bot-nav-primary .bot-nav-overview[aria-current] {
+    --rail-stroke: 1.95px;
+    color: #17191d;
+    background: rgb(35 39 48 / 8%);
   }
   .bot-navigation .bot-nav-badge {
     color: #fff;
@@ -373,29 +388,6 @@
     background: var(--desk-icons) 100% 66.6667% /400% 400% no-repeat;
     filter: var(--felt-shadow);
   }
-  .bot-nav-overview,
-  .bot-nav-deliveries {
-    position: relative;
-  }
-  .bot-navigation :is(.bot-nav-overview, .bot-nav-deliveries) > svg {
-    opacity: 0;
-    inline-size: 16px;
-  }
-  .bot-navigation :is(.bot-nav-overview, .bot-nav-deliveries)::before {
-    position: absolute;
-    inset-inline-start: 6px;
-    top: 50%;
-    translate: 0 -50%;
-    width: 19px;
-    height: 19px;
-    content: '';
-    background: var(--desk-icons) 0 0 /400% 400% no-repeat;
-    filter: var(--felt-shadow);
-    pointer-events: none;
-  }
-  .bot-navigation .bot-nav-deliveries::before {
-    background-position: 100% 66.6667%;
-  }
   .bot-overview-section-icon[data-section] {
     background: var(--desk-icons) 33.3333% 0 /400% 400% no-repeat;
     border-radius: 0;
@@ -503,10 +495,10 @@
 }
 @media (forced-colors: active) {
   :root:has(.app-shell[data-bot-workspace]) {
-    .bot-navigation :is(.bot-nav-overview, .bot-nav-deliveries)::before {
-      content: none;
+    .bot-nav-primary .bot-nav-overview[aria-current] {
+      outline: 1px solid Highlight;
+      outline-offset: -2px;
     }
-    .bot-navigation :is(.bot-nav-overview, .bot-nav-deliveries) > svg,
     .bot-overview-section-icon[data-section] svg {
       opacity: 1;
       color: CanvasText;
@@ -576,10 +568,6 @@
   }
   .bot-overview-row-content .bot-overview-card-header {
     gap: 9px;
-  }
-  .bot-navigation .bot-nav-deliveries::before {
-    width: 20px;
-    height: 20px;
   }
   @container bot-overview (width < 520px) {
     .bot-overview-filters {

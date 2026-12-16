@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
 
 export const botPaneLimits = {
-  nav: { min: 200, max: 420, default: 260 },
+  nav: { min: 200, max: 420, default: 310 },
   matter: { min: 300, max: 480, default: 356 },
   settings: { min: 280, max: 520, default: 340 },
   canvas: { min: 380, max: 920, default: 560 },

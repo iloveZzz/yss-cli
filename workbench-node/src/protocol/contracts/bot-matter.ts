@@ -154,12 +154,13 @@ const matterHome = z.object({
 })
 export type MatterHome = z.infer<typeof matterHome>
 
+const displayTitle = z.string().trim().min(1).max(32).regex(/^[^\r\n]+$/)
 export const channelMatterSchema = z.object({
   id, channelId: id, conversationId: id, projectId: z.string().max(128), version: z.int().positive(),
   deferred: z.boolean().optional(), roleRevision: count.optional(), revokedRecipientIds: ids.optional(),
   homeRequired: z.boolean().optional(), home: matterHome.optional(), related: z.object({ matterId: id, deliveryId: id }).optional(),
   audience: z.object({ revision: count, members: z.array(member) }).optional(),
-  goal: required, source: z.enum(['manual', 'message']), sourceRequestId: id, hostId: id, recipientIds: ids,
+  goal: required, displayTitle: displayTitle.optional(), source: z.enum(['manual', 'message']), sourceRequestId: id, hostId: id, recipientIds: ids,
   plan: z.object({
     revision: z.int().positive(), confirmation: z.enum(['none','required','confirmed']),
     steps: z.array(z.object({
@@ -204,9 +205,10 @@ const selection = ids.min(1)
 // Shared with the browser. The server rejects extra control fields in parseMatterCommand.
 export const matterCommandSchema = z.discriminatedUnion('action', [
   z.object({
-    action: z.literal('create'), requestId, goal: required, checks: checks.optional(),
+    action: z.literal('create'), requestId, goal: required, displayTitle: displayTitle.optional(), checks: checks.optional(),
     signoff: signoff.optional(), readOnly: z.boolean().optional(),
   }),
+  z.object({ ...common, action: z.literal('renameMatter'), displayTitle }),
   z.object({ ...common, action: z.literal('transferReceipt'), batchId: id, recipientId: id, digest: transferDigest, parts: transferParts }),
   z.object({ ...common, action: z.literal('selectHome'), homeId: id, mapDigest: id, projectIds: selection, checkouts: selection }),
   z.object({ ...common, action: z.literal('createRelatedMatter'), deliveryId: id, goal: required }),

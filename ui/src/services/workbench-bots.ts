@@ -432,7 +432,12 @@ export interface ChannelRuntime {
   managedWorkspaceWrite: boolean
 }
 
+export interface SidebarReply {
+  conversationId: string; jobId: string; eventId: number; at: string; preview: string
+}
+
 export interface BotCatalog {
+  replies?: SidebarReply[]
   channelRuntimes?: ChannelRuntime[]
   capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean }
   catalog: { version: number; assistants: Assistant[]; channels: Channel[]; folders: BotFolder[] }
@@ -674,7 +679,7 @@ type BotReceipt = { state: 'accepted'; job: BotRound } | { state: 'pending' | 'n
 
 const resource = (id: string) => '/api/bots/' + encodeURIComponent(id)
 const round = (id: string, job: string) => resource(id) + '/rounds/' + encodeURIComponent(job)
-export const getBotCatalog = (signal?: AbortSignal) => apiRequest<BotCatalog>('/api/bots', { signal })
+export const getBotCatalog = (signal?: AbortSignal, replies = false) => apiRequest<BotCatalog>(replies ? '/api/bots?replies=1' : '/api/bots', { signal })
 export const getBotConversation = (id: string, signal?: AbortSignal) => apiRequest<BotConversationView>(resource(id), { signal })
 export const getBotHomeWorkspace = (id: string, home?: string, signal?: AbortSignal) =>
   apiRequest<BotHomeWorkspace | null>(resource(id) + '/home-workspace' + (home ? '?' + new URLSearchParams({ home }) : ''), { signal })

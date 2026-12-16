@@ -618,7 +618,7 @@ export class ChannelMatterRuntime extends MatterAudience {
   async command(conversationId: string, body: unknown, manage: boolean, principal?: string) {
     const cmd = parseMatterCommand(body)
     if (!manage && (!['create', 'takeover', 'resume', 'summarize'].includes(cmd.action) ||
-        (cmd.action === 'create' && cmd.signoff && cmd.signoff !== 'default'))) {
+        (cmd.action === 'create' && (cmd.displayTitle || (cmd.signoff && cmd.signoff !== 'default'))))) {
       forbidden('请回到本机桌面或本机浏览器办理此事项决定。')
     }
     const key = conversationId + '/' + cmd.requestId
@@ -688,7 +688,7 @@ export class ChannelMatterRuntime extends MatterAudience {
         catch (error) { notice = error instanceof Error ? error.message : '转交已登记，请核对接收状态。' }
         return { ...result, matter: this.service.require(m.id), notice }
       }
-      if (result.replayed) return result
+      if (result.replayed || cmd.action === 'renameMatter') return result
       if (cmd.action === 'confirmRecipients') {
         // A change to the list is not permission to replay an accepted delivery or a write.
         return { ...result, notice: '接收范围已更新。可在原事项继续办理。' }

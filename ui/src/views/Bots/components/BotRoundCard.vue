@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, toRaw, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { Check, ChevronDown, ChevronUp, Copy, CornerDownRight, CornerUpLeft, GitBranchPlus, Link2, Quote, RotateCcw, Workflow } from '@lucide/vue'
-import { useOnline } from '@vueuse/core'
+import { useOnline, useDocumentVisibility, useElementVisibility } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
@@ -37,7 +37,7 @@ import { useBotRoundLiveStream } from '../hooks/useBotRoundLiveStream'
 import { cleanCommandLog } from './trace/trace-model'
 import BotTraceDialog from './BotTraceDialog.vue'
 
-const props = defineProps<{ job: BotRound; liveHintReady: boolean; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean;
+const props = defineProps<{ job: BotRound; unreadEventId?: number; liveHintReady: boolean; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean;
   sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean;
   canBranch?: boolean; branchBusy?: boolean;
   isLatestRound?: boolean; showNext?: boolean; nextTitle?: string;
@@ -50,7 +50,7 @@ const props = defineProps<{ job: BotRound; liveHintReady: boolean; archived: boo
   roundCanvases?: readonly BotCanvasSnapshot[];
   latestVersionByLogical?: Readonly<Record<string, number>>;
   prepareQuestionContinuation?: (job: BotRound, question: BotQuestion, answer: string) => Promise<boolean> }>()
-const emit = defineEmits<{ activity: [jobId: string, activity?: AvatarActivity]; next: []; updated: [job: BotRound]; quote: [reference: BotReference];
+const emit = defineEmits<{ read: [jobId: string]; activity: [jobId: string, activity?: AvatarActivity]; next: []; updated: [job: BotRound]; quote: [reference: BotReference];
   source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [];
   branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot];
   locateInput: [id: string]; pinHistory: [node: HTMLElement];
@@ -281,6 +281,13 @@ const displayableRows = computed(() => rows.value.filter(row => {
 const messages = computed(() => displayableRows.value.filter(row => row.kind === 'message'))
 const hasOlder = computed(() => olderAvailable.value ?? page.value?.hasOlder ?? false)
 const final = computed(() => terminal.value ? messages.value.at(-1) : undefined)
+const conclusionVisible = useElementVisibility(useTemplateRef<HTMLElement>('conclusion'))
+const visibility = useDocumentVisibility()
+watch([conclusionVisible, visibility, final, error, () => props.unreadEventId], ([visible, state, message, failure, eventId]) => {
+  if (visible && state === 'visible' && !failure && eventId && message?.updatedEventId === eventId) {
+    emit('read', props.job.id)
+  }
+}, { flush: 'post' })
 // The trace carries wait IDs, not the card data. Reconcile by ID even if two
 // consecutive forms both leave the job in waitingInput, or on stream resume.
 const cardWaits = computed(() => trace.value?.steps.filter(step => step.waitType === 'structuredInput' && step.questionId) ?? [])
@@ -1031,7 +1038,7 @@ const wakeupPromptOpen = shallowRef(false)
           <span v-if="nextTitle" class="truncate">{{ nextTitle }}</span><CornerDownRight />
         </Button>
       </div>
-      <div v-if="display.result" :id="'bot-conclusion-' + job.id" tabindex="-1" class="bot-round-footer">
+      <div v-if="display.result" ref="conclusion" :id="'bot-conclusion-' + job.id" tabindex="-1" class="bot-round-footer">
         <p v-if="display.result.fallback" class="muted">{{ display.result.fallback }}</p>
         <p v-if="writeNotice" class="bot-notice" role="status">{{ writeNotice }}</p>
         <p v-if="resultError" class="bot-notice" role="status">{{ resultError }}</p>

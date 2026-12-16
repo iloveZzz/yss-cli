@@ -5,16 +5,18 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { ChannelMatter } from '@/services/workbench-matters'
 import type { BotCatalog } from '@/services/workbench-bots'
-import { isClosedMatter, matterStatusLabel, matterStatusLabels, nameOf } from '../schemas/channel-matter'
+import { matterName, isClosedMatter, matterStatusLabel, matterStatusLabels, nameOf } from '../schemas/channel-matter'
 
 const props = defineProps<{
-  items: ChannelMatter[]; selected?: string; overview?: boolean; canCreate?: boolean; catalog: BotCatalog
+  items: ChannelMatter[]; query?: string; selected?: string; overview?: boolean; canCreate?: boolean; catalog: BotCatalog
   loading?: boolean; error?: string
 }>()
 const emit = defineEmits<{ choose: [id: string, matterId: string]; create: []; refresh: [] }>()
 const filter = shallowRef('all')
 const filters = Object.entries(matterStatusLabels).filter(([status]) => !['completed', 'terminated'].includes(status))
-const visible = computed(() => props.items.filter(item => !props.overview || !isClosedMatter(item)).filter(item => filter.value === 'all'
+const visible = computed(() => props.items.filter(item => !props.query ||
+  [item.displayTitle, item.goal, item.id].join(' ').toLocaleLowerCase().includes(props.query.trim().toLocaleLowerCase()))
+  .filter(item => !props.overview || !isClosedMatter(item)).filter(item => filter.value === 'all'
   || item.status === filter.value
   || (filter.value === 'summary' && item.receipts.some(row => !['processed', 'aborted'].includes(row.status)))
   || (filter.value === 'authorization' && item.scopes.some(scope => scope.status === 'pending'))))
@@ -28,7 +30,7 @@ function icon(item: ChannelMatter) {
 </script>
 
 <template>
-  <section class="matter-directory min-w-0" :class="overview && 'overview'" :aria-busy="loading" aria-label="协作事项">
+  <section v-if="!query || visible.length" class="matter-directory min-w-0" :class="overview && 'overview'" :aria-busy="loading" aria-label="协作事项">
     <header class="flex items-center gap-2">
       <Layers v-if="overview" :size="15" aria-hidden="true" />
       <h3 class="flex-1 font-semibold">协作事项 · {{ openCount }} 未结</h3>
@@ -47,11 +49,11 @@ function icon(item: ChannelMatter) {
     <p v-if="error" role="alert" class="text-xs text-destructive">{{ error }}</p>
     <p v-else-if="overview && !visible.length" role="status" class="text-muted-foreground">{{ loading ? '正在读取在办事项…' : '当前没有匹配的在办事项' }}</p>
     <button v-for="item in visible" :key="item.id" type="button" :aria-current="selected === item.id ? 'true' : undefined"
-      :title="item.goal" class="matter-entry" @click="emit('choose', item.conversationId, item.id)">
+      :title="[item.displayTitle, item.goal].filter(Boolean).join(' · ')" class="matter-entry" @click="emit('choose', item.conversationId, item.id)">
       <component :is="icon(item)" :size="13" :class="['running','completed'].includes(item.status) ? 'good' : 'wait'" aria-hidden="true" />
       <span class="grid min-w-0 gap-1">
-        <strong class="truncate">{{ item.goal }}</strong>
-        <small class="truncate">{{ matterStatusLabel(item) }} · #{{ item.id.slice(0, 8) }}
+        <strong class="truncate">{{ matterName(item, items) }}</strong>
+        <small class="truncate">{{ matterStatusLabel(item) }}<template v-if="overview"> · #{{ item.id.slice(0, 8) }}</template>
           <template v-if="overview"> · {{ catalog.catalog.channels.find(row => row.id === item.channelId)?.settings.name || '原频道' }}
             · {{ nameOf(item.hostId, catalog.catalog.assistants) }}主持</template>
         </small>
@@ -68,6 +70,9 @@ function icon(item: ChannelMatter) {
 .overview header { padding: 0 0 8px; font-size: 13px; color: var(--foreground); }
 .matter-entry { display: grid; width: 100%; min-width: 0; grid-template-columns: auto minmax(0,1fr); align-items: start;
   text-align: start; padding: 12px 10px; gap: 9px; border-radius: 8px; cursor: pointer; }
+.matter-directory:not(.overview) .matter-entry { padding: 6px 8px; align-items: center; }
+.matter-directory:not(.overview) .matter-entry > span { display: flex; justify-content: space-between; align-items: center; }
+.matter-directory:not(.overview) small { flex-shrink: 0; }
 .matter-entry:hover { background: var(--accent); }
 .matter-entry:focus-visible { outline: 2px solid var(--primary); }
 .matter-entry[aria-current] { color: var(--primary); background: color-mix(in srgb,var(--primary) 12%,transparent); }
