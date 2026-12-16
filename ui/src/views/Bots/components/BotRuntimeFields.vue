@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, shallowRef, useId, watch } from 'vue'
-import { CircleCheck } from '@lucide/vue'
+import { CircleCheck, CircleAlert, PlugZap, RefreshCw, Send, ShieldCheck } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
@@ -12,6 +12,7 @@ import { classifyPiNotReady } from '@/services/workbench-pi'
 import { agentHostLabels, isControlledBotHost, isExecutableAgentHost, type ExecutableAgentHost } from '@/services/workbench-platform'
 import { PiInstallWizardDialog } from '@/features/pi-runtime'
 import BotAgentSelect from './BotAgentSelect.vue'
+import { controlledModelLabel } from './bot-runtime-label'
 import BotModelSelect from './BotModelSelect.vue'
 
 const props = defineProps<{
@@ -20,6 +21,7 @@ const props = defineProps<{
   disabled?: boolean
   lockHost?: boolean
   allowTest?: boolean
+  toolLimitShown?: boolean
   allowPiDefault?: boolean
   inline?: boolean
   availability?: Partial<Record<ExecutableAgentHost, { available: boolean | null }>>
@@ -35,6 +37,12 @@ const controlled = computed(() => isControlledBotHost(runtime.value.host))
 const isOpenCode = computed(() => runtime.value.host === 'opencode')
 const selected = computed(() => models.value.find(m =>
   m.provider === runtime.value.model?.provider && m.id === runtime.value.model?.id))
+const destination = computed(() => {
+  const model = selected.value
+  if (!model) return ''
+  if (model.displayName && !model.displayName.endsWith(' · ' + model.id)) return model.displayName
+  return controlledModelLabel('opencode', model).source
+})
 const quotedDir = computed(() => "'" + configDir.value.replaceAll("'", "'\\''") + "'")
 const staleModel = computed(() => controlled.value && !!runtime.value.model && !loading.value && !selected.value)
 const failure = shallowRef('')
@@ -130,18 +138,22 @@ async function testConnection() {
 </script>
 
 <template>
-  <div class="grid min-w-0" :class="inline ? 'grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-1.5' : 'gap-3'">
-    <div class="grid gap-1">
-      <Label :for="id + '-host'" :class="{ 'sr-only': inline }">{{ hostLabel }}</Label>
-      <BotAgentSelect :id="id + '-host'" :label="hostLabel" :model-value="runtime.host"
-        :availability="availability" :disabled="disabled || lockHost" @update:model-value="selectHost" />
+  <div class="bot-runtime-fields grid min-w-0" :class="inline ? 'gap-1.5' : 'gap-2'">
+    <div class="runtime-selectors" :class="{ 'runtime-inline': inline }">
+      <div class="grid min-w-0 gap-1">
+        <Label :for="id + '-host'" :class="{ 'sr-only': inline }">{{ hostLabel }}</Label>
+        <BotAgentSelect :id="id + '-host'" :label="hostLabel" :model-value="runtime.host"
+          :availability="availability" :disabled="disabled || lockHost" @update:model-value="selectHost" />
+      </div>
+      <div class="grid min-w-0 gap-1">
+        <Label :for="id + '-model'" :class="{ 'sr-only': inline }">{{ modelLabel }}</Label>
+        <BotModelSelect :id="id + '-model'" :model-value="runtime.model" :host="runtime.host" :models="models"
+          :allow-default-model="allowPiDefault && runtime.host === 'pi'"
+          :empty-message="loading ? '正在读取模型…' : failure" :label="modelLabel" :disabled="disabled" @update:model-value="selectModel" />
+      </div>
     </div>
-    <div class="grid gap-1">
-      <Label :for="id + '-model'" :class="{ 'sr-only': inline }">{{ modelLabel }}</Label>
-      <BotModelSelect :id="id + '-model'" :model-value="runtime.model" :host="runtime.host" :models="models"
-        :allow-default-model="allowPiDefault && runtime.host === 'pi'"
-        :empty-message="loading ? '正在读取模型…' : failure" :label="modelLabel" :disabled="disabled" @update:model-value="selectModel" />
-      <div v-if="!inline && controlled && levels.length && !loading" class="flex flex-wrap items-center gap-1">
+    <div v-if="!inline" class="grid min-w-0 gap-1.5 text-[12px] text-muted-foreground empty:hidden">
+      <div v-if="controlled && levels.length && !loading" class="flex flex-wrap items-center gap-1">
         <span class="mr-1 text-xs text-muted-foreground">推理档位</span>
         <Button v-for="level in levels" :key="level" type="button" size="xs"
           :variant="(runtime.thinkingLevel ?? 'default') === level ? 'secondary' : 'outline'"
@@ -150,14 +162,25 @@ async function testConnection() {
           {{ level === 'default' ? '模型默认' : level }}
         </Button>
       </div>
-      <div v-if="!inline && isOpenCode" class="grid min-w-0 gap-1 text-xs text-muted-foreground">
-        <div class="flex flex-wrap items-center gap-2">
-          <span v-if="loading" role="status" class="inline-flex items-center gap-1"><Spinner />正在检测 OpenCode…</span>
-          <span v-else-if="version">OpenCode {{ version }} · 仅限 YSS 受控工具</span>
-          <Button v-if="canRefresh" type="button" variant="outline" size="xs" :disabled="loading || disabled" @click="retry++">重新检测</Button>
+      <div v-if="controlled" class="grid min-w-0 gap-1.5">
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span v-if="loading" role="status" class="inline-flex items-center gap-1"><Spinner />正在检测 {{ agentHostLabels[runtime.host] }}…</span>
+          <span v-else-if="version" class="inline-flex items-center gap-1">
+            <template v-if="!toolLimitShown"><ShieldCheck :size="14" aria-hidden="true" />仅限 YSS 受控工具</template>
+            <template v-else>宿主版本</template>
+            <span class="rounded bg-muted px-1 font-mono" :title="agentHostLabels[runtime.host] + ' 版本'">v{{ version }}</span>
+          </span>
+          <Button v-if="canRefresh" type="button" variant="ghost" size="xs" class="ms-auto" :disabled="loading || (isOpenCode && disabled)" @click="retry++">
+            <RefreshCw aria-hidden="true" />重新检测
+          </Button>
         </div>
         <p v-if="catalogWarning" role="status">{{ catalogWarning }}</p>
-        <p v-if="selected" class="break-all">消息和所选资料将发送至 {{ selected.displayName }}。</p>
+        <div v-if="isOpenCode && selected" class="flex items-start gap-1.5 rounded-md bg-muted/60 px-2 py-1.5 leading-relaxed">
+          <Send :size="13" aria-hidden="true" class="mt-0.5 shrink-0" />
+          <span class="min-w-0 wrap-anywhere" :title="selected.displayName">消息和所选资料发送至 <strong class="font-medium text-foreground">{{ destination }}</strong></span>
+        </div>
+      </div>
+      <template v-if="isOpenCode">
         <p v-if="staleModel || invalidLevel" role="status" class="text-destructive">原服务、授权、模型或档位不可用。已保留选择，请核对配置。</p>
         <details v-if="canRefresh" class="space-y-1.5">
           <summary class="cursor-pointer text-foreground">安装与专用配置</summary>
@@ -173,13 +196,8 @@ async function testConnection() {
             <p>确认模型支持图片后，可添加 "image": true，并按服务限制填写 imageLimits。保存后重新检测。密钥可用性以试连为准。</p>
           </template>
         </details>
-      </div>
-      <div v-if="!inline && isMiniMax" class="grid gap-1 text-xs text-muted-foreground">
-        <div class="flex flex-wrap items-center gap-2">
-          <span v-if="loading" role="status">正在检测 MiniMax Code…</span>
-          <span v-else-if="version">MiniMax Code {{ version }} · YSS 受控工具</span>
-          <Button v-if="canRefresh" size="xs" type="button" variant="outline" :disabled="loading" @click="retry++">重新检测</Button>
-        </div>
+      </template>
+      <template v-if="isMiniMax">
         <details v-if="canRefresh" class="space-y-1.5">
           <summary class="cursor-pointer text-foreground">查看安装和专用配置指引</summary>
           <p>使用 Magpie 时，在 Magpie 中为 MiniMax Code 启用模型，再点击「重新检测」。无需登录 MiniMax 官方账号。</p>
@@ -196,12 +214,12 @@ async function testConnection() {
         </details>
         <p v-if="!loading && models.some(m => m.custom)">第三方模型可直接选择，无需登录 MiniMax 官方账号。</p>
         <p v-if="staleModel" class="text-destructive" role="status">原接收服务、账号或模型不可用，已保留原选择。请核对配置。</p>
-      </div>
-      <p v-if="!inline && needsExplicitModel && !failure && !loading" class="text-xs text-amber-700 dark:text-amber-300" role="status">
+      </template>
+      <p v-if="needsExplicitModel && !failure && !loading" class="text-xs text-amber-700 dark:text-amber-300" role="status">
         请为 {{ agentHostLabels[runtime.host] }} 手动选择一个模型。
       </p>
-      <div v-if="!inline && failure" class="muted space-y-1 text-xs" role="status">
-        <p>{{ failure }}</p>
+      <div v-if="failure" class="space-y-1 wrap-anywhere" role="status">
+        <p class="flex items-start gap-1 text-destructive"><CircleAlert :size="14" aria-hidden="true" class="shrink-0" />{{ failure }}</p>
         <p v-if="failureKind === 'missing_or_incompatible' && !canManagePi">
           请在本机桌面或本机浏览器工作台安装 / 升级 Pi（或待服务恢复后操作）。
         </p>
@@ -233,9 +251,9 @@ async function testConnection() {
     <div v-if="allowTest && !dshReadOnlyView" class="grid min-w-0 gap-1">
       <div class="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" size="sm" :disabled="!canTest" @click="testRequest ? clearTest() : testConnection()">
-          <Spinner v-if="testRequest" aria-hidden="true" />{{ testRequest ? '停止测试' : '测试连接' }}
+          <Spinner v-if="testRequest" aria-hidden="true" /><PlugZap v-else aria-hidden="true" />{{ testRequest ? '停止测试' : '测试连接' }}
         </Button>
-        <span v-if="controlled" class="text-xs text-muted-foreground">仅发送固定测试内容，可能消耗所选服务的额度。</span>
+        <span v-if="controlled" class="min-w-32 flex-1 text-xs text-muted-foreground">仅发送固定测试内容，可能消耗额度。</span>
         <p v-if="testRequest" class="muted">正在测试所选模型…</p>
       </div>
       <p role="status" class="flex items-start gap-1.5 empty:sr-only"
@@ -247,3 +265,30 @@ async function testConnection() {
     <PiInstallWizardDialog v-model:open="wizardOpen" @completed="retry++" />
   </div>
 </template>
+
+<style scoped>
+.bot-runtime-fields {
+  container: runtime-fields / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+}
+.runtime-selectors {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.runtime-inline {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 6px;
+}
+@container runtime-fields (min-width: 410px) {
+  .runtime-selectors:not(.runtime-inline) {
+    grid-template-columns: minmax(145px, 1fr) minmax(0, 2fr);
+    gap: 12px;
+  }
+}
+@media (width < 720px), (pointer: coarse) {
+  .runtime-selectors:not(.runtime-inline) :deep([data-slot="select-trigger"]),
+  .bot-runtime-fields summary { min-height: 44px; }
+  .bot-runtime-fields summary { align-content: center; }
+}
+</style>

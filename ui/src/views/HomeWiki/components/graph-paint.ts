@@ -53,9 +53,17 @@ export function paint(
   selectedId: string,
   progress: number,
 ) {
+  const css = getComputedStyle(canvas)
+  const tinted = document.documentElement.hasAttribute('data-tinted')
+  const palette = new Map<string, string>()
+  function tone(role: string, original: string) {
+    if (!tinted) return original
+    if (!palette.has(role)) palette.set(role, css.getPropertyValue('--ap-' + role).trim())
+    return palette.get(role) || original
+  }
   const w = canvas.clientWidth,
     h = canvas.clientHeight,
-    dpr = Math.min(devicePixelRatio, 2)
+    dpr = Math.min(devicePixelRatio * (Number(css.getPropertyValue('--ap-scale')) || 1), 3)
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
     canvas.width = Math.round(w * dpr)
     canvas.height = Math.round(h * dpr)
@@ -111,7 +119,7 @@ export function paint(
     const arrow = !e.tree && (strong || tree || opt.arrows === '始终')
     const step = strong === 3 ? e.records.find((r) => path.has(r.id)) : undefined
     const reverse = arrow && !step && e.records.find((r) => r.a === e.b)
-    c.strokeStyle = c.fillStyle = strong ? '#2563eb' : '#526889'
+    c.strokeStyle = c.fillStyle = strong ? tone('link', '#2563eb') : tone('dim', '#526889')
     c.lineWidth =
       strong === 3
         ? edge && e.records.some((r) => r.id === edge)
@@ -165,7 +173,7 @@ export function paint(
           c.save()
           c.beginPath()
           c.arc(from.x + (ex - from.x) * t, from.y + (ey - from.y) * t, 4.5, 0, Math.PI * 2)
-          c.fillStyle = '#1357ea'
+          c.fillStyle = tone('link', '#1357ea')
           c.strokeStyle = 'white'
           c.lineWidth = 2
           c.fill()
@@ -226,7 +234,7 @@ export function paint(
                   : 1
       if (priority >= 4 || n.id === selectedId) {
         c.save()
-        c.fillStyle = '#3175ef'
+        c.fillStyle = tone('link', '#3175ef')
         c.globalAlpha = 0.13 * fx.highlight
         c.beginPath()
         c.arc(x, y, r + 8, 0, Math.PI * 2)
@@ -234,7 +242,7 @@ export function paint(
         if (n.id === selectedId && fx.ring < 1) {
           c.globalAlpha = 0.65 * (1 - fx.ring)
           c.lineWidth = 2
-          c.strokeStyle = '#3073ff'
+          c.strokeStyle = tone('link', '#3073ff')
           c.beginPath()
           c.arc(x, y, r + 4 + 24 * fx.ring, 0, Math.PI * 2)
           c.stroke()
@@ -245,7 +253,7 @@ export function paint(
       c.beginPath()
       c.arc(x, y, r, 0, Math.PI * 2)
       c.strokeStyle = c.fillStyle =
-        priority >= 4 ? '#2563eb' : priority === 3 ? '#3b82f6' : isolated.has(n.id) ? '#94a3b8' : colors[n.kind]
+        priority >= 4 ? tone('link', '#2563eb') : priority === 3 ? tone('link', '#3b82f6') : isolated.has(n.id) ? '#94a3b8' : colors[n.kind]
       if (n.kind !== 'binding') c.fill()
       if (priority >= 4 || pins.has(n.id) || n.kind === 'binding' || isolated.has(n.id)) {
         c.lineWidth = 1.6
@@ -272,7 +280,7 @@ export function paint(
   for (const { p, n, priority } of labels) {
     const { x, y, r } = p
     const size = priority === 5 ? 14 : priority > 1 ? 13 : 12
-    c.font = (priority > 1 ? '550 ' : '400 ') + size + 'px system-ui'
+    c.font = (priority > 1 ? '550 ' : '400 ') + size + 'px ' + css.fontFamily
     const limit = Math.min(w - 20, s > 1.5 ? 300 : 180)
     let text = n.title
     if (c.measureText(text).width > limit) {
@@ -305,10 +313,10 @@ export function paint(
       occupied.add(box, box)
       c.globalAlpha =
         (priority < 3 ? 1 - 0.68 * fx.dim : 1) * (progress < 1 && priority < 4 ? 0.42 + 0.58 * progress : 1)
-      c.strokeStyle = '#ffffffed'
+      c.strokeStyle = tone('bg', '#ffffffed')
       c.lineWidth = 4
       c.strokeText(text, u, v)
-      c.fillStyle = priority >= 3 ? '#1d4ed8' : '#293954'
+      c.fillStyle = priority >= 3 ? tone('link', '#1d4ed8') : tone('ink', '#293954')
       c.fillText(text, u, v)
       hits.add(box, { x: u, y: v, r: 0, labelWidth: width / 2, id: n.id, edge: false })
       break

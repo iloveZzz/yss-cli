@@ -8,7 +8,7 @@ import { activeMemory } from '../schemas/memory'
 import { dshWorkbenchView } from '@/services/workbench'
 import { botPermissionLabels, botProfiles, botRoleSkillText, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
 import { guiControlLevelShortLabels } from '@/services/workbench-cua'
-import { botRuntimeLabel } from './bot-runtime-label'
+import { botRuntimeLabel, compactModelLabel } from './bot-runtime-label'
 import AssistantDelegationPanel from './AssistantDelegationPanel.vue'
 import AssistantGuiControlPanel from './AssistantGuiControlPanel.vue'
 import SkillCompositionPanel from './SkillCompositionPanel.vue'
@@ -52,28 +52,29 @@ const titles: Record<Exclude<AssistantSettingSection, ''>, string> = {
   effectiveContext: '生效上下文与边界',
 }
 const basicSummary = computed(() => botRuntimeLabel(props.bot.settings.runtime))
+const pendingSkills = computed(() => props.configuration?.skills.filter(skill => skill.assigned && !skill.available).length ?? 0)
 const groups = computed(() => {
   const options = props.configuration?.options
   const unknown = props.configurationError ? '读取失败' : '核对中'
   const savedMem = options ? options.memories.filter(activeMemory).length : 0
   const pendingMem = options ? options.memories.filter(row => row.state === 'candidate' && !row.archived).length : 0
   const memorySummary = options
-    ? ((options.memoryEnabled ? '' : '已暂停 · ') + `已保存 ${savedMem} 条` + (pendingMem ? ` · ${pendingMem} 条待确认` : ''))
+    ? (options.memoryEnabled ? '' : '已暂停 · ') + `已保存 ${savedMem} 条`
     : unknown
-  const skillSummary = props.configuration
-    ? `已分配 ${props.configuration.skills.length} 个`
-    : unknown
+  const role = props.configuration?.roleSkill
+  const skillSummary = role ? { ready: '本职已启用', missing: '缺少本职技能', disabled: '本职已关闭', review: '本职需核对' }[role.state]
+    : props.configuration ? `已分配 ${props.configuration.skills.length} 项` : unknown
   return [
     { title: '知识', rows: [
       { key: 'instruction', icon: FileText, summary: saved.value ? '已配置' : '未配置' },
-      { key: 'memory', icon: BookMarked, summary: memorySummary },
-      { key: 'skills', icon: Puzzle, summary: botRoleSkillText(props.configuration?.roleSkill) || skillSummary }
+      { key: 'memory', icon: BookMarked, summary: memorySummary, notice: pendingMem ? pendingMem + ' 待确认' : '' },
+      { key: 'skills', icon: Puzzle, summary: skillSummary, notice: pendingSkills.value ? pendingSkills.value + ' 待核对' : '' }
     ] },
     { title: '规则', rows: [
       { key: 'projectBinding', icon: Folder, summary: options ? (options.projectBinding?.projectId
         ? (props.projects.find(project => project.id === options.projectBinding?.projectId)?.name ?? '已绑定项目不可用') +
           (options.projectBinding.enabled ? '' : ' · 已关闭继承')
-        : '未设置默认项目') : unknown },
+        : '未绑定') : unknown },
       { key: 'permission', icon: Shield, summary: options ? (botPermissionLabels[options.permission] + (options.defaultSandbox ? ' · 默认安全沙箱' : '')) : unknown },
       { key: 'folders', icon: Folder, summary: options ? (Object.keys(options.folders).length ? '已设置目录范围' : '本工程及关联工程') : unknown },
       {
@@ -99,8 +100,8 @@ const groups = computed(() => {
       },
     ] },
     { title: '透明与历史', rows: [
-      { key: 'effectiveContext', icon: Eye, summary: '提示词预算与边界清单' },
-      { key: 'history', icon: History, summary: `修订 ${props.bot.version} · 快照回滚` },
+      { key: 'effectiveContext', icon: Eye, summary: '预算与边界' },
+      { key: 'history', icon: History, summary: `修订 ${props.bot.version}` },
     ] },
   ] as const
 })
@@ -130,14 +131,19 @@ function save() {
 <template>
   <div v-if="!section" ref="overview" class="bot-assistant-options">
     <Button type="button" variant="ghost" class="bot-setting-entry" data-setting="basic" @click="open('basic')">
-      <span class="bot-setting-icon"><SlidersHorizontal /></span>基础与模型<span class="muted ms-auto" :title="basicSummary">{{ basicSummary }}</span><ChevronRight />
+      <span class="bot-setting-icon"><SlidersHorizontal /></span>基础与模型
+      <span class="muted ms-auto" :title="basicSummary" :aria-label="basicSummary">{{ compactModelLabel(bot.settings.runtime) }}</span>
+      <ChevronRight />
     </Button>
     <template v-for="group in groups" :key="group.title">
       <h3>{{ group.title }}</h3>
       <div class="bot-setting-group">
         <Button v-for="item in group.rows" :key="item.key" type="button" variant="ghost" class="bot-setting-entry"
           :data-setting="item.key" @click="open(item.key)">
-          <span class="bot-setting-icon"><component :is="item.icon" /></span>{{ titles[item.key] }}<span class="muted ms-auto" :title="item.summary">{{ item.summary }}</span><ChevronRight />
+          <span class="bot-setting-icon"><component :is="item.icon" /></span>{{ titles[item.key] }}
+          <span class="muted ms-auto" :title="item.key === 'skills' ? botRoleSkillText(configuration?.roleSkill) || item.summary : item.summary">{{ item.summary }}</span>
+          <span v-if="'notice' in item && item.notice" class="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-xs text-amber-800 dark:text-amber-300">{{ item.notice }}</span>
+          <ChevronRight />
         </Button>
       </div>
     </template>

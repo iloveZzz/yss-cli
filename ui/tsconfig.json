@@ -26,6 +26,7 @@
         "../workbench-node/src/protocol/*"
       ]
     },
+    "allowImportingTsExtensions": true,
     "noEmit": true
   },
   "include": [

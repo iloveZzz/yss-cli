@@ -24,6 +24,7 @@ const errorKinds = new Set(['error', 'failed', 'progressError', 'unsupportedRequ
 type Event = ReturnType<WorkbenchStore['jobEvents']>['items'][number]
 type Activity = {
   id: number, updatedEventId: number, createdAt: unknown, kind: string, text: string, status: string,
+  toolBreaks?: number[],
   exitCode: number | null, output?: string, textTruncated?: boolean, itemId?: string, operation?: string, toolSource?: string,
   projectId?: string, path?: string, error?: string, errorCode?: string,
   hint?: string, displayPath?: string, durationMs?: number, question?: ModelRow, citations?: unknown[],
@@ -56,7 +57,7 @@ export function readJob(store: WorkbenchStore, id: string, allowDelivery = false
   return recordedJob(record)
 }
 
-function appendActivity(rows: Map<string, Activity>, event: Event) {
+function appendActivity(rows: Map<string, Activity>, event: Event, lastTool: number) {
   const raw = object(event.payload)
   const payload = !raw.item && !raw.itemId && raw.params ? { ...raw, ...object(raw.params) } : raw
   const item = object(payload.item)
@@ -76,6 +77,7 @@ function appendActivity(rows: Map<string, Activity>, event: Event) {
     if (itemId) row.itemId = itemId
     rows.set(key, row)
   }
+  const previousEventId = row.updatedEventId
   row.updatedEventId = event.id
   const fields = { ...payload, ...item }
   row.status = text(fields.status, name === 'item/completed' ? 'completed' : '', row.status)
@@ -88,6 +90,14 @@ function appendActivity(rows: Map<string, Activity>, event: Event) {
   } else {
     const next = delta ? row.text + delta : text(body, row.text, Object.hasOwn(statusLabels, name) ? statusLabels[name] : '', name)
     if (kind === 'message') {
+      // ACP hosts reuse one message across tool calls. Keep UTF-16 offsets for
+      // presentation only, including when the tool and delta span event pages.
+      if (!delta && lastTool && !next.startsWith(row.text)) {
+        delete row.toolBreaks
+      } else if (previousEventId < lastTool && row.text && row.text.length < cap && next.length > row.text.length) {
+        const breaks = row.toolBreaks ??= []
+        breaks.push(row.text.length)
+      }
       if (next.length > cap) row.textTruncated = true
       else if (body && !delta) delete row.textTruncated
     }
@@ -121,13 +131,15 @@ async function activityIndex(store: WorkbenchStore, id: string, signal: AbortSig
   const job = readJob(store, id, allowDelivery)
   const rows = new Map<string, Activity>()
   let cursor = 0
+  let lastTool = 0
   let prompt: string | undefined
   const pending = new Map<string, Event>()
   while (true) {
     signal.throwIfAborted()
     const page = store.jobEvents(id, cursor)
     for (const event of page.items) {
-      appendActivity(rows, event)
+      if (job.bot && event.kind === 'piTool') lastTool = event.id
+      appendActivity(rows, event, lastTool)
       const payload = object(event.payload)
       const requestId = text(payload.requestId)
       if (event.kind === 'inputRequested' && requestId) pending.set(requestId, event)

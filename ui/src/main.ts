@@ -3,6 +3,8 @@ import { createPinia } from 'pinia'
 import { PiniaColada, useQueryCache } from '@pinia/colada'
 import './styles/main.css'
 import './styles/glass.css'
+import './styles/appearance.css'
+import { initializeAppearance } from './features/appearance'
 import { vScrollEdges } from './directives/scrollEdges'
 import { registerDesktopSpecNavigation } from '@/services/desktop-spec-navigation'
 import { registerDesktopFlush, restoreDesktopDrafts } from '@/services/desktop-storage'
@@ -12,9 +14,10 @@ import { connectWorkbenchView, restorePendingRequests } from '@/services/workben
 async function start() {
   try {
     const destination = await connectWorkbenchView()
+    const appearance = initializeAppearance()
     const [{ default: App }, { router }] = await Promise.all([import('./App.vue'), import('./router')])
     if (destination) await router.replace(destination)
-    await restoreDesktopDrafts()
+    await Promise.all([restoreDesktopDrafts(), appearance])
     restorePendingRequests()
     registerDesktopFlush()
     registerDesktopSpecNavigation(router)

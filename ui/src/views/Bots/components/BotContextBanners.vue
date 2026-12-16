@@ -71,13 +71,13 @@ const draftingHandoff = computed(() => Boolean(props.handoffBusy) || props.view.
 </script>
 
 <template>
-  <div v-if="limitedKey" class="mx-4 mt-1 flex flex-wrap items-center gap-2 text-xs">
+  <div v-if="limitedKey" class="mx-4 mt-1 flex flex-wrap items-center gap-2 text-[12px]">
     <Button variant="outline" size="sm" class="h-6 text-xs" :aria-expanded="showLimits" @click="showLimits ? acknowledgeLimits() : showLimits = true">
       <ShieldAlert :size="13" /> {{ runtime && agentHostLabels[runtime.host] }} · 上下文恢复范围
     </Button>
     <template v-if="showLimits">
-      <p role="status" class="min-w-40 flex-1">{{ runtime?.host === 'opencode' ? '每轮仅从工作台获准的记录恢复上下文，历史原图不会重发。' : '宿主可能自行整理历史，工作台无法核实完整范围。' }}文件权限见本轮消息头。执行前会核对原决定，缺失时先补问。交接可用事实预填。</p>
-      <Button size="sm" variant="ghost" @click="acknowledgeLimits">知道了</Button>
+      <p role="status" class="min-w-40 flex-1 text-muted-foreground max-sm:order-last max-sm:basis-full">{{ runtime?.host === 'opencode' ? '每轮仅从工作台获准的记录恢复上下文，历史原图不会重发。' : '宿主可能自行整理历史，工作台无法核实完整范围。' }}文件权限见本轮消息头。执行前会核对原决定，缺失时先补问。交接可用事实预填。</p>
+      <Button size="sm" variant="ghost" class="ms-auto" @click="acknowledgeLimits">知道了</Button>
     </template>
   </div>
   <!-- FR-02.3 Category B Invalidation Banner -->
@@ -208,6 +208,6 @@ const draftingHandoff = computed(() => Boolean(props.handoffBusy) || props.view.
     class="mx-4 mt-2 rounded-md border border-primary/35 bg-primary/5 px-3 py-2 text-xs text-foreground"
     role="status"
   >
-    尚未填写角色指令——直接发第一个真实任务，我先只读完成一小块工作，再为你整理可一键保存的角色指令提案。
+    尚未设置角色指令。首个任务会先以只读方式试做，再生成可保存的指令建议。
   </div>
 </template>

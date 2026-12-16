@@ -2,6 +2,7 @@ import type { Express } from 'express'
 import { z } from 'zod'
 import { digest, opaqueId, proveSession, WorkbenchError } from '../../../protocol.js'
 import { isDefaultWorkbenchDataDir } from '../../../kernel/instance-registry.js'
+import { registerAppearanceRoutes } from './appearance.js'
 import { wireObject } from '../../../protocol/wire.js'
 import { validDshSessionId } from '../../../contexts/spec-governance/index.js'
 import type { SystemRoutesContext } from '../context.js'
@@ -42,6 +43,7 @@ export function registerPublicChallengeRoute(app: Express, ctx: SystemRoutesCont
 }
 
 export function registerViewRoutes(app: Express, ctx: SystemRoutesContext): void {
+  registerAppearanceRoutes(app, ctx)
 
   app.post('/api/dsh-view/grant', (request, response) => {
     const body = dshGrantSchema.parse(request.body)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { layoutZoom } from '@/lib/layout-geometry'
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import {
   Network,
@@ -325,10 +326,11 @@ function esc() {
 }
 function context(id: string, x: number, y: number) {
   const b = root.value!.getBoundingClientRect()
+  const zoom = layoutZoom(root.value!)
   menu.value = {
     id,
-    x: Math.max(0, Math.min(x - b.left, b.width - 175)),
-    y: Math.max(0, Math.min(y - b.top, b.height - 210)),
+    x: Math.max(0, Math.min((x - b.left) / zoom, b.width / zoom - 175)),
+    y: Math.max(0, Math.min((y - b.top) / zoom, b.height / zoom - 210)),
   }
   popup.value = 'menu'
 }
@@ -341,7 +343,7 @@ function resize(e: PointerEvent) {
   const el = e.currentTarget as HTMLElement
   el.setPointerCapture(e.pointerId)
   const width = settings.value.width
-  el.onpointermove = (m) => (settings.value.width = Math.max(260, Math.min(420, width + e.clientX - m.clientX)))
+  el.onpointermove = (m) => (settings.value.width = Math.max(260, Math.min(420, width + (e.clientX - m.clientX) / layoutZoom(el))))
   el.onlostpointercapture = () => (el.onpointermove = null)
 }
 watch(graph, (g) => {

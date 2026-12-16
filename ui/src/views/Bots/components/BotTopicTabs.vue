@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { reduced } from '@/features/appearance'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { Archive, ChevronDown, GitBranch, PencilLine, Pin, PinOff, Plus, RotateCcw, Search, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -97,7 +98,7 @@ watch(() => props.currentId, async (id) => {
   if (!id) return
   await nextTick()
   const el = trackRef.value?.querySelector<HTMLElement>(`[data-topic-id="${id}"]`)
-  el?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' })
+  el?.scrollIntoView({ behavior: reduced.value ? 'instant' : 'smooth', inline: 'nearest', block: 'nearest' })
 })
 
 watch(managerOpen, (open) => {

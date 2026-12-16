@@ -91,6 +91,17 @@ export class BotHomeService {
     return match ? [match] : maps
   }
 
+  async verifyOwnHomeId(map: WorkspaceMap, access: ScopeAccess, projectId: string, root: string) {
+    if (map.localOnly || map.root !== root) return
+    const members = map.members.filter(member => !member.extra && member.choices.some(choice =>
+      choice.root === root && choice.projectId === projectId && choice.active && !choice.denied &&
+      choice.disposition === 'registered'))
+    if (members.length !== 1) return
+    await access(projectId, 'read')
+    await this.specGovernance.verifyBotHomeMember(map, members[0]!, root)
+    return map.id
+  }
+
   private restoreId(map: BotHomeMap, member: BotHomeMember, choice: Choice) {
     return sha256(JSON.stringify([map.id, member.fingerprint, choice.root, choice.projectId, choice.updatedAt]))
   }

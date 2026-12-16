@@ -1,3 +1,4 @@
+import { preferredMotion as reducedMotion } from '@/features/appearance'
 import {
   onScopeDispose,
   shallowRef,
@@ -5,7 +6,7 @@ import {
   type MaybeRefOrGetter,
   type ShallowRef,
 } from 'vue'
-import { useEventListener, usePreferredReducedMotion, useResizeObserver } from '@vueuse/core'
+import { useEventListener, useResizeObserver } from '@vueuse/core'
 
 export interface UseSmoothAutoScrollOptions {
   /** Distance (px) from bottom within which scrolling re-arms bottom follow (default 8). */
@@ -58,12 +59,11 @@ export function useSmoothAutoScroll(
   const jumpThreshold = options.jumpPillThresholdPx ?? 48
   const showDebounceMs = options.showJumpDebounceMs ?? 150
 
-  const reducedMotion = usePreferredReducedMotion()
   const following = shallowRef(true)
   const showJumpToLatest = shallowRef(false)
   const unseenUpdates = shallowRef(0)
 
-  type Anchor = { node: HTMLElement; top: number }
+  type Anchor = { node: HTMLElement; top: number; relative?: boolean }
   let anchor: Anchor | undefined
   let fallback: Anchor | undefined
   function releaseAnchor() {
@@ -151,6 +151,22 @@ export function useSmoothAutoScroll(
     fallback = card && card !== node ? { node: card, top: card.getBoundingClientRect().top } : undefined
     showJumpToLatest.value = true
   }
+
+  // Capture the visible paragraph before changing fonts or zoom. Browser anchoring
+  // can be disabled by virtualised lists and by the streaming follow behaviour.
+  useEventListener(window, 'yss:before-reflow', () => {
+    const el = getViewport()
+    if (!el || !el.clientHeight || following.value || anchor) return
+    const rect = el.getBoundingClientRect()
+    const x = rect.left + rect.width / 2
+    for (const dy of [16, 40, 72]) {
+      const node = document.elementFromPoint(x, rect.top + dy)?.closest<HTMLElement>('p, li, pre, tr, h2, h3, article')
+      if (!node || !el.contains(node)) continue
+      anchor = { node, top: node.getBoundingClientRect().top - rect.top, relative: true }
+      node.setAttribute('data-scroll-anchor', '')
+      break
+    }
+  })
 
   const pinInteraction = (event: Event) => {
     if (!options.interactionSelector || !(event.target instanceof Element)) return
@@ -268,7 +284,7 @@ export function useSmoothAutoScroll(
     if (!el) return
     const rect = el.getBoundingClientRect()
     // Clicking the scrollbar track immediately hands scroll control to the user.
-    if (event.clientX > rect.left + el.clientWidth) {
+    if (event.clientX > rect.left + el.clientWidth * (rect.width / el.offsetWidth)) {
       releaseAnchor()
       detach(el)
     }
@@ -345,9 +361,11 @@ export function useSmoothAutoScroll(
         unseenUpdates.value += 1
       }
       previousScrollHeight = el.scrollHeight
-      const delta = anchor.node.getBoundingClientRect().top - anchor.top
+      const box = el.getBoundingClientRect()
+      if (!box.height || !el.offsetHeight) return
+      const delta = anchor.node.getBoundingClientRect().top - anchor.top - (anchor.relative ? box.top : 0)
       if (Math.abs(delta) > 0.5) {
-        writeProgrammaticScrollTop(el, el.scrollTop + delta)
+        writeProgrammaticScrollTop(el, el.scrollTop + delta * el.offsetHeight / box.height)
         options.onScrollSettled?.({ atBottom: false, scrollTop: el.scrollTop })
       }
       return

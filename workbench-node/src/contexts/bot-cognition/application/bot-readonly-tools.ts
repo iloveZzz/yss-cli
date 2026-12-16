@@ -428,21 +428,35 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     if (input.target === 'home') {
       // FR-04.2.2: Unique active product Home OWN `wiki/` ONLY (NEVER traverse sibling repos!)
       const projRootKey = wikiPathKey(targetRoot)
-      const allRecorded = config.specGovernance?.recordedHomes() ?? []
-      const matchingHomes: Array<{ id: string, root: string }> = []
-      for (const h of allRecorded) {
-        const listed = (await config.specGovernance!.listHomes(h.id)).homes[0]
-        if (!listed || listed.stale) continue
-        const matchesProject = listed.projectIds.includes(projectId) || wikiPathKey(listed.root) === projRootKey
-        if (matchesProject) matchingHomes.push({ id: listed.id, root: listed.root })
-      }
-      if (matchingHomes.length === 0) {
-        return deny('当前工程未关联有效的活跃产品 Home，无法读取产品 Home Wiki。', 'not_found')
-      }
+      const homes = (await config.specGovernance?.listHomes())?.homes ?? []
+      const matchesProject = (home: typeof homes[number]) =>
+        home.projectIds.includes(projectId) || wikiPathKey(home.root) === projRootKey
+      // listHomes excludes unresolved member bindings from projectIds. Keep them
+      // visible for review without treating them as permission to read.
+      const matchingHomes = homes.filter(home => matchesProject(home) ||
+        home.bindings.some(binding => binding.projectId === projectId && binding.rootPath === targetRoot))
       if (matchingHomes.length > 1) {
-        return deny('当前工程关联多个产品 Home 或处于待核对状态，按安全边界拒绝读取产品 Home Wiki（403）。')
+        return deny('当前工程关联多个产品 Home，请在「产品工程 → 产品 Home」核对绑定后再读取 Wiki（403）。')
       }
-      const uniqueHome = matchingHomes[0]!
+      const imported = matchingHomes[0]
+      if (imported && (imported.stale || !matchesProject(imported))) {
+        return deny('产品 Home 地图或本机绑定待核对，请在「产品工程 → 产品 Home」重新读取地图并核对绑定（403）。')
+      }
+      // Discovery and import have separate IDs. Only alias a verified same-root map;
+      // a missing or invalid cross-project binding must never widen the read scope.
+      let uniqueHome: { id: string, root: string } | undefined = imported
+      if (!uniqueHome && config.specGovernance && config.verifyOwnHomeId &&
+          config.scope.kind === 'solo' && !config.teamMode && !config.delegatedBy) {
+        try {
+          const id = await config.verifyOwnHomeId(projectId, targetRoot)
+          if (id) uniqueHome = { id, root: targetRoot }
+        } catch {
+          return deny('无法核验本轮 Home 的工程身份或读取权限，请重新核对运行范围（403）。')
+        }
+      }
+      if (!uniqueHome) {
+        return deny('当前工程未关联可读取的产品 Home。请在「产品工程 → 产品 Home」导入地图并核对绑定。读取当前工程 Wiki 请使用 target=project。', 'not_found')
+      }
       const projects = config.store.rows('projects')
       const homeKey = wikiPathKey(uniqueHome.root)
       const homeProjectRow = projects.find(p => wikiPathKey(String(p.rootPath ?? '')) === homeKey)

@@ -1,3 +1,4 @@
+import { workbenchStyles } from './workbench-styles.ts'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig, searchForWorkspaceRoot, type ProxyOptions } from 'vite'
 import vue from '@vitejs/plugin-vue'
@@ -60,6 +61,7 @@ const devBackendOrigin = resolveDevBackendOrigin()
 
 export default defineConfig({
   plugins: [vue(), tailwindcss()],
+  css: { postcss: workbenchStyles },
   resolve: {
     // Let each package resolve its own Zod major. @a2ui/web_core inspects Zod 3 schemas at runtime.
     alias: {

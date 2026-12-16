@@ -100,6 +100,7 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
   // Live rows are wrapped in `shallowReactive` so text deltas mutate only that row's text.
   const displayed = new Map<number, { source: JobActivity; row: JobActivity }>()
   const pendingText = new Map<number, JobActivity>()
+  let lastTool = 0
 
   let structureChanged = false
   let frameId: number | undefined
@@ -128,6 +129,7 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
           structureChanged = true
         }
         view.row.text = source.text
+        view.row.toolBreaks = source.toolBreaks
         view.row.updatedEventId = source.updatedEventId
         view.source = source
       }
@@ -176,6 +178,7 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
   }
 
   function remember(incoming: JobActivity, textOnly = false): number {
+    if (incoming.kind === 'tool') lastTool = Math.max(lastTool, incoming.updatedEventId)
     const key = incoming.itemId ? activityKey(incoming.kind, incoming.itemId) : undefined
     const knownId = key ? keyMap.get(key) : undefined
     const id = Math.min(knownId ?? incoming.id, incoming.id)
@@ -201,13 +204,15 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
         toolSource: incoming.toolSource ?? previous.toolSource,
         commandDiagnostics: incoming.commandDiagnostics ?? previous.commandDiagnostics,
       }
-    } else if (previous && previous.updatedEventId === incoming.updatedEventId && previous.text === incoming.text && previous.status === incoming.status) {
+    } else if (previous && previous.updatedEventId === incoming.updatedEventId && previous.text === incoming.text &&
+      previous.status === incoming.status && previous.toolBreaks?.length === incoming.toolBreaks?.length) {
       merged = previous
     } else {
       merged = previous
         ? {
             ...previous,
             ...incoming,
+            toolBreaks: incoming.toolBreaks,
             // Preserve live duration/createdAt if snapshot omits it
             createdAt: incoming.createdAt || previous.createdAt,
             durationMs: incoming.durationMs ?? previous.durationMs,
@@ -250,6 +255,7 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
     displayed.clear()
     pendingText.clear()
     structureChanged = false
+    lastTool = 0
     page.value = undefined
     rows.value = []
     trace.value = undefined
@@ -395,6 +401,14 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
           const lookup = (key: string) => rowMap.get(keyMap.get(key) ?? -1)
           const folded = conversationEvent(event, lookup)
           if (folded) {
+            if (folded.kind === 'message' && folded.itemId && lastTool) {
+              const prior = lookup(activityKey('message', folded.itemId))
+              if (prior && !isTextDeltaEvent(event) && !folded.text.startsWith(prior.text)) {
+                delete folded.toolBreaks
+              } else if (prior?.text && prior.updatedEventId < lastTool && folded.text.length > prior.text.length) {
+                folded.toolBreaks = [...(prior.toolBreaks ?? []), prior.text.length]
+              }
+            }
             remember(folded, isTextDeltaEvent(event))
             schedulePublish()
           }

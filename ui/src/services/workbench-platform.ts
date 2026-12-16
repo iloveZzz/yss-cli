@@ -372,6 +372,8 @@ export interface JobActivity {
   createdAt: string
   kind: 'message' | 'user' | 'info' | 'command' | 'files' | 'tool' | 'question' | 'status' | 'error' | 'reasoning' | 'progress'
   text: string
+  /** UTF-16 offsets where the same message resumed after tool activity. */
+  toolBreaks?: number[]
   status: string
   citations?: AssistantCitation[]
   exitCode: number | null

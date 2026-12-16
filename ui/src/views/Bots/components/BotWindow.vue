@@ -1,4 +1,5 @@
 <script setup lang="ts" generic="T">
+import { layoutRect } from '@/lib/layout-geometry'
 import { computed, inject, onMounted, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { botHistoryKey } from '../hooks/botHistory'
 
@@ -68,7 +69,7 @@ function at(y: number) {
 function topFor(id: string) {
   const index = layout.value.indices.get(id)
   if (index === undefined || !root.value) return undefined
-  return root.value.getBoundingClientRect().top + layout.value.offsets[index]!
+  return layoutRect(root.value).top + layout.value.offsets[index]!
 }
 defineExpose({ topFor })
 
@@ -103,14 +104,14 @@ const slices = computed(() => {
 function update() {
   frame = undefined
   if (!viewport || !root.value) return
-  const rect = root.value.getBoundingClientRect()
+  const rect = layoutRect(root.value)
   if (dirty) {
     dirty = false
     revision.value++
   }
   width.value = Math.max(1, Math.round(rect.width))
   const h = viewport.clientHeight
-  const y = viewport.getBoundingClientRect().top - rect.top
+  const y = layoutRect(viewport).top - rect.top
   const from = y - h * 1.5
   const to = y + h * 2.5
   const keep = new Set<string>()

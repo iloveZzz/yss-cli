@@ -1,6 +1,6 @@
 <script setup lang="ts">
+import { preferredMotion as reducedMotion } from '@/features/appearance'
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
-import { usePreferredReducedMotion } from '@vueuse/core'
 import { ArrowUp } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 
@@ -19,7 +19,6 @@ const props = withDefaults(defineProps<{
   local: false,
 })
 
-const reducedMotion = usePreferredReducedMotion()
 const visible = shallowRef(false)
 let rafId = 0
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { layoutWidth, reduced as prefersReducedMotion } from '@/features/appearance'
 import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { useIntervalFn, useMediaQuery, useRafFn } from '@vueuse/core'
+import { useIntervalFn, useRafFn } from '@vueuse/core'
 import {
   Activity,
   AlertTriangle,
@@ -82,8 +83,7 @@ const headingRef = useTemplateRef<HTMLElement>('headingRef')
 const listScrollRef = useTemplateRef<HTMLElement>('listScrollRef')
 const bodySplitRef = useTemplateRef<HTMLElement>('bodySplitRef')
 
-const isNarrow = useMediaQuery('(max-width: 899px)')
-const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+const isNarrow = computed(() => layoutWidth.value < 900)
 
 // Layout & overlay state
 const fullscreen = shallowRef(false)

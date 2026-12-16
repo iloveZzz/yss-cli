@@ -26,6 +26,14 @@ const aliases = new Map<string, CodeLanguage>([
   ['shell', 'bash'], ['ts', 'typescript'], ['yml', 'yaml'], ['zsh', 'bash']
 ])
 const theme = 'github-light'
+// Keep the original syntax spans and selections when switching palettes.
+const syntaxRoles: Record<string, string> = {
+  '#d73a49': 'keyword', '#005cc5': 'link', '#032f62': 'good', '#22863a': 'good',
+  '#6f42c1': 'purple', '#e36209': 'wait', '#6a737d': 'dim', '#b31d28': 'bad',
+}
+function syntaxColor(color?: string) {
+  return color ? `var(--legacy-${syntaxRoles[color.toLowerCase()] ?? 'ink'}, ${color})` : undefined
+}
 let highlighter: Promise<HighlighterCore> | undefined
 const loadedGrammars = new Map<CodeLanguage, Promise<HighlighterCore>>()
 
@@ -220,7 +228,7 @@ watch(
     <pre v-show="sourceVisible" :id="sourceId" ref="source"
       class="code-viewport" role="region" aria-label="源码" tabindex="0"
     ><code v-if="highlighted"><template v-for="(line, index) in highlighted" :key="index">{{ index > 0 ? '\n' : '' }}<span
-      v-for="token in line" :key="token.offset" :style="{ color: token.color }"
+      v-for="token in line" :key="token.offset" :style="{ color: syntaxColor(token.color) }"
     >{{ token.content }}</span></template></code><code v-else>{{ code }}</code></pre>
   </div>
 </template>

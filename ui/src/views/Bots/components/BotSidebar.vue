@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
-import { Bot, ChevronDown, Folder, FolderOpen, FolderPlus, Hash, SlidersHorizontal, Pin, CircleAlert, Plus, Search, Sparkles } from '@lucide/vue'
+import { Bot, ChevronDown, Folder, FolderOpen, FolderPlus, Hash, List, Rows2, Users, Pin, CircleAlert, Plus, Search, Sparkles } from '@lucide/vue'
 import { useStorage } from '@vueuse/core'
 import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
 import { Button } from '@/components/ui/button'
@@ -35,7 +35,7 @@ const emit = defineEmits<{
   deleteChannel: [channel: Channel, trigger: EventTarget | null]
 }>()
 type Entry = { kind: 'assistant'; value: Assistant } | { kind: 'channel'; value: Channel }
-const compact = useStorage('yss.bot.compact', false)
+const compact = useStorage('yss.bot.compact', true)
 const pinned = useStorage<string[]>('yss.bot.favorites', [])
 const onlyUnread = shallowRef(false)
 watch(() => props.source.replies, replies => { if (!replies) onlyUnread.value = false })
@@ -183,13 +183,14 @@ function shortName(entry: Entry) {
   return !short || entries.value.some(e => e.value.id !== entry.value.id && e.value.settings.name === short) ? name : short
 }
 function role(entry: Entry) {
-  return entry.kind === 'channel' ? entry.value.settings.memberIds.length + ' 位成员' : entry.value.settings.title?.split(/[·，、|]/)[0]
+  const title = entry.value.settings.title?.split(/[·，、|]/)[0]?.trim()
+  return title === entry.value.settings.name || title === shortName(entry) ? '' : title
 }
 function entryCaption(entry: Entry) {
   const settings = entry.value.settings
   const duplicate = entries.value.some(item => item.value.id !== entry.value.id && item.value.settings.name === settings.name
     && item.value.settings.title === settings.title)
-  return [settings.title, duplicate ? entry.value.id.slice(0, 8) : ''].filter(Boolean).join(' · ')
+  return [settings.title === settings.name ? '' : settings.title, duplicate ? entry.value.id.slice(0, 8) : ''].filter(Boolean).join(' · ')
 }
 </script>
 
@@ -211,8 +212,8 @@ function entryCaption(entry: Entry) {
     <div class="catalog-filters">
       <Button variant="ghost" :aria-pressed="!onlyUnread" @click="onlyUnread = false">全部</Button>
       <Button v-if="source.replies" variant="ghost" :aria-pressed="onlyUnread" @click="onlyUnread = true">未读 <small v-if="unreadTotal">{{ unreadTotal }}</small></Button>
-      <Button variant="ghost" size="icon-sm" class="ms-auto" :aria-pressed="compact" :title="compact ? '显示消息预览' : '切换紧凑列表'"
-        :aria-label="compact ? '显示消息预览' : '切换紧凑列表'" @click="compact = !compact"><SlidersHorizontal /></Button>
+      <Button variant="ghost" size="icon-sm" class="catalog-density ms-auto" :aria-pressed="compact" :title="compact ? '显示消息预览' : '切换紧凑列表'"
+        :aria-label="compact ? '显示消息预览' : '切换紧凑列表'" @click="compact = !compact"><Rows2 v-if="compact" aria-hidden="true" /><List v-else aria-hidden="true" /></Button>
     </div>
     <div v-scroll-edges class="bot-entries scroll-fade-y">
       <div v-if="!filtering && favorites.length" class="catalog-favorites" aria-label="常用助手与频道">
@@ -230,7 +231,7 @@ function entryCaption(entry: Entry) {
         @click="emit('openOverview')">
         <WorkbenchRailIcon name="workbench" />
         <span class="min-w-0 flex-1 text-left"><strong>总览</strong></span>
-        <span v-if="overviewTotal !== undefined" class="bot-nav-badge tabular-nums" :data-empty="overviewTotal === 0 || undefined" :data-unknown="overviewTotal === null">
+        <span v-if="overviewTotal !== undefined && overviewTotal !== 0" class="bot-nav-badge tabular-nums" :data-unknown="overviewTotal === null">
           {{ overviewTotal === null ? '?' : overviewTotal }}
         </span>
       </Button>
@@ -301,11 +302,14 @@ function entryCaption(entry: Entry) {
                       <span class="catalog-copy">
                         <span class="catalog-line">
                           <strong class="truncate">{{ shortName(entry) }}</strong>
-                          <span v-if="!compact && role(entry)" class="catalog-role truncate">{{ role(entry) }}</span>
+                          <span v-if="entry.kind === 'channel'" class="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
+                            :aria-label="entry.value.settings.memberIds.length + ' 位成员'">
+                            <Users class="size-3" aria-hidden="true" />{{ entry.value.settings.memberIds.length }}
+                          </span>
                           <CircleAlert v-if="blocked.has(entry.value.id)" class="text-destructive" aria-label="受阻" />
-                          <time>{{ clock(inbox.latest.get(entry.value.id)?.at) }}</time>
+                          <time v-if="inbox.latest.has(entry.value.id)">{{ clock(inbox.latest.get(entry.value.id)?.at) }}</time>
                         </span>
-                        <small v-if="!compact" class="block truncate">{{ inbox.latest.get(entry.value.id)?.preview || (source.replies ? '暂无回复' : '预览不可用') }}</small>
+                        <small v-if="!compact" class="block truncate">{{ inbox.latest.get(entry.value.id)?.preview || (source.replies ? role(entry) : '预览不可用') }}</small>
                       </span>
                       <i v-if="inbox.unread.has(entry.value.id)" class="catalog-dot" aria-label="未读" />
                     </Button>

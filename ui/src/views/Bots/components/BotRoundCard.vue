@@ -450,9 +450,11 @@ function partVersion(part: Part) {
 function partHeight(part: Part, width: number) {
   if (part.kind === 'process-group') return 28
   if (part.entry.kind === 'question') return 120
-  const text = toRaw(part.entry.row).text
-  const lines = Math.max(text.split('\n').length, Math.ceil(text.length / Math.max(20, width / 14)))
-  return 48 + 24 * lines
+  const { text, kind } = toRaw(part.entry.row)
+  const prose = kind === 'message'
+  const columns = Math.max(20, prose ? Math.min(46, width / 15) : width / 14)
+  const lines = Math.max(text.split('\n').length, Math.ceil(text.length / columns))
+  return 48 + (prose ? 27 : 24) * lines
 }
 function keepPart(part: Part) {
   if (part.kind === 'process-group') return !terminal.value && !part.settledByFollowingContent
@@ -1001,7 +1003,8 @@ const wakeupPromptOpen = shallowRef(false)
           <GrokProgress v-else-if="part.entry.row.kind === 'progress'" :row="part.entry.row" :terminal="terminal" />
           <p v-else-if="part.entry.row.kind === 'error'" class="bot-notice" role="status">{{ part.entry.row.text }}</p>
           <template v-else>
-            <BotReply v-slot="{ row }" :eager="eager" :row="part.entry.row" :historical="terminal || Boolean(part.entry.row.status)">
+            <BotReply v-slot="{ row }" :eager="eager" :row="part.entry.row" :historical="terminal || Boolean(part.entry.row.status)"
+              :completed="current.status === 'completed' && part.entry.row.id === final?.id">
               <ConversationMessage
                 :row="row"
                 bot-history

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { layoutRect } from '@/lib/layout-geometry'
 import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { composerReferenceLabel, type BotRound } from '@/services/workbench-bots'
@@ -35,7 +36,7 @@ function updatePosition() {
   const rows = messages.value
   const panel = props.viewport
   if (!rows.length) return
-  const top = panel.getBoundingClientRect().top
+  const top = layoutRect(panel).top
   const bottom = panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2
   // Multiple short messages can share the same clamped end position.
   if (bottom) {
@@ -81,8 +82,8 @@ function showPreview(event: Event, index: number) {
   const button = event.currentTarget as HTMLElement
   const parent = track.value?.parentElement
   if (!parent) return
-  const rect = button.getBoundingClientRect()
-  preview.value = { index, top: rect.top + rect.height / 2 - parent.getBoundingClientRect().top }
+  const rect = layoutRect(button)
+  preview.value = { index, top: rect.top + rect.height / 2 - layoutRect(parent).top }
 }
 
 function navigate(event: KeyboardEvent, index: number) {

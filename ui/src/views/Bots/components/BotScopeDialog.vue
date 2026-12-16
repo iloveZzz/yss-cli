@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { layoutRect } from '@/lib/layout-geometry'
+import { reduced } from '@/features/appearance'
 import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { ChevronDown, FileText, FolderOpen, GitBranch, Info, Layers, Monitor, Settings2, ShieldCheck, Terminal } from '@lucide/vue'
 import { Alert } from '@/components/ui/alert'
@@ -11,7 +13,7 @@ import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
-  botPermissions, botPermissionDescriptions, botPermissionLabels, botProfiles, limitBotPermission,
+  botPermissions, botPermissionDescriptions, botPermissionLabels, limitBotPermission,
   type Assistant, type BotCatalog, type BotCheckout, type BotConfiguration, type BotConversation,
   type BotPermission, type BotRuntime, type BotHomeWorkspace, type Channel,
 } from '@/services/workbench-bots'
@@ -40,6 +42,8 @@ import {
 } from '@/services/workbench-pi'
 import AssistantPreferences, { type PreferenceDraft } from './AssistantPreferences.vue'
 import BotHomeVerification from './BotHomeVerification.vue'
+import BotRuntimeFacts from './BotRuntimeFacts.vue'
+import { compactModelLabel } from './bot-runtime-label'
 import BotRuntimeFields from './BotRuntimeFields.vue'
 import HelpTip from '@/components/HelpTip.vue'
 
@@ -203,6 +207,7 @@ const savedAssistantSetting = shallowRef<AssistantSetting>()
 const busy = computed(() => props.operation || savingAssistant.value)
 const stagedRuntimeChanged = computed(() => Boolean(scopeRuntime.value && canEditRuntime.value &&
   JSON.stringify(scopeRuntime.value) !== JSON.stringify(props.conv?.runtime)))
+const pendingSkills = computed(() => props.effectiveConfiguration?.skills.filter(skill => skill.assigned && !skill.available) ?? [])
 const runtimeSummary = computed(() => {
   if (stagedRuntimeChanged.value && scopeRuntime.value) {
     return agentHostLabels[scopeRuntime.value.host] + ' · ' + (scopeRuntime.value.model?.id ?? (scopeRuntime.value.host !== 'dsh' ? '未选择模型' : '默认模型'))
@@ -215,13 +220,11 @@ const detailsOpen = shallowRef(false)
 const openHomeIds = ref<Record<string, boolean>>({})
 const scrollArea = useTemplateRef<HTMLElement>('scrollArea')
 const title = useTemplateRef<InstanceType<typeof DialogTitle>>('title')
-const scrollHeight = shallowRef<number>()
 watch(open, shown => {
   if (shown) {
     const shouldOpenDetails = Boolean(props.initialDetailsOpen || missingPiModelBlock.value)
     detailsOpen.value = shouldOpenDetails
     openHomeIds.value = {}
-    scrollHeight.value = undefined
     assistantSetting.value = undefined
     savedAssistantSetting.value = undefined
     previewPlan.value = null
@@ -231,7 +234,7 @@ watch(open, shown => {
         const area = scrollArea.value
         const details = area?.querySelector<HTMLElement>('.bot-run-details')
         if (!area || !details) return
-        const top = area.scrollTop + details.getBoundingClientRect().top - area.getBoundingClientRect().top - 8
+        const top = area.scrollTop + layoutRect(details).top - layoutRect(area).top - 8
         area.scrollTo({ top, behavior: 'instant' })
       })
     }
@@ -299,7 +302,6 @@ function assistantSettingChanged() {
 
 async function toggleDetails(value: boolean) {
   const area = scrollArea.value
-  if (value && area && !scrollHeight.value) scrollHeight.value = area.clientHeight
   detailsOpen.value = value
   await nextTick()
   // Reka mounts the disclosure body on the next paint. Scroll after its bounds exist.
@@ -307,8 +309,8 @@ async function toggleDetails(value: boolean) {
   if (!area?.isConnected || detailsOpen.value !== value || !open.value) return
   const details = area.querySelector<HTMLElement>('.bot-run-details')
   if (!details) return
-  const top = value ? area.scrollTop + details.getBoundingClientRect().top - area.getBoundingClientRect().top - 8 : 0
-  area.scrollTo({ top, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+  const top = value ? area.scrollTop + layoutRect(details).top - layoutRect(area).top - 8 : 0
+  area.scrollTo({ top, behavior: reduced.value ? 'instant' : 'smooth' })
 }
 
 
@@ -335,8 +337,7 @@ function handleEscape(event: Event) {
           <DialogDescription v-else>核对本会话的项目、访问权限和运行详情。</DialogDescription>
         </div>
       </DialogHeader>
-      <div v-if="conv" ref="scrollArea" class="bot-run-scroll"
-        :style="scrollHeight && !assistantSetting ? { '--bot-run-scroll-height': scrollHeight + 'px' } : undefined">
+      <div v-if="conv" ref="scrollArea" class="bot-run-scroll">
         <AssistantPreferences v-if="assistantSetting" :section="assistantSetting.section"
           :assistant-id="assistantSetting.assistant.id" :profile="assistantSetting.assistant.settings.profile"
           :projects="projects" :read-only="!canChange"
@@ -443,7 +444,7 @@ function handleEscape(event: Event) {
                   <SelectItem v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</SelectItem>
                 </SelectContent>
               </Select>
-              <div class="min-h-4 break-words text-xs text-muted-foreground">
+              <div class="break-words text-xs text-muted-foreground empty:hidden">
                 <span v-if="checkBusy" role="status">正在核对检出…</span>
                 <span v-else-if="stagedScope" class="inline-flex max-w-full flex-wrap items-center gap-x-1.5">
                   <GitBranch :size="13" aria-hidden="true" />{{ stagedScope.branch ?? '分离 HEAD' }}<span aria-hidden="true">·</span>
@@ -510,23 +511,30 @@ function handleEscape(event: Event) {
                 />
               </Label>
             </RadioGroup>
-            <div v-if="!standalone && !channelOwner && checkoutReady && recipient?.settings.profile !== 'review'" class="space-y-1 text-xs text-muted-foreground">
-              <p>绑定工程 · Git 状态与差异可查，工作台不提供推送。</p>
+            <div v-if="!standalone && !channelOwner && checkoutReady && recipient?.settings.profile !== 'review'"
+              class="grid gap-1.5 text-[12px] text-muted-foreground">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span class="inline-flex items-center gap-1"><GitBranch :size="13" aria-hidden="true" />可查 Git 状态与差异 · 不支持推送</span>
+                <span class="inline-flex items-center gap-1"><Terminal :size="13" aria-hidden="true" />{{ homeWorkspace?.terminal && !isControlledHost ? '可用现有 Home 终端' : '通用终端不可用' }}</span>
+              </div>
               <p>工程词汇表、随仓项目事实与本地提交 · {{ permissionMode === 'readOnly' ? '不可修改或提交' : permissionMode === 'requestEdit' ? '明确要求后逐项确认' : '明确要求后直接执行，混合改动需确认' }}</p>
-              <p>仅限允许的目录，关联仓库不继承授权。{{ homeWorkspace?.terminal && !isControlledHost ? '可使用现有 Home 终端。' : '通用终端不可用。' }}</p>
+              <p>仅限允许的目录，关联仓库不继承授权。</p>
             </div>
             <p v-if="limitNotice" class="bot-run-limit" role="status">
               <Info :size="14" class="mt-px shrink-0" aria-hidden="true" />{{ limitNotice }}
             </p>
           </section>
 
-          <p v-if="isControlledHost" class="text-xs text-muted-foreground">
-            {{ agentHostLabels[activeHost] }} 只使用 YSS 受控工具，无法执行终端命令或操控桌面和浏览器。
-            <template v-if="activeHost === 'opencode' && !standalone && !blockedReason && permissionMode === 'fullAccess'">
-              可直接读写允许目录内的全部普通文件，无需确认。
-            </template>
-            <template v-else-if="activeHost !== 'opencode'">完全访问可直接修改允许的文件。</template>
-          </p>
+          <div v-if="isControlledHost" class="flex items-start gap-2 rounded-md bg-muted/60 px-2 py-1.5 text-[12px] text-muted-foreground">
+            <Info :size="14" class="mt-0.5 shrink-0" aria-hidden="true" />
+            <div>
+              <p>{{ agentHostLabels[activeHost] }} 仅用 YSS 受控工具，无法执行终端命令或操控桌面和浏览器。</p>
+              <p v-if="activeHost === 'opencode' && !standalone && !blockedReason && permissionMode === 'fullAccess'" class="font-medium text-foreground">
+                可直接读写允许目录内的全部普通文件，无需确认。
+              </p>
+              <p v-else-if="activeHost !== 'opencode'">完全访问可直接修改允许的文件。</p>
+            </div>
+          </div>
           <section v-else class="bot-run-access" :aria-labelledby="fieldId + '-gui'">
             <div class="bot-run-access-heading">
               <h3 :id="fieldId + '-gui'" class="bot-run-section-label">
@@ -740,17 +748,21 @@ function handleEscape(event: Event) {
           </div>
           <Collapsible :open="detailsOpen" class="bot-run-details" @update:open="toggleDetails">
             <CollapsibleTrigger type="button" class="bot-run-details-trigger">
-              <span class="font-medium">运行详情</span>
+              <span class="bot-run-section-label shrink-0"><Layers :size="16" aria-hidden="true" />运行详情</span>
               <span class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                <span class="truncate">{{ runtimeSummary }}</span>
+                <span v-if="!detailsOpen && pendingSkills.length" class="shrink-0 text-amber-700 dark:text-amber-300">技能待核对 {{ pendingSkills.length }}</span>
+                <span v-if="!detailsOpen" class="truncate" :title="runtimeSummary">
+                  {{ scopeRuntime?.model ? agentHostLabels[scopeRuntime.host] + ' · ' + compactModelLabel(scopeRuntime) : runtimeSummary }}
+                </span>
                 <ChevronDown :size="15" class="bot-run-details-arrow shrink-0" aria-hidden="true" />
               </span>
             </CollapsibleTrigger>
             <CollapsibleContent class="bot-run-details-content">
               <div class="bot-run-details-inner">
                 <BotRuntimeFields v-if="scopeRuntime && canEditRuntime" :model-value="scopeRuntime"
-                  host-label="本会话宿主" model-label="本会话模型" :disabled="locked" :lock-host="hasRounds && needsPiModelRepair"
+                  host-label="本会话宿主" model-label="本会话模型" tool-limit-shown :disabled="locked" :lock-host="hasRounds && needsPiModelRepair"
                   @update:model-value="scopeRuntime = $event" />
+                <p v-else class="text-xs text-muted-foreground wrap-anywhere">{{ runtimeSummary }}</p>
                 <Alert v-if="missingPiModelBlock && !isControlledHost" variant="destructive" class="text-xs" role="status">
                   此宿主不默认选择模型，请先在上方手动选择一个模型后再采用设置。
                 </Alert>
@@ -827,31 +839,8 @@ function handleEscape(event: Event) {
                     </CollapsibleContent>
                   </Collapsible>
                 </div>
-                <dl class="bot-run-facts">
-                  <template v-if="stagedScope">
-                    <dt>项目路径</dt><dd>{{ stagedScope.path }}</dd>
-                    <dt>完整版本</dt><dd><code>{{ stagedScope.head }}</code></dd>
-                  </template>
-                  <template v-if="recipient">
-                    <dt>接手助手</dt><dd>{{ recipient.settings.name }}</dd>
-                    <dt>指令来源</dt><dd>{{ botProfiles[recipient.settings.profile].label }}{{ recipient.settings.instruction ? ' · 角色指令' : '' }}{{ channelOwner?.settings.instruction ? ' · 频道指令' : '' }}</dd>
-                  </template>
-                  <template v-if="effectiveConfiguration">
-                    <dt>记忆</dt><dd>{{ channelOwner ? '频道不使用私有记忆' : effectiveConfiguration.options.memoryEnabled
-                      ? '已启用 · ' + effectiveConfiguration.options.memories.filter(row => row.state === 'saved').length + ' 条' : '已暂停' }}</dd>
-                    <dt>技能组合</dt><dd>{{ effectiveConfiguration.skillOwner === 'channel' ? '频道独立组合' : '接手助手' }} · 已分配 {{ effectiveConfiguration.skills.length }} 项</dd>
-                    <dt>自动技能</dt><dd>{{ effectiveConfiguration.skills.filter(skill => skill.enabled && skill.available).map(skill => skill.name).join('、') || '暂无' }}</dd>
-                    <template v-if="effectiveConfiguration.composerSkills?.some(s=>s.manualOnly)">
-                      <dt>仅手动</dt><dd>{{ effectiveConfiguration.composerSkills.filter(s=>s.manualOnly).map(s=>s.name).join('、') }}</dd>
-                    </template>
-                    <template v-if="effectiveConfiguration.skills.some(skill => skill.assigned && !skill.available)">
-                      <dt>待核对技能</dt><dd>{{ effectiveConfiguration.skills.filter(skill => skill.assigned && !skill.available).map(skill => skill.name + ' · ' + skill.reason).join('、') }}</dd>
-                    </template>
-                    <template v-if="scopeProject">
-                      <dt>目录范围</dt><dd>{{ effectiveConfiguration.scope.reason || Object.keys(effectiveConfiguration.scope.directories).join('、') || '工程默认范围' }}</dd>
-                    </template>
-                  </template>
-                </dl>
+                <BotRuntimeFacts :checkout="stagedScope" :recipient="recipient" :channel="channelOwner"
+                  :config="effectiveConfiguration" :show-directories="Boolean(scopeProject)" :pending="pendingSkills" />
               </div>
             </CollapsibleContent>
           </Collapsible>
@@ -926,11 +915,10 @@ function handleEscape(event: Event) {
 
 .bot-run-scroll {
   min-height: 0;
-  block-size: var(--bot-run-scroll-height, auto);
   max-block-size: 100%;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 12px;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 18px var(--bot-run-padding) 20px;
@@ -1116,14 +1104,14 @@ function handleEscape(event: Event) {
 
 .bot-run-project, .bot-run-access { display: grid; gap: 10px; }
 .bot-run-project { grid-template-columns: 116px minmax(0, 1fr); align-items: start; }
-.bot-run-project > .bot-run-section-label { min-height: 36px; align-self: start; }
-.bot-run-project-select { min-height: 36px; }
+.bot-run-project > .bot-run-section-label { min-height: 28px; align-self: start; }
+.bot-run-project-select { min-height: 28px; }
 .bot-run-section-label { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; }
 .bot-run-section-label > svg { flex: none; color: var(--color-muted-foreground); }
 
 .bot-run-access {
   border-block-start: 1px solid var(--color-border);
-  padding-block-start: 16px;
+  padding-block-start: 12px;
 }
 .bot-run-access-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
 .bot-run-permissions {
@@ -1193,10 +1181,7 @@ function handleEscape(event: Event) {
 .bot-run-details-trigger:focus-visible { outline: 2px solid var(--color-ring); outline-offset: -2px; }
 .bot-run-details-trigger[data-state="open"] .bot-run-details-arrow { rotate: 180deg; }
 .bot-run-details-content { overflow: hidden; }
-.bot-run-details-inner { display: grid; gap: 12px; padding: 6px 2px 0; }
-.bot-run-facts { display: grid; grid-template-columns: minmax(65px, max-content) minmax(0, 1fr); gap: 8px 14px; font-size: 12px; }
-.bot-run-facts dt { color: var(--color-muted-foreground); }
-.bot-run-facts dd { margin: 0; overflow-wrap: anywhere; }
+.bot-run-details-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 6px 2px 0; }
 .bot-run-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
 .bot-run-dialog .bot-run-actions {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { preferredMotion as reducedMotion } from '@/features/appearance'
 import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
-import { useIntervalFn, usePreferredReducedMotion, useResizeObserver } from '@vueuse/core'
+import { useIntervalFn, useResizeObserver } from '@vueuse/core'
 import { Brain, LoaderCircle } from '@lucide/vue'
 import {
   Trace,
@@ -18,7 +19,6 @@ import { usePacedText } from '../model/usePacedText'
 const props = defineProps<{ row: JobActivity; terminal: boolean; manualOnly?: boolean; singleInGroup?: boolean }>()
 const emit = defineEmits<{ manualToggle: [open: boolean] }>()
 
-const reducedMotion = usePreferredReducedMotion()
 const streaming = computed(() => !props.terminal && props.row.status === 'inProgress')
 const open = shallowRef(props.manualOnly ? props.singleInGroup === true : streaming.value)
 const manual = shallowRef(props.manualOnly)

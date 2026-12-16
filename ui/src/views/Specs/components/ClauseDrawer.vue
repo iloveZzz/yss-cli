@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { layoutWidth as viewport, scale } from '@/features/appearance'
 import { computed, ref, shallowRef, watch, nextTick, onBeforeUnmount } from 'vue'
-import { useLocalStorage, useWindowSize, useEventListener } from '@vueuse/core'
+import { useLocalStorage, useEventListener } from '@vueuse/core'
 import { ChevronDown, ChevronUp, ChevronRight, ExternalLink, LockKeyhole, LocateFixed } from '@lucide/vue'
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from '@/components/ui/sheet'
 import { Button } from '@/components/ui/button'
@@ -104,7 +105,6 @@ function restore() {
 onBeforeUnmount(() => {
   nextTick(restore)
 })
-const { width: viewport } = useWindowSize()
 const preferredWidth = useLocalStorage('yss.workbench.clauses.drawerWidth', 0)
 const minWidth = 460
 const maxWidth = computed(() => Math.floor(viewport.value * 0.9))
@@ -122,7 +122,7 @@ function startResize(e: PointerEvent) {
 }
 function resize(e: PointerEvent) {
   if (drag.value?.id !== e.pointerId) return
-  preferredWidth.value = clamp(drag.value.width + drag.value.start - e.clientX)
+  preferredWidth.value = clamp(drag.value.width + (drag.value.start - e.clientX) * 100 / scale.value)
 }
 function resizeKey(e: KeyboardEvent) {
   const widths: Record<string, number> = {

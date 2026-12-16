@@ -33,6 +33,7 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/team/specs',
   '/team/pending',
   '/progress-pilot',
+  '/settings/appearance',
   '/settings/openui-model',
   '/settings/delegation-guardrails',
   '/specs/portfolio-analysis',
@@ -218,6 +219,9 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
     if (readOnly && isDshReadOnlyAllowed(request.path)) return next()
     if (request.method === 'POST' && /^\/receipts\/[A-Za-z0-9_.:-]+\/match$/.test(request.path)) return next()
     if (request.method === 'POST' && request.path === '/clauses/query') return next()
+    // A read-only DSH view can only change its own display scale. The dedicated
+    // handler also enforces the session kind and rejects any other payload keys.
+    if (request.method === 'POST' && request.path === '/settings/appearance/zoom') return next()
     // A pilot or OpenUI analysis submission stores only a personal analysis; write actions remain 403 in DSH readOnly.
     if (request.method === 'POST' && /^\/progress-pilot\/(local|team)\/[A-Za-z0-9_.:-]+\/requests$/.test(request.path)) return next()
     if (request.method === 'POST' && request.path === '/specs/portfolio-analysis/requests') return next()

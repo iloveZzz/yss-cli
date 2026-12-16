@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>YSS 工作台与 Bot · 外观效果图册</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f6f8;color:#1e293b;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+header,main{max-width:1660px;margin:auto;padding:0 26px}
+header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{padding-block:18px;border-bottom:1px solid #dde1e8;justify-content:space-between}
+h1,h2,p,figure{margin:0}h1{font-size:19px}h2{font-size:16px}
+p,small,.count{color:#566479;font-size:13px}main{display:grid;grid-template-columns:174px minmax(0,1fr);gap:28px;padding-block:18px 28px}
+nav{display:flex;flex-direction:column;gap:3px}
+nav strong{font-size:12px;color:#566479;font-weight:550;padding:5px 10px}
+nav strong:nth-of-type(2){margin-top:15px}
+button,a{background:transparent;display:flex;align-items:center;gap:10px;color:inherit;font:inherit;cursor:pointer;border:1px solid transparent;text-decoration:none;border-radius:7px;padding:6px 10px;text-align:left;white-space:nowrap}
+a:hover{background:#e8ecf1}a[aria-current=true]{background:#fff;border-color:#dce0e6;box-shadow:0 1px 3px #0001;font-weight:600}
+a[aria-current=true]:after{content:"✓";margin-left:auto}
+button{background:#fff;border-color:#d3d9e1;font-size:13px}
+button:hover:not(:disabled){border-color:#64748b}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,a:focus-visible{outline:2px solid #225ac5;outline-offset:1px}
+.stripe{width:38px;height:13px;border:1px solid #80808040;border-radius:4px;background:linear-gradient(to right,var(--surface) 62%,var(--ink) 62% 84%,var(--accent) 84%)}
+.no{font-size:12px;color:#566479;font-variant-numeric:tabular-nums}
+section{min-width:0}
+.row{justify-content:space-between;min-height:40px}
+.tools{display:flex;gap:6px}
+#note{margin:4px 0 14px}
+#frame{display:flex;justify-content:center;border:1px solid #d6dce4;background:#edf0f4;border-radius:10px;overflow:auto;max-height:calc(100dvh - 182px);min-height:220px}
+img{max-width:100%;height:auto;object-fit:contain;display:block;cursor:zoom-in;align-self:flex-start}
+@media(min-width:841px){#frame:not(.zoom) img{max-height:calc(100dvh - 184px);width:auto}#frame:not(.zoom):has(img[src$="readonly.png"]) img{max-height:none}}
+#frame.zoom{justify-content:flex-start}#frame.zoom img{max-width:none;cursor:zoom-out}
+@media(max-width:840px){
+header,main{padding-inline:14px}header{padding-block:12px;gap:4px}main{display:block;padding-top:8px}
+nav{flex-direction:row;overflow:auto;gap:4px;padding:4px 2px 12px}nav strong{display:none}
+#frame{max-height:73dvh;min-height:0}.row{gap:6px}.tools button{padding:5px 8px}
+}
+</style>
+</head>
+<body>
+<header><h1>YSS 工作台与 Bot · 外观效果图册</h1><small>2026 年 12 月 16 日　原型截图 · 使用模拟数据</small></header>
+<main>
+<nav aria-label="按主题或场景查看"></nav>
+<section aria-label="效果图">
+<div class="row"><h2 id="heading" aria-live="polite"></h2>
+<div class="tools"><button id="swap">切换深浅</button><button id="zoom" aria-pressed="false">查看原图</button><button id="prev" aria-label="上一张">←</button><button id="next" aria-label="下一张">→</button></div></div>
+<p id="note"></p>
+<figure id="frame" tabindex="0" aria-label="可滚动查看效果图"><img id="view" alt="" src="./vercel-dark.png"></figure>
+</section>
+</main>
+<script>
+const themes = [
+ ['classic','YSS 经典','新装和无历史偏好的升级默认使用经典浅色。','FR-03 · AC-01'],
+ ['graphite','简净灰','对照实底和普通正文的可读性，深色版用于本人重点体验。','FR-11 · AC-12'],
+ ['ocean','海蓝','查看冷色分区、代码、选中行和提示文字。','FR-04 · AC-02'],
+ ['vercel','Vercel','查看黑白实底、灰色分隔线和蓝色交互提示。','FR-04 · AC-02'],
+ ['sand','暖砂','对照暖色表面、完成和待确认状态的图标与文字。','FR-08 · AC-02'],
+ ['violet','暮紫','主题菜单的最后一项，可在原型中用向上键从首项循环定位。','FR-04 · AC-03']
+]
+const colors = {"classic-light":["#FFFFFF","#1C273C","#365FD5"],"classic-dark":["#182132","#E8EEFA","#91B4FF"],"graphite-light":["#F6F7F8","#20242A","#445267"],"graphite-dark":["#202226","#ECEEF1","#B6C5D9"],"ocean-light":["#F1F8FD","#132C41","#006198"],"ocean-dark":["#102838","#DCF3FF","#6AC8FF"],"vercel-light":["#FFFFFF","#171717","#0070F3"],"vercel-dark":["#000000","#EDEDED","#52A8FF"],"sand-light":["#FCF6EA","#402E20","#904611"],"sand-dark":["#30251B","#F8EAD6","#F5B47A"],"violet-light":["#F8F5FE","#332446","#6940AA"],"violet-dark":["#281F39","#F1E9FF","#C8ACFF"]}
+const scenes=[
+ ['preview','试选主题','已保存 YSS 经典，当前窗口预览 Vercel。勾选仍在原项。','FR-04 · AC-03'],
+ ['font','代码字体','输入的 JetBrains Mono 仅用于字样预览，尚未应用。','FR-05 · AC-05'],
+ ['bot','Bot 私聊','Vercel 深色。查看长回复、未发送草稿与运行中的停止按钮。','FR-08 · AC-08'],
+ ['channel','Bot 频道','简净灰深色。代码、命令输出与任务状态分别呈现。','FR-05 · AC-08'],
+ ['readonly','只读 DSH','模拟窄面板。共享项只读，缩放可调，当前为 90%。','FR-01 · AC-04'],
+ ['reset','恢复默认','桌面为 125%。确认前区分共享项与本入口缩放，默认聚焦取消。','FR-09 · AC-09'],
+ ['failed','明确失败','模拟恢复浅色失败，保留已保存的 Vercel 深色，可手动重试。','FR-10 · AC-10'],
+ ['pending','待核对','模拟选择海蓝后回执丢失，仍显示最近核实的 Vercel 浅色。','FR-10 · AC-11']
+]
+const all=themes.flatMap(t=>['light','dark'].map((mode,i)=>[t[0]+'-'+mode,t[1]+' · '+(i?'深色':'浅色'),t[2],t[3]])).concat(scenes)
+const $=id=>document.getElementById(id)
+const nav=document.querySelector('nav')
+let index=7,dark=true
+function heading(text){const node=document.createElement('strong');node.textContent=text;nav.append(node)}
+const links=[...themes,...scenes].map(([key,name],i)=>{
+ if(i===0)heading('内置主题')
+ if(i===themes.length)heading('交互场景')
+ const a=document.createElement('a'),icon=document.createElement('span')
+ if(i<themes.length)icon.className='stripe'
+ else{icon.className='no';icon.textContent=String(i-themes.length+1).padStart(2,'0')}
+ a.append(icon,name);nav.append(a);return a
+})
+function zoom(on){
+ $('frame').classList.toggle('zoom',on);$('zoom').setAttribute('aria-pressed',String(on))
+ $('zoom').textContent=on?'适合宽度':'查看原图'
+ $('frame').scrollTo(0,0)
+}
+function show(){
+ const found=all.findIndex(t=>t[0]===location.hash.slice(1));index=found<0?7:found
+ const [key,name,note,rule]=all[index],isTheme=index<themes.length*2
+ if(isTheme)dark=key.endsWith('dark')
+ const picked=isTheme?Math.floor(index/2):index-themes.length
+ links.forEach((a,i)=>{
+ const id=i<themes.length?themes[i][0]+(dark?'-dark':'-light'):scenes[i-themes.length][0]
+ a.href='#'+id
+ a.setAttribute('aria-current',String(i===picked))
+ if(colors[id])['surface','ink','accent'].forEach((v,k)=>a.firstChild.style.setProperty('--'+v,colors[id][k]))
+ })
+ if(nav.scrollWidth>nav.clientWidth)nav.scrollLeft=links[picked].offsetLeft-nav.clientWidth/2
+ $('heading').textContent=name+'　'+String(index+1).padStart(2,'0')+' / '+all.length
+ $('note').textContent=rule+'　'+note
+ $('swap').hidden=!isTheme;$('swap').style.display=isTheme?'flex':'none'
+ $('swap').textContent=dark?'查看浅色':'查看深色'
+ $('view').alt=name+'。'+note;$('view').src='./'+key+'.png';zoom(false)
+}
+function go(i){location.hash=all[(i+all.length)%all.length][0]}
+$('swap').onclick=()=>go(index+(dark?-1:1))
+$('prev').onclick=()=>go(index-1);$('next').onclick=()=>go(index+1)
+$('view').onclick=$('zoom').onclick=()=>zoom(!$('frame').classList.contains('zoom'))
+addEventListener('keydown',e=>{
+ if(e.key==='Escape')zoom(false)
+ if(e.altKey||e.ctrlKey||e.metaKey||$('frame').classList.contains('zoom'))return
+ if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();go(index+(e.key==='ArrowLeft'?-1:1))}
+})
+addEventListener('hashchange',show);show()
+</script>
+</body></html>

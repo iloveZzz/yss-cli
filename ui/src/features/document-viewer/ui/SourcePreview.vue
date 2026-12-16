@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { layoutRect, layoutZoom } from '@/lib/layout-geometry'
+import { preferredMotion } from '@/features/appearance'
 import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
@@ -8,7 +10,7 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingRegion from '@/components/LoadingRegion.vue'
 import { BookOpen, CodeXml, FileText, Search } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { useEventListener, usePreferredReducedMotion, useResizeObserver } from '@vueuse/core'
+import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
 import {
   loadSource,
@@ -94,7 +96,6 @@ const scrollport = computed(() =>
   null
 )
 const scrollTarget = computed(() => scrollport.value ?? window)
-const preferredMotion = usePreferredReducedMotion()
 const tables = shallowRef<HTMLElement[]>([])
 const tableResizeTargets = computed(() => tables.value.flatMap((region) => [region, region.querySelector('table')]))
 
@@ -134,10 +135,10 @@ function updateReadingPosition() {
   if (!props.active || !article.value?.getClientRects().length || headingJump) return
   if (getScrollTop() === jumpedToScrollTop) return
   jumpedToScrollTop = undefined
-  const readingLine = (scrollport.value?.getBoundingClientRect().top ?? 0)
+  const readingLine = (scrollport.value ? layoutRect(scrollport.value).top : 0)
     + (props.scrollContainer ? toolbarInset() + 30 : 80)
-  if (article.value.getBoundingClientRect().top > readingLine && !currentHeading.value) return
-  const current = headings.value.findLast(({ element }) => element.getBoundingClientRect().top <= readingLine)
+  if (layoutRect(article.value).top > readingLine && !currentHeading.value) return
+  const current = headings.value.findLast(({ element }) => layoutRect(element).top <= readingLine)
     ?? headings.value[0]
   if (current && current.id !== currentHeading.value) {
     currentHeading.value = current.id
@@ -194,13 +195,17 @@ async function smoothlyRevealHeading(element: HTMLElement, signal: AbortSignal) 
   const inset = props.scrollContainer ? toolbarInset() + 12
     : (Number.parseFloat(getComputedStyle(element).scrollMarginBlockStart) || 0)
       + (Number.parseFloat(getComputedStyle(scroller).scrollPaddingBlockStart) || 0)
-  const paneStart = pane ? pane.getBoundingClientRect().top + pane.clientTop : 0
-  const offset = element.getBoundingClientRect().top - paneStart - inset
+  const paneStart = pane ? layoutRect(pane).top + pane.clientTop : 0
+  // The document scrolls in viewport pixels, nested panes in local pixels.
+  const offset = (layoutRect(element).top - paneStart - inset) * (pane ? 1 : layoutZoom(element))
   const top = Math.max(0, Math.min(scroller.scrollTop + offset, scroller.scrollHeight - scroller.clientHeight))
   const arrived = () => Math.abs(scroller.scrollTop - top) <= 1
   if (arrived()) return true
 
   const stop = () => scroller.scrollTo({ top: scroller.scrollTop, behavior: 'instant' })
+  const unwatch = watch(preferredMotion, (preference) => {
+    if (preference === 'reduce') scroller.scrollTo({ top, behavior: 'instant' })
+  }, { flush: 'sync' })
   signal.addEventListener('abort', stop, { once: true })
   try {
     const completion: unknown = scroller.scrollTo({ top, behavior: 'smooth' })
@@ -208,6 +213,7 @@ async function smoothlyRevealHeading(element: HTMLElement, signal: AbortSignal) 
     if (!arrived() && !signal.aborted) await waitForScrollEnd(pane ?? document, arrived, signal)
     return arrived()
   } finally {
+    unwatch()
     signal.removeEventListener('abort', stop)
   }
 }
@@ -216,7 +222,7 @@ function revealInReader(element: HTMLElement, block: ScrollLogicalPosition) {
   const pane = props.scrollContainer
   if (pane) {
     const inset = toolbarInset() + 12
-    pane.scrollTop += element.getBoundingClientRect().top - pane.getBoundingClientRect().top - inset
+    pane.scrollTop += layoutRect(element).top - layoutRect(pane).top - inset
   } else {
     element.scrollIntoView({ block, inline: 'nearest', behavior: 'instant' })
   }
@@ -335,7 +341,8 @@ async function scrollClause(clauseId?: string, { signal, animate = true }: {
   highlightedClauseEl.value = target
   clauseNotice.value = { id: clauseId, fallback: false }
 
-  const stickyHeaderHeight = tableScroll?.querySelector<HTMLElement>('thead')?.getBoundingClientRect().height ?? 0
+  const header = tableScroll?.querySelector<HTMLElement>('thead')
+  const stickyHeaderHeight = header ? layoutRect(header).height : 0
   cancelHeadingJump()
   if (props.scrollContainer) {
     revealInReader(target, 'center')
@@ -347,8 +354,8 @@ async function scrollClause(clauseId?: string, { signal, animate = true }: {
     })
   }
   if (stickyHeaderHeight > 0 && tableScroll) {
-    const rowTop = target.getBoundingClientRect().top
-    const scrollTop = tableScroll.getBoundingClientRect().top + stickyHeaderHeight + 8
+    const rowTop = layoutRect(target).top
+    const scrollTop = layoutRect(tableScroll).top + stickyHeaderHeight + 8
     if (rowTop < scrollTop) {
       tableScroll.scrollTop = Math.max(0, tableScroll.scrollTop - (scrollTop - rowTop))
     }

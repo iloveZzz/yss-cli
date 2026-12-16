@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { scale, saveAppearance, saving } from '@/features/appearance'
+import { computed, nextTick } from 'vue'
 import {
   ArrowLeft,
+  RotateCcw,
   ChevronLeft,
   ChevronRight,
   Database,
@@ -69,6 +71,17 @@ const showWinControlsInset = computed(
 const searchShortcut = isMacPlatform ? '⌘K' : 'Ctrl+K'
 const backShortcut = isMacPlatform ? '⌘[' : 'Alt+←'
 const forwardShortcut = isMacPlatform ? '⌘]' : 'Alt+→'
+
+async function restoreZoom(event: MouseEvent) {
+  const trigger = event.currentTarget as HTMLElement
+  const focused = document.activeElement === trigger
+  await saveAppearance({ zoom: 100 })
+  await nextTick()
+  if (focused && document.activeElement === document.body) {
+    const target = trigger.isConnected ? trigger : document.getElementById('main')
+    target?.focus({ preventScroll: true })
+  }
+}
 
 function onHeaderDoubleClick(event: MouseEvent) {
   if (!isDesktopElectron) return
@@ -186,6 +199,10 @@ function onHeaderDoubleClick(event: MouseEvent) {
     </div>
 
     <div class="topbar-trailing">
+      <button v-if="scale !== 100" class="topbar-no-drag appearance-restore" type="button"
+        :disabled="saving" aria-label="快捷还原 100%" title="还原界面缩放至 100%" @click="restoreZoom">
+        {{ scale }}% <RotateCcw :size="13" />
+      </button>
       <template v-if="conversationWorkspace">
         <FacilityHealthPill v-if="facilityAlerts?.length" :alerts="facilityAlerts" />
         <ControlTooltip :label="`全局搜索 (${searchShortcut})`" side="bottom">

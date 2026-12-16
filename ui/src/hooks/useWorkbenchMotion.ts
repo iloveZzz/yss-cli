@@ -1,5 +1,6 @@
 import { computed, inject, nextTick, onScopeDispose, provide, shallowRef, watch, type Directive, type DirectiveBinding, type InjectionKey, type WatchSource } from 'vue'
 import { useDocumentVisibility, useWindowFocus } from '@vueuse/core'
+import { reduced } from '@/features/appearance'
 import { useWorkbench } from '@/hooks/useWorkbench'
 
 type MotionKind = 'execution' | 'waiting'
@@ -252,18 +253,17 @@ function animateArrival(element: Element, { value, oldValue, arg }: DirectiveBin
   if (value === oldValue) return
   arrivals.get(element)?.cancel()
   if (!value || document.hidden || !element.animate) return
-  const preference = window.matchMedia('(prefers-reduced-motion: no-preference)')
-  if (!preference.matches) return
+  if (reduced.value) return
   const frames = arg === 'fade' ? [{ opacity: 0 }, { opacity: 1 }] : [
     { opacity: .76, translate: '0 5px' }, { opacity: 1, translate: '0 0' }
   ]
   const animation = element.animate(frames, { duration: 220, easing: 'cubic-bezier(.16, 1, .3, 1)' })
   arrivals.set(element, animation)
   const cancel = () => animation.cancel()
-  preference.addEventListener('change', cancel, { once: true })
+  const stop = watch(reduced, cancel, { flush: 'sync' })
   document.addEventListener('visibilitychange', cancel, { once: true })
   const dispose = () => {
-    preference.removeEventListener('change', cancel)
+    stop()
     document.removeEventListener('visibilitychange', cancel)
     if (arrivals.get(element) === animation) arrivals.delete(element)
   }

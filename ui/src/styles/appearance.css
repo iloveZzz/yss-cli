@@ -1,0 +1,371 @@
+/* Shared palette used by the settings sample, native controls and mounted routes. */
+:root {
+  --ap-dim: color-mix(in srgb, var(--ap-ink) 75%, var(--ap-bg));
+  --ap-line: color-mix(in srgb, var(--ap-ink) 14%, var(--ap-bg));
+  --ap-edge: color-mix(in srgb, var(--ap-ink) 26%, var(--ap-bg));
+  --ap-tint: color-mix(in srgb, var(--ap-accent) 10%, var(--ap-bg));
+  --ap-sub: color-mix(in srgb, var(--ap-ink) 5%, var(--ap-bg));
+  --ap-on: #fff;
+  --ap-link: var(--ap-accent);
+  --ap-good: #086445;
+  --ap-wait: #834309;
+  --ap-bad: #a42a30;
+  --ap-purple: #733e9e;
+  --ap-card: color-mix(in srgb, var(--ap-bg) 87%, transparent);
+  --ap-shadow: inset 0 1px 0 #ffffff52, 0 2px 3px #19325a05, 0 8px 26px -18px #18315345;
+  --ap-keyword: var(--ap-accent);
+}
+:root[data-scheme='dark'] {
+  color-scheme: dark;
+  --ap-on: #101820;
+  --ap-good: #80dfb7;
+  --ap-wait: #ffca81;
+  --ap-bad: #ffaeab;
+  --ap-purple: #cda9fe;
+  --ap-shadow: inset 0 1px #ffffff0a, 0 6px 20px -10px #0005;
+}
+:root:is([data-theme='graphite'], [data-theme='vercel']) {
+  --ap-card: var(--ap-bg);
+  --ap-shadow: none;
+}
+:root[data-theme='vercel'] {
+  --ap-dim: #666;
+  --ap-line: #e5e5e5;
+  --ap-edge: #d4d4d4;
+  --ap-sub: #f5f5f5;
+  --ap-tint: #ebebeb;
+  --ap-link: #0062ce;
+  --ap-keyword: #c51f68;
+  --ap-shadow: 0 1px 2px #0000000a;
+}
+:root[data-theme='vercel'][data-scheme='dark'] {
+  --ap-dim: #a1a1a1;
+  --ap-line: #292929;
+  --ap-edge: #404040;
+  --ap-sub: #141414;
+  --ap-tint: #232323;
+  --ap-link: #52a8ff;
+  --ap-keyword: #f75590;
+  --ap-shadow: none;
+  --ap-on: #000;
+}
+:root[data-theme][data-scheme][data-tinted] {
+  --legacy-bg: var(--ap-bg);
+  --legacy-keyword: var(--ap-keyword);
+  --legacy-ink: var(--ap-ink);
+  --legacy-dim: var(--ap-dim);
+  --legacy-tint: var(--ap-tint);
+  --legacy-sub: var(--ap-sub);
+  --legacy-line: var(--ap-line);
+  --legacy-edge: var(--ap-edge);
+  --legacy-link: var(--ap-link);
+  --legacy-on: var(--ap-on);
+  --legacy-good: var(--ap-good);
+  --legacy-wait: var(--ap-wait);
+  --legacy-bad: var(--ap-bad);
+  --legacy-purple: var(--ap-purple);
+  --desk-mist: var(--ap-sub);
+  --desk-frost: var(--ap-bg);
+  --desk-rim: var(--ap-shadow);
+  --desk-shadow: var(--ap-shadow);
+  --workbench-title: var(--ap-ink);
+  --workbench-text: var(--ap-ink);
+  --workbench-secondary: var(--ap-dim);
+  --workbench-surface: var(--ap-bg);
+  --workbench-report-bg: var(--ap-base);
+  --workbench-border: var(--ap-line);
+  --workbench-action: var(--ap-link);
+  --workbench-action-hover: color-mix(in srgb, var(--ap-link) 85%, var(--ap-ink));
+  --workbench-on-action: var(--ap-on);
+  --workbench-selection: var(--ap-tint);
+  --workbench-success: var(--ap-good);
+  --workbench-warning: var(--ap-wait);
+  --workbench-danger: var(--ap-bad);
+  --workbench-success-bg: color-mix(in srgb, var(--ap-good) 9%, var(--ap-bg));
+  --workbench-warning-bg: color-mix(in srgb, var(--ap-wait) 9%, var(--ap-bg));
+  --workbench-danger-bg: color-mix(in srgb, var(--ap-bad) 9%, var(--ap-bg));
+  --workbench-chart-2: var(--ap-good);
+  --workbench-chart-3: var(--ap-wait);
+  --workbench-chart-4: var(--ap-purple);
+  --workbench-chart-5: var(--ap-bad);
+  --brand-color-text: var(--ap-ink);
+  --brand-color-text-secondary: var(--ap-dim);
+  --brand-color-bg-layout: var(--ap-base);
+  --brand-color-bg-container: var(--ap-bg);
+  --brand-color-bg-elevated: var(--ap-bg);
+  --brand-color-fill-secondary: var(--ap-sub);
+  --brand-color-error-active: var(--ap-bad);
+  --yss-color-primary-control: var(--ap-link);
+  --yss-color-primary-control-hover: var(--workbench-action-hover);
+  --yss-color-primary-control-active: var(--workbench-action-hover);
+  --yss-color-on-primary: var(--ap-on);
+  --yss-colors-primary-bg: var(--ap-tint);
+  --yss-colors-border: var(--ap-line);
+  --yss-colors-border-control: var(--ap-edge);
+  --yss-colors-text-title: var(--ap-ink);
+  --yss-colors-error-text: var(--ap-bad);
+  --workbench-glass-canvas: var(--ap-base);
+  --workbench-glass-chrome: var(--ap-bg);
+  --workbench-glass-pane: var(--ap-card);
+  --workbench-glass-card: var(--ap-card);
+  --workbench-glass-popup: var(--ap-bg);
+  --workbench-glass-edge: var(--ap-line);
+  --workbench-glass-overlay: #0006;
+  --workbench-glass-wash: none;
+  --workbench-glass-chrome-wash: none;
+  --workbench-glass-rim: none;
+  --workbench-glass-panel-shadow: var(--ap-shadow);
+  --workbench-glass-card-raised: var(--ap-shadow);
+  --workbench-glass-popup-shadow: 0 8px 26px #0002;
+  --workbench-sidebar-surface: var(--ap-bg);
+  --workbench-sidebar-divider: var(--ap-line);
+  --workbench-sidebar-wash: none;
+  --workbench-topbar-surface: var(--ap-bg);
+  --workbench-topbar-border: var(--ap-line);
+  --workbench-topbar-wash: none;
+  --workbench-topbar-rim: none;
+  --workbench-scrollbar-thumb: var(--ap-edge);
+  --workbench-scrollbar-thumb-hover: var(--ap-dim);
+}
+:root[data-theme][data-scheme][data-tinted] :is(.app-shell, .app-shell[data-bot-workspace]) {
+  background:
+    radial-gradient(
+      ellipse 75% 90% at 100% 100%,
+      color-mix(in srgb, var(--ap-accent) 12%, transparent),
+      transparent
+    ),
+    var(--ap-base);
+}
+:root[data-scheme][data-tinted]:is([data-theme='graphite'], [data-theme='vercel'])
+  :is(.app-shell, .app-shell[data-bot-workspace]) {
+  background: var(--ap-base);
+}
+:root[data-theme][data-scheme][data-tinted] .pi-workspace.bot-workbench {
+  --bot-surface-nav: var(--ap-bg);
+  --bot-surface-center: var(--ap-base);
+  --bot-surface-right: var(--ap-bg);
+  --bot-divider: var(--ap-line);
+  --pi-ink: var(--ap-ink);
+  --pi-user-surface: var(--ap-sub);
+  --pi-user-edge: var(--ap-line);
+  --pi-chrome-hover: var(--ap-sub);
+  --pi-chrome-selected: var(--ap-tint);
+  --card: var(--ap-bg);
+  --muted: var(--ap-sub);
+  --accent: var(--ap-tint);
+  --border: var(--ap-line);
+  --yss-colors-border: var(--ap-line);
+  color: var(--ap-ink);
+}
+:root[data-theme][data-scheme][data-tinted] :is(button[data-slot='button'], .panel, .platform-section) {
+  background-image: none;
+  box-shadow: none;
+}
+:root[data-theme='vercel'] button[data-slot='button']:is([data-variant='default'], :not([data-variant])) {
+  background: var(--ap-ink);
+  color: var(--ap-bg);
+}
+:root[data-theme][data-scheme][data-tinted] :focus-visible {
+  outline-color: var(--ap-accent);
+}
+:root[data-custom-ui] {
+  --brand-font-family: var(--ap-sans);
+  font-family: var(--ap-sans);
+}
+:root[data-custom-ui] :is(button, input, textarea, select, .markdown-body, .bot-reply) {
+  font-family: var(--ap-sans);
+}
+:root[data-custom-code] :is(pre, code, kbd, samp, .font-mono, .shiki, .hljs, .code-line, .diff-line) {
+  font-family: var(--ap-mono) !important;
+}
+:root:is([data-custom-code], [data-custom-terminal])
+  :is(.terminal-output, .terminal-output code, .command code.out, .log.out) {
+  font-family: var(--ap-terminal) !important;
+}
+:root[data-reduced] *,
+:root[data-reduced] *::before,
+:root[data-reduced] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :root[data-theme][data-scheme] {
+    --ap-card: var(--ap-bg);
+    --ap-edge: var(--ap-dim);
+    --ap-line: var(--ap-dim);
+    --ap-shadow: none;
+  }
+  :root[data-theme][data-scheme] .app-shell {
+    background: var(--ap-bg) !important;
+  }
+}
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+  }
+  [aria-current='page'],
+  [aria-selected='true'],
+  [aria-pressed='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+:root[data-tinted] .bot-trace-dialog[data-slot='dialog-content'] {
+  --bt-surface: var(--ap-bg);
+  --bt-subtle: var(--ap-sub);
+  --bt-model: var(--ap-link);
+  --bt-reasoning: var(--ap-purple);
+  --bt-tool: var(--ap-dim);
+  --bt-wait: var(--ap-wait);
+  --bt-wait-bg: var(--workbench-warning-bg);
+  --bt-fail: var(--ap-bad);
+  --bt-fail-bg: var(--workbench-danger-bg);
+  --bt-ok: var(--ap-good);
+  --bt-ok-bg: var(--workbench-success-bg);
+  --bt-deny: var(--ap-wait);
+  --bt-deny-bg: var(--workbench-warning-bg);
+}
+:root[data-tinted] .terminal-output {
+  background: var(--ap-sub);
+  color: var(--ap-ink);
+  border: 1px solid var(--ap-line);
+}
+.appearance-restore {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  font-size: 12px;
+  flex: none;
+  color: var(--ap-link);
+  padding: 0 6px;
+  border: 1px solid var(--ap-line);
+  background: var(--ap-bg);
+  border-radius: 6px;
+}
+:root[data-ap-narrow] .workbench-topbar .topbar-search-pill {
+  width: auto;
+  min-width: 0;
+}
+:root[data-ap-narrow]
+  .workbench-topbar
+  :is(.topbar-search-pill-text, .topbar-search-pill-kbd, .topbar-nav-group, .topbar-datadir-pill) {
+  display: none;
+}
+:root[data-tinted] :is(.mermaid-diagram, .diagram-viewport) svg {
+  background: var(--ap-bg) !important;
+  & :is(text, tspan, .label, .nodeLabel, .edgeLabel, p) {
+    fill: var(--ap-ink) !important;
+    color: var(--ap-ink) !important;
+  }
+  & :is(.node, .cluster) :is(rect, circle, polygon, path) {
+    fill: var(--ap-sub) !important;
+    stroke: var(--ap-link) !important;
+  }
+  & :is(.flowchart-link, .edgePath path, .messageLine0, .messageLine1) {
+    stroke: var(--ap-dim) !important;
+  }
+  & :is(.edgeLabel, .edgeLabel p) {
+    background: var(--ap-bg) !important;
+  }
+}
+:root[data-ap-tiny] .workbench-topbar .topbar-ordinary-center {
+  display: none;
+}
+:root:is([data-ap-short], [data-ap-tiny]) .app-shell > .main:has(.appearance-settings) {
+  overflow-y: auto;
+  padding: 8px;
+  & .workbench-view {
+    overflow: visible;
+    flex: none;
+  }
+  & .page-heading {
+    margin-bottom: 8px;
+    gap: 4px;
+  }
+  & .page-footer {
+    display: none;
+  }
+  & .settings-navigation {
+    flex: none;
+    overflow-x: auto;
+    max-width: 100%;
+  }
+}
+:root[data-ap-tiny] .app-shell:has(.appearance-settings) {
+  --workbench-content-start: 0;
+  & #workbench-rail {
+    display: none;
+  }
+}
+:root[data-scheme]:is([data-theme='vercel'], [data-theme='graphite']) .pi-workspace.bot-workbench {
+  & .bot-pane-main > .bot-stage,
+  & .bot-pane-main > .bot-stage:has(.bot-conversation-shell) {
+    background: var(--ap-base);
+  }
+  & :is(.bot-navigation, .bot-entries, .bot-settings, .bot-pane-nav, .bot-pane-settings) {
+    background: var(--ap-bg);
+    backdrop-filter: none;
+  }
+  & .bot-input[data-slot='input-group'] {
+    box-shadow: none;
+    background: var(--ap-bg);
+  }
+}
+:root[data-ap-short] .pi-workspace.bot-workbench .bot-stage .bot-composer {
+  padding-block: 3px;
+  max-block-size: calc(100dvh / var(--ap-scale) - var(--workbench-topbar-height) - 36px);
+  overflow-y: auto;
+  scroll-padding: 2px;
+  & > :is(.bot-notice, [role='alert'], .draft-tip) {
+    max-block-size: 30px;
+    overflow: auto;
+    margin-bottom: 3px;
+    padding-block: 4px;
+  }
+  & .bot-input .bot-composer-tools {
+    flex-wrap: nowrap;
+    padding: 3px 5px;
+    gap: 4px;
+  }
+  & .bot-composer-options {
+    flex-wrap: nowrap;
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  & .bot-composer-options > * {
+    flex: none;
+  }
+  & .bot-composer-actions {
+    flex: none;
+  }
+  & .bot-input textarea[data-slot] {
+    min-height: 32px;
+    max-height: 52px;
+    padding: 5px 8px;
+  }
+}
+:root[data-ap-tiny] .workbench-topbar .topbar-trailing {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  & .appearance-restore {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+  }
+}
+:root[data-ap-tiny] .bot-composer .bot-composer-options button {
+  white-space: nowrap;
+  min-width: max-content;
+}
+
+/* Floating UI places portals in viewport pixels. Only the menu content should
+   inherit the workbench's layout scale, not the translation of its wrapper. */
+:root[data-ap-zoom] [data-reka-popper-content-wrapper] {
+  zoom: calc(1 / var(--ap-scale));
+  & > * {
+    zoom: var(--ap-scale);
+  }
+}

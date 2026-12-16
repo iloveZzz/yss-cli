@@ -55,7 +55,9 @@ export interface ReadOnlyToolTraceEvent extends RetrievalAudit {
 export interface ScopedReadOnlyToolsConfig {
   sessionKey: string
   workbench: Workbench
-  specGovernance?: Pick<SpecGovernanceRepository, 'recordedHomes' | 'listHomes'>
+  specGovernance?: Pick<SpecGovernanceRepository, 'listHomes'>
+  /** A verified interactive Home may alias the bound project's own wiki, never another root. */
+  verifyOwnHomeId?: (projectId: string, root: string) => Promise<string | undefined>
   store: WorkbenchStore
   searchService: BotSearchServicePort
   desktopSearch?: boolean

@@ -1,0 +1,10 @@
+/* Never display a light canvas while resolving an authenticated directory's theme. */
+html:root:has(.app-startup) {
+  background: #212532;
+  color: #e4e9f1;
+}
+html:root:has(.app-startup) .app-startup,
+html:root:has(.app-startup) .app-startup strong {
+  background: transparent;
+  color: inherit;
+}

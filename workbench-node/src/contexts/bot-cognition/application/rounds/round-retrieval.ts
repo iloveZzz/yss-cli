@@ -8,13 +8,19 @@ export function roundRetrieval(
   conversationHistoryOnly: boolean | undefined,
   askQuestion: (input: { prompt: string, reason: string, options: string[] }, signal: AbortSignal) => Promise<string>,
 ) {
-  const { jobId, convId, assistantId, controller } = params
+  const { jobId, convId, assistantId, controller, home } = params
+  const map = home?.maps.length === 1 ? home.maps[0] : undefined
+  const access = home?.access
+  const service = ctx.home
   return !params.channelMaterials && !params.matterExpert && ctx.botSearch
     ? createScopedReadOnlyTools({
         sessionKey: `${convId}:${jobId}`,
         restrictHistoryToConversation: conversationHistoryOnly,
         workbench: ctx.workbench,
         specGovernance: ctx.specGovernance,
+        verifyOwnHomeId: map && access && service && !params.isChannel
+          ? (projectId, root) => service.verifyOwnHomeId(map, access, projectId, root)
+          : undefined,
         store: ctx.store,
         searchService: ctx.botSearch,
         desktopSearch: params.allowDesktopMemory,

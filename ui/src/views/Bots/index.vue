@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { layoutRect } from '@/lib/layout-geometry'
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import { writeRestriction } from '../../../../workbench-node/src/protocol/contracts/bot-matter-control'
 import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
@@ -9,9 +10,10 @@ import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
-import { createReusableTemplate, useElementSize, useStorage, useEventListener, useMediaQuery, useOnline, useWindowSize } from '@vueuse/core'
+import { layoutWidth as windowWidth } from '@/features/appearance'
+import { createReusableTemplate, useElementSize, useStorage, useEventListener, useOnline } from '@vueuse/core'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
-import { ArrowUp, ArrowUpRight, ChevronDown, Route, Star, Hash, Layers, ClipboardCheck, CornerDownRight, Ellipsis, ExternalLink, Folder, FolderInput, GitBranch, Globe, LayoutPanelTop, ListChecks, Loader2, MessageSquarePlus, PanelLeft, PanelLeftClose, PanelRight, PencilLine, Plus, RotateCcw, Settings2, ShieldCheck, Sparkles, Square, Trash2, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, Route, Star, Hash, Layers, ClipboardCheck, CornerDownRight, Ellipsis, ExternalLink, Folder, FolderInput, GitBranch, Globe, Keyboard, LayoutPanelTop, ListChecks, Loader2, MessageSquarePlus, PanelLeft, PanelLeftClose, PanelRight, PencilLine, Plus, RotateCcw, Settings2, ShieldCheck, Sparkles, Square, Trash2, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -23,12 +25,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import HelpTip from '@/components/HelpTip.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import ProjectOpenMenu from '@/components/ProjectOpenMenu.vue'
 import { apiRequest, ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
 import { classifyPiNotReady, type PiSandboxMode } from '@/services/workbench-pi'
-import { botModelLabel } from './components/bot-runtime-label'
+import { botModelLabel, compactModelLabel } from './components/bot-runtime-label'
 import { terminalJob, agentHostLabels, answerJob, isControlledBotHost, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
 import { getDesktopBrowserBridge } from '@/services/desktop-browser'
 import {
@@ -195,8 +198,8 @@ const assistantsById = computed(() => new Map(catalog.value?.catalog.assistants.
 const occupiedAvatars = computed(() => catalog.value?.catalog.assistants.flatMap(bot =>
   !bot.archived && isBotAvatar(bot.settings.avatar) ? [bot.settings.avatar] : []) ?? [])
 const overviewRef = useTemplateRef<InstanceType<typeof BotOverviewPanel>>('overviewRef')
-const wideNav = useMediaQuery('(min-width: 960px)')
-const wideSettings = useMediaQuery('(min-width: 1280px)')
+const wideNav = computed(() => windowWidth.value >= 960)
+const wideSettings = computed(() => windowWidth.value >= 1280)
 const { layout, saveWidth, setNavCollapsed, setSettingsCollapsed } = useBotLayout()
 const navOpen = shallowRef(false)
 // Keep this object stable: Reka re-registers the handle when its margins change.
@@ -216,7 +219,6 @@ const [DefineSettingsTitle, ReuseSettingsTitle] = createReusableTemplate()
 const [DefineSettingsBody, ReuseSettingsBody] = createReusableTemplate()
 const [DefineMatterIndex, ReuseMatterIndex] = createReusableTemplate<{ query: string }>()
 const [DefineMatterDetails, ReuseMatterDetails] = createReusableTemplate()
-const { width: windowWidth } = useWindowSize()
 // Keep the 740px board plus its padding and the 1px splitter when possible.
 const navCollapseBelow = shallowRef(layout.navWidth + 781)
 const navCollapsed = computed(() => layout.navManual ? layout.navCollapsed : windowWidth.value < navCollapseBelow.value)
@@ -668,7 +670,7 @@ const autoScroll = useSmoothAutoScroll(editorPanel, messageList, {
   showJumpDebounceMs: 150,
   hasLiveUpdates: () => Boolean(active.value),
   instantResize: splitterDragging,
-  interactionSelector: '[data-bot-card], .bot-question, .approval-card, .process-group',
+  interactionSelector: '[data-bot-card], .bot-question, .approval-card, .process-group, .bot-reply-progress',
   onScrollSettled: ({ atBottom, scrollTop }) => {
     if (selected.value && selected.value === conv.value?.id) {
       if (atBottom) conversationPositions.delete(selected.value)
@@ -678,6 +680,7 @@ const autoScroll = useSmoothAutoScroll(editorPanel, messageList, {
 })
 const scrolledAway = autoScroll.showJumpToLatest
 const unseenUpdates = autoScroll.unseenUpdates
+const latestLabel = computed(() => unseenUpdates.value > 0 ? '有新动态 · 回到最新' : '回到最新')
 const mobileVersionWarning=shallowRef('')
 const routeReceipt = computed(() => typeof route.query.receipt === 'string' ? route.query.receipt : '')
 const routeRound = computed(() => route.query.round || (routeReceipt.value
@@ -932,6 +935,12 @@ const runtimeHost = computed(() => runtime.value?.host ?? defaultBotHost)
 const runtimeLabel = computed(() => agentHostLabels[runtimeHost.value])
 const effectiveModel = computed(() => runtime.value?.model)
 const needsExplicitModel = computed(() => (runtimeHost.value === 'pi' || isControlledBotHost(runtimeHost.value)) && !effectiveModel.value)
+const runtimeState = computed(() => {
+  if (!availability.value) return { state: 'checking', label: '核对中' }
+  if (!availability.value.available) return { state: 'error', label: '宿主不可用' }
+  if (needsExplicitModel.value) return { state: 'warning', label: '待选模型' }
+  return { state: 'ready', label: '已就绪' }
+})
 const runtimeModelLabel = computed(() => {
   if (runtimeHost.value === 'dsh' && !effectiveModel.value) return availability.value?.model?.id ?? '默认模型'
   if (runtimeHost.value === 'opencode' && availability.value?.model?.displayName) {
@@ -1358,7 +1367,7 @@ async function loadEarlier() {
   }
 }
 function messageOffset(panel: HTMLElement, card: HTMLElement) {
-  return Math.max(0, panel.scrollTop + card.getBoundingClientRect().top - panel.getBoundingClientRect().top - 16)
+  return Math.max(0, panel.scrollTop + layoutRect(card).top - layoutRect(panel).top - 16)
 }
 async function jumpToMessage(id: string) {
   const panel = editorPanel.value
@@ -3089,11 +3098,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
         class="bot-topbar-action-pill topbar-no-drag"
         :data-active="rightPaneMode === 'browser' || undefined"
         :aria-pressed="rightPaneMode === 'browser'"
-        title="打开或收起内置受控浏览器"
+        aria-label="打开或收起内置受控浏览器" title="打开或收起内置受控浏览器"
         @click="toggleBrowserPane()"
       >
         <Globe :size="13" aria-hidden="true" />
-        <span>浏览器</span>
+        <span class="bot-browser-label">浏览器</span>
         <span
           v-if="activeHandoffRound && rightPaneMode !== 'browser'"
           class="bot-top-canvas-dot"
@@ -3462,7 +3471,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <BotAvatar :avatar="profileOwner?.settings.avatar" :identity="profileOwner?.id" :size="60" />
                 <h2>与 {{ profileOwner?.settings.name ?? '助手' }} 开启新话题</h2>
               </template>
-              <p class="muted text-xs">{{ channelOwner?.settings.title || profileOwner?.settings.title || '独立对话上下文，共享记忆、技能与工作区' }}</p>
+              <p v-if="channelOwner || profileOwner?.settings.title !== profileOwner?.settings.name" class="muted text-xs">
+                {{ channelOwner?.settings.title || profileOwner?.settings.title || '独立对话上下文，共享记忆、技能与工作区' }}
+              </p>
               <details v-if="channelOwner && !matters.summaryOnly" :key="conv.id" class="channel-roster">
                 <summary>成员与职责 · {{ roster.length }}</summary>
                 <ul>
@@ -3661,8 +3672,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :rounds="view.rounds" :top-for="id => roundWindow?.topFor(id)" :viewport="editorPanel" :list="messageList"
             :dsh-read-only="dshReadOnlyView" @jump="jumpToMessage" />
           <Transition name="workbench-feedback">
-            <Button v-if="scrolledAway && view.rounds.length" type="button" size="sm" variant="outline" class="bot-latest-pill" @click="scrollToLatest(false)">
-              {{ unseenUpdates > 0 ? '有新动态 · 回到最新 ↓' : '回到最新 ↓' }}
+            <Button v-if="scrolledAway && view.rounds.length" type="button" size="icon-sm" variant="outline"
+              class="bot-latest-pill" :aria-label="latestLabel" :title="latestLabel" @click="scrollToLatest(false)">
+              <ArrowDown aria-hidden="true" />
+              <span v-if="unseenUpdates > 0" class="bot-latest-dot" aria-hidden="true" />
             </Button>
           </Transition>
         </div>
@@ -3952,12 +3965,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 >
                   <Plus :size="15" aria-hidden="true" />
                 </Button>
-                <Button id="bot-run-settings-trigger" size="sm" type="button" variant="ghost" class="bot-tool-btn" aria-label="运行设置" aria-haspopup="dialog" title="运行设置" @click="showScope">
-                  <Settings2 :size="14" aria-hidden="true" />
-                </Button>
                 <Button size="sm" type="button" variant="ghost" class="bot-tool-btn" title="交付要求" :data-active="deliveryOpen || undefined" :aria-expanded="deliveryOpen" @click="deliveryOpen = !deliveryOpen">
                   <ListChecks :size="13" aria-hidden="true" />
-                  <span class="sr-only">交付要求</span><span><template v-if="deliveryItems.length"> · {{ deliveryItems.length }}</template></span>
+                  <span class="sr-only">交付要求</span>
+                  <span v-if="deliveryItems.length" class="rounded bg-muted px-1 text-xs tabular-nums">{{ deliveryItems.length }}</span>
                 </Button>
                 <Button
                   v-if="!dshReadOnlyView && view.rounds.length > 0 && !isInvalidatedSession"
@@ -3973,9 +3984,26 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   <span :class="{ 'sr-only': !distillBusy }">{{ distillBusy ? '正在提炼…' : '提炼记忆/事实' }}</span>
                 </Button>
                 <Button v-if="distillBusy && distillRun" size="sm" type="button" variant="destructive" @click="stopDistill">停止蒸馏</Button>
-                <button type="button" class="bot-scope-pill" title="点击查看或调整运行范围与权限" @click="showScope">
-                  <ShieldCheck :size="12" aria-hidden="true" />
-                  <span class="truncate">{{ accessSummary }}</span>
+                <Popover v-if="!channelOwner">
+                  <PopoverTrigger as-child>
+                    <Button variant="ghost" size="sm" class="bot-tool-btn" type="button" aria-label="输入快捷键" title="输入快捷键">
+                      <Keyboard aria-hidden="true" />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent side="top" align="center" class="w-48 p-3 text-xs" aria-label="输入快捷键">
+                    <dl class="grid grid-cols-2 gap-y-2">
+                      <dt>发送</dt><dd class="text-right"><kbd>Enter</kbd></dd>
+                      <dt>换行</dt><dd class="text-right"><kbd>Shift+Enter</kbd></dd>
+                      <dt>引用与记忆</dt><dd class="text-right"><kbd>@</kbd></dd>
+                      <dt>选择技能</dt><dd class="text-right"><kbd>$</kbd></dd>
+                    </dl>
+                  </PopoverContent>
+                </Popover>
+                <button id="bot-run-settings-trigger" type="button" class="bot-scope-pill" aria-haspopup="dialog"
+                  :aria-label="'运行设置 · ' + accessSummary" :title="'运行设置 · ' + accessSummary" @click="showScope">
+                  <ShieldCheck :size="14" aria-hidden="true" />
+                  <span class="min-w-0 text-start whitespace-normal wrap-anywhere">{{ accessSummary }}</span>
+                  <ChevronDown :size="12" aria-hidden="true" />
                 </button>
               </div>
               <div class="bot-composer-actions">
@@ -3995,21 +4023,24 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <span class="bot-runtime-status">
               <span
                 class="bot-runtime-dot"
-                :data-state="!availability ? 'checking' : !availability.available ? 'error' : needsExplicitModel ? 'warning' : 'ready'"
-                aria-hidden="true"
+                :data-state="runtimeState.state" :title="runtimeState.label"
+                role="img" :aria-label="runtimeState.label"
               />
               <span v-if="availability" class="bot-runtime-label">
+                <span v-if="runtimeState.state === 'error'" class="text-destructive">{{ runtimeState.label }}</span>
                 <span>{{ runtimeLabel }} · {{ runtimeHost === 'dsh' || isControlledBotHost(runtimeHost) ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑') }}</span>
                 <span class="bot-runtime-sep" aria-hidden="true">·</span>
                 <button
                   type="button"
                   class="bot-runtime-model-btn"
                   :data-unset="needsExplicitModel || undefined"
+                  :aria-label="'本会话模型 · ' + runtimeModelLabel"
                   :disabled="!canChange || dshReadOnlyView"
                   :title="needsExplicitModel ? '此宿主不默认选择模型，点击选择模型' : runtimeModelLabel + ' · 点击查看或切换模型'"
                   @click="showScope($event, true)"
                 >
-                  {{ needsExplicitModel ? '未选择模型 · 点击选择' : channelOwner ? runtimeModelLabel.split(' · ')[0] : runtimeModelLabel }}
+                  <span class="min-w-0 truncate">{{ needsExplicitModel ? '选择模型' : runtime && effectiveModel ? compactModelLabel(runtime) : runtimeModelLabel }}</span>
+                  <ChevronDown v-if="canChange && !dshReadOnlyView" :size="12" aria-hidden="true" />
                 </button>
                 <span v-if="visionCapabilityBadge" class="bot-vision-pill" :data-tone="visionCapabilityBadge.tone">
                   {{ visionCapabilityBadge.label }}
@@ -4021,7 +4052,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </span>
               <span v-else class="bot-runtime-label">正在核对 {{ runtimeLabel }}</span>
             </span>
-            <span v-if="!channelOwner" class="bot-runtime-shortcuts" aria-hidden="true">Enter 发送 · Shift+Enter 换行 · @ 助手 · $ 技能</span>
           </div>
         </div>
       </template>

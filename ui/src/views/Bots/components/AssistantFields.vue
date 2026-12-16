@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useId } from 'vue'
+import HelpTip from '@/components/HelpTip.vue'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
@@ -38,7 +39,11 @@ function applySuggestion(suggestion: AssistantDraftSuggestion) {
     </div>
     <div><Label :for="id + '-title'">称号</Label><Input :id="id + '-title'" v-model="fields.title" maxlength="120" /></div>
     <div>
-      <Label :for="id + '-role'">角色类型</Label>
+      <div class="flex items-center gap-1">
+        <Label :for="id + '-role'">角色类型</Label>
+        <HelpTip label="查看角色与技能说明" :title="botProfiles[fields.profile].label" :text="botProfiles[fields.profile].description"
+          meta="角色建议仅用于新建。已保存或复制的助手沿用原组合，可在「技能组合」中导入本机技能副本。" />
+      </div>
       <Select :model-value="fields.profile" @update:model-value="fields.profile = $event as BotProfile">
         <SelectTrigger :id="id + '-role'" aria-label="角色类型" class="w-full">
           <SelectValue>{{ botProfiles[fields.profile].label }}</SelectValue>
@@ -58,7 +63,6 @@ function applySuggestion(suggestion: AssistantDraftSuggestion) {
           </SelectItem>
         </SelectContent>
       </Select>
-      <p class="muted">{{ botProfiles[fields.profile].description }}。角色建议仅用于新建。已保存或复制的助手沿用原组合，本机技能可在「技能组合」中导入副本。</p>
       <p v-if="fields.profile === 'review'" class="mt-1 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
         代码审查助手默认以只读（readOnly）运行，权限上限为按次审批修改（不支持完全放开），对外跨助手委派亦锁定只读；将既有可写助手切换为此角色时，权限会自动收紧为只读。
       </p>
@@ -67,9 +71,9 @@ function applySuggestion(suggestion: AssistantDraftSuggestion) {
       <Textarea :id="id + '-instruction'" v-model="fields.instruction" :rows="4" maxlength="16000" placeholder="例如，先给结论，再列依据和待确认事项" />
       <p class="muted">补充助手长期遵守的职责、处理方式或交付格式。首条任务在会话里发送。</p></div>
     <AssistantDraftSuggestionPanel v-if="draftTools" :fields="fields" :disabled="pending" @apply="applySuggestion" />
+    <p class="border-t pt-2 text-muted-foreground">默认设置用于新会话和频道派发</p>
     <BotRuntimeFields v-model="fields.runtime" :host-label="draftTools ? '默认 Agent' : '默认宿主'"
       model-label="默认模型" :allow-test="draftTools || fields.runtime.host === 'opencode'" :disabled="pending" />
-    <p class="muted">{{ draftTools ? '默认 Agent 和模型用于新会话和频道派发。' : '默认宿主用于该助手的新会话和频道派发。' }}</p>
   </div>
 </template>
 

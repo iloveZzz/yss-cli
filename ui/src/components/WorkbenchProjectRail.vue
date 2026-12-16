@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { layoutRect } from '@/lib/layout-geometry'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { Check, ChevronDown, FolderKanban, RefreshCw, Search } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -70,8 +71,8 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   if (!container || !compact || !id) return
   const selected = container.querySelector('.project-shortcuts [aria-current="page"]')
   if (!selected) return
-  const viewport = container.getBoundingClientRect()
-  const shortcut = selected.getBoundingClientRect()
+  const viewport = layoutRect(container)
+  const shortcut = layoutRect(selected)
   if (shortcut.left < viewport.left) container.scrollBy({ left: shortcut.left - viewport.left - 6, behavior: 'instant' })
   else if (shortcut.right > viewport.right) container.scrollBy({ left: shortcut.right - viewport.right + 6, behavior: 'instant' })
 }, { flush: 'post' })

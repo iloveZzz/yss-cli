@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { layoutRect, layoutZoom } from '@/lib/layout-geometry'
 import { computed, onScopeDispose, shallowRef, useTemplateRef, watch, type CSSProperties } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
@@ -18,15 +19,16 @@ let frame = 0
 function measure() {
   const port = scrollport.value
   if (!port) return
-  const rect = port.getBoundingClientRect()
+  const rect = layoutRect(port)
+  const zoom = layoutZoom(port)
   const root = document.documentElement
   const minTop = Number.parseFloat(getComputedStyle(root).scrollPaddingBlockStart) || 0
   const x = rect.left + port.clientLeft
   const y = rect.top + port.clientTop
   const left = Math.max(0, x)
   const top = Math.max(minTop, y)
-  const width = Math.max(0, Math.min(root.clientWidth, x + port.clientWidth) - left)
-  const height = Math.max(0, Math.min(root.clientHeight, y + port.clientHeight) - top)
+  const width = Math.max(0, Math.min(root.clientWidth / zoom, x + port.clientWidth) - left)
+  const height = Math.max(0, Math.min(root.clientHeight / zoom, y + port.clientHeight) - top)
   bounds.value = {
     left: port.scrollLeft + left - x + 'px',
     top: port.scrollTop + top - y + 'px',

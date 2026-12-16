@@ -3,6 +3,7 @@ import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vu
 import { Plus, Minus, Maximize, Fullscreen, Folder, BookOpen, FileText } from '@lucide/vue'
 import { arrange, fallback, type Point, type Layout } from './graph-layout'
 import WorkerLayout from './graph-worker?worker'
+import { appearanceKey, reduced } from '@/features/appearance'
 import { graphMotion } from './graph-motion'
 import { paint, type Viewport } from './graph-paint'
 import { material, type Mode, type Scene, type Settings } from './graph-model'
@@ -62,7 +63,6 @@ function releaseNeighbors() {
     draw()
   }
 }
-const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
 const pointer = shallowRef<Point>({ x: 0, y: 0 })
 const tipStyle = computed(() => ({
   left: Math.max(8, Math.min(w - 268, pointer.value.x + 28)) + 'px',
@@ -149,7 +149,7 @@ function draw(fast = false) {
     frame = 0
     if (!canvas.value || !w || !h) return
     const now = performance.now()
-    const enabled = props.settings.motion && !reduced.matches
+    const enabled = props.settings.motion && !reduced.value
     const focus = hover.value || keyboard.value || props.selected
     const edge = over.value || props.edge
     const sample = motion.sample(props.scene, positions.value, view.value, enabled, moving || !!pointers.size, now)
@@ -377,6 +377,7 @@ watch(
     if (route.size) replay()
   },
 )
+watch([reduced, appearanceKey], preferenceChanged, { flush: 'post' })
 watch(() => props.mode, loadPins, { immediate: true })
 watch([() => props.scene, () => props.mode, () => props.settings.spacing], () => layout(), { flush: 'post' })
 watch(
@@ -385,7 +386,6 @@ watch(
   { deep: true },
 )
 onMounted(() => {
-  reduced.addEventListener('change', preferenceChanged)
   observer = new ResizeObserver(() => {
     const el = host.value!
     const width = el.clientWidth,
@@ -425,7 +425,6 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   stop()
-  reduced.removeEventListener('change', preferenceChanged)
   observer.disconnect()
   cancelAnimationFrame(frame)
   clearTimeout(settle)
@@ -485,7 +484,7 @@ function move(e: PointerEvent) {
     return
   }
   if (!moved && Math.hypot(x - start.x, y - start.y) < 4) return
-  if (!moved && drag && props.settings.motion && !reduced.matches && positions.value.size <= 220) {
+  if (!moved && drag && props.settings.motion && !reduced.value && positions.value.size <= 220) {
     const ids = new Set<string>()
     for (const e of props.scene.edges) {
       const id = e.a === drag ? e.b : e.b === drag ? e.a : ''

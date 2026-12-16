@@ -46,9 +46,13 @@ const label = computed(() => occupancy.value ? `上下文 ${percentage.value}%` 
   <Popover v-if="!view.conversation.archived && (usage || source || canHandoff)" v-model:open="open">
     <PopoverTrigger as-child>
       <Button type="button" variant="ghost" size="sm" class="bot-context-trigger"
-        :data-tone="tone" :aria-label="warning ? `${label}。${warning}` : label">
-        <Gauge :size="15" aria-hidden="true" />
-        <span class="bot-context-trigger-label">上下文</span>
+        :data-tone="tone" :title="label" :aria-label="warning ? `${label}。${warning}` : label">
+        <svg v-if="occupancy" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+          <circle cx="10" cy="10" r="8" opacity=".18" />
+          <circle cx="10" cy="10" r="8" pathLength="100" transform="rotate(-90 10 10)"
+            :stroke-dasharray="Math.min(100, Math.max(0, (usage?.ratio ?? 0) * 100)) + ' 100'" />
+        </svg>
+        <Gauge v-else :size="15" aria-hidden="true" />
         <strong class="bot-context-trigger-value">{{ occupancy ? `${percentage}%` : '未知' }}</strong>
         <ChevronDown :size="12" class="bot-context-chevron" aria-hidden="true" />
       </Button>

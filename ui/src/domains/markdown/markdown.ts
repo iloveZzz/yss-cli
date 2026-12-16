@@ -320,6 +320,18 @@ for (const type of ['code_block', 'fence']) {
     `<div class="markdown-code-scroll" role="region" aria-label="代码块，可横向滚动" tabindex="0">${renderCode(tokens, index, options, env, renderer)}</div>`
 }
 
+/** Original character ranges of top-level prose, excluding lists, tables, quotes and fences. */
+export function proseRanges(text: string) {
+  const tokens: ReturnType<typeof markdown.parse> = []
+  markdown.block.parse(text, markdown, {}, tokens)
+  const starts = [0]
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1)
+  return tokens.flatMap(({ type, level, map }) =>
+    type === 'paragraph_open' && level === 0 && map
+      ? [{ start: starts[map[0]]!, end: starts[map[1]] ?? text.length }]
+      : [])
+}
+
 export function renderMarkdown(text: string, options?: MarkdownOptions): string {
   const source = options?.hideSpecMetadata === false
     ? text

@@ -21,3 +21,12 @@ export function botModelLabel({ host, model }: BotRuntime) {
 export function botRuntimeLabel(runtime: BotRuntime) {
   return `${agentHostLabels[runtime.host]} · ${botModelLabel(runtime)}`
 }
+
+export function compactModelLabel({ host, model }: BotRuntime) {
+  if (!model) return host === 'dsh' ? '默认模型' : '未选择模型'
+  if (host === 'mcode' || host === 'opencode') {
+    const { service, name } = controlledModelLabel(host, model)
+    return service + ' · ' + name
+  }
+  return model.id
+}

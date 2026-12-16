@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { layoutRect } from '@/lib/layout-geometry'
 import { ChevronDown, List } from '@lucide/vue'
 import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
@@ -17,8 +18,8 @@ watch([() => props.current, open], () => {
   const viewport = list.value
   const current = viewport?.querySelector<HTMLElement>('[aria-current="location"]')
   if (!viewport?.clientHeight || !current) return
-  const bounds = viewport.getBoundingClientRect()
-  const item = current.getBoundingClientRect()
+  const bounds = layoutRect(viewport)
+  const item = layoutRect(current)
   if (item.bottom > bounds.bottom) viewport.scrollTop += item.bottom - bounds.bottom + 5
   else if (item.top < bounds.top) viewport.scrollTop += item.top - bounds.top - 5
 }, { flush: 'post', immediate: true })

@@ -1,3 +1,4 @@
+import { defaultAppearance, storedAppearance, type AppearanceChange, type AppearanceEntry } from '../../../protocol/appearance.js'
 import { readChange, specChange } from './spec-change.js'
 import { discussion } from './spec-discussion.js'
 import { specIncrement } from './spec-increment.js'
@@ -365,6 +366,26 @@ export class SpecGovernanceRepository {
 
   hasSpecMaterialReview(specId: string): boolean {
     return this.store.extensionById('specMaterialReview', specId) !== null
+  }
+
+  getAppearance() {
+    return storedAppearance.parse(this.store.extensionById(UI_PREFERENCE_KIND, 'appearance') ?? {})
+  }
+
+  saveAppearance(entry: AppearanceEntry, change: AppearanceChange) {
+    // Read and merge within the same single-writer transaction. Reset is one record.
+    const saved = this.store.saveExtension(UI_PREFERENCE_KIND, 'appearance', () => {
+      const state = this.getAppearance()
+      if ('zoom' in change) state[entry] = change.zoom
+      else if ('reset' in change) {
+        state.shared = defaultAppearance
+        state[entry] = 100
+      } else {
+        state.shared = { ...state.shared, ...change.set }
+      }
+      return { ...state, revision: state.revision + 1 }
+    })
+    return storedAppearance.parse(saved)
   }
 
   getWikiReaderLayout(): WikiReaderLayout | null {

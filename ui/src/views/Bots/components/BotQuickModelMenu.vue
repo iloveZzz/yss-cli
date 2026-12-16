@@ -38,7 +38,7 @@ const canEdit = computed(() => !props.readOnly && !props.archived && isExecutabl
 
 const compactLabel = computed(() => {
   const model = props.runtime.model
-  if (!model) return `${hostLabel.value} ${allowDefault.value ? '默认' : '未选择模型'}`
+  if (!model) return allowDefault.value ? '默认模型' : '未选择模型'
   if (isControlledBotHost(props.runtime.host)) return controlledModelLabel(props.runtime.host, model).name
   const { id } = model
   const slash = id.lastIndexOf('/')
@@ -48,8 +48,8 @@ const compactLabel = computed(() => {
 const fullTitle = computed(() => {
   const current = props.runtime.model
     ? `${props.runtime.model.provider} / ${props.runtime.model.id}`
-    : `${hostLabel.value} ${allowDefault.value ? '默认模型' : '未选择模型'}`
-  return `当前模型：${hostLabel.value} · ${current}`
+    : allowDefault.value ? '默认模型' : '未选择模型'
+  return `助手默认模型：${hostLabel.value} · ${current}`
 })
 
 const mergedChoices = computed<AgentModelOption[]>(() => {
@@ -168,7 +168,7 @@ function goFullSettings() {
     <PopoverContent align="end" :side-offset="8" :collision-padding="10" :data-host="runtime.host" class="bot-quick-model-popover p-0">
       <div class="bqm-head">
         <span class="bqm-host-badge">{{ hostLabel }}</span>
-        <span class="bqm-head-title">快捷切换模型</span>
+        <span class="bqm-head-title">助手默认模型</span>
         <button
           type="button"
           class="bqm-refresh-btn"

@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { layoutRect } from '@/lib/layout-geometry'
+import { layoutWidth, preferredMotion, scale } from '@/features/appearance'
 import { computed, nextTick, onMounted, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
-import { useEventListener, useMediaQuery, usePreferredReducedMotion } from '@vueuse/core'
+import { useEventListener, useMediaQuery } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import DesktopConnectionNotice from '@/components/DesktopConnectionNotice.vue'
@@ -68,17 +70,16 @@ const terminalOpen = terminalPanelOpenUrl()
 const nativeLayout = shallowRef(terminalOpen ? initialTerminalLayout() : undefined)
 const terminalMode = computed(() => nativeLayout.value?.mode ?? 'hidden')
 const terminalMaximized = computed(() => terminalMode.value === 'maximized')
-const canExpandBrowserRail = useMediaQuery('(min-width: 720px)')
+const canExpandBrowserRail = computed(() => layoutWidth.value >= 720)
 const canExpandRail = computed(() => nativeLayout.value?.railViewport?.canExpand ?? canExpandBrowserRail.value)
 const railPreference = shallowRef(true)
 const railCollapsed = computed(() => !canExpandRail.value || railPreference.value)
 const isHome = computed(() => route.path === '/workbench')
-const preferredMotion = usePreferredReducedMotion()
 const feedbackMotion = provideWorkbenchMotion(() => route.fullPath, () =>
   preferredMotion.value === 'no-preference' && !terminalMaximized.value && !expired.value)
 const staticGlass = useMediaQuery('(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)')
 const { moveGlassHighlight, clearGlassHighlight } = useGlassHighlight(() => preferredMotion.value === 'no-preference' && !staticGlass.value)
-watch(staticGlass, clearGlassHighlight)
+watch([staticGlass, preferredMotion], clearGlassHighlight)
 const surface = useTemplateRef<HTMLElement>('surface')
 const skipLinkEl = useTemplateRef<HTMLAnchorElement>('skipLinkEl')
 const SKIP_LINK_POS_KEY = 'yss.workbench.skipLinkPos.v1'
@@ -101,13 +102,13 @@ let skipLinkDragMoved = false
 let skipLinkDragState: { pointerId: number; startX: number; startY: number; originX: number; originY: number } | null = null
 
 function clampSkipLinkPos(x: number, y: number): { x: number; y: number } {
-  const rect = skipLinkEl.value?.getBoundingClientRect()
+  const rect = skipLinkEl.value ? layoutRect(skipLinkEl.value) : undefined
   const width = rect?.width && rect.width > 0 ? rect.width : 92
   const height = rect?.height && rect.height > 0 ? rect.height : 24
   const minX = 8
-  const maxX = Math.max(minX, window.innerWidth - width - 8)
+  const maxX = Math.max(minX, layoutWidth.value - width - 8)
   const minY = 46
-  const maxY = Math.max(minY, window.innerHeight - height - 8)
+  const maxY = Math.max(minY, window.innerHeight * 100 / scale.value - height - 8)
   return {
     x: Math.round(Math.min(maxX, Math.max(minX, x))),
     y: Math.round(Math.min(maxY, Math.max(minY, y))),
@@ -127,7 +128,7 @@ function onSkipLinkPointerDown(event: PointerEvent) {
   if (event.button !== 0) return
   const el = skipLinkEl.value
   if (!el) return
-  const rect = el.getBoundingClientRect()
+  const rect = layoutRect(el)
   skipLinkDragMoved = false
   skipLinkDragState = {
     pointerId: event.pointerId,
@@ -146,7 +147,7 @@ function onSkipLinkPointerMove(event: PointerEvent) {
   if (!skipLinkDragMoved && Math.hypot(dx, dy) < 4) return
   skipLinkDragMoved = true
   skipLinkDragging.value = true
-  skipLinkPos.value = clampSkipLinkPos(skipLinkDragState.originX + dx, skipLinkDragState.originY + dy)
+  skipLinkPos.value = clampSkipLinkPos(skipLinkDragState.originX + dx * 100 / scale.value, skipLinkDragState.originY + dy * 100 / scale.value)
 }
 
 function finishSkipLinkDrag(event: PointerEvent) {
@@ -174,11 +175,13 @@ function onSkipLinkClick() {
   focusMain()
 }
 
-useEventListener(window, 'resize', () => {
+function constrainSkipLink() {
   if (skipLinkPos.value) {
     skipLinkPos.value = clampSkipLinkPos(skipLinkPos.value.x, skipLinkPos.value.y)
   }
-})
+}
+useEventListener(window, 'resize', constrainSkipLink)
+watch(scale, constrainSkipLink, { flush: 'post', immediate: true })
 const loadingRegion = useTemplateRef<InstanceType<typeof LoadingRegion>>('loadingRegion')
 let pageMotion: Animation | undefined
 let railObserver: ResizeObserver | undefined

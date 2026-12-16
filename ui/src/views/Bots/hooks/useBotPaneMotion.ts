@@ -1,5 +1,5 @@
 import { nextTick, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
-import { useMediaQuery } from '@vueuse/core'
+import { reduced } from '@/features/appearance'
 
 // Keep the splitter registered until its exit finishes. Margins reveal the
 // whole pane without squeezing its contents or saving intermediate widths.
@@ -9,7 +9,6 @@ export function useBotPaneMotion(
   available: () => boolean,
   dragging: Ref<boolean>,
 ) {
-  const reduced = useMediaQuery('(prefers-reduced-motion: reduce)')
   const mounted = shallowRef(visible.value)
   const side = id === 'bot-nav-pane' ? 'left' : 'right'
   const drawer = id === 'bot-visual-drawer'
@@ -50,10 +49,10 @@ export function useBotPaneMotion(
     // Only split panes resize the centre. The narrow drawer floats above it.
     if (!drawer) {
       for (const sibling of group.querySelectorAll<HTMLElement>(':scope > .bot-pane:not(.bot-pane-main)')) {
-        if (!sibling.dataset.sliding) sibling.style.setProperty('--bot-slide-width', sibling.getBoundingClientRect().width + 'px')
+        if (!sibling.dataset.sliding) sibling.style.setProperty('--bot-slide-width', sibling.offsetWidth + 'px')
       }
     }
-    const hidden = drawer ? 'translateX(100%)' : -panel.getBoundingClientRect().width + 'px'
+    const hidden = drawer ? 'translateX(100%)' : -panel.offsetWidth + 'px'
     const shown = drawer ? 'translateX(0)' : '0px'
     panel.dataset.sliding = side
     const motion = animation = panel.animate([

@@ -1,3 +1,4 @@
+import { preferredMotion as reducedMotion } from '@/features/appearance'
 import {
   computed,
   onScopeDispose,
@@ -8,7 +9,7 @@ import {
   type MaybeRefOrGetter,
   type Ref,
 } from 'vue'
-import { useEventListener, usePreferredReducedMotion } from '@vueuse/core'
+import { useEventListener } from '@vueuse/core'
 import {
   advancePacedText,
   arrivePacedText,
@@ -57,7 +58,6 @@ export function usePacedText(
   streaming: MaybeRefOrGetter<boolean>,
   options: UsePacedTextOptions = {},
 ): UsePacedTextReturn {
-  const reducedMotion = usePreferredReducedMotion()
   const clock = sharedRevealScheduler()
   const revealDelayMs = options.revealDelayMs ?? DEFAULT_REVEAL_DELAY_MS
 

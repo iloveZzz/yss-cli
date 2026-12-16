@@ -18,6 +18,7 @@ import EngineeringPanel from '@/components/EngineeringPanel.vue'
 import ExternalLinks from '@/components/ExternalLinks.vue'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
+import { AppearanceSettings } from '@/features/appearance'
 import BackupForms from './components/BackupForms.vue'
 import CuaSettingsPanel from './components/CuaSettingsPanel.vue'
 import DelegationGuardrailsCard from './components/DelegationGuardrailsCard.vue'
@@ -42,6 +43,7 @@ const canManagePi = computed(() => {
 })
 const groups = [
   { value: 'general', label: '本机与诊断' },
+  { value: 'appearance', label: '外观' },
   { value: 'pi', label: 'Pi 与扩展' },
   { value: 'cua', label: '桌面控制' },
   { value: 'mobile', label: '移动设备' },
@@ -158,7 +160,8 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
 <template>
   <div class="page-heading">
     <WorkbenchBreadcrumb title="本机设置" />
-    <Button v-if="!pageActionsInToolbar" variant="outline" :disabled="loading" @click="refreshTools">
+    <div v-if="group==='appearance'" id="appearance-actions" />
+    <Button v-else-if="!pageActionsInToolbar" variant="outline" :disabled="loading" @click="refreshTools">
       <LoadingIndicator :active="loading && !!info" />
       {{ loading ? '诊断中…' : '重新诊断' }}
     </Button>
@@ -167,7 +170,10 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
     <TabsList v-scroll-edges class="settings-navigation scroll-fade-x" aria-label="设置分组">
       <TabsTrigger v-for="item in groups" :key="item.value" :value="item.value">{{ item.label }}</TabsTrigger>
     </TabsList>
-    <Alert v-if="error" class="notice error" role="alert" variant="destructive">{{ error }}</Alert>
+    <TabsContent v-if="group==='appearance'" value="appearance" class="min-w-0">
+      <AppearanceSettings />
+    </TabsContent>
+    <Alert v-if="error && group!=='appearance'" class="notice error" role="alert" variant="destructive">{{ error }}</Alert>
     <TabsContent value="general" class="min-w-0">
       <Card v-if="info" class="platform-section block gap-0 py-0 shadow-none" :aria-busy="loading">
         <div class="section-heading">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { layoutRect } from '@/lib/layout-geometry'
 import { ChevronDown, ChevronRight, ListTree } from '@lucide/vue'
 import { computed, ref, useId, useTemplateRef, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
@@ -58,8 +59,8 @@ function revealCurrent() {
   if (!viewport?.clientHeight) return
   const active = viewport.querySelector<HTMLElement>('[aria-current="location"]')
   if (!active) return
-  const bounds = viewport.getBoundingClientRect()
-  const item = active.getBoundingClientRect()
+  const bounds = layoutRect(viewport)
+  const item = layoutRect(active)
   if (item.bottom > bounds.bottom - 14) viewport.scrollTop += item.bottom - bounds.bottom + 14
   else if (item.top < bounds.top + 14) viewport.scrollTop += item.top - bounds.top - 14
 }

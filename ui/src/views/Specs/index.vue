@@ -8,6 +8,7 @@ interface DisplayState {
 const displays = new Map<string, DisplayState>()
 </script>
 <script setup lang="ts">
+import { layoutZoom } from '@/lib/layout-geometry'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { computed, reactive, shallowRef, watch, nextTick, useId, useTemplateRef } from 'vue'
@@ -152,7 +153,7 @@ watch(
       const row = anchor && rows().find((element) => element.dataset.specId === anchor.id)
       const page = pageScrollEl()
       const offset = page?.scrollTop ?? window.scrollY
-      const top = anchor && row ? offset + row.getBoundingClientRect().top - anchor.top : saved.scrollTop
+      const top = anchor && row ? offset + (row.getBoundingClientRect().top - anchor.top) / (page ? layoutZoom(page) : 1) : saved.scrollTop
       const viewport = page ?? window
       viewport.scrollTo({ top, behavior: 'instant' })
       restorePosition.value = false

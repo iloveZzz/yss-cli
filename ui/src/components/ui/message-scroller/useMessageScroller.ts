@@ -1,3 +1,4 @@
+import { layoutRect } from '@/lib/layout-geometry'
 import type { ComputedRef, InjectionKey, Ref, ShallowRef } from "vue"
 import { computed, getCurrentScope, inject, nextTick, onMounted, onScopeDispose, provide, shallowRef, watch } from "vue"
 
@@ -136,13 +137,11 @@ function getMessageChildren(
 }
 
 function getElementOffsetTop(element: HTMLElement, viewport: HTMLElement): number {
-  const elementRect = element.getBoundingClientRect()
-  const viewportRect = viewport.getBoundingClientRect()
-  return elementRect.top - viewportRect.top + viewport.scrollTop
+  return getRelativeTop(element, viewport) + viewport.scrollTop
 }
 
 function getRelativeTop(element: HTMLElement, viewport: HTMLElement): number {
-  return element.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+  return layoutRect(element).top - layoutRect(viewport).top
 }
 
 function measureContentHeight({
@@ -156,11 +155,11 @@ function measureContentHeight({
 }): number {
   const children = getMessageChildren(content, spacer)
   const padding = getPadding(content)
-  const viewportRect = viewport.getBoundingClientRect()
+  const viewportRect = layoutRect(viewport)
   const scrollTop = viewport.scrollTop
   let height = padding.start + padding.end
   for (const child of children) {
-    const rect = child.getBoundingClientRect()
+    const rect = layoutRect(child)
     height = Math.max(height, rect.bottom - viewportRect.top + scrollTop + padding.end)
   }
   return height
@@ -199,7 +198,7 @@ function computeScrollTopForElement({
   viewport: HTMLElement
 }): number {
   const offsetTop = getElementOffsetTop(element, viewport)
-  const height = element.getBoundingClientRect().height
+  const height = layoutRect(element).height
   const padding = getContentPadding(spacer)
 
   if (align === "center") {
@@ -258,7 +257,7 @@ function computeVisibility({
 }): MessageScrollerVisibilityState {
   if (!content || !viewport)
     return EMPTY_VISIBILITY
-  const viewportRect = viewport.getBoundingClientRect()
+  const viewportRect = layoutRect(viewport)
   const anchorLine = viewportRect.top + scrollMargin + scrollPreviousItemPeek
   const noIntersectionObserver = typeof IntersectionObserver === "undefined"
   const visible: string[] = []
@@ -269,7 +268,7 @@ function computeVisibility({
     if (!messageId)
       continue
     const isAnchor = child.dataset.scrollAnchor === "true"
-    const rect = isAnchor || noIntersectionObserver ? child.getBoundingClientRect() : null
+    const rect = isAnchor || noIntersectionObserver ? layoutRect(child) : null
     const isVisible = noIntersectionObserver && rect
       ? rect.bottom > anchorLine && rect.top < viewportRect.bottom
       : visibleMessageIds.has(messageId)
@@ -340,11 +339,11 @@ function findFirstVisibleMessage({
   spacer: HTMLElement | null
   viewport: HTMLElement
 }): HTMLElement | null {
-  const viewportRect = viewport.getBoundingClientRect()
+  const viewportRect = layoutRect(viewport)
   for (const child of getMessageChildren(content, spacer)) {
     if (!child.dataset.messageId)
       continue
-    const rect = child.getBoundingClientRect()
+    const rect = layoutRect(child)
     if (rect.bottom > viewportRect.top && rect.top < viewportRect.bottom)
       return child
   }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { layoutZoom } from '@/lib/layout-geometry'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Download, Loader2, Maximize2, Minimize2, X, ZoomIn, ZoomOut } from '@lucide/vue'
 import {
@@ -120,8 +121,9 @@ function onPointerDown(event: PointerEvent): void {
 
 function onPointerMove(event: PointerEvent): void {
   if (!dragging.value) return
-  translateX.value = dragOriginX + (event.clientX - dragStartX)
-  translateY.value = dragOriginY + (event.clientY - dragStartY)
+  const zoom = layoutZoom(document.documentElement)
+  translateX.value = dragOriginX + (event.clientX - dragStartX) / zoom
+  translateY.value = dragOriginY + (event.clientY - dragStartY) / zoom
 }
 
 function onPointerUp(): void {
