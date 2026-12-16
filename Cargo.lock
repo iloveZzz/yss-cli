@@ -2085,7 +2085,7 @@ dependencies = [
 
 [[package]]
 name = "yss-cli"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
