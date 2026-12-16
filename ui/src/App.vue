@@ -3,7 +3,7 @@ import { layoutRect } from '@/lib/layout-geometry'
 import { layoutWidth, preferredMotion, scale } from '@/features/appearance'
 import { computed, nextTick, onMounted, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { useEventListener, useMediaQuery } from '@vueuse/core'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import DesktopConnectionNotice from '@/components/DesktopConnectionNotice.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
@@ -43,8 +43,7 @@ const { snapshot, loading, error, expired, refresh, startChanges, stopChanges, c
 const routeReads = provideWorkbenchRouteReads()
 const { catalog, catalogLoading, catalogError, refreshCatalog } = useWorkbenchCatalog()
 const route = useRoute()
-const router = useRouter()
-const { homes, selectedHomeId, homeProjectIds, homeLabel, refreshHomes, selectHome } = useWorkbenchHomes()
+const { homeProjectIds, refreshHomes } = useWorkbenchHomes()
 const {
   summary: globalHomeSummary,
   loading: globalHomeSummaryLoading,
@@ -200,12 +199,6 @@ const projects = computed(() => {
 })
 const section = computed(() => projectSection(route))
 const homeSection = computed(() => section.value === '/projects' || section.value === '/specs')
-const homeSwitcher = computed(() => homeSection.value && (!!homes.value?.length || !!selectedHomeId.value))
-function switchHome(id: string) {
-  if (selectedHomeId.value === id) return
-  selectHome(id)
-  if (section.value && route.path !== section.value) void router.push({ path: section.value })
-}
 const routeProjectScope = computed(() =>
   (typeof route.params.projectId === 'string' ? route.params.projectId : singleProject(route.query.project)) ?? ''
 )
@@ -302,7 +295,7 @@ const projectRailLoading = computed(() =>
 )
 const projectRailError = computed(() => !expired.value && !!catalogError.value && !catalog.value && !snapshot.value)
 const hasProjectRail = computed(() =>
-  !!section.value && (homeSwitcher.value || !!currentProject.value || recentProjects.value.length > 0 || projectRailLoading.value || projectRailError.value)
+  !!section.value && (!!currentProject.value || recentProjects.value.length > 0 || projectRailLoading.value || projectRailError.value)
 )
 const routeReady = computed(() => route.matched.length > 0)
 const snapshotTargetReady = computed(() => {
@@ -552,10 +545,6 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         v-if="!conversationWorkspace && hasProjectRail"
         v-show="!terminalMaximized || canExpandRail"
         :recent-projects="recentProjects"
-        :homes="homeSwitcher ? homes ?? [] : undefined"
-        :selected-home-id="selectedHomeId"
-        :home-label="homeLabel"
-        @select-home="switchHome"
         :icon-for="projectArt.iconFor"
         :target-for="targetForProject"
         :current-project="currentProject"

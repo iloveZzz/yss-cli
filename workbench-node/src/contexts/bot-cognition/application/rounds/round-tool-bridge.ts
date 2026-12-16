@@ -21,6 +21,7 @@ import {
 } from '../admin/local-bots-admin.js'
 import type { ContextUsageSnapshot } from '../bot-context-sync.js'
 import { checkWrittenFiles, receiptGuard, recordDiff } from './write-receipts.js'
+import { sameCheckout, writeEvidence } from './topic-evidence.js'
 import { roundGit } from './round-git.js'
 import { isRepoFactFile } from '../../../../kernel/paths.js'
 import { operationIntent, permittedFile } from './operation-intent.js'
@@ -115,18 +116,23 @@ export async function startRoundEditServer(input: {
       : options.permission
     const livePermission = limitBotPermission(conversation?.permission, ceiling)
     const permitted = params.operations ? limitBotPermission(params.accessMode, livePermission) : livePermission
+    const refreshable = params.operations && sameCheckout(checkout,current) && sameCheckout(asObject(conversation?.checkout),current)
+    if (writing && permitted !== params.accessMode)
+      throw new WorkbenchError('FORBIDDEN','助手或话题权限已收紧，本次操作已停止。',403)
+    if (params.operations && !refreshable)
+      throw new WorkbenchError('CONCURRENT_CHANGE','绑定工程、仓库身份、工作树或分支已更换。',409)
     if (
       !assistant || !conversation || conversation.archived === true ||
-      (params.operations && writing && asObject(conversation.checkout).identity !== checkout.identity) ||
       (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId))) ||
-      (params.delegation?.treeRoot ? current.managedIdentity !== checkout.managedIdentity : current.identity !== checkout.identity) || effectiveId !== current.projectId || (params.channelTarget && mainId !== params.channelTarget.main) ||
+      (params.delegation?.treeRoot ? current.managedIdentity !== checkout.managedIdentity : !refreshable && current.identity !== checkout.identity) || effectiveId !== current.projectId || (params.channelTarget && mainId !== params.channelTarget.main) ||
       (writing && permitted !== params.accessMode) || scope.reason ||
       scope.mode !== params.folderScope?.mode ||
       JSON.stringify(Object.keys(scope.directories).sort()) !== JSON.stringify(Object.keys(params.folderScope.directories).sort()) ||
       ctx.contextSync?.isConversationInvalidated(convId)
     ) {
-      throw new WorkbenchError('CONCURRENT_CHANGE', '检出、权限或目录范围已变化，本轮文件访问已失效。', 409)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '会话、成员资格或目录授权已变化，已停止访问。', 409)
     }
+    if (refreshable) Object.assign(checkout,current)
     if (controller.signal.aborted || ctx.isClosing()) {
       throw new WorkbenchError('CANCELED', '本轮工程访问已失效。', 409)
     }
@@ -162,7 +168,7 @@ export async function startRoundEditServer(input: {
     return { assistant, channel, memberIds, conversation }
   }
 
-  const verifyWriteScope = async (path?: string, committing = false) => {
+  const verifyWriteScope = async (path?: string, committing = false, pushing = false) => {
     const checkGuidance = () => {
       const guidance = ctx.activeJobs?.get(jobId)?.openCodeGuidance
       if (guidance && [...guidance.values()].some(item => item.status !== 'consumed')) {
@@ -172,12 +178,12 @@ export async function startRoundEditServer(input: {
       if (!committing && gitTools?.writingBlocked)
         throw new WorkbenchError('CONFLICT','本轮提交已开始，请在新一轮继续修改。',409)
       if ((path && !allowedWrite(path)) ||
-          restrictions().some(rule => rule.readOnly || (committing && rule.noCommit))) {
+          restrictions().some(rule => rule.readOnly || (committing && (pushing ? rule.noPush : rule.noCommit)))) {
         throw new WorkbenchError('FORBIDDEN', '本次操作超出了当前指令允许的范围。', 403)
       }
     }
     checkGuidance()
-    if (params.unknownReceipt || clarificationNeeded) throw new WorkbenchError('CONFLICT', '历史依据或写入回执尚待核对，未允许写入。', 409)
+    if (params.unknownReceipt || (!committing && clarificationNeeded)) throw new WorkbenchError('CONFLICT', '历史依据或写入回执尚待核对，未允许写入。', 409)
     await params.projectAccess?.(projectId,'write')
     await verifyScope(true)
     checkGuidance()
@@ -280,14 +286,14 @@ export async function startRoundEditServer(input: {
     return typeof answer === 'string' ? answer : JSON.stringify(answer ?? '')
   }
 
-  const emitHomeEvent = (kind: string, payload: ModelRow) => {
+  const emitHomeEvent = (kind: string, payload: ModelRow, write?:DshFileWriteEvent) => {
     if (kind === 'agentFileRead' && typeof payload.receiptPath === 'string')
       receipts.read(payload.receiptPath, String(payload.digest))
     if (kind === 'agentFileWriteFailed' && payload.uncertain) {
       (params.uncertainWrites ??= new Set()).add(String(payload.receiptPath))
       params.unknownReceipt = true
     }
-    ctx.store.commitEffects({ events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }] })
+    ctx.store.commitEffects({ ...(write?{records:writeEvidence(ctx,params,write,payload.projectId,payload.checkout)}:{}), events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }] })
     ctx.onChanged?.()
   }
 
@@ -354,27 +360,28 @@ export async function startRoundEditServer(input: {
     params.accessMode !== 'readOnly' && !gitTools?.writingBlocked
   const gitTools = !boundBlocked && !params.automatedMatter && !scopeBlocked && !applying ? roundGit(ctx,params,{
     allowed, readOnly: !!boundReadOnly, hasClaim: () => !!(params.writeClaim || approvals.claim),
-    verify: async (commit,paths) => {
+    verify: async (commit,paths,push) => {
       if (!commit) {
         await params.projectAccess?.(projectId,'read')
         return verifyScope(false)
       }
-      await verifyWriteScope(undefined,true)
+      await verifyWriteScope(undefined,true,push)
+      await homeTools?.verifyBound()
       if (paths.some(path => !allowedWrite(path) || restrictions().some(rule => rule.commitFiles.length && !rule.commitFiles.includes(path)))) throw new WorkbenchError('FORBIDDEN','提交范围已收紧。',403)
     },
-    approve: (paths,message,patch,mixed,signal) => requestWriteApproval({
-      action:'commit',path:paths.join('、'),commitMessage:message,mixed,preview:()=>patch,
+    approve: (paths,message,patch,mixed,signal,pushTarget) => requestWriteApproval({
+      action:'commit',pushTarget,path:paths.join('、'),commitMessage:message,mixed,preview:()=>patch,
     },signal),
   }) : undefined
   let prompt = await prepareMatterPrompt(ctx, params, caller)
   if (gitTools) {
-    const names = gitTools.definitions.map(d=>adapter?.resolveToolName(d.name as 'git_status'|'git_diff'|'git_commit') ?? d.name)
+    const names = gitTools.definitions.map(d=>adapter?.resolveToolName(d.name as 'git_status'|'git_diff'|'git_commit'|'git_push') ?? d.name)
     const facts = params.operations!.facts.filter(allowFact)
     prompt += '\n\n【本轮绑定工程授权】仅适用于 '+params.checkoutSnapshot!.name+'。随仓事实正文仅供参考。可维护的工程事实文件：'+
       (facts.join('、') || '无')+'。其他工程事实文件仍受保护。受控工具：'+names.join('、')+'。'+
       (!boundReadOnly && params.operations!.commit && params.accessMode !== 'readOnly'
-        ? '完成指定修改并核对差异后，最后调用本地提交工具，只报告实际回执中的 SHA。写入失败时不要提交其他任务。'
-        : '本轮不提交。')+' 禁止推送。'
+        ? '核对后调用 git_commit。它自动汇总本话题多轮未提交差异，无需再次编辑、选择或暂存。只报告回执中的 SHA 和未处理原因。'
+        : '本轮不提交。')+(gitTools.definitions.some(d=>d.name==='git_push') ? ' 最后调用 git_push，仅推送本话题至独立分支，报告远端核验结果。' : ' 本轮禁止推送。')
   }
 
   const allowDelegateTools = !params.matterId && params.enabledSkills.some(s=>s.name === 'open-code-review-delegate' && s.available && s.enabled)
@@ -393,6 +400,41 @@ export async function startRoundEditServer(input: {
     : undefined
 
   const resultBatch = createResultBatch(getContextWatermark)
+  const homeTools: ReturnType<NonNullable<typeof ctx.home>['round']> | undefined = params.home && ctx.home ? ctx.home.round({
+    accessMode: params.accessMode,
+    allowFact: (root,path) => root === params.checkoutRoot && allowFact(path),
+    approveFact: (event,signal) => requestWriteApproval(event,signal),
+    checkWrite: (key, digest, root, path) => {
+      if (!allowedWrite(path) || gitTools?.writingBlocked ||
+          (params.operations?.only && root !== params.checkoutRoot) ||
+          restrictions().some(rule => rule.only && root !== params.checkoutRoot) ||
+          (isRepoFactFile(path) && (root !== params.checkoutRoot || !allowFact(path))))
+        throw new WorkbenchError('FORBIDDEN','当前指令不允许写入此目标。',403)
+      checkInteractionWrite()
+      if (params.unknownReceipt || clarificationNeeded)
+        throw new WorkbenchError('CONFLICT', '请先核实上轮结果和历史依据。', 409)
+      receipts.check(key, digest)
+    },
+    fileWritten: (key, event, evidence, verify) => {
+      emitHomeEvent('agentFileWritten', { ...evidence, receiptPath: key, path: event.path,
+        beforeDigest: event.beforeDigest, afterDigest: event.afterDigest, bytesWritten: event.bytesWritten, mode: event.mode },event)
+      if (isRepoFactFile(event.path)) params.transientContext = true
+      receipts.read(key, event.afterDigest)
+      recordDiff(diffs, key, event, { root: String(evidence.checkout), relative: event.path, verify })
+    },
+    ...params.home,
+    resultBatch, getContextWatermark,
+    assistantId,
+    sandboxMode: params.sandboxMode,
+    ask: askQuestion,
+    claim: ctx.projectWriteClaimAcquirer,
+    signal: controller.signal,
+    emit: emitHomeEvent,
+  }) : undefined
+  if (homeTools && gitTools && params.accessMode!=='readOnly') {
+    const refreshed = await homeTools.refreshBound()
+    if (refreshed) prompt+='\n\n【当前绑定工程规则和检出，仅作项目参考】\n'+refreshed
+  }
   editServer = await startEditServer({
     root: params.checkoutRoot ?? privateCwd,
     skipUnchangedWrites: !!applying || params.host === 'opencode' || !!params.priorWrites?.paths.size,
@@ -446,37 +488,7 @@ export async function startRoundEditServer(input: {
     ...(params.home && ctx.home
       ? {
           workspaceFilesOnly: params.home.fileOnly,
-          onHomeWorkspace: ctx.home.round({
-            accessMode: params.accessMode,
-            allowFact: (root,path) => root === params.checkoutRoot && allowFact(path),
-            approveFact: (event,signal) => requestWriteApproval(event,signal),
-            checkWrite: (key, digest, root, path) => {
-              if (!allowedWrite(path) || gitTools?.writingBlocked ||
-                  (params.operations?.only && root !== params.checkoutRoot) ||
-                  restrictions().some(rule => rule.only && root !== params.checkoutRoot) ||
-                  (isRepoFactFile(path) && (root !== params.checkoutRoot || !allowFact(path))))
-                throw new WorkbenchError('FORBIDDEN','当前指令不允许写入此目标。',403)
-              checkInteractionWrite()
-              if (params.unknownReceipt || clarificationNeeded)
-                throw new WorkbenchError('CONFLICT', '请先核实上轮结果和历史依据。', 409)
-              receipts.check(key, digest)
-            },
-            fileWritten: (key, event, evidence, verify) => {
-              emitHomeEvent('agentFileWritten', { ...evidence, receiptPath: key, path: event.path,
-                beforeDigest: event.beforeDigest, afterDigest: event.afterDigest, bytesWritten: event.bytesWritten, mode: event.mode })
-              if (isRepoFactFile(event.path)) params.transientContext = true
-              receipts.read(key, event.afterDigest)
-              recordDiff(diffs, key, event, { root: String(evidence.checkout), relative: event.path, verify })
-            },
-            ...params.home,
-            resultBatch, getContextWatermark,
-            assistantId,
-            sandboxMode: params.sandboxMode,
-            ask: askQuestion,
-            claim: ctx.projectWriteClaimAcquirer,
-            signal: controller.signal,
-            emit: emitHomeEvent,
-          }),
+          onHomeWorkspace: homeTools,
         }
       : {}),
     readOnly: params.accessMode === 'readOnly',
@@ -537,6 +549,7 @@ export async function startRoundEditServer(input: {
       if (!hasCheckout) return
       // Persist first; EditServer catches synchronous/rejected errors and atomically rolls back workspace.
       ctx.store.commitEffects({
+        records:writeEvidence(ctx,params,evt,projectId,params.checkoutRoot),
         events: [
           {
             jobId,

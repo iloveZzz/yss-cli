@@ -48,6 +48,7 @@ const DSH_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
   read_project_wiki: 'mcp__yss__read_project_wiki',
   git_status: 'mcp__yss__git_status',
   git_diff: 'mcp__yss__git_diff',
+  git_push: 'mcp__yss__git_push',
   git_commit: 'mcp__yss__git_commit',
   read_skill: 'mcp__yss__read_skill',
 }

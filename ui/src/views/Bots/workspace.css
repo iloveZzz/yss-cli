@@ -1385,8 +1385,8 @@
 }
 .bot-round-heading .bot-live-trace {
   grid-column: 2;
-  grid-row: 1 / 3;
-  align-self: end;
+  grid-row: 1;
+  align-self: center;
   margin-inline-start: 6px;
   color: var(--workbench-secondary);
 }

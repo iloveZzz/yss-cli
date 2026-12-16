@@ -16,7 +16,8 @@ import { scanManagedContent } from '../../../kernel/security/sanitize.js'
 import { sha256, WorkbenchError } from '../../../protocol.js'
 import { probeGitBaseline } from './delivery-worktree.js'
 
-type Write = { path: string; before: string | null; after: string }
+import { blob, hash, indexEntry, isolate, type TopicWrite } from './topic-merge.js'
+import { topicPush } from './topic-push.js'
 function stop(reason: string): never {
   throw new WorkbenchError('CONFLICT', reason, 409)
 }
@@ -184,69 +185,79 @@ export async function boundGit(root: string, head: string, digest: string, allow
     if (config.some(([key, v]) => key === 'commit.gpgsign' && !/^(?:false|off|no|0)$/i.test(v ?? '')))
       stop('仓库要求签名，当前受控环境无法完成签名。')
   }
-  function prepare(writes: Write[], message: string) {
+  function disk(path: string) {
+    const stat = lstatSync(join(root, path), { throwIfNoEntry: false })
+    if (!stat) return null
+    if (!stat.isFile() || stat.nlink !== 1) stop('文件类型或链接不允许提交。')
+    return readLocal(projectFile(root, path), 16 * 1024 * 1024)
+  }
+  function prepare(writes: TopicWrite[], message: string) {
     writable()
     checked(message)
-    if (!writes.length || writes.length > 160) stop('提交文件为空或超过 160 个。')
-    const files = writes.map(({ path }) => {
-      if (!visible(path)) stop('存在越界或受保护的文件。')
-      return pathInGit(path)
-    })
-    if (
-      git(
-        'diff',
-        '--cached',
-        '--name-only',
-        '--no-renames',
-        '--no-ext-diff',
-        '--no-textconv',
-        head,
-        '--',
-        ...files,
-      )
-    )
-      stop('目标文件已有暂存内容，保留原状并暂停整次提交。')
-    if (git('ls-files', '--others', '--ignored', '--exclude-standard', '--', ...files))
-      stop('不能提交被忽略的文件。')
     const dir = mkdtempSync(join(tmpdir(), 'yss-local-commit-'))
     const index = join(dir, 'candidate')
     const cleanup = () => rmSync(dir, { recursive: true, force: true })
     try {
       run(['read-tree', head], index)
-      const mixed: string[] = []
-      const entries = writes
-        .map(({ path, before, after }, i) => {
-          const full = files[i]!
-          const location = projectFile(root, path)
-          const bytes = readLocal(location, 20 * 1024 * 1024)
-          if (sha256(bytes) !== after) stop('写入后文件发生变化，未提交 · ' + path)
-          if (!scanManagedContent(path, bytes).clean) stop('文件含敏感内容，未提交。')
-          const entry = git('ls-tree', '-z', head, '--', full)
-          if (entry && (!/^100(644|755) blob /.test(entry) || entry.split('\t')[1] !== full + '\0'))
-            stop('目标不是普通工程文件。')
+      const mixed: string[] = [],
+        covered: string[] = []
+      const consumed: string[] = []
+      const skipped: { path: string; reason: string }[] = []
+      const entries = new Map<string, { candidate: string; staged: string; snapshot: string | null }>()
+      for (const write of writes) {
+        const { path } = write
+        try {
+          if (!visible(path)) stop('文件受保护或已超出工程范围。')
+          const full = pathInGit(path)
+          if (git('ls-files', '--others', '--ignored', '--exclude-standard', '--', full))
+            stop('文件已被 Git 忽略。')
           const attrs = split(git('check-attr', '-z', 'filter', 'working-tree-encoding', 'ident', '--', full))
-          if (attrs.some((value, j) => j % 3 === 2 && !['unspecified', 'unset'].includes(value)))
-            stop('目标依赖特殊 Git 转换，已停止提交。')
-          const original = entry ? run(['cat-file', 'blob', entry.split(' ')[2]!.split('\t')[0]!]) : null
-          const mode = lstatSync(location).mode & 0o111 ? '100755' : '100644'
-          if ((original ? sha256(original) : null) !== before || (entry && !entry.startsWith(mode)))
-            mixed.push(path)
-          const oid = run(['hash-object', '-w', '--stdin', '--path=' + full], undefined, bytes)
-            .toString()
-            .trim()
-          return mode + ' ' + oid + '\t' + full + '\0'
-        })
-        .join('')
-      const applyEntries = (target: string) => run(['update-index', '-z', '--index-info'], target, entries)
-      applyEntries(index)
+          if (attrs.some((v, j) => j % 3 === 2 && !['unspecified', 'unset'].includes(v)))
+            stop('文件需要特殊 Git 转换。')
+          const original = blob(run, head, full),
+            staged = blob(run, null, full)
+          const data = disk(path)
+          if (write.pair && !writes.some((w) => w.path === write.pair && w.pair === write.path))
+            stop('重命名须同时核对原路径与新路径。')
+          const result = isolate(run, dir, write, original.data, staged.data, data)
+          if (result.unresolved)
+            skipped.push({ path, reason: '只处理以最新 HEAD 为起点的修改，更早的写入存在证据间断。' })
+          if (hash(result.candidate) === hash(original.data)) {
+            consumed.push(...result.consumed)
+            covered.push(path)
+            continue
+          }
+          if (result.candidate && !scanManagedContent(path, result.candidate).clean) stop('文件含敏感内容。')
+          if (hash(data) !== hash(result.candidate) || hash(original.data) !== hash(staged.data)) mixed.push(path)
+          entries.set(path, {
+            candidate: indexEntry(run, full, original.mode, result.candidate, head.length),
+            staged: indexEntry(run, full, staged.mode, result.index, head.length),
+            snapshot: hash(data),
+          })
+          consumed.push(...result.consumed)
+        } catch (e) {
+          skipped.push({ path, reason: e instanceof WorkbenchError ? e.message : '文件不可读或已变化。' })
+        }
+      }
+      for (const write of writes) {
+        if (write.pair && skipped.some((s) => s.path === write.pair) && entries.delete(write.path))
+          skipped.push({ path: write.path, reason: '重命名另一端不可提交。' })
+      }
+      const paths = [...entries.keys()]
+      const applyEntries = (target: string, key: 'candidate' | 'staged') => {
+        if (paths.length)
+          run(['update-index', '-z', '--index-info'], target, [...entries.values()].map((v) => v[key]).join(''))
+      }
+      applyEntries(index, 'candidate')
       const tree = run(['write-tree'], index).toString().trim()
       const changes = split(git('diff-tree', '--name-only', '--no-renames', '-z', '-r', head, tree))
-      if (!changes.length) stop('没有实际差异，未创建空提交。')
-      if (changes.some((path) => !files.includes(path))) stop('候选树包含未授权文件。')
-      const paths = writes.filter((_, i) => changes.includes(files[i]!)).map((w) => w.path)
-      const patch = checked(
-        git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', head, tree),
-      )
+      const files = paths.map(pathInGit)
+      if (changes.length !== files.length || changes.some((path) => !files.includes(path)))
+        stop('候选文件树与授权范围不符。')
+      const excluded = status().filter(
+        (s) => !writes.some((w) => w.path === s.path) || mixed.includes(s.path),
+      ).length
+      const patch = checked(git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', head, tree))
       const publish = (beforePublish: (sha: string, nextDigest: string) => void) => {
         const realIndex = join(baseline.gitDir, 'index')
         const lock = realIndex + '.lock'
@@ -255,19 +266,11 @@ export async function boundGit(root: string, head: string, digest: string, allow
         let locked = true
         try {
           writable()
-          for (const w of writes) {
-            const file = projectFile(root, w.path)
-            const mode = lstatSync(file).mode & 0o111 ? '100755' : '100644'
-            if (
-              sha256(readLocal(file, 20 * 1024 * 1024)) !== w.after ||
-              !run(['ls-files', '--stage', '-z', '--', pathInGit(w.path)], index)
-                .toString()
-                .startsWith(mode)
-            )
-              stop('确认后目标内容或权限发生变化。')
+          for (const [path, item] of entries) {
+            if (hash(disk(path)) !== item.snapshot) stop('确认后目标内容发生变化。')
           }
           writeFileSync(next, readLocal(realIndex, 64 * 1024 * 1024))
-          applyEntries(next)
+          applyEntries(next, 'staged')
           const nextDigest = sha256(stages(next))
           writeFileSync(lock, readLocal(next, 64 * 1024 * 1024))
           const sha = run(['commit-tree', tree, '-p', head, '-F', '-'], index, message + '\n')
@@ -284,11 +287,27 @@ export async function boundGit(root: string, head: string, digest: string, allow
           if (locked) unlinkSync(lock)
         }
       }
-      return { paths, mixed, patch, publish, cleanup }
+      const applied = new Set(
+        writes
+          .filter((w) => entries.has(w.path) || covered.includes(w.path))
+          .flatMap((w) => w.edits.map((e) => e.id)),
+      )
+      return {
+        paths,
+        consumed: consumed.filter((id) => applied.has(id)),
+        covered,
+        skipped,
+        excluded,
+        mixed,
+        patch,
+        publish,
+        cleanup,
+      }
     } catch (error) {
       cleanup()
       throw error
     }
   }
-  return { status, diff, prepare, branch: baseline.branch, head }
+  const push = topicPush({ run, gitRoot, visible, pathInGit, env, flags, checked, writable })
+  return { status, diff, prepare, push, branch: baseline.branch, head }
 }

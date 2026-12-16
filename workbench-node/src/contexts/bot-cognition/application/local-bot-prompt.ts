@@ -155,6 +155,8 @@ export function toolTitle(operation: unknown): string {
       return '查看 Git 状态'
     case 'git_diff':
       return '核对 Git 差异'
+    case 'git_push':
+      return '推送当前话题分支'
     case 'git_commit':
       return '请求本地 Git 提交'
     case 'home_workspace':

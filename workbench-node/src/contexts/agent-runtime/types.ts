@@ -159,7 +159,7 @@ export type AgentCanonicalTool =
   | 'search_memory_and_history'
   | 'read_project_wiki'
   | 'read_skill'
-  | 'git_status' | 'git_diff' | 'git_commit'
+  | 'git_status' | 'git_diff' | 'git_commit' | 'git_push'
 export type AgentToolHintMode =
   | 'delivery_readonly'
   | 'delivery_writable'

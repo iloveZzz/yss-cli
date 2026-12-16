@@ -1,5 +1,6 @@
 import { applyDefaults, type RunInheritance } from '../admin/run-inheritance.js'
 import { reconcileLocalCommit } from './round-git.js'
+import { sameCheckout } from './topic-evidence.js'
 import { operationIntent } from './operation-intent.js'
 import { priorWrites } from './write-receipts.js'
 import { prepareRoundRequest, resolveRoundWorkspace, verifySpecDispatch } from './round-request.js'
@@ -251,7 +252,6 @@ export async function startRound(
         ? limitBotPermission(conv.permission, options.permission) : 'readOnly'
       let accessMode = limitBotPermission(rawAccessMode, maxPermissionForBotProfile(assistantProfile))
       if (workspace) accessMode = limitBotPermission(accessMode, workspace.preview.permission)
-      // A managed brief may describe an earlier read-only attempt. Its grant is enforced below.
       const intent = operationIntent(trimmedPrompt)
       const requested = accessMode
       const ordinary = !!interactive && !!checkoutSnapshot && !folderScope?.reason && !dedicated && !isReviewBotProfile(assistantProfile)
@@ -271,7 +271,6 @@ export async function startRound(
         }
       }
       if (internal?.delegation) accessMode = limitBotPermission(accessMode, internal.delegation.effectivePermission)
-      // Keep channel approval bound to its original attempt across unrelated staging.
       if (internal?.delegation?.treeRoot && checkoutSnapshot && checkoutSnapshot.managedIdentity===storedCheckout.managedIdentity &&
           typeof storedCheckout.identity==='string') checkoutSnapshot={...checkoutSnapshot,identity:storedCheckout.identity}
       if (matter?.id && (matter.readOnly || !!internal?.delegationWakeup && !internal.delegation || !checkoutSnapshot || matter.expert || matter.manualSummary ||
@@ -287,16 +286,16 @@ export async function startRound(
       const checkoutRoot = internal?.delegation?.treeRoot ?? checkoutSnapshot?.path ?? null
       if (internal?.delegation?.treeRoot && (!checkoutSnapshot || useHome || accessMode !== internal.delegation.effectivePermission))
         throw new WorkbenchError('CONCURRENT_CHANGE', '工作树授权已变化，请重新委派。', 409)
-      if (!useHome && accessMode !== 'readOnly' && checkoutSnapshot && !(
+      const refresh = ordinary && checkoutSnapshot && sameCheckout(storedCheckout,checkoutSnapshot)
+      if (accessMode !== 'readOnly' && checkoutSnapshot && (ordinary || !useHome) && !refresh && !(
         storedCheckout.identity
           ? storedCheckout.identity === checkoutSnapshot.identity
           : storedCheckout.path === checkoutSnapshot.path && storedCheckout.branch === checkoutSnapshot.branch &&
             storedCheckout.head === checkoutSnapshot.head && storedCheckout.digest === checkoutSnapshot.digest
       )) {
-        throw new WorkbenchError('CONFLICT', '项目检出已变化，请在运行设置中核对并采用当前检出。', 409)
+        throw new WorkbenchError('CONFLICT', '仓库、工作树或分支已更换，请核对绑定工程。', 409)
       }
 
-      // FR-01.2 & Q10: Solo inherits conversation sandboxMode; Channel takes stricter of channel vs taking-over assistant.
       // Never force OS sandbox unless explicitly designated by user/assistant (including Home workspaces).
       const convSandboxMode: AgentSandboxMode = conv.sandboxMode === 'required' ? 'required' : 'off'
       const sandboxMode: AgentSandboxMode = convSandboxMode === 'required' || (channel && options.defaultSandbox)
@@ -537,7 +536,7 @@ export async function startRound(
           ...(ordinary ? { operations: { ...intent,
             facts: accessMode === 'readOnly' ? [] : intent.facts.filter(path => folderScope?.mode !== 'selected' ||
               Object.keys(folderScope.directories).some(dir => path.startsWith(dir + '/'))),
-            commit: accessMode !== 'readOnly' && intent.commit } } : {}),
+            push: accessMode !== 'readOnly' && intent.push, commit: accessMode !== 'readOnly' && intent.commit } } : {}),
           ...(accessMode !== requested || accessMode !== limitBotPermission(conv.permission, options.permission)
             ? { accessReason: intent.readOnly ? '本轮明确要求只读或预览' : fromQueuedNote ? '排队接续只读'
                 : folderScope?.reason || (!checkoutSnapshot && !useHome ? '未绑定有效工程' : '受角色、目录或任务范围限制') } : {}),
@@ -642,11 +641,12 @@ export async function startRound(
           const map = homeMaps[0]!
           recordsToSave.push({ kind: BOT_HOME_SELECTION_KIND, id: convId, payload: { homeId: map.id, root: map.root } })
         }
-        if (latestConv.grant && !matter?.automation && !externalRequest && !internal?.delegationWakeup?.transfer) {
+        const clearGrant = latestConv.grant && !matter?.automation && !externalRequest && !internal?.delegationWakeup?.transfer
+        if (clearGrant || (refresh && storedCheckout.identity !== checkoutSnapshot?.identity)) {
           recordsToSave.push({
             kind: BOT_CONVERSATION_KIND,
             id: convId,
-            payload: { ...latestConv, grant: null, version: convVersion + 1 },
+            payload: { ...latestConv, ...(clearGrant ? {grant:null} : {}), ...(refresh ? {checkout:checkoutSnapshot} : {}), version: convVersion + 1 },
           })
         }
 

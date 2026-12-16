@@ -52,6 +52,7 @@ const PI_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
   read_project_wiki: 'read_project_wiki',
   git_status: 'git_status',
   git_diff: 'git_diff',
+  git_push: 'git_push',
   git_commit: 'git_commit',
   read_skill: 'read_skill',
 }

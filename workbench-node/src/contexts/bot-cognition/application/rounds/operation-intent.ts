@@ -8,7 +8,7 @@ const facts = [
   ['docs/project-facts.md', /(?:^|[^\w./-])(?:\.\/)?docs\/project-facts\.md(?![\w./-])|随仓项目事实文件/i],
 ] as const
 const prohibition =
-  /不要|不得|不可|不能|禁止|不允许|无需|不必|暂不|先不|别|勿|不再|不提交|不修改|不写|不落盘|不改|do not|don't|never/i
+  /不要|不得|不可|不能|禁止|不允许|无需|不必|暂不|先不|别|勿|不再|不推送|不提交|不修改|不写|不落盘|不改|do not|don't|never/i
 const stop =
   /^(?:只读(?:分析|审查|检查|查看|模式|执行|操作|调研|研究|处理|即可|完成|$|\s)|仅只读$|(?:仅|只)(?:做)?(?:查看|审查|预览|分析|检查|研究)|留在话题预览|仅起草规格与验收预览|停止(?:操作|执行|写入|任务|本轮)?$|取消(?:操作|执行|写入|任务|本轮)?$|read[- ]?only\b|do not (?:edit|modify|fix|write|change)\b)/i
 const edit =
@@ -84,6 +84,8 @@ function instructions(raw: string) {
 export function operationIntent(raw: string) {
   let readOnly = false,
     wantsCommit = false,
+    wantsPush = false,
+    noPush = false,
     noCommit = false,
     only = false
   const write = new Set<string>(),
@@ -117,6 +119,7 @@ export function operationIntent(raw: string) {
     )
       readOnly = true
     if (negative) {
+      if (/推送|\bpush\b/i.test(clause)) noPush = true
       if (git) noCommit = true
       if (
         changes &&
@@ -141,6 +144,20 @@ export function operationIntent(raw: string) {
       )
     )
       continue
+    const push =
+      /^(?:(?:帮我|给我|请|执行|直接|仅|只|我只|然后|再|并且|并|继续|现在)\s*)*(?:(?:git\s*commit|提交)(?:\s*[\w./-]+\.[\w-]+)?\s*(?:并且|并|然后|后再|再|和|&&)\s*)?(?:git\s+push|推送)(?:\s*(?:(?:本|当前|当前本)(?:会话|话题)(?:的)?(?:修改|变更|改动|成果|提交)(?:的资源和文件)?|[\w./-]+\.[\w-]+))?$/i.test(
+        clause,
+      )
+    if (push) {
+      if (/(?:^|[\s送交])\/|\.{2}\/|\\/.test(clause)) {
+        noPush = true
+        continue
+      }
+      wantsPush = true
+      if (/提交.*推送|commit.*push|(?:会话|话题)的?(?:修改|改动|变更|成果)/i.test(clause)) wantsCommit = true
+      named.forEach((p) => commitFiles.add(p))
+      continue
+    }
     if (
       edit.test(clause) &&
       !/^(?:修改|更新|同步)(?:后|前|过|完成|记录|说明|历史|失败|权限|能力|时|成功|结果)/.test(clause)
@@ -190,6 +207,8 @@ export function operationIntent(raw: string) {
   return {
     readOnly,
     noCommit,
+    noPush,
+    push: wantsPush && !noPush && !readOnly,
     followup,
     commit: wantsCommit && !noCommit && !readOnly,
     facts: readOnly ? [] : [...write].filter((p) => !denied.has(p)),

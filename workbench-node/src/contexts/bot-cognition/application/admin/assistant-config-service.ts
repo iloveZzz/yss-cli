@@ -68,6 +68,7 @@ export class AssistantConfigService {
       digest: pinned.gitBaseline.indexDigest,
       identity: sha256(JSON.stringify(pinned)),
       managedIdentity: sha256(JSON.stringify({...pinned,gitBaseline:{...pinned.gitBaseline,indexDigest:undefined}})),
+      worktreeKey: 'git:'+pinned.gitBaseline.gitDirIdentity.volume+':'+pinned.gitBaseline.gitDirIdentity.index,
       repositoryKey: 'git:'+pinned.gitBaseline.commonDirIdentity.volume+':'+pinned.gitBaseline.commonDirIdentity.index,
     }
   }

@@ -57,7 +57,7 @@ const WORKBENCH_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
   'run_verifier',
   'search_memory_and_history',
   'read_project_wiki',
-  'read_skill', 'git_status', 'git_diff', 'git_commit',
+  'read_skill', 'git_status', 'git_diff', 'git_commit', 'git_push',
   'read_word_document', 'write_word_document', 'ocr_health', 'ocr_delegate_preview', 'ocr_delegate_rule', 'ocr_git_diff', 'ocr_review',
 ])
 const FIRE_AND_FORGET_UI_METHODS: ReadonlySet<string> = new Set([
@@ -1257,7 +1257,7 @@ export default function yssEditBridge(pi) {
     )},
     async execute(toolCallId, args, signal) { return callMcp(${JSON.stringify(tool.name)}, args ?? {}, signal, true, toolCallId); }
   });`).join('\n') : ''}
-  ${[...(options.delegationTools ?? []).map(t => ({ t, label: `跨 Bot 委派 · ${t.name}`, lr: true })), ...(options.gitTools ?? []).map(t => ({ t, label: '本地 Git · ' + t.name, lr: t.name === 'git_commit' })), ...(options.ocrTools ?? []).map(t => ({ t, label: `只读代码审查 · ${t.name}`, lr: t.name === 'ocr_review' }))].map(({ t, label, lr }) => `
+  ${[...(options.delegationTools ?? []).map(t => ({ t, label: `跨 Bot 委派 · ${t.name}`, lr: true })), ...(options.gitTools ?? []).map(t => ({ t, label: '话题 Git · ' + t.name, lr: t.name === 'git_commit' || t.name === 'git_push' })), ...(options.ocrTools ?? []).map(t => ({ t, label: `只读代码审查 · ${t.name}`, lr: t.name === 'ocr_review' }))].map(({ t, label, lr }) => `
   pi.registerTool({
     name: ${JSON.stringify(t.name)}, label: ${JSON.stringify(label)}, description: ${JSON.stringify(t.description)},
     parameters: ${JSON.stringify(t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {}, additionalProperties: true })},

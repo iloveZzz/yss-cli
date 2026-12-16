@@ -15,7 +15,6 @@ import {
 import { objectValue, streamJob, terminalJob, type JobActivity, type JobEvent } from '@/services/workbench-platform'
 
 export interface BotRoundLiveUpdate {
-  plan?: WorkbenchFeedbackReceipt
   questions: ReadonlyMap<number, WorkbenchFeedbackReceipt>
   result?: WorkbenchFeedbackReceipt
 }
@@ -61,13 +60,6 @@ function isNonStructuralLiveEvent(event: JobEvent): boolean {
     || event.kind === 'acpContextUsage'
     || event.kind === 'piUsage'
     || event.kind === 'botModelCall'
-}
-
-function planKey(steps: unknown[]): string {
-  return JSON.stringify(steps.map(step => {
-    const { title, status } = objectValue(step)
-    return [title, status]
-  }))
 }
 
 /**
@@ -275,7 +267,6 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
     let newest = 0
     let readingThrough = 0
     const questions = new Map<number, WorkbenchFeedbackReceipt>()
-    let plan: { key: string; receipt: WorkbenchFeedbackReceipt } | undefined
     let result: WorkbenchFeedbackReceipt | undefined
 
     connected.value = false
@@ -323,10 +314,8 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
             if (receipt) received.set(question.eventId, receipt)
             questions.delete(question.eventId)
           }
-          const planReceipt = plan && plan.key === planKey(next.plan) ? plan.receipt : undefined
-          if (planReceipt) plan = undefined
           liveUpdate.value = trace.value?.job.id === jobId
-            ? { plan: planReceipt, questions: received, result }
+            ? { questions: received, result }
             : undefined
           trace.value = next
           options.onTraceJobUpdated(next.job)
@@ -352,10 +341,7 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
     function disconnect() {
       connected.value = false
       checkingConnection.value = !checkingResult.value
-      if (checkingConnection.value) {
-        plan = undefined
-        questions.clear()
-      }
+      if (checkingConnection.value) questions.clear()
     }
 
     void (async () => {
@@ -370,10 +356,7 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
           newest = event.id
           const payload = objectValue(event.payload)
 
-          if (event.kind === 'piPlan' && Array.isArray(payload.steps)) {
-            const receipt = options.captureFeedback()
-            plan = receipt ? { key: planKey(payload.steps), receipt } : undefined
-          } else if (event.kind === 'inputRequested' && objectValue(payload.request).protocolMethod === 'bot/askQuestion') {
+          if (event.kind === 'inputRequested' && objectValue(payload.request).protocolMethod === 'bot/askQuestion') {
             const receipt = options.captureFeedback()
             if (receipt) questions.set(event.id, receipt)
           } else if (event.kind === 'botContextReduced' || event.kind === 'hostCompacted' ||

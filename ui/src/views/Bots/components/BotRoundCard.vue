@@ -5,7 +5,8 @@ import { useOnline, useDocumentVisibility, useElementVisibility } from '@vueuse/
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
-import { useWorkbenchFeedback, useWorkbenchMotion } from '@/hooks/useWorkbenchMotion'
+import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
+import { reduced } from '@/features/appearance'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import {
   activityRunning,
@@ -29,6 +30,8 @@ import { agentHostLabels } from '@/services/workbench-platform'
 import { retryBrowserVerification, botPermissionLabels, composerReferenceLabel, getBotConversation, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotStructuredInputCard } from '@/services/workbench-bots'
 import BotWindow from './BotWindow.vue'
 import BotReply from './BotReply.vue'
+import BotGitResult from './BotGitResult.vue'
+import BotRunStatus from './BotRunStatus.vue'
 import BotAvatar, { type AvatarActivity } from './BotAvatar.vue'
 import BotGuiHandoffCard from './BotGuiHandoffCard.vue'
 import BotQuestionCard from './BotQuestionCard.vue'
@@ -77,8 +80,6 @@ const statusTarget = useTemplateRef<HTMLElement>('round-status')
 const sourcePreview = shallowRef<JobActivity>()
 const sourceError = shallowRef('')
 const feedback = useWorkbenchFeedback()
-const motion = useWorkbenchMotion(() => statusTarget.value)
-const playing = motion.playing
 
 const liveStream = useBotRoundLiveStream({
   conversationId: () => props.job.bot.conversationId,
@@ -260,12 +261,12 @@ watch(
 )
 onScopeDispose(stopCheckingPoll)
 const approvalLabel = computed(() => {
-  const action = approval.value?.action === 'commit' ? '本地提交' : '写入'
+  const action = approval.value?.pushTarget ? '推送' : approval.value?.action === 'commit' ? '本地提交' : '写入'
   switch (approval.value?.status) {
     case 'pending': return terminal.value ? action + '确认已失效' : '等待确认'
     case 'checking': return terminal.value ? action + '确认已失效' : '正在核对' + action + '范围'
-    case 'approved': return approval.value.action === 'commit' ? '已批准本地提交' : approval.value.scoped ? '已允许本次文件修改' : '已允许本轮写入'
-    case 'denied': return approval.value.action === 'commit' ? '未批准提交，文件已保留' : '本轮继续只读'
+    case 'approved': return approval.value.pushTarget ? '已批准推送' : approval.value.action === 'commit' ? '已批准本地提交' : approval.value.scoped ? '已允许本次文件修改' : '已允许本轮写入'
+    case 'denied': return approval.value.pushTarget ? '未批准推送' : approval.value.action === 'commit' ? '未批准提交，文件已保留' : '本轮继续只读'
     case 'invalidated': return action + '确认已失效'
     default: return ''
   }
@@ -379,14 +380,6 @@ const avatarFeedback = shallowRef<'waiting' | 'replied'>()
 const decisionComplete = computed(() =>
   trace.value?.questions.some(question => question.state === 'answered')
   || [approval.value, guiApproval.value].some(item => item?.status === 'approved' || item?.status === 'denied'))
-const newestReply = computed(() => messages.value.at(-1)?.id)
-watch([() => current.value.status, newestReply], ([status, reply], [last, previousReply]) => {
-  if (!props.isLatestRound || props.archived || document.hidden || terminalJob(last) || !liveUpdate.value) return
-  if (terminal.value) avatarFeedback.value = undefined
-  else if (status !== last && status === 'waitingInput') avatarFeedback.value = 'waiting'
-  else if ((last === 'waitingInput' && status === 'running') ||
-    (reply != null && reply !== previousReply)) avatarFeedback.value = 'replied'
-})
 const unanswered = computed(() => trace.value?.questions.some(question => question.state === 'closed') ?? false)
 const interrupted = computed(() => current.value.status === 'interrupted' || current.value.status === 'recoveryRequired')
 const status = computed(() => {
@@ -402,21 +395,37 @@ const status = computed(() => {
     const bot = current.value.bot
     if (bot.browserProgress?.items.some(item => item.status === 'running')) return '正在补验'
     if (bot.browserProgress?.items.some(item => item.status !== 'passed')) return '待补充验证'
+    if (bot.gitPushFailure) return bot.gitReceipt ? '已提交 · 推送失败' : '推送失败'
+    if (bot.gitPending || bot.gitPushPending) return 'Git 结果待核对'
+    if (bot.gitReceipt?.skipped?.length || bot.gitPushReceipt?.skipped?.length) return '部分完成'
+    if (bot.operations?.push && !bot.gitPushReceipt) return bot.gitReceipt ? '仅本地提交' : '未推送'
+    if (bot.gitFailure || (bot.operations?.commit && !bot.gitReceipt && !bot.gitPushReceipt)) return '未提交'
   }
   if (current.value.status === 'completed' && unanswered.value) return '本轮已结束 · 有问题待补充'
   return jobStatusLabels[current.value.status] ?? current.value.status
 })
-const runningStep = computed(() => {
-  if (terminal.value || checkingResult.value || props.archived || current.value.status !== 'running') return undefined
-  const index = trace.value?.plan.findIndex(step => step.status === 'inProgress') ?? -1
-  const step = trace.value?.plan[index]
-  if (!step) return undefined
-  return { key: index + ':' + step.title, title: step.title }
+const stopping = computed(() => !terminal.value && (props.stopPending || current.value.status === 'stopping'))
+const connectionUncertain = computed(() => !terminal.value && (checkingConnection.value || !online.value || props.stalled))
+const runningStep = computed(() => current.value.status === 'running' && !props.archived
+  ? trace.value?.plan.find(step => step.status === 'inProgress')?.title
+  : undefined)
+const liveExecution = computed(() => props.liveHintReady && !props.archived && current.value.status === 'running'
+  && connected.value && !connectionUncertain.value && !checkingResult.value && !error.value && !stopping.value
+  && approval.value?.status !== 'pending' && guiApproval.value?.status !== 'pending'
+  && !trace.value?.questions.some(question => question.state === 'open'))
+// A tool can start before any assistant prose arrives. Reasoning alone is still the initial wait.
+const thinking = computed(() => !trace.value?.plan.some(step => step.status !== 'pending')
+  && !displayableRows.value.some(row => row.kind !== 'reasoning'))
+// The sidebar still receives the full activity. In the conversation only the dots loop.
+watch([liveExecution, () => current.value.status, reduced], ([live, state, quiet], [wasLive, last]) => {
+  avatarFeedback.value = undefined
+  if (quiet || props.archived || document.hidden || !props.isLatestRound || terminalJob(last)) return
+  if (live && !wasLive) avatarFeedback.value = 'replied'
+  else if (state !== last && liveUpdate.value) {
+    if (state === 'waitingInput' || state === 'waitingApproval') avatarFeedback.value = 'waiting'
+    else if (state === 'completed' || state === 'succeeded') avatarFeedback.value = 'replied'
+  }
 })
-watch([runningStep, connected, liveUpdate], ([step, live, update], [previous]) => {
-  if (!step || !live) motion.stop()
-  else if (step.key !== previous?.key && update?.plan?.()) motion.play('execution')
-}, { flush: 'post' })
 watch([trace, liveUpdate], ([next, update], [previous]) => {
   if (!next || !previous || !update || props.archived) return
   const open = new Set(previous.questions.filter(question => question.state === 'open').map(question => question.id))
@@ -458,10 +467,6 @@ const display = computed(() => {
     result: activeSurface ? activeSurface.result : surfaceInput.value.result,
   }
 })
-const showLiveHint = computed(() =>
-  props.liveHintReady && !current.value.bot.verificationSource && current.value.status === 'running' && !props.archived && !checkingConnection.value && !checkingResult.value
-  && !error.value && !display.value.plan.length && !display.value.published.length
-  && approval.value?.status !== 'pending' && guiApproval.value?.status !== 'pending')
 const partitionedEntries = computed(() =>
   partitionConversationEntries(display.value.published, (item) => {
     if (item.kind === 'question') {
@@ -837,7 +842,7 @@ const wakeupPromptOpen = shallowRef(false)
       <header class="bot-round-heading">
         <div class="bot-round-meta">
           <span class="bot-avatar-live" :data-feedback="isLatestRound ? avatarFeedback : undefined" @animationend.self="avatarFeedback = undefined">
-            <BotAvatar :activity="avatarActivity" :avatar="avatar" :identity="job.bot.assistantId" :size="24" />
+            <BotAvatar :avatar="avatar" :identity="job.bot.assistantId" :size="24" />
           </span>
           <strong>{{ job.bot.assistantName }}</strong>
           <span
@@ -849,18 +854,16 @@ const wakeupPromptOpen = shallowRef(false)
           <span class="muted">{{ hostLabel }}<template v-if="current.bot.accessMode"> · {{ botPermissionLabels[current.bot.accessMode] }}</template></span>
           <span v-if="current.bot.accessReason" class="muted text-xs">{{ current.bot.accessReason }}</span>
           <span ref="round-status" class="muted" role="status" tabindex="-1" data-bot-round-result>
-            <span v-if="runningStep" class="workbench-run-dot text-emerald-700" :data-workbench-run-motion="playing || undefined" aria-hidden="true" />
             <template v-if="checkingResult && !terminal">本轮已结束，正在核对结果</template>
+            <template v-else-if="stopping">正在停止</template>
             <template v-else-if="!terminal && current.bot.verificationSource">正在核验页面</template>
+            <BotRunStatus v-else-if="liveExecution" :thinking="thinking" :step="runningStep" />
             <template v-else>
-              <template v-if="checkingConnection && !terminal">实时连接待核对 · 最近已知：</template>
-              {{ status }}<template v-if="runningStep"> · {{ runningStep.title }}</template>
+              <template v-if="connectionUncertain">实时连接待核对 · 最近已知：</template>
+              {{ status }}<template v-if="runningStep"> · {{ runningStep }}</template>
             </template>
           </span>
         </div>
-        <Transition name="bot-live">
-          <span v-if="showLiveHint" class="bot-live-status" role="status">正在思考</span>
-        </Transition>
         <Button v-if="display.running && (!display.plan.length || current.status === 'waitingInput')"
           type="button" variant="ghost" class="bot-live-trace" data-bot-trace-open aria-haspopup="dialog" @click="openTrace">
           <Workflow aria-hidden="true" />查看追踪
@@ -921,26 +924,18 @@ const wakeupPromptOpen = shallowRef(false)
         <PiPlan :steps="display.plan" :terminal="terminal" :waiting="current.status === 'waitingInput'" />
         <Button v-if="display.running && current.status !== 'waitingInput'" type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
       </div>
-      <details v-if="current.bot.gitReceipt" class="bot-preference-card min-w-0 text-xs">
-        <summary class="cursor-pointer">已本地提交 · {{ current.bot.gitReceipt.project }} / {{ current.bot.gitReceipt.branch }} · <code>{{ current.bot.gitReceipt.sha.slice(0, 10) }}</code> · {{ current.bot.gitReceipt.files.length }} 个文件</summary>
-        <p class="my-1">{{ current.bot.gitReceipt.message }}</p>
-        <code class="break-all select-text">{{ current.bot.gitReceipt.sha }}</code>
-        <ul class="my-1"><li v-for="path in current.bot.gitReceipt.files" :key="path" class="break-all">{{ path }}</li></ul>
-        <p class="muted">允许范围内未提交的文件 {{ current.bot.gitReceipt.remaining ?? '待核对' }} · 未推送</p>
-      </details>
-      <p v-else-if="current.bot.gitPending" role="status" class="muted text-xs">本地提交结果待核对 · {{ current.bot.gitPending.sha }}，请勿重复提交。</p>
-      <p v-else-if="current.bot.gitFailure" role="status" class="muted text-xs">未提交，文件已保留。{{ current.bot.gitFailure }}</p>
-      <section v-if="approval" class="bot-preference-card approval-card" data-art="files" :aria-label="approval.action === 'commit' ? '确认本地提交' : '写入确认'"
+      <BotGitResult :bot="current.bot" />
+      <section v-if="approval" class="bot-preference-card approval-card" data-art="files" :aria-label="approval.pushTarget ? '确认推送' : approval.action === 'commit' ? '确认本地提交' : '写入确认'"
         :data-bot-question="approval.id" tabindex="-1">
         <div class="approval-heading">
-          <h4>{{ approval.action === 'commit' ? '确认本地提交' : '写入确认' }}</h4>
+          <h4>{{ approval.pushTarget ? '确认推送' : approval.action === 'commit' ? '确认本地提交' : '写入确认' }}</h4>
           <span class="approval-phase">{{ terminal ? '历史记录' : approval.status === 'pending' && !approvalBusy ? '等待确认' : '' }}</span>
         </div>
         <p class="approval-path">{{ current.bot.assistantName }} · {{ approval.project }} · {{ approval.branch ?? '分离 HEAD' }}</p>
         <dl class="bot-scope-facts">
           <dt>检出</dt><dd>{{ approval.checkoutPath }} · <code>{{ approval.head }}</code></dd>
-          <dt>当前已知改动</dt><dd>{{ approval.action === 'commit' ? '提交' : approval.action === 'write' ? '写入' : '编辑' }} <code>{{ approval.path }}</code></dd>
-          <template v-if="approval.commitMessage"><dt>提交说明</dt><dd>{{ approval.commitMessage }}</dd></template>
+          <dt>当前已知改动</dt><dd>{{ approval.pushTarget ? '推送' : approval.action === 'commit' ? '提交' : approval.action === 'write' ? '写入' : '编辑' }} <code>{{ approval.path }}</code></dd>
+          <template v-if="approval.commitMessage"><dt>{{ approval.pushTarget ? '远端目标' : '提交说明' }}</dt><dd>{{ approval.commitMessage }}</dd></template>
           <dt>{{ approval.scoped ? '本次范围' : '本轮可写目录' }}</dt>
           <dd class="scope-dirs">
             <code v-for="path in approval.directories" :key="path">{{ path === '.' ? '.（有效工作区内允许的文件）' : path }}</code>
@@ -958,9 +953,9 @@ const wakeupPromptOpen = shallowRef(false)
         <BotDecisionReceipt :approval="approval" :decision="writeDecision" :terminal="terminal" :label="approvalLabel" />
         <p v-if="approval.status === 'pending' && !terminal && dshReadOnlyView" class="muted" role="status">当前为只读视图，无法批准写入。</p>
         <div v-if="approval.status === 'pending' && !terminal && !archived && !dshReadOnlyView && !approvalBusy" class="decision-row">
-          <span class="decision-hint">{{ approval.action === 'commit' ? '仅本地提交，不会推送。拒绝后保留文件。' : approval.scoped ? '仅授权本次文件修改。' : approval.skillRevision ? '拒绝后停止应用，已写入的文件保留。' : '拒绝后继续只读分析。批准仅对本轮目录生效。' }}</span>
-          <Button type="button" size="sm" variant="outline" :disabled="blocked()" @click="decideWrite('deny')">{{ approval.action === 'commit' ? '暂不提交' : '拒绝写入' }}</Button>
-          <Button type="button" size="sm" :disabled="blocked() || ((!!approval.skillRevision || approval.scoped) && (patch?.id !== approval.id || !patch?.text))" @click="decideWrite('allow')">{{ approval.action === 'commit' ? '确认本地提交' : approval.skillRevision || approval.scoped ? '确认写入此文件' : '允许本轮写入' }}</Button>
+          <span class="decision-hint">{{ approval.pushTarget ? '仅推送至已列出的话题分支。' : approval.action === 'commit' ? '仅本地提交，不会推送。拒绝后保留文件。' : approval.scoped ? '仅授权本次文件修改。' : approval.skillRevision ? '拒绝后停止应用，已写入的文件保留。' : '拒绝后继续只读分析。批准仅对本轮目录生效。' }}</span>
+          <Button type="button" size="sm" variant="outline" :disabled="blocked()" @click="decideWrite('deny')">{{ approval.pushTarget ? '暂不推送' : approval.action === 'commit' ? '暂不提交' : '拒绝写入' }}</Button>
+          <Button type="button" size="sm" :disabled="blocked() || ((!!approval.skillRevision || approval.scoped) && (patch?.id !== approval.id || !patch?.text))" @click="decideWrite('allow')">{{ approval.pushTarget ? '确认推送' : approval.action === 'commit' ? '确认本地提交' : approval.skillRevision || approval.scoped ? '确认写入此文件' : '允许本轮写入' }}</Button>
         </div>
       </section>
       <BotGuiHandoffCard

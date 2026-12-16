@@ -440,6 +440,7 @@ export interface BotGuiApproval extends BotDecision {
 export interface BotWriteApproval extends BotDecision {
   scoped?: boolean
   commitMessage?: string
+  pushTarget?: string
   mixed?: string[]
   skillRevision?: number
   diff?: string
@@ -448,12 +449,22 @@ export interface BotWriteApproval extends BotDecision {
   status: 'pending' | 'checking' | 'approved' | 'denied' | 'invalidated'
   message?: string
 }
+interface TopicGitSummary {
+  total?: number
+  excluded?: number
+  covered?: string[]
+  skipped?: { path: string; reason: string }[]
+}
 export interface BotRound extends JobRecord {
   bot: { conversationId: string; matterId?: string; recipientIds?: string[]; assistantId: string; assistantName: string; assistantProfile: BotProfile
     prompt: string; draftVersion: number; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean; homeWorkspace?: boolean
-    operations?: { facts: string[]; commit: boolean }
+    operations?: { facts: string[]; commit: boolean; push?: boolean }
     accessReason?: string
-    gitReceipt?: { project: string; branch: string; sha: string; message: string; files: string[]; remaining: number | null }
+    gitSummary?: TopicGitSummary
+    gitPushReceipt?: TopicGitSummary & { remote: string; branch: string; sha: string; files: string[] }
+    gitPushPending?: { sha: string }
+    gitPushFailure?: string
+    gitReceipt?: TopicGitSummary & { project: string; branch: string; sha: string; message: string; files: string[]; remaining: number | null }
     gitPending?: { sha: string }
     gitFailure?: string
     browserProgress?: import('@yss/protocol/contracts/gui-control.js').BrowserProgress

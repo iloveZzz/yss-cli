@@ -3636,7 +3636,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   <Layers /><span class="truncate">{{ matterLabels.get(job.bot.matterId) }}</span>
                 </Button>
                 <BotRoundCard :job="job" :unread-event-id="selectedReply?.jobId === job.id && selectedReply.eventId > (seenReplies[selectedReply.conversationId] ?? 0) ? selectedReply.eventId : undefined"
-                  @read="rememberReply" @activity="updateRoundActivity" :live-hint-ready="liveHintReady"
+                  @read="rememberReply" @activity="updateRoundActivity" :live-hint-ready="liveHintReady && active?.id === job.id"
                   :show-next="canContinueOverview && view.rounds.at(-1)?.id === job.id"
                   :next-title="nextAttention?.title" @next="openNextAttention" :archived="conv.archived || isInvalidatedSession"
                   :avatar="assistantsById.get(job.bot.assistantId)?.settings.avatar"

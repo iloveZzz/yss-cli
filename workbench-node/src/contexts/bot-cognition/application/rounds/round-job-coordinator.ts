@@ -304,6 +304,7 @@ export function finalizeRound(
     ? ctx.guiControl.mediaStore.listEvidenceItems(jobId)
     : []
   const capturedEvidence: ModelRow = {
+    ...ctx.directoryRepo.find(BOT_EVIDENCE_KIND,jobId),
     id: jobId,
     captured: !params.uncertainWrites?.size,
     changeCount: params.uncertainWrites?.size ? null : files.length,
@@ -347,13 +348,15 @@ export function finalizeRound(
     const latestBot = asObject(latest.bot)
     const limits = active?.restrictions ?? []
     const limited = limits.some(rule => rule.readOnly)
+    const noPush = limits.some(rule => rule.noPush)
     const noCommit = limits.some(rule => rule.noCommit)
     const restricted = limits.some(rule => rule.denied.length || rule.only || rule.commitFiles.length)
     const priorFacts = asObject(latestBot.operations).facts
-    const effective = params.operations && (limited || noCommit || restricted) ? {
+    const effective = params.operations && (limited || noCommit || noPush || restricted) ? {
       ...asObject(latestBot.operations),
       readOnly: limited || params.accessMode === 'readOnly',
       commit: !limited && !noCommit && asObject(latestBot.operations).commit === true,
+      push: !limited && !noPush && params.operations.push,
       noCommit: noCommit || params.operations.noCommit,
       facts: Array.isArray(priorFacts) ? priorFacts.filter(path =>
         typeof path === 'string' && limits.every(rule => permittedFile(rule, path))) : [],
@@ -365,7 +368,7 @@ export function finalizeRound(
         ...(effective ? { operations: effective } : {}),
         ...(limited ? { accessMode: 'readOnly' } : {}),
         accessReason: limited ? '轮中指令已收紧为只读，原写入记录保留' :
-          noCommit ? '轮中指令禁止提交' : '轮中指令已限制文件范围',
+          noCommit ? '轮中指令禁止提交' : noPush ? '轮中指令禁止推送' : '轮中指令已限制文件范围',
       } } : {}),
       status: finalStatus,
       updatedAt: endAt,

@@ -332,8 +332,8 @@ async function save() {
           }}</Badge
           ><div class="home-record-actions">
             <Button type="button" size="sm" :variant="selectedHomeId === home.id ? 'secondary' : 'outline'"
-              :aria-pressed="selectedHomeId === home.id" @click="selectHome(home.id)">
-              {{ selectedHomeId === home.id ? '当前 Home' : '进入 Home' }}
+              @click="selectHome(selectedHomeId === home.id ? '' : home.id)">
+              {{ selectedHomeId === home.id ? '退出 Home' : '进入 Home' }}
             </Button>
             <Button as-child variant="ghost"><RouterLink :to="{ name: 'home-wiki', params: { homeId: home.id } }">知识库</RouterLink></Button>
             <Button :id="`${formId}-manage-${home.id}`" type="button" variant="ghost" aria-haspopup="dialog"

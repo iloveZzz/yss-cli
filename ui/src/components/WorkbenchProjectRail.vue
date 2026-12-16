@@ -1,15 +1,10 @@
 <script setup lang="ts">
 import { layoutRect } from '@/lib/layout-geometry'
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
-import { Check, ChevronDown, FolderKanban, RefreshCw, Search } from '@lucide/vue'
-import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
-import { Input } from '@/components/ui/input'
+import { computed, useTemplateRef, watch } from 'vue'
+import { RefreshCw } from '@lucide/vue'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
 import { useWorkbenchWaitMotion } from '@/hooks/useWorkbenchMotion'
-import { homeName } from '@/hooks/useWorkbenchHomes'
-import type { HomeImport } from '@/services/workbench-engineering'
 import ControlTooltip from '@/components/ControlTooltip.vue'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { ProjectIcon } from '@/lib/project-icons'
@@ -24,33 +19,11 @@ const props = defineProps<{
   compact: boolean
   loading: boolean
   error: boolean
-  homes?: readonly HomeImport[]
-  selectedHomeId?: string
-  homeLabel?: string
 }>()
-const emit = defineEmits<{ retry: []; selectHome: [id: string] }>()
+const emit = defineEmits<{ retry: [] }>()
 const rail = useTemplateRef<HTMLElement>('rail')
 const loadingList = useTemplateRef<HTMLElement>('loadingList')
-const homeSearch = shallowRef('')
-const homeMenu = useTemplateRef<HTMLElement>('homeMenu')
 const tooltipSide = computed(() => props.compact ? 'bottom' : 'right')
-const searchableHomes = computed(() => (props.homes?.length ?? 0) >= 8)
-const filteredHomes = computed(() => {
-  const items = props.homes ?? []
-  const q = homeSearch.value.trim().toLocaleLowerCase()
-  if (!q) return items
-  return items.filter((home) => homeName(home).toLocaleLowerCase().includes(q))
-})
-
-function onHomeMenuOpen(open: boolean) {
-  if (!open) {
-    homeSearch.value = ''
-    return
-  }
-  void nextTick(() => {
-    homeMenu.value?.querySelector<HTMLElement>('[aria-checked="true"]')?.scrollIntoView({ block: 'nearest' })
-  })
-}
 
 const shortcuts = computed(() => {
   const { recentProjects, currentProject } = props
@@ -80,33 +53,6 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
 
 <template>
   <nav id="workbench-project-rail" ref="rail" v-scroll-edges class="project-rail" :class="compact ? 'scroll-fade-x' : 'scroll-fade-y'" :data-compact="compact" aria-label="工程快捷导航">
-    <DropdownMenu v-if="homes" @update:open="onHomeMenuOpen">
-      <DropdownMenuTrigger as-child>
-        <Button type="button" variant="ghost" class="home-switcher"
-          :aria-label="'切换产品 Home · ' + (homeLabel || '全部项目')" :title="homeLabel || '全部项目'">
-          <FolderKanban :size="18" aria-hidden="true" />
-          <ChevronDown :size="12" aria-hidden="true" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent :side="compact ? 'bottom' : 'right'" align="start" class="min-w-48 max-w-64 p-0">
-        <div v-if="searchableHomes" class="home-menu-search" @keydown.stop>
-          <Search :size="13" aria-hidden="true" />
-          <Input v-model="homeSearch" type="search" placeholder="筛选产品 Home" aria-label="筛选产品 Home" />
-        </div>
-        <div ref="homeMenu" v-scroll-edges class="home-menu-list scroll-fade-y">
-          <DropdownMenuItem role="menuitemradio" :aria-checked="!selectedHomeId" @select="emit('selectHome', '')">
-            <Check v-if="!selectedHomeId" :size="14" aria-hidden="true" />
-            全部项目
-          </DropdownMenuItem>
-          <DropdownMenuItem v-for="home in filteredHomes" :key="home.id"
-            role="menuitemradio" :aria-checked="selectedHomeId === home.id" @select="emit('selectHome', home.id)">
-            <Check v-if="selectedHomeId === home.id" :size="14" aria-hidden="true" />
-            <span class="break-all">{{ homeName(home) }}</span>
-          </DropdownMenuItem>
-          <p v-if="searchableHomes && !filteredHomes.length" class="home-menu-empty muted">无匹配产品 Home</p>
-        </div>
-      </DropdownMenuContent>
-    </DropdownMenu>
     <span class="project-rail-title" aria-hidden="true">工程</span>
     <ul v-if="shortcuts.length" class="project-shortcuts">
       <li v-for="{ project, name, path, avatar } in shortcuts" :key="project.id">
@@ -171,44 +117,6 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   background: var(--workbench-sidebar-wash) var(--workbench-sidebar-surface);
   -webkit-backdrop-filter: var(--workbench-glass-blur);
   backdrop-filter: var(--workbench-glass-blur);
-}
-.home-menu-search {
-  position: relative;
-  display: flex;
-  align-items: center;
-  padding: 6px;
-  border-bottom: 1px solid var(--yss-colors-border);
-}
-.home-menu-search svg {
-  position: absolute;
-  left: 14px;
-  color: var(--brand-color-text-secondary);
-  pointer-events: none;
-}
-.home-menu-search :deep(input) {
-  height: 30px;
-  min-height: 30px;
-  padding-inline-start: 26px;
-  font-size: 12px;
-}
-.home-menu-list {
-  max-block-size: min(300px, calc(var(--reka-dropdown-menu-content-available-height, 300px) - 44px));
-  overflow-y: auto;
-  padding: 4px;
-  scrollbar-width: thin;
-}
-.home-menu-empty {
-  margin: 0;
-  padding: 10px 8px;
-  font-size: 12px;
-  text-align: center;
-}
-.home-switcher {
-  flex: none;
-  inline-size: 44px;
-  block-size: 44px;
-  gap: 3px;
-  padding-inline: 4px;
 }
 .project-rail-title {
   flex: none;

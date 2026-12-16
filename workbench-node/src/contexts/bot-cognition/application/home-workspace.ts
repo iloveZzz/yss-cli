@@ -287,6 +287,7 @@ export class BotHomeService {
       ? maps.flatMap(map => map.members).flatMap(member => member.choices).find(choice => choice.root === bound.path)?.identity
         ?? folderIdentity(String(bound.path)) : undefined
     const convId = String(conversation.id)
+    let verifyBound: (()=>Promise<void>) | undefined
     const pathSelections = new Map<string, string>()
     const priorSelection = this.repository.selection(convId)
     const contextRead = new Map<string, string>()
@@ -361,7 +362,7 @@ export class BotHomeService {
       }))]
     }
 
-    const run = async (raw: Record<string, unknown>, connection: AbortSignal) => {
+    const run = async (raw: Record<string, unknown>, connection: AbortSignal, refreshRoot?:string) => {
       const args = argsSchema.parse(raw)
       if (args.inventory !== undefined && args.action !== 'list')
         throw new WorkbenchError('INVALID_INPUT', '仅 list 可按清单核对规格。', 400)
@@ -447,6 +448,9 @@ export class BotHomeService {
       const savedChoice = pathSelections.get(member.key) ?? selections?.[member.key]
       let choice = candidates.find(candidate => candidate.root === savedChoice)
       if (!choice && !savedChoice && candidates.length === 1) choice = candidates[0]
+      if (refreshRoot && (choice?.root!==refreshRoot || choice.disposition==='removed')) {
+        throw new WorkbenchError('CONCURRENT_CHANGE','原工程检出或登记状态已变化。',409)
+      }
       if (!choice) {
         const chosen = await askChoice('选择 ' + member.key + ' 的执行检出', savedChoice
           ? '原工作树已不可用。确认新的检出后将继续原任务。' : '多个工作树与地图匹配。请选择后继续原任务。',
@@ -519,6 +523,11 @@ export class BotHomeService {
       }
 
       await authorize()
+      if (target.root===bound.path && target.projectId===boundId) verifyBound=async()=>{
+        const live=await authorize(true)
+        if (live.permission!==options.accessMode || target.viewOnly || member.readOnly)
+          throw new WorkbenchError('FORBIDDEN','当前 Home 成员已不可写。',403)
+      }
       const plainDirectory = member.extra === 'manual' && !lstatSync(join(target.root, '.git'), { throwIfNoEntry: false })
       const checkout = plainDirectory ? null : await pinProjectCheckout(target.projectId ?? member.key, target.root)
       signal.throwIfAborted()
@@ -637,7 +646,7 @@ export class BotHomeService {
       }
       if (args.action === 'select') {
         const text = await selectMember()
-        if (contextRead.has(target.root)) selectedForCommand.add(target.root)
+        if (!refreshRoot && contextRead.has(target.root)) selectedForCommand.add(target.root)
         return { text }
       }
       const isWrite = args.action === 'write' || args.action === 'edit'
@@ -719,7 +728,7 @@ export class BotHomeService {
       }
     }
 
-    return (raw: Record<string, unknown>, signal: AbortSignal) => {
+    const invoke = (raw: Record<string, unknown>, signal: AbortSignal) => {
       const next = queue.then(() => run(raw, signal)).catch((error: unknown) => ({
         text: error instanceof z.ZodError ? 'Home 参数无效。' + (error.issues[0]?.path[0] === 'query'
           ? 'query 请传不超过 256 字符的单行关键词。' : homeActionHint(mode)) :
@@ -729,5 +738,16 @@ export class BotHomeService {
       queue = next
       return next
     }
+    return Object.assign(invoke, {
+      async verifyBound() { await verifyBound?.() },
+      async refreshBound() {
+        if (!selectedMap || !priorSelection || priorSelection.homeId!==selectedMap.id || !bound.path) return
+        const member = selectedMap.members.find(m=>!m.extra && asObject(priorSelection.worktrees)[m.key]===bound.path &&
+          m.choices.some(c=>c.projectId===boundId && c.root===bound.path && !c.denied && c.disposition!=='removed'))
+        if (!member) return
+        const result=await run({action:'select',project:member.key},options.signal,String(bound.path))
+        return result.text
+      },
+    })
   }
 }

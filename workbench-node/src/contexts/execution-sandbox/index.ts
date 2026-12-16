@@ -113,3 +113,4 @@ export * as delegationTree from './worktree/delegation-worktree.js'
 export { boundGit } from './worktree/bound-git.js'
 
 export type { VerificationInputs } from './infrastructure/verification-inputs.js'
+export type { TopicWrite } from './worktree/topic-merge.js'

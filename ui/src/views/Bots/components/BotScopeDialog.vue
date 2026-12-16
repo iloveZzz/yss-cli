@@ -515,10 +515,10 @@ async function toggleDetails(value: boolean) {
             <div v-if="!standalone && !channelOwner && checkoutReady && recipient?.settings.profile !== 'review'"
               class="grid gap-1.5 text-[12px] text-muted-foreground">
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span class="inline-flex items-center gap-1"><GitBranch :size="13" aria-hidden="true" />可查 Git 状态与差异 · 不支持推送</span>
+                <span class="inline-flex items-center gap-1"><GitBranch :size="13" aria-hidden="true" />可查 Git 状态与差异 · 推送仅限独立话题分支</span>
                 <span class="inline-flex items-center gap-1"><Terminal :size="13" aria-hidden="true" />{{ homeWorkspace?.terminal && !isControlledHost ? '可用现有 Home 终端' : '通用终端不可用' }}</span>
               </div>
-              <p>工程词汇表、随仓项目事实与本地提交 · {{ permissionMode === 'readOnly' ? '不可修改或提交' : permissionMode === 'requestEdit' ? '明确要求后逐项确认' : '明确要求后直接执行，混合改动需确认' }}</p>
+              <p>工程词汇表、随仓项目事实、提交与推送 · {{ permissionMode === 'readOnly' ? '不可修改、提交或推送' : permissionMode === 'requestEdit' ? '明确要求后逐项确认' : '明确要求后直接执行，仅纳入本话题变更' }}</p>
               <p>仅限允许的目录，关联仓库不继承授权。</p>
             </div>
             <p v-if="limitNotice" class="bot-run-limit" role="status">

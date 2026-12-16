@@ -472,17 +472,21 @@ export function buildBotRoundTrace(
             })
           }
           break
+        case 'botGitPushed':
+        case 'botGitPushFailed':
+        case 'botGitUncertain':
         case 'botGitCommitted':
         case 'botGitReconciled':
         case 'botGitFailed': {
-          const success = evt.kind === 'botGitCommitted' || (evt.kind === 'botGitReconciled' && p.published === true)
-          const text = success ? [p.project, p.branch, p.sha, p.message, ...(Array.isArray(p.files) ? p.files : []),
+          const push = evt.kind.startsWith('botGitPush')
+          const success = evt.kind === 'botGitPushed' || evt.kind === 'botGitCommitted' || (evt.kind === 'botGitReconciled' && p.published === true)
+          const text = success ? [p.remote ?? p.project, p.branch, p.sha, p.message, ...(Array.isArray(p.files) ? p.files : []),
             ...(typeof p.remaining === 'number' ? ['未提交文件数 ' + p.remaining] : [])].filter(Boolean).join('\n')
             : String(p.reason ?? '已核对，未发布本地提交。')
           const detail = restricted ? null : redactTraceText(text, TRACE_DETAIL_MAX_CHARS)
           updateStep(at, {
-            id: 'local-commit-' + evt.id, kind: 'tool', operation: 'git_commit', questionId: null,
-            title: success ? '已核验本地提交' : '未提交，文件已保留', eventStatus: success ? 'completed' : 'failed',
+            id: 'local-commit-' + evt.id, kind: 'tool', operation: push ? 'git_push' : 'git_commit', questionId: null,
+            title: push ? (success ? '已核验远端推送' : '推送失败') : success ? '已核验本地提交' : '未提交，文件已保留', eventStatus: success ? 'completed' : 'failed',
             detail: detail?.text, masked: restricted || detail?.masked, truncated: detail?.truncated,
           })
           break
@@ -597,7 +601,7 @@ export function buildBotRoundTrace(
             const approval = asObject(req.params)
             const targetPath = typeof approval.path === 'string' ? approval.path : ''
             const project = typeof approval.project === 'string' ? approval.project : ''
-            const action = approval.action === 'commit' ? '本地提交' : approval.action === 'write' ? '写入' : '编辑'
+            const action = approval.pushTarget ? '推送' : approval.action === 'commit' ? '本地提交' : approval.action === 'write' ? '写入' : '编辑'
             const detailRaw = restricted
               ? `${project || '绑定工程'} · ${action}目标（权限受限已收起）`
               : [project, `${action} ${targetPath}`.trim()].filter(Boolean).join(' · ')

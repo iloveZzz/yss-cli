@@ -1,16 +1,12 @@
 import { z } from 'zod'
-import { encodeDshRecord, recordedJob } from '../../../../kernel/storage/history.js'
+import { sameCheckout, topicHistory } from './topic-evidence.js'
+import { encodeDshRecord } from '../../../../kernel/storage/history.js'
 import { readJob } from '../../../../kernel/storage/local-activities.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
 import { boundGit } from '../../../execution-sandbox/index.js'
 import { asObject } from '../local-bot-prompt.js'
-import {
-  BOT_CONVERSATION_KIND,
-  BOT_EVIDENCE_KIND,
-  type ExecuteRoundParams,
-  type RoundRuntimeContext,
-} from './round-types.js'
+import { BOT_CONVERSATION_KIND, type ExecuteRoundParams, type RoundRuntimeContext } from './round-types.js'
 
 const reject = (reason: string): never => {
   throw new WorkbenchError('CONFLICT', reason, 409)
@@ -32,76 +28,18 @@ function tool(name: string, description: string, schema: z.ZodObject) {
   return { name, description, inputSchema }
 }
 
-// Only a contiguous chain of durable, same-checkout write events proves ownership.
-function writes(ctx: RoundRuntimeContext, id: string, checkout: ModelRow) {
-  const map = new Map<string, { path: string; before: string | null; after: string }>()
-  let cursor = 0
-  for (;;) {
-    const page = ctx.store.jobEvents(id, cursor)
-    for (const event of page.items) {
-      const p = asObject(event.payload)
-      if (
-        event.kind !== 'agentFileWritten' ||
-        p.projectId !== checkout.projectId ||
-        (p.checkout && p.checkout !== checkout.path)
-      )
-        continue
-      if (
-        typeof p.path !== 'string' ||
-        typeof p.afterDigest !== 'string' ||
-        !(p.beforeDigest === null || typeof p.beforeDigest === 'string')
-      )
-        reject('文件写入回执不完整。')
-      const path = String(p.path)
-      const previous = map.get(path)
-      if (previous && previous.after !== p.beforeDigest) reject('文件修改期间存在其他写入，无法自动提交。')
-      map.set(path, {
-        path,
-        before: previous ? previous.before : (p.beforeDigest as string | null),
-        after: String(p.afterDigest),
-      })
-    }
-    if (!page.hasMore || !page.items.length) break
-    cursor = page.nextAfter
-  }
-  return [...map.values()]
-}
-
-function candidates(ctx: RoundRuntimeContext, params: ExecuteRoundParams) {
-  const current = writes(ctx, params.jobId, params.checkoutSnapshot!)
-  if (current.length || params.diffs.size || !params.operations?.followup)
-    return { source: params.jobId, files: current }
-  const boundary = ctx.directoryRepo.find('botConversation', params.convId)?.contextStart
-  const prior = ctx.jobLedger
-    .listJobsByConversationId(params.convId)
-    .map(recordedJob)
-    .filter((job) => job.id !== params.jobId && job.kind === 'botRound' && asObject(job.bot).contextStart === boundary)
-    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-  for (const job of prior) {
-    const bot = asObject(job.bot)
-    const source = String(job.id)
-    if (bot.gitReceipt || bot.gitPending) reject('上次提交已有结果或待复核，请核对原回执，不能重复提交。')
-    const evidence = ctx.directoryRepo.find(BOT_EVIDENCE_KIND, source)
-    if (evidence?.changeCount === 0 && evidence.captured === true) continue
-    if (
-      !bot.operations ||
-      bot.assistantId !== params.assistantId ||
-      bot.conversationId !== params.convId ||
-      job.status !== 'completed' ||
-      evidence?.captured !== true ||
-      asObject(bot.checkout).identity !== params.checkoutSnapshot!.identity
-    )
-      break
-    return { source, files: writes(ctx, source, params.checkoutSnapshot!) }
-  }
-  return reject('找不到同话题上一次可核验的写入任务，未提交。')
-}
-
 type Controls = {
   readOnly: boolean
   allowed: (path: string) => boolean
-  verify: (commit: boolean, paths: string[]) => Promise<void>
-  approve: (paths: string[], message: string, patch: string, mixed: string[], signal: AbortSignal) => Promise<void>
+  verify: (commit: boolean, paths: string[], push?: boolean) => Promise<void>
+  approve: (
+    paths: string[],
+    message: string,
+    patch: string,
+    mixed: string[],
+    signal: AbortSignal,
+    pushTarget?: string,
+  ) => Promise<void>
   hasClaim: () => boolean
 }
 
@@ -114,7 +52,10 @@ export function roundGit(ctx: RoundRuntimeContext, params: ExecuteRoundParams, c
     tool('git_status', '查看绑定工程允许范围内的 Git 分支、HEAD、变更。', statusArgs),
     tool('git_diff', '查看指定工程相对文件的差异。staged=true 为暂存区。', diffArgs),
     ...(canCommit
-      ? [tool('git_commit', '最后调用一次，提交本任务已核验文件。仅传提交说明 message，不能推送。', commitArgs)]
+      ? [tool('git_commit', '提交本话题跨轮累积的已核验差异。只传 message，不含推送。', commitArgs)]
+      : []),
+    ...(!controls.readOnly && operations.push && params.accessMode !== 'readOnly'
+      ? [tool('git_push', '推送本话题已核验差异到专属分支，回读远端 SHA。无参数。', statusArgs)]
       : []),
   ]
   let busy = false,
@@ -149,24 +90,166 @@ export function roundGit(ctx: RoundRuntimeContext, params: ExecuteRoundParams, c
     })
     ctx.onChanged?.()
   }
+  async function approve(
+    paths: string[],
+    message: string,
+    patch: string,
+    mixed: string[],
+    signal: AbortSignal,
+    target?: string,
+  ) {
+    if (params.accessMode !== 'requestEdit') return
+    if (patch.length > 96000 || /Binary files .* differ/.test(patch)) reject('无法完整展示差异，保留本地内容。')
+    try {
+      await controls.approve(paths, message, patch, mixed, signal, target)
+    } catch (error) {
+      denied = true
+      throw error
+    }
+  }
+  const open = async (write: boolean, push = false) => {
+    await controls.verify(write, [], push)
+    const current = params.checkoutSnapshot!
+    return boundGit(root!, String(current.head), String(current.digest), controls.allowed)
+  }
+  async function local(message: string, signal: AbortSignal) {
+    for (let attempt = 0; ; attempt++) {
+      let claim: { release: () => void } | undefined
+      let prepared: ReturnType<Awaited<ReturnType<typeof boundGit>>['prepare']> | undefined
+      try {
+        const repo = await open(true)
+        const history = topicHistory(ctx, params)
+        const { files, total } = history
+        const missing = operations!.commitFiles.filter((path) => !files.some((f) => f.path === path))
+        await controls.verify(
+          true,
+          files.map((w) => w.path),
+        )
+        prepared = repo.prepare(files, message)
+        const { paths, skipped, covered, excluded } = prepared
+        for (const path of missing) skipped.push({ path, reason: '没有本话题尚未提交的写入回执。' })
+        const consumed = prepared.consumed
+        const pairs = Object.fromEntries(
+          files.filter((w) => w.pair && paths.includes(w.path)).map((w) => [w.path, w.pair!]),
+        )
+        const base = {
+          pairs,
+          project: checkout!.name,
+          branch: repo.branch,
+          parent: repo.head,
+          source: jobId,
+          message,
+          files: paths,
+          consumed,
+          total,
+          excluded,
+          covered,
+          skipped,
+        }
+        if (!paths.length) {
+          const reason = skipped.length
+            ? '没有可独立提交的差异。'
+            : covered.length
+              ? '差异已在 HEAD 中或已抵消。'
+              : '当前话题没有尚未提交的可核验变更。'
+          persist({ gitSummary: base, gitFailure: reason }, 'botGitFailed', { reason, ...base })
+          return { text: JSON.stringify({ reason, ...base }), isError: !!skipped.length }
+        }
+        await approve(paths, message, prepared.patch, prepared.mixed, signal)
+        if (!controls.hasClaim()) {
+          if (!ctx.projectWriteClaimAcquirer) return reject('工程占用服务不可用。')
+          claim = await ctx.projectWriteClaimAcquirer(root!, 'Bot · 本地提交')
+        }
+        await controls.verify(true, paths)
+        signal.throwIfAborted()
+        const conv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)!
+        if (!sameCheckout(asObject(conv.checkout), params.checkoutSnapshot!)) return reject('会话绑定已变化。')
+        const { sha, nextDigest } = prepared.publish((sha, nextDigest) => {
+          const pending = {
+            ...base,
+            sha,
+            nextDigest,
+            version: conv.version,
+            originalDigest: params.checkoutSnapshot!.digest,
+          }
+          sealed = true
+          persist({ gitPending: pending }, 'botGitPrepared', pending)
+        })
+        const next = await ctx.admin.checkout(projectId)
+        const live = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
+        if (
+          live?.version !== conv.version ||
+          !sameCheckout(params.checkoutSnapshot!, next) ||
+          next.head !== sha ||
+          next.digest !== nextDigest
+        )
+          return reject('提交结果待核对 · ' + sha + '，请勿再次提交。')
+        let remaining: number | null = null
+        try {
+          remaining = repo.status().length
+        } catch {
+          /* ref is authoritative */
+        }
+        const receipt = { ...base, sha, remaining }
+        persist(
+          { gitPending: null, gitReceipt: receipt, gitFailure: null, gitSummary: null },
+          'botGitCommitted',
+          receipt,
+          next,
+        )
+        params.checkoutSnapshot = next
+        params.transientContext = true
+        return { text: JSON.stringify(receipt) }
+      } catch (error) {
+        if (
+          attempt >= 2 ||
+          denied ||
+          sealed ||
+          !(error instanceof WorkbenchError) ||
+          !/工程基线已变化|HEAD 或暂存区已变化|确认后目标内容发生变化/.test(error.message)
+        )
+          throw error
+      } finally {
+        prepared?.cleanup()
+        claim?.release()
+      }
+    }
+  }
+  async function push(signal: AbortSignal) {
+    const repo = await open(true, true)
+    const { prior, pending, sources, total } = topicHistory(ctx, params)
+
+    const paths = [...new Set(sources.flatMap((s) => s.files))]
+    await controls.verify(true, paths, true)
+    const plan = await repo.push(convId, sources, prior, pending, signal)
+    let result = plan.recovered
+    if (!result && plan.receipt) {
+      const { receipt, patch, publish } = plan
+      const target = receipt.remote + '/' + receipt.branch
+      await approve(paths, '推送至 ' + target, patch || '远端已有相同内容，仅核对话题分支。', [], signal, target)
+      result = await publish(async () => {
+        await controls.verify(true, paths, true)
+        signal.throwIfAborted()
+        persist({ gitPushPending: receipt }, 'botGitPushPrepared', receipt)
+      })
+    }
+    if (!result) return reject('推送结果尚未核实。')
+    sealed = true
+    const receipt = { ...result, total }
+    persist({ gitPushPending: null, gitPushReceipt: receipt, gitPushFailure: null }, 'botGitPushed', receipt)
+    return { text: JSON.stringify(receipt) }
+  }
   async function invoke(name: string, args: Record<string, unknown>, connection?: AbortSignal) {
     const signal = connection ? AbortSignal.any([connection, params.controller.signal]) : params.controller.signal
     signal.throwIfAborted()
     if (!definitions.some((d) => d.name === name)) return reject('当前轮未授权此操作。')
-    const commit = name === 'git_commit'
-    if (commit && (busy || denied)) return reject('已有提交在处理或已拒绝。')
-    if (commit) busy = true
+    const remote = name === 'git_push',
+      write = remote || name === 'git_commit'
+    if (write && (busy || denied)) return reject('已有 Git 操作在处理或已拒绝。')
+    if (write) busy = true
     try {
-      const bot = asObject(readJob(ctx.store, jobId, true).bot)
-      if (commit && bot.gitReceipt) {
-        await controls.verify(false, [])
-        return { text: JSON.stringify(bot.gitReceipt) }
-      }
-      if (commit && bot.gitPending) return reject('提交结果待核验，禁止重放。')
-      await controls.verify(commit, [])
-      const current = params.checkoutSnapshot!
-      const repo = await boundGit(root!, String(current.head), String(current.digest), controls.allowed)
-      if (!commit) {
+      if (!write) {
+        const repo = await open(false)
         if (name === 'git_diff') {
           const { file, staged } = diffArgs.parse(args)
           const text = repo.diff(file, !!staged)
@@ -185,82 +268,26 @@ export function roundGit(ctx: RoundRuntimeContext, params: ExecuteRoundParams, c
           }),
         }
       }
-      const { message } = commitArgs.parse(args)
-      const originalVersion = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)?.version
-      const { source, files } = candidates(ctx, params)
-      const subset = operations!.commitFiles
-      if (subset.some((p) => !files.some((f) => f.path === p))) return reject('指定文件缺少本任务的写入回执。')
-      const selected = files.filter((f) => !subset.length || subset.includes(f.path))
-      const paths = selected.map((f) => f.path)
-      await controls.verify(true, paths)
-      const prepared = repo.prepare(selected, message)
-      let claim: { release: () => void } | undefined
-      try {
-        if (params.accessMode === 'requestEdit' || prepared.mixed.length) {
-          if (prepared.patch.length > 96000 || /Binary files .* differ/.test(prepared.patch))
-            reject('无法完整展示差异，保留修改，未提交。')
-          try {
-            await controls.approve(prepared.paths, message, prepared.patch, prepared.mixed, signal)
-          } catch (error) {
-            denied = true
-            throw error
-          }
-        }
-        if (!controls.hasClaim()) {
-          if (!ctx.projectWriteClaimAcquirer) return reject('工程占用服务不可用。')
-          claim = await ctx.projectWriteClaimAcquirer(root!, 'Bot · 本地提交')
-        }
-        await controls.verify(true, paths)
-        signal.throwIfAborted()
-        const conv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)!
-        if (conv.version !== originalVersion || asObject(conv.checkout).identity !== checkout!.identity) return reject('会话绑定已变化。')
-        const base = {
-          project: checkout!.name,
-          branch: repo.branch,
-          parent: repo.head,
-          source,
-          message,
-          files: prepared.paths,
-        }
-        const { sha, nextDigest } = prepared.publish((sha, nextDigest) => {
-          const pending = { ...base, sha, nextDigest, version: conv.version }
-          sealed = true
-          persist({ gitPending: pending }, 'botGitPrepared', pending)
-        })
-        const next = await ctx.admin.checkout(projectId)
-        const live = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
-        if (
-          live?.version !== conv.version ||
-          asObject(live?.checkout).identity !== checkout!.identity ||
-          next.head !== sha ||
-          next.branch !== repo.branch ||
-          next.digest !== nextDigest ||
-          next.repositoryKey !== checkout!.repositoryKey ||
-          next.path !== root
-        )
-          return reject('提交结果待核对 · ' + sha + '。请勿再次提交。')
-        let remaining: number | null = null
-        try {
-          remaining = repo.status().length
-        } catch {
-          /* Actual commit remains authoritative. */
-        }
-        const receipt = { ...base, sha, remaining }
-        persist({ gitPending: null, gitReceipt: receipt, gitFailure: null }, 'botGitCommitted', receipt, next)
-        params.checkoutSnapshot = next
-        params.transientContext = true
-        return { text: JSON.stringify(receipt) }
-      } finally {
-        prepared.cleanup()
-        claim?.release()
+      const bot = asObject(readJob(ctx.store, jobId, true).bot)
+      await controls.verify(true, [], remote)
+      const prior = remote ? bot.gitPushReceipt : bot.gitReceipt
+      if (prior) return { text: JSON.stringify(prior) }
+      if (bot.gitPending) return reject('本地提交结果待核验，禁止重放。')
+      if (!remote) return await local(commitArgs.parse(args).message, signal)
+      statusArgs.parse(args)
+      if (canCommit && !bot.gitReceipt && topicHistory(ctx, params).files.length) {
+        const result = await local('提交当前话题变更', signal)
+        if (result.isError && !topicHistory(ctx, params).sources.length) return result
       }
+      return await push(signal)
     } catch (error) {
       const reason =
         error instanceof WorkbenchError ? error.message : 'Git 操作失败，请核对参数、仓库状态及索引锁。'
-      if (commit) persist({ gitFailure: reason }, sealed ? 'botGitUncertain' : 'botGitFailed', { reason })
+      if (remote) persist({ gitPushFailure: reason }, 'botGitPushFailed', { reason })
+      else if (write) persist({ gitFailure: reason }, sealed ? 'botGitUncertain' : 'botGitFailed', { reason })
       return { text: reason, isError: true, errorCode: 'git_failed' }
     } finally {
-      if (commit) busy = false
+      if (write) busy = false
     }
   }
   return {
@@ -274,12 +301,7 @@ export function roundGit(ctx: RoundRuntimeContext, params: ExecuteRoundParams, c
 
 // The durable intent contains the exact commit object verified before update-ref.
 // Recover only that object and the expected index. Never move a ref during recovery.
-export function reconcileLocalCommit(
-  ctx: RoundRuntimeContext,
-  conv: ModelRow,
-  rounds: ModelRow[],
-  next: ModelRow,
-) {
+export function reconcileLocalCommit(ctx: RoundRuntimeContext, conv: ModelRow, rounds: ModelRow[], next: ModelRow) {
   const row = rounds.find((job) => asObject(job.bot).gitPending)
   if (!row) return
   const id = String(row.id),
@@ -291,17 +313,12 @@ export function reconcileLocalCommit(
     !pending.sha ||
     bot.conversationId !== conv.id ||
     bot.assistantId !== conv.ownerId ||
-    old.identity !== asObject(conv.checkout).identity ||
-    pending.version !== conv.version ||
-    old.projectId !== next.projectId ||
-    old.path !== next.path ||
-    old.repositoryKey !== next.repositoryKey ||
-    old.branch !== next.branch ||
-    pending.parent !== old.head
+    !sameCheckout(asObject(conv.checkout), next) ||
+    !sameCheckout(old, next)
   )
     return
   const published = next.head === pending.sha && next.digest === pending.nextDigest
-  if (!published && next.identity !== old.identity) return
+  if (!published && (next.head !== pending.parent || next.digest !== (pending.originalDigest ?? old.digest))) return
   const { nextDigest, version, ...base } = pending
   const receipt = published ? { ...base, remaining: null } : null
   const updated = {
@@ -312,7 +329,7 @@ export function reconcileLocalCommit(
   }
   const convId = String(conv.id)
   ctx.store.commitEffects({
-    guards: [{ kind: BOT_CONVERSATION_KIND, id: convId, expectedVersion: Number(version) }],
+    guards: [{ kind: BOT_CONVERSATION_KIND, id: convId, expectedVersion: Number(conv.version) }],
     records: [
       { kind: 'job', id, payload: encodeDshRecord('job', { ...job, bot: updated }) },
       ...(published ? [{ kind: BOT_CONVERSATION_KIND, id: convId, payload: { ...conv, checkout: next } }] : []),

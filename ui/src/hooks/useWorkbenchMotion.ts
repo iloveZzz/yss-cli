@@ -1,9 +1,10 @@
 import { computed, inject, nextTick, onScopeDispose, provide, shallowRef, watch, type Directive, type DirectiveBinding, type InjectionKey, type WatchSource } from 'vue'
-import { useDocumentVisibility, useWindowFocus } from '@vueuse/core'
+import { useDocumentVisibility, useElementVisibility, useWindowFocus } from '@vueuse/core'
 import { reduced } from '@/features/appearance'
 import { useWorkbench } from '@/hooks/useWorkbench'
 
-type MotionKind = 'execution' | 'waiting'
+type MotionKind = 'execution' | 'waiting' | 'live'
+const motionPriority: Record<MotionKind, number> = { waiting: 0, execution: 1, live: 2 }
 type MotionTarget = () => Element | undefined | null
 export type WorkbenchFeedbackReceipt = () => boolean
 
@@ -133,7 +134,7 @@ export function provideWorkbenchMotion(scope: WatchSource<string>, permitted: ()
 
   function play(owner: symbol, kind: MotionKind, target: Element) {
     if (!allowed.value) return
-    if (active.value && (active.value.kind === 'execution' || kind === 'waiting')) return
+    if (active.value && motionPriority[active.value.kind] >= motionPriority[kind]) return
     const jobId = kind === 'execution' ? positions.get(owner)?.jobId : undefined
     const visibleOwner = jobId ? choosePosition(positionsFor(jobId)) : isVisibleFeedbackTarget(target) ? owner : undefined
     if (!visibleOwner) return
@@ -142,6 +143,8 @@ export function provideWorkbenchMotion(scope: WatchSource<string>, permitted: ()
     const startedAt = performance.now()
     const playback: Playback = { kind, owner: visibleOwner, startedAt, jobId }
     active.value = playback
+    // The visible topic row releases its own slot when execution or visibility ends.
+    if (kind === 'live') return
     timer = setTimeout(() => {
       if (active.value?.startedAt === startedAt) stop()
     }, playbackDuration)
@@ -215,6 +218,22 @@ export function useWorkbenchMotion(target: MotionTarget, motion = inject(motionK
     onScopeDispose(stop)
   }
   return { playing, delay, play, stop }
+}
+
+export function useLiveExecutionMotion(target: () => HTMLElement | null, phase: () => string) {
+  const provider = inject(motionKey, null)
+  const motion = useWorkbenchMotion(target, provider)
+  const visible = useElementVisibility(target)
+  // Turning motion back on must not replay a phase already displayed statically.
+  const quiet = shallowRef(reduced.value)
+  watch([phase, reduced], ([current, reduce], [previous]) => {
+    if (reduce || current !== previous) quiet.value = reduce
+  }, { flush: 'sync' })
+  watch([visible, quiet, () => provider?.allowed.value, () => provider?.active.value], () => {
+    if (!visible.value || quiet.value || !provider?.allowed.value) motion.stop()
+    else if (!motion.playing.value) motion.play('live')
+  }, { flush: 'post', immediate: true })
+  return motion.playing
 }
 
 export function useWorkbenchWaitMotion(visible: WatchSource<boolean>, target: MotionTarget, provider = inject(motionKey, null)) {

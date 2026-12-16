@@ -55,6 +55,7 @@ export interface DshFileWriteEvent {
   afterDigest: string
   bytesWritten: number
   mode: 'edit' | 'write'
+  resource?: {before: Buffer|null;after:Buffer}
   beforeBytes?: Buffer | null
   afterBytes?: Buffer
 }
@@ -648,7 +649,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
     if (name.startsWith('git_')) {
       const pack = options.gitTools
-      if (!pack?.definitions.some(tool => tool.name === name) || (name === 'git_commit' && options.readOnly))
+      if (!pack?.definitions.some(tool => tool.name === name) || ((name === 'git_commit' || name === 'git_push') && options.readOnly))
         return mcpToolResult('当前轮未授权该 Git 操作。', true, 'forbidden')
       const result = await pack.invoke(name, args, questionSignal)
       return mcpToolResult(result.text, result.isError, result.errorCode)
@@ -871,7 +872,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         afterDigest,
         bytesWritten: nextBytes.length,
         mode: name,
-        ...(!documentWrite ? { beforeBytes: prevBytes, afterBytes: nextBytes } : {}),
+        ...(!documentWrite ? { beforeBytes: prevBytes, afterBytes: nextBytes } : {resource:{before:prevBytes,after:nextBytes}}),
       })
     } catch (persistError) {
       const reason = persistError instanceof Error ? persistError.message : String(persistError)
@@ -1199,7 +1200,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       const observeDisconnect = toolName === 'search_memory_and_history' || toolName === 'home_workspace' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
         || toolName.startsWith('cua_')
         || toolName === 'delegate_to_bot' || toolName === 'follow_up_delegation'
-        || toolName === 'ocr_review' || toolName === 'git_commit'
+        || toolName === 'ocr_review' || toolName === 'git_commit' || toolName === 'git_push'
         || (options.beforeWrite && (toolName === 'edit' || toolName === 'write' || toolName === 'write_word_document'))
       const questionConnection = observeDisconnect ? new AbortController() : undefined
       function disconnectQuestion() {

@@ -1297,7 +1297,7 @@ function toolOperationFromTitle(title: string): string {
     || clean === 'search_memory_and_history'
     || clean === 'home_workspace'
     || clean === 'read_project_wiki'
-    || clean === 'git_status' || clean === 'git_diff' || clean === 'git_commit'
+    || clean === 'git_status' || clean === 'git_diff' || clean === 'git_commit' || clean === 'git_push'
     || clean === 'read_skill'
     || clean === 'read_word_document'
     || clean === 'write_word_document'
