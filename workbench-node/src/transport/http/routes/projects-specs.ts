@@ -18,7 +18,7 @@ import {
 } from '../../../contexts/spec-governance/index.js'
 import { localLifecycle } from '../../../kernel/storage/local-records.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
-import { wireObject } from '../../../protocol/wire.js'
+import { parseSecurityConstraintObject, wireObject } from '../../../protocol/wire.js'
 import type { SpecRoutesContext } from '../context.js'
 import type { PrototypePreview } from '../prototype-preview.js'
 
@@ -650,4 +650,25 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
     }
     return { total: items.length, items }
   }))
+}
+
+const syncScopeKind = wireObject({ kind: z.enum(['all', 'projects', 'home', 'spec']) })
+const syncProjectIds = z.array(identifier).max(1000)
+
+function parseSyncScope(input: unknown) {
+  // Validate the original payload so unknown filters cannot silently widen the scope.
+  const { kind } = syncScopeKind.parse(input)
+  const label = 'Spec 同步范围'
+  switch (kind) {
+    case 'all':
+      return parseSecurityConstraintObject({ kind: z.literal(kind) }, input, label)
+    case 'projects':
+      return parseSecurityConstraintObject({ kind: z.literal(kind), projectIds: syncProjectIds.min(1) }, input, label)
+    case 'home':
+      return parseSecurityConstraintObject({
+        kind: z.literal(kind), homeId: identifier, projectIds: syncProjectIds.optional(),
+      }, input, label)
+    case 'spec':
+      return parseSecurityConstraintObject({ kind: z.literal(kind), specId: identifier }, input, label)
+  }
 }

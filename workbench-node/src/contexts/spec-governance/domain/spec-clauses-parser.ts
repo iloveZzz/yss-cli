@@ -54,40 +54,44 @@ export interface ParsedSpecClauses {
 }
 
 const FR_ID_BODY = 'FR(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\\d+'
-const FR_ID_STRICT = new RegExp(`^${FR_ID_BODY}$`)
 const AC_ID_BODY = '(?:AC(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\\d+[a-z]?|AV-AC\\d+)'
-const AC_ID_STRICT = new RegExp(`^${AC_ID_BODY}$`)
 
-const HEADING_FR_RE = new RegExp(
-  `^(#{1,6})\\s+(?:\\*{1,2}|__|\`)?(${FR_ID_BODY})(?:\\*{1,2}|__|\`)?(?:(?:\\s*[·\\u3000:：—–-]\\s*|\\s+)(.*))?$`,
-)
-const HEADING_AC_RE = new RegExp(
-  `^(#{1,6})\\s+(?:\\*{1,2}|__|\`)?(${AC_ID_BODY})(?:\\*{1,2}|__|\`)?(?:(?:\\s*[·\\u3000:：—–-]\\s*|\\s+)(.*))?$`,
-)
-const BOLD_PARAGRAPH_FR_RE = new RegExp(
-  `^\\*\\*(${FR_ID_BODY})(?:(?:\\s*[·\\u3000:：—–-]\\s*|\\s+)([^*]+?))?\\*\\*(.*)$`,
-)
-const COMBINED_CELL_RE = new RegExp(
-  `^(?:\\*{1,2}|\`)?(${FR_ID_BODY})(?:\\*{1,2}|\`)?\\s*/\\s*(?:\\*{1,2}|\`)?(${AC_ID_BODY})(?:\\*{1,2}|\`)?(.*)$`,
-)
-const TABLE_FR_CELL_RE = new RegExp(
-  `^(?:\\*{1,2}|\`)?(${FR_ID_BODY})(?:\\*{1,2}|\`)?(?:(?:\\s*[·\\u3000:：—–-]\\s*|\\s+)(.*))?$`,
-)
-const TABLE_AC_CELL_RE = new RegExp(
-  `^(?:\\*{1,2}|\`)?(${AC_ID_BODY})(?:\\*{1,2}|\`)?(?:(?:\\s*[·\\u3000:：—–-]\\s*|\\s+|(?=[（(]))(.*))?$`,
-)
-const LIST_AC_RE = new RegExp(
-  `^(?:[-*+]|\\d+[.)])\\s+(?:\\*{1,2}|\`)?(${AC_ID_BODY})(?:\\*{1,2}|\`)?(?:(?:\\s*[·\\u3000:：—–-]\\s*|\\s+)(.*))?$`,
-)
+// Keep the ID boundary identical across headings, paragraphs, lists and table cells.
+const LABEL_SEPARATOR = String.raw`(?:\s*[·:：—–-]\s*|\s+|(?=[（(【]))`
+const LIST_MARKER = String.raw`(?:[-*+]|\d+[.)、])\s+`
+function clauseLabel(id: string) {
+  const marker = '(?:\\*{1,2}|__|`)?'
+  return `${marker}(${id})${marker}(?:${LABEL_SEPARATOR}(.*))?`
+}
+function boldLabel(id: string) {
+  return new RegExp(`^(?:\\*\\*|__)(${id})(?:${LABEL_SEPARATOR}(.+?))?(?:\\*\\*|__)(.*)$`)
+}
+const FR_LABEL_RE = new RegExp(`^${clauseLabel(FR_ID_BODY)}$`)
+const AC_LABEL_RE = new RegExp(`^${clauseLabel(AC_ID_BODY)}$`)
+const BOLD_PARAGRAPH_FR_RE = boldLabel(FR_ID_BODY)
+const BOLD_AC_RE = boldLabel(AC_ID_BODY)
+const LIST_AC_RE = new RegExp(`^${LIST_MARKER}${clauseLabel(AC_ID_BODY)}$`)
+const LIST_MARKER_RE = new RegExp(`^${LIST_MARKER}`)
+const COMBINED_CELL_RE = new RegExp(`^(${FR_ID_BODY})\\s*[/／]\\s*(${AC_ID_BODY})(?=$|[\\s·:：（(])`)
 const SUB_CLAUSE_RE = new RegExp(`\\b(${FR_ID_BODY})((?:\\.\\d+)+)\\b`, 'g')
-const OQ_REF_RE = /\b((?:OQ|RQ|CQ|Q|AV-Q|CM-Q|CBC-Q|OPT-Q)(?:-[A-Z0-9]+)*-?\d+)\b/g
+const OQ_REF_RE = /(?<![\w-])((?:[A-Za-z][A-Za-z0-9]*-)*(?:OQ|RQ|CQ|Q)(?:-[A-Z0-9]+)*-?\d+)\b/g
 
-const BOLD_AC_RE = new RegExp('^\\*\\*(' + AC_ID_BODY + ')(?:[\\s·:：—–-]+([^*]*))?\\*\\*(.*)$')
 const ACCEPTANCE_SECTION_RE = /(?:验收|acceptance|\bAC\b)/i
-const RESULT_WRITEBACK_SECTION_RE = /(?:对照与闭环边界说明|验收执行记录|验收历史|实测结果|实测回写|实测验证|实测记录|实测矩阵|闭环实测|补验[\s\S]*实测|验收结果回写|测试回写|运行实测|回写记录)/
+const RESULT_WRITEBACK_SECTION_RE = /(?:对照与闭环边界说明|验收执行记录|验收历史|实测结果|实测(?:状态)?回写|实测验证|实测记录|实测矩阵|闭环实测|补验[\s\S]*实测|验收结果回写|测试回写|运行实测|回写记录)/
 const NON_RULE_TABLE_SECTION_RE = /(?:已采纳|决策|澄清|未决|问题|来源|采用版本|依据|确认|非目标|范围与非目标|审查|修订|变更)/
-const RULE_COL_HEADER_RE = /^(?:规则|规则引用|对应规则|覆盖规则|关联规则|关联|关联\s*FR|FR|规则编号|需求编号|对应\s*FR)$/i
+const RULE_COL_HEADER_RE = /^(?:(?:对应|覆盖|关联|引用)?(?:规则|需求|FR)(?:编号|引用|ID)?|关联)(?:[（(]FR[）)])?$/i
+const AC_COL_HEADER_RE = /^(?:AC(?:编号|ID)?|验收(?:编号|ID)|验收[（(]AC[）)])$/i
+const NUMBERED_RULE_HEADER_RE = /^(?:AC|验收|编号|AC编号)(?:[·与及/／]|和)(?:规则|条款|FR)$/i
+const EXTERNAL_HEADER_RE = /^(?:上游|原有?|其他|关联|引用|来源|历史|外部)(?:规格|Spec|条款)/i
+const RULE_SECTION_RE = /业务规则|功能需求|功能规则|^规则$|^FR(?:\s|$)/i
+const RULE_NUMBER_LIST_RE = /^\d{1,4}(?:\s*[、,，;；/／～~至]\s*\d{1,4})*$/
+const SUPPLEMENT_RE = /^(?:补充对照|比较与通过标准|补充条件|验收细则|的.{0,16}(?:验收步骤|分支对照))(?:$|[\s：:（(])/
+const EXAMPLE_TITLE_RE = /(?:对照|分支)(?:[（(][^）)]*[）)])?[。：:]?$/
 const NON_FR_HEADER_RE = /^(?:题号|问题|OQ|材料|来源|确认事项|类别|角色|状态|阶段|AC|验收)/i
+
+function questionRefs(text: string) {
+  return [...new Set([...text.matchAll(OQ_REF_RE)].map(m => m[1]!))]
+}
 
 function cleanInlineMarkdown(input: string): string {
   return input
@@ -101,8 +105,8 @@ function cleanInlineMarkdown(input: string): string {
 
 function splitTableRow(line: string): string[] | null {
   const trimmed = line.trim()
-  if (!trimmed.startsWith('|')) return null
-  let inner = trimmed.slice(1)
+  if (!trimmed.includes('|')) return null
+  let inner = trimmed.startsWith('|') ? trimmed.slice(1) : trimmed
   if (inner.endsWith('|')) inner = inner.slice(0, -1)
   const cells: string[] = []
   let current = ''
@@ -133,10 +137,11 @@ function splitTableRow(line: string): string[] | null {
     current += ch
   }
   cells.push(current.trim())
-  return cells
+  return cells.length >= 2 ? cells : null
 }
 
 function isTableSeparator(line: string): boolean {
+  if (!/^[|:\s-]+$/.test(line)) return false
   const cells = splitTableRow(line)
   if (!cells || cells.length < 2) return false
   return cells.every(cell => /^:?-{2,}:?$/.test(cell.replace(/\s+/g, '')))
@@ -155,18 +160,6 @@ export function clauseFingerprint(raw: string): string {
   return sha256(normalizeClauseText(raw))
 }
 
-function splitFrParts(id: string): { prefix: string, num: number, padLen: number } | null {
-  const m = /^(FR(?:-[A-Z][A-Z0-9]*)*-[A-Z]?)(\d+)$/.exec(id)
-  if (!m) return null
-  return { prefix: m[1]!, num: Number.parseInt(m[2]!, 10), padLen: m[2]!.length }
-}
-
-function splitAcParts(id: string): { prefix: string, num: number, padLen: number } | null {
-  const m = /^((?:AC(?:-[A-Z][A-Z0-9]*)*-[A-Z]?|AV-AC))(\d+)[a-z]?$/.exec(id)
-  if (!m) return null
-  return { prefix: m[1]!, num: Number.parseInt(m[2]!, 10), padLen: m[2]!.length }
-}
-
 export interface ReferenceExpansionResult {
   frIds: string[]
   acIds: string[]
@@ -174,209 +167,98 @@ export interface ReferenceExpansionResult {
   invalidRanges: string[]
 }
 
-/**
- * Expand FR and AC references from cell text or OQ `affectedScope`.
- * Supports full IDs, omitted-prefix shorthands (`FR-01、04`, `FR-WIKI-03、05、06`),
- * and ranges (`FR-01～06`, `FR-01~06`, `FR-01 至 FR-03`) restricted to actually defined IDs.
- */
+const EXPLICIT_ID = `(?:${FR_ID_BODY}|${AC_ID_BODY})`
+const REFERENCE_RE = new RegExp(`(?<![\\w-])(${EXPLICIT_ID})(?:\\.\\d+)*(?![\\w-])`, 'g')
+// Continuations are sticky: a prefix never crosses prose, another field (Q4、Q6),
+// or unrelated sample data. Only explicit IDs may carry a sub-clause suffix.
+const SHORT_ID = String.raw`([A-Z]?)(\d{1,4})([a-z])?(?!\.\d)`
+const SHORT_BOUNDARY = /\s*(?:$|[、,，;；/／～~至·。：:（）()【】\[\]!！?？])/y
+const NEXT_REFERENCE_RE = new RegExp(
+  String.raw`\s*([、,，;；/／～~]|至)\s*((${EXPLICIT_ID})(?:\.\d+)*|${SHORT_ID})(?![\w-])`, 'y',
+)
+
+function endpoint(id: string) {
+  const [, prefix, digits, suffix] = /^(.*?)(\d+)([a-z]?)$/.exec(id)!
+  return { id, prefix, digits, num: Number(digits), suffix, fr: id.startsWith('FR-') }
+}
+
+/** Expand explicit references and adjacent short forms, bounded by the actual definitions. */
 export function expandClauseReferences(
   rawText: string,
   knownFrOrder: string[],
   knownAcOrder: string[],
 ): ReferenceExpansionResult {
-  const knownFrSet = new Set(knownFrOrder)
-  const knownAcSet = new Set(knownAcOrder)
-  const frOut: string[] = []
-  const acOut: string[] = []
-  const undefinedFrs: string[] = []
-  const invalidRanges: string[] = []
+  const frIds = new Set<string>()
+  const acIds = new Set<string>()
+  const undefinedFrRefs = new Set<string>()
+  const invalidRanges = new Set<string>()
+  const text = cleanInlineMarkdown(rawText)
 
-  const pushUnique = (list: string[], value: string) => {
-    if (!list.includes(value)) list.push(value)
+  function add(ref: ReturnType<typeof endpoint>) {
+    if (ref.fr) {
+      if (knownFrOrder.length && !knownFrOrder.includes(ref.id)) undefinedFrRefs.add(ref.id)
+      else frIds.add(ref.id)
+    } else if (!knownAcOrder.length || knownAcOrder.includes(ref.id)) {
+      acIds.add(ref.id)
+    }
   }
 
-  const cleaned = cleanInlineMarkdown(rawText)
-  if (!cleaned) {
-    return { frIds: frOut, acIds: acOut, undefinedFrRefs: undefinedFrs, invalidRanges }
-  }
-
-  // Split into segments separated by Chinese/ASCII punctuation while preserving range tokens
-  const segments = cleaned
-    .split(/[、,，;；/／\n]+/)
-    .map(s => s.trim())
-    .filter(Boolean)
-
-  let lastFrPrefix: string | null = null
-  let lastFrPad = 2
-  let lastAcPrefix: string | null = null
-  let lastAcPad = 2
-  let lastKind: 'fr' | 'ac' | null = null
-
-  const resolveEndpoint = (
-    token: string,
-    kindHint: 'fr' | 'ac' | null,
-  ): { kind: 'fr' | 'ac', id: string, prefix: string, num: number, padLen: number } | null => {
-    const trimmed = token.trim().replace(/^[（(【\[]+|[）)】\]]+$/g, '')
-    // Strip sub-clause suffix like FR-05.3 -> FR-05
-    const base = trimmed.replace(/\.\d+(?:\.\d+)*/g, '')
-    if (FR_ID_STRICT.test(base)) {
-      const parts = splitFrParts(base)
-      if (parts) return { kind: 'fr', id: base, ...parts }
-    }
-    if (AC_ID_STRICT.test(base)) {
-      const parts = splitAcParts(base)
-      if (parts) return { kind: 'ac', id: base, ...parts }
-    }
-    const bareNum = /^([A-Z]?)(\d{1,4})$/.exec(base)
-    if (bareNum) {
-      const letter = bareNum[1]!
-      const digits = bareNum[2]!
-      if (kindHint === 'fr' && lastFrPrefix) {
-        const prefix = letter && !lastFrPrefix.endsWith(letter) ? `${lastFrPrefix}${letter}` : lastFrPrefix
-        const id = `${prefix}${digits.padStart(lastFrPad, '0')}`
-        const parts = splitFrParts(id)
-        if (parts) return { kind: 'fr', id, ...parts }
-      }
-      if (kindHint === 'ac' && lastAcPrefix) {
-        const prefix = letter && !lastAcPrefix.endsWith(letter) ? `${lastAcPrefix}${letter}` : lastAcPrefix
-        const id = `${prefix}${digits.padStart(lastAcPad, '0')}`
-        const parts = splitAcParts(id)
-        if (parts) return { kind: 'ac', id, ...parts }
-      }
-    }
-    return null
-  }
-
-  const expandRange = (rawRange: string, leftStr: string, rightStr: string) => {
-    const left = resolveEndpoint(leftStr, lastKind)
-    if (left) {
-      lastKind = left.kind
-      if (left.kind === 'fr') {
-        lastFrPrefix = left.prefix
-        lastFrPad = left.padLen
-      } else {
-        lastAcPrefix = left.prefix
-        lastAcPad = left.padLen
-      }
-    }
-    const right = resolveEndpoint(rightStr, left?.kind ?? lastKind)
-    if (!left || !right) {
-      pushUnique(invalidRanges, rawRange)
+  function range(left: ReturnType<typeof endpoint>, right: ReturnType<typeof endpoint>, raw: string) {
+    const order = left.fr ? knownFrOrder : knownAcOrder
+    const out = left.fr ? frIds : acIds
+    const compare = (a: typeof left, b: typeof left) => a.num - b.num || a.suffix.localeCompare(b.suffix)
+    if (!Number.isSafeInteger(left.num) || !Number.isSafeInteger(right.num) ||
+        left.prefix !== right.prefix || compare(left, right) > 0 ||
+        (order.length && (!order.includes(left.id) || !order.includes(right.id)))) {
+      invalidRanges.add(raw)
       return
     }
-    if (left.kind !== right.kind || left.prefix !== right.prefix || left.num > right.num) {
-      pushUnique(invalidRanges, rawRange)
-      return
-    }
-    if (left.kind === 'fr') {
-      lastKind = 'fr'
-      lastFrPrefix = left.prefix
-      lastFrPad = left.padLen
-      if (knownFrOrder.length > 0 && (!knownFrSet.has(left.id) || !knownFrSet.has(right.id))) {
-        pushUnique(invalidRanges, rawRange)
-        return
+    if (order.length) {
+      for (const id of order) {
+        if (!id.startsWith(left.prefix) || !/\d[a-z]?$/.test(id)) continue
+        const p = endpoint(id)
+        if (p.prefix === left.prefix && compare(left, p) <= 0 && compare(p, right) <= 0) out.add(id)
       }
-      if (knownFrOrder.length > 0) {
-        for (const id of knownFrOrder) {
-          const p = splitFrParts(id)
-          if (p && p.prefix === left.prefix && p.num >= left.num && p.num <= right.num) {
-            pushUnique(frOut, id)
-          }
-        }
-      } else {
-        for (let n = left.num; n <= right.num && n - left.num < 200; n++) {
-          pushUnique(frOut, `${left.prefix}${String(n).padStart(left.padLen, '0')}`)
-        }
-      }
+    } else if (!left.suffix && !right.suffix && right.num - left.num < 200) {
+      for (let n = left.num; n <= right.num; n++) out.add(left.prefix + String(n).padStart(left.digits.length, '0'))
     } else {
-      lastKind = 'ac'
-      lastAcPrefix = left.prefix
-      lastAcPad = left.padLen
-      if (knownAcOrder.length > 0 && (!knownAcSet.has(left.id) || !knownAcSet.has(right.id))) {
-        pushUnique(invalidRanges, rawRange)
-        return
-      }
-      if (knownAcOrder.length > 0) {
-        for (const id of knownAcOrder) {
-          const p = splitAcParts(id)
-          if (p && p.prefix === left.prefix && p.num >= left.num && p.num <= right.num) {
-            pushUnique(acOut, id)
-          }
-        }
-      } else {
-        for (let n = left.num; n <= right.num && n - left.num < 200; n++) {
-          pushUnique(acOut, `${left.prefix}${String(n).padStart(left.padLen, '0')}`)
-        }
-      }
+      invalidRanges.add(raw)
     }
   }
 
-  // Range pattern inside a segment: e.g. FR-01～06, FR-01~FR-06, FR-01 至 FR-03, AC-01～AC-05
-  const rangeRe = new RegExp(
-    `((?:${FR_ID_BODY}|${AC_ID_BODY}|[A-Z]?\\d{1,4})(?:\\.\\d+)*)\\s*(?:[～~]|\\s*至\\s*)\\s*((?:${FR_ID_BODY}|${AC_ID_BODY}|[A-Z]?\\d{1,4})(?:\\.\\d+)*)`,
-    'g',
-  )
-  const singleIdRe = new RegExp(`(${FR_ID_BODY}|${AC_ID_BODY})(?:\\.\\d+)*`, 'g')
-
-  for (const segment of segments) {
-    // 1. Check range matches first
-    rangeRe.lastIndex = 0
-    const rangeMatches = [...segment.matchAll(rangeRe)]
-    if (rangeMatches.length > 0) {
-      let remainder = segment
-      for (const m of rangeMatches) {
-        expandRange(m[0], m[1]!, m[2]!)
-        remainder = remainder.replace(m[0], ' ')
+  const ids = new RegExp(REFERENCE_RE)
+  let match: RegExpExecArray | null
+  while ((match = ids.exec(text))) {
+    let current = endpoint(match[1]!)
+    let start = match.index
+    let included = false
+    while (ids.lastIndex < text.length) {
+      NEXT_REFERENCE_RE.lastIndex = ids.lastIndex
+      const next = NEXT_REFERENCE_RE.exec(text)
+      if (!next) break
+      const [, separator, token, explicit, letter, digits, suffix] = next
+      const isRange = /^[～~至]$/.test(separator)
+      if (!explicit) {
+        if ((letter && !current.prefix.endsWith(letter)) || (suffix && current.fr)) break
+        // "FR-28～32 交互体验" has a clear end, while "FR-01，5000 字" has no second rule.
+        SHORT_BOUNDARY.lastIndex = NEXT_REFERENCE_RE.lastIndex
+        if (!isRange && !SHORT_BOUNDARY.test(text)) break
       }
-      // Process any remaining explicit IDs in the same segment
-      singleIdRe.lastIndex = 0
-      for (const sm of remainder.matchAll(singleIdRe)) {
-        const ep = resolveEndpoint(sm[1]!, null)
-        if (!ep) continue
-        if (ep.kind === 'fr') {
-          lastKind = 'fr'; lastFrPrefix = ep.prefix; lastFrPad = ep.padLen
-          if (knownFrOrder.length > 0 && !knownFrSet.has(ep.id)) pushUnique(undefinedFrs, ep.id)
-          else pushUnique(frOut, ep.id)
-        } else {
-          lastKind = 'ac'; lastAcPrefix = ep.prefix; lastAcPad = ep.padLen
-          if (knownAcOrder.length === 0 || knownAcSet.has(ep.id)) pushUnique(acOut, ep.id)
-        }
-      }
-      continue
-    }
-
-    // 2. Check explicit FR/AC IDs inside segment (handles mixed natural text like "FR-01、FR-08 中关于默认入口")
-    singleIdRe.lastIndex = 0
-    const explicitMatches = [...segment.matchAll(singleIdRe)]
-    if (explicitMatches.length > 0) {
-      for (const m of explicitMatches) {
-        const ep = resolveEndpoint(m[1]!, null)
-        if (!ep) continue
-        if (ep.kind === 'fr') {
-          lastKind = 'fr'; lastFrPrefix = ep.prefix; lastFrPad = ep.padLen
-          if (knownFrOrder.length > 0 && !knownFrSet.has(ep.id)) pushUnique(undefinedFrs, ep.id)
-          else pushUnique(frOut, ep.id)
-        } else {
-          lastKind = 'ac'; lastAcPrefix = ep.prefix; lastAcPad = ep.padLen
-          if (knownAcOrder.length === 0 || knownAcSet.has(ep.id)) pushUnique(acOut, ep.id)
-        }
-      }
-      continue
-    }
-
-    // 3. Omitted-prefix shorthand segment: pure number like "04" or "E05" right after FR-01 / AC-01
-    const shorthand = resolveEndpoint(segment, lastKind)
-    if (shorthand) {
-      if (shorthand.kind === 'fr') {
-        if (knownFrOrder.length > 0 && !knownFrSet.has(shorthand.id)) pushUnique(undefinedFrs, shorthand.id)
-        else pushUnique(frOut, shorthand.id)
+      const right = endpoint(explicit || current.prefix + digits.padStart(current.digits.length, '0') + (suffix || ''))
+      if (isRange) {
+        range(current, right, text.slice(start, NEXT_REFERENCE_RE.lastIndex))
+        included = true
       } else {
-        if (knownAcOrder.length === 0 || knownAcSet.has(shorthand.id)) pushUnique(acOut, shorthand.id)
+        if (!included) add(current)
+        included = false
       }
+      current = right
+      ids.lastIndex = NEXT_REFERENCE_RE.lastIndex
+      start = ids.lastIndex - token.length
     }
+    if (!included) add(current)
   }
-
-  return { frIds: frOut, acIds: acOut, undefinedFrRefs: undefinedFrs, invalidRanges }
+  return { frIds: [...frIds], acIds: [...acIds], undefinedFrRefs: [...undefinedFrRefs], invalidRanges: [...invalidRanges] }
 }
 
 interface PendingAc {
@@ -390,6 +272,28 @@ interface PendingAc {
   sectionHeading: string
   rawFrRefText: string
   oqRefs: string[]
+  parentFrId?: string | null
+  numberedRules?: boolean
+}
+
+function tableStart(lines: ReturnType<typeof stripFencesAndComments>, index: number) {
+  return index + 1 < lines.length && lines[index]!.trimmed.includes('|') && isTableSeparator(lines[index + 1]!.trimmed)
+}
+
+const RULE_REF = String.raw`${FR_ID_BODY}(?:\.\d+)*(?![\w-])`
+const RULE_SERIES = String.raw`${RULE_REF}(?:\s*[、,，/／～~至]\s*(?:${RULE_REF}|${SHORT_ID}))*`
+const RULE_MAPPING_RE = new RegExp(
+  String.raw`(?<![不未无])(?:对应|关联|覆盖)(?:的?(?:规则|需求))?\s*[:：]?\s*(${RULE_SERIES})`, 'g',
+)
+const ONLY_RULES_RE = new RegExp(`^${RULE_SERIES}$`)
+
+// A scenario name in the ID column must not hide an explicit mapping in a result cell.
+// Restrict the fallback to labelled references, never IDs quoted in example data.
+function inlineRuleRefs(cells: string[]) {
+  return cells.flatMap(cell => {
+    const text = cleanInlineMarkdown(cell)
+    return ONLY_RULES_RE.test(text) ? [text] : [...text.matchAll(RULE_MAPPING_RE)].map(m => m[1]!)
+  }).join('、')
 }
 
 /** Optional display context. It never contributes to fingerprints or the persisted scope. */
@@ -402,8 +306,27 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
   const subClauseMap = new Map<string, Set<string>>()
   const acMap = new Map<string, PendingAc>()
   const acOrder: string[] = []
+  const supplements = new Set<string>()
 
-  const addFr = (entry: ParsedFrClause, priority: number, priorities: Map<string, number>) => {
+  // Only explicitly marked continuations enrich an existing definition. A second
+  // independent definition (including a second same-titled continuation) is ambiguous.
+  function isSupplement(id: string, title: string, note = '') {
+    const prior = acMap.get(id)
+    if (!prior || supplements.has(id) || title.includes('FR-')) return false
+    if (SUPPLEMENT_RE.test(title)) return true
+    return prior.sourceKind === 'table' && prior.sectionHeading === currentH2 &&
+      EXAMPLE_TITLE_RE.test(title) && (/下方|表后|下表/.test(prior.rawRowText) || /下表/.test(note))
+  }
+
+  function appendSupplement(id: string, raw: string) {
+    const prior = acMap.get(id)!
+    prior.rawRowText += '\n' + raw
+    prior.oqRefs = [...new Set([...prior.oqRefs, ...questionRefs(raw)])]
+    supplements.add(id)
+  }
+
+  const priorities = new Map<string, number>()
+  const addFr = (entry: ParsedFrClause, priority: number) => {
     const existing = frMap.get(entry.id)
     const prevPriority = priorities.get(entry.id) ?? -1
     if (!existing) {
@@ -415,7 +338,6 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
       priorities.set(entry.id, priority)
     }
   }
-  const frPriorities = new Map<string, number>()
 
   let currentSection = ''
   let currentH2 = ''
@@ -440,6 +362,43 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
     }
   }
 
+  // Detail tables are part of the condition. A following FR/AC table must be
+  // parsed on its own, even if the author switches notation without a new heading.
+  function definitionTable(index: number) {
+    if (!tableStart(lines, index)) return false
+    const cells = splitTableRow(lines[index + 2]?.trimmed ?? '') ?? []
+    return cells.some(cell => {
+      const value = cleanInlineMarkdown(cell)
+      return AC_LABEL_RE.test(value) || FR_LABEL_RE.test(value) || COMBINED_CELL_RE.test(value)
+    })
+  }
+
+  function collectBlock(start: number, listItem = false) {
+    const parts = [lines[start]!.trimmed]
+    const indent = lines[start]!.raw.search(/\S/)
+    let next = start + 1
+    while (next < lines.length) {
+      const line = lines[next]!
+      const text = line.trimmed
+      if (/^#{1,6}\s/.test(text) || BOLD_PARAGRAPH_FR_RE.test(text) ||
+          BOLD_AC_RE.test(text) || LIST_AC_RE.test(text) || definitionTable(next)) break
+      if (listItem) {
+        if (!text) {
+          // Blank lines may separate indented Given/When/Then paragraphs.
+          const following = lines[next + 1]
+          if (!following || following.raw.search(/\S/) <= indent) break
+        }
+        if (text.startsWith('|') || (LIST_MARKER_RE.test(text) && line.raw.search(/\S/) <= indent)) break
+      }
+      if (text) {
+        captureSubClauses(text)
+        parts.push(text)
+      }
+      next++
+    }
+    return { parts, next }
+  }
+
   let idx = 0
   while (idx < lines.length) {
     const item = lines[idx]!
@@ -449,8 +408,6 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
       continue
     }
 
-    captureSubClauses(trimmed)
-
     // 1. Heading lines
     const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed)
     if (headingMatch) {
@@ -459,31 +416,25 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
       currentSection = headingText
       if (depth <= 2) currentH2 = headingText
 
-      if (inResultWritebackSection && depth <= writebackDepth) {
-        inResultWritebackSection = false
-      }
-      if (RESULT_WRITEBACK_SECTION_RE.test(headingText)) {
+      // A nested heading cannot end its parent's results section. Conversely, a rule
+      // named "保留已验收历史" is a definition, not the beginning of a results section.
+      if (inResultWritebackSection && depth <= writebackDepth) inResultWritebackSection = false
+      if (inAcceptanceSection && depth <= acceptanceDepth) inAcceptanceSection = false
+      if (activeFrHeadingId && depth <= activeFrHeadingDepth) activeFrHeadingId = null
+      const frH = FR_LABEL_RE.exec(headingText)
+      if (!inResultWritebackSection && !frH && RESULT_WRITEBACK_SECTION_RE.test(headingText)) {
         inResultWritebackSection = true
         writebackDepth = depth
-        inAcceptanceSection = false
-        activeFrHeadingId = null
+      }
+      if (inResultWritebackSection) {
         idx++
         continue
       }
 
-      if (activeFrHeadingId && depth <= activeFrHeadingDepth) {
-        activeFrHeadingId = null
-      }
-
-      // Check FR heading FIRST (e.g. "### FR-01 孤立规则（无 AC 覆盖）") so FR titles mentioning "AC"/"验收"
-      // never falsely flip `inAcceptanceSection = true` and suppress bold/table FRs underneath!
-      const frH = HEADING_FR_RE.exec(trimmed)
-      if (frH && !inResultWritebackSection) {
-        if (inAcceptanceSection && depth <= acceptanceDepth) {
-          inAcceptanceSection = false
-        }
-        const id = frH[2]!
-        const title = cleanInlineMarkdown(frH[3] ?? '')
+      captureSubClauses(trimmed)
+      if (frH) {
+        const id = frH[1]!
+        const title = frH[2] ?? ''
         addFr({
           id,
           title: title || id,
@@ -492,36 +443,23 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
           line: lineNumber,
           sectionHeading: currentH2 || headingText,
           subClauseRefs: [],
-        }, 3, frPriorities)
+        }, 3)
         activeFrHeadingId = id
         activeFrHeadingDepth = depth
         idx++
         continue
       }
 
-      if (inAcceptanceSection && depth <= acceptanceDepth) {
-        inAcceptanceSection = false
-      }
-      if (!inAcceptanceSection && ACCEPTANCE_SECTION_RE.test(headingText) && !RESULT_WRITEBACK_SECTION_RE.test(headingText)) {
+      const acH = AC_LABEL_RE.exec(headingText)
+      if (!acH && !inAcceptanceSection && ACCEPTANCE_SECTION_RE.test(headingText)) {
         inAcceptanceSection = true
         acceptanceDepth = depth
       }
 
-      // Check non-table heading AC (e.g. "### AC-07 比较与通过标准")
-      const acH = HEADING_AC_RE.exec(trimmed)
-      if (acH && !inResultWritebackSection && (inAcceptanceSection || depth >= 3)) {
-        const id = acH[2]!
-        const title = cleanInlineMarkdown(acH[3] ?? '')
-        // Collect following body lines until next heading for summary & fingerprint
-        const bodyLines: string[] = [trimmed]
-        let look = idx + 1
-        while (look < lines.length && !/^#{1,6}\s+/.test(lines[look]!.trimmed) && !BOLD_AC_RE.test(lines[look]!.trimmed) && !LIST_AC_RE.test(lines[look]!.trimmed)) {
-          if (lines[look]!.trimmed) {
-            captureSubClauses(lines[look]!.trimmed)
-            bodyLines.push(lines[look]!.trimmed)
-          }
-          look++
-        }
+      if (acH && (inAcceptanceSection || depth >= 2)) {
+        const id = acH[1]!
+        const title = acH[2] ?? ''
+        const { parts: bodyLines, next: look } = collectBlock(idx)
         const rawBlock = bodyLines.join('\n')
         const bodySummary = cleanInlineMarkdown(bodyLines.slice(1).join(' ')).slice(0, 260)
         if (!acMap.has(id)) {
@@ -533,8 +471,9 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
             sourceKind: 'heading',
             line: lineNumber,
             sectionHeading: currentH2 || headingText,
-            rawFrRefText: [title, ...(rawBlock.match(/\bFR(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+/g) ?? [])].join('、'),
-            oqRefs: [...new Set([...rawBlock.matchAll(OQ_REF_RE)].map(m => m[1]!))],
+            rawFrRefText: [title, ...bodyLines.slice(1).filter(line => line.includes('FR-'))].join('、'),
+            parentFrId: activeFrHeadingId,
+            oqRefs: questionRefs(rawBlock),
           })
           acOrder.push(id)
           warnings.push({
@@ -543,10 +482,8 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
             line: lineNumber,
             message: `${id} 为非表格标题定义，已按兼容模式纳入并标注来源形态。`,
           })
-        } else if (/补充对照|比较与通过标准|补充条件|验收细则/.test(title)) {
-          const existing = acMap.get(id)!
-          existing.rawRowText += '\n' + rawBlock
-          existing.oqRefs.push(...[...rawBlock.matchAll(OQ_REF_RE)].map(m => m[1]!))
+        } else if (isSupplement(id, title)) {
+          appendSupplement(id, rawBlock)
         } else if (clauseFingerprint(acMap.get(id)!.rawRowText) !== clauseFingerprint(rawBlock)) {
           warnings.push({ kind: 'duplicateAc', clauseId: id, line: lineNumber, message: id + ' 存在多处不同的定义。' })
         }
@@ -558,13 +495,25 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
       continue
     }
 
+    if (inResultWritebackSection) {
+      idx++
+      continue
+    }
+    captureSubClauses(trimmed)
+
     // 2. Markdown tables
-    if (trimmed.startsWith('|') && idx + 1 < lines.length && isTableSeparator(lines[idx + 1]!.trimmed)) {
+    if (tableStart(lines, idx)) {
       const columns = splitTableRow(trimmed) ?? []
       const headers = columns.map(h => cleanInlineMarkdown(h))
-      const firstHeader = headers[0] ?? ''
-      const ruleColIdx = headers.findIndex((h, i) => i > 0 && RULE_COL_HEADER_RE.test(h))
+      const compact = headers.map(h => h.replace(/\s/g, ''))
+      const firstHeader = compact[0] ?? ''
+      const acColIdx = Math.max(0, compact.findIndex(h => AC_COL_HEADER_RE.test(h)))
+      const ruleColIdx = compact.findIndex((h, i) => i !== acColIdx && RULE_COL_HEADER_RE.test(h))
+      const hasRuleColumn = ruleColIdx >= 0
+      const numberedHeader = NUMBERED_RULE_HEADER_RE.test(compact[acColIdx] ?? '')
       const isNonRuleHeader = NON_FR_HEADER_RE.test(firstHeader)
+      const skipTable = EXTERNAL_HEADER_RE.test(firstHeader) ||
+        /实测结果|验证回写|完成记录|执行结果/.test(headers.join(' '))
       const isNonRuleSection = NON_RULE_TABLE_SECTION_RE.test(currentH2) || NON_RULE_TABLE_SECTION_RE.test(currentSection)
 
       idx += 2 // skip header + separator
@@ -572,30 +521,32 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
         if (!lines[idx]!.trimmed) {
           while (idx < lines.length && !lines[idx]!.trimmed) idx++
           // Acceptance authors sometimes separate rows with a blank line without repeating the header.
-          const nextCell = splitTableRow(lines[idx]?.trimmed ?? '')?.[0] ?? ''
-          if (!inAcceptanceSection || !TABLE_AC_CELL_RE.test(cleanInlineMarkdown(nextCell))) break
+          const nextCell = splitTableRow(lines[idx]?.trimmed ?? '')?.[acColIdx] ?? ''
+          if (!inAcceptanceSection || !AC_LABEL_RE.test(cleanInlineMarkdown(nextCell))) break
         }
-        if (!lines[idx]!.trimmed.startsWith('|')) break
-        if (idx + 1 < lines.length && isTableSeparator(lines[idx + 1]!.trimmed)) break
+        const row = lines[idx]?.trimmed
+        if (!row?.includes('|') || tableStart(lines, idx) || /^#{1,6}\s/.test(row)) break
         const rowItem = { ...lines[idx]! }
         // A continuation cell or an indented paragraph belongs to the same definition.
-        while (idx + 1 < lines.length && !inResultWritebackSection &&
-          (/^\|\s*\|/.test(lines[idx + 1]!.trimmed) || /^\s{2,}[^|\s*#-]/.test(lines[idx + 1]!.raw))) {
+        while (idx + 1 < lines.length &&
+          ((acColIdx === 0 && /^\|\s*\|/.test(lines[idx + 1]!.trimmed)) ||
+            (!lines[idx + 1]!.trimmed.includes('|') && /^\s{2,}[^|\s*#-]/.test(lines[idx + 1]!.raw)))) {
           rowItem.trimmed += '\n' + lines[++idx]!.trimmed
         }
         const cells = splitTableRow(rowItem.trimmed)
         if (!cells?.length) { idx++; continue }
+        if (skipTable) { idx++; continue }
         tables?.set(rowItem.lineNumber, { line: lineNumber, headers: columns, cells })
         captureSubClauses(rowItem.trimmed)
         const firstCell = cleanInlineMarkdown(cells[0] ?? '')
         const restSummary = cells.slice(1).map(c => cleanInlineMarkdown(c)).filter(Boolean).join(' · ')
 
-        if (inResultWritebackSection || /实测结果|验证回写|完成记录|执行结果/.test(headers.join(' '))) { idx++; continue }
-        const key = COMBINED_CELL_RE.exec(firstCell)?.[2] ?? TABLE_AC_CELL_RE.exec(firstCell)?.[1]
+        const acCell = AC_LABEL_RE.exec(cleanInlineMarkdown(cells[acColIdx] ?? ''))
+        const combined = COMBINED_CELL_RE.exec(firstCell)
+        const key = combined?.[2] ?? acCell?.[1]
         if (key && acMap.get(key)?.rawRowText === rowItem.trimmed) { idx++; continue }
         // 2a. Combined FR / AC row: "| FR-01 / AC-01 | 规则 | 验收 |"
-        const combined = COMBINED_CELL_RE.exec(firstCell)
-        if (combined && !inResultWritebackSection) {
+        if (combined) {
           const frId = combined[1]!
           const acId = combined[2]!
           const colRule = cleanInlineMarkdown(cells[1] ?? '')
@@ -608,7 +559,7 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
             line: rowItem.lineNumber,
             sectionHeading: currentH2 || currentSection,
             subClauseRefs: [],
-          }, 2, frPriorities)
+          }, 2)
           if (!acMap.has(acId)) {
             acMap.set(acId, {
               id: acId,
@@ -619,7 +570,7 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
               line: rowItem.lineNumber,
               sectionHeading: currentH2 || currentSection,
               rawFrRefText: frId,
-              oqRefs: [...new Set([...rowItem.trimmed.matchAll(OQ_REF_RE)].map(m => m[1]!))],
+              oqRefs: questionRefs(rowItem.trimmed),
             })
             acOrder.push(acId)
           } else {
@@ -635,15 +586,9 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
         }
 
         // 2b. AC table row
-        const acCell = TABLE_AC_CELL_RE.exec(firstCell)
         if (acCell) {
           const acId = acCell[1]!
           const tail = (acCell[2] ?? '').trim()
-          if (inResultWritebackSection) {
-            // Isolate writeback result sub-tables: deduplicate against main AC table without error
-            idx++
-            continue
-          }
           if (acMap.has(acId)) {
             warnings.push({
               kind: 'duplicateAc',
@@ -654,19 +599,16 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
             idx++
             continue
           }
-          let rawFrRefText = ''
-          if (ruleColIdx > 0 && cells[ruleColIdx]) {
-            rawFrRefText = cleanInlineMarkdown(cells[ruleColIdx]!)
-          } else if (tail) {
-            rawFrRefText = tail
-          }
-          const oqRefs = [...new Set([...(firstCell + ' ' + rawFrRefText).matchAll(OQ_REF_RE)].map(m => m[1]!))]
+          const ruleCell = hasRuleColumn ? cleanInlineMarkdown(cells[ruleColIdx] ?? '') : ''
+          const numberedRules = (hasRuleColumn || numberedHeader) && RULE_NUMBER_LIST_RE.test(ruleCell || tail)
+          const rawFrRefText = ruleCell || (numberedRules || tail.includes('FR-') ? tail : inlineRuleRefs(cells) || tail)
+          const oqRefs = questionRefs(cells[acColIdx] + ' ' + rawFrRefText)
           const summaryCols = cells
-            .filter((_, colI) => colI > 0 && colI !== ruleColIdx)
+            .filter((_, colI) => colI !== acColIdx && colI !== ruleColIdx)
             .map(c => cleanInlineMarkdown(c))
             .filter(Boolean)
           const acSummary = summaryCols.join(' · ').slice(0, 300)
-          const acTitle = (tail && !/^[（(]?\s*FR-/i.test(tail) ? tail : summaryCols[0] ?? acId).slice(0, 120)
+          const acTitle = (tail && !numberedRules && !/^[（(]?\s*FR-/i.test(tail) ? tail : summaryCols[0] ?? acId).slice(0, 120)
           acMap.set(acId, {
             id: acId,
             title: acTitle || acId,
@@ -675,7 +617,8 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
             sourceKind: 'table',
             line: rowItem.lineNumber,
             sectionHeading: currentH2 || currentSection,
-            rawFrRefText,
+            rawFrRefText, numberedRules,
+            parentFrId: hasRuleColumn ? null : activeFrHeadingId,
             oqRefs,
           })
           acOrder.push(acId)
@@ -684,8 +627,8 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
         }
 
         // 2c. FR table row (skip non-rule tables like review summary, decision tables, or writeback sections)
-        const frCell = TABLE_FR_CELL_RE.exec(firstCell)
-        if (frCell && !inAcceptanceSection && !inResultWritebackSection && !isNonRuleHeader && !isNonRuleSection) {
+        const frCell = FR_LABEL_RE.exec(firstCell)
+        if (frCell && !inAcceptanceSection && !isNonRuleHeader && !isNonRuleSection) {
           const frId = frCell[1]!
           const inlineTitle = (frCell[2] ?? '').trim()
           const secondCol = cleanInlineMarkdown(cells[1] ?? '')
@@ -699,7 +642,7 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
             line: rowItem.lineNumber,
             sectionHeading: currentH2 || currentSection,
             subClauseRefs: [],
-          }, 2, frPriorities)
+          }, 2)
           activeFrHeadingId = null
           idx++
           continue
@@ -711,8 +654,9 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
     }
 
     // 3. Bold paragraph FR definition (e.g. "**FR-01　选择专项工程身份。** 正文...")
-    const boldFr = BOLD_PARAGRAPH_FR_RE.exec(trimmed)
-    if (boldFr && !inAcceptanceSection && !inResultWritebackSection && !NON_RULE_TABLE_SECTION_RE.test(currentH2)) {
+    const ruleList = RULE_SECTION_RE.test(currentSection) && !NON_RULE_TABLE_SECTION_RE.test(currentSection)
+    const boldFr = BOLD_PARAGRAPH_FR_RE.exec(ruleList ? trimmed.replace(LIST_MARKER_RE, '') : trimmed)
+    if (boldFr && !inAcceptanceSection && !NON_RULE_TABLE_SECTION_RE.test(currentH2)) {
       const frId = boldFr[1]!
       const boldTitle = cleanInlineMarkdown(boldFr[2] ?? '').replace(/[。.:：]+$/, '')
       const afterText = cleanInlineMarkdown(boldFr[3] ?? '')
@@ -724,40 +668,44 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
         line: lineNumber,
         sectionHeading: currentH2 || currentSection,
         subClauseRefs: [],
-      }, 2, frPriorities)
+      }, 2)
       activeFrHeadingId = null
       idx++
       continue
     }
 
-    // 4. Non-table list AC inside acceptance section (explicitly ignore Markdown task checkboxes `- [ ]` / `- [x]`)
+    // 4. A list definition needs an acceptance section or FR parent. Checkboxes do not match the ID prefix.
     const boldAc = BOLD_AC_RE.exec(trimmed)
-    if ((inAcceptanceSection || boldAc) && !inResultWritebackSection && !/^(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(trimmed)) {
+    if (inAcceptanceSection || activeFrHeadingId || boldAc) {
       const listAc = boldAc ?? LIST_AC_RE.exec(trimmed)
       if (listAc) {
         const acId = listAc[1]!
-        const parts = [trimmed]
-        while (idx + 1 < lines.length) {
-          const next = lines[idx + 1]!
-          if (!next.trimmed || /^(?:#{1,6}\s|\||\*\*FR-)/.test(next.trimmed) || LIST_AC_RE.test(next.trimmed) ||
-              BOLD_AC_RE.test(next.trimmed) || (!boldAc && /^(?:[-*+]|\d+[.)])\s+/.test(next.trimmed) && !/^\s{2}/.test(next.raw))) break
-          parts.push(next.trimmed)
-          idx++
-        }
+        const supplement = !!boldAc && isSupplement(acId, cleanInlineMarkdown(boldAc[2] ?? ''), boldAc[3])
+        const { parts, next } = collectBlock(idx, !supplement)
+        idx = next - 1
         const rawBlock = parts.join('\n')
-        const tail = cleanInlineMarkdown([listAc[2], listAc[3], ...parts.slice(1)].filter(Boolean).join(' '))
+        // Clean the entire label before dropping the ID: emphasis can wrap both ID and title.
+        const label = boldAc
+          ? cleanInlineMarkdown([listAc[2], listAc[3]].filter(Boolean).join(' '))
+          : LIST_AC_RE.exec(cleanInlineMarkdown(trimmed))?.[2] ?? listAc[2] ?? ''
+        const body = parts.slice(1).map(cleanInlineMarkdown)
+        const tail = [label, ...body].filter(Boolean).join(' ')
         if (!tail || /^(?:说明|已完成|实测结果|回写|复验结果)[：:]/.test(tail) || acMap.get(acId)?.rawRowText === rawBlock) { idx++; continue }
-        if (!acMap.has(acId)) {
+        if (supplement) {
+          appendSupplement(acId, rawBlock)
+        } else if (!acMap.has(acId)) {
           acMap.set(acId, {
             id: acId,
-            title: tail.slice(0, 120) || acId,
+            title: (label || tail).slice(0, 120),
             summary: tail.slice(0, 280) || acId,
             rawRowText: rawBlock, endLine: lines[idx]!.lineNumber,
             sourceKind: boldAc ? 'boldParagraph' : 'list',
             line: lineNumber,
             sectionHeading: currentH2 || currentSection,
-            rawFrRefText: tail,
-            oqRefs: [...new Set([...rawBlock.matchAll(OQ_REF_RE)].map(m => m[1]!))],
+            // Don't carry FR shorthand into unrelated steps containing sample IDs like P1/D1/F2.
+            rawFrRefText: [label, ...body.filter(line => line.includes('FR-'))].join('、'),
+            parentFrId: activeFrHeadingId,
+            oqRefs: questionRefs(rawBlock),
           })
           acOrder.push(acId)
           warnings.push({
@@ -803,11 +751,26 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
     }
   })
 
-  // Expand FR references for each AC and emit warnings
+  // Bare numbers have meaning only in an explicit rule field with a single local numbering scheme.
+  const numbering = new Map(frOrder.map(id => {
+    const { prefix, digits } = endpoint(id)
+    return [prefix + ':' + digits.length, { prefix, width: digits.length }] as const
+  }))
+  const firstRule = numbering.size === 1 ? numbering.values().next().value : undefined
   const acs: ParsedAcClause[] = acOrder.map(id => {
     const raw = acMap.get(id)!
-    const references = raw.rawFrRefText || (raw.rawRowText.match(/\bFR(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+/g) ?? []).join('、')
+    const references = raw.numberedRules && firstRule
+      ? raw.rawFrRefText.replace(/^\d+/, n => firstRule.prefix + n.padStart(firstRule.width, '0'))
+      : raw.rawFrRefText
     const expanded = expandClauseReferences(references, frOrder, [])
+    if (!frOrder.length) {
+      expanded.undefinedFrRefs = expanded.frIds
+      expanded.frIds = []
+    }
+    if (raw.parentFrId && !expanded.frIds.length && !expanded.undefinedFrRefs.length && !expanded.invalidRanges.length &&
+        !raw.numberedRules && !/未关联|不关联|无对应规则|不适用|独立验收/.test(references)) {
+      expanded.frIds.push(raw.parentFrId)
+    }
     for (const undef of expanded.undefinedFrRefs) {
       warnings.push({
         kind: 'undefinedFrRef',

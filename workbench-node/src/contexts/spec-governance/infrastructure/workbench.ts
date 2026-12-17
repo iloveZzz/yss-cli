@@ -1,3 +1,4 @@
+import { documentTitle, metadataBlock, registrationTitle, withdrawnSpec } from '../domain/spec-governance-helpers.js'
 import { acceptedClauses } from '../application/spec-scope.js'
 import { lstatSync, realpathSync } from 'node:fs'
 import { basename, extname, isAbsolute, resolve } from 'node:path'
@@ -86,7 +87,6 @@ const mutation = z.object({
   expectedRevision: z.int().nonnegative(), expectedTarget: z.string().nullish(),
   requestId: identifier, action: z.record(z.string(), z.unknown()),
 }).strict()
-const metadataBlock = /<!--\s*yss-spec\s+([\s\S]*?)-->/
 const metadata = z.object({
   schemaVersion: z.literal(1),
   scope: z.string(),
@@ -161,6 +161,8 @@ export function getRoot(project: ModelRow): string {
 }
 
 export { projectFile } from '../../../kernel/app-paths.js'
+
+export { documentTitle, registrationTitle, withdrawnSpec }
 
 function markdown(root: string, relative: string) {
   if (!['.md', '.markdown'].includes(extname(relative).toLowerCase())) {
