@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useCreationProjects, type CreationTarget } from '../hooks/useCreationProjects'
+import CreationProjectStatus from './CreationProjectStatus.vue'
 import { computed, ref, useId, watch, onScopeDispose } from 'vue'
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, ExternalLink, Pencil, RotateCcw, Sparkles, XCircle } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -208,6 +210,20 @@ const danglingRefs = computed(() => {
 })
 
 const includedTweakOps = computed(() => tweakItems.value.filter(it => it.included).map(it => it.op))
+const effectiveOps = computed(() => tweakOpen.value ? includedTweakOps.value : props.proposal.operations)
+const projects = useCreationProjects(() => {
+  const targets: CreationTarget[] = []
+  if (!canAct.value) return targets
+  for (const op of effectiveOps.value) {
+    if (op.kind === 'create_assistant') targets.push({ id: op.projectBindingId, label: op.name })
+    if (op.kind === 'create_channel') {
+      targets.push({ id: op.mainProjectId, label: op.name + ' · 主工程' })
+      for (const [member, id] of Object.entries(op.memberProjects ?? {}))
+        targets.push({ id, label: seatLabel(member) ?? '成员工程' })
+    }
+  }
+  return targets
+}, () => JSON.stringify([props.proposal.id, props.proposal.updatedAt, tweakOpen.value, effectiveOps.value]))
 
 function openTweakDrawer() {
   tweakItems.value = props.proposal.operations.map(op => ({
@@ -328,10 +344,14 @@ async function recalculateTweakRisks() {
   }
 }
 
-watch([includedTweakOps, tweakOpen], () => { void recalculateTweakRisks() }, { deep: true })
+watch([includedTweakOps, tweakOpen], (_, [, wasOpen]) => {
+  if (wasOpen && tweakOpen.value) tweakRiskAck.value = false
+  void recalculateTweakRisks()
+}, { deep: true })
 
 async function handleOneClickApply() {
-  if (!canOneClickApply.value || busy.value) return
+  if (!canOneClickApply.value || busy.value || projects.blocked) return
+  projects.start()
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -339,31 +359,36 @@ async function handleOneClickApply() {
     const res = await applyBotSetupProposal(props.proposal.id, {
       idempotencyKey: clientIdempotencyKey.value,
       riskAcknowledged: riskAck.value,
+      projectConfirmations: projects.confirmations,
     })
     notice.value = res.requireNewChatHint
       ? '配置提案已原子落盘（未自动运行模型）。指令或技能已变化，建议新建单聊以干净生效。'
       : '配置提案已原子落盘（未自动运行模型）。'
     emit('changed')
   } catch (err) {
+    projects.failed(err)
     error.value = errorMessage(err)
     emit('changed')
   } finally {
+    projects.stop()
     busy.value = false
   }
 }
 
 async function handleTweakSubmit() {
-  if (busy.value || includedTweakOps.value.length === 0 || danglingRefs.value.size > 0) return
+  if (busy.value || projects.blocked || tweakDryRunBusy.value || includedTweakOps.value.length === 0 || danglingRefs.value.size > 0) return
   if (tweakRequiresRiskAck.value && !tweakRiskAck.value) {
     tweakError.value = '请先勾选「我已核对以上权限/范围变更风险」。'
     return
   }
+  projects.start()
   busy.value = true
   tweakError.value = ''
   try {
     const res = await applyBotSetupProposal(props.proposal.id, {
       idempotencyKey: clientIdempotencyKey.value,
       riskAcknowledged: tweakRiskAck.value,
+      projectConfirmations: projects.confirmations,
       operationsOverride: includedTweakOps.value,
     })
     tweakOpen.value = false
@@ -372,8 +397,11 @@ async function handleTweakSubmit() {
       : '微调后的配置已原子落盘（未自动运行模型）。'
     emit('changed')
   } catch (err) {
+    projects.failed(err)
     tweakError.value = errorMessage(err)
+    emit('changed')
   } finally {
+    projects.stop()
     busy.value = false
   }
 }
@@ -510,17 +538,18 @@ async function handleRetryReceipt() {
       <span>{{ expanded ? '收起完整指令与技能明细' : '展开完整指令与技能明细' }}</span>
     </Button>
 
+    <CreationProjectStatus v-if="canAct && !tweakOpen" class="mt-2" :check="projects" :busy="busy" />
     <!-- Pending / Stale actions (hidden in DSH read-only) -->
     <div v-if="canAct" class="mt-2.5 flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
       <Button
         v-if="proposal.status === 'pending'"
         type="button"
         size="sm"
-        :disabled="busy || !canOneClickApply"
+        :disabled="busy || projects.blocked || !canOneClickApply"
         @click="handleOneClickApply"
       >
         <CheckCircle2 :size="14" aria-hidden="true" />
-        <span>确认应用</span>
+        <span>{{ projects.label('确认应用', '应用') }}</span>
       </Button>
       <Button
         v-if="!proposal.staleUnrecoverable"
@@ -624,6 +653,7 @@ async function handleRetryReceipt() {
 
         <div class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4 text-xs sm:px-6">
           <p v-if="tweakSyncNotice" class="rounded bg-muted px-2.5 py-1.5 text-foreground" role="status">{{ tweakSyncNotice }}</p>
+          <CreationProjectStatus :check="projects" :busy="busy" />
           <p v-if="includedTweakOps.length === 0" class="rounded bg-amber-500/15 px-2.5 py-1.5 text-amber-800 dark:text-amber-200" role="alert">
             已取消全部子操作，请至少保留 1 项子操作，或关闭抽屉改用「暂不采用」。
           </p>
@@ -727,10 +757,10 @@ async function handleRetryReceipt() {
             <Button
               type="button"
               size="xs"
-              :disabled="busy || tweakDryRunBusy || includedTweakOps.length === 0 || danglingRefs.size > 0 || (tweakRequiresRiskAck && !tweakRiskAck)"
+              :disabled="busy || projects.blocked || tweakDryRunBusy || includedTweakOps.length === 0 || danglingRefs.size > 0 || (tweakRequiresRiskAck && !tweakRiskAck)"
               @click="handleTweakSubmit"
             >
-              提交并原子应用（{{ includedTweakOps.length }} 项）
+              {{ projects.label('提交并应用', '应用') }}（{{ includedTweakOps.length }} 项）
             </Button>
           </div>
         </SheetFooter>

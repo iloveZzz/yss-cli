@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useCreationProjects, type CreationProjects } from '../hooks/useCreationProjects'
+import CreationProjectStatus from './CreationProjectStatus.vue'
 import { computed, nextTick, onMounted, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
@@ -354,6 +356,12 @@ const selectedScenario = computed<SetupScenarioCatalogItem | null>(() => {
   return visible[0] ?? null
 })
 
+const assistantProjects = useCreationProjects(() => channel.value ? [] : [
+  { id: selectedProjectId.value, label: '助手绑定工程' },
+], () => JSON.stringify([selectedScenario.value?.id, customNameInput.value, newAssistantRuntime.value]))
+const disableAssistantCreate = computed(() => cannotInstantiate.value || assistantProjects.blocked ||
+  (!!selectedProjectId.value && (scenariosLoading.value || !!scenariosError.value)))
+
 const skillCounts = computed(() => {
   const counts = { auto: 0, manual: 0, missing: 0 }
   for (const skill of selectedScenario.value?.skills ?? []) {
@@ -628,11 +636,14 @@ function handleCustomizeInChat(scenario: SetupScenarioCatalogItem) {
   }
 }
 
-async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?: ChannelSetupInput) {
+async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?: ChannelSetupInput, check: CreationProjects = assistantProjects) {
   const scenario = config ? channel.value : selectedScenario.value
   const runtime = newAssistantRuntime.value
   const sessionId = view.value?.session.id
   if (!scenario || cannotInstantiate.value || !runtime || !sessionId) return
+  if (mode === 'apply_now' && (check.blocked || (!config && disableAssistantCreate.value))) return
+  const projectConfirmations = mode === 'apply_now' ? check.confirmations : undefined
+  if (mode === 'apply_now') check.start()
   let key: string | undefined
   instantiatingId.value = scenario.id
   error.value = ''
@@ -655,9 +666,15 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
     }
     key = pending.value?.id ?? 'ui_' + crypto.randomUUID()
     localStorage.setItem(storageKey(sessionId), JSON.stringify({ id: key, digest }))
-    const res = await instantiateSetupScenario(scenario.id, { ...payload, mode, setupSessionId: sessionId, idempotencyKey: key })
+    const res = await instantiateSetupScenario(scenario.id, { ...payload, mode, projectConfirmations, setupSessionId: sessionId, idempotencyKey: key })
     clearAttempt(sessionId, key)
     customNameInput.value = ''
+    if (mode === 'apply_now' && res.primaryEntity?.conversationId) {
+      // Opening the result refreshes the catalog. Do not wait for another template/model discovery.
+      channelId.value = ''
+      emit('openEntity', res.primaryEntity)
+      return
+    }
     await Promise.all([load(false), loadScenarios()])
     emit('catalogChanged')
 
@@ -671,12 +688,9 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
     lastCreatedEntity.value = res.primaryEntity
     const targetName = res.primaryEntity?.name || scenario.name
     notice.value = `已创建「${targetName}」。`
-    if (res.primaryEntity?.conversationId) {
-      channelId.value = ''
-      emit('openEntity', res.primaryEntity)
-    }
   } catch (err) {
-    if (key && err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408) {
+    if (mode === 'apply_now') check.failed(err)
+    if (key && err instanceof ApiError && !err.context.recovery && err.status >= 400 && err.status < 500 && err.status !== 408) {
       clearAttempt(sessionId, key)
     } else if (key) {
       await load()
@@ -685,6 +699,7 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
     error.value = previousRequest.value?.status === 'applied' ? '' : errorMessage(err)
     void loadScenarios()
   } finally {
+    check.stop()
     instantiatingId.value = null
   }
 }
@@ -910,6 +925,7 @@ function sourceLabel(source: string | null): string {
             <Button type="button" size="xs" variant="outline" @click="loadScenarios()">重试</Button>
           </div>
 
+          <CreationProjectStatus v-if="!channel" class="assistant-project-status" :check="assistantProjects" :busy="!!instantiatingId" />
           <!-- Split Master-Detail Body: Left = Template Catalog, Right = Selected Template Info -->
           <BotChannelSetup
             v-if="channel && activeCatalog" :key="channel.id"
@@ -1071,12 +1087,12 @@ function sourceLabel(source: string | null): string {
                       size="xs"
                       :variant="selectedScenario?.id === item.id ? 'outline' : 'secondary'"
                       :class="{ 'setup-card-action': item.kind === 'assistant' && instantiatingId !== item.id }"
-                      :aria-label="(item.kind === 'channel' ? '配置频道 ' : '一键创建 ') + item.name"
-                      :disabled="item.kind === 'channel' ? !!instantiatingId : cannotInstantiate"
+                      :aria-label="(item.kind === 'channel' ? '配置频道 ' : assistantProjects.label('一键创建') + ' ') + item.name"
+                      :disabled="item.kind === 'channel' ? !!instantiatingId : disableAssistantCreate"
                       :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
                       @click.stop="selectTemplate(item, true)"
                     >
-                      {{ item.kind === 'channel' ? '配置频道' : instantiatingId === item.id ? '创建中…' : '一键创建' }}
+                      {{ item.kind === 'channel' ? '配置频道' : instantiatingId === item.id ? assistantProjects.label('创建中…') : assistantProjects.count ? '初始化并创建' : '一键创建' }}
                     </Button>
                   </div>
                 </div>
@@ -1253,12 +1269,12 @@ function sourceLabel(source: string | null): string {
                   <Button
                     type="button"
                     size="xs"
-                    :disabled="cannotInstantiate"
+                    :disabled="disableAssistantCreate"
                     :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
                     @click="handleInstantiate('apply_now')"
                   >
                     <Wand2 :size="12" aria-hidden="true" />
-                    <span>{{ instantiatingId === selectedScenario.id ? '创建中…' : '一键创建并打开' }}</span>
+                    <span>{{ assistantProjects.label(instantiatingId === selectedScenario.id ? '创建中…' : '一键创建并打开') }}</span>
                   </Button>
                   <Button
                     type="button"
@@ -1793,6 +1809,10 @@ function sourceLabel(source: string | null): string {
     height: 100%;
     /* Keep actions visible as the composer or the toolbar grows. */
     max-height: max(280px, calc(100cqh - 6rem));
+  }
+
+  .assistant-project-status + .setup-scenario-split .setup-scenario-detail-inner {
+    max-height: max(280px, calc(100cqh - 13rem));
   }
 
   .setup-scenario-detail-body {

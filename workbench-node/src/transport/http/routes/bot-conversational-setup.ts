@@ -1,4 +1,5 @@
 import type { Express, Request } from 'express'
+import { creationAccess } from '../project-access.js'
 import { requireBotDetail } from './bot-projection.js'
 import { previewBotAssistant } from '../../../contexts/bot-cognition/index.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -74,10 +75,20 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRout
     return ctx.setupScenarios.getCatalog({ projectId }, actor)
   }))
 
+  const projects = ctx.conversationalSetup.projects
+  app.post('/api/bots/setup/project-readiness', ctx.localRead(async (request) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!view || !['local', 'owner'].includes(view.kind) || view.specId || view.jobId || extractSetupActor(request, ctx).delegatedBy)
+      throw new WorkbenchError('FORBIDDEN', '请在本机工作台检查工程。', 403)
+    return { items: await projects.preview(request.body?.projectIds, creationAccess(ctx, request)) }
+  }))
+
   app.post('/api/bots/setup/scenarios/:id/instantiate', ctx.localRead(async (request) => {
-    const actor = extractSetupActor(request, ctx)
-    const stalled = ctx.health.snapshot().status === 'stalled'
-    return ctx.setupScenarios.instantiate(request.params.id, request.body, actor, { stalled })
+    const { content, ...creation } = projects.request(request.body, creationAccess(ctx, request))
+    const run = () => ctx.setupScenarios.instantiate(request.params.id, content,
+      { ...extractSetupActor(request, ctx), ...creation }, { stalled: ctx.health.snapshot().status === 'stalled' })
+    return typeof content.idempotencyKey === 'string'
+      ? projects.serial('scenario:' + content.idempotencyKey.trim(), run) : run()
   }))
 
   app.get('/api/bots/setup/inspect', ctx.localRead(async (request) => {
@@ -115,9 +126,9 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRout
   })
 
   app.post('/api/bots/setup/proposals/:id/apply', ctx.localRead(async (request) => {
-    const actor = extractSetupActor(request, ctx)
-    const out = await ctx.conversationalSetup.applyProposal(opaqueId.parse(request.params.id), request.body, actor)
-    return out
+    const { content, ...creation } = projects.request(request.body, creationAccess(ctx, request))
+    return ctx.conversationalSetup.applyProposal(opaqueId.parse(request.params.id), content,
+      { ...extractSetupActor(request, ctx), ...creation })
   }))
 
   app.post('/api/bots/setup/proposals/:id/dismiss', (request, response) => {

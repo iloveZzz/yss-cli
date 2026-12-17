@@ -29,3 +29,29 @@ export async function checkProjectAccess(
   if (mode !== 'read' && ctx.health.snapshot().status === 'stalled')
     throw new WorkbenchError('SERVICE_STALLED', '工作台已停滞，请先核实运行状态。', 503)
 }
+
+// An owner flag also exists for CLI submissions. Only interactive local requests carry this capability.
+export function interactiveWorkspaceAccess(ctx: BotsRoutesContext, request: Request) {
+  const eligible = () => {
+    const view = ctx.sessionView(request.get('authorization'))
+    return (view?.kind === 'owner' || view?.kind === 'local') && !view.readOnly && !view.specId &&
+      !view.jobId && !request.get('x-yss-delegated-by')?.trim()
+  }
+  if (!eligible()) return undefined
+  return async (pid: string | undefined, mode: 'read' | 'write') => {
+    if (!eligible() || (!pid && request.get('x-yss-allowed-projects') !== undefined) ||
+        (mode === 'write' && request.get('x-yss-project-role') === 'view'))
+      throw new WorkbenchError('FORBIDDEN', '无权使用该目录。', 403)
+    if (pid) await checkProjectAccess(ctx, request, pid, mode)
+    else ctx.assertActive()
+  }
+}
+
+export function creationAccess(ctx: BotsRoutesContext, request: Request) {
+  return async (id: string, mode: 'read' | 'write') => {
+    if (mode === 'read') return checkProjectAccess(ctx, request, id, mode)
+    const access = interactiveWorkspaceAccess(ctx, request)
+    if (!access) throw new WorkbenchError('FORBIDDEN', '仅本机有写权限的用户可以初始化工程。', 403)
+    await access(id, 'write')
+  }
+}

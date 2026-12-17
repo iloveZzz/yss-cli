@@ -504,12 +504,12 @@ export class UnifiedQueueService {
     return canonicalKey
   }
 
-  /**
-   * Claim an exclusive in-process immediate-write lock on a project (manual Bot round, Spec edit, DSH proposal, maintenance).
-   * Prevents UnifiedQueue from dispatching a queued Mandate/write on the same project while the immediate write runs.
-   */
   async acquireImmediateWrite(projectRootPath: string, title: string): Promise<ImmediateWriteClaim> {
-    const canonicalKey = await resolveCanonicalProjectKey(projectRootPath)
+    return this.acquireCanonicalWrite(await resolveCanonicalProjectKey(projectRootPath), title)
+  }
+
+  // Initialization holds the directory and new Git common-dir keys before publishing HEAD.
+  acquireCanonicalWrite(canonicalKey: string, title: string): ImmediateWriteClaim {
     if (this.closed) throw new WorkbenchError('UNAVAILABLE', '工作台正在停止。', 503)
     this.assertCanonicalWriteUnlocked(canonicalKey)
     const claimId = newId()

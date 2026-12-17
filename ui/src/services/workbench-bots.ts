@@ -1,3 +1,4 @@
+import type { ProjectConfirmation, ProjectReadiness } from '@yss/protocol/contracts/bot-project-readiness'
 import type { BotGuiControlLevel } from './workbench-cua'
 import type { BotPermission } from '../../../workbench-node/src/protocol/contracts/bot-access'
 export { botPermissions, botPermissionLabels, limitBotPermission, type BotPermission } from '../../../workbench-node/src/protocol/contracts/bot-access'
@@ -773,7 +774,7 @@ export const getBotConfiguration = (id: string, projectId?: string, path?: strin
 }
 export const updateBotOptions = (id: string, revision: number, change: BotOptionsChange) =>
   apiRequest<BotOptions>(configurationPath(id), { body: { revision, ...change } })
-export type BotCreation = { version: number } & (
+export type BotCreation = { version: number, projectConfirmations?: ProjectConfirmation[] } & (
   | { action: 'saveAssistant'; settings: AssistantSettings; sourceId?: string; sourceRevision?: number; skillPreviewDigest?: string }
   | { action: 'saveChannel'; settings: ChannelSettings }
 )
@@ -1814,7 +1815,7 @@ export const dryRunBotSetupProposal = (
   }>('/api/bots/setup/proposals/dry-run?' + new URLSearchParams({ proposalId }), { body, signal, trackIntent: false })
 export const applyBotSetupProposal = (
   proposalId: string,
-  body: { idempotencyKey: string; riskAcknowledged: boolean; operationsOverride?: SetupOperation[] },
+  body: { idempotencyKey: string; riskAcknowledged: boolean; operationsOverride?: SetupOperation[]; projectConfirmations?: ProjectConfirmation[] },
 ) =>
   apiRequest<{ proposal: BotSetupProposal; appliedEntities: AppliedSetupEntity[]; idempotentReplay: boolean; requireNewChatHint: boolean }>(
     `/api/bots/setup/proposals/${encodeURIComponent(proposalId)}/apply`,
@@ -1981,10 +1982,16 @@ export const getSetupScenarios = (projectId?: string | null, signal?: AbortSigna
   return apiRequest<SetupScenarioCatalogView>(`/api/bots/setup/scenarios${query}`, { signal })
 }
 
+export const checkCreationProjects = (projectIds: string[], signal: AbortSignal) =>
+  apiRequest<{ items: ProjectReadiness[] }>('/api/bots/setup/project-readiness', {
+    body: { projectIds }, signal, trackIntent: false,
+  })
+
 export const instantiateSetupScenario = (
   scenarioId: string,
   body: {
     setupSessionId?: string
+    projectConfirmations?: ProjectConfirmation[]
     mode?: 'apply_now' | 'create_proposal'
     skillPreviewDigest?: string
     customName?: string

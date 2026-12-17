@@ -1,10 +1,12 @@
+import type { PrepareProjects } from '../../domain/setup-schema.js'
 import { JobLedgerRepository } from '../../../../kernel/storage/job-ledger-repository.js'
 import type { UnitOfWork } from '../../../../kernel/storage/unit-of-work.js'
-import { WorkbenchError } from '../../../../protocol.js'
+import { identifier, WorkbenchError } from '../../../../protocol.js'
 import type { Workbench } from '../../../spec-governance/index.js'
 import { BotDirectoryRepository, BotMemoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
 import type { MemoryBudgetSnapshot } from '../../infrastructure/bot-memory-facts.js'
 import {
+  BOT_CREATION_KIND, BOT_CONVERSATION_KIND,
   type LocalBotsAdminContext,
   type LocalBotsAdminDeps,
   type LocalBotsConversationViewPort,
@@ -49,6 +51,7 @@ export {
  */
 export class LocalBotsAdmin {
   private readonly busyConversations = new Map<string, string>()
+  private readonly directoryRepo: BotDirectoryRepository
   private readonly config: AssistantConfigService
   private readonly catalogLifecycle: CatalogLifecycleService
 
@@ -74,6 +77,7 @@ export class LocalBotsAdmin {
       onManualConfigSnapshot: deps?.onManualConfigSnapshot,
       bundleProfiles: deps?.bundleProfiles,
     }
+    this.directoryRepo = ctx.directoryRepo
     this.config = new AssistantConfigService(ctx)
     const conversations = new ConversationMutationService(ctx, this.config)
     this.catalogLifecycle = new CatalogLifecycleService(ctx, this.config, conversations)
@@ -103,13 +107,21 @@ export class LocalBotsAdmin {
   }
 
   /** Handle idempotent Bot creation (`POST /api/bots/creations/:id`). */
-  async create(requestId: string, body: unknown): Promise<{ selectedId: string }> {
-    return this.catalogLifecycle.create(requestId, body)
+  async create(requestId: string, body: unknown, prepareProjects?: PrepareProjects): Promise<{ selectedId: string }> {
+    return this.catalogLifecycle.create(requestId, body, prepareProjects)
   }
 
   /** Check creation receipt status (`POST /api/bots/creations/:id/receipt`). */
   creationReceipt(requestId: string) {
-    return this.catalogLifecycle.creationReceipt(requestId)
+    const rid = identifier.parse(requestId)
+    const rec = this.directoryRepo.find(BOT_CREATION_KIND, rid)
+    if (!rec || typeof rec.selectedId !== 'string') {
+      return { state: 'notSaved' as const }
+    }
+    if (!this.directoryRepo.find(BOT_CONVERSATION_KIND, rec.selectedId)) {
+      return { state: 'deleted' as const }
+    }
+    return { state: 'saved' as const, selectedId: rec.selectedId }
   }
 
   /** Summarize channels and conversations affected by archiving an assistant/channel. */

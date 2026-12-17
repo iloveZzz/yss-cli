@@ -3,7 +3,7 @@ import {mobileSelections} from '../mobile-marks.js'
 import { executionCheck } from '../mobile-action-check.js'
 import {authorizationScope,assistantFeatures} from '../mobile-assistants.js'
 import { mobileCardIdentity } from '../mobile-card.js'
-import { checkProjectAccess } from '../project-access.js'
+import { checkProjectAccess, creationAccess, interactiveWorkspaceAccess } from '../project-access.js'
 import { extractActor } from './bot-handoff.js'
 import { pendingPatch } from '../../../contexts/bot-cognition/index.js'
 import type { Express, Request } from 'express'
@@ -62,22 +62,7 @@ const CANVAS_SANDBOX_BOOTSTRAP_HTML = `<!DOCTYPE html>
 </html>`
 
 export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContext): void {
-  // An owner flag also exists for CLI submissions. Only interactive local requests carry this capability.
-  const workspaceAccess = (request: Request) => {
-    const eligible = () => {
-      const view = ctx.sessionView(request.get('authorization'))
-      return (view?.kind === 'owner' || view?.kind === 'local') && !view.readOnly && !view.specId &&
-        !view.jobId && !extractActor(request).delegatedBy
-    }
-    if (!eligible()) return undefined
-    return async (pid: string | undefined, mode: 'read' | 'write') => {
-      if (!eligible() || (!pid && request.get('x-yss-allowed-projects') !== undefined) ||
-          (mode === 'write' && request.get('x-yss-project-role') === 'view'))
-        throw new WorkbenchError('FORBIDDEN', '无权使用该目录。', 403)
-      if (pid) await checkProjectAccess(ctx, request, pid, mode)
-      else ctx.assertActive()
-    }
-  }
+  const workspaceAccess = (request: Request) => interactiveWorkspaceAccess(ctx, request)
   const external = ctx.botExternalRequests
   app.use('/api/bot-cli', (request, _response, next) => {
     if (ctx.sessionView(request.get('authorization'))?.kind === 'owner') return next()
@@ -214,12 +199,16 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   })
 
   app.post('/api/bots/creations/:id', ctx.localRead(async (request) => {
-    const result = await ctx.botsAdmin.create(request.params.id, request.body)
-    return result
+    const projects = ctx.conversationalSetup.projects
+    const { content, prepareProjects } = projects.request(request.body, creationAccess(ctx, request))
+    const id = identifier.parse(request.params.id)
+    return projects.serial('manual:' + id, () => ctx.botsAdmin.create(id, content, prepareProjects))
   }))
-  app.post('/api/bots/creations/:id/receipt', (request, response) => {
-    response.json(ctx.botsAdmin.creationReceipt(request.params.id))
-  })
+  app.post('/api/bots/creations/:id/receipt', ctx.localRead(async request => {
+    // A lost response may race an initialization that has not yet committed its catalog and receipt.
+    const id = identifier.parse(request.params.id)
+    return ctx.conversationalSetup.projects.serial('manual:' + id, async () => ctx.botsAdmin.creationReceipt(id))
+  }))
   app.get('/api/bots/objects/:id/archive', (request, response) => {
     response.json(ctx.botsAdmin.archiveImpact(request.params.id))
   })

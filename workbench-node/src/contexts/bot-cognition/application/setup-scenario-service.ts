@@ -304,7 +304,7 @@ export class SetupScenarioService {
     const cacheKey = input.idempotencyKey ? sessionId + ':' + input.idempotencyKey : null
     if (cacheKey) {
       const cached = this.idempotencyCache.get(cacheKey)
-      const persisted = cached?.proposal ?? this.setup.listProposalsForConversation(sessionId)
+      const persisted = cached ? this.setup.getProposal(cached.proposal.id) : this.setup.listProposalsForConversation(sessionId)
         .find(p => p.scenarioRequest?.key === input.idempotencyKey || p.appliedIdempotencyKey === input.idempotencyKey)
       if (persisted) {
         if (persisted.scenarioRequest?.digest !== digest) {
@@ -317,6 +317,7 @@ export class SetupScenarioService {
           return { mode: input.mode, ...applied, primaryEntity: applied.appliedEntities.find(e => e.kind === preset.kind) ?? null,
             reusePlan: null, idempotentReplay: true }
         }
+        await actor.checkReplay?.(persisted.operations)
         return { mode: input.mode, proposal: persisted, appliedEntities: persisted.appliedEntities,
           primaryEntity: persisted.appliedEntities.find(e => e.kind === preset.kind) ?? null,
           reusePlan: cached?.reusePlan ?? null, idempotentReplay: true }

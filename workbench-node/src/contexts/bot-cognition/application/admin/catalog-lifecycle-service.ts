@@ -10,6 +10,7 @@ import { BOT_QUEUED_NOTE_KIND } from '../../infrastructure/bot-queued-notes.js'
 import { BOT_MEMORY_JOURNAL_KIND } from '../../infrastructure/bot-memory-facts.js'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
 import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
+import type { PrepareProjects } from '../../domain/setup-schema.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
 import type { StagedDomainEventInput } from '../../../../kernel/storage/unit-of-work.js'
 import { newId, type ModelRow } from '../../../../store.js'
@@ -68,7 +69,7 @@ export class CatalogLifecycleService {
   async command(
     input: unknown,
     creation?: { requestId: string; fingerprint: string },
-    commandOptions?: { capPermission?: 'requestEdit' },
+    commandOptions?: { capPermission?: 'requestEdit', prepareProjects?: PrepareProjects },
   ): Promise<Record<string, unknown>> {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       throw new WorkbenchError('INVALID_INPUT', '无效的 Bot 操作请求。')
@@ -350,6 +351,14 @@ export class CatalogLifecycleService {
             }))
           }
         } else {
+          const assertCurrent = () => {
+            if (loadBotCatalog(this.ctx.directoryRepo).version !== catalog.version)
+              throw new WorkbenchError('CONCURRENT_CHANGE', '成员或频道已变化，请核对后再创建。', 409)
+          }
+          const ids = [...new Set(Object.values(settings.memberProjects))]
+          if (commandOptions?.prepareProjects) await commandOptions.prepareProjects(ids, assertCurrent, pid => this.config.checkout(pid))
+          else for (const pid of ids) await this.config.checkout(pid)
+          assertCurrent()
           const id = newId()
           const conv = freshConversation(id, '话题 1', null)
           selectedId = String(conv.id)
@@ -661,7 +670,7 @@ export class CatalogLifecycleService {
   }
 
   /** Handle idempotent Bot creation (`POST /api/bots/creations/:id`). */
-  async create(requestId: string, body: unknown): Promise<{ selectedId: string }> {
+  async create(requestId: string, body: unknown, prepareProjects?: PrepareProjects): Promise<{ selectedId: string }> {
     const rid = identifier.parse(requestId)
     const parsed = creationBodySchema.parse(body)
     const fingerprint = sha256(JSON.stringify(parsed))
@@ -672,21 +681,9 @@ export class CatalogLifecycleService {
       }
       return { selectedId: String(existing.selectedId ?? '') }
     }
-    const result = await this.command(parsed, { requestId: rid, fingerprint })
+    if (parsed.action === 'saveAssistant') await prepareProjects?.([], () => {}, pid => this.config.checkout(pid))
+    const result = await this.command(parsed, { requestId: rid, fingerprint }, { prepareProjects })
     return { selectedId: String(result.selectedId) }
-  }
-
-  /** Check creation receipt status (`POST /api/bots/creations/:id/receipt`). */
-  creationReceipt(requestId: string) {
-    const rid = identifier.parse(requestId)
-    const rec = this.ctx.directoryRepo.find(BOT_CREATION_KIND, rid)
-    if (!rec || typeof rec.selectedId !== 'string') {
-      return { state: 'notSaved' as const }
-    }
-    if (!this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, rec.selectedId)) {
-      return { state: 'deleted' as const }
-    }
-    return { state: 'saved' as const, selectedId: rec.selectedId }
   }
 
   /** Plan permanent deletion tombstones for conversations and their dependent rounds/notes/canvases. */

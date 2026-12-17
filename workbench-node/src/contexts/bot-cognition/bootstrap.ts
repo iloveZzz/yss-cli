@@ -183,6 +183,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     isConversationBusy: convId => botRoundsInstance?.isConversationBusy(convId) ?? false,
   })
   const conversationalSetup = new BotConversationalSetupService(deps.workbench, {
+    claimInitialization: key => deps.queue().acquireCanonicalWrite(key, '初始化创建所选工程').release,
     checkout: id => botsAdmin.checkout(id),
     memoryFacts,
     bundleProfiles: deps.bundleProfiles,

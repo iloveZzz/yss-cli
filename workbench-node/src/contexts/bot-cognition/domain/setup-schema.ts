@@ -186,6 +186,7 @@ export interface StoredBotSetupProposal {
   staleReasons: string[]
   staleUnrecoverable: boolean
   appliedIdempotencyKey: string | null
+  appliedOverrideDigest?: string
   appliedAt: string | null
   appliedEntities: AppliedSetupEntity[]
   requireNewChatHint: boolean
@@ -245,7 +246,13 @@ export interface StoredCatalog {
   folders: ModelRow[]
 }
 
+export type PrepareProjects = (
+  ids: string[], guard: () => void, checkout: (id: string) => Promise<ModelRow>,
+) => Promise<Map<string, ModelRow>>
+
 export interface SetupActorContext {
+  readonly prepareProjects?: PrepareProjects
+  readonly checkReplay?: (operations: readonly SetupOperation[]) => Promise<void>
   readonly viewKind?: 'owner' | 'local' | 'dsh'
   readonly readOnly?: boolean
   readonly dshReadOnly?: boolean

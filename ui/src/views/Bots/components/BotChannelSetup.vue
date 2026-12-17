@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useCreationProjects, type CreationProjects } from '../hooks/useCreationProjects'
+import CreationProjectStatus from './CreationProjectStatus.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, Route, ShieldCheck, SlidersHorizontal, Star, Users } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -31,7 +33,7 @@ const emit = defineEmits<{
   coordinator: []
   select: [id: string]
   project: [id: string]
-  instantiate: [mode: 'apply_now' | 'create_proposal', config: ChannelSetupInput]
+  instantiate: [mode: 'apply_now' | 'create_proposal', config: ChannelSetupInput, check: CreationProjects]
   customize: [text: string]
 }>()
 
@@ -140,7 +142,19 @@ function seatProblem(m: Member) {
   return ''
 }
 const elevated = computed(() => created.value.filter(m => mayRequest(m) && permissions.value[m.roleScenarioId] === 'requestEdit'))
-watch(() => JSON.stringify([activeMembers.value, custom.value, permissions.value, props.defaultRuntime, props.projectId, hostRole.value]), () => { confirmed.value = false })
+const channelRevision = () => JSON.stringify([
+  props.scenario.id, props.projectId, nameInput.value, starterCaseId.value, effectiveAnswer.value, hostRole.value,
+  mode.value, reuse.value, props.defaultRuntime, custom.value, permissions.value,
+  activeMembers.value.map(m => [m.roleScenarioId, m.selection, m.projectId, m.name, m.existing?.boundProjectId, m.existing?.permission]),
+])
+const projectCheck = useCreationProjects(() => [
+  { id: props.projectId, label: '主工程' },
+  ...activeMembers.value.map(m => ({
+    id: m.projectId || (!m.dedicated && m.existing?.boundProjectId === undefined ? props.projectId : undefined),
+    label: m.name,
+  })),
+], channelRevision)
+watch(channelRevision, () => { confirmed.value = false }, { flush: 'sync' })
 const problem = computed(() => {
   if (!answer.value || !coordinator.value) return '请重新指定默认答复与协调员。'
   if (props.projectId && !projectName(props.projectId)) return '主工程不可用，请重新选择。'
@@ -163,7 +177,7 @@ const problem = computed(() => {
 
 function submit(action: 'apply_now' | 'create_proposal') {
   if (problem.value || props.disabled || props.busy) return
-  if (action === 'apply_now' && elevated.value.length && !confirmed.value) return
+  if (action === 'apply_now' && (projectCheck.blocked || (elevated.value.length && !confirmed.value))) return
   emit('instantiate', action, {
     memberRuntimes: Object.fromEntries(created.value.filter(m => custom.value[m.roleScenarioId]).map(m => [m.roleScenarioId, custom.value[m.roleScenarioId]!])),
     memberPermissions: Object.fromEntries(elevated.value.map(m => [m.roleScenarioId, 'requestEdit' as const])),
@@ -174,7 +188,7 @@ function submit(action: 'apply_now' | 'create_proposal') {
     reuseExistingMembers: reuse.value,
     memberOverrides: Object.fromEntries(activeMembers.value.map(m => [m.roleScenarioId, m.selection])),
     memberProjects: Object.fromEntries(activeMembers.value.filter(m => m.projectId).map(m => [m.roleScenarioId, m.projectId!])),
-  })
+  }, projectCheck)
 }
 
 function customize() {
@@ -259,6 +273,7 @@ function customize() {
         <div>主工程<SingleSelect aria-label="频道主工程" :model-value="projectId" size="sm"
           :options="[{ label: '暂不绑定工程', value: '' }, ...projectOptions]" @update:model-value="emit('project', $event)" /></div>
       </div>
+      <CreationProjectStatus :check="projectCheck" :busy="busy" />
       <div class="roles">
         <div class="role">
           <div><strong class="line"><Star class="text-amber-500" />默认答复助手</strong><small>回答未点名的日常问题</small></div>
@@ -336,7 +351,7 @@ function customize() {
         <div class="line wrap justify-end">
           <Button type="button" size="sm" variant="ghost" :disabled="busy" @click="customize">填入定制</Button>
           <Button type="button" size="sm" variant="outline" :disabled="disabled || !!problem" @click="submit('create_proposal')">生成提案卡</Button>
-          <Button type="button" size="sm" :disabled="(!!elevated.length && !confirmed) || disabled || !!problem" @click="submit('apply_now')">创建并打开<ChevronRight /></Button>
+          <Button type="button" size="sm" :disabled="(!!elevated.length && !confirmed) || disabled || !!problem || projectCheck.blocked" @click="submit('apply_now')">{{ projectCheck.label(busy ? '创建中…' : '创建并打开') }}<ChevronRight /></Button>
         </div>
       </footer>
     </section>

@@ -1,3 +1,4 @@
+import type { CreationProjects } from './useCreationProjects'
 import { ref, shallowRef, watch } from 'vue'
 import { ApiError, errorMessage } from '@/services/workbench'
 import { createBotObject, defaultBotHost, getSetupScenarios, verifyBotCreation, type InitialSkillPreview, type AssistantSettings, type ChannelSettings } from '@/services/workbench-bots'
@@ -23,6 +24,7 @@ export function useBotCreation() {
   const active = shallowRef(saved.open)
   const nested = shallowRef(!!saved.nested)
   const receipt = shallowRef(saved.receipt)
+  let retryChannel: { id: string; draft: string } | undefined
   const sourceId = shallowRef(saved.sourceId)
   const busy = shallowRef(false)
   const error = shallowRef('')
@@ -62,7 +64,7 @@ export function useBotCreation() {
     const kind = active.value
     if (discard && !receipt.value) {
       if (kind === 'assistant') { assistantForm.value = assistant(); sourceId.value = undefined }
-      else if (kind === 'channel') channelForm.value = channel()
+      else if (kind === 'channel') { channelForm.value = channel(); retryChannel = undefined }
     }
     active.value = kind === 'assistant' && nested.value && !receipt.value ? 'channel' : undefined
     if (active.value === 'channel') nested.value = false
@@ -72,34 +74,38 @@ export function useBotCreation() {
     receipt.value = undefined
     const returnToChannel = kind === 'assistant' && nested.value
     if (kind === 'assistant') { assistantForm.value = assistant(); sourceId.value = undefined }
-    else channelForm.value = channel()
+    else { channelForm.value = channel(); retryChannel = undefined }
     active.value = returnToChannel ? 'channel' : undefined
     nested.value = false
     return { selectedId, returnToChannel }
   }
-  async function save(version: number, sourceRevision?: number) {
+  async function save(version: number, sourceRevision?: number, projects?: CreationProjects) {
     const kind = active.value
-    if (!kind || receipt.value || busy.value) return
+    if (!kind || receipt.value || busy.value || projects?.blocked) return
     if (kind === 'assistant' && !sourceId.value && assistantForm.value.profile !== 'custom' && !profilePreview.value) {
       error.value = previewError.value || '正在核对角色技能，请稍候。'
       return
     }
     error.value = ''
+    projects?.start()
     busy.value = true
-    const request = { id: crypto.randomUUID(), kind }
+    const draft = kind === 'channel' ? JSON.stringify([version, channelForm.value]) : ''
+    const request = { id: retryChannel?.draft === draft ? retryChannel.id : crypto.randomUUID(), kind }
     receipt.value = request
     try {
       const reply = await createBotObject(request.id, kind === 'assistant'
         ? { action: 'saveAssistant', version, settings: assistantForm.value, sourceId: sourceId.value, sourceRevision, skillPreviewDigest: profilePreview.value?.digest }
-        : { action: 'saveChannel', version, settings: channelForm.value })
+        : { action: 'saveChannel', version, settings: channelForm.value, projectConfirmations: projects?.confirmations })
       return accept(kind, reply.selectedId)
     } catch (cause) {
+      projects?.failed(cause)
       if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 408) {
+        if (draft && cause.context.recovery) retryChannel = { id: request.id, draft }
         receipt.value = undefined
         if (cause.status === 409) refreshProfile()
       }
       error.value = errorMessage(cause)
-    } finally { busy.value = false }
+    } finally { projects?.stop(); busy.value = false }
   }
   async function check() {
     const pending = receipt.value

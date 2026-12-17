@@ -52,6 +52,8 @@ import { matchesOverview } from './schemas/overview-filter'
 import { useBotLayout, botPaneLimits } from './hooks/useBotLayout'
 import { useBotVisualization, type CanvasPaneHandle, type DiagramPaneHandle } from './hooks/useBotVisualization'
 import { assistantVisualHostKey, loadBotCanvasPane, loadBotDiagramViewerPane, useSmoothAutoScroll } from '@/features/assistant-conversation'
+import CreationProjectStatus from './components/CreationProjectStatus.vue'
+import { useCreationProjects } from './hooks/useCreationProjects'
 import { useBotCreation } from './hooks/useBotCreation'
 import { useBackgroundDelegations } from './hooks/useBackgroundDelegations'
 import { useBotOverviewState } from './hooks/useBotOverviewState'
@@ -738,6 +740,7 @@ function openSetupGuide() {
 
 async function openAppliedSetupEntity(entity: AppliedSetupEntity) {
   await state.refreshCatalog()
+  void refreshOverview()
   setupGuideOpen.value = false
   if (entity.conversationId) {
     state.choose(entity.conversationId)
@@ -857,6 +860,11 @@ const formError = shallowRef('')
 const settingsNotice = shallowRef('')
 type FormKind = 'assistant' | 'channel' | 'folder' | 'delete-folder' | 'move' | 'rename' | 'new-dialogue' | 'archive'
 const form = shallowRef<FormKind | undefined>(creationKind.value)
+const channelProjects = useCreationProjects(() => form.value !== 'channel' ? [] :
+  channelForm.value.memberIds.map(member => ({
+    id: channelForm.value.memberProjects?.[member],
+    label: catalog.value?.catalog.assistants.find(item => item.id === member)?.settings.name ?? '频道成员',
+  })), () => JSON.stringify(channelForm.value))
 watch(creationKind, kind => { if (kind || form.value === 'assistant' || form.value === 'channel') form.value = kind })
 watch([creationKind, catalog], ([kind, source]) => {
   if (kind !== 'assistant' || !source || creationReceipt.value || isBotAvatar(assistantForm.value.avatar)) return
@@ -1780,7 +1788,7 @@ async function commitForm() {
       if (catalog.value) {
         formError.value = choice === 'channel' ? channelValidation(channelForm.value) : assistantValidation(assistantForm.value)
         if (formError.value) return
-        const result = await creation.save(catalog.value.catalog.version, copyPreview.value?.options.revision)
+        const result = await creation.save(catalog.value.catalog.version, copyPreview.value?.options.revision, choice === 'channel' ? channelProjects : undefined)
         if (!result && !creationReceipt.value && creationSource.value) copyRefresh.value++
         await created(result)
       }
@@ -4411,7 +4419,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <form class="bot-dialog-form" @submit.prevent="commitForm">
         <div class="bot-dialog-body">
         <p v-if="(form === 'assistant' || form === 'channel') && creationReceipt" role="status">
-          {{ creationBusy ? '正在保存…' : '新建结果待核对。可以核对同一次请求或稍后处理。' }}
+          {{ creationBusy ? channelProjects.label('正在保存…') : '新建结果待核对。可以核对同一次请求或稍后处理。' }}
         </p>
         <template v-else-if="form === 'assistant'">
           <div v-if="creationSource" class="bot-scope-facts">
@@ -4485,6 +4493,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <Button v-if="matters.canCoordinate" type="button" size="lg" variant="outline" @click="closeForm(); openMatterDialog('create')">在本对话另建事项</Button>
         </div>
         <p v-else-if="form === 'new-dialogue'" class="text-sm text-muted-foreground leading-relaxed">当前消息、追踪和草稿会移入只读历史。新话题需绑定项目后才能发送。</p>
+        <CreationProjectStatus v-if="form === 'channel' && !creationReceipt" :check="channelProjects" :busy="creationBusy" />
         <p v-if="formError || ((form === 'assistant' || form === 'channel') && creationError)" class="bot-notice" role="alert">{{ formError || creationError }}</p>
         </div>
         <DialogFooter class="bot-dialog-footer">
@@ -4495,10 +4504,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </Button>
           <Button v-if="(form === 'assistant' || form === 'channel') && creationReceipt" type="button" :disabled="creationBusy"
             @click="async () => created(await creation.check())">核对保存结果</Button>
-          <Button v-else-if="form !== 'new-dialogue' || !matters.unfinished.length" type="submit" :disabled="operation || creationBusy || (form === 'new-dialogue' && !matters.canCoordinate) || (form === 'assistant' && !!creationSource && !copyPreview)
+          <Button v-else-if="form !== 'new-dialogue' || !matters.unfinished.length" type="submit" :disabled="operation || creationBusy || (form === 'channel' && channelProjects.blocked) || (form === 'new-dialogue' && !matters.canCoordinate) || (form === 'assistant' && !!creationSource && !copyPreview)
             || (form === 'archive' && !archiveTarget?.archived && (!archiveImpact || !!archiveImpact.defaultFor.length || !!archiveImpact.conversations.length))">
             {{ form === 'delete-folder' ? '删除文件夹' : form === 'new-dialogue' ? '新建话题'
-              : form === 'archive' ? (archiveTarget?.archived ? '恢复' : '归档') : '保存' }}
+              : form === 'archive' ? (archiveTarget?.archived ? '恢复' : '归档') : form === 'channel' ? channelProjects.label('保存') : '保存' }}
           </Button>
         </DialogFooter>
       </form>

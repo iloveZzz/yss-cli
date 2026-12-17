@@ -1,3 +1,4 @@
+import { CreationProjects } from './creation-projects.js'
 import { freshConversation } from './setup-conversation.js'
 import { checkCoordinator, collaborationIssue } from './channel-membership.js'
 import { deriveDefaultConversationGuiControlConfig } from '../../execution-sandbox/index.js'
@@ -30,7 +31,7 @@ import {
   computeBotFolderScope,
   parseBotAssistantOptions,
 } from './admin/local-bots-admin.js'
-import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
+import { identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import { getRoot, type Workbench } from '../../spec-governance/index.js'
 import {
@@ -111,6 +112,7 @@ const FORBIDDEN_OP_KINDS = new Set([
 ])
 
 export class BotConversationalSetupService {
+  readonly projects: CreationProjects
   private checkout?: (id: string) => Promise<ModelRow>
   private memoryFacts?: BotMemoryFactsService
   private bundleProfiles?: CliBundleProfilePort
@@ -120,6 +122,7 @@ export class BotConversationalSetupService {
   constructor(
     private readonly workbench: Workbench,
     callbacks?: {
+      claimInitialization?: (key: string) => () => void
       checkout?: (id: string) => Promise<ModelRow>
       memoryFacts?: BotMemoryFactsService
       bundleProfiles?: CliBundleProfilePort
@@ -127,6 +130,7 @@ export class BotConversationalSetupService {
       onChanged?: () => void
     },
   ) {
+    this.projects = new CreationProjects(workbench, callbacks?.claimInitialization)
     this.checkout = callbacks?.checkout
     this.memoryFacts = callbacks?.memoryFacts
     this.bundleProfiles = callbacks?.bundleProfiles
@@ -987,7 +991,11 @@ export class BotConversationalSetupService {
    * Enforces TOCTOU revision re-check, 5-state in-flight conflict check, preset folder review guardrail,
    * grant invalidation, config snapshot append, and ZERO automatic model execution.
    */
-  async applyProposal(
+  applyProposal(proposalId: string, body: unknown, actor: SetupActorContext = {}) {
+    return this.projects.serial('proposal:' + proposalId, () => this.applyOnce(proposalId, body, actor))
+  }
+
+  private async applyOnce(
     proposalId: string,
     body: unknown,
     actor: SetupActorContext = {},
@@ -1009,8 +1017,10 @@ export class BotConversationalSetupService {
     const proposal = this.getProposal(proposalId)
     const idempotencyKey = input.idempotencyKey ?? `apply_${proposal.id}`
 
+    const overrideDigest = input.operationsOverride && sha256(JSON.stringify(input.operationsOverride))
     if (proposal.status === 'applied') {
-      if (proposal.appliedIdempotencyKey && proposal.appliedIdempotencyKey === idempotencyKey && !input.operationsOverride) {
+      if (proposal.appliedIdempotencyKey === idempotencyKey && proposal.appliedOverrideDigest === overrideDigest) {
+        await actor.checkReplay?.(proposal.operations)
         return {
           proposal,
           appliedEntities: proposal.appliedEntities,
@@ -1099,8 +1109,8 @@ export class BotConversationalSetupService {
       )
     } catch (err) {
       if (err instanceof WorkbenchError && (err.status === 409 || err.status === 404 || err.status === 403 || err.status === 400)) {
-        // Only flip to stale if this was not a pure validation mistake inside user's tweak drawer, or if dependency vanished
-        if (!input.operationsOverride && !cardChanged()) {
+        // A restricted session or a rejected draft edit must not invalidate the original proposal.
+        if (err.status !== 403 && !input.operationsOverride && !cardChanged()) {
           const staleUpdated: StoredBotSetupProposal = {
             ...proposal,
             status: 'stale',
@@ -1115,24 +1125,6 @@ export class BotConversationalSetupService {
       throw err
     }
 
-    const checkouts = new Map<string, ModelRow>()
-    const unavailable = new Map<string, ModelRow>()
-    for (const op of dryRun.operations) {
-      // A member's skillProjectId is a channel scope, never permission to bind a solo topic.
-      const pid = op.kind === 'create_channel' ? op.mainProjectId : op.kind === 'create_assistant' ? op.projectBindingId : null
-      if (!pid || checkouts.has(pid)) continue
-      try {
-        if (!this.checkout) throw new WorkbenchError('CONFLICT', '无法核对绑定工程。', 409)
-        checkouts.set(pid, await this.checkout(pid))
-      } catch (cause) {
-        if (op.kind === 'create_channel') throw cause
-        unavailable.set(pid, { id: pid, name: this.workbench.project(pid).name ?? pid,
-          reason: cause instanceof WorkbenchError ? cause.message : '绑定项目当前无法核对。' })
-      }
-    }
-    if (cardChanged() || this.loadCatalog().version !== catalog.version) {
-      throw new WorkbenchError('CONCURRENT_CHANGE', '提案或助手目录已变化，请刷新后再核对。', 409)
-    }
     if (dryRun.requiresRiskAck && !input.riskAcknowledged) {
       throw new WorkbenchError(
         'CONFLICT',
@@ -1141,33 +1133,44 @@ export class BotConversationalSetupService {
       )
     }
 
-    // Precise 5-state in-flight round check (FR-03.3)
-    for (const op of dryRun.operations) {
-      if (op.kind === 'update_assistant') {
-        const isPureAvatarOnly = Boolean(op.avatar)
-          && op.name === undefined && op.title === undefined && op.profile === undefined
-          && op.instruction === undefined && op.runtime === undefined
-          && op.enableSkills === undefined && op.disableSkills === undefined
-          && op.permission === undefined && op.projectFolders === undefined
-          && op.folderId === undefined && op.folderName === undefined
-        if (!isPureAvatarOnly && this.inFlightChecker?.hasAssistantInFlight(op.assistantId)) {
-          throw new WorkbenchError(
-            'CONFLICT',
-            `目标助手（${op.assistantId}）当前在单聊、频道或工程交付中存在未终态在途轮次，请待其结束后再应用提案。`,
-            409,
-          )
-        }
-      } else if (op.kind === 'update_channel') {
-        // Only channel's own conversations block channel update (NOT member busy in another solo chat!)
-        if (this.inFlightChecker?.hasChannelInFlight(op.channelId)) {
-          throw new WorkbenchError(
-            'CONFLICT',
-            `目标频道（${op.channelId}）当前存在未终态在途轮次，请待本轮结束后再应用提案。`,
-            409,
-          )
+    const revisions = new Map<string, number>()
+    const assertCurrent = () => {
+      if (cardChanged() || this.loadCatalog().version !== catalog.version ||
+          [...revisions].some(([id, rev]) => parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, id)).revision !== rev)) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '提案或助手目录已变化，请刷新后再核对。', 409)
+      }
+      // Precise 5-state in-flight round check (FR-03.3)
+      for (const op of dryRun.operations) {
+        if (op.kind === 'update_assistant') {
+          const isPureAvatarOnly = Boolean(op.avatar)
+            && op.name === undefined && op.title === undefined && op.profile === undefined
+            && op.instruction === undefined && op.runtime === undefined
+            && op.enableSkills === undefined && op.disableSkills === undefined
+            && op.permission === undefined && op.projectFolders === undefined
+            && op.folderId === undefined && op.folderName === undefined
+          if (!isPureAvatarOnly && this.inFlightChecker?.hasAssistantInFlight(op.assistantId)) {
+            throw new WorkbenchError(
+              'CONFLICT',
+              `目标助手（${op.assistantId}）当前在单聊、频道或工程交付中存在未终态在途轮次，请待其结束后再应用提案。`,
+              409,
+            )
+          }
+        } else if (op.kind === 'update_channel') {
+          // Only channel's own conversations block channel update (NOT member busy in another solo chat!)
+          if (this.inFlightChecker?.hasChannelInFlight(op.channelId)) {
+            throw new WorkbenchError(
+              'CONFLICT',
+              `目标频道（${op.channelId}）当前存在未终态在途轮次，请待本轮结束后再应用提案。`,
+              409,
+            )
+          }
         }
       }
     }
+    assertCurrent()
+    // Collect only resolved bindings and channel overrides. skillProjectId is a lookup scope.
+    const bindings = new Map<ModelRow, string>()
+    const targets = new Set<string>()
 
     const now = new Date().toISOString()
     const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = []
@@ -1210,10 +1213,7 @@ export class BotConversationalSetupService {
         if (!rt) throw new WorkbenchError('INVALID_INPUT', '新助手缺少 Agent 设置，请重新生成提案。', 400)
         const conv = freshConversation(aid, '新话题', rt)
         conv.runOverrides = []
-        if (op.projectBindingId) {
-          conv.checkout = checkouts.get(op.projectBindingId) ?? null
-          if (!conv.checkout) conv.unavailableProject = unavailable.get(op.projectBindingId)
-        }
+        if (op.projectBindingId) bindings.set(conv, op.projectBindingId)
         conv.guiControl = deriveDefaultConversationGuiControlConfig(defaultAssistantGuiControlConfig())
         const convId = String(conv.id)
         if (op.suggestedPrompts && op.suggestedPrompts.length > 0) {
@@ -1288,7 +1288,7 @@ export class BotConversationalSetupService {
         const existing = catalog.assistants[idx]!
         const existingSettings = asObject(existing.settings)
         const existingOpts = parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, op.assistantId))
-
+        revisions.set(op.assistantId, existingOpts.revision)
         const isPureAvatarOnly = Boolean(op.avatar)
           && op.name === undefined && op.title === undefined && op.profile === undefined
           && op.instruction === undefined && op.runtime === undefined
@@ -1403,7 +1403,8 @@ export class BotConversationalSetupService {
           if (memberIds.includes(resolvedId)) memberDuties[resolvedId] = duty
         }
         const conv = freshConversation(cid, '话题 1', null)
-        if (op.mainProjectId) conv.checkout = checkouts.get(op.mainProjectId)
+        if (op.mainProjectId) bindings.set(conv, op.mainProjectId)
+        for (const id of Object.values(memberProjects)) targets.add(id)
         const convId = String(conv.id)
         if (op.suggestedPrompts && op.suggestedPrompts.length > 0) {
           conv.suggestedPrompts = op.suggestedPrompts
@@ -1521,6 +1522,14 @@ export class BotConversationalSetupService {
       }
     }
 
+    // All seats, cases, skills and permissions have been resolved in memory. Only now may Git change.
+    for (const id of bindings.values()) targets.add(id)
+    if (targets.size && !this.checkout) throw new WorkbenchError('CONFLICT', '无法核对绑定工程。', 409)
+    const checkouts = await actor.prepareProjects?.([...targets], assertCurrent, this.checkout!) ?? new Map<string, ModelRow>()
+    if (!actor.prepareProjects) for (const id of targets) checkouts.set(id, await this.checkout!(id))
+    assertCurrent()
+    for (const [conv, id] of bindings) conv.checkout = checkouts.get(id)
+
     // FR-03.3: Invalidate pending edit grants for affected assistants & stale @mentions for modified channels (preserve drafts!)
     if (affectedAssistantIds.size > 0 || channelMemberUpdates.size > 0) {
       for (const conv of this.directoryRepo.list(BOT_CONVERSATION_KIND)) {
@@ -1573,6 +1582,7 @@ export class BotConversationalSetupService {
       staleReasons: [],
       staleUnrecoverable: false,
       appliedIdempotencyKey: idempotencyKey,
+      appliedOverrideDigest: overrideDigest,
       appliedAt: now,
       appliedEntities,
       requireNewChatHint,

@@ -1,3 +1,4 @@
+export { inspectProjectGit, initializeProjectGit, projectIdentityMatches } from './worktree/project-initialization.js'
 export {
   OrphanGcService,
   type OrphanSweepReport,
