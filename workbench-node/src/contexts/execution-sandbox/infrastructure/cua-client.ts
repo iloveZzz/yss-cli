@@ -1,8 +1,8 @@
 import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import type {
   GuiControlPermissionStatus,
@@ -60,6 +60,8 @@ export interface CuaProbeResult {
   daemonGeneration: number
   attribution: 'host' | 'standalone' | 'mismatch' | 'unknown'
   permissionOwnerLabel: string
+  permissionOwnerBundleId?: string
+  permissionOwnerAppPath?: string
   isAdhocSigned: boolean
   adhocSignatureWarning?: string
   permissions: GuiControlPermissionStatus
@@ -107,10 +109,7 @@ export function detectStandaloneBinary(env: NodeJS.ProcessEnv = process.env): st
     '/usr/local/bin/cua-driver',
   ]
   const pathDirs = (env.PATH ?? '').split(':').filter(Boolean)
-  for (const dir of pathDirs) {
-    candidates.unshift(join(dir, 'cua-driver'))
-  }
-  for (const candidate of candidates) {
+  for (const candidate of [...pathDirs.map(dir => join(dir, 'cua-driver')), ...candidates]) {
     if (existsSync(candidate)) return candidate
   }
   return undefined
@@ -118,7 +117,12 @@ export function detectStandaloneBinary(env: NodeJS.ProcessEnv = process.env): st
 
 export function findEnclosingAppBundlePath(targetPath: string | undefined): string | undefined {
   if (!targetPath) return undefined
-  let cursor = targetPath
+  let cursor: string
+  try {
+    cursor = realpathSync(targetPath)
+  } catch {
+    return undefined
+  }
   for (let i = 0; i < 8; i += 1) {
     if (cursor.endsWith('.app') && existsSync(cursor)) return cursor
     const parent = dirname(cursor)
@@ -128,20 +132,34 @@ export function findEnclosingAppBundlePath(targetPath: string | undefined): stri
   return undefined
 }
 
-export function detectStandaloneAppBundle(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const explicit = [
-    '/Applications/CuaDriver.app',
-    join(homedir(), 'Applications', 'CuaDriver.app'),
-  ]
-  for (const candidate of explicit) {
-    if (existsSync(candidate)) return candidate
+// Resolve the app from the responsible executable, including CLI symlinks. A
+// different copy in /Applications must never become the drag or reset target.
+async function macPermissionOwner(executable: string | undefined, bundleId: string) {
+  const appPath = findEnclosingAppBundlePath(executable)
+  if (!appPath) return
+  try {
+    const { stdout } = await execFileAsync('/usr/bin/plutil', [
+      '-convert', 'json', '-o', '-', join(appPath, 'Contents', 'Info.plist'),
+    ], { timeout: 2000 })
+    const info = JSON.parse(stdout) as Record<string, unknown>
+    if (info.CFBundleIdentifier !== bundleId) return
+    const fileName = basename(appPath, '.app')
+    const displayName = [info.CFBundleDisplayName, info.CFBundleName].find(
+      (name): name is string => typeof name === 'string' && !!name.trim(),
+    )
+    return {
+      permissionOwnerBundleId: bundleId,
+      permissionOwnerAppPath: appPath,
+      permissionOwnerLabel: bundleId === 'com.trycua.driver' ? fileName : displayName ?? fileName,
+    }
+  } catch {
+    return undefined
   }
-  return findEnclosingAppBundlePath(detectStandaloneBinary(env))
 }
 
 export function detectStandaloneSocket(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const override = env.YSS_CUA_STANDALONE_SOCKET?.trim()
-  if (override && existsSync(override)) return override
+  if (override) return override
   const defaultCandidates = [
     join(homedir(), 'Library', 'Caches', 'cua-driver', 'cua-driver.sock'),
     join(homedir(), 'Library', 'Application Support', 'CuaDriver', 'cua-driver.sock'),
@@ -288,6 +306,7 @@ class PersistentCuaMcpStdioClient {
       this.stdoutBuf = ''
       child.stdout.setEncoding('utf8')
       child.stdout.on('data', (chunk: string) => {
+        if (this.child !== child) return
         this.stdoutBuf += chunk
         const lines = this.stdoutBuf.split('\n')
         this.stdoutBuf = lines.pop() ?? ''
@@ -318,15 +337,17 @@ class PersistentCuaMcpStdioClient {
         }
       })
       child.on('exit', (code, signal) => {
+        if (this.child !== child) return
         this.initialized = false
         this.initPromise = null
-        if (this.child === child) this.child = null
+        this.child = null
         this.failAllPending(`cua-driver mcp 代理进程已退出（code=${code ?? 'null'}, signal=${signal ?? 'none'}）`)
       })
       child.on('error', (err) => {
+        if (this.child !== child) return
         this.initialized = false
         this.initPromise = null
-        if (this.child === child) this.child = null
+        this.child = null
         this.failAllPending(`cua-driver mcp 启动失败：${err.message}`)
       })
 
@@ -440,20 +461,16 @@ function normalizeMcpResult(raw: Record<string, unknown>): CuaToolCallResult {
   }
 }
 
-function parseHealthReportChecks(data: Record<string, unknown>): {
+interface DriverHealth {
   version?: string
-  bundleAttribution?: string
   parentBundleId?: string
-  accessibility?: 'granted' | 'denied' | 'unknown'
-  screenRecording?: 'granted' | 'denied' | 'unknown'
-} {
-  const out: {
-    version?: string
-    bundleAttribution?: string
-    parentBundleId?: string
-    accessibility?: 'granted' | 'denied' | 'unknown'
-    screenRecording?: 'granted' | 'denied' | 'unknown'
-  } = {}
+  parentPid?: number
+  identityFailed?: boolean
+  executablePath?: string
+}
+
+function parseHealthReportChecks(data: Record<string, unknown>): DriverHealth {
+  const out: DriverHealth = {}
 
   if (typeof data.driver_version === 'string') {
     out.version = extractSemver(data.driver_version) ?? data.driver_version
@@ -472,22 +489,12 @@ function parseHealthReportChecks(data: Record<string, unknown>): {
       if (name === 'binary_version' && typeof cData.version === 'string' && !out.version) {
         out.version = extractSemver(cData.version) ?? cData.version
       } else if (name === 'bundle_identity') {
-        if (typeof cData.attribution === 'string') {
-          out.bundleAttribution = cData.attribution
-        } else if (status === 'pass' && typeof cData.identity_source === 'string') {
-          const src = cData.identity_source.toLowerCase()
-          if (src === 'parent_application' || src === 'host' || src === 'embedded') {
-            out.bundleAttribution = 'host'
-          }
-        }
+        if (typeof cData.executable_path === 'string') out.executablePath = cData.executable_path
+        out.identityFailed = status === 'fail'
+        if (typeof cData.parent_process_id === 'number') out.parentPid = cData.parent_process_id
         if (typeof cData.parent_bundle_id === 'string') out.parentBundleId = cData.parent_bundle_id
         else if (typeof cData.responsible_bundle_id === 'string') out.parentBundleId = cData.responsible_bundle_id
         else if (typeof cData.bundle_identifier === 'string') out.parentBundleId = cData.bundle_identifier
-        else if (typeof cData.configured_bundle_identifier === 'string') out.parentBundleId = cData.configured_bundle_identifier
-      } else if (name === 'tcc_accessibility') {
-        out.accessibility = status === 'pass' ? 'granted' : status === 'fail' ? 'denied' : 'unknown'
-      } else if (name === 'tcc_screen_recording') {
-        out.screenRecording = status === 'pass' ? 'granted' : status === 'fail' ? 'denied' : 'unknown'
       }
     }
   }
@@ -496,9 +503,6 @@ function parseHealthReportChecks(data: Record<string, unknown>): {
   const bundleObj = (data.bundle_identity && typeof data.bundle_identity === 'object'
     ? data.bundle_identity
     : data) as Record<string, unknown>
-  if (!out.bundleAttribution && typeof bundleObj.attribution === 'string') {
-    out.bundleAttribution = bundleObj.attribution
-  }
   if (!out.parentBundleId && typeof bundleObj.parent_bundle_id === 'string') {
     out.parentBundleId = bundleObj.parent_bundle_id
   }
@@ -525,10 +529,13 @@ export class CuaDriverClient {
   }
 
   updateEmbeddedDescriptor(next: Partial<EmbeddedCuaHostDescriptor>): void {
-    this.embeddedDescriptor = {
-      ...this.embeddedDescriptor,
-      ...next,
-    }
+    const previous = this.embeddedDescriptor
+    const updated = { ...previous, ...next }
+    this.embeddedDescriptor = updated
+    // Reading status must not tear down a live MCP session on each poll.
+    if (previous.generation === updated.generation && previous.hostPid === updated.hostPid &&
+        previous.available === updated.available && previous.socketPath === updated.socketPath &&
+        previous.binaryPath === updated.binaryPath && previous.expectedBundleId === updated.expectedBundleId) return
     this.mcpClients.get('embedded')?.close()
     this.mcpClients.delete('embedded')
   }
@@ -610,182 +617,85 @@ export class CuaDriverClient {
     const issues: CuaProbeResult['issues'] = []
     let mode: GuiHostingMode = preferredMode
 
-    if (mode === 'embedded' && !this.embeddedDescriptor.isDesktopHost) {
+    const host = this.embeddedDescriptor
+    if (mode === 'embedded' && (!host.isDesktopHost || !host.available)) {
       issues.push({
-        code: 'EMBEDDED_DESKTOP_ONLY',
+        code: host.isDesktopHost ? 'EMBEDDED_UNAVAILABLE' : 'EMBEDDED_DESKTOP_ONLY',
         severity: 'warning',
-        message: '桌面嵌入模式仅在 Electron 桌面端可用，已自动回退检测本机独立模式。',
+        message: host.isDesktopHost
+          ? '当前工作台未包含嵌入式驱动，已按本机独立模式检测。原有模式偏好已保留。'
+          : '嵌入模式仅限桌面端，已按本机独立模式检测。',
       })
       mode = 'standalone'
     }
 
+    const daemonGeneration = this.getActiveGeneration(mode)
     const directSocket = this.shouldUseDirectJsonRpcSocket(mode)
+    const explicitSocket = mode === 'standalone' && this.env.YSS_CUA_STANDALONE_SOCKET?.trim()
     const socketPath = this.resolveSocketForMode(mode)
     const binaryPath = this.resolveBinaryForMode(mode)
-
     let version: string | undefined
     let daemonRunning = false
-    let attribution: CuaProbeResult['attribution'] = mode === 'embedded' ? 'unknown' : 'standalone'
-    let permissions: GuiControlPermissionStatus = {
-      accessibility: 'unknown',
-      screenRecording: 'unknown',
-      automation: 'unknown',
-    }
+    let attribution: CuaProbeResult['attribution'] = 'unknown'
     let driverKernelEnforcesManifest = false
+    let health: DriverHealth = {}
+    let permissionData: Record<string, unknown> = {}
+    let probeError = ''
 
-    if (directSocket) {
+    if (!directSocket && binaryPath) {
       try {
-        const health = await this.callToolOnSocket(directSocket, 'health_report', {
-          include: ['bundle_identity', 'tcc_accessibility', 'tcc_screen_recording', 'binary_version'],
-        })
-        daemonRunning = true
-        const data = health.structured ?? {}
-        const parsed = parseHealthReportChecks(data)
-        version = parsed.version
-        if (typeof data.kernel_enforces_manifest === 'boolean') {
-          driverKernelEnforcesManifest = data.kernel_enforces_manifest
-        }
-
-        if (mode === 'embedded') {
-          const attr = String(parsed.bundleAttribution ?? '').toLowerCase()
-          const parentBundle = parsed.parentBundleId
-          const expected = this.embeddedDescriptor.expectedBundleId
-          if (attr === 'host' && (!expected || !parentBundle || parentBundle === expected)) {
-            attribution = 'host'
-          } else {
-            attribution = 'mismatch'
-            issues.push({
-              code: 'EMBEDDED_ATTRIBUTION_MISMATCH',
-              severity: 'error',
-              message: `嵌入式 cua-driver 父进程归属核验失败（attribution=${attr || 'unknown'}${parentBundle ? `, parent=${parentBundle}` : ''}），严禁由中间子进程拉起。`,
-              remediation: '请重启 YSS Workbench 桌面端并确认由 Electron 主进程直生拉起嵌入式守护进程。',
-            })
-          }
-        } else {
-          attribution = 'standalone'
-        }
-
-        const permRes = await this.callToolOnSocket(directSocket, 'check_permissions', {
-          prompt: false,
-        })
-        const permData = permRes.structured ?? {}
-        permissions = {
-          accessibility: normalizePermissionValue(permData.accessibility ?? parsed.accessibility),
-          screenRecording: normalizePermissionValue(permData.screen_recording ?? permData.screenRecording ?? parsed.screenRecording),
-          automation: normalizePermissionValue(permData.automation),
-        }
-      } catch (err) {
-        issues.push({
-          code: 'DAEMON_UNREACHABLE',
-          severity: 'error',
-          message: `无法连接 cua-driver 守护进程：${err instanceof Error ? err.message : String(err)}`,
-          remediation:
-            mode === 'embedded'
-              ? '请尝试热重启嵌入式守护进程或切回本机独立模式。'
-              : '请确认本机 cua-driver 守护进程正在运行。',
-        })
-      }
-    } else if (binaryPath) {
-      // Real cua-driver binary probing (100% read-only, zero TCC prompts!)
-      try {
-        const { stdout, stderr } = await execFileAsync(binaryPath, ['--version'], { timeout: 5000 })
+        const { stdout, stderr } = await execFileAsync(binaryPath, ['--version'], { timeout: 5000, env: this.env })
         version = extractSemver(`${stdout}\n${stderr}`)
       } catch {
-        // ignore version failure
+        // A responding daemon can also supply its version.
       }
 
-      if (mode === 'standalone' && this.platform === 'darwin') {
+      if (mode === 'standalone' && !explicitSocket && this.platform === 'darwin') {
         try {
-          const { stdout } = await execFileAsync(binaryPath, ['permissions', 'status', '--json'], { timeout: 10_000 })
-          const parsed = JSON.parse(stdout) as Record<string, unknown>
-          daemonRunning = Boolean(parsed.daemon_running)
-          permissions = {
-            accessibility: normalizePermissionValue(parsed.accessibility),
-            screenRecording: normalizePermissionValue(parsed.screen_recording),
-            automation: normalizePermissionValue(parsed.automation),
-          }
-          attribution = 'standalone'
+          // The driver checks its own TCC identity, even on a cold start.
+          const { stdout } = await execFileAsync(binaryPath, ['permissions', 'status', '--json'], { timeout: 10_000, env: this.env })
+          permissionData = JSON.parse(stdout)
+          daemonRunning = permissionData.daemon_running === true
         } catch {
-          // fall through to daemon socket / status check
+          permissionData = {}
+          probeError = '未能读取独立驱动的权限状态。'
         }
       }
+    }
 
-      // If daemon socket is live (standalone or embedded), also run real MCP `health_report`
-      if (daemonRunning || (socketPath && existsSync(socketPath))) {
-        try {
-          const health = await this.callTool(mode, 'health_report', {
-            include: ['bundle_identity', 'tcc_accessibility', 'tcc_screen_recording', 'binary_version'],
-          }, { timeoutMs: 10_000 })
-          if (health.ok && health.structured) {
-            daemonRunning = true
-            const parsed = parseHealthReportChecks(health.structured)
-            if (parsed.version) version = parsed.version
-            if (parsed.accessibility && permissions.accessibility === 'unknown') {
-              permissions.accessibility = parsed.accessibility
-            }
-            if (parsed.screenRecording && permissions.screenRecording === 'unknown') {
-              permissions.screenRecording = parsed.screenRecording
-            }
-            if (mode === 'embedded') {
-              let attr = String(parsed.bundleAttribution ?? '').toLowerCase()
-              let parentBundle = parsed.parentBundleId
-
-              // Cross-check read-only check_permissions for exact source.attribution & TCC booleans
-              try {
-                const permRes = await this.callTool(mode, 'check_permissions', {}, { timeoutMs: 8000 })
-                if (permRes.ok && permRes.structured) {
-                  const pData = permRes.structured
-                  const pSource = (pData.source && typeof pData.source === 'object'
-                    ? pData.source
-                    : {}) as Record<string, unknown>
-                  if (!attr && typeof pSource.attribution === 'string') {
-                    attr = pSource.attribution.toLowerCase()
-                  }
-                  if (!parentBundle && typeof pSource.responsible_bundle_id === 'string') {
-                    parentBundle = pSource.responsible_bundle_id
-                  }
-                  const axVal = normalizePermissionValue(pData.accessibility)
-                  const srVal = normalizePermissionValue(pData.screen_recording ?? pData.screenRecording)
-                  const autoVal = normalizePermissionValue(pData.automation)
-                  if (axVal !== 'unknown') permissions.accessibility = axVal
-                  if (srVal !== 'unknown') permissions.screenRecording = srVal
-                  if (autoVal !== 'unknown') permissions.automation = autoVal
-                }
-              } catch {
-                // fall back to health_report values already parsed above
-              }
-
-              const expected = this.embeddedDescriptor.expectedBundleId
-              if ((attr === 'host' || attr === 'embedded') && (!expected || !parentBundle || parentBundle === expected)) {
-                attribution = 'host'
-              } else {
-                attribution = 'mismatch'
-                issues.push({
-                  code: 'EMBEDDED_ATTRIBUTION_MISMATCH',
-                  severity: 'error',
-                  message: `嵌入式 cua-driver 父进程归属核验失败（attribution=${attr || 'unknown'}${parentBundle ? `, parent=${parentBundle}` : ''}），严禁由中间子进程拉起。`,
-                  remediation: '请重启 YSS Workbench 桌面端并确认由 Electron 主进程直生拉起嵌入式守护进程。',
-                })
-              }
-            }
-          }
-        } catch (err) {
-          if (!daemonRunning) {
-            issues.push({
-              code: 'DAEMON_NOT_RUNNING',
-              severity: 'error',
-              message: `已检测到 cua-driver v${version ?? '未知'}，但守护进程尚未启动：${err instanceof Error ? err.message : String(err)}`,
-              remediation: '请在终端运行 `cua-driver permissions grant` 完成 macOS 辅助功能与屏幕录制授权并启动守护进程，然后点击「重新诊断」。',
-            })
-          }
-        }
+    if (directSocket || (binaryPath && (daemonRunning || (socketPath && existsSync(socketPath))))) {
+      // The CLI can see the default app while the workbench's actual endpoint
+      // is unavailable or has changed. Only trust the live endpoint here.
+      daemonRunning = false
+      permissionData = {}
+      const report = await this.callTool(mode, 'health_report', {
+        include: ['bundle_identity', 'binary_version'],
+      }, { timeoutMs: 5000, expectedGeneration: daemonGeneration })
+      if (report.ok && report.structured) {
+        daemonRunning = true
+        health = parseHealthReportChecks(report.structured)
+        version = health.version ?? version
+        driverKernelEnforcesManifest = report.structured.kernel_enforces_manifest === true
       } else {
-        issues.push({
-          code: 'DAEMON_NOT_RUNNING',
-          severity: 'error',
-          message: `已检测到本机 cua-driver${version ? ` v${version}` : ''}，但 CuaDriver 守护进程尚未运行。`,
-          remediation: '请在终端运行 `cua-driver permissions grant` 完成授权并启动守护进程后点击「重新诊断」。',
+        probeError = '驱动诊断连接暂时不可用。'
+        // A local binary version cannot establish the connected daemon's version.
+        if (this.platform === 'darwin') version = undefined
+      }
+
+      if (this.platform === 'darwin' || directSocket || mode === 'embedded') {
+        const result = await this.callTool(mode, 'check_permissions', { prompt: false }, {
+          timeoutMs: 5000, expectedGeneration: daemonGeneration,
         })
+        if (result.ok && result.structured) {
+          permissionData = result.structured
+          daemonRunning = true
+        } else if (this.platform === 'darwin' && daemonRunning) {
+          issues.push({
+            code: 'PERMISSION_CHECK_FAILED',
+            severity: 'error',
+            message: '驱动未返回当前应用的权限状态，请等待重新连接后再检查。',
+          })
+        }
       }
     }
 
@@ -794,37 +704,95 @@ export class CuaDriverClient {
       issues.push({
         code: 'DRIVER_NOT_INSTALLED',
         severity: 'error',
-        message: '本机未检测到兼容的 cua-driver（常规纯代码/文本 Bot 对话不受影响）。',
-        remediation: `请先按本机指引安装 cua-driver >= ${MIN_CUA_DRIVER_VERSION} 后点击「重新诊断」。`,
+        message: '未找到可用的桌面控制驱动。',
+        remediation: `安装 cua-driver v${MIN_CUA_DRIVER_VERSION} 或更高版本后重新检查。`,
+      })
+    } else if (!daemonRunning) {
+      issues.push({
+        code: 'DAEMON_NOT_RUNNING',
+        severity: 'error',
+        message: probeError || '桌面控制驱动尚未运行。',
+        remediation: mode === 'embedded'
+          ? '请在工作台中重启嵌入式服务，再重新检查。'
+          : '如果刚开启录屏权限，请等待 CuaDriver 重新打开后再检查。',
       })
     }
 
     const versionCompatible = Boolean(version && compareSemver(version, MIN_CUA_DRIVER_VERSION) >= 0)
-    if (installed && !versionCompatible) {
+    if (installed && !versionCompatible && (version || daemonRunning || !probeError)) {
       issues.push({
         code: 'DRIVER_VERSION_INCOMPATIBLE',
         severity: 'error',
-        message: `当前 cua-driver 版本（${version ?? '未知'}）低于最低兼容要求 ${MIN_CUA_DRIVER_VERSION}。`,
-        remediation: `请升级本机 cua-driver 至 ${MIN_CUA_DRIVER_VERSION} 或更高版本。`,
+        message: version ? `当前 cua-driver v${version} 低于最低兼容版本 v${MIN_CUA_DRIVER_VERSION}。` : '无法核实驱动版本。',
+        remediation: `请确认已安装 cua-driver v${MIN_CUA_DRIVER_VERSION} 或更高版本。`,
       })
     }
 
-    const permissionOwnerLabel = mode === 'embedded' ? 'YSS Workbench' : 'CuaDriver'
-    if (installed && this.platform === 'darwin') {
-      if (permissions.accessibility === 'denied' || (daemonRunning && permissions.accessibility !== 'granted')) {
+    const source = (permissionData.source ?? {}) as Record<string, unknown>
+    const responsibleId = source.responsible_bundle_id ?? source.bundle_id
+    const expectedId = mode === 'embedded' ? host.expectedBundleId : 'com.trycua.driver'
+    const attr = String(source.attribution ?? '').toLowerCase()
+    if (mode === 'embedded') {
+      const matchesParent = !!host.hostPid && source.parent_pid === host.hostPid &&
+        (health.parentPid == null || health.parentPid === host.hostPid) &&
+        (source.responsible_pid == null || source.responsible_pid === host.hostPid)
+      const matchesId = expectedId && source.responsible_bundle_id === expectedId &&
+        (!health.parentBundleId || health.parentBundleId === expectedId)
+      if (attr === 'host' && !health.identityFailed && matchesParent && matchesId) {
+        attribution = 'host'
+      } else if (daemonRunning) {
+        attribution = 'mismatch'
         issues.push({
-          code: 'TCC_ACCESSIBILITY_MISSING',
+          code: 'EMBEDDED_ATTRIBUTION_MISMATCH',
           severity: 'error',
-          message: `缺少 macOS「辅助功能」权限（归属应用：${permissionOwnerLabel}）。`,
-          remediation: `请在「系统设置 → 隐私与安全性 → 辅助功能」中勾选 ${permissionOwnerLabel}${mode === 'embedded' ? '，完成后点击「热重启嵌入式守护进程」' : '（或运行 cua-driver permissions grant），完成后点击「重新诊断」'}。`,
+          message: '嵌入式驱动的权限归属与当前工作台不匹配。',
+          remediation: '请从工作台重启嵌入式服务，或手动切回本机独立模式。',
         })
       }
-      if (permissions.screenRecording === 'denied' || (daemonRunning && permissions.screenRecording !== 'granted')) {
+    } else if (this.platform !== 'darwin') {
+      attribution = 'standalone'
+    } else if (responsibleId && permissionData.source) {
+      attribution = !health.identityFailed && attr !== 'host' && source.embedded !== true &&
+        responsibleId === expectedId && (!health.parentBundleId || health.parentBundleId === expectedId)
+        ? 'standalone' : 'mismatch'
+    }
+
+    const responsibleExecutable = source.responsible_executable ??
+      (mode === 'standalone' ? source.executable ?? health.executablePath : undefined) ?? binaryPath
+    const owner = this.platform === 'darwin' && expectedId && typeof responsibleExecutable === 'string' &&
+      (attribution === 'host' || attribution === 'standalone')
+      ? await macPermissionOwner(responsibleExecutable, expectedId)
+      : undefined
+    const permissionOwnerLabel = owner?.permissionOwnerLabel ?? (this.platform === 'darwin' ? '未核实' : '')
+    const permissions: GuiControlPermissionStatus = {
+      accessibility: normalizePermissionValue(permissionData.accessibility),
+      screenRecording: normalizePermissionValue(permissionData.screen_recording ?? permissionData.screenRecording),
+      automation: normalizePermissionValue(permissionData.automation),
+    }
+    if (this.platform === 'darwin' && !owner) {
+      if (attribution !== 'mismatch') attribution = 'unknown'
+      permissions.accessibility = permissions.screenRecording = permissions.automation = 'unknown'
+      if (installed && daemonRunning && !issues.some(i =>
+        i.code === 'EMBEDDED_ATTRIBUTION_MISMATCH' || i.code === 'PERMISSION_CHECK_FAILED')) {
         issues.push({
-          code: 'TCC_SCREEN_RECORDING_MISSING',
+          code: 'PERMISSION_OWNER_UNVERIFIED',
           severity: 'error',
-          message: `缺少 macOS「屏幕录制」权限（归属应用：${permissionOwnerLabel}）。`,
-          remediation: `请在「系统设置 → 隐私与安全性 → 屏幕录制」中勾选 ${permissionOwnerLabel}${mode === 'embedded' ? '，完成后点击「热重启嵌入式守护进程」' : '（或运行 cua-driver permissions grant），完成后点击「重新诊断」'}。`,
+          message: '无法核实驱动实际使用的 macOS 应用，请重新检查。',
+          remediation: mode === 'standalone' ? '请确认 CuaDriver.app 安装完整，并从同一个应用启动驱动。' : '请核对工作台应用包与嵌入式服务。',
+        })
+      }
+    } else if (owner) {
+      for (const [key, label, code] of [
+        ['accessibility', '辅助功能', 'TCC_ACCESSIBILITY_MISSING'],
+        ['screenRecording', '屏幕录制', 'TCC_SCREEN_RECORDING_MISSING'],
+      ] as const) {
+        if (permissions[key] === 'granted') continue
+        const unknown = permissions[key] === 'unknown'
+        issues.push({
+          code: unknown ? code.replace('_MISSING', '_UNKNOWN') : code,
+          severity: 'error',
+          message: unknown ? `暂时无法核实「${permissionOwnerLabel}」的${label}权限。` : `「${permissionOwnerLabel}」尚未获得${label}权限。`,
+          remediation: unknown ? '请等待应用重新打开后再检查。' : `请在系统设置的「${label}」列表中开启「${permissionOwnerLabel}」。`,
         })
       }
     }
@@ -858,9 +826,11 @@ export class CuaDriverClient {
       version,
       versionCompatible,
       daemonRunning,
-      daemonGeneration: this.getActiveGeneration(mode),
+      daemonGeneration,
       attribution,
       permissionOwnerLabel,
+      permissionOwnerBundleId: owner?.permissionOwnerBundleId,
+      permissionOwnerAppPath: owner?.permissionOwnerAppPath,
       isAdhocSigned: mode === 'embedded' ? this.embeddedDescriptor.isAdhocSigned : false,
       adhocSignatureWarning,
       permissions,
@@ -1125,7 +1095,7 @@ export class CuaDriverClient {
     }
   }
 
-  launchStandalonePermissionGuide(): { ok: boolean; alreadyRunning: boolean; error?: string } {
+  launchStandalonePermissionGuide(appPath: string): { ok: boolean; alreadyRunning: boolean; error?: string } {
     if (this.platform !== 'darwin') {
       return { ok: false, alreadyRunning: false, error: 'CuaDriver 权限引导仅适用于 macOS。' }
     }
@@ -1133,8 +1103,8 @@ export class CuaDriverClient {
       return { ok: true, alreadyRunning: true }
     }
     const binaryPath = detectStandaloneBinary(this.env)
-    if (!binaryPath) {
-      return { ok: false, alreadyRunning: false, error: '未在本机检测到 cua-driver，请先安装 CuaDriver.app。' }
+    if (!binaryPath || findEnclosingAppBundlePath(binaryPath) !== appPath || this.env.YSS_CUA_STANDALONE_SOCKET?.trim()) {
+      return { ok: false, alreadyRunning: false, error: '驱动自带引导无法确认当前应用，请使用工作台的「去授权」。' }
     }
     try {
       const child = spawn(binaryPath, ['permissions', 'grant'], {

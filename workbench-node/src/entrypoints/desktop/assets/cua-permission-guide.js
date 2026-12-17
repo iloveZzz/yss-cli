@@ -1,186 +1,120 @@
 /* global yssCuaGuide */
 (() => {
   const el = id => document.getElementById(id)
+  let current
+  let confirmation
 
-  const stepPill = el('step-pill')
-  const modePill = el('mode-pill')
-  const closeBtn = el('close-btn')
-  const tabScreen = el('tab-screen')
-  const tabAx = el('tab-ax')
-  const dotScreen = el('dot-screen')
-  const dotAx = el('dot-ax')
-  const guideActive = el('guide-active')
-  const guideDone = el('guide-done')
-  const stepHeading = el('step-heading')
-  const stepSubtitle = el('step-subtitle')
-  const dragCard = el('drag-card')
-  const appName = el('app-name')
-  const appFilename = el('app-filename')
-  const dragHintText = el('drag-hint-text')
-  const dragUnavailable = el('drag-unavailable')
-  const liveDot = el('live-dot')
-  const liveText = el('live-text')
-  const refreshBtn = el('refresh-btn')
-  const noticeBox = el('notice-box')
-  const errorBox = el('error-box')
-  const relaunchBox = el('relaunch-box')
-  const relaunchBtn = el('relaunch-btn')
-  const openSettingsBtn = el('open-settings-btn')
-  const revealFinderBtn = el('reveal-finder-btn')
-  const bundleIdCode = el('bundle-id-code')
-  const resetStep1 = el('reset-step-1')
-  const resetStep2 = el('reset-step-2')
-  const resetArmBtn = el('reset-arm-btn')
-  const resetConfirmBtn = el('reset-confirm-btn')
-  const resetCancelBtn = el('reset-cancel-btn')
-  const doneDesc = el('done-desc')
-  const doneCloseBtn = el('done-close-btn')
+  function step(id, number, granted, active) {
+    const item = el(id)
+    item.classList.toggle('complete', granted)
+    if (active) item.setAttribute('aria-current', 'step')
+    else item.removeAttribute('aria-current')
+    item.firstElementChild.textContent = granted ? '✓' : number
+  }
 
-  let currentState = null
+  function cancelReset() {
+    confirmation = undefined
+    el('arm').hidden = false
+    el('confirm').hidden = true
+  }
 
   function render(state) {
-    currentState = state
-    if (!state) return
-
-    modePill.textContent =
-      state.mode === 'embedded' ? `嵌入模式 · ${state.ownerLabel}` : `独立模式 · ${state.ownerLabel}`
-
-    tabScreen.className = 'step-tab' + (state.screenRecordingGranted ? ' granted' : state.activeStep === 'screen_recording' ? ' active' : '')
-    tabAx.className = 'step-tab' + (state.accessibilityGranted ? ' granted' : state.activeStep === 'accessibility' ? ' active' : '')
-    dotScreen.textContent = state.screenRecordingGranted ? '✓' : '1'
-    dotAx.textContent = state.accessibilityGranted ? '✓' : '2'
-
-    if (state.allGranted || state.activeStep === 'done') {
-      stepPill.textContent = '已完成'
-      guideActive.classList.add('hidden')
-      guideDone.classList.remove('hidden')
-      doneDesc.textContent = `「屏幕录制」与「辅助功能」均已授予给 ${state.ownerLabel}，现在可以正常使用 Computer Use。`
+    const screen = state.activeStep === 'screen_recording'
+    const done = state.activeStep === 'done' && !state.blocked
+    const embedded = state.mode === 'embedded'
+    const changed = current?.activeStep !== state.activeStep || current?.appPath !== state.appPath ||
+      current?.blocked !== state.blocked || current?.canReset !== state.canReset
+    current = state
+    el('mode').textContent = state.mode === 'unavailable' ? '桌面控制权限' :
+      embedded ? '桌面控制 · 嵌入模式' : '桌面控制 · 独立模式'
+    step('screen', '1', state.permissions?.screenRecording === 'granted', screen && !state.blocked)
+    step('ax', '2', state.permissions?.accessibility === 'granted', !screen && !done && !state.blocked)
+    el('done').hidden = !done
+    el('waiting').hidden = !state.blocked
+    el('active').hidden = done || state.blocked
+    if (changed) {
+      cancelReset()
+      el('help').open = false
+      el('active').classList.remove('enter')
+      requestAnimationFrame(() => el('active').classList.add('enter'))
+    }
+    if (state.blocked) {
+      el('waiting').classList.toggle('failed', !!state.error)
+      el('waiting-title').textContent = state.restarting ? '正在重启嵌入式服务' :
+        state.error ? '暂时无法确认权限' : '正在核实授权应用'
+      el('waiting-text').textContent = state.error || '正在获取应用与权限状态…'
+      el('retry').hidden = !state.error
+      el('retry').disabled = state.checking
+      return
+    }
+    if (done) {
+      el('result').textContent = state.ready ? `「${state.ownerLabel}」已就绪，可以使用桌面控制。` :
+        `「${state.ownerLabel}」已获授权。正在等待驱动就绪。${state.error || ''}`
       return
     }
 
-    guideActive.classList.remove('hidden')
-    guideDone.classList.add('hidden')
+    const label = screen ? '屏幕录制' : '辅助功能'
+    const owner = state.ownerLabel
+    el('heading').textContent = `开启${label}`
+    el('instruction').textContent = `在系统设置中开启「${owner}」。` +
+      (state.canNativeDrag ? '若未列出，请将下方应用拖入列表。' : '若未列出，请从访达拖入应用。')
+    el('name').textContent = owner
+    el('filename').textContent = state.appFileName
+    el('card').title = state.appPath
+    el('card').draggable = state.canNativeDrag
+    el('gesture').hidden = !state.canNativeDrag
+    el('icon').hidden = !state.icon
+    if (state.icon && el('icon').src !== state.icon) el('icon').src = state.icon
+    el('restart-hint').textContent = screen ?
+      `若系统提示重启「${owner}」，请选择「退出并重新打开」。` :
+      `允许「${owner}」代你点击和输入。`
+    el('status').textContent = `等待${label}授权 · 自动检查`
+    el('refresh').disabled = state.checking
+    el('finder').disabled = el('settings').disabled = state.checking
+    el('reset').disabled = state.checking || !state.canReset
+    el('error').hidden = !state.error
+    el('error').textContent = state.error || ''
+    el('relaunch').hidden = !screen || !state.canRelaunch
+    el('arm').disabled = !state.canReset
+    el('path').textContent = `${state.appPath} · ${state.bundleId}`
+  }
 
-    const isScreen = state.activeStep === 'screen_recording'
-    const permName = isScreen ? '屏幕录制' : '辅助功能'
-    const permGranted = isScreen ? state.screenRecordingGranted : state.accessibilityGranted
-    stepPill.textContent = `第 ${state.stepIndex}/${state.totalSteps} 步`
-    stepHeading.textContent = `拖入应用以授予「${permName}」`
-    stepSubtitle.textContent = isScreen
-      ? `让 YSSBot 看到应用窗口。按住下方「${state.ownerLabel}」卡片，直接拖进系统设置「屏幕录制」列表并开启开关。`
-      : `让 YSSBot 点击和输入。按住下方「${state.ownerLabel}」卡片，直接拖进系统设置「辅助功能」列表并开启开关。`
-
-    appName.textContent = state.ownerLabel
-    appFilename.textContent = state.appFileName
-    dragHintText.textContent = `← 按住拖入系统设置「${permName}」列表松手`
-    bundleIdCode.textContent = state.bundleId
-
-    if (state.canNativeDrag) {
-      dragCard.classList.remove('disabled')
-      dragCard.setAttribute('draggable', 'true')
-      dragUnavailable.classList.add('hidden')
-    } else {
-      dragCard.classList.add('disabled')
-      dragCard.setAttribute('draggable', 'false')
-      dragUnavailable.textContent = state.dragUnavailableReason || '暂无法直接拖出，请使用下方「在访达中显示」。'
-      dragUnavailable.classList.remove('hidden')
-    }
-
-    if (permGranted) {
-      liveDot.classList.add('granted')
-      liveText.textContent = `「${permName}」已授权`
-    } else {
-      liveDot.classList.remove('granted')
-      liveText.textContent = state.checking ? '正在检测授权状态…' : `等待「${permName}」授权（每 1.5 秒自动静默复检）`
-    }
-
-    if (state.notice) {
-      noticeBox.textContent = state.notice
-      noticeBox.classList.remove('hidden')
-    } else {
-      noticeBox.classList.add('hidden')
-    }
-
-    if (state.error) {
-      errorBox.textContent = state.error
-      errorBox.classList.remove('hidden')
-    } else {
-      errorBox.classList.add('hidden')
-    }
-
-    // Show one-click relaunch button on Screen Recording step in embedded mode
-    if (isScreen && state.mode === 'embedded' && !state.screenRecordingGranted) {
-      relaunchBox.classList.remove('hidden')
-    } else {
-      relaunchBox.classList.add('hidden')
+  async function action(name, payload = {}) {
+    try {
+      await yssCuaGuide.action({ action: name, ...payload })
+    } catch (error) {
+      el('error').textContent = error.message
+      el('error').hidden = false
     }
   }
 
-  dragCard.addEventListener('dragstart', event => {
+  el('card').addEventListener('dragstart', event => {
     event.preventDefault()
-    if (currentState && currentState.canNativeDrag) {
-      yssCuaGuide.startDrag()
-    }
+    if (current?.canNativeDrag) yssCuaGuide.startDrag()
   })
-
-  tabScreen.addEventListener('click', () => {
-    void yssCuaGuide.action({ action: 'select_step', permission: 'screen_recording' })
+  for (const [id, cmd] of Object.entries({
+    close: 'dismiss', finish: 'dismiss', refresh: 'refresh', retry: 'refresh',
+    settings: 'open_settings', finder: 'reveal_in_finder', relaunch: 'relaunch',
+  })) {
+    el(id).addEventListener('click', () => void action(cmd))
+  }
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') void action('dismiss')
   })
-
-  tabAx.addEventListener('click', () => {
-    void yssCuaGuide.action({ action: 'select_step', permission: 'accessibility' })
+  el('arm').addEventListener('click', () => {
+    confirmation = { permission: current.activeStep, bundleId: current.bundleId }
+    el('confirm-text').textContent = `确认清理「${current.ownerLabel}」的${current.activeStep === 'screen_recording' ? '屏幕录制' : '辅助功能'}权限？`
+    el('arm').hidden = true
+    el('confirm').hidden = false
   })
-
-  openSettingsBtn.addEventListener('click', () => {
-    const perm = currentState && currentState.activeStep === 'accessibility' ? 'accessibility' : 'screen_recording'
-    void yssCuaGuide.action({ action: 'open_settings', permission: perm })
+  el('cancel').addEventListener('click', cancelReset)
+  el('reset').addEventListener('click', async () => {
+    if (!confirmation) return
+    el('reset').disabled = true
+    await action('reset_tcc', confirmation)
+    el('reset').disabled = false
+    cancelReset()
   })
-
-  revealFinderBtn.addEventListener('click', () => {
-    void yssCuaGuide.action({ action: 'reveal_in_finder' })
-  })
-
-  refreshBtn.addEventListener('click', () => {
-    void yssCuaGuide.action({ action: 'refresh' })
-  })
-
-  relaunchBtn.addEventListener('click', () => {
-    relaunchBtn.disabled = true
-    relaunchBtn.textContent = '正在重启工作台…'
-    void yssCuaGuide.action({ action: 'relaunch' })
-  })
-
-  resetArmBtn.addEventListener('click', () => {
-    resetStep1.classList.add('hidden')
-    resetStep2.classList.remove('hidden')
-  })
-
-  resetCancelBtn.addEventListener('click', () => {
-    resetStep2.classList.add('hidden')
-    resetStep1.classList.remove('hidden')
-  })
-
-  resetConfirmBtn.addEventListener('click', async () => {
-    resetConfirmBtn.disabled = true
-    resetConfirmBtn.textContent = '正在清理…'
-    try {
-      await yssCuaGuide.action({ action: 'reset_tcc', permission: 'all' })
-    } finally {
-      resetConfirmBtn.disabled = false
-      resetConfirmBtn.textContent = '确认清理并重开设置'
-      resetStep2.classList.add('hidden')
-      resetStep1.classList.remove('hidden')
-    }
-  })
-
-  closeBtn.addEventListener('click', () => {
-    void yssCuaGuide.action({ action: 'dismiss' })
-  })
-
-  doneCloseBtn.addEventListener('click', () => {
-    void yssCuaGuide.action({ action: 'dismiss' })
-  })
-
   yssCuaGuide.onUpdate(render)
-  void yssCuaGuide.getState().then(render)
+  void yssCuaGuide.getState().then(state => { if (!current) render(state) })
 })()

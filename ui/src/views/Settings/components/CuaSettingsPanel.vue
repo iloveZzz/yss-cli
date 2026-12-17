@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
-import { CheckCircle2, ExternalLink, Monitor, MousePointer2, RefreshCw, Sparkles } from '@lucide/vue'
+import { CheckCircle2, ExternalLink, Monitor, MousePointer2, Sparkles } from '@lucide/vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import {
+  canGuideCuaPermissions,
   clearCuaIsolatedProfile,
   controlDesktopEmbeddedCua,
   getCuaRuntimeStatus,
@@ -42,7 +43,6 @@ const busy = shallowRef(false)
 const grantingPermission = shallowRef<GuiPermissionKind | 'guide' | null>(null)
 const awaitingRecheck = shallowRef(false)
 const browserGuideOpen = shallowRef(false)
-const browserGuideStep = shallowRef<GuiPermissionKind>('screen_recording')
 const error = shallowRef('')
 const notice = shallowRef('')
 const handoffTimeoutDraft = shallowRef<number | string>(10)
@@ -110,6 +110,14 @@ const screenRecordingGranted = computed(() => status.value?.permissions.screenRe
 const accessibilityGranted = computed(() => status.value?.permissions.accessibility === 'granted')
 const allPermissionsGranted = computed(() => screenRecordingGranted.value && accessibilityGranted.value)
 
+const canGuide = computed(() => canManage.value && canGuideCuaPermissions(status.value))
+const fallbackMode = computed(() => status.value?.preferredMode === 'embedded' && !status.value.embeddedAvailable)
+const modeLabel = computed(() => status.value?.activeMode === 'standalone' ? '本机独立模式'
+  : status.value?.activeMode === 'embedded' ? '桌面嵌入模式' : '驱动不可用')
+const diagnostics = computed(() => status.value?.issues.filter(issue =>
+  !issue.code.startsWith('TCC_') && !['EMBEDDED_ADHOC_SIGNATURE', 'EMBEDDED_UNAVAILABLE', 'EMBEDDED_DESKTOP_ONLY'].includes(issue.code),
+) ?? [])
+
 const permissionRows = computed(() => [
   {
     key: 'screen_recording' as const,
@@ -129,41 +137,41 @@ const permissionRows = computed(() => [
   },
 ])
 
-async function load(refresh = false, opts: { silentNoticeOnReady?: boolean } = {}) {
+async function load(refresh = false) {
   if (refresh && (dshReadOnlyView.value || stalled.value)) return
   abortCtrl?.abort()
-  abortCtrl = new AbortController()
+  const request = new AbortController()
+  abortCtrl = request
   loading.value = true
   error.value = ''
   try {
-    const next = await getCuaRuntimeStatus(refresh, abortCtrl.signal)
+    const next = await getCuaRuntimeStatus(refresh, request.signal)
+    if (request.signal.aborted) return
     status.value = next
     const serverTimeout = next.handoffTimeoutMinutes ?? 10
     if (lastLoadedHandoffTimeout.value === null || String(handoffTimeoutDraft.value).trim() === String(lastLoadedHandoffTimeout.value)) {
       handoffTimeoutDraft.value = serverTimeout
     }
     lastLoadedHandoffTimeout.value = serverTimeout
-    if (
-      awaitingRecheck.value &&
-      next.permissions.accessibility === 'granted' &&
-      next.permissions.screenRecording === 'granted'
-    ) {
+    if (awaitingRecheck.value && allPermissionsGranted.value) {
       awaitingRecheck.value = false
-      if (!opts.silentNoticeOnReady) {
-        notice.value = `系统权限已全部就绪（屏幕录制与辅助功能均已授予给 ${next.permissionOwnerLabel}）。`
-      }
+      notice.value = ''
     }
   } catch (cause) {
-    if (!abortCtrl.signal.aborted) error.value = errorMessage(cause)
+    if (!request.signal.aborted) {
+      status.value = null
+      notice.value = ''
+      error.value = errorMessage(cause)
+    }
   } finally {
-    loading.value = false
+    if (request === abortCtrl) loading.value = false
   }
 }
 
 function handleWindowReturn() {
   if (!props.active || document.visibilityState === 'hidden') return
   if (dshReadOnlyView.value || stalled.value || loading.value) return
-  if (!awaitingRecheck.value && allPermissionsGranted.value) return
+  if (browserGuideOpen.value || busy.value || grantingPermission.value) return
   const now = Date.now()
   if (now - lastAutoCheckAt < 1200) return
   lastAutoCheckAt = now
@@ -174,14 +182,14 @@ onMounted(() => {
   window.addEventListener('focus', handleWindowReturn)
   document.addEventListener('visibilitychange', handleWindowReturn)
   unsubscribeDesktopStatus = onDesktopCuaStatusChanged(() => {
-    if (!dshReadOnlyView.value && !stalled.value) {
-      void load(true)
+    if (props.active && !dshReadOnlyView.value && !stalled.value && !busy.value && !browserGuideOpen.value) {
+      void load(false)
     }
   })
 })
 
 watch(() => props.active, (active) => {
-  if (active && !status.value) void load(false)
+  if (active) void load(!dshReadOnlyView.value && !stalled.value)
 }, { immediate: true })
 
 onBeforeUnmount(() => {
@@ -193,34 +201,25 @@ onBeforeUnmount(() => {
 })
 
 async function grantPermission(permission: GuiPermissionKind, launchGuide = false, openOnlySettings = false) {
-  if (!canManage.value || busy.value || grantingPermission.value || !status.value) return
+  if (!canGuide.value || busy.value || grantingPermission.value || loading.value) return
+  const expectedAppPath = status.value?.permissionOwnerAppPath
+  if (!expectedAppPath) return
   grantingPermission.value = launchGuide ? 'guide' : permission
   error.value = ''
   notice.value = ''
   try {
-    const owner = status.value.permissionOwnerLabel || (status.value.activeMode === 'embedded' ? 'YSS Workbench' : 'CuaDriver')
-    const permLabel = permission === 'screen_recording' ? '屏幕录制' : '辅助功能'
-
-    // Clicking "授予" (not already-granted "系统设置" shortcut and not CLI standalone guide):
-    // 1) In Electron desktop: open always-on-top drag-to-grant floating helper window + System Settings.
-    // 2) In pure browser: open in-page drag guide modal with Finder reveal fallback + System Settings.
-    if (!launchGuide && !openOnlySettings && isMac.value) {
+    if (!launchGuide && !openOnlySettings) {
+      awaitingRecheck.value = true
       if (hasDesktopCuaPermissionGuide()) {
-        const res = await openDesktopCuaPermissionGuide(permission)
-        if (res?.ok) {
-          awaitingRecheck.value = true
-          notice.value = `已打开置顶拖拽引导浮窗与 macOS「${permLabel}」设置页，请将「${owner}」拖入系统设置列表。`
-          return
-        }
+        const res = await openDesktopCuaPermissionGuide(permission, expectedAppPath)
+        if (!res?.ok) throw new Error(res?.error || '无法打开权限引导。')
       } else {
-        browserGuideStep.value = permission
         browserGuideOpen.value = true
-        awaitingRecheck.value = true
-        return
       }
+      return
     }
 
-    const res = await requestCuaPermissionGrant(permission, launchGuide)
+    const res = await requestCuaPermissionGrant(permission, { launchGuide, openOnlySettings, expectedAppPath })
     status.value = res.status
     if (res.actionTaken === 'opened_system_settings' || res.actionTaken === 'launched_driver_guide') {
       awaitingRecheck.value = true
@@ -234,7 +233,7 @@ async function grantPermission(permission: GuiPermissionKind, launchGuide = fals
 }
 
 async function launchStandaloneGuide() {
-  const target: GuiPermissionKind = !accessibilityGranted.value ? 'accessibility' : 'screen_recording'
+  const target: GuiPermissionKind = screenRecordingGranted.value ? 'accessibility' : 'screen_recording'
   await grantPermission(target, true)
 }
 
@@ -266,17 +265,18 @@ async function saveHandoffTimeout() {
 }
 
 async function changeMode(next: GuiHostingMode) {
-  if (!canManage.value || busy.value || !status.value || !status.value.canSwitchMode) return
+  if (!canManage.value || busy.value || loading.value || !status.value?.canSwitchMode) return
   if (next === status.value.preferredMode) return
   busy.value = true
   error.value = ''
   notice.value = ''
   try {
     if (next === 'embedded') {
-      await controlDesktopEmbeddedCua('ensure_started')
+      const bridge = await controlDesktopEmbeddedCua('ensure_started')
+      if (!bridge?.ok) throw new Error(bridge?.error || '请从桌面端启用嵌入模式。')
     }
     status.value = await setCuaHostingMode(next)
-    notice.value = next === 'embedded' ? '已切换为桌面嵌入模式并完成自检。' : '已切换为本机独立模式并完成自检。'
+    awaitingRecheck.value = false
   } catch (cause) {
     error.value = errorMessage(cause)
   } finally {
@@ -290,9 +290,12 @@ async function restartEmbedded() {
   error.value = ''
   notice.value = ''
   try {
-    await controlDesktopEmbeddedCua('restart')
+    const bridge = await controlDesktopEmbeddedCua('restart')
+    if (!bridge?.ok) throw new Error(bridge?.error || '请从桌面端重启嵌入式服务。')
     status.value = await restartEmbeddedCuaDaemon()
-    notice.value = `已完成嵌入式守护进程热重启（代次 ${status.value.daemonGeneration}）。`
+    notice.value = status.value.daemonRunning
+      ? `嵌入式服务已重新连接（代次 ${status.value.daemonGeneration}）。`
+      : '嵌入式服务尚未连接，请稍后重新检查。'
   } catch (cause) {
     error.value = errorMessage(cause)
   } finally {
@@ -321,7 +324,7 @@ async function clearProfile(profileKey: string) {
 function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined): string {
   if (val === 'granted') return '已授权'
   if (val === 'denied') return '未授权'
-  return '待核验'
+  return '待核实'
 }
 </script>
 
@@ -346,7 +349,7 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
             @click="load(true)"
           >
             <LoadingIndicator :active="loading" />
-            {{ loading ? '诊断中…' : '重新诊断' }}
+            {{ loading ? '检查中…' : '重新检查' }}
           </Button>
         </div>
       </div>
@@ -355,160 +358,93 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
       <Alert v-if="notice" class="notice my-3" role="status">{{ notice }}</Alert>
 
       <template v-if="status">
-        <Alert v-if="status.adhocSignatureWarning" class="notice my-3" role="status">
-          {{ status.adhocSignatureWarning }}
-        </Alert>
-        <Alert v-if="status.modeLockReason" class="notice my-3" role="status">
-          {{ status.modeLockReason }}
-        </Alert>
+        <Alert v-if="status.modeLockReason" class="notice my-3" role="status">{{ status.modeLockReason }}</Alert>
 
-        <!-- Visual System Permissions Card (macOS Computer Use style) -->
         <section class="my-4 space-y-2.5" aria-labelledby="cua-system-permissions-heading">
-          <div class="flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <h3 id="cua-system-permissions-heading" class="text-sm font-semibold m-0">系统权限</h3>
-              <p class="muted text-xs m-0 mt-0.5">
-                <template v-if="isMac">
-                  权限由 macOS 管理。请在系统设置中为
-                  <strong class="text-foreground">{{ status.permissionOwnerLabel }}</strong>
-                  开启以下权限。
-                </template>
-                <template v-else>
-                  当前运行在 {{ status.platform }}，系统级 TCC 授权面板仅在 macOS 需要。
-                </template>
-              </p>
-            </div>
-            <Badge
-              v-if="status.permissions.automation && status.permissions.automation !== 'unknown'"
-              variant="outline"
-              class="text-xs"
-            >
-              自动化：{{ permissionBadgeLabel(status.permissions.automation) }}
-            </Badge>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 id="cua-system-permissions-heading" class="text-sm font-semibold m-0">
+              {{ isMac ? '系统权限' : '桌面控制驱动' }}
+            </h3>
+            <span class="text-xs text-muted-foreground">
+              {{ modeLabel }}<template v-if="status.version"> · v{{ status.version }}</template>
+              <template v-if="status.activeMode === 'embedded'"> · 代次 #{{ status.daemonGeneration }}</template>
+            </span>
           </div>
 
-          <div class="rounded-xl border border-border bg-card divide-y divide-border overflow-hidden">
-            <div
-              v-for="row in permissionRows"
-              :key="row.key"
-              class="flex items-center justify-between gap-4 px-4 py-3.5"
-            >
-              <div class="flex items-center gap-3.5 min-w-0">
-                <div
-                  class="flex size-9 shrink-0 items-center justify-center rounded-lg"
-                  :class="row.granted ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400' : 'bg-primary/10 text-primary'"
-                >
-                  <component :is="row.icon" class="size-4.5" />
+          <div v-if="fallbackMode || status.adhocSignatureWarning" class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs">
+            <span v-if="fallbackMode">当前版本没有随包驱动，已按本机独立模式检测。原有偏好已保留。</span>
+            <span v-else>此工作台使用临时签名，重新安装后旧授权可能失效。独立模式可复用 CuaDriver 的授权。</span>
+            <Button v-if="canManage" size="sm" variant="outline" :disabled="busy || loading || !status.canSwitchMode" @click="changeMode('standalone')">
+              {{ fallbackMode ? '始终使用独立模式' : '切换到独立模式' }}
+            </Button>
+          </div>
+
+          <div v-if="isMac" class="rounded-xl border border-border bg-card divide-y divide-border overflow-hidden">
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-muted/30 px-4 py-2.5 text-xs">
+              <div class="min-w-0">
+                <template v-if="status.permissionOwnerBundleId">
+                  授权应用 <strong class="text-foreground">{{ status.permissionOwnerLabel }}</strong>
+                  <span class="ml-2 text-muted-foreground">{{ status.permissionOwnerBundleId }}</span>
+                  <p v-if="status.permissionOwnerAppPath" class="mt-0.5 mb-0 break-all text-muted-foreground select-text">{{ status.permissionOwnerAppPath }}</p>
+                </template>
+                <span v-else>尚未核实授权应用，请先检查驱动。</span>
+              </div>
+              <Badge v-if="status.permissions.automation && status.permissions.automation !== 'unknown'" variant="outline">
+                自动化 · {{ permissionBadgeLabel(status.permissions.automation) }}
+              </Badge>
+            </div>
+            <div v-for="row in permissionRows" :key="row.key" class="flex items-center justify-between gap-3 px-4 py-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="flex size-8 shrink-0 items-center justify-center rounded-lg"
+                  :class="row.granted ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400' : 'bg-primary/10 text-primary'">
+                  <component :is="row.icon" class="size-4" />
                 </div>
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="text-sm font-medium text-foreground">{{ row.title }}</span>
-                    <Badge
-                      v-if="!canManage || !isMac"
-                      variant="outline"
-                      class="text-[11px]"
-                      :class="{ 'warning-text': !row.granted }"
-                    >
-                      {{ permissionBadgeLabel(row.state) }}
-                    </Badge>
-                  </div>
+                <div>
+                  <span class="text-sm font-medium">{{ row.title }}</span>
                   <p class="text-xs text-muted-foreground m-0 mt-0.5">{{ row.description }}</p>
                 </div>
               </div>
-
-              <div v-if="isMac" class="flex items-center gap-2 shrink-0">
-                <template v-if="row.granted">
-                  <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">
-                    <CheckCircle2 class="size-3.5" />
-                    已授予
-                  </span>
-                  <Button
-                    v-if="canManage"
-                    variant="ghost"
-                    size="sm"
-                    class="h-8 px-2 text-xs text-muted-foreground"
-                    :disabled="busy || Boolean(grantingPermission)"
-                    @click="grantPermission(row.key, false, true)"
-                  >
-                    <ExternalLink class="size-3.5 mr-1" />
-                    系统设置
-                  </Button>
-                </template>
-                <template v-else>
-                  <Button
-                    v-if="canManage"
-                    variant="default"
-                    size="sm"
-                    class="min-w-16"
-                    :disabled="busy || Boolean(grantingPermission)"
-                    @click="grantPermission(row.key)"
-                  >
-                    <LoadingIndicator :active="grantingPermission === row.key" />
-                    {{ grantingPermission === row.key ? '打开中…' : '授予' }}
-                  </Button>
-                  <Badge v-else variant="outline" class="warning-text">
-                    {{ permissionBadgeLabel(row.state) }}
-                  </Badge>
-                </template>
+              <div class="flex items-center gap-2 shrink-0 text-xs" aria-live="polite">
+                <span v-if="row.granted" class="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 class="size-3.5" />已授权
+                </span>
+                <span v-else class="text-muted-foreground">{{ permissionBadgeLabel(row.state) }}</span>
+                <Button v-if="canGuide && row.granted" variant="ghost" size="sm" class="text-xs text-muted-foreground"
+                  :disabled="loading || busy || Boolean(grantingPermission)" @click="grantPermission(row.key, false, true)">
+                  <ExternalLink class="size-3.5" />系统设置
+                </Button>
+                <Button v-else-if="canGuide && row.state === 'denied' && (row.key === 'screen_recording' || screenRecordingGranted)"
+                  size="sm" :disabled="loading || busy || Boolean(grantingPermission)" @click="grantPermission(row.key)">
+                  <LoadingIndicator :active="grantingPermission === row.key" />
+                  {{ grantingPermission === row.key ? '打开中…' : '去授权' }}
+                </Button>
+                <span v-else-if="canGuide && row.key === 'accessibility' && status.permissions.screenRecording === 'denied'" class="text-muted-foreground">先开启屏幕录制</span>
               </div>
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <div class="flex flex-wrap items-center gap-2 min-w-0">
-              <Button
-                v-if="isMac && canManage && status.installed && status.activeMode !== 'embedded' && !allPermissionsGranted"
-                variant="outline"
-                size="sm"
-                :disabled="busy || Boolean(grantingPermission)"
-                @click="launchStandaloneGuide"
-              >
-                <Sparkles class="size-3.5 mr-1.5" />
-                {{ grantingPermission === 'guide' ? '正在拉起引导…' : '启动 CuaDriver 一键授权引导' }}
+          <div v-if="isMac" class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span v-if="!status.permissionOwnerBundleId || permissionRows.some(row => row.state === 'unknown')">
+              暂时无法确认权限。若应用正在重新打开，请稍后检查。
+            </span>
+            <span v-else-if="allPermissionsGranted">
+              {{ status.ready ? '两项权限已生效，无需重复授权。' : '两项权限已开启，请检查驱动运行状态。' }}
+            </span>
+            <span v-else>
+              系统开关已开启？请按系统提示重新打开「{{ status.permissionOwnerLabel }}」，返回后会自动检查。
+            </span>
+            <div class="flex items-center gap-2">
+              <Button v-if="canGuide && status.activeMode === 'standalone' && status.permissions.screenRecording !== 'unknown' && permissionRows.some(row => row.state === 'denied')"
+                variant="ghost" size="sm" title="使用驱动的独立引导，最后会通过测试截图验证权限" :disabled="loading || busy || Boolean(grantingPermission)" @click="launchStandaloneGuide">
+                <Sparkles class="size-3.5" />使用驱动自带引导
               </Button>
-              <span v-if="awaitingRecheck && !allPermissionsGranted" class="text-xs text-muted-foreground">
-                在系统设置开启「{{ status.permissionOwnerLabel }}」后，切回工作台将自动重新检查。
-              </span>
-              <span
-                v-else-if="isMac && !allPermissionsGranted && !status.installed"
-                class="text-xs text-muted-foreground"
-              >
-                尚未检测到本地 CuaDriver，请先安装驱动后再完成权限授予。
-              </span>
+              <time :datetime="status.checkedAt" class="tabular-nums">上次检查 {{ new Date(status.checkedAt).toLocaleTimeString() }}</time>
             </div>
-
-            <Button
-              variant="outline"
-              size="sm"
-              class="shrink-0"
-              :disabled="loading || busy || dshReadOnlyView || stalled"
-              @click="load(true)"
-            >
-              <RefreshCw class="size-3.5 mr-1.5" :class="{ 'animate-spin': loading }" />
-              {{ loading ? '检查中…' : '重新检查' }}
-            </Button>
           </div>
         </section>
 
-        <div class="rounded-md border border-border p-3 space-y-1.5 my-4 text-sm">
-          <div class="text-xs text-muted-foreground">当前承载模式与驱动版本</div>
-          <div class="font-medium">
-            {{ status.activeMode === 'embedded' ? '桌面嵌入模式' : status.activeMode === 'standalone' ? '本机独立模式' : '未检测到兼容驱动' }}
-            <span v-if="status.version" class="text-muted-foreground font-normal"> · v{{ status.version }}</span>
-          </div>
-          <div class="text-xs text-muted-foreground">
-            权限归属主体：<strong>{{ status.permissionOwnerLabel }}</strong> · 最低兼容版本：v{{ status.minRequiredVersion }}
-            <template v-if="status.daemonGeneration"> · 代次 #{{ status.daemonGeneration }}</template>
-          </div>
-        </div>
-
-        <div v-if="status.issues.length" class="space-y-2 my-3">
-          <Alert
-            v-for="issue in status.issues"
-            :key="issue.code"
-            :variant="issue.severity === 'error' ? 'destructive' : 'default'"
-            class="text-xs"
-          >
+        <div v-if="diagnostics.length" class="space-y-2 my-3">
+          <Alert v-for="issue in diagnostics" :key="issue.code" :variant="issue.severity === 'error' ? 'destructive' : 'default'" class="text-xs">
             <p class="font-medium">{{ issue.message }}</p>
             <p v-if="issue.remediation" class="mt-1 opacity-90">{{ issue.remediation }}</p>
           </Alert>
@@ -524,15 +460,15 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
               v-if="status.isDesktopHost && status.embeddedAvailable && status.preferredMode === 'embedded'"
               variant="outline"
               size="sm"
-              :disabled="!canManage || busy || !status.canSwitchMode"
+              :disabled="!canManage || busy || loading || !status.canSwitchMode"
               @click="restartEmbedded"
             >
               热重启嵌入式守护进程
             </Button>
           </div>
           <RadioGroup
-            :model-value="status.preferredMode"
-            :disabled="!canManage || busy || !status.canSwitchMode"
+            :model-value="fallbackMode ? 'standalone' : status.preferredMode"
+            :disabled="!canManage || busy || loading || !status.canSwitchMode"
             class="grid gap-2 sm:grid-cols-2"
             @update:model-value="changeMode($event as GuiHostingMode)"
           >
@@ -553,7 +489,7 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
               <span class="space-y-0.5">
                 <span class="block text-sm font-medium">桌面嵌入模式</span>
                 <span class="block text-xs text-muted-foreground">
-                  {{ status.isDesktopHost && status.embeddedAvailable ? '由 Electron 主进程直生拉起，权限归属 YSS Workbench。' : '仅 Electron 桌面端且含随包驱动时可用。' }}
+                  {{ status.isDesktopHost && status.embeddedAvailable ? '由工作台启动随包驱动，授权应用以实际检查结果为准。' : '仅 Electron 桌面端且含随包驱动时可用。' }}
                 </span>
               </span>
             </Label>
@@ -677,7 +613,6 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
 
     <CuaPermissionGuideDialog
       v-model:open="browserGuideOpen"
-      :initial-step="browserGuideStep"
       :status="status"
       @status-updated="status = $event"
     />

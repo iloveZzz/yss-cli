@@ -1,12 +1,13 @@
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { app, BrowserWindow, desktopCapturer, dialog, Menu, nativeImage, powerMonitor, screen, shell, systemPreferences, Tray, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, dialog, Menu, nativeImage, powerMonitor, screen, shell, systemPreferences, Tray, type MenuItemConstructorOptions } from 'electron'
 import { z } from 'zod'
 import { browserLink, call, connect } from './client.js'
 import { localPath, rememberedSelection, type Selection } from './entrypoints/desktop/desktop-selection.js'
 import { applyDevUiOrigin, createDevMenu, isDevToolsEnabled, resolveDevUiOrigin } from './entrypoints/desktop/dev-mode.js'
 import { CuaEmbeddedHost, inspectMacDesktopSigning, readSavedCuaPreferredMode } from './entrypoints/desktop/cua-embedded-host.js'
-import { createCuaPermissionGuide, type GuideCuaStatusSnapshot, type GuidePermissionStep } from './entrypoints/desktop/cua-permission-guide.js'
+import { createCuaPermissionGuide, type GuideCuaStatusSnapshot } from './entrypoints/desktop/cua-permission-guide.js'
 import { createMenuBarPanel, menuBarSpecDestination, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
 import { confirmExplicitDesktopQuit, handleMainWindowCloseToTray } from './entrypoints/desktop/tray-keepalive.js'
 import { detectInstalledProjectApps, openDirectoryInApp, registerProjectDirectoryPicker } from './entrypoints/desktop/project-open.js'
@@ -113,6 +114,42 @@ let connecting = false
 let quitting = false
 let quitPrompt = false
 let hiddenAtLogin = process.argv.includes('--hidden-at-login')
+
+async function controlEmbeddedCuaHost(
+  action: 'ensure_started' | 'restart' | 'stop',
+  expectedGeneration?: number,
+  stillOpen: () => boolean = () => true,
+) {
+  const selected = current
+  const host = embeddedCuaHost
+  if (!selected || !host?.available) throw new Error('当前桌面端未包含随包嵌入式 cua-driver。')
+  const before = host.getState()
+  // Check the backend lock before replacing the child, not after it has been terminated.
+  const status = await call(selected.session, '/api/runtime/cua?refresh=1', undefined, 20_000) as GuideCuaStatusSnapshot
+  if (current !== selected || connecting || quitting || !stillOpen() || before.generation !== host.getState().generation) {
+    throw new Error('工作台或嵌入式服务已切换，请重新检查。')
+  }
+  if (!status.canSwitchMode) throw new Error('当前有桌面控制任务进行中，请待任务结束后再操作。')
+  if (action === 'restart' && (status.activeMode !== 'embedded' || status.daemonGeneration !== before.generation)) {
+    throw new Error('嵌入式服务已变化，请重新检查。')
+  }
+  if (expectedGeneration !== undefined && (before.generation !== expectedGeneration ||
+      status.permissions.screenRecording !== 'granted' || status.permissions.accessibility !== 'granted')) {
+    throw new Error('权限状态或服务已变化，请重新检查。')
+  }
+  if (action === 'stop') {
+    host.stop()
+    return host.getState()
+  }
+  const state = action === 'restart' ? host.restart(selected.session.dataDir) : host.ensureStarted(selected.session.dataDir)
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const live = host.getState()
+    if (!live.running || current !== selected || live.generation !== state.generation) break
+    if (state.socketPath && existsSync(state.socketPath)) return live
+    await wait(100)
+  }
+  throw new Error('嵌入式服务尚未连接，请稍后重新检查。')
+}
 
 const boundsSchema = z.object({
   x: z.int(), y: z.int(), width: z.int().min(600), height: z.int().min(400), maximized: z.boolean(),
@@ -269,57 +306,21 @@ async function showWindow(session: SessionInfo, route?: string) {
       dialog.showErrorBox('无法打开外部浏览器', '请核对系统默认浏览器设置后重试。')
     })
   })
-  created.webContents.ipc.handle('yss:desktop-request-mac-permission', async (event, permission: unknown) => {
-    const frame = event.senderFrame
-    if (!frame || frame !== created.webContents.mainFrame || URL.parse(frame.url)?.origin !== ownOrigin()) {
-      return { ok: false, error: '非法来源请求。' }
-    }
-    if (process.platform !== 'darwin') {
-      return { ok: false, error: '仅 macOS 支持系统权限引导。' }
-    }
-    if (permission !== 'accessibility' && permission !== 'screen_recording') {
-      return { ok: false, error: '无效的权限项。' }
-    }
-    const systemSettingsUrl =
-      permission === 'accessibility'
-        ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
-        : 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
-    try {
-      let accessibilityTrusted: boolean | undefined
-      if (permission === 'accessibility') {
-        accessibilityTrusted = systemPreferences.isTrustedAccessibilityClient(true)
-      } else {
-        // Trigger a lightweight screen capture probe so macOS registers this Electron app in Screen Recording TCC list.
-        await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } }).catch(() => {})
-      }
-      await shell.openExternal(systemSettingsUrl)
-      return { ok: true, systemSettingsUrl, accessibilityTrusted }
-    } catch (err) {
-      return { ok: false, systemSettingsUrl, error: err instanceof Error ? err.message : String(err) }
-    }
-  })
   created.webContents.ipc.handle('yss:desktop-cua-embedded-control', async (event, action: unknown) => {
     const frame = event.senderFrame
     if (!frame || frame !== created.webContents.mainFrame || URL.parse(frame.url)?.origin !== ownOrigin()) {
       return { ok: false, error: '非法来源请求。' }
     }
-    const activeDataDir = current?.session.dataDir
-    if (!embeddedCuaHost || !embeddedCuaHost.available || !activeDataDir) {
-      return { ok: false, error: '当前桌面端未包含随包嵌入式 cua-driver。' }
+    if (action !== 'ensure_started' && action !== 'restart' && action !== 'stop') {
+      return { ok: false, error: '未知的嵌入式驱动控制动作。' }
     }
-    if (action === 'ensure_started') {
-      return { ok: true, state: embeddedCuaHost.ensureStarted(activeDataDir) }
+    try {
+      return { ok: true, state: await controlEmbeddedCuaHost(action) }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
-    if (action === 'restart') {
-      return { ok: true, state: embeddedCuaHost.restart(activeDataDir) }
-    }
-    if (action === 'stop') {
-      embeddedCuaHost.stop()
-      return { ok: true, state: embeddedCuaHost.getState() }
-    }
-    return { ok: false, error: '未知的嵌入式驱动控制动作。' }
   })
-  created.webContents.ipc.handle('yss:desktop-open-cua-permission-guide', async (event, permission: unknown) => {
+  const openCuaGuide = async (event: Electron.IpcMainInvokeEvent, permission: unknown, expectedAppPath?: unknown) => {
     const frame = event.senderFrame
     if (!frame || frame !== created.webContents.mainFrame || URL.parse(frame.url)?.origin !== ownOrigin()) {
       return { ok: false, error: '非法来源请求。' }
@@ -327,13 +328,21 @@ async function showWindow(session: SessionInfo, route?: string) {
     if (process.platform !== 'darwin') {
       return { ok: false, error: '拖拽授权引导仅适用于 macOS。' }
     }
-    const step: GuidePermissionStep = permission === 'accessibility' ? 'accessibility' : 'screen_recording'
-    if (!cuaGuide) {
+    if (permission !== 'accessibility' && permission !== 'screen_recording') {
+      return { ok: false, error: '无效的权限项。' }
+    }
+    if (!cuaGuide || connecting || quitting) {
       return { ok: false, error: '权限引导窗口尚未就绪。' }
     }
-    await cuaGuide.open(step)
+    if (expectedAppPath !== undefined && (typeof expectedAppPath !== 'string' || !expectedAppPath || expectedAppPath.length > 4096)) {
+      return { ok: false, error: '请重新检查授权应用。' }
+    }
+    await cuaGuide.open(permission, expectedAppPath)
     return { ok: true }
-  })
+  }
+  // Legacy renderers must not prompt for Electron when the standalone driver owns TCC.
+  created.webContents.ipc.handle('yss:desktop-request-mac-permission', openCuaGuide)
+  created.webContents.ipc.handle('yss:desktop-open-cua-permission-guide', openCuaGuide)
   const isWorkbenchFrame = (frame: Electron.WebFrameMain | null) =>
     !!frame && isAuthorizedFrame(frame) && /^\/(?:index\.html)?$/.test(new URL(frame.url).pathname)
   created.webContents.ipc.on('yss:connection-action', (event, action: unknown) => {
@@ -453,6 +462,7 @@ async function switchDirectory(selection: Selection, confirmedStart = false) {
       if (result === 'tray') window?.hide()
       if (result !== 'confirmed') return
     }
+    cuaGuide?.hide()
     next = await openService(selection, verify, resources, prepareEmbeddedHost, serviceManager?.manager)
     if (quitting) {
       next.child?.stdin?.end()
@@ -638,35 +648,29 @@ function nativeControls() {
   cuaGuide = createCuaPermissionGuide({
     assets: cuaGuideAssets,
     preload: join(app.getAppPath(), 'dist', 'entrypoints', 'desktop', 'cua-permission-guide-preload.cjs'),
-    iconPath: appIcon,
     isPackaged: app.isPackaged,
     fetchStatus: async () => {
       const selected = current
       if (!selected) throw new Error('工作台服务未连接。')
-      return (await call(selected.session, '/api/runtime/cua?refresh=1', undefined, 8000)) as GuideCuaStatusSnapshot
+      return (await call(selected.session, '/api/runtime/cua?refresh=1', undefined, 20_000)) as GuideCuaStatusSnapshot
     },
-    onEmbeddedHotRestart: async () => {
-      const activeDataDir = current?.session.dataDir
-      if (!activeDataDir || !embeddedCuaHost?.available) return
-      embeddedCuaHost.restart(activeDataDir)
-      if (current) {
-        await call(current.session, '/api/runtime/cua/restart', {}, 8000).catch(() => {})
-      }
+    onEmbeddedHotRestart: async (generation, stillOpen) => {
+      await controlEmbeddedCuaHost('restart', generation, stillOpen)
     },
-    onRevealApp: async () => {
+    onRevealApp: async expectedAppPath => {
       const selected = current
       if (!selected) return { ok: false, message: '工作台服务未连接。' }
       try {
-        return (await call(selected.session, '/api/runtime/cua/permissions/reveal-app', {}, 6000)) as { ok: boolean; message?: string }
+        return (await call(selected.session, '/api/runtime/cua/permissions/reveal-app', { expectedAppPath }, 20_000)) as { ok: boolean; message?: string }
       } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : String(err) }
       }
     },
-    onResetTcc: async permission => {
+    onResetTcc: async (permission, bundleId, expectedAppPath) => {
       const selected = current
       if (!selected) return { ok: false, message: '工作台服务未连接。' }
       try {
-        return (await call(selected.session, '/api/runtime/cua/permissions/reset', { permission, confirm: true }, 10_000)) as { ok: boolean; message?: string }
+        return (await call(selected.session, '/api/runtime/cua/permissions/reset', { permission, bundleId, expectedAppPath, confirm: true }, 30_000)) as { ok: boolean; message?: string }
       } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : String(err) }
       }

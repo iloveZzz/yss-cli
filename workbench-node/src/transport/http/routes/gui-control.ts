@@ -5,6 +5,7 @@ import {
   guiHandoffTimeoutPatchSchema,
   guiHostingModePatchSchema,
   guiPermissionGrantRequestSchema,
+  guiPermissionOwnerRequestSchema,
   guiPermissionResetRequestSchema,
 } from '../../../protocol/contracts/gui-control.js'
 import {
@@ -39,6 +40,9 @@ export function registerGuiControlRoutes(app: Express, ctx: GuiRoutesContext): v
   app.post('/api/runtime/cua/mode', ctx.localRead(async (request) => {
     if (!isLocalOrOwner(request, ctx)) {
       throw new WorkbenchError('FORBIDDEN', '切换桌面控制承载模式仅限本机桌面（owner）或本机浏览器（local）。', 403)
+    }
+    if (ctx.health.snapshot().status === 'stalled') {
+      throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止切换桌面控制模式。', 409)
     }
     const parsed = guiHostingModePatchSchema.safeParse(request.body)
     if (!parsed.success) {
@@ -79,7 +83,9 @@ export function registerGuiControlRoutes(app: Express, ctx: GuiRoutesContext): v
     if (ctx.health.snapshot().status === 'stalled') {
       throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），暂不支持执行本机定位操作。', 409)
     }
-    return await ctx.guiControl.revealPermissionOwnerInFinder()
+    const parsed = guiPermissionOwnerRequestSchema.safeParse(request.body ?? {})
+    if (!parsed.success) throw new WorkbenchError('INVALID_INPUT', '授权应用参数无效。', 400)
+    return await ctx.guiControl.revealPermissionOwnerInFinder(parsed.data.expectedAppPath)
   }))
 
   app.post('/api/runtime/cua/permissions/reset', ctx.localRead(async (request) => {
@@ -91,7 +97,7 @@ export function registerGuiControlRoutes(app: Express, ctx: GuiRoutesContext): v
     }
     const parsed = guiPermissionResetRequestSchema.safeParse(request.body)
     if (!parsed.success) {
-      throw new WorkbenchError('INVALID_INPUT', '重置权限参数无效（须明确传 confirm: true 与合法权限项）。', 400)
+      throw new WorkbenchError('INVALID_INPUT', '请确认授权应用的 Bundle ID、权限项及清理操作。', 400)
     }
     return await ctx.guiControl.resetPermissionOwnerTcc(parsed.data)
   }))

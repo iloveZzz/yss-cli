@@ -13,8 +13,6 @@ import type {
 import type { SelfIdentityContext } from '../../domain/gui-control-policy.js'
 import {
   CuaDriverClient,
-  detectStandaloneAppBundle,
-  findEnclosingAppBundlePath,
   MIN_CUA_DRIVER_VERSION,
 } from '../../infrastructure/cua-client.js'
 import {
@@ -38,9 +36,17 @@ export interface GuiPermissionManagerDeps {
   readonly getSelfIdentityContext: () => SelfIdentityContext
 }
 
+function assertPermissionOwner(status: GuiRuntimeStatusDto, expectedAppPath?: string) {
+  if (expectedAppPath && expectedAppPath !== status.permissionOwnerAppPath) {
+    throw new WorkbenchError('PERMISSION_OWNER_CHANGED', '授权应用已变化，请重新检查后再操作。', 409)
+  }
+}
+
 export class GuiPermissionManager {
   private lastProbeStatus: GuiRuntimeStatusDto | null = null
   private lastDriverKernelEnforcesManifest = false
+  private probeRevision = 0
+  private pendingRestart?: { generation: number; hostPid?: number }
 
   constructor(private readonly deps: GuiPermissionManagerDeps) {}
 
@@ -60,13 +66,6 @@ export class GuiPermissionManager {
     opts: { redactPaths?: boolean } = {},
   ): GuiRuntimeStatusDto {
     const embedded = this.deps.client.getEmbeddedDescriptor()
-    const isEmbeddedActive = probe.activeMode === 'embedded'
-    const ownerAppPath = isEmbeddedActive
-      ? findEnclosingAppBundlePath(embedded.binaryPath)
-      : detectStandaloneAppBundle(this.deps.env)
-    const ownerBundleId = isEmbeddedActive
-      ? (embedded.expectedBundleId || 'com.ysstech.yss-workbench.electron-candidate')
-      : 'com.trycua.driver'
     const activeRoundCount = this.deps.getActiveRoundCount()
     const canSwitchMode = activeRoundCount === 0
     const modeLockReason = canSwitchMode
@@ -87,8 +86,8 @@ export class GuiPermissionManager {
       daemonGeneration: probe.daemonGeneration,
       attribution: probe.attribution,
       permissionOwnerLabel: probe.permissionOwnerLabel,
-      permissionOwnerBundleId: ownerBundleId,
-      permissionOwnerAppPath: opts.redactPaths ? undefined : ownerAppPath,
+      permissionOwnerBundleId: probe.permissionOwnerBundleId,
+      permissionOwnerAppPath: opts.redactPaths ? undefined : probe.permissionOwnerAppPath,
       isAdhocSigned: probe.isAdhocSigned,
       adhocSignatureWarning: probe.adhocSignatureWarning,
       permissions: probe.permissions,
@@ -134,12 +133,15 @@ export class GuiPermissionManager {
     }
   }
 
-  async getStatus(opts: { refresh?: boolean; redactPaths?: boolean } = {}): Promise<GuiRuntimeStatusDto> {
+  async getStatus(opts: { refresh?: boolean; redactPaths?: boolean; forPermissionAction?: boolean } = {}): Promise<GuiRuntimeStatusDto> {
     this.syncEmbeddedDescriptorFromHost()
     const defaultMode = readDefaultGuiHostingMode(this.deps.env)
     const config = readCuaWorkbenchConfig(this.deps.dataDir, defaultMode)
     const activeRoundCount = this.deps.getActiveRoundCount()
-    if (!opts.refresh && this.lastProbeStatus) {
+    const host = this.deps.client.getEmbeddedDescriptor()
+    if (!opts.refresh && !opts.forPermissionAction && this.lastProbeStatus && this.lastProbeStatus.preferredMode === config.preferredMode &&
+        this.lastProbeStatus.embeddedAvailable === host.available &&
+        (this.lastProbeStatus.activeMode !== 'embedded' || this.lastProbeStatus.daemonGeneration === host.generation)) {
       const cached: GuiRuntimeStatusDto = {
         ...this.lastProbeStatus,
         preferredMode: config.preferredMode,
@@ -157,10 +159,41 @@ export class GuiPermissionManager {
       }
       return cached
     }
+    const revision = ++this.probeRevision
     const probe = await this.deps.client.probe(config.preferredMode)
-    this.lastDriverKernelEnforcesManifest = probe.driverKernelEnforcesManifest
+    if (opts.forPermissionAction && revision !== this.probeRevision) {
+      throw new WorkbenchError('PERMISSION_STATE_CHANGED', '已有更新的权限检查，本次操作已取消。请核对最新状态。', 409)
+    }
+    this.syncEmbeddedDescriptorFromHost()
+    const latest = this.deps.client.getEmbeddedDescriptor()
+    if (readCuaWorkbenchConfig(this.deps.dataDir, defaultMode).preferredMode !== config.preferredMode ||
+        (config.preferredMode === 'embedded' && (host.available !== latest.available ||
+          host.hostPid !== latest.hostPid || host.generation !== latest.generation ||
+          host.socketPath !== latest.socketPath || host.expectedBundleId !== latest.expectedBundleId ||
+          host.binaryPath !== latest.binaryPath))) {
+      throw new WorkbenchError('PERMISSION_OWNER_CHANGED', '检查期间承载模式或嵌入式服务已切换，请重新检查。', 409)
+    }
     const full = this.buildStatusDto(probe, config.preferredMode, { redactPaths: false })
-    this.lastProbeStatus = full
+    if (probe.activeMode === 'embedded' && probe.attribution === 'host') {
+      const { accessibility, screenRecording } = probe.permissions
+      if (revision === this.probeRevision && (accessibility === 'denied' || screenRecording === 'denied')) {
+        this.pendingRestart = { generation: probe.daemonGeneration, hostPid: latest.hostPid }
+      }
+      if (this.pendingRestart?.generation === probe.daemonGeneration && this.pendingRestart.hostPid === latest.hostPid &&
+          accessibility === 'granted' && screenRecording === 'granted') {
+        full.ready = false
+        full.issues = [...full.issues, {
+          code: 'EMBEDDED_RESTART_REQUIRED',
+          severity: 'error',
+          message: '两项权限已开启，请重启嵌入式服务使授权生效。',
+        }]
+      }
+    }
+    // Focus events and the floating guide can check in parallel during a restart.
+    if (revision === this.probeRevision) {
+      this.lastDriverKernelEnforcesManifest = probe.driverKernelEnforcesManifest
+      this.lastProbeStatus = full
+    }
     if (opts.redactPaths) {
       return { ...full, permissionOwnerAppPath: undefined, binaryPath: undefined, socketPath: undefined }
     }
@@ -184,6 +217,9 @@ export class GuiPermissionManager {
         '桌面嵌入模式仅在 Electron 桌面端可用；纯浏览器模式请使用本机独立模式。',
         400,
       )
+    }
+    if (preferredMode === 'embedded' && !embedded.available) {
+      throw new WorkbenchError('EMBEDDED_UNAVAILABLE', '当前桌面包未包含嵌入式驱动，请使用本机独立模式。', 400)
     }
     const defaultMode = readDefaultGuiHostingMode(this.deps.env)
     const current = readCuaWorkbenchConfig(this.deps.dataDir, defaultMode)
@@ -226,8 +262,8 @@ export class GuiPermissionManager {
   }
 
   async requestPermissionGrant(input: GuiPermissionGrantRequest): Promise<GuiPermissionGrantResultDto> {
-    const status = await this.getStatus({ refresh: true })
-    const owner = status.permissionOwnerLabel || (status.activeMode === 'embedded' ? 'YSS Workbench' : 'CuaDriver')
+    const status = await this.getStatus({ forPermissionAction: true })
+    const owner = status.permissionOwnerLabel
     const permissionLabel = input.permission === 'screen_recording' ? '屏幕录制' : '辅助功能'
 
     if (this.deps.platform !== 'darwin') {
@@ -243,29 +279,37 @@ export class GuiPermissionManager {
       }
     }
 
-    if (input.launchGuide) {
-      if (status.activeMode === 'embedded') {
-        const opened = await this.deps.client.openMacSystemSettingsPane(input.permission)
-        if (!opened.ok) {
-          throw new WorkbenchError('PERMISSION_OPEN_FAILED', `无法打开 macOS 系统设置：${opened.error ?? '未知错误'}`, 500)
-        }
-        return {
-          ok: true,
-          permission: input.permission,
-          platform: this.deps.platform,
-          activeMode: status.activeMode,
-          permissionOwnerLabel: owner,
-          actionTaken: 'opened_system_settings',
-          systemSettingsUrl: opened.url,
-          message: `已打开 macOS「${permissionLabel}」设置页，请在列表中勾选「${owner}」，切回工作台后会自动重新检查。`,
-          status,
-        }
+    assertPermissionOwner(status, input.expectedAppPath)
+    if (!status.permissionOwnerBundleId || !status.permissionOwnerAppPath || !status.versionCompatible) {
+      throw new WorkbenchError('PERMISSION_OWNER_UNVERIFIED', '未能核实可授权的应用，请先重新检查桌面控制驱动。', 409)
+    }
+    const currentState = input.permission === 'screen_recording'
+      ? status.permissions.screenRecording : status.permissions.accessibility
+    if (currentState === 'granted' && !input.openOnlySettings) {
+      return {
+        ok: true,
+        permission: input.permission,
+        platform: this.deps.platform,
+        activeMode: status.activeMode,
+        permissionOwnerLabel: owner,
+        actionTaken: 'already_granted',
+        message: `「${owner}」已获得${permissionLabel}权限，无需重复授权。`,
+        status,
       }
-      const guide = this.deps.client.launchStandalonePermissionGuide()
+    }
+    if (currentState === 'unknown' || (currentState === 'denied' && input.permission === 'accessibility' &&
+        status.permissions.screenRecording !== 'granted')) {
+      throw new WorkbenchError('PERMISSION_STATE_CHANGED', '请先确认屏幕录制状态，再继续授权。', 409)
+    }
+    if (input.launchGuide && !input.openOnlySettings) {
+      if (status.activeMode !== 'standalone') {
+        throw new WorkbenchError('PERMISSION_OWNER_CHANGED', '当前未使用本机独立模式，请重新检查。', 409)
+      }
+      const guide = this.deps.client.launchStandalonePermissionGuide(status.permissionOwnerAppPath)
       if (!guide.ok) {
         throw new WorkbenchError('PERMISSION_GUIDE_FAILED', guide.error ?? '无法启动 CuaDriver 授权引导。', 400)
       }
-      const opened = await this.deps.client.openMacSystemSettingsPane(input.permission)
+      // The native driver guide controls its own pane order.
       return {
         ok: true,
         permission: input.permission,
@@ -273,11 +317,8 @@ export class GuiPermissionManager {
         activeMode: status.activeMode,
         permissionOwnerLabel: owner,
         actionTaken: 'launched_driver_guide',
-        systemSettingsUrl: opened.ok ? opened.url : undefined,
         guideRunning: true,
-        message: guide.alreadyRunning
-          ? `CuaDriver 授权引导已在运行，已为您切至 macOS「${permissionLabel}」设置页；请在列表中为「${owner}」开启开关并按弹窗完成确认。`
-          : `已启动 CuaDriver 授权引导并打开「${permissionLabel}」设置页；请在系统设置中开启「${owner}」开关（如 macOS 弹出直接录屏确认请一并允许），切回工作台后自动更新状态。`,
+        message: `「${owner}」授权引导已启动。请按引导完成确认，切回工作台后会自动检查。`,
         status,
       }
     }
@@ -286,11 +327,6 @@ export class GuiPermissionManager {
     if (!opened.ok) {
       throw new WorkbenchError('PERMISSION_OPEN_FAILED', `无法打开 macOS 系统设置：${opened.error ?? '未知错误'}`, 500)
     }
-
-    const currentState =
-      input.permission === 'screen_recording'
-        ? status.permissions.screenRecording
-        : status.permissions.accessibility
 
     return {
       ok: true,
@@ -309,9 +345,10 @@ export class GuiPermissionManager {
     }
   }
 
-  async revealPermissionOwnerInFinder(): Promise<GuiPermissionRevealResultDto> {
-    const status = await this.getStatus({ refresh: !this.lastProbeStatus })
-    const owner = status.permissionOwnerLabel || (status.activeMode === 'embedded' ? 'YSS Workbench' : 'CuaDriver')
+  async revealPermissionOwnerInFinder(expectedAppPath?: string): Promise<GuiPermissionRevealResultDto> {
+    const status = await this.getStatus({ forPermissionAction: true })
+    assertPermissionOwner(status, expectedAppPath)
+    const owner = status.permissionOwnerLabel
     const appPath = status.permissionOwnerAppPath
     if (!appPath) {
       throw new WorkbenchError(
@@ -335,11 +372,20 @@ export class GuiPermissionManager {
   }
 
   async resetPermissionOwnerTcc(input: GuiPermissionResetRequest): Promise<GuiPermissionResetResultDto> {
-    const status = await this.getStatus({ refresh: true })
-    const owner = status.permissionOwnerLabel || (status.activeMode === 'embedded' ? 'YSS Workbench' : 'CuaDriver')
-    const bundleId =
-      status.permissionOwnerBundleId ||
-      (status.activeMode === 'embedded' ? 'com.ysstech.yss-workbench.electron-candidate' : 'com.trycua.driver')
+    const status = await this.getStatus({ forPermissionAction: true })
+    assertPermissionOwner(status, input.expectedAppPath)
+    const owner = status.permissionOwnerLabel
+    const bundleId = status.permissionOwnerBundleId
+    if (!bundleId || !status.permissionOwnerAppPath || input.bundleId !== bundleId) {
+      throw new WorkbenchError('PERMISSION_OWNER_CHANGED', '授权应用已变化或无法核实，未清理任何权限。请重新检查。', 409)
+    }
+    // The OS may have applied the grant while the confirmation was visible.
+    const { screenRecording, accessibility } = status.permissions
+    if (!input.confirm || !status.canSwitchMode || !status.versionCompatible || !status.daemonRunning ||
+        (input.permission !== 'accessibility' && screenRecording !== 'denied') ||
+        (input.permission !== 'screen_recording' && accessibility !== 'denied')) {
+      throw new WorkbenchError('PERMISSION_RESET_UNSAFE', '当前权限已生效、状态不确定或有任务进行中，未清理任何记录。请重新检查。', 409)
+    }
     const res = await this.deps.client.resetMacTccForBundle(input.permission, bundleId)
     if (!res.ok) {
       throw new WorkbenchError(

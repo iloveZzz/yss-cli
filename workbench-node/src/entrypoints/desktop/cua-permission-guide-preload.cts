@@ -10,3 +10,11 @@ contextBridge.exposeInMainWorld('yssCuaGuide', {
   startDrag: () => ipcRenderer.send('yss:cua-guide-start-drag'),
   action: (payload: Record<string, unknown>) => ipcRenderer.invoke('yss:cua-guide-action', payload),
 })
+
+window.addEventListener('DOMContentLoaded', () => {
+  const panel = document.querySelector('.shell')
+  if (!panel) return
+  new ResizeObserver(() => {
+    ipcRenderer.send('yss:cua-guide-height', panel.getBoundingClientRect().height)
+  }).observe(panel)
+})

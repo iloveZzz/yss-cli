@@ -99,8 +99,8 @@ contextBridge.exposeInMainWorld('yssDesktopNavigation', {
         socketPath?: string
       }
     }>,
-  openCuaPermissionGuide: (permission: 'accessibility' | 'screen_recording') =>
-    ipcRenderer.invoke('yss:desktop-open-cua-permission-guide', permission) as Promise<{
+  openCuaPermissionGuide: (permission: 'accessibility' | 'screen_recording', expectedAppPath?: string) =>
+    ipcRenderer.invoke('yss:desktop-open-cua-permission-guide', permission, expectedAppPath) as Promise<{
       ok: boolean
       error?: string
     }>,

@@ -214,8 +214,8 @@ export class GuiControlService {
     return await this.permissions.requestPermissionGrant(input)
   }
 
-  async revealPermissionOwnerInFinder(): Promise<GuiPermissionRevealResultDto> {
-    return await this.permissions.revealPermissionOwnerInFinder()
+  async revealPermissionOwnerInFinder(expectedAppPath?: string): Promise<GuiPermissionRevealResultDto> {
+    return await this.permissions.revealPermissionOwnerInFinder(expectedAppPath)
   }
 
   async resetPermissionOwnerTcc(input: GuiPermissionResetRequest): Promise<GuiPermissionResetResultDto> {

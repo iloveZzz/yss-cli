@@ -2,123 +2,80 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;"
-    />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>系统权限授权引导</title>
+    <title>桌面控制权限</title>
     <link rel="stylesheet" href="./cua-permission-guide.css" />
   </head>
   <body>
-    <div class="shell">
-      <header class="titlebar">
-        <div class="titlebar-left">
-          <span id="step-pill" class="pill">第 1/2 步</span>
-          <span id="mode-pill" class="pill pill-muted">加载中…</span>
-        </div>
-        <button id="close-btn" class="icon-btn" type="button" title="关闭引导" aria-label="关闭引导">✕</button>
+    <main class="shell">
+      <header>
+        <span id="mode">桌面控制权限</span>
+        <button id="close" type="button" aria-label="关闭引导">×</button>
       </header>
-
-      <main class="content">
-        <div class="stepper" role="tablist" aria-label="授权步骤">
-          <button id="tab-screen" class="step-tab" type="button">
-            <span class="step-dot" id="dot-screen">1</span>
-            <span>屏幕录制</span>
-          </button>
-          <span class="step-arrow">→</span>
-          <button id="tab-ax" class="step-tab" type="button">
-            <span class="step-dot" id="dot-ax">2</span>
-            <span>辅助功能</span>
-          </button>
+      <ol aria-label="授权进度">
+        <li id="screen"><span>1</span>屏幕录制</li>
+        <li id="ax"><span>2</span>辅助功能</li>
+      </ol>
+      <section id="waiting" role="status">
+        <div class="spinner" aria-hidden="true"></div>
+        <h1 id="waiting-title">正在核实授权应用</h1>
+        <p id="waiting-text">正在获取应用与权限状态…</p>
+        <button id="retry" type="button">重新检查</button>
+      </section>
+      <section id="active" hidden>
+        <h1 id="heading"></h1>
+        <p id="instruction"></p>
+        <div id="card" title="按住拖入系统设置" draggable="false">
+          <img id="icon" alt="" draggable="false" hidden />
+          <div class="identity">
+            <strong id="name"></strong>
+            <span id="filename"></span>
+          </div>
+          <div id="gesture" aria-hidden="true">
+            <svg viewBox="0 0 64 28" fill="none">
+              <path d="M6 14h45" stroke="currentColor" stroke-width="1.7" stroke-dasharray="2 4" />
+              <path d="M10 9l-5 5 5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              <g class="cursor">
+                <path d="M43 4l2 17 4-4 4 7 3-2-4-7 6-1Z" fill="currentColor" stroke="var(--tile)" stroke-width="1.5" stroke-linejoin="round" />
+              </g>
+            </svg>
+            按住拖入
+          </div>
         </div>
-
-        <section id="guide-active" class="card-block">
-          <h1 id="step-heading" class="heading">拖入应用以授予权限</h1>
-          <p id="step-subtitle" class="subtitle">
-            已为您打开 macOS 系统设置。请按住下方应用卡片，直接拖进系统设置列表并打开开关。
-          </p>
-
-          <div
-            id="drag-card"
-            class="drag-card"
-            draggable="true"
-            role="button"
-            tabindex="0"
-            aria-label="按住此应用卡片拖入 macOS 系统设置列表"
-          >
-            <div class="drag-card-main">
-              <img class="app-icon" src="./64x64.png" alt="App Icon" draggable="false" />
-              <div class="app-meta">
-                <div id="app-name" class="app-name">YSS Workbench</div>
-                <div id="app-filename" class="app-filename">yss-workbench.app</div>
-              </div>
-              <div class="drag-badge">
-                <span class="drag-grip">⋮⋮</span>
-                <span>按住拖入</span>
-              </div>
-            </div>
-            <div class="drag-hint-bar">
-              <span class="drag-hint-text" id="drag-hint-text">← 拖到「系统设置 → 屏幕录制」列表中松手</span>
+        <p id="restart-hint"></p>
+        <div class="live">
+          <span class="pulse" aria-hidden="true"></span>
+          <span id="status" role="status"></span>
+          <button id="refresh" type="button">立即检查</button>
+        </div>
+        <p id="error" role="alert" hidden></p>
+        <div class="actions">
+          <button id="settings" class="primary" type="button">打开系统设置</button>
+          <button id="finder" type="button">在访达中显示</button>
+        </div>
+        <details id="help">
+          <summary>已打开开关，仍未生效？</summary>
+          <p id="path"></p>
+          <p>检查是否选中了同名的其他应用。清理当前权限会撤销已有授权，需要重新开启。</p>
+          <button id="relaunch" type="button" hidden>重新启动工作台</button>
+          <button id="arm" class="danger" type="button">清理当前权限记录</button>
+          <div id="confirm" hidden>
+            <p id="confirm-text"></p>
+            <div class="actions">
+              <button id="cancel" type="button">取消</button>
+              <button id="reset" class="danger" type="button">确认清理</button>
             </div>
           </div>
-
-          <div id="drag-unavailable" class="alert alert-warn hidden"></div>
-
-          <div class="live-bar">
-            <span id="live-dot" class="live-dot"></span>
-            <span id="live-text" class="live-text">正在静默检测授权状态…</span>
-            <button id="refresh-btn" class="link-btn" type="button">立即检查</button>
-          </div>
-
-          <div id="notice-box" class="alert alert-info hidden"></div>
-          <div id="error-box" class="alert alert-error hidden"></div>
-
-          <div id="relaunch-box" class="relaunch-box hidden">
-            <p class="relaunch-hint">
-              macOS 首次开启「屏幕录制」通常需要重启应用才能生效。如已拖入并开启开关，点击下方重启（重开后自动回到本页核验）：
-            </p>
-            <button id="relaunch-btn" class="btn btn-primary full-width" type="button">
-              已开启，立即重启工作台生效
-            </button>
-          </div>
-
-          <div class="action-row">
-            <button id="open-settings-btn" class="btn btn-secondary" type="button">再次打开系统设置</button>
-            <button id="reveal-finder-btn" class="btn btn-ghost" type="button">在访达中显示</button>
-          </div>
-
-          <details id="troubleshoot" class="troubleshoot">
-            <summary>拖入后仍显示未授权？排查与清理旧记录</summary>
-            <div class="troubleshoot-body">
-              <p>
-                若此前安装过旧版开发候选，macOS 可能缓存了旧签名哈希。可先清理本应用的旧授权记录（仅影响
-                <code id="bundle-id-code">com.ysstech.yss-workbench.electron-candidate</code>），再重新拖入：
-              </p>
-              <div id="reset-step-1">
-                <button id="reset-arm-btn" class="btn btn-danger-outline full-width" type="button">
-                  清理本应用旧授权记录
-                </button>
-              </div>
-              <div id="reset-step-2" class="reset-confirm hidden">
-                <p class="reset-confirm-text">确认仅重置本应用的辅助功能与屏幕录制 TCC 记录？</p>
-                <div class="action-row">
-                  <button id="reset-confirm-btn" class="btn btn-danger" type="button">确认清理并重开设置</button>
-                  <button id="reset-cancel-btn" class="btn btn-ghost" type="button">取消</button>
-                </div>
-              </div>
-            </div>
-          </details>
-        </section>
-
-        <section id="guide-done" class="done-block hidden">
-          <div class="done-icon">✓</div>
-          <h2 class="done-title">系统权限已全部就绪</h2>
-          <p id="done-desc" class="done-desc">屏幕录制与辅助功能均已授予，马上即可正常使用 Computer Use。</p>
-          <button id="done-close-btn" class="btn btn-primary full-width" type="button">完成</button>
-        </section>
-      </main>
-    </div>
+        </details>
+      </section>
+      <section id="done" role="status" hidden>
+        <div class="success" aria-hidden="true">✓</div>
+        <h1>两项权限已开启</h1>
+        <p id="result"></p>
+        <button id="finish" type="button" class="primary">完成</button>
+      </section>
+    </main>
     <script src="./cua-permission-guide.js"></script>
   </body>
 </html>

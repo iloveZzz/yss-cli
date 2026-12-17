@@ -5,7 +5,10 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import {
+  canGuideCuaPermissions,
   controlDesktopEmbeddedCua,
+  hasDesktopCuaPermissionGuide,
+  openDesktopCuaPermissionGuide,
   getCuaRuntimeStatus,
   onDesktopCuaStatusChanged,
   requestCuaPermissionGrant,
@@ -38,6 +41,7 @@ const actionError = shallowRef('')
 const wasNotReady = shallowRef(false)
 let unsubscribeDesktopStatus: (() => void) | undefined
 let lastAutoCheckAt = 0
+let pending: AbortController | undefined
 
 const enabled = computed(() => props.guiLevel !== 'G0' && !props.embeddedBrowserBypass)
 const canManage = computed(() => !dshWorkbenchView.value && !props.stalled)
@@ -54,10 +58,14 @@ async function refreshStatus(refresh = false) {
     return
   }
   if (refresh && (dshReadOnlyView.value || props.stalled)) return
+  pending?.abort()
+  const request = new AbortController()
+  pending = request
   loading.value = true
-  actionError.value = ''
+  actionNotice.value = actionError.value = ''
   try {
-    const next = await getCuaRuntimeStatus(refresh)
+    const next = await getCuaRuntimeStatus(refresh, request.signal)
+    if (request.signal.aborted) return
     status.value = next
     if (!next.ready) {
       wasNotReady.value = true
@@ -65,16 +73,18 @@ async function refreshStatus(refresh = false) {
       actionNotice.value = `系统权限已就绪（${next.permissionOwnerLabel}），可直接继续发送。`
     }
   } catch (cause) {
+    if (request.signal.aborted) return
+    status.value = null
     actionError.value = errorMessage(cause)
   } finally {
-    loading.value = false
+    if (request === pending) loading.value = false
   }
 }
 
 function handleWindowReturn() {
   if (!enabled.value || document.visibilityState === 'hidden') return
   if (dshReadOnlyView.value || props.stalled || loading.value) return
-  if (status.value?.ready !== false) return
+  if (status.value?.ready || busy.value) return
   const now = Date.now()
   if (now - lastAutoCheckAt < 1200) return
   lastAutoCheckAt = now
@@ -86,12 +96,13 @@ onMounted(() => {
   document.addEventListener('visibilitychange', handleWindowReturn)
   unsubscribeDesktopStatus = onDesktopCuaStatusChanged(() => {
     if (enabled.value && !dshReadOnlyView.value && !props.stalled) {
-      void refreshStatus(true)
+      void refreshStatus(false)
     }
   })
 })
 
 onBeforeUnmount(() => {
+  pending?.abort()
   unsubscribeDesktopStatus?.()
   window.removeEventListener('focus', handleWindowReturn)
   document.removeEventListener('visibilitychange', handleWindowReturn)
@@ -99,10 +110,12 @@ onBeforeUnmount(() => {
 
 watch(enabled, (isEnabled) => {
   if (isEnabled) {
-    void refreshStatus(false)
+    void refreshStatus(!dshReadOnlyView.value && !props.stalled)
   } else {
+    pending?.abort()
     status.value = null
-    wasNotReady.value = false
+    loading.value = wasNotReady.value = false
+    actionNotice.value = actionError.value = ''
   }
 }, { immediate: true })
 
@@ -122,10 +135,10 @@ watch(() => props.refreshTrigger, (next, prev) => {
 
 const missingPermissions = computed<Array<{ key: GuiPermissionKind; label: string }>>(() => {
   const s = status.value
-  if (!s || s.platform !== 'darwin') return []
+  if (!s || !canGuideCuaPermissions(s) || s.permissions.screenRecording === 'unknown') return []
   const items: Array<{ key: GuiPermissionKind; label: string }> = []
-  if (s.permissions.screenRecording !== 'granted') items.push({ key: 'screen_recording', label: '屏幕录制' })
-  if (s.permissions.accessibility !== 'granted') items.push({ key: 'accessibility', label: '辅助功能' })
+  if (s.permissions.screenRecording === 'denied') items.push({ key: 'screen_recording', label: '屏幕录制' })
+  if (s.permissions.accessibility === 'denied') items.push({ key: 'accessibility', label: '辅助功能' })
   return items
 })
 
@@ -136,7 +149,7 @@ const showCard = computed(() => {
 })
 
 const modeLabel = computed(() =>
-  status.value?.activeMode === 'embedded' ? '桌面嵌入模式' : '本机独立模式',
+  status.value?.activeMode === 'embedded' ? '桌面嵌入模式' : status.value?.activeMode === 'standalone' ? '本机独立模式' : '驱动不可用',
 )
 
 const firstErrorMessage = computed(() =>
@@ -144,12 +157,19 @@ const firstErrorMessage = computed(() =>
 )
 
 async function openSettings(permission: GuiPermissionKind) {
-  if (!canManage.value || busy.value) return
+  const expectedAppPath = status.value?.permissionOwnerAppPath
+  if (!canManage.value || busy.value || loading.value || !expectedAppPath || missingPermissions.value[0]?.key !== permission) return
   busy.value = true
   actionError.value = ''
   actionNotice.value = ''
   try {
-    const res = await requestCuaPermissionGrant(permission, false)
+    if (hasDesktopCuaPermissionGuide()) {
+      const guide = await openDesktopCuaPermissionGuide(permission, expectedAppPath)
+      if (!guide?.ok) throw new Error(guide?.error || '无法打开权限引导。')
+      return
+    }
+    const res = await requestCuaPermissionGrant(permission, { expectedAppPath })
+    if (!enabled.value || status.value?.permissionOwnerAppPath !== expectedAppPath) return
     status.value = res.status
     actionNotice.value = res.message
   } catch (cause) {
@@ -187,8 +207,12 @@ async function restartEmbedded() {
 </script>
 
 <template>
+  <div v-if="enabled && !status && actionError" class="bot-notice flex items-center justify-between gap-2 text-xs" role="alert">
+    <span>暂时无法检查桌面控制权限。{{ actionError }}</span>
+    <Button v-if="canManage" size="sm" variant="outline" :disabled="loading" @click="refreshStatus(true)">重新检查</Button>
+  </div>
   <section
-    v-if="showCard && status"
+    v-else-if="showCard && status"
     class="rounded-md border border-amber-500/40 bg-amber-500/8 p-3 space-y-2 text-xs mb-1.5"
     aria-label="桌面控制与系统权限引导"
     role="status"
@@ -198,7 +222,7 @@ async function restartEmbedded() {
         <ShieldAlert :size="14" aria-hidden="true" />
         <span>{{ status.ready ? '桌面控制系统权限已就绪' : '桌面控制未就绪 · 系统权限引导' }}</span>
         <Badge variant="outline" class="text-[11px]">{{ modeLabel }}</Badge>
-        <Badge v-if="status.permissionOwnerLabel" variant="secondary" class="text-[11px]">
+        <Badge v-if="status.permissionOwnerBundleId" variant="secondary" class="text-[11px]">
           授权主体：{{ status.permissionOwnerLabel }}
         </Badge>
       </div>
@@ -223,7 +247,7 @@ async function restartEmbedded() {
     <div v-else-if="canManage" class="flex flex-wrap items-center justify-end gap-1.5">
       <template v-if="!status.ready">
         <Button
-          v-for="perm in missingPermissions"
+          v-for="perm in missingPermissions.slice(0, 1)"
           :key="perm.key"
           type="button"
           size="sm"

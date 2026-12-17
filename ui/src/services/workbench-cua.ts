@@ -244,6 +244,12 @@ export function defaultConversationGuiControl(assistant?: AssistantGuiControlCon
   }
 }
 
+export function canGuideCuaPermissions(status: GuiRuntimeStatus | null) {
+  return Boolean(status?.platform === 'darwin' && status.versionCompatible && status.permissionOwnerAppPath &&
+    status.permissionOwnerBundleId && (status.activeMode === 'standalone' ? status.attribution === 'standalone' :
+      status.activeMode === 'embedded' && status.attribution === 'host'))
+}
+
 export const getCuaRuntimeStatus = (refresh = false, signal?: AbortSignal) =>
   apiRequest<GuiRuntimeStatus>(`/api/runtime/cua${refresh ? '?refresh=1' : ''}`, { signal })
 
@@ -281,17 +287,20 @@ export interface GuiPermissionResetResult {
   status: GuiRuntimeStatus
 }
 
-export const requestCuaPermissionGrant = (permission: GuiPermissionKind, launchGuide = false) =>
+export const requestCuaPermissionGrant = (
+  permission: GuiPermissionKind,
+  options: { expectedAppPath?: string; launchGuide?: boolean; openOnlySettings?: boolean },
+) =>
   apiRequest<GuiPermissionGrantResult>('/api/runtime/cua/permissions/grant', {
-    body: launchGuide ? { permission, launchGuide: true } : { permission },
+    body: { permission, ...options },
   })
 
-export const revealCuaOwnerInFinder = () =>
-  apiRequest<GuiPermissionRevealResult>('/api/runtime/cua/permissions/reveal-app', { body: {} })
+export const revealCuaOwnerInFinder = (expectedAppPath: string) =>
+  apiRequest<GuiPermissionRevealResult>('/api/runtime/cua/permissions/reveal-app', { body: { expectedAppPath } })
 
-export const resetCuaOwnerTcc = (permission: GuiPermissionResetTarget) =>
+export const resetCuaOwnerTcc = (permission: GuiPermissionResetTarget, bundleId: string, expectedAppPath: string) =>
   apiRequest<GuiPermissionResetResult>('/api/runtime/cua/permissions/reset', {
-    body: { permission, confirm: true },
+    body: { permission, bundleId, expectedAppPath, confirm: true },
   })
 
 export async function requestDesktopEmbeddedMacPermission(
@@ -337,16 +346,17 @@ export function hasDesktopCuaPermissionGuide(): boolean {
 
 export async function openDesktopCuaPermissionGuide(
   permission: GuiPermissionKind,
+  expectedAppPath?: string,
 ): Promise<{ ok: boolean; error?: string } | null> {
   const bridge = (
     window as Window & {
       yssDesktopNavigation?: {
-        openCuaPermissionGuide?: (permission: GuiPermissionKind) => Promise<{ ok: boolean; error?: string }>
+        openCuaPermissionGuide?: (permission: GuiPermissionKind, expectedAppPath?: string) => Promise<{ ok: boolean; error?: string }>
       }
     }
   ).yssDesktopNavigation
   if (!bridge?.openCuaPermissionGuide) return null
-  return await bridge.openCuaPermissionGuide(permission)
+  return await bridge.openCuaPermissionGuide(permission, expectedAppPath)
 }
 
 export function onDesktopCuaStatusChanged(listener: () => void): () => void {

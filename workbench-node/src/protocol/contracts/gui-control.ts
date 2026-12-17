@@ -85,9 +85,15 @@ export const guiPermissionKinds = ['accessibility', 'screen_recording'] as const
 export type GuiPermissionKind = (typeof guiPermissionKinds)[number]
 export const guiPermissionKindSchema = z.enum(guiPermissionKinds)
 
+export const guiPermissionOwnerRequestSchema = wireObject({
+  expectedAppPath: z.string().min(1).max(4096).optional(),
+})
+
 export const guiPermissionGrantRequestSchema = wireObject({
+  ...guiPermissionOwnerRequestSchema.shape,
   permission: guiPermissionKindSchema,
   launchGuide: z.boolean().optional(),
+  openOnlySettings: z.boolean().optional(),
 })
 export type GuiPermissionGrantRequest = z.infer<typeof guiPermissionGrantRequestSchema>
 
@@ -108,7 +114,9 @@ export const guiPermissionResetTargets = ['accessibility', 'screen_recording', '
 export type GuiPermissionResetTarget = (typeof guiPermissionResetTargets)[number]
 
 export const guiPermissionResetRequestSchema = wireObject({
+  ...guiPermissionOwnerRequestSchema.shape,
   permission: z.enum(guiPermissionResetTargets),
+  bundleId: z.string().min(1).max(128),
   confirm: z.literal(true),
 })
 export type GuiPermissionResetRequest = z.infer<typeof guiPermissionResetRequestSchema>
