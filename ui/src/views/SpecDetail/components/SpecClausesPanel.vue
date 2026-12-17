@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingRegion from '@/components/LoadingRegion.vue'
+import { useVisibleSelection } from '@/hooks/useVisibleSelection'
 import { useFrReading } from '../hooks/useFrReading'
 import { frAcceptance, frStatuses } from '../hooks/frAcceptance'
 import SpecClauseDetail from './SpecClauseDetail.vue'
@@ -48,6 +49,7 @@ const emit = defineEmits<{
   openEvidence: [link: ClauseTargetLink, ac: ProjectedAcClause]
   openRawSource: []
   openTarget: [target: 'lifecycle' | 'delivery' | 'content' | 'overview']
+  inspect: [items: string[]]
   loaded: [data: SpecClausesResponse]
 }>()
 
@@ -301,6 +303,21 @@ function toggleAll() {
   if (!all.value && !hits.value.includes(expanded.value)) expanded.value = ''
 }
 
+const inspectIds = shallowRef<string[]>([])
+const canInspect = computed(() => props.specId && !props.includeInactive && !dshReadOnlyView.value &&
+  !data.value?.pureTeamNoDisk && viewMode.value === 'ac')
+const inspectable = (ac: ProjectedAcClause) => !ac.excluded && (activeScope.value === 'adopted' || ac.driftState === 'none')
+const visibleChecks = computed(() => filteredAcs.value.filter(inspectable).map(ac => ac.id))
+const hiddenChecks = computed(() => inspectIds.value.filter(id => !visibleChecks.value.includes(id)).length)
+const inspectionTargets = computed(() => inspectIds.value.length ? inspectIds.value : visibleChecks.value)
+const { all: checkedAll, partial: checkedSome, toggle: toggleChecks, disabled: noneVisible } =
+  useVisibleSelection(inspectIds, () => visibleChecks.value)
+watch([() => props.specId, activeScope], () => { inspectIds.value = [] })
+watch(activeAcs, rows => {
+  const available = new Set(rows.filter(inspectable).map(row => row.id))
+  inspectIds.value = inspectIds.value.filter(id => available.has(id))
+})
+
 const activeAc = computed<ProjectedAcClause | undefined>(() => {
   if (viewMode.value !== 'ac' || filteredAcs.value.length === 0) return undefined
   return filteredAcs.value.find(ac => ac.id === selectedClauseId.value) ?? filteredAcs.value[0]
@@ -399,6 +416,7 @@ function selectClause(id: string) {
 }
 
 function handleListKeydown(event: KeyboardEvent) {
+  if (event.target instanceof HTMLInputElement) return
   const ids = viewMode.value === 'fr'
     ? filteredFrs.value.map(fr => fr.id)
     : filteredAcs.value.map(ac => ac.id)
@@ -552,8 +570,8 @@ defineExpose({ refresh, data })
                 <Button type="button" variant="outline" size="sm" @click="emit('openTarget', 'lifecycle')">
                   前往生命周期开轮
                 </Button>
-                <Button v-if="!dshReadOnlyView" type="button" variant="ghost" size="sm" @click="emit('openTarget', 'delivery')">
-                  发起 Bot 实测
+                <Button v-if="!dshReadOnlyView && props.specId && !includeInactive" type="button" variant="ghost" size="sm" @click="emit('inspect', [])">
+                  验收已采用版本
                 </Button>
               </template>
               <template v-else-if="data.authoritySource === 'team' || data.authoritySource === 'teamCancelled'">
@@ -649,6 +667,17 @@ defineExpose({ refresh, data })
                 AC 验收 <strong class="tabular-nums">{{ activeAcTotal }}</strong>
               </span>
 
+              <div v-if="canInspect" class="inspection-actions">
+                <label>
+                  <input type="checkbox" :checked="checkedAll" :indeterminate="checkedSome" :disabled="noneVisible" @change="toggleChecks" />
+                  {{ filteredAcs.length < activeAcs.length ? '全选筛选结果' : '全选' }}
+                </label>
+                <Button type="button" size="sm" :disabled="!inspectionTargets.length" @click="emit('inspect', inspectionTargets)">
+                  发起 Bot 验收 · {{ inspectionTargets.length }} 项
+                </Button>
+                <span v-if="hiddenChecks" role="status" class="muted">含筛选外 {{ hiddenChecks }} 项</span>
+                <Button v-if="inspectIds.length" type="button" size="sm" variant="ghost" @click="inspectIds = []">清空选择</Button>
+              </div>
               <Button v-if="viewMode === 'ac' && returnRule" type="button" variant="outline" size="xs" @click="router.back()">
                 ← 返回 {{ returnRule }}
               </Button>
@@ -960,7 +989,12 @@ defineExpose({ refresh, data })
                   v-for="ac in filteredAcs"
                   :key="ac.id"
                   class="clause-list-entry"
+                  :class="{ 'inspectable-row': canInspect }"
                 >
+                  <label v-if="canInspect" class="inspection-check" :title="inspectable(ac) ? '选择验收 ' + ac.id : '当前条款已排除或与采用版本不一致'">
+                    <input v-model="inspectIds" type="checkbox" :value="ac.id"
+                      :disabled="!inspectable(ac)" :aria-label="'选择验收 ' + ac.id" />
+                  </label>
                   <button
                     :id="`clause-item-${ac.id}`"
                     type="button"
@@ -1612,5 +1646,25 @@ defineExpose({ refresh, data })
   .stat-more-chevron {
     transition: transform var(--workbench-motion-fast) var(--workbench-motion-ease);
   }
+}
+.inspection-actions, .inspection-actions label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 12px;
+}
+.inspection-actions label { gap: 6px; min-height: 28px; white-space: nowrap; }
+.inspectable-row { display: grid; grid-template-columns: 32px minmax(0, 1fr); }
+.inspectable-row .inline-detail-slot { grid-column: 1 / -1; }
+.inspection-check { display: flex; justify-content: center; align-items: start; padding-top: 15px; }
+.inspection-actions input, .inspection-check input { accent-color: var(--yss-color-primary-control); margin: 0; }
+.inspection-actions label:has(:enabled), .inspection-check:has(:enabled), .clauses-panel input[type=checkbox]:enabled { cursor: pointer; }
+@container (max-width: 36rem) {
+  .inspection-actions { width: 100%; }
+  .inspection-actions :is(button, label) { min-height: 44px; }
+  .inspection-actions input, .inspection-check input { height: 18px; width: 18px; }
+  .inspectable-row { grid-template-columns: 38px minmax(0, 1fr); }
+  .inspectable-row .clause-list-item { padding-inline-start: 4px; }
 }
 </style>

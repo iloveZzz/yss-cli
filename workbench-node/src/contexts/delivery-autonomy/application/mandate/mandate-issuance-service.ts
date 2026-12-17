@@ -197,6 +197,12 @@ export async function issueMandate(
   await assertCapabilitiesReady(ctx, '签发前')
 
   const { task, scope, candidate } = ctx.delivery.getTaskRecord(deliveryId)
+  if (scope.draft.purpose === 'verify' || scope.draft.purpose === 'analyze') {
+    throw new WorkbenchError('FORBIDDEN', '此任务仅供核对，请先在原任务确认修复范围。', 403)
+  }
+  if (writePaths.some(p => p === '*' || p === '**')) {
+    throw new WorkbenchError('INVALID_INPUT', '自动修复需要具体文件或目录，不支持通配符。')
+  }
   if (task.status === 'stopPending' || task.status === 'passed' || task.status === 'returned' || task.status === 'canceled' || task.status === 'canceling') {
     throw new WorkbenchError('CONFLICT', `当前交付状态（${task.status}）已终结或撤回中，禁止签发新 Mandate。`, 409)
   }

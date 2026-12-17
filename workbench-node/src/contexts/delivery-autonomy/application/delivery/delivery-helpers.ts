@@ -9,6 +9,7 @@ import {
 import {
   pinProjectCheckout,
   type DeliveryCandidate,
+  type ScopedVerifierService,
 } from '../../../execution-sandbox/index.js'
 import { acceptedClauses, getRoot, type Workbench } from '../../../spec-governance/index.js'
 import { isRepoFactFile, normalizeRelativePath } from '../../../../kernel/paths.js'
@@ -229,6 +230,7 @@ export interface DeliveryCiVerifierPorts {
 }
 
 export interface BotDeliveryServiceDeps {
+  readonly verifiers?: ScopedVerifierService
   readonly deliveryRepo?: DeliveryRepository
   readonly findJob?: (jobId: string) => ModelRow | null
   readonly findBotCatalog?: () => ModelRow | null
@@ -451,6 +453,9 @@ export function verifyTargetStillValid(
     throw new WorkbenchError('CONFLICT', `目标工程 ${String(project.name ?? target.projectId)} 已停用或归档。`, 409)
   }
   const inspected = inspectAssistantScope(ctx, target.assistantId, target.projectId, target.paths, requireEdit)
+  if (inspected.folderMode === 'selected' && !target.paths.length) {
+    throw new WorkbenchError('CONFLICT', '原任务缺少有效目录限制，请核对新修订。', 409)
+  }
   if (target.effectiveConfigDigest && inspected.effectiveConfigDigest !== target.effectiveConfigDigest) {
     throw new WorkbenchError(
       'CONCURRENT_CHANGE',
@@ -501,6 +506,9 @@ export async function resolveDeliveryTarget(
     throw new WorkbenchError('CONFLICT', `目标工程 ${String(project.name ?? raw.projectId)} 已停用或归档。`, 409)
   }
   const rootPath = getRoot(project)
+  if (raw.paths.some(path => path.trim() === '*' || path.trim() === '**')) {
+    throw new WorkbenchError('INVALID_INPUT', '请填写具体文件或目录，全部范围请直接选择「全部允许路径」。')
+  }
   const paths = [...new Set(raw.paths.map(normalizeRelativePath))].sort()
   const inspected = inspectAssistantScope(ctx, raw.assistantId, raw.projectId, paths, false)
   const settings = inspected.settings
@@ -512,6 +520,11 @@ export async function resolveDeliveryTarget(
       : null
   const thinkingLevel = typeof runtime.thinkingLevel === 'string' ? runtime.thinkingLevel : null
   const pinned = await pinProjectCheckout(raw.projectId, rootPath)
+  const base = raw.base?.trim()
+  if (role === 'implement' && base && ![pinned.expectedHead, pinned.expectedBranch, 'HEAD'].includes(base)
+      && !(/^[0-9a-f]{7,64}$/i.test(base) && pinned.expectedHead.startsWith(base.toLowerCase()))) {
+    throw new WorkbenchError('CONFLICT', '候选基线与登记工程的当前检出不一致，请先核对实际提交。', 409)
+  }
   return {
     projectId: raw.projectId,
     assistantId: raw.assistantId,
@@ -522,7 +535,8 @@ export async function resolveDeliveryTarget(
     instruction: typeof settings.instruction === 'string' ? settings.instruction : '',
     checkout: pinned,
     base: raw.base?.trim() || null,
-    paths: role === 'review' ? paths : paths,
+    // Draft keeps the chosen mode. Only the resolved target may feed tools and previews.
+    paths: paths.length || inspected.folderMode !== 'selected' ? paths : inspected.allowedFolders,
     effectiveConfigDigest: inspected.effectiveConfigDigest,
     permissionLimit: inspected.permissionLimit,
     folderMode: inspected.folderMode,
@@ -542,6 +556,7 @@ export function filterScopeItems(
   }
   // Team mandatory items are enforced by the bound step, never by another step in the same document.
   const filtered = allItems.filter(item => selected.has(item.id) || (mode !== 'teamBound' && item.mandatory))
+  if (!filtered.length) throw new WorkbenchError('INVALID_INPUT', '请至少选择一项验收项。')
   if (filtered.length > MAX_ACCEPTANCE_ITEMS || filtered.some(i => Buffer.byteLength(i.text, 'utf8') > MAX_ACCEPTANCE_TEXT_BYTES)) {
     throw new WorkbenchError('INVALID_INPUT', '选定验收范围超过单轮可核对上限（48 项 / 12 KiB）。')
   }
@@ -563,6 +578,18 @@ export function computeAcceptanceBasis(
     const valid = !failed && rows.findLast(row => row.input.outcome === 'passed' && row.input.kind
       && isEvidenceBasisAvailable(ctx.store, row.id, frozen))
     if (valid) {
+      // For new tasks an explicit experience requirement needs an operator observation.
+      const experience = scope.draft.purpose && /约定体验|体验签收|需人工体验/.test(item.text)
+      if (experience && !rows.some(row => row.basisKind === 'manualObservation' && row.input.outcome === 'passed'
+          && row.input.kind && isEvidenceBasisAvailable(ctx.store, row.id, frozen))) {
+        missing.push({ id: item.id, reason: '待体验' })
+        continue
+      }
+      if (experience && /客观实测/.test(item.text) && !rows.some(row => row.basisKind !== 'manualObservation'
+          && row.input.outcome === 'passed' && row.input.kind && isEvidenceBasisAvailable(ctx.store, row.id, frozen))) {
+        missing.push({ id: item.id, reason: '待客观实测' })
+        continue
+      }
       if (valid.createdAt > readyAt) readyAt = valid.createdAt
       continue
     }
@@ -575,7 +602,7 @@ export function computeAcceptanceBasis(
               ? '仅有旧版凭证' : '尚未执行'
     missing.push({ id: item.id, reason })
   }
-  const reviewRequired = Boolean(scope.review)
+  const reviewRequired = Boolean(scope.review || (scope.draft.purpose && scope.items.some(item => item.independentReview)))
   const review = task.reviews.findLast(row => row.revision === scope.revision && row.frozenId === frozen.id)
   const reviewClear = Boolean(review?.clear && hasDeliveryJobReport(ctx, review.jobId))
   if (reviewClear && review && review.createdAt > readyAt) readyAt = review.createdAt
@@ -622,6 +649,9 @@ export function buildDeliveryTaskView(
         requestId: a.requestId,
         revision: a.revision,
         role: a.input.role,
+        inspect: a.input.inspect,
+        findings: a.findings,
+        checks: a.checks,
         edit: a.input.edit,
         readable: a.readable,
         withdrawn: a.withdrawn,

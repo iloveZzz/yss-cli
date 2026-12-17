@@ -28,7 +28,7 @@ const emit = defineEmits<{
   <section v-if="current.candidate?.created || current.freezes.length || requestedFrozen" class="delivery-section">
     <h3>候选差异</h3>
     <form
-      v-if="available && !viewingHistory && current.candidate?.created && !current.candidate.missing"
+      v-if="available && !['verify', 'analyze'].includes(current.scope?.draft.purpose ?? '') && !viewingHistory && current.candidate?.created && !current.candidate.missing"
       class="delivery-form"
       @submit.prevent="emit('freezeCandidate')"
     >
@@ -73,7 +73,8 @@ const emit = defineEmits<{
     <div v-if="displayedFreeze" class="delivery-inset">
       <div class="delivery-heading">
         <h4>{{ viewingHistory ? '历史冻结差异' : '当前冻结差异' }}</h4>
-        <div class="inline-actions">
+        <span v-if="displayedFreeze.baselineOnly">只读验收 · 无代码改动</span>
+        <div v-else class="inline-actions">
           <Button type="button" size="sm" variant="outline" :disabled="busy" @click="emit('exportPatch', 'download')">导出 .patch</Button>
           <Button type="button" size="sm" variant="outline" :disabled="busy" @click="emit('exportPatch', 'copy')">复制无损差异</Button>
           <Button type="button" size="sm" variant="ghost" @click="emit('exportPatch', 'cli')">复制 CLI 取件命令</Button>

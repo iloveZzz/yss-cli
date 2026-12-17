@@ -33,6 +33,7 @@ interface EditableVerifier {
   id: string
   name: string
   enabled: boolean
+  reportsAcceptance: boolean
   commandText: string
   defaultTimeoutSeconds: number
   expectedArtifactPathsText: string
@@ -62,6 +63,7 @@ function toEditable(spec: StoredVerifierSpec): EditableVerifier {
     id: spec.id,
     name: spec.name,
     enabled: spec.enabled,
+    reportsAcceptance: !!spec.reportsAcceptance,
     commandText: spec.command.join('\n'),
     defaultTimeoutSeconds: Math.round(spec.defaultTimeoutMs / 1000),
     expectedArtifactPathsText: spec.expectedArtifactPaths.join('\n'),
@@ -125,6 +127,7 @@ function addRow() {
     id: `verifier-${rows.value.length + 1}`,
     name: '单元测试',
     enabled: true,
+    reportsAcceptance: false,
     commandText: '/usr/bin/env\nnode\n--test',
     defaultTimeoutSeconds: 120,
     expectedArtifactPathsText: '',
@@ -170,6 +173,7 @@ async function save() {
         id: row.id.trim(),
         name: row.name.trim(),
         enabled: row.enabled,
+        ...(row.reportsAcceptance && { reportsAcceptance: true }),
         command: splitLines(row.commandText),
         filter,
         extraEnv: parseExtraEnv(row.extraEnvText),
@@ -268,6 +272,10 @@ onUnmounted(() => abortCtrl?.abort())
         <label class="grid gap-1 text-sm">
           <span>命令参数向量（每行一个参数，首行为可执行文件）</span>
           <textarea v-model="row.commandText" rows="3" required class="rounded border bg-background px-2.5 py-1.5 font-mono text-xs" />
+        </label>
+        <label class="flex items-center gap-2 text-sm">
+          <input v-model="row.reportsAcceptance" type="checkbox" /> 上报逐项实测
+          <span class="text-xs text-muted-foreground">仅勾选会在实际检查后输出 YSS_ACCEPTANCE 记录的命令</span>
         </label>
         <div class="grid gap-3 @3xl:grid-cols-2">
           <label class="grid gap-1 text-sm">

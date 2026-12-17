@@ -94,6 +94,17 @@ export function buildRoundPrompt(options: {
       ),
     )
   }
+  if (input.inspect?.length) {
+    lines.push(
+      '', '## 本轮验收清单', '仅处理以下编号：' + input.inspect.join('、'),
+      input.edit ? '根据实际问题完成获准的修改，列出变更、重放方式和仍需验证的事项。'
+        : '仅核对现有实现和可查依据，不改动文件。若需要操作环境，请给出具体缺失条件。',
+      '每项分别输出一行 YSS_CHECK 后跟 JSON。示例：',
+      'YSS_CHECK {"item":"' + input.inspect[0] + '","result":"needsTest","observation":"实现位置、核对结果和下一步实测操作"}',
+      'result 仅使用 issue（疑似问题）、needsTest（待实测）、experience（待体验）、blocked（缺少条件）。',
+      '代码分析、已有描述和测试命令退出成功均不可直接判为验收通过，实测由工作台另行核对。',
+    )
+  }
   if (input.note.trim()) {
     lines.push('', '## 本轮操作者指令', input.note.trim())
   }

@@ -117,6 +117,7 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
   )
 
   const delivery = new BotDeliveryService(deps.workbench, undefined, {
+    verifiers: deps.verifiers,
     deliveryRepo,
     findJob,
     findBotCatalog,

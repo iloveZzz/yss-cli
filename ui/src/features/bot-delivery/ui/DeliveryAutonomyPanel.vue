@@ -49,6 +49,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  occupied: [value: boolean]
   changed: []
 }>()
 
@@ -151,12 +152,26 @@ const selectedOptionalVerifiers = computed(() =>
 )
 const implementProjectId = computed(() => props.delivery.scope?.implement.checkout.projectId ?? '')
 const latestMandate = computed(() => mandates.value[mandates.value.length - 1] ?? null)
-const canIssueMandate = computed(() =>
-  Boolean(props.delivery.candidate?.created && !props.delivery.candidate.missing && capability.value?.ready && enabledVerifiers.value.length > 0),
-)
+const mandatePathError = computed(() => {
+  const paths = splitLines(mandateForm.writePathsText)
+  if (!paths.length) return '请填写允许写入的文件或目录。'
+  if (paths.some(path => ['*', '**', '.'].includes(path))) return '自动修复需要具体文件或目录，不支持通配符或工程根目录。'
+  return ''
+})
+const mandateHint = computed(() => {
+  const { candidate, status } = props.delivery
+  if (['passed', 'returned', 'canceled', 'canceling'].includes(status)) return '当前任务已结束或正在取消。'
+  if (['running', 'stopPending', 'admissionPending'].includes(status)) return '请先等待当前执行结束或核对未决请求。'
+  if (!candidate?.created || candidate.missing) return '请先在工程范围中检查候选工作区。'
+  if (!capability.value?.ready) return '请先检查当前设备的验证能力。'
+  if (!selectedRequiredVerifiers.value.length) return '至少选择一项必跑的验证命令。'
+  return mandatePathError.value
+})
 const hasRunningMandate = computed(() =>
   mandates.value.some(m => ['queued', 'running', 'frozen', 'auto_review', 'revoking'].includes(m.status)),
 )
+
+watch(hasRunningMandate, value => emit('occupied', value), { immediate: true })
 
 function syncSuspendDefaults(detail: MandateDetailView | undefined) {
   if (!detail || detail.mandate.status !== 'suspended' || seededSuspendForId.value === detail.mandate.id) return
@@ -307,6 +322,7 @@ async function inspectCredential(credentialId: string) {
 }
 
 async function issueMandate() {
+  if (busy.value || mandateHint.value) return
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -565,7 +581,7 @@ onUnmounted(() => {
   <section class="delivery-section" aria-label="有界自驱 Mandate 与 L0 分诊">
     <div class="delivery-heading">
       <div>
-        <h3 id="delivery-mandate-heading" tabindex="-1">有界自驱（Mandate）与 L0 只读分诊</h3>
+        <h3 id="delivery-mandate-heading" tabindex="-1">自动修复与只读排查</h3>
         <small>所有写入受不可变 Mandate 路径白名单与受控验证器约束，最终仍须人工验收。</small>
       </div>
       <Button type="button" variant="outline" size="sm" :disabled="busy" @click="loadAll()">刷新自驱状态</Button>
@@ -575,7 +591,7 @@ onUnmounted(() => {
     <p v-if="notice" role="status" class="notice">{{ notice }}</p>
 
     <div v-if="capability && !capability.ready" class="delivery-inset">
-      <strong>Fail-Closed 阻断：</strong>
+      <strong>当前设备无法安全执行自动修复</strong>
       <span>{{ capability.reason || capability.missingCapabilities.join(', ') }}</span>
     </div>
 
@@ -641,7 +657,7 @@ onUnmounted(() => {
           </template>
 
           <template v-else>
-            <div class="grid gap-3 md:grid-cols-2">
+            <div class="delivery-fields">
               <label>
                 新增允许读取路径（可选，每行一个相对路径）
                 <textarea v-model="suspendForm.addReadPathsText" rows="2" />
@@ -651,7 +667,7 @@ onUnmounted(() => {
                 <textarea v-model="suspendForm.addWritePathsText" rows="2" />
               </label>
             </div>
-            <div class="grid gap-3 md:grid-cols-4">
+            <div class="delivery-budget">
               <label>
                 追加轮次预算
                 <input v-model.number="suspendForm.additionalRounds" type="number" min="0" max="24" />
@@ -714,7 +730,7 @@ onUnmounted(() => {
                   </Button>
                 </div>
               </div>
-              <div class="grid gap-2 md:grid-cols-2">
+              <div class="delivery-fields">
                 <label v-for="def in handoffFieldDefs" :key="def.key" class="space-y-1">
                   <span>{{ def.label }}</span>
                   <textarea
@@ -737,25 +753,25 @@ onUnmounted(() => {
     </MandateChainCard>
 
     <!-- Issue New Mandate v1 Form -->
-    <form v-if="!latestMandate || ['manual_handoff', 'terminated'].includes(latestMandate.status)" class="delivery-form" @submit.prevent="issueMandate">
-      <h4>签发不可变 Mandate</h4>
+    <form v-if="!['verify', 'analyze'].includes(delivery.scope?.draft.purpose ?? '') && (!latestMandate || ['manual_handoff', 'terminated'].includes(latestMandate.status))" class="delivery-form mandate-form" @submit.prevent="issueMandate">
+      <h4>设置自动修复范围与预算</h4>
       <p v-if="enabledVerifiers.length === 0" class="muted">
-        当前实现工程尚无启用的预登记受控验证项，请先在
+        自动修复需要验证命令。请先到
         <RouterLink v-if="implementProjectId" :to="'/projects/' + encodeURIComponent(implementProjectId) + '?section=verifiers'" class="release-link">
           工程详情 → 受控验证器
         </RouterLink>
         <span v-else>「工程详情 → 受控验证器」</span>
-        登记至少 1 项验证命令。
+        登记并启用至少一项。
       </p>
-      <div v-if="delivery.scope" class="delivery-inset">
-        <h5>签发前锁定边界预览（FR-01.3）</h5>
+      <div v-if="delivery.scope" class="mandate-context">
+        <h5>确认执行范围</h5>
         <p class="muted">
-          来源 Spec：<code>{{ delivery.source.version }}</code>
+          来源 Spec <code :title="delivery.source.version">{{ delivery.source.version.slice(0, 12) }}</code>
           <template v-if="delivery.source.artifactDigest"> · 摘要 <code>{{ delivery.source.artifactDigest.slice(0, 12) }}</code></template>
-          · 必验项 {{ delivery.scope.items.filter(i => i.mandatory).length }} / {{ delivery.scope.items.length }}
+          · 本次选定 {{ delivery.scope.items.length }} 项，其中原规格必验 {{ delivery.scope.items.filter(i => i.mandatory).length }} 项
         </p>
         <p class="muted">
-          实现工程：{{ delivery.scope.implement.checkout.name }} · 基线 <code>{{ (delivery.scope.implement.checkout.head ?? '').slice(0, 10) }}</code>
+          实现工程 {{ delivery.scope.implement.checkout.name }} · 基线 <code>{{ (delivery.scope.implement.checkout.head ?? '').slice(0, 10) }}</code>
           · 候选分支 <code>{{ delivery.candidate?.branch ?? '尚未创建' }}</code>
         </p>
         <ul v-if="selectedRequiredVerifiers.length || selectedOptionalVerifiers.length" class="delivery-list">
@@ -772,18 +788,19 @@ onUnmounted(() => {
           </li>
         </ul>
       </div>
-      <div class="grid gap-3 md:grid-cols-2">
-        <label>
-          允许写入白名单（每行一个相对路径）
-          <textarea v-model="mandateForm.writePathsText" rows="2" required />
+      <div>
+        <h5>自动修复权限</h5>
+        <small>每行填写一个工程相对路径。自动修复需要单独指定写入范围。</small>
+      </div>
+      <div class="delivery-fields">
+        <label>允许写入路径
+          <textarea v-model="mandateForm.writePathsText" :aria-invalid="!!mandatePathError && !!mandateForm.writePathsText" rows="2" placeholder="例如 src/components/" required />
         </label>
-        <label>
-          允许读取范围（可选，每行一个相对路径，留空默认为非禁读路径）
-          <textarea v-model="mandateForm.readPathsText" rows="2" placeholder="例如 src/&#10;tests/" />
+        <label>允许读取路径（选填）
+          <textarea v-model="mandateForm.readPathsText" rows="2" placeholder="留空可读未被禁止的路径" />
         </label>
       </div>
-      <label>
-        明确禁止读取/写入目录（可选，每行一个相对路径）
+      <label>禁止读取和写入的目录（选填）
         <textarea v-model="mandateForm.forbiddenDirsText" rows="2" placeholder="例如 secrets/&#10;deploy/" />
       </label>
       <fieldset v-if="enabledVerifiers.length">
@@ -809,7 +826,8 @@ onUnmounted(() => {
           <span>{{ v.name }}（<code>{{ v.id }}</code>）</span>
         </label>
       </fieldset>
-      <div class="grid gap-3 md:grid-cols-5">
+      <h5>执行上限</h5>
+      <div class="delivery-budget">
         <label>最大轮次<input v-model.number="mandateForm.maxRounds" type="number" min="1" max="24" required /></label>
         <label>单次验证超时(秒)<input v-model.number="mandateForm.verifierTimeoutSeconds" type="number" min="1" max="1800" required /></label>
         <label>活跃总时长(分)<input v-model.number="mandateForm.maxActiveMinutes" type="number" min="1" max="240" required /></label>
@@ -830,9 +848,12 @@ onUnmounted(() => {
       <label class="delivery-check">
         <input v-model="mandateForm.acknowledgeExistingChanges" type="checkbox" /> 候选工作区若含前序未冻结合法改动，我已核对并确认承接为起点
       </label>
-      <Button type="submit" :disabled="busy || !canIssueMandate || mandateForm.requiredVerifierIds.length === 0">
-        签发并入队 Mandate
-      </Button>
+      <div class="inline-actions">
+        <Button type="submit" :disabled="busy || !!mandateHint">
+          签发并入队 Mandate
+        </Button>
+        <small v-if="mandateHint" role="status">{{ mandateHint }}</small>
+      </div>
     </form>
 
     <MrTriageSection
@@ -852,3 +873,10 @@ onUnmounted(() => {
     />
   </section>
 </template>
+
+<style scoped>
+.delivery-budget { display: grid; align-items: end; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr)); }
+.mandate-form h5 { font-weight: 600; font-size: 13px; }
+.mandate-context { display: grid; gap: 6px; min-width: 0; padding-block: 10px; border-block: 1px solid var(--yss-colors-border); }
+.mandate-context li:last-child { border: 0; }
+</style>

@@ -204,6 +204,14 @@ function locateClauseInSource(clauseId: string, sectionHeading: string) {
     locateSection: sectionHeading || undefined,
   })
 }
+const inspectionItems = shallowRef<string[]>()
+function inspectClauses(items: string[]) {
+  inspectionItems.value = items
+  pushQuery({ tab: 'delivery', delivery: undefined, frozen: undefined, request: undefined, deliveryRound: undefined })
+}
+watch([tab, () => spec.value?.record.id], ([next, id], [, previous]) => {
+  if (next !== 'delivery' || id !== previous) inspectionItems.value = undefined
+})
 function openClauseTarget(target: 'lifecycle' | 'delivery' | 'content' | 'overview') {
   if (target === 'overview') {
     pushQuery({ tab: undefined })
@@ -725,6 +733,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             @open-question="setQuery({ tab: 'content', questionId: $event })"
             @open-evidence="openClauseEvidence"
             @open-raw-source="setQuery({ tab: undefined })"
+            @inspect="inspectClauses"
             @open-target="openClauseTarget"
             @loaded="clausesData = $event"
           />
@@ -1023,7 +1032,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <small v-if="step.next">{{ step.next }}</small>
             </div>
           </section>
-          <DeliveryPanel :spec-id="spec.record.id" />
+          <DeliveryPanel :spec-id="spec.record.id" :inspection-items="inspectionItems" @draft-opened="inspectionItems = undefined" />
         </TabsContent>
         <TabsContent value="history" as="section">
           <div class="inline-actions mb-3">

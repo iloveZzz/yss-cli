@@ -1,3 +1,5 @@
+import { inspectionChecks, inspectVersion, readFindings, runInspection } from './delivery-inspection.js'
+import { freezeDeliveryCandidate } from './delivery-freeze-service.js'
 import { checkIsolatedPath, continuationNote } from './delivery-continuity.js'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -73,7 +75,7 @@ export async function sendDeliveryRound(
     || Array.from(ctx.activeRuns.values()).some(run => run.deliveryId === task.id)) {
     throw new WorkbenchError('CONFLICT', '同一交付任务一次只能运行一轮 Bot。', 409)
   }
-  if (attempt.input.role === 'implement' && attempt.input.edit && ctx.isMandateOccupied(task.id)) {
+  if (attempt.input.role === 'implement' && (attempt.input.edit || attempt.input.inspect) && ctx.isMandateOccupied(task.id)) {
     throw new WorkbenchError(
       'CONFLICT',
       '当前候选工作区存在占用中的 Mandate，禁止并发派发逐轮编辑。',
@@ -82,6 +84,9 @@ export async function sendDeliveryRound(
   }
 
   const scope = currentScope(task)
+  if (attempt.input.edit && (scope.draft.purpose === 'verify' || scope.draft.purpose === 'analyze')) {
+    throw new WorkbenchError('FORBIDDEN', '此任务仅供核对。', 403)
+  }
   if (scope.revision !== attempt.revision) {
     throw new WorkbenchError('CONCURRENT_CHANGE', '原预览所属修订已更换，请重新预览。', 409)
   }
@@ -98,7 +103,11 @@ export async function sendDeliveryRound(
   ctx.onChanged?.()
   let writeClaim: { release: () => void } | null = null
   try {
-    if (attempt.input.role === 'implement' && attempt.input.edit && ctx.deps?.acquireProjectWriteClaim) {
+    const checks = attempt.input.inspect ? inspectionChecks(ctx, scope) : []
+    if (checks.length && !ctx.deps?.acquireProjectWriteClaim) {
+      throw new WorkbenchError('NOT_READY', '当前工程无法独占验证，请稍后重试。', 409)
+    }
+    if (attempt.input.role === 'implement' && (attempt.input.edit || checks.length) && ctx.deps?.acquireProjectWriteClaim) {
       writeClaim = await ctx.deps.acquireProjectWriteClaim(scope.implement.checkout.rootPath, `Bot 交付手动编辑 · ${task.source.title}`)
     }
     await verifySpecSourceUnchanged(ctx, task)
@@ -124,9 +133,12 @@ export async function sendDeliveryRound(
     if (attempt.input.role === 'implement' && attempt.input.edit && (!candidate || !existsSync(candidate.worktree))) {
       throw new WorkbenchError('CONFLICT', '隔离工作树不存在，请先创建候选工作区。', 409)
     }
+    if (attempt.input.role === 'implement' && !attempt.input.edit && (attempt.input.inspect || scope.draft.purpose === 'verify')) {
+      await inspectVersion(ctx, task, candidate, attempt.frozenId, attempt.input.inspect ?? scope.items.map(item => item.id))
+    }
     // FR-02.3: Check live Git repo facts security transition (clean -> blocked_or_removed) before dispatch!
     const liveRepoRoot =
-      attempt.input.role === 'implement' && attempt.input.edit && candidate && existsSync(candidate.worktree)
+      attempt.input.role === 'implement' && candidate && existsSync(candidate.worktree)
         ? candidateProjectDirectory(candidate)
         : target.checkout.rootPath
     const liveRepoBundle = ctx.deps?.cognition?.loadRepoProjectFacts
@@ -160,7 +172,7 @@ export async function sendDeliveryRound(
       },
       agentStartedAt: null,
       kind: 'botDeliveryRound',
-      title: `Bot 交付 · ${attempt.input.role === 'review' ? '只读核对' : '隔离实现'} · ${task.source.title}`,
+      title: `Bot 交付 · ${attempt.input.role === 'review' ? '独立核对' : attempt.input.edit ? '隔离实现' : attempt.input.inspect ? '只读验收' : '分析核对'} · ${task.source.title}`,
       status: 'preparing',
       requestId: rid,
       roots: [target.checkout.rootPath],
@@ -238,7 +250,7 @@ async function executeDeliveryAttempt(
     writeClaim?.release()
     return
   }
-  const scope = task.scopes.find(s => s.revision === attempt.revision) ?? currentScope(task)
+  const scope = currentScope(task)
   const target = attempt.input.role === 'review' && scope.review ? scope.review : scope.implement
   const candidate = ctx.deliveryRepo.find(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
 
@@ -266,7 +278,7 @@ async function executeDeliveryAttempt(
         throw new WorkbenchError('CONFLICT', '任务已要求停写，禁止开始执行。', 409)
       }
     }
-    if (attempt.input.edit && (!candidate || !existsSync(candidate.worktree))) {
+    if ((attempt.input.edit || attempt.input.inspect || (attempt.input.role === 'implement' && scope.draft.purpose === 'verify')) && (!candidate || !existsSync(candidate.worktree))) {
       throw new WorkbenchError('CONFLICT', '隔离候选已丢失，禁止在原工程写入。', 409)
     }
     const editRoot =
@@ -341,7 +353,7 @@ async function executeDeliveryAttempt(
         verifyTargetStillValid(ctx, target, true)
       },
       // FR-08.2 / CM-Q10: CONTEXT.md & docs/project-facts.md writable ONLY when explicitly listed in allowedPaths inside isolated candidate worktree.
-      allowRepoFactWrite: relPath => attempt.input.edit && allowRepoFactFn(relPath, allowedPaths),
+      allowRepoFactWrite: relPath => attempt.input.edit && allowRepoFactFn(relPath, scope.draft.implement.paths),
       allowedPath: skillPathAllowed,
       ...(scopedReadOnlyTools
         ? {
@@ -497,6 +509,16 @@ async function executeDeliveryAttempt(
       onConfiguration,
       onEvent,
     })
+    if (attempt.input.inspect && candidate) {
+      signal.throwIfAborted()
+      await editServer.close()
+      editServer = undefined
+      if (attempt.input.edit) {
+        await freezeDeliveryCandidate(ctx, task, null, jobId)
+        attempt.frozenId = task.freezes.at(-1)!.id
+      }
+      await runInspection(ctx, task, attempt, candidate, signal)
+    }
     const turnCompacted = observedHostCompacted || Boolean(res.hostCompacted)
     if (turnCompacted && !observedHostCompacted) {
       ctx.store.commitEffects({
@@ -566,7 +588,13 @@ async function executeDeliveryAttempt(
     result: resultPayload,
     error: finalError,
   }
-  if (latestAttempt) latestAttempt.settledLocallyAt = endAt
+  if (latestAttempt) {
+    latestAttempt.settledLocallyAt = endAt
+    if (attempt.input.inspect && finalStatus === 'completed' && !signal.aborted) {
+      latestAttempt.frozenId = attempt.frozenId
+      latestAttempt.findings = readFindings(ctx, jobId, attempt.input.inspect)
+    }
+  }
   if (latestTask.status === 'running' || latestTask.status === 'stopPending') {
     latestTask.status = latestTask.freezes.some(f => f.revision === currentScope(latestTask).revision)
       ? 'review'

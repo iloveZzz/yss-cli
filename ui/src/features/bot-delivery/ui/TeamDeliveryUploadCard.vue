@@ -6,6 +6,7 @@ const props = defineProps<{
   dshWorkbenchView: boolean
   busy: boolean
   preview?: TeamReportDraftPreview
+  baselineOnly?: boolean
   includePatch: boolean
   excludedLogs: string[]
   summary: string
@@ -38,7 +39,8 @@ function toggleLog(logId: string, checked: boolean) {
       <ul v-if="preview.blockingReasons.length" class="notice error">
         <li v-for="reason in preview.blockingReasons" :key="reason">{{ reason }}</li>
       </ul>
-      <label class="delivery-check">
+      <p v-if="baselineOnly" class="muted">本次验收已提交版本，仅上送验收记录和选中的日志。</p>
+      <label v-else class="delivery-check">
         <input
           type="checkbox"
           :checked="includePatch"

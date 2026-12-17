@@ -82,6 +82,7 @@ export type VerifierFilterSpec =
   }
 
 export interface VerifierSpecInput {
+  reportsAcceptance?: boolean
   id: string
   name: string
   enabled?: boolean

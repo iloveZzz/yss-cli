@@ -133,6 +133,7 @@ export function listDeliveries(ctx: DeliveryRuntimeContext, specId?: string) {
     specId: t.source.specId,
     title: t.source.title,
     goal: currentScope(t).draft.goal ?? null,
+    purpose: currentScope(t).draft.purpose,
     status: t.status,
     createdAt: t.createdAt,
   }))

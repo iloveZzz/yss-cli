@@ -1,3 +1,4 @@
+import { auditFreezeInput } from './delivery-freeze-audit.js'
 import { checkIsolatedPath, deliveryInputs } from './delivery-continuity.js'
 import { MandateRepository } from '../../infrastructure/delivery-autonomy-repositories.js'
 import { asMandate, BOT_MANDATE_KIND } from '../bot-mandate-types.js'
@@ -56,7 +57,7 @@ async function confirmFrozenScope(
     for (const file of audit.diff.allFiles ?? audit.diff.files) await checkIsolatedPath(candidate, window.paths, file)
   }
   const live = await inspectCandidateAudit(candidate, {
-    includePatch: false, expectedArtifactPaths: snapshot.expectedArtifactPaths,
+    includePatch: false, expectedArtifactPaths: snapshot.expectedArtifactPaths, ignoredArtifactPaths: snapshot.ignoredArtifactPaths,
   })
   if (live.worktreeDigest !== audit.worktreeDigest || live.stagedFiles.length ||
       live.protectedFiles.length || live.unexpectedIgnoredFiles.length) {
@@ -290,6 +291,7 @@ export function exportFrozenPatch(
     lossless: boolean
     acceptance: { passed: boolean, receiptCount: number, latestReceipt: StoredReceipt | null }
   }
+  if (snap.baselineOnly) throw new WorkbenchError('INVALID_INPUT', '验收现有提交没有可导出的改动。')
   let patch: string
   let lossless = false
   if (snap.patchBlobSha256) {
@@ -355,62 +357,10 @@ export async function freezeDeliveryCandidate(
   ctx: DeliveryRuntimeContext,
   task: StoredDeliveryTask,
   manualBasisInput?: string | null,
+  finishingJobId?: string,
 ) {
-  if (task.status === 'running' || task.status === 'stopPending' || task.status === 'canceling' || task.status === 'canceled') {
-    throw new WorkbenchError('CONFLICT', '当前状态无法冻结候选版本。', 409)
-  }
-  if (ctx.isMandateOccupied(task.id)) {
-    throw new WorkbenchError('CONFLICT', '当前交付存在占用中的 Mandate，禁止手工冻结候选版本。', 409)
-  }
-  const scope = currentScope(task)
-  if (task.freezes.filter(f => f.revision === scope.revision).length >= DELIVERY_MAX_ROUNDS) {
-    throw new WorkbenchError('CONFLICT', '当前修订的冻结版本数量已达上限。', 409)
-  }
-  await verifySpecSourceUnchanged(ctx, task)
-  await verifyPinnedCheckout(scope.implement.checkout)
-  const candidate = ctx.deliveryRepo.find(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
-  if (!candidate || !existsSync(candidate.worktree)) {
-    throw new WorkbenchError('CONFLICT', '候选工作区不存在，无法冻结改动。', 409)
-  }
-  const audit = await inspectCandidateAudit(candidate, { includePatch: true })
-  if (audit.stagedFiles.length > 0) {
-    throw new WorkbenchError(
-      'CONFLICT',
-      `候选工作区存在暂存区漂移，请清理后再冻结：${audit.stagedFiles.slice(0, 8).join(', ')}`,
-      409,
-    )
-  }
-  if (audit.protectedFiles.length > 0) {
-    throw new WorkbenchError(
-      'CONFLICT',
-      `候选工作区存在受保护路径变化，禁止冻结：${audit.protectedFiles.slice(0, 8).join(', ')}`,
-      409,
-    )
-  }
-  if (audit.unexpectedIgnoredFiles.length > 0) {
-    throw new WorkbenchError(
-      'CONFLICT',
-      `候选工作区存在未声明的被忽略越界文件，请清理后再冻结：${audit.unexpectedIgnoredFiles.slice(0, 8).join(', ')}`,
-      409,
-    )
-  }
+  const { scope, candidate, audit, outputs, baselineOnly, afterEdit } = await auditFreezeInput(ctx, task, finishingJobId)
   const diff = audit.diff
-  if (diff.clean || diff.files.length === 0) {
-    throw new WorkbenchError('CONFLICT', '当前候选工作区相对于基线没有任何文件改动，无法冻结。', 409)
-  }
-  if (scope.implement.paths.length > 0) {
-    const outOfScope = (diff.allFiles ?? diff.files)
-      .flatMap(f => f.previousPath ? [f.path, f.previousPath] : [f.path])
-      .filter(rel => !scope.implement.paths.some(p => rel === p || rel.startsWith(`${p}/`)))
-    if (outOfScope.length > 0) {
-      throw new WorkbenchError(
-        'CONFLICT',
-        `候选工作区包含允许范围外的改动，禁止冻结：${outOfScope.slice(0, 8).join(', ')}`,
-        409,
-      )
-    }
-  }
-
   const writes = new Map<string, { afterDigest: string | null, jobId: string }>()
   for (const a of task.attempts) {
     if (a.revision !== scope.revision || !a.jobId) continue
@@ -443,6 +393,9 @@ export async function freezeDeliveryCandidate(
     }
   })
 
+  if (afterEdit && changes.some(change => !change.jobId)) {
+    throw new WorkbenchError('CONFLICT', '存在需要核对来源的改动，请检查差异后再手动锁定版本。', 409)
+  }
   const manualBasis = manualBasisInput?.trim() || null
   const frozenId = newId()
   const now = new Date().toISOString()
@@ -466,15 +419,17 @@ export async function freezeDeliveryCandidate(
     changes,
     worktreeDigest: audit.worktreeDigest,
     losslessTreeOid: lossless.losslessTreeOid,
-    patchBlobSha256: lossless.patchBlobSha256,
-    patchByteLength: lossless.patchByteLength,
+    ...(outputs.length ? { ignoredArtifactPaths: outputs } : {}),
+    ...(baselineOnly ? { baselineOnly: true } : {
+      patchBlobSha256: lossless.patchBlobSha256, patchByteLength: lossless.patchByteLength,
+    }),
     diffText: diff.diff,
   }
 
   await confirmFrozenScope(ctx, task, candidate, audit, snapshot)
   assertDeliveryTaskVersion(ctx, task)
   task.freezes.push(version)
-  task.status = 'review'
+  if (!afterEdit) task.status = 'review'
   task.version += 1
   task.updatedAt = now
   ctx.store.commitEffects({
@@ -482,7 +437,7 @@ export async function freezeDeliveryCandidate(
       { kind: DELIVERY_FROZEN_KIND, id: frozenId, payload: snapshot as ModelRow },
       { kind: DELIVERY_TASK_KIND, id: task.id, payload: task as ModelRow },
     ],
-    blobs: lossless.blobs,
+    blobs: baselineOnly ? [] : lossless.blobs,
     guards: [{ kind: DELIVERY_TASK_KIND, id: task.id, expectedVersion: task.version - 1 }],
   })
   ctx.deps?.episodicLog?.record({
@@ -490,7 +445,7 @@ export async function freezeDeliveryCandidate(
     projectId: scope.implement.projectId,
     deliveryId: task.id,
     specId: task.source.specId,
-    title: `冻结候选版本 · ${task.source.title}`,
+    title: `${baselineOnly ? '锁定验收提交' : '冻结候选版本'} · ${task.source.title}`,
     summary: `冻结 ${changes.length} 项文件改动（${changes.slice(0, 5).map(c => c.path).join(', ')}）`,
     filesChangedCount: changes.length,
     outcome: 'frozen',

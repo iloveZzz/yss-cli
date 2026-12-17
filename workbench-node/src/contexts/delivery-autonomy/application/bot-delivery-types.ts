@@ -22,6 +22,10 @@ export const targetSchema = z.object({
 }).strict()
 
 export const draftSchema = z.object({
+  purpose: z.enum(['verify', 'implement', 'fix', 'analyze']).optional(),
+  note: z.string().max(8000).optional(),
+  repairAfterCheck: z.boolean().optional(),
+  checks: z.array(z.object({ id: z.string().min(1).max(64), configDigest: digestSchema }).strict()).max(32).optional(),
   goal: z.string().min(1).max(8 * 1024),
   deliverable: z.string().min(1).max(8 * 1024),
   items: z.array(z.string().min(1).max(256)).max(MAX_ACCEPTANCE_ITEMS),
@@ -31,6 +35,8 @@ export const draftSchema = z.object({
 }).strict()
 
 export const roundInputSchema = z.object({
+  // Focus only narrows this round. It never removes an item from the acceptance basis.
+  inspect: z.array(z.string().trim().min(1).max(256)).min(1).max(MAX_ACCEPTANCE_ITEMS).optional(),
   role: z.enum(['implement', 'review']),
   edit: z.boolean(),
   includeSpec: z.boolean(),
@@ -246,6 +252,9 @@ export interface DeliveryScope {
 }
 
 export interface StoredAttempt {
+  checkNames?: string[]
+  findings?: { item: string; observation: string; result: 'issue' | 'needsTest' | 'experience' | 'blocked' }[]
+  checks?: { name: string; credentialId: string; status: string; covered: number }[]
   skillPins?: Array<{id:string,fingerprint:string}>
   id: string
   requestId: string
@@ -307,6 +316,7 @@ export interface StoredFrozenChange {
 }
 
 export interface StoredFrozenSnapshot {
+  baselineOnly?: boolean
   [key: string]: unknown
   version: StoredFrozenRef
   itemIds?: string[]
@@ -321,6 +331,7 @@ export interface StoredFrozenSnapshot {
   baseline: string
   prefix?: string
   checkout: Record<string, unknown>
+  ignoredArtifactPaths?: string[]
   expectedArtifactPaths?: string[]
   manualBasis: string | null
   changes: StoredFrozenChange[]
@@ -337,6 +348,8 @@ export function frozenDigest(snapshot: StoredFrozenSnapshot, diff = snapshot.dif
   material.push(snapshot.changes, diff, snapshot.manualBasis ?? null)
   if (snapshot.version.format === 2) material.push(2, snapshot.teamBindingId, snapshot.itemIds,
     snapshot.component, snapshot.dependencyDigest, snapshot.inputs, snapshot.worktreeDigest, snapshot.patchBlobSha256)
+  if (snapshot.ignoredArtifactPaths) material.push('ignored-output/v1', snapshot.ignoredArtifactPaths)
+  if (snapshot.baselineOnly) material.push('baseline/v1')
   if (snapshot.proofVersion === 1) material.push('verified/v1', snapshot.upstreamSnapshots, snapshot.verifierRuns)
   return sha256(JSON.stringify(material))
 }
@@ -468,7 +481,12 @@ export function asDeliveryTask(raw: ModelRow | null): StoredDeliveryTask | null 
 export function currentScope(task: StoredDeliveryTask): DeliveryScope {
   const scope = task.scopes[task.scopes.length - 1]
   if (!scope) throw new WorkbenchError('RECOVERY_REQUIRED', '交付任务缺少作用域定义。', 409)
-  return scope
+  // Pre-existing drafts may carry an empty path list alongside a restricted folder snapshot.
+  const effective = (target: ResolvedTarget) => {
+    if (target.folderMode !== 'selected' || target.paths.length || !target.allowedFolders?.length) return target
+    return { ...target, paths: target.allowedFolders }
+  }
+  return { ...scope, implement: effective(scope.implement), review: scope.review && effective(scope.review) }
 }
 
 export function candidateBranch(key: string): string {

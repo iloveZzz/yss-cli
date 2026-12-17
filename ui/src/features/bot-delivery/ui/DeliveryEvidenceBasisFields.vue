@@ -10,10 +10,12 @@ const id = useId()
 <template>
   <fieldset>
     <legend>可回查的依据</legend>
-    <label v-for="(label, kind) in evidenceBasisLabels" :key="kind">
-      <input v-model="basis.kind" type="radio" :name="id + '-kind'" :value="kind" />
-      {{ label }}
-    </label>
+    <div class="delivery-modes">
+      <label v-for="(label, kind) in evidenceBasisLabels" :key="kind">
+        <input v-model="basis.kind" type="radio" :name="id + '-kind'" :value="kind" />
+        {{ label }}
+      </label>
+    </div>
     <label v-if="basis.kind === 'ciResult'">
       CI 作业编号或链接
       <input v-model="basis.reference" name="ciReference" :required="requireContent || !!basis.text.trim()"

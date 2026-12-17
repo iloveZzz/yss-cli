@@ -675,7 +675,7 @@ export function matchesPathPrefix(relPath: string, prefixes: readonly string[]):
  */
 export async function inspectCandidateAudit(
   candidate: Pick<DeliveryCandidate, 'worktree' | 'prefix' | 'baseHead'>,
-  options: { includePatch?: boolean, expectedArtifactPaths?: readonly string[] } = {},
+  options: { includePatch?: boolean, expectedArtifactPaths?: readonly string[], ignoredArtifactPaths?: readonly string[] } = {},
 ): Promise<CandidateAuditResult> {
   const expectedArtifacts = options.expectedArtifactPaths ?? []
   const pathSpec = candidate.prefix ? ['--', candidate.prefix] : []
@@ -715,7 +715,8 @@ export async function inspectCandidateAudit(
     }
     if (code === '!!') {
       // node_modules and declared expected verifier artifact paths are excluded from unexpected ignored changes.
-      if (rel === 'node_modules' || rel.startsWith('node_modules/') || matchesPathPrefix(rel, expectedArtifacts)) {
+      if (rel === 'node_modules' || rel.startsWith('node_modules/') || matchesPathPrefix(rel, expectedArtifacts) ||
+          matchesPathPrefix(rel, options.ignoredArtifactPaths ?? [])) {
         continue
       }
       unexpectedIgnoredFiles.push(rel)

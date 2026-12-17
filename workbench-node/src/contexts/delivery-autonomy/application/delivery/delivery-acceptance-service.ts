@@ -253,7 +253,7 @@ async function applyAcceptanceDecision(
     const basis = computeAcceptanceBasis(ctx, task, frozenRef)
     const missing = basis.missing[0]
     if (missing) {
-      throw new WorkbenchError('CONFLICT', `验收项 ${missing.id} 尚缺少有效的通过凭证及凭证原文。`, 409)
+      throw new WorkbenchError('CONFLICT', `验收项 ${missing.id} 未满足通过条件（${missing.reason}）。`, 409)
     }
     if (basis.reviewRequired && !basis.reviewClear) {
       throw new WorkbenchError('CONFLICT', '独立只读核对尚未得出明确通过结论（clear=true）。', 409)
@@ -265,10 +265,14 @@ async function applyAcceptanceDecision(
     const snap = ctx.deliveryRepo.find(DELIVERY_FROZEN_KIND, frozenRef.id) as StoredFrozenSnapshot | null
     const audit = await inspectCandidateAudit(candidate, {
       includePatch: true,
-      expectedArtifactPaths: snap?.expectedArtifactPaths,
+      expectedArtifactPaths: snap?.expectedArtifactPaths, ignoredArtifactPaths: snap?.ignoredArtifactPaths,
     })
     const diff = audit.diff
-    if (!snap || diff.clean) {
+    const baselineOnly = scope.draft.purpose === 'verify' && snap?.baselineOnly === true
+    if (!snap || (baselineOnly
+      ? !diff.clean || snap.changes.length > 0 || candidate.baseHead !== scope.implement.checkout.expectedHead ||
+        snap.baseline !== candidate.baseHead || !snap.worktreeDigest || snap.deliveryId !== task.id
+      : diff.clean)) {
       throw new WorkbenchError('CONFLICT', '冻结快照已缺失或工作区已回空。', 409)
     }
     if (audit.stagedFiles.length > 0 || audit.protectedFiles.length > 0 || audit.unexpectedIgnoredFiles.length > 0) {

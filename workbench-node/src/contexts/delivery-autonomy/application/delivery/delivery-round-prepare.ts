@@ -35,6 +35,7 @@ import {
 } from '../bot-delivery-types.js'
 import { pathCoveredBy } from '../bot-mandate-types.js'
 import { continuationNote } from './delivery-continuity.js'
+import { inspectionChecks, inspectVersion } from './delivery-inspection.js'
 import { readBoundSpec } from './team-source.js'
 import {
   assertDeliveryTaskVersion,
@@ -111,7 +112,8 @@ export function readDeliveryPreview(ctx: DeliveryRuntimeContext, id: string, req
   if (!attempt || attempt.withdrawn) throw new WorkbenchError('NOT_FOUND', '找不到指定的发轮预览。', 404)
   if (attempt.projectFactsInvalidated)
     throw new WorkbenchError('CONCURRENT_CHANGE', '原预览引用的项目事实已撤回，请重新预览。', 409)
-  const scope = task.scopes.find(s => s.revision === attempt.revision) ?? currentScope(task)
+  const scope = attempt.revision === currentScope(task).revision ? currentScope(task)
+    : task.scopes.find(s => s.revision === attempt.revision) ?? currentScope(task)
   const target = attempt.input.role === 'review' && scope.review ? scope.review : scope.implement
   const project = ctx.workbench.project(target.projectId)
   return {
@@ -126,6 +128,8 @@ export function readDeliveryPreview(ctx: DeliveryRuntimeContext, id: string, req
           ? candidatePath(ctx.store.directory, scope.candidateKey)
           : null,
       paths: target.paths,
+      inspect: attempt.input.inspect,
+      checks: attempt.checkNames,
       actualModel: attempt.model,
       runtimeIdentity: attempt.runtimeIdentity,
       prompt: attempt.prompt,
@@ -153,7 +157,14 @@ export async function prepareDeliveryRound(
     throw new WorkbenchError('CONFLICT', '该请求标识已用于其他轮次，请重新生成。', 409)
   }
   const scope = currentScope(task)
-  if (input.role === 'implement' && input.edit && ctx.isMandateOccupied(task.id)) {
+  if (input.edit && (scope.draft.purpose === 'verify' || scope.draft.purpose === 'analyze')) {
+    throw new WorkbenchError('FORBIDDEN', '仅验收或分析任务不能写入工程，请先核对修复范围。', 403)
+  }
+  if (input.inspect && (input.role !== 'implement' || scope.draft.purpose === 'analyze' ||
+      input.inspect.some(id => !scope.items.some(item => item.id === id)) || new Set(input.inspect).size !== input.inspect.length)) {
+    throw new WorkbenchError('INVALID_INPUT', '请仅选择本次工程任务内的验收项。')
+  }
+  if (input.role === 'implement' && (input.edit || input.inspect) && ctx.isMandateOccupied(task.id)) {
     throw new WorkbenchError(
       'CONFLICT',
       '当前候选工作区存在占用中的 Mandate，请先退出自驱回归手工或完成撤权后再发起逐轮编辑。',
@@ -186,6 +197,14 @@ export async function prepareDeliveryRound(
     frozenSnapshot = ctx.deliveryRepo.find(DELIVERY_FROZEN_KIND, latest.id) as StoredFrozenSnapshot | null
   }
 
+  const checks = input.inspect ? inspectionChecks(ctx, scope) : []
+  if (input.inspect && window && input.inspect.some(id => !window.items.includes(id))) {
+    throw new WorkbenchError('CONFLICT', '所选验收项已暂停，请重新核对范围。', 409)
+  }
+  if (input.role === 'implement' && !input.edit && (input.inspect || scope.draft.purpose === 'verify')) {
+    frozenId = task.freezes.findLast(row => row.revision === scope.revision)?.id ?? null
+    await inspectVersion(ctx, task, candidate, frozenId, input.inspect ?? scope.items.map(item => item.id))
+  }
   const registry = getDefaultAgentRuntimeRegistry()
   const host: AgentHostKind = target.runtimeHost ?? 'dsh'
   const probe = await registry.probe(host, {
@@ -218,7 +237,7 @@ export async function prepareDeliveryRound(
     .map(f => ({ topic: f.topic, text: f.text }))
 
   const repoFactsRoot =
-    input.role === 'implement' && input.edit && candidate && existsSync(candidate.worktree)
+    input.role === 'implement' && candidate && existsSync(candidate.worktree)
       ? candidateProjectDirectory(candidate)
       : target.checkout.rootPath
   const cognition = ctx.deps?.cognition
@@ -247,9 +266,10 @@ export async function prepareDeliveryRound(
         repoFactsRoot, rawTargetOpts, path => pathCoveredBy(path, target.paths))
     : []
 
-  const prompt = [continuationNote(window), buildRoundPrompt({
+  const prompt = [continuationNote(window), ...checks.map(check => '工作台随后执行已选验证：' + check.name), buildRoundPrompt({
     task,
-    scope: window ? { ...scope, items: scope.items.filter(item => window.items.includes(item.id)) } : scope,
+    scope: { ...scope, items: scope.items.filter(item => (!window || window.items.includes(item.id)) &&
+      (!input.inspect || input.inspect.includes(item.id))) },
     target,
     input,
     specMarkdown,
@@ -279,6 +299,7 @@ export async function prepareDeliveryRound(
     revision: scope.revision,
     input,
     previewDigest,
+    ...(checks.length ? { checkNames: checks.map(check => check.name) } : {}),
     skillPins: targetSkills.map(({id,fingerprint})=>({id,fingerprint})),
     runtimeHost: host,
     runtimeIdentity: probe.runtimeIdentity,

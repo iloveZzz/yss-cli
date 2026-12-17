@@ -5,12 +5,21 @@ import type { PiModel } from './workbench-platform'
 export interface DeliveryItem { id: string; text: string; mandatory: boolean; independentReview: boolean }
 export interface DeliverySource { specId: string; title: string; checkout?: BotCheckout; version: string; artifactDigest?: string }
 export interface DeliveryTarget { projectId: string; assistantId: string; base: string | null; paths: string[] }
+export const deliveryPurposes = { verify: '验收检查', implement: '实现需求', fix: '修复问题', analyze: '分析核对' } as const
+export type DeliveryPurpose = keyof typeof deliveryPurposes
 export interface DeliveryDraft {
+  purpose?: DeliveryPurpose
+  note?: string
+  repairAfterCheck?: boolean
+  checks?: { id: string; configDigest: string }[]
   goal: string; deliverable: string; items: string[]
   implement: DeliveryTarget; review: DeliveryTarget | null; reviewQuestion: string | null
 }
-export interface DeliverySummary { id: string; specId: string; title: string; goal: string | null; status: string; createdAt: string }
+export interface DeliverySummary { purpose?: DeliveryPurpose; id: string; specId: string; title: string; goal: string | null; status: string; createdAt: string }
 export interface DeliveryAttempt {
+  inspect?: string[]
+  findings?: { item: string; observation: string; result: 'issue' | 'needsTest' | 'experience' | 'blocked' }[]
+  checks?: { name: string; credentialId: string; status: string; covered: number }[]
   id: string; requestId: string; revision: number; role: 'implement' | 'review'; edit: boolean
   readable: boolean; withdrawn: boolean; stopRequested: boolean; settledLocallyAt: string | null; frozenId: string | null
   job: { id: string; status: string; assistant: string | null; startedAt: string | null; dispatchUncertain: boolean; error?: { message: string } } | null
@@ -18,6 +27,7 @@ export interface DeliveryAttempt {
 }
 export interface FrozenReference { id: string; digest: string; revision: number; createdAt: string; anchor: string | null }
 export interface DeliveryFrozen {
+  baselineOnly?: boolean
   version: FrozenReference; baseline: string; prefix?: string; checkout: BotCheckout; manualBasis: string | null
   lossless?: boolean; losslessTreeOid?: string | null; patchBlobSha256?: string | null; patchByteLength?: number | null
   changes: { path: string; before: string | null; after: string | null; jobId: string | null
@@ -98,7 +108,7 @@ export interface DeliveryView {
 }
 export interface DeliveryPreview {
   id: string; requestId: string; previewDigest: string
-  plan: { project: BotCheckout; baseline: string; candidatePath: string | null; paths: string[]; actualModel: PiModel | null
+  plan: { inspect?: string[]; checks?: string[]; project: BotCheckout; baseline: string; candidatePath: string | null; paths: string[]; actualModel: PiModel | null
     runtimeIdentity: string; prompt: string; round: { edit: boolean; assistantName: string } }
 }
 export interface DeliveryRoundView {
@@ -121,7 +131,7 @@ export const createDelivery = (
   specVersion: string,
   draft: DeliveryDraft,
   extra?: { teamBinding?: Record<string, unknown>; returnedOrigin?: Record<string, unknown> },
-) => apiRequest<{ id: string }>(`${base}/create/${id}`, { body: { specId, specVersion, draft, ...extra }, ...post })
+) => apiRequest<DeliveryView>(`${base}/create/${id}`, { body: { specId, specVersion, draft, ...extra }, ...post })
 export const deliveryCommand = <T = unknown>(id: string, body: object) => apiRequest<T>(task(id), { body, ...post })
 export const prepareAcceptance = (id: string, body: AcceptanceDecision) =>
   apiRequest<DeliveryAcceptanceRequest>(task(id) + '/acceptance-requests', { body, ...post })
