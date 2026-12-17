@@ -256,6 +256,12 @@ function confirmationMatchesCaptured(
   return false
 }
 
+// A conventional source may still exist, or be restored later. Only explicit registration
+// should put it back in the catalog. Keep the exclusion scoped to this project and path.
+export function registrationKey(projectId: string, sourcePath: string) {
+  return sha256(JSON.stringify([projectId, sourcePath.normalize('NFD').toLowerCase()]))
+}
+
 export class Workbench {
   constructor(readonly store: WorkbenchStore) {}
 
@@ -1003,8 +1009,11 @@ export class Workbench {
         }
       }
     } catch (error) {
-      sourceHealth = missing(error) ? 'missing' : 'unreadable'
-      sourceMessage = '规格来源不可读，已保存的登记和历史仍可查看。'
+      // An unmounted or moved project is not evidence that its Spec was removed.
+      sourceHealth = root && missing(error) ? 'missing' : 'unreadable'
+      sourceMessage = !root ? '工程目录不可访问，请核对工程路径。'
+        : sourceHealth === 'missing' ? '未找到 Spec 主文件，已保存的登记和历史仍可查看。'
+        : '规格来源不可读，已保存的登记和历史仍可查看。'
     }
 
     const resources = Array.from(this.resolvedResources(record, meta, availableRoot).values(), resRecord => {
@@ -1165,6 +1174,7 @@ export class Workbench {
       if (request.refreshOnly === true) {
         return { changed: false, result: { projectId, specId: null, registered: false, refreshed: false, taskIds: [], viewId: null } }
       }
+      this.store.deleteExtensionInTx('specAutoExclusion', registrationKey(projectId, request.source))
       const record = this.newSpec(projectId, request.source, source.text, at)
       this.store.saveSpec(record)
       this.store.appendHistory({ id: newId(), projectId, specId: record.id, taskId: null, lifecycleStage: null, at, changes: historyField(null, record) })
@@ -1211,7 +1221,7 @@ export class Workbench {
       const specIds: string[] = []
       for (const entry of entries) {
         const key = entry.sourcePath.normalize('NFD').toLowerCase()
-        if (existingKeys.has(key)) continue
+        if (existingKeys.has(key) || this.store.hasExtension('specAutoExclusion', registrationKey(projectId, key))) continue
         existingKeys.add(key)
         const record = this.newSpec(projectId, entry.sourcePath, entry.text, time)
         this.store.saveSpec(record)
@@ -1314,6 +1324,7 @@ export class Workbench {
         const source = markdown(getRoot(parent), action.sourcePath)
         const old = this.store.rows('specs').find(spec => spec.projectId === action.projectId && spec.sourcePath === action.sourcePath)
         if (old) return { changed: false, result: { projectId: parent.id, specId: old.id, taskIds: [], viewId: null } }
+        this.store.deleteExtensionInTx('specAutoExclusion', registrationKey(action.projectId, action.sourcePath))
         const record = this.newSpec(action.projectId, action.sourcePath, source.text, time)
         this.store.saveSpec(record)
         return mutationResult(action.projectId, record.id, null, record)
@@ -1724,7 +1735,7 @@ export class Workbench {
   }
   reconcileLedger(canVerify?: (id: string) => Promise<boolean>) { return reconcileLedger(this.store, canVerify) }
 
-  private assertProjectIdle(root: string) {
+  assertProjectIdle(root: string) {
     const project = this.store.rows('projects').find(row => row.rootPath === root)
     const busy = listJobRows(this.store).some(job => !finishedJobs.has(String(job.status)) && (
       (project && extractJobProjectIds(job).includes(String(project.id))) ||

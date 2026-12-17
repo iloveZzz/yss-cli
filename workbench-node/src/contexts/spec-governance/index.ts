@@ -1,3 +1,4 @@
+export { registrationChange, changeRegistrations } from './application/spec-registration.js'
 export { getRoot } from '../../kernel/app-paths.js'
 export type { Workbench } from './infrastructure/workbench.js'
 export {

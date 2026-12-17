@@ -156,7 +156,9 @@ const {
   showEditor,
   computed(() => stageDirty.value || questionDirty.value || lifecycleDirty.value)
 )
-const { available: discussionAvailable, hasDraft } = useSpecDiscussion(() => spec.value?.record.id)
+const { available: discussionAvailable, hasDraft } = useSpecDiscussion(() =>
+  spec.value?.record.active ? spec.value.record.id : undefined
+)
 const discussionOpen = computed(() => route.query.draft === '1' && tab.value === 'overview')
 function toggleDiscussion() {
   pushQuery({ tab: undefined, draft: discussionOpen.value ? undefined : '1', round: undefined, item: undefined,
@@ -637,13 +639,13 @@ const pageActionsInToolbar = useDshPageActions(() => {
         </Alert>
         <p v-if="notice" role="status" class="notice">{{ notice }}</p>
         <TabsContent value="overview" as="section">
-          <SpecAdoption v-if="tab === 'overview'" :key="spec.record.id" :spec="spec"
+          <SpecAdoption v-if="tab === 'overview' && spec.record.active" :key="spec.record.id" :spec="spec"
             :snapshot="!!adopted" :read-only="teamSummary && !teamSummary.canAdopt" @adopted="refreshSource">
             <Button v-if="discussionAvailable && hasDraft" variant="link" size="sm" @click="toggleDiscussion">查看草稿</Button>
             <Button variant="link" size="sm" @click="tab = 'clauses'">规则与验收</Button>
             <span>文件修改 {{ dateLabel(spec.sourceModifiedAt) }}</span>
           </SpecAdoption>
-          <template v-if="!discussionOpen || adopted">
+          <template v-if="!spec.record.active || !discussionOpen || adopted">
           <Alert v-if="!spec.record.active || !sourceReadable || spec.content.metadataError || spec.sourceProblem" class="notice warning">
             <h2 ref="source-diagnostic" tabindex="-1">
               {{ !spec.record.active ? '登记已停用' : spec.sourceProblem?.resourcePath ? '关联资源待处理' : '来源待处理' }}
@@ -687,7 +689,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <Button variant="link" size="sm" @click="setQuery({ tab: 'lifecycle', adopted: undefined })">返回对应轮次</Button>
           </div>
           <SourcePreview
-            v-if="!adoptedLoading"
+            v-if="!adoptedLoading && (sourceReadable || adoptedDocument)"
             :spec-id="spec.record.id"
             :source-path="spec.record.sourcePath"
             :supplied="adoptedDocument"

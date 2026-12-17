@@ -54,6 +54,7 @@ export const SPEC_GOVERNANCE_RECORD_KINDS = [
   'specLedgerPending',
   'specLedgerCompleted',
   'specMaterialReview',
+  'specAutoExclusion',
   'specReadOnlyReview',
   'uiPreference',
   'currentLifecycleGoal',

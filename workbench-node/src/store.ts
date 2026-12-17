@@ -4,6 +4,9 @@ import {
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
+import {
+  applyV5SchemaMigration, eventIndex, expectedSchemaObjects, extensionSchema, modelSchema, receiptsTable, v5DataVersion,
+} from './kernel/storage/workbench-schema.js'
 import { overviewRowsRaw } from './kernel/storage/overview-rows.js'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -13,7 +16,6 @@ import { digest, maxStateBytes, opaqueId, sha256, WorkbenchError } from './proto
 const applicationId = 0x59535357
 const dataVersion = 3
 const walDataVersion = 4
-const v5DataVersion = 5
 const databaseName = 'workbench.sqlite3'
 const markerName = 'state.json'
 const migrationName = 'workbench-migration.json'
@@ -44,35 +46,6 @@ const legacyMarker = z.object({
   ]),
   initialRevision: z.int().nonnegative(),
 }).strict()
-
-const modelSchema = `
-CREATE TABLE workbench_meta (id INTEGER PRIMARY KEY CHECK(id=1), database_id TEXT NOT NULL, source_sha256 TEXT, initial_revision INTEGER NOT NULL, model_version INTEGER NOT NULL, revision INTEGER NOT NULL);
-CREATE TABLE projects (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL);
-CREATE TABLE specs (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) DEFERRABLE INITIALLY DEFERRED);
-CREATE TABLE tasks (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, spec_id TEXT NOT NULL REFERENCES specs(id) DEFERRABLE INITIALLY DEFERRED);
-CREATE TABLE stage_records (spec_id TEXT NOT NULL REFERENCES specs(id) DEFERRABLE INITIALLY DEFERRED, stage TEXT NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(spec_id,stage));
-CREATE TABLE saved_views (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL);
-CREATE TABLE question_responses (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, spec_id TEXT NOT NULL REFERENCES specs(id) DEFERRABLE INITIALLY DEFERRED);
-CREATE TABLE confirmations (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, spec_id TEXT NOT NULL REFERENCES specs(id) DEFERRABLE INITIALLY DEFERRED);
-CREATE TABLE history (position INTEGER PRIMARY KEY, payload TEXT NOT NULL);
-`
-const extensionSchema = `
-CREATE TABLE workbench_records (kind TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(kind,id));
-CREATE TABLE artifact_blobs (sha256 TEXT PRIMARY KEY NOT NULL, bytes BLOB NOT NULL);
-CREATE TABLE job_events (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL);
-`
-const eventIndex = 'CREATE INDEX job_events_job_id_id ON job_events(job_id,id)'
-const receiptsTable = 'CREATE TABLE node_receipts (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL)'
-const outboxTable = 'CREATE TABLE domain_event_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, event_type TEXT NOT NULL, aggregate_id TEXT NOT NULL, project_id TEXT, revision INTEGER NOT NULL, occurred_at TEXT NOT NULL, payload TEXT NOT NULL, dispatched_at TEXT, dispatch_error TEXT)'
-const v5Indexes = [
-  "CREATE INDEX idx_workbench_records_spec_id ON workbench_records(kind, json_extract(payload, '$.specId'))",
-  "CREATE INDEX idx_workbench_records_project_id ON workbench_records(kind, json_extract(payload, '$.projectId'))",
-  "CREATE INDEX idx_workbench_records_status ON workbench_records(kind, json_extract(payload, '$.status'))",
-  "CREATE INDEX idx_workbench_records_conv_id ON workbench_records(kind, json_extract(payload, '$.bot.conversationId'))",
-  "CREATE INDEX idx_workbench_records_request_id ON workbench_records(kind, json_extract(payload, '$.requestId'))",
-  "CREATE INDEX idx_workbench_records_delivery_id ON workbench_records(kind, json_extract(payload, '$.deliveryId'))",
-  'CREATE INDEX idx_domain_event_outbox_pending ON domain_event_outbox(dispatched_at, seq)',
-] as const
 
 export function newId(): string {
   return randomBytes(16).toString('hex')
@@ -111,28 +84,6 @@ function assertDatabaseFiles(directory: string, allowMissing = false): void {
       if (!missing(cause) || (!suffix && !allowMissing)) throw cause
     }
   }
-}
-
-function expectedSchemaObjects(version: number, includeReceipts: boolean): string[] {
-  const expected = modelSchema.split(';').map(sql => sql.trim()).filter(Boolean)
-  if (version >= 2) {
-    expected.push(...extensionSchema.split(';').map(sql => sql.trim()).filter(Boolean), 'CREATE TABLE sqlite_sequence(name,seq)')
-  }
-  if (version >= 3) expected.push(eventIndex)
-  if (includeReceipts) expected.push(receiptsTable)
-  if (version >= v5DataVersion) {
-    expected.push(outboxTable, ...v5Indexes)
-  }
-  return expected
-}
-
-function applyV5SchemaMigration(db: DatabaseSync): void {
-  db.exec(receiptsTable.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS'))
-  db.exec(outboxTable.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS'))
-  for (const idx of v5Indexes) {
-    db.exec(idx.replace('CREATE INDEX', 'CREATE INDEX IF NOT EXISTS'))
-  }
-  db.exec(`PRAGMA user_version=${v5DataVersion}`)
 }
 
 function verifyDatabase(db: DatabaseSync, id: string, legacy = false, allowSplit = false) {
@@ -453,6 +404,17 @@ export class WorkbenchStore {
       VALUES (?,COALESCE((SELECT MAX(position)+1 FROM specs),0),?,?)
       ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`).run(record.id, JSON.stringify(record), record.projectId)
     this.recordMutation('spec', record.id, 'write')
+  }
+
+  deleteSpecRegistration(specId: string): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    // Delete only registration-owned rows. Shared blobs, job receipts, archive evidence
+    // and the project audit trail have independent retention and must not be cascaded.
+    for (const table of ['tasks', 'stage_records', 'question_responses', 'confirmations'])
+      this.db.prepare(`DELETE FROM ${table} WHERE spec_id=?`).run(specId)
+    if (this.db.prepare('DELETE FROM specs WHERE id=?').run(specId).changes !== 1)
+      throw new WorkbenchError('CONCURRENT_CHANGE', 'Spec 登记已变化，请刷新。', 409)
+    this.recordMutation('spec', specId, 'delete')
   }
 
   saveStageRecord(record: ModelRow & { specId: string, stage: string }): void {

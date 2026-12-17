@@ -229,6 +229,11 @@ function specRows(
         materialReview: canDecide && hasMaterialReview,
         ledgerIssue: canDecide && hasLedgerIssue,
         hasSourceProblem: !!sourceProblem,
+        sourceHealth,
+        registrationToken: project.active && (sourceProblem || attention.length)
+          ? sha256(JSON.stringify([projectRoot, spec, sourceHealth, sourceProblem, content.artifactDigest,
+            attention, verificationReason, progress?.roundId, progress?.goalVersion]))
+          : undefined,
         sourceProblem,
         progress,
         goalState,

@@ -2,6 +2,7 @@ import { apiRequest } from './workbench'
 import type {
   ChangeEvent,
   ContentView,
+  Health,
   MaterialChange,
   ProjectRecord,
   ProjectView,
@@ -80,6 +81,8 @@ export interface WorkReminder {
 
 export type CompactWorkItem = Omit<WorkItem, 'progress'> & {
   progress?: CompactProgress
+  registrationToken?: string
+  sourceHealth?: Health
   effectiveStatus?: WorkItem['status']
   adoptedScope?: ContentView['adoptedScope']
   reminders?: WorkReminder[]
@@ -189,3 +192,12 @@ export const loadCompactWorkPage = (
 
 export const requestWorkbenchReadRefresh = (signal?: AbortSignal) =>
   apiRequest<{ requested: boolean; minimumObservationId: number }>('/api/workbench/refresh', { body: {}, signal })
+
+export type RegistrationOperation = 'release' | 'delete'
+export const changeSpecRegistrations = (operation: RegistrationOperation, items: CompactWorkItem[]) =>
+  apiRequest<{ operation: RegistrationOperation; count: number; revision: number }>('/api/specs/registrations', {
+    body: {
+      requestId: crypto.randomUUID(), operation,
+      targets: items.map(({ specId, projectId, registrationToken }) => ({ specId, projectId, token: registrationToken }))
+    }
+  })

@@ -376,7 +376,8 @@ function all() {
         </EmptyContent>
       </Empty>
       <Card v-else-if="result.items.length" class="panel result-list gap-0 p-0 shadow-none" data-glass-surface>
-        <WorkItemRows :items="result.items" bounded :refreshing="loading && !loadingMore" />
+        <WorkItemRows :items="result.items" bounded :refreshing="loading && !loadingMore"
+          :registration-query="query" :registration-disabled="!resultsCurrent || !!error || confirmationUpdating" />
         <div v-if="!confirmationUpdating && result.total > result.items.length" class="load-more">
           <Button type="button" variant="outline" :disabled="loading || !writable" @click="loadMore()">
             <LoadingIndicator :active="loadingMore" />

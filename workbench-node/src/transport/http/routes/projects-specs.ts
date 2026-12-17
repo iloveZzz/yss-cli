@@ -4,6 +4,8 @@ import type { Express, Request, Response } from 'express'
 import { z } from 'zod'
 import {
   acceptedClauses,
+  changeRegistrations,
+  registrationChange,
   currentArtifactFile,
   discoverProjectSpecs,
   getRoot,
@@ -427,6 +429,19 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
     }
     return {...material,adoptedScope:accepted,teamScopeMatched:executable,progress,effectiveStatus:row?.effectiveStatus,
       attention:row?.attention,text:lines.join('\n')}
+  }))
+
+  app.post('/api/specs/registrations', ctx.localRead(async (request, signal) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!view || view.readOnly || (view.kind !== 'owner' && view.kind !== 'local'))
+      throw new WorkbenchError('FORBIDDEN', '请在本机工作台管理 Spec 登记。', 403)
+    const change = registrationChange.parse(request.body)
+    await ctx.specReads.syncTeam(true, signal)
+    for (const projectId of new Set(change.targets.map(target => target.projectId))) {
+      await checkProjectAccess(ctx, request, projectId, 'write')
+    }
+    signal.throwIfAborted()
+    return changeRegistrations(ctx.specGovernance, ctx.specReads, change)
   }))
 
   app.post('/api/work-items', ctx.localRead(async (request, signal) => {

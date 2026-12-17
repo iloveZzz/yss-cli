@@ -28,11 +28,11 @@ import {
   saveSnapshot,
 } from './local-artifacts.js'
 import { assertRecordKindOwner } from '../../../kernel/storage/record-ownership.js'
-import { digest, identifier } from '../../../protocol.js'
-import type { ModelRow, WorkbenchStore } from '../../../store.js'
+import { digest, identifier, WorkbenchError } from '../../../protocol.js'
+import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import { wikiReaderLayout } from '../application/wiki.js'
-import { readRepoLedger, type RepoLedgerSnapshot } from './spec-ledger.js'
-import { getRoot, type Workbench } from './workbench.js'
+import { listPendingLedgerEvents, readRepoLedger, type RepoLedgerSnapshot } from './spec-ledger.js'
+import { getRoot, registrationKey, type Workbench } from './workbench.js'
 
 export type WikiReaderLayout = z.infer<typeof wikiReaderLayout>
 const UI_PREFERENCE_KIND = 'uiPreference'
@@ -47,6 +47,52 @@ export class SpecGovernanceRepository {
     private readonly store: WorkbenchStore,
     private readonly workbench: Workbench,
   ) {}
+
+  changeRegistrations(
+    request: { requestId: string, operation: 'release' | 'delete', targets: { specId: string; projectId: string; token: string }[] },
+    fingerprint: string, revision: number, verify: (target: typeof request.targets[number]) => void,
+  ) {
+    const { store, workbench } = this
+    const { requestId, operation, targets } = request
+    return store.mutate(requestId, fingerprint, revision, () => {
+      const projects = new Set<string>()
+      for (const target of targets) {
+        verify(target)
+        const { specId, projectId } = target
+        if (!projects.has(projectId)) {
+          workbench.assertProjectIdle(String(workbench.project(projectId).rootPath))
+          projects.add(projectId)
+        }
+        this.assertRegistrationSettled(specId)
+      }
+      const at = new Date().toISOString()
+      for (const { specId, projectId } of targets) {
+        const spec = workbench.spec(specId)
+        if (operation === 'release') {
+          store.saveSpec({ ...spec, id: specId, projectId, active: false, updatedAt: at })
+          store.appendHistory({ id: newId(), specId, projectId, taskId: null, lifecycleStage: null, at,
+            changes: { active: { before: true, after: false } } })
+        } else {
+          store.writeExtension('specAutoExclusion', registrationKey(projectId, String(spec.sourcePath)), { projectId, at })
+          for (const row of store.extensionRowsRaw('confirmationSnapshot', '$.specId', specId))
+            store.deleteExtensionInTx('confirmationSnapshot', row.id)
+          store.deleteExtensionInTx('specMaterialReview', specId)
+          store.deleteSpecRegistration(specId)
+        }
+      }
+      return { changed: true, result: { operation, count: targets.length } }
+    })
+  }
+
+  private assertRegistrationSettled(specId: string) {
+    const { store } = this
+    const editing = ['nodeSpecEdit', 'specFileEdit'].some(kind =>
+      store.extensionRows(kind, '$.specId', specId).some(row => row.status === 'recoveryRequired'))
+    const proposal = store.extensionRows('specDshProposal', '$.basis.specId', specId)
+      .some(row => ['generating', 'proposed', 'applying'].includes(String(row.status)))
+    if (editing || proposal || listPendingLedgerEvents(store, specId).length)
+      throw new WorkbenchError('LOCKED', '所选 Spec 有待处理的文件写入、修改建议或账本记录，请先完成核对。', 409)
+  }
 
   revision(): number {
     return this.store.revision()

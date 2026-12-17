@@ -22,7 +22,7 @@ import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useWorkbenchHomeSummary } from '@/hooks/useWorkbenchHomeSummary'
 import { useProjectScope } from '@/hooks/useProjectScope'
-import { dateLabel } from '@/services/workbench'
+import { dateLabel, defaultWorkQuery } from '@/services/workbench'
 import { withSavedContentConfirmation, type WorkbenchOverview } from '@/services/workbench-read'
 import { useWorkbenchOverview } from './hooks/useWorkbenchOverview'
 
@@ -121,6 +121,14 @@ const focus = computed(() =>
   groups.value[0]!
 )
 const progressItems = computed(() => focus.value.items)
+const registrationQuery = computed(() => {
+  const scope = focus.value.id
+  if (scope !== 'source' && scope !== 'attention') return
+  return {
+    ...defaultWorkQuery(), projectIds: projectId.value ? [projectId.value] : [], includeClosed: true,
+    sourceProblemsOnly: scope === 'source', attention: scope === 'attention' ? ['any'] : []
+  }
+})
 const recent = computed(() => overview.value?.groups.completed?.items ?? [])
 function specList(query: LocationQueryRaw = {}) {
   return { path: '/specs', query: { ...query, project: projectId.value } }
@@ -268,7 +276,8 @@ function selectFocus(value: string | number) {
               </TabsList>
               <TabsContent v-for="group in groups" :key="group.id" :value="group.id" class="min-w-0 home-tab-content">
                 <div v-if="progressItems.length" class="home-progress-wrap">
-                  <WorkItemRows :items="progressItems" :caption="focus.label + ' Spec'" :refreshing="loading && !!progressItems.length" bounded />
+                  <WorkItemRows :items="progressItems" :registration-query="registrationQuery" :registration-disabled="confirmationUpdating"
+                    :caption="focus.label + ' Spec'" :refreshing="loading && !!progressItems.length" bounded />
                 </div>
                 <Empty v-else class="quiet-empty">
                   <EmptyHeader>

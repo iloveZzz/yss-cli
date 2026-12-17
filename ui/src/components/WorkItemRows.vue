@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
-import { computed, useId } from 'vue'
+import { computed, useId, useTemplateRef } from 'vue'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
 import { useRoute } from 'vue-router'
 import { Badge } from '@/components/ui/badge'
 import { useDiscussionMarkers } from '@/hooks/useSpecDiscussion'
 import ProgressSummary from './ProgressSummary.vue'
 import TableLoadingOverlay from './TableLoadingOverlay.vue'
-import { dateLabel, contentStatuses, validityLabels } from '@/services/workbench'
+import SpecRegistrationDialog from './SpecRegistrationDialog.vue'
+import { Button } from '@/components/ui/button'
+import { dateLabel, contentStatuses, validityLabels, dshWorkbenchView, expired, type WorkQuery } from '@/services/workbench'
 import type { CompactWorkItem, WorkReminder } from '@/services/workbench-read'
 import { contentReminders, lifecycleLabel } from '@/services/workbench-content'
 const props = withDefaults(defineProps<{
   items: CompactWorkItem[]
+  registrationQuery?: WorkQuery
+  registrationDisabled?: boolean
   caption?: string
   refreshing?: boolean
   refreshLabel?: string
@@ -23,6 +27,9 @@ const props = withDefaults(defineProps<{
   bounded: false
 })
 const route = useRoute()
+const registrationDialog = useTemplateRef<InstanceType<typeof SpecRegistrationDialog>>('registration-dialog')
+const manage = computed(() => props.registrationQuery && !dshWorkbenchView.value && !expired.value &&
+  props.items.some(item => item.registrationToken))
 const drafts = useDiscussionMarkers(() => props.items.map(item => item.specId))
 const id = useId()
 const reminders = contentReminders(undefined).filter((reminder) => reminder.id !== 'ready')
@@ -92,7 +99,11 @@ function review(item: CompactWorkItem) {
           <TableHead scope="col">有效进度</TableHead>
           <TableHead scope="col">内容与待办</TableHead>
           <TableHead scope="col">下一步与阻塞</TableHead>
-          <TableHead scope="col">最近更新</TableHead>
+          <TableHead scope="col">
+            最近更新
+            <Button v-if="manage" type="button" variant="link" class="px-1" :disabled="refreshing || registrationDisabled"
+              @click="registrationDialog?.show()">批量处理</Button>
+          </TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -168,6 +179,12 @@ function review(item: CompactWorkItem) {
           <TableCell class="item-updated">
             <time :datetime="item.updatedAt">{{ dateLabel(item.updatedAt) }}</time>
             <RouterLink :to="detail(item)" class="row-sub row-open">打开 Spec →</RouterLink>
+            <div v-if="manage && item.registrationToken" class="flex items-center gap-3">
+              <Button v-if="item.active" type="button" class="px-0" variant="link" :disabled="refreshing || registrationDisabled"
+                :aria-label="'释放登记 · ' + item.title" @click="registrationDialog?.show(item, 'release')">释放</Button>
+              <Button type="button" class="px-0 text-destructive" variant="link" :disabled="refreshing || registrationDisabled"
+                :aria-label="'删除登记 · ' + item.title" @click="registrationDialog?.show(item, 'delete')">删除</Button>
+            </div>
           </TableCell>
         </TableRow>
       </TableBody>
@@ -175,6 +192,7 @@ function review(item: CompactWorkItem) {
       <TableLoadingOverlay :active="!!refreshing && !!items.length" :label="refreshLabel" />
     </div>
   </div>
+  <SpecRegistrationDialog v-if="registrationQuery" ref="registration-dialog" :query="registrationQuery" />
   <slot v-if="!items.length" name="empty">
       <Empty><EmptyDescription>当前筛选没有匹配记录，可清除条件或查看全部记录。</EmptyDescription></Empty>
   </slot>
