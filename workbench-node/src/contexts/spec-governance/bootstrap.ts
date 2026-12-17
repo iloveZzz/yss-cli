@@ -24,7 +24,9 @@ export function createSpecGovernanceContext(deps: SpecGovernanceContextDeps) {
   const workbench = new Workbench(deps.store)
   const specGovernance = new SpecGovernanceRepository(deps.store, workbench)
   const specReads = new SpecReadModel(workbench, {
-    refresh: (fresh, signal) => deps.teamProgressResolver().refresh(fresh, signal),
+    refresh: (fresh, signal, roots) => deps.teamProgressResolver().refresh(fresh, signal, roots),
+    canSync: ids => deps.teamProgressResolver().canSync?.(ids) ?? false,
+    canDecide: root => deps.teamProgressResolver().canDecide?.(root) ?? false,
     resolve: (root, path) => deps.teamProgressResolver().resolve(root, path),
   })
   const wiki = new WorkbenchWiki(workbench)

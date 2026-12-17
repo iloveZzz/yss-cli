@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import SpecSyncStatus from '@/components/SpecSyncStatus.vue'
+import { provideSpecSync } from '@/hooks/useSpecSync'
+import { computed, watch } from 'vue'
+import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { ArrowRight, ListChecks, ListFilter, RefreshCw } from '@lucide/vue'
 import { Alert } from '@/components/ui/alert'
@@ -27,18 +30,37 @@ import { withSavedContentConfirmation, type WorkbenchOverview } from '@/services
 import { useWorkbenchOverview } from './hooks/useWorkbenchOverview'
 
 const { projectId, projectName } = useProjectScope()
-const { overview, loading, error, verification, refresh: refreshOverview, confirmationUpdating } = useWorkbenchOverview(projectId)
+const { overview, loading, error, verification, reload: refreshOverview, confirmationUpdating } = useWorkbenchOverview(projectId)
 const {
   summary: homeSummary,
   loading: homeSummaryLoading,
   error: homeSummaryError,
   refresh: refreshHomeSummary,
+  reload: reloadHomeSummary,
 } = useWorkbenchHomeSummary(projectId)
-const refresh = () => Promise.all([refreshOverview(), refreshHomeSummary()]).then(() => undefined)
+const route = useRoute()
+const { selectedHomeId, homeSyncIds, homeLabel, homeIssue, refreshHomes, loading: homeLoading } = useWorkbenchHomes()
+const syncHome = computed(() => route.query.scope !== 'all' && selectedHomeId.value)
+watch(syncHome, id => { if (id) void refreshHomes() }, { immediate: true })
+const syncIssue = computed(() => {
+  if (!syncHome.value) return ''
+  if (homeLoading.value) return '正在读取 Home'
+  if (homeIssue.value) return homeIssue.value
+  const ids = homeSyncIds.value
+  return !ids?.length || (projectId.value && !ids.includes(projectId.value)) ? '当前 Home 内无匹配工程' : ''
+})
+const sync = provideSpecSync(() => {
+  const projectIds = projectId.value ? [projectId.value] : undefined
+  if (syncHome.value) {
+    if (syncIssue.value) return
+    return { kind: 'home', homeId: syncHome.value, projectIds: projectIds ?? homeSyncIds.value }
+  }
+  return projectIds ? { kind: 'projects', projectIds } : { kind: 'all' }
+}, () => Promise.all([refreshOverview(), reloadHomeSummary()]))
+const refresh = () => sync.refresh()
 const { pendingContentConfirmation, expired } = useWorkbench()
 const { busy: refreshBusy, disabled: refreshDisabled, refresh: refreshPage } = useWorkbenchRefreshAction()
 const { catalog, catalogError, refreshCatalog } = useWorkbenchCatalog()
-const route = useRoute()
 const router = useRouter()
 const ready = computed(() => !!overview.value?.projectionVersion && !!overview.value.projectCount)
 const hasFailed = computed(() => !!error.value || verification.value === 'failed')
@@ -70,7 +92,8 @@ function hideLeavingSkeleton(element: Element) {
   element.setAttribute('aria-hidden', 'true')
 }
 registerWorkbenchRouteReads({
-  busy: computed(() => loading.value || homeSummaryLoading.value),
+  sync: true,
+  busy: computed(() => loading.value || homeSummaryLoading.value || sync.busy.value),
   readAt: computed(() => overview.value?.readAt ?? homeSummary.value?.generatedAt),
   refresh,
 })
@@ -131,7 +154,7 @@ const registrationQuery = computed(() => {
 })
 const recent = computed(() => overview.value?.groups.completed?.items ?? [])
 function specList(query: LocationQueryRaw = {}) {
-  return { path: '/specs', query: { ...query, project: projectId.value } }
+  return { path: '/specs', query: { ...query, project: projectId.value, scope: route.query.scope } }
 }
 const pageActionsInToolbar = useDshPageActions(() => [
   { id: 'refresh', label: refreshBusy.value ? '刷新中…' : '刷新', disabled: refreshDisabled.value, run: refreshPage },
@@ -161,7 +184,11 @@ function selectFocus(value: string | number) {
               <span v-if="overview?.readAt" class="home-read-at home-meta-detail">
                 最近读取 <time :datetime="overview.readAt">{{ dateLabel(overview.readAt) }}</time>
               </span>
-              <span v-if="overview?.readBasis === 'recorded'" class="home-meta-detail">团队进度与本机记录</span>
+              <template v-if="syncHome">
+                <span class="home-meta-detail">{{ syncIssue || '同步范围 · ' + homeLabel }}</span>
+                <RouterLink :to="{ query: { ...route.query, scope: 'all' } }" class="home-panel-link">取消 Home 限定</RouterLink>
+              </template>
+              <SpecSyncStatus />
             </template>
           </p>
         </div>

@@ -416,7 +416,9 @@ export class BotHomeService {
           return { text: JSON.stringify({ ...detail, openHref: '#/specs/' + args.specId, source: '工作台当前续办材料', queriedAt: readAt }, null, 2) }
         }
         if (!projectIds.length) return { text: JSON.stringify({ readAt, home: map.name, total: 0, items: [], source: '工作台，有权查看的启用工程为空' }) }
-        await Promise.all(projectIds.map(pid => syncConventionalProjectSpecs(this.workbench, pid, signal, { force: true })))
+        // Home queries may discover new files, but must not rewrite existing names or paths.
+        const scans = await Promise.allSettled(projectIds.map(pid =>
+          syncConventionalProjectSpecs(this.workbench, pid, signal, { discoveryOnly: true })))
         signal.throwIfAborted()
         const result = this.specReads.workItems({
           query: { entity: 'spec', progressBasis: 'effective', q: args.query ?? '', projectIds,
@@ -428,6 +430,8 @@ export class BotHomeService {
           home: map.name, source: '工作台有效进度', readAt: result.readAt, total: result.total, coverage: result.coverage,
           nextOffset: (args.offset ?? 0) + result.items.length < result.total ? (args.offset ?? 0) + result.items.length : null,
           ...(refreshError ? { warning: '团队进度刷新失败，以下为工作台可读依据。' } : {}),
+          ...(scans.some(scan => scan.status === 'rejected' || scan.value.warnings.length)
+            ? { discoveryWarning: '部分规格来源待核对，请在工作台刷新。' } : {}),
           items: result.items.map(row => ({
             id: row.specId, title: row.title, project: row.projectName, personalStatus: row.status, openHref: '#/specs/' + row.specId,
             contentStatus: row.contentStatus, effectiveProgress: row.progress, goalState: row.goalState, sourceProblem: row.sourceProblem,

@@ -110,6 +110,7 @@ function review(item: CompactWorkItem) {
         <TableRow v-for="{ item, path, reminders: pending } in rows" :key="item.id" :data-spec-id="item.specId">
           <TableHead scope="row" class="item-title">
             <RouterLink :to="detail(item)"><MarkdownReading mode="summary" :source="item.title" /></RouterLink>
+            <span v-if="item.sourceTitle && item.sourceTitle !== item.title" class="row-sub">文件标题 · {{ item.sourceTitle }}</span>
             <span class="row-sub">{{ item.projectName }}{{ !item.active ? ' · 已停用' : '' }}</span>
             <span class="row-sub item-path" :title="path">{{ path }}</span>
             <RouterLink
@@ -176,7 +177,8 @@ function review(item: CompactWorkItem) {
             <ProgressSummary v-else :progress="item.progress" :review-to="review(item)" compact />
           </TableCell>
           <TableCell class="item-updated">
-            <time :datetime="item.updatedAt">{{ dateLabel(item.updatedAt) }}</time>
+            <time :datetime="item.updatedAt" title="登记记录更新">{{ dateLabel(item.updatedAt) }}</time>
+            <span v-if="item.sourceModifiedAt" class="row-sub">文件 {{ dateLabel(item.sourceModifiedAt) }}</span>
             <RouterLink :to="detail(item)" class="row-sub row-open">打开 Spec →</RouterLink>
             <div v-if="manage && item.registrationToken" class="flex items-center gap-3">
               <Button v-if="item.active" type="button" class="px-0" variant="link" :disabled="refreshing || registrationDisabled"

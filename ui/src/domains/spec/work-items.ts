@@ -93,6 +93,8 @@ export function useSpecWorkItems(
       return page?.verification ?? observed?.verification
     if (observed.verification === 'current') {
       if (!page.projectionVersion) return 'pending'
+      if (page.readBasis === 'recorded' && !observed.projectionVersion && page.revision >= observed.revision &&
+        settled.value?.scope === scope.value) return page.verification
       if (page.verification === 'stale' && page.projectionVersion === observedProjection.value) return 'stale'
       if (page.projectionVersion !== observedProjection.value &&
         (scope.value === undefined || settled.value?.scope !== scope.value)) return 'stale'
@@ -121,7 +123,8 @@ export function useSpecWorkItems(
       !page.projectionVersion || page.revision < previous.revision ||
       (page.revision === previous.revision && (page.changeSequence ?? 0) < (previous.changeSequence ?? 0))
     )) return
-    const record = { key: current.key, page, scope: page.projectionVersion === observedProjection.value ? scope.value : undefined }
+    const record = { key: current.key, page, scope: page.projectionVersion === observedProjection.value ||
+      (page.readBasis === 'recorded' && !observedProjection.value) ? scope.value : undefined }
     settled.value = record
     if (!page.projectionVersion) return
     cache.delete(current.key)
@@ -246,7 +249,9 @@ export function useSpecWorkItems(
       return
     }
     if (settled.value.page.readBasis === 'recorded') {
-      if ((sourceState.value?.revision ?? 0) > settled.value.page.revision) void read('replace')
+      if ((sourceState.value?.revision ?? 0) > settled.value.page.revision ||
+        (!observedProjection.value && scope.value !== undefined && settled.value.scope !== scope.value))
+        void read('replace')
       return
     }
     if (sourceState.value?.verification !== 'current') return

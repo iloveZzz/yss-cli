@@ -39,6 +39,8 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
       return current?.verification ?? observed?.verification
     if (current && observed.verification === 'current') {
       if (!current.projectionVersion) return 'pending'
+      if (current.readBasis === 'recorded' && !observed.projectionVersion && current.revision >= observed.revision)
+        return current.verification
       if (current.verification === 'stale' || current.projectionVersion !== observed.projectionVersion)
         return 'stale'
     }
@@ -143,5 +145,5 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
   }, { immediate: true })
   onScopeDispose(() => controller?.abort())
 
-  return { overview, loading, error, verification, refresh, confirmationUpdating }
+  return { overview, loading, error, verification, refresh, reload: () => read(true), confirmationUpdating }
 }

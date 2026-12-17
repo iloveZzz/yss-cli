@@ -11,8 +11,6 @@ import {
   getRoot,
   readProjectSummary,
   recommendSpecStatus,
-  syncAllActiveProjectSpecs,
-  syncConventionalProjectSpecs,
   type CapturedFile,
   type RepoLedgerSnapshot,
 } from '../../../contexts/spec-governance/index.js'
@@ -61,8 +59,17 @@ function sendArtifact(response: Response, file: CapturedFile): void {
 
 export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContext, previews: PrototypePreview): void {
   const checkBusinessAuthority = registerDiscussionRoutes(app, ctx)
+  registerSpecSync(app, ctx)
   app.post('/api/register', (request, response) => {
+    const previous = request.body?.refreshOnly === true ? undefined : new Set(ctx.specSync.activeIds())
     const result = ctx.workbench.register(request.body)
+    // The first CLI registration may also create the project. A refresh-only hook
+    // or a replay of the original receipt must never start a project-wide scan.
+    if (previous && result.registered && typeof result.projectId === 'string' &&
+        !previous.has(result.projectId) && ctx.health.snapshot().status !== 'stalled' &&
+        ctx.specSync.activeIds().includes(result.projectId)) {
+      ctx.specSync.request([result.projectId], undefined, false)
+    }
     // An unchanged title leaves the SQLite revision intact. The source, its
     // materials or the decision ledger can still have changed outside the app.
     if (result.refreshed === true) {
@@ -161,7 +168,8 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   app.post('/api/home/import', ctx.localRead(async (request, signal) => {
     const value = ctx.specGovernance.importHome(request.body)
     if (ctx.health.snapshot().status !== 'stalled') {
-      await syncAllActiveProjectSpecs(ctx.workbench, signal, { force: true })
+      const home = (await ctx.specGovernance.listHomes(String(value.id))).homes[0]
+      if (home && !home.stale) ctx.specSync.request(home.projectIds, undefined, false)
     }
     return value
   }))
@@ -169,7 +177,8 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   app.post('/api/home/bind', ctx.localRead(async (request, signal) => {
     const value = await ctx.specGovernance.bindHome(request.body)
     if (ctx.health.snapshot().status !== 'stalled') {
-      await syncAllActiveProjectSpecs(ctx.workbench, signal, { force: true })
+      const home = (await ctx.specGovernance.listHomes(String(value.id))).homes[0]
+      if (home && !home.stale) ctx.specSync.request(home.projectIds, undefined, false)
     }
     return value
   }))
@@ -460,10 +469,11 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   app.get('/api/specs/:id/detail', ctx.localRead(async (request, signal) => {
     await ctx.specReads.syncTeam(false, signal)
     const rev = ctx.specGovernance.revision()
+    const id = identifier.parse(request.params.id)
     return {
       snapshot: ctx.workbench.snapshot(identifier.parse(request.params.id), ctx.specReads.progressBySpecId()),
-      observationId: rev,
-      specVersion: `node-${rev}`,
+      observationId: ctx.observationId(),
+      specVersion: ctx.specSync.specVersions[id] ?? `node-${rev}`,
     }
   }))
 
@@ -584,7 +594,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
     const actionKind = (request.body as { action?: { kind?: unknown } } | undefined)?.action?.kind
     const projectId = (result as { projectId?: unknown } | undefined)?.projectId
     if (actionKind === 'addProject' && typeof projectId === 'string' && ctx.health.snapshot().status !== 'stalled') {
-      await syncConventionalProjectSpecs(ctx.workbench, projectId, signal, { force: true })
+      ctx.specSync.request([projectId], undefined, false)
     }
     return result
   }))
@@ -671,4 +681,83 @@ function parseSyncScope(input: unknown) {
     case 'spec':
       return parseSecurityConstraintObject({ kind: z.literal(kind), specId: identifier }, input, label)
   }
+}
+
+function registerSpecSync(app: Express, ctx: SpecRoutesContext) {
+  function local(request: Request) {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!view || view.readOnly || !['owner', 'local'].includes(view.kind) || view.jobId || view.specId ||
+        request.get('x-yss-delegated-by') || request.get('x-yss-project-role') === 'view')
+      throw new WorkbenchError('FORBIDDEN', '请在有管理权限的本机工作台同步。', 403)
+    ctx.assertActive()
+  }
+
+  // Never include an inaccessible project's paths, counts or identifiers in a shared result.
+  async function authorized(request: Request, projectIds: string[], write: boolean) {
+    const ids: string[] = []
+    for (const id of projectIds) {
+      try {
+        await checkProjectAccess(ctx, request, id, write ? 'write' : 'read')
+        ids.push(id)
+      } catch (cause) {
+        if (projectIds.length < 2 || request.get('x-yss-allowed-projects') !== undefined ||
+            (cause instanceof WorkbenchError && cause.code === 'SERVICE_STALLED') ||
+            (request.destroyed && !request.complete)) throw cause
+      }
+    }
+    local(request)
+    if (!ids.length && projectIds.length) throw new WorkbenchError('FORBIDDEN', '当前范围的工程权限无法核实。', 403)
+    return { ids, skipped: projectIds.length - ids.length }
+  }
+
+  async function resolve(request: Request, scope: ReturnType<typeof parseSyncScope>, write: boolean) {
+    local(request)
+    let ids = ctx.specSync.activeIds()
+    const unavailable = new Set<string>()
+    let specId: string | undefined
+    if (scope.kind === 'spec') {
+      specId = scope.specId
+      const spec = ctx.workbench.spec(scope.specId)
+      ids = ids.filter(id => spec.active && spec.projectId === id)
+    } else if (scope.kind === 'projects' || scope.kind === 'home') {
+      if (scope.projectIds) ids = ids.filter(id => scope.projectIds!.includes(id))
+      if (scope.kind === 'home') {
+        const home = (await ctx.specGovernance.listHomes(scope.homeId)).homes[0]
+        if (!home || home.stale || home.sourceError)
+          throw new WorkbenchError('CONFLICT', 'Home 绑定已失效，请重新核对。', 409)
+        // Saved but currently unverifiable bindings must not be scanned or silently counted as success.
+        for (const binding of home.bindings) {
+          if (binding.projectId && !home.projectIds.includes(binding.projectId)) unavailable.add(binding.projectId)
+        }
+        ids = ids.filter(id => home.projectIds.includes(id) || unavailable.has(id))
+      }
+    }
+    if (write && !ids.length) throw new WorkbenchError('CONFLICT', '当前范围没有可同步的启用工程或规格。', 409)
+    return { ...await authorized(request, ids, write), specId, unavailable }
+  }
+
+  app.post('/api/workbench/spec-sync', async (request, response, next) => {
+    try {
+      const { ids, specId, skipped, unavailable } = await resolve(request, parseSyncScope(request.body), true)
+      const { runId } = ctx.specSync.request(ids, specId, true, skipped, unavailable)
+      response.status(202).json({ runId })
+    } catch (error) { next(error) }
+  })
+  app.get('/api/workbench/spec-sync/status', ctx.localRead(async request => {
+    local(request)
+    if (request.query.runId !== undefined) {
+      const run = ctx.specSync.lookup(identifier.parse(request.query.runId))
+      const { ids, skipped } = await authorized(request, run.targets.map(target => target.projectId), false)
+      const current = ctx.specSync.lookup(run.runId)
+      if (!skipped) return current
+      return { ...current, skipped: skipped + current.skipped, status: current.finishedAt ? 'partial' : 'running',
+        targets: current.targets.filter(row => ids.includes(row.projectId)),
+        results: current.results.filter(row => ids.includes(row.projectId)) }
+    }
+    const { projectIds, ...rest } = request.query
+    const { ids, specId, skipped, unavailable } = await resolve(request, parseSyncScope({
+      ...rest, ...(projectIds === undefined ? {} : { projectIds: Array.isArray(projectIds) ? projectIds : [projectIds] }),
+    }), false)
+    return { results: ctx.specSync.status(ids, specId, unavailable), skipped }
+  }))
 }

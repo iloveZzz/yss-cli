@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { projectFile, readLocal } from '../../../kernel/app-paths.js'
+import { readPrototype, prototypeDigest } from './prototype-files.js'
 import { identifier, lifecycleStages, sha256, WorkbenchError, workStatuses } from '../../../protocol.js'
 import { menuBarOverviewResponse, menuBarScope, type MenuBarBucket, type MenuBarScope } from '../../../protocol/menu-bar.js'
 import { wireObject } from '../../../protocol/wire.js'
@@ -22,8 +24,9 @@ export type TeamProgressResolution =
   | { kind: 'projected', progress: ProjectedProgressSummary }
 
 export interface TeamProgressResolver {
-  refresh(fresh?: boolean, signal?: AbortSignal): Promise<boolean | void>
+  refresh(fresh?: boolean, signal?: AbortSignal, roots?: readonly string[]): Promise<boolean | void>
   canDecide?(projectRoot: string): boolean
+  canSync?(teamIds: readonly string[]): boolean
   resolve(projectRoot: string, sourcePath: string): TeamProgressResolution
 }
 
@@ -78,21 +81,45 @@ function stagesInSpec(records: ModelRow[], status: string) {
   return status !== 'unmarked' || records.length ? 'todo' : 'unmarked'
 }
 
+type ObservationScope = {
+  projectId: string
+  specId?: string
+  ledgerCache: Map<string, RepoLedgerSnapshot>
+}
+
+// Confirmation deliberately omits references and incomplete drafts. Their changes
+// still matter to a reader. Only compute these extra digests on a sync pass.
+function supplementalDigest(root: string, target: string, prototype: boolean, cache: Map<string, string>) {
+  const key = JSON.stringify([root, target, prototype])
+  const existing = cache.get(key)
+  if (existing) return existing
+  try {
+    const digest = prototype
+      ? prototypeDigest([...readPrototype(root, target).files].map(([path, bytes]) => ({ path, sha256: sha256(bytes) })))
+      : sha256(readLocal(projectFile(root, target), 16 * 1024 * 1024))
+    cache.set(key, digest)
+    return digest
+  } catch { return 'unreadable' }
+}
+
 function specRows(
   workbench: Workbench,
   teamResolver?: TeamProgressResolver,
+  scope?: ObservationScope,
 ) {
   const catalog = workbench.catalog()
   const projects = new Map(catalog.projects.map(project => [project.id, project]))
   const stages = indexed(workbench.store.rows('stage_records'))
   const confirmations = indexed(workbench.store.rows('confirmations'))
-  const ledgerCache = new Map<string, RepoLedgerSnapshot>()
+  const ledgerCache = scope?.ledgerCache ?? new Map<string, RepoLedgerSnapshot>()
+  const fileDigests = new Map<string, string>()
 
   return catalog.specs.flatMap(spec => {
     const project = projects.get(spec.projectId)
-    if (!project) return []
+    if (!project || (scope && (project.id !== scope.projectId || !spec.active ||
+        (scope.specId && spec.id !== scope.specId)))) return []
     const prior = confirmations.get(spec.id) ?? []
-    const { content, sourceHealth, sourceProblem } = workbench.specView(spec, prior, ledgerCache)
+    const { content, sourceHealth, sourceProblem, sourceTitle, sourceDigest, sourceModifiedAt, resources } = workbench.specView(spec, prior, ledgerCache)
     const specId = String(spec.id)
     const projectRoot = String(project.rootPath)
     const sourcePath = String(spec.sourcePath)
@@ -190,7 +217,26 @@ function specRows(
     }
     for (const entry of reminders) reminderCounts[entry.kind]++
 
+    // Health of a reference belongs to synchronization, not to the approval digest.
+    const extra: string[] = []
+    let materialWarning: string | undefined
+    if (scope) for (const { record, health } of resources) {
+      if (record.targetType !== 'local') continue
+      let unreadable = health !== 'available'
+      if (!unreadable && (record.usage === 'reference' || !content.artifactDigest)) {
+        const digest = supplementalDigest(projectRoot, record.target, record.kind === 'prototype', fileDigests)
+        extra.push(digest)
+        unreadable = digest === 'unreadable'
+      }
+      if (unreadable) materialWarning ??= (record.usage === 'reference' ? '参考资料不可读 · ' : '必要材料不可读 · ') + record.target
+    }
+    const contentVersion = sha256(JSON.stringify([sourcePath, sourceDigest, content.artifactDigest, resources, extra]))
+    const decisionVersion = sha256(JSON.stringify([content.status, content.scope, content.questions, content.blockers,
+      content.ledger, content.confirmedVersion, content.adoptedScope, content.materialChanges]))
     return [{
+      contentVersion, decisionVersion,
+      teamUnavailable: teamRes.kind === 'unavailable',
+      materialWarning,
       spec,
       canDecide,
       effectiveStatus,
@@ -212,6 +258,7 @@ function specRows(
         projectRoot,
         title: String(spec.title),
         specTitle: String(spec.title),
+        sourceTitle, sourceModifiedAt,
         sourcePath,
         active,
         stage: manualStage,
@@ -258,6 +305,13 @@ function linkedReviews(externalRepo: SpecGovernanceRepository) {
     } catch { /* Keep counts for the other saved links. */ }
   }
   return { github: github.size, gitlab: gitlab.size }
+}
+
+function stateFields(row: ReturnType<typeof specRows>[number]) {
+  const { item, effectiveActiveStages, attention, primaryMaterialChange, decisionVersion } = row
+  const { progress, sourceModifiedAt: _modified, ...visible } = item
+  return [visible, progress?.evidenceDigest, progress?.teamFreshness, [...effectiveActiveStages], attention,
+    primaryMaterialChange, decisionVersion]
 }
 
 export class SpecReadModel {
@@ -314,18 +368,45 @@ export class SpecReadModel {
     this.cached = undefined
   }
 
-  async syncTeam(fresh = false, signal?: AbortSignal) {
-    if (!this.teamResolver) return
-    const changed = await this.teamResolver.refresh(fresh, signal)
-    if (fresh || changed) this.cached = undefined
+  private pendingTeam?: Promise<void>
+
+  canSync(teamIds: readonly string[]) {
+    return !teamIds.length || this.teamResolver?.canSync?.(teamIds) === true
   }
+
+  async syncTeam(fresh = false, signal?: AbortSignal, roots?: readonly string[]) {
+    const resolver = this.teamResolver
+    if (!resolver) return
+    // Followers share an observation, never the first HTTP caller's cancellation signal.
+    while (this.pendingTeam) {
+      const completed = await this.pendingTeam.then(() => true, () => false)
+      signal?.throwIfAborted()
+      if (completed && !fresh) return
+    }
+    const request = resolver.refresh(fresh, signal, roots).then(changed => {
+      if (fresh || changed) this.cached = undefined
+    })
+    this.pendingTeam = request
+    try { await request } finally {
+      if (this.pendingTeam === request) this.pendingTeam = undefined
+    }
+  }
+
+  observe(scope: ObservationScope) {
+    return specRows(this.workbench, this.teamResolver, scope).map(row => {
+      const { item, contentVersion, materialWarning } = row
+      const stateVersion = sha256(JSON.stringify(stateFields(row)))
+      return { item, contentVersion, stateVersion, materialWarning, teamUnavailable: row.teamUnavailable }
+    })
+  }
+
+  invalidate() { this.cached = undefined }
 
   private read(fresh = false) {
     const revision = this.workbench.store.revision()
     if (fresh || !this.cached || this.cached.revision !== revision || performance.now() >= this.cached.expiresAt) {
       const rows = specRows(this.workbench, this.teamResolver)
-      const version = sha256(JSON.stringify(rows.map(({ item, effectiveActiveStages, attention, primaryMaterialChange }) =>
-        [item, [...effectiveActiveStages], attention, primaryMaterialChange])))
+      const version = sha256(JSON.stringify(rows.map(row => [row.contentVersion, stateFields(row)])))
       this.cached = {
         revision,
         specFingerprint: this.specDataFingerprint(),
@@ -472,7 +553,7 @@ export class SpecReadModel {
         (!query.reminderKinds.length || reminderKinds.some(kind => query.reminderKinds.includes(kind) && item.reminderCounts[kind])) &&
         (!query.needsReconfirmation || item.needsReconfirmation) &&
         (!query.attention.length || attention.some(kind => query.attention.includes(kind) || query.attention.includes('any'))) &&
-        (!keyword || [item.title, item.sourcePath, item.projectName, item.notes, item.nextAction, item.blocker]
+        (!keyword || [item.title, item.sourceTitle ?? '', item.sourcePath, item.projectName, item.notes, item.nextAction, item.blocker]
           .some(value => value.toLowerCase().includes(keyword)))
     })
     matches.sort(({ item: left }, { item: right }) =>

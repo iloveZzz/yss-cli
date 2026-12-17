@@ -19,6 +19,11 @@ export function homeManagementLink(id: string, agentReturn?: string) {
 
 const activeHome = computed(() => homes.value?.find(home => home.id === selectedHomeId.value))
 const homeProjectIds = computed(() => selectedHomeId.value ? activeHome.value?.projectIds ?? [] : undefined)
+// Include saved bindings for diagnostics only. The service revalidates the checkout before scanning.
+const homeSyncIds = computed(() => [...new Set([
+  ...homeProjectIds.value ?? [],
+  ...activeHome.value?.bindings?.flatMap(entry => entry.projectId ? [entry.projectId] : []) ?? []
+])])
 const homeLabel = computed(() => activeHome.value ? homeName(activeHome.value) : selectedHomeId.value ? '产品 Home' : '')
 const homeIssue = computed(() => {
   if (!selectedHomeId.value) return ''
@@ -59,6 +64,6 @@ export function useWorkbenchHomes() {
   return {
     selectedHomeId: shallowReadonly(selectedHomeId), homes: shallowReadonly(homes),
     loading: shallowReadonly(loading), error: shallowReadonly(error),
-    activeHome, homeLabel, homeIssue, homeProjectIds, refreshHomes, selectHome
+    activeHome, homeLabel, homeIssue, homeProjectIds, homeSyncIds, refreshHomes, selectHome
   }
 }

@@ -128,7 +128,7 @@ export class RealtimeHub {
       const writeNow = () => {
         if (response.writableEnded || response.destroyed) return
         if (!verify()) return
-        if (!response.write(JSON.stringify(this.ctx.sourceState()) + '\n')) {
+        if (!response.write(JSON.stringify(this.ctx.sourceState(request.get('authorization'))) + '\n')) {
           response.destroy()
         }
       }
@@ -478,7 +478,7 @@ export class RealtimeHub {
         const pushLegacy = () => {
           if (!check()) return
           if (topicDisposers.size > 0) return
-          sendSafe(this.ctx.sourceState())
+          sendSafe(this.ctx.sourceState(credential))
         }
         offAnyChange = this.ctx.bus.onAny(pushLegacy)
         offVerify = this.ctx.bus.onVerify(() => { check() })

@@ -84,6 +84,9 @@ export interface SourceStatePayload {
   revision: number
   changeSequence: number
   sourceVersions: Record<string, unknown>
+  specVersions?: Record<string, string>
+  specSyncSequence?: number
+  specProjectVersions?: Record<string, number>
   jobsVersion: string
   activityVersions: unknown
   externalVersion: string
@@ -111,6 +114,8 @@ export interface SharedHttpContext {
 
 /** Scoped route context for `spec-governance` routes (projects-specs, spec-portfolio-analysis, progress-pilot). */
 export interface SpecRoutesContext extends SharedHttpContext {
+  readonly specSync: import('../../contexts/spec-governance/index.js').SpecSyncService
+  observationId(): number
   refreshProjection():number
   readonly teamBridge: BotTeamBridgeService
   readonly deliveryRepo: DeliveryRepository
@@ -209,7 +214,7 @@ export interface SystemRoutesContext extends SharedHttpContext {
   readonly delivery: BotDeliveryService
   readonly dshNotificationId: string
   readonly desktopFlushes: Map<string, { editorId: string, ok: boolean, at: number }>
-  sourceState(): SourceStatePayload
+  sourceState(authorization?: string): SourceStatePayload
   allPendingJobs(): ReturnType<typeof loadJobPreview>
   homeSummary(
     projectId: string | undefined,

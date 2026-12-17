@@ -223,5 +223,5 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
   app.post('/api/specs/:id/quality-loop', retiredLifecycleWrite)
   app.post('/api/projects/:id/research-sources', retiredLifecycleWrite)
 
-  app.get('/api/source-state', (_request, response) => response.json(ctx.sourceState()))
+  app.get('/api/source-state', (request, response) => response.json(ctx.sourceState(request.get('authorization'))))
 }

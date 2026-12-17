@@ -8,6 +8,8 @@ interface DisplayState {
 const displays = new Map<string, DisplayState>()
 </script>
 <script setup lang="ts">
+import SpecSyncStatus from '@/components/SpecSyncStatus.vue'
+import { provideSpecSync } from '@/hooks/useSpecSync'
 import { layoutZoom } from '@/lib/layout-geometry'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
@@ -35,7 +37,7 @@ import WorkFilters from './components/WorkFilters.vue'
 import GlobalClausesView from './components/GlobalClausesView.vue'
 import SpecPortfolioAnalysisView from './portfolio-analysis/SpecPortfolioAnalysisView.vue'
 const { catalog, catalogError, refreshCatalog } = useWorkbenchCatalog()
-const { selectedHomeId, activeHome, homeLabel, homeProjectIds, homeIssue, loading: homeLoading, refreshHomes, selectHome } = useWorkbenchHomes()
+const { selectedHomeId, activeHome, homeLabel, homeProjectIds, homeSyncIds, homeIssue, loading: homeLoading, refreshHomes, selectHome } = useWorkbenchHomes()
 const route = useRoute()
 const scopedHome = computed(() => route.query.scope !== 'all' && selectedHomeId.value)
 const ancestors = computed(() => scopedHome.value && homeLabel.value ? [{ label: homeLabel.value, to: '/projects' }] : [])
@@ -51,16 +53,25 @@ const query = computed(() => scopedHome.value ? { ...filters.value, projectIds: 
 const queryEnabled = computed(() => !scopedHome.value || scopedProjectIds.value.length > 0)
 const {
   result: lastResult, resultsCurrent, loading, loadingMore, error,
-  verification, verificationError, confirmationUpdating, writable, refresh, loadMore
+  verification, verificationError, confirmationUpdating, writable, refresh: reread, loadMore
 } = useSpecWorkItems(query, queryEnabled)
 const result = computed(() => queryEnabled.value && (!scopedHome.value || resultsCurrent.value) ? lastResult.value : undefined)
-watch(selectedHomeId, () => {
-  const scope = homeProjectIds.value
-  if (!scope || !activeHome.value || !scopedHome.value) return
-  const keep = filters.value.projectIds.filter(id => scope.includes(id))
-  if (keep.length !== filters.value.projectIds.length) update({ projectIds: keep })
-})
-registerWorkbenchRouteReads({ busy: loading, readAt: computed(() => result.value?.readAt), refresh })
+// Keep explicit project filters when switching Home. Clearing an empty intersection
+// would unexpectedly widen a subsequent refresh to every member of that Home.
+const sync = provideSpecSync(() => {
+  if (route.query.view === 'portfolio' || route.query.view === 'clauses') return
+  const projectIds = filters.value.projectIds
+  if (scopedHome.value) {
+    if (homeLoading.value || homeIssue.value) return
+    const ids = homeSyncIds.value.filter(id => !projectIds.length || projectIds.includes(id))
+    if (!ids.length) return
+    return { kind: 'home', homeId: selectedHomeId.value, projectIds: ids }
+  }
+  return projectIds.length ? { kind: 'projects', projectIds } : { kind: 'all' }
+}, reread, false)
+const refresh = () => sync.refresh()
+const busy = computed(() => loading.value || sync.busy.value)
+registerWorkbenchRouteReads({ sync: true, busy, readAt: computed(() => result.value?.readAt), refresh })
 const showPlaceholder = computed(() =>
   queryEnabled.value && !registered.value.length && !error.value && verification.value !== 'failed' &&
   (loading.value || verification.value === 'pending') &&
@@ -189,7 +200,7 @@ const specsViewMode = computed<'specs' | 'clauses' | 'portfolio'>({
     void router.replace({ query: { ...route.query, view: v === 'specs' ? undefined : v } })
   }
 })
-const refreshLabel = computed(() => loading.value && !loadingMore.value && result.value ? '刷新中…' : '刷新结果')
+const refreshLabel = computed(() => busy.value && !loadingMore.value && result.value ? '刷新中…' : '刷新结果')
 const pageActionsInToolbar = useDshPageActions(() => {
   if (specsViewMode.value === 'clauses') {
     return [
@@ -204,7 +215,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     ]
   }
   return [
-    { id: 'refresh', label: refreshLabel.value, disabled: loading.value || !queryEnabled.value, run: refresh },
+    { id: 'refresh', label: refreshLabel.value, disabled: busy.value || !queryEnabled.value, run: refresh },
     { id: 'associate-spec', label: '关联更多 Spec', run: () => router.push('/projects') }
   ]
 })
@@ -327,7 +338,8 @@ function all() {
       </template>
       <span v-if="loading && result?.projectionVersion && !confirmationUpdating" class="muted">{{ loadingMore ? ' · 正在追加' : ' · 刷新中' }}</span>
     </span>
-    <Button v-if="!pageActionsInToolbar" type="button" variant="ghost" :disabled="loading" @click="refresh">
+    <SpecSyncStatus />
+    <Button v-if="!pageActionsInToolbar" type="button" variant="ghost" :disabled="busy || !queryEnabled" @click="refresh">
       {{ refreshLabel }}
     </Button>
   </div>

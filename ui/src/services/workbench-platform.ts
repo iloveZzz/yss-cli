@@ -726,6 +726,8 @@ export interface SourceState {
   verificationError?: string | null
   activityVersions?: Record<string, string>
   specVersions?: Record<string, string>
+  specSyncSequence?: number
+  specProjectVersions?: Record<string, number>
   agentSessionVersions?: Record<string, string>
   agentQueueVersions?: Record<string, string>
   jobsVersion?: string

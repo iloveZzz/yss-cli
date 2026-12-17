@@ -1,3 +1,4 @@
+import { historyField, newSpec, registrationKey } from './spec-registrations.js'
 import { documentTitle, metadataBlock, registrationTitle, withdrawnSpec } from '../domain/spec-governance-helpers.js'
 import { acceptedClauses } from '../application/spec-scope.js'
 import { lstatSync, realpathSync } from 'node:fs'
@@ -60,7 +61,7 @@ const actions = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('visitSpec'), specId: identifier }).strict(),
   z.object({ kind: z.literal('updateProject'), projectId: identifier, name: shortText, rootPath: localPath, active: z.boolean() }).strict(),
   z.object({ kind: z.literal('setProjectDisposition'), projectId: identifier, disposition }).strict(),
-  editableSpec.extend({ kind: z.literal('editSpec'), specId: identifier }).strict(),
+  editableSpec.extend({ kind: z.literal('editSpec'), specId: identifier, followDocumentTitle: z.literal(true).optional() }).strict(),
   z.object({ kind: z.literal('setStageRecord'), specId: identifier, stage: z.enum(lifecycleStages),
     progress: stageProgress, note: z.string().max(16_384), resources }).strict(),
   z.object({
@@ -162,7 +163,7 @@ export function getRoot(project: ModelRow): string {
 
 export { projectFile } from '../../../kernel/app-paths.js'
 
-export { documentTitle, registrationTitle, withdrawnSpec }
+export { documentTitle, registrationTitle, registrationKey, withdrawnSpec }
 
 function markdown(root: string, relative: string) {
   if (!['.md', '.markdown'].includes(extname(relative).toLowerCase())) {
@@ -181,11 +182,6 @@ function projectView(record: ModelRow) {
   } catch {
     return { record, sourceDirectories: [], available: false, message: '原工程目录不可读，请重新核对。' }
   }
-}
-
-function historyField(before: ModelRow | null, after: ModelRow) {
-  return Object.fromEntries(Object.entries(after).filter(([key, value]) => before?.[key] !== value)
-    .map(([key, value]) => [key, { before: before?.[key] ?? null, after: value }]))
 }
 
 export interface MaterialChangeItem {
@@ -341,10 +337,6 @@ export function captureMaterials(root: string, spec: ModelRow, source: Pick<Retu
 
 // A conventional source may still exist, or be restored later. Only explicit registration
 // should put it back in the catalog. Keep the exclusion scoped to this project and path.
-export function registrationKey(projectId: string, sourcePath: string) {
-  return sha256(JSON.stringify([projectId, sourcePath.normalize('NFD').toLowerCase()]))
-}
-
 export class Workbench {
   constructor(readonly store: WorkbenchStore) {}
 
@@ -494,7 +486,7 @@ export class Workbench {
     if (request.kind === 'editSpec') {
       const project = this.project(String(spec.projectId))
       values = Object.fromEntries(Object.keys(editableSpec.shape).map(key => [key, spec[key] ?? null]))
-      guard = { projectActive: project.active, projectRoot: project.rootPath }
+      guard = { projectActive: project.active, projectRoot: project.rootPath, titleOrigin: spec.titleOrigin }
     } else if (request.kind === 'setStageRecord') {
       const scope = z.enum(lifecycleStages).parse(request.stage)
       const prior = this.store.rows('stage_records').find(row => row.specId === spec.id && row.stage === scope)
@@ -845,6 +837,8 @@ export class Workbench {
     let root: string | undefined
     let sourceHealth = 'available'
     let sourceMessage: string | null = null
+    let sourceDigest: string | undefined
+    let sourceTitle: string | undefined
     let sourceModifiedAt: string | null = null
     const blockers: string[] = []
     const materialChanges: MaterialChangeItem[] = []
@@ -873,6 +867,9 @@ export class Workbench {
       if (!root) root = getRoot(this.project(String(record.projectId)))
       const source = markdown(root, String(record.sourcePath))
       sourceModifiedAt = source.modifiedAt
+      sourceDigest = source.digest
+      sourceTitle = documentTitle(source.text)
+      if (withdrawnSpec(source.text)) sourceMessage = '主规格已移出，请核对去向。原登记和历史已保留。'
       const block = source.text.match(metadataBlock)
       if (block) {
         try {
@@ -1030,7 +1027,10 @@ export class Workbench {
     let adoptedScope: {scope:string,digest:string,unavailable:string[],changed:string[]}|undefined
     if (ledgerCtx.ledger.scopes?.some(e=>ledgerCtx.renameChain.paths.has(e.specPath))) {
       try {
-        const accepted=acceptedClauses(this,record)
+        const accepted=acceptedClauses({
+          store: this.store, project: id => this.project(id), source: id => this.source(id),
+          specLedgerContext: () => ledgerCtx,
+        },record)
         if (accepted) {
           const {scope,digest,unavailable,changed}=accepted
           adoptedScope={scope,digest,unavailable,changed}
@@ -1061,7 +1061,7 @@ export class Workbench {
       : null
 
     return {
-      record, sourceHealth, sourceMessage, sourceProblem, sourceModifiedAt, resources, progress: null as unknown,
+      record, sourceHealth, sourceMessage, sourceProblem, sourceModifiedAt, sourceTitle, sourceDigest, resources, progress: null as unknown,
       content: {
         status,
         scope,
@@ -1134,12 +1134,12 @@ export class Workbench {
       const { project } = this.ensureProject(rootPath, undefined, at)
       if (!project.active) throw new WorkbenchError('CONFLICT', '该工程已停用。', 409)
       const projectId = project.id
-      const prior = this.store.rows('specs').find(spec => spec.projectId === projectId && spec.sourcePath === request.source)
+      const prior = this.store.rows('specs').find(spec => spec.projectId === projectId && registrationKey(projectId, String(spec.sourcePath)) === registrationKey(projectId, request.source))
       if (prior) {
         if (prior.active !== true) {
           throw new WorkbenchError('CONFLICT', '该规格已停用，请先从原入口恢复。', 409)
         }
-        const nextTitle = (source.text.match(/^#\s+(.+)$/m)?.[1].trim() || basename(request.source)).slice(0, 200)
+        const nextTitle = registrationTitle(prior, source.text)
         if (nextTitle !== prior.title) {
           const updated = { ...prior, id: String(prior.id), projectId, title: nextTitle, updatedAt: at }
           this.store.saveSpec(updated)
@@ -1152,7 +1152,7 @@ export class Workbench {
         return { changed: false, result: { projectId, specId: null, registered: false, refreshed: false, taskIds: [], viewId: null } }
       }
       this.store.deleteExtensionInTx('specAutoExclusion', registrationKey(projectId, request.source))
-      const record = this.newSpec(projectId, request.source, source.text, at)
+      const record = newSpec(projectId, request.source, source.text, at)
       this.store.saveSpec(record)
       this.store.appendHistory({ id: newId(), projectId, specId: record.id, taskId: null, lifecycleStage: null, at, changes: historyField(null, record) })
       return { changed: true, result: { projectId, specId: record.id, title: record.title, registered: true, refreshed: false, taskIds: [], viewId: null } }
@@ -1169,55 +1169,6 @@ export class Workbench {
         resources: Array.isArray(row.resources) ? row.resources : [],
         updatedAt: typeof row.updatedAt === 'string' ? row.updatedAt : null,
       }))
-  }
-
-  private newSpec(projectId: string, sourcePath: string, document: string, time: string) {
-    const title = document.match(/^#\s+(.+)$/m)?.[1].trim() || basename(sourcePath)
-    return {
-      id: newId(), projectId, sourcePath, title: title.slice(0, 200), stage: 'unmarked', status: 'unmarked',
-      nextAction: '', blocker: '', notes: '', resources: [], active: true, createdAt: time, updatedAt: time, lastVisitedAt: null,
-    }
-  }
-
-  autoRegisterSpecs(
-    projectId: string,
-    entries: ReadonlyArray<{ readonly sourcePath: string, readonly text: string }>,
-  ): { readonly registeredCount: number, readonly specIds: string[] } {
-    if (!entries.length) return { registeredCount: 0, specIds: [] }
-    return this.store.mutateExtension(() => {
-      const parent = this.store.find('projects', projectId)
-      if (!parent || parent.active !== true || (parent.disposition ?? 'registered') !== 'registered') {
-        return { changed: false, result: { registeredCount: 0, specIds: [] } }
-      }
-      const existingKeys = new Set(
-        this.store.rows('specs')
-          .filter(spec => spec.projectId === projectId)
-          .map(spec => String(spec.sourcePath).normalize('NFD').toLowerCase()),
-      )
-      const time = new Date().toISOString()
-      const specIds: string[] = []
-      for (const entry of entries) {
-        const key = entry.sourcePath.normalize('NFD').toLowerCase()
-        if (existingKeys.has(key) || this.store.hasExtension('specAutoExclusion', registrationKey(projectId, key))) continue
-        existingKeys.add(key)
-        const record = this.newSpec(projectId, entry.sourcePath, entry.text, time)
-        this.store.saveSpec(record)
-        this.store.appendHistory({
-          id: newId(),
-          projectId,
-          specId: record.id,
-          taskId: null,
-          lifecycleStage: null,
-          at: time,
-          changes: historyField(null, record),
-        })
-        specIds.push(record.id)
-      }
-      return {
-        changed: specIds.length > 0,
-        result: { registeredCount: specIds.length, specIds },
-      }
-    })
   }
 
   checkedReceipt(specId: string, result: ModelRow, cache?: Map<string, RepoLedgerSnapshot>) {
@@ -1302,7 +1253,7 @@ export class Workbench {
         const old = this.store.rows('specs').find(spec => spec.projectId === action.projectId && spec.sourcePath === action.sourcePath)
         if (old) return { changed: false, result: { projectId: parent.id, specId: old.id, taskIds: [], viewId: null } }
         this.store.deleteExtensionInTx('specAutoExclusion', registrationKey(action.projectId, action.sourcePath))
-        const record = this.newSpec(action.projectId, action.sourcePath, source.text, time)
+        const record = newSpec(action.projectId, action.sourcePath, source.text, time)
         this.store.saveSpec(record)
         return mutationResult(action.projectId, record.id, null, record)
       }
@@ -1665,7 +1616,7 @@ export class Workbench {
           this.store.saveSpec({ ...before, id: action.specId, projectId, updatedAt: time })
           return mutationResult(projectId, action.specId, prior, record, action.stage)
         }
-        const { kind: _kind, specId, ...fields } = action
+        const { kind: _kind, specId, followDocumentTitle, ...fields } = action
         if (fields.resources.some(item => item.targetType === 'local' && item.target === fields.sourcePath && item.usage === 'reference'))
           throw new WorkbenchError('INVALID_INPUT', '主规格文件不能标记为仅参考资料。')
         if (fields.status === 'blocked' && !fields.blocker.trim())
@@ -1690,6 +1641,14 @@ export class Workbench {
           stage({ root, projectId, specId, event: renameEvent, at: time })
         }
         let after: ModelRow & { id: string, projectId: string } = { ...before, ...fields, id: specId, projectId }
+        if (followDocumentTitle) {
+          const title = documentTitle(markdown(root, fields.sourcePath).text)
+          if (!title) throw new WorkbenchError('CONFLICT', '当前文件没有可用的一级标题。', 409)
+          after.title = title
+          after.titleOrigin = 'document'
+        } else if (fields.title !== before.title) {
+          after.titleOrigin = 'custom'
+        }
         if (!isDeepStrictEqual(before, after)) {
           after = { ...after, updatedAt: time }
           this.store.saveSpec(after)

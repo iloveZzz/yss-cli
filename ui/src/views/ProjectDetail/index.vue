@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SpecSyncStatus from '@/components/SpecSyncStatus.vue'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import EngineeringPanel from '@/components/EngineeringPanel.vue'
@@ -108,6 +109,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <Button v-if="canEdit" variant="outline" @click="editProject">编辑项目</Button>
       </div>
     </div>
+    <SpecSyncStatus />
     <Alert v-if="project.record.disposition === 'archived' || project.record.disposition === 'removed'" class="notice warning">
       项目{{ project.record.disposition === 'archived' ? '已归档' : '已移除' }}，可在「产品工程」恢复。
     </Alert>

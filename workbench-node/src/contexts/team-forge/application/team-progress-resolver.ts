@@ -7,7 +7,7 @@ export interface TeamProgressSourcePort {
   configured(): boolean
   memoryIdentity?(): string
   projects(): Promise<{ freshness?: string, value: { delegatedBy?: string, items: Array<{ id?: string, repositories: string[], permissions?: string[] }> } }>
-  list(query: string): Promise<unknown>
+  list(query: string, project?: string): Promise<unknown>
 }
 
 export interface ActiveProjectRootPort {
@@ -47,6 +47,7 @@ export function createTeamProgressResolver(
 ): TeamProgressResolver {
   let identity = team.memoryIdentity?.()
   let lastLoadedAt = 0
+  const failedRepos = new Set<string>()
   let lastDigest = ''
   let failedReason: string | null = null
   let projectsAvailable = false
@@ -70,14 +71,16 @@ export function createTeamProgressResolver(
     projectsAvailable,
     knownTeamRepos: [...knownTeamRepos].sort(),
     decisionRepos: [...decisionRepos].sort(),
-    items: [...itemsByRepoPath.entries()].sort((a, b) => a[0].localeCompare(b[0])),
+    failedRepos: [...failedRepos].sort(),
+    items: [...itemsByRepoPath.entries()].map(([key, value]) => [key, value.evidenceDigest]).sort((a, b) => a[0].localeCompare(b[0])),
   }))
 
   return {
-    async refresh(fresh = false, signal?: AbortSignal) {
+    async refresh(fresh = false, signal?: AbortSignal, roots?: readonly string[]) {
       const binding = team.memoryIdentity?.()
       const configured = team.configured()
       if (binding !== identity || !configured) {
+        failedRepos.clear()
         lastLoadedAt = 0
         identity = binding
         repoIdentityCache.clear()
@@ -96,10 +99,18 @@ export function createTeamProgressResolver(
       }
       if (!fresh && lastLoadedAt && performance.now() - lastLoadedAt < 2500) return false
       const activeSignal = signal ?? new AbortController().signal
-      for (const root of projects.listActiveProjectRoots()) {
+      const relevant = new Set<string>()
+      for (const root of roots ?? projects.listActiveProjectRoots()) {
         if (!fresh && repoIdentityCache.has(root)) continue
-        repoIdentityCache.set(root, await resolveGitRepoIdentity(root, activeSignal))
+        const info = await resolveGitRepoIdentity(root, activeSignal)
+        activeSignal.throwIfAborted()
+        if (binding !== team.memoryIdentity?.()) return true
+        repoIdentityCache.set(root, info)
+        if (info) relevant.add(info.repo)
       }
+      const previousPermissions = projectPermissions
+      let selected: Array<{ id: string, repositories: string[] }> | undefined
+      let authorized: Set<string> | undefined
       try {
         const projectList = await team.projects()
         const nextKnown = new Set<string>()
@@ -107,6 +118,10 @@ export function createTeamProgressResolver(
           for (const repo of item.repositories) nextKnown.add(repo)
         }
         if (binding !== team.memoryIdentity?.()) return true
+        const visible = projectList.value.items.filter(p => p.id && p.permissions?.includes('view'))
+        authorized = new Set(visible.map(p => p.id!))
+        if (roots) selected = visible.filter(p => p.repositories.some(r => relevant.has(r)))
+          .map(p => ({ id: p.id!, repositories: p.repositories }))
         const current = projectList.freshness === 'online' && !projectList.value.delegatedBy ? projectList.value.items : []
         projectPermissions = new Map(current.flatMap(project => project.id ? [[project.id, new Set(project.permissions)]] : []))
         decisionRepos = new Set([...nextKnown].filter(repo => current.length &&
@@ -120,7 +135,8 @@ export function createTeamProgressResolver(
         if (knownTeamRepos.size === 0) projectsAvailable = false
       }
       try {
-        const result = await team.list('') as {
+        if (!authorized) throw new Error('团队权限待核对。')
+        type List = {
           delegatedBy?: string | null
           freshness: 'online' | 'cached'
           readAt: string
@@ -145,8 +161,35 @@ export function createTeamProgressResolver(
             }>
           }
         }
+        const results: List[] = []
+        const failures = new Set<string>()
+        if (selected) {
+          for (const project of selected) {
+            activeSignal.throwIfAborted()
+            try { results.push(await team.list('', project.id) as List) }
+            catch { for (const repo of project.repositories) failures.add(repo) }
+          }
+        } else results.push(await team.list('') as List)
+        activeSignal.throwIfAborted()
+        if (binding !== team.memoryIdentity?.()) return true
         const next = new Map<string, ProjectedProgressSummary>()
-        for (const item of result.value.items ?? []) {
+        const retainedPermissions = (id: string) => {
+          const before = previousPermissions.get(id)
+          const current = projectPermissions.get(id)
+          return before && current && before.size === current.size && [...before].every(role => current.has(role))
+        }
+        if (selected) {
+          for (const [key, item] of itemsByRepoPath) {
+            const repo = key.split('::')[0]
+            if (!relevant.has(repo) && item.teamProjectId && authorized.has(item.teamProjectId) && retainedPermissions(item.teamProjectId) &&
+                (!item.canDecide || decisionRepos.has(repo))) next.set(key, item)
+          }
+          for (const repo of relevant) failedRepos.delete(repo)
+        } else failedRepos.clear()
+        for (const repo of failures) failedRepos.add(repo)
+        for (const result of results) for (const item of result.value.items ?? []) {
+          if (!item.projectId || !authorized.has(item.projectId) ||
+              (selected && !relevant.has(item.source?.repository ?? ''))) continue
           if (item.source?.repository) knownTeamRepos.add(item.source.repository)
           if (!item.round || item.source?.kind !== 'file' || !item.source.repository || !item.source.path) continue
           const status = mapStatus(item.round.status, item.round.active)
@@ -220,17 +263,22 @@ export function createTeamProgressResolver(
       lastDigest = nextDigest
       return changed
     },
+    canSync(teamIds) {
+      return team.configured() && identity === team.memoryIdentity?.() &&
+        teamIds.every(id => projectPermissions.get(id)?.has('view'))
+    },
     canDecide(projectRoot: string) {
       if (!team.configured()) return true
       const repo = repoIdentityCache.get(projectRoot)?.repo
       return identity === team.memoryIdentity?.() &&
-        (repo ? decisionRepos.has(repo) : repoIdentityCache.has(projectRoot))
+        (repo ? decisionRepos.has(repo) || (projectsAvailable && !knownTeamRepos.has(repo)) : repoIdentityCache.has(projectRoot))
     },
     resolve(projectRoot: string, sourcePath: string): TeamProgressResolution {
       if (!team.configured()) return { kind: 'none' }
       if (identity !== team.memoryIdentity?.()) return { kind: 'unavailable', reason: '账号已切换，请刷新。', unconfirmedMembership: true }
       const info = repoIdentityCache.get(projectRoot)
       if (!info) return { kind: 'none' }
+      if (failedRepos.has(info.repo)) return { kind: 'unavailable', reason: '团队工程读取失败，进度待核实。' }
       if (failedReason) {
         if (projectsAvailable) {
           return knownTeamRepos.has(info.repo)

@@ -205,7 +205,7 @@ export function useSpecEditor(
       event.returnValue = ''
     }
   })
-  async function save() {
+  async function save(followDocumentTitle = false) {
     if (!payload.value || !baseline.value || !spec.value || initializing.value || restoring.value ||
         submitting.value || conflict.value || drafts.recoveryConflict.value) return
     error.value = ''
@@ -220,7 +220,7 @@ export function useSpecEditor(
       await drafts.flush()
       if (own !== generation) return
       const result = await submit(
-        { kind: 'editSpec', specId, ...submitted },
+        { kind: 'editSpec', specId, ...submitted, ...(followDocumentTitle ? { followDocumentTitle: true as const } : {}) },
         revision,
         token
       )

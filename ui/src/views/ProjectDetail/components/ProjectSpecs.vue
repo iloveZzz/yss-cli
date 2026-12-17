@@ -71,7 +71,7 @@ const allLink = computed(() => ({
 }))
 
 function reloadFailed() {
-  if (props.active && error.value) return reload()
+  if (props.active) return reload()
 }
 function retry() {
   return props.refreshError || verification.value === 'failed' ? props.refresh() : reload()

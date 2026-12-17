@@ -4,7 +4,10 @@ import { z } from 'zod'
 import { missing } from '../../../kernel/app-paths.js'
 import { identifier, WorkbenchError } from '../../../protocol.js'
 import { checkWikiPath, openWikiFiles, wikiPathKey } from './wiki-files.js'
-import { specMetadata, type Workbench } from '../infrastructure/workbench.js'
+import type { ModelRow } from '../../../store.js'
+import { readRepoLedger, type RepoLedgerSnapshot } from '../infrastructure/spec-ledger.js'
+import { reconcileRegistrations, registrationKey } from '../infrastructure/spec-registrations.js'
+import { registrationTitle, withdrawnSpec, specMetadata, type Workbench } from '../infrastructure/workbench.js'
 
 type ProjectFiles = Awaited<ReturnType<typeof openWikiFiles>>
 const conventionalDirectories = ['docs/spec', 'docs/specs', 'specs', '.work']
@@ -73,7 +76,17 @@ export async function discoverProjectSpecs(workbench: Workbench, input: unknown,
   }
   const files = await openWikiFiles(root, workbench.store.directory, signal)
   const configured = directory == null ? sourceDirectories(files) : [directory === '.' ? '' : directory]
-  const pending = (configured.length ? configured : ['']).map(path => ({ path, depth: 0 }))
+  const result = await scanDirectory(files, configured.length ? configured : [''], signal)
+  if (workbench.project(projectId).rootPath !== project.rootPath)
+    throw new WorkbenchError('CONCURRENT_CHANGE', '工程目录在扫描期间发生变化，请重试。', 409)
+  const registered = new Set(workbench.store.rows('specs').filter(record => record.projectId === projectId)
+    .map(record => wikiPathKey(String(record.sourcePath))))
+  for (const candidate of result.candidates) candidate.alreadyRegistered = registered.has(wikiPathKey(candidate.sourcePath))
+  return result
+}
+
+async function scanDirectory(files: ProjectFiles, directories: string[], signal: AbortSignal, skipKnown?: (path: string) => boolean) {
+  const pending = directories.map(path => ({ path, depth: 0 }))
   const candidates: { sourcePath: string, title: string, modifiedAt: string | null, alreadyRegistered: boolean }[] = []
   const warnings: string[] = []
   let complete = true
@@ -100,10 +113,11 @@ export async function discoverProjectSpecs(workbench: Workbench, input: unknown,
           continue
         }
         if (!entry.isFile() || !/\.md$/i.test(entry.name)) continue
+        if (skipKnown?.(sourcePath)) continue
         try {
           const { bytes, modifiedAt } = files.read(sourcePath, maxFile)
           const text = decoder.decode(bytes)
-          if (!isMainSpec(files, sourcePath, text)) continue
+          if (!isMainSpec(files, sourcePath, text) || (skipKnown && !isAutoRegistrableSpecPath(sourcePath, text))) continue
           const title = text.match(/^# ([^\r\n]+)/m)?.[1].trim() || posix.basename(sourcePath, posix.extname(sourcePath))
           candidates.push({ sourcePath, title: title.slice(0, 200), modifiedAt, alreadyRegistered: false })
         } catch (cause) {
@@ -116,131 +130,167 @@ export async function discoverProjectSpecs(workbench: Workbench, input: unknown,
       skipped(path, cause instanceof WorkbenchError ? cause.message : '目录无法读取。')
     }
   }
-  if (left < 0 || (left === 0 && pending.length)) skipped(directory ?? '', '已达到 10,000 个目录项上限，请缩小范围。')
+  if (left < 0 || (left === 0 && pending.length)) skipped(directories.join('、'), '已达到 10,000 个目录项上限，请缩小范围。')
   files.assertRoot()
-  if (workbench.project(projectId).rootPath !== project.rootPath) {
-    throw new WorkbenchError('CONCURRENT_CHANGE', '工程目录在扫描期间发生变化，请重试。', 409)
-  }
-  const registered = new Set(workbench.store.rows('specs').filter(record => record.projectId === projectId)
-    .map(record => wikiPathKey(String(record.sourcePath))))
-  for (const candidate of candidates) candidate.alreadyRegistered = registered.has(wikiPathKey(candidate.sourcePath))
   candidates.sort((a, b) => a.sourcePath.localeCompare(b.sourcePath))
   return { candidates, warnings, complete }
 }
 
-const AUTO_SYNC_TTL_MS = 5_000
-const autoSyncTimestamps = new Map<string, number>()
-
 function isAutoRegistrableSpecPath(sourcePath: string, text: string): boolean {
   if (specMetadata(text)) return true
-  // A withdrawal notice can retain the original filename for existing links.
-  if (/^#[ \t]+已移出[：:]/.test(text.trimStart())) return false
+  if (withdrawnSpec(text)) return false
   const base = posix.basename(sourcePath).toLowerCase()
   return base === 'spec.md' || (base.endsWith('-spec.md') && base !== '-spec.md')
 }
 
-/**
- * Automatically discover and register conventional Specs (`docs/spec`, `docs/specs`, `specs`, `.work`)
- * for an active registered project so users and Bots do not need manual spec association.
- * Idempotent: skips any already-registered or previously archived/deactivated spec paths.
- */
-export async function syncConventionalProjectSpecs(
-  workbench: Workbench,
-  projectId: string,
-  signal: AbortSignal,
-  options?: { readonly force?: boolean },
-): Promise<{ readonly registeredCount: number, readonly specIds: string[] }> {
-  const project = workbench.store.find('projects', projectId)
-  if (!project || project.active !== true || (project.disposition ?? 'registered') !== 'registered') {
-    return { registeredCount: 0, specIds: [] }
+type Candidate = { sourcePath: string, text: string }
+type Update = { before: ModelRow, sourcePath: string, title: string }
+
+// Resolve entire connected components before inserting any new path. Only the sole
+// registered ancestor of a simple, unambiguous chain can own its missing path.
+function resolveMoves(
+  files: ProjectFiles, ledger: RepoLedgerSnapshot, records: ModelRow[], warnings: string[],
+  excludedPath: (path: string) => boolean, specId?: string,
+) {
+  const incoming = new Map<string, Set<string>>()
+  const outgoing = new Map<string, Set<string>>()
+  const names = new Map<string, Set<string>>()
+  function link(map: Map<string, Set<string>>, from: string, to: string) {
+    if (!map.has(from)) map.set(from, new Set())
+    map.get(from)!.add(to)
   }
-  const cacheKey = `${workbench.store.databaseId}:${projectId}`
-  const now = performance.now()
-  if (!options?.force) {
-    const prev = autoSyncTimestamps.get(cacheKey)
-    if (prev !== undefined && now - prev < AUTO_SYNC_TTL_MS) {
-      return { registeredCount: 0, specIds: [] }
+  for (const { fromPath, toPath } of ledger.renames) {
+    const from = wikiPathKey(fromPath), to = wikiPathKey(toPath)
+    link(names, from, fromPath)
+    link(names, to, toPath)
+    link(outgoing, from, to)
+    link(incoming, to, from)
+  }
+  const conflicts = [...ledger.conflictingRenamePaths ?? []]
+  const hold = new Set(conflicts.map(wikiPathKey))
+  if (hold.size && (!specId || records.some(row => row.id === specId && hold.has(wikiPathKey(String(row.sourcePath)))))) {
+    warnings.push('更名事件标识重复且内容不同，待核对 · ' + conflicts.slice(0, 6).join('、'))
+  }
+  const moves = new Map<string, string>()
+  const seen = new Set<string>()
+  for (const start of names.keys()) {
+    if (seen.has(start)) continue
+    const component = new Set([start])
+    for (const key of component) {
+      seen.add(key)
+      for (const edges of [incoming, outgoing]) for (const next of edges.get(key) ?? []) component.add(next)
     }
-  }
-  autoSyncTimestamps.set(cacheKey, now)
-
-  const root = String(project.rootPath)
-  let files: ProjectFiles
-  try {
-    files = await openWikiFiles(root, workbench.store.directory, signal)
-  } catch (cause) {
-    signal.throwIfAborted()
-    return { registeredCount: 0, specIds: [] }
-  }
-
-  const dirs = sourceDirectories(files)
-  if (!dirs.length) return { registeredCount: 0, specIds: [] }
-
-  const registered = new Set(
-    workbench.store.rows('specs')
-      .filter(record => record.projectId === projectId)
-      .map(record => wikiPathKey(String(record.sourcePath))),
-  )
-  const pending = dirs.map(path => ({ path, depth: 0 }))
-  const toRegister: Array<{ sourcePath: string, text: string }> = []
-  let left = maxEntries
-
-  while (pending.length && left > 0) {
-    const { path, depth } = pending.pop()!
-    try {
-      files.assertRoot()
-      const entries = await opendir(files.locate(path).path)
-      for await (const entry of entries) {
-        signal.throwIfAborted()
-        if (left-- <= 0) break
-        if (excluded.has(entry.name.toLowerCase())) continue
-        const sourcePath = path ? `${path}/${entry.name}` : entry.name
-        if (entry.isDirectory()) {
-          if (depth < maxDepth) pending.push({ path: sourcePath, depth: depth + 1 })
+    const paths = [...component]
+    const owners = records.filter(row => component.has(wikiPathKey(String(row.sourcePath))))
+    if (specId && !owners.some(row => row.id === specId)) continue
+    const targets = paths.filter(key => !outgoing.has(key))
+    const destination = targets[0]
+    const owner = owners[0]
+    if (owners.length === 1 && owner.active !== true) {
+      for (const key of paths) hold.add(key)
+      continue
+    }
+    const conflict = owners.length > 1 ? '多个路径已有登记'
+      : !targets.length ? '更名链成环'
+      : paths.some(key => (outgoing.get(key)?.size ?? 0) > 1) ? '同一来源有多个去向'
+      : paths.some(key => (incoming.get(key)?.size ?? 0) > 1) ? '多个来源指向同一目标'
+      : paths.some(key => names.get(key)!.size !== 1 || excludedPath(key)) ? '路径冲突或已排除'
+      : undefined
+    const unique = !conflict && targets.length === 1
+    const pathOf = (key: string) => [...names.get(key)!][0]
+    const missingOldPaths = unique && paths.every(key => {
+      if (key === destination) return true
+      try { files.locate(pathOf(key)); return false } catch (cause) { return missing(cause) }
+    })
+    const old = owner && String(owner.sourcePath)
+    const target = unique ? pathOf(destination) : undefined
+    if (missingOldPaths && target && !ledger.anomalies.length && !ledger.tamperedIds.size &&
+        (!owner || names.get(wikiPathKey(old))?.has(old))) {
+      if (!owner || old === target) continue
+      try {
+        const text = decoder.decode(files.read(target, maxFile).bytes)
+        if (/\.md(?:arkdown)?$/i.test(target) && !withdrawnSpec(text) && isMainSpec(files, target, text)) {
+          moves.set(String(owner.id), target)
+          hold.add(destination)
           continue
         }
-        if (!entry.isFile() || !/\.md$/i.test(entry.name)) continue
-        if (registered.has(wikiPathKey(sourcePath))) continue
-        try {
-          const { bytes } = files.read(sourcePath, maxFile)
-          const text = decoder.decode(bytes)
-          if (!isMainSpec(files, sourcePath, text)) continue
-          if (!isAutoRegistrableSpecPath(sourcePath, text)) continue
-          toRegister.push({ sourcePath, text })
-        } catch (cause) {
-          signal.throwIfAborted()
-        }
-      }
-    } catch (cause) {
-      signal.throwIfAborted()
+      } catch { /* An unverified target must not become a duplicate registration. */ }
     }
+    for (const key of paths) hold.add(key)
+    const reason = conflict ?? (!missingOldPaths ? '旧路径仍被占用或不可核实'
+      : ledger.anomalies.length ? '账本异常' : '目标主规格不可核实')
+    if (warnings.length < 30) warnings.push('更名归属待核对（' + reason + '）· ' + paths.slice(0, 6).map(pathOf).join('、'))
   }
-
-  if (!toRegister.length) return { registeredCount: 0, specIds: [] }
-  toRegister.sort((a, b) => a.sourcePath.localeCompare(b.sourcePath))
-  try {
-    files.assertRoot()
-    if (workbench.project(projectId).rootPath !== root) return { registeredCount: 0, specIds: [] }
-    return workbench.autoRegisterSpecs(projectId, toRegister)
-  } catch (cause) {
-    signal.throwIfAborted()
-    return { registeredCount: 0, specIds: [] }
-  }
+  return { moves, hold }
 }
 
-export async function syncAllActiveProjectSpecs(
-  workbench: Workbench,
-  signal: AbortSignal,
-  options?: { readonly force?: boolean },
-): Promise<number> {
-  const activeProjects = workbench.store.rows('projects').filter(
-    row => row.active === true && (row.disposition ?? 'registered') === 'registered',
-  )
-  let total = 0
-  for (const project of activeProjects) {
-    signal.throwIfAborted()
-    const res = await syncConventionalProjectSpecs(workbench, String(project.id), signal, options)
-    total += res.registeredCount
+export type ScanOptions = {
+  discoveryOnly?: boolean
+  specId?: string
+  check?: () => void
+  ledgers?: Map<string, RepoLedgerSnapshot>
+}
+
+export async function syncConventionalProjectSpecs(
+  workbench: Workbench, projectId: string, signal: AbortSignal, options: ScanOptions = {},
+) {
+  const project = workbench.store.find('projects', projectId)
+  const warnings: string[] = []
+  const empty = { registeredCount: 0, specIds: [] as string[], warnings }
+  if (!project || project.active !== true || (project.disposition ?? 'registered') !== 'registered') return empty
+  const root = String(project.rootPath)
+  const files = await openWikiFiles(root, workbench.store.directory, signal)
+  const dirs = options.specId ? [] : conventionalDirectories.filter(path => {
+    try { return files.locate(path).info.isDirectory() } catch (cause) {
+      if (!missing(cause)) warnings.push(path + ' · 目录不可读')
+      return false
+    }
+  })
+  // Already registered paths are checked separately, including non-conventional paths.
+  const excludedPath = (path: string) => workbench.store.hasExtension('specAutoExclusion', registrationKey(projectId, path))
+  const known = new Set(workbench.store.rows('specs').filter(row => row.projectId === projectId)
+    .map(row => wikiPathKey(String(row.sourcePath))))
+  const result = await scanDirectory(files, dirs, signal, path => known.has(wikiPathKey(path)) || excludedPath(path))
+  warnings.push(...result.warnings)
+  signal.throwIfAborted()
+  files.assertRoot()
+  options.check?.()
+  const current = workbench.project(projectId)
+  if (current.rootPath !== root || !current.active || (current.disposition ?? 'registered') !== 'registered')
+    throw new WorkbenchError('CONCURRENT_CHANGE', '扫描期间工程已变化。', 409)
+
+  // No await between re-reading the current registrations, checking files and committing.
+  const records = workbench.store.rows('specs').filter(row => row.projectId === projectId)
+  const ledger = readRepoLedger(root)
+  options.ledgers?.set(root, ledger)
+  const { moves, hold } = resolveMoves(files, ledger, records, warnings, excludedPath, options.specId)
+  const occupied = new Set(records.map(row => wikiPathKey(String(row.sourcePath))))
+  const updates: Update[] = []
+  const entries: Candidate[] = []
+  for (const before of options.discoveryOnly ? [] : records) {
+    if (before.active !== true || (options.specId && before.id !== options.specId)) continue
+    const sourcePath = moves.get(String(before.id)) ?? String(before.sourcePath)
+    if (hold.has(wikiPathKey(sourcePath)) && !moves.has(String(before.id))) continue
+    try {
+      const text = decoder.decode(files.read(sourcePath, maxFile).bytes)
+      specMetadata(text)
+      const title = registrationTitle(before, text)
+      if (title !== before.title || sourcePath !== before.sourcePath) updates.push({ before, sourcePath, title })
+    } catch {
+      if (warnings.length < 30) warnings.push(sourcePath + ' · 主文件或元数据无法核对')
+    }
   }
-  return total
+  for (const { sourcePath } of result.candidates) {
+    const key = wikiPathKey(sourcePath)
+    if (occupied.has(key) || hold.has(key) || excludedPath(key)) continue
+    try {
+      const text = decoder.decode(files.read(sourcePath, maxFile).bytes)
+      if (isMainSpec(files, sourcePath, text) && isAutoRegistrableSpecPath(sourcePath, text)) entries.push({ sourcePath, text })
+    } catch {
+      if (warnings.length < 30) warnings.push(sourcePath + ' · 文件已变化，请重新核对')
+    }
+  }
+  files.assertRoot()
+  options.check?.()
+  return { ...reconcileRegistrations(workbench.store, projectId, root, updates, entries), warnings }
 }

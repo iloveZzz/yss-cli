@@ -33,6 +33,7 @@ export interface RepoLedgerSnapshot {
   anomalies: LedgerAnomaly[]
   fileDigests?: Map<string, string>
   rootKey?: string
+  conflictingRenamePaths?: Set<string>
   tamperedIds: Set<string>
   tamperedQuestionKeys: Set<string>
   tamperedConfirmSpecPaths: Set<string>
@@ -374,6 +375,8 @@ export function readRepoLedger(root: string, allowRead?: (path:string) => boolea
               result.tamperedConfirmSpecPaths.add(ev.specPath)
               affectedPaths.add(ev.specPath)
             } else if (ev.kind === 'renameSpec') {
+              result.conflictingRenamePaths ??= new Set()
+              result.conflictingRenamePaths.add(ev.fromPath).add(ev.toPath)
               affectedPaths.add(ev.fromPath)
               affectedPaths.add(ev.toPath)
             }

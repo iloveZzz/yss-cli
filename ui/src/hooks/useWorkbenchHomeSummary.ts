@@ -182,6 +182,8 @@ export function useWorkbenchHomeSummary(projectId: Ref<string | undefined>) {
       () => sourceState.value?.revision,
       () => sourceState.value?.jobsVersion,
       () => sourceState.value?.projectionVersion,
+      () => projectId.value ? sourceState.value?.specProjectVersions?.[projectId.value]
+        : JSON.stringify(sourceState.value?.specProjectVersions),
       () => sourceState.value?.runtimeHealth?.status,
     ],
     () => {
@@ -218,6 +220,7 @@ export function useWorkbenchHomeSummary(projectId: Ref<string | undefined>) {
     loading,
     error,
     refresh: () => read(true),
+    reload: () => read(false),
   }
 }
 

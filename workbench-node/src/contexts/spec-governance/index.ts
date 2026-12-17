@@ -1,3 +1,4 @@
+export { SpecSyncService } from './application/spec-sync.js'
 export { repositoryApproval } from './application/repository-approval.js'
 export { registrationChange, changeRegistrations } from './application/spec-registration.js'
 export { getRoot } from '../../kernel/app-paths.js'
@@ -47,7 +48,6 @@ export type { PendingLedgerRecord, RepoLedgerSnapshot } from './infrastructure/s
 export {
   discoverProjectSpecs,
   readProjectSummary,
-  syncAllActiveProjectSpecs,
   syncConventionalProjectSpecs,
 } from './application/project-reads.js'
 export {

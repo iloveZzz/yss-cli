@@ -42,6 +42,7 @@ export function useWorkbenchCatalog() {
 }
 
 interface RouteReads {
+  sync?: boolean
   busy: Readonly<Ref<boolean>>
   readAt: Readonly<Ref<string | undefined>>
   refresh: () => Promise<unknown>

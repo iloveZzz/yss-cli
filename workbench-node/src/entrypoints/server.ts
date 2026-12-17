@@ -25,7 +25,7 @@ import {
 } from '../protocol.js'
 import type { PlatformIdentity } from '../runtime/capability-policy.js'
 import { ServiceLifetime, type LifetimeStopResult } from '../runtime/lifetime.js'
-import { syncAllActiveProjectSpecs, type SpecReadModel } from '../contexts/spec-governance/index.js'
+import { SpecSyncService, type SpecReadModel } from '../contexts/spec-governance/index.js'
 import { newId, parseJson, WorkbenchStore } from '../store.js'
 import {
   apiAuthGateMiddleware, apiJsonAndActiveMiddleware, securityAndOriginMiddleware,
@@ -208,7 +208,26 @@ export async function startServer(
     return true
   }
 
-  function sourceState() {
+  const specSync = new SpecSyncService(services.workbench, specReads,
+    () => !closing && health.snapshot().status !== 'stalled',
+    () => {
+      try { return services.teamBridge.team.memoryIdentity() } catch { return undefined }
+    },
+    projectId => services.deliveryRepo.teamIdsForProject(projectId),
+    projectId => {
+      if (projectId) {
+        observation++
+        projection = undefined
+        homeSummaryAggregator.invalidate()
+        bus.emit('directory', { aggregateId: 'spec-sync', projectId })
+      } else {
+        bus.emit('preference', { aggregateId: 'spec-sync' })
+      }
+    })
+
+  function sourceState(authorization?: string) {
+    const view = sessionView(authorization)
+    const local = view?.kind === 'owner' || (view?.kind === 'local' && !view.specId && !view.jobId && !view.readOnly)
     const revision = store.revision()
     if (lastExternal?.revision !== revision) {
       lastExternal = { revision, version: sha256(JSON.stringify(external.list())) }
@@ -217,11 +236,16 @@ export async function startServer(
       revision,
       changeSequence: bus.sequence,
       sourceVersions: {},
+      ...(local ? {
+        specVersions: specSync.specVersions,
+        specSyncSequence: specSync.sequence,
+        specProjectVersions: specSync.projectVersions,
+      } : {}),
       jobsVersion: allPendingJobs().version,
       activityVersions: runActivity.versions(),
       externalVersion: lastExternal.version,
       readBasis: 'recorded' as const,
-      verification: (projection ? 'current' : 'pending') as 'current' | 'pending',
+      verification: (observation ? 'current' : 'pending') as 'current' | 'pending',
       projectionObservationId: observation || null,
       projectionRevision: projection?.revision ?? null,
       projectionVersion: projection?.version ?? null,
@@ -255,6 +279,8 @@ export async function startServer(
     assertActive,
     activeStream,
     sourceState,
+    specSync,
+    observationId: () => observation,
     allPendingJobs,
     homeSummary: (projectId, view, fresh = false, options) => homeSummaryAggregator.read(ctx, projectId, view, fresh, options),
     refreshProjection: () => {
@@ -483,17 +509,8 @@ export async function startServer(
     const watchStreams = setInterval(() => bus.emitVerify(), 15_000).unref()
     lifetime.add('verify-timer', () => { clearInterval(watchStreams) })
 
-    // Slow checkouts must not hold up desktop readiness. Each registration publishes
-    // the usual directory revision, including to clients already showing the list.
-    const scan = new AbortController()
-    const startupSpecs = syncAllActiveProjectSpecs(ctx.workbench, scan.signal, { force: true })
-      .catch(() => {
-        if (!scan.signal.aborted) console.warn('启动时未能完成 Spec 扫描，请在工程的“Spec 与文件”中核对。')
-      })
-    lifetime.add('startup-spec-scan', async () => {
-      scan.abort()
-      await startupSpecs
-    })
+    lifetime.add('spec-sync', () => specSync.stop())
+    specSync.start()
   } catch (error) {
     closing = true
     await lifetime.stop()

@@ -3,7 +3,7 @@ import { useQuery } from '@pinia/colada'
 import { useRealtimeTopic } from './useRealtimeTopic'
 import { provideWorkbenchScope, useWorkbench } from './useWorkbench'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog } from './useWorkbenchReads'
-import { useWorkbenchVerification } from './useWorkbenchVerification'
+import { provideSpecSync } from './useSpecSync'
 import { ApiError, errorMessage, type Snapshot } from '@/services/workbench'
 import { loadProjectSummary, type ProjectSummary } from '@/services/workbench-read'
 import { withTimeout } from '@/lib/abort'
@@ -13,15 +13,11 @@ export function provideProjectDetailWorkbench(
   afterVerification?: () => Promise<unknown> | undefined
 ) {
   const { expired, sourceState, submit: submitCommand } = useWorkbench()
-  const { verify } = useWorkbenchVerification()
   const { catalog, refreshCatalog } = useWorkbenchCatalog()
   const summary = shallowRef<ProjectSummary>()
   const loading = shallowRef(false)
   const error = shallowRef('')
   const missing = shallowRef(false)
-  const refreshOwner = shallowRef<AbortController>()
-  const refreshing = computed(() => refreshOwner.value !== undefined)
-  const refreshError = shallowRef('')
   let pending: { controller: AbortController; result: Promise<boolean> } | undefined
   let disposed = false
 
@@ -98,8 +94,6 @@ export function provideProjectDetailWorkbench(
     pending?.controller.abort()
     pending = undefined
     loading.value = false
-    refreshOwner.value?.abort()
-    refreshOwner.value = undefined
   }
   // Bind `@pinia/colada` query cache entry keyed by `['project', projectId]` and subscribe to `project:<id>` WS topic.
   useQuery({
@@ -122,7 +116,6 @@ export function provideProjectDetailWorkbench(
     summary.value = undefined
     missing.value = false
     error.value = ''
-    refreshError.value = ''
     void reloadProject()
   }, { immediate: true })
   watch(() => catalogProject.value?.rootPath, (rootPath) => {
@@ -133,29 +126,19 @@ export function provideProjectDetailWorkbench(
     resetRequests()
   })
 
-  async function refresh(): Promise<boolean> {
-    if (!projectId() || expired.value || disposed || refreshing.value) return false
-    const own = new AbortController()
-    refreshOwner.value = own
-    refreshError.value = ''
-    const projectRead = reloadProject()
-    try {
-      await verify(own.signal, '工程 Spec 核验失败。')
-      const summaryRead = await projectRead
-      if (refreshOwner.value !== own || expired.value) return false
-      await afterVerification?.()
-      return summaryRead && refreshOwner.value === own && !expired.value
-    } catch (cause) {
-      if (refreshOwner.value === own) refreshError.value = cause instanceof DOMException && cause.name === 'TimeoutError'
-        ? '请求核验超时，请重试。' : errorMessage(cause)
-      return false
-    } finally {
-      own.abort()
-      if (refreshOwner.value === own) refreshOwner.value = undefined
-    }
-  }
-
+  const sync = provideSpecSync(() => {
+    const id = projectId()
+    return id && catalogProject.value?.active ? { kind: 'projects', projectIds: [id] } : undefined
+  }, async () => {
+    const id = projectId()
+    const ok = await reloadProject()
+    if (id === projectId() && !disposed) await afterVerification?.()
+    return ok
+  }, false)
+  const { busy: refreshing, failure: refreshError } = sync
+  const refresh = () => sync.refresh()
   registerWorkbenchRouteReads({
+    sync: true,
     busy: computed(() => loading.value || refreshing.value),
     readAt: computed(() => sourceState.value?.projectionVersion ? sourceState.value.readAt : undefined),
     refresh

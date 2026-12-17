@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SpecSyncStatus from '@/components/SpecSyncStatus.vue'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -63,7 +64,7 @@ const router = useRouter()
 const workbench = provideSpecDetailWorkbench(() =>
   typeof route.params.specId === 'string' ? route.params.specId : undefined
 )
-const { snapshot, submit, sourceState, loading: snapshotLoading, error: snapshotError, refresh } = workbench
+const { snapshot, sourceState, loading: snapshotLoading, error: snapshotError, refresh } = workbench
 const detailHeading = useTemplateRef<InstanceType<typeof WorkbenchBreadcrumb>>('detail-heading')
 const detailRetry = useTemplateRef<InstanceType<typeof Button>>('detail-retry')
 const contentPanel = useTemplateRef<InstanceType<typeof ContentPanel>>('content-panel')
@@ -296,6 +297,7 @@ watch(issueManaged, (active) => {
 const sourceReadable = computed(() => spec.value?.sourceHealth === 'available')
 const sourceUsable = computed(() => sourceReadable.value && !spec.value?.content.metadataError && !!(spec.value?.content.adoptedScope?.digest || spec.value?.content.artifactDigest))
 const sourceRefreshKey = shallowRef(0)
+watch(() => sourceState.value?.specVersions?.[String(route.params.specId)], () => { sourceRefreshKey.value++ })
 async function refreshSource() {
   if (await refresh()) sourceRefreshKey.value += 1
 }
@@ -455,7 +457,10 @@ async function syncResources() {
   syncingResources.value = true
   syncError.value = ''
   try {
-    await submit({ kind: 'refreshSpec', specId })
+    if (!await workbench.sync.refresh()) {
+      syncError.value = workbench.sync.failure.value || '部分材料待核对，请查看同步详情。'
+      return
+    }
     if (spec.value?.record.id !== specId) return
     await refreshIdle()
     if (spec.value?.record.id === specId) copyNotice.value = '已同步主规格关联。'
@@ -533,6 +538,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <div class="spec-heading-top">
             <WorkbenchBreadcrumb ref="detail-heading" :title="spec.record.title" v-bind="breadcrumb" />
             <div class="inline-meta">
+              <SpecSyncStatus />
               <Badge variant="secondary" class="spec-status-badge">
                 {{ lifecycleStatus }}
               </Badge>
@@ -545,6 +551,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <span v-if="dirty" class="warning-text">有未保存修改</span>
             </div>
           </div>
+          <p v-if="spec.sourceTitle && spec.sourceTitle !== spec.record.title" class="spec-origin">
+            文件标题 · {{ spec.sourceTitle }}
+          </p>
           <p class="spec-origin">
             <RouterLink :to="`/projects/${spec.record.projectId}`">
               {{ project?.record.name ?? '未知工程' }}
@@ -959,7 +968,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <div class="platform-section">
             <div class="section-heading">
               <h2>关联资源</h2>
-              <Button variant="outline" :disabled="editBusy" @click="syncResources">
+              <Button v-if="!dshWorkbenchView" variant="outline" :disabled="editBusy || workbench.sync.busy.value" @click="syncResources">
                 <LoadingIndicator :active="syncingResources" />
                 {{ syncingResources ? '正在同步…' : '同步主规格关联' }}
               </Button>
@@ -1044,6 +1053,14 @@ const pageActionsInToolbar = useDshPageActions(() => {
               标题
               <Input v-model="draft.title" name="title" required />
             </label>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <span v-if="spec.record.titleOrigin === 'document'" class="muted">跟随文档标题，手动修改后保留自定义名称</span>
+              <template v-else>
+                <span class="muted">{{ spec.record.titleOrigin === 'custom' ? '自定义名称' : '保留原登记名' }}</span>
+                <Button type="button" size="sm" variant="outline" :disabled="editBusy || dirty || !spec.sourceTitle"
+                  @click="saveSpec(true)">跟随文档标题</Button>
+              </template>
+            </div>
             <label>
               主规格相对路径
               <Input v-model="draft.sourcePath" name="sourcePath" required spellcheck="false" />

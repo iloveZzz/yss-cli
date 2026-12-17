@@ -372,6 +372,10 @@ async function refreshFrom(action: 'manual' | 'retry', event?: MouseEvent) {
   const owner = { type: action }
   refreshAction.value = owner
   try {
+    if (action === 'manual' && routeReads.value?.sync) {
+      await routeReads.value.refresh()
+      return
+    }
     if (lightweight.value) {
       if (specDetail.value || route.meta.projectDetail === true) {
         await Promise.all([routeReads.value?.refresh(), refreshGlobalHomeSummary()])

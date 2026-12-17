@@ -1,3 +1,4 @@
+import { provideSpecSync } from './useSpecSync'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { useQuery } from '@pinia/colada'
 import { useRealtimeTopic } from './useRealtimeTopic'
@@ -14,9 +15,7 @@ export function provideSpecDetailWorkbench(specId: () => string | undefined) {
   const readError = shallowRef('')
   const error = computed(() => readError.value || (sourceState.value?.verification === 'failed'
     ? `工作台后台核验失败。${sourceState.value.verificationError ?? ''}` : ''))
-  const version = computed(() => sourceState.value?.projectionVersion
-    ? sourceState.value.specVersions?.[specId() ?? '']
-    : undefined)
+  const version = computed(() => sourceState.value?.specVersions?.[specId() ?? ''])
   const observation = computed(() => sourceState.value?.projectionObservationId)
   const snapshot = computed<Snapshot | null>(() => {
     if (!detail.value) return null
@@ -164,9 +163,18 @@ export function provideSpecDetailWorkbench(specId: () => string | undefined) {
     if (ok && !disposed && specId() === id && revision !== undefined &&
       (snapshot.value?.revision ?? -1) < revision) await refresh()
   }
-  registerWorkbenchRouteReads({ busy: loading, readAt: computed(() => snapshot.value?.readAt), refresh })
+  const sync = provideSpecSync(() => {
+    const id = specId()
+    return id ? { kind: 'spec', specId: id } : undefined
+  }, refresh, false)
+  registerWorkbenchRouteReads({
+    sync: true,
+    busy: computed(() => loading.value || sync.busy.value),
+    readAt: computed(() => snapshot.value?.readAt),
+    refresh: () => sync.refresh()
+  })
 
-  return provideWorkbenchScope({
+  const workbench = provideWorkbenchScope({
     snapshot,
     loading,
     error,
@@ -186,4 +194,5 @@ export function provideSpecDetailWorkbench(specId: () => string | undefined) {
       })
     }
   })
+  return { ...workbench, sync }
 }
