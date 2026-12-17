@@ -63,6 +63,14 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   const checkBusinessAuthority = registerDiscussionRoutes(app, ctx)
   app.post('/api/register', (request, response) => {
     const result = ctx.workbench.register(request.body)
+    // An unchanged title leaves the SQLite revision intact. The source, its
+    // materials or the decision ledger can still have changed outside the app.
+    if (result.refreshed === true) {
+      try { ctx.refreshProjection() } catch {
+        // Registration already committed. Keep the original receipt retryable.
+        console.warn('Spec 已登记，当前列表未能同步更新，请刷新结果。')
+      }
+    }
     response.json(result)
   })
 

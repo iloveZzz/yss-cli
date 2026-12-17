@@ -25,7 +25,7 @@ import {
 } from '../protocol.js'
 import type { PlatformIdentity } from '../runtime/capability-policy.js'
 import { ServiceLifetime, type LifetimeStopResult } from '../runtime/lifetime.js'
-import type { SpecReadModel } from '../contexts/spec-governance/index.js'
+import { syncAllActiveProjectSpecs, type SpecReadModel } from '../contexts/spec-governance/index.js'
 import { newId, parseJson, WorkbenchStore } from '../store.js'
 import {
   apiAuthGateMiddleware, apiJsonAndActiveMiddleware, securityAndOriginMiddleware,
@@ -482,6 +482,18 @@ export async function startServer(
     lifetime.add('matter-checkpoint', () => { clearInterval(checkpoints) })
     const watchStreams = setInterval(() => bus.emitVerify(), 15_000).unref()
     lifetime.add('verify-timer', () => { clearInterval(watchStreams) })
+
+    // Slow checkouts must not hold up desktop readiness. Each registration publishes
+    // the usual directory revision, including to clients already showing the list.
+    const scan = new AbortController()
+    const startupSpecs = syncAllActiveProjectSpecs(ctx.workbench, scan.signal, { force: true })
+      .catch(() => {
+        if (!scan.signal.aborted) console.warn('启动时未能完成 Spec 扫描，请在工程的“Spec 与文件”中核对。')
+      })
+    lifetime.add('startup-spec-scan', async () => {
+      scan.abort()
+      await startupSpecs
+    })
   } catch (error) {
     closing = true
     await lifetime.stop()

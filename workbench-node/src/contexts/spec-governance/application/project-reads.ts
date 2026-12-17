@@ -133,6 +133,8 @@ const autoSyncTimestamps = new Map<string, number>()
 
 function isAutoRegistrableSpecPath(sourcePath: string, text: string): boolean {
   if (specMetadata(text)) return true
+  // A withdrawal notice can retain the original filename for existing links.
+  if (/^#[ \t]+已移出[：:]/.test(text.trimStart())) return false
   const base = posix.basename(sourcePath).toLowerCase()
   return base === 'spec.md' || (base.endsWith('-spec.md') && base !== '-spec.md')
 }
@@ -218,6 +220,7 @@ export async function syncConventionalProjectSpecs(
   toRegister.sort((a, b) => a.sourcePath.localeCompare(b.sourcePath))
   try {
     files.assertRoot()
+    if (workbench.project(projectId).rootPath !== root) return { registeredCount: 0, specIds: [] }
     return workbench.autoRegisterSpecs(projectId, toRegister)
   } catch (cause) {
     signal.throwIfAborted()
