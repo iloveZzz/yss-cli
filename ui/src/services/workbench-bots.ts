@@ -699,7 +699,7 @@ export interface BotEvidence {
   delivery?: BotDeliveryItem[]
 }
 export interface BotWorkspaceChoice {
-  root: string; projectId?: string; disposition: string; active: boolean; restored: boolean; scope: BotFolderMode
+  root: string; projectId?: string; disposition: string; active: boolean; restored: boolean; viaHomeRoot?: boolean; scope: BotFolderMode
   source: 'project' | 'home' | 'manual'; permission: BotPermission; pending: boolean; denied?: string; directories: string[]
 }
 export interface BotHomeWorkspace {

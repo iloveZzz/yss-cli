@@ -20,6 +20,20 @@ type Choice = WorkspaceChoice
 type Ask = (input: { prompt: string, reason: string, options: string[] }, signal: AbortSignal) => Promise<string>
 type Claim = (root: string, title: string) => Promise<{ release: () => void }> | { release: () => void }
 
+function boundHomeRoot(map: WorkspaceMap, projectId: unknown, root: unknown) {
+  if (map.localOnly || map.root !== root || typeof projectId !== 'string' || !projectId) return
+  const members = map.members.filter(member => !member.extra && !member.reason && member.choices.some(choice =>
+    choice.root === root && choice.projectId === projectId && choice.active && !choice.denied &&
+    choice.disposition === 'registered'))
+  return members.length === 1 ? members[0] : undefined
+}
+
+// Only the bound root of this map can make a removed member available without a saved restoration.
+function rootForRemovedMember(map: WorkspaceMap, member: WorkspaceMember, choice: Choice, bound: ModelRow) {
+  if (choice.disposition !== 'removed' || choice.source !== 'home' || choice.denied || member.extra || member.reason) return
+  return boundHomeRoot(map, bound.projectId, bound.path)
+}
+
 const argsSchema = z.object({
   action: z.enum(HOME_ACTIONS),
   project: z.string().trim().min(1).max(128).optional(),
@@ -160,13 +174,10 @@ export class BotHomeService {
   }
 
   async verifyOwnHomeId(map: WorkspaceMap, access: ScopeAccess, projectId: string, root: string) {
-    if (map.localOnly || map.root !== root) return
-    const members = map.members.filter(member => !member.extra && member.choices.some(choice =>
-      choice.root === root && choice.projectId === projectId && choice.active && !choice.denied &&
-      choice.disposition === 'registered'))
-    if (members.length !== 1) return
+    const member = boundHomeRoot(map, projectId, root)
+    if (!member) return
     await access(projectId, 'read')
-    await this.specGovernance.verifyBotHomeMember(map, members[0]!, root)
+    await this.specGovernance.verifyBotHomeMember(map, member, root)
     return map.id
   }
 
@@ -248,27 +259,34 @@ export class BotHomeService {
     const lastCheckout = lastProject ? worktrees[lastProject] ?? null : null
     const anchor = asObject(conversation.checkout)
     const sandboxMode = conversation.sandboxMode === 'required' ? 'required' : 'off'
-    const homes = await Promise.all(maps.map(async map => ({
-      id: map.id, name: map.name, localOnly: !!map.localOnly,
-      members: await Promise.all(map.members.map(async member => {
+    const homes = await Promise.all(maps.map(async map => {
+      // Resolve the whole map first. A member may finish before the root's access check.
+      const resolved = await Promise.all(map.members.map(async member => {
         const choices = await Promise.all(member.choices.map(async choice => {
           const source = choice.root === anchor.path ? 'project' : member.extra ?? 'home'
           const folder = await resolveChoice(choice, source, options, access)
           if (boundReadOnly || map.members.some(other => other.readOnly && other.choices.some(c => c.root === choice.root)))
             choice.viewOnly = true
-          return { root: choice.root, source, active: choice.active, projectId: choice.projectId, disposition: choice.disposition,
-            updatedAt: choice.updatedAt, identity: choice.identity, denied: choice.denied, restored: this.restored(map, member, choice),
-            scope: choice.denied ? 'blocked' as const : folder.mode, directories: Object.keys(folder.directories),
-            permission: choice.viewOnly ? 'readOnly' as const : permission }
+          return { choice, source, folder }
         }))
+        return { member, choices }
+      }))
+      const members = resolved.map(({ member, choices }) => {
         const selected = worktrees[member.key]
-        const multiple = choices.filter(choice => !choice.denied).length > 1
+        const multiple = choices.filter(({ choice }) => !choice.denied).length > 1
         return { key: member.key, description: member.description, readOnly: member.readOnly, reason: member.reason,
           // Only the settings preview needs the label. Keep existing conversation scope digests stable.
           repositoryName: conversation.id ? undefined : member.repositoryName,
-          choices: choices.map(choice => ({ ...choice, pending: selected ? choice.root !== selected : multiple })) }
-      })),
-    })))
+          choices: choices.map(({ choice, source, folder }) => ({
+            root: choice.root, source, active: choice.active, projectId: choice.projectId, disposition: choice.disposition,
+            updatedAt: choice.updatedAt, identity: choice.identity, denied: choice.denied, restored: this.restored(map, member, choice),
+            ...(rootForRemovedMember(map, member, choice, anchor) ? { viaHomeRoot: true } : {}),
+            scope: choice.denied ? 'blocked' as const : folder.mode, directories: Object.keys(folder.directories),
+            permission: choice.viewOnly ? 'readOnly' as const : permission, pending: selected ? choice.root !== selected : multiple,
+          })) }
+      })
+      return { id: map.id, name: map.name, localOnly: !!map.localOnly, members }
+    }))
     const specQueries = full && maps.some(map => !map.localOnly)
     const terminal = specQueries && permission === 'fullAccess' && homeCommandAvailable(sandboxMode) &&
       homes.some(home => home.members.some(member => member.choices.some(choice =>
@@ -324,7 +342,7 @@ export class BotHomeService {
             (boundProject.disposition === 'removed' && maps.some(map => map.localOnly))))) {
         throw new WorkbenchError('CONCURRENT_CHANGE', '绑定工程或助手目录范围已变化，请重新核对。', 409)
       }
-      return { settings, permission: limitBotPermission(options.accessMode,
+      return { settings, boundProject, permission: limitBotPermission(options.accessMode,
         limitBotPermission(live.permission, this.ceiling(options.assistantId))) }
     }
 
@@ -463,6 +481,7 @@ export class BotHomeService {
       }
       const target = choice
       if (target.denied) throw new WorkbenchError('FORBIDDEN', target.denied, 403)
+      const homeRoot = options.access && rootForRemovedMember(map, member, target, bound)
       const identity = target.identity ?? folderIdentity(target.root)
       const fileKey = (path: string) => member.key + '@' + identity.slice(0, 16) + '/' + path
       const checkIdentity = () => {
@@ -472,25 +491,29 @@ export class BotHomeService {
       }
       const scope = () => {
         checkIdentity()
+        const { settings, permission, boundProject } = current()
+        if (homeRoot && (boundProject?.active !== true || (boundProject.disposition ?? 'registered') !== 'registered'))
+          throw new WorkbenchError('CONCURRENT_CHANGE', 'Home 主仓登记已变化，请重新核对。', 409)
         const live = this.store.rows('projects').find(project => project.rootPath === target.root)
         if ((target.projectId !== live?.id || (member.extra && live?.disposition === 'removed')) || live?.disposition === 'archived' ||
           live?.disposition === 'removed' && (target.disposition !== 'removed' || target.updatedAt !== live.updatedAt)) {
           throw new WorkbenchError('FORBIDDEN', '工程登记身份已变化或工程已归档。', 403)
         }
-        const { settings, permission } = current()
-        if (member.extra === 'manual' && (this.store.find('projects', boundId)?.disposition === 'removed' ||
+        if (member.extra === 'manual' && (boundProject?.disposition === 'removed' ||
             !settings.folders[boundId]?.siblings?.some(item => item.id === member.fingerprint))) {
           throw new WorkbenchError('FORBIDDEN', '同级文件夹授权已撤销。', 403)
         }
         const folder = computeBotFolderScope(settings, String(live?.id ?? ''), target.root)
         if (folder.reason || folder.mode === 'blocked') throw new WorkbenchError('FORBIDDEN', folder.reason ?? '该成员已被排除。', 403)
-        return { live, folder, permission }
+        const needsRestore = live?.disposition === 'removed' && !homeRoot && !this.restored(map, member, target)
+        return { needsRestore, folder, permission }
       }
 
       const authorize = async (writing = false) => {
         signal.throwIfAborted()
         if (boundId) await options.access?.(boundId, writing ? 'write' : 'read')
         await options.access?.(target.projectId, writing ? 'write' : 'read')
+        if (homeRoot) await this.specGovernance.verifyBotHomeMember(map, homeRoot, map.root)
         if (!member.extra) await this.specGovernance.verifyBotHomeMember(map, member, target.root)
         if (member.extra === 'manual') {
           const liveMaps = await this.specGovernance.discoverBotHomeMaps(String(bound.path), undefined)
@@ -498,7 +521,7 @@ export class BotHomeService {
             throw new WorkbenchError('CONCURRENT_CHANGE', '目录已被工程或 Home 覆盖，请重新核对。', 409)
         }
         const state = scope()
-        if (state.live?.disposition === 'removed' && !this.restored(map, member, target)) {
+        if (state.needsRestore) {
           throw new WorkbenchError('FORBIDDEN', '已移除的工程须在此 Home 恢复。', 403)
         }
         signal.throwIfAborted()
@@ -506,7 +529,7 @@ export class BotHomeService {
       }
       await options.access?.(target.projectId, 'read')
       const state = scope()
-      if (state.live?.disposition === 'removed' && !this.restored(map, member, target)) {
+      if (state.needsRestore) {
         const confirm = '恢复到此 Home'
         const answer = await askChoice('将 ' + member.key + ' 恢复到 ' + map.name + '？', '该工程在全局已移除。恢复成功后只在此 Home 可用，保留全局移除状态。', [confirm, '暂不恢复'], signal)
         if (answer !== confirm) {

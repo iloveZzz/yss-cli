@@ -8,16 +8,20 @@ export function accessLabel(permission: BotPermission, mode?: BotFolderMode) {
   return mode === 'selected' ? '限定目录 · ' + label : label
 }
 
+function needsRestore(choice: BotWorkspaceChoice) {
+  return choice.disposition === 'removed' && !choice.restored && !choice.viaHomeRoot
+}
+
 export function workspaceStatus(choice: BotWorkspaceChoice, options?: { showAccess: boolean }) {
   if (choice.denied) return choice.denied
   if (choice.scope === 'blocked') return '禁止访问'
   if (choice.disposition === 'archived') return '已归档'
   if (choice.pending && !options?.showAccess) return '待选择检出'
-  if (choice.disposition === 'removed' && !choice.restored) return '首次使用时恢复'
+  if (needsRestore(choice)) return '访问前需确认恢复'
   return accessLabel(choice.permission, choice.scope)
 }
 
 export function usableChoice(choice: BotWorkspaceChoice) {
   return !choice.denied && !choice.pending && choice.scope !== 'blocked' && choice.disposition !== 'archived' &&
-    (choice.disposition !== 'removed' || choice.restored)
+    !needsRestore(choice)
 }

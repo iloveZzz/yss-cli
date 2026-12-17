@@ -38,7 +38,7 @@ function savedStatus(id: string) {
 
 <template>
   <div class="related-folders">
-    <p class="text-xs text-muted-foreground">本机个人单聊自动识别同一 Home 的工程。</p>
+    <p class="text-xs text-muted-foreground">本机单聊自动关联已核验的 Home 成员。</p>
     <HomeFolderRow :name="project.name" :choices="folders.current" current
       :fallback="accessLabel(workspace.permission)" />
     <template v-for="home in folders.homes" :key="home.id">
