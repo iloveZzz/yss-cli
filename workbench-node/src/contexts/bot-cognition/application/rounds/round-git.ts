@@ -23,7 +23,7 @@ const commitArgs = z
       .regex(/^[^\x00-\x1f\x7f]+$/),
   })
   .strict()
-function tool(name: string, description: string, schema: z.ZodObject) {
+function tool(name: 'git_status' | 'git_diff' | 'git_commit' | 'git_push', description: string, schema: z.ZodObject) {
   const { $schema, ...inputSchema } = z.toJSONSchema(schema)
   return { name, description, inputSchema }
 }
@@ -242,7 +242,7 @@ export function roundGit(ctx: RoundRuntimeContext, params: ExecuteRoundParams, c
   async function invoke(name: string, args: Record<string, unknown>, connection?: AbortSignal) {
     const signal = connection ? AbortSignal.any([connection, params.controller.signal]) : params.controller.signal
     signal.throwIfAborted()
-    if (!definitions.some((d) => d.name === name)) return reject('当前轮未授权此操作。')
+    if (!definitions.some((d) => d.name === name)) return reject('当前工程工具列表中没有这项 Git 操作。')
     const remote = name === 'git_push',
       write = remote || name === 'git_commit'
     if (write && (busy || denied)) return reject('已有 Git 操作在处理或已拒绝。')

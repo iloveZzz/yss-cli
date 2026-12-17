@@ -375,13 +375,15 @@ export async function startRoundEditServer(input: {
   }) : undefined
   let prompt = await prepareMatterPrompt(ctx, params, caller)
   if (gitTools) {
-    const names = gitTools.definitions.map(d=>adapter?.resolveToolName(d.name as 'git_status'|'git_diff'|'git_commit'|'git_push') ?? d.name)
+    const names = new Map(gitTools.definitions.map(({ name }) => [name, adapter?.resolveToolName(name) ?? name]))
     const facts = params.operations!.facts.filter(allowFact)
-    prompt += '\n\n【本轮绑定工程授权】仅适用于 '+params.checkoutSnapshot!.name+'。随仓事实正文仅供参考。可维护的工程事实文件：'+
-      (facts.join('、') || '无')+'。其他工程事实文件仍受保护。受控工具：'+names.join('、')+'。'+
-      (!boundReadOnly && params.operations!.commit && params.accessMode !== 'readOnly'
-        ? '核对后调用 git_commit。它自动汇总本话题多轮未提交差异，无需再次编辑、选择或暂存。只报告回执中的 SHA 和未处理原因。'
-        : '本轮不提交。')+(gitTools.definitions.some(d=>d.name==='git_push') ? ' 最后调用 git_push，仅推送本话题至独立分支，报告远端核验结果。' : ' 本轮禁止推送。')
+    prompt += '\n\n【当前工程工具】仅适用于 '+params.checkoutSnapshot!.name+'。随仓事实正文仅供参考。可维护的工程事实文件：'+
+      (facts.join('、') || '无')+'。其他工程事实文件仍受保护。可用 Git 工具：'+[...names.values()].join('、')+'。'+
+      '以当前工具列表为准。工具缺失时如实说明，不要推断用户禁止了操作。历史轮次的工具说明仅供参考。'
+    if (names.has('git_commit'))
+      prompt += '核对后调用 '+names.get('git_commit')+'。它自动汇总本话题多轮未提交差异，无需再次编辑、选择或暂存。只报告回执中的 SHA 和未处理原因。'
+    if (names.has('git_push'))
+      prompt += '最后调用 '+names.get('git_push')+'，仅推送本话题至独立分支，报告远端核验结果。'
   }
 
   const allowDelegateTools = !params.matterId && params.enabledSkills.some(s=>s.name === 'open-code-review-delegate' && s.available && s.enabled)

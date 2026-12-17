@@ -649,8 +649,10 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
     if (name.startsWith('git_')) {
       const pack = options.gitTools
-      if (!pack?.definitions.some(tool => tool.name === name) || ((name === 'git_commit' || name === 'git_push') && options.readOnly))
-        return mcpToolResult('当前轮未授权该 Git 操作。', true, 'forbidden')
+      if (options.readOnly && (name === 'git_commit' || name === 'git_push'))
+        return mcpToolResult('当前工程为只读，无法执行 Git 写入。', true, 'forbidden')
+      if (!pack?.definitions.some(tool => tool.name === name))
+        return mcpToolResult('当前工程工具列表中没有这项 Git 操作。', true, 'forbidden')
       const result = await pack.invoke(name, args, questionSignal)
       return mcpToolResult(result.text, result.isError, result.errorCode)
     }
