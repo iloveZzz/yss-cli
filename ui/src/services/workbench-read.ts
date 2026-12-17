@@ -93,6 +93,7 @@ export function withSavedContentConfirmation(item: CompactWorkItem): CompactWork
   return {
     ...item,
     contentStatus: 'confirmed',
+    adoptedScope: undefined,
     hasUnadoptedChanges: false,
     needsReconfirmation: false,
     reminders: item.reminders?.filter(reminder => reminder.kind !== 'ready'),

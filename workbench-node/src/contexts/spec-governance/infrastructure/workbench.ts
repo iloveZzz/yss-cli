@@ -4,7 +4,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { basename, extname, isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { artifactFile, confirmationHistory, capturedPrimary, materialDigest, observedWithArchivedMaterials, saveSnapshot, type CapturedFile } from './local-artifacts.js'
+import { confirmationMatchesCaptured, artifactFile, confirmationHistory, capturedPrimary, materialDigest, observedWithArchivedMaterials, saveSnapshot, type CapturedFile } from './local-artifacts.js'
 import { activeQuestionLeafIds, checkQuestionResponse, contentQuestion, inspectQuestions, questionAction, questionView } from '../application/local-questions.js'
 import {
   deterministicLedgerConfirmId,
@@ -208,55 +208,136 @@ interface SpecLedgerContext {
   pendingResponseIds: Set<string>
 }
 
-function confirmationMatchesCaptured(
-  record: ModelRow,
-  scope: string,
-  captured: { digest: string, normalizedDigest: string, inputs?: Array<{ path: string, sha256: string }>, files?: CapturedFile[] },
-  currentSourcePath?: string,
-): boolean {
-  if (record.scope !== scope) return false
-  if (record.artifactDigest === captured.digest) return true
-  if (record.artifactDigest === captured.normalizedDigest) return true
-  if (typeof record.normalizedDigest === 'string' && record.normalizedDigest === captured.normalizedDigest) return true
-  // FR-05 / Q11: If confirmation was recorded under an earlier path in a verified rename chain,
-  // re-verify cryptographic equality with the renamed main spec path mapped to currentSourcePath
-  // (supporting both non-prototype files and prototype asset bundles).
-  if (currentSourcePath && typeof record._ledgerSpecPath === 'string' && record._ledgerSpecPath !== currentSourcePath && Array.isArray(record.ledgerFiles)) {
-    const files = record.ledgerFiles as Array<{ path: string, sha256: string, normalizedSha256?: string, isText?: boolean, kind: string }>
-    const rawInputs: Array<{ path: string, sha256: string }> = []
-    const normInputs: Array<{ path: string, sha256: string }> = []
-    for (const f of files) {
-      if (f.kind === 'prototype') continue
-      const mappedPath = f.path === record._ledgerSpecPath ? currentSourcePath : f.path
-      rawInputs.push({ path: mappedPath, sha256: f.sha256 })
-      normInputs.push({ path: mappedPath, sha256: f.isText && f.normalizedSha256 ? f.normalizedSha256 : f.sha256 })
+function resolvedResources(spec: ModelRow, metadata: ReturnType<typeof specMetadata>, root?: string, authorize?: (path:string)=>void) {
+  const knownTargets = new Set(z.array(z.string()).parse(spec.sourceResourceTargets ?? []))
+  const personal = z.array(resource).parse(spec.resources ?? [])
+    .filter(record => !knownTargets.has(`${record.targetType}:${record.target}`))
+  const declared = metadata ? metadata.resources ?? [] : z.array(resource).parse(spec.inferredResources ?? [])
+  const resolved = new Map<string, z.infer<typeof resource>>()
+  const explicitReferenceTargets = new Set<string>()
+
+  for (const record of [...personal, ...declared]) {
+    let target = record.target
+    if (record.targetType === 'local' && record.usage !== 'reference') authorize?.(target)
+    if (root && record.usage !== 'reference' && record.targetType === 'local' && record.kind === 'prototype' && builtPrototypePath(target)) {
+      try { target = resolvePrototypeEntry(root, target, authorize).path } catch { /* Preserve the link and report its health. */ }
     }
-    const protoFiles = files.filter(f => f.kind === 'prototype')
-    if (protoFiles.length > 0) {
-      // Match prototype entries against captured inputs (entry paths in captured.inputs whose files are prototype assets)
-      const protoEntryPaths = (captured.inputs ?? [])
-        .map(inp => inp.path)
-        .filter(entryPath => protoFiles.some(f => isPrototypeAsset(entryPath, f.path)))
-      if (!protoEntryPaths.length) return false
-      for (const entryPath of protoEntryPaths) {
-        const bundle = protoFiles.filter(f => isPrototypeAsset(entryPath, f.path))
-        if (!bundle.length) return false
-        rawInputs.push({ path: entryPath, sha256: prototypeDigest(bundle.map(f => ({ path: f.path, sha256: f.sha256 }))) })
-        normInputs.push({
-          path: entryPath,
-          sha256: prototypeDigest(bundle.map(f => ({ path: f.path, sha256: f.isText && f.normalizedSha256 ? f.normalizedSha256 : f.sha256 }))),
-        })
+    const key = `${record.targetType}:${target}`
+    if (record.usage === 'reference') {
+      explicitReferenceTargets.add(key)
+      explicitReferenceTargets.add(`${record.targetType}:${record.target}`)
+    }
+    resolved.set(key, { ...record, target })
+  }
+
+  const sourcePath = String(spec.sourcePath)
+  const conventional = sourcePath.match(/(?:^|\/)([^/]+)\/\1-spec\.md$/)
+  if (root && conventional) {
+    const key = conventional[1]
+    if (![...resolved.values()].some(record => record.kind === 'interaction')) {
+      const target = sourcePath.slice(0, -'-spec.md'.length) + '-interaction.md'
+      authorize?.(target)
+      try {
+        if (!resolved.has('local:' + target) && !explicitReferenceTargets.has('local:' + target) && !specMetadata(markdown(root, target).text)) {
+          resolved.set('local:' + target, { kind: 'interaction', targetType: 'local', target, label: '交互说明' })
+        }
+      } catch { /* An optional convention does not register an absent or invalid document. */ }
+    }
+    if (![...resolved.values()].some(record => record.kind === 'prototype')) {
+      const directory = `prototypes/${key}`
+      const source = directory + '/index.html'
+      authorize?.(source)
+      authorize?.(directory + '/dist/index.html')
+      try {
+        const { path: target } = resolvePrototypeEntry(root, directory + '/dist/index.html')
+        if (!resolved.has('local:' + target) && !explicitReferenceTargets.has('local:' + target) && !explicitReferenceTargets.has('local:' + source)) {
+          resolved.set('local:' + target, { kind: 'prototype', targetType: 'local', target, label: '高保真交互原型' })
+        }
+      } catch {
+        try {
+          if (!resolved.has('local:' + source) && !explicitReferenceTargets.has('local:' + source) && lstatSync(projectFile(root, source)).isFile()) {
+            resolved.set('local:' + source, { kind: 'prototype', targetType: 'local', target: source, label: '高保真交互原型' })
+          }
+        } catch { /* There is no conventional prototype entry. */ }
       }
     }
-    const byPath = (a: { path: string }, b: { path: string }) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path))
-    rawInputs.sort(byPath)
-    normInputs.sort(byPath)
-    if (materialDigest(scope, rawInputs) === captured.digest || materialDigest(scope, normInputs) === captured.normalizedDigest) {
-      return true
+  }
+  return resolved
+}
+
+export function captureMaterials(root: string, spec: ModelRow, source: Pick<ReturnType<typeof markdown>, 'bytes' | 'digest'>,
+  meta: z.infer<typeof metadata>, scope: string, authorize?: (path:string)=>void) {
+  const sourcePath = String(spec.sourcePath)
+  const primary = Buffer.from(source.bytes)
+  const primaryFile = artifactFile(sourcePath, source.digest, 'spec', primary)
+  const files = new Map([[sourcePath, primaryFile]])
+  const inputs = [{ path: sourcePath, sha256: primaryFile.sha256 }]
+  const normalizedInputs = [{ path: sourcePath, sha256: primaryFile.isText && primaryFile.normalizedSha256 ? primaryFile.normalizedSha256 : primaryFile.sha256 }]
+  let totalBytes = primary.length
+  const maxBytes = 48 * 1024 * 1024
+  for (const item of resolvedResources(spec, meta, root, authorize).values()) {
+    // FR-02 & Q9: Explicit reference resources (both local and web) are excluded from confirmation digest.
+    if (item.usage === 'reference') continue
+    if (item.targetType !== 'local') {
+      throw new WorkbenchError('NOT_READY', `${item.label}：外部资料需要关联本地快照。`, 409)
+    }
+    if (item.target === sourcePath) {
+      throw new WorkbenchError('NOT_READY', `${item.label}：主规格已纳入本轮确认范围。`, 409)
+    }
+    try {
+      let captured: CapturedFile[]
+      if (item.kind === 'prototype') {
+        const bundle = readPrototype(root, item.target, maxBytes, authorize)
+        captured = [...bundle.files].map(([path, bytes]) => artifactFile(path, sha256(bytes), item.kind, bytes))
+        inputs.push({ path: bundle.entry, sha256: prototypeDigest(captured) })
+        normalizedInputs.push({
+          path: bundle.entry,
+          sha256: prototypeDigest(captured.map(f => ({
+            path: f.path,
+            sha256: f.isText && f.normalizedSha256 ? f.normalizedSha256 : f.sha256,
+          }))),
+        })
+      } else {
+        const bytes = readLocal(projectFile(root, item.target), 16 * 1024 * 1024)
+        const fileEntry = artifactFile(item.target, sha256(bytes), item.kind, bytes)
+        captured = [fileEntry]
+        inputs.push({ path: fileEntry.path, sha256: fileEntry.sha256 })
+        normalizedInputs.push({
+          path: fileEntry.path,
+          sha256: fileEntry.isText && fileEntry.normalizedSha256 ? fileEntry.normalizedSha256 : fileEntry.sha256,
+        })
+      }
+      for (const file of captured) {
+        const prior = files.get(file.path)
+        if (prior && prior.sha256 !== file.sha256) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '材料在读取时发生变化，请重新读取。', 409)
+        }
+        if (prior?.kind === 'prototype') continue
+        if (!prior) totalBytes += file.size
+        if (totalBytes > maxBytes) throw new WorkbenchError('INVALID_INPUT', '规格材料超过可保存的范围。', 413)
+        files.set(file.path, file)
+      }
+    } catch (cause) {
+      if (cause instanceof WorkbenchError) {
+        throw new WorkbenchError(cause.code, `${item.label}：${cause.message}`, cause.status)
+      }
+      const reason = missing(cause) ? '关联文件缺失。' : '关联文件不可读。'
+      throw new WorkbenchError('NOT_READY', `${item.label}：${reason}`, 409)
     }
   }
-  return false
+  const byPath = (left: { path: string }, right: { path: string }) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path))
+  inputs.sort(byPath)
+  normalizedInputs.sort(byPath)
+  return {
+    scope,
+    digest: materialDigest(scope, inputs),
+    normalizedDigest: materialDigest(scope, normalizedInputs),
+    inputs,
+    files: [...files.values()].sort(byPath),
+  }
 }
+
+
 
 // A conventional source may still exist, or be restored later. Only explicit registration
 // should put it back in the catalog. Keep the exclusion scoped to this project and path.
@@ -344,7 +425,8 @@ export class Workbench {
     const matchedPaths = renameChain.paths
 
     const matchedLedgerConfirmations = ledger.confirmations.filter(item => matchedPaths.has(item.specPath))
-    const history = confirmationHistory(specId, ownLocalConfirmations, matchedLedgerConfirmations, ledger.tamperedIds)
+    const history = confirmationHistory(specId, ownLocalConfirmations, matchedLedgerConfirmations, ledger.tamperedIds,
+      (ledger.scopes ?? []).filter(s=>matchedPaths.has(s.specPath)).map(s=>s.createdAt))
 
     const responseById = new Map<string, ModelRow>()
     for (const row of ownLocalResponses) {
@@ -370,6 +452,7 @@ export class Workbench {
         reviewUtcOffsetMinutes: item.reviewUtcOffsetMinutes,
         parentIds: item.parentIds,
         actor: item.actor,
+        ...(item.origin ? {origin:item.origin} : {}),
         createdAt: item.createdAt,
         _source: existing ? 'both' : 'ledger',
       })
@@ -495,6 +578,11 @@ export class Workbench {
     lines.push('', ...questions.filter(item => item.state !== 'resolved').map(item => '- ' + item.question.id + '  ' + item.question.title))
     const { content } = view
     const confirmation = content.confirmedVersion
+    lines.push(content.adoptedScope ? '部分已确认 · ' + content.adoptedScope.scope
+      : content.status === 'confirmed' ? '已确认当前版本'
+      : content.blockers.length ? '待核实 · ' + content.blockers.join('、')
+      : content.hasUnadoptedChanges ? '当前文件有未采用变化'
+      : content.status === 'ready' ? '内容就绪，尚未确认' : '内容完整性待核实')
     if (confirmation && !content.adoptedScope) lines.push('最近采用范围  ' + confirmation.scope, '采用材料摘要  ' + confirmation.artifactDigest)
     if (content.hasUnadoptedChanges) lines.push('磁盘修改尚未纳入。沿用已采用范围，核实具体差异和授权后再变更。')
     for (const entry of questions) {
@@ -625,65 +713,12 @@ export class Workbench {
     return { specId: id, sourcePath, text, digest: sha256(bytes), readAt: new Date().toISOString() }
   }
 
-  private resolvedResources(spec: ModelRow, metadata: ReturnType<typeof specMetadata>, root?: string) {
-    const knownTargets = new Set(z.array(z.string()).parse(spec.sourceResourceTargets ?? []))
-    const personal = z.array(resource).parse(spec.resources ?? [])
-      .filter(record => !knownTargets.has(`${record.targetType}:${record.target}`))
-    const declared = metadata ? metadata.resources ?? [] : z.array(resource).parse(spec.inferredResources ?? [])
-    const resolved = new Map<string, z.infer<typeof resource>>()
-    const explicitReferenceTargets = new Set<string>()
-
-    for (const record of [...personal, ...declared]) {
-      let target = record.target
-      if (root && record.targetType === 'local' && record.kind === 'prototype' && builtPrototypePath(target)) {
-        try { target = resolvePrototypeEntry(root, target).path } catch { /* Preserve the link and report its health. */ }
-      }
-      const key = `${record.targetType}:${target}`
-      if (record.usage === 'reference') {
-        explicitReferenceTargets.add(key)
-        explicitReferenceTargets.add(`${record.targetType}:${record.target}`)
-      }
-      resolved.set(key, { ...record, target })
-    }
-
-    const sourcePath = String(spec.sourcePath)
-    const conventional = sourcePath.match(/(?:^|\/)([^/]+)\/\1-spec\.md$/)
-    if (root && conventional) {
-      const key = conventional[1]
-      if (![...resolved.values()].some(record => record.kind === 'interaction')) {
-        const target = sourcePath.slice(0, -'-spec.md'.length) + '-interaction.md'
-        try {
-          if (!resolved.has('local:' + target) && !explicitReferenceTargets.has('local:' + target) && !specMetadata(markdown(root, target).text)) {
-            resolved.set('local:' + target, { kind: 'interaction', targetType: 'local', target, label: '交互说明' })
-          }
-        } catch { /* An optional convention does not register an absent or invalid document. */ }
-      }
-      if (![...resolved.values()].some(record => record.kind === 'prototype')) {
-        const directory = `prototypes/${key}`
-        const source = directory + '/index.html'
-        try {
-          const { path: target } = resolvePrototypeEntry(root, directory + '/dist/index.html')
-          if (!resolved.has('local:' + target) && !explicitReferenceTargets.has('local:' + target) && !explicitReferenceTargets.has('local:' + source)) {
-            resolved.set('local:' + target, { kind: 'prototype', targetType: 'local', target, label: '高保真交互原型' })
-          }
-        } catch {
-          try {
-            if (!resolved.has('local:' + source) && !explicitReferenceTargets.has('local:' + source) && lstatSync(projectFile(root, source)).isFile()) {
-              resolved.set('local:' + source, { kind: 'prototype', targetType: 'local', target: source, label: '高保真交互原型' })
-            }
-          } catch { /* There is no conventional prototype entry. */ }
-        }
-      }
-    }
-    return resolved
-  }
-
   previewPrototype(id: string, requested: string) {
     const spec = this.spec(id)
     const root = getRoot(this.project(String(spec.projectId)))
     if (inside(root, this.store.directory)) throw new WorkbenchError('UNSAFE_PATH', '工程包含工作台数据目录。', 403)
     const source = markdown(root, String(spec.sourcePath))
-    const resources = this.resolvedResources(spec, specMetadata(source.text), root)
+    const resources = resolvedResources(spec, specMetadata(source.text), root)
     const linked = (path: string) => resources.get('local:' + path)?.kind === 'prototype'
     if (linked(requested)) return readPrototype(root, requested)
     const built = builtPrototypePath(requested)
@@ -698,7 +733,7 @@ export class Workbench {
     const sourcePath = String(spec.sourcePath)
     const source = markdown(root, sourcePath)
     if (path === sourcePath) return artifactFile(path, source.digest, 'spec', Buffer.from(source.bytes))
-    const resources = this.resolvedResources(spec, specMetadata(source.text), root)
+    const resources = resolvedResources(spec, specMetadata(source.text), root)
     const registered = resources.get('local:' + path)
     if (registered && registered.kind !== 'prototype') {
       const bytes = readLocal(projectFile(root, path), 16 * 1024 * 1024)
@@ -766,73 +801,7 @@ export class Workbench {
         pendingLedgerResponseIds: ledgerCtx?.pendingResponseIds,
       })
     if (blockers.length) throw new WorkbenchError('NOT_READY', blockers.join('\n'), 409)
-    const primary = Buffer.from(source.bytes)
-    const primaryFile = artifactFile(sourcePath, source.digest, 'spec', primary)
-    const files = new Map([[sourcePath, primaryFile]])
-    const inputs = [{ path: sourcePath, sha256: primaryFile.sha256 }]
-    const normalizedInputs = [{ path: sourcePath, sha256: primaryFile.isText && primaryFile.normalizedSha256 ? primaryFile.normalizedSha256 : primaryFile.sha256 }]
-    let totalBytes = primary.length
-    const maxBytes = 48 * 1024 * 1024
-    for (const item of this.resolvedResources(spec, meta, root).values()) {
-      // FR-02 & Q9: Explicit reference resources (both local and web) are excluded from confirmation digest.
-      if (item.usage === 'reference') continue
-      if (item.targetType !== 'local') {
-        throw new WorkbenchError('NOT_READY', `${item.label}：外部资料需要关联本地快照。`, 409)
-      }
-      if (item.target === sourcePath) {
-        throw new WorkbenchError('NOT_READY', `${item.label}：主规格已纳入本轮确认范围。`, 409)
-      }
-      try {
-        let captured: CapturedFile[]
-        if (item.kind === 'prototype') {
-          const bundle = readPrototype(root, item.target, maxBytes)
-          captured = [...bundle.files].map(([path, bytes]) => artifactFile(path, sha256(bytes), item.kind, bytes))
-          inputs.push({ path: bundle.entry, sha256: prototypeDigest(captured) })
-          normalizedInputs.push({
-            path: bundle.entry,
-            sha256: prototypeDigest(captured.map(f => ({
-              path: f.path,
-              sha256: f.isText && f.normalizedSha256 ? f.normalizedSha256 : f.sha256,
-            }))),
-          })
-        } else {
-          const bytes = readLocal(projectFile(root, item.target), 16 * 1024 * 1024)
-          const fileEntry = artifactFile(item.target, sha256(bytes), item.kind, bytes)
-          captured = [fileEntry]
-          inputs.push({ path: fileEntry.path, sha256: fileEntry.sha256 })
-          normalizedInputs.push({
-            path: fileEntry.path,
-            sha256: fileEntry.isText && fileEntry.normalizedSha256 ? fileEntry.normalizedSha256 : fileEntry.sha256,
-          })
-        }
-        for (const file of captured) {
-          const prior = files.get(file.path)
-          if (prior && prior.sha256 !== file.sha256) {
-            throw new WorkbenchError('CONCURRENT_CHANGE', '材料在读取时发生变化，请重新读取。', 409)
-          }
-          if (prior?.kind === 'prototype') continue
-          if (!prior) totalBytes += file.size
-          if (totalBytes > maxBytes) throw new WorkbenchError('INVALID_INPUT', '规格材料超过可保存的范围。', 413)
-          files.set(file.path, file)
-        }
-      } catch (cause) {
-        if (cause instanceof WorkbenchError) {
-          throw new WorkbenchError(cause.code, `${item.label}：${cause.message}`, cause.status)
-        }
-        const reason = missing(cause) ? '关联文件缺失。' : '关联文件不可读。'
-        throw new WorkbenchError('NOT_READY', `${item.label}：${reason}`, 409)
-      }
-    }
-    const byPath = (left: { path: string }, right: { path: string }) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path))
-    inputs.sort(byPath)
-    normalizedInputs.sort(byPath)
-    return {
-      scope,
-      digest: materialDigest(scope, inputs),
-      normalizedDigest: materialDigest(scope, normalizedInputs),
-      inputs,
-      files: [...files.values()].sort(byPath),
-    }
+    return captureMaterials(root, spec, source, meta, scope)
   }
 
   capturedPrimary(specId: string, version: string, digest: string) {
@@ -930,6 +899,7 @@ export class Workbench {
                 currentDigest = captured.digest
                 observedNormalizedDigest = captured.normalizedDigest
                 const matched = historical.at(-1)
+                if (ledgerCtx.renameChain.ambiguous || ledgerCtx.anomalies.length) throw new WorkbenchError('CONFLICT', '账本或更名归属待核实，保留原采用依据。', 409)
                 if (matched && confirmationMatchesCaptured(matched, scope, captured, String(record.sourcePath))) {
                   status = 'confirmed'
                   confirmedVersion = matched
@@ -996,9 +966,9 @@ export class Workbench {
                       })
                     }
                   }
-                  if (!recoveredByFrozen && record.active === true && this.project(String(record.projectId)).active === true) {
+                  if (!recoveredByFrozen) {
                     status = 'ready'
-                    canConfirm = true
+                    canConfirm = record.active === true && this.project(String(record.projectId)).active === true
                   }
                 }
               } catch (cause) {
@@ -1018,7 +988,7 @@ export class Workbench {
         : '规格来源不可读，已保存的登记和历史仍可查看。'
     }
 
-    const resources = Array.from(this.resolvedResources(record, meta, availableRoot).values(), resRecord => {
+    const resources = Array.from(resolvedResources(record, meta, availableRoot).values(), resRecord => {
       if (resRecord.targetType === 'web') return { record: resRecord, health: 'external', message: null }
       try {
         if (!availableRoot) throw new Error()
@@ -1069,6 +1039,11 @@ export class Workbench {
         blockers.push('本轮采用范围或必要材料无法核对。')
         canConfirm=false
       }
+    }
+    if (adoptedScope && status === 'confirmed') {
+      status = 'ready'
+      confirmedVersion = undefined
+      canConfirm = record.active === true && this.project(String(record.projectId)).active === true
     }
     const hasUnadoptedChanges = adoptedScope ? adoptedScope.changed.length>0 || adoptedScope.unavailable.length>0 : displayConfirmations.length > 0 && !confirmedVersion &&
       sourceHealth === 'available' && !metadataError
@@ -1376,11 +1351,11 @@ export class Workbench {
         if (ledgerCtx.renameChain.ambiguous) {
           throw new WorkbenchError('CONFLICT', ledgerCtx.renameChain.reason || '主规格存在改名归属歧义，请先人工核对后再确认。', 409)
         }
-        if (ledgerCtx.anomalies.some(item => item.kind === 'tamperedId')) {
-          throw new WorkbenchError('CONFLICT', '仓库账本存在同标识篡改隔离记录，请先人工核查后再确认。', 409)
+        if (ledgerCtx.anomalies.length) {
+          throw new WorkbenchError('CONFLICT', '仓库账本存在异常，请核查后再确认。', 409)
         }
         const prior = ledgerCtx.confirmations.at(-1)
-        if (prior && confirmationMatchesCaptured(prior, captured.scope, captured, String(before.sourcePath))) {
+        if (!acceptedClauses(this, before) && prior && confirmationMatchesCaptured(prior, captured.scope, captured, String(before.sourcePath))) {
           return { changed: false, result: { projectId, specId: action.specId, taskIds: [], viewId: null, confirmation: prior } }
         }
         // Blocker #2: Use unique event ID per host confirmation so parallel offline confirmations

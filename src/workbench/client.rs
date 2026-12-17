@@ -116,6 +116,9 @@ pub(crate) fn execute(
                 "浏览器入口不支持 --json，请使用 workbench snapshot --json",
             ));
         }
+        Some(WorkbenchCommand::LocalDecide { root, spec_path }) => {
+            return super::local_scan::decide(root, spec_path, cancel).map(Some);
+        }
         Some(WorkbenchCommand::LocalScan { root, spec_path }) => {
             return super::local_scan::execute(root, spec_path.as_deref()).map(Some);
         }

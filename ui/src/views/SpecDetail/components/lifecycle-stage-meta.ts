@@ -1,5 +1,5 @@
+import { approvalLabel, hasCurrentAdoption } from '@/services/workbench-content'
 import {
-  contentStatuses,
   stages,
   type SpecView,
   type Stage,
@@ -137,8 +137,8 @@ export function buildReferencePipelineNodes(
     r.record.kind === 'prototype' || r.record.kind === 'interaction',
   )
   const sourceReadable = spec?.sourceHealth === 'available'
-  const specConfirmed = !!content?.adoptedScope || !!content?.confirmedVersion || (content?.status === 'confirmed' && !content.needsReconfirmation)
-  const specNeedsReconfirm = Boolean(content?.needsReconfirmation)
+  const specConfirmed = hasCurrentAdoption(content)
+  const specNeedsReconfirm = Boolean(content?.needsReconfirmation || content?.hasUnadoptedChanges)
 
   const orderedStages: Exclude<Stage, 'unmarked'>[] = [
     'research', 'analysis', 'spec', 'prototype', 'handoff', 'implementation', 'verification', 'delivery',
@@ -187,7 +187,7 @@ export function buildReferencePipelineNodes(
         return {
           stage,
           label: stages[stage],
-          stateLabel: content?.adoptedScope ? '已部分采用' : '规格已确认',
+          stateLabel: approvalLabel(content),
           tone: 'reference',
           isReference: true,
           badge: '参考',
@@ -198,7 +198,7 @@ export function buildReferencePipelineNodes(
         return {
           stage,
           label: stages[stage],
-          stateLabel: '新版待复核',
+          stateLabel: approvalLabel(content),
           tone: 'attention',
           isReference: true,
           badge: '参考',
@@ -209,7 +209,7 @@ export function buildReferencePipelineNodes(
         return {
           stage,
           label: stages[stage],
-          stateLabel: contentStatuses[content.status] ?? '草稿中',
+          stateLabel: approvalLabel(content),
           tone: 'reference',
           isReference: true,
           badge: '参考',
@@ -305,10 +305,10 @@ export function buildStageReferenceClues(
       action: { label: '阅读规格正文', target: 'overview' },
     })
     if (content) {
-      const confirmed = !!content.adoptedScope || !!content.confirmedVersion || (content.status === 'confirmed' && !content.needsReconfirmation)
+      const confirmed = hasCurrentAdoption(content)
       clues.push({
         label: '规格确认状态',
-        value: content.adoptedScope ? '已部分采用' : content.hasUnadoptedChanges ? '存在未采用的材料差异' : content.needsReconfirmation ? '采用材料需核对' : contentStatuses[content.status],
+        value: approvalLabel(content),
         tone: confirmed ? 'ok' : content.needsReconfirmation || content.canConfirm ? 'warn' : 'info',
         action: !confirmed ? { label: content.canConfirm ? '去确认规格' : '查看确认条件', target: 'content' } : undefined,
       })
@@ -335,14 +335,14 @@ export function buildStageReferenceClues(
   }
 
   if (stage === 'handoff') {
-    const confirmed = !!content?.adoptedScope || !!content?.confirmedVersion || (content?.status === 'confirmed' && !content.needsReconfirmation)
+    const confirmed = hasCurrentAdoption(content)
     clues.push({
       label: '交接前置条件',
-      value: confirmed ? '已有采用范围，可核对本轮目标与交付终点' : '建议先在「待确认事项」完成规格确认，再正式交接研发',
+      value: confirmed ? '已有采用范围，可核对本轮目标与交付终点' : content?.confirmedVersion ? '先核实原采用版和当前差异，保留已授权的独立范围' : '核实本次适用范围、验收和决定依据',
       tone: confirmed ? 'ok' : 'warn',
       action: confirmed
         ? { label: '查看已采用范围', target: 'overview' }
-        : { label: '先去确认规格', target: 'content' },
+        : { label: '核对采用范围', target: 'content' },
     })
   }
 

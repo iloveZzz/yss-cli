@@ -126,6 +126,7 @@ impl Command {
                 Some(WorkbenchCommand::ConfirmContent { .. }) => "workbench.confirm-content",
                 Some(WorkbenchCommand::LedgerExport { .. }) => "workbench.ledger-export",
                 Some(WorkbenchCommand::LedgerRetry { .. }) => "workbench.ledger-retry",
+                Some(WorkbenchCommand::LocalDecide { .. }) => "workbench.local-decide",
                 Some(WorkbenchCommand::LocalScan { .. }) => "workbench.local-scan",
                 Some(WorkbenchCommand::Impact { .. }) => "workbench.impact",
                 Some(WorkbenchCommand::LifecycleStatus { .. }) => "workbench.lifecycle-status",
@@ -557,6 +558,16 @@ pub enum WorkbenchCommand {
         request_id: Option<String>,
         #[arg(long, help = "写入前核对的工作台修订号（乐观锁）")]
         expected_revision: Option<u64>,
+    },
+    #[command(
+        about = "按已有用户授权从 stdin JSON 记录仓库决定，绝不启动桌面或提交 Git",
+        after_help = "先 local-scan 核对 approval.basis 和材料。仅接受已核实仓库写权的真实决定。标准输入示例 {\"authority\":\"repository\",\"action\":\"confirm\",\"actor\":\"决定人\",\"requestId\":\"稳定来源ID\",\"basis\":\"核对过的版本摘要\"}。action 也可为 answer（answers 按题号给出已落实的结论）、adopt（clauses 指定 FR 和 AC，materials 指定必要材料）。详见 docs/cli-help.md。"
+    )]
+    LocalDecide {
+        #[arg(long, help = "授权的工程根目录")]
+        root: PathBuf,
+        #[arg(long, help = "已核对的主规格仓库相对路径")]
+        spec_path: String,
     },
     #[command(
         about = "纯本地离线快速扫描仓库 Spec 元数据与 .yss/spec-ledger/ 账本（不启动工作台服务）"

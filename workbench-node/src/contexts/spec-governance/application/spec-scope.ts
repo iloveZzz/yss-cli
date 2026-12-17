@@ -64,6 +64,10 @@ export function scopeHead(w: ScopeReader, spec: ModelRow, version?: string) {
   const ctx = w.specLedgerContext(spec, root)
   const events = (ctx.ledger.scopes ?? []).filter((e) => ctx.renameChain.paths.has(e.specPath))
   const full = ctx.confirmations.at(-1)
+  return verifiedScopeHead(events, full, ctx.renameChain.ambiguous || !!ctx.anomalies.length, version)
+}
+
+export function verifiedScopeHead(events: LedgerScopeEvent[], full: {createdAt?:unknown} | undefined, conflict:boolean, version?:string) {
   if (!events.length) return
   const candidates = events
     .filter((e) => (version ? e.version === version : !full || e.createdAt > String(full.createdAt)))
@@ -71,8 +75,7 @@ export function scopeHead(w: ScopeReader, spec: ModelRow, version?: string) {
   const head = candidates.at(-1)
   if (!head) return
   if (
-    ctx.renameChain.ambiguous ||
-    ctx.anomalies.length ||
+    conflict ||
     head.version !== scopeVersion(head.parts) ||
     head.materials.some(({ key, ...x }) => key !== sha256(canonicalLedgerJson(x))) ||
     new Set(head.parts.map((p) => p.id)).size !== head.parts.length ||

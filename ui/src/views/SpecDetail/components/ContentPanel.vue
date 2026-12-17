@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { approvalLabel } from '@/services/workbench-content'
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import { ArrowRight, ClipboardCheck, FilePenLine, ShieldAlert } from '@lucide/vue'
 import type { TeamRoundSummary } from '@/services/workbench-team'
@@ -19,7 +20,6 @@ import SingleSelect from '@/components/SingleSelect.vue'
 import { useQuestionReviewDeadline } from '@/hooks/useQuestionReviewDeadline'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import {
-  contentStatuses,
   dateLabel,
   errorMessage,
   type AgentRequest,
@@ -439,11 +439,11 @@ async function confirmContent() {
           <h2>
             {{ content.hasUnadoptedChanges ? '核对采用范围' : '内容确认' }}
             <Badge variant="secondary" class="content-status" :data-status="content.status">
-              {{ content.needsReconfirmation ? '新版待确认' : contentStatuses[content.status] }}
+              {{ approvalLabel(content) }}
             </Badge>
           </h2>
           <p v-if="confirmedVersion" class="muted">
-            已确认版本 {{ confirmedVersion.artifactDigest.slice(0, 12) }} ·
+            {{ content.status === 'confirmed' && !content.adoptedScope ? '已确认版本' : '历史整稿版本' }} {{ confirmedVersion.artifactDigest.slice(0, 12) }} ·
             {{ dateLabel(confirmedVersion.createdAt) }}
             <template v-if="confirmedVersion.actor"> · {{ confirmedVersion.actor }}</template>
             <template v-if="confirmedVersion._source"> · {{ confirmedVersion._source === 'local' ? '仅本机留存' : '已落盘仓库账本' }}</template>

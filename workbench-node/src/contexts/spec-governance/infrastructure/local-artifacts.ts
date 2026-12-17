@@ -359,7 +359,7 @@ function confirmationDedupeKey(record: ModelRow): string {
 }
 
 export function confirmationHistory(specId: string, ownLocalConfirmations: ModelRow[],
-  matchedLedgerConfirmations: LedgerConfirmEvent[], tamperedIds: Set<string>) {
+  matchedLedgerConfirmations: LedgerConfirmEvent[], tamperedIds: Set<string>, partialTimes: string[] = []) {
   const mergedConfirmations: ModelRow[] = []
   const localById = new Map(ownLocalConfirmations.map(row => [String(row.id), row]))
 
@@ -372,6 +372,7 @@ export function confirmationHistory(specId: string, ownLocalConfirmations: Model
       normalizedDigest: item.normalizedDigest,
       createdAt: item.createdAt,
       actor: item.actor,
+      ...(item.origin ? {origin:item.origin} : {}),
       ledgerFiles: item.files,
       _ledgerSpecPath: item.specPath,
       _source: 'ledger',
@@ -394,7 +395,8 @@ export function confirmationHistory(specId: string, ownLocalConfirmations: Model
   const history: ModelRow[] = []
   for (const row of mergedConfirmations) {
     const prior = history.at(-1)
-    if (!prior || confirmationDedupeKey(prior) !== confirmationDedupeKey(row)) {
+    if (!prior || confirmationDedupeKey(prior) !== confirmationDedupeKey(row) ||
+      partialTimes.some(at => at > String(prior.createdAt) && at < String(row.createdAt))) {
       history.push(row)
     } else if (prior._source === 'ledger' && row._source !== 'ledger') {
       history[history.length - 1] = { ...row, ledgerFiles: row.ledgerFiles ?? prior.ledgerFiles,
@@ -425,4 +427,54 @@ export function capturedPrimary(store: WorkbenchStore, specId: string, version: 
       // An independently verified copy or checkout can still supply the same version.
     }
   }
+}
+
+export function confirmationMatchesCaptured(
+  record: ModelRow,
+  scope: string,
+  captured: { digest: string, normalizedDigest: string, inputs?: Array<{ path: string, sha256: string }>, files?: CapturedFile[] },
+  currentSourcePath?: string,
+): boolean {
+  if (record.scope !== scope) return false
+  if (record.artifactDigest === captured.digest) return true
+  if (record.artifactDigest === captured.normalizedDigest) return true
+  if (typeof record.normalizedDigest === 'string' && record.normalizedDigest === captured.normalizedDigest) return true
+  // FR-05 / Q11: If confirmation was recorded under an earlier path in a verified rename chain,
+  // re-verify cryptographic equality with the renamed main spec path mapped to currentSourcePath
+  // (supporting both non-prototype files and prototype asset bundles).
+  if (currentSourcePath && typeof record._ledgerSpecPath === 'string' && record._ledgerSpecPath !== currentSourcePath && Array.isArray(record.ledgerFiles)) {
+    const files = record.ledgerFiles as Array<{ path: string, sha256: string, normalizedSha256?: string, isText?: boolean, kind: string }>
+    const rawInputs: Array<{ path: string, sha256: string }> = []
+    const normInputs: Array<{ path: string, sha256: string }> = []
+    for (const f of files) {
+      if (f.kind === 'prototype') continue
+      const mappedPath = f.path === record._ledgerSpecPath ? currentSourcePath : f.path
+      rawInputs.push({ path: mappedPath, sha256: f.sha256 })
+      normInputs.push({ path: mappedPath, sha256: f.isText && f.normalizedSha256 ? f.normalizedSha256 : f.sha256 })
+    }
+    const protoFiles = files.filter(f => f.kind === 'prototype')
+    if (protoFiles.length > 0) {
+      // Match prototype entries against captured inputs (entry paths in captured.inputs whose files are prototype assets)
+      const protoEntryPaths = (captured.inputs ?? [])
+        .map(inp => inp.path)
+        .filter(entryPath => protoFiles.some(f => isPrototypeAsset(entryPath, f.path)))
+      if (!protoEntryPaths.length) return false
+      for (const entryPath of protoEntryPaths) {
+        const bundle = protoFiles.filter(f => isPrototypeAsset(entryPath, f.path))
+        if (!bundle.length) return false
+        rawInputs.push({ path: entryPath, sha256: prototypeDigest(bundle.map(f => ({ path: f.path, sha256: f.sha256 }))) })
+        normInputs.push({
+          path: entryPath,
+          sha256: prototypeDigest(bundle.map(f => ({ path: f.path, sha256: f.isText && f.normalizedSha256 ? f.normalizedSha256 : f.sha256 }))),
+        })
+      }
+    }
+    const byPath = (a: { path: string }, b: { path: string }) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path))
+    rawInputs.sort(byPath)
+    normInputs.sort(byPath)
+    if (materialDigest(scope, rawInputs) === captured.digest || materialDigest(scope, normInputs) === captured.normalizedDigest) {
+      return true
+    }
+  }
+  return false
 }

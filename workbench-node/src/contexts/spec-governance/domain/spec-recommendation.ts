@@ -369,7 +369,9 @@ export function recommendSpecStatus(input: SpecRecommendationInput): SpecRecomme
           ? '保留原采用范围。新稿尚未纳入，只有明确要求改变本轮时才核对差异。'
           : content.status === 'confirmed'
           ? '规格已确认且尚未开启团队轮次，可在完成阶段工作后记录个人阶段进展或接入团队轮次。'
-          : '规格尚处草稿态且未记录个人阶段，可继续完善规格并同步个人阶段进展。',
+          : content.adopted ? '已有采用范围，请核对适用条款及实际进度。'
+          : content.status === 'ready' ? '内容就绪，请核对实际决定范围。'
+          : '尚未核实完整内容和个人进度，请核对具体缺项。',
         stage: content.status === 'confirmed' ? 'implementation' : 'spec',
         projectId: project.id,
       })

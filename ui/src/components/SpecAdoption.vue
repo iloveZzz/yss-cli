@@ -41,6 +41,8 @@ const canReview = computed(() => !props.snapshot && !props.readOnly && !content.
   && (content.value.hasUnadoptedChanges || content.value.canConfirm))
 const showInfo = computed(() => !editing.value && (readable.value || canReview.value))
 const summary = computed(() => {
+  if (content.value.adoptedScope) return content.value.adoptedScope.unavailable.length ? '部分已确认 · 材料待核实' : '部分已确认'
+  if (content.value.status === 'confirmed') return '已确认当前版本'
   if (canReview.value && !adopted.value) return '首次采用'
   if (canReview.value || content.value.hasUnadoptedChanges) return '有未采用的修改'
   return '正文可读'

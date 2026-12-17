@@ -16,6 +16,7 @@
 | 本机 Spec 与工程工作台 | `workbench` / `workbench instances` | 个人数据、查看运行中工作台实例、工程维护与历史成果接收 |
 | 查询 Spec 与生命周期 | `workbench snapshot` / `query --entity spec` / `lifecycle` / `lifecycle-status` | 已纳管 Spec 记录（支持 `--root` 与单 Spec `--source` 寻址） |
 | 核实单个 Spec 状态与下一步建议 | `workbench spec-status` / `recommend-status` / `request` | 登记来源、内容确认、有效/个人双视图、推荐动作与续办包 |
+| 记录已获授权的仓库决定 | `workbench local-decide` | 工作台离线或工程未接入时，按已核实版本保存整稿、条款或单题决定 |
 | 纯离线扫描本地 Spec 与账本 | `workbench local-scan` | 无需运行工作台的本地 `docs/spec/**` 元数据与 `.yss/spec-ledger/` 核对 |
 | 刷新登记与推进个人客观进度 | `workbench register --refresh-only` / `spec-advance` | 刷新已登记标题与材料、更新单机个人阶段/状态/下一步 |
 | 记录已明确的内容确认与问题答复 | `workbench confirm-content` / `respond` / `ledger-export` / `ledger-retry` | 用户明确决定后的版本确认、答复落盘与账本重试 |
@@ -214,7 +215,7 @@ CLI `3.3.0` 新增 `yss scaffold frontend --project-name my-frontend --output-di
 
 ## 个人 Spec 工作台
 
-本机在线功能需要启动 YSS Desktop 并选定数据目录。CLI 仅连接已核验的协议 v2 服务。工程命令、`local-scan` 和团队远程客户端不依赖该服务。旧 Rust SQLite 接管和 WAL 切换请用[桌面停服维护入口](desktop-build.md#停服维护)，原 `adopt`、`storage-*` 只提供迁移提示。
+本机在线功能需要启动 YSS Desktop 并选定数据目录。CLI 仅连接已核验的协议 v2 服务。工程命令、`local-scan`、`local-decide` 和团队远程客户端不依赖该服务。旧 Rust SQLite 接管和 WAL 切换请用[桌面停服维护入口](desktop-build.md#停服维护)，原 `adopt`、`storage-*` 只提供迁移提示。
 
 **轻量 CLI 的工作台能力**
 - **现役只读查询**：`instances`（查看本机全部存活工作台实例，不冷启动）、`snapshot`、`project-list`、`query --entity spec`、`clauses`（与界面共享同一 FR/AC 解析与 9 互斥状态桶统计口径，支持 `--source` / `--spec-id` / `--team-spec-id` 单 Spec 查询及按 `--root` 跨 Spec 汇总查询）、`spec-status`、`spec-source`、`spec-checkout`、`spec-runs`、`lifecycle`、`lifecycle-status`、`recommend-status`、`request`、`lifecycle-issue`（纯只读），以及无需 Node 工作台的纯离线 `local-scan`。
@@ -326,12 +327,38 @@ yss workbench spec-advance \
 
 若该 Spec 存在活跃团队共享轮次，`spec-advance` 仅更新个人视图并返回 `scope: "personal"` 与提醒，不会覆盖团队共享状态；团队轮次推进请使用 `yss workbench team report`。清空阻碍或阶段说明请分别使用 `--clear-blocker` / `--clear-stage-note`（直接传空字符串会被拒绝）。
 
-当工作台未运行或处于离线环境时，可用纯 Rust `local-scan` 毫秒级核对项目内的主 Spec、附属文档（`*-interaction.md` / `*-design.md`）、`<!-- yss-spec {JSON} -->` 元数据及 `.yss/spec-ledger/` 账本状态（零冷启动、零写入）：
+当工作台未运行或处于离线环境时，可用纯 Rust `local-scan` 核对项目内的主 Spec、附属文档（`*-interaction.md` / `*-design.md`）、`<!-- yss-spec {JSON} -->` 元数据及 `.yss/spec-ledger/` 账本状态（零冷启动、零写入）：
 
 ```sh
 yss workbench local-scan --root /absolute/project --json
 yss workbench local-scan --root /absolute/project --spec-path docs/spec/topic/topic-spec.md --json
 ```
+
+单项的 `result.approval` 与清单中每行的 `approval` 使用同一判定。`contentStatus` 只表达内容完整性。核对 `state`、`decision`、`adoptedDigest`、`adoptedScope`、`questionIssues` 和 `materialIssues`。只有 `confirmed` 表示整稿匹配。`partial` 和 `partialNeedsReview` 只对应已采用条款，后者需要核实缺件或变化。`changed` 保留原采用版，`needsReview` 列出依据缺口。历史记录数量不能证明当前稿通过。仓库模式不读取本机私有进度或未落盘记录。
+
+### 工作台离线时记录明确决定
+
+仅在核实用户决定权、目标仓库写权、材料版本和适用限制后使用。确认与执行各有范围。直接要求执行唯一已审阅的规格即认可对应内容。单独批准不发起研发，查询与 Hook 不调用写入口。运行中的原工作台已登记工程时，按原实例的 `respond`、`spec-change`、`confirm-content` 入口办理，不绕过停用、只读、受管差异确认或作业锁。
+
+先核对单文件扫描中的 `sourceDigest` 和必要材料是否与用户所见相同。从该次结果取 `basis` 原值。向 `yss workbench local-decide --root /absolute/project --spec-path docs/spec/topic/topic-spec.md --json` 的标准输入传一份 JSON。以下仅展示字段，不能直接作为真实决定。
+
+```json
+{
+  "authority": "repository",
+  "action": "confirm",
+  "actor": "实际决定人",
+  "requestId": "review-123",
+  "basis": "本次核实的 approval.basis",
+  "answers": {"Q1": {"answer": "已看过并采纳的明确结论"}},
+  "complete": true
+}
+```
+
+- `authority` 表达调用者已核对仓库写入授权，不能授予新权限。用可共享的稳定来源 ID，只传必要结论。不得包含私密聊天、机器路径或凭据。
+- `confirm` 只用于全稿及必要材料已明确覆盖的情形。`answer` 只回写对应题目。`adopt` 需给出 `clauses`，例如 `["FR-01","AC-01"]`，列全共用条件与原验收。用 `materials` 列出实际展示并采用的材料目标。离线使用明确的 FR 标题和 AC 表格行；复杂条款或范围不明确时保留原件，按原工作台解析结果核实。
+- 正文、验收和交互先按决定落实，清理失效的当前提示，再核对本次差异。无需答题时省略 `answers`。只在整稿齐备时传 `complete: true`。已有关联可在对应题目给出 `reuse`，明确裁决才传 `supersedes`（本题全部当前答复 ID 数组）。没有历史依据时不能从题目推荐项推断答复。
+- 仅在原决定仍有效、同版且有补记权时附 `history` 对象，分别给出 `decidedAt`（UTC，Z 结尾）、`recordedBy` 和 `stillEffective: true`。集中修复逐份核对及调用，受阻项独立保留。历史修复不会重发研发指令。
+- 答复先落账，正文关联后再确认最终版。中断或回执丢失先复查，原版本和授权仍有效才用原请求重试。变更冲突先核实差异，不换摘要盲重试。回读单项与清单。工作台恢复后在原工程查 `spec-status` 和 `request` 核对差异。不会自动暂存、提交、推送、启用工程、派工或写团队进度。
 
 ### 账本导出与落盘重试
 

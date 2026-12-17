@@ -64,7 +64,8 @@ function developmentEntry(bytes: Buffer) {
   return /\/@vite\/client|src\s*=\s*["'](?:\/|\.\/)src\/|\.(?:tsx?|vue)["']/i.test(text)
 }
 
-export function resolvePrototypeEntry(root: string, target: string) {
+export function resolvePrototypeEntry(root: string, target: string, authorize?: (path:string)=>void) {
+  authorize?.(target)
   if (prototypeMime(target) !== 'text/html' || !isPrototypeAsset(target, target)) {
     throw new WorkbenchError('UNSUPPORTED_FORMAT', '原型预览需要静态 HTML 入口。', 422)
   }
@@ -73,6 +74,7 @@ export function resolvePrototypeEntry(root: string, target: string) {
   const built = builtPrototypePath(target)
   if (built) {
     try {
+      authorize?.(built)
       const compiled = readPrototypeFile(root, built)
       if (!developmentEntry(compiled)) return { path: built, bytes: compiled }
     } catch (cause) {
@@ -82,8 +84,8 @@ export function resolvePrototypeEntry(root: string, target: string) {
   throw new WorkbenchError('UNSUPPORTED_FORMAT', '关联入口是原型源码。请先构建原型并关联 dist/index.html。', 422)
 }
 
-export function readPrototype(root: string, target: string, byteLimit = maxPrototypeBytes): PrototypeBundle {
-  const { path: entry, bytes } = resolvePrototypeEntry(root, target)
+export function readPrototype(root: string, target: string, byteLimit = maxPrototypeBytes, authorize?: (path:string)=>void): PrototypeBundle {
+  const { path: entry, bytes } = resolvePrototypeEntry(root, target, authorize)
   const files = new Map([[entry, bytes]])
   let total = bytes.length
   let remainingEntries = 10_000
@@ -101,6 +103,7 @@ export function readPrototype(root: string, target: string, byteLimit = maxProto
           if (directory.depth >= 12) throw tooLarge()
           directories.push({ path, depth: directory.depth + 1 })
         } else if (path !== entry && prototypeMime(path)) {
+          authorize?.(path)
           const content = readPrototypeFile(root, path, byteLimit - total)
           total += content.length
           files.set(path, content)

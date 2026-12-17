@@ -148,10 +148,9 @@ function review(item: CompactWorkItem) {
                 : { tab: 'content', category: 'ready', ...((item.hasUnadoptedChanges || item.needsReconfirmation || item.materialReview) ? { focus: 'materials' } : {}) })"
               :class="(!item.hasUnadoptedChanges && item.needsReconfirmation) || item.materialReview || item.ledgerIssue ? 'reconfirm-link' : 'content-state'"
             >
-              {{ item.adoptedScope ? (item.adoptedScope.unavailable.length ? '部分采用 · 材料待核对' : '已部分采用')
-                : item.hasUnadoptedChanges ? '查看未采用差异' : item.needsReconfirmation ? '材料待核实' : item.materialReview
-                ? '材料待核实' : item.ledgerIssue
-                  ? '账本待核对' : contentStatuses[item.contentStatus ?? 'unmarked'] }}
+              {{ item.adoptedScope ? (item.adoptedScope.unavailable.length ? '部分已确认 · 材料待核实' : '部分已确认')
+                : item.ledgerIssue ? '账本待核对' : item.hasSourceProblem ? '材料待核实' : item.hasUnadoptedChanges ? '查看未采用差异' : item.needsReconfirmation ? '材料待核实' : item.materialReview
+                ? '材料待核实' : contentStatuses[item.contentStatus ?? 'unmarked'] }}
             </RouterLink>
             <div v-if="pending.length" class="reminder-links">
               <RouterLink

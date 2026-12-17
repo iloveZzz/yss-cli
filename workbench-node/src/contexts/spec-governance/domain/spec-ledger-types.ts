@@ -30,9 +30,15 @@ export const ledgerFileEntry = z.object({
   isText: z.boolean().optional(),
 })
 
+// Shareable decision reference. No conversation or execution grant.
+const origin = z.object({
+  requestId: identifier, requestHash: digest, sourceDigest: digest, recordedAt: z.iso.datetime(),
+  recordedBy: z.string().min(1).max(200).optional(), afterBasis: digest.optional(), adoptedConclusion: z.literal(true).optional(),
+}).strict().optional()
+
 export const ledgerConfirmEvent = z.object({
   schemaVersion: z.literal(1),
-  kind: z.literal('confirm'),
+  kind: z.literal('confirm'), origin,
   id: identifier,
   specPath: safeRelativePath,
   scope: z.string().min(1).max(16_384),
@@ -45,7 +51,7 @@ export const ledgerConfirmEvent = z.object({
 
 export const ledgerQuestionDecisionEvent = z.object({
   schemaVersion: z.literal(1),
-  kind: z.literal('questionDecision'),
+  kind: z.literal('questionDecision'), origin,
   id: identifier,
   specPath: safeRelativePath,
   questionId: identifier,
@@ -82,7 +88,7 @@ const scopePart = z.object({
   materials: z.array(digest).max(500),
 }).strict()
 export const ledgerScopeEvent = z.object({
-  schemaVersion: z.literal(1), kind: z.literal('adoptScope'), id: identifier, specPath: safeRelativePath,
+  schemaVersion: z.literal(1), kind: z.literal('adoptScope'), origin, id: identifier, specPath: safeRelativePath,
   parent: digest.nullable(), actor: z.string().min(1).max(200), createdAt: z.iso.datetime(),
   decision: identifier, operation: identifier, group: identifier, version: digest, requestHash: digest,
   exclusions: z.array(z.object({id:identifier, reason:z.string().min(1).max(500)}).strict()).max(500),

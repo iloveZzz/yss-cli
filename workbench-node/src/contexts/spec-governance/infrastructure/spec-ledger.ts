@@ -177,7 +177,7 @@ export function rootKey(root: string) {
   return sha256(JSON.stringify([root, String(stat.dev), String(stat.ino)]))
 }
 
-export function readRepoLedger(root: string): RepoLedgerSnapshot {
+export function readRepoLedger(root: string, allowRead?: (path:string) => boolean): RepoLedgerSnapshot {
   const result = emptyLedger()
   let realRoot: string
   try {
@@ -239,6 +239,7 @@ export function readRepoLedger(root: string): RepoLedgerSnapshot {
       if (name.startsWith('.tmp-')) continue
       const full = join(dir, name)
       const rel = relative(realRoot, full).replace(/\\/g, '/')
+      if (allowRead && !allowRead(rel)) throw new WorkbenchError('FORBIDDEN', '当前会话不能读取完整账本。', 403)
       let stat
       try {
         stat = lstatSync(full)

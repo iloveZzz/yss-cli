@@ -1,3 +1,9 @@
+mod approval;
+mod decision;
+mod materials;
+mod scope;
+pub(crate) use decision::decide;
+
 use crate::error::{ErrorCode, Result, YssError};
 use serde_json::{Value, json};
 use std::{
@@ -378,6 +384,7 @@ type SpecQuestionKey = (String, String);
 
 #[derive(Default)]
 struct LedgerSummary {
+    events: Vec<Value>,
     anomalies: Vec<Value>,
     confirmations_by_spec: BTreeMap<String, usize>,
     decisions_by_spec_q: BTreeMap<SpecQuestionKey, Vec<DecisionEvent>>,
@@ -396,6 +403,9 @@ fn walk_dir_safe(
 ) {
     let mut anomalies = anomalies;
     if depth > max_depth || out.len() >= limit {
+        if let Some(list) = anomalies.as_mut() {
+            list.push(json!({"path":dir_rel,"kind":"truncated"}))
+        }
         return;
     }
     let dir_path = root.join(dir_rel);
@@ -412,6 +422,9 @@ fn walk_dir_safe(
         return;
     }
     let Ok(entries) = fs::read_dir(&dir_path) else {
+        if let Some(list) = anomalies.as_mut() {
+            list.push(json!({"path":dir_rel,"kind":"unreadable"}))
+        }
         return;
     };
     let mut names = Vec::new();
@@ -460,6 +473,12 @@ fn walk_dir_safe(
 
 fn scan_repo_ledger(root: &Path) -> LedgerSummary {
     let mut summary = LedgerSummary::default();
+    if fs::symlink_metadata(root.join(".yss")).is_ok_and(|s| !s.is_dir()) {
+        summary
+            .anomalies
+            .push(json!({"path":".yss","kind":"unsafePath"}));
+        return summary;
+    }
     let ledger_dir = root.join(".yss/spec-ledger");
     let Ok(meta) = fs::symlink_metadata(&ledger_dir) else {
         return summary;
@@ -473,6 +492,9 @@ fn scan_repo_ledger(root: &Path) -> LedgerSummary {
         return summary;
     }
     if !meta.is_dir() {
+        summary
+            .anomalies
+            .push(json!({"path":".yss/spec-ledger","kind":"unsafePath"}));
         return summary;
     }
 
@@ -487,6 +509,11 @@ fn scan_repo_ledger(root: &Path) -> LedgerSummary {
         Some(&mut summary.anomalies),
     );
 
+    if files.len() >= MAX_LEDGER_FILES {
+        summary
+            .anomalies
+            .push(json!({"path":".yss/spec-ledger","kind":"truncated"}));
+    }
     let mut seen_events: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut valid_events: Vec<(String, Value)> = Vec::new();
 
@@ -506,7 +533,7 @@ fn scan_repo_ledger(root: &Path) -> LedgerSummary {
             }));
             continue;
         }
-        let Ok(bytes) = fs::read(&full) else {
+        let Ok(bytes) = read_safe_file(root, &rel, MAX_LEDGER_EVENT_BYTES) else {
             summary.anomalies.push(json!({
                 "path": rel,
                 "kind": "invalidJson",
@@ -540,16 +567,10 @@ fn scan_repo_ledger(root: &Path) -> LedgerSummary {
         };
         let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("");
         let id = obj.get("id").and_then(Value::as_str).unwrap_or("");
-        if id.is_empty()
-            || !matches!(
-                kind,
-                "confirm" | "questionDecision" | "renameSpec" | "adoptScope"
-            )
-        {
+        if !approval::valid_event(&val) {
             summary.anomalies.push(json!({
-                "path": rel,
-                "kind": "invalidSchema",
-                "reason": "账本事件缺少有效 id 或 kind。"
+                "path": rel, "specPath":val["specPath"], "kind": "invalidSchema",
+                "reason": "账本事件的标识、版本或必要字段无效。"
             }));
             continue;
         }
@@ -575,8 +596,10 @@ fn scan_repo_ledger(root: &Path) -> LedgerSummary {
         let canonical_json = serde_json::to_string(&val).unwrap_or_default();
         if let Some((prev_path, prev_json)) = seen_events.get(id) {
             if prev_json != &canonical_json {
+                let original: Value = serde_json::from_str(prev_json).unwrap();
+                let same_path = original["specPath"] == val["specPath"];
                 summary.anomalies.push(json!({
-                    "path": rel,
+                    "path": rel, "specPath":if same_path{val["specPath"].clone()}else{Value::Null},
                     "kind": "tamperedId",
                     "reason": format!("事件 ID {id} 与 {prev_path} 内容不一致，已隔离。")
                 }));
@@ -595,6 +618,7 @@ fn scan_repo_ledger(root: &Path) -> LedgerSummary {
         let obj = val.as_object().unwrap();
         let kind = obj["kind"].as_str().unwrap();
         let id = obj["id"].as_str().unwrap().to_owned();
+        summary.events.push(val.clone());
         match kind {
             "confirm" => {
                 let sp = obj["specPath"].as_str().unwrap().to_owned();
@@ -736,6 +760,7 @@ pub fn execute(root: &Path, spec_path: Option<&str>) -> Result<Value> {
             "title": parsed.title,
             "contentStatus": parsed.content_status,
             "scope": parsed.scope,
+            "approval": approval::inspect(&canonical_root,&rel,text,&scan_repo_ledger(&canonical_root)),
             "valid": parsed.errors.is_empty(),
             "errors": parsed.errors,
             "warnings": parsed.warnings,
@@ -819,6 +844,7 @@ pub fn execute(root: &Path, spec_path: Option<&str>) -> Result<Value> {
 
         specs.push(json!({
             "sourcePath": rel,
+            "approval": approval::inspect(&canonical_root,&rel,text,&ledger),
             "title": parsed.title,
             "contentStatus": parsed.content_status,
             "scope": parsed.scope,

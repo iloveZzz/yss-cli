@@ -1,3 +1,4 @@
+import { contentStatuses } from './workbench-model'
 import type { ContentView, QuestionHistoryEntry, QuestionResponse, QuestionView } from './workbench-model'
 import { formatCliDataDirFlag } from './workbench-session-info'
 
@@ -177,6 +178,23 @@ export function materialNeedsReview(content: ContentView | undefined) {
     change.kind === 'dependencyReview' || change.kind === 'historyUnavailable') ?? false
 }
 
+export function hasCurrentAdoption(content?: ContentView) {
+  if (!content || content.needsReconfirmation) return false
+  return content.adoptedScope ? !content.adoptedScope.unavailable.length
+    : content.status === 'confirmed' && !content.hasUnadoptedChanges
+}
+
+export function approvalLabel(content: ContentView) {
+  if (content.adoptedScope) return content.adoptedScope.unavailable.length ? '部分已确认 · 材料待核实' : '部分已确认'
+  if (content.ledger?.renameAmbiguous || content.ledger?.anomalies.length) return '账本待核实'
+  if (content.needsReconfirmation) return '材料待核实'
+  if (content.questions.some(q => q.state === 'responseUnverified')) return '答复依据待核实'
+  if (content.questions.some(q => q.state === 'pendingWriteback')) return '已答复，待回写'
+  if (content.hasUnadoptedChanges) return '有未采用的变化'
+  if (content.blockers.length) return '有待核实项'
+  return contentStatuses[content.status]
+}
+
 export function canPrepareContentConfirmation(content: ContentView) {
   return content.status !== 'confirmed' && content.canConfirm && !!content.artifactDigest
 }
@@ -196,6 +214,7 @@ export function lifecycleLabel(item: {
   if (status === 'canceled') return '已取消'
   if (status === 'done') return '已完成'
   if (status === 'doing' || status === 'blocked') return '进行中'
-  if (status === 'todo' || item.adoptedScope || (item.contentStatus && item.contentStatus !== 'unmarked')) return '探索中'
+  if (item.adoptedScope || item.contentStatus === 'confirmed') return item.status === 'todo' ? '尚未开工' : '进度未知'
+  if (status === 'todo' || (item.contentStatus && item.contentStatus !== 'unmarked')) return '探索中'
   return '无记录'
 }
