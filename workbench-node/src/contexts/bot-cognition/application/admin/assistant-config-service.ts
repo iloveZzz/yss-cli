@@ -35,9 +35,9 @@ import {
   type LocalBotsAdminContext,
   type StoredOptions,
 } from './admin-types-and-options.js'
-import { findSetupScenarioPreset } from '../../../../protocol/contracts/bot-setup-scenarios.js'
+import { bundleOnlySkills, memberSkillGroup, memberUnassigned } from '../../domain/channel-member-skills.js'
 import { bindSkill, readComposition, legacyChoices, emptyComposition } from '../../domain/skill-composition.js'
-import { compositionFor, prepareSkillImport, skillCatalog, skillMetadata, selectedBindingIds, resolveComposition, PROFILE_DEFAULT_SKILLS, roleSkillStatus } from './skill-discovery-service.js'
+import { compositionFor, prepareSkillImport, skillCatalog, skillMetadata, selectedBindingIds, resolveComposition, roleSkillStatus } from './skill-discovery-service.js'
 
 /**
  * Handles assistant checkout pinning, preference/memory configuration, directory scope revocations,
@@ -96,8 +96,21 @@ export class AssistantConfigService {
       reason: null,
     }
 
+    const channel = query.channelId ? catalog.channels.find(row=>row.id === query.channelId && !row.archived) : undefined
+    const settings = channel?.settings as ModelRow | undefined
+    if (query.channelId && (!Array.isArray(settings?.memberIds) || !settings.memberIds.includes(id)))
+      throw new WorkbenchError('FORBIDDEN','频道成员已变化，请刷新。',403)
+    const unassigned = memberUnassigned(settings, id)
     const projectId = typeof query.projectId === 'string' && query.projectId.trim() ? identifier.parse(query.projectId.trim()) : null
     const subPath = typeof query.path === 'string' && query.path.trim() ? query.path.trim() : ''
+    if (unassigned && (projectId || subPath || query.importName))
+      throw new WorkbenchError('FORBIDDEN', '成员未分配工程，仅可使用随包技能。', 403)
+    if (unassigned) {
+      scope = { ...scope, mode: 'blocked', reason: '未分配工程' }
+      options.permission = 'readOnly'
+      options.projectBinding = { enabled: false, projectId: null }
+      options.folders = {}
+    }
     if (projectId) {
       const project = this.ctx.workbench.project(projectId)
       const rootPath = getRoot(project)
@@ -108,22 +121,19 @@ export class AssistantConfigService {
     }
 
     const composer = query.composer === '1'
-    const channel = query.channelId ? catalog.channels.find(row=>row.id === query.channelId && !row.archived) : undefined
-    const settings = channel?.settings as ModelRow | undefined
-    if (query.channelId && (!Array.isArray(settings?.memberIds) || !settings.memberIds.includes(id)))
-      throw new WorkbenchError('FORBIDDEN','频道成员已变化，请刷新。',403)
-    const independent = readComposition(settings?.skillComposition) ?? emptyComposition('inherit')
-    const own = compositionFor(options,profile)
-    const group = independent.mode === 'independent' ? independent : own
+    const channelGroup = readComposition(settings?.skillComposition) ?? emptyComposition('inherit')
+    const independent = unassigned ? bundleOnlySkills(channelGroup) : channelGroup
+    const own = compositionFor(rawOptions,profile)
+    const inheritedGroup = memberSkillGroup(settings ? { ...settings, skillComposition: undefined } : undefined, id, projectId, own)
+    const group = independent.mode === 'independent' ? independent : inheritedGroup
     const bundle = this.ctx.bundleProfiles?.cachedCatalogSync()
     const selected = composer || query.manageSkills === false ? selectedBindingIds(group,projectId) : undefined
     const pool = (key: string) => skillCatalog(this.ctx.workbench,options,projectId,null,key,scope,undefined,bundle,selected)
     const candidates = pool(channel ? 'custom' : profile)
     const inherited = channel && profile !== 'custom' ? candidates.filter(s=>!s.id.startsWith('bundle:') || s.id.startsWith('bundle:'+profile+'/')) : candidates
-    const rows = group === own ? inherited : candidates
-    const enrichedSkills = channelView && !projectId ? [] : resolveComposition(this.ctx.workbench,group,projectId,rows).map(skillMetadata)
+    const rows = group === inheritedGroup ? inherited : candidates
+    const enrichedSkills = channelView && !projectId && !unassigned ? [] : resolveComposition(this.ctx.workbench,group,projectId,rows).map(skillMetadata)
     const managing = !composer && query.manageSkills !== false
-    const scenario = findSetupScenarioPreset(String((bot?.settings as ModelRow | undefined)?.scenarioId ?? ''))
     const importPreview = managing && typeof query.importName === 'string' && query.importName
       ? skillMetadata(prepareSkillImport(query.importName).skill) : undefined
     const memoryBudget = largestResidentBudget(options.memories)
@@ -142,9 +152,9 @@ export class AssistantConfigService {
         skillCandidates: candidates.map(skillMetadata),
         initialBundleSkills: !channel && !projectId && !own.items.some(i=>i.bindings.some(b=>b.scope !== null))
           ? enrichedSkills.filter(s=>s.available && s.id.startsWith('bundle:') && own.items.some(i=>i.name === s.name && i.origin === 'template')) : [],
-        inheritedSkills: channel ? resolveComposition(this.ctx.workbench,own,projectId,inherited).map(skillMetadata) : undefined,
+        inheritedSkills: channel ? resolveComposition(this.ctx.workbench,inheritedGroup,projectId,inherited).map(skillMetadata) : undefined,
         independentSkills: channel ? resolveComposition(this.ctx.workbench,independent,projectId,candidates).map(skillMetadata) : undefined,
-        templateSkills: channel ? [] : scenario?.recommendedSkills ?? PROFILE_DEFAULT_SKILLS[profile] ?? [],
+        templateSkills: channel ? [] : bundle?.profileCatalog[profile]?.defaultSkills ?? [],
         importPreview,
       } : {}),
       scope,
@@ -238,6 +248,8 @@ export class AssistantConfigService {
       const settings = channel?.settings as ModelRow | undefined
       if (target && (!channel || !Array.isArray(settings?.memberIds) || !settings.memberIds.includes(id)))
         throw new WorkbenchError('FORBIDDEN','无权修改此频道组合。',403)
+      if (memberUnassigned(settings, id) && (change.projectId || change.edits.some(e => e.importName || e.id && !e.id.startsWith('bundle:'))))
+        throw new WorkbenchError('FORBIDDEN', '成员未分配工程，仅可使用随包技能。', 403)
       if (!channel && change.mode !== 'independent') throw new WorkbenchError('INVALID_INPUT','助手必须持有独立组合。')
       if (change.revision !== (channel ? Number(channel.version ?? 0) : options.revision))
         throw new WorkbenchError('CONCURRENT_CHANGE','技能组合已变化，请刷新后重试。',409)

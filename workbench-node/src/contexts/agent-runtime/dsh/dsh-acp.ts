@@ -319,6 +319,7 @@ export interface DshPromptResult {
   model: { provider: string, id: string }
   thinkingLevel: string | null
   stderrTail: string
+  turnTokens?: number | null
   tokensUsed?: number | null
   outputTokens?: number | null
   outputTokensReason?: string
@@ -1619,6 +1620,7 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
       model: actualModel,
       thinkingLevel: actualThinking,
       stderrTail: conn.stderrTail(),
+      turnTokens: typeof promptUsage?.totalTokens === 'number' ? promptUsage.totalTokens : null,
       tokensUsed: latestUsageTokens,
       outputTokens: latestOutputTokens,
       latestContextUsed: latestUsageTokens,

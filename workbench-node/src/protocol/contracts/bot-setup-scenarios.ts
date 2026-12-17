@@ -98,6 +98,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
       'yss-analyze-business',
       'grilling',
       'yss-build-spec',
+      'yss-design-ui',
       'to-spec',
       'domain-modeling',
       'yss-spec-progress',

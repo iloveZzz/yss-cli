@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, shallowRef, toRef, watch } from 'vue'
-import { Bot, ChevronDown, Folder, FolderOpen, FolderPlus, Hash, List, Rows2, Users, Pin, CircleAlert, Plus, Search, Sparkles } from '@lucide/vue'
-import { useStorage } from '@vueuse/core'
+import { computed, nextTick, onBeforeUnmount, shallowRef, toRef, watch } from 'vue'
+import { Bot, ChevronDown, Folder, FolderOpen, FolderPlus, Hash, List, Rows2, Users, RotateCcw, Trash2, CircleAlert, Plus, Search, Sparkles } from '@lucide/vue'
+import { useMediaQuery, useStorage } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import type { Assistant, BotCatalog, BotFolder, Channel } from '@/services/workbench-bots'
+import BotEntryMenu, { type Entry, type EntryAction } from './BotEntryMenu.vue'
+import BotAvatar from './BotAvatar.vue'
 import { activityLabel, compactLabel, type AvatarActivity } from '../schemas/avatar-activity'
 import { useSidebarExpressions } from '../hooks/useSidebarExpressions'
 import type { ChannelActivity } from '@yss/protocol/contracts/bot-channel-activity.js'
@@ -27,15 +29,17 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   openSetupGuide: []
+  cleanup: [trigger: EventTarget | null]
+  menuTrigger: [trigger?: HTMLElement]
   pick: [id: string]; create: [kind: 'assistant' | 'channel' | 'folder']
   move: [id: string, name: string, folderId: string | null]
-  moveDirect: [id: string, folderId: string | null]
+  moveDirect: [id: string, folderId: string | null, trigger?: HTMLElement]
   fold: [folder: BotFolder]; rename: [folder: BotFolder]; remove: [folder: BotFolder]; session: [ownerId: string]
   copy: [assistant: Assistant]; archive: [id: string, name: string, archived: boolean]
   deleteAssistant: [assistant: Assistant, trigger: EventTarget | null]
   deleteChannel: [channel: Channel, trigger: EventTarget | null]
 }>()
-type Entry = { kind: 'assistant'; value: Assistant } | { kind: 'channel'; value: Channel }
+const submenu = useMediaQuery('(min-width: 960px) and (hover:hover) and (pointer:fine)')
 const compact = useStorage('yss.bot.compact', false)
 const channelCounts = computed(() => new Map(props.channels?.map(row => [row.channelId,row])))
 function hasCounts(id: string) {
@@ -146,8 +150,33 @@ const entries = computed<Entry[]>(() => [
 ])
 const groups = computed(() => [...props.source.catalog.folders, { id: '', name: '未分组', collapsed: false }])
 const favorites = computed(() => pinned.value.flatMap(id => entries.value.filter(e => !e.value.archived && e.value.id === id)))
-function pin(id: string) {
+function pin(id: string, folderId: string | null, trigger?: HTMLElement) {
+  const nav = trigger?.closest('.catalog-favorites')?.closest('nav')
   pinned.value = pinned.value.includes(id) ? pinned.value.filter(key => key !== id) : [...pinned.value, id]
+  if (!nav) return
+  // The favorite button disappears when unpinned.
+  void nextTick(() => {
+    const row = nav.querySelector<HTMLElement>('[data-entry-id="' + CSS.escape(id) + '"]')
+    const folder = folderId && nav.querySelector<HTMLElement>('[data-folder-id="' + CSS.escape(folderId) + '"]')
+    const target = row || folder || nav.querySelector<HTMLElement>('.bot-nav-search input')
+    target?.focus({ preventScroll: true })
+  })
+}
+const archived = computed(() => entries.value.filter(e => e.value.archived))
+function entryAction(entry: Entry, action: EntryAction, trigger?: HTMLElement) {
+  const { id, settings, folderId } = entry.value
+  if (entry.value.archived) return
+  if (action === 'pin') return pin(id, folderId, trigger)
+  if (props.readOnly || props.pending) return
+  if (typeof action === 'object') {
+    if (folderId !== action.folderId) emit('moveDirect', id, action.folderId, trigger)
+    return
+  }
+  if (action === 'session' && entry.kind === 'assistant') return emit('session', id)
+  emit('menuTrigger', trigger)
+  if (action === 'copy' && entry.kind === 'assistant') emit('copy', entry.value)
+  if (action === 'move') emit('move', id, settings.name, folderId)
+  if (action === 'archive') emit('archive', id, settings.name, false)
 }
 const inbox = computed(() => {
   const owners = new Map(props.source.conversations.filter(c => !c.archived).map(c => [c.id, c.ownerId]))
@@ -228,19 +257,24 @@ function entryCaption(entry: Entry) {
     </div>
     <div v-scroll-edges class="bot-entries scroll-fade-y">
       <div v-if="!filtering && favorites.length" class="catalog-favorites" aria-label="常用助手与频道">
-        <Button v-for="entry in favorites" :key="entry.value.id" variant="ghost" :aria-pressed="entry.value.id === owner"
-          :title="entry.value.settings.name" @click="launch(entry)">
-          <span class="sr-only">打开常用 · {{ entry.value.settings.name }}</span>
-          <template v-if="entry.kind === 'assistant'">
-            <BotLiveAvatar :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="39"
-              :selected="entry.value.id === owner" :phase="phases.get(entry.value.id)" />
-            <span v-if="statusText(entry.value.id)" class="sr-only">{{ statusText(entry.value.id) }}</span>
-          </template>
-          <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="39" />
-          <BotChannelCounts v-if="entry.kind === 'channel'" :row="channelCounts.get(entry.value.id)" :uncertain="uncertain" pinned />
-          <span aria-hidden="true" class="w-full truncate">{{ shortName(entry) }}</span>
-          <i v-if="inbox.unread.has(entry.value.id)" class="catalog-dot" aria-label="未读" />
-        </Button>
+        <BotEntryMenu v-for="entry in favorites" :key="entry.value.id" :entry="entry" favorite pinned
+          :assistants="source.catalog.assistants" :folders="source.catalog.folders" :submenu="submenu"
+          :read-only="readOnly" :pending="pending" :caption="entryCaption(entry)"
+          @action="(action, trigger) => entryAction(entry, action, trigger)">
+          <Button variant="ghost" aria-haspopup="menu" aria-keyshortcuts="Shift+F10" :aria-pressed="entry.value.id === owner"
+            :title="entry.value.settings.name" @click="launch(entry)">
+            <span class="sr-only">打开常用 · {{ entry.value.settings.name }}</span>
+            <template v-if="entry.kind === 'assistant'">
+              <BotLiveAvatar :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="39"
+                :selected="entry.value.id === owner" :phase="phases.get(entry.value.id)" />
+              <span v-if="statusText(entry.value.id)" class="sr-only">{{ statusText(entry.value.id) }}</span>
+            </template>
+            <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="39" />
+            <BotChannelCounts v-if="entry.kind === 'channel'" :row="channelCounts.get(entry.value.id)" :uncertain="uncertain" pinned />
+            <span aria-hidden="true" class="w-full truncate">{{ shortName(entry) }}</span>
+            <i v-if="inbox.unread.has(entry.value.id)" class="catalog-dot" aria-label="未读" />
+          </Button>
+        </BotEntryMenu>
       </div>
       <slot v-if="!onlyUnread" name="matters" :query="query" />
       <section
@@ -256,7 +290,7 @@ function entryCaption(entry: Entry) {
         @drop="onFolderDrop(folder.id, $event)"
       >
         <header class="bot-folder-heading">
-          <Button v-if="folder.id" size="sm" variant="ghost" class="bot-folder-toggle"
+          <Button v-if="folder.id" size="sm" variant="ghost" class="bot-folder-toggle" :data-folder-id="folder.id"
             :title="folder.name + ' · ' + matching(folder.id).length + ' 项'" :aria-label="folder.name + ' · ' + matching(folder.id).length + ' 项'" :aria-expanded="!folder.collapsed || filtering"
             @click="!filtering && emit('fold', folder)">
             <ChevronDown :size="14" class="bot-folder-chevron" :class="folder.collapsed && !filtering ? '-rotate-90' : ''" aria-hidden="true" />
@@ -287,8 +321,10 @@ function entryCaption(entry: Entry) {
             <div class="bot-fold-clip">
               <div :class="folder.id ? 'bot-folder-children' : 'bot-folder-unfiled-list'">
                 <div v-for="entry in matching(folder.id)" :key="entry.value.id">
-                  <div
-                    class="bot-entry"
+                  <BotEntryMenu
+                    class="bot-entry" :entry="entry" :assistants="source.catalog.assistants" :folders="source.catalog.folders"
+                    :submenu="submenu" :read-only="readOnly" :pending="pending" :caption="entryCaption(entry)"
+                    :pinned="pinned.includes(entry.value.id)" @action="(action, trigger) => entryAction(entry, action, trigger)"
                     :data-active="entry.value.id === owner"
                     :data-draggable="(!readOnly && !pending) || undefined"
                     :data-dragging="draggingEntry?.id === entry.value.id || undefined"
@@ -296,7 +332,7 @@ function entryCaption(entry: Entry) {
                     @dragstart="onEntryDragStart(entry, $event)"
                     @dragend="onEntryDragEnd"
                   >
-                    <Button type="button" variant="ghost" class="bot-entry-main" :aria-current="entry.value.id === owner ? 'location' : undefined"
+                    <Button type="button" variant="ghost" class="bot-entry-main" :data-entry-id="entry.value.id" aria-haspopup="menu" aria-keyshortcuts="Shift+F10" :aria-current="entry.value.id === owner ? 'location' : undefined"
                       :title="[entry.value.settings.name, entryCaption(entry)].filter(Boolean).join(' · ')" @click="launch(entry)">
                       <template v-if="entry.kind === 'assistant'">
                         <BotLiveAvatar :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="compact ? 30 : 42"
@@ -326,30 +362,7 @@ function entryCaption(entry: Entry) {
                       </span>
                       <i v-if="inbox.unread.has(entry.value.id)" class="catalog-dot" aria-label="未读" />
                     </Button>
-                    <div class="bot-entry-actions">
-                      <DropdownMenu>
-                        <DropdownMenuTrigger as-child>
-                          <Button type="button" variant="ghost" size="icon-sm" class="bot-entry-action" :aria-label="entry.value.settings.name + ' 操作'">
-                            <ChevronDown :size="15" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <div class="max-w-[230px] space-y-1 px-2 py-1.5 text-xs break-words">
-                            <strong>{{ entry.value.settings.name }}</strong>
-                            <p class="text-muted-foreground">{{ entryCaption(entry) }}</p>
-                            <p v-if="entry.kind === 'assistant'" class="text-muted-foreground">{{ entry.value.settings.runtime.host }} · {{ entry.value.settings.runtime.model?.id || '默认模型' }}</p>
-                          </div>
-                          <DropdownMenuItem @select="pin(entry.value.id)"><Pin />{{ pinned.includes(entry.value.id) ? '取消常用' : '加入常用' }}</DropdownMenuItem>
-                          <template v-if="!readOnly">
-                            <DropdownMenuItem v-if="entry.kind === 'assistant'" @select="emit('session', entry.value.id)">新建话题</DropdownMenuItem>
-                            <DropdownMenuItem v-if="entry.kind === 'assistant'" @select="emit('copy', entry.value)">复用配置新建</DropdownMenuItem>
-                            <DropdownMenuItem @select="emit('move', entry.value.id, entry.value.settings.name, entry.value.folderId)">移动到文件夹</DropdownMenuItem>
-                            <DropdownMenuItem @select="emit('archive', entry.value.id, entry.value.settings.name, false)">{{ entry.kind === 'assistant' ? '归档助手' : '归档频道' }}</DropdownMenuItem>
-                          </template>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  </div>
+                  </BotEntryMenu>
                 </div>
                 <p v-if="!matching(folder.id).length && !filtering" class="bot-folder-empty">
                   {{ folder.id ? '拖入助手或频道到此文件夹' : '拖放到此处移出文件夹' }}
@@ -359,25 +372,34 @@ function entryCaption(entry: Entry) {
           </div>
         </Transition>
       </section>
-      <section v-if="!filtering && entries.some(entry => entry.value.archived)" class="bot-folder">
-        <Button type="button" variant="ghost" size="sm" :aria-expanded="showObjectsArchive" @click="showObjectsArchive = !showObjectsArchive">
-          <ChevronDown :class="showObjectsArchive ? '' : '-rotate-90'" />已归档
-        </Button>
+      <section v-if="!filtering && archived.length" class="bot-folder bot-archive">
+        <header class="archive-heading">
+          <Button type="button" variant="ghost" size="sm" class="archive-toggle" :aria-expanded="showObjectsArchive" @click="showObjectsArchive = !showObjectsArchive">
+            <ChevronDown :class="{ '-rotate-90': !showObjectsArchive }" />已归档 <span>{{ archived.length }}</span>
+          </Button>
+          <Button v-if="!readOnly && source.capabilities?.deleteArchivedObjects" type="button" variant="ghost"
+            class="archive-cleanup" aria-label="清理已归档" :disabled="pending" @click="emit('cleanup', $event.currentTarget)">
+            <Trash2 />清理
+          </Button>
+        </header>
         <div v-if="showObjectsArchive">
-          <div v-for="entry in entries.filter(item => item.value.archived)" :key="entry.value.id">
-            <div class="bot-entry" :data-active="entry.value.id === owner">
-              <Button type="button" variant="ghost" size="sm" class="min-w-0 flex-1 justify-start" @click="launch(entry)">
-                <span class="truncate">{{ entry.value.settings.name }}</span>
+          <div v-for="entry in archived" :key="entry.value.id" class="bot-entry archive-row" :data-active="entry.value.id === owner">
+            <Button type="button" variant="ghost" size="sm" class="archive-name" :title="entry.value.settings.name" @click="launch(entry)">
+              <BotAvatar v-if="entry.kind === 'assistant'" :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="22" />
+              <Hash v-else aria-label="频道" />
+              <span class="truncate">{{ entry.value.settings.name }}</span>
+            </Button>
+            <template v-if="!readOnly">
+              <Button type="button" variant="ghost" size="sm" class="archive-op" :disabled="pending"
+                :aria-label="'恢复 ' + entry.value.settings.name" title="恢复"
+                @click="emit('archive', entry.value.id, entry.value.settings.name, true)"><RotateCcw /><span>恢复</span></Button>
+              <Button v-if="entry.kind === 'assistant' || source.capabilities?.deleteArchivedChannel" type="button" variant="ghost"
+                size="sm" class="archive-op archive-delete" :disabled="pending" title="删除"
+                :aria-label="(entry.kind === 'assistant' ? '删除助手 ' : '删除频道 ') + entry.value.settings.name"
+                @click="entry.kind === 'assistant' ? emit('deleteAssistant', entry.value, $event.currentTarget) : emit('deleteChannel', entry.value, $event.currentTarget)">
+                <Trash2 /><span>删除</span>
               </Button>
-              <Button type="button" variant="ghost" size="sm" :disabled="pending"
-                @click="emit('archive', entry.value.id, entry.value.settings.name, true)">恢复</Button>
-              <Button v-if="entry.kind === 'assistant'" type="button" variant="ghost" size="sm" :disabled="pending"
-                class="text-destructive hover:text-destructive" :aria-label="'删除助手 ' + entry.value.settings.name"
-                @click="emit('deleteAssistant', entry.value, $event.currentTarget)">删除</Button>
-              <Button v-else-if="source.capabilities?.deleteArchivedChannel" type="button" variant="ghost" size="sm" :disabled="pending"
-                class="text-destructive hover:text-destructive" :aria-label="'删除频道 ' + entry.value.settings.name"
-                @click="emit('deleteChannel', entry.value, $event.currentTarget)">删除</Button>
-            </div>
+            </template>
           </div>
         </div>
       </section>

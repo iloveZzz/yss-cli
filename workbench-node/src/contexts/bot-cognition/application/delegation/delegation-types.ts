@@ -80,6 +80,7 @@ export interface DelegationViewAccess {
 export type DelegationJobLedger = Pick<JobLedgerPort, 'findJob' | 'listJobs' | 'listJobsByConversationId'>
 
 export interface DelegationMatterPolicy {
+  capability?: (matterId: string, id: string) => import('../../../../protocol/contracts/bot-channel-capabilities.js').ChannelCapability
   canRetryReturned?: (task: DelegationTaskRecord) => boolean
   preflight?: (matterId: string, target: string) => Promise<void>
   targetProject?: (matterId: string, id: string, explicit?: string) => string

@@ -2,9 +2,9 @@ import { sha256 } from '../../../protocol.js'
 import type { ModelRow } from '../../../store.js'
 import { redactTraceText } from '../domain/trace-redaction.js'
 
-const statuses = new Set(['running', 'usage', 'completed', 'stopped', 'denied', 'unverified'])
+const statuses = new Set(['running', 'usage', 'completed', 'failed', 'stopped', 'denied', 'unverified'])
 const causes = new Set(['timeout', 'revoked', 'canceled', 'parent_closed', 'unauthorized'])
-const ended = new Set(['completed', 'stopped', 'denied', 'unverified'])
+const ended = new Set(['completed', 'failed', 'stopped', 'denied', 'unverified'])
 
 // Reconnects may replay earlier samples after a terminal notification. Keep the
 // timeline for cursor playback, without reopening a child or regressing its counter.
@@ -47,6 +47,8 @@ export function explorationTrace(parentId: string, restricted: boolean) {
           !(payload.state === 'unverified' && Number.isSafeInteger(payload.depth) && Number(payload.depth) > 1)) ||
           !/^[a-f0-9]{24}$/.test(payload.id) || typeof payload.state !== 'string' || !statuses.has(payload.state)) return
       events.push({
+        ...(payload.origin === 'managed' ? { origin: 'managed',
+          index: payload.index === 2 ? 2 : 1, reads: Number.isSafeInteger(payload.reads) ? payload.reads : 0 } : {}),
         id: payload.id, parentId, at, state: payload.state, depth: payload.depth,
         ...(typeof payload.parentChildId === 'string' && /^[a-f0-9]{24}$/.test(payload.parentChildId)
           ? { parentChildId: payload.parentChildId } : {}),

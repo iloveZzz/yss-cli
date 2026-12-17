@@ -37,6 +37,7 @@ export interface DshAdapterDeps {
 }
 
 const DSH_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
+  run_subagent: 'mcp__yss__run_subagent',
   home_workspace: 'mcp__yss__home_workspace',
   list_files: 'mcp__yss__list_files',
   read: 'mcp__yss__read',
@@ -208,6 +209,7 @@ export class DshExecutionAdapter implements AgentExecutionPort {
       model: result.model,
       thinkingLevel: result.thinkingLevel,
       stderrTail: result.stderrTail,
+      turnTokens: result.turnTokens,
       tokensUsed: result.tokensUsed ?? null,
       outputTokens: result.outputTokens,
       outputTokensReason: result.outputTokensReason,

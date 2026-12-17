@@ -12,9 +12,9 @@ import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { layoutWidth as windowWidth } from '@/features/appearance'
-import { createReusableTemplate, useElementSize, useStorage, useEventListener, useOnline } from '@vueuse/core'
+import { createReusableTemplate, useElementSize, useEventListener, useOnline } from '@vueuse/core'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
-import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, Route, Star, Hash, Layers, ClipboardCheck, CornerDownRight, Ellipsis, ExternalLink, Folder, FolderInput, GitBranch, Globe, Keyboard, LayoutDashboard, LayoutPanelTop, ListChecks, ListTodo, Loader2, MessageSquarePlus, PanelLeft, PanelLeftClose, PanelRight, PencilLine, Plus, RotateCcw, Settings2, ShieldCheck, Sparkles, Square, Trash2, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, Route, Star, Hash, Layers, ClipboardCheck, CornerDownRight, Ellipsis, ExternalLink, Folder, FolderInput, Folders, GitBranch, Globe, Keyboard, LayoutDashboard, LayoutPanelTop, ListChecks, ListTodo, Loader2, MessageSquarePlus, PanelLeft, PanelLeftClose, PanelRight, PencilLine, Plus, RotateCcw, Settings2, ShieldCheck, Sparkles, Square, Trash2, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -58,6 +58,9 @@ import { useBotCreation } from './hooks/useBotCreation'
 import { useBackgroundDelegations } from './hooks/useBackgroundDelegations'
 import { useBotOverviewState } from './hooks/useBotOverviewState'
 import AssistantFields from './components/AssistantFields.vue'
+import ChannelMemberSkills from './components/ChannelMemberSkills.vue'
+import ChannelHomeSetup from './components/ChannelHomeSetup.vue'
+import { channelWork } from '@yss/protocol/contracts/bot-channel-capabilities.js'
 import SkillCompositionPanel from './components/SkillCompositionPanel.vue'
 import AssistantConfiguration, { type AssistantSettingSection } from './components/AssistantConfiguration.vue'
 import { useMemoryDistill } from '@/hooks/useMemoryDistill'
@@ -100,6 +103,8 @@ import {
   guiControlLevelRank,
   type ConversationGuiControlConfig,
 } from '@/services/workbench-cua'
+import type { ArchiveItem, ArchiveTarget } from '@yss/protocol/contracts/bot-archive-cleanup'
+import BotArchiveCleanupDialog from './components/BotArchiveCleanupDialog.vue'
 import BotDeleteDialog, { type BotDeleteTarget } from './components/BotDeleteDialog.vue'
 import BotAvatar from './components/BotAvatar.vue'
 import { addActivity, type AvatarActivity } from './schemas/avatar-activity'
@@ -148,7 +153,7 @@ const state = useBots()
 const { selectedHomeId } = useWorkbenchHomes()
 const { catalog, selected, view, editor, hasTask, active, profileOwner, channelOwner, recipient, runtime, hasReceipt, pendingRequestId,
   inFlight, operation, errors, catalogError, lastSeen, optimisticRounds, avatarError } = state
-const { audiencePrompt, matters, intent, channelProject, effectiveChannelProject, draftKey, inputPending, canSend, selectedRecipients, invalidRecipients, hostId, targetMatter, selectionRequired, conflictingMatter,
+const { audiencePrompt, matters, intent, channelProject, effectiveChannelProject, recipientUnassigned, draftKey, inputPending, canSend, selectedRecipients, invalidRecipients, hostId, targetMatter, selectionRequired, conflictingMatter,
   routeChanged, multipleWhileTaken } = state
 const coordinatorUnsupported = computed(() => !!recipient.value && !catalog.value?.channelRuntimes?.some(rt =>
   rt.host === recipient.value?.settings.runtime.host && rt.coordinate && rt.delegate))
@@ -209,7 +214,7 @@ const occupiedAvatars = computed(() => catalog.value?.catalog.assistants.flatMap
 const overviewRef = useTemplateRef<InstanceType<typeof BotOverviewPanel>>('overviewRef')
 const wideNav = computed(() => windowWidth.value >= 960)
 const wideSettings = computed(() => windowWidth.value >= 1280)
-const { layout, saveWidth, setNavCollapsed, setSettingsCollapsed } = useBotLayout()
+const { layout, saveWidth, resetWidth, setNavCollapsed, setSettingsCollapsed } = useBotLayout(windowWidth)
 const navOpen = shallowRef(false)
 // Keep this object stable: Reka re-registers the handle when its margins change.
 const splitterMargins = { fine: 6, coarse: 15 }
@@ -224,13 +229,16 @@ const canvasPanelRef = useTemplateRef<InstanceType<typeof SplitterPanel>>('canva
 const canvasPaneRef = useTemplateRef<CanvasPaneHandle>('canvasPaneRef')
 const diagramPaneRef = useTemplateRef<DiagramPaneHandle>('diagramPaneRef')
 const visualPaneShellRef = useTemplateRef<HTMLElement>('visualPaneShellRef')
+const [DefineHomeTrigger, ReuseHomeTrigger] = createReusableTemplate()
+const homeSetup = useTemplateRef<InstanceType<typeof ChannelHomeSetup>>('homeSetup')
 const [DefineSettingsTitle, ReuseSettingsTitle] = createReusableTemplate()
 const [DefineSettingsBody, ReuseSettingsBody] = createReusableTemplate()
 const [DefineMatterIndex, ReuseMatterIndex] = createReusableTemplate<{ query: string }>()
 const [DefineMatterDetails, ReuseMatterDetails] = createReusableTemplate()
 // Keep the 740px board plus its padding and the 1px splitter when possible.
-const navCollapseBelow = shallowRef(layout.navWidth + 781)
-const navCollapsed = computed(() => layout.navManual ? layout.navCollapsed : windowWidth.value < navCollapseBelow.value)
+const navCollapseBelow = shallowRef<number>()
+const navCollapsed = computed(() => layout.value.navManual ? layout.value.navCollapsed
+  : windowWidth.value < (navCollapseBelow.value ?? layout.value.navWidth + 781))
 const showDesktopNav = computed(() => Boolean(catalog.value && wideNav.value && !navCollapsed.value))
 
 const settingsHasUnsavedChanges = computed(() => {
@@ -298,7 +306,7 @@ const visualization = useBotVisualization({
   canWriteSession: canWriteVisualSession,
   settingsHasUnsavedChanges,
   hasSettingsOwner,
-  getLayoutSettingsCollapsed: () => layout.settingsCollapsed,
+  getLayoutSettingsCollapsed: () => layout.value.settingsCollapsed,
   setLayoutSettingsCollapsed: setSettingsCollapsed,
   getCanvasPane: () => canvasPaneRef.value ?? null,
   getDiagramPane: () => diagramPaneRef.value ?? null,
@@ -487,11 +495,12 @@ function toggleNavPane() {
 // resize callbacks or automatic adjustments when another pane opens.
 const panels = { nav: navPanelRef, matter: matterPanelRef, settings: settingsPanelRef, canvas: canvasPanelRef }
 type Pane = keyof typeof panels
-function commitWidth(pane: Pane, width = panels[pane].value?.getSize()) {
-  if (width == null || !Number.isFinite(width)) return
+function commitWidth(pane: Pane) {
+  const width = panels[pane].value?.getSize()
+  if (width == null || !Number.isFinite(width) || Math.round(width) === layout.value[`${pane}Width`]) return
   saveWidth(pane, width)
   // A wider navigation must not hide itself. Only a narrower window can hide it.
-  if (pane === 'nav') navCollapseBelow.value = Math.min(windowWidth.value, layout.navWidth + 781)
+  if (pane === 'nav') navCollapseBelow.value = Math.min(windowWidth.value, layout.value.navWidth + 781)
 }
 
 function splitterEvents(pane: Pane) {
@@ -501,16 +510,30 @@ function splitterEvents(pane: Pane) {
       resettingWidth.value = false
       if (!active) commitWidth(pane)
     },
+    // A dynamically mounted handle may miss Reka's keydown listener.
+    // Respect handled events and keep the same 1% step as the group.
+    keydown(event: KeyboardEvent) {
+      if (event.defaultPrevented || (pane !== 'nav' && pane !== 'settings')) return
+      const panel = panels[pane].value
+      if (!panel || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+      event.preventDefault()
+      const towardStart = event.key === 'ArrowLeft' || event.key === 'Home'
+      const grow = pane === 'nav' ? !towardStart : towardStart
+      const { min, max } = botPaneLimits[pane]
+      const step = Math.round(windowWidth.value / 100)
+      const toLimit = event.shiftKey || event.key === 'Home' || event.key === 'End'
+      panel.resize(toLimit ? (grow ? max : min) : panel.getSize() + (grow ? step : -step))
+    },
     keyup(event: KeyboardEvent) {
       if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) commitWidth(pane)
     },
     dblclick() {
-      const width = botPaneLimits[pane].default
+      resetWidth(pane)
+      if (pane === 'nav') navCollapseBelow.value = undefined
       clearTimeout(resetTimer)
       resettingWidth.value = true
       resetTimer = setTimeout(() => { resettingWidth.value = false }, 180)
-      panels[pane].value?.resize(width)
-      commitWidth(pane, width)
+      panels[pane].value?.resize(layout.value[`${pane}Width`])
     },
   }
 }
@@ -521,21 +544,21 @@ watch([navPanelRef, matterPanelRef, settingsPanelRef, canvasPanelRef], async (cu
   for (const pane of Object.keys(panels) as Pane[]) {
     const panel = panels[pane].value
     if (panel && current.includes(panel) && previous.includes(panel)) {
-      const width = layout[`${pane}Width`]
+      const width = layout.value[`${pane}Width`]
       if (Math.abs(panel.getSize() - width) >= 1) panel.resize(width)
     }
   }
 }, { flush: 'post' })
 
-// When crossing a drawer breakpoint, Reka can initialise against the old
-// viewport. Restore saved pixel sizes once its ResizeObserver has settled.
-watch([wideNav, wideSettings], (_, __, cleanup) => {
+// Reka keeps pixel sizes on resize. Apply the new defaults or pinned widths
+// after its ResizeObserver has settled, including changes in workbench zoom.
+watch(windowWidth, (_, __, cleanup) => {
   let frame = requestAnimationFrame(() => {
     frame = requestAnimationFrame(() => {
       if (splitterDragging.value) return
       for (const pane of ['nav', 'settings'] as const) {
         const panel = panels[pane].value
-        const width = layout[`${pane}Width`]
+        const width = layout.value[`${pane}Width`]
         if (panel && Math.abs(panel.getSize() - width) >= 1) panel.resize(width)
       }
     })
@@ -795,6 +818,7 @@ watch([() => conv.value?.id, () => conv.value?.version, () => active.value?.stat
 const channelReadOnlyReason = computed(() => {
   const settings = channelOwner.value?.settings
   if (!settings) return ''
+  if (recipientUnassigned.value) return '工程未分配 · 只读'
   if (settings.channelReadOnly) return '频道只读'
   const bot = recipient.value
   if (bot && settings.coordinationOnlyIds?.includes(bot.id)) return '只读协调'
@@ -803,6 +827,7 @@ const channelReadOnlyReason = computed(() => {
   return effectiveChannelProject.value !== conv.value?.checkout?.projectId ? '跨工程直达只读' : ''
 })
 const channelScopeLabel = computed(() => {
+  if (recipientUnassigned.value) return '工程未分配 · 仅本次材料，只读'
   if (effectiveChannelProject.value === 'no_project') return '仅本次材料 · 只读'
   const project = catalog.value?.projects.find(p => p.id === effectiveChannelProject.value)
   if (!project) return '工程已失效，请核对'
@@ -869,7 +894,8 @@ const moveTarget = shallowRef<{ id: string; name: string }>()
 const moveFolder = shallowRef('')
 const sessionTitle = shallowRef('')
 const renameTarget = shallowRef<ConversationSummary>()
-let renameTrigger: HTMLElement | undefined
+let formTrigger: HTMLElement | undefined
+const cleanupOpen = shallowRef(false)
 const sessionActionError = shallowRef('')
 const formError = shallowRef('')
 const settingsNotice = shallowRef('')
@@ -913,11 +939,12 @@ const roster = computed(() => {
     const bot = assistantsById.value.get(id)
     const scope = matters.current?.audience?.members.find(m => m.id === id)
     const project = settings.memberProjects?.[id]
+    const unassigned = settings.unassignedMemberIds?.includes(id)
     const support = catalog.value?.channelRuntimes?.find(r => r.host === bot?.settings.runtime.host)
-    const coordinator = (settings.coordinatorId || settings.defaultAssistantId) === id
+    const coordinator = (settings.coordinatorId ?? settings.defaultAssistantId) === id
     return {
-      permission: scope?.permission || (settings.channelReadOnly ? '频道只读' : '以本轮接收范围和审批为准'),
-      project: scope?.project || (project ? catalog.value?.projects.find(p => p.id === project)?.name || '工程不可用' : channelProjectLabel.value),
+      permission: unassigned ? '只读' : scope?.permission || (settings.channelReadOnly ? '频道只读' : '以本轮接收范围和审批为准'),
+      project: unassigned ? '未分配' : scope?.project || (project ? catalog.value?.projects.find(p => p.id === project)?.name || '工程不可用' : channelProjectLabel.value),
       unavailable: !bot || bot.archived,
       issue: !support?.coordinate || !support.delegate ? '不支持协调' : support.requiresExplicitModel && !bot?.settings.runtime.model ? '需选择模型' : '',
       id, name: bot?.settings.name || '成员不可用', avatar: bot?.settings.avatar,
@@ -1546,7 +1573,11 @@ async function created(result: Awaited<ReturnType<typeof creation.save>>) {
   } else await state.choose(result.selectedId)
 }
 async function archiveObject(id: string, name: string, archived: boolean) {
-  if (selected.value && !conv.value?.archived && !await state.saveDraft(selected.value)) return
+  if (selected.value && !conv.value?.archived && !await state.saveDraft(selected.value)) {
+    formTrigger?.focus({ preventScroll: true })
+    formTrigger = undefined
+    return
+  }
   archiveTarget.value = { id, name, archived }
   archiveImpact.value = undefined
   navOpen.value = false
@@ -1572,6 +1603,63 @@ async function refreshArchiveImpact() {
   } catch (cause) {
     if (current()) formError.value = errorMessage(cause)
   }
+}
+function requestCleanup(trigger: EventTarget | null) {
+  if (operation.value || dshWorkbenchView.value || !catalog.value?.capabilities?.deleteArchivedObjects) return
+  deleteTrigger = trigger instanceof HTMLElement ? trigger : undefined
+  deleteNotice.value = ''
+  navOpen.value = false
+  cleanupOpen.value = true
+}
+function discardOwnerDrafts(removed: ArchiveTarget[]) {
+  const ids = new Set<string>()
+  for (const item of removed) {
+    if (item.kind === 'channel') delete channelDrafts[item.id]
+    else {
+      ids.add(item.id)
+      delete assistantDrafts[item.id]
+      delete instructionDrafts[item.id]
+      delete preferenceDrafts[item.id]
+    }
+  }
+  for (const draft of Object.values(channelDrafts)) {
+    draft.memberIds = draft.memberIds.filter(id => !ids.has(id))
+    draft.unassignedMemberIds = draft.unassignedMemberIds?.filter(id => !ids.has(id))
+    draft.coordinationOnlyIds = draft.coordinationOnlyIds?.filter(id => !ids.has(id))
+    if (ids.has(draft.defaultAssistantId)) draft.defaultAssistantId = ''
+    if (draft.coordinatorId && ids.has(draft.coordinatorId)) draft.coordinatorId = ''
+    for (const id of ids) {
+      delete draft.memberDuties[id]
+      if (draft.memberProjects) delete draft.memberProjects[id]
+    }
+  }
+}
+async function executeCleanup(version: number, targets: ArchiveItem[]) {
+  const result = await state.executeCleanup(version, targets)
+  discardOwnerDrafts(result.deleted)
+  for (const id of result.deletedConversationIds) delete queueDrafts[id]
+  void refreshChangedOverview()
+  return result
+}
+const moveNotice = shallowRef('')
+let moveTimer: ReturnType<typeof setTimeout> | undefined
+onBeforeUnmount(() => clearTimeout(moveTimer))
+async function moveDirect(id: string, folderId: string | null, trigger?: HTMLElement) {
+  const name = catalog.value?.catalog.folders.find(f => f.id === folderId)?.name ?? '未分组'
+  if (!await state.changeCatalog({ action: 'move', id, folderId })) return
+  moveNotice.value = '已移动到「' + name + '」'
+  clearTimeout(moveTimer)
+  moveTimer = setTimeout(() => { moveNotice.value = '' }, 2400)
+  await nextTick()
+  if (!trigger || (document.activeElement !== document.body && document.activeElement !== trigger)) return
+  const fallback = document.querySelector<HTMLElement>('.bot-nav-search input')
+  const target = trigger.getClientRects().length ? trigger
+    : document.querySelector<HTMLElement>('[data-entry-id="' + CSS.escape(id) + '"]')
+      ?? (folderId && document.querySelector<HTMLElement>('[data-folder-id="' + CSS.escape(folderId) + '"]'))
+  ;(target || fallback)?.focus({ preventScroll: true })
+}
+function rememberMenuTrigger(trigger?: HTMLElement) {
+  formTrigger = trigger
 }
 function requestDeleteAssistant(bot: Assistant, trigger: EventTarget | null) {
   if (!bot.archived || operation.value) return
@@ -1661,12 +1749,7 @@ async function confirmDelete() {
       }
     }
   })) return
-  if (target.kind === 'assistant') {
-    delete assistantDrafts[target.assistant.id]
-    delete instructionDrafts[target.assistant.id]
-    delete preferenceDrafts[target.assistant.id]
-  }
-  if (target.kind === 'channel') delete channelDrafts[target.channel.id]
+  if (target.kind !== 'session') discardOwnerDrafts([{ kind: target.kind, id: command.id }])
   deleteNotice.value = '已删除' + deleteKindLabel.value + '「' + target.name + '」。'
   deleteTarget.value = undefined
 }
@@ -1688,18 +1771,19 @@ function deleteFolder(value: BotFolder) {
   showForm('delete-folder')
 }
 function renameSession(item: ConversationSummary, trigger?: HTMLElement) {
-  renameTrigger = trigger ?? document.getElementById('bot-open-navigation') ?? undefined
+  formTrigger = trigger ?? document.getElementById('bot-open-navigation') ?? undefined
   renameTarget.value = item
   sessionTitle.value = item.title
   sessionActionError.value = ''
   navOpen.value = false
   showForm('rename')
 }
-function returnRenameFocus(event: Event) {
-  if (!renameTrigger) return
+function returnFormFocus(event: Event) {
+  if (!formTrigger) return
   event.preventDefault()
-  const target = renameTrigger.getClientRects().length ? renameTrigger : document.getElementById('bot-open-navigation')
-  renameTrigger = undefined
+  const target = formTrigger.getClientRects().length ? formTrigger
+    : document.querySelector<HTMLElement>('.bot-nav-search input') ?? document.getElementById('bot-open-navigation')
+  formTrigger = undefined
   target?.focus({ preventScroll: true })
 }
 async function toggleSessionPin(item: ConversationSummary) {
@@ -1878,6 +1962,68 @@ async function saveInstruction(expectedInstruction: string, instruction: string)
   if (saved) delete instructionDrafts[bot.id]
   if (profileOwner.value?.id === bot.id) settingsNotice.value = saved ? '指令已保存' : catalogError.value || '无法保存指令。'
 }
+const memberSkillsOpen = shallowRef(false)
+const homeBindingsDirty = computed(() => {
+  const channel = channelOwner.value
+  const draft = channel && channelDrafts[channel.id]
+  if (!channel || !draft) return false
+  const binding = (s: ChannelSettings) => JSON.stringify([s.memberIds, s.memberProjects ?? {}, s.memberProjectDefault, s.unassignedMemberIds ?? [],
+    s.memberDuties, s.coordinatorId, s.defaultAssistantId, !!s.addCoordinator])
+  return binding(draft) !== binding(channel.settings)
+})
+const previewResume = computed(() => {
+  const job = view.value?.rounds.at(-1)
+  const draft = editor.value
+  if (!job || active.value || !channelOwner.value || !matters.canManage || !draft || draft.text.trim()
+      || draft.images?.length || draft.composerReferences?.length || draft.reference || draft.newMatter
+      || selectedRecipients.value.some(id => id !== job.bot.assistantId) || !job.bot.checkout?.projectId
+      || (job.bot.matterId || '') !== (matters.currentId || '') || conv.value?.archived || conv.value?.grant
+      || !['spec','frontend','test'].includes(job.bot.assistantProfile)) return
+  return /浏览器|原型|实测|预览|prototype_file|cua_browser_prepare/i.test(job.bot.prompt ?? '') ? job : undefined
+})
+function openChannelSkills() {
+  if (channelOwner.value && !dshWorkbenchView.value) memberSkillsOpen.value = true
+}
+async function afterMemberSkills(resumeId?: string) {
+  const topic = selected.value
+  await state.refreshCatalog()
+  if (selected.value !== topic) return
+  await refreshConfiguration()
+  await matters.refresh()
+  const job = view.value?.rounds.at(-1)
+  if (!resumeId || resumeId !== previewResume.value?.id || job?.id !== resumeId || selected.value !== topic) return
+  const text = '仅续办原轮的本地原型浏览器验证。先核对目标版本，用 cua_browser_prepare 的 prototype_file 打开，不传 url。按页面实际操作记录通过、失败、受阻或未测。不得修改工程文件。原请求供定位原型和验收范围用。\n' + job.bot.prompt
+  state.changeTaskDetails({ text, reference: { kind: 'conclusion', roundId: job.id }, expectedDelivery: job.bot.expectedDelivery })
+  state.chooseRecipients([job.bot.assistantId], text)
+  await nextTick()
+  if (selected.value === topic && editor.value?.text === text && canSend.value && !active.value
+      && recipient.value?.id === job.bot.assistantId && effectiveChannelProject.value === job.bot.checkout?.projectId
+      && (targetMatter.value?.id || '') === (job.bot.matterId || '')) send()
+}
+const pendingHomeMatter = computed(() => {
+  const item = matters.current ?? (matters.unfinished.length === 1 ? matters.unfinished[0] : undefined)
+  if (item && !isClosedMatter(item) && !item.plan && !item.home && !item.tasks.length &&
+    !item.history.some(h => h.action === 'adoptHome') && channelWork(item.goal).home) return item
+  return undefined
+})
+async function afterHomeSetup(topic: string) {
+  const pending = pendingHomeMatter.value?.id
+  const owner = channelOwner.value?.id
+  if (!owner) return
+  await state.refreshCatalog()
+  const saved = catalog.value?.catalog.channels.find(item => item.id === owner)?.settings
+  const draft = channelDrafts[owner]
+  if (saved && draft) {
+    draft.memberProjects = { ...saved.memberProjects }
+    draft.memberProjectDefault = saved.memberProjectDefault
+    draft.unassignedMemberIds = saved.unassignedMemberIds?.slice()
+  }
+  if (topic) await openSource(topic)
+  if (topic && pending && selected.value === topic) await selectMatter(topic, pending)
+  await refreshConfiguration()
+  if (channelOwner.value?.id === owner) openChannelSkills()
+}
+watch(selected, () => { memberSkillsOpen.value = false })
 async function refreshConfiguration() {
   configurationRevision.value++
   if (selected.value) await state.open(selected.value)
@@ -2423,7 +2569,7 @@ watch(() => avatarEnabled.value && backgroundRounds.value.length > 0, (busy, _, 
   const timer = setInterval(() => { void refreshOverview() }, 5000)
   cleanup(() => clearInterval(timer))
 }, { immediate: true })
-const seenReplies = useStorage<Record<string, number>>('yss.bot.seenReplies', {})
+const seenReplies = state.seenReplies
 const blockedBots = computed(() => new Set((overviewSnapshot.value?.items ?? []).flatMap(item =>
   item.botId && ['blocked', 'recoveryRequired', 'failed', 'interrupted'].includes(item.stateCode) ? [item.botId] : [])))
 const selectedReply = computed(() => catalog.value?.replies?.find(r => r.conversationId === selected.value))
@@ -2669,7 +2815,7 @@ function returnFromProgress(event: Event) {
 const hideMatterPane = shallowRef(false)
 const { width: workspaceWidth } = useElementSize(useTemplateRef<HTMLElement>('workspaceRoot'))
 const wideMatter = computed(() => (workspaceWidth.value || windowWidth.value) >= Math.max(showDesktopNav.value ? 1360 : 1120,
-  (showDesktopNav.value ? layout.navWidth : 0) + layout.matterWidth + 640))
+  (showDesktopNav.value ? layout.value.navWidth : 0) + layout.value.matterWidth + 640))
 const matterBoundaries = computed(() => new Set(historyRounds.value.filter((job, index, rows) =>
   job.bot.matterId && rows[index - 1]?.bot.matterId !== job.bot.matterId).map(job => job.id)))
 const skillCards = computed(() => view.value?.structuredInputs ?? [])
@@ -2910,6 +3056,11 @@ async function selectMatter(conversationId: string, matterId = '') {
     document.getElementById('bot-matter-card')?.scrollIntoView({ block: 'nearest' })
   }
 }
+async function newSidebarTopic(ownerId: string) {
+  if (dshReadOnlyView.value || operation.value) return
+  if (editor.value && !conv.value?.archived && !await state.saveDraft(selected.value)) return
+  if (await state.changeCatalog({ action: 'newConversation', ownerId })) navOpen.value = false
+}
 function selectChannel(id: string) {
   setupGuideOpen.value = navOpen.value = false
   if (id === selected.value && matters.currentId) void selectMatter(id)
@@ -2990,11 +3141,20 @@ const pageActionsInToolbar = useDshPageActions(() => {
 </script>
 
 <template>
+  <DefineHomeTrigger>
+    <Button type="button" variant="outline" size="sm" @click="homeSetup?.show()">
+      <Folders class="size-4" />创建或接入三仓
+    </Button>
+  </DefineHomeTrigger>
   <DefineMatterIndex v-slot="{ query }">
     <BotMatterDirectory v-if="channelOwner && catalog && !setupGuideOpen" :catalog="catalog" :items="matters.items" :query="query"
       :selected="matters.currentId" :can-create="matters.canCoordinate" @choose="selectMatter" @create="openMatterDialog('create')" />
   </DefineMatterIndex>
   <DefineMatterDetails>
+    <div v-if="pendingHomeMatter && channelOwner && catalog && conv && matters.canManage && !dshWorkbenchView" class="px-2 py-2 text-xs">
+      <p v-if="homeBindingsDirty" class="text-muted-foreground">接入 Home 前请先保存岗位和工程修改。</p>
+      <ReuseHomeTrigger v-else />
+    </div>
     <BotMatterCard v-if="matters.current && catalog && !matters.summaryOnly" :key="matters.current.id"
       :flow="flow" :target="targetStep" :located="locatedStep" :checking-approval="checkingApproval" :covered="!!matterDialog || delegationTraceOpen" :uncertain="matters.uncertain"
       @located="targetStep = undefined" @approve="ids => openMatterDialog('approveScope',ids)" @round="openMatterRound"
@@ -3041,6 +3201,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </AssistantConfiguration>
     <div v-else-if="channelOwner && channelDrafts[channelOwner.id] && catalog" :key="channelOwner.id" class="bot-channel-settings">
       <div v-scroll-edges class="bot-channel-scroll scroll-fade-y">
+        <div v-if="conv && !dshWorkbenchView && !conv.archived" class="flex flex-wrap items-center gap-2 px-1 py-2">
+          <Button type="button" variant="outline" size="sm" @click="openChannelSkills">检查与补齐成员技能</Button>
+          <span v-if="homeBindingsDirty" class="text-xs text-muted-foreground">接入 Home 前请先保存岗位和工程修改。</span>
+          <ReuseHomeTrigger v-else-if="matters.canManage" />
+        </div>
         <Collapsible v-if="recipient" v-model:open="channelSkillsOpen" class="bot-channel-extra">
           <CollapsibleTrigger as-child><Button type="button" variant="ghost" class="bot-channel-disclosure">技能组合<ChevronDown aria-hidden="true" /></Button></CollapsibleTrigger>
           <CollapsibleContent>
@@ -3050,7 +3215,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </CollapsibleContent>
         </Collapsible>
         <form id="bot-channel-settings-form"  @submit.prevent="saveSettings()">
-          <ChannelFields v-model="channelDrafts[channelOwner.id]!" :channel-runtimes="catalog.channelRuntimes" :projects="catalog.projects" :assistants="catalog.catalog.assistants" />
+          <ChannelFields v-model="channelDrafts[channelOwner.id]!" :capabilities="matters.capabilities" :channel-runtimes="catalog.channelRuntimes" :projects="catalog.projects" :assistants="catalog.catalog.assistants" />
         </form>
         <Collapsible class="bot-channel-extra">
           <CollapsibleTrigger as-child><Button type="button" variant="ghost" class="bot-channel-disclosure">话题管理<ChevronDown aria-hidden="true" /></Button></CollapsibleTrigger>
@@ -3347,11 +3512,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :read-only="dshReadOnlyView"
             @open-setup-guide="openSetupGuide"
             @pick="selectChannel" @create="newEntry" @move="move"
-            @move-direct="(id, folderId) => state.changeCatalog({ action: 'move', id, folderId })"
+            @move-direct="moveDirect" @cleanup="requestCleanup" @menu-trigger="rememberMenuTrigger"
             @rename="renameFolder" @remove="deleteFolder" @copy="copyAssistant" @archive="archiveObject"
             @delete-assistant="requestDeleteAssistant" @delete-channel="requestDeleteChannel"
             @fold="state.changeCatalog({ action: 'foldFolder', id: $event.id, collapsed: !$event.collapsed })"
-            @session="state.changeCatalog({ action: 'newConversation', ownerId: $event })">
+            @session="newSidebarTopic">
           <template #matters="{ query }"><ReuseMatterIndex :query="query" /></template>
         </BotSidebar>
         </SplitterPanel>
@@ -3362,6 +3527,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <SplitterPanel id="bot-main-pane" :order="2" class="bot-pane bot-pane-main" :min-size="35">
         <section v-workbench-arrival="conv?.id || (isOverview && overviewSnapshot ? 'overview' : undefined)" class="pi-stage bot-stage"
       :aria-busy="!!selected && !view && !errors[selected] && !catalogError">
+      <p v-if="moveNotice" class="bot-move-notice" role="status">{{ moveNotice }}</p>
       <p v-if="deleteNotice" class="muted px-3 py-2 text-sm" role="status">{{ deleteNotice }}</p>
       <div v-if="catalogError" class="bot-notice" role="alert">{{ catalogError }} <Button size="sm" variant="ghost" @click="state.refreshCatalog()">重新加载</Button></div>
       <p v-if="sessionActionError" class="bot-notice" role="alert">{{ sessionActionError }}</p>
@@ -3694,6 +3860,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @open-embedded-browser="openBrowserPane(false)"
                   @structured-inputs-updated="updateStructuredInputs"
                   @updated="state.updateRound" />
+                <Button v-if="previewResume?.id === job.id && !dshWorkbenchView && !matters.summaryOnly &&
+                    !matters.capabilities.some(m => m.assistantId === job.bot.assistantId && m.tools.preview)"
+                  type="button" variant="outline" size="sm" class="my-1" @click="openChannelSkills()">检查原型预览授权</Button>
                 <SkillCard v-for="card in skillsByRound.get(job.id)" :key="card.id + ':' + card.revision"
                   :card="card" :cards="skillCards" :read-only="!canWriteVisualSession"
                   :project-id="conv.checkout?.projectId" :project="conv.checkout?.name" :can-revise="!active && !isStalled" :can-write="!!conv.checkout && activeContinuationPermission() !== 'readOnly'"
@@ -3999,11 +4168,19 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :conflict="conflictingMatter" :invalid="invalidRecipients" :candidates="matters.unfinished"
             :disabled="isInvalidatedSession || hasReceipt || Boolean(optimisticRound) || !matters.canCoordinate"
             @select="state.chooseRecipients" @resolve="state.resolveMatter" />
+          <div v-if="channelOwner && catalog && conv && editor?.text && intent.homeSetup && matters.canManage && !dshWorkbenchView" class="px-2 pb-1">
+            <span v-if="homeBindingsDirty" class="text-xs text-muted-foreground">接入 Home 前请先保存岗位和工程修改。</span>
+            <ReuseHomeTrigger v-else />
+          </div>
+          <div v-if="channelOwner && editor?.text && intent.needsCapability && matters.canManage" class="px-2 pb-1 text-xs text-muted-foreground">
+            <span v-if="intent.warning" class="me-2 text-amber-800">{{ intent.warning }}</span>
+            <Button type="button" variant="link" size="sm" class="h-auto px-0" @click="openChannelSkills()">检查成员能力与授权</Button>
+          </div>
           <BotAudience v-if="channelOwner && audiencePrompt" :key="audiencePrompt.requestId" :preview="audiencePrompt.preview"
             :busy="!!optimisticRound || !canSend" @confirm="sendConfirmed" @cancel="audiencePrompt = undefined" />
           <div v-if="channelOwner && recipient && editor?.text && !intent.chooseMatter && !matters.summaryOnly" class="flex flex-wrap items-center gap-2 px-2 pb-1 text-xs text-muted-foreground">
             <span>{{ channelScopeLabel }}</span>
-            <select v-if="conv.checkout && targetMatter?.projectId !== '' && intent.mode !== 'coordinate'" v-model="channelProject"
+            <select v-if="conv.checkout && !recipientUnassigned && targetMatter?.projectId !== '' && intent.mode !== 'coordinate'" v-model="channelProject"
               aria-label="本次接手工程" class="max-w-60 rounded border bg-background px-2 py-1" :disabled="hasReceipt || !!optimisticRound">
               <option value="">按频道和助手设置</option>
               <option value="no_project">本次仅用材料</option>
@@ -4356,6 +4533,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </SheetContent>
   </Sheet>
 
+  <!-- The settings pane and sheet replace one another on resize. Keep the active draft outside both. -->
+  <ChannelHomeSetup v-if="catalog && channelOwner && conv && matters.canManage && !homeBindingsDirty && !dshWorkbenchView"
+    ref="homeSetup" :projects="catalog.projects" :channel-id="channelOwner.id" :conversation-id="conv.id" @applied="afterHomeSetup" />
+
   <Sheet v-if="catalog" v-model:open="navOpen">
     <SheetContent side="left" class="bot-nav-sheet" @close-auto-focus="restorePaneFocus($event, 'bot-open-navigation')"><SheetTitle class="sr-only">助手与频道</SheetTitle>
       <SheetDescription class="sr-only">选择助手、频道或话题</SheetDescription>
@@ -4363,11 +4544,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
         :read-only="dshReadOnlyView"
         @open-setup-guide="openSetupGuide"
         @pick="selectChannel" @create="newEntry" @move="move"
-        @move-direct="(id, folderId) => state.changeCatalog({ action: 'move', id, folderId })"
+        @move-direct="moveDirect" @cleanup="requestCleanup" @menu-trigger="rememberMenuTrigger"
         @rename="renameFolder" @remove="deleteFolder"
         @copy="copyAssistant" @archive="archiveObject" @delete-assistant="requestDeleteAssistant" @delete-channel="requestDeleteChannel"
         @fold="state.changeCatalog({ action: 'foldFolder', id: $event.id, collapsed: !$event.collapsed })"
-        @session="state.changeCatalog({ action: 'newConversation', ownerId: $event })">
+        @session="newSidebarTopic">
           <template #matters="{ query }"><ReuseMatterIndex :query="query" /></template>
         </BotSidebar>
     </SheetContent>
@@ -4385,6 +4566,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
     :action="matterDialog" :scope-ids="approvalIds" :matters="matters" :channel="channelOwner" :catalog="catalog" :nodes="matterNodes" :initial-goal="transfer?.text"
     @close="matterDialog = undefined; transfer = undefined" @action="openMatterDialog" @accepted="matterAccepted" @trace="openMatterTrace" @round="openMatterRound" />
 
+  <ChannelMemberSkills v-if="channelOwner && conv && !dshWorkbenchView" :key="conv.id"
+    v-model="memberSkillsOpen" :channel-id="channelOwner.id" :conversation-id="conv.id"
+    :resume-id="previewResume?.id" :resume-member="previewResume?.bot.assistantId" :resume-project="previewResume?.bot.checkout?.projectId" @applied="afterMemberSkills" />
   <Dialog :open="!!pendingTopicArchive" @update:open="!$event && (pendingTopicArchive = undefined)">
     <DialogContent v-if="pendingTopicArchive" class="bot-dialog bot-dialog-compact">
       <DialogHeader>
@@ -4401,6 +4585,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </DialogContent>
   </Dialog>
 
+  <BotArchiveCleanupDialog v-if="cleanupOpen" :preview="state.previewCleanup" :execute="executeCleanup"
+    @close="cleanupOpen = false" @return-focus="returnDeleteFocus" />
   <BotDeleteDialog
     v-model:cleanup-delegations="deleteCleanupDelegations"
     :target="deleteTarget"
@@ -4425,7 +4611,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
   />
 
   <Dialog :open="!!form" @update:open="!$event && closeForm()">
-    <DialogContent v-if="form" :class="['bot-dialog', compactForm && 'bot-dialog-compact', form === 'channel' && 'bot-channel-dialog']" @close-auto-focus="returnRenameFocus">
+    <DialogContent v-if="form" :class="['bot-dialog', compactForm && 'bot-dialog-compact', form === 'channel' && 'bot-channel-dialog']" @close-auto-focus="returnFormFocus">
       <DialogHeader class="bot-dialog-header">
         <div class="bot-dialog-heading-row">
           <span v-if="formIcons[form]" class="bot-dialog-icon" :data-danger="form === 'delete-folder' || undefined" aria-hidden="true">

@@ -128,6 +128,7 @@ const toolOperations: Readonly<Record<string, string>> = {
   web_search: '联网搜索',
   fetch_content: '抓取网页',
   get_search_content: '读取搜索详情',
+  run_subagent: '只读子代理',
   subagent: '委派子代理',
   codemode: '代码沙箱',
   tool_search: '检索扩展工具',

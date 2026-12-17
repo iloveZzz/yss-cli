@@ -36,6 +36,20 @@ export function createSkillReader(
 
     if (!requestedId) return deny('请提供启用技能标识 skillId。', 'invalid_input')
 
+    // Reserved ID outside every source namespace. Listing pointers never counts as a skill read.
+    if (requestedId.startsWith('@index/')) {
+      if (input.reference || !/^@index\/[1-9]\d{0,5}$/.test(requestedId)) return deny('请提供有效的索引页码。', 'invalid_input')
+      const page = Number(requestedId.slice(7))
+      const rows = [...readable.values()].filter(row => !row.projectId ||
+        (row.projectId === config.scope.projectId && (!config.allowedProjectIds || config.allowedProjectIds.has(row.projectId))))
+      const offset = (page - 1) * 8
+      if (page > 1 && offset >= rows.length) return deny('索引页不存在。', 'invalid_input')
+      const ids = rows.slice(offset, offset + 8).map(row => row.id)
+      const next = offset + ids.length < rows.length ? '@index/' + (page + 1) : null
+      trace(audit, { tool: 'read_skill', target: requestedId, scope: scopeLabel, hitCount: ids.length, denied: false })
+      return { text: JSON.stringify({ ids, next, total: rows.length }) }
+    }
+
     // Exact namespaced match first; fallback to unique name match ONLY if unambiguous in current enabled set
     let matched = readable.get(requestedId)
     if (!matched && !requestedId.includes('/')) {
@@ -43,7 +57,7 @@ export function createSkillReader(
       if (byName.length === 1) matched = byName[0]
     }
     if (!matched) {
-      return deny(`技能「${requestedId}」未在当前会话/Mandate 合法启用范围内或已失效（403）。`)
+      return deny(`本轮未启用技能「${requestedId}」或来源已失效（403）。请仅使用本轮技能索引或手选技能中的 ID。文件访问权限不包含技能授权。`)
     }
 
     // Re-verify project scope for project-provided skills (FR-20)

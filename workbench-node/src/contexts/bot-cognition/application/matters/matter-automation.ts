@@ -13,7 +13,7 @@ import type { ScopedVerifierService } from '../../../execution-sandbox/index.js'
 interface AutomationRuntime extends MatterAudience {
   service: ChannelMatterService
   verifyHome(id: string): Promise<void>
-  verifyScope(scope: ChannelMatter['scopes'][number]): Promise<void>
+  verifyScope(scope: ChannelMatter['scopes'][number], conversationId: string): Promise<void>
   assertStart(id: string, automatic: boolean): void
   continue(m: ChannelMatter, key: string, prompt: string, manual: boolean, expertId?: string, scheduled?: boolean): Promise<void>
 }
@@ -226,7 +226,7 @@ export class MatterAutomation {
     let dispatched = false
     try {
       await this.runtime.verifyHome(id)
-      for (const scope of current.scopes.filter(s => s.status === 'approved')) await this.runtime.verifyScope(scope)
+      for (const scope of current.scopes.filter(s => s.status === 'approved')) await this.runtime.verifyScope(scope, current.conversationId)
       this.active(id, permit.requestId)
       await this.verify(current, lease)
       const m = this.runtime.service.require(id)

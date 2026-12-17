@@ -62,7 +62,7 @@ import {
   maybeEchoKeyNodeScreenshot,
   recordGuiToolEvidence,
 } from './gui-broker-media.js'
-import { buildGuiToolDefinitions } from './gui-tool-pack.js'
+import { buildGuiToolDefinitions, prototypeRequest } from './gui-tool-pack.js'
 import type {
   ActiveGuiRoundRecord,
   GuiRoundBroker,
@@ -455,6 +455,13 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
 
     // Browser prepare helper
     if (toolName === 'cua_browser_prepare') {
+      const request = prototypeRequest(params, args)
+      if (request.error) {
+        ctx.emitPolicyDenied(toolName, 'BLOCKED_BROWSER_SITE', request.error, args)
+        return { ok: false, isError: true, errorCode: 'POLICY_DENIED',
+          content: [{ type: 'text', text: request.error }], rawText: request.error }
+      }
+      if (request.file) args.prototype_file = request.file
       if (ctx.useEmbeddedBrowser) {
         return await handleEmbeddedBrowserPrepare(ctx, toolName, args, toolCallId)
       }

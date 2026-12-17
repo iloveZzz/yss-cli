@@ -1,3 +1,4 @@
+import { memberUnassigned } from '../../domain/channel-member-skills.js'
 import { checkHome, chooseHome } from './matter-home.js'
 import { supportsCoordination } from '../channel-membership.js'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
@@ -15,6 +16,14 @@ function forbidden(reason: string): never {
   throw new WorkbenchError('FORBIDDEN', reason, 403)
 }
 
+// Keep the rejection actionable without forwarding arbitrary provider errors,
+// paths or account information to the receipt.
+export class ReceiptScopeError extends WorkbenchError {
+  constructor(reason: string) {
+    super('FORBIDDEN', reason, 403)
+  }
+}
+
 export abstract class MatterAudience {
   protected abstract readonly ports: {
     dataDir: string
@@ -23,7 +32,32 @@ export abstract class MatterAudience {
     delegation: () => BotDelegationService
   }
   abstract context(conversationId: string): MatterContext
-  abstract projectFor(id: string, fallback: string, conversationId?: string): string
+
+  private channelSettings(conversationId: string) {
+    const ownerId = this.ports.directory.find('botConversation', conversationId)?.ownerId
+    const channel = asArray(this.ports.directory.find('botCatalog','main')?.channels).find(c => c.id === ownerId)
+    return asObject(channel?.settings)
+  }
+
+  protected unassigned(id: string, conversationId: string) {
+    return memberUnassigned(this.channelSettings(conversationId), id)
+  }
+
+  projectFor(assistantId: string, fallback: string, conversationId?: string) {
+    return this.memberProject(assistantId, fallback, conversationId ? this.channelSettings(conversationId) : undefined)
+  }
+
+  protected memberProject(assistantId: string, fallback: string, settings?: Record<string, unknown>) {
+    if (!fallback) return ''
+    if (settings) {
+      if (memberUnassigned(settings, assistantId)) return ''
+      const override = asObject(settings.memberProjects)[assistantId]
+      if (typeof override === 'string' && override) return override
+      if (settings.memberProjectDefault === 'channel') return fallback
+    }
+    const binding = this.options(assistantId).projectBinding
+    return binding.enabled && binding.projectId ? binding.projectId : fallback
+  }
 
   options(id: string) {
     return parseBotAssistantOptions(this.ports.directory.find('botAssistantOptions', id))
@@ -49,6 +83,7 @@ export abstract class MatterAudience {
       !this.mayEdit(id, projectId) ? '只读' : '需单独授权'
     let issue: string | undefined
     if (!ctx.memberIds.includes(id)) issue = '成员已退出或停用'
+    else if (ctx.unassignedMemberIds?.includes(id)) issue = '成员未分配工程，请先为该岗位指定工程'
     else if (!host || !port || !supportsCoordination(cfg, receipt ? 'receiveSummary' : 'receiveDelegation') ||
         (receipt && !supportsCoordination(cfg, 'reportMatter'))) issue = '运行时不支持频道协作'
     else if (!receipt && m.hostId === id && !ctx.canHost?.(id)) issue = '请核对主持模型和委派权限'
@@ -99,7 +134,7 @@ export abstract class MatterAudience {
 
   previewAudience(m: ChannelMatter, required: string[]): AudiencePreview {
     const ctx = this.context(m.conversationId)
-    const members = ctx.memberIds.map(id => {
+    const members: AudiencePreview['members'] = ctx.memberIds.map(id => {
       const { row, issue, fingerprint } = this.recipient(m, id, ctx)
       const prior = m.audience?.members.find(x => x.id === id)
       const matches = prior && (prior.digest === row.digest || prior.digest === fingerprint(m.hostId === id))
@@ -113,6 +148,21 @@ export abstract class MatterAudience {
       }
       return { ...row, issue, changes, approved: !!matches && !issue, changed: !!prior && !matches }
     })
+    // This is a projection of the actual plan. It neither adds recipients nor grants access.
+    for (const step of m.plan?.steps ?? []) {
+      const member = members.find(row => row.id === step.assistantId)
+      if (!member) continue
+      const prerequisites = step.needs.map(key => {
+        const previous = m.plan?.steps.find(s => s.key === key)
+        return members.find(row => row.id === previous?.assistantId)?.name ?? '上游成果'
+      })
+      if (step.gated && m.plan?.confirmation === 'required') prerequisites.unshift('你确认规则')
+      const responsibility = step.independent ? '独立验收'
+        : m.checks.some(c => c.stepKey === step.key) ? '只读核对并提交文件与版本'
+        : step.write ? '先核对修改范围' : step.role === 'test' && step.readOnly ? '拟定测试预案'
+        : step.role === 'spec' && step.readOnly ? '梳理规则' : step.readOnly ? '只读分析' : '按分工办理'
+      member.assignment = responsibility + (prerequisites.length ? ' · 等待' + prerequisites.join('、') : '')
+    }
     return {
       hostId: m.hostId, revision: m.audience?.revision ?? 0, required, members,
       removed: m.audience?.members.filter(x => !ctx.memberIds.includes(x.id)).map(x => x.name) ?? [],
@@ -143,8 +193,18 @@ export abstract class MatterAudience {
     const legacy = !m.audience && !m.revokedRecipientIds?.includes(id) && port?.channelCollaboration && !port.ordinaryOnly &&
       matches(pinned ?? this.ports.delegation().audienceProof(m.id, id))
     if (issue || (!legacy && !matches(approved?.digest)) || (pinned && !matches(pinned)) ||
-        (project !== undefined && (project ?? '') !== row.projectId))
+        (project !== undefined && (project ?? '') !== row.projectId)) {
+      if (receipt) {
+        if (issue) throw new ReceiptScopeError('原接收人暂不可用，' + issue)
+        if (approved?.recipientIdentityDigest && approved.recipientIdentityDigest !== row.recipientIdentityDigest)
+          throw new ReceiptScopeError('原接收人的账号、模型或服务配置标识已变化')
+        if ((approved?.materialScopeDigest && approved.materialScopeDigest !== row.materialScopeDigest) ||
+            (project !== undefined && (project ?? '') !== row.projectId))
+          throw new ReceiptScopeError('原接收人的工程、职责或材料范围已变化')
+        throw new ReceiptScopeError('当前接收授权与原批次记录不一致')
+      }
       forbidden(row.name + '：' + (issue || '接收范围或服务已变化，请在事项中核对接收范围。'))
+    }
     return row
   }
 

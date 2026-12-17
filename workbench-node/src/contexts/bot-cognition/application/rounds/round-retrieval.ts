@@ -12,7 +12,11 @@ export function roundRetrieval(
   const map = home?.maps.length === 1 ? home.maps[0] : undefined
   const access = home?.access
   const service = ctx.home
-  return !params.channelMaterials && !params.matterExpert && ctx.botSearch
+  // An unassigned seat may read its pinned CLI bundle only. No history, wiki or project tools.
+  const skills = [...params.enabledSkills, ...params.selectedSkills]
+  const bundleOnly = params.channelMaterials && !params.matterId && skills.length > 0 &&
+    skills.every(skill => !skill.projectId && skill.id.startsWith('bundle:'))
+  const tools = (!params.channelMaterials || bundleOnly) && !params.matterExpert && ctx.botSearch
     ? createScopedReadOnlyTools({
         sessionKey: `${convId}:${jobId}`,
         restrictHistoryToConversation: conversationHistoryOnly,
@@ -70,4 +74,7 @@ export function roundRetrieval(
         },
       })
     : null
+  return bundleOnly && tools
+    ? { onReadSkill: tools.onReadSkill, onReadProjectWiki: undefined, onSearchMemoryAndHistory: undefined }
+    : tools
 }

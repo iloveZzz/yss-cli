@@ -132,11 +132,15 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   }))
 
   const forEntry = <T>(request: Request, value: T) => entry(request) === 'dsh' ? redactPaths(value) : value
+  function canManageBots(request: Request) {
+    const session = ctx.sessionView(request.get('authorization'))
+    return (session?.kind === 'owner' || session?.kind === 'local')
+      && !session.readOnly && !session.jobId && !session.specId && matterRights(ctx, request).permissions.canManage
+  }
   app.get('/api/bots', (request, response) => {
     requireBotDetail(request)
-    const session = ctx.sessionView(request.get('authorization'))
-    const includeReplies = request.query.replies === '1' && (session?.kind === 'owner' || session?.kind === 'local')
-      && !session.readOnly && !session.jobId && !session.specId && matterRights(ctx, request).permissions.canManage
+    const canManage = canManageBots(request)
+    const includeReplies = canManage && request.query.replies === '1'
     if (includeReplies) response.set('Cache-Control', 'no-store')
     const view = ctx.bots.catalog(includeReplies)
     if (ctx.sessionView(request.get('authorization'))?.kind==='mobile'){
@@ -149,7 +153,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         catalog:{version,assistants:assistants.map(member),channels:channels.map(member)}})
       return
     }
-    response.json(forEntry(request, view))
+    response.json(forEntry(request, { ...view, capabilities: { ...view.capabilities, deleteArchivedObjects: canManage } }))
   })
   app.get('/api/bots/overview', ctx.localRead(async (request) => {
     const teamContext = await ctx.teamBridge.overviewContext()
@@ -212,6 +216,12 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   app.get('/api/bots/objects/:id/archive', (request, response) => {
     response.json(ctx.botsAdmin.archiveImpact(request.params.id))
   })
+  app.post('/api/bots/channels/:id/member-skills', ctx.localRead(async (request,signal) => {
+    if (!canManageBots(request) || extractActor(request).delegatedBy)
+      throw new WorkbenchError('FORBIDDEN','仅限本机频道管理者调整成员能力。',403)
+    await ctx.setupScenarios.warmBundleCatalog(signal)
+    return ctx.botsAdmin.channelSkills(request.params.id,request.body,async id => { await checkProjectAccess(ctx,request,id,'read') })
+  }))
   app.get('/api/bots/assistants/:id/configuration', ctx.localRead(async (request, signal) => {
     await ctx.setupScenarios.warmBundleCatalog(signal)
     const view = ctx.sessionView(request.get('authorization'))
@@ -515,6 +525,10 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     }
     const isDraft = bodyObj.action === 'saveDraft'
     requireBotDetail(request)
+    if ((bodyObj.action === 'previewArchivedCleanup' || bodyObj.action === 'deleteArchivedObjects') &&
+        !canManageBots(request)) {
+      throw new WorkbenchError('FORBIDDEN', '仅本机桌面和本机浏览器可批量清理已归档对象。', 403)
+    }
     if (isDraft && view?.kind === 'mobile' && (bodyObj.matterId || bodyObj.newMatter || bodyObj.replyMatterId || bodyObj.recipientIds)) {
       throw new WorkbenchError('FORBIDDEN', '该入口不可操作频道事项草稿。', 403)
     }

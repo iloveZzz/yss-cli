@@ -1,15 +1,18 @@
-import { reactive } from 'vue'
+import { computed, reactive, type Ref } from 'vue'
 
 export const botPaneLimits = {
-  nav: { min: 200, max: 420, default: 310 },
+  nav: { min: 200, max: 420, default: 320 },
   matter: { min: 300, max: 480, default: 356 },
-  settings: { min: 280, max: 520, default: 340 },
+  settings: { min: 280, max: 520, default: 380 },
   canvas: { min: 380, max: 920, default: 560 },
 } as const
 
+type Pane = keyof typeof botPaneLimits
+
 export interface BotLayoutPreferences {
-  navWidth: number
-  settingsWidth: number
+  // Only store explicit pixel widths. Omitted sides follow the usable window.
+  navWidth?: number
+  settingsWidth?: number
   matterWidth: number
   canvasWidth: number
   navCollapsed: boolean
@@ -24,10 +27,16 @@ function clamp(value: number, min: number, max: number, fallback: number): numbe
   return Math.min(max, Math.max(min, Math.round(value)))
 }
 
+function savedWidth(pane: 'nav' | 'settings', value: unknown, legacy: boolean) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return
+  // Older layouts persisted both defaults even when only toggling a pane.
+  if (legacy && (pane === 'nav' ? value === 260 || value === 310 : value === 340)) return
+  const { min, max, default: fallback } = botPaneLimits[pane]
+  return clamp(value, min, max, fallback)
+}
+
 function readStoredLayout(): BotLayoutPreferences {
   const defaults: BotLayoutPreferences = {
-    navWidth: botPaneLimits.nav.default,
-    settingsWidth: botPaneLimits.settings.default,
     matterWidth: botPaneLimits.matter.default,
     canvasWidth: botPaneLimits.canvas.default,
     navCollapsed: false,
@@ -37,11 +46,12 @@ function readStoredLayout(): BotLayoutPreferences {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY)
     if (!raw) return defaults
-    const parsed = JSON.parse(raw) as Partial<BotLayoutPreferences> | null
+    const parsed = JSON.parse(raw) as (Partial<BotLayoutPreferences> & { adaptiveWidths?: boolean }) | null
     if (!parsed || typeof parsed !== 'object') return defaults
+    const legacy = parsed.adaptiveWidths !== true
     return {
-      navWidth: clamp(Number(parsed.navWidth), botPaneLimits.nav.min, botPaneLimits.nav.max, defaults.navWidth),
-      settingsWidth: clamp(Number(parsed.settingsWidth), botPaneLimits.settings.min, botPaneLimits.settings.max, defaults.settingsWidth),
+      navWidth: savedWidth('nav', parsed.navWidth, legacy),
+      settingsWidth: savedWidth('settings', parsed.settingsWidth, legacy),
       matterWidth: clamp(Number(parsed.matterWidth), botPaneLimits.matter.min, botPaneLimits.matter.max, defaults.matterWidth),
       canvasWidth: clamp(Number(parsed.canvasWidth), botPaneLimits.canvas.min, botPaneLimits.canvas.max, defaults.canvasWidth),
       navCollapsed: parsed.navCollapsed === true,
@@ -53,29 +63,38 @@ function readStoredLayout(): BotLayoutPreferences {
   }
 }
 
-export function useBotLayout() {
+export function useBotLayout(windowWidth: Readonly<Ref<number>>) {
   const state = reactive<BotLayoutPreferences>(readStoredLayout())
+  const layout = computed(() => {
+    // Above 1280px give the sides 20px and 30px per extra 160px.
+    // Keep the previous overview threshold on smaller windows.
+    const extra = windowWidth.value - 1280
+    const { nav, settings } = botPaneLimits
+    return {
+      ...state,
+      navWidth: state.navWidth ?? clamp(nav.default + extra / 8, 310, nav.max, nav.default),
+      settingsWidth: state.settingsWidth ?? clamp(settings.default + extra * 3 / 16, settings.default, settings.max, settings.default),
+    }
+  })
 
   function persist() {
     if (typeof window === 'undefined') return
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        navWidth: state.navWidth,
-        settingsWidth: state.settingsWidth,
-        matterWidth: state.matterWidth,
-        canvasWidth: state.canvasWidth,
-        navCollapsed: state.navCollapsed,
-        navManual: state.navManual,
-        settingsCollapsed: state.settingsCollapsed,
-      }))
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, adaptiveWidths: true }))
     } catch {
       // Ignore storage quota or private-mode errors
     }
   }
 
-  function saveWidth(pane: keyof typeof botPaneLimits, width: number) {
+  function saveWidth(pane: Pane, width: number) {
     const limits = botPaneLimits[pane]
     state[`${pane}Width`] = clamp(width, limits.min, limits.max, limits.default)
+    persist()
+  }
+
+  function resetWidth(pane: Pane) {
+    if (pane === 'nav' || pane === 'settings') delete state[`${pane}Width`]
+    else state[`${pane}Width`] = botPaneLimits[pane].default
     persist()
   }
 
@@ -90,5 +109,5 @@ export function useBotLayout() {
     persist()
   }
 
-  return { layout: state, saveWidth, setNavCollapsed, setSettingsCollapsed }
+  return { layout, saveWidth, resetWidth, setNavCollapsed, setSettingsCollapsed }
 }

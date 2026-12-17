@@ -1,7 +1,8 @@
+import { channelWork } from '../../../../protocol/contracts/bot-channel-capabilities.js'
 import { channelActivity } from '../../../../protocol/contracts/bot-channel-activity.js'
 import { currentTask } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { asksForAnswer, asksForStatus } from '../../../../protocol/contracts/bot-channel-routing.js'
-import { makePlan, type reassignRead } from './matter-plan.js'
+import { makePlan, planAfterHome, seedReadChecks, type reassignRead } from './matter-plan.js'
 import { isDeepStrictEqual } from 'node:util'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import {
@@ -130,6 +131,35 @@ export class ChannelMatterService {
     return this.all(conversationId).some(row => !closed(row))
   }
 
+  /** Called only by the local Home preview/commit. Never transfer work or privileges from an old checkout. */
+  pendingHomeTransfer(sourceId: string, targetId?: string, targetProjectId?: string) {
+    const open = this.all(sourceId).filter(row => !closed(row))
+    const m = open[0]
+    if (open.length !== 1 || !m || !channelWork(m.goal).home || m.plan || m.home || m.related ||
+        !['pending', 'blocked'].includes(m.status) || m.deferred || m.takenOver || m.hostUnavailable ||
+        m.writeHolds?.length || m.proposedGoal || m.sourceChange || m.checkingSources || m.deliveryAmbiguous ||
+        m.invitations.length || m.scopes.length || m.tasks.length || m.receipts.length || m.evidence.length ||
+        m.deliveries.length || m.candidates?.length || m.changedFiles.length || m.repairFiles?.length ||
+        Object.keys(m.pins ?? {}).length || Object.keys(m.versions).length || m.verifiedLabels?.length ||
+        m.checks.some(c => c.status !== 'pending' || c.evidenceId || c.requiredSources) ||
+        m.rounds.some(r => !r.endedAt || r.assistantId !== m.hostId || r.delegationId ||
+          r.changedFiles.length || r.pendingPaths?.length || !['completed', 'canceled', 'failed'].includes(r.status))) return null
+    const records: StagedRecords = []
+    const token = digest(m)
+    if (targetId && targetProjectId) {
+      if (targetId === sourceId || this.hasOpen(targetId)) return null
+      const next = matterRecordSchema.parse(m)
+      const at = this.clock()
+      next.projectId = targetProjectId
+      next.conversationId = targetId
+      next.homeRequired = true
+      next.audience = { revision: (m.audience?.revision ?? 0) + 1, members: [] }
+      log(next, at, 'adoptHome', '用户确认新 Home 工程和话题。沿用目标与原主持，需重新确认本事项的 Home 成员及接收范围。')
+      this.save(next, at, records)
+    }
+    return { digest: token, records }
+  }
+
   private accepted(conversationId: string, requestId: string, fingerprint?: string) {
     for (const record of this.all(conversationId)) {
       const receipt = record.requests.find(item => item.requestId === requestId)
@@ -213,10 +243,12 @@ export class ChannelMatterService {
     if (selectedId) {
       log(record, at, 'message', '用户续办，接手成员：' + (recipientIds.join('、') || assistantId))
       if (!query) evolve(record, input.prompt, at)
+      if (!query && !record.plan && record.home && !record.tasks.length) record.plan = planAfterHome(record, context)
     }
     if (!query && (!selectedId || recipientIds.length > 1)) record.recipientIds = recipientIds
     if (recipientIds.length !== 1 && (create || (!record.plan && !record.tasks.length && recipientIds.length > 1))) {
       record.plan = makePlan(record, context, input.prompt, recipientIds)
+      if (create) seedReadChecks(record)
     }
     const instruction = instructionText(input.prompt)
     if (!query && selectedId && record.plan && /(?:变更|更改|修改|更新|重新确认).{0,8}(?:规则|方案|需求)|(?:规则|方案|需求).{0,6}(?:变化|变更|调整)/.test(instruction)
@@ -233,6 +265,10 @@ export class ChannelMatterService {
         step.priorTasks = record.tasks.map(t => t.id)
         step.excludedEvidence = record.evidence.filter(e => e.assistantId === step.assistantId).map(e => e.id)
         step.gated = step.role !== 'spec'
+        if (!step.gated) {
+          step.write = false
+          step.readOnly = true
+        }
       }
       for (const scope of record.scopes) {
         if (scope.status !== 'pending' && scope.status !== 'approved') continue

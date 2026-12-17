@@ -1,3 +1,4 @@
+import { inferModelSupportsVision } from '../../domain/model-vision.js'
 import { botPermissionLabels } from '../../../../protocol/contracts/bot-access.js'
 import {
   cancelDelegationToolInputSchema,
@@ -53,7 +54,7 @@ const DELEGATION_TOOL_DEFINITIONS: readonly DelegationToolDefinition[] = [
         title: { type: 'string', description: '子任务简短标题（≤120 字）' },
         taskBrief: { type: 'string', description: '完整清晰的任务说明、背景、目标与验收要求' },
         expectedOutputHint: { type: 'string', description: '可选期望返回格式或结构化要点提示' },
-        projectTarget: { type: 'string', description: '可选目标工程 ID/名称，或填 "no_project" 显式不绑定工程；留空按「目标 Bot 默认工程 > 继承当前工程」自动解析' },
+        projectTarget: { type: 'string', description: '可选目标工程 ID/名称，或填 "no_project" 显式不绑定工程；事项内按频道成员工程和已获授权解析；其他委派留空按目标 Bot 默认工程或当前工程解析' },
         executionMode: { type: 'string', enum: ['async_notify', 'sync_wait'], description: '默认 async_notify（并行扇出+事件唤醒）；短单任务可用 sync_wait' },
         joinPolicy: { type: 'string', enum: ['all', 'each'], description: '异步唤醒策略：默认 all（同批次全完成一次性唤醒）；关键前置可设 each（完成即通知）' },
         relayFrom: { type: 'string', description: '核对或接力已有成果时填同源已结束委派 ID，只读核对请同时指定 permissionCap=readOnly，复用工作树，不继承前任私有会话。同人续改使用 follow_up_delegation。独立成果留空。关系不清先问，不重复派单。' },
@@ -164,7 +165,11 @@ export class DelegationToolPack {
 
       let defaultProjectName: string | null = null
       let defaultProjectId: string | null = null
-      if (opts.projectBinding.enabled && opts.projectBinding.projectId) {
+      const effective = caller.matterId ? policy?.capability?.(caller.matterId, id) : undefined
+      if (effective) {
+        defaultProjectName = effective.projectName
+        defaultProjectId = effective.projectId
+      } else if (!caller.matterId && opts.projectBinding.enabled && opts.projectBinding.projectId) {
         const proj = projectsById.get(opts.projectBinding.projectId)
         if (proj && proj.active === true && this.state.workbench.projectDirectoryStatus(String(proj.id)).available) {
           defaultProjectId = String(proj.id)
@@ -173,13 +178,19 @@ export class DelegationToolPack {
       }
 
       const profile = typeof settings.profile === 'string' ? settings.profile : 'custom'
-      let enabledSkillNames: string[] = []
-      try {
-        const discovered = this.state.admin.configuration(id,{projectId:defaultProjectId,composer:'1'}).skills
-        enabledSkillNames = discovered.filter(s => s.enabled && s.available).map(s => s.name).slice(0, 16)
-      } catch {
-        enabledSkillNames = []
+      let enabledSkillNames = effective?.skills ?? []
+      if (!caller.matterId) {
+        try {
+          const discovered = this.state.admin.configuration(id,{projectId:defaultProjectId,composer:'1'}).skills
+          enabledSkillNames = discovered.filter(s => s.enabled && s.available).map(s => s.name)
+        } catch {
+          enabledSkillNames = []
+        }
       }
+      const permission = effective?.permission ?? (caller.matterId ? 'readOnly' : opts.permission)
+      const supportsVision = effective ? effective.vision === 'supported'
+        : !!runtimeRegistry.get(host)?.supportsUserImages && hasModel &&
+          inferModelSupportsVision({ provider: String(model!.provider), id: String(model!.id) })
 
       const busy = this.ledger.allTasks().some(t => t.calleeAssistantId === id && isDelegationNonTerminal(t.status))
       entries.push({
@@ -188,12 +199,13 @@ export class DelegationToolPack {
         title: String(settings.title ?? ''),
         profile,
         defaultProjectName,
-        effectivePermission: opts.permission,
-        permissionLabel: botPermissionLabels[opts.permission],
+        effectivePermission: permission,
+        permissionLabel: botPermissionLabels[permission],
         enabledSkillNames,
-        supportsVision: false,
-        guiControlLevel: opts.guiControl.maxLevel,
-        busy,
+        supportsVision,
+        guiControlLevel: effective?.guiLevel ?? opts.guiControl.maxLevel,
+        ...(effective ? { capability: effective } : {}),
+        busy: busy || !!effective?.busy,
       })
     }
     return entries

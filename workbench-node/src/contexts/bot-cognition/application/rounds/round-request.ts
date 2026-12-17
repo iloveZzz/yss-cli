@@ -1,3 +1,4 @@
+import { memberUnassigned } from '../../domain/channel-member-skills.js'
 import { createHash } from 'node:crypto'
 import { recordedJob } from '../../../../kernel/storage/history.js'
 import { WorkbenchError } from '../../../../protocol.js'
@@ -129,6 +130,24 @@ export function prepareRoundRequest(
     requestedImageKey,
     replay,
   }
+}
+
+export function resolveRoundProject(ctx: RoundRuntimeContext, convId: string, parsed: ReturnType<typeof sendSchema.parse>,
+  channelSettings: ModelRow, main: string, isDirect: boolean, materialsOnly?: boolean) {
+  const unassigned = memberUnassigned(channelSettings, parsed.assistantId)
+  if (unassigned && (parsed.channelProject && parsed.channelProject !== 'no_project' || parsed.homeId))
+    throw new WorkbenchError('FORBIDDEN', '成员未分配工程，请先在频道中为该岗位指定工程。', 403)
+  if (parsed.channelProject && (!isDirect || !main || materialsOnly)) {
+    throw new WorkbenchError('CONFLICT','请先在本频道采用主工程，单次切换仅对直接接手有效。',409)
+  }
+  const projectForTurn = () => unassigned || materialsOnly ? '' : isDirect && main
+    ? parsed.channelProject ?? ctx.matters?.projectFor(parsed.assistantId, main, convId) ?? main : main
+  const target = projectForTurn()
+  const materialOnly = !target || target === 'no_project'
+  if (parsed.expectedChannelProject && parsed.expectedChannelProject !== (target || 'no_project')) {
+    throw new WorkbenchError('CONCURRENT_CHANGE','实际成员工程已改变，请核对后重发。',409)
+  }
+  return { target, unassigned, materialOnly, projectForTurn }
 }
 
 export async function resolveRoundWorkspace(ctx: RoundRuntimeContext, conv: ModelRow,

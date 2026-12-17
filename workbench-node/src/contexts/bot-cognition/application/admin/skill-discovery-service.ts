@@ -19,7 +19,7 @@ import {
   deliveryRoleSkills,
   type RoleSkillStatus,
 } from '../../../../protocol/contracts/bot-profiles.js'
-import { parseBundleSkillId, type CliBundleProfilePort, type CliBundleCatalogSnapshot } from '../../domain/bundle-profiles-port.js'
+import { cliDefaultSkills, parseBundleSkillId, type CliBundleProfilePort, type CliBundleCatalogSnapshot } from '../../domain/bundle-profiles-port.js'
 import {
   MAX_SKILL_FILE_BYTES,
   assetDigests,
@@ -43,6 +43,7 @@ import {
 
 export { MAX_SKILL_FILE_BYTES } from '../../infrastructure/bot-skill-source.js'
 
+// Historical composition baseline only. Never use for a newly created assistant.
 export const PROFILE_DEFAULT_SKILLS: Record<string, readonly string[]> = {
   custom: [],
   test: [deliveryRoleSkills.test],
@@ -346,7 +347,7 @@ export function initialComposition(
   profile: string,
   scope: string | null,
   rows: DiscoveredBotSkill[],
-  names = PROFILE_DEFAULT_SKILLS[profile] ?? [],
+  names: readonly string[],
 ) {
   const group = emptyComposition()
   for (const name of names) bindSkill(group, name, scope, initialSource(name, scope, profile, rows), true, 'template')
@@ -377,6 +378,7 @@ export function initializeProfile(
     profile,
     null,
     skillCatalog(workbench, options, null, null, profile, null, undefined, bundle),
+    cliDefaultSkills(profile, bundle),
   )
   verifyCreationPreview(options.skillComposition, expectedPreview)
   options.skills = legacyChoices(options.skillComposition)

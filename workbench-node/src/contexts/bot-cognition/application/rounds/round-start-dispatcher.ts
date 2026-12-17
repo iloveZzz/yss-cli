@@ -3,7 +3,7 @@ import { reconcileLocalCommit } from './round-git.js'
 import { sameCheckout } from './topic-evidence.js'
 import { operationIntent } from './operation-intent.js'
 import { priorWrites } from './write-receipts.js'
-import { prepareRoundRequest, resolveRoundWorkspace, verifySpecDispatch } from './round-request.js'
+import { prepareRoundRequest, resolveRoundProject, resolveRoundWorkspace, verifySpecDispatch } from './round-request.js'
 import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost, type AgentExtensionPolicy, type AgentSandboxMode } from '../../../agent-runtime/index.js'
 import { getRoot } from '../../../spec-governance/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
@@ -45,9 +45,7 @@ export async function startRound(
   body: unknown,
   internal?: RoundInternalOptions,
 ): Promise<ModelRow> {
-  if (ctx.isClosing()) {
-    throw new WorkbenchError('CONFLICT', '工作台正在关闭，暂不受理新任务。', 409)
-  }
+  if (ctx.isClosing()) throw new WorkbenchError('CONFLICT', '工作台正在关闭，暂不受理新任务。', 409)
   const convId = opaqueId.parse(conversationId)
   const {
     parsed, images, imageDigest, mobileCommandDigest, fromQueuedNote, externalRequest, isMobileClient,
@@ -59,9 +57,7 @@ export async function startRound(
   if (pendingConversation === convId) {
     throw new WorkbenchError('CONFLICT', '原请求仍在核对受理结果。', 409, { botRequestPending: 'true' })
   }
-  if (pendingConversation) {
-    throw new WorkbenchError('CONFLICT', '请求标识已用于其他 Bot 会话。', 409)
-  }
+  if (pendingConversation) throw new WorkbenchError('CONFLICT', '请求标识已用于其他 Bot 会话。', 409)
   const unbound: string[] = []
   ctx.pendingAccepts.set(parsed.requestId, convId)
   try {
@@ -216,16 +212,8 @@ export async function startRound(
       const main = String(originalCheckout.projectId ?? '')
       const isDirect = !!channel && !isMobileClient && !externalRequest && !fromQueuedNote && !internal?.restrictMatters &&
         (!matter?.id || parsed.recipientIds?.length === 1 || !!internal?.delegationWakeup)
-      if (parsed.channelProject && (!isDirect || !main || matter?.materialsOnly)) {
-        throw new WorkbenchError('CONFLICT','请先在本频道采用主工程，单次切换仅对直接接手有效。',409)
-      }
-      const projectForTurn = () => matter?.materialsOnly ? '' : isDirect && main
-        ? parsed.channelProject ?? ctx.matters?.projectFor(parsed.assistantId, main, convId) ?? main : main
-      const target = projectForTurn()
-      const materialOnly = !target || target === 'no_project'
-      if (parsed.expectedChannelProject && parsed.expectedChannelProject !== (target || 'no_project')) {
-        throw new WorkbenchError('CONCURRENT_CHANGE','实际成员工程已改变，请核对后重发。',409)
-      }
+      const { target, unassigned, materialOnly, projectForTurn } = resolveRoundProject(
+        ctx, convId, parsed, channelSettings, main, isDirect, matter?.materialsOnly)
       const channelMaterials = materialOnly && (!!channel || !!matter?.id)
       const storedCheckout = materialOnly ? {} : target === main ? originalCheckout : { projectId: target } as ModelRow
       const { workspace, interactive, homeMaps } = await resolveRoundWorkspace(ctx, conv, port, parsed, internal,
@@ -235,8 +223,10 @@ export async function startRound(
         throw new WorkbenchError('CONFLICT', '默认绑定项目已失效，请在运行设置中重新选择项目。', 409)
       }
 
-      if (channelMaterials && (pickedReferences.length || parsed.homeId)) {
-        throw new WorkbenchError('FORBIDDEN','仅材料模式不能调用工程或技能，请先绑定工程。',403)
+      if (channelMaterials && (parsed.homeId || pickedReferences.some(ref =>
+        !unassigned || ref.kind !== 'skill' || !ref.id.startsWith('bundle:')))) {
+        throw new WorkbenchError('FORBIDDEN', unassigned
+          ? '成员未分配工程，仅可选择随包技能。' : '仅材料模式不能调用工程或技能，请先绑定工程。', 403)
       }
       if (typeof storedCheckout.projectId === 'string') {
         try {
@@ -448,9 +438,8 @@ export async function startRound(
       }
 
       const turnContext = await resolveTurnContext(ctx, {
-        convId,
-        conv,
-        channel,
+        rootTopic: matter?.id ? internal?.delegation?.rootConversationId : undefined,
+        convId, conv, channel,
         assistantId: parsed.assistantId,
         assistantSettings,
         options,
@@ -703,6 +692,9 @@ export async function startRound(
         const waiters = new Map<string, RoundWaiter>()
         const nextRoundCount = rounds.length + 1
         const runPromise = executeRound(ctx, {
+          verifySubagentRecipient: !fromQueuedNote && !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
+            !internal?.restrictMatters && !dedicated && !matter?.automation && !matter?.expert && !channelMaterials &&
+            !isDelegationWakeup && !matter?.manualSummary && hasValidCheckout ? checkRecipient : undefined,
           allowDesktopMemory: !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
             !matter && !internal?.matterId &&
             !isDelegationRun && !isDelegationWakeup && !internal?.delegation && !internal?.matterContinuation,

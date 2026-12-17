@@ -1,26 +1,47 @@
 import { execFile } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { dialog, shell, type BrowserWindow } from 'electron'
+
+// NSOpenPanel can shorten the system-owned /private/tmp and /private/var
+// prefixes. Expand only those aliases, leaving any nested symlink for the
+// normal checkout and directory identity checks to reject.
+function selectedDirectory(path: string) {
+  if (process.platform !== 'darwin') return path
+  const prefix = /^\/(?:tmp|var)(?=\/|$)/.exec(path)?.[0]
+  if (!prefix) return path
+  try {
+    return realpathSync(prefix) === '/private' + prefix ? '/private' + path : path
+  } catch {
+    return path
+  }
+}
 
 export function registerProjectDirectoryPicker(
   parent: BrowserWindow,
   isAuthorizedFrame: (frame: Electron.WebFrameMain | null) => boolean,
 ) {
   let pending = false
-  parent.webContents.ipc.handle('yss:desktop-choose-project-directory', async event => {
+  parent.webContents.ipc.handle('yss:desktop-choose-project-directory', async (event, suggested: unknown) => {
     const frame = event.senderFrame
     if (pending || !isAuthorizedFrame(frame)) return null
     pending = true
     try {
+      // A location hint for the local dialog only. Do not probe network shares
+      // or expose a filesystem existence check to the renderer.
+      const defaultPath = typeof suggested === 'string' && suggested.length <= 4096 &&
+        !/[\u0000-\u001f]/.test(suggested) && isAbsolute(suggested) &&
+        (process.platform === 'win32' ? /^[a-z]:[\\/]/i.test(suggested) : !suggested.startsWith('//'))
+        ? suggested : undefined
       const result = await dialog.showOpenDialog(parent, {
+        ...(defaultPath && { defaultPath }),
         title: '选择项目文件夹',
         buttonLabel: '选择文件夹',
         properties: ['openDirectory'],
       })
       if (parent.isDestroyed() || !isAuthorizedFrame(frame) || result.canceled) return null
-      return result.filePaths.length === 1 ? result.filePaths[0] : null
+      return result.filePaths.length === 1 ? selectedDirectory(result.filePaths[0]!) : null
     } finally {
       pending = false
     }

@@ -1,3 +1,4 @@
+import { assertGeneratedBaseline } from './project-initialization.js'
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, openSync, readSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -116,6 +117,7 @@ export async function addTree(directory: string, id: string, project: string, he
   const { gitRoot, prefix, baseline } = await probeGitBaseline(project)
   if (baseline.head !== head || !/^[0-9a-f]{40,64}$/.test(head) || !/^[0-9a-f]{32}$/.test(id))
     refuse('基线已变化，请重新核对原委派。')
+  await assertGeneratedBaseline(project, head)
   const home = join(realpathSync(directory), 'delegation-worktrees')
   mkdirSync(home, { recursive: true, mode: 0o700 })
   if (realpathSync(home) !== home || !relative(gitRoot,home).startsWith('..')) refuse('工作树目录必须独立于原仓库。')

@@ -450,7 +450,7 @@ export class BotSetupGuideService {
       '1. 先调用 `inspect_bot_setup` 只读盘点当前工作台 Profile（spec / frontend / backend / test / deploy / maintain / review / custom 与 `cliProfiles` 随包技能摘要）、就绪宿主模型、在用助手与频道（含稳定 ID）、文件夹及可见工程与已发现技能。',
       '2. 若用户诉求缺少关键信息（如目标工程、输出风格、成员分工），调用 `ask_structured_input` 发起紧凑的结构化收集卡（choice/form/draft/confirm，严禁索取密码或密钥）。',
       '频道的默认答复助手与新事项协调员须分别确认。create_channel、update_channel 支持 coordinatorId 或 coordinatorName、memberProjects（成员 ID 对应工程 ID）。新建频道默认加入专职只读协调员（先 create_assistant，scenarioId 为 channel-coordinator，profile 为 custom），dedicatedCoordinator=true；专业成员兼任时不重复添加。mainProjectId 只设置频道主工程。用户明确要求新助手单聊跟随负责工程时，在 create_assistant 同时填写 projectBindingId 与 skillProjectId。复用助手保持原设置和位置。普通对话提案不能授予完全访问，需要该权限或不同运行工具时请引导用户用频道模板核对并创建。审查频道 channelReadOnly=true。用实际成员 ID 或本批前序唯一名称交接。改配置不移交旧事项。',
-      '3. 信息充分后调用 `propose_bot_setup` 提交声明式批量配置提案卡（支持单批最多 10 项：create_assistant / update_assistant / create_channel / update_channel / create_folder；已有对象用稳定 ID，同批新建按批内唯一名称向前引用；新建助手默认权限 readOnly 且不预绑工程目录；请按目标工程和角色明确选择单一来源，可选用 `bundle:<profile>/<skill>` 只读技能，并可附最多 3 条 `suggestedPrompts` 与 `suggestedCases` 起步案例；严禁归档或删除）。若干跑校验返回错误，请按提示当轮修正后重新提交。',
+      '3. 信息充分后调用 `propose_bot_setup` 提交声明式批量配置提案卡（支持单批最多 10 项：create_assistant / update_assistant / create_channel / update_channel / create_folder；已有对象用稳定 ID，同批新建按批内唯一名称向前引用；新建助手默认权限 readOnly 且不预绑工程目录；新建有 Profile 的助手默认省略 skills，工作台按目标工程为其绑定全部 CLI 默认技能（含仅手动）。仅在用户明确自选时填写完整 skills，空数组明确表示不要任何技能，并可附最多 3 条 `suggestedPrompts` 与 `suggestedCases` 起步案例；严禁归档或删除）。若干跑校验返回错误，请按提示当轮修正后重新提交。',
       '4. 本引导会话严禁读写任何工程文件、严禁签发 Mandate 或授编辑权，配置提案必须经用户人工确认才会落盘。',
       '新建助手统一使用搭建页顶部的 Agent 和模型。请省略 create_assistant 的 runtime，由工作台自动填入。复用成员保留原设置。',
       priorRounds.length

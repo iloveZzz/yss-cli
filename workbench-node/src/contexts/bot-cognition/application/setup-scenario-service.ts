@@ -8,12 +8,13 @@ import {
   SETUP_SCENARIO_PRESETS,
   type SetupScenarioPreset,
 } from '../../../protocol/contracts/bot-setup-scenarios.js'
-import { identifier, sha256, WorkbenchError } from '../../../protocol.js'
+import { identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import { getRoot, type Workbench } from '../../spec-governance/index.js'
-import type { CliBundleCatalogSnapshot, CliBundleProfilePort } from '../domain/bundle-profiles-port.js'
+import { cliDefaultSkills, type CliBundleCatalogSnapshot, type CliBundleProfilePort } from '../domain/bundle-profiles-port.js'
 import {
   analyzeChannelReuse,
+  validateUnassignedRoles,
   buildScenarioProposalPlan,
   pickSkillIdsForPreset,
   resolveDeduplicatedName,
@@ -32,7 +33,8 @@ import {
   type StoredCatalog,
 } from '../domain/setup-schema.js'
 import { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
-import { creationSkillPreview, initialComposition, skillCatalog, verifyCreationPreview } from './admin/skill-discovery-service.js'
+import { reusedSkillPreview } from './setup-skill-selection.js'
+import { creationSkillPreview, initialComposition, skillCatalog } from './admin/skill-discovery-service.js'
 import { parseBotAssistantOptions } from './admin/local-bots-admin.js'
 import { resolveSetupRuntime } from './setup-runtime.js'
 import type { BotSetupGuideService } from './bot-setup-guide.js'
@@ -47,6 +49,7 @@ const instantiateScenarioBodySchema = z.object({
   projectId: identifier.nullable().optional(),
   runtime: runtimeInputSchema.optional(),
   skillPreviewDigest: z.string().length(64).optional(),
+  prototypePreview: z.boolean().optional(),
   reuseExistingMembers: z.boolean().optional().default(false),
   expectedChannel: z.object({
     name: z.string(), folderName: z.string(),
@@ -58,6 +61,8 @@ const instantiateScenarioBodySchema = z.object({
   coordinatorRole: identifier.optional(),
   defaultRole: identifier.optional(),
   memberProjects: z.record(identifier, identifier).optional(),
+  unassignedRoles: z.array(identifier).max(2).optional(),
+  preparationId: opaqueId.optional(),
   memberRuntimes: z.record(identifier, runtimeInputSchema).optional(),
   memberPermissions: z.record(identifier, z.enum(['readOnly','requestEdit','fullAccess'])).optional(),
   riskAcknowledged: z.boolean().default(false),
@@ -104,7 +109,7 @@ export class SetupScenarioService {
 
   async warmBundleCatalog(signal?: AbortSignal): Promise<CliBundleCatalogSnapshot | null> {
     if (!this.bundleProfiles) return null
-    return this.bundleProfiles.ensureCatalog(signal).catch(() => this.bundleProfiles?.cachedCatalogSync() ?? null)
+    return this.bundleProfiles.ensureCatalog(signal).catch(() => null)
   }
 
   private loadCatalogState(visibleProjectIds?: ReadonlySet<string>): {
@@ -191,6 +196,43 @@ export class SetupScenarioService {
     return { candidates: rows, byId: new Map(rows.map(row=>[row.id,row])) }
   }
 
+  private channelSkills(
+    members: ChannelReusePlan['members'], main: string | null, projects: Record<string, string> | undefined,
+    candidates: ReturnType<SetupScenarioService['collectSkillCandidates']>['candidates'],
+    bundle: CliBundleCatalogSnapshot | null, coordinatorRole?: string, unassignedRoles?: string[],
+  ) {
+    const seats = members.filter(m => !coordinatorRole || coordinatorRole === 'channel-coordinator' ||
+      m.roleScenarioId !== 'channel-coordinator').map(m => {
+      const role = m.roleScenarioId
+      const unassigned = unassignedRoles?.includes(role)
+      const projectId = unassigned ? null : projects?.[role] ?? main
+      const id = m.selectedAssistantId
+      const reused = id ? m.matchedAssistants.find(a => a.id === id) : undefined
+      const profile = reused?.profile ?? m.cliProfile
+      const items = id ? reusedSkillPreview(this.workbench, id, profile, projectId, bundle, unassigned)
+        : creationSkillPreview(initialComposition(profile, projectId, candidates, cliDefaultSkills(profile, bundle))).items
+      return { role, profile, projectId, ...(unassigned ? { unassigned } : {}), assistantId: id, revision: reused?.optionsRevision, version: reused?.version, items }
+    })
+    return { seats, digest: sha256(JSON.stringify(seats)) }
+  }
+
+  async previewChannelSkills(scenarioId: string, body: unknown, actor: SetupActorContext) {
+    if (actor.dshReadOnly || actor.delegatedBy) throw new WorkbenchError('FORBIDDEN', '请在本机工作台核对成员技能。', 403)
+    const preset = findSetupScenarioPreset(scenarioId)
+    if (preset?.kind !== 'channel') throw new WorkbenchError('INVALID_INPUT', '请选择频道场景。')
+    const input = instantiateScenarioBodySchema.parse(body)
+    validateUnassignedRoles(preset.id, input)
+    const { activeAssistants, folders } = this.loadCatalogState()
+    const plan = analyzeChannelReuse(preset, activeAssistants, folders, input.memberOverrides, input.reuseExistingMembers)
+    const bundle = await this.warmBundleCatalog()
+    const main = this.resolveTargetProject(input.projectId, actor)
+    const { candidates } = this.collectSkillCandidates(main, bundle)
+    for (const pid of new Set(Object.values(input.memberProjects ?? {}))) {
+      if (pid !== main?.id) candidates.push(...this.collectSkillCandidates(this.resolveTargetProject(pid, actor), null).candidates)
+    }
+    return this.channelSkills(plan.members, input.projectId ?? null, input.memberProjects, candidates, bundle, input.coordinatorRole, input.unassignedRoles)
+  }
+
   private rememberIdempotency(key: string, value: InstantiateScenarioResult): void {
     if (this.idempotencyCache.size >= MAX_IDEMPOTENCY_ENTRIES) {
       const firstKey = this.idempotencyCache.keys().next().value
@@ -221,7 +263,8 @@ export class SetupScenarioService {
         label: botProfiles[id].label,
         description: botProfiles[id].description,
         bundleAvailable: Boolean(entry),
-        initialSkills: creationSkillPreview(initialComposition(id, null, candidates)),
+        initialSkills: entry?.defaultSkills.length
+          ? creationSkillPreview(initialComposition(id, null, candidates, cliDefaultSkills(id, bundleCatalog))) : undefined,
         defaultSkillsCount: entry?.defaultSkills.length ?? 0,
         optionalSkillsCount: entry?.optionalSkills.length ?? 0,
         retiredCount: entry ? Object.keys(entry.retiredSkills).length : 0,
@@ -238,7 +281,9 @@ export class SetupScenarioService {
       const existingSameKind = preset.kind === 'assistant' ? assistantNames : channelNames
       const suggestedName = resolveDeduplicatedName(preset.name, existingSameKind)
       const nameConflict = existingSameKind.some(n => n.trim().toLowerCase() === preset.name.trim().toLowerCase())
-      const picked = pickSkillIdsForPreset(preset.recommendedSkills, preset.cliProfile, candidates, selectedProjectId)
+      const entry = bundleCatalog?.profileCatalog[preset.cliProfile]
+      const defaults = preset.kind === 'assistant' && entry?.defaultSkills.length ? cliDefaultSkills(preset.cliProfile, bundleCatalog) : []
+      const picked = pickSkillIdsForPreset(defaults, preset.cliProfile, candidates, selectedProjectId)
       const skills = picked.resolvedDetails.map((detail) => {
         const meta = byId.get(detail.skillId ?? '')
         return {
@@ -255,15 +300,20 @@ export class SetupScenarioService {
       const reusePlan = preset.kind === 'channel'
         ? analyzeChannelReuse(preset, activeAssistants, folders, undefined, false, suggestedName)
         : null
-      const bundleProfileEntry = bundleCatalog?.profileCatalog[preset.cliProfile]
+      const ready = (preset.cliProfiles ?? [preset.cliProfile]).every(profile =>
+        profile === 'custom' || !!bundleCatalog?.profileCatalog[profile]?.defaultSkills.length)
+      const preview = !ready ? undefined : reusePlan
+        ? this.channelSkills(reusePlan.members, selectedProjectId, undefined, candidates, bundleCatalog)
+        : creationSkillPreview(initialComposition(preset.cliProfile, selectedProjectId, candidates, defaults))
       return {
         ...preset,
+        recommendedSkills: [...defaults],
         ...(reusePlan ? { folderName: reusePlan.folderName } : {}),
         suggestedName,
         nameConflict,
         skills,
-        skillPreviewDigest: creationSkillPreview(initialComposition(preset.cliProfile, selectedProjectId, candidates, preset.recommendedSkills)).digest,
-        profileTotalSkills: bundleProfileEntry ? Object.keys(bundleProfileEntry.skills).length : 0,
+        skillPreviewDigest: preview?.digest,
+        profileTotalSkills: entry ? Object.keys(entry.skills).length : 0,
         reusePlan,
       }
     })
@@ -271,12 +321,15 @@ export class SetupScenarioService {
     return {
       folderNames: folders.map(folder => folder.name),
       channelRuntimes: channelRuntimeCatalog(),
-      cliBundleReady: Boolean(bundleCatalog),
+      cliBundleReady: cliProfiles.every(entry => entry.initialSkills !== undefined),
       bundleDigest: bundleCatalog?.bundleDigest ?? null,
       categoryLabels: SETUP_SCENARIO_CATEGORY_LABELS,
       selectedProject: targetProject ? { id: String(targetProject.id), name: String(targetProject.name ?? targetProject.id) } : null,
       cliProfiles,
-      projects: visibleProjects.map(p => ({ id: String(p.id), name: String(p.name ?? p.id) })),
+      projects: visibleProjects.map(p => ({
+        id: String(p.id), name: String(p.name ?? p.id),
+        ...(actor.canViewProjectPaths && !actor.readOnly && !actor.allowedProjectIds ? { rootPath: p.rootPath } : {}),
+      })),
       activeAssistants,
       scenarios,
     }
@@ -304,6 +357,11 @@ export class SetupScenarioService {
     }
 
     const input = instantiateScenarioBodySchema.parse(body ?? {})
+    validateUnassignedRoles(preset.id, input)
+    if (input.prototypePreview && (!actor.canGrantPrototypePreview || input.mode !== 'apply_now' || !input.projectId ||
+        (preset.kind === 'assistant' && !['spec','test','frontend'].includes(preset.cliProfile)))) {
+      throw new WorkbenchError('FORBIDDEN', '请在本机工作台选择工程后为可预览成员直接创建并授权。', 403)
+    }
     const { id: sessionId, runtime } = this.guide.activeSelection(actor)
     if (input.setupSessionId && sessionId !== input.setupSessionId) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '搭建会话已切换，请先核对原会话的创建结果。', 409)
@@ -357,14 +415,12 @@ export class SetupScenarioService {
     }
 
     const { candidates } = this.collectSkillCandidates(targetProject, bundleCatalog)
-    if (input.skillPreviewDigest) verifyCreationPreview(
-      initialComposition(preset.cliProfile, selectedProjectId, candidates, preset.recommendedSkills), input.skillPreviewDigest,
-    )
     for (const pid of new Set(Object.values(input.memberProjects ?? {}))) {
       if (pid === selectedProjectId) continue
       candidates.push(...this.collectSkillCandidates(this.resolveTargetProject(pid,actor),null).candidates)
     }
     const plan = buildScenarioProposalPlan({
+      bundleCatalog,
       channelHosts: channelRuntimeCatalog().filter(rt => rt.receiveDelegation).map(rt => rt.host),
       preset,
       customName: input.customName ?? null,
@@ -375,11 +431,17 @@ export class SetupScenarioService {
       folders,
       skillCandidates: candidates,
       memberOverrides: input.memberOverrides, memberPermissions: input.memberPermissions, memberRuntimes: input.memberRuntimes,
-      starterCaseId: input.starterCaseId,
+      starterCaseId: input.starterCaseId, unassignedRoles: input.unassignedRoles,
       coordinatorRole: input.coordinatorRole, defaultRole: input.defaultRole, memberProjects: input.memberProjects,
       reuseExistingMembers: input.reuseExistingMembers,
     })
 
+    const preview = plan.reusePlan
+      ? this.channelSkills(plan.reusePlan.members, selectedProjectId, input.memberProjects, candidates, bundleCatalog, input.coordinatorRole, input.unassignedRoles)
+      : creationSkillPreview(initialComposition(preset.cliProfile, selectedProjectId, candidates, cliDefaultSkills(preset.cliProfile, bundleCatalog)))
+    if (input.skillPreviewDigest !== preview.digest) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '成员、负责工程、CLI 默认技能或来源已变化，请刷新预览并重新核对。', 409)
+    }
     const perSeat = preset.kind === 'channel'
     const expected = input.expectedChannel
     const reusedRevisions: Record<string, number> = {}
@@ -405,8 +467,10 @@ export class SetupScenarioService {
     const guideRuntime = following.length ? await resolveSetupRuntime(this.store.directory, runtime, input.runtime) : runtime
     // Pin the resolved Pi default, so the seat probe cannot silently pick a different model.
     for (const op of following) op.runtime = guideRuntime
+    const reusedSkills = 'seats' in preview ? Object.fromEntries(preview.seats.flatMap(seat =>
+      seat.assistantId ? [[seat.assistantId, sha256(JSON.stringify([seat.profile, seat.projectId, seat.items]))]] : [])) : undefined
     const proposal = await this.setup.createProposal({
-      scenarioRequest: { key: input.idempotencyKey, digest, perSeat, ...(perSeat ? { channelTemplateId: preset.id } : {}) },
+      scenarioRequest: { key: input.idempotencyKey, preparationId: input.preparationId, digest, perSeat, reusedSkills, prototypePreview: input.prototypePreview, ...(perSeat ? { channelTemplateId: preset.id } : {}) },
       reusedRevisions,
       conversationId: sessionId,
       jobId: `scenario:${preset.id}:${newId().slice(0, 8)}`,

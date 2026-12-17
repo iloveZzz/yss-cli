@@ -1,3 +1,4 @@
+import { assertAssignedCoordinator, memberUnassigned, retainedMemberSettings } from '../domain/channel-member-skills.js'
 import { CreationProjects } from './creation-projects.js'
 import { freshConversation } from './setup-conversation.js'
 import { checkCoordinator, collaborationIssue } from './channel-membership.js'
@@ -18,9 +19,10 @@ import {
   assertNoMemorySecrets,
   type BotMemoryFactsService,
 } from '../infrastructure/bot-memory-facts.js'
-import { bindSkill, emptyComposition, initialSource, legacyChoices, readComposition } from '../domain/skill-composition.js'
+import { bindSkill, emptyComposition, legacyChoices, readComposition } from '../domain/skill-composition.js'
 import { normalizeHistory } from './admin/skill-migration.js'
-import { compositionFor, PROFILE_DEFAULT_SKILLS, skillCatalog, resolveComposition } from './admin/skill-discovery-service.js'
+import { assertReusedSkills, creationSelection, resolveNewMemberScopes, validateSelection, verifyNewSkillSources } from './setup-skill-selection.js'
+import { compositionFor, skillCatalog, resolveComposition } from './admin/skill-discovery-service.js'
 import { validateChannelTemplate } from '../domain/channel-template.js'
 import { checkSetupOperations, scanOperationSecrets } from './setup-operation-security.js'
 import { probeAvailableRuntimes, resolveChannelSeats, resolveSetupRuntime, sameSetupRuntime } from './setup-runtime.js'
@@ -101,11 +103,13 @@ export class BotConversationalSetupService {
   private memoryFacts?: BotMemoryFactsService
   private bundleProfiles?: CliBundleProfilePort
   private inFlightChecker?: SetupInFlightChecker
+  private channelCapabilities?: (id: string, allowed?: readonly string[]) => Promise<Record<string, unknown>>
   private onChanged?: () => void
 
   constructor(
     private readonly workbench: Workbench,
     callbacks?: {
+      channelCapabilities?: BotConversationalSetupService['channelCapabilities']
       claimInitialization?: (key: string) => () => void
       checkout?: (id: string) => Promise<ModelRow>
       memoryFacts?: BotMemoryFactsService
@@ -119,6 +123,7 @@ export class BotConversationalSetupService {
     this.memoryFacts = callbacks?.memoryFacts
     this.bundleProfiles = callbacks?.bundleProfiles
     this.inFlightChecker = callbacks?.inFlightChecker
+    this.channelCapabilities = callbacks?.channelCapabilities
     this.onChanged = callbacks?.onChanged
   }
 
@@ -232,7 +237,7 @@ export class BotConversationalSetupService {
    */
   async inspectBotSetup(
     input: { scope?: 'overview' | 'assistant' | 'channel', id?: string, name?: string },
-    actor: SetupActorContext = {},
+    actor: SetupActorContext = {}, current?: {channelId: string, conversationId: string},
   ): Promise<Record<string, unknown>> {
     if (actor.delegatedBy) {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止盘点个人工作台助手与频道目录配置。', 403)
@@ -268,7 +273,8 @@ export class BotConversationalSetupService {
       }
     }
 
-    const serializeChannel = (c: ModelRow) => {
+    const serializeChannel = async (c: ModelRow) => {
+      const topic = current && current.channelId === c.id ? current.conversationId : String(c.currentId ?? '')
       const settings = asObject(c.settings)
       return {
         id: String(c.id),
@@ -282,7 +288,9 @@ export class BotConversationalSetupService {
         memberDuties: asObject(settings.memberDuties),
         defaultAssistantId: String(settings.defaultAssistantId ?? ''),
         coordinatorId: String(settings.coordinatorId ?? settings.defaultAssistantId ?? ''),
-        memberProjects: asObject(settings.memberProjects),
+        unassignedMemberIds: settings.unassignedMemberIds ?? [],
+        memberProjects: asObject(settings.memberProjects), memberProjectDefault: settings.memberProjectDefault ?? 'assistant',
+        capabilities: topic ? await this.channelCapabilities?.(topic, visibleProjects.map(p=>String(p.id))).catch(() => ({ unavailable: true })) : undefined,
         channelReadOnly: !!settings.channelReadOnly,
         folderId: typeof c.folderId === 'string' ? c.folderId : null,
       }
@@ -311,7 +319,7 @@ export class BotConversationalSetupService {
       if (input.id) {
         const hit = activeChannels.find(c => String(c.id) === input.id)
         if (!hit) return { scope: 'channel', matches: [], note: `未找到在用频道 ID：${input.id}` }
-        return { scope: 'channel', matches: [serializeChannel(hit)] }
+        return { scope: 'channel', matches: [await serializeChannel(hit)] }
       }
       if (input.name) {
         const q = input.name.trim().toLowerCase()
@@ -319,7 +327,7 @@ export class BotConversationalSetupService {
         return {
           scope: 'channel',
           queryName: input.name,
-          matches: hits.map(serializeChannel),
+          matches: await Promise.all(hits.map(serializeChannel)),
           ...(hits.length > 1 ? { disambiguationNotice: `存在 ${hits.length} 个同名在用频道「${input.name}」，请根据稳定 id 精准指定修改目标。` } : {}),
         }
       }
@@ -348,7 +356,7 @@ export class BotConversationalSetupService {
       runtimes: runtimes.hosts,
       defaultRuntime: runtimes.defaultRuntime,
       assistants: activeAssistants.map(serializeAssistant),
-      channels: activeChannels.map(serializeChannel),
+      channels: await Promise.all(activeChannels.map(serializeChannel)),
       folders: catalog.folders.map(f => ({ id: String(f.id), name: String(f.name ?? f.id) })),
       projects: projectsSummary,
       globalSkills: [],
@@ -365,6 +373,7 @@ export class BotConversationalSetupService {
     options: {
       actor?: SetupActorContext
       shapingOnlyAssistantId?: string | null
+      scenarioCreation?: boolean
       perSeat?: boolean
       channelTemplateId?: string
       reusedRevisions?: Record<string, number>
@@ -391,6 +400,7 @@ export class BotConversationalSetupService {
     }
 
     const { summary, operations } = parsed.data
+    resolveNewMemberScopes(operations)
     const channelTemplateId = options.guideProposal?.scenarioRequest?.channelTemplateId ?? options.channelTemplateId
     assertNoMemorySecrets('setup-proposal-summary', summary)
 
@@ -416,7 +426,7 @@ export class BotConversationalSetupService {
     const catalog = this.loadCatalog()
     const templateSummary = validateChannelTemplate(operations, catalog.folders.map(f => String(f.name)), channelTemplateId, options.guideProposal)
     const visibleProjects = new Map(this.listVisibleProjects(options.actor?.allowedProjectIds).map(p => [String(p.id), p]))
-    await this.bundleProfiles?.ensureCatalog().catch(() => null)
+    const bundleCatalog = await this.bundleProfiles?.ensureCatalog().catch(() => null)
     const discoveredSkills = this.discoverVisibleSkillsMap(options.actor?.allowedProjectIds,this.skillTargets(operations))
     const creates = operations.filter(op => op.kind === 'create_assistant')
     let creationRuntime: SetupRuntime | undefined
@@ -513,24 +523,7 @@ export class BotConversationalSetupService {
       return effective
     }
 
-    const validateSkills = (refs: readonly string[], idx: number, profile: string, scope: string | null,
-      versions?: Record<string,string>) => {
-      const names = new Map<string,string>()
-      const pool = [...discoveredSkills.values()].filter(s => s.projectId ? s.projectId === scope :
-        profile === 'custom' || s.id.startsWith('bundle:' + profile + '/'))
-      for (const ref of refs) {
-        const exact = pool.find(s=>s.id === ref)
-        const matched = pool.filter(s=>s.name === ref)
-        const row = exact ?? (matched.length === 1 ? matched[0] : undefined)
-        if (!row?.available) throw new WorkbenchError('CONFLICT',`子操作 #${idx+1}：请为「${ref}」指定当前范围内唯一可用的来源。${matched.map(s=>s.id).join('、')}`,409)
-        const prior = names.get(row.name)
-        if (prior && prior !== row.id) throw new WorkbenchError('CONFLICT',`「${row.name}」只能选择一个来源，请从 ${prior}、${row.id} 中选择。`,409)
-        if (versions?.[row.id] && versions[row.id] !== row.fingerprint)
-          throw new WorkbenchError('CONFLICT','技能版本已变化，请刷新提案。',409)
-        names.set(row.name,row.id)
-      }
-      return [...names.values()]
-    }
+    const validateSkills = validateSelection.bind(null, discoveredSkills)
     const skillVersions = (ids: string[]) => Object.fromEntries(ids.map(id=>[id,discoveredSkills.get(id)!.fingerprint]))
 
     const validateProjectFolders = (rules: Array<{ projectId: string, mode: 'default' | 'selected' | 'blocked', directories: string[] }>, idx: number) => {
@@ -602,15 +595,11 @@ export class BotConversationalSetupService {
         const effectiveRuntime = seats.get(op.scenarioId ?? '') ?? creationRuntime ?? await validateRuntime(op.runtime, i)
         const skillScope = op.projectBindingId ?? op.skillProjectId ?? null
         if (skillScope && !visibleProjects.has(skillScope)) throw new WorkbenchError('FORBIDDEN','无法使用该工程来源。',403)
-        const pending = new Set(op.pendingSkills ?? [])
-        const refs = [...op.skills]
-        if (!Object.hasOwn((rawInput as {operations: object[]}).operations[i]!, 'skills') && !op.scenarioId) {
-          for (const name of PROFILE_DEFAULT_SKILLS[op.profile] ?? []) {
-            const pick = initialSource(name,skillScope,op.profile,[...discoveredSkills.values()])
-            if (pick) refs.push(pick.id)
-            else pending.add(name)
-          }
-        }
+        const implicit = !Object.hasOwn((rawInput as { operations: object[] }).operations[i]!, 'skills')
+        const { refs, pending, defaultSelectionDigest } = creationSelection(
+          op, implicit || !!options.scenarioCreation, bundleCatalog, discoveredSkills,
+          options.guideProposal ? op.defaultSelectionDigest : undefined, !!options.scenarioCreation,
+        )
         const resolvedSkills = validateSkills(refs,i,op.profile,skillScope,op.skillVersions)
         if (op.projectBindingId && !visibleProjects.has(op.projectBindingId)) {
           throw new WorkbenchError('FORBIDDEN', `子操作 #${i + 1}：工程「${op.projectBindingId}」不存在、已停用或当前账号无 view 权。`, 403)
@@ -641,6 +630,7 @@ export class BotConversationalSetupService {
           ...op,
           avatar: chosenAvatar,
           runtime: effectiveRuntime,
+          defaultSelectionDigest,
           skills: resolvedSkills, skillVersions: skillVersions(resolvedSkills), manualSkills: resolvedSkills.filter(id=>discoveredSkills.get(id)?.manualOnly), pendingSkills: [...pending],
         })
         continue
@@ -752,7 +742,7 @@ export class BotConversationalSetupService {
             throw new WorkbenchError('INVALID_INPUT', '起步案例或指定成员已变化，请重新核对。')
           }
         }
-        const refs = [...Object.keys(op.memberProjects ?? {}), ...(op.suggestedCases ?? []).flatMap(c => c.recipientRefs ?? [])]
+        const refs = [...op.unassignedMemberRefs ?? [], ...Object.keys(op.memberProjects ?? {}), ...(op.suggestedCases ?? []).flatMap(c => c.recipientRefs ?? [])]
         if (op.coordinatorId && op.coordinatorName || !resolvedMemberKeys.has(hostKey) ||
             refs.some(ref => !resolvedMemberKeys.has(ref.startsWith('name:') ? ref.toLowerCase() : ref.startsWith('id:') ? ref : 'id:' + ref))) {
           throw new WorkbenchError('INVALID_INPUT', '协调员、工程和案例收件人必须对应唯一的频道成员。')
@@ -816,6 +806,8 @@ export class BotConversationalSetupService {
           throw new WorkbenchError('INVALID_INPUT', '请核对频道协调员与成员工程，移除原协调员须明确指定接替者。')
         }
         validateCoordinator(hostKey)
+        assertAssignedCoordinator(hostKey.startsWith('id:') && memberUnassigned(existingSettings, hostKey.slice(3)) &&
+          !op.memberProjects?.[hostKey] && !op.memberProjects?.[hostKey.slice(3)])
         if (op.coordinatorName || op.coordinatorId || op.memberProjects) riskWarnings.push('将变更频道分工，仅新事项使用新协调员。')
         if (!nextMemberKeys.has(nextDefaultKey)) {
           throw new WorkbenchError('INVALID_INPUT', `子操作 #${i + 1}：频道「${existingName}」修改后的默认助手不在有效成员中，请同步指定新默认助手。`, 400)
@@ -871,6 +863,7 @@ export class BotConversationalSetupService {
     const dryRun = await this.dryRunProposal(params.rawInput, {
       actor: params.actor,
       shapingOnlyAssistantId: params.shapingOnlyAssistantId,
+      scenarioCreation: !!params.scenarioRequest,
       perSeat: params.scenarioRequest?.perSeat,
       channelTemplateId: params.scenarioRequest?.channelTemplateId, reusedRevisions: params.reusedRevisions,
       guideRuntime: params.sessionKind === 'setup_guide' ? params.guideRuntime : undefined,
@@ -981,6 +974,10 @@ export class BotConversationalSetupService {
     }).parse(body ?? {})
 
     const proposal = this.getProposal(proposalId)
+    const preview = proposal.scenarioRequest?.prototypePreview
+    if (preview && (!actor.canGrantPrototypePreview || input.operationsOverride)) {
+      throw new WorkbenchError('FORBIDDEN', '本地原型预览须在本机工作台按原选成员与工程应用。请回到场景创建重新选择。', 403)
+    }
     const idempotencyKey = input.idempotencyKey ?? `apply_${proposal.id}`
 
     const overrideDigest = input.operationsOverride && sha256(JSON.stringify(input.operationsOverride))
@@ -1185,7 +1182,11 @@ export class BotConversationalSetupService {
         const conv = freshConversation(aid, '新话题', rt)
         conv.runOverrides = []
         if (op.projectBindingId) bindings.set(conv, op.projectBindingId)
-        conv.guiControl = deriveDefaultConversationGuiControlConfig(defaultAssistantGuiControlConfig())
+        const guiControl = defaultAssistantGuiControlConfig()
+        if (preview && !proposal.scenarioRequest?.perSeat && op.projectBindingId && ['spec','test','frontend'].includes(op.profile)) {
+          guiControl.allowProjectPrototypePreview = true
+        }
+        conv.guiControl = deriveDefaultConversationGuiControlConfig(guiControl)
         const convId = String(conv.id)
         if (op.suggestedPrompts && op.suggestedPrompts.length > 0) {
           conv.suggestedPrompts = op.suggestedPrompts
@@ -1197,10 +1198,11 @@ export class BotConversationalSetupService {
 
         const group = emptyComposition()
         const scope = op.projectBindingId ?? op.skillProjectId ?? null
+        if (op.defaultSelectionDigest) creationSelection(op, false, this.bundleProfiles?.cachedCatalogSync(), discoveredSkills, op.defaultSelectionDigest)
         for (const sid of op.skills) {
           const row = discoveredSkills.get(sid)
           if (!row || op.skillVersions?.[sid] !== row.fingerprint) throw new WorkbenchError('CONFLICT','技能来源已变化，请重新预览。',409)
-          bindSkill(group,row.name,scope,row,true,op.scenarioId ? 'template' : 'user')
+          bindSkill(group,row.name,scope,row,true,op.defaultSelectionDigest ? 'template' : 'user')
         }
         for (const name of op.pendingSkills ?? []) bindSkill(group,name,scope,undefined,true,'template')
         // FR-03.2 / FR-25 Guardrail: ALL project folders preset via conversational proposal MUST land as review=true (待核对关闭)!
@@ -1223,7 +1225,7 @@ export class BotConversationalSetupService {
             revision: 0,
             memoryEnabled: op.scenarioId !== 'channel-coordinator',
             memories: [],
-            guiControl: defaultAssistantGuiControlConfig(),
+            guiControl,
             permission: op.scenarioId === 'channel-coordinator' ? 'readOnly' : op.permission ?? 'readOnly',
             ...(op.projectBindingId ? { projectBinding: { enabled: true, projectId: op.projectBindingId } } : {}),
             includeGlobalSkills: false, includeBundleSkills: false,
@@ -1368,6 +1370,17 @@ export class BotConversationalSetupService {
           return id
         }
         const memberProjects = Object.fromEntries(Object.entries(op.memberProjects ?? {}).map(([key,pid]) => [resolveSeat(key),pid]))
+        const unassignedMemberIds = (op.unassignedMemberRefs ?? []).map(resolveSeat)
+        const memberPrototypeProjects: Record<string, string> = {}
+        if (preview && op.mainProjectId) {
+          for (const id of memberIds) {
+            const member = catalog.assistants.find(a => a.id === id)
+            if (unassignedMemberIds.includes(id) || op.dedicatedCoordinator && id === coordinatorId) continue
+            if (['spec','test','frontend'].includes(String(asObject(member?.settings).profile))) {
+              memberPrototypeProjects[id] = memberProjects[id] ?? op.mainProjectId
+            }
+          }
+        }
         const memberDuties: Record<string, string> = {}
         for (const [key, duty] of Object.entries(op.memberDuties ?? {})) {
           const resolvedId = createdAssistantIdsByName.get(key.toLowerCase()) ?? key
@@ -1412,7 +1425,8 @@ export class BotConversationalSetupService {
             expectedDelivery: op.expectedDelivery ?? '',
             instruction: op.instruction ?? '',
             memberIds,
-            defaultAssistantId, coordinatorId, memberProjects, memberProjectDefault: op.memberProjectDefault,
+            defaultAssistantId, coordinatorId, memberProjects, unassignedMemberIds, memberProjectDefault: op.memberProjectDefault,
+            ...(preview ? { memberPrototypeProjects } : {}),
             channelReadOnly: !!op.channelReadOnly,
             coordinationOnlyIds: memberIds.filter(id => op.dedicatedCoordinator && id === coordinatorId ||
               asObject(catalog.assistants.find(a => a.id === id)?.settings).scenarioId === 'channel-coordinator'),
@@ -1465,7 +1479,7 @@ export class BotConversationalSetupService {
           ...(op.expectedDelivery !== undefined ? { expectedDelivery: op.expectedDelivery } : {}),
           ...(op.instruction !== undefined ? { instruction: op.instruction } : {}),
           memberIds: nextMembers,
-          defaultAssistantId: nextDefault, coordinatorId, memberProjects,
+          defaultAssistantId: nextDefault, coordinatorId, memberProjects, ...retainedMemberSettings(existingSettings, nextMembers, memberProjects),
           coordinationOnlyIds: nextMembers.filter(id =>
             (Array.isArray(existingSettings.coordinationOnlyIds) && existingSettings.coordinationOnlyIds.includes(id)) ||
             asObject(catalog.assistants.find(a => a.id === id)?.settings).scenarioId === 'channel-coordinator'),
@@ -1499,6 +1513,11 @@ export class BotConversationalSetupService {
     const checkouts = await actor.prepareProjects?.([...targets], assertCurrent, this.checkout!) ?? new Map<string, ModelRow>()
     if (!actor.prepareProjects) for (const id of targets) checkouts.set(id, await this.checkout!(id))
     assertCurrent()
+    if (targets.size && dryRun.operations.some(op => op.kind === 'create_assistant'))
+      verifyNewSkillSources(dryRun.operations, this.bundleProfiles?.cachedCatalogSync(),
+        this.discoverVisibleSkillsMap(actor.allowedProjectIds, this.skillTargets(dryRun.operations)))
+    assertReusedSkills(this.workbench, proposal.scenarioRequest?.reusedSkills, this.bundleProfiles?.cachedCatalogSync(),
+      dryRun.operations, new Map(catalog.assistants.map(a => [String(a.id), String(asObject(a.settings).profile ?? 'custom')])))
     for (const [conv, id] of bindings) conv.checkout = checkouts.get(id)
 
     // FR-03.3: Invalidate pending edit grants for affected assistants & stale @mentions for modified channels (preserve drafts!)
@@ -2041,6 +2060,8 @@ export class BotConversationalSetupService {
       }
       snapSettings.memberIds = validMembers
       snapSettings.memberDuties = nextDuties
+      Object.assign(snapSettings, retainedMemberSettings(asObject(current.settings), validMembers,
+        asObject(snapSettings.memberProjects), snapSettings.unassignedMemberIds ?? []))
       const nextFolderId = preview.snapshot.snapshot.folderId && folderIds.has(preview.snapshot.snapshot.folderId)
         ? preview.snapshot.snapshot.folderId
         : null

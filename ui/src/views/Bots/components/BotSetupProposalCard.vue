@@ -280,6 +280,8 @@ function handleRenameOp(idx: number, nextName: string) {
           syncedCount++
         }
         if (later.coordinatorName === prevName) later.coordinatorName = nextName
+        if (later.unassignedMemberRefs) later.unassignedMemberRefs = later.unassignedMemberRefs
+          .map(ref => ref === 'name:' + prevName ? 'name:' + nextName : ref)
         if (later.memberProjects?.['name:' + prevName]) {
           later.memberProjects['name:' + nextName] = later.memberProjects['name:' + prevName]!
           delete later.memberProjects['name:' + prevName]
@@ -534,6 +536,7 @@ async function handleRetryReceipt() {
                 <p v-for="id in op.memberIds" :key="id">复用 · {{ assistantLabel(id) }} · {{ reuseDetail(id) }}</p>
               </template>
               <p v-for="(pid, refId) in op.memberProjects" :key="refId">{{ seatLabel(refId) }} · {{ projectLabel(pid) }}（频道指定）</p>
+              <p v-for="refId in op.unassignedMemberRefs" :key="refId">{{ seatLabel(refId) }} · 工程未分配（只读）</p>
               <p v-if="op.starterCaseId" class="font-medium">首条草稿 · {{ op.suggestedCases?.find(item => item.caseId === op.starterCaseId)?.title }}（不会自动发送）</p>
             </template>
           </div>

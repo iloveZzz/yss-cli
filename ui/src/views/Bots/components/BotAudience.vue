@@ -69,6 +69,7 @@ async function confirm() {
         <label v-for="m in panel.members" :key="m.id" class="flex flex-wrap items-center gap-x-2 py-0.5">
           <input v-model="selected" type="checkbox" :value="m.id" :disabled="busy || loading || !!m.issue || panel.required.includes(m.id)" />
           <strong>{{ m.id === panel.hostId ? '主持' : panel.required.includes(m.id) ? '参与' : '候补' }} · {{ m.name }}</strong>
+          <span v-if="m.assignment" class="text-foreground">{{ m.assignment }}</span>
           <span class="text-muted-foreground break-all">{{ m.service }} · {{ m.project || '仅材料' }} · {{ m.permission }}</span>
           <span v-if="m.changed || m.issue" class="text-destructive">{{ m.issue || m.changes?.join('、') || '配置已变化' }}</span>
         </label>

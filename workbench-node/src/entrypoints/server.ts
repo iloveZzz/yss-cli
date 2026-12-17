@@ -43,6 +43,7 @@ import { registerMandateAndQueueRoutes } from '../transport/http/routes/mandates
 import { registerGuiControlRoutes } from '../transport/http/routes/gui-control.js'
 import { registerPiRuntimeRoutes } from '../transport/http/routes/pi-runtime.js'
 import { registerProjectAndSpecRoutes } from '../transport/http/routes/projects-specs.js'
+import { registerChannelHomeRoutes } from '../transport/http/routes/channel-home.js'
 import { registerProgressPilotRoutes } from '../transport/http/routes/progress-pilot.js'
 import { registerOpenUiSettingsRoutes } from '../transport/http/routes/openui-settings.js'
 import { registerSpecPortfolioAnalysisRoutes } from '../transport/http/routes/spec-portfolio-analysis.js'
@@ -312,6 +313,7 @@ export async function startServer(
 
   registerViewRoutes(app, ctx)
   registerProjectAndSpecRoutes(app, ctx, previews)
+  registerChannelHomeRoutes(app, ctx, engineering)
   registerProgressPilotRoutes(app, ctx, progressPilot)
   registerOpenUiSettingsRoutes(app, ctx)
   registerSpecPortfolioAnalysisRoutes(app, ctx)
@@ -325,7 +327,7 @@ export async function startServer(
   registerMandateAndQueueRoutes(app, ctx)
   registerAutonomyPhase2Routes(app, ctx)
   registerBotIterationRoutes(app, ctx)
-  registerBotConversationalSetupRoutes(app, ctx)
+  registerBotConversationalSetupRoutes(app, ctx, engineering)
   registerGuiControlRoutes(app, ctx)
   registerPiRuntimeRoutes(app, ctx)
   registerMobileRoutes(app, ctx, mobilePush)

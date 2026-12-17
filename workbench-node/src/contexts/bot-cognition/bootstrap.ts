@@ -126,6 +126,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
       hasBlockingForAssistant: id => delegationRef?.hasBlockingForAssistant(id) ?? false,
       hasBlockingForConversation: id => delegationRef?.hasBlockingForConversation(id) ?? false,
       hasOpenMatters: id => botMatters.service.hasOpen(id),
+      pendingHomeTransfer: (source, target, project) => botMatters.service.pendingHomeTransfer(source, target, project),
       isWorkingOnMatter: (id, assistantId) => botMatters.isWorking(id, assistantId),
     },
     onManualConfigSnapshot: (targetKind, targetId, beforeObject, beforeOptions, summary) =>
@@ -144,6 +145,9 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     try { return deps.mandates().getMandate(id).cycle as unknown as import('../../store.js').ModelRow } catch { return null }
   })
   const botMatters: ChannelMatterRuntime = new ChannelMatterRuntime({
+    guiControl: deps.guiControl,
+    ensureSkillCatalog: () => deps.bundleProfiles?.ensureCatalog() ?? Promise.resolve(null),
+    assistantBusy: id => botRoundsInstance?.hasAssistantInFlight(id) ?? false,
     dataDir: deps.store.directory,
     directory: botDirectoryRepo, admin: botsAdmin, workbench: deps.workbench, maps: deps.specGovernance, verifiers: deps.verifiers, findDelivery,
     listCoordinators: deps.listCoordinators, teamDetail: deps.teamDetail,
@@ -183,6 +187,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     isConversationBusy: convId => botRoundsInstance?.isConversationBusy(convId) ?? false,
   })
   const conversationalSetup = new BotConversationalSetupService(deps.workbench, {
+    channelCapabilities: (id, allowed) => botMatters.capabilitySummary(id, allowed),
     claimInitialization: key => deps.queue().acquireCanonicalWrite(key, '初始化创建所选工程').release,
     checkout: id => botsAdmin.checkout(id),
     memoryFacts,

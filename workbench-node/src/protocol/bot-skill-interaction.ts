@@ -13,14 +13,21 @@ const question = z.object({
   recommend: label.optional(), reason: paragraph.optional(),
   when: z.object({ id: key, equals: label }).strict().optional(),
 }).strict()
-export const skillInteractionSchema = z.object({
+// Keep the exact bytes for preview and application. Whitespace, format marks
+// and control characters alone cannot constitute a reviewable document.
+const material = (max: number) => z.string().max(max).refine(
+  text => !text.includes('\0') && /[^\s\p{Cc}\p{Default_Ignorable_Code_Point}]/u.test(text),
+  '预览材料为空或含空字符。请提交完整正文，不要用占位符。',
+)
+const interactionFields = z.object({
   key, purpose: z.enum(['clarify', 'trial', 'review']),
   questions: z.array(question).max(12).optional(),
-  spec: z.string().regex(/\S/).max(48000).optional(),
-  prototypeHtml: z.string().regex(/\S/).max(96000).optional(),
-  guide: z.string().regex(/\S/).max(12000).optional(),
+  spec: material(48000).optional(),
+  prototypeHtml: material(96000).optional(),
+  guide: material(12000).optional(),
   conflicts: z.array(paragraph).max(16).optional(),
-}).strict().superRefine((v, ctx) => {
+}).strict()
+export const skillInteractionSchema = interactionFields.superRefine((v, ctx) => {
   const error = (message: string) => ctx.addIssue({ code: 'custom', message })
   if (v.purpose === 'clarify' && !v.questions?.length) error('澄清至少需要一个问题。')
   if (v.purpose === 'review' && !v.spec) error('评审须提供规格与验收正文。')
@@ -37,14 +44,25 @@ export const skillInteractionSchema = z.object({
   }
 })
 
-export function skillInteractionToolSchema() {
+// File references exist only at tool ingress. Stored cards always contain
+// immutable text, never a path that would be reopened at confirmation time.
+const file = z.strictObject({ path: z.string().trim().min(1).max(1024) })
+export const skillInteractionFileInput = interactionFields.extend({
+  spec: interactionFields.shape.spec.or(file),
+  prototypeHtml: interactionFields.shape.prototypeHtml.or(file),
+  guide: interactionFields.shape.guide.or(file),
+})
+
+export function skillInteractionToolSchema(allowFiles = false) {
   return {
-    ...z.toJSONSchema(skillInteractionSchema, { target: 'draft-7' }),
-    description: '技能提问或评审。仅用于 form，省略 fields。clarify 每题 choices 含 label 与影响，recommend 必须匹配 label，when 引用前题。review 提交预览，trial 试用。',
+    ...z.toJSONSchema(allowFiles ? skillInteractionFileInput : skillInteractionSchema, { target: 'draft-7' }),
+    description: '技能提问或评审。仅用于 form，省略 fields。clarify 每题 choices 含 label 与影响，recommend 必须匹配 label，when 引用前题。review 提交预览，trial 试用。' +
+      (allowFiles ? 'spec、prototypeHtml、guide 优先用 {"path":"本轮已完整读取或写入的工程相对路径"}，也可直接传完整原文。' : ''),
   }
 }
 
 export type SkillInteraction = z.infer<typeof skillInteractionSchema>
+export const invalidPreviewNotice = '这张卡的预览材料无效，原答复不能作为内容确认。请用完整材料重新评审。'
 export type SkillQuestion = z.infer<typeof question>
 export type SkillValues = Record<string, string>
 export type SkillAnswer = {

@@ -1,4 +1,7 @@
+import { ScenarioProjects } from './scenario-projects.js'
+import { channelSkillUpgrade } from './channel-skill-upgrade.js'
 import type { PrepareProjects } from '../../domain/setup-schema.js'
+import { ChannelHomeSetup } from './channel-home-setup.js'
 import { JobLedgerRepository } from '../../../../kernel/storage/job-ledger-repository.js'
 import type { UnitOfWork } from '../../../../kernel/storage/unit-of-work.js'
 import { identifier, WorkbenchError } from '../../../../protocol.js'
@@ -50,9 +53,12 @@ export {
  * Provides Bot catalog mutations, idempotent creations, assistant configuration, checkout pinning, and archive impact.
  */
 export class LocalBotsAdmin {
+  readonly scenarioProjects: ScenarioProjects
+  readonly homeSetup: ChannelHomeSetup
   private readonly busyConversations = new Map<string, string>()
   private readonly directoryRepo: BotDirectoryRepository
   private readonly config: AssistantConfigService
+  readonly channelSkills: (id: string, payload: unknown, check: (project: string) => Promise<void>) => ReturnType<typeof channelSkillUpgrade>
   private readonly catalogLifecycle: CatalogLifecycleService
 
   constructor(
@@ -78,8 +84,11 @@ export class LocalBotsAdmin {
       bundleProfiles: deps?.bundleProfiles,
     }
     this.directoryRepo = ctx.directoryRepo
+    this.channelSkills = (id, payload, check) => channelSkillUpgrade(ctx,id,payload,check)
     this.config = new AssistantConfigService(ctx)
     const conversations = new ConversationMutationService(ctx, this.config)
+    this.scenarioProjects = new ScenarioProjects(ctx)
+    this.homeSetup = new ChannelHomeSetup(ctx, this.config, conversations)
     this.catalogLifecycle = new CatalogLifecycleService(ctx, this.config, conversations)
   }
 

@@ -1,4 +1,5 @@
 import { currentTask, inputSnapshots, locating, requiredProofProjects } from '../../../../protocol/contracts/bot-channel-plan.js'
+import { channelWork } from '../../../../protocol/contracts/bot-channel-capabilities.js'
 import { readyMembers } from './matter-plan.js'
 import { z } from 'zod'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
@@ -64,7 +65,12 @@ function summary(ctx: RoundRuntimeContext, m: ChannelMatter, params: ExecuteRoun
   })
   return JSON.stringify({
     goal: m.goal, plan: m.plan, proposedGoal: m.proposedGoal, objective: m.objective, hostId: m.hostId, you: me, status: m.status, nextStep: m.nextStep, blockers: m.blockers,
-    members: roster(ctx, m), budget: m.budget, takenOver: m.takenOver, readOnly: m.readOnly,
+    members: roster(ctx, m).map(member => {
+      if (!host || member.id === me) return member
+      const cap = ctx.matters!.policy.capability?.(m.id, member.id)
+      return cap ? { ...member, projectSource: cap.projectSource, tools: cap.tools, guiLevel: cap.guiLevel, permission: cap.permission, vision: cap.vision,
+        enabledSkills: cap.skills, unavailable: cap.unavailable, manualOnly: cap.manual, busy: cap.busy, blocked: cap.blocked } : member
+    }), budget: m.budget, takenOver: m.takenOver, readOnly: m.readOnly,
     projectId: params.boundProjectId, head: params.checkoutSnapshot?.head, accessMode: params.accessMode,
     temporaryStops: m.writeHolds?.map(h => ({ role: h.role, actors: h.actors })),
     scopes: m.scopes.filter(s => host || s.assistantId === me), deliveries: m.deliveries,
@@ -79,6 +85,27 @@ function summary(ctx: RoundRuntimeContext, m: ChannelMatter, params: ExecuteRoun
   })
 }
 
+/** A model assertion, a GUI policy denial, or a successful preparation is not a page observation. */
+export function assertBrowserEvidence(store: RoundRuntimeContext['store'], jobId: string, claimed: string) {
+  const tools = new Set<string>()
+  let cursor = 0
+  for (;;) {
+    const page = store.jobEvents(jobId, cursor)
+    for (const event of page.items) {
+      if (event.kind !== 'botGuiEvidence') continue
+      const record = asObject(event.payload)
+      if (record.jobId === jobId && record.route === 'browser_dom' && record.outcome === 'confirmed')
+        tools.add(String(record.toolName))
+    }
+    if (!page.hasMore || !page.items.length || page.nextAfter <= cursor) break
+    cursor = page.nextAfter
+  }
+  const missing = !tools.has('cua_get_browser_state') ? '页面读取'
+    : /点击|单击|双击|\bclick\b/i.test(claimed) && !tools.has('cua_browser_click') && !tools.has('cua_browser_pointer') ? '点击'
+    : /输入了|填入|键入|\btype\b/i.test(claimed) && !tools.has('cua_browser_type') ? '输入' : ''
+  if (missing) throw new WorkbenchError('CONFLICT', '缺少本轮受控浏览器的' + missing + '记录。请先按实际页面验证，无法完成时报告受阻或未测。', 409)
+}
+
 function singleTurn(p: ExecuteRoundParams) {
   return p.matterIntent === 'answer' || p.matterIntent === 'direct' || p.matterIntent === 'status' || p.matterIntent === 'manualStep'
 }
@@ -86,6 +113,7 @@ function singleTurn(p: ExecuteRoundParams) {
 function initialTargets(ctx: RoundRuntimeContext, m: ChannelMatter, p: ExecuteRoundParams) {
   if ((m.deferred && !p.automatedMatter) || singleTurn(p) || p.receivingSummary || m.deliveries.length || m.deliveryAmbiguous) return []
   if (m.takenOver || m.proposedGoal || p.matterManualSummary || p.delegation || p.assistantId !== m.hostId) return []
+  if (!m.home && channelWork(m.goal).home) return []
   if (p.invitedId) return [p.invitedId]
   if (m.plan) return readyMembers(m, ctx.matters!.context(m.conversationId)).filter(id => !p.assignedIds || p.assignedIds.includes(id))
   if (p.assignedIds) return p.assignedIds
@@ -155,10 +183,20 @@ export async function prepareMatterPrompt(
       if (!person && !expert) throw new WorkbenchError('CONCURRENT_CHANGE', '接手成员已变化，未派发分工。', 409)
       const step = m.plan?.steps.find(s => s.assistantId === id)
       const locate = step && locating(m, step)
+      const readCheck = step && m.checks.find(c => c.stepKey === step.key)
       const purpose = expert ? '受邀专家核对' : person!.duty
       const title = expert ? purpose : (person!.name + ' · ' + purpose).slice(0, 120)
       const taskBrief = expert ? runtime.expertBrief(m, id) : [
         '你的分工：' + purpose, '负责工程：' + (person!.projectId || '无工程，仅依据所提供的材料'),
+        ...(readCheck && step ? [
+          '本步仅只读。核对后须先用 report_channel_matter 提交 action=evidence，checkId=' + readCheck.id +
+          '，填写 actual、source、environment、steps、passed 和 files，每个文件填写 projectId=' + step.projectId +
+          ' 及相对 path。工作台自动绑定本工程版本和依赖。仅证明本人实际核对的内容，不代替他人验收。缺少依据时说明未测原因。',
+        ] : []),
+        ...(step?.role === 'test' && step.readOnly && !step.independent && channelWork(m.goal).testPlanning
+          ? ['仅按要求拟定测试预案或用例。不得提前执行验收，也不得将计划当作已通过的证据。'] : []),
+        ...(step?.role === 'spec' && m.plan?.confirmation === 'required'
+          ? ['本轮只读梳理和提交业务规则，等待用户确认本版规则。确认后按具体分工申请所需权限。'] : []),
         ...(locate ? ['仅只读定位，使用 report_channel_matter 的 requestScope 申请本人所需的具体范围。等待授权，不能报告开发完成。'] : []),
         ...(step?.remaining ? ['仅补办以下缺口，不重复已采纳的工作：' + step.remaining] : []),
         ...(step?.needs.length ? ['本轮依赖的上游分工：' + step.needs.map(key => {
@@ -188,7 +226,10 @@ export async function prepareMatterPrompt(
   const receiptOnly = params.receivingSummary || params.matterManualSummary
   const reviewOnly = params.delegation && current.plan?.steps.some(s => s.assistantId === params.assistantId && s.independent)
     && current.tasks.some(t => t.id === params.delegation?.delegationId && t.upstreamSnapshotIds?.length)
+  const work = channelWork(current.goal)
   const instructions = [
+    work.home ? '多工程创建和接入由本机用户在频道的工程接入面板发起。先核对产品、父目录与各仓新建或复用意图，不可对旧工程提前派工、写入或将申请视为已创建。完成登记、绑定并重新确认本事项实际范围后才能分工。' : '',
+    work.prototype || work.localPreview ? '原型是可交付成果。记录实际文件、相关版本和交互说明，沿用明确的上游版本。实测必须在授权浏览器打开对应版本，使用 cua_get_browser_state 读取页面，记录操作、可见结果及未测项。未打开时只报告受阻，不能将源码核对当验收。' : '',
     receiptOnly
       ? '本轮仅核对本批回执并结束汇总。规则以 plan.confirmation 为准，confirmed 表示已确认。范围授权以 scopes 为准。需要用户决定时指向事项卡，不再发起提问、审批或派工。' : '',
     params.delegation && current.tasks.some(t => t.id === params.delegation?.delegationId && t.upstreamSnapshotIds?.length)
@@ -326,6 +367,8 @@ export function matterTools(ctx: RoundRuntimeContext, params: ExecuteRoundParams
         if (args.action === 'requestScope' && (!checkout || !projectId || !params.checkoutRoot || params.matterManualSummary)) {
           throw new WorkbenchError('FORBIDDEN', '本轮不能申请工程写入。', 403)
         }
+        if (args.action === 'evidence' && args.passed === true && args.independent === true && channelWork(m.goal).browser)
+          assertBrowserEvidence(ctx.store, params.jobId, String(args.steps ?? ''))
         const requestId = 'actor_' + sha256(JSON.stringify([params.jobId, args]))
         const ctxForMatter = runtime.context(m.conversationId)
         const result = await runtime.report({ ...ctxForMatter, actorId: actor, actorJobId: params.jobId, actorProjectId: projectId ?? undefined }, {

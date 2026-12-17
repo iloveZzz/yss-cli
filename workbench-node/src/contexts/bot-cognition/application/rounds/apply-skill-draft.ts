@@ -1,5 +1,5 @@
 import { WorkbenchError } from '../../../../protocol.js'
-import { skillDestinations, type parseSkillApplication } from '../../../../protocol/bot-skill-interaction.js'
+import { skillDestinations, skillInteractionSchema, type parseSkillApplication } from '../../../../protocol/bot-skill-interaction.js'
 import { newId } from '../../../../store.js'
 import type { EditServerHandle } from '../../../agent-runtime/index.js'
 import type { ExecuteRoundParams, RoundRuntimeContext } from './round-types.js'
@@ -13,7 +13,8 @@ export function currentSkillDraft(ctx: RoundRuntimeContext, params: ExecuteRound
   const latest = cards.filter(c => c.matterId === params.matterId && c.interaction &&
     !['expired', 'cancelled'].includes(c.status)).at(-1)
   if (latest?.id !== request.cardId || latest.status !== 'answered' ||
-      !latest.interaction || latest.interaction.purpose === 'clarify' || latest.interaction.conflicts?.length) {
+      !latest.interaction || latest.interaction.purpose === 'clarify' || latest.interaction.conflicts?.length ||
+      !skillInteractionSchema.safeParse(latest.interaction).success) {
     throw new WorkbenchError('CONFLICT', '当前事项没有这一版有效草稿，或已有新答复、未决冲突。请回到原话题核对。', 409)
   }
   return { version: latest.revision, pack: latest.interaction }

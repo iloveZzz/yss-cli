@@ -1,12 +1,13 @@
+import type { ArchiveItem, ArchiveResult } from '@yss/protocol/contracts/bot-archive-cleanup'
 import { previewRecipients, type AudienceChoice, type AudiencePreview } from '@/services/workbench-matters'
 import { asksToContinue, routeChannel, channelRole } from '@yss/protocol/contracts/bot-channel-routing.js'
 import { computed, reactive, shallowRef, watch } from 'vue'
-import { useDebounceFn, useEventListener } from '@vueuse/core'
+import { useDebounceFn, useEventListener, useStorage } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired, pendingRequests } from '@/services/workbench'
 import { cancelJob, getJob, terminalJob } from '@/services/workbench-platform'
 import {
-  botSendScope, type BotHomeWorkspace, botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
+  previewArchivedCleanup, deleteArchivedObjects, botSendScope, type BotHomeWorkspace, botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
   type BotAvatarChoice, type BotCatalog, type BotComposerReference, type BotConversationView, type BotDraft, type BotOverviewSnapshot,
   type BotReference, type BotRound, type ConversationSummary, type UserImageAttachment
 } from '@/services/workbench-bots'
@@ -125,23 +126,27 @@ export function useBots() {
       .filter(a => !a.archived && settings?.memberIds.includes(a.id))
       .map(({ id, settings: bot }) => [id, settings?.coordinationOnlyIds?.includes(id) ? 'coordinator'
         : channelRole(bot.profile, [settings?.memberDuties?.[id], bot.name, bot.title].join(' '))]))
-    const route = routeChannel(editor.value?.text ?? '', selectedRecipients.value, roles, !!targetMatterId.value || !!editor.value?.newMatter || continuing.value)
+    const route = routeChannel(editor.value?.text ?? '', selectedRecipients.value, roles,
+      !!targetMatterId.value || !!editor.value?.newMatter || continuing.value,
+      id => matters.capabilities.find(member => member.assistantId === id))
     if (continuing.value && matters.unfinished.length > 1) route.chooseMatter = true
     return route
   })
   const channelProject = shallowRef('')
   const resolvedRecipient = computed(() => intent.value.mode === 'clarify' ? undefined : intent.value.id ??
     (intent.value.mode === 'coordinate' ? hostId.value : channelOwner.value?.settings.defaultAssistantId))
+  const recipientUnassigned = computed(() => !!resolvedRecipient.value &&
+    !!channelOwner.value?.settings.unassignedMemberIds?.includes(resolvedRecipient.value))
   const effectiveChannelProject = computed(() => {
     const main = view.value?.conversation.checkout?.projectId
-    if (!main || (targetMatter.value ?? implicitMatter.value)?.projectId === '') return 'no_project'
+    if (recipientUnassigned.value || !main || (targetMatter.value ?? implicitMatter.value)?.projectId === '') return 'no_project'
     if (intent.value.mode === 'coordinate') return main
     const id = resolvedRecipient.value
     const override = id && channelOwner.value?.settings.memberProjects?.[id]
     if (channelOwner.value?.settings.memberProjectDefault === 'channel') return channelProject.value || override || main
     return channelProject.value || override || matters.projectOptions.find(p => p.assistantId === id && p.effective)?.projectId || main
   })
-  watch([draftKey, resolvedRecipient, () => intent.value.mode], () => { channelProject.value = '' }, { flush: 'sync' })
+  watch([draftKey, resolvedRecipient, recipientUnassigned, () => intent.value.mode], () => { channelProject.value = '' }, { flush: 'sync' })
   const selectionRequired = shallowRef<string[]>()
   const conflictingMatter = computed(() => !editor.value?.resolved && !!replyMatterId.value && !!matters.currentId
     && replyMatterId.value !== matters.currentId)
@@ -153,7 +158,7 @@ export function useBots() {
     const ids = coordinate ? channel.settings.memberIds : resolvedRecipient.value ? [resolvedRecipient.value] : []
     const participants = [...new Set(ids)].sort().map(id => {
       const bot = catalog.value?.catalog.assistants.find(item => item.id === id)
-      return [id, bot?.version, bot?.archived, channel.settings.memberIds.includes(id), channel.settings.memberProjects?.[id]]
+      return [id, bot?.version, bot?.archived, channel.settings.memberIds.includes(id), channel.settings.memberProjects?.[id], !!channel.settings.unassignedMemberIds?.includes(id)]
     })
     return JSON.stringify([participants, coordinate ? hostId.value : undefined, channel.settings.channelReadOnly,
       conv.checkout?.projectId, conv.checkout?.identity ?? conv.checkout?.digest, conv.permission])
@@ -762,7 +767,7 @@ export function useBots() {
       const job = await sendBotTurn(id, {
         expectedRuntime, expectedDefaultId,
         ...(channelOwner.value ? { matterId, draftMatterId, newMatter: record.newMatter, recipientIds, expectedHostId,
-          expectedChannelProject, channelProject: channelProject.value || undefined,
+          expectedChannelProject, channelProject: recipientUnassigned.value ? undefined : channelProject.value || undefined,
           confirmedMatterVersion, audience } : {}),
         requestId: pending.requestId, prompt: record.text, assistantId: bot.id, version: conv.version, draftVersion: record.version,
         grantId: null,
@@ -828,24 +833,40 @@ export function useBots() {
     finally { inFlight.delete(id) }
   }
 
-  async function removeDeletedConversations(ids: string[], deletedOwner?: string) {
-    for (const id of ids) {
-      for (const key of Object.keys(editors).filter(key => key === id || key.startsWith(id + ':'))) {
-        delete editors[key]
-        writeLocal(localDraftKey(key), undefined)
+  const seenReplies = useStorage<Record<string, number>>('yss.bot.seenReplies', {})
+  const favorites = useStorage<string[]>('yss.bot.favorites', [])
+
+  async function removeDeletedConversations(ids: string[], owners: string[]) {
+    const deleted = new Set(ids)
+    const removed = new Set(owners)
+    const keys = new Set([...Object.keys(editors), ...Object.keys(draftStore.drafts), ...ids])
+    try {
+      const prefix = localDraftKey('')
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith(prefix)) keys.add(key.slice(prefix.length))
       }
+    } catch { /* Browser storage may be unavailable. */ }
+    for (const key of keys) {
+      if (!deleted.has(key.split(':')[0]!)) continue
+      delete editors[key]
+      draftStore.clear(key)
+      writeLocal(localDraftKey(key), undefined)
+    }
+    for (const id of deleted) {
       delete receipts[id]
       delete stopRequests[id]
+      delete optimisticRounds[id]
       delete errors[id]
-      writeLocal(localDraftKey(id), undefined)
+      delete seenReplies.value[id]
       writeLocal(receiptKey(id), undefined)
     }
+    favorites.value = favorites.value.filter(id => !removed.has(id))
     for (const [owner, id] of Object.entries(lastSeen)) {
-      if (owner === deletedOwner || ids.includes(id)) delete lastSeen[owner]
+      if (removed.has(owner) || deleted.has(id)) delete lastSeen[owner]
     }
     writeLocal('yss.bot.lastSeen', lastSeen)
     writeLocal(stopKey, stopRequests)
-    if (ids.includes(readLocal<string>('yss.bot.lastConversation') ?? '')) {
+    if (deleted.has(readLocal<string>('yss.bot.lastConversation') ?? '')) {
       writeLocal('yss.bot.lastConversation', undefined)
     }
     const current = catalog.value
@@ -854,16 +875,46 @@ export function useBots() {
         ...current,
         catalog: {
           ...current.catalog,
-          assistants: current.catalog.assistants.filter(bot => bot.id !== deletedOwner),
-          channels: current.catalog.channels.filter(channel => channel.id !== deletedOwner),
+          assistants: current.catalog.assistants.filter(bot => !removed.has(bot.id)),
+          channels: current.catalog.channels.filter(channel => !removed.has(channel.id)),
         },
-        conversations: current.conversations.filter(row => row.ownerId !== deletedOwner && !ids.includes(row.id)),
+        replies: current.replies?.filter(row => !deleted.has(row.conversationId)),
+        conversations: current.conversations.filter(row => !removed.has(row.ownerId) && !deleted.has(row.id)),
       }
     }
-    if (ids.includes(selected.value)) {
+    if (deleted.has(selected.value)) {
       const owner = current?.conversations.find(row => row.id === selected.value)?.ownerId
       const next = catalog.value?.conversations.find(row => row.ownerId === owner && !row.archived)
       await choose(next?.id ?? '')
+    }
+  }
+
+  function localBlock(id: string) {
+    return catalog.value?.conversations.some(c => c.ownerId === id && sessionBlocked(c.id)) ||
+      Object.values(receipts).some(receipt => receipt.assistantId === id)
+  }
+  async function previewCleanup() {
+    const data = await previewArchivedCleanup()
+    for (const row of data.items) {
+      if (!row.reason && localBlock(row.id)) row.reason = '本机仍有待核对的发送请求。'
+    }
+    return data
+  }
+  async function executeCleanup(version: number, items: ArchiveItem[]): Promise<ArchiveResult> {
+    if (operation.value || !catalog.value?.capabilities?.deleteArchivedObjects) throw new Error('当前无法清理，请重新检查。')
+    const skipped = items.filter(i => localBlock(i.id)).map(i => ({ ...i, reason: '本机仍有待核对的发送请求。' }))
+    const blockedIds = new Set(skipped.map(i => i.id))
+    const targets = items.filter(i => !blockedIds.has(i.id)).map(({ kind, id }) => ({ kind, id }))
+    if (!targets.length) return { deleted: [], skipped, deletedConversationIds: [] }
+    operation.value = true
+    try {
+      const result = await deleteArchivedObjects(version, targets)
+      result.skipped.push(...skipped)
+      await removeDeletedConversations(result.deletedConversationIds, result.deleted.map(d => d.id))
+      return result
+    } finally {
+      await refreshCatalog()
+      operation.value = false
     }
   }
 
@@ -875,7 +926,7 @@ export function useBots() {
       if (result.deletedConversationIds) {
         const deletesOwner = command.action === 'deleteArchivedAssistant' || command.action === 'deleteArchivedChannel'
         const deletedOwner = deletesOwner && typeof command.id === 'string' ? command.id : undefined
-        await removeDeletedConversations(result.deletedConversationIds, deletedOwner)
+        await removeDeletedConversations(result.deletedConversationIds, deletedOwner ? [deletedOwner] : [])
       }
       await refreshCatalog()
       if (result.selectedId) choose(result.selectedId)
@@ -1059,7 +1110,7 @@ export function useBots() {
   }
 
   void refreshCatalog()
-  return { audiencePrompt, matters, intent, channelProject, effectiveChannelProject, chooseMatter, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, targetMatter, hostId,
+  return { previewCleanup, executeCleanup, seenReplies, audiencePrompt, matters, intent, channelProject, effectiveChannelProject, recipientUnassigned, chooseMatter, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, targetMatter, hostId,
     routeChanged, reviewRoute, multipleWhileTaken,
     resolveMatter, selectionRequired, conflictingMatter, inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
     optimisticRounds, profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,

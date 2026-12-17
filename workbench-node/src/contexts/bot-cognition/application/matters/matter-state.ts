@@ -205,8 +205,11 @@ export function complete(matter: MatterRecord, at: string, signed: boolean) {
   const used = new Set(evidence.flatMap(e => e.dependsOn))
   const versions = Object.entries(matter.versions).filter(([name]) => used.has(name)).map(([name, version]) => name + ' ' + version).join(' × ')
   const uncovered = [...new Set(evidence.map(e => e.uncovered).filter(Boolean))].join('、')
-  matter.final = [origin, matter.objective === 'diagnosis' ? (matter.changedFiles.length ? '仅完成定位，既有修改仍需核对' : '仅完成定位，未修复') : matter.goal, changes, versions, '已验证 ' + matter.checks.length + ' 项',
-    '未覆盖范围：' + (uncovered || '未说明')].filter(Boolean).join('。')
+  const onlyFiles = matter.readOnly && matter.checks.length > 0 && matter.checks.every(c => !!c.stepKey)
+  const scope = onlyFiles ? '已核对 ' + matter.checks.length + ' 项工程资料，仅限所列文件和版本' : '已验证 ' + matter.checks.length + ' 项'
+  const objective = matter.objective === 'diagnosis' ? (matter.changedFiles.length ? '仅完成定位，既有修改仍需核对' : '仅完成定位，未修复') : matter.goal
+  matter.final = [origin, objective.trim().replace(/。+$/, ''), changes, versions, scope,
+    '未覆盖范围：' + (uncovered || (onlyFiles ? '联调和独立验收' : '未说明'))].filter(Boolean).join('。')
   matter.nextStep = matter.final
   matter.blockers = []
   log(matter, at, 'completed', matter.final)

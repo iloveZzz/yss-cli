@@ -1,8 +1,9 @@
 import { inventoryOutput, specInventory } from './spec-inventory.js'
-import { listAllowedFiles, resolveWorkspaceTarget, MAX_EDIT_FILE_BYTES } from './workspace-files.js'
+import { createEditQueue, listAllowedFiles, resolveWorkspaceTarget, MAX_EDIT_FILE_BYTES } from './workspace-files.js'
 import { fileToolDefinitions, homeActions, homeActionHint, HOME_ACTIONS } from './file-tool-definitions.js'
 import { normalizeMcodeResource } from './mcode-resource.js'
-import { skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
+import { skillInteractionFileInput, skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
+import { readLocal } from '../../../kernel/app-paths.js'
 import { createResultBatch, excerptOutput, filePage, resultBudget, type ContextExcerpt, type PageLedger } from './context-page.js'
 import { pendingEdit } from './pending-edit.js'
 import { wordToolDefinitions } from './word-tools.js'
@@ -162,6 +163,7 @@ export interface EditServerOptions {
     }>
   }
   /** Multi-Bot delegation tools (Stage 1 Spec FR-01–FR-08): unified across Pi and DSH. */
+  subagentTools?: TextToolPack
   delegationTools?: TextToolPack
 }
 
@@ -183,6 +185,7 @@ export interface EditServerHandle {
   /** An unavailable isolated browser must not enable a different browser extension. */
   browserUnavailable?: boolean
   cuaTools?: ReadonlyArray<McpToolDef>
+  subagentTools?: ReadonlyArray<McpToolDef>
   delegationTools?: ReadonlyArray<McpToolDef>
   gitTools?: ReadonlyArray<McpToolDef>
   ocrTools?: ReadonlyArray<McpToolDef>
@@ -312,6 +315,27 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
   const hint = turnFailureHints()
   const retrieval = options.host === 'mcode' || options.host === 'opencode' ? createRetrievalKey() : undefined
   const paged: PageLedger = options.pageLedger ?? new Map()
+  const serializeEdit = createEditQueue()
+  const cardInput = allowFileTools ? skillInteractionFileInput.transform(async (input): Promise<SkillInteraction> => {
+    const parts = [input.spec, input.prototypeHtml, input.guide]
+    if (parts.some(value => typeof value === 'object')) {
+      await options.verifyToolAccess?.('read')
+      if (closed || !armed) throw new WorkbenchError('CANCELED', '工具通道已撤回。', 409)
+    }
+    const snapshot = (value: typeof parts[number]) => {
+      if (typeof value !== 'object') return value
+      const path = normalizeRelativePath(value.path)
+      const seen = paged.get(path)
+      if (!allowRead(path)) throw new WorkbenchError('FORBIDDEN', '预览文件超出本轮可读范围。', 403)
+      if (!seen || seen.through !== seen.total)
+        throw new WorkbenchError('INCOMPLETE_READ', '预览前请在本轮完整读取文件。', 409)
+      const bytes = readLocal(resolveWorkspaceTarget(realRoot, path).absPath, MAX_EDIT_FILE_BYTES)
+      if (sha256(bytes) !== seen.digest)
+        throw new WorkbenchError('CONCURRENT_CHANGE', '预览文件已变化，请重新读取核对。', 409)
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    }
+    return { ...input, spec: snapshot(input.spec), prototypeHtml: snapshot(input.prototypeHtml), guide: snapshot(input.guide) }
+  }).pipe(skillInteractionSchema) : skillInteractionSchema
   const allocate = options.resultBatch ?? createResultBatch(() => options.getContextWatermark?.())
   const deferred = '已暂缓大批读取。请先核对在途回执和已读范围，整理后从未读位置继续。'
   const handleToolCall = async (name: string, args: Record<string, unknown>, questionSignal?: AbortSignal, toolCallId?: string, retrievalKey?: string) => {
@@ -338,8 +362,8 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         return mcpToolResult('当前会话未启用结构化交互收集卡工具。', true, 'tool_unavailable')
       }
       const forbiddenSecretKeyRe = /(password|passwd|pwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|bearer|credential|auth[_-]?code|密码|私钥|密钥|凭据|口令|令牌)/i
-      const parsed = z.object({
-        interaction: skillInteractionSchema.optional(),
+      const parsed = await z.object({
+        interaction: cardInput.optional(),
         cardType: z.enum(['choice', 'form', 'draft', 'confirm']),
         title: z.string().trim().min(1, '标题不能为空').max(400),
         reason: z.string().trim().max(1000).optional().default(''),
@@ -361,9 +385,14 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         draftContent: z.string().max(16 * 1024).optional(),
         confirmPreview: z.string().max(4000).optional(),
         confirmActions: z.array(z.string().trim().min(1).max(64)).min(2).max(3).optional(),
-      }).safeParse(args)
+      }).safeParseAsync(args)
       if (!parsed.success) {
-        return mcpToolResult(parsed.error.issues[0]?.message ?? '结构化收集卡参数无效。', true, 'invalid_input')
+        const issue = parsed.error.issues[0]
+        if (issue?.path[0] === 'interaction' && ['spec', 'prototypeHtml', 'guide'].includes(String(issue.path[1]))) {
+          return mcpToolResult(`预览材料 ${String(issue.path[1])} 无效，请提供完整原文` +
+            (allowFileTools ? '或 {"path":"本轮已读完或写入的工程相对路径"}' : '') + '，不要重复提交占位符。', true, 'invalid_input')
+        }
+        return mcpToolResult(issue?.message ?? '结构化收集卡参数无效。', true, 'invalid_input')
       }
       const data = parsed.data
       // FR-05.2: Hard secret-collection guardrail before card creation
@@ -560,7 +589,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         return mcpToolResult('当前会话未启用技能只读读取工具。', true, 'tool_unavailable')
       }
       const parsed = z.object({
-        skillId: z.string().trim().min(1, 'skillId 不能为空').max(256),
+        skillId: z.string().trim().min(1, 'skillId 不能为空').max(768),
         reference: z.string().max(512).regex(/^references\/(?:[\p{L}\p{N}_-]+\/)*[\p{L}\p{N}_.-]+\.md$/u, '请使用技能正文声明的 references/ 下的 Markdown 文件。').optional(),
       }).safeParse(args)
       if (!parsed.success) {
@@ -661,6 +690,11 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       const res = await options.ocrTools.invoke(name, args, questionSignal)
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }
+    if (name === 'run_subagent') {
+      if (!options.subagentTools) return mcpToolResult('本轮未启用子代理。', true, 'tool_unavailable')
+      const res = await options.subagentTools.invoke(name, args, questionSignal)
+      return mcpToolResult(res.text, res.isError, res.errorCode)
+    }
     if (options.delegationTools?.definitions.some(def => def.name === name)) {
       const res = await options.delegationTools.invoke(name, args, questionSignal)
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
@@ -747,7 +781,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         const last = paged.get(relPath)
         const through = last?.digest === digest ? last.through : 0
         paged.set(relPath, { digest, total:text.length, through:page.event.start <= through ? Math.max(through,page.event.end) : through })
-      } else if (options.onContextExcerpt) paged.set(relPath, { digest, total: text.length, through: text.length })
+      } else if (options.onContextExcerpt || options.onAskStructuredInput) paged.set(relPath, { digest, total: text.length, through: text.length })
       return mcpToolResult(page.text)
     }
 
@@ -901,7 +935,10 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       return mcpToolResult(`写入记录持久化失败，已自动回滚工作区文件 ${relPath}：${reason}`, true)
     }
 
-    if (options.onContextExcerpt && !documentWrite && (!progress || progress.through === progress.total)) {
+    // A non-paged host can also reference material in a review card. An edit
+    // alone does not establish that the rest of a previously unseen file was read.
+    if ((options.onContextExcerpt || options.onAskStructuredInput) && !documentWrite &&
+        (name === 'write' || (progress && progress.through === progress.total))) {
       const length = new TextDecoder().decode(nextBytes).length
       paged.set(relPath, { digest: sha256(nextBytes), total: length, through: length })
     } else paged.delete(relPath)
@@ -918,8 +955,11 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     questionSignal?: AbortSignal,
     toolCallId?: string, retrievalKey?: string,
   ) {
-    if (options.verifyToolAccess) await options.verifyToolAccess(name)
-    const result = await handleToolCall(name, args, questionSignal, toolCallId, retrievalKey)
+    const invoke = async () => {
+      if (options.verifyToolAccess) await options.verifyToolAccess(name)
+      return handleToolCall(name, args, questionSignal, toolCallId, retrievalKey)
+    }
+    const result = name === 'edit' ? await serializeEdit(args.path, invoke) : await invoke()
     options.verifyToolResult?.()
     // Keep structured input, approvals, media and write receipts intact.
     const homeAction = name === 'home_workspace' ? String(args.action) : ''
@@ -1056,7 +1096,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
             properties: {
               cardType: { type: 'string', enum: ['choice', 'form', 'draft', 'confirm'] },
               title: { type: 'string', description: '收集卡标题或核心问题' },
-              interaction: skillInteractionToolSchema(),
+              interaction: skillInteractionToolSchema(allowFileTools),
               reason: { type: 'string', description: '收集这些信息的用途说明' },
               multiSelect: { type: 'boolean', description: 'choice 卡片是否允许多选' },
               options: {
@@ -1178,7 +1218,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
           inputSchema: {
             type: 'object',
             properties: {
-              skillId: { type: 'string', description: '技能索引中提供的带命名空间技能标识' },
+              skillId: { type: 'string', description: '本轮索引中的完整技能 ID。用 @index/1 分页查阅本轮可读 ID，按 next 续查。' },
               reference: { type: 'string', description: '正文声明的相对路径，例如 references/ingest.md。仅可读取该技能当前绑定来源中已校验的文档。' },
             },
             required: ['skillId'],
@@ -1190,7 +1230,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         write: !!options.onWriteWordDocument,
         workspaceWordOnly: options.workspaceWordOnly,
       }))
-      for (const def of [...(options.cuaTools?.definitions ?? []), ...(options.gitTools?.definitions ?? []), ...(options.ocrTools?.definitions ?? []), ...(options.delegationTools?.definitions ?? [])]) {
+      for (const def of [...(options.cuaTools?.definitions ?? []), ...(options.gitTools?.definitions ?? []), ...(options.ocrTools?.definitions ?? []), ...(options.delegationTools?.definitions ?? []), ...(options.subagentTools?.definitions ?? [])]) {
         tools.push({ name: def.name, description: def.description, inputSchema: def.inputSchema })
       }
       respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: { tools } })
@@ -1201,7 +1241,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       const toolName = typeof params.name === 'string' ? params.name : ''
       const observeDisconnect = toolName === 'search_memory_and_history' || toolName === 'home_workspace' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
         || toolName.startsWith('cua_')
-        || toolName === 'delegate_to_bot' || toolName === 'follow_up_delegation'
+        || toolName === 'run_subagent' || toolName === 'delegate_to_bot' || toolName === 'follow_up_delegation'
         || toolName === 'ocr_review' || toolName === 'git_commit' || toolName === 'git_push'
         || (options.beforeWrite && (toolName === 'edit' || toolName === 'write' || toolName === 'write_word_document'))
       const questionConnection = observeDisconnect ? new AbortController() : undefined
@@ -1279,6 +1319,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     workspaceFileTools: Boolean(options.onHomeWorkspace && options.workspaceFilesOnly),
     wordDocumentTools: Boolean(options.onReadWordDocument || options.onWriteWordDocument),
     cuaTools: options.cuaTools?.definitions,
+    subagentTools: options.subagentTools?.definitions,
     delegationTools: options.delegationTools?.definitions,
     gitTools: options.gitTools?.definitions,
     ocrTools: options.ocrTools?.definitions,

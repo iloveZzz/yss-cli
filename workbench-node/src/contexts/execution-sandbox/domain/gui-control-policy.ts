@@ -1385,6 +1385,12 @@ export function evaluateUploadBatchPolicy(
   return { decision: 'allow' }
 }
 
+export function prototypePreviewHint(policy: EffectiveGuiControlPolicy): string {
+  return policy.allowProjectPrototypePreview
+    ? '工程静态原型请单独传 prototype_file（工程相对路径或授权目录内的绝对路径），不要同时传 url。'
+    : '本轮未开放本地原型预览。频道可通过「检查原型预览授权」为接手人开启，单聊请核对工程、助手和会话开关。不要尝试 file:// 或更换路径。'
+}
+
 /**
  * FR-02.3: Built-in governed GUI discipline injected ONLY for G1-G3 rounds.
  * G0 returns empty string (zero token overhead).
@@ -1402,7 +1408,7 @@ export function buildBuiltinGuiGuidance(policy: EffectiveGuiControlPolicy): stri
   if (policy.level === 'G2' || policy.level === 'G3') {
     lines.push(`- 允许操作 HTTP/HTTPS 页面。网站黑名单（含子域名）：${policy.blockedSites.join('、') || '空'}。`)
     if (policy.browserProfileMode === 'attach_chrome') lines.push('- 仅能通过浏览器工具操作本轮新开的 Chrome 标签，不能操作或读取个人标签和原生 Chrome 窗口。')
-    if (policy.allowProjectPrototypePreview) lines.push('- 支持绑定工程的受控本地原型预览。')
+    lines.push('- ' + prototypePreviewHint(policy))
   }
 
   if (policy.allowedNativeApps.length > 0) {
@@ -1454,6 +1460,7 @@ export function getGovernedGuiGuide(
     }
     return [
       '【YSS 受控浏览器专题（显式连接模式 + 准入接管 + 紧凑语义快照）】',
+      prototypePreviewHint(policy),
       '1. 先调用 cua_browser_prepare({ url? })：按本轮配置连接模式（isolated_named / isolated_new / 显式可选 attach_chrome）准备受控浏览器并返回持久化标识、target_id 与 tab_id，绝不静默回退无状态浏览器。',
       ...buildHandoffDisciplineLines(policy),
       '2. 【减少往返】调用 cua_browser_navigate / cua_browser_click / cua_browser_select 时可传 observe_after: true，动作完成后直接顺带返回紧凑语义快照，省去单独调用 cua_get_browser_state 的一轮往返。',

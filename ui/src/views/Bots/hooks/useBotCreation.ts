@@ -41,7 +41,9 @@ export function useBotCreation() {
     void getSetupScenarios(null, request.signal).then(data => {
       if (request.signal.aborted) return
       profilePreview.value = data.cliProfiles.find(p => p.id === profile)?.initialSkills
-      if (!profilePreview.value) previewError.value = '当前版本无法预览角色技能。'
+      if (!profilePreview.value) previewError.value = data.bundleDigest
+        ? 'CLI 缺少此角色的默认技能清单，请更新后重试。'
+        : '本机 YSS CLI 没有返回技能目录，请检查安装和版本后重试。'
     }).catch(cause => {
       if (!request.signal.aborted) previewError.value = errorMessage(cause)
     })

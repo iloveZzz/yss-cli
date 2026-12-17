@@ -1,36 +1,7 @@
+import { capableMembers, capabilityIssue, channelWork, implementationIntent, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
 import { instructionText, writeRestriction } from './bot-matter-control.js'
 
-function restricted(text: string) {
-  return /只读|只查原因|别修复|不要修复|别改|不用改|不要改|不许改|只(?:查看|查询|分析|定位|核对|排查|调查|研究)|(?:禁止|不要|不得|先不|不允许|严禁)(?:直接)?(?:写入|动手|修改|改动|改代码|改文件)|\bread[- ]only\b/i.test(instructionText(text))
-}
-
-type Side = 'frontend' | 'backend'
-
-// Carry subjects into a shared positive instruction. A standalone prohibition
-// always applies to the entire matter, even after a named clause.
-export function implementationIntent(prompt: string) {
-  const requested = new Set<Side>()
-  const blocked = new Set<Side>()
-  let allReadOnly = false
-  let subjects: Side[] = []
-  const text = instructionText(prompt)
-  for (const clause of text.split(/[,。;\n]|(?:同时|并且|而|以及)(?=由?(?:前端|后端))/)) {
-    const named: Side[] = []
-    if (/前后端|前端/.test(clause)) named.push('frontend')
-    if (/后端/.test(clause)) named.push('backend')
-    if (named.length) subjects = named
-    if (restricted(clause) || /(?:不|(?<!分)别|暂不|不要|禁止|无需|不用|不得)(?:再|进行|开始)?(?:开发|实现|修复)/.test(clause)) {
-      if (named.length === 1 && /^(?:请|再|由|让|安排|协调|交给|仅|其中|只|\s)*(前端|后端)/.test(clause) &&
-          !/所有|全程|全员|整个|一律|大家|始终/.test(clause)) blocked.add(named[0]!)
-      else allReadOnly = true
-    } else if (/(?:开发|实现|修复)(?!(?:的)?(?:助手|方案|建议|成本|难度|风险|影响|边界|思路|原理|细节|路径|计划|可行性|工作量))/.test(clause) &&
-        !/如何|怎么|是否|能否|可否|评估|分析.{0,8}(?:开发|实现|修复)|解释|讨论|请问/.test(clause)) {
-      for (const id of subjects) requested.add(id)
-    }
-  }
-  if (blocked.size && ![...requested].some(id => !blocked.has(id))) allReadOnly = true
-  return { allReadOnly, writes: (side: Side) => !allReadOnly && requested.has(side) && !blocked.has(side) }
-}
+export { implementationIntent } from './bot-channel-capabilities.js'
 
 export function explicitReadOnly(text: string): boolean {
   return implementationIntent(text).allReadOnly
@@ -85,10 +56,7 @@ export function waitsForConfirmation(text: string) {
 }
 
 export function waitsForVerification(text: string) {
-  if (/(?:最后|之后|然后|再交|完成后).{0,8}(?:测试|验收|复验)/.test(text)) return true
-  if (!/(?:开发|实现|修复)(?:和|与|并|及)(?:测试|验收|复验)/.test(text)) return false
-  const intent = implementationIntent(text)
-  return intent.writes('frontend') || intent.writes('backend')
+  return channelWork(text).verificationHandoff
 }
 
 /** A request for progress must not wake workers or change the objective. */
@@ -109,13 +77,18 @@ function asksForExplanation(text: string) {
 }
 
 export function needsCoordination(text: string): boolean {
-  if (asksForExplanation(text)) return false
+  const work = channelWork(text)
+  if (asksForExplanation(text) || (work.explain && !assignedWork(text)) || work.verificationOnly && !assignedWork(text)) return false
   if (/^(?:请)?(?:解释|说明|介绍)|^(?:请问)?(?:怎么理解|如何理解)|(?:什么含义|什么意思|是什么意思|含义是什么)/.test(text) ||
       /(?:不用|无需|不要|不必|别|禁止)(?:再)?(?:协调|组织|分工|派发|协作|安排|委派)/.test(text)) return false
-  if (waitsForConfirmation(text) || waitsForVerification(text) || phasedRepair(text) || assignedWork(text) || /(?:请|帮我|让你|^)(?:协调|组织|安排)(?:大家|各方|成员|团队|前后端|多人|多个|排查|解决|核对)|等我确认.{0,24}再|最后(?:再|交给)?测试/.test(text)) return true
+  if (work.home || work.prototypeBySpec && (work.frontend || work.backend) || (work.frontend && work.backend && /排查|解决|实现|验证|开发|协调|分工|联调|办理|修复|创建|对接/.test(text))) return true
+  if (work.specBrief && (work.testPlanning || (work.frontend || work.backend) && /分析|评估|开发|实现|分工|联调/.test(text)) ||
+      work.testPlanning && (work.frontend || work.backend) && /影响|开发|实现|分工|联调/.test(text)) return true
+  if (waitsForConfirmation(text) || work.verificationHandoff || phasedRepair(text) || assignedWork(text) || /(?:请|帮我|让你|^)(?:协调|组织|安排)(?:大家|各方|成员|团队|前后端|多人|多个|排查|解决|核对)|等我确认.{0,24}再/.test(text)) return true
   if (/是什么意思|指的是什么|什么含义|怎么理解|含义是什么|^什么是|^(?:请)?(?:介绍|解释|说明)(?:一下)?|^如何(?:理解|使用)/.test(text)) return false
   if (!/排查|查一下|检查|查明|调查|查证|梳理|给出|汇总|核对|定位|修复|修正|修好|复验|验证|处理|联调|跟进|跟踪|追踪|关注|协助|协同|分头|分工|委派|接力|一起|分别|解决|反馈|实现|开发|完成|执行|测试|确认|对齐|改动|对比|新建事项|交付|联查|协作|配合|fix|implement|verify/i.test(text)) return false
   const roles = new Set(text.match(/前端|后端|测试|运维|研发|产品|设计|QA/gi))
+  if (work.omitTest) roles.delete('测试')
   if (roles.size > 1 && /分头|一起|同时|分别|联合|排查|核对|复验|定位|修复|协助|配合/.test(text)) return true
   return /前后端|前端.{0,15}后端|后端.{0,15}前端|多(?:人|方|位|个助手|工程|仓库)|跨(?:仓|工程|项目|团队)|协作|协同|分工|联调|委派|接力|一起(?:核对|处理|检查|排查|解决)|让.{0,8}(?:复验|验证|确认|检查)|持续(?:追踪|跟踪|关注|办理|处理|跟进)|(?:跟踪|追踪|跟进)到|新建事项|\b(?:cross[- ]repo|multi[- ]agent)\b/i.test(text)
 }
@@ -125,31 +98,69 @@ export interface ChannelIntent {
   mode: 'coordinate' | 'direct' | 'answer' | 'clarify'
   reason: string
   chooseMatter?: boolean
+  needsCapability?: boolean
+  homeSetup?: boolean
+  warning?: string
   id?: string
 }
 
 export function channelRole(profile: string, duty: string) {
   const inferred = /前端/.test(duty) !== /后端/.test(duty) ? (/前端/.test(duty) ? 'frontend' : 'backend') : ''
-  return ['frontend','backend'].includes(profile) ? profile : inferred || profile
+  return profile && profile !== 'custom' ? profile : inferred || profile
 }
 
-export function routeChannel(prompt: string, recipients: string[], roles: Record<string,string>, explicitMatter = false): ChannelIntent {
+export function routeChannel(prompt: string, recipients: string[], roles: Record<string,string>, explicitMatter = false, capability?: CapabilityQuery): ChannelIntent {
   const text = instructionText(prompt)
-  if (recipients.length === 1) return { mode: 'direct', id: recipients[0], reason: '点名直达' }
+  const task = channelWork(text)
+  if (recipients.length === 1) {
+    const id = recipients[0]!
+    const issue = capabilityIssue(text, roles[id] ?? 'custom', capability?.(id))
+    return { mode: 'direct', id, reason: '点名直达', ...(task.home && { homeSetup: true }), ...(issue && { needsCapability: true, warning: issue }) }
+  }
   if (explicitMatter || recipients.length > 1 || needsCoordination(text) || writeRestriction(prompt) ||
-      /另建事项|新建事项|新事项|另一个(?:问题|目标)|独立(?:目标|事项)/.test(text))
-    return { mode: 'coordinate', reason: explicitMatter ? '事项主持' : '协调分工' }
-  if (asksForExplanation(text)) return { mode: 'answer', reason: '问题解答' }
-  const work = /(?:只查|帮我查|请查|查一下|核对|排查|验证|复验|检查|定位|修复|编写|实现|改好|整理|分析|评估)/.test(text)
-  if (work && !/(?:不要|无需|禁止|不必|不用|别)(?:再)?(?:查|排查|核对|验证|修复|修改|检查|分析)/.test(text) && !/^(?:请问|请解释|解释|怎么|如何)|是什么意思|含义是什么/.test(text)) {
-    const specialists = Object.entries({ frontend: /前端/, backend: /后端/, spec: /规格|需求文档/, test: /测试用例|测试助手|QA/i,
-      review: /代码审查/, deploy: /部署助手/, maintain: /运维/ }).filter(([,pattern]) => pattern.test(text))
-    if (specialists.length > 1 || /跨(?:工程|项目|仓)|持续|跟进到底/.test(text)) return { mode: 'coordinate', reason: '跨专业或持续跟进' }
-    if (specialists.length === 1) {
-      const ids = Object.keys(roles).filter(id => roles[id] === specialists[0]![0])
-      return ids.length === 1 ? { mode: 'direct', id: ids[0], reason: '单专业直达' } :
-        { mode: 'clarify', reason: ids.length ? '有多位同专业成员，请点名选择一位。' : '缺少匹配的专业成员，请指定接手人。' }
+      /另建事项|新建事项|新事项|另一个(?:问题|目标)|独立(?:目标|事项)/.test(text)) {
+    if (task.home) return { mode: 'coordinate', reason: '多工程接入', homeSetup: true }
+    const intent: ChannelIntent = { mode: 'coordinate', reason: explicitMatter ? '事项主持' : '协调分工' }
+    if (task.prototype || task.browser) {
+      const required = [...(task.prototypeBySpec ? ['spec'] : []), ...(task.verify ? ['test'] : [])]
+      for (const role of required) {
+        const candidates = Object.keys(roles).filter(id => roles[id] === role)
+        const { ready, reason } = capableMembers(candidates, role, text, capability, true)
+        if (!ready.length && reason) return { ...intent, needsCapability: true, warning: reason }
+      }
     }
+    return intent
+  }
+  if (asksForExplanation(text) || task.explain) return { mode: 'answer', reason: '问题解答' }
+  const direct = (role: string, reason: string): ChannelIntent => {
+    const members = Object.keys(roles).filter(id => roles[id] === role)
+    const { ready, reason: issue } = capableMembers(members, role, text, capability)
+    if (ready.length === 1) {
+      const member = capability?.(ready[0]!)
+      if (member?.projectId && member.primaryProjectId && member.projectId !== member.primaryProjectId && requiresProjectWrite(text, role)) {
+        const issue = capabilityIssue(text, role, member, true)
+        return { mode: 'coordinate', reason: '跨工程修改，需核对范围', ...(issue && { warning: issue, needsCapability: true }) }
+      }
+      return { mode: 'direct', id: ready[0], reason }
+    }
+    if (ready.length > 1) return { mode: 'clarify', reason: '有多位符合条件的成员，请点名选择一位。' }
+    return issue ? { mode: 'clarify', reason: issue + '。请检查成员能力或点名其他成员。', needsCapability: true }
+      : { mode: 'clarify', reason: '缺少匹配的专业成员，请指定接手人。' }
+  }
+  if (task.diagnosis && !(task.frontend || task.backend)) return direct('test', '故障诊断')
+  if (task.testPlanning && !task.verify) return direct('test', '测试预案')
+  if (task.specBrief && !task.verify && !task.prototype) return direct('spec', '梳理规则')
+  if (task.prototypeReview && task.frontend && !task.backend) return direct('frontend', '前端原型复核')
+  if (task.verificationOnly || task.browser && task.verify && !(task.frontend || task.backend))
+    return direct('test', task.browser ? '浏览器验证' : '独立测试')
+  if (task.prototype && !task.frontend && !task.backend) return direct('spec', '原型交付')
+  if (task.browser && /打开|演示|预览/.test(text) && /原型/.test(text) && !task.frontend) return direct('spec', '原型演示')
+  const work = /(?:只查|帮我查|请查|查一下|核对|排查|验证|复验|检查|定位|修复|编写|实现|改好|整理|分析|评估|创建|构建|开发|生成|验收|预览|实测|梳理)/.test(text)
+  if (work && !/(?:不要|无需|禁止|不必|不用|别)(?:再)?(?:查|排查|核对|验证|修复|修改|检查|分析)/.test(text) && !/^(?:请问|请解释|解释|怎么|如何)|是什么意思|含义是什么/.test(text)) {
+    const specialists = Object.entries({ frontend: /前端|\bfrontend\b/i, backend: /后端|\bbackend\b/i, spec: /规格|需求|\bspec\b/i, test: /测试用例|测试助手|独立验收|跨仓验收|\bQA\b/i,
+      review: /代码审查/, deploy: /部署助手/, maintain: /运维/ }).filter(([role,pattern]) => (role !== 'test' || !task.omitTest) && pattern.test(text))
+    if (specialists.length > 1 || /跨(?:工程|项目|仓)|持续|跟进到底/.test(text)) return { mode: 'coordinate', reason: '跨专业或持续跟进' }
+    if (specialists.length === 1) return direct(specialists[0]![0], '单专业直达')
   }
   return { mode: 'answer', reason: explanation(text) ? '问题解答' : '默认答复' }
 }

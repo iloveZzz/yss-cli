@@ -358,7 +358,7 @@ export class ConversationMutationService {
     return this.ctx.bots.conversation(id)
   }
 
-  private hasQueue(id: string) {
+  hasQueue(id: string) {
     return this.ctx.directoryRepo.list(BOT_QUEUED_NOTE_KIND).some(note =>
       note.targetKind === 'conversation' && note.targetId === id &&
       ['queued', 'readyToSend', 'unconsumed_retained'].includes(String(note.status)))

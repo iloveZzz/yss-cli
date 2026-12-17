@@ -420,7 +420,11 @@ export async function createRoundGuiBroker(
   const originalConv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
   const guiInputs = (conv: ModelRow | null | undefined) => {
     const opts = ctx.directoryRepo.find('botAssistantOptions', assistantId)
-    return JSON.stringify([conv?.ownerId, conv?.guiControl, asObject(conv?.checkout).identity, opts?.guiControl, asObject(opts?.folders)[params.boundProjectId ?? '']])
+    const parent = params.delegation && params.matterId ? ctx.directoryRepo.find(BOT_CONVERSATION_KIND,params.delegation.rootConversationId) : conv
+    const channel = (params.channelId || params.matterId) && asArray(ctx.directoryRepo.find(BOT_CATALOG_KIND,'main')?.channels).find(c=>c.id===parent?.ownerId && !c.archived)
+    const settings = asObject(channel && channel.settings)
+    return JSON.stringify([parent?.archived, parent?.guiControl, settings.memberIds, settings.unassignedMemberIds, asObject(settings.memberProjects)[assistantId],
+      asObject(settings.memberPrototypeProjects)[assistantId], conv?.ownerId, conv?.guiControl, asObject(conv?.checkout).identity, opts?.guiControl, asObject(opts?.folders)[params.boundProjectId ?? '']])
   }
   const initialGui = guiInputs(originalConv)
   return ctx.guiControl.createRoundBroker({

@@ -8,10 +8,10 @@ import type { GuiMediaStore } from '../../../capability-tools/index.js'
 import { checkUrlAgainstOriginPolicy, getGovernedGuiGuide } from '../../domain/gui-control-policy.js'
 import type { CuaToolCallResult } from '../../infrastructure/cua-client.js'
 import { prototypeDigest } from '../../infrastructure/gui-prototype-preview.js'
-import { buildGuiToolDefinitions } from './gui-tool-pack.js'
+import { buildGuiToolDefinitions, prototypeRequest } from './gui-tool-pack.js'
 import type { GuiRoundBroker, GuiRoundBrokerParams } from './gui-types.js'
 
-export function verificationFileDigest(roots: string[], file: string) {
+export function verificationFileDigest(roots: readonly string[], file: string) {
   for (const root of roots) {
     const digest = prototypeDigest(root, file)
     if (digest) return digest
@@ -138,10 +138,14 @@ export function deferredBrowser(p: GuiRoundBrokerParams, media: GuiMediaStore,
   }
   async function prepare(args: Args, call?: string, retrying = false): Promise<CuaToolCallResult> {
     if (!valid()) return revoked
-    const file = String(args.prototype_file ?? '').trim()
-    if (file && (args.url || !policy.allowProjectPrototypePreview || !p.hasBoundValidProject ||
-      !p.effectiveWorkspaceRoots.some(root => prototypeDigest(root, file))))
-      return failure('POLICY_DENIED', '仅可预览当前授权目录内的静态原型，不能同时指定网址。')
+    const request = prototypeRequest(p, args)
+    if (request.error) return failure('POLICY_DENIED', request.error)
+    const file = request.file
+    if (file) {
+      if (!verificationFileDigest(p.effectiveWorkspaceRoots,file))
+        return failure('POLICY_DENIED', '原型文件不存在、格式无效或超出授权目录。请在当前工程的可读目录核对静态 HTML 文件。')
+      args = { ...args, prototype_file: file }
+    }
     if (args.url && (typeof args.url !== 'string' ||
         checkUrlAgainstOriginPolicy(args.url, policy.blockedSites).decision !== 'allow'))
       return failure('POLICY_DENIED', '网址未通过访问策略。')

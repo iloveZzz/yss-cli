@@ -1,5 +1,7 @@
 import type { BotPermission } from '../../../protocol/contracts/bot-access.js'
+import { assertAssignedCoordinator } from './channel-member-skills.js'
 import { channelTemplateSummary } from './channel-template.js'
+import { cliDefaultSkills, type CliBundleCatalogSnapshot } from './bundle-profiles-port.js'
 import { initialSource } from './skill-composition.js'
 import type { BotAvatarChoice } from '../../../protocol/bot-avatar.js'
 import { WorkbenchError } from '../../../protocol.js'
@@ -83,10 +85,12 @@ export interface ScenarioPlanInput {
   readonly activeAssistants: readonly ExistingAssistantRef[]
   readonly activeChannels: readonly ExistingChannelRef[]
   readonly folders: readonly ExistingFolderRef[]
+  readonly bundleCatalog: CliBundleCatalogSnapshot | null
   readonly skillCandidates: readonly AvailableSkillCandidate[]
   readonly starterCaseId?: string
   readonly coordinatorRole?: string
   readonly defaultRole?: string
+  readonly unassignedRoles?: readonly string[]
   readonly memberProjects?: Readonly<Record<string, string>>
   readonly channelHosts?: readonly string[]
   readonly memberRuntimes?: Readonly<Record<string, ScenarioRuntimeSelection>>
@@ -118,7 +122,7 @@ export function resolveDeduplicatedName(desiredName: string, existingNames: read
 }
 
 export function pickSkillIdsForPreset(
-  recommendedSkills: readonly string[],
+  defaultSkills: readonly string[],
   cliProfile: BotProfile,
   candidates: readonly AvailableSkillCandidate[],
   boundProjectId?: string | null,
@@ -130,7 +134,7 @@ export function pickSkillIdsForPreset(
   const resolvedDetails: Array<{ requested: string; skillId: string | null; source: string | null }> = []
   const seenIds = new Set<string>()
 
-  for (const requested of recommendedSkills) {
+  for (const requested of defaultSkills) {
     const chosen = initialSource(requested,boundProjectId,cliProfile,candidates)
     if (!chosen) {
       resolvedDetails.push({ requested, skillId: null, source: null })
@@ -274,7 +278,18 @@ function serializeCases(examples: readonly SetupScenarioExample[]): {
   }
 }
 
+export function validateUnassignedRoles(templateId: string, input: Pick<ScenarioPlanInput, 'unassignedRoles' | 'memberProjects' | 'memberPermissions' | 'coordinatorRole'>) {
+  const roles = input.unassignedRoles ?? []
+  if (new Set(roles).size !== roles.length || roles.some(role => templateId !== 'channel-rnd-delivery' ||
+      !['backend-engineer', 'frontend-engineer'].includes(role) || input.memberProjects?.[role]))
+    throw new WorkbenchError('INVALID_INPUT', '仅研发协作频道的前后端岗位可以未分配，不能重复或同时指定工程。')
+  assertAssignedCoordinator(roles.includes(input.coordinatorRole ?? coordinatorScenarioId))
+  if (roles.some(role => (input.memberPermissions?.[role] ?? 'readOnly') !== 'readOnly'))
+    throw new WorkbenchError('FORBIDDEN', '未分配工程的岗位仅允许只读。', 403)
+}
+
 export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioProposalPlan {
+  validateUnassignedRoles(input.preset.id, input)
   const { preset, customName, projectId, runtime, activeAssistants, activeChannels, folders, skillCandidates } = input
   const cleanRuntime = runtime?.host ? { host: runtime.host, model: runtime.model ?? null, thinkingLevel: runtime.thinkingLevel } : undefined
   const trimmedCustom = customName?.trim()
@@ -285,7 +300,7 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
 
   if (preset.kind === 'assistant') {
     const primaryName = trimmedCustom || resolveDeduplicatedName(preset.name, activeAssistants.map(a => a.name))
-    const picked = pickSkillIdsForPreset(preset.recommendedSkills, preset.cliProfile, skillCandidates, projectId)
+    const picked = pickSkillIdsForPreset(cliDefaultSkills(preset.cliProfile, input.bundleCatalog), preset.cliProfile, skillCandidates, projectId)
     const { suggestedPrompts, suggestedCases } = serializeCases(preset.examples)
     const createOp: Record<string, unknown> = {
       scenarioId: preset.id,
@@ -306,7 +321,7 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     }
     return {
       title: `创建${primaryName}`,
-      summary: `基于 CLI Profile「${preset.cliProfile}」新建只读助手「${primaryName}」，启用 ${picked.resolvedIds.length} 项推荐技能并附带 ${suggestedCases.length} 个起步案例。`,
+      summary: `基于 CLI Profile「${preset.cliProfile}」新建只读助手「${primaryName}」，启用 ${picked.resolvedIds.length} 项 CLI 默认技能并附带 ${suggestedCases.length} 个起步案例。`,
       operations: [createOp],
       primaryKind: 'assistant',
       primaryName,
@@ -360,17 +375,17 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     const createName = member.createName ?? member.selectedAssistantName
     const memberPreset = findSetupScenarioPreset(member.roleScenarioId)
     const memberProfile = memberPreset?.cliProfile ?? member.cliProfile
-    const editable = channelSeatCanEdit(preset.id, member.roleScenarioId, memberProfile, projectId)
+    const skillProjectId = input.unassignedRoles?.includes(member.roleScenarioId)
+      ? null : input.memberProjects?.[member.roleScenarioId] ?? projectId ?? null
+    const editable = channelSeatCanEdit(preset.id, member.roleScenarioId, memberProfile, skillProjectId)
     const permission = input.memberPermissions?.[member.roleScenarioId] ?? (editable ? 'fullAccess' : 'readOnly')
     if (!editable && permission !== 'readOnly') {
       throw new WorkbenchError('FORBIDDEN', member.roleName + '仅允许只读。', 403)
     }
     const seatRuntime = input.memberRuntimes?.[member.roleScenarioId] ?? cleanRuntime
     if (seatRuntime?.host && !input.channelHosts?.includes(seatRuntime.host)) throw new WorkbenchError('INVALID_INPUT', member.roleName + '：请选择支持频道协作的运行时。')
-    const memberTarget = input.memberProjects?.[member.roleScenarioId] ?? projectId
-    const skillProjectId = memberTarget ?? null
     const picked = pickSkillIdsForPreset(
-      memberPreset?.recommendedSkills ?? [],
+      cliDefaultSkills(memberProfile, input.bundleCatalog),
       memberProfile,
       skillCandidates,
       skillProjectId,
@@ -418,6 +433,7 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     ...(projectId ? { mainProjectId: projectId } : {}),
     memberProjectDefault: 'channel',
     memberProjects,
+    ...(input.unassignedRoles?.length ? { unassignedMemberRefs: input.unassignedRoles.map(ref) } : {}),
     name: primaryName,
     title: preset.title,
     purpose: preset.purpose ?? preset.description,

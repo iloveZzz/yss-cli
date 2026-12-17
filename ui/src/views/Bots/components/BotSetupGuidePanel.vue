@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { useCreationProjects, type CreationProjects } from '../hooks/useCreationProjects'
 import CreationProjectStatus from './CreationProjectStatus.vue'
+import ProjectPreparationDialog from './ProjectPreparationDialog.vue'
+import { recommendation, rndScenario, roleLabel } from './preparation-project'
+import type { ProjectReadiness } from '@yss/protocol/contracts/bot-project-readiness'
 import { computed, nextTick, onMounted, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
@@ -29,6 +32,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group'
@@ -48,6 +52,7 @@ import { classifyPiNotReady } from '@/services/workbench-pi'
 import { agentHostLabels, isControlledBotHost, isExecutableAgentHost, isWorkspaceAgent } from '@/services/workbench-platform'
 import { PiInstallWizardDialog } from '@/features/pi-runtime'
 import {
+  getProjectPreparation,
   getSetupGuide,
   getSetupScenarios,
   instantiateSetupScenario,
@@ -59,6 +64,8 @@ import {
   type AppliedSetupEntity,
   type BotSetupGuideView,
   type BotRuntime,
+  type ProjectPreparation,
+  type PreparationConfig,
   type SetupScenarioCatalogItem,
   type SetupScenarioCatalogView,
   type SetupScenarioCategory,
@@ -102,6 +109,8 @@ const activeProfileFilter = ref<BotProfile | 'all'>('all')
 const selectedScenarioId = ref<string>('spec-analyst')
 const selectedProjectId = ref<string>('')
 const customNameInput = ref('')
+const prototypePreview = ref(false)
+watch(selectedProjectId, () => { prototypePreview.value = false }, { flush: 'sync' })
 const scrollArea = useTemplateRef('scrollArea')
 const channelId = ref('')
 const channelTemplates = computed(() => activeCatalog.value?.scenarios.filter(item => item.kind === 'channel') ?? [])
@@ -265,17 +274,10 @@ function buildFallbackScenarioCatalog(): SetupScenarioCatalogView {
     activeAssistants: [],
     scenarios: SETUP_SCENARIO_PRESETS.map(preset => ({
       ...preset,
+      recommendedSkills: [],
       suggestedName: preset.name,
       nameConflict: false,
-      skills: preset.recommendedSkills.map(name => ({
-        name,
-        resolvedId: null,
-        source: null,
-        available: false,
-        description: '',
-        manualOnly: false,
-        hasExample: false,
-      })),
+      skills: [],
       profileTotalSkills: 0,
       reusePlan: preset.kind === 'channel'
         ? {
@@ -356,9 +358,84 @@ const selectedScenario = computed<SetupScenarioCatalogItem | null>(() => {
   return visible[0] ?? null
 })
 
+const preparationScenario = computed(() => channel.value ?? selectedScenario.value)
+const preparationDialog = shallowRef<{ selected?: ProjectReadiness; config: PreparationConfig; proposalId?: string }>()
+const savedProposal = shallowRef<ProjectPreparation>()
+const proposalRefresh = shallowRef(0)
+const prepared = shallowRef<ProjectPreparation>()
+const uncommittedRoles = computed(() => prepared.value?.entries
+  .filter(entry => entry.uncommitted).map(entry => roleLabel[entry.role]).join('、'))
+const canPrepare = computed(() => !!view.value && !dshWorkbenchView.value && !isFallbackCatalog.value &&
+  !busy.value && !isRunning.value && !isStalled.value && !instantiatingId.value && !pending.value &&
+  (channel.value ? channel.value.id === rndScenario : !!selectedScenario.value && selectedScenario.value.cliProfile !== 'custom'))
+watch([() => view.value?.session.id, () => preparationScenario.value?.id], () => {
+  preparationDialog.value = undefined
+  prepared.value = undefined
+}, { flush: 'sync' })
+
+watch([() => view.value?.session.id, () => preparationScenario.value?.id, catalogExpanded, proposalRefresh],
+  ([setupSessionId, scenarioId, expanded], _, cleanup) => {
+    savedProposal.value = undefined
+    if (!setupSessionId || !scenarioId || !expanded || !canPrepare.value) return
+    const controller = new AbortController()
+    cleanup(() => controller.abort())
+    void getProjectPreparation({ setupSessionId, scenarioId }, controller.signal).then(result => {
+      if (!controller.signal.aborted && result?.proposal) savedProposal.value = result
+    }).catch(() => { /* Opening the dialog retries the read with visible error handling. */ })
+  }, { immediate: true })
+function openPreparation(selected?: ProjectReadiness, channelDraft?: PreparationConfig) {
+  preparationDialog.value = {
+    selected,
+    config: { ...(channelDraft ?? { customName: customNameInput.value.trim() || undefined }), runtime: newAssistantRuntime.value },
+  }
+}
+function closePreparation() {
+  preparationDialog.value = undefined
+  proposalRefresh.value++
+}
+function proposalSaved(result: ProjectPreparation) {
+  closePreparation()
+  savedProposal.value = result
+}
+function prepareAction(row: ProjectReadiness) {
+  const scenario = selectedScenario.value
+  if (!scenario || !row.actions?.length || !canPrepare.value) return ''
+  if (row.actions.includes('attach')) return '按需接入 YSS 资源'
+  if (scenario.id === 'spec-reviewer') return ''
+  if (row.actions.includes('new') || row.actions.includes('generate')) {
+    const label = recommendation(scenario)
+    return label ? '推荐在此创建 ' + label : '准备工程资源'
+  }
+  return ''
+}
+function usePreparedProjects(result: ProjectPreparation) {
+  const scenario = preparationScenario.value
+  if (result.status !== 'completed' || result.input.scenarioId !== scenario?.id ||
+      result.input.setupSessionId !== view.value?.session.id) return
+  const mainId = result.entries.find(row => row.role === scenario.cliProfile)?.projectId
+  if (!mainId || result.entries.some(row => !row.projectId)) {
+    error.value = '准备结果缺少工程登记信息，请重新核对。'
+    preparationDialog.value = undefined
+    return
+  }
+  preparationDialog.value = undefined
+  selectedProjectId.value = mainId
+  prepared.value = result
+  prototypePreview.value = false
+  error.value = ''
+  lastCreatedEntity.value = null
+  if (!channel.value) {
+    if (result.proposal) customNameInput.value = result.proposal.customName ?? ''
+    assistantProjects.recheck()
+  }
+  void loadScenarios(mainId)
+  emit('catalogChanged')
+}
 const assistantProjects = useCreationProjects(() => channel.value ? [] : [
   { id: selectedProjectId.value, label: '助手绑定工程' },
-], () => JSON.stringify([selectedScenario.value?.id, customNameInput.value, newAssistantRuntime.value]))
+], () => JSON.stringify([selectedScenario.value?.id, customNameInput.value, newAssistantRuntime.value]), {
+  confirmGit: true, profile: () => selectedScenario.value?.cliProfile,
+})
 const disableAssistantCreate = computed(() => cannotInstantiate.value || assistantProjects.blocked ||
   (!!selectedProjectId.value && (scenariosLoading.value || !!scenariosError.value)))
 
@@ -376,7 +453,8 @@ const skillCounts = computed(() => {
 watch(
   () => selectedScenario.value?.id,
   (nextId, prevId) => {
-    if (nextId && nextId !== prevId) {
+    if (nextId !== prevId) {
+      prototypePreview.value = false
       customNameInput.value = ''
     }
   },
@@ -391,7 +469,7 @@ const projectSelectOptions = computed<SingleSelectOption[]>(() => [
   { value: '', label: '暂不绑定工程（CLI 随包）' },
   ...(activeCatalog.value?.projects ?? []).map(p => ({
     value: p.id,
-    label: `工程：${p.name}`,
+    label: `工程：${p.name}`, description: p.rootPath,
   })),
 ])
 
@@ -458,6 +536,7 @@ function resetScenarioFilters() {
 }
 
 function handleProjectFilterChange(value: string) {
+  if (selectedProjectId.value !== value) prepared.value = undefined
   selectedProjectId.value = value
   void loadScenarios(selectedProjectId.value)
 }
@@ -654,9 +733,11 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
       ...(config ?? (customNameInput.value.trim() ? { customName: customNameInput.value.trim() } : {})),
       mode,
       ...(selectedProjectId.value ? { projectId: selectedProjectId.value } : {}),
+      preparationId: prepared.value?.id,
       runtime,
       reuseExistingMembers: config?.reuseExistingMembers ?? false,
-      skillPreviewDigest: scenario.skillPreviewDigest,
+      skillPreviewDigest: config?.skillPreviewDigest ?? scenario.skillPreviewDigest,
+      prototypePreview: (config?.prototypePreview ?? prototypePreview.value) || undefined,
     }
     const bytes = new TextEncoder().encode(JSON.stringify([scenario.id, payload]))
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).join('-')
@@ -668,6 +749,9 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
     localStorage.setItem(storageKey(sessionId), JSON.stringify({ id: key, digest }))
     const res = await instantiateSetupScenario(scenario.id, { ...payload, mode, projectConfirmations, setupSessionId: sessionId, idempotencyKey: key })
     clearAttempt(sessionId, key)
+    if (prepared.value?.id === savedProposal.value?.id) savedProposal.value = undefined
+    prepared.value = undefined
+    prototypePreview.value = false
     customNameInput.value = ''
     if (mode === 'apply_now' && res.primaryEntity?.conversationId) {
       // Opening the result refreshes the catalog. Do not wait for another template/model discovery.
@@ -850,7 +934,7 @@ function sourceLabel(source: string | null): string {
                 YSS 场景模板库
               </h3>
               <HelpTip
-                text="内置覆盖 yss-cli 全 7 类工程 Profile（含 maintain 运维及多角色协作频道）。未绑定工程时自动提供 CLI Bundle 只读技能与典型案例。"
+                text="内置覆盖 yss-cli 全 7 类工程 Profile（含 maintain 运维及多角色协作频道）。默认挂载所选角色的全部 CLI 默认技能。未绑定工程的频道只用本次材料，绑定后才加载技能。"
                 label="查看场景模板库说明"
               />
               <span v-if="guideReady" role="status" class="inline-flex items-center gap-1 text-[11px] text-muted-foreground [overflow-wrap:anywhere]"
@@ -864,7 +948,7 @@ function sourceLabel(source: string | null): string {
                 class="h-5 gap-1 px-1.5 text-[11px] font-normal"
               >
                 <ShieldCheck :size="11" class="text-primary" aria-hidden="true" />
-                <span>{{ totalBundleSkillsCount }} 项随包技能</span>
+                <span>{{ totalBundleSkillsCount }} 项随包条目（各角色合计）</span>
               </Badge>
               <Badge
                 v-else-if="isFallbackCatalog"
@@ -878,18 +962,19 @@ function sourceLabel(source: string | null): string {
                 variant="outline"
                 class="h-5 px-1.5 text-[11px] font-normal text-amber-700 dark:text-amber-300"
               >
-                CLI 离线回退
+                CLI 默认清单未就绪
               </Badge>
             </div>
 
-            <div class="flex flex-wrap items-center gap-1.5">
-              <div v-if="!channel && activeCatalog?.projects.length" class="flex items-center gap-1">
+            <div class="setup-project-actions">
+              <div v-if="!channel && activeCatalog?.projects.length" class="project-selector">
+                <span>关联工程</span>
                 <SingleSelect
                   :model-value="selectedProjectId"
                   :options="projectSelectOptions"
-                  size="mini"
-                  aria-label="可选关联工程"
-                  class="min-w-[168px] max-w-[240px]"
+                  size="sm"
+                  aria-label="可选关联工程" :disabled="!!instantiatingId"
+                  class="min-w-0 w-[196px] max-w-full"
                   @update:model-value="handleProjectFilterChange"
                 />
                 <HelpTip
@@ -897,6 +982,8 @@ function sourceLabel(source: string | null): string {
                   label="查看关联工程说明"
                 />
               </div>
+              <Button v-if="!channel && canPrepare" type="button" size="sm" variant="outline" class="new-project"
+                @click="openPreparation()"><PlusCircle />新建工程</Button>
               <Button
                 v-if="hasConversationContent"
                 type="button"
@@ -916,7 +1003,7 @@ function sourceLabel(source: string | null): string {
           >
             <span class="inline-flex items-center gap-1.5 text-foreground">
               <AlertCircle :size="13" class="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-              <span>当前连接的工作台服务暂未提供场景库接口，已进入只读预览模式</span>
+              <span>{{ isFallbackCatalog ? '当前连接的工作台服务暂未提供场景库接口，已进入只读预览模式' : '工程或技能预览刷新失败，请重试后再创建。' }}</span>
               <HelpTip
                 :text="`${scenariosError}。请重启工作台服务后再试。当前仍可浏览全部 ${fallbackScenarioCatalog.scenarios.length} 套预设与起步案例，并点击「填入定制」通过对话搭建。`"
                 label="查看接口说明"
@@ -925,11 +1012,57 @@ function sourceLabel(source: string | null): string {
             <Button type="button" size="xs" variant="outline" @click="loadScenarios()">重试</Button>
           </div>
 
-          <CreationProjectStatus v-if="!channel" class="assistant-project-status" :check="assistantProjects" :busy="!!instantiatingId" />
+          <div v-if="activeCatalog && !activeCatalog.cliBundleReady && !isFallbackCatalog" role="alert" class="flex items-center gap-2 px-3 text-xs">
+            <span v-if="!activeCatalog.bundleDigest">本机 YSS CLI 没有返回技能目录，请检查安装和版本后重试。</span>
+            <span v-else>CLI 缺少以下角色的默认技能清单，请更新后重试。{{ activeCatalog.cliProfiles.filter(p => !p.initialSkills).map(p => p.label).join('、') }}</span>
+            <Button type="button" size="xs" variant="outline" :disabled="scenariosLoading" @click="loadScenarios()">重试</Button>
+          </div>
+          <ProjectPreparationDialog v-if="preparationDialog && view && preparationScenario && activeCatalog"
+            :session-id="view.session.id" :scenario="preparationScenario" :projects="activeCatalog.projects"
+            :selected="preparationDialog.selected" :disabled="!canPrepare"
+            :config="preparationDialog.config" :proposal-id="preparationDialog.proposalId"
+            @close="closePreparation" @proposed="proposalSaved" @prepared="usePreparedProjects" />
+          <div v-if="savedProposal?.proposal && savedProposal.id !== prepared?.id"
+            class="project-notice">
+            <div class="grid min-w-0 gap-1 [overflow-wrap:anywhere]">
+              <strong>工程与创建提案 · {{ savedProposal.input.name }}</strong>
+              <span>{{ savedProposal.proposal.customName || preparationScenario?.suggestedName }}
+                · {{ savedProposal.entries.length }} 个工程
+                <template v-if="savedProposal.proposal.runtime"> · {{ botRuntimeLabel(savedProposal.proposal.runtime) }}</template>
+              </span>
+              <span class="text-muted-foreground">{{ savedProposal.status === 'preview' ? '待确认，尚未写入工程目录。' : '已保存准备进度。' }}创建前需重新核对技能与权限。</span>
+            </div>
+            <Button type="button" size="sm" variant="outline" :disabled="!canPrepare"
+              @click="preparationDialog = { config: savedProposal.proposal, proposalId: savedProposal.id }">
+              {{ savedProposal.status === 'preview' ? '查看并应用' : '继续准备' }}
+            </Button>
+          </div>
+          <div v-if="prepared" class="project-notice" role="status">
+            <div class="prepared-summary">
+              <strong><CheckCircle2 :size="15" class="shrink-0 text-emerald-600" />{{ prepared.input.name }} 已准备</strong>
+              <span>{{ scenariosLoading ? '正在刷新工程与技能…' : '请核对工程、技能和权限后再创建。' }}</span>
+              <span v-if="prepared.proposal?.runtime && botRuntimeLabel(prepared.proposal.runtime) !== guideRuntimeLabel">
+                提案运行工具为 {{ botRuntimeLabel(prepared.proposal.runtime) }}，当前使用顶部设置。
+              </span>
+              <template v-for="entry in prepared.entries" :key="entry.role">
+                <span v-if="entry.commitSha" :title="entry.commitSha">{{ roleLabel[entry.role] }} 本地提交 <code>{{ entry.commitSha.slice(0, 10) }}</code></span>
+              </template>
+              <span v-if="uncommittedRoles" class="pending-files">
+                {{ uncommittedRoles }} 生成文件尚未提交，隔离任务暂时无法使用这些文件。
+              </span>
+            </div>
+          </div>
+          <CreationProjectStatus v-if="!channel" class="assistant-project-status" :check="assistantProjects" :busy="!!instantiatingId">
+            <template #action="{ row }">
+              <Button v-if="prepareAction(row)" type="button" size="sm" variant="outline" class="new-project"
+                @click="openPreparation(row)"><FolderCheck />{{ prepareAction(row) }}</Button>
+            </template>
+          </CreationProjectStatus>
           <!-- Split Master-Detail Body: Left = Template Catalog, Right = Selected Template Info -->
           <BotChannelSetup
             v-if="channel && activeCatalog" :key="channel.id"
             :default-runtime="newAssistantRuntime" :scenario="channel" :templates="channelTemplates" :catalog="activeCatalog"
+            :preparation="prepared" :can-prepare="canPrepare" @prepare="openPreparation(undefined, $event)" @reassign="prepared = undefined"
             :project-id="selectedProjectId" :disabled="cannotInstantiate || scenariosLoading || !!scenariosError"
             :busy="busy || isRunning || !!instantiatingId" :error="error"
             @back="returnToGrid()" @coordinator="returnToGrid(true)" @select="configureChannel"
@@ -1058,7 +1191,7 @@ function sourceLabel(source: string | null): string {
                       <span
                         v-else-if="item.kind === 'assistant'"
                         class="inline-flex items-center gap-1"
-                        :title="`推荐技能 ${item.skills.filter(s => s.available).length}/${item.skills.length}`"
+                        :title="`CLI 默认技能 ${item.skills.filter(s => s.available).length}/${item.skills.length}`"
                       >
                         <Wrench :size="11" aria-hidden="true" />
                         <span>{{ item.skills.filter(s => s.available).length }}/{{ item.skills.length }}</span>
@@ -1088,7 +1221,7 @@ function sourceLabel(source: string | null): string {
                       :variant="selectedScenario?.id === item.id ? 'outline' : 'secondary'"
                       :class="{ 'setup-card-action': item.kind === 'assistant' && instantiatingId !== item.id }"
                       :aria-label="(item.kind === 'channel' ? '配置频道 ' : assistantProjects.label('一键创建') + ' ') + item.name"
-                      :disabled="item.kind === 'channel' ? !!instantiatingId : disableAssistantCreate"
+                      :disabled="item.kind === 'channel' ? !!instantiatingId : disableAssistantCreate || !item.skillPreviewDigest"
                       :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
                       @click.stop="selectTemplate(item, true)"
                     >
@@ -1194,8 +1327,14 @@ function sourceLabel(source: string | null): string {
                         />
                       </div>
                     </details>
-                    <span v-else class="text-xs text-muted-foreground">无初始技能</span>
+                    <span v-else class="text-xs text-muted-foreground">{{ selectedScenario.cliProfile === 'custom' ? '空组合' : '未取得 CLI 默认技能清单' }}</span>
                   </div>
+
+                  <label v-if="selectedProjectId && ['spec', 'frontend', 'test'].includes(selectedScenario.cliProfile)"
+                    class="flex cursor-pointer items-center gap-2 text-xs">
+                    <Checkbox v-model="prototypePreview" :disabled="!!instantiatingId" />
+                    允许预览绑定工程内的本地静态原型（仅直接创建时生效）
+                  </label>
 
                   <!-- Mini Inline Rename Input -->
                   <div class="setup-detail-section">
@@ -1269,7 +1408,7 @@ function sourceLabel(source: string | null): string {
                   <Button
                     type="button"
                     size="xs"
-                    :disabled="disableAssistantCreate"
+                    :disabled="disableAssistantCreate || !selectedScenario.skillPreviewDigest"
                     :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
                     @click="handleInstantiate('apply_now')"
                   >
@@ -1280,7 +1419,7 @@ function sourceLabel(source: string | null): string {
                     type="button"
                     size="xs"
                     variant="outline"
-                    :disabled="cannotInstantiate"
+                    :disabled="cannotInstantiate || !selectedScenario.skillPreviewDigest || prototypePreview || scenariosLoading || !!scenariosError"
                     :title="isFallbackCatalog ? '请先重启工作台服务以启用提案卡生成' : undefined"
                     @click="handleInstantiate('create_proposal')"
                   >
@@ -1496,6 +1635,31 @@ function sourceLabel(source: string | null): string {
   padding: 10px 14px;
   border-bottom: 1px solid var(--setup-border);
   background: var(--setup-surface-card);
+}
+
+.setup-project-actions, .project-selector, .project-notice, .prepared-summary, .prepared-summary strong {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; min-width: 0;
+  font-size: 12px; line-height: 1.5;
+}
+.setup-scenario-header > :first-child { flex: 1 1 360px; }
+.project-selector { gap: 6px; flex-wrap: nowrap; }
+.project-selector > span { flex: none; font-weight: 500; }
+.new-project { color: var(--setup-accent); }
+.project-notice, .assistant-project-status {
+  border: none;
+  border-bottom: 1px solid var(--setup-border);
+  background: var(--setup-surface-canvas);
+  padding: 9px 14px;
+  border-radius: 0;
+}
+.project-notice { justify-content: space-between; overflow-wrap: anywhere; }
+.prepared-summary { color: var(--setup-ink-muted); }
+.prepared-summary strong { color: var(--setup-ink); gap: 6px; }
+.pending-files { flex-basis: 100%; color: #88500c; }
+@container (max-width: 450px) {
+  .setup-project-actions { width: 100%; }
+  .project-selector { flex: 1; }
+  .project-selector > span { display: none; }
 }
 
 .setup-scenario-split {

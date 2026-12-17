@@ -194,6 +194,7 @@ export async function executeRound(
         verifyRecipient: toolBridge.verifyRecipient,
         signal: controller.signal,
         onConfiguration: (cfg) => {
+          toolBridge?.subagents?.bind(cfg)
           if (params.matterId) {
             toolBridge?.verifyRecipient?.()
             if (params.model && (cfg.provider !== params.model.provider || cfg.model !== params.model.id))
@@ -283,7 +284,7 @@ export async function executeRound(
           })
           ctx.onChanged?.()
         },
-      })
+      }).finally(() => toolBridge?.subagents?.finish())
       const nextSessionFile = isolated ? undefined : res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
       const liveSession = ctx.contextSync?.getSession(convId)
       const usageSnapshot = computeContextUsageSnapshot({
@@ -333,7 +334,11 @@ export async function executeRound(
       }
       if (!isolated && !liveSession?.invalidatedNeedsFresh)
         ctx.directoryRepo.save(BOT_SESSION_KIND, convId, nextSession as unknown as ModelRow)
+      const children = toolBridge.subagents?.summary()
+      const parentTokens = 'turnTokens' in res ? res.turnTokens : res.tokensUsed
       resultPayload = {
+        ...(children && { subagents: children, tokensUsed: parentTokens != null && children.tokens !== null
+          ? parentTokens + children.tokens : null }),
         sessionId: isolated ? undefined : res.sessionId,
         ...(!isolated && nextSessionFile ? { sessionFile: nextSessionFile } : {}),
         stopReason: res.stopReason,

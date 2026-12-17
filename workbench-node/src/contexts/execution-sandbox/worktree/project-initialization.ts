@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process'
 import { accessSync, constants, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { createHash } from 'node:crypto'
+import { closeSync, mkdtempSync, openSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { inside, isProtectedFileName } from '../../../kernel/paths.js'
@@ -21,7 +23,7 @@ function key(path: string, kind: 'git' | 'dir') {
 // Respect Git's user/system policy locations without inheriting repository, index or identity overrides.
 const configLocations = ['XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'] as const
 
-function gitAt(root: string, pinned = false) {
+function gitAt(root: string, pinned = false, temporaryIndex?: string) {
   const locations = Object.fromEntries(configLocations.flatMap(name => {
     const path = process.env[name]
     return path && isAbsolute(path) ? [[name, path]] : []
@@ -32,7 +34,7 @@ function gitAt(root: string, pinned = false) {
     try {
       const command = run('/usr/bin/git', [...flags, ...args], {
         cwd: root, timeout: 10000, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8',
-        env: { ...locations, HOME: homedir(), PATH: '/usr/bin:/bin', LANG: 'C', GIT_TERMINAL_PROMPT: '0',
+        env: { ...locations, ...(temporaryIndex ? {GIT_INDEX_FILE: temporaryIndex} : {}), HOME: homedir(), PATH: '/usr/bin:/bin', LANG: 'C', GIT_TERMINAL_PROMPT: '0',
           GIT_OPTIONAL_LOCKS: '0', GIT_ALLOW_PROTOCOL: '', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' },
       })
       command.child.stdin?.end(input)
@@ -63,7 +65,7 @@ function nearestMarker(root: string) {
   }
 }
 
-function checkGitFiles(dir: string, branch: string) {
+function checkGitFiles(dir: string, branch: string, ownLock = false) {
   const head = join(dir, 'HEAD')
   const info = stat(head)
   if (!info?.isFile() || info.size > 8192 || readFileSync(head, 'utf8').trim() !== 'ref: ' + branch) return false
@@ -80,7 +82,7 @@ function checkGitFiles(dir: string, branch: string) {
     if (stat(file)?.isSymbolicLink()) return false
   }
   if (['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer',
-    'BISECT_LOG', 'index.lock', 'HEAD.lock', 'objects/info/alternates', 'commondir', 'worktrees', 'shallow'].some(n => stat(join(dir, n)))) return false
+    'BISECT_LOG', ...(ownLock ? [] : ['index.lock']), 'HEAD.lock', 'objects/info/alternates', 'commondir', 'worktrees', 'shallow'].some(n => stat(join(dir, n)))) return false
   return !readdirSync(join(dir, 'objects'), { withFileTypes: true }).some(entry => entry.isSymbolicLink())
 }
 
@@ -101,11 +103,16 @@ export function projectIdentityMatches(root: string, probe: Probe) {
     (!probe.worktreePath || key(probe.worktreePath, 'git') === probe.worktreeKey)
 }
 
-export function inspectProjectGit(root: string) {
-  return probeProject(root)
+export async function inspectProjectGit(root: string, pinRemotes = false, generated?: () => boolean) {
+  const probe = await probeProject(root, undefined, generated)
+  if (!pinRemotes || probe.status !== 'ready') return probe
+  const git = gitAt(root)
+  const remotes = await git(['remote', '-v'])
+  const config = await git(['config', '--null', '--list'])
+  return {...probe, digest: sha256(JSON.stringify([probe.digest, remotes, config]))}
 }
 
-async function probeProject(root: string, pendingCommit?: string): Promise<Probe> {
+async function probeProject(root: string, pendingCommit?: string, generated?: () => boolean): Promise<Probe> {
   const directoryKey = key(root, 'dir')
   const git = gitAt(root)
   const top = await git(['rev-parse', '--show-toplevel'])
@@ -153,7 +160,7 @@ async function probeProject(root: string, pendingCommit?: string): Promise<Probe
   }
   if (root === homedir() || root === dirname(root) || root.split(sep).some(isProtectedFileName) ||
       isPathInsideSensitiveHomeDir(root, homedir())) return manual('受保护目录不能自动初始化。')
-  if (!empty(root, top === root)) return manual('目录已有文件，请先在本地完成工程接入和首次提交。')
+  if (!(generated ? generated() : empty(root, top === root))) return manual('目录已有文件，请先在本地完成工程接入和首次提交。')
   accessSync(root, constants.W_OK | constants.X_OK)
   if (top === root) accessSync(join(root, '.git'), constants.W_OK | constants.X_OK)
   // Host credential helpers and HTTP options are unrelated to local commits. Never pass them to Git.
@@ -192,22 +199,36 @@ interface InitializationAccess {
 }
 
 export async function initializeProjectGit(root: string, expected: Probe, { claim, guard, authorize }: InitializationAccess) {
+  return initialize(root, expected, { claim, guard, authorize })
+}
+
+// Only a *completed* local generation job may authorize the non-empty case.
+// Do not stage generated files. The initial tree must still be empty.
+export async function initializeGeneratedGit(root: string, access: InitializationAccess, generated: () => boolean, repositoryKey?: string) {
+  const expected = await probeProject(root, undefined, generated)
+  if (expected.parentRoot || !expected.canInitialize) throw new WorkbenchError('PROJECT_GIT', expected.reason, 409)
+  if (expected.repositoryKey !== repositoryKey) throw new WorkbenchError('PROJECT_CHANGED', 'Git 目录已变化，请重新检查。', 409)
+  return initialize(root, expected, access, generated)
+}
+
+async function initialize(root: string, expected: Probe, { claim, guard, authorize }: InitializationAccess,
+  generated?: () => boolean) {
   const changed = () => new WorkbenchError('PROJECT_CHANGED', '工程状态已变化，请重新检查。', 409)
   const git = gitAt(root, true)
   const dir = join(root, '.git')
   await authorize()
-  let probe = await inspectProjectGit(root)
+  let probe = await probeProject(root, undefined, generated)
   if (!probe.canInitialize || probe.digest !== expected.digest) throw changed()
   guard()
   if (probe.status !== 'needs_initial_commit') {
-    if (key(root, 'dir') !== expected.directoryKey || !empty(root, false) ||
+    if (key(root, 'dir') !== expected.directoryKey || !(generated ? generated() : empty(root, false)) ||
         nearestMarker(root) !== (expected.parentRoot ?? '')) throw changed()
     // Exclusive creation prevents git init from reinitializing an existing or substituted .git.
     mkdirSync(dir, { mode: 0o700 })
     const created = key(dir, 'git')
     claim(created)
     await git(['init', '--template=', '--initial-branch=main', '--quiet'])
-    probe = await inspectProjectGit(root)
+    probe = await probeProject(root, undefined, generated)
     if (!probe.canInitialize) throw new WorkbenchError('PROJECT_GIT', probe.reason, 409)
     if (probe.repositoryKey !== created || probe.branch !== 'refs/heads/main') throw changed()
   }
@@ -216,7 +237,7 @@ export async function initializeProjectGit(root: string, expected: Probe, { clai
   const check = () => {
     guard()
     if (key(root, 'dir') !== expected.directoryKey || key(dir, 'git') !== probe.repositoryKey ||
-        !empty(root, true) || !checkGitFiles(dir, branch)) throw changed()
+        !(generated ? generated() : empty(root, true)) || !checkGitFiles(dir, branch)) throw changed()
   }
   check()
   // Never read the user's index to form a commit. Atomically create only a previously absent ref.
@@ -226,7 +247,7 @@ export async function initializeProjectGit(root: string, expected: Probe, { clai
   check()
   const commit = await git(['commit-tree', tree, '-m', 'chore: initialize repository'])
   if (await git(['show', '-s', '--no-show-signature', '--format=%T:%P', commit]) !== tree + ':') throw changed()
-  if ((await probeProject(root, commit)).digest !== probe.digest) throw changed()
+  if ((await probeProject(root, commit, generated)).digest !== probe.digest) throw changed()
   check()
   await git(['update-ref', '--no-deref', probe.branch, commit, '0'.repeat(commit.length)])
   check()
@@ -234,4 +255,107 @@ export async function initializeProjectGit(root: string, expected: Probe, { clai
   if (after.status !== 'ready' || after.head !== commit || after.parentRoot || after.repositoryKey !== probe.repositoryKey ||
       await git(['symbolic-ref', '-q', 'HEAD']) !== branch || await git(['ls-files', '--stage', '-z'])) throw changed()
   return after
+}
+
+// An empty working tree after removing tracked files is never a fresh repository.
+export async function inspectEmptyBaseline(root: string, ownLock = false) {
+  const git = gitAt(root, true)
+  const dir = join(root, '.git')
+  const branch = await git(['symbolic-ref', '-q', 'HEAD'], true)
+  if (!branch.startsWith('refs/heads/') || !checkGitFiles(dir, branch, ownLock)) return
+  const head = await git(['rev-parse', '--verify', 'HEAD^{commit}'])
+  if (await git(['for-each-ref', '--format=%(refname)']) !== branch ||
+      await git(['rev-list', '--count', 'HEAD']) !== '1' || await git(['ls-tree', 'HEAD']) ||
+      await git(['ls-files', '--stage', '-z']) || await git(['remote']) ||
+      (await git(['rev-list', '--all', '--reflog', '--count'])) !== '1') return
+  if (!ownLock && /^(dangling|unreachable) commit /m.test(
+    await git(['fsck', '--connectivity-only', '--no-reflogs', '--unreachable']))) return
+  const config = await git(['config', '--list', '--null'])
+  if (config.split('\0').some(line=>/^(branch\..+\.(remote|merge|pushremote)|remote\.|hook\..+\.event|core\.hookspath|core\.sparsecheckout|extensions\.worktreeconfig|core\.worktree|extensions\.partialclone|core\.alternaterefscommand)/i.test(line))) return
+  const hooks = join(dir,'hooks')
+  if (gitHookNames.some(name => (stat(join(hooks,name))?.mode ?? 0) & 0o111)) return
+  return { head, branch, config: sha256(config), signed: /(?:^|\0)commit\.gpgsign\n(?:true|yes|1|on)\0/i.test(config) }
+}
+
+function unsafeSnapshot(): never {
+  throw new WorkbenchError('PROJECT_CHANGED','本地基线、生成文件或暂存区已变化，请重新核对。',409)
+}
+
+// The index used to form the commit is private. Install it only when the original
+// index is still empty and locked, so the new HEAD does not stage mass deletions.
+export async function commitGeneratedFiles(root:string, expectedHead:string, files:ReadonlyMap<string,string>,
+  guard:()=>void, authorize:()=>Promise<void>, record:(commit:string)=>void) {
+  const original=await inspectEmptyBaseline(root)
+  if (!original || original.head!==expectedHead || !files.size) unsafeSnapshot()
+  if (original.signed) throw new WorkbenchError('PROJECT_GIT','仓库要求签名，请在本机完成文件提交。',409)
+  const scratch=mkdtempSync(join(tmpdir(),'yss-index-'))
+  const index=join(scratch,'index')
+  const lock=join(root,'.git/index.lock')
+  const git=gitAt(root,true,index)
+  const published=gitAt(root,true)
+  let owned=''
+  try {
+    const names=[...files.keys()]
+    if (names.some(n=>!n || isAbsolute(n) || /(?:^|\/)(?:\.env(?:\..*)?|[^/]+\.(?:p12|pem|key|pfx)|credentials(?:\.json)?)$/i.test(n) || /[\r\n\0]/.test(n) || n.split('/').some(s=>['','.','..','.git'].includes(s)) ||
+      (n.startsWith('.yss/') && !['.yss/project.json','.yss/scaffold.json'].includes(n)))) unsafeSnapshot()
+    const paths=names.join('\0')+'\0'
+    await authorize()
+    guard()
+    const attributes=(await git(['check-attr','-z','--stdin','filter'],false,paths)).split('\0')
+    if (attributes.some((v,i)=>i%3===2 && !['unspecified','unset'].includes(v))) unsafeSnapshot()
+    await git(['read-tree', '--empty'])
+    await git(['--literal-pathspecs','add','--pathspec-from-file=-','--pathspec-file-nul'],false,paths)
+    const staged=(await git(['ls-files','--stage','-z'])).split('\0').filter(Boolean)
+    if (staged.length!==files.size) unsafeSnapshot()
+    for (const entry of staged) {
+      const match=/^100(?:644|755) ([a-f0-9]+) 0\t(.+)$/u.exec(entry)
+      if (!match || !files.has(match[2])) unsafeSnapshot()
+      const data=readFileSync(join(root,match[2]))
+      const hash=createHash(expectedHead.length===64?'sha256':'sha1').update('blob '+data.length+'\0').update(data).digest('hex')
+      if (sha256(data)!==files.get(match[2]) || hash!==match[1]) unsafeSnapshot()
+    }
+    const tree=await git(['write-tree'])
+    const commit=await git(['commit-tree',tree,'-p',expectedHead,'-m','chore: initialize project files'])
+    if (await git(['show','-s','--format=%T:%P',commit])!==tree+':'+expectedHead) unsafeSnapshot()
+    await authorize()
+    guard()
+    const fd=openSync(lock,'wx',0o600)
+    try {
+      owned=String(statSync(lock).ino)
+      writeFileSync(fd,readFileSync(index))
+    } finally { closeSync(fd) }
+    if (JSON.stringify(await inspectEmptyBaseline(root,true))!==JSON.stringify(original)) unsafeSnapshot()
+    if (String(stat(lock)?.ino)!==owned || !readFileSync(lock).equals(readFileSync(index))) unsafeSnapshot()
+    guard()
+    record(commit)
+    await published(['update-ref','--no-deref',original.branch,commit,expectedHead])
+    if (String(stat(lock)?.ino)!==owned) unsafeSnapshot()
+    renameSync(lock,join(root,'.git/index'))
+    owned=''
+    if (await published(['rev-parse','HEAD'])!==commit || await published(['diff','--cached','--name-only','HEAD'])) unsafeSnapshot()
+    return commit
+  } finally {
+    if (owned && String(stat(lock)?.ino)===owned) unlinkSync(lock)
+    rmSync(scratch,{recursive:true,force:true})
+  }
+}
+
+// Check at dispatch, since a user may have committed the generated files since setup.
+// A skills-only attachment on an existing checkout does not require a new baseline.
+export async function assertGeneratedBaseline(root: string, head: string) {
+  if (!stat(join(root, '.yss'))?.isDirectory()) return
+  const git = gitAt(root)
+  for (const name of ['scaffold', 'project']) {
+    const receipt = join(root, '.yss', name + '.json')
+    const info = stat(receipt)
+    if (!info?.isFile() || info.size > 8 * 1024 * 1024) continue
+    let value
+    try { value = JSON.parse(readFileSync(receipt, 'utf8')) } catch { continue }
+    if (value?.format !== 'yss.' + name || (name === 'project' && value.installation !== 'project')) continue
+    const paths = Object.keys(name === 'scaffold' ? value.files ?? {} : value.managed ?? {})
+    const tracked = new Set((await git(['ls-tree', '-r', '-z', '--name-only', head, '--', '.'])).split('\0'))
+    if (paths.some(path => !tracked.has(path) && !isAbsolute(path) && !path.split('/').includes('..') &&
+        stat(join(root, path))?.isFile()))
+      throw new WorkbenchError('PROJECT_CHANGED', '隔离任务使用的 Git 提交尚未包含本机生成的工程文件。请先在本地核对并提交，再发起任务。', 409)
+  }
 }

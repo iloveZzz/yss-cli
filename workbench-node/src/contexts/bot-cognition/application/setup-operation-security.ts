@@ -68,7 +68,7 @@ export function checkSetupOperations(rawInput: unknown) {
         if (op && typeof op === 'object') {
           const rec = op as Record<string, unknown>
           if (
-            ['guiControl', 'gui_control', 'guiLevel', 'allowedOrigins', 'blockedSites', 'blocked_sites', 'allowedNativeApps', 'allowAttachChrome', 'allow_attach_chrome', 'browserProfileMode', 'browser_profile_mode', 'browserProfileName', 'browser_profile_name'].some(k => k in rec)
+            ['prototypePreview', 'allowProjectPrototypePreview', 'memberPrototypeProjects', 'guiControl', 'gui_control', 'guiLevel', 'allowedOrigins', 'blockedSites', 'blocked_sites', 'allowedNativeApps', 'allowAttachChrome', 'allow_attach_chrome', 'browserProfileMode', 'browser_profile_mode', 'browserProfileName', 'browser_profile_name'].some(k => k in rec)
           ) {
             throw new WorkbenchError(
               'FORBIDDEN',

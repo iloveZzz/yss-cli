@@ -383,6 +383,7 @@ export function resolveTurnExtensionPlan(input: {
   readonly extensionPolicy: AgentExtensionPolicy
   readonly extensionSkipReason?: string | null
   readonly hasProjectCheckout?: boolean
+  readonly managedSubagents?: boolean
   readonly cuaBrowserActive?: boolean
 }): TurnExtensionPlan {
   const inspection = inspectSharedPiExtensions(input.configDir, input.dataDir)
@@ -430,6 +431,11 @@ export function resolveTurnExtensionPlan(input: {
 
   const writeSkip = skipReasonLabel(input.extensionSkipReason)
   for (const item of all) {
+    if (input.managedSubagents && item.id === 'pi-subagents') {
+      skipped.push({ id: item.id, label: item.label, kind: item.kind, safetyClass: item.safetyClass,
+        compatibility: item.compatibility, reasonCode: 'managed_subagents', reason: '本轮使用工作台只读子代理' })
+      continue
+    }
     if (item.skippedByWorkbench) {
       skipped.push({
         id: item.id,

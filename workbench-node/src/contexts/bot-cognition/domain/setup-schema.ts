@@ -49,10 +49,12 @@ const suggestedCaseSchema = z.object({
   expectedOutcome: z.string().trim().min(1).max(400),
 })
 
+const setupSkillIds = z.array(z.string().trim().min(1).max(768)).max(512)
+
 const createAssistantOpSchema = z.object({
   kind: z.literal('create_assistant'),
   skillVersions: z.record(z.string().max(768), z.string().length(64)).optional(),
-  manualSkills: z.array(z.string().max(768)).max(64).optional(),
+  manualSkills: setupSkillIds.optional(),
   scenarioId: identifier.optional(),
   name: z.string().trim().min(1, '助手名称不能为空').max(128, '助手名称过长'),
   title: z.string().trim().max(256).optional().default(''),
@@ -60,11 +62,12 @@ const createAssistantOpSchema = z.object({
   profile: z.enum(botProfileIds).optional().default('custom'),
   instruction: z.string().max(32 * 1024).optional().default(''),
   runtime: runtimeInputSchema.optional(),
-  skills: z.array(z.string().trim().min(1).max(128)).max(32).optional().default([]),
+  skills: setupSkillIds.optional().default([]),
   permission: z.enum(['readOnly', 'requestEdit', 'fullAccess']).optional().default('readOnly'),
   includeBundleSkills: z.boolean().optional(),
   skillProjectId: identifier.nullable().optional(),
-  pendingSkills: z.array(identifier).max(32).optional(),
+  pendingSkills: setupSkillIds.optional(),
+  defaultSelectionDigest: z.string().length(64).optional(),
   projectBindingId: identifier.nullable().optional(),
   projectFolders: z.array(projectFolderRuleInputSchema).max(16).optional().default([]),
   folderId: identifier.nullable().optional(),
@@ -76,7 +79,7 @@ const createAssistantOpSchema = z.object({
 const updateAssistantOpSchema = z.object({
   kind: z.literal('update_assistant'),
   skillVersions: z.record(z.string().max(768), z.string().length(64)).optional(),
-  manualSkills: z.array(z.string().max(768)).max(64).optional(),
+  manualSkills: setupSkillIds.optional(),
   assistantId: identifier,
   name: z.string().trim().min(1).max(128).optional(),
   title: z.string().trim().max(256).optional(),
@@ -84,8 +87,8 @@ const updateAssistantOpSchema = z.object({
   profile: z.enum(botProfileIds).optional(),
   instruction: z.string().max(32 * 1024).optional(),
   runtime: runtimeInputSchema.optional(),
-  enableSkills: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
-  disableSkills: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+  enableSkills: setupSkillIds.optional(),
+  disableSkills: setupSkillIds.optional(),
   permission: z.enum(['readOnly', 'requestEdit']).optional(),
   projectFolders: z.array(projectFolderRuleInputSchema).max(16).optional(),
   folderId: identifier.nullable().optional(),
@@ -97,6 +100,7 @@ const createChannelOpSchema = z.object({
   starterCaseId: identifier.optional(),
   mainProjectId: identifier.optional(),
   memberProjectDefault: z.literal('channel').optional(),
+  unassignedMemberRefs: z.array(z.string().min(1).max(136)).max(2).optional(),
   dedicatedCoordinator: z.boolean().optional(),
   channelReadOnly: z.boolean().optional(),
   name: z.string().trim().min(1, '频道名称不能为空').max(128, '频道名称过长'),
@@ -171,7 +175,7 @@ export interface AppliedSetupEntity {
 }
 
 export interface StoredBotSetupProposal {
-  scenarioRequest?: { key?: string; digest: string; perSeat: boolean; channelTemplateId?: string }
+  scenarioRequest?: { key?: string; preparationId?: string; digest: string; perSeat: boolean; channelTemplateId?: string; prototypePreview?: boolean; reusedSkills?: Record<string, string> }
   id: string
   conversationId: string
   jobId: string
@@ -252,6 +256,8 @@ export type PrepareProjects = (
 ) => Promise<Map<string, ModelRow>>
 
 export interface SetupActorContext {
+  readonly canViewProjectPaths?: boolean
+  readonly canGrantPrototypePreview?: boolean
   readonly prepareProjects?: PrepareProjects
   readonly checkReplay?: (operations: readonly SetupOperation[]) => Promise<void>
   readonly viewKind?: 'owner' | 'local' | 'dsh'

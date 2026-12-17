@@ -37,6 +37,7 @@ export function useBotMatters(selected: Ref<string>, isChannel: Ref<boolean>, ar
   const canStop = computed(() => authorized.value && canInspectScopes.value)
   const canManage = computed(() => canCoordinate.value && canInspectScopes.value)
   const projectOptions = computed(() => snapshot.value?.projectsByAssistant ?? [])
+  const capabilities = computed(() => snapshot.value?.capabilities ?? [])
   const key = (id: string) => (dshWorkbenchView.value ? 'yss.bot.dsh.matter.' : 'yss.bot.matter.') + id
   let controller: AbortController | undefined
   let generation = 0
@@ -177,6 +178,6 @@ export function useBotMatters(selected: Ref<string>, isChannel: Ref<boolean>, ar
     }
   }
 
-  return reactive({ activity, uncertain, canInspectScopes, items, current, currentId, unfinished, projectOptions, readError, notice, pending, loading, busy,
+  return reactive({ activity, uncertain, canInspectScopes, items, current, currentId, unfinished, projectOptions, capabilities, readError, notice, pending, loading, busy,
     canCoordinate, canManage, summaryOnly, emergencyOnly, canStop, stalled, refresh, submit, invalidate })
 }

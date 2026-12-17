@@ -89,7 +89,10 @@ export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
       ? id || onlyActivity ? runtime.service.activity(permissions.canManage) : channelActivity(visible, permissions.canManage)
       : undefined
     const projectsByAssistant = id && permissions.canManage ? await runtime.projects(id) : []
+    const capabilities = id && permissions.canManage && !access.delegatedBy && !pid
+      ? await runtime.capabilities.preview(runtime.context(id, true), undefined, true).catch(() => undefined) : undefined
     return {
+      capabilities,
       ...(activity ? { activity } : {}),
       permissions, matters: visible.map(m => project(m, auth)), projectsByAssistant, ...(receipt ? { receipt } : {}),
     }
@@ -119,12 +122,13 @@ export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
       if (m.conversationId !== id) throw new WorkbenchError('NOT_FOUND', '原事项不属于此对话。', 404)
       return runtime.previewAudience(m, [m.hostId])
     }
+    await runtime.capabilities.prepare()
     const route = runtime.service.select(context, body, true)
     if (!route.matter) return { needsConfirmation: false }
     const m = route.matter
     const required = requiredRecipients(m, route.assistantId, route.recipientIds, body.prompt)
     if (m.sourceRequestId === body.requestId && m.projectId && !m.home && !m.deliveries.length && !m.deliveryAmbiguous &&
-        context.memberIds.some(member => runtime.projectFor(member, m.projectId, id) !== m.projectId)) {
+        context.memberIds.some(member => !context.unassignedMemberIds?.includes(member) && runtime.projectFor(member, m.projectId, id) !== m.projectId)) {
       return runtime.firstAudience(m, required, await runtime.homes(id))
     }
     return runtime.previewAudience(m, required)

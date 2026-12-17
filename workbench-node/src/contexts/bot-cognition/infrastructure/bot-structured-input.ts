@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { validateCanvasBlock } from '../domain/canvas-snapshots.js'
-import { skillAnswerSchema, skillInteractionSchema, skillSummary, validateSkillAnswer, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
+import { invalidPreviewNotice, skillAnswerSchema, skillInteractionSchema, skillSummary, validateSkillAnswer, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { assertNoMemorySecrets } from './bot-memory-facts.js'
 import type { StructuredInputField, StructuredInputRequest } from '../../agent-runtime/index.js'
 import { opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -123,6 +123,8 @@ export class BotStructuredInputService {
   ): Promise<{ card: StoredStructuredInputCard, wireText: string }> {
     const now = new Date().toISOString()
     let interaction = params.request.interaction
+    if (interaction && !skillInteractionSchema.safeParse(interaction).success)
+      throw new WorkbenchError('INVALID_INPUT', '交互材料无效，请核对题组或提交完整预览正文。', 400)
     let prototypeIssue: string | undefined
     if (interaction?.purpose === 'review' && !!interaction.prototypeHtml !== !!interaction.guide) {
       prototypeIssue = '原型或交互说明未生成完整。'
@@ -358,6 +360,8 @@ export class BotStructuredInputService {
     if (card.status !== 'deliveryFailed') {
       throw new WorkbenchError('CONFLICT', `仅送达失败（deliveryFailed）状态的收集卡允许重试送达，当前状态为 ${card.status}。`, 409)
     }
+    if (card.lockedAction === 'submit' && card.interaction && !skillInteractionSchema.safeParse(card.interaction).success)
+      throw new WorkbenchError('INVALID_INPUT', invalidPreviewNotice, 400)
     const wireText = card.lockedAction === 'cancel'
       ? JSON.stringify({
           cardId: card.id,

@@ -6,7 +6,7 @@ import { maxPermissionForBotProfile } from '../../../protocol/contracts/bot-prof
 import { asObject } from './local-bot-prompt.js'
 import { attachSiblings, folderIdentity, mountedRoots, overlapsProtectedRoot, projectChoice, resolveChoice, siblingAt, siblingCandidates,
   type WorkspaceMap, type WorkspaceChoice, type WorkspaceMember, type ScopeAccess } from './related-folders.js'
-import { HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint, searchWorkspaceFiles, startEditServer, type EditServerOptions, type PageLedger, type DshFileWriteEvent } from '../../agent-runtime/index.js'
+import { type SubagentScope, HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint, searchWorkspaceFiles, startEditServer, type EditServerOptions, type PageLedger, type DshFileWriteEvent } from '../../agent-runtime/index.js'
 import { computeBotFolderScope, parseBotAssistantOptions } from './admin/local-bots-admin.js'
 import { homeCommandAvailable, pinProjectCheckout, runHomeCommand } from '../../execution-sandbox/index.js'
 import { syncConventionalProjectSpecs, type BotHomeMap, type BotHomeMember, type SpecGovernanceRepository, type SpecReadModel, type Workbench } from '../../spec-governance/index.js'
@@ -306,6 +306,7 @@ export class BotHomeService {
         ?? folderIdentity(String(bound.path)) : undefined
     const convId = String(conversation.id)
     let verifyBound: (()=>Promise<void>) | undefined
+    const selectedReads = new Map<string, SubagentScope>()
     const pathSelections = new Map<string, string>()
     const priorSelection = this.repository.selection(convId)
     const contextRead = new Map<string, string>()
@@ -672,7 +673,19 @@ export class BotHomeService {
           rules: rules?.content[0]?.text ?? null }, null, 2)
       }
       if (args.action === 'select') {
+        selectedReads.delete(member.key)
         const text = await selectMember()
+        if (!refreshRoot && contextRead.get(target.root) === checkoutKey) {
+          const grant: SubagentScope = {
+            root: target.root, allowedPath: allowed,
+            verify: async () => {
+              await recheck()
+              if (selectedReads.get(member.key) !== grant || pathSelections.get(member.key) !== target.root)
+                throw new WorkbenchError('CONCURRENT_CHANGE', '当前成员检出已变化。', 409)
+            },
+          }
+          selectedReads.set(member.key, grant)
+        }
         if (!refreshRoot && contextRead.has(target.root)) selectedForCommand.add(target.root)
         return { text }
       }
@@ -766,6 +779,7 @@ export class BotHomeService {
       return next
     }
     return Object.assign(invoke, {
+      selectedRead: (project: string) => selectedReads.get(project),
       async verifyBound() { await verifyBound?.() },
       async refreshBound() {
         if (!selectedMap || !priorSelection || priorSelection.homeId!==selectedMap.id || !bound.path) return

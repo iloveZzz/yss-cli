@@ -7,6 +7,7 @@ export type { ChannelMatter, MatterAction, MatterCommand, MatterCheck, MatterEvi
 export interface MatterProject { effective?: boolean; assistantId: string; projectId: string; projectName: string; checkout: string; canWrite: boolean }
 
 export interface MatterList {
+  capabilities?: import('@yss/protocol/contracts/bot-channel-capabilities.js').ChannelCapability[]
   activity?: ChannelActivity[]
   projectsByAssistant?: MatterProject[]
   matters: ChannelMatter[]

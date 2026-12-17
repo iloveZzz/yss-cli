@@ -1,6 +1,7 @@
 import type { BotDirectoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
 import { terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { WorkbenchError, sha256 } from '../../../../protocol.js'
+import { skillInteractionSchema } from '../../../../protocol/bot-skill-interaction.js'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
 import { sameProject } from '../../domain/memory-policy.js'
 import { assertNoMemorySecrets } from '../../domain/bot-memory-security.js'
@@ -224,6 +225,7 @@ export function decisionsByJob(records: ModelRow[], conversationId: string, matt
     const original = c.revises ? cards.find((old) => old.id === c.revises) : undefined
     if (original) changes.set(String(original.jobId), String(c.jobId))
     if (superseded.has(c.id) || !c.readableSummary) continue
+    if (c.interaction && !skillInteractionSchema.safeParse(c.interaction).success) continue
     const issues = row(c.interaction).conflicts
     if (Array.isArray(issues) && issues.length) conflicts.add(String(c.jobId))
     const id = String(c.jobId)

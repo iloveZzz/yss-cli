@@ -1,3 +1,4 @@
+import { assertAssignedCoordinator, memberUnassigned, retainedMemberSettings } from '../../domain/channel-member-skills.js'
 import { compositionFor, initializeProfile } from './skill-discovery-service.js'
 import { emptyComposition } from '../../domain/skill-composition.js'
 import { checkCoordinator } from '../channel-membership.js'
@@ -5,9 +6,7 @@ import { coordinationDuty, coordinatorScenarioId } from '../../../../protocol/co
 import { z } from 'zod'
 import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../../protocol/bot-avatar.js'
-import { BotCanvasSnapshotRepository } from '../../infrastructure/canvas-snapshot-repository.js'
-import { BOT_QUEUED_NOTE_KIND } from '../../infrastructure/bot-queued-notes.js'
-import { BOT_MEMORY_JOURNAL_KIND } from '../../infrastructure/bot-memory-facts.js'
+import { cleanupArchived, ConversationDeletion } from './archive-cleanup.js'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
 import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import type { PrepareProjects } from '../../domain/setup-schema.js'
@@ -76,8 +75,13 @@ export class CatalogLifecycleService {
     }
     const body = input as Record<string, unknown>
     const action = typeof body.action === 'string' ? body.action : ''
-    if (action === 'saveAssistant' && !body.id) await this.ctx.bundleProfiles?.ensureCatalog().catch(()=>null)
-    const catalog = loadBotCatalog(this.ctx.directoryRepo, true)
+    const creationCatalog = action === 'saveAssistant' && !body.id && !body.sourceId && (body.settings as ModelRow | null)?.profile !== 'custom'
+      ? await this.ctx.bundleProfiles?.ensureCatalog().catch(() => null) : null
+    const catalog = loadBotCatalog(this.ctx.directoryRepo, action !== 'previewArchivedCleanup')
+
+    if (['previewArchivedCleanup', 'deleteArchivedObjects', 'deleteArchivedAssistant', 'deleteArchivedChannel'].includes(action)) {
+      return cleanupArchived(this.ctx, catalog, body)
+    }
 
     const conversationResult = await this.conversations.handleCommand(action, body, catalog)
     if (conversationResult !== null) {
@@ -192,7 +196,7 @@ export class CatalogLifecycleService {
               projectBinding: defaultOptions().projectBinding,
             }
           }
-          initializeProfile(this.ctx.workbench, newOptions, settings.profile, this.ctx.bundleProfiles?.cachedCatalogSync(), body.skillPreviewDigest)
+          initializeProfile(this.ctx.workbench, newOptions, settings.profile, creationCatalog, body.skillPreviewDigest)
           records.push({ kind: BOT_OPTIONS_KIND, id, payload: newOptions })
           const conv = freshAssistantConversation({ id, settings }, newOptions)
           selectedId = String(conv.id)
@@ -313,6 +317,10 @@ export class CatalogLifecycleService {
           if (!settings.memberIds.includes(id)) delete settings.memberProjects[id]
           else if (this.ctx.workbench.project(pid).active !== true) throw new WorkbenchError('CONFLICT', '成员工程已停用，请重新选择。', 409)
         }
+        if (settings.unassignedMemberIds?.some(id => settings.memberIds.includes(id) && !memberUnassigned(prior, id)))
+          throw new WorkbenchError('INVALID_INPUT', '仅可在研发协作频道模板中创建未分配岗位。')
+        const retained = retainedMemberSettings(prior, settings.memberIds, settings.memberProjects, settings.unassignedMemberIds)
+        assertAssignedCoordinator(retained.unassignedMemberIds.includes(host))
         if (channel) {
           const removed = new Set(previous.filter(id => !settings.memberIds.includes(id)))
           if (removed.size) {
@@ -341,7 +349,7 @@ export class CatalogLifecycleService {
           if (this.ctx.onManualConfigSnapshot && existingId) {
             records.push(...this.ctx.onManualConfigSnapshot('channel', existingId, channel, undefined, '手工编辑频道设置与成员分工'))
           }
-          catalog.channels[idx] = { ...channel, settings: { ...settings, skillComposition: prevChSettings.skillComposition }, version: (typeof channel.version === 'number' ? channel.version : 0) + 1 }
+          catalog.channels[idx] = { ...channel, settings: { ...settings, ...retained, skillComposition: prevChSettings.skillComposition }, version: (typeof channel.version === 'number' ? channel.version : 0) + 1 }
           if (channelRuleChanged && existingId) {
             stagedEvents.push(toContextEvent({
               scope: 'channel',
@@ -356,6 +364,7 @@ export class CatalogLifecycleService {
             if (loadBotCatalog(this.ctx.directoryRepo).version !== catalog.version)
               throw new WorkbenchError('CONCURRENT_CHANGE', '成员或频道已变化，请核对后再创建。', 409)
           }
+          settings.unassignedMemberIds = retained.unassignedMemberIds
           const ids = [...new Set(Object.values(settings.memberProjects))]
           if (commandOptions?.prepareProjects) await commandOptions.prepareProjects(ids, assertCurrent, pid => this.config.checkout(pid))
           else for (const pid of ids) await this.config.checkout(pid)
@@ -411,80 +420,6 @@ export class CatalogLifecycleService {
             if (archived) stagedEvents.push(toLifecycleEvent({ kind: 'conversation_archived', id }))
           }
         }
-        break
-      }
-
-      case 'deleteArchivedAssistant': {
-        checkCatalogVersion()
-        const id = identifier.parse(body.id)
-        const idx = catalog.assistants.findIndex(a => a.id === id)
-        if (idx < 0) throw new WorkbenchError('NOT_FOUND', '助手不存在。', 404)
-        if (catalog.assistants[idx].archived !== true) {
-          throw new WorkbenchError('CONFLICT', '只能永久删除已归档的助手。', 409)
-        }
-        const ownedConvs = this.ctx.directoryRepo.list(BOT_CONVERSATION_KIND).filter(c => c.ownerId === id)
-        deletedConversationIds = ownedConvs.map(c => String(c.id))
-        const convIdSet = new Set(deletedConversationIds)
-        const ownedJobs = this.ctx.jobLedger.listJobs()
-          .filter(row => convIdSet.has(String((row.bot as ModelRow | undefined)?.conversationId ?? '')))
-          .map(recordedJob)
-        for (const cid of deletedConversationIds) {
-          if (this.ctx.busyConversations.has(cid)) {
-            throw new WorkbenchError('CONFLICT', '助手名下仍有未结束的任务轮次，无法删除。', 409)
-          }
-        }
-        if (ownedJobs.some(r => !terminalJobStatus(String(r.status ?? '')))) {
-          throw new WorkbenchError('CONFLICT', '助手名下仍有未结束的任务轮次，无法删除。', 409)
-        }
-        if (this.ctx.delegationGuard?.hasBlockingForAssistant(id)) {
-          throw new WorkbenchError('CONFLICT', '该助手仍存在在途或未核销的跨 Bot 委派任务，请先等待完成、中止或核销后再删除。', 409)
-        }
-        catalog.assistants.splice(idx, 1)
-        const roundIds = ownedJobs.map(r => String(r.id))
-        deletedJobEventIds = roundIds
-        for (const cid of deletedConversationIds) {
-          records.push({ kind: BOT_CONVERSATION_KIND, id: cid, payload: null })
-          records.push({ kind: 'botConversationSession', id: cid, payload: null })
-        }
-        for (const rid of roundIds) {
-          records.push({ kind: 'job', id: rid, payload: null })
-          records.push({ kind: 'botAttentionReviewed', id: rid, payload: null })
-          records.push({ kind: 'botEvidence', id: rid, payload: null })
-        }
-        // GAP-06c / FR-31: Remove queued notes, personal memory options, journal & suppression fingerprints
-        // while preserving project files and local host session files on disk.
-        for (const note of this.ctx.directoryRepo.list(BOT_QUEUED_NOTE_KIND)) {
-          if (note.targetKind === 'conversation' && convIdSet.has(String(note.targetId ?? ''))) {
-            records.push({ kind: BOT_QUEUED_NOTE_KIND, id: String(note.id), payload: null })
-          }
-        }
-        for (const jRow of this.ctx.memoryRepo.list(BOT_MEMORY_JOURNAL_KIND)) {
-          if (jRow.ownerId === id && typeof jRow.id === 'string') {
-            records.push({ kind: BOT_MEMORY_JOURNAL_KIND, id: jRow.id, payload: null })
-          }
-        }
-        records.push({ kind: BOT_OPTIONS_KIND, id, payload: null })
-        this.ctx.memoryFacts?.clearSuppressions('personal', id)
-        stagedEvents.push(toLifecycleEvent({ kind: 'assistant_deleted', id, conversationIds: deletedConversationIds }))
-        break
-      }
-
-      case 'deleteArchivedChannel': {
-        z.int().nonnegative().parse(body.version)
-        checkCatalogVersion()
-        const id = identifier.parse(body.id)
-        const idx = catalog.channels.findIndex(channel => channel.id === id)
-        if (idx < 0) throw new WorkbenchError('NOT_FOUND', '频道不存在。', 404)
-        if (catalog.channels[idx].archived !== true) {
-          throw new WorkbenchError('CONFLICT', '只能永久删除已归档的频道。', 409)
-        }
-        const conversations = this.ctx.directoryRepo.list(BOT_CONVERSATION_KIND)
-          .filter(row => row.ownerId === id).map(row => String(row.id))
-        const deletion = this.planConversationDeletion(conversations, '这个频道')
-        catalog.channels.splice(idx, 1)
-        records.push(...deletion.records)
-        deletedConversationIds = conversations
-        deletedJobEventIds = deletion.roundIds
         break
       }
 
@@ -631,10 +566,10 @@ export class CatalogLifecycleService {
         if (this.ctx.delegationGuard?.hasBlockingForConversation(id)) {
           throw new WorkbenchError('CONFLICT', '该会话关联的委派调用树仍存在在途或未核销任务，请先等待完成、中止或核销后再删除。', 409)
         }
-        const deletion = this.planConversationDeletion([id], '这段会话')
-        records.push(...deletion.records)
+        const deletion = new ConversationDeletion(this.ctx)
+        deletedJobEventIds = deletion.check([id], '这段会话')
+        records.push(...deletion.records([id], deletedJobEventIds))
         deletedConversationIds = [id]
-        deletedJobEventIds = deletion.roundIds
         break
       }
 
@@ -656,10 +591,6 @@ export class CatalogLifecycleService {
       for (const id of deletedConversationIds ?? []) {
         stagedEvents.push(toLifecycleEvent({ kind: 'conversation_deleted', id, cleanupDelegations }))
       }
-    } else if (action === 'deleteArchivedChannel') {
-      const channelId = typeof body.id === 'string' ? body.id : ''
-      if (channelId) stagedEvents.push(toLifecycleEvent({ kind: 'channel_deleted', id: channelId, conversationIds: deletedConversationIds }))
-      for (const id of deletedConversationIds ?? []) stagedEvents.push(toLifecycleEvent({ kind: 'conversation_deleted', id }))
     }
     if (this.ctx.unitOfWork) this.ctx.unitOfWork.commitEffects({ records, deleteJobEvents: deletedJobEventIds }, stagedEvents)
     else this.ctx.store.commitEffects({ records, deleteJobEvents: deletedJobEventIds })
@@ -685,53 +616,6 @@ export class CatalogLifecycleService {
     if (parsed.action === 'saveAssistant') await prepareProjects?.([], () => {}, pid => this.config.checkout(pid))
     const result = await this.command(parsed, { requestId: rid, fingerprint }, { prepareProjects })
     return { selectedId: String(result.selectedId) }
-  }
-
-  /** Plan permanent deletion tombstones for conversations and their dependent rounds/notes/canvases. */
-  planConversationDeletion(ids: string[], subject: string) {
-    const conversationIds = new Set(ids)
-    const jobs = this.ctx.jobLedger.listJobs()
-    const rounds = jobs.filter(row => conversationIds.has(String((row.bot as ModelRow | undefined)?.conversationId))).map(recordedJob)
-    const notes = this.ctx.directoryRepo.list(BOT_QUEUED_NOTE_KIND)
-      .filter(note => note.targetKind === 'conversation' && conversationIds.has(String(note.targetId)))
-    if (ids.some(id => this.ctx.busyConversations.has(id)) || rounds.some(round => {
-      const status = String(round.status ?? '')
-      return !terminalJobStatus(status) || (['interrupted', 'recoveryRequired'].includes(status)
-        && !this.ctx.directoryRepo.has('botAttentionReviewed', String(round.id)))
-    }) || notes.some(note => ['queued', 'readyToSend', 'unconsumed_retained'].includes(String(note.status)))) {
-      throw new WorkbenchError('CONFLICT', subject + '仍有待处理任务，请处理后再删除。', 409)
-    }
-
-    const roundIds = new Set(rounds.map(round => String(round.id)))
-    const refersToRound = (details: unknown) => {
-      const reference = (details as ModelRow | undefined)?.reference as ModelRow | undefined
-      return typeof reference?.roundId === 'string' && roundIds.has(reference.roundId)
-    }
-    if (roundIds.size && (
-      this.ctx.directoryRepo.list(BOT_CONVERSATION_KIND).some(row => !conversationIds.has(String(row.id)) && refersToRound(row.draft)) ||
-      jobs.some(row => !roundIds.has(String(row.id)) && refersToRound(row.bot))
-    )) {
-      throw new WorkbenchError('CONFLICT', subject + '仍被其他会话引用，无法删除。', 409)
-    }
-
-    return {
-      roundIds: [...roundIds],
-      records: [
-        ...ids.flatMap(id => [
-          { kind: BOT_CONVERSATION_KIND, id, payload: null },
-          { kind: 'botConversationSession', id, payload: null },
-        ]),
-        ...Array.from(roundIds, id => [
-          { kind: 'job', id, payload: null },
-          { kind: 'botAttentionReviewed', id, payload: null },
-          { kind: 'botEvidence', id, payload: null },
-        ]).flat(),
-        ...notes.map(note => ({ kind: BOT_QUEUED_NOTE_KIND, id: String(note.id), payload: null })),
-        ...this.ctx.directoryRepo.list('botChannelMatter').filter(m => conversationIds.has(String(m.conversationId)))
-          .map(m => ({ kind: 'botChannelMatter', id: String(m.id), payload: null })),
-        ...new BotCanvasSnapshotRepository(this.ctx.store).deletionRecordsForConversations(conversationIds),
-      ],
-    }
   }
 
   /** Summarize channels and conversations affected by archiving an assistant/channel. */

@@ -5,7 +5,8 @@ import { ApiError, errorMessage } from '@/services/workbench'
 
 export interface CreationTarget { id?: string | null; label: string }
 
-export function useCreationProjects(targets: () => CreationTarget[], revision?: () => string) {
+export function useCreationProjects(targets: () => CreationTarget[], revision?: () => string, options?: { confirmGit?: boolean; profile?: () => string | undefined }) {
+  const confirmGit = !!options?.confirmGit
   const labels = computed(() => {
     const grouped = new Map<string, Set<string>>()
     for (const { id, label } of targets()) {
@@ -21,18 +22,25 @@ export function useCreationProjects(targets: () => CreationTarget[], revision?: 
   const issue = ref('')
   const detail = ref('')
   const retry = ref(false)
-  const independent = ref<string[]>([])
+  const confirmed = ref<string[]>([])
   const refresh = ref(0)
   const finished = ref(0)
   const preparing = ref(false)
   const required = computed(() => items.value.filter(p => p.canInitialize))
   const count = computed(() => new Set(required.value.map(p => p.path)).size)
-  const rows = computed(() => items.value.map(p => ({
-    ...p, roles: [...(labels.value.get(p.projectId) ?? [])].join('、'),
-  })))
+  // A template switch can immediately create an assistant. Reuse the same filesystem snapshot.
+  const rows = computed(() => items.value.map(p => {
+    const profile = options?.profile?.()
+    const mismatch = profile && p.profile && profile !== p.profile && (p.yss === 'installed' || p.yss === 'none')
+    return {
+      ...p, roles: [...(labels.value.get(p.projectId) ?? [])].join('、'),
+      yss: mismatch ? 'mismatch' as const : p.yss,
+      actions: mismatch ? p.actions?.filter(action => action !== 'attach') : p.actions,
+    }
+  }))
   const blocked = computed(() => loading.value || !!issue.value || items.value.length !== ids.value.length ||
     items.value.some(p => (!p.canInitialize && p.status !== 'ready') ||
-      (p.status === 'needs_independent_repo' && !independent.value.includes(p.projectId))))
+      ((p.status === 'needs_independent_repo' || (confirmGit && p.canInitialize)) && !confirmed.value.includes(p.projectId))))
   const confirmations = computed<ProjectConfirmation[] | undefined>(() => !items.value.length || blocked.value
     ? undefined
     : items.value.map(p => ({ projectId: p.projectId, digest: p.digest, independent: p.status === 'needs_independent_repo' })))
@@ -50,8 +58,8 @@ export function useCreationProjects(targets: () => CreationTarget[], revision?: 
     return count.value ? '初始化并' + action : normal
   }
   function confirm(id: string, value: boolean) {
-    independent.value = independent.value.filter(key => key !== id)
-    if (value) independent.value.push(id)
+    confirmed.value = confirmed.value.filter(key => key !== id)
+    if (value) confirmed.value.push(id)
   }
   watch([() => JSON.stringify(ids.value), refresh], ([selection], previous, cleanup) => {
     issue.value = ''
@@ -76,11 +84,11 @@ export function useCreationProjects(targets: () => CreationTarget[], revision?: 
 
   function rowsReset() {
     items.value = []
-    independent.value = []
+    confirmed.value = []
     preparing.value = false
   }
   if (revision) watch(revision, () => {
-    independent.value = []
+    confirmed.value = []
     detail.value = ''
     retry.value = false
   }, { flush: 'sync' })
@@ -114,6 +122,6 @@ export function useCreationProjects(targets: () => CreationTarget[], revision?: 
     recheck()
     if (error instanceof ApiError) detail.value = String(error.context.detail ?? '')
   }
-  return reactive({ rows, issue, detail, loading, retry, independent, confirmations, blocked, preparing, count, label, recheck, confirm, start, stop, failed })
+  return reactive({ rows, issue, detail, loading, retry, confirmed, confirmGit, confirmations, blocked, preparing, count, label, recheck, confirm, start, stop, failed })
 }
 export type CreationProjects = ReturnType<typeof useCreationProjects>

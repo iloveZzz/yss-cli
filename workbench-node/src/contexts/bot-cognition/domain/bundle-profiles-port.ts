@@ -1,3 +1,5 @@
+import { WorkbenchError } from '../../../protocol.js'
+
 export interface CliBundleSkillSummary {
   readonly name: string
   readonly description: string
@@ -46,6 +48,19 @@ export interface CliBundleProfilePort {
     reference?: string,
     signal?: AbortSignal,
   ): Promise<CliBundleSkillPayload | null>
+}
+
+// Only CLI Project-installation defaults initialize new professional assistants.
+export function cliDefaultSkills(profile: string, catalog?: CliBundleCatalogSnapshot | null): readonly string[] {
+  if (profile === 'custom') return []
+  const names = catalog?.profileCatalog[profile]?.defaultSkills
+  if (!Array.isArray(names) || !names.length || names.some(name => typeof name !== 'string' || !name.trim())) {
+    throw new WorkbenchError('UNAVAILABLE', '未取得 ' + profile + ' 的 CLI 默认技能清单，请检查本机 CLI 并重试。', 503)
+  }
+  if (names.length > 512 || new Set(names).size !== names.length) {
+    throw new WorkbenchError('CONFLICT', profile + ' 的 CLI 默认技能清单重复或超过 512 项，请核对 CLI。', 409)
+  }
+  return names
 }
 
 export function parseBundleSkillId(skillId: string): { profile: string; skill: string } | null {

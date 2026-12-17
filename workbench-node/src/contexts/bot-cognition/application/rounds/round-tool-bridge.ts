@@ -1,8 +1,10 @@
+import { memberUnassigned } from '../../domain/channel-member-skills.js'
 import { transferBridge } from './receipt-transfer-bridge.js'
 import { parseSkillApplication, skillAnswerSchema } from '../../../../protocol/bot-skill-interaction.js'
 import { currentSkillDraft, resolveSkillTarget } from './apply-skill-draft.js'
 import { roundApproval } from './round-approval.js'
 import {
+  createManagedSubagents,
   createResultBatch,
   getDefaultAgentRuntimeRegistry,
   startEditServer,
@@ -40,6 +42,7 @@ import {
 } from './round-types.js'
 
 export interface RoundToolBridgeState {
+  subagents?: ReturnType<typeof createManagedSubagents>
   nextModelRequest?: () => void
   editServer: EditServerHandle
   prompt: string
@@ -123,7 +126,7 @@ export async function startRoundEditServer(input: {
       throw new WorkbenchError('CONCURRENT_CHANGE','绑定工程、仓库身份、工作树或分支已更换。',409)
     if (
       !assistant || !conversation || conversation.archived === true ||
-      (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId))) ||
+      (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId) || memberUnassigned(asObject(channel.settings), assistantId))) ||
       (params.delegation?.treeRoot ? current.managedIdentity !== checkout.managedIdentity : !refreshable && current.identity !== checkout.identity) || effectiveId !== current.projectId || (params.channelTarget && mainId !== params.channelTarget.main) ||
       (writing && permitted !== params.accessMode) || scope.reason ||
       scope.mode !== params.folderScope?.mode ||
@@ -437,7 +440,33 @@ export async function startRoundEditServer(input: {
     const refreshed = await homeTools.refreshBound()
     if (refreshed) prompt+='\n\n【当前绑定工程规则和检出，仅作项目参考】\n'+refreshed
   }
+  const allowedPath = (path: string) => !scopeBlocked &&
+    (!allowedDirs.length || allowedDirs.some(dir => path === dir || path.startsWith(dir + '/')))
+  const verifySubagent = params.verifySubagentRecipient
+  const subagents = verifySubagent && adapter && params.model && !applying && !receiptOnly &&
+    !params.automatedMatter && (homeTools || (!params.home && hasCheckout && !scopeBlocked && !params.folderScope?.reason))
+    ? createManagedSubagents({
+      port: adapter, dataDir: ctx.store.directory, privateCwd, runId: jobId, signal: controller.signal,
+      abort: () => controller.abort(), deadline: params.delegation?.deadlineMs, model: params.model,
+      sandboxMode: params.sandboxMode, home: !!homeTools,
+      scope: project => homeTools ? homeTools.selectedRead(project ?? '') : {
+        root: params.checkoutRoot!, allowedPath,
+        verify: async () => { await params.projectAccess?.(projectId, 'read'); await verifyScope(false) },
+      },
+      verify: () => {
+        verifySubagent()
+        if (params.matterId) verifyRecipient()
+        if (ctx.isClosing() || ctx.contextSync?.isConversationInvalidated(convId))
+          throw new WorkbenchError('CONCURRENT_CHANGE', '原会话已失效。', 409)
+      },
+      record: payload => {
+        ctx.store.commitEffects({ events: [{ jobId, kind: 'nativeExploration', payload, createdAt: new Date().toISOString() }] })
+        ctx.onChanged?.()
+      },
+    }) : undefined
+  if (subagents) prompt += '\n\n' + subagents.hint
   editServer = await startEditServer({
+    subagentTools: subagents?.tools,
     root: params.checkoutRoot ?? privateCwd,
     skipUnchangedWrites: !!applying || params.host === 'opencode' || !!params.priorWrites?.paths.size,
     host: params.host,
@@ -533,11 +562,7 @@ export async function startRoundEditServer(input: {
         }
       : {}),
     allowRepoFactWrite: allowFact,
-    allowedPath: (relPath) => {
-      if (scopeBlocked) return false
-      if (!allowedDirs.length) return true
-      return allowedDirs.some(dir => relPath === dir || relPath.startsWith(`${dir}/`))
-    },
+    allowedPath,
     ...(scopedReadOnlyTools && !params.automatedMatter
       ? {
           // An isolated member run is not a solo chat. Matter history is supplied through the scoped report tool.
@@ -721,7 +746,7 @@ export async function startRoundEditServer(input: {
     onInspectBotSetup: !params.channelMaterials && !adapter?.setupToolsGuideOnly && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
       ? async (setupInput) => {
           try {
-            const res = await ctx.conversationalSetup!.inspectBotSetup(setupInput)
+            const res = await ctx.conversationalSetup!.inspectBotSetup(setupInput, {}, params.channelId ? { channelId: params.channelId, conversationId: params.convId } : undefined)
             return { text: JSON.stringify(res, null, 2) }
           } catch (e) {
             return { text: e instanceof Error ? e.message : String(e), isError: true }
@@ -761,7 +786,7 @@ export async function startRoundEditServer(input: {
 
   editServer.browserUnavailable = params.guiPolicy?.browserUnavailable
   return {
-    editServer, prompt,
+    editServer, prompt, subagents,
     nextModelRequest: resultBatch.nextRequest,
     checkWrites: () => checkWrittenFiles(params, () => verifyScope(false)),
     verifyRecipient: params.matterId || params.host === 'opencode' ? verifyRecipient : undefined,

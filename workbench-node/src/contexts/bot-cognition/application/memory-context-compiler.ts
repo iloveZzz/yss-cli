@@ -103,27 +103,31 @@ export function formatSkillPointerIndexBlock(
   maxBytes = MAX_SKILL_INDEX_BYTES,
 ): string | null {
   if (!skills.length) return null
-  const lines: string[] = [
-    '# 启用技能索引（按需读取）',
-    '以下为本会话已启用且经核验的技能指针索引；任务匹配时请调用 `read_skill`（或 `mcp__yss__read_skill`）传入 `skillId` 按需读取技能正文，并严守本轮权限边界：',
-  ]
-  let bytes = Buffer.byteLength(lines.join('\n'), 'utf8')
-  let omitted = 0
-  for (const s of skills) {
-    const desc = s.description ? ` — ${s.description}` : ''
-    const line = `- \`${s.id}\` · **${s.name}**（${s.source}）${desc}`
-    const lineBytes = Buffer.byteLength(line, 'utf8') + 1
-    if (bytes + lineBytes > maxBytes && lines.length > 2) {
-      omitted += 1
-      continue
+  const list = '# 启用技能索引（按需读取）\n技能正文用 read_skill 或 mcp__yss__read_skill 按以下完整 skillId 读取，遵守本轮权限。'
+  const ids = skills.map(s => '- ' + s.id)
+  const spare = maxBytes - Buffer.byteLength([list, ...ids].join('\n'))
+  if (spare < 0) {
+    const page = '本轮可用技能共 ' + skills.length + ' 项。用 read_skill 的 skillId="@index/1" 分页查询本轮可读的完整 ID。'
+    // The tool description also advertises paging if the caller supplies an unusually small budget.
+    return [page, 'read_skill skillId=@index/1', '@index/1'].find(line => Buffer.byteLength(line) <= maxBytes) ?? null
+  }
+  // Reserve the complete allowlist first. Share only the remaining UTF-8 budget among descriptions.
+  let remaining = spare
+  for (const [i, skill] of skills.entries()) {
+    const cap = Math.floor(remaining / (skills.length - i))
+    const description = skill.description.replace(/\s+/g, ' ').trim()
+    if (!description || cap < 12) continue
+    let suffix = ' · '
+    let room = cap - Buffer.byteLength(suffix) - 3
+    for (const char of description) {
+      room -= Buffer.byteLength(char)
+      if (room < 0) { suffix += '…'; break }
+      suffix += char
     }
-    lines.push(line)
-    bytes += lineBytes
+    ids[i] += suffix
+    remaining -= Buffer.byteLength(suffix)
   }
-  if (omitted > 0) {
-    lines.push(`（其余 ${omitted} 项已省略简介，仍可通过 read_skill 按 skillId 读取）`)
-  }
-  return lines.join('\n')
+  return [list, ...ids].join('\n')
 }
 
 /**
@@ -236,7 +240,7 @@ export function compileMemoryContext(input: MemoryContextCompileInput): Compiled
       recallSections.push(`# 结构化交接摘要背景\n${input.handoffSummaryBlock}`)
     }
     recallSections.push(
-      '# 可用交互与受控只读检索工具\n当任务必须由用户做出关键决策、确认取舍或从多个可选方案中选择时，可调用 `ask_bot_question` 或结构化收集卡 `ask_structured_input`（支持 choice/form/draft/confirm，严禁索取密码/密钥）向用户询问并等待答复；当用户希望新建或调整助手、频道或文件夹时，先调用 `inspect_bot_setup` 只读盘点当前目录（获取稳定 ID），再调用 `propose_bot_setup` 提交声明式批量提案卡供用户人工确认（严禁提案归档或删除）；复杂多步骤任务可调用 `update_plan` 汇报并更新执行步骤（请直接传带状态前缀的字符串数组，如 `["[进行中] ...", "[待办] ..."]`；简单单步/几步可完成的任务无需调用；若该工具调用失败请勿反复重试，直接继续主任务）。需要查阅历史讨论/记忆/项目事实时可调用 `search_memory_and_history`，查阅当前工程或唯一产品 Home 的 `wiki/` 文档时可调用 `read_project_wiki`，按需读取启用技能正文时可调用 `read_skill`（均为严格受控只读工具）。处理 Word（`.docx`）文档时，可调用 `read_word_document` 提取标题、段落、表格、页眉页脚、批注与 `{{占位符}}` 进行分析，或调用 `write_word_document` 基于模板替换占位符/追加内容或从零生成 `.docx`（写入工作区或本轮暂存目录供浏览器上传）。在绑定了有效本地工程执行代码审查时，可在只读档位直接调用受控只读 OCR 工具（`ocr_health`、`ocr_delegate_preview`、`ocr_delegate_rule`、`ocr_git_diff`，显式独立二审/全仓扫描时使用 `ocr_review`）。',
+      '# 可用交互与受控只读检索工具\n当任务必须由用户做出关键决策、确认取舍或从多个可选方案中选择时，可调用 `ask_bot_question` 或结构化收集卡 `ask_structured_input`（支持 choice/form/draft/confirm，严禁索取密码/密钥）向用户询问并等待答复；当用户希望新建或调整助手、频道或文件夹时，先调用 `inspect_bot_setup` 只读盘点当前目录（获取稳定 ID），再调用 `propose_bot_setup` 提交声明式批量提案卡供用户人工确认（按 Profile 新建默认省略 skills 以完整采用 CLI 默认选择，明确自选才传 skills，空数组表示空组合，严禁提案归档或删除）；复杂多步骤任务可调用 `update_plan` 汇报并更新执行步骤（请直接传带状态前缀的字符串数组，如 `["[进行中] ...", "[待办] ..."]`；简单单步/几步可完成的任务无需调用；若该工具调用失败请勿反复重试，直接继续主任务）。需要查阅历史讨论/记忆/项目事实时可调用 `search_memory_and_history`，查阅当前工程或唯一产品 Home 的 `wiki/` 文档时可调用 `read_project_wiki`，按需读取启用技能正文时可调用 `read_skill`（均为严格受控只读工具）。处理 Word（`.docx`）文档时，可调用 `read_word_document` 提取标题、段落、表格、页眉页脚、批注与 `{{占位符}}` 进行分析，或调用 `write_word_document` 基于模板替换占位符/追加内容或从零生成 `.docx`（写入工作区或本轮暂存目录供浏览器上传）。在绑定了有效本地工程执行代码审查时，可在只读档位直接调用受控只读 OCR 工具（`ocr_health`、`ocr_delegate_preview`、`ocr_delegate_rule`、`ocr_git_diff`，显式独立二审/全仓扫描时使用 `ocr_review`）。',
     )
     recallSections.push(BOT_VISUALIZATION_GUIDANCE)
   } else if (!wantsNoCanvas(input.prompt) && (explicitlyRequestsCanvas(input.prompt)

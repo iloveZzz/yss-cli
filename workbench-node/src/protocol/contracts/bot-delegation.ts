@@ -321,6 +321,7 @@ export interface DelegationCatalogEntry {
   effectivePermission: BotPermission
   permissionLabel: string
   enabledSkillNames: string[]
+  capability?: import('./bot-channel-capabilities.js').ChannelCapability
   supportsVision: boolean
   guiControlLevel: string
   busy: boolean

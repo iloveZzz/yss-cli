@@ -1,0 +1,48 @@
+/* DialogContent is portalled outside the setup panel. Keep shared styles under this dialog only. */
+.prepare-dialog[data-slot="dialog-content"] {
+  --prep-inset: 22px;
+  display: flex; flex-direction: column; padding: 0; gap: 0;
+  width: min(610px, 100vw - 28px); max-width: none;
+  max-height: min(900px, 100dvh - 32px); overflow: hidden;
+  border-radius: 14px; font-size: 12px; line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.prepare-dialog.is-channel[data-slot="dialog-content"] { width: min(788px, 100vw - 28px); }
+.prepare-dialog [data-slot="dialog-close"] { display: grid; place-items: center; right: 10px; top: 10px; width: 32px; height: 32px; border-radius: 6px; }
+.prepare-dialog [data-slot="dialog-close"]:hover { background: var(--brand-color-bg-layout); }
+.prepare-dialog .prepare-header { flex: none; padding: 18px 44px 15px var(--prep-inset); text-align: left; gap: 5px; border-bottom: 1px solid var(--yss-colors-border); }
+.prepare-dialog .prepare-title { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 650; line-height: 1.4; }
+.prepare-dialog .prepare-title svg { color: var(--yss-color-primary-control); }
+.prepare-dialog .prepare-subtitle { color: var(--brand-color-text-secondary); font-size: 12px; line-height: 1.55; }
+.prepare-dialog .prepare-body { min-height: 0; padding: 0 var(--prep-inset); overflow: auto; overscroll-behavior: contain; outline: none; }
+.prepare-dialog .prepare-actions {
+  display: flex; flex: none; flex-flow: row wrap; gap: 8px; align-items: center; justify-content: flex-end;
+  border-top: 1px solid var(--yss-colors-border); padding: 12px var(--prep-inset);
+  background: color-mix(in srgb, var(--brand-color-bg-layout) 80%, transparent);
+}
+.prepare-dialog .prepare-actions .hint, .prepare-dialog .adjust { margin-right: auto; }
+.prepare-dialog .prepare-actions [data-slot=button] { min-height: 32px; padding-inline: 14px; font-size: 13px; }
+.prepare-dialog .prepare-error {
+  flex: none; display: flex; gap: 8px; padding: 10px var(--prep-inset); max-height: 20dvh; overflow: auto;
+  color: var(--brand-color-error-active); background: color-mix(in srgb, var(--brand-color-error-active) 6%, transparent);
+}
+.prepare-dialog .prepare-error svg { flex: none; margin-top: 1px; }
+@media (max-width: 580px) {
+  .prepare-dialog[data-slot="dialog-content"] { --prep-inset: 15px; max-height: calc(100dvh - 20px); }
+  .prepare-dialog .prepare-header { padding-block: 13px; }
+  .prepare-dialog .prepare-actions { padding-block: 10px; gap: 6px; }
+  .prepare-dialog .prepare-actions [data-slot=button] { min-height: 40px; padding-inline: 9px; font-size: 12px; }
+}
+@media (max-width: 435px) {
+  .prepare-dialog .prepare-actions .hint { width: 100%; }
+  .prepare-dialog .prepare-actions [data-slot=button] { flex: auto; }
+}
+@media (max-width: 370px) {
+  .prepare-dialog [data-slot=dialog-footer] [data-slot=button]:nth-child(3):last-child { flex-basis: 100%; }
+}
+@media (max-height: 430px) {
+  .prepare-dialog .prepare-header { padding-block: 8px; }
+  .prepare-dialog .prepare-subtitle { font-size: 11px; }
+  .prepare-dialog .prepare-actions .hint { display: none; }
+  .prepare-dialog .prepare-actions { padding-block: 6px; }
+}

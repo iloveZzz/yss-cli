@@ -1,3 +1,5 @@
+import type { ArchivePreview, ArchiveResult, ArchiveTarget } from '@yss/protocol/contracts/bot-archive-cleanup'
+import type { PreparationInput, ProjectPreparation as Preparation } from '@yss/protocol/contracts/bot-project-preparation'
 import type { ProjectConfirmation, ProjectReadiness } from '@yss/protocol/contracts/bot-project-readiness'
 import type { BotGuiControlLevel } from './workbench-cua'
 import type { BotPermission } from '../../../workbench-node/src/protocol/contracts/bot-access'
@@ -68,6 +70,7 @@ export function suggestAssistantDraft(
 }
 
 export interface ChannelSettings { name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string
+  unassignedMemberIds?: string[]
   coordinatorId?: string; addCoordinator?: boolean; coordinationOnlyIds?: string[]; channelReadOnly?: boolean; memberProjectDefault?: 'channel'; memberProjects?: Record<string,string>
   purpose: string; expectedDelivery: string; memberDuties: Record<string, string>; recentWorkEnabled?: boolean }
 export interface Assistant { id: string; version: number; folderId: string | null; settings: AssistantSettings; archived: boolean }
@@ -497,7 +500,7 @@ export interface SidebarReply {
 export interface BotCatalog {
   replies?: SidebarReply[]
   channelRuntimes?: ChannelRuntime[]
-  capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean }
+  capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean; deleteArchivedObjects?: boolean }
   catalog: { version: number; assistants: Assistant[]; channels: Channel[]; folders: BotFolder[] }
   conversations: ConversationSummary[]
   projects: BotProject[]
@@ -643,8 +646,9 @@ export interface BotTraceReadOnlyToolCall {
 }
 export interface BotTrace {
   nativeExplorations?: Array<{
+    origin?: 'managed'; index?: number; reads?: number
     id: string; parentId: string; parentChildId?: string; depth?: number; at: number; model: string | null; tokens: number | null
-    state: 'running' | 'usage' | 'completed' | 'stopped' | 'denied' | 'unverified' | 'extension'
+    state: 'running' | 'usage' | 'completed' | 'failed' | 'stopped' | 'denied' | 'unverified' | 'extension'
     reason?: 'timeout' | 'revoked' | 'canceled' | 'parent_closed' | 'unauthorized'
   }>
   job: BotRound
@@ -753,6 +757,10 @@ export const getBotCatalog = (signal?: AbortSignal, replies = false) => apiReque
 export const getBotConversation = (id: string, signal?: AbortSignal) => apiRequest<BotConversationView>(resource(id), { signal })
 export const getBotHomeWorkspace = (id: string, home?: string, signal?: AbortSignal) =>
   apiRequest<BotHomeWorkspace | null>(resource(id) + '/home-workspace' + (home ? '?' + new URLSearchParams({ home }) : ''), { signal })
+export const previewArchivedCleanup = () =>
+  apiRequest<ArchivePreview>('/api/bots', { body: { action: 'previewArchivedCleanup' } })
+export const deleteArchivedObjects = (version: number, targets: ArchiveTarget[]) =>
+  apiRequest<ArchiveResult>('/api/bots', { body: { action: 'deleteArchivedObjects', version, targets } })
 export const botCatalogCommand = (body: object) =>
   apiRequest<{
     selectedId: string | null
@@ -1554,6 +1562,7 @@ export type SetupOperation =
       memberNames?: string[]
       memberDuties?: Record<string, string>
       memberProjects?: Record<string,string>
+      unassignedMemberRefs?: string[]
       coordinatorId?: string
       coordinatorName?: string
       defaultAssistantId?: string
@@ -1955,7 +1964,7 @@ export interface SetupScenarioCatalogView {
   categoryLabels: Record<SetupScenarioCategory | 'all', string>
   selectedProject: { id: string; name: string } | null
   cliProfiles: CliProfileCatalogSummary[]
-  projects: Array<{ id: string; name: string }>
+  projects: Array<{ id: string; name: string; rootPath?: string }>
   activeAssistants: Array<{
     id: string
     name: string
@@ -1992,13 +2001,46 @@ export const checkCreationProjects = (projectIds: string[], signal: AbortSignal)
     body: { projectIds }, signal, trackIntent: false,
   })
 
+export type PreparationConfig = Pick<Parameters<typeof instantiateSetupScenario>[1],
+  'customName' | 'coordinatorRole' | 'defaultRole' | 'memberOverrides' | 'memberRuntimes' | 'memberPermissions' | 'starterCaseId'> & {
+  runtime?: BotRuntime
+}
+export type ProjectPreparation = Omit<Preparation, 'proposal'> & { proposal?: PreparationConfig }
+const preparationPath = '/api/bots/setup/projects/'
+export const getProjectPreparation = (body: Pick<PreparationInput, 'setupSessionId' | 'scenarioId'>, signal: AbortSignal) =>
+  apiRequest<ProjectPreparation | null>(preparationPath + 'latest', { body, signal, trackIntent: false })
+export const previewProjectPreparation = (body: PreparationInput) =>
+  apiRequest<ProjectPreparation>(preparationPath + 'preview', { body })
+export const savePreparationProposal = ({ id, revision }: ProjectPreparation, config: PreparationConfig) =>
+  apiRequest<ProjectPreparation>(preparationPath + 'proposal', { body: { id, revision, config } })
+export const advanceProjectPreparation = ({ id, revision }: ProjectPreparation, recoveryPreview = false) =>
+  apiRequest<ProjectPreparation>(preparationPath + (recoveryPreview ? 'preview-recovery' : 'advance'), {
+    body: { id, revision, confirm: true },
+  })
+
+export interface ChannelSkillsPreview {
+  digest: string
+  seats: Array<{ role: string; profile: BotProfile; projectId: string | null; unassigned?: boolean; assistantId: string | null; items: InitialSkillPreview['items'] }>
+}
+
+export const previewChannelSkills = (
+  scenarioId: string,
+  body: { projectId: string | null; coordinatorRole: string; memberOverrides: Record<string, string>; memberProjects: Record<string, string>; unassignedRoles?: string[] },
+  signal: AbortSignal,
+) => apiRequest<ChannelSkillsPreview>('/api/bots/setup/scenarios/' + encodeURIComponent(scenarioId) + '/skills', {
+  body, signal, trackIntent: false,
+})
+
 export const instantiateSetupScenario = (
   scenarioId: string,
   body: {
     setupSessionId?: string
+    preparationId?: string
+    unassignedRoles?: string[]
     projectConfirmations?: ProjectConfirmation[]
     mode?: 'apply_now' | 'create_proposal'
     skillPreviewDigest?: string
+    prototypePreview?: boolean
     customName?: string
     projectId?: string | null
     runtime?: BotRuntime & { host: ExecutableAgentHost }

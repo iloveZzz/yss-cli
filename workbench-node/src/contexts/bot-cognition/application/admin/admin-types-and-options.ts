@@ -84,6 +84,9 @@ export interface LocalBotsAdminDelegationGuard {
   hasBlockingForAssistant(assistantId: string): boolean
   hasBlockingForConversation(conversationId: string): boolean
   hasOpenMatters?(conversationId: string): boolean
+  pendingHomeTransfer?(sourceId: string, targetId?: string, targetProjectId?: string): {
+    digest: string, records: Array<{ kind: string, id: string, payload: ModelRow | null }>
+  } | null
   isWorkingOnMatter?(conversationId: string, assistantId: string): boolean
 }
 
@@ -156,6 +159,7 @@ export const channelSettingsSchema = z.object({
   addCoordinator: z.boolean().optional(),
   memberProjectDefault: z.literal('channel').optional(),
   memberProjects: z.record(identifier, identifier).optional(),
+  unassignedMemberIds: z.array(identifier).max(100).optional(),
   coordinationOnlyIds: z.array(identifier).max(100).optional(),
   channelReadOnly: z.boolean().optional(),
   purpose: z.string().max(32 * 1024).default(''),

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { useCreationProjects, type CreationProjects } from '../hooks/useCreationProjects'
 import CreationProjectStatus from './CreationProjectStatus.vue'
-import { computed, nextTick, ref, watch } from 'vue'
-import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, Route, ShieldCheck, SlidersHorizontal, Star, Users } from '@lucide/vue'
+import type { PreparationConfig, ProjectPreparation } from '@/services/workbench-bots'
+import { rndScenario } from './preparation-project'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { PlusCircle, ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, Route, ShieldCheck, SlidersHorizontal, Star, Users } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -10,13 +12,14 @@ import SingleSelect from '@/components/SingleSelect.vue'
 import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
 import { channelFolderName, channelSeatCanEdit, coordinatorScenarioId } from '@yss/protocol/contracts/bot-setup-scenarios.js'
 import type { SetupScenarioCatalogItem, SetupScenarioCatalogView, instantiateSetupScenario } from '@/services/workbench-bots'
-import { botPermissionLabels, type BotPermission, type BotRuntime } from '@/services/workbench-bots'
+import { errorMessage } from '@/services/workbench'
+import { previewChannelSkills, type ChannelSkillsPreview, botPermissionLabels, type BotPermission, type BotRuntime } from '@/services/workbench-bots'
 import BotRuntimeFields from './BotRuntimeFields.vue'
 import { botRuntimeLabel } from './bot-runtime-label'
 import BotAvatar from './BotAvatar.vue'
 
 export type ChannelSetupInput = Pick<Parameters<typeof instantiateSetupScenario>[1],
-  'customName' | 'starterCaseId' | 'coordinatorRole' | 'defaultRole' | 'memberOverrides' | 'memberProjects' | 'reuseExistingMembers' | 'memberRuntimes' | 'memberPermissions' | 'riskAcknowledged' | 'expectedChannel'>
+  'unassignedRoles' | 'skillPreviewDigest' | 'prototypePreview' | 'customName' | 'starterCaseId' | 'coordinatorRole' | 'defaultRole' | 'memberOverrides' | 'memberProjects' | 'reuseExistingMembers' | 'memberRuntimes' | 'memberPermissions' | 'riskAcknowledged' | 'expectedChannel'>
 
 const props = defineProps<{
   defaultRuntime?: BotRuntime | null
@@ -24,6 +27,8 @@ const props = defineProps<{
   templates: SetupScenarioCatalogItem[]
   catalog: SetupScenarioCatalogView
   projectId: string
+  preparation?: ProjectPreparation
+  canPrepare: boolean
   disabled: boolean
   busy: boolean
   error: string
@@ -33,6 +38,8 @@ const emit = defineEmits<{
   coordinator: []
   select: [id: string]
   project: [id: string]
+  prepare: [config: PreparationConfig]
+  reassign: []
   instantiate: [mode: 'apply_now' | 'create_proposal', config: ChannelSetupInput, check: CreationProjects]
   customize: [text: string]
 }>()
@@ -48,12 +55,19 @@ const dedicatedId = ref('')
 const overrides = ref<Record<string, string>>({})
 const projects = ref<Record<string, string>>({})
 const seats = computed(() => props.scenario.reusePlan?.members ?? [])
+const unassignedValue = '__unassigned__'
+const rnd = computed(() => props.scenario.id === rndScenario)
+function setProject(role: string, value: string) {
+  if ((projects.value[role] ?? '') === value) return
+  projects.value[role] = value
+  emit('reassign')
+}
 const defaultRole = seats.value.find(m => m.defaultMember)?.roleScenarioId ?? ''
 const effectiveAnswer = ref(defaultRole)
 const dualRole = ref(defaultRole)
 const hostRole = computed(() => mode.value === '成员兼任' ? dualRole.value : coordinatorScenarioId)
 const projectName = (id: string) => props.catalog.projects.find(p => p.id === id)?.name
-const projectOptions = computed(() => props.catalog.projects.map(p => ({ label: p.name, value: p.id })))
+const projectOptions = computed(() => props.catalog.projects.map(p => ({ label: p.name, value: p.id, description: p.rootPath })))
 const starter = computed(() => props.scenario.examples.find(item => item.caseId === starterCaseId.value))
 
 const custom = ref<Record<string, BotRuntime>>({})
@@ -80,18 +94,19 @@ const activeMembers = computed(() => seats.value
     const existing = m.matchedAssistants.find(a => a.id === selection)
     const suggested = m.createName ?? props.catalog.scenarios.find(item => item.id === role)?.suggestedName ?? m.roleName
     const name = creating ? suggested : existing?.name ?? '待选择'
-    const projectId = props.projectId && !dedicated ? projects.value[role] : undefined
-    const target = projectId || props.projectId
+    const unassigned = projects.value[role] === unassignedValue
+    const projectId = props.projectId && !dedicated && !unassigned ? projects.value[role] : undefined
+    const target = unassigned ? '' : projectId || props.projectId
     const scope = props.projectId ? (projectName(props.projectId) ?? '不可用') + ' · 跟随主工程' : '仅本次材料'
-    const binding = projectId ? (projectName(projectId) ?? '不可用') + ' · 单独指定' : scope
+    const binding = unassigned ? '未分配 · 只读' : projectId ? (projectName(projectId) ?? '不可用') + ' · 单独指定' : scope
     const runtime = creating ? custom.value[role] ?? props.defaultRuntime : existing?.runtime
     const source = !creating ? '沿用原设置' : custom.value[role] ? '单独设置' : '跟随顶部'
     const runtimeDiffers = !!existing && runtimeKey(runtime) !== runtimeKey(props.defaultRuntime)
-    const editable = channelSeatCanEdit(props.scenario.id, role, m.cliProfile, props.projectId)
+    const editable = channelSeatCanEdit(props.scenario.id, role, m.cliProfile, target)
     const permission: BotPermission = !editable ? 'readOnly' : creating
       ? permissions.value[role] ?? 'fullAccess' : existing?.permission ?? 'readOnly'
     const access = !editable ? '只读' : botPermissionLabels[permission]
-    return { ...m, selection, projectId, existing, dedicated, name, suggested, scope, target, binding, creating,
+    return { ...m, selection, projectId, unassigned, existing, dedicated, name, suggested, scope, target, binding, creating,
       runtime, source, runtimeDiffers, editable, permission, access }
   }))
 type Member = typeof activeMembers.value[number]
@@ -99,6 +114,17 @@ const professional = computed(() => activeMembers.value.filter(m => !m.dedicated
 const memberOptions = computed(() => professional.value.map(m => ({
   value: m.roleScenarioId, label: m.name === '待选择' ? m.roleName : m.name, description: m.duty,
 })))
+const coordinatorOptions = computed(() => memberOptions.value.map(option => ({
+  ...option, disabled: professional.value.some(m => m.roleScenarioId === option.value && m.unassigned),
+})))
+function bindingOptions(member: Member) {
+  return [
+    { label: member.scope, value: '' },
+    ...(rnd.value && ['backend', 'frontend'].includes(member.cliProfile)
+      ? [{ label: '未分配 · 只读', value: unassignedValue }] : []),
+    ...projectOptions.value.map(p => ({ ...p, label: p.label + ' · 单独指定' })),
+  ]
+}
 const coordinator = computed(() => activeMembers.value.find(m => m.roleScenarioId === hostRole.value))
 const answer = computed(() => professional.value.find(m => m.roleScenarioId === effectiveAnswer.value))
 const newCount = computed(() => activeMembers.value.filter(m => m.selection === '__create__').length)
@@ -143,6 +169,7 @@ function seatProblem(m: Member) {
     return '请为「' + m.roleName + '」选择一位助手。'
   }
   if (m.selection !== '__create__' && !m.existing) return '成员不可用，请重新选择。'
+  if (m.unassigned && m.roleScenarioId === hostRole.value) return '未分配工程的成员不能兼任协调员，请更换协调员。'
   const rt = m.runtime
   const support = channelRuntimes.value.find(s => s.host === rt?.host)
   if (!rt || !support) return '请选择支持频道协作的运行时。'
@@ -153,17 +180,78 @@ function seatProblem(m: Member) {
   if (m.projectId && !projectName(m.projectId)) return '工程不可用，请重新指定。'
   return ''
 }
+const skillPreview = shallowRef<ChannelSkillsPreview>()
+const previewError = ref('')
+const refreshSkills = ref(0)
+const prototypePreview = ref(false)
+watch(() => props.preparation, prepared => {
+  if (!prepared || !rnd.value) return
+  const draft = prepared.proposal
+  if (draft) {
+    const host = draft.coordinatorRole ?? coordinatorScenarioId
+    const dedicated = draft.memberOverrides?.[coordinatorScenarioId]
+    mode.value = host !== coordinatorScenarioId ? '成员兼任' : dedicated && dedicated !== '__create__' ? '复用已有' : '新建专职'
+    dedicatedId.value = mode.value === '复用已有' ? dedicated! : ''
+    dualRole.value = mode.value === '成员兼任' ? host : defaultRole
+    effectiveAnswer.value = draft.defaultRole ?? defaultRole
+    nameInput.value = draft.customName ?? ''
+    starterCaseId.value = draft.starterCaseId ?? ''
+    overrides.value = { ...draft.memberOverrides }
+    custom.value = structuredClone(draft.memberRuntimes ?? {})
+    permissions.value = { ...draft.memberPermissions }
+    prototypePreview.value = confirmed.value = false
+  }
+  const map = new Map(prepared.entries.map(entry => [entry.role, entry.projectId]))
+  projects.value = Object.fromEntries(seats.value
+    .filter(m => ['backend', 'frontend'].includes(m.cliProfile))
+    .map(m => [m.roleScenarioId, map.get(m.cliProfile) || unassignedValue]))
+}, { immediate: true })
+const previewRoles = computed(() => professional.value.filter(m => !m.unassigned &&
+  ['spec', 'frontend', 'test'].includes(m.existing?.profile ?? m.cliProfile)).map(m => m.name))
+const targets = computed(() => ({
+  projectId: props.projectId || null, coordinatorRole: hostRole.value,
+  memberOverrides: Object.fromEntries(activeMembers.value.map(m => [m.roleScenarioId, m.selection])),
+  unassignedRoles: activeMembers.value.filter(m => m.unassigned).map(m => m.roleScenarioId),
+  memberProjects: Object.fromEntries(activeMembers.value.filter(m => m.projectId).map(m => [m.roleScenarioId, m.projectId!])),
+}))
+watch([() => JSON.stringify(targets.value), () => props.catalog, refreshSkills], (_, __, cleanup) => {
+  skillPreview.value = undefined
+  previewError.value = ''
+  prototypePreview.value = false
+  confirmed.value = false
+  if (coordinator.value?.unassigned || !activeMembers.value.every(m => !!m.selection)) return
+  const request = new AbortController()
+  cleanup(() => request.abort())
+  void previewChannelSkills(props.scenario.id, targets.value, request.signal).then(result => {
+    if (!request.signal.aborted) skillPreview.value = result
+  }).catch(cause => {
+    if (!request.signal.aborted) previewError.value = errorMessage(cause)
+  })
+}, { immediate: true })
+const skillsByRole = computed(() => new Map(skillPreview.value?.seats.map(seat => {
+  const manual = seat.items.filter(item => item.id && item.manualOnly).length
+  const missing = seat.items.filter(item => !item.id).length
+  const auto = seat.items.length - missing - manual
+  return [seat.role, {
+    summary: [auto + ' 自动', manual + ' 手动', missing ? missing + ' 待指定' : ''].filter(Boolean).join(' · '),
+    detail: seat.items.map(item => [item.id ?? item.name + ' · 待指定',
+      item.fingerprint?.slice(0,10), item.manualOnly ? '仅手动' : ''].filter(Boolean).join(' · ')).join('\n'),
+  }]
+})))
 const elevated = computed(() => created.value.filter(m => m.permission !== 'readOnly'))
 const channelRevision = () => JSON.stringify([
   props.scenario.id, props.projectId, channelName.value, folderName.value, starterCaseId.value, effectiveAnswer.value,
-  hostRole.value, mode.value, runtimeKey(props.defaultRuntime),
-  activeMembers.value.map(m => [m.roleScenarioId, m.selection, m.projectId, m.name, m.permission, runtimeKey(m.runtime),
+  hostRole.value, mode.value, runtimeKey(props.defaultRuntime), props.preparation?.id,
+  activeMembers.value.map(m => [m.roleScenarioId, m.selection, m.projectId, m.unassigned, m.name, m.permission, runtimeKey(m.runtime),
     m.source, m.existing?.version, m.existing?.optionsRevision]),
 ])
 const projectCheck = useCreationProjects(() => [
   { id: props.projectId, label: '主工程' },
   ...activeMembers.value.map(m => ({ id: m.target, label: m.name })),
-], channelRevision)
+], channelRevision, { confirmGit: true })
+watch(() => props.preparation?.id, id => {
+  if (id) projectCheck.recheck()
+})
 watch(channelRevision, () => { confirmed.value = false }, { flush: 'sync' })
 const problem = computed(() => {
   if (!answer.value || !coordinator.value) return '请重新指定默认答复与协调员。'
@@ -178,16 +266,29 @@ const problem = computed(() => {
       used.add(m.selection)
     }
   }
+  if (previewError.value) return previewError.value
+  if (!skillPreview.value) return '正在核对成员技能来源…'
   if (starterCaseId.value && !starter.value) return '案例已变化，请重新选择。'
   return ''
 })
 
+function creationDraft(): PreparationConfig {
+  return {
+    customName: nameInput.value.trim() || undefined,
+    starterCaseId: starterCaseId.value || undefined,
+    coordinatorRole: hostRole.value, defaultRole: effectiveAnswer.value,
+    memberOverrides: targets.value.memberOverrides,
+    memberRuntimes: Object.fromEntries(created.value.filter(m => custom.value[m.roleScenarioId])
+      .map(m => [m.roleScenarioId, custom.value[m.roleScenarioId]!])),
+    memberPermissions: Object.fromEntries(created.value.map(m => [m.roleScenarioId, m.permission])),
+  }
+}
 function submit(action: 'apply_now' | 'create_proposal') {
   if (problem.value || props.disabled || props.busy) return
   if (action === 'apply_now' && (projectCheck.blocked || (elevated.value.length && !confirmed.value))) return
   emit('instantiate', action, {
-    memberRuntimes: Object.fromEntries(created.value.filter(m => custom.value[m.roleScenarioId]).map(m => [m.roleScenarioId, custom.value[m.roleScenarioId]!])),
-    memberPermissions: Object.fromEntries(created.value.map(m => [m.roleScenarioId, m.permission])),
+    skillPreviewDigest: skillPreview.value?.digest, prototypePreview: prototypePreview.value,
+    ...creationDraft(),
     expectedChannel: {
       name: channelName.value, folderName: folderName.value,
       members: Object.fromEntries(activeMembers.value.map(m => [m.roleScenarioId, {
@@ -195,12 +296,9 @@ function submit(action: 'apply_now' | 'create_proposal') {
       }])),
     },
     riskAcknowledged: !!elevated.value.length && confirmed.value,
-    customName: nameInput.value.trim() || undefined,
-    starterCaseId: starterCaseId.value || undefined,
-    coordinatorRole: hostRole.value, defaultRole: effectiveAnswer.value,
     reuseExistingMembers: false,
-    memberOverrides: Object.fromEntries(activeMembers.value.map(m => [m.roleScenarioId, m.selection])),
-    memberProjects: Object.fromEntries(activeMembers.value.filter(m => m.projectId).map(m => [m.roleScenarioId, m.projectId!])),
+    memberProjects: targets.value.memberProjects,
+    unassignedRoles: targets.value.unassignedRoles.length ? targets.value.unassignedRoles : undefined,
   }, projectCheck)
 }
 
@@ -280,8 +378,16 @@ function customize() {
       </div>
       <div class="fields">
         <label>频道名称<Input v-model="nameInput" size="sm" maxlength="128" :placeholder="scenario.suggestedName" /></label>
-        <div>主工程<SingleSelect aria-label="频道主工程" :model-value="projectId" size="sm"
-          :options="[{ label: '暂不绑定工程', value: '' }, ...projectOptions]" @update:model-value="emit('project', $event)" /></div>
+        <div>主工程
+          <div class="primary-picker">
+            <SingleSelect aria-label="频道主工程" :disabled="busy" :model-value="projectId" size="sm"
+              :options="[{ label: '暂不绑定工程', value: '' }, ...projectOptions]" @update:model-value="emit('project', $event)" />
+            <Button v-if="rnd && canPrepare" type="button" variant="outline" size="sm" class="accent"
+              :disabled="busy" @click="emit('prepare', creationDraft())">
+              <PlusCircle />新建研发项目
+            </Button>
+          </div>
+        </div>
       </div>
       <small class="line folder-summary"><Users />新建独立文件夹 · {{ folderName }}（频道及新助手）</small>
       <CreationProjectStatus :check="projectCheck" :busy="busy" />
@@ -298,7 +404,7 @@ function customize() {
             </div>
             <SingleSelect v-if="mode === '复用已有' && coordinator" v-model="dedicatedId" content-class="channel-seat-menu" :title="coordinator.name" aria-label="复用协调员"
               placeholder="选择可协调的助手" :options="candidates(coordinator)" size="sm" />
-            <SingleSelect v-if="mode === '成员兼任'" v-model="dualRole" content-class="channel-seat-menu" :title="coordinator?.name" aria-label="指定兼任成员" :options="memberOptions" size="sm" />
+            <SingleSelect v-if="mode === '成员兼任'" v-model="dualRole" content-class="channel-seat-menu" :title="coordinator?.name" aria-label="指定兼任成员" :options="coordinatorOptions" size="sm" />
           </div>
         </div>
       </div>
@@ -319,6 +425,12 @@ function customize() {
                 <span v-if="m.roleScenarioId === hostRole" class="mark"><Route :size="11" aria-hidden="true" />{{ m.dedicated ? '专职协调' : '兼任协调' }}</span>
               </div>
               <small class="duty" :title="m.duty">{{ m.duty }}</small>
+              <details v-if="skillsByRole.has(m.roleScenarioId) && !m.dedicated" class="text-xs">
+                <summary class="skill-summary cursor-pointer">
+                  {{ m.unassigned ? '随包技能' : m.creating ? '技能预览' : '原组合' }} · {{ skillsByRole.get(m.roleScenarioId)?.summary }}
+                </summary>
+                <p class="max-h-36 overflow-auto whitespace-pre-wrap break-all text-muted-foreground">{{ skillsByRole.get(m.roleScenarioId)?.detail || '空组合' }}</p>
+              </details>
               <small class="runtime-label" :title="runtimeLabel(m.runtime) + ' · ' + m.source">
                 <span class="truncate">{{ runtimeLabel(m.runtime) }}</span><span>{{ m.source }}</span>
               </small>
@@ -333,9 +445,9 @@ function customize() {
             <span v-else>{{ m.creating ? '新建' : m.existing ? '复用' : '待选择' }}</span>
           </div>
           <div class="binding">
-            <SingleSelect v-if="!m.dedicated && projectId" v-model="projects[m.roleScenarioId]" :disabled="busy"
+            <SingleSelect v-if="!m.dedicated && projectId" :model-value="projects[m.roleScenarioId]" :disabled="busy"
               :aria-label="m.roleName + '负责工程'" :title="m.binding" content-class="channel-seat-menu"
-              :options="[{ label: m.scope, value: '' }, ...projectOptions.map(p => ({ ...p, label: p.label + ' · 单独指定' }))]" />
+              :options="bindingOptions(m)" @update:model-value="setProject(m.roleScenarioId, $event)" />
             <span v-else>{{ m.binding }}</span>
           </div>
           <div class="seat-access">
@@ -362,18 +474,24 @@ function customize() {
           <small v-if="seatProblem(m) || error.startsWith(m.name + '：')" class="seat-error">{{ seatProblem(m) || error }}</small>
         </li>
       </ul>
+      <label v-if="projectId && previewRoles.length" class="line confirmation">
+        <Checkbox v-model="prototypePreview" :disabled="busy || !skillPreview" />
+        <span>允许预览绑定工程内的本地静态原型（{{ previewRoles.join('、') }}，仅本频道，直接创建时授权）</span>
+      </label>
       <label v-if="elevated.length" class="line confirmation">
         <Checkbox v-model="confirmed" :disabled="busy" />
         <span>我已核对成员、工程、运行工具和权限。完全访问可在有效工作区直接写入，协作事项仍需授权。</span>
       </label>
-      <small>{{ projectId ? '新助手单聊绑定各自负责的工程。频道直达非主工程时只读。' : '暂不绑定时仅用本次材料，后续绑定只影响频道。' }}
+      <small>{{ projectId ? '新助手单聊绑定各自负责的工程。未分配成员仅用本次材料，频道直达非主工程时只读。' : '未绑定工程时只用本次材料，预选的技能在频道中暂不加载。' }}
         {{ mode === '成员兼任' ? '兼任者不能自行批准。' : '专职协调员只读。' }}</small>
       <footer>
         <p v-if="problem || error" role="alert" class="line text-destructive"><CircleAlert />{{ problem || error }}</p>
         <small v-else aria-live="polite">新建 {{ newCount }} · 复用 {{ activeMembers.length - newCount }} · 完全访问 {{ fullCount }} · 工具或模型不同 {{ differentCount }}{{ starter ? ' · 带入草稿，不自动发送' : '' }}</small>
         <div class="line wrap justify-end">
+          <Button v-if="previewError" type="button" size="sm" variant="outline" :disabled="busy"
+            @click="refreshSkills++">重试核对</Button>
           <Button type="button" size="sm" variant="ghost" :disabled="busy" @click="customize">填入定制</Button>
-          <Button type="button" size="sm" variant="outline" :disabled="disabled || !!problem" @click="submit('create_proposal')">生成提案卡</Button>
+          <Button type="button" size="sm" variant="outline" :disabled="disabled || !!problem || prototypePreview" @click="submit('create_proposal')">生成提案卡</Button>
           <Button type="button" size="sm" :disabled="(!!elevated.length && !confirmed) || disabled || !!problem || projectCheck.blocked" @click="submit('apply_now')">{{ projectCheck.label(busy ? '创建中…' : '创建并打开') }}<ChevronRight /></Button>
         </div>
       </footer>
@@ -428,6 +546,8 @@ button:not(:disabled) { cursor: pointer; }
 .sample { padding: 10px 12px; }
 .sample strong { font-size: 12px; }
 .fields, .role, .seat { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fields { grid-template-columns: minmax(0, .9fr) minmax(0, 1.3fr); }
+.primary-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .fields > * { min-width: 0; display: grid; gap: 5px; grid-template-columns: minmax(0, 1fr); font-weight: 500; }
 .role { align-items: center; grid-template-columns: minmax(165px, 1fr) minmax(230px, 52%); padding: 11px 14px; }
 .role small { margin: 2px 0 0 22px; }
@@ -457,8 +577,9 @@ button:not(:disabled) { cursor: pointer; }
   font-size: 11px;
 }
 .heading { color: var(--setup-ink-muted); padding: 7px 0; font-size: 11px; }
-.folder-summary { margin-top: -6px; }
+.folder-summary { margin-top: -4px; }
 .duty { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.skill-summary { margin: 2px 0; color: var(--setup-ink-muted); font-variant-numeric: tabular-nums; }
 .runtime-label { display: flex; align-items: center; gap: 7px; color: var(--setup-ink); }
 .runtime-label > span:last-child { flex: none; color: var(--setup-ink-muted); }
 .reuse-note { grid-column: 1 / -1; margin-left: 37px; font-size: 11px; color: var(--setup-ink-muted); }
@@ -499,8 +620,11 @@ footer > div { margin-left: auto; }
   .seat > .line { grid-column: 1 / -1; }
   .duty { white-space: normal; }
 }
+@container (max-width: 580px) {
+  .fields { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
 @container (max-width: 470px) {
-  .fields, .role { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .role { grid-template-columns: minmax(0, 1fr); gap: 7px; }
   .seat { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .seat-access { grid-column: 1 / -1; }
   .seat-runtime { grid-template-columns: minmax(0, 1fr); }

@@ -149,6 +149,7 @@ export interface NormalizedModelListResult {
 
 export type AgentModelRole = 'chat' | 'delivery' | 'triage' | 'review' | 'pilot' | 'setup'
 export type AgentCanonicalTool =
+  | 'run_subagent'
   | 'home_workspace'
   | 'list_files'
   | 'read'
@@ -250,6 +251,8 @@ export interface AgentTurnResult {
   readonly model: { readonly provider: string, readonly id: string }
   readonly thinkingLevel: string | null
   readonly stderrTail: string
+  /** When present, distinguishes turn usage from a context occupancy reading. */
+  readonly turnTokens?: number | null
   readonly tokensUsed: number | null
   readonly outputTokens?: number | null
   readonly outputTokensReason?: string

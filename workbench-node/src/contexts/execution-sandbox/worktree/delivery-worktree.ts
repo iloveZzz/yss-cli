@@ -1,3 +1,4 @@
+import { assertGeneratedBaseline } from './project-initialization.js'
 import { execFile } from 'node:child_process'
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -220,10 +221,7 @@ export function candidateProjectDirectory(candidate: Pick<DeliveryCandidate, 'wo
   return candidate.prefix ? join(candidate.worktree, candidate.prefix) : candidate.worktree
 }
 
-/**
- * Create an isolated Git worktree and branch `yss/bot-<key>` for a delivery revision.
- * Automatically tears down the worktree and branch if any preparation step fails mid-way.
- */
+/** Create an isolated `yss/bot-<key>` worktree and tear it down if preparation fails. */
 export async function prepareCandidateWorktree(options: {
   dataDir: string
   deliveryId: string
@@ -232,6 +230,7 @@ export async function prepareCandidateWorktree(options: {
   key?: string
 }): Promise<DeliveryCandidate> {
   await verifyPinnedCheckout(options.pinned)
+  await assertGeneratedBaseline(options.pinned.rootPath, options.pinned.expectedHead)
   const key = options.key ?? newId()
   const branch = `yss/bot-${key}`
   const baseDir = join(options.dataDir, WORKTREES_DIR)

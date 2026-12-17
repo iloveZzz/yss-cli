@@ -47,12 +47,16 @@ export class CreationProjects {
       await access(id, 'read')
       let name = id
       try {
-        const root = this.root(id)
         name = String(this.workbench.project(id).name ?? id)
+        const root = this.root(id)
         const probe = roots.get(root) ?? await inspectProjectGit(root)
         roots.set(root, probe)
         if (this.root(id) !== root) fail('所选目录已变化，请重新检查。', id)
-        const { status, reason, canInitialize, parentRoot } = probe
+        const { parentRoot } = probe
+        const nested = parentRoot && probe.canInitialize
+        const status = nested ? 'manual_required' as const : probe.status
+        const reason = nested ? '当前目录属于父仓，请先在父仓完成首次提交或选择独立工程。' : probe.reason
+        const canInitialize = !nested && probe.canInitialize
         if (canInitialize) await access(id, 'write')
         const item = { projectId: id, name, path: root, parentRoot, status, reason, canInitialize,
           digest: sha256(JSON.stringify([id, probe.digest])) }
@@ -62,7 +66,8 @@ export class CreationProjects {
         const reason = error instanceof WorkbenchError ? error.message : '无法读写工程目录，请核对目录及权限。'
         if (!preview) this.report(id, error, reason)
         const detail = error instanceof WorkbenchError && typeof error.context?.detail === 'string' ? error.context.detail : undefined
-        items.push({ projectId: id, name, status: 'unavailable', canInitialize: false, reason, detail, digest: '' })
+        const missing = (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+        items.push({ projectId: id, name, ...(missing ? {directory:'missing' as const} : {}), status: 'unavailable', canInitialize: false, reason, detail, digest: '' })
       }
     }
     return { entries, items }

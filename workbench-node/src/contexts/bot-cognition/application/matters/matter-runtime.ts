@@ -1,9 +1,10 @@
+import { memberUnassigned } from '../../domain/channel-member-skills.js'
 import { MatterInputs } from './matter-inputs.js'
 import { MatterAutomation, continuationKey } from './matter-automation.js'
 import type { AutomationPermit } from '../../../../protocol/contracts/automation.js'
 import { MatterReceiptTransfers } from './matter-receipt-transfer.js'
 import { checkHome, chooseHome, eligibleHomes, verifyHome, type MatterHomePorts } from './matter-home.js'
-import { MatterAudience } from './matter-audience.js'
+import { MatterAudience, ReceiptScopeError } from './matter-audience.js'
 import { readyMembers, reassignRead, returnedWithoutChanges } from './matter-plan.js'
 import { locating, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { channelRole } from '../../../../protocol/contracts/bot-channel-routing.js'
@@ -14,7 +15,8 @@ import type { DelegationTaskRecord } from '../../../../protocol/contracts/bot-de
 import { WorkbenchError } from '../../../../protocol.js'
 import type { ChannelMatter, MatterScope } from '../../../../protocol/contracts/bot-matter.js'
 import type { ModelRow } from '../../../../store.js'
-import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
+import { MemberCapabilities } from './member-capabilities.js'
+import { capabilityIssue, channelWork } from '../../../../protocol/contracts/bot-channel-capabilities.js'
 import { type Workbench } from '../../../spec-governance/index.js'
 import { scanStructuredSecrets } from '../../domain/bot-memory-security.js'
 import type { BotDirectoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
@@ -29,6 +31,9 @@ import { instructionText, type MatterContext } from './matter-selection.js'
 import { ChannelMatterService, parseMatterCommand } from './matter-service.js'
 
 interface MatterRuntimePorts extends MatterOriginPorts, MatterHomePorts {
+  guiControl?: import('../../../execution-sandbox/index.js').GuiControlService
+  ensureSkillCatalog?: () => Promise<unknown>
+  assistantBusy?: (id: string) => boolean
   verifiers: import('../../../execution-sandbox/index.js').ScopedVerifierService
   dataDir: string
   directory: BotDirectoryRepository
@@ -70,8 +75,10 @@ export class ChannelMatterRuntime extends MatterAudience {
   private readonly pending = new Set<string>()
   private readonly snapshots = new Map<string, { until: number, value: ReturnType<LocalBotsAdmin['checkout']> }>()
 
+  readonly capabilities: MemberCapabilities
   constructor(protected readonly ports: MatterRuntimePorts) {
     super()
+    this.capabilities = new MemberCapabilities(ports)
     this.automation = new MatterAutomation(this, ports)
     this.origins = new MatterDeliveryOrigins(ports)
     this.service = new ChannelMatterService(ports.directory, ports.onChanged, {
@@ -95,26 +102,20 @@ export class ChannelMatterRuntime extends MatterAudience {
   }
 
   isEligible(id: string, projectId: string, conversationId?: string) {
+    if (conversationId && this.unassigned(id, conversationId)) return false
     return supportsCoordination(this.settings(id), 'receiveDelegation') && (!projectId || !!this.folder(id, this.projectFor(id, projectId, conversationId)))
   }
 
-  async verifyRecipients(ids: string[], projectId: string, dataDir: string, conversationId?: string) {
-    const registry = getDefaultAgentRuntimeRegistry()
-    await Promise.all(ids.map(async id => {
-      const runtime = asObject(this.settings(id).runtime)
-      const host = normalizeActiveAgentHost(runtime.host)
-      if (!host || !this.isEligible(id, projectId, conversationId)) forbidden('成员宿主或工程已失效，未派发任何分工。')
-      const model = asObject(runtime.model)
-      const selectedModel = typeof model.id === 'string' && typeof model.provider === 'string'
-        ? { id: model.id, provider: model.provider } : null
-      const [probe] = await Promise.all([
-        registry.probe(host, { dataDir, selectedModel }),
-        projectId ? this.ports.admin.checkout(this.projectFor(id, projectId, conversationId)) : null,
-      ])
-      if (selectedModel && (probe.status.model?.id !== selectedModel.id || probe.status.model.provider !== selectedModel.provider))
-        forbidden(String(this.settings(id).name) + '：实际模型与选择不符，未派发任何分工。')
-      if (!probe.status.available) throw new WorkbenchError('NOT_READY', '有成员宿主无法执行，未派发任何分工。', 503)
+  async verifyRecipients(ids: string[], m: ChannelMatter) {
+    const ctx = this.context(m.conversationId)
+    await Promise.all(ids.map(id => {
+      if (!this.isEligible(id, m.projectId, m.conversationId)) forbidden('成员宿主或工程已失效，未派发任何分工。')
+      return this.capabilities.verify(ctx, id, m)
     }))
+  }
+
+  capabilitySummary(conversationId: string, allowed?: readonly string[] | Set<string>) {
+    return this.capabilities.summary(this.context(conversationId), () => this.homes(conversationId), allowed)
   }
 
   private capable(id: string) { return supportsCoordination(this.settings(id)) }
@@ -131,6 +132,7 @@ export class ChannelMatterRuntime extends MatterAudience {
     return new ProofReader(id => this.ports.admin.checkout(id), ({ projectId, path }) => {
       if (!ctx.projectIds?.includes(projectId)) return false
       return ctx.memberIds.some(id => {
+        if (ctx.unassignedMemberIds?.includes(id)) return false
         if (projectId !== ctx.projectId && this.projectFor(id, ctx.projectId, ctx.conversationId) !== projectId) return false
         const folder = this.folder(id, projectId)
         return folder && (folder.mode !== 'selected' || Object.keys(folder.directories).some(dir => path.startsWith(dir + '/')))
@@ -238,11 +240,13 @@ export class ChannelMatterRuntime extends MatterAudience {
     const channelReadOnly = !!settings.channelReadOnly || conv.permission === 'readOnly'
     const valid = new Set(asArray(catalog?.assistants).filter(row => !row.archived).map(row => String(row.id)))
     const memberIds = Array.isArray(settings.memberIds) ? settings.memberIds.map(String).filter(id => valid.has(id)) : []
-    const projectsByMember = Object.fromEntries(memberIds.map(id => [id, this.projectFor(id, projectId, conversationId)]))
+    const unassignedMemberIds = memberIds.filter(id => memberUnassigned(settings, id))
+    const projectsByMember = Object.fromEntries(memberIds.map(id => [id, this.memberProject(id, projectId, settings)]))
     const projectIds = [...new Set([projectId, ...Object.values(projectsByMember)].filter(Boolean))]
     const coordinationOnlyIds = memberIds.filter(id => this.settings(id).scenarioId === 'channel-coordinator' ||
       Array.isArray(settings.coordinationOnlyIds) && settings.coordinationOnlyIds.includes(id))
-    return {
+    const result: MatterContext = {
+      capability: id => this.capabilities.describe(result, id),
       chooseAudience: (m, choice) => this.confirmAudience(m, choice, [m.hostId]),
       roles: Object.fromEntries(asArray(catalog?.assistants).filter(a => memberIds.includes(String(a.id))).map(a => {
         const cfg = asObject(a.settings)
@@ -250,42 +254,30 @@ export class ChannelMatterRuntime extends MatterAudience {
         const duty = [asObject(settings.memberDuties)[String(a.id)], cfg.name, cfg.title].join(' ')
         return [String(a.id), coordinationOnlyIds.includes(String(a.id)) ? 'coordinator' : channelRole(profile, duty)]
       })),
-      projectsByMember, coordinationOnlyIds, channelReadOnly,
+      projectsByMember, coordinationOnlyIds, unassignedMemberIds, channelReadOnly,
       defaultAssistantId: String(settings.defaultAssistantId),
       projectIds, conversationId, channelId: String(channel.id), projectId, hostId: String(settings.coordinatorId ?? settings.defaultAssistantId), memberIds,
-      canHost: id => active && this.capable(id) && this.options(id).delegation.canDelegate,
+      canHost: id => active && !unassignedMemberIds.includes(id) && this.capable(id) && this.options(id).delegation.canDelegate,
       canInvite: id => active && !memberIds.includes(id) && this.capable(id) && this.options(id).delegation.allowBeingDelegated,
-      canShare: (id, e) => !e.stale && !e.unavailable?.length && (!e.projectId || !!this.folder(id, e.projectId)) &&
+      canShare: (id, e) => !unassignedMemberIds.includes(id) && !e.stale && !e.unavailable?.length && (!e.projectId || !!this.folder(id, e.projectId)) &&
         (e.files ?? []).every(f => {
           const scope = this.folder(id, f.projectId)
           return scope && (scope.mode !== 'selected' || Object.keys(scope.directories).some(dir => f.path.startsWith(dir + '/')))
         }) &&
         scanStructuredSecrets('matter-evidence', JSON.stringify(e)).clean,
-      canWrite: scope => active && !!projectId && !channelReadOnly && !coordinationOnlyIds.includes(scope.assistantId)
+      canWrite: scope => active && !!projectId && !unassignedMemberIds.includes(scope.assistantId) && !channelReadOnly && !coordinationOnlyIds.includes(scope.assistantId)
         && projectIds.includes(scope.projectId) && memberIds.includes(scope.assistantId) && this.mayEdit(scope.assistantId, scope.projectId, scope.scope),
       delivery: this.delivery,
       matchingDeliveries: (goal: string) => !projectId ? [] : matchingDeliveries(this.ports.listDeliveries(), instructionText(goal), this.readable, projectIds),
     }
-  }
-
-  projectFor(assistantId: string, fallback: string, conversationId?: string) {
-    if (!fallback) return ''
-    if (conversationId) {
-      const ownerId = this.ports.directory.find('botConversation', conversationId)?.ownerId
-      const channel = asArray(this.ports.directory.find('botCatalog','main')?.channels).find(c => c.id === ownerId)
-      const settings = asObject(channel?.settings)
-      const override = asObject(settings.memberProjects)[assistantId]
-      if (typeof override === 'string' && override) return override
-      if (settings.memberProjectDefault === 'channel') return fallback
-    }
-    const binding = this.options(assistantId).projectBinding
-    return binding.enabled && binding.projectId ? binding.projectId : fallback
+    return result
   }
 
   async projects(conversationId: string) {
     const ctx = this.context(conversationId, true)
-    const rows = ctx.memberIds.flatMap(id => [...new Set([ctx.projectId, this.projectFor(id, ctx.projectId, ctx.conversationId)])]
-      .filter(pid => pid && this.folder(id, pid)).map(pid => ({ id, pid })))
+    const rows = ctx.memberIds.filter(id => !ctx.unassignedMemberIds?.includes(id))
+      .flatMap(id => [...new Set([ctx.projectId, ctx.projectsByMember?.[id] ?? ''])]
+        .filter(pid => pid && this.folder(id, pid)).map(pid => ({ id, pid })))
     const result = await Promise.all(rows.map(async ({ id, pid }) => {
       // Display snapshots only. Authorization and each write do a new checkout inspection.
       let cached = this.snapshots.get(pid)
@@ -300,7 +292,8 @@ export class ChannelMatterRuntime extends MatterAudience {
     return result.filter(row => row !== null)
   }
 
-  async verifyScope(scope: Pick<MatterScope, 'checkout' | 'projectId' | 'assistantId' | 'scope'>) {
+  async verifyScope(scope: Pick<MatterScope, 'checkout' | 'projectId' | 'assistantId' | 'scope'>, conversationId: string) {
+    if (this.unassigned(scope.assistantId, conversationId)) forbidden('成员未分配工程，无法申请写入。')
     const checkout = await this.ports.admin.checkout(scope.projectId)
     if (checkout.identity !== scope.checkout || !this.mayEdit(scope.assistantId, scope.projectId, scope.scope)) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '检出、目录或助手权限已变化，请重新核对写入范围。', 409)
@@ -386,7 +379,7 @@ export class ChannelMatterRuntime extends MatterAudience {
     const channel = asArray(catalog?.channels).find(item => item.id === m.channelId && !item.archived)
     const members = asObject(channel?.settings).memberIds
     const ctx = this.context(m.conversationId, true)
-    if (!m.projectId || !checkHome(m,project) || (task.effectivePermission !== 'readOnly' && (ctx.channelReadOnly || ctx.coordinationOnlyIds?.includes(actor)))) return false
+    if (!m.projectId || ctx.unassignedMemberIds?.includes(actor) || !checkHome(m,project) || (task.effectivePermission !== 'readOnly' && (ctx.channelReadOnly || ctx.coordinationOnlyIds?.includes(actor)))) return false
     if (!Array.isArray(members) || !members.includes(actor) || !members.includes(task.callerAssistantId)) return false
     if (!cleanup && isLive(m)) {
       try { this.assertRecipient(m, actor, project, task.recipientDigest) } catch { return false }
@@ -422,6 +415,10 @@ export class ChannelMatterRuntime extends MatterAudience {
   }
 
   readonly policy: DelegationMatterPolicy = {
+    capability: (matterId, id) => {
+      const m = this.service.require(matterId)
+      return this.capabilities.describe(this.context(m.conversationId), id, m)
+    },
     canRetryReturned: task => {
       if (!task.matterId || task.status !== 'completed' || task.changeFilePaths.length || task.worktreeResult) return false
       const m = this.service.get(task.matterId)
@@ -434,14 +431,14 @@ export class ChannelMatterRuntime extends MatterAudience {
       if (this.service.invitation(matterId, target)) return
       this.assertRecipient(m, target)
       this.inputs.material(m,target)
-      await this.verifyRecipients([target], m.projectId, this.ports.dataDir, m.conversationId)
+      await this.verifyRecipients([target], m)
     },
     canDelegate: caller => {
       if (!caller.matterId) return !caller.channelId
       const m = this.service.require(caller.matterId)
       const intent = m.rounds.find(row => row.jobId === caller.jobId)?.intent
       const binding = this.automation.forJob(m, caller.jobId)
-      if (m.deferred && !binding) return false
+      if ((m.deferred && !binding) || (!m.home && channelWork(m.goal).home)) return false
       if (binding && intent !== 'scheduledContinue') return false
       if (m.deliveries.length || m.deliveryAmbiguous || (intent && ['status', 'answer', 'direct', 'manualStep', 'receipt'].includes(intent))) return false
       return m.conversationId === caller.rootConversationId && !this.pauseReason(m) &&
@@ -453,7 +450,9 @@ export class ChannelMatterRuntime extends MatterAudience {
         if (explicit && explicit !== 'no_project') forbidden('本事项仅限材料，请先选择主工程并确认续办。')
         return 'no_project'
       }
-      return explicit || this.projectFor(id, m.projectId, m.conversationId)
+      const project = this.projectFor(id, m.projectId, m.conversationId)
+      if (!project) forbidden('成员未分配工程，请先为该岗位指定工程。')
+      return explicit || project
     },
     canTarget: (caller, target) => {
       if (!caller.matterId) return !caller.channelId
@@ -475,6 +474,9 @@ export class ChannelMatterRuntime extends MatterAudience {
       if (ctx.coordinationOnlyIds?.includes(task.calleeAssistantId)) forbidden('专职协调员不接收专业分工。')
       if (ctx.memberIds.includes(task.calleeAssistantId)) {
         const recipient = this.assertRecipient(m, task.calleeAssistantId, task.targetProjectId, task.recipientDigest)
+        const actual = this.capabilities.describe(ctx, task.calleeAssistantId, m, task.targetProjectId)
+        const issue = capabilityIssue(m.goal, actual.role, actual, true)
+        if (issue) forbidden(issue + '。请核对接手成员的技能、工程和工具。')
         if (phase === 'dispatch') {
           task.recipientDigest = recipient.digest
           task.recipientService = recipient.service
@@ -558,8 +560,9 @@ export class ChannelMatterRuntime extends MatterAudience {
         for (const pin of pins) {
           if (pin || pins.size === 1) this.assertRecipient(m, batch.wakeTargetAssistantId, undefined, pin, true)
         }
-      } catch {
-        return { recipientBlocked: true, pauseReason: '接收人的服务、成员资格或材料范围已变化，请核对或转交原回执。' }
+      } catch (cause) {
+        const reason = cause instanceof ReceiptScopeError ? cause.message : '无法核对原批次的接收授权'
+        return { recipientBlocked: true, pauseReason: reason + '。已暂停自动投递，请核对接收范围或转交原回执。' }
       }
       return { pauseReason: this.pauseReason(m, manual) }
     },
@@ -656,7 +659,7 @@ export class ChannelMatterRuntime extends MatterAudience {
             }
             for (const s of row.scopes.filter(s => hold.actors.includes(s.assistantId) &&
               (s.status === 'approved' || s.status === 'pending'))) {
-              try { await this.verifyScope(s) } catch (cause) {
+              try { await this.verifyScope(s, conversationId) } catch (cause) {
                 if (s.status === 'approved') this.service.invalidateScopes(row.id, row.version, [s.id])
                 throw cause
               }
@@ -664,9 +667,9 @@ export class ChannelMatterRuntime extends MatterAudience {
           }
         }
         if (m && !m.projectId && ['requestScope','approveScope'].includes(cmd.action)) forbidden('请先为本事项选择主工程。')
-        if (cmd.action === 'requestScope') await this.verifyScope(cmd)
+        if (cmd.action === 'requestScope') await this.verifyScope(cmd, conversationId)
         if (cmd.action === 'approveScope' && m) {
-          for (const scope of m.scopes.filter(s => cmd.scopeIds.includes(s.id))) await this.verifyScope(scope)
+          for (const scope of m.scopes.filter(s => cmd.scopeIds.includes(s.id))) await this.verifyScope(scope, conversationId)
         }
         if (cmd.action === 'invite' && !scanStructuredSecrets('expert-invite', cmd.brief + '\n' + cmd.purpose).clean) {
           forbidden('专家简报包含敏感信息，未投递。')

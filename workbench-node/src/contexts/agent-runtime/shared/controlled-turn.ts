@@ -58,7 +58,7 @@ export async function checkAutomatedMatter(port: AgentExecutionPort, req: AgentT
   if (!req.collaboration || !server || server.controlledHost || req.delivery || req.extensionPolicy !== 'none' ||
       req.sandboxMode !== (port.automatedSandboxMode ?? 'off') || req.sessionId || req.sessionFile ||
       req.sessionRef || req.sessionsDir || req.workingDir || req.images?.length || req.explorationDeadline != null ||
-      server.readOnly !== req.readOnly || server.interactiveTools || server.structuredInputTools || server.verifierTools || server.gitTools || server.wordDocumentTools ||
+      server.readOnly !== req.readOnly || server.subagentTools || server.interactiveTools || server.structuredInputTools || server.verifierTools || server.gitTools || server.wordDocumentTools ||
       server.cuaTools || server.ocrTools || (!req.hasProjectCheckout && server.allowFileTools) ||
       !port.automation?.isolatedExecution || !(req.readOnly ? port.automation.readOnly : port.automation.candidateWrite) ||
       (port.requiresExplicitModel && !req.model)) {
@@ -83,7 +83,7 @@ export function checkAutomation(req: AgentTurnRequest) {
       req.extensionPolicy !== 'none' || req.sandboxMode === 'required' || req.sessionId || req.sessionFile ||
       req.sessionRef || req.sessionsDir || req.workingDir || req.images?.length || req.explorationDeadline != null || !server?.allowFileTools ||
       server.controlledHost !== req.purpose || server.readOnly !== req.readOnly ||
-      server.workspaceFileTools || server.homeWorkspaceTools || server.delegationTools || server.setupTools ||
+      server.workspaceFileTools || server.homeWorkspaceTools || server.delegationTools || server.subagentTools || server.setupTools ||
       server.wordDocumentTools || server.cuaTools || server.ocrTools || server.gitTools ||
       (server.verifierTools && (req.purpose !== 'mandate' || req.readOnly))) {
     denied('本次交付的候选目录、独立会话或工具授权不符。')

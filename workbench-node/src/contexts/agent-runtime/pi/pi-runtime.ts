@@ -44,6 +44,7 @@ const RPC_BASE_ARGS_NO_MCP = [
 ]
 const RPC_BASE_ARGS = [...RPC_BASE_ARGS_NO_MCP, '--no-mcp']
 const WORKBENCH_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
+  'run_subagent',
   'list_files',
   'read',
   'edit',
@@ -996,6 +997,7 @@ function buildPiEditExtensionSource(
     wordDocumentTools?: boolean
     cuaTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
     delegationTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
+    subagentTools?: EditServerHandle['subagentTools']
     gitTools?: EditServerHandle['gitTools']
     ocrTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
   },
@@ -1122,7 +1124,7 @@ export default function yssEditBridge(pi) {
       cardType: Type.Union([Type.Literal("choice"), Type.Literal("form"), Type.Literal("draft"), Type.Literal("confirm")]),
       title: Type.String(),
       reason: Type.Optional(Type.String()),
-      interaction: Type.Optional(${JSON.stringify(skillInteractionToolSchema())}),
+      interaction: Type.Optional(${JSON.stringify(skillInteractionToolSchema(options.allowFileTools))}),
       multiSelect: Type.Optional(Type.Boolean()),
       options: Type.Optional(Type.Array(Type.Object({ label: Type.String(), description: Type.Optional(Type.String()) }))),
       fields: Type.Optional(Type.Array(Type.Object({
@@ -1212,7 +1214,7 @@ export default function yssEditBridge(pi) {
     label: "读取启用技能",
     description: "读取已启用或本轮手选的技能正文及其允许的引用。",
     parameters: Type.Object({
-      skillId: Type.String({ description: "技能索引中提供的带命名空间技能标识" }),
+      skillId: Type.String({ description: "本轮索引中的完整技能 ID。用 @index/1 分页查阅本轮可读 ID，按 next 续查。" }),
       reference: Type.Optional(Type.String({ description: "正文声明的 references/ 下 Markdown 相对路径。仅可读取该技能当前绑定来源中已校验的文档。" })),
     }),
     async execute(_id, args, signal) { return callMcp("read_skill", args, signal, false, _id); }
@@ -1257,7 +1259,7 @@ export default function yssEditBridge(pi) {
     )},
     async execute(toolCallId, args, signal) { return callMcp(${JSON.stringify(tool.name)}, args ?? {}, signal, true, toolCallId); }
   });`).join('\n') : ''}
-  ${[...(options.delegationTools ?? []).map(t => ({ t, label: `跨 Bot 委派 · ${t.name}`, lr: true })), ...(options.gitTools ?? []).map(t => ({ t, label: '话题 Git · ' + t.name, lr: t.name === 'git_commit' || t.name === 'git_push' })), ...(options.ocrTools ?? []).map(t => ({ t, label: `只读代码审查 · ${t.name}`, lr: t.name === 'ocr_review' }))].map(({ t, label, lr }) => `
+  ${[...(options.subagentTools ?? []).map(t => ({ t, label: '只读子代理', lr: true })), ...(options.delegationTools ?? []).map(t => ({ t, label: `跨 Bot 委派 · ${t.name}`, lr: true })), ...(options.gitTools ?? []).map(t => ({ t, label: '话题 Git · ' + t.name, lr: t.name === 'git_commit' || t.name === 'git_push' })), ...(options.ocrTools ?? []).map(t => ({ t, label: `只读代码审查 · ${t.name}`, lr: t.name === 'ocr_review' }))].map(({ t, label, lr }) => `
   pi.registerTool({
     name: ${JSON.stringify(t.name)}, label: ${JSON.stringify(label)}, description: ${JSON.stringify(t.description)},
     parameters: ${JSON.stringify(t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {}, additionalProperties: true })},
@@ -1364,6 +1366,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     extensionPolicy,
     extensionSkipReason: options.extensionSkipReason,
     hasProjectCheckout: options.hasProjectCheckout,
+    managedSubagents: !!options.editServer?.subagentTools,
     cuaBrowserActive: Boolean(options.editServer?.browserUnavailable || options.editServer?.cuaTools?.some(t => t.name === 'cua_browser_prepare')),
   })
 
@@ -1399,6 +1402,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         readonlyRetrievalTools: options.editServer.readonlyRetrievalTools,
         wordDocumentTools: options.editServer.wordDocumentTools,
         cuaTools: options.editServer.cuaTools,
+        subagentTools: options.editServer.subagentTools,
         delegationTools: options.editServer.delegationTools,
         gitTools: options.editServer.gitTools,
         ocrTools: options.editServer.ocrTools,

@@ -86,3 +86,35 @@ body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="sheet-cont
   .bot-catalog .catalog-role, .bot-catalog .catalog-line:has(.counts) time { display: none; }
   .bot-catalog .catalog-line:has(.counts) { padding-right: 23px; }
 }
+
+/* Portal menus leave focus outside the list. Keep the row and its time slot stable. */
+.bot-catalog :is(.bot-entry, .catalog-favorites button)[data-menu-open] { background-color:var(--pi-chrome-hover); }
+.bot-catalog .bot-entry[data-menu-open] time { visibility:hidden; }
+.bot-catalog .bot-entry[data-menu-open] .bot-entry-actions .bot-entry-action { opacity:1; }
+.bot-catalog .bot-archive { margin-top:6px; border-top:1px solid var(--border); padding-top:7px; }
+.bot-archive .archive-heading { display:flex; align-items:center; justify-content:space-between; gap:4px; }
+.bot-archive .archive-heading .archive-toggle { padding:0 8px; gap:5px; font-size:13px; font-weight:600; color:var(--foreground); }
+.bot-archive .archive-toggle span { color:var(--muted-foreground); font-size:11px; font-weight:500; font-variant-numeric:tabular-nums; }
+.bot-archive .archive-cleanup { color:var(--muted-foreground); gap:4px; }
+.bot-archive .archive-cleanup:is(:hover,:focus-visible), .bot-archive .archive-row .archive-delete { color:var(--brand-color-error-active); }
+.bot-archive .archive-row { min-height:34px; }
+.bot-archive .archive-row .archive-name { flex:1; min-width:0; justify-content:flex-start; padding:0 8px; gap:7px; color:var(--foreground); }
+.bot-archive .archive-name > svg { width:22px; color:var(--muted-foreground); }
+.bot-archive .archive-row .archive-op { flex:none; padding:0 7px; }
+.bot-archive .archive-op svg { display:none; }
+@container bot-catalog (width < 260px) {
+  .bot-archive .archive-op span { display:none; }
+  .bot-archive .archive-op svg { display:block; width:15px; height:15px; }
+}
+@media (hover:none), (pointer:coarse) {
+  .bot-catalog .bot-entry .bot-entry-actions { top:50%; transform:translateY(-50%); }
+  .bot-catalog .bot-entry .bot-entry-actions .bot-entry-action { opacity:1; width:44px; height:44px; }
+  .bot-catalog .catalog-line { padding-right:40px; }
+  .bot-catalog .catalog-line time { display:none; }
+  .bot-archive .archive-heading button, .bot-archive .archive-row button { min-height:44px; }
+}
+.bot-move-notice {
+  position:fixed; z-index:45; left:50%; top:52px; transform:translateX(-50%); pointer-events:none;
+  padding:7px 14px; background:var(--workbench-glass-popup); border:1px solid var(--yss-colors-border);
+  box-shadow:var(--workbench-glass-popup-shadow); border-radius:10px; overflow-wrap:anywhere;
+}

@@ -203,6 +203,8 @@ export function toolTitle(operation: unknown): string {
       return '抓取网页内容'
     case 'get_search_content':
       return '读取搜索详情'
+    case 'run_subagent':
+      return '只读子代理'
     case 'subagent':
       return '委派子代理'
     case 'codemode':

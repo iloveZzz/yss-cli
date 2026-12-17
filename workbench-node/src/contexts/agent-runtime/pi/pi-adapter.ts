@@ -41,6 +41,7 @@ export interface PiAdapterDeps {
 }
 
 const PI_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
+  run_subagent: 'run_subagent',
   home_workspace: 'home_workspace',
   list_files: 'list_files',
   read: 'read',

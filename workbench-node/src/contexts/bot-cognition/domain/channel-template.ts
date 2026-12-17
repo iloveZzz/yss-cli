@@ -1,3 +1,4 @@
+import { assertAssignedCoordinator } from './channel-member-skills.js'
 import { WorkbenchError } from '../../../protocol.js'
 import { channelFolderName, channelSeatCanEdit, findSetupScenarioPreset } from '../../../protocol/contracts/bot-setup-scenarios.js'
 import type { SetupOperation, StoredBotSetupProposal } from './setup-schema.js'
@@ -18,7 +19,7 @@ export function validateChannelTemplate(
 ) {
   if (!templateId) {
     if (operations.some(op => op.kind === 'create_assistant' && op.permission === 'fullAccess' ||
-      op.kind === 'create_channel' && op.memberProjectDefault)) {
+      op.kind === 'create_channel' && (op.memberProjectDefault || op.unassignedMemberRefs?.length))) {
       throw new WorkbenchError('FORBIDDEN', '请在频道模板中核对成员及完全访问权限。', 403)
     }
     return
@@ -37,24 +38,33 @@ export function validateChannelTemplate(
     throw conflict()
   }
   const refs = new Set([...channel.memberIds.map(id => 'id:' + id), ...channel.memberNames.map(name => 'name:' + name)])
-  if (Object.keys(channel.memberProjects ?? {}).some(ref => !refs.has(ref))) throw conflict()
+  const unassigned = new Set(channel.unassignedMemberRefs)
+  assertAssignedCoordinator(unassigned.has(channel.coordinatorId ? 'id:' + channel.coordinatorId : 'name:' + channel.coordinatorName))
+  const wasUnassigned = (ref: string) => original?.unassignedMemberRefs?.includes(ref) ?? false
+  if (Object.keys(channel.memberProjects ?? {}).some(ref => !refs.has(ref) || unassigned.has(ref)) ||
+      unassigned.size !== (channel.unassignedMemberRefs?.length ?? 0) ||
+      [...unassigned].some(ref => templateId !== 'channel-rnd-delivery' || !refs.has(ref))) throw conflict()
   if (pinned && (!original || original.mainProjectId !== channel.mainProjectId ||
       original.dedicatedCoordinator !== channel.dedicatedCoordinator || original.coordinatorId !== channel.coordinatorId ||
       JSON.stringify(original.memberIds) !== JSON.stringify(channel.memberIds) ||
       original.memberNames.length !== channel.memberNames.length ||
-      channel.memberIds.some(id => original.memberProjects?.['id:' + id] !== channel.memberProjects?.['id:' + id]))) throw conflict()
+      channel.memberIds.some(id => wasUnassigned('id:' + id) !== unassigned.has('id:' + id) ||
+        original.memberProjects?.['id:' + id] !== channel.memberProjects?.['id:' + id]))) throw conflict()
   for (const op of creates) {
     const role = op.scenarioId
-    const target = channel.memberProjects?.['name:' + op.name] ?? channel.mainProjectId
+    const noProject = unassigned.has('name:' + op.name)
+    const target = noProject ? undefined : channel.memberProjects?.['name:' + op.name] ?? channel.mainProjectId
+    if (noProject && (op.projectFolders.length || !['backend-engineer', 'frontend-engineer'].includes(role ?? ''))) throw conflict()
     if (!role || !preset.members?.some(m => m.scenarioId === role) ||
         findSetupScenarioPreset(role)?.cliProfile !== op.profile || op.folderId || op.folderName !== folder.name ||
         !channel.memberNames.includes(op.name) || op.projectBindingId !== target ||
         (op.skillProjectId ?? undefined) !== target) throw conflict()
     const prior = pinned?.operations.find(p => p.kind === 'create_assistant' && p.scenarioId === role)
     if (pinned && (prior?.kind !== 'create_assistant' || prior.projectBindingId !== target ||
+        wasUnassigned('name:' + prior.name) !== noProject ||
         (original?.coordinatorName === prior.name) !== (channel.coordinatorName === op.name) ||
         original?.memberProjects?.['name:' + prior.name] !== channel.memberProjects?.['name:' + op.name])) throw conflict()
-    if (op.permission !== 'readOnly' && !channelSeatCanEdit(templateId, role, op.profile, channel.mainProjectId)) {
+    if (op.permission !== 'readOnly' && !channelSeatCanEdit(templateId, role, op.profile, target)) {
       throw new WorkbenchError('FORBIDDEN', op.name + '：此成员仅允许只读。', 403)
     }
   }

@@ -20,7 +20,7 @@ interface DesktopWindowBridge {
   onWindowStateChanged?: (listener: (state: DesktopWindowState) => void) => () => void
   setAlwaysOnTop?: (value: boolean) => Promise<DesktopWindowState | null>
   titleBarDoubleClick?: () => Promise<{ ok: boolean }>
-  chooseProjectDirectory?: () => Promise<string | null>
+  chooseProjectDirectory?: (suggested?: string) => Promise<string | null>
   listProjectOpenApps?: () => Promise<DesktopOpenApp[]>
   openProjectDirectory?: (appId: string, directory: string) => Promise<{ ok: boolean; error?: string }>
 }

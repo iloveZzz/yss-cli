@@ -109,6 +109,7 @@ export const BOT_COGNITION_RECORD_KINDS = [
   'botConversation',
   'botHomeSelection',
   'botHomeRestore',
+  'botProjectPreparation', 'botHomeSetup',
   'botConversationSession',
   'botCreation',
   'botDelegationBatch',

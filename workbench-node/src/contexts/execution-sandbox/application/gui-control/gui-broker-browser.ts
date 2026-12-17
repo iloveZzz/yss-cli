@@ -135,50 +135,39 @@ export async function bindPreparedBrowser(ctx: GuiRoundContext): Promise<boolean
   if (ctx.activeBrowserTargetId && ctx.activeBrowserTabId) return true
   if (ctx.attachedExistingChrome || ctx.activeBrowserPid === undefined) return false
 
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    if (ctx.activeBrowserWindowId === undefined) {
-      const bwWins = await ctx.client.callTool(
-        ctx.activeMode,
-        'list_windows',
-        { pid: ctx.activeBrowserPid, session: ctx.sessionTag },
-        { expectedGeneration: ctx.boundGeneration, timeoutMs: 8000 },
-      )
-      const firstWin = Array.isArray(bwWins.structured?.windows)
-        ? (bwWins.structured.windows[0] as Record<string, unknown> | undefined)
-        : undefined
-      if (firstWin && (typeof firstWin.window_id === 'number' || typeof firstWin.window_id === 'string')) {
-        ctx.activeBrowserWindowId = firstWin.window_id
-        ctx.knownWindows.set(String(ctx.activeBrowserWindowId), {
-          appId: 'cua.isolated.browser',
-          name: 'Isolated Browser',
-          pid: ctx.activeBrowserPid,
-          isIsolatedBrowser: true,
-        })
+  // A just-launched browser can briefly expose only zero-size helper windows.
+  // Re-list within the driver-owned PID instead of retrying a stale first window.
+  const pid = ctx.activeBrowserPid
+  for (let attempt = 0; attempt < 6 && !ctx.revoked; attempt++) {
+    const candidates = new Set<string | number>()
+    if (attempt === 0 && ctx.activeBrowserWindowId !== undefined) candidates.add(ctx.activeBrowserWindowId)
+    if (!candidates.size) {
+      const result = await ctx.client.callTool(ctx.activeMode, 'list_windows',
+        { pid, session: ctx.sessionTag }, { expectedGeneration: ctx.boundGeneration, timeoutMs: 8000 })
+      const wins = result.ok && Array.isArray(result.structured?.windows)
+        ? result.structured.windows as Record<string,unknown>[] : []
+      for (const win of wins) {
+        if (win.pid != null && Number(win.pid) !== pid) continue
+        const bounds = win.bounds as Record<string, unknown> | undefined
+        if (bounds && (bounds.width === 0 || bounds.height === 0)) continue
+        if (typeof win.window_id === 'number' || typeof win.window_id === 'string') candidates.add(win.window_id)
+        if (candidates.size >= 4) break
       }
     }
-    if (ctx.activeBrowserWindowId !== undefined) {
-      const numericWindowId =
-        typeof ctx.activeBrowserWindowId === 'number'
-          ? ctx.activeBrowserWindowId
-          : Number.parseInt(String(ctx.activeBrowserWindowId), 10)
-      const bindRes = await ctx.client.callTool(
-        ctx.activeMode,
-        'get_browser_state',
-        {
-          pid: ctx.activeBrowserPid,
-          window_id: Number.isFinite(numericWindowId) ? numericWindowId : ctx.activeBrowserWindowId,
-          session: ctx.sessionTag,
-        },
-        { expectedGeneration: ctx.boundGeneration, timeoutMs: 10_000 },
-      )
-      if (bindRes.ok && bindRes.structured) {
-        updateBrowserHandlesFromStructured(ctx, bindRes.structured)
-        if (ctx.activeBrowserTargetId && ctx.activeBrowserTabId) return true
-      }
+    for (const windowId of candidates) {
+      if (ctx.revoked) return false
+      const result = await ctx.client.callTool(ctx.activeMode, 'get_browser_state', {
+        pid, window_id: /^\d+$/.test(String(windowId)) ? Number(windowId) : windowId, session: ctx.sessionTag,
+      }, { expectedGeneration: ctx.boundGeneration, timeoutMs: 10000 })
+      if (!result.ok || !result.structured || typeof result.structured.target_id !== 'string') continue
+      ctx.activeBrowserTabId = undefined
+      updateBrowserHandlesFromStructured(ctx, result.structured)
+      if (!ctx.activeBrowserTargetId || !ctx.activeBrowserTabId) continue
+      ctx.activeBrowserWindowId = windowId
+      ctx.knownWindows.set(String(windowId), { appId:'cua.isolated.browser', name:'Isolated Browser', pid, isIsolatedBrowser:true })
+      return true
     }
-    if (attempt < 3) {
-      await new Promise(resolve => setTimeout(resolve, 250))
-    }
+    if (attempt < 5) await new Promise(resolve => setTimeout(resolve, 300))
   }
   return Boolean(ctx.activeBrowserTargetId && ctx.activeBrowserTabId)
 }
@@ -414,42 +403,24 @@ export async function handleBrowserPrepare(
     const ownerObj = (prepStruct.endpoint_ownership && typeof prepStruct.endpoint_ownership === 'object'
       ? prepStruct.endpoint_ownership
       : {}) as Record<string, unknown>
-    const browserPid =
-      typeof prepStruct.pid === 'number'
-        ? prepStruct.pid
-        : typeof ownerObj.owner_pid === 'number'
-          ? ownerObj.owner_pid
-          : undefined
-    let browserWindowId =
-      typeof prepStruct.window_id === 'number' || typeof prepStruct.window_id === 'string'
-        ? prepStruct.window_id
-        : undefined
-    if (driverPrep.ok && browserPid !== undefined && browserWindowId === undefined) {
-      const bwWins = await ctx.client.callTool(
-        ctx.activeMode,
-        'list_windows',
-        { pid: browserPid, session: ctx.sessionTag },
-        { expectedGeneration: ctx.boundGeneration, timeoutMs: 8000 },
-      )
-      const firstWin = Array.isArray(bwWins.structured?.windows)
-        ? (bwWins.structured.windows[0] as Record<string, unknown> | undefined)
-        : undefined
-      if (firstWin && (typeof firstWin.window_id === 'number' || typeof firstWin.window_id === 'string')) {
-        browserWindowId = firstWin.window_id
-      }
+    const browserPid = prepStruct.prepared_pid ?? prepStruct.pid ?? ownerObj.owner_pid
+    if (driverPrep.ok && typeof browserPid === 'number' && browserPid > 1) {
+      ctx.activeBrowserPid = browserPid
+      if (typeof prepStruct.window_id === 'number' || typeof prepStruct.window_id === 'string')
+        ctx.activeBrowserWindowId = prepStruct.window_id
     }
-    if (browserWindowId !== undefined) {
-      ctx.knownWindows.set(String(browserWindowId), {
-        appId: 'cua.isolated.browser',
-        name: 'Isolated Browser',
-        pid: browserPid,
-        isIsolatedBrowser: true,
-      })
+    if (!driverPrep.ok || !await bindPreparedBrowser(ctx) || ctx.revoked) {
+      recordPrepareEvidence(ctx, 'external_isolated', '受管驱动未能绑定隔离浏览器页面', toolCallId, 'partial')
+      const reason = driverPrep.ok ? '隔离浏览器已启动，但驱动未能绑定本轮页面。' : '受管驱动未能启动隔离浏览器。'
+      return { ok:false, isError:true, errorCode:'PREPARE_FAILED', rawText:reason, content:[{type:'text',text:reason}] }
     }
-    if (browserPid !== undefined) ctx.activeBrowserPid = browserPid
-    if (browserWindowId !== undefined) ctx.activeBrowserWindowId = browserWindowId
-    if (driverPrep.ok) {
-      await bindPreparedBrowser(ctx)
+    if (previewUrl) {
+      const nav = await ctx.client.callTool(ctx.activeMode, 'browser_navigate', {
+        target_id:ctx.activeBrowserTargetId, tab_id:ctx.activeBrowserTabId, url:previewUrl, session:ctx.sessionTag,
+      }, { expectedGeneration:ctx.boundGeneration, timeoutMs:25000 })
+      const post = handleBrowserPostResponse(ctx, toolName, 'browser_navigate', args, nav)
+      if (post.blocked) return post.blocked
+      if (!nav.ok) return browserDenied('受管驱动未能打开本轮静态原型。')
     }
   }
 

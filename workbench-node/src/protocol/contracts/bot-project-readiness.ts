@@ -11,6 +11,13 @@ export interface ProjectReadiness {
   detail?: string
   digest: string
   canInitialize: boolean
+  directory?: 'missing' | 'empty' | 'metadata' | 'populated' | 'unavailable'
+  git?: 'none' | 'unborn' | 'empty' | 'ready' | 'nested' | 'manual'
+  yss?: 'none' | 'installed' | 'mismatch' | 'invalid' | 'recovery'
+  profile?: string
+  application?: 'none' | 'ddd' | 'mvc' | 'vue' | 'other'
+  actions?: ('generate' | 'new' | 'attach' | 'reuse' | 'git')[]
+  cli?: 'available' | 'legacy' | 'missing'
 }
 
 export interface ProjectConfirmation {

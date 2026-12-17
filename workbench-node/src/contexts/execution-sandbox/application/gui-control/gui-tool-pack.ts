@@ -1,5 +1,24 @@
+import { isAbsolute, resolve } from 'node:path'
+import { prototypePreviewHint } from '../../domain/gui-control-policy.js'
 import type { EffectiveGuiControlPolicy } from '../../../../protocol/contracts/gui-control.js'
-import type { GuiToolDefinition } from './gui-types.js'
+import type { GuiRoundBrokerParams, GuiToolDefinition } from './gui-types.js'
+
+// Relative paths belong to the checkout, never the workbench process directory.
+// The preview server independently enforces the directory and symlink rules.
+export function prototypeRequest(params: GuiRoundBrokerParams, args: Record<string, unknown>) {
+  if (args.prototype_file === undefined) return {}
+  const file = typeof args.prototype_file === 'string' ? args.prototype_file.trim() : ''
+  if (!file) return { error: '请提供非空的静态原型文件路径。' }
+  if (args.url) return { error: 'prototype_file 和 url 只能指定一项。' }
+  if (!params.hasBoundValidProject || !params.effectiveWorkspaceRoots.length)
+    return { error: '当前未绑定可读的工程目录，无法预览本地原型。' }
+  if (!params.policy.allowProjectPrototypePreview)
+    return { error: '本轮未开启「允许绑定工程本地原型预览」。请检查频道的「检查原型预览授权」或助手 GUI 设置和本轮范围，勿更换路径重试。' }
+  if (isAbsolute(file)) return { file }
+  if (!params.checkoutRoot || file.split(/[\\/]/).includes('..'))
+    return { error: '请提供相对绑定工程根目录的路径，或授权目录内的绝对路径。' }
+  return { file: resolve(params.checkoutRoot, file) }
+}
 
 const INTERESTING_STATES = new Set([
   'disabled',
@@ -234,13 +253,15 @@ export function buildGuiToolDefinitions(
     defs.push(
       {
         name: 'cua_browser_prepare',
-        description: '纯 G2 工程静态原型用 prototype_file 单独打开，采用临时隔离分区。普通网站按本轮显式配置的连接模式（isolated_named 隔离持久化档案 / isolated_new 每次全新隔离 / 显式允许的 attach_chrome 本机 Chrome）准备并绑定受控浏览器会话，返回持久化标识、target_id、tab_id 与可操作的标签页；attach_chrome 失败绝不静默回退无状态浏览器。',
+        description: prototypePreviewHint(policy) + '普通网站按本轮显式配置的连接模式（isolated_named 隔离持久化档案 / isolated_new 每次全新隔离 / 显式允许的 attach_chrome 本机 Chrome）准备并绑定受控浏览器会话，返回持久化标识、target_id、tab_id 与可操作的标签页；attach_chrome 失败绝不静默回退无状态浏览器。',
         inputSchema: {
           type: 'object',
           properties: {
             url: { type: 'string', description: '可选：计划访问的 HTTP/HTTPS 网址，附着 Chrome 时仅操作本轮新开的标签页' },
             verify_text: { type: 'string', maxLength: 120, description: '可选：此页面应显示的非敏感固定文案，用于补充验证。' },
-            prototype_file: { type: 'string', description: '可选：绑定工程有效工作区内的静态原型绝对路径' },
+            ...(policy.allowProjectPrototypePreview ? {
+              prototype_file: { type: 'string', description: '静态原型 HTML 的工程相对路径或授权目录内的绝对路径。纯 G2 自动使用临时隔离分区。' },
+            } : {}),
           },
         },
       },

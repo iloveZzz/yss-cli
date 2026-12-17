@@ -10,10 +10,13 @@ import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { assistantLabel, getBotRuntime, type Assistant, type ChannelRuntime, type ChannelSettings } from '@/services/workbench-bots'
 import { agentHostLabels } from '@/services/workbench-platform'
+import type { ChannelCapability } from '@yss/protocol/contracts/bot-channel-capabilities.js'
+import MemberCapabilities from './MemberCapabilities.vue'
 import BotAvatar from './BotAvatar.vue'
 import BotChannelAvatar from './BotChannelAvatar.vue'
 
-const props = defineProps<{ assistants: Assistant[]; channelRuntimes?: ChannelRuntime[]; projects?: { id: string; name: string }[]; creating?: boolean; loading?: boolean }>()
+const props = defineProps<{ capabilities?: ChannelCapability[]; assistants: Assistant[]; channelRuntimes?: ChannelRuntime[]; projects?: { id: string; name: string }[]; creating?: boolean; loading?: boolean }>()
+const byMember = computed(() => new Map(props.capabilities?.map(member => [member.assistantId, member])))
 const emit = defineEmits<{ newAssistant: [] }>()
 const fields = defineModel<ChannelSettings>({ required: true })
 const id = useId()
@@ -23,9 +26,13 @@ const coordinator = computed({
 })
 function setMemberProject(id: string, value: unknown) {
   const memberProjects = { ...fields.value.memberProjects }
-  if (typeof value === 'string' && value !== '_inherit') memberProjects[id] = value
+  if (typeof value !== 'string') return
+  const unassigned = new Set(fields.value.unassignedMemberIds)
+  if (value === '_unassigned') unassigned.add(id)
+  else unassigned.delete(id)
+  if (value !== '_inherit' && value !== '_unassigned') memberProjects[id] = value
   else delete memberProjects[id]
-  fields.value = { ...fields.value, memberProjects }
+  fields.value = { ...fields.value, memberProjects, unassignedMemberIds: [...unassigned] }
 }
 const documents = [
   { key: 'expectedDelivery', label: '交付要求模板', icon: ClipboardCheck },
@@ -33,6 +40,7 @@ const documents = [
 ] as const
 const projectNames = computed(() => new Map(props.projects?.map(project => [project.id, project.name])))
 function projectLabel(memberId: string) {
+  if (fields.value.unassignedMemberIds?.includes(memberId)) return '未分配 · 只读'
   const project = fields.value.memberProjects?.[memberId]
   if (!project) return fields.value.memberProjectDefault === 'channel' ? '跟随主工程' : '沿用默认工程'
   return projectNames.value.get(project) ?? '原工程已失效'
@@ -56,6 +64,7 @@ const readiness = shallowRef<Record<string, string>>({})
 const runtimeKey = (bot: Assistant) => JSON.stringify(bot.settings.runtime)
 
 function coordinationIssue(bot: Assistant) {
+  if (fields.value.unassignedMemberIds?.includes(bot.id)) return '未分配工程'
   const runtime = bot.settings.runtime
   const support = props.channelRuntimes?.find(rt => rt.host === runtime.host)
   if (!support?.coordinate || !support.delegate) return '不支持协调'
@@ -96,7 +105,7 @@ function toggle(memberId: string, include: boolean) {
   fields.value = {
     ...fields.value,
     memberIds: [...next],
-    coordinatorId: coordinator.value || undefined,
+    coordinatorId: props.creating ? coordinator.value || undefined : coordinator.value,
     defaultAssistantId: defaultAvailable ? defaultId
       : props.creating ? [...next].find(key => assistantsById.value.get(key)?.archived === false) ?? '' : '',
   }
@@ -121,7 +130,7 @@ function toggle(memberId: string, include: boolean) {
     <section v-if="selectedIds.size" class="bot-channel-roles" aria-label="角色分工">
       <div class="bot-channel-default">
         <Label :for="id + '-default'">默认答复助手</Label>
-        <Select :model-value="fields.defaultAssistantId" @update:model-value="value => { if (value) fields = { ...fields, coordinatorId: coordinator || undefined, defaultAssistantId: String(value) } }" :disabled="!eligible.length">
+        <Select :model-value="fields.defaultAssistantId" @update:model-value="value => { if (value) fields = { ...fields, coordinatorId: creating ? coordinator || undefined : coordinator, defaultAssistantId: String(value) } }" :disabled="!eligible.length">
           <SelectTrigger :id="id + '-default'" aria-label="默认答复助手"><SelectValue placeholder="请选择一位当前成员" /></SelectTrigger>
           <SelectContent><SelectItem v-for="bot in eligible" :key="bot.id" :value="bot.id" :title="assistantLabel(bot, assistants)">{{ memberName(bot) }}</SelectItem></SelectContent>
         </Select>
@@ -141,7 +150,8 @@ function toggle(memberId: string, include: boolean) {
         <p class="bot-member-hint muted">{{ fields.addCoordinator ? '保存时新建只读协调员，沿用默认答复助手的运行时和模型。' : '成员可兼任，已有事项保留原主持。' }}</p>
         <Button type="button" variant="ghost" size="sm" class="bot-add-coordinator" :disabled="!fields.addCoordinator && selectedIds.size >= 100"
           @click="fields.addCoordinator = !fields.addCoordinator">{{ fields.addCoordinator ? '取消增配' : '增配专职协调员' }}</Button>
-        <p v-if="!creating && !fields.coordinatorId && !fields.addCoordinator" class="bot-member-hint muted">沿用原默认助手</p>
+        <p v-if="!creating && fields.coordinatorId === '' && !fields.addCoordinator" class="bot-member-hint muted">原协调员已移除，请重新选择。</p>
+        <p v-else-if="!creating && !fields.coordinatorId && !fields.addCoordinator" class="bot-member-hint muted">沿用原默认助手</p>
       </div>
     </section>
 
@@ -194,13 +204,15 @@ function toggle(memberId: string, include: boolean) {
                 <Label :for="id + '-duty-' + bot.id" class="duty-label">{{ memberName(bot) }} · 频道职责</Label>
                 <Textarea :id="id + '-duty-' + bot.id" v-model="fields.memberDuties[bot.id]" rows="2" maxlength="600" placeholder="说明这位成员在频道中的分工" />
                 <Label :for="id + '-project-' + bot.id">频道工程</Label>
-                <Select :model-value="fields.memberProjects?.[bot.id] || '_inherit'" @update:model-value="setMemberProject(bot.id, $event)">
+                <Select :model-value="fields.unassignedMemberIds?.includes(bot.id) ? '_unassigned' : fields.memberProjects?.[bot.id] || '_inherit'" @update:model-value="setMemberProject(bot.id, $event)">
                   <SelectTrigger :id="id + '-project-' + bot.id" :aria-label="bot.settings.name + ' 的频道工程'"><SelectValue placeholder="原工程已失效，请重新选择" /></SelectTrigger>
                   <SelectContent>
+                    <SelectItem v-if="fields.unassignedMemberIds?.includes(bot.id)" value="_unassigned">未分配 · 只读</SelectItem>
                     <SelectItem value="_inherit">{{ fields.memberProjectDefault === 'channel' ? '跟随主工程' : '沿用助手设置或话题主工程' }}</SelectItem>
                     <SelectItem v-for="pid in projects" :key="pid.id" :value="pid.id">{{ pid.name }} · 仅本频道</SelectItem>
                   </SelectContent>
                 </Select>
+                <MemberCapabilities :member="byMember.get(bot.id)" />
               </div>
             </CollapsibleContent>
           </Collapsible>

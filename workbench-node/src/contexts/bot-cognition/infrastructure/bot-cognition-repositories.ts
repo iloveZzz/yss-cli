@@ -50,6 +50,8 @@ type BotDirectoryKind =
   | 'botExternalRequest'
   | 'botFirstRunShaping'
   | 'botHomeRestore'
+  | 'botProjectPreparation'
+  | 'botHomeSetup'
   | 'botHomeSelection'
   | 'botQueuedNote'
   | 'botSetupGuide'
@@ -101,7 +103,7 @@ export class BotDirectoryRepository {
       'botSkillSnapshot', 'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botReminderDismissal', 'botCanvasSnapshot',
       'botCatalog', 'botChannelMatter', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
       'botCreation', 'botDelegationBatch', 'botDelegationGuardrails', 'botDelegationTask', 'botDelegationWorktree', 'botDelegationWrite', 'botDelegationTrial', 'botCandidateRevision', 'botIntegrationSnapshot', 'botEvidence',
-      'botExternalRequest', 'botFirstRunShaping', 'botHomeRestore', 'botHomeSelection', 'botQueuedNote',
+      'botExternalRequest', 'botFirstRunShaping', 'botHomeRestore', 'botProjectPreparation', 'botHomeSetup', 'botHomeSelection', 'botQueuedNote',
       'botSetupGuide', 'botSetupProposal', 'botSetupReceipt', 'botStructuredInput', 'botWatcher',
     ]
     const looseKinds = new Set<BotDirectoryKind>([

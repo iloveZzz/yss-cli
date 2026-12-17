@@ -35,7 +35,9 @@ export function hasStepProof(m: ChannelMatter, step: ChannelStep) {
   if (step.write && !step.independent && task?.status === 'completed' && task.managed && !task.readOnly &&
       task.candidate === 'written' && task.validation?.verified && task.validation.checkedHead && task.changedFiles.length) return true
   const projects = requiredProofProjects(m, step)
+  const assigned = m.checks.find(c => c.stepKey === step.key)
   return m.evidence.some(e => {
+    if (assigned && assigned.id !== e.checkId) return false
     if (e.assistantId !== step.assistantId || !e.passed || e.stale || e.unavailable?.length ||
         (step.independent && !e.independent) || (e.projectId ?? '') !== step.projectId ||
         !e.jobId || !e.dependsOn.length || step.excludedEvidence?.includes(e.id)) return false
@@ -158,7 +160,8 @@ export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = 
       if (!task.validation?.verified) return '已写回，未验证'
       if (!task.validation.checkedHead) return '待复核写回文件和验证凭据'
     }
-    const needsProof = step.independent || step.write || m.evidence.some(e => e.jobId === task.jobId && e.assistantId === step.assistantId)
+    const needsProof = step.independent || step.write || m.checks.some(c => c.stepKey === step.key) ||
+      m.evidence.some(e => e.jobId === task.jobId && e.assistantId === step.assistantId)
     if ((step.write && task.readOnly) || (needsProof && !hasStepProof(m, step))) return '待补本次有效证据'
     return usingCandidate ? '等待上游写回和复验' : '已核实'
   }

@@ -6,6 +6,29 @@ import { sha256, WorkbenchError } from '../../../protocol.js'
 
 export const MAX_EDIT_FILE_BYTES = 512 * 1024
 
+export function createEditQueue() {
+  // Pi can issue multiple exact replacements in one model response. Hold the
+  // per-file slot through approval, persistence/rollback and ledger update.
+  // Never queue a whole-file write onto a newer base.
+  const editTails = new Map<string, Promise<void>>()
+  return async function serializeEdit<T>(path: unknown, invoke: () => Promise<T>): Promise<T> {
+    let key: string
+    try { key = normalizeRelativePath(path) }
+    catch { return invoke() } // Preserve the normal path denial and boundary audit.
+    const previous = editTails.get(key)
+    let release!: () => void
+    const slot = new Promise<void>(resolve => { release = resolve })
+    editTails.set(key, slot)
+    try {
+      if (previous) await previous
+      return await invoke()
+    } finally {
+      release()
+      if (editTails.get(key) === slot) editTails.delete(key)
+    }
+  }
+}
+
 export function resolveWorkspaceTarget(realRoot: string, relPath: string, directory = false): { absPath: string, realParent: string } {
   const segments = relPath.split('/')
   let current = realRoot

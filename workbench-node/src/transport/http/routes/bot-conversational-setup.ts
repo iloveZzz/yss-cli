@@ -1,9 +1,10 @@
+import type { EngineeringService } from '../../../kernel/storage/engineering-worker.js'
 import type { Express, Request } from 'express'
-import { creationAccess } from '../project-access.js'
+import { creationAccess, interactiveWorkspaceAccess } from '../project-access.js'
 import { requireBotDetail } from './bot-projection.js'
 import { previewBotAssistant } from '../../../contexts/bot-cognition/index.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
-import type { BotsRoutesContext } from '../context.js'
+import type { BotsRoutesContext, ServerContext } from '../context.js'
 
 function extractSetupActor(request: Request, ctx: BotsRoutesContext) {
   const view = ctx.sessionView(request.get('authorization'))
@@ -15,6 +16,7 @@ function extractSetupActor(request: Request, ctx: BotsRoutesContext) {
     ? new Set(allowedHeader.split(',').map(s => s.trim()).filter(Boolean))
     : null
   return {
+    canGrantPrototypePreview: !!view && ['owner', 'local'].includes(view.kind) && !view.specId && !view.jobId && !view.readOnly && !delegatedBy,
     viewKind: view?.kind === 'mobile' ? 'local' : view?.kind,
     readOnly: Boolean(view?.readOnly),
     delegatedBy,
@@ -23,7 +25,7 @@ function extractSetupActor(request: Request, ctx: BotsRoutesContext) {
   }
 }
 
-export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRoutesContext): void {
+export function registerBotConversationalSetupRoutes(app: Express, ctx: ServerContext, engineering:EngineeringService): void {
   app.post('/api/bots/assistant-draft/preview', ctx.localRead(async (request, signal) => {
     const actor = extractSetupActor(request, ctx)
     if (actor.delegatedBy || actor.dshReadOnly) {
@@ -72,21 +74,48 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRout
     const projectId = typeof request.query.projectId === 'string' && request.query.projectId.trim()
       ? request.query.projectId.trim()
       : null
-    return ctx.setupScenarios.getCatalog({ projectId }, actor)
+    return ctx.setupScenarios.getCatalog({ projectId }, {
+      ...actor, canViewProjectPaths: !!interactiveWorkspaceAccess(ctx,request) &&
+        request.get('x-yss-project-role') !== 'view' && request.get('x-yss-allowed-projects') === undefined,
+    })
   }))
 
+  app.post('/api/bots/setup/scenarios/:id/skills', ctx.localRead(async request =>
+    ctx.setupScenarios.previewChannelSkills(request.params.id, request.body, extractSetupActor(request, ctx)),
+  ))
+
   const projects = ctx.conversationalSetup.projects
-  app.post('/api/bots/setup/project-readiness', ctx.localRead(async (request) => {
+  app.post('/api/bots/setup/project-readiness', ctx.localRead(async (request, signal) => {
     const view = ctx.sessionView(request.get('authorization'))
     if (!view || !['local', 'owner'].includes(view.kind) || view.specId || view.jobId || extractSetupActor(request, ctx).delegatedBy)
       throw new WorkbenchError('FORBIDDEN', '请在本机工作台检查工程。', 403)
-    return { items: await projects.preview(request.body?.projectIds, creationAccess(ctx, request)) }
+    const items=await projects.preview(request.body?.projectIds,creationAccess(ctx,request))
+    const eligible=!!interactiveWorkspaceAccess(ctx,request) && request.get('x-yss-project-role')!=='view' &&
+      request.get('x-yss-allowed-projects')===undefined
+    return {items:await ctx.botsAdmin.scenarioProjects.describe(items,engineering,signal,eligible,request.body?.profile)}
   }))
+
+  function preparationAccess(request:Request) {
+    const access=interactiveWorkspaceAccess(ctx,request)
+    if(!access || request.get('x-yss-allowed-projects')!==undefined || request.get('x-yss-project-role')==='view')
+      throw new WorkbenchError('FORBIDDEN','请在本机工作台核对已准备工程。',403)
+    return access
+  }
 
   app.post('/api/bots/setup/scenarios/:id/instantiate', ctx.localRead(async (request) => {
     const { content, ...creation } = projects.request(request.body, creationAccess(ctx, request))
-    const run = () => ctx.setupScenarios.instantiate(request.params.id, content,
+    const run = async () => {
+      if(content.preparationId) {
+        const session=ctx.setupGuide.activeSelection(extractSetupActor(request,ctx)).id
+        const access=preparationAccess(request)
+        const replay=content.idempotencyKey && ctx.conversationalSetup.listProposalsForConversation(session).some(p=>
+          p.scenarioRequest?.key===content.idempotencyKey && p.status==='applied')
+        if (!replay) await ctx.botsAdmin.scenarioProjects.verifyBinding(opaqueId.parse(content.preparationId),session,
+          ctx.specGovernance,access,{scenarioId:request.params.id,input:content})
+      }
+      return ctx.setupScenarios.instantiate(request.params.id, content,
       { ...extractSetupActor(request, ctx), ...creation }, { stalled: ctx.health.snapshot().status === 'stalled' })
+    }
     return typeof content.idempotencyKey === 'string'
       ? projects.serial('scenario:' + content.idempotencyKey.trim(), run) : run()
   }))
@@ -127,7 +156,17 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRout
 
   app.post('/api/bots/setup/proposals/:id/apply', ctx.localRead(async (request) => {
     const { content, ...creation } = projects.request(request.body, creationAccess(ctx, request))
-    return ctx.conversationalSetup.applyProposal(opaqueId.parse(request.params.id), content,
+    const proposal=ctx.conversationalSetup.getProposal(opaqueId.parse(request.params.id))
+    const prep=proposal.scenarioRequest?.preparationId
+    if (prep && proposal.status!=='applied') {
+      const ids=await ctx.botsAdmin.scenarioProjects.verifyBinding(prep,proposal.conversationId,ctx.specGovernance,preparationAccess(request))
+      const prepare=creation.prepareProjects
+      creation.prepareProjects=async (actual,guard,checkout)=>{
+        if (actual.length!==ids.length || actual.some(id=>!ids.includes(id))) throw new WorkbenchError('CONFLICT','提案与已准备工程不一致。',409)
+        return prepare(actual,guard,checkout)
+      }
+    }
+    return ctx.conversationalSetup.applyProposal(proposal.id, content,
       { ...extractSetupActor(request, ctx), ...creation })
   }))
 

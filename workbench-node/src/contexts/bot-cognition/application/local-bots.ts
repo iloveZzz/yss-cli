@@ -1,3 +1,4 @@
+import { memberUnassigned } from '../domain/channel-member-skills.js'
 import { runInheritance } from './admin/run-inheritance.js'
 import { channelRuntimeCatalog } from './channel-membership.js'
 import { safeHistoryText } from './handoff/conversation-history.js'
@@ -8,6 +9,7 @@ import { z } from 'zod'
 const BOT_SETUP_PROPOSAL_KIND = 'botSetupProposal' as const
 const BOT_SETUP_RECEIPT_KIND = 'botSetupReceipt' as const
 import { BOT_STRUCTURED_INPUT_KIND } from '../infrastructure/bot-structured-input.js'
+import { invalidPreviewNotice, skillInteractionSchema } from '../../../protocol/bot-skill-interaction.js'
 import { BotCanvasSnapshotRepository } from '../infrastructure/canvas-snapshot-repository.js'
 import { computeBotFolderScope, parseBotAssistantOptions, type BotFolderScope } from './admin/local-bots-admin.js'
 import type { ChatMediaStore } from '../../capability-tools/index.js'
@@ -107,7 +109,7 @@ export class LocalBots {
     // Source pins and resource manifests are available only in the scoped settings endpoint.
     publicCatalog.channels = publicCatalog.channels.map(channel => {
       const { skillComposition: _private, ...settings } = (channel.settings ?? {}) as ModelRow
-      return { ...channel, settings }
+      return { ...channel, settings: { ...settings, unassignedMemberIds: settings.unassignedMemberIds ?? [] } }
     })
     return {
       catalog: publicCatalog,
@@ -140,7 +142,7 @@ export class LocalBots {
       if (!Array.isArray(recipients) || !recipients.includes(id) || assistant.archived === true) return []
       const opts = parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions', id))
       const ceiling = maxPermissionForBotProfile(String(object(assistant.settings).profile))
-      const permission = object(conversation.checkout).projectId
+      const permission = object(conversation.checkout).projectId && !memberUnassigned(object(channel?.settings), id)
         ? limitBotPermission(limitBotPermission(conversation.permission, opts.permission), ceiling) : 'readOnly'
       return [[id, permission] as const]
     })
@@ -246,7 +248,7 @@ export class LocalBots {
         const chSettings = (channel.settings ?? {}) as ModelRow
         const memberIds = Array.isArray(chSettings.memberIds) ? chSettings.memberIds : []
         const named = draftRecipient ?? (typeof chSettings.defaultAssistantId === 'string' ? chSettings.defaultAssistantId : null)
-        if (named && memberIds.includes(named)) {
+        if (named && memberIds.includes(named) && !memberUnassigned(chSettings, named)) {
           activeBot = catalog.assistants.find(item => item.id === named && item.archived !== true)
         }
       } else if (assistantOwner) {
@@ -392,6 +394,8 @@ export class LocalBots {
       .sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')))
     const structuredInputs = this.directoryRepo.list(BOT_STRUCTURED_INPUT_KIND)
       .filter(c => String(c.conversationId ?? '') === id)
+      .map(c => c.status === 'answered' && c.interaction && !skillInteractionSchema.safeParse(c.interaction).success
+        ? { ...c, readableSummary: invalidPreviewNotice } : c)
       .sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')))
 
     const isChannel = catalog.channels.some(c => String(c.id) === String(saved.ownerId))
@@ -604,6 +608,8 @@ export class LocalBots {
     const assistantId = channel
       ? String(object(saved.draft).assistantId ?? object(channel.settings).defaultAssistantId ?? '')
       : String(saved.ownerId)
+    if (memberUnassigned(object(channel?.settings), assistantId))
+      return { projectId: null, projectRoot: null, folderScope: null, forbiddenByPermission: true, isChannel: true, conversation: saved }
     const opts = assistantId
       ? parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions', assistantId))
       : null

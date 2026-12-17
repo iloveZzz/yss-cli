@@ -1,3 +1,5 @@
+import { channelWork } from '../../../../protocol/contracts/bot-channel-capabilities.js'
+import { planAfterHome } from './matter-plan.js'
 import { materialVersion } from './matter-materials.js'
 import { currentTask, requiredProofProjects, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { isDeepStrictEqual } from 'node:util'
@@ -70,6 +72,14 @@ function addEvidence(
 ) {
   const check = matter.checks.find(item => item.id === command.checkId)
   if (!check) reject('验收项不属于此事项。')
+  if (check.stepKey) {
+    const owner = matter.plan?.steps.find(s => s.key === check.stepKey)
+    if (!owner || owner.projectChanged || owner.assistantId !== context.actorId ||
+        !context.actorJobId || owner.projectId !== context.actorProjectId || command.independent) {
+      denied('只读核对须由对应成员在本轮负责工程中回报，不能代报或替代独立验收。')
+    }
+    if (!command.files?.some(file => file.projectId === owner.projectId)) reject('请附上本人本次核对的实际工程文件。')
+  }
   if (check.purpose === 'repair' && command.passed && matter.repairFiles?.length && !matter.deliveries.some(d => d.accepted) &&
       !command.files?.some(file => matter.repairFiles?.some(f => f.projectId === file.projectId && f.path === file.path))) {
     reject('修复依据需包含本次实际修改的目标文件。')
@@ -201,6 +211,7 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
           matter.rounds.some(r => !r.endedAt) || matter.invitations.some(i => i.status === 'active') ||
           matter.scopes.some(s => ['approved','pending'].includes(s.status)) || matter.deliveries.length)
         conflict('请在分工派出、授权写入及邀请专家前选择本事项工程。')
+      matter.plan ??= planAfterHome(matter, context)
       if (matter.plan?.steps.some(step => step.projectId && !selected.members.some(p => p.projectId === step.projectId)))
         conflict('存在未选中的计划工程，请核对分工。')
       if (JSON.stringify(matter.home) !== JSON.stringify(selected)) {
@@ -220,6 +231,18 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       if (context.actorId || !matter.plan || matter.plan.confirmation !== 'required' || matter.plan.revision !== command.revision ||
           matter.plan.steps.some(s => s.role === 'spec' && stepState(matter,s) !== '已核实')) conflict('请先核实当前版本的规则成果。')
       matter.plan.confirmation = 'confirmed'
+      // The same Spec member may deliver rules and a prototype. Its accepted, read-only
+      // rules receipt cannot be reused as proof that a new prototype was delivered.
+      if (channelWork(matter.goal).prototypeBySpec && !explicitReadOnly(matter.goal)) {
+        for (const step of matter.plan.steps.filter(s => s.role === 'spec')) {
+          step.priorTasks = matter.tasks.map(t => t.id)
+          step.excludedEvidence = matter.evidence.filter(e => e.assistantId === step.assistantId).map(e => e.id)
+          step.write = true
+          step.readOnly = false
+          step.gated = true
+        }
+        matter.plan.revision++
+      }
       if (command.defer) {
         matter.deferred = true
         note('等待限时计划或用户恢复，暂不接续分工。')
@@ -234,7 +257,7 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       }
       matter.projectId = context.projectId
       publishSources(matter, context)
-      for (const step of matter.plan?.steps ?? []) step.projectId = context.projectsByMember?.[step.assistantId] || context.projectId
+      for (const step of matter.plan?.steps ?? []) step.projectId = context.projectsByMember?.[step.assistantId] ?? context.projectId
       note('用户为本事项选择主工程 ' + context.projectId + '。保留原材料，写入仍需另行核对。')
       break
     case 'create':

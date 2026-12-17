@@ -16,6 +16,8 @@ import {
 import type { ModelRow } from '../../../../store.js'
 import { personalForTurn } from '../../domain/memory-policy.js'
 import { recallTopics } from '../../domain/memory-recall.js'
+import { memberSkillGroup, memberUnassigned, withMemberPreview } from '../../domain/channel-member-skills.js'
+import { compositionFor } from '../admin/skill-discovery-service.js'
 import { readComposition } from '../../domain/skill-composition.js'
 import { matchesBundleVersion } from '../../infrastructure/bot-skill-source.js'
 import { parseBundleSkillId } from '../../domain/bundle-profiles-port.js'
@@ -388,6 +390,7 @@ export async function resolveTurnContext(
     useHome: boolean
     fromQueuedNote: boolean
     matterId?: string
+    rootTopic?: string
     delegation?: boolean
     controlledOnly?: boolean
     resolvedModelVision: 'supported' | 'text_only' | 'unknown'
@@ -475,13 +478,21 @@ export async function resolveTurnContext(
   const skillReferences = pickedReferences.filter(
     (item): item is { kind: 'skill', id: string, name: string, fingerprint: string } => item.kind === 'skill',
   )
-  const channelGroup = readComposition(channelSettings?.skillComposition)
+  const parent = input.rootTopic ? ctx.directoryRepo.find('botConversation', input.rootTopic) : undefined
+  const origin = parent && !parent.archived ? ctx.directoryRepo.find('botCatalog','main')?.channels : undefined
+  const parentChannel = Array.isArray(origin) ? (origin as ModelRow[]).find(c=>c.id === parent?.ownerId && !c.archived) : undefined
+  const parentSettings = asObject(parentChannel?.settings)
+  const memberSettings = channelSettings ?? (Array.isArray(parentSettings.memberIds) && parentSettings.memberIds.includes(assistantId) ? parentSettings : undefined)
+  const channelGroup = readComposition(memberSettings?.skillComposition)
   const independent = channelGroup?.mode === 'independent'
-  const selectedOptions = independent ? { ...options, skillComposition: channelGroup } : options
+  const selectedOptions = memberSettings
+    ? { ...options, skillComposition: memberSkillGroup(memberSettings, assistantId, boundProjectId ?? null, compositionFor(options,profile)) }
+    : options
   if (ctx.bundleProfiles) {
     await ctx.bundleProfiles.ensureCatalog().catch(() => null)
   }
-  const loadRoundSkills = () => !boundProjectId && (channel || input.matterId) ? [] : discoverAssistantSkillsWithContent(
+  const bundleOnly = !!channel && !input.matterId && memberUnassigned(memberSettings, assistantId)
+  const loadRoundSkills = () => !boundProjectId && !bundleOnly && (channel || input.matterId) ? [] : discoverAssistantSkillsWithContent(
     ctx.workbench,
     selectedOptions,
     boundProjectId,
@@ -521,17 +532,19 @@ export async function resolveTurnContext(
   }))
 
   // FR-03 & FR-02.3: Dynamic GUI control policy resolution & pre-dispatch empty-intersection / readiness check (preserves draft on block!).
+  const memberGui = withMemberPreview(options.guiControl, memberSettings, assistantId, boundProjectId ?? null)
   const convGuiParsed = conversationGuiControlConfigSchema.safeParse(conv.guiControl)
+  const parentGui = conversationGuiControlConfigSchema.safeParse(parent?.guiControl)
   const convGuiConfig = convGuiParsed.success
-    ? convGuiParsed.data
-    : channel
-      ? undefined
-      : deriveDefaultConversationGuiControlConfig(options.guiControl)
+    ? (memberSettings && parent && conv.delegationIsolated && memberGui !== options.guiControl
+        ? { ...convGuiParsed.data, allowProjectPrototypePreview: !parentGui.success || parentGui.data.allowProjectPrototypePreview }
+        : convGuiParsed.data)
+    : deriveDefaultConversationGuiControlConfig(memberGui)
   const modelSupportsVision =
     resolvedModelVision === 'supported'
     || (resolvedModelVision === 'unknown' && inferModelSupportsVision(actualModel))
   const resolvedGui = resolveEffectiveGuiControlPolicy({
-    assistantConfig: options.guiControl,
+    assistantConfig: memberGui,
     conversationConfig: convGuiConfig,
     hasBoundValidProject: Boolean(checkoutSnapshot && folderScope?.mode !== 'blocked'),
     modelSupportsVision,
@@ -542,8 +555,8 @@ export async function resolveTurnContext(
   }
   const effectiveGuiPolicy = await resolveAvailableGuiPolicy(ctx.guiControl, resolvedGui.policy)
   const builtinGuiGuidance = [buildBuiltinGuiGuidance(effectiveGuiPolicy),
-    withoutUnavailableBrowser(effectiveGuiPolicy) && '无需浏览器时不要提前准备。静态原型用 prototype_file 单独打开，自动临时隔离。受阻时先完成其余事项，勿绕过或重复派发。准备成功后须读取实际页面再判断结果。'
-  ].filter(Boolean).join('\\n')
+    withoutUnavailableBrowser(effectiveGuiPolicy) && '无需浏览器时不要提前准备。受阻时先完成其余事项，勿绕过或重复派发。准备成功后须读取实际页面再判断结果。'
+  ].filter(Boolean).join('\n')
 
   // FR-02.1 & FR-02.3: Static/resident baseline digest EXCLUDES dynamic topic-recalled items, visual metadata (avatar), and GUI recording toggles.
   const staticBaselineDigest = computeStaticBaselineDigest({

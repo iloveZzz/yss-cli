@@ -6,6 +6,7 @@ import type { z } from 'zod'
 import { receiptHistory } from '../../../kernel/storage/history.js'
 import {
   bindHome,
+  assertHomeWriteAllowed, channelMapPreview, adoptChannelMap, type ChannelHomeTarget,
   discoverBotHomeMaps,
   importHome,
   listHomes,
@@ -126,6 +127,18 @@ export class SpecGovernanceRepository {
 
   bindHome(body: unknown) {
     return bindHome(this.workbench, body)
+  }
+
+  assertProjectPreparation(root: string) {
+    assertHomeWriteAllowed(this.store, '', root)
+  }
+
+  channelMapPreview(targets: ChannelHomeTarget[], name: string, resolveIds = false) {
+    return channelMapPreview(this.store, targets, name, resolveIds)
+  }
+
+  adoptChannelMap(targets: ChannelHomeTarget[], name: string, digest: string) {
+    return adoptChannelMap(this.workbench, targets, name, digest)
   }
 
   discoverBotHomeMaps(anchor: string, retained: string | undefined, priorRoot?: string) {

@@ -76,6 +76,7 @@ export async function planMatter(
   const home = req.audience?.home
   if (home && (!internal?.manageAudience || restricted || !channel || background || internal.homeOwner === false))
     conflict('仅本机管理者可在首次发送时确认跨仓范围。')
+  if (channel && !background && !restricted) await runtime.capabilities.prepare()
   const homes = home ? await runtime.homes(convId) : []
   let matter: ChannelMatter | null = null
   let selection: MatterSelection | undefined
@@ -97,6 +98,7 @@ export async function planMatter(
       const hostPolicy = runtime.options(host).delegation
       for (const target of route.recipientIds) {
         if (target === host) continue
+        if (context.unassignedMemberIds?.includes(target)) conflict('所选成员未分配工程，请先指定工程。')
         if (!runtime.isEligible(target, route.matter?.projectId ?? context.projectId, convId) || !runtime.options(target).delegation.allowBeingDelegated ||
           (hostPolicy.allowedTargetMode === 'selected' && !hostPolicy.allowedTargetIds.includes(target))) {
           conflict('所选成员的宿主或委派权限已变化，没有派出任何分工。')
@@ -182,7 +184,7 @@ export async function planMatter(
     const live = asArray(catalog?.channels).find(c => c.id === conv.ownerId)
     // A direct, ordinary answer does not depend on the default coordinator.
     const channelRevision = !matter && selection?.recipientIds?.length === 1
-      ? [live?.archived, asObject(live?.settings).memberIds, asObject(live?.settings).memberProjects, asObject(live?.settings).memberProjectDefault, asObject(live?.settings).channelReadOnly] : live?.version
+      ? [live?.archived, asObject(live?.settings).memberIds, asObject(live?.settings).memberProjects, asObject(live?.settings).unassignedMemberIds, asObject(live?.settings).memberProjectDefault, asObject(live?.settings).channelReadOnly] : live?.version
     return JSON.stringify([channelRevision, asArray(catalog?.assistants).filter(a => selected.has(String(a.id)))
       .map(a => [a.id, a.archived, a.version, runtime.options(String(a.id)).revision])])
   }
@@ -204,7 +206,7 @@ export async function planMatter(
       (matter?.objective === 'repair' && !matter.scopes.some(s => s.status === 'approved' && s.assistantId === req.assistantId)),
     preflight: matter && (preflightIds.length || matter.home) ? async () => {
       if (matter!.home) await runtime.verifyHome(home ? matter! : matter!.id)
-      if (preflightIds.length) await runtime.verifyRecipients(preflightIds, matter!.projectId, ctx.store.directory, convId)
+      if (preflightIds.length) await runtime.verifyRecipients(preflightIds, matter!)
     } : undefined,
     manualSummary: !!(internal?.delegationWakeup?.manualSummary || internal?.matterContinuation?.manual),
     fields: {

@@ -50,6 +50,7 @@ export type MatterDelivery = z.infer<typeof delivery>
 const evidenceFiles = z.array(z.object({ projectId: versionName, path: z.string().trim().min(1).max(1024) })).max(100)
 const requiredSources = z.object({ names: z.array(versionName).min(1), files: evidenceFiles })
 const check = z.object({
+  stepKey: id.optional(),
   requiredSources: requiredSources.optional(),
   needsSources: z.boolean().optional(),
   purpose: z.enum(['diagnosis','repair','retest']).optional(),
@@ -148,7 +149,7 @@ export interface AudiencePreview {
   revision: number
   hostId: string
   required: string[]
-  members: (AudienceMember & { approved: boolean; changed: boolean; changes?: string[]; issue?: string })[]
+  members: (AudienceMember & { approved: boolean; changed: boolean; changes?: string[]; issue?: string; assignment?: string })[]
   removed: string[]
   needsConfirmation: boolean
 }
