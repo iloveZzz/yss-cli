@@ -8,7 +8,9 @@ use crate::{
     model::{FileDescriptor, RelPath, RenderedFile},
 };
 pub use apply::apply;
+pub(crate) use apply::apply_scaffold;
 pub use files::{apply_files, apply_files_checked};
+pub(crate) use journal::ScaffoldHistory;
 pub use recover::recover;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
@@ -180,4 +182,17 @@ impl Desired {
             _ => false,
         }
     }
+}
+
+const SCAFFOLD_RECEIPT: &str = ".yss/scaffold.json";
+
+fn scaffold_data_path(path: &RelPath) -> bool {
+    !path
+        .as_str()
+        .split('/')
+        .any(|name| name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case(".yss"))
+        && !matches!(
+            path.as_str(),
+            ".DS_Store" | "Thumbs.db" | "desktop.ini" | ".gitmodules"
+        )
 }

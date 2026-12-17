@@ -4,7 +4,7 @@ use crate::{
     cancel::Cancellation,
     codec::{self, Limits},
     error::{ErrorCode, Result, YssError},
-    fs::{self, FileSnapshot, Root},
+    fs,
     model::{FileDescriptor, Profile, RelPath, RenderedTree, Sha256, SourceProvenance},
 };
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,7 @@ pub struct FrontendInputs {
 pub struct FrontendRequest {
     pub input: FrontendInputs,
     pub output_dir: PathBuf,
+    pub destination: super::Destination,
     pub dry_run: bool,
 }
 #[derive(Serialize)]
@@ -32,6 +33,8 @@ pub struct FrontendReport {
     pub status: &'static str,
     pub dry_run: bool,
     pub files: usize,
+    #[serde(flatten)]
+    pub publication: super::Publication,
     pub source: SourceProvenance,
     pub bundle_digest: Sha256,
     pub next_steps: Vec<crate::guidance::NextStep>,
@@ -180,18 +183,16 @@ pub fn generate(
     cancel.check()?;
     let tree = render(bundle, request)?;
     let output = fs::absolute(&request.output_dir)?;
-    let root = Root::open(&output)?;
-    let name = RelPath::new(&request.input.project_name)?;
-    let target = output.join(name.as_str());
-    if root.inspect(&name)? != FileSnapshot::Missing {
-        return Err(
-            YssError::new(ErrorCode::Conflict, "脚手架目标已存在，包括空目录").at(target.display()),
-        );
-    }
-    cancel.check()?;
-    if !request.dry_run {
-        fs::publish_new_tree(&target, &tree, cancel)?;
-    }
+    let target = output.join(&request.input.project_name);
+    let files = tree.files.len();
+    let publication = super::publish(
+        &target,
+        tree,
+        &request.destination,
+        request.dry_run,
+        false,
+        cancel,
+    )?;
     Ok(FrontendReport {
         root: target.display().to_string(),
         status: if request.dry_run {
@@ -200,7 +201,8 @@ pub fn generate(
             "generated"
         },
         dry_run: request.dry_run,
-        files: tree.files.len(),
+        files,
+        publication,
         source: bundle.manifest.source.clone(),
         bundle_digest: bundle.digest.clone(),
         next_steps: if request.dry_run {

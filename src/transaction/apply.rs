@@ -7,7 +7,7 @@ use crate::{
     cancel::Cancellation,
     codec,
     error::{ErrorCode, Result, YssError},
-    fs::{self, FileSnapshot, Root},
+    fs::{self, FileSnapshot, Root, empty::EmptyTarget},
     model::{FileDescriptor, MAX_ASSET, RelPath, RenderedTree, Sha256},
 };
 use std::{
@@ -33,6 +33,47 @@ pub fn apply(path: &Path, changes: ChangeSet, cancel: &Cancellation) -> Result<T
         operations,
         changes.guards,
         false,
+        None,
+        cancel,
+        &|| Ok(()),
+        None,
+        None,
+    )
+}
+
+pub(crate) fn apply_scaffold(
+    path: &Path,
+    target: &EmptyTarget,
+    mut tree: RenderedTree,
+    cancel: &Cancellation,
+) -> Result<TransactionReport> {
+    let receipt = RelPath::new(super::SCAFFOLD_RECEIPT)?;
+    let file = tree
+        .files
+        .remove(&receipt)
+        .ok_or_else(|| required("缺少脚手架生成收据"))?;
+    tree.directories.remove(&RelPath::new(".yss")?);
+    let mut operations: Vec<_> = tree
+        .directories
+        .into_iter()
+        .map(|path| Operation::CreateDir { path })
+        .collect();
+    operations.extend(
+        tree.files
+            .into_iter()
+            .map(|(path, file)| Operation::Create { path, file }),
+    );
+    operations.push(Operation::Create {
+        path: receipt,
+        file,
+    });
+    apply_operations(
+        path,
+        target.baseline.identity.clone(),
+        operations,
+        target.baseline.metadata.clone(),
+        false,
+        Some(target),
         cancel,
         &|| Ok(()),
         None,
@@ -47,6 +88,7 @@ pub(super) fn apply_operations(
     operations: Vec<Operation>,
     guards: BTreeMap<crate::model::RelPath, crate::fs::FileSnapshot>,
     business_files: bool,
+    scaffold: Option<&EmptyTarget>,
     cancel: &Cancellation,
     validate: &dyn Fn() -> Result<()>,
     reserved: Option<Reservation<'_>>,
@@ -64,13 +106,14 @@ pub(super) fn apply_operations(
         &operations,
         &guards,
         business_files,
+        scaffold.is_some(),
         reserved.is_some(),
     )?;
     validate()?;
     if !status_root(&root)?.pending.is_empty() {
         return Err(required("存在未完成事务，请先 recover"));
     }
-    let lock = fs::lock_root(path)?;
+    let lock = fs::lock_checked(root, scaffold)?;
     let root = &lock.root;
     preflight(
         root,
@@ -78,11 +121,23 @@ pub(super) fn apply_operations(
         &operations,
         &guards,
         business_files,
+        scaffold.is_some(),
         reserved.is_some(),
     )?;
     validate()?;
     if !status_root(root)?.pending.is_empty() {
         return Err(required("加锁后发现未完成事务"));
+    }
+    if let Some(target) = scaffold {
+        target.recheck(path, &BTreeSet::from([".yss"]))?;
+        if let Some(history) = &target.history {
+            history.verify(root, None)?;
+        } else if root.list(Some(&RelPath::new(".yss")?))? != ["lock"] {
+            return Err(YssError::new(
+                ErrorCode::ConcurrentChange,
+                "加锁后控制目录出现额外内容",
+            ));
+        }
     }
     let id = match &reserved {
         Some(ticket) => {
@@ -256,17 +311,17 @@ pub(super) fn apply_operations(
             },
         )?;
         let count = loaded.plan.as_ref().unwrap().records.len();
-        recheck_progress(root, &loaded, 0, reserved.is_some())?;
+        recheck_progress(root, &loaded, 0, reserved.is_some(), scaffold)?;
         for index in 0..count {
             cancel.check()?;
             validate()?;
             root.revalidate()?;
             if index + 1 == count {
-                recheck_progress(root, &loaded, index, reserved.is_some())?;
+                recheck_progress(root, &loaded, index, reserved.is_some(), scaffold)?;
             }
             apply_record(root, &mut loaded, index, cancel, reserved.is_some())?;
         }
-        recheck_progress(root, &loaded, count, reserved.is_some())?;
+        recheck_progress(root, &loaded, count, reserved.is_some(), scaffold)?;
         cancel.check()?;
         validate()?;
         loaded.append(
@@ -316,6 +371,7 @@ fn preflight(
     operations: &[Operation],
     guards: &BTreeMap<RelPath, FileSnapshot>,
     business_files: bool,
+    scaffold: bool,
     single_link: bool,
 ) -> Result<()> {
     if &root.identity != root_identity {
@@ -331,7 +387,12 @@ fn preflight(
             .last()
             .ok_or_else(|| YssError::new(ErrorCode::InvalidInput, "缺少最后提交的安装记录"))?;
         let path = operation.path().as_str();
-        if !matches!(path, ".yss/project.json" | ".yss/tool.json")
+        let valid_path = if scaffold {
+            path == super::SCAFFOLD_RECEIPT
+        } else {
+            matches!(path, ".yss/project.json" | ".yss/tool.json")
+        };
+        if !valid_path
             || !matches!(
                 operation,
                 Operation::Create { .. } | Operation::Replace { .. }
@@ -347,6 +408,16 @@ fn preflight(
     let mut tree = RenderedTree::default();
     for operation in operations {
         let path = operation.path();
+        if scaffold
+            && (!matches!(
+                operation,
+                Operation::Create { .. } | Operation::CreateDir { .. }
+            ) || (metadata != Some(path.as_str()) && !super::scaffold_data_path(path)))
+        {
+            return Err(
+                YssError::new(ErrorCode::UnsafePath, "原地脚手架只能新增工程内容").at(path),
+            );
+        }
         if (path.as_str().split('/').any(|part| part == ".git")
             || path.as_str().starts_with(".yss"))
             && metadata != Some(path.as_str())
@@ -410,6 +481,7 @@ fn recheck_progress(
     loaded: &journal::Loaded,
     done: usize,
     single_link: bool,
+    scaffold: Option<&EmptyTarget>,
 ) -> Result<()> {
     let plan = loaded
         .plan
@@ -432,11 +504,59 @@ fn recheck_progress(
         } else {
             &record.before
         };
-        if !matches_checked(root, &record.path, expected, single_link)? {
+        if !matches_checked(
+            root,
+            &record.path,
+            expected,
+            single_link || scaffold.is_some(),
+        )? {
             return Err(
                 YssError::new(ErrorCode::ConcurrentChange, "事务执行期间文件改变").at(&record.path),
             );
         }
+    }
+    if let Some(target) = scaffold {
+        // A retry retains the verified rollback history alongside this journal.
+        let expected: &[&str] = if done == plan.records.len() {
+            &["lock", "scaffold.json", "transactions"]
+        } else {
+            &["lock", "transactions"]
+        };
+        if let Some(history) = &target.history {
+            history.verify(root, Some(&plan.id))?;
+        } else if root.list(Some(&RelPath::new(".yss/transactions")?))? != [plan.id.as_str()] {
+            return Err(YssError::new(
+                ErrorCode::ConcurrentChange,
+                "生成期间事务目录内容改变",
+            ));
+        }
+        if root.list(Some(&RelPath::new(".yss")?))? != expected {
+            return Err(YssError::new(
+                ErrorCode::ConcurrentChange,
+                "生成期间控制目录内容改变",
+            ));
+        }
+        journal::validate_private(root, loaded)?;
+        let mut created = BTreeSet::from([".yss"]);
+        for record in &plan.records[..done] {
+            let name = record.path.as_str();
+            if !name.contains('/') {
+                created.insert(name);
+            }
+            if record.after == Desired::Directory {
+                for child in root.list(Some(&record.path))? {
+                    let path = record.path.join(&child)?;
+                    if !plan.records[..done].iter().any(|r| r.path == path) {
+                        return Err(YssError::new(
+                            ErrorCode::ConcurrentChange,
+                            "生成期间发现额外内容",
+                        )
+                        .at(path));
+                    }
+                }
+            }
+        }
+        target.recheck(&root.path, &created)?;
     }
     let changed: BTreeSet<_> = plan.records.iter().map(|record| &record.path).collect();
     for (path, expected) in &plan.guards {

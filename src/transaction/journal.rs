@@ -122,11 +122,92 @@ pub(super) enum Inspection {
     RetainedHistory(TransactionSummary),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct RecordSnapshot {
     directory: FileSnapshot,
     entries: Vec<String>,
     metadata: BTreeMap<RelPath, FileSnapshot>,
+}
+
+/// A retry may retain only complete, locally bound scaffold rollbacks. The
+/// worker fingerprint binds the snapshot, including file identities and bytes.
+#[derive(Serialize)]
+pub(crate) struct ScaffoldHistory {
+    control: FileSnapshot,
+    pub lock: FileIdentity,
+    directory: FileSnapshot,
+    records: BTreeMap<String, RecordSnapshot>,
+}
+
+impl ScaffoldHistory {
+    pub fn capture(root: &Root) -> Result<Self> {
+        let control = RelPath::new(".yss")?;
+        let directory = control.join("transactions")?;
+        if root.list(Some(&control))? != ["lock", "transactions"] {
+            return Err(required("已有 .yss 内容不属于已回滚的脚手架事务"));
+        }
+        let lock = root.read_checked_single_link(&control.join("lock")?, 64)?;
+        if lock.bytes != b"yss.lock/1\n" {
+            return Err(required("未知锁文件"));
+        }
+        let mut history = Self {
+            control: root.inspect(&control)?,
+            lock: lock
+                .snapshot
+                .identity()
+                .ok_or_else(|| required("无法核验锁文件身份"))?
+                .clone(),
+            directory: root.inspect(&directory)?,
+            records: BTreeMap::new(),
+        };
+        for id in root.list(Some(&directory))? {
+            let (loaded, snapshot) = read_record(root, &id)?;
+            ensure_current_binding(root, &loaded)?;
+            if loaded.phase != TransactionPhase::RolledBack
+                || !loaded.plan.as_ref().is_some_and(is_scaffold)
+                || snapshot.entries != ["identity.json", "journal.jsonl", "plan.json"]
+                || needs_cleanup(root, &loaded)?
+            {
+                return Err(required(
+                    "仅允许本目录已完整回滚并清理的脚手架事务，请先核验 recover 结果",
+                ));
+            }
+            history.records.insert(id, snapshot);
+        }
+        if history.records.is_empty() {
+            return Err(required("未找到已回滚的脚手架事务"));
+        }
+        history.verify(root, None)?;
+        Ok(history)
+    }
+
+    /// Only the current transaction may join the original set during a retry.
+    pub fn verify(&self, root: &Root, current: Option<&str>) -> Result<()> {
+        let changed = || YssError::new(ErrorCode::ConcurrentChange, "已有脚手架事务历史改变");
+        let control = RelPath::new(".yss")?;
+        let directory = control.join("transactions")?;
+        let mut ids: Vec<_> = self.records.keys().map(String::as_str).collect();
+        if let Some(id) = current {
+            ids.push(id);
+            ids.sort_unstable();
+        }
+        if root.inspect(&control)? != self.control
+            || root.inspect(&directory)? != self.directory
+            || (current.is_none() && root.list(Some(&control))? != ["lock", "transactions"])
+            || root.list(Some(&directory))? != ids
+        {
+            return Err(changed());
+        }
+        for (id, snapshot) in &self.records {
+            check_snapshot(root, id, snapshot)?;
+            for (path, expected) in &snapshot.metadata {
+                if root.read_checked_single_link(path, MAX_MANIFEST)?.snapshot != *expected {
+                    return Err(changed());
+                }
+            }
+        }
+        root.revalidate()
+    }
 }
 
 pub(super) fn record_snapshot(root: &Root, id: &str) -> Result<RecordSnapshot> {
@@ -342,11 +423,26 @@ fn read_record(root: &Root, id: &str) -> Result<(Loaded, RecordSnapshot)> {
     validate_private(root, &loaded)?;
     Ok((loaded, snapshot))
 }
+fn is_scaffold(plan: &Plan) -> bool {
+    !plan.business_files
+        && plan.records.last().is_some_and(|r| {
+            r.path.as_str() == super::SCAFFOLD_RECEIPT && matches!(r.after, Desired::File { .. })
+        })
+}
+
 fn validate_records(plan: &Plan) -> Result<()> {
+    let scaffold = is_scaffold(plan);
     let mut seen = BTreeSet::new();
     for (index, record) in plan.records.iter().enumerate() {
         if !seen.insert(crate::fs::alias_key(record.path.as_str())) {
             return Err(required("事务计划包含重复路径"));
+        }
+        if scaffold
+            && (record.before != FileSnapshot::Missing
+                || record.after == Desired::Missing
+                || (index + 1 < plan.records.len() && !super::scaffold_data_path(&record.path)))
+        {
+            return Err(required("脚手架事务包含非新增操作或控制路径"));
         }
         if plan.business_files
             && record
@@ -359,7 +455,8 @@ fn validate_records(plan: &Plan) -> Result<()> {
         }
         if record.path.as_str().starts_with(".yss/") {
             if index + 1 != plan.records.len()
-                || !matches!(record.path.as_str(), ".yss/project.json" | ".yss/tool.json")
+                || (!scaffold
+                    && !matches!(record.path.as_str(), ".yss/project.json" | ".yss/tool.json"))
                 || !matches!(record.after, Desired::File { .. })
             {
                 return Err(required("事务元数据必须最后提交"));
@@ -624,7 +721,7 @@ impl Loaded {
         Ok(snapshot)
     }
 }
-fn validate_private(root: &Root, loaded: &Loaded) -> Result<()> {
+pub(super) fn validate_private(root: &Root, loaded: &Loaded) -> Result<()> {
     let base = base(&loaded.identity.id)?;
     let mut pending = vec![base.clone()];
     while let Some(dir) = pending.pop() {

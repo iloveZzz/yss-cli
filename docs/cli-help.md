@@ -10,8 +10,8 @@
 | 接入已有工程 | `attach` | 尚未接入 YSS 的已有目录 |
 | 更新项目内资源 | `sync` | 已接入 YSS 的项目 |
 | 查看或补装技能 | `skills list` / `skills ensure` | 已接入 YSS 的项目 |
-| 新建 Java 后端骨架 | `scaffold catalog` / `scaffold ddd` / `scaffold mvc` | 全新的工程目录 |
-| 新建 Vue 前端骨架 | `scaffold frontend` | 已有父目录下全新的工程目录 |
+| 新建 Java 后端骨架 | `scaffold catalog` / `scaffold ddd` / `scaffold mvc` | 新目录，或显式 `--into-empty` 指定的独立空目录 |
+| 新建 Vue 前端骨架 | `scaffold frontend` | 已有父目录下的新目录，或显式 `--into-empty` 指定的独立空目录 |
 | 排查差异或恢复 | `doctor` / `recover` | 受管项目目录或 CLI 工具目录 |
 | 本机 Spec 与工程工作台 | `workbench` / `workbench instances` | 个人数据、查看运行中工作台实例、工程维护与历史成果接收 |
 | 查询 Spec 与生命周期 | `workbench snapshot` / `query --entity spec` / `lifecycle` / `lifecycle-status` | 已纳管 Spec 记录（支持 `--root` 与单 Spec `--source` 寻址） |
@@ -62,7 +62,7 @@ yss attach --root ./existing-service --profile backend --installation skills
 用户要求完整工程初始化或接入时，依次核实以下事项；已有信息与有效配置直接复用：
 
 1. 检查真实 Git 根、worktree/submodule、当前改动和 fetch/push remote。目标目录没有 `.git` 不代表不属于父仓；monorepo 子工程不另建嵌套仓。
-2. 已知远程先核实项目身份、访问情况与是否已有内容。非空远程先复用 checkout 或按请求 clone，再 attach/sync；访问失败不能按空仓生成。新的独立空工程可先 init，或先 scaffold 再 attach，然后按授权建立本地仓；已有本地仓直接复用。先执行 `git init` 会让目录不再满足 init 的空目录要求，此时使用 attach。
+2. 已知远程先核实项目身份、访问情况与是否已有内容。非空远程先复用 checkout 或按请求 clone，再 attach/sync；访问失败不能按空仓生成。新的独立空工程可先 init，或先 scaffold 再 attach，然后按授权建立本地仓；已有本地仓直接复用。先执行 `git init` 会让目录不再满足 init 的空目录要求。若要生成源码，核验独立空仓后可用 `scaffold … --into-empty`，只需接入资料时使用 attach。
 3. 核实并按授权配置远程。已有不同地址、多个 remote 或 fetch/push 目标不同时先明确选择，不静默覆盖；配置本地 remote 不等于托管项目已创建或可访问。完整接入不自动包含提交、推送或创建远程项目。
 4. 配置目标工程的 Issue tracker，按下文规则保留既有选择或采用可核实的首次默认；分别报告项目、Issues 功能及访问能力。
 5. 按需复用或补齐 Home 地图与入口，链接稳定工程身份和实际配置入口；没有 Home 时无需补造关系。
@@ -124,13 +124,18 @@ yss scaffold ddd --project-name sample-app --base-package com.example.sample --o
 yss scaffold ddd --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --platform-profile spring-boot-3.5-jdk17 --spring-boot-version 3.5.16 --java-version 17 --parent-group-id com.example --parent-artifact-id custom-parent --parent-version 1.0.0 --yss-components-version 3.2.0-SNAPSHOT --dry-run
 ```
 
-实际生成时输出父目录必须存在，`<输出父目录>/<工程名>` 必须不存在，即使是空目录也不能覆盖。生成不自动运行 Maven。
+实际生成时输出父目录必须存在，默认拒绝任何已有的 `<输出父目录>/<工程名>`。DDD、MVC、Frontend 均可显式加 `--into-empty`，在已存在的独立空目录中只新增文件，保留系统元数据和安全的空 Git 仓库。具体限制与中断恢复见[原地生成](scaffold.md#在既有空目录中生成)。生成不自动运行 Maven。
+
+```sh
+yss scaffold mvc --project-name sample-app --base-package com.example.sample --output-dir /absolute/output --group-id com.example --project-version 1.0.0-SNAPSHOT --into-empty --dry-run
+```
 
 | 参数 | 说明 |
 | --- | --- |
 | `--project-name` | 必填，工程名使用小写 kebab-case，也用于目标目录名 |
 | `--base-package` | 必填，Java 基础包名，例如 `com.example.sample` |
 | `--output-dir` | 必填，输出父目录，实际生成时须已存在 |
+| `--into-empty` | 可选，要求同名目录已存在且通过空目录及 Git 边界核验。先查看所用 CLI 的子命令帮助确认支持 |
 | `--group-id` / `--project-version` | 必填，工程自己的 Maven groupId 和版本 |
 | `--platform-profile` | 可选，`scaffold catalog` 中的平台标识 |
 | `--spring-boot-version` | 可选，与所选平台匹配的精确 Spring Boot 版本 |
@@ -211,7 +216,7 @@ dry-run 与 sync 的 `nextSteps` 为 `[]`；`skills ensure` 在常规补装时�
 
 遇到不支持的参数先核对版本和帮助；遇到文件、路径或摘要冲突时保留现场。旧插件、`plan/apply` 和通用回滚接口不属于该版本的命令范围。
 
-CLI `3.3.0` 新增 `yss scaffold frontend --project-name my-frontend --output-dir .`，先核对实际 `yss scaffold frontend --help`。它生成最小 Vue 工程，不安装依赖；`init/attach --profile frontend` 仍只安装技能及资料。生成与运行边界见 [脚手架说明](scaffold.md)。
+CLI `3.3.0` 新增 `yss scaffold frontend --project-name my-frontend --output-dir .`，先核对实际 `yss scaffold frontend --help`。若帮助中列出 `--into-empty`，可显式选择已有的独立空目录原地生成。它生成最小 Vue 工程，不安装依赖。`init/attach --profile frontend` 仍只安装技能及资料。生成与运行边界见 [脚手架说明](scaffold.md)。
 
 ## 个人 Spec 工作台
 

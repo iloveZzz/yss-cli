@@ -51,6 +51,8 @@ pub struct EngineeringRequest {
     #[serde(default)]
     pub skills: BTreeSet<String>,
     pub project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub into_empty: bool,
     pub backend: Option<scaffold::ScaffoldInputs>,
     pub upgrade: Option<UpgradeOptions>,
 }
@@ -503,6 +505,7 @@ fn project_request(request: &EngineeringRequest, dry_run: bool) -> Result<Projec
 fn backend_request(
     request: &EngineeringRequest,
     dry_run: bool,
+    destination: scaffold::Destination,
 ) -> Result<scaffold::ScaffoldRequest> {
     Ok(scaffold::ScaffoldRequest {
         architecture: if matches!(request.operation, EngineeringOperation::ScaffoldDdd) {
@@ -515,12 +518,14 @@ fn backend_request(
             .clone()
             .ok_or_else(|| invalid("请选择并填写后端完整配方"))?,
         output_dir: PathBuf::from(&request.root),
+        destination,
         dry_run,
     })
 }
 fn frontend_request(
     request: &EngineeringRequest,
     dry_run: bool,
+    destination: scaffold::Destination,
 ) -> Result<scaffold::frontend::FrontendRequest> {
     Ok(scaffold::frontend::FrontendRequest {
         input: scaffold::frontend::FrontendInputs {
@@ -530,6 +535,7 @@ fn frontend_request(
                 .ok_or_else(|| invalid("请填写工程名"))?,
         },
         output_dir: PathBuf::from(&request.root),
+        destination,
         dry_run,
     })
 }
@@ -553,6 +559,90 @@ fn upgrade_request(request: &EngineeringRequest, dry_run: bool) -> Result<update
         dry_run,
     })
 }
+fn project_report(plan: &project::ProjectPlan, operation: EngineeringOperation) -> Result<Value> {
+    let mut report = encode(&plan.report)?;
+    if matches!(
+        operation,
+        EngineeringOperation::Init | EngineeringOperation::Attach
+    ) {
+        let mut files = BTreeMap::new();
+        match &plan.action {
+            project::Action::New(tree) => {
+                for (path, file) in &tree.files {
+                    if path.as_str() != project::state::STATE_PATH {
+                        files.insert(path, Sha256::of(&file.bytes));
+                    }
+                }
+            }
+            project::Action::Transaction(changes) => {
+                for operation in &changes.operations {
+                    if let transaction::Operation::Create { path, file } = operation {
+                        files.insert(path, Sha256::of(&file.bytes));
+                    }
+                }
+            }
+            project::Action::Unchanged => (),
+        }
+        report["generatedFiles"] = encode(&files)?;
+    }
+    Ok(report)
+}
+
+fn scaffold_report(
+    bundle: &Bundle,
+    request: &EngineeringRequest,
+    context: &GenerationContext,
+    current: Option<&Value>,
+    cancel: &Cancellation,
+) -> Result<Value> {
+    let destination = match current {
+        Some(report) if request.into_empty => scaffold::Destination::IntoEmpty {
+            expected: Some(
+                report["targetFingerprint"]
+                    .as_str()
+                    .ok_or_else(|| invalid("缺少空目录预览指纹"))?
+                    .to_owned()
+                    .try_into()?,
+            ),
+        },
+        _ => scaffold::Destination::from_flag(request.into_empty),
+    };
+    let dry_run = current.is_none();
+    let (mut report, files) = if matches!(request.operation, EngineeringOperation::ScaffoldFrontend)
+    {
+        let report = scaffold::frontend::generate(
+            bundle,
+            &frontend_request(request, dry_run, destination)?,
+            cancel,
+        )?;
+        (encode(&report)?, report.publication.generated_files)
+    } else {
+        let report = scaffold::generate_with_context(
+            bundle,
+            &backend_request(request, dry_run, destination)?,
+            context,
+            cancel,
+        )?;
+        (encode(&report)?, report.publication.generated_files)
+    };
+    report["generatedFiles"] = encode(&files)?;
+    Ok(report)
+}
+
+fn validate_destination(request: &EngineeringRequest) -> Result<()> {
+    if request.into_empty
+        && !matches!(
+            request.operation,
+            EngineeringOperation::ScaffoldDdd
+                | EngineeringOperation::ScaffoldMvc
+                | EngineeringOperation::ScaffoldFrontend
+        )
+    {
+        return Err(invalid("intoEmpty 仅适用于脚手架生成"));
+    }
+    Ok(())
+}
+
 fn report(
     bundle: &Bundle,
     request: &EngineeringRequest,
@@ -567,22 +657,15 @@ fn report(
         EngineeringOperation::Init
         | EngineeringOperation::Attach
         | EngineeringOperation::Sync
-        | EngineeringOperation::SkillsEnsure => {
-            encode(&project::plan(bundle, &project_request(request, true)?)?.report)
+        | EngineeringOperation::SkillsEnsure => project_report(
+            &project::plan(bundle, &project_request(request, true)?)?,
+            request.operation,
+        ),
+        EngineeringOperation::ScaffoldDdd
+        | EngineeringOperation::ScaffoldMvc
+        | EngineeringOperation::ScaffoldFrontend => {
+            scaffold_report(bundle, request, context, None, cancel)
         }
-        EngineeringOperation::ScaffoldDdd | EngineeringOperation::ScaffoldMvc => {
-            encode(&scaffold::generate_with_context(
-                bundle,
-                &backend_request(request, true)?,
-                context,
-                cancel,
-            )?)
-        }
-        EngineeringOperation::ScaffoldFrontend => encode(&scaffold::frontend::generate(
-            bundle,
-            &frontend_request(request, true)?,
-            cancel,
-        )?),
         EngineeringOperation::Recover => encode(&transaction::recover(path, true, cancel)?),
         EngineeringOperation::Upgrade => encode(
             &updater::prepare(
@@ -618,6 +701,14 @@ fn fingerprint(
     bundle: &Bundle,
 ) -> Result<String> {
     let path = Path::new(&request.root);
+    if request.into_empty {
+        // The report already includes a digest of the parent, target, system files and
+        // complete .git inventory. Inspecting this child through its parent would
+        // cross a nested repository boundary.
+        let snapshot =
+            json!({"request":request,"report":report,"context":context,"bundle":bundle.digest});
+        return Ok(Sha256::of(&codec::encode_json(&snapshot)?).to_string());
+    }
     if matches!(request.operation, EngineeringOperation::SkillsList) {
         // This read-only operation re-runs the query at execution time. Pin its
         // result and project identity without opening unrelated managed files.
@@ -710,6 +801,7 @@ fn build_preview(
     mut request: EngineeringRequest,
     cancel: &Cancellation,
 ) -> Result<EngineeringPreview> {
+    validate_destination(&request)?;
     request.root = checked_root(&request.root, data_dir)?.display().to_string();
     let bundle = bundle::load(bundle_bytes)?;
     let context = GenerationContext::capture()?;
@@ -740,6 +832,7 @@ fn run_preview(
     preview: EngineeringPreview,
     cancel: &Cancellation,
 ) -> Result<Value> {
+    validate_destination(&preview.request)?;
     checked_root(&preview.request.root, data_dir)?;
     cancel.check()?;
     let bundle = bundle::load(bundle_bytes)?;
@@ -758,7 +851,7 @@ fn run_preview(
         None
     };
     let current = match &project_plan {
-        Some(plan) => encode(&plan.report)?,
+        Some(plan) => project_report(plan, preview.request.operation)?,
         None => report(&bundle, &preview.request, &preview.context, cancel)?,
     };
     if bundle.digest.as_str() != preview.bundle_digest
@@ -792,21 +885,17 @@ fn run_preview(
             } else if matches!(request.operation, EngineeringOperation::SkillsEnsure) {
                 plan.report.next_steps = crate::guidance::ensure_next_steps(&request.skills);
             }
-            encode(&project::execute(plan, cancel)?)?
+            let mut report = encode(&project::execute(plan, cancel)?)?;
+            if let Some(files) = current.get("generatedFiles") {
+                report["generatedFiles"] = files.clone();
+            }
+            report
         }
-        EngineeringOperation::ScaffoldDdd | EngineeringOperation::ScaffoldMvc => {
-            encode(&scaffold::generate_with_context(
-                &bundle,
-                &backend_request(request, false)?,
-                &preview.context,
-                cancel,
-            )?)?
+        EngineeringOperation::ScaffoldDdd
+        | EngineeringOperation::ScaffoldMvc
+        | EngineeringOperation::ScaffoldFrontend => {
+            scaffold_report(&bundle, request, &preview.context, Some(&current), cancel)?
         }
-        EngineeringOperation::ScaffoldFrontend => encode(&scaffold::frontend::generate(
-            &bundle,
-            &frontend_request(request, false)?,
-            cancel,
-        )?)?,
         EngineeringOperation::Recover => encode(&transaction::recover(
             Path::new(&request.root),
             false,

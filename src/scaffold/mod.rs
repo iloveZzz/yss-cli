@@ -57,6 +57,7 @@ pub struct ScaffoldRequest {
     pub architecture: Architecture,
     pub input: ScaffoldInputs,
     pub output_dir: PathBuf,
+    pub destination: Destination,
     pub dry_run: bool,
 }
 #[derive(Serialize)]
@@ -67,6 +68,8 @@ pub struct ScaffoldReport {
     pub status: &'static str,
     pub dry_run: bool,
     pub files: usize,
+    #[serde(flatten)]
+    pub publication: Publication,
     pub modules: Vec<String>,
     pub source: SourceProvenance,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -76,6 +79,7 @@ pub struct ScaffoldReport {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogReport {
+    pub into_empty: bool,
     pub frontend: frontend::FrontendCatalog,
     pub source: SourceProvenance,
     pub platforms: Vec<PlatformChoice>,
@@ -146,6 +150,7 @@ pub fn catalog(bundle: &Bundle) -> Result<CatalogReport> {
         })
         .collect();
     Ok(CatalogReport {
+        into_empty: true,
         frontend: frontend::catalog(bundle)?,
         source: bundle.manifest.source.clone(),
         platforms,
@@ -275,20 +280,15 @@ pub fn generate_with_context(
     let warnings = context::recipe_warnings(bundle, &request.input)?;
     let output = fs::absolute(&request.output_dir)?;
     let target = output.join(&request.input.project_name);
-    if output.exists() {
-        let root = Root::open(&output)?;
-        if root.inspect(&RelPath::new(&request.input.project_name)?)? != FileSnapshot::Missing {
-            return Err(
-                YssError::new(ErrorCode::Conflict, "脚手架目标已存在，包括空目录")
-                    .at(target.display()),
-            );
-        }
-    } else if !request.dry_run {
-        return Err(YssError::new(ErrorCode::Argument, "请先创建输出父目录"));
-    }
-    if !request.dry_run {
-        fs::publish_new_tree(&target, &tree, cancel)?;
-    }
+    let files = tree.files.len();
+    let publication = publish(
+        &target,
+        tree,
+        &request.destination,
+        request.dry_run,
+        true,
+        cancel,
+    )?;
     Ok(ScaffoldReport {
         root: target.display().to_string(),
         input: request.input.clone(),
@@ -298,7 +298,8 @@ pub fn generate_with_context(
             "generated"
         },
         dry_run: request.dry_run,
-        files: tree.files.len(),
+        files,
+        publication,
         modules: modules(request.architecture),
         source: bundle.manifest.source.clone(),
         warnings,
@@ -346,4 +347,96 @@ fn local_database(name: &str) -> String {
         "# 仅通过 scaffold-local 显式启用，不用于生产。\nspring:\n  datasource:\n    url: jdbc:h2:mem:{};DB_CLOSE_DELAY=-1\n    username: sa\n    password: \"\"\n    driver-class-name: org.h2.Driver\n  sql:\n    init:\n      mode: never\n  cloud:\n    discovery:\n      enabled: false\n    service-registry:\n      auto-registration:\n        enabled: false\n    nacos:\n      discovery:\n        enabled: false\n      config:\n        enabled: false\n  cache:\n    type: none\n",
         name.replace('-', "_")
     )
+}
+
+pub enum Destination {
+    New,
+    IntoEmpty { expected: Option<Sha256> },
+}
+impl Destination {
+    pub fn from_flag(into_empty: bool) -> Self {
+        if into_empty {
+            Self::IntoEmpty { expected: None }
+        } else {
+            Self::New
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Publication {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_fingerprint: Option<Sha256>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transaction: Option<crate::transaction::TransactionReport>,
+    #[serde(skip)]
+    pub generated_files: BTreeMap<RelPath, Sha256>,
+}
+
+fn publish(
+    target: &std::path::Path,
+    tree: RenderedTree,
+    destination: &Destination,
+    dry_run: bool,
+    allow_missing_parent_preview: bool,
+    cancel: &Cancellation,
+) -> Result<Publication> {
+    cancel.check()?;
+    let generated_files = tree
+        .files
+        .iter()
+        .filter(|(path, _)| path.as_str() != ".yss/scaffold.json")
+        .map(|(path, file)| (path.clone(), Sha256::of(&file.bytes)))
+        .collect();
+    let mut publication = Publication {
+        target_fingerprint: None,
+        transaction: None,
+        generated_files,
+    };
+    match destination {
+        Destination::New => {
+            let output = target
+                .parent()
+                .ok_or_else(|| YssError::new(ErrorCode::Argument, "目标缺少父目录"))?;
+            if output.try_exists()? {
+                let root = Root::open(output)?;
+                let name = RelPath::new(
+                    target
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .ok_or_else(|| YssError::new(ErrorCode::Argument, "工程目录名无效"))?,
+                )?;
+                if root.inspect(&name)? != FileSnapshot::Missing {
+                    return Err(YssError::new(
+                        ErrorCode::Conflict,
+                        "脚手架目标已存在，核验空目录后可显式使用 --into-empty",
+                    )
+                    .at(target.display()));
+                }
+            } else if !dry_run || !allow_missing_parent_preview {
+                return Err(YssError::new(ErrorCode::Argument, "请先创建输出父目录"));
+            }
+            if !dry_run {
+                fs::publish_new_tree(target, &tree, cancel)?;
+            }
+        }
+        Destination::IntoEmpty { expected } => {
+            let baseline = fs::empty::EmptyTarget::inspect(target)?;
+            let fingerprint = baseline.fingerprint()?;
+            if expected.as_ref().is_some_and(|value| value != &fingerprint) {
+                return Err(YssError::new(
+                    ErrorCode::ConcurrentChange,
+                    "空目录或 Git 状态已改变，请重新预览",
+                ));
+            }
+            publication.target_fingerprint = Some(fingerprint);
+            if !dry_run {
+                publication.transaction = Some(crate::transaction::apply_scaffold(
+                    target, &baseline, tree, cancel,
+                )?);
+            }
+        }
+    }
+    Ok(publication)
 }

@@ -16,6 +16,7 @@ export interface EngineeringOperation {
 export interface EngineeringCatalog {
   operations: EngineeringOperation[]
   scaffold: {
+    intoEmpty?: boolean
     platforms: {
       id: string
       springBootVersion: string

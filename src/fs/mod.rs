@@ -1,3 +1,4 @@
+pub(crate) mod empty;
 pub mod git;
 pub(crate) mod platform;
 mod publish;
@@ -65,6 +66,7 @@ pub struct Root {
     pub identity: RootIdentity,
     dir: Dir,
     boundary: git::Boundary,
+    empty_git: Option<empty::EmptyGit>,
     lock_identity: Option<(RelPath, FileIdentity)>,
 }
 struct Parent {
@@ -286,6 +288,7 @@ impl Root {
             identity,
             dir,
             boundary,
+            empty_git: None,
             lock_identity: None,
         })
     }
@@ -301,6 +304,9 @@ impl Root {
             {
                 return Err(drift().at(lock));
             }
+        }
+        if let Some(guard) = &self.empty_git {
+            return guard.revalidate(&self.dir);
         }
         self.boundary.revalidate()
     }
@@ -853,23 +859,51 @@ pub fn read_checked(root: &Path, path: &RelPath, limit: u64) -> Result<CheckedFi
 }
 
 pub fn lock_root(path: &Path) -> Result<RootLock> {
-    let root = Root::open(path)?;
+    lock_checked(Root::open(path)?, None)
+}
+
+pub(crate) fn lock_checked(
+    mut root: Root,
+    scaffold: Option<&empty::EmptyTarget>,
+) -> Result<RootLock> {
+    if let Some(target) = scaffold {
+        target.pin(&mut root)?;
+    }
     let control = RelPath::new(".yss")?;
+    let lock = control.join("lock")?;
+    if let Some(history) = scaffold.and_then(|target| target.history.as_ref()) {
+        // Never recreate or replace a missing lock when retaining rollback history.
+        return acquire_lock(root, &lock, true, Some(&history.lock));
+    }
     let created = match root.inspect(&control)? {
         FileSnapshot::Missing => {
             root.create_dir(&control)?;
             true
         }
-        FileSnapshot::Directory { .. } => {
+        FileSnapshot::Directory { .. } if scaffold.is_none() => {
             validate_control(&root)?;
+            if root.dir.symlink_metadata(".git").is_ok()
+                && root
+                    .regular_file_metadata(&RelPath::new(".yss/scaffold.json")?)?
+                    .is_some()
+                && root.inspect(&RelPath::new(".yss/project.json")?)? == FileSnapshot::Missing
+            {
+                // Fall back to the standard Git boundary for any nonempty repository.
+                root.empty_git = empty::EmptyGit::pin(&root).ok();
+            }
             false
         }
         _ => return Err(unsafe_path("YSS 控制目录不安全")),
     };
-    acquire_lock(root, &RelPath::new(".yss/lock")?, !created)
+    acquire_lock(root, &lock, !created, None)
 }
 
-fn acquire_lock(mut root: Root, lock: &RelPath, allow_existing: bool) -> Result<RootLock> {
+fn acquire_lock(
+    mut root: Root,
+    lock: &RelPath,
+    allow_existing: bool,
+    expected: Option<&FileIdentity>,
+) -> Result<RootLock> {
     let parent = root
         .parent(lock)?
         .ok_or_else(|| unsafe_path("控制目录不存在"))?;
@@ -878,9 +912,10 @@ fn acquire_lock(mut root: Root, lock: &RelPath, allow_existing: bool) -> Result<
     options
         .read(true)
         .write(true)
-        .create_new(true)
+        .create_new(expected.is_none())
         .follow(FollowSymlinks::No);
     let file = match parent.dir.open_with(&parent.name, &options) {
+        Ok(file) if expected.is_some() => file,
         Ok(mut file) => {
             file.write_all(b"yss.lock/1\n")?;
             file.sync_all()?;
@@ -898,6 +933,9 @@ fn acquire_lock(mut root: Root, lock: &RelPath, allow_existing: bool) -> Result<
         Err(e) => return Err(e.into()),
     };
     let locked_identity = platform::identity_file(&file)?;
+    if expected.is_some_and(|identity| identity != &locked_identity) {
+        return Err(drift().at(lock));
+    }
     let mut file = file.into_std();
     file.try_lock()
         .map_err(|_| YssError::new(ErrorCode::Locked, "另一个 YSS 写入操作持有安装锁"))?;

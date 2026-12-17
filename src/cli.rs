@@ -1255,19 +1255,19 @@ pub struct EnsureArgs {
 pub enum ScaffoldCommand {
     #[command(
         about = "生成最小 Vue 3 前端工程；不安装依赖",
-        after_help = "示例：\n  yss scaffold frontend --project-name my-frontend --output-dir . --dry-run\n\n输出父目录必须已存在，目标工程必须不存在。去掉 --dry-run 生成源码；需要技能时使用本次已核验的 CLI 执行 nextSteps 中的 attach skills，运行按任务另行安装依赖。完整工程接入由 Agent 按 setup-yss-harness 的 references/project-onboarding.md 检查 Git 边界，复用或按授权创建本地仓，核实远程、Issue tracker 和按需 Home；scaffold 不执行这些配置。"
+        after_help = "示例：\n  yss scaffold frontend --project-name my-frontend --output-dir . --dry-run\n\n输出父目录必须已存在。默认要求目标不存在，可用 --into-empty 在已核验的独立空目录中生成。去掉 --dry-run 生成源码；需要技能时使用本次已核验的 CLI 执行 nextSteps 中的 attach skills，运行按任务另行安装依赖。完整工程接入由 Agent 按 setup-yss-harness 的 references/project-onboarding.md 检查 Git 边界，复用或按授权创建本地仓，核实远程、Issue tracker 和按需 Home；scaffold 不执行这些配置。"
     )]
     Frontend(FrontendScaffoldArgs),
     #[command(about = "查看可选平台、版本与配方")]
     Catalog,
     #[command(
         about = "生成含 client 契约模块的 DDD 分层 Java 空工程",
-        after_help = "默认配方（技术参数按 catalog 条件补全）\n  yss scaffold ddd --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --dry-run\n\n选择 3.2\n  yss scaffold ddd --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --yss-components-version 3.2.0-SNAPSHOT --dry-run\n\n完整自定义组合\n  yss scaffold ddd --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --platform-profile spring-boot-3.5-jdk17 --spring-boot-version 3.5.16 --java-version 17 --parent-group-id com.example --parent-artifact-id custom-parent --parent-version 1.0.0 --yss-components-version 3.2.0-SNAPSHOT --dry-run\n\n显式值优先，仅补全唯一组合，有歧义时按提示补充参数。先运行 yss scaffold catalog 查看默认配方与版本。输出目录下不能已有同名工程。需要技能时使用本次已核验的 CLI 执行 nextSteps 中的 attach --profile backend --installation skills。完整工程接入由 Agent 按 setup-yss-harness 的 references/project-onboarding.md 检查 Git 边界，复用或按授权创建本地仓，核实远程、Issue tracker 和按需 Home；scaffold 不执行这些配置。"
+        after_help = "默认配方（技术参数按 catalog 条件补全）\n  yss scaffold ddd --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --dry-run\n\n选择 3.2\n  yss scaffold ddd --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --yss-components-version 3.2.0-SNAPSHOT --dry-run\n\n完整自定义组合\n  yss scaffold ddd --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --platform-profile spring-boot-3.5-jdk17 --spring-boot-version 3.5.16 --java-version 17 --parent-group-id com.example --parent-artifact-id custom-parent --parent-version 1.0.0 --yss-components-version 3.2.0-SNAPSHOT --dry-run\n\n显式值优先，仅补全唯一组合，有歧义时按提示补充参数。先运行 yss scaffold catalog 查看默认配方与版本。默认要求目标不存在，可用 --into-empty 在已核验的独立空目录中生成。需要技能时使用本次已核验的 CLI 执行 nextSteps 中的 attach --profile backend --installation skills。完整工程接入由 Agent 按 setup-yss-harness 的 references/project-onboarding.md 检查 Git 边界，复用或按授权创建本地仓，核实远程、Issue tracker 和按需 Home；scaffold 不执行这些配置。"
     )]
     Ddd(ScaffoldArgs),
     #[command(
         about = "生成 MVC 分层 Java 空工程",
-        after_help = "默认配方（技术参数按 catalog 条件补全）\n  yss scaffold mvc --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --dry-run\n\n选择 3.2\n  yss scaffold mvc --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --yss-components-version 3.2.0-SNAPSHOT --dry-run\n\n完整自定义组合\n  yss scaffold mvc --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --platform-profile spring-boot-3.5-jdk17 --spring-boot-version 3.5.16 --java-version 17 --parent-group-id com.example --parent-artifact-id custom-parent --parent-version 1.0.0 --yss-components-version 3.2.0-SNAPSHOT --dry-run\n\n显式值优先，仅补全唯一组合，有歧义时按提示补充参数。先运行 yss scaffold catalog 查看默认配方与版本。输出目录下不能已有同名工程。需要技能时使用本次已核验的 CLI 执行 nextSteps 中的 attach --profile backend --installation skills。完整工程接入由 Agent 按 setup-yss-harness 的 references/project-onboarding.md 检查 Git 边界，复用或按授权创建本地仓，核实远程、Issue tracker 和按需 Home；scaffold 不执行这些配置。"
+        after_help = "默认配方（技术参数按 catalog 条件补全）\n  yss scaffold mvc --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --dry-run\n\n选择 3.2\n  yss scaffold mvc --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --yss-components-version 3.2.0-SNAPSHOT --dry-run\n\n完整自定义组合\n  yss scaffold mvc --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --platform-profile spring-boot-3.5-jdk17 --spring-boot-version 3.5.16 --java-version 17 --parent-group-id com.example --parent-artifact-id custom-parent --parent-version 1.0.0 --yss-components-version 3.2.0-SNAPSHOT --dry-run\n\n显式值优先，仅补全唯一组合，有歧义时按提示补充参数。先运行 yss scaffold catalog 查看默认配方与版本。默认要求目标不存在，可用 --into-empty 在已核验的独立空目录中生成。需要技能时使用本次已核验的 CLI 执行 nextSteps 中的 attach --profile backend --installation skills。完整工程接入由 Agent 按 setup-yss-harness 的 references/project-onboarding.md 检查 Git 边界，复用或按授权创建本地仓，核实远程、Issue tracker 和按需 Home；scaffold 不执行这些配置。"
     )]
     Mvc(ScaffoldArgs),
 }
@@ -1277,6 +1277,11 @@ pub struct FrontendScaffoldArgs {
     pub project_name: String,
     #[arg(long, help = "已存在的输出父目录，预览也必须存在")]
     pub output_dir: PathBuf,
+    #[arg(
+        long,
+        help = "只在既有独立空目录中原地新增文件，保留系统元数据和安全的空 Git 仓库"
+    )]
+    pub into_empty: bool,
     #[arg(long, help = "仅预览，不创建工程或保存计划")]
     pub dry_run: bool,
 }
@@ -1306,6 +1311,11 @@ pub struct ScaffoldArgs {
     pub parent_version: Option<String>,
     #[arg(long, help = "YSS 组件 BOM 的精确版本")]
     pub yss_components_version: Option<String>,
+    #[arg(
+        long,
+        help = "只在既有独立空目录中原地新增文件，保留系统元数据和安全的空 Git 仓库"
+    )]
+    pub into_empty: bool,
     #[arg(long, help = "仅预览，不创建工程或保存计划")]
     pub dry_run: bool,
 }
@@ -1348,7 +1358,7 @@ enum Report<'a> {
     Help { help: String },
     Version(&'a BuildInfo),
     Catalog(crate::scaffold::CatalogReport),
-    Scaffold(crate::scaffold::ScaffoldReport),
+    Scaffold(Box<crate::scaffold::ScaffoldReport>),
     FrontendScaffold(crate::scaffold::frontend::FrontendReport),
     Upgrade(Box<crate::updater::UpgradeReport>),
     ToolDoctor(Box<crate::updater::ToolDoctorReport>),
@@ -1381,6 +1391,7 @@ fn dispatch<'a>(
                         project_name: args.project_name,
                     },
                     output_dir: args.output_dir,
+                    destination: crate::scaffold::Destination::from_flag(args.into_empty),
                     dry_run: args.dry_run,
                 },
                 cancel,
@@ -1483,6 +1494,7 @@ fn scaffold_report<'a>(
     let request = ScaffoldRequest {
         architecture,
         output_dir: args.output_dir,
+        destination: crate::scaffold::Destination::from_flag(args.into_empty),
         dry_run: args.dry_run,
         input: crate::scaffold::resolve_inputs(
             &bundle,
@@ -1501,9 +1513,9 @@ fn scaffold_report<'a>(
             },
         )?,
     };
-    Ok(Report::Scaffold(crate::scaffold::generate(
+    Ok(Report::Scaffold(Box::new(crate::scaffold::generate(
         &bundle, &request, cancel,
-    )?))
+    )?)))
 }
 fn variables(args: Variables) -> std::collections::BTreeMap<String, String> {
     [

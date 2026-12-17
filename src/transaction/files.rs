@@ -43,6 +43,7 @@ pub fn apply_files_checked(
         operations,
         guards,
         true,
+        None,
         cancel,
         validate,
         None,

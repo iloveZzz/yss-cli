@@ -293,7 +293,10 @@ export class EngineeringService {
     const saved = this.store.extensionById(previewKind, previewId)
     if (!saved) throw new WorkbenchError('NOT_FOUND', '工程预览不存在，请重新预览。', 404)
     const preview = previewRecord.parse(saved)
-    const { operation, root } = preview.request
+    const { operation } = preview.request
+    // Use the actual checked-out directory for in-place scaffold jobs.
+    const root = preview.request.intoEmpty===true && operation.startsWith('scaffold') && typeof preview.report.root==='string'
+      ? preview.report.root : preview.request.root
     const binary = executable()
     const release = mutatesProject(preview) ? await this.queue.claimImmediateWrite(existingLockRoot(root)) : undefined
     try {

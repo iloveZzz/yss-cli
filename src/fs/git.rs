@@ -226,7 +226,11 @@ pub fn output(
     input: Option<&[u8]>,
     allow_one: bool,
 ) -> Result<Vec<u8>> {
-    run(root, args, input, allow_one).map_err(GitFailure::error)
+    run(root, args, input, allow_one, false).map_err(GitFailure::error)
+}
+
+pub(super) fn empty_probe(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+    run(root, args, input, false, true).map_err(GitFailure::error)
 }
 
 fn run(
@@ -234,6 +238,7 @@ fn run(
     args: &[&str],
     input: Option<&[u8]>,
     allow_one: bool,
+    strict: bool,
 ) -> std::result::Result<Vec<u8>, GitFailure> {
     thread::scope(|scope| {
         let (mut stderr, child_stderr) = io::pipe().map_err(|_| GitFailure::Other)?;
@@ -258,7 +263,14 @@ fn run(
             (Stdio::null(), None)
         };
 
-        let mut child = command(root)
+        let mut cmd = command(root);
+        if strict {
+            cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "")
+                .env("GIT_TERMINAL_PROMPT", "0");
+        }
+        let mut child = cmd
             .args(args)
             .env("LC_ALL", "C")
             .env("LANGUAGE", "C")
@@ -270,6 +282,8 @@ fn run(
                 io::ErrorKind::NotFound => GitFailure::Missing,
                 _ => GitFailure::Launch,
             })?;
+        // Release the parent copy of child_stderr before joining its reader.
+        drop(cmd);
         let mut bytes = Vec::new();
         let read = child
             .stdout
@@ -292,7 +306,9 @@ fn run(
             .join()
             .map_err(|_| GitFailure::Other)?
             .map_err(|_| GitFailure::Other)?;
-        if !status.success() && !(allow_one && status.code() == Some(1)) {
+        if (strict && !stderr.is_empty())
+            || (!status.success() && !(allow_one && status.code() == Some(1)))
+        {
             return Err(GitFailure::classify(&stderr));
         }
         if let Some(writer) = writer {
@@ -409,6 +425,7 @@ impl Boundary {
                     ],
                     Some(&bytes),
                     true,
+                    false,
                 )
                 .map_err(|failure| match failure {
                     GitFailure::ConfigInput => modules_error(),
