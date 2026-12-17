@@ -273,8 +273,10 @@ export class ChannelMatterRuntime extends MatterAudience {
     if (conversationId) {
       const ownerId = this.ports.directory.find('botConversation', conversationId)?.ownerId
       const channel = asArray(this.ports.directory.find('botCatalog','main')?.channels).find(c => c.id === ownerId)
-      const override = asObject(asObject(channel?.settings).memberProjects)[assistantId]
+      const settings = asObject(channel?.settings)
+      const override = asObject(settings.memberProjects)[assistantId]
       if (typeof override === 'string' && override) return override
+      if (settings.memberProjectDefault === 'channel') return fallback
     }
     const binding = this.options(assistantId).projectBinding
     return binding.enabled && binding.projectId ? binding.projectId : fallback

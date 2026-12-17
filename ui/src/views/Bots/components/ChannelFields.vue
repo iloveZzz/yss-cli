@@ -34,7 +34,7 @@ const documents = [
 const projectNames = computed(() => new Map(props.projects?.map(project => [project.id, project.name])))
 function projectLabel(memberId: string) {
   const project = fields.value.memberProjects?.[memberId]
-  if (!project) return '沿用默认工程'
+  if (!project) return fields.value.memberProjectDefault === 'channel' ? '跟随主工程' : '沿用默认工程'
   return projectNames.value.get(project) ?? '原工程已失效'
 }
 const query = shallowRef('')
@@ -197,7 +197,7 @@ function toggle(memberId: string, include: boolean) {
                 <Select :model-value="fields.memberProjects?.[bot.id] || '_inherit'" @update:model-value="setMemberProject(bot.id, $event)">
                   <SelectTrigger :id="id + '-project-' + bot.id" :aria-label="bot.settings.name + ' 的频道工程'"><SelectValue placeholder="原工程已失效，请重新选择" /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="_inherit">沿用助手设置或话题主工程</SelectItem>
+                    <SelectItem value="_inherit">{{ fields.memberProjectDefault === 'channel' ? '跟随主工程' : '沿用助手设置或话题主工程' }}</SelectItem>
                     <SelectItem v-for="pid in projects" :key="pid.id" :value="pid.id">{{ pid.name }} · 仅本频道</SelectItem>
                   </SelectContent>
                 </Select>

@@ -16,6 +16,24 @@ export type SetupScenarioIcon =
 export const coordinatorScenarioId = 'channel-coordinator'
 export const coordinationDuty = '只读协调，澄清目标、核对依赖与授权、跟进回执并统一汇报。不得自行写入、批准或代替独立验收。'
 
+/** Only the channel builder may offer direct writes to a bound professional role. */
+export function channelSeatCanEdit(templateId: string, role: string, profile: string, mainProject?: string | null) {
+  return !!mainProject && (templateId === 'channel-rnd-delivery' || templateId === 'channel-release-ops') &&
+    role !== coordinatorScenarioId && profile !== 'review'
+}
+
+// Folders have a shorter name limit than channels. Reserve space for the suffix before truncating.
+export function channelFolderName(channelName: string, folders: readonly string[]) {
+  const used = new Set(folders.map(name => name.trim().toLowerCase()))
+  const name = channelName.trim()
+  for (let index = 1; ; index++) {
+    const suffix = index === 1 ? '' : ' ' + index
+    const stem = name.slice(0, 64 - suffix.length).replace(/[\uD800-\uDBFF]$/, '').trimEnd()
+    const candidate = stem + suffix
+    if (!used.has(candidate.toLowerCase())) return candidate
+  }
+}
+
 export interface SetupScenarioExample {
   caseId?: string
   recipientRoles?: string[]
@@ -392,7 +410,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     tint: '#86dfcf',
     cliProfile: 'spec',
     cliProfiles: ['spec', 'frontend', 'backend', 'test'],
-    folderName: '研发协作',
+    folderName: '研发协作频道',
     description: '组合 Spec 规划、前端开发、Java 后端与测试验收 4 类核心角色，形成从规则到验收的闭环协作。',
     instruction:
       '频道内所有成员只承接输入区明确指定的工作或事项主持分发的分段任务：Spec 负责规则与验收边界定稿，Backend/Frontend 各自按真实工程实现与单仓自验，Test 负责跨仓终态验收与缺陷回流；各成员交接必须附版本、已验证项与未决项。',
@@ -401,7 +419,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     recommendedSkills: [],
     defaultPermission: 'readOnly',
     promptTemplate:
-      '帮我搭建一个「研发协作」频道并归入同名文件夹。先盘点可复用的 Spec、前端、后端和测试助手，仅为缺失角色新建，默认答复为 Spec，另配专职只读频道协调员。',
+      '帮我搭建一个「研发协作」频道并归入同名文件夹。默认新建独立的 Spec、前端、后端和测试助手，明确指定时才复用，默认答复为 Spec，另配专职只读频道协调员。',
     members: [
       { scenarioId: coordinatorScenarioId, duty: coordinationDuty },
       { scenarioId: 'spec-analyst', duty: '梳理需求、业务规则与验收条款，澄清未决项并协调交接' },
@@ -437,7 +455,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     tint: '#8acbff',
     cliProfile: 'deploy',
     cliProfiles: ['deploy', 'maintain', 'test'],
-    folderName: '发布与运维',
+    folderName: '发布与运维值班频道',
     description: '串联应用部署、测试冒烟与运行维护 3 类专项角色，规范发布核对、上线复验与应急缓解交接。',
     instruction:
       '频道严格遵守环境与动作独立授权原则：Deploy 负责核对制品/通道并执行获准部署，Test 负责核心路径冒烟与验收复核，Maintain 负责运行态告警追踪、授权缓解与影响面收敛；每次环境动作必须记录目标、版本号与可观察结果。',
@@ -446,7 +464,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     recommendedSkills: [],
     defaultPermission: 'readOnly',
     promptTemplate:
-      '帮我搭建一个「发布与运维值班」频道并归入「发布与运维」文件夹，配备专职只读协调员，组合部署、运维与测试验收助手，明确发布核对、冒烟和线上止损交接分工。',
+      '帮我搭建一个「发布与运维值班」频道并新建同名文件夹，配备专职只读协调员，组合部署、运维与测试验收助手，明确发布核对、冒烟和线上止损交接分工。',
     members: [
       { scenarioId: coordinatorScenarioId, duty: coordinationDuty },
       { scenarioId: 'deploy-operator', duty: '核实候选制品与授权，经已有通道发布并回读运行版本' },
@@ -481,7 +499,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     tint: '#bcc0ff',
     cliProfile: 'review',
     cliProfiles: ['review', 'test', 'spec'],
-    folderName: '审查与验收',
+    folderName: '代码审查与验收频道',
     description: '由独立只读代码审查、Spec 审查与测试验收角色组成，严守审改分离，把关代码规范与 AC 覆盖。',
     instruction:
       '本频道专注独立质量把关，默认全员保持只读核验职责分离：Spec 审查核对规则是否变更或遗漏，Review 审查代码规范、安全与覆盖率，Test 核对跨仓动态验收证据；发现缺陷交回原实现工程，不以无发现冒充批准。',
@@ -490,7 +508,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     recommendedSkills: [],
     defaultPermission: 'readOnly',
     promptTemplate:
-      '帮我搭建一个「代码审查与验收」频道并归入「审查与验收」文件夹，配备专职只读协调员，组合独立代码审查、测试验收与 Spec 审查助手。',
+      '帮我搭建一个「代码审查与验收」频道并新建同名文件夹，配备专职只读协调员，组合独立代码审查、测试验收与 Spec 审查助手。',
     members: [
       { scenarioId: coordinatorScenarioId, duty: coordinationDuty },
       { scenarioId: 'review-auditor', duty: '执行受控 OCR 辅助或纯 YSS 三轴只读代码审查并输出覆盖率' },

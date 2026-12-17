@@ -61,7 +61,7 @@ const createAssistantOpSchema = z.object({
   instruction: z.string().max(32 * 1024).optional().default(''),
   runtime: runtimeInputSchema.optional(),
   skills: z.array(z.string().trim().min(1).max(128)).max(32).optional().default([]),
-  permission: z.enum(['readOnly', 'requestEdit']).optional().default('readOnly'),
+  permission: z.enum(['readOnly', 'requestEdit', 'fullAccess']).optional().default('readOnly'),
   includeBundleSkills: z.boolean().optional(),
   skillProjectId: identifier.nullable().optional(),
   pendingSkills: z.array(identifier).max(32).optional(),
@@ -96,6 +96,7 @@ const createChannelOpSchema = z.object({
   kind: z.literal('create_channel'),
   starterCaseId: identifier.optional(),
   mainProjectId: identifier.optional(),
+  memberProjectDefault: z.literal('channel').optional(),
   dedicatedCoordinator: z.boolean().optional(),
   channelReadOnly: z.boolean().optional(),
   name: z.string().trim().min(1, '频道名称不能为空').max(128, '频道名称过长'),
@@ -170,7 +171,7 @@ export interface AppliedSetupEntity {
 }
 
 export interface StoredBotSetupProposal {
-  scenarioRequest?: { key?: string; digest: string; perSeat: boolean }
+  scenarioRequest?: { key?: string; digest: string; perSeat: boolean; channelTemplateId?: string }
   id: string
   conversationId: string
   jobId: string

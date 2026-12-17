@@ -21,7 +21,8 @@ import {
 import { bindSkill, emptyComposition, initialSource, legacyChoices, readComposition } from '../domain/skill-composition.js'
 import { normalizeHistory } from './admin/skill-migration.js'
 import { compositionFor, PROFILE_DEFAULT_SKILLS, skillCatalog, resolveComposition } from './admin/skill-discovery-service.js'
-import { scanOperationSecrets } from './setup-operation-security.js'
+import { validateChannelTemplate } from '../domain/channel-template.js'
+import { checkSetupOperations, scanOperationSecrets } from './setup-operation-security.js'
 import { probeAvailableRuntimes, resolveChannelSeats, resolveSetupRuntime, sameSetupRuntime } from './setup-runtime.js'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { isProtectedFileName } from '../../../kernel/paths.js'
@@ -64,7 +65,6 @@ import {
   type AssistantGuiControlConfig,
 } from '../../../protocol/contracts/gui-control.js'
 import {
-  isSuppressedExternalCuaSkill,
   sanitizeAssistantGuiControlConfig,
 } from '../../execution-sandbox/index.js'
 import { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
@@ -94,22 +94,6 @@ function asArray(value: unknown): ModelRow[] {
 function asObject(value: unknown): ModelRow {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as ModelRow) : {}
 }
-
-const FORBIDDEN_OP_KINDS = new Set([
-  'archive',
-  'archive_assistant',
-  'archive_channel',
-  'delete',
-  'delete_assistant',
-  'delete_channel',
-  'delete_folder',
-  'delete_conversation',
-  'clear_memory',
-  'clear_facts',
-  'install_skill',
-  'issue_mandate',
-  'grant_edit',
-])
 
 export class BotConversationalSetupService {
   readonly projects: CreationProjects
@@ -382,6 +366,8 @@ export class BotConversationalSetupService {
       actor?: SetupActorContext
       shapingOnlyAssistantId?: string | null
       perSeat?: boolean
+      channelTemplateId?: string
+      reusedRevisions?: Record<string, number>
       guideRuntime?: SetupRuntime
       guideProposal?: StoredBotSetupProposal
     } = {},
@@ -397,44 +383,7 @@ export class BotConversationalSetupService {
     if (options.actor?.delegatedBy) {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止提交配置变更提案。', 403)
     }
-    // Check explicitly for forbidden operation kinds before Zod parse to give crystal-clear model feedback
-    if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
-      const rawOps = (rawInput as Record<string, unknown>).operations
-      if (Array.isArray(rawOps)) {
-        for (let i = 0; i < rawOps.length; i += 1) {
-          const op = rawOps[i]
-          const kind = op && typeof op === 'object' ? String((op as Record<string, unknown>).kind ?? '') : ''
-          if (FORBIDDEN_OP_KINDS.has(kind)) {
-            throw new WorkbenchError(
-              'FORBIDDEN',
-              `子操作 #${i + 1} 请求了禁止操作「${kind}」：对话配置提案严禁归档、永久删除、清空记忆、安装外部技能、签发 Mandate 或授予本轮编辑权。`,
-              403,
-            )
-          }
-          if (op && typeof op === 'object') {
-            const rec = op as Record<string, unknown>
-            if (
-              ['guiControl', 'gui_control', 'guiLevel', 'allowedOrigins', 'blockedSites', 'blocked_sites', 'allowedNativeApps', 'allowAttachChrome', 'allow_attach_chrome', 'browserProfileMode', 'browser_profile_mode', 'browserProfileName', 'browser_profile_name'].some(k => k in rec)
-            ) {
-              throw new WorkbenchError(
-                'FORBIDDEN',
-                `子操作 #${i + 1} 试图通过对话式配置提案设置或放宽 GUI 桌面与浏览器控制权限。按安全红线，对话新建助手由系统预设 G2 内置隔离浏览器，修改提案严禁设置或放宽 GUI 权限及网站访问策略，请在本机工作台助手设置中手工配置。`,
-                403,
-              )
-            }
-            const enableSkills = Array.isArray(rec.enableSkills) ? rec.enableSkills : []
-            if (enableSkills.some(s => typeof s === 'string' && isSuppressedExternalCuaSkill(s.split('/').pop() ?? s))) {
-              throw new WorkbenchError(
-                'FORBIDDEN',
-                `子操作 #${i + 1} 试图启用原版 cua-driver 外部技能：该技能已由工作台内置受控桌面控制纪律接管，禁止通过提案启用。`,
-                403,
-              )
-            }
-          }
-        }
-      }
-    }
-
+    checkSetupOperations(rawInput)
     const parsed = proposeBotSetupInputSchema.safeParse(rawInput)
     if (!parsed.success) {
       const first = parsed.error.issues[0]
@@ -442,6 +391,7 @@ export class BotConversationalSetupService {
     }
 
     const { summary, operations } = parsed.data
+    const channelTemplateId = options.guideProposal?.scenarioRequest?.channelTemplateId ?? options.channelTemplateId
     assertNoMemorySecrets('setup-proposal-summary', summary)
 
     // FR-04.2: First-run shaping strict scope enforcement
@@ -464,6 +414,7 @@ export class BotConversationalSetupService {
     }
 
     const catalog = this.loadCatalog()
+    const templateSummary = validateChannelTemplate(operations, catalog.folders.map(f => String(f.name)), channelTemplateId, options.guideProposal)
     const visibleProjects = new Map(this.listVisibleProjects(options.actor?.allowedProjectIds).map(p => [String(p.id), p]))
     await this.bundleProfiles?.ensureCatalog().catch(() => null)
     const discoveredSkills = this.discoverVisibleSkillsMap(options.actor?.allowedProjectIds,this.skillTargets(operations))
@@ -471,6 +422,7 @@ export class BotConversationalSetupService {
     let creationRuntime: SetupRuntime | undefined
     const activeAssistantById = new Map(catalog.assistants.filter(a => a.archived !== true).map(a => [String(a.id), a]))
     let seats = new Map<string, SetupRuntime>()
+    const targetRevisions: Record<string, number> = {}
     const perSeat = options.perSeat || options.guideProposal?.scenarioRequest?.perSeat
     if (perSeat) {
       const reviewOnly = operations.some(op => op.kind === 'create_channel' && op.channelReadOnly) ||
@@ -480,6 +432,16 @@ export class BotConversationalSetupService {
         for (const id of op.memberIds ?? []) {
           const member = activeAssistantById.get(id)
           const settings = member?.settings as ModelRow | undefined
+          if (channelTemplateId) {
+            const expected = options.guideProposal?.targetRevisions ?? options.reusedRevisions
+            const version = Number(member?.version ?? 0)
+            const revision = parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, id)).revision
+            if (expected?.['assistant:' + id] !== version || expected['assistantOptions:' + id] !== revision) {
+              throw new WorkbenchError('CONCURRENT_CHANGE', '复用成员的设置已变化，请重新核对。', 409)
+            }
+            targetRevisions['assistant:' + id] = version
+            targetRevisions['assistantOptions:' + id] = revision
+          }
           const issue = collaborationIssue(settings, 'receiveDelegation', this.store.directory)
           if (issue || !parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, id)).delegation.allowBeingDelegated && id !== op.coordinatorId)
             throw new WorkbenchError('CONFLICT', String(settings?.name || id) + '：' + (issue || '该成员没有开启接收委派。'),409)
@@ -519,7 +481,6 @@ export class BotConversationalSetupService {
     const riskWarnings: string[] = []
     const advisoryNotes: string[] = []
     const inFlightTargets: string[] = []
-    const targetRevisions: Record<string, number> = {}
 
     let runtimeProbe: ReturnType<typeof probeAvailableRuntimes> | undefined
     const validateRuntime = async (rt: SetupRuntime | undefined, idx: number): Promise<SetupRuntime> => {
@@ -663,11 +624,14 @@ export class BotConversationalSetupService {
           : chooseBotAvatar(occupiedAvatars, `proposal:${op.name}:${i}`)
         occupiedAvatars.push(chosenAvatar)
 
-        if (op.permission === 'requestEdit' && (op.scenarioId === 'channel-coordinator' || op.profile === 'review')) {
+        if (op.permission !== 'readOnly' && (op.scenarioId === 'channel-coordinator' || op.profile === 'review')) {
           throw new WorkbenchError('FORBIDDEN', op.name + '：此角色仅限只读。',403)
         }
-        if (op.permission === 'requestEdit') {
-          riskWarnings.push(`新建助手「${op.name}」请求将工程权限上限设为「可申请本轮编辑（requestEdit）」。`)
+        if (op.permission !== 'readOnly') {
+          const project = op.projectBindingId && visibleProjects.get(op.projectBindingId)
+          const scope = project ? ' · ' + project.name : ''
+          const action = op.permission === 'fullAccess' ? '有效工作区内可直接写入' : '首次写入前询问'
+          riskWarnings.push(`新建助手「${op.name}」${scope} · ${botPermissionLabels[op.permission]}，${action}。`)
         }
         if (op.projectFolders.length > 0) {
           riskWarnings.push(`新建助手「${op.name}」预设了 ${op.projectFolders.length} 项工程目录范围（落盘时将统一保持「待核对关闭」，需人工在规则→文件夹核对后手动启用）。`)
@@ -877,7 +841,7 @@ export class BotConversationalSetupService {
     }
 
     return {
-      summary,
+      summary: templateSummary ?? summary,
       operations: normalizedOps,
       riskWarnings,
       requiresRiskAck: riskWarnings.length > 0,
@@ -895,6 +859,7 @@ export class BotConversationalSetupService {
       conversationId: string
       jobId: string
       scenarioRequest?: StoredBotSetupProposal['scenarioRequest']
+      reusedRevisions?: Record<string, number>
       rawInput: unknown
       actor?: SetupActorContext
       shapingOnlyAssistantId?: string | null
@@ -907,6 +872,7 @@ export class BotConversationalSetupService {
       actor: params.actor,
       shapingOnlyAssistantId: params.shapingOnlyAssistantId,
       perSeat: params.scenarioRequest?.perSeat,
+      channelTemplateId: params.scenarioRequest?.channelTemplateId, reusedRevisions: params.reusedRevisions,
       guideRuntime: params.sessionKind === 'setup_guide' ? params.guideRuntime : undefined,
     })
     if (params.sessionKind === 'setup_guide') {
@@ -1134,6 +1100,11 @@ export class BotConversationalSetupService {
     }
 
     const revisions = new Map<string, number>()
+    if (proposal.scenarioRequest?.channelTemplateId) {
+      for (const [key, rev] of Object.entries(dryRun.targetRevisions)) {
+        if (key.startsWith('assistantOptions:')) revisions.set(key.slice('assistantOptions:'.length), rev)
+      }
+    }
     const assertCurrent = () => {
       if (cardChanged() || this.loadCatalog().version !== catalog.version ||
           [...revisions].some(([id, rev]) => parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, id)).revision !== rev)) {
@@ -1441,7 +1412,7 @@ export class BotConversationalSetupService {
             expectedDelivery: op.expectedDelivery ?? '',
             instruction: op.instruction ?? '',
             memberIds,
-            defaultAssistantId, coordinatorId, memberProjects,
+            defaultAssistantId, coordinatorId, memberProjects, memberProjectDefault: op.memberProjectDefault,
             channelReadOnly: !!op.channelReadOnly,
             coordinationOnlyIds: memberIds.filter(id => op.dedicatedCoordinator && id === coordinatorId ||
               asObject(catalog.assistants.find(a => a.id === id)?.settings).scenarioId === 'channel-coordinator'),
@@ -1576,6 +1547,7 @@ export class BotConversationalSetupService {
     const appliedProposal: StoredBotSetupProposal = {
       ...proposal,
       status: 'applied',
+      summary: dryRun.summary,
       operations: dryRun.operations,
       riskWarnings: dryRun.riskWarnings,
       requiresRiskAck: dryRun.requiresRiskAck,

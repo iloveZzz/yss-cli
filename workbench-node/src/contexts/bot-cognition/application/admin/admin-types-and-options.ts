@@ -154,6 +154,7 @@ export const channelSettingsSchema = z.object({
   defaultAssistantId: identifier,
   coordinatorId: identifier.optional(),
   addCoordinator: z.boolean().optional(),
+  memberProjectDefault: z.literal('channel').optional(),
   memberProjects: z.record(identifier, identifier).optional(),
   coordinationOnlyIds: z.array(identifier).max(100).optional(),
   channelReadOnly: z.boolean().optional(),

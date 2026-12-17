@@ -279,9 +279,9 @@ function buildFallbackScenarioCatalog(): SetupScenarioCatalogView {
       profileTotalSkills: 0,
       reusePlan: preset.kind === 'channel'
         ? {
-            folderAction: preset.folderName ? 'create_new' : 'none',
+            folderAction: 'create_new',
             folderId: null,
-            folderName: preset.folderName ?? null,
+            folderName: preset.name,
             members: (preset.members ?? []).map((member) => {
               const rolePreset = byId.get(member.scenarioId)
               const roleName = rolePreset?.name ?? member.scenarioId
@@ -655,7 +655,7 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
       mode,
       ...(selectedProjectId.value ? { projectId: selectedProjectId.value } : {}),
       runtime,
-      reuseExistingMembers: config?.reuseExistingMembers ?? true,
+      reuseExistingMembers: config?.reuseExistingMembers ?? false,
       skillPreviewDigest: scenario.skillPreviewDigest,
     }
     const bytes = new TextEncoder().encode(JSON.stringify([scenario.id, payload]))

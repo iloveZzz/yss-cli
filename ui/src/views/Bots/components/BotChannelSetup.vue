@@ -8,15 +8,15 @@ import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import SingleSelect from '@/components/SingleSelect.vue'
 import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
-import { coordinatorScenarioId } from '@yss/protocol/contracts/bot-setup-scenarios.js'
+import { channelFolderName, channelSeatCanEdit, coordinatorScenarioId } from '@yss/protocol/contracts/bot-setup-scenarios.js'
 import type { SetupScenarioCatalogItem, SetupScenarioCatalogView, instantiateSetupScenario } from '@/services/workbench-bots'
-import type { BotRuntime } from '@/services/workbench-bots'
+import { botPermissionLabels, type BotPermission, type BotRuntime } from '@/services/workbench-bots'
 import BotRuntimeFields from './BotRuntimeFields.vue'
 import { botRuntimeLabel } from './bot-runtime-label'
 import BotAvatar from './BotAvatar.vue'
 
 export type ChannelSetupInput = Pick<Parameters<typeof instantiateSetupScenario>[1],
-  'customName' | 'starterCaseId' | 'coordinatorRole' | 'defaultRole' | 'memberOverrides' | 'memberProjects' | 'reuseExistingMembers' | 'memberRuntimes' | 'memberPermissions' | 'riskAcknowledged'>
+  'customName' | 'starterCaseId' | 'coordinatorRole' | 'defaultRole' | 'memberOverrides' | 'memberProjects' | 'reuseExistingMembers' | 'memberRuntimes' | 'memberPermissions' | 'riskAcknowledged' | 'expectedChannel'>
 
 const props = defineProps<{
   defaultRuntime?: BotRuntime | null
@@ -41,7 +41,8 @@ const modes = ['新建专职', '复用已有', '成员兼任'] as const
 const mode = ref<typeof modes[number]>('新建专职')
 const presetsExpanded = ref(false)
 const nameInput = ref('')
-const reuse = ref(true)
+const channelName = computed(() => nameInput.value.trim() || props.scenario.suggestedName)
+const folderName = computed(() => channelFolderName(channelName.value, props.catalog.folderNames ?? []))
 const starterCaseId = ref('')
 const dedicatedId = ref('')
 const overrides = ref<Record<string, string>>({})
@@ -55,26 +56,43 @@ const projectName = (id: string) => props.catalog.projects.find(p => p.id === id
 const projectOptions = computed(() => props.catalog.projects.map(p => ({ label: p.name, value: p.id })))
 const starter = computed(() => props.scenario.examples.find(item => item.caseId === starterCaseId.value))
 
-// Capture identities on first display so a catalog refresh cannot silently swap an assignee.
-for (const seat of seats.value) {
-  overrides.value[seat.roleScenarioId] = seat.selectedAssistantId ?? (seat.status === 'reuse_ambiguous' ? '' : '__create__')
+const custom = ref<Record<string, BotRuntime>>({})
+const permissions = ref<Record<string, BotPermission>>({})
+const permissionOptions = [
+  { label: '完全访问', value: 'fullAccess' }, { label: '先询问', value: 'requestEdit' }, { label: '仅工作区', value: 'readOnly' },
+]
+function runtimeLabel(rt?: BotRuntime | null) {
+  return rt ? [botRuntimeLabel(rt), rt.thinkingLevel].filter(Boolean).join(' · ') : '待选择'
+}
+function runtimeKey(rt?: BotRuntime | null) {
+  return JSON.stringify([rt?.host, rt?.model?.provider, rt?.model?.id, rt?.thinkingLevel])
 }
 
+// Resolve once for the member row, project check, confirmation, prompt and submission.
 const activeMembers = computed(() => seats.value
   .filter(m => mode.value !== '成员兼任' || m.roleScenarioId !== coordinatorScenarioId)
   .map(m => {
-    const dedicated = m.roleScenarioId === coordinatorScenarioId
+    const role = m.roleScenarioId
+    const dedicated = role === coordinatorScenarioId
     const selection = dedicated ? mode.value === '复用已有' ? dedicatedId.value : '__create__'
-      : reuse.value ? overrides.value[m.roleScenarioId] ?? '' : '__create__'
+      : overrides.value[role] ?? '__create__'
+    const creating = selection === '__create__'
     const existing = m.matchedAssistants.find(a => a.id === selection)
-    const suggested = m.createName ?? props.catalog.scenarios.find(item => item.id === m.roleScenarioId)?.suggestedName ?? m.roleName
-    const name = selection === '__create__' ? suggested : existing?.name ?? '待选择'
-    const projectId = projects.value[m.roleScenarioId]
-    const inherited = existing?.boundProjectId
-    const inheritedName = inherited ? projectName(inherited) : undefined
-    const scope = inherited === null || (inherited && !inheritedName) ? '助手工程不可用'
-      : inheritedName ? inheritedName + ' · 助手默认' : props.projectId ? (projectName(props.projectId) ?? '不可用') + ' · 主工程' : '仅本次材料'
-    return { ...m, selection, projectId, existing, dedicated, name, suggested, scope }
+    const suggested = m.createName ?? props.catalog.scenarios.find(item => item.id === role)?.suggestedName ?? m.roleName
+    const name = creating ? suggested : existing?.name ?? '待选择'
+    const projectId = props.projectId && !dedicated ? projects.value[role] : undefined
+    const target = projectId || props.projectId
+    const scope = props.projectId ? (projectName(props.projectId) ?? '不可用') + ' · 跟随主工程' : '仅本次材料'
+    const binding = projectId ? (projectName(projectId) ?? '不可用') + ' · 单独指定' : scope
+    const runtime = creating ? custom.value[role] ?? props.defaultRuntime : existing?.runtime
+    const source = !creating ? '沿用原设置' : custom.value[role] ? '单独设置' : '跟随顶部'
+    const runtimeDiffers = !!existing && runtimeKey(runtime) !== runtimeKey(props.defaultRuntime)
+    const editable = channelSeatCanEdit(props.scenario.id, role, m.cliProfile, props.projectId)
+    const permission: BotPermission = !editable ? 'readOnly' : creating
+      ? permissions.value[role] ?? 'fullAccess' : existing?.permission ?? 'readOnly'
+    const access = !editable ? '只读' : botPermissionLabels[permission]
+    return { ...m, selection, projectId, existing, dedicated, name, suggested, scope, target, binding, creating,
+      runtime, source, runtimeDiffers, editable, permission, access }
   }))
 type Member = typeof activeMembers.value[number]
 const professional = computed(() => activeMembers.value.filter(m => !m.dedicated))
@@ -96,12 +114,15 @@ function candidates(member: Member) {
 
 const channelRuntimes = computed(() => props.catalog.channelRuntimes?.filter(rt => rt.receiveDelegation) ?? [])
 const runtimeChoices = computed(() => Object.fromEntries(channelRuntimes.value.map(rt => [rt.host, { available: null }])))
-const custom = ref<Record<string, BotRuntime>>({})
-const permissions = ref<Record<string, string>>({})
 const confirmed = ref(false)
-const created = computed(() => activeMembers.value.filter(m => m.selection === '__create__'))
-function runtimeFor(m: Member) {
-  return m.selection === '__create__' ? custom.value[m.roleScenarioId] ?? props.defaultRuntime : m.existing?.runtime
+const created = computed(() => activeMembers.value.filter(m => m.creating))
+const fullCount = computed(() => activeMembers.value.filter(m => m.permission === 'fullAccess').length)
+const differentCount = computed(() => activeMembers.value.filter(m => m.runtimeDiffers ||
+  m.creating && runtimeKey(m.runtime) !== runtimeKey(props.defaultRuntime)).length)
+function createFollowing(m: Member) {
+  if (m.dedicated) mode.value = '新建专职'
+  else overrides.value[m.roleScenarioId] = '__create__'
+  delete custom.value[m.roleScenarioId]
 }
 async function toggleRuntime(m: Member, event: MouseEvent) {
   const seat = (event.currentTarget as HTMLElement).closest('.seat')
@@ -116,22 +137,13 @@ async function toggleRuntime(m: Member, event: MouseEvent) {
   const selector = custom.value[id] ? '.seat-runtime [role="combobox"]' : '.seat-access .accent'
   seat?.querySelector<HTMLElement>(selector)?.focus()
 }
-function mayRequest(m: Member) {
-  return !m.dedicated && m.cliProfile !== 'review' && props.scenario.id !== 'channel-review-qa'
-}
-function permissionLabel(m: Member) {
-  if (!mayRequest(m)) return '只读'
-  const permission = m.selection === '__create__' ? permissions.value[m.roleScenarioId] : m.existing?.permission
-  if (permission === 'fullAccess') return '完全访问'
-  return permission === 'requestEdit' ? '先询问' : '只读'
-}
 function seatProblem(m: Member) {
   if (!m.selection) {
     if (m.dedicated && !candidates(m).some(a => !a.disabled)) return '没有可复用的协调员，请新建专职或选择成员兼任。'
     return '请为「' + m.roleName + '」选择一位助手。'
   }
   if (m.selection !== '__create__' && !m.existing) return '成员不可用，请重新选择。'
-  const rt = runtimeFor(m)
+  const rt = m.runtime
   const support = channelRuntimes.value.find(s => s.host === rt?.host)
   if (!rt || !support) return '请选择支持频道协作的运行时。'
   if (m.roleScenarioId === hostRole.value && (!support.coordinate || !support.delegate)) return '该运行时不支持协调。'
@@ -141,18 +153,16 @@ function seatProblem(m: Member) {
   if (m.projectId && !projectName(m.projectId)) return '工程不可用，请重新指定。'
   return ''
 }
-const elevated = computed(() => created.value.filter(m => mayRequest(m) && permissions.value[m.roleScenarioId] === 'requestEdit'))
+const elevated = computed(() => created.value.filter(m => m.permission !== 'readOnly'))
 const channelRevision = () => JSON.stringify([
-  props.scenario.id, props.projectId, nameInput.value, starterCaseId.value, effectiveAnswer.value, hostRole.value,
-  mode.value, reuse.value, props.defaultRuntime, custom.value, permissions.value,
-  activeMembers.value.map(m => [m.roleScenarioId, m.selection, m.projectId, m.name, m.existing?.boundProjectId, m.existing?.permission]),
+  props.scenario.id, props.projectId, channelName.value, folderName.value, starterCaseId.value, effectiveAnswer.value,
+  hostRole.value, mode.value, runtimeKey(props.defaultRuntime),
+  activeMembers.value.map(m => [m.roleScenarioId, m.selection, m.projectId, m.name, m.permission, runtimeKey(m.runtime),
+    m.source, m.existing?.version, m.existing?.optionsRevision]),
 ])
 const projectCheck = useCreationProjects(() => [
   { id: props.projectId, label: '主工程' },
-  ...activeMembers.value.map(m => ({
-    id: m.projectId || (!m.dedicated && m.existing?.boundProjectId === undefined ? props.projectId : undefined),
-    label: m.name,
-  })),
+  ...activeMembers.value.map(m => ({ id: m.target, label: m.name })),
 ], channelRevision)
 watch(channelRevision, () => { confirmed.value = false }, { flush: 'sync' })
 const problem = computed(() => {
@@ -167,9 +177,6 @@ const problem = computed(() => {
       if (m.roleScenarioId === hostRole.value && m.existing.canCoordinate === false) return '该成员没有分工权限，请更换协调员。'
       used.add(m.selection)
     }
-    if ((m.projectId && !projectName(m.projectId)) || (props.projectId && !m.dedicated && !m.projectId && m.existing?.boundProjectId === null)) {
-      return '「' + m.roleName + '」工程不可用，请重新指定。'
-    }
   }
   if (starterCaseId.value && !starter.value) return '案例已变化，请重新选择。'
   return ''
@@ -180,12 +187,18 @@ function submit(action: 'apply_now' | 'create_proposal') {
   if (action === 'apply_now' && (projectCheck.blocked || (elevated.value.length && !confirmed.value))) return
   emit('instantiate', action, {
     memberRuntimes: Object.fromEntries(created.value.filter(m => custom.value[m.roleScenarioId]).map(m => [m.roleScenarioId, custom.value[m.roleScenarioId]!])),
-    memberPermissions: Object.fromEntries(elevated.value.map(m => [m.roleScenarioId, 'requestEdit' as const])),
+    memberPermissions: Object.fromEntries(created.value.map(m => [m.roleScenarioId, m.permission])),
+    expectedChannel: {
+      name: channelName.value, folderName: folderName.value,
+      members: Object.fromEntries(activeMembers.value.map(m => [m.roleScenarioId, {
+        name: m.name, version: m.existing?.version, optionsRevision: m.existing?.optionsRevision,
+      }])),
+    },
     riskAcknowledged: !!elevated.value.length && confirmed.value,
     customName: nameInput.value.trim() || undefined,
     starterCaseId: starterCaseId.value || undefined,
     coordinatorRole: hostRole.value, defaultRole: effectiveAnswer.value,
-    reuseExistingMembers: reuse.value,
+    reuseExistingMembers: false,
     memberOverrides: Object.fromEntries(activeMembers.value.map(m => [m.roleScenarioId, m.selection])),
     memberProjects: Object.fromEntries(activeMembers.value.filter(m => m.projectId).map(m => [m.roleScenarioId, m.projectId!])),
   }, projectCheck)
@@ -197,27 +210,24 @@ function customize() {
   const mainProject = projectName(props.projectId)
   // 频道的预设提示词描述默认配置。定制草稿和提案必须使用同一份实际分工。
   const members = activeMembers.value
-  const folder = scenario.reusePlan?.folderName
+  const folder = folderName.value
   const parts = [
     `请按「${scenario.name}」模板搭建「${name || scenario.suggestedName}」${folder ? `，归入「${folder}」文件夹` : ''}。`,
     scenario.purpose || scenario.description,
     mainProject ? `主工程「${mainProject}」。` : '暂不绑定主工程。',
-    `共 ${members.length} 位成员，复用助手保留原有全局设置。请先生成提案供我确认，不自动执行任务或授予写入权限。`,
+    `共 ${members.length} 位成员，独立新建文件夹，${mainProject ? '新助手单聊绑定各自负责工程' : '新助手单聊保持独立只读'}，复用助手保留原有全局设置和位置。请先生成提案供我确认，不自动执行任务或授予写入权限。`,
+    '完全访问仅在频道模板中确认。如当前对话无法设置，请说明差异并保留待确认项。',
   ]
   for (const member of members) {
     const existing = member.existing
-    const action = member.selection === '__create__' ? '新建'
+    const action = member.creating ? `新建「${member.name}」`
       : existing ? `复用「${existing.name}」(ID ${existing.id})` : '有多个候选或成员已变化，请先让我选择'
     const roles = []
     if (member.roleScenarioId === effectiveAnswer.value) roles.push('默认答复')
     if (member.roleScenarioId === hostRole.value) {
       roles.push(hostRole.value === coordinatorScenarioId ? '专职只读协调员' : '兼任新事项协调员')
     }
-    if (member.projectId) roles.push(`频道工程「${projectName(member.projectId) ?? member.projectId}」`)
-    else if (!member.dedicated) roles.push(member.scope)
-    if (existing || member.selection === '__create__') roles.push(`权限上限：${permissionLabel(member)}`)
-    const runtime = member.selection === '__create__' && custom.value[member.roleScenarioId]
-    if (runtime) roles.push(`单独设置：${botRuntimeLabel(runtime)}`)
+    roles.push(member.binding, `权限上限：${member.access}`, `${member.source}：${runtimeLabel(member.runtime)}`)
     parts.push(`- ${member.roleName}（${[action, ...roles].join('，')}）${member.duty}`)
   }
   parts.push(scenario.instruction)
@@ -265,7 +275,7 @@ function customize() {
     <section class="roster" aria-label="频道编排">
       <div class="line between wrap">
         <div class="line"><WorkbenchRailIcon :name="scenario.icon" class="size-9" />
-          <div><h2>{{ scenario.name }}</h2><small>{{ scenario.reusePlan?.folderName }} · {{ scenario.purpose }}</small></div>
+          <div><h2>{{ scenario.name }}</h2><small>{{ scenario.purpose }}</small></div>
         </div>
       </div>
       <div class="fields">
@@ -273,11 +283,12 @@ function customize() {
         <div>主工程<SingleSelect aria-label="频道主工程" :model-value="projectId" size="sm"
           :options="[{ label: '暂不绑定工程', value: '' }, ...projectOptions]" @update:model-value="emit('project', $event)" /></div>
       </div>
+      <small class="line folder-summary"><Users />新建独立文件夹 · {{ folderName }}（频道及新助手）</small>
       <CreationProjectStatus :check="projectCheck" :busy="busy" />
       <div class="roles">
         <div class="role">
           <div><strong class="line"><Star class="text-amber-500" />默认答复助手</strong><small>回答未点名的日常问题</small></div>
-          <SingleSelect v-model="effectiveAnswer" aria-label="默认答复助手" :options="memberOptions" size="sm" />
+          <SingleSelect v-model="effectiveAnswer" content-class="channel-seat-menu" :title="answer?.name" aria-label="默认答复助手" :options="memberOptions" size="sm" />
         </div>
         <div class="role">
           <div><strong class="line"><Route class="accent" />频道协调员</strong><small>主持新事项，安排分工并跟进结果</small></div>
@@ -285,17 +296,20 @@ function customize() {
             <div class="modes" role="group" aria-label="协调员模式">
               <button v-for="option in modes" :key="option" type="button" :aria-pressed="mode === option" @click="mode = option">{{ option }}</button>
             </div>
-            <SingleSelect v-if="mode === '复用已有' && coordinator" v-model="dedicatedId" aria-label="复用协调员"
+            <SingleSelect v-if="mode === '复用已有' && coordinator" v-model="dedicatedId" content-class="channel-seat-menu" :title="coordinator.name" aria-label="复用协调员"
               placeholder="选择可协调的助手" :options="candidates(coordinator)" size="sm" />
-            <SingleSelect v-if="mode === '成员兼任'" v-model="dualRole" aria-label="指定兼任成员" :options="memberOptions" size="sm" />
+            <SingleSelect v-if="mode === '成员兼任'" v-model="dualRole" content-class="channel-seat-menu" :title="coordinator?.name" aria-label="指定兼任成员" :options="memberOptions" size="sm" />
           </div>
         </div>
       </div>
       <div class="line between wrap">
         <h3 class="line"><Users />成员编排 ({{ activeMembers.length }})</h3>
-        <label class="line cursor-pointer"><Checkbox v-model="reuse" />复用已有专业助手</label>
+        <small>默认新建 · 可逐人复用，保留原助手设置</small>
       </div>
       <ul class="members">
+        <li class="seat heading" aria-hidden="true">
+          <span>成员与运行工具</span><span>成员来源</span><span>负责工程</span><span>访问权限</span>
+        </li>
         <li v-for="m in activeMembers" :key="m.roleScenarioId" class="seat">
           <div class="line">
             <BotAvatar :avatar="m.existing?.avatar" :identity="m.existing?.id ?? m.roleScenarioId" :size="30" />
@@ -304,27 +318,31 @@ function customize() {
                 <span v-if="m.roleScenarioId === effectiveAnswer" class="mark reply"><Star :size="11" aria-hidden="true" />默认答复</span>
                 <span v-if="m.roleScenarioId === hostRole" class="mark"><Route :size="11" aria-hidden="true" />{{ m.dedicated ? '专职协调' : '兼任协调' }}</span>
               </div>
-              <small>{{ m.duty }}</small>
+              <small class="duty" :title="m.duty">{{ m.duty }}</small>
+              <small class="runtime-label" :title="runtimeLabel(m.runtime) + ' · ' + m.source">
+                <span class="truncate">{{ runtimeLabel(m.runtime) }}</span><span>{{ m.source }}</span>
+              </small>
             </div>
           </div>
           <div class="source">
-            <SingleSelect v-if="!m.dedicated && reuse && (m.matchedAssistants.length || m.selection !== '__create__')"
-              v-model="overrides[m.roleScenarioId]" :aria-label="m.roleName + '成员来源'" placeholder="选择或新建"
-              :options="[...candidates(m).map(a => ({ ...a, label: '复用 · ' + a.label })), { value: '__create__', label: '新建 · ' + m.suggested }]" />
-            <span v-else>{{ m.selection === '__create__' ? '新建' : m.existing ? '复用' : '待选择' }}</span>
+            <SingleSelect v-if="!m.dedicated && (m.matchedAssistants.length || !m.creating)"
+              :model-value="m.selection" :disabled="busy" :aria-label="m.roleName + '成员来源'" placeholder="选择或新建"
+              :title="m.existing ? ['复用', m.name, m.existing.title, m.existing.id.slice(0, 8)].join(' · ') : '新建 · ' + m.name" content-class="channel-seat-menu"
+              :options="[{ value: '__create__', label: '新建 · ' + m.suggested }, ...candidates(m).map(a => ({ ...a, label: '复用 · ' + a.label }))]"
+              @update:model-value="overrides[m.roleScenarioId] = $event" />
+            <span v-else>{{ m.creating ? '新建' : m.existing ? '复用' : '待选择' }}</span>
           </div>
           <div class="binding">
-            <span v-if="m.dedicated" class="line"><ShieldCheck />只读协调</span>
-            <SingleSelect v-else-if="projectOptions.length || m.projectId" v-model="projects[m.roleScenarioId]"
-              :aria-label="m.roleName + '负责工程'" :options="[{ label: m.scope, value: '' }, ...projectOptions.map(p => ({ ...p, label: p.label + ' · 频道指定' }))]" />
-            <span v-else>{{ m.scope }}</span>
+            <SingleSelect v-if="!m.dedicated && projectId" v-model="projects[m.roleScenarioId]" :disabled="busy"
+              :aria-label="m.roleName + '负责工程'" :title="m.binding" content-class="channel-seat-menu"
+              :options="[{ label: m.scope, value: '' }, ...projectOptions.map(p => ({ ...p, label: p.label + ' · 单独指定' }))]" />
+            <span v-else>{{ m.binding }}</span>
           </div>
           <div class="seat-access">
-            <SingleSelect v-if="m.selection === '__create__' && mayRequest(m)" :aria-label="m.roleName + '权限上限'"
-              :model-value="permissions[m.roleScenarioId] || 'readOnly'" :disabled="busy"
-              @update:model-value="permissions[m.roleScenarioId] = $event"
-              :options="[{ label: '只读', value: 'readOnly' }, { label: '先询问', value: 'requestEdit' }]" />
-            <small v-else class="line"><ShieldCheck aria-hidden="true" />{{ permissionLabel(m) }}</small>
+            <SingleSelect v-if="m.creating && m.editable" :aria-label="m.roleName + '权限上限'"
+              :model-value="m.permission" :disabled="busy" :options="permissionOptions"
+              @update:model-value="permissions[m.roleScenarioId] = $event as BotPermission" />
+            <small v-else class="line"><ShieldCheck aria-hidden="true" />{{ m.access }}</small>
             <Button v-if="m.selection === '__create__' && !custom[m.roleScenarioId]" type="button" size="icon-sm" variant="ghost" class="accent shrink-0"
               :disabled="busy" title="单独设置运行时" :aria-label="m.roleName + '单独设置运行时'" @click="toggleRuntime(m, $event)">
               <SlidersHorizontal :size="14" aria-hidden="true" />
@@ -336,18 +354,23 @@ function customize() {
               :availability="runtimeChoices" inline :disabled="busy" :host-label="m.roleName + '运行时'" :model-label="m.roleName + '模型'" />
             <button type="button" class="accent" :disabled="busy" :aria-label="m.roleName + '恢复跟随'" @click="toggleRuntime(m, $event)">恢复跟随</button>
           </div>
-          <small v-else-if="m.existing" class="seat-runtime">原设置 · {{ m.existing.runtime ? botRuntimeLabel(m.existing.runtime) : '待选择' }}</small>
+          <div v-else-if="m.existing" class="reuse-note line wrap">
+            <span v-if="m.runtimeDiffers">与顶部 {{ runtimeLabel(defaultRuntime) }} 不同</span>
+            <span v-else>复用原助手，单聊设置不变</span>
+            <button type="button" class="accent" :disabled="busy" @click="createFollowing(m)">改为新建并跟随</button>
+          </div>
           <small v-if="seatProblem(m) || error.startsWith(m.name + '：')" class="seat-error">{{ seatProblem(m) || error }}</small>
         </li>
       </ul>
-      <label v-if="elevated.length" class="line text-xs">
-        <Checkbox v-model="confirmed" :disabled="busy" />我已核对 {{ elevated.map(m => m.name).join('、') }} 可申请编辑。实际写入仍需事项授权与本轮审批。
+      <label v-if="elevated.length" class="line confirmation">
+        <Checkbox v-model="confirmed" :disabled="busy" />
+        <span>我已核对成员、工程、运行工具和权限。完全访问可在有效工作区直接写入，协作事项仍需授权。</span>
       </label>
-      <small>{{ projectId ? '指定工程只对本频道生效，读写范围需另行核对。' : '未绑定前仅使用本次材料，可在原话题首次绑定。' }}
-        {{ mode === '成员兼任' ? '兼任者的专业工作单独授权，不能自行批准。' : '专职协调员不执行写入或代替验收。' }}</small>
+      <small>{{ projectId ? '新助手单聊绑定各自负责的工程。频道直达非主工程时只读。' : '暂不绑定时仅用本次材料，后续绑定只影响频道。' }}
+        {{ mode === '成员兼任' ? '兼任者不能自行批准。' : '专职协调员只读。' }}</small>
       <footer>
         <p v-if="problem || error" role="alert" class="line text-destructive"><CircleAlert />{{ problem || error }}</p>
-        <small v-else aria-live="polite">新建 {{ newCount }} · 复用 {{ activeMembers.length - newCount }} · 答复 {{ answer?.name }} · 协调 {{ coordinator?.name }}{{ starter ? ' · 带入草稿，不自动发送' : '' }}</small>
+        <small v-else aria-live="polite">新建 {{ newCount }} · 复用 {{ activeMembers.length - newCount }} · 完全访问 {{ fullCount }} · 工具或模型不同 {{ differentCount }}{{ starter ? ' · 带入草稿，不自动发送' : '' }}</small>
         <div class="line wrap justify-end">
           <Button type="button" size="sm" variant="ghost" :disabled="busy" @click="customize">填入定制</Button>
           <Button type="button" size="sm" variant="outline" :disabled="disabled || !!problem" @click="submit('create_proposal')">生成提案卡</Button>
@@ -416,7 +439,7 @@ button:not(:disabled) { cursor: pointer; }
 .seat {
   align-items: center;
   padding: 10px 0;
-  grid-template-columns: minmax(0, 1fr) minmax(90px, 15%) minmax(122px, 20%) minmax(120px, 16%);
+  grid-template-columns: minmax(0, 1fr) minmax(132px, 18%) minmax(152px, 21%) minmax(132px, 16%);
   gap: 8px 10px;
 }
 .mark { padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--setup-accent) 10%, transparent); color: var(--setup-accent); font-size: 10px; }
@@ -433,6 +456,13 @@ button:not(:disabled) { cursor: pointer; }
   border-radius: 6px;
   font-size: 11px;
 }
+.heading { color: var(--setup-ink-muted); padding: 7px 0; font-size: 11px; }
+.folder-summary { margin-top: -6px; }
+.duty { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.runtime-label { display: flex; align-items: center; gap: 7px; color: var(--setup-ink); }
+.runtime-label > span:last-child { flex: none; color: var(--setup-ink-muted); }
+.reuse-note { grid-column: 1 / -1; margin-left: 37px; font-size: 11px; color: var(--setup-ink-muted); }
+.confirmation { font-size: 12px; }
 .seat-error { grid-column: 1 / -1; color: var(--destructive); }
 .source, .binding { font-size: 11px; min-width: 0; color: var(--setup-ink-muted); }
 .roster :deep([role=combobox]) { width: 100%; min-width: 0; max-width: 100%; }
@@ -442,9 +472,32 @@ footer {
   padding: 12px 18px; border-top: 1px solid var(--setup-border); background: var(--setup-surface-card);
 }
 footer > div { margin-left: auto; }
-@container (width < 640px) {
+/* Reka portals the menu outside the roster. Do not change other SingleSelect instances. */
+:global(.single-select-content.channel-seat-menu) {
+  width: clamp(320px, var(--reka-select-trigger-width), 480px);
+  min-width: 0;
+  max-width: min(calc(100vw - 16px), var(--reka-select-content-available-width, 100vw));
+}
+:global(.channel-seat-menu [data-slot='select-item'] > span:has(.single-select-option)) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+:global(.channel-seat-menu .single-select-description) {
+  font-size: 11px;
+  color: var(--brand-color-text-secondary);
+  overflow-wrap: anywhere;
+}
+@container (width < 770px) {
+  .heading { display: none; }
+  .heading + .seat { border-top: 0; }
+  .reuse-note { margin-left: 0; }
+
   .seat { grid-template-columns: repeat(2, minmax(0, 1fr)) 130px; gap: 6px; }
   .seat > .line { grid-column: 1 / -1; }
+  .duty { white-space: normal; }
 }
 @container (max-width: 470px) {
   .fields, .role { grid-template-columns: minmax(0, 1fr); gap: 7px; }

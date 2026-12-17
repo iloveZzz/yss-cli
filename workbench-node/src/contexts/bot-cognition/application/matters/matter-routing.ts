@@ -182,7 +182,7 @@ export async function planMatter(
     const live = asArray(catalog?.channels).find(c => c.id === conv.ownerId)
     // A direct, ordinary answer does not depend on the default coordinator.
     const channelRevision = !matter && selection?.recipientIds?.length === 1
-      ? [live?.archived, asObject(live?.settings).memberIds, asObject(live?.settings).memberProjects, asObject(live?.settings).channelReadOnly] : live?.version
+      ? [live?.archived, asObject(live?.settings).memberIds, asObject(live?.settings).memberProjects, asObject(live?.settings).memberProjectDefault, asObject(live?.settings).channelReadOnly] : live?.version
     return JSON.stringify([channelRevision, asArray(catalog?.assistants).filter(a => selected.has(String(a.id)))
       .map(a => [a.id, a.archived, a.version, runtime.options(String(a.id)).revision])])
   }

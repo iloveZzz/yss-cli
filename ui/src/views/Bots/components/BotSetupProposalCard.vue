@@ -11,10 +11,11 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Textarea } from '@/components/ui/textarea'
 import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
 import { errorMessage } from '@/services/workbench'
+import { channelFolderName, channelSeatCanEdit } from '@yss/protocol/contracts/bot-setup-scenarios.js'
 import { botRuntimeLabel } from './bot-runtime-label'
 import {
   applyBotSetupProposal,
-  botProfiles,
+  botPermissionLabels, botProfiles,
   dismissBotSetupProposal,
   dryRunBotSetupProposal,
   retryBotSetupReceipt,
@@ -55,14 +56,18 @@ const profileSelectOptions: SingleSelectOption[] = Object.entries(botProfiles).m
   value: key,
   label: meta.label,
 }))
+const templateId = computed(() => props.proposal.scenarioRequest?.channelTemplateId)
 const createPermissionOptions: SingleSelectOption[] = [
-  { value: 'readOnly', label: '仅只读（readOnly）' },
-  { value: 'requestEdit', label: '可申请本轮编辑（requestEdit）' },
+  { value: 'readOnly', label: '仅工作区（只读）' },
+  { value: 'requestEdit', label: '先询问' },
 ]
-const updatePermissionOptions: SingleSelectOption[] = [
-  { value: '', label: '保持不变' },
-  ...createPermissionOptions,
-]
+function permissionOptions(op: Extract<SetupOperation, { kind: 'create_assistant' | 'update_assistant' }>) {
+  if (op.kind === 'update_assistant') return [{ value: '', label: '保持不变' }, ...createPermissionOptions]
+  if (!templateId.value) return createPermissionOptions
+  const channel = props.proposal.operations.find(item => item.kind === 'create_channel')
+  return channelSeatCanEdit(templateId.value, op.scenarioId ?? '', op.profile ?? '', channel?.mainProjectId)
+    ? [...createPermissionOptions, { value: 'fullAccess', label: '完全访问' }] : createPermissionOptions.slice(0, 1)
+}
 const riskAck = ref(false)
 const dismissOpen = ref(false)
 const dismissFeedback = ref('')
@@ -116,7 +121,14 @@ function assistantLabel(id?: string) {
   return id && (props.scenarioCatalog?.activeAssistants.find(item => item.id === id)?.name ?? id)
 }
 
-function projectLabel(id?: string) {
+function reuseDetail(id: string) {
+  const member = props.scenarioCatalog?.activeAssistants.find(item => item.id === id)
+  if (!canAct.value || !member?.runtime) return '保留原工具、权限和位置'
+  return [botRuntimeLabel(member.runtime), member.runtime.thinkingLevel,
+    member.permission && '原上限 ' + botPermissionLabels[member.permission], '原位置不变'].filter(Boolean).join(' · ')
+}
+
+function projectLabel(id?: string | null) {
   return id ? props.scenarioCatalog?.projects.find(item => item.id === id)?.name ?? '工程待核对' : '暂不绑定'
 }
 
@@ -127,10 +139,11 @@ function seatLabel(ref: string) {
 function opSubtitle(op: SetupOperation): string {
   if (op.kind === 'create_assistant') {
     const profileLabel = botProfiles[op.profile ?? 'custom']?.label ?? op.profile ?? '自定义'
-    const perm = op.permission === 'requestEdit' ? '可申请本轮编辑' : '仅只读（默认）'
-    const runtime = op.runtime ? botRuntimeLabel(op.runtime) : '默认宿主'
+    const perm = op.permission === 'readOnly' ? '仅工作区（只读）' : botPermissionLabels[op.permission ?? 'readOnly']
+    const binding = templateId.value || op.projectBindingId ? ' · ' + projectLabel(op.projectBindingId) : ''
+    const runtime = op.runtime ? [botRuntimeLabel(op.runtime), op.runtime.thinkingLevel].filter(Boolean).join(' · ') : '默认宿主'
     const dirs = op.projectFolders?.length ? ` · 预设目录 ${op.projectFolders.length} 项（待核对关闭）` : ''
-    return `${op.title ? op.title + ' · ' : ''}${profileLabel} · ${runtime} · ${perm}${dirs}`
+    return `${op.title ? op.title + ' · ' : ''}${profileLabel}${binding} · ${runtime} · ${perm}${dirs}`
   }
   if (op.kind === 'update_assistant') {
     const changes: string[] = []
@@ -252,6 +265,10 @@ function handleRenameOp(idx: number, nextName: string) {
   if (tweakItems.value.some((row, index) => index !== idx && row.op.kind === op.kind &&
     row.referenceName?.toLowerCase() === nextName.toLowerCase())) return
   item.referenceName = nextName
+  if (templateId.value && op.kind === 'create_channel') {
+    const folderIndex = tweakItems.value.findIndex(row => row.op.kind === 'create_folder')
+    if (folderIndex >= 0) handleRenameOp(folderIndex, channelFolderName(nextName, props.scenarioCatalog?.folderNames ?? []))
+  }
 
   let syncedCount = 0
   for (let j = idx + 1; j < tweakItems.value.length; j += 1) {
@@ -512,7 +529,10 @@ async function handleRetryReceipt() {
             <div class="font-medium">{{ idx + 1 }}. {{ opTitle(op) }}</div>
             <div class="text-muted-foreground [overflow-wrap:anywhere]">{{ opSubtitle(op) }}</div>
             <template v-if="op.kind === 'create_channel'">
-              <p>主工程 · {{ projectLabel(op.mainProjectId) }} · {{ op.channelReadOnly ? '频道只读' : '写入需另行授权' }}</p>
+              <p>主工程 · {{ projectLabel(op.mainProjectId) }} · {{ op.channelReadOnly ? '频道只读' : !op.mainProjectId ? '仅本次材料' : '协作事项写入需另行授权' }}</p>
+              <template v-if="templateId">
+                <p v-for="id in op.memberIds" :key="id">复用 · {{ assistantLabel(id) }} · {{ reuseDetail(id) }}</p>
+              </template>
               <p v-for="(pid, refId) in op.memberProjects" :key="refId">{{ seatLabel(refId) }} · {{ projectLabel(pid) }}（频道指定）</p>
               <p v-if="op.starterCaseId" class="font-medium">首条草稿 · {{ op.suggestedCases?.find(item => item.caseId === op.starterCaseId)?.title }}（不会自动发送）</p>
             </template>
@@ -647,7 +667,8 @@ async function handleRetryReceipt() {
         <SheetHeader class="shrink-0 border-b border-border px-4 pe-12 sm:px-6 sm:pe-12">
           <SheetTitle>微调后应用配置提案</SheetTitle>
           <SheetDescription>
-            勾选要应用的配置项。新增或放宽的工程目录保存为「待核对关闭」。应用提案只保存配置。
+            {{ templateId ? '频道、文件夹和新助手一起创建。修改频道名会同步更新文件夹名。' : '勾选要应用的配置项。' }}
+            新增或放宽的工程目录保存为「待核对关闭」。应用提案只保存配置。
           </SheetDescription>
         </SheetHeader>
 
@@ -667,7 +688,7 @@ async function handleRetryReceipt() {
               <li v-for="(w, i) in tweakRiskWarnings" :key="i">{{ w }}</li>
             </ul>
             <div class="mt-2 flex items-center gap-2">
-              <Checkbox :id="`tweak-risk-${proposal.id}`" :model-value="tweakRiskAck" @update:model-value="tweakRiskAck = $event === true" />
+              <Checkbox :id="`tweak-risk-${proposal.id}`" :disabled="tweakDryRunBusy || busy" :model-value="tweakRiskAck" @update:model-value="tweakRiskAck = $event === true" />
               <Label :for="`tweak-risk-${proposal.id}`" class="cursor-pointer text-xs font-medium">我已核对以上权限/范围变更风险</Label>
             </div>
           </div>
@@ -679,7 +700,7 @@ async function handleRetryReceipt() {
             :class="danglingRefs.has(idx) ? 'border-destructive bg-destructive/5' : 'border-border'"
           >
             <div class="flex items-start gap-2 px-3 py-2.5" :class="{ 'border-b border-border': item.included }">
-              <Checkbox :id="`${drawerId}-op-${idx}`" :model-value="item.included" @update:model-value="item.included = $event === true" />
+              <Checkbox :id="`${drawerId}-op-${idx}`" :model-value="item.included" :disabled="!!templateId" @update:model-value="item.included = $event === true" />
               <Label :for="`${drawerId}-op-${idx}`" class="min-w-0 cursor-pointer break-words leading-5">
                 {{ idx + 1 }}. {{ opTitle(item.op) }}
               </Label>
@@ -691,11 +712,11 @@ async function handleRetryReceipt() {
 
             <div v-if="item.included" class="grid gap-3 p-3 sm:p-4">
               <p v-if="item.op.kind === 'create_assistant' && item.op.runtime" class="text-muted-foreground [overflow-wrap:anywhere]">
-                {{ botRuntimeLabel(item.op.runtime) }}
+                {{ botRuntimeLabel(item.op.runtime) }} · {{ projectLabel(item.op.projectBindingId) }}
               </p>
               <div v-if="'name' in item.op" class="grid gap-1">
                 <Label :for="`${drawerId}-name-${idx}`">名称</Label>
-                <Input :id="`${drawerId}-name-${idx}`" size="mini" :model-value="item.op.name ?? ''" @update:model-value="handleRenameOp(idx, String($event))" />
+                <Input :id="`${drawerId}-name-${idx}`" size="mini" :disabled="!!templateId && item.op.kind === 'create_folder'" :model-value="item.op.name ?? ''" @update:model-value="handleRenameOp(idx, String($event))" />
               </div>
               <div v-if="item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant'" class="grid min-w-0 gap-3">
                 <div class="grid gap-3 @min-[26rem]:grid-cols-2">
@@ -708,7 +729,7 @@ async function handleRetryReceipt() {
                     <SingleSelect
                       :id="`${drawerId}-profile-${idx}`"
                       :model-value="item.op.profile ?? ''"
-                      :options="profileSelectOptions"
+                      :options="profileSelectOptions" :disabled="!!templateId"
                       size="mini"
                       class="w-full min-w-0"
                       @update:model-value="value => { if (item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant') item.op.profile = value as typeof item.op.profile }"
@@ -724,11 +745,11 @@ async function handleRetryReceipt() {
                   <SingleSelect
                     :id="`${drawerId}-permission-${idx}`"
                     :model-value="item.op.permission ?? (item.op.kind === 'create_assistant' ? 'readOnly' : '')"
-                    :options="item.op.kind === 'update_assistant' ? updatePermissionOptions : createPermissionOptions"
+                    :options="permissionOptions(item.op)" :disabled="permissionOptions(item.op).length === 1"
                     size="mini"
                     aria-label="工程权限上限"
                     class="w-full"
-                    @update:model-value="value => { if (item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant') item.op.permission = (value || undefined) as 'readOnly' | 'requestEdit' | undefined }"
+                    @update:model-value="value => { if (item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant') item.op.permission = (value || undefined) as typeof item.op.permission }"
                   />
                 </div>
                 <div class="grid min-w-0 gap-1">

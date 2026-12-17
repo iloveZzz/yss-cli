@@ -63,6 +63,7 @@ const props = defineProps<{
   runtimeReason: string
   recipient?: Assistant
   channelOwner?: Channel
+  channelReadOnlyReason?: string
   effectiveConfiguration?: BotConfiguration
   configurationBusy: boolean
   configurationError: string
@@ -145,6 +146,12 @@ function choose(field: RunField, value: 'keep' | 'follow') {
   choices.value[field] = value
 }
 const fieldId = useId()
+// A channel can narrow a reused assistant's scope without changing its personal settings.
+const channelLimit = computed(() => {
+  if (props.channelOwner?.settings.channelReadOnly) return '频道只读'
+  if (scopeProject.value !== (props.conv?.checkout?.projectId ?? '')) return ''
+  return props.channelReadOnlyReason
+})
 const ceiling = computed(() => props.effectiveConfiguration?.options.permission)
 const missingProject = computed(() => scopeProject.value && !props.projects.some(project => project.id === scopeProject.value)
   ? props.conv?.unavailableProject?.name ?? props.conv?.checkout?.name ?? scopeProject.value : '')
@@ -152,8 +159,8 @@ const blockedReason = computed(() => scopeProject.value ? props.effectiveConfigu
 const exceedsCeiling = (mode: BotPermission) => !ceiling.value || limitBotPermission(mode, ceiling.value) !== mode
 const stagedPermissionUnavailable = computed(() => Boolean(ceiling.value && permission.value &&
   (activeHost.value === 'opencode' || permission.value !== (props.conv?.permission ?? null)) && exceedsCeiling(permission.value)))
-const permissionMode = computed(() => ceiling.value && !stagedPermissionUnavailable.value
-  ? limitBotPermission(permission.value, ceiling.value) : undefined)
+const permissionMode = computed(() => channelLimit.value ? 'readOnly'
+  : ceiling.value && !stagedPermissionUnavailable.value ? limitBotPermission(permission.value, ceiling.value) : undefined)
 const locked = computed(() => !props.canChange || props.operation)
 const checkoutReady = computed(() => Boolean(scopeProject.value && props.stagedScope?.identity &&
   props.stagedScope.projectId === scopeProject.value && !props.checkBusy))
@@ -478,6 +485,7 @@ async function toggleDetails(value: boolean) {
             <div class="bot-run-access-heading">
               <h3 :id="fieldId + '-permission'" class="bot-run-section-label"><ShieldCheck :size="16" />访问权限</h3>
               <span v-if="!standalone && configurationBusy" role="status" class="text-xs text-muted-foreground">正在核对助手权限…</span>
+              <Badge v-else-if="channelLimit" variant="outline">{{ channelLimit }}</Badge>
               <div v-else-if="!standalone && ceiling && ceiling !== 'fullAccess'" class="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
                 <span>助手上限 · {{ botPermissionLabels[ceiling] }}</span>
               </div>
@@ -489,7 +497,7 @@ async function toggleDetails(value: boolean) {
             <p v-else-if="stagedPermissionUnavailable" role="status" class="text-xs text-muted-foreground">
               待采用的权限已超过助手上限。请重新选择档位，或前往助手设置调整上限。
             </p>
-            <RadioGroup v-if="!standalone" :model-value="permissionMode" :disabled="locked || !checkoutReady || !configurationReady"
+            <RadioGroup v-if="!standalone && (!channelLimit || stagedPermissionUnavailable)" :model-value="permissionMode" :disabled="locked || !checkoutReady || !configurationReady"
               orientation="horizontal" class="grid grid-cols-1 gap-2 sm:grid-cols-3"
               :aria-labelledby="fieldId + '-permission'" @update:model-value="permission = $event as BotPermission">
               <Label v-for="mode in botPermissions" :key="mode" :for="fieldId + '-' + mode"

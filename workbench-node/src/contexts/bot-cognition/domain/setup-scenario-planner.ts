@@ -1,9 +1,11 @@
+import type { BotPermission } from '../../../protocol/contracts/bot-access.js'
+import { channelTemplateSummary } from './channel-template.js'
 import { initialSource } from './skill-composition.js'
 import type { BotAvatarChoice } from '../../../protocol/bot-avatar.js'
 import { WorkbenchError } from '../../../protocol.js'
 import { type BotProfile } from '../../../protocol/contracts/bot-profiles.js'
 import {
-  coordinatorScenarioId,
+  channelFolderName, channelSeatCanEdit, coordinatorScenarioId,
   findSetupScenarioPreset,
   type SetupScenarioExample,
   type SetupScenarioPreset,
@@ -14,6 +16,8 @@ export interface ExistingAssistantRef {
   readonly name: string
   readonly title: string
   readonly scenarioId?: string
+  readonly version?: number
+  readonly optionsRevision?: number
   readonly boundProjectId?: string | null
   readonly canCoordinate?: boolean
   readonly canReceive?: boolean
@@ -86,7 +90,7 @@ export interface ScenarioPlanInput {
   readonly memberProjects?: Readonly<Record<string, string>>
   readonly channelHosts?: readonly string[]
   readonly memberRuntimes?: Readonly<Record<string, ScenarioRuntimeSelection>>
-  readonly memberPermissions?: Readonly<Record<string, 'readOnly' | 'requestEdit'>>
+  readonly memberPermissions?: Readonly<Record<string, BotPermission>>
   readonly memberOverrides?: Readonly<Record<string, string>>
   readonly reuseExistingMembers?: boolean
 }
@@ -146,18 +150,10 @@ export function analyzeChannelReuse(
   activeAssistants: readonly ExistingAssistantRef[],
   folders: readonly ExistingFolderRef[],
   memberOverrides?: Readonly<Record<string, string>>,
-  reuseExistingMembers = true,
+  reuseExistingMembers = false,
+  channelName = preset.name,
 ): ChannelReusePlan {
-  const targetFolderName = preset.folderName?.trim() || null
-  const matchedFolder = targetFolderName
-    ? folders.find(f => f.name.trim().toLowerCase() === targetFolderName.toLowerCase()) ?? null
-    : null
-  const folderAction: ChannelReusePlan['folderAction'] = !targetFolderName
-    ? 'none'
-    : matchedFolder
-      ? 'reuse_existing'
-      : 'create_new'
-
+  const targetFolderName = channelFolderName(channelName, folders.map(folder => folder.name))
   const reservedNames = new Set(activeAssistants.map(a => a.name.trim().toLowerCase()))
   const assignedIds = new Set<string>()
   const members: PlannedChannelMemberReuse[] = []
@@ -252,9 +248,9 @@ export function analyzeChannelReuse(
   }
 
   return {
-    folderAction,
-    folderId: matchedFolder?.id ?? null,
-    folderName: matchedFolder?.name ?? targetFolderName,
+    folderAction: 'create_new',
+    folderId: null,
+    folderName: targetFolderName,
     members,
     reuseCount: members.filter(m => m.status === 'reuse_unique').length,
     ambiguousCount: members.filter(m => m.status === 'reuse_ambiguous').length,
@@ -320,28 +316,11 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     }
   }
 
-  const reusePlan = analyzeChannelReuse(
-    preset,
-    activeAssistants,
-    folders,
-    input.memberOverrides,
-    input.reuseExistingMembers ?? true,
-  )
   const primaryName = trimmedCustom || resolveDeduplicatedName(preset.name, activeChannels.map(c => c.name))
-  const operations: Record<string, unknown>[] = []
-
-  if (reusePlan.folderAction === 'create_new' && reusePlan.folderName) {
-    operations.push({
-      kind: 'create_folder',
-      name: reusePlan.folderName,
-    })
-  }
-
-  const folderRef = reusePlan.folderAction === 'reuse_existing' && reusePlan.folderId
-    ? { folderId: reusePlan.folderId }
-    : reusePlan.folderAction === 'create_new' && reusePlan.folderName
-      ? { folderName: reusePlan.folderName }
-      : {}
+  const reusePlan = analyzeChannelReuse(preset, activeAssistants, folders, input.memberOverrides,
+    input.reuseExistingMembers, primaryName)
+  const folderRef = { folderName: reusePlan.folderName! }
+  const operations: Record<string, unknown>[] = [{ kind: 'create_folder', name: folderRef.folderName }]
 
   const hostRole = input.coordinatorRole ?? coordinatorScenarioId
   const answerRole = input.defaultRole ?? preset.defaultMemberScenarioId
@@ -359,6 +338,9 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     const seat = seats.get(role)
     if (!seat) throw new WorkbenchError('INVALID_INPUT','所选工程或起步案例对应的成员已变化。')
     return seat.selectedAssistantId ? 'id:' + seat.selectedAssistantId : 'name:' + seat.createName
+  }
+  if ((!projectId && Object.keys(input.memberProjects ?? {}).length) || input.memberProjects?.[coordinatorScenarioId]) {
+    throw new WorkbenchError('INVALID_INPUT', '仅在已绑定主工程时可为专业成员指定工程。')
   }
   const memberProjects = Object.fromEntries(Object.entries(input.memberProjects ?? {}).map(([role,pid]) => [ref(role),pid]))
   const memberIds: string[] = []
@@ -378,15 +360,15 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     const createName = member.createName ?? member.selectedAssistantName
     const memberPreset = findSetupScenarioPreset(member.roleScenarioId)
     const memberProfile = memberPreset?.cliProfile ?? member.cliProfile
-    const permission = input.memberPermissions?.[member.roleScenarioId] ?? 'readOnly'
-    if (permission !== 'readOnly' && (member.roleScenarioId === coordinatorScenarioId ||
-        memberProfile === 'review' || preset.id === 'channel-review-qa')) {
+    const editable = channelSeatCanEdit(preset.id, member.roleScenarioId, memberProfile, projectId)
+    const permission = input.memberPermissions?.[member.roleScenarioId] ?? (editable ? 'fullAccess' : 'readOnly')
+    if (!editable && permission !== 'readOnly') {
       throw new WorkbenchError('FORBIDDEN', member.roleName + '仅允许只读。', 403)
     }
     const seatRuntime = input.memberRuntimes?.[member.roleScenarioId] ?? cleanRuntime
     if (seatRuntime?.host && !input.channelHosts?.includes(seatRuntime.host)) throw new WorkbenchError('INVALID_INPUT', member.roleName + '：请选择支持频道协作的运行时。')
     const memberTarget = input.memberProjects?.[member.roleScenarioId] ?? projectId
-    const skillProjectId = memberTarget === 'no_project' ? null : memberTarget ?? null
+    const skillProjectId = memberTarget ?? null
     const picked = pickSkillIdsForPreset(
       memberPreset?.recommendedSkills ?? [],
       memberProfile,
@@ -399,6 +381,7 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
       kind: 'create_assistant',
       scenarioId: member.roleScenarioId,
       skillProjectId,
+      ...(skillProjectId ? { projectBindingId: skillProjectId } : {}),
       name: createName,
       title: memberPreset?.title ?? '',
       profile: memberProfile,
@@ -426,13 +409,14 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
       return seat ? (seat.selectedAssistantName || seat.createName) + part.slice(seat.roleName.length) : part
     }).join('@'),
   })))
-  operations.push({
+  const channel = {
     kind: 'create_channel',
     ...(input.starterCaseId ? { starterCaseId: input.starterCaseId } : {}),
     ...(host.selectedAssistantId ? { coordinatorId: host.selectedAssistantId } : { coordinatorName: host.createName }),
     dedicatedCoordinator: hostRole === coordinatorScenarioId,
     channelReadOnly: preset.id === 'channel-review-qa',
     ...(projectId ? { mainProjectId: projectId } : {}),
+    memberProjectDefault: 'channel',
     memberProjects,
     name: primaryName,
     title: preset.title,
@@ -448,11 +432,12 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     suggestedCases: channelExamples.suggestedCases.map((example, i) => ({
       ...example, recipientRefs: preset.examples[i]?.recipientRoles?.map(ref),
     })),
-  })
+  }
+  operations.push(channel)
 
   return {
     title: `创建${primaryName}`,
-    summary: `搭建协作频道「${primaryName}」（复用 ${memberIds.length} 个在用角色，新建 ${memberNames.length} 个角色，其中 ${operations.filter(op => op.permission === 'requestEdit').length} 个先询问，并配置 ${channelExamples.suggestedCases.length} 个协作案例）。`,
+    summary: channelTemplateSummary(channel, operations),
     operations,
     primaryKind: 'channel',
     primaryName,

@@ -47,13 +47,19 @@ const instantiateScenarioBodySchema = z.object({
   projectId: identifier.nullable().optional(),
   runtime: runtimeInputSchema.optional(),
   skillPreviewDigest: z.string().length(64).optional(),
-  reuseExistingMembers: z.boolean().optional().default(true),
+  reuseExistingMembers: z.boolean().optional().default(false),
+  expectedChannel: z.object({
+    name: z.string(), folderName: z.string(),
+    members: z.record(identifier, z.object({
+      name: z.string(), version: z.number().optional(), optionsRevision: z.number().optional(),
+    })),
+  }).optional(),
   starterCaseId: identifier.optional(),
   coordinatorRole: identifier.optional(),
   defaultRole: identifier.optional(),
   memberProjects: z.record(identifier, identifier).optional(),
   memberRuntimes: z.record(identifier, runtimeInputSchema).optional(),
-  memberPermissions: z.record(identifier, z.enum(['readOnly','requestEdit'])).optional(),
+  memberPermissions: z.record(identifier, z.enum(['readOnly','requestEdit','fullAccess'])).optional(),
   riskAcknowledged: z.boolean().default(false),
   memberOverrides: z.record(z.string(), z.string().trim().min(1).max(128)).optional(),
   setupSessionId: identifier.optional(),
@@ -117,7 +123,7 @@ export class SetupScenarioService {
       .filter(a => a.archived !== true)
       .map((a) => {
         const settings = asObject(a.settings)
-        const { delegation: policy, projectBinding, permission } = parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions', String(a.id)))
+        const { delegation: policy, projectBinding, permission, revision } = parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions', String(a.id)))
         const supported = supportsCoordination(settings)
         return {
           id: String(a.id),
@@ -128,7 +134,7 @@ export class SetupScenarioService {
           ...(projectBinding.enabled && projectBinding.projectId && visibleProjectIds
             ? { boundProjectId: visibleProjectIds.has(projectBinding.projectId) ? projectBinding.projectId : null }
             : {}),
-          runtime: settings.runtime, permission,
+          runtime: settings.runtime, permission, version: Number(a.version ?? 0), optionsRevision: revision,
           canCoordinate: supported && policy.canDelegate,
           canReceive: supportsCoordination(settings, 'receiveDelegation') && policy.allowBeingDelegated,
           avatar: isBotAvatar(settings.avatar) ? settings.avatar : undefined,
@@ -247,11 +253,12 @@ export class SetupScenarioService {
         }
       })
       const reusePlan = preset.kind === 'channel'
-        ? analyzeChannelReuse(preset, activeAssistants, folders)
+        ? analyzeChannelReuse(preset, activeAssistants, folders, undefined, false, suggestedName)
         : null
       const bundleProfileEntry = bundleCatalog?.profileCatalog[preset.cliProfile]
       return {
         ...preset,
+        ...(reusePlan ? { folderName: reusePlan.folderName } : {}),
         suggestedName,
         nameConflict,
         skills,
@@ -262,6 +269,7 @@ export class SetupScenarioService {
     })
 
     return {
+      folderNames: folders.map(folder => folder.name),
       channelRuntimes: channelRuntimeCatalog(),
       cliBundleReady: Boolean(bundleCatalog),
       bundleDigest: bundleCatalog?.bundleDigest ?? null,
@@ -353,7 +361,7 @@ export class SetupScenarioService {
       initialComposition(preset.cliProfile, selectedProjectId, candidates, preset.recommendedSkills), input.skillPreviewDigest,
     )
     for (const pid of new Set(Object.values(input.memberProjects ?? {}))) {
-      if (pid === selectedProjectId || pid === 'no_project') continue
+      if (pid === selectedProjectId) continue
       candidates.push(...this.collectSkillCandidates(this.resolveTargetProject(pid,actor),null).candidates)
     }
     const plan = buildScenarioProposalPlan({
@@ -373,17 +381,37 @@ export class SetupScenarioService {
     })
 
     const perSeat = preset.kind === 'channel'
-    if (input.mode === 'apply_now' && plan.operations.some(op => op.permission === 'requestEdit') && !input.riskAcknowledged) {
-      throw new WorkbenchError('CONFLICT','请先核对有权申请写入的成员。',409)
+    const expected = input.expectedChannel
+    const reusedRevisions: Record<string, number> = {}
+    if (perSeat && plan.reusePlan) {
+      const changed = () => new WorkbenchError('CONCURRENT_CHANGE', '频道名称、文件夹或成员配置已变化，请刷新后重新核对。', 409)
+      if (expected && (expected.name !== plan.primaryName || expected.folderName !== plan.folderName)) throw changed()
+      for (const member of plan.reusePlan.members) {
+        if (member.roleScenarioId === 'channel-coordinator' && input.coordinatorRole && input.coordinatorRole !== member.roleScenarioId) continue
+        const reused = activeAssistants.find(a => a.id === member.selectedAssistantId)
+        const preview = expected?.members[member.roleScenarioId]
+        if (expected && (!preview || preview.name !== member.selectedAssistantName ||
+            preview.version !== reused?.version || preview.optionsRevision !== reused?.optionsRevision)) throw changed()
+        if (reused) {
+          reusedRevisions['assistant:' + reused.id] = reused.version!
+          reusedRevisions['assistantOptions:' + reused.id] = reused.optionsRevision!
+        }
+      }
     }
+    if (input.mode === 'apply_now' && plan.operations.some(op => op.permission === 'requestEdit' || op.permission === 'fullAccess') && !input.riskAcknowledged) {
+      throw new WorkbenchError('CONFLICT','请先核对成员工程、运行工具及写入权限。',409)
+    }
+    const following = plan.operations.filter(op => op.kind === 'create_assistant' && (!perSeat || !input.memberRuntimes?.[String(op.scenarioId)]))
+    const guideRuntime = following.length ? await resolveSetupRuntime(this.store.directory, runtime, input.runtime) : runtime
+    // Pin the resolved Pi default, so the seat probe cannot silently pick a different model.
+    for (const op of following) op.runtime = guideRuntime
     const proposal = await this.setup.createProposal({
-      scenarioRequest: { key: input.idempotencyKey, digest, perSeat },
+      scenarioRequest: { key: input.idempotencyKey, digest, perSeat, ...(perSeat ? { channelTemplateId: preset.id } : {}) },
+      reusedRevisions,
       conversationId: sessionId,
       jobId: `scenario:${preset.id}:${newId().slice(0, 8)}`,
       sessionKind: 'setup_guide',
-      guideRuntime: plan.operations.some(op => op.kind === 'create_assistant' && (!perSeat || !input.memberRuntimes?.[String(op.scenarioId)]))
-        ? await resolveSetupRuntime(this.store.directory, runtime, input.runtime)
-        : runtime,
+      guideRuntime,
       rawInput: {
         summary: plan.summary,
         operations: plan.operations,

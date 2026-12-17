@@ -138,6 +138,7 @@ export function useBots() {
     if (intent.value.mode === 'coordinate') return main
     const id = resolvedRecipient.value
     const override = id && channelOwner.value?.settings.memberProjects?.[id]
+    if (channelOwner.value?.settings.memberProjectDefault === 'channel') return channelProject.value || override || main
     return channelProject.value || override || matters.projectOptions.find(p => p.assistantId === id && p.effective)?.projectId || main
   })
   watch([draftKey, resolvedRecipient, () => intent.value.mode], () => { channelProject.value = '' }, { flush: 'sync' })

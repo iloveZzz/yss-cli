@@ -68,7 +68,7 @@ export function suggestAssistantDraft(
 }
 
 export interface ChannelSettings { name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string
-  coordinatorId?: string; addCoordinator?: boolean; coordinationOnlyIds?: string[]; channelReadOnly?: boolean; memberProjects?: Record<string,string>
+  coordinatorId?: string; addCoordinator?: boolean; coordinationOnlyIds?: string[]; channelReadOnly?: boolean; memberProjectDefault?: 'channel'; memberProjects?: Record<string,string>
   purpose: string; expectedDelivery: string; memberDuties: Record<string, string>; recentWorkEnabled?: boolean }
 export interface Assistant { id: string; version: number; folderId: string | null; settings: AssistantSettings; archived: boolean }
 export interface Channel { id: string; version?: number; folderId: string | null; currentId: string; settings: ChannelSettings; archived: boolean }
@@ -1497,6 +1497,7 @@ export const submitOverviewReviewFact = (body: { projectId: string; factId: stri
 export type SetupOperation =
   | {
       kind: 'create_assistant'
+      scenarioId?: string
       name: string
       title?: string
       avatar?: BotAvatarChoice
@@ -1541,6 +1542,7 @@ export type SetupOperation =
       kind: 'create_channel'
       starterCaseId?: string
       mainProjectId?: string
+      memberProjectDefault?: 'channel'
       dedicatedCoordinator?: boolean
       channelReadOnly?: boolean
       name: string
@@ -1599,7 +1601,7 @@ export interface AppliedSetupEntity {
 }
 
 export interface BotSetupProposal {
-  scenarioRequest?: { key?: string; perSeat: boolean }
+  scenarioRequest?: { key?: string; perSeat: boolean; channelTemplateId?: string }
   id: string
   conversationId: string
   jobId: string
@@ -1946,6 +1948,7 @@ export interface SetupScenarioCatalogItem {
 }
 
 export interface SetupScenarioCatalogView {
+  folderNames?: string[]
   channelRuntimes?: ChannelRuntime[]
   cliBundleReady: boolean
   bundleDigest: string | null
@@ -1959,7 +1962,9 @@ export interface SetupScenarioCatalogView {
     title: string
     profile: BotProfile
     runtime?: BotRuntime
-    permission?: string
+    version?: number
+    optionsRevision?: number
+    permission?: BotPermission
     canReceive?: boolean
     canCoordinate?: boolean
     boundProjectId?: string | null
@@ -2003,7 +2008,11 @@ export const instantiateSetupScenario = (
     defaultRole?: string
     memberProjects?: Record<string,string>
     memberRuntimes?: Record<string, BotRuntime>
-    memberPermissions?: Record<string, 'readOnly' | 'requestEdit'>
+    memberPermissions?: Record<string, BotPermission>
+    expectedChannel?: {
+      name: string; folderName: string
+      members: Record<string, { name: string; version?: number; optionsRevision?: number }>
+    }
     riskAcknowledged?: boolean
     memberOverrides?: Record<string, string>
     idempotencyKey?: string

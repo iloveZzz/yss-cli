@@ -791,15 +791,25 @@ watch([() => conv.value?.id, () => conv.value?.version, () => active.value?.stat
       }
     }).finally(() => { if (!controller.signal.aborted) checkingWorkspace.value = false })
   }, { immediate: true })
+const channelReadOnlyReason = computed(() => {
+  const settings = channelOwner.value?.settings
+  if (!settings) return ''
+  if (settings.channelReadOnly) return '频道只读'
+  const bot = recipient.value
+  if (bot && settings.coordinationOnlyIds?.includes(bot.id)) return '只读协调'
+  if (bot?.settings.profile === 'review') return '审查只读'
+  if (effectiveChannelProject.value === 'no_project') return '仅本次材料 · 只读'
+  return effectiveChannelProject.value !== conv.value?.checkout?.projectId ? '跨工程直达只读' : ''
+})
 const channelScopeLabel = computed(() => {
   if (effectiveChannelProject.value === 'no_project') return '仅本次材料 · 只读'
   const project = catalog.value?.projects.find(p => p.id === effectiveChannelProject.value)
   if (!project) return '工程已失效，请核对'
-  const access = channelOwner.value?.settings.channelReadOnly ? '频道只读'
+  const access = channelReadOnlyReason.value ? channelReadOnlyReason.value
     : intent.value.mode === 'coordinate' ? '各成员按授权范围执行'
-    : effectiveChannelProject.value !== conv.value?.checkout?.projectId || !effectiveConfiguration.value ? '发送时复核权限'
+    : !effectiveConfiguration.value ? '发送时复核权限'
     : effectiveConfiguration.value.scope.reason ? '访问关闭'
-    : botPermissionLabels[limitBotPermission(conv.value.permission, effectiveConfiguration.value.options.permission)]
+    : botPermissionLabels[limitBotPermission(conv.value?.permission, effectiveConfiguration.value.options.permission)]
   return '本次工程 · ' + project.name + ' · ' + access
 })
 const accessSummary = computed(() => {
@@ -820,6 +830,10 @@ const accessSummary = computed(() => {
   if (conv.value?.unavailableProject) return conv.value.unavailableProject.name + ' · 项目不可用'
   if (!conv.value?.checkout) return channelOwner.value ? '仅本次材料 · 只读' : '独立只读讨论'
   if (needsProject.value) return conv.value.checkout.name + ' · 项目不可用'
+  if (channelReadOnlyReason.value) {
+    const project = catalog.value?.projects.find(p => p.id === effectiveChannelProject.value)
+    return project ? project.name + ' · ' + channelReadOnlyReason.value : channelReadOnlyReason.value
+  }
   const label = effectiveConfiguration.value?.scope.reason ? '访问关闭' : effectiveConfiguration.value
     ? botPermissionLabels[limitBotPermission(conv.value.permission, effectiveConfiguration.value.options.permission)]
     : '权限待核对'
@@ -4534,6 +4548,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     :runtime-model-label="runtimeModelLabel"
     :recipient="recipient"
     :channel-owner="channelOwner"
+    :channel-read-only-reason="channelReadOnlyReason"
     :effective-configuration="scopeConfiguration"
     :configuration-busy="scopeConfigBusy"
     :configuration-error="scopeConfigError"

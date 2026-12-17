@@ -307,6 +307,7 @@ export class CatalogLifecycleService {
         settings.coordinationOnlyIds = settings.memberIds.filter(id =>
           (assistants.get(id)?.settings as ModelRow)?.scenarioId === coordinatorScenarioId ||
           (Array.isArray(prior.coordinationOnlyIds) && prior.coordinationOnlyIds.includes(id)))
+        settings.memberProjectDefault = prior.memberProjectDefault === 'channel' ? 'channel' : undefined
         settings.memberProjects ??= { ...prior.memberProjects as Record<string, string> }
         for (const [id, pid] of Object.entries(settings.memberProjects)) {
           if (!settings.memberIds.includes(id)) delete settings.memberProjects[id]

@@ -51,7 +51,7 @@ export async function resolveChannelSeats(
          pinned.profile !== op.profile || !sameSetupRuntime(op.runtime, pinned.runtime)))) {
       throw new WorkbenchError('CONFLICT', op.name + '：成员身份或模型已变化，请重新生成提案。',409)
     }
-    if ((reviewOnly || role === 'channel-coordinator' || op.profile === 'review') && op.permission === 'requestEdit') {
+    if ((reviewOnly || role === 'channel-coordinator' || op.profile === 'review') && op.permission !== 'readOnly') {
       throw new WorkbenchError('FORBIDDEN', op.name + '：此席位仅允许只读。',403)
     }
     const key = JSON.stringify(op.runtime)
