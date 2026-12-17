@@ -25,6 +25,11 @@
 .bot-catalog .catalog-line strong { min-width: 0; font-size: 13px; font-weight: 550; }
 .bot-catalog .catalog-copy small, .bot-catalog time { color: var(--muted-foreground); font-weight: 400; }
 .bot-catalog .catalog-copy small { padding-right: 12px; font-size: 12px; }
+.bot-catalog .catalog-copy .catalog-phase { padding: 0; flex: none; font-size: 11px; }
+.bot-catalog .catalog-copy small:is([data-phase=thinking], [data-phase=running]) { color: var(--desk-action, var(--primary)); }
+.bot-catalog .catalog-copy small[data-phase=waiting] { color: light-dark(#97520b,#fac375); }
+.bot-catalog .catalog-copy small[data-phase=blocked] { color: light-dark(#b4423d,#ffb6ae); }
+.bot-catalog .catalog-copy small[data-phase=completed] { color: light-dark(#0b765a,#76dcc0); }
 .bot-catalog time { flex: none; min-width: 32px; font-size: 11px; margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
 .bot-catalog .catalog-dot { position: absolute; right: 9px; bottom: 16px; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
 .bot-catalog .bot-entry-actions { position: absolute; right: 4px; top: 6px; }

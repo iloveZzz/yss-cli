@@ -32,7 +32,8 @@ import BotWindow from './BotWindow.vue'
 import BotReply from './BotReply.vue'
 import BotGitResult from './BotGitResult.vue'
 import BotRunStatus from './BotRunStatus.vue'
-import BotAvatar, { type AvatarActivity } from './BotAvatar.vue'
+import BotAvatar from './BotAvatar.vue'
+import type { AvatarActivity } from '../schemas/avatar-activity'
 import BotGuiHandoffCard from './BotGuiHandoffCard.vue'
 import BotQuestionCard from './BotQuestionCard.vue'
 import { roundSurface, roundSurfaceStructureKey, type Published, type RoundSurfaceInput } from '../schemas/bot-round'
@@ -357,11 +358,40 @@ const published = computed(() => [
   ...displayableRows.value.map(row => ({ kind: 'message' as const, order: row.id, row: displayRow(row) })),
   ...(trace.value?.questions ?? []).map(question => ({ kind: 'question' as const, order: question.eventId, question })),
 ].sort((a, b) => a.order - b.order))
+const unanswered = computed(() => trace.value?.questions.some(question => question.state === 'closed') ?? false)
+const completionIssue = computed(() => {
+  if (current.value.status !== 'completed' && current.value.status !== 'succeeded') return undefined
+  const bot = current.value.bot
+  if (bot.browserProgress?.items.some(item => item.status === 'running')) return '正在补验'
+  if (bot.browserProgress?.items.some(item => item.status !== 'passed')) return '待补充验证'
+  if (bot.gitPushFailure) return bot.gitReceipt ? '已提交 · 推送失败' : '推送失败'
+  if (bot.gitPending || bot.gitPushPending) return 'Git 结果待核对'
+  if (bot.gitReceipt?.skipped?.length || bot.gitPushReceipt?.skipped?.length) return '部分完成'
+  if (bot.operations?.push && !bot.gitPushReceipt) return bot.gitReceipt ? '仅本地提交' : '未推送'
+  if (bot.gitFailure || (bot.operations?.commit && !bot.gitReceipt && !bot.gitPushReceipt)) return '未提交'
+  if (unanswered.value) return '本轮已结束 · 有问题待补充'
+  return undefined
+})
 const avatarActivity = computed<AvatarActivity | undefined>(() => {
   const { id, status } = current.value
   if (props.archived || !online.value || props.stopPending || checkingConnection.value) return
-  if (status === 'completed') return { id, phase: 'completed' }
-  if (status !== 'running' || !props.liveHintReady || error.value) return
+  if (status === 'completed' || status === 'succeeded') {
+    // A terminal round can still have missing verification or a failed Git operation.
+    if (completionIssue.value) {
+      const { gitPushFailure, gitFailure } = current.value.bot
+      return props.isLatestRound && (gitPushFailure || gitFailure) ? { id, phase: 'blocked' } : undefined
+    }
+    return { id, phase: 'completed' }
+  }
+  if (status === 'failed' || status === 'interrupted' || status === 'recoveryRequired') {
+    return props.isLatestRound ? { id, phase: 'blocked' } : undefined
+  }
+  if (props.stalled || error.value) return
+  if (status === 'waitingInput' || status === 'waitingApproval') {
+    const checking = guiApproval.value?.status === 'checking' || approval.value?.status === 'checking'
+    return { id, phase: checking ? 'checking' : 'waiting' }
+  }
+  if (status !== 'running' || !props.liveHintReady) return
   // The stream ends before the final snapshot confirms success or failure.
   if (checkingResult.value) return { id, phase: 'checking' }
   const latest = rows.value.at(-1)
@@ -371,7 +401,7 @@ const avatarActivity = computed<AvatarActivity | undefined>(() => {
 watch([() => props.job.id, () => avatarActivity.value?.phase], ([id, phase], previous) => {
   if (previous[0] && previous[0] !== id) emit('activity', previous[0])
   // Do not populate the sidebar map with every completed history card.
-  if (!previous[1] && (!phase || phase === 'completed')) return
+  if (!previous[1] && (!phase || phase === 'completed' || phase === 'blocked')) return
   emit('activity', id, avatarActivity.value)
 }, { immediate: true })
 onScopeDispose(() => emit('activity', props.job.id))
@@ -380,7 +410,6 @@ const avatarFeedback = shallowRef<'waiting' | 'replied'>()
 const decisionComplete = computed(() =>
   trace.value?.questions.some(question => question.state === 'answered')
   || [approval.value, guiApproval.value].some(item => item?.status === 'approved' || item?.status === 'denied'))
-const unanswered = computed(() => trace.value?.questions.some(question => question.state === 'closed') ?? false)
 const interrupted = computed(() => current.value.status === 'interrupted' || current.value.status === 'recoveryRequired')
 const status = computed(() => {
   if (current.value.status === 'waitingInput') {
@@ -391,17 +420,7 @@ const status = computed(() => {
     }
     return approval.value?.status === 'pending' ? '待你答复 · 写入确认' : '待你答复'
   }
-  if (current.value.status === 'completed') {
-    const bot = current.value.bot
-    if (bot.browserProgress?.items.some(item => item.status === 'running')) return '正在补验'
-    if (bot.browserProgress?.items.some(item => item.status !== 'passed')) return '待补充验证'
-    if (bot.gitPushFailure) return bot.gitReceipt ? '已提交 · 推送失败' : '推送失败'
-    if (bot.gitPending || bot.gitPushPending) return 'Git 结果待核对'
-    if (bot.gitReceipt?.skipped?.length || bot.gitPushReceipt?.skipped?.length) return '部分完成'
-    if (bot.operations?.push && !bot.gitPushReceipt) return bot.gitReceipt ? '仅本地提交' : '未推送'
-    if (bot.gitFailure || (bot.operations?.commit && !bot.gitReceipt && !bot.gitPushReceipt)) return '未提交'
-  }
-  if (current.value.status === 'completed' && unanswered.value) return '本轮已结束 · 有问题待补充'
+  if (completionIssue.value) return completionIssue.value
   return jobStatusLabels[current.value.status] ?? current.value.status
 })
 const stopping = computed(() => !terminal.value && (props.stopPending || current.value.status === 'stopping'))

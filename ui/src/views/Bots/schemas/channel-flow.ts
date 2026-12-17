@@ -1,3 +1,4 @@
+import type { AvatarActivity } from './avatar-activity'
 import { canConsumeCandidate, currentTask, hasStepProof, locating, stepState, type ChannelStep } from '@yss/protocol/contracts/bot-channel-plan.js'
 import { executing, latestAttempts, onHold, pendingScope } from '@yss/protocol/contracts/bot-channel-activity.js'
 import type { ChannelMatter, MatterTask } from '@yss/protocol/contracts/bot-matter.js'
@@ -91,7 +92,9 @@ export function channelFlow(item: ChannelMatter, assistants: Assistant[], uncert
       (r.memberAttempts[task.id] ?? r.decisions[task.id]?.attempt) === task.attempt)
     const decision = task && receipt?.decisions[task.id]
     const locator = error ? 'step-' + index : step.key
-    return { step, index, locator, name, caption, avatar: assistant?.settings.avatar, label, detail, requests, task, token, state,
+    const avatarPhase: AvatarActivity['phase'] | undefined = state === 'active' ? 'running'
+      : state === 'ask' ? 'waiting' : state === 'blocked' ? 'blocked' : undefined
+    return { step, index, locator, name, caption, avatar: assistant?.settings.avatar, avatarPhase, label, detail, requests, task, token, state,
       receipt, decision: decision?.attempt === task?.attempt ? decision : undefined,
       usable: !error && !ambiguous.has(step.key) && canConsumeCandidate(m,step), locating: locating(m,step) }
   })

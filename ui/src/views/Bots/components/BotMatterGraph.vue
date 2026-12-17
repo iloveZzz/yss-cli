@@ -9,8 +9,7 @@ import type { DelegationTreeNodeView } from '@/services/workbench-delegation'
 import { connectors, type ChannelFlow, type FlowNode } from '../schemas/channel-flow'
 import { useChannelMotion } from '../hooks/useChannelMotion'
 import { useHandoffMotion } from '../hooks/useHandoffMotion'
-import BotActivityRing from './BotActivityRing.vue'
-import BotAvatar from './BotAvatar.vue'
+import BotLiveAvatar from './BotLiveAvatar.vue'
 
 const props = defineProps<{
   flow: ChannelFlow; item: ChannelMatter; nodes: DelegationTreeNodeView[]; manage: boolean; covered: boolean
@@ -93,10 +92,9 @@ watch([stage, () => props.target], async ([root, target]) => {
             :title="[seat.name,project(seat.step.projectId),seat.label,seat.detail].join(' · ')"
             :aria-label="[seat.caption, seat.label, seat.dependencyText, review(seat) ? '核对授权' : '查看分工与回执'].filter(Boolean).join(' · ')"
             @click="inspect(seat, $event)">
-            <BotActivityRing :identity="seat.step.assistantId" :running="!!seat.token" :pending="seat.state === 'ask'"
-              :arrival="flashes.has(seat.step.key) && !!seat.token ? row.wires?.join ? 950 : 800 : undefined">
-              <BotAvatar :avatar="seat.avatar" :identity="seat.step.assistantId" :size="26" />
-            </BotActivityRing>
+            <BotLiveAvatar handoff :identity="seat.step.assistantId" :avatar="seat.avatar" :size="26"
+              :phase="seat.avatarPhase"
+              :arrival="flashes.has(seat.step.key) && !!seat.token ? row.wires?.join ? 950 : 800 : undefined" />
             <span class="seat-copy min-w-0">
               <strong class="block truncate">{{ seat.caption }}</strong>
               <small class="block truncate">{{ seat.label }}</small>

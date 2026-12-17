@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { Button } from '@/components/ui/button'
 import type { ChannelFlow } from '../schemas/channel-flow'
-import BotAvatar from './BotAvatar.vue'
-import BotActivityRing from './BotActivityRing.vue'
+import BotLiveAvatar from './BotLiveAvatar.vue'
 
 defineProps<{ flow: ChannelFlow; located?: string }>()
 const emit = defineEmits<{ locate: [key: string, launcher: EventTarget | null] }>()
@@ -15,9 +14,8 @@ const emit = defineEmits<{ locate: [key: string, launcher: EventTarget | null] }
       <Button v-for="node in flow.nodes" :key="node.index" type="button" variant="ghost"
         :aria-pressed="located === node.locator" :title="node.name + ' · ' + node.label"
         :aria-label="'定位分工 · ' + node.caption + ' · ' + node.label" @click="emit('locate', node.locator, $event.currentTarget)">
-        <BotActivityRing :identity="node.step.assistantId" :running="!!node.token" :pending="node.state === 'ask'">
-          <BotAvatar :avatar="node.avatar" :identity="node.step.assistantId" :size="28" />
-        </BotActivityRing>
+        <BotLiveAvatar handoff :identity="node.step.assistantId" :avatar="node.avatar" :size="28"
+          :phase="node.avatarPhase" />
         <span class="min-w-0 truncate">{{ node.caption }}<small class="block truncate" :data-state="node.state">{{ node.label }}</small></span>
       </Button>
     </div>

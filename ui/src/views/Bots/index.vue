@@ -101,7 +101,8 @@ import {
   type ConversationGuiControlConfig,
 } from '@/services/workbench-cua'
 import BotDeleteDialog, { type BotDeleteTarget } from './components/BotDeleteDialog.vue'
-import BotAvatar, { type AvatarActivity } from './components/BotAvatar.vue'
+import BotAvatar from './components/BotAvatar.vue'
+import { addActivity, type AvatarActivity } from './schemas/avatar-activity'
 import BotChannelAvatar from './components/BotChannelAvatar.vue'
 import BotWorkspaceIcon from '@/components/BotWorkspaceIcon.vue'
 import BotGuiPermissionGuideCard from './components/BotGuiPermissionGuideCard.vue'
@@ -2434,15 +2435,11 @@ function rememberReply(jobId: string) {
 watch([() => active.value?.id, () => backgroundRounds.value.map(r => r.id).sort().join(',')], (now, prev) => {
   if ((prev[0] && !now[0]) || (prev[1] && prev[1] !== now[1])) void state.refreshCatalog()
 })
-const sidebarActivity = computed(() => {
+const sidebarActivity = computed<Map<string, AvatarActivity>>((previous) => {
   const activities = new Map<string, AvatarActivity>()
   if (!avatarEnabled.value) return activities
-  // A completed task must not silence another task still running on the same Bot.
   function add(assistantId: string, activity: AvatarActivity) {
-    const previous = activities.get(assistantId)
-    if (previous && (previous.phase === 'running' || previous.phase === 'thinking')
-      && (activity.phase === 'checking' || activity.phase === 'completed')) return
-    activities.set(assistantId, activity)
+    addActivity(activities, assistantId, activity)
   }
   // A channel can also have ordinary conversations. Suppress only events covered by the matter projection.
   const hasProjection = matters.activity !== undefined || matters.uncertain
@@ -2452,6 +2449,18 @@ const sidebarActivity = computed(() => {
     }
   }
   if (!overviewStale.value) {
+    for (const item of overviewSnapshot.value?.items ?? []) {
+      const { botId, target, stateCode } = item
+      if (!botId || target.kind !== 'conversation' || !target.jobId) continue
+      if (target.conversationId === selected.value && conv.value?.id === selected.value) continue
+      const id = target.jobId
+      if (stateCode === 'answer') add(botId, { id, phase: 'waiting' })
+      else if (stateCode === 'interrupted') add(botId, { id, phase: 'blocked' })
+      else if (previous?.get(botId)?.id === id) {
+        if (stateCode === 'completed' || stateCode === 'succeeded') add(botId, { id, phase: 'completed' })
+        if (stateCode === 'failed') add(botId, { id, phase: 'blocked' })
+      }
+    }
     for (const [id, assistantId] of departingRounds.value) add(assistantId, { id, phase: 'running' })
     for (const { id, assistantId, matterRound } of backgroundRounds.value) {
       if (!(hasProjection && matterRound)) add(assistantId, { id, phase: 'running' })
