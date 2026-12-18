@@ -142,3 +142,4 @@ export {
 } from './application/spec-clauses-service.js'
 export { acceptedClauses, acceptedSource, fragments, businessCondition, normalizedBusinessText } from './application/spec-scope.js'
 export { stripFencesAndComments } from './domain/spec-markdown-lines.js'
+export { deliveryVersions, type DeliveryDelta } from './application/delivery-versions.js'

@@ -7,6 +7,7 @@ import type { ProjectReadiness } from '@yss/protocol/contracts/bot-project-readi
 import { computed, nextTick, onMounted, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
+import { rowAction } from '@/lib/press'
 import {
   AlertCircle,
   ArrowLeft,
@@ -932,22 +933,23 @@ function sourceLabel(source: string | null): string {
                   :key="item.id"
                   role="listitem"
                   class="setup-scenario-card"
+                  v-bind="rowAction(() => selectTemplate(item))"
                   :class="{ 'setup-scenario-card--selected': selectedScenario?.id === item.id }"
                   :style="{ '--template-tint': item.tint }"
-                  @click="selectTemplate(item)"
                 >
                   <div class="flex items-start gap-2.5 min-w-0">
                     <WorkbenchRailIcon :name="item.icon" class="setup-scenario-icon" />
                     <div class="min-w-0 flex-1 space-y-0.5">
                       <div class="flex items-center gap-1 min-w-0">
                         <button type="button" class="setup-card-title truncate text-xs font-semibold text-foreground"
+                          @click.stop="selectTemplate(item)"
                           :aria-pressed="item.kind === 'assistant' ? selectedScenario?.id === item.id : undefined">
                           {{ item.name }}
                         </button>
                         <Badge v-if="item.nameConflict" variant="secondary" class="h-4 shrink-0 px-1 text-[10px] font-normal">
                           重名
                         </Badge>
-                        <span class="setup-card-action shrink-0" @click.stop>
+                        <span class="setup-card-action shrink-0" data-row-control @click.stop>
                           <HelpTip
                             mode="popover"
                             :title="item.name"
@@ -1319,7 +1321,6 @@ function sourceLabel(source: string | null): string {
   border-color: color-mix(in srgb, var(--setup-accent) 55%, var(--setup-border-soft));
   background: color-mix(in srgb, var(--setup-accent) 10%, var(--setup-surface-card));
   color: var(--setup-accent);
-  font-weight: 600;
 }
 
 .setup-scenario-grid {
@@ -1358,13 +1359,12 @@ function sourceLabel(source: string | null): string {
   box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
   text-align: left;
   cursor: pointer;
-  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease, background-color 150ms ease;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color var(--workbench-press-release) ease-out;
 }
 
 .setup-scenario-card:hover {
   border-color: var(--setup-border-strong);
   box-shadow: 0 4px 12px -6px rgb(15 23 42 / 14%);
-  transform: translateY(-1px);
 }
 
 @media not (forced-colors: active) {

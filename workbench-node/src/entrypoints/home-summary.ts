@@ -276,6 +276,7 @@ export class HomeSummaryAggregator {
       const byTeamSpec = new Map<string, { localProjectId: string | null; localSpecId: string | null }>()
       try {
         for (const delivery of ctx.deliveryRepo.list('botDelivery')) {
+          if (delivery.trash) continue
           const teamBinding = delivery.teamBinding as { teamSpecId?: string } | undefined
           if (!teamBinding?.teamSpecId) continue
           const source = delivery.source as { specId?: string } | undefined

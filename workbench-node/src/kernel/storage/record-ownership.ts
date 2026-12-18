@@ -106,6 +106,7 @@ export const BOT_COGNITION_RECORD_KINDS = [
   'botChannelMatter',
   'botChannelReceipt',
   'botRoutingDecision',
+  'botChannelIntake',
   'botCognitiveReview',
   'botConfigSnapshot',
   'botConversation',

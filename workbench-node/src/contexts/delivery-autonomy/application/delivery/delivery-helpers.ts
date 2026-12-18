@@ -1,3 +1,4 @@
+import { canReadScope, requireLive, revisionHistory } from './delivery-access.js'
 import { deliveryInputs } from './delivery-continuity.js'
 import { existsSync } from 'node:fs'
 import type { z } from 'zod'
@@ -48,6 +49,8 @@ import {
 } from '../bot-delivery-types.js'
 
 export interface DeliveryTeamBridgePort {
+  verifyDeliveryManagement?: (task: StoredDeliveryTask) => Promise<void>
+  deliveryQueueBlocker?: (task: StoredDeliveryTask) => string | null
   resolveTeamBindingForCreate: (params: {
     deliveryId: string
     specId: string
@@ -469,6 +472,7 @@ export async function verifySpecSourceUnchanged(
   ctx: DeliveryRuntimeContext,
   task: StoredDeliveryTask,
 ): Promise<DeliveryWindow | undefined> {
+  requireLive(task)
   if (task.teamBinding?.mode === 'teamBound') {
     const check = await ctx.deps?.teamBridge?.checkTeamConsistency(task, { persistDrift: true })
     if (!check?.ok) throw new WorkbenchError('CONFLICT', check?.reason || '无法在线核实团队原步骤及授权，已暂停。', 409)
@@ -489,7 +493,7 @@ export async function verifySpecSourceUnchanged(
   if (resolved.source.version !== task.source.version || (expectedDigest && currentDigest && expectedDigest !== currentDigest)) {
     throw new WorkbenchError(
       'CONCURRENT_CHANGE',
-      '原 Spec 已采用新版本或材料已变化，禁止沿用旧任务修订继续执行，请从新版 Spec 发起任务。',
+      '规格或材料已变化，请查看差异后更新任务版本或创建关联任务。',
       409,
     )
   }
@@ -620,13 +624,15 @@ export function buildDeliveryTaskView(
   const scope = currentScope(task)
   const candidate = ctx.deliveryRepo.find(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
   const candidateMissing = Boolean(candidate && !existsSync(candidate.worktree))
-  const canRevise = task.status === 'draft' || task.status === 'review' || task.status === 'returned'
+  const canRevise = !task.trash && ['draft','review','returned'].includes(task.status)
+  const allowed = new Map(task.scopes.filter(s => canReadScope(ctx, task, s.revision)).map(s => [s.revision, s]))
 
   const attempts = task.attempts
-    .filter(a => a.readable && !a.withdrawn)
+    .filter(a => a.readable && (!a.withdrawn || a.jobId) && allowed.has(a.revision))
     .map((a) => {
       const job = a.jobId ? loadDeliveryJob(ctx, a.jobId) : null
-      const target = a.input.role === 'review' && scope.review ? scope.review : scope.implement
+      const original = allowed.get(a.revision)!
+      const target = a.input.role === 'review' && original.review ? original.review : original.implement
       const sess = ctx.deliveryRepo.find(
         DELIVERY_SESSION_KIND,
         sessionKey(task.id, a.revision, a.input.role),
@@ -703,13 +709,13 @@ export function buildDeliveryTaskView(
     ? toBotCheckout(ctx.workbench.project(scope.review.projectId), scope.review.checkout)
     : null
 
-  const evidence = task.evidences
+  const evidence = task.evidences.filter(ev => allowed.has(ev.revision))
     .map((ev) => {
       const ref = task.freezes.find(f => f.id === ev.frozenId && f.revision === ev.revision)
       const basisAvailable = ref
         ? isEvidenceBasisAvailable(ctx.store, ev.id, { id: ref.id, revision: ref.revision, digest: ref.digest })
         : false
-      const current = latestFrozenRef !== null && ev.frozenId === latestFrozenRef.id
+      const current = latestFrozenRef !== null && ev.revision === scope.revision && ev.frozenId === latestFrozenRef.id
       const effectiveOutcome =
         ev.input.outcome === 'passed' && (!ev.input.kind || !basisAvailable) ? 'unverified' : ev.input.outcome
       return {
@@ -721,13 +727,13 @@ export function buildDeliveryTaskView(
         createdAt: ev.createdAt,
         basisKind: ev.basisKind,
         basisAvailable,
-        canAttachBasis: current && ev.basisKind === null,
+        canAttachBasis: !task.trash && current && ev.basisKind === null,
         effectiveOutcome,
         current,
       }
     })
 
-  const reviews = task.reviews.map((r) => {
+  const reviews = task.reviews.filter(r => allowed.has(r.revision)).map((r) => {
     const events = ctx.store.eventsThrough(r.jobId, 0, Number.MAX_SAFE_INTEGER)
     let reportText = ''
     for (const evt of events) {
@@ -777,11 +783,13 @@ export function buildDeliveryTaskView(
     rounds: attempts,
     attempts,
     frozen: frozenDetail,
-    freezes: task.freezes,
+    trash: task.trash,
+    revisions: revisionHistory(ctx, task, allowed),
+    freezes: task.freezes.filter(f => allowed.has(f.revision)),
     acceptanceBasis: latestFrozenRef && frozenDetail ? computeAcceptanceBasis(ctx, task, latestFrozenRef) : null,
     evidence,
     reviews,
-    receipts: task.receipts,
+    receipts: task.receipts.filter(r => allowed.has(r.frozen.revision)),
     ...(task.teamBinding ? { teamBinding: task.teamBinding } : {}),
     ...(task.handoffOrigin ? { handoffOrigin: task.handoffOrigin } : {}),
     ...(task.returnedOrigin ? { returnedOrigin: task.returnedOrigin } : {}),

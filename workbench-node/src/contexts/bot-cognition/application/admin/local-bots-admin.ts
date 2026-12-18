@@ -1,6 +1,7 @@
 import { ScenarioProjects } from './scenario-projects.js'
 import { channelSkillUpgrade } from './channel-skill-upgrade.js'
 import type { PrepareProjects } from '../../domain/setup-schema.js'
+import { ChannelInitialization } from './channel-initialization.js'
 import { ChannelHomeSetup } from './channel-home-setup.js'
 import { JobLedgerRepository } from '../../../../kernel/storage/job-ledger-repository.js'
 import type { UnitOfWork } from '../../../../kernel/storage/unit-of-work.js'
@@ -54,6 +55,7 @@ export {
  */
 export class LocalBotsAdmin {
   readonly scenarioProjects: ScenarioProjects
+  readonly initialization: ChannelInitialization
   readonly homeSetup: ChannelHomeSetup
   private readonly busyConversations = new Map<string, string>()
   private readonly directoryRepo: BotDirectoryRepository
@@ -88,6 +90,7 @@ export class LocalBotsAdmin {
     this.config = new AssistantConfigService(ctx)
     const conversations = new ConversationMutationService(ctx, this.config)
     this.scenarioProjects = new ScenarioProjects(ctx)
+    this.initialization = new ChannelInitialization(ctx, this.config, conversations)
     this.homeSetup = new ChannelHomeSetup(ctx, this.config, conversations)
     this.catalogLifecycle = new CatalogLifecycleService(ctx, this.config, conversations)
   }

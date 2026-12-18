@@ -198,8 +198,6 @@ function handleDockedEscape(event: KeyboardEvent) {
   gap: 0;
   overflow: hidden;
   scrollbar-gutter: auto;
-}
-:global(.workbench-dialog.viewer-dialog[data-state='open']) {
   display: flex;
   flex-direction: column;
 }

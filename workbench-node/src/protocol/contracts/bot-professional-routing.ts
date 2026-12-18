@@ -1,5 +1,7 @@
+import { standardInitialization } from './bot-initialization.js'
+import { scaffoldRequest } from './bot-scaffold.js'
 import { channelWork, capabilityIssue, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
-import { asksForStatus, asksToContinue, channelRole, needsCoordination, routeChannel, type ChannelIntent } from './bot-channel-routing.js'
+import { asksForStatus, asksToContinue, channelRole, needsCoordination, phasedRepair, routeChannel, waitsForConfirmation, type ChannelIntent } from './bot-channel-routing.js'
 import { instructionText, writeRestriction } from './bot-matter-control.js'
 
 export const routingTemplates = ['channel-rnd-delivery', 'channel-release-ops', 'channel-review-qa'] as const
@@ -7,6 +9,8 @@ export const routingRevision = 1
 export interface RouteExamples { include: string[]; exclude: string[] }
 export interface ChannelRouting {
   enabled: boolean
+  preferred?: Record<string, string>
+  legacy?: boolean
   selectorGrant?: string
   textGrants?: Record<string, string>
   template?: string
@@ -24,7 +28,8 @@ export interface Consultation {
 export interface RoutingContext {
   routing?: ChannelRouting
   defaultId?: string
-  follow?: { ids: string[]; quoted?: boolean; sources?: Record<string, string> }
+  hostId?: string
+  follow?: { ids: string[]; quoted?: boolean; sources?: Record<string, string>; retry?: { id: string; readOnly: boolean } }
   images?: boolean
 }
 export interface ProfessionalIntent extends ChannelIntent {
@@ -33,8 +38,10 @@ export interface ProfessionalIntent extends ChannelIntent {
   // Only single-recipient ambiguities can be resolved from an inline choice.
   choices?: string[]
   pending?: boolean
+  ask?: 'scaffold' | 'expand' | 'project'
   idle?: boolean
   followRound?: string
+  retryRound?: string
   readOnly?: boolean
 }
 const defaults: Record<string, [string[], string[]]> = {
@@ -51,7 +58,7 @@ export function routingExamples(role: string): RouteExamples {
   return { include: [...include], exclude: [...exclude] }
 }
 export function templateRouting(template: string | undefined, roles: Record<string,string>, duties: Record<string,string>): ChannelRouting | undefined {
-  if (!routingTemplates.some(id => id === template)) return
+  if (!routingTemplates.some(id => id === template)) return { enabled: true, examples: {} }
   const examples = Object.fromEntries(Object.entries(roles).map(([id, role]) => [id, routingExamples(role)]))
   return { enabled: true, template, revision: routingRevision, examples,
     baseline: Object.fromEntries(Object.entries(examples).map(([id, rule]) => [id, { ...rule, duty: duties[id] ?? '' }])) }
@@ -59,7 +66,8 @@ export function templateRouting(template: string | undefined, roles: Record<stri
 
 type Round = { id?: unknown; status?: unknown; bot?: unknown }
 type ResponseSource = { assistantId?: string; contextStart?: unknown; checkout?: { projectId?: string }
-  matterId?: string; delegation?: unknown; consultation?: Consultation; routingScope?: string }
+  matterId?: string; delegation?: unknown; consultation?: Consultation; routingScope?: string
+  retryOf?: string; accessMode?: string; prompt?: string; verificationSource?: string }
 
 export function replyTarget(rounds: Round[], contextStart?: unknown, reference?: { roundId?: unknown; kind?: unknown },
   lookup?: CapabilityQuery): RoutingContext['follow'] {
@@ -68,12 +76,24 @@ export function replyTarget(rounds: Round[], contextStart?: unknown, reference?:
   const bot = last?.bot as ResponseSource | undefined
   const invalid = quoted ? { ids: [], quoted: true } : undefined
   if (!bot?.assistantId || bot.matterId || bot.delegation || (bot.contextStart ?? '') !== (contextStart ?? '')) return invalid
-  function available(row: Round, source: ResponseSource) {
-    if (!source.assistantId || !['succeeded', 'completed'].includes(String(row.status)) ||
-        (source.contextStart ?? '') !== (contextStart ?? '')) return false
+  function inScope(source: ResponseSource) {
+    if (!source.assistantId || (source.contextStart ?? '') !== (contextStart ?? '')) return false
     const member = lookup?.(source.assistantId)
     return !lookup || !!member && !member.blocked && (member.projectId ?? '') === (source.checkout?.projectId ?? '') &&
       (!source.routingScope || source.routingScope === routingScope(member))
+  }
+  function available(row: Round, source: ResponseSource) {
+    return ['succeeded', 'completed'].includes(String(row.status)) && inScope(source)
+  }
+  // A failed attempt has an original request, never a completed answer.
+  // Repeated retries point at that request rather than a chain of “继续处理”.
+  if (last?.status === 'failed' && !bot.consultation && !bot.verificationSource && reference?.kind !== 'message') {
+    const original = bot.retryOf ? rounds.find(row => row.id === bot.retryOf) : last
+    const source = original?.bot as ResponseSource | undefined
+    if (original?.status !== 'failed' || !original.id || !source?.prompt?.trim() || source.assistantId !== bot.assistantId ||
+        source.matterId || source.delegation || source.consultation || source.verificationSource || !source.routingScope ||
+        !inScope(source)) return invalid
+    return { ids: [bot.assistantId], quoted, retry: { id: String(original.id), readOnly: source.accessMode !== 'fullAccess' } }
   }
   const group = bot.consultation
   if (group && (!quoted || reference?.kind === 'user')) {
@@ -139,9 +159,19 @@ function instructions(text: string) {
     .map(part => part.trim()).filter(Boolean)
 }
 
+// A single specialist can prepare a proposal without creating an implementation
+// matter. Preserve an explicit hand-off or phased repair and its approval step.
+function proposalOnly(text: string) {
+  return waitsForConfirmation(text) && !phasedRepair(text) &&
+    !/前后端|两端|前端.*后端|后端.*前端|安排|协调|交给|分工|联调|再由|验收|先梳理|先确认/.test(text) &&
+    /脚手架|工程骨架|项目骨架|分析|建议|方案|计划/.test(text)
+}
+
 export function requestsAction(prompt: string) {
+  if (proposalOnly(instructionText(prompt))) return false
+  if (scaffoldRequest(prompt)) return true
   const text = instructionText(prompt).replace(/(?:日志|引文|示例)(?:中|里)(?:的)?[^,。\n]*/g, '')
-    .replace(/(?:别|不要|无需|不用|禁止|不必|先不|不得|暂不)(?:再|直接)?(?:修改|修复|改动?|部署|回滚|提交|写入|发布|执行|推送|实现)/g, '')
+    .replace(/(?:别|不要|无需|不用|禁止|不必|先不|不得|暂不|暂时不|不允许|不需要|不)(?:再|直接)?(?:修改|修复|改动?|部署|回滚|提交|写入|发布|执行|推送|实现)/g, '')
   return instructions(text).some(part => {
     if (/怎么|如何|为什么|是否|能否|什么是|只读|请问|如果|假如|假设|解释|介绍|讨论|评估|建议|风险|影响|含义/.test(part)) return false
     const task = part.replace(/(?:修改|修复|部署|回滚|发布|提交|执行|实现|改动)(?:的)?(?:方法|步骤|条件|方案|意见|计划|思路|操作说明|记录|历史|日志|助手|环境|流程|原理)/g, '')
@@ -152,7 +182,7 @@ export function requestsAction(prompt: string) {
 
 function requiresJointDelivery(text: string) {
   return instructions(text).some(part => {
-    const active = part.replace(/(?:不用|不要|无需|不需|不必|别|禁止)(?:再)?(?:汇总|综合|整合|联调|协调|统一|分工|跟踪|联动)/g, '')
+    const active = part.replace(/(?:不用|不要|无需|不需|不必|别|禁止)(?:再)?(?:统一汇总|汇总|综合|整合|联调|协调|统一|分工|跟踪|联动)/g, '')
     const joint = /统一(?:的|给出|提供|整理|形成|输出)?(?:一份|一个)?(?:方案|结论|答复|意见|排期|交付|汇报)|汇总|(?:综合|整合)(?:两边|两份|双方|各方|前后端).{0,12}(?:方案|结论|答复|意见)|合成.{0,6}方案|合并.{0,6}结论|协调大家|持续跟踪|联调|分工|接力|联动|止损与回退|回退复验/.exec(active)
     return !!joint && !/如何|怎么|什么是|解释|介绍|为什么|是否/.test(active.slice(0, joint.index)) &&
       !/^(?:什么意思|是什么意思|怎么做|如何做|的方法|的步骤)/.test(active.slice(joint.index + joint[0].length))
@@ -170,6 +200,14 @@ function requestedRoles(text: string) {
   return leading.length ? leading : roles(subject)
 }
 
+function displayFailure(text: string) {
+  // A successful response with missing content, or an HTTP error with no
+  // feedback, concerns rendering. An HTTP error by itself concerns the API.
+  return /(?:接口.{0,8}(?:有值|有数据|非空|数据正常|返回正常|正常返回)|前端.{0,8}(?:拿到|收到|获取到).{0,8}数据).{0,16}(?:列表|表格|页面).{0,6}(?:空|不显示)/.test(text) ||
+    /(?:页面|前端).{0,24}(?:500|异常|失败).{0,6}(?:未|没有|没|不)(?:提示|弹窗|展示)/.test(text) ||
+    /(?:接口|请求).{0,12}(?:500|异常|失败).{0,8}(?:页面|前端).{0,6}(?:未|没有|没|不)(?:提示|弹窗|展示)/.test(text)
+}
+
 function specialty(text: string, review: boolean) {
   const work = channelWork(text)
   if (work.testPlanning || /实测|冒烟|复验|测试覆盖|覆盖缺口|动态验收|验收结果|验收证据|核实.{0,6}终态|测试用例|AC.{0,4}覆盖/i.test(text)) return 'test'
@@ -177,9 +215,10 @@ function specialty(text: string, review: boolean) {
   if (/回滚|回退|候选制品|发布步骤|部署|发布条件|发布通道/.test(text)) return 'deploy'
   if (/线上|在线|告警|运维|运行版本|502|宕机|运行影响/.test(text)) return 'maintain'
   if (review && /代码|空指针|并发|安全漏洞|后端|前端|\b(?:pr|mr)\b/i.test(text) || /代码审查|审查代码/.test(text)) return 'review'
-  if (/序列化|后端日志|SQL|数据库|接口.{0,16}(?:500|超时|异常|报错)|空指针|并发缺陷/i.test(text)) return 'backend'
-  if (/页面|按钮|组件|样式|弹窗|渲染|Vue|CSS|点击|表单|交互|布局/i.test(text)) return 'frontend'
-  if (/后端|接口|服务端|backend|API|Java/i.test(text)) return 'backend'
+  if (/点(?:击)?保存.{0,6}(?:没反应|无反应)/.test(text) || displayFailure(text)) return 'frontend'
+  if (/序列化|后端日志|SQL|数据库|接口.{0,16}(?:500|超时|异常|报错|返回(?:了)?空列表)|空指针|并发缺陷/i.test(text)) return 'backend'
+  if (/页面|按钮|组件|样式|弹窗|渲染|Vue|React|JavaScript|TypeScript|CSS|点击|表单|交互|布局/i.test(text)) return 'frontend'
+  if (/后端|接口|服务端|backend|API|Java(?!Script)/i.test(text)) return 'backend'
   if (/前端|frontend/i.test(text)) return 'frontend'
   if (work.verificationOnly || work.browser) return 'test'
   return ''
@@ -210,8 +249,9 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
   if (!context.routing?.enabled) return legacy()
   const text = routingText(prompt)
   const action = requestsAction(text)
+  const proposal = !action && proposalOnly(text)
   const clarify = (reason: string, candidates?: string[]): ProfessionalIntent => ({ mode: 'clarify', reason, candidates })
-  const coordinate = (reason: string): ProfessionalIntent => ({ ...routeChannel(text, ids, roles, true, lookup), reason })
+  const coordinate = (reason: string): ProfessionalIntent => ({ ...routeChannel(text, ids.length === 1 ? [] : ids, roles, true, lookup), reason })
   const issue = (id: string) => {
     const member = lookup?.(id)
     if (!Object.hasOwn(roles, id)) return '成员已不可用'
@@ -224,23 +264,60 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
   const direct = (id: string, reason: string): ProfessionalIntent => {
     const member = lookup?.(id)
     const cross = member?.projectId && member.primaryProjectId && member.projectId !== member.primaryProjectId
-    if (cross && (action || requiresProjectWrite(text, roles[id] ?? ''))) {
-      if (ids.length) return clarify('点名成员在非主工程只读。请改为新事项核对写入范围。', ids)
-      return coordinate('非主工程修改，需核对写入范围')
+    if (cross && !proposal && (action || requiresProjectWrite(text, roles[id] ?? ''))) {
+      return { ...clarify('该成员在另一个工程，是否由原成员通过协作事项处理？', [id]), ask: 'project' }
     }
     const blocked = issue(id)
     if (blocked) return clarify(blocked, [id])
-    return { mode: 'direct', id, reason, readOnly: !action && !requiresProjectWrite(text, roles[id]!) }
+    return { mode: 'direct', id, reason, readOnly: proposal || !action && !requiresProjectWrite(text, roles[id]!) }
   }
-  if (matter || writeRestriction(prompt) || /另建事项|新建事项|新事项|另一个(?:问题|目标)|独立(?:目标|事项)/.test(text)) return legacy()
-  if (channelWork(text).home && !ids.length) return coordinate('多工程接入')
-  const follow = context.follow
+  const separate = /各自|各给|各说|各答|分别|独立(?:意见|评价|答复|回答)|两个(?:独立)?视角/.test(text) &&
+    /意见|看法|观点|说说|讲讲|评[价估]|解释|答复|回答|分析|建议|点评|视角|给出|审阅|讨论/.test(text)
+  if (!matter && ids.length <= 1 && !context.images && !context.follow?.quoted && standardInitialization(prompt)) {
+    const member = ids[0] && lookup?.(ids[0])
+    if (ids[0] && (!Object.hasOwn(roles, ids[0]) || lookup && (!member || member.blocked)))
+      return clarify('点名成员不可用，请重新选择。')
+    if (member && member.projectId && member.primaryProjectId && member.projectId !== member.primaryProjectId)
+      return { ...clarify('点名成员在另一个工程，请核对范围。', ids), ask: 'project' }
+    return { ...clarify('由工作台核对当前工程并初始化'), ask: 'scaffold' }
+  }
+  const scaffold = scaffoldRequest(text)
+  const stop = writeRestriction(scaffold ? prompt.replace(/(?:禁止|不要|别|暂不|先不|不许|不得)(?:再|直接)?提交/g, '') : prompt)
+  // An existing matter retains control priority. In a new request “不要改后端”
+  // can bound a frontend scaffold, and “不要动手” can qualify separate advice.
+  const scoped = scaffold && stop && stop !== 'all' && !scaffold[stop]
+  if (matter || stop && !scoped && !(separate && !action) && !/怎么|如何|只讲|只问/.test(text) || /另建事项|新建事项|新事项|另一个(?:问题|目标)|独立(?:目标|事项)/.test(text)) return legacy()
+  if (channelWork(text).home && (!ids.length || ids.length === 1 && ids[0] === context.hostId)) return coordinate('多工程接入')
+  if (!prompt.trim() && context.images && !ids.length) return clarify('希望对这张图片做什么？')
+  const candidate = context.follow
+  if (candidate?.retry && (candidate.quoted ||
+      /^(?:请|麻烦|帮我|请帮我)?(?:继续(?:处理|办理|执行)?|接着处理|重试|再次尝试)(?:原任务)?[。！! ]*$/.test(text))) {
+    const id = candidate.ids[0]!
+    if (ids.length && (ids.length !== 1 || ids[0] !== id)) return clarify('请取消原任务引用后再改派其他成员。')
+    const result = direct(id, '续办原任务')
+    if (result.mode !== 'direct') return result
+    return { ...result, retryRound: candidate.retry.id, readOnly: candidate.retry.readOnly || !candidate.quoted || result.readOnly }
+  }
+  const follow = candidate?.retry ? undefined : candidate
   if (follow?.quoted && !follow.ids.length) return clarify('引用的答复已失效，请取消引用或重新选择。')
   const general = /^(?:大家好|你好|您好|谢谢|多谢|早上好|好[的啊]?|hi|hello|在吗|收到)[!。?~ ]*$|(?:本|这个|介绍.*|你们|咱们)?频道(?:能做什么|可以做什么|用途|介绍|有什么|怎么用|有哪些)|你是谁|你能做什么/i.test(text)
   const question = !!follow && !action && !general && (follow.quoted || asksAboutReply(text))
   const rules = context.routing.examples
   const match = exampleMatcher(text)
   const matches = (examples: string[] = []) => examples.some(match)
+  const host = ids.length === 1 && (context.hostId ? ids[0] === context.hostId : roles[ids[0]!] === 'coordinator')
+  const personal = /只(?:请|让)?你|本人(?:直接|亲自)|不要(?:转|分|派)|不许转|禁止转|别转|不转交/.test(text)
+  const organize = host && !personal && !/怎么|如何|只问|解释|请问|是否/.test(text) && (scaffold || requiresJointDelivery(text) ||
+    /(?:请|帮我|麻烦)?(?:组织|安排|分派|交给|协调|派给)/.test(text) && action)
+  if (scaffold && !scaffold.frontend && !scaffold.backend && (!ids.length || organize))
+    return { ...clarify('要初始化哪种工程？'), ask: 'scaffold' }
+  if (host && personal && action && (lookup?.(ids[0]!)?.dedicated || roles[ids[0]!] === 'coordinator'))
+    return clarify('协调员只能组织和说明，不能亲自写入。可改为咨询或明确委托协调。')
+  if (ids.length === 1 && !host && (scaffold?.frontend && scaffold.backend ||
+      action && channelWork(text).frontend && channelWork(text).backend))
+    return { ...clarify('需要两端协作。保留已选成员，再确认其他参与者。', ids), ask: 'expand' }
+  if (organize || scaffold && (scaffold.frontend && scaffold.backend || channelWork(text).verificationHandoff) && !ids.length)
+    return coordinate('协调员组织分工')
   if (ids.length === 1) {
     const id = ids[0]!
     const result = direct(id, '点名直达')
@@ -249,16 +326,23 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
   }
   const members = Object.keys(roles).filter(id => roles[id] !== 'coordinator' && !matches(rules[id]?.exclude))
   const pick = (candidates: string[], label: string, reason = label): ProfessionalIntent => {
+    if (context.images && candidates.length > 1 && candidates.some(id => issue(id)))
+      return { ...clarify('成员的图片接收范围不同，请核对接收人。', candidates), choices: candidates.filter(id => !issue(id)) }
     const eligible = candidates.filter(id => !issue(id))
     const idle = eligible.filter(id => !lookup?.(id)?.busy)
     const ready = idle.length ? idle : eligible
     if (!ready.length) return clarify(candidates.length ? label + ' · ' + issue(candidates[0]!) : '缺少可接手的' + label + '成员', candidates)
-    if (ready.length > 1) return { ...clarify(label + '有多位符合条件的成员，请点名一位。', ready),
+    const role = roles[ready[0]!]!
+    const preferred = context.routing?.preferred?.[role]
+    if (preferred && ready.includes(preferred) && ready.every(id => roles[id] === role)) return direct(preferred, reason)
+    if (ready.length > 1) return { ...clarify(label + '有多位符合条件的成员，请选择一位。', ready),
       choices: separate ? undefined : ready }
     return direct(ready[0]!, reason)
   }
-  const separate = /各自|各给|各说|各答|分别|独立(?:意见|评价|答复|回答)|两个(?:独立)?视角/.test(text) &&
-    /意见|看法|观点|说说|讲讲|评[价估]|解释|答复|回答|分析|建议|点评|视角|给出|审阅|讨论/.test(text)
+  if (scaffold && !ids.length) {
+    const role = scaffold.frontend ? 'frontend' : 'backend'
+    return pick(members.filter(id => roles[id] === role), names[role]!, '初始化工程')
+  }
   const shared = requiresJointDelivery(text)
   const execution = action || /查证|排查|执行|实测|验证|核实|抓包|测试一下/.test(text)
   if (separate && !shared && !execution) {
@@ -277,9 +361,16 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
       { mode: 'direct', id: distinct[0], independent: distinct, reason: '分别答复 · 只读', readOnly: true }
   }
   const addressed = /^(?:请|让|希望|麻烦)(?:前后端|前端(?:和|与|、)后端|后端(?:和|与|、)前端)(?:一起|共同|说说|讲讲|给出|提供|分析|评[价估]|解释|修改|修复|协助)/.test(text)
-  if (ids.length > 1 || shared || addressed || separate && execution || needsCoordination(text) && !/如何|怎么|为什么|解释/.test(text))
+  if (ids.length > 1 || shared || addressed || separate && execution || !proposal && needsCoordination(text) && !/如何|怎么|为什么|解释/.test(text))
     return coordinate('主持协调 · 统一交付')
-  const explicit = members.filter(id => matches(rules[id]?.include))
+  const baseline = context.routing.baseline
+  const display = displayFailure(text)
+  const explicit = members.filter(id => rules[id]?.include.some(example => {
+    if (!match(example)) return false
+    // The built-in API example is incidental when the actual defect is the
+    // missing error state. Keep explicit channel-specific matches authoritative.
+    return !(display && roles[id] === 'backend' && normalize(example) === '接口500' && baseline?.[id]?.include.includes(example))
+  }))
   if (new Set(explicit.map(id => roles[id])).size > 1)
     return { ...clarify('多个岗位的适用示例冲突，请选人或调整分配规则。', explicit),
       choices: explicit.filter(id => !issue(id)) }
@@ -308,11 +399,14 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
   }
   if (action && follow?.ids.length === 1 && /^(?:那)?(?:直接|就按(?:这个|刚才的)?(?:方案)?)?(?:改|修改|修复|实现)(?:一下|吧|了)?[!。 ]*$/.test(text) &&
       !matches(rules[follow.ids[0]!]?.exclude)) return direct(follow.ids[0]!, '重新核对执行范围')
+  if (!action && /脚手架|初始化.{0,16}(?:工程|项目)/.test(text) &&
+      /如何|怎么|怎样|方法|步骤|只讲|只问|介绍|说明/.test(text)) return clarify('想了解前端还是后端的搭建方法？')
   if (general) {
     if (context.defaultId && issue(context.defaultId)) return clarify(issue(context.defaultId)!, [context.defaultId])
     return { mode: 'answer', reason: '一般答复', readOnly: true }
   }
-  if (!prompt.trim() && !context.images) return { ...clarify('按专业分配'), idle: true }
-  if (!text || asksToContinue(text)) return clarify('请说明问题或点名接手成员。')
+  if (!prompt.trim() && !context.images) return { ...clarify(''), idle: true }
+  if (!text || asksToContinue(text)) return clarify('请说明希望处理的目标。')
+  if (/^(?:登录|登陆)(?:失败了?|不了|出错了?)[!。?]*$/.test(text)) return clarify('点击后无反应，还是请求返回了错误？')
   return { ...clarify('待判断 · 发送时分析'), pending: true }
 }

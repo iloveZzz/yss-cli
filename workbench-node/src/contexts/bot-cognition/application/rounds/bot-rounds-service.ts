@@ -100,8 +100,8 @@ export class BotRoundsService {
     }
   }
 
-  selectMember(id: string, version: number, service: string, signal?: AbortSignal) {
-    return selectChannelMember(this.ctx, id, version, service, signal)
+  selectMember(id: string, version: number, service: string, signal?: AbortSignal, consent?: Parameters<typeof selectChannelMember>[5]) {
+    return selectChannelMember(this.ctx, id, version, service, signal, consent)
   }
 
   resumeWaitingMember(id: string, root: string, member: string) {

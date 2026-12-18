@@ -1,4 +1,5 @@
 import type { BotPermission } from './bot-access.js'
+import { excludesRepositorySetup, scaffoldRequest } from './bot-scaffold.js'
 import { instructionText } from './bot-matter-control.js'
 
 /** A channel-scoped projection. Only local managers may request relative directory names. */
@@ -43,7 +44,8 @@ function verificationRequest(text: string) {
   const active = clauses.filter(line => !declined.test(line) && !personal.test(line))
   const testPlanning = active.some(line => /(?:测试|QA).{0,16}(?:预案|用例|必验场景|测试场景|验证计划|测试计划|测试方案|验收方案)|(?:编写|设计|整理|输出|列出|提供|给出).{0,10}测试(?:计划|方案|用例|预案|场景)/i.test(line))
   const actions = active.map(line => line
-    .replace(/(?:自己|自行)(?:测试|验证|验收|回归)/g, '')
+    .replace(/(?:隔离|本地|专用|临时)(?:测试|验收)(?:工程|项目|环境)/g, '')
+    .replace(/(?:自己|自行|各自)(?:在本地|本地)?(?:测试|验证|验收|回归)/g, '')
     .replace(/(?:测试验收|测试|验收)助手(?=.{0,8}(?:给出|提供|列出|整理|编写|设计|输出|提前|拟定))/g, '')
     .replace(/(?:测试|验收|验证|回归)(?:方法|问题|环境|范围|方案|预案|计划|条款|边界|条件|标准|清单|用例|场景|策略|要求|规则)/g, '')
   ).join(',')
@@ -55,8 +57,8 @@ function verificationRequest(text: string) {
 export function channelWork(prompt: string) {
   const text = instructionText(prompt)
   const explain = /^(?:请问|请解释|请介绍|解释|如何|怎么|怎样|能否|是否|为什么|什么是)|怎么用|如何用|什么区别|是什么意思|(?:怎么|如何|怎样)(?:接入|配置|构建|创建|初始化|建仓|生成)|(?:只需?|仅)(?:讲解|解释|介绍|说明|告诉我)/i.test(text)
-  const multiple = /多(?:个)?(?:仓|工程|项目)|三(?:个)?(?:仓|工程|项目)|(?:backend|后端).{0,32}(?:frontend|前端)|(?:frontend|前端).{0,32}(?:backend|后端)/i.test(text)
-  const home = !explain && !/(?:不要|禁止|暂不|不必|不用|无需|不允许|别)(?:再)?(?:创建|构建|新建|初始化|建仓|接入)/.test(text) &&
+  const multiple = /(?:多|三|3)(?:个)?(?:相互)?(?:独立(?:的)?)?仓|前后端分仓|(?:多|三)(?:个)?(?:工程|项目).{0,12}(?:独立建仓|分仓|拆仓)|(?:接入|关联|绑定)(?:多|三)(?:个)?(?:工程|项目)/i.test(text)
+  const home = !explain && !excludesRepositorySetup(text) && !/(?:不要|禁止|暂不|不必|不用|无需|不允许|别)(?:再)?(?:创建|构建|新建|初始化|建仓|接入)/.test(text) &&
     /(?:创建|构建|新建|搭建|初始化|组建|组装|关联|接入|配置|建仓|绑定|引入)/.test(text) &&
     (/\bhome[- ]?(?:repo)?\b|产品\s*home/i.test(text) || multiple && /仓|工程|项目/.test(text))
   const diagnosis = !explain && /排查|核查|诊断|定位|复现|重现|分析|调查|追查/.test(text) &&
@@ -75,8 +77,9 @@ export function channelWork(prompt: string) {
   const verify = !explain && (prototypeReview || review.requested)
   const omitTest = review.omitted && !verify && !testPlanning
   const localPreview = (browser || verify && /原型/.test(text)) && !/https?:\/\//i.test(text) && /原型|\.html\b|本地静态|演示.{0,12}真实验证/i.test(text)
-  const frontend = /前后端|前端|\bfrontend\b/i.test(text)
-  const backend = /后端|\bbackend\b/i.test(text)
+  const scaffold = scaffoldRequest(text)
+  const frontend = scaffold?.frontend ?? /前后端|前端|\bfrontend\b/i.test(text)
+  const backend = scaffold?.backend ?? /后端|\bbackend\b/i.test(text)
   const prototypeBySpec = prototype && (!frontend ||
     /(?:\bspec\b|产品|设计师|需求助手|规格助手).{0,16}原型|原型.{0,8}(?:后|交给|再|随后).{0,6}前端/i.test(text))
   // An already delivered frontend may be the object being tested, not a second assignee.
@@ -87,7 +90,7 @@ export function channelWork(prompt: string) {
   const verificationOnly = verify && !prototype && !home && !intent.writes('frontend') && !intent.writes('backend') &&
     !/跨(?:仓|工程|项目)|联调|协调|分别|分工|等我确认/.test(text) && !(frontend && backend) &&
     (localPreview || browser || /已有|现有|测试助手|独立验收|(?:^|请|帮我)测试/.test(text))
-  return { explain, home, diagnosis, prototypeReview, verificationOnly, browser: browser || localPreview, localPreview,
+  return { explain, home, scaffold, diagnosis, prototypeReview, verificationOnly, browser: browser || localPreview, localPreview,
     prototype, prototypeBySpec, existing, verify, verificationHandoff, testPlanning, specBrief, omitTest, frontend, backend }
 }
 
@@ -96,7 +99,7 @@ export function requiredSkills(prompt: string, role: string) {
   if ((role === 'test' || role === 'frontend') && work.prototypeReview) return ['prototype-review']
   if (role === 'test' && work.diagnosis) return ['diagnosing-bugs']
   if (role === 'spec' && work.prototype) return ['yss-design-ui']
-  if ((role === 'frontend' || role === 'backend') && implementationIntent(prompt).writes(role)) return ['implement']
+  if ((role === 'frontend' || role === 'backend') && requiresProjectWrite(prompt, role)) return ['implement']
   if (role === 'test' && work.verify && (work.browser || work.prototype)) return ['yss-integration-testing']
   if (role === 'spec' && /(?:写|编制|编写|创建|补齐).{0,12}(?:规格|spec\b)/i.test(instructionText(prompt))) return ['yss-build-spec']
   return []
@@ -112,6 +115,11 @@ type Side = 'frontend' | 'backend'
 // always applies to the entire matter, even after a named clause.
 export function implementationIntent(prompt: string, selectedRoles?: readonly string[]) {
   const requested = new Set<Side>()
+  const scaffold = scaffoldRequest(prompt)
+  if (scaffold?.frontend) requested.add('frontend')
+  if (scaffold?.backend) requested.add('backend')
+  if (scaffold && !scaffold.frontend && !scaffold.backend)
+    for (const role of selectedRoles ?? []) if (role === 'frontend' || role === 'backend') requested.add(role)
   const blocked = new Set<Side>()
   let allReadOnly = false
   // Only professional routing supplies a roster. It carries the subjects of
@@ -123,6 +131,11 @@ export function implementationIntent(prompt: string, selectedRoles?: readonly st
     if (/前后端|前端|\bfrontend\b/i.test(clause)) named.push('frontend')
     if (/后端|\bbackend\b/i.test(clause)) named.push('backend')
     if (named.length) subjects = named
+    // The scaffold parser has already separated a side-specific exclusion from a global stop.
+    if (scaffold && named.length === 1 && !scaffold[named[0]!] && restricted(clause)) {
+      blocked.add(named[0]!)
+      continue
+    }
     if (named.length && /(?:不要|禁止|无需|不用|不必|不得|暂不|不需要|别)(?:再|让|安排|对|由)?(?:前后端|前端|后端|frontend|backend)(?:工程|代码|助手)?(?:再|进行|继续)?(?:开发|实现|修复|修改|改动)/i.test(clause)) {
       for (const id of named) blocked.add(id)
       continue
@@ -147,7 +160,9 @@ export function implementationIntent(prompt: string, selectedRoles?: readonly st
 export function requiresProjectWrite(prompt: string, role: string) {
   const intent = implementationIntent(prompt)
   if (role === 'spec') return !intent.allReadOnly && channelWork(prompt).prototypeBySpec
-  return (role === 'backend' || role === 'frontend') && intent.writes(role)
+  if (role !== 'backend' && role !== 'frontend') return false
+  const scaffold = scaffoldRequest(prompt)
+  return intent.writes(role) || !!scaffold && !scaffold.frontend && !scaffold.backend && !intent.allReadOnly
 }
 
 export function requiresBrowser(work: ReturnType<typeof channelWork>, role: string) {

@@ -18,6 +18,7 @@ import {
   type DeliveryView, type DeliveryAcceptanceRequest, type EvidenceBasisInput, type EvidenceInput,
 } from '@/services/workbench-delivery'
 import DeliveryDraftForm, { type ActiveTeamRoundOption } from './DeliveryDraftForm.vue'
+import DeliveryManagementActions, { type ManageAction } from './DeliveryManagementActions.vue'
 import DeliveryChecklist from './DeliveryChecklist.vue'
 import { acceptanceRow, suggestedRepair, type RepairItem } from './delivery-acceptance'
 import DeliveryEvidenceBasisFields from './DeliveryEvidenceBasisFields.vue'
@@ -45,13 +46,25 @@ const selected = computed(() => props.embedded
   ? localSelected.value
   : props.specId ? String(route.query.delivery ?? '') : String(route.params.deliveryId ?? ''))
 const view = shallowRef<DeliveryView>()
-const list = shallowRef<DeliverySummary[]>([])
+const rows = shallowRef<DeliverySummary[]>([])
+const pendingEdit = shallowRef<{ id: string; version: number; action: 'copy' | 'revise' }>()
+const bin = ref(false)
+const projectFilter = ref('')
+const specFilter = ref('')
+watch(() => props.specId, () => { bin.value = false; projectFilter.value = ''; specFilter.value = '' })
+const deleted = computed(() => rows.value.filter(item => item.trash))
+const projects = computed(() => [...new Map(deleted.value.map(item => [item.projectId, item.projectName]))])
+const specs = computed(() => [...new Map(deleted.value.map(item => [item.specId, item.title]))])
+const list = computed(() => bin.value ? deleted.value.filter(item =>
+  (!projectFilter.value || item.projectId === projectFilter.value) && (!specFilter.value || item.specId === specFilter.value))
+  : rows.value.filter(item => !item.trash))
 const preview = shallowRef<DeliveryPreview>()
 const history = shallowRef<DeliveryFrozen>()
 const round = shallowRef<DeliveryRoundView>()
 const draftPurpose = shallowRef<DeliveryPurpose>('implement')
 const draftForm = shallowRef<{ data: Awaited<ReturnType<typeof getDeliverySource>>; bots: BotCatalog; requestId: string
   inspectionItems?: string[]; repair?: RepairItem[]; lockedItems?: string[]
+  copy?: { id: string; version: number; draft?: DeliveryDraft; team: boolean }
   revision?: { version: number; draft?: DeliveryDraft }; teamRound?: ActiveTeamRoundOption | null }>()
 const teamDraftPreview = shallowRef<TeamReportDraftPreview>()
 const teamIncludePatch = shallowRef(true)
@@ -70,10 +83,10 @@ const alert = shallowRef<HTMLElement>()
 const approval = shallowRef<HTMLElement>()
 const panelTitle = computed(() => {
   const form = draftForm.value
-  if (!form) return current.value?.scope?.draft.goal || 'Bot 工程任务'
+  if (!form) return current.value?.scope?.draft.goal || (bin.value ? '任务回收站' : 'Bot 工程任务')
   if (form.repair && draftPurpose.value === 'fix') return '修复验收问题'
   if (form.inspectionItems && draftPurpose.value === 'verify') return '发起验收'
-  return form.revision ? '核对新修订' : '创建 Bot 任务'
+  return form.revision ? '修改任务' : form.copy ? '复制为关联任务' : '创建 Bot 任务'
 })
 const records = shallowRef<HTMLDetailsElement>()
 const acceptance = shallowRef<HTMLDetailsElement>()
@@ -107,7 +120,6 @@ const decision = reactive({ passed: true, reason: '' })
 const requestedFrozen = computed(() => typeof route.query.frozen === 'string' ? route.query.frozen : '')
 const requestedRequest = computed(() => typeof route.query.request === 'string' ? route.query.request : '')
 const requestedFrozenError = shallowRef('')
-const confirmCancel = shallowRef(false)
 const activeStates = ['running', 'admissionPending', 'stopPending', 'canceling']
 const terminalStates = ['passed', 'returned', 'canceled', 'canceling']
 const finishedJobs = ['completed', 'failed', 'canceled', 'interrupted', 'recoveryRequired']
@@ -119,9 +131,11 @@ const deliveryActions = useDeliveryActions(currentStatus)
 const isTeamBound = computed(() => current.value?.teamBinding?.mode === 'teamBound')
 const isLocalOnly = computed(() => current.value?.teamBinding?.mode === 'localOnly')
 const active = computed(() => current.value && activeStates.includes(current.value.status))
-const isOpen = computed(() => !!current.value && !terminalStates.includes(current.value.status))
-const available = computed(() => isOpen.value && !active.value && !current.value?.blocked && !viewingHistory.value)
-const canRevise = computed(() => current.value?.canRevise && !active.value && !viewingHistory.value
+const isOpen = computed(() => !!current.value && !current.value.trash && !dshReadOnlyView.value && !terminalStates.includes(current.value.status))
+const outdatedSource = computed(() => !!current.value?.diskDelta ||
+  (!!current.value?.delta && current.value.delta.kind !== 'same'))
+const available = computed(() => !outdatedSource.value && isOpen.value && !active.value && !current.value?.blocked && !viewingHistory.value)
+const canRevise = computed(() => !dshReadOnlyView.value && current.value?.canRevise && !current.value.editReason && !active.value && !viewingHistory.value
   && (isOpen.value || current.value.status === 'returned'))
 const frozen = computed(() => current.value?.frozen)
 const viewingHistory = computed(() => Boolean(requestedFrozen.value && requestedFrozen.value !== frozen.value?.version.id))
@@ -289,6 +303,7 @@ const listLink = computed(() => props.specId ? specLink(props.specId) : { name: 
 async function reload(quiet = false) {
   const id = selected.value
   const specId = props.specId
+  if (dshReadOnlyView.value) return
   const signal = visit.signal
   viewRead?.abort()
   const read = new AbortController()
@@ -309,9 +324,9 @@ async function reload(quiet = false) {
       await nextTick()
       focusSource()
     } else {
-      const items = await listDeliveries(specId, read.signal)
+      const items = await listDeliveries(specId, read.signal, 'all')
       if (read.signal.aborted || signal.aborted) return
-      list.value = items
+      rows.value = items
     }
     if (!quiet) failure.value = ''
     return true
@@ -359,7 +374,7 @@ watch([selected, () => props.specId], () => {
   unresolvedSend.value = ''
   lastFocus = ''
   focusRound = ''
-  list.value = []
+  rows.value = []
   roundRead?.abort()
   round.value = undefined
   preview.value = undefined
@@ -368,7 +383,6 @@ watch([selected, () => props.specId], () => {
   backfillTarget.value = undefined
   backfillBasis.value = { ...emptyBasis }
   draftForm.value = undefined
-  confirmCancel.value = false
   busy.value = false
   failure.value = ''
   status.value = ''
@@ -453,8 +467,8 @@ useRealtimeTopic(
     return id && /^[0-9a-f]{32}$/.test(id) ? [`delivery:${id}`, 'queue'] : ['bots:overview', 'queue']
   },
   () => {
+    if (!busy.value && !loading.value) void reload(true)
     if (active.value || unresolvedSend.value) {
-      if (!busy.value && !loading.value) void reload(true)
       if (!busy.value && !roundRead && currentRound.value) void loadRound()
     }
   },
@@ -511,10 +525,12 @@ function refreshDraftOptions() {
   }, false)
 }
 
-function openDraft(mode: 'create' | 'revise', inspectionItems?: string[], repair?: RepairItem[]) {
+function openDraft(mode: 'create' | 'revise' | 'copy', inspectionItems?: string[], repair?: RepairItem[]) {
   const specId = props.specId ?? current.value?.source.specId
   const task = current.value
-  if (!specId || (mode === 'revise' && !canRevise.value)) return
+  if (!specId || dshReadOnlyView.value || (mode === 'revise' && !canRevise.value) ||
+      (mode === 'copy' && (!task || task.trash || task.copyReason))) return
+  const copy = mode === 'copy' && task ? { id: task.id, version: task.version, draft: task.scope?.draft, team: task.team } : undefined
   const revision = mode === 'revise' && task ? { version: task.version, draft: task.scope?.draft } : undefined
   void operate(async (signal) => {
     const [data, bots] = await Promise.all([getDeliverySource(specId, signal), getBotCatalog(signal)])
@@ -522,7 +538,7 @@ function openDraft(mode: 'create' | 'revise', inspectionItems?: string[], repair
     if (repair && task?.source.version !== data.source.version) throw new Error('采用的 Spec 已变化，请重新验收后再处理问题。')
     if (!data.items.length) throw new Error('当前采用版本缺少带编号的验收项。')
     let teamRound: ActiveTeamRoundOption | null = null
-    if (mode === 'create') {
+    if (mode !== 'revise') {
       try {
         const lt = await localTeam(specId, undefined, signal)
         if (lt.configured && lt.value?.state === 'found' && lt.value.spec?.id && lt.projectId) {
@@ -550,13 +566,14 @@ function openDraft(mode: 'create' | 'revise', inspectionItems?: string[], repair
       }
     }
     if (signal.aborted) return
+    if (copy?.team && !teamRound) throw new Error('请连接团队服务，核对可接续的当前轮次和步骤。')
     const lockedItems = revision && task?.teamBinding?.mode === 'teamBound'
       ? task.teamBinding.lockedItemIds ?? task.scope?.items.map(item => item.id) : undefined
     if (repair && revision?.draft && task?.frozen?.baselineOnly) {
       revision.draft = { ...revision.draft, implement: { ...revision.draft.implement, base: task.frozen.baseline } }
     }
-    draftPurpose.value = repair ? 'fix' : inspectionItems ? 'verify' : revision?.draft?.purpose ?? 'implement'
-    draftForm.value = { data, bots, revision, teamRound, inspectionItems, repair, lockedItems, requestId: deliveryRequestId() }
+    draftPurpose.value = repair ? 'fix' : inspectionItems ? 'verify' : revision?.draft?.purpose ?? copy?.draft?.purpose ?? 'implement'
+    draftForm.value = { data, bots, revision, copy, teamRound, inspectionItems, repair, lockedItems, requestId: deliveryRequestId() }
     if (inspectionItems) emit('draftOpened')
   }, false)
 }
@@ -566,8 +583,10 @@ function saveDraft(draft: DeliveryDraft, teamBinding?: Record<string, unknown>, 
   if (!form || (form.revision && !task)) return
   void operate(async signal => {
     const saved = form.revision
-      ? await deliveryCommand<DeliveryView>(task!.id, { action: 'revise', version: form.revision.version, draft })
-      : await createDelivery(form.requestId, form.data.source.specId, form.data.source.version, draft, teamBinding ? { teamBinding } : undefined)
+      ? await deliveryCommand<DeliveryView>(task!.id, { action: 'revise', version: form.revision.version, specVersion: form.data.source.version, draft })
+      : await createDelivery(form.requestId, form.data.source.specId, form.data.source.version, draft, {
+          teamBinding, copiedFrom: form.copy && { id: form.copy.id, version: form.copy.version },
+        })
     if (signal.aborted) return
     draftForm.value = undefined
     if (!form.revision) {
@@ -967,12 +986,43 @@ function freezeCandidate() {
   })
 }
 
-function cancelTask() {
-  void operate(async (signal) => {
-    await command({ action: 'cancel' })
-    if (!signal.aborted) confirmCancel.value = false
+function manage(item: DeliverySummary | DeliveryView, action: ManageAction) {
+  if (dshReadOnlyView.value || busy.value) return
+  if (action === 'revise' || action === 'copy') {
+    if (current.value?.id === item.id) return openDraft(action)
+    pendingEdit.value = { id: item.id, version: item.version, action }
+    void openTask(item.id)
+    return
+  }
+  void operate(async signal => {
+    await deliveryCommand(item.id, { action, version: item.version, ...(action === 'trash' && { end: item.needsEnd }) })
+    if (signal.aborted) return
+    status.value = action === 'restore' ? '已恢复任务。' : action === 'trash' ? '任务已移入回收站。' : '已提交取消请求。'
+    if (action === 'trash' && selected.value) {
+      if (props.embedded) localSelected.value = ''
+      else await router.replace(listLink.value)
+    }
   })
 }
+
+watch(current, task => {
+  if (!task) return
+  if (task.trash) {
+    preview.value = undefined
+    backfillTarget.value = undefined
+    bin.value = true
+  }
+  const queued = pendingEdit.value
+  pendingEdit.value = undefined
+  if (queued && queued.id === task.id) {
+    if (queued.version !== task.version) failure.value = '任务已变化，请核对当前修订。'
+    else openDraft(queued.action)
+  } else if (!props.embedded && props.specId && ['revise', 'copy'].includes(String(route.query.manage))) {
+    const action = route.query.manage
+    void router.replace({ query: { ...route.query, manage: undefined } })
+    if (action === 'copy' || action === 'revise') openDraft(action)
+  }
+})
 
 function openNativeDshSession(sessionId: string) {
   const specId = current.value?.source.specId
@@ -1035,21 +1085,31 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
         </template>
         <h2 ref="heading" tabindex="-1">{{ panelTitle }}</h2>
       </div>
-      <div v-if="!draftForm" class="inline-actions">
+      <div v-if="!draftForm && !dshReadOnlyView" class="inline-actions">
+        <Button v-if="!selected" variant="outline" size="sm" :disabled="busy" @click="bin = !bin">
+          {{ bin ? '返回任务' : '回收站 ' + deleted.length }}
+        </Button>
         <Button type="button" variant="outline" size="sm" :disabled="loading || busy" aria-label="刷新记录" title="刷新记录" @click="reload()">
           <RefreshCw aria-hidden="true" /><span class="refresh-caption">刷新记录</span>
         </Button>
-        <Button v-if="!selected && specId" type="button" size="sm" :disabled="busy" @click="openDraft('create')">
+        <Button v-if="!selected && specId && !bin && !dshReadOnlyView" type="button" size="sm" :disabled="busy" @click="openDraft('create')">
           <Plus aria-hidden="true" />创建 Bot 任务
         </Button>
       </div>
     </header>
+    <p v-if="dshReadOnlyView" class="notice">当前为只读视图。可在「规则与验收」查阅条款与版本差异，请从桌面工作台打开工程任务。</p>
     <p v-if="failure" ref="alert" role="alert" class="notice error">{{ failure }}</p>
     <p v-if="status || (loading && !current)" role="status" class="delivery-feedback">{{ status || (loading && !current ? '正在读取记录…' : '') }}</p>
     <DeliveryDraftForm v-if="draftForm" v-model:purpose="draftPurpose" :title="draftForm.data.source.title"
       :inspection-items="draftForm.inspectionItems" :locked-items="draftForm.lockedItems" :repair="draftForm.repair"
       :source-items="draftForm.data.items" :catalog="draftForm.bots"
-      :initial="draftForm.revision?.draft" :team-round="draftForm.teamRound" :busy="busy" @refresh-options="refreshDraftOptions" @save="saveDraft" @cancel="draftForm = undefined; status = ''; failure = ''" />
+      :initial="draftForm.revision?.draft || draftForm.copy?.draft" :copy="!!draftForm.copy" :require-team="draftForm.copy?.team"
+      :previous-version="current?.source.version" :target-version="draftForm.data.source.version" :team-round="draftForm.teamRound" :busy="busy" @refresh-options="refreshDraftOptions" @save="saveDraft" @cancel="draftForm = undefined; status = ''; failure = ''" />
+    <div v-if="bin && !selected && !draftForm" class="inline-actions">
+      <select v-model="projectFilter" aria-label="筛选工程"><option value="">全部工程</option><option v-for="[id, name] in projects" :key="id" :value="id">{{ name }}</option></select>
+      <select v-if="!specId" v-model="specFilter" aria-label="筛选规格"><option value="">全部规格</option><option v-for="[id, name] in specs" :key="id" :value="id">{{ name }}</option></select>
+      <small>恢复任务不会重新派发。历史记录和候选代码保留。</small>
+    </div>
     <ul v-if="!selected && !draftForm && list.length" v-scroll-edges class="delivery-list delivery-tasks delivery-list-scroll workbench-scroll scroll-fade-y">
       <li v-for="item in list" :key="item.id">
         <component :is="embedded ? 'button' : RouterLink" class="delivery-task"
@@ -1057,6 +1117,11 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
           @click="embedded && (localSelected = item.id)">
           <span class="task-copy">
             <strong>{{ item.goal || item.title }}</strong>
+            <small>{{ item.projectName }} · 修订 {{ item.revision }} · {{ item.itemsCount }} 项验收
+              <template v-if="item.diskDelta"> · 磁盘材料待核对</template>
+              <template v-if="item.delta && item.delta.kind !== 'same'"> · {{ item.delta.kind === 'unknown' ? '版本待核实' : '旧版规格' }} · {{ item.delta.from.slice(0,10) }} → {{ item.delta.to.slice(0,10) }}</template>
+              <template v-if="item.trash"> · 已移入回收站 {{ dateLabel(item.trash.at) }}</template>
+            </small>
             <small>
               {{ item.purpose ? deliveryPurposes[item.purpose] : '工程任务' }}
               <template v-if="!specId && item.title !== item.goal && item.goal"> · {{ item.title }}</template>
@@ -1066,9 +1131,10 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
           <Badge variant="secondary">{{ deliveryStatusLabel(item.status) }}</Badge>
           <ChevronRight class="delivery-chevron" />
         </component>
+        <DeliveryManagementActions :key="item.version" :item="item" :goal="item.goal || item.title" :busy="busy" @action="manage(item, $event)" />
       </li>
     </ul>
-    <p v-else-if="!selected && !draftForm && !loading && !failure" class="muted">{{ specId ? '该 Spec 暂无 Bot 任务。' : '从已采用的 Spec 创建 Bot 任务。' }}</p>
+    <p v-else-if="!selected && !draftForm && !loading && !failure && !dshReadOnlyView" class="muted">{{ bin ? '没有符合条件的已删除任务。' : specId ? '该 Spec 暂无 Bot 任务。' : '从已采用的 Spec 创建 Bot 任务。' }}</p>
     <template v-if="current && !draftForm">
       <div class="delivery-meta delivery-source">
         <span v-if="specId">{{ current.source.title }}</span>
@@ -1079,9 +1145,20 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
           团队步骤 {{ current.teamBinding.stepId }} · {{ current.teamBinding.bindingState || 'bound' }}
         </Badge>
         <span v-if="current.scope">修订 {{ current.scope.revision }}</span>
-        <span>采用版本 <code :title="current.source.version">{{ current.source.version.slice(0, 12) }}</code></span>
+        <span>任务来源 <code :title="current.source.version">{{ current.source.version.slice(0, 12) }}</code></span>
+        <span v-if="current.delta?.to && current.delta.to !== current.source.version">→ 已采用 <code :title="current.delta.to">{{ current.delta.to.slice(0, 12) }}</code></span>
+        <span v-if="current.diskDelta">磁盘材料待核对</span>
       </div>
-      <div v-if="isTeamBound && current.teamBinding?.bindingState === 'drifted'" class="delivery-inset" role="status">
+      <p v-if="current.trash" class="notice">任务已移入回收站 · {{ dateLabel(current.trash.at) }} · 仅可查阅和恢复</p>
+      <DeliveryManagementActions v-if="!viewingHistory" :key="current.id + current.version" :item="current"
+        :goal="current.scope?.draft.goal || current.source.title" :busy="busy || !!unresolvedSend" @action="manage(current, $event)" />
+      <details v-if="current.revisions?.length || current.related?.length" class="delivery-fold">
+        <summary>修订历史与关联任务</summary>
+        <p v-for="rev in current.revisions" :key="rev.revision">修订 {{ rev.revision }} · {{ rev.projectName }} · {{ rev.goal }} · {{ rev.sourceVersion?.slice(0, 12) || '历史依据不足' }}
+          {{ rev.changes?.join('、') }} {{ rev.candidateMissing ? '候选工作区已缺失，仍可查阅冻结凭证。' : '' }}</p>
+        <Button v-for="link in current.related" :key="link.id" variant="link" @click="openTask(link.id)">{{ link.original ? '来源' : '接续' }} · {{ link.goal }} {{ link.trashed ? '（已移入回收站）' : '' }}</Button>
+      </details>
+      <div v-if="!current.trash && !dshReadOnlyView && isTeamBound && current.teamBinding?.bindingState === 'drifted'" class="delivery-inset" role="status">
         <p><strong>团队目标已漂移：</strong>{{ current.teamBinding.driftReason || '请核对团队最新目标后再处置。' }}</p>
         <div class="inline-actions">
           <Button v-if="!current.teamBinding.driftSpecChanged" type="button" size="sm" :disabled="busy" @click="rebindTeamGoal">核对并重绑新版目标</Button>
@@ -1089,9 +1166,8 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
         </div>
       </div>
       <p v-if="current.blocked" role="status" class="notice">{{ current.blocked }}</p>
-      <Button v-if="!current.scope && !draftForm && canRevise" type="button" variant="outline" size="sm" :disabled="busy" @click="openDraft('revise')">核对新修订</Button>
       <p v-if="current.candidate?.missing" role="status" class="notice">原候选工作区已不可访问。已冻结的差异与凭证可继续查阅。</p>
-      <DeliveryChecklist v-if="current.scope && !viewingHistory" v-show="!preview" :key="current.id + '-' + current.scope.revision"
+      <DeliveryChecklist v-if="current.scope && !viewingHistory && !current.trash && !dshReadOnlyView" v-show="!preview" :key="current.id + '-' + current.scope.revision"
         :task="current" :busy="busy" :active="!!active" :can-pass="canPass"
         :available="available && !mandateOccupied && !unresolvedSend && !pendingDecision && !currentReceipt"
         :previewing="!!preview" :can-revise="!!canRevise"
@@ -1133,10 +1209,8 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
         v-if="current.scope"
         v-model:collapsed="scopeCollapsed"
         :current="current"
-        :can-revise="!!canRevise && !preview && !mandateOccupied && !unresolvedSend"
         :available="available"
         :busy="busy"
-        @open-revise="openDraft('revise')"
         @create-workspace="createWorkspace"
       />
 
@@ -1154,7 +1228,7 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
             <small v-if="item.settledLocallyAt">本机工程访问已关闭</small>
             <Button v-if="item.job && item.readable" type="button" variant="ghost" size="sm" @click="openRound(item.id)">查看原轮</Button>
             <small v-if="!item.readable">原轮所关联的工程已不可访问</small>
-            <template v-if="!viewingHistory && current.status !== 'canceling'">
+            <template v-if="!current.trash && !dshReadOnlyView && !viewingHistory && current.status !== 'canceling'">
               <Button v-if="available && item.revision === current.scope?.revision && item.readable && !item.job && !item.withdrawn && !preview && !unresolvedSend" type="button" variant="outline" size="sm" :disabled="busy" @click="recoverPreview(item.requestId)">恢复预览</Button>
               <Button v-if="!item.withdrawn && !preview && ((!item.job && (current.status !== 'running' || item.requestId === unresolvedSend))
                 || (item.job?.status === 'recoveryRequired' && !item.settledLocallyAt))" type="button" variant="outline" size="sm" :disabled="busy" @click="reconcile(item.requestId)">核对原请求并关闭未决授权</Button>
@@ -1194,7 +1268,7 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
         </div>
       </details>
 
-      <details v-if="current.scope && !viewingHistory && (!editLocked || route.query.section === 'triage' || route.query.record === 'mandate')" class="delivery-fold"
+      <details v-if="current.scope && !current.trash && !dshReadOnlyView && !viewingHistory && (!editLocked || route.query.section === 'triage' || route.query.record === 'mandate')" class="delivery-fold"
         :open="mandateOccupied || route.query.record === 'mandate' || route.query.section === 'triage'">
         <summary>{{ mandateOccupied ? '自动执行中 · 查看或撤权' : '高级设置 · 自动修复与只读排查' }}</summary>
         <DeliveryAutonomyPanel :key="current.id + '-' + current.scope.revision" :delivery="current"
@@ -1313,7 +1387,7 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
           </div>
         </div>
         <TeamDeliveryUploadCard
-          v-if="isTeamBound && frozen"
+          v-if="!current.trash && !dshReadOnlyView && isTeamBound && frozen"
           id="delivery-team-upload" tabindex="-1"
           :baseline-only="frozen.baselineOnly"
           v-model:include-patch="teamIncludePatch"
@@ -1345,7 +1419,7 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
           <p v-if="receipt.reason">{{ receipt.reason }}</p>
           <Button type="button" variant="outline" size="sm" :disabled="busy" @click="showFrozen(receipt.frozen.id)">查看回执对应差异</Button>
           <Button
-            v-if="!dshWorkbenchView && !viewingHistory"
+            v-if="!current.trash && !dshWorkbenchView && !viewingHistory"
             type="button"
             variant="ghost"
             size="sm"
@@ -1364,13 +1438,13 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
                 查看{{ evidenceBasisLabels[row.basisKind] }}
               </Button>
               <span v-else class="muted">依据待核实</span>
-              <Button v-if="row.canAttachBasis && !viewingHistory" type="button" variant="outline" size="sm" :disabled="busy"
+              <Button v-if="row.canAttachBasis && !current.trash && !dshReadOnlyView && !viewingHistory" type="button" variant="outline" size="sm" :disabled="busy"
                 :aria-expanded="backfillTarget === row.id" @click="toggleBackfill(row.id)">
                 {{ backfillTarget === row.id ? '收起补录' : '补录验证依据' }}
               </Button>
             </li>
           </ul>
-          <form v-if="receiptEvidence(receipt).some(row => row.id === backfillTarget)" class="delivery-form"
+          <form v-if="!current.trash && receiptEvidence(receipt).some(row => row.id === backfillTarget)" class="delivery-form"
             method="post" :aria-labelledby="backfillLabelId" @submit.prevent="attachEvidence">
             <h4 :id="backfillLabelId">补录回执的验证依据</h4>
             <DeliveryEvidenceBasisFields v-model="backfillBasis" require-content />
@@ -1402,14 +1476,6 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
         </ul>
         <p v-else class="muted">子请求封闭已核对，等待父任务取消落定。</p>
       </section>
-      <div v-if="!viewingHistory && (isOpen || current.status === 'canceling')" class="inline-actions">
-        <Button v-if="!confirmCancel" type="button" variant="ghost" :disabled="busy" @click="confirmCancel = true">取消任务</Button>
-        <template v-else>
-          <p>关闭尚未受理的请求，并停止该任务在途轮次。</p>
-          <Button type="button" variant="outline" :disabled="busy" @click="cancelTask">确认取消父任务</Button>
-          <Button type="button" variant="ghost" :disabled="busy" @click="confirmCancel = false">继续办理</Button>
-        </template>
-      </div>
     </template>
   </section>
 </template>

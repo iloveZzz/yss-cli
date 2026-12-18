@@ -211,6 +211,7 @@ async function appendSelection() {
 .a2ui-selection[data-feedback='added'] { color: #23664f; }
 .a2ui-selection[data-feedback='failed'] { color: var(--destructive, var(--yss-colors-error-text)); }
 .a2ui-continue {
+  --press-fill: color-mix(in srgb, var(--a2ui-focus) 72%, black);
   flex: none;
   height: 26px;
   min-height: 26px;
@@ -223,8 +224,6 @@ async function appendSelection() {
 .a2ui-continue:hover:not(:disabled, [aria-disabled='true']) { background: #503a82; }
 .a2ui-continue[aria-busy='true'] { opacity: .78; cursor: progress; }
 @media (prefers-reduced-motion: no-preference) {
-  .a2ui-continue > svg { transition: translate 160ms var(--a2ui-ease); }
-  .a2ui-continue:hover:not(:disabled, [aria-busy='true']) > svg { translate: 2px 0; }
   .a2ui-selection[data-feedback='added'] > svg { animation: a2ui-confirm 200ms var(--a2ui-ease); }
 }
 @keyframes a2ui-confirm {

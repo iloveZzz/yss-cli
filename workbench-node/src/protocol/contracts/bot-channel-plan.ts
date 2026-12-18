@@ -10,6 +10,30 @@ export function currentTask(m: ChannelMatter, step: ChannelStep) {
   return m.tasks.reduce((latest, task) => task.id === last.id && task.attempt > latest.attempt ? task : latest, last)
 }
 
+/** A returned read-only inspection can be acknowledged by the user. Never
+ * replay an implementation or infer a grant from the user's message. */
+export function returnedInspections(m: ChannelMatter) {
+  if (!m.plan || m.status !== 'blocked' || m.readOnly || m.proposedGoal || m.deliveryAmbiguous || m.deliveries.length ||
+      m.takenOver || m.deferred || m.hostUnavailable || m.checkingSources || m.sourceChange || m.writeHolds?.length ||
+      m.budget.blockReason || m.plan.confirmation === 'required' || m.rounds.some(r => !r.endedAt) ||
+      m.tasks.some(t => !['completed','failed','canceled'].includes(t.status)) ||
+      m.receipts.some(r => !['processed','aborted'].includes(r.status))) return []
+  return m.plan.steps.flatMap(step => {
+    if (!step.write || step.readOnly || step.independent || step.projectChanged || step.remaining ||
+        m.unavailableMemberIds.includes(step.assistantId) || m.revokedRecipientIds?.includes(step.assistantId)) return []
+    const task = currentTask(m, step)
+    if (!task?.readOnly || task.status !== 'completed' || task.changedFiles.length || task.candidate ||
+        task.projectId !== step.projectId || m.tasks.some(t => t.calleeAssistantId === step.assistantId &&
+          !step.priorTasks.includes(t.id) && !t.readOnly)) return []
+    const receipt = m.receipts.find(r => r.batchId === task.batchId)
+    const decision = receipt?.decisions[task.id]
+    if (receipt?.status !== 'processed' || decision?.attempt !== task.attempt || decision.decision !== 'returned') return []
+    const scopes = m.scopes.filter(s => s.assistantId === step.assistantId && s.projectId === step.projectId &&
+      s.status === 'approved' && !s.withdrawnAt)
+    return scopes.length ? [{ step, task, scopes, reason: decision.reason }] : []
+  })
+}
+
 export function requiredProofProjects(m: ChannelMatter, step: ChannelStep) {
   const projects = new Set<string>()
   if (step.projectId) projects.add(step.projectId)
@@ -20,6 +44,27 @@ export function requiredProofProjects(m: ChannelMatter, step: ChannelStep) {
     }
   }
   return [...projects]
+}
+
+/** Manual handoff is limited to unstarted or explicitly returned work. */
+export function handoffIssue(m: ChannelMatter, step: ChannelStep) {
+  if (step.assistantId === m.hostId) return '主持人的工作请通过移交主持办理。'
+  if (step.projectChanged || m.proposedGoal || m.deliveries.length || m.deliveryAmbiguous || m.writeHolds?.length ||
+      m.hostUnavailable || m.checkingSources || m.status === 'signoff') return '请先核对工程、目标、停写或交付状态。'
+  if (m.rounds.some(r => !r.endedAt || ['running','waiting','unverifiable'].includes(r.status)) ||
+      m.tasks.some(t => !['completed','failed','canceled'].includes(t.status)) ||
+      m.receipts.some(r => !['processed','aborted'].includes(r.status))) return '仍有工作在途或停止结果未知，请先核对原回执。'
+  if (m.scopes.some(s => s.assistantId === step.assistantId && ['pending','approved'].includes(s.status)))
+    return '先处理或撤销原成员的写入许可。'
+  if (stepState(m, step) === '已核实' ||
+      m.plan?.steps.some(s => s.needs.includes(step.key) && currentTask(m, s))) return '成果已核实或存在下游工作，请核对已采纳部分。'
+  const task = currentTask(m, step)
+  if (!task) return
+  const receipt = m.receipts.find(r => r.batchId === task.batchId)
+  const result = receipt?.decisions[task.id]
+  if (!task.endedAt || receipt?.status !== 'processed' || result?.attempt !== task.attempt || result.decision !== 'returned')
+    return '请先确认原执行已结束，并退回尚未完成的部分。'
+  if (task.candidate && !['written','discarded'].includes(task.candidate)) return '请先核对原成员的候选修改。'
 }
 
 export function locating(m: ChannelMatter, step: ChannelStep) {

@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogSnapshot } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
@@ -19,6 +19,7 @@ const state = shallowRef<DesktopServiceView>()
 const busy = ref<DesktopServiceAction>()
 const error = ref('')
 const modal = ref<Prompt>()
+const { displayed: shownPrompt, release } = useDialogSnapshot(() => modal.value)
 const changed = ref(false)
 const reviewed = ref(false)
 const section = ref<HTMLElement>()
@@ -55,19 +56,19 @@ const description = computed(() => {
     unknown: '请核对本机停服记录。',
   }[view.mode]
 })
-const stops = computed(() => modal.value === 'stop' || (modal.value === 'quit' && state.value?.mode === 'desktop'))
-const affected = computed(() => stops.value ? state.value?.tasks : modal.value === 'quit' ? state.value?.desktopTasks : [])
+const stops = computed(() => shownPrompt.value === 'stop' || (shownPrompt.value === 'quit' && state.value?.mode === 'desktop'))
+const affected = computed(() => stops.value ? state.value?.tasks : shownPrompt.value === 'quit' ? state.value?.desktopTasks : [])
 const consequence = computed(() => {
-  if (modal.value === 'disable') return state.value?.mode === 'stopped'
+  if (shownPrompt.value === 'disable') return state.value?.mode === 'stopped'
     ? '取消两项长期设置。本次服务保持停止，配对不受影响。'
     : '取消两项长期设置，恢复随桌面退出。不会立即停止服务或删除设备。'
-  if (modal.value === 'stop') return '手机会断开，配对和登录偏好保留。可手动启动，或按设置在下次本人登录时恢复。'
+  if (shownPrompt.value === 'stop') return '手机会断开，配对和登录偏好保留。可手动启动，或按设置在下次本人登录时恢复。'
   if (stops.value) return '常驻尚未生效。彻底退出将结束服务，手机将无法连接。'
   return state.value?.mode === 'stopped' ? '服务保持停止。' : '普通任务继续运行，依赖窗口的操作需回到桌面。'
 })
 const actionLabel = computed(() => {
-  if (modal.value === 'disable') return '关闭两项设置'
-  if (modal.value === 'stop') return affected.value?.length ? '中止任务并停止' : '确认停止'
+  if (shownPrompt.value === 'disable') return '关闭两项设置'
+  if (shownPrompt.value === 'stop') return affected.value?.length ? '中止任务并停止' : '确认停止'
   return affected.value?.length ? '中止任务并退出' : '确认退出桌面'
 })
 const reasons = { stop: '停止本次服务', quit: '退出桌面', switch: '切换工作台', restart: '重启桌面' }
@@ -212,9 +213,9 @@ onBeforeUnmount(() => { disposed = true; unsubscribe?.() })
       <p v-if="error && !modal" class="text-destructive text-xs" role="alert">{{ error }}</p>
     </Card>
     <Dialog :open="!!modal" @update:open="!$event && dismiss()">
-      <DialogContent :show-close-button="false" @open-auto-focus.prevent="focusCancel" @close-auto-focus.prevent="restoreFocus">
+      <DialogContent :show-close-button="false" @open-auto-focus.prevent="focusCancel" @close-auto-focus.prevent="release(); restoreFocus()">
         <DialogHeader>
-          <DialogTitle>{{ modal === 'disable' ? '关闭常驻及自启？' : modal === 'stop' ? '停止本次服务？' : '退出桌面？' }}</DialogTitle>
+          <DialogTitle>{{ shownPrompt === 'disable' ? '关闭常驻及自启？' : shownPrompt === 'stop' ? '停止本次服务？' : '退出桌面？' }}</DialogTitle>
           <DialogDescription>{{ consequence }}</DialogDescription>
         </DialogHeader>
         <p v-if="changed" role="alert" class="text-destructive text-sm">影响已变化，尚未停止。请重新确认。</p>

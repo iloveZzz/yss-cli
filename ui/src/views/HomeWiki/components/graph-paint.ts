@@ -54,7 +54,9 @@ export function paint(
   progress: number,
 ) {
   const css = getComputedStyle(canvas)
-  const tinted = document.documentElement.hasAttribute('data-tinted')
+  const root = document.documentElement
+  const tinted = root.hasAttribute('data-tinted')
+  const dark = root.dataset.scheme === 'dark'
   const palette = new Map<string, string>()
   function tone(role: string, original: string) {
     if (!tinted) return original
@@ -106,7 +108,9 @@ export function paint(
     .sort((a, b) => a.strong - b.strong)
   const duration = Math.min(360, 2880 / Math.max(1, steps.size))
   const light = (fx.elapsed - 280) / duration
-  const base = opt.strength / 100
+  const strength = opt.strength / 100
+  // Keep fine, unfocused edges visible on dark surfaces while preserving the slider range.
+  const base = dark ? 1 - (1 - strength) ** 2 : strength
   for (const { e, strong } of lines) {
     const a = pts.get(e.a),
       b = pts.get(e.b)
@@ -131,7 +135,7 @@ export function paint(
             ? 0.9 + 0.85 * fx.highlight
             : e.tree
               ? 1
-              : 0.8
+              : dark ? 1 : 0.8
     const idle = e.tree ? 0.35 : base
     c.globalAlpha = step
       ? light >= steps.get(step.id)!

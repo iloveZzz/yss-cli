@@ -140,14 +140,15 @@ useEventListener(window, 'blur', () => (drag.value = null))
 watch(viewport, () => {
   drag.value = null
 })
+const dialogOpen = shallowRef(true)
 </script>
 <template>
-  <Sheet :open="true" @update:open="(v) => !v && emit('close')">
+  <Sheet v-model:open="dialogOpen">
     <SheetContent
       class="drawer clauses-sheet"
       :style="{ maxWidth: '100%', padding: 0, width: drawerWidth + 'px' }"
       :class="{ resizing: drag }"
-      @close-auto-focus.prevent="restore"
+      @close-auto-focus.prevent="if (!dialogOpen) emit('close'); restore()"
     >
       <div
         v-if="viewport > 680"
@@ -329,7 +330,6 @@ footer {
   background: white;
   box-shadow: 0 1px 4px #25304b20;
   color: var(--blue);
-  font-weight: 600;
 }
 .seg small {
   color: inherit;

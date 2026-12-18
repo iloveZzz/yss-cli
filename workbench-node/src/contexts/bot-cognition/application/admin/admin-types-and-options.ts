@@ -156,6 +156,8 @@ const routeExamples = z.object({
 export const channelSettingsSchema = z.object({
   routing: z.object({
     enabled: z.boolean(),
+    preferred: z.record(identifier, identifier).optional(),
+    legacy: z.boolean().optional(),
     selectorGrant: z.string().length(64).optional(),
     textGrants: z.record(identifier, z.string().length(64)).optional(),
     template: z.enum(['channel-rnd-delivery','channel-release-ops','channel-review-qa']).optional(),

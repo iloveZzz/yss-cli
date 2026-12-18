@@ -23,6 +23,7 @@ const props = defineProps<{
   blocked: Set<string>
   seen: Record<string, number>
   owner?: string
+  intakeCount?: number
   lastSeen: Record<string, string>
   pending: boolean
   readOnly?: boolean
@@ -334,12 +335,12 @@ function entryCaption(entry: Entry) {
                   >
                     <Button type="button" variant="ghost" class="bot-entry-main" :data-entry-id="entry.value.id" aria-haspopup="menu" aria-keyshortcuts="Shift+F10" :aria-current="entry.value.id === owner ? 'location' : undefined"
                       :title="[entry.value.settings.name, entryCaption(entry)].filter(Boolean).join(' · ')" @click="launch(entry)">
-                      <template v-if="entry.kind === 'assistant'">
-                        <BotLiveAvatar :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="compact ? 30 : 42"
+                      <span class="catalog-portrait">
+                        <BotLiveAvatar v-if="entry.kind === 'assistant'" :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="compact ? 30 : 42"
                           :selected="entry.value.id === owner" :phase="phases.get(entry.value.id)" />
-                        <span v-if="!compact && inbox.latest.get(entry.value.id)?.preview && statusText(entry.value.id)" class="sr-only">{{ statusText(entry.value.id) }}</span>
-                      </template>
-                      <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="compact ? 30 : 42" />
+                        <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="compact ? 30 : 42" />
+                      </span>
+                      <span v-if="entry.kind === 'assistant' && !compact && inbox.latest.get(entry.value.id)?.preview && statusText(entry.value.id)" class="sr-only">{{ statusText(entry.value.id) }}</span>
                       <span class="catalog-copy">
                         <span class="catalog-line">
                           <strong class="truncate">{{ shortName(entry) }}</strong>
@@ -349,6 +350,7 @@ function entryCaption(entry: Entry) {
                             :aria-label="entry.value.settings.memberIds.length + ' 位成员'">
                             <Users class="size-3" aria-hidden="true" />{{ entry.value.settings.memberIds.length }}
                           </span>
+                          <small v-if="entry.kind === 'channel' && owner === entry.value.id && intakeCount" class="catalog-phase">待处理 {{ intakeCount }}</small>
                           <small v-if="compact && statusText(entry.value.id)" class="catalog-phase" :data-phase="phases.get(entry.value.id)">
                             {{ statusText(entry.value.id, true) }}
                           </small>
@@ -357,7 +359,7 @@ function entryCaption(entry: Entry) {
                         </span>
                         <small v-if="!compact" class="block truncate"
                           :data-phase="!inbox.latest.get(entry.value.id)?.preview ? phases.get(entry.value.id) : undefined">
-                          {{ inbox.latest.get(entry.value.id)?.preview || statusText(entry.value.id) || (source.replies ? '暂无消息' : '预览不可用') }}
+                          {{ inbox.latest.get(entry.value.id)?.preview || statusText(entry.value.id) || (owner === entry.value.id && intakeCount ? '有问题待继续' : source.replies ? '暂无消息' : '预览不可用') }}
                         </small>
                       </span>
                       <i v-if="inbox.unread.has(entry.value.id)" class="catalog-dot" aria-label="未读" />

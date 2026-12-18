@@ -152,7 +152,7 @@ function restore(event: Event) {
   overscroll-behavior: contain; padding: 6px; border-radius: 12px;
   background: var(--workbench-glass-popup, var(--brand-color-bg-elevated)); color: var(--brand-color-text);
   border: 1px solid var(--workbench-glass-edge, var(--yss-colors-border)); box-shadow: var(--workbench-glass-popup-shadow);
-  backdrop-filter: blur(22px); animation: none !important; transition: none !important;
+  backdrop-filter: blur(22px);
 }
 .bot-entry-menu.is-folders[role=menu] { width: min(188px, calc(100vw - 16px)); }
 .bot-entry-menu .entry-identity { display:flex; align-items:center; gap:9px; padding:5px 7px 6px; line-height:18px; }

@@ -284,7 +284,11 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   // Deliveries & MR Triage (specific routes must precede `/api/bots/deliveries/:id`)
   app.get('/api/bots/deliveries', (request, response) => {
     const specId = typeof request.query.specId === 'string' && request.query.specId ? request.query.specId : undefined
-    response.json(ctx.delivery.list(specId))
+    const bin = request.query.bin
+    if (ctx.sessionView(request.get('authorization'))?.kind === 'mobile' && bin && bin !== 'active') {
+      throw new WorkbenchError('FORBIDDEN', '请在工作台管理回收站。', 403)
+    }
+    response.json(ctx.delivery.list(specId, bin === 'trash' || bin === 'all' ? bin : 'active'))
   })
   app.get('/api/bots/deliveries/source/:specId', ctx.localRead((request) =>
     ctx.delivery.source(request.params.specId)))
@@ -437,7 +441,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
           row.bot = { ...bot, writeApproval: { ...approval, diff: pendingPatch(String(row.id), String(approval.id)) } }
         }
       }
-      response.json(view)
+      response.json({ ...view, intakes: canManageBots(request) ? ctx.bots.intakes(view.conversation) : undefined })
       return
     }
     const redactGuiApprovalForDsh = (raw: unknown): unknown => {
@@ -525,6 +529,11 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     }
     const isDraft = bodyObj.action === 'saveDraft'
     requireBotDetail(request)
+    if (bodyObj.action === 'channelIntake') {
+      if (!canManageBots(request) || !matterRights(ctx, request).permissions.canCoordinate || extractActor(request).delegatedBy)
+        throw new WorkbenchError('FORBIDDEN', '仅可在本机频道办理自己的消息。', 403)
+      return ctx.bots.intake(request.body)
+    }
     if ((bodyObj.action === 'previewArchivedCleanup' || bodyObj.action === 'deleteArchivedObjects') &&
         !canManageBots(request)) {
       throw new WorkbenchError('FORBIDDEN', '仅本机桌面和本机浏览器可批量清理已归档对象。', 403)
@@ -612,10 +621,12 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       throw new WorkbenchError('FORBIDDEN', '请在本机频道核对接收范围。', 403)
     const body = parseSecurityConstraintObject({
       version: z.int().nonnegative(), service: z.string().length(64),
+      intakeId: identifier.optional(), once: z.boolean().optional(),
+      receivers: z.record(identifier, z.string().length(64)).optional(),
     }, request.body, '频道选人')
     const cancel = new AbortController()
     request.res?.once('close', () => { if (!request.res?.writableEnded) cancel.abort() })
-    const { id, kind, member, automatic, scope } = await ctx.botRounds.selectMember(request.params.id, body.version, body.service, cancel.signal)
+    const { id, kind, member, automatic, scope } = await ctx.botRounds.selectMember(request.params.id, body.version, body.service, cancel.signal, body)
     return { id, kind, member, automatic, scope }
   }))
   app.post('/api/bots/:id/consultation-resume', ctx.localRead(async request => {

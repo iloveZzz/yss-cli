@@ -162,7 +162,7 @@ function opSubtitle(op: SetupOperation): string {
     const members = [...(op.memberIds ?? []).map(assistantLabel), ...(op.memberNames ?? [])]
     const answer = op.defaultAssistantName || assistantLabel(op.defaultAssistantId) || members[0] || '未定'
     const coordinator = op.coordinatorName || assistantLabel(op.coordinatorId) || answer
-    return `${templateId.value ? '按专业分配 · ' : ''}成员 ${members.length} 位 · 答复 ${answer} · ${op.dedicatedCoordinator ? '专职协调' : '兼任协调'} ${coordinator}`
+    return `成员 ${members.length} 位 · 答复 ${answer} · ${op.dedicatedCoordinator ? '专职协调' : '兼任协调'} ${coordinator}`
   }
   if (op.kind === 'update_channel') {
     return `稳定 ID ${op.channelId} · ${op.removeMemberIds?.length ? `移出 ${op.removeMemberIds.length} 人 · ` : ''}${op.instruction !== undefined ? '更新频道指令' : '调整频道配置'}`

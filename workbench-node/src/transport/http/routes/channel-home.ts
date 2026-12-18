@@ -8,7 +8,7 @@ export function registerChannelHomeRoutes(app: Express, ctx: ServerContext, engi
   async function ownerAccess(request: Request) {
     const access = interactiveWorkspaceAccess(ctx, request)
     if (!access || request.get('x-yss-allowed-projects') !== undefined || request.get('x-yss-project-role') === 'view')
-      throw new WorkbenchError('FORBIDDEN','仅本机有工程管理权限的用户可以接入产品 Home。',403)
+      throw new WorkbenchError('FORBIDDEN','仅本机有工程管理权限的用户可以办理工程初始化或接入。',403)
     await access(undefined, 'write')
     return access
   }
@@ -25,6 +25,13 @@ export function registerChannelHomeRoutes(app: Express, ctx: ServerContext, engi
       return result
     }))
   }
+  app.post('/api/home/channel/initialize', ctx.localRead(async (request, signal) => {
+    const access = await ownerAccess(request)
+    return ctx.botsAdmin.initialization.command(request.body, {
+      engineering, governance: ctx.specGovernance, active: ctx.assertActive,
+      claim: root => ctx.queue.claimImmediateWrite(root),
+    }, access, signal)
+  }))
   app.post('/api/home/channel/locations', ctx.localRead(async request =>
     ctx.botsAdmin.homeSetup.locations(request.body, await ownerAccess(request))))
   app.post('/api/home/channel', ctx.localRead(async (request, signal) => {

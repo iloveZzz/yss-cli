@@ -1,0 +1,334 @@
+{
+  "actor": "zhudaoming",
+  "createdAt": "2026-12-18T07:39:35.257Z",
+  "decision": "20261218-workbench-motion-q20-q21-implement-176cf451203e",
+  "exclusions": [],
+  "group": "selected",
+  "id": "c5b266fc08d4224fb4d604d8532ab141",
+  "kind": "adoptScope",
+  "materials": [
+    {
+      "inputs": [],
+      "key": "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+      "path": "prototypes/2026-12-02-workbench-motion/dist/index.html",
+      "sha256": "f02024eed4feff2353f4b8b382c7ed01febc525a639de78978055cbca16d2955",
+      "size": 477119
+    },
+    {
+      "inputs": [],
+      "key": "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+      "path": "docs/spec/2026-12-02-workbench-motion/2026-12-02-workbench-motion-interaction.md",
+      "sha256": "edd778b254e22a454849cb1112fb7873942eec6d28dc13037a1278bb73345b78",
+      "size": 17383
+    },
+    {
+      "inputs": [],
+      "key": "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+      "path": "prototypes/2026-12-16-bot-channel-workspace/dist/index.html",
+      "sha256": "09ff254fe78fda6b17a0b2fdcea40378f2d02bccb1701eed2fd23d70d3d6d640",
+      "size": 600941
+    },
+    {
+      "inputs": [],
+      "key": "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a",
+      "path": "prototypes/2026-12-16-bot-channel-workspace/sidebar/dist/index.html",
+      "sha256": "9eb51edd95ad905c6340a7b5c25f91f27c8b8b725ac9a7af09f810c12d771097",
+      "size": 1390733
+    }
+  ],
+  "operation": "20261218-workbench-motion-q20-q21-implement-176cf451203e",
+  "origin": {
+    "afterBasis": "a8b43314529267c2ee32ea87d34e41f9b40757f86ba9e4139bf6c77cf53bfff8",
+    "recordedAt": "2026-12-18T07:39:35.257Z",
+    "requestHash": "5a348bef7d8600602611af8c8e4adb8c6b5ad7ec1d79b00f8eadb547d7d6c974",
+    "requestId": "20261218-workbench-motion-q20-q21-implement-176cf451203e",
+    "sourceDigest": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+  },
+  "parent": null,
+  "parts": [
+    {
+      "bytes": 386,
+      "hash": "d7d546996ae65cdac22aab773059cad94203cb5bb363721ea7092cb51672cb6c",
+      "id": "AC-06",
+      "kind": "ac",
+      "line": 171,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [
+        "FR-02",
+        "FR-05"
+      ],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 337,
+      "hash": "3f874c8a8d890f1a32e2eee0913986a3801cbd0cb0b31d75a34a2061bf916083",
+      "id": "AC-09",
+      "kind": "ac",
+      "line": 179,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [
+        "FR-05",
+        "FR-06",
+        "FR-07"
+      ],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 392,
+      "hash": "adcac4e2f22d557c9d617e286e27a3059a32289751caaf05aea6f09a4fe45581",
+      "id": "AC-18",
+      "kind": "ac",
+      "line": 188,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [
+        "FR-04",
+        "FR-05",
+        "FR-12"
+      ],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 396,
+      "hash": "898eec72aa77f13f37746bf3f5435a70250aad62225c25eba0c4f3ebf9c72ddb",
+      "id": "AC-22",
+      "kind": "ac",
+      "line": 192,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [
+        "FR-05",
+        "FR-07",
+        "FR-11"
+      ],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 388,
+      "hash": "0b195d9113a8db5ae278d8fbac4a4020eb4970c324e9ebcee6fbe6c80c9eba80",
+      "id": "AC-23",
+      "kind": "ac",
+      "line": 193,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [
+        "FR-05",
+        "FR-12"
+      ],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 337,
+      "hash": "10ff8547a2e2dc1c6f5c3954a9788823947cf153d3fc981885a6c9f40c8df364",
+      "id": "AC-24",
+      "kind": "ac",
+      "line": 194,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [
+        "FR-04",
+        "FR-05",
+        "FR-11"
+      ],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 381,
+      "hash": "21667d0c3827643c7260e60806a12b1406735c8cb645b151b333f42af6c2a930",
+      "id": "AC-25",
+      "kind": "ac",
+      "line": 195,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [
+        "FR-05",
+        "FR-06"
+      ],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 2068,
+      "hash": "16342ab62acae10dbb8631103e33091c32eef05692a959b515c732bcda96f769",
+      "id": "FR-01",
+      "kind": "fr",
+      "line": 40,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [
+        "FR-02",
+        "FR-03"
+      ],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 1728,
+      "hash": "7fd7c369e247726d7dd7e0de4463437f73838feb2711867b6618d7163d8b5dda",
+      "id": "FR-02",
+      "kind": "fr",
+      "line": 56,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [
+        "FR-04",
+        "FR-12"
+      ],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 1283,
+      "hash": "c47630b8972f0c4a4c79fd4b0473c840e8e2b1679b375bd73b1f66617b9a80a8",
+      "id": "FR-03",
+      "kind": "fr",
+      "line": 68,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [
+        "FR-05"
+      ],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 1610,
+      "hash": "70a2eb306ac43c2e3149bcbab5f20fbbaa043eb7ec91ec37f35a7a8955264266",
+      "id": "FR-04",
+      "kind": "fr",
+      "line": 76,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 2466,
+      "hash": "06e8591e69ac14f884e07676b625b9030e532e71e18631e636692b86ceb239ab",
+      "id": "FR-05",
+      "kind": "fr",
+      "line": 87,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [
+        "FR-04",
+        "FR-11"
+      ],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 832,
+      "hash": "40072c27960e24fee791af89201fc8b68016802445b6bb6334aa3eceeade356b",
+      "id": "FR-06",
+      "kind": "fr",
+      "line": 103,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 339,
+      "hash": "e030259d1c46f2464751112eef3067a063dbecb5f09bbc83c7f76c417fe002aa",
+      "id": "FR-07",
+      "kind": "fr",
+      "line": 107,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 1838,
+      "hash": "37ca85d344b24ae8f5672ce2abf071ab76a271c2072aa73c9642fef9978082a8",
+      "id": "FR-11",
+      "kind": "fr",
+      "line": 123,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    },
+    {
+      "bytes": 4461,
+      "hash": "0d8904325b4bec91bdbe779dbacf5e32d766d72916e26e126803b3dbc8df60dd",
+      "id": "FR-12",
+      "kind": "fr",
+      "line": 135,
+      "materials": [
+        "2fa5acb69c32c28e3d06a14433582964ab4598af3fd3dd7937581fb2b2a41d7f",
+        "a67c65c41457db515b67d3b2f2b95f5409bfd90d2518ec366c700f51ad1bdad7",
+        "a9ea6519201912d85822818812008a79feadeab3295012e9af25dba64778aa3f",
+        "e05ca7a4284324303b9dfe96a9a97c82b3c63c8764c7f5109b062c13987da27a"
+      ],
+      "refs": [
+        "FR-01",
+        "FR-05",
+        "FR-06"
+      ],
+      "source": "ec754e77e7c3746145555b7a1d46f65f0cd7ebdaf1266b42134798fbc50730c8"
+    }
+  ],
+  "requestHash": "5a348bef7d8600602611af8c8e4adb8c6b5ad7ec1d79b00f8eadb547d7d6c974",
+  "schemaVersion": 1,
+  "specPath": "docs/spec/2026-12-02-workbench-motion/2026-12-02-workbench-motion-spec.md",
+  "version": "aaa093f08fb14b393652fdb392435603e9ebdc43cf7601f5909deefacc59d6d9"
+}

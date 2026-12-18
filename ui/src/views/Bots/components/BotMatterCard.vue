@@ -8,6 +8,7 @@ import { computed, shallowRef, watch } from 'vue'
 import { useClipboard } from '@vueuse/core'
 import { ChevronDown, ClipboardList, FileText, ScrollText, CircleCheck, CircleDashed, FileCheck, Hand, Pencil, PauseCircle, Play, TriangleAlert } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import type { ChannelCapability } from '@yss/protocol/contracts/bot-channel-capabilities.js'
 import type { BotCatalog } from '@/services/workbench-bots'
 import type { ChannelMatter, MatterCommand } from '@/services/workbench-matters'
 import BotReceiptTransfer from './BotReceiptTransfer.vue'
@@ -22,6 +23,7 @@ const props = defineProps<{
   flow?: ChannelFlow; checkingApproval?: boolean; target?: string; located?: string; covered: boolean; uncertain: boolean
   mainProject?: string; label?: string
   submit: (command: MatterCommand) => Promise<ChannelMatter>
+  members: ChannelCapability[]
   item: ChannelMatter; catalog: BotCatalog; nodes: DelegationTreeNodeView[]
   coordinate: boolean; manage: boolean; canStop: boolean; busy: boolean; emergencyOnly: boolean
 }>()
@@ -244,7 +246,7 @@ const reasons = computed(() => {
           @trace="(traceId,id) => emit('trace',traceId,id)" @round="emit('round',$event)" />
       </TabsContent>
       <TabsContent value="progress" class="grid min-w-0 grid-cols-1 gap-2">
-        <BotMatterGraph v-if="flow?.nodes.length" :flow="flow" :item="item" :manage="manage && !busy" :nodes="nodes"
+        <BotMatterGraph v-if="flow?.nodes.length" :members="members" :submit="submit" :flow="flow" :item="item" :manage="manage && !busy" :nodes="nodes"
           :project="project" :member="member" :covered="covered || tab !== 'progress'" :target="target" :located="located"
           @located="emit('located')" @approve="emit('approve',$event)" @respond="emit('respond',$event)"
           @trace="(traceId,id) => emit('trace',traceId,id)" />

@@ -69,12 +69,13 @@ function focusCancel(event: Event) {
   footer.value?.querySelector('button')?.focus()
 }
 onMounted(inspect)
+const dialogOpen = shallowRef(true)
 </script>
 
 <template>
-  <Dialog :open="true" @update:open="!$event && !submitting && emit('close')">
+  <Dialog :open="dialogOpen" @update:open="value => { if (!submitting) dialogOpen = value }">
     <DialogContent class="bot-dialog bot-cleanup" :show-close-button="false" @interact-outside.prevent
-      @open-auto-focus="focusCancel" @close-auto-focus="emit('returnFocus', $event)"
+      @open-auto-focus="focusCancel" @close-auto-focus="if (!dialogOpen) emit('close'); emit('returnFocus', $event)"
       @escape-key-down="event => { if (submitting) event.preventDefault() }">
       <DialogHeader class="bot-dialog-header">
         <div class="bot-dialog-heading-row">
@@ -129,7 +130,7 @@ onMounted(inspect)
           {{ summary ? '将删除 ' + summary : '未选择对象' }}<span v-if="blocked.length">，{{ blocked.length }} 项暂时无法删除</span>
         </p>
         <DialogFooter class="bot-dialog-footer">
-          <Button type="button" variant="outline" :disabled="submitting" @click="emit('close')">{{ result ? '完成' : '取消' }}</Button>
+          <Button type="button" variant="outline" :disabled="submitting" @click="dialogOpen = false">{{ result ? '完成' : '取消' }}</Button>
           <template v-if="!result">
             <Button type="button" variant="ghost" class="cleanup-refresh" :disabled="checking || submitting" @click="inspect">
               <RotateCw />{{ checking ? '检查中' : '重新检查' }}

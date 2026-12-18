@@ -20,7 +20,7 @@ const mode = computed(() => {
   if (props.progress?.sourceKind === 'team') return '团队轮次'
   if (props.progress?.remoteIssue) return '工单轮次'
   if (props.progress?.sourceKind === 'archive') return '历史归档'
-  if (props.progress?.goalVersion) return '本机轮次'
+  if (props.progress?.goalVersion) return '本机轮次 · ' + props.label
   return props.label === '探索中' ? '个人探索 · 未开轮' : props.label
 })
 const adopted = computed(() => props.team?.version ?? props.progress?.goalVersion ?? props.version)

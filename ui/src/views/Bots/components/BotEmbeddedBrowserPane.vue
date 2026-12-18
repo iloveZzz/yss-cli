@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import {
   ArrowLeft,
   ArrowRight,
@@ -20,6 +20,7 @@ import { isBlockedSite } from '@yss/protocol/contracts/browser-sites'
 import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -105,6 +106,8 @@ const occlusionSnapshot = shallowRef<string | null>(null)
 const occlusionMasked = shallowRef(false)
 const inputBlockedToast = shallowRef('')
 const confirmClearModal = shallowRef(false)
+const profileMenuButton = useTemplateRef<InstanceType<typeof Button>>('profileMenuButton')
+const clearCancelButton = useTemplateRef<InstanceType<typeof Button>>('clearCancelButton')
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 let resizeObserver: ResizeObserver | null = null
@@ -221,7 +224,8 @@ const degradedScreenshotUrl = computed(() => {
 function syncBoundsToDesktop() {
   if (!bridge || !hostSlotRef.value) return
   const rect = hostSlotRef.value.getBoundingClientRect()
-  const visible = rect.width > 10 && rect.height > 10 && Boolean(state.value?.activeTabId)
+  const drawer = hostSlotRef.value.closest<HTMLElement>('#bot-visual-drawer')
+  const visible = drawer?.dataset.state !== 'closed' && rect.width > 10 && rect.height > 10 && Boolean(state.value?.activeTabId)
   void bridge.setViewport({
     conversationId: props.conversationId,
     visible,
@@ -230,7 +234,9 @@ function syncBoundsToDesktop() {
   })
   // ResizeObserver misses position-only motion. Keep Electron's native view
   // aligned until the pane has settled, including interrupted slides.
-  if (visible && !slideFrame && hostSlotRef.value.closest('[data-sliding]')) {
+  const sliding = drawer?.getAnimations().some(animation => animation.playState === 'running')
+    || hostSlotRef.value.closest('[data-sliding]')
+  if (visible && !slideFrame && sliding) {
     slideFrame = requestAnimationFrame(() => {
       slideFrame = 0
       syncBoundsToDesktop()
@@ -248,11 +254,12 @@ function detectGeometricOcclusion(): boolean {
   if (!slot) return false
   const hostRect = slot.getBoundingClientRect()
   if (hostRect.width <= 0 || hostRect.height <= 0) return false
+  const ownOverlay = slot.closest('#bot-visual-drawer')?.previousElementSibling
+  const overlays = document.querySelectorAll('[data-slot="sheet-overlay"], [data-slot="dialog-overlay"]')
+  if ([...overlays].some(overlay => overlay !== ownOverlay)) return true
   // Fullscreen modals / sheets / alertdialogs
   const modals = document.querySelectorAll('[role="dialog"]:not(.bot-visual-mobile-drawer), [role="alertdialog"]')
   for (const el of modals) {
-    // The reminders overlay already covers the page while its sheet is still offscreen.
-    if (el.classList.contains('bot-reminders-sheet')) return true
     const r = el.getBoundingClientRect()
     if (r.width > 0 && r.height > 0 && rectsIntersect(hostRect, r)) return true
   }
@@ -487,7 +494,8 @@ onMounted(() => {
       resizeObserver.observe(hostSlotRef.value)
     }
     mutationObserver = new MutationObserver(records => {
-      if (records.some(record => record.attributeName === 'data-sliding' && record.target.contains(hostSlotRef.value))) {
+      if (records.some(record => (record.attributeName === 'data-sliding' || (record.attributeName === 'data-state'
+        && record.target instanceof HTMLElement && record.target.id === 'bot-visual-drawer')) && record.target.contains(hostSlotRef.value))) {
         syncBoundsToDesktop()
       }
       scheduleOcclusionCheck()
@@ -716,7 +724,7 @@ onBeforeUnmount(() => {
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
-            <Button type="button" size="icon-sm" variant="ghost" class="h-7 w-7" title="更多操作" aria-label="更多操作">
+            <Button ref="profileMenuButton" type="button" size="icon-sm" variant="ghost" class="h-7 w-7" title="更多操作" aria-label="更多操作">
               <MoreHorizontal :size="14" aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
@@ -954,27 +962,24 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- Inline confirmation overlay: Clear persistent profile login state (FR-03.3) -->
-    <div
-      v-if="confirmClearModal"
-      role="dialog"
-      aria-modal="true"
-      aria-label="确认清理持久化档案登录态"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-    >
-      <div class="w-full max-w-md space-y-3 rounded-lg border border-border bg-background p-4 shadow-lg">
-        <h3 class="m-0 text-sm font-semibold">确认清理当前档案登录态</h3>
-        <p class="m-0 text-xs text-muted-foreground">
-          此操作将清空同助手同项目下共享该持久化分区的全部会话登录态（Cookie、LocalStorage 与缓存）并刷新当前页面，是否继续？
-        </p>
-        <div class="flex justify-end gap-2">
-          <Button type="button" size="sm" variant="outline" @click="confirmClearModal = false">取消</Button>
+    <Dialog :open="confirmClearModal" @update:open="!$event && !clearBusy && (confirmClearModal = false)">
+      <DialogContent :show-close-button="false" :layer-z-index="180" class="sm:max-w-md"
+        @open-auto-focus.prevent="clearCancelButton?.$el.focus()"
+        @close-auto-focus.prevent="profileMenuButton?.$el.focus({ preventScroll: true })">
+        <DialogHeader>
+          <DialogTitle>确认清理当前档案登录态</DialogTitle>
+          <DialogDescription>
+            此操作将清空同助手同项目下共享该持久化分区的全部会话登录态（Cookie、LocalStorage 与缓存）并刷新当前页面，是否继续？
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button ref="clearCancelButton" type="button" size="sm" variant="outline" :disabled="clearBusy" @click="confirmClearModal = false">取消</Button>
           <Button type="button" size="sm" variant="destructive" :disabled="clearBusy" @click="handleConfirmClearProfile">
             {{ clearBusy ? '清理中…' : '确认清理' }}
           </Button>
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </section>
 </template>
 

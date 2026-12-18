@@ -257,7 +257,6 @@ function selectTab(value: string | number) {
 .recent-panel .side-tab-btn[data-state='active'] {
   color: var(--yss-color-primary-control-active);
   background: var(--brand-color-bg-container);
-  font-weight: 600;
   box-shadow: 0 1px 2px color-mix(in srgb, #19263e 8%, transparent);
 }
 .recent-panel .side-tab-btn:focus-visible {

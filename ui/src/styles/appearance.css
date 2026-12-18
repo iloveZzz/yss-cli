@@ -98,6 +98,7 @@
   --yss-color-primary-control: var(--ap-link);
   --yss-color-primary-control-hover: var(--workbench-action-hover);
   --yss-color-primary-control-active: var(--workbench-action-hover);
+  --workbench-press-ink: color-mix(in srgb, var(--ap-link) 65%, var(--ap-ink));
   --yss-color-on-primary: var(--ap-on);
   --yss-colors-primary-bg: var(--ap-tint);
   --yss-colors-border: var(--ap-line);
@@ -162,6 +163,7 @@
   box-shadow: none;
 }
 :root[data-theme='vercel'] button[data-slot='button']:is([data-variant='default'], :not([data-variant])) {
+  --press-fill: color-mix(in srgb, var(--ap-ink) 78%, var(--ap-bg));
   background: var(--ap-ink);
   color: var(--ap-bg);
 }

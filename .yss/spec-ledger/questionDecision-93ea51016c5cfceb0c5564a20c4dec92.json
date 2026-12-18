@@ -1,0 +1,27 @@
+{
+  "actor": "本次频道工程初始化需求提出人（当前用户）",
+  "answer": "A（推荐）工作台执行已授权的标准初始化，助手无需 Shell；额外开发、构建仍按成员权限",
+  "createdAt": "2026-12-18T07:50:07.215Z",
+  "excludedScope": "",
+  "id": "93ea51016c5cfceb0c5564a20c4dec92",
+  "impact": "",
+  "kind": "questionDecision",
+  "origin": {
+    "adoptedConclusion": true,
+    "afterBasis": "0054b90b995c5a241bd9de5032aa5ad09eda809240524ef3dbd2931f6890b045",
+    "recordedAt": "2026-12-18T07:50:07.215Z",
+    "requestHash": "7f5490635d393055cf82fb4952f1c1abd9d28979df09413c00198c68c0a4b8ba",
+    "requestId": "channel-init-20261218-q27-q33-b6621b94",
+    "sourceDigest": "b6621b9424d7a790d73e22976b0b15b1d80c8bfe725bea0a84255d174f45e72c"
+  },
+  "parentIds": [],
+  "questionDigest": "a5dd49e138f239d6e829965093ec0d9a01d4c14f589390b255b8dfd2d0fa128d",
+  "questionId": "Q28",
+  "reason": "",
+  "responseKind": "answer",
+  "reviewAt": "",
+  "reviewUtcOffsetMinutes": 0,
+  "reviewWhen": "",
+  "schemaVersion": 1,
+  "specPath": "docs/spec/2026-12-18-bot-channel-intake/2026-12-18-bot-channel-intake-spec.md"
+}

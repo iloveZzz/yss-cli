@@ -6,7 +6,7 @@ import { Archive, ArchiveRestore, ArrowUpRight, CircleAlert, CircleCheck, Clock3
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogSnapshot } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -145,6 +145,7 @@ const recentTab = defineModel<'active' | 'archived'>('recentTab', { required: tr
 const cardBusyId = shallowRef<string | null>(null)
 const cardFeedback = shallowRef<{ text: string; undoId?: string; isError?: boolean } | null>(null)
 const dismissTarget = shallowRef<BotOverviewItem | null>(null)
+const { displayed: dismissTitle, release: releaseTitle } = useDialogSnapshot(() => dismissTarget.value?.title)
 
 const recentActiveCount = computed(() => matched.value.filter(row => row.section === 'recent').length)
 const recentArchivedCount = computed(() => matchedArchivedRecent.value.length)
@@ -348,6 +349,7 @@ async function submitInlineDraftSign(row: BotOverviewItem) {
 
 type MemoryProposal = NonNullable<BotOverviewSnapshot['pendingProposals']>['memories'][number]
 const review = ref<{ proposal: MemoryProposal; config: BotConfiguration; draft: MemoryDraft }>()
+const { displayed: shownReview, release: releaseReview } = useDialogSnapshot(() => review.value)
 const reviewError = shallowRef('')
 
 function toggleMemoryReview(open: boolean) {
@@ -677,12 +679,12 @@ defineExpose({ readScroll, focusPosition })
         </Collapsible>
 
         <Dialog :open="!!review && !readOnly && !dshWorkbenchView" @update:open="toggleMemoryReview">
-          <DialogContent v-if="review" class="max-h-[85vh] overflow-y-auto">
+          <DialogContent v-if="shownReview" @close-auto-focus="releaseReview" class="max-h-[85vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>审核个人记忆 · {{ review.proposal.assistantName }}</DialogTitle>
+              <DialogTitle>审核个人记忆 · {{ shownReview.proposal.assistantName }}</DialogTitle>
               <DialogDescription>请核对来源和适用范围。个人记忆仅供本助手单聊使用。</DialogDescription>
             </DialogHeader>
-            <BotMemoryEditor v-model="review.draft" :options="review.config.options" :projects="projects" :busy="proposalBusy"
+            <BotMemoryEditor v-model="shownReview.draft" :options="shownReview.config.options" :projects="projects" :busy="proposalBusy"
               @cancel="review = undefined" @save="confirmMemory" />
             <p v-if="reviewError" role="alert" class="text-xs text-destructive">{{ reviewError }}</p>
           </DialogContent>
@@ -960,15 +962,15 @@ defineExpose({ readScroll, focusPosition })
     </div>
 
     <Dialog :open="Boolean(dismissTarget)" @update:open="!$event && (dismissTarget = null)">
-      <DialogContent class="sm:max-w-[420px]">
+      <DialogContent class="sm:max-w-[420px]" @close-auto-focus="releaseTitle">
         <DialogHeader>
           <DialogTitle>从总览删除这条记录？</DialogTitle>
           <DialogDescription>
             此操作仅从总览视图永久隐藏该卡片，原话题聊天记录、执行追踪与工程审计数据都会完整保留。
           </DialogDescription>
         </DialogHeader>
-        <p v-if="dismissTarget" class="rounded-md border border-border/70 bg-muted/40 px-3 py-2 text-xs text-foreground break-words">
-          {{ dismissTarget.title }}
+        <p v-if="dismissTitle" class="rounded-md border border-border/70 bg-muted/40 px-3 py-2 text-xs text-foreground break-words">
+          {{ dismissTitle }}
         </p>
         <DialogFooter>
           <Button type="button" variant="outline" size="sm" @click="dismissTarget = null">取消</Button>
@@ -987,7 +989,6 @@ defineExpose({ readScroll, focusPosition })
         </SheetHeader>
         <div class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-2.5 md:p-4">
           <BotIterationWorkspace
-            v-if="iterationDrawerOpen"
             :automation-history="automationHistory"
             :proposal-target="proposalTarget"
             @leave="iterationDrawerOpen = false"

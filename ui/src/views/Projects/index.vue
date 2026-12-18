@@ -138,7 +138,6 @@ async function runMenuAction() {
 async function confirmDelete() {
   const target = deleteTarget.value
   if (!target || saving.value || deleteOutdated.value) return
-  deleteError.value = undefined
   try {
     await submit({ kind: 'deleteProject', projectId: target.project.id }, target.revision, undefined, refreshCatalog)
     deleteOpen.value = false
@@ -498,22 +497,10 @@ const pageActionsInToolbar = useDshPageActions(() => [
   font-variant-numeric: tabular-nums;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .local-project-card {
-    transition: transform var(--workbench-motion-panel) var(--workbench-motion-ease),
-      box-shadow var(--workbench-motion-panel) var(--workbench-motion-ease),
-      border-color var(--workbench-motion-fast);
-  }
-  .project-card-icon img {
-    transition: transform var(--workbench-motion-panel) var(--workbench-motion-ease);
-  }
+  .local-project-card { transition: border-color var(--workbench-press-release) ease-out; }
 }
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .local-project-card:hover {
-    transform: translateY(-2px);
-    border-color: var(--yss-colors-border-control);
-    box-shadow: var(--workbench-glass-card-raised);
-  }
-  .local-project-card:hover .project-card-icon img { transform: translateY(-2px) scale(1.05); }
+@media (hover: hover) {
+  .local-project-card:hover { border-color: var(--yss-colors-border-control); }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   .local-project-card,

@@ -13,7 +13,9 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTr
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
-import PiFeltAvatar from '@/views/PiWorkspace/components/PiFeltAvatar.vue'
+import diamond from '@/assets/project-icons/diamond.png?inline'
+import cloud from '@/assets/project-icons/cloud.png?inline'
+import bean from '@/assets/project-icons/bean.png?inline'
 
 type Page = 'home' | 'agent' | 'jobs' | 'wiki'
 type Phase = 'ready' | 'submitting' | 'receipt' | 'queued' | 'first' | 'writing' | 'tool' | 'finalizing' |
@@ -461,7 +463,7 @@ function reset() {
   <div class="review-shell" :data-static="compactMotion" :data-page="page">
     <div class="workbench-frame">
       <nav class="review-rail" aria-label="主导航">
-        <div class="rail-brand"><PiFeltAvatar :size="26" /></div>
+        <div class="rail-brand"><img class="pi-felt-avatar" :src="bean" width="26" height="26" alt="" draggable="false" /></div>
         <Button v-for="key in pageOrder" :key="key" variant="ghost" class="rail-action"
           :aria-label="pages[key].label" :title="pages[key].label" :aria-current="page === key ? 'page' : undefined"
           @click="changePage(key)">
@@ -473,11 +475,11 @@ function reset() {
         <aside v-if="historyVisible" class="session-rail" aria-label="会话列表">
           <div class="session-heading"><h2>会话</h2><Badge variant="secondary">交付工作台</Badge></div>
           <Button class="session-current" variant="secondary" aria-current="true" @click="toLatest">
-            <PiFeltAvatar host="grok" :size="23" />
+            <img class="pi-felt-avatar" :src="cloud" width="23" height="23" alt="" draggable="false" />
             <span><strong>交付前核对</strong><small>Grok Build · {{ status }}</small></span>
           </Button>
           <Button class="session-current" variant="ghost" @click="readEarlier">
-            <PiFeltAvatar host="pi" :size="23" />
+            <img class="pi-felt-avatar" :src="diamond" width="23" height="23" alt="" draggable="false" />
             <span><strong>上轮核对记录</strong><small>Pi · 已完成</small></span>
           </Button>
         </aside>
@@ -503,7 +505,7 @@ function reset() {
                 <Button variant="outline" @click="historySheet = false; readEarlier()">上轮核对记录</Button>
               </SheetContent>
             </Sheet>
-            <PiFeltAvatar host="grok" :size="31" />
+            <img class="pi-felt-avatar" :src="cloud" width="31" height="31" alt="" draggable="false" />
             <div class="agent-title"><h1>交付前核对</h1><p>Grok Build · 交付工作台</p></div>
             <Button variant="ghost" size="icon" aria-label="会话摘要" title="会话摘要"
               :aria-expanded="showReadSummary" @click="showReadSummary = !showReadSummary">
@@ -539,7 +541,7 @@ function reset() {
               <div class="round-date"><Clock3 :size="14" aria-hidden="true" /> 本轮执行</div>
               <p class="user-message">{{ submitted || '请核对交付清单与本轮完成条件。' }}</p>
               <article class="assistant-reply">
-                <PiFeltAvatar host="grok" :size="27" />
+                <img class="pi-felt-avatar" :src="cloud" width="27" height="27" alt="" draggable="false" />
                 <div>
                   <strong>Grok Build</strong>
                   <p v-if="hasReply">我已读到交付说明，正在对照执行记录、成果来源和仍需核实的事项。</p>

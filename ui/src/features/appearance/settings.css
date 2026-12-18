@@ -227,7 +227,6 @@
 .appearance-panel .seg button[aria-pressed='true'] {
   background: var(--bg);
   color: var(--accent);
-  font-weight: 600;
   box-shadow: 0 1px 4px #18213c19;
 }
 .appearance-panel button.field {
@@ -554,7 +553,6 @@
     0 2px 8px #101c3910;
   padding: 0;
   font-size: 13px;
-  animation: none !important;
 }
 .appearance-panel .searchbox {
   position: sticky;
@@ -597,9 +595,6 @@
   margin-left: auto;
   color: var(--accent);
   stroke-width: 2.5;
-}
-.appearance-panel .options button[aria-selected='true'] {
-  font-weight: 600;
 }
 .appearance-panel .empty {
   padding: 20px;

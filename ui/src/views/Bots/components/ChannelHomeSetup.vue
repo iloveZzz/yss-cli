@@ -8,7 +8,7 @@ import SingleSelect from '@/components/SingleSelect.vue'
 import { Progress as ProgressBar } from '@/components/ui/progress'
 import type { PreparationEntry, ProjectPreparation } from '@yss/protocol/contracts/bot-project-preparation'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogSnapshot } from '@/components/ui/dialog'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { ApiError, apiRequest, dshWorkbenchView, errorFeedback } from '@/services/workbench'
@@ -57,6 +57,7 @@ const parent=computed({
 })
 const parents=ref<string[]>([])
 const pickFor=ref<Role|'parent'>()
+const { displayed: locationTarget, release: releaseLocation } = useDialogSnapshot(() => pickFor.value)
 const manual=reactive<Partial<Record<Role,string>>>({})
 const individualParents=reactive<Partial<Record<Role,string>>>({})
 const recentParents=computed(()=>[...new Set([projectRoot.value,...parents.value].filter(Boolean))])
@@ -162,9 +163,21 @@ function root(role:Role) {
   return manual[role] ?? derived(individualParents[role] ?? parent.value,role)
 }
 let generation=0
-function hide() { ++generation;locationOpen.value=false;pickFor.value=undefined;open.value=false;plan.value=undefined;error.value='';pending.value=undefined }
+function hide() {
+  ++generation
+  pickFor.value = undefined
+  open.value = false
+}
+function clearPanel() {
+  if (open.value) return
+  locationOpen.value = false
+  plan.value = undefined
+  error.value = ''
+  pending.value = undefined
+}
 watch(()=>[props.channelId,props.conversationId],()=>{
   hide()
+  clearPanel()
   resetForm()
 })
 onBeforeUnmount(hide)
@@ -259,6 +272,7 @@ function edit() {
 }
 function show() {
   if (open.value) return
+  clearPanel()
   open.value = true
   void run('latest')
 }
@@ -267,7 +281,7 @@ defineExpose({ show })
 
 <template>
   <Dialog :open="open" @update:open="v=>{if(!v) hide()}">
-    <DialogContent class="prepare-dialog is-channel" :layer-z-index="180">
+    <DialogContent @close-auto-focus="clearPanel" class="prepare-dialog is-channel" :layer-z-index="180">
       <DialogHeader class="prepare-header">
         <DialogTitle class="prepare-title"><Folders :size="20" />产品 Home 与三仓接入</DialogTitle>
         <DialogDescription class="prepare-subtitle">由 Spec 兼任 Home，按已保存的频道成员分工。只操作本机目录，不创建远程仓库或推送。</DialogDescription>
@@ -405,23 +419,23 @@ defineExpose({ show })
     </DialogContent>
   </Dialog>
   <Dialog :open="!!pickFor" @update:open="v=>{if(!v) pickFor=undefined}">
-    <DialogContent v-if="pickFor" class="sm:max-w-lg" :layer-z-index="182">
+    <DialogContent v-if="locationTarget" @close-auto-focus="releaseLocation" class="sm:max-w-lg" :layer-z-index="182">
       <DialogHeader>
-        <DialogTitle>{{ pickFor==='parent'?'选择新仓存放位置':'选择'+labels[pickFor]+'目录' }}</DialogTitle>
+        <DialogTitle>{{ locationTarget==='parent'?'选择新仓存放位置':'选择'+labels[locationTarget]+'目录' }}</DialogTitle>
         <DialogDescription>可从以下位置选择，其他位置可在表单中直接输入绝对路径。</DialogDescription>
       </DialogHeader>
       <div class="grid max-h-[50dvh] gap-2 overflow-auto">
-        <template v-if="pickFor!=='parent' && options.targets[pickFor].kind==='reuse'">
+        <template v-if="locationTarget!=='parent' && options.targets[locationTarget].kind==='reuse'">
           <p v-if="!projects?.length" class="text-sm">暂无已登记工程，请填写要复用的 Git 仓路径。</p>
           <button v-for="p in projects" :key="p.id" type="button" class="location" @click="chooseLocation(p.rootPath)">
             <FolderOpen class="size-4 shrink-0" /><span>{{p.name}}<small class="block">{{p.rootPath}}</small></span>
           </button>
         </template>
         <template v-else>
-          <p v-if="pickFor!=='parent'" class="text-xs text-muted-foreground">选择存放位置，新仓名称随产品名更新。</p>
+          <p v-if="locationTarget!=='parent'" class="text-xs text-muted-foreground">选择存放位置，新仓名称随产品名更新。</p>
           <p v-if="!recentParents.length" class="text-sm">暂无可选位置，请手动输入存放位置。</p>
           <button v-for="dir in recentParents" :key="dir" type="button" class="location" @click="chooseLocation(dir)">
-            <FolderOpen class="size-4 shrink-0" />{{pickFor==='parent'?dir:derived(dir,pickFor)||dir}}
+            <FolderOpen class="size-4 shrink-0" />{{locationTarget==='parent'?dir:derived(dir,locationTarget)||dir}}
           </button>
         </template>
       </div>

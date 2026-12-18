@@ -20,6 +20,7 @@ import {
   type StoredFrozenRef,
   type StoredFrozenSnapshot,
 } from '../bot-delivery-types.js'
+import { requireLive, requireScope } from './delivery-access.js'
 import {
   decideDeliveryAcceptance,
   listAcceptanceRequests,
@@ -49,6 +50,7 @@ import {
 } from './delivery-helpers.js'
 import {
   cancelDeliveryTask,
+  changeTrash,
   createDeliveryTask,
   createHandoffDeliveryTask,
   getDeliveryTaskRecord,
@@ -259,8 +261,8 @@ export class BotDeliveryService {
     return listActiveTeamCandidatesForSpec(this.ctx, specId)
   }
 
-  list(specId?: string) {
-    return listDeliveries(this.ctx, specId)
+  list(specId?: string, bin?: 'active'|'trash'|'all') {
+    return listDeliveries(this.ctx, specId, bin)
   }
 
   source(specId: string) {
@@ -317,13 +319,16 @@ export class BotDeliveryService {
     if (task.version !== cmd.version || this.accepting.has(task.id)) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '交付任务正在核对或已更新，请刷新当前状态后重试。', 409)
     }
+    if (cmd.action === 'trash' || cmd.action === 'restore') return changeTrash(this.ctx, task, cmd)
+    requireLive(task)
+    requireScope(this.ctx, task)
     if (cmd.action !== 'cancel' && (task.status === 'admissionPending' || task.status === 'canceling')) {
       throw new WorkbenchError('CONFLICT', '原派发或取消仍待核对，请先处理原请求。', 409)
     }
 
     switch (cmd.action) {
       case 'revise':
-        return reviseDeliveryTask(this.ctx, task, cmd.draft)
+        return reviseDeliveryTask(this.ctx, task, cmd.draft, cmd.specVersion)
       case 'workspace':
         return prepareDeliveryWorkspace(this.ctx, task)
       case 'prepare':

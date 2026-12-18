@@ -283,7 +283,10 @@ export class CatalogLifecycleService {
         }
         const prior = (channel?.settings ?? {}) as ModelRow
         // A legacy client editing the channel must not silently disable professional routing.
-        settings.routing = routingForMembers(settings.routing ?? prior.routing as typeof settings.routing, settings.memberIds)
+        const previousRules = prior.routing as typeof settings.routing
+        const legacy = !!channel && (!previousRules?.enabled || !!previousRules.legacy)
+        const routing = settings.routing ?? previousRules ?? { enabled: !channel, examples: {} }
+        settings.routing = routingForMembers({ ...routing, enabled: !legacy || routing.enabled, legacy }, settings.memberIds)
         const previousHost = String(prior.coordinatorId ?? prior.defaultAssistantId ?? settings.defaultAssistantId)
         settings.coordinatorId ??= previousHost
         if (settings.addCoordinator) {

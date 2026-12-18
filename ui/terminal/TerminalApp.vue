@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Maximize2, Minimize2, Minus } from '@lucide/vue'
+import { useTouchPress } from '../src/hooks/useTouchPress'
 import { useTerminalPanel } from './useTerminalPanel'
 import { useTerminalSessions } from './useTerminalSessions'
 
+useTouchPress()
 const {
   layout: panelLayout, visible: panelVisible, canResize, actionPending: panelActionPending, error: panelError,
   dragging, maximizeLabel, changeLayout, startDrag, moveDrag, finishDrag, resizeWithKey,

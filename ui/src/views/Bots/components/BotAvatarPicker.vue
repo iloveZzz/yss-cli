@@ -202,9 +202,6 @@ async function apply() {
   .bot-avatar-picker-body { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .bot-avatar-preview { padding: 8px; gap: 6px; }
 }
-@media (prefers-reduced-motion: reduce) {
-  :global(.bot-avatar-dialog[data-slot='dialog-content']) { animation: none; }
-}
 .bot-avatar-dialog .bot-avatar-preview { background: linear-gradient(150deg, #fff2dd, #edf4ff 50%, #ebe8fc); }
 .bot-avatar-dialog .bot-avatar-option[data-state="checked"] { border-color: #3861c5; background: #eaf1ff; }
 .duplicate-hint { font-size: 12px; color: #874113; text-align: center; }

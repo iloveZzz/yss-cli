@@ -6,6 +6,7 @@ import { previewRecipients, type AudienceChoice, type AudiencePreview, type Chan
 
 const props = defineProps<{
   item?: ChannelMatter
+  plan?: boolean
   submit?: (command: MatterCommand) => Promise<ChannelMatter>
   preview?: AudiencePreview
   busy: boolean
@@ -17,10 +18,11 @@ const loading = ref(false)
 const error = ref('')
 const selected = ref<string[]>([])
 const version = ref(0)
+const visibleMembers = computed(() => props.plan ? panel.value?.members.filter(m => panel.value?.required.includes(m.id)) : panel.value?.members)
 const invalid = computed(() => !panel.value || panel.value.required.some(id => !selected.value.includes(id)))
 function display(data?: AudiencePreview) {
   panel.value = data
-  selected.value = data?.members.filter(m => !m.issue && (m.approved || data.required.includes(m.id))).map(m => m.id) ?? []
+  selected.value = data?.members.filter(m => !m.issue && (!props.plan && m.approved || data.required.includes(m.id))).map(m => m.id) ?? []
 }
 watch(() => props.preview, display, { immediate: true })
 async function adjust() {
@@ -57,7 +59,8 @@ async function confirm() {
       </Button>
     </div>
     <template v-if="panel">
-      <p class="text-muted-foreground">共享本次请求、各自分工和获准的相关材料。候补仅在接到分工时接收。工程写入需另行授权。</p>
+      <p v-if="plan" class="text-muted-foreground">仅向下列成员共享本次请求、分工和获准的材料。</p>
+      <p v-else class="text-muted-foreground">共享本次请求、各自分工和获准的相关材料。候补仅在接到分工时接收。工程写入需另行授权。</p>
       <label v-if="choices.length > 1" class="flex flex-wrap items-center gap-2">本事项工程
         <select class="max-w-full rounded border bg-background p-1" :value="choices.indexOf(panel)" :disabled="busy || loading"
           @change="display(choices[Number(($event.target as HTMLSelectElement).value)])">
@@ -66,8 +69,8 @@ async function confirm() {
       </label>
       <p v-else-if="panel.home" class="font-medium">本次确认 Home 工程 · {{ panel.homeLabel }}</p>
       <div class="grid max-h-44 gap-1 overflow-auto">
-        <label v-for="m in panel.members" :key="m.id" class="flex flex-wrap items-center gap-x-2 py-0.5">
-          <input v-model="selected" type="checkbox" :value="m.id" :disabled="busy || loading || !!m.issue || panel.required.includes(m.id)" />
+        <label v-for="m in visibleMembers" :key="m.id" class="flex flex-wrap items-center gap-x-2 py-0.5">
+          <input v-if="!plan" v-model="selected" type="checkbox" :value="m.id" :disabled="busy || loading || !!m.issue || panel.required.includes(m.id)" />
           <strong>{{ m.id === panel.hostId ? '主持' : panel.required.includes(m.id) ? '参与' : '候补' }} · {{ m.name }}</strong>
           <span v-if="m.assignment" class="text-foreground">{{ m.assignment }}</span>
           <span class="text-muted-foreground break-all">{{ m.service }} · {{ m.project || '仅材料' }} · {{ m.permission }}</span>
@@ -78,7 +81,7 @@ async function confirm() {
       <p v-if="invalid" role="alert">必需成员不可用，请核对成员和运行时配置。</p>
       <div class="flex justify-end gap-2">
         <Button type="button" size="sm" variant="ghost" :disabled="busy || loading" @click="item ? display() : emit('cancel')">取消</Button>
-        <Button type="button" size="sm" :disabled="invalid || busy || loading" @click="confirm">{{ item ? '确认接收范围' : '确认并发送' }}</Button>
+        <Button type="button" size="sm" :disabled="invalid || busy || loading" @click="confirm">{{ item ? '确认接收范围' : plan ? '确认分工并发送' : '确认并发送' }}</Button>
       </div>
     </template>
     <template v-else-if="item">

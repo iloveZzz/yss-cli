@@ -1,3 +1,5 @@
+import { extractBotLocalAuthorityRecords, type BotLocalDeliveryInput } from './delivery-evidence.js'
+import { deliveryVersions, type DeliveryDelta } from './delivery-versions.js'
 import { clauseSnapshot, orderClauses } from './clause-order.js'
 import { acceptedClauses, projectAdoptedScope } from './spec-scope.js'
 import { z } from 'zod'
@@ -43,6 +45,10 @@ import { getRoot, type Workbench } from '../infrastructure/workbench.js'
 import type { SpecReadModel } from './spec-reads.js'
 
 export interface SpecClausesResponse {
+  diskDelta?: DeliveryDelta
+  teamVersionChanged?: boolean
+  taskDeltas?: { id: string, goal: string, revision: number, status: string, delta: DeliveryDelta }[]
+  confirmedDigest?: string
   sourceDigest?: string
   specId: string | null
   teamSpecId: string | null
@@ -281,34 +287,11 @@ interface RepoIdentity {
   prefix: string
 }
 
-export interface BotLocalDeliveryEvidenceInput {
-  itemId: string
-  frozenId: string
-  outcome: 'passed' | 'failed' | 'notRun' | 'unverified'
-  method: string
-  observation: string
-}
-
-export interface BotLocalDeliveryReceiptInput {
-  frozenId: string
-  items: string[]
-  passed: boolean
-  operator: string
-  reason: string
-}
-
-export interface BotLocalDeliveryInput {
-  id: string
-  status: string
-  sourceVersion: string
-  scopedItemIds: string[]
-  latestFreezeId: string | null
-  evidences: BotLocalDeliveryEvidenceInput[]
-  receipts: BotLocalDeliveryReceiptInput[]
-}
+export type { BotLocalDeliveryInput, BotLocalDeliveryEvidenceInput, BotLocalDeliveryReceiptInput } from './delivery-evidence.js'
 
 export interface SpecClausesPorts {
   resolveRepoIdentity?: (root: string, signal?: AbortSignal) => Promise<RepoIdentity | null>
+  teamDeliveryVersions?: (specId: string) => { teamSpecId?: string; roundId?: string; goal?: string; source?: string; drifted: boolean }[]
   listLocalDeliveriesForSpec?: (specId: string) => BotLocalDeliveryInput[]
 }
 
@@ -630,129 +613,6 @@ export class SpecClausesService {
   }
 
   /**
-   * Merge non-cancelled `localOnly` Bot Delivery evidence per FR-02 #2.3:
-   * 1. Ignore cancelled/abandoned deliveries;
-   * 2. Prefer deliveries matching current spec digest/version;
-   * 3. Across sibling multi-repo tasks covering the same AC, apply strictest risk merge:
-   *    failedOrReturned > missingEvidence > awaitingOrReview > passed.
-   */
-  private extractBotLocalAuthorityRecords(
-    specId: string,
-    currentSpecDigest: string | null,
-    currentConfirmedDigest: string | null,
-    currentNormalizedDigest: string | null,
-    diskNormalizedDigest: string | null,
-  ): {
-    authorityAcs: Map<string, AuthorityAcRecord>
-    adoptedSpecDigest: string | null
-    specDigestDrifted: boolean
-  } | null {
-    const localTasks = (this.ports.listLocalDeliveriesForSpec?.(specId) ?? [])
-      .filter(task => task.status !== 'canceled' && task.status !== 'cancelled')
-    if (localTasks.length === 0) return null
-
-    const matchesCurrent = (task: BotLocalDeliveryInput): boolean => {
-      const ver = task.sourceVersion
-      if (!ver) return false
-      if (currentSpecDigest && (ver === currentSpecDigest || ver.includes(currentSpecDigest))) return true
-      if (diskNormalizedDigest && (ver === diskNormalizedDigest || ver.includes(diskNormalizedDigest))) return true
-      if (currentConfirmedDigest && (ver === currentConfirmedDigest || ver.includes(currentConfirmedDigest))) return true
-      if (currentNormalizedDigest && (ver === currentNormalizedDigest || ver.includes(currentNormalizedDigest))) return true
-      return false
-    }
-
-    const currentTasks = localTasks.filter(matchesCurrent)
-    const selectedTasks = currentTasks.length > 0 ? currentTasks : localTasks
-    const drifted = currentTasks.length === 0 && Boolean(currentSpecDigest)
-
-    const rankOf = (bucket: AcStatusBucket): number => {
-      switch (bucket) {
-        case 'failedOrReturned': return 4
-        case 'missingEvidence': return 3
-        case 'awaitingOrReview': return 2
-        case 'passed': return 1
-        default: return 0
-      }
-    }
-
-    const byAc = new Map<string, AuthorityAcRecord>()
-
-    for (const task of selectedTasks) {
-      const latestFreezeId = task.latestFreezeId
-      const latestReceipt = latestFreezeId
-        ? task.receipts.findLast(r => r.frozenId === latestFreezeId)
-        : task.receipts[task.receipts.length - 1]
-
-      for (const itemId of task.scopedItemIds) {
-        const relevantEvs = task.evidences.filter(ev =>
-          ev.itemId === itemId && (!latestFreezeId || ev.frozenId === latestFreezeId))
-        const lastEv = relevantEvs[relevantEvs.length - 1]
-        const receiptCovers = Boolean(latestReceipt && (!latestReceipt.items.length || latestReceipt.items.includes(itemId)))
-
-        let bucket: AcStatusBucket
-        let rawState: string
-        if (lastEv?.outcome === 'failed' || (receiptCovers && latestReceipt?.passed === false)) {
-          bucket = 'failedOrReturned'
-          rawState = latestReceipt?.passed === false ? 'returned' : 'failed'
-        } else if (!lastEv || lastEv.outcome === 'notRun') {
-          bucket = 'missingEvidence'
-          rawState = lastEv?.outcome ?? 'notRun'
-        } else if (lastEv.outcome === 'unverified') {
-          bucket = 'awaitingOrReview'
-          rawState = 'unverified'
-        } else if (lastEv.outcome === 'passed') {
-          if (receiptCovers && latestReceipt?.passed === true) {
-            bucket = 'passed'
-            rawState = drifted ? 'passedOldVersion' : 'passed'
-          } else {
-            bucket = 'awaitingOrReview'
-            rawState = 'passedPendingReceipt'
-          }
-        } else {
-          bucket = 'missingEvidence'
-          rawState = 'notRun'
-        }
-
-        const candidate: AuthorityAcRecord = {
-          id: itemId,
-          rawState,
-          bucket,
-          required: true,
-          excluded: false,
-          evidenceCount: relevantEvs.length,
-          evidenceSummary: lastEv
-            ? `${lastEv.outcome} · ${lastEv.method}${lastEv.observation ? `：${lastEv.observation.slice(0, 120)}` : ''}`
-            : '已纳入 Bot 交付任务范围，尚未记录实测证据',
-          decisionSummary: receiptCovers && latestReceipt
-            ? `${latestReceipt.passed ? '已人工确认通过' : '已人工退回'}（${latestReceipt.operator}）${latestReceipt.reason ? `：${latestReceipt.reason}` : ''}`
-            : undefined,
-          targetLink: {
-            kind: 'bot',
-            deliveryId: task.id,
-            frozenId: latestFreezeId ?? undefined,
-            itemId,
-          },
-        }
-
-        const prev = byAc.get(itemId)
-        if (!prev || rankOf(candidate.bucket) > rankOf(prev.bucket)) {
-          byAc.set(itemId, candidate)
-        } else if (prev && candidate.evidenceCount > 0) {
-          prev.evidenceCount += candidate.evidenceCount
-        }
-      }
-    }
-
-    if (byAc.size === 0) return null
-    const adoptedSpecDigest = selectedTasks[0]?.sourceVersion || null
-    return {
-      authorityAcs: byAc,
-      adoptedSpecDigest,
-      specDigestDrifted: drifted,
-    }
-  }
-
-  /**
    * Attempt to restore historical Spec Markdown text matching `adoptedSpecDigest`
    * across all read-only local/Git sources:
    * 1. `issueLifecycleAdopted` blob capture;
@@ -999,6 +859,14 @@ export class SpecClausesService {
       }
     }
 
+    const versions = deliveryVersions(this.workbench, specRow, view.content)
+    const deliveries = this.ports.listLocalDeliveriesForSpec?.(specId) ?? []
+    const taskDeltas = deliveries.flatMap(task => {
+      if (task.trashed || task.status === 'canceled' || !versions.adopted) return []
+      const delta = versions.task(task.sourceVersion)
+      if (delta.kind === 'same') return []
+      return [{ id: task.id, goal: task.goal, revision: task.revision, status: task.status, delta }]
+    })
     const parsed: ParsedSpecClauses = diskText !== null && diskDigest !== null
       ? parseCached(diskDigest, diskText)
       : { frs: [], acs: [], warnings: [], hasStandardIds: false }
@@ -1016,6 +884,7 @@ export class SpecClausesService {
     let teamSpecId: string | null = null
     let teamFreshness: SpecClausesResponse['teamFreshness']
     let teamReadAt: string | undefined
+    let teamVersionChanged = false
     let teamRoundId: string | null = null
     let teamRoundStatus: string | null = null
     let offlineListSummary: SpecClausesResponse['offlineListSummary']
@@ -1055,6 +924,14 @@ export class SpecClausesService {
             adoptedScope = extracted.adoptedScope
             teamRoundId = extracted.roundId
             teamRoundStatus = extracted.roundStatus
+            const target = detailRes.value.round
+            if (target && !originRestricted && detailRes.freshness === 'online') {
+              teamVersionChanged = !!this.ports.teamDeliveryVersions?.(specId).some(binding =>
+                binding.teamSpecId === detailRes.value.spec.id &&
+                (binding.drifted || binding.roundId !== target.id ||
+                  (target.goal?.version && binding.goal !== target.goal.version) ||
+                  (adoptedSpecDigest && binding.source !== adoptedSpecDigest)))
+            }
             const matchesCurrentMaterial = Boolean(adoptedSpecDigest && currentMaterialDigests.has(adoptedSpecDigest))
             const matchesDiskRaw = Boolean(
               (adoptedSpecDigest && ((diskDigest && adoptedSpecDigest === diskDigest) || (diskNormalizedDigest && adoptedSpecDigest === diskNormalizedDigest))) ||
@@ -1108,13 +985,7 @@ export class SpecClausesService {
         materialDigestChanged = Boolean(adoptedSpecDigest && currentMaterialDigests.size > 0 && !matchesCurrentMaterial)
         specDigestDrifted = Boolean(adoptedSpecDigest && !matchesCurrentMaterial && !matchesDiskRaw)
       } else {
-        const bot = this.extractBotLocalAuthorityRecords(
-          specId,
-          diskDigest,
-          view.content.artifactDigest ?? null,
-          view.content.normalizedArtifactDigest ?? null,
-          diskNormalizedDigest,
-        )
+        const bot = extractBotLocalAuthorityRecords(deliveries, versions, diskDigest, diskNormalizedDigest)
         if (bot) {
           authoritySource = 'botLocal'
           authorityAcs = bot.authorityAcs
@@ -1247,7 +1118,11 @@ export class SpecClausesService {
       hasStandardIds: parsed.hasStandardIds,
       hasDrift: projected.hasDrift,
       driftMode: projected.driftMode,
-      ...(projected.materialOnlyDrift ? { materialOnlyDrift: true } : {}),
+      ...(teamVersionChanged && { teamVersionChanged }),
+      ...(versions.adopted && { confirmedDigest: versions.adopted }),
+      ...(!originRestricted && versions.disk && { diskDelta: versions.disk }),
+      ...(!originRestricted && taskDeltas.length > 0 && { taskDeltas }),
+      ...(projected.materialOnlyDrift && authoritySource !== 'botLocal' ? { materialOnlyDrift: true } : {}),
       ...(projected.driftReason ? { driftReason: projected.driftReason } : {}),
       originRestricted,
       summary: {

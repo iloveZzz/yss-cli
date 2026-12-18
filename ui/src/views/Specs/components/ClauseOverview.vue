@@ -27,9 +27,9 @@ defineEmits<{
 const metrics = computed(
   () =>
     [
-      ['all', BookOpen, '规则总数', props.summary.frTotal, '#3662df'],
-      ['uncovered', ShieldAlert, '无 AC 覆盖', props.summary.uncoveredFrCount, '#db5056'],
-      ['pendingOq', MessageCircleQuestion, '受待确认事项影响', props.summary.pendingOqFrCount, '#ca8112'],
+      ['all', BookOpen, '规则总数', props.summary.frTotal, 'var(--workbench-action)'],
+      ['uncovered', ShieldAlert, '无 AC 覆盖', props.summary.uncoveredFrCount, 'var(--workbench-danger)'],
+      ['pendingOq', MessageCircleQuestion, '受待确认事项影响', props.summary.pendingOqFrCount, 'var(--workbench-warning)'],
     ] as const,
 )
 const hover = ref<AcStatusBucket | ''>('')
@@ -39,7 +39,7 @@ const slices = computed(() => {
     const count = props.summary.bucketCounts[key]
     const size = (count * 100) / (props.summary.acTotal || 1)
     const style = {
-      stroke: tones[key][0],
+      '--tone': tones[key][0],
       strokeDasharray: [size - Math.min(size * 0.1, 0.42), 100].join(' '),
       strokeDashoffset: -offset,
     }
@@ -65,7 +65,7 @@ const slices = computed(() => {
           v-for="[key, icon, name, n, color] in metrics"
           :key="key"
           variant="ghost"
-          :style="{ '--tone': n || key === 'all' ? color : '#718096' }"
+          :style="{ '--tone': n || key === 'all' ? color : 'var(--workbench-secondary)' }"
           :aria-pressed="active === key"
           :class="{ on: active === key }"
           @click="$emit('metric', key)"
@@ -88,6 +88,8 @@ const slices = computed(() => {
             <circle
               v-for="s in slices"
               v-show="s.count"
+              class="slice"
+              data-press-target
               :key="s.key"
               cx="60"
               cy="60"
@@ -229,11 +231,21 @@ h2 small {
 }
 .donut circle {
   stroke-width: 14;
-  cursor: pointer;
-  transition: opacity 0.15s;
 }
-.donut circle:hover {
-  stroke-width: 17;
+.donut .slice {
+  stroke: var(--tone);
+  cursor: pointer;
+  transition: opacity 0.15s, stroke var(--workbench-press-release) ease-out;
+}
+.donut .slice:hover {
+  stroke: color-mix(in srgb, var(--tone) 85%, var(--workbench-title));
+}
+.donut .slice:is([data-touch-pressed], :active:not(:where([data-touch-input] *))) {
+  stroke: color-mix(in srgb, var(--tone) 55%, var(--workbench-title));
+  transition-duration: 0s;
+  @media (forced-colors: active) {
+    stroke: Highlight;
+  }
 }
 .dim {
   opacity: 0.26;
@@ -277,11 +289,15 @@ i {
   border-radius: 50%;
   background: var(--tone);
 }
+.legend button,
+.metrics button {
+  --press-fill: color-mix(in srgb, var(--tone) 22%, var(--workbench-surface));
+}
 .on,
-.legend button:hover,
-.metrics button:hover,
+.legend button:is(:hover, :focus-visible),
+.metrics button:is(:hover, :focus-visible),
 .reason {
-  background: color-mix(in srgb, var(--tone) 9%, white) !important;
+  background: color-mix(in srgb, var(--tone) 9%, var(--workbench-surface));
 }
 .on {
   box-shadow: inset 0 0 0 1px var(--tone);

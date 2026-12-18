@@ -25,14 +25,18 @@ button {
   background: var(--panel);
   border-radius: 9px;
   padding: 6px 12px;
-  transition: background-color .15s, transform .15s;
 }
-button:hover { background: color-mix(in srgb, var(--ink) 6%, var(--panel)); }
-button:active { transform: scale(.97); }
+button, summary { transition: background-color 100ms ease-out; }
+button:enabled:hover { background: color-mix(in srgb, var(--ink) 6%, var(--panel)); }
+button:enabled:active, summary:active {
+  background-color: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  transition-duration: 0s;
+}
 button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button:disabled { cursor: default; opacity: .55; }
 .primary { background: #315fce; border-color: transparent; color: white; }
-.primary:hover { background: #244daf; }
+.primary:enabled:hover { background: #244daf; }
+.primary:enabled:active { background: #1c3984; }
 header, .live, .actions, #card, ol, li { display: flex; align-items: center; }
 header {
   justify-content: space-between;
@@ -59,11 +63,15 @@ p { margin-top: 7px; color: var(--muted); overflow-wrap: anywhere; }
   background: var(--tile);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
   border-radius: 14px;
-  transition: transform .18s, box-shadow .18s, border-color .18s;
+  transition: background-color 100ms ease-out, border-color 100ms ease-out;
 }
 #card[draggable=true] { cursor: grab; }
-#card[draggable=true]:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 4px 14px #3059ad17; }
-#card[draggable=true]:active { cursor: grabbing; transform: scale(.99); }
+#card[draggable=true]:hover { border-color: var(--accent); }
+#card[draggable=true]:active {
+  cursor: grabbing;
+  background-color: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  transition-duration: 0s;
+}
 #card * { pointer-events: none; }
 #icon { width: 48px; height: 48px; }
 .identity { flex: 1; min-width: 0; }
@@ -94,6 +102,9 @@ svg { width: 62px; display: block; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 25%, transparent); } 70%, 100% { box-shadow: 0 0 0 5px transparent; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes enter { from { opacity: .35; transform: translateY(6px); } }
+@media (forced-colors: active) {
+  :is(button:enabled, summary, #card[draggable=true]):active { outline: 2px solid Highlight; outline-offset: -3px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }

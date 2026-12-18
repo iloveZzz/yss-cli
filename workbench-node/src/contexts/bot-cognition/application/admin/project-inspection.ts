@@ -6,7 +6,7 @@ import type { ProjectReadiness } from '../../../../protocol/contracts/bot-projec
 import { inspectEmptyBaseline } from '../../../execution-sandbox/index.js'
 import { directoryPin, directoryState, receipts } from './channel-home-files.js'
 
-export type ProjectEngine = Pick<EngineeringService, 'preview' | 'start' | 'catalog' | 'inspect'>
+export type ProjectEngine = Pick<EngineeringService, 'preview' | 'start' | 'catalog' | 'inspect' | 'cancel'>
 const doctor = z.object({ doctor: z.object({ transactions: z.object({ pending: z.array(z.string()) }) }) })
 
 // A clean rollback leaves history in .yss. Only a CLI-verified terminal history

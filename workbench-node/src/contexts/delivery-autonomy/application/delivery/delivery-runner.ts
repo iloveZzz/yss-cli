@@ -1,3 +1,4 @@
+import { requireLive, requireScope } from './delivery-access.js'
 import { inspectionChecks, inspectVersion, readFindings, runInspection } from './delivery-inspection.js'
 import { freezeDeliveryCandidate } from './delivery-freeze-service.js'
 import { checkIsolatedPath, continuationNote } from './delivery-continuity.js'
@@ -53,10 +54,13 @@ export async function sendDeliveryRound(
     ? z.object({ previewDigest: digestSchema.optional(), edit: z.boolean().optional() }).parse(body)
     : undefined
   const task = loadDeliveryTask(ctx, taskId)
+  requireLive(task)
+  requireScope(ctx, task)
   const attempt = task.attempts.find(a => a.requestId === rid)
   if (!attempt || attempt.withdrawn || (attempt.stopRequested && !attempt.jobId)) {
     throw new WorkbenchError('NOT_FOUND', '找不到或已撤回指定的发轮请求。', 404)
   }
+  requireScope(ctx, task, attempt.revision)
   if (attempt.jobId) return { jobId: attempt.jobId }
   if (attempt.projectFactsInvalidated) {
     throw new WorkbenchError(

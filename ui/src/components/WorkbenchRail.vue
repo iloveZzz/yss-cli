@@ -329,7 +329,6 @@ function restoreMenuFocus(event: Event) {
   --rail-stroke: 1.95px;
   color: #17191d;
   background: transparent;
-  font-weight: 650;
   isolation: isolate;
 }
 .workbench-rail .rail-link[aria-current]::before {

@@ -104,7 +104,7 @@ const recipeSchema = z.object({
   ),
 })
 
-function changes(preview: Preview, root: string) {
+export function changes(preview: Preview, root: string) {
   const { report } = preview
   const count = Array.isArray(report.changes) ? report.changes.length : Number(report.files)
   if (!Number.isSafeInteger(count) || count < 0 || report.root !== root) rejectHome('CLI 预览目标或预计写入数量不符。')
@@ -117,7 +117,7 @@ function changes(preview: Preview, root: string) {
   return { count, hashes, paths }
 }
 
-async function generationRequest(
+export async function generationRequest(
   input: PreparationInput,
   target: PreparationTarget,
   root: string,

@@ -7,6 +7,7 @@ import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { useDialogSnapshot } from '@/components/ui/dialog'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import type { MergeRequestDetailSection } from '@/services/workbench-merge-requests'
 import { lastSectionResult, type MergeRequestDetailRead, type MergeRequestSectionRead } from '../hooks/useMergeRequestDetail'
@@ -23,25 +24,26 @@ const emit = defineEmits<{
   retry: [section: MergeRequestDetailSection]
   recheck: []
 }>()
+const { displayed: detail, release } = useDialogSnapshot(() => props.detail)
 const heading = useTemplateRef<InstanceType<typeof SheetTitle>>('heading')
 const body = useTemplateRef<HTMLElement>('body')
 const sectionId = useId()
 const { reveal } = useWorkbenchFeedback()
-const result = computed(() => props.detail?.result)
-const selected = computed(() => result.value ?? props.detail?.selected)
-const pending = computed(() => !!props.detail && !result.value && !props.detail.issue)
-const requestUrl = computed(() => safeHttpUrl(result.value?.url, props.detail?.repository.url))
-const history = computed(() => props.detail?.signals.history)
+const result = computed(() => detail.value?.result)
+const selected = computed(() => result.value ?? detail.value?.selected)
+const pending = computed(() => !!detail.value && !result.value && !detail.value.issue)
+const requestUrl = computed(() => safeHttpUrl(result.value?.url, detail.value?.repository.url))
+const history = computed(() => detail.value?.signals.history)
 const checkSections = [
   { section: 'review', label: '评审与审批', icon: ShieldCheck },
   { section: 'ci', label: '当前 CI', icon: ListChecks }
 ] as const
 const checks = computed(() => checkSections.map(group => {
-  const read = props.detail?.signals[group.section]
+  const read = detail.value?.signals[group.section]
   return { ...group, read, last: lastSectionResult(read) }
 }))
 const historyResult = computed(() => lastSectionResult(history.value))
-const rechecking = computed(() => !!props.detail?.refreshing || Object.values(props.detail?.signals ?? {}).some(read => read?.state === 'loading'))
+const rechecking = computed(() => !!detail.value?.refreshing || Object.values(detail.value?.signals ?? {}).some(read => read?.state === 'loading'))
 const times = computed(() => {
   const request = result.value
   if (!request) return []
@@ -111,12 +113,12 @@ watch(result, (next, previous) => {
 </script>
 
 <template>
-  <Sheet :open="!!detail" @update:open="open => { if (!open) emit('close') }">
+  <Sheet :open="!!props.detail" @update:open="open => { if (!open) emit('close') }">
     <SheetContent
       class="merge-request-sheet [&>button]:top-2 [&>button]:right-2 [&>button]:grid [&>button]:size-11 [&>button]:place-items-center [&>button]:rounded-lg sm:[&>button]:top-4 sm:[&>button]:right-3.5 sm:[&>button]:size-8"
-      :style="{ width: 'min(525px, 100%)', maxWidth: 'none', height: '100dvh', gap: '0', backgroundColor: 'var(--brand-color-bg-elevated)', '--sheet-x': '32px' }"
+      :style="{ width: 'min(525px, 100%)', maxWidth: 'none', height: '100dvh', gap: '0', backgroundColor: 'var(--brand-color-bg-elevated)' }"
       @open-auto-focus="focusHeading"
-      @close-auto-focus="emit('restoreFocus', $event)"
+      @close-auto-focus="release(); emit('restoreFocus', $event)"
     >
       <template v-if="detail">
         <SheetHeader class="detail-header">

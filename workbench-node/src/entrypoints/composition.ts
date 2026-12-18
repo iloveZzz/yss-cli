@@ -75,6 +75,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     teamDevice: () => teamBridgeAndTriageRef!.teamBridge.team,
     clausesDeps: {
       resolveRepoIdentity: (root, signal) => resolveGitRepoIdentity(root, signal),
+      teamDeliveryVersions: specId => deliveryCtxRef!.deliveryRepo.teamDeliveryVersions(specId),
       listLocalDeliveriesForSpec: specId => deliveryCtxRef!.deliveryRepo.listLocalDeliveriesForSpec(specId),
     },
   })
@@ -145,10 +146,13 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   const botCtx = createBotCognitionContext({
     store,
     jobLedger,
-    listDeliveryRows: () => deliveryCtx.deliveryRepo.list('botDelivery'),
+    listDeliveryRows: () => deliveryCtx.deliveryRepo.list('botDelivery').filter(row => !row.trash),
     listCoordinators: () => deliveryCtx.coordinatorMandates.list(),
     teamDetail: (specId, roundId) => teamBridgeAndTriage.teamBridge.team.detail(specId, roundId),
-    findDelivery: id => deliveryCtx.deliveryRepo.find('botDelivery', id),
+    findDelivery: id => {
+      const row = deliveryCtx.deliveryRepo.find('botDelivery', id)
+      return row?.trash ? null : row
+    },
     findMandate: id => deliveryCtx.mandateRepo.find('botDeliveryMandate', id),
     findDeliveryCycle: id => deliveryCtx.deliveryRepo.find('botDeliveryCycle', id),
     workbench: specCtx.workbench,

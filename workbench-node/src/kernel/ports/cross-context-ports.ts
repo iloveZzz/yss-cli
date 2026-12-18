@@ -50,6 +50,7 @@ export interface TeamTargetSnapshot {
     readonly active: boolean
     readonly revision: number
     readonly goal?: {
+      readonly version?: string
       readonly value?: {
         readonly specDigest?: string
         readonly candidate?: string

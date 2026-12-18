@@ -4,6 +4,7 @@ import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
 import { ArrowRight, ArrowUpRight, FileCode2, GitBranch, RotateCcw, Search, X } from '@lucide/vue'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { rowAction } from '@/lib/press'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
@@ -235,8 +236,7 @@ defineExpose({ refresh: () => fetchList(false) })
         v-for="node in items"
         :key="node.task.id"
         class="dlg-ov-item"
-        :data-clickable="!readOnly && node.canViewTrace && !node.maskedUnauthorized || undefined"
-        @click="onRowClick(node)"
+        v-bind="rowAction(() => onRowClick(node), !readOnly && node.canViewTrace && !node.maskedUnauthorized)"
       >
         <div class="dlg-ov-item-head">
           <BotAvatar
@@ -256,7 +256,7 @@ defineExpose({ refresh: () => fetchList(false) })
           </span>
           <span v-if="node.calleeArchived" class="dlg-ov-pill">已归档</span>
 
-          <div class="ms-auto flex items-center gap-2 shrink-0" @click.stop>
+          <div class="ms-auto flex items-center gap-2 shrink-0" data-row-control @click.stop>
             <span class="hidden sm:inline text-[11px] text-muted-foreground tabular-nums">
               {{ formatDelegationDuration(node.task.durationMs, node.task.startedAt) }}
             </span>
@@ -318,7 +318,7 @@ defineExpose({ refresh: () => fetchList(false) })
             {{ plainSummaryExcerpt(node.task.resultSummary, 170) }}
           </p>
         </div>
-        <div v-if="!node.maskedUnauthorized && (node.receipt || node.task.matterId)" class="mt-1 flex flex-wrap items-center gap-2" @click.stop>
+        <div v-if="!node.maskedUnauthorized && (node.receipt || node.task.matterId)" class="mt-1 flex flex-wrap items-center gap-2" data-row-control @click.stop>
           <Button v-if="node.task.matterId && !node.task.sourceTombstone" type="button" variant="link" size="sm" class="h-7 px-0 text-xs"
             @click="emit('openMatter', node.task.rootConversationId, node.task.matterId)">返回原事项</Button>
           <BotDelegationReceipt :key="node.receipt?.batchId" :node="node" :read-only="readOnly" :stalled="stalled" @changed="fetchList(false)" />
@@ -375,7 +375,6 @@ defineExpose({ refresh: () => fetchList(false) })
 .dlg-ov-seg-btn[data-active="true"] {
   background: var(--card);
   color: var(--foreground);
-  font-weight: 600;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 .dlg-ov-seg-count {

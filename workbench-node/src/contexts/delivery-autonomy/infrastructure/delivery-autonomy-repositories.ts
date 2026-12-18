@@ -5,7 +5,7 @@ import type { RegisteredRecordKind } from '../../../kernel/storage/record-owners
 import { identifier, WorkbenchError } from '../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 import { asDeliveryTask, currentScope, DELIVERY_TASK_KIND } from '../application/bot-delivery-types.js'
-import { readEvidenceBasisText, type FrozenBasisRef } from './bot-delivery-evidence.js'
+import { isEvidenceBasisAvailable, readEvidenceBasisText, type FrozenBasisRef } from './bot-delivery-evidence.js'
 
 const looseObjectSchema = z.object({}).passthrough() as z.ZodType<ModelRow>
 const coreExecutionSchema = z.object({ id: z.string().min(1), status: z.string().min(1) }).passthrough() as z.ZodType<ModelRow>
@@ -128,13 +128,24 @@ export class DeliveryRepository {
     for (const raw of this.list(DELIVERY_TASK_KIND)) {
       const task = asDeliveryTask(raw)
       if (!task || task.source.specId !== specId) continue
-      if (task.teamBinding?.mode === 'localOnly' || task.teamBinding?.bindingState === 'ended') continue
+      if (task.trash || task.teamBinding?.mode === 'localOnly' || task.teamBinding?.bindingState === 'ended') continue
       if (task.status === 'canceled' || task.status === 'passed') continue
       const scope = task.scopes.at(-1)
       if (!scope) continue
       out.push({ id: task.id, status: task.status, sourceVersion: task.source.version, goal: scope.draft.goal, items: scope.draft.items })
     }
     return out
+  }
+
+  teamDeliveryVersions(specId: string) {
+    return this.list(DELIVERY_TASK_KIND).flatMap(raw => {
+      const task = asDeliveryTask(raw)
+      if (!task || task.trash || task.status === 'canceled' || task.source.specId !== specId ||
+          task.teamBinding?.mode !== 'teamBound') return []
+      const binding = task.teamBinding
+      return [{ teamSpecId: binding.teamSpecId, roundId: binding.roundId, goal: binding.goalVersion,
+        source: binding.specDigest, drifted: binding.bindingState === 'drifted' }]
+    })
   }
 
   /** Query local (non-teamBound) delivery summaries bound to a given specId (migrated out of composition.ts). */
@@ -151,21 +162,37 @@ export class DeliveryRepository {
       } catch {
         continue
       }
-      const latestFreeze = task.freezes[task.freezes.length - 1]
+      const scope = currentScope(task)
+      if ([scope.implement, scope.review].some(target => target && this.store.find('projects', target.projectId)?.active !== true)) continue
+      const latestFreeze = task.freezes.findLast(f => f.revision === scope.revision)
+      const snapshot = latestFreeze && this.find('botDeliveryFrozen', latestFreeze.id)
+      const frozen = snapshot?.version as ModelRow | undefined
+      const verified = latestFreeze && snapshot?.deliveryId === task.id && frozen?.id === latestFreeze.id &&
+        frozen.revision === scope.revision && frozen.digest === latestFreeze.digest &&
+        (!scope.sourceVersion || scope.sourceVersion === task.source.version)
+      const evidence = task.evidences.filter(e => latestFreeze && e.revision === scope.revision && e.frozenId === latestFreeze.id)
+      const receipts = task.receipts.filter(r => latestFreeze && r.frozen.revision === scope.revision &&
+        r.frozen.id === latestFreeze.id && r.frozen.digest === latestFreeze.digest &&
+        r.source.specId === specId && r.source.version === task.source.version)
+      const accepted = receipts.at(-1)
+      if (task.trash && task.status !== 'passed' && task.status !== 'canceled') continue
       out.push({
         id: task.id,
         status: task.status,
         sourceVersion: String(task.source.version ?? ''),
+        goal: scope.draft.goal, revision: scope.revision, trashed: !!task.trash,
         scopedItemIds,
         latestFreezeId: latestFreeze?.id ?? null,
-        evidences: task.evidences.map(ev => ({
+        evidences: evidence.map(ev => ({
           itemId: ev.input.itemId,
           frozenId: ev.frozenId,
-          outcome: ev.input.outcome,
+          outcome: ev.input.outcome === 'passed' && (!verified || !ev.input.kind || !latestFreeze ||
+            (accepted?.passed && !accepted.evidenceIds?.includes(ev.id)) ||
+            !isEvidenceBasisAvailable(this.store, ev.id, latestFreeze)) ? 'unverified' as const : ev.input.outcome,
           method: ev.input.method,
           observation: ev.input.observation,
         })),
-        receipts: task.receipts.map(r => ({
+        receipts: receipts.map(r => ({
           frozenId: r.frozen.id,
           items: r.items,
           passed: r.passed,

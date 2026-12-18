@@ -1,3 +1,4 @@
+import { intakeList } from './channel-intake.js'
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -43,7 +44,8 @@ function safeText(text: string, limit: number) {
 
 // The key belongs to one persisted draft, even if clients reconnect with a new request id.
 // A pending receipt is deliberately never retried after a crash or ambiguous timeout.
-function snapshot(ctx: RoundRuntimeContext, id: string, draftVersion: number) {
+type SelectionConsent = { intakeId?: string; once?: boolean; receivers?: Record<string, string> }
+function snapshot(ctx: RoundRuntimeContext, id: string, draftVersion: number, intakeId?: string, once?: string) {
   const runtime = ctx.matters
   if (!runtime) return unavailable()
   const live = runtime.context(id)
@@ -58,23 +60,26 @@ function snapshot(ctx: RoundRuntimeContext, id: string, draftVersion: number) {
     },
   }
   const source = ctx.directoryRepo.find('botConversation', id)
-  const draft = asObject(source?.draft)
+  const pending = intakeId && intakeList(ctx.directoryRepo, id, source?.contextStart).find(item => item.id === intakeId)
+  if (intakeId && (!pending || pending.kind !== 'selector')) return unavailable()
+  const draft = asObject(pending ? pending.draft : source?.draft)
   const settings = context.routing
   const host = context.capability(context.hostId)
   const port = host && getDefaultAgentRuntimeRegistry().get(host.host)
   if (!host?.selectorTag || !port?.supportsIsolatedChannelSelection || port.hostId !== host.host ||
-      !settings?.enabled || settings.selectorGrant !== host.selectorTag ||
+      !settings?.enabled || (settings.selectorGrant !== host.selectorTag && once !== host.selectorTag) ||
       !source || draft.version !== draftVersion || draft.newMatter || draft.replyMatterId || draft.needsRecipient ||
       (Array.isArray(draft.recipientIds) && draft.recipientIds.length) || draft.assistantId ||
       ctx.isClosing() || ctx.isStalled?.() || source.archived)
-    return unavailable('请在频道设置核对协调员的隔离判断服务，或直接点名。')
+    return unavailable('判断服务暂不可用，请补充问题发生的环节。')
   const prompt = String(draft.text ?? '')
   const question = safeText(prompt, 1800)
   if (!question || draft.reference || draft.composerReferences && asArray(draft.composerReferences).length)
     return unavailable('材料无法单独用于判断，请直接点名。')
   const { conversation, rounds } = ctx.bots.conversation(id)
-  if (conversation.archived) return unavailable()
-  if (rounds.some(r => asObject(r.bot).draftVersion === draftVersion && !asObject(r.bot).draftMatterId) ||
+  if (conversation.archived || asObject(conversation.contextSession).invalidatedNeedsFresh) return unavailable()
+  if (rounds.some(r => draft.intakeId ? asObject(r.bot).intakeId === draft.intakeId
+      : asObject(r.bot).draftVersion === draftVersion && !asObject(r.bot).draftMatterId) ||
       (refersToMatter(prompt, true) && runtime.service.hasOpen(id)))
     return unavailable('已有受理记录或待继续的事项，请先核对原记录。')
   const follow = replyTarget(rounds, source.contextStart, asObject(draft.reference), context.capability)
@@ -95,7 +100,7 @@ function snapshot(ctx: RoundRuntimeContext, id: string, draftVersion: number) {
   })
   const hasImages = !!asArray(draft.images).length
   const key = sha256(JSON.stringify([id, draft.routingStart ?? draftVersion, source.contextStart]))
-  const basis = sha256(JSON.stringify([key, draft, source.version, host.selectorTag, context.hostId, context.defaultAssistantId,
+  const basis = sha256(JSON.stringify([key, draft.intakeId ? { ...draft, version: 0 } : draft, source.version, host.selectorTag, context.hostId, context.defaultAssistantId,
     settings, candidates, ids.map(member => {
       const config = context.capability(member)
       return [member, config?.deliveryTag, config?.blocked, config?.busy, config?.skills, hasImages && config?.vision]
@@ -105,23 +110,25 @@ function snapshot(ctx: RoundRuntimeContext, id: string, draftVersion: number) {
 }
 
 export function verifySuggestion(ctx: RoundRuntimeContext, id: string, version: number, decision: string, member: string) {
-  const current = snapshot(ctx, id, version)
-  const stored = ctx.directoryRepo.find('botRoutingDecision', current.key)
+  const stored = ctx.directoryRepo.find('botRoutingDecision', decision)
+  const current = snapshot(ctx, id, version, undefined, typeof stored?.once === 'string' ? stored.once : undefined)
   if (decision !== current.key || stored?.basis !== current.basis || stored.member !== member || stored.kind !== 'direct')
     unavailable('判断时的服务、人员或材料已变化，请重新核对。')
 }
 
-export async function selectChannelMember(ctx: RoundRuntimeContext, id: string, version: number, expectedService: string, signal?: AbortSignal): Promise<ModelRow> {
+export async function selectChannelMember(ctx: RoundRuntimeContext, id: string, version: number, expectedService: string, signal?: AbortSignal, consent: SelectionConsent = {}): Promise<ModelRow> {
   await ctx.matters?.capabilities.prepare()
   if (signal?.aborted) return unavailable()
-  const { key, basis, model, question, candidates, selectorTag, runtimeHost } = snapshot(ctx, id, version)
+  const once = consent.once ? expectedService : undefined
+  const reload = () => snapshot(ctx, id, version, consent.intakeId, once)
+  const { key, basis, model, question, candidates, selectorTag, runtimeHost } = reload()
   if (selectorTag !== expectedService) return unavailable()
   const existing = ctx.directoryRepo.find('botRoutingDecision', key)
   if (existing) {
     if (existing.basis === basis && existing.kind !== 'pending') return { ...existing, automatic: false }
     return unavailable('本次提问已请求过判断。请明确专业或手动点名，另问时先清空草稿。')
   }
-  const record = { id: key, basis, conversationId: id }
+  const record = { id: key, basis, conversationId: id, once }
   ctx.directoryRepo.save('botRoutingDecision', key, { ...record, kind: 'pending' })
   const runId = newId()
   const privateCwd = join(ctx.store.directory, 'channel-selection', runId)
@@ -145,7 +152,7 @@ export async function selectChannelMember(ctx: RoundRuntimeContext, id: string, 
     if (abort.signal.aborted || !registry.isIsolatedReady(runtimeHost, probe, { sandboxMode: 'off' }) ||
         !probe.status.available || !probe.runtimeIdentity || probe.status.credentialsReady === false ||
         probe.status.model?.provider !== model.provider ||
-        probe.status.model.id !== model.id || snapshot(ctx, id, version).basis !== basis) return unavailable()
+        probe.status.model.id !== model.id || reload().basis !== basis) return unavailable()
     const response = await Promise.race([canceled, registry.runTurn(runtimeHost, {
       dataDir: ctx.store.directory, runId, privateCwd, model, signal: abort.signal,
       extensionPolicy: 'none', hasProjectCheckout: false, readOnly: true, sandboxMode: 'off', thinkingLevel: 'off',
@@ -158,7 +165,7 @@ export async function selectChannelMember(ctx: RoundRuntimeContext, id: string, 
       onConfiguration(config) {
         if (abort.signal.aborted || config.host !== runtimeHost || config.model !== model.id || config.provider !== model.provider ||
             config.runtimeIdentity !== probe.runtimeIdentity || config.extensionPolicy !== 'none' ||
-            !config.readOnly || snapshot(ctx, id, version).basis !== basis) {
+            !config.readOnly || reload().basis !== basis) {
           cancel()
           return unavailable()
         }
@@ -173,7 +180,7 @@ export async function selectChannelMember(ctx: RoundRuntimeContext, id: string, 
         !['end_turn', 'stop'].includes(response.stopReason) || response.model.provider !== model.provider ||
         response.model.id !== model.id) return unavailable()
     const choice = parseSuggestion(response.text)
-    const current = snapshot(ctx, id, version)
+    const current = reload()
     if (current.basis !== basis) return unavailable()
     const { context, ids, hasImages } = current
     if (choice.kind === 'direct' || choice.kind === 'answer') {
@@ -186,9 +193,10 @@ export async function selectChannelMember(ctx: RoundRuntimeContext, id: string, 
       const sameRole = ids.filter(other => context.roles?.[other] === capability.role && !context.capability(other)?.blocked)
       const idle = sameRole.filter(other => !context.capability(other)?.busy)
       const eligible = idle.length ? idle : sameRole
-      if (choice.kind === 'direct' && (eligible.length !== 1 || eligible[0] !== member)) return unavailable()
+      const preferred = context.routing?.preferred?.[capability.role]
+      if (choice.kind === 'direct' && (!eligible.includes(member) || eligible.length > 1 && preferred !== member)) return unavailable()
       const automatic = choice.kind === 'direct' && !requestsAction(question) && !hasImages && !!capability.deliveryTag &&
-        context.routing?.textGrants?.[member] === capability.deliveryTag
+        (context.routing?.textGrants?.[member] === capability.deliveryTag || consent.receivers?.[member] === capability.deliveryTag)
       result = { ...record, kind: 'direct', member, automatic, scope: capability.deliveryTag }
     } else result = { ...record, kind: choice.kind }
   } catch {

@@ -1,7 +1,7 @@
-import { channelWork } from '../../../../protocol/contracts/bot-channel-capabilities.js'
+import { capableMembers, channelWork } from '../../../../protocol/contracts/bot-channel-capabilities.js'
 import { planAfterHome } from './matter-plan.js'
 import { materialVersion } from './matter-materials.js'
-import { currentTask, requiredProofProjects, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
+import { currentTask, handoffIssue, requiredProofProjects, returnedInspections, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { isDeepStrictEqual } from 'node:util'
 import type { MatterCommand, MatterDelivery, MatterScope } from '../../../../protocol/contracts/bot-matter.js'
 import { assertNoStructuredSecrets, normalizeForSuppression } from '../../domain/bot-memory-security.js'
@@ -221,6 +221,41 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       note('从 ' + selected.name + ' 引用 ' + selected.members.map(p => p.name).join('、') + '。仍需核对接收范围和写入许可。')
       break
     }
+    case 'reassignStep': {
+      checkStart(matter, false)
+      const { from, to, key, remaining, digest } = command
+      const step = matter.plan?.steps.find(s => s.key === key)
+      if (context.actorId || !matter.plan || !step || step.assistantId !== from || !context.capability ||
+          !matter.audience?.members.some(row => row.id === to && row.digest === digest))
+        conflict('分工或接收范围已变化，请重新核对。')
+      const issue = handoffIssue(matter, step)
+      if (issue) conflict(issue)
+      if (to === matter.hostId || !context.memberIds.includes(to) || matter.unavailableMemberIds.includes(to) ||
+          context.roles?.[to] !== step.role || context.coordinationOnlyIds?.includes(to) ||
+          matter.plan.steps.some(s => s.assistantId === to || s.replaced.includes(to)) ||
+          (matter.projectId && context.projectsByMember?.[to] !== step.projectId) ||
+          matter.scopes.some(s => s.assistantId === to && ['pending','approved'].includes(s.status)) ||
+          !context.capability(to) || !capableMembers([to], step.role, matter.goal, context.capability, true).ready.length)
+        conflict('请选择同工程、同职责且可独立接手的已授权成员。')
+      assertNoStructuredSecrets('matter-handoff', remaining)
+      const task = currentTask(matter, step)
+      if (task) matter.acknowledgedFailures.push('task:' + task.id + '/' + task.attempt)
+      step.priorTasks = matter.tasks.map(t => t.id)
+      step.excludedEvidence = matter.evidence.map(e => e.id)
+      step.replaced.push(from)
+      matter.recipientIds = [...new Set(matter.recipientIds.map(id => id === from ? to : id))]
+      matter.unavailableMemberIds = matter.unavailableMemberIds.filter(id => id !== from)
+      step.assistantId = to
+      step.pinned = true
+      step.handoff = remaining
+      // An automatically reassigned reader remains limited to reading.
+      if (step.remaining) step.readOnly = true
+      delete step.remaining
+      matter.plan.revision++
+      matter.takenOver = true
+      note('用户将剩余工作从 ' + from + ' 交给 ' + to + '。保留原回执，等待恢复主持，写入另行申请。')
+      break
+    }
     case 'confirmRecipients':
       if (context.actorId || !context.chooseAudience) conflict('仅本机管理者可核对接收范围。')
       matter.audience = context.chooseAudience(matter, command.audience)
@@ -423,6 +458,24 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       break
     }
     case 'decision':
+      if (command.continueLocated) {
+        checkStart(matter, true)
+        const selected = new Set(command.continueLocated)
+        const rows = returnedInspections(matter).filter(row => selected.has(row.task.id))
+        if (context.actorId || !context.capability || rows.length !== selected.size)
+          conflict('原定位结果或许可范围已变化，请重新核对。')
+        for (const { step, task } of rows) {
+          if (context.projectsByMember?.[step.assistantId] !== step.projectId ||
+              !capableMembers([step.assistantId], step.role, matter.goal, context.capability, true).ready.length)
+            conflict('原成员或工程已变化，未继续实施。')
+          // A new execute request has its own idempotency key. Leave other
+          // steps, their receipts and the original write grants untouched.
+          step.priorTasks = matter.tasks.map(t => t.id)
+          matter.acknowledgedFailures.push('task:' + task.id + '/' + task.attempt)
+        }
+        note('用户确认原定位并继续实施 ' + rows.map(row => row.task.id).join('、') + '。' + command.reason)
+        break
+      }
       matter.acknowledgedFailures.push(...unresolved(matter))
       clearBlock(matter)
       note('用户补充决定：' + command.reason)

@@ -152,11 +152,16 @@ async function advance() {
     }
   } finally { busy.value = false }
 }
+const dialogOpen = shallowRef(true)
+function closeDialog() {
+  controller.abort()
+  dialogOpen.value = false
+}
 </script>
 
 <template>
-  <Dialog :open="true" @update:open="value => { if (!value) emit('close') }">
-    <DialogContent class="prepare-dialog" :class="{ 'is-channel': channel }">
+  <Dialog :open="dialogOpen" @update:open="!$event && closeDialog()">
+    <DialogContent @close-auto-focus="!dialogOpen && emit('close')" class="prepare-dialog" :class="{ 'is-channel': channel }">
       <DialogHeader class="prepare-header">
         <DialogTitle class="prepare-title">
           <component :is="plan ? ListChecks : FolderTree" :size="20" aria-hidden="true" />
@@ -168,7 +173,7 @@ async function advance() {
         </DialogDescription>
       </DialogHeader>
       <PreparationForm v-if="!initial && !plan" :session-id="sessionId" :scenario="scenario" :projects="projects"
-        :selected="selected" :edit="edit" :busy="busy || disabled" :issue="error" @preview="preview" @close="emit('close')">
+        :selected="selected" :edit="edit" :busy="busy || disabled" :issue="error" @preview="preview" @close="closeDialog">
         <Button v-if="prior" type="button" variant="outline" size="sm" class="resume-work" :disabled="busy" @click="resume">
           <History /><span class="truncate">{{ prior.status === 'completed' ? '查看已准备的工程' : '继续上次预览' }} · {{ prior.input.name }}</span>
         </Button>

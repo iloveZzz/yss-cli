@@ -198,6 +198,8 @@ export async function prepareMatterPrompt(
         ...(step?.role === 'spec' && m.plan?.confirmation === 'required'
           ? ['本轮只读梳理和提交业务规则，等待用户确认本版规则。确认后按具体分工申请所需权限。'] : []),
         ...(locate ? ['仅只读定位，使用 report_channel_matter 的 requestScope 申请本人所需的具体范围。等待授权，不能报告开发完成。'] : []),
+        ...(step?.write && channelWork(m.goal).scaffold ? ['只在本人获准工程及已确认落点工作。先检查已有文件，遇到同名冲突先停下报告，不覆盖。记录生成文件、构建或启动自验命令、结果和未完成项。不得代办其他端或改动仓库绑定。'] : []),
+        ...(step?.handoff ? ['用户更换了接手人。核对既有成果，仅办理以下剩余工作，写入需重新申请本人范围。' + step.handoff] : []),
         ...(step?.remaining ? ['仅补办以下缺口，不重复已采纳的工作：' + step.remaining] : []),
         ...(step?.needs.length ? ['本轮依赖的上游分工：' + step.needs.map(key => {
           const upstream = m.plan?.steps.find(s => s.key === key)
@@ -228,10 +230,13 @@ export async function prepareMatterPrompt(
     && current.tasks.some(t => t.id === params.delegation?.delegationId && t.upstreamSnapshotIds?.length)
   const work = channelWork(current.goal)
   const instructions = [
+    work.scaffold && !work.home ? '这是初始化工程的交办。按计划中的实际负责人、工程和目录分别落实并自验。协调员只报分工、授权缺口和各端真实结果，不要求用户挑选执行者，不把本人只读当作全体只读。仅在确有技术选型缺口时追问。不得自动建仓或要求先补全规格。' : '',
     work.home ? '多工程创建和接入由本机用户在频道的工程接入面板发起。先核对产品、父目录与各仓新建或复用意图，不可对旧工程提前派工、写入或将申请视为已创建。完成登记、绑定并重新确认本事项实际范围后才能分工。' : '',
     work.prototype || work.localPreview ? '原型是可交付成果。记录实际文件、相关版本和交互说明，沿用明确的上游版本。实测必须在授权浏览器打开对应版本，使用 cua_get_browser_state 读取页面，记录操作、可见结果及未测项。未打开时只报告受阻，不能将源码核对当验收。' : '',
     receiptOnly
       ? '本轮仅核对本批回执并结束汇总。规则以 plan.confirmation 为准，confirmed 表示已确认。范围授权以 scopes 为准。需要用户决定时指向事项卡，不再发起提问、审批或派工。' : '',
+    receiptOnly && current.plan?.steps.some(step => step.write)
+      ? '按本次委派的实际阶段核对。计划要求写入而本次任务只读时，只核对目录、冲突和本人范围申请。定位属实且申请与任务一致时，用 accepted 采纳定位，列明生成和自验待办。不得仅因尚未授权或尚未生成文件退回定位。定位有误、缺少必要申请或确有冲突时仍需指出缺口。采纳定位不代表批准写入或通过验收，工作台会在权限齐备后继续。' : '',
     params.delegation && current.tasks.some(t => t.id === params.delegation?.delegationId && t.upstreamSnapshotIds?.length)
       ? '本轮已绑定上游候选。请先用 report_channel_matter 的 readCandidate 只读核对允许共享的文件与快照编号。候选尚未写回。' : '',
     !m.projectId ? '仅可依据本次用户所提供的材料。分工仅限 no_project。需要工程资料时请用户先绑定并明确本事项继续。' : '',

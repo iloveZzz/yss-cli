@@ -1,3 +1,4 @@
+import { scaffoldRequest } from '../../../../protocol/contracts/bot-scaffold.js'
 import { routingScope, type Consultation, type ProfessionalIntent } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { channelSubmission, checkChannelReceipt } from './channel-receipts.js'
 import { nextConsultation, sharedOpinions, preflightConsultation, verifyDelivery } from './channel-consultations.js'
@@ -73,7 +74,7 @@ export async function startRound(
       const draft = prepareRoundDraft(ctx, convId, request, internal)
       const { conv, convVersion, channel, inheritance, rounds, jobId, rawDraft, pickedReferences, pickedImages, sharedImages } = draft
       const submission = channel && usesDesktopDraft ? channelSubmission(ctx, convId, parsed.requestId) : undefined
-      const { assistant, assistantSettings, runtime, host, requestedModel } = resolveRoundRecipient(request, draft)
+      const { assistant, assistantSettings, runtime, host, requestedModel: configuredModel } = resolveRoundRecipient(request, draft)
       if (channel && usesDesktopDraft && asObject(asObject(channel.settings).routing).enabled && pickedImages.length && ctx.matters)
         await ctx.matters.capabilities.preview(ctx.matters.context(convId))
       const matter = internal?.consultation ? undefined : await planMatter(ctx, conv, channel, parsed, rawDraft, rounds, internal)
@@ -110,6 +111,17 @@ export async function startRound(
       }
       const runtimeRegistry = getDefaultAgentRuntimeRegistry()
       const thinkingLevel = typeof runtime.thinkingLevel === 'string' ? runtime.thinkingLevel : null
+      const retryOf = professional?.retryRound
+      if (parsed.retryRoundId !== retryOf)
+        throw new WorkbenchError('CONCURRENT_CHANGE', '原任务或接收范围已变化，请重新选择要续办的任务。', 409)
+      const expected = parsed.expectedRuntime
+      const switchModel = !!retryOf && !!expected?.model &&
+        (expected.model.id !== configuredModel?.id || expected.model.provider !== configuredModel?.provider)
+      if (retryOf && (!usesDesktopDraft || !internal?.manageAudience || !internal.homeOwner || !deliveryScope ||
+          group || matter?.id || !expected || expected.host !== host || (expected.thinkingLevel ?? null) !== thinkingLevel ||
+          (switchModel && (!expected.model?.id.trim() || !expected.model.provider.trim() || !runtimeRegistry.get(host)?.supportsChannelRetryModel))))
+        throw new WorkbenchError('FORBIDDEN', '请在本机频道核对原接手人和本次续办模型。', 403)
+      const requestedModel = switchModel ? expected.model : configuredModel
       if (!channel) assertInheritedRecipient(ctx, conv, runtime)
       const checkRecipient = () => {
         const snapshot = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
@@ -122,8 +134,8 @@ export async function startRound(
           target.host === expected.host && (target.thinkingLevel ?? null) === (expected.thinkingLevel ?? null) &&
           asObject(target.model).id === expected.model?.id &&
           asObject(target.model).provider === expected.model?.provider)
-        if (!current || (!channel && current.version !== assistant?.version) || !live || live.archived === true || !matches(parsed.expectedRuntime) ||
-            !matches({ host, model: requestedModel, thinkingLevel }) ||
+        if (!current || (!channel && current.version !== assistant?.version) || !live || live.archived === true || (!switchModel && !matches(parsed.expectedRuntime)) ||
+            !matches({ host, model: configuredModel, thinkingLevel }) ||
             (channel && (!currentChannel ||
               currentChannel.version !== channel.version && !(professional && parsed.recipientIds?.length === 1 &&
                 JSON.stringify({ ...settings, defaultAssistantId: null }) === JSON.stringify({ ...asObject(channel.settings), defaultAssistantId: null })) || !Array.isArray(settings.memberIds) || !settings.memberIds.includes(parsed.assistantId) ||
@@ -133,7 +145,7 @@ export async function startRound(
       }
       checkRecipient()
       const port = runtimeRegistry.get(host)
-      assertMatterRole(port, parsed, matter?.id, internal)
+      assertMatterRole(port, parsed, matter?.id, internal, matter?.coordinating)
       if (runtimeRegistry.requiresExplicitModel(host) && !requestedModel) {
         const hostName = runtimeRegistry.get(host)?.displayName ?? host
         throw new WorkbenchError('INVALID_INPUT', `请先为 ${hostName} 助手手动选择模型后再发送。`, 400)
@@ -157,6 +169,9 @@ export async function startRound(
         (!matter?.id || parsed.recipientIds?.length === 1 || !!internal?.delegationWakeup)
       const { target, unassigned, materialOnly, projectForTurn } = resolveRoundProject(
         ctx, convId, parsed, channelSettings, main, isDirect, matter?.materialsOnly)
+      if (retryOf && (asObject(asObject(rounds.find(row => row.id === retryOf)?.bot).checkout).projectId ?? '') !==
+          (materialOnly ? '' : target ?? ''))
+        throw new WorkbenchError('CONCURRENT_CHANGE', '续办工程与原任务不符，请核对工程后再发送。', 409)
       if (professional && !professional.readOnly && parsed.channelProject && (target !== main || materialOnly))
         throw new WorkbenchError('CONFLICT', '本次选择仅可只读。修改非主工程请改走协作事项。', 409)
       const channelMaterials = materialOnly && (!!channel || !!matter?.id)
@@ -408,7 +423,7 @@ export async function startRound(
       const expectedDelivery = !fromQueuedNote && Array.isArray(rawDraft.expectedDelivery)
         ? rawDraft.expectedDelivery.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
         : []
-      const referenceObj = !fromQueuedNote && rawDraft.reference && typeof rawDraft.reference === 'object' && !Array.isArray(rawDraft.reference)
+      const referenceObj = retryOf ? { kind: 'user', roundId: retryOf } : !fromQueuedNote && rawDraft.reference && typeof rawDraft.reference === 'object' && !Array.isArray(rawDraft.reference)
         ? (rawDraft.reference as ModelRow)
         : null
 
@@ -462,10 +477,13 @@ export async function startRound(
           ...matter?.fields,
           ...(group ? { consultation: group } : {}),
           ...(share ? { approvedOpinions: share } : {}),
-          ...(deliveryScope ? { routingScope: deliveryScope,
+          ...(retryOf ? { retryOf } : {}),
+          // A one-off model choice must not make its reply available to the default model.
+          ...(deliveryScope ? { routingScope: switchModel ? sha256(JSON.stringify([deliveryScope, actualModel])) : deliveryScope,
             routeReason: group ? group.attempt ? '仅补此人' : '分别答复' : professional?.reason } : {}),
           // Only a desktop submission consumes its matching draft revision.
           draftVersion: usesDesktopDraft ? parsed.draftVersion : -1,
+          ...(usesDesktopDraft && rawDraft.intakeId ? { intakeId: rawDraft.intakeId } : {}),
           ...(externalRequest ? { submissionSource: 'cli' } : {}),
           fromQueuedNote,
           grantId: null,
@@ -560,7 +578,7 @@ export async function startRound(
           assistantName, jobId, now, host,
           model: actualModel,
           roundsCount: rounds.length,
-          trimmedPrompt, rawDraft, recordedReferences, expectedDelivery,
+          trimmedPrompt, rawDraft: retryOf ? { ...rawDraft, reference: referenceObj } : rawDraft, recordedReferences, expectedDelivery,
           checkoutSnapshot, folderScope, accessMode, edit,
           useHome, homeMaps,
           filesOnly: workspace?.fileOnly,
@@ -695,6 +713,8 @@ export async function startRound(
           host,
           prompt: (group ? '本轮仅提供你本人的独立只读意见。仅根据本次获准材料作答，不联系其他成员、不汇总、不执行修改。\n' :
             professional ? '本轮仅由你本人接手。区分材料、工程查证、实际验证和未核实的部分。\n' : '') +
+            (professional && !professional.readOnly && scaffoldRequest(trimmedPrompt)
+              ? '在已有工程按用户要求初始化并自验，先核对约定和文件冲突。仅在已有授权内操作，遇到冲突保留原文件。回报落点、文件、自验结果和未完成项。不自动创建三仓或要求先写完整规格。\n' : '') +
             (assembled.fullPrompt || (boundImages.length > 0 ? '请结合附带的图片回答。' : '')),
           userImages: boundImages,
           modelImageResize: matchedModelSpec?.inputLimits?.images?.resize,

@@ -622,7 +622,6 @@ footer {
   background: white;
   box-shadow: 0 1px 4px #25304b20;
   color: var(--blue);
-  font-weight: 600;
 }
 .seg small {
   color: inherit;

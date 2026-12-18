@@ -367,6 +367,8 @@ export function projectSpecClauses(input: ProjectClausesInput): ProjectClausesOu
     } else if (authoritySource === 'none' && !hasAuthorityRecord) {
       bucket = 'noEvidenceSource'
       rawState = null
+    } else if (!auth && authoritySource === 'botLocal' && !specDigestDrifted) {
+      bucket = 'noEvidenceSource'
     } else if (!auth) {
       bucket = 'unadoptedAdded'
       rawState = 'unadoptedAdded'

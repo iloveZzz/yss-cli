@@ -117,6 +117,9 @@ async function inspect(id: string, event: Event) {
 function leaveEvidence() {
   evidenceRequest++
   inspecting.value = ''
+}
+function releaseEvidence() {
+  if (inspecting.value) return
   evidence.value = undefined
   evidenceError.value = ''
 }
@@ -383,7 +386,7 @@ function openRelated(id: string) {
         </DialogContent>
       </Dialog>
       <Dialog :open="!!inspecting" @update:open="(value) => !value && leaveEvidence()">
-        <DialogContent class="max-h-[82dvh] overflow-y-auto sm:max-w-xl" @close-auto-focus.prevent="open && reviewing && trigger?.focus()">
+        <DialogContent class="max-h-[82dvh] overflow-y-auto sm:max-w-xl" @close-auto-focus.prevent="releaseEvidence(); open && reviewing && trigger?.focus({ preventScroll: true })">
           <DialogHeader
             ><DialogTitle>原轮依据{{ evidence ? ' · 第 ' + evidence.number + ' 轮' : '' }}</DialogTitle>
             <DialogDescription>仅供核对，未重新执行原操作。</DialogDescription>

@@ -7,13 +7,13 @@
   min-height: 0;
   overflow: hidden;
   container: wg / inline-size;
-  border: 1px solid var(--workbench-glass-edge, #dbe3ee);
+  border: 1px solid var(--workbench-glass-edge);
   border-radius: 12px;
-  background: #fff;
-  color: #22314a;
-  font: 13px/1.45 system-ui;
-  --wg-line: #e2e8f0;
-  --wg-blue: #2253d6;
+  background: var(--brand-color-bg-container);
+  color: var(--brand-color-text);
+  font: 13px/1.45 var(--brand-font-family);
+  --wg-line: var(--yss-colors-border);
+  --wg-accent: var(--yss-color-primary-control-active);
 }
 .wg.wg-full {
   position: fixed;
@@ -61,17 +61,17 @@
 .wg button:hover:not(:disabled),
 .wg button[aria-pressed='true'],
 .wg button[aria-selected='true'] {
-  background: #edf4ff;
-  color: var(--wg-blue);
+  background: var(--workbench-selection);
+  color: var(--wg-accent);
 }
 .wg :focus-visible {
-  outline: 2px solid #5489e9;
+  outline: 2px solid var(--yss-color-primary-control);
   outline-offset: -2px;
 }
 .wg select,
 .wg-search,
 .wg-results input {
-  background: #fff;
+  background: var(--brand-color-bg-elevated);
   border: 1px solid var(--wg-line);
   border-radius: 7px;
   padding: 3px 7px;
@@ -79,7 +79,7 @@
   max-width: 100%;
 }
 .wg input {
-  accent-color: #2563eb;
+  accent-color: var(--yss-color-primary-control);
 }
 .wg input[type='range'] {
   width: 100px;
@@ -87,7 +87,7 @@
 .wg small {
   display: block;
   font-size: 12px;
-  color: #60708a;
+  color: var(--brand-color-text-secondary);
   overflow-wrap: anywhere;
 }
 .wg-bar,
@@ -104,19 +104,18 @@
 .wg-sub {
   padding: 4px 10px;
   min-height: 40px;
-  background: var(--workbench-glass-pane, #f9fbfe);
+  background: var(--workbench-glass-pane);
   border-bottom: 1px solid var(--wg-line);
 }
 .wg-tabs {
   gap: 2px;
   border-radius: 8px;
-  background: #edf1f7;
+  background: var(--brand-color-fill-secondary);
   padding: 2px;
   margin-right: auto;
 }
 .wg-tabs button[aria-pressed='true'] {
-  background: white;
-  box-shadow: 0 1px 4px #23416c21;
+  background: var(--workbench-selection);
 }
 .wg-sub,
 .wg-row {
@@ -141,7 +140,7 @@
 }
 .wg-search {
   width: clamp(160px, 22cqw, 320px);
-  color: #64748b;
+  color: var(--brand-color-text-secondary);
 }
 .wg-search input {
   background: none;
@@ -151,7 +150,7 @@
   width: 100%;
 }
 .wg-search:focus-within {
-  border-color: #4787ed;
+  border-color: var(--yss-color-primary-control);
 }
 .wg-body {
   display: flex;
@@ -164,10 +163,11 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  background: #fff;
+  background: var(--brand-color-bg-container);
 }
 .wg-stage.gridlines {
-  background: radial-gradient(#d7e1ef 0.75px, transparent 1px) 0 0/18px 18px;
+  background-image: radial-gradient(var(--wg-line) 0.75px, transparent 1px);
+  background-size: 18px 18px;
 }
 .wg canvas {
   position: absolute;
@@ -198,13 +198,13 @@
   transform: translate(-50%, -50%);
   width: 182px;
   height: 34px;
-  background: white;
-  border-color: #d6e1f1;
+  background: var(--workbench-glass-card);
+  border-color: var(--wg-line);
   justify-content: start;
-  box-shadow: 0 1px 4px #2548730b;
+  box-shadow: var(--workbench-glass-panel-shadow);
 }
 .wg-tree svg {
-  color: #3365c8;
+  color: var(--wg-accent);
 }
 .wg-tree span {
   overflow: hidden;
@@ -215,14 +215,14 @@
 .wg-tip,
 .wg-empty {
   position: absolute;
-  background: #fffffff2;
+  background: var(--brand-color-bg-elevated);
   border-radius: 8px;
   padding: 4px 8px;
 }
 .wg-count {
   bottom: 13px;
   left: 10px;
-  color: #52637b;
+  color: var(--brand-color-text-secondary);
   font-size: 12px;
   pointer-events: none;
   max-width: 60%;
@@ -233,7 +233,7 @@
   border: 1px solid var(--wg-line);
   padding: 2px;
   gap: 0;
-  box-shadow: 0 2px 7px #293c5510;
+  box-shadow: var(--workbench-glass-panel-shadow);
 }
 .wg-zoom span {
   min-width: 44px;
@@ -247,7 +247,7 @@
   transform: translateX(-50%);
   max-width: 92%;
   overflow-wrap: anywhere;
-  box-shadow: 0 3px 14px #1732591f;
+  box-shadow: var(--workbench-glass-popup-shadow);
   pointer-events: none;
 }
 .wg-tip button,
@@ -259,10 +259,11 @@
 }
 .wg aside {
   width: var(--wg-width);
+  min-width: 0;
   padding: 10px 14px 20px;
   border-left: 1px solid var(--wg-line);
   overflow: auto;
-  background: #fcfdff;
+  background: var(--brand-color-bg-container);
   overflow-wrap: anywhere;
 }
 .wg aside h3 {
@@ -289,12 +290,12 @@
   margin-right: auto;
 }
 .wg-row button {
-  background: white;
+  background: var(--brand-color-bg-elevated);
   border-color: var(--wg-line);
   font-size: 12px;
 }
 .wg-row button:first-child {
-  color: var(--wg-blue);
+  color: var(--wg-accent);
 }
 .wg aside button,
 .wg-results button {
@@ -318,7 +319,7 @@
   font-weight: 400;
 }
 .wg-edge {
-  background: #edf4ff;
+  background: var(--workbench-selection);
   padding: 8px;
   border-radius: 8px;
 }
@@ -339,12 +340,12 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  width: min(265px, 96%);
+  width: min(265px, calc(100% - 20px));
   padding: 10px;
   border-radius: 10px;
-  background: white;
+  background: var(--brand-color-bg-elevated);
   border: 1px solid var(--wg-line);
-  box-shadow: 0 8px 32px #20364c24;
+  box-shadow: var(--workbench-glass-popup-shadow);
   max-height: calc(100% - 52px);
   overflow: auto;
 }
@@ -357,7 +358,7 @@
   flex: none;
 }
 .wg-results {
-  width: min(400px, 96%);
+  width: min(400px, calc(100% - 20px));
   right: 185px;
 }
 .wg .wg-small {
@@ -374,7 +375,7 @@
     display: flex;
   }
   .wg .wg-results {
-    right: 4px;
+    right: 10px;
   }
   .wg aside {
     width: 100%;
@@ -422,7 +423,7 @@
   transform: none;
   padding: 10px 12px;
   border: 1px solid var(--wg-line);
-  box-shadow: 0 6px 22px #15284a1c;
+  box-shadow: var(--workbench-glass-popup-shadow);
 }
 .wg-preview strong,
 .wg-preview small {
@@ -434,14 +435,14 @@
 .wg-preview span {
   display: block;
   margin-top: 5px;
-  color: var(--wg-blue);
+  color: var(--wg-accent);
   font-size: 12px;
 }
 .wg .wg-replay {
-  color: var(--wg-blue);
+  color: var(--wg-accent);
 }
 .wg-steps button[aria-pressed='true'] {
-  box-shadow: inset 0 0 0 1px #b5d2ff;
+  box-shadow: inset 0 0 0 1px var(--wg-accent);
 }
 @keyframes wg-arrive {
   from {
@@ -476,10 +477,6 @@
   .wg-motion .wg-stage {
     animation: wg-map 300ms ease-out;
   }
-  .wg-motion .wg-zoom button:active,
-  .wg-motion .wg-tabs button:active {
-    transform: scale(0.95);
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .wg .wg-replay {
@@ -487,7 +484,7 @@
   }
 }
 .wg .wg-steps .wg-playing {
-  background: #e4eeff;
-  color: #134fc9;
-  box-shadow: inset 0 -2px #3b82f6;
+  background: var(--workbench-selection);
+  color: var(--wg-accent);
+  box-shadow: inset 0 -2px var(--wg-accent);
 }

@@ -19,6 +19,7 @@
 .bot-catalog .bot-folder-children, .bot-catalog .bot-folder-unfiled-list { margin: 0; padding: 0; border: 0; gap: 0; }
 .bot-catalog .bot-entry { position: relative; padding: 0; min-width: 0; }
 .bot-catalog .bot-entry .bot-entry-main { width: 100%; height: 60px; padding: 6px 8px; gap: 9px; min-height: 0; }
+.bot-catalog .catalog-portrait { display: inline-flex; flex: none; }
 .bot-catalog .catalog-copy { display: grid; flex: 1; min-width: 0; grid-template-columns: minmax(0,1fr); gap: 2px; line-height: 19px; text-align: left; }
 .bot-catalog .catalog-line { display: flex; gap: 5px; align-items: center; }
 .bot-catalog .catalog-line:not(:has(time)) { padding-right: 24px; }
@@ -60,25 +61,6 @@
   #bot-composer-dialog { gap: 6px; padding: 12px; }
   #bot-composer-dialog [data-slot=dialog-footer] { gap: 4px; padding-top: 6px; }
 }
-/* Keep the workbench drawer and overlay motion for system reminders. */
-body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="dialog-overlay"],
-    [data-slot="alert-dialog-content"],[data-slot="alert-dialog-overlay"],
-    [data-slot="sheet-content"]:not(.bot-reminders-sheet),[data-slot="sheet-overlay"]:not(:has(+ .bot-reminders-sheet)),
-    [data-slot="popover-content"],[data-slot="dropdown-menu-content"],
-    [data-slot="dropdown-menu-sub-content"],[data-slot="select-content"],
-    [data-slot="tooltip-content"])[data-state] {
-  animation:none!important;
-  transition:none!important;
-}
-@keyframes bot-surface-in {from {opacity:0} to {opacity:1}}
-@media(prefers-reduced-motion:no-preference) {
-  body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="dialog-overlay"],
-      [data-slot="alert-dialog-content"],[data-slot="alert-dialog-overlay"],
-      [data-slot="sheet-content"]:not(.bot-reminders-sheet),[data-slot="sheet-overlay"]:not(:has(+ .bot-reminders-sheet)))[data-state="open"] {
-    animation:bot-surface-in 110ms ease-out backwards!important;
-  }
-}
-body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="sheet-content"],[data-slot="popover-content"],[data-slot="dropdown-menu-content"],[data-slot="select-content"])[data-state=open]::before { animation: none !important; content: none; }
 .bot-catalog .catalog-role { max-width: 40%; color: var(--muted-foreground, var(--ap-dim,#65748c)); font-size: 11px; font-weight: 400; }
 .bot-catalog .catalog-line:has(.counts) strong { flex: 0 1 auto; }
 .bot-catalog .catalog-line:has(.counts) { min-width: 0; }
@@ -88,7 +70,9 @@ body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="sheet-cont
 }
 
 /* Portal menus leave focus outside the list. Keep the row and its time slot stable. */
-.bot-catalog :is(.bot-entry, .catalog-favorites button)[data-menu-open] { background-color:var(--pi-chrome-hover); }
+.bot-catalog :is(.bot-entry, .catalog-favorites button)[data-menu-open]:not([data-active=true], [aria-pressed=true]) {
+  background-color: var(--pi-chrome-hover);
+}
 .bot-catalog .bot-entry[data-menu-open] time { visibility:hidden; }
 .bot-catalog .bot-entry[data-menu-open] .bot-entry-actions .bot-entry-action { opacity:1; }
 .bot-catalog .bot-archive { margin-top:6px; border-top:1px solid var(--border); padding-top:7px; }
@@ -107,9 +91,13 @@ body:has(.bot-workbench) :is([data-slot="dialog-content"],[data-slot="sheet-cont
   .bot-archive .archive-op svg { display:block; width:15px; height:15px; }
 }
 @media (hover:none), (pointer:coarse) {
+  /* Keep the entire menu hit area inside its row, clear of the preview and unread dot. */
+  .bot-catalog .bot-entry .bot-entry-main { min-height: 48px; padding-right: 52px; }
   .bot-catalog .bot-entry .bot-entry-actions { top:50%; transform:translateY(-50%); }
   .bot-catalog .bot-entry .bot-entry-actions .bot-entry-action { opacity:1; width:44px; height:44px; }
-  .bot-catalog .catalog-line { padding-right:40px; }
+  .bot-catalog .bot-entry .catalog-copy .catalog-line { padding-right: 0; }
+  .bot-catalog .bot-entry .catalog-copy > small { padding-right: 0; }
+  .bot-catalog[data-compact=false] .bot-entry .catalog-dot { left: 44px; bottom: 7px; }
   .bot-catalog .catalog-line time { display:none; }
   .bot-archive .archive-heading button, .bot-archive .archive-row button { min-height:44px; }
 }

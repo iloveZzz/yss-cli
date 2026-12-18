@@ -2,6 +2,7 @@
 import { ChevronRight } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { rowAction } from '@/lib/press'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { IssueSummary } from '@/services/workbench-issues'
 import { issueDate } from '../schemas/issues'
@@ -33,7 +34,8 @@ function openTitle(issue: IssueSummary, event: MouseEvent) {
       </TableRow>
     </TableHeader>
     <TableBody role="rowgroup">
-      <TableRow v-for="issue in rows" :key="sourceId + '/' + issue.number" class="issue-row" role="row" @click="openRow(issue, $event)">
+      <TableRow v-for="issue in rows" :key="sourceId + '/' + issue.number" class="issue-row" role="row"
+        v-bind="rowAction(event => openRow(issue, event))">
         <TableCell class="issue-title-cell" role="cell">
           <Button type="button" variant="ghost" class="issue-title" aria-haspopup="dialog" @click.stop="openTitle(issue, $event)">
             <span>{{ issue.title || '标题不可用' }}</span><small>#{{ issue.number }}</small>

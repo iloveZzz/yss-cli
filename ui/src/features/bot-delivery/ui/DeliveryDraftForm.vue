@@ -26,6 +26,10 @@ const props = defineProps<{
   repair?: RepairItem[]
   catalog: BotCatalog
   initial?: DeliveryDraft
+  copy?: boolean
+  requireTeam?: boolean
+  previousVersion?: string
+  targetVersion?: string
   busy: boolean
   teamRound?: ActiveTeamRoundOption | null
 }>()
@@ -45,13 +49,13 @@ const eligibleTeamStepOptions = computed(() =>
     label: `${step.id} · ${step.title}（${step.repository}）`,
   })),
 )
-const localOnly = shallowRef(!props.teamRound || eligibleTeamSteps.value.length === 0)
+const localOnly = shallowRef((props.copy && !props.requireTeam) || !props.teamRound || eligibleTeamSteps.value.length === 0)
 const requestedItems = props.repair?.map(item => item.id) ?? props.inspectionItems ?? props.initial?.items ?? []
 const selectedStepId = shallowRef((eligibleTeamSteps.value.find(step => requestedItems.length && requestedItems.every(id => step.items.includes(id)))
   ?? eligibleTeamSteps.value[0])?.id ?? '')
 const purpose = defineModel<DeliveryPurpose>('purpose', { required: true })
 const purposeIcons = { verify: ListChecks, implement: CodeXml, fix: Wrench, analyze: Search }
-const canStart = computed(() => !props.initial || !!props.repair || !!props.inspectionItems)
+const canStart = computed(() => !props.copy && (!props.initial || !!props.repair || !!props.inspectionItems))
 const repairing = shallowRef(props.initial?.repairAfterCheck ?? false)
 const defaults = computed(() => suggestedTask(props.title, purpose.value))
 const readOnly = computed(() => purpose.value === 'verify' || purpose.value === 'analyze')
@@ -118,6 +122,7 @@ const additionalRequired = computed(() => scopeItems.value.filter(item =>
   (item.mandatory || props.lockedItems) && !requestedItems.includes(item.id)))
 const excludedIds = computed(() => requestedItems.filter(id => !scopeItems.value.some(item => item.id === id)))
 const selectionHint = computed(() => {
+  if (props.requireTeam && (localOnly.value || !selectedStepId.value)) return '请选择有权限接续的团队步骤。'
   if (botWarning.value) return botWarning.value
   if (readOnlyBot.value && !readOnly.value) return '当前 Bot 仅可读取，请更换执行 Bot 或选择验收检查。'
   if (!draft.goal.trim() || !draft.deliverable.trim()) return '请填写任务目标和预期交付。'
@@ -144,9 +149,33 @@ const disabled = computed(() => props.busy || busyOptions.value || !!selectionHi
 const checkNames = computed(() => verifiers.value.filter(v => checkedIds.value.includes(v.id)).map(v => v.name).join('、'))
 const startLabel = computed(() => ({ verify: '开始验收', analyze: '开始分析', fix: '预览修复', implement: '预览实现' }[purpose.value]))
 
+watch(() => draft.implement.projectId, () => { draft.implement.base = null })
+watch(() => draft.review.projectId, () => { draft.review.base = null })
+const summary = computed(() => {
+  const old = props.initial
+  if (!old) return []
+  const changes: string[] = []
+  const name = (id: string) => projectOptions.value.find(option => option.value === id)?.label || id
+  if (props.previousVersion !== props.targetVersion) changes.push('采用版 ' + props.previousVersion?.slice(0,10) + ' → ' + props.targetVersion?.slice(0,10))
+  if (draft.implement.projectId !== old.implement.projectId) changes.push('工程 ' + name(old.implement.projectId) + ' → ' + name(draft.implement.projectId))
+  const added = draft.items.filter(id => !old.items.includes(id))
+  const removed = old.items.filter(id => !draft.items.includes(id))
+  if (added.length) changes.push('新增 ' + added.join('、'))
+  if (removed.length) changes.push('移除 ' + removed.join('、'))
+  if (purpose.value !== old.purpose) changes.push('用途')
+  if (draft.goal !== old.goal || draft.deliverable !== old.deliverable || note.value !== (old.note ?? '')) changes.push('目标或要求')
+  if (draft.implement.assistantId !== old.implement.assistantId) changes.push('实施 Bot')
+  if ((readOnly.value ? null : draft.implement.base) !== old.implement.base) changes.push('基线')
+  if (JSON.stringify(allPaths.value ? [] : lines(implementPaths.value)) !== JSON.stringify(old.implement.paths)) changes.push('允许路径')
+  if (JSON.stringify(checks.value ?? []) !== JSON.stringify(old.checks ?? []) || repairing.value !== !!old.repairAfterCheck) changes.push('验证设置')
+  if (JSON.stringify(hasReview.value ? { ...draft.review, paths: lines(reviewPaths.value) } : null) !== JSON.stringify(old.review)
+      || draft.reviewQuestion !== (old.reviewQuestion ?? '')) changes.push('独立核对')
+  return changes
+})
+
 function save(event: SubmitEvent) {
   if (disabled.value) return
-  const teamBinding = props.teamRound && !props.initial
+  const teamBinding = props.teamRound && (!props.initial || props.copy)
     ? (localOnly.value
         ? { mode: 'localOnly' }
         : {
@@ -185,10 +214,10 @@ function save(event: SubmitEvent) {
         <component :is="purposeIcons[key]" aria-hidden="true" />{{ label }}
       </Button>
     </div>
-    <fieldset v-if="teamRound && !initial" class="space-y-2">
+    <fieldset v-if="teamRound && (!initial || copy)" class="space-y-2">
       <legend>团队共享轮次绑定</legend>
       <label class="delivery-check">
-        <input v-model="localOnly" type="checkbox" />
+        <input v-model="localOnly" :disabled="requireTeam" type="checkbox" />
         仅本机演练（不关联团队轮次，不计入团队进度）
       </label>
       <template v-if="!localOnly">
@@ -297,12 +326,16 @@ function save(event: SubmitEvent) {
       </section>
     </div>
     <footer class="draft-actions">
+      <div v-if="initial" class="w-full max-h-24 overflow-auto break-words" aria-live="polite">
+        <strong>变更摘要 · {{ summary.join(' · ') || '沿用原配置，重新核对基线与权限' }}</strong>
+        <p>{{ copy ? '新任务关联原任务，原任务保持不变。' : '保留原链接和修订历史。' }}原候选成果、证据和回执归属原修订。保存不继承通过状态或执行授权，也不会派发。</p>
+      </div>
       <span role="status" :class="{ 'draft-warning': selectionHint }">
         {{ selectionHint || (busyOptions ? '正在核对执行设置…' : '已选 ' + draft.items.length + ' 项' + (readOnly ? ' · 只读执行' : ' · 确认预览后才可编辑')) }}
       </span>
       <div class="inline-actions">
         <Button type="button" variant="ghost" :disabled="busy" @click="emit('cancel')">取消</Button>
-        <Button type="submit" value="save" :variant="canStart ? 'outline' : 'default'" :disabled="disabled">{{ initial ? '确认新修订' : '保存任务草稿' }}</Button>
+        <Button type="submit" value="save" :variant="canStart ? 'outline' : 'default'" :disabled="disabled">{{ copy ? '保存关联草稿' : initial ? '保存新修订' : '保存任务草稿' }}</Button>
         <Button v-if="canStart" type="submit" value="start" :disabled="disabled">{{ startLabel }}</Button>
       </div>
     </footer>

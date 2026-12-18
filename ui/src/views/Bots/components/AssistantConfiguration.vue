@@ -19,9 +19,10 @@ import BotEffectiveContextPanel from './BotEffectiveContextPanel.vue'
 export type AssistantSettingSection = '' | 'basic' | 'instruction' | 'guiControl' | 'delegation' | 'history' | 'effectiveContext' | PreferenceSection
 
 const props = defineProps<{ bot: Assistant; assistants?: Assistant[]; busy: boolean; notice: string; configuration?: BotConfiguration;
-  configurationError: string; projects: BotProject[]; currentProject?: string; readOnly?: boolean }>()
+  conversationReady: boolean; configurationPending: boolean; configurationError: string;
+  projects: BotProject[]; currentProject?: string; readOnly?: boolean }>()
 const emit = defineEmits<{ saveInstruction: [expected: string, instruction: string]; changed: [];
-  source: [conversation: string, round?: string] }>()
+  retryConfiguration: []; source: [conversation: string, round?: string] }>()
 const draft = defineModel<{ baseline: string; text: string }>('draft')
 const section = defineModel<AssistantSettingSection>('section', { required: true })
 const preferences = defineModel<PreferenceDraft>('preferences', { required: true })
@@ -53,6 +54,12 @@ const titles: Record<Exclude<AssistantSettingSection, ''>, string> = {
 }
 const basicSummary = computed(() => botRuntimeLabel(props.bot.settings.runtime))
 const pendingSkills = computed(() => props.configuration?.skills.filter(skill => skill.assigned && !skill.available).length ?? 0)
+const settingsAwaitingConfiguration = new Set<AssistantSettingSection>([
+  'memory', 'skills', 'projectBinding', 'permission', 'folders', 'guiControl', 'delegation', 'effectiveContext',
+])
+function canOpen(value: AssistantSettingSection) {
+  return props.conversationReady && (!settingsAwaitingConfiguration.has(value) || !!props.configuration)
+}
 const groups = computed(() => {
   const options = props.configuration?.options
   const unknown = props.configurationError ? '读取失败' : '核对中'
@@ -66,7 +73,7 @@ const groups = computed(() => {
     : props.configuration ? `已分配 ${props.configuration.skills.length} 项` : unknown
   return [
     { title: '知识', rows: [
-      { key: 'instruction', icon: FileText, summary: saved.value ? '已配置' : '未配置' },
+      { key: 'instruction', icon: FileText, summary: props.conversationReady ? (saved.value ? '已配置' : '未配置') : unknown },
       { key: 'memory', icon: BookMarked, summary: memorySummary, notice: pendingMem ? pendingMem + ' 待确认' : '' },
       { key: 'skills', icon: Puzzle, summary: skillSummary, notice: pendingSkills.value ? pendingSkills.value + ' 待核对' : '' }
     ] },
@@ -101,7 +108,7 @@ const groups = computed(() => {
     ] },
     { title: '透明与历史', rows: [
       { key: 'effectiveContext', icon: Eye, summary: '预算与边界' },
-      { key: 'history', icon: History, summary: `修订 ${props.bot.version}` },
+      { key: 'history', icon: History, summary: props.conversationReady ? `修订 ${props.bot.version}` : unknown },
     ] },
   ] as const
 })
@@ -110,6 +117,7 @@ function edit(text: string) {
   draft.value = { baseline: draft.value?.baseline ?? saved.value, text }
 }
 async function open(value: Exclude<typeof section.value, ''>) {
+  if (!canOpen(value)) return
   if (!section.value) overviewScroll = overview.value?.parentElement?.scrollTop ?? 0
   section.value = value
   await nextTick()
@@ -129,17 +137,17 @@ function save() {
 </script>
 
 <template>
-  <div v-if="!section" ref="overview" class="bot-assistant-options">
-    <Button type="button" variant="ghost" class="bot-setting-entry" data-setting="basic" @click="open('basic')">
+  <div v-if="!section" ref="overview" class="bot-assistant-options" :aria-busy="!conversationReady && !configurationError">
+    <Button type="button" variant="ghost" class="bot-setting-entry" data-setting="basic" :aria-disabled="!canOpen('basic') || undefined" @click="open('basic')">
       <span class="bot-setting-icon"><SlidersHorizontal /></span>基础与模型
-      <span class="muted ms-auto" :title="basicSummary" :aria-label="basicSummary">{{ compactModelLabel(bot.settings.runtime) }}</span>
+      <span class="muted ms-auto" :title="conversationReady ? basicSummary : undefined">{{ conversationReady ? compactModelLabel(bot.settings.runtime) : '核对中' }}</span>
       <ChevronRight />
     </Button>
     <template v-for="group in groups" :key="group.title">
       <h3>{{ group.title }}</h3>
       <div class="bot-setting-group">
         <Button v-for="item in group.rows" :key="item.key" type="button" variant="ghost" class="bot-setting-entry"
-          :data-setting="item.key" @click="open(item.key)">
+          :data-setting="item.key" :aria-disabled="!canOpen(item.key) || undefined" @click="open(item.key)">
           <span class="bot-setting-icon"><component :is="item.icon" /></span>{{ titles[item.key] }}
           <span class="muted ms-auto" :title="item.key === 'skills' ? botRoleSkillText(configuration?.roleSkill) || item.summary : item.summary">{{ item.summary }}</span>
           <span v-if="'notice' in item && item.notice" class="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-xs text-amber-800 dark:text-amber-300">{{ item.notice }}</span>
@@ -172,9 +180,9 @@ function save() {
       @restored="emit('changed')" />
     <BotEffectiveContextPanel v-else-if="section === 'effectiveContext'" :assistant-id="bot.id"
       @open-project-binding="open('projectBinding')" />
-    <AssistantGuiControlPanel v-else-if="section === 'guiControl'" :bot="bot" :configuration="configuration" :read-only="readOnly"
+    <AssistantGuiControlPanel v-else-if="section === 'guiControl'" :bot="bot" :configuration="configuration" :read-only="readOnly || configurationPending || !!configurationError"
       @changed="emit('changed')" />
-    <AssistantDelegationPanel v-else-if="section === 'delegation'" :bot="bot" :assistants="assistants ?? []" :configuration="configuration" :read-only="readOnly"
+    <AssistantDelegationPanel v-else-if="section === 'delegation'" :bot="bot" :assistants="assistants ?? []" :configuration="configuration" :read-only="readOnly || configurationPending || !!configurationError"
       @changed="emit('changed')" />
     <SkillCompositionPanel v-else-if="section === 'skills'" :key="bot.id" :assistant-id="bot.id" :projects="projects"
       :current-project="currentProject"
@@ -184,5 +192,9 @@ function save() {
       v-model:draft="preferences" @changed="emit('changed')"
       @open-folders="open('folders')"
       @source="(conversation, round) => emit('source', conversation, round)" />
+  </div>
+  <div v-if="conversationReady && configurationError" class="bot-settings-read-error">
+    <p role="status">{{ configuration ? '保留上次读取的摘要。' : '' }}{{ configurationError }}</p>
+    <Button type="button" variant="outline" size="sm" @click="emit('retryConfiguration')">重试读取设置</Button>
   </div>
 </template>

@@ -219,12 +219,6 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
 
 @media (prefers-reduced-motion: no-preference) {
   .project-rail { transition: inset-inline-start var(--workbench-motion-panel) var(--workbench-motion-ease); }
-  .project-shortcut { transition: background-color var(--workbench-motion-fast), box-shadow var(--workbench-motion-fast); }
-  .project-avatar { transition: transform var(--workbench-motion-fast) var(--workbench-motion-ease); }
-  .project-shortcut:active .project-avatar { transform: translateY(1px) scale(.93); }
-}
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .project-shortcut:hover:not(:active) .project-avatar { transform: translateY(-2px) scale(1.05); }
 }
 @media (forced-colors: active) {
   .project-rail { border-color: CanvasText; }

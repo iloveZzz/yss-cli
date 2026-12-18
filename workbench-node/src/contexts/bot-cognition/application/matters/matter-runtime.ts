@@ -3,7 +3,7 @@ import { MatterInputs } from './matter-inputs.js'
 import { MatterAutomation, continuationKey } from './matter-automation.js'
 import type { AutomationPermit } from '../../../../protocol/contracts/automation.js'
 import { MatterReceiptTransfers } from './matter-receipt-transfer.js'
-import { checkHome, chooseHome, eligibleHomes, verifyHome, type MatterHomePorts } from './matter-home.js'
+import { changedScopeIds, checkHome, chooseHome, eligibleHomes, verifyHome, type MatterHomePorts } from './matter-home.js'
 import { MatterAudience, ReceiptScopeError } from './matter-audience.js'
 import { readyMembers, reassignRead, returnedWithoutChanges } from './matter-plan.js'
 import { locating, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
@@ -642,12 +642,12 @@ export class ChannelMatterRuntime extends MatterAudience {
           await this.verifyEvidence(m.id)
         }
         this.reconcile(conversationId)
-        if (cmd.action === 'resume' && m) {
-          const invalid: string[] = []
-          for (const scope of m.scopes.filter(s => s.status === 'approved')) {
-            const current = await this.ports.admin.checkout(scope.projectId)
-            if (current.identity !== scope.checkout) invalid.push(scope.id)
-          }
+        if (cmd.action === 'reassignStep' && m) this.assertRecipient(m, cmd.to, undefined, cmd.digest)
+        const located = cmd.action === 'decision' ? cmd.continueLocated : undefined
+        if (m && (cmd.action === 'resume' || located)) {
+          for (const task of m.tasks.filter(t => located?.includes(t.id)))
+            this.assertRecipient(m, task.calleeAssistantId, task.projectId)
+          const invalid = await changedScopeIds(this.ports.admin, m)
           if (invalid.length) this.service.invalidateScopes(m.id, m.version, invalid)
         }
         if (cmd.action === 'reviewWrites' && m) {
@@ -696,6 +696,7 @@ export class ChannelMatterRuntime extends MatterAudience {
         return { ...result, matter: this.service.require(m.id), notice }
       }
       if (result.replayed || cmd.action === 'renameMatter') return result
+      if (cmd.action === 'reassignStep') return { ...result, notice: '接手人已更换，未派工。核对后可恢复主持，写入需重新申请。' }
       if (cmd.action === 'confirmRecipients') {
         // A change to the list is not permission to replay an accepted delivery or a write.
         return { ...result, notice: '接收范围已更新。可在原事项继续办理。' }

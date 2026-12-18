@@ -8,6 +8,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
+import { useDialogSnapshot } from '@/components/ui/dialog'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { IssueDetail, IssueProblem, IssueSource } from '@/services/workbench-issues'
@@ -22,11 +23,12 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ close: []; restoreFocus: [event: Event]; retry: [] }>()
 
+const { displayed: reader, release } = useDialogSnapshot(() => props.reader)
 const heading = useTemplateRef<InstanceType<typeof SheetTitle>>('heading')
 const readerScroll = useTemplateRef<HTMLElement>('readerScroll')
 const mode = ref('preview')
-const result = computed(() => props.reader?.result)
-const pending = computed(() => !!props.reader && !result.value && !props.reader.problem)
+const result = computed(() => reader.value?.result)
+const pending = computed(() => !!reader.value && !result.value && !reader.value.problem)
 const original = computed(() => {
   if (!props.source || !result.value) return undefined
   return issueUrl(result.value.url, props.source, result.value.number)
@@ -57,7 +59,7 @@ const specRound = computed(() => {
   }
 })
 
-watch(() => props.reader?.number, () => { mode.value = 'preview' })
+watch(() => reader.value?.number, () => { mode.value = 'preview' })
 
 function focusHeading(event?: Event) {
   const target = heading.value?.$el
@@ -73,12 +75,12 @@ function retry() {
 </script>
 
 <template>
-  <Sheet :open="!!reader" @update:open="open => { if (!open) emit('close') }">
+  <Sheet :open="!!props.reader" @update:open="open => { if (!open) emit('close') }">
     <SheetContent
       class="issue-reader"
-      :style="{ width: 'min(525px, 100%)', maxWidth: 'none', height: '100dvh', gap: 0, backgroundColor: 'var(--brand-color-bg-elevated)', '--sheet-x': '32px' }"
+      :style="{ width: 'min(525px, 100%)', maxWidth: 'none', height: '100dvh', gap: 0, backgroundColor: 'var(--brand-color-bg-elevated)' }"
       @open-auto-focus="focusHeading"
-      @close-auto-focus="emit('restoreFocus', $event)"
+      @close-auto-focus="release(); emit('restoreFocus', $event)"
     >
       <SheetHeader v-scroll-edges class="reader-heading scroll-fade-y">
         <p v-if="source && result" class="reader-location">

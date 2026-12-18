@@ -618,9 +618,24 @@ export class DelegationWorktrees {
     const snapshot = this.records.snapshot(fingerprint)
     if (!snapshot || !snapshot.checks.some(c => c.kind === 'automatic') ||
         row.results.length !== snapshot.checks.length + 1) return null
-    this.scope(task, target, row.changes.map(c => c.path), false)
+    // A combined writeback has one receipt, but each participant's grant
+    // covers only its own contribution. Revalidate all contributors and still
+    // inspect the entire combination, including shared and removed files.
+    const covered = new Set<string>()
+    const sources: (typeof tree)[] = []
+    for (const contribution of row.candidates) {
+      const source = this.tree(contribution.id)
+      if (!source || contribution.revision !== snapshot.contributors[source.id] ||
+          source.pending || source.unconfirmed || row.ids.includes(source.id) && source.last !== tree.last) return null
+      sources.push(source)
+      const paths = new Set(contribution.changes.map(c => c.path))
+      for (const file of source.applied ?? []) paths.add(file.path)
+      this.scope(this.ledger.requireTask(source.taskId), target, [...paths], false)
+      for (const path of paths) covered.add(path)
+    }
+    if (!sources.some(s => s.id === tree.id) || row.changes.some(c => !covered.has(c.path))) return null
     const files = await background('inspectFiles', [tree.binding, target.path, row.head, row.changes])
-    if (files.some(f => f.status !== 'applied') || digest(this.tree(tree.id)) !== digest(tree)) return null
+    if (files.some(f => f.status !== 'applied') || sources.some(s => digest(this.tree(s.id)) !== digest(s))) return null
     const verifiers = this.state.ports?.verifiers
     const live = verifiers?.listProjectVerifiers(target.projectId).items
     for (const result of row.results) {

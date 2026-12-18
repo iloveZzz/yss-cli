@@ -6,7 +6,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogSnapshot } from '@/components/ui/dialog'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { dateLabel, errorMessage } from '@/services/workbench'
@@ -59,6 +59,7 @@ const visibleRows = computed(() => visibleGroups.value.flatMap(group => group.ro
 
 const selected = ref(new Set<string>())
 const confirming = shallowRef<BotOverviewItem[]>([])
+const { displayed: confirmCount, release } = useDialogSnapshot(() => confirming.value.length || undefined)
 const clearing = shallowRef(false)
 const busy = computed(() => Boolean(clearing.value || markingId.value || navigatingId.value))
 const selectable = computed(() => !readOnly && visibleRows.value.length > 0
@@ -237,9 +238,9 @@ async function markRead(id: string) {
         </Button>
       </div>
       <Dialog :open="confirming.length > 0" @update:open="value => { if (!value) confirming = [] }">
-        <DialogContent class="sm:max-w-sm" :show-close-button="false">
+        <DialogContent class="sm:max-w-sm" :show-close-button="false" @close-auto-focus="release">
           <DialogHeader>
-            <DialogTitle>确定清理{{ categoryLabel }} {{ confirming.length }} 条提醒吗？</DialogTitle>
+            <DialogTitle>确定清理{{ categoryLabel }} {{ confirmCount }} 条提醒吗？</DialogTitle>
             <DialogDescription>清理后不再显示这些提醒，原会话、任务和订阅状态不受影响。</DialogDescription>
           </DialogHeader>
           <DialogFooter>

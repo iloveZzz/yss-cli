@@ -1,4 +1,4 @@
-export { inspectChannelProject, inspectChannelParent, inspectEmptyBaseline, commitGeneratedFiles, inspectProjectGit, initializeProjectGit, initializeGeneratedGit, projectIdentityMatches } from './worktree/project-initialization.js'
+export { checkChannelChild, inspectChannelProject, inspectChannelParent, inspectEmptyBaseline, commitGeneratedFiles, inspectProjectGit, initializeProjectGit, initializeGeneratedGit, projectIdentityMatches } from './worktree/project-initialization.js'
 export {
   OrphanGcService,
   type OrphanSweepReport,

@@ -98,8 +98,10 @@ export function resolveReferenceExcerpt(
     if (r.id !== ref.roundId) return false
     if (!delivery) return withinConversationScope(conversation, r, solo)
     const bot = asObject(r.bot)
+    const failedRequest = ref.kind === 'user' && r.status === 'failed' && !bot.consultation && !bot.verificationSource &&
+      bot.routingScope === delivery.scope
     return bot.assistantId === delivery.assistantId && bot.contextStart === conversation.contextStart &&
-      !bot.matterId && !bot.delegation && ['succeeded', 'completed'].includes(String(r.status)) &&
+      !bot.matterId && !bot.delegation && (failedRequest || ['succeeded', 'completed'].includes(String(r.status))) &&
       (asObject(bot.checkout).projectId ?? '') === (delivery.projectId ?? '') &&
       (bot.routingScope ? bot.routingScope === delivery.scope : withinConversationScope(conversation, r, solo))
   })
@@ -107,7 +109,9 @@ export function resolveReferenceExcerpt(
   if (delivery && ref.kind === 'user') {
     const source = asObject(targetRound.bot)
     const count = asArray(source.images).length
-    return safeHistoryText(String(source.prompt ?? '')).slice(0, 1800) + (count ? '（原消息另有 ' + count + ' 张图片，未转交）' : '')
+    const prior = targetRound.status === 'failed'
+      ? '原轮失败，没有完整结论。先核对当前进度和已有改动，避免重复执行。原用户请求：\n' : ''
+    return prior + safeHistoryText(String(source.prompt ?? '')).slice(0, prior ? 32768 : 1800) + (count ? '（原消息另有 ' + count + ' 张图片，未转交）' : '')
   }
   const lastAgentText = safeHistoryText(readLatestAgentText(ctx.store, String(targetRound.id)))
   if (!delivery && ref.kind !== 'conclusion') return lastAgentText || null

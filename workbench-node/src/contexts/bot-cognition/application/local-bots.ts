@@ -1,3 +1,4 @@
+import { changeIntake, intakeList } from './rounds/channel-intake.js'
 import { checkChannelReceipt } from './rounds/channel-receipts.js'
 import { memberUnassigned } from '../domain/channel-member-skills.js'
 import { runInheritance } from './admin/run-inheritance.js'
@@ -20,7 +21,7 @@ type StoredHandoffDraft = ModelRow & { targetKind?: string, sourceConversationId
 import { historicalJob, recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
 import type { JobLedgerPort } from '../../../kernel/storage/job-ledger-repository.js'
 import { localActivities, readJob } from '../../../kernel/storage/local-activities.js'
-import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
+import { identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import { composerReferences } from '../../../protocol/contracts/bot-composer.js'
 import {
   userImageAttachmentsSchema,
@@ -153,6 +154,34 @@ export class LocalBots {
   mobileQuestionReceipt(jobId: string) {
     const last = this.store.latestJobEvent(jobId, 'botQuestionResult')
     if (last) return { id:last.payload.requestId, answer:last.payload.answer, at:last.createdAt, by:last.payload.resolvedBy }
+  }
+
+  intakes(conversation: ModelRow) {
+    if (object(conversation.contextSession).invalidatedNeedsFresh || !this.isChannelOwner(String(conversation.ownerId))) return []
+    return intakeList(this.directoryRepo, String(conversation.id), conversation.contextStart).map(item => {
+      if (item.initialization) {
+        const { initialization, ...message } = item
+        return { ...message, initializationStatus: object(initialization).status }
+      }
+      if (item.kind !== 'selector') return item
+      const draft = object(item.draft)
+      const key = sha256(JSON.stringify([conversation.id, draft.routingStart ?? draft.version, conversation.contextStart]))
+      const result = this.directoryRepo.find('botRoutingDecision', key)
+      if (!result) return item
+      const { kind, member, scope } = result
+      const suggestion = { id: key, kind: kind === 'pending' ? 'clarify' : kind, member, scope }
+      return { ...item, suggestion }
+    })
+  }
+
+  intake(input: unknown) {
+    const id = opaqueId.parse(object(input).id)
+    const { conversation } = this.conversation(id)
+    const channel = this.records().channels.find(c => c.id === conversation.ownerId && !c.archived)
+    if (!channel) throw new WorkbenchError('FORBIDDEN', '此话题不可提交频道消息。', 403)
+    changeIntake(this.directoryRepo, input, conversation, !!object(object(channel.settings).routing).enabled)
+    const view = this.conversation(id)
+    return { ...view, intakes: this.intakes(view.conversation) }
   }
 
   isChannelOwner(id:string) { return this.records().channels.some(c=>c.id===id) }
@@ -494,6 +523,7 @@ export class LocalBots {
     const routingStart = String(current.text ?? '').trim() ? current.routingStart ?? version : version + 1
     const nextDraft = { version: version + 1, text: fields.text, assistantId: fields.assistantId ?? null,
       ...(routed ? { routingStart } : {}),
+      ...(current.intakeId && (fields.text.trim() || nextImages.length) ? { intakeId: current.intakeId } : {}),
       needsRecipient: current.needsRecipient === true && !selected, reference: fields.reference ?? null,
       ...(fields.recipientIds ? { recipientIds: [...new Set(fields.recipientIds)] } : {}),
       ...(fields.replyMatterId ? { replyMatterId: fields.replyMatterId } : {}),
@@ -521,7 +551,8 @@ export class LocalBots {
       if (conv.archived === true || archivedOwners.has(String(conv.ownerId))) continue
       const sess = this.directoryRepo.find(BOT_SESSION_KIND, convId) as StoredConversationSession | null
       if (sess?.invalidatedNeedsFresh === true) continue
-      for (const raw of [conv.draft, ...Object.values(object(conv.matterDrafts))]) {
+      for (const raw of [conv.draft, ...Object.values(object(conv.matterDrafts)),
+        ...intakeList(this.directoryRepo, convId, conv.contextStart).map(item => item.draft)]) {
         const d = object(raw)
         if (!Array.isArray(d.images)) continue
         for (const item of d.images) {

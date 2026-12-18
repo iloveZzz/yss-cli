@@ -2,8 +2,9 @@
 export function instructionText(text: string): string {
   return text.normalize('NFKC')
     .replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g, ' ')
-    .replace(/^\s*(?:>|日志(?:内容)?\s*[:：]|\[(?:INFO|WARN|ERROR|DEBUG)\]).*$/gim, ' ')
+    .replace(/^\s*(?:>|(?:日志(?:内容)?|示例|引文)\s*[:：]|\[(?:INFO|WARN|ERROR|DEBUG)\]).*$/gim, ' ')
     .replace(/`[^`\n]*`|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^'\n]*'|@[\p{L}\p{N}_.-]+/gu, ' ')
+    .replace(/(前端|后端|服务端)日志(?:内容)?\s*:[^。\n]*/g, '$1日志')
     .trim()
 }
 

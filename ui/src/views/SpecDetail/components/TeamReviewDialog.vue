@@ -21,6 +21,7 @@ const props = defineProps<{
   manage: boolean; report: boolean; decide: boolean; accept: boolean
 }>()
 const emit = defineEmits<{ close: []; submit: [payload: object] }>()
+const dialogOpen = ref(true)
 const action = props.request
 const item = computed(() => 'item' in action ? props.round.progress.items.find(row => row.id === action.item) : undefined)
 const hold = computed(() => action.kind === 'resolveHold' ? props.round.holds?.find(row => row.id === action.holdId) : undefined)
@@ -102,8 +103,8 @@ function submit() {
 </script>
 
 <template>
-  <ModalDialog :model-value="true" :title="[title, item?.id].join(' ')" :busy="busy"
-    :focus-fallback="focusFallback" @update:model-value="emit('close')">
+  <ModalDialog v-model="dialogOpen" :title="[title, item?.id].join(' ')" :busy="busy"
+    :focus-fallback="focusFallback" @after-leave="!dialogOpen && emit('close')">
     <form class="form-stack [overflow-wrap:anywhere]" @submit.prevent="submit">
       <MarkdownReading v-if="item" :source="item.rule" />
       <div v-if="hold"><MarkdownReading :source="hold.reason" /><span>{{ hold.source }}</span></div>
@@ -140,7 +141,7 @@ function submit() {
       <p v-else-if="stale" role="alert">当前依据已变化，输入已保留。请重新核对。</p>
       <p v-if="error" role="alert" class="text-destructive">{{ error }}</p>
       <div class="form-actions">
-        <Button type="button" variant="outline" :disabled="busy" @click="emit('close')">取消</Button>
+        <Button type="button" variant="outline" :disabled="busy" @click="dialogOpen = false">取消</Button>
         <Button v-if="isDecision && stale && permitted" type="button" @click="reviewLatest">按最新依据复核</Button>
         <Button v-else type="submit" :disabled="busy || stale || !permitted || missingInputs || (needsOriginal && !checked.length)">
           <LoadingIndicator :active="busy" />确认{{ title }}

@@ -115,6 +115,7 @@ export interface DeliveryReturnedOrigin {
 }
 
 export const createSchema = z.object({
+  copiedFrom: z.object({ id: opaqueId, version: z.int().positive() }).strict().optional(),
   specId: opaqueId,
   specVersion: z.string().min(1).max(256),
   draft: draftSchema,
@@ -153,7 +154,10 @@ export type AcceptanceRequest = AcceptanceFields & {
 }
 
 export const commandSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('revise'), version: z.int().nonnegative(), draft: draftSchema }).strict(),
+  z.object({ action: z.literal('revise'), version: z.int().nonnegative(), draft: draftSchema,
+    specVersion: z.string().min(1).max(256).optional() }).strict(),
+  z.object({ action: z.literal('trash'), version: z.int().positive(), end: z.boolean().default(false) }).strict(),
+  z.object({ action: z.literal('restore'), version: z.int().positive() }).strict(),
   z.object({ action: z.literal('workspace'), version: z.int().nonnegative() }).strict(),
   z.object({
     action: z.literal('prepare'),
@@ -243,6 +247,8 @@ export interface ResolvedTarget {
 }
 
 export interface DeliveryScope {
+  sourceVersion?: string
+  changes?: string[]
   revision: number
   candidateKey: string
   draft: z.infer<typeof draftSchema>
@@ -398,6 +404,8 @@ export function receiptMatches(receipt: StoredReceipt, request: AcceptanceReques
 }
 
 export interface StoredDeliveryTask {
+  trash?: { at: string, by: string, previousStatus: DeliveryStatus }
+  copiedFrom?: { id: string, revision: number, sourceVersion: string }
   [key: string]: unknown
   id: string
   version: number
@@ -461,6 +469,8 @@ export function asDeliveryTask(raw: ModelRow | null): StoredDeliveryTask | null 
     id: raw.id,
     version: raw.version,
     status: raw.status as DeliveryStatus,
+    ...(raw.trash && typeof raw.trash === 'object' ? { trash: raw.trash as StoredDeliveryTask['trash'] } : {}),
+    ...(raw.copiedFrom && typeof raw.copiedFrom === 'object' ? { copiedFrom: raw.copiedFrom as StoredDeliveryTask['copiedFrom'] } : {}),
     source,
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : '',
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',

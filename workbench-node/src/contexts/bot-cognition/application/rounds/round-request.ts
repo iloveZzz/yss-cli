@@ -94,6 +94,7 @@ export function prepareRoundRequest(
       (bot.submissionSource === 'cli') === externalRequest &&
       bot.conversationId === convId &&
       bot.assistantId === parsed.assistantId &&
+      bot.retryOf === parsed.retryRoundId &&
       (!parsed.expectedRuntime ||
         (requested.host === parsed.expectedRuntime.host &&
           (requested.thinkingLevel ?? null) === (parsed.expectedRuntime.thinkingLevel ?? null) &&

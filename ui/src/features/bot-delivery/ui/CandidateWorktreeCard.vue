@@ -5,7 +5,6 @@ import type { DeliveryView } from '@/services/workbench-delivery'
 
 defineProps<{
   current: DeliveryView
-  canRevise: boolean
   available: boolean
   busy: boolean
   collapsed: boolean
@@ -13,7 +12,6 @@ defineProps<{
 
 const emit = defineEmits<{
   'update:collapsed': [value: boolean]
-  openRevise: []
   createWorkspace: []
 }>()
 </script>
@@ -25,7 +23,6 @@ const emit = defineEmits<{
         :aria-expanded="!collapsed" @click="emit('update:collapsed', !collapsed)">
         <ChevronRight class="delivery-chevron" />工程范围 · {{ current.scope.implement.checkout.name }}
       </button>
-      <Button v-if="canRevise" type="button" variant="ghost" size="sm" :disabled="busy" @click="emit('openRevise')">核对新修订</Button>
     </div>
     <div v-if="!collapsed" class="delivery-section">
       <p>{{ current.scope.draft.deliverable }}</p>

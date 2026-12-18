@@ -132,7 +132,11 @@ watch([() => props.assistantId, configurationProject, configurationDirectory, re
   loading.value = true
   void getBotConfiguration(id, project, path, controller.signal)
     .then(value => { if (!controller.signal.aborted) data.value = value })
-    .catch(cause => { if (!controller.signal.aborted) loadError.value = errorMessage(cause) })
+    .catch(cause => {
+      if (controller.signal.aborted) return
+      if (cause instanceof ApiError && [401, 403, 404, 410].includes(cause.status)) data.value = undefined
+      loadError.value = errorMessage(cause)
+    })
     .finally(() => { if (!controller.signal.aborted) loading.value = false })
 }, { immediate: true })
 

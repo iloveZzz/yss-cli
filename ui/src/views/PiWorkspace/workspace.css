@@ -349,15 +349,6 @@
   .pi-round[data-live-turn='true'] :is(.conversation-user .conversation-message-body, .a2ui-surface) {
     animation: pi-detail-enter 210ms var(--workbench-motion-ease);
   }
-  .pi-session-title .pi-felt-avatar { transition: transform 170ms var(--workbench-motion-ease); }
-  .pi-session-title:focus-visible .pi-felt-avatar { transform: translateY(-2px); }
-  @media (hover: hover) {
-    .pi-session-title:hover .pi-felt-avatar { transform: translateY(-2px); }
-  }
-  :is(.pi-history-heading, .pi-composer-tools) [data-slot='button'] {
-    transition: transform 145ms ease-out, background-color 145ms ease-out;
-  }
-  :is(.pi-history-new, .pi-send):active:not(:disabled) { transform: scale(.94); }
   .pi-status-dot[data-workbench-run-motion]::after {
     animation: workbench-run-breathe 2.2s ease-in-out 2;
     animation-delay: var(--workbench-run-delay, 0ms);
@@ -368,12 +359,6 @@
   }
   .pi-panel-enter-from, .pi-panel-leave-to { translate: -12px; opacity: 0; }
   .pi-summary:is(.pi-panel-enter-from, .pi-panel-leave-to) { translate: 12px; }
-  .pi-review-dialog[data-slot='dialog-content'][data-state='open'] {
-    animation: workbench-fade-in var(--workbench-motion-panel) var(--workbench-motion-ease);
-  }
-  .pi-review-dialog[data-slot='dialog-content'][data-state='closed'] {
-    animation: workbench-fade-out var(--workbench-motion-fast) ease-in both;
-  }
 }
 @keyframes pi-detail-enter {
   from { opacity: .45; translate: 0 4px; }
@@ -398,5 +383,4 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .pi-round [data-slot='trace-collapsible-trigger'] [data-slot='trace-icon'] { transition: none; }
-  .pi-sheet[data-slot='sheet-content'], [data-slot='sheet-overlay']:has(+ .pi-sheet) { animation: none; }
 }

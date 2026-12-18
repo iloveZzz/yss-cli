@@ -543,7 +543,6 @@ const pageActionsInToolbar = useDshPageActions(() => [
 .request-tabs :deep([data-slot='tabs-trigger'][data-state='active']) {
   color: var(--yss-color-primary-control-active);
   border-bottom-color: var(--yss-color-primary-control);
-  font-weight: 600;
 }
 .tab-count {
   min-width: 18px;

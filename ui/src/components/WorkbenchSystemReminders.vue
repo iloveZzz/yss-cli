@@ -715,9 +715,6 @@ function specRowMeta(item: HomeSpecReminderItem): string {
   background: var(--brand-color-bg-elevated);
   box-shadow: var(--workbench-glass-popup-shadow);
 }
-:global([data-slot='sheet-content'].workbench-reminders-sheet[data-side='right']) {
-  --sheet-x: calc(100% + 44px);
-}
 :global(.workbench-reminders-sheet > [data-slot='sheet-header'].workbench-reminders-heading) {
   display: flex;
   flex-direction: row;

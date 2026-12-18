@@ -118,7 +118,6 @@ function select(id: string) {
 .outline-link[aria-current='location'] {
   background: var(--yss-colors-primary-bg);
   color: var(--yss-color-primary-control-active);
-  font-weight: 650;
 }
 .outline-link:focus-visible { outline-offset: -2px; }
 @media (prefers-reduced-motion: no-preference) {

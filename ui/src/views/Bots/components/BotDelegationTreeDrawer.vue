@@ -624,7 +624,6 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
 .dlg-seg-tab[data-active="true"] {
   background: var(--card);
   color: var(--foreground);
-  font-weight: 600;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 .dlg-inline-btn {

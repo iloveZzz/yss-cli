@@ -48,6 +48,7 @@ export function routingForMembers<T extends ChannelRouting>(value: T | undefined
   const subset = <T>(items: Record<string, T>) => Object.fromEntries(Object.entries(items).filter(([id]) => keep.has(id)))
   return { ...value, examples: subset(value.examples),
     baseline: value.baseline && subset(value.baseline),
+    preferred: value.preferred && Object.fromEntries(Object.entries(value.preferred).filter(([, id]) => keep.has(id))),
     textGrants: authority?.textGrants && subset(authority.textGrants),
     selectorGrant: authority?.selectorGrant }
 }

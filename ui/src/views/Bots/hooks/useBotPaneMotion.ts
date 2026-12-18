@@ -4,15 +4,14 @@ import { reduced } from '@/features/appearance'
 // Keep the splitter registered until its exit finishes. Margins reveal the
 // whole pane without squeezing its contents or saving intermediate widths.
 export function useBotPaneMotion(
-  id: 'bot-nav-pane' | 'bot-settings-pane' | 'bot-canvas-pane' | 'bot-visual-drawer',
+  id: 'bot-nav-pane' | 'bot-settings-pane' | 'bot-canvas-pane',
   visible: Ref<boolean>,
   available: () => boolean,
   dragging: Ref<boolean>,
 ) {
   const mounted = shallowRef(visible.value)
   const side = id === 'bot-nav-pane' ? 'left' : 'right'
-  const drawer = id === 'bot-visual-drawer'
-  const property = drawer ? 'transform' : side === 'left' ? 'marginLeft' : 'marginRight'
+  const property = side === 'left' ? 'marginLeft' : 'marginRight'
   let animation: Animation | undefined
   let revision = 0
 
@@ -35,7 +34,7 @@ export function useBotPaneMotion(
     }
     mounted.value = true
     await nextTick()
-    if (open && !existing && !drawer) {
+    if (open && !existing) {
       // Let the other nextTick callbacks restore sibling widths, then wait
       // for Reka to apply the resulting layout before freezing it.
       await Promise.resolve()
@@ -46,18 +45,14 @@ export function useBotPaneMotion(
     const group = panel?.parentElement
     if (!panel || !group) { mounted.value = open; return }
 
-    // Only split panes resize the centre. The narrow drawer floats above it.
-    if (!drawer) {
-      for (const sibling of group.querySelectorAll<HTMLElement>(':scope > .bot-pane:not(.bot-pane-main)')) {
-        if (!sibling.dataset.sliding) sibling.style.setProperty('--bot-slide-width', sibling.offsetWidth + 'px')
-      }
+    for (const sibling of group.querySelectorAll<HTMLElement>(':scope > .bot-pane:not(.bot-pane-main)')) {
+      if (!sibling.dataset.sliding) sibling.style.setProperty('--bot-slide-width', sibling.offsetWidth + 'px')
     }
-    const hidden = drawer ? 'translateX(100%)' : -panel.offsetWidth + 'px'
-    const shown = drawer ? 'translateX(0)' : '0px'
+    const hidden = -panel.offsetWidth + 'px'
     panel.dataset.sliding = side
     const motion = animation = panel.animate([
       { [property]: start ?? hidden },
-      { [property]: open ? shown : hidden },
+      { [property]: open ? '0px' : hidden },
     ], { duration: open ? 260 : 200, easing: open ? 'cubic-bezier(.2,.8,.2,1)' : 'cubic-bezier(.4,0,.6,1)', fill: 'both' })
     motion.onfinish = () => {
       if (revision !== token) return

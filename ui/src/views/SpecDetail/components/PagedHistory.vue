@@ -299,7 +299,6 @@ watch(
   background: var(--yss-colors-primary-bg, #edf2ff);
   border-color: #cbd9fc;
   color: var(--yss-color-primary-control, #3e6ae1);
-  font-weight: 600;
 }
 
 .history-filter-count {

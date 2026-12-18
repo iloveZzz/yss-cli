@@ -149,7 +149,7 @@ button.compactState{width:100%;height:31px;justify-content:flex-start;background
 .panelTabs{gap:0}
 .panelTabs [data-slot=tabs-list]{width:100%;border-radius:0;border-block:1px solid var(--line);height:40px;background:#fafbfd;padding:0 12px;gap:8px}
 .panelTabs [data-slot=tabs-trigger]{font-size:13px;box-shadow:none;border:0;position:relative;color:var(--sub);background:transparent;border-radius:0}
-.panelTabs [data-slot=tabs-trigger][data-state=active]{color:var(--blue);font-weight:600}
+.panelTabs [data-slot=tabs-trigger][data-state=active]{color:var(--blue)}
 .panelTabs [data-slot=tabs-trigger][data-state=active]:after{content:"";position:absolute;width:34px;height:2px;background:var(--blue);bottom:-1px}
 .panelTabs [data-slot=tabs-content]{padding:12px 18px 18px;min-width:0}
 .subhead{font-weight:600;font-size:13px;margin:1px 0 11px}.subhead small{font-size:11px}
@@ -254,7 +254,6 @@ button,button[data-slot=button]{min-height:0;padding-block:0}
 .favorites i,.navInfo i{background:#416de0;border-radius:50%;width:7px;height:7px;flex:none}
 .favorites i{position:absolute;right:14px;top:7px;box-shadow:0 0 0 2px #fff}
 .catalog .sectionTitle{margin-top:5px;padding:0 4px 0 6px;color:#475a72}
-.catalog .matter.chosen{height:36px;background:#fff9}
 /* 标题和头像共用左边线。展开状态由右侧文件夹表示。 */
 .folderSet{margin:13px -7px 0;container-type:inline-size}
 .folderHead{height:30px;padding:0 4px 0 10px;gap:3px}
@@ -265,7 +264,7 @@ button,button[data-slot=button]{min-height:0;padding-block:0}
 .folderHead .row[data-state=closed] svg{transform:rotate(-90deg);opacity:1}
 .folderHead .row:is(:hover,:focus-visible) svg{opacity:1}
 .entryWrap{position:relative;border-radius:9px;margin:1px 0}
-.entryWrap.active,.entryWrap:is(:hover,:focus-within,:has([data-state=open])){background:#e9ebef}
+.entryWrap:not(.active):is(:hover,:focus-within,:has([data-state=open])){background:#e9ebef}
 .entryWrap.active{background:#e6ebf4}
 .entryWrap button.navItem{width:100%;height:60px;gap:11px;padding:6px 10px;text-align:left;white-space:nowrap;border:0;justify-content:flex-start;color:#1e222b}
 .entryWrap button.navItem:hover,.folderHead .row:hover{color:#161922;background:transparent}

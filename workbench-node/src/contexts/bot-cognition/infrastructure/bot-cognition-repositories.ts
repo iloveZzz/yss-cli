@@ -35,6 +35,7 @@ type BotDirectoryKind =
   | 'botChannelMatter'
   | 'botChannelReceipt'
   | 'botRoutingDecision'
+  | 'botChannelIntake'
   | 'botCognitiveReview'
   | 'botConfigSnapshot'
   | 'botConversation'
@@ -103,7 +104,7 @@ export class BotDirectoryRepository {
   constructor(private readonly store: WorkbenchStore) {
     const kinds: BotDirectoryKind[] = [
       'botSkillSnapshot', 'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botReminderDismissal', 'botCanvasSnapshot',
-      'botCatalog', 'botChannelMatter', 'botChannelReceipt', 'botRoutingDecision', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
+      'botCatalog', 'botChannelMatter', 'botChannelReceipt', 'botRoutingDecision', 'botChannelIntake', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
       'botCreation', 'botDelegationBatch', 'botDelegationGuardrails', 'botDelegationTask', 'botDelegationWorktree', 'botDelegationWrite', 'botDelegationTrial', 'botCandidateRevision', 'botIntegrationSnapshot', 'botEvidence',
       'botExternalRequest', 'botFirstRunShaping', 'botHomeRestore', 'botProjectPreparation', 'botHomeSetup', 'botHomeSelection', 'botQueuedNote',
       'botSetupGuide', 'botSetupProposal', 'botSetupReceipt', 'botStructuredInput', 'botWatcher',
@@ -124,7 +125,7 @@ export class BotDirectoryRepository {
           ? z.object({ id: z.string().min(1), status: z.enum(['queued', 'consumed', 'readyToSend', 'unconsumed_retained', 'withdrawn']) }).passthrough()
           : schema,
         readSchema: schema,
-        readFailurePolicy: kind === 'botChannelMatter' || kind === 'botChannelReceipt' || kind === 'botRoutingDecision' ? 'fail-closed' : 'quarantine-and-warn',
+        readFailurePolicy: kind === 'botChannelMatter' || kind === 'botChannelReceipt' || kind === 'botRoutingDecision' || kind === 'botChannelIntake' ? 'fail-closed' : 'quarantine-and-warn',
         indexedPaths: DIRECTORY_INDEX_PATHS[kind] ?? [],
       }))
     }
@@ -162,6 +163,16 @@ export class BotDirectoryRepository {
       kind, id, payload: { id, status: id.startsWith('local:') ? 'local' : 'dismissed' },
     }))
     if (records.length) this.store.commitEffects({ records })
+  }
+
+  saveIntakes(id: string, items: ModelRow[], prior: ModelRow | null, conversation?: ModelRow, queued = prior?.queued) {
+    const kind = 'botChannelIntake'
+    this.store.commitEffects({
+      guards: [{ kind, id, ...(prior ? { expectedVersion: Number(prior.version) } : { mustNotExist: true }) },
+        ...(conversation ? [{ kind: 'botConversation', id, expectedVersion: Number(conversation.version) }] : [])],
+      records: [{ kind, id, payload: { id, conversationId: id, items, queued, version: Number(prior?.version ?? 0) + 1 } },
+        ...(conversation ? [{ kind: 'botConversation', id, payload: conversation }] : [])],
+    })
   }
 
   saveMatterGroup(items: MatterRecord[]): void {

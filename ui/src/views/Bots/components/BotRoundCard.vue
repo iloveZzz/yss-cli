@@ -44,7 +44,7 @@ import BotTraceDialog from './BotTraceDialog.vue'
 
 const props = defineProps<{ job: BotRound; unreadEventId?: number; liveHintReady: boolean; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean;
   sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean;
-  canBranch?: boolean; branchBusy?: boolean;
+  canBranch?: boolean; branchBusy?: boolean; canChangeRetryModel?: boolean;
   isLatestRound?: boolean; showNext?: boolean; nextTitle?: string;
   stalled?: boolean;
   contextUsage?: BotContextUsageSnapshot | null;
@@ -56,7 +56,7 @@ const props = defineProps<{ job: BotRound; unreadEventId?: number; liveHintReady
   latestVersionByLogical?: Readonly<Record<string, number>>;
   prepareQuestionContinuation?: (job: BotRound, question: BotQuestion, answer: string) => Promise<boolean> }>()
 const emit = defineEmits<{ read: [jobId: string]; activity: [jobId: string, activity?: AvatarActivity]; next: []; updated: [job: BotRound]; quote: [reference: BotReference];
-  source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [];
+  source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean, changeModel?: boolean]; reviewed: [];
   branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot];
   locateInput: [id: string]; pinHistory: [node: HTMLElement];
   structuredInputsUpdated: [conversationId: string, cards: BotStructuredInputCard[]];
@@ -301,6 +301,9 @@ const resultError = computed(() => {
   const message = objectValue(current.value.error).message
   return typeof message === 'string' ? message.trim() : ''
 })
+// Older runs stored a process-wide extension warning instead of the provider error.
+const visibleError = computed(() => /^Pi 本轮模型调用失败。\s*Pi stderr:\s*bili-plugin: legacy id lane bail[^\n]*$/.test(resultError.value)
+  ? 'Pi 本轮模型调用失败，原记录未保存上游错误。请稍后重试或换个模型继续。' : resultError.value)
 const displayableRows = computed(() => rows.value.filter(row => {
   if (row.kind === 'message') return Boolean(toRaw(row).text.trim())
   if (row.kind === 'reasoning') return row.status === 'inProgress' || Boolean(row.text.trim())
@@ -1126,7 +1129,7 @@ const wakeupPromptOpen = shallowRef(false)
       <div v-if="display.result" ref="conclusion" :id="'bot-conclusion-' + job.id" tabindex="-1" class="bot-round-footer">
         <p v-if="display.result.fallback" class="muted">{{ display.result.fallback }}</p>
         <p v-if="writeNotice" class="bot-notice" role="status">{{ writeNotice }}</p>
-        <p v-if="resultError" class="bot-notice" role="status">{{ resultError }}</p>
+        <p v-if="resultError" class="bot-notice" role="status">{{ visibleError }}</p>
         <ol v-if="guidance.length" aria-label="轮中引导回执" class="grid gap-2">
           <li v-for="(item, index) in guidance" :key="item.id">
             <p class="muted">追加 {{ index + 1 }} · {{ item.label }}</p>
@@ -1162,6 +1165,10 @@ const wakeupPromptOpen = shallowRef(false)
             </Button>
             <Button v-if="!current.bot.verificationSource && !job.bot.consultation" type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary" @click="emit('continue', job, remaining, false)">
               <CornerDownRight :size="13" aria-hidden="true" /><span>继续处理</span>
+            </Button>
+            <Button v-if="canChangeRetryModel && current.status === 'failed'" type="button" size="sm" variant="ghost"
+              class="bot-round-action-btn" aria-haspopup="dialog" @click="emit('continue', job, remaining, false, true)">
+              <span>更换模型继续</span>
             </Button>
             <Button v-if="current.status !== 'completed' && !current.bot.verificationSource && !job.bot.consultation" type="button" size="sm" variant="ghost" class="bot-round-action-btn"
               @click="emit('continue', job, job.bot.expectedDelivery ?? [], true)">

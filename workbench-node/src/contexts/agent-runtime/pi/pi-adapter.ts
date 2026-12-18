@@ -69,6 +69,7 @@ export class PiExecutionAdapter implements AgentExecutionPort {
   readonly supportsHomeWorkspace = true
   readonly supportsUserImages = true
   readonly supportsMidTurnSteer = true
+  readonly supportsChannelRetryModel = true
   readonly requiresExplicitModel = true
   readonly displayName = 'Pi'
   readonly unavailableMessage = 'Pi 运行时不可用。'

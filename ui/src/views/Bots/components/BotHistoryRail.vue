@@ -154,11 +154,10 @@ function jump(id: string) {
   height: 2px;
   background: currentColor;
   border-radius: 2px;
-  transition: width var(--workbench-motion-fast), color var(--workbench-motion-fast);
 }
 .history-track button[aria-current] { color: var(--foreground); }
 .history-track button:is(:hover, :focus-visible) { color: var(--primary); }
-.history-track button:is([aria-current], :hover, :focus-visible)::before { width: min(14px, 80%); }
+.history-track button[aria-current]::before { width: min(14px, 80%); }
 .history-preview {
   position: absolute;
   inset-inline-start: var(--track-width);

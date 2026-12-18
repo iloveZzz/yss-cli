@@ -1,3 +1,5 @@
+@import '../src/styles/press.css';
+
 :root {
   font-family: var(--brand-font-family);
   color: var(--brand-color-text);
@@ -156,19 +158,8 @@ button:disabled { opacity: .55; }
   }
 }
 
-.panel-button:active:not(:disabled, [aria-disabled='true']) {
-  border-color: var(--edge);
-  color: var(--yss-color-primary-control-active);
-  background: var(--yss-colors-primary-bg);
-}
-
 @media (prefers-reduced-motion: no-preference) {
-  .panel-button > svg {
-    transition: opacity var(--workbench-motion-fast),
-      transform var(--workbench-motion-fast) var(--workbench-motion-ease);
-  }
-  .panel-button:active:not(:disabled, [aria-disabled='true']) > svg { transform: scale(.86); }
-  .panel-button-hide:active:not(:disabled) > svg { transform: translateY(2px); }
+  .panel-button > svg { transition: opacity var(--workbench-press-release); }
 }
 
 .session-bar {
@@ -190,7 +181,7 @@ button:disabled { opacity: .55; }
   white-space: nowrap;
 }
 .button:hover:not(:disabled) { background: var(--yss-colors-primary-bg); }
-.button.primary { border-color: transparent; background: var(--primary); color: var(--yss-color-on-primary); }
+.button.primary { --press-fill: var(--workbench-press-ink); border-color: transparent; background: var(--primary); color: var(--yss-color-on-primary); }
 .button.primary:hover:not(:disabled) { background: var(--yss-color-primary-control-hover); }
 
 .tablist {

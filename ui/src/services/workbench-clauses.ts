@@ -139,6 +139,10 @@ export interface ProjectedFrClause {
 }
 
 export interface SpecClausesResponse {
+  confirmedDigest?: string
+  diskDelta?: import('./workbench-delivery').DeliveryDelta
+  teamVersionChanged?: boolean
+  taskDeltas?: { id: string; goal: string; revision: number; status: string; delta: import('./workbench-delivery').DeliveryDelta }[]
   sourceDigest?: string
   specId: string | null
   teamSpecId: string | null

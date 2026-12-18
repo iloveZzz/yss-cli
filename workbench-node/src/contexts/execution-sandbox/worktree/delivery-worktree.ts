@@ -252,7 +252,7 @@ export async function prepareCandidateWorktree(options: {
 
   let created = false
   try {
-    await runGit(options.pinned.gitRoot, ['worktree', 'add', '-B', branch, worktree, options.pinned.expectedHead], 30_000)
+    await runGit(options.pinned.gitRoot, ['worktree', 'add', '-b', branch, worktree, options.pinned.expectedHead], 30_000)
     created = true
     const headNow = (await runGit(worktree, ['rev-parse', 'HEAD'])).stdout.toString('utf8').trim()
     if (headNow !== options.pinned.expectedHead) {
@@ -268,13 +268,8 @@ export async function prepareCandidateWorktree(options: {
       await removeCandidateWorktree(candidate).catch((cleanupError) => {
         recordWorktreeCleanupFailure('rollback_created_worktree', candidate.worktree, cleanupError)
       })
-    } else {
-      try {
-        rmSync(worktree, { recursive: true, force: true })
-      } catch (cleanupError) {
-        recordWorktreeCleanupFailure('rollback_uncreated_worktree_dir', worktree, cleanupError)
-      }
     }
+    // A failed Git add does not prove ownership of a pre-existing directory or branch.
     throw error
   }
 }
@@ -344,6 +339,7 @@ export async function pruneOrphanDeliveryWorktrees(
   const activeKeys = new Set(activeCandidates.map(c => c.key))
   const activeBranches = new Set(activeCandidates.map(c => c.branch))
   const removedDirs: string[] = []
+  const orphanBranches = new Set<string>()
   const removedBranches: string[] = []
   const failures: WorktreeCleanupFailure[] = []
 
@@ -365,20 +361,19 @@ export async function pruneOrphanDeliveryWorktrees(
   try {
     for (const entry of readdirSync(baseDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue
-      if (activeKeys.has(entry.name)) continue
+      if (activeKeys.has(entry.name) || !/^[0-9a-f]{32}$/.test(entry.name)) continue
       const orphanDir = join(baseDir, entry.name)
       try {
         const gitFile = readFileSync(join(orphanDir, '.git'), 'utf8')
-        const gitdirMatch = gitFile.match(/^gitdir:\s*(.+)$/m)
-        if (gitdirMatch?.[1]) {
-          const idx = gitdirMatch[1].indexOf('/.git/worktrees/')
-          if (idx > 0) gitRoots.add(gitdirMatch[1].slice(0, idx))
-        }
-      } catch (error) {
-        trackFailure('inspect_orphan_worktree_gitfile', orphanDir, error)
-      }
-      try {
-        rmSync(orphanDir, { recursive: true, force: true })
+        const root = gitFile.match(/^gitdir:\s*(.+)\/\.git\/worktrees\//m)?.[1]
+        if (!root || !gitRoots.has(root)) continue
+        const branch = 'yss/bot-' + entry.name
+        const head = (await runGit(orphanDir, ['branch', '--show-current'])).stdout.toString('utf8').trim()
+        if (head !== branch || activeBranches.has(branch)) continue
+        const dirty = await runGit(orphanDir, ['status', '--porcelain', '--ignored', '--untracked-files=all'])
+        if (dirty.stdout.length) continue
+        await runGit(root, ['worktree', 'remove', orphanDir])
+        orphanBranches.add(root + '/' + branch)
         removedDirs.push(orphanDir)
       } catch (error) {
         trackFailure('remove_orphan_worktree_dir', orphanDir, error)
@@ -392,16 +387,12 @@ export async function pruneOrphanDeliveryWorktrees(
 
   for (const gitRoot of gitRoots) {
     try {
-      try {
-        await runGit(gitRoot, ['worktree', 'prune'])
-      } catch (error) {
-        trackFailure('git_worktree_prune', gitRoot, error)
-      }
+      if (!orphanBranches.size) continue
       const refsOut = await runGit(gitRoot, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/yss/bot-*'])
       for (const ref of refsOut.stdout.toString('utf8').split('\n').map(s => s.trim()).filter(Boolean)) {
-        if (!ref.startsWith('yss/bot-') || activeBranches.has(ref)) continue
+        if (!orphanBranches.has(gitRoot + '/' + ref) || activeBranches.has(ref)) continue
         try {
-          await runGit(gitRoot, ['branch', '-D', ref])
+          await runGit(gitRoot, ['branch', '-d', ref])
           removedBranches.push(ref)
         } catch (error) {
           trackFailure('remove_orphan_branch', `${gitRoot}:${ref}`, error)

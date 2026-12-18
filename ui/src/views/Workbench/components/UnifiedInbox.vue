@@ -267,7 +267,6 @@ const specFilterLink = computed(() => ({
 .unified-inbox .inbox-domain-btn[data-state='active'] {
   color: var(--yss-color-primary-control-active);
   background: var(--brand-color-bg-container);
-  font-weight: 600;
   box-shadow: 0 1px 2px color-mix(in srgb, #19263e 8%, transparent);
 }
 .unified-inbox .inbox-domain-btn:focus-visible {

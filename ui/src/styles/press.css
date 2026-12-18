@@ -1,0 +1,52 @@
+/* Native activation owns the action. Only the release interpolates, so the
+   next press can interrupt it without timers, transforms or a second click. */
+:is(button, a[href], summary, [data-slot='button'], [role='button'], [role='tab'],
+    [role='option'], [role^='menuitem'], [role='radio'], [role='checkbox'], [role='switch'],
+    input, textarea, select, [data-clickable='true']) {
+  @media (prefers-reduced-motion: no-preference) {
+    transition: background-color var(--workbench-press-release) ease-out,
+      color var(--workbench-press-release) ease-out, border-color var(--workbench-press-release) ease-out;
+  }
+
+  /* Delegated rows and cards leave nested actions in charge of their own press. */
+  :root &:is([data-touch-pressed], :active:not(:where([data-touch-input] *))):not(:disabled, [aria-disabled='true'], [data-disabled], [data-dragging='true'],
+      :where([data-clickable='true']:has(:is(button, a[href], input, textarea, select, [role='button'], [data-row-control]):active))) {
+    transition-duration: 0s;
+
+    &:not(input, textarea, [role='switch'], [role='checkbox'], [role='radio'], [data-variant='link'],
+        a:not([data-slot='button'], [role='button'], .project-shortcut)) {
+      background-color: var(--press-fill, var(--workbench-press-surface));
+    }
+    &:is(input, textarea, [role='checkbox'], [role='radio']) {
+      border-color: var(--workbench-press-ink);
+    }
+    &:is([role='switch'], input[type='checkbox'], input[type='radio']) {
+      box-shadow: inset 0 0 0 2px var(--workbench-press-ink);
+    }
+    &:is(a:not([data-slot='button'], [role='button'], .project-shortcut), [data-variant='link']) {
+      color: var(--workbench-press-ink);
+      text-decoration: underline;
+    }
+    @media (forced-colors: active) {
+      outline: 2px solid Highlight;
+      outline-offset: -3px;
+    }
+  }
+}
+
+/* Keep a disabled child in hit testing so its row can't receive the click. */
+[data-clickable='true'] button:disabled {
+  pointer-events: auto;
+}
+
+:where([data-slot='button']:is(:not([data-variant]), [data-variant='default']), [data-slot='alert-dialog-action']) {
+  --press-fill: var(--workbench-press-ink);
+}
+[data-slot='button'][data-variant='destructive'] {
+  --press-fill: color-mix(in srgb, var(--destructive, var(--brand-color-error-active)) 86%, black);
+}
+@media (forced-colors: active) {
+  :is(button, a[href]):is([aria-selected='true'], [aria-pressed='true'], [aria-current='location'], [aria-current='page']) {
+    text-decoration: underline;
+  }
+}

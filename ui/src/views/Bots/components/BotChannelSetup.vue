@@ -360,7 +360,7 @@ function submit() {
       <CreationProjectStatus :check="projectCheck" :busy="busy" />
       <div class="roles">
         <div class="role">
-          <div><strong class="line"><Star class="text-amber-500" />默认答复助手</strong><small>按专业分配，只有一般交流交默认助手</small></div>
+          <div><strong class="line"><Star class="text-amber-500" />默认答复助手</strong><small>负责一般交流</small></div>
           <SingleSelect v-model="effectiveAnswer" content-class="channel-seat-menu" :title="answer?.name" aria-label="默认答复助手" :options="memberOptions" size="sm" />
         </div>
         <div class="role">
@@ -519,7 +519,7 @@ button:not(:disabled) { cursor: pointer; }
 .role + .role, .seat + .seat { border-top: 1px solid var(--setup-border-soft); }
 .modes { display: flex; background: var(--muted); border-radius: 7px; padding: 3px; }
 .modes button { flex: 1; min-height: 26px; color: var(--setup-ink-muted); border-radius: 5px; }
-.modes button[aria-pressed=true] { color: var(--setup-ink); background: var(--setup-surface-card); font-weight: 600; box-shadow: 0 1px 3px #0002; }
+.modes button[aria-pressed=true] { color: var(--setup-ink); background: var(--setup-surface-card); box-shadow: 0 1px 3px #0002; }
 .members { padding: 0 12px; margin: -4px 0 0; list-style: none; }
 .seat {
   align-items: center;

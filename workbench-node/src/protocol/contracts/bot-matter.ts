@@ -171,7 +171,7 @@ export const channelMatterSchema = z.object({
     steps: z.array(z.object({
       key: id, assistantId: id, role: id, projectId: z.string(), pinned: z.boolean(),
       needs: ids, gated: z.boolean(), readOnly: z.boolean().optional(), write: z.boolean(), independent: z.boolean(),
-      projectChanged: z.boolean().optional(), excludedEvidence: ids.optional(), priorTasks: ids, replaced: ids, remaining: z.string().optional(),
+      projectChanged: z.boolean().optional(), excludedEvidence: ids.optional(), priorTasks: ids, replaced: ids, remaining: z.string().optional(), handoff: z.string().max(1200).optional(),
     })),
   }).optional(),
   writeHolds: z.array(z.object({
@@ -217,6 +217,8 @@ export const matterCommandSchema = z.discriminatedUnion('action', [
   z.object({ ...common, action: z.literal('transferReceipt'), batchId: id, recipientId: id, digest: transferDigest, parts: transferParts }),
   z.object({ ...common, action: z.literal('selectHome'), homeId: id, mapDigest: id, projectIds: selection, checkouts: selection }),
   z.object({ ...common, action: z.literal('createRelatedMatter'), deliveryId: id, goal: required }),
+  z.object({ ...common, action: z.literal('reassignStep'), key: id, from: id, to: id, reviewed: z.literal(true),
+    digest: z.string().regex(/^[a-f0-9]{64}$/), remaining: z.string().trim().min(1).max(1200) }),
   z.object({ ...common, action: z.literal('confirmRecipients'), audience: audienceChoice }),
   z.object({ ...common, action: z.literal('confirmRules'), defer: z.boolean().optional(), revision: z.int().positive() }),
   z.object({ ...common, action: z.literal('adoptProject'), projectId: id }),
@@ -234,7 +236,8 @@ export const matterCommandSchema = z.discriminatedUnion('action', [
   z.object({ ...common, action: z.literal('reconcileStop'), jobId: id }),
   z.object({ ...common, action: z.literal('summarize'), manual: z.boolean().optional() }),
   z.object({ ...common, action: z.literal('budget'), addRounds: z.int().positive().optional(), addMinutes: z.int().positive().optional() }),
-  z.object({ ...common, action: z.enum(['decision', 'block']), reason: required }),
+  z.object({ ...common, action: z.literal('decision'), reason: required, continueLocated: z.array(id).min(1).max(32).optional() }),
+  z.object({ ...common, action: z.literal('block'), reason: required }),
   z.object({ ...common, action: z.literal('signoff'), signoff }),
   z.object({ ...common, action: z.literal('return'), checkIds: selection, reason: required }),
   z.object({ ...common, action: z.literal('invite'), ...invitationFields }),

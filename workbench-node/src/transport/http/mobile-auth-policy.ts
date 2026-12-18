@@ -228,7 +228,7 @@ export function mobileActionPolicyMiddleware(ctx: ServerContext): RequestHandler
       const device = ctx.mobileControl.findDevice(view.deviceId)
       if (device?.status !== 'active') return desktopOnly()
       if (post && /^\/bots\/deliveries\/create\/[0-9a-f]{32}$/.test(path)) {
-        if (!ctx.capabilities.canDeliver()) return desktopOnly()
+        if (!ctx.capabilities.canDeliver() || body.copiedFrom) return desktopOnly()
         return next() // saves a draft, never issues a mandate
       }
       const delivery = path.match(/^\/bots\/deliveries\/[0-9a-f]{32}(?:\/requests\/[0-9a-f]{32}\/(send|reconcile))?$/)

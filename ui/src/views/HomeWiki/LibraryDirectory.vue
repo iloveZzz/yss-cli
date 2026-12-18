@@ -94,7 +94,7 @@ onBeforeUnmount(() => request?.abort())
         {{ loading ? '正在重试…' : '重试读取' }}
       </Button>
     </WorkbenchErrorAlert>
-    <Card v-if="libraries && !libraries.length" class="wiki-glass py-0">
+    <Card v-if="libraries && !libraries.length" class="wiki-glass wiki-library-empty py-0">
       <Empty>
         <EmptyHeader>
           <EmptyMedia variant="icon"><LibraryBig aria-hidden="true" /></EmptyMedia>

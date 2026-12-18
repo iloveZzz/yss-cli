@@ -53,7 +53,6 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
 
   let lastCanvasTriggerEl: HTMLElement | null = null
   let toastTimer: ReturnType<typeof setTimeout> | undefined
-  let savedBodyOverflow: string | null = null
 
   function ensureConvState(convId: string): PerConversationCanvasState {
     if (!convStates[convId]) {
@@ -468,25 +467,13 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
     { immediate: true },
   )
 
-  // Lock background page scroll while mobile/narrow fullscreen drawer is open (FR-05.3 / AC-08).
-  watch(showMobileVisualDrawer, (open) => {
-    if (typeof document === 'undefined') return
-    if (open) {
-      if (savedBodyOverflow === null) savedBodyOverflow = document.body.style.overflow
-      document.body.style.overflow = 'hidden'
-    } else if (savedBodyOverflow !== null) {
-      document.body.style.overflow = savedBodyOverflow
-      savedBodyOverflow = null
-    }
-  })
-
   // 4-layer Escape handler (FR-08 / AC-13):
   // 1. Close open dropdown menu inside canvas header
   // 2. Exit fullscreen
   // 3. Close diagram viewer (restoring previous canvas cleanly)
   // 4. Close canvas drawer (< 1280px) or collapse desktop canvas if focus is inside visual pane
   function onWindowKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape') return
+    if (event.key !== 'Escape' || event.defaultPrevented || showMobileVisualDrawer.value) return
     if (rightPaneMode.value === 'browser' || rightPaneMode.value === 'skill') {
       if (!visualFullscreen.value) return
       const activeEl = document.activeElement
@@ -530,10 +517,6 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
   onBeforeUnmount(() => {
     window.removeEventListener('keydown', onWindowKeydown)
     clearTimeout(toastTimer)
-    if (savedBodyOverflow !== null && typeof document !== 'undefined') {
-      document.body.style.overflow = savedBodyOverflow
-      savedBodyOverflow = null
-    }
   })
 
   const visualHost: AssistantVisualHost = {

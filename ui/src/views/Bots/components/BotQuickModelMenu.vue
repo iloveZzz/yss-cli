@@ -440,7 +440,6 @@ function goFullSettings() {
 .bqm-item[data-active='true'] {
   background: var(--yss-colors-primary-bg);
   color: var(--yss-color-primary-control-active);
-  font-weight: 600;
 }
 .bqm-item-label {
   min-width: 0;

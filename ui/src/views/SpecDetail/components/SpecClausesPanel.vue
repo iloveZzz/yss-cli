@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { DeliveryDifference } from '@/features/bot-delivery'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogTrigger } from '@/components/ui/dialog'
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -12,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingRegion from '@/components/LoadingRegion.vue'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useVisibleSelection } from '@/hooks/useVisibleSelection'
 import { useFrReading } from '../hooks/useFrReading'
 import { frAcceptance, frStatuses } from '../hooks/frAcceptance'
@@ -137,9 +140,36 @@ const focusedClauseQuery = computed(() => typeof route.query.clause === 'string'
 const focusedClauseIds = computed(() => focusedClauseQuery.value.split(',').map(s => s.trim()).filter(Boolean))
 const isMultiClauseFilter = computed(() => focusedClauseIds.value.length > 1)
 
+const parseNotes = computed(() => data.value?.warnings.filter(w => w.kind === 'nonTableAc') ?? [])
+const warnings = computed(() => data.value?.warnings.filter(w => w.kind !== 'nonTableAc') ?? [])
+const outdated = computed(() => data.value?.taskDeltas ?? [])
+const single = computed(() => outdated.value.length === 1 ? outdated.value[0] : undefined)
+const versionNotice = computed(() => {
+  const info = data.value
+  if (!info || info.sourceHealth !== 'available') return ''
+  if (info.teamVersionChanged) return '团队目标或采用版本已更新。'
+  if (info.diskDelta) return info.diskDelta.files.length ? '有 ' + info.diskDelta.files.length + ' 份材料变化待核对。' : '磁盘版本差异待核实。'
+  if (outdated.value.length > 1) return outdated.value.length + ' 个工程任务使用旧版本。'
+  const delta = single.value?.delta
+  if (!delta) return ''
+  if (delta.kind === 'materials') return 'Bot 任务使用旧版规格，' + delta.files.length + ' 份关联材料已更新。'
+  if (delta.kind === 'rules') return delta.clauses.length ? delta.clauses.length + ' 条规则或验收条件发生变化。' : '主规格或采用范围已变化。'
+  return '版本差异待核实。'
+})
+function openDelivery(task?: NonNullable<SpecClausesResponse['taskDeltas']>[number]) {
+  if (!props.specId || !route.path.endsWith('/' + props.specId)) {
+    emit('openTarget', 'delivery')
+    return
+  }
+  const manage = !task || dshReadOnlyView.value ? undefined
+    : ['draft', 'review', 'returned', 'passed'].includes(task.status)
+      ? task.delta.kind === 'materials' && task.status !== 'passed' ? 'revise' : 'copy'
+      : undefined
+  void router.push({ query: { ...route.query, tab: 'delivery', delivery: task?.id, manage, frozen: undefined, request: undefined, deliveryRound: undefined } })
+}
 const driftSummary = computed(() => {
   const current = data.value
-  if (!current || !current.hasDrift) return null
+  if (!current || !current.hasDrift || (versionNotice.value && current.authoritySource === 'botLocal')) return null
   const changedCount = current.acs.filter(ac => ac.driftState === 'textChanged').length
   const addedCount = current.acs.filter(ac => ac.driftState === 'unadoptedAdded').length
   const removedCount = current.summary.adoptedOnlyRemovedCount
@@ -335,15 +365,23 @@ const resultCount = computed(() => viewMode.value === 'fr' ? filteredFrs.value.l
 const resultTotal = computed(() => viewMode.value === 'fr' ? (data.value?.summary.frTotal ?? 0) : activeAcTotal.value)
 
 let activeAbort: AbortController | null = null
-onScopeDispose(() => activeAbort?.abort())
+let deliveryRefresh: ReturnType<typeof setTimeout> | undefined
+useRealtimeTopic(() => props.specId ? 'bots:overview' : null, event => {
+  if (event.type !== 'resync' && !event.aggregateId) return
+  clearTimeout(deliveryRefresh)
+  deliveryRefresh = setTimeout(() => void refresh(true), 350)
+}, { includeResync: true })
+onScopeDispose(() => { activeAbort?.abort(); clearTimeout(deliveryRefresh) })
 
-async function refresh() {
+async function refresh(background = false) {
   activeAbort?.abort()
   const controller = new AbortController()
   activeAbort = controller
-  loading.value = true
+  if (!background || !data.value) {
+    loading.value = true
+    dshSignoffNotice.value = null
+  }
   error.value = ''
-  dshSignoffNotice.value = null
   try {
     const res = props.teamSpecId && !props.specId
       ? await loadTeamSpecClauses(props.teamSpecId, controller.signal)
@@ -512,7 +550,7 @@ defineExpose({ refresh, data })
       <template v-if="data">
         <!-- 异常、差异与解析提示横幅（仅在存在时出现，常态零高度） -->
         <div
-          v-if="data.pureTeamNoDisk || data.sourceHealth !== 'available' || (data.materialOnlyDrift && !data.hasDrift && !data.pureTeamNoDisk) || (data.hasDrift && driftSummary) || data.unmappedPendingQuestions.length > 0 || (data.warnings.length > 0 && data.hasStandardIds) || dshSignoffNotice"
+          v-if="versionNotice || data.pureTeamNoDisk || data.sourceHealth !== 'available' || (data.materialOnlyDrift && !data.hasDrift && !data.pureTeamNoDisk) || (data.hasDrift && driftSummary) || data.unmappedPendingQuestions.length > 0 || (warnings.length > 0 && data.hasStandardIds) || dshSignoffNotice"
           class="clauses-alerts"
         >
           <Alert v-if="data.pureTeamNoDisk" role="status" class="!flex flex-wrap items-center justify-between gap-2 text-left clauses-banner tone-info">
@@ -527,8 +565,47 @@ defineExpose({ refresh, data })
             </span>
           </Alert>
 
+          <Alert v-if="versionNotice" role="status" class="!flex clauses-banner tone-info">
+            <div class="clauses-banner-body">
+              <Info :size="15" class="clauses-banner-icon" aria-hidden="true" />
+              <span>{{ versionNotice }}</span>
+            </div>
+            <div v-if="data.teamVersionChanged" class="clauses-banner-actions">
+              <Button variant="outline" size="sm" @click="emit('openTarget','lifecycle')">查看团队轮次</Button>
+              <Button v-if="!dshReadOnlyView" variant="ghost" size="sm" @click="openDelivery()">查看相关任务</Button>
+            </div>
+            <div v-else-if="data.diskDelta" class="clauses-banner-actions">
+              <DeliveryDifference :delta="data.diskDelta" disk />
+              <Button v-if="!dshReadOnlyView" variant="outline" size="sm" @click="emit('openTarget','content')">核对材料</Button>
+            </div>
+            <div v-else-if="single" class="clauses-banner-actions">
+              <DeliveryDifference :goal="single.goal + ' · 修订 ' + single.revision" :delta="single.delta" />
+              <Button v-if="!dshReadOnlyView" variant="outline" size="sm" @click="openDelivery(single)">
+                {{ !['draft','review','returned','passed'].includes(single.status) ? '查看相关任务'
+                  : single.delta.kind === 'materials' && single.status !== 'passed' ? '更新任务版本' : '创建关联任务' }}
+              </Button>
+            </div>
+            <Dialog v-else>
+              <DialogTrigger as-child><Button variant="outline" size="sm">查看相关任务</Button></DialogTrigger>
+              <DialogContent>
+                <DialogHeader><DialogTitle>使用旧版本的工程任务</DialogTitle><DialogDescription>逐项核对任务来源与已采用版本。</DialogDescription></DialogHeader>
+                <ul class="max-h-[60vh] overflow-auto">
+                  <li v-for="task in outdated" :key="task.id" class="flex flex-wrap items-center gap-2 py-2">
+                    <span class="flex-1 break-words">{{ task.goal }} · {{ task.delta.from.slice(0, 10) }}</span>
+                    <DeliveryDifference :goal="task.goal" :delta="task.delta" />
+                    <Button v-if="!dshReadOnlyView" size="sm" variant="outline" @click="openDelivery(task)">
+                      {{ ['draft','review','returned','passed'].includes(task.status)
+                        ? task.delta.kind === 'materials' && task.status !== 'passed' ? '更新任务版本' : '创建关联任务'
+                        : '查看任务' }}
+                    </Button>
+                  </li>
+                </ul>
+              </DialogContent>
+            </Dialog>
+          </Alert>
+
           <Alert
-            v-if="data.materialOnlyDrift && !data.hasDrift && !data.pureTeamNoDisk"
+            v-if="!versionNotice && data.materialOnlyDrift && !data.hasDrift && !data.pureTeamNoDisk"
             role="status"
             class="!flex flex-wrap items-center justify-between gap-2 text-left clauses-banner tone-info"
           >
@@ -605,13 +682,15 @@ defineExpose({ refresh, data })
             </Button>
           </div>
 
-          <Collapsible v-if="data.warnings.length > 0 && data.hasStandardIds" class="warnings-collapse">
+          <Collapsible v-if="warnings.length > 0 && data.hasStandardIds" class="warnings-collapse">
             <CollapsibleTrigger class="warnings-trigger">
-              解析提示（{{ data.warnings.length }} 项）
+              解析异常（{{ warnings.length }} 项）
             </CollapsibleTrigger>
             <CollapsibleContent>
               <ul class="warnings-list">
-                <li v-for="(w, idx) in data.warnings" :key="idx">
+                <li v-for="(w, idx) in warnings" :key="idx">
+                  <Button v-if="w.clauseId" variant="link" size="xs" @click="emit('locateSource', w.clauseId, '')">{{ w.clauseId }} · 定位原文</Button>
+                  <Button v-else variant="link" size="xs" @click="emit('openRawSource')">查看原文</Button>
                   <span class="warning-msg">{{ w.message }}</span>
                   <span v-if="w.line" class="muted tabular-nums">第 {{ w.line }} 行</span>
                 </li>
@@ -706,6 +785,15 @@ defineExpose({ refresh, data })
               </div>
 
               <div class="controls-meta">
+                <Dialog v-if="parseNotes.length">
+                  <DialogTrigger as-child><Button variant="ghost" size="xs">解析说明 {{ parseNotes.length }}</Button></DialogTrigger>
+                  <DialogContent>
+                    <DialogHeader><DialogTitle>解析说明</DialogTitle><DialogDescription>已兼容解析以下非表格验收条件。</DialogDescription></DialogHeader>
+                    <ul class="grid gap-2 text-sm max-h-[55vh] overflow-auto">
+                      <li v-for="(note, index) in parseNotes" :key="index">{{ note.line ? '第 ' + note.line + ' 行 · ' : '' }}{{ note.message }}</li>
+                    </ul>
+                  </DialogContent>
+                </Dialog>
                 <Badge variant="secondary" class="authority-badge">
                   权威来源 · {{ data.authorityLabel }}
                 </Badge>
@@ -1161,6 +1249,9 @@ defineExpose({ refresh, data })
 }
 .clauses-banner {
   display: flex;
+  flex-direction: row;
+  min-height: 44px;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
@@ -1186,6 +1277,7 @@ defineExpose({ refresh, data })
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
   flex: none;
 }
 .clauses-unmapped-oq {
@@ -1338,7 +1430,6 @@ defineExpose({ refresh, data })
   border-color: var(--yss-color-primary-control);
   background: var(--yss-colors-primary-bg);
   color: var(--yss-color-primary-control);
-  font-weight: 600;
 }
 .stat-chip:focus-visible,
 .stat-more:focus-visible,

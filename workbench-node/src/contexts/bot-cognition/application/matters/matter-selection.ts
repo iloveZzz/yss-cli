@@ -97,7 +97,9 @@ export function routeSelection(context: MatterContext, input: MatterSelection, o
   let selected: ChannelMatter | undefined
   const continuing = !newGoal && !recipientIds.length && open.length > 0 && refersToMatter(input.prompt, context.routing?.enabled)
   const intent = channelDestination(input.prompt, recipientIds, context.roles ?? {}, !!newGoal || !!explicit.size || continuing, context.capability,
-    { routing: context.routing, defaultId: context.defaultAssistantId, follow: input.follow, images: input.images })
+    { routing: context.routing, hostId: context.hostId, defaultId: context.defaultAssistantId, follow: input.follow, images: input.images })
+  // A sole host mention selects the organizer, never the entire implementation roster.
+  if (intent.mode === 'coordinate' && recipientIds.length === 1 && recipientIds[0] === context.hostId) recipientIds.length = 0
   if (intent.pending && input.advisedId && !recipientIds.length && !newGoal && !explicit.size && !continuing)
     return { selectedId: undefined, recipientIds, assistantId: input.advisedId, create: false }
   if (intent.mode === 'clarify') throw new WorkbenchError('CONFLICT', intent.reason, 409)

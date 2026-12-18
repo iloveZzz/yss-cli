@@ -15,7 +15,19 @@ export interface DeliveryDraft {
   goal: string; deliverable: string; items: string[]
   implement: DeliveryTarget; review: DeliveryTarget | null; reviewQuestion: string | null
 }
-export interface DeliverySummary { purpose?: DeliveryPurpose; id: string; specId: string; title: string; goal: string | null; status: string; createdAt: string }
+export interface DeliveryDelta {
+  specId: string; from: string; to: string; kind: 'same' | 'materials' | 'rules' | 'unknown' | 'unadopted'
+  files: { path: string; before?: string; after?: string; status: 'added' | 'removed' | 'modified' }[]
+  clauses: string[]; reason?: string; baseConfirmationId?: string
+}
+export interface DeliveryManagement {
+  id: string; status: string; version: number; projectId: string; projectName: string
+  revision: number; executionCount: number; itemsCount: number; taskVersion: string
+  delta?: DeliveryDelta; diskDelta?: DeliveryDelta; copyReason?: string | null; team: boolean; needsEnd: boolean
+  trash?: { at: string; previousStatus: string; by: string }
+  reason?: string | null; editReason?: string | null; trashReason?: string | null
+}
+export interface DeliverySummary extends DeliveryManagement { purpose?: DeliveryPurpose; id: string; specId: string; title: string; goal: string | null; status: string; createdAt: string }
 export interface DeliveryAttempt {
   inspect?: string[]
   findings?: { item: string; observation: string; result: 'issue' | 'needsTest' | 'experience' | 'blocked' }[]
@@ -87,7 +99,9 @@ export interface DeliveryReturnedOrigin {
   roundId: string; stepId: string; itemIds: string[]
   reasons: { itemId: string; actor: string; at: string; reason: string }[]; resolvesReportIds: string[]
 }
-export interface DeliveryView {
+export interface DeliveryView extends DeliveryManagement {
+  related?: { id: string; goal: string; original: boolean; trashed: boolean }[]
+  revisions?: { revision: number; changes?: string[]; sourceVersion?: string; goal: string; projectName: string; candidateMissing: boolean }[]
   id: string; version: number; status: string; source: DeliverySource; blocked: string | null
   canRevise: boolean; currentReport: boolean
   teamBinding?: DeliveryTeamBinding; handoffOrigin?: DeliveryHandoffOrigin; returnedOrigin?: DeliveryReturnedOrigin
@@ -122,7 +136,8 @@ const task = (id: string) => `${base}/${encodeURIComponent(id)}`
 const sourceQuery = (specId?: string) => specId ? `?${new URLSearchParams({ specId })}` : ''
 const post = { trackIntent: false as const, retryUncertain: false }
 export const deliveryRequestId = () => crypto.randomUUID().replaceAll('-', '')
-export const listDeliveries = (specId?: string, signal?: AbortSignal) => apiRequest<DeliverySummary[]>(base + sourceQuery(specId), { signal })
+export const listDeliveries = (specId?: string, signal?: AbortSignal, bin: 'active' | 'trash' | 'all' = 'active') =>
+  apiRequest<DeliverySummary[]>(base + '?' + new URLSearchParams({ ...(specId && { specId }), bin }), { signal })
 export const getDeliverySource = (id: string, signal?: AbortSignal) => apiRequest<{ source: DeliverySource; items: DeliveryItem[] }>(`${base}/source/${encodeURIComponent(id)}`, { signal })
 export const getDelivery = (id: string, specId?: string, signal?: AbortSignal) => apiRequest<DeliveryView>(task(id) + sourceQuery(specId), { signal })
 export const createDelivery = (
@@ -130,7 +145,7 @@ export const createDelivery = (
   specId: string,
   specVersion: string,
   draft: DeliveryDraft,
-  extra?: { teamBinding?: Record<string, unknown>; returnedOrigin?: Record<string, unknown> },
+  extra?: { teamBinding?: Record<string, unknown>; returnedOrigin?: Record<string, unknown>; copiedFrom?: { id: string; version: number } },
 ) => apiRequest<DeliveryView>(`${base}/create/${id}`, { body: { specId, specVersion, draft, ...extra }, ...post })
 export const deliveryCommand = <T = unknown>(id: string, body: object) => apiRequest<T>(task(id), { body, ...post })
 export const prepareAcceptance = (id: string, body: AcceptanceDecision) =>

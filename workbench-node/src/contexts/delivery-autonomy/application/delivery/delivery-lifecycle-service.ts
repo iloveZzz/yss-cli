@@ -1,5 +1,6 @@
-import { existsSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { canReadScope, requireLive, requireScope } from './delivery-access.js'
+import { management, checkManagement, readVersions } from './delivery-management.js'
+import { existsSync } from 'node:fs'
 import type { z } from 'zod'
 import {
   prepareCandidateWorktree,
@@ -17,12 +18,14 @@ import {
   assertPlatformSupported,
   createSchema,
   currentScope,
+  candidatePath,
+  candidateBranch,
   DELIVERY_CANDIDATE_KIND,
   DELIVERY_TASK_KIND,
   DELIVERY_SESSION_KIND,
   sessionKey,
   draftSchema,
-  sessionsDirForRound,
+  currentOperator,
   type AcceptanceEntry,
   type DeliveryHandoffOrigin,
   type DeliveryReturnedOrigin,
@@ -41,6 +44,7 @@ import {
   resolveDeliverySource,
   resolveDeliveryTarget,
   verifySpecSourceUnchanged,
+  verifyTargetStillValid,
   type DeliveryRuntimeContext,
 } from './delivery-helpers.js'
 
@@ -113,6 +117,8 @@ export function getDeliveryTaskRecord(
   const task = loadDeliveryTask(ctx, deliveryId)
   const scope = currentScope(task)
   const candidate = ctx.deliveryRepo.find(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
+  requireLive(task)
+  requireScope(ctx, task)
   return { task, scope, candidate }
 }
 
@@ -121,14 +127,23 @@ export function listActiveTeamCandidatesForSpec(ctx: DeliveryRuntimeContext, spe
 }
 
 /** List delivery task summaries, optionally filtered by `specId`. */
-export function listDeliveries(ctx: DeliveryRuntimeContext, specId?: string) {
+export function listDeliveries(ctx: DeliveryRuntimeContext, specId?: string, bin: 'active'|'trash'|'all' = 'active') {
   assertPlatformSupported()
   const filterId = specId ? opaqueId.parse(specId) : null
   const all = ctx.deliveryRepo.list(DELIVERY_TASK_KIND)
     .map(asDeliveryTask)
     .filter((t): t is StoredDeliveryTask => t !== null && (!filterId || t.source.specId === filterId))
+    .filter(t => (bin === 'all' || Boolean(t.trash) === (bin === 'trash')) && canReadScope(ctx, t, currentScope(t).revision))
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))
+  const versions = new Map<string, ReturnType<typeof readVersions>>()
+  const info = (task: StoredDeliveryTask) => {
+    const id = task.source.specId
+    if (!versions.has(id)) versions.set(id, readVersions(ctx, id))
+    const source = versions.get(id)!
+    return management(ctx, task, source.task(task.source.version), source.disk)
+  }
   return all.map(t => ({
+    ...info(t),
     id: t.id,
     specId: t.source.specId,
     title: t.source.title,
@@ -158,9 +173,16 @@ export function getDeliveryView(
 ) {
   assertPlatformSupported()
   const task = loadDeliveryTask(ctx, id)
-  assertProjectReadable(ctx, currentScope(task).implement.projectId)
+  requireScope(ctx, task)
+  const versions = readVersions(ctx, task.source.specId)
+  const related = ctx.deliveryRepo.list(DELIVERY_TASK_KIND).map(asDeliveryTask).flatMap(t =>
+    t && t.source.specId === task.source.specId && (t.copiedFrom?.id === task.id || task.copiedFrom?.id === t.id)
+      && canReadScope(ctx, t, currentScope(t).revision)
+      ? [{ id: t.id, goal: currentScope(t).draft.goal, original: task.copiedFrom?.id === t.id, trashed: !!t.trash }] : [])
   return {
+    related,
     ...buildDeliveryTaskView(ctx, task, specId),
+    ...management(ctx, task, versions.task(task.source.version), versions.disk),
     ...(entry && { acceptanceRequests: listAcceptanceRequests(ctx, task, entry) }),
   }
 }
@@ -173,11 +195,26 @@ export async function createDeliveryTask(ctx: DeliveryRuntimeContext, id: string
     throw new WorkbenchError('CONFLICT', '该交付任务标识已存在。', 409)
   }
   const parsed = createSchema.parse(body)
+  const original = parsed.copiedFrom && loadDeliveryTask(ctx, parsed.copiedFrom.id)
+  if (original && parsed.copiedFrom) {
+    checkManagement(ctx, original, 'copy')
+    if (original.source.specId !== parsed.specId || original.version !== parsed.copiedFrom.version) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '来源任务已变化，请重新核对。', 409)
+    }
+    if (original.teamBinding?.mode === 'teamBound' && (parsed.teamBinding?.mode !== 'teamBound' ||
+        parsed.teamBinding.offlineDraft || parsed.teamBinding.teamSpecId !== original.teamBinding.teamSpecId ||
+        parsed.teamBinding.projectId !== original.teamBinding.projectId)) {
+      throw new WorkbenchError('CONFLICT', '请在有效团队步骤中创建关联任务。', 409)
+    }
+  }
   const resolved = await resolveDeliverySource(ctx, parsed.specId)
   if (resolved.source.version !== parsed.specVersion) {
     throw new WorkbenchError('CONCURRENT_CHANGE', 'Spec 版本已更新，请刷新后重建交付任务。', 409)
   }
   const items = filterScopeItems(resolved.items, parsed.draft.items, parsed.teamBinding?.mode)
+  if (items.some(item => item.independentReview) && !parsed.draft.review) {
+    throw new WorkbenchError('INVALID_INPUT', '必需的独立核对不可移除。')
+  }
   const implement = await resolveDeliveryTarget(ctx, parsed.draft.implement, String(resolved.spec.projectId), 'implement')
   ctx.deps?.assertProjectNotLockedByRecovery?.(ctx.store, implement.projectId)
   const review = parsed.draft.review
@@ -218,8 +255,9 @@ export async function createDeliveryTask(ctx: DeliveryRuntimeContext, id: string
     scopes: [
       {
         revision: 1,
+        sourceVersion: resolved.source.version,
         candidateKey: newId(),
-        draft: parsed.draft,
+        draft: { ...parsed.draft, items: items.map(item => item.id) },
         items,
         implement,
         review,
@@ -233,6 +271,18 @@ export async function createDeliveryTask(ctx: DeliveryRuntimeContext, id: string
     ...(teamBinding ? { teamBinding } : {}),
     ...(parsed.returnedOrigin ? { returnedOrigin: parsed.returnedOrigin as DeliveryReturnedOrigin } : {}),
   }
+  if (original) {
+    assertDeliveryTaskVersion(ctx, original)
+    checkManagement(ctx, original, 'copy')
+    const latest = readVersions(ctx, parsed.specId)
+    if (latest.disk || latest.adopted !== parsed.specVersion) throw new WorkbenchError('CONCURRENT_CHANGE', '材料已变化，请重新核对。', 409)
+    if (original.teamBinding?.mode === 'teamBound' && (teamBinding?.accountId !== original.teamBinding.accountId ||
+        teamBinding?.bindingState !== 'bound')) throw new WorkbenchError('CONFLICT', '请使用原团队账号在线接续。', 409)
+    task.copiedFrom = { id: original.id, revision: currentScope(original).revision, sourceVersion: original.source.version }
+  }
+  verifyTargetStillValid(ctx, implement, false)
+  if (review) verifyTargetStillValid(ctx, review, false)
+  if (ctx.store.hasExtension(DELIVERY_TASK_KIND, taskId)) throw new WorkbenchError('CONCURRENT_CHANGE', '任务已创建，请刷新查看。', 409)
   ctx.deliveryRepo.save(DELIVERY_TASK_KIND, taskId, task as ModelRow)
   return buildDeliveryTaskView(ctx, task)
 }
@@ -273,6 +323,7 @@ export async function createHandoffDeliveryTask(
     scopes: [
       {
         revision: 1,
+        sourceVersion: resolved.source.version,
         candidateKey: params.candidate.key,
         draft: params.draft,
         items,
@@ -301,7 +352,9 @@ export async function reviseDeliveryTask(
   ctx: DeliveryRuntimeContext,
   task: StoredDeliveryTask,
   draft: z.infer<typeof draftSchema>,
+  specVersion?: string,
 ) {
+  checkManagement(ctx, task, 'revise')
   if (!['draft', 'review', 'returned'].includes(task.status)) {
     throw new WorkbenchError('CONFLICT', '当前状态不允许修改交付范围。', 409)
   }
@@ -309,9 +362,24 @@ export async function reviseDeliveryTask(
     throw new WorkbenchError('CONFLICT', '当前交付存在占用中的 Mandate，禁止修改交付范围。', 409)
   }
   const resolved = await resolveDeliverySource(ctx, task.source.specId)
+  if ((specVersion ?? task.source.version) !== resolved.source.version) {
+    throw new WorkbenchError('CONCURRENT_CHANGE', '采用版本已变化，请重新查看差异后保存。', 409)
+  }
+  if (resolved.source.version !== task.source.version) {
+    const versions = readVersions(ctx, task.source.specId)
+    if (versions.disk || versions.adopted !== resolved.source.version || versions.task(task.source.version).kind !== 'materials') {
+      throw new WorkbenchError('CONFLICT', '无法证明仅关联材料更新，请从当前采用版创建关联任务。', 409)
+    }
+  }
   const items = filterScopeItems(resolved.items, draft.items, task.teamBinding?.mode)
+  draft = { ...draft, items: items.map(item => item.id) }
+  if (items.some(item => item.independentReview) && !draft.review) {
+    throw new WorkbenchError('INVALID_INPUT', '必需的独立核对不可移除。')
+  }
   if (task.teamBinding?.mode === 'teamBound') {
-    const locked = new Set(task.teamBinding.lockedItemIds)
+    const check = await ctx.deps?.teamBridge?.checkTeamConsistency(task)
+    if (!check?.ok) throw new WorkbenchError('CONFLICT', check?.reason || '团队步骤尚未核实。', 409)
+    const locked = new Set(task.teamBinding.lockedItemIds ?? currentScope(task).items.map(item => item.id))
     if (task.source.version !== resolved.source.version || draft.implement.projectId !== currentScope(task).implement.projectId ||
         locked.size !== items.length || items.some(item => !locked.has(item.id))) {
       throw new WorkbenchError('CONFLICT', '不能把已绑定任务改为其他版本、工程或验收范围，请按新版范围另行接续。', 409)
@@ -322,11 +390,28 @@ export async function reviseDeliveryTask(
     ? await resolveDeliveryTarget(ctx, draft.review, String(resolved.spec.projectId), 'review')
     : null
   assertDeliveryTaskVersion(ctx, task)
-  const nextRev = currentScope(task).revision + 1
+  checkManagement(ctx, task, 'revise')
+  const versions = readVersions(ctx, task.source.specId)
+  if (versions.disk || versions.adopted !== resolved.source.version) throw new WorkbenchError('CONCURRENT_CHANGE', '材料已变化，请重新核对。', 409)
+  ctx.deps?.assertProjectNotLockedByRecovery?.(ctx.store, implement.projectId)
+  verifyTargetStillValid(ctx, implement, false)
+  if (review) verifyTargetStillValid(ctx, review, false)
+  const previous = task.scopes.at(-1)!
+  const nextRev = previous.revision + 1
+  const changes: string[] = []
+  if (task.source.version !== resolved.source.version) changes.push('更新采用版本')
+  const labels = { purpose: '用途', goal: '目标', deliverable: '交付要求', note: '说明', items: '验收项',
+    implement: '实施配置', review: '独立核对', reviewQuestion: '核对要求', checks: '验证命令', repairAfterCheck: '修复设置' }
+  for (const key of Object.keys(labels) as (keyof typeof labels)[]) {
+    if (JSON.stringify(previous.draft[key]) !== JSON.stringify(draft[key])) changes.push(labels[key])
+  }
+  previous.sourceVersion ??= task.source.version
+  for (const attempt of task.attempts) if (!attempt.jobId) attempt.withdrawn = true
   const lifecycle = task.source.version === resolved.source.version ? task.source.lifecycle : undefined
   task.source = lifecycle && typeof lifecycle === 'object' ? { ...resolved.source, lifecycle } : resolved.source
   task.scopes.push({
     revision: nextRev,
+    sourceVersion: resolved.source.version, changes,
     candidateKey: newId(),
     draft,
     items,
@@ -348,7 +433,10 @@ export async function prepareDeliveryWorkspace(ctx: DeliveryRuntimeContext, task
     throw new WorkbenchError('CONFLICT', '当前状态无法创建隔离候选工作树。', 409)
   }
   const existing = ctx.deliveryRepo.find(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
-  if (existing && existsSync(existing.worktree)) {
+  if (existing && !existsSync(existing.worktree)) {
+    throw new WorkbenchError('RECOVERY_REQUIRED', '原候选工作树已缺失，请查阅冻结凭证并创建新修订。', 409)
+  }
+  if (existing) {
     return buildDeliveryTaskView(ctx, task)
   }
   if (ctx.preparingWorkspaces.has(scope.candidateKey)) {
@@ -357,7 +445,9 @@ export async function prepareDeliveryWorkspace(ctx: DeliveryRuntimeContext, task
   ctx.preparingWorkspaces.add(scope.candidateKey)
   let candidate: DeliveryCandidate | undefined
   try {
-    if (task.teamBinding?.mode === 'teamBound') await verifySpecSourceUnchanged(ctx, task)
+    await verifySpecSourceUnchanged(ctx, task)
+    assertDeliveryTaskVersion(ctx, task)
+    verifyTargetStillValid(ctx, scope.implement, false)
     candidate = await prepareCandidateWorktree({
       dataDir: ctx.store.directory,
       deliveryId: task.id,
@@ -365,8 +455,9 @@ export async function prepareDeliveryWorkspace(ctx: DeliveryRuntimeContext, task
       pinned: scope.implement.checkout,
       key: scope.candidateKey,
     })
+    await verifySpecSourceUnchanged(ctx, task)
     assertDeliveryTaskVersion(ctx, task)
-    assertProjectReadable(ctx, scope.implement.projectId)
+    verifyTargetStillValid(ctx, scope.implement, false)
     task.version += 1
     task.updatedAt = new Date().toISOString()
     ctx.store.commitEffects({
@@ -376,7 +467,9 @@ export async function prepareDeliveryWorkspace(ctx: DeliveryRuntimeContext, task
       ],
     })
   } catch (error) {
-    if (candidate) await removeCandidateWorktree(candidate).catch(() => {})
+    if (candidate && !ctx.store.hasExtension(DELIVERY_CANDIDATE_KIND, candidate.key)) {
+      await removeCandidateWorktree(candidate).catch(() => {})
+    }
     throw error
   } finally {
     ctx.preparingWorkspaces.delete(scope.candidateKey)
@@ -384,11 +477,49 @@ export async function prepareDeliveryWorkspace(ctx: DeliveryRuntimeContext, task
   return buildDeliveryTaskView(ctx, task)
 }
 
+export async function changeTrash(ctx: DeliveryRuntimeContext, task: StoredDeliveryTask,
+  command: { action: 'trash', end: boolean } | { action: 'restore' }) {
+  if (task.teamBinding?.mode === 'teamBound') {
+    checkManagement(ctx, task, command.action)
+    const bridge = ctx.deps?.teamBridge
+    if (!bridge?.verifyDeliveryManagement) throw new WorkbenchError('CONFLICT', '暂时无法核实原团队权限。', 409)
+    await bridge.verifyDeliveryManagement(task)
+    assertDeliveryTaskVersion(ctx, task)
+  }
+  const info = checkManagement(ctx, task, command.action)
+  const now = new Date().toISOString()
+  if (command.action === 'restore') {
+    if (!task.trash) throw new WorkbenchError('CONFLICT', '该任务已不在回收站。', 409)
+    delete task.trash
+  } else {
+    if (info.needsEnd && !command.end) throw new WorkbenchError('CONFLICT', '请明确确认结束办理并移入回收站。', 409)
+    task.trash = { at: now, by: currentOperator(), previousStatus: task.status }
+    if (info.needsEnd) {
+      assertDeliveryTransition(task.status, 'canceled')
+      task.status = 'canceled'
+    }
+    for (const attempt of task.attempts) if (!attempt.jobId) attempt.withdrawn = true
+  }
+  // No intervening asynchronous work: status, visibility and version commit together.
+  task.version++
+  task.updatedAt = now
+  ctx.deliveryRepo.save(DELIVERY_TASK_KIND, task.id, task)
+  ctx.onChanged?.()
+  return { id: task.id, version: task.version, status: task.status, trash: task.trash }
+}
+
 export async function cancelDeliveryTask(ctx: DeliveryRuntimeContext, task: StoredDeliveryTask) {
   if (task.status === 'canceled') return buildDeliveryTaskView(ctx, task)
   if (task.status === 'passed') throw new WorkbenchError('CONFLICT', '已通过验收的交付不可取消。', 409)
   if (ctx.isMandateOccupied(task.id)) {
     throw new WorkbenchError('CONFLICT', '当前交付存在占用中的 Mandate，请先紧急撤权并核实进程封闭后再取消交付。', 409)
+  }
+  if (ctx.preparingWorkspaces.has(currentScope(task).candidateKey)) {
+    throw new WorkbenchError('CONFLICT', '请等待候选工作区准备完成后重试。', 409)
+  }
+  if (['draft', 'review', 'returned'].includes(task.status)) {
+    const { reason } = management(ctx, task)
+    if (reason) throw new WorkbenchError('CONFLICT', reason, 409)
   }
   if (ctx.canceling.has(task.id)) {
     throw new WorkbenchError('CONCURRENT_CHANGE', '父任务取消仍在核对。', 409)
@@ -422,8 +553,9 @@ async function finishDeliveryCancellation(ctx: DeliveryRuntimeContext, task: Sto
   const events: Array<{ jobId: string, kind: string, payload: ModelRow, createdAt: string }> = []
 
   for (const attempt of refreshed.attempts) {
+    if (attempt.jobId && attempt.settledLocallyAt) continue
     attempt.stopRequested = true
-    attempt.withdrawn = true
+    if (!attempt.jobId) attempt.withdrawn = true
     if (!attempt.settledLocallyAt) attempt.settledLocallyAt = now
     if (attempt.jobId) {
       const job = loadDeliveryJob(ctx, attempt.jobId)
@@ -435,27 +567,7 @@ async function finishDeliveryCancellation(ctx: DeliveryRuntimeContext, task: Sto
     }
   }
 
-  const candidatesToClean: DeliveryCandidate[] = []
-  for (const scope of refreshed.scopes) {
-    const c = ctx.deliveryRepo.find(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
-    if (c) candidatesToClean.push(c)
-    records.push({ kind: DELIVERY_CANDIDATE_KIND, id: scope.candidateKey, payload: null })
-    for (const role of ['implement', 'review'] as const) {
-      rmSync(sessionsDirForRound(ctx.store.directory, refreshed.id, scope.revision, role), {
-        recursive: true,
-        force: true,
-      })
-      rmSync(join(ctx.store.directory, 'tmp', 'delivery-cwd', `${refreshed.id}-r${scope.revision}-${role}`), {
-        recursive: true,
-        force: true,
-      })
-    }
-  }
-
-  for (const candidate of candidatesToClean) {
-    await removeCandidateWorktree(candidate)
-  }
-
+  // Cancellation revokes execution only. Historical sessions and checkouts are still owned.
   refreshed.status = 'canceled'
   delete refreshed.dispatchRequestId
   refreshed.version += 1
@@ -469,7 +581,7 @@ async function finishDeliveryCancellation(ctx: DeliveryRuntimeContext, task: Sto
 export async function startupReconcileDeliveries(ctx: DeliveryRuntimeContext): Promise<void> {
   const now = new Date().toISOString()
   const tasks = ctx.deliveryRepo.list(DELIVERY_TASK_KIND).map(asDeliveryTask).filter((t): t is StoredDeliveryTask => t !== null)
-  const activeCandidates: DeliveryCandidate[] = []
+  const activeCandidates: Pick<DeliveryCandidate, 'key'|'worktree'|'gitRoot'|'branch'>[] = []
   const knownGitRoots: string[] = []
   const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = []
   const events: Array<{ jobId: string, kind: string, payload: ModelRow, createdAt: string }> = []
@@ -498,14 +610,22 @@ export async function startupReconcileDeliveries(ctx: DeliveryRuntimeContext): P
       dirty = true
     }
 
-    if (task.status !== 'canceled') {
-      const cur = currentScope(task)
-      const cand = ctx.deliveryRepo.find(DELIVERY_CANDIDATE_KIND, cur.candidateKey) as DeliveryCandidate | null
+    // Every revision still owns its branch, including canceled and trashed tasks.
+    for (const scope of task.scopes) {
+      const cand = ctx.deliveryRepo.find(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
       if (cand) activeCandidates.push(cand)
+      else activeCandidates.push({ key: scope.candidateKey, worktree: candidatePath(ctx.store.directory, scope.candidateKey),
+        gitRoot: scope.implement.checkout.gitRoot, branch: candidateBranch(scope.candidateKey) })
     }
     if (dirty) records.push({ kind: DELIVERY_TASK_KIND, id: task.id, payload: task as ModelRow })
   }
 
+  // A recorded candidate may predate scopes or belong to a handoff. Missing linkage is not proof of abandonment.
+  for (const row of ctx.deliveryRepo.list(DELIVERY_CANDIDATE_KIND)) {
+    if (typeof row.key === 'string' && typeof row.gitRoot === 'string' && typeof row.branch === 'string' && typeof row.worktree === 'string') {
+      activeCandidates.push({ key: row.key, gitRoot: row.gitRoot, branch: row.branch, worktree: row.worktree })
+    }
+  }
   if (records.length || events.length) {
     ctx.store.commitEffects({ records, events })
   }

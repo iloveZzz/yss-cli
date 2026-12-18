@@ -21,6 +21,7 @@ import { Progress } from '@/components/ui/progress'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
 import { useGlassHighlight } from '@/hooks/useGlassHighlight'
+import { useTouchPress } from '@/hooks/useTouchPress'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useGlobalWorkbenchHomeSummary } from '@/hooks/useWorkbenchHomeSummary'
 import { provideDshPageActions } from '@/hooks/useDshPageActions'
@@ -78,6 +79,7 @@ const feedbackMotion = provideWorkbenchMotion(() => route.fullPath, () =>
   preferredMotion.value === 'no-preference' && !terminalMaximized.value && !expired.value)
 const staticGlass = useMediaQuery('(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)')
 const { moveGlassHighlight, clearGlassHighlight } = useGlassHighlight(() => preferredMotion.value === 'no-preference' && !staticGlass.value)
+useTouchPress()
 watch([staticGlass, preferredMotion], clearGlassHighlight)
 const surface = useTemplateRef<HTMLElement>('surface')
 const skipLinkEl = useTemplateRef<HTMLAnchorElement>('skipLinkEl')

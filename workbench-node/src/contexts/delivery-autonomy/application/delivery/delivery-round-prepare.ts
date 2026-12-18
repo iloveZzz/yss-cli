@@ -1,3 +1,4 @@
+import { requireScope, requireLive } from './delivery-access.js'
 import { existsSync } from 'node:fs'
 import type { z } from 'zod'
 import {
@@ -55,6 +56,7 @@ export function readDeliveryRound(ctx: DeliveryRuntimeContext, id: string, attem
   assertProjectReadable(ctx, currentScope(task).implement.projectId)
   const attempt = task.attempts.find(a => a.id === opaqueId.parse(attemptId))
   if (!attempt || !attempt.jobId) throw new WorkbenchError('NOT_FOUND', '交付轮次不存在。', 404)
+  requireScope(ctx, task, attempt.revision)
   const job = loadDeliveryJob(ctx, attempt.jobId)
   if (!job) throw new WorkbenchError('NOT_FOUND', '交付执行作业不存在。', 404)
   const events = ctx.store.eventsThrough(attempt.jobId, 0, Number.MAX_SAFE_INTEGER)
@@ -110,6 +112,7 @@ export function readDeliveryPreview(ctx: DeliveryRuntimeContext, id: string, req
   const rid = opaqueId.parse(requestId)
   const attempt = task.attempts.find(a => a.requestId === rid)
   if (!attempt || attempt.withdrawn) throw new WorkbenchError('NOT_FOUND', '找不到指定的发轮预览。', 404)
+  requireScope(ctx, task, attempt.revision)
   if (attempt.projectFactsInvalidated)
     throw new WorkbenchError('CONCURRENT_CHANGE', '原预览引用的项目事实已撤回，请重新预览。', 409)
   const scope = attempt.revision === currentScope(task).revision ? currentScope(task)
@@ -360,6 +363,8 @@ export async function reconcileDeliveryRound(
   const rid = opaqueId.parse(requestId)
   const attempt = task.attempts.find(a => a.requestId === rid)
   if (!attempt) throw new WorkbenchError('NOT_FOUND', '找不到指定请求。', 404)
+  requireLive(task)
+  requireScope(ctx, task, attempt.revision)
   if (task.status === 'canceling') {
     throw new WorkbenchError('CONFLICT', '父任务正在统一核对取消，请从父任务查看子请求。', 409)
   }
@@ -397,6 +402,7 @@ export function checkDeliveryJobVisibility(ctx: DeliveryRuntimeContext, job: Mod
   const task = asDeliveryTask(ctx.deliveryRepo.find(DELIVERY_TASK_KIND, deliveryId))
   if (!task) throw new WorkbenchError('NOT_FOUND', '找不到关联的 Bot 交付任务。', 404)
   const attempt = task.attempts.find(a => a.requestId === job.requestId)
+  if (attempt) requireScope(ctx, task, attempt.revision)
   if (!attempt || attempt.withdrawn || !attempt.readable) {
     throw new WorkbenchError('NOT_FOUND', '该交付轮次已撤回或不可访问。', 404)
   }

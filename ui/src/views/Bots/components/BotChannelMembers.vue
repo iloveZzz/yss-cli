@@ -74,7 +74,7 @@ defineExpose({ show })
           <p v-else>该成员已不在频道中。</p>
         </template>
         <template v-else>
-          <p>{{ page === 'list' ? '选择成员查看职责和工程。' : page === 'default' ? '一般交流交默认助手，按专业分配时专业问题交对应成员。' : '仅对新事项生效，已有事项保留原主持。' }}</p>
+          <p>{{ page === 'list' ? '选择成员查看职责和工程。' : page === 'default' ? '默认助手负责一般交流。' : '仅对新事项生效，已有事项保留原主持。' }}</p>
           <Button v-for="m in members" :key="m.id" variant="outline" class="h-11 min-w-0 justify-start"
             :aria-pressed="page === 'list' ? undefined : selected === m.id"
             :disabled="saving || (page !== 'list' && (m.unavailable || (page === 'coordinator' && !!m.issue)))"

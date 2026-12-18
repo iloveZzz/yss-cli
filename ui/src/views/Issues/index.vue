@@ -307,7 +307,7 @@ function changePage(direction: 'back' | 'forward') {
 }
 .issue-tabbar[data-slot='tabs-list'] { display: flex; justify-content: flex-start; align-items: stretch; flex: 1 1 auto; width: auto; height: auto; min-height: 42px; gap: 20px; margin-inline: 0; padding: 0; border-radius: 0; border-bottom: 0; background: transparent; }
 .issue-tabbar :deep([data-slot='tabs-trigger']) { flex: none; min-height: 42px; height: auto; padding-inline: 2px; border: 0; border-radius: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--brand-color-text-secondary); box-shadow: none; font-size: 13px; }
-.issue-tabbar :deep([data-state='active']) { border-bottom-color: var(--yss-color-primary-control); color: var(--yss-color-primary-control-active); font-weight: 650; }
+.issue-tabbar :deep([data-state='active']) { border-bottom-color: var(--yss-color-primary-control); color: var(--yss-color-primary-control-active); }
 .issues-tab-content,
 .issue-results,
 .issues-table-wrap {

@@ -23,6 +23,7 @@ export const sendSchema = z.object({
   requestId: identifier,
   prompt: z.string().max(32 * 1024),
   assistantId: identifier,
+  retryRoundId: identifier.optional(),
   expectedRuntime: z.object({
     thinkingLevel: z.string().max(64).nullable().optional(),
     host: z.string().min(1).max(32),

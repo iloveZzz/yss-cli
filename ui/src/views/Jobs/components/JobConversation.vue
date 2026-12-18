@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, provide, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Card } from '@/components/ui/card'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
+import { useDialogSnapshot } from '@/components/ui/dialog'
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import JobDisclosure from './JobDisclosure.vue'
 import {
@@ -68,7 +70,8 @@ const partitionedItems = computed(() =>
 
 const roundCanvases = shallowRef<BotCanvasSnapshot[]>([])
 const sourceConversationId = shallowRef<string | null>(null)
-const drawerMode = shallowRef<'closed' | 'canvas' | 'diagram'>('closed')
+const drawerMode = shallowRef<'canvas' | 'diagram'>()
+const { displayed: shownDrawer, release: releaseDrawer } = useDialogSnapshot(() => drawerMode.value)
 const activeCanvasLogicalId = shallowRef('')
 const activeCanvasVersion = shallowRef<number | null>(null)
 const liveOverlayCanvas = shallowRef<BotCanvasSnapshot | null>(null)
@@ -125,31 +128,28 @@ function openJobDiagram(target: DiagramInspectTarget) {
 }
 
 function closeDrawer() {
-  drawerMode.value = 'closed'
+  drawerMode.value = undefined
+}
+
+function returnDrawerFocus(event: Event) {
+  event.preventDefault()
+  if (drawerMode.value) return
+  releaseDrawer()
   activeDiagram.value = null
   const trigger = drawerTriggerEl
   drawerTriggerEl = null
-  if (trigger?.isConnected) void nextTick(() => trigger.focus({ preventScroll: true }))
+  if (trigger?.isConnected) trigger.focus({ preventScroll: true })
 }
 
 function openSourceConversation() {
   if (!sourceConversationId.value) return
+  drawerTriggerEl = null
   closeDrawer()
   void router.push({
     name: 'workbench-bots',
     query: { conversation: sourceConversationId.value, round: props.jobId },
   })
 }
-
-function onDrawerEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || drawerMode.value === 'closed') return
-  event.preventDefault()
-  event.stopPropagation()
-  closeDrawer()
-}
-
-onMounted(() => window.addEventListener('keydown', onDrawerEscape))
-onBeforeUnmount(() => window.removeEventListener('keydown', onDrawerEscape))
 
 provide(assistantVisualHostKey, {
   openCanvas: openJobCanvas,
@@ -283,31 +283,36 @@ defineExpose({ focusQuestion })
         label="正在读取本轮会话"
       />
     </Card>
-    <div v-if="drawerMode !== 'closed'" class="job-visual-overlay" role="dialog" aria-modal="true" :aria-label="drawerMode === 'canvas' ? '单轮画布只读预览' : '图表与图解大图检视'">
-      <BotCanvasPane
-        v-if="drawerMode === 'canvas'"
-        :conversation-id="sourceConversationId ?? jobId"
-        :snapshots="mergedRoundCanvases"
-        :active-logical-id="activeCanvasLogicalId"
-        :active-version="activeCanvasVersion"
-        :can-fill-draft="false"
-        read-only-reason="单轮执行回看页仅供只读查看；点击「打开原会话」可返回 Bot 会话查看跨轮多版本与差异。"
-        :fullscreen="false"
-        drawer-mode
-        :source-conversation-link="sourceConversationId ? { path: `/bots?conversation=${encodeURIComponent(sourceConversationId)}&round=${encodeURIComponent(jobId)}`, label: '打开原会话' } : null"
-        @select-canvas="(logicalId, ver) => { activeCanvasLogicalId = logicalId; activeCanvasVersion = ver }"
-        @open-source-conversation="openSourceConversation"
-        @close="closeDrawer"
-      />
-      <BotDiagramViewerPane
-        v-else-if="drawerMode === 'diagram' && activeDiagram"
-        :target="activeDiagram"
-        :fullscreen="false"
-        drawer-mode
-        return-label="关闭"
-        @close="closeDrawer"
-      />
-    </div>
+    <Sheet :open="!!drawerMode" @update:open="!$event && closeDrawer()">
+      <SheetContent :show-close-button="false" class="inset-0 h-full w-full max-w-none gap-0 border-0 sm:max-w-none"
+        @close-auto-focus="returnDrawerFocus">
+        <SheetTitle class="sr-only">{{ shownDrawer === 'canvas' ? '单轮画布只读预览' : '图表与图解大图检视' }}</SheetTitle>
+        <SheetDescription class="sr-only">查看本轮执行中的画布或图表</SheetDescription>
+        <BotCanvasPane
+          v-if="shownDrawer === 'canvas'"
+          :conversation-id="sourceConversationId ?? jobId"
+          :snapshots="mergedRoundCanvases"
+          :active-logical-id="activeCanvasLogicalId"
+          :active-version="activeCanvasVersion"
+          :can-fill-draft="false"
+          read-only-reason="单轮执行回看页仅供只读查看；点击「打开原会话」可返回 Bot 会话查看跨轮多版本与差异。"
+          :fullscreen="false"
+          drawer-mode
+          :source-conversation-link="sourceConversationId ? { path: `/bots?conversation=${encodeURIComponent(sourceConversationId)}&round=${encodeURIComponent(jobId)}`, label: '打开原会话' } : null"
+          @select-canvas="(logicalId, ver) => { activeCanvasLogicalId = logicalId; activeCanvasVersion = ver }"
+          @open-source-conversation="openSourceConversation"
+          @close="closeDrawer"
+        />
+        <BotDiagramViewerPane
+          v-else-if="shownDrawer === 'diagram' && activeDiagram"
+          :target="activeDiagram"
+          :fullscreen="false"
+          drawer-mode
+          return-label="关闭"
+          @close="closeDrawer"
+        />
+      </SheetContent>
+    </Sheet>
   </section>
 </template>
 
@@ -379,13 +384,5 @@ defineExpose({ focusQuestion })
   .conversation-scroll-content {
     padding-inline: 12px;
   }
-}
-.job-visual-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  background: var(--color-background, #ffffff);
-  display: flex;
-  flex-direction: column;
 }
 </style>

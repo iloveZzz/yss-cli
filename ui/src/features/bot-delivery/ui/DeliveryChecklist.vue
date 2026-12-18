@@ -207,7 +207,7 @@ const checkLabels: Record<string, string> = { passed: '命令成功', failed: '�
             {{ retryLabel }} · {{ targets.length }} 项
           </Button>
         </template>
-        <Button v-else-if="task.status === 'returned' && canRevise" size="sm" :disabled="busy" @click="emit('revise')">核对新修订</Button>
+        <Button v-else-if="task.status === 'returned' && canRevise" size="sm" :disabled="busy" @click="emit('revise')">修改任务</Button>
         <Button v-if="last?.readable && !previewing" variant="ghost" size="sm" @click="emit('round', last.id)">
           <FileText aria-hidden="true" />
           <template v-if="analyze || active">{{ analyze ? '查看分析报告' : '查看进度' }}</template>
@@ -338,7 +338,7 @@ const checkLabels: Record<string, string> = { passed: '命令成功', failed: '�
 .report-filters button { display: inline-flex; gap: 5px; align-items: center; padding: 5px 10px; border-radius: 6px; font-size: 13px; font-weight: 500; }
 .report-filters button:hover, .result:hover { background: var(--brand-color-fill-secondary); }
 .report-filters button[aria-pressed=true], .result.chosen { background: var(--yss-colors-primary-bg); }
-.report-filters button[aria-pressed=true] { color: var(--yss-color-primary-control); font-weight: 600; }
+.report-filters button[aria-pressed=true] { color: var(--yss-color-primary-control); }
 .report-filters span { font-size: 12px; font-variant-numeric: tabular-nums; }
 .selection-bar { gap: 4px 12px; margin-block: -6px; min-height: 32px; font-size: 12px; }
 .selection-bar label { gap: 8px; padding-inline: 8px 0; min-height: 30px; }

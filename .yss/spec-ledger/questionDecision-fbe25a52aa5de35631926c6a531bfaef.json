@@ -1,0 +1,27 @@
+{
+  "actor": "本次频道工程初始化需求提出人（当前用户）",
+  "answer": "A（推荐）只读核对差异，另行同意后接入；有冲突先处理或改目录，不覆盖",
+  "createdAt": "2026-12-18T07:50:07.215Z",
+  "excludedScope": "",
+  "id": "fbe25a52aa5de35631926c6a531bfaef",
+  "impact": "",
+  "kind": "questionDecision",
+  "origin": {
+    "adoptedConclusion": true,
+    "afterBasis": "0054b90b995c5a241bd9de5032aa5ad09eda809240524ef3dbd2931f6890b045",
+    "recordedAt": "2026-12-18T07:50:07.215Z",
+    "requestHash": "7f5490635d393055cf82fb4952f1c1abd9d28979df09413c00198c68c0a4b8ba",
+    "requestId": "channel-init-20261218-q27-q33-b6621b94",
+    "sourceDigest": "b6621b9424d7a790d73e22976b0b15b1d80c8bfe725bea0a84255d174f45e72c"
+  },
+  "parentIds": [],
+  "questionDigest": "2ffcf88b069dc092563249fbcdab11486078be97928fe0019ba91e1aa0950fb4",
+  "questionId": "Q32",
+  "reason": "",
+  "responseKind": "answer",
+  "reviewAt": "",
+  "reviewUtcOffsetMinutes": 0,
+  "reviewWhen": "",
+  "schemaVersion": 1,
+  "specPath": "docs/spec/2026-12-18-bot-channel-intake/2026-12-18-bot-channel-intake-spec.md"
+}

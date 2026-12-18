@@ -202,106 +202,108 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div
-      v-if="lightbox.isOpen.value && currentItem"
-      class="yss-lightbox-backdrop"
-      role="dialog"
-      aria-modal="true"
-      :aria-label="`图片检视：${currentItem.name}`"
-      @click.self="lightbox.close()"
-    >
-      <header class="yss-lightbox-topbar">
-        <div class="yss-lightbox-counter">
-          <span class="yss-lightbox-source">{{ lightboxSourceLabels[currentItem.sourceKind] }}</span>
-          <span v-if="totalCount > 1" class="yss-lightbox-seq">{{ lightbox.index.value + 1 }} / {{ totalCount }}</span>
-          <span v-if="currentItem.isSvg" class="yss-lightbox-tag is-svg">矢量图安全隔离视图</span>
-          <span v-if="currentItem.sourceKind === 'cua_screenshot'" class="yss-lightbox-tag" :class="{ 'is-sent': currentItem.visionSent }">
-            {{ currentItem.visionSent ? '已发模型' : '仅本机回显' }}
+    <Transition name="workbench-surface">
+      <div
+        v-if="lightbox.isOpen.value && currentItem"
+        class="yss-lightbox-backdrop"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="`图片检视：${currentItem.name}`"
+        @click.self="lightbox.close()"
+      >
+        <header class="yss-lightbox-topbar">
+          <div class="yss-lightbox-counter">
+            <span class="yss-lightbox-source">{{ lightboxSourceLabels[currentItem.sourceKind] }}</span>
+            <span v-if="totalCount > 1" class="yss-lightbox-seq">{{ lightbox.index.value + 1 }} / {{ totalCount }}</span>
+            <span v-if="currentItem.isSvg" class="yss-lightbox-tag is-svg">矢量图安全隔离视图</span>
+            <span v-if="currentItem.sourceKind === 'cua_screenshot'" class="yss-lightbox-tag" :class="{ 'is-sent': currentItem.visionSent }">
+              {{ currentItem.visionSent ? '已发模型' : '仅本机回显' }}
+            </span>
+          </div>
+
+          <div class="yss-lightbox-actions">
+            <button type="button" class="yss-lb-btn" aria-label="缩小" :disabled="scale <= 0.5" @click="zoomOut">
+              <ZoomOut :size="16" />
+            </button>
+            <button type="button" class="yss-lb-btn yss-lb-pct" aria-label="重置缩放" @click="resetTransform">
+              {{ Math.round(scale * 100) }}%
+            </button>
+            <button type="button" class="yss-lb-btn" aria-label="放大" :disabled="scale >= 3" @click="zoomIn">
+              <ZoomIn :size="16" />
+            </button>
+            <button type="button" class="yss-lb-btn" aria-label="切换适应或放大" @click="toggleFitOrActual">
+              <Minimize2 v-if="scale > 1" :size="15" />
+              <Maximize2 v-else :size="15" />
+            </button>
+            <button type="button" class="yss-lb-btn" aria-label="保存图片" @click="handleSave">
+              <Download :size="15" />
+              <span class="yss-lb-btn-text">{{ saveFeedback || '保存图片' }}</span>
+            </button>
+            <button type="button" class="yss-lb-btn yss-lb-close" aria-label="关闭灯箱" @click="lightbox.close()">
+              <X :size="18" />
+            </button>
+          </div>
+        </header>
+
+        <div class="yss-lightbox-stage" @wheel="onWheel" @click.self="lightbox.close()">
+          <button
+            v-if="totalCount > 1"
+            type="button"
+            class="yss-lb-nav is-prev"
+            aria-label="上一张"
+            @click.stop="lightbox.prev()"
+          >
+            <ChevronLeft :size="22" />
+          </button>
+
+          <div v-if="loading" class="yss-lightbox-status">
+            <Loader2 :size="24" class="spin" />
+            <span>正在加载图片…</span>
+          </div>
+          <div v-else-if="errorText" class="yss-lightbox-status is-error">
+            <span>{{ errorText }}</span>
+          </div>
+          <div
+            v-else-if="displayUrl"
+            class="yss-lightbox-canvas"
+            :class="{ 'is-pannable': scale > 1, 'is-dragging': dragging }"
+            @pointerdown="onPointerDown"
+            @pointermove="onPointerMove"
+            @pointerup="onPointerUp"
+            @pointercancel="onPointerUp"
+          >
+            <img
+              :src="displayUrl"
+              :alt="currentItem.name"
+              class="yss-lightbox-img"
+              draggable="false"
+              :style="{ transform: `translate(${translateX}px, ${translateY}px) scale(${scale})` }"
+            />
+          </div>
+
+          <button
+            v-if="totalCount > 1"
+            type="button"
+            class="yss-lb-nav is-next"
+            aria-label="下一张"
+            @click.stop="lightbox.next()"
+          >
+            <ChevronRight :size="22" />
+          </button>
+        </div>
+
+        <footer class="yss-lightbox-meta">
+          <span class="yss-lightbox-name" :title="currentItem.displayPath || currentItem.name">
+            {{ currentItem.displayPath || currentItem.name }}
           </span>
-        </div>
-
-        <div class="yss-lightbox-actions">
-          <button type="button" class="yss-lb-btn" aria-label="缩小" :disabled="scale <= 0.5" @click="zoomOut">
-            <ZoomOut :size="16" />
-          </button>
-          <button type="button" class="yss-lb-btn yss-lb-pct" aria-label="重置缩放" @click="resetTransform">
-            {{ Math.round(scale * 100) }}%
-          </button>
-          <button type="button" class="yss-lb-btn" aria-label="放大" :disabled="scale >= 3" @click="zoomIn">
-            <ZoomIn :size="16" />
-          </button>
-          <button type="button" class="yss-lb-btn" aria-label="切换适应或放大" @click="toggleFitOrActual">
-            <Minimize2 v-if="scale > 1" :size="15" />
-            <Maximize2 v-else :size="15" />
-          </button>
-          <button type="button" class="yss-lb-btn" aria-label="保存图片" @click="handleSave">
-            <Download :size="15" />
-            <span class="yss-lb-btn-text">{{ saveFeedback || '保存图片' }}</span>
-          </button>
-          <button type="button" class="yss-lb-btn yss-lb-close" aria-label="关闭灯箱" @click="lightbox.close()">
-            <X :size="18" />
-          </button>
-        </div>
-      </header>
-
-      <div class="yss-lightbox-stage" @wheel="onWheel" @click.self="lightbox.close()">
-        <button
-          v-if="totalCount > 1"
-          type="button"
-          class="yss-lb-nav is-prev"
-          aria-label="上一张"
-          @click.stop="lightbox.prev()"
-        >
-          <ChevronLeft :size="22" />
-        </button>
-
-        <div v-if="loading" class="yss-lightbox-status">
-          <Loader2 :size="24" class="spin" />
-          <span>正在加载图片…</span>
-        </div>
-        <div v-else-if="errorText" class="yss-lightbox-status is-error">
-          <span>{{ errorText }}</span>
-        </div>
-        <div
-          v-else-if="displayUrl"
-          class="yss-lightbox-canvas"
-          :class="{ 'is-pannable': scale > 1, 'is-dragging': dragging }"
-          @pointerdown="onPointerDown"
-          @pointermove="onPointerMove"
-          @pointerup="onPointerUp"
-          @pointercancel="onPointerUp"
-        >
-          <img
-            :src="displayUrl"
-            :alt="currentItem.name"
-            class="yss-lightbox-img"
-            draggable="false"
-            :style="{ transform: `translate(${translateX}px, ${translateY}px) scale(${scale})` }"
-          />
-        </div>
-
-        <button
-          v-if="totalCount > 1"
-          type="button"
-          class="yss-lb-nav is-next"
-          aria-label="下一张"
-          @click.stop="lightbox.next()"
-        >
-          <ChevronRight :size="22" />
-        </button>
+          <span v-if="currentItem.stepTitle" class="yss-lightbox-step">{{ currentItem.stepTitle }}</span>
+          <span v-if="currentItem.width && currentItem.height" class="yss-lightbox-dim">
+            {{ currentItem.width }} × {{ currentItem.height }}
+          </span>
+          <span v-if="currentItem.bytes" class="yss-lightbox-size">{{ formatMediaBytes(currentItem.bytes) }}</span>
+        </footer>
       </div>
-
-      <footer class="yss-lightbox-meta">
-        <span class="yss-lightbox-name" :title="currentItem.displayPath || currentItem.name">
-          {{ currentItem.displayPath || currentItem.name }}
-        </span>
-        <span v-if="currentItem.stepTitle" class="yss-lightbox-step">{{ currentItem.stepTitle }}</span>
-        <span v-if="currentItem.width && currentItem.height" class="yss-lightbox-dim">
-          {{ currentItem.width }} × {{ currentItem.height }}
-        </span>
-        <span v-if="currentItem.bytes" class="yss-lightbox-size">{{ formatMediaBytes(currentItem.bytes) }}</span>
-      </footer>
-    </div>
+    </Transition>
   </Teleport>
 </template>
 

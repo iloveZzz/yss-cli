@@ -9,7 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogSnapshot } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -58,6 +58,7 @@ const catInterrupted = ref(true)
 
 // Revoke dialog state
 const revokeTarget = shallowRef<MobilePairedDeviceSummary | null>(null)
+const { displayed: shownDevice, release } = useDialogSnapshot(() => revokeTarget.value)
 const revokeStopInFlight = ref(false)
 const revoking = shallowRef(false)
 const togglingDeviceId = shallowRef('')
@@ -656,17 +657,17 @@ onBeforeUnmount(() => {
             }
           "
         >
-          <DialogContent>
+          <DialogContent @close-auto-focus="release">
             <DialogHeader>
-              <DialogTitle>确认立即吊销「{{ revokeTarget?.deviceName }}」？</DialogTitle>
+              <DialogTitle>确认立即吊销「{{ shownDevice?.deviceName }}」？</DialogTitle>
               <DialogDescription>
                 吊销仅作用于当前主机：将立刻踢断该设备的加密隧道、清除其推送令牌并拒绝全部在途请求，不影响手机上配对的其他主机。
               </DialogDescription>
             </DialogHeader>
             <div class="revoke-body">
-              <p v-if="(revokeTarget?.inFlightJobIds.length ?? 0) > 0" class="muted">
+              <p v-if="(shownDevice?.inFlightJobIds.length ?? 0) > 0" class="muted">
                 检测到该设备发起的
-                {{ revokeTarget?.inFlightJobIds.length }} 个在途轮次正在运行。默认保留这些轮次继续在本机完成。
+                {{ shownDevice?.inFlightJobIds.length }} 个在途轮次正在运行。默认保留这些轮次继续在本机完成。
               </p>
               <p v-else class="muted">该设备当前无运行中轮次。</p>
               <label class="checkbox-label">

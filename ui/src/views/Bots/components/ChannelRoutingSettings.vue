@@ -54,7 +54,7 @@ const matchedExamples = computed(() => policy.value.enabled ? specialists.value.
 }) : [])
 function preview(settings: ChannelSettings, lookup: (id: string) => ChannelCapability | undefined) {
   const target = channelDestination(sample.value, [], rolesFor(settings), false, lookup,
-    { routing: settings.routing, defaultId: settings.defaultAssistantId })
+    { routing: settings.routing, hostId: hostId(settings), defaultId: settings.defaultAssistantId })
   const host = hostId(settings)
   const pendingHost = target.mode === 'coordinate' && settings.addCoordinator
   const ids = target.independent ?? target.candidates ?? (target.mode === 'clarify' || pendingHost ? [] :
@@ -64,7 +64,7 @@ function preview(settings: ChannelSettings, lookup: (id: string) => ChannelCapab
   const destination = pendingHost ? '保存时新建协调员' : (clarify && candidate ? '候选 · ' : '') + candidate
   const tag = lookup(host)?.selectorTag
   const reason = target.pending && (!tag || tag !== settings.routing?.selectorGrant)
-    ? '待判断 · 尚未核实判断服务或授权，请点名成员' : target.reason
+    ? '在原消息中补充或核对判断服务' : target.reason
   const warning = target.warning || (!clarify && (ids.map(id => lookup(id)?.blocked).find(Boolean)
     || (ids.some(id => !lookup(id)) ? '接收范围待核对' : '')))
   return { ids, description: [reason, destination, warning].filter(Boolean).join(' · '), attention: clarify || !!warning }
@@ -130,8 +130,15 @@ const changes = computed(() => (template.value?.members ?? []).map(seat => {
     { title: '草稿', value: JSON.stringify(saved) !== JSON.stringify(local) && local },
     { title: '拟采用', value: proposed },
   ]
-  return { id, name: preset?.name, role, rows, proposed, cases }
-}))
+  return { id, name: preset?.name, role, rows, proposed, cases, different: !!id && JSON.stringify(local) !== JSON.stringify(proposed) }
+}).filter(row => row.different))
+function prefer(id: string, enabled: boolean) {
+  const preferred = { ...policy.value.preferred }
+  const role = roles.value[id]!
+  if (enabled) preferred[role] = id
+  else delete preferred[role]
+  fields.value = { ...fields.value, routing: { ...policy.value, preferred } }
+}
 function adopt(id: string, proposed: RouteExamples & { duty: string }) {
   if (!fields.value.memberIds.includes(id)) return
   const { duty, ...examples } = proposed
@@ -153,18 +160,14 @@ function reset() {
 </script>
 
 <template>
-  <section class="grid min-w-0 gap-2 border-t py-3 text-xs" aria-label="消息分配">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <strong class="text-sm">消息分配</strong>
-      <div class="inline-flex rounded-md border p-0.5" role="group" aria-label="选择分配方式">
-        <Button v-for="option in [false, true]" :key="String(option)" type="button" size="sm"
-          :variant="policy.enabled === option ? 'secondary' : 'ghost'" :aria-pressed="policy.enabled === option"
-          @click="setEnabled(option)">{{ option ? '按专业分配' : '沿用原规则' }}</Button>
-      </div>
+  <section class="grid min-w-0 gap-2 text-xs">
+    <div v-if="saved && (!saved.routing?.enabled || saved.routing.legacy)" class="grid gap-2 rounded-md bg-muted p-3">
+      <p>自动分配会根据职责选择成员。原有方式由默认助手答复，多选时由主持组织。切换只影响后续请求。</p>
+      <Button size="sm" type="button" variant="outline" @click="setEnabled(!policy.enabled)">
+        {{ policy.enabled ? '预览恢复原有方式' : '预览启用自动分配' }}
+      </Button>
+      <p v-if="policy.enabled !== !!saved.routing?.enabled" role="status">保存后{{ policy.enabled ? '启用自动分配' : '恢复原有方式' }}，已有事项与历史消息不变。</p>
     </div>
-    <p class="text-muted-foreground">{{ policy.enabled ? '专业问题交对应成员。多人分别给意见时各答一次，统一交付由主持组织。' : '一般提问由默认助手答复，多选成员由主持组织。' }}</p>
-    <details class="min-w-0">
-      <summary class="cursor-pointer py-1 font-medium">试分配与接收范围</summary>
       <div class="grid min-w-0 grid-cols-1 gap-2 pt-2">
         <p class="text-muted-foreground">试填新问题或点选示例，仅在本地判断，不调用模型、不发送消息。</p>
         <div v-if="exampleId" class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1">
@@ -208,7 +211,7 @@ function reset() {
             <span>难判时允许 {{ selector.service }} 在发送时判断一次。仅提供必要文字、职责和示例，不含图片。</span>
           </label>
           <div v-else class="text-muted-foreground">
-            当前协调员尚无可核实的隔离判断服务。难判时请手动点名。
+            当前协调员尚无可核实的隔离判断服务。难判时可在消息中补充。
             <Button v-if="policy.selectorGrant" type="button" variant="link" @click="setService(false)">撤销原判断服务授权</Button>
           </div>
           <p>按成员编辑正反例，每行一项。启用文字直达后，判断命中的单人只读问题可直接交给该服务。</p>
@@ -216,6 +219,13 @@ function reset() {
             <Button type="button" variant="ghost" size="sm" class="min-w-0 justify-between px-0" :aria-expanded="editing === bot.id"
               @click="toggleEdit(bot.id)"><span class="truncate">{{ label(bot.id) }}</span><span class="text-muted-foreground">编辑示例</span></Button>
             <div v-if="editing === bot.id" class="grid gap-2">
+              <label class="grid gap-1">本频道职责
+                <Textarea v-model="fields.memberDuties[bot.id]" rows="2" maxlength="2048" />
+              </label>
+              <label v-if="roles[bot.id] !== 'custom' && specialists.filter(m => roles[m.id] === roles[bot.id]).length > 1" class="flex items-center gap-2">
+                <Checkbox :model-value="policy.preferred?.[roles[bot.id]!] === bot.id" @update:model-value="value => prefer(bot.id, value === true)" />
+                同岗成员条件相同时优先选择
+              </label>
               <label v-for="key in exampleKeys" :key="key" class="grid gap-1">
                 {{ exampleNames[key] }}示例
                 <Textarea rows="2" :model-value="examples(bot.id, key)" maxlength="2904"
@@ -238,7 +248,8 @@ function reset() {
           <Button v-for="key in routingTemplates" :key="key" type="button" size="sm" :variant="compare === key ? 'secondary' : 'outline'"
             :aria-pressed="compare === key" @click="compare = compare === key ? '' : key">{{ findSetupScenarioPreset(key)?.name }}</Button>
         </div>
-        <details v-if="template" class="border-t pt-2">
+        <p v-if="template && !changes.length" class="text-muted-foreground">没有可采用的模板差异。</p>
+        <details v-if="template && changes.length" class="border-t pt-2">
           <summary class="cursor-pointer">对照模板 · {{ template.name }} · v{{ routingRevision }}</summary>
           <p class="mt-2">一般答复 · {{ label(fields.defaultAssistantId) }}　主持 · {{ fields.addCoordinator ? '保存时新建协调员' : label(host) }}</p>
           <p>仅对照职责与示例。一般答复、主持、成员权限和起步案例保持本频道设置。</p>
@@ -260,6 +271,5 @@ function reset() {
         <p class="text-muted-foreground">只在保存后影响本频道的新请求，已有事项保留原主持。</p>
         <Button v-if="saved" type="button" size="sm" variant="ghost" @click="reset">撤销分配与职责调整</Button>
       </div>
-    </details>
   </section>
 </template>

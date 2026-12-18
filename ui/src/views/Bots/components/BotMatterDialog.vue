@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, reactive, shallowRef, watch } from 'vue'
+import { returnedInspections } from '@yss/protocol/contracts/bot-channel-plan.js'
 import { pendingScope } from '@yss/protocol/contracts/bot-channel-activity.js'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -32,6 +33,7 @@ const emit = defineEmits<{
 }>()
 const origin = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
 const item = props.action === 'create' ? undefined : props.matters.current
+const inspections = item && props.action === 'decision' ? returnedInspections(item) : []
 const requested = item?.scopes.filter(s => pendingScope(item,s) && (!props.scopeIds || props.scopeIds.includes(s.id))) ?? []
 const change = shallowRef<InstanceType<typeof BotMatterChange>>()
 const initialHost = props.channel.settings.coordinatorId ?? props.channel.settings.defaultAssistantId
@@ -160,7 +162,9 @@ function buildCommand(reject: boolean, withdraw: boolean): MatterCommand {
         invalid('rounds','请填写正整数轮次或分钟数，未追加的项目留空。')
       return { ...base, action, addRounds: Number(form.rounds) || undefined, addMinutes: Number(form.minutes) || undefined }
     }
-    case 'decision': return { ...base, action, reason: required(form.reason,'reason','请补充处理决定。') }
+    case 'decision': return form.selected.length && inspections.length
+      ? { ...base, action, continueLocated: form.selected, reason: form.reason.trim() || '已核对所选成员的定位结果，按原许可继续。' }
+      : { ...base, action, reason: required(form.reason,'reason','请补充处理决定。') }
     case 'signoff': return { ...base, action, signoff: form.signoff }
     case 'return':
       if (!form.selected.length) invalid('choices','请选择需要复验的项目。')
@@ -239,11 +243,12 @@ function focusBack(event: Event) {
   const target = origin?.isConnected && origin.getClientRects().length ? origin : document.getElementById('matter-channel')
   target?.focus({ preventScroll: true })
 }
+const dialogOpen = shallowRef(true)
 </script>
 
 <template>
-  <Dialog :open="true" @update:open="open => { if (!open && !saving) emit('close') }">
-    <DialogContent class="matter-dialog sm:max-w-xl" :data-action="action" :show-close-button="!saving" @close-auto-focus="focusBack">
+  <Dialog :open="dialogOpen" @update:open="value => { if (!saving) dialogOpen = value }">
+    <DialogContent class="matter-dialog sm:max-w-xl" :data-action="action" :show-close-button="!saving" @close-auto-focus="if (!dialogOpen) emit('close'); focusBack($event)">
       <DialogHeader class="pe-6">
         <DialogTitle>{{ title }}</DialogTitle>
         <DialogDescription>{{ item ? '当前事项 · ' + item.id.slice(0,8) : channel.settings.name + ' · 由 ' + name(initialHost) + ' 主持' }}</DialogDescription>
@@ -262,6 +267,15 @@ function focusBack(event: Event) {
               <p v-if="item.proposedGoal">新要求 · {{ item.proposedGoal }}</p>
               <p v-for="gap in item.blockers" :key="gap" class="text-amber-800">{{ gap }}</p>
             </div>
+            <fieldset v-if="inspections.length" class="grid gap-2">
+              <legend>确认已完成的只读检查，交原成员继续实施</legend>
+              <label v-for="row in inspections" :key="row.task.id" class="choice">
+                <Checkbox :model-value="form.selected.includes(row.task.id)" @update:model-value="value => toggle(form.selected, row.task.id, value)" />
+                <span class="min-w-0 break-words">{{ name(row.step.assistantId) }} · {{ row.scopes.map(s => s.scope).join('、') }}
+                  <small class="block text-muted-foreground">退回原因 · {{ row.reason }}</small>
+                </span>
+              </label>
+            </fieldset>
             <div v-if="action === 'decision'" class="flex flex-wrap gap-2">
               <Button v-if="item.objective === 'conflict'" type="button" variant="outline" @click="emit('action','unlockRepair')">核对只读限制</Button>
               <Button v-if="!item.readOnly || item.objective === 'phased'" type="button" variant="outline" @click="emit('action','requestScope')">补充授权</Button>
@@ -446,7 +460,7 @@ function focusBack(event: Event) {
               <p>{{ selectedCandidate.gaps.join('、') || selectedCandidate.status }}</p>
             </div>
             <div v-if="item?.deliveryAmbiguous" class="flex gap-2">
-              <Button type="button" variant="outline" @click="emit('close')">仅查询，关闭</Button>
+              <Button type="button" variant="outline" @click="dialogOpen = false">仅查询，关闭</Button>
               <Button type="button" variant="outline" @click="emit('action','independentGoal')">确认独立目标</Button>
             </div>
             <p class="hint">关联后以原交付的版本、缺口和验收为准。频道接管不会暂停独立交付。</p>
@@ -503,7 +517,7 @@ function focusBack(event: Event) {
           <DialogFooter class="flex-wrap">
             <Button v-if="canReject" type="button" size="lg" variant="ghost" class="me-auto text-destructive" :disabled="!form.selected.length" @click="submit(true)">拒绝所选申请</Button>
             <Button v-if="preview" type="button" size="lg" variant="outline" :disabled="saving" @click="preview = false">返回编辑</Button>
-            <Button type="button" size="lg" variant="outline" :disabled="saving" @click="emit('close')">{{ inspecting ? '关闭' : '取消' }}</Button>
+            <Button type="button" size="lg" variant="outline" :disabled="saving" @click="dialogOpen = false">{{ inspecting ? '关闭' : '取消' }}</Button>
             <Button v-if="matters.pending && !saving" type="button" size="lg" :disabled="matters.loading" @click="verify">核对原操作</Button>
             <Button v-else-if="!inspecting" type="submit" size="lg" :disabled="!selectable || saving || changed || change?.blocked || (action === 'approveScope' && (!form.selected.length || (item?.objective === 'phased' && !finding?.passed)))" :variant="['terminate','revokeInvite','revokeScope'].includes(action) ? 'destructive' : 'default'">
               {{ saving ? '正在办理…' : action === 'invite' && !preview ? '预览共享内容' : change?.label || confirmText[action] || title }}

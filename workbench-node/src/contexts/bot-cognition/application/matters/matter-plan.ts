@@ -37,7 +37,7 @@ export function makePlan(m: ChannelMatter, ctx: MatterContext, prompt: string, p
   const work = channelWork(text)
   // Environment setup is a local owner operation. Do not dispatch against the old bindings.
   if (work.home) return
-  const paired = /前后端/.test(text) || work.frontend && work.backend
+  const paired = work.frontend && work.backend
   const specProvidesPrototype = work.prototypeBySpec
   const intent = implementationIntent(text, ctx.routing?.enabled ? pinned.map(id => roles[id] ?? '') : undefined)
   const verify = work.verificationHandoff || work.verify && (work.browser || work.existing && /原型/.test(text) ||
@@ -50,6 +50,8 @@ export function makePlan(m: ChannelMatter, ctx: MatterContext, prompt: string, p
       throw new WorkbenchError('CONFLICT', '当前名单缺少' + label + '。请补选成员或修改目标，未自动补回已删除的成员。', 409)
     const participants = ctx.memberIds.filter(id => roles[id] === role && !ctx.coordinationOnlyIds?.includes(id))
     const { ready: candidates, reason: issue } = capableMembers(participants, role, prompt, ctx.capability, true)
+    const preferred = ctx.routing?.enabled && ctx.routing.preferred?.[role]
+    if (preferred && candidates.includes(preferred)) { ids.add(preferred); return }
     if (candidates.length !== 1) {
       const reason = candidates.length ? '有多位' + label + '成员，请点名选择。'
         : issue ? label + '：' + issue + '。请检查成员能力。' : '缺少' + label + '成员，请调整成员或分工。'

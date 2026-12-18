@@ -990,20 +990,22 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
                   <template v-else>点击查看输入/输出拆解</template>
                 </span>
               </button>
-              <div v-if="tokenPopoverOpen && tokenBreakdown" class="bt-token-popover" role="dialog" aria-label="Token 用量拆解">
-                <div class="bt-token-pop-head">
-                  <strong>Token 拆解（归一化口径）</strong>
-                  <button type="button" class="bt-inline-link" @click="tokenPopoverOpen = false">关闭</button>
+              <Transition name="workbench-surface">
+                <div v-if="tokenPopoverOpen && tokenBreakdown" class="bt-token-popover" role="dialog" aria-label="Token 用量拆解">
+                  <div class="bt-token-pop-head">
+                    <strong>Token 拆解（归一化口径）</strong>
+                    <button type="button" class="bt-inline-link" @click="tokenPopoverOpen = false">关闭</button>
+                  </div>
+                  <dl class="bt-token-pop-grid tabular-nums">
+                    <div><dt>归一化总输入</dt><dd>{{ formatCount(tokenBreakdown.totalInput) }}</dd></div>
+                    <div><dt>非缓存输入</dt><dd>{{ formatCount(tokenBreakdown.nonCachedInput) }}</dd></div>
+                    <div><dt>缓存读取</dt><dd>{{ formatCount(tokenBreakdown.cacheRead) }} ({{ tokenBreakdown.cacheHitRate }}%)</dd></div>
+                    <div><dt>缓存写入</dt><dd>{{ formatCount(tokenBreakdown.cacheWrite) }}</dd></div>
+                    <div><dt>模型输出</dt><dd>{{ formatCount(tokenBreakdown.output) }}</dd></div>
+                    <div><dt>总计</dt><dd>{{ formatCount(tokenBreakdown.total) }}</dd></div>
+                  </dl>
                 </div>
-                <dl class="bt-token-pop-grid tabular-nums">
-                  <div><dt>归一化总输入</dt><dd>{{ formatCount(tokenBreakdown.totalInput) }}</dd></div>
-                  <div><dt>非缓存输入</dt><dd>{{ formatCount(tokenBreakdown.nonCachedInput) }}</dd></div>
-                  <div><dt>缓存读取</dt><dd>{{ formatCount(tokenBreakdown.cacheRead) }} ({{ tokenBreakdown.cacheHitRate }}%)</dd></div>
-                  <div><dt>缓存写入</dt><dd>{{ formatCount(tokenBreakdown.cacheWrite) }}</dd></div>
-                  <div><dt>模型输出</dt><dd>{{ formatCount(tokenBreakdown.output) }}</dd></div>
-                  <div><dt>总计</dt><dd>{{ formatCount(tokenBreakdown.total) }}</dd></div>
-                </dl>
-              </div>
+              </Transition>
             </div>
 
             <!-- Cost (only when actually reported — FR-02) -->

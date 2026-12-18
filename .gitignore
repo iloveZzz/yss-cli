@@ -10,3 +10,6 @@
 
 /ui/.yss/
 node_modules/
+
+/.yss/lock
+/.yss/transactions/

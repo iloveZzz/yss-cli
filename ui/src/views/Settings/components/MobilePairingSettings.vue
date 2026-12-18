@@ -6,7 +6,7 @@ import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogSnapshot } from '@/components/ui/dialog'
 import {
   decideMobilePairing,
   fetchMobilePairingStatus,
@@ -32,6 +32,7 @@ const remaining = shallowRef(0)
 const confirmed = shallowRef(false)
 const qrBox = shallowRef<HTMLDivElement>()
 const pending = computed(() => active.value?.pending)
+const { displayed: shownRequest, release } = useDialogSnapshot(() => pending.value)
 const repair = computed(() => props.status.devices.find((item) => item.deviceId === active.value?.repairDeviceId))
 const full = computed(() => props.status.activeDeviceCount >= props.status.maxDevices)
 const disabled = computed(() => props.disabled || busy.value || !props.paths.length)
@@ -284,25 +285,25 @@ defineExpose({ generate, invalidate })
       </div>
     </div>
     <Dialog
-      v-if="pending"
-      :key="pending.requestId"
-      :open="true"
+      v-if="shownRequest"
+      :key="shownRequest.requestId"
+      :open="!!pending"
       @update:open="
         (open) => {
           if (!open) void decide('reject')
         }
       "
     >
-      <DialogContent>
+      <DialogContent @close-auto-focus="release">
         <DialogHeader>
           <DialogTitle>{{ repair ? '允许修复原设备连接？' : '允许这部手机加入？' }}</DialogTitle>
           <DialogDescription
-            >「{{ pending.deviceName }}」发起了设备码申请。请按顺序核对手机上的四个词，剩余
+            >「{{ shownRequest.deviceName }}」发起了设备码申请。请按顺序核对手机上的四个词，剩余
             {{ countdown }}。</DialogDescription
           >
         </DialogHeader>
         <ol class="words">
-          <li v-for="(word, index) in pending.words" :key="index">{{ word }}</li>
+          <li v-for="(word, index) in shownRequest.words" :key="index">{{ word }}</li>
         </ol>
         <label class="flex items-center gap-2 text-sm">
           <input v-model="confirmed" type="checkbox" :disabled="busy" />

@@ -129,6 +129,19 @@ export async function inspectChannelProject(parent: string) {
   return { gitRoot: parent, digest: probe.digest, head: probe.head }
 }
 
+// A monorepo may already track ordinary files here. A gitlink must never be
+// populated as an ordinary directory, even when its checkout is absent.
+export async function checkChannelChild(root: string) {
+  const git = gitAt(dirname(root))
+  const name = basename(root).normalize('NFC').toLowerCase()
+  for (const args of [['ls-files', '--stage', '-z'], ['ls-tree', '-rz', 'HEAD']]) {
+    const paths = await git(args)
+    if (paths.split('\0').some(entry => entry.startsWith('160000 ') &&
+        entry.slice(entry.indexOf('\t') + 1).split('/')[0]!.normalize('NFC').toLowerCase() === name))
+      throw new WorkbenchError('PROJECT_GIT', '目标含 Git 子模块，请更换目录。', 409)
+  }
+}
+
 export async function inspectChannelParent(root: string) {
   const { gitRoot, digest, head } = await inspectChannelProject(dirname(root))
   if (await trackedChild(gitAt(gitRoot), basename(root), head))

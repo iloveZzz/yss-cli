@@ -705,10 +705,6 @@ function onListKeydown(event: KeyboardEvent) {
   font-weight: 400;
 }
 
-.bot-model-item[data-state='checked'] .bot-model-item-name {
-  font-weight: 580;
-}
-
 .bot-model-item-sub {
   min-width: 0;
   overflow: hidden;

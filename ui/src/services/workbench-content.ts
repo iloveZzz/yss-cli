@@ -214,7 +214,10 @@ export function lifecycleLabel(item: {
   if (status === 'canceled') return '已取消'
   if (status === 'done') return '已完成'
   if (status === 'doing' || status === 'blocked') return '进行中'
-  if (item.adoptedScope || item.contentStatus === 'confirmed') return item.status === 'todo' ? '尚未开工' : '进度未知'
+  if (item.adoptedScope || item.contentStatus === 'confirmed') {
+    if (item.progress === null || item.goalState === 'missing') return '未开启跟踪'
+    return status === 'todo' || (status === 'unmarked' && item.goalState === 'present') ? '尚未开工' : '进度未知'
+  }
   if (status === 'todo' || (item.contentStatus && item.contentStatus !== 'unmarked')) return '探索中'
   return '无记录'
 }

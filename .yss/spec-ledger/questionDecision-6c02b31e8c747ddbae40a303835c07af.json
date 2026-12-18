@@ -1,0 +1,27 @@
+{
+  "actor": "本次频道工程初始化需求提出人（当前用户）",
+  "answer": "A（推荐）明确只问两个候选时按该对处理；三选项下先让用户点明哪两个，避免选错",
+  "createdAt": "2026-12-18T07:50:07.215Z",
+  "excludedScope": "",
+  "id": "6c02b31e8c747ddbae40a303835c07af",
+  "impact": "",
+  "kind": "questionDecision",
+  "origin": {
+    "adoptedConclusion": true,
+    "afterBasis": "0054b90b995c5a241bd9de5032aa5ad09eda809240524ef3dbd2931f6890b045",
+    "recordedAt": "2026-12-18T07:50:07.215Z",
+    "requestHash": "7f5490635d393055cf82fb4952f1c1abd9d28979df09413c00198c68c0a4b8ba",
+    "requestId": "channel-init-20261218-q27-q33-b6621b94",
+    "sourceDigest": "b6621b9424d7a790d73e22976b0b15b1d80c8bfe725bea0a84255d174f45e72c"
+  },
+  "parentIds": [],
+  "questionDigest": "a76faee401909086ecae7ed05a3c7cdb063cf13e8ddaeda73fd1ec11b4806857",
+  "questionId": "Q33",
+  "reason": "",
+  "responseKind": "answer",
+  "reviewAt": "",
+  "reviewUtcOffsetMinutes": 0,
+  "reviewWhen": "",
+  "schemaVersion": 1,
+  "specPath": "docs/spec/2026-12-18-bot-channel-intake/2026-12-18-bot-channel-intake-spec.md"
+}

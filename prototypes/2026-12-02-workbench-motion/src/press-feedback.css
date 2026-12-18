@@ -1,0 +1,59 @@
+/* 原型共用。仅覆盖点击表面，不向头像、进度、抽屉或拖动对象下发变换。 */
+:root :is([data-slot="button"], [data-slot="tabs-trigger"], [data-slot="toggle-group-item"],
+          [data-slot="select-item"], [data-slot="dropdown-menu-item"], button[data-slot$="-trigger"]),
+:root .entryWrap {
+  transition: background-color 100ms ease-out, color 100ms ease-out, border-color 100ms ease-out;
+}
+:root [data-slot="button"]:is(:hover, :active):not(:disabled, [aria-disabled="true"]),
+:root :is([data-slot="tabs-trigger"], [data-slot="toggle-group-item"]):active {
+  scale: none;
+  translate: none;
+}
+:root :is([data-slot="button"], [data-slot="tabs-trigger"], [data-slot="toggle-group-item"],
+          [data-slot="select-item"], [data-slot="dropdown-menu-item"], button[data-slot$="-trigger"]):active:not(:disabled, [aria-disabled="true"], [data-disabled]) {
+  transition-duration: 0s;
+}
+:root button:is([data-variant="outline"], [data-variant="ghost"], [data-variant="secondary"],
+                [data-slot="tabs-trigger"], [data-slot="select-trigger"], [data-slot="toggle-group-item"],
+                [data-slot$="-trigger"]):not(.navItem, .bot-entry-main, :disabled, [aria-disabled="true"], [data-disabled]):active {
+  background-color: color-mix(in srgb, currentColor 15%, var(--workbench-glass-popup, white));
+}
+:root :is([data-slot="select-item"], [data-slot="dropdown-menu-item"]):active:not([data-disabled], [aria-disabled="true"]) {
+  background-color: var(--pi-chrome-selected, #dce6fa);
+}
+:root button[data-slot="button"]:is(:not([data-variant]), [data-variant="default"]):active:not(:disabled, [aria-disabled="true"]) {
+  background-color: var(--yss-color-primary-control-active);
+}
+:root button[data-variant="link"]:active:not(:disabled, [aria-disabled="true"]) {
+  color: var(--yss-color-primary-control-active);
+  text-decoration: underline;
+}
+:root button[data-variant="destructive"]:active:not(:disabled, [aria-disabled="true"]) {
+  background-color: color-mix(in srgb, var(--destructive, #bf2626) 86%, black);
+}
+:root .bot-catalog .bot-entry {
+  transition: background-color 100ms ease-out, opacity 140ms ease-out, transform 140ms ease-out;
+}
+:root .demo.bot-workbench .bot-navigation.bot-catalog .bot-entry[data-active="true"] {
+  background: var(--pi-chrome-selected, #dce6fa);
+  box-shadow: none;
+}
+:root .entryWrap.active { background-color: #dce6fa; }
+:root .bot-catalog .bot-entry:has(> .bot-entry-main:active:enabled):not([data-dragging]),
+:root .entryWrap:has(> .navItem:active:enabled) {
+  background: color-mix(in srgb, var(--workbench-action, #365fd5) 22%, var(--ap-bg, white));
+  transition-duration: 0s;
+}
+:root[data-reduced] :is(button, .bot-entry, .entryWrap),
+:root:has(.review-shell[data-static="true"]) :is(button, [data-slot="button"], [data-slot="select-item"]) {
+  transition: none !important;
+}
+@media (forced-colors: active) {
+  :root :is(button, [data-slot="button"]):not(:disabled, [data-disabled], [aria-disabled="true"]):active {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+  :root :is([aria-current="location"], [aria-current="page"], [aria-pressed="true"]) {
+    text-decoration: underline;
+  }
+}

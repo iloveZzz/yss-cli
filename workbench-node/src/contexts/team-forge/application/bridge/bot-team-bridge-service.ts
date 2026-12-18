@@ -59,6 +59,25 @@ export class BotTeamBridgeService {
     this.deliveryPort = deliveryPort
   }
 
+  async verifyDeliveryManagement(task: StoredDeliveryTask) {
+    const b = task.teamBinding
+    if (!b?.teamSpecId || !b.roundId || !b.projectId || !b.accountId) {
+      throw new WorkbenchError('FORBIDDEN', '请先核实原团队账号与轮次。', 403)
+    }
+    const detail = await this.team.detail(b.teamSpecId, b.roundId)
+    if (detail.freshness !== 'online' || detail.accountId !== b.accountId ||
+        detail.value.spec.projectId !== b.projectId || detail.value.spec.id !== b.teamSpecId ||
+        detail.value.round?.id !== b.roundId || !detail.value.permissions.includes('report')) {
+      throw new WorkbenchError('FORBIDDEN', '请联网核对原团队轮次和上报权限。', 403)
+    }
+  }
+
+  deliveryQueueBlocker(task: StoredDeliveryTask) {
+    const binding = task.teamBinding
+    if (!binding?.projectId || !binding.teamSpecId) return '团队步骤归属待核对。'
+    return this.team.deliveryQueueBlocker(task.id, binding.projectId, binding.teamSpecId, binding.accountId)
+  }
+
   private get store(): WorkbenchStore {
     return this.workbench.store
   }

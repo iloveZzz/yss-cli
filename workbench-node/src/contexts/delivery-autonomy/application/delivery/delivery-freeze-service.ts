@@ -1,3 +1,4 @@
+import { requireScope } from './delivery-access.js'
 import { auditFreezeInput } from './delivery-freeze-audit.js'
 import { checkIsolatedPath, deliveryInputs } from './delivery-continuity.js'
 import { MandateRepository } from '../../infrastructure/delivery-autonomy-repositories.js'
@@ -258,12 +259,16 @@ export function readFrozenSnapshot(
   const task = loadDeliveryTask(ctx, id)
   assertProjectReadable(ctx, currentScope(task).implement.projectId)
   const vid = opaqueId.parse(versionId)
-  if (!task.freezes.some(f => f.id === vid)) {
-    throw new WorkbenchError('NOT_FOUND', '找不到指定的冻结版本。', 404)
-  }
+  const ref = task.freezes.find(f => f.id === vid)
+  if (!ref) throw new WorkbenchError('NOT_FOUND', '找不到指定的冻结版本。', 404)
+  requireScope(ctx, task, ref.revision)
   const snap = ctx.deliveryRepo.find(DELIVERY_FROZEN_KIND, vid) as StoredFrozenSnapshot | null
-  if (!snap) throw new WorkbenchError('NOT_FOUND', '冻结快照数据已缺失。', 404)
-  const matchingReceipts = task.receipts.filter(r => r.frozen.id === vid)
+  if (!snap || snap.deliveryId !== task.id || snap.version?.id !== vid ||
+      snap.version.revision !== ref.revision || snap.version.digest !== ref.digest) {
+    throw new WorkbenchError('NOT_FOUND', '冻结快照数据已缺失或版本不匹配。', 404)
+  }
+  const matchingReceipts = task.receipts.filter(r => r.frozen.id === vid &&
+    r.frozen.revision === ref.revision && r.frozen.digest === ref.digest)
   const latestReceipt = matchingReceipts[matchingReceipts.length - 1] ?? null
   const passed = matchingReceipts.some(r => r.passed === true)
   if (options.requirePassed && !passed) {
@@ -326,7 +331,8 @@ export function readDeliveryEvidence(
   const eid = opaqueId.parse(evidenceId)
   const row = task.evidences.find(e => e.id === eid)
   if (!row) throw new WorkbenchError('NOT_FOUND', '找不到指定验收凭证。', 404)
-  const ref = task.freezes.find(f => f.id === row.frozenId)
+  requireScope(ctx, task, row.revision)
+  const ref = task.freezes.find(f => f.id === row.frozenId && f.revision === row.revision)
   if (!ref) throw new WorkbenchError('NOT_FOUND', '凭证关联的冻结版本不存在。', 404)
   const basisData = readEvidenceBasisText(ctx.store, eid, {
     id: ref.id,

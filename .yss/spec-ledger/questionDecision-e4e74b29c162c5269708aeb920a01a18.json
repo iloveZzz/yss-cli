@@ -1,0 +1,27 @@
+{
+  "actor": "本次频道工程初始化需求提出人（当前用户）",
+  "answer": "A（推荐）纯标准初始化不建事项、不强求成员齐全；明确要求组织协作或追加多人工作时才建事项",
+  "createdAt": "2026-12-18T07:50:07.215Z",
+  "excludedScope": "",
+  "id": "e4e74b29c162c5269708aeb920a01a18",
+  "impact": "",
+  "kind": "questionDecision",
+  "origin": {
+    "adoptedConclusion": true,
+    "afterBasis": "0054b90b995c5a241bd9de5032aa5ad09eda809240524ef3dbd2931f6890b045",
+    "recordedAt": "2026-12-18T07:50:07.215Z",
+    "requestHash": "7f5490635d393055cf82fb4952f1c1abd9d28979df09413c00198c68c0a4b8ba",
+    "requestId": "channel-init-20261218-q27-q33-b6621b94",
+    "sourceDigest": "b6621b9424d7a790d73e22976b0b15b1d80c8bfe725bea0a84255d174f45e72c"
+  },
+  "parentIds": [],
+  "questionDigest": "b8236bc02e659753c1e5684605b21a6605b31be51e7be147e38b1bb26f448e82",
+  "questionId": "Q31",
+  "reason": "",
+  "responseKind": "answer",
+  "reviewAt": "",
+  "reviewUtcOffsetMinutes": 0,
+  "reviewWhen": "",
+  "schemaVersion": 1,
+  "specPath": "docs/spec/2026-12-18-bot-channel-intake/2026-12-18-bot-channel-intake-spec.md"
+}

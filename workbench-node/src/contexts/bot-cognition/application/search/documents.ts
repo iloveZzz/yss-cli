@@ -92,7 +92,7 @@ export function logDocument(source: ModelRow | null): SearchDocument[] {
 export function deliveryDocument(source: ModelRow | null): SearchDocument[] {
   const task = asDeliveryTask(source)
   const scope = task?.scopes.at(-1)
-  if (!task || !scope?.implement?.projectId) return []
+  if (!task || task.trash || !scope?.implement?.projectId) return []
   const projectId = scope.implement.projectId
   // A revised delivery may have changed projects. Keep only receipts and
   // conclusions belonging to versions of this implementation project.

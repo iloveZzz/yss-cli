@@ -8,6 +8,16 @@ export interface MatterHomePorts {
   maps: Pick<SpecGovernanceRepository, 'discoverBotHomeMaps' | 'verifyBotHomeMember'>
 }
 
+/** Check all grants against one current checkout per project, including a
+ * shared project whose contributors hold different directory grants. */
+export async function changedScopeIds(admin: MatterHomePorts['admin'], matter: ChannelMatter) {
+  const approved = matter.scopes.filter(scope => scope.status === 'approved')
+  const checkouts = new Map<string, string>()
+  for (const id of new Set(approved.map(scope => scope.projectId)))
+    checkouts.set(id, (await admin.checkout(id)).identity)
+  return approved.filter(scope => scope.checkout !== checkouts.get(scope.projectId)).map(scope => scope.id)
+}
+
 function stale(): never {
   throw new WorkbenchError('CONCURRENT_CHANGE', 'Home 成员、检出或项目范围已变化，请重新核对。', 409)
 }

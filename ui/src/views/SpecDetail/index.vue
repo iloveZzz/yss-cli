@@ -340,7 +340,9 @@ const lifecycleStatus = computed(() => {
   const current = spec.value
   const team = teamSummary.value
   if (team) return team.online ? team.label : '待核实 · 离线缓存'
-  return lifecycleLabel({ progress: progress.value, contentStatus: current?.content.status, adoptedScope:current?.content.adoptedScope,
+  const tracked = snapshot.value?.progress
+  const knownAbsent = !!current && !!tracked && Object.hasOwn(tracked, current.record.id) && !tracked[current.record.id] && !progress.value
+  return lifecycleLabel({ progress: knownAbsent ? null : progress.value, contentStatus: current?.content.status, adoptedScope:current?.content.adoptedScope,
     status: current?.record.status, hasSourceProblem: current?.sourceHealth !== 'available' })
 })
 const nextAction = computed(() => {

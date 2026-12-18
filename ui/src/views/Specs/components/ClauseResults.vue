@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Button } from '@/components/ui/button'
+import { rowAction } from '@/lib/press'
 import { ChevronDown, ChevronRight, GitCompare, MessageCircleQuestion } from '@lucide/vue'
 import {
   AC_BUCKET_META,
@@ -44,8 +45,8 @@ function acLabel(row: GlobalFrRow, n: number) {
         <tr
           v-for="(r, i) in items"
           :key="r.key"
+          v-bind="rowAction(event => show(event, i))"
           tabindex="0"
-          @click="show($event, i)"
           @keydown.enter.self="show($event, i)"
         >
           <td>
@@ -230,7 +231,7 @@ tbody tr:hover {
   background: none;
   padding: 0 1px;
 }
-.refs button:hover {
+.refs button:enabled:hover {
   background: #dfe9ff;
 }
 .status {

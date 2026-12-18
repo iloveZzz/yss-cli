@@ -86,11 +86,11 @@ h1 {
   padding: 0;
   color: var(--muted);
 }
-.icon-button:hover:not([aria-disabled='true']), .exit-button:hover:not([aria-disabled='true']) {
+.icon-button:hover:not(:disabled, [aria-disabled='true']), .exit-button:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--hover);
   color: var(--accent);
 }
-.icon-button:active:not([aria-disabled='true']), .exit-button:active:not([aria-disabled='true']) {
+.icon-button:active:not(:disabled, [aria-disabled='true']), .exit-button:active:not(:disabled, [aria-disabled='true']) {
   background: var(--pressed);
 }
 .icon-button[aria-disabled='true'], .exit-button[aria-disabled='true'] { opacity: .55; cursor: default; }
@@ -272,8 +272,8 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
   .spec-todos, .ai-todos { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: no-preference) {
-  button { transition: background-color 130ms ease-out, color 130ms ease-out, transform 130ms cubic-bezier(.16, 1, .3, 1); }
-  :is(.icon-button, .exit-button):active:not([aria-disabled='true']) { transform: translateY(1px) scale(.94); }
+  button { transition: background-color 100ms ease-out, color 100ms ease-out; }
+  button:enabled:active:not([aria-disabled='true']) { transition-duration: 0s; }
   #refresh[aria-disabled='true'] svg { animation: refresh 780ms 160ms linear 3; }
   @keyframes refresh { to { transform: rotate(360deg); } }
 }
@@ -299,4 +299,5 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
     --error: Highlight;
   }
   .connection-dot { forced-color-adjust: none; }
+  button:enabled:active:not([aria-disabled='true']) { outline: 2px solid Highlight; outline-offset: -3px; }
 }

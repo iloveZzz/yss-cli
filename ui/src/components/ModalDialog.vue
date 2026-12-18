@@ -77,7 +77,7 @@ function setInitialFocus(event: Event) {
   const field = event.target.querySelector<HTMLElement>('[autofocus]:not(:disabled)')
   if (!field) return
   event.preventDefault()
-  field.focus()
+  field.focus({ preventScroll: true })
 }
 
 async function restoreFocus(event: Event) {
@@ -89,7 +89,7 @@ async function restoreFocus(event: Event) {
   if (trigger?.isConnected && trigger.getClientRects().length && !trigger.matches(':disabled')) {
     trigger.focus({ preventScroll: true })
   }
-  if (document.activeElement !== trigger) props.focusFallback?.()?.focus()
+  if (document.activeElement !== trigger) props.focusFallback?.()?.focus({ preventScroll: true })
 }
 </script>
 

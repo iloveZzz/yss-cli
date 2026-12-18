@@ -93,7 +93,18 @@ export function composerReferenceLabel(ref: BotComposerReference) {
   const prefixes = { assistant: '@', skill: '$', history: '@历史 · ', ignore_memory: '本轮忽略 · ' }
   return prefixes[ref.kind] + ref.name
 }
+export interface ChannelIntake {
+  initializationStatus?: 'preview' | 'running' | 'completed' | 'blocked'
+  id: string
+  suggestion?: ChannelSuggestion
+  revision: number
+  createdAt: string
+  draft: BotDraft
+  kind: 'scaffold' | 'plan' | 'selector' | 'clarify' | 'busy' | 'project' | 'expand' | 'ready'
+  reason?: string
+}
 export interface BotDraft {
+  intakeId?: string
   recipientIds?: string[]
   replyMatterId?: string
   newMatter?: boolean
@@ -463,7 +474,7 @@ interface TopicGitSummary {
   skipped?: { path: string; reason: string }[]
 }
 export interface BotRound extends JobRecord {
-  bot: { contextStart?: string; routingScope?: string; routeReason?: string
+  bot: { contextStart?: string; intakeId?: string; retryOf?: string; routingScope?: string; routeReason?: string
     approvedOpinions?: { root: string; roundIds: string[] }
     consultation?: import('@yss/protocol/contracts/bot-professional-routing.js').Consultation
     conversationId: string; matterId?: string; recipientIds?: string[]; assistantId: string; assistantName: string; assistantProfile: BotProfile
@@ -540,6 +551,7 @@ export interface BotCanvasSnapshot {
   liveInFlight?: boolean
 }
 export interface BotConversationView {
+  intakes?: ChannelIntake[]
   unreviewedRoundIds?: string[]
   conversation: BotConversation
   rounds: BotRound[]
@@ -727,6 +739,7 @@ export interface BotHomeWorkspace {
   }> }>
 }
 export interface BotSend {
+  retryRoundId?: string
   approvedOpinions?: { root: string; roundIds: string[]; hostTag: string }
   routeDecision?: string
   deliveryTags?: Record<string, string>
@@ -814,8 +827,8 @@ export interface ChannelSuggestion {
   automatic?: boolean
   scope?: string
 }
-export const selectChannelMember = (id: string, version: number, service: string, signal: AbortSignal) =>
-  apiRequest<ChannelSuggestion>(resource(id) + '/channel-selection', { body: { version, service }, signal, trackIntent: false, retryUncertain: false })
+export const selectChannelMember = (id: string, version: number, service: string, signal: AbortSignal, consent?: { intakeId: string; once: boolean; receivers: Record<string, string> }) =>
+  apiRequest<ChannelSuggestion>(resource(id) + '/channel-selection', { body: { version, service, ...consent }, signal, trackIntent: false, retryUncertain: false })
 export const resumeWaitingChannelAnswer = (id: string, root: string, member: string) =>
   apiRequest<BotRound>(resource(id) + '/consultation-resume', { body: { root, member }, trackIntent: false, retryUncertain: false })
 export const retryChannelAnswer = (id: string, root: string, member: string, previous: string, images: string[]) =>

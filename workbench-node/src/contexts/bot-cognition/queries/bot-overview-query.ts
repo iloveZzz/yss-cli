@@ -276,12 +276,14 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
     }
 
     // 3. Core execution ledgers (Fail-Closed!) & engineering deliveries
+    const rawDeliveries = this.readRawList('botDelivery', 'fail-closed').map(r => r.data)
+    const trashed = new Set(rawDeliveries.filter(task => task.trash).map(task => task.id))
     const queues = this.readRawList('unifiedQueueItem', 'fail-closed')
       .map(r => r.data as unknown as StoredQueueItem)
+      .filter(item => !trashed.has(item.ref.deliveryId))
       .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
     const activeLeases = this.readRawList('activeProcessLease', 'fail-closed').map(r => r.data)
-    const rawDeliveries = this.readRawList('botDelivery', 'fail-closed').map(r => r.data)
-    const deliveryTasks = parseDeliveryTasksStrict(rawDeliveries)
+    const deliveryTasks = parseDeliveryTasksStrict(rawDeliveries).filter(task => !trashed.has(task.id))
     const mandatesRaw = this.readRawList('botDeliveryMandate', 'fail-closed')
       .map(r => r.data as unknown as StoredMandate)
       .sort((a, b) => (a.revisionNo ?? 0) - (b.revisionNo ?? 0) || String(a.issuedAt || '').localeCompare(String(b.issuedAt || '')))
@@ -408,7 +410,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
       .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
     for (const draft of l1Drafts) {
       activeL1DraftIds.add(draft.id)
-      if (draft.deliveryId && attentionCoordinatorDeliveries.has(draft.deliveryId)) continue
+      if (draft.deliveryId && (trashed.has(draft.deliveryId) || attentionCoordinatorDeliveries.has(draft.deliveryId))) continue
       if (attentionCoordinatorProjects.has(draft.projectId)) continue
       if (draft.sourceKind === 'team_return' && draft.teamContext?.roundId && draft.teamContext?.stepId) {
         if (existingTeamReturnKeys.has(`${draft.teamContext.roundId}:${draft.teamContext.stepId}`)) continue
@@ -453,6 +455,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
       .map(r => r.data as unknown as StoredBotWatcher)
       .filter(w => !['expired', 'closed'].includes(w.status))
     for (const w of watchers) {
+      if (w.deliveryId && trashed.has(w.deliveryId)) continue
       if (w.kind === 'conversation_heartbeat' && !conversationMap.has(w.conversationId ?? '')) continue
       if (w.status === 'paused' && w.pauseReason === 'restart_paused') {
         const remId = reminderId('restart_paused', w.id, w.revision, w.updatedAt)

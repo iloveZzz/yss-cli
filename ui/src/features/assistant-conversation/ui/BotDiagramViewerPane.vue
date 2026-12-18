@@ -288,7 +288,6 @@ defineExpose({ focusHeader })
 .bot-diagram-segmented button[data-active='true'] {
   background: var(--color-background, #ffffff);
   color: var(--color-foreground, #18181b);
-  font-weight: 600;
 }
 .bot-diagram-stage {
   flex: 1 1 0;

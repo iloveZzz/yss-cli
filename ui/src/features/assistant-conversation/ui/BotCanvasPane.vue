@@ -279,8 +279,8 @@ function handleSandboxMessage(event: MessageEvent) {
   }
   if (viewTab.value !== 'preview') return
   if (parsed.type === 'yss-canvas-escape') {
-    // Forward unconsumed Escape to host window so the 4-layer Escape handler runs cleanly (AC-13).
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    // Let Escape reach the host dialog stack before the docked pane's window handler.
+    sandboxFrame.value?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     return
   }
   if (parsed.type === 'yss-canvas-discuss') {
@@ -784,7 +784,6 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
   background: var(--color-background, #ffffff);
   border-color: var(--color-border, #e4e4e7);
   color: var(--workbench-action-hover);
-  font-weight: 600;
 }
 .bot-canvas-tab-ver {
   font-size: 11px;
@@ -862,7 +861,6 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
 .bot-canvas-segmented button[data-active='true'] {
   background: var(--color-background, #ffffff);
   color: var(--workbench-action-hover);
-  font-weight: 600;
   box-shadow: 0 1px 2px rgba(24, 24, 27, 0.06);
 }
 .bot-canvas-menu-anchor {

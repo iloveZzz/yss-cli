@@ -17,14 +17,14 @@ type Request = z.infer<typeof sendSchema>
 type RecordWrite = { kind: string; id: string; payload: ModelRow }
 
 export function assertMatterRole(port: import('../../../agent-runtime/index.js').AgentExecutionPort | undefined,
-  parsed: Request, matterId: string | undefined, internal?: RoundInternalOptions) {
+  parsed: Request, matterId: string | undefined, internal?: RoundInternalOptions, coordinating = false) {
   const ability = port?.channelCollaboration
   if (port?.ordinaryOnly && ((parsed.homeId && (!port.supportsWorkspaceFiles || !internal?.workspaceAccess || matterId)) || (!matterId && (internal?.delegation || internal?.delegationWakeup || internal?.matterContinuation)))) {
     throw new WorkbenchError('FORBIDDEN', '该宿主不能在频道事项之外委派或执行 Home 任务。', 403)
   }
   if (matterId && (!ability?.reportMatter || (internal?.delegation && !ability.receiveDelegation) ||
       (internal?.delegationWakeup && !ability.receiveSummary) ||
-      (!internal?.delegation && !internal?.delegationWakeup && parsed.recipientIds?.length !== 1 && !ability.coordinate))) {
+      (!internal?.delegation && !internal?.delegationWakeup && (coordinating || parsed.recipientIds?.length !== 1) && !ability.coordinate))) {
     throw new WorkbenchError('FORBIDDEN', '当前运行时不能承担本次事项职责。', 403)
   }
 }
@@ -94,7 +94,7 @@ export async function planMatter(
       selection.follow = replyTarget(rounds, conv.contextStart, asObject(draft.reference), context.capability)
       selection.images = !!req.images?.length
       professional = channelDestination(selection.prompt, selection.recipientIds ?? [], context.roles ?? {}, false, context.capability,
-        { routing: context.routing, defaultId: context.defaultAssistantId, follow: selection.follow, images: selection.images })
+        { routing: context.routing, hostId: context.hostId, defaultId: context.defaultAssistantId, follow: selection.follow, images: selection.images })
       if (req.routeDecision) {
         if (!professional.pending) conflict('分配条件已改变，请重新核对。')
         verifySuggestion(ctx, convId, req.draftVersion, req.routeDecision, req.assistantId)
@@ -214,13 +214,14 @@ export async function planMatter(
     : internal?.matterContinuation?.scheduled ? 'scheduledContinue'
     : internal?.delegation || internal?.matterContinuation ? 'continue'
     : matter?.deliveries.length || matter?.deliveryAmbiguous || ((selection?.recipientIds?.length ?? 0) < 2 && asksForStatus(req.prompt)) ? 'status'
-    : selection?.recipientIds?.length === 1 ? 'direct'
+    : selection?.recipientIds?.length === 1 && professional?.mode !== 'coordinate' ? 'direct'
     : !selection?.recipientIds?.length && asksForAnswer(req.prompt) ? 'answer'
     : !selection?.recipientIds?.length && asksToContinue(req.prompt) ? 'continue' : 'coordinate'
   const automation = matter && background && !internal?.delegationWakeup?.transfer && !internal?.delegationWakeup?.manualSummary
     ? runtime.automation.resolve(matter, !!internal?.matterContinuation?.scheduled,
       internal?.delegation?.delegationId, internal?.delegationWakeup?.batchId) : undefined
   return {
+    coordinating: intent === 'coordinate',
     professional: !id ? professional : undefined,
     id, intent, automation, expert, assignedIds, materialsOnly: !!internal?.delegationWakeup?.transfer || !!matter && !matter.projectId, readOnly: (!!automation && !internal?.delegation?.treeRoot) || intent === 'status' || intent === 'answer' || (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
       (matter?.objective === 'repair' && !matter.scopes.some(s => s.status === 'approved' && s.assistantId === req.assistantId)),

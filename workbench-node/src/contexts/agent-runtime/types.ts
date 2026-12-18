@@ -363,6 +363,7 @@ export interface AgentExecutionPort {
   readonly supportsHomeWorkspace?: boolean
   readonly supportsUserImages?: boolean
   readonly supportsMidTurnSteer?: boolean
+  readonly supportsChannelRetryModel?: boolean
   readonly userImagesBlockedReason?: string | null
   readonly requiresExplicitModel?: boolean
   readonly displayName: string

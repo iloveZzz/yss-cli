@@ -15,6 +15,7 @@ import {
   TriangleAlert,
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { rowAction } from '@/lib/press'
 import { errorMessage } from '@/services/workbench'
 import { botPermissionLabels, type Assistant } from '@/services/workbench-bots'
 import {
@@ -186,8 +187,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
         v-for="node in items"
         :key="node.task.id"
         class="bot-dlg-row"
-        :data-clickable="!readOnly && node.canViewTrace && !node.maskedUnauthorized || undefined"
-        @click="handleRowClick(node)"
+        v-bind="rowAction(() => handleRowClick(node), !readOnly && node.canViewTrace && !node.maskedUnauthorized)"
       >
         <div class="bot-dlg-row-top">
           <BotAvatar
@@ -204,7 +204,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
             {{ node.task.title }}
           </span>
 
-          <div class="bot-dlg-row-right shrink-0" @click.stop>
+          <div class="bot-dlg-row-right shrink-0" data-row-control @click.stop>
             <span
               class="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none"
               :class="statusToneClasses(node.task.status)"
@@ -325,7 +325,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
             {{ plainSummaryExcerpt(node.task.resultSummary, 140) }}
           </span>
         </div>
-        <div v-if="!node.maskedUnauthorized && (node.receipt || node.task.matterId)" class="mt-1 flex flex-wrap items-center gap-2" @click.stop>
+        <div v-if="!node.maskedUnauthorized && (node.receipt || node.task.matterId)" class="mt-1 flex flex-wrap items-center gap-2" data-row-control @click.stop>
           <Button v-if="node.task.matterId && !node.task.sourceTombstone" type="button" variant="link" size="sm" class="h-7 px-0 text-xs"
             @click="emit('openMatter', node.task.rootConversationId, node.task.matterId)">返回原事项</Button>
           <BotDelegationReceipt :key="node.receipt?.batchId" :node="node" :read-only="readOnly" :stalled="stalled" @changed="emit('changed')" />

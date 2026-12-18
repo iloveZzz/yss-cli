@@ -122,7 +122,7 @@ export function pilotDelivery(ctx: PilotServerContext, view: PilotSessionView, l
   let uncertain = false
   try {
     const tasks = team ? ctx.deliveryRepo.list(DELIVERY_TASK_KIND).map(asDeliveryTask).flatMap(task =>
-      task && row(task.teamBinding).teamSpecId === basis.original ? [task.id] : [])
+      task && !task.trash && row(task.teamBinding).teamSpecId === basis.original ? [task.id] : [])
       : ctx.delivery.list(localId).map(summary => summary.id)
     for (const id of tasks) {
       const { task, scope } = ctx.delivery.getTaskRecord(id)

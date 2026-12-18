@@ -479,6 +479,15 @@ export class TeamDevice {
     }
   }
 
+  deliveryQueueBlocker(deliveryId: string, projectId: string, specId: string, accountId?: string) {
+    const client = connection(this.directory, false)
+    const projects = client && read<Cache<ProjectList>>(file(client, 'cache', '/projects'))
+    if (!client || !projects?.value.items.some(p => p.id === projectId) || (accountId && projects.value.accountId !== accountId)) return '请先连接原团队账号核对待上送记录。'
+    const rows = read<Pending[]>(file(client, 'pending', [projectId, specId])) ?? []
+    if (rows.some(row => row.deliveryId === deliveryId && row.state !== 'accepted')) return '请先核对团队待上送的报告。'
+    return null
+  }
+
   listLocalPending(): Array<{
     specId: string
     projectId: string

@@ -879,10 +879,7 @@ async function toggleDetails(value: boolean) {
   padding: 0;
   overflow: clip;
   border-radius: 14px;
-  transform-origin: 50% 78%;
 }
-
-.bot-run-dialog[data-slot="dialog-content"][data-state="open"]::before { content: none; animation: none; }
 
 .bot-run-dialog [data-slot="dialog-close"] {
   inset-block-start: 15px;
@@ -1209,38 +1206,12 @@ async function toggleDetails(value: boolean) {
   .bot-run-dialog [data-slot="dialog-close"] { width: 44px; height: 44px; inset-block-start: 12px; inset-inline-end: 8px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .bot-run-dialog[data-slot="dialog-content"][data-state="open"] {
-    animation: bot-run-entrance 225ms var(--workbench-motion-ease, cubic-bezier(.16, 1, .3, 1)) both;
-  }
-  .bot-run-dialog[data-slot="dialog-content"][data-state="open"] > * { animation: bot-run-show-content 145ms ease-out both; }
-  .bot-run-dialog[data-slot="dialog-content"][data-state="closed"] {
-    animation: bot-run-exit 125ms linear both;
-    pointer-events: none;
-  }
-  .bot-run-dialog[data-slot="dialog-content"][data-state="closed"] > * { animation: bot-run-fade-content 88ms ease-out both; }
-  .bot-run-dialog[data-slot="dialog-content"][data-state="closed"] :focus-visible,
-  .bot-run-dialog[data-slot="dialog-content"][data-state="closed"] .bot-run-permission:focus-within {
-    outline: none;
-    box-shadow: none;
-  }
   .bot-run-permission { transition: background-color 130ms ease-out; }
   .bot-run-details-arrow { transition: rotate 160ms var(--workbench-motion-ease, ease-out); }
   .bot-run-details-content[data-state="open"] { animation: bot-run-details-in 160ms ease-out; }
   .bot-run-details-content[data-state="closed"] { animation: bot-run-fade-content 100ms ease-in; }
 }
 
-@keyframes bot-run-entrance {
-  from { transform: translateY(9px) scale(.987); }
-  to { transform: none; }
-}
-@keyframes bot-run-exit {
-  70% { opacity: 1; transform: translateY(3px) scale(.997); }
-  to { opacity: 0; transform: translateY(4px) scale(.995); }
-}
-@keyframes bot-run-show-content {
-  from { opacity: .4; }
-  to { opacity: 1; }
-}
 @keyframes bot-run-fade-content {
   to { opacity: 0; }
 }

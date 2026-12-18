@@ -7,6 +7,7 @@ export interface RouteMember {
   scope: string
 }
 export interface ChannelRoutePreview {
+  awaitingRoster?: number
   policy: string
   destination: string
   access: string

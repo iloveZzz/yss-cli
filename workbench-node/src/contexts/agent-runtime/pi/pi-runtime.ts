@@ -1,3 +1,5 @@
+import { magpieRetryHook } from './magpie-retry.js'
+import { PiModelFailure, piAuthRejected, piModelFailure, piReauthMessage } from './pi-model-failure.js'
 import { installContextProjection } from './context-projection.js'
 import { homeWorkspaceDefinition } from '../shared/file-tool-definitions.js'
 import { hostProcess } from '../shared/host-process.js'
@@ -21,6 +23,7 @@ import { registerPiSteerChannel } from './pi-steer-channel.js'
 import {
   classifyPiToolSource,
   preparePiRunConfigDir,
+  readSharedPiSettings,
   resolveTurnExtensionPlan,
 } from './pi-extensions-resolver.js'
 import type { AgentExtensionPolicy, AgentSandboxMode, PiRuntimeSourceKind } from '../types.js'
@@ -524,17 +527,6 @@ function runPiRpcCall<T = Record<string, unknown>>(
   })
 }
 
-const piReauthMessage = 'Pi 模型供应商的登录已失效，请在 Pi 中重新登录后重试。'
-
-function piAuthRejected(diagnostic: unknown): boolean {
-  return typeof diagnostic === 'string' && /\binvalid_grant\b|refresh token.{0,100}(?:expired|invalid|revoked|already used)/i.test(diagnostic)
-}
-
-function piModelConnectionFailed(diagnostic: unknown): boolean {
-  return typeof diagnostic === 'string' &&
-    /\b(?:fetch failed|network error|connection error|unable to connect|socket hang up|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT)\b/i.test(diagnostic)
-}
-
 function piLoopbackOrigin(baseUrl: unknown): string | null {
   if (typeof baseUrl !== 'string') return null
   const url = URL.parse(baseUrl)
@@ -985,6 +977,7 @@ function buildPiEditExtensionSource(
   port: number,
   token: string,
   options: {
+    retryHook: string
     readOnly: boolean
     allowFileTools: boolean
     interactiveTools: boolean
@@ -1005,6 +998,7 @@ function buildPiEditExtensionSource(
   const home = homeWorkspaceDefinition({ readOnly: options.readOnly, filesOnly: options.workspaceFileTools })
   return `import { Type } from "typebox";
 import { request } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const endpoint = "http://127.0.0.1:${port}/mcp";
 const headers = {
@@ -1061,6 +1055,7 @@ async function callMcp(name, args, signal, longRunning = false, toolCallId = und
 }
 
 export default function yssEditBridge(pi) {
+  ${options.retryHook}
   ${installContextProjection}
   ${options.allowFileTools ? `
   pi.registerTool({
@@ -1391,6 +1386,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     writeFileSync(
       extPath,
       buildPiEditExtensionSource(options.editServer.port, options.editServer.token, {
+        retryHook: loopbackOrigin && model.provider === 'magpie'
+          ? magpieRetryHook(readSharedPiSettings(isolatedConfigDir).raw.retry) : '',
         readOnly: Boolean(options.readOnly),
         allowFileTools: options.editServer.allowFileTools,
         interactiveTools: options.editServer.interactiveTools,
@@ -1498,8 +1495,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
   let stdoutBuf = ''
   let fullText = ''
   let finalReason = 'end_turn'
-  let modelAuthRejected = false
-  let modelConnectionFailed = false
+  let modelFailure: PiModelFailure | null = null
+  let attemptStart = 0
   let sessionId = options.runId
   let sessionFile: string | null = options.sessionFile ?? null
   let modelCallIndex = 0
@@ -1713,6 +1710,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
           if (evt.type === 'message_start') {
             const msg = evt.message as Record<string, unknown> | undefined
             if (msg?.role === 'assistant') {
+              attemptStart = fullText.length
               modelCallOpen = true
               queueEvent('botModelCall', { index: modelCallIndex, status: 'running' })
             }
@@ -1820,26 +1818,20 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
                 }
               }
               const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : 'stop'
-              if (stopReason === 'error') {
-                finalReason = 'error'
-                modelAuthRejected ||= piAuthRejected(msg.errorMessage)
-                modelConnectionFailed = piModelConnectionFailed(msg.errorMessage)
-              } else if (stopReason === 'length') {
-                finalReason = 'length'
-              } else if (stopReason === 'aborted') {
-                finalReason = 'aborted'
-              }
+              // One prompt can have multiple attempts. Keep failures in the trace,
+              // but settle from the latest assistant message after Pi finishes retrying.
+              finalReason = stopReason === 'error' || stopReason === 'length' || stopReason === 'aborted'
+                ? stopReason : 'end_turn'
+              modelFailure = stopReason === 'error' ? piModelFailure(msg.errorMessage, loopbackOrigin) : null
+              if (modelFailure) fullText = fullText.slice(0, attemptStart)
               modelCallOpen = false
               const stopped = stopReason === 'aborted' || options.signal?.aborted
-              const failed = stopReason === 'error' || stopReason === 'length'
+              const failure = modelFailure
+                ? { errorCode: modelFailure.traceCode, error: modelFailure.traceMessage }
+                : stopReason === 'length' ? { errorCode: 'stream_incomplete', error: 'Pi 达到输出长度限制，答复不完整。' } : null
               queueEvent('botModelCall', {
-                index: modelCallIndex, status: stopped ? 'stopped' : failed ? 'failed' : 'completed',
-                ...(!stopped && failed ? {
-                  errorCode: stopReason === 'length' ? 'stream_incomplete' : modelAuthRejected ? 'auth_failed'
-                    : modelConnectionFailed ? 'upstream_disconnected' : 'stream_error',
-                  error: stopReason === 'length' ? 'Pi 达到输出长度限制，答复不完整。' : modelAuthRejected
-                    ? 'Pi 模型授权失败。' : modelConnectionFailed ? 'Pi 模型连接中断。' : 'Pi 模型返回错误。',
-                } : {}),
+                index: modelCallIndex, status: stopped ? 'stopped' : failure ? 'failed' : 'completed',
+                ...(!stopped && failure),
               })
               modelCallIndex += 1
             }
@@ -1937,14 +1929,10 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             if (!promptSettled) {
               promptSettled = true
               cleanupTimersAndSignal()
-              if (aborted || finalReason === 'aborted') {
+              if (promptAborted || aborted || finalReason === 'aborted') {
                 rejectPrompt(new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409))
-              } else if (finalReason === 'error') {
-                rejectPrompt(modelConnectionFailed
-                  ? new WorkbenchError('MODEL_CONNECTION_FAILED', loopbackOrigin
-                    ? `Pi 无法通过本地模型网关 ${loopbackOrigin} 连接所选模型。请核对网关运行状态及当前模型。`
-                    : 'Pi 未能连接所选模型服务。请核对网络和当前模型，再试一次。', 503)
-                  : new WorkbenchError('IO', 'Pi 本轮模型调用失败。', 503))
+              } else if (modelFailure) {
+                rejectPrompt(modelFailure)
               } else {
                 // A settled RPC can still answer statistics. A missing response cannot invalidate a successful turn.
                 statsTimeout = setTimeout(() => {
@@ -1997,11 +1985,14 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     }
     await eventQueue
     const tail = stderrRing.snapshot()
-    if (!options.signal?.aborted && (modelAuthRejected || piAuthRejected(tail))) {
+    // A provider error belongs to one attempt. stderr spans the whole process
+    // and may contain unrelated extension warnings or identifiers.
+    if (error instanceof PiModelFailure && error.code !== 'IO') throw error
+    if (!options.signal?.aborted && piAuthRejected(tail)) {
       throw new WorkbenchError('AUTH_FAILED', piReauthMessage, 503)
     }
     if (error instanceof WorkbenchError) {
-      if (error.code === 'MODEL_CONNECTION_FAILED') throw error
+      if (error instanceof PiModelFailure || error.code === 'CANCELED') throw error
       if (tail && !error.message.includes(tail)) {
         throw new WorkbenchError(error.code, `${error.message}\nPi stderr:\n${tail}`, error.status, error.context)
       }

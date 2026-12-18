@@ -61,11 +61,11 @@ const available = computed(() => props.members.filter(row => !row.archived))
 const missing = computed(() => ids.value.filter(id => !available.value.some(row => row.id === id)))
 const name = (id: string) => nameOf(id, props.members)
 const selectionPreview = computed(() => {
-  if (ids.value.length === 1) return '直达 ' + name(ids.value[0]!)
   if (mode.value === 'new') return name(props.hostId || props.defaultId) + (ids.value.length ? ' 主持分工' : ' 接收')
   if (!ids.value.length) return '未点名，返回输入区查看分配结果'
   const route = props.previewRoute(ids.value)
   if (route.mode === 'clarify') return route.reason
+  if (route.mode === 'direct' && ids.value.length === 1) return '直达 ' + name(ids.value[0]!)
   return route.independent ? route.reason + ' · ' + route.independent.map(shortName).join('、') : host.value + ' 主持分工'
 })
 function open(next: 'recipients' | 'new' | 'target') {
@@ -125,7 +125,7 @@ function focusInput(event: Event) {
     </Button>
     <span v-if="conflict" class="text-amber-800">引用与当前事项不同，发送前请核对归属。</span>
     <span v-if="invalid.length" class="text-destructive">所选成员已失效，请重新点名。原稿已保留。</span>
-    <span v-else-if="intent.idle" role="status" :title="'一般答复 · ' + shortName(defaultId)">按专业分配</span>
+    <template v-else-if="intent.idle" />
     <span v-else-if="intent.independent" role="status">{{ intent.reason }} · {{ intent.independent.map(shortName).join('、') }}</span>
     <template v-else-if="intent.mode === 'clarify'">
       <span role="status" class="text-amber-800 dark:text-amber-300">
@@ -140,6 +140,7 @@ function focusInput(event: Event) {
         </Button>
       </div>
     </template>
+    <span v-else-if="recipientIds.length === 1 && intent.mode === 'coordinate'" role="status">{{ host }} 主持分工</span>
     <span v-else-if="recipientIds.length === 1" role="status">点名直达 · {{ shortName(recipientIds[0]!) }}</span>
     <span v-else-if="recipientIds.length" role="status">{{ host }} 主持分工 · 已指定 {{ recipientIds.length }} 人</span>
     <Button v-else-if="intent.chooseMatter" type="button" size="sm" variant="outline" :disabled="disabled" @click="open('target')">
@@ -155,7 +156,7 @@ function focusInput(event: Event) {
         <DialogHeader class="text-start pe-6">
           <DialogTitle class="text-[15px] font-semibold">{{ mode === 'target' ? '选择消息归属' : mode === 'recipients' ? '点名成员' : '另建事项' }}</DialogTitle>
           <DialogDescription class="text-xs leading-relaxed" v-if="mode === 'target'">选择后返回输入区，暂不发送。<br>保留正文、附件和点名。跨事项会移除原引用。</DialogDescription>
-          <DialogDescription class="text-xs leading-relaxed" v-else-if="mode === 'recipients'">单选直接发送给该成员。多选由主持统一分工。开启按专业分配时，明确要求分别给出只读意见可由多人各自回答。正文中的 @名字 仅作文本。</DialogDescription>
+          <DialogDescription class="text-xs leading-relaxed" v-else-if="mode === 'recipients'">点名可指定接手人。请协调员安排工作时，先查看分工。正文中的 @名字 仅作文本。</DialogDescription>
           <DialogDescription class="text-xs leading-relaxed" v-else>保留草稿和点名，移除原引用。回到输入区发送后创建事项。</DialogDescription>
         </DialogHeader>
         <div v-if="mode === 'target'" class="grid max-h-[55dvh] gap-2 overflow-y-auto p-1">

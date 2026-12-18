@@ -1,3 +1,4 @@
+import { canReadScope, requireLive, requireScope } from './delivery-access.js'
 import { deliveryInputs } from './delivery-continuity.js'
 import { existsSync } from 'node:fs'
 import {
@@ -137,6 +138,8 @@ export function prepareDeliveryAcceptance(
 ) {
   assertPlatformSupported()
   const task = loadDeliveryTask(ctx, id)
+  requireLive(task)
+  requireScope(ctx, task)
   if (task.teamBinding?.mode === 'teamBound') {
     throw new WorkbenchError(
       'FORBIDDEN',
@@ -186,12 +189,14 @@ export async function decideDeliveryAcceptance(
 ) {
   const task = loadDeliveryTask(ctx, id)
   assertProjectReadable(ctx, currentScope(task).implement.projectId)
+  requireScope(ctx, task)
   const previous = task.receipts.find(receipt => receipt.requestId === cmd.requestId)
   if (previous) {
     if (previous.source.specId === cmd.specId && previous.frozen.id === cmd.frozenId
       && previous.passed === cmd.passed && previous.reason === cmd.reason) return buildDeliveryTaskView(ctx, task)
     throw new WorkbenchError('CONFLICT', '原验收请求已记录不同的决定。', 409)
   }
+  requireLive(task)
   const fields = { requestId: cmd.requestId, specId: cmd.specId, frozenId: cmd.frozenId, passed: cmd.passed, reason: cmd.reason }
   const request = getAcceptanceRequest(ctx, cmd.requestId) ?? prepareDeliveryAcceptance(ctx, id, fields, entry)
   if (!matchesAcceptance(request, task, cmd, entry) || request.state === 'failed') {
@@ -376,7 +381,8 @@ export function listReceiptsForJob(ctx: DeliveryRuntimeContext, jobId: string) {
   for (const row of ctx.deliveryRepo.list(DELIVERY_TASK_KIND)) {
     const task = asDeliveryTask(row)
     if (!task) continue
-    const receipts = task.receipts.filter(receipt => Array.isArray(receipt.jobIds) && receipt.jobIds.includes(jobId))
+    const receipts = task.receipts.filter(receipt => Array.isArray(receipt.jobIds) && receipt.jobIds.includes(jobId) &&
+      canReadScope(ctx, task, receipt.frozen.revision))
     if (!receipts.length) continue
     assertProjectReadable(ctx, currentScope(task).implement.projectId)
     for (const receipt of receipts) matches.push({ deliveryId: task.id, ...receipt })

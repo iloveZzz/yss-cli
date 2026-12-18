@@ -11,7 +11,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { assistantLabel, getBotRuntime, type Assistant, type ChannelRuntime, type ChannelSettings } from '@/services/workbench-bots'
 import { agentHostLabels } from '@/services/workbench-platform'
 import type { ChannelCapability } from '@yss/protocol/contracts/bot-channel-capabilities.js'
-import ChannelRoutingSettings from './ChannelRoutingSettings.vue'
 import MemberCapabilities from './MemberCapabilities.vue'
 import BotAvatar from './BotAvatar.vue'
 import BotChannelAvatar from './BotChannelAvatar.vue'
@@ -157,7 +156,6 @@ function toggle(memberId: string, include: boolean) {
       </div>
     </section>
 
-    <ChannelRoutingSettings v-if="selectedIds.size" v-model="fields" :saved="saved" :assistants="assistants" :capabilities="capabilities" />
 
     <section class="bot-channel-members" :aria-labelledby="id + '-members'">
       <header class="bot-channel-section-heading">

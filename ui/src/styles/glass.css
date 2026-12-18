@@ -35,7 +35,7 @@
 }
 
 .app-shell:not([data-bot-workspace]) .project-shortcut[aria-current] {
-  background: linear-gradient(145deg, #fffffffa, #f6f7f9da);
+  background-color: var(--workbench-glass-popup);
   box-shadow: inset 0 1px 1px white, 0 1px 4px #19294815;
 }
 
@@ -74,12 +74,6 @@
   }
 
   [data-glass-surface][data-glass-lit]:hover::after { opacity: 1; }
-}
-
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  [data-slot='button']:is(:not([data-variant]), [data-variant='default'], [data-variant='outline'], [data-variant='secondary']):not(:disabled, [aria-disabled='true'], :focus-visible):hover {
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 84%), 0 3px 8px rgb(37 48 63 / 15%);
-  }
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
