@@ -1,0 +1,44 @@
+{
+  "actor": "zhudaoming",
+  "artifactDigest": "a66d9712b493642afb7e74795395e4d6b87e6d5eb07411a5b42aa1e61dfade0d",
+  "createdAt": "2026-12-18T14:46:57.983Z",
+  "files": [
+    {
+      "isText": true,
+      "kind": "interaction",
+      "normalizedSha256": "98f36d64ab529ea805bcfa10f98b43fc6969f4902ae03e30a6b96a4ad2745b15",
+      "path": "docs/spec/2026-12-18-project-scaffolding/2026-12-18-project-scaffolding-interaction.md",
+      "sha256": "98f36d64ab529ea805bcfa10f98b43fc6969f4902ae03e30a6b96a4ad2745b15",
+      "size": 8943
+    },
+    {
+      "isText": true,
+      "kind": "spec",
+      "normalizedSha256": "caf85bbae5e005438186192a41f2f79c078f0d5d0be5114f9c3b184e01a91608",
+      "path": "docs/spec/2026-12-18-project-scaffolding/2026-12-18-project-scaffolding-spec.md",
+      "sha256": "caf85bbae5e005438186192a41f2f79c078f0d5d0be5114f9c3b184e01a91608",
+      "size": 29346
+    },
+    {
+      "isText": true,
+      "kind": "prototype",
+      "normalizedSha256": "c9c858e0dfde7a6fa9d69161e12073d5aed82d67c14b3779a5495539248f62df",
+      "path": "prototypes/2026-12-18-project-scaffolding/dist/index.html",
+      "sha256": "c9c858e0dfde7a6fa9d69161e12073d5aed82d67c14b3779a5495539248f62df",
+      "size": 363925
+    }
+  ],
+  "id": "9fd6299b3e9dd5d8ca8ca19470d603fb",
+  "kind": "confirm",
+  "normalizedDigest": "a66d9712b493642afb7e74795395e4d6b87e6d5eb07411a5b42aa1e61dfade0d",
+  "origin": {
+    "afterBasis": "6d8c0af6bfb7bdfb40cdb235dfe2305c83b2e7d4fdce4f0a012bed02de3bd803",
+    "recordedAt": "2026-12-18T14:46:57.983Z",
+    "requestHash": "81429612c5f3bf500c76bfb08a229c9c70fa20e7f64b2c3e8b85ec52b66422ed",
+    "requestId": "project-scaffolding-confirm-a66d9712b493642a",
+    "sourceDigest": "caf85bbae5e005438186192a41f2f79c078f0d5d0be5114f9c3b184e01a91608"
+  },
+  "schemaVersion": 1,
+  "scope": "研发项目在工作台、频道和 Skills 中的一次标准创建，含七模块 DDD 推荐配置与六模块、MVC、Vue 选择，Spec 兼任 Home、Wiki 范围、存量补齐、权限内工程概览和失败续办。",
+  "specPath": "docs/spec/2026-12-18-project-scaffolding/2026-12-18-project-scaffolding-spec.md"
+}
