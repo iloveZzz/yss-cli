@@ -305,6 +305,7 @@ export const terminalJob = (status: string) =>
     'failed',
     'canceled',
     'cancelled',
+    'stopped',
     'interrupted',
     'recoveryRequired'
   ].includes(status)

@@ -74,7 +74,7 @@ function snapshot(ctx: RoundRuntimeContext, id: string, draftVersion: number, in
     return unavailable('判断服务暂不可用，请补充问题发生的环节。')
   const prompt = String(draft.text ?? '')
   const question = safeText(prompt, 1800)
-  if (!question || draft.reference || draft.composerReferences && asArray(draft.composerReferences).length)
+  if (!question || draft.continuation || draft.reference || draft.composerReferences && asArray(draft.composerReferences).length)
     return unavailable('材料无法单独用于判断，请直接点名。')
   const { conversation, rounds } = ctx.bots.conversation(id)
   if (conversation.archived || asObject(conversation.contextSession).invalidatedNeedsFresh) return unavailable()

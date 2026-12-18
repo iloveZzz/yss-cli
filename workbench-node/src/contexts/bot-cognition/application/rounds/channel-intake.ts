@@ -1,3 +1,4 @@
+import { continuationIndex, continueRequest, historyEntry, type IntakeContext } from './channel-continuation.js'
 import { z } from 'zod'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
@@ -9,7 +10,8 @@ import { scaffoldAnswer, supplementText } from '../../../../protocol/contracts/b
 const version = z.int().nonnegative()
 const command = z.object({
   action: z.literal('channelIntake'), id: opaqueId, version,
-  operation: z.enum(['receive', 'cancel', 'supplement', 'resume', 'decline', 'queue']),
+  operation: z.enum(['receive', 'cancel', 'supplement', 'resume', 'decline', 'queue', 'continue']),
+  roundId: opaqueId.optional(), cardId: opaqueId.optional(), intakeVersion: version.optional(),
   kind: z.enum(['scaffold', 'plan', 'selector', 'clarify', 'busy', 'project', 'expand']).optional(),
   independent: z.object({ token: opaqueId, contextStart: z.string().optional(),
     text: z.string().trim().min(1).max(32768).refine(t => !t.includes('\0') && Buffer.byteLength(t) <= 32768) }).strict().optional(),
@@ -21,7 +23,7 @@ const conflict = (message = '原消息或草稿已变化，请核对最新内容
 }
 const hasContent = (d: ModelRow) => !!String(d.text ?? '').trim() || asArray(d.images).length ||
   asArray(d.composerReferences).length || d.reference || d.newMatter || d.replyMatterId ||
-  asArray(d.recipientIds).length || asArray(d.expectedDelivery).length || d.assistantId
+  Array.isArray(d.recipientIds) && d.recipientIds.length || Array.isArray(d.expectedDelivery) && d.expectedDelivery.length || d.assistantId
 
 export function intakeList(repo: BotDirectoryRepository, id: string, start: unknown) {
   const row = repo.find('botChannelIntake', id)
@@ -30,7 +32,8 @@ export function intakeList(repo: BotDirectoryRepository, id: string, start: unkn
 
 // One synchronous compare-and-swap moves the draft, including its media references.
 // Nothing here can start a job, grant access, or publish a message to a bot.
-export function changeIntake(repo: BotDirectoryRepository, input: unknown, conversation: ModelRow, enabled: boolean) {
+export function changeIntake(repo: BotDirectoryRepository, input: unknown, view: IntakeContext, enabled: boolean) {
+  const { conversation } = view
   const cmd = command.parse(input)
   const { id, operation } = cmd
   const current = asObject(conversation.draft)
@@ -61,18 +64,36 @@ export function changeIntake(repo: BotDirectoryRepository, input: unknown, conve
     repo.saveIntakes(id, items, state, undefined, [...queued, entry.token])
     return
   }
-  if (operation !== 'cancel' && (current.version !== cmd.version || asObject(source.draft).version !== cmd.version)) return conflict()
+  if (operation !== 'cancel' && operation !== 'continue' && (current.version !== cmd.version || asObject(source.draft).version !== cmd.version)) return conflict()
+  if (operation === 'continue') {
+    const result = continueRequest(view, items, state, cmd)
+    if (result.changed) repo.saveIntakes(id, items, state)
+    return result
+  }
   if (operation === 'receive') {
     if (!cmd.kind || (!enabled && !['clarify', 'busy'].includes(cmd.kind)) || current.newMatter || current.replyMatterId ||
         !String(current.text ?? '').trim() && !asArray(current.images).length) return conflict()
     const key = current.intakeId ?? newId()
     if (items.some(item => item.id === key)) return conflict()
+    if (current.continuation && cmd.kind === 'selector') return conflict('原任务已有接手记录，请在原消息核对成员。')
     // Resuming then returning the same request must never revalidate a stale card.
     items.push({ id: key, revision: Number(state?.version ?? 0) + 1, createdAt: new Date().toISOString(), contextStart: source.contextStart,
       reason: cmd.reason, kind: cmd.kind, draft: { ...asObject(source.draft), intakeId: key } })
     draft = empty
   } else {
     if (!target || target.revision !== cmd.revision) return conflict()
+    const index = continuationIndex(view)
+    const origin = index.identify(target)
+    if (index.receipts.has(String(target.id)) || origin && index.latest.get(origin.rootRoundId)?.id !== origin.sourceRoundId)
+      return conflict('已有更新的执行记录，请刷新查看。')
+    const related = origin ? index.group(items).get(origin.rootRoundId)!.filter(i =>
+      index.identify(i)?.sourceRoundId === origin.sourceRoundId && !index.receipts.has(String(i.id))) : [target]
+    if (origin && operation === 'cancel' && related.some(i => i !== target && asObject(i.draft).continuation))
+      return conflict('已有续办记录，请刷新后核对。')
+    if (origin && operation !== 'cancel' && (!asObject(target.draft).continuation || related.length > 1))
+      return conflict('请先在原任务继续处理。')
+    if (origin && operation === 'cancel' && related.some(i => ['running','completed'].includes(String(asObject(i.initialization).status))))
+      return conflict('初始化已受理，请核对原记录。')
     const initialization = asObject(target.initialization)
     if (initialization.status === 'running' || initialization.status === 'completed')
       return conflict('初始化已受理，请查看原消息进度。')
@@ -83,6 +104,15 @@ export function changeIntake(repo: BotDirectoryRepository, input: unknown, conve
       target.kind = 'clarify'
       target.reason = '请补充具体环节或期望结果。'
       target.revision = Number(target.revision) + 1
+    } else if (operation === 'supplement' && origin && target.kind === 'ready') {
+      if (!cmd.answer || cmd.answer.includes('\0') || cmd.fromComposer) return conflict()
+      const context = asObject(pending.continuation)
+      const prior = Array.isArray(context.supplements) ? context.supplements : []
+      if (prior.includes(cmd.answer)) return
+      const supplements = [...prior, cmd.answer]
+      if (Buffer.byteLength(supplements.join('\n')) > 8192) return conflict('补充信息过长，请精简。')
+      target.draft = { ...pending, continuation: { ...context, supplements } }
+      target.revision = Number(state?.version ?? 0) + 1
     } else if (operation === 'supplement') {
       const answer = selection ? initializationReply(cmd.answer ?? '', selection.candidates) : scaffoldAnswer(cmd.answer ?? '')
       if (!cmd.answer || cmd.answer.includes('\0') || (cmd.fromComposer && (target.kind !== 'scaffold' || !answer ||
@@ -98,7 +128,12 @@ export function changeIntake(repo: BotDirectoryRepository, input: unknown, conve
       target.reason = ''
       if (cmd.fromComposer) draft = empty
     } else {
-      items.splice(items.indexOf(target), 1)
+      for (const item of related) items.splice(items.indexOf(item), 1)
+      if (origin && state) {
+        const entries = related.flatMap(i => [...asArray(i.history), historyEntry(i, operation === 'cancel' ? '已取消' : '已恢复')])
+        state.past = [...asArray(state.past), ...entries.map(e => ({ ...e, rootRoundId: origin.rootRoundId,
+          closedAtVersion: Number(state.version) + 1, contextStart: source.contextStart }))]
+      }
       if (operation === 'resume') {
         if (hasContent(current)) return conflict('底部有其他草稿，请先处理或保留为独立问题。')
         draft = { ...pending, version: cmd.version + 1 }

@@ -1,3 +1,4 @@
+import { continuationIndex } from './channel-continuation.js'
 import { memberUnassigned } from '../../domain/channel-member-skills.js'
 import { createHash } from 'node:crypto'
 import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
@@ -184,6 +185,18 @@ export function prepareRoundDraft(
   }
   const jobId = newId()
   const rawDraft = usesDesktopDraft ? draftFor(conv, parsed.draftMatterId) : {}
+  const continuation = asObject(rawDraft.continuation)
+  if (continuation.sourceRoundId) {
+    const index = continuationIndex(view)
+    const prior = index.latest.get(String(continuation.rootRoundId))
+    const source = asObject(prior?.bot)
+    if (!channels.some(c => c.id === conv.ownerId) || !internal?.manageAudience || !rawDraft.intakeId ||
+        !prior || prior.id !== continuation.sourceRoundId || source.gitPending || source.gitPushPending ||
+        !['interrupted','failed','canceled','cancelled','stopped'].includes(String(prior.status)) ||
+        view.unreviewedRoundIds.includes(String(prior.id)) ||
+        index.receipts.has(String(rawDraft.intakeId)))
+      throw new WorkbenchError('CONCURRENT_CHANGE', '原任务已有回执或归属变化，请刷新查看原消息。', 409)
+  }
   const pickedReferences = fromQueuedNote ? [] : composerReferences.parse(rawDraft.composerReferences ?? [])
   const draftImagesParsed = usesDesktopDraft
     ? userImageAttachmentsSchema.safeParse(rawDraft.images ?? [])

@@ -29,6 +29,7 @@ export interface InitializationRow extends InitializationChoice {
   detail?: string
   issue?: string
   waiting?: boolean
+  receiptUnknown?: boolean
   jobId?: string
   done?: boolean
 }

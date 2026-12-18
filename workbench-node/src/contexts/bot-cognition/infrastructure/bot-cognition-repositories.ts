@@ -170,7 +170,7 @@ export class BotDirectoryRepository {
     this.store.commitEffects({
       guards: [{ kind, id, ...(prior ? { expectedVersion: Number(prior.version) } : { mustNotExist: true }) },
         ...(conversation ? [{ kind: 'botConversation', id, expectedVersion: Number(conversation.version) }] : [])],
-      records: [{ kind, id, payload: { id, conversationId: id, items, queued, version: Number(prior?.version ?? 0) + 1 } },
+      records: [{ kind, id, payload: { id, conversationId: id, items, queued, past: prior?.past, version: Number(prior?.version ?? 0) + 1 } },
         ...(conversation ? [{ kind: 'botConversation', id, payload: conversation }] : [])],
     })
   }

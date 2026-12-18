@@ -210,7 +210,8 @@ export function useBots() {
   }
   const sharing = computed(() => opinionSource.value && ({ root: opinionSource.value.root, hostTag: opinionSource.value.hostTag,
     roundIds: opinionSource.value.entries.map(row => row.roundId).filter(id => id && sharedAnswers.value.includes(id)) }))
-  const canSelect = computed(() => intent.value.pending && !!selector.value?.selectorTag &&
+  const canSelect = computed(() => intent.value.pending && !editor.value?.continuation && !editor.value?.reference &&
+    !editor.value?.composerReferences?.length && !/[\r\n\u2028\u2029]/u.test(editor.value?.text.trim() ?? '') && !!selector.value?.selectorTag &&
     selector.value.selectorTag === channelOwner.value?.settings.routing?.selectorGrant && matters.canManage && !selecting.value)
   const channelProject = shallowRef('')
   const resolvedRecipient = computed(() => intent.value.mode === 'clarify' ? undefined : intent.value.id ??
@@ -437,7 +438,7 @@ export function useBots() {
       // Mutation responses can omit the desktop-only pending list.
       view.value = !data.intakes && prior?.conversation.id === id && matters.canManage &&
         prior.conversation.contextStart === data.conversation.contextStart && !data.conversation.archived
-        ? { ...data, intakes: prior.intakes } : data
+        ? { ...data, intakes: prior.intakes, intakeVersion: prior.intakeVersion, continuationHistory: prior.continuationHistory, continuationHeads: prior.continuationHeads } : data
       if (!data.conversation.archived && lastSeen[data.conversation.ownerId] !== id) {
         lastSeen[data.conversation.ownerId] = id
         writeLocal('yss.bot.lastSeen', lastSeen)
@@ -470,7 +471,7 @@ export function useBots() {
         || JSON.stringify(cached.composerReferences ?? []) !== JSON.stringify(draft.composerReferences ?? [])
         || JSON.stringify(cached.images ?? []) !== JSON.stringify(draft.images ?? [])) ? cached : undefined
       const reviewDraft = !!restore && (restore.reviewDraft === true || restore.version !== draft.version)
-      editors[id] = { intakeId: draft.intakeId, version: draft.version, text: restore?.text ?? draft.text,
+      editors[id] = { intakeId: draft.intakeId, continuation: draft.continuation, version: draft.version, text: restore?.text ?? draft.text,
         recipientIds: recipients(restore ?? draft), newMatter: (restore ?? draft).newMatter, replyMatterId: (restore ?? draft).replyMatterId,
         assistantId: restore ? restore.assistantId : draft.assistantId, needsRecipient: draft.needsRecipient,
         reference: restore ? restore.reference ?? null : draft.reference, expectedDelivery: restore ? restore.expectedDelivery ?? [] : draft.expectedDelivery,
@@ -487,7 +488,7 @@ export function useBots() {
         draftStore.hydrateFromServerIfClean(id, draft.text, draft.version)
       }
     } else if (!record.saving && record.changes === record.saved && draft.version >= record.version) {
-      Object.assign(record, draft, { intakeId: draft.intakeId, recipientIds: recipients(draft), newMatter: draft.newMatter, replyMatterId: draft.replyMatterId,
+      Object.assign(record, draft, { intakeId: draft.intakeId, continuation: draft.continuation, recipientIds: recipients(draft), newMatter: draft.newMatter, replyMatterId: draft.replyMatterId,
         reference: draft.reference, expectedDelivery: draft.expectedDelivery, composerReferences: draft.composerReferences ?? [], images: draft.images ?? [] })
       draftStore.hydrateFromServerIfClean(id, draft.text, draft.version)
     } else if (draft.needsRecipient && !record.selectRecipient) {
@@ -507,7 +508,9 @@ export function useBots() {
       if (data.conversation.inheritance?.needsSync && !dshWorkbenchView.value && !dshReadOnlyView.value &&
           data.rounds.every(round => terminalJob(round.status))) {
         try {
-          data = await botConversationCommand({ action: 'syncRunSettings', id, version: data.conversation.version })
+          const synced = await botConversationCommand({ action: 'syncRunSettings', id, version: data.conversation.version })
+          if (!stillCurrent()) return
+          data = data.intakes && !synced.intakes ? await getBotConversation(id, signal) : synced
         } catch (cause) {
           if (!stillCurrent()) return
           data = await getBotConversation(id, signal)
@@ -546,7 +549,7 @@ export function useBots() {
   async function moveIntake(fields: Record<string, unknown>) {
     const id = selected.value
     const record = editor.value
-    const separate = fields.operation === 'queue' || fields.operation === 'cancel'
+    const separate = fields.operation === 'continue' || fields.operation === 'queue' || fields.operation === 'cancel'
     if (receiving.value || !record || !channelOwner.value || !matters.canManage || matters.currentId ||
         !separate && (hasReceipt.value || record.reviewDraft) || inFlight.has(id) || view.value?.conversation.archived) return
     receiving.value = true
@@ -614,7 +617,7 @@ export function useBots() {
       !!decision.value && !record.reviewedRoute?.members.length)
     if (record.text !== text) record.confirmedTarget = undefined
     record.text = text
-    if (!text.trim() && !record.images?.length) record.intakeId = undefined
+    if (!text.trim() && !record.images?.length) { record.intakeId = undefined; record.continuation = undefined }
     record.assistantId = assistantId
     if (selectRecipient) {
       if (assistantId) record.recipientIds = [assistantId]
@@ -825,6 +828,7 @@ export function useBots() {
     if (record && record.version === job.bot.draftVersion && record.changes === record.saved) {
       record.text = ''
       record.intakeId = undefined
+      record.continuation = undefined
       record.confirmedTarget = undefined
       record.assistantId = null
       record.recipientIds = []

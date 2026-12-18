@@ -39,6 +39,7 @@ const root = ref('')
 const error = ref('')
 const attach = ref(false)
 const pending = ref('')
+const unknownReceipt = computed(() => task.value?.rows.some(r => r.receiptUnknown))
 const editable = computed(() => !['running', 'completed'].includes(task.value?.status ?? ''))
 const current = computed(() => {
   const saved = task.value?.input
@@ -57,8 +58,9 @@ const title = computed(() => {
   if (pending.value === 'confirm') return '正在核对授权…'
   if (task.value?.status === 'completed') return '初始化完成'
   if (task.value?.status === 'running') return '初始化中 · 已核验 ' + completed.value + '/' + task.value.rows.length
+  if (unknownReceipt.value) return '初始化结果待核对'
   if (task.value?.status === 'blocked') return completed.value ? '部分完成' : '初始化未完成'
-  if (!selected.value.length) return props.selection.ambiguous ? '要哪两个工程？' : '要初始化哪种工程？'
+  if (!selected.value.length) return props.selection.ambiguous ? '要哪两个工程？' : '待确认 · 工程初始化'
   return current.value && remaining.value.length ? '请确认初始化范围' : '核对工程与目录'
 })
 function status(row: InitializationRow) {
@@ -144,7 +146,8 @@ onMounted(() => void request('latest'))
       <span v-if="task?.status === 'completed'" class="text-xs text-muted-foreground">已复用 {{ task.rows.filter(r => r.operation === 'reuse').length }} 项 · 新建或补齐 {{ task.rows.filter(r => r.operation !== 'reuse').length }} 项</span>
     </div>
     <p v-if="root" class="break-all text-xs text-muted-foreground">{{ root }}</p>
-    <fieldset v-if="editable && root" :disabled="disabled || !!pending" class="grid min-w-0 gap-2">
+    <fieldset v-if="editable && root" :disabled="disabled || !!pending || unknownReceipt" class="grid min-w-0 gap-2">
+      <p v-if="!selected.length" class="text-xs text-muted-foreground">请选择需要初始化的工程，可多选。保留已有工程与文件。</p>
       <div class="flex flex-wrap gap-4">
         <label v-for="role in selection.candidates" :key="role" class="inline-flex items-center gap-1.5">
           <Checkbox :model-value="selected.includes(role)" @update:model-value="select(role, $event === true)" />
@@ -198,9 +201,9 @@ onMounted(() => void request('latest'))
         {{ current.rows.some(r => r.issue) ? '仅初始化可用项' : '确认并初始化' }}
       </Button>
       <Button v-if="editable && root" type="button" size="sm" variant="outline" :disabled="disabled || !!pending || invalid"
-        @click="request('preview')">{{ pending === 'preview' ? '核对中…' : '核对差异' }}</Button>
+        @click="request('preview')">{{ pending === 'preview' ? '核对中…' : unknownReceipt ? '核对回执' : task?.status === 'blocked' ? '重试未完成部分' : '核对差异' }}</Button>
       <Button v-if="editable && task && !current" type="button" size="sm" variant="ghost" :disabled="!!pending" @click="restore(task)">取消编辑</Button>
-      <Button v-if="editable" type="button" size="sm" variant="ghost" :disabled="disabled || !!pending" @click="emit('edit')">调整原请求</Button>
+      <Button v-if="editable && !unknownReceipt" type="button" size="sm" variant="ghost" :disabled="disabled || !!pending" @click="emit('edit')">调整原请求</Button>
       <Button v-if="editable" type="button" size="sm" variant="ghost" :disabled="disabled || !!pending" @click="emit('cancel')">取消请求</Button>
       <Button v-else-if="task?.status === 'running'" type="button" size="sm" variant="outline" :disabled="!!pending" @click="request('stop')">停止后续操作</Button>
     </div>

@@ -1,3 +1,4 @@
+import { channelRequests, type IntakeContext } from './rounds/channel-continuation.js'
 import { changeIntake, intakeList } from './rounds/channel-intake.js'
 import { checkChannelReceipt } from './rounds/channel-receipts.js'
 import { memberUnassigned } from '../domain/channel-member-skills.js'
@@ -156,6 +157,17 @@ export class LocalBots {
     if (last) return { id:last.payload.requestId, answer:last.payload.answer, at:last.createdAt, by:last.payload.resolvedBy }
   }
 
+  channelInbox(view: IntakeContext) {
+    const { conversation } = view
+    if (object(conversation.contextSession).invalidatedNeedsFresh || !this.isChannelOwner(String(conversation.ownerId))) return { intakes: [] }
+    const state = this.directoryRepo.find('botChannelIntake', String(conversation.id))
+    const past = Array.isArray(state?.past) ? state.past.filter(entry =>
+      (object(entry).contextStart ?? '') === (conversation.contextStart ?? '')) : []
+    const requests = channelRequests(this.intakes(conversation), view)
+    return { intakes: requests.intakes, intakeVersion: Number(state?.version ?? 0),
+      continuationHistory: [...past, ...requests.past], continuationHeads: requests.heads }
+  }
+
   intakes(conversation: ModelRow) {
     if (object(conversation.contextSession).invalidatedNeedsFresh || !this.isChannelOwner(String(conversation.ownerId))) return []
     return intakeList(this.directoryRepo, String(conversation.id), conversation.contextStart).map(item => {
@@ -176,12 +188,12 @@ export class LocalBots {
 
   intake(input: unknown) {
     const id = opaqueId.parse(object(input).id)
-    const { conversation } = this.conversation(id)
-    const channel = this.records().channels.find(c => c.id === conversation.ownerId && !c.archived)
+    const before = this.conversation(id)
+    const channel = this.records().channels.find(c => c.id === before.conversation.ownerId && !c.archived)
     if (!channel) throw new WorkbenchError('FORBIDDEN', '此话题不可提交频道消息。', 403)
-    changeIntake(this.directoryRepo, input, conversation, !!object(object(channel.settings).routing).enabled)
+    const continued = changeIntake(this.directoryRepo, input, { ...before, activity: id => this.store.fileActivityEvents(id) }, !!object(object(channel.settings).routing).enabled)
     const view = this.conversation(id)
-    return { ...view, intakes: this.intakes(view.conversation) }
+    return { ...view, ...this.channelInbox(view), continued }
   }
 
   isChannelOwner(id:string) { return this.records().channels.some(c=>c.id===id) }
@@ -523,7 +535,8 @@ export class LocalBots {
     const routingStart = String(current.text ?? '').trim() ? current.routingStart ?? version : version + 1
     const nextDraft = { version: version + 1, text: fields.text, assistantId: fields.assistantId ?? null,
       ...(routed ? { routingStart } : {}),
-      ...(current.intakeId && (fields.text.trim() || nextImages.length) ? { intakeId: current.intakeId } : {}),
+      ...(current.intakeId && (fields.text.trim() || nextImages.length)
+        ? { intakeId: current.intakeId, continuation: current.continuation } : {}),
       needsRecipient: current.needsRecipient === true && !selected, reference: fields.reference ?? null,
       ...(fields.recipientIds ? { recipientIds: [...new Set(fields.recipientIds)] } : {}),
       ...(fields.replyMatterId ? { replyMatterId: fields.replyMatterId } : {}),

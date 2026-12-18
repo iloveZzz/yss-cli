@@ -17,7 +17,7 @@ import { questionNodeId, type QuestionControls } from '../schemas/bot-round'
 
 const props = defineProps<{
   conversationId: string; jobId: string; question: BotQuestion; controls?: QuestionControls; disabled: boolean;
-  prepareContinuation?: (answer: string) => Promise<boolean>;
+  channelContinuation?: boolean; prepareContinuation?: (answer: string) => Promise<boolean>;
 }>()
 const emit = defineEmits<{ accepted: [] }>()
 const localId = useId()
@@ -108,7 +108,7 @@ async function submit() {
       if (await props.prepareContinuation(answer)) {
         drafts.delete(key.value)
         draft.value = ''
-        notice.value = '已准备只读续办草稿，请在底部核对后发送。'
+        notice.value = props.channelContinuation ? '补充已保留，请在原任务核对后继续。' : '已准备只读续办草稿，请在底部核对后发送。'
       } else {
         notice.value = '续办草稿未准备好，答复仍保留在这里。'
       }
@@ -143,7 +143,7 @@ async function submit() {
     <p v-if="question.reason" class="muted">{{ question.reason }}</p>
     <p v-if="question.state === 'answered'" role="status">已收到答复 · {{ question.answer }}</p>
     <p v-else-if="question.state === 'closed'" class="muted">
-      <template v-if="prepareContinuation">原轮已中断。补充答复后可准备只读续办草稿。</template>
+      <template v-if="prepareContinuation">{{ channelContinuation ? '原轮已中断。补充答复后请在原任务核对。' : '原轮已中断。补充答复后可准备只读续办草稿。' }}</template>
       <template v-else-if="question.closeReason === 'stopped'">原轮已停止，未收到答复。</template>
       <template v-else-if="question.closeReason === 'interrupted'">原轮中断时未收到答复。</template>
       <template v-else>原轮结束时未收到答复。</template>

@@ -43,7 +43,7 @@ import {
   type AppliedSetupEntity, type Assistant, type AssistantSettings, type BotArchiveImpact, type BotAvatarChoice, type BotCanvasSnapshot,
   type BotCheckout, type BotConfiguration, type BotContextUsageSnapshot, type BotHomeWorkspace, type BotPermission, type BotFolder,
   type ConversationSummary,
-  type BotQuestion, type BotReference, type BotRound, type BotRuntime, type BotRuntimeStatus, type Channel, type ChannelSettings
+  type BotQuestion, type BotReference, type BotRound, type BotRuntime, type BotRuntimeStatus, type Channel, type ChannelIntake, type ChannelSettings
 } from '@/services/workbench-bots'
 import { deliveryRequirements, useBots } from './hooks/useBots'
 import { activeMemory, memoryDraft } from './schemas/memory'
@@ -79,6 +79,7 @@ import BotMatterCard from './components/BotMatterCard.vue'
 import BotMatterDetails from './components/BotMatterDetails.vue'
 import BotMatterDirectory from './components/BotMatterDirectory.vue'
 import BotMatterDialog from './components/BotMatterDialog.vue'
+import { standardInitialization } from '@yss/protocol/contracts/bot-initialization.js'
 import { useChannelIntake, type ChannelSkillNeed, type PlanReview } from './hooks/useChannelIntake'
 import ChannelIntakeMessage from './components/ChannelIntakeMessage.vue'
 import BotMatterComposer from './components/BotMatterComposer.vue'
@@ -242,6 +243,7 @@ const [DefineHomeTrigger, ReuseHomeTrigger] = createReusableTemplate()
 const homeSetup = useTemplateRef<InstanceType<typeof ChannelHomeSetup>>('homeSetup')
 const [DefineSettingsTitle, ReuseSettingsTitle] = createReusableTemplate()
 const [DefineSettingsActions, ReuseSettingsActions] = createReusableTemplate()
+const [DefineIntake, ReuseIntake] = createReusableTemplate<{ item: ChannelIntake; inline: boolean }>()
 const [DefineSettingsBody, ReuseSettingsBody] = createReusableTemplate()
 const [DefineMatterIndex, ReuseMatterIndex] = createReusableTemplate<{ query: string }>()
 const [DefineMatterDetails, ReuseMatterDetails] = createReusableTemplate()
@@ -700,7 +702,7 @@ const roundWindow = useTemplateRef<{ topFor: (id: string) => number | undefined 
 const jumpRound = shallowRef<string>()
 const historyRounds = computed(() => view.value?.rounds.slice(-roundLimit.value) ?? [])
 function keepRound(job: BotRound) {
-  return !terminalJob(job.status) || job.id === routeRound.value || job.id === sourceMessage.value?.roundId ||
+  return inlineRequests.value.has(job.id) || !terminalJob(job.status) || job.id === routeRound.value || job.id === sourceMessage.value?.roundId ||
     job.id === skillCard.value?.jobId || job.id === view.value?.rounds.at(-1)?.id ||
     inputsByRound.value.get(job.id)?.some(c => ['pending', 'deliveryFailed', 'submitting'].includes(c.status)) === true
 }
@@ -2232,10 +2234,42 @@ async function prepareContinuationDraft(job: BotRound, prompt: string, expectedD
   if (conv.value?.id === id) document.getElementById('bot-draft')?.focus()
   return true
 }
+function channelAction(job: BotRound) {
+  const bot = job.bot
+  if (!channelOwner.value || matters.currentId || bot.matterId || bot.consultation || bot.delegation ||
+      bot.verificationSource || !bot.prompt?.trim()) return
+  if (view.value?.continuationHeads?.[job.id]) return '查看续办记录'
+  if (hasReceipt.value || unreviewedRounds.value.has(job.id) || job.status === 'recoveryRequired' ||
+      bot.gitPending || bot.gitPushPending) return '核对回执'
+  if (['completed', 'succeeded'].includes(job.status)) return '查看结果'
+  if (job.status === 'failed') return '重试未完成部分'
+  return ['interrupted', 'canceled', 'cancelled', 'stopped'].includes(job.status) ? '继续处理' : '查看进度'
+}
+const linkableRounds = computed(() => (view.value?.rounds ?? []).filter(job =>
+  (job.bot.contextStart ?? '') === (conv.value?.contextStart ?? '') &&
+  ['继续处理', '重试未完成部分'].includes(channelAction(job) ?? '')))
+async function continueChannel(job: BotRound, cardId?: string) {
+  if (conv.value?.id !== job.bot.conversationId || isInvalidatedSession.value || dshReadOnlyView.value) return
+  if (hasReceipt.value) { await state.verifyReceipt(); return }
+  const head = view.value?.continuationHeads?.[job.id]
+  if (head) return jumpToMessage(head)
+  if (channelAction(job) === '核对回执') {
+    await state.open(job.bot.conversationId)
+    intakeNotice.value = '请查看原轮追踪和工程差异。结果未核实前不会再次执行。'
+    return jumpToMessage(job.id)
+  }
+  const existing = await intake.continueRound(job.id, cardId)
+  if (existing) await jumpToMessage(existing)
+}
 async function prepareFollowup(job: BotRound, remaining: string[], retry: boolean, changeModel = false) {
+  if (!changeModel && channelAction(job)) return continueChannel(job)
   if (failedChannelRequest(job)) {
     const original = job.bot.retryOf ?? job.id
     const prepared = editor.value?.reference?.kind === 'user' && editor.value.reference.roundId === original && hasTask.value
+    if (!prepared && changeModel && (hasTask.value || editor.value?.reference || selectedRecipients.value.length || editor.value?.intakeId)) {
+      intakeNotice.value = '请先处理底部草稿，当前任务和草稿均已保留。'
+      return
+    }
     if (!prepared && !await prepareContinuationDraft(job, retry ? '再次尝试原任务。' : '继续处理原任务。', remaining)) return
     // A restored draft may have been rendered before the first member list arrived.
     if (prepared && !editor.value?.reviewedRoute?.members.length && intent.value.retryRound === original)
@@ -2254,7 +2288,14 @@ async function prepareFollowup(job: BotRound, remaining: string[], retry: boolea
       + (remaining.length ? '\n' + remaining.map(value => '- ' + value).join('\n') : '')
   await prepareContinuationDraft(job, next, remaining)
 }
-function prepareQuestionContinuation(job: BotRound, question: BotQuestion, answer: string) {
+async function prepareQuestionContinuation(job: BotRound, question: BotQuestion, answer: string) {
+  if (channelAction(job)) {
+    const supplement = question.prompt + '\n' + answer
+    if (channelAction(job) === '核对回执') { await continueChannel(job); return false }
+    await intake.continueRound(job.id, undefined, undefined, supplement)
+    return intakeItems.value.some(item => item.origin?.sourceRoundId === job.id &&
+      item.draft.continuation?.supplements?.includes(supplement))
+  }
   const prompt = `依据原轮记录和这次补充答复，继续处理原任务。\n原问题：${question.prompt}\n补充答复：${answer}`
   return prepareContinuationDraft(job, prompt, job.bot.expectedDelivery)
 }
@@ -2613,6 +2654,19 @@ async function dispatchResolved(review?: PlanReview) {
 }
 const intake = useChannelIntake(state, dispatchResolved, saveRouting, revealIntakes, unavailableChannelTarget)
 const { items: intakeItems, kind: intakeKind, matches: matchesIntake, linked: linkedIntake, message: intakeNotice } = intake
+const inlineRequests = computed(() => {
+  const visible = new Set(historyRounds.value.map(job => job.id))
+  const result = new Map<string, ChannelIntake>()
+  if (channelOwner.value && !matters.currentId && !matters.summaryOnly) {
+    for (const item of intakeItems.value) {
+      const id = item.origin?.sourceRoundId
+      if (id && visible.has(id)) result.set(id, item)
+    }
+  }
+  return result
+})
+const trailingRequests = computed(() => intakeItems.value.filter(item =>
+  !item.origin || inlineRequests.value.get(item.origin.sourceRoundId) !== item))
 const pendingIntakes = computed(() => intakeItems.value.filter(item => item.initializationStatus !== 'completed'))
 const { receiving } = state
 const canEditIntake = computed(() => !!conv.value && !conv.value.archived && !operation.value &&
@@ -3447,6 +3501,16 @@ const pageActionsInToolbar = useDshPageActions(() => {
       </ControlTooltip>
     </div>
   </DefineSettingsActions>
+  <DefineIntake v-slot="{ item, inline }">
+    <ChannelIntakeMessage v-if="conv" :inline="inline" :key="item.id + ':' + item.revision"
+      :linkable="linkableRounds" :can-resume-read-only="intake.canResumeReadOnly(item)" :project-name="conv.checkout?.name"
+      :item="item" :conversation-id="selected" :take-submission="intake.takeSubmission" @status="intake.recordStatus(item, $event)" :members="matters.capabilities" :selector="selector" :suggestion="intake.suggestions.value[item.id] ?? item.suggestion"
+      :can-bind="canChange && !conv.checkout && !conv.unavailableProject" @bind="showScope" @skills="openChannelSkills"
+      :route="intake.preview(item)" :label="intake.label(item)" :answer-label="intake.label" :name="state.memberName"
+      :preferred="channelOwner?.settings.routing?.preferred" :judging="intake.selecting.value?.id === item.id"
+      :disabled="!canEditIntake || receiving || !!optimisticRound"
+      :locked="hasReceipt" :running="!!active || inputPending || hasReceipt" @act="intake.handle" />
+  </DefineIntake>
   <DefineSettingsBody>
     <AssistantConfiguration v-if="settingsAssistant && assistantDrafts[settingsAssistant.id] && catalog" :bot="settingsAssistant"
       :assistants="catalog.catalog.assistants"
@@ -4119,7 +4183,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :show-next="canContinueOverview && view.rounds.at(-1)?.id === job.id"
                   :next-title="nextAttention?.title" @next="openNextAttention" :archived="conv.archived || isInvalidatedSession"
                   :avatar="assistantsById.get(job.bot.assistantId)?.settings.avatar"
-                  :can-change-retry-model="failedChannelRequest(job) && job.bot.runtime.host === 'pi' && matters.canManage && !dshWorkbenchView"
+                  :has-inline-request="inlineRequests.has(job.id)" :channel-action="channelAction(job)"
+                  :channel-action-disabled="receiving || !!optimisticRound || !canEditIntake || view.intakeVersion === undefined && !hasReceipt"
+                  :unsupported-continuation="view.intakeVersion === undefined && matters.canManage"
+                  :can-change-retry-model="failedChannelRequest(job) && !standardInitialization(job.bot.prompt) && !job.bot.images?.length && !job.bot.composerReferences?.length && job.bot.runtime.host === 'pi' && matters.canManage && !dshWorkbenchView"
                   :stop-pending="state.stopRequests[conv.id] === job.id"
                   :focus-question="routeRound === job.id ? routeQuestion : undefined"
                   :needs-review="!dshReadOnlyView && unreviewedRounds.has(job.id)" @reviewed="reviewInterruptedRound(job.id)"
@@ -4143,12 +4210,18 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @open-embedded-browser="openBrowserPane(false)"
                   @structured-inputs-updated="updateStructuredInputs"
                   @updated="state.updateRound" />
+                <ReuseIntake v-if="inlineRequests.has(job.id)" :item="inlineRequests.get(job.id)!" :inline="true" />
+                <details v-if="view.continuationHistory?.some(h => h.rootRoundId === job.id)" class="mx-auto max-w-3xl px-3 text-xs text-muted-foreground">
+                  <summary class="cursor-pointer">历史处理记录（{{ view.continuationHistory.filter(h => h.rootRoundId === job.id).length }} 条）</summary>
+                  <p v-for="h in view.continuationHistory.filter(h => h.rootRoundId === job.id)" :key="h.id + ':' + h.revision" class="my-2 whitespace-pre-wrap break-words">{{ h.createdAt }} · {{ h.status || h.reason }} {{ h.text }} {{ h.supplements?.join('\n') }}</p>
+                </details>
                 <ChannelMatterOutcome v-if="matterOutcomes.has(job.id)" :item="matterOutcomes.get(job.id)!"
                   :name="state.memberName" @open="selectMatter(conv.id, $event)" />
                 <Button v-if="previewResume?.id === job.id && !dshWorkbenchView && !matters.summaryOnly &&
                     !matters.capabilities.some(m => m.assistantId === job.bot.assistantId && m.tools.preview)"
                   type="button" variant="outline" size="sm" class="my-1" @click="openChannelSkills()">检查原型预览授权</Button>
                 <SkillCard v-for="card in skillsByRound.get(job.id)" :key="card.id + ':' + card.revision"
+                  :channel-continuation="!!channelAction(job)" :has-inline-request="inlineRequests.has(job.id) || !!channelAction(job) && (!canEditIntake || view.intakeVersion === undefined || receiving)" @continue="continueChannel(job, card.id)"
                   :card="card" :cards="skillCards" :read-only="!canWriteVisualSession"
                   :project-id="conv.checkout?.projectId" :project="conv.checkout?.name" :can-revise="!active && !isStalled" :can-write="!!conv.checkout && activeContinuationPermission() !== 'readOnly'"
                   @inspect="inspectSkill" @changed="handleConversationCardChanged" @draft="text => fillSkillDraft(card,text)" />
@@ -4180,13 +4253,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 />
               </BotWindow>
               <template v-if="channelOwner && !matters.currentId && !matters.summaryOnly">
-                <ChannelIntakeMessage v-for="item in intakeItems" :key="item.id + ':' + item.revision"
-                  :item="item" :conversation-id="selected" :take-submission="intake.takeSubmission" @status="intake.recordStatus(item, $event)" :members="matters.capabilities" :selector="selector" :suggestion="intake.suggestions.value[item.id] ?? item.suggestion"
-                  :can-bind="canChange && !conv.checkout && !conv.unavailableProject" @bind="showScope" @skills="openChannelSkills"
-                  :route="intake.preview(item)" :label="intake.label(item)" :answer-label="intake.label" :name="state.memberName"
-                  :preferred="channelOwner.settings.routing?.preferred" :judging="intake.selecting.value?.id === item.id"
-                  :disabled="!canEditIntake || receiving || !!optimisticRound"
-                  :locked="hasReceipt" :running="!!active || inputPending || hasReceipt" @act="intake.handle" />
+                <ReuseIntake v-for="item in trailingRequests" :key="item.id" :item="item" :inline="false" />
               </template>
               <BotDelegationCard :stalled="isStalled" @open-matter="selectMatter"
                 v-if="delegationsByRound.has('')"
@@ -4494,7 +4561,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </p>
           <p v-if="intake.announced.value" role="status" class="px-2 text-xs text-muted-foreground">将由协调员组织 · {{ intake.announced.value }}，分别初始化并自验</p>
           <div v-if="(pendingIntakes.length || matchesIntake.length) && !matters.currentId && !matters.summaryOnly" class="flex flex-wrap items-center gap-1 px-2 text-xs">
-            <Button v-if="pendingIntakes.length" type="button" variant="link" size="xs" @click="documentFocusIntake">待处理 {{ pendingIntakes.length }} 条</Button>
+            <Button v-if="pendingIntakes.length" type="button" variant="link" size="xs" @click="documentFocusIntake">待处理 {{ pendingIntakes.length }} 项</Button>
             <template v-if="matchesIntake.length">
               <span v-if="linkedIntake" role="status">补充给 · {{ linkedIntake.draft.text.slice(0, 32) }} · {{ intake.label(linkedIntake, editor?.text) }}</span>
               <template v-else>

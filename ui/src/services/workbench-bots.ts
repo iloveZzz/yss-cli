@@ -93,7 +93,29 @@ export function composerReferenceLabel(ref: BotComposerReference) {
   const prefixes = { assistant: '@', skill: '$', history: '@历史 · ', ignore_memory: '本轮忽略 · ' }
   return prefixes[ref.kind] + ref.name
 }
+export interface ChannelOrigin {
+  rootRoundId: string
+  sourceRoundId: string
+  cardId?: string
+  action?: 'retry' | 'continue'
+  hasMaterials?: boolean
+  activity?: { written: number; failed: number }
+  supplements?: string[]
+}
+export interface ChannelHistory {
+  supplements?: string[]
+  id: string
+  revision: number
+  rootRoundId?: string
+  text: string
+  createdAt: string
+  reason?: string
+  status?: string
+}
 export interface ChannelIntake {
+  history?: ChannelHistory[]
+  legacy?: boolean
+  origin?: ChannelOrigin
   initializationStatus?: 'preview' | 'running' | 'completed' | 'blocked'
   id: string
   suggestion?: ChannelSuggestion
@@ -104,6 +126,7 @@ export interface ChannelIntake {
   reason?: string
 }
 export interface BotDraft {
+  continuation?: ChannelOrigin
   intakeId?: string
   recipientIds?: string[]
   replyMatterId?: string
@@ -474,7 +497,7 @@ interface TopicGitSummary {
   skipped?: { path: string; reason: string }[]
 }
 export interface BotRound extends JobRecord {
-  bot: { contextStart?: string; intakeId?: string; retryOf?: string; routingScope?: string; routeReason?: string
+  bot: { contextStart?: string; continuation?: ChannelOrigin; intakeId?: string; retryOf?: string; routingScope?: string; routeReason?: string
     approvedOpinions?: { root: string; roundIds: string[] }
     consultation?: import('@yss/protocol/contracts/bot-professional-routing.js').Consultation
     conversationId: string; matterId?: string; recipientIds?: string[]; assistantId: string; assistantName: string; assistantProfile: BotProfile
@@ -551,6 +574,10 @@ export interface BotCanvasSnapshot {
   liveInFlight?: boolean
 }
 export interface BotConversationView {
+  intakeVersion?: number
+  continuationHistory?: ChannelHistory[]
+  continuationHeads?: Record<string, string>
+  continued?: { intakeId?: string; draftId?: string; roundId?: string; created?: boolean }
   intakes?: ChannelIntake[]
   unreviewedRoundIds?: string[]
   conversation: BotConversation

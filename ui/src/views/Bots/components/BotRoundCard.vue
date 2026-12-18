@@ -44,6 +44,7 @@ import BotTraceDialog from './BotTraceDialog.vue'
 
 const props = defineProps<{ job: BotRound; unreadEventId?: number; liveHintReady: boolean; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean;
   sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean;
+  hasInlineRequest?: boolean; unsupportedContinuation?: boolean; channelAction?: string; channelActionDisabled?: boolean;
   canBranch?: boolean; branchBusy?: boolean; canChangeRetryModel?: boolean;
   isLatestRound?: boolean; showNext?: boolean; nextTitle?: string;
   stalled?: boolean;
@@ -818,6 +819,11 @@ const wakeupPromptOpen = shallowRef(false)
         class="mt-2 max-h-56 overflow-auto rounded-md border border-border/70 bg-background/80 p-2.5 text-[11.5px] leading-relaxed text-muted-foreground whitespace-pre-wrap break-words font-sans"
       >{{ job.bot.prompt }}</pre>
     </div>
+    <details v-else-if="job.bot.continuation && !userImages.length && !job.bot.composerReferences?.length" class="my-2 text-xs text-muted-foreground">
+      <summary class="cursor-pointer">续办原任务 · {{ job.bot.continuation.rootRoundId.slice(0, 8) }}</summary>
+      <p class="mt-1 whitespace-pre-wrap break-words">{{ job.bot.prompt }}</p>
+      <p v-for="text in job.bot.continuation.supplements" :key="text" class="mt-1 whitespace-pre-wrap break-words">{{ text }}</p>
+    </details>
     <div v-else-if="!job.bot.consultation || job.bot.consultation.root === job.id" class="bot-user">
       <div class="min-w-0">
         <div
@@ -946,7 +952,7 @@ const wakeupPromptOpen = shallowRef(false)
       </p>
       <div v-if="display.plan.length" class="bot-round-plan">
         <PiPlan :steps="display.plan" :terminal="terminal" :waiting="current.status === 'waitingInput'" />
-        <Button v-if="display.running && current.status !== 'waitingInput'" type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
+        <Button v-if="display.running && current.status !== 'waitingInput'" type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />{{ channelAction === '查看进度' ? '查看进度' : '查看追踪' }}</Button>
       </div>
       <BotGitResult :bot="current.bot" />
       <section v-if="approval" class="bot-preference-card approval-card" data-art="files" :aria-label="approval.pushTarget ? '确认推送' : approval.action === 'commit' ? '确认本地提交' : '写入确认'"
@@ -1109,7 +1115,7 @@ const wakeupPromptOpen = shallowRef(false)
         <BotQuestionCard v-else-if="part.entry.kind === 'question'" :conversation-id="job.bot.conversationId" :job-id="job.id" :question="part.entry.question"
           :controls="invalidSurface || part.entry.question.state !== 'open' ? undefined : surface?.questions.get(part.entry.question.id)"
           :disabled="archived || dshReadOnlyView || stopPending || current.status === 'stopping' || (terminal && (!interrupted || part.entry.question.state !== 'closed'))"
-          :prepare-continuation="!archived && !dshReadOnlyView && interrupted && part.entry.question.state === 'closed' && prepareQuestionContinuation
+          :channel-continuation="!!channelAction" :prepare-continuation="!archived && !dshReadOnlyView && interrupted && part.entry.question.state === 'closed' && prepareQuestionContinuation
             ? makeQuestionContinuation(part.entry.question) : undefined"
           @accepted="retry++" />
       </BotWindow>
@@ -1163,14 +1169,19 @@ const wakeupPromptOpen = shallowRef(false)
               :disabled="branchBusy" title="复制截至本轮的上下文并分支到独立新话题" @click="emit('branch', job.id)">
               <GitBranchPlus :size="13" aria-hidden="true" /><span>{{ branchBusy ? '分支中…' : '分支到新话题' }}</span>
             </Button>
-            <Button v-if="!current.bot.verificationSource && !job.bot.consultation" type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary" @click="emit('continue', job, remaining, false)">
+            <span v-if="unsupportedContinuation && (channelAction === '继续处理' || channelAction === '重试未完成部分')" class="text-xs text-muted-foreground">请更新工作台服务后续办</span>
+            <Button v-if="channelAction && !hasInlineRequest" type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary"
+              :disabled="channelActionDisabled && !['查看进度','查看结果'].includes(channelAction)" @click="channelAction === '查看结果' ? evidenceVisible = true : channelAction === '查看进度' ? openTrace() : emit('continue', current, remaining, false)">
+              <CornerDownRight :size="13" aria-hidden="true" /><span>{{ channelAction }}</span>
+            </Button>
+            <Button v-else-if="!channelAction && !current.bot.verificationSource && !job.bot.consultation" type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary" @click="emit('continue', job, remaining, false)">
               <CornerDownRight :size="13" aria-hidden="true" /><span>继续处理</span>
             </Button>
-            <Button v-if="canChangeRetryModel && current.status === 'failed'" type="button" size="sm" variant="ghost"
+            <Button v-if="!channelActionDisabled && channelAction === '重试未完成部分' && !hasInlineRequest && canChangeRetryModel && current.status === 'failed'" type="button" size="sm" variant="ghost"
               class="bot-round-action-btn" aria-haspopup="dialog" @click="emit('continue', job, remaining, false, true)">
               <span>更换模型继续</span>
             </Button>
-            <Button v-if="current.status !== 'completed' && !current.bot.verificationSource && !job.bot.consultation" type="button" size="sm" variant="ghost" class="bot-round-action-btn"
+            <Button v-if="!channelAction && current.status !== 'completed' && !current.bot.verificationSource && !job.bot.consultation" type="button" size="sm" variant="ghost" class="bot-round-action-btn"
               @click="emit('continue', job, job.bot.expectedDelivery ?? [], true)">
               <RotateCcw :size="13" aria-hidden="true" /><span>再次尝试</span>
             </Button>

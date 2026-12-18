@@ -65,7 +65,7 @@ export class ChannelInitialization {
     const projectId = String(checkout.projectId ?? '')
     const project = this.ctx.workbench.catalog().projects.find(p => p.id === projectId)
     const root = String(project?.rootPath ?? '')
-    if (!selection || !asObject(settings.routing).enabled || draft.newMatter || draft.replyMatterId ||
+    if (!selection || (!asObject(settings.routing).enabled && !draft.continuation) || draft.newMatter || draft.replyMatterId ||
         draft.needsRecipient || draft.reference || [draft.images, draft.composerReferences, draft.expectedDelivery]
           .some(list => Array.isArray(list) && list.length)) rejectHome('请在频道中单独提交标准工程初始化，保留其他材料和事项。')
     if (!projectId || !project?.active || (project.disposition ?? 'registered') !== 'registered' ||
@@ -108,7 +108,17 @@ export class ChannelInitialization {
     const cmd = command.parse(body)
     const { task, projectId, root, scope, selection, checkout, writable, direct } = this.current(cmd)
     await access(projectId, 'read')
-    if (cmd.action === 'latest') return { root, task: task && view(task) }
+    const unresolved = (row: Target) => {
+      if (!task || row.done || !row.jobId) return false
+      const job = this.ctx.store.jobByRequest(task.id + '.' + row.role)
+      return !job || job.id !== row.jobId || job.status === 'recoveryRequired' || job.status === 'interrupted'
+    }
+    if (cmd.action === 'latest') {
+      const summary = task && view(task)
+      if (summary?.status === 'blocked')
+        for (const row of summary.rows) row.receiptUnknown = unresolved(row)
+      return { root, task: summary }
+    }
     if (this.busy.has(cmd.intakeId)) throw new WorkbenchError('LOCKED', '正在核对原请求，请稍后刷新进度。', 409)
     this.busy.add(cmd.intakeId)
     try {
@@ -122,6 +132,12 @@ export class ChannelInitialization {
       }
       const save = (next: Task) => {
         const current = guard(false)
+        if (task?.status === 'blocked' && task.id !== next.id) {
+          current.item.history = [...asArray(current.item.history), {
+            id: task.id, revision: cmd.revision, createdAt: new Date().toISOString(), reason: '上次初始化',
+            text: task.rows.map(r => [r.directory, r.done ? '已核验' : r.issue || '未完成', r.jobId].filter(Boolean).join(' · ')).join('\n'),
+          }]
+        }
         current.item.initialization = next
         this.ctx.directoryRepo.saveIntakes(cmd.conversationId, current.items, current.state)
         return { root, task: view(next) }
@@ -142,6 +158,13 @@ export class ChannelInitialization {
         }
         guard()
         signal.throwIfAborted()
+        // A preview must not replace an uncertain job with a fresh request id.
+        // Reuse is safe only after verifying the actual output at the same location.
+        for (const old of task?.rows.filter(unresolved) ?? []) {
+          const checked = rows.find(r => r.role === old.role && r.directory === old.directory)
+          if (task?.root !== root || !checked || checked.issue || (!checked.done && checked.operation !== 'directories'))
+            rejectHome('原作业结果仍待核对，请查看原目录和执行回执。未重新初始化。')
+        }
         const admitted = cmd.action === 'submit' && !task && !!cmd.direct && cmd.direct === checkout.identity && direct && rows.length === 1 &&
           rows[0]?.role === 'spec' && rows[0].directory === direct && rows[0].operation === 'init' && !rows[0].issue
         return save({ id: newId(), status: rows.every(r => r.done) ? 'completed' : admitted ? 'running' : 'preview',
@@ -230,7 +253,9 @@ export class ChannelInitialization {
           return JSON.stringify(task) === version ? { root, task: view(task) } : save(task)
         }
         row.issue = problem(error)
-        if (task.scope !== scope || task.stopped || error instanceof WorkbenchError && error.status === 403) task.status = 'blocked'
+        if (job && !row.jobId) row.jobId = String(job.id)
+        row.receiptUnknown = unresolved(row)
+        if (row.receiptUnknown || task.scope !== scope || task.stopped || error instanceof WorkbenchError && error.status === 403) task.status = 'blocked'
       }
       if (task.rows.every(r => r.done || r.issue)) task.status = task.rows.every(r => r.done) ? 'completed' : 'blocked'
       return save(task)

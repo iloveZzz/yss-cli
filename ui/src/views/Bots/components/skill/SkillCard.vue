@@ -17,8 +17,9 @@ import {
 } from '@yss/protocol/bot-skill-interaction'
 import SkillOptions from './SkillOptions.vue'
 
-const props = defineProps<{ card: Card; cards: Card[]; readOnly: boolean; canRevise: boolean; canWrite: boolean; project?: string; projectId?: string }>()
+const props = defineProps<{ card: Card; cards: Card[]; channelContinuation?: boolean; hasInlineRequest?: boolean; readOnly: boolean; canRevise: boolean; canWrite: boolean; project?: string; projectId?: string }>()
 const emit = defineEmits<{
+  continue: []
   changed: []
   inspect: [id: string, values: SkillValues, mode?: 'impact' | 'trial' | 'history']
   draft: [text: string]
@@ -252,8 +253,8 @@ async function locate() {
       <details v-if="card.textOnly && pack.spec"><summary>回看当时规格</summary><p class="whitespace-pre-wrap">{{ pack.spec }}</p></details>
       <template v-if="card.status === 'expired'">
         <p class="text-muted-foreground">原轮已中止或到期，未受理的内容仅供回看。</p>
-        <Button v-if="ready && !replaced && canRevise && !many" size="sm" variant="outline"
-          @click="follow('原轮已中断。请核实已有回执，仅重新提出未决定的问题或未完成的评审，不重复成稿或写入。')">准备续办原问题</Button>
+        <Button v-if="!hasInlineRequest && ready && !replaced && canRevise && !many" size="sm" variant="outline"
+          @click="channelContinuation ? emit('continue') : follow('原轮已中断。请核实已有回执，仅重新提出未决定的问题或未完成的评审，不重复成稿或写入。')">{{ channelContinuation ? '继续处理原任务' : '准备续办原问题' }}</Button>
       </template>
       <div v-if="card.status === 'deliveryFailed'" class="flex items-center gap-2">
         <span>{{ card.deliveryError }}</span><Button v-if="!readOnly" size="sm" :disabled="!ready" @click="act('retry')">重试原答复</Button>

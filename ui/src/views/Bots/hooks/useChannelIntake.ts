@@ -1,5 +1,5 @@
 import { computed, nextTick, shallowRef, watch } from 'vue'
-import { channelDestination, replyTarget } from '@yss/protocol/contracts/bot-professional-routing.js'
+import { channelDestination, replyTarget, routingScope } from '@yss/protocol/contracts/bot-professional-routing.js'
 import { explicitSpecDirectory, standardInitialization, initializationReply } from '@yss/protocol/contracts/bot-initialization.js'
 import { scaffoldAnswer, scaffoldRequest, supplementText } from '@yss/protocol/contracts/bot-scaffold.js'
 import { capableMembers, type ChannelCapability } from '@yss/protocol/contracts/bot-channel-capabilities.js'
@@ -14,7 +14,7 @@ export type PlanReview = { requestId: string; preview: AudiencePreview; choice: 
 export type IntakeAction = {
   review?: PlanReview
   item: ChannelIntake
-  action: 'cancel' | 'resume' | 'send' | 'answer' | 'judge' | 'coordinate' | 'choose' | 'decline' | 'project' | 'expand'
+  action: 'continue' | 'cancel' | 'resume' | 'send' | 'answer' | 'judge' | 'coordinate' | 'choose' | 'decline' | 'project' | 'expand'
   answer?: string
   member?: string
   remember?: boolean
@@ -115,7 +115,8 @@ export function useChannelIntake(state: State, dispatch: (review?: PlanReview) =
       return draft.composerReferences?.length || draft.expectedDelivery?.length || draft.reference ? 'clarify' : 'scaffold'
     if (state.routeChanged.value) return 'clarify'
     if (intent.value.ask) return intent.value.ask
-    if (intent.value.pending) return 'selector'
+    if (intent.value.pending) return draft.continuation || draft.reference || draft.composerReferences?.length ||
+      /[\r\n\u2028\u2029]/u.test(draft.text.trim()) ? 'clarify' : 'selector'
     if (intent.value.mode === 'clarify') return 'clarify'
     const job = scaffoldRequest(draft.text)
     if (channelOwner.value?.settings.routing?.enabled && job?.frontend && job.backend && !announced.value &&
@@ -175,7 +176,8 @@ export function useChannelIntake(state: State, dispatch: (review?: PlanReview) =
       }
       return handle({ item: linked.value, action: 'answer', answer: editor.value?.text.trim(), fromComposer: true })
     }
-    const reason = state.routeChanged.value ? '发送范围已变化，请核对当前接收人。'
+    const reason = type === 'clarify' && intent.value.pending ? '请明确要解决的问题或选择接手成员。原文及材料已保留。'
+      : state.routeChanged.value ? '发送范围已变化，请核对当前接收人。'
       : intent.value.mode === 'clarify' ? intent.value.reason : unavailable() || intent.value.reason
     const direct = immediate.value
     const data = await state.moveIntake({ operation: 'receive', kind: type, reason })
@@ -222,9 +224,59 @@ export function useChannelIntake(state: State, dispatch: (review?: PlanReview) =
       }
     } finally { if (selecting.value?.controller === controller) selecting.value = undefined }
   }
+  function canResumeReadOnly(item: ChannelIntake) {
+    const origin = item.draft.continuation
+    const prior = view.value?.rounds.find(row => row.id === origin?.sourceRoundId)?.bot
+    if (!origin || !prior || origin.hasMaterials || origin.supplements?.length || origin.activity?.written || origin.activity?.failed ||
+        item.draft.reference || item.draft.images?.length || item.draft.composerReferences?.length || prior.accessMode !== 'readOnly' || prior.edit ||
+        prior.expectedDelivery?.length || prior.prompt.trim() !== item.draft.text || !prior.routingScope) return false
+    const member = lookup(prior.assistantId)
+    const route = preview(item)
+    return !!member?.deliveryTag && !member.blocked && !member.busy && prior.routingScope === routingScope(member) &&
+      (prior.checkout?.projectId ?? '') === (member.projectId ?? '') &&
+      (!prior.checkout || prior.checkout.projectId === view.value?.conversation.checkout?.projectId &&
+        prior.checkout.path === view.value?.conversation.checkout?.path && prior.checkout.branch === view.value?.conversation.checkout?.branch &&
+        (!prior.checkout.identity || prior.checkout.identity === view.value?.conversation.checkout?.identity)) &&
+      route.mode === 'direct' && route.id === prior.assistantId && !route.pending && !route.independent
+  }
+  async function continueRound(roundId: string, cardId?: string, item?: ChannelIntake, supplement?: string) {
+    const current = view.value
+    if (!current || state.receiving.value || !matters.canManage || current.conversation.archived || matters.currentId) return
+    if (current.intakeVersion === undefined) {
+      message.value = '当前服务不支持原消息续办，请更新工作台服务。'
+      return
+    }
+    if (state.hasReceipt.value) { await state.verifyReceipt(); return }
+    const data = await state.moveIntake({ operation: 'continue', roundId, cardId, intakeVersion: current.intakeVersion,
+      target: item?.id, revision: item?.revision })
+    if (!data || data.conversation.id !== selected.value) return
+    const result = data.continued
+    if (result?.draftId) {
+      message.value = '原任务已在输入区，请核对现有草稿。'
+      document.getElementById('bot-draft')?.focus()
+      return
+    }
+    const next = data.intakes?.find(i => i.id === result?.intakeId)
+    if (!next) return result?.roundId
+    await nextTick()
+    if (selected.value !== data.conversation.id) return
+    document.getElementById('intake-' + next.id)?.focus()
+    if (supplement && next.kind === 'ready') {
+      await state.moveIntake({ operation: 'supplement', target: next.id, revision: next.revision, answer: supplement })
+      return
+    }
+    if (next.kind === 'ready' && result?.created && (!item || item.legacy) && canResumeReadOnly(next) &&
+        !hasOtherDraft.value && !active.value && !state.inputPending.value && !state.hasReceipt.value)
+      await handle({ item: next, action: 'send' })
+  }
   async function handle(input: IntakeAction) {
     const { item, action, answer, fromComposer } = input
     if (state.receiving.value || !matters.canManage) return
+    if (action === 'continue') {
+      const roundId = input.member ?? item.origin?.sourceRoundId
+      if (roundId) await continueRound(roundId, item.origin?.cardId, item)
+      return
+    }
     if (action === 'judge') return judge(item, input, true)
     if (selecting.value?.id === item.id) selecting.value.controller.abort()
     const target = { target: item.id, revision: item.revision }
@@ -271,6 +323,11 @@ export function useChannelIntake(state: State, dispatch: (review?: PlanReview) =
         suggestion?.member && lookup(suggestion.member)?.deliveryTag, channelOwner.value?.version])
     }
     const reviewed = scope()
+    const directContinuation = !!item.draft.continuation && action === 'send'
+    if (directContinuation && !canResumeReadOnly(item)) {
+      message.value = '接手人、工程或授权需要核对，请在原消息确认。'
+      return
+    }
     const data = await state.moveIntake({ ...target, operation: 'resume' })
     if (!data || editor.value?.intakeId !== item.id) return
     if (answer) state.changeDraft(item.draft.text + '\n' + answer)
@@ -288,6 +345,10 @@ export function useChannelIntake(state: State, dispatch: (review?: PlanReview) =
     state.reviewRoute()
     await nextTick()
     if (reviewed !== scope()) { message.value = '接收范围已变化，请核对后再发送。'; return }
+    if (directContinuation && !canResumeReadOnly(item)) {
+      message.value = '接收范围已变化，续办草稿已保留。'
+      return
+    }
     if (action === 'send' && !state.routeChanged.value && !intent.value.pending && intent.value.mode !== 'clarify' &&
         (item.kind !== 'plan' || intent.value.mode === 'coordinate' && !intent.value.homeSetup) &&
         (!suggestion || suggestion.member === intent.value.id)) dispatch(input.review)
@@ -298,5 +359,5 @@ export function useChannelIntake(state: State, dispatch: (review?: PlanReview) =
     if (!current || !items.value.includes(item) || item.initializationStatus === status) return
     view.value = { ...current, intakes: items.value.map(i => i === item ? { ...i, initializationStatus: status } : i) }
   }
-  return { items, recordStatus, immediate, takeSubmission, kind, independent, queue, announced, matches, linked, detached, chosen, selecting, suggestions, message, receive, handle, label, preview }
+  return { items, continueRound, canResumeReadOnly, recordStatus, immediate, takeSubmission, kind, independent, queue, announced, matches, linked, detached, chosen, selecting, suggestions, message, receive, handle, label, preview }
 }

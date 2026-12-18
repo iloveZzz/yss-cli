@@ -441,7 +441,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
           row.bot = { ...bot, writeApproval: { ...approval, diff: pendingPatch(String(row.id), String(approval.id)) } }
         }
       }
-      response.json({ ...view, intakes: canManageBots(request) ? ctx.bots.intakes(view.conversation) : undefined })
+      response.json({ ...view, ...(canManageBots(request) ? ctx.bots.channelInbox(view) : {}) })
       return
     }
     const redactGuiApprovalForDsh = (raw: unknown): unknown => {

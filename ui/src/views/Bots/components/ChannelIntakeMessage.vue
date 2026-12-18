@@ -8,13 +8,17 @@ import BotAudience from './BotAudience.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
-import type { ChannelIntake, ChannelSuggestion } from '@/services/workbench-bots'
+import type { BotRound, ChannelIntake, ChannelSuggestion } from '@/services/workbench-bots'
 import { capabilityIssue, requiredSkills, requiresProjectWrite, type ChannelCapability } from '@yss/protocol/contracts/bot-channel-capabilities.js'
 import type { ProfessionalIntent } from '@yss/protocol/contracts/bot-professional-routing.js'
 import { engineerOptions, type ChannelSkillNeed, type IntakeAction } from '../hooks/useChannelIntake'
 
 const props = defineProps<{
   item: ChannelIntake
+  inline: boolean
+  projectName?: string
+  linkable: BotRound[]
+  canResumeReadOnly: boolean
   takeSubmission: (item: ChannelIntake) => { directory: string; identity: string } | undefined
   conversationId: string
   canBind: boolean
@@ -32,6 +36,12 @@ const props = defineProps<{
   running: boolean
 }>()
 const emit = defineEmits<{ status: [value: ChannelIntake['initializationStatus']]; act: [action: IntakeAction]; bind: [event: MouseEvent]; skills: [needs: ChannelSkillNeed[]] }>()
+const linkId = shallowRef('')
+const original = computed(() => props.linkable.find(row => row.id === props.item.origin?.sourceRoundId))
+const canLink = computed(() => !props.item.origin && props.linkable.length && !props.item.initializationStatus &&
+  ['selector','clarify','busy','ready'].includes(props.item.kind) && !props.item.draft.images?.length &&
+  !props.item.draft.composerReferences?.length && !props.item.draft.expectedDelivery?.length &&
+  props.item.draft.reference?.kind !== 'message' && !props.item.draft.recipientIds?.length && !props.item.draft.assistantId)
 const selection = computed(() => props.item.kind === 'scaffold' ? standardInitialization(props.item.draft.text) : undefined)
 const readyToReview = computed(() => props.item.kind === 'ready' && props.route.mode === 'direct' && !props.route.independent)
 const answer = shallowRef('')
@@ -143,18 +153,42 @@ function confirmPlan(choice: AudienceChoice) {
 
 <template>
   <article :id="'intake-' + item.id" class="mx-auto my-3 grid w-full min-w-0 max-w-3xl gap-2 px-3 text-sm" aria-label="待办理的频道消息" tabindex="-1">
-    <div class="max-w-[90%] justify-self-end whitespace-pre-wrap rounded-2xl bg-muted px-4 py-2 [overflow-wrap:anywhere]">{{ item.draft.text }}<small v-if="item.draft.images?.length"> · {{ item.draft.images.length }} 张图片</small></div>
+    <div v-if="!inline || item.draft.text !== original?.bot.prompt && !item.legacy" class="max-w-[90%] justify-self-end whitespace-pre-wrap rounded-2xl bg-muted px-4 py-2 [overflow-wrap:anywhere]">{{ item.legacy && original ? original.bot.prompt : item.draft.text }}<small v-if="item.draft.images?.length"> · {{ item.draft.images.length }} 张图片</small></div>
+    <div v-if="item.origin && projectName" class="text-xs text-muted-foreground">当前工程 · {{ projectName }}</div>
     <ChannelInitialization v-if="selection" :selection="selection" :conversation-id="conversationId" :take-submission="takeSubmission"
       :item="item" :disabled="disabled || locked || running" :can-bind="canBind"
       @bind="emit('bind', $event)" @cancel="act('cancel')" @edit="act('resume')" @status="emit('status', $event)" />
     <div v-else class="grid min-w-0 gap-2 border-s-2 border-primary/40 ps-3">
       <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <span role="status">{{ judging ? '正在判断去向…' : item.kind === 'busy' ? (running ? '已收下 · 等待上一轮结束' : '已收下 · 等你继续') : item.kind === 'plan' ? '待确认分工' : readyToReview ? '待发送' : '待补充' }}</span>
+        <span role="status">{{ item.legacy ? '待续办' : item.origin && !canResumeReadOnly ? '待核对' : judging ? '正在判断去向…' : item.kind === 'busy' ? (running ? '已收下 · 等待上一轮结束' : '已收下 · 等你继续') : item.kind === 'plan' ? '待确认分工' : readyToReview ? '待发送' : '待补充' }}</span>
         <span>尚未派工</span>
         <Button size="xs" variant="ghost" type="button" :disabled="disabled" @click="act('cancel')">取消请求</Button>
       </div>
       <fieldset :disabled="disabled || judging || locked" class="grid min-w-0 gap-2">
-        <template v-if="item.kind === 'scaffold'">
+        <template v-if="item.legacy">
+          <p>原轮已结束，可按原始需求继续办理。旧答复仅供核对。</p>
+          <Button size="sm" type="button" class="justify-self-start" :disabled="running" @click="act('continue')">继续处理</Button>
+        </template>
+        <template v-else-if="item.draft.continuation && item.kind === 'ready'">
+          <p>{{ label }}</p>
+          <p v-if="original && !canResumeReadOnly" class="text-xs text-muted-foreground">
+            原接手人 {{ original.bot.assistantName }} · {{ original.bot.checkout?.name || '独立范围' }} · {{ original.bot.accessMode === 'readOnly' ? '只读' : '涉及写入' }}
+          </p>
+          <p v-if="item.draft.continuation.activity && !canResumeReadOnly" class="text-xs">
+            原轮写入回执 {{ item.draft.continuation.activity.written }} 次，失败 {{ item.draft.continuation.activity.failed }} 次。可展开原轮依据与差异核对。
+          </p>
+          <p v-if="item.draft.expectedDelivery?.length" class="text-xs">待核验交付 · {{ item.draft.expectedDelivery.join('、') }}</p>
+          <p v-for="text in item.draft.continuation.supplements" :key="text" class="whitespace-pre-wrap break-words text-xs">补充 · {{ text }}</p>
+          <p v-if="item.draft.continuation.hasMaterials" class="text-xs">请核对所需材料，原图和引用不会自动重发。</p>
+          <p v-if="!canResumeReadOnly" class="text-xs text-muted-foreground">请先核对原轮差异和未完成内容。选择接手人后，在输入区确认本次权限并发送。</p>
+          <div class="flex flex-wrap gap-2">
+            <Button v-if="canResumeReadOnly" type="button" size="sm" :disabled="running" @click="act('send')">继续处理</Button>
+            <Button v-else type="button" size="sm" :disabled="running" @click="act('resume')">核对并继续</Button>
+            <Button v-for="member in receiverOptions.filter(m => m.assistantId !== item.draft.assistantId)" :key="member.assistantId"
+              type="button" size="sm" variant="outline" :disabled="running" @click="act('choose', { member: member.assistantId })">改由 {{ name(member.assistantId) }} 接手</Button>
+          </div>
+        </template>
+        <template v-else-if="item.kind === 'scaffold'">
           <strong>要初始化哪种工程？</strong>
           <div class="flex flex-wrap gap-2">
             <div v-for="option in ['前端应用', 'Java 后端', '前后端一起']" :key="option" class="grid min-w-28 flex-1 content-start gap-1">
@@ -202,7 +236,8 @@ function confirmPlan(choice: AudienceChoice) {
           </template>
           <Button type="button" size="sm" variant="ghost" class="justify-self-start" @click="act('resume')">调整请求</Button>
         </template>
-        <template v-else-if="item.kind === 'selector' && !suggestion && selector?.selectorTag">
+        <template v-else-if="item.kind === 'selector' && !suggestion && selector?.selectorTag && !item.draft.reference &&
+          !item.draft.composerReferences?.length && !/[\r\n\u2028\u2029]/u.test(item.draft.text.trim())">
           <strong>需要帮你判断由谁回答吗？</strong>
           <p class="text-xs text-muted-foreground">仅向 {{ selector.service }} 提供必要文字、成员职责和示例。只判断一次，不传图片、不调用工具。</p>
           <details v-if="!item.draft.images?.length">
@@ -227,9 +262,11 @@ function confirmPlan(choice: AudienceChoice) {
           <Button type="button" size="sm" variant="outline" class="justify-self-start" @click="act('coordinate')">核对新事项</Button>
         </template>
         <template v-else>
-          <p>{{ item.kind === 'busy' ? (running ? '原轮结束后，由你决定何时继续。' : label) : item.kind === 'selector' || route.pending ? '请补充具体环节或期望结果。' : label }}</p>
+          <p>{{ item.kind === 'busy' ? (running ? '原轮结束后，由你决定何时继续。' : label) : item.kind === 'selector' || route.pending ? '请选择接手成员，或补充需要解决的具体问题。' : label }}</p>
           <p v-if="item.kind === 'clarify' && !route.retryRound && item.reason && route.mode !== 'clarify' && item.reason !== label" class="text-xs text-muted-foreground">{{ item.reason }}</p>
           <div class="flex flex-wrap gap-2">
+            <Button v-for="member in (route.pending || item.kind === 'selector') && !route.choices?.length ? receiverOptions : []" :key="member.assistantId" type="button" size="sm" variant="outline" :disabled="running"
+              @click="act('choose', { member: member.assistantId })">{{ name(member.assistantId) }}</Button>
             <Button v-for="id in route.choices" :key="id" type="button" size="sm" variant="outline" @click="act('choose', { member: id })">{{ name(id) }}</Button>
             <Button v-if="missingSetup" type="button" size="sm" variant="outline" aria-haspopup="dialog"
               :disabled="running" @click="openSetup">{{ missingSetup === 'project' ? '选择工程' : '检查成员技能' }}</Button>
@@ -239,12 +276,25 @@ function confirmPlan(choice: AudienceChoice) {
             <Button v-else type="button" size="sm" variant="outline" :disabled="running" @click="act('resume')">{{ readyToReview ? '核对草稿' : '继续处理' }}</Button>
           </div>
         </template>
-        <form v-if="!judging && !['plan', 'busy'].includes(item.kind) && !suggestion?.member && (item.kind !== 'scaffold' || other)" class="flex min-w-0 items-center gap-2" @submit.prevent="answer.trim() && act('answer', { answer: answer.trim() })">
+        <details v-if="canLink" class="text-xs text-muted-foreground">
+          <summary class="cursor-pointer">关联原任务</summary>
+          <p class="my-2">当前文字将保留在历史中，按选中任务的原始需求办理。</p>
+          <select v-model="linkId" class="max-w-full rounded border bg-background p-1" aria-label="选择原任务">
+            <option value="" disabled>选择原任务</option>
+            <option v-for="row in linkable" :key="row.id" :value="row.id">{{ row.id.slice(0,8) }} · {{ row.bot.prompt.slice(0,70) }}</option>
+          </select>
+          <Button type="button" size="sm" variant="outline" :disabled="running || !linkId" @click="act('continue', { member: linkId })">确认关联</Button>
+        </details>
+        <form v-if="!item.origin && !judging && !['plan', 'busy'].includes(item.kind) && !suggestion?.member && (item.kind !== 'scaffold' || other)" class="flex min-w-0 items-center gap-2" @submit.prevent="answer.trim() && act('answer', { answer: answer.trim() })">
           <small v-if="answer.trim()" class="max-w-[40%] truncate text-muted-foreground" :title="answerLabel(item, answer)">{{ answerLabel(item, answer) }}</small>
           <Input v-model="answer" aria-label="补充原问题" :placeholder="item.kind === 'scaffold' ? '说明技术栈或其他工程类型' : '补充原问题…'" maxlength="4000" />
           <Button size="sm" variant="outline" type="submit" :disabled="!answer.trim()">补充</Button>
         </form>
       </fieldset>
     </div>
+    <details v-if="item.history?.length" class="text-xs text-muted-foreground">
+      <summary class="cursor-pointer">历史处理记录（{{ item.history.length }} 条）</summary>
+      <p v-for="h in item.history" :key="h.id + ':' + h.revision" class="my-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ h.createdAt }} · {{ h.reason || '尚未派工' }} {{ h.text }}</p>
+    </details>
   </article>
 </template>

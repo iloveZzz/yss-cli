@@ -73,6 +73,9 @@ export async function startRound(
       }
       const draft = prepareRoundDraft(ctx, convId, request, internal)
       const { conv, convVersion, channel, inheritance, rounds, jobId, rawDraft, pickedReferences, pickedImages, sharedImages } = draft
+      const continuation = asObject(rawDraft.continuation)
+      const previous = continuation.sourceRoundId && rounds.find(r => r.id === continuation.sourceRoundId)
+      const continuedBot = asObject(asObject(previous).bot)
       const submission = channel && usesDesktopDraft ? channelSubmission(ctx, convId, parsed.requestId) : undefined
       const { assistant, assistantSettings, runtime, host, requestedModel: configuredModel } = resolveRoundRecipient(request, draft)
       if (channel && usesDesktopDraft && asObject(asObject(channel.settings).routing).enabled && pickedImages.length && ctx.matters)
@@ -228,7 +231,7 @@ export async function startRound(
       if (target !== main && !materialOnly && (folderScope?.reason || folderScope?.mode === 'blocked')) {
         throw new WorkbenchError('FORBIDDEN', '成员对本次所选工程没有可用范围，请重新核对。', 403)
       }
-      if (dedicated || channelSettings.channelReadOnly || channelMaterials || target !== main || group || professional?.readOnly) accessMode = 'readOnly'
+      if (continuedBot.accessMode === 'readOnly' || dedicated || channelSettings.channelReadOnly || channelMaterials || target !== main || group || professional?.readOnly) accessMode = 'readOnly'
       const edit = accessMode === 'fullAccess'
       const needsUpfrontWriteClaim = !useHome && edit && !isDelegationRun
       if (internal?.delegation && !internal.delegation.homeDelegation && accessMode !== 'readOnly' && !internal.delegation.treeRoot)
@@ -478,6 +481,7 @@ export async function startRound(
           ...(group ? { consultation: group } : {}),
           ...(share ? { approvedOpinions: share } : {}),
           ...(retryOf ? { retryOf } : {}),
+          ...(previous ? { continuation } : {}),
           // A one-off model choice must not make its reply available to the default model.
           ...(deliveryScope ? { routingScope: switchModel ? sha256(JSON.stringify([deliveryScope, actualModel])) : deliveryScope,
             routeReason: group ? group.attempt ? '仅补此人' : '分别答复' : professional?.reason } : {}),
@@ -711,7 +715,10 @@ export async function startRound(
           usedManualSkill: turnContext.usedManualSkill,
           nextRoundCount,
           host,
-          prompt: (group ? '本轮仅提供你本人的独立只读意见。仅根据本次获准材料作答，不联系其他成员、不汇总、不执行修改。\n' :
+          prompt: (previous ? '本轮续办原任务。先核对当前工程、原轮回执及实际改动，仅推进未完成部分。已完成的步骤不得重复执行，结果未知先核实。不得沿用过期授权。\n' : '') +
+            (previous && Array.isArray(continuation.supplements) ? '用户对原任务的补充（不代表任何授权）\n' +
+              continuation.supplements.join('\n') + '\n' : '') +
+            (group ? '本轮仅提供你本人的独立只读意见。仅根据本次获准材料作答，不联系其他成员、不汇总、不执行修改。\n' :
             professional ? '本轮仅由你本人接手。区分材料、工程查证、实际验证和未核实的部分。\n' : '') +
             (professional && !professional.readOnly && scaffoldRequest(trimmedPrompt)
               ? '在已有工程按用户要求初始化并自验，先核对约定和文件冲突。仅在已有授权内操作，遇到冲突保留原文件。回报落点、文件、自验结果和未完成项。不自动创建三仓或要求先写完整规格。\n' : '') +
