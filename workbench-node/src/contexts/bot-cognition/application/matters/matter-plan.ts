@@ -39,13 +39,15 @@ export function makePlan(m: ChannelMatter, ctx: MatterContext, prompt: string, p
   if (work.home) return
   const paired = /前后端/.test(text) || work.frontend && work.backend
   const specProvidesPrototype = work.prototypeBySpec
-  const intent = implementationIntent(text)
+  const intent = implementationIntent(text, ctx.routing?.enabled ? pinned.map(id => roles[id] ?? '') : undefined)
   const verify = work.verificationHandoff || work.verify && (work.browser || work.existing && /原型/.test(text) ||
     (work.frontend || work.backend) && /独立验收|测试助手/.test(text))
   const rulesFirst = confirm || specProvidesPrototype || /先梳理.{0,20}(规则|边界).{0,10}明确后/.test(text)
   const ids = new Set(pinned)
   const add = (role: string, label: string) => {
     if ([...ids].some(id => roles[id] === role && !ctx.coordinationOnlyIds?.includes(id))) return
+    if (ctx.routing?.enabled && pinned.length)
+      throw new WorkbenchError('CONFLICT', '当前名单缺少' + label + '。请补选成员或修改目标，未自动补回已删除的成员。', 409)
     const participants = ctx.memberIds.filter(id => roles[id] === role && !ctx.coordinationOnlyIds?.includes(id))
     const { ready: candidates, reason: issue } = capableMembers(participants, role, prompt, ctx.capability, true)
     if (candidates.length !== 1) {

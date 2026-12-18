@@ -72,6 +72,7 @@ export class PiExecutionAdapter implements AgentExecutionPort {
   readonly requiresExplicitModel = true
   readonly displayName = 'Pi'
   readonly unavailableMessage = 'Pi 运行时不可用。'
+  readonly supportsIsolatedChannelSelection = true
   readonly channelServiceTag = channelServiceTag
   readonly configChangedMessage = 'Pi 运行时配置已变化，请重新预览本轮请求。'
 

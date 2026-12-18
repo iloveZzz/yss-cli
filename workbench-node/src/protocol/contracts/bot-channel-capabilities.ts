@@ -19,6 +19,9 @@ export interface ChannelCapability {
   manual: string[]
   disabled: string[]
   unavailable: { name: string; status: string }[]
+  deliveryTag?: string
+  selectorTag?: string
+  service?: string
   host: string
   model: string | null
   vision: 'supported' | 'text_only' | 'unknown'
@@ -107,11 +110,13 @@ type Side = 'frontend' | 'backend'
 
 // Carry subjects into a shared positive instruction. A standalone prohibition
 // always applies to the entire matter, even after a named clause.
-export function implementationIntent(prompt: string) {
+export function implementationIntent(prompt: string, selectedRoles?: readonly string[]) {
   const requested = new Set<Side>()
   const blocked = new Set<Side>()
   let allReadOnly = false
-  let subjects: Side[] = []
+  // Only professional routing supplies a roster. It carries the subjects of
+  // “分别修改并联调” when both engineers were selected in the composer.
+  let subjects = selectedRoles?.filter((role): role is Side => role === 'frontend' || role === 'backend') ?? []
   const text = instructionText(prompt)
   for (const clause of text.split(/[,。;\n]|(?:同时|并且|而|以及)(?=由?(?:前端|后端))/)) {
     const named: Side[] = []
@@ -126,10 +131,14 @@ export function implementationIntent(prompt: string) {
       if (named.length === 1 && /^(?:请|再|由|让|安排|协调|交给|仅|其中|只|\s)*(前端|后端)/.test(clause) &&
           !/所有|全程|全员|整个|一律|大家|始终/.test(clause)) blocked.add(named[0]!)
       else allReadOnly = true
-    } else if (/(?:开发|实现|修复)(?!(?:的)?(?:助手|方案|建议|成本|难度|风险|影响|边界|思路|原理|细节|路径|计划|可行性|工作量))/.test(clause) &&
-        !/如何|怎么|是否|能否|可否|评估|分析.{0,8}(?:开发|实现|修复)|解释|讨论|请问/.test(clause)) {
-      for (const id of subjects) requested.add(id)
+      continue
     }
+    const implement = /(?:开发|实现|修复)(?!(?:的)?(?:助手|方案|建议|意见|成本|难度|风险|影响|边界|思路|原理|细节|路径|计划|可行性|工作量))/.test(clause) &&
+      !/如何|怎么|是否|能否|可否|评估|分析.{0,8}(?:开发|实现|修复)|解释|讨论|请问/.test(clause)
+    // This flags the need for a personal write grant. It never supplies one.
+    const edit = selectedRoles && /修改(?!后(?!端)|过|了|的|记录|历史|日志|方案|意见|建议|方法|风险|影响|步骤|条件|计划|思路)|改吧|改成|改好/.test(clause) &&
+      !/如何|怎么|为什么|是否|能否|可否|如果|假设|评估|解释|讨论|请问|不要|不必|不需|无需|不用|暂不|禁止|不得|(?<!分)别改/.test(clause)
+    if (implement || edit) for (const id of subjects) requested.add(id)
   }
   if (blocked.size && ![...requested].some(id => !blocked.has(id))) allReadOnly = true
   return { allReadOnly, writes: (side: Side) => !allReadOnly && requested.has(side) && !blocked.has(side) }

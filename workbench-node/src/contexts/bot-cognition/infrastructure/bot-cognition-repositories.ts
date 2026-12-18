@@ -33,6 +33,8 @@ type BotDirectoryKind =
   | 'botCanvasSnapshot'
   | 'botCatalog'
   | 'botChannelMatter'
+  | 'botChannelReceipt'
+  | 'botRoutingDecision'
   | 'botCognitiveReview'
   | 'botConfigSnapshot'
   | 'botConversation'
@@ -101,7 +103,7 @@ export class BotDirectoryRepository {
   constructor(private readonly store: WorkbenchStore) {
     const kinds: BotDirectoryKind[] = [
       'botSkillSnapshot', 'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botReminderDismissal', 'botCanvasSnapshot',
-      'botCatalog', 'botChannelMatter', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
+      'botCatalog', 'botChannelMatter', 'botChannelReceipt', 'botRoutingDecision', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
       'botCreation', 'botDelegationBatch', 'botDelegationGuardrails', 'botDelegationTask', 'botDelegationWorktree', 'botDelegationWrite', 'botDelegationTrial', 'botCandidateRevision', 'botIntegrationSnapshot', 'botEvidence',
       'botExternalRequest', 'botFirstRunShaping', 'botHomeRestore', 'botProjectPreparation', 'botHomeSetup', 'botHomeSelection', 'botQueuedNote',
       'botSetupGuide', 'botSetupProposal', 'botSetupReceipt', 'botStructuredInput', 'botWatcher',
@@ -122,7 +124,7 @@ export class BotDirectoryRepository {
           ? z.object({ id: z.string().min(1), status: z.enum(['queued', 'consumed', 'readyToSend', 'unconsumed_retained', 'withdrawn']) }).passthrough()
           : schema,
         readSchema: schema,
-        readFailurePolicy: kind === 'botChannelMatter' ? 'fail-closed' : 'quarantine-and-warn',
+        readFailurePolicy: kind === 'botChannelMatter' || kind === 'botChannelReceipt' || kind === 'botRoutingDecision' ? 'fail-closed' : 'quarantine-and-warn',
         indexedPaths: DIRECTORY_INDEX_PATHS[kind] ?? [],
       }))
     }

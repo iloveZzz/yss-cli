@@ -69,7 +69,9 @@ export function suggestAssistantDraft(
   })
 }
 
-export interface ChannelSettings { name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string
+export interface ChannelSettings {
+  routing?: import('@yss/protocol/contracts/bot-professional-routing.js').ChannelRouting
+  name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string
   unassignedMemberIds?: string[]
   coordinatorId?: string; addCoordinator?: boolean; coordinationOnlyIds?: string[]; channelReadOnly?: boolean; memberProjectDefault?: 'channel'; memberProjects?: Record<string,string>
   purpose: string; expectedDelivery: string; memberDuties: Record<string, string>; recentWorkEnabled?: boolean }
@@ -243,6 +245,7 @@ export type { AssistantGuiControlConfig, ConversationGuiControlConfig, GuiApprov
 
 import type { RunField } from '@yss/protocol/contracts/bot-run-inheritance'
 export interface BotConversation extends ConversationSummary {
+  contextStart?: string
   inheritance?: {
     assistantVersion: number
     optionsRevision: number
@@ -460,8 +463,11 @@ interface TopicGitSummary {
   skipped?: { path: string; reason: string }[]
 }
 export interface BotRound extends JobRecord {
-  bot: { conversationId: string; matterId?: string; recipientIds?: string[]; assistantId: string; assistantName: string; assistantProfile: BotProfile
-    prompt: string; draftVersion: number; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean; homeWorkspace?: boolean
+  bot: { contextStart?: string; routingScope?: string; routeReason?: string
+    approvedOpinions?: { root: string; roundIds: string[] }
+    consultation?: import('@yss/protocol/contracts/bot-professional-routing.js').Consultation
+    conversationId: string; matterId?: string; recipientIds?: string[]; assistantId: string; assistantName: string; assistantProfile: BotProfile
+    prompt: string; draftVersion: number; draftMatterId?: string; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean; homeWorkspace?: boolean
     operations?: { facts: string[]; commit: boolean; push?: boolean }
     accessReason?: string
     gitSummary?: TopicGitSummary
@@ -721,6 +727,9 @@ export interface BotHomeWorkspace {
   }> }>
 }
 export interface BotSend {
+  approvedOpinions?: { root: string; roundIds: string[]; hostTag: string }
+  routeDecision?: string
+  deliveryTags?: Record<string, string>
   matterId?: string
   confirmedMatterVersion?: number
   draftMatterId?: string
@@ -749,7 +758,7 @@ export function botSendScope(workspace?: BotHomeWorkspace | null, home?: string)
   }
 }
 
-type BotReceipt = { state: 'accepted'; job: BotRound } | { state: 'pending' | 'notAccepted' }
+type BotReceipt = { state: 'accepted'; job: BotRound } | { state: 'pending' | 'notAccepted'; canWithdraw?: boolean }
 
 const resource = (id: string) => '/api/bots/' + encodeURIComponent(id)
 const round = (id: string, job: string) => resource(id) + '/rounds/' + encodeURIComponent(job)
@@ -798,11 +807,24 @@ export const getBotArchiveImpact = (id: string) =>
   apiRequest<BotArchiveImpact>('/api/bots/objects/' + encodeURIComponent(id) + '/archive')
 export const getBotCheckout = (id: string, signal?: AbortSignal) =>
   apiRequest<BotCheckout>('/api/bots/checkout?' + new URLSearchParams({ projectId: id }), { signal })
+export interface ChannelSuggestion {
+  id: string
+  kind: 'direct' | 'coordinate' | 'resume' | 'clarify'
+  member?: string
+  automatic?: boolean
+  scope?: string
+}
+export const selectChannelMember = (id: string, version: number, service: string, signal: AbortSignal) =>
+  apiRequest<ChannelSuggestion>(resource(id) + '/channel-selection', { body: { version, service }, signal, trackIntent: false, retryUncertain: false })
+export const resumeWaitingChannelAnswer = (id: string, root: string, member: string) =>
+  apiRequest<BotRound>(resource(id) + '/consultation-resume', { body: { root, member }, trackIntent: false, retryUncertain: false })
+export const retryChannelAnswer = (id: string, root: string, member: string, previous: string, images: string[]) =>
+  apiRequest<BotRound>(resource(id) + '/consultation-retry', { body: { root, member, previous, images }, trackIntent: false, retryUncertain: false })
 export const sendBotTurn = (id: string, body: BotSend) =>
   apiRequest<BotRound>(resource(id) + '/rounds', { body, trackIntent: false, retryUncertain: false })
-export const checkBotReceipt = (id: string, requestId: string, options: { signal?: AbortSignal; priority?: RequestPriority } = {}) =>
+export const checkBotReceipt = (id: string, requestId: string, { withdraw, ...options }: { signal?: AbortSignal; priority?: RequestPriority; withdraw?: boolean } = {}) =>
   apiRequest<BotReceipt>(resource(id) + '/receipt/' + encodeURIComponent(requestId), {
-    body: {}, ...options,
+    body: withdraw ? { withdraw: true } : {}, ...options,
   })
 export const retryBrowserVerification = (conversation: string, id: string, item: string, requestId: string) =>
   apiRequest<BotRound>(round(conversation, id) + '/verifications/' + encodeURIComponent(item) + '/retry', {
@@ -1359,6 +1381,8 @@ export const withdrawBotQueuedNote = (id: string) =>
 export const requeueBotQueuedNote = (id: string) =>
   apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/requeue`, { body: {} })
 export interface QueueRecipient {
+  expectedChannelProject?: string
+  deliveryTag?: string
   assistantId: string
   expectedDefaultId?: string
   expectedRuntime: BotRuntime
@@ -1797,6 +1821,18 @@ export interface BotEffectiveContextPreview {
   estimatedTokens: number
   boundaries: string[]
 }
+
+export interface TemplateContext {
+  session: Pick<BotSetupGuideView['session'], 'id' | 'status' | 'runtime'>
+  hostAvailability: BotSetupGuideView['hostAvailability']
+  proposals: Array<Pick<BotSetupProposal, 'appliedIdempotencyKey' | 'status' | 'appliedEntities'> & {
+    scenarioRequest?: { key?: string }
+  }>
+}
+export const getTemplateContext = () =>
+  apiRequest<TemplateContext>('/api/bots/setup-guide?view=templates')
+export const setTemplateRuntime = (runtime: TemplateContext['session']['runtime']) =>
+  apiRequest<TemplateContext['session']>('/api/bots/setup-guide/runtime?view=templates', { body: runtime })
 
 export const getSetupGuide = (signal?: AbortSignal) =>
   apiRequest<BotSetupGuideView>('/api/bots/setup-guide', { signal })

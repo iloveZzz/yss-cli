@@ -57,10 +57,11 @@ export async function executeRound(
   }
 
   try {
+    params.verifyChannelDelivery?.()
     rmSync(privateCwd, { recursive: true, force: true })
     mkdirSync(privateCwd, { recursive: true })
 
-    if (!params.automatedMatter && !params.channelMaterials && !params.matterExpert && !getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) {
+    if (!params.separateAnswer && !params.automatedMatter && !params.channelMaterials && !params.matterExpert && !getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) {
       try {
         guiBroker = await createRoundGuiBroker(ctx, params)
       } catch (err) {
@@ -72,7 +73,7 @@ export async function executeRound(
       }
     }
 
-    const isolated = params.receiptTransfer || params.automatedMatter
+    const isolated = params.professional || params.receiptTransfer || params.automatedMatter
     let liveContextUsage = params.nativeResumed ? ctx.contextSync?.getSession(convId)?.contextUsage ?? null : null
     let automaticContext = params.automaticContext
     let observedReading = false
@@ -98,7 +99,7 @@ export async function executeRound(
       },
     })
 
-    const application = !params.automatedMatter && !params.receiptTransfer && parseSkillApplication(params.rawPrompt)
+    const application = !params.professional && !params.automatedMatter && !params.receiptTransfer && parseSkillApplication(params.rawPrompt)
     if (application) {
       resultPayload = await applySkillDraft(ctx, params, application, toolBridge.editServer)
     } else if (!params.automatedMatter && !params.receiptTransfer && params.rawPrompt.includes('申请应用话题草稿（')) {
@@ -131,7 +132,7 @@ export async function executeRound(
       const preparedModelImages: Array<{ type: 'image', data: string, mimeType: string }> = []
       if (params.userImages && params.userImages.length > 0 && ctx.chatMedia) {
         for (const att of params.userImages) {
-          const loaded = ctx.chatMedia.readImage(att.mediaId, { conversationId: convId, roundId: jobId })
+          const loaded = ctx.chatMedia.readImage(att.mediaId, { conversationId: convId, roundId: params.imageSourceJob ?? jobId })
           if (!loaded.ok) {
             throw new WorkbenchError('NOT_FOUND', `本轮附带的图片「${att.name}」不可读取（${loaded.reason}）。`, 404)
           }
@@ -148,9 +149,9 @@ export async function executeRound(
       }
 
       const registry = getDefaultAgentRuntimeRegistry()
-      const sessionsDir = params.receiptTransfer ? join(privateCwd, 'receipt-session')
+      const sessionsDir = params.receiptTransfer || params.professional ? join(privateCwd, 'receipt-session')
         : join(ctx.store.directory, `bot-${host}-sessions`, convId)
-      if (params.receiptTransfer) {
+      if (params.receiptTransfer || params.professional) {
         mkdirSync(sessionsDir, { recursive: true })
         toolBridge.verifyRecipient?.()
       }
@@ -161,6 +162,7 @@ export async function executeRound(
           (automatedSandbox !== 'required' && params.sandboxMode === 'required'))) {
         throw new WorkbenchError('FORBIDDEN', '不能降低当前沙箱限制或向自动任务传递个人材料。', 403)
       }
+      params.verifyChannelDelivery?.()
       const res = await registry.runTurn(host, {
         purpose: 'bot-round',
         dataDir: ctx.store.directory,
@@ -195,7 +197,8 @@ export async function executeRound(
         signal: controller.signal,
         onConfiguration: (cfg) => {
           toolBridge?.subagents?.bind(cfg)
-          if (params.matterId) {
+          params.verifyChannelDelivery?.()
+          if (params.matterId || params.professional) {
             toolBridge?.verifyRecipient?.()
             if (params.model && (cfg.provider !== params.model.provider || cfg.model !== params.model.id))
               throw new WorkbenchError('CONCURRENT_CHANGE', '接收服务或实际模型已变化，请核对本事项接收范围。', 409)

@@ -287,11 +287,12 @@ export class ChatMediaStore {
    */
   bindDraftImagesToRound(conversationId: string, roundId: string, mediaIds: string[]): UserImageAttachmentDto[] {
     if (!mediaIds.length) return []
-    const index = this.readIndex()
+    // Stage changes outside the cached index until every attachment passes.
+    const items = { ...this.readIndex().items }
     const now = new Date().toISOString()
     const bound: UserImageAttachmentDto[] = []
     for (const mediaId of mediaIds) {
-      const entry = index.items[mediaId]
+      const entry = items[mediaId]
       if (!entry || entry.conversationId !== conversationId) {
         throw new WorkbenchError('FORBIDDEN', `图片附件「${mediaId}」不属于当前会话。`, 403)
       }
@@ -306,13 +307,35 @@ export class ChatMediaStore {
       if (!existsSync(filePath)) {
         throw new WorkbenchError('NOT_FOUND', `图片附件「${entry.name}」文件不存在，请重新上传。`, 404)
       }
-      entry.status = 'bound'
-      entry.roundId = roundId
-      entry.updatedAt = now
-      bound.push(this.toAttachmentDto(entry))
+      const next: ChatMediaIndexEntry = { ...entry, status: 'bound', roundId, updatedAt: now }
+      items[mediaId] = next
+      bound.push(this.toAttachmentDto(next))
     }
-    this.writeIndex(index)
+    this.writeIndex({ items })
     return bound
+  }
+
+  /** The caller must have closed the request against acceptance and verified that no job exists. */
+  restoreUnacceptedImages(conversationId: string, roundId: string, mediaIds: string[]): void {
+    if (!conversationId || !roundId || !mediaIds.length) return
+    const items = { ...this.readIndex().items }
+    const now = new Date().toISOString()
+    let changed = false
+    for (const mediaId of mediaIds) {
+      const entry = items[mediaId]
+      if (entry?.status !== 'bound' || entry.mediaId !== mediaId ||
+          entry.conversationId !== conversationId || entry.roundId !== roundId) continue
+      try {
+        const buffer = readLocal(this.itemFilePath(entry), BOT_MAX_USER_IMAGE_BYTES, { privateFile: true })
+        if (buffer.length !== entry.bytes || createHash('sha256').update(buffer).digest('hex') !== entry.sha256) continue
+      } catch {
+        // Do not resurrect missing, inaccessible or replaced files.
+        continue
+      }
+      items[mediaId] = { ...entry, status: 'draft', roundId: null, updatedAt: now }
+      changed = true
+    }
+    if (changed) this.writeIndex({ items })
   }
 
   /**

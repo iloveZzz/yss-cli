@@ -40,8 +40,7 @@ const emit = defineEmits<{
   project: [id: string]
   prepare: [config: PreparationConfig]
   reassign: []
-  instantiate: [mode: 'apply_now' | 'create_proposal', config: ChannelSetupInput, check: CreationProjects]
-  customize: [text: string]
+  instantiate: [config: ChannelSetupInput, check: CreationProjects]
 }>()
 
 const modes = ['新建专职', '复用已有', '成员兼任'] as const
@@ -283,10 +282,10 @@ function creationDraft(): PreparationConfig {
     memberPermissions: Object.fromEntries(created.value.map(m => [m.roleScenarioId, m.permission])),
   }
 }
-function submit(action: 'apply_now' | 'create_proposal') {
+function submit() {
   if (problem.value || props.disabled || props.busy) return
-  if (action === 'apply_now' && (projectCheck.blocked || (elevated.value.length && !confirmed.value))) return
-  emit('instantiate', action, {
+  if (projectCheck.blocked || (elevated.value.length && !confirmed.value)) return
+  emit('instantiate', {
     skillPreviewDigest: skillPreview.value?.digest, prototypePreview: prototypePreview.value,
     ...creationDraft(),
     expectedChannel: {
@@ -301,45 +300,13 @@ function submit(action: 'apply_now' | 'create_proposal') {
     unassignedRoles: targets.value.unassignedRoles.length ? targets.value.unassignedRoles : undefined,
   }, projectCheck)
 }
-
-function customize() {
-  const scenario = props.scenario
-  const name = nameInput.value.trim()
-  const mainProject = projectName(props.projectId)
-  // 频道的预设提示词描述默认配置。定制草稿和提案必须使用同一份实际分工。
-  const members = activeMembers.value
-  const folder = folderName.value
-  const parts = [
-    `请按「${scenario.name}」模板搭建「${name || scenario.suggestedName}」${folder ? `，归入「${folder}」文件夹` : ''}。`,
-    scenario.purpose || scenario.description,
-    mainProject ? `主工程「${mainProject}」。` : '暂不绑定主工程。',
-    `共 ${members.length} 位成员，独立新建文件夹，${mainProject ? '新助手单聊绑定各自负责工程' : '新助手单聊保持独立只读'}，复用助手保留原有全局设置和位置。请先生成提案供我确认，不自动执行任务或授予写入权限。`,
-    '完全访问仅在频道模板中确认。如当前对话无法设置，请说明差异并保留待确认项。',
-  ]
-  for (const member of members) {
-    const existing = member.existing
-    const action = member.creating ? `新建「${member.name}」`
-      : existing ? `复用「${existing.name}」(ID ${existing.id})` : '有多个候选或成员已变化，请先让我选择'
-    const roles = []
-    if (member.roleScenarioId === effectiveAnswer.value) roles.push('默认答复')
-    if (member.roleScenarioId === hostRole.value) {
-      roles.push(hostRole.value === coordinatorScenarioId ? '专职只读协调员' : '兼任新事项协调员')
-    }
-    roles.push(member.binding, `权限上限：${member.access}`, `${member.source}：${runtimeLabel(member.runtime)}`)
-    parts.push(`- ${member.roleName}（${[action, ...roles].join('，')}）${member.duty}`)
-  }
-  parts.push(scenario.instruction)
-  if (starter.value) parts.push(`起步案例「${starter.value.title}」仅带入首条草稿，不发送。拟参与人：${recipients.value || '待选择'}。`)
-  emit('customize', parts.join('\n'))
-}
-
 </script>
 
 <template>
   <div class="channel-setup">
     <aside class="channel-presets" :class="{ expanded: presetsExpanded }">
       <div class="line between wrap">
-        <button type="button" class="line back" :disabled="busy" @click="emit('back')"><ArrowLeft /> 返回场景库</button>
+        <button type="button" class="line back" :disabled="busy" @click="emit('back')"><ArrowLeft /> 返回模板库</button>
         <button type="button" class="line preset-toggle accent" :aria-expanded="presetsExpanded" @click="presetsExpanded = !presetsExpanded">
           频道与案例<ChevronDown :class="{ 'rotate-180': presetsExpanded }" />
         </button>
@@ -393,7 +360,7 @@ function customize() {
       <CreationProjectStatus :check="projectCheck" :busy="busy" />
       <div class="roles">
         <div class="role">
-          <div><strong class="line"><Star class="text-amber-500" />默认答复助手</strong><small>回答未点名的日常问题</small></div>
+          <div><strong class="line"><Star class="text-amber-500" />默认答复助手</strong><small>按专业分配，只有一般交流交默认助手</small></div>
           <SingleSelect v-model="effectiveAnswer" content-class="channel-seat-menu" :title="answer?.name" aria-label="默认答复助手" :options="memberOptions" size="sm" />
         </div>
         <div class="role">
@@ -490,9 +457,7 @@ function customize() {
         <div class="line wrap justify-end">
           <Button v-if="previewError" type="button" size="sm" variant="outline" :disabled="busy"
             @click="refreshSkills++">重试核对</Button>
-          <Button type="button" size="sm" variant="ghost" :disabled="busy" @click="customize">填入定制</Button>
-          <Button type="button" size="sm" variant="outline" :disabled="disabled || !!problem || prototypePreview" @click="submit('create_proposal')">生成提案卡</Button>
-          <Button type="button" size="sm" :disabled="(!!elevated.length && !confirmed) || disabled || !!problem || projectCheck.blocked" @click="submit('apply_now')">{{ projectCheck.label(busy ? '创建中…' : '创建并打开') }}<ChevronRight /></Button>
+          <Button type="button" size="sm" :disabled="(!!elevated.length && !confirmed) || disabled || !!problem || projectCheck.blocked" @click="submit()">{{ projectCheck.label(busy ? '创建中…' : '创建并打开') }}<ChevronRight /></Button>
         </div>
       </footer>
     </section>

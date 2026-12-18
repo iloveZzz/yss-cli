@@ -1,7 +1,8 @@
+import { templateRouting, type ChannelRouting } from '../../../protocol/contracts/bot-professional-routing.js'
 import { assertAssignedCoordinator, memberUnassigned, retainedMemberSettings } from '../domain/channel-member-skills.js'
 import { CreationProjects } from './creation-projects.js'
 import { freshConversation } from './setup-conversation.js'
-import { checkCoordinator, collaborationIssue } from './channel-membership.js'
+import { checkConsultationRemoval, checkCoordinator, collaborationIssue, restoreChannelMembers, routingForMembers } from './channel-membership.js'
 import { deriveDefaultConversationGuiControlConfig } from '../../execution-sandbox/index.js'
 import { botProfileMetadataList } from '../../../protocol/contracts/bot-profiles.js'
 import { assembleEffectiveContextPreview, buildCliProfileInspectList } from './effective-context-preview.js'
@@ -28,7 +29,8 @@ import { checkSetupOperations, scanOperationSecrets } from './setup-operation-se
 import { probeAvailableRuntimes, resolveChannelSeats, resolveSetupRuntime, sameSetupRuntime } from './setup-runtime.js'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { isProtectedFileName } from '../../../kernel/paths.js'
-import { recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
+import { JobLedgerRepository } from '../../../kernel/storage/job-ledger-repository.js'
+import { recordedJob } from '../../../kernel/storage/history.js'
 import { MAX_SKILL_INDEX_BYTES, PROFILE_INSTRUCTIONS, formatSkillPointerIndexBlock } from './memory-context-compiler.js'
 import {
   computeBotFolderScope,
@@ -149,6 +151,11 @@ export class BotConversationalSetupService {
 
   private get directoryRepo(): BotDirectoryRepository {
     return new BotDirectoryRepository(this.store)
+  }
+
+  private checkWaitingMembers(conversationId: string, removed: Set<string>) {
+    const rows = new JobLedgerRepository(this.store).listJobsByConversationId(conversationId)
+    checkConsultationRemoval(rows.map(row => recordedJob(row)), removed)
   }
 
   private loadCatalog(): StoredCatalog {
@@ -1418,6 +1425,7 @@ export class BotConversationalSetupService {
           version: 0,
           folderId: fid,
           currentId: convId,
+          ...(op.mainProjectId ? { creationProjectId: op.mainProjectId } : {}),
           settings: {
             name: op.name,
             title: op.title ?? '',
@@ -1431,6 +1439,9 @@ export class BotConversationalSetupService {
             coordinationOnlyIds: memberIds.filter(id => op.dedicatedCoordinator && id === coordinatorId ||
               asObject(catalog.assistants.find(a => a.id === id)?.settings).scenarioId === 'channel-coordinator'),
             memberDuties,
+            routing: templateRouting(proposal.scenarioRequest?.channelTemplateId,
+              Object.fromEntries(memberIds.map(id => [id, String(asObject(catalog.assistants.find(a => a.id === id)?.settings).profile)])),
+              memberDuties),
           },
           archived: false,
           ...(op.suggestedPrompts?.length ? { suggestedPrompts: op.suggestedPrompts } : {}),
@@ -1479,6 +1490,7 @@ export class BotConversationalSetupService {
           ...(op.expectedDelivery !== undefined ? { expectedDelivery: op.expectedDelivery } : {}),
           ...(op.instruction !== undefined ? { instruction: op.instruction } : {}),
           memberIds: nextMembers,
+          routing: routingForMembers(existingSettings.routing as ChannelRouting | undefined, nextMembers),
           defaultAssistantId: nextDefault, coordinatorId, memberProjects, ...retainedMemberSettings(existingSettings, nextMembers, memberProjects),
           coordinationOnlyIds: nextMembers.filter(id =>
             (Array.isArray(existingSettings.coordinationOnlyIds) && existingSettings.coordinationOnlyIds.includes(id)) ||
@@ -1537,6 +1549,7 @@ export class BotConversationalSetupService {
         }
         const chChange = channelMemberUpdates.get(ownerId)
         if (chChange) {
+          if (chChange.removed.size) this.checkWaitingMembers(cid, chChange.removed)
           if (typeof draft.assistantId === 'string' && chChange.removed.has(draft.assistantId)) {
             nextDraft.assistantId = null
             nextDraft.needsRecipient = true
@@ -2051,17 +2064,8 @@ export class BotConversationalSetupService {
       const activeAssistants = new Set(catalog.assistants.filter(a => a.archived !== true).map(a => String(a.id)))
       records.push(...this.prepareSnapshotRecord('channel', targetId, current, undefined, 'rollback', `一键回滚至修订 ${preview.snapshot.revision}`))
 
-      const snapSettings = structuredClone(asObject(preview.snapshot.snapshot.settings))
-      const validMembers = (Array.isArray(snapSettings.memberIds) ? snapSettings.memberIds.map(String) : []).filter(m => activeAssistants.has(m))
-      const duties = asObject(snapSettings.memberDuties)
-      const nextDuties: Record<string, string> = {}
-      for (const m of validMembers) {
-        if (typeof duties[m] === 'string') nextDuties[m] = duties[m]
-      }
-      snapSettings.memberIds = validMembers
-      snapSettings.memberDuties = nextDuties
-      Object.assign(snapSettings, retainedMemberSettings(asObject(current.settings), validMembers,
-        asObject(snapSettings.memberProjects), snapSettings.unassignedMemberIds ?? []))
+      const { settings, validSet, removed } = restoreChannelMembers(
+        asObject(preview.snapshot.snapshot.settings), asObject(current.settings), activeAssistants)
       const nextFolderId = preview.snapshot.snapshot.folderId && folderIds.has(preview.snapshot.snapshot.folderId)
         ? preview.snapshot.snapshot.folderId
         : null
@@ -2069,13 +2073,13 @@ export class BotConversationalSetupService {
       catalog.channels[idx] = {
         ...current,
         folderId: nextFolderId,
-        settings: snapSettings,
+        settings,
         version: newVersion,
       }
       // Invalidate pending grants & invalid @mentions on channel conversations (preserve drafts, never resurrect grants)
-      const validSet = new Set(validMembers)
       for (const conv of this.directoryRepo.list(BOT_CONVERSATION_KIND)) {
         if (String(conv.ownerId) !== targetId) continue
+        if (removed.size) this.checkWaitingMembers(String(conv.id), removed)
         const draft = asObject(conv.draft)
         const nextDraft = { ...draft }
         let dirty = Boolean(conv.grant)

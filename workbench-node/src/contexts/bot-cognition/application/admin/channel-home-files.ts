@@ -17,7 +17,7 @@ export function directoryPin(path: string) {
   return [stat.dev, stat.ino, stat.birthtimeNs].join(':')
 }
 
-export function safeProjectPath(raw: string, dataDir: string) {
+export function safeProjectPath(raw: string, dataDir: string, channelGitRoot?: string) {
   if (
     !isAbsolute(raw) ||
     raw.split(sep).some((n) => n === '..' || n.toLowerCase() === '.yss' || isProtectedFileName(n)) ||
@@ -37,17 +37,20 @@ export function safeProjectPath(raw: string, dataDir: string) {
   // Do not turn a subdirectory of an unrelated repository into an independent checkout.
   for (let ancestor = dirname(path); ancestor !== dirname(ancestor); ancestor = dirname(ancestor)) {
     const marker = (name: string) => lstatSync(join(ancestor, name), { throwIfNoEntry: false })
-    if (marker('.git') || marker('.gitmodules') || (marker('HEAD') && marker('objects') && marker('refs')))
+    const git = marker('.git')
+    const registered = ancestor === dirname(path) && ancestor === channelGitRoot
+    if ((git && !registered) || marker('.gitmodules') || (marker('HEAD') && marker('objects') && marker('refs')))
       rejectHome('目标位于其他 Git 仓库内，请选择独立检出目录。')
+    // Only a verified, standalone channel project can delimit a nested checkout.
+    if (registered && git?.isDirectory()) break
   }
   return path
 }
 
 /** Only propose known locations. No directory scan or file creation during form setup. */
-export function suggestedHomeParents(dataDir: string, current?: string) {
+export function suggestedHomeParents(dataDir: string) {
   const home = homedir()
   const candidates = [
-    current && dirname(current),
     join(home, 'Documents', '默认项目'),
     join(home, 'Projects'),
     join(home, 'Documents'),

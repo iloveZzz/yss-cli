@@ -36,7 +36,7 @@ const sizeClasses: Record<NonNullable<typeof props.size>, string> = {
   >
     <slot />
     <SelectIcon as-child>
-      <ChevronDown class="opacity-55 transition-transform duration-200 ease-out group-hover:opacity-80 group-data-[state=open]:rotate-180 group-data-[state=open]:opacity-90" />
+      <ChevronDown class="opacity-80 transition-transform duration-200 ease-out group-hover:opacity-100 group-data-[state=open]:rotate-180 group-data-[state=open]:opacity-100" />
     </SelectIcon>
   </SelectTrigger>
 </template>

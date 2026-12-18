@@ -347,9 +347,9 @@ export async function startRoundEditServer(input: {
       : (params.delegation?.holdsProjectWriteLock ?? null) },
   }
   const canDispatch = params.matterId ? adapter?.channelCollaboration?.delegate : !adapter?.ordinaryOnly
-  const base = canDispatch && delegation && !params.fromQueuedNote && !params.fromExternalRequest && !params.matterExpert
+  const base = !params.professional && canDispatch && delegation && !params.fromQueuedNote && !params.fromExternalRequest && !params.matterExpert
     ? delegation.createToolBridge(caller) : undefined
-  const delegationTools = params.matterId && !adapter?.channelCollaboration?.reportMatter
+  const delegationTools = params.professional || params.matterId && !adapter?.channelCollaboration?.reportMatter
     ? undefined : matterTools(ctx, params, base)
   const boundChoices = params.home?.maps.flatMap(map => map.members.flatMap(member =>
     member.choices.filter(c => c.projectId === projectId && c.root === params.checkoutRoot)
@@ -566,7 +566,7 @@ export async function startRoundEditServer(input: {
     ...(scopedReadOnlyTools && !params.automatedMatter
       ? {
           // An isolated member run is not a solo chat. Matter history is supplied through the scoped report tool.
-          onSearchMemoryAndHistory: params.matterId ? undefined : scopedReadOnlyTools.onSearchMemoryAndHistory,
+          onSearchMemoryAndHistory: params.matterId || params.professional ? undefined : scopedReadOnlyTools.onSearchMemoryAndHistory,
           onReadProjectWiki: scopedReadOnlyTools.onReadProjectWiki,
           onReadSkill: scopedReadOnlyTools.onReadSkill,
         }
@@ -743,7 +743,7 @@ export async function startRoundEditServer(input: {
           }
         }
       : undefined,
-    onInspectBotSetup: !params.channelMaterials && !adapter?.setupToolsGuideOnly && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
+    onInspectBotSetup: !params.professional && !params.channelMaterials && !adapter?.setupToolsGuideOnly && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
       ? async (setupInput) => {
           try {
             const res = await ctx.conversationalSetup!.inspectBotSetup(setupInput, {}, params.channelId ? { channelId: params.channelId, conversationId: params.convId } : undefined)
@@ -753,7 +753,7 @@ export async function startRoundEditServer(input: {
           }
         }
       : undefined,
-    onProposeBotSetup: !params.channelMaterials && !adapter?.setupToolsGuideOnly && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
+    onProposeBotSetup: !params.professional && !params.channelMaterials && !adapter?.setupToolsGuideOnly && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
       ? async (args) => {
           try {
             const proposal = await ctx.conversationalSetup!.createProposal({

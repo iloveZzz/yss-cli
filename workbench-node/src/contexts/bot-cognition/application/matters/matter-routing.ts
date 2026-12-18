@@ -1,3 +1,5 @@
+import { channelDestination, refersToMatter, replyTarget, type ProfessionalIntent } from '../../../../protocol/contracts/bot-professional-routing.js'
+import { verifySuggestion } from '../rounds/channel-selector.js'
 import type { z } from 'zod'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import { BOT_CHANNEL_MATTER_KIND, type ChannelMatter } from '../../../../protocol/contracts/bot-matter.js'
@@ -35,8 +37,8 @@ export function requiredRecipients(m: ChannelMatter, assistantId: string, explic
 }
 
 export function matterRequest(req: Request): string {
-  if (!req.audience && !req.matterId && !req.newMatter && !req.replyMatterId && !req.recipientIds?.length && !req.draftMatterId && !req.expectedHostId && !req.confirmedMatterVersion) return ''
-  return sha256(JSON.stringify([req.matterId, req.replyMatterId, req.newMatter === true, [...new Set(req.recipientIds)],
+  if (!req.approvedOpinions && !req.routeDecision && !req.deliveryTags && !req.audience && !req.matterId && !req.newMatter && !req.replyMatterId && !req.recipientIds?.length && !req.draftMatterId && !req.expectedHostId && !req.confirmedMatterVersion) return ''
+  return sha256(JSON.stringify([...(req.approvedOpinions ? [req.approvedOpinions] : []), ...(req.deliveryTags || req.routeDecision ? [req.routeDecision, req.deliveryTags] : []), req.matterId, req.replyMatterId, req.newMatter === true, [...new Set(req.recipientIds)],
     req.draftMatterId, ...(req.audience ? [req.audience] : []), ...(req.channelProject ? [req.channelProject] : []), req.expectedHostId, req.expectedDefaultId, req.draftVersion, ...(req.confirmedMatterVersion ? [req.confirmedMatterVersion] : [])]))
 }
 
@@ -80,14 +82,31 @@ export async function planMatter(
   const homes = home ? await runtime.homes(convId) : []
   let matter: ChannelMatter | null = null
   let selection: MatterSelection | undefined
+  let professional: ProfessionalIntent | undefined
   let assignedIds: string[] | undefined
   let expert = false
   let preflightIds: string[] = []
   const read = (records?: RecordWrite[]) => {
     if (!selection) return
     const context = runtime.context(convId)
+    if (context.routing?.enabled && !selection.matterId && !selection.newMatter && !selection.replyMatterId &&
+        !(refersToMatter(selection.prompt, true) && !selection.recipientIds?.length && runtime.service.hasOpen(convId))) {
+      selection.follow = replyTarget(rounds, conv.contextStart, asObject(draft.reference), context.capability)
+      selection.images = !!req.images?.length
+      professional = channelDestination(selection.prompt, selection.recipientIds ?? [], context.roles ?? {}, false, context.capability,
+        { routing: context.routing, defaultId: context.defaultAssistantId, follow: selection.follow, images: selection.images })
+      if (req.routeDecision) {
+        if (!professional.pending) conflict('分配条件已改变，请重新核对。')
+        verifySuggestion(ctx, convId, req.draftVersion, req.routeDecision, req.assistantId)
+        selection.advisedId = req.assistantId
+        professional = { mode: 'direct', id: req.assistantId, reason: '辅助判断', readOnly: true }
+      }
+    } else if (req.routeDecision) conflict('判断不适用于当前话题或事项。')
     const route = runtime.service.select(context, selection, !records, records)
     const host = route.matter?.hostId ?? context.hostId
+    if (req.approvedOpinions && (!internal?.manageAudience || !route.matter || host !== req.assistantId ||
+        req.expectedHostId !== host || req.recipientIds?.length || !context.routing?.enabled))
+      conflict('只有在核对主持和目标事项后才能分享独立意见。')
     if (req.assistantId !== route.assistantId || (req.expectedHostId && req.expectedHostId !== host)) {
       if (route.matter && !req.matterId && !req.replyMatterId && route.matter.sourceRequestId !== selection.requestId) {
         throw new WorkbenchError('MATTER_SELECTION_REQUIRED', '续办事项保留原主持，请先核对后发送。', 409, { candidateIds: route.matter.id })
@@ -161,7 +180,7 @@ export async function planMatter(
     }
     runtime.reconcile(convId)
     const defaultId = asObject(channel.settings).defaultAssistantId
-    const ids = req.recipientIds ?? (req.assistantId !== defaultId && !req.matterId ? [req.assistantId] : [])
+    const ids = req.recipientIds ?? (asObject(asObject(channel.settings).routing).enabled ? [] : req.assistantId !== defaultId && !req.matterId ? [req.assistantId] : [])
     if (Array.isArray(draft.recipientIds) && JSON.stringify([...new Set(ids)]) !== JSON.stringify(draft.recipientIds)) {
       conflict('草稿中的点名成员已变化，请核对全部收件人。')
     }
@@ -180,7 +199,7 @@ export async function planMatter(
   const id = matter?.id
   const signature = () => {
     const catalog = ctx.directoryRepo.find('botCatalog', 'main')
-    const selected = new Set([req.assistantId, ...(assignedIds ?? []), ...(matter ? [matter.hostId] : [])])
+    const selected = new Set([req.assistantId, ...(professional?.independent ?? []), ...(assignedIds ?? []), ...(matter ? [matter.hostId] : [])])
     const live = asArray(catalog?.channels).find(c => c.id === conv.ownerId)
     // A direct, ordinary answer does not depend on the default coordinator.
     const channelRevision = !matter && selection?.recipientIds?.length === 1
@@ -202,6 +221,7 @@ export async function planMatter(
     ? runtime.automation.resolve(matter, !!internal?.matterContinuation?.scheduled,
       internal?.delegation?.delegationId, internal?.delegationWakeup?.batchId) : undefined
   return {
+    professional: !id ? professional : undefined,
     id, intent, automation, expert, assignedIds, materialsOnly: !!internal?.delegationWakeup?.transfer || !!matter && !matter.projectId, readOnly: (!!automation && !internal?.delegation?.treeRoot) || intent === 'status' || intent === 'answer' || (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
       (matter?.objective === 'repair' && !matter.scopes.some(s => s.status === 'approved' && s.assistantId === req.assistantId)),
     preflight: matter && (preflightIds.length || matter.home) ? async () => {
@@ -223,7 +243,10 @@ export async function planMatter(
         if (!internal?.fromGuidance && JSON.stringify(draftFor(live, req.draftMatterId)) !== JSON.stringify(draft)) {
           conflict('草稿已更新，原内容未投递。')
         }
+        const originalRoster = professional?.independent
         if (read(records)?.id !== id) conflict('事项归属已变化，请核对后继续。')
+        if (JSON.stringify(originalRoster) !== JSON.stringify(professional?.independent))
+          conflict('分别答复的名单已变化，请重新核对。')
       }
       if (!id) return []
       if (!selection) {

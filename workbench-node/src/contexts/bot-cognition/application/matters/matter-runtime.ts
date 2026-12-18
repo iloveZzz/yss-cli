@@ -7,7 +7,7 @@ import { checkHome, chooseHome, eligibleHomes, verifyHome, type MatterHomePorts 
 import { MatterAudience, ReceiptScopeError } from './matter-audience.js'
 import { readyMembers, reassignRead, returnedWithoutChanges } from './matter-plan.js'
 import { locating, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
-import { channelRole } from '../../../../protocol/contracts/bot-channel-routing.js'
+import { memberRole } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { supportsCoordination } from '../channel-membership.js'
 import { held } from './matter-write-control.js'
 import { scopeCovers } from './matter-state.js'
@@ -251,10 +251,12 @@ export class ChannelMatterRuntime extends MatterAudience {
       roles: Object.fromEntries(asArray(catalog?.assistants).filter(a => memberIds.includes(String(a.id))).map(a => {
         const cfg = asObject(a.settings)
         const profile = String(cfg.profile ?? '')
-        const duty = [asObject(settings.memberDuties)[String(a.id)], cfg.name, cfg.title].join(' ')
-        return [String(a.id), coordinationOnlyIds.includes(String(a.id)) ? 'coordinator' : channelRole(profile, duty)]
+        const duty = String(asObject(settings.memberDuties)[String(a.id)] ?? '')
+        return [String(a.id), coordinationOnlyIds.includes(String(a.id)) ? 'coordinator'
+          : memberRole(!!asObject(settings.routing).enabled, profile, duty, String(cfg.name ?? ''), String(cfg.title ?? ''))]
       })),
       projectsByMember, coordinationOnlyIds, unassignedMemberIds, channelReadOnly,
+      routing: settings.routing as MatterContext['routing'],
       defaultAssistantId: String(settings.defaultAssistantId),
       projectIds, conversationId, channelId: String(channel.id), projectId, hostId: String(settings.coordinatorId ?? settings.defaultAssistantId), memberIds,
       canHost: id => active && !unassignedMemberIds.includes(id) && this.capable(id) && this.options(id).delegation.canDelegate,

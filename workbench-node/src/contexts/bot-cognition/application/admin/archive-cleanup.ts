@@ -81,6 +81,9 @@ export class ConversationDeletion {
         .map(note => ({ kind: BOT_QUEUED_NOTE_KIND, id: String(note.id), payload: null })),
       ...this.ctx.directoryRepo.list('botChannelMatter').filter(m => conversations.has(String(m.conversationId)))
         .map(m => ({ kind: 'botChannelMatter', id: String(m.id), payload: null })),
+      ...(['botChannelReceipt', 'botRoutingDecision'] as const).flatMap(kind => this.ctx.directoryRepo.list(kind)
+        .filter(row => conversations.has(String(row.conversationId)))
+        .map(row => ({ kind, id: String(row.id), payload: null }))),
       ...new BotCanvasSnapshotRepository(this.ctx.store).deletionRecordsForConversations(conversations),
     ]
   }

@@ -62,6 +62,9 @@ export function assembleTurnPromptAndSession(
     fromQueuedNote: boolean
     matterId?: string
     expert?: boolean
+    deliveryScope?: string
+    followRound?: string
+    independent?: boolean
     isDelegationRun: boolean
     receiptTransfer?: boolean
     isDelegationWakeup: boolean
@@ -97,7 +100,8 @@ export function assembleTurnPromptAndSession(
   }
   const registry = getDefaultAgentRuntimeRegistry()
   const restricted = registry.get(host)?.ordinaryOnly === true
-  const sessionRec = turnContext.priorSession
+  const isolated = input.expert || !!input.deliveryScope
+  const sessionRec = isolated ? null : turnContext.priorSession
   const dshSessionsDir = join(ctx.store.directory, 'bot-dsh-sessions', convId)
   const piSessionsDir = join(ctx.store.directory, 'bot-pi-sessions', convId)
   mkdirSync(dshSessionsDir, { recursive: true })
@@ -120,7 +124,7 @@ export function assembleTurnPromptAndSession(
   const previous = sessionRec?.contextUsage
   const sameScope = sessionRec && !sessionRec.invalidatedNeedsFresh && !ignoring && !scopeLost && !skillRevoked &&
     sessionRec.host === host && sessionRec.assistantId === assistantId &&
-    (sessionRec.matterId ?? null) === (input.matterId ?? null) && !isDelegationRun && !input.expert &&
+    (sessionRec.matterId ?? null) === (input.matterId ?? null) && !isDelegationRun && !isolated &&
     previous?.model?.provider === input.model?.provider && previous?.model?.id === input.model?.id
   const ratio = sameScope && previous?.size && previous.used != null ? previous.used / previous.size : null
   const high = ratio != null && ratio >= 0.8
@@ -136,7 +140,7 @@ export function assembleTurnPromptAndSession(
     && sessionRec.host === host
     && sessionRec.assistantId === assistantId
     && (sessionRec.matterId ?? null) === (input.matterId ?? null)
-    && !isDelegationRun && !input.expert
+    && !isDelegationRun && !isolated
     && sessionRec.contextUsage?.model?.id === input.model?.id
     && sessionRec.contextUsage?.model?.provider === input.model?.provider
     && Number(sessionRec.roundCount ?? -1) === roundsCount
@@ -203,7 +207,7 @@ export function assembleTurnPromptAndSession(
   const recentWorkEnabled = channel
     ? turnContext.channelSettings?.recentWorkEnabled !== false
     : options.recentWorkEnabled !== false
-  const recentWorkResult = !registry.get(host)?.conversationHistoryOnly && !reduced && !ignoring && !scopeLost && !skillRevoked && !input.matterId && !input.expert && !isDelegationRun && !sessionResumed && ctx.episodicLog
+  const recentWorkResult = !registry.get(host)?.conversationHistoryOnly && !reduced && !ignoring && !scopeLost && !skillRevoked && !input.matterId && !isolated && !isDelegationRun && !sessionResumed && ctx.episodicLog
     ? ctx.episodicLog.buildRecentWorkBrief({
         layer: channel ? 'channel' : 'solo',
         assistantId,
@@ -219,7 +223,7 @@ export function assembleTurnPromptAndSession(
   let handoffSummaryBlock: string | null = null
   let cutoff = 0
   let inherited = false
-  if (!ignoring && !scopeLost && !isDelegationRun && !sessionResumed && !input.matterId && !input.expert) {
+  if (!ignoring && !scopeLost && !isDelegationRun && !sessionResumed && !input.matterId && !isolated) {
     const own = ctx.handoff?.getLatestConfirmedForConversation(convId)
     if (own?.renderedMarkdown && !own.coverage?.matterId && own.sourceDigest) {
       cutoff = own.sourceRoundCount
@@ -269,7 +273,7 @@ export function assembleTurnPromptAndSession(
       }
     }
   }
-  const history = ignoring || scopeLost || sessionResumed || input.expert || isDelegationRun ? null :
+  const history = ignoring || scopeLost || sessionResumed || isolated || isDelegationRun ? null :
     recoverHistory(ctx, convId, jobId, input.matterId, cutoff, !!handoffSummaryBlock, reduced)
   const unknownReceipt = !!(input.priorWrites?.unknown || history?.unknownReceipt)
   const historyGap = !!(history?.partial || unknownReceipt)
@@ -378,7 +382,10 @@ export function assembleTurnPromptAndSession(
     homeWorkspace: useHome,
     accessMode,
     folderScope,
-    referenceText: fromQueuedNote || ignoring || scopeLost ? null : resolveReferenceExcerpt(ctx, convId, rawDraft),
+    referenceText: fromQueuedNote || ignoring || scopeLost || input.independent ? null :
+      resolveReferenceExcerpt(ctx, convId, input.followRound && !rawDraft.reference
+        ? { reference: { roundId: input.followRound, kind: 'conclusion' } } : rawDraft,
+      input.deliveryScope ? { assistantId: input.assistantId, scope: input.deliveryScope, projectId: String(checkoutSnapshot?.projectId ?? '') } : undefined),
     expectedDelivery,
     priorTurns,
     guiGuidance: turnContext.builtinGuiGuidance || null,
@@ -422,7 +429,7 @@ export function assembleTurnPromptAndSession(
         ...homeMaps.map(map => map.name + ' · ' + map.members.map(member => member.key + '（' + member.description + '）').join('、')),
       ].join('\n')
     : ''
-  const delegationSummarySection = !isDelegationRun
+  const delegationSummarySection = !isDelegationRun && !isolated
     ? (ctx.getDelegation()?.getActiveSummaryForPrompt(convId, input.matterId) ?? '')
     : ''
   const directWrite = host === 'opencode' && accessMode === 'fullAccess' && checkoutSnapshot
@@ -434,7 +441,7 @@ export function assembleTurnPromptAndSession(
   // Skill decisions are scoped to this exact topic/matter, including resumed hosts.
   // Never import the branch's submit rights, assistant recommendations or prototype inputs.
   const canInteract = !!ctx.structuredInputs && !isDelegationRun && !input.expert
-  const decisions = canInteract ? ctx.structuredInputs!.listForConversation(convId)
+  const decisions = canInteract && !isolated ? ctx.structuredInputs!.listForConversation(convId)
     .filter(c => (!contextStart || c.createdAt >= contextStart) && c.interaction && c.status === 'answered' && c.matterId === input.matterId) : []
   const replaced = new Set(decisions.map(c => c.revises).filter(Boolean))
   const recent: string[] = []

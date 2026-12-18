@@ -1,4 +1,4 @@
-import { basename, dirname } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { z } from 'zod'
 import { inside } from '../../../../kernel/paths.js'
@@ -12,6 +12,7 @@ import type {
 import {
   commitGeneratedFiles,
   initializeGeneratedGit,
+  inspectChannelParent,
   inspectEmptyBaseline,
   inspectProjectGit,
 } from '../../../execution-sandbox/index.js'
@@ -42,6 +43,7 @@ export type ProjectEntry = PreparationEntry &
   GeneratedSnapshot & {
     mode: PreparationTarget['kind']
     parent: string
+    channelParent?: { projectId: string; gitRoot: string; digest: string }
     initialState?: string
     initialGit?: string
     previewId?: string
@@ -61,7 +63,14 @@ export type ProjectEntry = PreparationEntry &
     skillFiles?: Record<string, string>
     retry?: number
   }
-interface HomeProgress {
+
+export function projectStage(row: ProjectEntry): NonNullable<PreparationEntry['stage']> {
+  if (row.done) return 'ready'
+  if (row.previewId && !row.jobCompleted) return row.operation.startsWith('scaffold') ? 'scaffold' : 'resources'
+  return row.installSkills && !row.skillsDone ? 'skills' : 'git'
+}
+
+export type HomeProgress = {
   entries: ProjectEntry[]
   mapDigest: string
   directories: string[]
@@ -175,12 +184,30 @@ export class ProjectOperations {
     return id
   }
 
-  async plan(input: PreparationInput, services: Services, access: Access, signal: AbortSignal) {
+  async verifyChannelParent(row: ProjectEntry, access: Access) {
+    const parent = row.channelParent
+    if (!parent) return
+    const path = dirname(row.rootPath)
+    await this.authorize(path, access, parent.projectId)
+    safeProjectPath(row.rootPath, this.ctx.store.directory, parent.gitRoot)
+    if (directoryPin(path) !== row.parent || (await inspectChannelParent(row.rootPath)).digest !== parent.digest)
+      rejectHome('频道登记工程或 Git 状态已变化，请重新预览。')
+  }
+
+  async plan(input: PreparationInput, services: Services, access: Access, signal: AbortSignal,
+    channelProject?: { projectId: string; rootPath: string }) {
     const entries: ProjectEntry[] = []
     const engine = services.engineering
     for (const target of input.targets) {
       const { role, entryId, kind: mode } = target
-      const root = safeProjectPath(target.root, this.ctx.store.directory)
+      // Only the server-resolved channel project can host direct child checkouts.
+      let channelParent: ProjectEntry['channelParent']
+      if (channelProject && dirname(resolve(target.root)) === channelProject.rootPath) {
+        const { projectId, rootPath } = channelProject
+        await this.authorize(rootPath, access, projectId)
+        channelParent = { projectId, ...await inspectChannelParent(resolve(target.root)) }
+      }
+      const root = safeProjectPath(target.root, this.ctx.store.directory, channelParent?.gitRoot)
       target.root = root
       const pin = directoryPin(root)
       if (
@@ -195,8 +222,9 @@ export class ProjectOperations {
       const state = directoryState(root)
       const rolledBack =
         mode === 'new' && state.directory === 'populated' && (await cleanRollback(root, engine, signal))
-      const probe = pin ? await inspectProjectGit(root, true, rolledBack ? () => true : undefined) : undefined
-      if (probe?.parentRoot) rejectHome('请选择独立 Git 工程，不在父仓库内创建。')
+      const probe = pin ? await inspectProjectGit(root, true, rolledBack ? () => true : undefined, channelParent?.gitRoot) : undefined
+      if (probe?.parentRoot && (mode !== 'new' || probe.parentRoot !== channelParent?.gitRoot))
+        rejectHome('请选择独立 Git 工程，复用目录需要自己的 Git 仓库。')
       if (probe?.repositoryKey && entries.some((e) => e.repositoryKey === probe.repositoryKey))
         rejectHome('请选择不同仓库的独立检出。')
       if (target.commit && mode !== 'new') rejectHome('仅可提交本次新建工程的生成文件。')
@@ -207,6 +235,7 @@ export class ProjectOperations {
         rootPath: root,
         pin,
         parent: directoryPin(dirname(root)),
+        channelParent,
         projectId,
         count: 0,
         bundleDigest: '',
@@ -277,7 +306,7 @@ export class ProjectOperations {
       directoryPin(dirname(root)) !== row.parent ||
       (row.initialState !== undefined && directoryState(root).digest !== row.initialState) ||
       (row.initialGit &&
-        (await inspectProjectGit(root, true, row.rolledBack ? () => true : undefined)).digest !== row.initialGit)
+        (await inspectProjectGit(root, true, row.rolledBack ? () => true : undefined, row.channelParent?.gitRoot)).digest !== row.initialGit)
     )
       rejectHome('预览后目录内容或 Git 身份发生变化，请重新检查。')
   }
@@ -381,7 +410,8 @@ export class ProjectOperations {
       const id = await this.authorize(root, access, row.projectId)
       if (id !== row.projectId) rejectHome('工程登记已变化，请重新核对。')
       services.governance.assertProjectPreparation(root)
-      safeProjectPath(root, this.ctx.store.directory)
+      if (row.channelParent) await this.verifyChannelParent(row, access)
+      else safeProjectPath(root, this.ctx.store.directory)
     }
     const guard = () => {
       services.active()
@@ -416,9 +446,9 @@ export class ProjectOperations {
       return
     }
     if (row.mode === 'new' && row.jobCompleted && (!row.skillJobId || row.skillsDone)) {
-      const current = await inspectProjectGit(root, true, () => true)
+      const current = await inspectProjectGit(root, true, () => true, row.channelParent?.gitRoot)
       if (
-        current.parentRoot ||
+        (current.parentRoot && current.parentRoot !== row.channelParent?.gitRoot) ||
         current.repositoryKey !== row.repositoryKey ||
         (row.initialGit && row.initialGit !== current.digest && !row.claimed)
       )
@@ -472,7 +502,7 @@ export class ProjectOperations {
         save()
       }
       if (row.receipt !== undefined && row.receipt !== installedProfile(root, row.role)) rejectHome('工程收据已变化。')
-      let observed = await inspectProjectGit(root, true)
+      let observed = await inspectProjectGit(root, true, undefined, row.channelParent?.gitRoot)
       const generated = row.mode === 'new' ? generatedSnapshot(row) : undefined
       if (row.mode !== 'reuse' && observed.status !== 'ready') {
         await initializeGeneratedGit(
@@ -489,6 +519,7 @@ export class ProjectOperations {
           },
           generated?.valid ?? (() => directoryState(root).directory !== 'populated'),
           row.repositoryKey,
+          row.channelParent?.gitRoot,
         )
         observed = await inspectProjectGit(root, true)
       }

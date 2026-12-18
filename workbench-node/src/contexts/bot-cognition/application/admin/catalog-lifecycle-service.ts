@@ -1,7 +1,7 @@
 import { assertAssignedCoordinator, memberUnassigned, retainedMemberSettings } from '../../domain/channel-member-skills.js'
 import { compositionFor, initializeProfile } from './skill-discovery-service.js'
 import { emptyComposition } from '../../domain/skill-composition.js'
-import { checkCoordinator } from '../channel-membership.js'
+import { checkConsultationRemoval, checkCoordinator, pendingConsultations, routingForMembers } from '../channel-membership.js'
 import { coordinationDuty, coordinatorScenarioId } from '../../../../protocol/contracts/bot-setup-scenarios.js'
 import { z } from 'zod'
 import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
@@ -282,6 +282,8 @@ export class CatalogLifecycleService {
           throw new WorkbenchError('INVALID_INPUT', '请选择一位在用成员作为默认接手助手。')
         }
         const prior = (channel?.settings ?? {}) as ModelRow
+        // A legacy client editing the channel must not silently disable professional routing.
+        settings.routing = routingForMembers(settings.routing ?? prior.routing as typeof settings.routing, settings.memberIds)
         const previousHost = String(prior.coordinatorId ?? prior.defaultAssistantId ?? settings.defaultAssistantId)
         settings.coordinatorId ??= previousHost
         if (settings.addCoordinator) {
@@ -330,7 +332,9 @@ export class CatalogLifecycleService {
               if (this.ctx.busyConversations.has(conversationId)) {
                 throw new WorkbenchError('CONFLICT', '频道仍在核对任务受理结果，请稍后再移除成员。', 409)
               }
-              const running = this.ctx.bots.conversation(conversationId).rounds.find(round =>
+              const history = this.ctx.bots.conversation(conversationId).rounds
+              checkConsultationRemoval(history, removed)
+              const running = history.find(round =>
                 removed.has(String((round.bot as ModelRow | undefined)?.assistantId)) && !terminalJobStatus(String(round.status ?? '')))
               if ([...removed].some(id => this.ctx.delegationGuard?.isWorkingOnMatter?.(conversationId, id))) {
                 throw new WorkbenchError('CONFLICT', '待移出的成员仍在处理频道事项，请先等待结果或停止该项分工。', 409)
@@ -640,8 +644,11 @@ export class CatalogLifecycleService {
     for (const [id, assistantId] of this.ctx.busyConversations) {
       if (owned.has(id) || (isAssistant && assistantId === targetId)) blocked.add(id)
     }
-    for (const row of this.ctx.jobLedger.listJobs()) {
-      const job = recordedJob(row)
+    const jobs = this.ctx.jobLedger.listJobs().map(row => recordedJob(row))
+    for (const [conversation, members] of pendingConsultations(jobs)) {
+      if (owned.has(conversation) || (isAssistant && members.has(targetId))) blocked.add(conversation)
+    }
+    for (const job of jobs) {
       if (terminalJobStatus(String(job.status ?? ''))) continue
       const bot = job.bot as ModelRow | undefined
       const conversationId = bot?.conversationId

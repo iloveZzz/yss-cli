@@ -3,7 +3,7 @@ import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js
 import { conversationGuiControlConfigSchema } from '../../../../protocol/contracts/gui-control.js'
 import { capabilityIssue, channelWork, requiresBrowser, type ChannelCapability } from '../../../../protocol/contracts/bot-channel-capabilities.js'
 import type { ChannelMatter, MatterHome } from '../../../../protocol/contracts/bot-matter.js'
-import { WorkbenchError } from '../../../../protocol.js'
+import { sha256, WorkbenchError } from '../../../../protocol.js'
 import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost, type AgentProbeResult } from '../../../agent-runtime/index.js'
 import { resolveEffectiveGuiControlPolicy } from '../../../execution-sandbox/index.js'
 import { memberUnassigned, withMemberPreview } from '../../domain/channel-member-skills.js'
@@ -205,6 +205,15 @@ export class MemberCapabilities {
       result.tools.preview = result.tools.browser && resolved.policy.allowProjectPrototypePreview
     }
     if (blocked) result.blocked = blocked
+    const endpoint = port?.channelServiceTag?.(this.ports.dataDir)
+    const identity = [ctx.channelId, id, host, target.selectedModel, endpoint]
+    result.service = [port?.displayName, target.selectedModel?.provider, result.model].filter(Boolean).join(' / ')
+    result.deliveryTag = sha256(JSON.stringify(['channel-delivery', identity, cfg.profile, opts.permission,
+      opts.defaultSandbox, projectId && opts.folders[projectId], ctx.projectId, projectId, result.folderScope,
+      result.permission, result.projectSource, conv.permission, conv.checkout, conv.contextStart]))
+    if (port?.supportsIsolatedChannelSelection && target.selectedModel && endpoint && !blocked)
+      result.selectorTag = sha256(JSON.stringify(['channel-selector-text', identity]))
+
     return result
   }
 

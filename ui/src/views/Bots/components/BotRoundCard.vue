@@ -815,7 +815,7 @@ const wakeupPromptOpen = shallowRef(false)
         class="mt-2 max-h-56 overflow-auto rounded-md border border-border/70 bg-background/80 p-2.5 text-[11.5px] leading-relaxed text-muted-foreground whitespace-pre-wrap break-words font-sans"
       >{{ job.bot.prompt }}</pre>
     </div>
-    <div v-else class="bot-user">
+    <div v-else-if="!job.bot.consultation || job.bot.consultation.root === job.id" class="bot-user">
       <div class="min-w-0">
         <div
           v-if="userImages.length"
@@ -870,7 +870,9 @@ const wakeupPromptOpen = shallowRef(false)
           >
             {{ current.bot.delegationWakeup.summaryLabel || '委派结果自动汇总' }}
           </span>
-          <span class="muted">{{ hostLabel }}<template v-if="current.bot.accessMode"> · {{ botPermissionLabels[current.bot.accessMode] }}</template></span>
+          <span v-if="job.bot.routeReason" class="muted text-xs">{{ job.bot.routeReason }} · {{ job.bot.checkout?.name || '仅材料' }}</span>
+          <span v-if="job.bot.approvedOpinions" class="muted text-xs">已分享 {{ job.bot.approvedOpinions.roundIds.length }} 份意见</span>
+          <span class="muted">{{ hostLabel }}<template v-if="current.bot.accessMode"> · {{ job.bot.routeReason && current.bot.accessMode === 'readOnly' ? '只读' : botPermissionLabels[current.bot.accessMode] }}</template></span>
           <span v-if="current.bot.accessReason" class="muted text-xs">{{ current.bot.accessReason }}</span>
           <span ref="round-status" class="muted" role="status" tabindex="-1" data-bot-round-result>
             <template v-if="checkingResult && !terminal">本轮已结束，正在核对结果</template>
@@ -1158,10 +1160,10 @@ const wakeupPromptOpen = shallowRef(false)
               :disabled="branchBusy" title="复制截至本轮的上下文并分支到独立新话题" @click="emit('branch', job.id)">
               <GitBranchPlus :size="13" aria-hidden="true" /><span>{{ branchBusy ? '分支中…' : '分支到新话题' }}</span>
             </Button>
-            <Button v-if="!current.bot.verificationSource" type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary" @click="emit('continue', job, remaining, false)">
+            <Button v-if="!current.bot.verificationSource && !job.bot.consultation" type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary" @click="emit('continue', job, remaining, false)">
               <CornerDownRight :size="13" aria-hidden="true" /><span>继续处理</span>
             </Button>
-            <Button v-if="current.status !== 'completed' && !current.bot.verificationSource" type="button" size="sm" variant="ghost" class="bot-round-action-btn"
+            <Button v-if="current.status !== 'completed' && !current.bot.verificationSource && !job.bot.consultation" type="button" size="sm" variant="ghost" class="bot-round-action-btn"
               @click="emit('continue', job, job.bot.expectedDelivery ?? [], true)">
               <RotateCcw :size="13" aria-hidden="true" /><span>再次尝试</span>
             </Button>

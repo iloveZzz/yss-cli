@@ -86,6 +86,7 @@ export function resolveReferenceExcerpt(
   ctx: RoundRuntimeContext,
   conversationId: string,
   draft: ModelRow,
+  delivery?: { assistantId: string; scope: string; projectId?: string },
 ): string | null {
   const ref = draft.reference && typeof draft.reference === 'object' && !Array.isArray(draft.reference)
     ? (draft.reference as ModelRow)
@@ -93,10 +94,23 @@ export function resolveReferenceExcerpt(
   if (!ref || typeof ref.roundId !== 'string') return null
   const { rounds, conversation } = ctx.bots.conversation(conversationId)
   const solo = isSoloHistory(ctx, conversation)
-  const targetRound = rounds.find(r => r.id === ref.roundId && withinConversationScope(conversation, r, solo))
+  const targetRound = rounds.find(r => {
+    if (r.id !== ref.roundId) return false
+    if (!delivery) return withinConversationScope(conversation, r, solo)
+    const bot = asObject(r.bot)
+    return bot.assistantId === delivery.assistantId && bot.contextStart === conversation.contextStart &&
+      !bot.matterId && !bot.delegation && ['succeeded', 'completed'].includes(String(r.status)) &&
+      (asObject(bot.checkout).projectId ?? '') === (delivery.projectId ?? '') &&
+      (bot.routingScope ? bot.routingScope === delivery.scope : withinConversationScope(conversation, r, solo))
+  })
   if (!targetRound) return null
+  if (delivery && ref.kind === 'user') {
+    const source = asObject(targetRound.bot)
+    const count = asArray(source.images).length
+    return safeHistoryText(String(source.prompt ?? '')).slice(0, 1800) + (count ? '（原消息另有 ' + count + ' 张图片，未转交）' : '')
+  }
   const lastAgentText = safeHistoryText(readLatestAgentText(ctx.store, String(targetRound.id)))
-  if (ref.kind !== 'conclusion') return lastAgentText || null
+  if (!delivery && ref.kind !== 'conclusion') return lastAgentText || null
 
   const bot = asObject(targetRound.bot)
   const evidence = ctx.directoryRepo.find(BOT_EVIDENCE_KIND, String(targetRound.id))

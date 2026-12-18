@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, shallowRef, toRef, watch } from 'vue'
-import { Bot, ChevronDown, Folder, FolderOpen, FolderPlus, Hash, List, Rows2, Users, RotateCcw, Trash2, CircleAlert, Plus, Search, Sparkles } from '@lucide/vue'
+import { Bot, ChevronDown, Folder, FolderOpen, FolderPlus, Hash, List, Rows2, Users, RotateCcw, Trash2, CircleAlert, Plus, Search, Layers } from '@lucide/vue'
 import { useMediaQuery, useStorage } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -242,7 +242,7 @@ function entryCaption(entry: Entry) {
       <DropdownMenu v-if="!readOnly">
         <DropdownMenuTrigger as-child><Button size="icon" aria-label="新建"><Plus :size="16" /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem @select="emit('openSetupGuide')"><Sparkles />用对话搭建</DropdownMenuItem>
+          <DropdownMenuItem @select="emit('openSetupGuide')"><Layers />从模板创建</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'assistant')"><Bot />新建助手</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'channel')"><Hash />新建频道</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'folder')"><FolderPlus />新建文件夹</DropdownMenuItem>

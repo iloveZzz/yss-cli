@@ -43,7 +43,8 @@ function row(value: unknown): ModelRow {
 export function withinConversationScope(conversation: ModelRow, round: ModelRow, solo = false) {
   const project = row(conversation.checkout).projectId ?? null
   const bot = row(round.bot)
-  if (conversation.contextStart !== bot.contextStart) return false
+  // A routed reply is only available through an explicit, recipient-scoped reference.
+  if (bot.consultation || bot.routingScope || conversation.contextStart !== bot.contextStart) return false
   const checkout = row(bot.checkout).projectId
   return (!solo || bot.assistantId == null || bot.assistantId === conversation.ownerId) &&
     sameProject(project, checkout ?? round.projectId) && (round.projectId == null || sameProject(round.projectId, project))

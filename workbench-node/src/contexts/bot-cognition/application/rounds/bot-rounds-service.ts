@@ -1,3 +1,5 @@
+import { selectChannelMember } from './channel-selector.js'
+import { resumeWaitingConsultation, retryConsultation } from './channel-consultations.js'
 import type { Workbench } from '../../../spec-governance/index.js'
 import { JobLedgerRepository } from '../../../../kernel/storage/job-ledger-repository.js'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
@@ -96,6 +98,18 @@ export class BotRoundsService {
       },
       startRound: (conversationId, body, internal) => this.start(conversationId, body, internal),
     }
+  }
+
+  selectMember(id: string, version: number, service: string, signal?: AbortSignal) {
+    return selectChannelMember(this.ctx, id, version, service, signal)
+  }
+
+  resumeWaitingMember(id: string, root: string, member: string) {
+    return resumeWaitingConsultation(this.ctx, id, root, member)
+  }
+
+  retryMember(id: string, root: string, member: string, previous: string, images: string[]) {
+    return retryConsultation(this.ctx, id, root, member, previous, images)
   }
 
   private readonly verifying = new Map<string, Promise<ModelRow>>()

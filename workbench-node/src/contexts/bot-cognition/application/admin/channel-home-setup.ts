@@ -1,14 +1,15 @@
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
-import { ProjectOperations, homeTargets, type Access, type ProjectEntry, type Services } from './project-operations.js'
+import { ProjectOperations, homeTargets, projectStage, type Access, type HomeProgress, type Services } from './project-operations.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import { opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
-import { inspectProjectGit } from '../../../execution-sandbox/index.js'
-import { BOT_CATALOG_KIND, BOT_CONVERSATION_KIND, freshConversation, loadBotCatalog,
+import { inspectChannelProject, inspectProjectGit } from '../../../execution-sandbox/index.js'
+import { BOT_SETUP_PROPOSAL_KIND } from '../../domain/setup-schema.js'
+import { asArray, BOT_CATALOG_KIND, BOT_CONVERSATION_KIND, freshConversation, loadBotCatalog,
   type LocalBotsAdminContext } from './admin-types-and-options.js'
 import type { AssistantConfigService } from './assistant-config-service.js'
 import type { ConversationMutationService } from './conversation-mutation-service.js'
-import { directoryPin, suggestedHomeParents, installedProfile, rejectHome, specDirectories } from './channel-home-files.js'
+import { directoryPin, safeProjectPath, suggestedHomeParents, installedProfile, rejectHome, specDirectories } from './channel-home-files.js'
 
 const roles = ['spec','backend','frontend'] as const
 type Role = typeof roles[number]
@@ -38,24 +39,27 @@ const commandInput = z.discriminatedUnion('action',[
   z.strictObject({ action:z.literal('advance'), id:opaqueId, revision:z.int().nonnegative(), confirm:z.literal(true) }),
 ])
 const recordKind = 'botHomeSetup'
-type Entry = ProjectEntry
-type Setup = {
-  id:string; input:Request; revision:number; channelDigest:string; entries:Entry[]
-  createdAt:string; mapDigest:string; mapFile:string; createMap:boolean; mapRows:string[]; directories:string[]
+type Setup = HomeProgress & {
+  id:string; input:Request; revision:number; channelDigest:string
+  createdAt:string; mapFile:string; createMap:boolean; mapRows:string[]
   members:{name:string;role:Role;id:string}[]; newTopic:boolean; readOnly:boolean
   transferDigest?:string; hasMatters:boolean
   recovery?:{role:Role; previewId?:string; transactionId?:string; operations?:number; jobId?:string}
-  homeId?:string; resultConversationId?:string; error?:string; status:string
+  resultConversationId?:string; error?:string; status:string
 }
 function response(task: Setup) {
   return {
     id:task.id,revision:task.revision,status:task.status,createdAt:task.createdAt,
+    inChannelProject:task.entries.some(e=>e.channelParent && e.mode==='new'),
     input:task.input, newTopic:task.newTopic, readOnly:task.readOnly,
     transfersMatter:!!task.transferDigest,hasMatters:task.hasMatters,
     recovery:task.recovery,
     members:task.members.map(({name,role})=>({name,role})),
-    entries:task.entries.map(({rootPath,role,operation,count,skillCount,jobId,projectId,done,originalHead,originalCount})=>
-      ({rootPath,role,operation,count,skillCount,jobId,projectId,done,originalHead,originalCount})),
+    entries:task.entries.map(row=>({
+      stage:projectStage(row),rootPath:row.rootPath,role:row.role,operation:row.operation,count:row.count,
+      skillCount:row.skillCount,jobId:row.jobId,projectId:row.projectId,done:row.done,
+      originalHead:row.originalHead,originalCount:row.originalCount,
+    })),
     mapFile:task.mapFile,createMap:task.createMap,mapRows:task.mapRows,directories:task.directories,homeId:task.homeId,
     resultConversationId:task.resultConversationId,error:task.error,
   }
@@ -96,13 +100,46 @@ export class ChannelHomeSetup {
     return {channel,settings,catalog,conv,members,digest,project}
   }
 
+  // A Home handoff changes the topic checkout to the Spec repository. Keep the
+  // original channel selection, including channels created before we retained its ID.
+  private creationProject(channel: ModelRow) {
+    if (typeof channel.creationProjectId === 'string') return channel.creationProjectId
+    for (const proposal of this.ctx.directoryRepo.list(BOT_SETUP_PROPOSAL_KIND)) {
+      if (proposal.status !== 'applied') continue
+      const entity = asArray(proposal.appliedEntities).find(e =>
+        e.kind === 'channel' && e.action === 'created' && e.id === channel.id)
+      if (!entity || typeof entity.opIndex !== 'number') continue
+      const op = asArray(proposal.operations)[entity.opIndex]
+      if (op?.kind === 'create_channel' && typeof op.mainProjectId === 'string') return op.mainProjectId
+    }
+  }
+
+  private async registeredProject(channel: ModelRow, current: string | undefined, access: Access) {
+    const projectId = this.creationProject(channel) ?? current
+    if (!projectId) return
+    await access(projectId, 'read')
+    const project = this.ctx.workbench.catalog().projects.find(p => p.id === projectId)
+    if (project?.active !== true || (project.disposition ?? 'registered') !== 'registered') return
+    return { projectId, rootPath: String(project.rootPath) }
+  }
+
   async locations(body: unknown, access: Access) {
     const input = z.strictObject({channelId:opaqueId,conversationId:opaqueId}).parse(body)
-    const {project} = this.channel(input,false)
-    if (project) await access(project,'read')
-    const current = project && this.ctx.workbench.project(project)
-    const path = current && current.active ? String(current.rootPath) : undefined
-    return { parents: suggestedHomeParents(this.ctx.store.directory,path) }
+    const {channel,project} = this.channel(input,false)
+    const registered = await this.registeredProject(channel,project,access)
+    const parents = suggestedHomeParents(this.ctx.store.directory)
+    if (!registered) return { parents }
+    // Check the location without creating anything. Preview still validates each actual name.
+    const projectRoot = registered.rootPath
+    try {
+      if (!directoryPin(projectRoot)) rejectHome('频道登记工程目录不存在，请更改存放位置。')
+      const { gitRoot } = await inspectChannelProject(projectRoot)
+      safeProjectPath(join(projectRoot, 'product-spec'), this.ctx.store.directory, gitRoot)
+      return { projectRoot, parents: [projectRoot, ...parents] }
+    } catch (cause) {
+      if (!(cause instanceof WorkbenchError)) throw cause
+      return { parents, projectIssue: cause.message }
+    }
   }
 
   private transfer(source:string, target?:string, project?:string) {
@@ -113,9 +150,10 @@ export class ChannelHomeSetup {
   }
 
   private async preview(input:Request, services:Services, access:Access, signal:AbortSignal) {
-    const {members,digest,project,settings} = this.channel(input,true)
+    const {channel,members,digest,project,settings} = this.channel(input,true)
+    const registered = await this.registeredProject(channel,project,access)
     const entries=await this.projects.plan({...input,setupSessionId:input.conversationId,scenarioId:'channel-rnd-delivery',
-      targets:roles.map(role=>({...input.targets[role],role,installSkills:input.targets[role].kind==='new' ? input.targets[role].installSkills??false : input.targets[role].installOnReuse}))},services,access,signal)
+      targets:roles.map(role=>({...input.targets[role],role,installSkills:input.targets[role].kind==='new' ? input.targets[role].installSkills??false : input.targets[role].installOnReuse}))},services,access,signal,registered)
     const spec = entries[0]!
     const newTopic = Boolean(project && project !== spec.projectId)
     const hasMatters=!!this.ctx.delegationGuard?.hasOpenMatters?.(input.conversationId)
@@ -147,6 +185,7 @@ export class ChannelHomeSetup {
     }
     for(const row of entries) {
       await this.projects.authorize(row.rootPath,access,row.projectId)
+      await this.projects.verifyChannelParent(row,access)
       if ((await inspectProjectGit(row.rootPath,true)).digest!==row.git) rejectHome('工程的 Git 状态已变化。')
     }
     assertCurrent()
@@ -227,6 +266,8 @@ export class ChannelHomeSetup {
       if(task.revision!==command.revision || task.status==='completed') return response(task)
       if(command.action==='previewRecovery' || ['recoveryPreview','recovering'].includes(task.status))
         {
+          const target=task.entries.find(row=>row.role===task.recovery?.role)
+          if (target) await this.projects.verifyChannelParent(target,access)
           await this.projects.recover(task,command.action==='previewRecovery',services,signal)
           this.ctx.directoryRepo.save(recordKind,task.id,task)
           return response(task)
@@ -237,6 +278,7 @@ export class ChannelHomeSetup {
         rejectHome('原事项已变化，请重新预览。')
       if (task.status==='preview') {
         for (const row of task.entries) {
+          await this.projects.verifyChannelParent(row,access)
           if (directoryPin(row.rootPath)!==row.pin || directoryPin(dirname(row.rootPath))!==row.parent ||
               (row.git && (await inspectProjectGit(row.rootPath,true)).digest!==row.git))
             rejectHome('预览后工程目录或 Git 身份有变化。')
@@ -254,6 +296,14 @@ export class ChannelHomeSetup {
       else await this.finish(task,services,access)
       if(!task.resultConversationId) this.ctx.directoryRepo.save(recordKind,task.id,task)
       return response(task)
+    } catch (cause) {
+      // A rejected step must not strand a running plan. Keep the saved snapshot
+      // retryable and only offer a new preview outside jobs and Home transactions.
+      if (cause instanceof WorkbenchError && ['CONFLICT', 'PROJECT_CHANGED', 'PROJECT_GIT'].includes(cause.code) &&
+          task.status === 'running' && !task.recovery && !task.homeId && !task.bindingIntent &&
+          !task.entries.some(e=>this.projects.inProgress(e)))
+        throw new WorkbenchError(cause.code, cause.message, cause.status, { ...cause.context, recovery:'repreview' })
+      throw cause
     } finally {
       this.running.delete(task.input.channelId)
     }

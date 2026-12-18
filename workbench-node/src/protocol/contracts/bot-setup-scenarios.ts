@@ -414,7 +414,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     folderName: '研发协作频道',
     description: '组合 Spec 规划、前端开发、Java 后端与测试验收 4 类核心角色，形成从规则到验收的闭环协作。',
     instruction:
-      '频道内所有成员只承接输入区明确指定的工作或事项主持分发的分段任务：Spec 负责规则与验收边界定稿，Backend/Frontend 各自按真实工程实现与单仓自验，Test 负责跨仓终态验收与缺陷回流；各成员交接必须附版本、已验证项与未决项。',
+      '按频道分配方式接手本专业问题、用户点名或主持分发的任务。Spec 负责规则与验收边界定稿，Backend/Frontend 各自按真实工程实现与单仓自验，Test 负责跨仓终态验收与缺陷回流；各成员交接必须附版本、已验证项与未决项。',
     purpose: '承接完整特性或需求从业务规格澄清、前后端开发联调到跨仓验收的全流程协作。',
     expectedDelivery: '经确认的 Spec 与原型、前后端可验证实现、跨仓验收结果及明确的剩余待办。',
     recommendedSkills: [],

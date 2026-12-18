@@ -149,7 +149,20 @@ export const assistantSettingsSchema = z.object({
   runtime: botRuntimeSchema,
 })
 
+const routeExamples = z.object({
+  include: z.array(z.string().trim().min(1).max(120)).max(24),
+  exclude: z.array(z.string().trim().min(1).max(120)).max(24),
+}).strict()
 export const channelSettingsSchema = z.object({
+  routing: z.object({
+    enabled: z.boolean(),
+    selectorGrant: z.string().length(64).optional(),
+    textGrants: z.record(identifier, z.string().length(64)).optional(),
+    template: z.enum(['channel-rnd-delivery','channel-release-ops','channel-review-qa']).optional(),
+    revision: z.int().nonnegative().optional(),
+    examples: z.record(identifier, routeExamples),
+    baseline: z.record(identifier, routeExamples.extend({ duty: z.string().max(2048) })).optional(),
+  }).strict().optional(),
   name: z.string().trim().min(1).max(128),
   title: z.string().max(256).default(''),
   instruction: z.string().max(32 * 1024).default(''),

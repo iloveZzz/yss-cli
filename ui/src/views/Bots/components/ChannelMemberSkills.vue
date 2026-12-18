@@ -173,7 +173,12 @@ watch([opened, () => props.conversationId], ([isOpen]) => {
 </template>
 
 <style scoped>
-.member-skill-dialog { display:flex; flex-direction:column; max-height:88dvh; gap:14px; }
+:global(.member-skill-dialog[data-slot='dialog-content']) {
+  display:flex;
+  flex-direction:column;
+  max-height:88dvh;
+  gap:14px;
+}
 .member-scroll { overflow:auto; min-height:0; font-size:13px; padding-right:6px; }
 .member-scroll details { border-bottom:1px solid var(--border); padding:8px 0; }
 .member-scroll summary, .summary, .choice { display:flex; align-items:center; gap:9px; }

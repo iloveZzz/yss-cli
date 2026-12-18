@@ -10,12 +10,9 @@ import { useWorkbench } from '@/hooks/useWorkbench'
 import {
   AlertCircle,
   ArrowLeft,
-  ArrowUp,
   BookOpen,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
-  CornerDownLeft,
   FolderCheck,
   Layers,
   Package,
@@ -23,9 +20,6 @@ import {
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
-  Square,
-  Trash2,
   Wand2,
   Wrench,
 } from '@lucide/vue'
@@ -33,9 +27,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group'
 import { Label } from '@/components/ui/label'
 import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
@@ -49,20 +41,17 @@ import {
 } from '@yss/protocol/contracts/bot-setup-scenarios.js'
 import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { classifyPiNotReady } from '@/services/workbench-pi'
-import { agentHostLabels, isControlledBotHost, isExecutableAgentHost, isWorkspaceAgent } from '@/services/workbench-platform'
+import { agentHostLabels, isExecutableAgentHost } from '@/services/workbench-platform'
 import { PiInstallWizardDialog } from '@/features/pi-runtime'
 import {
   getProjectPreparation,
-  getSetupGuide,
+  getTemplateContext,
   getSetupScenarios,
   instantiateSetupScenario,
-  resetSetupGuide,
-  saveSetupGuideDraft,
-  sendSetupGuideMessage,
-  setSetupGuideRuntime,
+  setTemplateRuntime,
   stopSetupGuide,
   type AppliedSetupEntity,
-  type BotSetupGuideView,
+  type TemplateContext,
   type BotRuntime,
   type ProjectPreparation,
   type PreparationConfig,
@@ -74,8 +63,6 @@ import { botRuntimeLabel } from './bot-runtime-label'
 import BotAvatar from './BotAvatar.vue'
 import BotRuntimeFields from './BotRuntimeFields.vue'
 import BotChannelSetup, { type ChannelSetupInput } from './BotChannelSetup.vue'
-import BotSetupProposalCard from './BotSetupProposalCard.vue'
-import BotStructuredInputCard from './BotStructuredInputCard.vue'
 
 const emit = defineEmits<{
   close: []
@@ -83,26 +70,19 @@ const emit = defineEmits<{
   openEntity: [entity: AppliedSetupEntity]
 }>()
 
-const view = ref<BotSetupGuideView | null>(null)
+const view = ref<TemplateContext | null>(null)
 const scenarioCatalog = ref<SetupScenarioCatalogView | null>(null)
 const scenariosLoading = ref(false)
 const scenariosError = ref('')
-const draft = ref('')
-const draftSaveFailed = ref(false)
-const draftLimit = 16000
-const confirmation = ref<{ mode: 'fill'; text: string } | { mode: 'clear' | 'new' } | null>(null)
-const combinedDraft = computed(() => confirmation.value?.mode === 'fill' ? draft.value + '\n\n' + confirmation.value.text : '')
 const loading = ref(false)
 const busy = ref(false)
 const instantiatingId = ref<string | null>(null)
 const error = ref('')
 const notice = ref('')
 const lastCreatedEntity = ref<AppliedSetupEntity | null>(null)
-const composer = useTemplateRef('composer')
 const panelId = useId()
 const runtimeFieldsRevision = ref(0)
 
-const manualCatalogOpen = ref<boolean | null>(null)
 const activeCategory = ref<SetupScenarioCategory | 'all'>('all')
 const showProfiles = ref(false)
 const activeProfileFilter = ref<BotProfile | 'all'>('all')
@@ -182,7 +162,7 @@ function focusTemplate(id?: string) {
 function selectTemplate(item: SetupScenarioCatalogItem, create = false) {
   if (item.kind === 'channel') return configureChannel(item.id)
   selectedScenarioId.value = item.id
-  if (create) return void handleInstantiate('apply_now')
+  if (create) return void handleInstantiate()
   void nextTick(() => {
     const back = scrollArea.value?.querySelector<HTMLElement>('.setup-detail-back')
     if (back?.getClientRects().length) {
@@ -238,15 +218,6 @@ const piNotReadyKind = computed(() => {
   const piStatus = view.value?.hostAvailability.pi
   if (!piStatus || piStatus.available) return 'ready'
   return classifyPiNotReady({ available: false, message: piStatus.message })
-})
-
-const hasConversationContent = computed(() =>
-  Boolean(view.value?.rounds.length || view.value?.proposals.length || view.value?.receipts.length),
-)
-const catalogExpanded = computed(() => {
-  if (manualCatalogOpen.value !== null) return manualCatalogOpen.value
-  if (!view.value) return false
-  return !hasConversationContent.value
 })
 
 const SETUP_PROFILE_IDS = ['spec', 'frontend', 'backend', 'test', 'deploy', 'maintain', 'review'] as const
@@ -316,8 +287,7 @@ const activeCatalog = computed<SetupScenarioCatalogView | null>(() =>
 )
 
 const loadingLabel = computed(() => {
-  if (loading.value) return '正在加载搭建会话…'
-  if (catalogExpanded.value && scenariosLoading.value && !activeCatalog.value) return '正在读取场景模板…'
+  if (loading.value || (scenariosLoading.value && !activeCatalog.value)) return '正在读取场景模板…'
   return ''
 })
 
@@ -373,10 +343,10 @@ watch([() => view.value?.session.id, () => preparationScenario.value?.id], () =>
   prepared.value = undefined
 }, { flush: 'sync' })
 
-watch([() => view.value?.session.id, () => preparationScenario.value?.id, catalogExpanded, proposalRefresh],
-  ([setupSessionId, scenarioId, expanded], _, cleanup) => {
+watch([() => view.value?.session.id, () => preparationScenario.value?.id, canPrepare, proposalRefresh],
+  ([setupSessionId, scenarioId, enabled], _, cleanup) => {
     savedProposal.value = undefined
-    if (!setupSessionId || !scenarioId || !expanded || !canPrepare.value) return
+    if (!setupSessionId || !scenarioId || !enabled) return
     const controller = new AbortController()
     cleanup(() => controller.abort())
     void getProjectPreparation({ setupSessionId, scenarioId }, controller.signal).then(result => {
@@ -489,19 +459,15 @@ async function loadScenarios(projectId = selectedProjectId.value) {
 }
 
 let loadVersion = 0
-async function load(syncDraft = false) {
+async function load() {
   const version = ++loadVersion
   loading.value = !view.value
   error.value = ''
   try {
-    const res = await getSetupGuide()
+    const res = await getTemplateContext()
     if (version !== loadVersion) return
-    if (syncDraft || !view.value) draft.value = res.session.draft || ''
     view.value = res
     restoreAttempt(res.session.id)
-    if (manualCatalogOpen.value === null) {
-      manualCatalogOpen.value = !(res.rounds.length || res.proposals.length || res.receipts.length)
-    }
   } catch (err) {
     if (version === loadVersion) error.value = errorMessage(err)
   } finally {
@@ -510,17 +476,13 @@ async function load(syncDraft = false) {
 }
 
 onMounted(() => {
-  void load(true)
+  void load()
   void loadScenarios()
 })
 
 useRealtimeTopic('bots:setup', () => {
-  void load(false)
+  void load()
 })
-
-function toggleCatalog() {
-  manualCatalogOpen.value = !catalogExpanded.value
-}
 
 function handleProfilePillClick(profileId: BotProfile) {
   activeProfileFilter.value = activeProfileFilter.value === profileId ? 'all' : profileId
@@ -541,73 +503,14 @@ function handleProjectFilterChange(value: string) {
   void loadScenarios(selectedProjectId.value)
 }
 
-// A blur and the following template click can save two different drafts in one turn.
-let savingDraft = Promise.resolve()
-function handleDraftBlur() {
-  const sessionId = view.value?.session.id
-  if (!sessionId || busy.value || isRunning.value) return
-  const text = draft.value
-  savingDraft = savingDraft.then(async () => {
-    if (view.value?.session.id !== sessionId || (!draftSaveFailed.value && view.value.session.draft === text)) return
-    try {
-      const saved = await saveSetupGuideDraft(text)
-      if (view.value?.session.id === saved.id) {
-        view.value.session.draft = saved.draft
-        draftSaveFailed.value = false
-      }
-    } catch {
-      if (view.value?.session.id === sessionId) draftSaveFailed.value = true
-    }
-  })
-}
-
-async function handleGuideRuntimeChange(runtime: BotRuntime) {
+async function handleRuntimeChange(runtime: BotRuntime) {
   const { host, model, thinkingLevel } = runtime
   if (!isExecutableAgentHost(host) || !view.value || busy.value || isRunning.value || isStalled.value) return
-  const previous = view.value.session.runtime
-  const changed = host !== previous.host || model?.provider !== previous.model?.provider ||
-    model?.id !== previous.model?.id || thinkingLevel !== previous.thinkingLevel
-  if (changed && (isControlledBotHost(host) || isControlledBotHost(previous.host))) {
-    if (view.value.rounds.length) {
-      error.value = '该搭建会话已有对话记录，请先开启新搭建，再选择其他接收方。'
-      return
-    }
-    if (draft.value.trim() && (!isControlledBotHost(previous.host) || previous.model)) {
-      error.value = '请先清空或复制当前草稿，再选择其他接收方。'
-      return
-    }
-  }
   busy.value = true
   error.value = ''
   try {
-    await setSetupGuideRuntime({ host, model, thinkingLevel })
-    await load(false)
-  } catch (err) {
-    error.value = errorMessage(err)
-  } finally {
-    busy.value = false
-  }
-}
-
-function handleComposerKey(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229 || event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return
-  event.preventDefault()
-  if (!event.repeat) void handleSend()
-}
-
-async function handleSend() {
-  if (!draft.value.trim() || busy.value || isRunning.value || !guideReady.value) return
-  busy.value = true
-  error.value = ''
-  notice.value = ''
-  try {
-    await savingDraft
-    if (!newAssistantRuntime.value) return
-    await sendSetupGuideMessage(draft.value.trim(), newAssistantRuntime.value)
-    draftSaveFailed.value = false
-    draft.value = ''
-    manualCatalogOpen.value = false
-    await load(false)
+    await setTemplateRuntime({ host, model, thinkingLevel })
+    await load()
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -621,7 +524,7 @@ async function handleStop() {
   try {
     const res = await stopSetupGuide()
     if (res.stalledNotice) notice.value = res.stalledNotice
-    await load(false)
+    await load()
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -629,100 +532,14 @@ async function handleStop() {
   }
 }
 
-let resetTrigger: HTMLElement | undefined
-function requestReset(mode: 'clear' | 'new', event: MouseEvent) {
-  if (!draft.value && !hasConversationContent.value) return void handleReset(mode)
-  resetTrigger = event.currentTarget as HTMLElement
-  confirmation.value = { mode }
-}
-
-function restoreDialogFocus() {
-  if (resetTrigger) {
-    resetTrigger.focus()
-    resetTrigger = undefined
-  } else focusComposer()
-}
-
-async function handleReset(mode: 'clear' | 'new') {
-  confirmation.value = null
-  if (isRunning.value || busy.value || instantiatingId.value) return
-  busy.value = true
-  error.value = ''
-  notice.value = ''
-  lastCreatedEntity.value = null
-  try {
-    await savingDraft
-    const res = await resetSetupGuide(mode)
-    draftSaveFailed.value = false
-    draft.value = ''
-    manualCatalogOpen.value = null
-    notice.value = mode === 'new'
-      ? `已开启新搭建会话${res.dismissedProposalCount ? `（作废 ${res.dismissedProposalCount} 张未应用提案）` : ''}。`
-      : `已清空记录${res.dismissedProposalCount ? `（作废 ${res.dismissedProposalCount} 张未应用提案）` : ''}。`
-    await Promise.all([load(true), loadScenarios()])
-    emit('catalogChanged')
-  } catch (err) {
-    error.value = errorMessage(err)
-  } finally {
-    busy.value = false
-  }
-}
-
-function handleProposalChanged() {
-  void load(false)
-  void loadScenarios()
-  emit('catalogChanged')
-}
-
-function handleFillDraft(text: string) {
-  if (isRunning.value || busy.value) return
-  if (text.length > draftLimit) {
-    error.value = '内容超出输入框上限，请精简后再填入。'
-    return
-  }
-  if (draft.value.trim() && draft.value !== text) {
-    confirmation.value = { mode: 'fill', text }
-    return
-  }
-  applyDraft(text)
-}
-
-function applyDraft(text: string) {
-  const fromDialog = !!confirmation.value
-  confirmation.value = null
-  draft.value = text
-  handleDraftBlur()
-  if (!fromDialog) void nextTick(focusComposer)
-}
-
-function focusComposer() {
-  const el = composer.value?.$el as HTMLTextAreaElement | undefined
-  el?.focus()
-  el?.setSelectionRange(draft.value.length, draft.value.length)
-}
-
-function handleCustomizeInChat(scenario: SetupScenarioCatalogItem) {
-  if (busy.value || isRunning.value) return
-  const projectName = (id: string) => activeCatalog.value?.projects.find(p => p.id === id)?.name
-  const name = customNameInput.value.trim()
-  const mainProject = projectName(selectedProjectId.value)
-  if (scenario.kind === 'assistant') {
-    const parts = [scenario.promptTemplate]
-    if (name) parts.push(`名称请设为「${name}」。`)
-    if (mainProject) parts.push(`关联工程「${mainProject}」（只读视野参考）。`)
-    handleFillDraft(parts.join('\n'))
-    return
-  }
-}
-
-async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?: ChannelSetupInput, check: CreationProjects = assistantProjects) {
+async function handleInstantiate(config?: ChannelSetupInput, check: CreationProjects = assistantProjects) {
   const scenario = config ? channel.value : selectedScenario.value
   const runtime = newAssistantRuntime.value
   const sessionId = view.value?.session.id
   if (!scenario || cannotInstantiate.value || !runtime || !sessionId) return
-  if (mode === 'apply_now' && (check.blocked || (!config && disableAssistantCreate.value))) return
-  const projectConfirmations = mode === 'apply_now' ? check.confirmations : undefined
-  if (mode === 'apply_now') check.start()
+  if (check.blocked || (!config && disableAssistantCreate.value)) return
+  const projectConfirmations = check.confirmations
+  check.start()
   let key: string | undefined
   instantiatingId.value = scenario.id
   error.value = ''
@@ -731,7 +548,7 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
   try {
     const payload = {
       ...(config ?? (customNameInput.value.trim() ? { customName: customNameInput.value.trim() } : {})),
-      mode,
+      mode: 'apply_now' as const,
       ...(selectedProjectId.value ? { projectId: selectedProjectId.value } : {}),
       preparationId: prepared.value?.id,
       runtime,
@@ -743,37 +560,30 @@ async function handleInstantiate(mode: 'apply_now' | 'create_proposal', config?:
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).join('-')
     restoreAttempt(sessionId)
     if (pending.value && pending.value.digest !== digest) {
-      throw new Error('上次请求尚未核对，请先查看原提案或明确开始另一项创建。')
+      throw new Error('上次创建结果待核对，请使用相同配置重试，或选择「开始另一项创建」。')
     }
     key = pending.value?.id ?? 'ui_' + crypto.randomUUID()
     localStorage.setItem(storageKey(sessionId), JSON.stringify({ id: key, digest }))
-    const res = await instantiateSetupScenario(scenario.id, { ...payload, mode, projectConfirmations, setupSessionId: sessionId, idempotencyKey: key })
+    const res = await instantiateSetupScenario(scenario.id, { ...payload, projectConfirmations, setupSessionId: sessionId, idempotencyKey: key })
     clearAttempt(sessionId, key)
     if (prepared.value?.id === savedProposal.value?.id) savedProposal.value = undefined
     prepared.value = undefined
     prototypePreview.value = false
     customNameInput.value = ''
-    if (mode === 'apply_now' && res.primaryEntity?.conversationId) {
+    if (res.primaryEntity?.conversationId) {
       // Opening the result refreshes the catalog. Do not wait for another template/model discovery.
       channelId.value = ''
       emit('openEntity', res.primaryEntity)
       return
     }
-    await Promise.all([load(false), loadScenarios()])
+    await Promise.all([load(), loadScenarios()])
     emit('catalogChanged')
-
-    if (mode === 'create_proposal') {
-      channelId.value = ''
-      manualCatalogOpen.value = false
-      notice.value = `已生成「${scenario.name}」提案卡，可在下方微调并应用。`
-      return
-    }
 
     lastCreatedEntity.value = res.primaryEntity
     const targetName = res.primaryEntity?.name || scenario.name
     notice.value = `已创建「${targetName}」。`
   } catch (err) {
-    if (mode === 'apply_now') check.failed(err)
+    check.failed(err)
     if (key && err instanceof ApiError && !err.context.recovery && err.status >= 400 && err.status < 500 && err.status !== 408) {
       clearAttempt(sessionId, key)
     } else if (key) {
@@ -796,54 +606,35 @@ function sourceLabel(source: string | null): string {
 </script>
 
 <template>
-  <section class="flex h-full flex-col overflow-hidden" aria-label="系统级用对话搭建引导会话">
+  <section class="flex h-full flex-col overflow-hidden" aria-label="从模板创建助手与频道">
     <header class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
       <div class="flex items-center gap-1.5">
         <Button type="button" size="icon-xs" variant="ghost" aria-label="返回" @click="emit('close')">
           <ArrowLeft :size="14" />
         </Button>
-        <Sparkles :size="15" class="text-primary" aria-hidden="true" />
-        <h2 class="m-0 text-sm font-semibold">用对话搭建助手与频道</h2>
+        <Layers :size="15" class="text-primary" aria-hidden="true" />
+        <h2 class="m-0 text-sm font-semibold">从模板创建助手与频道</h2>
         <HelpTip
-          text="顶部选择用于搭建对话和新建助手。复用已有助手时保留其原设置。场景库一键创建不会发送任务。"
-          label="查看搭建引导说明"
+          text="新助手默认使用顶部所选的 Agent 和模型，复用成员保留原设置。创建后不会自动发送任务。"
+          label="查看模板创建说明"
         />
       </div>
 
-      <div class="setup-actions flex flex-wrap items-center gap-1.5">
-        <Button
-          type="button"
-          size="xs"
-          :variant="catalogExpanded ? 'secondary' : 'outline'"
-          :disabled="loading"
-          @click="toggleCatalog"
-        >
-          <Layers :size="12" aria-hidden="true" />
-          <span>场景库 ({{ activeCatalog?.scenarios.length ?? SETUP_SCENARIO_PRESETS.length }})</span>
-          <ChevronUp v-if="catalogExpanded" :size="12" aria-hidden="true" />
-          <ChevronDown v-else :size="12" aria-hidden="true" />
-        </Button>
+      <div class="setup-actions flex min-w-0 max-w-full items-center gap-1.5">
         <BotRuntimeFields
           v-if="view"
           :key="runtimeFieldsRevision"
           class="setup-runtime w-[22rem] max-w-full"
           inline
           allow-pi-default
-          host-label="搭建对话和新助手的 Agent"
-          model-label="搭建对话和新助手的模型"
+          host-label="新助手的 Agent"
+          model-label="新助手的模型"
           :model-value="view.session.runtime"
           :availability="view.hostAvailability"
           :disabled="isRunning || busy || !!instantiatingId || isStalled"
-          @update:model-value="handleGuideRuntimeChange"
+          @update:model-value="handleRuntimeChange"
         />
-        <Button type="button" size="xs" variant="outline" :disabled="loading || isRunning || busy || !!instantiatingId" @click="requestReset('new', $event)">
-          <PlusCircle :size="12" aria-hidden="true" /><span>新搭建</span>
-        </Button>
-        <Button type="button" size="icon-xs" variant="ghost" aria-label="清空搭建记录" title="清空搭建记录"
-          :disabled="loading || isRunning || busy || !!instantiatingId" @click="requestReset('clear', $event)">
-          <Trash2 :size="12" aria-hidden="true" />
-        </Button>
-        <Button type="button" size="icon-xs" variant="ghost" aria-label="刷新引导会话" :disabled="loading" @click="load(false); loadScenarios()">
+        <Button type="button" size="icon-xs" variant="ghost" aria-label="刷新模板库" :disabled="loading" @click="load(); loadScenarios()">
           <RotateCcw :size="12" />
         </Button>
       </div>
@@ -853,8 +644,8 @@ function sourceLabel(source: string | null): string {
       <div class="w-full space-y-3">
         <div v-if="pending && !instantiatingId" role="status" class="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-2 text-xs">
           <span v-if="recovered">已找回上次创建的「{{ recovered.name }}」{{ recovered.lifecycleState === 'archived' ? '（已归档）' : '' }}，无需重复创建。</span>
-          <span v-else-if="previousRequest">已找回上次提案，请在下方核对处理结果。</span>
-          <span v-else>上次创建结果待核对。请刷新引导会话，或用相同配置重试原请求。</span>
+          <span v-else-if="previousRequest">上次请求已受理，尚未创建。请使用相同配置重试，或开始另一项创建。</span>
+          <span v-else>上次创建结果待核对。请刷新模板库，或用相同配置重试原请求。</span>
           <Button v-if="recovered?.conversationId && (!recovered.lifecycleState || recovered.lifecycleState === 'active')" size="xs" @click="openRecovered">打开原会话</Button>
           <Button variant="outline" size="xs" @click="clearAttempt()">开始另一项创建</Button>
         </div>
@@ -887,7 +678,7 @@ function sourceLabel(source: string | null): string {
           <span class="inline-flex items-center gap-1.5 text-muted-foreground">
             <AlertCircle :size="13" class="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
             <span>{{ guideUnavailableMessage }}</span>
-            <HelpTip text="新助手使用顶部的 Agent 和模型。已有提案按卡片上的设置单独核对。" label="查看模型宿主说明" />
+            <HelpTip text="新助手使用顶部的 Agent 和模型。复用已有助手时保留其原设置。" label="查看模型宿主说明" />
           </span>
           <div class="flex items-center gap-1.5">
             <Button
@@ -904,18 +695,17 @@ function sourceLabel(source: string | null): string {
               size="xs"
               variant="outline"
               :disabled="loading"
-              @click="runtimeFieldsRevision++; load(false)"
+              @click="runtimeFieldsRevision++; load()"
             >
               重检
             </Button>
           </div>
         </div>
-        <PiInstallWizardDialog v-model:open="wizardOpen" @completed="load(false)" />
+        <PiInstallWizardDialog v-model:open="wizardOpen" @completed="load()" />
 
-        <div v-if="newAssistantRuntime && guideReady && (!catalogExpanded || isControlledBotHost(newAssistantRuntime.host))"
-          class="flex flex-wrap items-center gap-x-2 pb-2 text-[12px] text-muted-foreground" role="status">
-          <span v-if="!catalogExpanded">下次搭建将使用 <strong class="font-medium text-foreground [overflow-wrap:anywhere]">{{ guideRuntimeLabel }}</strong></span>
-          <span v-if="isControlledBotHost(newAssistantRuntime.host)">搭建消息及盘点到的工作台配置会发送至所选服务；更换接收方请开启新搭建。</span>
+        <div v-if="isRunning" role="status" class="flex flex-wrap items-center gap-2 text-xs">
+          <span>上次搭建尚未结束，结束后即可从模板创建。</span>
+          <Button type="button" size="xs" variant="outline" :disabled="busy" @click="handleStop">停止上次搭建</Button>
         </div>
 
         <div v-if="loadingLabel" class="setup-scenario-workspace">
@@ -925,8 +715,7 @@ function sourceLabel(source: string | null): string {
           </div>
         </div>
 
-        <!-- Persistent Collapsible Scenario Library backed by yss-cli Profiles -->
-        <section v-else-if="catalogExpanded" data-workbench-reveal :aria-labelledby="`${panelId}-catalog-title`" class="setup-scenario-workspace">
+        <section v-else data-workbench-reveal :aria-labelledby="`${panelId}-catalog-title`" class="setup-scenario-workspace">
           <!-- Workspace Header -->
           <div class="setup-scenario-header">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
@@ -938,7 +727,7 @@ function sourceLabel(source: string | null): string {
                 label="查看场景模板库说明"
               />
               <span v-if="guideReady" role="status" class="inline-flex items-center gap-1 text-[11px] text-muted-foreground [overflow-wrap:anywhere]"
-                title="搭建对话和新助手使用此模型，复用成员保留各自设置">
+                title="新助手默认使用此模型，复用成员保留各自设置">
                 <CheckCircle2 :size="13" class="shrink-0 text-emerald-600" aria-hidden="true" />
                 新助手 · {{ guideRuntimeLabel }}
               </span>
@@ -984,15 +773,6 @@ function sourceLabel(source: string | null): string {
               </div>
               <Button v-if="!channel && canPrepare" type="button" size="sm" variant="outline" class="new-project"
                 @click="openPreparation()"><PlusCircle />新建工程</Button>
-              <Button
-                v-if="hasConversationContent"
-                type="button"
-                size="xs"
-                variant="ghost"
-                @click="manualCatalogOpen = false"
-              >
-                收起
-              </Button>
             </div>
           </div>
 
@@ -1005,7 +785,7 @@ function sourceLabel(source: string | null): string {
               <AlertCircle :size="13" class="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
               <span>{{ isFallbackCatalog ? '当前连接的工作台服务暂未提供场景库接口，已进入只读预览模式' : '工程或技能预览刷新失败，请重试后再创建。' }}</span>
               <HelpTip
-                :text="`${scenariosError}。请重启工作台服务后再试。当前仍可浏览全部 ${fallbackScenarioCatalog.scenarios.length} 套预设与起步案例，并点击「填入定制」通过对话搭建。`"
+                :text="`${scenariosError}。请重启工作台服务后再试。当前仍可浏览全部 ${fallbackScenarioCatalog.scenarios.length} 套预设与起步案例。`"
                 label="查看接口说明"
               />
             </span>
@@ -1066,7 +846,7 @@ function sourceLabel(source: string | null): string {
             :project-id="selectedProjectId" :disabled="cannotInstantiate || scenariosLoading || !!scenariosError"
             :busy="busy || isRunning || !!instantiatingId" :error="error"
             @back="returnToGrid()" @coordinator="returnToGrid(true)" @select="configureChannel"
-            @project="handleProjectFilterChange" @instantiate="handleInstantiate" @customize="handleFillDraft"
+            @project="handleProjectFilterChange" @instantiate="handleInstantiate"
           />
           <div v-else-if="activeCatalog" class="setup-scenario-split">
             <!-- Left Pane: Filters + Template Card Catalog -->
@@ -1364,7 +1144,7 @@ function sourceLabel(source: string | null): string {
                       <BookOpen :size="11" aria-hidden="true" />
                       <span>起步案例 ({{ selectedScenario.examples.length }})</span>
                       <HelpTip
-                        text="创建后自动带入新话题首页；点击案例「?」可看完整描述与预期交付，点击右侧箭头图标带入底部输入框。"
+                        text="点击问号可查看完整案例与预期交付。创建后可在新话题首页使用这些案例。"
                         label="查看案例说明"
                       />
                     </div>
@@ -1378,26 +1158,13 @@ function sourceLabel(source: string | null): string {
                           <div class="truncate text-[11px] font-medium text-foreground">{{ ex.title }}</div>
                           <div class="line-clamp-1 text-[11px] leading-snug text-muted-foreground">{{ ex.prompt }}</div>
                         </div>
-                        <div class="flex shrink-0 items-center gap-0.5">
-                          <HelpTip
-                            mode="popover"
-                            :title="ex.title"
-                            :text="ex.prompt"
-                            :meta="`预期交付：${ex.expectedOutcome}`"
-                            :label="`查看 ${ex.title} 完整案例`"
-                          />
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            title="带入底部输入框"
-                            :aria-label="`带入案例 ${ex.title}`"
-                            :disabled="isRunning || busy"
-                            @click="handleFillDraft(ex.prompt)"
-                          >
-                            <CornerDownLeft :size="12" aria-hidden="true" />
-                          </Button>
-                        </div>
+                        <HelpTip
+                          mode="popover"
+                          :title="ex.title"
+                          :text="ex.prompt"
+                          :meta="`预期交付：${ex.expectedOutcome}`"
+                          :label="`查看 ${ex.title} 完整案例`"
+                        />
                       </div>
                     </div>
                   </div>
@@ -1410,33 +1177,14 @@ function sourceLabel(source: string | null): string {
                     size="xs"
                     :disabled="disableAssistantCreate || !selectedScenario.skillPreviewDigest"
                     :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
-                    @click="handleInstantiate('apply_now')"
+                    @click="handleInstantiate()"
                   >
                     <Wand2 :size="12" aria-hidden="true" />
                     <span>{{ assistantProjects.label(instantiatingId === selectedScenario.id ? '创建中…' : '一键创建并打开') }}</span>
                   </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    :disabled="cannotInstantiate || !selectedScenario.skillPreviewDigest || prototypePreview || scenariosLoading || !!scenariosError"
-                    :title="isFallbackCatalog ? '请先重启工作台服务以启用提案卡生成' : undefined"
-                    @click="handleInstantiate('create_proposal')"
-                  >
-                    生成提案卡
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    :disabled="isRunning || busy"
-                    @click="handleCustomizeInChat(selectedScenario)"
-                  >
-                    填入定制
-                  </Button>
                   <HelpTip
                     v-if="isFallbackCatalog"
-                    text="当前后端暂未迁移场景创建接口，可点「填入定制」通过对话构建，或重启新版工作台后使用一键创建。"
+                    text="当前服务仅支持预览模板，请更新并重启工作台后再创建。"
                     label="查看创建限制说明"
                   />
                 </div>
@@ -1444,141 +1192,8 @@ function sourceLabel(source: string | null): string {
             </aside>
           </div>
         </section>
-
-        <!-- Existing Rounds, Structured Cards, Proposals & Receipts -->
-        <template v-if="view">
-          <article v-for="round in view.rounds" :key="round.id" class="space-y-2 rounded-lg border border-border/70 bg-background/70 p-3 text-xs">
-            <div class="rounded bg-muted/60 px-3 py-2 font-medium">{{ round.prompt }}</div>
-            <div class="flex items-center justify-between text-muted-foreground">
-              <span>系统搭建引导 · {{ isWorkspaceAgent(round.host) ? agentHostLabels[round.host] : round.host }}</span>
-              <span>{{ round.status }}</span>
-            </div>
-            <p v-if="round.reply" class="whitespace-pre-wrap leading-relaxed">{{ round.reply }}</p>
-            <p v-if="round.error?.message" role="alert" class="text-destructive">{{ round.error.message }}</p>
-
-            <BotStructuredInputCard
-              v-for="card in view.structuredInputs.filter(c => c.jobId === round.id)"
-              :key="card.id"
-              :card="card"
-              @changed="load(false)"
-            />
-
-            <BotSetupProposalCard
-              v-for="prop in view.proposals.filter(p => p.jobId === round.id)"
-              :key="prop.id"
-              :proposal="prop" :scenario-catalog="activeCatalog"
-              :guide-runtime="newAssistantRuntime"
-              @changed="handleProposalChanged"
-              @open-entity="emit('openEntity', $event)"
-              @fill-draft="handleFillDraft"
-            />
-          </article>
-
-          <BotStructuredInputCard
-            v-for="card in view.structuredInputs.filter(c => !view!.rounds.some(r => r.id === c.jobId))"
-            :key="card.id"
-            :card="card"
-            @changed="load(false)"
-          />
-          <BotSetupProposalCard
-            v-for="prop in view.proposals.filter(p => !view!.rounds.some(r => r.id === p.jobId))"
-            :key="prop.id"
-            :proposal="prop" :scenario-catalog="activeCatalog"
-            :guide-runtime="newAssistantRuntime"
-            @changed="handleProposalChanged"
-            @open-entity="emit('openEntity', $event)"
-            @fill-draft="handleFillDraft"
-          />
-
-          <div v-if="view.receipts.length" class="space-y-1">
-            <p v-for="rc in view.receipts" :key="rc.id" class="rounded bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
-              {{ rc.text }}
-            </p>
-          </div>
-        </template>
       </div>
     </div>
-
-    <footer :aria-busy="loading" class="border-t border-border/80 bg-background/70 px-4 py-3">
-      <div v-if="draftSaveFailed" role="alert" class="mb-1 flex items-center gap-2 text-xs text-destructive">
-        <AlertCircle :size="14" aria-hidden="true" />草稿未保存
-        <Button variant="outline" size="xs" :disabled="busy || isRunning" @click="handleDraftBlur">重试保存</Button>
-      </div>
-      <div class="w-full">
-        <InputGroup class="bot-input" :class="{ 'setup-composer-compact': !draft && !isRunning }">
-          <InputGroupTextarea
-            ref="composer"
-            v-model="draft"
-            :rows="draft ? 2 : 1"
-            :maxlength="draftLimit"
-            :disabled="!view || isRunning || busy"
-            aria-label="搭建需求"
-            placeholder="描述需求，或从场景库填入案例…"
-            @blur="handleDraftBlur"
-            @keydown="handleComposerKey"
-          />
-          <InputGroupAddon align="block-end" class="bot-composer-tools">
-            <div class="bot-composer-options text-[11px] text-muted-foreground">
-              <span>⌘ / Ctrl+Enter 发送 · 零工程写工具</span>
-            </div>
-            <div class="bot-composer-actions">
-              <Button
-                v-if="isRunning"
-                type="button"
-                size="icon-sm"
-                variant="outline"
-                class="bot-send-btn bot-stop-btn"
-                aria-label="停止引导运行"
-                :disabled="busy"
-                @click="handleStop"
-              >
-                <Square :size="13" aria-hidden="true" />
-              </Button>
-              <Button
-                v-else
-                type="button"
-                size="icon-sm"
-                class="bot-send-btn"
-                aria-label="发送搭建需求"
-                :disabled="busy || !draft.trim() || !guideReady"
-                @click="handleSend"
-              >
-                <ArrowUp :size="15" aria-hidden="true" />
-              </Button>
-            </div>
-          </InputGroupAddon>
-        </InputGroup>
-      </div>
-    </footer>
-    <Dialog :open="!!confirmation" @update:open="open => { if (!open) confirmation = null }">
-      <DialogContent class="sm:max-w-md" @close-auto-focus.prevent="restoreDialogFocus">
-        <template v-if="confirmation?.mode === 'fill'">
-          <DialogHeader>
-            <DialogTitle>已有未发送的草稿</DialogTitle>
-            <DialogDescription>
-              {{ combinedDraft.length > draftLimit ? '追加后将超过 16000 字，请先精简草稿或选择替换。' : '可以追加到草稿末尾，或替换原有内容。填入后不会自动发送。' }}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="ghost" @click="confirmation = null">取消</Button>
-            <Button variant="outline" :disabled="busy || isRunning" @click="applyDraft(confirmation.text)">替换草稿</Button>
-            <Button :disabled="busy || isRunning || combinedDraft.length > draftLimit" @click="applyDraft(combinedDraft)">追加到末尾</Button>
-          </DialogFooter>
-        </template>
-        <template v-else-if="confirmation">
-          <DialogHeader>
-            <DialogTitle>{{ confirmation.mode === 'new' ? '开启新搭建？' : '清空搭建记录？' }}</DialogTitle>
-            <DialogDescription>当前搭建记录和草稿会被清空，未应用的提案会作废。已创建的助手和频道会保留。</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" @click="confirmation = null">取消</Button>
-            <Button variant="destructive" :disabled="busy || isRunning || !!instantiatingId" @click="handleReset(confirmation.mode)">
-              {{ confirmation.mode === 'new' ? '开启新搭建' : '清空记录' }}
-            </Button>
-          </DialogFooter>
-        </template>
-      </DialogContent>
-    </Dialog>
   </section>
 </template>
 
@@ -1587,25 +1202,8 @@ function sourceLabel(source: string | null): string {
 
 @media (max-width: 640px) {
   .setup-actions { width: 100%; }
-  .setup-runtime { order: 1; width: 100%; }
+  .setup-runtime { flex: 1; }
 }
-
-.setup-composer-compact:not(:focus-within) {
-  flex-direction: row;
-  min-height: 40px;
-}
-.setup-composer-compact:not(:focus-within) textarea {
-  min-width: 0;
-  min-height: 38px;
-  padding: 8px 12px;
-}
-.setup-composer-compact:not(:focus-within) .bot-composer-tools {
-  width: auto;
-  padding: 4px;
-  border: none;
-  background: transparent;
-}
-.setup-composer-compact:not(:focus-within) .bot-composer-options { display: none; }
 
 .setup-scenario-workspace {
   --setup-border: var(--bot-divider, var(--yss-colors-border, #e2e4e8));
@@ -1971,7 +1569,7 @@ function sourceLabel(source: string | null): string {
     position: sticky;
     top: 0;
     height: 100%;
-    /* Keep actions visible as the composer or the toolbar grows. */
+    /* Reserve space for the catalog toolbar. */
     max-height: max(280px, calc(100cqh - 6rem));
   }
 

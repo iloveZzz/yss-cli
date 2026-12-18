@@ -26,6 +26,8 @@ export interface StoredSetupGuideSession {
   id: string
   status: SetupGuideStatus
   runtime: SetupRuntime
+  // Templates can use a different model without changing the recipient of a saved conversation.
+  templateRuntime?: SetupRuntime
   draft: string
   activeJobId: string | null
   roundIds: string[]
@@ -80,8 +82,8 @@ export class BotSetupGuideService {
 
   activeSelection(actor: SetupActorContext) {
     this.assertAllowed(actor)
-    const { id, runtime } = this.getOrCreateActiveSession(true)
-    return { id, runtime }
+    const { id, runtime, templateRuntime } = this.getOrCreateActiveSession(true)
+    return { id, runtime: templateRuntime ?? runtime }
   }
 
   private getOrCreateActiveSession(forWrite = false): StoredSetupGuideSession {
@@ -210,12 +212,13 @@ export class BotSetupGuideService {
     }
   }
 
-  async getView(actor: SetupActorContext = {}): Promise<Record<string, unknown>> {
+  async getView(actor: SetupActorContext = {}, view: 'guide' | 'templates' = 'guide'): Promise<Record<string, unknown>> {
     this.assertAllowed(actor)
     const session = this.getOrCreateActiveSession()
+    const runtime = view === 'templates' ? session.templateRuntime ?? session.runtime : session.runtime
     const registry = getDefaultAgentRuntimeRegistry()
     const entries = await Promise.all(registry.listSupportedHosts().filter(host => registry.requirePort(host).setupProbePolicy !== 'unsupported').map(async host => {
-      const selectedModel = session.runtime.host === host ? session.runtime.model : null
+      const selectedModel = runtime.host === host ? runtime.model : null
       const policy = registry.requirePort(host).setupProbePolicy
       if (policy === 'idleSelectedModel' && (!selectedModel || session.status !== 'idle')) {
         return [host, { available: null, message: null, model: null }] as const
@@ -228,6 +231,15 @@ export class BotSetupGuideService {
       }] as const
     }))
     const hostAvailability = Object.fromEntries(entries)
+    if (view === 'templates') {
+      // Only request identities and outcomes are needed to recover an interrupted creation.
+      const proposals = this.setup.listProposalsForConversation(session.id)
+        .filter(p => p.scenarioRequest?.key || p.appliedIdempotencyKey)
+        .map(({ scenarioRequest, appliedIdempotencyKey, status, appliedEntities }) => ({
+          scenarioRequest: scenarioRequest && { key: scenarioRequest.key }, appliedIdempotencyKey, status, appliedEntities,
+        }))
+      return { session: { id: session.id, status: session.status, runtime }, hostAvailability, proposals }
+    }
     const anyHostReady = entries.some(([, status]) => status.available === true)
 
     const rounds = session.roundIds
@@ -263,7 +275,7 @@ export class BotSetupGuideService {
     return updated
   }
 
-  setRuntime(body: unknown, actor: SetupActorContext = {}): StoredSetupGuideSession {
+  setRuntime(body: unknown, actor: SetupActorContext = {}, view: 'guide' | 'templates' = 'guide') {
     this.assertAllowed(actor)
     const input = runtimeInputSchema.parse(body ?? {})
     const port = getDefaultAgentRuntimeRegistry().requirePort(input.host)
@@ -272,7 +284,7 @@ export class BotSetupGuideService {
       throw new WorkbenchError('CONFLICT', '系统搭建引导正在运行或等待输入，请停止后再切换宿主模型。', 409)
     }
     const explicit = getDefaultAgentRuntimeRegistry().get(session.runtime.host)?.setupProbePolicy === 'idleSelectedModel'
-    if ((explicit || port.setupProbePolicy === 'idleSelectedModel') && !sameSetupRuntime(session.runtime, input)) {
+    if (view === 'guide' && (explicit || port.setupProbePolicy === 'idleSelectedModel') && !sameSetupRuntime(session.runtime, input)) {
       if (session.roundIds.length) {
         throw new WorkbenchError('CONFLICT', '该搭建会话已有对话记录，请先开启新搭建，再选择其他接收方。', 409)
       }
@@ -282,12 +294,12 @@ export class BotSetupGuideService {
     }
     const updated: StoredSetupGuideSession = {
       ...session,
-      runtime: input,
+      ...(view === 'templates' ? { templateRuntime: input } : { runtime: input }),
       updatedAt: new Date().toISOString(),
     }
     this.directoryRepo.save(BOT_SETUP_GUIDE_KIND, session.id, updated as unknown as ModelRow)
     this.onChanged?.()
-    return updated
+    return view === 'templates' ? { id: updated.id, status: updated.status, runtime: input } : updated
   }
 
   /**

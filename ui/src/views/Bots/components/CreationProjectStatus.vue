@@ -15,6 +15,8 @@ const heading = computed(() => {
   if (check.loading) return '正在检查工程…'
   if (check.issue) return check.issue
   if (needsAttention.value) return check.rows.length > 1 ? '部分工程需要处理' : '工程需要处理'
+  if (check.rows.length === 1 && check.rows[0]?.status === 'needs_independent_repo')
+    return check.blocked ? '请确认在空目录中建立独立仓库' : '创建时将初始化独立仓库'
   if (emptyDirectory.value) return check.rows[0]?.directory === 'metadata' ? '目录中仅有系统文件' : '检测到空目录'
   if (!check.count) return 'Git 已就绪'
   return check.rows.length > 1 ? check.count + ' 个工程待初始化' : '创建前准备工程'

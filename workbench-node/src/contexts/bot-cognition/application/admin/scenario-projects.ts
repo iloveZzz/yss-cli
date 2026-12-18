@@ -9,7 +9,7 @@ import type { LocalBotsAdminContext } from './admin-types-and-options.js'
 import type { SpecGovernanceRepository } from '../../../spec-governance/index.js'
 import { inspectProjectGit } from '../../../execution-sandbox/index.js'
 import { directoryPin, generatedSnapshot, installedProfile, rejectHome, specDirectories } from './channel-home-files.js'
-import { ProjectOperations, homeTargets, type ProjectEntry, type Services, type Access } from './project-operations.js'
+import { ProjectOperations, homeTargets, projectStage, type ProjectEntry, type Services, type Access } from './project-operations.js'
 import { describeProjects } from './project-inspection.js'
 
 const group = 'channel-rnd-delivery'
@@ -89,52 +89,23 @@ function response(task: Task): ProjectPreparation {
       transactionId: recovery.transactionId,
       operations: recovery.operations,
     },
-    entries: task.entries.map(
-      ({
-        role,
-        entryId,
-        rootPath,
-        projectId,
-        operation,
-        count,
-        skillCount,
-        files,
-        jobCompleted,
-        skillsDone,
-        previewId,
-        jobId,
-        skillJobId,
-        done,
-        originalHead,
-        commitSha,
-        installSkills,
-        uncommitted,
-      }) => ({
-        stage: done
-          ? 'ready'
-          : previewId && !jobCompleted
-            ? operation.startsWith('scaffold')
-              ? 'scaffold'
-              : 'resources'
-            : installSkills && !skillsDone
-              ? 'skills'
-              : 'git',
-        role,
-        entryId,
-        rootPath,
-        projectId,
-        operation,
-        count,
-        skillCount,
-        files: showFiles ? files : undefined,
-        jobId: skillJobId ?? jobId,
-        done,
-        originalHead,
-        commitSha,
-        installSkills,
-        uncommitted,
-      }),
-    ),
+    entries: task.entries.map((row) => ({
+      stage: projectStage(row),
+      role: row.role,
+      entryId: row.entryId,
+      rootPath: row.rootPath,
+      projectId: row.projectId,
+      operation: row.operation,
+      count: row.count,
+      skillCount: row.skillCount,
+      files: showFiles ? row.files : undefined,
+      jobId: row.skillJobId ?? row.jobId,
+      done: row.done,
+      originalHead: row.originalHead,
+      commitSha: row.commitSha,
+      installSkills: row.installSkills,
+      uncommitted: row.uncommitted,
+    })),
   }
 }
 

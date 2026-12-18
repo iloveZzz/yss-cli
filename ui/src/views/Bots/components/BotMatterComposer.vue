@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
-import type { ChannelIntent } from '@yss/protocol/contracts/bot-channel-routing.js'
+import type { ProfessionalIntent as ChannelIntent } from '@yss/protocol/contracts/bot-professional-routing.js'
 import type { Assistant, BotDraft } from '@/services/workbench-bots'
 import type { ChannelMatter } from '@/services/workbench-matters'
 import { matterName, matterStatusLabel, nameOf } from '../schemas/channel-matter'
@@ -17,6 +17,7 @@ const props = defineProps<{
   recipientIds: string[]
   hostId?: string
   intent: ChannelIntent
+  previewRoute: (ids: string[]) => ChannelIntent
   answerId?: string
   defaultId: string
   sourceId: string
@@ -59,6 +60,14 @@ const candidates = computed(() => props.candidates.filter(row => !targetIds.valu
 const available = computed(() => props.members.filter(row => !row.archived))
 const missing = computed(() => ids.value.filter(id => !available.value.some(row => row.id === id)))
 const name = (id: string) => nameOf(id, props.members)
+const selectionPreview = computed(() => {
+  if (ids.value.length === 1) return '直达 ' + name(ids.value[0]!)
+  if (mode.value === 'new') return name(props.hostId || props.defaultId) + (ids.value.length ? ' 主持分工' : ' 接收')
+  if (!ids.value.length) return '未点名，返回输入区查看分配结果'
+  const route = props.previewRoute(ids.value)
+  if (route.mode === 'clarify') return route.reason
+  return route.independent ? route.reason + ' · ' + route.independent.map(shortName).join('、') : host.value + ' 主持分工'
+})
 function open(next: 'recipients' | 'new' | 'target') {
   const panel = dialogOpen.value ? document.getElementById('bot-composer-dialog') : null
   if (next === 'target') targetIds.value = selection.value
@@ -116,12 +125,27 @@ function focusInput(event: Event) {
     </Button>
     <span v-if="conflict" class="text-amber-800">引用与当前事项不同，发送前请核对归属。</span>
     <span v-if="invalid.length" class="text-destructive">所选成员已失效，请重新点名。原稿已保留。</span>
+    <span v-else-if="intent.idle" role="status" :title="'一般答复 · ' + shortName(defaultId)">按专业分配</span>
+    <span v-else-if="intent.independent" role="status">{{ intent.reason }} · {{ intent.independent.map(shortName).join('、') }}</span>
+    <template v-else-if="intent.mode === 'clarify'">
+      <span role="status" class="text-amber-800 dark:text-amber-300">
+        {{ intent.reason }}
+        <template v-if="!intent.choices?.length || (intent.candidates?.length ?? 0) > 5">{{ intent.candidates?.map(shortName).join('、') }}</template>
+      </span>
+      <div v-if="intent.choices?.length && (intent.candidates?.length ?? 0) <= 5" class="flex flex-wrap gap-1" role="group" aria-label="选择本次接手人">
+        <Button v-for="id in intent.candidates" :key="id" type="button" size="sm" variant="outline"
+          :disabled="disabled || !intent.choices.includes(id)" :aria-label="'本次点名 ' + shortName(id)"
+          class="h-6 max-w-40 px-2" @click="emit('select', [id])">
+          <span class="truncate">{{ shortName(id) }}</span>
+        </Button>
+      </div>
+    </template>
     <span v-else-if="recipientIds.length === 1" role="status">点名直达 · {{ shortName(recipientIds[0]!) }}</span>
     <span v-else-if="recipientIds.length" role="status">{{ host }} 主持分工 · 已指定 {{ recipientIds.length }} 人</span>
     <Button v-else-if="intent.chooseMatter" type="button" size="sm" variant="outline" :disabled="disabled" @click="open('target')">
       有 {{ props.candidates.length }} 件未结事项，选择要继续的事项
     </Button>
-    <span v-else role="status" :class="!answerId && 'text-amber-800'">{{ intent.reason }}{{ answerId ? ' · ' + shortName(answerId) : intent.mode === 'clarify' ? '' : ' · 接手人不可用，请核对设置' }}</span>
+    <span v-else role="status" :class="!answerId && 'text-amber-800'">{{ intent.reason }}{{ answerId ? ' · ' + shortName(answerId) : ' · 接手人不可用，请核对设置' }}</span>
     <div class="ms-auto flex items-center gap-1">
       <Button type="button" size="sm" variant="ghost" aria-label="点名成员" :disabled="disabled" @click="open('recipients')"><AtSign />点名</Button>
       <Button type="button" size="sm" variant="ghost" title="另建事项" aria-label="另建事项" :disabled="disabled" @click="open('new')"><Plus /></Button>
@@ -131,7 +155,7 @@ function focusInput(event: Event) {
         <DialogHeader class="text-start pe-6">
           <DialogTitle class="text-[15px] font-semibold">{{ mode === 'target' ? '选择消息归属' : mode === 'recipients' ? '点名成员' : '另建事项' }}</DialogTitle>
           <DialogDescription class="text-xs leading-relaxed" v-if="mode === 'target'">选择后返回输入区，暂不发送。<br>保留正文、附件和点名。跨事项会移除原引用。</DialogDescription>
-          <DialogDescription class="text-xs leading-relaxed" v-else-if="mode === 'recipients'">单选直接发送给该成员。多选由主持统一分工。正文中的 @名字 仅作文本。</DialogDescription>
+          <DialogDescription class="text-xs leading-relaxed" v-else-if="mode === 'recipients'">单选直接发送给该成员。多选由主持统一分工。开启按专业分配时，明确要求分别给出只读意见可由多人各自回答。正文中的 @名字 仅作文本。</DialogDescription>
           <DialogDescription class="text-xs leading-relaxed" v-else>保留草稿和点名，移除原引用。回到输入区发送后创建事项。</DialogDescription>
         </DialogHeader>
         <div v-if="mode === 'target'" class="grid max-h-[55dvh] gap-2 overflow-y-auto p-1">
@@ -149,9 +173,7 @@ function focusInput(event: Event) {
           <label v-if="mode === 'new'" for="matter-new-draft" class="grid gap-2 text-sm">事项目标
             <Textarea id="matter-new-draft" v-model="draftText" :aria-invalid="!!error && !draftText.trim()" maxlength="32000" />
           </label>
-          <p class="text-xs text-muted-foreground">
-            {{ ids.length === 1 ? '直达 ' + name(ids[0]!) : (mode === 'new' ? name(hostId || defaultId) : host) + (ids.length ? ' 主持分工' : ' 接收') }}
-          </p>
+          <p class="text-xs text-muted-foreground" role="status">{{ selectionPreview }}</p>
           <Button v-for="id in missing" :key="id" variant="outline" type="button" size="lg" class="text-destructive" @click="toggle(id)">{{ name(id) }} · 已失效，移除<X /></Button>
           <input v-if="available.length > 6" v-model="search" type="search" aria-label="搜索频道成员"
             class="rounded-md border bg-background px-3 py-2 text-sm" placeholder="搜索姓名或职责" />

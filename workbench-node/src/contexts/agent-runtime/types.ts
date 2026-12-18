@@ -355,6 +355,8 @@ export interface AgentExecutionPort {
   readonly setupToolsGuideOnly?: boolean
   /** Scope automatic recall and history tools to this conversation. */
   readonly conversationHistoryOnly?: boolean
+  /** Explicit opt-in to text-only routing with no tools, sessions, skills or project context. */
+  readonly supportsIsolatedChannelSelection?: boolean
   channelServiceTag?(dataDir: string): string
   validateTarget?(dataDir: string, model: AgentTurnRequest['model']): void
   readonly supportsWorkspaceFiles?: boolean

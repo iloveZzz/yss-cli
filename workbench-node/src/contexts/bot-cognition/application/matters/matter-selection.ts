@@ -1,4 +1,5 @@
-import { asksForStatus, asksToContinue, routeChannel, needsCoordination, possibleUpgrade, requiresRepair } from '../../../../protocol/contracts/bot-channel-routing.js'
+import { channelDestination, refersToMatter, type RoutingContext } from '../../../../protocol/contracts/bot-professional-routing.js'
+import { asksForStatus, needsCoordination, possibleUpgrade, requiresRepair } from '../../../../protocol/contracts/bot-channel-routing.js'
 import { stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { instructionText } from '../../../../protocol/contracts/bot-matter-control.js'
 export { instructionText } from '../../../../protocol/contracts/bot-matter-control.js'
@@ -25,6 +26,7 @@ export interface MatterContext {
   principal?: string
   projectIds?: string[]
   evidencePins?: Record<string, string>
+  routing?: RoutingContext['routing']
   roles?: Record<string, string>
   capability?: import('../../../../protocol/contracts/bot-channel-capabilities.js').CapabilityQuery
   projectsByMember?: Record<string, string>
@@ -43,6 +45,9 @@ export interface MatterSelection {
   newMatter?: boolean
   replyMatterId?: string
   recipientIds?: string[]
+  follow?: RoutingContext['follow']
+  images?: boolean
+  advisedId?: string
   fingerprint?: string
 }
 
@@ -90,11 +95,14 @@ export function routeSelection(context: MatterContext, input: MatterSelection, o
   const newGoal = input.newMatter || /另建事项|新建事项|新事项|另一个(?:问题|目标)|独立(?:目标|事项)/.test(text)
   if (explicit.size > 1 || (newGoal && explicit.size)) choose(open)
   let selected: ChannelMatter | undefined
-  const continuing = !newGoal && !recipientIds.length && open.length > 0 && asksToContinue(input.prompt)
-  const intent = routeChannel(input.prompt, recipientIds, context.roles ?? {}, !!newGoal || !!explicit.size || continuing, context.capability)
+  const continuing = !newGoal && !recipientIds.length && open.length > 0 && refersToMatter(input.prompt, context.routing?.enabled)
+  const intent = channelDestination(input.prompt, recipientIds, context.roles ?? {}, !!newGoal || !!explicit.size || continuing, context.capability,
+    { routing: context.routing, defaultId: context.defaultAssistantId, follow: input.follow, images: input.images })
+  if (intent.pending && input.advisedId && !recipientIds.length && !newGoal && !explicit.size && !continuing)
+    return { selectedId: undefined, recipientIds, assistantId: input.advisedId, create: false }
   if (intent.mode === 'clarify') throw new WorkbenchError('CONFLICT', intent.reason, 409)
   if (!newGoal && !explicit.size && (intent.mode === 'direct' || intent.mode === 'answer' && !continuation.test(text) && !possibleUpgrade(text) && !requiresRepair(text))) {
-    return { selectedId: undefined, recipientIds, assistantId: intent.id ?? context.defaultAssistantId ?? context.hostId, create: false }
+    return { selectedId: undefined, recipientIds: intent.independent ? [] : recipientIds, assistantId: intent.id ?? context.defaultAssistantId ?? context.hostId, create: false }
   }
   if (explicit.size) {
     selected = open.find(item => explicit.has(item.id))
@@ -108,7 +116,7 @@ export function routeSelection(context: MatterContext, input: MatterSelection, o
     if (matches.length > 1 || matches.some(item => affinity(item.goal, text) !== 'same')) choose(matches)
     if (matches.length === 1) selected = matches[0]
     else if (continuing || ((continuation.test(text) || /只要原因|不修了/.test(text)) && !needsCoordination(text))) {
-      if (open.length > 1 || (subjects(text).length && !possibleUpgrade(text) && !/只要原因|不修了/.test(text))) choose(open)
+      if (open.length > 1 || (!(continuing && context.routing?.enabled) && subjects(text).length && !possibleUpgrade(text) && !/只要原因|不修了/.test(text))) choose(open)
       selected = open[0]
     }
   }

@@ -3,7 +3,7 @@ import { accessSync, constants, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { createHash } from 'node:crypto'
 import { closeSync, mkdtempSync, openSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { inside, isProtectedFileName } from '../../../kernel/paths.js'
 import { sha256, WorkbenchError } from '../../../protocol.js'
@@ -103,8 +103,41 @@ export function projectIdentityMatches(root: string, probe: Probe) {
     (!probe.worktreePath || key(probe.worktreePath, 'git') === probe.worktreeKey)
 }
 
-export async function inspectProjectGit(root: string, pinRemotes = false, generated?: () => boolean) {
-  const probe = await probeProject(root, undefined, generated)
+// Include staged entries and names removed from the index but still present in HEAD.
+async function trackedChild(git: ReturnType<typeof gitAt>, name: string, head: string) {
+  if (await git(['ls-files', '--stage', '-z', '--', ':(icase,literal)' + name])) return true
+  if (!head) return false
+  const tree = await git(['ls-tree', '-z', '--name-only', head])
+  const key = name.normalize().toLowerCase()
+  return tree.split('\0').some(item => item.normalize().toLowerCase() === key)
+}
+
+// A shared checkout is fine for an existing channel, but its working tree is
+// not a grant to create nested repositories. Only the selected root can host them.
+export async function inspectChannelProject(parent: string) {
+  const probe = await inspectProjectGit(parent)
+  if (probe.parentRoot)
+    throw new WorkbenchError('PROJECT_GIT', '频道登记工程共用父仓，不能在此创建三仓。请选择仓库外的存放位置。', 409)
+  if (probe.status !== 'ready' || !probe.head)
+    throw new WorkbenchError('PROJECT_CHANGED', '频道登记工程没有可用的 Git 提交。请核对工程或更改存放位置。', 409)
+  if (nearestMarker(dirname(parent))) {
+    const outer = gitAt(dirname(parent))
+    const head = await outer(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], true)
+    if (await trackedChild(outer, basename(parent), head))
+      throw new WorkbenchError('PROJECT_GIT', '频道登记工程已由外层仓库跟踪，请选择独立的存放位置。', 409)
+  }
+  return { gitRoot: parent, digest: probe.digest, head: probe.head }
+}
+
+export async function inspectChannelParent(root: string) {
+  const { gitRoot, digest, head } = await inspectChannelProject(dirname(root))
+  if (await trackedChild(gitAt(gitRoot), basename(root), head))
+    throw new WorkbenchError('PROJECT_GIT', '目标目录已由频道登记工程跟踪，请选择其他目录。', 409)
+  return { gitRoot, digest }
+}
+
+export async function inspectProjectGit(root: string, pinRemotes = false, generated?: () => boolean, channelGitRoot?: string) {
+  const probe = await probeProject(root, undefined, generated, channelGitRoot)
   if (!pinRemotes || probe.status !== 'ready') return probe
   const git = gitAt(root)
   const remotes = await git(['remote', '-v'])
@@ -112,7 +145,7 @@ export async function inspectProjectGit(root: string, pinRemotes = false, genera
   return {...probe, digest: sha256(JSON.stringify([probe.digest, remotes, config]))}
 }
 
-async function probeProject(root: string, pendingCommit?: string, generated?: () => boolean): Promise<Probe> {
+async function probeProject(root: string, pendingCommit?: string, generated?: () => boolean, channelGitRoot?: string): Promise<Probe> {
   const directoryKey = key(root, 'dir')
   const git = gitAt(root)
   const top = await git(['rev-parse', '--show-toplevel'])
@@ -128,7 +161,9 @@ async function probeProject(root: string, pendingCommit?: string, generated?: ()
   let branch = 'refs/heads/main'
   let repositoryKey: string | undefined
   let repositoryPath: string | undefined
-  if (top) {
+  // Before the child has its own .git, discovery returns the channel checkout.
+  // Never use its HEAD, repository key, index or local config for the child.
+  if (top && !(parentRoot && parentRoot === channelGitRoot)) {
     const dir = resolve(root, await git(['rev-parse', '--absolute-git-dir']))
     const common = resolve(root, await git(['rev-parse', '--git-common-dir']))
     repositoryPath = common
@@ -140,23 +175,31 @@ async function probeProject(root: string, pendingCommit?: string, generated?: ()
     facts.push(sha256(index))
     if (head) {
       facts.push(head, await git(['symbolic-ref', '-q', 'HEAD'], true))
-      return result('ready', '工程已就绪', { repositoryKey, repositoryPath, worktreeKey, worktreePath: dir, head })
+      // An empty, untracked folder has no checkout of its own. A commit in an
+      // ancestor must not silently turn that ancestor into the selected project.
+      if (!parentRoot || !empty(root, false))
+        return result('ready', '工程已就绪', { repositoryKey, repositoryPath, worktreeKey, worktreePath: dir, head })
     }
-    branch = await git(['symbolic-ref', '-q', 'HEAD'], true)
-    if (!branch.startsWith('refs/heads/') || dir !== join(top, '.git') || common !== dir || !checkGitFiles(dir, branch) ||
-        stat(join(dir, 'logs/HEAD')) ||
-        await git(['rev-parse', '--verify', '--quiet', 'HEAD'], true) || await git(['for-each-ref', '--count=1']) ||
-        await git(['remote']) || (top === root ? index : await git(['ls-files', '--stage', '-z', '--', '.']))) {
-      return manual('未找到有效提交，仓库已有引用、暂存内容、远程或特殊配置，请先在本地核对。')
+    if (parentRoot && (stat(join(parentRoot, '.gitmodules')) ||
+        await trackedChild(gitAt(dirname(root)), basename(root), head)))
+      return manual('工程位于含子模块的父仓或已由父仓跟踪，请选择独立工程。')
+    if (!head) {
+      branch = await git(['symbolic-ref', '-q', 'HEAD'], true)
+      if (!branch.startsWith('refs/heads/') || dir !== join(top, '.git') || common !== dir || !checkGitFiles(dir, branch) ||
+          stat(join(dir, 'logs/HEAD')) ||
+          await git(['rev-parse', '--verify', '--quiet', 'HEAD'], true) || await git(['for-each-ref', '--count=1']) ||
+          await git(['remote']) || (top === root && index)) {
+        return manual('未找到有效提交，仓库已有引用、暂存内容、远程或特殊配置，请先在本地核对。')
+      }
+      await git(['check-ref-format', branch])
+      const objects = await git(['fsck', '--connectivity-only', '--no-reflogs', '--unreachable'])
+      if (objects.split('\n').some(line => /^(dangling|unreachable) commit /.test(line) && line.split(' ')[2] !== pendingCommit))
+        return manual('仓库中存在失去引用的提交，请先在本地核对历史。')
+      const config = await git(['config', '--null', '--list'])
+      if (config.split('\0').some(entry => /^(branch\..+\.(remote|pushremote|merge)|remote\.pushdefault)(\n|$)/i.test(entry)))
+        return manual('仓库已有分支跟踪或推送配置，请先核对远程归属。')
+      facts.push(branch, sha256(config))
     }
-    await git(['check-ref-format', branch])
-    const objects = await git(['fsck', '--connectivity-only', '--no-reflogs', '--unreachable'])
-    if (objects.split('\n').some(line => /^(dangling|unreachable) commit /.test(line) && line.split(' ')[2] !== pendingCommit))
-      return manual('仓库中存在失去引用的提交，请先在本地核对历史。')
-    const config = await git(['config', '--null', '--list'])
-    if (config.split('\0').some(entry => /^(branch\..+\.(remote|pushremote|merge)|remote\.pushdefault)(\n|$)/i.test(entry)))
-      return manual('仓库已有分支跟踪或推送配置，请先核对远程归属。')
-    facts.push(branch, sha256(config))
   }
   if (root === homedir() || root === dirname(root) || root.split(sep).some(isProtectedFileName) ||
       isPathInsideSensitiveHomeDir(root, homedir())) return manual('受保护目录不能自动初始化。')
@@ -188,7 +231,9 @@ async function probeProject(root: string, pendingCommit?: string, generated?: ()
     return stat(file) && (statSync(file).mode & 0o111) !== 0
   }))) return manual('仓库配置了提交钩子，请在本地完成首次提交。')
   if (top === root) return result('needs_initial_commit', '仓库尚无提交，将在当前分支建立首次空提交。', { branch, repositoryKey, repositoryPath })
-  if (parentRoot) return result('needs_independent_repo', '父仓库尚无提交。新建独立仓库后，父仓库可能识别到嵌套仓库。', { branch: 'refs/heads/main' })
+  if (parentRoot && parentRoot === channelGitRoot)
+    return result('needs_independent_repo', '将在频道登记工程内建立独立 Git 仓库。', { branch: 'refs/heads/main' })
+  if (parentRoot) return result('needs_independent_repo', '仅在当前空目录初始化 Git，父仓库可能将其显示为未跟踪目录。不会在父仓库暂存或提交。', { branch: 'refs/heads/main' })
   return result('needs_init', '目录为空，将初始化本地 Git 并建立首次空提交，不生成业务文件。', { branch })
 }
 
@@ -204,20 +249,21 @@ export async function initializeProjectGit(root: string, expected: Probe, { clai
 
 // Only a *completed* local generation job may authorize the non-empty case.
 // Do not stage generated files. The initial tree must still be empty.
-export async function initializeGeneratedGit(root: string, access: InitializationAccess, generated: () => boolean, repositoryKey?: string) {
-  const expected = await probeProject(root, undefined, generated)
-  if (expected.parentRoot || !expected.canInitialize) throw new WorkbenchError('PROJECT_GIT', expected.reason, 409)
+export async function initializeGeneratedGit(root: string, access: InitializationAccess, generated: () => boolean,
+  repositoryKey?: string, channelGitRoot?: string) {
+  const expected = await probeProject(root, undefined, generated, channelGitRoot)
+  if ((expected.parentRoot && expected.parentRoot !== channelGitRoot) || !expected.canInitialize) throw new WorkbenchError('PROJECT_GIT', expected.reason, 409)
   if (expected.repositoryKey !== repositoryKey) throw new WorkbenchError('PROJECT_CHANGED', 'Git 目录已变化，请重新检查。', 409)
-  return initialize(root, expected, access, generated)
+  return initialize(root, expected, access, generated, channelGitRoot)
 }
 
 async function initialize(root: string, expected: Probe, { claim, guard, authorize }: InitializationAccess,
-  generated?: () => boolean) {
+  generated?: () => boolean, channelGitRoot?: string) {
   const changed = () => new WorkbenchError('PROJECT_CHANGED', '工程状态已变化，请重新检查。', 409)
   const git = gitAt(root, true)
   const dir = join(root, '.git')
   await authorize()
-  let probe = await probeProject(root, undefined, generated)
+  let probe = await probeProject(root, undefined, generated, channelGitRoot)
   if (!probe.canInitialize || probe.digest !== expected.digest) throw changed()
   guard()
   if (probe.status !== 'needs_initial_commit') {

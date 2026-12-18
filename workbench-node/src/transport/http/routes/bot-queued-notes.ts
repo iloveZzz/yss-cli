@@ -3,6 +3,7 @@ import { opaqueId, WorkbenchError } from '../../../protocol.js'
 import type { BotsRoutesContext } from '../context.js'
 import { executionCheck } from '../mobile-action-check.js'
 import { extractActor } from './bot-handoff.js'
+import { matterRights } from './bot-matters.js'
 
 export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContext) {
   // === FR-04: Persistent Next-Turn Queue (`queue`) — NO volatile steer ===
@@ -90,6 +91,8 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
       }
       const mobile = ctx.sessionView(request.get('authorization'))
       const matterId = request.body?.matterId
+      if (request.body?.deliveryTag !== undefined && !matterRights(ctx, request).permissions.canCoordinate)
+        throw new WorkbenchError('FORBIDDEN', '请在有权发送的频道入口核对队列接收人。', 403)
       if (conv.delegationIsolated || (mobile?.kind === 'mobile' && !Array.isArray(request.body?.expectedNotes)))
         throw new WorkbenchError('FORBIDDEN', '请在原话题核对队列。', 403)
       if (matterId) {
@@ -116,6 +119,7 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
           {
             expectedRuntime: request.body?.expectedRuntime,
             expectedDefaultId: request.body?.expectedDefaultId,
+            expectedChannelProject: request.body?.expectedChannelProject,
             requestId: `qsend_${notes[0]!.id.slice(0, 18)}`,
             prompt: combinedPrompt,
             ...(matterId ? { matterId, confirmedMatterVersion: request.body.confirmedMatterVersion } : {}),
@@ -126,6 +130,8 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
           },
           {
             fromQueuedNote: true,
+            queuedDeliveryTag: !matterId && mobile?.kind !== 'mobile' && typeof request.body?.deliveryTag === 'string'
+              ? request.body.deliveryTag : undefined,
             ...(mobile?.kind === 'mobile'
               ? {
                   clientScope: 'mobile' as const,

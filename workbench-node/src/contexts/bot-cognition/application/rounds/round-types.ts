@@ -105,10 +105,14 @@ export interface RoundDelegationContext {
 }
 
 export interface RoundInternalOptions {
+  singleWaitingMember?: boolean
+  retryImages?: string[]
+  consultation?: import('../../../../protocol/contracts/bot-professional-routing.js').Consultation
   matterId?: string | null
   matterContinuation?: { manual: boolean; requestId: string; expertId?: string; scheduled?: boolean }
   restrictMatters?: boolean
   fromGuidance?: boolean
+  queuedDeliveryTag?: string
   fromQueuedNote?: boolean
   homeOwner?: boolean
   workspaceAccess?: ScopeAccess
@@ -193,6 +197,10 @@ export interface ExecuteRoundParams {
   nextRoundCount: number
   host: AgentHostKind
   prompt: string
+  professional?: boolean
+  separateAnswer?: boolean
+  imageSourceJob?: string
+  verifyChannelDelivery?: () => void
   userImages?: UserImageAttachmentDto[]
   modelImageResize?: { readonly maxDimension?: number, readonly maxBytes?: number }
   checkoutSnapshot: ModelRow | null

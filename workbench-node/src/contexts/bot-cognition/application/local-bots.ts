@@ -1,3 +1,4 @@
+import { checkChannelReceipt } from './rounds/channel-receipts.js'
 import { memberUnassigned } from '../domain/channel-member-skills.js'
 import { runInheritance } from './admin/run-inheritance.js'
 import { channelRuntimeCatalog } from './channel-membership.js'
@@ -65,7 +66,7 @@ export class LocalBots {
     private readonly workbench: Workbench,
     private readonly directoryRepo: BotDirectoryRepository,
     private readonly memoryRepo: BotMemoryRepository,
-    private readonly jobLedger: Pick<JobLedgerPort, 'listJobs' | 'listJobsByConversationId'>,
+    private readonly jobLedger: Pick<JobLedgerPort, 'listJobs' | 'listJobsByConversationId' | 'findJob'>,
     private readonly isPendingRequest?: (conversationId: string, requestId: string) => boolean,
     private readonly chatMedia?: ChatMediaStore,
   ) {}
@@ -486,7 +487,13 @@ export class LocalBots {
           ? this.chatMedia.validateDraftAttachments(fields.id, fields.images.map(i => i.mediaId))
           : fields.images)
       : (Array.isArray(current.images) ? current.images : [])
+    // Clarification can save several revisions of one unsent request. Consuming or
+    // clearing the draft starts a new selection budget, independent of matter drafts.
+    const routed = !fields.matterId && fields.text.trim() && object(object(this.records().channels
+      .find(channel => channel.id === conversation.ownerId)?.settings).routing).enabled
+    const routingStart = String(current.text ?? '').trim() ? current.routingStart ?? version : version + 1
     const nextDraft = { version: version + 1, text: fields.text, assistantId: fields.assistantId ?? null,
+      ...(routed ? { routingStart } : {}),
       needsRecipient: current.needsRecipient === true && !selected, reference: fields.reference ?? null,
       ...(fields.recipientIds ? { recipientIds: [...new Set(fields.recipientIds)] } : {}),
       ...(fields.replyMatterId ? { replyMatterId: fields.replyMatterId } : {}),
@@ -702,13 +709,17 @@ export class LocalBots {
     return { itemId: id, state }
   }
 
-  receipt(conversation: string, requestId: string) {
+  receipt(conversation: string, requestId: string, withdraw = false) {
     const convId = opaqueId.parse(conversation)
-    const { rounds } = this.conversation(convId)
+    const { rounds, conversation: current } = this.conversation(convId)
     const id = identifier.parse(requestId)
     const job = rounds.find(row => row.requestId === id)
     if (job) return { state: 'accepted', job }
     if (this.isPendingRequest?.(convId, id)) return { state: 'pending' }
+    if (this.records().channels.some(c => c.id === current.ownerId))
+      return { job: undefined, ...checkChannelReceipt({
+        store: this.store, directoryRepo: this.directoryRepo, jobLedger: this.jobLedger, chatMedia: this.chatMedia,
+      }, convId, id, withdraw) }
     return { state: 'notAccepted' }
   }
 

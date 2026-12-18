@@ -562,7 +562,11 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   }))
   app.post('/api/bots/:id/receipt/:requestId', (request, response) => {
     requireBotDetail(request)
-    const receipt = ctx.bots.receipt(request.params.id, request.params.requestId)
+    const withdraw = request.body?.withdraw === undefined ? false
+      : parseSecurityConstraintObject({ withdraw: z.boolean() }, request.body, '频道回执操作').withdraw
+    if (withdraw && (!canManageBots(request) || extractActor(request).delegatedBy))
+      throw new WorkbenchError('FORBIDDEN', '请在本机有管理权限的频道核对并撤回。', 403)
+    const receipt = ctx.bots.receipt(request.params.id, request.params.requestId, withdraw)
     const session = ctx.sessionView(request.get('authorization'))
     if (session?.kind === 'mobile') {
       const job = receipt.job
@@ -570,7 +574,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       response.json(
         own
           ? { state: 'accepted', job: { id: job.id, status: job.status } }
-          : { state: receipt.state === 'pending' ? 'pending' : 'missing' },
+          : { state: receipt.state === 'pending' && !('canWithdraw' in receipt) ? 'pending' : 'missing' },
       )
       return
     }
@@ -602,6 +606,34 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       return choices[0]!.root
     })
   }))
+  app.post('/api/bots/:id/channel-selection', ctx.localRead(async request => {
+    requireBotDetail(request)
+    if (!matterRights(ctx, request).permissions.canManage)
+      throw new WorkbenchError('FORBIDDEN', '请在本机频道核对接收范围。', 403)
+    const body = parseSecurityConstraintObject({
+      version: z.int().nonnegative(), service: z.string().length(64),
+    }, request.body, '频道选人')
+    const cancel = new AbortController()
+    request.res?.once('close', () => { if (!request.res?.writableEnded) cancel.abort() })
+    const { id, kind, member, automatic, scope } = await ctx.botRounds.selectMember(request.params.id, body.version, body.service, cancel.signal)
+    return { id, kind, member, automatic, scope }
+  }))
+  app.post('/api/bots/:id/consultation-resume', ctx.localRead(async request => {
+    requireBotDetail(request)
+    if (!matterRights(ctx, request).permissions.canManage)
+      throw new WorkbenchError('FORBIDDEN', '请在本机核对等待成员。', 403)
+    const { root, member } = parseSecurityConstraintObject({ root: identifier, member: identifier }, request.body, '继续等待项')
+    return forEntry(request, await ctx.botRounds.resumeWaitingMember(request.params.id, root, member))
+  }))
+  app.post('/api/bots/:id/consultation-retry', ctx.localRead(async request => {
+    requireBotDetail(request)
+    if (!matterRights(ctx, request).permissions.canManage)
+      throw new WorkbenchError('FORBIDDEN', '请在本机核对原答复。', 403)
+    const { root, member, previous, images } = parseSecurityConstraintObject({
+      root: identifier, member: identifier, previous: identifier, images: z.array(identifier).max(6).default([]),
+    }, request.body, '单人补答')
+    return forEntry(request, await ctx.botRounds.retryMember(request.params.id, root, member, previous, images))
+  }))
   app.post('/api/bots/:id/rounds', ctx.localRead(async (request) => {
     const view = ctx.sessionView(request.get('authorization'))
     const isMobile = view?.kind === 'mobile'
@@ -630,7 +662,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       restrictMatters: Boolean(view?.readOnly || view?.specId || view?.jobId),
       homeOwner: localOwner(request),
       workspaceAccess: workspaceAccess(request),
-      manageAudience: !!body?.audience && matterRights(ctx, request).permissions.canManage,
+      manageAudience: !!(body?.audience || body?.deliveryTags || body?.approvedOpinions) && matterRights(ctx, request).permissions.canManage,
       ...(isMobile
         ? {
             clientScope: 'mobile' as const,

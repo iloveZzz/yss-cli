@@ -52,11 +52,8 @@ export class CreationProjects {
         const probe = roots.get(root) ?? await inspectProjectGit(root)
         roots.set(root, probe)
         if (this.root(id) !== root) fail('所选目录已变化，请重新检查。', id)
-        const { parentRoot } = probe
-        const nested = parentRoot && probe.canInitialize
-        const status = nested ? 'manual_required' as const : probe.status
-        const reason = nested ? '当前目录属于父仓，请先在父仓完成首次提交或选择独立工程。' : probe.reason
-        const canInitialize = !nested && probe.canInitialize
+        // Preserve needs_independent_repo so the UI and the write both require explicit consent.
+        const { parentRoot, status, reason, canInitialize } = probe
         if (canInitialize) await access(id, 'write')
         const item = { projectId: id, name, path: root, parentRoot, status, reason, canInitialize,
           digest: sha256(JSON.stringify([id, probe.digest])) }

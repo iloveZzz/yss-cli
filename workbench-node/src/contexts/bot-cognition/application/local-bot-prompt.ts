@@ -28,6 +28,11 @@ export const sendSchema = z.object({
     host: z.string().min(1).max(32),
     model: z.object({ provider: z.string().max(64), id: z.string().max(128) }).nullable(),
   }).optional(),
+  approvedOpinions: z.object({
+    root: identifier, roundIds: z.array(identifier).max(32), hostTag: z.string().length(64),
+  }).strict().optional(),
+  routeDecision: z.string().length(64).optional(),
+  deliveryTags: z.record(identifier, z.string().length(64)).optional(),
   expectedDefaultId: identifier.optional(),
   audience: audienceChoice.optional(),
   expectedHostId: identifier.optional(),

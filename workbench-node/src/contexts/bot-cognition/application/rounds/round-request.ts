@@ -1,12 +1,16 @@
 import { memberUnassigned } from '../../domain/channel-member-skills.js'
 import { createHash } from 'node:crypto'
-import { recordedJob } from '../../../../kernel/storage/history.js'
+import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { WorkbenchError } from '../../../../protocol.js'
-import { BOT_MAX_USER_IMAGES_PER_TURN } from '../../../../protocol/contracts/bot-media.js'
-import type { ModelRow } from '../../../../store.js'
+import { composerReferences } from '../../../../protocol/contracts/bot-composer.js'
+import { BOT_MAX_USER_IMAGES_PER_TURN, userImageAttachmentsSchema, type UserImageAttachmentDto } from '../../../../protocol/contracts/bot-media.js'
+import { newId, type ModelRow } from '../../../../store.js'
+import { normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
+import { applyDefaults, type RunInheritance } from '../admin/run-inheritance.js'
 import { asArray, asObject, sendSchema } from '../local-bot-prompt.js'
-import { matterRequest } from '../matters/matter-routing.js'
-import { selectionKey, type RoundInternalOptions, type RoundRuntimeContext } from './round-types.js'
+import { draftFor, matterRequest } from '../matters/matter-routing.js'
+import { originalMaterials } from './channel-consultations.js'
+import { BOT_CATALOG_KIND, BOT_CONVERSATION_KIND, selectionKey, type RoundInternalOptions, type RoundRuntimeContext } from './round-types.js'
 
 // Both the initial lookup and the check inside the conversation lock must
 // compare the same original request, including its device and attachment digest.
@@ -130,6 +134,134 @@ export function prepareRoundRequest(
     requestedImageKey,
     replay,
   }
+}
+
+// Read only after acquiring the conversation lock and checking for a replay again.
+export function prepareRoundDraft(
+  ctx: RoundRuntimeContext,
+  convId: string,
+  request: ReturnType<typeof prepareRoundRequest>,
+  internal?: RoundInternalOptions,
+) {
+  const {
+    parsed, images, fromQueuedNote, externalRequest, isMobileClient, usesDesktopDraft,
+    trimmedPrompt, requestedSelection, requestedImageKey,
+  } = request
+  const conv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
+  if (!conv) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+  const catalogRaw = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
+  const assistants = asArray(catalogRaw?.assistants)
+  const channels = asArray(catalogRaw?.channels)
+  const owner = [...assistants, ...channels].find(row => row.id === conv.ownerId)
+  if (owner?.archived === true) {
+    throw new WorkbenchError('CONFLICT', '对象已归档，只能回看历史。', 409)
+  }
+  if (conv.archived === true) {
+    throw new WorkbenchError('CONFLICT', '历史对话只读。', 409)
+  }
+  if (ctx.contextSync?.isConversationInvalidated(convId)) {
+    throw new WorkbenchError('FORBIDDEN', '原会话因安全撤回或敏感配置变更已失效，请新建干净会话继续。', 403)
+  }
+  if (ctx.handoff?.isDraftingForConversation(convId)) {
+    throw new WorkbenchError('CONFLICT', '当前正在生成结构化交接摘要，请等待完成或停止后再继续。', 409)
+  }
+  const convVersion = typeof conv.version === 'number' ? conv.version : 0
+  if (convVersion !== parsed.version) {
+    throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
+  }
+  const view = ctx.bots.conversation(convId)
+  const inheritance = view.conversation.inheritance as RunInheritance | undefined
+  if (inheritance?.pending.length || inheritance?.automatic.some(key =>
+    key === 'project' || key === 'runtime' || key === 'thinkingLevel' || fromQueuedNote || isMobileClient || externalRequest)) {
+    throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变化，请先在本话题的运行设置中核对后发送。', 409)
+  }
+  // Capture unambiguous defaults for this turn even if the desktop has not been reopened.
+  if (inheritance?.needsSync) Object.assign(conv, applyDefaults(conv, inheritance))
+  const rounds = view.rounds
+  if (rounds.some(r => !terminalJobStatus(String(r.status ?? '')))) {
+    throw new WorkbenchError('CONFLICT', '当前仍有未结束的执行轮次。', 409, { reason: 'conversationBusy' })
+  }
+  const jobId = newId()
+  const rawDraft = usesDesktopDraft ? draftFor(conv, parsed.draftMatterId) : {}
+  const pickedReferences = fromQueuedNote ? [] : composerReferences.parse(rawDraft.composerReferences ?? [])
+  const draftImagesParsed = usesDesktopDraft
+    ? userImageAttachmentsSchema.safeParse(rawDraft.images ?? [])
+    : { success: true as const, data: [] as UserImageAttachmentDto[] }
+  const pickedImages: UserImageAttachmentDto[] = draftImagesParsed.success ? draftImagesParsed.data : []
+  const sharedImages = internal?.consultation && !internal.consultation.attempt
+  if (internal?.consultation) pickedImages.push(...originalMaterials(ctx, convId, internal.consultation))
+  if (internal?.retryImages?.length) {
+    if (!ctx.chatMedia) throw new WorkbenchError('CONFLICT', '图片服务不可用。', 409)
+    pickedImages.push(...ctx.chatMedia.validateDraftAttachments(convId, internal.retryImages))
+  }
+  if (!trimmedPrompt && !pickedReferences.some(item => item.kind === 'skill') && pickedImages.length === 0 && !images.length) {
+    throw new WorkbenchError('INVALID_INPUT', '请输入任务描述、附带图片或选择本轮技能。')
+  }
+  if (usesDesktopDraft) {
+    if (Number(rawDraft.version ?? 0) !== parsed.draftVersion) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿已变化，请重新保存草稿。', 409)
+    }
+    if (rounds.some(round => asObject(round.bot).draftVersion === parsed.draftVersion &&
+        asObject(round.bot).draftMatterId === parsed.draftMatterId)) {
+      throw new WorkbenchError('CONFLICT', '这份草稿已发送，请查看原轮或保存新草稿。', 409)
+    }
+    if (String(rawDraft.text ?? '').trim() !== trimmedPrompt) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿已变化，请重新保存草稿。', 409)
+    }
+    if (selectionKey(pickedReferences) !== requestedSelection) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿中的技能或助手引用已变化，请重新核对后发送。', 409)
+    }
+    if (pickedImages.map(i => i.mediaId).join(',') !== requestedImageKey) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿中的图片附件已变化，请重新核对后发送。', 409)
+    }
+    if (rawDraft.needsRecipient === true) {
+      throw new WorkbenchError('CONFLICT', '点名助手已移出过，请重新选择接手助手。', 409)
+    }
+  }
+  const channel = channels.find(c => c.id === conv.ownerId)
+  return { conv, convVersion, channel, assistants, inheritance, rounds, jobId, rawDraft, pickedReferences, pickedImages, sharedImages }
+}
+
+export function resolveRoundRecipient(
+  { parsed, isMobileClient }: ReturnType<typeof prepareRoundRequest>,
+  { channel, conv, assistants, pickedReferences }: ReturnType<typeof prepareRoundDraft>,
+) {
+  if (channel && pickedReferences.some(item => item.kind === 'assistant')) {
+    throw new WorkbenchError('CONFLICT', '频道请通过成员选择器指定接手助手。', 409)
+  }
+  let assistant: ModelRow | undefined
+  if (channel) {
+    const chSettings = asObject(channel.settings)
+    const members = Array.isArray(chSettings.memberIds) ? chSettings.memberIds.map(String) : []
+    if (!members.includes(parsed.assistantId)) {
+      throw new WorkbenchError('CONFLICT', '所选助手不在当前频道成员中。', 409)
+    }
+    assistant = assistants.find(a => a.id === parsed.assistantId && a.archived !== true)
+  } else {
+    if (parsed.assistantId !== conv.ownerId) {
+      throw new WorkbenchError('INVALID_INPUT', '助手与当前会话所属对象不一致。')
+    }
+    assistant = assistants.find(a => a.id === conv.ownerId && a.archived !== true)
+  }
+  if (!assistant) {
+    throw new WorkbenchError('CONFLICT', '接手助手不存在或已归档。', 409)
+  }
+  const assistantSettings = asObject(assistant.settings)
+  const runtime = asObject(channel ? assistantSettings.runtime : conv.runtime ?? assistantSettings.runtime)
+  const host = normalizeActiveAgentHost(runtime.host)
+  if (!host) {
+    throw new WorkbenchError('NOT_IMPLEMENTED', `暂不支持宿主：${String(runtime.host ?? 'unknown')}`, 501)
+  }
+  const rawModel = runtime.model && typeof runtime.model === 'object' && !Array.isArray(runtime.model)
+    ? (runtime.model as { provider?: unknown, id?: unknown })
+    : null
+  const requestedModel = rawModel && typeof rawModel.provider === 'string' && typeof rawModel.id === 'string'
+    ? { provider: rawModel.provider, id: rawModel.id }
+    : null
+  if (host === 'opencode' && isMobileClient) {
+    throw new WorkbenchError('FORBIDDEN', 'OpenCode 未开放移动端执行。', 403)
+  }
+  return { assistant, assistantSettings, runtime, host, requestedModel }
 }
 
 export function resolveRoundProject(ctx: RoundRuntimeContext, convId: string, parsed: ReturnType<typeof sendSchema.parse>,

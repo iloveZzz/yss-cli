@@ -104,6 +104,8 @@ export const BOT_COGNITION_RECORD_KINDS = [
   'botCanvasSnapshot',
   'botCatalog',
   'botChannelMatter',
+  'botChannelReceipt',
+  'botRoutingDecision',
   'botCognitiveReview',
   'botConfigSnapshot',
   'botConversation',
@@ -138,7 +140,7 @@ export const BOT_COGNITION_RECORD_KINDS = [
   'botSetupReceipt',
   'botStructuredInput',
   'botWatcher',
-] as const // 34
+] as const // 46
 
 export const TEAM_FORGE_RECORD_KINDS = [
   'mergeRequestSources',

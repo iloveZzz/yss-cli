@@ -11,11 +11,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { assistantLabel, getBotRuntime, type Assistant, type ChannelRuntime, type ChannelSettings } from '@/services/workbench-bots'
 import { agentHostLabels } from '@/services/workbench-platform'
 import type { ChannelCapability } from '@yss/protocol/contracts/bot-channel-capabilities.js'
+import ChannelRoutingSettings from './ChannelRoutingSettings.vue'
 import MemberCapabilities from './MemberCapabilities.vue'
 import BotAvatar from './BotAvatar.vue'
 import BotChannelAvatar from './BotChannelAvatar.vue'
 
-const props = defineProps<{ capabilities?: ChannelCapability[]; assistants: Assistant[]; channelRuntimes?: ChannelRuntime[]; projects?: { id: string; name: string }[]; creating?: boolean; loading?: boolean }>()
+const props = defineProps<{ saved?: ChannelSettings; capabilities?: ChannelCapability[]; assistants: Assistant[]; channelRuntimes?: ChannelRuntime[]; projects?: { id: string; name: string }[]; creating?: boolean; loading?: boolean }>()
 const byMember = computed(() => new Map(props.capabilities?.map(member => [member.assistantId, member])))
 const emit = defineEmits<{ newAssistant: [] }>()
 const fields = defineModel<ChannelSettings>({ required: true })
@@ -75,10 +76,11 @@ function coordinationIssue(bot: Assistant) {
 const explicitMembers = computed(() => eligible.value.filter(bot => props.channelRuntimes?.some(rt =>
   rt.host === bot.settings.runtime.host && rt.requiresExplicitModel)))
 
-watch(explicitMembers, (members, _, cleanup) => {
+// Editing examples in the routing form must not restart an in-flight runtime check.
+watch(() => JSON.stringify([...new Set(explicitMembers.value.map(runtimeKey))].sort()), (_, _previous, cleanup) => {
   const controller = new AbortController()
   cleanup(() => controller.abort())
-  const runtimes = new Map(members.map(member => [runtimeKey(member), member.settings.runtime]))
+  const runtimes = new Map(explicitMembers.value.map(member => [runtimeKey(member), member.settings.runtime]))
   readiness.value = {}
   for (const [key, runtime] of runtimes) {
     void getBotRuntime(runtime, controller.signal)
@@ -154,6 +156,8 @@ function toggle(memberId: string, include: boolean) {
         <p v-else-if="!creating && !fields.coordinatorId && !fields.addCoordinator" class="bot-member-hint muted">沿用原默认助手</p>
       </div>
     </section>
+
+    <ChannelRoutingSettings v-if="selectedIds.size" v-model="fields" :saved="saved" :assistants="assistants" :capabilities="capabilities" />
 
     <section class="bot-channel-members" :aria-labelledby="id + '-members'">
       <header class="bot-channel-section-heading">

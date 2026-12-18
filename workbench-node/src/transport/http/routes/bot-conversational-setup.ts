@@ -37,7 +37,7 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: ServerCo
   // === FR-04.1: System-level "用对话搭建" Setup Guide Session (403 for DSH read-only & delegatedBy) ===
   app.get('/api/bots/setup-guide', ctx.localRead(async (request) => {
     const actor = extractSetupActor(request, ctx)
-    return ctx.setupGuide.getView(actor)
+    return ctx.setupGuide.getView(actor, request.query.view === 'templates' ? 'templates' : 'guide')
   }))
 
   app.post('/api/bots/setup-guide/draft', (request, response) => {
@@ -47,7 +47,7 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: ServerCo
 
   app.post('/api/bots/setup-guide/runtime', (request, response) => {
     const actor = extractSetupActor(request, ctx)
-    response.json(ctx.setupGuide.setRuntime(request.body, actor))
+    response.json(ctx.setupGuide.setRuntime(request.body, actor, request.query.view === 'templates' ? 'templates' : 'guide'))
   })
 
   app.post('/api/bots/setup-guide/send', ctx.localRead(async (request) => {

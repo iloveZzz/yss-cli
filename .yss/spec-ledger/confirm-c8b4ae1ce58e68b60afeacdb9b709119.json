@@ -1,0 +1,28 @@
+{
+  "actor": "zhudaoming",
+  "artifactDigest": "cec7f7271c3cb6c244697b512610a4dbfa06428995cfc7f04833eccf3f1c71d6",
+  "createdAt": "2026-12-17T16:30:59.221Z",
+  "files": [
+    {
+      "isText": true,
+      "kind": "spec",
+      "normalizedSha256": "29a32c077fe5017dc2c6553b3fb0a2c4ced492f8ace1b8d481c00dc0d03ac8ce",
+      "path": "docs/spec/2026-12-17-bot-channel-routing/2026-12-17-bot-channel-routing-spec.md",
+      "sha256": "29a32c077fe5017dc2c6553b3fb0a2c4ced492f8ace1b8d481c00dc0d03ac8ce",
+      "size": 41568
+    }
+  ],
+  "id": "c8b4ae1ce58e68b60afeacdb9b709119",
+  "kind": "confirm",
+  "normalizedDigest": "cec7f7271c3cb6c244697b512610a4dbfa06428995cfc7f04833eccf3f1c71d6",
+  "origin": {
+    "afterBasis": "84f328c54703a51458816ff8c1635e1c8666b73126dd010a52b4e16b12e6ffdf",
+    "recordedAt": "2026-12-17T16:30:59.221Z",
+    "requestHash": "e9dd84f4abcb2c83ba6c3379925dbb52339610b89bb488f155097d9686f3dd9a",
+    "requestId": "implement-bot-channel-routing-29a32c077fe5",
+    "sourceDigest": "29a32c077fe5017dc2c6553b3fb0a2c4ced492f8ace1b8d481c00dc0d03ac8ce"
+  },
+  "schemaVersion": 1,
+  "scope": "工作台普通频道的按专业分配、同题追问、多人只读独立答复与事项衔接。含研发、发布运维、代码审查三个场景的分流配置、存量切换、交互说明与验收。",
+  "specPath": "docs/spec/2026-12-17-bot-channel-routing/2026-12-17-bot-channel-routing-spec.md"
+}

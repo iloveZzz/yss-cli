@@ -4,6 +4,7 @@ import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
 import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
+import { channelDestination, routingScope } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { guideRecipient } from '../../../../protocol/bot-guidance.js'
 import { botRuntimeSchema } from '../admin/admin-types-and-options.js'
 import { activeTurnGuideSchema } from '../../../../protocol/contracts/mobile.js'
@@ -265,6 +266,11 @@ export async function guideActiveRound(
         )
       }
 
+      if (bot.routingScope) {
+        const member = ctx.matters?.context(convId).capability?.(currentAssistantId)
+        if (!member || member.blocked || routingScope(member) !== bot.routingScope)
+          throw new WorkbenchError('CONFLICT', '原接手人的接收范围有变，已保留追加内容。', 409)
+      }
       const active = ctx.activeJobs.get(jid)
       const host = active?.host ?? (typeof bot.host === 'string' ? bot.host : '')
       const steerId = `str_${randomBytes(10).toString('hex')}`
@@ -407,6 +413,16 @@ export async function guideActiveRound(
 
     // Validate before withdrawing a note or revoking a pending approval.
     const target = resolveRecipient()
+    if (bot.consultation) {
+      throw new WorkbenchError('CONFLICT', '分别答复只允许追加给当前接手人。请把新问题放入下轮队列。', 409)
+    }
+    const context = channel && !bot.matterId && actor.clientScope !== 'mobile' ? ctx.matters?.context(convId) : undefined
+    const smart = context?.routing?.enabled
+    const destination = smart && context ? channelDestination(input.text, [target.id], context.roles ?? {}, false,
+      context.capability, { routing: context.routing }) : undefined
+    const cap = smart && context ? context.capability?.(target.id) : undefined
+    if (smart && (!cap?.deliveryTag || destination?.mode !== 'direct'))
+      throw new WorkbenchError('CONFLICT', destination?.reason || '改向目标不可用，请先核对。', 409)
     if (ctx.store.jobByRequest(input.requestId)) {
       throw new WorkbenchError('CONFLICT', '改向请求号已用于其他任务，请核对原任务。', 409)
     }
@@ -468,6 +484,8 @@ export async function guideActiveRound(
           assistantId: target.id,
           ...(mobileMatter ? { matterId: mobileMatter, confirmedMatterVersion:ctx.matters?.service.require(mobileMatter).version } :
             typeof bot.matterId === 'string' ? { matterId: bot.matterId, recipientIds: [target.id] } : {}),
+          ...(cap?.deliveryTag ? { recipientIds: [target.id], deliveryTags: { [target.id]: cap.deliveryTag },
+            expectedChannelProject: cap.projectId || 'no_project' } : {}),
           expectedRuntime: target.runtime,
           ...(actor.workspaceAccess && typeof bot.scopeVersion === 'string' ? {
             scopeVersion: bot.scopeVersion, homeId: bot.preferredHomeId,
