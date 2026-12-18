@@ -498,7 +498,8 @@ export function assembleTurnPromptAndSession(
   const materialGuide = useHome || checkoutSnapshot ? [
     '只按需读取。分段用原工程、路径、digest 和 offset 续读，换版重新核对，不拼接；未读完整不可整份覆盖。',
     ratio != null && ratio >= 0.5 ? '优先复用已核实同版本、仍有权限的区间，仅补缺口。' : '',
-    /盘点|通读|逐份|全部|所有|未完成|未关闭|进度|审计|状态|inventory/i.test(trimmedPrompt)
+    /盘点|通读|逐份|审计|inventory/i.test(trimmedPrompt) ||
+      (!input.projectSummary && /全部|所有|未完成|未关闭|进度|状态/.test(trimmedPrompt))
       ? '批量核对先建可见清单，按工程、检出和文件去重。文件规格盘点用 list 或 list_files 传 inventory=true 逐份补查目录（含 wiki/scope.md 和 docs/spec）。其他命名另用普通清单核对。清单截断则缩小目录继续列举。逐项先查状态、当前版确认、修订和未决项。搜索漏项自动分批补查，旧版批准不能代替新版。要求通读时覆盖同一版本全部区间，标出未读部分。按已判定、依据不足、尚未核对分别计数，给出依据与缺口。文件证据不等于工作台签收。'
       : '',
   ].filter(Boolean).join('\n') : ''
