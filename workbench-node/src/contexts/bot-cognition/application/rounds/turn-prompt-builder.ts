@@ -503,7 +503,10 @@ export function assembleTurnPromptAndSession(
       ? '批量核对先建可见清单，按工程、检出和文件去重。文件规格盘点用 list 或 list_files 传 inventory=true 逐份补查目录（含 wiki/scope.md 和 docs/spec）。其他命名另用普通清单核对。清单截断则缩小目录继续列举。逐项先查状态、当前版确认、修订和未决项。搜索漏项自动分批补查，旧版批准不能代替新版。要求通读时覆盖同一版本全部区间，标出未读部分。按已判定、依据不足、尚未核对分别计数，给出依据与缺口。文件证据不等于工作台签收。'
       : '',
   ].filter(Boolean).join('\n') : ''
-  const fullPrompt = [continuation, materialGuide, verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, directWrite, shapingGuidance, receiptSection, composedBase, input.projectSummary, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice]
+  const summaryGuide = input.projectSummary
+    ? '如果用户只问工程概况，直接使用本轮工作台摘要回答，不调用工具。按可见工程列出角色、骨架、技能、Git 和验证状态。没有列出的信息标为未核实，不通过读取安装清单或其他仓库来推断。明确要求核对文件或规格细节时，按原权限只补查所需内容。'
+    : ''
+  const fullPrompt = [continuation, materialGuide, verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, directWrite, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice, input.projectSummary, summaryGuide]
     .filter(Boolean).join('\n\n')
 
   return {
