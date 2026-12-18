@@ -16,6 +16,8 @@ export interface EngineeringOperation {
 export interface EngineeringCatalog {
   operations: EngineeringOperation[]
   scaffold: {
+    architectures?: string[]
+    productHome?: boolean
     intoEmpty?: boolean
     platforms: {
       id: string

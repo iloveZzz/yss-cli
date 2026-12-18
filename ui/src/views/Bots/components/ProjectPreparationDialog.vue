@@ -55,7 +55,7 @@ function show(result?: ProjectPreparation) {
   void nextTick(() => {
     if (body.value) {
       body.value.scrollTop = 0
-      body.value.focus({ preventScroll: true })
+      body.value.closest('[role=dialog]')?.querySelector<HTMLElement>('.prepare-title')?.focus({preventScroll:true})
     }
   })
 }
@@ -124,7 +124,7 @@ async function saveProposal() {
     }
   } finally { busy.value = false }
 }
-async function advance() {
+async function advance(usePrepared=false) {
   if (!plan.value || busy.value || props.disabled || recheck.value) return
   if (plan.value.status === 'completed') return emit('prepared', plan.value)
   busy.value = true
@@ -134,11 +134,11 @@ async function advance() {
   try {
     // Only continue admitted work. A new preview, recovery or skill install needs a fresh click.
     do {
-      const next = await advanceProjectPreparation(plan.value, recovering.value)
+      const next = await advanceProjectPreparation(plan.value, recovering.value,usePrepared)
       if (controller.signal.aborted) return
       if (next.status !== plan.value.status && !['running', 'recovering'].includes(next.status)) show(next)
       else plan.value = next
-      if (next.status === 'completed') return emit('prepared', next)
+      if (next.status === 'completed') { show(next); return }
       if (!processing.value) break
       const currentJob = next.entries.find(entry => !entry.done)?.jobId
       delay = currentJob && currentJob === lastJob ? Math.min(delay * 1.5, 2500) : 400
@@ -161,9 +161,9 @@ function closeDialog() {
 
 <template>
   <Dialog :open="dialogOpen" @update:open="!$event && closeDialog()">
-    <DialogContent @close-auto-focus="!dialogOpen && emit('close')" class="prepare-dialog" :class="{ 'is-channel': channel }">
+    <DialogContent @close-auto-focus="!dialogOpen && emit('close')" class="prepare-dialog wizard" :class="{ 'is-channel': channel }">
       <DialogHeader class="prepare-header">
-        <DialogTitle class="prepare-title">
+        <DialogTitle tabindex="-1" class="prepare-title">
           <component :is="plan ? ListChecks : FolderTree" :size="20" aria-hidden="true" />
           {{ plan ? (plan.status === 'preview' ? '预览工程变更' : '工程准备进度') : channel ? '新建研发项目' : selected ? '准备当前工程' : '新建工程' }}
         </DialogTitle>
@@ -181,7 +181,7 @@ function closeDialog() {
       <template v-else>
         <div ref="body" tabindex="-1" class="prepare-body">
           <p v-if="initial && busy" role="status" class="loading"><Spinner />正在核对上次进度…</p>
-          <PreparationReview v-else-if="plan" :plan="plan" :channel="channel" :processing="processing" />
+          <PreparationReview v-else-if="plan" :plan="plan" :channel="channel" :processing="processing" :busy="busy || disabled" @update="plan = $event" />
         </div>
         <p v-if="error || plan?.error" role="alert" class="prepare-error">
           <CircleAlert :size="16" />{{ error || plan?.error }}
@@ -192,7 +192,8 @@ function closeDialog() {
             <Button v-if="canEdit" class="adjust" size="sm" type="button" variant="outline" :disabled="busy" @click="revise">调整配置</Button>
             <Button v-if="plan.status === 'preview' && !plan.proposal" size="sm" type="button" variant="outline"
               :disabled="busy || disabled" @click="saveProposal">保存为提案</Button>
-            <Button size="sm" type="button" :disabled="busy || disabled" @click="advance">
+            <Button v-if="plan.status==='blocked' && plan.entries.some(e=>e.validation && e.validation.status!=='passed')" size="sm" variant="outline" :disabled="busy||disabled" @click="advance(true)">使用工程，保留验证待办</Button>
+            <Button size="sm" type="button" :disabled="busy || disabled" @click="$event.detail<2 && advance()">
               <Spinner v-if="busy" />{{ busy ? '处理中…' : recovering ? '预览事务恢复' : actions[plan.status] }}
             </Button>
           </template>

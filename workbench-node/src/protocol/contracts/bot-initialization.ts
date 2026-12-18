@@ -15,12 +15,12 @@ export interface InitializationChoice {
 }
 export interface InitializationInput {
   targets: InitializationChoice[]
-  backend: 'ddd' | 'mvc'
+  backend: 'ddd7' | 'ddd' | 'mvc'
   basePackage: string
   groupId: string
 }
 export interface InitializationRow extends InitializationChoice {
-  operation: 'init' | 'attach' | 'scaffoldFrontend' | 'scaffoldDdd' | 'scaffoldMvc' | 'reuse' | 'directories'
+  operation: 'init' | 'attach' | 'scaffoldFrontend' | 'scaffoldDdd7' | 'scaffoldDdd' | 'scaffoldMvc' | 'reuse' | 'directories'
   count: number
   directories: string[]
   existing?: number

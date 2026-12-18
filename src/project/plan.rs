@@ -198,8 +198,10 @@ pub fn plan(bundle: &Bundle, request: &ProjectRequest) -> Result<ProjectPlan> {
         });
     if let Some(variables) = variables {
         for (key, value) in variables {
-            if !matches!(key.as_str(), "projectName" | "businessDomain" | "teamSize")
-                || value.is_empty()
+            if !matches!(
+                key.as_str(),
+                "projectName" | "businessDomain" | "teamSize" | "projectKey" | "productScope"
+            ) || value.is_empty()
                 || value.len() > 1024
                 || value.chars().any(char::is_control)
                 || value.contains("__YSS_")
@@ -237,6 +239,18 @@ pub fn plan(bundle: &Bundle, request: &ProjectRequest) -> Result<ProjectPlan> {
                 },
             ),
         );
+    }
+    if vars.contains_key("projectKey") || vars.contains_key("productScope") {
+        if profile != crate::model::Profile::Spec
+            || installation != InstallationKind::Project
+            || !vars.contains_key("projectKey")
+        {
+            return Err(YssError::new(
+                ErrorCode::Argument,
+                "完整产品资料需 Spec 项目与 --project-key",
+            ));
+        }
+        product_home(&mut desired, &vars)?;
     }
     let mut report = ProjectReport {
         root: path.display().to_string(),
@@ -554,4 +568,82 @@ fn render(bytes: &[u8], vars: &BTreeMap<String, String>, path: &str) -> Result<V
         })?;
         Ok(replace(text, vars).into_bytes())
     }
+}
+
+fn product_home(
+    desired: &mut BTreeMap<RelPath, (Ownership, RenderedFile)>,
+    vars: &BTreeMap<String, String>,
+) -> Result<()> {
+    let key = &vars["projectKey"];
+    let name = &vars["projectName"];
+    if key.len() > 96
+        || !key.starts_with(|c: char| c.is_ascii_lowercase())
+        || !key.split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+        || name.trim().is_empty()
+        || name.trim() != name
+        || matches!(name.as_str(), "." | "..")
+        || name.contains(['/', '\\'])
+        || vars.values().any(|value| {
+            value.split_whitespace().any(|s| {
+                s.starts_with('/') || s.contains(":\\") || (s.contains("://") && s.contains('@'))
+            })
+        })
+    {
+        return Err(YssError::new(
+            ErrorCode::Argument,
+            "标识须以小写字母开头，单个短横线分隔英文数字短词。产品名不能为空，资料不能含本机路径或凭据",
+        ));
+    }
+    let quote = |s: &str| serde_json::Value::String(s.into()).to_string();
+    let yaml = format!(
+        "\nproduct_name: {}\nproject_key: {}\nhome_role: spec\nbusiness_domain: {}\nteam_size: {}\nrepositories: REPOSITORIES.md\nwiki: wiki/index.md\nscope: wiki/scope.md\nglossary: CONTEXT.md\nspecifications: docs/spec/\nprototypes: prototypes/\ndecisions: docs/adr/\n",
+        quote(name),
+        quote(key),
+        quote(&vars["businessDomain"]),
+        quote(&vars["teamSize"])
+    );
+    let nav = format!(
+        "\n## {name} · 产品 Home ({key})\n\n[知识索引](wiki/index.md) · [产品范围](wiki/scope.md) · [词汇](CONTEXT.md) · [业务规格](docs/spec/) · [原型](prototypes/) · [跨仓决策](docs/adr/) · [工程地图](REPOSITORIES.md)\n\n工程关系以实际绑定后的地图为准。项目来源与已安装技能见 `.yss/project.json`，使用 `yss doctor --root .` 核对。\n"
+    );
+    for (path, text) in [("yss-project.yaml", yaml), ("README.md", nav)] {
+        let (_, file) = desired.get_mut(&RelPath::new(path)?).ok_or_else(|| {
+            YssError::new(ErrorCode::InvalidInput, "当前模板缺少产品入口").at(path)
+        })?;
+        file.bytes.extend_from_slice(text.as_bytes());
+    }
+    let goal = vars
+        .get("productScope")
+        .map(|s| format!("{}\n\n依据：创建项目时用户提供，尚未确认为业务规格。", s))
+        .unwrap_or_else(|| "待定义".into());
+    for (path, text) in [
+        (
+            "wiki/index.md",
+            format!(
+                "# {name} · 知识索引\n\n- [产品范围](scope.md)\n- [业务词汇](../CONTEXT.md)\n- [业务规格](../docs/spec/)\n- [工程地图](../REPOSITORIES.md)\n- [跨仓决策](../docs/adr/)\n"
+            ),
+        ),
+        (
+            "wiki/scope.md",
+            format!(
+                "# {name} · 范围说明\n\n## 产品目标\n\n{goal}\n\n## 范围内\n\n待定义\n\n## 范围外\n\n待定义\n\n## 待澄清\n\n待定义\n"
+            ),
+        ),
+        ("docs/adr/.gitkeep", String::new()),
+        ("docs/spec/.gitkeep", String::new()),
+        ("prototypes/.gitkeep", String::new()),
+    ] {
+        desired.entry(RelPath::new(path)?).or_insert((
+            Ownership::UserOwned,
+            RenderedFile {
+                bytes: text.into_bytes(),
+                mode: fs::observable_mode(0o644),
+            },
+        ));
+    }
+    Ok(())
 }

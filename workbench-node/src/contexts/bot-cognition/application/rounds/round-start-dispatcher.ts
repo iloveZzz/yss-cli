@@ -1,3 +1,4 @@
+import { channelProjectSummary } from './channel-project-summary.js'
 import { scaffoldRequest } from '../../../../protocol/contracts/bot-scaffold.js'
 import { routingScope, type Consultation, type ProfessionalIntent } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { channelSubmission, checkChannelReceipt } from './channel-receipts.js'
@@ -572,8 +573,14 @@ export async function startRound(
 
         const receipts = useHome || (checkoutSnapshot && !isDelegationRun && !deliveryScope && !matter?.expert && port?.tracksWorkspaceWrites)
           ? priorWrites(ctx, rounds, conv, !channel, matter?.id) : undefined
+        const projectSummary = isDirect && target===main && checkoutSnapshot && !channelMaterials &&
+          !group && !isDelegationRun && !isDelegationWakeup && !matter?.id && !deliveryScope &&
+          !fromQueuedNote && internal?.workspaceAccess
+          ? await channelProjectSummary(ctx,trimmedPrompt,main,channelSettings,options,internal.workspaceAccess,
+            !!parsed.channelProject || folderScope?.mode!=='default').catch(()=>'工作台工程摘要暂不可用，未核实的内容请标为未知。')
+          : undefined
         const { assembled, plan } = fitTurn(reduceHistory => assembleTurnPromptAndSession(ctx, {
-          historyBlock, historyReferenceBytes: bytes + Buffer.byteLength(opinions), reduceHistory, priorWrites: receipts,
+          projectSummary, historyBlock, historyReferenceBytes: bytes + Buffer.byteLength(opinions), reduceHistory, priorWrites: receipts,
           deliveryScope, independent: !!group, followRound: professional?.followRound,
           receiptTransfer: !!internal?.delegationWakeup?.transfer,
           matterId: matter?.id, expert: !!group || matter?.expert || channelMaterials,

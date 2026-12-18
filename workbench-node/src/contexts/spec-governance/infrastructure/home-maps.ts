@@ -388,6 +388,16 @@ export async function bindHome(workbench: Workbench, input: unknown, forChannel 
   const saved = forChannel && previous ? bindingRecord.parse(previous) : undefined
   if (saved && (saved.sourceDigest !== home.sourceDigest || saved.rowsDigest !== rowsDigest(home)))
     throw issue('已有绑定的地图版本已变化，请在产品 Home 重新核对。')
+  if (saved) {
+    const registered = workbench.catalog().projects
+    const identical = targets.every(({ entryId, directory, localIdentity }) => {
+      const binding = saved.bindings.find(b => b.entryId === entryId)
+      return binding?.rootPath === directory.path && binding.localIdentity === localIdentity &&
+        registered.some(p => p.id === binding.projectId && p.rootPath === directory.path &&
+          p.active && (p.disposition ?? 'registered') === 'registered')
+    })
+    if (identical) return { ...home, bindings: saved.bindings, stale: false, boundAt: saved.updatedAt }
+  }
   const others = saved?.bindings.filter(b => !ids.has(b.entryId)) ?? []
   const now = new Date().toISOString()
   const bound = bindingRecord.parse(store.saveExtension('homeBinding', home.id, () => ({
@@ -657,6 +667,9 @@ export async function verifyBotHomeMember(store: WorkbenchStore, map: BotHomeMap
 }
 
 export interface ChannelHomeTarget {
+  subpath?: string
+  remoteUrl?: string
+  localOnly?: boolean
   rootPath: string
   entryId: string
   role: 'spec' | 'backend' | 'frontend'
@@ -688,10 +701,13 @@ export function channelMapPreview(store: WorkbenchStore, targets: ChannelHomeTar
     if (new Set(targets.map(t => t.entryId)).size !== targets.length) throw issue('地图标识重复，请核对已有绑定。')
   }
   const roles = { spec: '产品规格与原型', backend: '后端实现', frontend: '前端实现' }
-  let source = '# ' + name + ' 产品仓库地图\n\n| 工程标识 | 职责 | Git 身份 | 资料入口 | 关联 |\n| --- | --- | --- | --- | --- |\n'
+  let source = '# ' + name + ' 产品仓库地图\n\nSpec 兼任产品 Home，词汇以 CONTEXT.md 为准，跨仓决策见 docs/adr/。按地图标识在工作台或本机绑定中定位检出，权限以实际授权为准。\n\n' +
+    '| 工程标识 | 职责 | 托管与权限 | Git 身份与子路径 | 资料入口 | Tracker 归属 | 关联 | 查找提示 |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n'
   for (const t of targets)
-    source += '| ' + t.entryId + ' | ' + roles[t.role] + ' | 本机 Git（按工作台绑定） | ' +
-      (t.role === 'spec' ? 'docs/spec/ · prototypes/' : '工程根目录') + ' | ' + (t.role === 'spec' ? '产品 Home' : '遵循产品 Home') + ' |\n'
+    source += '| ' + t.entryId + ' | ' + roles[t.role] + ' | 自管 · 按授权 | ' +
+      (t.localOnly ? '本地仓，无远程' : t.remoteUrl ?? '远程待核实') + ' · 子路径 `' + (t.subpath ?? '.') + '` | ' +
+      (t.role === 'spec' ? 'wiki/index.md · CONTEXT.md · docs/spec/ · prototypes/ · docs/adr/' : 'README.md') +
+      ' | 待核实 | ' + (t.role === 'spec' ? '产品 Home' : '遵循产品 Home') + ' | 按标识核对绑定 |\n'
   let create = true
   if (lstatSync(rootPath, {throwIfNoEntry:false})) {
     const root = checkoutDirectory(rootPath)
@@ -714,6 +730,7 @@ export function channelMapPreview(store: WorkbenchStore, targets: ChannelHomeTar
   for (const t of targets) {
     const row = rows.find(r => r.id === t.entryId)
     if (!row) throw issue('地图缺少「' + t.entryId + '」，请按现有标识设置。已有 ' + rows.map(r => r.id).join('、'))
+    if ((rowSubpath(row) ?? '.') !== (t.subpath ?? '.')) throw issue('仓内子路径与地图不符，请先核对。',row.id)
     if (row.readOnly) throw issue('地图条目标为只读参考，不能作为实施工程。', row.id)
     if (old?.bindings.some(b => b.entryId === t.entryId && b.rootPath !== t.rootPath))
       throw issue('存在其他本机检出绑定，请在产品 Home 中先核对。', row.id)

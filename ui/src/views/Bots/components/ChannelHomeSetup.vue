@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import './project-preparation.css'
+import { useProjectPathCheck } from '../hooks/useProjectPathCheck'
+import ProjectPathFeedback from './ProjectPathFeedback.vue'
+import type { PathTarget } from '@yss/protocol/contracts/project-path-check'
 import PreparationRole from './PreparationRole.vue'
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { Check, ChevronDown, FolderOpen, Folders } from '@lucide/vue'
@@ -19,15 +22,15 @@ import { homeRoles as roles, parentPath, projectPath, vFolderEnd } from './prepa
 const props = defineProps<{channelId:string; conversationId:string; projects?: BotProject[]}>()
 const emit = defineEmits<{applied:[conversationId:string]}>()
 type Role = typeof roles[number]
-type Target = { root:string; kind:'new'|'reuse'; entryId:string; installOnReuse:boolean; installSkills?:boolean
+type Target = { root:string; commit?:boolean; kind:'new'|'reuse'; entryId:string; installOnReuse:boolean; installSkills?:boolean
   fillMode?:'shared'|'separate'|'manual' }
-type Request = {name:string; targets: Record<Role,Target>; backend:string; frontendVue:boolean; groupId:string; basePackage:string}
+type Request = {name:string; verify?:'build'|'start'; businessDomain?:string; teamSize?:string; productScope?:string; projectVersion?:string; projectKey:string; localBinding:boolean; fillMissing:boolean; targets: Record<Role,Target>; backend:string; frontendVue:boolean; groupId:string; basePackage:string}
 type Operation = 'latest'|'preview'|'advance'|'previewRecovery'
 type Progress = {
   id:string;revision:number;status:ProjectPreparation['status'];homeId?:string;inChannelProject?:boolean;input:Request;newTopic:boolean;createMap:boolean;mapFile:string
-  members:{name:string;role:Role}[];readOnly:boolean;directories:string[]
+  localState?:string; members:{name:string;role:Role}[];readOnly:boolean;directories:string[]
   entries:{role:Role;rootPath:string;operation:string;count:number;stage?:PreparationEntry['stage'];done?:boolean
-    skillCount?:number;originalHead?:string;originalCount?:number;projectId?:string}[]
+    commitSha?:string; validation?:PreparationEntry['validation'];current?:string;initial?:string;additions?:string[];skillCount?:number;originalHead?:string;originalCount?:number;projectId?:string}[]
   transfersMatter:boolean;hasMatters:boolean
   recovery?:{role:Role;transactionId?:string;operations?:number}
   error?:string;resultConversationId?:string
@@ -37,13 +40,13 @@ const sourceOptions = [
   { value:'new', label:'新建本地仓' }, { value:'reuse', label:'复用已有 Git 仓' },
 ]
 const backendOptions = [
-  { value:'none', label:'安装后端资源' }, { value:'ddd', label:'DDD 脚手架' }, { value:'mvc', label:'MVC 脚手架' },
+  {value:'ddd7',label:'七模块 DDD · 推荐'}, { value:'ddd', label:'六模块 DDD' }, { value:'none', label:'安装后端资源' }, { value:'mvc', label:'MVC 脚手架' },
 ]
 const locationLabels={shared:'自动填充',separate:'单独选位置',manual:'手填路径',reuse:'已有仓库'}
-const actions:Record<string,string>={init:'初始化',reuse:'沿用已有工程',attach:'接入现有 Git',scaffoldMvc:'生成 MVC',scaffoldDdd:'生成 DDD',scaffoldFrontend:'生成 Vue'}
+const actions:Record<string,string>={init:'初始化',reuse:'沿用已有工程',attach:'接入现有 Git',scaffoldMvc:'生成 MVC',scaffoldDdd7:'七模块 DDD · ACL 空骨架',scaffoldDdd:'六模块 DDD',scaffoldFrontend:'生成 Vue'}
 const empty=(entryId:string):Target=>({entryId,kind:'new',root:'',installOnReuse:false,installSkills:true})
 const initial=():Request=>({name:'',targets:{spec:empty('spec'),backend:empty('backend'),frontend:empty('frontend')},
-  backend:'none',frontendVue:false,groupId:'',basePackage:''})
+  projectKey:'',verify:undefined,businessDomain:'',teamSize:'',productScope:'',projectVersion:'1.0.0-SNAPSHOT',localBinding:true,fillMissing:false,backend:'ddd7',frontendVue:true,groupId:'com.example',basePackage:''})
 const options=reactive<Request>(initial())
 const listId=useId()
 const canPick=computed(()=>!!chooseDesktopProjectDirectory&&!dshWorkbenchView.value)
@@ -60,7 +63,6 @@ const pickFor=ref<Role|'parent'>()
 const { displayed: locationTarget, release: releaseLocation } = useDialogSnapshot(() => pickFor.value)
 const manual=reactive<Partial<Record<Role,string>>>({})
 const individualParents=reactive<Partial<Record<Role,string>>>({})
-const recentParents=computed(()=>[...new Set([projectRoot.value,...parents.value].filter(Boolean))])
 function clearLocation(role:Role) {
   delete manual[role]
   delete individualParents[role]
@@ -77,7 +79,7 @@ function setRoot(role:Role,value:string|number) {
   if (options.targets[role].kind==='reuse') options.targets[role].root=String(value)
   else manual[role]=String(value)
 }
-function derived(base:string,role:Role,name=options.name) {
+function derived(base:string,role:Role,name=options.projectKey) {
   return name.trim() ? projectPath(base,name.trim()+'-'+role) : ''
 }
 function fillMode(role:Role):Target['fillMode'] {
@@ -94,6 +96,7 @@ function chooseLocation(path:string, key=pickFor.value) {
     individualParents[key]=path
   }
   pickFor.value=undefined
+  paths.flush()
 }
 const open=ref(false)
 const pending=shallowRef<Operation|'pick'>()
@@ -143,6 +146,7 @@ const advanceLabel = computed(() => {
   if (status === 'completed') return '接入完成'
   if (busy.value) return '接入中…'
   if (status === 'confirmSkills') return '确认安装技能'
+  if (status === 'blocked') return '核实后继续'
   if (status === 'running') return '继续接入'
   return plan.value?.inChannelProject ? '确认在工程内创建与绑定' : '确认创建与绑定'
 })
@@ -155,12 +159,42 @@ watch(pending, (operation, _, onCleanup) => {
   onCleanup(() => window.clearInterval(timer))
 })
 const backend=computed(()=>options.targets.backend.kind==='new' && options.backend!=='none')
-const fresh=computed(()=>roles.some(r=>options.targets[r].kind==='new'))
 const usesShared=computed(()=>roles.some(role=>fillMode(role)==='shared'))
 function root(role:Role) {
   const entry=options.targets[role]
   if(entry.kind==='reuse') return entry.root
   return manual[role] ?? derived(individualParents[role] ?? parent.value,role)
+}
+const suggestedPackage=computed(()=>options.projectKey.trim()?options.groupId.trim()+'.'+options.projectKey.trim().toLowerCase().replace(/[-_]/g,''):'')
+const hasApp=computed(()=>backend.value || (options.targets.frontend.kind==='new' && options.frontendVue))
+for(const role of roles) watch(()=>[root(role),options.targets[role].entryId,options.targets[role].kind,options.targets[role].installSkills,
+  options.backend,options.frontendVue,options.name,options.projectKey,options.groupId,options.basePackage,options.projectVersion,
+  options.businessDomain,options.teamSize,options.productScope],()=>{
+  options.targets[role].commit=false
+  options.verify=undefined
+})
+const paths = useProjectPathCheck(() => {
+  if (!open.value || plan.value || pending.value === 'latest') return
+  return {
+    source: 'channel', channelId: props.channelId, conversationId: props.conversationId,
+    projectKey: options.projectKey.trim(), sharedParent: parent.value.trim(),
+    targets: roles.map((role): PathTarget => {
+      const base = { role, root: root(role).trim() }
+      const mode = fillMode(role)
+      if (!mode) return { ...base, kind: 'reuse' }
+      const generation = role === 'backend' && (options.backend === 'ddd7' || options.backend === 'ddd' || options.backend === 'mvc')
+        ? options.backend : role === 'frontend' && options.frontendVue ? 'vue' : 'resources'
+      return { ...base, kind: 'new', fillMode: mode, generation }
+    }),
+  }
+})
+const recentParents = computed(() => {
+  if (locationTarget.value === 'parent' && !paths.legacy) return paths.parents
+  return [...new Set([projectRoot.value, ...parents.value].filter(Boolean))]
+})
+function switchParent(path: string) {
+  locationOpen.value = true
+  chooseLocation(path, 'parent')
 }
 let generation=0
 function hide() {
@@ -203,6 +237,7 @@ async function pick(role?:Role) {
 }
 async function run(operation:Operation) {
   if(busy.value) return
+  if (operation === 'preview' && (!await paths.ensure() || busy.value || !open.value)) return
   const current=++generation
   pending.value=operation
   error.value=''
@@ -221,6 +256,11 @@ async function run(operation:Operation) {
       const body=operation==='advance'||operation==='previewRecovery'
         ?{action:operation,id:plan.value!.id,revision:plan.value!.revision,...(operation==='advance'?{confirm:true}:{})}
         :operation==='latest'?{action:operation,...ids}:{action:operation,input:{...options,...ids,
+          projectKey:options.projectKey?.trim()||undefined,
+          basePackage:options.basePackage.trim()||suggestedPackage.value,
+          projectVersion:options.projectVersion?.trim()||undefined,
+          teamSize:options.teamSize?.trim()||undefined,businessDomain:options.businessDomain?.trim()||undefined,
+          productScope:options.productScope?.trim()||undefined,verify:hasApp.value?options.verify:undefined,
           targets:Object.fromEntries(roles.map(role=>[role,{...options.targets[role],root:root(role),fillMode:fillMode(role)}]))}}
       const next=await apiRequest<Progress|null>('/api/home/channel',{body})
       if(current!==generation) return
@@ -247,7 +287,7 @@ async function run(operation:Operation) {
 }
 function edit() {
   if(plan.value) {
-    const next=structuredClone(plan.value.input)
+    const next={...initial(),...structuredClone(plan.value.input)}
     const shared=plan.value.entries.find(e=>!e.done && next.targets[e.role].kind==='new' &&
       next.targets[e.role].fillMode==='shared')
     if(shared) parent.value=parentPath(next.targets[shared.role].root)
@@ -260,7 +300,7 @@ function edit() {
       if(entry.kind==='new') {
         const base=mode==='separate' ? parentPath(entry.root) : parent.value
         // Older previews have no origin metadata. Preserve their exact targets.
-        if(!mode || mode==='manual' || derived(base,e.role,next.name)!==entry.root) manual[e.role]=entry.root
+        if(!mode || mode==='manual' || derived(base,e.role,next.projectKey)!==entry.root) manual[e.role]=entry.root
         else if(mode==='separate') individualParents[e.role]=base
         entry.root=options.targets[e.role].root
       }
@@ -296,18 +336,19 @@ defineExpose({ show })
         <div class="progress-detail">{{ progress.detail }}<span v-if="busy && plan?.status !== 'completed'"> · 本次已用时 {{ elapsed }} 秒</span></div>
       </div>
       <div class="prepare-body home-body">
-        <fieldset v-if="!plan" :disabled="busy" class="grid min-w-0 gap-2" @input="error=''">
+        <fieldset v-if="!plan" :disabled="busy" class="grid min-w-0 gap-2" @focusout="paths.flush" @input="error=''">
           <datalist :id="listId">
             <option v-for="p in projects" :key="p.id" :value="p.rootPath">{{p.name}}</option>
           </datalist>
           <div class="flex min-w-0 items-end gap-2">
-            <label class="min-w-0 grow">产品名<Input v-model="options.name" placeholder="例如 staff" /></label>
-            <Button v-if="fresh" type="button" variant="ghost" size="sm" :aria-expanded="locationOpen"
+            <label class="min-w-0 grow">产品名<Input v-model="options.name" placeholder="例如 客户协作平台" /></label>
+            <label class="min-w-0 grow">项目标识<Input v-model="options.projectKey" placeholder="例如 care" /></label>
+            <Button v-if="usesShared" type="button" variant="ghost" size="sm" :aria-expanded="locationOpen"
               @click="locationOpen=!locationOpen">
               更改存放位置<ChevronDown :class="{ 'rotate-180': locationOpen }" />
             </Button>
           </div>
-          <template v-if="fresh && locationOpen">
+          <template v-if="usesShared && locationOpen">
             <div class="flex min-w-0 items-end gap-1">
               <label class="min-w-0 grow">新仓存放位置<Input v-model="parent" v-folder-end :title="parent" placeholder="选择或输入绝对路径" /></label>
               <Button type="button" variant="outline" size="sm" aria-label="选择新仓存放位置" @click="pick()"><FolderOpen />选择</Button>
@@ -323,6 +364,7 @@ defineExpose({ show })
           <small v-else-if="usesShared && !busy && !locationOpen && parent && parent===projectRoot">
             新仓默认建在频道登记工程内，每个目录独立初始化 Git。
           </small>
+          <ProjectPathFeedback :check="paths" @use="switchParent" @choose="pick()" />
           <section v-for="role in roles" :key="role">
             <div class="flex flex-wrap items-center gap-2">
               <PreparationRole :role="role" channel />
@@ -363,11 +405,30 @@ defineExpose({ show })
               </div>
               <label>地图标识<Input v-model="options.targets[role].entryId" /></label>
             </div>
+            <ProjectPathFeedback :check="paths" :role="role" :target-id="listId+role" />
             <div v-if="role==='backend' && backend" class="grid gap-2 sm:grid-cols-2">
               <label>Group ID<Input v-model="options.groupId" placeholder="com.example" /></label>
-              <label>基础包名<Input v-model="options.basePackage" placeholder="com.example.staff" /></label>
+              <label>基础包名<Input v-model="options.basePackage" :placeholder="suggestedPackage||'com.example.staff'" /></label>
+              <label>工程版本<Input v-model="options.projectVersion" /></label>
             </div>
+            <label v-if="options.targets[role].kind==='new'" class="flex items-center gap-2">
+              <Checkbox v-model="options.targets[role].commit" />本地提交本次生成文件
+            </label>
           </section>
+          <details v-if="options.targets.spec.kind==='new'">
+            <summary class="cursor-pointer">可选产品资料</summary>
+            <div class="grid gap-2 sm:grid-cols-2">
+              <label>业务领域<Input v-model="options.businessDomain" /></label>
+              <label>团队规模<Input v-model="options.teamSize" /></label>
+              <label class="sm:col-span-2">范围说明<Input v-model="options.productScope" placeholder="仅作为输入，不计入正式规格"/></label>
+            </div>
+          </details>
+          <div v-if="hasApp" class="flex flex-wrap gap-4">
+            <label class="flex items-center gap-2"><Checkbox :model-value="!!options.verify" @update:model-value="options.verify=$event===true?'build':undefined" />离线构建新建应用</label>
+            <label v-if="options.verify" class="flex items-center gap-2"><Checkbox :model-value="options.verify==='start'" @update:model-value="options.verify=$event===true?'start':'build'" />启动自检后停止</label>
+          </div>
+          <label class="flex items-center gap-2"><Checkbox v-model="options.localBinding" />核实并保存本机绑定</label>
+          <label v-if="roles.some(role=>options.targets[role].kind==='reuse')" class="flex items-center gap-2"><Checkbox v-model="options.fillMissing" />仅补复用工程缺失资料与占位标题</label>
         </fieldset>
         <template v-else>
           <section v-for="entry in plan.entries" :key="entry.role">
@@ -381,17 +442,24 @@ defineExpose({ show })
             </div>
             <span class="break-all">{{entry.rootPath}}</span>
             <small v-if="entry.skillCount !== undefined">安装对应技能 · {{ entry.skillCount }} 个文件</small>
+            <small v-if="entry.commitSha">已在本地提交 {{entry.commitSha.slice(0,10)}}</small>
+            <small v-else-if="plan.input.targets[entry.role].commit">本地提交本次生成文件</small>
+            <small v-if="entry.validation">{{entry.validation.message}}</small>
+            <small v-if="entry.current">当前 {{entry.current}} · 初始 {{entry.initial||'未记录'}}</small>
+            <small v-for="item in entry.additions" :key="item">{{item}}</small>
             <small v-if="entry.originalHead">{{entry.projectId?'已登记':'将登记'}} · HEAD {{entry.originalHead}} · 根目录已有 {{entry.originalCount}} 项</small>
             <small>{{plan.input.targets[entry.role].entryId}} · {{plan.members.filter(m=>m.role===entry.role).map(m=>m.name).join('、')}}</small>
           </section>
           <p v-if="plan.inChannelProject && plan.status==='preview'">将在频道登记工程内创建独立 Git 仓库。登记工程可能显示未跟踪目录，不会自动暂存或提交这些目录。</p>
           <p>{{plan.createMap?'新建':'复用'}} {{plan.mapFile}}，登记工程并更新频道分工。测试仅使用事项授权的工程。</p>
+          <p v-if="plan.localState">本机缓存 .yss/home-local.json · {{ plan.localState==='verified'?'已核实':'仅在忽略且未跟踪时写入' }}</p>
           <p v-if="plan.directories?.length">将在 Spec 仓补建目录 {{plan.directories.join('、')}}。</p>
           <p v-if="plan.readOnly">此频道仍保留只读访问，接入工程不会自动开放写入。</p>
           <p v-if="plan.newTopic">将保留当前话题为历史，并在新话题中绑定产品 Home。</p>
           <p v-if="plan.transfersMatter">未派工的 Home 事项将随新话题保留原目标和主持人。继续前需重新核对 Home 成员、接收范围和授权。</p>
           <p v-else-if="plan.hasMatters">原事项保留当前授权。使用新工程前请在事项内核对并采用新的 Home 范围。</p>
-          <p v-if="plan.entries.some(e=>plan?.input.targets[e.role].kind==='new')">新建目录将初始化 Git 并建立首次空提交，生成文件不入库。</p>
+          <p v-if="plan.entries.some(e=>plan?.input.targets[e.role].kind==='new')">新建目录将初始化 Git 并建立首次空提交，仅提交勾选仓的生成文件，不推送。</p>
+          <p v-if="plan.input.verify">{{plan.input.verify==='start'?'离线构建与启动自检，完成后停止':'离线构建'}} · 仅处理本次新建应用</p>
           <p v-if="plan.status==='confirmSkills' && !busy">应用已生成，请核对实际技能变更并确认安装。</p>
           <p v-if="progress?.loading">关闭后可重新打开继续接入。</p>
           <p v-if="plan.recovery?.transactionId">将由 CLI 回滚 {{labels[plan.recovery.role]}} 未完成事务
@@ -402,7 +470,7 @@ defineExpose({ show })
       <DialogFooter class="prepare-actions">
         <template v-if="!plan">
           <Button type="button" variant="outline" @click="hide">取消</Button>
-          <Button type="button" :disabled="busy||!options.name.trim()||!roles.every(r=>root(r))" @click="run('preview')">{{ pending==='preview'?'正在预览三仓…':'预览三仓' }}</Button>
+          <Button type="button" :disabled="busy||paths.blocked||!options.name.trim()||(usesShared||options.targets.spec.kind==='new')&&!options.projectKey.trim()||!roles.every(r=>root(r))" @click="run('preview')">{{ pending==='preview'?'正在预览三仓…':'预览三仓' }}</Button>
         </template>
         <template v-else-if="canRepreview">
           <Button type="button" variant="outline" :disabled="busy" @click="run('advance')">恢复原状后重试</Button>
@@ -413,7 +481,7 @@ defineExpose({ show })
           <Button v-if="plan.recovery" type="button" :disabled="busy" @click="run(plan.status==='blocked'?'previewRecovery':'advance')">
             {{plan.status==='blocked'?'预览事务恢复':plan.status==='recovering'?'继续核对恢复结果':'确认回滚未完成事务'}}
           </Button>
-          <Button v-else-if="plan.status!=='blocked'" type="button" :disabled="busy" @click="run('advance')">{{ advanceLabel }}</Button>
+          <Button v-else-if="plan.status!=='blocked'||plan.homeId" type="button" :disabled="busy" @click="run('advance')">{{ advanceLabel }}</Button>
         </template>
       </DialogFooter>
     </DialogContent>

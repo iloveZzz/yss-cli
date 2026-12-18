@@ -24,12 +24,12 @@ const emit = defineEmits<{
 }>()
 const actions = {
   init: '新建 Spec 工程', attach: '接入已有目录', reuse: '核实已有工程', directories: '仅补齐目录',
-  scaffoldDdd: '生成 Java DDD', scaffoldMvc: '生成 Java MVC', scaffoldFrontend: '生成 Vue 3 前端',
+  scaffoldDdd7: '生成七模块 DDD', scaffoldDdd: '生成六模块 DDD', scaffoldMvc: '生成 Java MVC', scaffoldFrontend: '生成 Vue 3 前端',
 }
 const selected = ref([...props.selection.roles])
 const directories = reactive({ spec: '', frontend: '', backend: '' })
 const java = reactive<Pick<InitializationInput, 'backend' | 'basePackage' | 'groupId'>>({
-  backend: /mvc/i.test(props.item.draft.text) ? 'mvc' : 'ddd', basePackage: '', groupId: '',
+  backend: /mvc/i.test(props.item.draft.text) ? 'mvc' : /六模块|6\s*模块|scaffold\s+ddd\b/i.test(props.item.draft.text) ? 'ddd' : 'ddd7', basePackage: '', groupId: '',
 })
 const input = computed<InitializationInput>(() => ({
   targets: selected.value.map(role => ({ role, directory: directories[role].trim() })), ...java,
@@ -162,7 +162,7 @@ onMounted(() => void request('latest'))
         class="flex min-w-0 flex-wrap items-end gap-2 text-xs">
         <label class="grid gap-1">分层方式
           <select v-model="java.backend" class="h-8 rounded-md border bg-background px-2">
-            <option value="ddd">DDD</option><option value="mvc">MVC</option>
+            <option value="ddd7">七模块 DDD · ACL 空骨架</option><option value="ddd">六模块 DDD</option><option value="mvc">MVC</option>
           </select>
         </label>
         <label class="grid min-w-40 flex-1 gap-1">Java 包名<Input v-model="java.basePackage" class="h-8" maxlength="150" /></label>

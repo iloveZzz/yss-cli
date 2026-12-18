@@ -6,13 +6,24 @@ export interface PreparationTarget {
   kind: 'new' | 'reuse' | 'git'
   installSkills?: boolean
   commit?: boolean
+  fillMode?: 'shared' | 'manual' | 'separate'
 }
 export interface PreparationInput {
   setupSessionId: string
   scenarioId: string
   name: string
   targets: PreparationTarget[]
-  backend?: 'none' | 'ddd' | 'mvc'
+  // For form reconstruction only. Execution uses the reviewed roots.
+  projectKey?: string
+  businessDomain?: string
+  teamSize?: string
+  productScope?: string
+  projectVersion?: string
+  verify?: 'build' | 'start'
+  fillMissing?: boolean
+  localBinding?: boolean
+  sharedParent?: string
+  backend?: 'none' | 'ddd7' | 'ddd' | 'mvc'
   frontendVue?: boolean
   basePackage?: string
   groupId?: string
@@ -22,10 +33,14 @@ export interface PreparationEntry {
   rootPath: string
   role: string
   entryId: string
-  operation: 'init' | 'attach' | 'scaffoldDdd' | 'scaffoldMvc' | 'scaffoldFrontend' | 'reuse' | 'git'
+  operation: 'init' | 'attach' | 'scaffoldDdd7' | 'scaffoldDdd' | 'scaffoldMvc' | 'scaffoldFrontend' | 'reuse' | 'git'
   count: number
   projectId?: string
   jobId?: string
+  current?: string
+  initial?: string
+  additions?: string[]
+  validation?: { status: 'passed' | 'failed' | 'blocked'; message: string; checkedAt: string; digest: string }
   stage?: 'scaffold' | 'resources' | 'skills' | 'git' | 'ready'
   done?: boolean
   originalHead?: string
@@ -43,6 +58,7 @@ export interface ProjectPreparation {
   input: PreparationInput
   proposal?: Record<string, unknown>
   entries: PreparationEntry[]
+  localState?: 'pending' | 'verified'
   mapFile?: string
   createMap?: boolean
   homeId?: string

@@ -47,7 +47,9 @@ const modes = ['新建专职', '复用已有', '成员兼任'] as const
 const mode = ref<typeof modes[number]>('新建专职')
 const presetsExpanded = ref(false)
 const nameInput = ref('')
-const channelName = computed(() => nameInput.value.trim() || props.scenario.suggestedName)
+const suggestedChannelName = computed(() => props.preparation?.input.name
+  ? props.preparation.input.name + ' · 研发协作' : props.scenario.suggestedName)
+const channelName = computed(() => nameInput.value.trim() || suggestedChannelName.value)
 const folderName = computed(() => channelFolderName(channelName.value, props.catalog.folderNames ?? []))
 const starterCaseId = ref('')
 const dedicatedId = ref('')
@@ -273,7 +275,7 @@ const problem = computed(() => {
 
 function creationDraft(): PreparationConfig {
   return {
-    customName: nameInput.value.trim() || undefined,
+    customName: nameInput.value.trim() || (props.preparation ? suggestedChannelName.value : undefined),
     starterCaseId: starterCaseId.value || undefined,
     coordinatorRole: hostRole.value, defaultRole: effectiveAnswer.value,
     memberOverrides: targets.value.memberOverrides,
@@ -344,7 +346,7 @@ function submit() {
         </div>
       </div>
       <div class="fields">
-        <label>频道名称<Input v-model="nameInput" size="sm" maxlength="128" :placeholder="scenario.suggestedName" /></label>
+        <label>频道名称<Input v-model="nameInput" size="sm" maxlength="128" :placeholder="suggestedChannelName" /></label>
         <div>主工程
           <div class="primary-picker">
             <SingleSelect aria-label="频道主工程" :disabled="busy" :model-value="projectId" size="sm"

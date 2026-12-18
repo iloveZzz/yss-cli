@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, shallowRef, useId } from 'vue'
+import PreparationGuide from './PreparationGuide.vue'
+import { watch, computed, onMounted, reactive, shallowRef, useId } from 'vue'
 import { ArrowRight, FolderOpen, Folder, CircleAlert } from '@lucide/vue'
+import { useProjectPathCheck } from '../hooks/useProjectPathCheck'
+import ProjectPathFeedback from './ProjectPathFeedback.vue'
+import type { PathTarget, PathRole } from '@yss/protocol/contracts/project-path-check'
 import PreparationRole from './PreparationRole.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -35,8 +39,8 @@ const parents = computed(() => [...new Set(props.projects.map(p => parentPath(p.
 const initialRoot = initial?.targets[0]?.root ?? existing ?? ''
 const folder = initialRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? ''
 const product = shallowRef(channel ? initial?.name ?? '' : '')
-const name = shallowRef(channel ? folder.replace(/-spec$/, '') : initial?.name || folder)
-const parent = shallowRef(parentPath(initialRoot) || parents.value[0] || '')
+const name = shallowRef(channel ? initial?.projectKey ?? '' : initial?.name || folder)
+const parent = shallowRef(channel ? initial?.sharedParent ?? '' : parentPath(initialRoot) || parents.value[0] || '')
 const picker = shallowRef(false)
 const error = shallowRef('')
 const busy = computed(() => picker.value || props.busy)
@@ -44,7 +48,7 @@ const recommended = recommendation(props.scenario)
 const kinds = [
   { label: '新建', value: 'new' }, { label: '复用已有', value: 'reuse' }, { label: '暂不接入', value: 'skip' },
 ]
-type Mode = 'ddd' | 'mvc' | 'vue' | 'resources' | 'git' | 'reuse' | 'skip'
+type Mode = 'ddd7' | 'ddd' | 'mvc' | 'vue' | 'resources' | 'git' | 'reuse' | 'skip'
 type Row = {
   role: string
   entryId: string
@@ -58,7 +62,7 @@ type Row = {
 function choices(role: string) {
   const options: { label: string; value: Mode }[] = []
   if (!locked || locked.actions?.includes('generate')) {
-    if (role === 'backend') options.push({ label: 'DDD 脚手架', value: 'ddd' }, { label: 'MVC 脚手架', value: 'mvc' })
+    if (role === 'backend') options.push({ label: channel ? '七模块 DDD · 推荐' : '七模块 DDD', value: 'ddd7' }, { label: '六模块 DDD', value: 'ddd' }, { label: 'MVC 脚手架', value: 'mvc' })
     if (role === 'frontend') options.push({ label: 'Vue 3 脚手架', value: 'vue' })
   }
   if (props.scenario.id !== 'spec-reviewer' && (!locked || locked.actions?.includes('new')))
@@ -70,6 +74,7 @@ function choices(role: string) {
 }
 function defaultMode(role: string): Mode {
   if (!channel && !recommended && choices(role).some(m => m.value === 'reuse')) return 'reuse'
+  if (!channel && choices(role).some(m => m.value === 'ddd')) return 'ddd'
   return choices(role)[0]?.value ?? 'resources'
 }
 function initialMode(role: string, t?: PreparationTarget): Mode {
@@ -89,7 +94,8 @@ const rows = reactive(roles.map((role): Row => {
   const mode = initialMode(role, target)
   return {
     role, mode, entryId: target?.entryId ?? role,
-    location: target && target.kind !== 'reuse' && target.root !== derived(role) ? target.root : undefined,
+    location: target && target.kind !== 'reuse' &&
+      ((channel && target.fillMode !== 'shared') || target.root !== derived(role)) ? target.root : undefined,
     reuseRoot: existing ?? target?.root ?? '',
     skills: target?.installSkills ?? true,
     attach: target?.kind === 'reuse' && !!target.installSkills,
@@ -97,13 +103,26 @@ const rows = reactive(roles.map((role): Row => {
   }
 }))
 const creating = (row: Row) => row.mode !== 'skip' && row.mode !== 'reuse'
-const scaffold = (row: Row) => ['ddd', 'mvc', 'vue'].includes(row.mode)
+const scaffold = (row: Row) => ['ddd7', 'ddd', 'mvc', 'vue'].includes(row.mode)
 const reuseHome = computed(() => channel && rows.some(row => row.role === 'spec' && row.mode === 'reuse'))
 const included = computed(() => rows.filter(r => r.mode !== 'skip').length)
+const autoPath = computed(() => rows.some(row => creating(row) && row.location === undefined))
 const needsParent = computed(() => !locked && rows.some(creating))
-const backend = computed(() => rows.find(r => r.mode === 'ddd' || r.mode === 'mvc')?.mode as 'ddd' | 'mvc' | undefined)
-const groupId = shallowRef(initial?.groupId ?? '')
-const basePackage = shallowRef(initial?.basePackage ?? '')
+const backend = computed(() => rows.find(r => r.mode === 'ddd7' || r.mode === 'ddd' || r.mode === 'mvc')?.mode as 'ddd7' | 'ddd' | 'mvc' | undefined)
+const groupId = shallowRef(initial?.groupId ?? (channel ? 'com.example' : ''))
+const packageOverride = shallowRef(initial?.basePackage)
+const basePackage = computed({
+  get: () => packageOverride.value ?? (channel && name.value.trim() ? groupId.value.trim()+'.'+name.value.trim().toLowerCase().replace(/[-_]/g,'') : ''),
+  set: value => { packageOverride.value = value },
+})
+const checkMode = shallowRef(initial?.verify)
+const projectVersion = shallowRef(initial?.projectVersion ?? '1.0.0-SNAPSHOT')
+const domain = shallowRef(initial?.businessDomain ?? '')
+const team = shallowRef(initial?.teamSize ?? '')
+const scope = shallowRef(initial?.productScope ?? '')
+const local = shallowRef(initial?.localBinding ?? true)
+const fill = shallowRef(initial?.fillMissing ?? false)
+const guide = computed(() => rows.map(row => ({role:row.role, mode:row.mode, root:root(row)})))
 const recipe = shallowRef(initial?.recipeId ?? '')
 const catalog = shallowRef<EngineeringCatalog['scaffold']>()
 const recipes = computed(() => catalog.value?.platforms.flatMap(platform => platform.recipes.map(r => ({
@@ -112,7 +131,8 @@ const recipes = computed(() => catalog.value?.platforms.flatMap(platform => plat
 }))) ?? [])
 const engine = shallowRef<'loading' | 'legacy' | 'available' | 'missing'>('loading')
 const hasGeneration = computed(() => rows.some(row => row.mode === 'resources' || scaffold(row) || (row.mode === 'reuse' && row.attach)))
-const unsupported = computed(() => (engine.value === 'missing' && hasGeneration.value) ||
+const missingSeven = computed(() => backend.value==='ddd7' && engine.value!=='loading' && !catalog.value?.architectures?.includes('ddd7'))
+const unsupported = computed(() => missingSeven.value || (engine.value === 'missing' && hasGeneration.value) ||
   (engine.value === 'legacy' && rows.some(row => scaffold(row) && props.projects.some(p => p.rootPath === root(row)))))
 onMounted(async () => {
   try {
@@ -130,14 +150,39 @@ function setKind(row: Row, kind: string) {
 function root(row: Row) {
   return (existing ?? (row.mode === 'reuse' ? row.reuseRoot : row.location ?? derived(row.role))).trim()
 }
+const paths = useProjectPathCheck(() => {
+  if (!channel || locked) return
+  return {
+    source: 'setup', setupSessionId: props.sessionId, scenarioId: rndScenario,
+    projectKey: name.value.trim(), sharedParent: parent.value.trim(),
+    targets: rows.filter(row => row.mode !== 'skip').map((row): PathTarget => {
+      const base = { role: row.role as PathRole, root: root(row) }
+      if (row.mode === 'reuse') return { ...base, kind: 'reuse' }
+      const generation = row.mode === 'ddd7' || row.mode === 'ddd' || row.mode === 'mvc' || row.mode === 'vue' ? row.mode : 'resources'
+      return { ...base, kind: 'new', generation, fillMode: row.location === undefined ? 'shared' : 'manual' }
+    }),
+  }
+})
+function useParent(path: string) {
+  parent.value = path
+  error.value = ''
+  paths.flush()
+}
+function chooseParent() {
+  if (canPick) void pick()
+  else document.getElementById(id + '-parent')?.focus()
+}
 async function pick(row?: Row) {
   if (!chooseDesktopProjectDirectory || !canPick || busy.value) return
   picker.value = true
   error.value = ''
   try {
-    const path = await chooseDesktopProjectDirectory()
-    if (path && row) row.reuseRoot = path
-    else if (path) parent.value = path
+    const start = channel ? (row?.reuseRoot || parent.value).trim() : ''
+    const path = await chooseDesktopProjectDirectory(start || undefined)
+    if (path && row) {
+      row.reuseRoot = path
+      paths.flush()
+    } else if (path) useParent(path)
   } catch {
     error.value = '无法打开目录选择窗口，请手动输入绝对路径。'
   } finally { picker.value = false }
@@ -146,19 +191,56 @@ function target(row: Row): PreparationTarget {
   const kind = row.mode === 'reuse' || row.mode === 'git' ? row.mode : 'new'
   return {
     role: row.role, entryId: reuseHome.value ? row.entryId.trim() : row.role, root: root(row), kind,
+    ...(channel && !paths.legacy && kind === 'new'
+      ? {fillMode: row.location === undefined ? 'shared' as const : 'manual' as const} : {}),
     installSkills: kind === 'reuse' ? row.attach : kind === 'new' && (!scaffold(row) || row.skills),
     commit: kind === 'new' && engine.value === 'available' && row.commit,
   }
 }
-function preview() {
+const defaults = () => [product.value, name.value, domain.value, team.value, scope.value, groupId.value, basePackage.value, recipe.value, projectVersion.value,local.value,fill.value]
+watch(defaults, () => { checkMode.value=undefined; for(const row of rows) row.commit=false })
+for (const row of rows) {
+  watch(() => [root(row),row.mode,row.entryId,row.skills,row.attach], () => { checkMode.value=undefined; row.commit=false })
+}
+function focusTarget(role:string) {
+  const el=document.getElementById(id+'-target-'+role)
+  el?.scrollIntoView({block:'nearest'})
+  el?.querySelector<HTMLElement>('button,input')?.focus({preventScroll:true})
+}
+async function preview() {
   if (busy.value || unsupported.value || engine.value === 'loading') return
   error.value = ''
+  if (channel && !(reuseHome.value ? /^[\p{L}\p{N}_.-]+$/u : /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/).test(name.value.trim())) {
+    error.value='项目标识以小写字母开头，使用小写字母、数字，词间可用单个短横线。'
+    document.getElementById(id+'-key')?.focus()
+    return
+  }
+  if (channel && (!/^[\p{L}\p{N} _.-]{1,96}$/u.test(product.value.trim()) || /^\.{1,2}$/.test(product.value.trim()))) {
+    error.value='产品名称支持中文、英文、数字、空格、点、短横线和下划线，请勿填写路径。'
+    document.getElementById(id+'-product')?.focus()
+    return
+  }
+  const reserved=/^(?:abstract|assert|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|extends|final|finally|float|for|goto|if|implements|import|instanceof|int|interface|long|native|new|null|package|private|protected|public|return|short|static|strictfp|super|switch|synchronized|this|throw|throws|transient|try|void|volatile|while|true|false|record|sealed|permits|yield|var)$/
+  const badPackage = basePackage.value.trim().split('.').some(part=>!/^[a-z][a-z0-9]*$/.test(part)||reserved.test(part))
+  if (backend.value && (badPackage||!/^[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*$/.test(groupId.value.trim()))) {
+    document.getElementById(id+(badPackage?'-package':'-group'))?.focus()
+    error.value='请检查后端 Group ID 和基础包名，例如 com.example.care。'
+    return
+  }
+  if (channel && !locked) {
+    if (autoPath.value && !parent.value.trim()) {
+      error.value = '请选择存放目录或手动填写完整的工程路径。'
+      return
+    }
+    if (!await paths.ensure() || busy.value) return
+  }
   const targets = rows.filter(row => row.mode !== 'skip').map(target)
   if (targets.some(t => !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(t.root))) {
     error.value = '请检查目标目录，每个工程都需要本机绝对路径。'
     return
   }
   if (new Set(targets.map(t => t.entryId)).size !== targets.length) {
+    focusTarget(targets.find((t,i)=>targets.some((other,j)=>i!==j&&other.entryId===t.entryId))!.role)
     error.value = '地图标识不能重复，请核对各工程的标识。'
     return
   }
@@ -168,24 +250,28 @@ function preview() {
   }
   const title = channel ? product.value.trim() : locked?.name ?? (rows[0]?.mode === 'reuse'
     ? targets[0]?.root.split(/[\\/]/).filter(Boolean).at(-1) : name.value.trim())
-  if (!title || (needsParent.value && (!name.value.trim() || /[\\/]/.test(name.value) || /^\.{1,2}$/.test(name.value.trim())))) {
+  if (!title || (needsParent.value && (!channel || autoPath.value) && (!name.value.trim() || /[\\/]/.test(name.value) || /^\.{1,2}$/.test(name.value.trim())))) {
     error.value = channel ? '请填写产品名和有效的工程标识。' : '请填写有效的工程名。'
     return
   }
   emit('preview', {
+    ...(channel ? { verify:checkMode.value,projectKey:name.value.trim(), sharedParent:parent.value.trim(),
+      businessDomain:domain.value.trim()||undefined, teamSize:team.value.trim()||undefined,
+      productScope:scope.value.trim()||undefined, localBinding:local.value,
+      fillMissing:rows.some(r=>r.mode==='reuse') && fill.value, } : {}),
     setupSessionId: props.sessionId, scenarioId: props.scenario.id, name: title, targets,
     backend: backend.value ?? 'none', frontendVue: rows.some(row => row.mode === 'vue'),
-    ...(backend.value ? { groupId: groupId.value.trim(), basePackage: basePackage.value.trim(), recipeId: recipe.value || undefined } : {}),
+    ...(backend.value ? { projectVersion:projectVersion.value.trim(), groupId: groupId.value.trim(), basePackage: basePackage.value.trim(), recipeId: recipe.value || undefined } : {}),
   })
 }
 </script>
 
 <template>
   <form class="preparation-form" @submit.prevent="preview">
-    <div class="form-scroll">
-      <slot />
-      <fieldset :disabled="busy">
-        <datalist :id="id + '-parents'"><option v-for="path in parents" :key="path" :value="path" /></datalist>
+    <div class="form-scroll" :class="{'with-guide':channel}">
+      <div class="form-column"><slot />
+      <fieldset :disabled="busy" @focusout="paths.flush">
+        <datalist :id="id + '-parents'"><option v-for="path in channel && !paths.legacy ? paths.parents : parents" :key="path" :value="path" /></datalist>
         <datalist :id="id + '-projects'"><option v-for="p in projects" :key="p.id" :value="p.rootPath">{{ p.name }}</option></datalist>
         <div v-if="locked" class="current-target">
           <strong>{{ locked.name }}</strong>
@@ -193,19 +279,29 @@ function preview() {
           <div class="path-label"><Folder :size="14" />{{ existing }}</div>
         </div>
         <div v-if="channel || needsParent" class="fields basics" :class="{ product: channel && needsParent }">
-          <label v-if="channel">产品名称<Input v-model="product" placeholder="例如 人事管理" maxlength="96" required /></label>
-          <label v-if="needsParent">{{ channel ? '项目标识' : '工程名称' }}
-            <Input v-model="name" placeholder="例如 staff" maxlength="96" required />
+          <label v-if="channel">产品名称<Input :id="id+'-product'" v-model="product" placeholder="例如 人事管理" maxlength="96" required /></label>
+          <label v-if="channel || needsParent">{{ channel ? '项目标识' : '工程名称' }}
+            <Input :id="id+'-key'" v-model="name" placeholder="例如 staff" maxlength="96" required />
           </label>
-          <div v-if="needsParent" class="picker">
-            <label>存放目录<Input v-model="parent" v-folder-end :list="id + '-parents'" :title="parent" placeholder="输入本机绝对路径" /></label>
+          <div v-if="needsParent && (!channel || autoPath)" class="picker">
+            <label>存放目录<Input :id="id + '-parent'" v-model="parent" v-folder-end :list="id + '-parents'" :title="parent" placeholder="输入本机绝对路径" /></label>
             <Button v-if="canPick" type="button" variant="outline" size="sm" aria-label="选择父目录" @click="pick()"><FolderOpen />选择</Button>
           </div>
         </div>
+        <details v-if="channel && !reuseHome" class="additional">
+          <summary>产品资料 · 选填<span>{{ [domain,team,scope].filter(Boolean).join(' · ') || '领域、团队规模与范围' }}</span></summary>
+          <div class="fields">
+            <label>业务领域<Input v-model="domain" maxlength="100" placeholder="例如 客户服务" /></label>
+            <label>团队规模<Input v-model="team" maxlength="48" placeholder="例如 5 人" /></label>
+            <label class="recipe">产品范围<Input v-model="scope" maxlength="240" placeholder="写入 Wiki 范围说明，留空为待定义" /></label>
+          </div>
+        </details>
+        <ProjectPathFeedback v-if="channel && !locked" :check="paths" @use="useParent" @choose="chooseParent" />
+        <p v-if="missingSeven" role="alert" class="prepare-error">当前 CLI 不支持七模块 DDD，请升级或主动改选六模块、MVC。</p>
         <p v-if="engine === 'loading'" role="status" class="hint">正在核对 CLI 支持的初始化方式…</p>
         <p v-if="engine === 'legacy'" class="hint">当前 CLI 无法在已有目录生成应用或提交生成文件。请指定新目录、仅安装工程资源或升级 CLI。</p>
         <p v-if="engine === 'missing'" class="hint">无法读取 CLI，请核对安装后重试，也可复用 Git 工程或仅初始化 Git。</p>
-        <section v-for="row in rows" :key="row.role" class="target" :aria-label="roleLabel[row.role] + '工程'">
+        <section v-for="row in rows" :id="id+'-target-'+row.role" :key="row.role" class="target" :aria-label="roleLabel[row.role] + '工程'">
           <PreparationRole :role="row.role" :channel="channel" />
           <div class="settings">
             <div class="modes">
@@ -227,9 +323,9 @@ function preview() {
               <div v-if="!locked" class="picker">
                 <div class="path-input">
                   <Folder :size="14" aria-hidden="true" />
-                  <Input v-if="row.mode === 'reuse'" v-model="row.reuseRoot" v-folder-end :list="id + '-projects'" :aria-label="roleLabel[row.role] + '已有目录'"
+                  <Input v-if="row.mode === 'reuse'" v-model="row.reuseRoot" :id="id + row.role" v-folder-end :list="id + '-projects'" :aria-label="roleLabel[row.role] + '已有目录'"
                     :title="row.reuseRoot" placeholder="选择已有工程或输入 Git 仓库绝对路径" required />
-                  <Input v-else v-folder-end :model-value="root(row)" :aria-label="roleLabel[row.role] + '目标目录'" :title="root(row)"
+                  <Input v-else :id="id + row.role" v-folder-end :model-value="root(row)" :aria-label="roleLabel[row.role] + '目标目录'" :title="root(row)"
                     placeholder="自动填入目标目录，可单独修改" required @update:model-value="row.location = String($event)" />
                 </div>
                 <Button v-if="row.mode === 'reuse' && canPick" type="button" variant="outline" size="sm"
@@ -237,10 +333,12 @@ function preview() {
                 <Button v-else-if="creating(row) && row.location !== undefined" type="button" variant="ghost" size="sm"
                   @click="row.location = undefined">恢复建议</Button>
               </div>
+              <ProjectPathFeedback v-if="channel && !locked" :check="paths" :role="row.role" :target-id="id + row.role" />
               <div v-if="row.role === 'backend' && backend" class="fields java">
-                <label>Group ID<Input v-model="groupId" placeholder="com.example" required /></label>
-                <label>基础包名<Input v-model="basePackage" placeholder="com.example.staff" required /></label>
-                <label v-if="recipes.length" class="recipe">平台配方
+                <label>Group ID<Input :id="id+'-group'" v-model="groupId" placeholder="com.example" required /></label>
+                <label>基础包名<Input :id="id+'-package'" v-model="basePackage" placeholder="com.example.staff" required /></label>
+                <label>工程版本<Input v-model="projectVersion" maxlength="80" required /></label>
+                <label v-if="recipes.length">平台配方
                   <SingleSelect v-model="recipe" :options="recipes" :title="recipes.find(item => item.value === recipe)?.label" aria-label="Java 平台配方" placeholder="使用 CLI 默认配方" :disabled="busy" />
                 </label>
               </div>
@@ -252,19 +350,24 @@ function preview() {
               </div>
               <div v-else-if="row.mode !== 'git' && (scaffold(row) || engine === 'available')" class="options">
                 <label v-if="scaffold(row)" class="check"><Checkbox v-model="row.skills" :disabled="busy" />安装对应技能</label>
-                <label v-if="engine === 'available'" class="check"><Checkbox v-model="row.commit" :disabled="busy" />仅在本地提交本次生成的文件</label>
+                <label v-if="!channel && engine === 'available'" class="check"><Checkbox v-model="row.commit" :disabled="busy" />仅在本地提交本次生成的文件</label>
               </div>
               <p v-else-if="row.mode === 'git'" class="hint">仅准备本地 Git 基线，不生成源码或安装资源。</p>
             </template>
           </div>
         </section>
-      </fieldset>
+        <div v-if="channel" class="options preferences">
+          <label class="check"><Checkbox v-model="local" />核实并保存本机绑定</label>
+          <label v-if="rows.some(row=>row.mode==='reuse')" class="check"><Checkbox v-model="fill" />仅补复用工程缺失资料与占位标题</label>
+        </div>
+      </fieldset></div>
+      <PreparationGuide v-if="channel" :title="product" :items="guide" :scope="scope" @inspect="focusTarget"/>
     </div>
     <p v-if="error || issue" role="alert" class="prepare-error"><CircleAlert :size="16" />{{ error || issue }}</p>
     <div class="prepare-actions">
       <span class="hint">{{ channel ? included + ' 个工程 · 1 个产品 Home' : '预览不会写入工程目录' }}</span>
       <Button type="button" variant="outline" size="sm" @click="emit('close')">取消</Button>
-      <Button type="submit" :disabled="busy || unsupported || engine === 'loading'" size="sm">
+      <Button type="submit" :disabled="busy || paths.blocked || unsupported || engine === 'loading'" size="sm">
         {{ props.busy ? '正在预览…' : '预览工程变更' }}<ArrowRight />
       </Button>
     </div>
@@ -273,9 +376,14 @@ function preview() {
 
 <style scoped>
 .preparation-form { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.form-scroll { padding: 0 var(--prep-inset); min-height: 0; overflow: auto; overscroll-behavior: contain; container-type: inline-size; }
+.form-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.form-column{padding: 0 var(--prep-inset);min-width:0;container-type:inline-size;}
 fieldset { padding: 0; border: 0; min-width: 0; margin: 0; }
-.current-target, .basics { padding: 16px 0; }
+.current-target, .basics { padding: 12px 0; }
+.additional summary{ cursor:pointer; color:var(--yss-color-primary-control); }
+.additional summary span {margin-left:10px;color:var(--brand-color-text-secondary);}
+.additional .fields {margin-top:8px;}
+.preferences {padding:10px 0;border-top:1px solid var(--yss-colors-border);}
 .current-target { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .current-target span, .hint, .path-label { color: var(--brand-color-text-secondary); }
 .path-label { display: flex; width: 100%; gap: 7px; align-items: center; }
@@ -285,7 +393,7 @@ fieldset { padding: 0; border: 0; min-width: 0; margin: 0; }
 .java { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); }
 .recipe { grid-column: 1/-1; }
 .fields label { display: grid; min-width: 0; grid-template-columns: minmax(0,1fr); gap: 4px; font-weight: 500; }
-.target { display: grid; grid-template-columns: 116px minmax(0,1fr); gap: 12px; border-top: 1px solid var(--yss-colors-border); padding: 14px 0; }
+.target { display: grid; grid-template-columns: 116px minmax(0,1fr); gap: 12px; border-top: 1px solid var(--yss-colors-border); padding: 11px 0; }
 .project-role { align-self: start; min-height: 30px; }
 .settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
 .picker, .modes, .options, .check, .map-key { display: flex; align-items: center; gap: 8px; min-width: 0; }

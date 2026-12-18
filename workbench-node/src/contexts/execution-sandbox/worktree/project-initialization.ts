@@ -3,7 +3,7 @@ import { accessSync, constants, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { createHash } from 'node:crypto'
 import { closeSync, mkdtempSync, openSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { inside, isProtectedFileName } from '../../../kernel/paths.js'
 import { sha256, WorkbenchError } from '../../../protocol.js'
@@ -105,11 +105,14 @@ export function projectIdentityMatches(root: string, probe: Probe) {
 
 // Include staged entries and names removed from the index but still present in HEAD.
 async function trackedChild(git: ReturnType<typeof gitAt>, name: string, head: string) {
-  if (await git(['ls-files', '--stage', '-z', '--', ':(icase,literal)' + name])) return true
-  if (!head) return false
-  const tree = await git(['ls-tree', '-z', '--name-only', head])
+  const index = await git(['ls-files', '--stage', '-z', '--', ':(icase,literal)' + name])
+  if (index.split('\0').some(item => item.startsWith('160000 '))) return 'SUBMODULE'
+  if (!head) return index ? 'TRACKED' : undefined
+  const tree = await git(['ls-tree', '-z', head])
   const key = name.normalize().toLowerCase()
-  return tree.split('\0').some(item => item.normalize().toLowerCase() === key)
+  const entry = tree.split('\0').find(item => item.slice(item.indexOf('\t') + 1).normalize().toLowerCase() === key)
+  if (entry?.startsWith('160000 ')) return 'SUBMODULE'
+  if (index || entry) return 'TRACKED'
 }
 
 // A shared checkout is fine for an existing channel, but its working tree is
@@ -142,10 +145,24 @@ export async function checkChannelChild(root: string) {
   }
 }
 
-export async function inspectChannelParent(root: string) {
-  const { gitRoot, digest, head } = await inspectChannelProject(dirname(root))
-  if (await trackedChild(gitAt(gitRoot), basename(root), head))
-    throw new WorkbenchError('PROJECT_GIT', '目标目录已由频道登记工程跟踪，请选择其他目录。', 409)
+// Only called for a real ancestor already matched by the local path guard.
+export async function inspectAncestorHead(root: string): Promise<'commit' | 'unborn' | 'unknown'> {
+  if (!stat(join(root, '.git'))?.isDirectory()) return 'unknown'
+  const git = gitAt(root, true)
+  try {
+    if (await git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], true)) return 'commit'
+    const branch = await git(['symbolic-ref', '-q', 'HEAD'], true)
+    if (branch.startsWith('refs/heads/') && !(await git(['rev-parse', '--verify', '--quiet', 'HEAD'], true)))
+      return 'unborn'
+  } catch { /* Unreadable or inconsistent metadata is not evidence of an empty repository. */ }
+  return 'unknown'
+}
+
+export async function inspectChannelParent(root: string, inspection?: Awaited<ReturnType<typeof inspectChannelProject>>) {
+  const { gitRoot, digest, head } = inspection ?? await inspectChannelProject(dirname(root))
+  if (gitRoot !== dirname(root)) throw new WorkbenchError('PROJECT_CHANGED', '频道登记工程已变化。', 409)
+  const reason = await trackedChild(gitAt(gitRoot), basename(root), head)
+  if (reason) throw new WorkbenchError('PROJECT_GIT', '目标目录已由频道登记工程跟踪，请选择其他目录。', 409, { reason })
   return { gitRoot, digest }
 }
 
@@ -417,4 +434,62 @@ export async function assertGeneratedBaseline(root: string, head: string) {
         stat(join(root, path))?.isFile()))
       throw new WorkbenchError('PROJECT_CHANGED', '隔离任务使用的 Git 提交尚未包含本机生成的工程文件。请先在本地核对并提交，再发起任务。', 409)
   }
+}
+
+// An ignore rule alone does not protect an already tracked personal file.
+// Reuse requires an existing tracked subtree. A parent's HEAD never authorizes a new child checkout.
+export async function trackedProjectPath(root:string, top:string) {
+  const subpath=relative(top,root).split(sep).join('/')
+  if(!inside(top,root) || !/^[\p{L}\p{N}_.-]+(?:\/[\p{L}\p{N}_.-]+)*$/u.test(subpath) ||
+    !stat(join(top,'.git'))?.isDirectory() || stat(join(top,'.gitmodules')) || nearestMarker(root)!==top ||
+    nearestMarker(dirname(top)) || realpathSync(root)!==root || realpathSync(top)!==top)
+    throw new WorkbenchError('PROJECT_GIT','复用需要已跟踪的普通工程子目录。',409)
+  const git=gitAt(top)
+  const path=':(literal)'+subpath
+  const index=await git(['ls-files','--stage','-z','--',path])
+  const tree=await git(['ls-tree','-rz','HEAD','--',path])
+  if(!index || !tree || [index,tree].some(text=>text.split('\0').some(line=>line.startsWith('160000 '))))
+    throw new WorkbenchError('PROJECT_GIT','目录尚未纳入版本管理或包含子模块，不能作为普通工程接入。',409)
+  return subpath
+}
+
+export async function checkPrivateBinding(root: string, top=root) {
+  const git = gitAt(root)
+  const path = '.yss/home-local.json'
+  if ((await git(['rev-parse', '--show-toplevel'])) !== top ||
+      await git(['ls-files', '--cached', '-z', '--', path]) ||
+      await git(['ls-tree', '-z', 'HEAD', '--', path]) ||
+      await git(['check-ignore', '--', path], true) !== path)
+    throw new WorkbenchError('CONFLICT', '本机缓存待处理。请核对 .yss/home-local.json 已被 Git 忽略且未跟踪，再继续。', 409)
+}
+
+export async function checkoutIdentity(root: string, top=root) {
+  const git = gitAt(root)
+  if ((await git(['rev-parse', '--show-toplevel'])) !== top)
+    throw new WorkbenchError('PROJECT_CHANGED', '需要独立 Git 根目录。', 409)
+  const names = (await git(['remote'])).split('\n').filter(Boolean)
+  if (!names.length) return { localOnly:true, remoteUrl:'' }
+  const remoteName = names.includes('origin') ? 'origin' : names.length === 1 ? names[0] : ''
+  if (/^[\w][\w.-]*$/.test(remoteName)) {
+    const raw = await git(['remote','get-url',remoteName])
+    const address = raw.replace(/^(?:git@)?([\w.-]+):([\w./-]+)$/, 'ssh://$1/$2')
+    if (/^(?:https?|ssh|git):\/\//.test(address)) {
+      const url = URL.parse(address)
+      if (url && !url.search && !url.hash && /^\/[\w./-]+$/.test(url.pathname)) {
+        return { remoteName, remoteUrl: url.protocol+'//'+url.host+url.pathname }
+      }
+    }
+  }
+  throw new WorkbenchError('CONFLICT', '无法安全核实不含凭据的远端身份，请核对本机绑定。', 409)
+}
+
+export async function projectGitFacts(root:string, top=root) {
+  const git=gitAt(root)
+  const current=await inspectProjectGit(root,true)
+  if (current.status!=='ready'||(current.parentRoot??root)!==top||!current.head) throw new Error('unavailable')
+  const first=await git(['rev-list','--max-parents=0','--max-count=1','HEAD'])
+  const baseline=!!first && !(await git(['ls-tree',first]))
+  const dirty=!!await git(['status','--porcelain','--no-renames','--ignore-submodules=all','--untracked-files=normal','--','.'])
+  return {repositoryKey:current.repositoryKey,head:current.head.slice(0,10),baseline:baseline?'首次空提交':'已有历史',
+    dirty:dirty?'有未提交文件':'工作区干净',remote:(await git(['remote']))?'已配置远端':'无远程'}
 }

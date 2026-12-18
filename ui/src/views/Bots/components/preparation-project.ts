@@ -46,7 +46,7 @@ export function readinessLabel(row: ProjectReadiness, includeDirectory = true) {
   const directory = { missing: '目录不存在', empty: '空目录', metadata: '仅元数据', populated: '已有内容', unavailable: '目录不可用' }
   const git = { none: '未初始化', unborn: '待首次提交', empty: '空基线', ready: '就绪', nested: '位于父仓', manual: '待处理' }
   const yss = { none: '未接入', installed: '已安装', mismatch: '角色不匹配', invalid: '安装异常', recovery: '待恢复' }
-  const app = { none: '无应用', ddd: 'DDD', mvc: 'MVC', vue: 'Vue', other: '已有应用' }
+  const app = { none: '无应用', ddd7: '七模块 DDD', ddd: '六模块 DDD', mvc: 'MVC', vue: 'Vue', other: '已有应用' }
   return [
     includeDirectory && row.directory && directory[row.directory],
     row.git && 'Git ' + git[row.git],

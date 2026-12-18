@@ -394,7 +394,10 @@ pub fn build(source_root: &Path, out: &Path) -> Result<BundleBuildReport> {
                 let policy_ownership = policy.manifest.ownership(target.as_str());
                 let (ownership, render) = match policy_ownership {
                     Ownership::Managed => (Ownership::ManagedCustomizable, true),
-                    Ownership::UserOwned => (Ownership::UserOwned, false),
+                    Ownership::UserOwned => (
+                        Ownership::UserOwned,
+                        policy.manifest.render_paths.contains(target),
+                    ),
                     other => (other, other.is_managed()),
                 };
                 base.insert(

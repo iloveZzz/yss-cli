@@ -8,6 +8,12 @@
   overflow-wrap: anywhere;
 }
 .prepare-dialog.is-channel[data-slot="dialog-content"] { width: min(788px, 100vw - 28px); }
+.prepare-dialog.wizard .prepare-body {padding:0;}
+@media (min-width:1000px) {
+  .prepare-dialog.wizard.is-channel[data-slot="dialog-content"] {width:min(1100px,100vw - 40px);}
+  .prepare-dialog .with-guide {display:grid;grid-template-columns:minmax(0,1fr) 294px;align-items:stretch;}
+  .prepare-dialog .with-guide > .guide{position:sticky;top:0;align-self:start;max-height:calc(100dvh - 184px);overflow:auto;}
+}
 .prepare-dialog [data-slot="dialog-close"] { display: grid; place-items: center; right: 10px; top: 10px; width: 32px; height: 32px; border-radius: 6px; }
 .prepare-dialog [data-slot="dialog-close"]:hover { background: var(--brand-color-bg-layout); }
 .prepare-dialog .prepare-header { flex: none; padding: 18px 44px 15px var(--prep-inset); text-align: left; gap: 5px; border-bottom: 1px solid var(--yss-colors-border); }

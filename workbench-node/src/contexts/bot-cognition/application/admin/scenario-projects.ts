@@ -9,7 +9,8 @@ import type { LocalBotsAdminContext } from './admin-types-and-options.js'
 import type { SpecGovernanceRepository } from '../../../spec-governance/index.js'
 import { inspectProjectGit } from '../../../execution-sandbox/index.js'
 import { directoryPin, generatedSnapshot, installedProfile, rejectHome, specDirectories } from './channel-home-files.js'
-import { ProjectOperations, homeTargets, projectStage, type ProjectEntry, type Services, type Access } from './project-operations.js'
+import { productFields, ProjectOperations, homeTargets, projectStage, type ProjectEntry, type Services, type Access } from './project-operations.js'
+import { checkProjectPaths, type CheckOptions } from './project-path-check.js'
 import { describeProjects } from './project-inspection.js'
 
 const group = 'channel-rnd-delivery'
@@ -28,6 +29,7 @@ const target = z.strictObject({
   kind: z.enum(['new', 'reuse', 'git']),
   installSkills: z.boolean().optional(),
   commit: z.boolean().optional(),
+  fillMode: z.enum(['shared', 'manual']).optional(),
 })
 const request = selection.extend({
   name: z
@@ -36,15 +38,19 @@ const request = selection.extend({
     .min(1)
     .max(96)
     .regex(/^[\p{L}\p{N} _.-]+$/u),
+  sharedParent: z.string().trim().max(4096).optional(),
   targets: z.array(target).min(1).max(3),
-  backend: z.enum(['none', 'ddd', 'mvc']).optional(),
+  ...productFields,
+  backend: z.enum(['none', 'ddd7', 'ddd', 'mvc']).optional(),
   frontendVue: z.boolean().optional(),
   basePackage: z.string().trim().max(150).optional(),
   groupId: z.string().trim().max(150).optional(),
   recipeId: z.string().trim().max(150).optional(),
 })
 // Store only displayable choices. A saved proposal never grants project, runtime or write authority.
+const choices = z.strictObject({ commits:z.array(z.string()).max(3),verify:z.enum(['build','start']).optional() }).optional()
 const proposal = z.strictObject({
+  choices,
   id: opaqueId,
   revision: z.int().nonnegative(),
   config: z
@@ -60,7 +66,9 @@ const proposal = z.strictObject({
     })
     .refine((config) => JSON.stringify(config).length <= 16384),
 })
-const advance = z.strictObject({ id: opaqueId, revision: z.int().nonnegative(), confirm: z.literal(true) })
+const advance = z.strictObject({ id: opaqueId, revision: z.int().nonnegative(), confirm: z.literal(true),
+  choices,
+  usePrepared:z.literal(true).optional() })
 type Task = Omit<ProjectPreparation, 'entries' | 'recovery'> & {
   entries: ProjectEntry[]
   mapDigest: string
@@ -80,6 +88,7 @@ function response(task: Task): ProjectPreparation {
     proposal,
     createdAt,
     homeId,
+    localState: task.localState,
     mapFile,
     createMap,
     directories,
@@ -91,6 +100,8 @@ function response(task: Task): ProjectPreparation {
     },
     entries: task.entries.map((row) => ({
       stage: projectStage(row),
+      validation: row.validation,
+      current: row.current, initial: row.initial, additions: row.additions,
       role: row.role,
       entryId: row.entryId,
       rootPath: row.rootPath,
@@ -115,6 +126,10 @@ export class ScenarioProjects {
   readonly describe = describeProjects
   constructor(private ctx: LocalBotsAdminContext) {
     this.projects = new ProjectOperations(ctx)
+  }
+
+  checkPaths(input: unknown, options: CheckOptions) {
+    return checkProjectPaths(this.ctx, this.projects, input, options)
   }
 
   private save(task: Task) {
@@ -144,13 +159,8 @@ export class ScenarioProjects {
     )
       rejectHome('工程类型与所选场景不匹配。')
     input.targets.sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role))
-    const entries = await this.projects.plan(input, services, access, signal)
-    const map = channel ? services.governance.channelMapPreview(homeTargets(entries), input.name, true) : undefined
-    if (map)
-      for (const t of map.targets) {
-        entries.find((e) => e.role === t.role)!.entryId = t.entryId
-        input.targets.find((e) => e.role === t.role)!.entryId = t.entryId
-      }
+    const {entries,map}=channel ? await this.projects.planHome(input,services,access,signal)
+      : {entries:await this.projects.plan(input,services,access,signal),map:undefined}
     const task: Task = {
       id: newId(),
       revision: 0,
@@ -158,10 +168,11 @@ export class ScenarioProjects {
       createdAt: new Date().toISOString(),
       input,
       entries,
+      localState: channel && input.localBinding ? 'pending' : undefined,
       mapFile: map?.sourcePath,
       createMap: map?.create,
       mapDigest: map?.digest ?? '',
-      directories: channel ? specDirectories(entries[0].rootPath) : [],
+      directories: channel && (entries[0].mode==='new' || input.fillMissing) ? specDirectories(entries[0].rootPath) : [],
     }
     services.active()
     if (signal.aborted) signal.throwIfAborted()
@@ -214,6 +225,18 @@ export class ScenarioProjects {
       for (const row of task.entries) await this.projects.authorize(row.rootPath, access, row.projectId)
       if (task.revision !== command.revision || task.status === 'completed') return response(task)
       guard()
+      if(command.choices) {
+        if(task.status!=='preview') rejectHome('仅预览时可更改提交和验证范围。')
+        const {commits,verify}=command.choices
+        if(commits.some(role=>!task.entries.some(e=>e.role===role && e.mode==='new' && e.expectedFiles && !e.done)))rejectHome('此工程不允许提交。')
+        for(const e of task.entries)if(!e.done && e.mode==='new'){
+          e.commit=commits.includes(e.role)
+          task.input.targets.find(t=>t.role===e.role)!.commit=e.commit
+        }
+        task.input.verify=verify
+      }
+      if(task.status==='preview' && task.input.verify && task.entries.some(e=>e.operation.startsWith('scaffold')&&!e.expectedFiles))
+        rejectHome('缺少可核验的源码清单，请重新预览。')
       if ('config' in command) {
         if (task.status !== 'preview') rejectHome('已开始执行的工程准备不能改为提案。')
         task.proposal = command.config
@@ -245,7 +268,7 @@ export class ScenarioProjects {
         if (row) {
           this.save(task)
           await this.projects.step(task, row, services, access, signal, guard, () => this.save(task))
-        } else await this.finish(task, services, access, guard)
+        } else await this.finish(task, services, access, guard, signal, command.usePrepared)
       } catch (cause) {
         if (cause instanceof WorkbenchError && cause.status === 403) throw cause
         task.status = 'blocked'
@@ -272,6 +295,7 @@ export class ScenarioProjects {
     for (const row of task.entries) {
       const root = row.rootPath
       await this.projects.authorize(root, access, row.projectId)
+      await this.projects.verifyChannelParent(row,access)
       governance.assertProjectPreparation(root)
       if (
         !row.done ||
@@ -281,16 +305,17 @@ export class ScenarioProjects {
       )
         rejectHome('工程目录或收据已变化。')
       const git = await inspectProjectGit(root, true)
+      const identity=JSON.stringify([git.repositoryKey,row.subpath])
       if (
         git.status !== 'ready' ||
-        git.parentRoot ||
+        git.parentRoot!==row.sharedRoot ||
         !git.repositoryKey ||
-        seen.has(git.repositoryKey) ||
+        seen.has(identity) ||
         git.repositoryKey !== row.repositoryKey ||
         (git.digest !== row.git && (!row.pendingCommit || row.pendingCommit !== git.head))
       )
         rejectHome('Git 基线或身份已变化，请重新核对。')
-      seen.add(git.repositoryKey)
+      seen.add(identity)
       if (row.mode === 'new') generatedSnapshot(row)
     }
     this.assertMap(task, governance)
@@ -312,7 +337,7 @@ export class ScenarioProjects {
     }
   }
 
-  private async finish(task: Task, services: Services, access: Access, guard: () => void) {
+  private async finish(task: Task, services: Services, access: Access, guard: () => void,signal:AbortSignal,usePrepared?:boolean) {
     this.projects.resumeHome(task, task.input.name, services.governance)
     await this.verify(task, services.governance, access)
     guard()
@@ -333,8 +358,14 @@ export class ScenarioProjects {
       if (!first.projectId) rejectHome('工程登记尚未完成。')
       this.save(task)
     }
+    if (task.localState === 'pending') return this.projects.cache(task,task.input.name,services,access,guard)
     const next = task.entries.find((e) => e.commit && !e.commitSha)
     if (next) return this.projects.publish(next, services, access, guard, () => this.save(task))
+    const check=task.entries.find(e=>e.operation.startsWith('scaffold') && e.validation?.status!=='passed')
+    if(task.input.verify && check){
+      if(!usePrepared || !check.validation) return this.projects.validate(check,task.input.verify,services,access,guard,signal)
+      task.error='基础工程已准备，所选验证仍有待办。'
+    }
     guard()
     task.status = 'completed'
   }

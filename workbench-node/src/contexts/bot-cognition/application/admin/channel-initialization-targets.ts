@@ -45,7 +45,7 @@ export function checkPath(root: string, directory: string, dataDir: string) {
 function verifyScaffold(path: string, row: Target, scaffold: NonNullable<ReturnType<typeof receipts>['scaffold']>) {
   const { architecture, input, files } = scaffold.value
   const web = row.role === 'frontend'
-  if (input?.projectName !== basename(path) || (web ? architecture !== 'frontend' : !['ddd', 'mvc'].includes(architecture)))
+  if (input?.projectName !== basename(path) || (web ? architecture !== 'frontend' : !['ddd7', 'ddd', 'mvc'].includes(architecture)))
     rejectHome('脚手架类型或工程名称不匹配，请更换目录。')
   const manifest = web ? 'package.json' : 'pom.xml'
   const sources = Object.keys(files).filter(file => web ? /^src\/.*\.vue$/.test(file) : /(?:^|\/)src\/main\/java\/.*\.java$/.test(file))
@@ -85,7 +85,8 @@ export async function verifyTarget(path: string, row: Target, services: Services
     row.detail = '已核验 Spec 项目资料与 ' + skills.length + ' 项技能'
   } else {
     if (!scaffold) rejectHome('仅有安装记录，缺少应用脚手架。')
-    if (row.operation === 'scaffoldDdd' && scaffold.value.architecture !== 'ddd' ||
+    if (row.operation === 'scaffoldDdd7' && scaffold.value.architecture !== 'ddd7' ||
+        row.operation === 'scaffoldDdd' && scaffold.value.architecture !== 'ddd' ||
         row.operation === 'scaffoldMvc' && scaffold.value.architecture !== 'mvc') rejectHome('后端分层方式与预览不一致。')
     row.detail = verifyScaffold(path, row, scaffold)
   }

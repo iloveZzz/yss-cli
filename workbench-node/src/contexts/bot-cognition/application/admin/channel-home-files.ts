@@ -17,6 +17,17 @@ export function directoryPin(path: string) {
   return [stat.dev, stat.ino, stat.birthtimeNs].join(':')
 }
 
+export class PathConflict extends WorkbenchError {
+  constructor(
+    readonly reason: 'PARENT_GIT' | 'SUBMODULE' | 'MISSING_PARENT',
+    message: string,
+    readonly ancestor?: string,
+    readonly marker?: string,
+  ) {
+    super('CONFLICT', message, 409)
+  }
+}
+
 export function safeProjectPath(raw: string, dataDir: string, channelGitRoot?: string) {
   if (
     !isAbsolute(raw) ||
@@ -33,14 +44,17 @@ export function safeProjectPath(raw: string, dataDir: string, channelGitRoot?: s
     isPathInsideSensitiveHomeDir(path, homedir())
   )
     rejectHome('不能把受保护目录或工作台数据目录作为工程。')
-  if (!directoryPin(dirname(path))) rejectHome('请选择已存在的父目录。')
+  if (!directoryPin(dirname(path))) throw new PathConflict('MISSING_PARENT', '请选择已存在的父目录。')
   // Do not turn a subdirectory of an unrelated repository into an independent checkout.
   for (let ancestor = dirname(path); ancestor !== dirname(ancestor); ancestor = dirname(ancestor)) {
     const marker = (name: string) => lstatSync(join(ancestor, name), { throwIfNoEntry: false })
     const git = marker('.git')
     const registered = ancestor === dirname(path) && ancestor === channelGitRoot
-    if ((git && !registered) || marker('.gitmodules') || (marker('HEAD') && marker('objects') && marker('refs')))
-      rejectHome('目标位于其他 Git 仓库内，请选择独立检出目录。')
+    const modules = marker('.gitmodules')
+    const bare = !git && marker('HEAD') && marker('objects') && marker('refs')
+    if ((git && !registered) || modules || bare)
+      throw new PathConflict(modules ? 'SUBMODULE' : 'PARENT_GIT',
+        '目标位于其他 Git 仓库内，请选择独立检出目录。', ancestor, modules ? '.gitmodules' : git ? '.git' : 'bare')
     // Only a verified, standalone channel project can delimit a nested checkout.
     if (registered && git?.isDirectory()) break
   }
@@ -70,7 +84,7 @@ export function suggestedHomeParents(dataDir: string) {
 }
 
 export function specDirectories(root: string) {
-  return ['docs', 'docs/spec', 'prototypes'].filter((dir) => !directoryPin(join(root, dir)))
+  return ['docs', 'docs/spec', 'docs/adr', 'prototypes'].filter((dir) => !directoryPin(join(root, dir)))
 }
 
 export function prepareSpecDirectories(root: string, planned: string[]) {
@@ -115,7 +129,7 @@ export function receipts(root: string) {
     (scaffold &&
       (scaffold.value.format !== 'yss.scaffold' ||
         scaffold.value.formatVersion !== 1 ||
-        !['frontend', 'mvc', 'ddd'].includes(architecture) ||
+        !['frontend', 'mvc', 'ddd', 'ddd7'].includes(architecture) ||
         !scaffold.value.files)) ||
     (project && expected && expected !== project.value.profile)
   )

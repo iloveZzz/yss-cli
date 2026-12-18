@@ -89,7 +89,7 @@ const request = computed<EngineeringRequest>(() => ({
     .filter(Boolean),
   projectName: operation.value === 'scaffoldFrontend' ? values.projectName : undefined,
   backend:
-    operation.value === 'scaffoldDdd' || operation.value === 'scaffoldMvc'
+    operation.value === 'scaffoldDdd7' || operation.value === 'scaffoldDdd' || operation.value === 'scaffoldMvc'
       ? { ...backend }
       : undefined,
   upgrade:
@@ -230,7 +230,8 @@ const operationNotes: Record<string, string> = {
   init: '在不存在或空的目录初始化，父目录需已存在。',
   attach: '为已有工程安装资料与技能，保留本地定制并报告冲突。',
   sync: '按当前 Bundle 更新受管内容，沿用原 Profile。',
-  scaffoldDdd: '在输出父目录下创建全新的 DDD Java 工程。',
+  scaffoldDdd7: '创建七模块 DDD，ACL 仅为空骨架。',
+  scaffoldDdd: '创建六模块 DDD，不含独立 ACL。',
   scaffoldMvc: '在输出父目录下创建全新的 MVC Java 工程。',
   scaffoldFrontend: '在输出父目录下创建全新的 Vue 前端工程。',
   recover: '核对并恢复未完成事务，或重试已提交事务的安全清理。',

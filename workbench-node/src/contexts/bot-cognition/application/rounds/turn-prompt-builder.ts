@@ -46,6 +46,7 @@ export function assembleTurnPromptAndSession(
     trimmedPrompt: string
     rawDraft: ModelRow
     recordedReferences: ModelRow[]
+    projectSummary?:string
     historyBlock?: string
     priorWrites?: { paths: Set<string>, unknown: boolean }
     historyReferenceBytes?: number
@@ -501,7 +502,7 @@ export function assembleTurnPromptAndSession(
       ? '批量核对先建可见清单，按工程、检出和文件去重。文件规格盘点用 list 或 list_files 传 inventory=true 逐份补查目录（含 wiki/scope.md 和 docs/spec）。其他命名另用普通清单核对。清单截断则缩小目录继续列举。逐项先查状态、当前版确认、修订和未决项。搜索漏项自动分批补查，旧版批准不能代替新版。要求通读时覆盖同一版本全部区间，标出未读部分。按已判定、依据不足、尚未核对分别计数，给出依据与缺口。文件证据不等于工作台签收。'
       : '',
   ].filter(Boolean).join('\n') : ''
-  const fullPrompt = [continuation, materialGuide, verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, directWrite, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice]
+  const fullPrompt = [continuation, materialGuide, verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, directWrite, shapingGuidance, receiptSection, composedBase, input.projectSummary, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice]
     .filter(Boolean).join('\n\n')
 
   return {

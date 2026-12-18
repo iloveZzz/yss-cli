@@ -1,4 +1,10 @@
-import { basename, dirname, resolve } from 'node:path'
+import type { HomeProgress, ProjectEntry, Progress } from './project-progress.js'
+export type { HomeProgress, ProjectEntry, Progress } from './project-progress.js'
+import { generationRequest } from './project-generation.js'
+export { generationRequest,productFields } from './project-generation.js'
+import { applyMaterials, planMaterials } from './project-materials.js'
+import { cacheHome } from './home-local.js'
+import { dirname, resolve } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { z } from 'zod'
 import { inside } from '../../../../kernel/paths.js'
@@ -10,16 +16,18 @@ import type {
   PreparationTarget,
 } from '../../../../protocol/contracts/bot-project-preparation.js'
 import {
+  trackedProjectPath, checkoutIdentity, verifyScaffold,
   commitGeneratedFiles,
   initializeGeneratedGit,
   inspectChannelParent,
+  inspectChannelProject,
   inspectEmptyBaseline,
   inspectProjectGit,
 } from '../../../execution-sandbox/index.js'
 import type { SpecGovernanceRepository } from '../../../spec-governance/index.js'
 import type { LocalBotsAdminContext } from './admin-types-and-options.js'
 import {
-  directoryPin,
+  PathConflict, directoryPin,
   directoryState,
   generatedSnapshot,
   installedProfile,
@@ -28,7 +36,6 @@ import {
   rejectHome,
   safeProjectPath,
   verifyAttachment,
-  type GeneratedSnapshot,
 } from './channel-home-files.js'
 import { cleanRollback, installationState, type ProjectEngine } from './project-inspection.js'
 
@@ -39,71 +46,13 @@ export interface Services {
   claim: (root: string) => Promise<() => void>
   active: () => void
 }
-export type ProjectEntry = PreparationEntry &
-  GeneratedSnapshot & {
-    mode: PreparationTarget['kind']
-    parent: string
-    channelParent?: { projectId: string; gitRoot: string; digest: string }
-    initialState?: string
-    initialGit?: string
-    previewId?: string
-    git?: string
-    repositoryKey?: string
-    originalCount?: number
-    jobCompleted?: boolean
-    claimed?: boolean
-    rolledBack?: boolean
-    commit?: boolean
-    pendingCommit?: string
-    baseline?: string
-    skillPreviewId?: string
-    skillJobId?: string
-    skillsDone?: boolean
-    plannedSkills?: string
-    skillFiles?: Record<string, string>
-    retry?: number
-  }
-
 export function projectStage(row: ProjectEntry): NonNullable<PreparationEntry['stage']> {
   if (row.done) return 'ready'
   if (row.previewId && !row.jobCompleted) return row.operation.startsWith('scaffold') ? 'scaffold' : 'resources'
   return row.installSkills && !row.skillsDone ? 'skills' : 'git'
 }
 
-export type HomeProgress = {
-  entries: ProjectEntry[]
-  mapDigest: string
-  directories: string[]
-  homeId?: string
-  bindingIntent?: { contentDigest: string; create: boolean }
-}
-export interface Progress {
-  id: string
-  revision: number
-  status: string
-  entries: ProjectEntry[]
-  error?: string
-  recovery?: { role: string; previewId?: string; transactionId?: string; operations?: number; jobId?: string }
-}
 type Preview = Awaited<ReturnType<ProjectEngine['preview']>>
-const recipeSchema = z.object({
-  defaultRecipeId: z.string(),
-  platforms: z.array(
-    z.object({
-      id: z.string(),
-      springBootVersion: z.string(),
-      javaVersion: z.number(),
-      recipes: z.array(
-        z.object({
-          id: z.string(),
-          parent: z.object({ group_id: z.string(), artifact_id: z.string(), version: z.string() }),
-          bom: z.object({ version: z.string() }),
-        }),
-      ),
-    }),
-  ),
-})
-
 export function changes(preview: Preview, root: string) {
   const { report } = preview
   const count = Array.isArray(report.changes) ? report.changes.length : Number(report.files)
@@ -115,58 +64,6 @@ export function changes(preview: Preview, root: string) {
       ? report.changes.map((r) => String(r.path))
       : []
   return { count, hashes, paths }
-}
-
-export async function generationRequest(
-  input: PreparationInput,
-  target: PreparationTarget,
-  root: string,
-  engine: ProjectEngine,
-  signal: AbortSignal,
-) {
-  const { role, kind } = target
-  if (kind === 'reuse') return { operation: 'attach' as const, root, profile: role, installation: 'skills' }
-  if ((role === 'backend' && input.backend && input.backend !== 'none') || (role === 'frontend' && input.frontendVue)) {
-    const catalog = (await engine.catalog(signal)).scaffold as Record<string, unknown>
-    const intoEmpty = !!directoryPin(root)
-    if (intoEmpty && !catalog?.intoEmpty)
-      rejectHome('当前 CLI 不支持原地生成。请升级、改用不存在的新目录或仅安装工程资源。')
-    const output = { root: dirname(root), ...(intoEmpty ? { intoEmpty } : {}) }
-    if (role === 'frontend') return { ...output, operation: 'scaffoldFrontend' as const, projectName: basename(root) }
-    const { platforms, defaultRecipeId } = recipeSchema.parse(catalog)
-    const recipe = platforms
-      .flatMap((p) => p.recipes.map((r) => ({ p, r })))
-      .find((v) => v.r.id === (input.recipeId || defaultRecipeId))
-    if (!recipe) rejectHome('Java 配方已变化，请重新选择。')
-    const { p, r } = recipe
-    return {
-      ...output,
-      operation: input.backend === 'ddd' ? ('scaffoldDdd' as const) : ('scaffoldMvc' as const),
-      backend: {
-        projectName: basename(root),
-        basePackage: input.basePackage,
-        groupId: input.groupId,
-        projectVersion: '1.0.0-SNAPSHOT',
-        platformProfile: p.id,
-        springBootVersion: p.springBootVersion,
-        javaVersion: p.javaVersion,
-        parentGroupId: r.parent.group_id,
-        parentArtifactId: r.parent.artifact_id,
-        parentVersion: r.parent.version,
-        yssComponentsVersion: r.bom.version,
-      },
-    }
-  }
-  const state = directoryState(root)
-  return {
-    operation:
-      state.hasGit || state.directory === 'metadata' || state.directory === 'populated'
-        ? ('attach' as const)
-        : ('init' as const),
-    root,
-    profile: role,
-    installation: 'project',
-  }
 }
 
 // Shared by scenario creation and attaching a Home to a saved channel. The caller
@@ -185,6 +82,10 @@ export class ProjectOperations {
   }
 
   async verifyChannelParent(row: ProjectEntry, access: Access) {
+    if(row.sharedRoot){
+      await this.authorize(row.sharedRoot,access)
+      if(await trackedProjectPath(row.rootPath,row.sharedRoot)!==row.subpath)rejectHome('子工程位置已变化。')
+    }
     const parent = row.channelParent
     if (!parent) return
     const path = dirname(row.rootPath)
@@ -194,22 +95,74 @@ export class ProjectOperations {
       rejectHome('频道登记工程或 Git 状态已变化，请重新预览。')
   }
 
+  // Preview and read-only path checks share the same server-resolved channel exception.
+  async location(raw: string, access: Access, channelProject?: { projectId: string; rootPath: string },
+    inspect = inspectChannelProject, parentOnly = false, reuse=false) {
+    if(reuse){
+      try {
+        const root=safeProjectPath(raw,this.ctx.store.directory)
+        return {root,pin:directoryPin(root),channelParent:undefined}
+      } catch(error) {
+        if(!(error instanceof PathConflict) || error.reason!=='PARENT_GIT' || !error.ancestor || error.marker!=='.git')throw error
+        const root=resolve(raw)
+        const top=safeProjectPath(error.ancestor,this.ctx.store.directory)
+        await this.authorize(top,access)
+        await this.authorize(root,access)
+        const subpath=await trackedProjectPath(root,top)
+        return {root,pin:directoryPin(root),channelParent:undefined,sharedRoot:top,subpath}
+      }
+    }
+    let channelParent: ProjectEntry['channelParent']
+    if (channelProject && dirname(resolve(raw)) === channelProject.rootPath) {
+      const { projectId, rootPath } = channelProject
+      await this.authorize(rootPath, access, projectId)
+      const project = await inspect(rootPath)
+      const parent = parentOnly
+        ? { gitRoot: project.gitRoot, digest: project.digest }
+        : await inspectChannelParent(resolve(raw), project)
+      channelParent = { projectId, ...parent }
+    }
+    const root = safeProjectPath(raw, this.ctx.store.directory, channelParent?.gitRoot)
+    return { root, channelParent, pin: parentOnly ? '' : directoryPin(root) }
+  }
+
+  async planHome(input:PreparationInput, services:Services, access:Access, signal:AbortSignal,
+    channelProject?:{projectId:string;rootPath:string}) {
+    const entries=await this.plan(input,services,access,signal,channelProject)
+    const map=services.governance.channelMapPreview(homeTargets(entries),input.name,true)
+    const previousHome=entries[0]!.entryId
+    for(const target of map.targets){
+      entries.find(e=>e.role===target.role)!.entryId=target.entryId
+      input.targets.find(e=>e.role===target.role)!.entryId=target.entryId
+    }
+    // New child READMEs must use the existing Home ID resolved from verified bindings.
+    if(previousHome!==entries[0]!.entryId){
+      for(const [index,row] of entries.entries()){
+        if(!row.operation.startsWith('scaffold'))continue
+        const [fresh]=await this.plan(input,services,access,signal,channelProject,row.role)
+        if(!fresh || fresh.rootPath!==row.rootPath || fresh.pin!==row.pin || fresh.parent!==row.parent)
+          rejectHome('核对上游时目录已变化，请重新预览。')
+        entries[index]=fresh
+      }
+    }
+    for(const row of entries)planMaterials(row,input.name,entries[0]!.entryId,map.sourcePath,!!input.fillMissing,input)
+    return {entries,map}
+  }
+
   async plan(input: PreparationInput, services: Services, access: Access, signal: AbortSignal,
-    channelProject?: { projectId: string; rootPath: string }) {
+    channelProject?: { projectId: string; rootPath: string }, onlyRole?:string) {
     const entries: ProjectEntry[] = []
     const engine = services.engineering
+    if (input.scenarioId === 'channel-rnd-delivery' && input.targets[0]?.role==='spec' && input.targets[0].kind === 'new' &&
+        !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(input.projectKey??''))
+      rejectHome('新建标识以小写字母开头，使用英文小写字母、数字和单个短横线。')
+    if (['.', '..'].includes(input.name) || input.targets.some(t=>['.','..'].includes(t.entryId)))
+      rejectHome('请填写有效的产品名和地图标识。')
     for (const target of input.targets) {
+      if (onlyRole && target.role!==onlyRole)continue
       const { role, entryId, kind: mode } = target
-      // Only the server-resolved channel project can host direct child checkouts.
-      let channelParent: ProjectEntry['channelParent']
-      if (channelProject && dirname(resolve(target.root)) === channelProject.rootPath) {
-        const { projectId, rootPath } = channelProject
-        await this.authorize(rootPath, access, projectId)
-        channelParent = { projectId, ...await inspectChannelParent(resolve(target.root)) }
-      }
-      const root = safeProjectPath(target.root, this.ctx.store.directory, channelParent?.gitRoot)
+      const { root, channelParent, pin, sharedRoot, subpath } = await this.location(target.root, access, channelProject,undefined,false,mode==='reuse')
       target.root = root
-      const pin = directoryPin(root)
       if (
         entries.some(
           (e) =>
@@ -223,9 +176,9 @@ export class ProjectOperations {
       const rolledBack =
         mode === 'new' && state.directory === 'populated' && (await cleanRollback(root, engine, signal))
       const probe = pin ? await inspectProjectGit(root, true, rolledBack ? () => true : undefined, channelParent?.gitRoot) : undefined
-      if (probe?.parentRoot && (mode !== 'new' || probe.parentRoot !== channelParent?.gitRoot))
+      if (probe && probe.parentRoot !== sharedRoot && (mode !== 'new' || probe.parentRoot !== channelParent?.gitRoot))
         rejectHome('请选择独立 Git 工程，复用目录需要自己的 Git 仓库。')
-      if (probe?.repositoryKey && entries.some((e) => e.repositoryKey === probe.repositoryKey))
+      if (probe?.repositoryKey && entries.some((e) => e.repositoryKey === probe.repositoryKey && (!sharedRoot || sharedRoot!==e.sharedRoot)))
         rejectHome('请选择不同仓库的独立检出。')
       if (target.commit && mode !== 'new') rejectHome('仅可提交本次新建工程的生成文件。')
       const row: ProjectEntry = {
@@ -242,18 +195,23 @@ export class ProjectOperations {
         initialState: state.digest,
         rolledBack,
         initialGit: probe?.digest,
-        repositoryKey: probe?.repositoryKey,
+        repositoryKey: probe?.repositoryKey, sharedRoot, subpath,
         operation: mode === 'git' ? 'git' : 'reuse',
         commit: target.commit,
         originalHead: probe?.head?.slice(0, 10),
       }
       if (mode === 'reuse') {
         if (probe?.status !== 'ready') rejectHome('复用需要已提交的独立 Git 检出。' + (probe?.reason ?? '目录不存在。'))
+        const identity=await checkoutIdentity(root,sharedRoot).catch(()=>undefined)
+        row.localOnly=identity?.localOnly
+        if(identity && 'remoteName' in identity && identity.remoteName==='origin')row.remoteUrl=identity.remoteUrl
         row.git = probe.digest
         row.originalCount = state.count
         const installed = await installationState(root, engine, signal)
         if (installed === 'recovery' || installed === 'invalid')
           rejectHome('工程收据异常或有未完成事务，请先在工程维护中核对。')
+        const origin=receipts(root).scaffold?.value.architecture
+        if(origin)row.initial=String(origin)
         row.receipt = installedProfile(root, role)
         if (!target.installSkills || installed === 'installed') {
           entries.push(row)
@@ -334,9 +292,10 @@ export class ProjectOperations {
       return false
     }
     const target = task.input.targets.find((t) => t.role === row.role)!
-    const [fresh] = await this.plan({ ...task.input, targets: [target] }, services, access, signal)
+    const [fresh] = await this.plan(task.input, services, access, signal, undefined, target.role)
     if (!fresh || fresh.projectId !== row.projectId || fresh.repositoryKey !== row.repositoryKey)
       rejectHome('原登记或检出已变化，请重新选择。')
+    if(row.mode==='reuse')Object.assign(fresh,{materials:row.materials, additions:row.additions,current:row.current})
     fresh.retry = (row.retry ?? 0) + 1
     task.entries[task.entries.indexOf(row)] = fresh
     task.status = 'preview'
@@ -410,7 +369,7 @@ export class ProjectOperations {
       const id = await this.authorize(root, access, row.projectId)
       if (id !== row.projectId) rejectHome('工程登记已变化，请重新核对。')
       services.governance.assertProjectPreparation(root)
-      if (row.channelParent) await this.verifyChannelParent(row, access)
+      if (row.channelParent || row.sharedRoot) await this.verifyChannelParent(row, access)
       else safeProjectPath(root, this.ctx.store.directory)
     }
     const guard = () => {
@@ -503,6 +462,10 @@ export class ProjectOperations {
       }
       if (row.receipt !== undefined && row.receipt !== installedProfile(root, row.role)) rejectHome('工程收据已变化。')
       let observed = await inspectProjectGit(root, true, undefined, row.channelParent?.gitRoot)
+      if(row.mode==='reuse' && row.materials?.length) {
+        if(observed.digest!==row.git || observed.repositoryKey!==row.repositoryKey)rejectHome('复用工程身份已变化。')
+        applyMaterials(row,guard)
+      }
       const generated = row.mode === 'new' ? generatedSnapshot(row) : undefined
       if (row.mode !== 'reuse' && observed.status !== 'ready') {
         await initializeGeneratedGit(
@@ -527,7 +490,7 @@ export class ProjectOperations {
         !row.repositoryKey ||
         row.repositoryKey !== observed.repositoryKey ||
         observed.status !== 'ready' ||
-        observed.parentRoot ||
+        observed.parentRoot !== row.sharedRoot ||
         (row.git && row.git !== observed.digest)
       )
         rejectHome('Git 身份已变化，请重新预览。')
@@ -582,6 +545,41 @@ export class ProjectOperations {
     }
   }
 
+  async validate(row:ProjectEntry, mode:'build'|'start',services:Services,access:Access,guard:()=>void,signal:AbortSignal) {
+    if(row.mode!=='new'||!row.expectedFiles||!row.operation.startsWith('scaffold'))rejectHome('请重新预览，当前 CLI 无法核验待构建的源码。')
+    const release=await services.claim(row.rootPath)
+    try {
+      await this.authorize(row.rootPath,access,row.projectId)
+      const snapshot=generatedSnapshot(row)
+      const sourceFiles:Record<string,string>={}
+      for(const file of Object.keys(receipts(row.rootPath).scaffold?.value.files??{})){
+        if(!Object.hasOwn(row.expectedFiles,file))rejectHome('应用来源与预览不一致。')
+        sourceFiles[file]=row.expectedFiles[file]
+      }
+      const check=()=>{
+        services.active()
+        guard()
+        if(!snapshot.valid())rejectHome('工程内容已变更，构建结果已过期。')
+      }
+      row.validation=await verifyScaffold(row.rootPath,sourceFiles,row.role==='frontend',mode==='start',check,signal)
+      if(row.validation.status!=='passed')rejectHome(row.validation.message)
+    } finally {release()}
+  }
+
+  async cache(task:HomeProgress & {mapFile?:string}, name:string, services:Services, access:Access, guard:()=>void) {
+    const spec=task.entries[0]!
+    const release=await services.claim(spec.rootPath)
+    try {
+      for (const row of task.entries) await this.authorize(row.rootPath,access,row.projectId)
+      await cacheHome(task,()=>{
+        guard()
+        services.active()
+        if(services.governance.channelMapPreview(homeTargets(task.entries),name).digest!==task.mapDigest)
+          rejectHome('地图或登记已变更，请重新预览。')
+      })
+    } finally {release()}
+  }
+
   private acceptBindings(
     task: HomeProgress,
     bound: { id: string; bindings: { entryId: string; rootPath: string; projectId?: string | null }[] },
@@ -603,7 +601,7 @@ export class ProjectOperations {
     const spec = task.entries[0]!
     if (map.contentDigest !== task.bindingIntent.contentDigest || (map.create && !task.bindingIntent.create))
       rejectHome('仓库地图与原确认内容不一致，请重新预览。')
-    if (task.bindingIntent.create && !map.create && spec.mode === 'new')
+    if (!map.create)
       spec.map = { path: map.sourcePath, digest: sha256(map.source) }
     if (map.bindingResult && map.digest !== task.mapDigest) {
       this.acceptBindings(task, map.bindingResult)
@@ -624,9 +622,15 @@ export class ProjectOperations {
       task.bindingIntent ??= { contentDigest: map.contentDigest, create: map.create }
       if (spec.mode === 'new') spec.directories = task.directories
       save()
-      prepareSpecDirectories(spec.rootPath, task.directories)
+      if (task.directories.length) prepareSpecDirectories(spec.rootPath, task.directories)
+      if (map.bindingResult && !map.create) {
+        for (const row of task.entries) {
+          if (map.bindingResult.bindings.find(b=>b.entryId===row.entryId)?.projectId !== row.projectId)
+            rejectHome('已登记工程与本次检出不符。')
+        }
+      }
       const bound = await services.governance.adoptChannelMap(entries, name, task.mapDigest)
-      if (map.create && spec.mode === 'new') spec.map = { path: map.sourcePath, digest: sha256(map.source) }
+      spec.map = { path: map.sourcePath, digest: sha256(map.source) }
       this.acceptBindings(task, bound)
       task.mapDigest = services.governance.channelMapPreview(entries, name).digest
     } finally {
@@ -704,7 +708,8 @@ export class ProjectOperations {
 }
 
 export function homeTargets(rows: ProjectEntry[]) {
-  return rows.map(({ role, entryId, rootPath }) => ({
+  return rows.map(({ role, entryId, rootPath, mode, localOnly, subpath, remoteUrl }) => ({
+    localOnly: mode === 'new' || localOnly, subpath, remoteUrl,
     role: z.enum(['spec', 'backend', 'frontend']).parse(role),
     entryId,
     rootPath,

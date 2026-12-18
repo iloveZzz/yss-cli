@@ -22,6 +22,7 @@ const ASSETS: &str = ".agents/skills/yss-ddd-scaffold-generator/assets";
 #[serde(rename_all = "lowercase")]
 pub enum Architecture {
     Ddd,
+    Ddd7,
     Mvc,
 }
 #[derive(Debug, Clone)]
@@ -54,6 +55,8 @@ pub struct ScaffoldInputs {
     pub yss_components_version: String,
 }
 pub struct ScaffoldRequest {
+    pub product_name: Option<String>,
+    pub home_id: Option<String>,
     pub architecture: Architecture,
     pub input: ScaffoldInputs,
     pub output_dir: PathBuf,
@@ -79,6 +82,8 @@ pub struct ScaffoldReport {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogReport {
+    pub architectures: [&'static str; 3],
+    pub product_home: bool,
     pub into_empty: bool,
     pub frontend: frontend::FrontendCatalog,
     pub source: SourceProvenance,
@@ -150,6 +155,8 @@ pub fn catalog(bundle: &Bundle) -> Result<CatalogReport> {
         })
         .collect();
     Ok(CatalogReport {
+        architectures: ["ddd7", "ddd", "mvc"],
+        product_home: true,
         into_empty: true,
         frontend: frontend::catalog(bundle)?,
         source: bundle.manifest.source.clone(),
@@ -167,9 +174,33 @@ pub fn catalog(bundle: &Bundle) -> Result<CatalogReport> {
 pub fn resolve_inputs(bundle: &Bundle, requested: &ScaffoldInputOptions) -> Result<ScaffoldInputs> {
     context::resolve(&context::catalog(bundle)?, requested)
 }
+pub(super) fn upstream(product: Option<&str>, home: Option<&str>) -> Result<String> {
+    match (product, home) {
+        (None, None) => Ok("上游产品 Home 尚未绑定。".into()),
+        (Some(name), Some(id))
+            if !name.trim().is_empty()
+                && name.chars().count() <= 96
+                && !id.is_empty()
+                && id.chars().count() <= 100
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || " _.-".contains(c))
+                && id.chars().all(|c| c.is_alphanumeric() || "_.-".contains(c)) =>
+        {
+            Ok(format!(
+                "产品「{name}」的上游 Home 标识为 `{id}`。按工作台或本机绑定定位 Home，查阅仓库地图 `REPOSITORIES.md`、范围 `wiki/scope.md` 和规格 `docs/spec/`。"
+            ))
+        }
+        _ => Err(YssError::new(
+            ErrorCode::InvalidInput,
+            "产品名称与 Home 标识须成对提供，不含路径或控制符",
+        )),
+    }
+}
 fn modules(architecture: Architecture) -> Vec<String> {
     let names = match architecture {
         Architecture::Ddd => ddd::MODULES,
+        Architecture::Ddd7 => ddd::WITH_ACL,
         Architecture::Mvc => &["server", "service", "repository"],
     };
     names.iter().map(|&name| name.to_owned()).collect()
@@ -184,17 +215,33 @@ pub fn render(
     let vars = context::variables(&request.input, &platform, context);
     let mut tree = RenderedTree::default();
     match request.architecture {
-        Architecture::Ddd => ddd::render(bundle, &request.input, &vars, &mut tree)?,
+        Architecture::Ddd | Architecture::Ddd7 => ddd::render(bundle, request, &vars, &mut tree)?,
         Architecture::Mvc => mvc::render(bundle, &request.input, &vars, &mut tree)?,
     }
     copy_wrapper(bundle, &mut tree)?;
     if !tree.files.contains_key(&RelPath::new("README.md")?) {
+        let name = &request.input.project_name;
+        let (style, entry, scope) = match request.architecture {
+            Architecture::Ddd7 => (
+                "七模块 DDD",
+                "bootstrap",
+                "Web 位于 Adapter 下。Application 可引用独立的 ACL 空模块，业务权限、角色和策略尚未实现。",
+            ),
+            Architecture::Ddd => ("六模块 DDD", "bootstrap", "Web 位于 Adapter 下。"),
+            Architecture::Mvc => (
+                "分层 MVC",
+                "server",
+                "Server 负责启动，Service 承载服务，Repository 负责持久化。",
+            ),
+        };
+        let home = upstream(request.product_name.as_deref(), request.home_id.as_deref())?;
+        let modules = modules(request.architecture).join("、");
         put(
             &mut tree,
             "README.md",
             format!(
-                "# {}\n\nSpring Boot {} / Java {} 的业务空骨架。生成已完成；构建尚未验证。\n\n```sh\n./mvnw -DskipTests package\n```\n",
-                request.input.project_name, platform.spring_boot_version, platform.java_version
+                "# {name}\n\n{home}\n\n后端 · {style} · {modules}。{scope}生成来源与初始配方见 `.yss/scaffold.json`，当前结构以根 pom.xml 为准。\n\n## 构建与本机自检\n\n使用 Java {}、Spring Boot {} 和项目 Maven Wrapper。准备配方所需 Maven 仓与本机依赖后执行 `./mvnw clean package`。生成不会自动构建或启动。\n\n仅用于本机空工程自检，启用 Maven 与 Spring 的 scaffold-local 配置加载内存数据库，无需业务库或业务账号。\n\n```sh\n./mvnw -o -Pscaffold-local -DskipTests clean package\njava -jar {name}-{entry}/target/{name}-{entry}-{}.jar --spring.profiles.active=scaffold-local --server.address=127.0.0.1 --server.port=18080\n```\n\n另开终端执行 `curl -fsS http://127.0.0.1:18080/actuator/health`，确认 UP 后在原终端按 Ctrl+C 停止。",
+                platform.java_version, platform.spring_boot_version, request.input.project_version
             ),
         )?;
     }

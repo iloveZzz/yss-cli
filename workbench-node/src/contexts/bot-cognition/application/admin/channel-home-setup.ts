@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
-import { ProjectOperations, homeTargets, projectStage, type Access, type HomeProgress, type Services } from './project-operations.js'
+import { productFields, ProjectOperations, homeTargets, projectStage, type Access, type HomeProgress, type Services } from './project-operations.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import { opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
 import { inspectChannelProject, inspectProjectGit } from '../../../execution-sandbox/index.js'
@@ -19,6 +19,7 @@ const inputTarget = z.strictObject({
   fillMode: z.enum(['shared', 'separate', 'manual']).optional(),
   entryId: z.string().trim().min(1).max(100).regex(/^[\p{L}\p{N}_.-]+$/u),
   kind: z.enum(['new','reuse']),
+  commit: z.boolean().optional(),
   installSkills: z.boolean().optional(),
   installOnReuse: z.boolean().default(false),
 })
@@ -27,7 +28,8 @@ const channelInput = z.strictObject({
   name: z.string().trim().min(1).max(96).regex(/^[\p{L}\p{N} _.-]+$/u),
   targets: z.strictObject({spec:inputTarget,frontend:inputTarget,backend:inputTarget}),
   frontendVue: z.boolean(),
-  backend: z.enum(['none','ddd','mvc']),
+  ...productFields,
+  backend: z.enum(['none','ddd7','ddd','mvc']),
   basePackage: z.string().trim().max(150),
   groupId: z.string().trim().max(150),
 })
@@ -56,11 +58,12 @@ function response(task: Setup) {
     recovery:task.recovery,
     members:task.members.map(({name,role})=>({name,role})),
     entries:task.entries.map(row=>({
-      stage:projectStage(row),rootPath:row.rootPath,role:row.role,operation:row.operation,count:row.count,
+      commitSha:row.commitSha,validation:row.validation,uncommitted:row.uncommitted,
+      initial:row.initial,current:row.current,additions:row.additions,stage:projectStage(row),rootPath:row.rootPath,role:row.role,operation:row.operation,count:row.count,
       skillCount:row.skillCount,jobId:row.jobId,projectId:row.projectId,done:row.done,
       originalHead:row.originalHead,originalCount:row.originalCount,
     })),
-    mapFile:task.mapFile,createMap:task.createMap,mapRows:task.mapRows,directories:task.directories,homeId:task.homeId,
+    localState:task.localState,mapFile:task.mapFile,createMap:task.createMap,mapRows:task.mapRows,directories:task.directories,homeId:task.homeId,
     resultConversationId:task.resultConversationId,error:task.error,
   }
 }
@@ -88,7 +91,6 @@ export class ChannelHomeSetup {
       return {id,name:String(options.name),role:dedicated ? 'coordinator' : String(options.profile)}
     })
     if (validate) {
-      if (!roles.every(role=>members.some(m=>m.role===role))) rejectHome('接入三仓需要 Spec、后端和前端三个角色。')
       this.conversations.assertEditableConversation(conv,catalog,input.conversationId)
       if (this.ctx.delegationGuard?.hasBlockingForConversation(input.conversationId))
         rejectHome('频道仍有在途委派，暂不能变更成员工程。')
@@ -123,10 +125,14 @@ export class ChannelHomeSetup {
     return { projectId, rootPath: String(project.rootPath) }
   }
 
+  async pathCheckProject(input: Pick<Request, 'channelId' | 'conversationId'>, access: Access) {
+    const { channel, project } = this.channel(input, false)
+    return this.registeredProject(channel, project, access)
+  }
+
   async locations(body: unknown, access: Access) {
     const input = z.strictObject({channelId:opaqueId,conversationId:opaqueId}).parse(body)
-    const {channel,project} = this.channel(input,false)
-    const registered = await this.registeredProject(channel,project,access)
+    const registered = await this.pathCheckProject(input, access)
     const parents = suggestedHomeParents(this.ctx.store.directory)
     if (!registered) return { parents }
     // Check the location without creating anything. Preview still validates each actual name.
@@ -152,24 +158,24 @@ export class ChannelHomeSetup {
   private async preview(input:Request, services:Services, access:Access, signal:AbortSignal) {
     const {channel,members,digest,project,settings} = this.channel(input,true)
     const registered = await this.registeredProject(channel,project,access)
-    const entries=await this.projects.plan({...input,setupSessionId:input.conversationId,scenarioId:'channel-rnd-delivery',
+    const {entries,map}=await this.projects.planHome({...input,setupSessionId:input.conversationId,scenarioId:'channel-rnd-delivery',
       targets:roles.map(role=>({...input.targets[role],role,installSkills:input.targets[role].kind==='new' ? input.targets[role].installSkills??false : input.targets[role].installOnReuse}))},services,access,signal,registered)
     const spec = entries[0]!
     const newTopic = Boolean(project && project !== spec.projectId)
     const hasMatters=!!this.ctx.delegationGuard?.hasOpenMatters?.(input.conversationId)
     const transferDigest=newTopic?this.transfer(input.conversationId)?.digest:undefined
-    const map = services.governance.channelMapPreview(homeTargets(entries),input.name)
+    for(const role of roles)input.targets[role].entryId=entries.find(e=>e.role===role)!.entryId
     const task:Setup={id:newId(),input,revision:0,createdAt:new Date().toISOString(),channelDigest:digest,
       readOnly:settings.channelReadOnly===true,hasMatters,transferDigest,
       members:members.filter(m=>[...roles,'test','coordinator'].includes(m.role) || m.id===settings.coordinatorId).map(m=>({...m,
         role:m.role==='backend'||m.role==='frontend'?m.role:'spec'})),newTopic,entries,mapFile:map.sourcePath,
-      createMap:map.create,mapDigest:map.digest,mapRows:map.rows.map(r=>r.id),directories:specDirectories(spec.rootPath),status:'preview'}
+      localState:input.localBinding?'pending':undefined,createMap:map.create,mapDigest:map.digest,mapRows:map.rows.map(r=>r.id),directories:spec.mode==='new'||input.fillMissing?specDirectories(spec.rootPath):[],status:'preview'}
     if (this.channel(input,true).digest!==digest) rejectHome('预览期间频道发生变化，请重试。')
     this.ctx.directoryRepo.save(recordKind,task.id,task)
     return response(task)
   }
 
-  private async finish(task:Setup,services:Services,access:Access) {
+  private async finish(task:Setup,services:Services,access:Access,signal:AbortSignal) {
     const {input,entries}=task
     const spec=entries[0]!
     this.projects.resumeHome(task,input.name,services.governance)
@@ -186,7 +192,8 @@ export class ChannelHomeSetup {
     for(const row of entries) {
       await this.projects.authorize(row.rootPath,access,row.projectId)
       await this.projects.verifyChannelParent(row,access)
-      if ((await inspectProjectGit(row.rootPath,true)).digest!==row.git) rejectHome('工程的 Git 状态已变化。')
+      const git=await inspectProjectGit(row.rootPath,true)
+      if (git.repositoryKey!==row.repositoryKey || (git.digest!==row.git && (!row.pendingCommit || git.head!==row.pendingCommit))) rejectHome('工程的 Git 状态已变化。')
     }
     assertCurrent()
     if (!task.homeId) return this.projects.bindHome(task,input.name,services,assertCurrent,()=>this.ctx.directoryRepo.save(recordKind,task.id,task))
@@ -200,8 +207,13 @@ export class ChannelHomeSetup {
       await services.governance.verifyBotHomeMember(map,member,row.rootPath)
       checkouts.push(await this.config.checkout(row.projectId!))
     }
-    if (new Set(checkouts.map(c=>c.repositoryKey)).size!==3) rejectHome('三仓不能共用同一个 Git 仓库。')
+    if (new Set(checkouts.map((c,i)=>JSON.stringify([c.repositoryKey,entries[i]?.subpath]))).size!==entries.length) rejectHome('工程不能共用同一 Git 子路径。')
     if (services.governance.channelMapPreview(homeTargets(entries),input.name).digest!==task.mapDigest) rejectHome('Home 地图或绑定已变化。')
+    if(task.localState==='pending') return this.projects.cache(task,input.name,services,access,assertCurrent)
+    const next=entries.find(row=>row.commit && !row.commitSha)
+    if(next)return this.projects.publish(next,services,access,assertCurrent,()=>this.ctx.directoryRepo.save(recordKind,task.id,task))
+    const check=entries.find(row=>row.operation.startsWith('scaffold') && row.validation?.status!=='passed')
+    if(input.verify && check)return this.projects.validate(check,input.verify,services,access,assertCurrent,signal)
     const {catalog,channel,settings,conv}=assertCurrent()
     const guards=[{kind:BOT_CATALOG_KIND,id:'main',expectedVersion:catalog.version},
       {kind:BOT_CONVERSATION_KIND,id:input.conversationId,expectedVersion:Number(conv.version)}]
@@ -272,7 +284,7 @@ export class ChannelHomeSetup {
           this.ctx.directoryRepo.save(recordKind,task.id,task)
           return response(task)
         }
-      if(task.status==='blocked') return response(task)
+      if(task.status==='blocked' && !task.homeId) return response(task)
       if (this.channel(task.input,true).digest!==task.channelDigest) rejectHome('频道或话题已变化，请重新预览。')
       if (task.newTopic && this.transfer(task.input.conversationId)?.digest!==task.transferDigest)
         rejectHome('原事项已变化，请重新预览。')
@@ -289,14 +301,21 @@ export class ChannelHomeSetup {
       const row=task.entries.find(e=>!e.done)
       if (row && this.projects.inProgress(row)) return response(task)
       task.status='running'
+      delete task.error
       task.revision++
       if(row) await this.projects.step(task,row,services,access,signal,()=>{
         if (this.channel(task.input,true).digest!==task.channelDigest) rejectHome('频道或话题已变化，请重新预览。')
       },()=>this.ctx.directoryRepo.save(recordKind,task.id,task))
-      else await this.finish(task,services,access)
+      else await this.finish(task,services,access,signal)
       if(!task.resultConversationId) this.ctx.directoryRepo.save(recordKind,task.id,task)
       return response(task)
     } catch (cause) {
+      if (task.homeId && task.status==='running' && !task.resultConversationId && !signal.aborted) {
+        task.status='blocked'
+        task.error=cause instanceof WorkbenchError ? cause.message : '后续核对失败，已保留工程和 Home。请核实后继续。'
+        this.ctx.directoryRepo.save(recordKind,task.id,task)
+        return response(task)
+      }
       // A rejected step must not strand a running plan. Keep the saved snapshot
       // retryable and only offer a new preview outside jobs and Home transactions.
       if (cause instanceof WorkbenchError && ['CONFLICT', 'PROJECT_CHANGED', 'PROJECT_GIT'].includes(cause.code) &&

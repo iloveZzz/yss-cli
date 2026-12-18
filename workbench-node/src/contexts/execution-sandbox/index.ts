@@ -1,4 +1,4 @@
-export { checkChannelChild, inspectChannelProject, inspectChannelParent, inspectEmptyBaseline, commitGeneratedFiles, inspectProjectGit, initializeProjectGit, initializeGeneratedGit, projectIdentityMatches } from './worktree/project-initialization.js'
+export { trackedProjectPath, projectGitFacts, checkPrivateBinding, checkoutIdentity, inspectAncestorHead, checkChannelChild, inspectChannelProject, inspectChannelParent, inspectEmptyBaseline, commitGeneratedFiles, inspectProjectGit, initializeProjectGit, initializeGeneratedGit, projectIdentityMatches } from './worktree/project-initialization.js'
 export {
   OrphanGcService,
   type OrphanSweepReport,
@@ -115,3 +115,4 @@ export { boundGit } from './worktree/bound-git.js'
 
 export type { VerificationInputs } from './infrastructure/verification-inputs.js'
 export type { TopicWrite } from './worktree/topic-merge.js'
+export { verifyScaffold } from './worktree/verify-scaffold.js'

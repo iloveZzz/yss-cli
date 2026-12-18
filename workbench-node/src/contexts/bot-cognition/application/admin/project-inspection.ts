@@ -1,3 +1,4 @@
+import { applicationAt } from './project-materials.js'
 import { join } from 'node:path'
 import { lstatSync, readdirSync } from 'node:fs'
 import { z } from 'zod'
@@ -11,13 +12,18 @@ const doctor = z.object({ doctor: z.object({ transactions: z.object({ pending: z
 
 // A clean rollback leaves history in .yss. Only a CLI-verified terminal history
 // may count as metadata. Never delete control files to make a target look empty.
-export async function cleanRollback(root: string, engine: ProjectEngine, signal: AbortSignal) {
+export function possibleRollback(root: string) {
   const control = join(root, '.yss')
   if (!directoryPin(control) || directoryState(root, true).directory !== 'metadata') return false
   if (readdirSync(control).sort().join(',') !== 'lock,transactions' || !directoryPin(join(control, 'transactions')))
     return false
   const lock = lstatSync(join(control, 'lock'))
-  if (!lock.isFile() || lock.nlink !== 1) return false
+  return lock.isFile() && lock.nlink === 1
+}
+
+export async function cleanRollback(root: string, engine: ProjectEngine, signal: AbortSignal) {
+  if (!possibleRollback(root)) return false
+  const control = join(root, '.yss')
   const checked = z
     .object({
       doctor: z.object({
@@ -96,16 +102,7 @@ export async function describeProjects(
         if (info.profile && profile && profile !== info.profile && yss !== 'invalid' && yss !== 'recovery')
           yss = 'mismatch'
         else if (info.project && cap === 'missing') yss = 'installed'
-        const arch = info.scaffold?.value.architecture
-        const application: ProjectReadiness['application'] =
-          arch === 'frontend'
-            ? 'vue'
-            : arch ||
-              (['pom.xml', 'package.json', 'src', 'build.gradle', 'Cargo.toml', 'go.mod'].some((f) =>
-                lstatSync(join(root, f), { throwIfNoEntry: false }),
-              )
-                ? 'other'
-                : 'none')
+        const application = applicationAt(root)
         if (write && !item.parentRoot && (item.canInitialize || safeHead)) {
           actions.push('git')
           if (cap !== 'missing') actions.push('new')

@@ -12,6 +12,14 @@ export function registerChannelHomeRoutes(app: Express, ctx: ServerContext, engi
     await access(undefined, 'write')
     return access
   }
+  app.post('/api/home/project-paths/check', ctx.localRead(async (request, signal) => {
+    const access = await ownerAccess(request)
+    return ctx.botsAdmin.scenarioProjects.checkPaths(request.body, {
+      access, signal, governance: ctx.specGovernance,
+      session: () => ctx.setupGuide.currentSessionId(),
+      channel: ids => ctx.botsAdmin.homeSetup.pathCheckProject(ids, access),
+    })
+  }))
   for (const action of ['preview','proposal','advance','latest','preview-recovery']) {
     app.post('/api/bots/setup/projects/'+action,ctx.localRead(async(request,signal)=>{
       const access=await ownerAccess(request)

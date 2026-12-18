@@ -26,6 +26,7 @@ pub enum EngineeringOperation {
     Attach,
     Sync,
     ScaffoldDdd,
+    ScaffoldDdd7,
     ScaffoldMvc,
     ScaffoldFrontend,
     Recover,
@@ -260,8 +261,17 @@ pub fn catalog(bundle_bytes: &[u8]) -> Result<Value> {
             vec![root.clone(), installation, variables],
         ),
         (
+            "scaffoldDdd7",
+            "生成七模块 DDD 工程",
+            true,
+            vec![
+                root.clone(),
+                field("backend", "后端配方", "backend", true, json!([])),
+            ],
+        ),
+        (
             "scaffoldDdd",
-            "生成 DDD 工程",
+            "生成六模块 DDD 工程",
             true,
             vec![
                 root.clone(),
@@ -508,7 +518,11 @@ fn backend_request(
     destination: scaffold::Destination,
 ) -> Result<scaffold::ScaffoldRequest> {
     Ok(scaffold::ScaffoldRequest {
-        architecture: if matches!(request.operation, EngineeringOperation::ScaffoldDdd) {
+        product_name: request.variables.get("projectName").cloned(),
+        home_id: request.variables.get("homeId").cloned(),
+        architecture: if matches!(request.operation, EngineeringOperation::ScaffoldDdd7) {
+            scaffold::Architecture::Ddd7
+        } else if matches!(request.operation, EngineeringOperation::ScaffoldDdd) {
             scaffold::Architecture::Ddd
         } else {
             scaffold::Architecture::Mvc
@@ -528,6 +542,8 @@ fn frontend_request(
     destination: scaffold::Destination,
 ) -> Result<scaffold::frontend::FrontendRequest> {
     Ok(scaffold::frontend::FrontendRequest {
+        product_name: request.variables.get("projectName").cloned(),
+        home_id: request.variables.get("homeId").cloned(),
         input: scaffold::frontend::FrontendInputs {
             project_name: request
                 .project_name
@@ -634,6 +650,7 @@ fn validate_destination(request: &EngineeringRequest) -> Result<()> {
         && !matches!(
             request.operation,
             EngineeringOperation::ScaffoldDdd
+                | EngineeringOperation::ScaffoldDdd7
                 | EngineeringOperation::ScaffoldMvc
                 | EngineeringOperation::ScaffoldFrontend
         )
@@ -662,6 +679,7 @@ fn report(
             request.operation,
         ),
         EngineeringOperation::ScaffoldDdd
+        | EngineeringOperation::ScaffoldDdd7
         | EngineeringOperation::ScaffoldMvc
         | EngineeringOperation::ScaffoldFrontend => {
             scaffold_report(bundle, request, context, None, cancel)
@@ -892,6 +910,7 @@ fn run_preview(
             report
         }
         EngineeringOperation::ScaffoldDdd
+        | EngineeringOperation::ScaffoldDdd7
         | EngineeringOperation::ScaffoldMvc
         | EngineeringOperation::ScaffoldFrontend => {
             scaffold_report(&bundle, request, &preview.context, Some(&current), cancel)?

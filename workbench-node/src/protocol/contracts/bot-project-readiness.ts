@@ -15,7 +15,7 @@ export interface ProjectReadiness {
   git?: 'none' | 'unborn' | 'empty' | 'ready' | 'nested' | 'manual'
   yss?: 'none' | 'installed' | 'mismatch' | 'invalid' | 'recovery'
   profile?: string
-  application?: 'none' | 'ddd' | 'mvc' | 'vue' | 'other'
+  application?: 'none' | 'ddd7' | 'ddd' | 'mvc' | 'vue' | 'other'
   actions?: ('generate' | 'new' | 'attach' | 'reuse' | 'git')[]
   cli?: 'available' | 'legacy' | 'missing'
 }

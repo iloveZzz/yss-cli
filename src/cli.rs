@@ -164,6 +164,7 @@ impl Command {
             Self::Skills(SkillsCommand::List(_)) => "skills list",
             Self::Skills(SkillsCommand::Ensure(_)) => "skills ensure",
             Self::Scaffold(ScaffoldCommand::Catalog) => "scaffold catalog",
+            Self::Scaffold(ScaffoldCommand::Ddd7(_)) => "scaffold ddd7",
             Self::Scaffold(ScaffoldCommand::Ddd(_)) => "scaffold ddd",
             Self::Scaffold(ScaffoldCommand::Mvc(_)) => "scaffold mvc",
             Self::Scaffold(ScaffoldCommand::Frontend(_)) => "scaffold frontend",
@@ -1174,6 +1175,14 @@ pub struct WorkbenchClausesArgs {
 }
 #[derive(Args)]
 pub struct Variables {
+    #[arg(long, help = "完整 Spec Home 的产品标识，同时生成 Wiki 和产品导航")]
+    pub project_key: Option<String>,
+    #[arg(
+        long,
+        requires = "project_key",
+        help = "用户输入的初始产品范围，不计入正式规格"
+    )]
+    pub product_scope: Option<String>,
     #[arg(long, help = "模板中的项目名；新安装默认使用目录名")]
     pub project_name: Option<String>,
     #[arg(long, help = "模板中的业务领域；新安装默认为待补充")]
@@ -1266,6 +1275,11 @@ pub enum ScaffoldCommand {
     )]
     Ddd(ScaffoldArgs),
     #[command(
+        name = "ddd7",
+        about = "生成七模块 DDD Java 工程，ACL 仅为空骨架，Web 属于 Adapter"
+    )]
+    Ddd7(ScaffoldArgs),
+    #[command(
         about = "生成 MVC 分层 Java 空工程",
         after_help = "默认配方（技术参数按 catalog 条件补全）\n  yss scaffold mvc --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --dry-run\n\n选择 3.2\n  yss scaffold mvc --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --yss-components-version 3.2.0-SNAPSHOT --dry-run\n\n完整自定义组合\n  yss scaffold mvc --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --platform-profile spring-boot-3.5-jdk17 --spring-boot-version 3.5.16 --java-version 17 --parent-group-id com.example --parent-artifact-id custom-parent --parent-version 1.0.0 --yss-components-version 3.2.0-SNAPSHOT --dry-run\n\n显式值优先，仅补全唯一组合，有歧义时按提示补充参数。先运行 yss scaffold catalog 查看默认配方与版本。默认要求目标不存在，可用 --into-empty 在已核验的独立空目录中生成。需要技能时使用本次已核验的 CLI 执行 nextSteps 中的 attach --profile backend --installation skills。完整工程接入由 Agent 按 setup-yss-harness 的 references/project-onboarding.md 检查 Git 边界，复用或按授权创建本地仓，核实远程、Issue tracker 和按需 Home；scaffold 不执行这些配置。"
     )]
@@ -1273,6 +1287,18 @@ pub enum ScaffoldCommand {
 }
 #[derive(Args)]
 pub struct FrontendScaffoldArgs {
+    #[arg(
+        long,
+        requires = "home_id",
+        help = "上游产品名称，与 --home-id 一起使用"
+    )]
+    pub product_name: Option<String>,
+    #[arg(
+        long,
+        requires = "product_name",
+        help = "上游 Home 的地图标识，仅生成可共享导航"
+    )]
+    pub home_id: Option<String>,
     #[arg(long, help = "工程名称，使用小写 kebab-case")]
     pub project_name: String,
     #[arg(long, help = "已存在的输出父目录，预览也必须存在")]
@@ -1287,6 +1313,18 @@ pub struct FrontendScaffoldArgs {
 }
 #[derive(Args)]
 pub struct ScaffoldArgs {
+    #[arg(
+        long,
+        requires = "home_id",
+        help = "上游产品名称，与 --home-id 一起使用"
+    )]
+    pub product_name: Option<String>,
+    #[arg(
+        long,
+        requires = "product_name",
+        help = "上游 Home 的地图标识，仅生成可共享导航"
+    )]
+    pub home_id: Option<String>,
     #[arg(long, help = "工程名称，使用小写 kebab-case")]
     pub project_name: String,
     #[arg(long, help = "Java 基础包名，例如 com.example.demo")]
@@ -1387,6 +1425,8 @@ fn dispatch<'a>(
             crate::scaffold::frontend::generate(
                 &crate::bundle::load(bundle)?,
                 &crate::scaffold::frontend::FrontendRequest {
+                    product_name: args.product_name,
+                    home_id: args.home_id,
                     input: crate::scaffold::frontend::FrontendInputs {
                         project_name: args.project_name,
                     },
@@ -1397,6 +1437,9 @@ fn dispatch<'a>(
                 cancel,
             )?,
         )),
+        Command::Scaffold(ScaffoldCommand::Ddd7(args)) => {
+            scaffold_report(args, crate::scaffold::Architecture::Ddd7, bundle, cancel)
+        }
         Command::Scaffold(ScaffoldCommand::Ddd(args)) => {
             scaffold_report(args, crate::scaffold::Architecture::Ddd, bundle, cancel)
         }
@@ -1492,6 +1535,8 @@ fn scaffold_report<'a>(
     use crate::scaffold::{ScaffoldInputOptions, ScaffoldRequest};
     let bundle = crate::bundle::load(bundle)?;
     let request = ScaffoldRequest {
+        product_name: args.product_name,
+        home_id: args.home_id,
         architecture,
         output_dir: args.output_dir,
         destination: crate::scaffold::Destination::from_flag(args.into_empty),
@@ -1520,6 +1565,8 @@ fn scaffold_report<'a>(
 fn variables(args: Variables) -> std::collections::BTreeMap<String, String> {
     [
         ("projectName", args.project_name),
+        ("projectKey", args.project_key),
+        ("productScope", args.product_scope),
         ("businessDomain", args.business_domain),
         ("teamSize", args.team_size),
     ]

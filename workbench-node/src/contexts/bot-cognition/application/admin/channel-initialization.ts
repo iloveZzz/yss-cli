@@ -16,7 +16,7 @@ import type { Access, Services } from './project-operations.js'
 const key = { conversationId: opaqueId, intakeId: opaqueId, revision: z.int().nonnegative() }
 const choice = z.strictObject({ role: z.enum(projectRoles), directory: z.string().trim().max(100) })
 const input = z.strictObject({
-  targets: z.array(choice).min(1).max(3), backend: z.enum(['ddd', 'mvc']),
+  targets: z.array(choice).min(1).max(3), backend: z.enum(['ddd7', 'ddd', 'mvc']),
   basePackage: z.string().trim().max(150), groupId: z.string().trim().max(150),
 })
 const command = z.discriminatedUnion('action', [

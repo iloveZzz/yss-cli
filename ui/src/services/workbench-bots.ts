@@ -1,4 +1,5 @@
 import type { ArchivePreview, ArchiveResult, ArchiveTarget } from '@yss/protocol/contracts/bot-archive-cleanup'
+import type { PathCheckRequest, PathCheckResult } from '@yss/protocol/contracts/project-path-check'
 import type { PreparationInput, ProjectPreparation as Preparation } from '@yss/protocol/contracts/bot-project-preparation'
 import type { ProjectConfirmation, ProjectReadiness } from '@yss/protocol/contracts/bot-project-readiness'
 import type { BotGuiControlLevel } from './workbench-cua'
@@ -2082,16 +2083,23 @@ export type PreparationConfig = Pick<Parameters<typeof instantiateSetupScenario>
   runtime?: BotRuntime
 }
 export type ProjectPreparation = Omit<Preparation, 'proposal'> & { proposal?: PreparationConfig }
+export const checkProjectPaths = (body: PathCheckRequest, signal: AbortSignal) =>
+  apiRequest<PathCheckResult>('/api/home/project-paths/check', { body, signal, trackIntent: false })
+
 const preparationPath = '/api/bots/setup/projects/'
 export const getProjectPreparation = (body: Pick<PreparationInput, 'setupSessionId' | 'scenarioId'>, signal: AbortSignal) =>
   apiRequest<ProjectPreparation | null>(preparationPath + 'latest', { body, signal, trackIntent: false })
 export const previewProjectPreparation = (body: PreparationInput) =>
   apiRequest<ProjectPreparation>(preparationPath + 'preview', { body })
-export const savePreparationProposal = ({ id, revision }: ProjectPreparation, config: PreparationConfig) =>
-  apiRequest<ProjectPreparation>(preparationPath + 'proposal', { body: { id, revision, config } })
-export const advanceProjectPreparation = ({ id, revision }: ProjectPreparation, recoveryPreview = false) =>
+function preparationChoices(plan:ProjectPreparation) {
+  if(plan.status!=='preview'||plan.input.scenarioId!=='channel-rnd-delivery')return
+  return {commits:plan.input.targets.filter(t=>t.kind==='new' && t.commit && !plan.entries.find(e=>e.role===t.role)?.done).map(t=>t.role),verify:plan.input.verify}
+}
+export const savePreparationProposal = (plan: ProjectPreparation, config: PreparationConfig) =>
+  apiRequest<ProjectPreparation>(preparationPath + 'proposal', { body: { id:plan.id, revision:plan.revision, config,choices:preparationChoices(plan) } })
+export const advanceProjectPreparation = (plan: ProjectPreparation, recoveryPreview = false,usePrepared=false) =>
   apiRequest<ProjectPreparation>(preparationPath + (recoveryPreview ? 'preview-recovery' : 'advance'), {
-    body: { id, revision, confirm: true },
+    body: { id:plan.id, revision:plan.revision, confirm:true,choices:preparationChoices(plan),usePrepared:usePrepared||undefined },
   })
 
 export interface ChannelSkillsPreview {

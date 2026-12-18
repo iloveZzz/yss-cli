@@ -86,6 +86,12 @@ export class BotSetupGuideService {
     return { id, runtime: templateRuntime ?? runtime }
   }
 
+  currentSessionId() {
+    const id = this.directoryRepo.find(BOT_SETUP_GUIDE_KIND, GUIDE_POINTER_ID)?.activeSessionId
+    const session = typeof id === 'string' && asGuide(this.directoryRepo.find(BOT_SETUP_GUIDE_KIND, id))
+    return session && session.status !== 'cleared' ? session.id : undefined
+  }
+
   private getOrCreateActiveSession(forWrite = false): StoredSetupGuideSession {
     const pointer = forWrite
       ? this.directoryRepo.findForWrite(BOT_SETUP_GUIDE_KIND, GUIDE_POINTER_ID)

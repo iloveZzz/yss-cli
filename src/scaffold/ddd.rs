@@ -1,4 +1,4 @@
-use super::{ASSETS, ScaffoldInputs, local_database, put, template};
+use super::{ASSETS, ScaffoldRequest, local_database, put, template};
 use crate::{
     bundle::Bundle,
     error::Result,
@@ -15,15 +15,55 @@ pub(super) const MODULES: &[&str] = &[
     "bootstrap",
 ];
 
+pub(super) const WITH_ACL: &[&str] = &[
+    "client",
+    "domain",
+    "application",
+    "infrastructure",
+    "adapter",
+    "bootstrap",
+    "acl",
+];
+
 pub(super) fn render(
     bundle: &Bundle,
-    input: &ScaffoldInputs,
+    request: &ScaffoldRequest,
     vars: &BTreeMap<String, String>,
     tree: &mut RenderedTree,
 ) -> Result<()> {
+    let input = &request.input;
     let name = &input.project_name;
+    let acl = matches!(request.architecture, super::Architecture::Ddd7);
+    let mut values = vars.clone();
+    values.insert(
+        "acl_module".into(),
+        if acl {
+            format!("        <module>{name}-acl</module>\n")
+        } else {
+            String::new()
+        },
+    );
+    let acl_dependency = if acl {
+        format!(
+            "        <dependency>\n            <groupId>{}</groupId>\n            <artifactId>{name}-acl</artifactId>\n            <version>{}</version>\n        </dependency>\n",
+            input.group_id, input.project_version
+        )
+    } else {
+        String::new()
+    };
+    values.insert("acl_dependency".into(), acl_dependency);
+    let vars = &values;
+    if acl {
+        put(
+            tree,
+            &format!("{name}-acl/README.md"),
+            format!(
+                "# {name}-acl\n\n权限扩展边界。由 Application 引用，不依赖业务实现。当前仅有 Maven 骨架，无默认授权、拒绝策略或业务数据。"
+            ),
+        )?;
+    }
     let package = input.base_package.replace('.', "/");
-    for module in MODULES {
+    for module in if acl { WITH_ACL } else { MODULES } {
         let module_dir = format!("{name}-{module}");
         tree.directories.insert(RelPath::new(format!(
             "{module_dir}/src/main/java/{package}"

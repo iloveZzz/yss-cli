@@ -821,11 +821,13 @@ function sourceLabel(source: string | null): string {
           <div v-if="prepared" class="project-notice" role="status">
             <div class="prepared-summary">
               <strong><CheckCircle2 :size="15" class="shrink-0 text-emerald-600" />{{ prepared.input.name }} 已准备</strong>
+              <span v-if="prepared.error" class="pending-files">{{ prepared.error }}</span>
               <span>{{ scenariosLoading ? '正在刷新工程与技能…' : '请核对工程、技能和权限后再创建。' }}</span>
               <span v-if="prepared.proposal?.runtime && botRuntimeLabel(prepared.proposal.runtime) !== guideRuntimeLabel">
                 提案运行工具为 {{ botRuntimeLabel(prepared.proposal.runtime) }}，当前使用顶部设置。
               </span>
               <template v-for="entry in prepared.entries" :key="entry.role">
+                <span v-if="entry.validation">{{ roleLabel[entry.role] }} · {{entry.validation.message}}</span>
                 <span v-if="entry.commitSha" :title="entry.commitSha">{{ roleLabel[entry.role] }} 本地提交 <code>{{ entry.commitSha.slice(0, 10) }}</code></span>
               </template>
               <span v-if="uncommittedRoles" class="pending-files">
