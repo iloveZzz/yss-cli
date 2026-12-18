@@ -35,8 +35,6 @@
     if (changed) {
       cancelReset()
       el('help').open = false
-      el('active').classList.remove('enter')
-      requestAnimationFrame(() => el('active').classList.add('enter'))
     }
     if (state.blocked) {
       el('waiting').classList.toggle('failed', !!state.error)

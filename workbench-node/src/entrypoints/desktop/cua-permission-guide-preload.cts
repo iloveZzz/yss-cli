@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
+ipcRenderer.on('yss:panel-reduced-motion', (_event, reduced: boolean) => {
+  document.documentElement?.toggleAttribute('data-reduced', reduced)
+})
+
 contextBridge.exposeInMainWorld('yssCuaGuide', {
   getState: () => ipcRenderer.invoke('yss:cua-guide-state'),
   onUpdate: (listener: (state: unknown) => void) => {

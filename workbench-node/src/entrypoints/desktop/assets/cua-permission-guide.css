@@ -53,7 +53,7 @@ li span, .success { display: grid; place-items: center; width: 21px; height: 21p
 li[aria-current] { color: var(--accent); }
 li[aria-current] span { background: #315fce; color: white; }
 li.complete { color: var(--ok); }
-li.complete span, .success { color: var(--ok); background: color-mix(in srgb, var(--ok) 13%, transparent); animation: check .32s ease-out; }
+li.complete span, .success { color: var(--ok); background: color-mix(in srgb, var(--ok) 13%, transparent); }
 h1 { font-size: 20px; font-weight: 620; line-height: 1.35; letter-spacing: -.4px; }
 p { margin-top: 7px; color: var(--muted); overflow-wrap: anywhere; }
 #card {
@@ -96,15 +96,20 @@ svg { width: 62px; display: block; }
 .success, .spinner { width: 48px; height: 48px; margin: 0 auto 15px; font-size: 26px; }
 .spinner { border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .9s linear infinite; }
 #waiting.failed .spinner { display: none; }
-.enter { animation: enter .26s ease-out; }
+#active, #done, #waiting {
+  transition: opacity 140ms ease-out;
+  @starting-style { opacity: .76; }
+}
 @keyframes drag { 0%, 22%, 100% { transform: translateX(0); } 52%, 67% { transform: translateX(-29px); } }
-@keyframes check { 0% { transform: scale(.72); } 65% { transform: scale(1.09); } }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 25%, transparent); } 70%, 100% { box-shadow: 0 0 0 5px transparent; } }
 @keyframes spin { to { transform: rotate(360deg); } }
-@keyframes enter { from { opacity: .35; transform: translateY(6px); } }
 @media (forced-colors: active) {
   :is(button:enabled, summary, #card[draggable=true]):active { outline: 2px solid Highlight; outline-offset: -3px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+:root[data-reduced] *, :root[data-reduced] *::before, :root[data-reduced] *::after {
+  animation: none !important;
+  transition: none !important;
 }

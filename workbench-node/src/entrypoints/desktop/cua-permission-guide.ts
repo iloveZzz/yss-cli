@@ -14,6 +14,7 @@ import {
   type Rectangle,
 } from 'electron'
 import { z } from 'zod'
+import { trackPanelMotion } from './panel-motion.js'
 
 export type GuidePermissionStep = 'screen_recording' | 'accessibility'
 
@@ -324,6 +325,7 @@ export function createCuaPermissionGuide(opts: {
       }
     })
     guideWin = created
+    trackPanelMotion(created)
     readyPromise = created.loadFile(htmlPath)
     return created
   }

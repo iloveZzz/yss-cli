@@ -74,7 +74,9 @@ function select(q: SkillQuestion, index: number) {
 }
 .skill-options small { font-size: .8rem; line-height: 1.55; }
 @media (prefers-reduced-motion: no-preference) {
-  .skill-options section { animation: reveal .16s ease-out; }
-  @keyframes reveal { from { opacity: .45; transform: translateY(3px); } }
+  .skill-options section {
+    transition: opacity var(--workbench-motion-switch) ease-out;
+    @starting-style { opacity: .76; }
+  }
 }
 </style>

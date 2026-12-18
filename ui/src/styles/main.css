@@ -80,11 +80,9 @@ input[type=checkbox] { width:15px; height:15px; accent-color:#3e6ae1; margin:0; 
   touch-action: none;
   opacity: 0;
   pointer-events: none;
-  transform: translateY(calc(-100% - var(--workbench-topbar-height, 40px) - 16px)) scale(0.96);
-  transition: opacity var(--workbench-motion-fast) ease-out,
-    transform var(--workbench-motion-fast) var(--workbench-motion-ease),
-    border-color var(--workbench-motion-fast) ease-out,
-    background-color var(--workbench-motion-fast) ease-out;
+  transition: opacity var(--workbench-press-release) ease-out,
+    border-color var(--workbench-press-release) ease-out,
+    background-color var(--workbench-press-release) ease-out;
 }
 .skip-link::before {
   content: '';
@@ -100,7 +98,6 @@ input[type=checkbox] { width:15px; height:15px; accent-color:#3e6ae1; margin:0; 
 .skip-link[data-dragging="true"] {
   opacity: 1;
   pointer-events: auto;
-  transform: translateY(0) scale(1);
   outline: 2px solid color-mix(in srgb, var(--yss-color-primary-control) 45%, transparent);
   outline-offset: 2px;
 }
@@ -458,7 +455,7 @@ a {
 :is(input:where(:not([type]),[type="text"],[type="search"],[type="tel"],[type="url"],[type="email"],[type="password"],[type="number"],[type="date"],[type="datetime-local"],[type="month"],[type="week"],[type="time"]),textarea,select):not(:where([aria-hidden="true"])) {
   &:focus { border-color:var(--yss-color-primary-control); outline:none; box-shadow:none; }
   &:is([aria-invalid="true"],:user-invalid) { border-color:var(--yss-colors-error-text); }
-  &:is([aria-invalid="true"],:user-invalid):focus { border-bottom-width:3px; }
+  &:is([aria-invalid="true"],:user-invalid):focus { box-shadow: inset 0 -2px var(--yss-colors-error-text); }
   @media (forced-colors:active) {
     &:focus { outline:2px solid Highlight; outline-offset:2px; }
   }
@@ -637,7 +634,7 @@ html { scroll-padding-block-start: 16px; }
   box-shadow: none;
 }
 .single-select-trigger[aria-invalid='true'] { border-color: var(--yss-colors-error-text); }
-.single-select-trigger[aria-invalid='true']:focus { border-bottom-width: 3px; }
+.single-select-trigger[aria-invalid='true']:focus { box-shadow: inset 0 -2px var(--yss-colors-error-text); }
 .single-select-trigger .single-select-value {
   min-width: 0;
   display: block;

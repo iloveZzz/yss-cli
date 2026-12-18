@@ -541,7 +541,6 @@ function onListKeydown(event: KeyboardEvent) {
   border-radius: 999px;
   background: rgba(15, 23, 42, 0.06);
   color: var(--brand-color-text-secondary);
-  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .bot-model-search-clear:hover {
@@ -633,7 +632,6 @@ function onListKeydown(event: KeyboardEvent) {
   line-height: 1.35;
   cursor: pointer;
   user-select: none;
-  transition: background-color 110ms ease, color 110ms ease;
 }
 
 .bot-model-item[data-highlighted='true'] {
@@ -760,7 +758,6 @@ function onListKeydown(event: KeyboardEvent) {
   color: #315dcf;
   font-size: 12px;
   font-weight: 520;
-  transition: background-color 120ms ease;
 }
 
 .bot-model-empty-reset:hover {

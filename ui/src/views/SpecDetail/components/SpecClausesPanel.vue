@@ -1729,11 +1729,6 @@ defineExpose({ refresh, data })
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .stat-chip,
-  .stat-more,
-  .clause-list-item {
-    transition: border-color var(--workbench-motion-fast), background-color var(--workbench-motion-fast), box-shadow var(--workbench-motion-fast);
-  }
   .stat-more-chevron {
     transition: transform var(--workbench-motion-fast) var(--workbench-motion-ease);
   }

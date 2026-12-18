@@ -376,7 +376,7 @@ function onHeaderDoubleClick(event: MouseEvent) {
 .topbar-crumb-text {
   color: var(--brand-color-text-secondary);
   font-weight: 500;
-  transition: color 120ms ease;
+  transition: color var(--workbench-press-release) ease-out;
 }
 .topbar-crumb-link:hover {
   color: var(--yss-colors-text-title);
@@ -406,7 +406,8 @@ function onHeaderDoubleClick(event: MouseEvent) {
   color: var(--brand-color-text-secondary);
   font-size: 12px;
   text-align: left;
-  transition: background-color 130ms ease, border-color 130ms ease, box-shadow 130ms ease, color 130ms ease;
+  transition: background-color var(--workbench-press-release) ease-out,
+    border-color var(--workbench-press-release) ease-out, color var(--workbench-press-release) ease-out;
 }
 .topbar-search-pill:hover {
   background: rgb(255 255 255 / 88%);

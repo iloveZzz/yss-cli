@@ -461,9 +461,9 @@ function restoreMenuFocus(event: Event) {
 @media (prefers-reduced-motion: no-preference) {
   .workbench-rail { transition: inline-size var(--workbench-motion-panel) var(--workbench-motion-ease); }
   .workbench-rail[data-collapsed='false'] .rail-label-wide {
-    animation: rail-label-in var(--workbench-motion-panel) var(--workbench-motion-ease);
+    transition: opacity var(--workbench-motion-switch) ease-out;
+    @starting-style { opacity: .35; }
   }
-  @keyframes rail-label-in { from { opacity: .35; translate: -4px 0; } }
 }
 @media (width < 720px) {
   .rail-menu-item { min-block-size: 44px; }

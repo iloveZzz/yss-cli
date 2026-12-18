@@ -577,7 +577,6 @@ function categoryIcon(category: HistoryCategory) {
   font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
-  transition: background-color var(--workbench-motion-fast, 130ms) ease;
 }
 
 .history-jump-link:hover {

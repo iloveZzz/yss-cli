@@ -9,6 +9,7 @@ import { applyDevUiOrigin, createDevMenu, isDevToolsEnabled, resolveDevUiOrigin 
 import { CuaEmbeddedHost, inspectMacDesktopSigning, readSavedCuaPreferredMode } from './entrypoints/desktop/cua-embedded-host.js'
 import { createCuaPermissionGuide, type GuideCuaStatusSnapshot } from './entrypoints/desktop/cua-permission-guide.js'
 import { createMenuBarPanel, menuBarSpecDestination, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
+import { bindPanelMotionSource } from './entrypoints/desktop/panel-motion.js'
 import { confirmExplicitDesktopQuit, handleMainWindowCloseToTray } from './entrypoints/desktop/tray-keepalive.js'
 import { detectInstalledProjectApps, openDirectoryInApp, registerProjectDirectoryPicker } from './entrypoints/desktop/project-open.js'
 import { createDesktopEmbeddedBrowserHost, parseSessionPort, registerEmbeddedBrowserWindowIpc } from './entrypoints/desktop/embedded-browser/desktop-ipc.js'
@@ -345,6 +346,7 @@ async function showWindow(session: SessionInfo, route?: string) {
   created.webContents.ipc.handle('yss:desktop-open-cua-permission-guide', openCuaGuide)
   const isWorkbenchFrame = (frame: Electron.WebFrameMain | null) =>
     !!frame && isAuthorizedFrame(frame) && /^\/(?:index\.html)?$/.test(new URL(frame.url).pathname)
+  bindPanelMotionSource(created, isWorkbenchFrame)
   created.webContents.ipc.on('yss:connection-action', (event, action: unknown) => {
     if (!isWorkbenchFrame(event.senderFrame) || created !== window || quitting || connecting || quitPrompt) return
     if (action === 'diagnose' && windowConnection.failure) void showDiagnostic(windowConnection.failure)

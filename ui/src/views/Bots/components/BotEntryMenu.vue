@@ -103,6 +103,7 @@ function restore(event: Event) {
         </component>
         <component :is="context ? ContextMenuPortal : DropdownMenuPortal">
           <component :is="context ? ContextMenuSubContent : DropdownMenuSubContent" class="bot-entry-menu is-folders"
+            data-slot="dropdown-menu-sub-content"
             :collision-padding="8" :side-offset="4" aria-label="选择目标文件夹">
             <component :is="context ? ContextMenuItem : DropdownMenuItem" v-for="folder in destinations"
               :key="folder.id ?? 'unfiled'" :disabled="pending || folder.id === entry.value.folderId"
@@ -170,7 +171,7 @@ function restore(event: Event) {
 .bot-entry-menu [role=menuitem][data-disabled] { opacity:.58; }
 .bot-entry-menu [role=menuitem]:focus-visible { outline:1px solid var(--yss-color-primary-control); outline-offset:-1px; }
 @media (prefers-reduced-motion:no-preference) {
-  .bot-entry-menu [role=menuitem] { transition:background-color 130ms ease-out; }
+  .bot-entry-menu [role=menuitem] { transition:background-color var(--workbench-press-release) ease-out; }
 }
 @media (hover:none), (pointer:coarse) { .bot-entry-menu [role=menuitem] { min-height:44px; } }
 @media (prefers-reduced-transparency:reduce), (prefers-contrast:more), (forced-colors:active) {

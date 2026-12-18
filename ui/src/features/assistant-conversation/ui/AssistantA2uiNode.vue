@@ -250,12 +250,13 @@ h4.a2ui-text.a2ui-heading {
 }
 .a2ui-evidence .a2ui-evidence-content[data-state] { animation: none; }
 @media (prefers-reduced-motion: no-preference) {
-  .a2ui-evidence .a2ui-evidence-content[data-state='open'] { animation: a2ui-evidence-in 210ms var(--a2ui-ease); }
+  .a2ui-evidence .a2ui-evidence-content[data-state='open'] {
+    transition: opacity var(--workbench-motion-switch) ease-out;
+    @starting-style { opacity: .76; }
+  }
   .a2ui-evidence-toggle svg { transition: rotate 180ms var(--a2ui-ease); }
-  .a2ui-choice[aria-pressed='true'] .a2ui-choice-mark svg { animation: a2ui-check-in 185ms var(--a2ui-ease); }
+  .a2ui-choice-mark svg { transition: opacity var(--workbench-press-release) ease-out; }
 }
-@keyframes a2ui-evidence-in { from { opacity: .45; translate: 0 4px; } }
-@keyframes a2ui-check-in { from { opacity: 0; scale: .55; } }
 
 @container assistant-card (min-width: 30rem) {
   .a2ui-group[data-group-layout='comparison'] {

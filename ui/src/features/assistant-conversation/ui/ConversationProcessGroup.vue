@@ -178,7 +178,6 @@ function onChildManualToggle(childOpened: boolean) {
   color: var(--muted-foreground);
   cursor: pointer;
   text-align: left;
-  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
 }
 
 .process-group[data-settled="true"]:not([data-open="true"]) .process-group-trigger {

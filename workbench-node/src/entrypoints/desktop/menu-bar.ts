@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import { menuBarScope, type MenuBarBucket, type MenuBarScope } from '../../protocol/menu-bar.js'
+import { trackPanelMotion } from './panel-motion.js'
 
 export function menuBarSpecDestination(scope: MenuBarScope, bucket: MenuBarBucket) {
   if (bucket.count === 0) throw new Error('这个范围目前没有 Spec，请刷新概览。')
@@ -124,6 +125,7 @@ export function createMenuBarPanel(assets: string, preload: string, snapshot: (f
       }
     })
     panel = created
+    trackPanelMotion(created)
     ready = created.loadFile(file)
     return created
   }

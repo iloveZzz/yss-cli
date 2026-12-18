@@ -272,9 +272,9 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
   .spec-todos, .ai-todos { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: no-preference) {
-  button { transition: background-color 100ms ease-out, color 100ms ease-out; }
+  :root:not([data-reduced]) button { transition: background-color 100ms ease-out, color 100ms ease-out; }
   button:enabled:active:not([aria-disabled='true']) { transition-duration: 0s; }
-  #refresh[aria-disabled='true'] svg { animation: refresh 780ms 160ms linear 3; }
+  :root:not([data-reduced]) #refresh[aria-disabled='true'] svg { animation: refresh 780ms 160ms linear 3; }
   @keyframes refresh { to { transform: rotate(360deg); } }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {

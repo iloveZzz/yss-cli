@@ -849,7 +849,6 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 150ms cubic-bezier(.16, 1, .3, 1), color 150ms cubic-bezier(.16, 1, .3, 1);
 }
 .bot-canvas-segmented button:hover,
 .bot-canvas-tab:hover,

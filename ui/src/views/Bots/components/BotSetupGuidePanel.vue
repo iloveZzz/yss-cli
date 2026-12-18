@@ -1309,7 +1309,6 @@ function sourceLabel(source: string | null): string {
   font-size: 11px;
   line-height: 1;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
 .setup-profile-pill:hover {
@@ -1359,7 +1358,6 @@ function sourceLabel(source: string | null): string {
   box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
   text-align: left;
   cursor: pointer;
-  transition: border-color 150ms ease, box-shadow 150ms ease, background-color var(--workbench-press-release) ease-out;
 }
 
 .setup-scenario-card:hover {

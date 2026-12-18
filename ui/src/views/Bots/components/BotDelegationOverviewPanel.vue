@@ -367,7 +367,6 @@ defineExpose({ refresh: () => fetchList(false) })
   font-weight: 500;
   line-height: 1.45;
   cursor: pointer;
-  transition: background-color 130ms ease-out, color 130ms ease-out, box-shadow 130ms ease-out;
 }
 .dlg-ov-seg-btn:hover {
   color: var(--foreground);

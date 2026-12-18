@@ -284,10 +284,6 @@ watch(
   color: var(--brand-color-text-secondary);
   font-size: 12px;
   font-weight: 500;
-  transition:
-    background-color var(--workbench-motion-fast, 130ms) ease,
-    color var(--workbench-motion-fast, 130ms) ease,
-    border-color var(--workbench-motion-fast, 130ms) ease;
 }
 
 .history-filter-pill:hover {

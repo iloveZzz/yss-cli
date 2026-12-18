@@ -207,7 +207,6 @@ async function handleDownloadOversized(): Promise<void> {
   cursor: zoom-in;
   max-width: min(100%, 460px);
   max-height: 320px;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 .auth-media-trigger:hover {
   border-color: var(--brand-color-primary, #3e6ae1);

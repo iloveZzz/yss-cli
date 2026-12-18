@@ -375,7 +375,8 @@
 @media (prefers-reduced-motion: no-preference) {
   :is(.wiki-grid, .wiki-graph, .wiki-library, .wiki-reader .reader-layout, .wiki-reader .source-text,
     .wiki-graph .graph-trace, .wiki-graph .graph-edge-detail) {
-    animation: workbench-fade-in var(--workbench-motion-panel) var(--workbench-motion-ease);
+    transition: opacity var(--workbench-motion-switch) ease-out;
+    @starting-style { opacity: .76; }
   }
   .wiki-branch-chevron { transition: transform var(--workbench-motion-panel) var(--workbench-motion-ease); }
   .wiki-graph .graph-node { transition: opacity var(--workbench-motion-panel) var(--workbench-motion-ease); }

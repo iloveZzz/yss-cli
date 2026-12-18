@@ -575,7 +575,6 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
   border: 1px solid transparent;
   background: transparent;
   cursor: pointer;
-  transition: background-color 130ms ease-out, border-color 130ms ease-out, box-shadow 130ms ease-out;
 }
 .dlg-tree-node:hover {
   background: color-mix(in srgb, var(--card) 75%, transparent);
@@ -616,7 +615,6 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms ease-out, color 130ms ease-out, box-shadow 130ms ease-out;
 }
 .dlg-seg-tab:hover {
   color: var(--foreground);
@@ -640,7 +638,6 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
-  transition: background-color 130ms ease-out, color 130ms ease-out, border-color 130ms ease-out;
 }
 .dlg-inline-btn:hover:not(:disabled) {
   background: var(--muted);

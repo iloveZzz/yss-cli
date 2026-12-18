@@ -345,7 +345,6 @@
 @media (prefers-reduced-motion: no-preference) {
   .pi-new-session .pi-welcome-icon, .pi-entry-status .pi-welcome-icon { animation: pi-avatar-enter 240ms ease-out both; }
   .pi-history-chevron { transition: rotate 145ms var(--workbench-motion-ease); }
-  .pi-round :is([data-slot='collapsible-content'], [data-slot='trace-collapsible-content'])[data-state='open'],
   .pi-round[data-live-turn='true'] :is(.conversation-user .conversation-message-body, .a2ui-surface) {
     animation: pi-detail-enter 210ms var(--workbench-motion-ease);
   }

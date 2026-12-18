@@ -455,14 +455,12 @@ function selectFocus(value: string | number) {
 }
 @media (prefers-reduced-motion: no-preference) {
   .home-skeleton-fade-leave-active {
-    transition: opacity 150ms ease-out;
+    transition: opacity var(--workbench-motion-switch) ease-out;
   }
   .home-stage:has(> .home-skeleton-fade-leave-active) > .home-datasets {
-    animation: home-datasets-in 150ms var(--workbench-motion-ease);
+    transition: opacity var(--workbench-motion-switch) ease-out;
+    @starting-style { opacity: .68; }
   }
-}
-@keyframes home-datasets-in {
-  from { opacity: .68; }
 }
 .home-datasets {
   --home-panel-minimum: 20rem;
@@ -774,14 +772,6 @@ function selectFocus(value: string | number) {
     background-color: var(--yss-colors-primary-bg);
   }
   :deep(.home-recent-link:hover .home-recent-title) { color: var(--yss-color-primary-control-active); }
-}
-@media (prefers-reduced-motion: no-preference) {
-  :deep(.home-recent-link),
-  :deep(.home-panel-link),
-  .home-inbox :deep(.home-status-link),
-  .workbench-home :deep(.home-tabs [data-slot='tabs-trigger']) {
-    transition: background-color var(--workbench-motion-fast) ease, color var(--workbench-motion-fast) ease;
-  }
 }
 @container workbench-home (inline-size >= 760px) {
   .home-heading:has(.home-actions) { grid-template-columns: minmax(0, 1fr) auto; }

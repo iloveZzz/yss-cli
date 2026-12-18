@@ -1,7 +1,3 @@
-@keyframes workbench-fade-in {
-  from { opacity: 0; }
-}
-
 /* Reka Presence waits for animationend. Opacity and position use reversible
    transitions, so changing direction never restarts them at full opacity. */
 @keyframes workbench-dismiss {
@@ -27,14 +23,6 @@
 :root [data-slot='dialog-scroll-content'][data-state='closed'] {
   /* Its parent overlay already supplies the fade. */
   opacity: 1;
-}
-
-@keyframes workbench-content-in {
-  from { opacity: .76; translate: 0 5px; }
-}
-
-@keyframes workbench-selection-in {
-  from { opacity: .28; scale: .62; }
 }
 
 @keyframes workbench-expand {
@@ -88,8 +76,10 @@
   [data-slot='collapsible-trigger']:not([class])::before {
     transition: transform var(--workbench-motion-panel) var(--workbench-motion-ease);
   }
-  :is([data-slot='checkbox-indicator'], [data-slot='radio-group-indicator']) {
-    animation: workbench-selection-in var(--workbench-motion-panel) var(--workbench-motion-ease);
+  :is([data-slot='checkbox-indicator'], [data-slot='radio-group-indicator']),
+  .model-option[data-state='checked'] .model-check {
+    transition: opacity var(--workbench-press-release) ease-out;
+    @starting-style { opacity: .28; }
   }
   .spec-table tbody :is(td, th[scope='row']) {
     transition: background-color var(--workbench-press-release) ease-out, color var(--workbench-press-release) ease-out;
@@ -159,13 +149,15 @@
     animation: workbench-collapse 135ms ease-in both;
     pointer-events: none;
   }
+  /* Start only on first display. Changing motion preferences must not replay a page. */
   [data-slot='tabs-content'][data-state='active']:not([hidden]),
   [data-workbench-reveal] {
-    animation: workbench-content-in var(--workbench-motion-panel) var(--workbench-motion-ease);
+    transition: opacity var(--workbench-motion-switch) ease-out;
+    @starting-style { opacity: .76; }
   }
   [data-slot='tabs-indicator'] {
-    transition: translate var(--workbench-motion-panel) var(--workbench-motion-ease),
-      width var(--workbench-motion-panel) var(--workbench-motion-ease);
+    transition: translate var(--workbench-motion-switch) ease-out,
+      width var(--workbench-motion-switch) ease-out;
   }
 
   [data-slot='progress']:not(.workbench-route-progress) > [data-slot='progress-indicator'] {
@@ -192,9 +184,6 @@
     pointer-events: none;
     opacity: 0;
     animation: workbench-attention 620ms var(--workbench-motion-ease);
-  }
-  .model-option[data-state='checked'] .model-check {
-    animation: workbench-selection-in var(--workbench-motion-fast) var(--workbench-motion-ease);
   }
   .workbench-run-dot[data-workbench-run-motion]::after {
     content: '';

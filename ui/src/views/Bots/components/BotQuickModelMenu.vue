@@ -266,7 +266,6 @@ function goFullSettings() {
   font-size: 11.5px;
   font-weight: 540;
   line-height: 1;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 .bot-quick-model-pill:hover,
 .bot-quick-model-pill[data-open='true'] {
@@ -432,7 +431,6 @@ function goFullSettings() {
   color: var(--brand-color-text);
   font-size: 12px;
   text-align: left;
-  transition: background-color 110ms ease;
 }
 .bqm-item:hover:not(:disabled) {
   background: var(--brand-color-fill-secondary);

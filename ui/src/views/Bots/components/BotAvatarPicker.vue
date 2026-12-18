@@ -181,7 +181,6 @@ async function apply() {
   min-block-size: 44px;
   border: 1px solid var(--border, var(--yss-colors-border));
   border-radius: 8px;
-  transition: border-color 130ms ease-out, background-color 130ms ease-out;
 }
 .bot-avatar-option:hover:enabled { background: var(--accent, var(--brand-color-bg-layout)); }
 .bot-avatar-option[data-state='checked'] {

@@ -15,6 +15,7 @@
  --workbench-nav-font-size: 12px;
  --workbench-motion-fast: 130ms;
  --workbench-press-release: 100ms;
+ --workbench-motion-switch: 140ms;
  --workbench-press-ink: color-mix(in srgb, var(--yss-color-primary-control-active) 82%, black);
  --workbench-press-surface: color-mix(in srgb, var(--workbench-action) 22%, var(--workbench-surface));
  --workbench-motion-panel: 210ms;

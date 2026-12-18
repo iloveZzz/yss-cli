@@ -87,9 +87,10 @@
   .bot-navigation .bot-entry[data-active='true'] {
     color: #254fbc;
   }
-  .bot-navigation .bot-nav-search input {
+  :where(.bot-navigation .bot-nav-search) input {
     background: #ffffffeb;
     border-color: #d8e2f1;
+    &:focus { border-color: var(--workbench-action); }
   }
   .bot-navigation .bot-entry-topic-count {
     color: #536683;

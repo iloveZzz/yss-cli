@@ -314,7 +314,6 @@
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 .bot-topic-popover-tab:hover:not([data-active="true"]) {
   color: var(--foreground);
@@ -1628,7 +1627,6 @@
   padding: 4px 10px;
   font-size: 12px;
   box-shadow: none;
-  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
 }
 .bot-round-assistant :is(.a2ui-choice, .bot-question button[aria-pressed]):is(:hover:not(:disabled), [aria-pressed="true"]) {
   background: color-mix(in srgb, var(--primary) 8%, var(--card));
@@ -1673,7 +1671,6 @@
   font-size: 12px;
   font-weight: 500;
   border-radius: 8px;
-  transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, box-shadow 140ms ease-out;
 }
 .bot-round-action-btn {
   color: var(--foreground);
@@ -1716,7 +1713,6 @@
   padding: 7px 10px;
   list-style: none;
   user-select: none;
-  transition: background-color 120ms ease;
 }
 .bot-cmd-summary::-webkit-details-marker { display: none; }
 .bot-cmd-summary:hover { background: color-mix(in srgb, var(--accent) 55%, transparent); }
@@ -1782,7 +1778,6 @@
   color: var(--muted-foreground);
   font-size: 11px;
   cursor: pointer;
-  transition: color 120ms ease, border-color 120ms ease;
 }
 .bot-cmd-copy:hover { color: var(--foreground); border-color: var(--ring); }
 .bot-cmd-output {
@@ -1867,7 +1862,6 @@
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
 }
 .bot-delivery-panel-close:hover {
   background: color-mix(in srgb, var(--foreground) 8%, transparent);
@@ -2092,7 +2086,6 @@
   font-size: 12px;
   font-weight: 500;
   color: var(--foreground);
-  transition: background-color 140ms ease, color 140ms ease;
 }
 .bot-tool-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--foreground) 7%, transparent);
@@ -2116,7 +2109,6 @@
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
 }
 .bot-scope-pill > svg {
   flex: none;
@@ -2210,7 +2202,6 @@
   font: inherit;
   line-height: 1.4;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 .bot-runtime-model-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--foreground) 6%, transparent);
@@ -2333,7 +2324,10 @@
 @media (prefers-reduced-motion: no-preference) {
   .bot-fold-enter-active, .bot-fold-leave-active { transition: grid-template-rows 200ms cubic-bezier(.25,.65,.3,1), opacity 150ms ease; }
   .bot-fold-enter-from, .bot-fold-leave-to { grid-template-rows: 0fr; opacity: 0; }
-  .bot-setting-page { animation: workbench-fade-in 120ms ease-out; }
+  .bot-setting-page {
+    transition: opacity var(--workbench-motion-switch) ease-out;
+    @starting-style { opacity: .76; }
+  }
 }
 .bot-fields .bot-inline-choice { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .bot-preference-group { display: grid; gap: 6px; }
@@ -2365,7 +2359,6 @@
   align-items: center;
   justify-content: center;
   color: #71717a;
-  transition: background-color 140ms ease, color 140ms ease;
 }
 .bot-dialog[data-slot="dialog-content"] > [data-slot="dialog-close"]:hover {
   background: #f4f4f5;
@@ -2415,7 +2408,6 @@
   background: #fafafa;
   border-color: rgba(15, 23, 42, 0.12);
   font-size: 13.5px;
-  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 .bot-dialog-form [data-slot="input"]:hover:not(:disabled, :focus-visible) {
   background: #ffffff;
@@ -2434,7 +2426,6 @@
   border-color: rgba(15, 23, 42, 0.12);
   font-size: 13.5px;
   box-shadow: none;
-  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 .bot-dialog-form [data-slot="textarea"]:hover:not(:disabled, :focus-visible) {
   background: #ffffff;
@@ -2455,7 +2446,6 @@
   border-color: rgba(15, 23, 42, 0.12);
   font-size: 13.5px;
   box-shadow: none;
-  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 .bot-dialog-form [data-slot="select-trigger"]:hover:not(:disabled, :focus-visible, [data-state="open"]) {
   background: #ffffff;
@@ -2791,7 +2781,6 @@
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 130ms var(--bt-ease), color 130ms var(--bt-ease), border-color 130ms var(--bt-ease);
 }
 
 .bt-mode-toggle:hover {
@@ -3091,7 +3080,6 @@
   color: var(--bt-text);
   font-size: 11px;
   cursor: pointer;
-  transition: background-color 130ms var(--bt-ease), border-color 130ms var(--bt-ease);
 }
 
 .bt-capsule:hover {
@@ -3333,7 +3321,6 @@
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms var(--bt-ease), color 130ms var(--bt-ease), border-color 130ms var(--bt-ease);
 }
 
 .bt-filter-chip:hover,
@@ -3780,7 +3767,6 @@
   font-size: 12px;
   font-weight: 550;
   cursor: pointer;
-  transition: background-color 130ms var(--bt-ease), color 130ms var(--bt-ease);
 }
 
 .bt-inspector-tab:disabled {
@@ -4903,7 +4889,6 @@
   font-weight: 500;
   line-height: 1.5;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 .bot-overview-recent-tab:hover {
   color: var(--foreground);
@@ -5086,7 +5071,6 @@
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 .bot-overview-card-icon-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--foreground) 7%, transparent);
@@ -5284,11 +5268,6 @@
   color: var(--brand-color-text-secondary, #62666c);
   font-size: 12px;
   font-weight: 550;
-  transition:
-    background-color var(--workbench-motion-fast) var(--workbench-motion-ease),
-    color var(--workbench-motion-fast) var(--workbench-motion-ease),
-    box-shadow var(--workbench-motion-panel) var(--workbench-motion-ease),
-    border-color var(--workbench-motion-fast) var(--workbench-motion-ease);
 }
 
 .bot-ui-tab:hover:not([aria-selected="true"]) {
@@ -5743,7 +5722,6 @@
   font-size: 11.5px;
   font-weight: 520;
   line-height: 1;
-  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 .bot-topbar-seg-btn:hover {
   color: var(--yss-colors-text-title);
@@ -5808,7 +5786,7 @@
 }
 
 /* Compact BotContextStatus and BotReminders inside unified topbar */
-#workbench-topbar .bot-context-trigger {
+:where(#workbench-topbar) .bot-context-trigger {
   height: 26px !important;
   min-height: 26px !important;
   padding-inline: 8px !important;
@@ -5819,7 +5797,7 @@
   background: var(--bot-context-tint);
   font-variant-numeric: tabular-nums;
 }
-#workbench-topbar .bot-context-trigger:is(:hover, [aria-expanded='true']) {
+:where(#workbench-topbar) .bot-context-trigger:is(:hover, [aria-expanded='true']) {
   background: color-mix(in srgb, var(--bot-context-ink) 9%, var(--bot-context-tint));
 }
 #workbench-topbar .bot-reminder-trigger {
@@ -5831,7 +5809,7 @@
   border-radius: 7px !important;
   color: var(--brand-color-text-secondary);
 }
-#workbench-topbar .bot-reminder-trigger:hover {
+:where(#workbench-topbar) .bot-reminder-trigger:hover {
   color: var(--yss-colors-text-title);
   background: rgb(23 26 32 / 6%);
 }

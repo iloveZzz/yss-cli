@@ -1006,7 +1006,6 @@ async function toggleDetails(value: boolean) {
   background: transparent;
   cursor: pointer;
   text-align: start;
-  transition: color 130ms ease-out, background-color 130ms ease-out;
 }
 
 .bot-run-home-trigger:hover {

@@ -270,7 +270,6 @@ function openReadyLightbox(index: number, event: MouseEvent) {
   padding: 0;
   cursor: pointer;
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.14);
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .composer-thumb-remove:hover:not(:disabled) {

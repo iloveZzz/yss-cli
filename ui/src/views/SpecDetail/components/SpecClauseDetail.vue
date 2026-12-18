@@ -613,10 +613,4 @@ function evidenceActionLabel(ac: ProjectedAcClause): string {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-@media (prefers-reduced-motion: no-preference) {
-  .linked-clause-item,
-  .oq-detail-item {
-    transition: border-color var(--workbench-motion-fast), background-color var(--workbench-motion-fast);
-  }
-}
 </style>

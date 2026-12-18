@@ -126,7 +126,8 @@ function select(id: string) {
   }
   @container spec-reader (width < 900px) {
     .outline-open {
-      animation: workbench-fade-in var(--workbench-motion-fast) var(--workbench-motion-ease);
+      transition: opacity var(--workbench-motion-switch) ease-out;
+      @starting-style { opacity: .76; }
     }
   }
 }

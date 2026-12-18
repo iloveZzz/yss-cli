@@ -801,7 +801,6 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--brand-color-text);
   text-align: left;
-  transition: background-color 110ms ease, color 110ms ease;
 }
 .palette-item:focus-visible {
   outline: 2px solid var(--yss-color-primary-control);
