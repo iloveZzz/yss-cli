@@ -13,7 +13,7 @@ files:
 extraResources:
   - from: ../ui/dist
     to: workbench-ui
-  - from: runtime
+  - from: runtime/desktop-node
     to: node-runtime
     filter: [node, node.exe, LICENSE]
   - from: runtime
@@ -27,7 +27,7 @@ extraResources:
   - from: src/entrypoints/desktop/assets
     to: workbench-cua-guide
     filter: [cua-permission-guide.html, cua-permission-guide.css, cua-permission-guide.js, 64x64.png]
-beforePack: ./claude-mem/prepare.mjs
+beforePack: ./scripts/prepare-desktop.mjs
 mac:
   extendInfo:
     NSLocalNetworkUsageDescription: 在你选定的当前私网上，让 iPhone 发现临时配对邀请并安全连接本机。

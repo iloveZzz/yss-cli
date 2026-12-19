@@ -8,15 +8,15 @@ GitHub Actions 不构建可视化桌面端。按下文在本地打包，核对 S
 
 ## Electron 本地候选
 
-`workbench-node/` 构建独立的 Electron 桌面和 Node.js 工作台。macOS ARM64 候选从随包的 Node.js 24 启动本机服务，窗口和浏览器共用现有 Vue 工作台。构建目标为 macOS 13.5 及以上，并使用独立的候选应用身份。正式切换范围见[迁移规格](spec/2026-12-06-workbench-electron-migration/2026-12-06-workbench-electron-migration-spec.md)。
+`workbench-node/` 构建独立的 Electron 桌面和 Node.js 工作台。macOS ARM64 候选从随包的 Node.js 启动本机服务，窗口和浏览器共用现有 Vue 工作台。构建目标为 macOS 13.5 及以上，并使用独立的候选应用身份。正式切换范围见[迁移规格](spec/2026-12-06-workbench-electron-migration/2026-12-06-workbench-electron-migration-spec.md)。
 
 点击菜单栏的 Y 可打开概览。面板读取当前服务连接、工程数、本机已关联的 PR/MR 和 Spec 登记及历史记录。点击非零的 Spec 数字可以进入详情或筛选后的列表。按 Esc 或再次点击 Y 可收起面板。右键菜单提供打开工作台、桌面设置和退出。
 
 「工程维护」按需调用本机兼容的 `yss` 和内嵌模板。可在启动桌面服务前用 `YSS_WORKBENCH_ENGINEERING_CLI` 指定候选 CLI 的绝对路径。未安装时仅影响需要工程工具的功能，基本查询、登记、备份及工作台启动独立可用。
 
-界面和 Node 服务的日常开发构建推荐 Node.js 26.15.0，支持的版本范围见各自的 `package.json`。当前桌面发行候选仍随包使用 Node.js 24.14.1；构建发行候选前切换到该版本，并使用相同版本编译原生锁组件。
+桌面发行使用当前构建环境的 Node.js。界面和服务的兼容范围见各自的 `package.json`。在同一环境中安装依赖、编译原生锁组件并打包。切换 Node.js 后重新执行构建。
 
-将已核对官方 SHA256 的 Node.js 24.14.1 ARM64 二进制及许可证分别放入 `workbench-node/runtime/node` 和 `workbench-node/runtime/LICENSE`。从仓库根目录构建 macOS ARM64 本地候选。
+打包时自动从运行 electron-builder 的 `process.execPath` 复制 Node.js 和对应许可证到 `workbench-node/runtime/desktop-node/`。若本机安装没有附带许可证，可通过 `YSS_NODE_LICENSE` 指向同版本的许可证文件。从仓库根目录构建 macOS ARM64 本地候选。
 
 ```text
 pnpm --dir workbench-node install --frozen-lockfile
