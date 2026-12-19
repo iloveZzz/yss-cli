@@ -191,7 +191,8 @@ pub(crate) fn decide(root: &Path, raw: &str, cancel: &Cancellation) -> Result<Va
         }
         origin["recordedBy"] = json!(h.recorded_by);
     }
-    let scope = field(&original, "scope");
+    let scope = effective_scope(&original, &observed)?;
+    let scope = scope.as_str();
     let latest = observed.iter().rev().find(|e| e["kind"] == "confirm");
     let matched = prior.is_none()
         && cap.errors.is_empty()

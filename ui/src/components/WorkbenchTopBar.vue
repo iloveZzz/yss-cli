@@ -15,6 +15,8 @@ import {
   Search,
 } from '@lucide/vue'
 import ControlTooltip from '@/components/ControlTooltip.vue'
+import LoadingIndicator from '@/components/LoadingIndicator.vue'
+import { useDelayedBusy } from '@/hooks/useDelayedBusy'
 import FacilityHealthPill from '@/components/FacilityHealthPill.vue'
 import ProjectOpenMenu from '@/components/ProjectOpenMenu.vue'
 import WorkbenchSystemReminders from '@/components/WorkbenchSystemReminders.vue'
@@ -28,7 +30,7 @@ export interface TopBarCrumb {
   to?: string
 }
 
-defineProps<{
+const props = defineProps<{
   conversationWorkspace: boolean
   railCollapsed: boolean
   canToggleRail: boolean
@@ -61,6 +63,7 @@ const emit = defineEmits<{
 const { isDesktopElectron, desktopPlatform, isMacPlatform, windowState, toggleAlwaysOnTop, triggerTitleBarDoubleClick } =
   useDesktopWindow()
 const { canGoBack, canGoForward, goBack, goForward } = useWorkbenchHistory()
+const showRefreshWait = useDelayedBusy(() => props.refreshBusy && props.showRefresh, () => 180)
 
 const showMacTrafficInset = computed(
   () => isDesktopElectron && desktopPlatform === 'darwin' && !windowState.value.fullScreen,
@@ -249,12 +252,15 @@ function onHeaderDoubleClick(event: MouseEvent) {
             size="icon-sm"
             class="topbar-icon-btn topbar-no-drag"
             :disabled="refreshDisabled || refreshBusy"
+            :aria-busy="refreshBusy"
             aria-label="刷新当前页面"
             @click="emit('refresh')"
           >
-            <RefreshCw :size="14" :class="{ 'motion-safe:animate-spin': refreshBusy }" aria-hidden="true" />
+            <LoadingIndicator v-if="showRefreshWait" active :delay="0" aria-hidden="true" />
+            <RefreshCw v-else :size="14" aria-hidden="true" />
           </Button>
         </ControlTooltip>
+        <span class="sr-only" role="status">{{ showRefreshWait ? '正在刷新当前页面…' : '' }}</span>
       </template>
 
       <template v-if="isDesktopElectron">
@@ -376,7 +382,7 @@ function onHeaderDoubleClick(event: MouseEvent) {
 .topbar-crumb-text {
   color: var(--brand-color-text-secondary);
   font-weight: 500;
-  transition: color var(--workbench-press-release) ease-out;
+  transition: color var(--workbench-motion-feedback) ease-out;
 }
 .topbar-crumb-link:hover {
   color: var(--yss-colors-text-title);
@@ -406,8 +412,8 @@ function onHeaderDoubleClick(event: MouseEvent) {
   color: var(--brand-color-text-secondary);
   font-size: 12px;
   text-align: left;
-  transition: background-color var(--workbench-press-release) ease-out,
-    border-color var(--workbench-press-release) ease-out, color var(--workbench-press-release) ease-out;
+  transition: background-color var(--workbench-motion-feedback) ease-out,
+    border-color var(--workbench-motion-feedback) ease-out, color var(--workbench-motion-feedback) ease-out;
 }
 .topbar-search-pill:hover {
   background: rgb(255 255 255 / 88%);

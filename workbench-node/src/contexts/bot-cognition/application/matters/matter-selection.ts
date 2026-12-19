@@ -1,6 +1,7 @@
+import { namedContinuation } from '../../../../protocol/contracts/bot-matter-target.js'
 import { channelDestination, refersToMatter, type RoutingContext } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { workListQuestion } from '../../../../protocol/contracts/bot-channel-info.js'
-import { asksForStatus, needsCoordination, possibleUpgrade, requiresRepair } from '../../../../protocol/contracts/bot-channel-routing.js'
+import { asksForStatus, businessDelivery, implementationIntent, needsCoordination, possibleUpgrade, requiresRepair } from '../../../../protocol/contracts/bot-channel-routing.js'
 import { stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { instructionText } from '../../../../protocol/contracts/bot-matter-control.js'
 export { instructionText } from '../../../../protocol/contracts/bot-matter-control.js'
@@ -11,6 +12,7 @@ export interface MatterContext {
   conversationId: string
   channelId: string
   projectId: string
+  specSource?: (goal: string) => ChannelMatter['specSource']
   hostId: string
   defaultAssistantId?: string
   channelReadOnly?: boolean
@@ -36,6 +38,7 @@ export interface MatterContext {
   projectsByMember?: Record<string, string>
   selectedHome?: ChannelMatter['home']
   chooseAudience?: (matter: ChannelMatter, choice: import('../../../../protocol/contracts/bot-matter.js').AudienceChoice) => NonNullable<ChannelMatter['audience']>
+  isolation?: ChannelMatter['isolation']
   actorId?: string
   actorJobId?: string
   actorProjectId?: string
@@ -97,10 +100,16 @@ export function routeSelection(context: MatterContext, input: MatterSelection, o
   }
   const explicit = new Set([input.matterId, input.replyMatterId].filter(Boolean))
   const text = instructionText(input.prompt)
-  if (workListQuestion(text) || asksForStatus(input.prompt) && recipientIds.length < 2 && !input.newMatter) {
+  if (!input.replyMatterId && !input.newMatter && !recipientIds.length) {
+    const named = namedContinuation(input.prompt, open)
+    if (named && (named.length !== 1 || input.matterId && input.matterId !== named[0]!.id)) choose(named.length ? named : open)
+    if (named?.length === 1) explicit.add(named[0]!.id)
+  }
+  if (workListQuestion(text) || asksForStatus(input.prompt)) {
     const selected = !workListQuestion(text) && explicit.size === 1 ? open.find(m => explicit.has(m.id)) : undefined
-    return { selectedId: selected?.id, recipientIds,
-      assistantId: recipientIds[0] ?? selected?.hostId ?? context.defaultAssistantId ?? context.hostId, create: false }
+    const readers = recipientIds.length === 1 ? recipientIds : []
+    return { selectedId: selected?.id, recipientIds: readers,
+      assistantId: readers[0] ?? selected?.hostId ?? context.defaultAssistantId ?? context.hostId, create: false }
   }
   const newGoal = input.newMatter || /另建事项|新建事项|新事项|另一个(?:问题|目标)|独立(?:目标|事项)/.test(text)
   if (explicit.size > 1 || (newGoal && explicit.size)) choose(open)
@@ -117,18 +126,41 @@ export function routeSelection(context: MatterContext, input: MatterSelection, o
     return { selectedId: undefined, directAction: intent.mode === 'direct' && !intent.readOnly &&
       !intent.independent && !intent.needsCapability && !input.advisedId, recipientIds: intent.independent ? [] : recipientIds, assistantId: intent.id ?? context.defaultAssistantId ?? context.hostId, create: false }
   }
+  // The normal subject matcher deliberately omits role names. It cannot
+  // distinguish two implementation requests for different sides of one Spec.
+  const specDelivery = intent.mode === 'coordinate' && (/规格|spec/i.test(text) || businessDelivery(text)) && requiresRepair(text) &&
+    open.some(row => row.specSource) && !/^(?:继续|接着|补充)/.test(text)
+  const requested = specDelivery ? context.specSource?.(text) : undefined
+  const differentScope = (row: ChannelMatter) => {
+    if (!specDelivery || !row.specSource) return false
+    if (!requested && !row.preparation && businessDelivery(text)) return true
+    if (requested && (requested.specId !== row.specSource.specId || requested.version !== row.specSource.version ||
+        requested.projectId !== row.specSource.projectId)) return true
+    const roles = ['frontend', 'backend'] as const
+    const plan = row.plan?.steps.filter(step => step.write).map(step => step.role) ?? []
+    const target = implementationIntent(text)
+    const writers = roles.filter(role => target.writes(role))
+    return writers.length > 0 && (writers.length !== plan.length || writers.some(role => !plan.includes(role)))
+  }
+  if (!explicit.size && intent.mode === 'coordinate' && requiresRepair(text)) {
+    const matches = open.filter(m => m.projectId === context.projectId && m.goal === input.prompt.trim() &&
+      !differentScope(m) && (m.preparation || m.specSource))
+    if (matches.length) throw new WorkbenchError('MATTER_SELECTION_REQUIRED', '同一交办已在办理。请查看原事项，未重复派工。', 409,
+      { candidateIds: matches.map(m => m.id).join(',') })
+  }
   if (explicit.size) {
     selected = open.find(item => explicit.has(item.id))
     if (!selected) throw new WorkbenchError('CONFLICT', '指定事项未找到或已结束，请另建事项。', 409)
+    if (differentScope(selected)) throw new WorkbenchError('CONFLICT', '本次目标、确认版或修改范围与指定事项不同，请另开事项。', 409)
     const match = affinity(selected.goal, text)
     const differentTask = match === 'none' && subjects(text).length && (requiresRepair(text) || needsCoordination(text))
     if (input.confirmedMatterVersion !== selected.version &&
         (input.confirmedMatterVersion !== undefined || match === 'possible' || differentTask)) choose([selected])
   } else if (!newGoal && open.length && text) {
-    const matches = open.filter(item => affinity(item.goal, text) !== 'none')
+    const matches = open.filter(item => !differentScope(item) && affinity(item.goal, text) !== 'none')
     if (matches.length > 1 || matches.some(item => affinity(item.goal, text) !== 'same')) choose(matches)
     if (matches.length === 1) selected = matches[0]
-    else if (continuing || ((continuation.test(text) || /只要原因|不修了/.test(text)) && !needsCoordination(text))) {
+    else if (!specDelivery && (continuing || ((continuation.test(text) || /只要原因|不修了/.test(text)) && !needsCoordination(text)))) {
       if (open.length > 1 || (!(continuing && context.routing?.enabled) && subjects(text).length && !possibleUpgrade(text) && !/只要原因|不修了/.test(text))) choose(open)
       selected = open[0]
     }

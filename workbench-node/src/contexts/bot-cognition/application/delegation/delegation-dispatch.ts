@@ -564,7 +564,7 @@ export class DelegationDispatcher {
       task.linkedFrom = initial?.linkedFrom ? related(initial.linkedFrom,true).id : previous?.linkedFrom
       task.worktreeDependencies = [...new Set([...(prior?.worktreeDependencies ?? []), ...(initial?.dependsOn ?? []).map(id => related(id).worktreeId!)])]
       task.worktreeChecks = [...new Set([...(prior?.worktreeChecks ?? []), ...(initial?.requiredChecks ?? []), ...[...initial?.requiredVerifierIds ?? [], ...policy?.requiredVerifierIds ?? []].map(id=>'verifier:'+id)])]
-      const registered=this.state.ports?.verifiers?.listProjectVerifiers(task.targetProjectId!).items ?? []
+      const registered=this.state.ports?.verifiers?.listMatterVerifiers(task.targetProjectId!,!!task.matterId).items ?? []
       task.worktreeChecks=task.worktreeChecks.map(label=>{
         const matches=registered.filter(v=>v.id===label || v.name===label)
         return matches.length===1 ? 'verifier:'+matches[0].id : label

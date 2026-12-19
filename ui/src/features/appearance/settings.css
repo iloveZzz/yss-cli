@@ -574,6 +574,10 @@
 .appearance-panel .searchbox input {
   color: var(--ink);
 }
+.appearance-panel :is(.entry, .searchbox) input::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
 .appearance-panel .options {
   padding: 5px;
 }

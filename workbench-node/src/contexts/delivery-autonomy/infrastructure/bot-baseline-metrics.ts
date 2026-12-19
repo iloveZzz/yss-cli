@@ -109,7 +109,7 @@ export class BotBaselineMetricsService {
     const allowed = query.allowedProjectIds ?? null
 
     const projectAllowed = (projectId: string | null | undefined): boolean => {
-      if (!projectId) return !projectFilter
+      if (!projectId) return !projectFilter && !allowed
       if (projectFilter && projectId !== projectFilter) return false
       if (allowed && !allowed.has(projectId)) return false
       return true
@@ -184,6 +184,8 @@ export class BotBaselineMetricsService {
     const coordinators = this.store.extensionRows(COORDINATOR_MANDATE_KIND)
       .map(asCoordinator)
       .filter((c): c is CoordinatorMandateRecord => c !== null && c.status !== 'superseded')
+      // Mirror the cross-repository list: access covers every child, a query may match one.
+      .filter(c => !allowed || c.children.every(ch => allowed.has(ch.projectId)))
       .filter(c => c.children.some(ch => projectAllowed(ch.projectId)))
       .filter(c => withinWindow(c.createdAt, cutoffMs))
 

@@ -111,6 +111,7 @@ export interface RoundInternalOptions {
   matterId?: string | null
   matterContinuation?: { manual: boolean; evidenceVersion?: number; repairVersion?: number; requestId: string; expertId?: string; scheduled?: boolean }
   restrictMatters?: boolean
+  directRetryOf?: string
   fromGuidance?: boolean
   queuedDeliveryTag?: string
   fromQueuedNote?: boolean
@@ -168,6 +169,7 @@ export interface ExecuteRoundParams {
   receivingSummary?: boolean
   onMatterWrite?: (path: string) => void
   automatedMatter?: boolean
+  systemDispatch?: boolean
   matterIntent?: import('../../../../protocol/contracts/bot-matter.js').MatterTurnIntent
   assignedIds?: string[]
   invitedId?: string

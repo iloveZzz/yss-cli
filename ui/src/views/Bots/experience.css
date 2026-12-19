@@ -100,7 +100,6 @@
     background: var(--desk-action);
     color: var(--workbench-on-action);
     &:enabled:hover { background-color: var(--workbench-action-hover); }
-    &:enabled:is([data-touch-pressed], :active:not(:where([data-touch-input] *))) { background-color: var(--workbench-press-ink); }
   }
   .bot-topic-bar-topbar .bot-topic-tab[data-active='true'] {
     color: #224fae;
@@ -228,7 +227,6 @@
     }
     & [data-slot='button']:is([data-variant='default'], :not([data-variant])):enabled:not([aria-disabled='true']) {
       &:hover { background-color: var(--workbench-action-hover); }
-      &:is([data-touch-pressed], :active:not(:where([data-touch-input] *))) { background-color: var(--workbench-press-ink); }
     }
   }
   .bot-round-assistant .bot-question button[aria-pressed='true'] {
@@ -240,9 +238,6 @@
   .bot-round-assistant .bot-question button[aria-pressed='false']:hover {
     background: #f1f6ff;
     border-color: #b3cbf7;
-  }
-  .bot-round-assistant .bot-question button:enabled:is([data-touch-pressed], :active:not(:where([data-touch-input] *))):not([aria-disabled='true']):is([aria-pressed], [data-variant='ghost']) {
-    background-color: var(--workbench-press-surface);
   }
   .bot-round-assistant .bot-question textarea {
     border-color: #d5e0f1;

@@ -71,13 +71,16 @@ export function suggestAssistantDraft(
 }
 
 export interface ChannelSettings {
+  notificationMode?: 'normal' | 'quiet'
+  /** Draft only. An omitted project leaves the current checkout unchanged. */
+  mainProjectId?: string | null
   routing?: import('@yss/protocol/contracts/bot-professional-routing.js').ChannelRouting
   name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string
   unassignedMemberIds?: string[]
   coordinatorId?: string; addCoordinator?: boolean; coordinationOnlyIds?: string[]; channelReadOnly?: boolean; memberProjectDefault?: 'channel'; memberProjects?: Record<string,string>
   purpose: string; expectedDelivery: string; memberDuties: Record<string, string>; recentWorkEnabled?: boolean }
 export interface Assistant { id: string; version: number; folderId: string | null; settings: AssistantSettings; archived: boolean }
-export interface Channel { id: string; creationProjectId?: string; topicProjectId?: string; version?: number; folderId: string | null; currentId: string; settings: ChannelSettings; archived: boolean }
+export interface Channel { id: string; notificationChangedAt?: string; creationProjectId?: string; topicProjectId?: string; version?: number; folderId: string | null; currentId: string; settings: ChannelSettings; archived: boolean }
 export interface BotFolder { id: string; name: string; collapsed: boolean }
 export interface BotProject { id: string; name: string; rootPath: string }
 export interface BotCheckout { projectId: string; name: string; path: string; branch: string | null; head: string; digest: string; identity?: string }
@@ -235,7 +238,7 @@ export interface HandoffEvidence {
   assistant:string
 }
 export interface BotFileInventory {
-  rows: Array<{ path: string; supplement?: boolean; digest?: string; line?: number; reason: string; status: 'done' | 'todo' | 'gap' | 'waiting' }>
+  rows: Array<{ path: string; supplement?: boolean; digest?: string; line?: number; reason: string; status?: 'done' | 'todo' | 'gap' | 'waiting' }>
   truncated: boolean
 }
 export interface BotHandoffDraft {
@@ -499,7 +502,7 @@ interface TopicGitSummary {
   skipped?: { path: string; reason: string }[]
 }
 export interface BotRound extends JobRecord {
-  bot: { contextStart?: string; continuation?: ChannelOrigin; intakeId?: string; retryOf?: string; routingScope?: string; topicAudience?: { visibility: 'direct' | 'channel' }; routeReason?: string
+  bot: { directRetryOf?: string; contextStart?: string; continuation?: ChannelOrigin; intakeId?: string; retryOf?: string; routingScope?: string; topicAudience?: { visibility: 'direct' | 'channel' }; routeReason?: string
     approvedOpinions?: { root: string; roundIds: string[] }
     consultation?: import('@yss/protocol/contracts/bot-professional-routing.js').Consultation
     conversationId: string; matterId?: string; recipientIds?: string[]; assistantId: string; assistantName: string; assistantProfile: BotProfile
@@ -597,7 +600,7 @@ export interface BotConversationView {
 export function assistantLabel(assistant: Assistant, peers: readonly Assistant[]) {
   const { name, title } = assistant.settings
   const repeated = peers.some(item => item.id !== assistant.id && item.settings.name === name && item.settings.title === title)
-  return [name, title, repeated ? assistant.id.slice(0, 7) : ''].filter(Boolean).join(' · ')
+  return [name, title === name ? '' : title, repeated ? assistant.id.slice(0, 7) : ''].filter(Boolean).join(' · ')
 }
 export interface BotQuestion {
   id: string
@@ -932,6 +935,7 @@ export type BotOverviewTarget =
     mandateId: string | null
     queueItemId: string | null
     requestId: string | null
+    source?: { kind: 'review' | 'draft' | 'coordinator' | 'watcher'; id: string }
     record?: 'cancel' | 'mandate' | 'rounds'
     view: 'task' | 'queue' | 'spec' | 'triage' | 'team'
     teamSpecId?: string
@@ -1379,7 +1383,7 @@ export const convertL1Draft = (id: string, body: Record<string, unknown>) =>
   apiRequest<L1DraftItem>(`/api/l1-drafts/${encodeURIComponent(id)}/convert`, { body })
 
 export const listCoordinatorMandates = (signal?: AbortSignal) =>
-  apiRequest<{ items: CoordinatorMandateItem[] }>('/api/coordinator-mandates', { signal })
+  apiRequest<{ items: CoordinatorMandateItem[] }>('/api/coordinator-mandates?includeSuperseded=1', { signal })
 export const createCoordinatorMandate = (body: Record<string, unknown>) =>
   apiRequest<CoordinatorMandateItem>('/api/coordinator-mandates', { body })
 export const dispatchCoordinatorMandate = (id: string) =>
@@ -1416,8 +1420,9 @@ export const resumeBotWatcher = (id: string) =>
 export const stopBotWatcher = (id: string) =>
   apiRequest<{ watcher: BotWatcherItem; stalledNotice: string | null }>(`/api/bots/watchers/${encodeURIComponent(id)}/stop`, { body: {} })
 
-export const listBotQueuedNotes = (targetKind?: 'mandate' | 'conversation', targetId?: string, signal?: AbortSignal) => {
+export const listBotQueuedNotes = (targetKind?: 'mandate' | 'conversation', targetId?: string, signal?: AbortSignal, includeTerminal = false) => {
   const params = new URLSearchParams()
+  if (includeTerminal) params.set('includeTerminal', '1')
   if (targetKind) params.set('targetKind', targetKind)
   if (targetId) params.set('targetId', targetId)
   return apiRequest<{ items: BotQueuedNoteItem[] }>(`/api/bots/queued-notes${params.size ? '?' + params : ''}`, { signal })
@@ -1428,8 +1433,8 @@ export const editBotQueuedNote = (id: string, body: { content: string; autoConti
   apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}`, { method: 'PATCH', body })
 export const withdrawBotQueuedNote = (id: string) =>
   apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/withdraw`, { body: {} })
-export const requeueBotQueuedNote = (id: string) =>
-  apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/requeue`, { body: {} })
+export const requeueBotQueuedNote = (id: string, expectedRevision?: number) =>
+  apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/requeue`, { body: { expectedRevision } })
 export interface QueueRecipient {
   expectedChannelProject?: string
   deliveryTag?: string

@@ -41,6 +41,7 @@ const navigation = [
   { path: '/bots', label: 'Bot 工作区', icon: 'bot' },
 ] as const
 const collapseLabel = computed(() => props.collapsed ? '展开侧栏' : '收起侧栏')
+const activeIndex = computed(() => navigation.findIndex(item => indicateCurrent(item.path)))
 const userTrigger = useTemplateRef<InstanceType<typeof Button>>('userTrigger')
 let openedUserMenu: { path: string; linkSelected: boolean } | undefined
 const visibleDataDir = computed(() => (dshReadOnlyView.value ? undefined : nodeSession.value?.dataDir))
@@ -128,7 +129,8 @@ function restoreMenuFocus(event: Event) {
 <template>
   <aside id="workbench-rail" v-scroll-edges class="workbench-rail scroll-fade-y" :data-collapsed="collapsed" aria-label="工作台侧栏">
     <nav class="rail-nav" aria-label="主导航">
-      <ControlTooltip v-for="item in navigation" :key="item.path" :label="badgeLabel(item.path, item.label)" side="right">
+      <span v-if="activeIndex >= 0" class="rail-selection" aria-hidden="true" :style="{ '--row': activeIndex }" />
+      <ControlTooltip v-for="item in navigation" :key="item.path" :label="badgeLabel(item.path, item.label)" side="right" :disabled="!collapsed">
         <Button variant="ghost" as-child>
           <RouterLink
             :to="item.path"
@@ -160,7 +162,7 @@ function restoreMenuFocus(event: Event) {
     </nav>
 
     <div class="rail-actions">
-      <ControlTooltip v-if="terminalUrl" label="终端" side="right">
+      <ControlTooltip v-if="terminalUrl" label="终端" side="right" :disabled="!collapsed">
         <Button variant="ghost" as-child>
           <a :href="terminalUrl" class="rail-link" aria-label="终端" draggable="false" :aria-expanded="terminalVisible">
             <WorkbenchRailIcon name="terminal" />
@@ -168,7 +170,7 @@ function restoreMenuFocus(event: Event) {
           </a>
         </Button>
       </ControlTooltip>
-      <ControlTooltip v-if="desktopSettingsUrl" label="桌面设置" side="right">
+      <ControlTooltip v-if="desktopSettingsUrl" label="桌面设置" side="right" :disabled="!collapsed">
         <Button variant="ghost" as-child>
           <a :href="desktopSettingsUrl" class="rail-link" aria-label="桌面设置" draggable="false">
             <WorkbenchRailIcon name="desktop" />
@@ -176,7 +178,7 @@ function restoreMenuFocus(event: Event) {
           </a>
         </Button>
       </ControlTooltip>
-      <ControlTooltip label="本机设置" side="right">
+      <ControlTooltip label="本机设置" side="right" :disabled="!collapsed">
         <Button variant="ghost" as-child>
           <RouterLink to="/settings" class="rail-link" aria-label="本机设置" :aria-current="indicateCurrent('/settings')">
             <WorkbenchRailIcon name="settings" />
@@ -246,7 +248,7 @@ function restoreMenuFocus(event: Event) {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <ControlTooltip v-if="canToggle" :label="collapseLabel" side="right">
+      <ControlTooltip v-if="canToggle" :label="collapseLabel" side="right" :disabled="!collapsed">
         <Button
           type="button"
           variant="ghost"
@@ -266,7 +268,12 @@ function restoreMenuFocus(event: Event) {
 
 <style scoped>
 .workbench-rail {
-  --workbench-rail-icon-size: 26px;
+  --rail-gutter: 4px;
+  --rail-row: 48px;
+  --rail-surface: 40px;
+  --rail-gap: 4px;
+  --rail-selection: color-mix(in srgb, var(--brand-color-text) 9%, transparent);
+  --workbench-rail-icon-size: 32px;
   --rail-symbol-size: 20px;
   position: fixed;
   z-index: 20;
@@ -275,7 +282,7 @@ function restoreMenuFocus(event: Event) {
   inline-size: var(--workbench-rail-width);
   display: flex;
   flex-direction: column;
-  padding: 12px 8px;
+  padding: 12px var(--rail-gutter);
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
@@ -288,12 +295,30 @@ function restoreMenuFocus(event: Event) {
 .rail-nav, .rail-actions {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--rail-gap);
   flex: none;
 }
 .rail-nav {
-  --workbench-rail-icon-size: 30px;
+  position: relative;
+  --workbench-rail-icon-size: 36px;
   --rail-symbol-size: 22px;
+}
+/* All visual states share one inset, leaving the full row available for input. */
+.rail-selection, .rail-link::before {
+  position: absolute;
+  inset-block-start: calc((var(--rail-row) - var(--rail-surface)) / 2);
+  inset-inline: calc((var(--workbench-rail-compact-width) - 1px - var(--rail-surface)) / 2 - var(--rail-gutter));
+  block-size: var(--rail-surface);
+  border-radius: 9px;
+  pointer-events: none;
+}
+.rail-selection {
+  background: var(--rail-selection);
+  translate: 0 calc(var(--row) * (var(--rail-row) + var(--rail-gap)));
+}
+.rail-link::before {
+  content: '';
+  z-index: -1;
 }
 .rail-divider[data-slot='separator'] {
   flex: none;
@@ -302,24 +327,35 @@ function restoreMenuFocus(event: Event) {
   margin-block: 4px;
 }
 .workbench-rail .rail-link {
+  background: transparent;
+  isolation: isolate;
   position: relative;
   display: flex;
   justify-content: flex-start;
   align-items: center;
   gap: 10px;
   inline-size: 100%;
-  min-block-size: 48px;
+  min-block-size: var(--rail-row);
   padding: 8px 10px;
+  /* Anchor each icon to the compact rail, including while the width reverses. */
+  padding-inline-start: calc((var(--workbench-rail-compact-width) - 1px - var(--workbench-rail-icon-size)) / 2 - var(--rail-gutter));
   color: #676b72;
   font-size: var(--workbench-nav-font-size);
   line-height: 1.2;
   text-decoration: none;
 }
 .workbench-rail .rail-nav .rail-link { padding-block: 6px; }
-.workbench-rail .rail-link:hover,
-.workbench-rail .rail-link[aria-expanded='true'] {
+.workbench-rail .rail-link:is(:hover, [aria-expanded='true']):not([aria-current]) {
   color: var(--brand-color-text);
-  background: var(--brand-color-fill-secondary);
+}
+@media (hover: hover) {
+  .rail-link:hover:not([aria-current])::before {
+    background-color: color-mix(in srgb, var(--brand-color-text) 5%, transparent);
+  }
+}
+.rail-actions .rail-link[aria-current]::before,
+.rail-link[aria-expanded='true']:not(.rail-toggle)::before {
+  background-color: var(--rail-selection);
 }
 .workbench-rail .rail-link:focus-visible {
   outline: 2px solid var(--workbench-nav-focus, var(--yss-color-primary-control));
@@ -328,26 +364,12 @@ function restoreMenuFocus(event: Event) {
 .workbench-rail .rail-link[aria-current] {
   --rail-stroke: 1.95px;
   color: #17191d;
-  background: transparent;
-  isolation: isolate;
-}
-.workbench-rail .rail-link[aria-current]::before {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  inset: 4px 0;
-  border-radius: 9px;
-  background: rgb(35 39 48 / 8%);
-}
-.workbench-rail[data-collapsed='true'] .rail-link[aria-current]::before {
-  inline-size: 40px;
-  margin-inline: auto;
 }
 .rail-nav .rail-badge-compact { translate: 1px -2px; }
 .rail-nav .rail-icon:has(+ .rail-badge-compact) { translate: 0 2px; }
 @media (prefers-contrast: more) {
   .workbench-rail .rail-link { color: var(--brand-color-text); }
-  .workbench-rail .rail-link[aria-current]::before { background: rgb(35 39 48 / 16%); }
+  .workbench-rail { --rail-selection: color-mix(in srgb, var(--brand-color-text) 18%, transparent); }
 }
 .rail-actions {
   margin-block-start: auto;
@@ -448,21 +470,26 @@ function restoreMenuFocus(event: Event) {
 }
 
 .workbench-rail[data-collapsed='true'] {
-  --workbench-rail-icon-size: 32px;
   --rail-symbol-size: 22px;
-  padding-inline: 4px;
 }
 .workbench-rail[data-collapsed='true'] .rail-nav {
-  --workbench-rail-icon-size: 36px;
   --rail-symbol-size: 24px;
 }
-.workbench-rail[data-collapsed='true'] .rail-link { justify-content: center; padding-inline: 8px; }
-.workbench-rail[data-collapsed='true'] .rail-label-wide { display: none; }
+.workbench-rail[data-collapsed='true'] .rail-label-wide { opacity: 0; visibility: hidden; }
+.workbench-rail .rail-link { overflow: clip; }
+.rail-label-wide, .rail-profile-icon { flex: none; }
 @media (prefers-reduced-motion: no-preference) {
   .workbench-rail { transition: inline-size var(--workbench-motion-panel) var(--workbench-motion-ease); }
-  .workbench-rail[data-collapsed='false'] .rail-label-wide {
-    transition: opacity var(--workbench-motion-switch) ease-out;
-    @starting-style { opacity: .35; }
+  .rail-link::before { transition: background-color var(--workbench-motion-feedback) ease-out; }
+  .rail-selection {
+    transition: translate var(--workbench-motion-enter) var(--workbench-motion-drawer-ease);
+  }
+  .rail-label-wide {
+    transition: opacity var(--workbench-motion-switch) ease-out, visibility var(--workbench-motion-switch);
+  }
+  /* Fade before the moving edge reaches the first character. */
+  .workbench-rail[data-collapsed='true'] .rail-label-wide {
+    transition: opacity 65ms var(--workbench-motion-ease), visibility 65ms;
   }
 }
 @media (width < 720px) {

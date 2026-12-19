@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vManualTabs } from '@/hooks/useManualTabs'
 import { computed, inject, ref, watch } from 'vue'
 import BotInventoryEvidence from './BotInventoryEvidence.vue'
 import BotTraceChildren from './BotTraceChildren.vue'
@@ -332,7 +333,7 @@ const compactions: Record<string, string> = {
 
 <template>
   <aside class="bt-inspector" :data-drawer="isDrawer || undefined" aria-label="步骤与上下文检查器">
-    <div class="bt-inspector-tabs" role="tablist">
+    <div class="bt-inspector-tabs" v-manual-tabs role="tablist" aria-label="检查器视图">
       <button
         type="button"
         role="tab"

@@ -44,6 +44,7 @@ export type BotOverviewTarget =
     mandateId: string | null
     queueItemId: string | null
     requestId: string | null
+    source?: { kind: 'review' | 'draft' | 'coordinator' | 'watcher'; id: string }
     record?: 'cancel' | 'mandate' | 'rounds'
     view: 'task' | 'queue' | 'spec' | 'triage' | 'team'
     teamSpecId?: string

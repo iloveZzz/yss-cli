@@ -4,6 +4,8 @@ import { useRouter } from 'vue-router'
 import { Archive, Ellipsis, FolderMinus, RotateCcw, Search, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import DisclosurePanel from '@/components/DisclosurePanel.vue'
+import QueryCollapseToggle from '@/components/QueryCollapseToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -38,12 +40,19 @@ const projectListScroll = useTemplateRef<HTMLDivElement>('projectListScroll')
 const open = shallowRef(false)
 const selected = shallowRef<ProjectRecord>()
 const filtersCollapsed = shallowRef(false)
+const filterToggle = useTemplateRef<InstanceType<typeof QueryCollapseToggle>>('filter-toggle')
 const showInactive = shallowRef(false)
 const search = shallowRef('')
 const disposition = shallowRef('registered')
 const activeFilterCount = computed(() =>
   (search.value.trim() ? 1 : 0) + (showInactive.value ? 1 : 0) + (disposition.value !== 'registered' ? 1 : 0)
 )
+function resetFilters() {
+  search.value = ''
+  showInactive.value = false
+  disposition.value = 'registered'
+  filterToggle.value?.focus()
+}
 const dispositionOptions = [
   { value: 'registered', label: '当前工程' },
   { value: 'archived', label: '已归档' },
@@ -191,19 +200,11 @@ const pageActionsInToolbar = useDshPageActions(() => [
           <span class="muted">
             {{ projects.length !== listedProjects.length ? `已筛出 ${projects.length} / ${listedProjects.length} 项` : `${projects.length} 项` }}
           </span>
-          <Button v-if="search || showInactive || disposition !== 'registered'" type="button" variant="ghost" size="xs" @click="search = ''; showInactive = false; disposition = 'registered'">
+          <Button v-if="search || showInactive || disposition !== 'registered'" type="button" variant="ghost" size="xs" @click="resetFilters">
             重置筛选
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            class="query-collapse-toggle"
-            :aria-expanded="!filtersCollapsed"
-            @click="filtersCollapsed = !filtersCollapsed"
-          >
-            {{ filtersCollapsed ? (activeFilterCount ? `展开筛选（${activeFilterCount}）` : '展开筛选') : '收起筛选' }}
-          </Button>
+          <QueryCollapseToggle ref="filter-toggle" v-model:collapsed="filtersCollapsed" aria-controls="project-filters"
+            :count="activeFilterCount" />
         </div>
       </div>
       <Alert v-if="catalogError" class="notice warning" role="status">
@@ -213,29 +214,31 @@ const pageActionsInToolbar = useDshPageActions(() => [
       </Alert>
       <WorkbenchErrorAlert v-if="operationError" :feedback="operationError" />
       <p v-if="feedback" class="view-note muted" role="status">{{ feedback }}</p>
-      <div v-if="catalog && !filtersCollapsed" class="project-toolbar">
-        <div role="search" aria-label="搜索工程" class="project-search">
-          <FieldLabel for="project-search" class="sr-only">查找工程</FieldLabel>
-          <Search :size="16" class="project-search-icon" aria-hidden="true" />
-          <Input
-            id="project-search"
-            v-model="search"
-            name="projectSearch"
-            type="search"
-            placeholder="搜索工程名或本机路径"
-          />
+      <DisclosurePanel v-if="catalog" id="project-filters" :collapsed="filtersCollapsed">
+        <div class="project-toolbar">
+          <div role="search" aria-label="搜索工程" class="project-search">
+            <FieldLabel for="project-search" class="sr-only">查找工程</FieldLabel>
+            <Search :size="16" class="project-search-icon" aria-hidden="true" />
+            <Input
+              id="project-search"
+              v-model="search"
+              name="projectSearch"
+              type="search"
+              placeholder="搜索工程名或本机路径"
+            />
+          </div>
+          <div class="project-filters">
+            <SingleSelect v-model="disposition" :options="dispositionOptions" aria-label="按工程状态筛选" />
+            <FieldLabel v-if="disposition === 'registered'" class="check-label has-data-[state=checked]:bg-transparent has-data-[state=checked]:border-transparent" for="include-inactive-projects">
+              <Checkbox id="include-inactive-projects" v-model="showInactive" name="showInactive" />
+              显示停用工程
+            </FieldLabel>
+            <Button v-if="hasDirectoryErrors" type="button" variant="ghost" :disabled="checking" @click="retryRead($event, () => refreshDirectories('failed'))">
+              重试目录核验
+            </Button>
+          </div>
         </div>
-        <div class="project-filters">
-          <SingleSelect v-model="disposition" :options="dispositionOptions" aria-label="按工程状态筛选" />
-          <FieldLabel v-if="disposition === 'registered'" class="check-label has-data-[state=checked]:bg-transparent has-data-[state=checked]:border-transparent" for="include-inactive-projects">
-            <Checkbox id="include-inactive-projects" v-model="showInactive" name="showInactive" />
-            显示停用工程
-          </FieldLabel>
-          <Button v-if="hasDirectoryErrors" type="button" variant="ghost" :disabled="checking" @click="retryRead($event, () => refreshDirectories('failed'))">
-            重试目录核验
-          </Button>
-        </div>
-      </div>
+      </DisclosurePanel>
       <div ref="projectListScroll" v-scroll-edges class="project-list-scroll workbench-scroll scroll-fade-y">
         <LoadingSkeleton v-if="!catalog && !catalogError" variant="cards" :rows="4" class="project-list-skeleton" label="正在读取工程列表" />
         <ul
@@ -312,9 +315,9 @@ const pageActionsInToolbar = useDshPageActions(() => [
           <EmptyDescription v-else-if="disposition === 'registered'">选择工程目录后，可关联 Spec、维护技能或参与 Pi Agent 运行。</EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          <Button v-if="search.trim()" type="button" variant="outline" @click="search = ''">清除搜索</Button>
-          <Button v-else-if="disposition !== 'registered'" type="button" variant="outline" @click="disposition = 'registered'">查看当前工程</Button>
-          <Button v-else-if="listedProjects.length" type="button" variant="outline" @click="showInactive = true">显示停用工程</Button>
+          <Button v-if="search.trim()" type="button" variant="outline" @click="search = ''; filterToggle?.focus()">清除搜索</Button>
+          <Button v-else-if="disposition !== 'registered'" type="button" variant="outline" @click="disposition = 'registered'; filterToggle?.focus()">查看当前工程</Button>
+          <Button v-else-if="listedProjects.length" type="button" variant="outline" @click="showInactive = true; filterToggle?.focus()">显示停用工程</Button>
           <Button v-else type="button" @click="edit()">登记本机工程</Button>
         </EmptyContent>
         </Empty>
@@ -352,11 +355,12 @@ const pageActionsInToolbar = useDshPageActions(() => [
   display: flex;
   flex-direction: column;
   flex: 1 1 0%;
-  min-block-size: 220px;
+  min-block-size: min-content;
 }
 .project-list-scroll {
   flex: 1 1 0%;
-  min-block-size: 0;
+  contain: size;
+  min-block-size: 180px;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 2px;
@@ -516,7 +520,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
   font-variant-numeric: tabular-nums;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .local-project-card { transition: border-color var(--workbench-press-release) ease-out; }
+  .local-project-card { transition: border-color var(--workbench-motion-feedback) ease-out; }
 }
 @media (hover: hover) {
   .local-project-card:hover { border-color: var(--yss-colors-border-control); }
@@ -534,5 +538,9 @@ const pageActionsInToolbar = useDshPageActions(() => [
   .project-search [data-slot='input'] { font-size: 16px; }
   .project-filters :is(.check-label, [data-slot='button']),
   .project-card-footer [data-slot='button'] { min-block-size: var(--yss-control-min-height); }
+  .project-card-actions [data-slot='dropdown-menu-trigger'] {
+    min-inline-size: var(--yss-control-min-height);
+    min-block-size: var(--yss-control-min-height);
+  }
 }
 </style>

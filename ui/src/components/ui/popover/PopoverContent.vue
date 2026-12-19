@@ -8,6 +8,7 @@ import {
   useForwardPropsEmits,
 } from "reka-ui"
 import { cn } from "@/lib/utils"
+import { layerFocus } from "../layerFocus"
 
 defineOptions({
   inheritAttrs: false,
@@ -31,6 +32,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
   <PopoverPortal>
     <PopoverContent
       data-slot="popover-content"
+      v-on="layerFocus"
       v-bind="{ ...$attrs, ...forwarded }"
       :class="
         cn(

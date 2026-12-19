@@ -65,6 +65,10 @@ const evidenceFields = {
   steps: required, versions, dependsOn: ids, independent: z.boolean().optional(), uncovered: z.string().max(32_768).optional(),
 }
 const evidence = z.object({
+  combination: z.object({
+    snapshots: ids.min(1), digest: id, verifierId: id, credentialId: id, configDigest: id,
+    specDigest: id, reviewerHead: id, item: id, ownerProjectId: id.optional(),
+  }).optional(),
   unavailable: z.array(required).optional(),
   toolEventIds: z.array(count).optional(),
   measured: z.boolean().optional(),
@@ -76,6 +80,7 @@ export type MatterEvidence = z.infer<typeof evidence>
 export const matterIntents = ['answer', 'direct', 'status', 'coordinate', 'receipt', 'manualStep', 'continue', 'scheduledContinue', 'collectEvidence'] as const
 export type MatterTurnIntent = (typeof matterIntents)[number]
 const round = z.object({
+  systemDispatch: z.literal(true).optional(),
   intent: z.enum(matterIntents).optional(),
   automation: z.object({ runId: id, grantId: id, requestId, scopeDigest: id, expiresAt: timestamp }).optional(),
   writable: z.boolean().optional(), pendingPaths: z.array(z.string()).optional(),
@@ -88,12 +93,13 @@ const round = z.object({
 export type MatterRound = z.infer<typeof round>
 
 const candidateSnapshot = z.object({
-  id, sourceKind: z.enum(['matter','delivery']), sourceTaskId: id, sourceAttempt: z.int().positive(),
+  id, sourceKind: z.enum(['matter','delivery','baseline']), sourceTaskId: id, sourceAttempt: z.int().positive(),
   projectId: id, baseline: id, candidateRevision: id, contentDigest: id, verificationDigest: id,
   allowedFiles: z.array(required).min(1), candidateFiles: z.array(required).min(1).optional(), upstreamSnapshotIds: ids, stale: z.boolean().optional(),
 })
 export type CandidateSnapshotRef = z.infer<typeof candidateSnapshot>
 const task = z.object({
+  reviewedSnapshots: ids.optional(),
   upstreamSnapshotIds: ids.optional(),
   service: z.string().optional(), audienceRevision: count.optional(),
   managed: z.boolean().optional(), candidate: z.string().optional(),
@@ -162,7 +168,87 @@ const matterHome = z.object({
 export type MatterHome = z.infer<typeof matterHome>
 
 const displayTitle = z.string().trim().min(1).max(32).regex(/^[^\r\n]+$/)
+const area = z.enum(['frontend', 'backend'])
+const short = z.string().trim().min(1).max(500)
+// A finite, non-executable interaction sketch. No HTML, scripts, URLs or
+// repository writes are needed to review the proposed states in the receipt.
+export const matterProposal = z.object({
+  title: short, rules: required,
+  acceptance: z.array(z.object({ id: requestId, expected: required, areas: z.array(area).min(1).max(2) })).min(1).max(64),
+  questions: z.array(z.object({ checkId: requestId, question: short, recommendation: short })).max(16),
+  dependsOn: z.enum(['parallel', 'frontend', 'backend']),
+  interaction: required.optional(),
+  prototype: z.array(z.object({
+    id: requestId, screen: short,
+    actions: z.array(z.object({ label: short, to: requestId })).max(12),
+  })).min(1).max(32).optional(),
+})
+const preparedProposal = z.object({
+  revision: z.int().positive(), digest: transferDigest, document: matterProposal,
+  author: id, jobId: id, at: timestamp, replies: ids,
+})
+const preparation = z.object({
+  sourceRequestId: id, projectId: id, originalGoal: required, conversationId: id,
+  proposal: preparedProposal.optional(), previous: z.array(preparedProposal).optional(),
+  replies: z.array(z.object({ requestId: id, text: required, at: timestamp, proposal: transferDigest.optional() })),
+  adopted: z.object({ requestId: id, digest: transferDigest, at: timestamp, operator: required,
+    pendingChecks: ids.optional() }).optional(),
+})
+export const matterSpecSource = z.object({
+  specId: id, projectId: id, title: required, edition: z.int().positive().optional(), version: z.string().regex(/^[a-f0-9]{64}$/),
+  businessEdition: z.int().positive().optional(),
+  acceptance: z.array(z.object({ id, expected: required })).min(1),
+  experienceChecks: z.array(z.object({ id, who: z.enum(['self','named']) })).optional(),
+  implementationAreas: z.array(z.enum(['frontend','backend'])).max(2).optional(),
+  dependsOn: area.optional(),
+  scope: required.optional(), decisionIds: ids.optional(),
+  materials: z.array(z.object({ kind: id, digest: transferDigest })).optional(),
+})
+export type MatterSpecSource = z.infer<typeof matterSpecSource>
+export const isolationApproval = z.object({
+  applicationDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  reuseProjectIds: ids.optional(), reconfirmScopeIds: ids.optional(), runSelected: z.boolean().optional(),
+  digest: id, expiresAt: timestamp, independent: z.boolean(), background: z.boolean(),
+})
+export const isolationGrant = isolationApproval.extend({
+  application: z.object({name: required, digest: id, preset: z.literal(true).optional()}).optional(),
+  // Server-derived. A selection is never a standing grant for a later step.
+  stepKeys: ids.optional(),
+  executionDigest: id.optional(),
+  id, approvedBy: required, reviewerId: id, verifierId: id.optional(), reviewerHead: id, scopeIds: ids,
+  repositories: z.array(z.object({ projectId: id, identity: id })).min(1),
+  revokedAt: timestamp.optional(), suspended: required.optional(),
+  verifying: z.object({ key: id, credentialId: id.optional(), configDigest: id.optional(), startedAt: timestamp, trialDigest: id, awaitingExit: z.literal(true).optional() }).optional(),
+})
+export interface IsolationPreview {
+  applicationIssue?: string
+  application?: {name:string; digest:string; preset?:true}
+  reconfirm?: boolean
+  unavailable?: { scopeId: string; reason: string }[]
+  digest: string
+  expiresAt: string
+  verification: { projectId: string; name: string; id: string; independent: boolean }[]
+  reviewerId: string
+  reviewerHead: string
+  reusable: { projectId: string; head: string; branch: string | null; files: string[] }[]
+}
+const pendingRule = z.object({
+  id, checkId: id, expected: required, supplement: required, affected: ids, askedAt: timestamp,
+})
 export const channelMatterSchema = z.object({
+  repairSource: z.object({matterId:id, deliveryId:id, retained:z.array(candidateSnapshot)}).optional(),
+  preparation: preparation.optional(),
+  isolation: isolationGrant.optional(),
+  specSource: matterSpecSource.optional(),
+  ruleQuestion: pendingRule.extend({ remaining: z.array(pendingRule).optional() }).optional(),
+  ruleDecisions: z.array(z.object({
+    questionId: id, checkId: id, sourceVersion: transferDigest, requestId, operator: required, at: timestamp, answer: required,
+  })).optional(),
+  observations: z.array(z.object({
+    checkId: id, expected: required, evidenceId: id, combination: id, specDigest: id,
+    at: timestamp, operator: required, outcome: z.enum(['passed','issue']), note: required,
+  })).optional(),
+  subscribed: z.boolean().optional(),
   id, channelId: id, conversationId: id, projectId: z.string().max(128), version: z.int().positive(),
   deferred: z.boolean().optional(), roleRevision: count.optional(), revokedRecipientIds: ids.optional(),
   homeRequired: z.boolean().optional(), home: matterHome.optional(), related: z.object({ matterId: id, deliveryId: id }).optional(),
@@ -170,6 +256,7 @@ export const channelMatterSchema = z.object({
   goal: required, displayTitle: displayTitle.optional(), source: z.enum(['manual', 'message']), sourceRequestId: id, hostId: id, recipientIds: ids,
   plan: z.object({
     revision: z.int().positive(), confirmation: z.enum(['none','required','confirmed']),
+    missingReviewer: z.string().optional(),
     steps: z.array(z.object({
       key: id, assistantId: id, role: id, projectId: z.string(), pinned: z.boolean(),
       needs: ids, gated: z.boolean(), readOnly: z.boolean().optional(), write: z.boolean(), independent: z.boolean(),
@@ -206,6 +293,40 @@ export const channelMatterSchema = z.object({
 })
 export type ChannelMatter = z.infer<typeof channelMatterSchema>
 
+// Immutable projection for dispatch, independent review and the receipt.
+// Never rewrite signed proposal bytes, check text or existing grant digests.
+export function recommendationText(value: string) {
+  // Older drafts sometimes appended an explicitly labelled alternative
+  // after their recommendation. Retain the original in the signed document.
+  return value.trim().replace(/^建议(?:选择)?/, '')
+    .split(/[；。]\s*(?:(?:如果|若)[^；。\n]*?则(?:选择|改为|改用|选用)|备选(?:方案)?[：:]|另一(?:种)?方案[：:])/u)[0]!.trim()
+}
+
+export function proposalDecisions(m: ChannelMatter) {
+  const p = m.preparation
+  const d = p?.adopted
+  if (!p?.proposal || !d || d.digest !== p.proposal.digest || d.digest !== m.specSource?.version) return []
+  return p.proposal.document.questions.flatMap(q => {
+    const pending = m.ruleQuestion?.checkId === q.checkId || m.ruleQuestion?.remaining?.some(r => r.checkId === q.checkId)
+    const later = m.ruleDecisions?.findLast(r => r.checkId === q.checkId && r.sourceVersion === d.digest)
+    if (pending || d.pendingChecks?.includes(q.checkId) && !later) return []
+    return [{ checkId: q.checkId, requestId: later?.requestId ?? d.requestId, outcome: recommendationText(q.recommendation) }]
+  })
+}
+
+export function decidedCheck(m: ChannelMatter, check: { id: string; expected: string }) {
+  const decided = proposalDecisions(m).find(q => q.checkId === check.id)
+  if (!decided) return check.expected
+  // Preserve the shared precondition of an older "if A … if B …" draft.
+  // The user's choice replaces the alternatives only in this projection.
+  const basis = check.expected.replace(/[；。]若[^。\n]+[；。]若[^。\n]+[。]?$/u, '。')
+  return '已确认「' + decided.outcome + '」 ' + basis
+}
+
+export function reviewedChecks(m: ChannelMatter) {
+  return m.checks.map(c => ({ ...c, expected: decidedCheck(m, c) }))
+}
+
 const common = { requestId, matterId: id, version: z.int().positive() }
 const checks = z.array(required).min(1).max(100)
 const selection = ids.min(1)
@@ -222,9 +343,12 @@ export const matterCommandSchema = z.discriminatedUnion('action', [
   z.object({ ...common, action: z.literal('reassignStep'), key: id, from: id, to: id, reviewed: z.literal(true),
     digest: z.string().regex(/^[a-f0-9]{64}$/), remaining: z.string().trim().min(1).max(1200) }),
   z.object({ ...common, action: z.literal('confirmRecipients'), audience: audienceChoice }),
-  z.object({ ...common, action: z.literal('confirmRules'), defer: z.boolean().optional(), revision: z.int().positive() }),
+  z.object({ ...common, action: z.literal('proposeSpec'), document: matterProposal }),
+  z.object({ ...common, action: z.literal('confirmRules'), defer: z.boolean().optional(), revision: z.int().positive(),
+    proposalDigest: transferDigest.optional(), pendingChecks: ids.optional() }),
   z.object({ ...common, action: z.literal('adoptProject'), projectId: id }),
-  z.object({ ...common, action: z.enum(['takeover', 'resume', 'terminate', 'sign']) }),
+  z.object({ ...common, action: z.enum(['takeover', 'resume', 'sign']) }),
+  z.object({ ...common, action: z.literal('terminate'), withdraw: z.literal(true).optional() }),
   z.object({ ...common, action: z.enum(['unlockRepair', 'narrowGoal', 'verifySources', 'finish', 'keepGoal', 'addRepair']) }),
   z.object({ action: z.literal('pauseWrites'), requestId, prompt: required, targetId: id.optional() }),
   z.object({ ...common, action: z.literal('reviewWrites'), holdId: id, choices: z.array(z.object({
@@ -238,14 +362,17 @@ export const matterCommandSchema = z.discriminatedUnion('action', [
   z.object({ ...common, action: z.literal('reconcileStop'), jobId: id }),
   z.object({ ...common, action: z.literal('summarize'), manual: z.boolean().optional() }),
   z.object({ ...common, action: z.literal('budget'), addRounds: z.int().positive().optional(), addMinutes: z.int().positive().optional() }),
-  z.object({ ...common, action: z.literal('decision'), reason: required, continueLocated: z.array(id).min(1).max(32).optional() }),
-  z.object({ ...common, action: z.literal('block'), reason: required }),
+  z.object({ ...common, action: z.literal('decision'), reason: required, keepRuleId: id.optional(), continueLocated: z.array(id).min(1).max(32).optional() }),
+  z.object({ ...common, action: z.literal('block'), reason: required, checkId: id.optional() }),
+  z.object({ ...common, action: z.literal('observe'), checkId: id, evidenceId: id,
+    outcome: z.enum(['passed','issue']), note: z.string().trim().min(1).max(2048) }),
   z.object({ ...common, action: z.literal('signoff'), signoff }),
   z.object({ ...common, action: z.literal('return'), checkIds: selection, reason: required }),
   z.object({ ...common, action: z.literal('invite'), ...invitationFields }),
   z.object({ ...common, action: z.literal('revokeInvite'), invitationId: id }),
   z.object({ ...common, action: z.literal('requestScope'), ...scopeFields }),
-  z.object({ ...common, action: z.enum(['approveScope', 'rejectScope', 'revokeScope']), sharedFiles, defer: z.boolean().optional(), scopeIds: selection, signoff: signoff.optional() }),
+  z.object({ ...common, action: z.enum(['rejectScope', 'revokeScope']), sharedFiles, defer: z.boolean().optional(), scopeIds: selection, signoff: signoff.optional() }),
+  z.object({ ...common, action: z.literal('approveScope'), sharedFiles, defer: z.boolean().optional(), scopeIds: ids, signoff: signoff.optional(), isolation: isolationApproval.optional() }),
   z.object({ ...common, action: z.literal('requireSources'), checkId: id, ...requiredSources.shape }),
   z.object({ ...common, action: z.literal('proposeSource'), from: versionName, to: versionName, reason: required, proof: required, files: evidenceFiles.min(1) }),
   z.object({ ...common, action: z.enum(['keepSource', 'replaceSource']) }),

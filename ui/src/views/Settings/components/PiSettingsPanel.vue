@@ -595,7 +595,7 @@ watch(
           默认直跑模式（工作台受控三档权限），按需开启 OS 安全沙箱；与本机终端共享 ~/.pi/agent 扩展清单。
         </p>
       </div>
-      <div class="flex items-center gap-2 flex-wrap">
+      <div class="platform-actions flex items-center gap-2 flex-wrap">
         <Button
           v-if="canManage"
           variant="outline"
@@ -1004,7 +1004,7 @@ watch(
         </Alert>
 
         <Tabs :model-value="extTab" activation-mode="manual" @update:model-value="(v) => { if (v === 'presets' || v === 'installed' || v === 'custom') extTab = v }">
-          <TabsList class="mb-3 h-auto flex-wrap">
+          <TabsList v-scroll-edges.tabs class="segmented-tabs scroll-fade-x mb-3" moving-indicator aria-label="扩展管理">
             <TabsTrigger value="presets">角色预设与推荐目录</TabsTrigger>
             <TabsTrigger value="installed">
               已安装扩展（{{ overview.extensions.packages.length + overview.extensions.localScripts.length }}）

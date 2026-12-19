@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vManualTabs } from '@/hooks/useManualTabs'
 import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import {
   ArrowLeft,
@@ -538,45 +539,46 @@ onBeforeUnmount(() => {
       @dblclick="onFullscreenHeaderDoubleClick"
     >
       <template v-if="isDesktopNative">
-        <div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+        <div v-manual-tabs class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" role="tablist" aria-label="浏览器标签页">
           <div
             v-for="tab in state?.tabs ?? []"
             :key="tab.tabId"
-            role="tab"
-            :aria-selected="tab.tabId === state?.activeTabId"
             :title="[
               tab.title,
               isChannel && tab.assistantName ? `所属助手分区：${tab.assistantName}` : '',
               tab.state === 'discarded' ? '已休眠省内存 · 点击恢复' : '',
             ].filter(Boolean).join('\n')"
-            class="group flex h-7 max-w-[168px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors"
+            class="group flex h-7 max-w-[168px] shrink-0 items-center rounded-md border pe-2 text-xs transition-colors"
             :class="[
               tab.tabId === state?.activeTabId
                 ? 'border-border bg-background text-foreground shadow-xs'
                 : 'border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground',
               tab.state === 'discarded' ? 'opacity-65' : '',
             ]"
-            @click="handleActivateTab(tab.tabId)"
           >
-            <span
-              v-if="tab.protectedReason === 'bot_driving'"
-              class="size-1.5 shrink-0 rounded-full bg-blue-500 animate-pulse"
-              aria-label="Bot 操控中"
-            />
-            <span
-              v-else-if="tab.protectedReason === 'human_handoff'"
-              class="size-1.5 shrink-0 rounded-full bg-amber-500 animate-pulse"
-              aria-label="等待人工接管"
-            />
-            <img v-else-if="tab.favicon" :src="tab.favicon" alt="" class="size-3.5 shrink-0 rounded-xs" />
-            <Globe v-else :size="12" class="shrink-0 opacity-70" aria-hidden="true" />
-            <span class="min-w-0 truncate">{{ tab.title }}</span>
+            <button type="button" role="tab" class="flex h-full min-w-0 items-center gap-1.5 rounded-sm ps-2 pe-1.5"
+              :aria-selected="tab.tabId === state?.activeTabId" :aria-label="tab.title || '新标签页'"
+              @click="handleActivateTab(tab.tabId)">
+              <span
+                v-if="tab.protectedReason === 'bot_driving'"
+                class="size-1.5 shrink-0 rounded-full bg-blue-500 animate-pulse"
+                aria-label="Bot 操控中"
+              />
+              <span
+                v-else-if="tab.protectedReason === 'human_handoff'"
+                class="size-1.5 shrink-0 rounded-full bg-amber-500 animate-pulse"
+                aria-label="等待人工接管"
+              />
+              <img v-else-if="tab.favicon" :src="tab.favicon" alt="" class="size-3.5 shrink-0 rounded-xs" />
+              <Globe v-else :size="12" class="shrink-0 opacity-70" aria-hidden="true" />
+              <span class="min-w-0 truncate">{{ tab.title }}</span>
+            </button>
             <button
               type="button"
               class="ml-0.5 rounded p-0.5 opacity-60 hover:bg-muted hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-25"
               :disabled="effectiveControlState === 'bot_driving' && state?.controlBanner?.controlledTabId === tab.tabId"
               :title="effectiveControlState === 'bot_driving' && state?.controlBanner?.controlledTabId === tab.tabId ? 'Bot 正在操控此页，请先暂停并接管' : '关闭标签'"
-              aria-label="关闭标签"
+              :aria-label="'关闭标签 ' + (tab.title || '新标签页')"
               @click.stop="handleCloseTab(tab.tabId)"
             >
               <X :size="11" aria-hidden="true" />

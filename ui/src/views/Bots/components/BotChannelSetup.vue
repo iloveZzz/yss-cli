@@ -44,8 +44,9 @@ const emit = defineEmits<{
 }>()
 
 const modes = ['新建专职', '复用已有', '成员兼任'] as const
-const mode = ref<typeof modes[number]>('新建专职')
+const mode = ref<typeof modes[number]>(props.scenario.id === rndScenario ? '成员兼任' : '新建专职')
 const presetsExpanded = ref(false)
+const showAssignments = ref(props.scenario.id !== rndScenario)
 const nameInput = ref('')
 const suggestedChannelName = computed(() => props.preparation?.input.name
   ? props.preparation.input.name + ' · 研发协作' : props.scenario.suggestedName)
@@ -58,14 +59,25 @@ const projects = ref<Record<string, string>>({})
 const seats = computed(() => props.scenario.reusePlan?.members ?? [])
 const unassignedValue = '__unassigned__'
 const rnd = computed(() => props.scenario.id === rndScenario)
+// A restored preparation can still carry a dedicated seat. Keep it until the user opts out.
+const availableModes = computed(() => !rnd.value || mode.value === '新建专职'
+  ? modes : modes.filter(option => option !== '新建专职'))
 function setProject(role: string, value: string) {
   if ((projects.value[role] ?? '') === value) return
   projects.value[role] = value
   emit('reassign')
 }
 const defaultRole = seats.value.find(m => m.defaultMember)?.roleScenarioId ?? ''
+if (rnd.value) {
+  for (const seat of seats.value) {
+    if (seat.roleScenarioId === coordinatorScenarioId) continue
+    if (seat.selectedAssistantId) overrides.value[seat.roleScenarioId] = seat.selectedAssistantId
+    else if (seat.matchedAssistants.length > 1) overrides.value[seat.roleScenarioId] = ''
+  }
+}
 const effectiveAnswer = ref(defaultRole)
-const dualRole = ref(defaultRole)
+const dualRole = ref(seats.value.find(seat => seat.roleScenarioId !== coordinatorScenarioId &&
+  seat.matchedAssistants.find(a => a.id === overrides.value[seat.roleScenarioId])?.canCoordinate === true)?.roleScenarioId ?? defaultRole)
 const hostRole = computed(() => mode.value === '成员兼任' ? dualRole.value : coordinatorScenarioId)
 const projectName = (id: string) => props.catalog.projects.find(p => p.id === id)?.name
 const projectOptions = computed(() => props.catalog.projects.map(p => ({ label: p.name, value: p.id, description: p.rootPath })))
@@ -166,7 +178,7 @@ async function toggleRuntime(m: Member, event: MouseEvent) {
 }
 function seatProblem(m: Member) {
   if (!m.selection) {
-    if (m.dedicated && !candidates(m).some(a => !a.disabled)) return '没有可复用的协调员，请新建专职或选择成员兼任。'
+    if (m.dedicated && !candidates(m).some(a => !a.disabled)) return '没有可复用的协调员，请选择成员兼任。'
     return '请为「' + m.roleName + '」选择一位助手。'
   }
   if (m.selection !== '__create__' && !m.existing) return '成员不可用，请重新选择。'
@@ -189,7 +201,7 @@ watch(() => props.preparation, prepared => {
   if (!prepared || !rnd.value) return
   const draft = prepared.proposal
   if (draft) {
-    const host = draft.coordinatorRole ?? coordinatorScenarioId
+    const host = draft.coordinatorRole ?? (draft.memberOverrides?.[coordinatorScenarioId] ? coordinatorScenarioId : defaultRole)
     const dedicated = draft.memberOverrides?.[coordinatorScenarioId]
     mode.value = host !== coordinatorScenarioId ? '成员兼任' : dedicated && dedicated !== '__create__' ? '复用已有' : '新建专职'
     dedicatedId.value = mode.value === '复用已有' ? dedicated! : ''
@@ -292,7 +304,7 @@ const guidance = computed(() => {
   if (projectCheck.loading) return '正在检查工程目录和 Git 状态…'
   if (projectCheck.blocked) return '请在成员列表下方核对工程状态，按提示处理后再创建频道。'
   if (step.value === 3) return '工程和权限已就绪。点击下方「' + projectCheck.label('创建并打开') + '」进入频道。'
-  return (props.preparation ? '工程已准备。' : '') + '核对默认答复助手、协调员和成员分工，确认权限后点击「创建并打开」。'
+  return (props.preparation ? '工程已准备。' : '') + '核对成员分工和权限后点击「创建并打开」。'
 })
 function locate(selector: string, fallback?: string) {
   const target = roster.value?.querySelector<HTMLElement>(selector)
@@ -352,7 +364,7 @@ function submit() {
         <span class="line wrap" :title="item.title">
           <strong>{{ item.name }}</strong>
           <small v-if="item.reusePlan" class="member-count">
-            <Users :size="12" aria-hidden="true" />{{ scenario.id === item.id ? activeMembers.length : item.reusePlan.members.length }} 人
+            <Users :size="12" aria-hidden="true" />{{ scenario.id === item.id ? activeMembers.length : item.reusePlan.members.filter(m => item.id !== rndScenario || m.roleScenarioId !== coordinatorScenarioId).length }} 人
           </small>
         </span>
         <ChevronRight />
@@ -366,7 +378,7 @@ function submit() {
       </button>
       <p v-if="starter" class="recipients" aria-live="polite">草稿收件人 · {{ recipients }}</p>
       <small v-else>带入草稿，不自动发送。</small>
-      <button type="button" class="line standalone" :disabled="busy" @click="emit('coordinator')">
+      <button v-if="!rnd && showAssignments" type="button" class="line standalone" :disabled="busy" @click="emit('coordinator')">
         <Route /> 单独创建频道协调员 <ChevronRight />
       </button>
     </aside>
@@ -384,7 +396,7 @@ function submit() {
               </button>
               <ChevronRight aria-hidden="true" />
               <button type="button" :aria-current="step === 2 ? 'step' : undefined" :disabled="busy"
-                @click="locate('.roles [role=combobox]')"><span>2</span>核对成员与权限</button>
+                @click="locate('.members [role=combobox]')"><span>2</span>核对成员与权限</button>
               <ChevronRight aria-hidden="true" />
               <button type="button" :aria-current="step === 3 ? 'step' : undefined" :disabled="busy" title="定位创建按钮或待确认项"
                 @click="review"><span>3</span>创建并打开</button>
@@ -409,7 +421,11 @@ function submit() {
         </div>
       </div>
       <small class="line folder-summary"><Users />新建独立文件夹 · {{ folderName }}（频道及新助手）</small>
-      <div class="roles">
+      <button v-if="rnd" type="button" class="line accent" :aria-expanded="showAssignments"
+        aria-controls="channel-template-assignments" @click="showAssignments = !showAssignments">
+        {{ showAssignments ? '收起分工' : '调整答复与协调分工' }}<ChevronDown :class="{ 'rotate-180': showAssignments }" />
+      </button>
+      <div v-show="showAssignments" id="channel-template-assignments" class="roles">
         <div class="role">
           <div><strong class="line"><Star class="text-amber-500" />默认答复助手</strong><small>负责一般交流</small></div>
           <SingleSelect v-model="effectiveAnswer" content-class="channel-seat-menu" :title="answer?.name" aria-label="默认答复助手" :options="memberOptions" size="sm" />
@@ -418,7 +434,7 @@ function submit() {
           <div><strong class="line"><Route class="accent" />频道协调员</strong><small>主持新事项，安排分工并跟进结果</small></div>
           <div class="grid min-w-0 gap-2">
             <div class="modes" role="group" aria-label="协调员模式">
-              <button v-for="option in modes" :key="option" type="button" :aria-pressed="mode === option" @click="mode = option">{{ option }}</button>
+              <button v-for="option in availableModes" :key="option" type="button" :aria-pressed="mode === option" @click="mode = option">{{ option }}</button>
             </div>
             <SingleSelect v-if="mode === '复用已有' && coordinator" v-model="dedicatedId" content-class="channel-seat-menu" :title="coordinator.name" aria-label="复用协调员"
               placeholder="选择可协调的助手" :options="candidates(coordinator)" size="sm" />
@@ -428,7 +444,7 @@ function submit() {
       </div>
       <div class="line between wrap">
         <h3 class="line"><Users />成员编排 ({{ activeMembers.length }})</h3>
-        <small>默认新建 · 可逐人复用，保留原助手设置</small>
+        <small>{{ rnd ? '优先复用符合职责的成员' : '默认新建，可逐人复用' }} · 保留原助手设置</small>
       </div>
       <ul class="members">
         <li class="seat heading" aria-hidden="true">
@@ -490,7 +506,7 @@ function submit() {
           <div v-else-if="m.existing" class="reuse-note line wrap">
             <span v-if="m.runtimeDiffers">与顶部 {{ runtimeLabel(defaultRuntime) }} 不同</span>
             <span v-else>复用原助手，单聊设置不变</span>
-            <button type="button" class="accent" :disabled="busy" @click="createFollowing(m)">改为新建并跟随</button>
+            <button v-if="!rnd || !m.dedicated" type="button" class="accent" :disabled="busy" @click="createFollowing(m)">改为新建并跟随</button>
           </div>
           <small v-if="seatProblem(m) || error.startsWith(m.name + '：')" class="seat-error">{{ seatProblem(m) || error }}</small>
         </li>

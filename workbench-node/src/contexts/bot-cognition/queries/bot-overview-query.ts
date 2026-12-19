@@ -360,9 +360,9 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         section: needsAttention ? 'attention' : 'running',
         kind: 'engineering',
         stateCode: needsAttention ? 'coordinator_attention' : 'coordinator_running',
-        stateLabel: needsAttention ? `跨仓 Mandate 待处置（${attentionChildren.length} 仓）` : `跨仓 Mandate 推进中（v${coord.version}）`,
+        stateLabel: needsAttention ? `跨仓任务待处理（${attentionChildren.length} 仓）` : `跨仓任务推进中（v${coord.version}）`,
         tone: needsAttention ? 'attention' : 'running',
-        title: `跨仓协同 Mandate v${coord.version}（${coord.children?.length ?? 0} 仓）`,
+        title: `跨仓任务 v${coord.version}（${coord.children?.length ?? 0} 仓）`,
         description: needsAttention
           ? `需处置子仓：${attentionChildren.map(c => `${projectNames.get(c.projectId) ?? c.projectId}(${c.status})`).join('、')}`
           : `全局已用轮次 ${coord.usedTotalRounds}/${coord.globalBudget?.maxTotalRounds ?? 0}`,
@@ -371,7 +371,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         host: 'Coordinator', updatedAt: coord.updatedAt, sortTime: coord.updatedAt,
         actionLabel: needsAttention ? '处置跨仓异常' : '查看拓扑进度',
         target: {
-          kind: 'engineering', deliveryId: coord.children?.[0]?.deliveryId ?? coord.id,
+          kind: 'engineering', deliveryId: coord.children?.[0]?.deliveryId ?? '', source: { kind: 'coordinator', id: coord.id },
           specId: coord.specId, frozenId: null, mandateId: coord.id, queueItemId: null, requestId: null, view: 'task',
         },
         triage: null, inlineProposal: null,
@@ -410,12 +410,12 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         id: `l1-draft:${draft.id}`, section: 'attention', kind: 'engineering', stateCode: 'l1_draft_pending',
         stateLabel: 'MR 失败待核对草稿',
         tone: 'attention', title: draft.title, description: draft.goalSummary, context: draft.sourceId,
-        botId: null, botName: 'L1-Draft 自动起草', botProfile: null, ownerId: null, ownerName: null,
+        botId: null, botName: '自动起草', botProfile: null, ownerId: null, ownerName: null,
         projectId: draft.projectId, projectName: projectNames.get(draft.projectId) ?? draft.projectId,
         host: '只读起草', updatedAt: draft.updatedAt, sortTime: draft.updatedAt,
-        actionLabel: entry === 'dsh' ? '查看草稿' : '原地微调并签发',
+        actionLabel: '查看草稿',
         target: {
-          kind: 'engineering', deliveryId: draft.deliveryId ?? draft.id, specId: draft.specId,
+          kind: 'engineering', deliveryId: draft.deliveryId ?? '', source: { kind: 'draft', id: draft.id }, specId: draft.specId,
           frozenId: null, mandateId: null, queueItemId: null, requestId: null,
           view: 'triage',
         },
@@ -470,10 +470,10 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
           botName: w.kind === 'conversation_heartbeat' ? '会话跟进' : '主动盯盘',
           botProfile: null, ownerId: null, ownerName: null,
           projectId: w.projectId, projectName: w.projectId ? (projectNames.get(w.projectId) ?? w.projectId) : null,
-          host: '只读盯盘', updatedAt: w.updatedAt, sortTime: w.updatedAt, actionLabel: '查看并标记已阅',
+          host: '只读盯盘', updatedAt: w.updatedAt, sortTime: w.updatedAt, actionLabel: '查看来源',
           target: w.kind === 'conversation_heartbeat'
             ? { kind: 'conversation', conversationId: w.conversationId ?? '', roundId: null, jobId: null, requestId: null, state: 'heartbeat' }
-            : { kind: 'engineering', deliveryId: w.deliveryId ?? w.id, specId: w.specId ?? '', frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'triage' },
+            : { kind: 'engineering', deliveryId: w.deliveryId ?? '', source: { kind: 'watcher', id: w.id }, specId: w.specId ?? '', frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'triage' },
           triage: null, inlineProposal: null,
         })
       } else if (w.status === 'active') {
@@ -491,7 +491,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
           host: '只读盯盘', updatedAt: w.updatedAt, sortTime: w.updatedAt, actionLabel: '管理盯盘',
           target: w.kind === 'conversation_heartbeat'
             ? { kind: 'conversation', conversationId: w.conversationId ?? '', roundId: null, jobId: null, requestId: null, state: 'heartbeat' }
-            : { kind: 'engineering', deliveryId: w.deliveryId ?? w.id, specId: w.specId ?? '', frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'triage' },
+            : { kind: 'engineering', deliveryId: w.deliveryId ?? '', source: { kind: 'watcher', id: w.id }, specId: w.specId ?? '', frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'triage' },
           triage: null, inlineProposal: null,
         })
       }
@@ -537,7 +537,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         projectId: rev.projectId, projectName: rev.projectId ? (projectNames.get(rev.projectId) ?? rev.projectId) : null,
         host: rev.degradedHomogeneous ? '单模型降级' : '异构只读',
         updatedAt: rev.updatedAt, sortTime: rev.updatedAt, actionLabel: '查看复核结论',
-        target: { kind: 'engineering', deliveryId: rev.targetId, specId: rev.targetKind === 'spec' ? rev.targetId : '', frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'task' },
+        target: { kind: 'engineering', deliveryId: '', source: { kind: 'review', id: rev.id }, specId: rev.targetKind === 'spec' ? rev.targetId : '', frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'task' },
         triage: null, inlineProposal: null,
         disagreementBadge: rev.status === 'splitVerdict' ? '存在未收敛分歧待裁决' : null,
       }

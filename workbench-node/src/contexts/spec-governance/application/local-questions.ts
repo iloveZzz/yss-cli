@@ -39,6 +39,7 @@ export function questionDigest(question: Question) {
 
 function review(question: Question, digest: string, record: ModelRow): [State, string] | undefined {
   if (record.questionDigest !== digest) return ['needsReview', '问题内容已变化，原答复只适用于原问题版本。']
+  if (record.kind === 'answer' && !String(record.answer ?? '').trim()) return ['needsReview', '原答复内容缺失，请核对本版问题。']
   if (record.kind !== 'defer') return
   const { excludedScope } = record
   if (typeof excludedScope !== 'string' || !excludedScope.trim() ||

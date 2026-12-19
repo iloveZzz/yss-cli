@@ -9,6 +9,7 @@ import {
   useForwardPropsEmits,
 } from "reka-ui"
 import { cn } from "@/lib/utils"
+import { layerFocus } from "../layerFocus"
 
 defineOptions({
   inheritAttrs: false,
@@ -33,6 +34,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
   <SelectPortal>
     <SelectContent
       data-slot="select-content"
+      v-on="layerFocus"
       v-bind="{ ...$attrs, ...forwarded }"
       :class="cn(
         'bg-popover text-popover-foreground relative z-60 flex max-h-[min(20rem,var(--reka-select-content-available-height,20rem))] min-w-[8rem] max-w-[min(calc(100vw-16px),var(--reka-select-content-available-width,100vw))] flex-col overflow-hidden rounded-xl border border-border/90 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.18),0_4px_12px_-4px_rgba(15,23,42,0.08)]',

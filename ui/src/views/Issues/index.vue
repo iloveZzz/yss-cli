@@ -6,6 +6,8 @@ import { ChevronLeft, ChevronRight, Clock3, FolderOpen, RefreshCw, Search, Trian
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import DisclosurePanel from '@/components/DisclosurePanel.vue'
+import QueryCollapseToggle from '@/components/QueryCollapseToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
@@ -44,6 +46,7 @@ watch(
 )
 const composing = shallowRef(false)
 const filtersCollapsed = shallowRef(false)
+const filterToggle = useTemplateRef<InstanceType<typeof QueryCollapseToggle>>('filter-toggle')
 const activeFilterCount = computed(() => (query.value ? 1 : 0))
 const heading = useTemplateRef<InstanceType<typeof WorkbenchBreadcrumb>>('heading')
 const searchField = useTemplateRef<InstanceType<typeof Input>>('search-field')
@@ -95,6 +98,7 @@ function submitSearch() {
 }
 
 function focusSearch(preventScroll = false) {
+  if (filtersCollapsed.value) return false
   const field = searchField.value?.$el
   if (!(field instanceof HTMLInputElement) || !field.isConnected) return false
   field.focus({ preventScroll })
@@ -106,7 +110,7 @@ async function clearSearch() {
   search('')
   syncRouteQuery('')
   await nextTick()
-  focusSearch()
+  if (!focusSearch()) filterToggle.value?.focus()
 }
 
 function showDetail(number: number, button: HTMLElement | null) {
@@ -164,43 +168,37 @@ function changePage(direction: 'back' | 'forward') {
         <TabsList class="issue-tabbar" aria-label="Issue 状态" moving-indicator>
           <TabsTrigger v-for="tab in issueStates" :key="tab.value" :value="tab.value">{{ tab.label }}</TabsTrigger>
         </TabsList>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          class="query-collapse-toggle"
-          :aria-expanded="!filtersCollapsed"
-          @click="filtersCollapsed = !filtersCollapsed"
-        >
-          {{ filtersCollapsed ? (activeFilterCount ? `展开搜索（${activeFilterCount}）` : '展开搜索') : '收起搜索' }}
-        </Button>
+        <QueryCollapseToggle ref="filter-toggle" v-model:collapsed="filtersCollapsed" aria-controls="issue-filters"
+          :count="activeFilterCount" label="搜索" />
       </div>
 
       <TabsContent :value="state" :force-mount="true" class="issues-tab-content">
-        <div v-if="!filtersCollapsed" class="issues-toolbar">
-          <form class="issue-search" role="search" aria-label="搜索当前仓库的 Issues" @submit.prevent="submitSearch">
-            <div class="search-field">
-              <Search class="search-icon" aria-hidden="true" />
-              <label class="sr-only" for="issue-search">{{ label }}</label>
-              <Input
-                id="issue-search"
-                ref="search-field"
-                v-model="draft"
-                type="text"
-                autocomplete="off"
-                :placeholder="label"
-                @keydown.enter="preventCompositionSubmit"
-                @compositionstart="composing = true"
-                @compositionend="composing = false"
-              />
-              <Button v-if="draft || query" type="button" variant="ghost" class="clear-search" aria-label="清除搜索" @click="clearSearch">
-                <X aria-hidden="true" />
-              </Button>
-            </div>
-            <Button type="submit" variant="outline">搜索</Button>
-          </form>
-          <span class="issue-order"><Clock3 aria-hidden="true" />最近更新</span>
-        </div>
+        <DisclosurePanel id="issue-filters" :collapsed="filtersCollapsed">
+          <div class="issues-toolbar">
+            <form class="issue-search" role="search" aria-label="搜索当前仓库的 Issues" @submit.prevent="submitSearch">
+              <div class="search-field">
+                <Search class="search-icon" aria-hidden="true" />
+                <label class="sr-only" for="issue-search">{{ label }}</label>
+                <Input
+                  id="issue-search"
+                  ref="search-field"
+                  v-model="draft"
+                  type="text"
+                  autocomplete="off"
+                  :placeholder="label"
+                  @keydown.enter="preventCompositionSubmit"
+                  @compositionstart="composing = true"
+                  @compositionend="composing = false"
+                />
+                <Button v-if="draft || query" type="button" variant="ghost" class="clear-search" aria-label="清除搜索" @click="clearSearch">
+                  <X aria-hidden="true" />
+                </Button>
+              </div>
+              <Button type="submit" variant="outline">搜索</Button>
+            </form>
+            <span class="issue-order"><Clock3 aria-hidden="true" />最近更新</span>
+          </div>
+        </DisclosurePanel>
 
         <div ref="results" class="issue-results" role="region" aria-label="Issues 查询结果" :aria-busy="pageLoading || sourcesLoading" tabindex="-1">
           <Alert v-if="pageData?.incomplete" class="notice warning results-notice">
@@ -286,7 +284,7 @@ function changePage(direction: 'back' | 'forward') {
   flex-direction: column;
   flex: 1 1 0%;
   min-width: 0;
-  min-block-size: 240px;
+  min-block-size: min-content;
   background-color: var(--workbench-glass-card);
 }
 .issues-tabs {
@@ -316,6 +314,7 @@ function changePage(direction: 'back' | 'forward') {
   flex: 1 1 0%;
   min-block-size: 0;
 }
+.issues-table-wrap { contain: size; min-block-size: 180px; }
 .issues-toolbar { flex: none; justify-content: space-between; flex-wrap: wrap; gap: 8px 18px; padding: 13px 20px; }
 .issues-toolbar, .issue-search, .issue-order, .issue-pagination { display: flex; align-items: center; }
 .issue-search { flex: 1; gap: 8px; max-width: 444px; min-width: 0; }
@@ -351,6 +350,11 @@ function changePage(direction: 'back' | 'forward') {
   .issue-search > button { padding-inline: 9px; }
   .search-field :deep(input) { padding-inline-start: 8px; }
   .search-icon { display: none; }
+}
+@container issue-panel (width < 260px) {
+  .issue-tabs-header { flex-wrap: wrap; row-gap: 0; }
+  .issue-tabbar[data-slot='tabs-list'] { flex-basis: 100%; }
+  .query-collapse-toggle { margin-inline-start: auto; }
 }
 @media (width < 720px) {
   .issues-heading { margin-block-end: 8px; }

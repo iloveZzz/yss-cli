@@ -2,6 +2,7 @@ import { channelDestination, refersToMatter, replyTarget, type ProfessionalInten
 import { verifySuggestion } from '../rounds/channel-selector.js'
 import type { z } from 'zod'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
+import { isolationPlan } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { BOT_CHANNEL_MATTER_KIND, type ChannelMatter } from '../../../../protocol/contracts/bot-matter.js'
 import type { ModelRow } from '../../../../store.js'
 import { asArray, asObject, type sendSchema } from '../local-bot-prompt.js'
@@ -10,6 +11,7 @@ import { writeRestriction } from '../../../../protocol/contracts/bot-matter-cont
 import { asksForAnswer, asksForStatus, asksToContinue } from '../../../../protocol/contracts/bot-channel-routing.js'
 import type { MatterTurnIntent } from '../../../../protocol/contracts/bot-matter.js'
 import { chooseHome } from './matter-home.js'
+import { locationTargets } from './matter-automation.js'
 import { held } from './matter-write-control.js'
 import type { MatterSelection } from './matter-selection.js'
 
@@ -225,10 +227,15 @@ export async function planMatter(
   const automation = matter && background && !internal?.delegationWakeup?.transfer && !internal?.delegationWakeup?.manualSummary
     ? runtime.automation.resolve(matter, !!internal?.matterContinuation?.scheduled,
       internal?.delegation?.delegationId, internal?.delegationWakeup?.batchId) : undefined
+  const locations = matter && automatic && intent === 'continue' && !automation && !internal?.delegation &&
+    internal?.matterContinuation && !internal.matterContinuation.expertId && !internal.matterContinuation.repairVersion &&
+    internal.matterContinuation.requestId === req.requestId ? locationTargets(matter,req.requestId) : undefined
   return {
-    directAction, coordinating: intent === 'coordinate',
+    directAction, coordinating: intent === 'coordinate', locationDispatch: !!locations,
     professional: !id ? professional : undefined,
-    id, intent, automation, expert, assignedIds, materialsOnly: !!internal?.delegationWakeup?.transfer || !!matter && !matter.projectId, readOnly: intent === 'collectEvidence' || (!!automation && !internal?.delegation?.treeRoot) || intent === 'status' || intent === 'answer' || (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
+    id, intent, automation, expert, assignedIds, materialsOnly: !!internal?.delegationWakeup?.transfer || !!matter && !matter.projectId,
+    readOnly: !!(matter && isolationPlan(matter) && (!automation || !internal?.delegation?.treeRoot)) ||
+      intent === 'collectEvidence' || (!!automation && !internal?.delegation?.treeRoot) || intent === 'status' || intent === 'answer' || (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
       (matter?.objective === 'repair' && !matter.scopes.some(s => s.status === 'approved' && s.assistantId === req.assistantId)),
     preflight: matter && (preflightIds.length || matter.home) ? async () => {
       if (matter!.home) await runtime.verifyHome(home ? matter! : matter!.id)
@@ -268,12 +275,16 @@ export async function planMatter(
       if (writing && (matter?.proposedGoal || matter?.readOnly || !projectId || !identity || !runtime.canWrite(id, req.assistantId, projectId, identity))) {
         conflict('事项授权已变化，未启动写入。')
       }
+      if (writing && matter && (matter.isolation || isolationPlan(matter)) && (!automation || !internal?.delegation?.treeRoot))
+        conflict('本次授权只覆盖分工中的隔离候选。')
       if (automation) {
         if (writing && !internal?.delegation?.treeRoot) conflict('仅可在原委派隔离工作树写入候选。')
         runtime.automation.stage(id, automation, jobId, records)
       }
+      if (locations && JSON.stringify(locationTargets(runtime.service.require(id),req.requestId)) !== JSON.stringify(locations))
+        conflict('本次定位对象或已确认分工发生变化。')
       runtime.service.startRound(id, {
-        automation, intent, writable: writing, jobId, assistantId: req.assistantId, automatic, projectId,
+        automation, intent, locations, writable: writing, jobId, assistantId: req.assistantId, automatic, projectId,
         delegationId: internal?.delegation?.delegationId, batchId: internal?.delegationWakeup?.batchId,
         requestId: req.requestId,
       }, records)

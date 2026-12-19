@@ -78,11 +78,11 @@
   }
   :is([data-slot='checkbox-indicator'], [data-slot='radio-group-indicator']),
   .model-option[data-state='checked'] .model-check {
-    transition: opacity var(--workbench-press-release) ease-out;
+    transition: opacity var(--workbench-motion-feedback) ease-out;
     @starting-style { opacity: .28; }
   }
   .spec-table tbody :is(td, th[scope='row']) {
-    transition: background-color var(--workbench-press-release) ease-out, color var(--workbench-press-release) ease-out;
+    transition: background-color var(--workbench-motion-feedback) ease-out, color var(--workbench-motion-feedback) ease-out;
   }
 
   /* Fade without scaling text or overriding the anchor/centering transform. */

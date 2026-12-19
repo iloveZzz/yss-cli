@@ -1,5 +1,6 @@
 import { migratePersonalMemory } from './infrastructure/migrate-personal-memory.js'
 import { WorkbenchError } from '../../protocol.js'
+import { reviewedChecks } from '../../protocol/contracts/bot-matter.js'
 import { getRoot } from '../spec-governance/index.js'
 import type { WorkbenchStore } from '../../store.js'
 import type { UnitOfWork } from '../../kernel/storage/unit-of-work.js'
@@ -126,8 +127,12 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
       hasBlockingForAssistant: id => delegationRef?.hasBlockingForAssistant(id) ?? false,
       hasBlockingForConversation: id => delegationRef?.hasBlockingForConversation(id) ?? false,
       hasOpenMatters: id => botMatters.service.hasOpen(id),
+      hasProjectHistory: id => botMatters.service.list(id).some(item => !!item.projectId),
       pendingHomeTransfer: (source, target, project) => botMatters.service.pendingHomeTransfer(source, target, project),
-      isWorkingOnMatter: (id, assistantId) => botMatters.isWorking(id, assistantId),
+      isWorkingOnMatter: (id, assistantId) => botMatters.isWorking(id, assistantId) ||
+        botMatters.service.list(id).some(m => !['completed', 'terminated'].includes(m.status) &&
+          (m.hostId === assistantId || !!m.plan?.steps.some(s => s.assistantId === assistantId &&
+            m.tasks.some(t => t.calleeAssistantId === assistantId)))),
     },
     onManualConfigSnapshot: (targetKind, targetId, beforeObject, beforeOptions, summary) =>
       conversationalSetupRef?.recordManualSnapshot(targetKind, targetId, beforeObject, beforeOptions, summary) ?? [],
@@ -262,7 +267,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     stageWriteback: (task,paths,records,validation) => botMatters.service.stageWriteback(task,paths,records,validation),
     matterGrants: task => botMatters.service.require(task.matterId!).scopes.filter(s =>
       s.assistantId===task.calleeAssistantId && s.projectId===task.targetProjectId),
-    matterChecks: id => botMatters.service.require(id).checks.map(c => c.expected),
+    matterChecks: id => reviewedChecks(botMatters.service.require(id)).map(c => c.expected),
     acquireProjectWriteLock: (projectRootPath, title) => deps.queue().acquireImmediateWrite(projectRootPath, title),
     onChanged: () => { overviewRef?.invalidate() },
   })

@@ -131,7 +131,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </Alert>
     <p v-else-if="refreshing && section !== 'specs'" class="view-note muted" role="status">正在核验工程 Spec。</p>
     <Tabs :key="project.record.id" :model-value="section" :unmount-on-hide="false" activation-mode="manual" class="project-detail-tabs min-w-0 gap-0" @update:model-value="selectSection">
-      <TabsList v-scroll-edges class="detail-navigation scroll-fade-x" aria-label="工程详情分组">
+      <TabsList v-scroll-edges.tabs moving-indicator class="detail-navigation segmented-tabs scroll-fade-x" aria-label="工程详情分组">
         <TabsTrigger v-for="item in sections" :key="item.value" :value="item.value">{{ item.label }}</TabsTrigger>
       </TabsList>
       <TabsContent value="specs" class="project-specs-tab min-w-0">
@@ -189,20 +189,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
 .detail-navigation {
   display: flex;
   flex: none;
-  justify-content: flex-start;
   width: 100%;
-  height: auto;
-  min-width: 0;
-  padding: 4px;
-  gap: 4px;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
   margin-bottom: 12px;
-}
-.detail-navigation :deep([data-slot='tabs-trigger']) {
-  flex: 0 0 auto;
-  min-height: var(--yss-control-min-height);
-  padding-inline: 12px;
 }
 @media (forced-colors: active) {
   .detail-navigation :deep([data-slot='tabs-trigger'][aria-selected='true']) {

@@ -3,7 +3,7 @@ import type { ChannelMatter, MatterScope, MatterTask } from './bot-matter.js'
 
 const id = z.string().trim().min(1).max(128)
 export const channelActivitySchema = z.object({
-  channelId: id, running: z.array(id), pending: z.int().nonnegative(), checking: z.boolean(),
+  channelId: id, running: z.array(id), pending: z.int().nonnegative(), decisions: z.int().nonnegative().optional(), checking: z.boolean(),
 })
 export type ChannelActivity = z.infer<typeof channelActivitySchema>
 
@@ -39,13 +39,22 @@ export function executing(item: ChannelMatter, task: MatterTask) {
     !item.rounds.some(r => r.jobId === task.jobId && (r.endedAt || r.status !== 'running'))
 }
 
+export function needsDecision(item: ChannelMatter) {
+  if (item.status === 'completed' || item.status === 'terminated' || item.status === 'stopping') return false
+  return item.status === 'authorization' || item.status === 'blocked' && !item.takenOver && !item.deferred ||
+    !!item.proposedGoal || !!item.sourceChange || item.plan?.confirmation === 'required' ||
+    item.hostUnavailable || !!item.unavailableMemberIds.length ||
+    item.scopes.some(scope => scope.status === 'pending' && !scope.withdrawnAt)
+}
+
 // A direct conversation only needs these aggregates, never another channel's briefs or approvals.
 export function channelActivity(items: ChannelMatter[], canManage: boolean): ChannelActivity[] {
-  const channels = new Map<string, { running: Set<string>; pending: Set<string>; checking: boolean }>()
+  const channels = new Map<string, { running: Set<string>; pending: Set<string>; decisions: number; checking: boolean }>()
   for (const item of items) {
     if (['completed','terminated'].includes(item.status)) continue
-    const row = channels.get(item.channelId) ?? { running: new Set<string>(), pending: new Set<string>(), checking: false }
+    const row = channels.get(item.channelId) ?? { running: new Set<string>(), pending: new Set<string>(), decisions: 0, checking: false }
     channels.set(item.channelId, row)
+    if (needsDecision(item)) row.decisions++
     if (item.status === 'stopping') { row.checking = true; continue }
     if (canManage && canReviewScopes(item)) {
       for (const s of item.scopes) if (pendingScope(item,s)) row.pending.add(JSON.stringify([item.id,s.id]))
@@ -61,6 +70,6 @@ export function channelActivity(items: ChannelMatter[], canManage: boolean): Cha
     }
   }
   return [...channels].map(([channelId, row]) => ({
-    channelId, running: [...row.running], pending: row.pending.size, checking: row.checking,
+    channelId, running: [...row.running], pending: row.pending.size, decisions: row.decisions, checking: row.checking,
   }))
 }

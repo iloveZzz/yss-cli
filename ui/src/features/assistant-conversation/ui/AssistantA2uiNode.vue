@@ -255,7 +255,7 @@ h4.a2ui-text.a2ui-heading {
     @starting-style { opacity: .76; }
   }
   .a2ui-evidence-toggle svg { transition: rotate 180ms var(--a2ui-ease); }
-  .a2ui-choice-mark svg { transition: opacity var(--workbench-press-release) ease-out; }
+  .a2ui-choice-mark svg { transition: opacity var(--workbench-motion-feedback) ease-out; }
 }
 
 @container assistant-card (min-width: 30rem) {

@@ -264,6 +264,12 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: ServerCo
   })
 
   // === FR-06.1: Config History Snapshots & Rollback ===
+  // Snapshots may include instructions and assignments for multiple projects.
+  app.use('/api/bots/:targetKind(assistants|channels)/:id/history', (request, response, next) => {
+    requireBotDetail(request)
+    response.set('Cache-Control', 'no-store')
+    next()
+  })
   app.get('/api/bots/:targetKind(assistants|channels)/:id/history', (request, response) => {
     const actor = extractSetupActor(request, ctx)
     const targetKind = request.params.targetKind === 'channels' ? 'channel' : 'assistant'

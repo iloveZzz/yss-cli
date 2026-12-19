@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { layoutRect } from '@/lib/layout-geometry'
-import { layoutWidth, preferredMotion, scale } from '@/features/appearance'
+import { layoutWidth, preferredMotion, scale, shortViewport } from '@/features/appearance'
 import { computed, nextTick, onMounted, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { useEventListener, useMediaQuery } from '@vueuse/core'
 import { useRoute } from 'vue-router'
@@ -21,7 +21,6 @@ import { Progress } from '@/components/ui/progress'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
 import { useGlassHighlight } from '@/hooks/useGlassHighlight'
-import { useTouchPress } from '@/hooks/useTouchPress'
 import { clearWorkbenchSnapshot, useWorkbench } from '@/hooks/useWorkbench'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useGlobalWorkbenchHomeSummary } from '@/hooks/useWorkbenchHomeSummary'
@@ -81,7 +80,6 @@ const feedbackMotion = provideWorkbenchMotion(() => route.fullPath, () =>
   preferredMotion.value === 'no-preference' && !terminalMaximized.value && !expired.value)
 const staticGlass = useMediaQuery('(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)')
 const { moveGlassHighlight, clearGlassHighlight } = useGlassHighlight(() => preferredMotion.value === 'no-preference' && !staticGlass.value)
-useTouchPress()
 watch([staticGlass, preferredMotion], clearGlassHighlight)
 const surface = useTemplateRef<HTMLElement>('surface')
 const skipLinkEl = useTemplateRef<HTMLAnchorElement>('skipLinkEl')
@@ -321,10 +319,11 @@ const readAt = computed(() => {
   if (routeReads.value || lightweight.value) return routeReads.value?.readAt.value
   return snapshot.value?.readAt
 })
+const readLabel = computed(() => readAt.value && !conversationWorkspace.value && !isHome.value
+  ? `最近读取 ${dateLabel(readAt.value)}` : '')
 const navigationBusy = useDelayedBusy(() => !!pendingRoute.value && availableRoute.value && !expired.value, () => 160)
 const navigationProgress = useTemplateRef<InstanceType<typeof Progress>>('navigation-progress')
 const navigationMotion = useWorkbenchWaitMotion(navigationBusy, () => navigationProgress.value?.$el, feedbackMotion)
-const showPageRefresh = useDelayedBusy(() => manualRefreshBusy.value && !expired.value && !conversationWorkspace.value && !isHome.value, () => 180)
 const initialLoading = computed(() =>
   !availableRoute.value &&
   !expired.value &&
@@ -406,26 +405,42 @@ async function refreshFrom(action: 'manual' | 'retry', event?: MouseEvent) {
     if (refreshAction.value === owner) refreshAction.value = undefined
   }
 }
-watch(() => route.path, (_path, previous) => {
+// The shell stays mounted across routes. Save the actual scrolling element
+// before Vue replaces its children. In-page filters and anchors own their scroll.
+const pagePositions = new Map<string, number>()
+const maxPagePositions = 64
+watch([() => route.path, () => route.fullPath], async ([path, key], [previous, priorKey]) => {
+  if (path === previous) return
+  const top = loadingRegion.value?.content?.scrollTop
+  pagePositions.delete(priorKey)
+  if (top && top > 0) {
+    pagePositions.set(priorKey, top)
+    // Search terms and detail IDs create distinct URLs in long-lived windows.
+    if (pagePositions.size > maxPagePositions) pagePositions.delete(pagePositions.keys().next().value!)
+  }
   refreshAction.value = undefined
+  await nextTick()
+  if (path !== route.path) return
+  loadingRegion.value?.content?.scrollTo({ top: pagePositions.get(key) ?? 0, behavior: 'instant' })
   if (previous !== '/') focusMain()
-}, { flush: 'post' })
+})
+function stopPageMotion() {
+  pageMotion?.cancel()
+  pageMotion = undefined
+}
+useEventListener(document, 'visibilitychange', stopPageMotion)
 watch([() => route.path, section, routeProjectScope, surface, preferredMotion],
   ([key, area, scope, element, preference], [previousKey, previousArea, previousScope, previousElement]) => {
     clearGlassHighlight()
-    pageMotion?.cancel()
-    pageMotion = undefined
-    if (!element?.animate || element !== previousElement || previousKey === '/' || preference !== 'no-preference') return
+    if (!element?.animate || element !== previousElement || previousKey === '/' ||
+      document.hidden || preference !== 'no-preference' || terminalMaximized.value) return stopPageMotion()
     const switchingProject = !!area && area === previousArea && scope !== previousScope
     if (key === previousKey && !switchingProject) return
-    const enteringWorkspace = conversationWorkspace.value
-    pageMotion = element.animate(switchingProject ? [{ opacity: .82 }, { opacity: 1 }] : [
-      { opacity: enteringWorkspace ? .68 : .82, transform: 'translateY(6px)' },
-      { opacity: 1, transform: 'none' },
-    ], {
-      duration: enteringWorkspace ? 270 : 210,
-      easing: 'cubic-bezier(.16, 1, .3, 1)'
-    })
+    // Reuse an in-flight fade on rapid navigation. Never translate the whole
+    // scrollport (it also hosts sticky headers and fixed-position tools).
+    if (pageMotion?.playState === 'running') return
+    pageMotion = element.animate([{ opacity: switchingProject ? .9 : .82 }, { opacity: 1 }],
+      { duration: switchingProject ? 120 : 160, easing: 'ease-out' })
   }, { flush: 'post' }
 )
 onMounted(() => {
@@ -451,7 +466,7 @@ watch([routeReady, () => sourceState.value?.revision], ([ready, revision]) => {
     void refreshCatalog(revision)
 }, { immediate: true })
 onBeforeUnmount(() => {
-  pageMotion?.cancel()
+  stopPageMotion()
   railObserver?.disconnect()
   if (railReportFrame) window.cancelAnimationFrame(railReportFrame)
   resumeRefresh.abort()
@@ -608,19 +623,16 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
             <Button v-if="availableRoute" type="button" variant="ghost" size="sm" @click="dismissFailedRoute">留在此页</Button>
           </div>
         </Alert>
-        <div v-if="showPageRefresh" class="page-refresh-feedback" role="status">
-          <LoadingIndicator :active="true" :delay="0" />
-          正在刷新当前页面…
-        </div>
         <div ref="surface" class="workbench-view">
           <LoadingRegion ref="loadingRegion" scroll :loading="initialLoading" :variant="initialLayout" :rows="3" label="正在读取本机工作台…">
             <RouterView v-if="availableRoute && (!conversationWorkspace || !expired)" />
             <Empty v-else-if="!loading && !error && !expired && !failedRoute">
               <EmptyHeader><EmptyTitle>尚未读取工作台</EmptyTitle></EmptyHeader>
             </Empty>
+            <footer v-if="shortViewport && readLabel" class="page-footer">{{ readLabel }}</footer>
           </LoadingRegion>
         </div>
-        <footer v-if="readAt && !conversationWorkspace && !isHome" class="page-footer">最近读取 {{ dateLabel(readAt) }}</footer>
+        <footer v-if="!shortViewport && readLabel" class="page-footer">{{ readLabel }}</footer>
       </main>
     </div>
     <ReaderFind />
@@ -662,7 +674,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
 @media (forced-colors: active) {
   .app-shell:not([data-bot-workspace]) { background: Canvas; }
 }
-.app-shell[data-rail-collapsed='true'] { --workbench-rail-width: 62px; }
+.app-shell[data-rail-collapsed='true'] { --workbench-rail-width: var(--workbench-rail-compact-width); }
 .app-shell[data-project-rail-compact='true'],
 .app-shell[data-project-rail-visible='false'] { --workbench-content-start: var(--workbench-rail-width); }
 .app-shell[data-terminal-mode='maximized'] > main { visibility: hidden; }
@@ -719,14 +731,6 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
   margin-block-start: 8px;
   padding-block: 6px 8px;
   border-color: var(--yss-colors-border);
-}
-.page-refresh-feedback {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-block-end: 10px;
-  color: var(--brand-color-text-secondary);
-  font-size: 12px;
 }
 .workbench-route-activity {
   position: fixed;

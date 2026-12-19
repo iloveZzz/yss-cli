@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { decidedCheck } from '@yss/protocol/contracts/bot-matter.js'
 import { ChevronDown, Info } from '@lucide/vue'
 import type { ChannelMatter } from '@/services/workbench-matters'
-import { checkLabel } from '../schemas/channel-matter'
+import { checkLabel, uncoveredNote } from '../schemas/channel-matter'
 
 const props = defineProps<{ item: ChannelMatter }>()
 const pending = computed(() => props.item.checks.some(check => checkLabel(props.item, check) !== '已通过'))
@@ -11,9 +12,10 @@ const notes = computed(() => {
   for (const check of props.item.checks) {
     const entry = props.item.evidence.find(e => e.id === check.evidenceId && e.checkId === check.id)
     if (!entry) continue
-    const note = entry.uncovered?.trim() || '未说明'
+    const note = uncoveredNote(entry)
+    if (!note) continue
     const names = groups.get(note) ?? []
-    names.push(check.expected)
+    names.push(decidedCheck(props.item, check))
     groups.set(note, names)
   }
   return [...groups].map(([text, names]) => ({ text, names }))

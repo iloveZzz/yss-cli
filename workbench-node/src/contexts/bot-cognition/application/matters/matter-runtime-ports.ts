@@ -29,3 +29,11 @@ export interface MatterRuntimePorts extends MatterOriginPorts, MatterHomePorts {
   listDeliveries: () => ModelRow[]
   onChanged: () => void
 }
+
+export interface IsolationRuntime extends Pick<import('./matter-audience.js').MatterAudience,'context' | 'assertRecipient'> {
+  service: Pick<import('./matter-service.js').ChannelMatterService,
+    'require' | 'recordCombination' | 'recordBaseline' | 'beginVerification' | 'finishVerification' | 'suspendIsolation' | 'reconcile'>
+  automation: Pick<import('./matter-automation.js').MatterAutomation,'evaluate' | 'inspect' | 'revoke'>
+  verifyHome(item: import('../../../../protocol/contracts/bot-matter.js').ChannelMatter): Promise<void>
+  mayShareFiles(id: string, projectId: string, paths: string[]): boolean
+}

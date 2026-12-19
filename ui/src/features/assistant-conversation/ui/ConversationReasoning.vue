@@ -13,6 +13,7 @@ import {
   TraceTitle
 } from '@/components/ui/trace'
 import type { JobActivity } from '@/services/workbench-platform'
+import { followStep } from '../model/follow-step'
 import { splitFadeTailTokens } from '../model/paced-text'
 import { usePacedText } from '../model/usePacedText'
 
@@ -79,7 +80,7 @@ function updateScrollMasks() {
   fadeBottom.value = maxScroll > 4 && maxScroll - el.scrollTop > 4
 }
 
-function stepFollowBottom() {
+function stepFollowBottom(now: number, previous?: number) {
   scrollRaf = undefined
   const el = viewportRef.value
   if (!el || !liveActive.value || !open.value || !atLiveEdge) {
@@ -94,11 +95,11 @@ function stepFollowBottom() {
     updateScrollMasks()
     return
   }
-  const nextTop = el.scrollTop + Math.max(1, remaining * 0.34)
+  const nextTop = el.scrollTop + followStep(remaining, 0.34, now, previous)
   expectedScrollTop = nextTop
   el.scrollTop = nextTop
   updateScrollMasks()
-  scrollRaf = requestAnimationFrame(stepFollowBottom)
+  scrollRaf = requestAnimationFrame(next => stepFollowBottom(next, now))
 }
 
 function requestFollowBottom() {
@@ -108,7 +109,8 @@ function requestFollowBottom() {
 }
 
 function onViewportWheel(event: WheelEvent) {
-  if (event.deltaY < 0 && !event.ctrlKey) {
+  const el = viewportRef.value
+  if (event.deltaY < 0 && !event.ctrlKey && el && el.scrollHeight > el.clientHeight) {
     atLiveEdge = false
     stopAutoScroll()
   }

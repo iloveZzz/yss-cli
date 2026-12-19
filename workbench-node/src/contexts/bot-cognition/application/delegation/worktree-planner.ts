@@ -37,8 +37,8 @@ export class WorktreePlanner {
     return Object.fromEntries((task.worktreeDependencies ?? []).map(id=>[id,existing[id] ?? this.records.tree(id)?.revision ?? 'pending']))
   }
 
-  private checks(project:string,labels:Set<string>) {
-    const items=this.state.ports?.verifiers?.listProjectVerifiers(project).items ?? []
+  private checks(project:string,labels:Set<string>,matter:boolean) {
+    const items=this.state.ports?.verifiers?.listMatterVerifiers(project,matter).items ?? []
     const result=new Map<string,CheckSpec>()
     for (const label of labels) {
       const explicit=label.startsWith('verifier:')
@@ -137,7 +137,7 @@ export class WorktreePlanner {
     // mandatory for a separate interactive writeback preview. Explicit task checks still apply.
     const taskChecks = extraChecks.length ? new Set(sources.flatMap(s =>
       this.ledger.requireTask(s.tree.taskId).worktreeChecks ?? [])) : null
-    const checks=this.checks(target.projectId,labels).filter(check =>
+    const checks=this.checks(target.projectId,labels,!!first.matterId).filter(check =>
       !taskChecks || check.kind === 'automatic' || taskChecks.has(check.name))
     const contributors=Object.fromEntries(sources.map(s=>[s.tree.id,s.revision]))
     const previous=Object.fromEntries(sources.map(s=>[s.tree.id,s.tree.last]))
@@ -158,7 +158,7 @@ export class WorktreePlanner {
     const snapshot:IntegrationSnapshot={...identity,id:key,files:[]}
     this.records.saveSnapshot(snapshot,actual)
     const remaining=actual.filter(c=>!git.sameImage(c.before,c.after))
-    return {digest:key,snapshot,upstream,versions,sources,checks,remaining,actual,full,target,contributions,recovery}
+    return {matter:!!first.matterId,digest:key,snapshot,upstream,versions,sources,checks,remaining,actual,full,target,contributions,recovery}
   }
   assertCurrent(sources:Contribution[],target:Target) {
     for (const source of sources) {

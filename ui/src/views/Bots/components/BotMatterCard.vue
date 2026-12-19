@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { isolationPlan, returnedReview, stepState } from '@yss/protocol/contracts/bot-channel-plan.js'
+import { decidedCheck } from '@yss/protocol/contracts/bot-matter.js'
 import { canReviewScopes, latestAttempts, pendingScope } from '@yss/protocol/contracts/bot-channel-activity.js'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { ChannelFlow } from '../schemas/channel-flow'
 import BotMatterGraph from './BotMatterGraph.vue'
 import BotMatterReview from './BotMatterReview.vue'
-import { computed, shallowRef, watch } from 'vue'
+import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useClipboard } from '@vueuse/core'
 import { ChevronDown, ClipboardList, FileText, ScrollText, CircleCheck, CircleDashed, FileCheck, Hand, Pencil, PauseCircle, Play, TriangleAlert } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -13,7 +15,7 @@ import type { BotCatalog } from '@/services/workbench-bots'
 import type { ChannelMatter, MatterCommand } from '@/services/workbench-matters'
 import BotReceiptTransfer from './BotReceiptTransfer.vue'
 import { DELEGATION_STATUS_LABELS, type DelegationTreeNodeView } from '@/services/workbench-delegation'
-import { checkLabel, describeGap, formatVersions, isClosedMatter, matterName, matterStatusLabel, type MatterDialog } from '../schemas/channel-matter'
+import { checkLabel, describeGap, formatVersions, isClosedMatter, matterName, matterStatusLabel, type MatterDialog, type MatterSection } from '../schemas/channel-matter'
 import BotMatterCoverage from './BotMatterCoverage.vue'
 import BotMatterProjects from './BotMatterProjects.vue'
 import type { ProjectDecision } from '@/services/workbench-matters'
@@ -21,7 +23,7 @@ import BotAvatar from './BotAvatar.vue'
 
 const props = defineProps<{
   flow?: ChannelFlow; checkingApproval?: boolean; target?: string; located?: string; covered: boolean; uncertain: boolean
-  mainProject?: string; label?: string
+  mainProject?: string; label?: string; jump?: { section: MatterSection }
   submit: (command: MatterCommand) => Promise<ChannelMatter>
   members: ChannelCapability[]
   item: ChannelMatter; catalog: BotCatalog; nodes: DelegationTreeNodeView[]
@@ -30,9 +32,26 @@ const props = defineProps<{
 const emit = defineEmits<{
   located: []; round: [id: string]; approve: [ids: string[]]
   projects: [change: ProjectDecision]
-  bind: [event: MouseEvent]; pause: []; confirmRules: [revision: number]; adopt: [projectId: string]; action: [action: MatterDialog]; manual: []; trace: [traceId: string, id: string]; respond: [conversationId: string]
+  bind: [event: MouseEvent]; pause: []; confirmRules: [revision: number]; adopt: [projectId: string]; action: [action: MatterDialog]; trace: [traceId: string, id: string]; respond: [conversationId: string]
 }>()
 const tab = shallowRef('progress')
+const panel = useTemplateRef<HTMLElement>('panel')
+async function showSection(section: MatterSection) {
+  const mode = section === 'versions' ? 'proof' : section
+  tab.value = mode
+  if (section === 'progress') return
+  await nextTick()
+  // Reka switches the tab panel after Vue's first render. Do not focus a panel being removed.
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+  const root = panel.value
+  if (!root?.isConnected || tab.value !== mode) return
+  const focus = root.querySelector<HTMLElement>('[data-matter-section="' + section + '"]') ??
+    root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? root
+  if (focus instanceof HTMLDetailsElement) focus.open = true
+  focus.focus({ preventScroll: true })
+  focus.scrollIntoView({ block: 'nearest' })
+}
+watch(() => props.jump, jump => { if (jump) void showSection(jump.section) }, { immediate: true })
 watch(() => props.target, key => { if (key) tab.value = 'progress' })
 const intent = computed(() => {
   const last = props.item.rounds.at(-1)?.intent
@@ -98,13 +117,19 @@ const warning = computed(() => {
   if (lost) return project(lost.task.projectId) + ' 的写回或凭据待核实'
   if (rulesPending.value) return '等待确认业务规则'
   if (missingApproval.value) return '等待确认修改范围 · ' + pendingChanges.value.length + ' 项'
+  const reviewer = isolationPlan(m) && m.plan?.steps.find(s => s.independent)
+  if (reviewer && returnedReview(m,reviewer)) return m.budget.maxRounds - m.budget.usedRounds > 2
+    ? '可按原授权重新只读核对，沿用已有候选' : '已退回，请先核对剩余预算'
+  if (m.isolation?.verifying) return '正在实测本次组合'
   if (m.blockers[0]) return describeGap(m, m.blockers[0], project)
+  if (reviewer && stepState(m,reviewer) === '候选已核对，等待组合实测') return '候选已核对，等待组合实测'
+  if (reviewer && retesting.value) return '正在只读核对候选，尚未取得组合实测结论'
   const reviewing = props.flow?.nodes.find(n => n.detail === '待核对回执' && n.task?.candidate === 'written')
   if (reviewing) return reviewing.caption + '已写回，回执待核对'
   if (retesting.value) return '独立复验中，检查结果待回报'
   if (m.status === 'running' && props.flow?.nodes.some(n => n.token)) return ''
   const first = awaiting.value[0]
-  return first ? checkLabel(m, first) + ' · ' + first.expected : ''
+  return first ? checkLabel(m, first) + ' · ' + decidedCheck(m, first) : ''
 })
 const reasons = computed(() => {
   const m = props.item
@@ -116,7 +141,7 @@ const reasons = computed(() => {
 </script>
 
 <template>
-  <article id="matter-progress" tabindex="-1" aria-label="当前协作事项" class="matter-card">
+  <article ref="panel" id="matter-progress" tabindex="-1" aria-label="当前协作事项" class="matter-card">
     <header class="flex items-start gap-3">
       <h3 class="min-w-0 flex-1 truncate text-[15px] font-semibold" :title="title">{{ title }}</h3>
       <Button v-if="manage && live" size="icon-sm" variant="ghost" aria-label="编辑事项标题" :disabled="busy" @click="emit('action','renameMatter')"><Pencil /></Button>
@@ -138,9 +163,9 @@ const reasons = computed(() => {
       <p v-if="item.home">{{ item.home.name }} · {{ item.home.members.map(p => p.name + (p.readOnly ? '（只读）' : '')).join('、') }}</p>
     </details>
     <footer class="stats">
-      <Button type="button" size="sm" variant="outline" @click="emit('action', 'proof')"><FileCheck /><span v-if="item.checks.length">检查通过 {{ item.checks.length - awaiting.length }}/{{ item.checks.length }}</span><span v-else>查看依据</span></Button>
-      <Button v-if="expectedWrites" variant="outline" size="sm" @click="emit('action','proof')">已写回 {{ writes.filter(t => t.task.candidate === 'written').length }}/{{ expectedWrites }}</Button>
-      <Button v-if="!expectedWrites" variant="ghost" size="sm" @click="emit('action','proof')">{{ item.readOnly ? '只读核查' : '暂无写回' }}</Button>
+      <Button type="button" size="sm" variant="outline" @click="showSection('proof')"><FileCheck /><span v-if="item.checks.length">检查通过 {{ item.checks.length - awaiting.length }}/{{ item.checks.length }}</span><span v-else>查看依据</span></Button>
+      <Button v-if="expectedWrites && !isolationPlan(item)" variant="outline" size="sm" @click="showSection('proof')">已写回 {{ writes.filter(t => t.task.candidate === 'written').length }}/{{ expectedWrites }}</Button>
+      <Button v-if="!expectedWrites" variant="ghost" size="sm" @click="showSection('proof')">{{ item.readOnly ? '只读核查' : '暂无写回' }}</Button>
     </footer>
     <details v-if="live && warning && reasons.length" class="warning caution">
       <summary>
@@ -155,7 +180,7 @@ const reasons = computed(() => {
       <TriangleAlert class="shrink-0" :size="15" />{{ warning }}
     </p>
     <p v-else-if="live && item.nextStep">{{ item.nextStep }}</p>
-    <div v-if="manage && live && !uncertain && missingApproval" class="scope-preview">
+    <div v-if="manage && live && !uncertain && !isolationPlan(item) && missingApproval" class="scope-preview">
       <div v-for="scope in pendingChanges.slice(0,2)" :key="scope.id">
         <strong>{{ member(scope.assistantId) }}</strong> · {{ project(scope.projectId) }} / <code>{{ scope.scope }}</code>
         <p class="text-muted-foreground">{{ scope.impact }}</p>
@@ -164,7 +189,7 @@ const reasons = computed(() => {
     </div>
     <BotMatterProjects v-if="manage && live && !inFlight" :item="item" :busy="busy" @decide="emit('projects', $event)" />
     <div v-if="item.deferred && live && !item.takenOver" class="caution">
-      许可已保存，可在治理与协同工具设置定时计划。
+      许可已保存。可手动恢复或在自动化中设置定时计划。
       <Button v-if="coordinate" variant="outline" size="xs" :disabled="busy" @click="emit('action','resume')">手动恢复</Button>
     </div>
     <div v-if="item.takenOver && live" class="caution flex items-center gap-2"><Hand :size="14" />暂停新派发、再派和自动汇总。已启动的轮次仍可回报。</div>
@@ -175,13 +200,12 @@ const reasons = computed(() => {
       <BotReceiptTransfer v-for="receipt in item.receipts" :key="receipt.batchId"
         :item="item" :receipt="receipt" :member="member" :busy="busy" :live="live" :submit="submit" />
     </template>
-    <p v-if="live && rulesPending && !canConfirm" class="text-muted-foreground">规则成果核实后，可确认本版规则。确认不会授予写入权限。</p>
+    <p v-if="live && !item.preparation && rulesPending && !canConfirm" class="text-muted-foreground">规则成果核实后，可确认本版规则。确认不会授予写入权限。</p>
     <div class="pending-actions">
 
       <Button v-if="manage && (item.status === 'stopping' || item.writeHolds?.length) && item.rounds.some(row => !row.delegationId && row.status === 'unverifiable')" type="button" size="sm" @click="emit('action','reconcileStop')">核销已退出轮次</Button>
-      <Button v-if="item.status === 'completed'" size="sm" @click="emit('action','proof')">查看交付结果</Button>
       <template v-if="live">
-        <Button v-if="manage && !item.takenOver && !item.writeHolds?.length && item.plan && rulesPending && canConfirm" size="sm" :disabled="busy"
+        <Button v-if="manage && !item.preparation && !item.takenOver && !item.writeHolds?.length && item.plan && rulesPending && canConfirm" size="sm" :disabled="busy"
           @click="emit('confirmRules', item.plan.revision)">确认本版规则 · 不授权写入</Button>
         <Button v-if="manage && item.writeHolds?.length" type="button" size="sm" @click="emit('action','reviewWrites')">
           {{ item.writeHolds.some(h => h.group.length > 1) ? '核对停写范围' : item.writeHolds.some(h => item.rounds.some(r => !r.endedAt && h.jobIds.includes(r.jobId))) ? '核对在途结果' : '核对恢复范围' }}
@@ -193,14 +217,13 @@ const reasons = computed(() => {
         </Button>
         <Button v-if="manage && item.takenOver && !item.blockers.length" type="button" size="sm" @click="emit('action','finish')">手动收尾</Button>
         <Button v-if="manage && item.deliveryAmbiguous" type="button" size="sm" @click="emit('action','linkDelivery')">选择原交付</Button>
-        <Button v-if="manage && !uncertain && canReviewScopes(item) && missingApproval" type="button" size="sm"
+        <Button v-if="manage && !uncertain && !isolationPlan(item) && canReviewScopes(item) && missingApproval" type="button" size="sm"
           :aria-busy="checkingApproval" @click="emit('action','approveScope')">{{ checkingApproval ? '正在核对申请…' : '核对并授权' }}</Button>
-        <Button v-if="viewProgress" size="sm" @click="emit('action','trace')">{{ retesting ? '查看复验进度' : '查看执行进度' }}</Button>
+        <Button v-if="viewProgress" size="sm" @click="showSection('trace')">{{ retesting ? '查看复验进度' : '查看执行进度' }}</Button>
         <p v-if="item.checkingSources || item.rounds.some(r => r.intent === 'collectEvidence' && !r.endedAt)" role="status" class="text-xs text-muted-foreground">正在自动核验版本和实测证据</p>
         <Button v-if="manage && !rulesPending && !item.proposedGoal && !item.sourceChange && !item.writeHolds?.length && !item.deliveryAmbiguous && item.status === 'blocked'" type="button" size="sm" @click="emit('action','decision')">补充决定</Button>
         <Button v-if="coordinate && (reports.length || item.takenOver)" type="button" variant="outline" size="sm" @click="emit('action','summarize')">
           {{ item.takenOver ? '手动汇总' : '只恢复汇总' }}</Button>
-        <Button v-if="coordinate && item.takenOver" type="button" variant="outline" size="sm" @click="emit('manual')">手动办理一步</Button>
         <Button v-if="coordinate && (item.takenOver || item.hostUnavailable)" type="button" variant="outline" size="sm" @click="emit('action','resume')"><Play />恢复主持</Button>
       </template>
     </div>
@@ -217,8 +240,8 @@ const reasons = computed(() => {
       <Button v-else size="sm" variant="outline" @click="emit('bind', $event)">首次绑定工程</Button>
       <p class="text-muted-foreground">{{ mainProject && inFlight ? '等待在途结果核实后再采用主工程。' : '仅需查阅工程时绑定，其他事项保持原范围。' }}</p>
     </div>
-    <Tabs v-model="tab" class="min-w-0 gap-1">
-      <TabsList aria-label="事项详情" class="w-full">
+    <Tabs v-model="tab" activation-mode="manual" class="min-w-0 gap-1">
+      <TabsList v-scroll-edges.tabs aria-label="事项详情" moving-indicator class="segmented-tabs scroll-fade-x w-full">
         <TabsTrigger value="progress">进度</TabsTrigger>
         <TabsTrigger value="proof">证据</TabsTrigger>
         <TabsTrigger value="trace">记录</TabsTrigger>
@@ -248,7 +271,7 @@ const reasons = computed(() => {
               </template>
               <span v-if="task.service" class="block text-xs">{{ task.service }} · {{ task.readOnly ? '只读' : '受管写入' }} · 接收范围 v{{ task.audienceRevision }}</span>
               <span v-if="task.managed" class="block text-xs">
-                {{ task.candidate === 'written' ? '已写回' : task.candidate === 'candidate' ? '候选待写回' : '隔离工作树' }}
+                {{ task.candidate === 'written' ? '已写回' : task.candidate === 'candidate' ? (isolationPlan(item) ? '隔离成果' : '候选待写回') : '隔离工作树' }}
                 · {{ task.validation?.snapshot?.stale ? '候选依据已过期' : task.validation?.checkedHead === null ? '写回待复验' : task.validation?.checkedHead ? '写回与验证凭据已核对' : task.validation?.verified ? '候选验证通过' : task.validation?.failed ? '候选验证未通过' : '未验证' }}
                 <span v-if="task.validation?.snapshot?.stale" class="text-destructive">上游版本已变化</span>
                 <span v-if="task.upstreamSnapshotIds?.length"> · 引用 {{ task.upstreamSnapshotIds.length }} 份候选</span>
@@ -266,7 +289,7 @@ const reasons = computed(() => {
             <Button v-if="node?.canOpenConversation && node.task.calleeConversationId && task.status === 'waiting_human'"
               type="button" variant="outline" size="sm" @click="emit('respond', node.task.calleeConversationId)">{{ node.task.waitingType === 'writeApproval' ? '办理本轮审批' : '前往处理' }}</Button>
             <Button v-else-if="node?.canViewTrace && !node.maskedUnauthorized" type="button" size="sm" variant="ghost"
-              @click="emit('trace', node.task.traceId, task.id)">{{ node.task.paused ? '已暂停' : task.candidate === 'candidate' ? (task.validation?.verified ? '核对写回' : '查看候选与验证') : taskState(task) }}</Button>
+              @click="emit('trace', node.task.traceId, task.id)">{{ node.task.paused ? '已暂停' : task.candidate === 'candidate' ? (task.validation?.verified && !isolationPlan(item) ? '核对写回' : '查看候选与验证') : taskState(task) }}</Button>
             <small v-else>{{ taskState(task) }}</small>
           </div>
         </details>

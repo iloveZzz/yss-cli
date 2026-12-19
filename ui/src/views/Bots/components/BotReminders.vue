@@ -10,10 +10,15 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { dateLabel, errorMessage } from '@/services/workbench'
-import { dismissBotReminders, markBotWatcherRead, type BotOverviewItem } from '@/services/workbench-bots'
+import { dismissBotReminders, markBotWatcherRead, type BotCatalog, type BotOverviewItem } from '@/services/workbench-bots'
 import { overviewDestination } from '@/domains/bot'
+import { useWorkDirectory } from '../hooks/useWorkDirectory'
+import { needsDecision } from '../schemas/channel-matter'
+import BotMatterDirectory from './BotMatterDirectory.vue'
 
-const { items, total, loading, error, stale, readOnly, navigate, refresh, refreshAfterChange } = defineProps<{
+const { source, activity, items, total, loading, error, stale, readOnly, navigate, refresh, refreshAfterChange } = defineProps<{
+  source?: BotCatalog
+  activity?: Array<{ channelId: string; decisions?: number }>
   items: readonly BotOverviewItem[]
   total: number | null
   loading: boolean
@@ -25,7 +30,20 @@ const { items, total, loading, error, stale, readOnly, navigate, refresh, refres
   refreshAfterChange: () => Promise<void>
 }>()
 
+const emit = defineEmits<{ choose: [conversationId: string, matterId: string] }>()
 const open = shallowRef(false)
+const attention = shallowRef(true)
+const directory = useWorkDirectory(() => source && open.value ? '' : undefined)
+const active = computed(() => new Set(source?.catalog.channels.filter(row => !row.archived).map(row => row.id)))
+const pending = computed(() => directory.rows.value.filter(row => active.value.has(row.channelId) && needsDecision(row)))
+const decisions = computed(() => activity?.reduce((sum, row) => sum + (active.value.has(row.channelId) ? row.decisions ?? 0 : 0), 0) ?? 0)
+const badge = computed(() => total === null ? null : total + decisions.value)
+function choose(id: string, matter: string) {
+  if (!source || !pending.value.some(row => row.id === matter && row.conversationId === id)) return
+  restoreTrigger = false
+  changeOpen(false)
+  emit('choose', id, matter)
+}
 const markingId = shallowRef('')
 const navigatingId = shallowRef('')
 const actionError = shallowRef('')
@@ -114,6 +132,7 @@ function changeOpen(value: boolean) {
   selected.value.clear()
   confirming.value = []
   if (value) {
+    attention.value = !!source && (decisions.value > 0 || !total || !activity?.every(row => row.decisions !== undefined))
     restoreTrigger = true
     filter.value = 'all'
     actionError.value = ''
@@ -199,106 +218,118 @@ async function markRead(id: string) {
   <Sheet :open="open" @update:open="changeOpen">
     <SheetTrigger as-child>
       <Button ref="trigger" type="button" size="icon" variant="ghost" class="bot-reminder-trigger"
-        :aria-label="total === null ? '系统提醒，数量待核对' : `系统提醒，${total} 项`" title="系统提醒">
+        :aria-label="total === null ? '通知，系统消息数量待核对' : `通知，需要我处理 ${decisions} 项，系统消息 ${total} 项`" title="需要我处理与系统消息">
         <Bell :size="17" aria-hidden="true" />
-        <small v-if="total !== 0" class="bot-reminder-count" :data-unknown="total === null" aria-hidden="true">{{ total === null ? '?' : total > 99 ? '99+' : total }}</small>
+        <small v-if="badge !== 0" class="bot-reminder-count" :data-unknown="badge === null" aria-hidden="true">{{ badge === null ? '?' : badge > 99 ? '99+' : badge }}</small>
       </Button>
     </SheetTrigger>
     <SheetContent class="bot-reminders-sheet" @open-auto-focus="focusHeading" @close-auto-focus="focusTrigger">
       <SheetHeader class="bot-reminders-heading">
         <span class="bot-reminders-heading-icon"><Bell :size="20" aria-hidden="true" /></span>
         <div>
-          <SheetTitle><span ref="heading" tabindex="-1">系统提醒</span></SheetTitle>
+          <SheetTitle><span ref="heading" tabindex="-1">通知</span></SheetTitle>
           <SheetDescription aria-live="polite">
-            {{ total === null ? '提醒数量待核对' : `当前 ${total} 项` }}<template v-if="stale"> · 待更新</template>
+            {{ total === null ? '系统消息数量待核对' : `系统消息 ${total} 项` }}<template v-if="stale"> · 待更新</template>
           </SheetDescription>
         </div>
       </SheetHeader>
-      <ToggleGroup v-if="items.length" type="single" :model-value="filter" aria-label="按提醒类别筛选"
-        class="bot-reminders-filters" size="sm" @update:model-value="selectFilter">
-        <ToggleGroupItem id="bot-reminder-filter-all" value="all">
-          全部<span aria-hidden="true">{{ items.length }}</span>
-        </ToggleGroupItem>
-        <ToggleGroupItem v-for="group in groups" :id="'bot-reminder-filter-' + group.id" :key="group.id" :value="group.id">
-          {{ group.label }}<span aria-hidden="true">{{ group.rows.length }}</span>
-        </ToggleGroupItem>
-      </ToggleGroup>
-
-      <div v-if="selectable" class="bot-reminders-tools">
-        <label>
-          <Checkbox :model-value="selectionState" :disabled="busy" aria-label="全选" @update:model-value="selectAll" />
-          全选
-        </label>
-        <Button type="button" variant="ghost" size="sm" :disabled="busy || !selected.size"
-          @click="clearReminders(visibleRows.filter(row => selected.has(rowKey(row))))">
-          清理选中（{{ selected.size }}）
+      <div v-if="source" class="flex gap-1 border-b px-4 py-2" role="group" aria-label="通知类型">
+        <Button size="sm" :variant="attention ? 'secondary' : 'ghost'" :aria-pressed="attention" :disabled="busy" @click="attention = true; selected.clear()">
+          需要我处理<span v-if="pending.length">{{ pending.length }}</span>
         </Button>
-        <Button type="button" variant="outline" size="sm" :disabled="busy" @click="confirming = [...visibleRows]">
-          {{ filter === 'all' ? '清理全部' : '清理本类' }}
-        </Button>
+        <Button size="sm" :variant="attention ? 'ghost' : 'secondary'" :aria-pressed="!attention" :disabled="busy" @click="attention = false">系统消息</Button>
       </div>
-      <Dialog :open="confirming.length > 0" @update:open="value => { if (!value) confirming = [] }">
-        <DialogContent class="sm:max-w-sm" :show-close-button="false" @close-auto-focus="release">
-          <DialogHeader>
-            <DialogTitle>确定清理{{ categoryLabel }} {{ confirmCount }} 条提醒吗？</DialogTitle>
-            <DialogDescription>清理后不再显示这些提醒，原会话、任务和订阅状态不受影响。</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button type="button" variant="outline" @click="confirming = []">取消</Button>
-            <Button type="button" :disabled="busy || readOnly" @click="clearReminders(confirming)">确认清理</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <div v-if="source && attention" class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <BotMatterDirectory overview attention :items="pending" :catalog="source" :loading="directory.loading.value"
+          :error="directory.error.value" @refresh="directory.refresh" @choose="choose" />
+      </div>
+      <template v-else>
+        <ToggleGroup v-if="items.length" type="single" :model-value="filter" aria-label="按提醒类别筛选"
+          class="bot-reminders-filters" size="sm" @update:model-value="selectFilter">
+          <ToggleGroupItem id="bot-reminder-filter-all" value="all">
+            全部<span aria-hidden="true">{{ items.length }}</span>
+          </ToggleGroupItem>
+          <ToggleGroupItem v-for="group in groups" :id="'bot-reminder-filter-' + group.id" :key="group.id" :value="group.id">
+            {{ group.label }}<span aria-hidden="true">{{ group.rows.length }}</span>
+          </ToggleGroupItem>
+        </ToggleGroup>
 
-      <div ref="list" class="bot-reminders-scroll" role="region" aria-label="当前提醒" :aria-busy="loading">
-        <LoadingSkeleton v-if="loading && total === null && !error" variant="text" :rows="3" label="正在读取系统提醒" />
-        <div v-if="error" class="bot-reminders-feedback" role="status">
-          <CircleAlert :size="15" aria-hidden="true" />
-          <p>{{ error }}</p>
-          <Button type="button" variant="outline" size="sm" :disabled="loading" @click="refresh()">
-            <RotateCcw aria-hidden="true" />重新读取
+        <div v-if="selectable" class="bot-reminders-tools">
+          <label>
+            <Checkbox :model-value="selectionState" :disabled="busy" aria-label="全选" @update:model-value="selectAll" />
+            全选
+          </label>
+          <Button type="button" variant="ghost" size="sm" :disabled="busy || !selected.size"
+            @click="clearReminders(visibleRows.filter(row => selected.has(rowKey(row))))">
+            清理选中（{{ selected.size }}）
+          </Button>
+          <Button type="button" variant="outline" size="sm" :disabled="busy" @click="confirming = [...visibleRows]">
+            {{ filter === 'all' ? '清理全部' : '清理本类' }}
           </Button>
         </div>
-        <div v-if="actionError" class="bot-reminders-feedback text-destructive" role="alert">
-          <CircleAlert :size="15" aria-hidden="true" /><p>{{ actionError }}</p>
-        </div>
-        <div v-if="total === 0 || (filter !== 'all' && !visibleGroups.length)" class="bot-reminders-empty" role="status">
-          <span><BellOff :size="19" aria-hidden="true" /></span>
-          <p>{{ total === 0 ? '当前没有提醒' : '该分类暂无提醒' }}</p>
-        </div>
+        <Dialog :open="confirming.length > 0" @update:open="value => { if (!value) confirming = [] }">
+          <DialogContent class="sm:max-w-sm" :show-close-button="false" @close-auto-focus="release">
+            <DialogHeader>
+              <DialogTitle>确定清理{{ categoryLabel }} {{ confirmCount }} 条提醒吗？</DialogTitle>
+              <DialogDescription>清理后不再显示这些提醒，原会话、任务和订阅状态不受影响。</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button type="button" variant="outline" @click="confirming = []">取消</Button>
+              <Button type="button" :disabled="busy || readOnly" @click="clearReminders(confirming)">确认清理</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
-        <section v-for="group in visibleGroups" :key="group.id" class="bot-reminders-section" :aria-label="group.title">
-          <h3>
-            <component :is="group.icon" :size="15" aria-hidden="true" />{{ group.title }}
-          </h3>
-          <TransitionGroup name="bot-reminder-row" tag="ul" class="bot-reminders-list" role="list">
-            <li v-for="row in group.rows" :key="rowKey(row)" class="bot-reminders-row">
-              <Checkbox v-if="selectable" class="bot-reminders-check" :aria-label="'选择提醒：' + row.title"
-                :model-value="selected.has(rowKey(row))" :disabled="busy"
-                @update:model-value="checked => checked ? selected.add(rowKey(row)) : selected.delete(rowKey(row))" />
-              <div class="bot-reminders-row-heading">
-                <h4><MarkdownReading mode="summary" :source="row.title" /></h4>
-                <span class="bot-overview-status" :data-tone="row.tone">{{ row.stateLabel }}</span>
-              </div>
-              <MarkdownReading v-if="row.description" class="bot-reminders-row-description" mode="disclosure" :source="row.description" label="提醒详情" />
-              <div class="bot-reminders-row-meta">
-                <span>{{ row.ownerName || row.botName }}</span><span v-if="row.projectName">{{ row.projectName }}</span>
-                <time v-if="row.updatedAt" :datetime="row.updatedAt">{{ dateLabel(row.updatedAt) }}</time>
-              </div>
-              <div class="bot-reminders-row-actions">
-                <Button :id="'bot-reminder-source-' + row.id" type="button" size="sm" variant="ghost"
-                  class="bot-reminders-source" :disabled="busy" @click="openSource(row)">
-                  {{ navigatingId === row.id ? '正在打开…' : sourceLabel(row) }}<ArrowUpRight :size="14" aria-hidden="true" />
-                </Button>
-                <Button v-if="watcherId(row) && !readOnly" type="button" size="sm" variant="ghost"
-                  :data-reminder-read="watcherId(row)" :disabled="busy" @click="markRead(watcherId(row))">
-                  {{ markingId === watcherId(row) ? '正在标记…' : '标记已阅' }}
-                </Button>
-              </div>
-            </li>
-          </TransitionGroup>
-        </section>
-      </div>
+        <div ref="list" class="bot-reminders-scroll" role="region" aria-label="当前提醒" :aria-busy="loading">
+          <LoadingSkeleton v-if="loading && total === null && !error" variant="text" :rows="3" label="正在读取系统提醒" />
+          <div v-if="error" class="bot-reminders-feedback" role="status">
+            <CircleAlert :size="15" aria-hidden="true" />
+            <p>{{ error }}</p>
+            <Button type="button" variant="outline" size="sm" :disabled="loading" @click="refresh()">
+              <RotateCcw aria-hidden="true" />重新读取
+            </Button>
+          </div>
+          <div v-if="actionError" class="bot-reminders-feedback text-destructive" role="alert">
+            <CircleAlert :size="15" aria-hidden="true" /><p>{{ actionError }}</p>
+          </div>
+          <div v-if="total === 0 || (filter !== 'all' && !visibleGroups.length)" class="bot-reminders-empty" role="status">
+            <span><BellOff :size="19" aria-hidden="true" /></span>
+            <p>{{ total === 0 ? '当前没有提醒' : '该分类暂无提醒' }}</p>
+          </div>
+
+          <section v-for="group in visibleGroups" :key="group.id" class="bot-reminders-section" :aria-label="group.title">
+            <h3>
+              <component :is="group.icon" :size="15" aria-hidden="true" />{{ group.title }}
+            </h3>
+            <TransitionGroup name="bot-reminder-row" tag="ul" class="bot-reminders-list" role="list">
+              <li v-for="row in group.rows" :key="rowKey(row)" class="bot-reminders-row">
+                <Checkbox v-if="selectable" class="bot-reminders-check" :aria-label="'选择提醒：' + row.title"
+                  :model-value="selected.has(rowKey(row))" :disabled="busy"
+                  @update:model-value="checked => checked ? selected.add(rowKey(row)) : selected.delete(rowKey(row))" />
+                <div class="bot-reminders-row-heading">
+                  <h4><MarkdownReading mode="summary" :source="row.title" /></h4>
+                  <span class="bot-overview-status" :data-tone="row.tone">{{ row.stateLabel }}</span>
+                </div>
+                <MarkdownReading v-if="row.description" class="bot-reminders-row-description" mode="disclosure" :source="row.description" label="提醒详情" />
+                <div class="bot-reminders-row-meta">
+                  <span>{{ row.ownerName || row.botName }}</span><span v-if="row.projectName">{{ row.projectName }}</span>
+                  <time v-if="row.updatedAt" :datetime="row.updatedAt">{{ dateLabel(row.updatedAt) }}</time>
+                </div>
+                <div class="bot-reminders-row-actions">
+                  <Button :id="'bot-reminder-source-' + row.id" type="button" size="sm" variant="ghost"
+                    class="bot-reminders-source" :disabled="busy" @click="openSource(row)">
+                    {{ navigatingId === row.id ? '正在打开…' : sourceLabel(row) }}<ArrowUpRight :size="14" aria-hidden="true" />
+                  </Button>
+                  <Button v-if="watcherId(row) && !readOnly" type="button" size="sm" variant="ghost"
+                    :data-reminder-read="watcherId(row)" :disabled="busy" @click="markRead(watcherId(row))">
+                    {{ markingId === watcherId(row) ? '正在标记…' : '标记已阅' }}
+                  </Button>
+                </div>
+              </li>
+            </TransitionGroup>
+          </section>
+        </div>
+      </template>
     </SheetContent>
   </Sheet>
 </template>

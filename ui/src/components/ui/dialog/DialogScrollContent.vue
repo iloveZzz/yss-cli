@@ -11,6 +11,7 @@ import {
   useForwardPropsEmits,
 } from "reka-ui"
 import { cn } from "@/lib/utils"
+import { layerFocus } from "../layerFocus"
 
 defineOptions({
   inheritAttrs: false,
@@ -32,6 +33,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
     >
       <DialogContent
         data-slot="dialog-scroll-content"
+        v-on="layerFocus"
         :class="
           cn(
             'relative z-50 grid w-full max-w-lg my-8 gap-4 border border-border bg-background p-6 shadow-lg sm:rounded-lg md:w-full',
@@ -50,10 +52,11 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
         <slot />
 
         <DialogClose
-          class="absolute top-4 right-4 p-0.5 transition-colors rounded-md hover:bg-secondary"
+          data-slot="dialog-close"
+          class="workbench-layer-close absolute rounded-md hover:bg-secondary"
         >
           <X class="w-4 h-4" />
-          <span class="sr-only">Close</span>
+          <span class="sr-only">关闭对话框</span>
         </DialogClose>
       </DialogContent>
     </DialogOverlay>

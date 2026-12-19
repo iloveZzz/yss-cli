@@ -7,6 +7,7 @@ import {
   type ShallowRef,
 } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
+import { followStep } from './follow-step'
 
 export interface UseSmoothAutoScrollOptions {
   /** Distance (px) from bottom within which scrolling re-arms bottom follow (default 8). */
@@ -178,7 +179,7 @@ export function useSmoothAutoScroll(
   useEventListener(viewport, 'focusin', pinInteraction)
   useEventListener(viewport, 'pointerdown', pinInteraction)
 
-  const stepFollow = () => {
+  const stepFollow = (now: number, previous?: number) => {
     rafId = undefined
     const el = getViewport()
     if (!el || !following.value) {
@@ -193,9 +194,9 @@ export function useSmoothAutoScroll(
       return
     }
 
-    const step = Math.max(1.2, remaining * DAMPING_FACTOR)
+    const step = followStep(remaining, DAMPING_FACTOR, now, previous)
     writeProgrammaticScrollTop(el, el.scrollTop + step)
-    rafId = requestAnimationFrame(stepFollow)
+    rafId = requestAnimationFrame(next => stepFollow(next, now))
   }
 
   const requestSmoothFollow = (instant = false) => {
@@ -249,15 +250,20 @@ export function useSmoothAutoScroll(
     }
   }
 
+  // A contained reasoning panel consumes gestures even at its edges. A regular
+  // inner scroller passes them up only when it runs out of space.
+  function scrollsInside(target: EventTarget | null, up: boolean) {
+    if (!(target instanceof Element)) return false
+    if (target.closest('.reasoning-viewport')) return true
+    const inner = target.closest<HTMLElement>('.process-group-timeline, textarea')
+    return inner && inner.scrollHeight > inner.clientHeight && (up ? inner.scrollTop > 0 : distanceFromBottom(inner) > 1)
+  }
+
   // Gesture listeners: detach immediately on explicit upward reader intent.
   useEventListener(viewport, 'wheel', (event: WheelEvent) => {
     const el = getViewport()
     if (!el || event.ctrlKey || event.deltaY === 0) return
-    if (event.target instanceof Element) {
-      const inner = event.target.closest<HTMLElement>('.reasoning-viewport, .process-group-timeline, textarea')
-      if (inner && inner.scrollHeight > inner.clientHeight &&
-        (event.deltaY < 0 ? inner.scrollTop > 0 : distanceFromBottom(inner) > 1)) return
-    }
+    if (scrollsInside(event.target, event.deltaY < 0)) return
     releaseAnchor()
     if (event.deltaY < 0 && el.scrollTop > 0) {
       detach(el)
@@ -271,7 +277,8 @@ export function useSmoothAutoScroll(
   useEventListener(viewport, 'touchmove', (event: TouchEvent) => {
     const el = getViewport()
     const currentY = event.touches[0]?.clientY
-    if (!el || touchStartY === null || currentY === undefined) return
+    if (!el || touchStartY === null || currentY === undefined || event.touches.length !== 1) return
+    if (scrollsInside(event.target, currentY > touchStartY)) return
     if (Math.abs(currentY - touchStartY) > 4) releaseAnchor()
     // Finger moving downward scrolls content upward away from the tail.
     if (currentY - touchStartY > 4 && el.scrollTop > 0) {
@@ -292,11 +299,12 @@ export function useSmoothAutoScroll(
 
   useEventListener(viewport, 'keydown', (event: KeyboardEvent) => {
     const el = getViewport()
-    if (!el || event.altKey || event.ctrlKey || event.metaKey) return
+    if (!el || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
     if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], [role="combobox"]')) return
     if (event.key === ' ' && event.target instanceof Element && event.target.closest('button, summary')) return
-    if (AWAY_KEYS.has(event.key) || ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key)) releaseAnchor()
     const isAwayKey = AWAY_KEYS.has(event.key) || (event.key === ' ' && event.shiftKey)
+    if (scrollsInside(event.target, isAwayKey)) return
+    if (isAwayKey || ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key)) releaseAnchor()
     if (isAwayKey && el.scrollTop > 0) {
       detach(el)
     }

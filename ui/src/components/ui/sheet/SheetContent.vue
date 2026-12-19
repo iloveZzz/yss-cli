@@ -4,6 +4,7 @@ import type { HTMLAttributes } from "vue"
 import { X } from "@lucide/vue"
 import { reactiveOmit } from "@vueuse/core"
 import { cn } from "@/lib/utils"
+import { layerFocus } from "../layerFocus"
 import {
   DialogClose,
   DialogContent,
@@ -38,9 +39,10 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
     <SheetOverlay />
     <DialogContent
       data-slot="sheet-content"
+      v-on="layerFocus"
       :data-side="side"
       :class="cn(
-        'bg-background fixed z-50 flex flex-col gap-4 shadow-lg',
+        'bg-background fixed z-50 flex max-h-dvh flex-col gap-4 overflow-y-auto overscroll-contain shadow-lg',
         side === 'right' && 'inset-y-0 right-0 h-full w-3/4 border-l sm:max-w-sm',
         side === 'left' && 'inset-y-0 left-0 h-full w-3/4 border-r sm:max-w-sm',
         side === 'top' && 'inset-x-0 top-0 h-auto border-b',
@@ -53,7 +55,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
       <DialogClose
         v-if="showCloseButton"
         data-slot="sheet-close"
-        class="ring-offset-background focus:ring-ring data-[state=open]:bg-secondary absolute top-4 right-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none"
+        class="workbench-layer-close ring-offset-background focus:ring-ring data-[state=open]:bg-secondary absolute rounded-md opacity-90 hover:opacity-100 focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none"
       >
         <X class="size-4" />
         <span class="sr-only">关闭</span>

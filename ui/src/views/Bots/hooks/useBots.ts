@@ -427,6 +427,29 @@ export function useBots() {
     } satisfies CachedDraft)
   }
 
+  // Both channel input modes use the original draft transport. Keep the other
+  // mode parked locally, including its recipient and references, until restored.
+  function switchChannelDraft(fresh: boolean) {
+    const draft = editor.value
+    if (!draft || !channelOwner.value || matters.currentId || draft.reviewDraft || fresh === !!draft.newMatter) return
+    const key = selected.value
+    const slot = (isNew: boolean) => localDraftKey(key + (isNew ? ':new' : ':channel'))
+    cacheDraft(key + (fresh ? ':channel' : ':new'), draft)
+    const previous = readLocal<CachedDraft>(slot(fresh))
+    Object.assign(draft, {
+      recipientIds: previous?.recipientIds ?? [], replyMatterId: previous?.replyMatterId,
+      newMatter: fresh || undefined, reference: previous?.reference ?? null,
+      expectedDelivery: previous?.expectedDelivery ?? [], images: previous?.images ?? [],
+      composerReferences: previous?.composerReferences ?? [], reviewedRoute: undefined,
+      confirmedTarget: undefined, intakeId: undefined, continuation: undefined,
+      selectRecipient: !!previous?.selectRecipient, resolved: false, needsRecipient: false,
+    })
+    selectionRequired.value = undefined
+    changeDraft(previous?.text ?? '', previous?.assistantId ?? null)
+    reviewRoute()
+    writeLocal(slot(fresh), undefined)
+  }
+
   function choose(id: string) {
     if (selected.value === id) return
     if (selected.value) void saveDraft(selected.value)
@@ -871,6 +894,7 @@ export function useBots() {
     delete optimisticRounds[id]
     const sourceKey = editorKey(id, job.bot.draftMatterId)
     const record = editors[sourceKey]
+    const restoreChannel = record?.newMatter && !job.bot.draftMatterId && record.version === job.bot.draftVersion && record.changes === record.saved
     if (record && record.version === job.bot.draftVersion && record.changes === record.saved) {
       record.text = ''
       record.intakeId = undefined
@@ -895,6 +919,11 @@ export function useBots() {
     forgetReceipt(id, job.requestId)
     const data = await getBotConversation(id).catch(() => undefined)
     if (data) applyView(id, data)
+    if (restoreChannel && data && selected.value === id && sourceKey === draftKey.value && editor.value &&
+        !editor.value.text && readLocal(localDraftKey(id + ':channel'))) {
+      editor.value.newMatter = true
+      switchChannelDraft(false)
+    }
     errors[id] = ''
     if (selected.value === id && job.bot.matterId) {
       await matters.refresh()
@@ -1527,7 +1556,7 @@ export function useBots() {
   void refreshCatalog()
   return { infoQuery, moveIntake, receiving, channelRoles, memberName, previewRoute, routeQueue, opinionSource, sharedAnswers, toggleOpinion, previewCleanup, executeCleanup, seenReplies, audiencePrompt, matters, intent, channelProject, effectiveChannelProject, recipientUnassigned, chooseMatter, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, targetMatter, hostId,
     routeChanged, routeReview, dispatchRoute, reviewRoute, retryKey, chooseRetryModel, multipleWhileTaken, canSelect, selecting, selector, cancelDecision, decision, conversationReadError,
-    resolveMatter, selectionRequired, conflictingMatter, inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
+    resolveMatter, switchChannelDraft, selectionRequired, conflictingMatter, inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
     optimisticRounds, profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,
     send, stop, verifyStop, stopRequests, verifyReceipt, withdrawableRequest, updateRound, pendingReceipts, pendingRequestId, reconcileOverviewReceipts,
     rememberReceipt, changeTaskDetails, appendDraftImage, sessionBlocked, saveConversation, branchConversation, saveAssistantAvatar, avatarError }

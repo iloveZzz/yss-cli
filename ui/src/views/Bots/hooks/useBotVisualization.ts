@@ -32,6 +32,7 @@ export interface UseBotVisualizationOptions {
   canWriteSession: ComputedRef<boolean>
   settingsHasUnsavedChanges: ComputedRef<boolean>
   hasSettingsOwner: ComputedRef<boolean>
+  channelSettingsVisible: () => boolean
   getLayoutSettingsCollapsed: () => boolean
   setLayoutSettingsCollapsed: (collapsed: boolean) => void
   getCanvasPane: () => CanvasPaneHandle | null
@@ -348,8 +349,9 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
   watch(options.wideSettings, (wide) => {
     visualFullscreen.value = false
     if (!wide) {
-      // Never leave desktop settings/canvas/browser auto-expanded when dropping below 1280px.
-      if (rightPaneMode.value === 'settings' || rightPaneMode.value === 'canvas' || rightPaneMode.value === 'browser') {
+      // Transfer an open channel editor into the drawer, including its keyboard focus.
+      if ((rightPaneMode.value === 'settings' && !options.channelSettingsVisible()) ||
+          rightPaneMode.value === 'canvas' || rightPaneMode.value === 'browser') {
         rightPaneMode.value = 'closed'
       }
     } else if (rightPaneMode.value === 'closed') {

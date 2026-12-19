@@ -24,6 +24,7 @@ import { BOT_HOME_SELECTION_KIND } from '../../infrastructure/home-workspace-rep
 import { computeBotFolderScope, parseBotAssistantOptions, type BotFolderScope, type LocalBotsAdmin } from '../admin/local-bots-admin.js'
 import { asArray, asObject, type FileDiffRecord } from '../local-bot-prompt.js'
 import { assertMatterRole, planMatter } from '../matters/matter-routing.js'
+import { isSystemDispatch } from '../matters/matter-activity.js'
 import { getFirstRunShapingState } from './round-job-coordinator.js'
 import { fitTurn } from './context-budget.js'
 import { prepareReferences } from './turn-references.js'
@@ -51,20 +52,19 @@ export async function startRound(
   const existing = ctx.store.jobByRequest(parsed.requestId)
   if (existing) return replay(existing)
   const pendingConversation = ctx.pendingAccepts.get(parsed.requestId)
-  if (pendingConversation === convId) {
+  if (pendingConversation === convId)
     throw new WorkbenchError('CONFLICT', '原请求仍在核对受理结果。', 409, { botRequestPending: 'true' })
-  }
   if (pendingConversation) throw new WorkbenchError('CONFLICT', '请求标识已用于其他 Bot 会话。', 409)
   const unbound: string[] = []
   ctx.pendingAccepts.set(parsed.requestId, convId)
   try {
     return await ctx.admin.runWithConversationLock(convId, parsed.assistantId, async () => {
       const raced = ctx.store.jobByRequest(parsed.requestId)
-      if (raced) {
-        return replay(raced)
-      }
+      if (raced) return replay(raced)
       const draft = prepareRoundDraft(ctx, convId, request, internal)
       const { conv, convVersion, channel, inheritance, rounds, jobId, rawDraft, pickedReferences, pickedImages, sharedImages } = draft
+      if (internal?.directRetryOf && (channel || rounds.at(-1)?.id !== internal.directRetryOf))
+        throw new WorkbenchError('CONCURRENT_CHANGE', '原话题已有新答复，请先核对。', 409)
       const continuation = asObject(rawDraft.continuation)
       const previous = continuation.sourceRoundId && rounds.find(r => r.id === continuation.sourceRoundId)
       const continuedBot = asObject(asObject(previous).bot)
@@ -223,6 +223,7 @@ export async function startRound(
       if (target !== main && !materialOnly && (folderScope?.reason || folderScope?.mode === 'blocked')) {
         throw new WorkbenchError('FORBIDDEN', '成员对本次所选工程没有可用范围，请重新核对。', 403)
       }
+      if (internal?.directRetryOf) accessMode = 'readOnly'
       if (continuedBot.accessMode === 'readOnly' || dedicated || channelSettings.channelReadOnly || channelMaterials || group || professional?.readOnly ||
           (target !== main || channel && usesDesktopDraft && !matter?.id) && !directAccess) accessMode = 'readOnly'
       if (!internal?.delegation && !internal?.matterContinuation && !internal?.delegationWakeup && (channelStatusQuestion(trimmedPrompt) || playbookQuery(trimmedPrompt))) accessMode = 'readOnly'
@@ -448,15 +449,14 @@ export async function startRound(
         ...(turnContext.memberDuty ? { memberDuty: turnContext.memberDuty } : {}),
       }
 
+      const systemDispatch = matter?.locationDispatch || isSystemDispatch(matter?.intent, matter?.automation)
       const recordedPrompt = internal?.delegationWakeup?.transfer ? '已授权转交本批回执。' : trimmedPrompt
       const jobRecord: ModelRow = {
-        id: jobId,
-        kind: 'botRound',
-        title: `Bot · ${assistantName}`,
+        id: jobId, kind: 'botRound',
+        title: systemDispatch ? '工作台 · 系统派发' : `Bot · ${assistantName}`,
         status: 'running',
         roots: checkoutSnapshot && folderScope?.mode !== 'blocked' ? [String(checkoutRoot)] : [],
-        createdAt: now,
-        updatedAt: now,
+        createdAt: now, updatedAt: now,
         requestId: parsed.requestId,
         agentHost: host,
         projectId: checkoutSnapshot?.projectId ?? null,
@@ -468,9 +468,11 @@ export async function startRound(
           assistantProfile: turnContext.profile,
           prompt: recordedPrompt,
           ...matter?.fields,
+          ...(systemDispatch ? { systemDispatch: true, assistantName: '工作台 · 系统派发' } : {}),
           ...(group ? { consultation: group } : {}),
           ...(share ? { approvedOpinions: share } : {}),
           ...(retryOf ? { retryOf } : {}),
+          ...(internal?.directRetryOf ? { directRetryOf: internal.directRetryOf } : {}),
           ...(previous ? { continuation } : {}),
           // A one-off model choice must not make its reply available to the default model.
           ...(deliveryScope ? { routingScope: switchModel ? sha256(JSON.stringify([deliveryScope, actualModel])) : deliveryScope,
@@ -601,14 +603,14 @@ export async function startRound(
         const recordsToSave: Array<{ kind: string, id: string, payload: ModelRow }> = [
           { kind: 'job', id: jobId, payload: encodeDshRecord('job', jobRecord) },
         ]
-        if (assembled.shapingState) recordsToSave.push({
+        if (!systemDispatch && assembled.shapingState) recordsToSave.push({
           kind: BOT_FIRST_RUN_SHAPING_KIND, id: parsed.assistantId, payload: assembled.shapingState,
         })
         if (homeMaps.length === 1 && !workspace?.maps[0]?.localOnly && !ctx.directoryRepo.has(BOT_HOME_SELECTION_KIND, convId)) {
           const map = homeMaps[0]!
           recordsToSave.push({ kind: BOT_HOME_SELECTION_KIND, id: convId, payload: { homeId: map.id, root: map.root } })
         }
-        const clearGrant = !internal?.consultation && latestConv.grant && !matter?.automation && !externalRequest && !internal?.delegationWakeup?.transfer
+        const clearGrant = !systemDispatch && !internal?.directRetryOf && !internal?.consultation && latestConv.grant && !matter?.automation && !externalRequest && !internal?.delegationWakeup?.transfer
         if (clearGrant || (refresh && storedCheckout.identity !== checkoutSnapshot?.identity)) {
           recordsToSave.push({
             kind: BOT_CONVERSATION_KIND,
@@ -646,28 +648,23 @@ export async function startRound(
         info?.verify?.()
         ctx.store.commitEffects({
           guards: receipt ? [...(guards ?? []), receipt.guard] : guards, records: recordsToSave,
-          events: [
+          events: systemDispatch ? [{
+            jobId, kind: 'matterDispatchStarted', createdAt: now,
+            payload: { matterId: matter!.id, grantId: matter!.automation?.grantId, requestId: parsed.requestId },
+          }] : [
             { jobId, kind: 'run', payload: { prompt: promptReadableSummary }, createdAt: now },
-            ...(internal?.consultation ? [] : [{
-              jobId,
-              kind: 'userMessage',
-              payload: {
-                text: recordedPrompt,
-                ...(boundImages.length > 0 ? { images: boundImages } : {}),
-              },
-              createdAt: now,
+            ...(internal?.consultation || internal?.directRetryOf ? [] : [{
+              jobId, kind: 'userMessage', createdAt: now,
+              payload: { text: recordedPrompt, ...(boundImages.length > 0 ? { images: boundImages } : {}) },
             }]),
             { jobId, kind: 'botContextInjection', payload: { ...assembled.trace, ...plan }, createdAt: now },
             { jobId, kind: 'agentDispatching', payload: { host }, createdAt: now },
           ],
         })
         ctx.onChanged?.()
-        if (!fromQueuedNote && !isDelegationRun && !isDelegationWakeup && !internal?.matterContinuation) {
+        if (!internal?.directRetryOf && !fromQueuedNote && !isDelegationRun && !isDelegationWakeup && !internal?.matterContinuation) {
           ctx.autoTitle.schedule({
-            conversationId: convId,
-            host,
-            model: actualModel,
-            prompt: promptReadableSummary,
+            conversationId: convId, host, model: actualModel, prompt: promptReadableSummary,
             selectedSkillNames: turnContext.selectedSkills.map(skill => skill.name),
             isChannel: Boolean(channel),
           })
@@ -678,9 +675,10 @@ export async function startRound(
         const waiters = new Map<string, RoundWaiter>()
         const nextRoundCount = rounds.length + 1
         const runPromise = executeRound(ctx, {
+          systemDispatch,
           historyScope: topicHistory ? deliveryScope : undefined, separateAnswer: !!group, professional: !!professional || !!group, verifyChannelDelivery: verify,
           imageSourceJob: sharedImages ? internal?.consultation?.root : undefined,
-          verifySubagentRecipient: !group && !fromQueuedNote && !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
+          verifySubagentRecipient: !internal?.directRetryOf && !group && !fromQueuedNote && !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
             !internal?.restrictMatters && !dedicated && !matter?.automation && !matter?.expert && !channelMaterials &&
             !isDelegationWakeup && !matter?.manualSummary && hasValidCheckout ? checkRecipient : undefined,
           allowDesktopMemory: !group && !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
@@ -698,7 +696,7 @@ export async function startRound(
           channelMaterials,
           channelTarget: isDirect && main && !materialOnly ? { main, explicit: parsed.channelProject, assigned: !!directAccess } : undefined,
           isChannel: Boolean(channel),
-          isFirstRunShaping: assembled.isFirstRunShaping,
+          isFirstRunShaping: !systemDispatch && assembled.isFirstRunShaping,
           ...(ordinary ? { operations: intent, projectAccess: interactive || undefined } : { projectAccess: isDirect ? internal?.workspaceAccess : undefined }),
           rawPrompt: trimmedPrompt,
           nativeResumed: assembled.sessionResumed,

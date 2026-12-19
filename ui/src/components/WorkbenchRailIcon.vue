@@ -45,4 +45,10 @@ defineProps<{ name: keyof typeof symbols }>()
   stroke-width: var(--rail-stroke, 1.6px);
 }
 .size-rail-symbol :deep(*) { vector-effect: non-scaling-stroke; }
+@media (prefers-reduced-motion: no-preference) {
+  .size-rail-symbol {
+    transition: inline-size var(--workbench-motion-switch) ease-out,
+      block-size var(--workbench-motion-switch) ease-out;
+  }
+}
 </style>

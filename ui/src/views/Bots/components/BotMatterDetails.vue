@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { decidedCheck } from '@yss/protocol/contracts/bot-matter.js'
 import { Boxes, CheckCircle2, Circle, CircleAlert, Clock3, ListChecks, Shield, Square, UserPlus, Users } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { deliveryStatusLabel } from '@/features/bot-delivery'
@@ -82,7 +83,7 @@ const projects = computed(() => [...new Set([props.item.projectId,
         <CheckCircle2 v-if="checkLabel(item, check) === '已通过'" class="mt-1 size-3.5 shrink-0 text-emerald-700" />
         <Circle v-else-if="check.status === 'pending'" class="mt-1 size-3.5 shrink-0 text-muted-foreground" />
         <CircleAlert v-else class="mt-1 size-3.5 shrink-0 text-amber-700" />
-        <span>{{ check.expected }}
+        <span>{{ decidedCheck(item, check) }}
           <small class="block text-muted-foreground">{{ checkLabel(item, check) }}<template v-if="check.evidenceId"> · {{ formatVersions(item.evidence.find(entry => entry.id === check.evidenceId)?.versions ?? {}, project) }}</template></small>
           <small v-if="check.requiredSources" class="block text-muted-foreground">需要 · {{ check.requiredSources.names.map(project).join(' × ') }}</small>
           <small v-if="check.needsSources" class="block text-amber-800">助手尚未核实本项涉及的工程</small>
@@ -92,7 +93,8 @@ const projects = computed(() => [...new Set([props.item.projectId,
       <div class="flex flex-wrap gap-1">
         <template v-if="editable">
           <Button v-if="!item.deliveries.length && !item.deliveryAmbiguous && !item.sourceChange && item.checks.some(c => c.requiredSources)" type="button" variant="link" @click="emit('action','proposeSource')">提出来源迁移</Button>
-          <Button type="button" variant="link" @click="emit('action','checks')">补充条件</Button>
+          <span v-if="item.specSource" class="text-muted-foreground">验收条件跟随确认版，变更请先更新规格。</span>
+          <Button v-else type="button" variant="link" @click="emit('action','checks')">补充条件</Button>
           <Button v-if="item.status !== 'signoff' && item.checks.some(row => row.evidenceId)" type="button" variant="link" @click="emit('action','return')">退回复验</Button>
         </template>
       </div>

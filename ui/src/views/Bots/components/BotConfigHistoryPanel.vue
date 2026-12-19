@@ -58,6 +58,8 @@ async function load() {
     const res = await listBotConfigHistory(props.targetKind, props.targetId)
     snapshots.value = res.items
   } catch (err) {
+    snapshots.value = []
+    expandedId.value = null
     error.value = errorMessage(err)
   } finally {
     loading.value = false
@@ -173,8 +175,9 @@ async function confirmRollback() {
       </div>
       <Button type="button" size="sm" variant="ghost" :disabled="loading || busy" @click="load">刷新</Button>
     </div>
-    <p class="text-muted-foreground">
-      每次非纯头像配置修改前自动留存快照；纯更换头像不入历史，回滚时绝不覆盖当前独立头像，并立即作废待发送编辑授权。
+    <p v-if="readOnly" class="text-muted-foreground">配置变更前自动留存。仅更换头像时不记录。</p>
+    <p v-else class="text-muted-foreground">
+      配置变更前自动留存。仅更换头像时不记录。恢复配置会保留当前头像，并作废待发送的编辑授权。
     </p>
 
     <p v-if="error" role="alert" class="text-destructive">{{ error }}</p>

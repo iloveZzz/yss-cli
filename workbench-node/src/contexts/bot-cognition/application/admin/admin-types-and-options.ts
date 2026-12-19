@@ -84,6 +84,7 @@ export interface LocalBotsAdminDelegationGuard {
   hasBlockingForAssistant(assistantId: string): boolean
   hasBlockingForConversation(conversationId: string): boolean
   hasOpenMatters?(conversationId: string): boolean
+  hasProjectHistory?(conversationId: string): boolean
   pendingHomeTransfer?(sourceId: string, targetId?: string, targetProjectId?: string): {
     digest: string, records: Array<{ kind: string, id: string, payload: ModelRow | null }>
   } | null
@@ -154,6 +155,8 @@ const routeExamples = z.object({
   exclude: z.array(z.string().trim().min(1).max(120)).max(24),
 }).strict()
 export const channelSettingsSchema = z.object({
+  notificationMode: z.enum(['normal', 'quiet']).optional(),
+  mainProjectId: identifier.nullable().optional(),
   routing: z.object({
     enabled: z.boolean(),
     preferred: z.record(identifier, identifier).optional(),

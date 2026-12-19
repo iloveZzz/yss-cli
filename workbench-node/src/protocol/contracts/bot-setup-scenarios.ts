@@ -420,7 +420,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     recommendedSkills: [],
     defaultPermission: 'readOnly',
     promptTemplate:
-      '帮我搭建一个「研发协作」频道并归入同名文件夹。默认新建独立的 Spec、前端、后端和测试助手，明确指定时才复用，默认答复为 Spec，另配专职只读频道协调员。',
+      '帮我搭建一个「研发协作」频道并归入同名文件夹。优先复用符合职责的 Spec、前端、后端和测试助手，由合格的 Spec 助手兼任协调。缺人时先说明缺口并核对候选，不自动增配专职。',
     members: [
       { scenarioId: coordinatorScenarioId, duty: coordinationDuty },
       { scenarioId: 'spec-analyst', duty: '梳理需求、业务规则与验收条款，澄清未决项并协调交接' },

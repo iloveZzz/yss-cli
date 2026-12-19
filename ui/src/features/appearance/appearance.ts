@@ -53,6 +53,7 @@ export const transientZoom = shallowRef<number>()
 export const scale = computed(() => transientZoom.value ?? saved.value?.zoom ?? 100)
 const viewport = useWindowSize()
 export const layoutWidth = computed(() => (viewport.width.value * 100) / scale.value)
+export const shortViewport = computed(() => (viewport.height.value * 100) / scale.value < 385)
 export const pref = computed(() => saved.value?.shared ?? defaultAppearance)
 export const readOnly = computed(() => expired.value || dshReadOnlyView.value || !!saved.value?.readOnly)
 export const locked = computed(
@@ -106,7 +107,7 @@ function applyAppearance() {
   }
   for (const [key, value] of Object.entries(values)) root.style.setProperty('--ap-' + key, value)
   const width = window.innerWidth / factor
-  root.toggleAttribute('data-ap-short', window.innerHeight / factor < 385)
+  root.toggleAttribute('data-ap-short', shortViewport.value)
   root.toggleAttribute('data-ap-tiny', width < 420)
   root.toggleAttribute('data-ap-narrow', width < 720)
   root.toggleAttribute('data-ap-zoom', factor !== 1)

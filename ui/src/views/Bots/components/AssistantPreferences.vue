@@ -228,7 +228,7 @@ async function toggleLockMemory(row: BotMemory) {
 }
 async function handleClearSuppressions() {
   if (await save({ action: 'clearMemorySuppressions' })) {
-    memoryContinuationHint.value = '已清除 30 天退场/拒绝抑重记录，后续 /learn 可重新提取相关候选。'
+    memoryContinuationHint.value = '已允许重新推荐最近 30 天移除和拒绝的记忆。'
   }
 }
 async function archiveMemoryItem(row: BotMemory) {
@@ -245,7 +245,7 @@ async function restoreMemoryItem(row: BotMemory) {
 }
 async function handleUndoMemory() {
   if (await save({ action: 'undoMemory' })) {
-    memoryContinuationHint.value = '已执行 LIFO 回滚（若常驻超预算已自动降为按专题召回）。建议新建单聊使原生续接会话干净生效。'
+    memoryContinuationHint.value = '已撤销最近一次修改。超出容量的记忆改为按专题使用，新建单聊即可生效。'
   }
 }
 async function savePermission() {
@@ -314,18 +314,23 @@ function cancelFolders() {
             <Checkbox :id="uid + '-recent-work'" :model-value="data.options.recentWorkEnabled !== false" :disabled="busy || loading"
               @update:model-value="save({ action: 'recentWorkEnabled', enabled: $event === true })" />
             <Clock4 :size="14" class="shrink-0 text-[#3e6ae1]" aria-hidden="true" />
-            <Label :for="uid + '-recent-work'" class="cursor-pointer font-medium">新会话首轮注入 48 小时近况工作简报</Label>
+            <Label :for="uid + '-recent-work'" class="cursor-pointer font-medium">新会话使用最近 48 小时的工作简报</Label>
           </div>
         </div>
 
-        <div
-          class="bot-ui-surface p-3.5 space-y-2.5"
-          :data-tone="memoryBudget.exceeded ? 'danger' : memoryBudget.warning ? 'warn' : 'brand'"
-          data-glass-surface
-          aria-label="个人记忆常驻预算"
-        >
+        <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <Button type="button" variant="outline" size="sm" :disabled="!!draft.memory || busy || loading" @click="editMemory()">
+            <Plus :size="13" aria-hidden="true" />
+            <span>新增记忆</span>
+          </Button>
+          <Button v-if="activeMemoryCount" type="button" variant="outline" size="sm" :disabled="!!draft.memory || busy || loading" @click="batchSaved = !batchSaved">
+            {{ batchSaved ? '退出批量管理' : '批量管理' }}
+          </Button>
+        </div>
+        <details class="bot-ui-surface space-y-2 p-3 text-xs" :open="memoryBudget.exceeded || memoryBudget.warning">
+          <summary class="cursor-pointer font-medium">记忆管理 · 已用 {{ activeMemoryCount }}/{{ maxMemoryEntries }} 条</summary>
           <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <strong class="font-semibold text-foreground">常驻注入预算</strong>
+            <strong class="font-semibold text-foreground">常驻记忆用量</strong>
             <span class="bot-ui-pill" :data-tone="memoryBudget.exceeded ? 'danger' : memoryBudget.warning ? 'warn' : 'neutral'">
               活跃 {{ activeMemoryCount }}/{{ maxMemoryEntries }} 条 ·
               {{ memoryBudget.residentLines }}/{{ memoryBudget.maxLines }} 行 ·
@@ -343,16 +348,9 @@ function cancelFolders() {
             常驻体积已超限，请核对适用范围，归档旧条目或改为按专题召回。
           </p>
           <p v-else-if="memoryBudget.warning" class="text-xs text-amber-800" role="status">
-            已达 80% 温和预警线，建议运行按需「记忆体检」或将低频条目降为按专题召回。
+            用量已达 80%，可通过记忆体检整理低频条目。
           </p>
-          <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <Button type="button" variant="outline" size="sm" :disabled="!!draft.memory || busy || loading" @click="editMemory()">
-              <Plus :size="13" aria-hidden="true" />
-              <span>新增记忆</span>
-            </Button>
-            <Button v-if="activeMemoryCount" type="button" variant="outline" size="sm" :disabled="!!draft.memory || busy || loading" @click="batchSaved = !batchSaved">
-              {{ batchSaved ? '退出批量管理' : '批量管理已保存记忆' }}
-            </Button>
+          <div class="flex flex-wrap items-center gap-1.5">
             <Button
               type="button"
               variant="outline"
@@ -361,7 +359,7 @@ function cancelFolders() {
               @click="handleUndoMemory"
             >
               <RotateCcw :size="12" aria-hidden="true" />
-              <span>LIFO 回滚（Undo）</span>
+              <span>撤销最近一次修改</span>
             </Button>
             <Button
               v-if="memoryJournal.length"
@@ -371,7 +369,7 @@ function cancelFolders() {
               @click="showMemoryJournal = !showMemoryJournal"
             >
               <History :size="12" aria-hidden="true" />
-              <span>{{ showMemoryJournal ? '收起流水' : `流水 (${memoryJournal.length})` }}</span>
+              <span>{{ showMemoryJournal ? '收起变更记录' : `变更记录 (${memoryJournal.length})` }}</span>
             </Button>
             <Button
               v-if="suppressionCount > 0"
@@ -381,7 +379,7 @@ function cancelFolders() {
               :disabled="busy || loading"
               @click="handleClearSuppressions"
             >
-              清除抑重 ({{ suppressionCount }})
+              允许重新推荐 ({{ suppressionCount }})
             </Button>
           </div>
           <BotMemoryTidyDrawer
@@ -390,22 +388,21 @@ function cancelFolders() {
             :warning="memoryBudget.warning || memoryBudget.exceeded"
             @applied="msg => { memoryContinuationHint = msg; reload++; emit('changed') }"
           />
-        </div>
+          <Transition name="bot-panel-reveal">
+            <div v-if="showMemoryJournal && memoryJournal.length" class="bot-ui-surface p-3 space-y-1.5 text-xs">
+              <strong class="font-semibold">变更记录（最近 {{ Math.min(memoryJournal.length, 10) }} 条）</strong>
+              <ul class="space-y-1">
+                <li v-for="entry in memoryJournal.slice(0, 10)" :key="entry.id" class="flex items-center justify-between gap-2 text-muted-foreground">
+                  <span class="truncate">rev {{ entry.revision }} · {{ entry.summary }}</span>
+                  <time class="shrink-0 tabular-nums">{{ new Date(entry.createdAt).toLocaleString('zh-CN') }}</time>
+                </li>
+              </ul>
+            </div>
+          </Transition>
+        </details>
 
         <Transition name="bot-panel-reveal">
           <p v-if="memoryContinuationHint" role="status" class="bot-notice">{{ memoryContinuationHint }}</p>
-        </Transition>
-
-        <Transition name="bot-panel-reveal">
-          <div v-if="showMemoryJournal && memoryJournal.length" class="bot-ui-surface p-3 space-y-1.5 text-xs">
-            <strong class="font-semibold">不可变变更流水（最近 {{ Math.min(memoryJournal.length, 10) }} 条）</strong>
-            <ul class="space-y-1">
-              <li v-for="entry in memoryJournal.slice(0, 10)" :key="entry.id" class="flex items-center justify-between gap-2 text-muted-foreground">
-                <span class="truncate">rev {{ entry.revision }} · {{ entry.summary }}</span>
-                <time class="shrink-0 tabular-nums">{{ new Date(entry.createdAt).toLocaleString('zh-CN') }}</time>
-              </li>
-            </ul>
-          </div>
         </Transition>
 
         <div class="flex flex-wrap items-center gap-2">

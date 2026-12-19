@@ -148,7 +148,7 @@ export class BotWatcherService {
     return this.allWatchers().filter(w => {
       if (w.accessHidden) return false
       if (filter?.delegatedBy && w.kind === 'conversation_heartbeat') return false
-      if (filter?.allowedProjectIds && w.projectId && !filter.allowedProjectIds.has(w.projectId)) return false
+      if (filter?.allowedProjectIds && (!w.projectId || !filter.allowedProjectIds.has(w.projectId))) return false
       if (filter?.projectId && w.projectId !== filter.projectId) return false
       if (filter?.conversationId && w.conversationId !== filter.conversationId) return false
       if (!filter?.includeTerminal && (w.status === 'expired' || w.status === 'closed')) return false

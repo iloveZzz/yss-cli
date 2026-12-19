@@ -14,8 +14,9 @@ import { layoutZoom } from '@/lib/layout-geometry'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { computed, reactive, shallowRef, watch, nextTick, useId, useTemplateRef } from 'vue'
-import { ChevronDown, ChevronUp } from '@lucide/vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import DisclosurePanel from '@/components/DisclosurePanel.vue'
+import QueryCollapseToggle from '@/components/QueryCollapseToggle.vue'
 import { Button } from '@/components/ui/button'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import { Card } from '@/components/ui/card'
@@ -93,6 +94,7 @@ const display = computed(() => {
 })
 const restorePosition = shallowRef(true)
 const queryCollapsed = shallowRef(false)
+const filterToggle = useTemplateRef<InstanceType<typeof QueryCollapseToggle>>('filter-toggle')
 const activeFilterCount = computed(() => {
   const q = filters.value
   return (q.q ? 1 : 0) +
@@ -207,6 +209,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
     { id: 'associate-spec', label: '关联更多 Spec', run: () => router.push('/projects') }
   ]
 })
+function clearFromResults() {
+  clear()
+  filterToggle.value?.focus()
+}
 function all() {
   update({ activity: 'all' })
 }
@@ -241,6 +247,7 @@ function all() {
   <GlobalClausesView
     v-if="specsViewMode === 'clauses'"
     ref="global-clauses-view"
+    class="spec-clauses"
     :projects="projects"
     :specs="catalog?.specs ?? []"
     :home-project-ids="scopedHome ? homeProjectIds : undefined"
@@ -273,31 +280,23 @@ function all() {
             @update:model-value="updateFromFilters({ sort: $event as 'updatedDesc' | 'titleAsc' })"
           />
         </label>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          class="query-collapse-toggle"
-          :aria-expanded="!queryCollapsed"
-          @click="queryCollapsed = !queryCollapsed"
-        >
-          <component :is="queryCollapsed ? ChevronDown : ChevronUp" :size="14" aria-hidden="true" />
-          <span>{{ queryCollapsed ? (activeFilterCount ? `展开筛选（${activeFilterCount}）` : '展开筛选') : '收起筛选' }}</span>
-        </Button>
+        <QueryCollapseToggle ref="filter-toggle" v-model:collapsed="queryCollapsed" aria-controls="spec-filters"
+          :count="activeFilterCount" chevron />
       </div>
     </div>
-    <WorkFilters
-      v-show="!queryCollapsed"
-      :query="filters"
-      :projects="projects"
-      :home-project-ids="scopedHome ? homeProjectIds : undefined"
-      :specs="catalog?.specs ?? []"
-      :catalog-ready="!!catalog && !homeLoading"
-      embedded
-      @update="updateFromFilters"
-      @toggle="toggleFromFilters"
-      @clear="clear"
-    />
+    <DisclosurePanel id="spec-filters" :collapsed="queryCollapsed" persistent>
+      <WorkFilters
+        :query="filters"
+        :projects="projects"
+        :home-project-ids="scopedHome ? homeProjectIds : undefined"
+        :specs="catalog?.specs ?? []"
+        :catalog-ready="!!catalog && !homeLoading"
+        embedded
+        @update="updateFromFilters"
+        @toggle="toggleFromFilters"
+        @clear="clear"
+      />
+    </DisclosurePanel>
   </Card>
   <div class="results-toolbar">
     <span class="result-count" role="status">
@@ -341,7 +340,7 @@ function all() {
     <Empty v-if="savedViewOnly" class="panel query-empty">
       <EmptyHeader><EmptyTitle>当前视图不可用</EmptyTitle></EmptyHeader>
       <EmptyContent>
-        <Button type="button" variant="outline" @click="clear">返回规格列表</Button>
+        <Button type="button" variant="outline" @click="clearFromResults">返回规格列表</Button>
       </EmptyContent>
     </Empty>
     <Empty v-else-if="!queryEnabled" class="panel query-empty">
@@ -349,7 +348,7 @@ function all() {
         <EmptyTitle><h2>当前 Home 内无匹配规格</h2></EmptyTitle>
       </EmptyHeader>
       <EmptyContent class="query-empty-actions">
-        <Button v-if="filters.projectIds.length" type="button" variant="outline" @click="clear">清除筛选</Button>
+        <Button v-if="filters.projectIds.length" type="button" variant="outline" @click="clearFromResults">清除筛选</Button>
         <Button type="button" variant="outline" @click="selectHome('')">切换到全部项目</Button>
       </EmptyContent>
     </Empty>
@@ -360,7 +359,7 @@ function all() {
           <EmptyDescription>可清除筛选，或将停用记录纳入当前查询。</EmptyDescription>
         </EmptyHeader>
         <EmptyContent class="query-empty-actions">
-          <Button type="button" variant="outline" @click="clear">清除筛选</Button>
+          <Button type="button" variant="outline" @click="clearFromResults">清除筛选</Button>
           <Button type="button" variant="ghost" @click="all">显示停用记录</Button>
         </EmptyContent>
       </Empty>
@@ -390,6 +389,49 @@ function all() {
   </template>
 </template>
 <style scoped>
+.spec-clauses {
+  min-block-size: min-content;
+}
+.spec-clauses :deep(.table-scroll-bounded) {
+  contain: size;
+}
+/* Both view switches have two choices. Move only the highlight. */
+:is(.specs-heading-right, .spec-clauses) :deep(.segmented) {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(2, 1fr);
+}
+:is(.specs-heading-right, .spec-clauses) :deep(.segmented::before) {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  inset: 2px auto 2px 2px;
+  width: calc(50% - 2px);
+  border-radius: 5px;
+  background: var(--brand-color-bg-container);
+  box-shadow: 0 1px 3px #17213614;
+}
+:is(.specs-heading-right, .spec-clauses) :deep(.segmented:has(> button:last-child[aria-pressed='true'])::before) {
+  transform: translateX(100%);
+}
+:is(.specs-heading-right, .spec-clauses) :deep(.segmented > button[aria-pressed]) {
+  z-index: 1;
+  min-block-size: var(--workbench-field-height);
+}
+:is(.specs-heading-right, .spec-clauses) :deep(.segmented > button[aria-pressed='true']) {
+  background: transparent;
+  box-shadow: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.specs-heading-right, .spec-clauses) :deep(.segmented::before) {
+    transition: transform var(--workbench-motion-switch) ease-out;
+  }
+}
+@media (forced-colors: active) {
+  :is(.specs-heading-right, .spec-clauses) :deep(.segmented > button[aria-pressed='true']) {
+    text-decoration: underline;
+  }
+}
 .specs-heading-right {
   display: flex;
   flex-wrap: wrap;
@@ -415,7 +457,7 @@ function all() {
   min-width: 0;
 }
 .query-toolbar-collapsed {
-  border-bottom: 0;
+  border-bottom-color: transparent;
 }
 .query-toolbar-right {
   display: flex;
@@ -451,6 +493,7 @@ function all() {
   min-block-size: 0;
 }
 /* Preserve the existing table viewport and let the page scroll when filters wrap. */
+.specs-results-region:has(.query-empty) { min-block-size: min-content; }
 .specs-results-region:has(.result-list) { min-block-size: 182px; }
 .specs-results-region:has(.load-more) { min-block-size: 258px; }
 .result-count {
@@ -468,6 +511,7 @@ function all() {
 }
 .results-toolbar > button:disabled { opacity: 1; }
 .query-empty {
+  min-block-size: min-content;
   padding: 28px 20px;
   color: var(--brand-color-text-secondary);
   font-size: 12px;
@@ -508,6 +552,11 @@ function all() {
   font-size: 11px;
   margin-top: 4px;
   padding-left: 0;
+}
+@media (width < 720px), (pointer: coarse) {
+  .spec-clauses :deep(:is(label, [data-slot='select-trigger'], [data-slot='button'])) {
+    min-block-size: var(--workbench-field-height);
+  }
 }
 @media (width<720px) {
   .specs-heading {

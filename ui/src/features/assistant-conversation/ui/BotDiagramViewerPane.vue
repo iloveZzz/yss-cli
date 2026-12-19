@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vManualTabs } from '@/hooks/useManualTabs'
 import { Check, Code2, Copy, Eye, Maximize2, Minimize2, RotateCcw, Table2, X, ZoomIn, ZoomOut } from '@lucide/vue'
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
@@ -108,7 +109,7 @@ defineExpose({ focusHeader })
           </Button>
         </div>
 
-        <div class="bot-diagram-segmented" role="tablist" aria-label="检视视图切换">
+        <div class="bot-diagram-segmented" v-manual-tabs role="tablist" aria-label="检视视图切换">
           <button type="button" role="tab" :aria-selected="mode === 'visual'" :data-active="mode === 'visual' || undefined" @click="mode = 'visual'">
             <Eye :size="13" aria-hidden="true" />
             <span>视图</span>

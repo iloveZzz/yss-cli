@@ -3,10 +3,10 @@ const targets = [
   'button', 'a[href]', 'summary', 'input', 'textarea', 'select', '[data-slot="button"]',
   '[role="button"]', '[role="tab"]', '[role="option"]', '[role^="menuitem"]',
   '[role="radio"]', '[role="checkbox"]', '[role="switch"]', '[data-clickable="true"]',
-  '[data-press-target]', '[data-row-control]',
+  '[data-row-control]',
 ].join(',')
 
-export function pressTarget(event: Event) {
+function pressTarget(event: Event) {
   return event.target instanceof Element ? event.target.closest(targets) : null
 }
 

@@ -240,6 +240,35 @@ export class DelegationReceipts {
     }
   }
 
+  // Recover only durable decisions and the matching completed summary. This
+  // path is deliberately incapable of enqueuing or starting a model turn.
+  async reconcileProcessed(matterId: string, batchId: string, jobId: string) {
+    const read = () => {
+      const batch = this.ledger.getBatch(batchId)
+      if (!batch || batch.matterId !== matterId || !batch.deliveryRequestId || batch.acceptedJobId !== jobId ||
+          batch.paused || batch.recipientBlocked || batch.transfer || batch.manualSummary || this.state.closed ||
+          this.state.ports?.isStalled() || this.state.ports?.isConversationInvalidated(destination(batch)) ||
+          !['accepted','processed'].includes(batch.receiptStatus ?? '')) return
+      const job = this.acceptedJob(batch)
+      if (job?.id !== jobId || asObj(job.bot).matterId !== matterId || !['completed','succeeded'].includes(String(job.status))) return
+      const members = this.members(batch)
+      const policy = this.ledger.matterPolicy(matterId)
+      if (!policy || members.length !== batch.delegationIds.length || !members.length ||
+          members.some(task => task.status !== 'completed' || !task.endedAt || task.batchId !== batchId ||
+            task.matterId !== matterId || task.parentJobId !== batch.parentJobId ||
+            task.callerAssistantId !== batch.wakeTargetAssistantId || batch.decisions?.[task.id]?.jobId !== jobId ||
+            task.attemptCount !== batch.memberAttempts?.[task.id]) ||
+          policy.authorizeSummary(batch,members,false).pauseReason) return
+      return batch
+    }
+    const batch = read()
+    if (!batch || !await this.hasConclusion(batch,jobId)) return false
+    const live = read()
+    if (!live || live.deliveryRequestId !== batch.deliveryRequestId) return false
+    if (live.receiptStatus !== 'processed') this.markProcessed(live,jobId)
+    return true
+  }
+
   /** Reconcile the exact accepted request. Never turn an accepted receipt back into a fresh delivery. */
   reconcile(batch: DelegationBatchRecord, cold: boolean): boolean {
     if (batch.wakeStatus === 'aborted' || batch.receiptStatus === 'processed') return true

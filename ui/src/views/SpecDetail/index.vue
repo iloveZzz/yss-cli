@@ -182,7 +182,7 @@ watch(tab, async (next, before) => {
     </div>
     <template v-if="reader">
       <Tabs :key="reader.specId" :model-value="tab" :unmount-on-hide="false" activation-mode="manual" class="gap-0">
-        <TabsList class="tabs spec-detail-tabs" aria-label="Spec 内容">
+        <TabsList v-scroll-edges.tabs class="tabs spec-detail-tabs scroll-fade-x" aria-label="Spec 内容" moving-indicator>
           <TabsTrigger v-for="page in pages" :key="page.key" :value="page.key"
             @click="changePage(page.key)" @keydown.enter.capture.stop.prevent="changePage(page.key)"
             @keydown.space.capture.stop.prevent="changePage(page.key)">

@@ -2,6 +2,8 @@
 use super::*;
 use crate::model::Sha256;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+mod questions;
+pub(super) use questions::effective_scope;
 
 pub(super) fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
@@ -62,6 +64,11 @@ pub(super) fn valid_event(v: &Value) -> bool {
             identifier(field(v, "questionId"))
                 && digest(field(v, "questionDigest"))
                 && matches!(field(v, "responseKind"), "answer" | "defer")
+                && field(v, "reviewAt").len() <= 10
+                && v.get("reviewUtcOffsetMinutes")
+                    .is_none_or(|offset| offset.as_i64().is_some_and(|m| (-840..=840).contains(&m)))
+                && v.get("parentIds")
+                    .is_none_or(|ids| ids.is_array() && items(v, "parentIds").len() <= 100)
                 && [
                     "answer",
                     "reason",
@@ -71,7 +78,10 @@ pub(super) fn valid_event(v: &Value) -> bool {
                     "reviewWhen",
                 ]
                 .iter()
-                .all(|k| v[k].is_string())
+                .all(|k| {
+                    v[k].as_str()
+                        .is_some_and(|s| s.encode_utf16().count() <= 16_384)
+                })
                 && items(v, "parentIds")
                     .iter()
                     .all(|i| identifier(i.as_str().unwrap_or("")))
@@ -98,18 +108,34 @@ pub(super) fn valid_event(v: &Value) -> bool {
 }
 pub(super) fn parse(path: &str, text: &str) -> Result<Value> {
     let parsed = validate_spec_document(path, text);
-    if !parsed.errors.is_empty() || parsed.scope.trim().is_empty() || parsed.scope.len() > 16384 {
+    if !parsed.errors.is_empty()
+        || parsed.scope.trim().is_empty()
+        || parsed.scope.encode_utf16().count() > 16384
+    {
         return Err(invalid("需核对规格元数据和实际业务范围"));
     }
     let b = extract_yss_spec_blocks(text);
     if b.is_empty() && is_convention_main_spec(path) {
+        if text.trim_start().strip_prefix('#').is_some_and(|title| {
+            title.starts_with([' ', '\t'])
+                && title
+                    .trim_start()
+                    .strip_prefix("已移出")
+                    .is_some_and(|value| value.starts_with(['：', ':']))
+        }) {
+            return Err(invalid("主规格已移出，请核对原件"));
+        }
         return Ok(json!({"scope": parsed.scope}));
     }
     if b.len() != 1 || text.matches("<!-- yss-spec").count() != 1 {
         return Err(invalid("需核对唯一的 yss-spec 元数据"));
     }
     let meta: Value = serde_json::from_str(&b[0].1).map_err(|_| invalid("元数据无法解析"))?;
-    if items(&meta, "resources").len() > 100
+    if meta.get("contentStatus").is_some_and(|s| s != "ready") {
+        return Err(invalid("主规格仍为草稿或状态无效"));
+    }
+    if meta.get("resources").is_some_and(|r| !r.is_array())
+        || items(&meta, "resources").len() > 100
         || items(&meta, "resources")
             .iter()
             .any(|r| !r["label"].is_string())
@@ -159,6 +185,21 @@ pub(super) fn events<'a>(
         .filter(|e| chain.contains(field(e, "specPath")))
         .collect::<Vec<_>>();
     events.sort_by_key(|e| (field(e, "createdAt"), field(e, "id")));
+    if let Some(last) = events.iter().rfind(|e| e["kind"] == "confirm") {
+        let version = |e: &Value| {
+            e.get("normalizedDigest")
+                .unwrap_or(&e["artifactDigest"])
+                .clone()
+        };
+        if events.iter().any(|e| {
+            e["createdAt"] == last["createdAt"]
+                && (e["kind"] == "adoptScope"
+                    || e["kind"] == "confirm"
+                        && (e["scope"] != last["scope"] || version(e) != version(last)))
+        }) {
+            return Err(invalid("同一时刻存在不同的采用版本，需核对原决定"));
+        }
+    }
     Ok(events)
 }
 
@@ -270,8 +311,11 @@ fn review(root: &Path, path: &str, text: &str, ledger: &LedgerSummary) -> Result
         .iter()
         .filter_map(|e| business_fact(e, ledger, &versions))
         .collect();
-    let meta = match parse(path, text) {
-        Ok(meta) => meta,
+    let (meta, scope) = match parse(path, text).and_then(|meta| {
+        let scope = effective_scope(&meta, &events)?;
+        Ok((meta, scope))
+    }) {
+        Ok(result) => result,
         Err(e) => {
             return Ok(
                 json!({"reason":e.message,"sourceDigest":hash(text.as_bytes()),"decisions":facts}),
@@ -279,7 +323,7 @@ fn review(root: &Path, path: &str, text: &str, ledger: &LedgerSummary) -> Result
         }
     };
     let c = materials::capture(root, path, text, &meta);
-    let scope = field(&meta, "scope");
+    let scope = scope.as_str();
     let full = events.iter().rfind(|e| e["kind"] == "confirm").copied();
     let head = scope::head(&events)?;
     let partial = head.map(|e| scope::review(e, text, &c));

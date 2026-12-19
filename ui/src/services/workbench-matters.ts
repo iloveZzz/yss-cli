@@ -1,4 +1,5 @@
 import { channelActivitySchema, type ChannelActivity } from '@yss/protocol/contracts/bot-channel-activity.js'
+import { deliveryIdentity, deliveryManifest, localApplicationUrl, type ExperienceCommand, type ExperienceState } from '@yss/protocol/contracts/bot-matter-experience.js'
 import { apiRequest } from './workbench'
 import { channelMatterSchema, type ChannelMatter, type MatterCommand } from '../../../workbench-node/src/protocol/contracts/bot-matter'
 
@@ -55,6 +56,7 @@ export async function listBotMatters(id: string, signal?: AbortSignal, requestId
   const url = id ? path(id) : '/api/bots/matters'
   const params = new URLSearchParams()
   if (activity) params.set('activity', activity)
+  if (!id && activity !== 'only') params.set('history', 'include')
   if (requestId) params.set('requestId', requestId)
   const snapshot = await apiRequest<MatterList>(url + (params.size ? '?' + params : ''), { signal })
   if (typeof snapshot?.permissions?.canManage !== 'boolean' || typeof snapshot.permissions.canCoordinate !== 'boolean' ||
@@ -89,4 +91,68 @@ export function previewReceiptTransfer(id: string, body: {
 }) {
   return apiRequest<import('../../../workbench-node/src/protocol/contracts/bot-matter').TransferPreview>(
     path(id) + '/receipt-transfer', { body, trackIntent: false, retryUncertain: false })
+}
+
+export type { IsolationPreview } from '@yss/protocol/contracts/bot-matter.js'
+export interface IsolationArtifacts {
+  matterId: string
+  deliveryId: string
+  combination: NonNullable<ChannelMatter['evidence'][number]['combination']>
+  spec: NonNullable<ChannelMatter['specSource']>
+  candidates: {
+    id: string
+    projectId: string
+    baseline: string
+    contentDigest: string
+    snapshotContentDigest?: string
+    sourceKind: 'matter' | 'baseline'
+    author: string
+    inherited?: { deliveryId:string; snapshotId:string; paths:string[] }
+    files: {
+      path: string
+      before: { text: string; executable: boolean } | null
+      after: { text: string; executable: boolean } | null
+    }[]
+  }[]
+  evidence: ChannelMatter['evidence']
+}
+async function digestText(text:string) {
+  const bytes = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))
+  return Array.from(new Uint8Array(bytes),byte => byte.toString(16).padStart(2,'0')).join('')
+}
+
+export async function inspectIsolation<T extends 'preview' | 'heartbeat' | 'artifacts' | 'experience'>(item: ChannelMatter, action: T) {
+  const download = action === 'artifacts' || action === 'experience'
+  const deliveryId = download ? deliveryIdentity(item) : undefined
+  if (download && !deliveryId) throw new Error('无法确认受测版本，请刷新原回执。')
+  const result = await apiRequest<T extends 'preview' ? import('@yss/protocol/contracts/bot-matter.js').IsolationPreview :
+    T extends 'artifacts' | 'experience' ? IsolationArtifacts : { active: true }>(path(item.conversationId) + '/isolation', {
+    body: { matterId: item.id, action, deliveryId, grantId: action === 'heartbeat' ? item.isolation?.id : undefined },
+    trackIntent: false, retryUncertain: false,
+  })
+  if (download) {
+    if (!('combination' in result) || result.matterId !== item.id || result.deliveryId !== deliveryId ||
+        result.combination.digest !== deliveryId || result.spec.version !== item.specSource?.version ||
+        JSON.stringify(result.candidates.map(c => c.id)) !== JSON.stringify(result.combination.snapshots) ||
+        !item.checks.every(c => result.evidence.some(e => e.id === c.evidenceId && e.combination?.digest === deliveryId)))
+      throw new Error('取回内容与本次验收不一致，请刷新原回执。')
+    const contents = await Promise.all(result.candidates.map(c => digestText(JSON.stringify(c.files))))
+    if (result.candidates.some((c,i) => c.contentDigest !== contents[i]) ||
+        await digestText(deliveryManifest(item,result.combination.snapshots,contents)) !== deliveryId)
+      throw new Error('取回文件与受测原件不一致，已取消下载。')
+  }
+  return result
+}
+
+export async function matterExperience(item: ChannelMatter, command: ExperienceCommand, signal?: AbortSignal) {
+  const deliveryId = deliveryIdentity(item)
+  if (!deliveryId) throw new Error('受测版本待核对，请刷新原回执。')
+  const result = await apiRequest<ExperienceState>(path(item.conversationId) + '/experience', {
+    body: { ...command,matterId:item.id,deliveryId }, signal, trackIntent:false, retryUncertain:false,
+  })
+  if (result.matterId !== item.id || result.deliveryId !== deliveryId ||
+      result.messages.some(m => m.matterId !== item.id || m.deliveryId !== deliveryId) ||
+      result.instance?.url && !localApplicationUrl(result.instance.url))
+    throw new Error('体验入口或交付版本不符，请重新核对。')
+  return result
 }

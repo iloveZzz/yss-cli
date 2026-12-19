@@ -823,6 +823,7 @@ const wakeupPromptOpen = shallowRef(false)
         class="mt-2 max-h-56 overflow-auto rounded-md border border-border/70 bg-background/80 p-2.5 text-[11.5px] leading-relaxed text-muted-foreground whitespace-pre-wrap break-words font-sans"
       >{{ job.bot.prompt }}</pre>
     </div>
+    <p v-else-if="job.bot.directRetryOf" class="my-2 text-xs text-muted-foreground">重新回答原问题</p>
     <details v-else-if="job.bot.continuation && !userImages.length && !job.bot.composerReferences?.length" class="my-2 text-xs text-muted-foreground">
       <summary class="cursor-pointer">续办原任务 · {{ job.bot.continuation.rootRoundId.slice(0, 8) }}</summary>
       <p class="mt-1 whitespace-pre-wrap break-words">{{ job.bot.prompt }}</p>

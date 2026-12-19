@@ -1,0 +1,7 @@
+@import './variables.css' layer(prototype);
+@import './prototype-theme.css' layer(prototype);
+@import './theme.css' layer(prototype);
+@import './workspace.css';
+@import './conversation.css';
+@import './dialogs.css';
+@import './narrow.css';

@@ -1,16 +1,20 @@
 import { sha256, WorkbenchError } from '../../../../protocol.js'
-import { currentTask, locating } from '../../../../protocol/contracts/bot-channel-plan.js'
+import { currentTask, inputSnapshots, isolationPlan, locating, returnedReview, reviewFailure, permitsStep, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
 import type { AutomationPermit, AutomationOutcome, AutomationInspection } from '../../../../protocol/contracts/automation.js'
 import type { ChannelMatter, MatterRound, MatterTask } from '../../../../protocol/contracts/bot-matter.js'
 import type { DelegationTaskRecord } from '../../../../protocol/contracts/bot-delegation.js'
 import type { ModelRow } from '../../../../store.js'
 import { readyMembers } from './matter-plan.js'
+import { unresolvedAutomationBlock } from './matter-state.js'
 import type { MatterAudience } from './matter-audience.js'
 import type { ChannelMatterService } from './matter-service.js'
 import type { BotDelegationService } from '../delegation/bot-delegation-service.js'
 import type { ScopedVerifierService } from '../../../execution-sandbox/index.js'
 
 interface AutomationRuntime extends MatterAudience {
+  isolation: {
+    verify(m: ChannelMatter, signal: AbortSignal, guard: () => void): Promise<void>
+  }
   service: ChannelMatterService
   verifyHome(id: string): Promise<void>
   verifyScope(scope: ChannelMatter['scopes'][number], conversationId: string): Promise<void>
@@ -29,6 +33,8 @@ type Lease = {
   permit: AutomationPermit
   checks: Record<string, string[]>
   correction?: MatterTask
+  review?: ReturnType<typeof returnedReview>
+  targets?: Map<string, string[]>
   controller: AbortController
   evaluating: boolean
 }
@@ -53,6 +59,20 @@ function settled(m: ChannelMatter) {
     !m.receipts.some(r => !['processed','aborted'].includes(r.status))
 }
 
+// Only an internal continuation of an adopted plan may dispatch read-only
+// location work without a host inference. No write or unattended grant exists.
+export function locationTargets(m: ChannelMatter, requestId?: string | null) {
+  if (!m.plan || m.plan.confirmation !== 'confirmed' && !(m.repairSource && m.plan.confirmation === 'none' && m.audience?.revision) ||
+      !isolationPlan(m) || m.isolation ||
+      !m.audience || !m.checks.length || m.proposedGoal || m.sourceChange || m.takenOver || m.deferred ||
+      m.hostUnavailable || m.checkingSources || m.writeHolds?.length || m.budget.blockReason ||
+      m.tasks.some(openTask) || m.receipts.some(r => !['processed','aborted'].includes(r.status)) ||
+      requestId !== continuationKey(m)) return
+  const steps = m.plan.steps.filter(s => stepState(m,s) === '可派发')
+  if (steps.length && steps.every(s => s.assistantId !== m.hostId && !s.independent && locating(m,s)))
+    return steps.map(s => s.assistantId)
+}
+
 export class MatterAutomation {
   private leases = new Map<string, Lease>()
   private outcomes = new Map<string, AutomationOutcome>()
@@ -62,8 +82,9 @@ export class MatterAutomation {
     const checks: Record<string,string[]> = Object.create(null)
     const configs: string[][] = []
     if (required.length) {
-      for (const project of new Set(m.plan?.steps.filter(s => s.write).map(s => s.projectId))) {
-        const available = this.ports.verifiers.listProjectVerifiers(project).items
+      for (const project of new Set(m.plan?.steps.filter(s => s.write &&
+        (!m.isolation?.stepKeys || m.isolation.stepKeys.includes(s.key))).map(s => s.projectId))) {
+        const available = this.ports.verifiers.listMatterVerifiers(project,!!m.isolation).items
         const selected = available.filter(v => v.enabled && required.includes(v.id))
         if (!selected.length) deny('每个候选工程须指定至少一项已启用的验证器。')
         checks[project] = selected.map(v => v.id)
@@ -80,9 +101,13 @@ export class MatterAutomation {
     const executorId = m.hostId
     try {
       const ctx = this.runtime.context(m.conversationId)
+      if (isolationPlan(m) && (!m.isolation || (!m.isolation.independent && !m.isolation.stepKeys?.length) ||
+          m.isolation.revokedAt || m.isolation.suspended ||
+          Date.parse(m.isolation.expiresAt) <= Date.now())) deny('请在原交办核对本次隔离修改与独立实测许可。')
       if (m.proposedGoal || (m.takenOver && !inFlight) || m.hostUnavailable || m.writeHolds?.length ||
           ['completed','terminated','stopping','signoff'].includes(m.status)) deny('事项已暂停、接管或结束。')
-      const actors = new Set([m.hostId, ...required.length ? m.plan?.steps.map(s => s.assistantId) ?? [] : []])
+      const selected = m.plan?.steps.filter(s => !m.isolation?.stepKeys || m.isolation.stepKeys.includes(s.key)) ?? []
+      const actors = new Set([m.hostId, ...required.length ? selected.map(s => s.assistantId) : []])
       const members = [...actors].map(actor => {
         const row = this.runtime.assertRecipient(m, actor)
         const options = this.runtime.options(actor)
@@ -93,13 +118,13 @@ export class MatterAutomation {
           deny('请先确认独立工程分工，已有正式交付时只跟踪。')
         const projects = new Set([m.projectId, ...m.plan.steps.map(s => s.projectId)])
         if (projects.size > 1 && !m.home) deny('跨仓自动化请先从一个 Home 明确选择工程。')
-        if (m.plan.steps.some(s => s.write && (s.projectChanged || s.assistantId === m.hostId || s.independent ||
+        if (m.plan.steps.some(s => s.write && (!m.isolation || permitsStep(m,s)) && (s.projectChanged || s.assistantId === m.hostId || s.independent ||
             !m.scopes.some(g => g.status === 'approved' && g.projectId === s.projectId && g.assistantId === s.assistantId))))
           deny('自动写入只适用于已逐项授权、可在独立工作树办理的分工。')
       }
       const { configs } = this.verifiers(m, required)
       const scopeDigest = hash([m.conversationId, id, m.goal, m.projectId, m.plan, m.home, members,
-        m.readOnly, ctx.channelReadOnly, approved(m), configs,
+        m.readOnly, ctx.channelReadOnly, approved(m), configs, ...(m.isolation?.stepKeys ? [m.isolation.stepKeys] : []),
         m.checks.map(c => [c.id, c.expected, c.purpose]), m.signoff])
       return { summary, scopeDigest, eligible: true, executorId }
     } catch (error) {
@@ -145,11 +170,27 @@ export class MatterAutomation {
 
   checkDispatch(m: ChannelMatter, task: DelegationTaskRecord, lease: Lease, phase: string) {
     const step = m.plan?.steps.find(s => s.assistantId === task.calleeAssistantId)
-    if (!step || task.callerAssistantId !== m.hostId || step.projectId !== task.targetProjectId ||
+    if (!step || !permitsStep(m,step) || task.callerAssistantId !== m.hostId || step.projectId !== task.targetProjectId ||
         !lease.permit.actions.includes('candidateWrite') || task.parentDelegationId) deny('不允许自动执行计划外分工。')
-    if (task.attemptCount > 1 && (lease.correction?.id !== task.id || lease.correction.attempt + 1 !== task.attemptCount ||
+    if (m.isolation) {
+      const inputs = lease.targets?.get(step.assistantId)
+      if (!inputs || JSON.stringify(inputs) !== JSON.stringify(inputSnapshots(m,step).map(i => i.id)) ||
+          !m.rounds.some(r => r.jobId === task.parentJobId && r.systemDispatch && r.automation?.grantId === lease.permit.grantId &&
+            r.automation.scopeDigest === lease.permit.scopeDigest &&
+            (phase === 'start' && r.status === 'completed' || r.status === 'running' && !r.endedAt)))
+        deny('派发目标、父任务或上游输入已变化。')
+    }
+    const review = lease.review
+    if (review) {
+      const attempt = task.attempts.at(-1)
+      if (!step.independent || step.write || task.id !== review.task.id || task.attemptCount !== review.task.attempt + 1 ||
+          task.effectivePermission !== 'readOnly' || attempt?.kind !== 'follow_up' || attempt.inputVersion !== review.task.inputVersion ||
+          review.scopeDigest !== lease.permit.scopeDigest ||
+          phase === 'dispatch' && returnedReview(m,step)?.task.attempt !== review.task.attempt)
+        deny('独立核对仅可在原许可内只读补办一次。')
+    } else if (task.attemptCount > 1 && (lease.correction?.id !== task.id || lease.correction.attempt + 1 !== task.attemptCount ||
         task.attempts.at(-1)?.kind !== 'follow_up')) deny('只能沿验证失败的原委派修正。')
-    if (phase === 'start' && step.write && (!task.worktreeId || task.homeDelegation ||
+    if (phase === 'start' && step.write && (!task.worktreeId || task.homeDelegation || !lease.checks[step.projectId]?.length ||
         lease.checks[step.projectId]?.some(id => !task.worktreeChecks?.includes('verifier:' + id))))
       deny('自动候选缺少隔离工作树或指定验证器。')
   }
@@ -160,7 +201,9 @@ export class MatterAutomation {
     let examined = 0
     for (const step of m.plan!.steps) {
       const t = currentTask(m, step)
-      if (!t?.managed || t.candidate !== 'candidate' || t.status !== 'completed') continue
+      if (!t?.managed || t.candidate !== 'candidate' || t.status !== 'completed' ||
+          !permitsStep(m,step)) continue
+      if (m.isolation && t.validation?.snapshot?.stale) deny('原候选已撤权或上游已变化，请先核对新版本，不能恢复原快照。')
       const receipt = m.receipts.find(r => r.batchId === t.batchId)
       if (receipt?.status !== 'processed' || receipt.decisions[t.id]?.attempt !== t.attempt ||
           receipt.decisions[t.id]?.decision !== 'accepted') continue
@@ -186,10 +229,16 @@ export class MatterAutomation {
         permit.consumeRound('verify/' + t.id + '/' + t.attempt)
         const timeout = Math.max(1, Math.min(permit.verifierTimeoutMs ?? 1800000, Date.parse(permit.expiresAt)-Date.now()))
         const bounded = AbortSignal.any([signal,AbortSignal.timeout(timeout)])
-        const trial = await trees.preview([t.id], true, bounded, false, undefined, checks)
-        if (trial.digest !== preview.digest) deny('候选组合变化，未启动验证。')
-        this.active(m.id, permit.requestId)
-        await trees.verify([t.id], preview.digest, [], bounded, checks)
+        const key = 'verify/' + t.id + '/' + t.attempt
+        if (m.isolation) this.runtime.service.beginVerification(m.id,permit.grantId,key,preview.digest)
+        try {
+          const trial = await trees.preview([t.id], true, bounded, false, undefined, checks)
+          if (trial.digest !== preview.digest) deny('候选组合变化，未启动验证。')
+          this.active(m.id, permit.requestId)
+          await trees.verify([t.id], preview.digest, [], bounded, checks)
+        } finally {
+          if (m.isolation) this.runtime.service.finishVerification(m.id,permit.grantId,key)
+        }
         this.active(m.id, permit.requestId)
         m = this.runtime.service.require(m.id)
       }
@@ -216,12 +265,16 @@ export class MatterAutomation {
     if (existing?.evaluating) return { state:'running', message:'正在评估原事项。' }
     const current = this.runtime.service.require(id)
     if (!settled(current)) return existing ? this.status(id, permit.requestId) : { state:'blocked', message:'原分工、回执或轮次尚未结束。' }
+    if (isolationPlan(current) && (!current.isolation || current.isolation.id !== permit.grantId ||
+        permit.requestId !== 'isolation_' + current.isolation.id)) deny('本次隔离交付不能借用其他计划授权。')
     const info = this.inspect(id, permit.requiredVerifierIds)
     if (!info.eligible || !permit.requiredVerifierIds.length || info.scopeDigest !== permit.scopeDigest) deny(info.reason ?? '原授权已变化。')
     this.runtime.assertStart(id, true)
     const lease: Lease = existing ?? { permit, checks:this.verifiers(current,permit.requiredVerifierIds).checks, controller:new AbortController(), evaluating:false }
     lease.evaluating = true
     lease.correction = undefined
+    lease.review = undefined
+    lease.targets = undefined
     this.leases.set(id, lease)
     if (!existing) permit.signal?.addEventListener('abort', () => lease.controller.abort(), { once:true })
     let dispatched = false
@@ -230,20 +283,47 @@ export class MatterAutomation {
       for (const scope of current.scopes.filter(s => s.status === 'approved')) await this.runtime.verifyScope(scope, current.conversationId)
       this.active(id, permit.requestId)
       await this.verify(current, lease)
+      if (current.isolation && !lease.correction) {
+        await this.runtime.isolation.verify(this.runtime.service.require(id), lease.controller.signal,
+          () => { this.active(id, permit.requestId) })
+        const assessed = this.runtime.service.require(id)
+        const repair = assessed.plan?.steps.find(step => reviewFailure(assessed,step))
+        if (repair) lease.correction = currentTask(assessed,repair)
+        else if (assessed.checkingSources || assessed.status === 'completed')
+          return { state:'completed', message:assessed.nextStep, refId:id }
+      }
       const m = this.runtime.service.require(id)
       this.active(id, permit.requestId)
       this.runtime.assertStart(id, true)
       if (!settled(m)) deny('其他入口已领取原分工。')
       // Accepting a review receipt acknowledges the finding, including a failed review.
       if (m.budget.blockReason && !lease.correction)
-        return { state:'blocked', message:'原事项仍有未解决的阻塞，请核对分工与验收回执。', refId:id }
+        return { state:'blocked', message:unresolvedAutomationBlock, refId:id }
       const ready = readyMembers(m, this.runtime.context(m.conversationId))
       if (permit.actions.includes('candidateWrite') && (lease.correction || ready.length)) {
         if (ready.some(actor => m.plan!.steps.some(s => s.assistantId === actor && locating(m,s)))) deny('请先完成只读定位。')
-        await this.runtime.continue(m, continuationKey(m), '仅接续原事项中已获准的隔离候选分工。禁止原工程写回。', false, undefined, true)
+        const targets = lease.correction ? [lease.correction.calleeAssistantId] : ready
+        if (m.isolation) {
+          const steps = m.plan!.steps.filter(s => targets.includes(s.assistantId))
+          if (!steps.length || steps.length !== targets.length) deny('本次分工无法唯一对应原计划。')
+          // Reserve each child and the real receipt. Verification may start
+          // and post results only while the automated budget is still open.
+          if (m.budget.maxRounds - m.budget.usedRounds <= targets.length + 1)
+            deny('剩余自动轮次不足以处理本批分工、汇总并启动验证，已保留现有成果。')
+          const review = steps.find(s => s.independent)
+          lease.review = review && returnedReview(m,review)
+          if (lease.review && (targets.length !== 1 || lease.review.scopeDigest !== permit.scopeDigest))
+            deny('原独立核对的执行许可已变化，未重复派发。')
+          lease.targets = new Map(steps.map(s => [s.assistantId,inputSnapshots(m,s).map(i => i.id)]))
+        }
+        const prompt = '本轮只接续这些已就绪成员的原分工：' + JSON.stringify(targets) +
+          '。其余范围保持等待，已完成步骤不重做。禁止写回原工程。'
+        await this.runtime.continue(m, continuationKey(m), prompt, false, undefined, true)
         dispatched = this.runtime.service.require(id).rounds.some(r => r.automation?.requestId === permit.requestId && !r.endedAt)
         if (dispatched) return { state:'running', message:'原事项已接续。', refId:id }
       }
+      if (m.ruleQuestion || (m.isolation && m.plan!.steps.some(s => !permitsStep(m,s))))
+        return { state:'completed', message:'本次可执行部分已核对。其余步骤等待决定或授权。', refId:m.id }
       const failed = m.plan!.steps.some(step => {
         const task = currentTask(m,step)
         if (!task) return false
@@ -251,7 +331,20 @@ export class MatterAutomation {
         return task.status !== 'completed' || task.validation?.failed ||
           (receipt?.decisions[task.id]?.decision !== 'accepted' && task.candidate !== 'written')
       })
-      return { state:failed ? 'blocked' : 'completed', message:failed ? '分工未采纳或验证未通过，请核对原委派。' : '原事项已核对，无新增可执行步骤。候选写回需逐仓确认。', refId:id }
+      if (failed && m.isolation) {
+        const reviewer = m.plan!.steps.find(s => s.independent)
+        const last = reviewer && currentTask(m,reviewer)
+        const receipt = last && m.receipts.find(r => r.batchId === last.batchId)
+        if (last && receipt?.decisions[last.id]?.decision === 'returned') {
+          const reason = last.attempt > 1 ? '已补办一次，未重复派发。'
+            : m.checks.some(c => c.status === 'failed') ? '已登记实测失败，请核对原失败。'
+            : m.budget.maxRounds - m.budget.usedRounds <= 2 ? '剩余自动轮次不足以补办核对、汇总并启动验证。'
+            : '请核对本次候选、执行记录和原许可。'
+          return { state:'blocked',message:'独立核对退回。' + reason,refId:id }
+        }
+      }
+      return { state:failed ? 'blocked' : 'completed', message:failed ? '分工未采纳或验证未通过，请核对原委派。'
+        : m.isolation ? '已核对本次隔离分工，无新增可执行步骤。' : '原事项已核对，无新增可执行步骤。候选写回需逐仓确认。', refId:id }
     } finally {
       lease.evaluating = false
       if (!dispatched) this.leases.delete(id)
@@ -263,12 +356,15 @@ export class MatterAutomation {
     const lease = this.leases.get(id)
     if (!lease) return !!m.rounds.at(-1)?.automation
     if (settled(m) && !lease.evaluating) void this.evaluate(id,lease.permit).then(result => {
-      if (result.state !== 'running') this.outcomes.set(lease.permit.requestId, result)
+      if (result.state !== 'running' && !m.isolation) this.outcomes.set(lease.permit.requestId, result)
+      if (m.isolation && (result.state === 'blocked' || result.state === 'unknown'))
+        this.runtime.service.suspendIsolation(id,lease.permit.grantId,result.message)
     }).catch(e => {
       if (this.leases.get(id) === lease) this.leases.delete(id)
       const message = e instanceof WorkbenchError ? e.message : '需核对原计划。'
-      this.outcomes.set(lease.permit.requestId, {state:'blocked', message, refId:id})
-      this.runtime.service.noteBlockedPlan(id, message)
+      if (!m.isolation) this.outcomes.set(lease.permit.requestId, {state:'blocked', message, refId:id})
+      if (m.isolation) this.runtime.service.suspendIsolation(id,lease.permit.grantId,message)
+      else this.runtime.service.noteBlockedPlan(id, message)
     })
     return true
   }
@@ -276,7 +372,8 @@ export class MatterAutomation {
   status(id: string, requestId: string): AutomationOutcome {
     const m = this.runtime.service.require(id)
     const rounds = m.rounds.filter(r => r.automation?.requestId === requestId)
-    const tasks = m.tasks.filter(t => rounds.some(r => r.jobId === t.parentJobId))
+    const tasks = m.tasks.filter(t => rounds.some(r => r.jobId === t.parentJobId) &&
+      !m.tasks.some(next => next.id === t.id && next.attempt > t.attempt && rounds.some(r => r.jobId === next.parentJobId)))
     const result = this.outcomes.get(requestId)
     if (result) {
       this.outcomes.delete(requestId)

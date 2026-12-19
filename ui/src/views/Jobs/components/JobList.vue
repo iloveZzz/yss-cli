@@ -7,6 +7,8 @@ import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import TableLoadingOverlay from '@/components/TableLoadingOverlay.vue'
 import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
+import DisclosurePanel from '@/components/DisclosurePanel.vue'
+import QueryCollapseToggle from '@/components/QueryCollapseToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
@@ -37,6 +39,7 @@ const search = shallowRef(openAll ? '' : saved.search)
 const filter = shallowRef(openAll ? 'all' : saved.filter)
 const kind = shallowRef(openAll ? 'all' : saved.kind)
 const filtersCollapsed = shallowRef(false)
+const filterToggle = useTemplateRef<InstanceType<typeof QueryCollapseToggle>>('filter-toggle')
 const activeFilterCount = computed(() =>
   (search.value.trim() ? 1 : 0) + (filter.value !== 'all' ? 1 : 0) + (kind.value !== 'all' ? 1 : 0)
 )
@@ -133,27 +136,12 @@ function clearFilters() {
   filter.value = 'all'
   kind.value = 'all'
   search.value = ''
+  filterToggle.value?.focus()
 }
 </script>
 <template>
   <PendingRequests v-model:open="historyOpen" @count="requestCount = $event" />
   <Card class="jobs-panel gap-0 py-0 shadow-none">
-    <div v-if="!filtersCollapsed" class="jobs-filters">
-      <div class="jobs-filter-fields">
-        <Field class="job-search gap-1.5">
-          <FieldLabel for="job-search">搜索</FieldLabel>
-          <Input id="job-search" v-model="search" type="search" placeholder="操作名称或工程" />
-        </Field>
-        <Field class="gap-1.5">
-          <FieldLabel for="job-range">状态</FieldLabel>
-          <SingleSelect id="job-range" v-model="filter" :options="filterOptions" />
-        </Field>
-        <Field class="gap-1.5">
-          <FieldLabel for="job-kind">类型</FieldLabel>
-          <SingleSelect id="job-kind" v-model="kind" :options="kindOptions" />
-        </Field>
-      </div>
-    </div>
     <div class="jobs-summary-bar">
       <p v-if="loaded" ref="summary" class="job-count muted" role="status">
         {{ visibleJobs.length }} 条执行<template v-if="attentionCount"> · {{ attentionCount }} 项待处理</template>
@@ -167,18 +155,28 @@ function clearFilters() {
         <Button v-if="!actionsInToolbar" type="button" variant="outline" size="xs" @click="openHistory">
           请求历史{{ requestCount == null ? '' : `（${requestCount}）` }}
         </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          class="query-collapse-toggle"
-          :aria-expanded="!filtersCollapsed"
-          @click="filtersCollapsed = !filtersCollapsed"
-        >
-          {{ filtersCollapsed ? (activeFilterCount ? `展开筛选（${activeFilterCount}）` : '展开筛选') : '收起筛选' }}
-        </Button>
+        <QueryCollapseToggle ref="filter-toggle" v-model:collapsed="filtersCollapsed" aria-controls="job-filters"
+          :count="activeFilterCount" />
       </div>
     </div>
+    <DisclosurePanel id="job-filters" :collapsed="filtersCollapsed">
+      <div class="jobs-filters">
+        <div class="jobs-filter-fields">
+          <Field class="job-search gap-1.5">
+            <FieldLabel for="job-search">搜索</FieldLabel>
+            <Input id="job-search" v-model="search" type="search" placeholder="操作名称或工程" />
+          </Field>
+          <Field class="gap-1.5">
+            <FieldLabel for="job-range">状态</FieldLabel>
+            <SingleSelect id="job-range" v-model="filter" :options="filterOptions" />
+          </Field>
+          <Field class="gap-1.5">
+            <FieldLabel for="job-kind">类型</FieldLabel>
+            <SingleSelect id="job-kind" v-model="kind" :options="kindOptions" />
+          </Field>
+        </div>
+      </div>
+    </DisclosurePanel>
     <div v-if="loaded" class="jobs-table-result scroll-frame">
       <div
         ref="scroll"
@@ -240,7 +238,7 @@ function clearFilters() {
   flex-direction: column;
   flex: 1 1 0%;
   min-width: 0;
-  min-block-size: 220px;
+  min-block-size: min-content;
   overflow: hidden;
 }
 .jobs-filters {
@@ -285,12 +283,14 @@ function clearFilters() {
   display: flex;
   flex-direction: column;
   flex: 1 1 0%;
-  min-block-size: 0;
+  contain: size;
+  min-block-size: 180px;
   --scroll-edge-top: 36px;
 }
+.jobs-table-result:has(tbody:empty) { min-block-size: 44px; }
 .jobs-table-scroll {
   flex: 1 1 auto;
-  min-height: 180px;
+  min-height: 0;
   max-height: 100%;
   container-type: inline-size;
 }
@@ -344,6 +344,7 @@ function clearFilters() {
   }
 }
 @media (width < 580px) {
+  .jobs-filter-actions { column-gap: 4px; }
   .jobs-filter-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

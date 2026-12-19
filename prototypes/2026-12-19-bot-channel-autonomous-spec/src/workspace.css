@@ -1,0 +1,558 @@
+/* Adopt YSS's live global palette, also for modal content teleported to body. */
+:root[data-scheme] {
+  --ink: var(--ap-ink);
+  --muted-copy: var(--ap-dim);
+  --soft: var(--ap-dim);
+  --line: var(--ap-line);
+  --hair: var(--ap-line);
+  --base: var(--ap-bg);
+  --wash: var(--ap-sub);
+  --hover: var(--ap-tint);
+  --brand: var(--ap-link);
+  --on-brand: var(--ap-on);
+  --bluewash: var(--ap-tint);
+  --ok: var(--ap-good);
+  --okbg: color-mix(in srgb, var(--ok) 11%, transparent);
+  --orange: var(--ap-wait);
+  --warn: color-mix(in srgb, var(--orange) 11%, transparent);
+  --shadow: var(--ap-shadow);
+}
+.topbar-trailing .lab-trigger {
+  flex: none;
+  width: auto;
+  gap: 4px;
+  padding-inline: 6px;
+  font-size: 11px;
+}
+.lab-menu {
+  min-width: 195px;
+}
+.backdrop {
+  position: fixed;
+  inset: 40px 0 0;
+  background: #0006;
+  z-index: 20;
+}
+.demo-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin: 0 5px 6px;
+  padding: 9px 5px 12px;
+  border-bottom: 1px solid var(--ap-line);
+  color: var(--ap-dim);
+}
+.demo-list [data-slot='button'] {
+  font-size: 12px;
+  color: inherit;
+}
+.bot-workbench .demo-list svg {
+  width: 13px;
+}
+.demo-list [data-slot='button']:first-child {
+  justify-content: start;
+  gap: 6px;
+}
+.dock .target-row,
+.inline-row,
+.actions,
+.meta,
+.target,
+.receivers,
+.edit,
+.dialog-head,
+footer,
+.section-title,
+.soft-link,
+.receipt-head,
+.bases p,
+.receivers span,
+.hint {
+  display: flex;
+  align-items: center;
+}
+.dock .target-row {
+  gap: 4px;
+  min-height: 28px;
+  margin: 0 0 4px;
+}
+.dock .target-row svg {
+  width: 13px;
+  height: 13px;
+}
+.dock .bot-runtime-model-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  min-height: 20px;
+  padding: 0 2px;
+}
+.demo-note,
+.keyhint {
+  color: var(--ap-dim);
+  font-size: 11px;
+}
+.keyhint {
+  margin-left: auto;
+}
+.empty,
+.welcome,
+.pick-work {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  text-align: center;
+  color: var(--ap-dim);
+  padding: 15px;
+}
+.empty {
+  height: 100dvh;
+}
+.empty h1,
+.empty h2,
+.welcome h2,
+.pick-work h2 {
+  font-size: 18px;
+  color: var(--ink);
+}
+.bot-settings .bot-settings-title strong,
+.bot-settings .bot-settings-title small {
+  display: block;
+  line-height: 1.35;
+}
+.bot-settings .bot-settings-title small {
+  font-size: 11px;
+  color: var(--ap-dim);
+}
+.bot-settings .bot-settings-header {
+  min-height: 60px;
+  gap: 5px;
+}
+.bot-settings .bot-settings-header [data-slot='button'] svg {
+  width: 14px;
+  height: 14px;
+}
+.bot-settings .settings {
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.edit-heading {
+  display: flex;
+  gap: 13px;
+  align-items: center;
+}
+.bot-settings .edit-heading {
+  border-bottom: 1px solid var(--line);
+  padding: 0 0 13px;
+}
+.edit-heading [data-slot='field'] {
+  flex: 1;
+}
+.bot-settings .fields {
+  padding: 14px 13px;
+}
+.bot-settings .roster .person {
+  padding: 11px 8px;
+}
+.bot-settings .roster {
+  padding: 0 3px;
+}
+.bot-settings .twocol {
+  grid-template-columns: 1fr 1.4fr;
+  gap: 9px;
+}
+.bot-settings .person .member-duty {
+  margin-block: 3px;
+}
+.bot-settings .fields div [data-slot='select-trigger'],
+.bot-settings .fields .fixed-value,
+.bot-settings .fields input[data-slot] {
+  font-size: 12px;
+}
+.bot-settings .fields [data-slot='field'] {
+  gap: 5px;
+  display: flex;
+  flex-direction: column;
+}
+.surface .member-duty {
+  display: none;
+}
+.surface .person .bot-avatar,
+.settings .person .bot-avatar {
+  flex: none;
+}
+.surface button svg:not(.bot-avatar svg),
+.settings button svg,
+.receipt svg,
+.soft-link svg,
+.meta svg,
+.hint svg,
+.target svg,
+.return svg,
+.result-link svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.settings .section-title small,
+.settings .person small,
+.surface small {
+  color: var(--ap-dim);
+  font-size: 12px;
+}
+[data-slot='button'].mini {
+  font-size: 12px;
+  padding: 0 6px;
+  color: var(--ap-dim);
+  height: 27px;
+}
+[data-slot='button'].link {
+  color: var(--brand);
+}
+[data-slot='button'].danger {
+  color: var(--ap-bad);
+  margin-right: auto;
+}
+[data-slot='button'].ico {
+  padding: 0;
+  width: 28px;
+  height: 28px;
+}
+[data-slot='button'].result-link {
+  height: auto;
+  padding: 10px;
+  justify-content: flex-start;
+  text-align: left;
+}
+.result-link svg:last-child {
+  margin-left: auto;
+}
+.surface .scroll {
+  overflow: auto;
+}
+@media (width < 960px) {
+  .bot-workbench .bot-pane-nav {
+    position: fixed;
+    left: 0;
+    top: 40px;
+    bottom: 0;
+    width: min(320px, 90vw) !important;
+    background: var(--ap-bg);
+    z-index: 25;
+  }
+}
+@media (width < 620px) {
+  .lab-trigger span,
+  .demo-note {
+    display: none;
+  }
+  .topbar-trailing .lab-trigger {
+    padding: 0 6px;
+  }
+  .bot-topbar-status {
+    display: none;
+  }
+}
+
+#main.pi-main {
+  padding: 0;
+  max-width: none;
+  margin: 0;
+}
+.bot-workbench .bot-stage .bot-input[data-slot='input-group'] {
+  height: auto;
+  min-height: 0;
+  max-height: none;
+}
+.bot-composer .bot-input .bot-composer-input {
+  width: 100%;
+  min-width: 0;
+}
+.bot-composer .bot-input textarea[data-slot] {
+  display: block;
+  min-height: 52px;
+  height: auto;
+  width: 100%;
+  max-height: 120px;
+}
+.bot-composer .bot-composer-runtime {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bot-composer .bot-composer-options .bot-scope-pill[data-slot='button'] {
+  min-height: 26px;
+  height: auto;
+  border-radius: 999px;
+  font-size: 11.5px;
+  padding: 3px 9px;
+  gap: 5px;
+}
+.bot-scope-pill svg,
+.bot-composer .bot-tool-btn svg,
+.bot-composer .bot-send-btn svg {
+  width: 15px;
+  height: 15px;
+}
+.bot-workbench .settings .fixed-value svg {
+  width: 15px;
+  height: 15px;
+}
+.bot-workbench .fields .fixed-value,
+.settings .fields [data-slot='select-trigger'] {
+  min-height: 30px;
+  height: 30px;
+}
+.bot-workbench .fields input[data-slot],
+.bot-workbench .settings .fields [data-slot='select-trigger'] {
+  background: var(--ap-sub);
+}
+.bot-workbench .bot-settings-header .bot-settings-title strong {
+  font-size: 15px;
+}
+.bot-workbench .bot-settings-header .bot-settings-title small {
+  margin: 0;
+}
+.bot-workbench .bot-settings [data-slot='checkbox'] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+}
+.bot-workbench .bot-settings .person > span:not(.bot-avatar) {
+  font-size: 13px;
+}
+.bot-workbench .channel-switch span {
+  max-width: 20em;
+}
+.bot-workbench .bot-input .bot-composer-tools {
+  align-items: center;
+}
+.bot-stage .thread .answer p {
+  font-size: 15px;
+  line-height: 27px;
+}
+.bot-stage .receipt .checks-line .item {
+  color: var(--ap-ink);
+}
+.bot-stage .receipt .checks-line .item b {
+  color: var(--ap-ink);
+}
+.bot-stage .receipt .checks-line .item:first-child b {
+  color: var(--ok);
+}
+.bot-workbench .bot-stage .soft-link [data-slot] {
+  font-size: 12px;
+}
+.receipt .actions [data-slot='button'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+}
+.receipt .actions a[data-slot='button'] {
+  text-decoration: none;
+}
+.bot-stage .receipt .receipt-name strong {
+  font-size: 15px;
+}
+.bot-workbench .bot-stage .receipt .receipt-head span {
+  font-size: 12px;
+}
+.bot-workbench .bot-stage .receipt .actions .secondary-link {
+  color: var(--ap-dim);
+}
+.bot-workbench .bot-stage .receipt .checks-line .item {
+  height: 36px;
+}
+.bot-workbench .bot-stage .receipt .checks-line {
+  border-radius: 7px;
+}
+@media (width < 960px) {
+  .bot-workbench .bot-pane-main {
+    flex: 1 !important;
+  }
+  .bot-workbench .backdrop {
+    position: fixed;
+    inset: 40px 0 0;
+    z-index: 20;
+  }
+}
+@media (width < 760px) {
+  .topbar-trailing .bot-topbar-status,
+  .topbar-leading .topbar-nav-group,
+  .topbar-leading #bot-nav-tasks {
+    display: none;
+  }
+}
+@media (width < 520px) {
+  .topbar-leading #bot-nav-overview,
+  .topbar-trailing > [aria-label='搜索会话'],
+  .topbar-trailing .bot-topbar-seg-btn[aria-label='画布'] {
+    display: none;
+  }
+  .bot-workbench .bot-stage .bot-composer {
+    max-height: 68dvh;
+  }
+  .bot-composer .bot-input .bot-composer-tools {
+    gap: 4px;
+    padding: 5px 7px;
+  }
+  .bot-composer .bot-composer-options {
+    gap: 2px;
+  }
+  .bot-composer .bot-composer-options .bot-tool-btn[data-slot='button'] {
+    padding-inline: 4px;
+  }
+  .bot-workbench .bot-stage .bot-composer-options .bot-tool-btn:nth-child(3) {
+    display: none;
+  }
+}
+.bot-workbench .bot-settings .roster .person .bot-avatar {
+  flex: none;
+}
+.bot-workbench .bot-settings .fixed-value {
+  height: 30px;
+}
+.bot-stage .matter-channel-bar .channel-switch[data-slot='button'] {
+  max-width: min(36%, 240px);
+}
+.bot-stage .matter-channel-bar .channel-switch[data-slot='button'] span {
+  max-width: none;
+}
+.bot-stage .bot-composer-tools [data-slot='button'].bot-scope-pill {
+  min-width: 0;
+}
+.bot-stage .bot-composer-tools [data-slot='button'].bot-scope-pill span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (width<520px) {
+  .bot-workbench .bot-composer-options [title='工作记录'] {
+    display: none;
+  }
+}
+
+.settings .member-search {
+  position: relative;
+  margin-top: 7px;
+}
+.settings .member-search svg {
+  position: absolute;
+  inset: 50% auto auto 10px;
+  transform: translateY(-50%);
+  width: 15px;
+  height: 15px;
+  color: var(--ap-dim);
+}
+.settings .member-search input[data-slot] {
+  padding-inline-start: 32px;
+}
+.settings .member-row + .member-row {
+  border-top: 1px solid var(--line);
+}
+.settings .member-row .person {
+  cursor: default;
+  gap: 8px;
+}
+.settings .member-row .person label {
+  cursor: pointer;
+}
+.settings .member-row .person .ico {
+  color: var(--ap-dim);
+  margin-inline-end: -4px;
+}
+.settings .member-row [aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.settings .member-note {
+  margin: 0;
+  padding: 6px 8px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ap-dim);
+}
+.settings .person small.repo-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.settings .person .repo-row svg {
+  width: 13px;
+  height: 13px;
+}
+.settings .member-row .person > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.demo-list .matter-shortcut[data-slot='button'] {
+  width: 100%;
+  font-size: 12px;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 8px;
+  height: auto;
+  font-weight: 450;
+}
+.matter-shortcut > span:last-child {
+  color: var(--ap-link);
+  flex: none;
+  font-size: 11px;
+}
+.matter-shortcut[aria-current='true'] {
+  background: var(--ap-sub);
+}
+.dock .target-row .destination {
+  min-width: 0;
+  max-width: 68%;
+  color: var(--ap-link);
+}
+.channel-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 6px;
+  color: var(--ap-dim);
+  font-size: 12px;
+}
+.dock .target-row .destination svg {
+  flex: none;
+}
+.surface.matter-dialog[data-slot='dialog-content'] {
+  width: min(470px, calc(100vw - 26px));
+  max-height: min(660px, calc(100dvh - 28px));
+}
+.surface.matter-dialog .scroll {
+  flex: 1 1 auto;
+}
+.reply-target-short {
+  display: none;
+}
+.dock .target-row .destination[data-slot='button'] {
+  flex: 0 1 auto;
+}
+.bot-topbar-seg-btn .editing {
+  height: 6px;
+  width: 6px;
+  border-radius: 50%;
+  background: var(--ap-link);
+}
+@media (max-width: 460px) {
+  .reply-target-long {
+    display: none;
+  }
+  .reply-target-short {
+    display: inline;
+  }
+  .dock .target-row [data-slot='button'] {
+    padding-inline: 5px;
+    gap: 4px;
+  }
+}

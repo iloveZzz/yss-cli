@@ -3,6 +3,7 @@ import { opaqueId, WorkbenchError } from '../../../protocol.js'
 import type { BotsRoutesContext } from '../context.js'
 import { executionCheck } from '../mobile-action-check.js'
 import { extractActor } from './bot-handoff.js'
+import { requireBotDetail } from './bot-projection.js'
 import { matterRights } from './bot-matters.js'
 
 export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContext) {
@@ -16,6 +17,8 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
       typeof request.query.targetId === 'string' && request.query.targetId
         ? opaqueId.parse(request.query.targetId)
         : undefined
+    // Retained and historical notes can contain complete prompts, never a project summary.
+    requireBotDetail(request)
     const includeTerminal = request.query.includeTerminal === '1'
     response.json({
       items: ctx.queuedNotes.list({ targetKind, targetId, includeTerminal }),
@@ -42,6 +45,7 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
       throw new WorkbenchError('CONCURRENT_CHANGE', '队列归属或版本已变化。', 409)
   }
   app.patch('/api/bots/queued-notes/:id', (request, response) => {
+    requireBotDetail(request)
     const actor = extractActor(request)
     checkQueueRevision(request)
     const { matterId, assistantId, ...changes } = request.body
@@ -52,6 +56,7 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
   })
 
   app.post('/api/bots/queued-notes/:id/withdraw', (request, response) => {
+    requireBotDetail(request)
     const actor = extractActor(request)
     checkQueueRevision(request)
     const updated = ctx.queuedNotes.withdraw(opaqueId.parse(request.params.id), { delegatedBy: actor.delegatedBy })
@@ -59,7 +64,42 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
   })
 
   app.post('/api/bots/queued-notes/:id/requeue', (request, response) => {
-    const updated = ctx.queuedNotes.requeueRetained(opaqueId.parse(request.params.id))
+    requireBotDetail(request)
+    const note = ctx.queuedNotes.get(opaqueId.parse(request.params.id))
+    if (request.body?.expectedRevision !== undefined && request.body.expectedRevision !== note.revision)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '补充已变化，请重新核对。', 409)
+    if (note.targetKind === 'mandate') {
+      const { mandate } = ctx.mandates.getMandate(note.targetId)
+      if (!['queued', 'running', 'auto_review'].includes(mandate.status) ||
+        ctx.workbench.project(mandate.implement.projectId).active !== true ||
+        (note.projectId && note.projectId !== mandate.implement.projectId))
+        throw new WorkbenchError('CONFLICT', '原工程任务不可用，请先核对任务状态。', 409)
+    } else {
+      const conv = ctx.bots.conversation(note.targetId).conversation
+      const projectId = (conv.checkout as { projectId?: string } | null)?.projectId
+      if (conv.archived || conv.delegationIsolated || conv.unavailableProject ||
+        (projectId && ctx.workbench.project(projectId).active !== true) ||
+        (note.projectId && note.projectId !== projectId))
+        throw new WorkbenchError('CONFLICT', '原话题已不可用，不能重新入队。', 409)
+      if (conv.runtime == null) {
+        if (!matterRights(ctx, request).permissions.canCoordinate)
+          throw new WorkbenchError('FORBIDDEN', '请在有权发送的频道入口核对队列接收人。', 403)
+        const channel = ctx.botMatters.context(note.targetId)
+        if (!note.assistantId || !channel.memberIds.includes(note.assistantId) || channel.unassignedMemberIds?.includes(note.assistantId))
+          throw new WorkbenchError('CONFLICT', '原接收人已不可用，补充仍保留在原话题。', 409)
+      } else if ((note.assistantId && note.assistantId !== conv.ownerId) ||
+        !ctx.bots.catalog().catalog.assistants.some(row => row.id === conv.ownerId && !row.archived)) {
+        throw new WorkbenchError('CONFLICT', '原助手已不可用，补充仍保留在原话题。', 409)
+      }
+      if (note.matterId) {
+        const matter = ctx.botMatters.service.require(note.matterId)
+        if (matter.conversationId !== note.targetId || ['completed', 'terminated', 'stopping'].includes(matter.status) ||
+          !note.assistantId || matter.revokedRecipientIds?.includes(note.assistantId) || matter.unavailableMemberIds.includes(note.assistantId) ||
+          (matter.audience && !matter.audience.members.some(row => row.id === note.assistantId)))
+          throw new WorkbenchError('CONFLICT', '原事项已不可用，不能重新入队。', 409)
+      }
+    }
+    const updated = ctx.queuedNotes.requeueRetained(note.id)
     response.json(updated)
   })
 

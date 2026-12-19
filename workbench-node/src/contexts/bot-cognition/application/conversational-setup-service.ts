@@ -1796,7 +1796,7 @@ export class BotConversationalSetupService {
         && nowMs - Date.parse(latest.windowStartedAt) <= MANUAL_SNAPSHOT_MERGE_WINDOW_MS) {
         const merged: StoredBotConfigSnapshot = {
           ...latest,
-          summary,
+          summary: targetKind === 'channel' ? latest.summary + '。' + summary : summary,
           updatedAt: now,
         }
         return [{ kind: BOT_CONFIG_SNAPSHOT_KIND, id: merged.id, payload: merged as unknown as ModelRow }]

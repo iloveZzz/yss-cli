@@ -5,7 +5,7 @@ import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import { Alert } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
-import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Check, Copy } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
@@ -60,6 +60,10 @@ const group = computed(() =>
       ? 'engineering'
       : 'general'
 )
+// Defer tool discovery, device listeners and engineering requests until the
+// corresponding tab opens. Keep visited forms mounted to retain local drafts.
+const visited = reactive(new Set<string>())
+watch(group, value => { visited.add(value) }, { immediate: true })
 function refreshTools() {
   return refresh()
 }
@@ -168,14 +172,14 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
     </Button>
   </div>
   <Tabs :model-value="group" :unmount-on-hide="false" activation-mode="manual" @update:model-value="selectGroup">
-    <TabsList v-scroll-edges class="settings-navigation scroll-fade-x" aria-label="设置分组">
+    <TabsList v-scroll-edges.tabs moving-indicator class="settings-navigation segmented-tabs scroll-fade-x" aria-label="设置分组">
       <TabsTrigger v-for="item in groups" :key="item.value" :value="item.value">{{ item.label }}</TabsTrigger>
     </TabsList>
     <TabsContent v-if="group==='appearance'" value="appearance" class="min-w-0">
       <AppearanceSettings />
     </TabsContent>
     <Alert v-if="error && group!=='appearance'" class="notice error" role="alert" variant="destructive">{{ error }}</Alert>
-    <TabsContent value="general" class="min-w-0">
+    <TabsContent v-if="visited.has('general')" value="general" class="min-w-0">
       <Card v-if="info" class="platform-section block gap-0 py-0 shadow-none" :aria-busy="loading">
         <div class="section-heading">
           <h2>本机工作台</h2>
@@ -393,32 +397,22 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
       <OpenUiModelSettingsCard />
       <DelegationGuardrailsCard />
     </TabsContent>
-    <TabsContent value="pi" class="min-w-0"><PiSettingsPanel :active="group === 'pi'" /></TabsContent>
-    <TabsContent value="cua" class="min-w-0"><CuaSettingsPanel :active="group === 'cua'" /></TabsContent>
-    <TabsContent value="mobile" class="min-w-0"><MobileDevicesSettingsPanel :active="group === 'mobile'" /></TabsContent>
-    <TabsContent value="backup" class="min-w-0"><BackupForms /></TabsContent>
-    <TabsContent value="storage" class="min-w-0"><StorageMaintenance :active="group === 'storage'" /></TabsContent>
-    <TabsContent value="engineering" class="min-w-0"><EngineeringPanel :root-path="typeof route.query.root === 'string' ? route.query.root : undefined" /></TabsContent>
-    <TabsContent value="external" class="min-w-0"><ExternalLinks /></TabsContent>
+    <TabsContent v-if="visited.has('pi')" value="pi" class="min-w-0"><PiSettingsPanel :active="group === 'pi'" /></TabsContent>
+    <TabsContent v-if="visited.has('cua')" value="cua" class="min-w-0"><CuaSettingsPanel :active="group === 'cua'" /></TabsContent>
+    <TabsContent v-if="visited.has('mobile')" value="mobile" class="min-w-0"><MobileDevicesSettingsPanel :active="group === 'mobile'" /></TabsContent>
+    <TabsContent v-if="visited.has('backup')" value="backup" class="min-w-0"><BackupForms /></TabsContent>
+    <TabsContent v-if="visited.has('storage')" value="storage" class="min-w-0"><StorageMaintenance :active="group === 'storage'" /></TabsContent>
+    <TabsContent v-if="visited.has('engineering')" value="engineering" class="min-w-0">
+      <EngineeringPanel :root-path="typeof route.query.root === 'string' ? route.query.root : undefined" />
+    </TabsContent>
+    <TabsContent v-if="visited.has('external')" value="external" class="min-w-0"><ExternalLinks /></TabsContent>
   </Tabs>
 </template>
 <style scoped>
 .settings-navigation {
   display: flex;
-  justify-content: flex-start;
   width: 100%;
-  height: auto;
-  min-width: 0;
-  padding: 4px;
-  gap: 4px;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
   margin-bottom: 12px;
-}
-.settings-navigation :deep([data-slot='tabs-trigger']) {
-  flex: 0 0 auto;
-  min-height: var(--yss-control-min-height);
-  padding-inline: 12px;
 }
 .settings-facts :deep(th) {
   width: 150px;

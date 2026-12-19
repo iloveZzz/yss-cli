@@ -97,7 +97,7 @@ async function copyText(text: string, label: string) {
       >
         <FolderOpen :size="14" aria-hidden="true" />
         <span v-if="!compact" class="topbar-project-open-label">打开</span>
-        <ChevronDown v-if="!compact" :size="12" class="opacity-65" aria-hidden="true" />
+        <ChevronDown v-if="!compact" :size="12" aria-hidden="true" />
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent

@@ -154,7 +154,7 @@ export function analyzeChannelReuse(
   activeAssistants: readonly ExistingAssistantRef[],
   folders: readonly ExistingFolderRef[],
   memberOverrides?: Readonly<Record<string, string>>,
-  reuseExistingMembers = false,
+  reuseExistingMembers = preset.id === 'channel-rnd-delivery',
   channelName = preset.name,
 ): ChannelReusePlan {
   const targetFolderName = channelFolderName(channelName, folders.map(folder => folder.name))
@@ -171,6 +171,7 @@ export function analyzeChannelReuse(
       if (coordinator) return a.canCoordinate === true
       if (a.profile !== cliProfile || a.canReceive === false) return false
       if (a.scenarioId) return a.scenarioId === member.scenarioId
+      if (preset.id === 'channel-rnd-delivery' && a.canReceive === true) return true
       return a.name === roleName && !!memberPreset?.title && a.title === memberPreset.title
     })
     // A reused coordinator is explicitly chosen and becomes read-only in this channel only.
@@ -288,6 +289,16 @@ export function validateUnassignedRoles(templateId: string, input: Pick<Scenario
     throw new WorkbenchError('FORBIDDEN', '未分配工程的岗位仅允许只读。', 403)
 }
 
+// Use the same default seats for the preview, its digest and the committed proposal.
+export function scenarioCoordinatorRole(preset: SetupScenarioPreset, plan: ChannelReusePlan,
+  input: Pick<ScenarioPlanInput, 'coordinatorRole' | 'memberOverrides' | 'unassignedRoles'> = {}) {
+  if (input.coordinatorRole) return input.coordinatorRole
+  if (preset.id !== 'channel-rnd-delivery' || input.memberOverrides?.[coordinatorScenarioId]) return coordinatorScenarioId
+  const candidate = plan.members.find(m => m.roleScenarioId !== coordinatorScenarioId &&
+    !input.unassignedRoles?.includes(m.roleScenarioId) && m.matchedAssistants.some(a => a.id === m.selectedAssistantId && a.canCoordinate))
+  return candidate?.roleScenarioId ?? preset.defaultMemberScenarioId ?? coordinatorScenarioId
+}
+
 export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioProposalPlan {
   validateUnassignedRoles(input.preset.id, input)
   const { preset, customName, projectId, runtime, activeAssistants, activeChannels, folders, skillCandidates } = input
@@ -337,8 +348,8 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
   const folderRef = { folderName: reusePlan.folderName! }
   const operations: Record<string, unknown>[] = [{ kind: 'create_folder', name: folderRef.folderName }]
 
-  const hostRole = input.coordinatorRole ?? coordinatorScenarioId
   const answerRole = input.defaultRole ?? preset.defaultMemberScenarioId
+  const hostRole = scenarioCoordinatorRole(preset, reusePlan, input)
   const roles = reusePlan.members.filter(m => hostRole === coordinatorScenarioId || m.roleScenarioId !== coordinatorScenarioId)
   const seats = new Map(roles.map(m => [m.roleScenarioId, m]))
   const host = seats.get(hostRole)

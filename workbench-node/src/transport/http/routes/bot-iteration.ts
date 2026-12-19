@@ -1,3 +1,4 @@
+import { requireBotDetail } from './bot-projection.js'
 import { registerBotWatcherRoutes } from './bot-watchers.js'
 import { registerBotQueuedNotesRoutes } from './bot-queued-notes.js'
 import { checkProjectAccess } from '../project-access.js'
@@ -142,10 +143,12 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
   })
 
   app.get('/api/bots/cognitive-reviews/:id', (request, response) => {
+    requireBotDetail(request)
     response.json(ctx.cognitiveReviews.get(opaqueId.parse(request.params.id)))
   })
 
   app.post('/api/bots/cognitive-reviews', ctx.localRead(async (request) => {
+    requireBotDetail(request)
     const actor = extractActor(request)
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const awaitCompletion = body.awaitCompletion === true
@@ -157,6 +160,7 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
   }))
 
   app.post('/api/bots/cognitive-reviews/:id/stop', (request, response) => {
+    requireBotDetail(request)
     const stalled = ctx.health.snapshot().status === 'stalled'
     const out = ctx.cognitiveReviews.stop(opaqueId.parse(request.params.id), stalled)
     response.json(out)
@@ -455,6 +459,7 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
   })
 
   app.post('/api/bots/overview/proposals/sign-l1-draft', ctx.localRead(async (request) => {
+    requireBotDetail(request)
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const draftId = opaqueId.parse(body.draftId)
     const updated = await ctx.l1Drafts.convert(draftId, body, {

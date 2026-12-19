@@ -1,5 +1,5 @@
 import { channelStatusQuestion, evidenceQuestion, workListQuestion } from './bot-channel-info.js'
-import { assignedChannelProject, capableMembers, capabilityIssue, channelWork, implementationIntent, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
+import { assignedChannelProject, capableMembers, capabilityIssue, channelWork, implementationIntent, wholeSpecDelivery, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
 import { topicPreviewOnly, instructionText, writeRestriction } from './bot-matter-control.js'
 
 export { implementationIntent } from './bot-channel-capabilities.js'
@@ -17,7 +17,7 @@ export function requiresRepair(text: string): boolean {
   if (phasedRepair(text)) return true
   const intent = implementationIntent(text)
   if (intent.allReadOnly) return false
-  if (intent.writes('frontend') || intent.writes('backend')) return true
+  if (businessDelivery(text) || wholeSpecDelivery(instructionText(text)) || intent.writes('frontend') || intent.writes('backend')) return true
   // A request for analysis or a repair proposal does not require a code change.
   const work = instructionText(text)
     .replace(/(?:实现|修复)(?:的)?(?:影响|边界|方案|建议|成本|难度|风险|思路|原理|细节|路径|计划|可行性|工作量)/g, '')
@@ -37,7 +37,7 @@ export function assignedWork(text: string) {
 
 export function asksForAnswer(prompt: string) {
   const text = instructionText(prompt)
-  return !asksToContinue(text) && !needsCoordination(text) && (explanation(text) || asksForExplanation(text) ||
+  return continuationQuestion(text) || !asksToContinue(text) && !needsCoordination(text) && (explanation(text) || asksForExplanation(text) ||
     /^(?:请问|为什么|什么是|如何理解)|(?:是什么意思|有什么区别|是否完成|能解释一下)[？?]?$/.test(text))
 }
 
@@ -60,22 +60,55 @@ export function waitsForVerification(text: string) {
   return channelWork(text).verificationHandoff
 }
 
+// An explicit change to a product is a delivery request even when it names
+// neither the repositories nor an existing specification. This only selects
+// the intake route. No text grants a write or selects another user's project.
+export function businessDelivery(prompt: string) {
+  const text = deliveryInstruction(prompt)
+  if (!text || topicPreviewOnly(prompt) || /[?？]|[吗呢][。!\s]*$|如何|怎么|为什么|是否|能否|可否|能不能|请问|假如|假设|如果|建议|可行性|评估|分析|解释|讨论|只问|仅咨询|只读|只查|先看|方案|等我|由我确认|只(?:做|需|要)?(?:复测|验证|验收|排查)|进展|进度|做到哪|做完了|已经|已完成/.test(text)) return false
+  if (/(?:不要|先不|暂不|禁止|不许|不能|不必|不需要|无需|别|不)(?:再|继续|直接)?(?:增加|新增|添加|加上|改|动|做|写|实现|开发|执行|协调|转交|委派)|只(?:请|让)?你|仅限本人/.test(text) ||
+      /(?:编写|生成|创建|补充|修订|新增|修改|完善|增加|添加|加上|调整|实现).{0,10}(?:原型|规格|文档|用例|脚手架|助手|成员|频道|权限配置|计划|提醒|订阅|[Ss]pec\b)|初始化|建仓|接入工程/.test(text)) return false
+  return /^[^,;。\n]{0,48}?(?:新增|增加|添加|加上|补上|改成|改为|改造|支持|实现|开发|完善|优化|修复|调整|移除|取消掉|去掉)\s*[^,;。\n]{2,}/.test(text) &&
+    !/^(?:例如|示例|说明|看看|查询|查看|解释|确认|保留)|(?:新增|增加|添加|实现|支持|开发|调整|修复)(?:的|了|情况|人员|助手|进展|方式|思路|难度|成本|风险|说明|记录|哪些|什么)|(?:前端|后端)(?:助手)?(?:自己|单独)/.test(text)
+}
+
 /** A request for progress must not wake workers or change the objective. */
 export function deliveryRequest(prompt: string) {
-  const text = instructionText(prompt)
+  if (businessDelivery(prompt)) return true
+  // A publication veto only limits release. The original instruction is retained for the worker.
+  const text = deliveryInstruction(prompt)
   return !/怎么|如何|为什么|是否|能否|可否|先不|不要|只问|仅咨询|只读|方案|等我|[?？]/.test(text) &&
-    /(?:做完|实现|完成|开发|修好|修复|交付).{0,32}(?:并|后|再|和|及|然后|自动)(?:完成|进行|自动)?(?:验收|复验|验证|实测|测试)/.test(text)
+    (wholeSpecDelivery(text) || /(?:做完|实现|完成|开发|修好|修复|交付).{0,32}(?:并|后|再|和|及|然后|自动)(?:完成|进行|自动)?(?:验收|复验|验证|实测|测试)/.test(text))
+}
+
+export function deliveryInstruction(prompt: string) {
+  return instructionText(prompt)
+    .replace(/(?:先|暂时)?(?:不要|别|不许|不得|禁止|先不|暂不|无需)(?:自动|直接)?(?:发布|上线|部署|推送)(?=$|[,。;!\s])/g, '')
+    .replace(/(?:请|要)?(?:及时|持续|定期|随时)?(?:反馈|同步|汇报|报告|更新)(?:一下)?(?:工作|开发|执行)?(?:进展|进度)|(?:进展|进度)(?:请|要)?(?:及时|持续|定期|随时)?(?:反馈|同步|汇报|报告|更新)/g, '')
+    .replace(/[,;。\s]+$/g, '')
 }
 
 export function asksForStatus(prompt: string) {
+  if (continuationQuestion(prompt)) return true
   if (workListQuestion(instructionText(prompt)) || evidenceQuestion(instructionText(prompt))) return true
-  const text = instructionText(prompt).trim()
+  const original = instructionText(prompt)
+  const instructions = deliveryInstruction(original)
+  if (businessDelivery(instructions)) return false
+  const text = /做完|完成|执行|交付|开发|实现|修复|验收|推进|联调|复测|继续/.test(instructions) &&
+    !/^[请]*(?:只|仅)(?:看|问|查)|[?？]|怎么|为什么|是否|能否/.test(instructions) ? instructions : original
   return /进度|进展|状态|做到哪|做完了?吗|完成了?吗|怎么样了|还差什么|还剩多少|\bstatus\b/i.test(text) &&
     !/(?:然后|同时|并且|顺便|并|再|继续|接着|恢复|立即)(?:请|帮我)?(?:执行|修复|处理|派|做|协调|分工|跟进|开发|实现|修改|推进)|(?:请|要求|安排|让).{0,10}(?:开发|实现|修复|排查|核对|回归|派工|修改)/.test(text)
 }
 
 export function asksToContinue(text: string) {
+  if (continuationQuestion(text)) return false
   return /^(?:请|麻烦|帮我|请帮我)?(?:继续|接着|接续|跟进上次|回到上次|还是刚才)/.test(instructionText(text))
+}
+
+export function continuationQuestion(prompt: string) {
+  const text = instructionText(prompt)
+  return /^(?:请问|请|麻烦|帮我|请帮我)?(?:继续|接着|接续|恢复|跟进上次|回到上次|还是刚才)/.test(text) &&
+    /[?？]|[吗么呢][。! ]*$|为什么|是否|怎么办|有何影响|如果|假如|先别|先不|不再|暂不/.test(text)
 }
 
 function asksForExplanation(text: string) {
@@ -126,6 +159,7 @@ export function routeChannel(prompt: string, recipients: string[], roles: Record
     const issue = capabilityIssue(text, roles[id] ?? 'custom', capability?.(id))
     return { mode: 'direct', id, reason: '点名直达', ...(task.home && { homeSetup: true }), ...(issue && { needsCapability: true, warning: issue }) }
   }
+  if (!recipients.length && continuationQuestion(prompt)) return { mode: 'answer', reason: '仅回答，不恢复执行' }
   if (!explicitMatter && !recipients.length && channelStatusQuestion(prompt)) return { mode: 'answer', reason: '频道工程概况' }
   if (explicitMatter || recipients.length > 1 || needsCoordination(text) || writeRestriction(prompt) ||
       /另建事项|新建事项|新事项|另一个(?:问题|目标)|独立(?:目标|事项)/.test(text)) {

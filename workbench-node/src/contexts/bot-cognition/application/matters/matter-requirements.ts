@@ -1,6 +1,7 @@
 import type { MatterCheck } from '../../../../protocol/contracts/bot-matter.js'
 import type { MatterRecord } from '../../infrastructure/bot-cognition-repositories.js'
 import type { MatterContext } from './matter-selection.js'
+import { implementationAreas } from './matter-spec.js'
 
 export function validScope(path: string): boolean {
   if (!path || /[\\:*?"<>|\u0000-\u001f]/.test(path)) return false
@@ -27,20 +28,33 @@ export function memberRole(ctx: MatterContext, id: string) {
 // original successful proof, including indirect dependencies, even after it became stale.
 export function publishSources(m: MatterRecord, ctx: MatterContext) {
   if (!m.projectId) return
+  const writers = m.specSource ? m.plan?.steps.filter(s => s.write) ?? [] : []
+  const writer = writers.length === 1 ? writers[0] : undefined
   for (const c of m.checks) {
     if (c.requiredSources) continue
     const original = m.evidence.find(e => e.checkId === c.id && e.passed && !c.needsSources)
+    // A native combination proves the frozen inputs. Its observed file set is not a new permission or AC.
+    if (original?.combination) continue
     if (original) {
       c.requiredSources = { names: original.dependsOn, files: original.files ?? [] }
       continue
     }
     const joint = /跨(?:仓|工程|项目)|联调|前后端|前端.*后端|后端.*前端/
     const sample = /固定(?:空|样本)|不请求后端/.test(c.expected)
-    const linked = !sample && (joint.test(c.expected) || (joint.test(m.goal) &&
+    // A mention of an unchanged project is not an evidence dependency. Keep
+    // explicit read-only checks, named files and genuine integration checks.
+    const scope = c.expected + ' ' + m.goal
+    const dependency = writer?.role === 'frontend'
+      ? /(?:只读|读取|依赖|请求|访问|实测|比对|核对|核验|验证|取证).{0,8}(?:后端|服务端)|(?:后端|服务端).{0,6}(?:只读|日志|取证|响应|返回)/.test(scope)
+      : writer?.role === 'backend' && /(?:只读|读取|依赖|实测|核对|验证|取证).{0,8}前端|前端.{0,6}(?:只读|取证)/.test(scope)
+    const linked = !sample && (dependency || joint.test(c.expected) || (joint.test(m.goal) &&
       /请求|响应|返回行|返回结果|清空|第二页|契约/.test(c.expected) && !/仅前端|独立/.test(c.expected)))
     if (!linked && !(sample && joint.test(m.goal))) continue
+    const areas = writer && !sample && !dependency && !/跨(?:仓|工程|项目)|联调|前后端/.test(scope)
+      ? implementationAreas([c.expected]) : []
+    const single = writer && areas.length === 1 && areas[0] === writer.role
     const names = new Set<string>()
-    const roles = sample ? ['frontend'] : ['frontend', 'backend']
+    const roles = single ? [writer.role] : sample ? ['frontend'] : ['frontend', 'backend']
     let resolved = 0
     for (const role of roles) {
       const planned = m.plan?.steps.filter(s => s.role === role) ?? []
@@ -61,7 +75,7 @@ export function publishSources(m: MatterRecord, ctx: MatterContext) {
     const mentioned = c.expected.split(/[^a-zA-Z0-9._-]+/u)
     for (const id of ids) if (mentioned.includes(id)) names.add(id)
     const sharedProject = resolved === 2 && names.size === 1 && !/跨(?:仓|工程|项目)/.test(c.expected + ' ' + m.goal)
-    if (names.size < 2 && !sharedProject) { c.needsSources = true; continue }
+    if (names.size < 2 && !sharedProject && !(single && resolved === 1)) { c.needsSources = true; continue }
     const files: File[] = []
     for (const match of c.expected.matchAll(/(?:后端|前端)?\s*([a-zA-Z0-9._-]+)\s*(?:的|:|：|\/)\s*([a-zA-Z0-9_./-]+\.[a-z0-9]+)/gi)) {
       if (names.has(match[1]!) && validScope(match[2]!)) files.push({ projectId: match[1]!, path: match[2]! })

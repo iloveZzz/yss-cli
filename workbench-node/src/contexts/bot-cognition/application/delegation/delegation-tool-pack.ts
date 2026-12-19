@@ -318,6 +318,8 @@ export class DelegationToolPack {
         reason: 'DELEGATION_SECRET_BLOCKED',
       })
     }
+    if (caller.receivingSummary && task.fullReplyLength && task.fullReplyLength !== fullText.length)
+      throw new WorkbenchError('CONFLICT','当前原文长度与该次回执记录不同，无法补读。',409)
     const slice = fullText.slice(input.offset, input.offset + input.limit)
     const nextOffset = input.offset + slice.length
     const hasMore = nextOffset < fullText.length

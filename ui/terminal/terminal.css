@@ -143,8 +143,6 @@ button:disabled { opacity: .55; }
   border-radius: var(--brand-border-radius);
   color: var(--brand-color-text);
   background: transparent;
-  transition: background-color var(--workbench-motion-fast),
-    border-color var(--workbench-motion-fast), color var(--workbench-motion-fast);
 }
 .panel-button[aria-disabled='true'] { cursor: default; opacity: .55; }
 .panel-button > svg { grid-area: 1 / 1; pointer-events: none; }
@@ -159,7 +157,7 @@ button:disabled { opacity: .55; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .panel-button > svg { transition: opacity var(--workbench-press-release); }
+  .panel-button > svg { transition: opacity var(--workbench-motion-feedback); }
 }
 
 .session-bar {
@@ -181,7 +179,7 @@ button:disabled { opacity: .55; }
   white-space: nowrap;
 }
 .button:hover:not(:disabled) { background: var(--yss-colors-primary-bg); }
-.button.primary { --press-fill: var(--workbench-press-ink); border-color: transparent; background: var(--primary); color: var(--yss-color-on-primary); }
+.button.primary { border-color: transparent; background: var(--primary); color: var(--yss-color-on-primary); }
 .button.primary:hover:not(:disabled) { background: var(--yss-color-primary-control-hover); }
 
 .tablist {

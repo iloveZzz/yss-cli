@@ -16,6 +16,7 @@ import {
   consumePendingOverviewPosition,
   lastBotOverview,
   overviewDestination,
+  withOverviewSource,
   overviewOrigin,
   rememberOverviewPosition,
   returnToBotOverview,
@@ -62,14 +63,14 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
       if (row.stateCode === 'watchers_restart_paused') return Boolean(paused?.length)
       return row.target.kind !== 'conversation' || sessions.has(row.target.conversationId)
     }
-    const items = snapshot.items.filter(visible).map(row => {
+    const items = snapshot.items.filter(visible).map(withOverviewSource).map(row => {
       if (row.stateCode !== 'watchers_restart_paused' || !paused || paused.length === snapshot.restartPausedWatchers?.count) return row
       return { ...row, stateLabel: `重启待恢复盯盘（${paused.length} 项）`,
         title: `工作台冷重启已暂停 ${paused.length} 条未过期盯盘/会话跟进` }
     })
     return {
       ...snapshot, items, attentionCount: items.filter(row => row.section === 'attention').length,
-      archivedRecent: snapshot.archivedRecent?.filter(visible),
+      archivedRecent: snapshot.archivedRecent?.filter(visible).map(withOverviewSource),
       restartPausedWatchers: paused && { items: paused, count: paused.length },
     }
   })

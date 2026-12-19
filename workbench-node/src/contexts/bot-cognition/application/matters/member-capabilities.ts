@@ -234,7 +234,16 @@ export class MemberCapabilities {
     ])
     if (info.blocked) throw new WorkbenchError('NOT_READY', info.blocked + '，未派发任何分工。', 503)
     const entry = this.describe(ctx, id, matter)
-    const issue = capabilityIssue(matter?.goal ?? '', entry.role, entry, true)
+    // Oral goals need not name an engineering role. Recheck the authorized
+    // skills and write limits for the actual assignment at dispatch time.
+    const step = matter?.plan?.steps.find(s => s.assistantId === id)
+    let goal = matter?.goal ?? ''
+    if (matter?.specSource && step?.write && (step.role === 'frontend' || step.role === 'backend')) {
+      if (step.projectChanged || entry.role !== step.role || step.projectId !== entry.projectId)
+        throw new WorkbenchError('CONFLICT', '实施成员的岗位或工程已变化，请核对分工。', 409)
+      goal += step.role === 'frontend' ? ',完成前端开发' : ',完成后端开发'
+    }
+    const issue = capabilityIssue(goal, entry.role, entry, true)
     if (issue) throw new WorkbenchError('CONFLICT', String(this.config(id).name) + '：' + issue + '。请检查成员能力。', 409)
     if (matter && requiresBrowser(channelWork(matter.goal), entry.role)) {
       const policy = this.gui(ctx, id, entry.projectId, entry.vision, entry.tools.browser)

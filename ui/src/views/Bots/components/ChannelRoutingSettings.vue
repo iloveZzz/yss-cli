@@ -21,7 +21,7 @@ function rolesFor(channel: ChannelSettings) {
 }
 const roles = computed(() => rolesFor(fields.value))
 const policy = computed(() => fields.value.routing ?? { enabled: false, examples: {} })
-const hostId = (settings: ChannelSettings) => settings.addCoordinator ? '' : settings.coordinatorId ?? settings.defaultAssistantId
+const hostId = (settings: ChannelSettings) => settings.coordinatorId ?? settings.defaultAssistantId
 const host = computed(() => hostId(fields.value))
 const compare = shallowRef('')
 const template = computed(() => findSetupScenarioPreset(compare.value || policy.value.template || ''))
@@ -56,12 +56,11 @@ function preview(settings: ChannelSettings, lookup: (id: string) => ChannelCapab
   const target = channelDestination(sample.value, [], rolesFor(settings), false, lookup,
     { routing: settings.routing, hostId: hostId(settings), defaultId: settings.defaultAssistantId })
   const host = hostId(settings)
-  const pendingHost = target.mode === 'coordinate' && settings.addCoordinator
-  const ids = target.independent ?? target.candidates ?? (target.mode === 'clarify' || pendingHost ? [] :
+  const ids = target.independent ?? target.candidates ?? (target.mode === 'clarify' ? [] :
     [target.id ?? (target.mode === 'coordinate' ? host : settings.defaultAssistantId)])
   const clarify = target.mode === 'clarify'
   const candidate = ids.map(id => settings.memberIds.includes(id) ? label(id) : '岗位空缺').join('、')
-  const destination = pendingHost ? '保存时新建协调员' : (clarify && candidate ? '候选 · ' : '') + candidate
+  const destination = (clarify && candidate ? '候选 · ' : '') + candidate
   const tag = lookup(host)?.selectorTag
   const scope = settings.routing
   const reason = target.pending && (!tag || (scope?.selectorGrant ? tag !== scope.selectorGrant : scope?.textGrants !== undefined))
@@ -73,7 +72,7 @@ function preview(settings: ChannelSettings, lookup: (id: string) => ChannelCapab
 const result = computed(() => preview(fields.value, capability))
 const prior = computed(() => props.saved && preview(props.saved, id => byMember.value.get(id)))
 const adjusted = computed(() => {
-  const relevant = (s: ChannelSettings) => [s.routing, s.memberIds, s.memberDuties, s.defaultAssistantId, hostId(s), s.addCoordinator]
+  const relevant = (s: ChannelSettings) => [s.routing, s.memberIds, s.memberDuties, s.defaultAssistantId, hostId(s)]
   return props.saved && (changedProjects.value.size || JSON.stringify(relevant(props.saved)) !== JSON.stringify(relevant(fields.value)))
 })
 const sameResult = computed(() => prior.value && JSON.stringify(prior.value) === JSON.stringify(result.value))
@@ -266,7 +265,7 @@ function reset() {
         <p v-if="template && !changes.length" class="text-muted-foreground">没有可采用的模板差异。</p>
         <details v-if="template && changes.length" class="border-t pt-2">
           <summary class="cursor-pointer">对照模板 · {{ template.name }} · v{{ routingRevision }}</summary>
-          <p class="mt-2">一般答复 · {{ label(fields.defaultAssistantId) }}　主持 · {{ fields.addCoordinator ? '保存时新建协调员' : label(host) }}</p>
+          <p class="mt-2">一般答复 · {{ label(fields.defaultAssistantId) }}　主持 · {{ label(host) }}</p>
           <p>仅对照职责与示例。一般答复、主持、成员权限和起步案例保持本频道设置。</p>
           <div v-for="change in changes" :key="change.role" class="grid gap-1 border-b py-2 [overflow-wrap:anywhere]">
             <strong>{{ change.name }} · {{ change.id ? label(change.id) : '岗位空缺或多人匹配，请核对成员' }}</strong>

@@ -1,17 +1,15 @@
 .tabs.spec-detail-tabs[data-slot='tabs-list'] {
   width: 100%; height: auto; justify-content: flex-start; gap: 24px;
   margin-bottom: 16px; padding: 0; border: none; border-bottom: 1px solid var(--workbench-border);
-  border-radius: 0; background: transparent; overflow: visible;
+  border-radius: 0; background: transparent; overflow-x: auto;
 }
 .tabs.spec-detail-tabs [data-slot='tabs-trigger'] {
-  flex: none; position:relative; height: 40px; min-width:0; padding: 0 5px; gap: 6px;
+  flex: none; position:relative; height: 40px; min-width:max-content; padding: 0 5px; gap: 6px;
   border: 0; border-radius: 0; box-shadow:none; background:transparent;
   font-size: 13px; font-weight: 550; color:var(--workbench-secondary); outline-offset: -2px;
 }
 .tabs.spec-detail-tabs [data-slot='tabs-trigger']:is(:hover,[aria-selected='true']) { color:var(--workbench-action-hover) }
-.tabs.spec-detail-tabs [data-slot='tabs-trigger'][aria-selected='true']::after {
-  content:''; display:block; position:absolute; inset:auto 0 0; height:2px; background:currentColor;
-}
+.tabs.spec-detail-tabs [data-slot='tabs-indicator'] { background:var(--workbench-action-hover) }
 @container reader (max-width:430px) {
   .tabs.spec-detail-tabs[data-slot='tabs-list'] { gap:6px; justify-content:space-between }
   .tabs.spec-detail-tabs [data-slot='tabs-trigger'] { gap:4px; padding-inline:2px }

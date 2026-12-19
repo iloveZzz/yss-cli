@@ -285,7 +285,7 @@ function onListKeydown(event: KeyboardEvent) {
           </template>
         </span>
         <ChevronDown
-          class="size-3 shrink-0 text-muted-foreground opacity-55 transition-transform duration-200 ease-out group-hover:opacity-80 group-data-[state=open]:rotate-180 group-data-[state=open]:opacity-90"
+          class="size-3 shrink-0 text-muted-foreground transition-transform duration-200 ease-out group-hover:text-foreground group-data-[state=open]:rotate-180 group-data-[state=open]:text-foreground"
           aria-hidden="true"
         />
       </button>
@@ -456,7 +456,7 @@ function onListKeydown(event: KeyboardEvent) {
 }
 
 .bot-model-trigger-placeholder {
-  color: color-mix(in srgb, var(--brand-color-text-secondary) 85%, transparent);
+  color: var(--ap-dim);
 }
 
 .bot-model-trigger[data-unset='true'] {

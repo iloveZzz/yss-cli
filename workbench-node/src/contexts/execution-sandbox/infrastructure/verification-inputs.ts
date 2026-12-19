@@ -6,6 +6,10 @@ import { digest, identifier, sha256, WorkbenchError } from '../../../protocol.js
 /** Workbench-owned text blobs only. Callers cannot supply filesystem roots, links or commands. */
 export interface VerificationInputs {
   digest: string
+  manifest?: {
+    specDigest: string
+    candidates: { projectId: string; snapshot: string; baseline: string; changes: { path: string; deleted: boolean; executable: boolean }[] }[]
+  }
   files: { projectId: string, path: string, digest: string, text: string }[]
 }
 
@@ -14,7 +18,10 @@ export function materializeInputs(runRoot: string, inputs?: VerificationInputs) 
   const root = join(runRoot, 'upstream')
   mkdirSync(root, { mode: 0o700 })
   digest.parse(inputs.digest)
-  if (!inputs.files.length) throw new WorkbenchError('CONFLICT', '上游输入为空。', 409)
+  if (inputs.manifest) {
+    digest.parse(inputs.manifest.specDigest)
+    writeFileSync(join(root,'.yss-inputs.json'), JSON.stringify(inputs.manifest), { flag:'wx',mode:0o400 })
+  } else if (!inputs.files.length) throw new WorkbenchError('CONFLICT', '上游输入为空。', 409)
   for (const item of inputs.files) {
     const rel = normalizeRelativePath(item.path)
     const project = identifier.parse(item.projectId)

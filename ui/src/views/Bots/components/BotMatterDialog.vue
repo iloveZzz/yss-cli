@@ -21,7 +21,6 @@ import BotMatterReview from './BotMatterReview.vue'
 
 const props = defineProps<{
   scopeIds?: string[]
-  initialGoal?: string
   action: MatterDialog
   channel: Channel
   catalog: BotCatalog
@@ -32,7 +31,7 @@ const emit = defineEmits<{
   action: [action: MatterDialog]; close: []; accepted: [id: string]; trace: [traceId: string, id: string]; round: [id: string]
 }>()
 const origin = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
-const item = props.action === 'create' ? undefined : props.matters.current
+const item = props.matters.current
 const inspections = item && props.action === 'decision' ? returnedInspections(item) : []
 const requested = item?.scopes.filter(s => pendingScope(item,s) && (!props.scopeIds || props.scopeIds.includes(s.id))) ?? []
 const change = shallowRef<InstanceType<typeof BotMatterChange>>()
@@ -40,15 +39,14 @@ const initialHost = props.channel.settings.coordinatorId ?? props.channel.settin
 const changed = computed(() => item ? item.id !== props.matters.current?.id || item.version !== props.matters.current.version
   : initialHost !== (props.channel.settings.coordinatorId ?? props.channel.settings.defaultAssistantId))
 const selectable = computed(() => (props.matters.canManage && (props.action !== 'approveScope' || !props.matters.uncertain))
-  || (props.matters.canCoordinate && ['create','takeover','resume','summarize'].includes(props.action))
+  || (props.matters.canCoordinate && ['takeover','resume','summarize'].includes(props.action))
   || (props.matters.emergencyOnly && (props.action === 'takeover' || (props.matters.canStop && ['terminate','revokeInvite','revokeScope'].includes(props.action)))))
-const inspecting = ['proof','trace'].includes(props.action)
 const title = props.action === 'summarize' && item?.takenOver ? '手动汇总' : matterDialogTitles[props.action]
 const confirmText: Partial<Record<MatterDialog, string>> = {
   keepGoal: item?.objective === 'clarifying' ? '只问可行性，保留原目标' : '保留原目标',
   narrowGoal: '确认仅保留定位', finish: '仅核对现有结果',
   approveScope: item?.objective === 'phased' ? '确认方案并批准所列修改' : '确认所选范围', requestScope: '提交申请', revokeScope: '撤销所选许可', invite: '确认邀请并共享',
-  renameMatter: '保存标题', return: '确认退回', create: '建立事项', takeover: '确认接管', resume: '确认恢复', terminate: '确认终止',
+  renameMatter: '保存标题', return: '确认退回', takeover: '确认接管', resume: '确认恢复', terminate: '确认终止',
 }
 const error = shallowRef('')
 const errorField = shallowRef('')
@@ -58,7 +56,7 @@ const deliveries = shallowRef<DeliverySummary[]>([])
 const loadingDeliveries = shallowRef(false)
 const form = reactive({
   limitSharing: false, sharedFiles: '',
-  displayTitle: item?.displayTitle ?? '', defer: false, goal: props.initialGoal || '', checks: '', readOnly: false, assistant: '', reason: '', scope: '', impact: '',
+  displayTitle: item?.displayTitle ?? '', defer: false, goal: '', checks: '', assistant: '', reason: '', scope: '', impact: '',
   project: '', rounds: '', minutes: '', purpose: '', brief: '', expires: '', inviteId: '', deliveryId: '',
   selected: props.action === 'approveScope' && requested.length === 1 ? [requested[0]!.id] : [] as string[],
   exitJob: '', checkedExit: false,
@@ -113,10 +111,6 @@ function buildCommand(reject: boolean, withdraw: boolean): MatterCommand {
   const action = withdraw ? 'withdrawScope' : reject ? 'rejectScope' : props.action
   const requestId = crypto.randomUUID()
   const checks = form.checks.split('\n').map(line => line.trim()).filter(Boolean)
-  if (action === 'create') {
-    const goal = required(form.goal, 'goal', '请填写事项目标。')
-    return { action, requestId, goal, displayTitle: form.displayTitle.trim() || undefined, readOnly: form.readOnly, checks: checks.length ? checks : undefined }
-  }
   if (!item || changed.value) throw new Error('事项已变化，请重新核对。')
   const base = { requestId, matterId: item.id, version: item.version }
   if (change.value) return change.value.build(requestId)
@@ -208,12 +202,12 @@ const dialogOpen = shallowRef(true)
         <DialogDescription>{{ item ? '当前事项 · ' + item.id.slice(0,8) : channel.settings.name + ' · 由 ' + name(initialHost) + ' 主持' }}</DialogDescription>
       </DialogHeader>
       <form class="matter-dialog-form" novalidate :aria-busy="saving" @submit.prevent="submit()">
-        <div class="matter-dialog-body grid content-start gap-3 px-1 py-1 text-[13px]" :inert="saving || (!inspecting && !!matters.pending)">
+        <div class="matter-dialog-body grid content-start gap-3 px-1 py-1 text-[13px]" :inert="saving || !!matters.pending">
           <BotMatterChange v-if="item && ['reviewWrites','addRepair','proposeSource','replaceSource','keepSource'].includes(action)"
             ref="change" :action="action" :name="name" :project="project" :matters="matters" @action="next => emit('action', next)" />
-          <BotMatterReview v-if="item && ['trace','proof','finish','takeover','resume','handover','terminate','summarize'].includes(action)"
+          <BotMatterReview v-if="item && ['finish','takeover','resume','handover','terminate','summarize'].includes(action)"
             :item="item"
-            :nodes="nodes" :catalog="catalog" :mode="action === 'trace' ? 'trace' : action === 'proof' ? 'proof' : 'control'"
+            :nodes="nodes" :catalog="catalog" mode="control"
             @trace="(traceId, id) => emit('trace', traceId, id)" @round="id => emit('round', id)" />
           <template v-if="item && ['decision','unlockRepair','narrowGoal','keepGoal','independentGoal'].includes(action)">
             <div class="space-y-2 rounded-lg bg-muted/60 p-3">
@@ -234,11 +228,15 @@ const dialogOpen = shallowRef(true)
               <Button v-if="item.objective === 'conflict'" type="button" variant="outline" @click="emit('action','unlockRepair')">核对只读限制</Button>
               <Button v-if="!item.readOnly || item.objective === 'phased'" type="button" variant="outline" @click="emit('action','requestScope')">补充授权</Button>
               <Button v-if="item.scopes.some(s => withdrawable(item!,s))" type="button" variant="outline" @click="emit('action','withdrawScope')">撤回非必要动作</Button>
-              <Button v-if="['repair','phased','narrowing'].includes(item.objective || '')" type="button" variant="outline" @click="emit('action','narrowGoal')">调整目标</Button>
+              <Button v-if="!item.specSource && ['repair','phased','narrowing'].includes(item.objective || '')" type="button" variant="outline" @click="emit('action','narrowGoal')">调整目标</Button>
             </div>
-            <Button v-if="action === 'unlockRepair'" type="button" variant="outline" @click="emit('action','narrowGoal')">维持只读，核对仅定位目标</Button>
+            <Button v-if="action === 'unlockRepair' && !item.specSource" type="button" variant="outline" @click="emit('action','narrowGoal')">维持只读，核对仅定位目标</Button>
             <p v-if="action === 'unlockRepair'">解除只读限制后追加实际修复与复验。仍需申请并批准具体修改范围。</p>
-            <template v-if="action === 'narrowGoal'">
+            <template v-if="action === 'narrowGoal' && item.specSource">
+              <p>确认版的验收条款保持不变。如只需定位，请另开只读事项。</p>
+              <Button v-if="item.objective === 'narrowing'" type="button" variant="outline" @click="emit('action','keepGoal')">保留原目标</Button>
+            </template>
+            <template v-else-if="action === 'narrowGoal'">
               <p v-for="check in item.checks" :key="check.id">{{ check.purpose === 'repair' || check.purpose === 'retest' || /修复|修好|复验|回归/.test(check.expected) ? '取消' : '保留' }} · {{ check.expected }}</p>
               <p>仍未确认修复 · {{ item.goal }}</p>
               <p>在途轮次 {{ item.rounds.filter(r => !r.endedAt).length }} · 已发生修改 {{ item.changedFiles.join('、') || '无' }}</p>
@@ -267,8 +265,8 @@ const dialogOpen = shallowRef(true)
             <label class="choice"><Checkbox id="matter-checkedExit" v-model="form.checkedExit" :disabled="!form.exitJob" />我已核对该轮次的实际执行进程，确认已经退出。</label>
             <p class="hint">仅核销所选轮次。其他直接轮次需逐个核对，子任务请到委派追踪核销。</p>
           </template>
-          <template v-if="matters.canManage && (action === 'create' || action === 'renameMatter')">
-            <label for="matter-title">显示标题{{ action === 'create' ? '（选填）' : '' }}</label>
+          <template v-if="matters.canManage && action === 'renameMatter'">
+            <label for="matter-title">显示标题</label>
             <Input id="matter-title" v-model="form.displayTitle" maxlength="32" placeholder="简短、易区分的名称" :aria-invalid="errorField === 'title'" />
             <div class="h-7 min-w-0">
               <Button v-if="suggestTitle(item?.goal || form.goal)" type="button" size="xs" variant="link" class="max-w-full p-0"
@@ -281,12 +279,7 @@ const dialogOpen = shallowRef(true)
               <p class="max-h-32 overflow-auto whitespace-pre-wrap text-muted-foreground">{{ item.goal }}</p>
             </template>
           </template>
-          <template v-if="action === 'create'">
-            <label for="matter-goal">事项目标<Textarea id="matter-goal" v-model="form.goal" maxlength="32768" :aria-invalid="errorField === 'goal'" /></label>
-            <label class="choice"><Checkbox v-model="form.readOnly" />限定只读，不申请修改</label>
-            <p class="hint">仅建立事项。之后可在原事项发起工作，现有草稿保持原样。</p>
-          </template>
-          <label v-if="action === 'checks' || action === 'create'" for="matter-checks">验收条件{{ action === 'create' ? '（可稍后补充）' : '' }}
+          <label v-if="action === 'checks'" for="matter-checks">验收条件
             <Textarea id="matter-checks" v-model="form.checks" placeholder="每行写一条预期结果" :aria-invalid="errorField === 'checks'" />
           </label>
           <template v-if="action === 'handover' || action === 'invite'">
@@ -413,14 +406,14 @@ const dialogOpen = shallowRef(true)
           </template>
         </div>
         <div class="matter-dialog-actions grid gap-2">
-          <p v-if="changed && !inspecting" role="alert" class="text-[12px] text-amber-800">{{ changeNotice }}</p>
+          <p v-if="changed" role="alert" class="text-[12px] text-amber-800">{{ changeNotice }}</p>
           <p v-if="matters.readError || error" class="text-xs text-destructive" role="alert">{{ error || matters.readError }}</p>
           <DialogFooter class="flex-wrap">
             <Button v-if="canReject" type="button" size="lg" variant="ghost" class="me-auto text-destructive" :disabled="!form.selected.length" @click="submit(true)">拒绝所选申请</Button>
             <Button v-if="preview" type="button" size="lg" variant="outline" :disabled="saving" @click="preview = false">返回编辑</Button>
-            <Button type="button" size="lg" variant="outline" :disabled="saving" @click="dialogOpen = false">{{ inspecting ? '关闭' : '取消' }}</Button>
+            <Button type="button" size="lg" variant="outline" :disabled="saving" @click="dialogOpen = false">取消</Button>
             <Button v-if="matters.pending && !saving" type="button" size="lg" :disabled="matters.loading" @click="verify">核对原操作</Button>
-            <Button v-else-if="!inspecting" type="submit" size="lg" :disabled="!selectable || saving || changed || change?.blocked || (action === 'approveScope' && (!form.selected.length || (item?.objective === 'phased' && !finding?.passed)))" :variant="['terminate','revokeInvite','revokeScope'].includes(action) ? 'destructive' : 'default'">
+            <Button v-else-if="!item?.specSource || !['checks','narrowGoal'].includes(action)" type="submit" size="lg" :disabled="!selectable || saving || changed || change?.blocked || (action === 'approveScope' && (!form.selected.length || (item?.objective === 'phased' && !finding?.passed)))" :variant="['terminate','revokeInvite','revokeScope'].includes(action) ? 'destructive' : 'default'">
               {{ saving ? '正在办理…' : action === 'invite' && !preview ? '预览共享内容' : change?.label || confirmText[action] || title }}
             </Button>
           </DialogFooter>
@@ -442,8 +435,6 @@ const dialogOpen = shallowRef(true)
   border-radius: 14px;
   overflow-wrap: anywhere;
 }
-.matter-dialog:is([data-action=sign], [data-action=proof]) { height: min(600px, 90dvh); }
-.matter-dialog:is([data-action=sign], [data-action=proof]) .matter-dialog-body { scrollbar-gutter: stable; }
 .matter-dialog[data-action=renameMatter] { height: min(350px,90dvh); }
 .matter-dialog-form {
   display: grid;

@@ -1,6 +1,6 @@
 import { historyField, newSpec, registrationKey } from './spec-registrations.js'
 import { documentTitle, metadataBlock, registrationTitle, withdrawnSpec } from '../domain/spec-governance-helpers.js'
-import { acceptedClauses } from '../application/spec-scope.js'
+import { acceptedClauses, verifiedScopeHead } from '../application/spec-scope.js'
 import { lstatSync, realpathSync } from 'node:fs'
 import { basename, extname, isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -67,6 +67,23 @@ const metadata = z.object({
 export function specMetadata(text: string) {
   const block = text.match(metadataBlock)
   return block ? metadata.parse(parseJson(block[1])) : undefined
+}
+
+// The offline reader also accepts a conventional main document. The
+// fallback defines its scope only. It is never a confirmation in itself.
+function candidateMetadata(path: string, text: string) {
+  const declared = specMetadata(text)
+  if (declared || /<!--\s*yss-spec/.test(text) || withdrawnSpec(text)) return declared
+  if (path.startsWith('docs/spec/') && /(?:^|[/-])spec\.md$/i.test(path))
+    return metadata.parse({ schemaVersion: 1, scope: '完整主文档 ' + path })
+}
+
+function ambiguousApproval(context: SpecLedgerContext) {
+  const latest = context.confirmations.at(-1)
+  return context.renameChain.ambiguous || context.anomalies.length > 0 || !!latest &&
+    (context.confirmations.some(e => e.createdAt === latest.createdAt &&
+      (e.scope !== latest.scope || (e.normalizedDigest ?? e.artifactDigest) !== (latest.normalizedDigest ?? latest.artifactDigest))) ||
+     context.ledger.scopes?.some(e => context.renameChain.paths.has(e.specPath) && e.createdAt === latest.createdAt))
 }
 
 function sortedObject(value: unknown): unknown {
@@ -616,14 +633,15 @@ export class Workbench {
     source: ReturnType<typeof markdown>
     meta: z.infer<typeof metadata>
     questionReview: ReturnType<typeof inspectQuestions>
-  }, _mode: 'candidate' | 'archive' = 'candidate') {
+  }, _mode: 'candidate' | 'archive' = 'candidate', authorize?: (path: string) => void, ledger?: SpecLedgerContext) {
     if (inside(root, this.store.directory)) throw new WorkbenchError('UNSAFE_PATH', '工程包含工作台数据目录。', 403)
     const sourcePath = String(spec.sourcePath)
+    authorize?.(sourcePath)
     const source = observed?.source ?? markdown(root, sourcePath)
-    const meta = observed?.meta ?? specMetadata(source.text)
-    if (!meta || !meta.scope.trim() || meta.contentStatus !== 'ready' ||
-        (source.text.match(/<!-- yss-spec/g)?.length ?? 0) !== 1) {
-      throw new WorkbenchError('NOT_READY', '主规格尚未声明可确认的内容状态和确认范围。', 409)
+    const meta = observed?.meta ?? candidateMetadata(sourcePath, source.text)
+    if (!meta || !meta.scope.trim() || meta.scope.length > 16384 || meta.contentStatus === 'draft' || withdrawnSpec(source.text) ||
+        (source.text.match(/<!--\s*yss-spec/g)?.length ?? 0) > 1) {
+      throw new WorkbenchError('NOT_READY', '主规格仍为草稿或没有可核对的唯一确认范围。', 409)
     }
     const personalResources = z.array(resource).safeParse(spec.resources ?? [])
     if (
@@ -632,14 +650,14 @@ export class Workbench {
     ) {
       throw new WorkbenchError('INVALID_INPUT', '主规格正文不可声明为参考资料。', 400)
     }
-    const ledgerCtx = observed ? undefined : this.specLedgerContext(spec, root)
+    const ledgerCtx = observed ? undefined : ledger ?? this.specLedgerContext(spec, root)
     const { scope, blockers } = observed?.questionReview ??
       inspectQuestions(meta.scope, meta.questions ?? [], ledgerCtx?.responses ?? this.store.questionResponses(String(spec.id)), {
         tamperedQuestionIds: ledgerCtx?.tamperedQuestionIds,
         pendingLedgerResponseIds: ledgerCtx?.pendingResponseIds,
       })
     if (blockers.length) throw new WorkbenchError('NOT_READY', blockers.join('\n'), 409)
-    return captureMaterials(root, spec, source, meta, scope)
+    return captureMaterials(root, spec, source, meta, scope, authorize)
   }
 
   capturedPrimary(specId: string, version: string, digest: string) {
@@ -647,14 +665,73 @@ export class Workbench {
   }
 
   adoptedVersion(spec: ModelRow, root: string): string {
-    const captured = this.captureVersion(spec, root)
-    const ledgerCtx = this.specLedgerContext(spec, root)
+    return this.adoptedMaterials(spec, root).version
+  }
+
+  private adoptedMaterials(spec: ModelRow, root: string, authorize?: (path: string) => void,
+      ledgerCtx = this.specLedgerContext(spec, root)) {
+    const captured = this.captureSpecVersion(spec, root, undefined, 'candidate', authorize, ledgerCtx)
     const sourcePath = String(spec.sourcePath)
     const confirmation = ledgerCtx.confirmations.at(-1)
+    if (ambiguousApproval(ledgerCtx) || verifiedScopeHead((ledgerCtx.ledger.scopes ?? []).filter(e =>
+      ledgerCtx.renameChain.paths.has(e.specPath)), confirmation, false))
+      throw new WorkbenchError('CONFLICT', '存在条款级采用或版本归属冲突，请核对本次适用范围。', 409)
     if (!confirmation || !confirmationMatchesCaptured(confirmation, captured.scope, captured, sourcePath)) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '当前资料与原采用版本不一致，请先独立核对。', 409)
     }
-    return String(confirmation.artifactDigest)
+    return { captured, version: String(confirmation.artifactDigest), ledgerCtx, confirmation }
+  }
+
+  /** Resolve an existing decision for delivery. A selected scope does not
+   * adopt unrelated paragraphs or newly added prototype files. */
+  deliveryMaterials(spec: ModelRow, root: string, authorize: (path: string) => void, optional: boolean) {
+    const sourcePath = String(spec.sourcePath)
+    authorize(sourcePath)
+    const ledger = this.specLedgerContext(spec, root)
+    const scopes = (ledger.ledger.scopes ?? []).filter(e => ledger.renameChain.paths.has(e.specPath))
+    const full = ledger.confirmations.at(-1)
+    if (ambiguousApproval(ledger))
+      throw new WorkbenchError('CONFLICT', '存在多份采用版本或资料归属冲突，请核对该规格。', 409)
+    const head = verifiedScopeHead(scopes, full, false)
+    if (!head) {
+      if (optional && !full) return
+      const { captured, ledgerCtx, confirmation, version } = this.adoptedMaterials(spec, root, authorize, ledger)
+      const bytes = captured.files.find(f => f.kind === 'spec')?.bytes
+      if (!bytes) throw new WorkbenchError('NOT_READY', '无法核对规格原件。', 409)
+      const versions = ledgerCtx.confirmations.filter(row => row.scope === captured.scope && row.artifactDigest)
+      const materials = captured.inputs.map(input => ({
+        kind: captured.files.find(file => file.path === input.path)?.kind ?? 'other', digest: input.sha256,
+      }))
+      return { text: bytes.toString('utf8'), scope: captured.scope, version, materials, ledgerCtx,
+        edition: versions.findIndex(row => row.id === confirmation.id) + 1 || undefined,
+        decision: String(confirmation.id), parts: undefined }
+    }
+    if (inside(root, this.store.directory)) throw new WorkbenchError('UNSAFE_PATH', '工程包含工作台数据目录。', 403)
+    const source = markdown(root, sourcePath)
+    const meta = candidateMetadata(sourcePath, source.text)
+    if (!meta?.scope.trim() || meta.scope.length > 16384 || meta.contentStatus === 'draft' || (source.text.match(/<!--\s*yss-spec/g)?.length ?? 0) > 1)
+      throw new WorkbenchError('NOT_READY', '主规格状态或确认范围已变化。', 409)
+    const { blockers } = inspectQuestions(meta.scope, meta.questions ?? [], ledger.responses, {
+      tamperedQuestionIds: ledger.tamperedQuestionIds, pendingLedgerResponseIds: ledger.pendingResponseIds,
+    })
+    if (blockers.length) throw new WorkbenchError('NOT_READY', blockers.join('\n'), 409)
+    for (const m of head.materials) {
+      authorize(m.path)
+      for (const input of m.inputs) authorize(input.path)
+    }
+    // Freeze the already-authorized ledger and source while checking hashes.
+    const selected = acceptedClauses({
+      store: this.store, project: () => this.project(String(spec.projectId)), source: () => source,
+      specLedgerContext: () => ledger,
+    }, spec, head.version)
+    const parts = new Set(head.parts.map(part => part.id))
+    const changed = selected?.changed.filter(id => parts.has(id)) ?? []
+    if (!selected || selected.unavailable.length || changed.length)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '已采用条款或关联材料需核对：' +
+        [...new Set([...changed, ...selected?.unavailable ?? []])].join('、'), 409)
+    return { text: source.text, scope: selected.scope, version: head.version, parts, ledgerCtx: ledger,
+      edition: undefined, decision: head.id, materials: [{ kind: 'spec', digest: selected.sourceDigest },
+        ...head.materials.map(m => ({ kind: 'adopted', digest: m.key }))] }
   }
 
   specView(record: ModelRow, confirmations: ModelRow[], ledgerCache?: Map<string, RepoLedgerSnapshot>) {
@@ -696,9 +773,10 @@ export class Workbench {
       sourceTitle = documentTitle(source.text)
       if (withdrawnSpec(source.text)) sourceMessage = '主规格已移出，请核对去向。原登记和历史已保留。'
       const block = source.text.match(metadataBlock)
-      if (block) {
+      if (block || /<!--\s*yss-spec/.test(source.text) || candidateMetadata(String(record.sourcePath), source.text)) {
         try {
-          meta = metadata.parse(parseJson(block[1]))
+          meta = candidateMetadata(String(record.sourcePath), source.text)
+          if (!meta) throw new Error('invalid spec metadata')
           const personalRes = z.array(resource).safeParse(record.resources ?? [])
           if (
             meta.resources?.some(item => item.targetType === 'local' && item.target === String(record.sourcePath) && item.usage === 'reference') ||
@@ -714,14 +792,14 @@ export class Workbench {
             questions = questionReview.questions
             blockers.push(...questionReview.blockers)
             status = meta.contentStatus ? 'draft' : 'unmarked'
-            if (meta.contentStatus === 'ready' && !blockers.length) {
+            if (meta.contentStatus !== 'draft' && (meta.contentStatus === 'ready' || historical.length) && !blockers.length) {
               try {
                 const captured = this.captureSpecVersion(record, root, { source, meta, questionReview })
                 capturedForExport = captured
                 currentDigest = captured.digest
                 observedNormalizedDigest = captured.normalizedDigest
                 const matched = historical.at(-1)
-                if (ledgerCtx.renameChain.ambiguous || ledgerCtx.anomalies.length) throw new WorkbenchError('CONFLICT', '账本或更名归属待核实，保留原采用依据。', 409)
+                if (ambiguousApproval(ledgerCtx)) throw new WorkbenchError('CONFLICT', '账本或更名归属待核实，保留原采用依据。', 409)
                 if (matched && confirmationMatchesCaptured(matched, scope, captured, String(record.sourcePath))) {
                   status = 'confirmed'
                   confirmedVersion = matched
@@ -788,7 +866,7 @@ export class Workbench {
                       })
                     }
                   }
-                  if (!recoveredByFrozen) {
+                  if (!recoveredByFrozen && meta.contentStatus === 'ready') {
                     status = 'ready'
                     canConfirm = record.active === true && this.project(String(record.projectId)).active === true
                   }

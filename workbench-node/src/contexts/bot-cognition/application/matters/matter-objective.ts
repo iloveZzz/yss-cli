@@ -5,7 +5,7 @@ import type { MatterRecord } from '../../infrastructure/bot-cognition-repositori
 import { explicitReadOnly, instructionText, phasedRepair, possibleUpgrade, requiresRepair } from './matter-selection.js'
 
 export function addCheck(m: MatterRecord, expected: string, purpose?: MatterCheck['purpose']) {
-  if (m.checks.some(c => c.expected === expected || (purpose && c.purpose === purpose))) return
+  if (m.specSource || m.checks.some(c => c.expected === expected || (purpose && c.purpose === purpose))) return
   m.checks.push({ id: randomUUID(), expected, purpose, status: 'pending', evidenceId: null, reason: null })
 }
 
@@ -77,6 +77,13 @@ export function evolve(m: MatterRecord, prompt: string, at: string) {
 }
 
 function requestRetest(m: MatterRecord, text: string) {
+  if (m.specSource) {
+    for (const check of m.checks.filter(c => c.evidenceId)) {
+      check.status = 'returned'
+      check.reason = '用户要求按确认版重新复验。'
+    }
+    return
+  }
   const previous = m.checks.find(c => c.purpose === 'retest')
   if (!previous) addCheck(m, '按追加要求复验：' + text, 'retest')
   else if (previous.evidenceId) {

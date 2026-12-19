@@ -75,7 +75,6 @@ function tryAutoReload(targetFullPath: string) {
   return true
 }
 
-const positions = new Map<string, number>()
 const specListParams = new Set([
   'q', 'project', 'spec', 'viewId', 'activity', 'sourceProblems', 'sort', 'scope', 'view',
   'cDim', 'cQ', 'cProject', 'cSpec', 'cInactive'
@@ -118,12 +117,11 @@ export const router = createRouter({
     if (saved) return saved
     // In-page query updates include reading progress and component-managed anchors.
     if (to.path === from.path) return false
-    return { top: positions.get(to.fullPath) ?? 0 }
+    return { top: 0 }
   }
 })
 
 router.beforeEach((to, from) => {
-  positions.set(from.fullPath, window.scrollY)
   const query = { ...to.query }
   let changed = false
   if (to.path === '/specs') {

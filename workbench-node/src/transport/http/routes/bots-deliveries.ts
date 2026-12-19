@@ -582,6 +582,15 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         )
       }
     }
+    if (bodyObj.action === 'saveChannel') {
+      const project = (bodyObj.settings as Record<string, unknown> | undefined)?.mainProjectId
+      if (project !== undefined) {
+        const access = workspaceAccess(request)
+        if (!canManageBots(request) || !access || !matterRights(ctx, request).permissions.canCoordinate || extractActor(request).delegatedBy)
+          throw new WorkbenchError('FORBIDDEN', '请在本机频道核对要绑定的工程。', 403)
+        if (project !== null) await access(identifier.parse(project), 'read')
+      }
+    }
     if (bodyObj.action === 'newConversation' && bodyObj.reuseProjectId !== undefined) {
       const access = workspaceAccess(request)
       if (!canManageBots(request) || !access || !matterRights(ctx, request).permissions.canCoordinate || extractActor(request).delegatedBy)

@@ -234,6 +234,7 @@ export function startupReconcileRounds(ctx: RoundRuntimeContext): void {
 /** Abort active Bot rounds and wait briefly for temp workspaces and edit servers to close cleanly. */
 export async function closeRounds(ctx: RoundRuntimeContext): Promise<void> {
   ctx.setClosing(true)
+  ctx.matters?.isolation.close()
   ctx.autoTitle.close()
   const runs = [...ctx.activeJobs.values()]
   for (const run of runs) {
@@ -243,7 +244,7 @@ export async function closeRounds(ctx: RoundRuntimeContext): Promise<void> {
     run.waiters.clear()
     run.controller.abort()
   }
-  await ctx.home?.close()
+  await Promise.all([ctx.home?.close(),ctx.matters?.experience.close()])
   if (runs.length) {
     await Promise.race([
       Promise.allSettled(runs.map(r => r.promise)),

@@ -14,6 +14,7 @@ import { getRoot, type Workbench } from '../../spec-governance/index.js'
 import { cliDefaultSkills, type CliBundleCatalogSnapshot, type CliBundleProfilePort } from '../domain/bundle-profiles-port.js'
 import {
   analyzeChannelReuse,
+  scenarioCoordinatorRole,
   validateUnassignedRoles,
   buildScenarioProposalPlan,
   pickSkillIdsForPreset,
@@ -50,7 +51,7 @@ const instantiateScenarioBodySchema = z.object({
   runtime: runtimeInputSchema.optional(),
   skillPreviewDigest: z.string().length(64).optional(),
   prototypePreview: z.boolean().optional(),
-  reuseExistingMembers: z.boolean().optional().default(false),
+  reuseExistingMembers: z.boolean().optional(),
   expectedChannel: z.object({
     name: z.string(), folderName: z.string(),
     members: z.record(identifier, z.object({
@@ -230,7 +231,8 @@ export class SetupScenarioService {
     for (const pid of new Set(Object.values(input.memberProjects ?? {}))) {
       if (pid !== main?.id) candidates.push(...this.collectSkillCandidates(this.resolveTargetProject(pid, actor), null).candidates)
     }
-    return this.channelSkills(plan.members, input.projectId ?? null, input.memberProjects, candidates, bundle, input.coordinatorRole, input.unassignedRoles)
+    return this.channelSkills(plan.members, input.projectId ?? null, input.memberProjects, candidates, bundle,
+      scenarioCoordinatorRole(preset, plan, input), input.unassignedRoles)
   }
 
   private rememberIdempotency(key: string, value: InstantiateScenarioResult): void {
@@ -298,12 +300,12 @@ export class SetupScenarioService {
         }
       })
       const reusePlan = preset.kind === 'channel'
-        ? analyzeChannelReuse(preset, activeAssistants, folders, undefined, false, suggestedName)
+        ? analyzeChannelReuse(preset, activeAssistants, folders, undefined, undefined, suggestedName)
         : null
       const ready = (preset.cliProfiles ?? [preset.cliProfile]).every(profile =>
         profile === 'custom' || !!bundleCatalog?.profileCatalog[profile]?.defaultSkills.length)
       const preview = !ready ? undefined : reusePlan
-        ? this.channelSkills(reusePlan.members, selectedProjectId, undefined, candidates, bundleCatalog)
+        ? this.channelSkills(reusePlan.members, selectedProjectId, undefined, candidates, bundleCatalog, scenarioCoordinatorRole(preset, reusePlan))
         : creationSkillPreview(initialComposition(preset.cliProfile, selectedProjectId, candidates, defaults))
       return {
         ...preset,
@@ -436,8 +438,9 @@ export class SetupScenarioService {
       reuseExistingMembers: input.reuseExistingMembers,
     })
 
+    const hostRole = plan.reusePlan && scenarioCoordinatorRole(preset, plan.reusePlan, input)
     const preview = plan.reusePlan
-      ? this.channelSkills(plan.reusePlan.members, selectedProjectId, input.memberProjects, candidates, bundleCatalog, input.coordinatorRole, input.unassignedRoles)
+      ? this.channelSkills(plan.reusePlan.members, selectedProjectId, input.memberProjects, candidates, bundleCatalog, hostRole ?? undefined, input.unassignedRoles)
       : creationSkillPreview(initialComposition(preset.cliProfile, selectedProjectId, candidates, cliDefaultSkills(preset.cliProfile, bundleCatalog)))
     if (input.skillPreviewDigest !== preview.digest) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '成员、负责工程、CLI 默认技能或来源已变化，请刷新预览并重新核对。', 409)
@@ -449,7 +452,7 @@ export class SetupScenarioService {
       const changed = () => new WorkbenchError('CONCURRENT_CHANGE', '频道名称、文件夹或成员配置已变化，请刷新后重新核对。', 409)
       if (expected && (expected.name !== plan.primaryName || expected.folderName !== plan.folderName)) throw changed()
       for (const member of plan.reusePlan.members) {
-        if (member.roleScenarioId === 'channel-coordinator' && input.coordinatorRole && input.coordinatorRole !== member.roleScenarioId) continue
+        if (member.roleScenarioId === 'channel-coordinator' && hostRole !== member.roleScenarioId) continue
         const reused = activeAssistants.find(a => a.id === member.selectedAssistantId)
         const preview = expected?.members[member.roleScenarioId]
         if (expected && (!preview || preview.name !== member.selectedAssistantName ||

@@ -498,7 +498,7 @@ export class BotMemoryFactsService {
       if (existing?.locked) throw new WorkbenchError('CONFLICT','请先解锁该事实。',409)
       if (input.state === 'saved') {
         if (!input.confirmExperience || !input.experience || existing?.state !== 'candidate' && !existing?.experience)
-          throw new WorkbenchError('CONFLICT','请在「治理与协同工具 → 项目事实与全文检索」选择「核对经验」，补充依据后确认。',409)
+          throw new WorkbenchError('CONFLICT','请在「Bot 总览 → 知识与记忆」选择「核对经验」，补充依据后确认。',409)
         if (experience.proof === 'acceptance') {
           const ref = existing?.sourceRefs?.find(r => r.kind === 'delivery')
           const task = ref && this.resolveDocument?.('delivery',ref.id)

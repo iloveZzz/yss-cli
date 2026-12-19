@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { latestAttempts } from '@yss/protocol/contracts/bot-channel-activity.js'
+import { decidedCheck } from '@yss/protocol/contracts/bot-matter.js'
 import { ChevronDown, CircleCheck, CircleDashed, Files, GitBranch, ShieldCheck, TriangleAlert } from '@lucide/vue'
 import BotMatterEvidence from './BotMatterEvidence.vue'
 import BotMatterCoverage from './BotMatterCoverage.vue'
@@ -98,7 +99,7 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
         <p v-for="check in task.validation?.checks" :key="check.id">{{ check.source }} · {{ check.status || '未记录结果' }} · {{ check.evidence || '待核对' }}</p>
       </div>
     </details>
-    <details v-if="mode === 'proof' && Object.keys(item.versions).length" class="meta">
+    <details v-if="mode === 'proof' && Object.keys(item.versions).length" tabindex="-1" data-matter-section="versions" class="meta">
       <summary><GitBranch :size="15" />当前版本<span class="ms-auto">{{ Object.keys(item.versions).length }} 项</span><ChevronDown :size="14" /></summary>
       <p class="select-text">{{ formatVersions(item.versions, project, false) }}</p>
     </details>
@@ -106,7 +107,7 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
       <summary class="cursor-pointer text-primary">当前版本 · {{ formatVersions(item.versions, project) }}</summary>
       <p class="select-text pt-1">{{ formatVersions(item.versions, project, false) }}</p>
     </details>
-    <p v-else>未记录版本</p>
+    <p v-else tabindex="-1" data-matter-section="versions">未记录版本</p>
     <div v-for="entry in item.deliveries" :key="entry.id" class="rounded-lg bg-muted p-2">
       独立交付「{{ entry.title }}」由 {{ entry.owner }} 负责 · {{ entry.accepted ? '已验收' : '尚未验收' }} · {{ entry.gaps.join('、') }}
       <p>接管和终止频道事项不会暂停该交付。</p>
@@ -146,12 +147,17 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
           </div>
         </div>
       </details>
+      <details v-if="mode === 'trace' && (item.budget.blockReason || item.isolation?.suspended)" class="rounded-md bg-muted p-2">
+        <summary class="cursor-pointer font-medium">受阻原始记录</summary>
+        <p v-if="item.budget.blockReason" class="mt-1 select-text whitespace-pre-wrap [overflow-wrap:anywhere]">{{ item.budget.blockReason }}</p>
+        <p v-if="item.isolation?.suspended && item.isolation.suspended !== item.budget.blockReason" class="mt-1 select-text whitespace-pre-wrap [overflow-wrap:anywhere]">{{ item.isolation.suspended }}</p>
+      </details>
       <div v-if="item.blockers.length" class="text-amber-800">
         <p v-for="reason in item.blockers" :key="reason">{{ reason }}</p>
       </div>
       <p v-if="item.nextStep && !item.blockers.includes(item.nextStep)">下一步 · {{ item.nextStep }}</p>
     </template>
-    <ol v-if="mode === 'trace'" class="divide-y divide-border">
+    <ol v-if="mode === 'trace'" data-matter-section="trace" tabindex="-1" class="divide-y divide-border">
       <li v-for="(row,index) in [...item.history].reverse()" :key="index" class="py-2">{{ dateLabel(row.at) }} · {{ row.message }}</li>
     </ol>
     <p v-else-if="mode === 'control'">已通过 {{ item.checks.filter(check => checkLabel(item, check) === '已通过').length }} / {{ item.checks.length }} 项验收条件</p>
@@ -160,10 +166,10 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
         <summary>已核实来源<ChevronDown class="ms-auto" :size="14" /></summary>
         <div v-for="label in item.verifiedLabels" :key="label.name + label.at" class="rounded-lg bg-muted/60 p-2">
           {{ label.name }} · {{ label.value }} · {{ label.source }}<br>
-          {{ label.confirmedBy }} 于 {{ dateLabel(label.at) }} 核实 · {{ item.checks.filter(c => label.checkIds.includes(c.id)).map(c => c.expected).join('、') }}
+          {{ label.confirmedBy }} 于 {{ dateLabel(label.at) }} 核实 · {{ item.checks.filter(c => label.checkIds.includes(c.id)).map(c => decidedCheck(item, c)).join('、') }}
         </div>
       </details>
-      <div v-if="checks.length" class="checks">
+      <div v-if="checks.length" data-matter-section="proof" tabindex="-1" class="checks">
         <div class="flex items-center justify-between gap-2 pb-1 font-semibold">
           验收条件<span :class="{ verified: passed === checks.length }">{{ passed }}/{{ checks.length }} 已通过</span>
         </div>
@@ -172,7 +178,7 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
             <CircleCheck v-if="valid" class="verified" :size="16" />
             <CircleDashed v-else-if="check.status === 'pending'" :size="16" />
             <TriangleAlert v-else class="text-amber-700" :size="16" />
-            <span class="min-w-0 flex-1">{{ check.expected }}</span>
+            <span class="min-w-0 flex-1">{{ check.id }} · {{ decidedCheck(item, check) }}</span>
             <span :class="valid ? 'sr-only' : 'text-[12px] text-amber-700'">{{ label }}</span>
             <ChevronDown :size="14" />
           </summary>
@@ -186,11 +192,11 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
             <p v-if="!check.evidenceId">{{ dshReadOnlyView ? '无权查看原始证据' : '尚未提供证据' }}</p>
             <p v-else-if="!current">{{ dshReadOnlyView ? '无权查看原始证据' : '原始证据暂不可用' }}</p>
             <div v-if="current" class="rounded-md bg-muted/60 p-2">
-              <strong>{{ current.stale ? '已失效' : check.status === 'returned' ? '已退回' : '当前证据' }} · {{ current.passed ? '上报通过' : '未通过' }}</strong>
+              <strong>{{ current.stale ? '已失效' : check.status === 'returned' ? '已退回' : '当前证据' }} · {{ current.passed ? valid ? '已通过' : '待核对' : '未通过' }}</strong>
               <BotMatterEvidence :entry="current" :project="project" :name="name" />
             </div>
             <details v-for="entry in history" :key="entry.id" class="rounded-md bg-muted/60 p-2">
-              <summary class="cursor-pointer">历史证据 · {{ dateLabel(entry.at) }} · {{ entry.stale ? '已失效' : entry.passed ? '上报通过' : '未通过' }}</summary>
+              <summary class="cursor-pointer">历史证据 · {{ dateLabel(entry.at) }} · {{ entry.passed ? '当时上报通过' : '未通过' }}{{ entry.stale ? ' · 已失效' : '' }}</summary>
               <BotMatterEvidence :entry="entry" :project="project" :name="name" />
             </details>
           </div>

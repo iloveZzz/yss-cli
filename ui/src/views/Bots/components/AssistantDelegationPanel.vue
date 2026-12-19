@@ -103,7 +103,7 @@ async function save() {
 <template>
   <div class="space-y-3">
     <p class="muted text-[11.5px] leading-relaxed">
-      默认完全授权：被委派时保持本助手自身权限上限，不因调用方权限更低而降权；仍受目录范围、同仓写锁与密文护栏保护。
+      接受委派时沿用本助手的权限上限，即使发起方权限更低。实际执行仍受目录范围、同仓写锁和敏感信息保护限制。
     </p>
 
     <Alert v-if="effectiveReadOnly" class="py-2 text-xs">
@@ -148,7 +148,7 @@ async function save() {
       >
         <label class="flex cursor-pointer items-center gap-2 text-[12.5px]">
           <RadioGroupItem value="all_active" />
-          <span>全部未归档活跃助手（默认完全开放）</span>
+          <span>全部在用助手（默认）</span>
         </label>
         <label class="flex cursor-pointer items-center gap-2 text-[12.5px]">
           <RadioGroupItem value="selected" />

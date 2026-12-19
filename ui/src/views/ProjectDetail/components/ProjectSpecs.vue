@@ -5,6 +5,8 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkItemRows from '@/components/WorkItemRows.vue'
 import { Alert } from '@/components/ui/alert'
+import DisclosurePanel from '@/components/DisclosurePanel.vue'
+import QueryCollapseToggle from '@/components/QueryCollapseToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -88,29 +90,23 @@ watch(() => props.project.record.rootPath, () => {
   <div class="section-heading">
     <h2>已纳管 Spec</h2>
     <div class="inline-actions">
-      <RouterLink :to="allLink">查看项目全部记录 →</RouterLink>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        class="query-collapse-toggle"
-        :aria-expanded="!filtersCollapsed"
-        @click="filtersCollapsed = !filtersCollapsed"
-      >
-        {{ filtersCollapsed ? (activeFilterCount ? `展开筛选（${activeFilterCount}）` : '展开筛选') : '收起筛选' }}
-      </Button>
+      <RouterLink :to="allLink" class="all-specs-link">查看项目全部记录 →</RouterLink>
+      <QueryCollapseToggle v-model:collapsed="filtersCollapsed" aria-controls="project-spec-filters"
+        :count="activeFilterCount" />
     </div>
   </div>
-  <div v-if="!filtersCollapsed" class="toolbar project-spec-toolbar">
-    <span v-if="coverage" class="project-spec-count">
-      共 {{ coverage.total }} 项 · 停用 {{ coverage.inactive }}
-    </span>
-    <span v-else-if="registeredCount !== undefined" class="project-spec-count">已登记 {{ registeredCount }} 项</span>
-    <FieldLabel for="project-spec-inactive" class="check-label has-data-[state=checked]:bg-transparent has-data-[state=checked]:border-transparent">
-      <Checkbox id="project-spec-inactive" v-model="showInactive" />
-      显示停用记录
-    </FieldLabel>
-  </div>
+  <DisclosurePanel id="project-spec-filters" :collapsed="filtersCollapsed">
+    <div class="toolbar project-spec-toolbar">
+      <span v-if="coverage" class="project-spec-count">
+        共 {{ coverage.total }} 项 · 停用 {{ coverage.inactive }}
+      </span>
+      <span v-else-if="registeredCount !== undefined" class="project-spec-count">已登记 {{ registeredCount }} 项</span>
+      <FieldLabel for="project-spec-inactive" class="check-label has-data-[state=checked]:bg-transparent has-data-[state=checked]:border-transparent">
+        <Checkbox id="project-spec-inactive" v-model="showInactive" />
+        显示停用记录
+      </FieldLabel>
+    </div>
+  </DisclosurePanel>
   <Alert v-if="listError" class="notice error" role="alert" variant="destructive">
     {{ listError }}{{ page ? ' 保留上次读取的记录。' : '' }}
     <Button type="button" variant="outline" :disabled="loading || refreshing" @click="retry">重试</Button>
@@ -198,6 +194,9 @@ watch(() => props.project.record.rootPath, () => {
   flex: none;
   justify-content: center;
   padding-top: 12px;
+}
+@media (width < 720px), (pointer: coarse) {
+  .all-specs-link { display: inline-flex; align-items: center; min-height: 44px; }
 }
 @media (width < 720px) {
   .project-spec-toolbar {

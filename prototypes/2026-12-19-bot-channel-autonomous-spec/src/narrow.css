@@ -1,0 +1,113 @@
+@media (max-width: 570px) {
+  .receipt {
+    padding: 11px;
+  }
+  .receipt-name strong {
+    font-size: 15px;
+  }
+
+  .receipt-head {
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .status {
+    font-size: 11px;
+    padding: 5px 7px;
+  }
+
+  .reply {
+    gap: 8px;
+    font-size: 14px;
+    line-height: 24px;
+  }
+  .reply h3 {
+    font-size: 13px;
+    color: var(--ap-ink);
+  }
+  .checks-line .item[data-slot] {
+    height: 41px;
+    font-size: 12px;
+    gap: 6px;
+    padding: 0 9px;
+  }
+  .actions {
+    gap: 6px;
+  }
+  .actions [data-slot='button'],
+  footer [data-slot='button'] {
+    padding-inline: 9px;
+  }
+  .actions .secondary-link[data-slot] {
+    padding: 0 1px;
+  }
+  .flow span {
+    font-size: 0;
+    line-height: 0;
+    padding-top: 0;
+  }
+
+  .scroll {
+    padding: 14px 16px;
+  }
+  .surface footer {
+    padding: 12px 16px;
+    gap: 6px;
+  }
+  .twocol {
+    gap: 9px;
+    grid-template-columns: minmax(90px, 1fr) minmax(165px, 1.45fr);
+  }
+  .fields .picker[data-slot] {
+    font-size: 13px;
+  }
+  .dialog-head {
+    padding: 10px 13px 10px 16px;
+  }
+  .roster .person[data-slot] {
+    font-size: 13px;
+  }
+
+  .test [data-slot='button'] {
+    font-size: 13px;
+    white-space: normal;
+    text-align: left;
+  }
+  .history li {
+    gap: 8px;
+  }
+  .result-link[data-slot] {
+    gap: 6px;
+  }
+}
+@media (max-width: 375px) {
+  .soft-link span,
+  .checks-line .item svg:first-child {
+    display: none;
+  }
+  .twocol {
+    grid-template-columns: 1fr;
+  }
+  .status {
+    white-space: normal;
+  }
+}
+@media (max-width: 420px) {
+  .surface footer {
+    flex-wrap: wrap;
+  }
+  .receipt .actions {
+    gap: 5px;
+  }
+  .receipt .actions button,
+  .receipt .actions a {
+    padding-inline: 6px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

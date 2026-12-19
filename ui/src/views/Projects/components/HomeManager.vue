@@ -12,6 +12,8 @@ import { reactive, shallowRef, computed, nextTick, onMounted, ref, useId, watch 
 import { createReusableTemplate } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { Badge } from '@/components/ui/badge'
+import DisclosurePanel from '@/components/DisclosurePanel.vue'
+import QueryCollapseToggle from '@/components/QueryCollapseToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Separator } from '@/components/ui/separator'
@@ -287,22 +289,12 @@ async function save() {
           :rows="1"
           label="正在读取产品 Home"
         />
-        <p v-else-if="homeCollapsed && !importOpen" class="muted">已配置 {{ homeEntries.length }} 个产品 Home</p>
         <p v-else-if="homeEntries.length || importOpen" class="muted">沿用仓库地图，绑定本机工程目录。</p>
         <p v-else-if="!error && !loadError" class="muted">尚未导入仓库地图。</p>
       </div>
       <Button v-if="wikiReturn" as-child variant="ghost"><RouterLink :to="wikiReturn">返回知识库</RouterLink></Button>
-      <Button
-        v-if="homeEntries.length"
-        type="button"
-        variant="ghost"
-        size="xs"
-        class="query-collapse-toggle"
-        :aria-expanded="!homeCollapsed"
-        @click="homeCollapsed = !homeCollapsed"
-      >
-        {{ homeCollapsed ? `展开 Home（${homeEntries.length}）` : '收起 Home' }}
-      </Button>
+      <QueryCollapseToggle v-if="homeEntries.length" v-model:collapsed="homeCollapsed" aria-controls="home-list"
+        :count="homeEntries.length" label=" Home" />
       <Button
         :id="`${formId}-trigger`"
         type="button"
@@ -310,85 +302,87 @@ async function save() {
         :aria-expanded="importOpen"
         :aria-controls="formId"
         :disabled="busy"
-        @click="() => { if (!importOpen) homeCollapsed = false; beginImport() }"
+        @click="beginImport"
         >{{ importOpen ? '收起导入' : '导入 Home 地图' }}</Button
       >
     </div>
     <Alert v-if="notice && !bindingOpen" role="status" class="notice">{{ notice }}</Alert>
     <WorkbenchErrorAlert v-if="error && !bindingOpen" :feedback="error" />
     <WorkbenchErrorAlert v-if="loadError" :feedback="loadError" />
-    <div v-if="homeEntries.length && (!homeCollapsed || importOpen)" class="home-list" :aria-busy="loading">
-      <article v-for="home in homeEntries" :key="home.id" class="home-record">
-        <div class="home-record-heading">
-          <div class="home-identity">
-            <strong>{{ homeName(home) }}</strong><span class="row-sub path-text">{{
-              home.root
-            }}</span>
-          </div>
-          <span class="muted home-count"
-            >{{ home.bindings?.length ?? 0 }} / {{ home.rows.length }} 已绑定</span
-          ><Badge variant="outline" :class="{ 'warning-text': home.stale || home.requiresReview }">{{
-            home.sourceError ? '地图无法读取' : home.requiresReview ? '待核对' : home.stale ? '地图已变化' : '已读取'
-          }}</Badge
-          ><div class="home-record-actions">
-            <Button type="button" size="sm" :variant="selectedHomeId === home.id ? 'secondary' : 'outline'"
-              @click="selectHome(selectedHomeId === home.id ? '' : home.id)">
-              {{ selectedHomeId === home.id ? '退出 Home' : '进入 Home' }}
-            </Button>
-            <Button as-child variant="ghost"><RouterLink :to="{ name: 'home-wiki', params: { homeId: home.id } }">知识库</RouterLink></Button>
-            <Button :id="`${formId}-manage-${home.id}`" type="button" variant="ghost" aria-haspopup="dialog"
-              :disabled="busy" @click="edit(home, $event)">{{
-              home.stale ? '重新核对' : '管理绑定'
-            }}</Button>
-          </div>
-        </div>
-        <Collapsible v-if="selectedHomeId === home.id || home.bindings?.length" v-slot="{ open: membersOpen }">
-          <CollapsibleTrigger>
-            {{ membersOpen ? '收起' : '查看' }}{{ selectedHomeId === home.id ? '关联工程' : '已绑定工程' }}
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <div v-if="selectedHomeId === home.id" class="scroll-frame">
-              <div v-scroll-edges.frame class="table-scroll home-member-list" tabindex="0"
-                role="region" aria-label="当前 Home 的关联工程">
-              <Table>
-                <TableCaption class="sr-only">关联工程</TableCaption>
-                <TableHeader><TableRow>
-                  <TableHead scope="col">工程</TableHead>
-                  <TableHead scope="col">职责</TableHead>
-                  <TableHead scope="col">本机检出</TableHead>
-                  <TableHead scope="col">状态</TableHead>
-                </TableRow></TableHeader>
-                <TableBody>
-                  <TableRow v-for="{ row, binding } in activeEntries" :key="row.id">
-                    <TableHead scope="row">
-                      <RouterLink v-if="binding?.projectId" :to="'/projects/' + binding.projectId">{{ row.id }}</RouterLink>
-                      <template v-else>{{ row.id }}</template>
-                      <span v-if="row.readOnly" class="row-sub">只读参考</span>
-                    </TableHead>
-                    <TableCell>{{ row.responsibility }}</TableCell>
-                    <TableCell class="path-text">{{ binding?.rootPath || '—' }}</TableCell>
-                    <TableCell>
-                      {{ binding ? (binding.available === false ? '检出不可用' : binding.identityMismatch ? '检出身份不符' : home.stale ? '绑定待核对' : '已绑定') : '未绑定' }}
-                      <Button v-if="!binding || binding.available === false || binding.identityMismatch" type="button" size="sm" variant="ghost"
-                        :aria-label="'绑定 ' + row.id" aria-haspopup="dialog" :disabled="busy" @click="edit(home, $event)">去绑定</Button>
-                    </TableCell>
-                  </TableRow>
-                </TableBody>
-              </Table>
-              </div>
+    <DisclosurePanel v-if="homeEntries.length" id="home-list" :collapsed="homeCollapsed">
+      <div class="home-list" :aria-busy="loading">
+        <article v-for="home in homeEntries" :key="home.id" class="home-record">
+          <div class="home-record-heading">
+            <div class="home-identity">
+              <strong>{{ homeName(home) }}</strong><span class="row-sub path-text">{{
+                home.root
+              }}</span>
             </div>
-            <ul v-else class="binding-list">
-              <li v-for="binding in home.bindings" :key="binding.entryId">
-                <RouterLink v-if="binding.projectId" :to="`/projects/${binding.projectId}`">{{
-                  binding.entryId
-                }}</RouterLink><strong v-else>{{ binding.entryId }}</strong
-                ><span class="path-text">{{ binding.rootPath }}</span>
-              </li>
-            </ul>
-          </CollapsibleContent>
-        </Collapsible>
-      </article>
-    </div>
+            <span class="muted home-count"
+              >{{ home.bindings?.length ?? 0 }} / {{ home.rows.length }} 已绑定</span
+            ><Badge variant="outline" :class="{ 'warning-text': home.stale || home.requiresReview }">{{
+              home.sourceError ? '地图无法读取' : home.requiresReview ? '待核对' : home.stale ? '地图已变化' : '已读取'
+            }}</Badge
+            ><div class="home-record-actions">
+              <Button type="button" size="sm" :variant="selectedHomeId === home.id ? 'secondary' : 'outline'"
+                @click="selectHome(selectedHomeId === home.id ? '' : home.id)">
+                {{ selectedHomeId === home.id ? '退出 Home' : '进入 Home' }}
+              </Button>
+              <Button as-child variant="ghost"><RouterLink :to="{ name: 'home-wiki', params: { homeId: home.id } }">知识库</RouterLink></Button>
+              <Button :id="`${formId}-manage-${home.id}`" type="button" variant="ghost" aria-haspopup="dialog"
+                :disabled="busy" @click="edit(home, $event)">{{
+                home.stale ? '重新核对' : '管理绑定'
+              }}</Button>
+            </div>
+          </div>
+          <Collapsible v-if="selectedHomeId === home.id || home.bindings?.length" v-slot="{ open: membersOpen }">
+            <CollapsibleTrigger>
+              {{ membersOpen ? '收起' : '查看' }}{{ selectedHomeId === home.id ? '关联工程' : '已绑定工程' }}
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <div v-if="selectedHomeId === home.id" class="scroll-frame">
+                <div v-scroll-edges.frame class="table-scroll home-member-list" tabindex="0"
+                  role="region" aria-label="当前 Home 的关联工程">
+                <Table>
+                  <TableCaption class="sr-only">关联工程</TableCaption>
+                  <TableHeader><TableRow>
+                    <TableHead scope="col">工程</TableHead>
+                    <TableHead scope="col">职责</TableHead>
+                    <TableHead scope="col">本机检出</TableHead>
+                    <TableHead scope="col">状态</TableHead>
+                  </TableRow></TableHeader>
+                  <TableBody>
+                    <TableRow v-for="{ row, binding } in activeEntries" :key="row.id">
+                      <TableHead scope="row">
+                        <RouterLink v-if="binding?.projectId" :to="'/projects/' + binding.projectId">{{ row.id }}</RouterLink>
+                        <template v-else>{{ row.id }}</template>
+                        <span v-if="row.readOnly" class="row-sub">只读参考</span>
+                      </TableHead>
+                      <TableCell>{{ row.responsibility }}</TableCell>
+                      <TableCell class="path-text">{{ binding?.rootPath || '—' }}</TableCell>
+                      <TableCell>
+                        {{ binding ? (binding.available === false ? '检出不可用' : binding.identityMismatch ? '检出身份不符' : home.stale ? '绑定待核对' : '已绑定') : '未绑定' }}
+                        <Button v-if="!binding || binding.available === false || binding.identityMismatch" type="button" size="sm" variant="ghost"
+                          :aria-label="'绑定 ' + row.id" aria-haspopup="dialog" :disabled="busy" @click="edit(home, $event)">去绑定</Button>
+                      </TableCell>
+                    </TableRow>
+                  </TableBody>
+                </Table>
+                </div>
+              </div>
+              <ul v-else class="binding-list">
+                <li v-for="binding in home.bindings" :key="binding.entryId">
+                  <RouterLink v-if="binding.projectId" :to="`/projects/${binding.projectId}`">{{
+                    binding.entryId
+                  }}</RouterLink><strong v-else>{{ binding.entryId }}</strong
+                  ><span class="path-text">{{ binding.rootPath }}</span>
+                </li>
+              </ul>
+            </CollapsibleContent>
+          </Collapsible>
+        </article>
+      </div>
+    </DisclosurePanel>
     <DefineHomeForm>
       <Alert v-if="bindingOpen && notice" role="status" class="notice">{{ notice }}</Alert>
       <WorkbenchErrorAlert v-if="bindingOpen && error" :feedback="error" />

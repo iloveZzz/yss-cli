@@ -7,6 +7,7 @@ import { scanStructuredSecrets } from '../../domain/bot-memory-security.js'
 import type { BotDelegationService } from '../delegation/bot-delegation-service.js'
 import type { ChannelMatterService } from './matter-service.js'
 import type { MatterAudience } from './matter-audience.js'
+import { deliveryFiles, previousCandidate } from './matter-repair-source.js'
 
 interface Runtime extends MatterAudience {
   service: ChannelMatterService
@@ -39,6 +40,7 @@ export class MatterInputs {
       const ref = currentTask(m,step)?.validation?.snapshot
       return ref && !ref.stale ? [ref.id] : []
     }))
+    for (const ref of m.repairSource?.retained ?? []) if (!ref.stale) active.add(ref.id)
     const affected = m.tasks.filter(t => ['queued','running','waiting_human','waiting_children'].includes(t.status) &&
       t.upstreamSnapshotIds?.some(pin => !active.has(pin)))
     await Promise.all(affected.map(t => this.delegation().cancel(t.id, '上游候选权限或版本已变化，请重新核对。')))
@@ -47,15 +49,25 @@ export class MatterInputs {
   // The receiving Bot gets no upstream path, history, worktree or tool handle.
   private entries(m: ChannelMatter, actor: string, taskId?: string, written?: string[]) {
     const step = m.plan?.steps.find(s => s.assistantId === actor)
-    if (!step?.needs.length) return []
+    if (!step || !step.needs.length && !(m.repairSource && step.write)) return []
     const task = currentTask(m, step)
     const active = inputSnapshots(m,step).map(v => v.id)
     if (taskId && task?.id !== taskId) stale()
     const pins = written ?? (taskId ? task?.upstreamSnapshotIds ?? [] : active)
     if (active.some(id => !pins.includes(id))) stale()
-    if (!pins.length) return []
+    if (!pins.length && !(m.repairSource && step.write)) return []
     this.runtime.assertRecipient(m,actor)
+    const prior = (projectId: string, retained?: NonNullable<ChannelMatter['repairSource']>['retained'][number]) => {
+      const { ref, files, checks } = previousCandidate(this.runtime,this.delegation().trees,m,actor,projectId,retained)
+      return { id:ref.id, projectId, baseline:ref.baseline, attempt:ref.sourceAttempt, verificationDigest:ref.verificationDigest,
+        previousDelivery:m.repairSource!.deliveryId, unchanged:!!retained,
+        files:files.map(file => ({ path:file.path, text:file.after?.text ?? null })),
+        checks:checks.filter(c => c.id.startsWith('verifier:'))
+          .map(({ id, config, evidence, at, status }) => ({ id, config, evidence, at, status })) }
+    }
     const entries = pins.map(id => {
+      const retained = m.repairSource?.retained.find(ref => ref.id === id)
+      if (retained && step.independent) return prior(retained.projectId,retained)
       const upstream = m.plan!.steps.find(s => step.needs.includes(s.key) && currentTask(m,s)?.validation?.snapshot?.id === id)
       if (!upstream || !canConsumeCandidate(m,upstream)) stale()
       const producer = currentTask(m,upstream)!
@@ -63,14 +75,18 @@ export class MatterInputs {
       if (!this.runtime.mayShareFiles(actor,ref.projectId,ref.allowedFiles) ||
           (ref.projectId !== step.projectId && !m.home) ||
           (m.home && ![ref.projectId,step.projectId].every(pid => m.home!.members.some(p => p.projectId === pid)))) stale()
-      const frozen = this.delegation().trees.frozen(producer.id,producer.validation!.digest,producer.upstreamSnapshotIds ?? [])
+      const trees = this.delegation().trees
+      const frozen = ref.sourceKind === 'baseline' ? trees.frozenBaseline(producer)
+        : trees.frozen(producer.id,producer.validation!.digest,producer.upstreamSnapshotIds ?? [])
       if (frozen.snapshotRef.id !== id || frozen.snapshotRef.verificationDigest !== ref.verificationDigest || frozen.snapshotRef.allowedFiles.some(path => !ref.allowedFiles.includes(path))) stale()
-      const files = frozen.files.map(file => ({ path:file.path, text:file.after?.text ?? null }))
+      const combined = deliveryFiles(this.runtime,trees,m,actor,ref,frozen.files)
+      const files = combined.files.map(file => ({ path:file.path, text:file.after?.text ?? null }))
       const checks = producer.validation!.checks.filter(c => c.id.startsWith('verifier:'))
         .map(({ id, config, evidence, at, status }) => ({ id, config, evidence, at, status }))
-      return { id, projectId:ref.projectId, baseline:ref.baseline, files, checks,
+      return { id, projectId:ref.projectId, baseline:ref.baseline, files, checks, inherited:combined.inherited,
         verificationDigest: ref.verificationDigest, attempt: ref.sourceAttempt }
     })
+    if (m.repairSource && step.write) entries.push(prior(step.projectId))
     const content = JSON.stringify(entries)
     if (content.length > 65536 || !scanStructuredSecrets('candidate-input',content).clean)
       throw new WorkbenchError('FORBIDDEN','候选材料过长或含受保护信息，未共享。请缩小变更范围。',403)
@@ -113,7 +129,8 @@ export class MatterInputs {
       if (f.text === null) stale()
       return { projectId:row.projectId, path:f.path, text:f.text, digest:sha256(f.text) }
     }))
-    return { files, digest:sha256(JSON.stringify(rows.map(row => row.id))) }
+    const ids = rows.map(row => row.id)
+    return { files, digest:sha256(JSON.stringify(m.repairSource ? [ids,m.repairSource.deliveryId,files] : ids)) }
   }
 
   async verify(task: DelegationTaskRecord, writingBack: boolean) {
@@ -122,6 +139,8 @@ export class MatterInputs {
     if (writingBack) await this.runtime.verifyEvidence(task.matterId)
     const m = this.runtime.service.require(task.matterId)
     const step = m.plan?.steps.find(s => s.assistantId === task.calleeAssistantId)
+    if (writingBack && m.isolation)
+      throw new WorkbenchError('FORBIDDEN','本次仅授权隔离交付。写回原工程需单独办理并核对人工改动。',403)
     if (writingBack && step?.needs.some(key => {
       const source = m.plan?.steps.find(s => s.key === key)
       return !source || (source.projectId !== step.projectId && !isStepVerified(m,source))

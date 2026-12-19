@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vManualTabs } from '@/hooks/useManualTabs'
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -18,7 +19,6 @@ import {
   submitOverviewAnswerProposal,
   submitOverviewReviewFact,
   submitOverviewReviewMemory, getBotConfiguration, updateBotOptions, type BotConfiguration,
-  submitOverviewSignL1Draft,
   updateOverviewCardState,
   type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotOverviewTriageOnlyItem, type BotSearchHit, type Assistant, type ConversationSummary,
 } from '@/services/workbench-bots'
@@ -29,9 +29,13 @@ import BotOverviewTopicMenu from './BotOverviewTopicMenu.vue'
 import BotMemoryEditor from './BotMemoryEditor.vue'
 import { categories, memoryDraft, type MemoryChange, type MemoryDraft } from '../schemas/memory'
 import BotDelegationOverviewPanel from './BotDelegationOverviewPanel.vue'
-import BotIterationWorkspace from './BotIterationWorkspace.vue'
+import BotSubscriptions from './BotSubscriptions.vue'
+import { lazyPanel } from '../lazyPanel'
+import { BotNoteHistory } from '@/features/bot-delivery'
 import { overviewDestination, type OverviewFilters, type OverviewPosition } from '@/domains/bot'
 
+const BotKnowledge = lazyPanel('知识库', () => import('./BotKnowledge.vue'))
+const BotAutomationPanel = lazyPanel('自动化设置', () => import('./BotAutomationPanel.vue'))
 const route = useRoute()
 const router = useRouter()
 
@@ -60,7 +64,17 @@ const overviewAvatars = computed(() => new Map(props.bots.map(bot => [bot.id, bo
 
 const filters = defineModel<OverviewFilters>('filters', { required: true })
 const triageOpen = defineModel<boolean>('triageOpen', { required: true })
-const iterationDrawerOpen = defineModel<boolean>('iterationDrawerOpen', { default: false })
+const panel = defineModel<'automation' | 'knowledge' | 'notes'>('section')
+const titles = {
+  automation: ['自动化', '管理定时计划与只读订阅。'],
+  knowledge: ['知识与记忆', '检索工程事实、经验和助手记忆。'],
+  notes: ['会话补充', '在原话题追加说明。这里可以查阅和处理已保留的补充。'],
+}
+const subscriptionId = computed(() => typeof route.query.watcher === 'string' ? route.query.watcher : '')
+function closePanel() {
+  panel.value = undefined
+  if (subscriptionId.value) void router.replace({ query: { ...route.query, watcher: undefined } })
+}
 const proposalTarget = ref<{projectId:string;factId:string}>()
 const automationHistory = ref(false)
 const automationNotice = ref({ count: 0, title: '' })
@@ -72,7 +86,7 @@ async function refreshAutomation() {
 void refreshAutomation()
 const automationTimer = setInterval(refreshAutomation, 30_000)
 onScopeDispose(() => clearInterval(automationTimer))
-watch(iterationDrawerOpen, open => {
+watch(panel, open => {
   if (!open) {
     proposalTarget.value = undefined
     automationHistory.value = false
@@ -216,7 +230,7 @@ const visibleTriageOnly = computed(() =>
 const firstLoadFailed = computed(() => Boolean(props.error) && !props.stale && props.totalAttention === null)
 
 function handleSearchHitNavigate(hit: BotSearchHit) {
-  iterationDrawerOpen.value = false
+  closePanel()
   if (hit.conversationId) {
     emit('open', {
       kind: 'conversation',
@@ -247,10 +261,6 @@ const proposalNotice = ref('')
 const proposalError = ref('')
 const openProposalRowId = ref<string | null>(null)
 const inlineAnswerText = ref('')
-const inlineDraftGoal = ref('')
-const inlineDraftPaths = ref('')
-const inlineDraftRounds = ref(3)
-const inlineDraftVerifiers = ref<string[]>([])
 const restartBannerOpen = ref(false)
 const proposalsGroupOpen = ref(false)
 
@@ -267,18 +277,6 @@ function toggleInlineProposal(row: BotOverviewItem) {
   }
   openProposalRowId.value = row.id
   inlineAnswerText.value = ''
-  inlineDraftGoal.value = row.description || ''
-  inlineDraftPaths.value = row.inlineProposal?.suggestedAllowedPaths?.join(', ') ?? ''
-  inlineDraftRounds.value = row.inlineProposal?.recommendedBudget?.maxRounds ?? 3
-  inlineDraftVerifiers.value = (row.inlineProposal?.availableVerifiers ?? []).slice(0, 1).map(v => v.id)
-}
-
-function toggleInlineVerifier(verifierId: string) {
-  if (inlineDraftVerifiers.value.includes(verifierId)) {
-    inlineDraftVerifiers.value = inlineDraftVerifiers.value.filter(id => id !== verifierId)
-  } else {
-    inlineDraftVerifiers.value = [...inlineDraftVerifiers.value, verifierId]
-  }
 }
 
 async function submitInlineAnswer(row: BotOverviewItem) {
@@ -294,51 +292,6 @@ async function submitInlineAnswer(row: BotOverviewItem) {
     })
     openProposalRowId.value = null
     proposalNotice.value = '已原地提交答复并同步刷新总览。'
-    emit('refresh')
-  } catch (err) {
-    proposalError.value = errorMessage(err)
-  } finally {
-    proposalBusy.value = false
-  }
-}
-
-async function submitInlineDraftSign(row: BotOverviewItem) {
-  if (!row.inlineProposal || row.inlineProposal.kind !== 'l1_draft') return
-  const availableVerifiers = row.inlineProposal.availableVerifiers ?? []
-  if (availableVerifiers.length === 0) {
-    proposalError.value = '该工程尚未配置受控验证项，禁止签发 Mandate；请先前往工程任务页配置验证器。'
-    return
-  }
-  if (inlineDraftVerifiers.value.length === 0) {
-    proposalError.value = '请至少勾选 1 项必跑受控验证项后再签发 Mandate。'
-    return
-  }
-  proposalBusy.value = true
-  proposalError.value = ''
-  try {
-    const paths = inlineDraftPaths.value.split(',').map(s => s.trim()).filter(Boolean)
-    const effectivePaths = paths.length ? paths : (row.inlineProposal.suggestedAllowedPaths ?? [])
-    await submitOverviewSignL1Draft({
-      draftId: row.inlineProposal.targetId,
-      expectedRevision: row.inlineProposal.revision,
-      ...(inlineDraftGoal.value.trim() ? { goalSummary: inlineDraftGoal.value.trim() } : {}),
-      ...(effectivePaths.length ? { suggestedAllowedPaths: effectivePaths } : {}),
-      recommendedBudget: {
-        maxRounds: inlineDraftRounds.value,
-        maxActiveDurationMinutes: row.inlineProposal.recommendedBudget?.maxActiveDurationMinutes ?? 20,
-      },
-      mandateIssue: {
-        ...(row.inlineProposal.deliveryId ? { deliveryId: row.inlineProposal.deliveryId } : {}),
-        writePaths: effectivePaths,
-        requiredVerifierIds: inlineDraftVerifiers.value,
-        budget: {
-          maxRounds: inlineDraftRounds.value,
-          maxActiveDurationMs: (row.inlineProposal.recommendedBudget?.maxActiveDurationMinutes ?? 20) * 60 * 1000,
-        },
-      },
-    })
-    openProposalRowId.value = null
-    proposalNotice.value = '已通过必跑受控验证与门禁核验，原地签发不可变 Mandate。'
     emit('refresh')
   } catch (err) {
     proposalError.value = errorMessage(err)
@@ -510,7 +463,7 @@ defineExpose({ readScroll, focusPosition })
           <h2 id="bot-overview-title" tabindex="-1">总览</h2>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <div class="bot-overview-recent-tabs" style="margin-inline-start: 0" role="tablist" aria-label="总览视图切换">
+          <div class="bot-overview-recent-tabs" style="margin-inline-start: 0" v-manual-tabs role="tablist" aria-label="总览视图切换">
             <button
               type="button"
               class="bot-overview-recent-tab"
@@ -533,6 +486,7 @@ defineExpose({ readScroll, focusPosition })
               <span>跨 Bot 委派记录</span>
             </button>
           </div>
+          <Button v-if="overviewViewTab === 'todo' && !dshWorkbenchView" type="button" variant="ghost" size="sm" @click="panel = 'notes'">会话补充</Button>
           <Button v-if="overviewViewTab === 'todo'" type="button" variant="outline" size="sm" :disabled="loading" @click="emit('refresh')">
             <RotateCcw aria-hidden="true" /><span>刷新</span>
           </Button>
@@ -651,7 +605,7 @@ defineExpose({ readScroll, focusPosition })
 
         <!-- FR-02.4 & FR-07.1: Unified cold-restart paused watchers summary banner (counts as 1 in attentionCount) -->
         <Button v-if="!readOnly && !dshWorkbenchView && automationNotice.count" class="w-full justify-start" variant="outline" size="sm"
-          @click="automationHistory = true; iterationDrawerOpen = true">
+          @click="automationHistory = true; panel = 'automation'">
           <Clock3 /><span class="truncate">定时计划 · {{ automationNotice.count }} 条未读 · {{ automationNotice.title }}</span>
         </Button>
         <Collapsible v-if="restartPausedWatchers && restartPausedWatchers.count > 0" v-model:open="restartBannerOpen" class="bot-overview-triage-shelf">
@@ -727,7 +681,7 @@ defineExpose({ readScroll, focusPosition })
                 </div>
                 <div v-if="!readOnly" class="flex gap-1.5">
                   <Button v-if="f.experience || f.replacementReason" size="sm" variant="outline" :disabled="proposalBusy"
-                    @click="proposalTarget={projectId:f.projectId,factId:f.factId}; iterationDrawerOpen=true">{{ f.experience ? '核对经验' : '核对替代' }}</Button>
+                    @click="proposalTarget={projectId:f.projectId,factId:f.factId}; panel='knowledge'">{{ f.experience ? '核对经验' : '核对替代' }}</Button>
                   <Button v-else type="button" size="sm" variant="outline" :disabled="proposalBusy" @click="handleProposalFact(f, 'confirm')">确认入库</Button>
                   <Button type="button" size="sm" variant="ghost" :disabled="proposalBusy" @click="handleProposalFact(f, 'reject')">拒绝</Button>
                 </div>
@@ -771,7 +725,7 @@ defineExpose({ readScroll, focusPosition })
                 <component :is="sectionIcons[section.id]" :size="14" aria-hidden="true" />
               </span>
               <span>{{ section.label }}</span>
-              <div v-if="section.id === 'recent'" class="bot-overview-recent-tabs" role="tablist" aria-label="近期结果视图切换">
+              <div v-if="section.id === 'recent'" class="bot-overview-recent-tabs" v-manual-tabs role="tablist" aria-label="近期结果视图切换">
                 <button
                   type="button"
                   role="tab"
@@ -884,56 +838,13 @@ defineExpose({ readScroll, focusPosition })
                   </div>
                 </div>
                 <!-- FR-03: Inline editable proposal card strictly limited to solo read-only question & L1-Draft -->
-                <div v-if="!readOnly && row.inlineProposal" class="border-t border-border/60 px-3 py-2 text-xs">
+                <div v-if="!readOnly && row.inlineProposal?.kind === 'solo_readonly_question'" class="border-t border-border/60 px-3 py-2 text-xs">
                   <Button type="button" size="sm" variant="outline" @click="toggleInlineProposal(row)">
                     {{ openProposalRowId === row.id ? '收起原地提案卡' : '原地编辑并办理' }}
                   </Button>
                   <div v-if="openProposalRowId === row.id && row.inlineProposal.kind === 'solo_readonly_question'" class="mt-2 flex flex-wrap gap-2">
                     <Input v-model="inlineAnswerText" @contextmenu.stop class="flex-1" placeholder="输入答复内容（仅普通单聊只读轮支持原地答复）" />
                     <Button type="button" size="sm" :disabled="proposalBusy || !inlineAnswerText.trim()" @click="submitInlineAnswer(row)">原地提交答复</Button>
-                  </div>
-                  <div v-else-if="openProposalRowId === row.id && row.inlineProposal.kind === 'l1_draft'" class="mt-2 space-y-2.5">
-                    <div class="grid gap-2 sm:grid-cols-2">
-                      <div class="rounded border border-border/60 bg-muted/40 p-2">
-                        <div class="font-medium">已采用 Spec 条款</div>
-                        <p class="mt-1 whitespace-pre-wrap text-muted-foreground">{{ row.inlineProposal.adoptedSpecClauses?.join('\n') || '（沿用当前 Spec 权威条款）' }}</p>
-                      </div>
-                      <div class="rounded border border-border/60 bg-muted/40 p-2">
-                        <div class="font-medium">不可信外部摘录（仅作信息）</div>
-                        <p class="mt-1 whitespace-pre-wrap text-muted-foreground">{{ row.inlineProposal.untrustedExternalExcerpts?.join('\n') || '（无外部摘录）' }}</p>
-                      </div>
-                    </div>
-                    <div v-if="row.inlineProposal.teamContext" class="rounded border border-border/60 bg-muted/30 px-2.5 py-1.5">
-                      <span class="font-medium">Wave 2 团队绑定状态：</span>
-                      <span v-if="row.inlineProposal.teamContext.online">在线已绑定（binding: {{ row.inlineProposal.teamContext.bindingId }}）</span>
-                      <span v-else class="text-amber-700 dark:text-amber-300">未持有在线 bindingId，请返回原工程任务核对团队绑定</span>
-                    </div>
-                    <Input v-model="inlineDraftGoal" placeholder="微调目标摘要" />
-                    <div class="flex flex-wrap gap-2">
-                      <Input v-model="inlineDraftPaths" class="flex-1" placeholder="写入白名单路径（逗号分隔，必填非空）" />
-                      <Input v-model.number="inlineDraftRounds" type="number" min="1" max="24" class="w-24" aria-label="最大轮次" />
-                    </div>
-                    <div class="rounded border border-border/60 p-2">
-                      <div class="font-medium">必跑受控验证项（须显式勾选至少 1 项）</div>
-                      <template v-if="(row.inlineProposal.availableVerifiers ?? []).length > 0">
-                        <div class="mt-1.5 flex flex-wrap gap-3">
-                          <label v-for="v in row.inlineProposal.availableVerifiers" :key="v.id" class="inline-flex items-center gap-1.5 cursor-pointer">
-                            <input type="checkbox" :checked="inlineDraftVerifiers.includes(v.id)" @change="toggleInlineVerifier(v.id)" />
-                            <span>{{ v.name }}</span>
-                            <span class="muted">({{ v.id }})</span>
-                          </label>
-                        </div>
-                      </template>
-                      <div v-else class="mt-1 flex flex-wrap items-center justify-between gap-2 text-amber-700 dark:text-amber-300">
-                        <span>该工程尚未配置可用受控验证项，已禁止原地签发。</span>
-                        <Button type="button" size="sm" variant="outline" @click="emit('open', row.target, 'bot-overview-verifier-guide-' + row.id, section.id)">前往配置验证器</Button>
-                      </div>
-                    </div>
-                    <div class="flex flex-wrap justify-end gap-2">
-                      <Button type="button" size="sm" :disabled="proposalBusy || (row.inlineProposal.availableVerifiers ?? []).length === 0 || inlineDraftVerifiers.length === 0" @click="submitInlineDraftSign(row)">
-                        显式签发 Mandate
-                      </Button>
-                    </div>
                   </div>
                 </div>
                 <div v-if="row.triage && row.target.kind === 'engineering'" class="bot-overview-row-triage">
@@ -979,26 +890,24 @@ defineExpose({ readScroll, focusPosition })
       </DialogContent>
     </Dialog>
 
-    <Sheet v-model:open="iterationDrawerOpen">
-      <SheetContent side="right" class="iteration-drawer flex w-full flex-col gap-0 p-0 sm:max-w-[780px]">
+    <Sheet :open="!!panel" @update:open="!$event && closePanel()">
+      <SheetContent v-if="panel" side="right" class="bot-domain-sheet flex w-full flex-col gap-0 p-0 sm:max-w-[780px]">
         <SheetHeader class="border-b border-border py-4 pr-12 pl-4 text-start">
-          <SheetTitle class="text-base font-semibold">治理与协同工具</SheetTitle>
-          <SheetDescription class="text-xs">
-            闭环与基线、定时计划与授权、轻量盯盘、协同复核、项目事实与全文检索、记忆治理
-          </SheetDescription>
+          <SheetTitle class="text-base font-semibold">{{ titles[panel][0] }}</SheetTitle>
+          <SheetDescription class="text-xs">{{ titles[panel][1] }}</SheetDescription>
         </SheetHeader>
         <div class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-2.5 md:p-4">
-          <BotIterationWorkspace
-            :automation-history="automationHistory"
-            :proposal-target="proposalTarget"
-            @leave="iterationDrawerOpen = false"
-            :assistants="assistants"
-            :projects="projects"
-            :bots="bots"
-            :read-only="Boolean(readOnly)"
-            @refresh-overview="emit('refresh')"
-            @navigate-search-hit="handleSearchHitNavigate"
-          />
+          <template v-if="panel === 'automation'">
+            <BotAutomationPanel v-if="!readOnly && !dshWorkbenchView" :subscription-id="subscriptionId"
+              :show-history="automationHistory" @leave="closePanel" @updated="emit('refresh')">
+              <BotSubscriptions :projects="projects" :focus-id="subscriptionId" :read-only="false" @refresh-overview="emit('refresh')" />
+            </BotAutomationPanel>
+            <BotSubscriptions v-else :projects="projects" :focus-id="subscriptionId" read-only />
+          </template>
+          <BotKnowledge v-else-if="panel === 'knowledge'" :proposal-target="proposalTarget"
+            :assistants="assistants" :projects="projects" :bots="bots" :read-only="Boolean(readOnly || dshWorkbenchView)"
+            @refresh-overview="emit('refresh')" @navigate-search-hit="handleSearchHitNavigate" />
+          <BotNoteHistory v-else target-kind="conversation" :read-only="Boolean(readOnly || dshWorkbenchView)" @changed="emit('refresh')" />
         </div>
       </SheetContent>
     </Sheet>
@@ -1007,12 +916,11 @@ defineExpose({ readScroll, focusPosition })
 
 <style>
 @media (width < 720px), (pointer: coarse) {
-  .iteration-drawer .bot-ui-tab,
-  .iteration-drawer > button {
+  .bot-domain-sheet > button {
     min-height: 44px;
     min-width: 44px;
   }
-  .iteration-drawer > button {
+  .bot-domain-sheet > button {
     display: grid;
     place-items: center;
     top: 4px;

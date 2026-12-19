@@ -1,9 +1,14 @@
+import { requireBotDetail } from './bot-projection.js'
 import type { Express } from 'express'
 import { identifier, opaqueId } from '../../../protocol.js'
 import type { BotsRoutesContext } from '../context.js'
 import { extractActor } from './bot-handoff.js'
 
 export function registerBotWatcherRoutes(app: Express, ctx: BotsRoutesContext): void {
+  app.use('/api/bots/watchers', (request, _response, next) => {
+    if (request.method !== 'GET') requireBotDetail(request)
+    next()
+  })
   // === FR-02: Bounded Read-Only Watchers & Conversation Heartbeats ===
   app.get('/api/bots/watchers', (request, response) => {
     const actor = extractActor(request)

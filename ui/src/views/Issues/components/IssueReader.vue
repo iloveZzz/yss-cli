@@ -93,7 +93,7 @@ function retry() {
           <Tabs v-if="body.trim()" v-model="mode" class="gap-0" activation-mode="manual">
             <div class="reader-body-bar">
               <h3 id="issue-body-heading">正文</h3>
-              <TabsList aria-label="正文显示方式">
+              <TabsList v-scroll-edges.tabs class="segmented-tabs scroll-fade-x" moving-indicator aria-label="正文显示方式">
                 <TabsTrigger value="preview"><BookOpen aria-hidden="true" />预览</TabsTrigger>
                 <TabsTrigger value="source"><CodeXml aria-hidden="true" />原文</TabsTrigger>
               </TabsList>

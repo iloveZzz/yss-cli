@@ -147,6 +147,17 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
   onBeforeRouteUpdate(remember)
   onBeforeRouteLeave(remember)
 
+  // On short screens the reader may start below the page controls.
+  function revealReader() {
+    const port = scrollport.value
+    const viewport = port?.closest<HTMLElement>('.workbench-scroll')
+    if (!port || !viewport || !port.clientHeight || !reader.value) return false
+    const clipped = reader.value.clientHeight > viewport.clientHeight
+    const target = clipped ? port : reader.value
+    target.scrollIntoView({ block: clipped ? 'start' : 'nearest', inline: 'nearest', behavior: 'instant' })
+    return clipped
+  }
+
   async function focusDocument(top?: number, signal?: AbortSignal) {
     await nextTick()
     // The shared reader renders Markdown after receiving its supplied document.
@@ -154,6 +165,7 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
     const region = reader.value
     if (signal?.aborted || !region?.getClientRects().length) return
     const port = scrollport.value
+    const clipped = revealReader()
     if (top !== undefined && port) {
       port.scrollTop = top
       const viewport = port.getBoundingClientRect()
@@ -163,13 +175,14 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
         return bounds.top >= viewport.top && bounds.bottom <= viewport.bottom
       })
       if (visible) visible.tabIndex = -1
-      const target = visible ?? region
+      const target = visible ?? (clipped ? port : region)
       target.focus({ preventScroll: true })
       return
     }
     if (fragment.value && document.value?.kind === 'markdown') return
     if (port) port.scrollTop = 0
-    heading.value?.focus({ preventScroll: true })
+    const target = clipped ? port : heading.value
+    target?.focus({ preventScroll: true })
   }
 
   watch([requestKey, visit, revision], async ([key, id], previous, cleanup) => {
@@ -231,13 +244,19 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
   }
 
   async function switchPane(next: Pane) {
-    if (pane.value === next) return
+    if (pane.value === next) {
+      if (next === 'reader' && revealReader()) scrollport.value?.focus({ preventScroll: true })
+      return
+    }
     remember()
     pane.value = next
     const top = visits.get(visit.value)?.top
     await nextTick()
     if (next === 'references') restoreReferenceList(visit.value)
-    if (next === 'reader' && top !== undefined && scrollport.value) scrollport.value.scrollTop = top
+    if (next === 'reader' && scrollport.value) {
+      if (top !== undefined) scrollport.value.scrollTop = top
+      if (revealReader()) scrollport.value.focus({ preventScroll: true })
+    }
   }
 
   function pathQuery(address: WikiAddress, anchor?: string): LocationQueryRaw {

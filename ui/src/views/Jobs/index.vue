@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import DisclosurePanel from '@/components/DisclosurePanel.vue'
+import QueryCollapseToggle from '@/components/QueryCollapseToggle.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
@@ -444,80 +446,71 @@ const pageActionsInToolbar = useDshPageActions(() => [
             <LoadingIndicator :active="operation?.kind === 'stop' || stopping" />
             {{ operation?.kind === 'stop' || stopping ? '正在停止…' : '停止运行' }}
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            class="query-collapse-toggle"
-            :aria-expanded="!overviewCollapsed"
-            @click="overviewCollapsed = !overviewCollapsed"
-          >
-            {{ overviewCollapsed ? '展开摘要' : '收起摘要' }}
-          </Button>
+          <QueryCollapseToggle v-model:collapsed="overviewCollapsed" aria-controls="job-overview" label="摘要" />
         </div>
       </div>
-      <template v-if="!overviewCollapsed">
-      <Alert v-if="job.error" variant="destructive" class="notice error">
-        <AlertDescription class="text-current">{{ job.error.message }}</AlertDescription>
-      </Alert>
-      <p v-if="phaseLabel" class="muted" role="status">{{ phaseLabel }}</p>
-      <p v-if="!finished && piPhase && eventStream.statusLabel.value === '正在重连'" class="muted">
-        记录连接中断，正在重连。
-      </p>
-      <PiRoundPermissions v-if="effectivePermission !== '编辑授权未生效' && permissions.length" :access="permissions" :names="permissionNames" :execution="commandExecution" />
-      <p v-if="stopping && !finished" class="muted" role="status">停止请求已提交，正在等待进程退出并保存本次记录。</p>
-      <p v-if="finished && !terminalJob(job.status)" class="muted" role="status">本轮已结束，正在核对结果。</p>
-      <p v-if="run?.workspaceMode === 'direct' && (eventStream.latest.value?.piSettings?.readOnly ?? currentRun?.readOnly) === false &&
-        (stopping || (terminalJob(job.status) && !['completed', 'succeeded'].includes(job.status)))" class="muted">
-        已写入的内容会保留在原工程。
-      </p>
-      <Alert v-if="currentRun?.workspaceMode === 'direct' && currentRun.snapshotError" class="notice warning" role="status">
-        <AlertDescription class="text-current">本轮差异待核实。{{ currentRun.snapshotError }}</AlertDescription>
-      </Alert>
-      <PiRoundFileChanges v-if="workspaceAgent && artifactRun && terminalJob(job.status)" :key="job.id"
-        :run-id="artifactRun.id" :job-id="job.id" :ready="true" :direct="artifactRun.workspaceMode === 'direct'" :refresh-key="currentRun?.updatedAt"
-        :project-names="permissionNames" @review="selectedTab = 'files'" />
-      <p v-if="latestMessage && terminalJob(job.status) && tab === 'log'" class="job-final-message">
-        {{ latestMessage }}
-      </p>
-      <p v-else-if="!workspaceAgent && terminalJob(job.status) && job.kind === 'agent' && !job.error" class="muted">
-        本轮执行已结束。
-      </p>
-      <dl v-if="outcome.length" class="outcome-facts">
-        <div v-for="fact in outcome" :key="fact.label + fact.value">
-          <dt>{{ fact.label }}</dt>
-          <dd>{{ fact.value }}</dd>
-        </div>
-      </dl>
-      <RouterLink v-if="relatedSpec" :to="'/specs/' + encodeURIComponent(relatedSpec)" class="text-link">
-        返回关联 Spec
-      </RouterLink>
-      <Separator class="execution-separator" />
-      <JobDisclosure>
-        <template #label>工程位置与执行信息</template>
-        <div class="execution-facts">
-          <p v-for="root in job.roots" :key="root" class="path-text">{{ root }}</p>
-          <p class="muted">
-            开始于 {{ dateLabel(job.createdAt) }} · 最近更新 {{ dateLabel(job.updatedAt) }}
-          </p>
-          <p class="path-text">执行编号 {{ job.id }}</p>
-        </div>
-        <p v-if="(jobHost === 'grok' || jobHost === 'dsh') && grokRoundTitle">{{ hostLabel }} · {{ grokRoundTitle }}</p>
-        <JobDisclosure v-if="job.handoffSubmitted || handoffSourceLink">
-          <template #label>{{ job.handoffSubmitted ? '本轮已提交的交接正文' : '本轮交接来源' }}</template>
-          <RouterLink v-if="handoffSourceLink" :to="handoffSourceLink" class="underline underline-offset-4">查看来源轮次</RouterLink>
-          <pre v-if="job.handoffSubmitted" class="whitespace-pre-wrap break-words">{{ job.handoffSubmitted }}</pre>
+      <DisclosurePanel id="job-overview" :collapsed="overviewCollapsed">
+        <Alert v-if="job.error" variant="destructive" class="notice error">
+          <AlertDescription class="text-current">{{ job.error.message }}</AlertDescription>
+        </Alert>
+        <p v-if="phaseLabel" class="muted" role="status">{{ phaseLabel }}</p>
+        <p v-if="!finished && piPhase && eventStream.statusLabel.value === '正在重连'" class="muted">
+          记录连接中断，正在重连。
+        </p>
+        <PiRoundPermissions v-if="effectivePermission !== '编辑授权未生效' && permissions.length" :access="permissions" :names="permissionNames" :execution="commandExecution" />
+        <p v-if="stopping && !finished" class="muted" role="status">停止请求已提交，正在等待进程退出并保存本次记录。</p>
+        <p v-if="finished && !terminalJob(job.status)" class="muted" role="status">本轮已结束，正在核对结果。</p>
+        <p v-if="run?.workspaceMode === 'direct' && (eventStream.latest.value?.piSettings?.readOnly ?? currentRun?.readOnly) === false &&
+          (stopping || (terminalJob(job.status) && !['completed', 'succeeded'].includes(job.status)))" class="muted">
+          已写入的内容会保留在原工程。
+        </p>
+        <Alert v-if="currentRun?.workspaceMode === 'direct' && currentRun.snapshotError" class="notice warning" role="status">
+          <AlertDescription class="text-current">本轮差异待核实。{{ currentRun.snapshotError }}</AlertDescription>
+        </Alert>
+        <PiRoundFileChanges v-if="workspaceAgent && artifactRun && terminalJob(job.status)" :key="job.id"
+          :run-id="artifactRun.id" :job-id="job.id" :ready="true" :direct="artifactRun.workspaceMode === 'direct'" :refresh-key="currentRun?.updatedAt"
+          :project-names="permissionNames" @review="selectedTab = 'files'" />
+        <p v-if="latestMessage && terminalJob(job.status) && tab === 'log'" class="job-final-message">
+          {{ latestMessage }}
+        </p>
+        <p v-else-if="!workspaceAgent && terminalJob(job.status) && job.kind === 'agent' && !job.error" class="muted">
+          本轮执行已结束。
+        </p>
+        <dl v-if="outcome.length" class="outcome-facts">
+          <div v-for="fact in outcome" :key="fact.label + fact.value">
+            <dt>{{ fact.label }}</dt>
+            <dd>{{ fact.value }}</dd>
+          </div>
+        </dl>
+        <RouterLink v-if="relatedSpec" :to="'/specs/' + encodeURIComponent(relatedSpec)" class="text-link">
+          返回关联 Spec
+        </RouterLink>
+        <Separator class="execution-separator" />
+        <JobDisclosure>
+          <template #label>工程位置与执行信息</template>
+          <div class="execution-facts">
+            <p v-for="root in job.roots" :key="root" class="path-text">{{ root }}</p>
+            <p class="muted">
+              开始于 {{ dateLabel(job.createdAt) }} · 最近更新 {{ dateLabel(job.updatedAt) }}
+            </p>
+            <p class="path-text">执行编号 {{ job.id }}</p>
+          </div>
+          <p v-if="(jobHost === 'grok' || jobHost === 'dsh') && grokRoundTitle">{{ hostLabel }} · {{ grokRoundTitle }}</p>
+          <JobDisclosure v-if="job.handoffSubmitted || handoffSourceLink">
+            <template #label>{{ job.handoffSubmitted ? '本轮已提交的交接正文' : '本轮交接来源' }}</template>
+            <RouterLink v-if="handoffSourceLink" :to="handoffSourceLink" class="underline underline-offset-4">查看来源轮次</RouterLink>
+            <pre v-if="job.handoffSubmitted" class="whitespace-pre-wrap break-words">{{ job.handoffSubmitted }}</pre>
+          </JobDisclosure>
+          <JobDisclosure v-if="currentRun?.hostSettings && jobHost !== 'grok' && jobHost !== 'dsh'">
+            <template #label>本次 {{ agentHostLabels[currentRun.host] }} 模型与权限</template>
+            <pre>{{ readableValue(currentRun.hostSettings) }}</pre>
+          </JobDisclosure>
+          <JobDisclosure v-if="job.result || job.error">
+            <template #label>完整结果与错误详情</template>
+            <pre>{{ readableValue(job.error ?? job.result) }}</pre>
+          </JobDisclosure>
         </JobDisclosure>
-        <JobDisclosure v-if="currentRun?.hostSettings && jobHost !== 'grok' && jobHost !== 'dsh'">
-          <template #label>本次 {{ agentHostLabels[currentRun.host] }} 模型与权限</template>
-          <pre>{{ readableValue(currentRun.hostSettings) }}</pre>
-        </JobDisclosure>
-        <JobDisclosure v-if="job.result || job.error">
-          <template #label>完整结果与错误详情</template>
-          <pre>{{ readableValue(job.error ?? job.result) }}</pre>
-        </JobDisclosure>
-      </JobDisclosure>
-      </template>
+      </DisclosurePanel>
     </section>
     <nav v-if="conversation.page.value?.previousJobId || (run && run.jobId !== job.id)" class="job-related" aria-label="相关执行">
       <RouterLink
@@ -548,7 +541,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
       @answer="answerLegacy"
     />
     <Tabs v-model="tab" activation-mode="manual" class="job-tabs min-w-0 gap-0">
-      <TabsList class="tabs job-tablist w-full justify-start rounded-none bg-transparent p-0"
+      <TabsList v-scroll-edges.tabs class="tabs job-tablist scroll-fade-x w-full justify-start rounded-none bg-transparent p-0"
         aria-label="执行详情内容" moving-indicator>
         <TabsTrigger v-if="workspaceAgent" value="conversation">会话</TabsTrigger>
         <TabsTrigger value="log">执行日志</TabsTrigger>
@@ -683,6 +676,12 @@ const pageActionsInToolbar = useDshPageActions(() => [
 }
 .job-overview {
   flex: none;
+}
+.job-overview > .section-heading {
+  margin-block-end: 0;
+}
+.job-overview :deep(.disclosure-body > :first-child) {
+  margin-block-start: 12px;
 }
 .job-tablist {
   flex: none;

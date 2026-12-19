@@ -98,9 +98,6 @@ defineExpose({ focus })
   background-color:var(--workbench-choice-selected);
   box-shadow:inset 0 0 0 1px var(--workbench-choice-edge);
 }
-.selection-row:has([data-touch-pressed]), .selection-row:active:not(:where([data-touch-input] *)) {
-  background-color:var(--workbench-choice-pressed);
-}
 @media (prefers-contrast:more), (forced-colors:active) {
   .selection-row[data-selected=true] { outline:1px solid currentColor; outline-offset:-1px; }
 }

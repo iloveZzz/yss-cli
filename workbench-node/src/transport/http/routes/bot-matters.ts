@@ -1,10 +1,12 @@
+import { deliveryIdentity, experienceItems, matterFeedback } from '../../../protocol/contracts/bot-matter-experience.js'
+import { registerDirectRoutes } from './bot-direct.js'
 import { channelActivity } from '../../../protocol/contracts/bot-channel-activity.js'
 import { requiredRecipients } from '../../../contexts/bot-cognition/index.js'
 import type { Express, Request } from 'express'
 import { z } from 'zod'
-import { wireObject } from '../../../protocol/wire.js'
-import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
-import { transferParts, type ChannelMatter } from '../../../protocol/contracts/bot-matter.js'
+import { parseSecurityConstraintObject, wireObject } from '../../../protocol/wire.js'
+import { identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
+import { audienceChoice, transferParts, type ChannelMatter } from '../../../protocol/contracts/bot-matter.js'
 import type { BotsRoutesContext } from '../context.js'
 import { redactPaths } from './bot-projection.js'
 import { resolveDelegationAccess, visibleDelegationAccess } from './bot-delegation.js'
@@ -22,14 +24,15 @@ export function matterRights(ctx: BotsRoutesContext, req: Request) {
 
 function project(item: ChannelMatter, { permissions }: ReturnType<typeof matterRights>): ChannelMatter {
   if (permissions.canManage) return item
-  item = { ...item, audience: undefined, home: undefined, related: undefined, writeHolds: undefined, revokedRecipientIds: undefined,
+  item = { ...item, preparation: undefined, repairSource: undefined, ruleDecisions: undefined, observations: undefined, isolation: undefined, specSource: undefined, ruleQuestion: undefined, subscribed: undefined, audience: undefined, home: undefined, related: undefined, writeHolds: undefined, revokedRecipientIds: undefined,
+    goal: item.repairSource ? '核对交付反馈并独立复验' : item.goal,
     tasks: item.tasks.map(t => ({ ...t, upstreamSnapshotIds: undefined,
       validation: t.validation && { ...t.validation, snapshot: undefined } })),
     receipts: item.receipts.map(r => ({ ...r, transfers: undefined })),
     rounds: item.rounds.map(r => ({ ...r, pendingPaths: undefined, automation: undefined })),
-    history: item.history.filter(h => !['transferReceipt', 'reviewWrites', 'pauseWrites', 'proposeSource', 'replaceSource', 'keepSource', 'requireSources'].includes(h.action)),
+    history: item.history.filter(h => !['observe', 'transferReceipt', 'reviewWrites', 'pauseWrites', 'proposeSource', 'replaceSource', 'keepSource', 'requireSources'].includes(h.action)),
     scopes: item.scopes.map(s => ({ ...s, completedPaths: undefined })), sourceChange: undefined, checks: item.checks.map(c => ({ ...c, requiredSources: undefined })), verifiedLabels: [], candidates: [], proposedGoal: undefined, originalGoal: undefined,
-    evidence: item.evidence.map(e => ({ ...e, files: undefined, unavailable: e.unavailable?.length ? ['请在本机核对'] : [] })) }
+    evidence: item.evidence.map(e => ({ ...e, combination:undefined, files: undefined, unavailable: e.unavailable?.length ? ['请在本机核对'] : [] })) }
   if (permissions.canCoordinate) return redactPaths(item)
   // Never attach raw briefs, private history, approval payloads, evidence, or isolated conversation IDs to summaries.
   return redactPaths({
@@ -41,7 +44,28 @@ function project(item: ChannelMatter, { permissions }: ReturnType<typeof matterR
   })
 }
 
+const delivery = { matterId:opaqueId, deliveryId:z.string().regex(/^[a-f0-9]{64}$/) }
+const feedback = { ...delivery, requestId:identifier, note:matterFeedback.shape.note }
+function experienceCommand(input:unknown) {
+  const { action } = wireObject({ action:z.enum(['status','start','stop','record','repair']) }).parse(input)
+  switch (action) {
+    case 'stop': return parseSecurityConstraintObject({ ...delivery,action:z.literal(action),instanceId:opaqueId },input,'停止体验')
+    case 'record': return parseSecurityConstraintObject({ ...feedback,action:z.literal(action) },input,'记录反馈')
+    case 'repair': return parseSecurityConstraintObject({ ...feedback,action:z.literal(action),audience:audienceChoice.optional() },input,'反馈修复')
+    default: return parseSecurityConstraintObject({ ...delivery,action:z.literal(action) },input,'本机体验')
+  }
+}
+
+function localSession(ctx:BotsRoutesContext, auth:string | undefined) {
+  return () => {
+    const view = ctx.sessionView(auth)
+    return !!view && (view.kind === 'local' || view.kind === 'owner') && !view.readOnly && !view.specId &&
+      !view.jobId && ctx.activeStream(auth,true)
+  }
+}
+
 export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
+  registerDirectRoutes(app, ctx, req => matterRights(ctx, req).permissions.canManage)
   const scoped = '/api/bots/conversations/:conversationId([0-9a-f]{32})/matters'
   const runtime = ctx.botMatters
   // A deliberately narrow projection. No matter commands, private briefs or writable desktop model.
@@ -50,7 +74,7 @@ export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
     if (access.kind !== 'mobile' || access.delegatedBy || access.allowedProjectIds)
       throw new WorkbenchError('FORBIDDEN','仅限已配对设备查看原事项。',403)
     return redactPaths({items:runtime.service.list().map(m=>({
-      id:m.id, conversationId:m.conversationId, channelId:m.channelId, projectId:m.projectId, goal:m.goal,
+      id:m.id, conversationId:m.conversationId, channelId:m.channelId, projectId:m.projectId, goal:m.repairSource ? '核对交付反馈并独立复验' : m.goal,
       version:m.version, status:m.status, hostId:m.hostId, nextStep:m.nextStep, blockers:m.blockers, updatedAt:m.updatedAt,
       rounds:m.rounds.map(({jobId,assistantId,status,projectId,summary,reason,delegationId})=>
         ({jobId,assistantId,status,projectId,summary,reason,delegationId})),
@@ -60,6 +84,16 @@ export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
         ({expected,actual,passed,source,environment,steps,versions,uncovered,stale,at})),
       deliveries:m.deliveries, final:m.final, changedFiles:m.changedFiles,
     }))})
+  }))
+  const revisions = scoped + '/:matterId([0-9a-f]{32})/spec-revision'
+  app.get(revisions, ctx.localRead(async req => {
+    if (!matterRights(ctx, req).permissions.canManage) throw new WorkbenchError('FORBIDDEN', '没有查看规格差异的权限。', 403)
+    return runtime.specRevision(req.params.conversationId, req.params.matterId)
+  }))
+  app.post(revisions, ctx.localRead(async req => {
+    if (!matterRights(ctx, req).permissions.canManage) throw new WorkbenchError('FORBIDDEN', '没有订阅权限。', 403)
+    const update = wireObject({ version: z.int().positive(), enabled: z.boolean() }).parse(req.body)
+    return runtime.specRevision(req.params.conversationId, req.params.matterId, update)
   }))
   app.get(scoped + '/homes', ctx.localRead(async req => {
     if (!matterRights(ctx, req).permissions.canManage) throw new WorkbenchError('FORBIDDEN', '请在本机核对工程。', 403)
@@ -77,7 +111,7 @@ export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
     const pid = access.allowedProjectIds
     const onlyActivity = !id && req.query.activity === 'only'
     const visible = onlyActivity ? [] : runtime.service.list(id).filter(m => {
-      if (!id && ['completed', 'terminated'].includes(m.status)) return false
+      if (!id && req.query.history !== 'include' && ['completed', 'terminated'].includes(m.status)) return false
       if (access.delegatedBy && !pid?.has(m.projectId)) return false
       if (!pid) return true
       return [m.projectId, ...m.scopes.map(s => s.projectId), ...m.tasks.map(t => t.projectId),
@@ -96,6 +130,50 @@ export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
       ...(activity ? { activity } : {}),
       permissions, matters: visible.map(m => project(m, auth)), projectsByAssistant, ...(receipt ? { receipt } : {}),
     }
+  }))
+
+  app.post(scoped + '/experience', ctx.localRead(async req => {
+    const { access, permissions } = matterRights(ctx,req)
+    const auth = req.get('authorization')
+    if (!auth || !permissions.canManage) throw new WorkbenchError('FORBIDDEN','请在有权限的本机回执中办理。',403)
+    const body = experienceCommand(req.body)
+    const m = runtime.service.require(body.matterId)
+    if (m.conversationId !== req.params.conversationId) throw new WorkbenchError('NOT_FOUND','未找到此对话的事项。',404)
+    const operator = access.kind === 'owner' ? '本机工作台所有者' : '本机授权用户'
+    return runtime.experience.command(m,body.deliveryId,body,sha256(auth),operator,localSession(ctx,auth))
+  }))
+
+  app.post(scoped + '/isolation', ctx.localRead(async req => {
+    if (!matterRights(ctx,req).permissions.canManage) throw new WorkbenchError('FORBIDDEN','需要本机管理权限。',403)
+    const body = wireObject({ matterId:opaqueId, action:z.enum(['preview','heartbeat','artifacts','experience']), grantId:identifier.optional(),
+      deliveryId:delivery.deliveryId.optional() }).parse(req.body)
+    const m = runtime.service.require(body.matterId)
+    if (m.conversationId !== req.params.conversationId) throw new WorkbenchError('NOT_FOUND','未找到此对话的事项。',404)
+    if (body.action === 'preview') return runtime.isolation.preview(m)
+    const deliveryId = deliveryIdentity(m)
+    const active = localSession(ctx,req.get('authorization'))
+    if (body.action === 'artifacts' || body.action === 'experience') {
+      if (!deliveryId || (m.isolation?.application || body.deliveryId) && deliveryId !== body.deliveryId)
+        throw new WorkbenchError('CONFLICT','取回版本不一致，请从原回执重新核对。',409)
+    }
+    if (body.action === 'experience') {
+      if (!m.isolation || m.isolation.suspended || m.isolation.revokedAt || Date.parse(m.isolation.expiresAt) <= Date.now() ||
+          m.isolation.verifying || m.ruleQuestion || m.writeHolds?.length || ['stopping','terminated','completed'].includes(m.status) ||
+          !experienceItems(m).some(row => row.who === 'self' && row.proof && !row.observation))
+        throw new WorkbenchError('CONFLICT','当前没有可供本人体验的受测版本。',409)
+      const { verified, ...material } = await runtime.isolation.inspectProof(m)
+      if (!verified || !active() || material.combination.digest !== deliveryId)
+        throw new WorkbenchError('CONFLICT','无法核实本次受测版本或访问权限，请重新核对。',409)
+      return { matterId:m.id, deliveryId, spec:m.specSource, ...material }
+    }
+    if (body.action === 'artifacts') {
+      const material = await runtime.isolation.artifacts(m)
+      if (!active() || material.combination.digest !== deliveryId)
+        throw new WorkbenchError('CONFLICT','无法核实本次交付版本或访问权限，请重新核对。',409)
+      return { ...material, deliveryId }
+    }
+    runtime.isolation.heartbeat(m,body.grantId ?? '')
+    return { active:true }
   }))
 
   app.post(scoped + '/receipt-transfer', ctx.localRead(async req => {

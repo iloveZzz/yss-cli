@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DeliveryTaskActions from './DeliveryTaskActions.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { ArrowLeft, ChevronRight, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -771,6 +772,8 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
         </Button>
       </div>
     </header>
+    <DeliveryTaskActions v-if="!draftForm && !bin" :read-only="dshReadOnlyView || dshWorkbenchView" :embedded="embedded"
+      :spec-id="current?.source.specId" :project-id="current?.scope?.implement.checkout.projectId" @refresh="reload(true)" />
     <p v-if="dshReadOnlyView" class="notice">当前为只读视图。可在「需求与验收」查阅条款与版本差异，请从桌面工作台打开工程任务。</p>
     <p v-if="failure" ref="alert" role="alert" class="notice error">{{ failure }}</p>
     <p v-if="status || (loading && !current)" role="status" class="delivery-feedback">{{ status || (loading && !current ? '正在读取记录…' : '') }}</p>

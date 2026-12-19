@@ -168,3 +168,30 @@ export function evidenceRequest(m: ChannelMatter) {
     : '依据本事项已明确的目标建立可验证的验收条件并逐项实测。')
   return { assistantId: m.hostId, requestId: key, prompt }
 }
+
+/** Collect the current evidence first. Publication of the result remains version-guarded by the caller. */
+export async function inspectMatterProof(m: ChannelMatter, projectIds: string[], reader: ProofReader,
+    pins: Parameters<ProofReader['inspect']>[2], inspectCombination: () => Promise<unknown>,
+    writtenHead: (id: string, attempt: number, digest: string) => Promise<string | null>) {
+  const projects = new Set(!m.projectId ? [] : [m.projectId, ...projectIds, ...m.rounds.map(r => r.projectId ?? ''),
+    ...m.tasks.map(t => t.projectId ?? ''), ...m.evidence.flatMap(e => e.files?.map(f => f.projectId) ?? [])])
+  const observed = new Map<string, Observation>()
+  const results = new Map<string, ProofResult>()
+  const invalid = new Set<string>()
+  let combination: ProofResult | undefined
+  for (const e of m.evidence) {
+    if (e.stale || !m.checks.some(c => c.evidenceId === e.id)) continue
+    if (e.combination) {
+      combination ??= await inspectCombination().then(() => ({ unavailable:[] }),
+        () => ({ unavailable:['本次组合的候选、实测凭据或读取范围无法核对'] }))
+      results.set(e.id,combination)
+    } else results.set(e.id, await reader.inspect(m, e, pins, projects, observed, invalid))
+  }
+  const written = new Map<string, string | null>()
+  for (const task of m.tasks) {
+    if (task.candidate !== 'written' || !task.validation?.verified) continue
+    const head = await writtenHead(task.id, task.attempt, task.validation.digest).catch(() => null)
+    written.set(task.id + '/' + task.attempt, head)
+  }
+  return { observed, results, invalid, written }
+}

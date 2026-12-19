@@ -4,6 +4,7 @@ import { Plus, Minus, Maximize, Fullscreen, Folder, BookOpen, FileText } from '@
 import { arrange, fallback, type Point, type Layout } from './graph-layout'
 import WorkerLayout from './graph-worker?worker'
 import { appearanceKey, reduced } from '@/features/appearance'
+import { layoutZoom } from '@/lib/layout-geometry'
 import { graphMotion } from './graph-motion'
 import { paint, type Viewport } from './graph-paint'
 import { material, type Mode, type Scene, type Settings } from './graph-model'
@@ -445,14 +446,31 @@ function leave() {
   hover.value = ''
   over.value = ''
 }
+// Hit testing and the graph viewport use unscaled layout coordinates.
+function canvasPoint(e: MouseEvent): Point {
+  const el = canvas.value!
+  const rect = el.getBoundingClientRect()
+  const scale = layoutZoom(el)
+  return { x: (e.clientX - rect.left) / scale, y: (e.clientY - rect.top) / scale }
+}
+function wheel(e: WheelEvent) {
+  const graph = canvas.value?.closest<HTMLElement>('.wiki-graph')
+  const viewport = graph?.closest<HTMLElement>('.workbench-scroll')
+  // Leave the wheel available for reaching the toolbar when the graph does not fit.
+  if (graph && viewport && graph.clientHeight > viewport.clientHeight &&
+    !graph.classList.contains('wg-full') && !e.ctrlKey && !e.metaKey) return
+  e.preventDefault()
+  const { x, y } = canvasPoint(e)
+  zoom(Math.exp(-e.deltaY * 0.002), x, y, true)
+}
 function down(e: PointerEvent) {
   if (e.button !== 0) return
   canvas.value!.focus({ preventScroll: true })
   canvas.value!.setPointerCapture(e.pointerId)
-  pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY })
-  const found = hit?.(e.offsetX, e.offsetY)
+  start = canvasPoint(e)
+  pointers.set(e.pointerId, start)
+  const found = hit?.(start.x, start.y)
   follow = undefined
-  start = { x: e.offsetX, y: e.offsetY }
   moved = pointers.size > 1
   pick = found && !found.edge ? found.id : ''
   edgeId = found?.edge ? found.id : ''
@@ -462,9 +480,8 @@ function down(e: PointerEvent) {
   over.value = ''
 }
 function move(e: PointerEvent) {
-  const x = e.offsetX,
-    y = e.offsetY,
-    prev = pointers.get(e.pointerId)
+  const { x, y } = canvasPoint(e)
+  const prev = pointers.get(e.pointerId)
   if (!prev) {
     if (e.pointerType === 'touch') return
     pointer.value = { x, y }
@@ -536,7 +553,8 @@ function up(e: PointerEvent) {
   else emit('clear')
 }
 function menu(e: MouseEvent) {
-  const item = hit?.(e.offsetX, e.offsetY)
+  const { x, y } = canvasPoint(e)
+  const item = hit?.(x, y)
   if (item && !item.edge) emit('menu', item.id, e.clientX, e.clientY)
 }
 function key(e: KeyboardEvent) {
@@ -579,7 +597,7 @@ function key(e: KeyboardEvent) {
       tabindex="0"
       aria-label="文档关系图，方向键平移，回车选择，使用搜索定位页面"
       @keydown="key"
-      @wheel.prevent="zoom(Math.exp(-$event.deltaY * 0.002), $event.offsetX, $event.offsetY, true)"
+      @wheel="wheel"
       @pointerdown="down"
       @pointermove="move"
       @pointerup="up"

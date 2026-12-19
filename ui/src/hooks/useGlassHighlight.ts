@@ -1,4 +1,5 @@
 import { onBeforeUnmount } from 'vue'
+import { layoutZoom } from '@/lib/layout-geometry'
 
 export function useGlassHighlight(enabled: () => boolean) {
   let surface: HTMLElement | null = null
@@ -21,8 +22,9 @@ export function useGlassHighlight(enabled: () => boolean) {
     const bounds = surface.getBoundingClientRect()
     const width = Math.min(bounds.width * .66, 288)
     const left = Math.max(0, Math.min(bounds.width - width, pointerX - bounds.left - width / 2))
-    surface.style.setProperty('--glass-light-width', `${width}px`)
-    surface.style.setProperty('--glass-light-offset', `${left}px`)
+    const zoom = layoutZoom(surface)
+    surface.style.setProperty('--glass-light-width', `${width / zoom}px`)
+    surface.style.setProperty('--glass-light-offset', `${left / zoom}px`)
     if (!surface.hasAttribute('data-glass-lit')) surface.setAttribute('data-glass-lit', '')
   }
 

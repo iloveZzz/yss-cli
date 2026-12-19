@@ -31,7 +31,7 @@ export function frozenCandidate(state: DelegationSharedState, records: WorktreeR
   if (!files.length) stale()
   const service = state.ports.verifiers
   if (!service) stale()
-  const enabled = service.listProjectVerifiers(snapshot.target).items
+  const enabled = service.listMatterVerifiers(snapshot.target,!!task.matterId).items
   for (const check of snapshot.checks) {
     const result = snapshot.results.find(r => r.kind === check.kind && r.id === check.id)
     if (check.kind === 'manual') {

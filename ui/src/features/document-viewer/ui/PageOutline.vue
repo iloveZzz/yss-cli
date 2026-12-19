@@ -158,9 +158,8 @@ watch(() => props.current, revealCurrent, { flush: 'post' })
 }
 li[aria-level="1"] .outline-link { font-size: 12.5px; font-weight: 650; color: var(--brand-color-text); }
 li[aria-level="2"] .outline-link { font-weight: 520; color: var(--brand-color-text); }
-.outline-link:not(.wiki-outline-link) { --press-fill: transparent; }
 .outline-link span {
-  transition: background-color var(--workbench-press-release) ease-out;
+  transition: background-color var(--workbench-motion-feedback) ease-out;
   padding: 1px 5px;
   border-radius: 4px;
   white-space: nowrap;
@@ -176,10 +175,6 @@ li[aria-level="2"] .outline-link { font-weight: 520; color: var(--brand-color-te
 .outline-link[aria-current] span, .outline-list .wiki-outline-link[aria-current] {
   background: var(--yss-colors-primary-bg);
   color: var(--yss-color-primary-control-active);
-}
-.outline-list .outline-link:is([data-touch-pressed], :active:not(:where([data-touch-input] *))) span {
-  transition-duration: 0s;
-  background-color: var(--workbench-press-surface);
 }
 .branch-toggle {
   position: absolute;

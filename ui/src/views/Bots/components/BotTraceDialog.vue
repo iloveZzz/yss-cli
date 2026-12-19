@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { layoutWidth, reduced as prefersReducedMotion } from '@/features/appearance'
 import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { useIntervalFn, useRafFn } from '@vueuse/core'
+import { useIntervalFn, useRafFn, useResizeObserver } from '@vueuse/core'
 import {
   Activity,
   AlertTriangle,
@@ -32,7 +32,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { BotTrace, BotTraceStep } from '@/services/workbench-bots'
 import { jobStatusLabels } from '@/services/workbench-platform'
-import BotTraceInspector from './trace/BotTraceInspector.vue'
+import { lazyPanel } from '../lazyPanel'
 import BotTraceMinimap from './trace/BotTraceMinimap.vue'
 import BotTraceDiagnosisPane from './trace/diagnosis/BotTraceDiagnosisPane.vue'
 import {
@@ -79,8 +79,10 @@ const emit = defineEmits<{
 }>()
 
 const id = useId()
+const BotTraceInspector = lazyPanel('追踪检查器', () => import('./trace/BotTraceInspector.vue'))
 const headingRef = useTemplateRef<HTMLElement>('headingRef')
 const listScrollRef = useTemplateRef<HTMLElement>('listScrollRef')
+const stepsRef = useTemplateRef<HTMLElement>('stepsRef')
 const bodySplitRef = useTemplateRef<HTMLElement>('bodySplitRef')
 
 const isNarrow = computed(() => layoutWidth.value < 900)
@@ -423,17 +425,43 @@ const rulerMarks = computed(() => {
   }))
 })
 
+// Native smooth scrolling emits several scroll events far from the bottom.
+// Ignore only forward progress made by our own request. User input wins.
+let followingFrom: number | undefined
+function interruptFollow() {
+  const el = listScrollRef.value
+  if (followingFrom === undefined || !el) return
+  followingFrom = undefined
+  el.scrollTo({ top: el.scrollTop, behavior: 'instant' })
+}
+function finishFollow() {
+  const el = listScrollRef.value
+  if (!el || followingFrom === undefined) return
+  followingFrom = undefined
+  // Rows with content-visibility may resolve a few pixels taller during travel.
+  if (autoFollow.value && !props.trace?.terminal) el.scrollTo({ top: el.scrollHeight, behavior: 'instant' })
+}
+// An instant scroll can finish before the new rows replace their intrinsic
+// height estimates. Reconcile the measured height without starting a tween.
+useResizeObserver(stepsRef, () => {
+  const el = listScrollRef.value
+  if (el && prefersReducedMotion.value && autoFollow.value && !props.trace?.terminal) {
+    el.scrollTo({ top: el.scrollHeight, behavior: 'instant' })
+  }
+})
+watch(listScrollRef, () => { followingFrom = undefined })
+watch(prefersReducedMotion, reduce => {
+  if (reduce && followingFrom !== undefined && autoFollow.value) scrollToLiveBottom()
+  if (isPlaying.value) resumePlayback()
+})
+watch(autoFollow, enabled => { if (!enabled) interruptFollow() })
+
 // Auto-follow live steps (FR-07)
 watch(() => rowsAtCursor.value.length, (nextLen, prevLen) => {
   if (!open.value || props.trace?.terminal || nextLen <= prevLen) return
   if (autoFollow.value) {
     void nextTick(() => {
-      const el = listScrollRef.value
-      if (!el) return
-      el.scrollTo({
-        top: el.scrollHeight,
-        behavior: prefersReducedMotion.value ? 'auto' : 'smooth',
-      })
+      if (open.value && autoFollow.value && !props.trace?.terminal) scrollToLiveBottom()
     })
   } else {
     hasUnseenLiveSteps.value = true
@@ -456,6 +484,13 @@ function handleListScroll() {
   const el = listScrollRef.value
   if (!el) return
   const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+  if (followingFrom !== undefined) {
+    if (distanceFromBottom > 1 && el.scrollTop >= followingFrom) {
+      followingFrom = el.scrollTop
+      return
+    }
+    followingFrom = undefined
+  }
   if (distanceFromBottom > 36 && autoFollow.value) {
     autoFollow.value = false
   } else if (distanceFromBottom <= 16 && !autoFollow.value) {
@@ -469,10 +504,9 @@ function scrollToLiveBottom() {
   hasUnseenLiveSteps.value = false
   const el = listScrollRef.value
   if (!el) return
-  el.scrollTo({
-    top: el.scrollHeight,
-    behavior: prefersReducedMotion.value ? 'auto' : 'smooth',
-  })
+  const top = el.scrollHeight - el.clientHeight
+  followingFrom = !prefersReducedMotion.value && top - el.scrollTop > 1 ? el.scrollTop : undefined
+  el.scrollTo({ top, behavior: prefersReducedMotion.value ? 'instant' : 'smooth' })
 }
 
 // Coordinate conversions relative to active Minimap window
@@ -705,6 +739,7 @@ function focusSearchInput() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing) return
   const key = event.key
   if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && key.toLowerCase() === 'f') {
     event.preventDefault()
@@ -727,7 +762,8 @@ function handleKeydown(event: KeyboardEvent) {
     }
   }
 
-  if (editable) return
+  if (editable || event.altKey || event.ctrlKey || event.metaKey || (event.shiftKey && key.toLowerCase() !== 'e')
+    || (event.target instanceof Element && event.target.closest('[role="tablist"]'))) return
 
   if (key === 'ArrowDown' || key === 'ArrowUp') {
     if (!displayedRows.value.length) return
@@ -1226,8 +1262,11 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
             </div>
 
             <!-- Scrollable Waterfall Rows -->
-            <div ref="listScrollRef" class="bt-list-scroll" @scroll.passive="handleListScroll">
-              <ol v-if="displayedRows.length" class="bt-steps" :data-replaying="isPlaying || undefined">
+            <div ref="listScrollRef" class="bt-list-scroll" @scroll.passive="handleListScroll" @scrollend="finishFollow"
+              @wheel.passive="!$event.ctrlKey && $event.deltaY < 0 && interruptFollow()"
+              @pointerdown.passive="interruptFollow" @keydown.up="interruptFollow"
+              @keydown.page-up="interruptFollow" @keydown.home="interruptFollow">
+              <ol v-if="displayedRows.length" ref="stepsRef" class="bt-steps" :data-replaying="isPlaying || undefined">
                 <li
                   v-for="row in displayedRows"
                   :key="row.step.id"

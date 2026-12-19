@@ -458,9 +458,9 @@ onScopeDispose(() => {
         <div class="h-1.5 w-full overflow-hidden rounded-full bg-muted" role="progressbar"
           :aria-valuenow="Math.round(chatMediaUsageRatio * 100)" aria-valuemin="0" aria-valuemax="100" aria-label="对话上传图片配额占用">
           <div
-            class="h-full transition-all"
+            class="h-full origin-left motion-safe:transition-transform"
             :class="chatMediaUsageRatio >= 0.85 ? 'bg-destructive' : 'bg-primary'"
-            :style="{ width: `${Math.min(100, Math.round(chatMediaUsageRatio * 100))}%` }"
+            :style="{ transform: `scaleX(${chatMediaUsageRatio})` }"
           />
         </div>
         <dl class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3 text-sm">

@@ -36,7 +36,7 @@ async function backup() {
   <Card class="platform-section block gap-0 py-0 shadow-none">
     <h2>备份与恢复</h2>
     <Tabs :model-value="task" :unmount-on-hide="false" activation-mode="manual" @update:model-value="selectTask">
-      <TabsList class="backup-actions" aria-label="备份操作">
+      <TabsList v-scroll-edges.tabs class="segmented-tabs scroll-fade-x mt-1" moving-indicator aria-label="备份操作">
         <TabsTrigger value="backup" :disabled="busy">创建备份</TabsTrigger>
         <TabsTrigger value="restore" :disabled="busy">从归档恢复</TabsTrigger>
       </TabsList>
@@ -80,13 +80,3 @@ async function backup() {
     </Tabs>
   </Card>
 </template>
-<style scoped>
-.backup-actions {
-  margin-top: 4px;
-  height: auto;
-}
-.backup-actions :deep([data-slot='tabs-trigger']) {
-  min-height: var(--yss-control-min-height);
-  padding-inline: 12px;
-}
-</style>

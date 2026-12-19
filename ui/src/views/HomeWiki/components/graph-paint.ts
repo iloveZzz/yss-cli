@@ -256,9 +256,17 @@ export function paint(
       c.globalAlpha = priority < 3 ? 1 - 0.76 * fx.dim : 1
       c.beginPath()
       c.arc(x, y, r, 0, Math.PI * 2)
+      const nodeColor = n.kind === 'home' ? tone('purple', colors.home) : colors[n.kind]
       c.strokeStyle = c.fillStyle =
-        priority >= 4 ? tone('link', '#2563eb') : priority === 3 ? tone('link', '#3b82f6') : isolated.has(n.id) ? '#94a3b8' : colors[n.kind]
+        priority >= 4 ? tone('link', '#2563eb') : priority === 3 ? tone('link', '#3b82f6') : isolated.has(n.id) ? tone('dim', '#64748b') : nodeColor
       if (n.kind !== 'binding') c.fill()
+      // Keep the home node recognizable when selection overrides its color.
+      if (n.kind === 'home' && r >= 4) {
+        c.fillStyle = tone('bg', '#fff')
+        c.beginPath()
+        c.arc(x, y, r * 0.38, 0, Math.PI * 2)
+        c.fill()
+      }
       if (priority >= 4 || pins.has(n.id) || n.kind === 'binding' || isolated.has(n.id)) {
         c.lineWidth = 1.6
         c.beginPath()

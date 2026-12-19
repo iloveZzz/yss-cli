@@ -32,6 +32,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   openSetupGuide: []
+  focusSetupGuide: []
   cleanup: [trigger: EventTarget | null, ids?: string[]]
   menuTrigger: [trigger?: HTMLElement]
   pick: [id: string]; create: [kind: 'assistant' | 'channel' | 'folder']
@@ -202,16 +203,31 @@ function entryAction(entry: Entry, action: EntryAction, trigger?: HTMLElement) {
   if (action === 'move') emit('move', id, settings.name, folderId)
   if (action === 'archive') emit('archive', id, settings.name, false)
 }
+let openingGuide = false
+function openGuide() {
+  openingGuide = true
+  emit('openSetupGuide')
+}
+function onCreateMenuClose(event: Event) {
+  if (!openingGuide) return
+  openingGuide = false
+  event.preventDefault()
+  emit('focusSetupGuide')
+}
 const inbox = computed(() => {
   const owners = new Map(props.source.conversations.filter(c => !c.archived).map(c => [c.id, c.ownerId]))
   const latest = new Map<string, { preview: string; at: string }>()
   const unread = new Map<string, string>()
   const unseen = new Set<string>()
+  const channels = new Map(props.source.catalog.channels.map(channel => [channel.id, channel]))
   const active = new Set(entries.value.filter(e => !e.value.archived).map(e => e.value.id))
   for (const row of [...(props.source.replies ?? [])].sort((a, b) => a.eventId - b.eventId)) {
     const owner = owners.get(row.conversationId)
     if (!owner || !active.has(owner)) continue
     latest.set(owner, row)
+    // Decision prompts keep their own counters. Quiet delivery never suppresses the conversation preview.
+    const channel = channels.get(owner)
+    if (channel?.settings.notificationMode === 'quiet' || channel?.notificationChangedAt && row.at <= channel.notificationChangedAt) continue
     if ((props.seen[row.conversationId] ?? 0) < row.eventId) {
       unread.set(owner, row.conversationId)
       unseen.add(row.conversationId)
@@ -278,8 +294,8 @@ function entryCaption(entry: Entry) {
       <Button v-if="selecting" variant="ghost" size="sm" @click="cancelSelection">取消</Button>
       <DropdownMenu v-else-if="!readOnly">
         <DropdownMenuTrigger as-child><Button size="icon" aria-label="新建"><Plus :size="16" /></Button></DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem @select="emit('openSetupGuide')"><Layers />从模板创建</DropdownMenuItem>
+        <DropdownMenuContent align="end" @close-auto-focus="onCreateMenuClose">
+          <DropdownMenuItem @select="openGuide"><Layers />从模板创建</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'assistant')"><Bot />新建助手</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'channel')"><Hash />新建频道</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'folder')"><FolderPlus />新建文件夹</DropdownMenuItem>

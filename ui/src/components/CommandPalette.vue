@@ -853,7 +853,7 @@ onBeforeUnmount(() => {
   color: var(--brand-color-text-secondary);
 }
 .palette-item[data-active='true'] .palette-item-sub {
-  color: color-mix(in srgb, var(--yss-color-primary-control-active) 76%, transparent);
+  color: var(--yss-color-primary-control-active);
 }
 .palette-enter-hint {
   flex: none;

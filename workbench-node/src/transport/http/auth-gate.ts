@@ -112,6 +112,8 @@ const STALLED_ALLOWED_CONTROL_PATHS = new Set([
 function isStalledEmergencyStop(method: string, path: string, body: unknown): boolean {
   if (method !== 'POST') return false
   if (/^\/bots\/automation-grants\/[a-f0-9]{32}\/revoke$/.test(path)) return true
+  if (/^\/bots\/conversations\/[a-f0-9]{32}\/matters\/experience$/.test(path) && body && typeof body === 'object' &&
+      'action' in body && body.action === 'stop') return true
   if (/^\/bots\/[a-f0-9]{32}\/home-workspace\/verify$/.test(path) && body && typeof body === 'object' &&
       'action' in body && body.action === 'stop') return true
   if ((path === '/automation/command' || path === '/bots/schedules') && body && typeof body === 'object' && 'action' in body &&

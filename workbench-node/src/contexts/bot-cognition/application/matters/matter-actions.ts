@@ -1,7 +1,9 @@
 import { capableMembers, channelWork } from '../../../../protocol/contracts/bot-channel-capabilities.js'
-import { planAfterHome } from './matter-plan.js'
-import { materialVersion } from './matter-materials.js'
-import { currentTask, handoffIssue, requiredProofProjects, returnedInspections, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
+import { makePlan, planAfterHome } from './matter-plan.js'
+import { askRule, keepRule } from './matter-rules.js'
+import { adoptProposal, materialVersion, proposeSpec } from './matter-materials.js'
+import { experienceItems } from '../../../../protocol/contracts/bot-matter-experience.js'
+import { currentTask, isolatedProof, handoffIssue, requiredProofProjects, returnedInspections, returnedReview, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { isDeepStrictEqual } from 'node:util'
 import type { MatterCommand, MatterDelivery, MatterScope } from '../../../../protocol/contracts/bot-matter.js'
 import { assertNoStructuredSecrets, normalizeForSuppression } from '../../domain/bot-memory-security.js'
@@ -17,6 +19,8 @@ import {
 } from './matter-state.js'
 
 function addChecks(matter: MatterRecord, checks: string[]) {
+  if (matter.specSource && checks.some(value => !matter.checks.some(c => c.expected === value)))
+    conflict('验收条件来自已确认的规格，请将新条件记入规格，确认新版后再执行。')
   for (const expected of new Set(checks)) addCheck(matter, expected)
 }
 
@@ -191,6 +195,9 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
   assertOpen(matter)
   const note = (message: string) => log(matter, at, command.action, message)
   switch (command.action) {
+    case 'proposeSpec':
+      proposeSpec(matter, context, command.document, at)
+      break
     case 'transferReceipt': {
       const receipt = matter.receipts.find(r => r.batchId === command.batchId)
       const approval = context.transfer
@@ -266,6 +273,22 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       note('确认第 ' + matter.audience.revision + ' 版接收范围，包含 ' + matter.audience.members.map(p => p.name).join('、'))
       break
     case 'confirmRules':
+      if (matter.preparation || command.proposalDigest || command.pendingChecks) {
+        adoptProposal(matter, context, command, at)
+        const plan = makePlan(matter, context, matter.goal, matter.recipientIds)
+        if (!plan || !plan.steps.some(s => s.write)) conflict('没有符合本次范围的研发分工，请核对工程及成员。')
+        plan.confirmation = 'confirmed'
+        matter.plan = plan
+        publishSources(matter, context)
+        const proposal = matter.preparation!.proposal!
+        for (const id of command.pendingChecks ?? []) {
+          const q = proposal.document.questions.find(q => q.checkId === id)
+          if (!q || !askRule(matter, at, q.question + ' 建议采用：' + q.recommendation, id))
+            conflict('问题与当前采用版不符，请核对受影响的范围。')
+        }
+        if (command.defer) matter.deferred = true
+        break
+      }
       if (context.actorId || !matter.plan || matter.plan.confirmation !== 'required' || matter.plan.revision !== command.revision ||
           matter.plan.steps.some(s => s.role === 'spec' && stepState(matter,s) !== '已核实')) conflict('请先核实当前版本的规则成果。')
       matter.plan.confirmation = 'confirmed'
@@ -294,6 +317,10 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
         conflict('仅可在本事项无在途分工时首次采用当前主工程。请重新核对。')
       }
       matter.projectId = context.projectId
+      if (matter.preparation && !matter.preparation.adopted) {
+        matter.preparation.projectId = matter.projectId
+        matter.plan = makePlan(matter, context, matter.goal, matter.recipientIds)
+      }
       publishSources(matter, context)
       for (const step of matter.plan?.steps ?? []) step.projectId = context.projectsByMember?.[step.assistantId] ?? context.projectId
       note('用户为本事项选择主工程 ' + context.projectId + '。保留原材料，写入仍需另行核对。')
@@ -316,6 +343,7 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       note('用户解除全程只读并确认升级，仍需逐项批准写入。')
       break
     case 'narrowGoal':
+      if (matter.specSource) conflict('请另开只读事项定位原因，本次仍保留确认版的验收条款。')
       if (!matter.needsRepair && matter.objective !== 'conflict') conflict('没有可调整的修复目标。')
       narrow(matter, at)
       note('已确认仅保留定位，未验收修复。')
@@ -384,6 +412,7 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       break
     }
     case 'independentGoal': {
+      if (matter.specSource) conflict('请另开独立事项，不能直接改写确认版的验收条件。')
       if (matter.proposedGoal) conflict('请先确认本事项当前目标。')
       if (!matter.deliveryAmbiguous || !context.matchingDeliveries || command.goal.length < 4 ||
           !instructionText(command.goal).replace(/独立|另建|事项|目标|修复|跟进|改名|重新|新建|[\s，。]/g, '').trim() ||
@@ -418,7 +447,17 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       note('用户接管，已启动的轮次保留，暂停新自动工作。')
       break
     case 'resume': {
-      if (!matter.deferred && !matter.takenOver && !matter.hostUnavailable) conflict('此事项未处于接管或主持暂停状态。')
+      if (!matter.deferred && !matter.takenOver && !matter.hostUnavailable) {
+        const step = matter.plan?.steps.find(s => s.independent)
+        const review = step && returnedReview(matter,step,Date.parse(at))
+        if (!review || matter.rounds.some(r => !r.endedAt))
+          conflict('此事项没有可补办的独立核对，也未处于接管或主持暂停状态。')
+        if (matter.budget.maxRounds - matter.budget.usedRounds <= 2)
+          conflict('剩余自动轮次不足以补办核对、汇总并启动验证。')
+        checkStart(matter,true)
+        note('仅接续原独立核对 ' + review.task.id + '，保留原退回、研发成果和其他阻塞。')
+        break
+      }
       matter.deferred = false
       if (!availableHost(context, matter.hostId)) conflict('原主持仍不可用，请先移交。')
       matter.hostUnavailable = false
@@ -432,6 +471,15 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       break
     }
     case 'terminate':
+      if (command.withdraw) {
+        if (!matter.isolation) conflict('本事项没有可撤回的隔离授权。')
+        matter.isolation.revokedAt = at
+        for (const scope of matter.scopes.filter(s => s.status === 'approved' || s.status === 'pending')) {
+          scope.status = 'revoked'
+          scope.decidedAt = at
+        }
+        note('已撤回本次许可，正在核对在途执行。')
+      }
       matter.status = 'stopping'
       note('已请求终止此事项，待核实关联执行是否全部退出。独立交付不受影响。')
       break
@@ -460,6 +508,11 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       break
     }
     case 'decision':
+      if (command.keepRuleId || matter.ruleQuestion) {
+        if (context.actorId || !command.keepRuleId || command.continueLocated) conflict('请针对原问题明确决定。')
+        keepRule(matter,at,command.keepRuleId,command.reason,command.requestId,context.principal)
+        break
+      }
       if (command.continueLocated) {
         checkStart(matter, true)
         const selected = new Set(command.continueLocated)
@@ -483,9 +536,31 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       note('用户补充决定：' + command.reason)
       break
     case 'block':
+      if (command.checkId && matter.specSource && askRule(matter,at,command.reason,command.checkId)) break
+      if (matter.budget.blockedCount >= matter.budget.blockLimit || matter.blockEvent === (context.actorJobId ?? command.requestId)) break
       recordBlock(matter, command.reason, context.actorJobId ?? command.requestId)
       note('受阻：' + command.reason + (budgetStop(matter) ?? ''))
       break
+    case 'observe': {
+      if (context.actorId || !context.principal) denied('仅本人可在原回执提交体验记录。')
+      if (!matter.specSource || !matter.isolation || !isolatedProof(matter) || matter.isolation.suspended ||
+          matter.isolation.verifying || matter.ruleQuestion || matter.proposedGoal || matter.writeHolds?.length ||
+          matter.sourceChange || matter.checkingSources || matter.rounds.some(r => !r.endedAt) ||
+          Date.parse(matter.isolation.expiresAt) <= Date.parse(at))
+        conflict('受测版本或本次许可已变化，请重新核对。')
+      const row = experienceItems(matter).find(row => row.check.id === command.checkId)
+      if (!row || row.who !== 'self') denied('此条款不接受代签或补录。')
+      if (row.observation || !row.proof?.combination || row.proof.id !== command.evidenceId)
+        conflict('该条款已有反馈或受测版本已变化，请刷新原回执。')
+      assertNoStructuredSecrets('matter-experience', command.note)
+      const observations = matter.observations ??= []
+      observations.push({ checkId: row.check.id, expected: row.check.expected, evidenceId: row.proof.id,
+        combination: row.proof.combination.digest, specDigest: matter.specSource.version, operator: context.principal,
+        at, outcome: command.outcome, note: command.note })
+      note(context.principal + ' · ' + row.check.id + ' · 受测版本 ' + row.proof.combination.digest.slice(0,10) +
+        (command.outcome === 'passed' ? ' 已体验通过。' : ' 体验有问题，已退回。'))
+      break
+    }
     case 'signoff':
       matter.signoff = command.signoff
       note('已调整轻量事项报结方式：' + command.signoff)
@@ -554,6 +629,22 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
     case 'approveScope':
     case 'rejectScope':
     case 'revokeScope': {
+      if (command.action === 'approveScope' && (matter.plan?.missingReviewer || matter.preparation && !matter.preparation.adopted))
+        conflict('需先确认本版材料及独立验收人，原分工可以继续只读核对。')
+      if (command.action === 'approveScope' && command.isolation) {
+        if (!context.isolation || context.isolation.digest !== command.isolation.digest || context.actorId ||
+            context.isolation.id !== command.requestId || command.defer || command.sharedFiles || command.signoff ||
+            matter.isolation?.verifying || matter.isolation?.revokedAt || matter.takenOver || matter.deferred ||
+            matter.rounds.some(r => !r.endedAt) || matter.writeHolds?.length || matter.sourceChange || matter.proposedGoal)
+          conflict('本次分工、验证范围或在途状态已变化，请重新核对。')
+        matter.isolation = context.isolation
+        if (context.isolation.reuseProjectIds?.length)
+          note('下列工程仅验证与复用分支，不授权修改：' + context.isolation.reuseProjectIds.join('、'))
+        note((context.isolation.independent ? '获准独立实测。' : '独立实测尚未获准。') +
+          (context.isolation.background ? '本次可在本机后台继续。' : '本次仅在前台继续。') + '有效期至 ' + context.isolation.expiresAt)
+      } else if (!command.scopeIds.length) reject('请选择本次需要确认的范围。')
+      if (command.action === 'revokeScope' && matter.isolation)
+        matter.isolation.suspended = '已撤销所选修改许可。原组合不再用于新工作，请重新核对范围和受测版本。'
       const selected = matter.scopes.filter(scope => command.scopeIds.includes(scope.id))
       const before = command.action === 'revokeScope' ? 'approved' : 'pending'
       if (selected.length !== new Set(command.scopeIds).size || selected.some(scope => scope.status !== before)) {
@@ -598,7 +689,8 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       }
       if (command.action === 'approveScope' && command.signoff) matter.signoff = command.signoff
       const action = command.action === 'approveScope' ? '批准' : command.action === 'rejectScope' ? '拒绝' : '撤销'
-      note('用户' + action + '修改许可：' + selected.map(item => item.projectId + '/' + item.scope).join('、'))
+      const writes = selected.filter(s => command.action !== 'approveScope' || !matter.isolation?.reuseProjectIds?.includes(s.projectId))
+      if (writes.length) note('用户' + action + '修改许可：' + writes.map(item => item.projectId + '/' + item.scope).join('、'))
       break
     }
     case 'requireSources':

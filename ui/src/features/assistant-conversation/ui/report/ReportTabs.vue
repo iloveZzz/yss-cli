@@ -9,7 +9,7 @@ watch(current, key => visited.value.add(key))
 </script>
 
 <template>
-  <Tabs v-model="current" :unmount-on-hide="false" :class="{ 'report-segmented': segmented }">
+  <Tabs v-model="current" activation-mode="manual" :unmount-on-hide="false" :class="{ 'report-segmented': segmented }">
     <TabsList aria-label="报告视图">
       <TabsTrigger v-for="(label, i) in labels" :key="i" :value="String(i)">{{ label }}</TabsTrigger>
     </TabsList>

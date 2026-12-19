@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { channelMatterSchema } from '../../../protocol/contracts/bot-matter.js'
+import { matterFeedback, type MatterFeedback } from '../../../protocol/contracts/bot-matter-experience.js'
 import { createTypedCollection, type IndexedJsonPath, type TypedCollection } from '../../../kernel/storage/typed-collection.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 import type { RegisteredRecordKind } from '../../../kernel/storage/record-ownership.js'
@@ -33,9 +34,11 @@ type BotDirectoryKind =
   | 'botCanvasSnapshot'
   | 'botCatalog'
   | 'botChannelMatter'
+  | 'botMatterFeedback'
   | 'botChannelReceipt'
   | 'botRoutingDecision'
   | 'botChannelIntake'
+  | 'botDirectRequest'
   | 'botCognitiveReview'
   | 'botConfigSnapshot'
   | 'botConversation'
@@ -76,7 +79,9 @@ type BotMemoryKind =
 const DIRECTORY_INDEX_PATHS: Partial<Record<BotDirectoryKind, readonly IndexedJsonPath[]>> = {
   botEvidence: ['$.specId'],
   botChannelMatter: ['$.projectId', '$.status'],
+  botMatterFeedback: ['$.deliveryId'],
   botChannelReceipt: ['$.bot.conversationId'],
+  botDirectRequest: ['$.bot.conversationId'],
   botConversation: ['$.projectId', '$.status'],
   botCognitiveReview: ['$.projectId', '$.status'],
   botDelegationBatch: ['$.status'],
@@ -105,8 +110,8 @@ export class BotDirectoryRepository {
 
   constructor(private readonly store: WorkbenchStore) {
     const kinds: BotDirectoryKind[] = [
-      'botSkillSnapshot', 'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botReminderDismissal', 'botCanvasSnapshot',
-      'botCatalog', 'botChannelMatter', 'botChannelReceipt', 'botRoutingDecision', 'botChannelIntake', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
+      'botSkillSnapshot', 'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botReminderDismissal', 'botCanvasSnapshot', 'botMatterFeedback',
+      'botCatalog', 'botChannelMatter', 'botChannelReceipt', 'botRoutingDecision', 'botChannelIntake', 'botDirectRequest', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
       'botCreation', 'botDelegationBatch', 'botDelegationGuardrails', 'botDelegationTask', 'botDelegationWorktree', 'botDelegationWrite', 'botDelegationTrial', 'botCandidateRevision', 'botIntegrationSnapshot', 'botEvidence',
       'botExternalRequest', 'botFirstRunShaping', 'botHomeRestore', 'botProjectPreparation', 'botHomeSetup', 'botHomeSelection', 'botQueuedNote',
       'botSetupGuide', 'botSetupProposal', 'botSetupReceipt', 'botStructuredInput', 'botWatcher',
@@ -119,6 +124,7 @@ export class BotDirectoryRepository {
     ])
     for (const kind of kinds) {
       const schema = kind === 'botChannelMatter' ? matterRecordSchema
+        : kind === 'botMatterFeedback' ? matterFeedback
         : looseKinds.has(kind) ? looseObjectSchema : identifiedObjectSchema
       this.collections.set(kind, createTypedCollection(store, {
         owner: 'bot-cognition',
@@ -127,7 +133,7 @@ export class BotDirectoryRepository {
           ? z.object({ id: z.string().min(1), status: z.enum(['queued', 'consumed', 'readyToSend', 'unconsumed_retained', 'withdrawn']) }).passthrough()
           : schema,
         readSchema: schema,
-        readFailurePolicy: kind === 'botChannelMatter' || kind === 'botChannelReceipt' || kind === 'botRoutingDecision' || kind === 'botChannelIntake' ? 'fail-closed' : 'quarantine-and-warn',
+        readFailurePolicy: kind === 'botChannelMatter' || kind === 'botMatterFeedback' || kind === 'botChannelReceipt' || kind === 'botRoutingDecision' || kind === 'botChannelIntake' || kind === 'botDirectRequest' ? 'fail-closed' : 'quarantine-and-warn',
         indexedPaths: DIRECTORY_INDEX_PATHS[kind] ?? [],
       }))
     }
@@ -191,6 +197,17 @@ export class BotDirectoryRepository {
     this.store.commitEffects({
       records: [{ kind, id, payload: matterRecordSchema.parse(matter) }],
       guards: [{ kind, id, ...(expectedVersion === null ? { mustNotExist: true } : { expectedVersion }) }],
+    })
+  }
+
+  // A lost HTTP response must never leave a repair without its feedback, or
+  // insert a second repair. The completed matter is a guard, never an update.
+  saveFeedback(entry: MatterFeedback, version: number, repair?: MatterRecord) {
+    const records = [{ kind: 'botMatterFeedback', id: entry.id, payload: matterFeedback.parse(entry) as ModelRow }]
+    if (repair) records.push({ kind: 'botChannelMatter', id: repair.id, payload: matterRecordSchema.parse(repair) })
+    this.store.commitEffects({
+      records, guards: [{ kind: 'botChannelMatter', id: entry.matterId, expectedVersion: version },
+        ...records.map(({ kind, id }) => ({ kind, id, mustNotExist: true }))],
     })
   }
 

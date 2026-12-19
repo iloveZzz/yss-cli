@@ -1,9 +1,15 @@
 import type { Express, Request } from 'express'
+import { requireBotDetail } from './bot-projection.js'
+import { extractActor } from './bot-handoff.js'
 import { identifier, opaqueId } from '../../../protocol.js'
 import { retiredTeamWorkflow } from '../../../contexts/team-forge/index.js'
 import type { DeliveryRoutesContext } from '../context.js'
 
 export function registerAutonomyPhase2Routes(app: Express, ctx: DeliveryRoutesContext): void {
+  app.use(['/api/l1-drafts', '/api/coordinator-mandates'], (request, _response, next) => {
+    if (request.method !== 'GET' || request.path !== '/') requireBotDetail(request)
+    next()
+  })
   // === Wave 3 FR-01 & FR-02: L1-Draft ===
   app.get('/api/l1-drafts', (request, response) => {
     const projectId = typeof request.query.projectId === 'string' && request.query.projectId
@@ -11,7 +17,9 @@ export function registerAutonomyPhase2Routes(app: Express, ctx: DeliveryRoutesCo
     const specId = typeof request.query.specId === 'string' && request.query.specId
       ? identifier.parse(request.query.specId) : undefined
     const includeStale = request.query.includeStale === '1'
-    response.json({ items: ctx.l1Drafts.list({ projectId, specId, includeStale }) })
+    const { allowedProjectIds, delegatedBy } = extractActor(request)
+    if (delegatedBy || !allowedProjectIds) requireBotDetail(request)
+    response.json({ items: ctx.l1Drafts.list({ projectId, specId, includeStale, allowedProjectIds }) })
   })
 
   app.get('/api/l1-drafts/:id', (request, response) => {
@@ -58,7 +66,10 @@ export function registerAutonomyPhase2Routes(app: Express, ctx: DeliveryRoutesCo
     const specId = typeof request.query.specId === 'string' && request.query.specId
       ? identifier.parse(request.query.specId) : undefined
     const includeSuperseded = request.query.includeSuperseded === '1'
-    response.json({ items: ctx.coordinatorMandates.list({ specId, includeSuperseded }) })
+    const { allowedProjectIds, delegatedBy } = extractActor(request)
+    if (delegatedBy || !allowedProjectIds) requireBotDetail(request)
+    const items = ctx.coordinatorMandates.list({ specId, includeSuperseded })
+    response.json({ items: allowedProjectIds ? items.filter(item => item.children.every(child => allowedProjectIds.has(child.projectId))) : items })
   })
 
   app.get('/api/coordinator-mandates/:id', (request, response) => {

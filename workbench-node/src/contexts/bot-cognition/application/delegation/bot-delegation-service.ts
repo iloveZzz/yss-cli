@@ -171,6 +171,10 @@ export class BotDelegationService {
     return this.batches.receipts.processReceipt(jobId, delegationId, decision, reason)
   }
 
+  reconcileProcessed(matterId: string, batchId: string, jobId: string) {
+    return this.batches.receipts.reconcileProcessed(matterId,batchId,jobId)
+  }
+
   /** Called without yielding between the last check and the round's durable acceptance. */
   assertRoundMayStart(
     delegation?: { delegationId: string; attempt?: number; matterInvitationId?: string },

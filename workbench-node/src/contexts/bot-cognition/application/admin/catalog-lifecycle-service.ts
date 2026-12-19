@@ -264,6 +264,8 @@ export class CatalogLifecycleService {
       case 'saveChannel': {
         checkCatalogVersion()
         const settings = channelSettingsSchema.parse(body.settings)
+        const { mainProjectId } = settings
+        delete settings.mainProjectId
         settings.memberIds = [...new Set(settings.memberIds)]
         const existingId = typeof body.id === 'string' ? identifier.parse(body.id) : null
         const idx = existingId ? catalog.channels.findIndex(c => c.id === existingId) : -1
@@ -289,7 +291,24 @@ export class CatalogLifecycleService {
         const routing = settings.routing ?? previousRules ?? { enabled: !channel, examples: {} }
         settings.routing = routingForMembers({ ...routing, enabled: !legacy || routing.enabled, legacy }, settings.memberIds)
         const previousHost = String(prior.coordinatorId ?? prior.defaultAssistantId ?? settings.defaultAssistantId)
+        if (!settings.coordinatorId && !settings.addCoordinator && (!channel || !settings.memberIds.includes(previousHost))) {
+          // Only fill a vacant seat. A specified host must pass the same live checks without fallback.
+          settings.coordinatorId = [settings.defaultAssistantId, ...settings.memberIds].find(id => {
+            if (settings.unassignedMemberIds?.includes(id)) return false
+            try {
+              checkCoordinator(settings.memberIds, id, assistants.get(id),
+                parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, id)).delegation.canDelegate, this.ctx.store.directory)
+              return true
+            } catch (error) {
+              if (error instanceof WorkbenchError && error.code === 'CONFLICT') return false
+              throw error
+            }
+          })
+          if (!settings.coordinatorId)
+            throw new WorkbenchError('CONFLICT', '已选成员暂时无法协调，请补充支持协调和主动委派的助手。', 409)
+        }
         settings.coordinatorId ??= previousHost
+        settings.notificationMode ??= prior.notificationMode === 'quiet' ? 'quiet' : 'normal'
         if (settings.addCoordinator) {
           const id = newId()
           const source = assistants.get(settings.defaultAssistantId)!.settings as ModelRow
@@ -317,7 +336,9 @@ export class CatalogLifecycleService {
         settings.coordinationOnlyIds = settings.memberIds.filter(id =>
           (assistants.get(id)?.settings as ModelRow)?.scenarioId === coordinatorScenarioId ||
           (Array.isArray(prior.coordinationOnlyIds) && prior.coordinationOnlyIds.includes(id)))
-        settings.memberProjectDefault = prior.memberProjectDefault === 'channel' ? 'channel' : undefined
+        settings.memberProjectDefault = (!channel && settings.memberProjectDefault === 'channel') ||
+          prior.memberProjectDefault === 'channel' ? 'channel' : undefined
+        settings.memberDuties = Object.fromEntries(Object.entries(settings.memberDuties).filter(([id]) => settings.memberIds.includes(id)))
         settings.memberProjects ??= { ...prior.memberProjects as Record<string, string> }
         for (const [id, pid] of Object.entries(settings.memberProjects)) {
           if (!settings.memberIds.includes(id)) delete settings.memberProjects[id]
@@ -328,6 +349,34 @@ export class CatalogLifecycleService {
         const retained = retainedMemberSettings(prior, settings.memberIds, settings.memberProjects, settings.unassignedMemberIds)
         assertAssignedCoordinator(retained.unassignedMemberIds.includes(host))
         if (channel) {
+          let projectChange = ''
+          if (mainProjectId !== undefined) {
+            const target = z.object({ id: opaqueId, version: z.int().nonnegative(), rootPath: z.string().optional() }).parse(body.projectTopic)
+            const readTopic = () => {
+              const topic = this.ctx.directoryRepo.findForWrite(BOT_CONVERSATION_KIND, target.id)
+              if (!topic || topic.ownerId !== existingId || target.id !== channel.currentId ||
+                  Number(topic.version ?? 0) !== target.version || loadBotCatalog(this.ctx.directoryRepo).version !== catalog.version)
+                throw new WorkbenchError('CONCURRENT_CHANGE', '频道或话题已更新，请重新核对项目。', 409)
+              if (this.ctx.delegationGuard?.hasProjectHistory?.(target.id))
+                throw new WorkbenchError('CONFLICT', '已有工作记录，不能更换项目。', 409)
+              if (this.conversations.hasQueue(target.id) || this.ctx.delegationGuard?.hasBlockingForConversation(target.id))
+                throw new WorkbenchError('CONFLICT', '话题中还有排队消息或在途委派，暂不能更换项目。', 409)
+              this.conversations.assertCheckoutChange(topic, catalog, target.id, mainProjectId, true)
+              return topic
+            }
+            readTopic()
+            const checkout = mainProjectId ? await this.config.checkout(mainProjectId) : null
+            const latest = readTopic()
+            if (checkout && checkout.path !== target.rootPath)
+              throw new WorkbenchError('CONCURRENT_CHANGE', '项目目录已变化，请重新核对。', 409)
+            projectChange = '项目改为 ' + (checkout?.name ?? '仅讨论')
+            // Project changes never copy grants or broaden the previous topic ceiling.
+            records.push({ kind: BOT_CONVERSATION_KIND, id: target.id, payload: {
+              ...latest, checkout, unavailableProject: null, grant: null, version: target.version + 1,
+              permission: latest.permission === 'readOnly' ? 'readOnly' : 'requestEdit', channelPermissionSource: 'topic',
+            } })
+            channel.topicProjectId = mainProjectId ?? ''
+          }
           const removed = new Set(previous.filter(id => !settings.memberIds.includes(id)))
           if (removed.size) {
             const conversations = this.ctx.directoryRepo.list(BOT_CONVERSATION_KIND).filter(conv => conv.ownerId === existingId)
@@ -359,8 +408,26 @@ export class CatalogLifecycleService {
             || settings.memberIds.some(id => previous.includes(id) &&
               (priorDuties[id] ?? '') !== (settings.memberDuties[id] ?? ''))
           if (this.ctx.onManualConfigSnapshot && existingId) {
-            records.push(...this.ctx.onManualConfigSnapshot('channel', existingId, channel, undefined, '手工编辑频道设置与成员分工'))
+            const names = (ids: string[]) => ids.map(id => {
+              const name = (assistants.get(id)?.settings as ModelRow | undefined)?.name
+              const duplicate = catalog.assistants.some(a => a.id !== id && (a.settings as ModelRow).name === name)
+              return name ? String(name) + (duplicate ? '（' + id + '）' : '') : id
+            }).join('、')
+            const added = settings.memberIds.filter(id => !previous.includes(id))
+            const changes = [
+              settings.name !== prior.name && '名称改为 ' + settings.name,
+              added.length && '加入 ' + names(added),
+              removed.size && '移除 ' + names([...removed]),
+              projectChange,
+              (prior.notificationMode ?? 'normal') !== settings.notificationMode &&
+                '通知改为「' + (settings.notificationMode === 'quiet' ? '仅需要我决定时' : '交付或需要决定时') + '」',
+              settings.defaultAssistantId !== prior.defaultAssistantId && '默认答复改为 ' + names([settings.defaultAssistantId]),
+              host !== previousHost && '新工作协调改为 ' + names([host]),
+              channelRuleChanged && '调整频道指令或职责',
+            ].filter(Boolean)
+            records.push(...this.ctx.onManualConfigSnapshot('channel', existingId, channel, undefined, changes.join('，') || '调整频道设置与成员分工'))
           }
+          if ((prior.notificationMode ?? 'normal') !== settings.notificationMode) channel.notificationChangedAt = new Date().toISOString()
           catalog.channels[idx] = { ...channel, settings: { ...settings, ...retained, skillComposition: prevChSettings.skillComposition }, version: (typeof channel.version === 'number' ? channel.version : 0) + 1 }
           if (channelRuleChanged && existingId) {
             stagedEvents.push(toContextEvent({
@@ -377,18 +444,28 @@ export class CatalogLifecycleService {
               throw new WorkbenchError('CONCURRENT_CHANGE', '成员或频道已变化，请核对后再创建。', 409)
           }
           settings.unassignedMemberIds = retained.unassignedMemberIds
-          const ids = [...new Set(Object.values(settings.memberProjects))]
-          if (commandOptions?.prepareProjects) await commandOptions.prepareProjects(ids, assertCurrent, pid => this.config.checkout(pid))
-          else for (const pid of ids) await this.config.checkout(pid)
+          const ids = [...new Set([...Object.values(settings.memberProjects), ...(mainProjectId ? [mainProjectId] : [])])]
+          const prepared = commandOptions?.prepareProjects
+            ? await commandOptions.prepareProjects(ids, assertCurrent, pid => this.config.checkout(pid))
+            : new Map<string, ModelRow>()
+          if (!commandOptions?.prepareProjects) for (const pid of ids) prepared.set(pid, await this.config.checkout(pid))
           assertCurrent()
           const id = newId()
           const conv = freshConversation(id, '话题 1', null)
+          if (mainProjectId) {
+            const checkout = prepared.get(mainProjectId)
+            if (!checkout) throw new WorkbenchError('CONFLICT', '项目尚未核对，无法绑定。', 409)
+            conv.checkout = checkout
+            conv.permission = 'requestEdit'
+            conv.channelPermissionSource = 'topic'
+          }
           selectedId = String(conv.id)
           records.push({ kind: BOT_CONVERSATION_KIND, id: selectedId, payload: conv })
           catalog.channels.push({
             id,
             folderId: null,
             currentId: selectedId,
+            ...(mainProjectId ? { creationProjectId: mainProjectId, topicProjectId: mainProjectId } : {}),
             settings,
             archived: false,
           })

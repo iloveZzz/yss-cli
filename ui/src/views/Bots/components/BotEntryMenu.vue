@@ -174,7 +174,7 @@ function restore(event: Event) {
 .bot-entry-menu [role=menuitem][data-disabled] { opacity:.58; }
 .bot-entry-menu [role=menuitem]:focus-visible { outline:1px solid var(--yss-color-primary-control); outline-offset:-1px; }
 @media (prefers-reduced-motion:no-preference) {
-  .bot-entry-menu [role=menuitem] { transition:background-color var(--workbench-press-release) ease-out; }
+  .bot-entry-menu [role=menuitem] { transition:background-color var(--workbench-motion-feedback) ease-out; }
 }
 @media (hover:none), (pointer:coarse) { .bot-entry-menu [role=menuitem] { min-height:44px; } }
 @media (prefers-reduced-transparency:reduce), (prefers-contrast:more), (forced-colors:active) {

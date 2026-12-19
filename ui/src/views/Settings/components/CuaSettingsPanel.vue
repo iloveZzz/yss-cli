@@ -396,7 +396,7 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
             <div v-for="row in permissionRows" :key="row.key" class="flex items-center justify-between gap-3 px-4 py-3">
               <div class="flex items-center gap-3 min-w-0">
                 <div class="flex size-8 shrink-0 items-center justify-center rounded-lg"
-                  :class="row.granted ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400' : 'bg-primary/10 text-primary'">
+                  :class="row.granted ? 'bg-(--workbench-success-bg) text-(--ap-good)' : 'bg-primary/10 text-primary'">
                   <component :is="row.icon" class="size-4" />
                 </div>
                 <div>
@@ -405,7 +405,7 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
                 </div>
               </div>
               <div class="flex items-center gap-2 shrink-0 text-xs" aria-live="polite">
-                <span v-if="row.granted" class="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
+                <span v-if="row.granted" class="inline-flex items-center gap-1 text-(--ap-good)">
                   <CheckCircle2 class="size-3.5" />已授权
                 </span>
                 <span v-else class="text-muted-foreground">{{ permissionBadgeLabel(row.state) }}</span>

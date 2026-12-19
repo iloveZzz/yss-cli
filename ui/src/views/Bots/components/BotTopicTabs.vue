@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import { navigateTabs, vManualTabs } from '@/hooks/useManualTabs'
 import { reduced } from '@/features/appearance'
+import { layoutRect } from '@/lib/layout-geometry'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import { Archive, ChevronDown, GitBranch, PencilLine, Pin, PinOff, Plus, RotateCcw, Search, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -94,12 +97,42 @@ const filteredRegular = computed(() => filteredActive.value.filter(item => !item
 
 const canManageItem = computed(() => !props.ownerArchived && !props.readOnly && !props.isChannel)
 
-watch(() => props.currentId, async (id) => {
-  if (!id) return
+const focusedId = shallowRef<string>()
+const tabStop = computed(() => focusedId.value ?? visibleTabs.value.find(item => item.id === props.currentId)?.id ?? visibleTabs.value[0]?.id)
+
+// Scroll only the topic strip. Native scrollIntoView can also move its hosts.
+function revealTopic(tab?: Element | null, animate = false) {
+  const track = trackRef.value
+  const item = tab ?? track?.querySelector<HTMLElement>('[data-active]')
+  if (!track || !item || track.scrollWidth <= track.clientWidth) return
+  const bounds = layoutRect(track)
+  const rect = layoutRect(item)
+  const delta = rect.left < bounds.left || rect.width > bounds.width
+    ? rect.left - bounds.left : Math.max(0, rect.right - bounds.right)
+  // An already visible target must also stop an earlier smooth scroll.
+  track.scrollTo({ left: track.scrollLeft + delta, behavior: animate && delta && !reduced.value ? 'smooth' : 'instant' })
+}
+
+const topicOrder = computed(() => visibleTabs.value.map(item => item.id).join('\0'))
+// Moving a keyed tab during pinning can make the browser drop its focus.
+watch(topicOrder, async () => {
+  const control = document.activeElement
+  if (!(control instanceof HTMLButtonElement) || !trackRef.value?.contains(control)) return
   await nextTick()
-  const el = trackRef.value?.querySelector<HTMLElement>(`[data-topic-id="${id}"]`)
-  el?.scrollIntoView({ behavior: reduced.value ? 'instant' : 'smooth', inline: 'nearest', block: 'nearest' })
+  if (document.activeElement === document.body && control.isConnected && !control.disabled) {
+    control.focus({ preventScroll: true })
+    revealTopic(control.closest('.bot-topic-tab'))
+  }
 })
+watch([trackRef, () => props.currentId, topicOrder, reduced], ([track, id], [previous, oldId]) => {
+  revealTopic(null, track === previous && !!oldId && id !== oldId)
+}, { flush: 'post' })
+useResizeObserver(trackRef, () => revealTopic(trackRef.value?.querySelector('.bot-topic-tab:focus-within')))
+
+function navigateTopics(event: KeyboardEvent) {
+  const target = navigateTabs(event)
+  if (target) revealTopic(target.closest('.bot-topic-tab'))
+}
 
 watch(managerOpen, (open) => {
   if (open) {
@@ -110,8 +143,9 @@ watch(managerOpen, (open) => {
 
 function onTrackWheel(event: WheelEvent) {
   const track = trackRef.value
-  if (!track || track.scrollWidth <= track.clientWidth) return
+  if (event.ctrlKey || event.metaKey || !track || track.scrollWidth <= track.clientWidth) return
   if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+    if (event.deltaY < 0 ? track.scrollLeft <= 0 : track.scrollLeft + track.clientWidth >= track.scrollWidth - 1) return
     event.preventDefault()
     track.scrollLeft += event.deltaY
   }
@@ -139,11 +173,21 @@ function pickFromManager(id: string) {
   managerOpen.value = false
   emit('pick', id)
 }
+
+function pinFromTab(item: ConversationSummary, event: MouseEvent) {
+  // The pin button is disabled while saving. Keep keyboard focus on its topic.
+  const button = event.currentTarget
+  if (button instanceof HTMLButtonElement && button === document.activeElement) {
+    button.closest('.bot-topic-tab')?.querySelector<HTMLElement>('[role="tab"]')?.focus({ preventScroll: true })
+  }
+  emit('pin', item)
+}
 </script>
 
 <template>
   <div class="bot-topic-bar" role="region" aria-label="话题切换栏">
-    <div ref="trackRef" class="bot-topic-track" role="tablist" aria-label="当前话题列表" @wheel="onTrackWheel">
+    <div ref="trackRef" class="bot-topic-track" role="tablist" aria-label="当前话题列表" @wheel="onTrackWheel"
+      @keydown="navigateTopics" @focusout="focusedId = undefined">
       <template v-for="item in visibleTabs" :key="item.id">
         <ContextMenu :open="openMenuId === item.id" @update:open="openMenuId = $event ? item.id : undefined">
           <ContextMenuTrigger as-child>
@@ -154,12 +198,14 @@ function pickFromManager(id: string) {
               :data-pinned="(item.pinned && !item.archived) || undefined"
               :data-archived="item.archived || undefined"
               :data-menu-open="openMenuId === item.id || undefined"
+              @focusin="focusedId = item.id"
             >
               <button
                 type="button"
                 role="tab"
                 class="bot-topic-tab-main"
                 :aria-selected="item.id === currentId"
+                :tabindex="item.id === tabStop ? 0 : -1"
                 :title="item.title"
                 @click="emit('pick', item.id)"
                 @pointerdown="rememberTrigger"
@@ -180,18 +226,20 @@ function pickFromManager(id: string) {
                   v-if="!item.archived"
                   type="button"
                   class="bot-topic-mini-btn"
+                  :tabindex="item.id === tabStop ? 0 : -1"
                   :data-pinned="item.pinned || undefined"
                   :disabled="pending || sessionBlocked(item.id)"
                   :aria-label="item.pinned ? '取消置顶话题' : '置顶话题'"
                   :aria-pressed="Boolean(item.pinned)"
                   :title="item.pinned ? '取消置顶' : '置顶话题'"
-                  @click.stop="emit('pin', item)"
+                  @click.stop="pinFromTab(item, $event)"
                 >
                   <Pin :size="12" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
                   class="bot-topic-mini-btn"
+                  :tabindex="item.id === tabStop ? 0 : -1"
                   :disabled="pending || sessionBlocked(item.id)"
                   :aria-label="item.archived ? '恢复话题' : '归档话题'"
                   :title="item.archived ? '恢复话题' : '归档话题'"
@@ -257,7 +305,7 @@ function pickFromManager(id: string) {
             <div class="bot-topic-popover-title">
               <strong>{{ isChannel ? '频道话题' : '全部话题' }}</strong>
             </div>
-            <div class="bot-topic-popover-tabs" role="tablist" aria-label="话题状态筛选">
+            <div class="bot-topic-popover-tabs" role="tablist" aria-label="话题状态筛选" v-manual-tabs>
               <button
                 type="button"
                 role="tab"

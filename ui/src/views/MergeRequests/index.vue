@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleAlert, ExternalLink, FolderOpen, RefreshCw, Search, X } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, CircleAlert, ExternalLink, FolderOpen, RefreshCw, Search, X } from '@lucide/vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import SingleSelect from '@/components/SingleSelect.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import DisclosurePanel from '@/components/DisclosurePanel.vue'
+import QueryCollapseToggle from '@/components/QueryCollapseToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
@@ -382,37 +384,30 @@ const pageActionsInToolbar = useDshPageActions(() => [
     >
       <div class="request-controls">
         <div class="request-tabs-row">
-          <TabsList aria-label="PR/MR 状态" class="request-tabs" moving-indicator>
+          <TabsList v-scroll-edges.tabs aria-label="PR/MR 状态" class="request-tabs scroll-fade-x" moving-indicator>
             <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value">
               {{ tab.label }}<span v-if="!sourcesLoading && counts?.[tab.value] !== undefined" class="tab-count">{{ counts[tab.value] }}<span class="sr-only"> 条</span></span>
             </TabsTrigger>
           </TabsList>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            class="query-collapse-toggle"
-            :aria-expanded="!filtersCollapsed"
-            @click="filtersCollapsed = !filtersCollapsed"
-          >
-            <component :is="filtersCollapsed ? ChevronDown : ChevronUp" :size="14" aria-hidden="true" />
-            <span>{{ filtersCollapsed ? (activeFilterCount ? `展开筛选（${activeFilterCount}）` : '展开筛选') : '收起筛选' }}</span>
-          </Button>
+          <QueryCollapseToggle v-model:collapsed="filtersCollapsed" aria-controls="merge-request-filters"
+            :count="activeFilterCount" chevron />
         </div>
-        <div v-show="!filtersCollapsed" class="request-filters" role="search" aria-label="筛选 PR/MR">
-          <div class="search-field">
-            <label for="merge-request-search" class="sr-only">搜索标题或编号</label>
-            <Search class="search-icon" aria-hidden="true" />
-            <Input id="merge-request-search" ref="search-field" v-model="query" autocomplete="off" type="text" placeholder="搜索标题或编号" />
-            <Button v-if="query" type="button" variant="ghost" size="icon" class="clear-search" aria-label="清除搜索" @click="clearSearch">
-              <X aria-hidden="true" />
-            </Button>
+        <DisclosurePanel id="merge-request-filters" :collapsed="filtersCollapsed" persistent>
+          <div class="request-filters" role="search" aria-label="筛选 PR/MR">
+            <div class="search-field">
+              <label for="merge-request-search" class="sr-only">搜索标题或编号</label>
+              <Search class="search-icon" aria-hidden="true" />
+              <Input id="merge-request-search" ref="search-field" v-model="query" autocomplete="off" type="text" placeholder="搜索标题或编号" />
+              <Button v-if="query" type="button" variant="ghost" size="icon" class="clear-search" aria-label="清除搜索" @click="clearSearch">
+                <X aria-hidden="true" />
+              </Button>
+            </div>
+            <SingleSelect :model-value="platform" :options="platforms" aria-label="平台" :data-filtered="!!platform || undefined" @update:model-value="setPlatform" />
+            <SingleSelect v-model="repositoryId" :options="repositoryOptions" aria-label="仓库" class="repository-select" :data-filtered="!!repositoryId || undefined" />
+            <SingleSelect :model-value="order" :options="orders" aria-label="排序" class="order-select" @update:model-value="value => { if (value === 'updated' || value === 'created') order = value }" />
+            <Button v-if="hasFilters" type="button" variant="ghost" class="clear-filters" @click="clearFilters">清除筛选</Button>
           </div>
-          <SingleSelect :model-value="platform" :options="platforms" aria-label="平台" :data-filtered="!!platform || undefined" @update:model-value="setPlatform" />
-          <SingleSelect v-model="repositoryId" :options="repositoryOptions" aria-label="仓库" class="repository-select" :data-filtered="!!repositoryId || undefined" />
-          <SingleSelect :model-value="order" :options="orders" aria-label="排序" class="order-select" @update:model-value="value => { if (value === 'updated' || value === 'created') order = value }" />
-          <Button v-if="hasFilters" type="button" variant="ghost" class="clear-filters" @click="clearFilters">清除筛选</Button>
-        </div>
+        </DisclosurePanel>
       </div>
 
       <TabsContent :value="activeTab" class="requests-content">
@@ -509,9 +504,9 @@ const pageActionsInToolbar = useDshPageActions(() => [
 .request-scope { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; }
 .request-scope > span + span::before { content: '·'; margin-inline-end: 8px; }
 .heading-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
-.requests-panel { container: requests-panel / inline-size; display: flex; flex: 1; flex-direction: column; min-block-size: 0; background-color: var(--workbench-glass-card); }
-.request-controls { flex: none; padding: 0 16px 10px; }
-.request-tabs-row { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--yss-colors-border); margin-block-end: 10px; }
+.requests-panel { container: requests-panel / inline-size; display: flex; flex: 1; flex-direction: column; min-block-size: min-content; background-color: var(--workbench-glass-card); }
+.request-controls { flex: none; padding-inline: 16px; }
+.request-tabs-row { display: flex; align-items: center; gap: 10px; }
 .request-tabs-row .query-collapse-toggle { flex: none; margin-inline-start: auto; }
 .request-tabs[data-slot='tabs-list'] {
   flex: 1;
@@ -555,7 +550,14 @@ const pageActionsInToolbar = useDshPageActions(() => [
   font-variant-numeric: tabular-nums;
 }
 [data-state='active'] .tab-count { background: var(--yss-colors-primary-bg); color: var(--yss-color-primary-control-active); }
-.request-filters { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+.request-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+  padding-block: 10px;
+  border-block-start: 1px solid var(--yss-colors-border);
+}
 .search-field { position: relative; flex: 1 1 190px; max-width: 360px; min-width: 0; }
 .search-field :deep(input) { padding-inline: 30px 36px; }
 .search-icon { position: absolute; top: 50%; left: 9px; width: 14px; height: 14px; color: var(--brand-color-text-secondary); transform: translateY(-50%); pointer-events: none; }
@@ -573,6 +575,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
 .repository-issue p { margin: 2px 0 0; }
 .issue-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .issue-actions :deep([data-slot='button']) { margin: 0; }
+.requests-results:has(.requests-table-wrap) { contain: size; min-block-size: 180px; }
 .requests-empty { min-height: 238px; gap: 12px; }
 .requests-results { flex: 1; min-block-size: 0; display: flex; flex-direction: column; overflow: hidden; outline-offset: -2px; }
 .request-footer { flex: none; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; align-items: center; padding: 10px 16px; border-top: 1px solid var(--yss-colors-border); }
@@ -585,13 +588,23 @@ const pageActionsInToolbar = useDshPageActions(() => [
   .request-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .search-field { grid-column: 1 / -1; max-width: none; }
   .request-filters :deep([data-slot='select-trigger']) { width: 100%; min-width: 0; margin-inline-start: 0; padding-inline: 6px; }
-  .request-tabs[data-slot='tabs-list'] { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }
+  .request-tabs-row { flex-wrap: wrap; row-gap: 0; }
+  .request-tabs[data-slot='tabs-list'] {
+    display: grid;
+    flex-basis: min-content;
+    grid-template-columns: repeat(4, minmax(max-content, 1fr));
+    gap: 0;
+    overflow-x: auto;
+  }
   .request-tabs :deep([data-slot='tabs-trigger']) { padding-inline: 2px; font-size: 12px; gap: 3px; }
   .repository-issues { margin-inline: 10px; }
   .clear-filters { justify-self: start; }
 }
 @container requests-panel (width < 385px) {
   .request-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container requests-panel (width < 300px) {
+  .request-tabs[data-slot='tabs-list'] { flex-basis: 100%; }
 }
 @media (width < 720px) {
   .clear-search[data-slot='button'], .pagination :deep([data-slot='button']) { min-width: 44px; }

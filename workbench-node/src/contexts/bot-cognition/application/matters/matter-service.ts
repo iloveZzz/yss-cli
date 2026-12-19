@@ -1,12 +1,14 @@
 import { channelWork } from '../../../../protocol/contracts/bot-channel-capabilities.js'
 import { channelActivity } from '../../../../protocol/contracts/bot-channel-activity.js'
-import { currentTask } from '../../../../protocol/contracts/bot-channel-plan.js'
+import { currentTask, inputSnapshots, permitsStep, pendingRules } from '../../../../protocol/contracts/bot-channel-plan.js'
+import { askRule } from './matter-rules.js'
+import { reviseProposal } from './matter-materials.js'
 import { asksForAnswer, asksForStatus } from '../../../../protocol/contracts/bot-channel-routing.js'
-import { makePlan, planAfterHome, seedReadChecks, type reassignRead } from './matter-plan.js'
+import { fillVacantReviewer, makePlan, planAfterHome, seedReadChecks, type reassignRead } from './matter-plan.js'
 import { isDeepStrictEqual } from 'node:util'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import {
-  BOT_CHANNEL_MATTER_KIND as kind, channelMatterSchema, matterCommandSchema,
+  BOT_CHANNEL_MATTER_KIND as kind, channelMatterSchema, matterCommandSchema, isolationApproval, matterProposal,
   type ChannelMatter, type MatterCommand, type MatterDelivery, type MatterInvitation,
 } from '../../../../protocol/contracts/bot-matter.js'
 import {
@@ -15,8 +17,9 @@ import {
 import type { ModelRow } from '../../../../store.js'
 import { parseSecurityConstraintObject } from '../../../../protocol/wire.js'
 import { matterRecordSchema, type BotDirectoryRepository, type MatterRecord } from '../../infrastructure/bot-cognition-repositories.js'
-import { applyCommand, changeVersion, updateDeliveries } from './matter-actions.js'
-import { accrue, begin, recordFiles, syncAttempt, syncReceipt, update, type MatterRoundUpdate, type StartMatterRound } from './matter-activity.js'
+import { applyCommand, changeVersion, clearBlock, updateDeliveries } from './matter-actions.js'
+import { markChangedInputs, bindCombination, bindBaseline } from './matter-validation.js'
+import { accrue, begin, finishVerification, reconcileLocation, reconcileReviewBlock, recoveryBoundary, recordFiles, syncAttempt, syncReceipt, update, type MatterRoundUpdate, type StartMatterRound } from './matter-activity.js'
 import type { Observation, ProofResult } from './matter-proof.js'
 import { held, pause, review, targets } from './matter-write-control.js'
 import { instructionText, writeRestriction } from '../../../../protocol/contracts/bot-matter-control.js'
@@ -35,6 +38,20 @@ export function parseMatterCommand(input: unknown): MatterCommand {
   const action = input && typeof input === 'object' && 'action' in input ? input.action : undefined
   const variant = matterCommandSchema.options.find(schema => schema.shape.action.safeParse(action).success)
   if (!variant) return matterCommandSchema.parse(input)
+  if (action === 'approveScope' && input && typeof input === 'object' && 'isolation' in input && input.isolation !== undefined)
+    parseSecurityConstraintObject(isolationApproval.shape,input.isolation,'本次隔离授权')
+  if (action === 'proposeSpec' && input && typeof input === 'object' && 'document' in input) {
+    const shape = matterProposal.shape
+    const doc = parseSecurityConstraintObject(shape, input.document, '待采用材料')
+    const raw = input.document as typeof doc
+    for (const row of raw.acceptance) parseSecurityConstraintObject(shape.acceptance.element.shape, row, '验收条款')
+    for (const row of raw.questions) parseSecurityConstraintObject(shape.questions.element.shape, row, '待定问题')
+    const screen = shape.prototype.unwrap().element.shape
+    for (const row of raw.prototype ?? []) {
+      parseSecurityConstraintObject(screen, row, '交互状态')
+      for (const action of row.actions) parseSecurityConstraintObject(screen.actions.element.shape, action, '交互动作')
+    }
+  }
   return parseSecurityConstraintObject(variant.shape, input, '事项命令') as MatterCommand
 }
 
@@ -42,6 +59,8 @@ interface MatterPorts {
   delivery?: (id: string) => MatterDelivery | null
   recoveryStatus?: (jobId: string) => 'completed' | 'failed' | 'canceled' | 'interrupted' | undefined
   isJobActive?: (jobId: string) => boolean
+  verificationPending?: (trialDigest: string) => boolean
+  recoverIsolation?: (id: string, grantId: string) => void
   verifyBeforeClose?: (id: string) => void
   clock?: () => string
 }
@@ -93,7 +112,9 @@ export class ChannelMatterService {
     if (!closed(record) && record.deliveries.length && this.ports.delivery) {
       updateDeliveries(record, this.ports.delivery)
     }
-    this.markChangedInputs(record)
+    markChangedInputs(record)
+    reconcileLocation(record,at)
+    reconcileReviewBlock(record,at)
     assess(record, at, !records && (verified || !this.ports.verifyBeforeClose))
     if (records) {
       // A message and its first round share one guard/version and one commit with the job.
@@ -106,6 +127,18 @@ export class ChannelMatterService {
       if (!verified && record.checkingSources) this.ports.verifyBeforeClose?.(record.id)
     }
     return view(record, at)
+  }
+
+  subscribe(conversationId: string, id: string, version: number, enabled: boolean) {
+    const record = this.record(id)
+    if (record.conversationId !== conversationId || !record.specSource) denied('无法访问这份规格。')
+    if (!!record.subscribed === enabled) return
+    if (record.version !== version) conflict('事项已更新，请重新核对。')
+    // A subscription is a reading preference. Do not assess, restart or reset the work.
+    record.subscribed = enabled
+    record.version++
+    this.directory.saveMatter(record, version)
+    this.onChanged?.()
   }
 
   get(matterId: string): ChannelMatter | null {
@@ -242,7 +275,11 @@ export class ChannelMatterService {
     const query = recipientIds.length < 2 && (asksForStatus(input.prompt) || asksForAnswer(input.prompt))
     if (selectedId) {
       if (!query) log(record, at, 'message', '用户续办，接手成员：' + (recipientIds.join('、') || assistantId))
-      if (!query) evolve(record, input.prompt, at)
+      if (!query && (input.matterId || input.replyMatterId) && !recipientIds.length && reviseProposal(record,input.requestId,input.prompt,at)) {
+        log(record,at,'reply','按本次补充修订待采用材料，其他授权保持不变。')
+      } else if (!query && record.specSource && /补充(?:说明|要求|规则|材料)|与确认版(?:冲突|矛盾|不一致)/.test(input.prompt))
+        askRule(record,at,instructionText(input.prompt))
+      else if (!query) evolve(record, input.prompt, at)
       if (!query && !record.plan && record.home && !record.tasks.length) record.plan = planAfterHome(record, context)
     }
     if (!query && (!selectedId || recipientIds.length > 1)) record.recipientIds = recipientIds
@@ -251,7 +288,7 @@ export class ChannelMatterService {
       if (create) seedReadChecks(record)
     }
     const instruction = instructionText(input.prompt)
-    if (!query && selectedId && record.plan && /(?:变更|更改|修改|更新|重新确认).{0,8}(?:规则|方案|需求)|(?:规则|方案|需求).{0,6}(?:变化|变更|调整)/.test(instruction)
+    if (!query && !record.preparation && !record.ruleQuestion && selectedId && record.plan && /(?:变更|更改|修改|更新|重新确认).{0,8}(?:规则|方案|需求)|(?:规则|方案|需求).{0,6}(?:变化|变更|调整)/.test(instruction)
         && !/^(?:请问|解释|请解释|是否|有没有)|(?:有无|是否|有没有)(?:变化|变更|调整)|(?:不要|无需|禁止|不用).{0,6}(?:变更|修改|调整|更新)/.test(instruction)) {
       if (!record.goal.endsWith(input.prompt.trim())) {
         const revised = record.goal + '；' + input.prompt.trim()
@@ -338,7 +375,7 @@ export class ChannelMatterService {
             !['running', 'waiting'].includes(actor.status) || actor.projectId !== (context.actorProjectId ?? null)) {
           denied('仅可由本事项仍有权的执行成员回报。')
         }
-        if (!['requestScope', 'version', 'evidence', 'confirmSource', 'block', 'checks', 'requireSources'].includes(command.action) ||
+        if (!['proposeSpec', 'requestScope', 'version', 'evidence', 'confirmSource', 'block', 'checks', 'requireSources'].includes(command.action) ||
             (['checks', 'requireSources'].includes(command.action) && context.actorId !== record.hostId) ||
             (command.action === 'requestScope' && (command.assistantId !== context.actorId || command.projectId !== actor.projectId))) {
           denied('助手不能代表用户作决定或替其他成员申请授权。')
@@ -401,6 +438,7 @@ export class ChannelMatterService {
       if (closed(row) || row.channelId !== context.channelId) continue
       const record = structuredClone(row)
       reconcileMembers(record, context, at)
+      if (fillVacantReviewer(record, context)) log(record, at, 'reviewer', '已补齐独立验收分工。向新成员分享材料前仍需核对接收范围。')
       if (isDeepStrictEqual(record, row)) continue
       accrue(record, at)
       this.save(record, at)
@@ -501,9 +539,14 @@ export class ChannelMatterService {
 
   canWrite(matterId: string, assistantId: string, projectId: string, checkout: string, relPath?: string): boolean {
     const m = this.get(matterId)
-    if (!m || held(m, assistantId) || closed(m) || m.status === 'stopping' || m.readOnly || m.proposedGoal || m.deliveries.length || m.deliveryAmbiguous ||
+    const step = m?.plan?.steps.find(s => s.assistantId === assistantId && s.projectId === projectId && s.write)
+    if (!m || pendingRules(m).some(q => q.affected.includes(projectId)) ||
+        (m.isolation && (m.isolation.suspended || m.isolation.revokedAt || Date.parse(m.isolation.expiresAt) <= Date.now() ||
+          !step || !permitsStep(m,step))) || m.isolation?.reuseProjectIds?.includes(projectId) ||
+        held(m, assistantId) || closed(m) || m.status === 'stopping' || m.readOnly || m.proposedGoal || m.deliveries.length || m.deliveryAmbiguous ||
         m.unavailableMemberIds.includes(assistantId) || m.invitations.some(i => i.assistantId === assistantId && i.status === 'active')) return false
-    const grants = m.scopes.filter(s => s.assistantId === assistantId && s.projectId === projectId && s.checkout === checkout)
+    const grants = m.scopes.filter(s => !s.withdrawnAt && s.assistantId === assistantId && s.projectId === projectId &&
+      s.checkout === checkout && (s.status !== 'approved' || !m.isolation || m.isolation.scopeIds.includes(s.id)))
     if (relPath === undefined) return grants.some(s => s.status === 'approved' && !s.completedPaths?.includes(s.scope))
     const grant = grants.findLast(s => s.status !== 'pending' && scopeCovers(s.scope, relPath))
     return grant?.status === 'approved' && !grant.completedPaths?.includes(relPath)
@@ -535,44 +578,93 @@ export class ChannelMatterService {
     return this.save(record, at)
   }
 
-  // Pin loss is permanent for the old attempt. A later re-approval must not revive
-  // the withdrawn inputs. Takeover and temporary holds only pause access.
-  private markChangedInputs(row: MatterRecord) {
-    if (!row.plan || !row.tasks.some(t => t.validation?.snapshot)) return
-    const live = new Set<string>()
-    for (const step of row.plan.steps) {
-      const t = currentTask(row, step)
-      const ref = t?.validation?.snapshot
-      if (!t || !ref || ref.stale) continue
-      const grants = row.scopes.filter(s => s.status !== 'pending' && s.assistantId === step.assistantId &&
-        s.projectId === ref.projectId)
-      if (step.projectChanged || !t.validation?.verified || t.validation.failed || ref.sourceAttempt !== t.attempt ||
-          row.revokedRecipientIds?.includes(step.assistantId) ||
-          !(ref.candidateFiles ?? ref.allowedFiles).every(path => {
-            const grant = grants.findLast(s => scopeCovers(s.scope,path))
-            return grant?.status === 'approved' && !grant.withdrawnAt
-          })) ref.stale = true
-      else live.add(ref.id)
-    }
-    let changed = true
-    while (changed) {
-      changed = false
-      for (const t of row.tasks) {
-        const ref = t.validation?.snapshot
-        if (ref && !ref.stale && ref.upstreamSnapshotIds.some(pin => !live.has(pin))) {
-          ref.stale = true
-          live.delete(ref.id)
-          changed = true
-        }
-      }
-    }
+  recordCandidateRead(id: string, jobId: string, taskId: string, attempt: number, version: number) {
+    const row = this.record(id)
+    const grant = row.isolation
+    const step = row.plan?.steps.find(s => s.independent && s.assistantId === grant?.reviewerId)
+    const task = step && currentTask(row,step)
+    const round = row.rounds.find(r => r.jobId === jobId && r.delegationId === taskId)
+    const at = this.clock()
+    if (row.version !== version || !grant?.independent || grant.suspended || grant.revokedAt || row.takenOver ||
+        !step || !permitsStep(row,step) || !round || round.endedAt || round.automation?.grantId !== grant.id ||
+        !task?.readOnly || task.id !== taskId || task.jobId !== jobId || task.attempt !== attempt ||
+        task.status !== 'running' || !task.upstreamSnapshotIds?.length ||
+        !isDeepStrictEqual(task.upstreamSnapshotIds,inputSnapshots(row,step).map(s => s.id)) ||
+        Date.parse(grant.expiresAt) <= Date.parse(at)) conflict('原独立核对任务、上游输入或授权已变化。')
+    if (isDeepStrictEqual(task.reviewedSnapshots,task.upstreamSnapshotIds)) return
+    task.reviewedSnapshots = [...task.upstreamSnapshotIds]
+    if (row.blockEvent && !row.budget.blockReason && row.tasks.some(t => t.id === taskId &&
+        t.attempt === attempt - 1 && t.jobId === row.blockEvent)) clearBlock(row)
+    log(row,at,'candidateRead','独立核对 ' + task.id + ' 第 ' + attempt + ' 次，已读取候选 ' + task.reviewedSnapshots.join('、'))
+    this.save(row,at)
+  }
+
+  /** The verifier holds a durable in-flight marker. A stop cannot finish
+   * until the isolated process has exited, even between two Bot rounds. */
+  beginVerification(id: string, grantId: string, key: string, trialDigest: string, configDigest?: string) {
+    const row = this.record(id)
+    const at = this.clock()
+    accrue(row,at)
+    checkStart(row,true)
+    if (!row.isolation || row.isolation.id !== grantId || row.isolation.verifying || row.isolation.suspended ||
+        row.isolation.revokedAt || Date.parse(row.isolation.expiresAt) <= Date.parse(at)) conflict('验证许可已失效或仍有核对在途。')
+    row.isolation.verifying = { key, startedAt:at, trialDigest, configDigest }
+    log(row,at,'verifyStart',key.startsWith('joint/') ? '开始独立组合实测。' : '开始验证隔离候选。')
+    return this.save(row,at)
+  }
+
+  finishVerification(id: string, grantId: string, key: string, recoveredAt?: string | null) {
+    const row = this.record(id)
+    const grant = row.isolation
+    if (!grant || grant.id !== grantId || grant.verifying?.key !== key) return
+    const at = this.clock()
+    finishVerification(row,at,!!this.ports.verificationPending?.(grant.verifying.trialDigest),recoveredAt)
+    return this.save(row,at)
+  }
+
+  suspendIsolation(id: string, grantId: string, reason: string) {
+    const row = this.record(id)
+    if (closed(row) || row.status === 'stopping' || !row.isolation || row.isolation.id !== grantId ||
+        row.isolation.revokedAt || row.isolation.suspended) return
+    const at = this.clock()
+    row.isolation.suspended = reason
+    log(row,at,'isolationPaused',reason)
+    this.save(row,at)
+  }
+
+  recordBaseline(id: string, version: number, validation: NonNullable<ChannelMatter['tasks'][number]['validation']>) {
+    const row = this.record(id)
+    const at = this.clock()
+    bindBaseline(row,at,version,validation)
+    return this.save(row,at)
+  }
+
+  recordCombination(id: string, version: number, evidence: ChannelMatter['evidence']) {
+    const row = this.record(id)
+    const at = this.clock()
+    const active = row.isolation?.verifying
+    const binding = evidence[0]?.combination
+    if (!active || !binding || active.key !== 'joint/' + binding.digest || active.awaitingExit ||
+        active.configDigest && active.configDigest !== binding.configDigest ||
+        evidence.some(e => e.combination?.credentialId !== binding.credentialId || e.combination.digest !== binding.digest ||
+          e.combination.configDigest !== binding.configDigest || e.at !== evidence[0].at ||
+          !(Date.parse(e.at) >= Date.parse(active.startedAt) && Date.parse(e.at) <= Date.parse(at))) ||
+        this.ports.verificationPending?.(active.trialDigest) ||
+        row.budget.usedActiveMs + Date.parse(evidence[0].at) - Date.parse(active.startedAt) >= row.budget.maxActiveMs)
+      conflict('实测凭据与原执行不符、退出待核对或活跃时间已用完。')
+    if (active.credentialId || row.evidence.some(e => e.combination?.credentialId === binding.credentialId))
+      conflict('该凭据已入账，未重复登记。')
+    active.credentialId = binding.credentialId
+    bindCombination(row,at,version,evidence)
+    return this.save(row,at)
   }
 
   noteValidation(task: DelegationTaskRecord, result: NonNullable<ChannelMatter['tasks'][number]['validation']>) {
     if (!task.matterId) return
     const record = this.record(task.matterId)
     const item = record.tasks.find(t => t.id === task.id && t.attempt === task.attemptCount)
-    if (!item || item.candidate === 'written' || closed(record)) return
+    if (!item || item.candidate === 'written' || closed(record) ||
+        record.isolation && (record.status === 'stopping' || record.isolation.revokedAt || item.validation?.snapshot?.stale)) return
     item.validation = result
     const at = this.clock()
     const state = result.verified ? '候选验证通过' : result.failed ? '候选验证未通过' : '未验证'
@@ -638,6 +730,13 @@ export class ChannelMatterService {
     // Do not load archived matters and their evidence on every clock tick.
     for (const status of ['running', 'authorization', 'takenOver', 'blocked', 'stopping']) {
       for (const record of this.directory.listByIndex(kind, '$.status', status) as MatterRecord[]) {
+        const active = record.isolation?.verifying
+        if (active?.awaitingExit && this.ports.verificationPending?.(active.trialDigest) === false) {
+          delete record.isolation!.verifying
+          record.isolation!.suspended = '原验证已退出，请先核对原件，未自动重放。'
+          this.save(record,at)
+          continue
+        }
         if (!record.rounds.some(round => round.activeSince && round.automatic)) continue
         const last = record.budget.usedActiveMs
         accrue(record, at)
@@ -670,14 +769,24 @@ export class ChannelMatterService {
         // Never accrue across a restart. Preserve the last persisted sample.
         const task = record.tasks.find(item => item.jobId === round.jobId && item.id === round.delegationId)
         const observed = this.ports.recoveryStatus?.(round.jobId) ?? 'interrupted'
-        const status = (record.status === 'stopping' || record.writeHolds?.some(h => h.jobIds.includes(round.jobId))) && observed === 'interrupted'
+        const status = (record.status === 'stopping' || round.writable || round.pendingPaths?.length ||
+          record.writeHolds?.some(h => h.jobIds.includes(round.jobId))) && observed === 'interrupted'
           ? task?.status === 'completed' || task?.status === 'canceled' || task?.status === 'failed' ? task.status : 'unverifiable'
           : observed
-        const reason = status === 'unverifiable' ? '停止期间重启，原执行是否退出未证实。' : '工作台重启，请核对原执行结果。'
+        const reason = status === 'unverifiable' ? '服务中断，原执行是否退出未证实。' : '工作台重启，请核对原执行结果。'
         if (update(record, round.jobId, { status, reason }, at)) dirty.add(record)
+      }
+      if (reconcileLocation(record,at) || reconcileReviewBlock(record,at)) dirty.add(record)
+      let resume = false
+      const grant = record.isolation
+      if (grant && (!grant.suspended || grant.verifying)) {
+        const pending = !!grant.verifying && this.ports.verificationPending?.(grant.verifying.trialDigest) !== false
+        resume = recoveryBoundary(record,at,pending,!!this.ports.recoverIsolation)
+        dirty.add(record)
       }
       if (dirty.has(record)) this.save(record, at)
       else if (record.checkingSources) this.ports.verifyBeforeClose?.(record.id)
+      if (resume && grant) this.ports.recoverIsolation?.(record.id,grant.id)
     }
   }
 }

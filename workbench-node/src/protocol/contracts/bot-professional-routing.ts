@@ -2,7 +2,7 @@ import { channelStatusQuestion } from './bot-channel-info.js'
 import { standardInitialization } from './bot-initialization.js'
 import { scaffoldRequest } from './bot-scaffold.js'
 import { assignedChannelProject, channelWork, capabilityIssue, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
-import { deliveryRequest, asksForStatus, asksToContinue, channelRole, needsCoordination, phasedRepair, routeChannel, waitsForConfirmation, type ChannelIntent } from './bot-channel-routing.js'
+import { asksForAnswer, continuationQuestion, deliveryRequest, asksForStatus, asksToContinue, channelRole, needsCoordination, phasedRepair, routeChannel, waitsForConfirmation, type ChannelIntent } from './bot-channel-routing.js'
 import { topicPreviewOnly, instructionText, writeRestriction } from './bot-matter-control.js'
 
 export const routingTemplates = ['channel-rnd-delivery', 'channel-release-ops', 'channel-review-qa'] as const
@@ -269,6 +269,8 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
   }
   if (!context.routing?.enabled) return legacy()
   const text = routingText(prompt)
+  if (!ids.length && (continuationQuestion(prompt) || (asksForStatus(prompt) || asksForAnswer(prompt) && /^(?:请问)?为什么/.test(text)) && !writeRestriction(prompt)))
+    return { mode: 'answer', reason: '仅核对现状', readOnly: true }
   const preview = topicPreviewOnly(text)
   const action = !preview && requestsAction(text)
   const proposal = preview || !action && proposalOnly(text)
@@ -292,6 +294,13 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
     const blocked = issue(id)
     if (blocked) return clarify(blocked, [id])
     return { mode: 'direct', id, reason, readOnly: proposal || !action && !requiresProjectWrite(text, roles[id]!) }
+  }
+  if (!matter && !ids.length && /^(?:请|帮我)?(?:只|仅)(?:复测|重测|复验)/.test(text) &&
+      !/并修复|然后|再改|顺便/.test(text)) {
+    const tests = Object.keys(roles).filter(id => roles[id] === 'test')
+    if (tests.length !== 1) return clarify('请选择一位助手只读复测。', tests)
+    const result = direct(tests[0]!, '只读复测，不修改代码')
+    return { ...result, readOnly: true }
   }
   const separate = /各自|各给|各说|各答|分别|独立(?:意见|评价|答复|回答)|两个(?:独立)?视角/.test(text) &&
     /意见|看法|观点|说说|讲讲|评[价估]|解释|答复|回答|分析|建议|点评|视角|给出|审阅|讨论/.test(text)

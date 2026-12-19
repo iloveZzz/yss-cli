@@ -1,7 +1,7 @@
 import type { RouteLocationRaw, Router } from 'vue-router'
 import { shallowRef, watch } from 'vue'
 import { expired } from '@/services/workbench'
-import type { BotOverviewSection, BotOverviewSnapshot, BotOverviewTarget } from '@/services/workbench-bots'
+import type { BotOverviewItem, BotOverviewSection, BotOverviewSnapshot, BotOverviewTarget } from '@/services/workbench-bots'
 
 export interface OverviewFilters {
   bot: string
@@ -53,6 +53,16 @@ function compactQuery(entries: Record<string, string | null | undefined>): Recor
   return result
 }
 
+// Older snapshots carried the source type in the row key, with an unrelated delivery in the target.
+export function withOverviewSource(row: BotOverviewItem): BotOverviewItem {
+  if (row.target.kind !== 'engineering' || row.target.source) return row
+  const [prefix, id, extra] = row.id.split(':')
+  if (!id || extra !== undefined) return row
+  const kind = prefix === 'cognitive' ? 'review' : prefix === 'l1-draft' ? 'draft'
+    : prefix === 'coordinator' || prefix === 'watcher' ? prefix : undefined
+  return kind ? { ...row, target: { ...row.target, source: { kind, id } } } : row
+}
+
 export function overviewDestination(target: BotOverviewTarget): RouteLocationRaw {
   const from = overviewOrigin
   if (target.kind === 'conversation') {
@@ -67,6 +77,15 @@ export function overviewDestination(target: BotOverviewTarget): RouteLocationRaw
         record: target.state,
       }),
     }
+  }
+  if (target.source) {
+    const { kind, id } = target.source
+    return kind === 'watcher'
+      ? { name: 'workbench-bots', query: { watcher: id } }
+      : { name: 'bot-deliveries', query: { from, [kind]: id } }
+  }
+  if (target.view === 'queue' && !target.queueItemId && !target.deliveryId) {
+    return { name: 'workbench-bots', query: { section: 'restart-watchers' } }
   }
   if (target.view === 'queue' && target.queueItemId) {
     return { path: '/jobs', query: compactQuery({ from, queue: target.queueItemId }) }

@@ -13,6 +13,7 @@ export function useBotPaneMotion(
   const side = id === 'bot-nav-pane' ? 'left' : 'right'
   const property = side === 'left' ? 'marginLeft' : 'marginRight'
   let animation: Animation | undefined
+  let preparingEntry = false
   let revision = 0
 
   function reset() {
@@ -25,13 +26,18 @@ export function useBotPaneMotion(
 
   watch([visible, available, reduced, dragging], async ([open, enabled, reduce, drag], [wasOpen]) => {
     const token = ++revision
+    // Closing between splitter registration and its first paint must not
+    // reveal an untouched, full-width pane just to animate it out.
+    const cancelledEntry = preparingEntry && !open
+    preparingEntry = false
     const existing = document.getElementById(id)
-    const start = existing ? getComputedStyle(existing)[property] : undefined
+    const start = existing ? parseFloat(getComputedStyle(existing)[property]) : undefined
     reset()
-    if (!enabled || reduce || drag || open === wasOpen || (!open && !existing)) {
+    if (!enabled || reduce || drag || cancelledEntry || open === wasOpen || (!open && !existing)) {
       mounted.value = open
       return
     }
+    preparingEntry = open && !existing
     mounted.value = true
     await nextTick()
     if (open && !existing) {
@@ -41,19 +47,26 @@ export function useBotPaneMotion(
       await nextTick()
     }
     if (revision !== token) return
+    preparingEntry = false
     const panel = document.getElementById(id)
     const group = panel?.parentElement
     if (!panel || !group) { mounted.value = open; return }
 
+    // An interrupted slide only needs to cover the remaining distance.
+    const width = panel.offsetWidth
+    const from = start ?? -width
+    const to = open ? 0 : -width
+    const distance = Math.abs(to - from)
+    if (!width || distance < 1) { mounted.value = open; return }
+    const duration = (open ? 260 : 200) * Math.min(1, distance / width)
     for (const sibling of group.querySelectorAll<HTMLElement>(':scope > .bot-pane:not(.bot-pane-main)')) {
       if (!sibling.dataset.sliding) sibling.style.setProperty('--bot-slide-width', sibling.offsetWidth + 'px')
     }
-    const hidden = -panel.offsetWidth + 'px'
     panel.dataset.sliding = side
     const motion = animation = panel.animate([
-      { [property]: start ?? hidden },
-      { [property]: open ? '0px' : hidden },
-    ], { duration: open ? 260 : 200, easing: open ? 'cubic-bezier(.2,.8,.2,1)' : 'cubic-bezier(.4,0,.6,1)', fill: 'both' })
+      { [property]: from + 'px' },
+      { [property]: to + 'px' },
+    ], { duration, easing: open ? 'cubic-bezier(.2,.8,.2,1)' : 'cubic-bezier(.4,0,.6,1)', fill: 'both' })
     motion.onfinish = () => {
       if (revision !== token) return
       mounted.value = open

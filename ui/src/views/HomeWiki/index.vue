@@ -482,8 +482,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <aside ref="referencePane" class="wiki-references wiki-glass wiki-frosted" aria-label="目录与引用">
           <h2><Link2 :size="16" aria-hidden="true" />目录与引用</h2>
           <Alert v-if="!catalog.complete" class="wiki-partial" role="status">当前仅展示本次成功读取的 Wiki 页面和引用。</Alert>
-          <Tabs v-if="work && !openError" v-model="references">
-            <TabsList aria-label="目录与引用">
+          <Tabs v-if="work && !openError" v-model="references" activation-mode="manual">
+            <TabsList v-scroll-edges.tabs class="segmented-tabs scroll-fade-x" moving-indicator aria-label="目录与引用">
               <TabsTrigger value="outline">本页目录</TabsTrigger>
               <TabsTrigger value="sources">来源 <span>{{ outgoing.length }}</span></TabsTrigger>
               <TabsTrigger value="incoming">反向引用 <span>{{ incoming.length }}</span></TabsTrigger>

@@ -23,13 +23,19 @@ const filterSchema = z.discriminatedUnion('mode', [
 const acceptanceMeasurement = z.object({
   specDigest: z.string().regex(/^[a-f0-9]{64}$/),
   item: z.string().trim().min(1).max(100),
+  // A reporter must explicitly attest to the frozen inputs it consumed.
+  // A verifier merely receiving a directory is not proof of a combined test.
+  upstreamDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  failureFile: z.object({
+    projectId: z.string().trim().min(1).max(128), path: z.string().trim().min(1).max(1024),
+  }).strict().optional(),
   check: z.string().trim().min(1).max(2048),
   observation: z.string().trim().min(1).max(4000),
   result: z.enum(['pass', 'fail']),
 }).strict()
 
 /** Only a registered reporter can attribute checks. Never infer coverage from a successful exit. */
-export function verifierMeasurements(log: string) {
+export function verifierMeasurements(log: string, batched = false) {
   const measured = new Map<string, z.infer<typeof acceptanceMeasurement>>()
   for (const line of log.split(/\r?\n/)) {
     if (!line.startsWith('YSS_ACCEPTANCE ')) continue
@@ -38,8 +44,13 @@ export function verifierMeasurements(log: string) {
     const row = measurement.data
     const key = JSON.stringify([row.specDigest, row.item, row.check])
     // Duplicate output from a retried or parallel test must not erase a failure.
-    if (measured.get(key)?.result !== 'fail') measured.set(key, row)
-    if (measured.size > 48) return []
+    const previous = measured.get(key)
+    if (previous && previous.upstreamDigest !== row.upstreamDigest) return []
+    if (previous?.result !== 'fail') measured.set(key,row)
+    else if (row.result === 'fail' &&
+        (previous.failureFile?.projectId !== row.failureFile?.projectId || previous.failureFile?.path !== row.failureFile?.path))
+      measured.set(key,{...previous, failureFile:undefined})
+    if (measured.size > (batched ? 192 : 48)) return []
   }
   return [...measured.values()]
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vManualTabs } from '@/hooks/useManualTabs'
 import BotWorktreeManager from './BotWorktreeManager.vue'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import {
@@ -413,7 +414,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
 
             <!-- Compact Inspector Sub-Tabs -->
             <div class="flex min-h-[28px] flex-wrap items-center justify-between gap-2 pt-0.5">
-              <div class="dlg-seg-tabs" role="tablist" aria-label="节点详情视图">
+              <div class="dlg-seg-tabs" v-manual-tabs role="tablist" aria-label="节点详情视图">
                 <button type="button" class="dlg-seg-tab" role="tab" :data-active="detailTab === 'output' || undefined" :aria-selected="detailTab === 'output'" @click="detailTab = 'output'">
                   回执与输出
                 </button>

@@ -610,7 +610,7 @@ function sourceLabel(source: string | null): string {
   <section class="flex h-full flex-col overflow-hidden" aria-label="从模板创建助手与频道">
     <header class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
       <div class="flex items-center gap-1.5">
-        <Button type="button" size="icon-xs" variant="ghost" aria-label="返回" @click="emit('close')">
+        <Button type="button" size="icon-xs" variant="ghost" class="setup-icon" data-setup-back aria-label="返回" @click="emit('close')">
           <ArrowLeft :size="14" />
         </Button>
         <Layers :size="15" class="text-primary" aria-hidden="true" />
@@ -635,7 +635,7 @@ function sourceLabel(source: string | null): string {
           :disabled="isRunning || busy || !!instantiatingId || isStalled"
           @update:model-value="handleRuntimeChange"
         />
-        <Button type="button" size="icon-xs" variant="ghost" aria-label="刷新模板库" :disabled="loading" @click="load(); loadScenarios()">
+        <Button type="button" size="icon-xs" variant="ghost" class="setup-icon" aria-label="刷新模板库" :disabled="loading" @click="load(); loadScenarios()">
           <RotateCcw :size="12" />
         </Button>
       </div>
@@ -983,16 +983,16 @@ function sourceLabel(source: string | null): string {
                       <span
                         v-else-if="item.reusePlan" class="inline-flex items-center gap-1"
                       >
-                        <span class="setup-faces" title="含频道协调员">
+                        <span class="setup-faces" :title="item.id === 'channel-rnd-delivery' ? '成员兼任协调' : '含频道协调员'">
                           <BotAvatar
-                            v-for="member in item.reusePlan.members"
+                            v-for="member in item.reusePlan.members.filter(m => item.id !== 'channel-rnd-delivery' || m.roleScenarioId !== coordinatorScenarioId)"
                             :key="member.roleScenarioId"
                             :avatar="member.matchedAssistants.find(a => a.id === member.selectedAssistantId)?.avatar"
                             :identity="member.selectedAssistantId ?? member.roleScenarioId"
                             :size="18"
                           />
                         </span>
-                        <span>{{ item.reusePlan.members.length }} 人</span>
+                        <span>{{ item.reusePlan.members.filter(m => item.id !== 'channel-rnd-delivery' || m.roleScenarioId !== coordinatorScenarioId).length }} 人</span>
                       </span>
                       <span v-if="item.examples.length" class="inline-flex items-center gap-1" :title="`${item.examples.length} 个起步案例`">
                         <BookOpen :size="11" aria-hidden="true" />
@@ -1203,6 +1203,7 @@ function sourceLabel(source: string | null): string {
 
 <style scoped>
 .setup-scroll { container: setup-area / size; }
+.setup-icon[data-slot='button'] { min-inline-size: var(--yss-control-min-height); min-block-size: var(--yss-control-min-height); }
 
 /* Keep the preset list and the action bar in place as channel rosters change length. */
 @container (width >= 780px) and (height >= 460px) {

@@ -1,4 +1,5 @@
 import type { Directive, DirectiveBinding } from 'vue'
+import { layoutRect } from '@/lib/layout-geometry'
 
 export interface ScrollEdgesOptions {
   /** Also sync `data-scroll-*` attributes onto the parent frame element (or explicit target). */
@@ -11,6 +12,26 @@ const EDGE_ATTRS = ['data-scroll-top', 'data-scroll-bottom', 'data-scroll-left',
 
 type CleanupFn = () => void
 const cleanups = new WeakMap<HTMLElement, CleanupFn>()
+
+// History and deep links can select an offscreen tab without moving focus.
+// Scroll this strip only, never its page or the surrounding dialog.
+function revealTab(strip: HTMLElement, selectionChanged = false) {
+  const focused = strip.querySelector<HTMLElement>(':scope > [role="tab"]:focus-visible')
+  const selected = strip.querySelector<HTMLElement>(':scope > [role="tab"][aria-selected="true"]')
+  // Keep keyboard focus with Back/Forward, but let arrows explore unselected tabs.
+  if (selectionChanged && focused && selected && focused !== selected) {
+    selected.focus({ preventScroll: true })
+  }
+  if (strip.scrollWidth <= strip.clientWidth) return
+  const tab = selectionChanged ? selected : focused ?? selected
+  if (!tab) return
+  const bounds = layoutRect(strip)
+  const item = layoutRect(tab)
+  const inset = Math.min(16, Math.max(0, (strip.clientWidth - item.width) / 2))
+  const left = item.left - bounds.left - inset
+  const right = item.right - bounds.right + inset
+  if (left < 0 || right > 0) strip.scrollBy({ left: left < 0 ? left : right, behavior: 'instant' })
+}
 
 function setEdgeAttr(el: HTMLElement, attr: (typeof EDGE_ATTRS)[number], active: boolean) {
   if (active) el.setAttribute(attr, 'true')
@@ -39,6 +60,9 @@ function mountEdges(el: HTMLElement, binding: DirectiveBinding<boolean | ScrollE
 
   let frameEl = resolveFrame(el, binding)
   const threshold = resolveThreshold(binding)
+  const syncTab = () => {
+    if (binding.modifiers.tabs) revealTab(el)
+  }
   let rafId = 0
 
   const measure = () => {
@@ -67,6 +91,7 @@ function mountEdges(el: HTMLElement, binding: DirectiveBinding<boolean | ScrollE
   }
 
   el.addEventListener('scroll', scheduleMeasure, { passive: true })
+  if (binding.modifiers.tabs) el.addEventListener('focusin', syncTab)
 
   let ro: ResizeObserver | undefined
   let observedChild: Element | null = null
@@ -81,6 +106,7 @@ function mountEdges(el: HTMLElement, binding: DirectiveBinding<boolean | ScrollE
   if (typeof ResizeObserver !== 'undefined') {
     ro = new ResizeObserver(() => {
       syncChildObserve()
+      syncTab()
       scheduleMeasure()
     })
     ro.observe(el)
@@ -89,17 +115,22 @@ function mountEdges(el: HTMLElement, binding: DirectiveBinding<boolean | ScrollE
 
   let mo: MutationObserver | undefined
   if (typeof MutationObserver !== 'undefined') {
-    mo = new MutationObserver(() => {
+    mo = new MutationObserver((records) => {
       syncChildObserve()
+      if (binding.modifiers.tabs) revealTab(el, records.some((r) => r.attributeName === 'aria-selected'))
       scheduleMeasure()
     })
-    mo.observe(el, { childList: true, subtree: false })
+    mo.observe(el, binding.modifiers.tabs
+      ? { childList: true, subtree: true, attributeFilter: ['aria-selected'] }
+      : { childList: true })
   }
 
+  syncTab()
   measure()
 
   cleanups.set(el, () => {
     el.removeEventListener('scroll', scheduleMeasure)
+    el.removeEventListener('focusin', syncTab)
     ro?.disconnect()
     mo?.disconnect()
     if (rafId) window.cancelAnimationFrame(rafId)

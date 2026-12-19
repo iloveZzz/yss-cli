@@ -1,13 +1,17 @@
-import { planGaps } from '../../../../protocol/contracts/bot-channel-plan.js'
+import { experienceItems, experienceRequired } from '../../../../protocol/contracts/bot-matter-experience.js'
+import { isolationPlan, isolatedProof, planGaps, pendingRules, selectedIsolationSteps } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { randomBytes } from 'node:crypto'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import type { ChannelMatter, MatterRound, MatterTask } from '../../../../protocol/contracts/bot-matter.js'
 import type { MatterRecord } from '../../infrastructure/bot-cognition-repositories.js'
 import { coverage, publishSources, validScope } from './matter-requirements.js'
 import { addCheck, upgrade } from './matter-objective.js'
+import { businessDelivery } from '../../../../protocol/contracts/bot-channel-routing.js'
 import { availableHost, explicitReadOnly, instructionText, phasedRepair, requiresRepair, type MatterContext } from './matter-selection.js'
 
 export function uniqueId() { return randomBytes(16).toString('hex') }
+
+export const unresolvedAutomationBlock = '原事项仍有未解决的阻塞，请核对分工与验收回执。'
 
 export function conflict(message: string): never {
   throw new WorkbenchError('CONFLICT', message, 409)
@@ -66,6 +70,21 @@ export function newMatter(
   if (/产品.{0,8}验收标准/.test(request) && /研发.{0,8}工作量/.test(request)) {
     addCheck(record, '产品提供验收标准')
     addCheck(record, '研发提供工作量评估')
+  }
+  if (!record.deliveries.length && !record.deliveryAmbiguous && (/spec|规格/i.test(request) || businessDelivery(request)) &&
+      !record.readOnly && record.needsRepair && !phasedRepair(goal)) {
+    const pinned = context.specSource?.(request)
+    if (pinned) {
+      record.specSource = pinned
+      record.checks = pinned.acceptance.map(({ id, expected }) =>
+        ({ id, expected, status: 'pending', evidenceId: null, reason: null }))
+      log(record, at, 'specSource', '已核对确认版 ' + pinned.version.slice(0, 10) + ' · ' + pinned.acceptance.length + ' 项验收')
+    } else if (businessDelivery(request)) {
+      record.preparation = { sourceRequestId: requestId, conversationId: context.conversationId,
+        projectId: record.projectId, originalGoal: record.goal, replies: [] }
+      record.checks = []
+      log(record, at, 'prepare', '新需求尚无适用的确认版，先核对已有成果和业务规则。')
+    }
   }
   return record
 }
@@ -132,6 +151,7 @@ export function pendingScope(matter: ChannelMatter) {
 }
 
 export function inFlight(matter: ChannelMatter) {
+  if (matter.isolation?.verifying) return true
   return matter.rounds.some(running) || matter.tasks.some(unfinished)
 }
 
@@ -210,6 +230,9 @@ export function complete(matter: MatterRecord, at: string, signed: boolean) {
   const objective = matter.objective === 'diagnosis' ? (matter.changedFiles.length ? '仅完成定位，既有修改仍需核对' : '仅完成定位，未修复') : matter.goal
   matter.final = [origin, objective.trim().replace(/。+$/, ''), changes, versions, scope,
     '未覆盖范围：' + (uncovered || (onlyFiles ? '联调和独立验收' : '未说明'))].filter(Boolean).join('。')
+  if (matter.isolation && isolatedProof(matter)) {
+    matter.final = '隔离成果已交付。' + matter.checks.length + ' 项独立组合实测通过，可取回受测变更和基线。本次未写回原工程，未提交、未发布。'
+  }
   matter.nextStep = matter.final
   matter.blockers = []
   log(matter, at, 'completed', matter.final)
@@ -246,10 +269,13 @@ export function missingReceipt(matter: MatterRecord) {
 }
 
 export function readyToClose(matter: MatterRecord, checking = false) {
+  const isolated = isolationPlan(matter)
+  if (matter.preparation && !matter.preparation.adopted || matter.plan?.missingReviewer) return false
+  if (matter.ruleQuestion || isolated && (!isolatedProof(matter) || matter.isolation?.suspended || experienceRequired(matter))) return false
   return !planGaps(matter).length && !matter.writeHolds?.length && !matter.sourceChange && !matter.proposedGoal && matter.objective !== 'phased' && !inFlight(matter) && !unprocessed(matter).length && !missingReceipt(matter) && !unresolved(matter).length &&
     !pendingScope(matter) &&
     !matter.unavailableMemberIds.length && (!matter.hostUnavailable || matter.takenOver) &&
-    !matter.budget.blockReason && !matter.deliveryAmbiguous && (!matter.needsRepair || matter.repairFiles?.length || matter.deliveries.some(d => d.accepted)) &&
+    !matter.budget.blockReason && !matter.deliveryAmbiguous && (isolated || !matter.needsRepair || matter.repairFiles?.length || matter.deliveries.some(d => d.accepted)) &&
     matter.deliveries.every(d => d.accepted && !d.gaps.length) &&
     (matter.checks.length > 0 || matter.deliveries.length > 0) && matter.checks.every(check => check.status === 'passed' &&
       matter.evidence.some(e => e.id === check.evidenceId && !coverage(check, { names: e.dependsOn, files: e.files ?? [] }) && e.passed && !e.stale && (checking || !e.unavailable?.length) &&
@@ -263,7 +289,7 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
   if (matter.status === 'stopping') {
     if (!inFlight(matter)) {
       matter.status = 'terminated'
-      matter.final = '已终止，未验收。已发生的变更和历史回报可继续核对。'
+      matter.final = (matter.isolation?.revokedAt ? '本次授权已撤回' : '已终止') + '，未验收。已发生的变更和历史回报可继续核对。'
       matter.blockers = []
       log(matter, at, 'terminated', matter.final)
     }
@@ -271,6 +297,25 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
     return
   }
   const gaps: string[] = []
+  const preparing = matter.preparation && !matter.preparation.adopted ? matter.preparation : undefined
+  if (matter.plan?.missingReviewer) gaps.push(matter.plan.missingReviewer)
+  for (const q of pendingRules(matter)) gaps.push(q.checkId + ' 补充说明与确认版存在分歧，请决定是否保持原条款。')
+  const isolated = isolationPlan(matter)
+  const grant = matter.isolation
+  const needsSelection = isolated && grant?.stepKeys && selectedIsolationSteps(matter, grant.scopeIds, grant.independent)
+    .some(key => !grant.stepKeys!.includes(key))
+  if (isolated) {
+    if (needsSelection) gaps.push('有步骤已具备执行条件，请核对本次继续范围。')
+    if (matter.isolation?.suspended) gaps.push(matter.isolation.suspended)
+    if (matter.isolation?.verifying) gaps.push('正在核对隔离版本与受控实测。')
+    if (!matter.isolation?.independent && matter.scopes.some(s => s.status === 'approved')) gaps.push('等待本次独立组合验证许可。')
+    if (isolatedProof(matter)) {
+      const outstanding = experienceItems(matter).filter(row => row.observation?.outcome !== 'passed')
+      if (outstanding.some(row => row.observation?.outcome === 'issue')) gaps.push('体验反馈有问题，等待修复后重新实测。')
+      if (outstanding.some(row => row.who === 'self' && !row.observation)) gaps.push('实测通过，请在原回执体验受测版本并反馈。')
+      if (outstanding.some(row => row.who === 'named')) gaps.push('等待指定体验人的可核验记录，当前用户不能代签。')
+    }
+  }
   const scope = pendingScope(matter)
   const pending = unprocessed(matter).length + Number(missingReceipt(matter))
   const failures = unresolved(matter)
@@ -300,14 +345,20 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
   if (matter.unavailableMemberIds.length) gaps.push('指定成员已不可用，请重新核对选人。')
   if (uncertain) gaps.push('尚有执行未证实退出。')
   if (matter.budget.blockReason) gaps.push(matter.budget.blockReason)
-  for (const gap of planGaps(matter)) if (gap !== '办理中') gaps.push(gap)
+  if (!preparing) for (const gap of planGaps(matter)) if (gap !== '办理中') gaps.push(gap)
   if (scope) gaps.push(scope.status === 'pending' ? '请确认工程和动作。' : '部分工程修改未获许可，请核对缺失范围。')
   if (blocked) gaps.push(blocked)
   if (failures.length) gaps.push('有未处理的失败、中止、中断或退回分工，请重试或补充处理决定。')
   if (pending) gaps.push('有 ' + pending + ' 份回执待核对或汇总。')
-  if (active) gaps.push(matter.rounds.some(r => r.intent === 'collectEvidence' && running(r))
+  if (preparing && !gaps.length) {
+    gaps.push(!matter.projectId ? '请为本次交办选择工程。'
+      : active ? '需求助手正在核对已有实现，整理业务规则与验收条件。'
+      : preparing.proposal ? '请核对第 ' + preparing.proposal.revision + ' 版业务规则与验收，或在原回执补充说明。'
+      : '等待需求助手整理业务规则与验收条件。')
+  }
+  if (!preparing && active) gaps.push(matter.rounds.some(r => r.intent === 'collectEvidence' && running(r))
     ? '助手正在补测并核验实测证据。' : '尚有任务执行中或等待确认。')
-  if (!matter.checks.length && !matter.deliveries.length) gaps.push('尚未提取到可验证的验收条件。')
+  if (!preparing && !matter.checks.length && !matter.deliveries.length) gaps.push('尚未提取到可验证的验收条件。')
   if (recheck) {
     const affected = matter.checks.filter(c => ['returned', 'failed', 'stale'].includes(c.status)).length
     const retained = matter.checks.filter(c => c.status === 'passed' && !unavailable.some(e => e.id === c.evidenceId)).length
@@ -321,14 +372,16 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
     gaps.push(latest?.intent === 'collectEvidence' && latest.status === 'completed'
       ? '自动核验未取得全部实测证据，缺少证据的项目仍未通过。' : '尚缺验收证据。')
   }
-  if (matter.needsRepair && !matter.repairFiles?.length && !matter.deliveries.some(d => d.accepted)) gaps.push('修复目标尚无实际修改记录。')
+  if (!preparing && !isolated && matter.needsRepair && !matter.repairFiles?.length && !matter.deliveries.some(d => d.accepted))
+    gaps.push(matter.specSource ? '等待核对与本次交办相关的实现。' : '修复目标尚无实际修改记录。')
   for (const delivery of matter.deliveries) {
     if (!delivery.accepted || delivery.gaps.length) gaps.push('原交付尚未通过验收：' + delivery.title)
   }
   // A job result and a personal signature are separate. Old, unbound claims
   // cannot promote a historical job to a machine-verified success.
   const automatic = matter.checks.every(c =>
-    matter.evidence.some(e => e.id === c.evidenceId && e.assistantId && e.jobId && e.toolEventIds?.length))
+    matter.evidence.some(e => e.id === c.evidenceId && e.assistantId && e.jobId &&
+      (e.toolEventIds?.length || (isolated && e.combination?.credentialId))))
   const ready = readyToClose(matter, !allowAuto && automatic && !matter.takenOver)
   if (matter.takenOver) matter.status = 'takenOver'
   else if (ready) {
@@ -348,7 +401,9 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
     matter.blockers = [matter.nextStep]
     return
   } else if (matter.writeHolds?.length || matter.sourceChange || matter.proposedGoal || unavailable.length || uncertain || matter.deliveryAmbiguous || matter.hostUnavailable || matter.unavailableMemberIds.length) matter.status = 'blocked'
-  else if (scope?.status === 'pending') matter.status = 'authorization'
+  else if (matter.ruleQuestion || matter.isolation?.suspended || (isolated && experienceRequired(matter) && isolatedProof(matter)) ||
+    !active && !pending && (!!matter.plan?.missingReviewer || !!matter.preparation?.proposal && !matter.preparation.adopted)) matter.status = 'blocked'
+  else if (needsSelection || scope?.status === 'pending' || (isolated && !matter.isolation?.independent && matter.scopes.some(s => s.status === 'approved'))) matter.status = 'authorization'
   else if (active) matter.status = 'running'
   else if (pending) matter.status = 'summary'
   else if (blocked || matter.budget.blockReason || matter.history.at(-1)?.action === 'planBlocked') {
@@ -360,5 +415,7 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
   else matter.status = 'pending'
   matter.blockers = ready ? [] : gaps
   matter.nextStep = matter.takenOver ? '已接管。' + (ready ? '结果已收齐，可查看原始依据。' : gaps[0] ?? '请明确办理下一步。')
-    : gaps[0] ?? '等待主持协调。'
+    : active && grant?.stepKeys?.length && grant.stepKeys.length < (matter.plan?.steps.length ?? 0) && !grant.suspended &&
+        !matter.writeHolds?.length && !blocked && !matter.budget.blockReason
+      ? '已授权部分正在推进。' + (gaps[0] ?? '') : gaps[0] ?? '等待主持协调。'
 }

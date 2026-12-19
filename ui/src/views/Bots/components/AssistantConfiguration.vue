@@ -72,18 +72,22 @@ const groups = computed(() => {
   const skillSummary = role ? { ready: '本职已启用', missing: '缺少本职技能', disabled: '本职已关闭', review: '本职需核对' }[role.state]
     : props.configuration ? `已分配 ${props.configuration.skills.length} 项` : unknown
   return [
-    { title: '知识', rows: [
+    { title: '职责与技能', summary: skillSummary, rows: [
       { key: 'instruction', icon: FileText, summary: props.conversationReady ? (saved.value ? '已配置' : '未配置') : unknown },
-      { key: 'memory', icon: BookMarked, summary: memorySummary, notice: pendingMem ? pendingMem + ' 待确认' : '' },
       { key: 'skills', icon: Puzzle, summary: skillSummary, notice: pendingSkills.value ? pendingSkills.value + ' 待核对' : '' }
     ] },
-    { title: '规则', rows: [
+    { title: '工作范围', summary: options ? botPermissionLabels[options.permission] : unknown, rows: [
       { key: 'projectBinding', icon: Folder, summary: options ? (options.projectBinding?.projectId
         ? (props.projects.find(project => project.id === options.projectBinding?.projectId)?.name ?? '已绑定项目不可用') +
           (options.projectBinding.enabled ? '' : ' · 已关闭继承')
         : '未绑定') : unknown },
       { key: 'permission', icon: Shield, summary: options ? (botPermissionLabels[options.permission] + (options.defaultSandbox ? ' · 默认安全沙箱' : '')) : unknown },
       { key: 'folders', icon: Folder, summary: options ? (Object.keys(options.folders).length ? '已设置目录范围' : '本工程及关联工程') : unknown },
+    ] },
+    { title: '记忆与偏好', summary: memorySummary, rows: [
+      { key: 'memory', icon: BookMarked, summary: memorySummary, notice: pendingMem ? pendingMem + ' 待确认' : '' },
+    ] },
+    { title: '高级设置', summary: '委派、桌面控制、历史', rows: [
       {
         key: 'guiControl',
         icon: Monitor,
@@ -96,7 +100,7 @@ const groups = computed(() => {
         icon: GitBranch,
         summary: options
           ? (!options.delegation || (options.delegation.allowBeingDelegated && options.delegation.canDelegate && options.delegation.allowedTargetMode === 'all_active')
-              ? '默认完全开放'
+              ? '允许双向委派'
               : [
                   options.delegation.allowBeingDelegated ? '可被委派' : '禁止被委派',
                   options.delegation.canDelegate
@@ -105,8 +109,6 @@ const groups = computed(() => {
                 ].join(' · '))
           : unknown,
       },
-    ] },
-    { title: '透明与历史', rows: [
       { key: 'effectiveContext', icon: Eye, summary: '预算与边界' },
       { key: 'history', icon: History, summary: props.conversationReady ? `修订 ${props.bot.version}` : unknown },
     ] },
@@ -129,7 +131,10 @@ async function back() {
   section.value = ''
   await nextTick()
   if (overview.value?.parentElement) overview.value.parentElement.scrollTop = overviewScroll
-  overview.value?.querySelector<HTMLElement>('[data-setting="' + previous + '"]')?.focus()
+  const entry = overview.value?.querySelector<HTMLElement>('[data-setting="' + previous + '"]')
+  const group = entry?.closest('details')
+  if (group) group.open = true
+  entry?.focus()
 }
 function save() {
   if (draft.value) emit('saveInstruction', saved.value, draft.value.text)
@@ -144,8 +149,20 @@ function save() {
       <ChevronRight />
     </Button>
     <template v-for="group in groups" :key="group.title">
-      <h3>{{ group.title }}</h3>
-      <div class="bot-setting-group">
+      <Button v-if="group.rows.length === 1" type="button" variant="ghost" class="bot-setting-entry" data-setting="memory"
+        :aria-disabled="!canOpen('memory') || undefined" @click="open('memory')">
+        <span class="bot-setting-icon"><BookMarked /></span>{{ group.title }}
+        <span class="muted ms-auto">{{ group.summary }}</span>
+        <span v-if="group.rows[0].notice" class="shrink-0 text-xs text-amber-800 dark:text-amber-300">{{ group.rows[0].notice }}</span>
+        <ChevronRight />
+      </Button>
+      <details v-else class="bot-setting-group">
+        <summary class="bot-setting-entry flex cursor-pointer list-none items-center">
+          <span class="bot-setting-icon"><component :is="group.rows[0].icon" /></span>{{ group.title }}
+          <span class="muted ms-auto">{{ group.summary }}</span>
+          <span v-if="group.title === '职责与技能' && pendingSkills" class="shrink-0 text-xs text-amber-800 dark:text-amber-300">{{ pendingSkills }} 待核对</span>
+          <ChevronRight class="size-4" />
+        </summary>
         <Button v-for="item in group.rows" :key="item.key" type="button" variant="ghost" class="bot-setting-entry"
           :data-setting="item.key" :aria-disabled="!canOpen(item.key) || undefined" @click="open(item.key)">
           <span class="bot-setting-icon"><component :is="item.icon" /></span>{{ titles[item.key] }}
@@ -153,7 +170,7 @@ function save() {
           <span v-if="'notice' in item && item.notice" class="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-xs text-amber-800 dark:text-amber-300">{{ item.notice }}</span>
           <ChevronRight />
         </Button>
-      </div>
+      </details>
     </template>
   </div>
   <div v-else :key="section" class="bot-setting-page">

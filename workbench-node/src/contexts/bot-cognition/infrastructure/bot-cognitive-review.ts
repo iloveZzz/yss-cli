@@ -177,7 +177,7 @@ export class BotCognitiveReviewService {
   }): StoredCognitiveReview[] {
     return this.allReviews().filter(r => {
       if (r.accessHidden) return false
-      if (filter?.allowedProjectIds && r.projectId && !filter.allowedProjectIds.has(r.projectId)) return false
+      if (filter?.allowedProjectIds && (!r.projectId || !filter.allowedProjectIds.has(r.projectId))) return false
       if (filter?.projectId && r.projectId !== filter.projectId) return false
       if (filter?.targetKind && r.targetKind !== filter.targetKind) return false
       if (filter?.targetId && r.targetId !== filter.targetId) return false

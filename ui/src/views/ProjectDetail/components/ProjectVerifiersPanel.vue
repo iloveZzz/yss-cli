@@ -206,7 +206,7 @@ onUnmounted(() => abortCtrl?.abort())
 </script>
 
 <template>
-  <section class="panel @container space-y-3 p-4">
+  <section class="panel platform-actions @container space-y-3 p-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="min-w-0 flex-auto basis-96">
         <h3 class="text-base font-semibold">受控验证器（Scoped Verifier）</h3>

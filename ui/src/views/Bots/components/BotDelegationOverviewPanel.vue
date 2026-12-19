@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vManualTabs } from '@/hooks/useManualTabs'
 import BotWorktreeManager from './BotWorktreeManager.vue'
 import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
 import { ArrowRight, ArrowUpRight, FileCode2, GitBranch, RotateCcw, Search, X } from '@lucide/vue'
@@ -151,7 +152,7 @@ defineExpose({ refresh: () => fetchList(false) })
     <!-- Unified compact frosted filter toolbar -->
     <div class="dlg-ov-toolbar">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="dlg-ov-seg" role="tablist" aria-label="按委派状态筛选">
+        <div class="dlg-ov-seg" v-manual-tabs role="tablist" aria-label="按委派状态筛选">
           <button
             v-for="cap in capsules"
             :key="cap.id"

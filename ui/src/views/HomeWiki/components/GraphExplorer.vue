@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { layoutZoom } from '@/lib/layout-geometry'
+import { reduced } from '@/features/appearance'
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import {
   Network,
@@ -382,7 +383,7 @@ function pin(id: string) {
   <section
     class="wiki-graph wg"
     ref="root"
-    :class="{ 'wg-full': full, 'wg-motion': settings.motion }"
+    :class="{ 'wg-full': full, 'wg-motion': settings.motion && !reduced }"
     aria-label="文档关系图"
     @keydown.esc.stop="esc"
   >
@@ -415,7 +416,8 @@ function pin(id: string) {
       ><button @click="begin()">查找连接</button><button @click="show('settings')">显示设置</button>
     </div>
     <div v-if="popup === 'search'" class="wg-popup wg-results">
-      <input class="wg-small" v-model="query" placeholder="搜索文档或路径" @input="cursor = 0" @keydown="searchKey" />
+      <input class="wg-small" v-model="query" placeholder="搜索文档或路径" aria-label="搜索文档或路径"
+        @input="cursor = 0" @keydown="searchKey" />
       <button v-for="(n, i) in results" :key="n.id" :aria-selected="i === cursor" @click="locate(n)">
         {{ n.title }}<small>{{ n.path }}</small>
       </button>
@@ -523,7 +525,7 @@ function pin(id: string) {
               ? trace.length + ' 跳引用'
               : '已读取的资料间没有可追溯的引用路径'
       }}</small>
-      <button v-if="trace.length && settings.motion" class="wg-replay" @click="replayTrace">
+      <button v-if="trace.length && settings.motion && !reduced" class="wg-replay" @click="replayTrace">
         <RotateCcw />重播路径
       </button>
       <button title="退出查找" @click="exitTrace()"><X /></button>

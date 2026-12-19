@@ -40,14 +40,16 @@ const shortcuts = computed(() => {
 const loadingPulse = useDelayedBusy(() => props.loading && !shortcuts.value.length, () => 180)
 const loadingMotion = useWorkbenchWaitMotion(loadingPulse, () => loadingList.value)
 
-watch([rail, () => props.compact, () => props.currentProject?.id], ([container, compact, id]) => {
-  if (!container || !compact || !id) return
+watch([rail, () => props.compact, () => props.currentProject?.id, () => shortcuts.value.map(row => row.project.id).join('/')], ([container, compact, id]) => {
+  if (!container || !id) return
   const selected = container.querySelector('.project-shortcuts [aria-current="page"]')
   if (!selected) return
   const viewport = layoutRect(container)
   const shortcut = layoutRect(selected)
-  if (shortcut.left < viewport.left) container.scrollBy({ left: shortcut.left - viewport.left - 6, behavior: 'instant' })
-  else if (shortcut.right > viewport.right) container.scrollBy({ left: shortcut.right - viewport.right + 6, behavior: 'instant' })
+  const start = compact ? shortcut.left - viewport.left : shortcut.top - viewport.top
+  const end = compact ? shortcut.right - viewport.right : shortcut.bottom - viewport.bottom
+  const delta = start < 0 ? start - 6 : end > 0 ? end + 6 : 0
+  if (delta) container.scrollBy({ [compact ? 'left' : 'top']: delta, behavior: 'instant' })
 }, { flush: 'post' })
 </script>
 
@@ -209,13 +211,32 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   inline-size: auto;
   max-inline-size: calc(100% - var(--workbench-rail-width));
   margin-inline-start: var(--workbench-rail-width);
+  flex: none;
   flex-direction: row;
   overflow: auto hidden;
-  padding: 6px 12px;
+  padding: 2px 12px;
   border-inline-end: 0;
   border-block-end: 1px solid var(--workbench-glass-edge);
 }
 .project-rail[data-compact='true'] .project-shortcuts { flex-direction: row; }
+.project-rail[data-compact='true'] .project-shortcut {
+  display: flex;
+  gap: 5px;
+  inline-size: auto;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  padding: 4px 7px;
+}
+.project-rail[data-compact='true'] :is(.project-avatar, .project-avatar-skeleton) {
+  inline-size: 24px;
+  block-size: 24px;
+}
+.project-rail[data-compact='true'] .project-shortcut-name {
+  display: block;
+  max-inline-size: 8em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 
 @media (prefers-reduced-motion: no-preference) {
   .project-rail { transition: inset-inline-start var(--workbench-motion-panel) var(--workbench-motion-ease); }

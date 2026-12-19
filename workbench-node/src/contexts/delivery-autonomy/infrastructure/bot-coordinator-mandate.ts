@@ -218,9 +218,11 @@ export class BotCoordinatorMandateService {
     })
   }
 
-  get(id: string): CoordinatorMandateRecord {
+  get(id: string, mode: 'read' | 'control' = 'read'): CoordinatorMandateRecord {
     const rec = asCoordinator(this.store.extensionById(COORDINATOR_MANDATE_KIND, opaqueId.parse(id)))
-    if (!rec) throw new WorkbenchError('NOT_FOUND', '未找到跨仓 Coordinator Mandate。', 404)
+    if (!rec) throw new WorkbenchError('NOT_FOUND', '未找到跨仓任务。', 404)
+    if (mode === 'control' && (rec.supersededBy || rec.status === 'superseded'))
+      throw new WorkbenchError('CONFLICT', '该跨仓任务已被新版本替代，只能查阅历史。', 409)
     return rec
   }
 
@@ -688,7 +690,7 @@ export class BotCoordinatorMandateService {
   resumeChild(parentId: string, projectId: string): CoordinatorMandateRecord {
     const targetProject = identifier.parse(projectId)
     return this.store.mutateExtension(() => {
-      const rec = this.get(parentId)
+      const rec = this.get(parentId, 'control')
       const child = rec.children.find(c => c.projectId === targetProject)
       if (!child) throw new WorkbenchError('NOT_FOUND', `子仓 ${targetProject} 不存在。`, 404)
       if (child.status === 'revoking_paused' || child.status === 'revoking' || child.status === 'revoked') {
@@ -717,7 +719,7 @@ export class BotCoordinatorMandateService {
     assertMandatorySecurityConstraints(body as Record<string, unknown>, ['projectId', 'action'], '上游变更处置')
     const input = parseSecurityConstraintObject(resolveUpstreamShape, body, '上游变更处置')
     return this.store.mutateExtension(() => {
-      const rec = this.get(parentId)
+      const rec = this.get(parentId, 'control')
       const child = rec.children.find(c => c.projectId === input.projectId)
       if (!child) throw new WorkbenchError('NOT_FOUND', `子仓 ${input.projectId} 不存在。`, 404)
       if (child.status !== 'upstreamChanged') {
@@ -880,7 +882,7 @@ export class BotCoordinatorMandateService {
     let stalledNotice: string | null = null
     try {
       const mandate = this.store.mutateExtension(() => {
-        const rec = this.get(parentId)
+        const rec = this.get(parentId, 'control')
         const now = new Date().toISOString()
         const targets = input.projectId
           ? rec.children.filter(c => c.projectId === input.projectId)

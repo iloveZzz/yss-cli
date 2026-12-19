@@ -1,5 +1,6 @@
 import { playbookEvidence } from './playbook.js'
 import { shareHistory } from './channel-memory.js'
+import { DirectHandoffs } from './direct-handoffs.js'
 import { answerChannelQuestion, readChannelAnswers } from './channel-answers.js'
 import type { ScopeAccess } from '../related-folders.js'
 import { selectChannelMember } from './channel-selector.js'
@@ -51,6 +52,7 @@ export class BotRoundsService {
   private closing = false
   private readonly autoTitle: BotAutoTitleService
   private readonly ctx: RoundRuntimeContext
+  readonly direct: DirectHandoffs
 
   constructor(
     private readonly workbench: Workbench,
@@ -104,6 +106,7 @@ export class BotRoundsService {
       },
       startRound: (conversationId, body, internal) => this.start(conversationId, body, internal),
     }
+    this.direct = new DirectHandoffs(this.ctx)
   }
 
   answerChannelQuestion(id: string, body: unknown, access: ScopeAccess) {

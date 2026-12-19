@@ -12,10 +12,10 @@ import {
   type SchedulePlan, type ScheduleTiming,
 } from '@/services/workbench-automation'
 
-const props = defineProps<{ showHistory?: boolean }>()
+const props = defineProps<{ showHistory?: boolean; subscriptionId?: string }>()
 const emit = defineEmits<{ leave: []; updated: [] }>()
 const router = useRouter()
-const tabs = { schedules: '定时计划', grants: '自动化授权', history: '执行历史' }
+const tabs = { schedules: '定时计划', subscriptions: '只读订阅', grants: '自动化授权', history: '执行历史' }
 const modes = { reminder: '提醒', read: '只读分析', verify: '受控验证', candidateWrite: '修改并验证候选' }
 const repeats = { once: '单次', interval: '固定间隔', daily: '每天', weekly: '每周', cron: '五字段 Cron' }
 const weekdays = ['日', '一', '二', '三', '四', '五', '六']
@@ -33,7 +33,7 @@ function localDate(after: number) {
 function format(at: string, timeZone = zone) {
   return new Intl.DateTimeFormat('zh-CN', { timeZone, dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' }).format(new Date(at))
 }
-const section = ref<keyof typeof tabs>(props.showHistory ? 'history' : 'schedules')
+const section = ref<keyof typeof tabs>(props.subscriptionId ? 'subscriptions' : props.showHistory ? 'history' : 'schedules')
 const creating = ref(false)
 const editing = shallowRef<Schedule>()
 const focus = ref('')
@@ -87,6 +87,7 @@ function select(tab: keyof typeof tabs, id = '') {
   editing.value = undefined
   problem.value = notice.value = ''
 }
+watch(() => props.subscriptionId, id => { if (id) select('subscriptions') })
 async function refresh() {
   request?.abort()
   const controller = new AbortController()
@@ -195,11 +196,14 @@ function receipt(runId: string, action: 'read' | 'reconcile') {
   })
 }
 function origin(plan?: Schedule, mandate = false) {
-  if (!plan) return
-  const source = sourceFor(plan)
+  const source = plan && sourceFor(plan)
+  if (!plan || !source || (plan.source.kind === 'matter' && !source.conversationId)) {
+    problem.value = '原任务不存在或当前不可访问，执行历史已保留。'
+    return
+  }
   emit('leave')
   if (plan.source.kind === 'matter') {
-    void router.push({ name: 'workbench-bots', query: { conversation: source?.conversationId, matter: plan.source.id } })
+    void router.push({ name: 'workbench-bots', query: { conversation: source.conversationId, matter: plan.source.id } })
   } else {
     void router.push({ name: 'bot-deliveries', params: { deliveryId: plan.source.id },
       query: { from: 'bot-overview', record: mandate ? 'mandate' : undefined } })
@@ -212,7 +216,7 @@ function origin(plan?: Schedule, mandate = false) {
     <header class="flex flex-wrap items-center gap-1.5">
       <Button v-for="(label, key) in tabs" :key="key" size="sm" :variant="section === key ? 'secondary' : 'ghost'"
         :aria-pressed="section === key" @click="select(key)">{{ label }}</Button>
-      <Button size="sm" class="ml-auto" variant="ghost" aria-label="刷新计划" :disabled="busy" @click="refresh"><RefreshCw /></Button>
+      <Button v-if="section !== 'subscriptions'" size="sm" class="ml-auto" variant="ghost" aria-label="刷新计划" :disabled="busy" @click="refresh"><RefreshCw /></Button>
       <Button v-if="!creating && section === 'schedules'" size="sm" @click="creating = true"><Plus />新建计划</Button>
     </header>
     <p v-if="problem" role="alert" class="text-destructive">{{ problem }}</p>
@@ -264,7 +268,8 @@ function origin(plan?: Schedule, mandate = false) {
         </Button>
       </footer>
     </form>
-    <template v-if="section === 'schedules'">
+    <slot v-if="section === 'subscriptions'" />
+    <template v-else-if="section === 'schedules'">
       <p v-if="!data.schedules.length && !creating" class="py-5 text-muted-foreground">暂无定时计划。可为已有事项或交付安排提醒、分析或限时执行。</p>
       <article v-for="plan in data.schedules" :key="plan.id" class="entry">
         <div class="flex flex-wrap items-center gap-2">

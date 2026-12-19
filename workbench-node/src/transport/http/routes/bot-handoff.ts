@@ -10,7 +10,8 @@ export function extractActor(request: Request) {
   const viewOnlyHeader = request.get('x-yss-project-role') === 'view'
   const allowedHeader = request.get('x-yss-allowed-projects')
   const allowedProjectIds =
-    typeof allowedHeader === 'string' && allowedHeader.trim()
+    // An explicitly empty project set grants no project visibility.
+    typeof allowedHeader === 'string'
       ? new Set(
           allowedHeader
             .split(',')

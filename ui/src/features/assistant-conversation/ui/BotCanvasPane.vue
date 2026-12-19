@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vManualTabs } from '@/hooks/useManualTabs'
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -297,19 +298,6 @@ function discuss({ label, text }: { label: string; text: string }) {
   showFillNotice('已将画布讨论摘录填入草稿（需手动发送）')
 }
 
-function navigateTabs(event: KeyboardEvent) {
-  if (!(event.currentTarget instanceof HTMLElement) || event.altKey || event.metaKey || event.ctrlKey) return
-  const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]')]
-  const index = tabs.findIndex(tab => tab === event.target)
-  if (index < 0) return
-  const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1 }[event.key]
-  if (next === undefined) return
-  event.preventDefault()
-  const tab = tabs[(next + tabs.length) % tabs.length]
-  tab.focus()
-  tab.click()
-}
-
 function showFillNotice(msg: string) {
   fillNotice.value = msg
   clearTimeout(fillTimer)
@@ -396,14 +384,13 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
     aria-label="报告与画布预览"
   >
     <!-- Multi-canvas logical tabs (shown when >= 2 logical canvases exist in conversation) -->
-    <div v-if="logicalGroups.length > 1" class="bot-canvas-tabs" role="tablist" @keydown="navigateTabs" aria-label="会话画布列表">
+    <div v-if="logicalGroups.length > 1" class="bot-canvas-tabs" v-scroll-edges.tabs v-manual-tabs role="tablist" aria-label="会话画布列表">
       <button
         v-for="group in logicalGroups"
         :key="group.logicalId"
         type="button"
         role="tab"
         class="bot-canvas-tab"
-        :tabindex="currentGroup?.logicalId === group.logicalId ? 0 : -1"
         :aria-selected="currentGroup?.logicalId === group.logicalId"
         :data-active="currentGroup?.logicalId === group.logicalId || undefined"
         @click="selectLogical(group.logicalId)"
@@ -466,11 +453,10 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
       </div>
 
       <div class="bot-canvas-controls">
-        <div class="bot-canvas-segmented" role="tablist" @keydown="navigateTabs" aria-label="画布视图模式">
+        <div class="bot-canvas-segmented" v-manual-tabs role="tablist" aria-label="画布视图模式">
           <button
             type="button"
             role="tab"
-            :tabindex="viewTab === 'preview' ? 0 : -1"
             :aria-selected="viewTab === 'preview'"
             :data-active="viewTab === 'preview' || undefined"
             @click="viewTab = 'preview'"
@@ -481,7 +467,6 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
           <button
             type="button"
             role="tab"
-            :tabindex="viewTab === 'source' ? 0 : -1"
             :aria-selected="viewTab === 'source'"
             :data-active="viewTab === 'source' || undefined"
             @click="viewTab = 'source'"
@@ -492,7 +477,6 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
           <button
             type="button"
             role="tab"
-            :tabindex="viewTab === 'diff' ? 0 : -1"
             :aria-selected="viewTab === 'diff'"
             :data-active="viewTab === 'diff' || undefined"
             @click="viewTab = 'diff'"

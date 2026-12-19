@@ -1,3 +1,10 @@
+import { buildVerifierSeatbeltPolicy } from './verifier-seatbelt.js'
+import type { StoredVerifierSpec, StoredProjectVerifiers, VerifierCapabilityResult, SideEffectViolation,
+  VerifierOutcome, StoredVerifierCredential, RunVerifierOptions } from './verifier-types.js'
+export type * from './verifier-types.js'
+export { buildVerifierSeatbeltPolicy }
+import { persistCredential, VERIFIER_CREDENTIAL_KIND, MAX_LOG_BLOB_BYTES } from './verifier-credential.js'
+import { applicationCheck, openCheckedApplication } from './application-check.js'
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import {
@@ -20,7 +27,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
-import { materializeInputs, type VerificationInputs } from './verification-inputs.js'
+import { materializeInputs } from './verification-inputs.js'
 import { homedir, release, tmpdir } from 'node:os'
 import { canonicalExistingPath, isManagedTrial } from './verifier-paths.js'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -48,11 +55,10 @@ export { verifierMeasurements, verifierSpecInputSchema, type VerifierSpecInput }
 const execFileAsync = promisify(execFile)
 
 export const PROJECT_VERIFIERS_KIND = 'projectVerifiers'
-export const VERIFIER_CREDENTIAL_KIND = 'verifierCredential'
+export { VERIFIER_CREDENTIAL_KIND }
 export const ACTIVE_PROCESS_LEASE_KIND = 'activeProcessLease'
 
-const MAX_LOG_BLOB_BYTES = 512 * 1024
-const MAX_LOG_EXCERPT_BYTES = 16 * 1024
+
 const CAPABILITY_CACHE_TTL_MS = 60_000
 
 const SAFE_PATTERN_RE = /^[A-Za-z0-9_.:/@ -]{1,128}$/
@@ -121,88 +127,6 @@ function isForbiddenHomeParentDir(realDir: string, homeReal: string): boolean {
     forbiddenParentDirs.includes(realDir) ||
     inside(join(homeReal, 'Library', 'Application Support'), realDir)
   )
-}
-
-export interface StoredVerifierSpec extends VerifierSpecInput {
-  configDigest: string
-}
-
-export interface StoredProjectVerifiers {
-  [key: string]: unknown
-  projectId: string
-  version: number
-  updatedAt: string
-  items: StoredVerifierSpec[]
-}
-
-export interface VerifierCapabilityResult {
-  ready: boolean
-  platform: string
-  arch: string
-  missingCapabilities: string[]
-  reason: string | null
-  probedAt: string
-}
-
-export interface SideEffectViolation {
-  path: string
-  kind: 'added' | 'modified' | 'removed' | 'mode_changed'
-}
-
-export type VerifierOutcome = 'passed' | 'failed' | 'timeout' | 'runner_error' | 'side_effect_blocked'
-
-export interface StoredVerifierCredential {
-  upstreamDigest?: string
-  [key: string]: unknown
-  id: string
-  deliveryId: string | null
-  mandateId: string | null
-  mandateRevision: number | null
-  projectId: string
-  verifierId: string
-  verifierName: string
-  verifierConfigDigest: string
-  runnerDigest?: string
-  argv: string[]
-  filterTarget: string | null
-  worktreeDigestBefore: string
-  worktreeDigestAfter: string
-  startedAt: string
-  finishedAt: string
-  durationMs: number
-  exitCode: number | null
-  signal: string | null
-  status: VerifierOutcome
-  sideEffect: {
-    detected: boolean
-    violations: SideEffectViolation[]
-    rollbackStatus: 'not_needed' | 'rolled_back' | 'rollback_failed'
-    rollbackError: string | null
-  }
-  artifactPathsObserved: string[]
-  measurements?: ReturnType<typeof verifierMeasurements>
-  logBlobSha256: string
-  logBytes: number
-  logTruncated: boolean
-  logExcerpt: string
-}
-
-export interface RunVerifierOptions {
-  upstream?: VerificationInputs
-  store: WorkbenchStore
-  projectId: string
-  mainCheckoutRoot: string
-  commonGitDir: string
-  candidate: Pick<DeliveryCandidate, 'worktree' | 'prefix' | 'baseHead'>
-  verifier: StoredVerifierSpec
-  filterTarget?: string | null
-  timeoutMs?: number
-  deliveryId?: string | null
-  mandateId?: string | null
-  mandateRevision?: number | null
-  signal?: AbortSignal
-  /** Optional explicit test overrides for probe/sandbox diagnostics; never relaxed in production. */
-  extraReadableToolDirs?: readonly string[]
 }
 
 interface SnapshotEntry {
@@ -407,156 +331,6 @@ function collectSafeRuntimeDirs(executableReal: string, extraDirs: readonly stri
   if (nodeBin.endsWith('/bin')) addIfSafe(dirname(nodeBin))
   for (const extra of extraDirs) addIfSafe(extra)
   return [...dirs].sort()
-}
-
-/** Build a macOS deny-default Seatbelt SBPL policy with dual credential isolation and zero outbound network. */
-export function buildVerifierSeatbeltPolicy(params: {
-  managedTrial?: boolean
-  worktreeReal: string
-  candidateProjectReal?: string
-  ephemeralHomeReal: string
-  ephemeralTmpReal: string
-  mainCheckoutReal: string
-  commonGitDirReal: string
-  readOnlyCacheDirs: readonly string[]
-  runtimeToolDirs: readonly string[]
-}): { policy: string, defines: string[] } {
-  const homeReal = canonicalExistingPath(homedir())
-  const writableRoot = params.candidateProjectReal ?? params.worktreeReal
-  const defines: string[] = [
-    '-D', `WORKTREE=${writableRoot}`,
-    '-D', `WORKTREE_GIT_POINTER=${join(params.worktreeReal, '.git')}`,
-    '-D', `EPHEMERAL_HOME=${params.ephemeralHomeReal}`,
-    '-D', `EPHEMERAL_TMP=${params.ephemeralTmpReal}`,
-    '-D', `MAIN_CHECKOUT=${params.mainCheckoutReal}`,
-    '-D', `COMMON_GIT_DIR=${params.commonGitDirReal}`,
-    '-D', `HOST_SSH=${join(homeReal, '.ssh')}`,
-    '-D', `HOST_KEYCHAINS=${join(homeReal, 'Library', 'Keychains')}`,
-    '-D', `HOST_APP_SUPPORT=${join(homeReal, 'Library', 'Application Support')}`,
-    '-D', `HOST_AWS=${join(homeReal, '.aws')}`,
-    '-D', `HOST_GNUPG=${join(homeReal, '.gnupg')}`,
-    '-D', `HOST_CONFIG=${join(homeReal, '.config')}`,
-    '-D', `HOST_DOCKER=${join(homeReal, '.docker')}`,
-    '-D', `HOST_KUBE=${join(homeReal, '.kube')}`,
-    '-D', `HOST_PI=${join(homeReal, '.pi')}`,
-    '-D', `HOST_NPMRC=${join(homeReal, '.npmrc')}`,
-    '-D', `HOST_PYPIRC=${join(homeReal, '.pypirc')}`,
-    '-D', `HOST_NETRC=${join(homeReal, '.netrc')}`,
-    '-D', `HOST_GITCONFIG=${join(homeReal, '.gitconfig')}`,
-    '-D', `HOST_GIT_CREDENTIALS=${join(homeReal, '.git-credentials')}`,
-    '-D', `HOST_M2_SETTINGS=${join(homeReal, '.m2', 'settings.xml')}`,
-    '-D', `HOST_M2_SECURITY=${join(homeReal, '.m2', 'settings-security.xml')}`,
-    '-D', `HOST_GRADLE_PROPS=${join(homeReal, '.gradle', 'gradle.properties')}`,
-    '-D', `HOST_CARGO_CREDS=${join(homeReal, '.cargo', 'credentials.toml')}`,
-    '-D', `HOST_CARGO_CREDS_LEGACY=${join(homeReal, '.cargo', 'credentials')}`,
-  ]
-
-  const extraReadRules: string[] = []
-  const extraExecRules: string[] = []
-  params.runtimeToolDirs.forEach((dir, idx) => {
-    const key = `TOOL_${idx}`
-    defines.push('-D', `${key}=${dir}`)
-    extraReadRules.push(`  (subpath (param "${key}"))`)
-    extraExecRules.push(`  (subpath (param "${key}"))`)
-  })
-  params.readOnlyCacheDirs.forEach((dir, idx) => {
-    const key = `CACHE_${idx}`
-    defines.push('-D', `${key}=${dir}`)
-    extraReadRules.push(`  (subpath (param "${key}"))`)
-  })
-
-  const policy = [
-    '(version 1)',
-    '(deny default)',
-    '(import "system.sb")',
-    '(allow process-fork process-exec*)',
-    '(allow signal (target same-sandbox))',
-    '(allow sysctl-read)',
-    '(allow file-read-metadata)',
-    '(allow mach-lookup)',
-    '(deny mach-lookup',
-    '  (global-name "com.apple.SecurityServer")',
-    '  (global-name "com.apple.securityd.xpc")',
-    '  (global-name "com.apple.security.agent")',
-    '  (global-name "com.apple.secd")',
-    '  (global-name "com.apple.ocspd")',
-    '  (global-name-prefix "com.apple.security."))',
-    '(deny network*)',
-    '(allow file-read*',
-    '  (subpath "/usr")',
-    '  (subpath "/bin")',
-    '  (subpath "/System")',
-    '  (subpath "/Library/Apple")',
-    '  (subpath "/Library/Frameworks")',
-    '  (subpath "/opt/homebrew")',
-    '  (subpath "/usr/local")',
-    '  (subpath "/private/var/db")',
-    '  (literal "/dev/null")',
-    '  (literal "/dev/urandom")',
-    '  (literal "/dev/random")',
-    '  (literal "/dev/tty")',
-    ...extraReadRules,
-    ')',
-    '(allow file-read* file-write* (subpath (param "WORKTREE")))',
-    '(allow file-read* file-write* (subpath (param "EPHEMERAL_HOME")))',
-    '(allow file-read* file-write* (subpath (param "EPHEMERAL_TMP")))',
-    '(allow file-write-data (literal "/dev/null"))',
-    '(deny file-link)',
-    '(allow file-link file-map-executable (subpath (param "EPHEMERAL_TMP")))',
-    '(allow file-map-executable',
-    '  (subpath "/usr")',
-    '  (subpath "/bin")',
-    '  (subpath "/System")',
-    '  (subpath "/opt/homebrew")',
-    '  (subpath "/usr/local")',
-    '  (subpath (param "WORKTREE"))',
-    ...extraExecRules,
-    ')',
-    // Explicit hard denies placed last so they win over any broader subpath allow.
-    '(deny file-read* file-write*',
-    '  (literal (param "WORKTREE_GIT_POINTER"))',
-    '  (subpath (param "WORKTREE_GIT_POINTER"))',
-    '  (subpath (param "MAIN_CHECKOUT"))',
-    '  (subpath (param "COMMON_GIT_DIR"))',
-    '  (subpath (param "HOST_SSH"))',
-    '  (subpath (param "HOST_KEYCHAINS"))',
-    // A desktop trial may itself live in Application Support. Only its already
-    // authorized project subtree is exempt. The Git pointer and main checkout
-    // remain separate hard denies, as do all other application data.
-    params.managedTrial
-      ? '  (require-all (subpath (param "HOST_APP_SUPPORT")) (require-not (subpath (param "WORKTREE"))))'
-      : '  (subpath (param "HOST_APP_SUPPORT"))',
-    '  (subpath "/Library/Keychains")',
-    '  (subpath (param "HOST_AWS"))',
-    '  (subpath (param "HOST_GNUPG"))',
-    '  (subpath (param "HOST_CONFIG"))',
-    '  (subpath (param "HOST_DOCKER"))',
-    '  (subpath (param "HOST_KUBE"))',
-    '  (subpath (param "HOST_PI"))',
-    '  (literal (param "HOST_NPMRC"))',
-    '  (literal (param "HOST_PYPIRC"))',
-    '  (literal (param "HOST_NETRC"))',
-    '  (literal (param "HOST_GITCONFIG"))',
-    '  (literal (param "HOST_GIT_CREDENTIALS"))',
-    '  (literal (param "HOST_M2_SETTINGS"))',
-    '  (literal (param "HOST_M2_SECURITY"))',
-    '  (literal (param "HOST_GRADLE_PROPS"))',
-    '  (literal (param "HOST_CARGO_CREDS"))',
-    '  (literal (param "HOST_CARGO_CREDS_LEGACY"))',
-    '  (regex #".*/\\.env($|\\..*)$")',
-    '  (regex #".*/\\.npmrc$")',
-    '  (regex #".*/\\.pypirc$")',
-    '  (regex #".*/\\.netrc$")',
-    '  (regex #".*/settings\\.xml$")',
-    '  (regex #".*/settings-security\\.xml$")',
-    '  (regex #".*/gradle\\.properties$")',
-    '  (regex #".*/credentials\\.toml$")',
-    '  (regex #".*/\\.cargo/credentials$")',
-    '  (regex #".*/\\.git-credentials$")',
-    ')',
-  ].join('\n')
-
-  return { policy, defines }
 }
 
 function captureBusinessSnapshot(
@@ -1215,73 +989,6 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
   }
 }
 
-function persistCredential(
-  options: RunVerifierOptions,
-  data: {
-    id: string
-    argv: string[]
-    runnerDigest?: string
-    filterTarget: string | null
-    worktreeDigestBefore: string
-    worktreeDigestAfter: string
-    startedAt: string
-    finishedAt: string
-    durationMs: number
-    exitCode: number | null
-    signal: string | null
-    status: VerifierOutcome
-    sideEffect: StoredVerifierCredential['sideEffect']
-    artifactPathsObserved: string[]
-    logText: string
-    logTruncated?: boolean
-  },
-): StoredVerifierCredential {
-  const logBytesBuf = Buffer.from(data.logText || '(无输出)\n', 'utf8')
-  const boundedBuf = logBytesBuf.length > MAX_LOG_BLOB_BYTES ? logBytesBuf.subarray(0, MAX_LOG_BLOB_BYTES) : logBytesBuf
-  const logBlobSha256 = sha256(boundedBuf)
-  const excerptBuf =
-    boundedBuf.length > MAX_LOG_EXCERPT_BYTES
-      ? boundedBuf.subarray(boundedBuf.length - MAX_LOG_EXCERPT_BYTES)
-      : boundedBuf
-
-  const credential: StoredVerifierCredential = {
-    id: data.id,
-    deliveryId: options.deliveryId ?? null,
-    mandateId: options.mandateId ?? null,
-    mandateRevision: options.mandateRevision ?? null,
-    projectId: options.projectId,
-    verifierId: options.verifier.id,
-    verifierName: options.verifier.name,
-    verifierConfigDigest: options.verifier.configDigest,
-    upstreamDigest: options.upstream?.digest,
-    argv: data.argv,
-    runnerDigest: data.runnerDigest,
-    filterTarget: data.filterTarget,
-    worktreeDigestBefore: data.worktreeDigestBefore,
-    worktreeDigestAfter: data.worktreeDigestAfter,
-    startedAt: data.startedAt,
-    finishedAt: data.finishedAt,
-    durationMs: data.durationMs,
-    exitCode: data.exitCode,
-    signal: data.signal,
-    status: data.status,
-    sideEffect: data.sideEffect,
-    artifactPathsObserved: data.artifactPathsObserved,
-    measurements: options.verifier.reportsAcceptance && !data.logTruncated && boundedBuf.length === logBytesBuf.length
-      ? verifierMeasurements(data.logText) : [],
-    logBlobSha256,
-    logBytes: boundedBuf.length,
-    logTruncated: Boolean(data.logTruncated || logBytesBuf.length > MAX_LOG_BLOB_BYTES),
-    logExcerpt: excerptBuf.toString('utf8'),
-  }
-
-  options.store.commitEffects({
-    records: [{ kind: VERIFIER_CREDENTIAL_KIND, id: credential.id, payload: credential as ModelRow }],
-    blobs: [{ sha256: logBlobSha256, bytes: boundedBuf }],
-  })
-  return credential
-}
-
 /** Manages pre-registered project verifiers and immutable native verifier credentials. */
 export class ScopedVerifierService {
   constructor(private readonly workbench: { store: WorkbenchStore; project(id: string): ModelRow }) {}
@@ -1310,6 +1017,45 @@ export class ScopedVerifierService {
       updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
       items: raw.items as StoredVerifierSpec[],
     }
+  }
+
+  /** Derived only for a matter's explicit checks. Never modify the project's catalog. */
+  listMatterVerifiers(projectId: string, eligible = true, browser = false): StoredProjectVerifiers {
+    const current = this.listProjectVerifiers(projectId)
+    if (!eligible) return current
+    const path = getRoot(this.workbench.project(projectId))
+    const file = (name:string) => lstatSync(join(path,name),{throwIfNoEntry:false})?.isFile()
+    const items = [...current.items]
+    const node = process.versions.electron ? '/usr/local/bin/node' : process.execPath
+    const page = file('index.html')
+    const localId=(label:string)=>{
+      let id=label
+      for (let i=2;items.some(v=>v.id===id);i++) id=label+'-'+i
+      return id
+    }
+    if (!items.some(v => !v.reportsAcceptance)) {
+      const command = file('verify.mjs') ? [node,'verify.mjs'] :
+        lstatSync(join(path,'test'),{throwIfNoEntry:false})?.isDirectory() ? [node,'--test'] :
+        []
+      if (command.length)
+        items.push(normalizeVerifierSpec({ id:localId('local-node'),name:'本次 · 工程 Node 测试',command },path))
+      else if (file('server.mjs')) items.push(normalizeVerifierSpec({id:localId('local-syntax'),
+        name:'本次 · Node 入口语法检查',command:[node,'--check','server.mjs']},path))
+      else if (page) items.push(normalizeVerifierSpec({
+        id:localId('local-markup'),name:'本次 · 页面入口可读取',command:[node,'-e',
+          "if(!require('node:fs').readFileSync('index.html','utf8').trim()) process.exit(1)"],
+      },path))
+    }
+    if ((page || browser) && !items.some(v => v.reportsAcceptance)) items.push({
+      ...normalizeVerifierSpec({id:localId('local-browser'),name:'本次 · 独立浏览器实测',reportsAcceptance:true,
+        command:[node,'--yss-isolated-browser']},path),localBrowser:true,
+    })
+    return { ...current,items }
+  }
+
+  runApplication(input: Parameters<typeof applicationCheck>[1]) { return applicationCheck(this.store,input) }
+  launchApplication(id:string, signal:AbortSignal) {
+    return openCheckedApplication(this.store,this.getCredential(id).credential,signal)
   }
 
   /** Replace a project's pre-registered verifier list with optimistic version locking and strict validation. */
@@ -1349,6 +1095,18 @@ export class ScopedVerifierService {
     return next
   }
 
+  /** Startup lookup only. A native subcheck cannot stand in for the application
+   * credential. Never select the newest of ambiguous or repeated executions. */
+  findCombinationCredential(upstreamDigest:string, configDigest:string, projectId:string, startedAt:string, application?:string) {
+    const matches = this.store.extensionRows(VERIFIER_CREDENTIAL_KIND).filter(row => {
+      const credential = row as StoredVerifierCredential
+      return credential.upstreamDigest === upstreamDigest && credential.verifierConfigDigest === configDigest &&
+        credential.projectId === projectId && credential.application?.digest === application &&
+        !credential.mandateId && !credential.deliveryId && Date.parse(credential.startedAt) >= Date.parse(startedAt)
+    })
+    return matches.length === 1 ? String(matches[0].id) : undefined
+  }
+
   /** Read an immutable verifier credential record and its full raw log blob. */
   getCredential(credentialId: string): { credential: StoredVerifierCredential, logText: string } {
     const cid = opaqueId.parse(credentialId)
@@ -1360,8 +1118,18 @@ export class ScopedVerifierService {
     if (sha256(bytes) !== raw.logBlobSha256) throw new WorkbenchError('RECOVERY_REQUIRED', '原生验证日志摘要不符。', 409)
     const logText = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
     if (raw.measurements?.length && (raw.logTruncated ||
-        JSON.stringify(raw.measurements) !== JSON.stringify(verifierMeasurements(logText)))) {
+        JSON.stringify(raw.measurements) !== JSON.stringify(verifierMeasurements(logText,!!raw.application)))) {
       throw new WorkbenchError('RECOVERY_REQUIRED', '原生验证的逐项结果与实际日志不符。', 409)
+    }
+    if (raw.application) {
+      const header=JSON.parse(logText.split('\n',1)[0])
+      const native=raw.application.native
+      const base=native ? this.store.extensionById(VERIFIER_CREDENTIAL_KIND,native) as StoredVerifierCredential|null : null
+      if (JSON.stringify(header.application)!==JSON.stringify(raw.application) ||
+          raw.runnerDigest!==sha256(JSON.stringify([logText.split('\n',1)[0],base?.runnerDigest])) ||
+          native && (!base || base.application || base.upstreamDigest!==raw.upstreamDigest ||
+            base.verifierConfigDigest!==raw.verifierConfigDigest || !this.getCredential(native).credential.measurements?.length))
+        throw new WorkbenchError('RECOVERY_REQUIRED','组合依据或原始测试凭据不一致。',409)
     }
     return { credential: raw, logText }
   }

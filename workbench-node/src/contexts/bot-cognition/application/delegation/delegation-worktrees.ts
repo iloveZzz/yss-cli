@@ -34,6 +34,46 @@ export class DelegationWorktrees {
   }
   verifyHome(...args:Parameters<WorktreeValidation['verifyHome']>) { return this.validation.verifyHome(...args) }
   closeHome() { this.validation.closeHome() }
+  // Source files are obtained from the approved Git object. Store only the
+  // declared files, never a live checkout or the surrounding source tree.
+  archiveBaseline(target: Awaited<ReturnType<DelegationSharedState['admin']['checkout']>>, paths: string[]) {
+    if (!target.head || !paths.length || paths.length > 100) return git.refuse('分支或待复用文件不可核对。')
+    const images = git.committedFiles(target.path,target.head,paths)
+    const files = paths.map(path => {
+      const image = images.get(path)
+      if (!image || !git.sameImage(image,git.diskImage(target.path,path))) return git.refuse('分支文件缺失或另有本地修改，未采用。')
+      return { path,before:image,after:image }
+    })
+    const data = JSON.stringify(files)
+    if (data.length > 65536 || !scanStructuredSecrets('candidate-input',data).clean)
+      return git.refuse('原分支材料超限或含受保护内容，未共享。')
+    const seal = sha256(data)
+    this.state.store.commitEffects({blobs:[{sha256:seal,bytes:Buffer.from(data)}]})
+    return seal
+  }
+  frozenBaseline(task: import('../../../../protocol/contracts/bot-matter.js').MatterTask) {
+    const snapshotRef = task.validation?.snapshot
+    const checks = task.validation?.checks
+    const service = this.state.ports?.verifiers
+    if (!snapshotRef || snapshotRef.sourceKind !== 'baseline' || snapshotRef.stale || !task.readOnly ||
+        snapshotRef.sourceTaskId !== task.id || task.attempt !== snapshotRef.sourceAttempt ||
+        snapshotRef.projectId !== task.projectId || !service || !checks?.length ||
+        digest(checks.map(c => [c.id,c.config,c.evidence,c.status,c.at])) !== snapshotRef.verificationDigest)
+      return git.refuse('原分支或验证依据已变化。')
+    const enabled = service.listMatterVerifiers(snapshotRef.projectId).items
+    for (const check of checks) {
+      const proof = check.evidence && service.getCredential(check.evidence).credential
+      if (!proof || proof.status !== 'passed' || proof.projectId !== snapshotRef.projectId ||
+          proof.verifierConfigDigest !== check.config || 'verifier:' + proof.verifierId !== check.id ||
+          !enabled.some(v => v.enabled && v.id === proof.verifierId && v.configDigest === check.config))
+        return git.refuse('原分支的验证凭据已失效。')
+    }
+    const bytes = this.state.store.readArtifactBlob(snapshotRef.contentDigest)
+    const files: git.TreeChange[] = JSON.parse(Buffer.from(bytes).toString('utf8'))
+    if (digest(files) !== snapshotRef.contentDigest ||
+        digest(files.map(f => f.path)) !== digest(snapshotRef.allowedFiles)) return git.refuse('原分支文件不可核对。')
+    return { snapshotRef, files }
+  }
   pinDependencies(task:Task,existing?:Record<string,string>) { return this.planner.pin(task,existing) }
   private migrate(tree:Tree) {
     if (tree.removed || tree.revision || tree.unconfirmed || tree.review || !tree.version) return
@@ -637,7 +677,7 @@ export class DelegationWorktrees {
     const files = await background('inspectFiles', [tree.binding, target.path, row.head, row.changes])
     if (files.some(f => f.status !== 'applied') || sources.some(s => digest(this.tree(s.id)) !== digest(s))) return null
     const verifiers = this.state.ports?.verifiers
-    const live = verifiers?.listProjectVerifiers(target.projectId).items
+    const live = verifiers?.listMatterVerifiers(target.projectId,!!task.matterId).items
     for (const result of row.results) {
       if (result.status !== 'passed' || result.digest !== fingerprint) return null
       if (result.kind === 'basic') continue

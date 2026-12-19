@@ -240,7 +240,7 @@ function onChildManualToggle(childOpened: boolean) {
   width: 13px;
   height: 13px;
   flex-shrink: 0;
-  opacity: 0.7;
+  opacity: 0.9;
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
 }
 

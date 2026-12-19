@@ -67,9 +67,9 @@ export class ConversationMutationService {
     return rounds
   }
 
-  assertCheckoutChange(conv: ModelRow, catalog: StoredCatalog, id: string, projectId: string | null) {
+  assertCheckoutChange(conv: ModelRow, catalog: StoredCatalog, id: string, projectId: string | null, allowUnbind = false) {
     const rounds = this.assertEditableConversation(conv, catalog, id)
-    if (projectId === null && catalog.channels.some(channel => channel.id === conv.ownerId)) {
+    if (!allowUnbind && projectId === null && catalog.channels.some(channel => channel.id === conv.ownerId)) {
       throw new WorkbenchError('CONFLICT', '请选择要绑定的登记项目。', 409)
     }
     if (projectId && !conv.checkout && !conv.unavailableProject && catalog.channels.some(c => c.id === conv.ownerId)) return rounds

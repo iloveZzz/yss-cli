@@ -15,7 +15,8 @@ export class WorktreeValidation {
   closeHome() { for (const controller of this.homeRuns.values()) controller.abort() }
 
   async verifyHome(input: { action:'list'|'run'|'stop'; conversationId:string; projectId:string; homeId:string
-    verifierId?:string; checkout?:string; configDigest?:string }, recheck: () => Promise<string>) {
+    verifierId?:string; checkout?:string; configDigest?:string }, recheck: () => Promise<string>,
+    combination?: { upstream?: import('../../../execution-sandbox/index.js').VerificationInputs; signal: AbortSignal }) {
     const project = input.projectId
     const key = digest(['home',input.conversationId,input.homeId,project])
     if (input.action === 'stop') {
@@ -29,7 +30,7 @@ export class WorktreeValidation {
       const checkout = await this.state.admin.checkout(project)
       if (path !== checkout.path || (input.action === 'run' && input.checkout !== checkout.identity))
         return git.refuse('工程或检出已变化，请重新选择验证器。')
-      const items = service.listProjectVerifiers(project).items.filter(v => v.enabled)
+      const items = service.listMatterVerifiers(project,!!combination).items.filter(v => v.enabled && !v.localBrowser)
       return { checkout, items }
     }
     if (input.action === 'list') {
@@ -39,7 +40,7 @@ export class WorktreeValidation {
     }
     if (this.homeRuns.has(key)) return git.refuse('原工程正在验证。')
     const controller = new AbortController()
-    const signal = controller.signal
+    const signal = combination ? AbortSignal.any([controller.signal, combination.signal]) : controller.signal
     this.homeRuns.set(key, controller)
     let trial: Trial | undefined
     let checking = false
@@ -74,6 +75,7 @@ export class WorktreeValidation {
       try {
         const receipt = await service.runVerifier({ store:this.state.store,projectId:project,
           mainCheckoutRoot:checkout.path, commonGitDir:baseline.commonDir, signal, verifier,
+          upstream: combination?.upstream,
           candidate:{worktree:binding.root, prefix:binding.prefix, baseHead:binding.base} })
         if (service.hasActiveWorktreeLease(binding.root)) return git.refuse('验证进程退出待核对，已保留临时目录。')
         if (!signal.aborted) await approve()
@@ -194,7 +196,7 @@ export class WorktreeValidation {
           try {
             if (spec.kind==='automatic') {
               const service=this.state.ports?.verifiers
-              const verifier=service?.listProjectVerifiers(plan.target.projectId).items.find(v=>'verifier:'+v.id===spec.id)
+              const verifier=service?.listMatterVerifiers(plan.target.projectId,plan.matter).items.find(v=>'verifier:'+v.id===spec.id)
               if (!service || !verifier?.enabled || verifier.configDigest!==spec.config) git.refuse('验证器未配置、已禁用或已变化。')
               const {baseline}=await probeGitBaseline(plan.target.path)
               if ((await refresh()).digest!==key) git.refuse('授权或组合内容已失效。')

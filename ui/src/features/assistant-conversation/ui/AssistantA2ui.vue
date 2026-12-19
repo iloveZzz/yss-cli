@@ -211,7 +211,6 @@ async function appendSelection() {
 .a2ui-selection[data-feedback='added'] { color: #23664f; }
 .a2ui-selection[data-feedback='failed'] { color: var(--destructive, var(--yss-colors-error-text)); }
 .a2ui-continue {
-  --press-fill: color-mix(in srgb, var(--a2ui-focus) 72%, black);
   flex: none;
   height: 26px;
   min-height: 26px;
