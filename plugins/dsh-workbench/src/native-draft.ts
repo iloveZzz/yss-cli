@@ -17,8 +17,6 @@ export interface SpecSelection {
   title: string
   projectName: string
   projectId?: string
-  status: string | null
-  nextAction: string
 }
 
 interface SessionCatalog {
@@ -180,7 +178,7 @@ async function matchingUnsentDrafts(ctx: DraftContext, sessionIds: string[], che
     if (!sameDraft) continue
     const params = new URLSearchParams({ op: 'runs', spec: checkout.specId, session: id })
     const response = await fetch('api/yss.workbench?' + params, { signal })
-    if (!response.ok) throw new Error('无法核对旧草稿的执行记录，请从原 Spec 重试。')
+    if (!response.ok) throw new Error('无法核对旧草稿的执行记录，请在原会话重试。')
     const history: { total: number } = await response.json()
     if (history.total === 0) matches.push(id)
   }

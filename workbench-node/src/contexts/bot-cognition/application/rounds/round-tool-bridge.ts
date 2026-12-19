@@ -1,3 +1,4 @@
+import { channelSearch } from './channel-memory.js'
 import { verifyDirectAssignment } from './round-request.js'
 import { memberUnassigned } from '../../domain/channel-member-skills.js'
 import { transferBridge } from './receipt-transfer-bridge.js'
@@ -567,7 +568,7 @@ export async function startRoundEditServer(input: {
     ...(scopedReadOnlyTools && !params.automatedMatter
       ? {
           // An isolated member run is not a solo chat. Matter history is supplied through the scoped report tool.
-          onSearchMemoryAndHistory: params.matterId || params.professional ? undefined : scopedReadOnlyTools.onSearchMemoryAndHistory,
+          onSearchMemoryAndHistory: params.matterId ? undefined : params.professional ? channelSearch(ctx,params,()=>verifyScope(false)) : scopedReadOnlyTools.onSearchMemoryAndHistory,
           onReadProjectWiki: scopedReadOnlyTools.onReadProjectWiki,
           onReadSkill: scopedReadOnlyTools.onReadSkill,
         }

@@ -103,7 +103,7 @@ function cleanInlineMarkdown(input: string): string {
     .trim()
 }
 
-function splitTableRow(line: string): string[] | null {
+export function splitTableRow(line: string): string[] | null {
   const trimmed = line.trim()
   if (!trimmed.includes('|')) return null
   let inner = trimmed.startsWith('|') ? trimmed.slice(1) : trimmed
@@ -513,7 +513,8 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
       const numberedHeader = NUMBERED_RULE_HEADER_RE.test(compact[acColIdx] ?? '')
       const isNonRuleHeader = NON_FR_HEADER_RE.test(firstHeader)
       const skipTable = EXTERNAL_HEADER_RE.test(firstHeader) ||
-        /实测结果|验证回写|完成记录|执行结果/.test(headers.join(' '))
+        /实测结果|验证回写|完成记录|执行结果/.test(headers.join(' ')) ||
+        (compact.includes('实际观察') && compact.includes('阶段'))
       const isNonRuleSection = NON_RULE_TABLE_SECTION_RE.test(currentH2) || NON_RULE_TABLE_SECTION_RE.test(currentSection)
 
       idx += 2 // skip header + separator

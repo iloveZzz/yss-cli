@@ -1,3 +1,4 @@
+import { sha256 } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
 import { asObject, asArray } from '../local-bot-prompt.js'
 
@@ -14,38 +15,27 @@ interface TeamCheck { version: string; gaps: string[] }
 function checkTeam(binding: ModelRow, detail: ModelRow, digest: unknown): TeamCheck {
   const unavailable = (reason: string) => ({ version: '', gaps: [reason] })
   const value = asObject(detail.value)
-  const round = asObject(value.round)
-  const goal = asObject(round.goal)
-  const target = asObject(goal.value)
-  const progress = asObject(round.progress)
-  const step = asArray(progress.steps).find(s => s.id === binding.stepId)
-  if (detail.freshness !== 'online' || detail.delegatedBy || !detail.accountId ||
-      (binding.accountId && binding.accountId !== detail.accountId) ||
-      !Array.isArray(value.permissions) || !value.permissions.includes('view')) {
-    return unavailable('团队权限或在线验收记录无法核对，请回到原轮次确认。')
-  }
-  if (!binding.bindingId || !['bound', 'ended'].includes(String(binding.bindingState)) ||
-      round.projectId !== binding.projectId || round.id !== binding.roundId || round.specId !== binding.teamSpecId ||
-      !goal.version || goal.version !== binding.goalVersion || !target.specDigest || target.specDigest !== binding.specDigest ||
-      !target.candidate || target.candidate !== binding.roundCandidate || !step || step.repository !== binding.repository) {
-    return unavailable('团队轮次、采用版本、候选或步骤归属已变化，请在原交付复核。')
-  }
-  const report = asArray(round.reports).find(r => r.id === step.lastReport && r.attribution === 'current' && r.invalidated === false)
-  const input = asObject(report?.input)
-  const gaps: string[] = []
-  if (step.state !== 'done' || input.step !== step.id || input.goalVersion !== goal.version || !digest ||
-      asObject(input.deliveryArtifact).frozenDigest !== digest) gaps.push('团队步骤尚无匹配当前冻结版本的有效交付报告。')
-  const items = asArray(progress.items)
-  const locked = new Set(Array.isArray(binding.lockedItemIds) ? binding.lockedItemIds : [])
-  for (const item of items) if (item.required) locked.add(item.id)
-  if (!locked.size) gaps.push('尚未核对团队必验项。')
-  for (const id of locked) {
-    if (!items.some(item => item.id === id && item.passed === true)) gaps.push('团队验收项 ' + id + ' 未通过')
-  }
-  if (round.active !== false || progress.status !== 'done' || asArray(round.outcomes).at(-1)?.kind !== 'closed') {
-    gaps.push('团队轮次尚未正式结案。')
-  }
-  return { version: '团队 ' + round.id + ' · ' + goal.version + ' · 步骤 ' + step.id + ' ' + step.state, gaps }
+  const spec = asObject(value.spec)
+  if (detail.freshness !== 'online' || detail.delegatedBy || !detail.accountId || binding.accountId !== detail.accountId ||
+      !Array.isArray(value.permissions) || !value.permissions.includes('view') || spec.id !== binding.teamSpecId ||
+      spec.projectId !== binding.projectId) return unavailable('无法核实团队交付的当前查阅权限。')
+  if (!binding.bindingId || !binding.goalVersion || !binding.specDigest || !digest ||
+      !['bound', 'ended'].includes(String(binding.bindingState))) return unavailable('无法核实原作业和受测版本。')
+
+  // A channel may check a human receipt against its own frozen delivery.
+  // An observation, document, comment or test result can never substitute for it.
+  const items = Array.isArray(binding.lockedItemIds) ? binding.lockedItemIds : []
+  const facts = asArray(asObject(value.reader).evidence)
+  const delivery = sha256(JSON.stringify([binding.bindingId, digest]))
+  const covered = items.length && items.every(item => {
+    const subject = sha256(JSON.stringify([binding.roundId, binding.goalVersion, item]))
+    const receipt = facts.findLast(entry => entry.version === binding.specDigest && entry.actor &&
+      asObject(entry.signed).subject === subject)
+    const signed = asObject(receipt?.signed)
+    return signed.outcome === 'accept' && Array.isArray(signed.deliveries) && signed.deliveries.includes(delivery)
+  })
+  if (!covered) return unavailable('当前冻结版本和原委托范围缺少可核实的团队签收回执。')
+  return { version: '团队原始签收 · ' + binding.specDigest, gaps: [] }
 }
 
 /** Keep only minimal facts, never team credentials, full reports or artifacts. Signing always requests a new reading. */
@@ -56,21 +46,19 @@ export class MatterDeliveryOrigins {
 
   private key(row: ModelRow) { return JSON.stringify([row.version, row.teamBinding, asArray(row.freezes).at(-1)]) }
 
-  async refresh(row: ModelRow | null, force: boolean) {
+  async refresh(row: ModelRow | null, _force: boolean) {
     if (!row || !this.ports.teamDetail) return
     const binding = asObject(row.teamBinding)
     if (binding.mode !== 'teamBound' || !binding.teamSpecId || !binding.roundId) return
     const id = String(row.id)
     const key = this.key(row)
-    const current = this.checks.get(id)
-    if (!force && current && current.key === key && current.until > Date.now()) return
-    const pending = { key, until: Date.now() + 15000, proof: { version: '', gaps: ['团队在线验收记录待核对。'] } }
+    const pending = { key, until: Date.now() + 15000, proof: { version: '', gaps: ['无法核实团队原始签收回执。'] } }
     this.checks.set(id, pending)
     try {
       const detail = await this.ports.teamDetail(String(binding.teamSpecId), String(binding.roundId))
       pending.proof = checkTeam(binding, asObject(detail), asArray(row.freezes).at(-1)?.digest)
     } catch {
-      pending.proof.gaps = ['无法在线核对团队原轮次，保留未验收状态。']
+      pending.proof.gaps = ['无法在线核对团队原始签收回执。']
     }
   }
 
@@ -78,7 +66,7 @@ export class MatterDeliveryOrigins {
     const team = asObject(row.teamBinding).mode === 'teamBound'
     const cached = team && this.checks.get(String(row.id))
     const proof = cached && cached.key === this.key(row) && cached.until > Date.now() ? cached.proof : undefined
-    const gaps = team ? [...(proof?.gaps ?? ['团队在线验收记录待核对。'])] : []
+    const gaps = team ? [...(proof?.gaps ?? ['无法核实团队原始签收回执。'])] : []
     const versions = proof?.version ? [proof.version] : []
     for (const parent of this.ports.listCoordinators?.() ?? []) {
       const child = parent.children.find(c => c.deliveryId === row.id)

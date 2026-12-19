@@ -48,7 +48,7 @@ shasum -a 256 /absolute/dist/yss_4.4.1-dev.20261219_aarch64-apple-darwin.tar.gz
 
 1. 先在独立目录保留旧 CLI、安装收据和工作台备份。核对桌面端能按原目录启动或连接协议 v2 服务。需要 DSH 时安装对应的纯客户端插件，离线时按提示重连。
 2. 按上文核实包、预览并升级 CLI。开发包使用离线归档，不指定 `--to`。核对 `yss version --json`、工具收据、Bundle 摘要与原工程的 `doctor`。升级不会接管业务库、删除旧缓存、停止已有服务或重派作业。
-3. 通过 `workbench instances --json`、`spec-status` 及原请求号核对历史和回执。原脚本可保留 `--if-running` 和 `--port 0`，移除非零端口、等待 CLI 常驻及杀进程的逻辑。无服务时在线命令返回 `NOT_READY`。停服维护见[桌面入口](desktop-build.md#停服维护)。
+3. 用 `yss workbench instances --json` 找到目标实例。连接支持 `spec-reader` 的服务后，按[查阅命令](cli-help.md)核对主文件、条款和原始证据。独立作业仍按原请求号核对回执。原脚本可保留 `--if-running` 和 `--port 0`，移除非零端口、等待 CLI 常驻及杀进程的逻辑。无服务时在线命令返回 `NOT_READY`。停服维护见[桌面入口](desktop-build.md#停服维护)。
 4. 回退先保全切换后新增的结果，再用独立旧安装和匹配备份在隔离目录核对。禁止用旧程序直接打开已改变的业务库，升级器拒绝降级。
 
 在线默认使用 GitHub 固定仓库 `iloveZzz/yss-cli` 的公开正式 Release；`--source github|gitlab` 显式选源，不能与 `--artifact` 混用。GitHub 请求不读取或携带 GitLab 凭据，只允许已核验的同仓同版本下载地址跳转到 GitHub 资产 CDN，保留长度和摘要检查。

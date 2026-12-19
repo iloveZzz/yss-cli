@@ -22,13 +22,13 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
 import { useGlassHighlight } from '@/hooks/useGlassHighlight'
 import { useTouchPress } from '@/hooks/useTouchPress'
-import { useWorkbench } from '@/hooks/useWorkbench'
+import { clearWorkbenchSnapshot, useWorkbench } from '@/hooks/useWorkbench'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useGlobalWorkbenchHomeSummary } from '@/hooks/useWorkbenchHomeSummary'
 import { provideDshPageActions } from '@/hooks/useDshPageActions'
 import { provideWorkbenchMotion, useWorkbenchWaitMotion } from '@/hooks/useWorkbenchMotion'
-import { provideWorkbenchRefreshAction, provideWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
+import { clearWorkbenchCatalog, provideWorkbenchRefreshAction, provideWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
-import { useQuestionReviewDeadline } from '@/hooks/useQuestionReviewDeadline'
 import { dismissFailedRoute, failedRoute, pendingRoute, retryFailedRoute } from '@/router'
 import { projectDestination, projectSection, singleProject } from '@/router/project-navigation'
 import { dateLabel, dshReadOnlyView, dshWorkbenchPanel } from '@/services/workbench'
@@ -43,6 +43,13 @@ const { snapshot, loading, error, expired, refresh, startChanges, stopChanges, c
   useWorkbench()
 const routeReads = provideWorkbenchRouteReads()
 const { catalog, catalogLoading, catalogError, refreshCatalog } = useWorkbenchCatalog()
+function refreshAccess() {
+  clearWorkbenchSnapshot()
+  clearWorkbenchCatalog()
+  if (!expired.value) void refreshCatalog()
+}
+watch(expired, refreshAccess, { flush: 'sync' })
+useRealtimeTopic('team', refreshAccess)
 const route = useRoute()
 const { homeProjectIds, refreshHomes } = useWorkbenchHomes()
 const {
@@ -60,11 +67,6 @@ const savedViews = computed(() => catalog.value?.savedViews ?? [])
 const wikiWorkspace = computed(() => route.name === 'project-wiki' || route.name === 'home-wiki')
 const lightweight = computed(() => route.meta.lightweight === true)
 const specDetail = computed(() => route.meta.specDetail === true)
-useQuestionReviewDeadline(() => {
-  const value = snapshot.value
-  if (!value || expired.value || lightweight.value) return
-  return { readAt: value.readAt, questions: value.specs.flatMap((spec) => spec.content.questions) }
-}, refresh)
 const conversationWorkspace = computed(() => route.meta.conversationWorkspace != null)
 const terminalOpen = terminalPanelOpenUrl()
 const nativeLayout = shallowRef(terminalOpen ? initialTerminalLayout() : undefined)

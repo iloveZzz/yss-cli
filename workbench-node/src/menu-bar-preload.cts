@@ -6,5 +6,5 @@ ipcRenderer.on('yss:panel-reduced-motion', (_event, reduced: boolean) => {
 
 contextBridge.exposeInMainWorld('yssMenuBar', {
   snapshot: (fresh: boolean) => ipcRenderer.invoke('yss:menu-bar-snapshot', fresh),
-  action: (action: string, scope?: string) => ipcRenderer.invoke('yss:menu-bar-action', scope ? { action, scope } : { action }),
+  action: (action: string) => ipcRenderer.invoke('yss:menu-bar-action', { action }),
 })

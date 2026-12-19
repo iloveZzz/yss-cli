@@ -32,12 +32,9 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/team/projects',
   '/team/specs',
   '/team/pending',
-  '/progress-pilot',
   '/settings/appearance',
   '/settings/openui-model',
   '/settings/delegation-guardrails',
-  '/specs/portfolio-analysis',
-  '/specs/portfolio-analysis/history',
   '/bots/overview',
   '/bots/delegations',
   '/bots/matters',
@@ -64,9 +61,10 @@ const DSH_READONLY_EXACT_PATHS = new Set([
 
 const DSH_READONLY_PATTERNS = [
   /^\/team\/(specs|local)\/[A-Za-z0-9_.:-]+$/,
-  /^\/team\/specs\/[A-Za-z0-9_.:-]+\/clauses$/,
+  /^\/team\/specs\/[A-Za-z0-9_.:-]+\/(clauses|reader)$/,
   /^\/team\/receipts\/[A-Za-z0-9_.:-]+\/[A-Za-z0-9_.:-]+$/,
-  /^\/specs\/[0-9a-f]{32}\/(detail|status|source|clauses|confirmations|recommend-status|lifecycle|lifecycle-issue|request)$/,
+  /^\/specs\/[0-9a-f]{32}\/(source|clauses|reader)$/,
+  /^\/specs\/[0-9a-f]{32}\/reader\/original\/[A-Za-z0-9_.:%-]+$/,
   /^\/mandates\/[0-9a-f]{32}$/,
   /^\/l1-drafts\/[0-9a-f]{32}$/,
   /^\/coordinator-mandates\/[0-9a-f]{32}$/,
@@ -87,8 +85,6 @@ const DSH_READONLY_PATTERNS = [
   /^\/verifiers\/credentials\/[0-9a-f]{32}$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/(mandates|triage)$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/frozen\/[0-9a-f]{32}$/,
-  /^\/progress-pilot\/(local|team)\/[A-Za-z0-9_.:-]+(?:\/(?:history|open|requests\/[0-9a-f]{32}(?:\/stream)?))?$/,
-  /^\/specs\/portfolio-analysis\/requests\/[0-9a-f]{32}(?:\/stream)?$/,
   /^\/runtime\/pi\/jobs\/[0-9a-f]{32}$/,
 ]
 
@@ -217,14 +213,10 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
       return next(new WorkbenchError('FORBIDDEN', '此操作须从工作台的本地桌面或浏览器入口办理。', 403))
     }
     if (readOnly && isDshReadOnlyAllowed(request.path)) return next()
-    if (request.method === 'POST' && /^\/receipts\/[A-Za-z0-9_.:-]+\/match$/.test(request.path)) return next()
-    if (request.method === 'POST' && request.path === '/clauses/query') return next()
+    if (request.method === 'POST' && ['/clauses/query', '/work-items'].includes(request.path)) return next()
     // A read-only DSH view can only change its own display scale. The dedicated
     // handler also enforces the session kind and rejects any other payload keys.
     if (request.method === 'POST' && request.path === '/settings/appearance/zoom') return next()
-    // A pilot or OpenUI analysis submission stores only a personal analysis; write actions remain 403 in DSH readOnly.
-    if (request.method === 'POST' && /^\/progress-pilot\/(local|team)\/[A-Za-z0-9_.:-]+\/requests$/.test(request.path)) return next()
-    if (request.method === 'POST' && request.path === '/specs/portfolio-analysis/requests') return next()
     if (request.method === 'POST' && /^\/bots\/[0-9a-f]{32}\/rounds\/[0-9a-f]{32}\/trace\/diagnosis\/requests$/.test(request.path)) return next()
     return next(new WorkbenchError('FORBIDDEN', '这个 DSH 候选会话仅供查阅。', 403))
   }
@@ -241,8 +233,7 @@ export function stalledWriteGateMiddleware(ctx: ServerContext): RequestHandler {
     if (readOnly) return next()
     if (ctx.health.snapshot().status !== 'stalled') return next()
     if (STALLED_ALLOWED_CONTROL_PATHS.has(request.path)) return next()
-    if (request.method === 'POST' && /^\/receipts\/[A-Za-z0-9_.:-]+\/match$/.test(request.path)) return next()
-    if (request.method === 'POST' && request.path === '/clauses/query') return next()
+    if (request.method === 'POST' && ['/clauses/query', '/work-items'].includes(request.path)) return next()
     if (isStalledEmergencyStop(request.method, request.path, request.body)) return next()
     return next(
       new WorkbenchError(

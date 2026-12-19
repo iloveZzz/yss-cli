@@ -16,6 +16,8 @@ export function useSpecFilters() {
   let pending = false
   const filters = computed(() => state.value.query)
   const viewId = computed(() => state.value.viewId)
+  const savedViewOnly = computed(() => !!viewId.value &&
+    !['q', 'project', 'spec', 'activity', 'sourceProblems', 'sort'].some(key => key in route.query))
   watch(
     () => route.query,
     (query) => {
@@ -36,17 +38,16 @@ export function useSpecFilters() {
       })
   }
   function update(patch: Partial<WorkQuery>) {
-    const next: WorkQuery = { ...filters.value, ...patch, entity: 'spec', progressBasis: 'effective' }
-    if (patch.includeClosed === false)
-      next.statuses = next.statuses.filter((s) => s !== 'done' && s !== 'canceled')
-    if (next.statuses.some((s) => s === 'done' || s === 'canceled')) next.includeClosed = true
+    const next: WorkQuery = { ...filters.value, ...patch, entity: 'spec' }
     navigate({ ...state.value, query: next })
   }
   watch(
-    [viewId, catalog],
-    ([id, current]) => {
-      if (current?.savedViews.some((view) => view.id === id && view.query.entity !== 'spec'))
-        detachView()
+    [viewId, catalog, savedViewOnly],
+    ([id, current, restore]) => {
+      if (!id || !current || pending || !restore) return
+      const view = current.savedViews.find(item => item.id === id)
+      // Never expand an unavailable saved view to a query for every project.
+      if (view?.query.entity === 'spec') apply(view)
     },
     { immediate: true }
   )
@@ -55,7 +56,7 @@ export function useSpecFilters() {
       navigate({ query: savedSpecQuery(view), viewId: view.id })
   }
   function toggle(
-    key: 'projectIds' | 'stages' | 'statuses' | 'contentStatuses' | 'reminderKinds' | 'attention',
+    key: 'projectIds',
     value: string,
     checked: boolean
   ) {
@@ -74,5 +75,5 @@ export function useSpecFilters() {
   function detachView() {
     navigate({ ...state.value, viewId: undefined })
   }
-  return { filters, viewId, update, toggle, apply, clear, detachView }
+  return { filters, viewId, savedViewOnly, update, toggle, apply, clear, detachView }
 }

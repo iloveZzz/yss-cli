@@ -9,7 +9,7 @@ import { attachSiblings, boundHomeRoot, rootForRemovedMember, folderIdentity, lo
 import { type SubagentScope, HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint, searchWorkspaceFiles, startEditServer, type EditServerOptions, type PageLedger, type DshFileWriteEvent } from '../../agent-runtime/index.js'
 import { computeBotFolderScope, parseBotAssistantOptions } from './admin/local-bots-admin.js'
 import { homeCommandAvailable, pinProjectCheckout, runHomeCommand } from '../../execution-sandbox/index.js'
-import { syncConventionalProjectSpecs, type BotHomeMap, type BotHomeMember, type SpecGovernanceRepository, type SpecReadModel, type Workbench } from '../../spec-governance/index.js'
+import { localReader, syncConventionalProjectSpecs, type BotHomeMap, type BotHomeMember, type SpecGovernanceRepository, type SpecReadModel, type Workbench } from '../../spec-governance/index.js'
 import { limitBotPermission } from '../../../protocol/contracts/bot-access.js'
 import { missing } from '../../../kernel/paths.js'
 import { identifier, sha256, WorkbenchError } from '../../../protocol.js'
@@ -418,8 +418,8 @@ export class BotHomeService {
           if (!projectIds.includes(String(spec.projectId)) || spec.active !== true) {
             throw new WorkbenchError('FORBIDDEN', '该 Spec 不在当前 Home 的可用范围内。', 403)
           }
-          const detail = this.workbench.requestMaterial(args.specId)
-          return { text: JSON.stringify({ ...detail, openHref: '#/specs/' + args.specId, source: '工作台当前续办材料', queriedAt: readAt }, null, 2) }
+          const detail = localReader(this.workbench, args.specId, new Set(projectIds))
+          return { text: JSON.stringify({ ...detail, openHref: '#/specs/' + args.specId, source: '有权查阅的规格原文与证据', queriedAt: readAt }, null, 2) }
         }
         if (!projectIds.length) return { text: JSON.stringify({ readAt, home: map.name, total: 0, items: [], source: '工作台，有权查看的启用工程为空' }) }
         // Home queries may discover new files, but must not rewrite existing names or paths.
@@ -427,22 +427,20 @@ export class BotHomeService {
           syncConventionalProjectSpecs(this.workbench, pid, signal, { discoveryOnly: true })))
         signal.throwIfAborted()
         const result = this.specReads.workItems({
-          query: { entity: 'spec', progressBasis: 'effective', q: args.query ?? '', projectIds,
-            specIds: [], stages: [], statuses: [], activity: 'active', includeClosed: false, sourceProblemsOnly: false,
+          query: { entity: 'spec', q: args.query ?? '', projectIds,
+            specIds: [], activity: 'active', sourceProblemsOnly: false,
             sort: 'updatedDesc' },
           offset: args.offset ?? 0, limit: 30,
         })
         return { text: JSON.stringify({
-          home: map.name, source: '工作台有效进度', readAt: result.readAt, total: result.total, coverage: result.coverage,
+          home: map.name, source: '工作台规格来源', readAt: result.readAt, total: result.total, coverage: result.coverage,
           nextOffset: (args.offset ?? 0) + result.items.length < result.total ? (args.offset ?? 0) + result.items.length : null,
-          ...(refreshError ? { warning: '团队进度刷新失败，以下为工作台可读依据。' } : {}),
+          ...(refreshError ? { warning: '团队来源刷新失败，以下为工作台可读依据。' } : {}),
           ...(scans.some(scan => scan.status === 'rejected' || scan.value.warnings.length)
             ? { discoveryWarning: '部分规格来源待核对，请在工作台刷新。' } : {}),
           items: result.items.map(row => ({
-            id: row.specId, title: row.title, project: row.projectName, personalStatus: row.status, openHref: '#/specs/' + row.specId,
-            contentStatus: row.contentStatus, effectiveProgress: row.progress, goalState: row.goalState, sourceProblem: row.sourceProblem,
-            verificationReason: row.verificationReason, needsReconfirmation: row.needsReconfirmation,
-            nextAction: row.nextAction,
+            id: row.specId, title: row.title, project: row.projectName, openHref: '#/specs/' + row.specId,
+            sourcePath: row.sourcePath, sourceProblem: row.sourceProblem,
           })),
         }, null, 2) }
       }

@@ -50,13 +50,13 @@ function patchBind(partial: Partial<MrBindFormState>) {
     <div class="delivery-heading">
       <div>
         <h4>隔离待审 Mandate 草稿（MR #{{ activeDraft.mrNumber }} · <code>{{ activeDraft.headSha.slice(0, 10) }}</code>）</h4>
-        <small>已严格剔除同 MR 下超范围与信息不足项；以下分栏区隔已采用 Spec 条款与不可信外部摘录。</small>
+        <small>只展示本次合并请求范围内的意见。任务条款与外部摘录分开展示。</small>
       </div>
       <Button type="button" variant="ghost" size="sm" @click="emit('dismissDraft')">清除草稿引用</Button>
     </div>
     <div class="grid gap-3 md:grid-cols-2">
       <div class="rounded border p-2 text-xs space-y-1">
-        <strong>已采用 Spec 条款（可信依据）</strong>
+        <strong>原任务规格条款</strong>
         <p class="muted">Spec 摘要：<code>{{ activeDraft.adoptedSpecSection.specDigest.slice(0, 12) }}</code></p>
         <p v-if="activeDraft.adoptedSpecSection.affectedAcs.length">
           受影响 AC：{{ activeDraft.adoptedSpecSection.affectedAcs.join('、') }}
@@ -147,9 +147,9 @@ function patchBind(partial: Partial<MrBindFormState>) {
         </small>
         <p v-if="item.affectedAcs.length" class="muted">受影响 AC：{{ item.affectedAcs.join('、') }}</p>
         <p v-if="item.verdict === 'out_of_spec'" class="muted">
-          治理红线：疑似超出当前已采用 Spec，禁止直接生成写入草稿，请先返回原 Spec 修订并采用新版后再开任务。
+          此建议可能超出原任务范围，无法直接生成写入草稿。请在原会话核实。
           <RouterLink :to="'/specs/' + encodeURIComponent(specId)" class="release-link">
-            定位原 Spec 发起修订
+            查看原规格
           </RouterLink>
         </p>
         <p v-if="item.untrustedPayload.redactedReason" class="muted">{{ item.untrustedPayload.redactedReason }}</p>

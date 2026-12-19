@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import SingleSelect from '@/components/SingleSelect.vue'
-import { errorMessage, dateLabel, roleLabels } from '@/services/workbench'
+import { errorMessage, dateLabel } from '@/services/workbench'
 import { getJob, terminalJob, objectValue, readableValue } from '@/services/workbench-platform'
 import {
   getExternalLinks,
@@ -22,25 +22,10 @@ import {
   refreshExternalLink,
   type ExternalLink
 } from '@/services/workbench-engineering'
-const props = withDefaults(defineProps<{ projectId?: string; specId?: string; active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ projectId?: string; active?: boolean }>(), { active: true })
 const { snapshot, externalVersion } = useWorkbench()
 const links = shallowRef<ExternalLink[]>([])
-const selectedProjectId = shallowRef(props.projectId ?? '')
-const sourceProjectId = computed(() => props.projectId ?? snapshot.value?.specs.find((spec) => spec.record.id === props.specId)?.record.projectId)
-const projectOptions = computed(() => {
-  const participants = props.specId ? snapshot.value?.progress?.[props.specId]?.goal?.participants ?? [] : []
-  const ids = [...new Set([sourceProjectId.value, ...participants.map((participant) => participant.projectId)].filter((id): id is string => !!id))]
-  return ids.map((id) => {
-    const project = snapshot.value?.projects.find((entry) => entry.record.id === id)
-    const roles = participants.filter((entry) => entry.projectId === id).map((entry) => roleLabels[entry.role])
-    return { value: id, label: [project?.record.name ?? id, roles.join(' / ')].filter(Boolean).join(' · ') }
-  })
-})
-watch(projectOptions, (options) => {
-  if (!options.some((option) => option.value === selectedProjectId.value))
-    selectedProjectId.value = sourceProjectId.value ?? options[0]?.value ?? ''
-}, { immediate: true })
-const associationProjectId = computed(() => props.specId ? selectedProjectId.value || sourceProjectId.value : props.projectId)
+const associationProjectId = computed(() => props.projectId)
 const associationRoot = computed(() =>
   snapshot.value?.projects.find(({ record }) => record.id === associationProjectId.value)?.record.rootPath
 )
@@ -124,12 +109,7 @@ function linkUrl(link: ExternalLink): string | undefined {
 }
 const entries = computed(() =>
   links.value
-    .filter(
-      (link) =>
-        props.specId
-          ? link.specId === props.specId
-          : !props.projectId || link.projectId === props.projectId
-    )
+    .filter(link => !link.specId && (!props.projectId || link.projectId === props.projectId))
     .map((link) => {
       const checks = ['checks', 'pipelines', 'jobs'].flatMap((key) => {
         const result = objectValue(link.data?.[key])
@@ -165,16 +145,7 @@ const entries = computed(() =>
       }
     })
 )
-const readKey = computed(() => {
-  const { projectId, specId } = props
-  const key = [projectId, specId, externalVersion.value]
-  if (projectId && !specId) return JSON.stringify(key)
-  const progress = snapshot.value?.progress ?? {}
-  return JSON.stringify([
-    ...key, snapshot.value?.revision,
-    specId ? progress[specId]?.evidenceDigest : Object.values(progress).map((item) => item.evidenceDigest)
-  ])
-})
+const readKey = computed(() => JSON.stringify([props.projectId, externalVersion.value, snapshot.value?.revision]))
 function cancelRead() {
   if (request) loadedKey = undefined
   request?.abort()
@@ -229,7 +200,7 @@ async function add() {
   action.value = { kind: 'add' }
   actionError.value = ''
   try {
-    await addExternalLink({ ...remoteTarget, ...form, projectId: associationProjectId.value, specId: props.specId })
+    await addExternalLink({ ...remoteTarget, ...form, projectId: associationProjectId.value })
     await refresh()
     expanded.value = false
   } catch (cause) {
@@ -257,7 +228,7 @@ useRealtimeTopic(
   () => {
     if (!props.active) return null
     const topics: string[] = []
-    if (sourceProjectId.value) topics.push(`project:${sourceProjectId.value}`)
+    if (associationProjectId.value) topics.push(`project:${associationProjectId.value}`)
     for (const job of Object.values(pendingJobs.value)) {
       if (/^[0-9a-f]{32}$/.test(job)) topics.push(`job:${job}`)
     }
@@ -322,10 +293,6 @@ useRealtimeTopic(
     >
       <fieldset :disabled="busy" class="plain-fieldset form-stack">
         <legend class="sr-only">远端事项信息</legend>
-        <label v-if="specId && projectOptions.length > 1" :for="formId + '-project'">
-          关联工程
-          <SingleSelect :id="formId + '-project'" v-model="selectedProjectId" :options="projectOptions" :disabled="busy" />
-        </label>
         <label v-if="remoteOptions.length" :for="formId + '-remote'">
           Git 远端
           <SingleSelect
@@ -431,7 +398,7 @@ useRealtimeTopic(
                 >{{ entry.kindLabel }} #{{ entry.link.number }} ·
                 {{ entry.link.project }}</span
               >
-              <span v-if="specId" class="row-sub">{{ entry.projectName }}</span>
+              <span v-if="!projectId" class="row-sub">{{ entry.projectName }}</span>
               <Collapsible class="external-detail">
                 <CollapsibleTrigger>
                   关联信息<span v-if="entry.checks.length">

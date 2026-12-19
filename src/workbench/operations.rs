@@ -6,13 +6,9 @@ use super::{
         instance_has_spec_source, normalize_spec_source_path, resolve_explicit_root,
         shell_quote_data_dir,
     },
-    model::Stage,
 };
 use crate::{
-    cli::{
-        WorkbenchClausesArgs, WorkbenchCommand, WorkbenchQueryArgs, WorkbenchResponseArgs,
-        WorkbenchSpecAdvanceArgs, WorkbenchSpecSelector,
-    },
+    cli::{WorkbenchClausesArgs, WorkbenchCommand, WorkbenchQueryArgs, WorkbenchSpecSelector},
     error::{ErrorCode, Result, YssError},
     fs::Root,
     model::RelPath,
@@ -44,15 +40,6 @@ fn read_json_input(input: &str, limit: u64) -> Result<Vec<u8>> {
             .bytes)
     }
 }
-fn valid_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value.as_bytes()[0].is_ascii_alphanumeric()
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
 fn encode_uri_segment(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for b in value.bytes() {
@@ -88,6 +75,7 @@ fn resolve_spec_id_on_session_opts(
     allow_inactive: bool,
 ) -> Result<String> {
     if let Some(id) = &selector.spec_id {
+        opaque_id(id)?;
         return Ok(id.clone());
     }
     let norm = match pre_normalized {
@@ -121,7 +109,7 @@ fn resolve_spec_id_on_session_opts(
             .context("dataDir", direct.data_dir()));
         }
         if let Some(spec_id) = resp.get("specId").and_then(Value::as_str) {
-            return Ok(spec_id.to_owned());
+            return Ok(opaque_id(spec_id)?.to_owned());
         }
     }
 
@@ -181,6 +169,45 @@ pub(super) fn validate_clauses_args(args: &WorkbenchClausesArgs) -> Result<()> {
     Ok(())
 }
 
+// An empty project list means all projects. A missing or mismatched root
+// must therefore fail locally instead of widening the requested scope.
+fn scoped_projects(
+    direct: &DirectNodeSession,
+    root: Option<&Path>,
+    ids: &[String],
+) -> Result<Vec<String>> {
+    let Some(root) = root else {
+        return Ok(ids.to_vec());
+    };
+    let target = canonical_string(&resolve_explicit_root(root)?);
+    let projects = direct.call("/api/projects", None)?;
+    let matching: Vec<_> = projects["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let id = item["id"].as_str()?;
+            let path = item["rootPath"].as_str()?;
+            (canonical_string(Path::new(path)) == target
+                && (ids.is_empty() || ids.iter().any(|p| p == id)))
+            .then(|| id.to_owned())
+        })
+        .collect();
+    match matching.len() {
+        1 => Ok(matching),
+        0 => Err(YssError::new(
+            ErrorCode::NotFound,
+            "当前工作台没有与 --root 及工程筛选匹配的启用工程",
+        )
+        .at(root.display())),
+        _ => Err(YssError::new(
+            ErrorCode::Conflict,
+            "当前路径匹配多个工程，请指定 --project",
+        )
+        .at(root.display())),
+    }
+}
+
 fn run_clauses_direct(
     direct: &DirectNodeSession,
     c: &WorkbenchClausesArgs,
@@ -193,6 +220,9 @@ fn run_clauses_direct(
                 ErrorCode::Argument,
                 "--team-spec-id 不能为空",
             ));
+        }
+        if matches!(team_id.trim(), "." | "..") {
+            return Err(YssError::new(ErrorCode::Argument, "团队规格标识无效"));
         }
         return direct.call(
             &format!(
@@ -217,56 +247,24 @@ fn run_clauses_direct(
             c.include_inactive,
         )?;
         let url = format!(
-            "/api/specs/{}/clauses?scope={}&includeInactive={}",
+            "/api/specs/{}/clauses?includeInactive={}",
             encode_uri_segment(&spec_id),
-            encode_uri_segment(&c.scope),
             if c.include_inactive { "true" } else { "false" },
         );
         return direct.call(&url, None);
     }
 
-    // Global scoped clauses query
-    let mut project_ids = c.project_ids.clone();
-    if project_ids.is_empty()
-        && let Some(root) = c.root.as_deref()
-    {
-        let abs_root = resolve_explicit_root(root)?;
-        let target_root = canonical_string(&abs_root);
-        let projects_resp = direct.call("/api/projects", None)?;
-        if let Some(items) = projects_resp.get("items").and_then(Value::as_array) {
-            for item in items {
-                let Some(rp) = item.get("rootPath").and_then(Value::as_str) else {
-                    continue;
-                };
-                if canonical_string(Path::new(rp)) == target_root
-                    && let Some(pid) = item.get("id").and_then(Value::as_str)
-                {
-                    project_ids.push(pid.to_owned());
-                }
-            }
-        }
-    }
-
-    let mut payload = json!({
+    let project_ids = scoped_projects(direct, c.root.as_deref(), &c.project_ids)?;
+    let payload = json!({
         "dimension": c.dimension,
         "q": c.q,
         "projectIds": project_ids,
         "teamProjectIds": c.team_project_ids,
         "specIds": c.spec_ids,
-        "statusBuckets": c.status_buckets,
-        "authoritySources": c.authority_sources,
-        "coverage": if c.uncovered_only { "uncovered" } else { "all" },
         "activity": c.activity,
-        "includeClosed": c.include_closed,
         "offset": c.offset,
         "limit": c.limit,
     });
-    if c.pending_oq_only {
-        payload["hasPendingOq"] = json!(true);
-    }
-    if c.drift_only {
-        payload["hasDrift"] = json!(true);
-    }
     direct.call("/api/clauses/query", Some(&payload))
 }
 
@@ -274,19 +272,11 @@ fn run_query_direct(direct: &DirectNodeSession, q: &WorkbenchQueryArgs) -> Resul
     let payload = json!({
         "query": {
             "entity": "spec",
-            "progressBasis": q.progress_basis,
             "q": q.q,
-            "projectIds": q.project_ids,
+            "projectIds": scoped_projects(direct, q.root.as_deref(), &q.project_ids)?,
             "specIds": q.spec_ids,
-            "stages": q.stages,
-            "statuses": q.statuses,
             "activity": q.activity,
-            "includeClosed": q.include_closed,
             "sourceProblemsOnly": q.source_problems_only,
-            "contentStatuses": q.content_statuses,
-            "reminderKinds": q.reminder_kinds,
-            "needsReconfirmation": q.needs_reconfirmation,
-            "attention": q.attention,
             "sort": q.sort,
         },
         "offset": 0,
@@ -295,238 +285,24 @@ fn run_query_direct(direct: &DirectNodeSession, q: &WorkbenchQueryArgs) -> Resul
     direct.call("/api/work-items", Some(&payload))
 }
 
-fn read_spec_revision(direct: &DirectNodeSession, spec_id: &str) -> Result<u64> {
-    let status = direct.call(
-        &format!("/api/specs/{}/status", encode_uri_segment(spec_id)),
-        None,
-    )?;
-    status
-        .get("revision")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| YssError::new(ErrorCode::Io, "无法读取当前工作台修订号"))
-}
-
-fn matched_receipt(
-    direct: &DirectNodeSession,
-    request_id: &str,
-    body: &Value,
-) -> Result<Option<Value>> {
-    let path = format!("/api/receipts/{}/match", encode_uri_segment(request_id));
-    let matched = direct.call(&path, Some(body))?;
-    if matched["found"] == false {
-        return Ok(None);
-    }
-    if matched["matches"] != true || !matched["result"].is_object() {
-        return Err(YssError::new(
-            ErrorCode::Conflict,
-            "请求号已被使用或目标归属不明，请核对原请求。",
-        ));
-    }
-    Ok(Some(matched["result"].clone()))
-}
-
-// An uncertain response is safe to look up. Never replay the mutation.
-fn submit_command(direct: &DirectNodeSession, payload: &Value) -> Result<Value> {
-    let id = payload["requestId"]
-        .as_str()
-        .ok_or_else(|| YssError::new(ErrorCode::InvalidInput, "缺少请求号"))?;
-    match direct.call("/api/commands", Some(payload)) {
-        Err(error) if matches!(error.code, ErrorCode::Io | ErrorCode::NotReady) => {
-            if let Ok(Some(receipt)) = matched_receipt(direct, id, payload) {
-                return Ok(receipt);
-            }
-            Err(error
-                .context("requestId", id)
-                .context("hint", "请先在同一工作台核对原请求回执，勿重复提交。"))
-        }
-        result => result,
-    }
-}
-
-fn run_spec_advance_direct(
-    direct: &DirectNodeSession,
-    spec_id: &str,
-    args: &WorkbenchSpecAdvanceArgs,
-) -> Result<Value> {
-    if !valid_identifier(&args.request_id) {
-        return Err(YssError::new(
-            ErrorCode::Argument,
-            "request-id 格式无效（须为字母数字开头的 1~128 位标识）",
-        ));
-    }
-    if args.stage.is_none()
-        && args.status.is_none()
-        && args.stage_progress.is_none()
-        && args.stage_note.is_none()
-        && !args.clear_stage_note
-        && args.next_action.is_none()
-        && args.blocker.is_none()
-        && !args.clear_blocker
-        && args.notes.is_none()
-    {
-        return Err(YssError::new(
-            ErrorCode::Argument,
-            "至少指定一项要推进的字段（--stage / --status / --stage-progress / --next-action / --blocker / --notes）",
-        ));
-    }
-    if let Some(b) = &args.blocker
-        && b.trim().is_empty()
-    {
-        return Err(YssError::new(
-            ErrorCode::InvalidInput,
-            "阻塞原因不能为空；如需清空请使用 --clear-blocker",
-        ));
-    }
-    if let Some(n) = &args.stage_note
-        && n.trim().is_empty()
-    {
-        return Err(YssError::new(
-            ErrorCode::InvalidInput,
-            "阶段说明不能为空；如需清空请使用 --clear-stage-note",
-        ));
-    }
-    if (args.stage_progress.is_some() || args.stage_note.is_some() || args.clear_stage_note)
-        && matches!(args.stage, None | Some(Stage::Unmarked))
-    {
-        return Err(YssError::new(
-            ErrorCode::Argument,
-            "使用 --stage-progress / --stage-note / --clear-stage-note 时必须指定具体生命周期阶段 --stage（不可为 unmarked）",
-        ));
-    }
-
-    let encoded = encode_uri_segment(spec_id);
-    let mut action = serde_json::Map::new();
-    action.insert("kind".into(), json!("advanceSpec"));
-    action.insert("specId".into(), json!(spec_id));
-    if let Some(s) = args.stage {
-        action.insert("stage".into(), serde_json::to_value(s).unwrap());
-    }
-    if let Some(s) = args.status {
-        action.insert("status".into(), serde_json::to_value(s).unwrap());
-    }
-    if let Some(next_action) = &args.next_action {
-        action.insert("nextAction".into(), json!(next_action));
-    }
-    if args.clear_blocker {
-        action.insert("blocker".into(), json!(""));
-    } else if let Some(blocker) = &args.blocker {
-        action.insert("blocker".into(), json!(blocker));
-    }
-    if let Some(notes) = &args.notes {
-        action.insert("notes".into(), json!(notes));
-    }
-    if args.stage_progress.is_some() || args.stage_note.is_some() || args.clear_stage_note {
-        let stage = args.stage.expect("validated above");
-        // Only explicit fields identify the request. Merge omissions inside the server transaction.
-        let mut patch = json!({ "stage": stage });
-        if let Some(progress) = args.stage_progress {
-            patch["progress"] = json!(progress);
-        }
-        if args.clear_stage_note {
-            patch["note"] = json!("");
-        } else if let Some(note) = &args.stage_note {
-            patch["note"] = json!(note);
-        }
-        action.insert("stageRecord".into(), patch);
-    }
-
-    let mut payload = json!({
-        "expectedRevision": args.expected_revision.unwrap_or(0),
-        "requestId": args.request_id,
-        "action": Value::Object(action),
-    });
-    let outcome = if let Some(prior) = matched_receipt(direct, &args.request_id, &payload)? {
-        prior
-    } else {
-        if args.expected_revision.is_none() {
-            let current = direct.call(&format!("/api/specs/{encoded}/status"), None)?;
-            let revision = current["revision"]
-                .as_u64()
-                .ok_or_else(|| YssError::new(ErrorCode::Io, "无法读取规格当前修订号"))?;
-            payload["expectedRevision"] = json!(revision);
-        }
-        submit_command(direct, &payload)?
-    };
-    // The command is committed. A failing refresh cannot turn it into a failed write.
-    let refreshed = direct
-        .call(&format!("/api/specs/{encoded}/status"), None)
-        .ok();
-    let active_team_round = refreshed.as_ref().is_some_and(|view| {
-        let progress = &view["effective"];
-        progress["source"] == "team"
-            && !matches!(progress["status"].as_str(), Some("done" | "canceled"))
-    });
-    let warning = if active_team_round {
-        Some(
-            "当前 Spec 存在在办团队轮次，本机个人态不影响团队主进度；共享步骤进展请通过 yss workbench team report 上报。",
-        )
-    } else {
-        None
-    };
-
-    Ok(json!({
-        "scope": "personal",
-        "scopeNotice": "本机个人设备态，不跨主机同步",
-        "specId": spec_id,
-        "requestId": args.request_id,
-        "revision": outcome.get("revision"),
-        "changed": outcome.get("changed").and_then(Value::as_bool),
-        "currentRevision": refreshed.as_ref().and_then(|v| v.get("revision")),
-        "refreshFailed": refreshed.is_none(),
-        "personal": refreshed.as_ref().and_then(|v| v.get("personal")),
-        "effective": refreshed.as_ref().and_then(|v| v.get("effective")),
-        "warning": warning,
-    }))
-}
-
-fn run_respond_direct(
-    direct: &DirectNodeSession,
-    spec_id: &str,
-    r: &WorkbenchResponseArgs,
-) -> Result<Value> {
-    let request_id = match &r.request_id {
-        Some(id) => {
-            if !valid_identifier(id) {
-                return Err(YssError::new(
-                    ErrorCode::Argument,
-                    "request-id 格式无效（须为字母数字开头的 1~128 位标识）",
-                ));
-            }
-            id.clone()
-        }
-        None => random_hex_id()?,
-    };
-    let expected_rev = match r.expected_revision {
-        Some(rev) => rev,
-        None => read_spec_revision(direct, spec_id)?,
-    };
-    let payload = json!({
-        "expectedRevision": expected_rev,
-        "requestId": request_id,
-        "action": {
-            "kind": "respondQuestion",
-            "specId": spec_id,
-            "questionId": r.question_id,
-            "questionDigest": r.question_digest,
-            "responseKind": r.response_kind,
-            "answer": r.answer,
-            "reason": r.reason,
-            "impact": r.impact,
-            "excludedScope": r.excluded_scope,
-            "reviewAt": r.review_at,
-            "reviewWhen": r.review_when,
-            "reviewUtcOffsetMinutes": r.review_utc_offset_minutes,
-        }
-    });
-    submit_command(direct, &payload)
-}
-
 pub(super) fn execute_direct_http(
     direct: &DirectNodeSession,
     command: &WorkbenchCommand,
     pre_normalized_source: Option<&NormalizedSpecSource>,
     other_live_instances: &[LiveInstance],
 ) -> Result<Value> {
+    if matches!(
+        command,
+        WorkbenchCommand::Register { .. }
+            | WorkbenchCommand::Snapshot { .. }
+            | WorkbenchCommand::Query(_)
+            | WorkbenchCommand::Clauses(_)
+            | WorkbenchCommand::SpecReader { .. }
+            | WorkbenchCommand::SpecSource { .. }
+            | WorkbenchCommand::DshView { .. }
+    ) {
+        direct.require_capability("spec-reader")?;
+    }
     let resolve_id = |selector: &WorkbenchSpecSelector| -> Result<String> {
         resolve_spec_id_on_session(
             direct,
@@ -563,10 +339,10 @@ pub(super) fn execute_direct_http(
         WorkbenchCommand::Clauses(c) => {
             run_clauses_direct(direct, c, pre_normalized_source, other_live_instances)
         }
-        WorkbenchCommand::SpecStatus { selector } => {
-            let spec_id = resolve_id(selector)?;
+        WorkbenchCommand::SpecReader { selector } => {
+            let id = resolve_id(selector)?;
             direct.call(
-                &format!("/api/specs/{}/status", encode_uri_segment(&spec_id)),
+                &format!("/api/specs/{}/reader", encode_uri_segment(&id)),
                 None,
             )
         }
@@ -583,144 +359,6 @@ pub(super) fn execute_direct_http(
                 &format!("/api/specs/{}/checkout", encode_uri_segment(&spec_id)),
                 None,
             )
-        }
-        WorkbenchCommand::Lifecycle { spec, source, root } => {
-            let selector = WorkbenchSpecSelector {
-                spec_id: spec.clone(),
-                source: source.clone(),
-                root: root.clone(),
-            };
-            let spec_id = resolve_id(&selector)?;
-            direct.call(
-                &format!("/api/specs/{}/lifecycle", encode_uri_segment(&spec_id)),
-                None,
-            )
-        }
-        WorkbenchCommand::LifecycleStatus { selector } => {
-            let spec_id = resolve_id(selector)?;
-            direct.call(
-                &format!("/api/specs/{}/lifecycle", encode_uri_segment(&spec_id)),
-                None,
-            )
-        }
-        WorkbenchCommand::RecommendStatus { selector } => {
-            let spec_id = resolve_id(selector)?;
-            direct.call(
-                &format!(
-                    "/api/specs/{}/recommend-status",
-                    encode_uri_segment(&spec_id)
-                ),
-                None,
-            )
-        }
-        WorkbenchCommand::Request { selector } => {
-            let spec_id = resolve_id(selector)?;
-            direct.call(
-                &format!("/api/specs/{}/request", encode_uri_segment(&spec_id)),
-                None,
-            )
-        }
-        WorkbenchCommand::LifecycleIssue {
-            selector,
-            round,
-            input: None,
-        } => {
-            let spec_id = resolve_id(selector)?;
-            let suffix = match round {
-                Some(r) => format!("?round={}", encode_uri_segment(r)),
-                None => String::new(),
-            };
-            direct.call(
-                &format!(
-                    "/api/specs/{}/lifecycle-issue{suffix}",
-                    encode_uri_segment(&spec_id)
-                ),
-                None,
-            )
-        }
-        WorkbenchCommand::SpecAdvance(args) => {
-            let spec_id = resolve_id(&args.selector)?;
-            run_spec_advance_direct(direct, &spec_id, args)
-        }
-        WorkbenchCommand::ConfirmContent {
-            selector,
-            scope,
-            artifact_digest,
-            request_id,
-            expected_revision,
-        } => {
-            let spec_id = resolve_id(selector)?;
-            let expected_rev = match expected_revision {
-                Some(rev) => *rev,
-                None => read_spec_revision(direct, &spec_id)?,
-            };
-            let payload = json!({
-                "expectedRevision": expected_rev,
-                "requestId": request_id,
-                "action": {
-                    "kind": "confirmContent",
-                    "specId": spec_id,
-                    "scope": scope,
-                    "artifactDigest": artifact_digest,
-                }
-            });
-            submit_command(direct, &payload)
-        }
-        WorkbenchCommand::Respond(r) => {
-            let spec_id = resolve_id(&r.selector)?;
-            run_respond_direct(direct, &spec_id, r)
-        }
-        WorkbenchCommand::LedgerExport {
-            selector,
-            request_id,
-            expected_revision,
-        } => {
-            let spec_id = resolve_id(selector)?;
-            let expected_rev = match expected_revision {
-                Some(rev) => *rev,
-                None => read_spec_revision(direct, &spec_id)?,
-            };
-            let payload = json!({
-                "expectedRevision": expected_rev,
-                "requestId": request_id,
-                "action": {
-                    "kind": "exportSpecLedger",
-                    "specId": spec_id,
-                }
-            });
-            submit_command(direct, &payload)
-        }
-        WorkbenchCommand::LedgerRetry {
-            selector,
-            request_id,
-            expected_revision,
-        } => {
-            let spec_id = resolve_id(selector)?;
-            let req_id = match request_id {
-                Some(id) => {
-                    if !valid_identifier(id) {
-                        return Err(YssError::new(
-                            ErrorCode::Argument,
-                            "request-id 格式无效（须为字母数字开头的 1~128 位标识）",
-                        ));
-                    }
-                    id.clone()
-                }
-                None => random_hex_id()?,
-            };
-            let expected_rev = match expected_revision {
-                Some(rev) => *rev,
-                None => read_spec_revision(direct, &spec_id)?,
-            };
-            let payload = json!({
-                "expectedRevision": expected_rev,
-                "requestId": req_id,
-                "action": {
-                    "kind": "retryLedgerFlush",
-                    "specId": spec_id,
-                }
-            });
-            submit_command(direct, &payload)
         }
         WorkbenchCommand::SpecRuns {
             selector,
@@ -739,40 +377,6 @@ pub(super) fn execute_direct_http(
                 ),
                 None,
             )
-        }
-        WorkbenchCommand::SpecChange {
-            action,
-            selector,
-            operation_id,
-            team,
-        } => {
-            let id = resolve_id(selector)?;
-            direct.require_capability("spec-change")?;
-            let mut url = format!("/api/specs/{}/changes", encode_uri_segment(&id));
-            if let Some(op) = operation_id {
-                if action != "status" || !valid_identifier(op) {
-                    return Err(YssError::new(
-                        ErrorCode::InvalidInput,
-                        "仅 status 支持有效的 --operation-id",
-                    ));
-                }
-                url.push('/');
-                url.push_str(&encode_uri_segment(op));
-                if *team {
-                    url.push_str("?team=1");
-                }
-            }
-            if action == "status" {
-                direct.call(&url, None)
-            } else {
-                if action == "preview" {
-                    url.push_str("/preview");
-                }
-                let input = read_json_input("-", 256 * 1024)?;
-                let value: Value = serde_json::from_slice(&input)
-                    .map_err(|_| YssError::new(ErrorCode::InvalidInput, "变更须为 JSON 对象"))?;
-                direct.call(&url, Some(&value))
-            }
         }
         WorkbenchCommand::SpecEdit {
             selector,

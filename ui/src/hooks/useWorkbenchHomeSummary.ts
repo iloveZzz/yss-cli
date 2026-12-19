@@ -11,13 +11,6 @@ const lastFetchedAt = new Map<string, number>()
 const inFlightRequests = new Map<string, Promise<WorkbenchHomeSummary>>()
 const inFlightControllers = new Map<string, AbortController>()
 const latestRequestSeq = new Map<string, number>()
-export const specActionRevision = shallowRef(0)
-
-/** A team receipt can change the effective round without changing the local SQLite revision. */
-export function notifySpecAction() {
-  lastFetchedAt.clear()
-  specActionRevision.value++
-}
 
 function scopeKey(projectId?: string): string {
   return projectId ?? ALL_PROJECTS_SCOPE
@@ -199,11 +192,6 @@ export function useWorkbenchHomeSummary(projectId: Ref<string | undefined>) {
     },
     { immediate: true },
   )
-
-  watch(specActionRevision, () => { void read(true) })
-  useRealtimeTopic('team', () => {
-    if (!document.hidden) void read(true)
-  }, { includeResync: true })
 
   useRealtimeTopic(['bots:overview', 'queue'], () => {
     scheduleRefresh()

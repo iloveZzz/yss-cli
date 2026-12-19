@@ -51,26 +51,17 @@ class InvalidEdit extends Error {
   constructor(message: string, readonly status = 400) { super(message) }
 }
 
-interface SpecStatus {
+interface SpecReader {
   specId: string
   title: string
-  projectRoot: string
-  projectId: string
-  sourcePath: string
-  sourceHealth: string
-  sourceMessage: string | null
-  content: {
-    status: string
-    scope: string
-    confirmedVersion?: { artifactDigest: string }
-    artifactDigest?: string
-  }
-  progress: { nextAction: string, blocker: string }
+  projectId?: string
+  projectName?: string
+  sourcePath?: string
 }
 
 interface SpecList {
   total: number
-  items: { specId: string, title: string, projectId: string, projectName: string, contentStatus: string | null, nextAction: string }[]
+  items: { specId: string, title: string, projectId: string, projectName: string }[]
 }
 
 async function query<T>(args: string[], signal?: AbortSignal, input?: string): Promise<T> {
@@ -192,17 +183,11 @@ async function handle(request: Request): Promise<Response> {
       return json({ text: source.text, digest: source.digest })
     }
     if (op === 'detail' && id) {
-      const spec = await query<SpecStatus>(['spec-status', '--spec-id', id], request.signal)
-      return json({
-        id: spec.specId, title: spec.title, projectRoot: spec.projectRoot, projectId: spec.projectId,
-        sourcePath: spec.sourcePath, sourceHealth: spec.sourceHealth, sourceMessage: spec.sourceMessage,
-        status: spec.content.status, scope: spec.content.scope,
-        adoptedDigest: spec.content.confirmedVersion?.artifactDigest,
-        currentDigest: spec.content.artifactDigest,
-        nextAction: spec.progress.nextAction, blocker: spec.progress.blocker,
-      })
+      const spec = await query<SpecReader>(['spec-reader', '--spec-id', id], request.signal)
+      if (spec.specId !== id) return json({ message: '无法核对所选规格。' }, 404)
+      return json({ id, title: spec.title, projectId: spec.projectId, projectName: spec.projectName, sourcePath: spec.sourcePath })
     }
-    const queryArgs = ['query', '--entity', 'spec', '--progress-basis', 'effective', '--include-closed']
+    const queryArgs = ['query', '--entity', 'spec']
     if (keyword) queryArgs.push(`--q=${keyword}`)
     if (project) queryArgs.push('--project', project)
     const specs = await query<SpecList>(queryArgs, request.signal)
@@ -210,7 +195,6 @@ async function handle(request: Request): Promise<Response> {
       total: specs.total,
       items: specs.items.slice(0, limit).map(item => ({
         id: item.specId, title: item.title, projectName: item.projectName, projectId: item.projectId,
-        status: item.contentStatus, nextAction: item.nextAction,
       })),
     })
   } catch (error) {

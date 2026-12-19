@@ -1,3 +1,4 @@
+import { readableProjects } from './spec-reader.js'
 import { executionCheck } from '../mobile-action-check.js'
 import { recordStop } from '../mobile-operations.js'
 import type { Express } from 'express'
@@ -17,16 +18,33 @@ const storagePreviewSchema = z.discriminatedUnion('action', [
 const engineeringInspection = wireObject({ root: z.string().min(1).max(4096) })
 
 export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContext, engineering: EngineeringService): void {
-  app.get('/api/snapshot', ctx.localRead(async (request, signal) => {
-    await ctx.specReads.syncTeam(false, signal)
-    return ctx.workbench.snapshot(undefined, ctx.specReads.progressBySpecId())
+  async function catalog(req: import('express').Request) {
+    const allowed = await readableProjects(ctx, req)
+    const data = ctx.workbench.catalog()
+    const session = ctx.sessionView(req.get('authorization'))
+    const specs = data.specs.filter(s => allowed.has(String(s.projectId)) && (!session?.specId || session.specId === s.id))
+      .map(({ id, projectId, title, sourcePath, active, updatedAt }) => ({ id, projectId, title, sourcePath, active, updatedAt }))
+    const permitted = new Set(specs.map(s => s.id))
+    const savedViews = data.savedViews.flatMap(v => {
+      const query = v.query as Record<string, unknown> | undefined
+      if (!query || query.entity !== 'spec') return []
+      const { q, entity, projectIds, specIds, activity, sourceProblemsOnly, sort } = query
+      if (Array.isArray(projectIds) && projectIds.some(id => !allowed.has(id)) ||
+          Array.isArray(specIds) && specIds.some(id => !permitted.has(id))) return []
+      return [{ id: v.id, name: v.name, query: { q, entity, projectIds, specIds, activity, sourceProblemsOnly, sort } }]
+    })
+    return { ...data, projects: data.projects.filter(p => allowed.has(String(p.id))), specs, savedViews }
+  }
+  app.get('/api/snapshot', ctx.localRead(async request => {
+    const data = await catalog(request)
+    return { ...data, projects: data.projects.map(record => ({ record, sourceDirectories: [],
+      ...ctx.workbench.projectDirectoryStatus(String(record.id)) })),
+      specs: data.specs.map(record => ({ record })), tasks: [] }
   }))
-  app.get('/api/workbench/catalog', (_request, response) => response.json(ctx.workbench.catalog()))
-  app.get('/api/workbench/overview', ctx.localRead(async (request, signal) => {
-    const fresh = request.query.fresh === '1'
-    await ctx.specReads.syncTeam(fresh, signal)
-    return ctx.specReads.overview(identifier.optional().parse(request.query.project), fresh)
-  }))
+  app.get('/api/workbench/catalog', ctx.localRead(catalog))
+  app.get('/api/workbench/overview', ctx.localRead(async request =>
+    ctx.specReads.overview(identifier.optional().parse(request.query.project), request.query.fresh === '1',
+      await readableProjects(ctx, request), ctx.sessionView(request.get('authorization'))?.specId ?? undefined)))
   app.get('/api/workbench/home-summary', ctx.localRead(async (request, signal) => {
     const parsed = workbenchHomeSummaryQuery.parse(request.query)
     const view = ctx.sessionView(request.get('authorization'))
@@ -39,7 +57,7 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
     response.json({ requested: true, minimumObservationId: observation })
   })
   app.get('/api/revision', (_request, response) => response.json({ revision: ctx.jobLedger.revision() }))
-  app.get('/api/history', (request, response) => response.json(ctx.jobLedger.history(request.query)))
+  app.get('/api/history', () => { throw new WorkbenchError('GONE', '规格时间线已停用。', 410) })
   app.get('/api/system', ctx.localRead(async (request, signal) => {
     const force = request.query.refresh === '1'
     const [system, runtimeHealth] = await Promise.all([
@@ -217,7 +235,7 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
   app.post('/api/agent/:id/accept', retiredAgentWrite)
   app.delete('/api/agent/:id', retiredAgentWrite)
 
-  const retiredLifecycleWrite = retiredLegacyWrite('团队 Spec 协作入口')
+  const retiredLifecycleWrite = retiredLegacyWrite('原工程或原会话')
   app.post('/api/specs/:id/lifecycle-sync', retiredLifecycleWrite)
   app.post('/api/specs/:id/lifecycle-issue', retiredLifecycleWrite)
   app.post('/api/specs/:id/quality-loop', retiredLifecycleWrite)

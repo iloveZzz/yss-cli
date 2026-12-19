@@ -1,7 +1,7 @@
-// Content readiness, observed decisions and execution progress are different facts.
+// A decision belongs to its original source and version. Reading never creates a decision.
 use super::*;
 use crate::model::Sha256;
-use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub(super) fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
@@ -98,33 +98,23 @@ pub(super) fn valid_event(v: &Value) -> bool {
 }
 pub(super) fn parse(path: &str, text: &str) -> Result<Value> {
     let parsed = validate_spec_document(path, text);
-    if !parsed.errors.is_empty()
-        || parsed.scope.trim().is_empty()
-        || parsed.scope.len() > 16384
-        || text.matches("<!-- yss-spec").count() != 1
-    {
-        return Err(invalid("需核对唯一的 yss-spec 元数据、范围和题目"));
+    if !parsed.errors.is_empty() || parsed.scope.trim().is_empty() || parsed.scope.len() > 16384 {
+        return Err(invalid("需核对规格元数据和实际业务范围"));
     }
     let b = extract_yss_spec_blocks(text);
+    if b.is_empty() && is_convention_main_spec(path) {
+        return Ok(json!({"scope": parsed.scope}));
+    }
+    if b.len() != 1 || text.matches("<!-- yss-spec").count() != 1 {
+        return Err(invalid("需核对唯一的 yss-spec 元数据"));
+    }
     let meta: Value = serde_json::from_str(&b[0].1).map_err(|_| invalid("元数据无法解析"))?;
-    if meta.get("questions").is_some_and(|v| !v.is_array())
-        || meta.get("resources").is_some_and(|v| !v.is_array())
-        || items(&meta, "questions").len() > 100
-        || items(&meta, "resources").len() > 100
+    if items(&meta, "resources").len() > 100
         || items(&meta, "resources")
             .iter()
             .any(|r| !r["label"].is_string())
-        || items(&meta, "questions").iter().any(|q| {
-            !identifier(field(q, "id"))
-                || !q["blocking"].is_boolean()
-                || ["title", "impact", "recommendation", "affectedScope"]
-                    .iter()
-                    .any(|k| !q[k].is_string())
-                || q.get("resolution").is_some_and(|x| !x.is_string())
-                || (!q["appliedDecisionId"].is_null() && !identifier(field(q, "appliedDecisionId")))
-        })
     {
-        return Err(invalid("题目、材料字段或标识不完整"));
+        return Err(invalid("材料字段或标识不完整"));
     }
     Ok(meta)
 }
@@ -172,128 +162,6 @@ pub(super) fn events<'a>(
     Ok(events)
 }
 
-pub(super) fn question_digest(q: &Value) -> String {
-    let mut v = json!({});
-    for k in [
-        "affectedScope",
-        "blocking",
-        "id",
-        "impact",
-        "kind",
-        "recommendation",
-        "title",
-    ] {
-        v[k] = q[k].clone()
-    }
-    hash(format!("{v}\n").as_bytes())
-}
-pub(super) fn leaves<'a>(q: &Value, events: &[&'a Value]) -> Vec<&'a Value> {
-    let d = question_digest(q);
-    let mut records = events
-        .iter()
-        .copied()
-        .filter(|v| {
-            v["kind"] == "questionDecision"
-                && v["questionId"] == q["id"]
-                && v["questionDigest"] == d
-        })
-        .collect::<Vec<_>>();
-    let superseded: BTreeSet<_> = records
-        .iter()
-        .flat_map(|v| items(v, "parentIds"))
-        .filter_map(Value::as_str)
-        .collect();
-    records.retain(|e| !superseded.contains(field(e, "id")));
-    records
-}
-
-pub(super) fn questions(meta: &Value, events: &[&Value]) -> (String, Vec<Value>) {
-    let mut scope = field(meta, "scope").to_owned();
-    let mut gaps = vec![];
-    for q in items(meta, "questions") {
-        let active = leaves(q, events);
-        let ids: Vec<_> = active.iter().map(|e| field(e, "id")).collect();
-        let linked = active.iter().find(|e| e["id"] == q["appliedDecisionId"]);
-        let conflict = active.iter().skip(1).any(|e| {
-            [
-                "responseKind",
-                "answer",
-                "reason",
-                "impact",
-                "excludedScope",
-                "reviewAt",
-                "reviewWhen",
-                "reviewUtcOffsetMinutes",
-            ]
-            .iter()
-            .any(|k| e[k] != active[0][k])
-        });
-        let resolved = !field(q, "resolution").trim().is_empty();
-        let state = if conflict {
-            "conflict"
-        } else if let Some(e) = linked {
-            if q["status"] == "resolved"
-                && e["responseKind"] == "answer"
-                && resolved
-                && !field(e, "answer").trim().is_empty()
-            {
-                continue;
-            }
-            if q["status"] == "deferred" && e["responseKind"] == "defer" && resolved {
-                let offset = e["reviewUtcOffsetMinutes"].as_i64().unwrap_or(0);
-                let date = field(e, "reviewAt");
-                let excluded = field(e, "excludedScope");
-                let valid_day = date.is_empty()
-                    || (date.len() == 10
-                        && OffsetDateTime::parse(&format!("{date}T00:00:00Z"), &Rfc3339).is_ok()
-                        && offset.abs_diff(0) <= 840
-                        && date
-                            > (OffsetDateTime::now_utc() + Duration::minutes(offset))
-                                .date()
-                                .to_string()
-                                .as_str());
-                if valid_day
-                    && (!date.is_empty() || !field(e, "reviewWhen").trim().is_empty())
-                    && !excluded.trim().is_empty()
-                    && (q["blocking"] != true
-                        || excluded.trim() == field(q, "affectedScope").trim())
-                {
-                    scope += &format!("；本次排除：{excluded}（{}）", field(q, "id"));
-                    continue;
-                }
-                "reviewDeferred"
-            } else {
-                "pendingWriteback"
-            }
-        } else if !q["appliedDecisionId"].is_null()
-            && !events.iter().any(|e| e["id"] == q["appliedDecisionId"])
-        {
-            "responseUnverified"
-        } else if !active.is_empty() {
-            "pendingWriteback"
-        } else if q["kind"] == "research"
-            && resolved
-            && q["status"] == "resolved"
-            && !events.iter().any(|e| e["questionId"] == q["id"])
-        {
-            continue;
-        } else if q["status"] == "open" {
-            "open"
-        } else {
-            "responseUnverified"
-        };
-        gaps.push(json!({"questionId":q["id"],"state":state,"decisionIds":ids}));
-    }
-    for e in events.iter().filter(|e| e["kind"] == "questionDecision") {
-        if !items(meta, "questions")
-            .iter()
-            .any(|q| q["id"] == e["questionId"])
-        {
-            gaps.push(json!({"questionId":e["questionId"],"state":"removed"}));
-        }
-    }
-    (scope, gaps)
-}
 pub(super) fn basis(path: &str, c: &materials::Capture, events: &[&Value]) -> String {
     hash(
         json!([path, c.files, c.errors, events])
@@ -309,53 +177,125 @@ pub(super) fn matches(e: &Value, path: &str, scope: &str, c: &materials::Capture
             || e["normalizedDigest"] == normal
             || e["artifactDigest"] == normal)
 }
-fn review(root: &Path, path: &str, text: &str, ledger: &LedgerSummary) -> Result<Value> {
-    let meta = parse(path, text)?;
-    let events = events(root, path, ledger)?;
-    let c = materials::capture(root, path, text, &meta);
-    let (scope, gaps) = questions(&meta, &events);
-    let full = events.iter().rfind(|e| e["kind"] == "confirm").copied();
-    let mut state = if !gaps.is_empty() || !c.errors.is_empty() {
-        "needsReview"
-    } else if meta["contentStatus"] != "ready" {
-        "draft"
-    } else {
-        "ready"
-    };
-    let eligible = state == "ready";
-    let mut version = Value::Null;
-    let mut decision = full;
-    let mut partial = Value::Null;
-    if let Some(head) = scope::head(&events)? {
-        decision = Some(head);
-        partial = scope::review(head, text, &c);
-        state = if items(&partial, "unavailable").is_empty() {
-            "partial"
-        } else {
-            "partialNeedsReview"
-        };
-        version = head["version"].clone();
-    } else if let Some(e) = full {
-        version = e["artifactDigest"].clone();
-        state = if eligible && matches(e, path, &scope, &c) {
-            "confirmed"
-        } else if state == "needsReview" {
-            state
-        } else {
-            "changed"
+// Return only attributable business facts, not queues, reminders or the old event stream.
+fn business_fact(
+    event: &Value,
+    ledger: &LedgerSummary,
+    versions: &BTreeMap<&str, &Value>,
+) -> Option<Value> {
+    let mut fact = json!({
+        "id": event["id"], "actor": event["actor"], "decidedAt": event["createdAt"],
+        "source": ledger.paths.get(field(event, "id")), "specPath": event["specPath"],
+        "recordedBy": event["origin"]["recordedBy"], "recordedAt": event["origin"]["recordedAt"],
+        "requestId": event["origin"]["requestId"], "sourceDigest": event["origin"]["sourceDigest"],
+    });
+    match field(event, "kind") {
+        "confirm" => {
+            fact["scope"] = event["scope"].clone();
+            fact["version"] = event["artifactDigest"].clone();
+            if fact["sourceDigest"].is_null()
+                && let Some(file) = items(event, "files")
+                    .iter()
+                    .find(|file| file["kind"] == "spec" && file["path"] == event["specPath"])
+            {
+                fact["sourceDigest"] = file["sha256"].clone();
+            }
         }
+        "adoptScope" => {
+            // Each record includes the accumulated selection. Attribute only
+            // clauses that this decision actually added or revised.
+            let parent = field(event, "parent");
+            let previous = versions.get(parent);
+            let prior: BTreeMap<_, _> = previous
+                .into_iter()
+                .flat_map(|entry| items(entry, "parts"))
+                .map(|part| (field(part, "id"), part))
+                .collect();
+            let clauses: Vec<_> = items(event, "parts")
+                .iter()
+                .filter(|part| part["inherited"] != true)
+                .filter(|part| {
+                    prior.get(field(part, "id")).is_none_or(|old| {
+                        ["hash", "condition", "refs", "materials"]
+                            .iter()
+                            .any(|k| old[*k] != part[*k])
+                    })
+                })
+                .map(|part| &part["id"])
+                .collect();
+            if !parent.is_empty() && previous.is_none() {
+                fact["limits"] = json!("原采用依据不可核实，无法将累计条款归于本次决定。");
+                fact["clauses"] = json!([]);
+            } else {
+                fact["clauses"] = json!(clauses);
+            }
+            fact["version"] = event["version"].clone();
+        }
+        "questionDecision"
+            if event["responseKind"] == "answer" && !field(event, "answer").trim().is_empty() =>
+        {
+            fact["statement"] = event["answer"].clone();
+            for key in ["impact", "excludedScope"] {
+                if !field(event, key).trim().is_empty() {
+                    fact[key] = event[key].clone();
+                }
+            }
+        }
+        "questionDecision"
+            if event["responseKind"] == "defer"
+                && !field(event, "excludedScope").trim().is_empty() =>
+        {
+            fact["excludedScope"] = event["excludedScope"].clone();
+            fact["reason"] = event["reason"].clone();
+        }
+        _ => return None,
     }
-    let evidence=decision.map(|e|json!({"id":e["id"],"actor":e["actor"],"decidedAt":e["createdAt"],
-        "recordedBy":e["origin"]["recordedBy"],"recordedAt":e["origin"]["recordedAt"],"requestId":e["origin"]["requestId"]}));
+    if fact["sourceDigest"].is_null() && fact["version"].is_null() {
+        fact["limits"] = json!("未记载原文版本，不能推定适用于当前正文。");
+    }
+    Some(fact)
+}
+
+fn review(root: &Path, path: &str, text: &str, ledger: &LedgerSummary) -> Result<Value> {
+    let events = events(root, path, ledger)?;
+    let versions: BTreeMap<_, _> = events
+        .iter()
+        .filter_map(|event| match field(event, "kind") {
+            "confirm" => Some((field(event, "artifactDigest"), *event)),
+            "adoptScope" => Some((field(event, "version"), *event)),
+            _ => None,
+        })
+        .collect();
+    let facts: Vec<Value> = events
+        .iter()
+        .filter_map(|e| business_fact(e, ledger, &versions))
+        .collect();
+    let meta = match parse(path, text) {
+        Ok(meta) => meta,
+        Err(e) => {
+            return Ok(
+                json!({"reason":e.message,"sourceDigest":hash(text.as_bytes()),"decisions":facts}),
+            );
+        }
+    };
+    let c = materials::capture(root, path, text, &meta);
+    let scope = field(&meta, "scope");
+    let full = events.iter().rfind(|e| e["kind"] == "confirm").copied();
+    let head = scope::head(&events)?;
+    let partial = head.map(|e| scope::review(e, text, &c));
+    let exact =
+        head.is_none() && c.errors.is_empty() && full.is_some_and(|e| matches(e, path, scope, &c));
+    let decision = head
+        .or(full)
+        .and_then(|e| business_fact(e, ledger, &versions));
     Ok(
-        json!({"decision":evidence,"state":state,"basis":basis(path,&c,&events),"scope":scope,
-        "artifactDigest":c.digest(&scope,false,None),"adoptedDigest":version,"adoptedScope":partial,
+        json!({"decision":decision,"decisions":facts,"basis":basis(path,&c,&events),"scope":scope,
+        "artifactDigest":c.digest(scope,false,None),"matchesEntireDocument":exact,"adoptedScope":partial,
         "sourceDigest":hash(text.as_bytes()),"materials":c.groups.keys().collect::<Vec<_>>(),
-        "materialIssues":c.errors,"questionIssues":gaps,"progress":"unknown","workbench":"unchecked"}),
+        "materialIssues":c.errors}),
     )
 }
 pub(super) fn inspect(root: &Path, path: &str, text: &str, ledger: &LedgerSummary) -> Value {
-    review(root, path, text, ledger).unwrap_or_else(
-        |e| json!({"state":"needsReview","reason":e.message,"workbench":"unchecked"}),
-    )
+    review(root, path, text, ledger)
+        .unwrap_or_else(|e| json!({"reason":e.message,"sourceDigest":hash(text.as_bytes())}))
 }

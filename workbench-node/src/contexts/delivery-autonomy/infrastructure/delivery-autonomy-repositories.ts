@@ -5,7 +5,7 @@ import type { RegisteredRecordKind } from '../../../kernel/storage/record-owners
 import { identifier, WorkbenchError } from '../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 import { asDeliveryTask, currentScope, DELIVERY_TASK_KIND } from '../application/bot-delivery-types.js'
-import { isEvidenceBasisAvailable, readEvidenceBasisText, type FrozenBasisRef } from './bot-delivery-evidence.js'
+import { readEvidenceBasisText, type FrozenBasisRef } from './bot-delivery-evidence.js'
 
 const looseObjectSchema = z.object({}).passthrough() as z.ZodType<ModelRow>
 const coreExecutionSchema = z.object({ id: z.string().min(1), status: z.string().min(1) }).passthrough() as z.ZodType<ModelRow>
@@ -148,58 +148,41 @@ export class DeliveryRepository {
     })
   }
 
-  /** Query local (non-teamBound) delivery summaries bound to a given specId (migrated out of composition.ts). */
-  listLocalDeliveriesForSpec(specId: string) {
+  // Use the source and projects of each frozen revision. A later attempt or a receipt must
+  // never replace an earlier observation or extend it to a different build.
+  listLocalDeliveriesForSpec(specId: string, allowed: Set<string>) {
     const out = []
     for (const raw of this.list(DELIVERY_TASK_KIND)) {
       const task = asDeliveryTask(raw)
-      if (!task || task.source.specId !== specId) continue
-      if (task.teamBinding?.mode === 'teamBound') continue
-      let scopedItemIds: string[] = []
-      try {
-        const scope = currentScope(task)
-        scopedItemIds = [...new Set([...scope.items.map(i => i.id), ...scope.draft.items])]
-      } catch {
-        continue
-      }
-      const scope = currentScope(task)
-      if ([scope.implement, scope.review].some(target => target && this.store.find('projects', target.projectId)?.active !== true)) continue
-      const latestFreeze = task.freezes.findLast(f => f.revision === scope.revision)
-      const snapshot = latestFreeze && this.find('botDeliveryFrozen', latestFreeze.id)
-      const frozen = snapshot?.version as ModelRow | undefined
-      const verified = latestFreeze && snapshot?.deliveryId === task.id && frozen?.id === latestFreeze.id &&
-        frozen.revision === scope.revision && frozen.digest === latestFreeze.digest &&
-        (!scope.sourceVersion || scope.sourceVersion === task.source.version)
-      const evidence = task.evidences.filter(e => latestFreeze && e.revision === scope.revision && e.frozenId === latestFreeze.id)
-      const receipts = task.receipts.filter(r => latestFreeze && r.frozen.revision === scope.revision &&
-        r.frozen.id === latestFreeze.id && r.frozen.digest === latestFreeze.digest &&
-        r.source.specId === specId && r.source.version === task.source.version)
-      const accepted = receipts.at(-1)
+      if (!task || task.source.specId !== specId || task.teamBinding?.mode === 'teamBound') continue
       if (task.trash && task.status !== 'passed' && task.status !== 'canceled') continue
-      out.push({
-        id: task.id,
-        status: task.status,
-        sourceVersion: String(task.source.version ?? ''),
-        goal: scope.draft.goal, revision: scope.revision, trashed: !!task.trash,
-        scopedItemIds,
-        latestFreezeId: latestFreeze?.id ?? null,
-        evidences: evidence.map(ev => ({
-          itemId: ev.input.itemId,
-          frozenId: ev.frozenId,
-          outcome: ev.input.outcome === 'passed' && (!verified || !ev.input.kind || !latestFreeze ||
-            (accepted?.passed && !accepted.evidenceIds?.includes(ev.id)) ||
-            !isEvidenceBasisAvailable(this.store, ev.id, latestFreeze)) ? 'unverified' as const : ev.input.outcome,
-          method: ev.input.method,
-          observation: ev.input.observation,
-        })),
-        receipts: receipts.map(r => ({
-          frozenId: r.frozen.id,
-          items: r.items,
-          passed: r.passed,
-          operator: r.operator,
-          reason: r.reason,
-        })),
-      })
+      for (const ref of task.freezes) {
+        if (!ref?.id || !ref.digest || !Number.isInteger(ref.revision)) continue
+        const scope = task.scopes.find(s => s?.revision === ref.revision)
+        if (!scope?.implement || !allowed.has(scope.implement.projectId) ||
+            (scope.review && !allowed.has(scope.review.projectId))) continue
+        if (!Array.isArray(scope.items) || !Array.isArray(scope.draft?.items)) continue
+        const ids = new Set([...scope.items.map(i => i?.id), ...scope.draft.items].filter(id => typeof id === 'string' && id.length))
+        const sourceVersion = scope.sourceVersion ?? (scope === task.scopes.at(-1) ? task.source.version : undefined)
+        const snapshot = this.find('botDeliveryFrozen', ref.id)
+        const frozen = snapshot?.version as ModelRow | undefined
+        const verified = snapshot?.deliveryId === task.id && frozen?.id === ref.id &&
+          frozen.revision === scope.revision && frozen.digest === ref.digest
+        const evidences = task.evidences.filter(e => e?.id && e.revision === ref.revision && e.frozenId === ref.id &&
+          ids.has(e.input?.itemId) && typeof e.input.observation === 'string' && e.input.observation.trim()).map(e => ({
+          id: e.id, at: e.createdAt, actor: e.operator, itemId: e.input.itemId, outcome: e.input.outcome,
+          environment: e.input.environment, method: e.input.method, observation: e.input.observation,
+          kind: e.input.kind, hasBasis: verified && !!this.store.hasExtension('botDeliveryEvidenceBasis', e.id),
+        }))
+        const receipts = task.receipts.filter(r => r?.requestId && typeof r.passed === 'boolean' && r.frozen?.revision === ref.revision && r.frozen.id === ref.id &&
+          r.frozen.digest === ref.digest && r.source?.specId === specId && (!sourceVersion || r.source.version === sourceVersion)
+          && Array.isArray(r.items) && r.items.length && r.items.every(id => ids.has(id))).map(r => ({
+            id: r.requestId, at: r.createdAt, items: r.items, operator: r.operator,
+            version: typeof r.source.version === 'string' ? r.source.version : sourceVersion,
+            passed: r.passed, reason: r.reason,
+          }))
+        if (evidences.length || receipts.length) out.push({ id: task.id, ref, sourceVersion, evidences, receipts, verified })
+      }
     }
     return out
   }

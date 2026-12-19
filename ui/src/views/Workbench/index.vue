@@ -6,17 +6,15 @@ import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { ArrowRight, ListChecks, ListFilter, RefreshCw } from '@lucide/vue'
 import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import RegisteredSpecs from '@/components/RegisteredSpecs.vue'
 import WorkItemRows from '@/components/WorkItemRows.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
-import RunningAndRecentPanel from './components/RunningAndRecentPanel.vue'
+import RunningJobsPanel from './components/RunningJobsPanel.vue'
 import UnifiedInbox from './components/UnifiedInbox.vue'
 import WorkbenchSkeleton from './components/WorkbenchSkeleton.vue'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog, useWorkbenchRefreshAction } from '@/hooks/useWorkbenchReads'
@@ -25,12 +23,11 @@ import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useWorkbenchHomeSummary } from '@/hooks/useWorkbenchHomeSummary'
 import { useProjectScope } from '@/hooks/useProjectScope'
-import { dateLabel, defaultWorkQuery } from '@/services/workbench'
-import { withSavedContentConfirmation, type WorkbenchOverview } from '@/services/workbench-read'
+import { dateLabel } from '@/services/workbench'
 import { useWorkbenchOverview } from './hooks/useWorkbenchOverview'
 
 const { projectId, projectName } = useProjectScope()
-const { overview, loading, error, verification, reload: refreshOverview, confirmationUpdating } = useWorkbenchOverview(projectId)
+const { overview, loading, error, verification, reload: refreshOverview } = useWorkbenchOverview(projectId)
 const {
   summary: homeSummary,
   loading: homeSummaryLoading,
@@ -58,7 +55,7 @@ const sync = provideSpecSync(() => {
   return projectIds ? { kind: 'projects', projectIds } : { kind: 'all' }
 }, () => Promise.all([refreshOverview(), reloadHomeSummary()]))
 const refresh = () => sync.refresh()
-const { pendingContentConfirmation, expired } = useWorkbench()
+const { expired } = useWorkbench()
 const { busy: refreshBusy, disabled: refreshDisabled, refresh: refreshPage } = useWorkbenchRefreshAction()
 const { catalog, catalogError, refreshCatalog } = useWorkbenchCatalog()
 const router = useRouter()
@@ -97,62 +94,8 @@ registerWorkbenchRouteReads({
   readAt: computed(() => overview.value?.readAt ?? homeSummary.value?.generatedAt),
   refresh,
 })
-const definitions: { id: keyof WorkbenchOverview['groups']; label: string; query: LocationQueryRaw }[] = [
-  { id: 'doing', label: '进行中', query: { status: 'doing', progressBasis: 'effective' } },
-  { id: 'exploring', label: '探索中', query: { status: 'todo', progressBasis: 'effective' } },
-  { id: 'completed', label: '已完成', query: { status: 'done', progressBasis: 'effective', showClosed: 'true' } },
-  { id: 'blocked', label: '有阻塞', query: { status: 'blocked', progressBasis: 'effective' } },
-  { id: 'attention', label: '待核实', query: { attention: 'any', progressBasis: 'effective', showClosed: 'true' } },
-  { id: 'source', label: '来源异常', query: { sourceProblems: 'true', progressBasis: 'effective', showClosed: 'true' } }
-]
-const groups = computed(() => {
-  const current = overview.value
-  return definitions.map(({ id, label, query }) => ({
-    id, label, query,
-    total: current?.groups[id]?.total ?? 0,
-    items: current?.groups[id]?.items.map((item) =>
-      pendingContentConfirmation(item.specId, current.revision) ? withSavedContentConfirmation(item) : item
-    ) ?? []
-  }))
-})
-const reminders = computed(() => {
-  const current = overview.value
-  if (!current) return {}
-  const readyGroup = current.reminders.ready
-  if (!confirmationUpdating.value || !readyGroup) return current.reminders
-  const items = readyGroup.items.filter((item) => !pendingContentConfirmation(item.specId, current.revision))
-  const removed = readyGroup.items.length - items.length
-  return {
-    ...current.reminders,
-    ready: {
-      ...readyGroup,
-      items,
-      total: readyGroup.total - removed,
-      specTotal: readyGroup.specTotal - removed
-    }
-  }
-})
-const specReminderTotal = computed(() =>
-  Object.values(reminders.value).reduce((sum, group) => sum + (group?.total ?? 0), 0),
-)
-const showTopHomeSummaryError = computed(() =>
-  Boolean(homeSummaryError.value && !expired.value && (!ready.value || specReminderTotal.value > 0 || confirmationUpdating.value)),
-)
-const focus = computed(() =>
-  groups.value.find((group) => group.id === route.query.focus) ??
-  groups.value.find((group) => group.total > 0) ??
-  groups.value[0]!
-)
-const progressItems = computed(() => focus.value.items)
-const registrationQuery = computed(() => {
-  const scope = focus.value.id
-  if (scope !== 'source' && scope !== 'attention') return
-  return {
-    ...defaultWorkQuery(), projectIds: projectId.value ? [projectId.value] : [], includeClosed: true,
-    sourceProblemsOnly: scope === 'source', attention: scope === 'attention' ? ['any'] : []
-  }
-})
-const recent = computed(() => overview.value?.groups.completed?.items ?? [])
+const showTopHomeSummaryError = computed(() => Boolean(homeSummaryError.value && !expired.value && !ready.value))
+const latest = computed(() => overview.value?.recent ?? [])
 function specList(query: LocationQueryRaw = {}) {
   return { path: '/specs', query: { ...query, project: projectId.value, scope: route.query.scope } }
 }
@@ -161,11 +104,6 @@ const pageActionsInToolbar = useDshPageActions(() => [
   { id: 'projects', label: '工程管理', run: () => router.push('/projects') },
   { id: 'specs', label: projectId.value ? '工程 Spec' : '全部 Spec', primary: true, run: () => router.push(specList()) }
 ])
-const recentSpecList = computed(() => specList({ status: 'done', progressBasis: 'effective', showClosed: 'true', sort: 'updatedDesc' }))
-function selectFocus(value: string | number) {
-  if (typeof value === 'string' && value !== route.query.focus)
-    void router.replace({ query: { ...route.query, focus: value } })
-}
 </script>
 <template>
   <div class="workbench-home">
@@ -212,13 +150,13 @@ function selectFocus(value: string | number) {
       <Button type="button" variant="outline" :disabled="homeSummaryLoading" @click="refreshHomeSummary()">重试</Button>
     </Alert>
     <Alert v-if="hasFailed" role="alert" class="notice error">
-      {{ error || overview?.verificationError || '工作台进度核对失败。' }}
+      {{ error || overview?.verificationError || '工作台来源核对失败。' }}
       <span v-if="overview?.projectionVersion">{{ overview.readBasis === 'recorded' ? '当前显示上次读取的本机记录。' : '当前显示上次核实结果。' }}</span>
       <Button type="button" variant="outline" :disabled="loading" @click="refresh">重试</Button>
     </Alert>
     <p v-else-if="ready && verification === 'stale'" class="home-verification muted" role="status">正在核对变化，当前显示上次核实结果。</p>
     <p v-else-if="!ready && !showSkeleton && !isEmpty && !expired && overview?.projectCount"
-      class="home-verification muted" role="status">工作台进度待核对。</p>
+      class="home-verification muted" role="status">工作台来源待核对。</p>
     <RegisteredSpecs v-if="!ready && hasFailed && catalog && registered.length" :projects="catalog.projects" :specs="registered" :limit="5"
       failed />
     <Empty v-if="isEmpty && projectId" class="panel home-welcome">
@@ -228,7 +166,7 @@ function selectFocus(value: string | number) {
     <Empty v-else-if="isEmpty" class="panel home-welcome">
       <EmptyHeader>
         <EmptyTitle role="heading" aria-level="2">把本机 Spec 汇集到这里</EmptyTitle>
-        <EmptyDescription>先登记工程，再从 Markdown 文件中选择要跟踪的 Spec。</EmptyDescription>
+        <EmptyDescription>先登记工程，再从 Markdown 文件中选择要阅读的 Spec。</EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
         <Button as-child><RouterLink to="/projects">登记第一个工程 <ArrowRight aria-hidden="true" /></RouterLink></Button>
@@ -238,23 +176,15 @@ function selectFocus(value: string | number) {
     <div v-if="!ready && !showSkeleton && !expired && hasHomeAiContent" class="home-datasets home-ai-fallback">
       <div class="home-inbox">
         <UnifiedInbox
-          :reminders="reminders"
           :ai-attention="homeSummary?.aiAttention"
           :ai-loaded="!!homeSummary"
           :ai-loading="homeSummaryLoading"
           :ai-error="homeSummaryError"
-          :ready-refreshing="confirmationUpdating"
-          :ready-refresh-failed="hasFailed"
           :project-id="projectId"
           @retry-ai="refreshHomeSummary()"
         />
       </div>
-      <RunningAndRecentPanel
-        :running="homeSummary?.running"
-        :recent="recent"
-        :completed-count="overview?.groups.completed?.total"
-        :recent-spec-list="recentSpecList"
-      />
+      <RunningJobsPanel :running="homeSummary?.running" />
     </div>
     <div v-if="showSkeleton || ready" class="home-stage" :aria-busy="showSkeleton">
       <Transition name="home-skeleton-fade" @before-leave="hideLeavingSkeleton">
@@ -263,83 +193,39 @@ function selectFocus(value: string | number) {
       <div v-if="ready" class="home-datasets">
         <div class="home-inbox">
           <UnifiedInbox
-            :reminders="reminders"
             :ai-attention="homeSummary?.aiAttention"
             :ai-loaded="!!homeSummary"
             :ai-loading="homeSummaryLoading"
             :ai-error="homeSummaryError"
-            :ready-refreshing="confirmationUpdating"
-            :ready-refresh-failed="hasFailed"
             :project-id="projectId"
             @retry-ai="refreshHomeSummary()"
           />
         </div>
         <div class="home-overview">
           <div class="home-layout">
-          <section class="panel home-primary-panel progress-section" aria-labelledby="progress-heading" data-glass-surface>
+          <section class="panel home-primary-panel specs-section" aria-labelledby="specs-heading" data-glass-surface>
             <div class="home-panel-heading">
               <div class="home-panel-title">
                 <span class="home-panel-icon"><ListChecks :size="17" aria-hidden="true" /></span>
-                <h2 id="progress-heading">Spec 推进</h2>
+                <h2 id="specs-heading">最近更新的规格</h2>
               </div>
-              <div class="progress-heading-links">
-                <RouterLink class="home-panel-link" :to="specList({ view: 'clauses' })">
-                  FR/AC 条款
-                </RouterLink>
-                <RouterLink class="home-panel-link" :to="specList({ view: 'portfolio' })">
-                  态势问答
-                </RouterLink>
-                <RouterLink class="home-panel-link" :to="specList(focus.query)" :aria-label="`查看筛选列表 · ${focus.label}`">
-                  查看筛选列表 <ArrowRight :size="14" aria-hidden="true" />
-                </RouterLink>
-              </div>
+              <RouterLink class="home-panel-link" :to="specList({ view: 'clauses' })">需求与验收</RouterLink>
             </div>
-            <Tabs class="home-tab-panel" :model-value="focus.id" activation-mode="manual" @update:model-value="selectFocus">
-              <TabsList class="progress-filters home-tabs" aria-label="Spec 推进范围">
-                <TabsTrigger v-for="group in groups" :key="group.id" :value="group.id">
-                  <span class="home-tab-label">{{ group.label }}</span>
-                  <Badge variant="secondary" class="tab-count">{{ group.total }}</Badge>
-                </TabsTrigger>
-              </TabsList>
-              <TabsContent v-for="group in groups" :key="group.id" :value="group.id" class="min-w-0 home-tab-content">
-                <div v-if="progressItems.length" class="home-progress-wrap">
-                  <WorkItemRows :items="progressItems" :registration-query="registrationQuery" :registration-disabled="confirmationUpdating"
-                    :caption="focus.label + ' Spec'" :refreshing="loading && !!progressItems.length" bounded />
-                </div>
-                <Empty v-else class="quiet-empty">
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon"><ListFilter aria-hidden="true" /></EmptyMedia>
-                    <EmptyDescription>
-                      {{
-                        focus.id === 'attention'
-                          ? '当前没有待确认或待核实事项'
-                          : focus.id === 'blocked'
-                            ? '当前没有阻塞事项'
-                            : focus.id === 'doing'
-                              ? '当前没有进行中的 Spec'
-                              : focus.id === 'completed' ? '暂无已完成的 Spec'
-                                : focus.id === 'exploring' ? '暂无探索中的 Spec' : '当前没有来源异常'
-                      }}
-                    </EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              </TabsContent>
-            </Tabs>
+            <WorkItemRows v-if="latest.length" :items="latest" caption="最近更新的规格" :refreshing="loading" bounded />
+            <Empty v-else class="quiet-empty">
+              <EmptyHeader>
+                <EmptyMedia variant="icon"><ListFilter aria-hidden="true" /></EmptyMedia>
+                <EmptyDescription>当前范围暂无启用的规格</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
             <footer class="home-panel-footer">
-              <RouterLink class="home-panel-link" :to="specList(focus.total > 0 ? focus.query : {})">
-                {{ focus.total > 0 ? '查看完整列表' : '查看完整规格列表' }} <ArrowRight :size="14" aria-hidden="true" />
+              <RouterLink class="home-panel-link" :to="specList()">
+                查看完整列表 <ArrowRight :size="14" aria-hidden="true" />
               </RouterLink>
-              <span v-if="focus.total > 0" class="home-panel-footer-count muted">
-                {{ progressItems.length < focus.total ? `已显示 ${progressItems.length} / ${focus.total} 个 Spec` : `共 ${focus.total} 个 Spec` }}
-              </span>
+              <span v-if="overview" class="home-panel-footer-count muted">共 {{ overview.activeSpecCount }} 份规格</span>
             </footer>
           </section>
-          <RunningAndRecentPanel
-            :running="homeSummary?.running"
-            :recent="recent"
-            :completed-count="overview?.groups.completed?.total"
-            :recent-spec-list="recentSpecList"
-          />
+          <RunningJobsPanel :running="homeSummary?.running" />
           </div>
         </div>
       </div>
@@ -482,17 +368,14 @@ function selectFocus(value: string | number) {
   block-size: max(var(--home-panel-min), 48dvh);
   overflow: clip;
 }
-:deep(.home-primary-panel .home-tab-panel),
 :deep(.home-primary-panel [data-slot='tabs-content'][data-state='active']),
-:deep(.home-primary-panel .scroll-frame),
-.home-progress-wrap {
+:deep(.home-primary-panel .scroll-frame) {
   display: flex;
   flex: 1 1 0%;
   flex-direction: column;
   min-block-size: 0;
 }
 :deep(.home-primary-panel .home-panel-heading),
-:deep(.home-primary-panel .home-tabs),
 :deep(.home-primary-panel .home-panel-footer) {
   flex: none;
 }
@@ -533,12 +416,6 @@ function selectFocus(value: string | number) {
   padding: 10px var(--home-gutter);
   min-block-size: 64px;
 }
-.progress-heading-links {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 6px;
-}
 .home-inbox :deep(.home-status-icon) {
   box-sizing: content-box;
   inline-size: 16px;
@@ -575,8 +452,8 @@ function selectFocus(value: string | number) {
   inline-size: 14px;
   block-size: 14px;
 }
-.progress-section {
-  container: home-progress / inline-size;
+.specs-section {
+  container: home-specs / inline-size;
   min-inline-size: 0;
 }
 :deep(.home-panel-heading) {
@@ -604,45 +481,11 @@ function selectFocus(value: string | number) {
   background: var(--yss-colors-primary-bg);
 }
 :deep(.home-panel-heading) h2 { color: var(--yss-colors-text-title); font-size: 16px; }
-.workbench-home :deep(.home-tab-panel) { gap: 0; }
-.workbench-home :deep(.home-tabs) {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  inline-size: 100%;
-  block-size: auto;
-  gap: 5px;
-  padding: 4px var(--home-gutter) 7px;
-  border-block-end: 1px solid var(--yss-colors-border);
-  border-radius: 0;
-  background: transparent;
-}
-.workbench-home :deep(.home-tabs [data-slot='tabs-trigger']) {
-  flex: 0 0 auto;
-  max-inline-size: 100%;
-  min-block-size: 32px;
-  block-size: auto;
-  padding-inline: 9px;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.workbench-home :deep(.home-tabs [aria-selected='true']) {
-  color: var(--yss-color-primary-control-active);
-  background-color: var(--yss-colors-primary-bg);
-  border-color: color-mix(in srgb, currentColor 16%, transparent);
-  box-shadow: none;
-}
-.workbench-home :deep(.home-tabs [aria-selected='true'] .tab-count) {
-  color: inherit;
-  background-color: var(--brand-color-bg-container);
-}
-.workbench-home :deep(.home-tab-panel > [data-slot='tabs-content']:focus-visible) { outline-offset: -2px; }
 .workbench-home :deep(.tab-count) {
   flex: none;
   min-inline-size: 20px;
   font-variant-numeric: tabular-nums;
 }
-.home-tab-label { min-inline-size: 0; }
 .workbench-home :deep(.spec-table thead th) {
   block-size: var(--home-table-header-size);
   padding-inline: 12px;
@@ -674,38 +517,34 @@ function selectFocus(value: string | number) {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.progress-section :deep(.work-items-scroll) {
+.specs-section :deep(.work-items-scroll) {
   min-block-size: 0;
   scroll-padding-block-start: var(--home-table-header-size);
 }
-.progress-section :deep(.work-items-frame[data-scroll-top='true']) { --_st: 0; }
-.progress-section :deep(.work-items-frame[data-scroll-left='true']) { --_sl: 0; }
-.progress-section :deep(.work-items) {
-  min-inline-size: 660px;
+.specs-section :deep(.work-items-frame[data-scroll-top='true']) { --_st: 0; }
+.specs-section :deep(.work-items-frame[data-scroll-left='true']) { --_sl: 0; }
+.specs-section :deep(.work-items) {
+  min-inline-size: 540px;
   table-layout: fixed;
 }
-.progress-section :deep(.work-items thead th:nth-child(1)) { inline-size: 32%; }
-.progress-section :deep(.work-items thead th:nth-child(2)) { inline-size: 13%; }
-.progress-section :deep(.work-items thead th:nth-child(3)) { inline-size: 17%; }
-.progress-section :deep(.work-items thead th:last-child) { inline-size: 138px; }
-.progress-section :deep(.work-items-frame[data-scroll-left='true'] .work-items tr > :first-child) {
+.specs-section :deep(.work-items thead th:nth-child(1)) { inline-size: 42%; }
+.specs-section :deep(.work-items thead th:last-child) { inline-size: 138px; }
+.specs-section :deep(.work-items-frame[data-scroll-left='true'] .work-items tr > :first-child) {
   box-shadow: inset -1px 0 var(--yss-colors-border);
 }
-.progress-section :deep(.work-items .item-title > a:first-child) {
+.specs-section :deep(.work-items .item-title > a:first-child) {
   color: var(--brand-color-text);
   font-weight: 600;
 }
-.progress-section :deep(.work-items .item-title > a:first-child:is(:hover, :focus-visible)) {
+.specs-section :deep(.work-items .item-title > a:first-child:is(:hover, :focus-visible)) {
   color: var(--yss-color-primary-control-active);
 }
-.progress-section :deep(.work-items .item-path) {
+.specs-section :deep(.work-items .item-path) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.progress-section :deep(.work-items .reconfirm-link) { margin-block-start: 0; }
-.progress-section :deep(.work-items .item-updated time) { font-variant-numeric: tabular-nums; }
-.progress-section :deep(.work-items .row-open) { margin-block-start: 4px; }
+.specs-section :deep(.work-items .item-updated time) { font-variant-numeric: tabular-nums; }
 .quiet-empty {
   flex: 1;
   min-block-size: 0;
@@ -767,8 +606,7 @@ function selectFocus(value: string | number) {
 @media (hover: hover) {
   :deep(.home-recent-link:hover),
   :deep(.home-panel-link:hover),
-  .home-inbox :deep(.home-status-link:hover),
-  .workbench-home :deep(.home-tabs [aria-selected='false']:hover) {
+  .home-inbox :deep(.home-status-link:hover) {
     background-color: var(--yss-colors-primary-bg);
   }
   :deep(.home-recent-link:hover .home-recent-title) { color: var(--yss-color-primary-control-active); }
@@ -823,30 +661,20 @@ function selectFocus(value: string | number) {
     grid-template-columns: minmax(0, 1fr) clamp(276px, 28%, 400px);
   }
 }
-@container home-progress (inline-size < 660px) {
-  .progress-section :deep(.work-items thead th:first-child) { inline-size: 164px; }
+@container home-specs (inline-size < 660px) {
+  .specs-section :deep(.work-items thead th:first-child) { inline-size: 164px; }
 }
-@container home-progress (440px <= inline-size < 660px) {
-  .progress-section :deep(.work-items-scroll) { scroll-padding-inline-start: 164px; }
+@container home-specs (440px <= inline-size < 660px) {
+  .specs-section :deep(.work-items-scroll) { scroll-padding-inline-start: 164px; }
 }
 @container workbench-home (inline-size < 476px) {
   .home-datasets { --home-panel-minimum: 25rem; }
   .home-meta-detail { padding-inline-start: 0; border-inline-start: 0; }
   .home-actions [data-slot='button'] { flex: 1 0 auto; }
-  .workbench-home :deep(.attention-filters) {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .workbench-home :deep(.home-tabs [data-slot='tabs-trigger']) {
-    min-inline-size: 0;
-    padding-inline: 7px;
-    gap: 4px;
-    text-align: start;
-  }
+
 }
 @container workbench-home (inline-size < 385px) {
   .home-datasets { --home-panel-minimum: 31rem; }
-  .workbench-home :deep(.attention-filters) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container workbench-home (inline-size < 280px) {
   .home-datasets { --home-panel-minimum: 34rem; }
@@ -864,16 +692,12 @@ function selectFocus(value: string | number) {
   .home-inbox :deep(.table-scroll-capped tr > :first-child) { inset-inline-start: auto; }
   .home-inbox :deep([data-scroll-left='true'] .spec-table tr > :first-child) { box-shadow: none; }
 }
-@container home-progress (inline-size < 440px) {
-  .progress-section :deep(.work-items tr > :first-child) { inset-inline-start: auto; }
-  .progress-section :deep(.work-items-frame[data-scroll-left='true'] .work-items tr > :first-child) { box-shadow: none; }
-  .progress-section :deep(.progress-filters) {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+@container home-specs (inline-size < 440px) {
+  .specs-section :deep(.work-items tr > :first-child) { inset-inline-start: auto; }
+  .specs-section :deep(.work-items-frame[data-scroll-left='true'] .work-items tr > :first-child) { box-shadow: none; }
+
 }
 @media (width < 720px), (pointer: coarse) {
-  .workbench-home :deep(.home-tabs [data-slot='tabs-trigger']),
   :deep(.home-panel-link),
   .home-inbox :deep(.home-status-link) {
     min-block-size: var(--yss-control-min-height);
@@ -889,8 +713,5 @@ function selectFocus(value: string | number) {
   .home-heading { gap: 8px 24px; }
   .home-inbox :deep(.home-status-row) { min-block-size: 56px; }
   :deep(.home-panel-heading) { padding-block-start: 8px; }
-}
-@media (forced-colors: active) {
-  .workbench-home :deep(.home-tabs [aria-selected='true']) { border-color: Highlight; }
 }
 </style>

@@ -24,18 +24,8 @@ fn check_retired_or_unsupported(command: &WorkbenchCommand) -> Result<()> {
             ErrorCode::NotReady,
             "工作台已退役旧单机任务实体查询（--entity task）；请改用 --entity spec 查询规格",
         )),
-        WorkbenchCommand::Impact { .. } => Err(YssError::new(
-            ErrorCode::NotReady,
-            "旧单机关联影响分析（impact）已退役",
-        )),
-        WorkbenchCommand::Progress(_)
-        | WorkbenchCommand::ReviewMaterials(_)
-        | WorkbenchCommand::LifecycleConfirm(_)
-        | WorkbenchCommand::LifecycleAutoConfirm { .. }
-        | WorkbenchCommand::LifecycleIssue { input: Some(_), .. } => Err(YssError::new(
-            ErrorCode::NotReady,
-            "该旧单机生命周期写入命令已退役；单机个人阶段推进请改用 yss workbench spec-advance，团队轮次推进请改用 yss workbench team，人工内容确认请改用 yss workbench confirm-content",
-        )),
+        WorkbenchCommand::Retired { .. }
+        | WorkbenchCommand::Team(super::team::TeamCommand::Retired { .. }) => Err(super::retired()),
         _ => Ok(()),
     }
 }
@@ -109,6 +99,9 @@ pub(crate) fn execute(
             "CLI 已不监听端口，请移除 --port 或使用 --port 0，由 YSS Desktop 管理服务端口",
         ));
     }
+    if let Some(command) = &args.command {
+        check_retired_or_unsupported(command)?;
+    }
     match &args.command {
         None if json => {
             return Err(YssError::new(
@@ -156,11 +149,8 @@ pub(crate) fn execute(
         }
         _ => {}
     }
-    if let Some(command) = &args.command {
-        check_retired_or_unsupported(command)?;
-        if let WorkbenchCommand::Clauses(c) = command {
-            operations::validate_clauses_args(c)?;
-        }
+    if let Some(WorkbenchCommand::Clauses(c)) = &args.command {
+        operations::validate_clauses_args(c)?;
     }
 
     // Pre-validate and normalize --source (+ optional --root) before instance discovery
@@ -195,6 +185,7 @@ pub(crate) fn execute(
     cancel.check()?;
     let result = match &args.command {
         None => {
+            session.require_capability("spec-reader")?;
             open_browser(&session, args.no_open, err)?;
             return Ok(None);
         }

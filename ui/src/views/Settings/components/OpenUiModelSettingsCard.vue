@@ -139,7 +139,7 @@ onScopeDispose(() => { owner.abort() })
       <div>
         <h2>OpenUI 视图编排模型</h2>
         <p class="muted">
-          统一作用于 Spec 进度研判、跨 Spec 态势问答与 Bot 智能排障；默认授予宿主最大可用权限并优先低思考档。
+          用于 Bot 智能排障。默认授予宿主最大可用权限并优先低思考档。
         </p>
       </div>
       <Button type="button" size="sm" variant="outline" :disabled="loading" @click="load(true)">

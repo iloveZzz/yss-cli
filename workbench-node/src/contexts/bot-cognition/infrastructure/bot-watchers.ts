@@ -104,7 +104,7 @@ function isActiveStatus(status: WatcherStatus): boolean {
 }
 
 /**
- * Bounded read-only Watcher (MR / team step) & Heartbeat (single-chat follow-up) service (FR-02 / AC-02).
+ * Bounded read-only Watcher (MR) & Heartbeat (single-chat follow-up) service (FR-02 / AC-02).
  * Strictly zero-write, zero worktree mutation, zero auto-Mandate resume, forced pause on cold restart.
  */
 export class BotWatcherService {
@@ -134,7 +134,7 @@ export class BotWatcherService {
   private allWatchers(): StoredBotWatcher[] {
     return this.store.extensionRows(BOT_WATCHER_KIND)
       .map(asWatcher)
-      .filter((w): w is StoredBotWatcher => w !== null)
+      .filter((w): w is StoredBotWatcher => w !== null && w.kind !== 'team_watcher')
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
@@ -158,7 +158,7 @@ export class BotWatcherService {
 
   get(id: string): StoredBotWatcher {
     const w = asWatcher(this.store.extensionById(BOT_WATCHER_KIND, opaqueId.parse(id)))
-    if (!w || w.accessHidden) {
+    if (!w || w.accessHidden || w.kind === 'team_watcher') {
       throw new WorkbenchError('NOT_FOUND', '未找到可查阅的盯盘或会话跟进记录。', 404)
     }
     return w
@@ -218,6 +218,9 @@ export class BotWatcherService {
   }
 
   create(body: unknown, actor?: { delegatedBy?: string | null }): { watcher: StoredBotWatcher, deduplicated: boolean } {
+    if ((body as { kind?: unknown } | null)?.kind === 'team_watcher') {
+      throw new WorkbenchError('NOT_IMPLEMENTED', '团队规格进度盯盘已停用。', 410)
+    }
     const input = createWatcherSchema.parse(body)
     const delegatedBy = actor?.delegatedBy ?? input.delegatedBy ?? null
 
@@ -225,7 +228,7 @@ export class BotWatcherService {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止创建他人个人单聊会话跟进（Heartbeat）。', 403)
     }
     if (delegatedBy && input.kind === 'mr_watcher') {
-      throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）仅可盯盘具 view 交集的团队步骤，禁止创建 MR 盯盘。', 403)
+      throw new WorkbenchError('FORBIDDEN', '受托账号不能创建 MR 盯盘。', 403)
     }
 
     const isHeartbeat = input.kind === 'conversation_heartbeat'
@@ -476,7 +479,7 @@ export class BotWatcherService {
         return { watcher: updated, outcome: 'changed' }
       }
 
-      // External Watcher (`mr_watcher` or `team_watcher`)
+      // External MR watcher
       const checkRes: WatcherCheckOutcome = overrideOutcome
         ?? (this.callbacks.checkExternalTarget
           ? await this.callbacks.checkExternalTarget(current)
@@ -691,7 +694,7 @@ export class BotWatcherService {
     } catch (error) {
       if (stalled) {
         const w = asWatcher(this.store.extensionById(BOT_WATCHER_KIND, opaqueId.parse(id)))
-        if (w) {
+        if (w && w.kind !== 'team_watcher') {
           return { watcher: w, stalledNotice: '止损已下发、终态待重启核对。' }
         }
       }
@@ -708,7 +711,7 @@ export class BotWatcherService {
     }
   }
 
-  /** Cascade close when target MR/team/conversation/assistant is terminated, archived, deleted, or revoked. */
+  /** Cascade close when target MR/conversation/assistant is terminated, archived, deleted, or revoked. */
   closeByTarget(filter: {
     projectId?: string
     deliveryId?: string

@@ -40,6 +40,7 @@ const props = withDefaults(defineProps<{
   refreshKey?: string | number | null
   active?: boolean
   supplied?: SourceDocument
+  specReader?: boolean
   documentKey?: string
   scrollContainer?: HTMLElement | null
   toolbarTarget?: HTMLElement | null
@@ -79,7 +80,7 @@ const readVersion = computed(() => props.supplied
     documentKey.value,
     props.refreshKey,
     props.runId ? undefined : sourceVersions.value[props.specId],
-    props.runId ? undefined : snapshot.value?.specs.find((spec) => spec.record.id === props.specId)?.content.artifactDigest,
+    props.runId ? undefined : snapshot.value?.specs.find((spec) => spec.record.id === props.specId)?.content?.artifactDigest,
     retry.value
   ])
 )
@@ -142,7 +143,9 @@ function updateReadingPosition() {
     ?? headings.value[0]
   if (current && current.id !== currentHeading.value) {
     currentHeading.value = current.id
-    emit('position', current.id)
+    // An inner table can still be scrolling after the outer reader stops. A passive heading
+    // update must not replace the clause locator while that row is becoming visible.
+    if (!props.clause) emit('position', current.id)
   }
 }
 useEventListener(
@@ -449,7 +452,7 @@ function followLink(event: MouseEvent) {
       : null
   if (!link) return
   event.preventDefault()
-  if (props.supplied) {
+  if (props.supplied && !props.specReader) {
     emit('follow', link.dataset.documentLink ?? '')
     return
   }
@@ -467,19 +470,20 @@ function followLink(event: MouseEvent) {
 <template>
   <Card
     class="panel preview block shadow-none"
-    :class="{ 'preview-embedded': embedded, 'preview-wiki': supplied }"
+    :class="{ 'preview-embedded': embedded, 'preview-wiki': supplied && !specReader }"
     role="region"
-    :aria-label="supplied ? '知识库正文' : documentPath ? '关联文档' : '主规格正文'"
+    :aria-label="supplied && !specReader ? '知识库正文' : documentPath ? '关联文档' : '主规格正文'"
     :data-reader-find="active ? findId : undefined"
     :data-reader-find-key="documentKey"
     tabindex="-1"
   >
     <Teleport :to="toolbarTarget ?? 'body'" :disabled="!toolbarTarget">
       <header ref="toolbar" class="reader-toolbar" :class="{ 'reader-toolbar-mounted': toolbarTarget }">
-        <h2 v-if="!embedded && !supplied" class="reader-label">
+        <h2 v-if="!embedded && (!supplied || specReader)" class="reader-label">
           <FileText :size="16" aria-hidden="true" />
           {{ documentPath ? '关联文档' : '主规格' }}
         </h2>
+        <slot name="references" />
         <div class="reader-tools">
           <Button v-if="source && active" type="button" variant="ghost" size="icon-xs" aria-label="在正文中查找"
             title="在正文中查找（Ctrl+F / ⌘F）" aria-keyshortcuts="Control+F Meta+F" :data-reader-find-trigger="findId">
@@ -549,7 +553,7 @@ function followLink(event: MouseEvent) {
       <Empty v-else-if="!error"><EmptyDescription>暂无正文</EmptyDescription></Empty>
       <LoadingIndicator :active="loading && !!source" placement="overlay" />
     </LoadingRegion>
-    <Collapsible v-if="!embedded && !supplied" class="preview-note">
+    <Collapsible v-if="!embedded && (!supplied || specReader)" class="preview-note">
       <CollapsibleTrigger>阅读说明</CollapsibleTrigger>
       <CollapsibleContent>
         <p>相对链接在工作台内打开，外部链接在新窗口打开。图片不会自动加载。</p>

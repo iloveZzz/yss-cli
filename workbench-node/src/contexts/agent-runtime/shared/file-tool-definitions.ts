@@ -20,7 +20,7 @@ export function homeWorkspaceDefinition(mode: HomeMode) {
     homeActionHint(mode),
     'search 在指定目录或文件内按区分大小写的单行字面量查找，省略路径从工程根开始。每文件最多 3 行，总计最多 40 行。结果不完整时缩小范围。',
     mode.readOnly ? '' : '编辑前 read 目标原文。edit 用唯一的 oldText 和 newText，write 用 content。',
-    mode.filesOnly ? '' : 'spec_list 查询工作台未关闭 Spec，spec_request 使用返回的 specId。这两项可省略 project。已移除成员会询问恢复。',
+    mode.filesOnly ? '' : 'spec_list 查询可读的规格，spec_request 按返回的 specId 查原文、条款与证据。这两项可省略 project。已移除成员会询问恢复。',
     mode.filesOnly || mode.readOnly ? '' : 'run 用 argv 参数数组，background 为 true 时后台运行，stop 停止该成员的服务。',
   ].filter(Boolean).join('')
   return {

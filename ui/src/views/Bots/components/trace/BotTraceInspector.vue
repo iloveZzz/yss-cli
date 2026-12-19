@@ -815,7 +815,7 @@ const compactions: Record<string, string> = {
             </div>
             <div v-if="recovery" class="bt-sub-block space-y-1 text-xs">
               <strong>{{ recovery.host }} · {{ recovery.restricted ? '部分上下文恢复，文件权限见消息头' : '恢复依据' }}</strong>
-              <p v-if="recovery.source">{{ recovery.source === 'parent' ? '原话题交接' : recovery.source === 'current' ? '本话题确认摘要' : '分支记录' }}{{ recovery.through ? ' · 至第 ' + recovery.through + ' 轮' : '' }}</p>
+              <p v-if="recovery.source">{{ recovery.source === 'topic' ? '本话题 · 可见历史对话与用户答复' : recovery.source === 'parent' ? '原话题交接' : recovery.source === 'current' ? '本话题确认摘要' : '分支记录' }}{{ recovery.through ? ' · 至第 ' + recovery.through + ' 轮' : '' }}</p>
               <p v-if="recovery.rounds.length">本话题轮次 {{ recovery.rounds.join('、') }}</p>
               <p v-if="recovery.earlier || recovery.omitted">早期原话和回执 {{ recovery.earlier }} 轮 · 未完整带入 {{ recovery.omitted }} 轮</p>
               <p v-if="recovery.unknownReceipt">写入结果待核对，禁止重放原操作。</p>

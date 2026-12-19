@@ -5,7 +5,6 @@ export type HomeUrgentBlockerKind =
   | 'recovery_required'
   | 'queue_blocked'
   | 'delegation_write_lock'
-  | 'team_pending_report'
 
 export type HomeAiAttentionSourceKind =
   | 'conversation'
@@ -47,31 +46,6 @@ export interface HomeUrgentBlocker {
   scope: 'project' | 'global'
   expiresAt?: string
   updatedAt: string
-  actionLabel: string
-  route: HomeRouteTarget
-}
-
-export type HomeSpecReminderCategory =
-  | 'decision'
-  | 'research'
-  | 'signoff'
-  | 'overdue'
-  | 'writeback'
-  | 'ready'
-
-export interface HomeSpecReminderItem {
-  id: string
-  category: HomeSpecReminderCategory
-  categoryLabel: string
-  specId: string
-  specTitle: string
-  projectId: string | null
-  projectName: string
-  title: string
-  detail: string
-  blocking: boolean
-  needsReconfirmation?: boolean
-  count: number
   actionLabel: string
   route: HomeRouteTarget
 }
@@ -143,12 +117,6 @@ export interface WorkbenchHomeSummary {
     scopedHiddenOtherCount: number
     items: HomeAiAttentionItem[]
   }
-  specReminders?: {
-    total: number
-    pending?: number
-    questionTotal?: number
-    items: HomeSpecReminderItem[]
-  }
   running: {
     total: number
     jobsTotal: number
@@ -190,8 +158,6 @@ export function blockerKindLabel(kind: HomeUrgentBlockerKind): string {
       return '写队列中断'
     case 'delegation_write_lock':
       return '委派写锁'
-    case 'team_pending_report':
-      return '团队待提交'
   }
 }
 

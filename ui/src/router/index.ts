@@ -1,6 +1,7 @@
 import { shallowReadonly, shallowRef } from 'vue'
 import { createRouter, createWebHashHistory, type RouteLocationNormalized } from 'vue-router'
 import Workbench from '@/views/Workbench/index.vue'
+import { specRoute } from '@/services/desktop-spec-navigation'
 
 const Projects = () => import('@/views/Projects/index.vue')
 const ProjectDetail = () => import('@/views/ProjectDetail/index.vue')
@@ -75,16 +76,17 @@ function tryAutoReload(targetFullPath: string) {
 }
 
 const positions = new Map<string, number>()
-function legacyAgentDestination(to: Pick<RouteLocationNormalized, 'params' | 'query'>) {
-  const { round, session } = to.query
-  if (typeof round === 'string' && /^[a-f0-9]{32}$/.test(round)) {
-    return { path: '/jobs/' + round, query: { detail: '1' } }
-  }
-  const specId = to.params.specId
-  if (typeof session === 'string' && /^[a-f0-9]{32}$/.test(session)) {
-    return { path: '/jobs', query: { run: session, spec: typeof specId === 'string' ? specId : undefined } }
-  }
-  return { path: typeof specId === 'string' ? '/specs/' + encodeURIComponent(specId) : '/workbench' }
+const specListParams = new Set([
+  'q', 'project', 'spec', 'viewId', 'activity', 'sourceProblems', 'sort', 'scope', 'view',
+  'cDim', 'cQ', 'cProject', 'cSpec', 'cInactive'
+])
+
+function legacyAgentDestination(to: Pick<RouteLocationNormalized, 'params' | 'fullPath' | 'path'>) {
+  const path = '/specs/' + encodeURIComponent(String(to.params.specId))
+  const destination = specRoute(path + to.fullPath.slice(to.path.length).split('#')[0])
+  if (!destination) return { path: '/specs', query: {}, hash: '' }
+  const safe = router.resolve(destination)
+  return { path: safe.path, query: safe.query, hash: '' }
 }
 export const router = createRouter({
   history: createWebHashHistory(),
@@ -124,18 +126,13 @@ router.beforeEach((to, from) => {
   positions.set(from.fullPath, window.scrollY)
   const query = { ...to.query }
   let changed = false
-  if ('entity' in query && query.entity !== 'spec') {
-    query.entity = 'spec'
-    changed = true
-  }
-  if ('taskId' in query) {
-    delete query.taskId
-    changed = true
-  }
-  const tabs = Array.isArray(query.tab) ? query.tab : [query.tab]
-  if (tabs.includes('tasks') || (to.meta.specDetail && tabs.includes('run'))) {
-    delete query.tab
-    changed = true
+  if (to.path === '/specs') {
+    for (const key of Object.keys(query)) {
+      if (!specListParams.has(key) || (key === 'view' && query.view !== 'clauses')) {
+        delete query[key]
+        changed = true
+      }
+    }
   }
   if (changed) return { path: to.path, query, hash: to.hash, replace: true }
   failure.value = undefined

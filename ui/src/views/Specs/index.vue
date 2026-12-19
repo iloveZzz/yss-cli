@@ -35,13 +35,12 @@ import { useSpecWorkItems } from '@/domains/spec'
 import SavedViews from './components/SavedViews.vue'
 import WorkFilters from './components/WorkFilters.vue'
 import GlobalClausesView from './components/GlobalClausesView.vue'
-import SpecPortfolioAnalysisView from './portfolio-analysis/SpecPortfolioAnalysisView.vue'
 const { catalog, catalogError, refreshCatalog } = useWorkbenchCatalog()
 const { selectedHomeId, activeHome, homeLabel, homeProjectIds, homeSyncIds, homeIssue, loading: homeLoading, refreshHomes, selectHome } = useWorkbenchHomes()
 const route = useRoute()
 const scopedHome = computed(() => route.query.scope !== 'all' && selectedHomeId.value)
 const ancestors = computed(() => scopedHome.value && homeLabel.value ? [{ label: homeLabel.value, to: '/projects' }] : [])
-const { filters, viewId, update, toggle, apply, clear, detachView } =
+const { filters, viewId, savedViewOnly, update, toggle, apply, clear, detachView } =
   useSpecFilters()
 const id = useId()
 const scopedProjectIds = computed(() => {
@@ -50,16 +49,16 @@ const scopedProjectIds = computed(() => {
   return ids ? (selected.length ? selected.filter(id => ids.includes(id)) : ids) : selected
 })
 const query = computed(() => scopedHome.value ? { ...filters.value, projectIds: scopedProjectIds.value } : filters.value)
-const queryEnabled = computed(() => !scopedHome.value || scopedProjectIds.value.length > 0)
+const queryEnabled = computed(() => !savedViewOnly.value && route.query.view !== 'clauses' && (!scopedHome.value || scopedProjectIds.value.length > 0))
 const {
   result: lastResult, resultsCurrent, loading, loadingMore, error,
-  verification, verificationError, confirmationUpdating, writable, refresh: reread, loadMore
+  verification, verificationError, writable, refresh: reread, loadMore
 } = useSpecWorkItems(query, queryEnabled)
 const result = computed(() => queryEnabled.value && (!scopedHome.value || resultsCurrent.value) ? lastResult.value : undefined)
 // Keep explicit project filters when switching Home. Clearing an empty intersection
 // would unexpectedly widen a subsequent refresh to every member of that Home.
 const sync = provideSpecSync(() => {
-  if (route.query.view === 'portfolio' || route.query.view === 'clauses') return
+  if (route.query.view === 'clauses') return
   const projectIds = filters.value.projectIds
   if (scopedHome.value) {
     if (homeLoading.value || homeIssue.value) return
@@ -69,15 +68,19 @@ const sync = provideSpecSync(() => {
   }
   return projectIds.length ? { kind: 'projects', projectIds } : { kind: 'all' }
 }, reread, false)
-const refresh = () => sync.refresh()
-const busy = computed(() => loading.value || sync.busy.value)
+const globalClausesRef = useTemplateRef<InstanceType<typeof GlobalClausesView>>('global-clauses-view')
+const refresh = async () => route.query.view === 'clauses'
+  ? globalClausesRef.value?.refresh()
+  : sync.refresh()
+const busy = computed(() => loading.value || sync.busy.value || !!globalClausesRef.value?.loading)
 registerWorkbenchRouteReads({ sync: true, busy, readAt: computed(() => result.value?.readAt), refresh })
 const showPlaceholder = computed(() =>
   queryEnabled.value && !registered.value.length && !error.value && verification.value !== 'failed' &&
   (loading.value || verification.value === 'pending') &&
   (!result.value?.projectionVersion || (!resultsCurrent.value && !result.value.items.length))
 )
-const resultsLoading = computed(() => showPlaceholder.value || !queryEnabled.value && homeLoading.value)
+const resultsLoading = computed(() => showPlaceholder.value ||
+  (!queryEnabled.value && homeLoading.value) || (savedViewOnly.value && !catalog.value && !catalogError.value))
 const displayKey = computed(() => JSON.stringify([scopedHome.value, filters.value]))
 const display = computed(() => {
   let value = displays.get(displayKey.value)
@@ -94,16 +97,9 @@ const activeFilterCount = computed(() => {
   const q = filters.value
   return (q.q ? 1 : 0) +
     q.projectIds.length +
-    q.stages.length +
-    q.statuses.length +
-    q.contentStatuses.length +
-    q.reminderKinds.length +
-    q.attention.length +
     q.specIds.length +
     Number(q.activity !== 'active') +
-    Number(q.includeClosed) +
-    Number(q.sourceProblemsOnly) +
-    Number(q.needsReconfirmation)
+    Number(q.sourceProblemsOnly)
 })
 function tableScrollEl() {
   return document.querySelector<HTMLElement>('#main .work-items-scroll')
@@ -174,7 +170,7 @@ watch(
 )
 const projects = computed(() => catalog.value?.projects ?? [])
 const registered = computed(() => {
-  if (!queryEnabled.value || result.value?.projectionVersion) return []
+  if (!queryEnabled.value || query.value.q || query.value.sourceProblemsOnly || result.value?.projectionVersion) return []
   const { projectIds, specIds, activity } = query.value
   const enabled = new Set(projects.value.filter((project) => project.active).map((project) => project.id))
   return catalog.value?.specs.filter((spec) => {
@@ -192,10 +188,8 @@ const missingScope = computed(
 )
 const coverage = computed(() => resultsCurrent.value ? result.value?.coverage : undefined)
 const router = useRouter()
-const globalClausesRef = useTemplateRef<InstanceType<typeof GlobalClausesView>>('global-clauses-view')
-const portfolioViewRef = useTemplateRef<InstanceType<typeof SpecPortfolioAnalysisView>>('portfolio-analysis-view')
-const specsViewMode = computed<'specs' | 'clauses' | 'portfolio'>({
-  get: () => (route.query.view === 'clauses' ? 'clauses' : route.query.view === 'portfolio' ? 'portfolio' : 'specs'),
+const specsViewMode = computed<'specs' | 'clauses'>({
+  get: () => (route.query.view === 'clauses' ? 'clauses' : 'specs'),
   set: (v) => {
     void router.replace({ query: { ...route.query, view: v === 'specs' ? undefined : v } })
   }
@@ -204,13 +198,7 @@ const refreshLabel = computed(() => busy.value && !loadingMore.value && result.v
 const pageActionsInToolbar = useDshPageActions(() => {
   if (specsViewMode.value === 'clauses') {
     return [
-      { id: 'refresh-clauses', label: '刷新条款统计', run: () => { void globalClausesRef.value?.refresh() } },
-      { id: 'associate-spec', label: '关联更多 Spec', run: () => router.push('/projects') }
-    ]
-  }
-  if (specsViewMode.value === 'portfolio') {
-    return [
-      { id: 'refresh-portfolio', label: '刷新态势', run: () => { void portfolioViewRef.value?.refresh() } },
+      { id: 'refresh-clauses', label: '刷新条款', run: () => { void globalClausesRef.value?.refresh() } },
       { id: 'associate-spec', label: '关联更多 Spec', run: () => router.push('/projects') }
     ]
   }
@@ -220,7 +208,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
   ]
 })
 function all() {
-  update({ activity: 'all', includeClosed: true, statuses: [] })
+  update({ activity: 'all' })
 }
 </script>
 <template>
@@ -244,16 +232,7 @@ function all() {
           :aria-pressed="specsViewMode === 'clauses'"
           @click="specsViewMode = 'clauses'"
         >
-          FR / AC 索引与统计
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          :aria-pressed="specsViewMode === 'portfolio'"
-          @click="specsViewMode = 'portfolio'"
-        >
-          态势问答
+          需求与验收
         </Button>
       </div>
       <RouterLink v-if="!pageActionsInToolbar" to="/projects" class="text-link">关联更多 Spec ↗</RouterLink>
@@ -263,16 +242,11 @@ function all() {
     v-if="specsViewMode === 'clauses'"
     ref="global-clauses-view"
     :projects="projects"
+    :specs="catalog?.specs ?? []"
     :home-project-ids="scopedHome ? homeProjectIds : undefined"
+    :selection="filters"
+    :view-unavailable="savedViewOnly"
     :hide-refresh-button="pageActionsInToolbar"
-  />
-  <SpecPortfolioAnalysisView
-    v-else-if="specsViewMode === 'portfolio'"
-    ref="portfolio-analysis-view"
-    :projects="projects"
-    :initial-project-id="typeof route.query.project === 'string' ? route.query.project : undefined"
-    :initial-question="typeof route.query.q === 'string' ? route.query.q : undefined"
-    @switch-to-clauses="specsViewMode = 'clauses'"
   />
   <template v-else>
   <TeamSpecList />
@@ -327,16 +301,13 @@ function all() {
   </Card>
   <div class="results-toolbar">
     <span class="result-count" role="status">
-      <template v-if="confirmationUpdating">
-        {{ error || verification === 'failed' ? '确认已保存，列表核对失败。' : '确认已保存，正在更新列表。' }}
-      </template>
-      <template v-else-if="result?.projectionVersion">
+      <template v-if="result?.projectionVersion">
         <strong>{{ result.total }}</strong>
         项结果
-        <span v-if="result.readBasis === 'recorded'" class="muted">· 本机登记与历史记录</span>
+        <span v-if="result.readBasis === 'recorded'" class="muted">· 本机登记</span>
         <span v-if="result.items.length < result.total">· 已显示 {{ result.items.length }} 项</span>
       </template>
-      <span v-if="loading && result?.projectionVersion && !confirmationUpdating" class="muted">{{ loadingMore ? ' · 正在追加' : ' · 刷新中' }}</span>
+      <span v-if="loading && result?.projectionVersion" class="muted">{{ loadingMore ? ' · 正在追加' : ' · 刷新中' }}</span>
     </span>
     <SpecSyncStatus />
     <Button v-if="!pageActionsInToolbar" type="button" variant="ghost" :disabled="busy || !queryEnabled" @click="refresh">
@@ -355,19 +326,25 @@ function all() {
     <Button type="button" variant="outline" @click="refreshCatalog()">重试</Button>
   </Alert>
   <Alert v-if="missingScope" class="notice warning" role="status">
-    筛选引用的工程或 Spec 不存在，结果保持为空。请移除上方标记为“已失效”的条件。
+    部分筛选条件不可用，可移除相应条件后再查。
   </Alert>
   <Alert v-if="error || verification === 'failed'" role="alert" class="notice error">
-    {{ error || verificationError || 'Spec 进度核对失败。' }}
+    {{ error || verificationError || '规格来源核对失败。' }}
     {{ result?.projectionVersion ? '保留上次查询结果。' : '' }}
     <Button type="button" variant="outline" :disabled="loading" @click="refresh">重试</Button>
   </Alert>
   <p v-else-if="verification === 'stale'" class="muted" role="status">正在核对变化，当前显示上次核实结果。</p>
   <p v-else-if="loading && result?.items.length && !resultsCurrent" class="muted view-note">正在载入新结果，以下暂为上次查询。</p>
-  <LoadingRegion :loading="resultsLoading" class="specs-results-region" variant="table" :columns="5" :rows="4" label="正在载入 Spec 列表…">
+  <LoadingRegion :loading="resultsLoading" class="specs-results-region" variant="table" :columns="3" :rows="4" label="正在载入 Spec 列表…">
     <RegisteredSpecs v-if="registered.length" :projects="projects" :specs="registered"
       :failed="!!error || verification === 'failed'" />
-    <Empty v-if="!queryEnabled" class="panel query-empty">
+    <Empty v-if="savedViewOnly" class="panel query-empty">
+      <EmptyHeader><EmptyTitle>当前视图不可用</EmptyTitle></EmptyHeader>
+      <EmptyContent>
+        <Button type="button" variant="outline" @click="clear">返回规格列表</Button>
+      </EmptyContent>
+    </Empty>
+    <Empty v-else-if="!queryEnabled" class="panel query-empty">
       <EmptyHeader>
         <EmptyTitle><h2>当前 Home 内无匹配规格</h2></EmptyTitle>
       </EmptyHeader>
@@ -377,20 +354,19 @@ function all() {
       </EmptyContent>
     </Empty>
     <template v-else-if="result?.projectionVersion">
-      <Empty v-if="!result.items.length && !confirmationUpdating" class="panel query-empty" :aria-busy="loading" aria-label="查询结果为空">
+      <Empty v-if="!result.items.length" class="panel query-empty" :aria-busy="loading" aria-label="查询结果为空">
         <EmptyHeader>
           <EmptyTitle><h2>{{ resultsCurrent ? '没有匹配的 Spec' : '上次查询没有匹配的 Spec' }}</h2></EmptyTitle>
-          <EmptyDescription>可清除筛选，或将已关闭与停用记录纳入当前查询。</EmptyDescription>
+          <EmptyDescription>可清除筛选，或将停用记录纳入当前查询。</EmptyDescription>
         </EmptyHeader>
         <EmptyContent class="query-empty-actions">
           <Button type="button" variant="outline" @click="clear">清除筛选</Button>
-          <Button type="button" variant="ghost" @click="all">显示已关闭与停用</Button>
+          <Button type="button" variant="ghost" @click="all">显示停用记录</Button>
         </EmptyContent>
       </Empty>
-      <Card v-else-if="result.items.length" class="panel result-list gap-0 p-0 shadow-none" data-glass-surface>
-        <WorkItemRows :items="result.items" bounded :refreshing="loading && !loadingMore"
-          :registration-query="query" :registration-disabled="!resultsCurrent || !!error || confirmationUpdating" />
-        <div v-if="!confirmationUpdating && result.total > result.items.length" class="load-more">
+      <Card v-else-if="result.items.length" class="panel result-list gap-0 p-0 shadow-none" :inert="!resultsCurrent" data-glass-surface>
+        <WorkItemRows :items="result.items" bounded :refreshing="loading && !loadingMore" />
+        <div v-if="result.total > result.items.length" class="load-more">
           <Button type="button" variant="outline" :disabled="loading || !writable" @click="loadMore()">
             <LoadingIndicator :active="loadingMore" />
             {{ loadingMore ? '正在加载更多…' : '加载更多' }}（已显示 {{ result.items.length }} / {{ result.total }}）
@@ -404,13 +380,10 @@ function all() {
     <CollapsibleContent>
       <div>
         <p>
-          启用且已关闭 {{ coverage.closed }} 项，停用
+          停用
           {{ coverage.inactive }} 项。未登记目录和未接入平台不在当前覆盖范围。
         </p>
-        <p v-if="!filters.includeClosed && !filters.needsReconfirmation && !filters.attention.length && !filters.reminderKinds.includes('ready')">
-          当前已隐藏已完成与已取消记录。
-        </p>
-        <Button type="button" variant="ghost" @click="all">显示已关闭与停用</Button>
+        <Button type="button" variant="ghost" @click="all">显示停用记录</Button>
       </div>
     </CollapsibleContent>
   </Collapsible>

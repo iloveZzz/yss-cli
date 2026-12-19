@@ -3,6 +3,7 @@ import type { BotDeliveryService } from '../delivery-autonomy/index.js'
 import type { BotL1DraftService } from '../delivery-autonomy/index.js'
 import type { ActiveProjectRootPort } from './application/team-progress-resolver.js'
 import { createTeamProgressResolver, resolveGitRepoIdentity } from './application/team-progress-resolver.js'
+import { TeamDevice } from './application/team-device.js'
 import { BotTeamBridgeService } from './application/bridge/bot-team-bridge-service.js'
 import type { TeamBridgeDeliveryPort } from './application/bridge/team-bridge-types.js'
 import { MrTriageService } from './application/triage/mr-triage-service.js'
@@ -28,16 +29,19 @@ export interface TeamForgeContextDeps {
 export function createTeamForgeContext(deps: TeamForgeContextDeps) {
   const forgeReads = new ForgeReads(deps.store)
   const teamForgeRepo = new TeamForgeRepository(deps.store, forgeReads, deps.specGovernance)
+  if (process.env.YSS_WORKBENCH_RETIRE_SPEC_RECORDS === '1') {
+    try {
+      teamForgeRepo.retireReviewMarkers()
+      new TeamDevice(deps.store.directory).retireLegacyFiles()
+    }
+    catch { console.warn('团队暂存记录无法完整核对，已保护原始材料。') }
+  }
   const createBridgeAndTriage = () => {
     const delivery = deps.delivery()
     const l1Drafts = deps.l1Drafts()
-    const teamBridge = new BotTeamBridgeService(
-      deps.workbench,
-      delivery,
-      undefined,
-      l1Drafts,
-      deps.deliveryPort?.(),
-    )
+    const deliveryPort = deps.deliveryPort?.()
+    if (!deliveryPort) throw new Error('Missing delivery port')
+    const teamBridge = new BotTeamBridgeService(deps.workbench, delivery, deliveryPort)
     const triage = new MrTriageService(deps.workbench, delivery, undefined, {
       analyzer: createIsolatedReadOnlyTriageAnalyzer({ dataDir: deps.store.directory }),
       l1DraftSink: l1Drafts,

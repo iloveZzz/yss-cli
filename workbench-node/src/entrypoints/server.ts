@@ -18,14 +18,12 @@ import {
   unregisterActiveInstance,
   type InstanceSourceKind,
 } from '../kernel/instance-registry.js'
-import { ProgressPilot } from './progress-pilot/progress-pilot.js'
-import type { PilotGenerator } from './progress-pilot/progress-pilot-model.js'
 import {
   errorBody, protocolVersion, sameSecret, sessionFile, sha256, sessionInfo, type SessionInfo, WorkbenchError,
 } from '../protocol.js'
 import type { PlatformIdentity } from '../runtime/capability-policy.js'
 import { ServiceLifetime, type LifetimeStopResult } from '../runtime/lifetime.js'
-import { SpecSyncService, type SpecReadModel } from '../contexts/spec-governance/index.js'
+import { retireLocalRecords, SpecSyncService, type SpecReadModel } from '../contexts/spec-governance/index.js'
 import { newId, parseJson, WorkbenchStore } from '../store.js'
 import {
   apiAuthGateMiddleware, apiJsonAndActiveMiddleware, securityAndOriginMiddleware,
@@ -44,9 +42,7 @@ import { registerGuiControlRoutes } from '../transport/http/routes/gui-control.j
 import { registerPiRuntimeRoutes } from '../transport/http/routes/pi-runtime.js'
 import { registerProjectAndSpecRoutes } from '../transport/http/routes/projects-specs.js'
 import { registerChannelHomeRoutes } from '../transport/http/routes/channel-home.js'
-import { registerProgressPilotRoutes } from '../transport/http/routes/progress-pilot.js'
 import { registerOpenUiSettingsRoutes } from '../transport/http/routes/openui-settings.js'
-import { registerSpecPortfolioAnalysisRoutes } from '../transport/http/routes/spec-portfolio-analysis.js'
 import { registerBotTraceDiagnosisRoutes } from '../transport/http/routes/bot-trace-diagnosis.js'
 import { registerDesktopService, type DesktopOwner } from '../transport/http/routes/desktop-service.js'
 import { terminalJobStatus } from '../kernel/storage/history.js'
@@ -67,7 +63,6 @@ export interface StartServerOptions {
   readonly realtime?: RealtimeHubOptions
   readonly agentRuntimes?: AgentRuntimeRegistryOptions
   readonly cleanupTimeoutMs?: number
-  readonly progressPilot?: { readonly enabled: boolean; readonly generator?: PilotGenerator }
   readonly sourceKind?: InstanceSourceKind
   readonly hostMode?: 'desktop' | 'daemon'
   readonly desktopOwner?: DesktopOwner
@@ -298,11 +293,6 @@ export async function startServer(
   const mobilePush = new MobilePushDispatcher(mobileControl)
   const mobileBridge = new MobileTunnelBridge(ctx, mobilePush)
   const previews = new PrototypePreview()
-  const progressPilot = new ProgressPilot(
-    ctx,
-    options.progressPilot?.enabled ?? process.env.YSS_WORKBENCH_PROGRESS_PILOT !== '0',
-    options.progressPilot?.generator,
-  )
   lifetime.add('prototype-previews', () => previews.close())
   lifetime.add('gui-control', () => services.guiControl.shutdownAllActiveRounds())
 
@@ -314,9 +304,7 @@ export async function startServer(
   registerViewRoutes(app, ctx)
   registerProjectAndSpecRoutes(app, ctx, previews)
   registerChannelHomeRoutes(app, ctx, engineering)
-  registerProgressPilotRoutes(app, ctx, progressPilot)
   registerOpenUiSettingsRoutes(app, ctx)
-  registerSpecPortfolioAnalysisRoutes(app, ctx)
   registerBotTraceDiagnosisRoutes(app, ctx)
   registerTeamRoutes(app, ctx)
   registerWikiAndForgeRoutes(app, ctx)
@@ -388,16 +376,12 @@ export async function startServer(
     structuredInputs.startupReconcile()
     setupGuide.startupReconcile()
     piManager.startupReconcile()
-    const team = ctx.teamBridge.team
-    let teamAccess: Promise<Awaited<ReturnType<typeof team.projects>> | null> | undefined
-    await ctx.workbench.reconcileLedger(async id => {
-      const ids = ctx.deliveryRepo.teamIdsForProject(id)
-      if (!ids.length) return true
-      if (!team.configured()) return false
-      const access = await (teamAccess ??= team.projects().catch(() => null))
-      return access?.freshness === 'online' && ids.every(key =>
-        access.value.items.some(p => p.id === key && p.permissions.includes('view')))
-    })
+    // Disposal is explicitly enabled by the local owner. Team-bound evidence requires its
+    // own authority and must never be removed by a local upgrade flag.
+    if (process.env.YSS_WORKBENCH_RETIRE_SPEC_RECORDS === '1') {
+      retireLocalRecords(ctx.workbench.store, id =>
+        ctx.deliveryRepo.teamIdsForProject(id).length === 0 && ctx.workbench.projectDirectoryStatus(id).available)
+    }
     await unitOfWork.replayPendingOutbox()
 
     await new Promise<void>((resolve, reject) => {
@@ -487,8 +471,6 @@ export async function startServer(
     lifetime.add('handoff', () => { handoff.close() })
     lifetime.add('memory-evolution', () => { memoryEvolution.close() })
     lifetime.add('coordinator-mandates', () => { coordinatorMandates.close() })
-    lifetime.add('progress-pilot', () => progressPilot.close())
-    lifetime.add('portfolio-analysis', () => ctx.portfolioAnalysis.close())
     lifetime.add('trace-diagnosis', () => ctx.traceDiagnosis.close())
     lifetime.add('pi-manager', () => { piManager.close() })
 

@@ -18,7 +18,6 @@ const target = z.object({
   projectId: identifier.nullish(), specId: identifier.nullish(),
 }).strict()
 const refreshRequest = z.object({ id: identifier, requestId: identifier }).strict()
-const invalidTarget = () => new WorkbenchError('INVALID_INPUT', '请输入平台实例、完整仓库路径和正整数编号。')
 
 function fields(link: ModelRow) {
   return target.parse(Object.fromEntries(Object.keys(target.shape).flatMap(key =>
@@ -33,7 +32,7 @@ export class LocalExternal {
   ) {}
 
   list() {
-    return this.repo.listExternalLinks()
+    return this.repo.listExternalLinks().filter(row => !row.specId)
   }
 
   async remotes(projectId: string, signal: AbortSignal) {
@@ -47,38 +46,28 @@ export class LocalExternal {
     const selected = { ...value, host: repo.origin, project: repo.slug,
       projectId: value.projectId ?? null, specId: value.specId ?? null }
     if (value.projectId) this.workbench.project(value.projectId)
-    let goalVersion: string | undefined
-    if (value.specId) {
-      const spec = this.workbench.spec(value.specId)
-      const { goal, activeGoalVersion } = this.repo.resolveGoalContext(value.specId)
-      if (value.projectId && value.projectId !== spec.projectId) {
-        const participants = (goal?.goal as ModelRow | undefined)?.participants
-        if (!Array.isArray(participants) || !participants.some(row => row.projectId === value.projectId))
-          throw invalidTarget()
-      }
-      if (value.kind !== 'issue' && activeGoalVersion) goalVersion = activeGoalVersion
-    }
+    if (value.specId) throw new WorkbenchError('GONE', 'Spec 研发关联已停用。', 410)
     const matching = this.list().find(row => row.provider === selected.provider && normalizeForgeOrigin(String(row.host)) === selected.host &&
       (row.provider === 'github' ? String(row.project).toLowerCase() : row.project) === selected.project &&
       row.kind === selected.kind && row.number === selected.number &&
       (row.projectId ?? null) === selected.projectId && (row.specId ?? null) === selected.specId)
     if (matching) return matching
     const id = newId()
-    return this.repo.saveExternalLink(id, { id, ...selected, goalVersion,
+    return this.repo.saveExternalLink(id, { id, ...selected,
       status: 'unread', lastAttemptAt: null, lastSuccessAt: null, lastError: null, data: null })
   }
 
   async refresh(input: unknown, signal: AbortSignal) {
     const { id, requestId } = refreshRequest.parse(input)
     const { store } = this.workbench
+    const link = this.repo.findExternalLink(id)
+    if (!link || link.specId) throw new WorkbenchError('NOT_FOUND', '找不到可用的项目关联。', 404)
     const fingerprint = sha256(JSON.stringify(['externalRefresh', id]))
     const prior = store.mutationReceipt(requestId)
     if (prior) {
       if (prior.requestDigest !== fingerprint) throw new WorkbenchError('CONFLICT', '请求标识已用于不同操作。', 409)
       return prior.result
     }
-    const link = this.repo.findExternalLink(id)
-    if (!link) throw new WorkbenchError('NOT_FOUND', '研发关联不存在。', 404)
     if (Date.now() - Date.parse(String(link.lastAttemptAt)) < 5000)
       throw new WorkbenchError('LOCKED', '请间隔 5 秒后再次读取。', 409)
     const value = fields(link)

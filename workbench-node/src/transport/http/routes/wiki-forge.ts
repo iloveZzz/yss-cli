@@ -1,6 +1,6 @@
 import type { Express, Request } from 'express'
 import { z } from 'zod'
-import { identifier } from '../../../protocol.js'
+import { identifier, WorkbenchError } from '../../../protocol.js'
 import type { TeamRoutesContext } from '../context.js'
 
 const wikiScope = (request: Request) => ({
@@ -20,13 +20,11 @@ export function registerWikiAndForgeRoutes(app: Express, ctx: TeamRoutesContext)
   app.get('/api/issues/sources', ctx.localRead((_request, signal) => ctx.teamForgeRepo.issueSources(signal)))
   app.post('/api/issues/page', ctx.localRead((request, signal) => ctx.forgeReads.issuesPage(request.body, signal)))
   app.post('/api/issues/detail', ctx.localRead((request, signal) => ctx.forgeReads.issueDetail(request.body, signal)))
-  app.post('/api/issues/lifecycle', ctx.localRead((request, signal) =>
-    ctx.teamForgeRepo.matchIssues(request.body, signal)))
-
-  app.get('/api/external', (_request, response) => response.json(ctx.external.list()))
+  app.get('/api/external', (_request, response) => response.json(ctx.external.list().filter(link => !link.specId)))
   app.get('/api/external/remotes/:id', ctx.localRead((request, signal) =>
     ctx.external.remotes(identifier.parse(request.params.id), signal)))
   app.post('/api/external', (request, response) => {
+    if (request.body?.specId) throw new WorkbenchError('GONE', 'Spec 研发关联已停用。', 410)
     const link = ctx.external.add(request.body)
     response.json(link)
   })

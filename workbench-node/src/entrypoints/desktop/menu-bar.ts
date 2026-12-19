@@ -2,38 +2,11 @@ import { BrowserWindow, dialog, ipcMain, screen, type IpcMainInvokeEvent, type R
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
-import { menuBarScope, type MenuBarBucket, type MenuBarScope } from '../../protocol/menu-bar.js'
 import { trackPanelMotion } from './panel-motion.js'
 
-export function menuBarSpecDestination(scope: MenuBarScope, bucket: MenuBarBucket) {
-  if (bucket.count === 0) throw new Error('这个范围目前没有 Spec，请刷新概览。')
-  if (bucket.count === 1 && bucket.specId) {
-    const path = '/specs/' + bucket.specId
-    if (bucket.round) {
-      const query = new URLSearchParams({ tab: 'lifecycle', team: '1', round: bucket.round })
-      if (bucket.item) query.set('item', bucket.item)
-      if (bucket.task) query.set('task', bucket.task)
-      return path + '?' + query
-    }
-    if (bucket.questionId && bucket.category) {
-      return path + '?' + new URLSearchParams({ tab: 'content', category: bucket.category, questionId: bucket.questionId })
-    }
-    if (scope === 'pendingConfirmation') return path + '?tab=content&category=ready'
-    if (scope === 'pendingVerification') return path + '?tab=lifecycle'
-    if (scope === 'pendingHandling') return path
-    return path + '?tab=lifecycle&stage=' + scope
-  }
-  const path = '/specs?scope=all&'
-  if (scope === 'pendingConfirmation') return path + 'reminder=ready&showClosed=true'
-  if (scope === 'pendingVerification') return path + 'reminder=overdue&reminder=research&reminder=writeback&showClosed=true'
-  if (scope === 'pendingHandling') return path + 'reminder=decision&reminder=signoff&showClosed=true'
-  return path + 'stage=' + scope
-}
-
-const actions = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('specOverview'), scope: menuBarScope }).strict(),
-  z.object({ action: z.enum(['workbench', 'workbenchHome', 'bots', 'settings', 'exit', 'dismiss']) }).strict(),
-])
+const actions = z.object({
+  action: z.enum(['workbench', 'workbenchHome', 'specs', 'bots', 'settings', 'exit', 'dismiss']),
+}).strict()
 export type MenuBarAction = z.infer<typeof actions>
 
 function panelBounds(anchor?: Rectangle): Rectangle {
@@ -44,7 +17,7 @@ function panelBounds(anchor?: Rectangle): Rectangle {
   const work = display.workArea
   const margin = 8
   const width = Math.max(1, Math.min(392, work.width - 2 * margin))
-  const height = Math.max(1, Math.min(496, work.height - 2 * margin))
+  const height = Math.max(1, Math.min(348, work.height - 2 * margin))
   const clamp = (value: number, min: number, max: number) => Math.round(Math.max(min, Math.min(value, max)))
   const screenBounds = display.bounds
   if (!anchor || !center || center.x < screenBounds.x || center.x >= screenBounds.x + screenBounds.width ||
@@ -94,7 +67,7 @@ export function createMenuBarPanel(assets: string, preload: string, snapshot: (f
 
   function createWindow() {
     const created = new BrowserWindow({
-      title: 'YSS 工作台菜单栏', width: 392, height: 496,
+      title: 'YSS 工作台菜单栏', width: 392, height: 348,
       frame: false, resizable: false, maximizable: false, minimizable: false, fullscreenable: false,
       skipTaskbar: true, alwaysOnTop: true, transparent: true, hasShadow: true,
       type: process.platform === 'darwin' ? 'panel' : undefined,

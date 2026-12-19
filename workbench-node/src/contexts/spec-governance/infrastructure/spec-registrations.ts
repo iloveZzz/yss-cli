@@ -16,8 +16,8 @@ export function historyField(before: ModelRow | null, after: ModelRow) {
 export function newSpec(projectId: string, sourcePath: string, document: string, time: string) {
   const title = documentTitle(document) ?? basename(sourcePath)
   return {
-    id: newId(), projectId, sourcePath, titleOrigin: 'document', title: title.slice(0, 200), stage: 'unmarked', status: 'unmarked',
-    nextAction: '', blocker: '', notes: '', resources: [], active: true, createdAt: time, updatedAt: time, lastVisitedAt: null,
+    id: newId(), projectId, sourcePath, titleOrigin: 'document', title: title.slice(0, 200),
+    active: true, createdAt: time, updatedAt: time,
   }
 }
 

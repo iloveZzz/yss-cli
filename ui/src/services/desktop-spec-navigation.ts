@@ -1,19 +1,10 @@
 import type { Router } from 'vue-router'
-import { lifecycleStages } from './workbench-model'
 
 const launchKey = 'desktopSpecRoute'
 const navigateEvent = 'yss:desktop-spec-navigate'
-const stages = new Set<string>(lifecycleStages)
-const reminders = new Set(['ready', 'decision', 'signoff', 'overdue', 'research', 'writeback'])
-const teamId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
-const listFilters: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ['reminder', reminders],
-  ['attention', new Set(['unverified', 'needsReview', 'awaitingConfirmation'])],
-  ['showClosed', new Set(['true'])],
-  ['scope', new Set(['all'])],
-  ['status', new Set(['todo'])],
-  ['stage', stages]
-])
+const clauseId = /^(?:(?:FR|AC)(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+|AV-AC\d+)(?:\.\d+)*$/i
+const projectId = /^[a-f0-9]{32}$/
+const playbookStages = new Set(['research', 'analysis', 'spec', 'prototype', 'handoff', 'implementation', 'verification', 'delivery'])
 
 export function specRoute(value: unknown): string | undefined {
   if (typeof value !== 'string' || /[#\r\n]/.test(value)) return
@@ -22,28 +13,39 @@ export function specRoute(value: unknown): string | undefined {
   const query = new URLSearchParams(queryStart === -1 ? '' : value.slice(queryStart))
 
   if (path === '/specs') {
-    const seen = new Set<string>()
-    for (const [key, filter] of query) {
-      if (!listFilters.get(key)?.has(filter)) return
-      const entry = key === 'attention' || key === 'reminder' ? key + ':' + filter : key
-      if (seen.has(entry)) return
-      seen.add(entry)
+    // Never forward old operations or filters from a tray notification.
+    const safe = new URLSearchParams()
+    for (const [key, item] of query) {
+      if (key === 'scope' && item === 'all' || key === 'view' && item === 'clauses' ||
+          (key === 'q' || key === 'cQ') && item.length <= 1024 ||
+          key === 'viewId' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(item) ||
+          key === 'activity' && ['active', 'inactive', 'all'].includes(item) ||
+          key === 'sourceProblems' && item === 'true' ||
+          key === 'sort' && ['updatedDesc', 'titleAsc'].includes(item) ||
+          key === 'cInactive' && item === '1' ||
+          key === 'cDim' && ['fr', 'ac'].includes(item) ||
+          ['project', 'spec', 'cProject', 'cSpec'].includes(key) && projectId.test(item)) safe.append(key, item)
     }
-  } else if (path.length === 39 && /^\/specs\/[0-9a-f]{32}$/.test(path)) {
-    const count = Array.from(query).length
-    const tab = query.get('tab')
-    const stage = query.get('stage')
-    const keys = new Set(query.keys())
-    if (keys.size !== count) return
-    const team = tab === 'lifecycle' && query.get('team') === '1' && teamId.test(query.get('round') ?? '') &&
-      [...keys].every(key => ['tab', 'team', 'round'].includes(key) ||
-        (['task', 'item'].includes(key) && teamId.test(query.get(key) ?? '')))
-    const question = tab === 'content' && count === 3 && reminders.has(query.get('category') ?? '') &&
-      /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(query.get('questionId') ?? '')
-    if (count && !team && !question && !(
-      (tab === 'content' && count === 2 && query.get('category') === 'ready') ||
-      (tab === 'lifecycle' && (count === 1 || (count === 2 && stage !== null && stages.has(stage))))
-    )) return
+    return safe.size ? path + '?' + safe.toString() : path
+  } else if (/^\/specs\/(?:[0-9a-f]{32}|team\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,99})$/.test(path)) {
+    const tab = query.getAll('tab')
+    const clause = [...new Set(['clause', 'ac', 'fr'].flatMap(key => query.getAll(key)))]
+    const safe = new URLSearchParams()
+    if (tab.length === 1 && ['clauses', 'playbook'].includes(tab[0]!)) safe.set('tab', tab[0]!)
+    if (clause.length === 1 && clauseId.test(clause[0]!)) {
+      if (!safe.has('tab')) safe.set('tab', 'clauses')
+      safe.set('clause', clause[0]!)
+    }
+    if (safe.get('tab') === 'playbook') {
+      const stage = query.getAll('stage')
+      if (stage.length === 1 && playbookStages.has(stage[0]!)) safe.set('stage', stage[0]!)
+      const fact = query.getAll('fact')
+      if (fact.length === 1 && /^[a-zA-Z0-9_.:-]{1,160}$/.test(fact[0]!)) safe.set('fact', fact[0]!)
+    } else if (!safe.has('tab')) {
+      const locate = query.getAll('locate')
+      if (locate.length === 1 && clauseId.test(locate[0]!)) safe.set('locate', locate[0]!)
+    }
+    return safe.size ? path + '?' + safe.toString() : path
   } else if (path === '/settings' && ['cua', 'mobile'].includes(query.get('section') ?? '') && Array.from(query).length === 1) {
     // Only known desktop permission and service restart destinations.
   } else if ((path === '/bots' || path === '/workbench') && Array.from(query).length === 0) {

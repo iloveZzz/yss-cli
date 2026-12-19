@@ -1,10 +1,11 @@
 import { z } from 'zod'
+import { retiredTeamWorkflow } from '../domain/team-protocol.js'
 import type { ForgeReads } from './forge-reads.js'
 import { createTypedCollection, type TypedCollection } from '../../../kernel/storage/typed-collection.js'
 import type { RegisteredRecordKind } from '../../../kernel/storage/record-ownership.js'
 import type { SpecGovernanceRepository } from '../../spec-governance/index.js'
 import { issueSources, mergeRequestSources, saveMergeRequestSources } from './repository-sources.js'
-import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
+import type { ModelRow, WorkbenchStore } from '../../../store.js'
 
 export type TeamForgeRecordKind =
   | 'mrTriageBinding'
@@ -67,39 +68,32 @@ export class TeamForgeRepository {
   }
 
   save(kind: string, id: string, payload: ModelRow): ModelRow {
+    if (kind === 'teamPendingReport') retiredTeamWorkflow()
     return this.collection(kind).save(id, payload)
   }
 
-  pendingReview(deliveryId: string) {
-    const row = this.findForWrite('teamPendingReport', 'review:' + deliveryId)
-    return row ? { generation: String(row.generation), reason: String(row.reviewReason) } : undefined
-  }
+  // The delivery context still calls this port during its own transaction.
+  // Retiring reports must neither fail that transaction nor recreate a queue.
+  markTeamPendingReportsReviewInTx(_deliveryId: string, _reason: string): number { return 0 }
 
-  /**
-   * Type B (Same-transaction strong-consistency cross-aggregate flip — Wave 2 FR-04.2).
-   * Flips saved offline `teamPendingReport` rows referencing a stale downstream delivery
-   * to `review` atomically inside the caller's active SQLite BEGIN IMMEDIATE transaction.
-   */
-  markTeamPendingReportsReviewInTx(deliveryId: string, reason: string): number {
-    const col = this.collection('teamPendingReport')
-    // The durable barrier is authoritative even if the account is offline, not selected,
-    // or the process stops between SQLite commit and the private queue file update.
-    const id = 'review:' + deliveryId
-    col.writeInTx(id, { id, deliveryId, status: 'review', generation: newId(), reviewReason: reason, updatedAt: new Date().toISOString() })
-    let flipped = 0
-    for (const row of col.listAll()) {
-      const payload = row.payload as Record<string, unknown> | undefined
-      if ((row.status === 'saved' || row.status === 'unknown') && (row.deliveryId === deliveryId || payload?.deliveryId === deliveryId)) {
-        col.writeInTx(String(row.id), {
-          ...row,
-          status: 'review',
-          reviewReason: reason,
-          updatedAt: new Date().toISOString(),
-        })
-        flipped += 1
+  retireReviewMarkers() {
+    const markers = this.collection('teamPendingReport')
+    const oldMarker = z.object({
+      id: z.string(), deliveryId: z.string().min(1), status: z.literal('review'),
+      generation: z.string(), reviewReason: z.string(), updatedAt: z.string(),
+    }).strict()
+    this.store.mutateExtension(() => {
+      let changed = false
+      for (const row of markers.listAll()) {
+        const parsed = oldMarker.safeParse(row)
+        if (!parsed.success || parsed.data.id !== 'review:' + parsed.data.deliveryId) continue
+        const current = markers.findByIdForWrite(parsed.data.id)
+        if (!current || JSON.stringify(current) !== JSON.stringify(row)) continue
+        markers.deleteInTx(parsed.data.id)
+        changed = true
       }
-    }
-    return flipped
+      return { changed, result: {} }
+    })
   }
 
   mergeRequestSources(signal: AbortSignal) {
@@ -114,8 +108,5 @@ export class TeamForgeRepository {
     return issueSources(this.store, signal, this.specGovernance)
   }
 
-  matchIssues(body: unknown, signal: AbortSignal) {
-    if (!this.forgeReads || !this.specGovernance) throw new Error('ForgeReads and SpecGovernanceRepository must be attached to TeamForgeRepository')
-    return this.specGovernance.localIssueMatch(this.forgeReads, body, signal, (s, sig) => issueSources(s, sig, this.specGovernance))
-  }
+
 }

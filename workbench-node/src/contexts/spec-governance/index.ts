@@ -5,13 +5,9 @@ export { getRoot } from '../../kernel/app-paths.js'
 export type { Workbench } from './infrastructure/workbench.js'
 export {
   SpecReadModel,
-  type ProjectedProgressSummary,
-  type TeamProgressResolution,
   type TeamProgressResolver,
 } from './application/spec-reads.js'
-export type { LocalArchiveProjectionResult } from './infrastructure/archive-progress-projection.js'
 export type { SpecGovernanceRepository } from './infrastructure/spec-governance-repository.js'
-export { SpecPortfolioAnalysisService } from './application/spec-portfolio-analysis.js'
 export interface LocalExternal {
   list(): import('../../store.js').ModelRow[]
   remotes(projectId: string, signal: AbortSignal): Promise<unknown>
@@ -85,12 +81,6 @@ export type {
   ArchiveValidity,
 } from './infrastructure/progress-archive-records.js'
 export {
-  recommendSpecStatus,
-  type RecommendationItem,
-  type SpecRecommendationInput,
-  type SpecRecommendationResult,
-} from './domain/spec-recommendation.js'
-export {
   archiveReportProjects,
   currentArtifactFile,
   materialDigest,
@@ -110,36 +100,10 @@ export {
   type ParseWarningKind,
   type ReferenceExpansionResult,
 } from './domain/spec-clauses-parser.js'
-export {
-  AC_STATUS_BUCKETS,
-  addBucketCounts,
-  emptyBucketCounts,
-  mapArchiveItemStateToBucket,
-  mapPendingQuestionImpacts,
-  mapTeamItemStateToBucket,
-  projectSpecClauses,
-  sumBucketCounts,
-  type AcStatusBucket,
-  type AuthorityAcRecord,
-  type AuthoritySourceKind,
-  type BucketCounts,
-  type ClauseDriftState,
-  type FrSummaryState,
-  type NonResolvedQuestionState,
-  type OqImpactRef,
-  type ProjectedAcClause,
-  type ProjectedFrClause,
-  type UnmappedQuestionSummary,
-} from './domain/spec-clauses-model.js'
-export {
-  globalClausesQuerySchema,
-  SpecClausesService,
-  type GlobalAcRow,
-  type GlobalClausesQuery,
-  type GlobalClausesResponse,
-  type GlobalFrRow,
-  type SpecClausesResponse,
-} from './application/spec-clauses-service.js'
 export { acceptedClauses, acceptedSource, fragments, businessCondition, normalizedBusinessText } from './application/spec-scope.js'
 export { stripFencesAndComments } from './domain/spec-markdown-lines.js'
 export { deliveryVersions, type DeliveryDelta } from './application/delivery-versions.js'
+export { readClauses } from './application/reader-clauses.js'
+export { localReader, deliveryFiles, readDecisionSource } from './application/spec-reader.js'
+export { documentTitle } from './domain/spec-governance-helpers.js'
+export { specMetadata, retireLocalRecords } from './application/spec-reader.js'

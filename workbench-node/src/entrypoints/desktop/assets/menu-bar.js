@@ -5,9 +5,6 @@ const electronPanel = window.yssMenuBar
 const byId = id => document.getElementById(id)
 const refreshButton = byId('refresh')
 const actionButtons = Array.from(document.querySelectorAll('button[data-action]'))
-const specOverview = document.querySelector('.spec-overview')
-const specStatus = specOverview.querySelector('.spec-status')
-const specButtons = specOverview.querySelectorAll('button[data-scope]')
 const clockFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 const numberFormat = new Intl.NumberFormat('zh-CN')
 let presented = false
@@ -33,36 +30,6 @@ function showCounts(counts, fields, prefix = '') {
     element.textContent = available ? numberFormat.format(counts[field]) : '—'
   }
   return available
-}
-
-function showSpecOverview(specs) {
-  const verification = specs?.verification
-  const current = verification === 'current' || verification === 'recorded'
-  const hasProjection = current || verification === 'stale' || verification === 'failed'
-  let hasCounts = false
-  for (const button of specButtons) {
-    const count = hasProjection ? specs.buckets?.[button.dataset.scope]?.count : undefined
-    const available = validCount(count)
-    const value = available ? numberFormat.format(count) : '—'
-    const countElement = button.querySelector('.spec-count')
-    if (countElement.textContent !== value) countElement.textContent = value
-    button.disabled = !current || !available || count === 0
-    hasCounts ||= available
-  }
-  specStatus.hidden = verification === 'current' && hasCounts
-  if (verification === 'recorded') {
-    const total = ['pendingConfirmation', 'pendingVerification', 'pendingHandling']
-      .reduce((sum, key) => sum + (specs.buckets?.[key]?.count ?? 0), 0)
-    specStatus.textContent = total + ' 件待办' + (specs.pending ? ' · 待签 ' + specs.pending + ' 条' : '')
-  } else if (verification === 'pending') {
-    specStatus.textContent = '正在核验…'
-  } else if (verification === 'stale' && hasCounts) {
-    specStatus.textContent = '上次核验结果'
-  } else if (verification === 'failed') {
-    specStatus.textContent = hasCounts ? '核验失败 · 上次结果' : '核验失败'
-  } else {
-    specStatus.textContent = '暂不可用'
-  }
 }
 
 function showOverview(projects, mergeRequests, ai) {
@@ -97,7 +64,7 @@ function showSnapshot(snapshot) {
   const version = byId('service-version')
   version.hidden = !connected || !snapshot.serviceVersion
   version.textContent = version.hidden ? '' : '服务 ' + snapshot.serviceVersion
-  showSpecOverview(connected ? snapshot.specs : null)
+  byId('specs').disabled = !connected
   showOverview(connected ? snapshot.projects : null, connected ? snapshot.mergeRequests : null, connected ? snapshot.ai : null)
   byId('updated').textContent = '更新于 ' + clockFormat.format(new Date())
 }
@@ -121,7 +88,7 @@ async function refresh(manual = false) {
   clearTimeout(refreshTimer)
   refreshing = true
   refreshButton.setAttribute('aria-disabled', 'true')
-  specOverview.setAttribute('aria-busy', 'true')
+  byId('specs').setAttribute('aria-busy', 'true')
   if (manual) byId('announcement').textContent = ''
   try {
     const snapshot = electronPanel ? await electronPanel.snapshot(manual) : await invoke('menubar_snapshot')
@@ -131,12 +98,12 @@ async function refresh(manual = false) {
   } catch {
     showConnection('unavailable', '暂时无法读取状态', '请刷新重试，或打开桌面设置查看连接。')
     byId('service-version').hidden = true
-    showSpecOverview(null)
+    byId('specs').disabled = true
     showOverview(null, null, null)
     byId('updated').textContent = '更新失败'
     if (manual) byId('announcement').textContent = '状态更新失败'
   } finally {
-    specOverview.setAttribute('aria-busy', 'false')
+    byId('specs').setAttribute('aria-busy', 'false')
     refreshButton.removeAttribute('aria-disabled')
     refreshing = false
     if (refreshPending) {
@@ -148,7 +115,7 @@ async function refresh(manual = false) {
   }
 }
 
-async function runAction(action, scope) {
+async function runAction(action) {
   if (opening && action !== 'dismiss') return
   const error = byId('action-error')
   error.hidden = true
@@ -157,22 +124,20 @@ async function runAction(action, scope) {
     for (const button of actionButtons) button.setAttribute('aria-disabled', 'true')
   }
   try {
-    if (electronPanel) await electronPanel.action(action, scope)
-    else await invoke('menubar_action', scope ? { action, scope } : { action })
+    if (electronPanel) await electronPanel.action(action)
+    else await invoke('menubar_action', { action })
   } catch (failure) {
     if (action === 'dismiss') {
       error.textContent = '无法关闭菜单栏面板，请点按菜单栏图标。'
-    } else if ((action === 'specOverview' || action === 'bots' || action === 'workbenchHome') && typeof failure === 'string' && failure.trim()) {
+    } else if ((action === 'specs' || action === 'bots' || action === 'workbenchHome') && typeof failure === 'string' && failure.trim()) {
       error.textContent = failure
-    } else if (action === 'specOverview' && electronPanel) {
-      error.textContent = '无法定位当前结果，请刷新概览。'
-    } else if ((action === 'bots' || action === 'workbenchHome') && electronPanel) {
+    } else if ((action === 'specs' || action === 'bots' || action === 'workbenchHome') && electronPanel) {
       error.textContent = '无法打开工作台页面，请检查连接后重试。'
     } else {
       error.textContent = '无法打开窗口，请稍后重试。'
     }
     error.hidden = false
-    if (action === 'specOverview' || action === 'bots' || action === 'workbenchHome') void refresh()
+    if (action === 'specs' || action === 'bots' || action === 'workbenchHome') void refresh()
   } finally {
     if (action !== 'dismiss') {
       opening = false
@@ -185,7 +150,7 @@ refreshButton.addEventListener('click', () => void refresh(true))
 for (const button of actionButtons) {
   button.addEventListener('click', () => {
     if (button.disabled || button.getAttribute('aria-disabled') === 'true') return
-    void runAction(button.dataset.action, button.dataset.scope)
+    void runAction(button.dataset.action)
   })
 }
 window.addEventListener('keydown', event => {

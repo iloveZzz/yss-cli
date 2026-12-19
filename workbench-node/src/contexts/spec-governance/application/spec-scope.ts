@@ -4,10 +4,9 @@ import type { ModelRow } from '../../../store.js'
 import { resolveGitHistoricalText } from '../infrastructure/spec-ledger.js'
 import type { RepoLedgerSnapshot } from '../infrastructure/spec-ledger.js'
 import type { WorkbenchStore } from '../../../store.js'
-import type { AuthorityAcRecord } from '../domain/spec-clauses-model.js'
 import type { RenameChainResolution } from '../domain/spec-ledger-types.js'
 import { canonicalLedgerJson, type LedgerScopeEvent } from '../domain/spec-ledger-types.js'
-import { type TableRows, parseSpecClauses, clauseFingerprint, normalizeClauseText } from '../domain/spec-clauses-parser.js'
+import { type TableRows, parseSpecClauses, normalizeClauseText } from '../domain/spec-clauses-parser.js'
 
 interface ScopeReader {
   store: Pick<WorkbenchStore, 'readArtifactBlob'>
@@ -205,35 +204,4 @@ export function businessCondition(row: { id: string; rule: string; frRefs: strin
   for (const id of refs) for (const other of rules.get(id)?.refs ?? []) refs.add(other)
   const inputs = [...refs].sort().map((id) => [id, normalizedBusinessText(rules.get(id)?.text ?? '')])
   return sha256(canonicalLedgerJson([row.id, normalizedBusinessText(row.rule), inputs]))
-}
-
-export function projectAdoptedScope(
-  local: NonNullable<ReturnType<typeof acceptedClauses>>,
-  authority: Map<string, AuthorityAcRecord>,
-  personal: boolean,
-) {
-  const adoptedFingerprints = new Map<string, string>()
-  const adoptedSummaries = new Map<string, string>()
-  for (const c of local.clauses) {
-    adoptedFingerprints.set(c.id, clauseFingerprint(c.rule))
-    adoptedSummaries.set(c.id, c.rule)
-    if (personal)
-      authority.set(c.id, {
-        id: c.id,
-        rawState: 'noEvidenceSource',
-        bucket: 'noEvidenceSource',
-        required: true,
-        excluded: false,
-        ruleText: c.rule,
-        evidenceCount: 0,
-      })
-  }
-  return {
-    adoptedFingerprints,
-    adoptedSummaries,
-    adoptedScope: local.scope,
-    adoptedSpecDigest: local.digest,
-    effectiveSpecDigestDrifted: local.changed.length > 0 || local.unavailable.length > 0,
-    materialOnlyDrifted: false,
-  }
 }

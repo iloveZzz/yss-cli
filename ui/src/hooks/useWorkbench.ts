@@ -6,7 +6,6 @@ import {
   expired,
   loadSnapshot,
   type Action,
-  type ConfirmationRecord,
   type Snapshot
 } from '@/services/workbench'
 import { getSourceState, readNdjson, type SourceState } from '@/services/workbench-platform'
@@ -16,7 +15,6 @@ const liveChangeConnection = shallowRef<AbortSignal>()
 const changesError = shallowRef('')
 const sourceVersions = computed(() => sourceState.value?.sourceVersions ?? {})
 const externalVersion = computed(() => sourceState.value?.externalVersion ?? '')
-const contentReceipts = shallowRef(new Map<string, { revision: number; confirmation: ConfirmationRecord }>())
 let changesController: AbortController | undefined
 let changesConnected = false
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined
@@ -27,17 +25,20 @@ const loading = shallowRef(false)
 const saving = shallowRef(false)
 const error = shallowRef('')
 let pendingSnapshot: Promise<boolean> | undefined
+let snapshotController: AbortController | undefined
 let snapshotRequired = false
 let observed = 0
 let loadedAt = -1
 
-function pendingContentConfirmation(specId: string, revision: number) {
-  const receipt = contentReceipts.value.get(specId)
-  return receipt && revision < receipt.revision ? receipt.confirmation : undefined
-}
-
-function contentConfirmationPending(revision: number, includes?: (specId: string) => boolean) {
-  return [...contentReceipts.value].some(([id, receipt]) => receipt.revision > revision && (!includes || includes(id)))
+export function clearWorkbenchSnapshot() {
+  snapshotController?.abort()
+  snapshotController = undefined
+  pendingSnapshot = undefined
+  snapshot.value = null
+  loading.value = false
+  error.value = ''
+  loadedAt = -1
+  if (snapshotRequired && !expired.value) void refresh()
 }
 
 function refresh(): Promise<boolean> {
@@ -45,18 +46,25 @@ function refresh(): Promise<boolean> {
   if (pendingSnapshot) return pendingSnapshot
   const observing = observed
   loading.value = true
-  pendingSnapshot = loadSnapshot()
+  const controller = new AbortController()
+  snapshotController = controller
+  pendingSnapshot = loadSnapshot(controller.signal)
     .then((next) => {
+      if (controller.signal.aborted || expired.value) return false
       snapshot.value = next
       loadedAt = observing
       error.value = ''
       return true
     })
     .catch((cause) => {
+      if (controller.signal.aborted) return false
+      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) snapshot.value = null
       error.value = errorMessage(cause)
       return false
     })
     .finally(() => {
+      if (snapshotController !== controller) return
+      snapshotController = undefined
       pendingSnapshot = undefined
       loading.value = false
       if (snapshotRequired && loadedAt === observing && observed > loadedAt) void refresh()
@@ -85,12 +93,6 @@ async function submit(
       expectedTarget,
       requestId: crypto.randomUUID()
     })
-    if (result.confirmation && result.revision >= (contentReceipts.value.get(result.confirmation.specId)?.revision ?? 0)) {
-      contentReceipts.value = new Map(contentReceipts.value).set(result.confirmation.specId, {
-        revision: result.revision,
-        confirmation: result.confirmation
-      })
-    }
     if (refreshAfter) await refreshAfter(result.revision)
     else if (await refresh() && (snapshot.value?.revision ?? 0) < result.revision) await refresh()
     return result
@@ -118,7 +120,6 @@ function applySourceState(value: SourceState, liveConnection?: AbortSignal) {
   if (revisionChanged ||
     (previous && (
       JSON.stringify(previous.sourceVersions) !== JSON.stringify(value.sourceVersions) ||
-      JSON.stringify(previous.progressVersions) !== JSON.stringify(value.progressVersions) ||
       previous.inputVersions !== value.inputVersions
     ))) {
     observed++
@@ -194,8 +195,6 @@ const workbench = {
   changesError: shallowReadonly(changesError),
   sourceVersions,
   externalVersion,
-  pendingContentConfirmation,
-  contentConfirmationPending,
   startChanges,
   stopChanges,
   checkChanges,

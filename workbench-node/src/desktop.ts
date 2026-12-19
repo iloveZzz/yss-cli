@@ -8,7 +8,7 @@ import { localPath, rememberedSelection, type Selection } from './entrypoints/de
 import { applyDevUiOrigin, createDevMenu, isDevToolsEnabled, resolveDevUiOrigin } from './entrypoints/desktop/dev-mode.js'
 import { CuaEmbeddedHost, inspectMacDesktopSigning, readSavedCuaPreferredMode } from './entrypoints/desktop/cua-embedded-host.js'
 import { createCuaPermissionGuide, type GuideCuaStatusSnapshot } from './entrypoints/desktop/cua-permission-guide.js'
-import { createMenuBarPanel, menuBarSpecDestination, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
+import { createMenuBarPanel, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
 import { bindPanelMotionSource } from './entrypoints/desktop/panel-motion.js'
 import { confirmExplicitDesktopQuit, handleMainWindowCloseToTray } from './entrypoints/desktop/tray-keepalive.js'
 import { detectInstalledProjectApps, openDirectoryInApp, registerProjectDirectoryPicker } from './entrypoints/desktop/project-open.js'
@@ -20,7 +20,6 @@ import { DesktopServiceManager, serviceCommand, type ManagedConnection } from '.
 import { publishPrivateFile, readLocal } from './kernel/app-paths.js'
 import { type SessionInfo, WorkbenchError } from './protocol.js'
 import { menuBarSnapshotData, menuBarSnapshotFailure } from './entrypoints/desktop/menu-bar-snapshot.js'
-import { menuBarOverviewResponse } from './protocol/menu-bar.js'
 
 function argument(name: string): string | undefined {
   const position = process.argv.indexOf(name)
@@ -621,16 +620,15 @@ async function menuBarSnapshot(fresh: boolean) {
 }
 
 async function menuBarAction(input: MenuBarAction) {
-  if (input.action === 'specOverview' || input.action === 'bots' || input.action === 'workbenchHome') {
+  if (input.action === 'specs' || input.action === 'bots' || input.action === 'workbenchHome') {
     const selected = current
     if (!selected || connecting || quitting) throw new Error('请先核对工作台连接。')
     const session = await reconnectSelected(selected)
     let destination = '/workbench'
     if (input.action === 'bots') {
       destination = '/bots'
-    } else if (input.action === 'specOverview') {
-      const result = menuBarOverviewResponse.parse(await call(session, '/api/desktop/overview?fresh=1', undefined, 2500))
-      destination = menuBarSpecDestination(input.scope, result.specs.buckets[input.scope])
+    } else if (input.action === 'specs') {
+      destination = '/specs?scope=all'
     }
     if (current !== selected || connecting || quitting) throw new Error('工作台连接已变化，请刷新概览。')
     await showWindow(session, destination)

@@ -562,7 +562,7 @@ fn verify_no_symlinks_under_root(root: &Path, rel_posix: &str) -> Result<()> {
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // Allow deleted registered source files so spec-status can still diagnose sourceHealth: missing.
+                // Keep a registered source addressable when its file is missing.
                 break;
             }
             Err(e) => return Err(e.into()),

@@ -177,38 +177,6 @@ pub(super) fn review(head: &Value, text: &str, c: &Capture) -> Value {
     json!({"scope":ids,"digest":head["version"],"changed":changed,"unavailable":unavailable})
 }
 
-// Never treat an unknown affected range as independent of the selected rules.
-pub(super) fn check_questions(
-    meta: &Value,
-    gaps: &[Value],
-    selected: &BTreeSet<String>,
-    answers: &BTreeSet<&str>,
-) -> Result<()> {
-    for q in items(meta, "questions") {
-        let id = field(q, "id");
-        let answered = answers.contains(id);
-        if !answered && !gaps.iter().any(|g| g["questionId"] == id) {
-            continue;
-        }
-        let impact = field(q, "affectedScope");
-        let refs: Vec<_> = impact
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-            .filter(|r| clause_id(r))
-            .collect();
-        if refs.is_empty()
-            || impact.contains(['~', '～', '至', '—'])
-            || (answered && refs.iter().any(|r| !selected.contains(*r)))
-            || (!answered && refs.iter().any(|r| selected.contains(*r)))
-        {
-            return Err(invalid("题目影响范围不完整、尚未解决或超出采用范围").at(id));
-        }
-    }
-    if gaps.iter().any(|g| g["state"] == "removed") {
-        return Err(invalid("问题已移除，须先核对原影响范围"));
-    }
-    Ok(())
-}
-
 pub(super) fn adopt(
     text: &str,
     c: &Capture,

@@ -29,7 +29,7 @@ function confirm() {
       <Button v-if="item.trash" size="sm" variant="outline" :disabled="busy || !!item.reason" @click="emit('action', 'restore')">恢复任务</Button>
       <template v-else>
         <Button v-if="!item.editReason" size="sm" variant="outline" :disabled="busy" @click="emit('action', 'revise')">{{ updating ? '更新任务版本' : '修改任务' }}</Button>
-        <Button v-else-if="!item.copyReason" size="sm" variant="outline" :disabled="busy" @click="emit('action', 'copy')">{{ terminal ? '复制为新任务' : '创建关联任务' }}</Button>
+        <Button v-else-if="!item.team && !item.copyReason" size="sm" variant="outline" :disabled="busy" @click="emit('action', 'copy')">{{ terminal ? '复制为新任务' : '创建关联任务' }}</Button>
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
             <Button variant="ghost" size="sm" :disabled="busy" aria-label="更多任务操作"><Ellipsis /></Button>
@@ -37,7 +37,7 @@ function confirm() {
           <DropdownMenuContent align="end">
             <DropdownMenuItem :disabled="!!item.editReason" @select="emit('action','revise')">修改任务</DropdownMenuItem>
             <DropdownMenuItem v-if="updating" :disabled="!!item.editReason" @select="emit('action','revise')">更新任务版本</DropdownMenuItem>
-            <DropdownMenuItem :disabled="!!item.copyReason" @select="emit('action','copy')">复制为新任务</DropdownMenuItem>
+            <DropdownMenuItem v-if="!item.team" :disabled="!!item.copyReason" @select="emit('action','copy')">复制为新任务</DropdownMenuItem>
             <DropdownMenuItem v-if="!terminal" :disabled="!!item.reason && !['running', 'canceling'].includes(item.status)" @select="confirming = 'cancel'">取消任务</DropdownMenuItem>
             <DropdownMenuItem :disabled="!!item.trashReason" @select="confirming = 'trash'">删除任务</DropdownMenuItem>
           </DropdownMenuContent>

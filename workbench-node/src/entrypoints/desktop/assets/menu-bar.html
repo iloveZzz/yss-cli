@@ -50,61 +50,19 @@
           <p id="ai-status" class="card-meta">本机实时态</p>
         </header>
         <div class="ai-todos" role="group" aria-label="AI 协作概览">
-          <button class="spec-action" type="button" data-action="bots" id="ai-attention-btn" disabled>
-            <span>待处理</span><span id="ai-attention" class="spec-count">—</span>
+          <button class="menu-action" type="button" data-action="bots" id="ai-attention-btn" disabled>
+            <span>待处理</span><span id="ai-attention" class="menu-count">—</span>
           </button>
-          <button class="spec-action" type="button" data-action="bots" id="ai-running-btn" disabled>
-            <span>进行中</span><span id="ai-running" class="spec-count">—</span>
+          <button class="menu-action" type="button" data-action="bots" id="ai-running-btn" disabled>
+            <span>进行中</span><span id="ai-running" class="menu-count">—</span>
           </button>
-          <button class="spec-action" type="button" data-action="workbenchHome" id="ai-blocker-btn" disabled>
-            <span>高危阻断</span><span id="ai-blocker" class="spec-count">—</span>
+          <button class="menu-action" type="button" data-action="workbenchHome" id="ai-blocker-btn" disabled>
+            <span>高危阻断</span><span id="ai-blocker" class="menu-count">—</span>
           </button>
         </div>
       </article>
 
-      <article class="summary-card spec-overview" aria-labelledby="spec-title" aria-busy="true">
-        <header class="card-heading">
-          <h2 id="spec-title">Spec 概览</h2>
-          <p class="card-meta spec-status">正在读取…</p>
-        </header>
-        <div class="spec-todos" role="group" aria-label="Spec 待办">
-          <button class="spec-action" type="button" data-action="specOverview" data-scope="pendingConfirmation" disabled>
-            <span>待采用</span><span class="spec-count">—</span>
-          </button>
-          <button class="spec-action" type="button" data-action="specOverview" data-scope="pendingVerification" disabled>
-            <span>待复核</span><span class="spec-count">—</span>
-          </button>
-          <button class="spec-action" type="button" data-action="specOverview" data-scope="pendingHandling" disabled>
-            <span>待处理</span><span class="spec-count">—</span>
-          </button>
-        </div>
-        <div class="spec-stages" role="group" aria-label="Spec 推进阶段">
-          <button class="spec-action" type="button" data-action="specOverview" data-scope="research" disabled>
-            <span>调研</span><span class="spec-count">—</span>
-          </button>
-          <button class="spec-action" type="button" data-action="specOverview" data-scope="analysis" disabled>
-            <span>分析</span><span class="spec-count">—</span>
-          </button>
-          <button class="spec-action" type="button" data-action="specOverview" data-scope="spec" disabled>
-            <span>规格</span><span class="spec-count">—</span>
-          </button>
-          <button class="spec-action" type="button" data-action="specOverview" data-scope="prototype" disabled>
-            <span>原型</span><span class="spec-count">—</span>
-          </button>
-          <button class="spec-action" type="button" data-action="specOverview" data-scope="handoff" disabled>
-            <span>交接</span><span class="spec-count">—</span>
-          </button>
-          <button class="spec-action" type="button" data-action="specOverview" data-scope="implementation" disabled>
-            <span>实施</span><span class="spec-count">—</span>
-          </button>
-          <button class="spec-action" type="button" data-action="specOverview" data-scope="verification" disabled>
-            <span>验证</span><span class="spec-count">—</span>
-          </button>
-          <button class="spec-action" type="button" data-action="specOverview" data-scope="delivery" disabled>
-            <span>目标结果核实</span><span class="spec-count">—</span>
-          </button>
-        </div>
-      </article>
+      <button id="specs" type="button" data-action="specs" class="summary-card menu-action" disabled>规格管理 ↗</button>
 
       <div class="summary-grid">
         <article class="summary-card" aria-labelledby="project-title">

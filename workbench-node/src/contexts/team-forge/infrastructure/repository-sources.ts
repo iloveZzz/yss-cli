@@ -289,6 +289,7 @@ async function localSources(
     if (configured) instances.add(configured, platform)
   }
   for (const row of specGovernance?.listOwnedRecords('externalLink') ?? []) {
+    if (row.specId) continue
     const link = external.safeParse(row)
     if (!link.success) continue
     const address = origin(link.data.host)

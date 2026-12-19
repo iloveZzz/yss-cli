@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ChannelHistoryShare from './components/ChannelHistoryShare.vue'
 import type { RunChoices } from '@yss/protocol/contracts/bot-run-inheritance'
 import { layoutRect } from '@/lib/layout-geometry'
 import MarkdownReading from '@/components/MarkdownReading.vue'
@@ -4339,6 +4340,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @open-embedded-browser="openBrowserPane(false)"
                   @structured-inputs-updated="updateStructuredInputs"
                   @updated="state.updateRound" />
+                <ChannelHistoryShare v-if="channelOwner && matters.canManage && canChange && !isInvalidatedSession && !conv.archived &&
+                  job.bot.routingScope && !job.bot.topicAudience && !job.bot.matterId && !job.bot.consultation && job.status !== 'running'"
+                  :job="job" :members="members" />
                 <ReuseIntake v-if="inlineRequests.has(job.id)" :item="inlineRequests.get(job.id)!" :inline="true" />
                 <details v-if="view.continuationHistory?.some(h => h.rootRoundId === job.id)" class="mx-auto max-w-3xl px-3 text-xs text-muted-foreground">
                   <summary class="cursor-pointer">历史处理记录（{{ view.continuationHistory.filter(h => h.rootRoundId === job.id).length }} 条）</summary>

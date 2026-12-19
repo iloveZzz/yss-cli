@@ -20,7 +20,7 @@ const visible = computed(() => props.specs.slice(0, props.limit ?? 10))
 <template>
   <Card v-if="visible.length" class="panel block gap-0 py-0 shadow-none">
     <p class="muted px-4 pt-4 pb-2" role="status">
-      {{ failed ? '已登记 · 进度尚待核对' : '已登记 · 正在核对进度' }}
+      {{ failed ? '已登记 · 来源暂不可用' : '已登记 · 正在核对来源' }}
       <template v-if="visible.length < specs.length">（显示前 {{ visible.length }} 项）</template>
     </p>
     <Table class="spec-table">
@@ -33,7 +33,7 @@ const visible = computed(() => props.specs.slice(0, props.limit ?? 10))
       <TableBody>
         <TableRow v-for="item in visible" :key="item.id">
           <TableHead scope="row">
-            <RouterLink :to="{ path: '/specs/' + item.id, query: { return: route.fullPath } }">
+            <RouterLink :to="{ path: '/specs/' + encodeURIComponent(item.id), query: { return: route.fullPath } }">
               {{ item.title }}
             </RouterLink>
             <span class="row-sub">{{ projects.get(item.projectId) }}</span>

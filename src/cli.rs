@@ -3,11 +3,10 @@ use crate::{
     error::{ErrorCode, Result, YssError},
     model::{BuildInfo, InstallationKind, Profile},
     output::{self, OutputEnvelope},
-    workbench::{model::ConfirmationDecision, team::TeamCommand},
+    workbench::team::TeamCommand,
 };
 use clap::{
     Args, CommandFactory, FromArgMatches, Parser, Subcommand,
-    builder::{PossibleValue, PossibleValuesParser},
     error::{ContextKind, ContextValue, ErrorKind},
 };
 use serde::Serialize;
@@ -21,7 +20,7 @@ use std::{
 #[command(
     name = "yss",
     about = "管理 YSS 项目资源、生成 Java / Vue 工程并连接本机 Spec 工作台",
-    after_help = "常用命令\n  yss version --json\n  yss init --root ./my-project --profile spec --dry-run\n  yss skills list --root ./my-project\n  yss workbench spec-status --help\n  yss help init\n\n子命令帮助列出 --dry-run 时可用该参数预览，去掉该参数执行写入。完整工程接入由 Agent 按 setup-yss-harness 的 references/project-onboarding.md 核实 Git、远程和 Issue tracker，并按需配置 Home 关系。",
+    after_help = "常用命令\n  yss version --json\n  yss init --root ./my-project --profile spec --dry-run\n  yss skills list --root ./my-project\n  yss workbench spec-reader --help\n  yss help init\n\n子命令帮助列出 --dry-run 时可用该参数预览，去掉该参数执行写入。完整工程接入由 Agent 按 setup-yss-harness 的 references/project-onboarding.md 核实 Git、远程和 Issue tracker，并按需配置 Home 关系。",
     disable_version_flag = true
 )]
 pub struct Cli {
@@ -116,47 +115,15 @@ impl Command {
                 Some(WorkbenchCommand::StorageDowngradeDelete) => {
                     "workbench.storage-downgrade-delete"
                 }
-                Some(WorkbenchCommand::SpecChange { .. }) => "workbench.spec-change",
+                Some(WorkbenchCommand::Retired { .. }) => "workbench.retired",
                 Some(WorkbenchCommand::SpecEdit { .. }) => "workbench.spec-edit",
                 Some(WorkbenchCommand::SpecEditResolve { .. }) => "workbench.spec-edit-resolve",
                 Some(WorkbenchCommand::SpecReview { .. }) => "workbench.spec-review",
                 Some(WorkbenchCommand::SpecCheckout { .. }) => "workbench.spec-checkout",
-                Some(WorkbenchCommand::SpecStatus { .. }) => "workbench.spec-status",
-                Some(WorkbenchCommand::SpecAdvance(_)) => "workbench.spec-advance",
-                Some(WorkbenchCommand::ConfirmContent { .. }) => "workbench.confirm-content",
-                Some(WorkbenchCommand::LedgerExport { .. }) => "workbench.ledger-export",
-                Some(WorkbenchCommand::LedgerRetry { .. }) => "workbench.ledger-retry",
+                Some(WorkbenchCommand::SpecReader { .. }) => "workbench.spec-reader",
                 Some(WorkbenchCommand::LocalDecide { .. }) => "workbench.local-decide",
                 Some(WorkbenchCommand::LocalScan { .. }) => "workbench.local-scan",
-                Some(WorkbenchCommand::Impact { .. }) => "workbench.impact",
-                Some(WorkbenchCommand::LifecycleStatus { .. }) => "workbench.lifecycle-status",
-                Some(WorkbenchCommand::LifecycleIssue { .. }) => "workbench.lifecycle-issue",
-                Some(WorkbenchCommand::LifecycleConfirm(_)) => "workbench.lifecycle-confirm",
-                Some(WorkbenchCommand::LifecycleAutoConfirm { .. }) => {
-                    "workbench.lifecycle-auto-confirm"
-                }
-                Some(WorkbenchCommand::RecommendStatus { .. }) => "workbench.recommend-status",
-                Some(WorkbenchCommand::Lifecycle { .. }) => "workbench.lifecycle",
                 Some(WorkbenchCommand::Register { .. }) => "workbench.register",
-                Some(WorkbenchCommand::Request { .. }) => "workbench.request",
-                Some(WorkbenchCommand::Respond(_)) => "workbench.respond",
-                Some(WorkbenchCommand::ReviewMaterials(_)) => "workbench.review-materials",
-                Some(WorkbenchCommand::Progress(command)) => match command {
-                    WorkbenchProgressCommand::Begin(_) => "workbench.progress.begin",
-                    WorkbenchProgressCommand::Quality { .. } => "workbench.progress.quality",
-                    WorkbenchProgressCommand::ResearchSources { .. } => {
-                        "workbench.progress.research-sources"
-                    }
-                    WorkbenchProgressCommand::SetGoal { .. } => "workbench.progress.set-goal",
-                    WorkbenchProgressCommand::CancelGoal { .. } => "workbench.progress.cancel-goal",
-                    WorkbenchProgressCommand::ReopenGoal(_) => "workbench.progress.reopen-goal",
-                    WorkbenchProgressCommand::Report(_) => "workbench.progress.report",
-                    WorkbenchProgressCommand::Confirm(_) => "workbench.progress.confirm",
-                    WorkbenchProgressCommand::Reconcile { .. } => "workbench.progress.reconcile",
-                    WorkbenchProgressCommand::ObserveInputs { .. } => {
-                        "workbench.progress.observe-inputs"
-                    }
-                },
             },
             Self::Init(_) => "init",
             Self::Attach(_) => "attach",
@@ -276,19 +243,22 @@ impl BotCommand {
 pub enum WorkbenchCommand {
     #[command(subcommand, about = "在本机工作台交办、续办和核对普通 Bot 任务")]
     Bot(BotCommand),
-    #[command(
-        subcommand,
-        about = "查询和上报团队 Spec 轮次。开轮及验收请从工作台规格详情办理"
-    )]
+    #[command(subcommand, about = "在线查阅获准的团队规格与原件")]
     Team(TeamCommand),
+    // Accept old invocations only to reject them before resolving a session or reading input.
     #[command(
-        hide = true, about = "旧版兼容入口，已停止办理",
-        subcommand,
-        after_help = WORKBENCH_PROGRESS_HELP
+        name = "progress", hide = true, about = "旧 Spec 流程已停用",
+        aliases = ["impact", "request", "respond", "review-materials", "spec-change",
+            "spec-status", "spec-advance", "confirm-content", "ledger-export", "ledger-retry",
+            "lifecycle-status", "lifecycle-issue", "lifecycle-confirm", "lifecycle-auto-confirm",
+            "recommend-status", "lifecycle"]
     )]
-    Progress(WorkbenchProgressCommand),
+    Retired {
+        #[arg(allow_hyphen_values = true, trailing_var_arg = true, hide = true)]
+        args: Vec<OsString>,
+    },
     #[command(
-        about = "登记或刷新一个主 Spec 及关联产物，保留个人备注与历史",
+        about = "登记主规格或刷新原文和引用来源",
         after_help = WORKBENCH_REGISTER_HELP
     )]
     Register {
@@ -307,22 +277,7 @@ pub enum WorkbenchCommand {
         root: Option<PathBuf>,
     },
     #[command(
-        about = "只读生成包含问题答复的 Agent 续办要求",
-        after_help = WORKBENCH_REQUEST_HELP
-    )]
-    Request {
-        #[command(flatten)]
-        selector: WorkbenchSpecSelector,
-    },
-    #[command(about = "保存用户已明确给出的答复或延期；答复不等于解决")]
-    Respond(WorkbenchResponseArgs),
-    #[command(
-        hide = true, about = "旧版兼容入口，已停止办理",
-        after_help = WORKBENCH_PROGRESS_HELP
-    )]
-    ReviewMaterials(ProgressInputArgs),
-    #[command(
-        about = "只读输出个人状态与来源健康",
+        about = "只读列出已登记的工程和规格来源",
         after_help = WORKBENCH_SNAPSHOT_HELP
     )]
     Snapshot {
@@ -330,12 +285,12 @@ pub enum WorkbenchCommand {
         root: Option<PathBuf>,
     },
     #[command(
-        about = "只读筛选已纳管的 Spec 或任务",
+        about = "只读检索已登记的规格",
         after_help = WORKBENCH_QUERY_HELP
     )]
     Query(WorkbenchQueryArgs),
     #[command(
-        about = "只读查询、检索与统计 Spec 中的 FR 与 AC 条款及聚合状态",
+        about = "只读查找需求与验收条款（FR、AC）",
         after_help = WORKBENCH_CLAUSES_HELP
     )]
     Clauses(WorkbenchClausesArgs),
@@ -366,19 +321,10 @@ pub enum WorkbenchCommand {
         #[command(flatten)]
         selector: WorkbenchSpecSelector,
     },
-    #[command(
-        about = "按已决定的业务范围预览、采用或查询规格调整",
-        after_help = "status 返回当前条款与基线，带 --operation-id 查询本人回执。preview 和 apply 从标准输入读取局部变更 JSON，重试可传 operationId 与 resume=true。"
-    )]
-    SpecChange {
-        #[arg(value_parser = ["status", "preview", "apply"])]
-        action: String,
+    #[command(about = "只读查阅当前可见的规格、需求与验收、Playbook 证据")]
+    SpecReader {
         #[command(flatten)]
         selector: WorkbenchSpecSelector,
-        #[arg(long)]
-        operation_id: Option<String>,
-        #[arg(long, requires = "operation_id", help = "查询团队变更声明的实际回执")]
-        team: bool,
     },
     #[command(
         about = "预览或执行一个 Spec 授权范围内的单文件文本编辑",
@@ -502,67 +448,8 @@ pub enum WorkbenchCommand {
     #[command(about = "迁移指引：请停服后用桌面随包维护组件执行 storage-downgrade-delete")]
     StorageDowngradeDelete,
     #[command(
-        hide = true, about = "旧版兼容入口，已停止办理",
-        after_help = WORKBENCH_IMPACT_HELP
-    )]
-    Impact {
-        #[arg(long, help = "本轮已登记的 Spec ID")]
-        spec_id: String,
-        #[arg(long = "change", help = "本轮实际变更的 工程ID:相对路径，可重复指定")]
-        changes: Vec<crate::workbench::model::ChangedPath>,
-        #[arg(long, help = "变更前同一 Spec 的 baseline JSON，可用 - 从标准输入读取")]
-        baseline: Option<String>,
-    },
-    #[command(
-        about = "只读核实已登记 Spec 的来源、内容、材料与有效进度",
-        after_help = WORKBENCH_SPEC_STATUS_HELP
-    )]
-    SpecStatus {
-        #[command(flatten)]
-        selector: WorkbenchSpecSelector,
-    },
-    #[command(
-        about = "推进已登记 Spec 的本机个人阶段、工作状态与下一步（不跨主机同步）",
-        after_help = "仅更新本机个人设备态（关注阶段、整体状态、八阶段记录、nextAction 与 blocker）。若存在在办团队轮次，共享步骤推进请使用 yss workbench team report。"
-    )]
-    SpecAdvance(WorkbenchSpecAdvanceArgs),
-    #[command(
-        about = "记录用户对当前 Spec 内容版本的明确确认",
-        after_help = WORKBENCH_CONFIRM_CONTENT_HELP
-    )]
-    ConfirmContent {
-        #[command(flatten)]
-        selector: WorkbenchSpecSelector,
-        #[arg(long, help = "用户已核对的完整内容范围")]
-        scope: String,
-        #[arg(long, help = "用户确认版本的产物摘要")]
-        artifact_digest: String,
-        #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
-        request_id: String,
-        #[arg(long, help = "写入前核对的工作台修订号（乐观锁）")]
-        expected_revision: Option<u64>,
-    },
-    #[command(about = "将当前工作区仍匹配的本机有效确认与答复显式导出到 .yss/spec-ledger/")]
-    LedgerExport {
-        #[command(flatten)]
-        selector: WorkbenchSpecSelector,
-        #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
-        request_id: String,
-        #[arg(long, help = "写入前核对的工作台修订号（乐观锁）")]
-        expected_revision: Option<u64>,
-    },
-    #[command(about = "幂等重试该 Spec 尚未落盘到 .yss/spec-ledger/ 的本机账本事件")]
-    LedgerRetry {
-        #[command(flatten)]
-        selector: WorkbenchSpecSelector,
-        #[arg(long, help = "可选稳定请求 ID，重试时沿用同一 ID")]
-        request_id: Option<String>,
-        #[arg(long, help = "写入前核对的工作台修订号（乐观锁）")]
-        expected_revision: Option<u64>,
-    },
-    #[command(
         about = "按已有用户授权从 stdin JSON 记录仓库决定，绝不启动桌面或提交 Git",
-        after_help = "先 local-scan 核对 approval.basis 和材料。仅接受已核实仓库写权的真实决定。标准输入示例 {\"authority\":\"repository\",\"action\":\"confirm\",\"actor\":\"决定人\",\"requestId\":\"稳定来源ID\",\"basis\":\"核对过的版本摘要\"}。action 也可为 answer（answers 按题号给出已落实的结论）、adopt（clauses 指定 FR 和 AC，materials 指定必要材料）。详见 docs/cli-help.md。"
+        after_help = "先 local-scan 核对 approval.basis 和材料。仅接受已核实仓库写权的真实决定。标准输入示例 {\"authority\":\"repository\",\"action\":\"confirm\",\"actor\":\"决定人\",\"requestId\":\"稳定来源ID\",\"basis\":\"核对过的版本摘要\"}。action 也可为 adopt（clauses 指定 FR 和 AC，materials 指定必要材料）。详见 docs/cli-help.md。"
     )]
     LocalDecide {
         #[arg(long, help = "授权的工程根目录")]
@@ -579,162 +466,26 @@ pub enum WorkbenchCommand {
         #[arg(long, help = "可选：仅校验单个仓库相对路径文件")]
         spec_path: Option<String>,
     },
-    #[command(
-        about = "只读核实 Spec 生命周期阶段、证据、目标和确认状态",
-        after_help = WORKBENCH_LIFECYCLE_STATUS_HELP
-    )]
-    LifecycleStatus {
-        #[command(flatten)]
-        selector: WorkbenchSpecSelector,
-    },
-    #[command(about = "读取远程工单轮次或提交经核对的绑定、推进和人工决定", after_help = WORKBENCH_ISSUE_HELP)]
-    LifecycleIssue {
-        #[command(flatten)]
-        selector: WorkbenchSpecSelector,
-        #[arg(long, conflicts_with = "input", help = "只读查看指定历史轮次")]
-        round: Option<String>,
-        #[arg(long, help = "工单操作 JSON 文件，- 从标准输入读取；省略时只读")]
-        input: Option<String>,
-    },
-    #[command(
-        hide = true, about = "旧版兼容入口，已停止办理",
-        after_help = WORKBENCH_LIFECYCLE_CONFIRM_HELP
-    )]
-    LifecycleConfirm(LifecycleConfirmArgs),
-    #[command(
-        hide = true, about = "旧版兼容入口，已停止办理",
-        after_help = WORKBENCH_LIFECYCLE_AUTO_CONFIRM_HELP
-    )]
-    LifecycleAutoConfirm {
-        #[arg(long, help = "已登记的实际 Spec ID")]
-        spec_id: String,
-        #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
-        request_id: String,
-    },
-    #[command(
-        about = "自动根据当前证据推荐 Spec 生命周期状态及下一步",
-        after_help = WORKBENCH_RECOMMEND_STATUS_HELP
-    )]
-    RecommendStatus {
-        #[command(flatten)]
-        selector: WorkbenchSpecSelector,
-    },
-    #[command(
-        about = "只读查看 Spec 八阶段、任务与实际历史",
-        after_help = WORKBENCH_LIFECYCLE_HELP,
-        group(clap::ArgGroup::new("lifecycle_spec_target").required(true).args(["spec", "source"]))
-    )]
-    Lifecycle {
-        #[arg(long, conflicts_with = "source", help = "已登记的实际 Spec ID")]
-        spec: Option<String>,
-        #[arg(
-            long,
-            conflicts_with = "spec",
-            help = "已登记主 Spec 的仓库相对路径（与 --spec 二选一）"
-        )]
-        source: Option<String>,
-        #[arg(
-            long,
-            requires = "source",
-            help = "配合 --source 使用的工程根目录（省略时默认当前 Git 根）"
-        )]
-        root: Option<PathBuf>,
-    },
-}
-
-#[derive(Subcommand)]
-pub enum WorkbenchProgressCommand {
-    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
-    ObserveInputs {
-        #[arg(long, help = "已登记的实际工程 ID")]
-        project: String,
-        #[arg(
-            long = "path",
-            required = true,
-            help = "工程相对文件或目录路径，可重复指定"
-        )]
-        paths: Vec<String>,
-    },
-    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
-    Begin(ProgressInputArgs),
-    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
-    Quality {
-        #[arg(long)]
-        spec_id: String,
-        #[arg(long, requires = "input")]
-        goal_version: Option<String>,
-        #[arg(long, requires = "goal_version")]
-        input: Option<String>,
-    },
-    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
-    ResearchSources {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        input: Option<String>,
-    },
-    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
-    SetGoal {
-        #[command(flatten)]
-        args: ProgressInputArgs,
-        #[arg(long, help = "调整在办目标时使用开始编辑前读取的 goalVersion")]
-        base_goal_version: Option<String>,
-    },
-    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
-    CancelGoal {
-        #[arg(long, help = "已登记的实际 Spec ID")]
-        spec_id: String,
-        #[arg(long, help = "提交前实际核对的目标版本")]
-        goal_version: String,
-        #[arg(long, help = "取消本轮的原因")]
-        reason: String,
-        #[arg(long, help = "已绑定时填写用户实际读回的工单 version")]
-        expected_remote_version: Option<String>,
-        #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
-        request_id: String,
-    },
-    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
-    ReopenGoal(ProgressInputArgs),
-    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
-    Report(ProgressInputArgs),
-    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
-    Confirm(ProgressInputArgs),
-    #[command(about = "已退役", after_help = WORKBENCH_PROGRESS_HELP)]
-    Reconcile {
-        #[arg(long, help = "已登记的实际 Spec ID")]
-        spec_id: String,
-        #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
-        request_id: String,
-    },
 }
 
 const WORKBENCH_HELP: &str = r#"先启动 YSS Desktop，再打开已有工作台的浏览器页面
   yss workbench
   yss workbench --no-open
 
-只读定位、查看、推荐或离线扫描 Spec
-  yss workbench snapshot --json
-  yss workbench query --entity spec --progress-basis effective --q "<标题或主文件路径关键词>" --activity all --include-closed --json
-  yss workbench spec-status --spec-id "<实际 Spec ID>" --json
-  yss workbench lifecycle-status --spec-id "<实际 Spec ID>" --json
-  yss workbench recommend-status --spec-id "<实际 Spec ID>" --json
-  yss workbench lifecycle --spec "<实际 Spec ID>" --json
-  yss workbench request --spec-id "<实际 Spec ID>" --json
-  yss workbench local-scan --root "<工程根目录>" --json
-
-刷新登记、推进个人客观进度、团队上报与账本同步
-  yss workbench register --root "<工程根目录>" --source "docs/spec/<key>/<key>-spec.md" --refresh-only --json
-  yss workbench spec-advance --spec-id "<实际 Spec ID>" --stage spec --stage-progress done --next-action "<下一步>" --request-id "<稳定请求 ID>" --json
-  yss workbench confirm-content --spec-id "<实际 Spec ID>" --scope "<已确认完整范围>" --artifact-digest "<产物摘要>" --request-id "<稳定请求 ID>" --json
-  yss workbench respond --spec-id "<实际 Spec ID>" --question-id "OQ-01" --question-digest "<问题摘要>" --kind answer --answer "<用户答复>" --request-id "<稳定请求 ID>" --json
-  yss workbench ledger-export --spec-id "<实际 Spec ID>" --request-id "<稳定请求 ID>" --json
-  yss workbench ledger-retry --spec-id "<实际 Spec ID>" --json
+只读定位、查阅正文和证据
+  yss workbench query --entity spec --q "<标题或主文件路径关键词>" --activity all --json
+  yss workbench spec-reader --spec-id "<实际 Spec ID>" --json
+  yss workbench clauses --source "docs/spec/<key>/<key>-spec.md" --root . --json
   yss workbench team --help
 
-仅连接运行中的工作台。离线可使用 local-scan，--if-running 继续兼容。
-浏览器入口取得一次性链接后退出。读取 JSON 请使用 snapshot 等子命令。
-如原工作台使用自定义数据目录，每条命令都在 workbench 后加原 --data-dir "<绝对路径>"。
-续办时核对查询结果对应的工程根与主文件，沿用已登记的 Spec ID。"#;
+仅刷新已登记的来源
+  yss workbench register --root . --source "docs/spec/<key>/<key>-spec.md" --refresh-only --json
+
+离线核对仓库原件
+  yss workbench local-scan --root . --json
+
+在线命令只连接运行中的工作台。使用自定义数据目录时，在 workbench 后加原 --data-dir "<绝对路径>"。
+浏览器入口取得一次性链接后退出。读取 JSON 请使用 snapshot 等子命令。"#;
 
 const WORKBENCH_REGISTER_HELP: &str = r#"以实际工程根及主 Spec 路径登记或刷新
   yss workbench register --root "/absolute/project" --source "docs/spec/topic/spec.md" --json
@@ -745,146 +496,19 @@ const WORKBENCH_REGISTER_HELP: &str = r#"以实际工程根及主 Spec 路径登
 保存 result.projectId 和 result.specId 供后续操作使用。result.revision 为返回的工作台修订号。
 使用自定义目录时，在 workbench 后加原 --data-dir。"#;
 
-const WORKBENCH_REQUEST_HELP: &str = r#"生成已登记 Spec 的续办要求
-  yss workbench request --spec-id "<实际 Spec ID>" --json
-
---json 在 result 中返回续办对象，result.text 可复制给接手者，
-result.questions 和 result.history 可分别读取当前问题及历史答复。
-result.projectRoot 和 result.sourcePath 标明工程根及相对主文件路径，result.goalState 和 result.progress 显示同一次读取的目标及有效进度。
-省略 --json 时直接输出格式化的续办对象，续办文本在顶层 text。
-沿用原 --data-dir，并通过 lifecycle 查看当前目标版本和采用的 Spec 摘要。"#;
-
 const WORKBENCH_SNAPSHOT_HELP: &str = r#"  yss workbench snapshot --json
 
 在 result.projects 和 result.specs 中查看工程与 Spec。各项的 record.id 为登记 ID，
 Spec 的 record.sourcePath 为工程相对主文件路径。使用自定义目录时，在 workbench 后加原 --data-dir。"#;
 
-const WORKBENCH_QUERY_HELP: &str = r#"按标题或主文件路径定位现有 Spec，包含停用和已结束项
-  yss workbench query --entity spec --progress-basis effective --q "<标题或路径关键词>" --activity all --include-closed --json
+const WORKBENCH_QUERY_HELP: &str = r#"按关键词查找规格，可用 --project 或 --spec 限定范围
+  yss workbench query --entity spec --q "<关键词>" --activity all --json
+默认查询启用的 Spec，按最近更新排序。"#;
 
-查询有效进度待复核的 Spec
-  yss workbench query --entity spec --progress-basis effective --attention needsReview --json
-
-默认查询启用的 Spec，隐藏已完成和已取消项，按最近更新排序。
-缺省 personal 使用个人标记；effective 按团队共享轮次 > 个人/归档证据 > 个人状态三层投影汇总有效进度。
-Node.js 工作台已移除单机任务实体，--entity task 不再支持。
-result.items 的 goalState 区分未设目标和待核实，--attention 筛选进度汇总中的关注项。
-使用自定义目录时，在 workbench 后加原 --data-dir。"#;
-
-const WORKBENCH_IMPACT_HELP: &str = r#"历史 Rust 单机工作台的关联影响分析入口。
-桌面工作台已退役该单机命令；请改用 spec-status、recommend-status 或团队工作台视图核查影响。"#;
-
-const WORKBENCH_CLAUSES_HELP: &str = r#"与工作台界面共享同一 FR/AC 解析与 9 互斥状态桶聚合口径（纯只读）：
-  # 单 Spec 查询（--source、--spec-id、--team-spec-id 三者互斥）
-  yss workbench clauses --source docs/spec/<key>/<key>-spec.md --root . --json
-  yss workbench clauses --spec-id "<实际 Spec ID>" --scope adopted --json
-  yss workbench clauses --team-spec-id "<TeamSpecID>" --json
-  # 作用域跨 Spec 全局索引与统计（不传上述三项时）
-  yss workbench clauses --root . --dimension ac --bucket failedOrReturned --json
-  yss workbench clauses --dimension fr --uncovered-only --json
-  yss workbench --if-running clauses --root . --json"#;
-
-const WORKBENCH_SPEC_STATUS_HELP: &str = r#"核实一个已登记的 Spec
-  yss workbench spec-status --spec-id "<实际 Spec ID>"
-  yss workbench --data-dir "/absolute/personal-data" spec-status --spec-id "<实际 Spec ID>" --json
-
-未知 ID 可先用 query --entity spec --q "<标题或路径关键词>" --activity all --include-closed --json 定位。
-核对 projectRoot 和 sourcePath，并沿用原工作台的 --data-dir。
-
-查看 sourceHealth、content.status、content.questions、content.blockers、content.materialChanges、effective、personal、stageRecords 及 progress。
-effective 与 personal 严格分离，互不覆盖。
-来源缺失会在结果中显示，未登记的 Spec ID 会报错。此命令只读。
-默认输出格式化 JSON，--json 将报告放在统一信封的 result。阶段的当前证据可用 lifecycle-status 查看。"#;
-
-const WORKBENCH_CONFIRM_CONTENT_HELP: &str = r#"先用 yss workbench spec-status --spec-id "<实际 Spec ID>" --json 核对材料和范围。
-仅在用户明确确认该版本后，使用 result.content.scope 和 result.content.artifactDigest 原值写入：
-
-  yss workbench confirm-content --spec-id "<实际 Spec ID>" --scope "<已确认完整范围>" \
-    --artifact-digest "<用户采用版本的摘要>" --request-id "<稳定请求 ID>" --json
-
-可附 --expected-revision 校验修订号；保存后用 spec-status 回读 result.content.confirmedVersion。
-同一请求重试沿用原参数。沿用原工作台的数据目录和 Spec ID。"#;
-
-const WORKBENCH_LIFECYCLE_STATUS_HELP: &str = r#"只读核实当前生命周期
-  yss workbench lifecycle-status --spec-id "<实际 Spec ID>" --json
-
-result.progress.stages 各项包含 progress、validity、evidence 及适用的确认信息。
-confirmation.origin 为 automatic 时，表示由当前证据自动核实。
-进度与证据有效性分别判断。progress.autoConfirmableStages 列出当前可自动确认的阶段，无候选时可省略。
-使用自定义目录时，在 workbench 后加原 --data-dir。完整任务与历史可用 lifecycle 查看。"#;
-
-const WORKBENCH_LIFECYCLE_CONFIRM_HELP: &str = r#"历史 Rust 单机生命周期人工确认命令。
-桌面工作台已退役单机生命周期确认写入；团队验收决定请到团队工作台网页端办理。"#;
-
-const WORKBENCH_LIFECYCLE_AUTO_CONFIRM_HELP: &str = r#"历史 Rust 单机生命周期自动确认命令。
-桌面工作台已退役单机自动确认写入；单机模式请使用 spec-advance 推进个人进度，团队轮次请使用 yss workbench team report。"#;
-
-const WORKBENCH_RECOMMEND_STATUS_HELP: &str = r#"按确定性优先级（1-7）只读推荐当前 Spec 状态及下一步动作
-  yss workbench recommend-status --spec-id "<实际 Spec ID>" --json
-
-自动核对登记工程的当前来源、元数据、账本与团队/个人状态，无需交互输入，只读返回推荐。
-observedStatus 为有效状态，recommendedAction 与 recommendedStatus、recommendedStage 给出下一步建议；
-不触发自动内容确认或自动业务验收。
-使用自定义目录时，在 workbench 后加原 --data-dir。"#;
-
-const WORKBENCH_LIFECYCLE_HELP: &str = r#"  yss workbench lifecycle --spec "<实际 Spec ID>" --json
-
-返回 Spec 详情、个人阶段记录、有效进度汇总（effective）、个人标记（personal）及团队共享摘要。
-使用自定义目录时，在 workbench 后加原 --data-dir。"#;
-
-const WORKBENCH_PROGRESS_HELP: &str = r#"历史 Rust 单机生命周期进度写入命令组。
-桌面工作台已按 W2-DEF-01 退役该单机写入入口：
-- 单机模式个人阶段/状态推进：yss workbench spec-advance --help
-- 团队协作轮次上报：yss workbench team --help"#;
-
-const WORKBENCH_ISSUE_HELP: &str = r#"只读查看已登记 Spec 的工单与共享生命周期关联
-  yss workbench lifecycle-issue --spec-id "<实际 Spec ID>" --json
-
-桌面工作台仅保留只读查询；传入 --input 的历史单机工单写入已退役，请改用团队工作台或 yss workbench team。"#;
-
-#[derive(Args)]
-pub struct ProgressInputArgs {
-    #[arg(long, help = "JSON 文件路径，使用 - 从标准输入读取，最大 1 MiB")]
-    pub input: String,
-    #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
-    pub request_id: String,
-}
-
-#[derive(Args)]
-pub struct LifecycleConfirmArgs {
-    #[arg(long, help = "已登记的实际 Spec ID")]
-    spec_id: String,
-    #[arg(long, help = "用户核对的目标版本，取 progress.goalVersion")]
-    goal_version: String,
-    #[arg(long, value_enum, help = "用户本次决定对应的阶段")]
-    stage: LifecycleConfirmationStage,
-    #[arg(long, help = "用户核对的完整范围，须与 progress.goal.scope 逐字相同")]
-    scope: String,
-    #[arg(long, help = "用户核对的证据摘要，取 progress.evidenceDigest")]
-    evidence_digest: String,
-    #[arg(long, help = "实际确认人或确定该决定的答复出处")]
-    source: String,
-    #[arg(long, value_enum, help = "用户已明确给出的确认或退回决定")]
-    decision: ConfirmationDecision,
-    #[arg(long, help = "已绑定时填写用户实际读回的工单 version")]
-    expected_remote_version: Option<String>,
-    #[arg(long, help = "本机逐项退回的原因，或明确提交到工单的决定原因")]
-    shared_reason: Option<String>,
-    #[arg(
-        long = "acceptance-ref",
-        help = "本机验证阶段逐项签收或退回的验收引用，可重复填写"
-    )]
-    acceptance_refs: Vec<String>,
-    #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
-    request_id: String,
-}
-
-#[derive(Clone, clap::ValueEnum)]
-enum LifecycleConfirmationStage {
-    Spec,
-    Verification,
-    Delivery,
-}
+const WORKBENCH_CLAUSES_HELP: &str = r#"按实际来源查阅需求与验收，或限定工程、维度和关键词检索
+  yss workbench clauses --source docs/spec/topic/topic-spec.md --root . --json
+  yss workbench clauses --team-spec-id "<团队 Spec ID>" --json
+  yss workbench clauses --root . --dimension ac --q "<关键词>" --json"#;
 
 pub(crate) fn team_input<T: serde::de::DeserializeOwned>(
     input: &str,
@@ -937,15 +561,6 @@ pub(crate) fn team_input<T: serde::de::DeserializeOwned>(
         error
     })
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
-#[serde(rename_all = "camelCase")]
-pub enum PersonalStageProgress {
-    Unmarked,
-    Doing,
-    Blocked,
-    Done,
-    Skipped,
-}
 #[derive(Args, Clone, Debug)]
 #[command(group(
     clap::ArgGroup::new("spec_target")
@@ -970,91 +585,15 @@ pub struct WorkbenchSpecSelector {
 }
 
 #[derive(Args)]
-pub struct WorkbenchSpecAdvanceArgs {
-    #[command(flatten)]
-    pub selector: WorkbenchSpecSelector,
-    #[arg(
-        long,
-        value_enum,
-        help = "当前关注阶段，或配合 --stage-progress 指定要更新的生命周期阶段"
-    )]
-    pub stage: Option<crate::workbench::model::Stage>,
-    #[arg(long, value_enum, help = "本机个人整体工作状态")]
-    pub status: Option<crate::workbench::model::Status>,
-    #[arg(long, value_enum, help = "指定 --stage 的阶段进展标记")]
-    pub stage_progress: Option<PersonalStageProgress>,
-    #[arg(
-        long,
-        conflicts_with = "clear_stage_note",
-        help = "阶段进展说明（stage-progress 为 blocked/skipped 时必填）"
-    )]
-    pub stage_note: Option<String>,
-    #[arg(long, help = "清空指定阶段的进展说明")]
-    pub clear_stage_note: bool,
-    #[arg(long, help = "下一步动作说明")]
-    pub next_action: Option<String>,
-    #[arg(
-        long,
-        conflicts_with = "clear_blocker",
-        help = "阻塞原因（status 为 blocked 时必填）"
-    )]
-    pub blocker: Option<String>,
-    #[arg(long, help = "清空当前阻塞原因")]
-    pub clear_blocker: bool,
-    #[arg(long, help = "个人备注")]
-    pub notes: Option<String>,
-    #[arg(long, help = "写入前核对的工作台修订号（乐观锁）")]
-    pub expected_revision: Option<u64>,
-    #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
-    pub request_id: String,
-}
-#[derive(Args)]
-pub struct WorkbenchResponseArgs {
-    #[command(flatten)]
-    pub selector: WorkbenchSpecSelector,
-    #[arg(long)]
-    pub question_id: String,
-    #[arg(long, help = "当前问题摘要，见 snapshot 或 request")]
-    pub question_digest: String,
-    #[arg(long = "kind", value_enum, default_value = "answer")]
-    pub response_kind: crate::workbench::model::ResponseKind,
-    #[arg(long, default_value = "")]
-    pub answer: String,
-    #[arg(long, default_value = "")]
-    pub reason: String,
-    #[arg(long, default_value = "")]
-    pub impact: String,
-    #[arg(long, default_value = "")]
-    pub excluded_scope: String,
-    #[arg(long, default_value = "")]
-    pub review_at: String,
-    #[arg(long, default_value = "")]
-    pub review_when: String,
-    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
-    pub review_utc_offset_minutes: i16,
-    #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
-    pub request_id: Option<String>,
-    #[arg(long, help = "写入前核对的工作台修订号（乐观锁）")]
-    pub expected_revision: Option<u64>,
-}
-#[derive(Args)]
 pub struct WorkbenchQueryArgs {
-    #[arg(long, help = "可选：指定工程根目录以按仓库定位运行中工作台")]
+    #[arg(long, help = "指定工程根目录以定位工作台并筛选该工程")]
     pub root: Option<PathBuf>,
-    #[arg(long, value_enum, default_value = "personal", help = "Spec 进度口径")]
-    pub progress_basis: crate::workbench::model::ProgressBasis,
-    #[arg(
-        long,
-        value_parser = PossibleValuesParser::new([
-            PossibleValue::new("awaitingConfirmation"),
-            PossibleValue::new("unverified").alias("needsSync"),
-            PossibleValue::new("needsReview"),
-            PossibleValue::new("conflict"),
-        ]),
-        help = "有效进度关注项，可重复指定"
-    )]
-    pub attention: Vec<String>,
-    #[arg(long, value_enum, default_value = "spec", help = "查询 Spec 或任务")]
+    // Old saved filters may accompany a link. Never send them to the reader.
+    #[arg(long = "stage", aliases = ["progress-basis", "attention", "status", "content-status", "reminder"], hide = true)]
+    pub ignored_filters: Vec<String>,
+    #[arg(long = "include-closed", alias = "needs-reconfirmation", hide = true, action = clap::ArgAction::Count)]
+    pub ignored_flags: u8,
+    #[arg(long, value_enum, default_value = "spec", help = "查询已登记的 Spec")]
     pub entity: crate::workbench::model::WorkEntity,
     #[arg(long, default_value = "", help = "按标题、主文件路径等字段搜索关键词")]
     pub q: String,
@@ -1062,20 +601,8 @@ pub struct WorkbenchQueryArgs {
     pub project_ids: Vec<String>,
     #[arg(long = "spec", help = "按已登记 Spec ID 筛选，可重复指定")]
     pub spec_ids: Vec<String>,
-    #[arg(long = "stage", value_enum)]
-    pub stages: Vec<crate::workbench::model::Stage>,
-    #[arg(long = "status", value_enum)]
-    pub statuses: Vec<crate::workbench::model::Status>,
-    #[arg(long = "content-status", value_enum)]
-    pub content_statuses: Vec<crate::workbench::model::ContentStatus>,
-    #[arg(long="reminder",value_parser=["decision","research","overdue","writeback","ready","signoff"])]
-    pub reminder_kinds: Vec<String>,
-    #[arg(long)]
-    pub needs_reconfirmation: bool,
     #[arg(long, value_enum, default_value = "active", help = "按启用状态筛选")]
     pub activity: crate::workbench::model::ActivityScope,
-    #[arg(long, help = "包含已完成及已取消项")]
-    pub include_closed: bool,
     #[arg(long = "source-problems")]
     pub source_problems_only: bool,
     #[arg(long, value_enum, default_value = "updatedDesc")]
@@ -1103,13 +630,6 @@ pub struct WorkbenchClausesArgs {
         help = "可选：工程根目录（单 Spec 配合 --source 或全局按仓库定位/筛选）"
     )]
     pub root: Option<PathBuf>,
-    #[arg(
-        long,
-        value_parser = ["disk", "adopted"],
-        default_value = "disk",
-        help = "单 Spec 视角：disk 磁盘正文基准（默认）或 adopted 仅本轮采用范围"
-    )]
-    pub scope: String,
     #[arg(long, help = "单 Spec 寻址时允许查阅已停用记录")]
     pub include_inactive: bool,
     #[arg(
@@ -1131,34 +651,10 @@ pub struct WorkbenchClausesArgs {
     pub team_project_ids: Vec<String>,
     #[arg(long = "spec", help = "全局按已登记 Spec ID 筛选，可重复指定")]
     pub spec_ids: Vec<String>,
-    #[arg(
-        long = "bucket",
-        value_parser = [
-            "failedOrReturned",
-            "ownershipPending",
-            "awaitingOrReview",
-            "missingEvidence",
-            "passed",
-            "offlineUnverified",
-            "unadoptedAdded",
-            "excluded",
-            "noEvidenceSource",
-        ],
-        help = "全局按 AC 客观状态桶筛选，可重复指定"
-    )]
-    pub status_buckets: Vec<String>,
-    #[arg(
-        long = "authority-source",
-        value_parser = ["team", "teamOfflineUnverified", "teamCancelled", "localArchive", "botLocal", "none"],
-        help = "全局按权威状态来源筛选，可重复指定"
-    )]
-    pub authority_sources: Vec<String>,
-    #[arg(long, help = "全局 FR 维度仅看无 AC 覆盖项")]
-    pub uncovered_only: bool,
-    #[arg(long, help = "全局仅看受非解决态 OQ 影响的条款")]
-    pub pending_oq_only: bool,
-    #[arg(long, help = "全局仅看存在采用版差异的条款")]
-    pub drift_only: bool,
+    #[arg(long = "bucket", aliases = ["authority-source", "scope"], hide = true)]
+    pub ignored_filters: Vec<String>,
+    #[arg(long = "include-closed", aliases = ["uncovered-only", "pending-oq-only", "drift-only"], hide = true, action = clap::ArgAction::Count)]
+    pub ignored_flags: u8,
     #[arg(
         long,
         value_enum,
@@ -1166,8 +662,6 @@ pub struct WorkbenchClausesArgs {
         help = "全局按启用状态筛选"
     )]
     pub activity: crate::workbench::model::ActivityScope,
-    #[arg(long, help = "全局包含已完成与已取消 Spec")]
-    pub include_closed: bool,
     #[arg(long, default_value_t = 0, help = "全局明细分页偏移量")]
     pub offset: usize,
     #[arg(long, default_value_t = 100, help = "全局明细分页条数（1–200）")]

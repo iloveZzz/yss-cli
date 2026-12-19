@@ -1,3 +1,4 @@
+import { shareHistory } from './channel-memory.js'
 import { answerChannelQuestion, readChannelAnswers } from './channel-answers.js'
 import type { ScopeAccess } from '../related-folders.js'
 import { selectChannelMember } from './channel-selector.js'
@@ -42,6 +43,7 @@ import { getHomeWorkspace, getHomeWorkspaceImageRoots } from './turn-context-ass
 export type { BotRoundsDeps, ProjectWriteClaimAcquirer, RoundInternalOptions } from './round-types.js'
 
 export class BotRoundsService {
+  shareHistory(cid:string, body:unknown) { return shareHistory(this.ctx,cid,body) }
   private readonly pendingAccepts: Map<string, string>
   private readonly activeJobs = new Map<string, ActiveRun>()
   private closing = false

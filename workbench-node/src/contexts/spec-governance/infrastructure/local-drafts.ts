@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { identifier, WorkbenchError } from '../../../protocol.js'
 import type { Workbench } from './workbench.js'
 
-const kind = z.enum(['spec', 'question', 'stage', 'desktopPi'])
+const kind = z.literal('desktopPi')
 export const draftId = z.string().regex(/^[a-fA-F0-9]{32}$|^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/)
 const listRequest = z.object({ targetType: kind.optional(), targetId: z.string().max(512).optional() }).strict()
 const payload = z.record(z.string(), z.unknown())
@@ -30,15 +30,8 @@ export class LocalDrafts {
   save(id: string, input: unknown) {
     const previous = this.read(id)
     const { expectedRevision, ...fields } = writeRequest.parse(input)
-    if (fields.targetType === 'desktopPi') {
-      if (!/^[a-f\d]{32}$/.test(id) || fields.targetId !== id || fields.editorSessionId !== id)
-        throw new WorkbenchError('INVALID_INPUT', '桌面草稿身份不合法。')
-    } else {
-      const delimiter = fields.targetId.indexOf(':')
-      if (fields.targetType !== 'spec' && (delimiter < 1 || delimiter === fields.targetId.length - 1))
-        throw new WorkbenchError('INVALID_INPUT', '草稿编辑目标不完整。')
-      this.workbench.spec(fields.targetType === 'spec' ? fields.targetId : fields.targetId.slice(0, delimiter))
-    }
+    if (!/^[a-f\d]{32}$/.test(id) || fields.targetId !== id || fields.editorSessionId !== id)
+      throw new WorkbenchError('INVALID_INPUT', '桌面草稿身份不合法。')
     if (previous && (previous.targetType !== fields.targetType || previous.targetId !== fields.targetId ||
         previous.editorSessionId !== fields.editorSessionId))
       throw new WorkbenchError('INVALID_INPUT', '草稿身份与原编辑目标不匹配。')

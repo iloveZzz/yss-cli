@@ -27,12 +27,12 @@ const goal = z.object({
   acceptanceExclusions: z.array(z.object({ reference: z.string(), reason: z.string(), source: z.string() })).default([]),
   acceptanceSignoffs: refs,
   steps: z.array(z.object({ id: z.string(), stage, title: z.string(), projectId: z.string().nullish(), dependsOn: refs, acceptanceRefs: refs })).default([]),
-  specDigest: digest, adoptedAcceptance: z.record(z.string(), adoptedRule).nullish(),
+  specDigest: digest.nullish().transform(value => value ?? ''), adoptedAcceptance: z.record(z.string(), adoptedRule).nullish(),
 })
 const report = z.object({
   schemaVersion: z.literal(1), recordedAt: z.string(), id: z.string(), specId: z.string(), goalVersion: z.string(),
-  specDigest: digest, stage, projectId, role, progress, validity: validity.default('current'),
-  summary: z.string(), blocker: z.string().default(''), nextAction: z.string().default(''),
+  specDigest: digest.nullish().transform(value => value ?? ''), stage, projectId, role, progress, validity: validity.default('current'),
+  summary: z.string(), actor: z.string().nullish(), blocker: z.string().default(''), nextAction: z.string().default(''),
   scopeRefs: refs, versions: z.array(version).default([]), evidence: z.array(proof).default([]),
   inputPaths: z.array(z.object({ projectId: z.string(), paths: z.array(z.string()), observedDigest: digest.nullish() })).default([]),
   checkedInputs: z.array(z.object({ projectId: z.string(), digest })).default([]),
@@ -40,7 +40,7 @@ const report = z.object({
 })
 const decision = z.object({
   schemaVersion: z.literal(1), id: z.string(), specId: z.string(), goalVersion: z.string(), recordedAt: z.string(),
-  stage, scope: z.string(), decision: z.enum(['confirm', 'reject']), source: z.string(),
+  stage, scope: z.string(), specDigest: digest.nullish(), actor: z.string().nullish(), decision: z.enum(['confirm', 'reject']), source: z.string(),
   origin: z.enum(['manual', 'automatic']).default('manual'), acceptanceRefs: refs,
   signedReports: z.record(z.string(), z.string()).default({}), stageEvidenceDigest: z.string().nullish(),
 })
@@ -117,15 +117,18 @@ function recordedProgress(store: WorkbenchStore, specId: string) {
   return {
     goals: rows('lifecycleGoal', 'goal'), roundIds: Object.fromEntries(rows('lifecycleGoalRound').map(row => [row.goalVersion, row.roundId])),
     reports: rows('progressEvidence', 'report'), overrides: rows('progressOverride', 'value'),
-    decisions: [...rows('progressDecision', 'confirmation'), ...rows('automaticProgressDecision', 'confirmation')],
+    decisions: [...rows('progressDecision', 'confirmation'), ...rows('automaticProgressDecision', 'confirmation')
+      .map(value => ({ ...flat(value, 'confirmation'), confirmation: undefined, origin: 'automatic' }))],
     cancellations: rows('lifecycleGoalCancellation'), reopens: rows('lifecycleGoalReopen'), lateReports: rows('historicalProgressReport'),
   }
 }
 
-export function readArchiveRecords(store: WorkbenchStore, specId: string) {
+export function readArchiveRecords(store: WorkbenchStore, specId: string, retiring = false) {
   const history = recordedProgress(store, specId)
   const byDate = (a: ArchiveGoal, b: ArchiveGoal) => compareArchiveRecords(
     { recordedAt: a.createdAt, id: a.goalVersion }, { recordedAt: b.createdAt, id: b.goalVersion })
+  if (retiring && history.goals.some(row => flat(row, 'goal').specId !== specId))
+    throw new Error('旧目标归属有误')
   const goals = history.goals.map(value => goal.parse(flat(value, 'goal'))).sort(byDate)
   const pointer = store.extensionById('currentLifecycleGoal', specId)
   const current = pointer ? goals.find(item => item.goalVersion === pointer.goalVersion) : goals.at(-1)
@@ -137,12 +140,22 @@ export function readArchiveRecords(store: WorkbenchStore, specId: string) {
   const reports = history.reports.map(value => {
     const base = report.parse(flat(value, 'report'))
     const detail = details.get(base.id)
-    return detail?.success && isDeepStrictEqual(legacyReportView(detail.data), base) ? detail.data : base
+    if (detail?.success && isDeepStrictEqual(legacyReportView(detail.data), base)) {
+      details.delete(base.id)
+      return detail.data
+    }
+    return base
   }).sort(compareArchiveRecords)
-  const decisions = [...new Map(history.decisions.map(value => {
+  if (retiring && details.size) throw new Error('原报告与明细不能一一核对')
+  const byId = new Map<string, ArchiveDecision>()
+  for (const value of history.decisions) {
     const parsed = decision.parse(flat(value, 'confirmation'))
-    return [parsed.id, parsed]
-  })).values()].sort(compareArchiveRecords)
+    if (parsed.origin === 'automatic') continue
+    const prior = byId.get(parsed.id)
+    if (prior && !isDeepStrictEqual(parsed, prior)) throw new Error('原决定存在歧义')
+    byId.set(parsed.id, parsed)
+  }
+  const decisions = [...byId.values()].sort(compareArchiveRecords)
   const overrides = history.overrides.map(value => stageOverride.parse(flat(value, 'value'))).sort(compareArchiveRecords)
   const canceled = new Set(history.cancellations.map(value => value.goalVersion))
   const late = new Set(history.lateReports.map(value => value.reportId))

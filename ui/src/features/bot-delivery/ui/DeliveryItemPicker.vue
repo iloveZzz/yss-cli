@@ -38,7 +38,7 @@ watch([query, onlySelected, () => props.items], () => {
         :aria-controls="pickerId" @click="collapsed = !collapsed">
         {{ collapsed ? (locked ? '查看范围' : '调整范围') : '收起验收项' }}<ChevronRight class="delivery-chevron" />
       </Button>
-      <small v-if="locked" class="lock-hint">团队步骤已锁定</small>
+      <small v-if="locked" class="lock-hint">原任务范围已锁定</small>
       <small v-else-if="items.some(item => item.mandatory)" class="lock-hint">必验项已锁定</small>
     </div>
     <div :class="{ collapsed: compact && collapsed }" :id="pickerId">

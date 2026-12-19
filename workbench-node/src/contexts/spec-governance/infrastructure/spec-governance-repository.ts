@@ -1,7 +1,5 @@
 import { defaultAppearance, storedAppearance, type AppearanceChange, type AppearanceEntry } from '../../../protocol/appearance.js'
-import { readChange, specChange } from './spec-change.js'
 import { discussion } from './spec-discussion.js'
-import { specIncrement } from './spec-increment.js'
 import type { z } from 'zod'
 import { receiptHistory } from '../../../kernel/storage/history.js'
 import {
@@ -15,10 +13,6 @@ import {
   type BotHomeMap,
   type BotHomeMember,
 } from './home-maps.js'
-import { localAdoptedSource, localIssueMatch, localIssueRound } from './local-issue-lifecycle.js'
-import { readLocalLifecycleSync } from './local-lifecycle-sync.js'
-import { archiveProjectVisible, readArchiveRecords } from './progress-archive-records.js'
-import { readLocalArchive } from './progress-archive.js'
 import { dshDraftLinks, dshProposal, specCheckout, specEdit, specReview } from './spec-edit.js'
 import {
   confirmationDiff,
@@ -109,14 +103,6 @@ export class SpecGovernanceRepository {
     return this.store.rows('confirmations')
   }
 
-  specView(spec: ModelRow) {
-    return this.workbench.specView(spec, this.listConfirmations())
-  }
-
-  listStageRecords(specId: string) {
-    return this.workbench.stageRecords(specId)
-  }
-
   listHomes(homeId?: string) {
     return listHomes(this.store, homeId)
   }
@@ -169,39 +155,6 @@ export class SpecGovernanceRepository {
     return verifyBotHomeMember(this.store, map, member, root)
   }
 
-  localIssueRound(specId: string, query: unknown) {
-    return localIssueRound(this.workbench, specId, query)
-  }
-
-  localAdoptedSource(specId: string, query: unknown) {
-    return localAdoptedSource(this.workbench, specId, query)
-  }
-
-  readLocalLifecycleSync(specId: string, query: unknown) {
-    return readLocalLifecycleSync(this.workbench, specId, query)
-  }
-
-  localIssueMatch(
-    forgeReads: Parameters<typeof localIssueMatch>[1],
-    body: unknown,
-    signal: AbortSignal,
-    sources: Parameters<typeof localIssueMatch>[4],
-  ) {
-    return localIssueMatch(this.store, forgeReads, body, signal, sources)
-  }
-
-  archiveProjectVisible(project: string) {
-    return archiveProjectVisible(this.workbench, project)
-  }
-
-  readArchiveRecords(specId: string) {
-    return readArchiveRecords(this.store, specId)
-  }
-
-  readLocalArchive(specId: string, signal: AbortSignal) {
-    return readLocalArchive(this.workbench, specId, signal)
-  }
-
   dshDraftLinks(body: unknown) {
     return dshDraftLinks(this.workbench, body)
   }
@@ -216,18 +169,6 @@ export class SpecGovernanceRepository {
 
   discussion(specId: string, identity: string, input?: unknown) {
     return discussion(this.workbench, specId, identity, input)
-  }
-
-  changeStatus(id:string, identity:string, operation?:string) {
-    return readChange(this.workbench,id,identity,operation)
-  }
-
-  specChange(id:string, identity:string, body:unknown, preview:boolean,verify?:()=>Promise<void>) {
-    return specChange(this.workbench,id,identity,body,preview,verify)
-  }
-
-  specIncrement(specId: string, identity: string, input: unknown) {
-    return specIncrement(this.workbench, specId, identity, input)
   }
 
   specEdit(body: unknown) {
@@ -396,55 +337,6 @@ export class SpecGovernanceRepository {
 
   deleteExternalLink(linkId: string): boolean {
     return this.store.deleteExtension('externalLink', identifier.parse(linkId))
-  }
-
-  resolveGoalContext(specId: string): { goal: ModelRow | null, activeGoalVersion: string | null } {
-    const current = this.store.extensionById('currentLifecycleGoal', specId)
-    const goals = this.store.extensionRows('lifecycleGoal').filter(row => (row.goal as ModelRow)?.specId === specId)
-    const sorted = [...goals].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-    const goal = current
-      ? (goals.find(row => row.goalVersion === current.goalVersion) ?? null)
-      : (sorted[0] ?? null)
-    if (!goal || typeof goal.goalVersion !== 'string') return { goal, activeGoalVersion: null }
-    const cancelled = this.store.extensionRows('lifecycleGoalCancellation', '$.specId', specId)
-      .some(row => row.goalVersion === goal.goalVersion)
-    return { goal, activeGoalVersion: cancelled ? null : goal.goalVersion }
-  }
-
-  readLegacyLifecycleSnapshot(specId: string): {
-    goalVersion: unknown
-    syncBinding: ModelRow | null
-    localRoundId: unknown
-    cancelled: boolean
-  } {
-    const current = this.store.extensionById('currentLifecycleGoal', specId)
-    const unsorted = this.store.extensionRows('lifecycleGoal', '$.goal.specId', specId)
-    const goalVersion = current?.goalVersion ?? unsorted.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0]?.goalVersion
-    const syncBinding = this.store.extensionById('lifecycleSyncBinding', specId) ??
-      this.store.extensionRows('lifecycleSyncBinding', '$.specId', specId)[0] ?? null
-    const cancelled = goalVersion
-      ? this.store.extensionRows('lifecycleGoalCancellation', '$.specId', specId).some(row => row.goalVersion === goalVersion)
-      : false
-    const round = goalVersion
-      ? this.store.extensionRows('lifecycleGoalRound', '$.specId', specId).find(row => row.goalVersion === goalVersion)
-      : undefined
-    return {
-      goalVersion,
-      syncBinding,
-      localRoundId: round?.roundId ?? goalVersion,
-      cancelled,
-    }
-  }
-
-  listLifecycleGoalSpecIds(): Set<unknown> {
-    return new Set(
-      this.store.extensionRows('lifecycleGoal')
-        .map(record => (record.goal as ModelRow | undefined)?.specId),
-    )
-  }
-
-  hasSpecMaterialReview(specId: string): boolean {
-    return this.store.extensionById('specMaterialReview', specId) !== null
   }
 
   getAppearance() {

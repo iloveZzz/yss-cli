@@ -187,6 +187,8 @@ export function prepareRoundDraft(
   const jobId = newId()
   const rawDraft = usesDesktopDraft ? draftFor(conv, parsed.draftMatterId) : {}
   const continuation = asObject(rawDraft.continuation)
+  if (parsed.retryRoundId && view.unreviewedRoundIds.includes(parsed.retryRoundId))
+    throw new WorkbenchError('CONCURRENT_CHANGE', '原任务执行结果待核对，请先查看回执。', 409)
   if (continuation.sourceRoundId) {
     const index = continuationIndex(view)
     const prior = index.latest.get(String(continuation.rootRoundId))

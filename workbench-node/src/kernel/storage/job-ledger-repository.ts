@@ -7,7 +7,6 @@ import {
   executeStorageMaintenance,
   previewRestoreArchive,
 } from './local-backup-maintenance.js'
-import { localHistory } from './local-records.js'
 import { listRecoveryRequiredJobs, resolveRecoveryJob } from './local-recovery-disposal.js'
 import { localSystem } from '../runtime/local-settings.js'
 import { opaqueId } from '../../protocol.js'
@@ -35,7 +34,6 @@ export interface JobLedgerPort {
   resolveRecoveryJob(id: string, body: unknown): ReturnType<typeof resolveRecoveryJob>
   activities(jobId: string, query: unknown, signal: AbortSignal): Promise<unknown>
   activity(jobId: string, first: string, signal: AbortSignal): Promise<unknown>
-  history(query: unknown): ReturnType<typeof localHistory>
   systemInfo(buildVersion: string, signal: AbortSignal, force: boolean): Promise<unknown>
   storagePreview(before?: string): ReturnType<WorkbenchStore['storagePreview']>
   executeStorageMaintenance(body: unknown): ReturnType<typeof executeStorageMaintenance>
@@ -142,9 +140,6 @@ export class JobLedgerRepository implements JobLedgerPort {
     return localActivity(this.store, jobId, first, signal, true)
   }
 
-  history(query: unknown) {
-    return localHistory(this.store, query)
-  }
 
   systemInfo(buildVersion: string, signal: AbortSignal, force: boolean) {
     return localSystem(this.store, buildVersion, signal, force)

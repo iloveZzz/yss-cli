@@ -14,18 +14,16 @@ const pulseReady = useDelayedBusy(() => true, () => props.pulseDelay)
 const root = useTemplateRef<HTMLElement>('root')
 const playing = useWorkbenchWaitMotion(pulseReady, () => root.value)
 
-const inboxTabs = ['86px', '72px', '84px', '72px', '78px']
 const inboxRows = [
   { title: '68%', sub: '38%', items: ['76%', '64%', '52%'] },
   { title: '58%', sub: '34%', items: ['68%', '56%'] },
   { title: '64%', sub: '40%', items: ['72%', '48%'] }
 ]
-const progressTabs = ['90px', '106px', '72px', '84px']
-const progressRows = [
-  { title: '66%', sub: '34%', path: '82%', next: ['78%', '54%'] },
-  { title: '58%', sub: '30%', path: '74%', next: ['64%'] },
-  { title: '62%', sub: '36%', path: '80%', next: ['72%', '48%'] },
-  { title: '54%', sub: '32%', path: '70%', next: ['66%'] }
+const specRows = [
+  { title: '66%', sub: '34%', path: '82%' },
+  { title: '58%', sub: '30%', path: '74%' },
+  { title: '62%', sub: '36%', path: '80%' },
+  { title: '54%', sub: '32%', path: '70%' }
 ]
 const recentRows = ['84%', '74%', '88%', '66%', '80%', '72%']
 </script>
@@ -47,14 +45,7 @@ const recentRows = ['84%', '74%', '88%', '66%', '80%', '72%']
             </div>
             <Skeleton class="skeleton-panel-link-bar" />
           </div>
-          <div class="skeleton-tabs">
-            <Skeleton
-              v-for="(width, index) in inboxTabs"
-              :key="index"
-              class="skeleton-tab-pill"
-              :style="{ inlineSize: width }"
-            />
-          </div>
+
           <div class="skeleton-table skeleton-inbox-table">
             <div class="skeleton-table-head">
               <Skeleton class="h-3 w-20" />
@@ -92,7 +83,7 @@ const recentRows = ['84%', '74%', '88%', '66%', '80%', '72%']
       </div>
       <div class="workbench-skeleton-overview">
         <div class="workbench-skeleton-layout">
-          <section class="panel home-primary-panel skeleton-panel skeleton-progress-panel">
+          <section class="panel home-primary-panel skeleton-panel skeleton-spec-panel">
             <div class="home-panel-heading">
               <div class="home-panel-title">
                 <Skeleton class="skeleton-panel-icon" />
@@ -100,47 +91,24 @@ const recentRows = ['84%', '74%', '88%', '66%', '80%', '72%']
               </div>
               <Skeleton class="skeleton-panel-link-bar" />
             </div>
-            <div class="skeleton-tabs">
-              <Skeleton
-                v-for="(width, index) in progressTabs"
-                :key="index"
-                class="skeleton-tab-pill"
-                :style="{ inlineSize: width }"
-              />
-            </div>
-            <div class="skeleton-table skeleton-progress-table">
+
+            <div class="skeleton-table skeleton-spec-table">
               <div class="skeleton-table-head">
                 <Skeleton class="h-3 w-20" />
                 <Skeleton class="h-3 w-14" />
                 <Skeleton class="h-3 w-16" />
-                <Skeleton class="h-3 w-20 skeleton-col-next" />
-                <Skeleton class="h-3 w-14 skeleton-col-updated" />
               </div>
               <div class="skeleton-table-body">
-                <div v-for="(row, index) in progressRows" :key="index" class="skeleton-table-row">
+                <div v-for="(row, index) in specRows" :key="index" class="skeleton-table-row">
                   <div class="skeleton-cell-stack">
                     <Skeleton class="h-3.5" :style="{ inlineSize: row.title }" />
                     <Skeleton class="h-2.5" :style="{ inlineSize: row.sub }" />
+                  </div>
+                  <div class="skeleton-cell-stack">
                     <Skeleton class="h-2.5" :style="{ inlineSize: row.path }" />
                   </div>
                   <div class="skeleton-cell-stack">
-                    <Skeleton class="h-4.5 w-14 rounded-full" />
-                    <Skeleton class="h-2.5 w-12" />
-                  </div>
-                  <div class="skeleton-cell-stack">
-                    <Skeleton class="h-3 w-16" />
-                  </div>
-                  <div class="skeleton-cell-stack skeleton-col-next">
-                    <Skeleton
-                      v-for="(lineWidth, lineIndex) in row.next"
-                      :key="lineIndex"
-                      class="h-3"
-                      :style="{ inlineSize: lineWidth }"
-                    />
-                  </div>
-                  <div class="skeleton-cell-stack skeleton-col-updated">
                     <Skeleton class="h-2.5 w-24" />
-                    <Skeleton class="h-3 w-16" />
                   </div>
                 </div>
               </div>
@@ -235,19 +203,6 @@ const recentRows = ['84%', '74%', '88%', '66%', '80%', '72%']
   inline-size: 88px;
   block-size: 13px;
 }
-.skeleton-tabs {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  padding: 4px var(--home-gutter) 7px;
-  border-block-end: 1px solid var(--yss-colors-border);
-}
-.skeleton-tab-pill {
-  block-size: 32px;
-  border-radius: var(--brand-border-radius);
-}
 .skeleton-table {
   display: flex;
   flex: 1 1 0%;
@@ -291,14 +246,14 @@ const recentRows = ['84%', '74%', '88%', '66%', '80%', '72%']
   align-items: center;
   min-block-size: 74px;
 }
-.skeleton-progress-panel {
-  container: home-progress-skeleton / inline-size;
+.skeleton-spec-panel {
+  container: home-spec-skeleton / inline-size;
 }
-.skeleton-progress-table .skeleton-table-head,
-.skeleton-progress-table .skeleton-table-row {
-  grid-template-columns: minmax(0, 32%) minmax(0, 13%) minmax(0, 17%) minmax(0, 1fr) 138px;
+.skeleton-spec-table .skeleton-table-head,
+.skeleton-spec-table .skeleton-table-row {
+  grid-template-columns: minmax(0, 42%) minmax(0, 1fr) 138px;
 }
-.skeleton-progress-table .skeleton-table-row {
+.skeleton-spec-table .skeleton-table-row {
   min-block-size: 68px;
 }
 .skeleton-cell-stack {
@@ -386,14 +341,10 @@ const recentRows = ['84%', '74%', '88%', '66%', '80%', '72%']
   }
 }
 
-@container home-progress-skeleton (inline-size < 660px) {
-  .skeleton-progress-table .skeleton-table-head,
-  .skeleton-progress-table .skeleton-table-row {
+@container home-spec-skeleton (inline-size < 660px) {
+  .skeleton-spec-table .skeleton-table-head,
+  .skeleton-spec-table .skeleton-table-row {
     grid-template-columns: minmax(0, 1.5fr) minmax(0, .8fr) minmax(0, 1fr);
-  }
-  .skeleton-col-next,
-  .skeleton-col-updated {
-    display: none;
   }
 }
 

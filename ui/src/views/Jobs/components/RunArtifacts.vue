@@ -1,19 +1,14 @@
 <script setup lang="ts">
-import MarkdownReading from '@/components/MarkdownReading.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { getAgentSpecView } from '@/services/workbench-agent'
-import { errorMessage, contentStatuses, healthLabels, type SpecView } from '@/services/workbench'
+import { errorMessage, healthLabels, type SpecView } from '@/services/workbench'
 import { SourcePreview } from '@/features/document-viewer'
 import { ResourceViewer } from '@/features/document-viewer'
-import { currentQuestionResponse, questionHistory, questionStateLabel, responseText, responseUse } from '@/services/workbench-content'
-import { QuestionHistory } from '@/features/document-viewer'
 const props = defineProps<{ runId: string; specId: string; running: boolean; jobId?: string; direct?: boolean }>()
 const view = shallowRef<SpecView>()
 const error = shallowRef('')
@@ -21,11 +16,8 @@ const loading = shallowRef(false)
 const refreshing = shallowRef(false)
 const resource = shallowRef<{ path: string; fragment: string } | null>(null)
 const version = computed(
-  () => `${view.value?.sourceModifiedAt}:${view.value?.content.artifactDigest}`
+  () => `${view.value?.sourceModifiedAt}:${view.value?.content?.artifactDigest}`
 )
-const questions = computed(() => (view.value?.content.questions ?? []).map((item) => ({
-  item, response: currentQuestionResponse(item), history: questionHistory(item)
-})))
 let generation = 0
 onBeforeUnmount(() => {
   generation++
@@ -97,11 +89,7 @@ function safeWeb(value: string) {
     <p v-if="direct && running" class="muted">当前显示原工程材料，轮次结束后可查看快照。</p>
     <LoadingSkeleton v-if="loading && !view" variant="detail" label="正在读取本次产物" />
     <template v-if="view">
-      <div class="artifact-status">
-        <Badge variant="secondary">{{ contentStatuses[view.content.status] }}</Badge>
-        <span class="muted">{{ view.content.scope }}</span>
-      </div>
-      <ul v-if="view.resources.length" class="inline-actions resource-shortcuts" aria-label="关联材料">
+      <ul v-if="view.resources?.length" class="inline-actions resource-shortcuts" aria-label="关联材料">
         <li v-for="(item, index) in view.resources" :key="index">
           <Button v-if="item.record.targetType === 'web' && safeWeb(item.record.target)" variant="outline" class="artifact-link" as-child>
             <a :href="item.record.target" target="_blank" rel="noopener noreferrer">
@@ -127,29 +115,6 @@ function safeWeb(value: string) {
         embedded
         @navigate="navigate"
       />
-      <div v-if="view.content.questions.length" class="run-questions">
-        <h3>本次运行的问题</h3>
-        <Card
-          v-for="{ item: question, response, history } in questions"
-          :key="question.question.id"
-          class="run-question gap-2 py-3 shadow-none"
-        >
-          <CardHeader class="px-4">
-            <CardTitle class="text-sm leading-snug">{{ question.question.id }} · <MarkdownReading mode="summary" :source="question.question.title" /></CardTitle>
-            <Badge variant="outline">{{ questionStateLabel(question) }}</Badge>
-          </CardHeader>
-          <CardContent class="grid gap-2 px-4">
-            <div v-if="response">
-              {{ responseUse(question, response) }} · {{ response.id }}
-              <MarkdownReading :source="responseText(response)" />
-            </div>
-            <p v-if="question.question.resolution" class="preserve-lines">
-              {{ question.state === 'resolved' || question.state === 'deferred' ? '已回写结论' : '来源中的既有记录，供复查' }} · <MarkdownReading mode="summary" :source="question.question.resolution" />
-            </p>
-            <QuestionHistory :entries="history" />
-          </CardContent>
-        </Card>
-      </div>
       <ResourceViewer
         v-model="resource"
         :run-id="runId"
@@ -166,14 +131,6 @@ function safeWeb(value: string) {
 .section-heading button[aria-disabled='true'] {
   opacity: 0.65;
 }
-.artifact-status {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-  overflow-wrap: anywhere;
-}
 .resource-shortcuts .path-text {
   display: block;
   overflow-wrap: anywhere;
@@ -183,14 +140,6 @@ function safeWeb(value: string) {
   height: auto;
   white-space: normal;
   text-align: start;
-  overflow-wrap: anywhere;
-}
-.run-questions {
-  margin-top: 16px;
-  display: grid;
-  gap: 10px;
-}
-.run-question {
   overflow-wrap: anywhere;
 }
 </style>

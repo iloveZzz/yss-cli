@@ -35,7 +35,7 @@ type DocumentLookup = (kind: 'delivery' | 'mandate', id: string) => ModelRow | n
 // Keep the stored document intact for revision checks and append-only Undo history.
 export function hasCurrentFactSource(store: WorkbenchStore, fact: StoredProjectFact, resolveDocument?: DocumentLookup): boolean {
   const current = (row: ModelRow | null): row is ModelRow => !!row && !row.archived && !row.deleted &&
-    !row.invalidated && !row.invalidatedNeedsFresh && !['revoked', 'archived', 'deleted', 'invalidated'].includes(String(row.status))
+    !row.withdrawn && !row.revoked && !row.invalidated && !row.invalidatedNeedsFresh && !['withdrawn', 'revoked', 'archived', 'deleted', 'invalidated'].includes(String(row.status))
   const pid = fact.projectId
   if (!pid || store.find('projects', pid)?.active !== true) return false
   if (fact.sourceConversationId) {
@@ -59,7 +59,8 @@ export function hasCurrentFactSource(store: WorkbenchStore, fact: StoredProjectF
       const job = new JobLedgerRepository(store).findJob(ref.roundId)
       const bot = job?.bot as ModelRow | undefined
       if (!current(job) || !['completed', 'succeeded'].includes(String(job.status)) ||
-          bot?.conversationId !== ref.conversationId || (job.projectId ?? (bot.checkout as ModelRow)?.projectId) !== pid) return false
+          !current(bot ?? null) || bot?.conversationId !== ref.conversationId ||
+          bot.contextStart !== store.extensionById('botConversation',ref.conversationId)?.contextStart || (job.projectId ?? (bot.checkout as ModelRow)?.projectId) !== pid) return false
     } else if (ref.kind === 'cognitive_review' && ref.id !== fact.sourceReviewId) return false
     else if (ref.kind === 'delivery' || ref.kind === 'mandate') {
       const doc = resolveDocument?.(ref.kind, ref.id) ?? null
@@ -343,7 +344,8 @@ export class BotMemoryFactsService {
     const proj = this.store.find('projects', pid)
     if (!proj || proj.active !== true) return { resident: [], eligible: [], docRevision: -1, topicRecalled: [], topicHitReasons: [] }
     const doc = asProjectFactDoc(this.store.extensionById(BOT_PROJECT_FACT_KIND, pid), pid)
-    const saved = doc.facts.filter(f => f.projectId === pid && !f.experience && isActiveFact(f))
+    const saved = doc.facts.filter(f => f.projectId === pid && !f.experience && isActiveFact(f) &&
+      hasCurrentFactSource(this.store,f,this.resolveDocument))
     const resident = saved.filter(f => f.pinned)
     const nonResident = saved.filter(f => !f.pinned)
     const { selected: matches, usage } = recallTopics(nonResident, promptHint ?? '')

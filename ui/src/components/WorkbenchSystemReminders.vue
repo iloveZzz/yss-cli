@@ -10,7 +10,6 @@ import {
   Bot,
   CircleAlert,
   Clock,
-  FileCheck2,
   RotateCcw,
   ShieldAlert,
 } from '@lucide/vue'
@@ -28,11 +27,10 @@ import {
   type HomeAiAttentionItem,
   type HomeFacilityAlert,
   type HomeRouteTarget,
-  type HomeSpecReminderItem,
   type WorkbenchHomeSummary,
 } from '@/services/workbench-home'
 
-type ReminderFilter = 'all' | 'urgent' | 'ai' | 'spec'
+type ReminderFilter = 'all' | 'urgent' | 'ai'
 
 const props = defineProps<{
   summary?: WorkbenchHomeSummary
@@ -74,7 +72,6 @@ const facilityAlerts = computed(() =>
 const aiItems = computed(() =>
   (props.summary?.aiAttention.items ?? []).filter((item) => !item.reminderDismissed),
 )
-const specItems = computed(() => props.summary?.specReminders?.items ?? [])
 
 const systemNotices = computed(() => {
   if (props.expired) return []
@@ -103,12 +100,11 @@ const urgentAndFacilityCount = computed(
   () => urgentTotal.value + facilityAlerts.value.length + systemNotices.value.length,
 )
 const aiTotal = computed(() => props.summary?.aiAttention.undismissedTotal ?? aiItems.value.length)
-const specTotal = computed(() => props.summary?.specReminders?.total ?? specItems.value.length)
 
 const totalCount = computed<number | null>(() => {
   if (props.expired) return 0
   if (!props.summary) return null
-  return urgentAndFacilityCount.value + aiTotal.value + specTotal.value
+  return urgentAndFacilityCount.value + aiTotal.value
 })
 
 const stale = computed(() => Boolean(props.summary && props.error))
@@ -197,11 +193,8 @@ const showUrgentSection = computed(
 const showAiSection = computed(
   () => aiItems.value.length > 0 && (filter.value === 'all' || filter.value === 'ai'),
 )
-const showSpecSection = computed(
-  () => specItems.value.length > 0 && (filter.value === 'all' || filter.value === 'spec'),
-)
 const hasAnyVisibleRow = computed(
-  () => showUrgentSection.value || showAiSection.value || showSpecSection.value,
+  () => showUrgentSection.value || showAiSection.value,
 )
 
 function setActionError(message: string) {
@@ -210,7 +203,7 @@ function setActionError(message: string) {
 }
 
 function selectFilter(value: unknown) {
-  if (value !== 'all' && value !== 'urgent' && value !== 'ai' && value !== 'spec') return
+  if (value !== 'all' && value !== 'urgent' && value !== 'ai') return
   filter.value = value
   if (list.value) list.value.scrollTop = 0
 }
@@ -326,11 +319,6 @@ async function dismissAiReminder(item: HomeAiAttentionItem) {
   await restoreFocusAfterAiRemoval(previousFocus, item.id, index)
 }
 
-function specRowMeta(item: HomeSpecReminderItem): string {
-  const parts = [item.projectName]
-  if (item.title !== item.specTitle) parts.push(item.specTitle)
-  return parts.filter(Boolean).join(' · ')
-}
 </script>
 
 <template>
@@ -413,9 +401,6 @@ function specRowMeta(item: HomeSpecReminderItem): string {
         </ToggleGroupItem>
         <ToggleGroupItem id="wb-reminder-filter-ai" value="ai">
           AI 协同<span aria-hidden="true">{{ aiTotal }}</span>
-        </ToggleGroupItem>
-        <ToggleGroupItem id="wb-reminder-filter-spec" value="spec">
-          Spec 提醒<span aria-hidden="true">{{ specTotal }}</span>
         </ToggleGroupItem>
       </ToggleGroup>
 
@@ -611,53 +596,6 @@ function specRowMeta(item: HomeSpecReminderItem): string {
           </p>
         </section>
 
-        <section v-if="showSpecSection" class="workbench-reminders-section" aria-label="Spec 待办">
-          <h3>
-            <FileCheck2 :size="15" aria-hidden="true" />
-            Spec 待办
-            <span v-if="summary?.specReminders?.pending">· 待签收 {{ summary.specReminders.pending }} 条</span>
-          </h3>
-          <ul class="workbench-reminders-list" role="list">
-            <li v-for="item in specItems" :key="item.id" class="workbench-reminders-row">
-              <div class="workbench-reminders-row-heading">
-                <h4><MarkdownReading mode="summary" :source="item.title" /></h4>
-                <span class="workbench-reminder-status" :data-tone="item.blocking || item.needsReconfirmation ? 'warning' : 'info'">
-                  {{ item.categoryLabel }}<template v-if="item.blocking"> · 阻塞</template>
-                </span>
-              </div>
-              <MarkdownReading class="workbench-reminders-row-description" :source="item.detail" mode="disclosure" label="提醒详情" />
-              <div class="workbench-reminders-row-meta">
-                <span>{{ specRowMeta(item) }}</span>
-                <span v-if="item.count > 1">共 {{ item.count }} 项</span>
-              </div>
-              <div class="workbench-reminders-row-actions">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  class="workbench-reminders-source"
-                  :disabled="busy"
-                  @click="openRoute(item.route, item.id)"
-                >
-                  {{ navigatingId === item.id ? '正在打开…' : item.actionLabel }}
-                  <ArrowUpRight :size="14" aria-hidden="true" />
-                </Button>
-              </div>
-            </li>
-          </ul>
-          <p v-if="specTotal > specItems.length" class="workbench-reminders-more">
-            已展示前 {{ specItems.length }} / {{ specTotal }} 项，更多请在
-            <button
-              type="button"
-              class="workbench-reminders-more-link"
-              :disabled="busy"
-              @click="openRoute({ path: '/specs' }, 'more-specs')"
-            >
-              规格管理
-            </button>
-            查看。
-          </p>
-        </section>
       </div>
     </SheetContent>
   </Sheet>

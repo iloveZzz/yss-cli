@@ -19,28 +19,13 @@ use std::{
 };
 pub(super) fn command_spec_selector(command: &WorkbenchCommand) -> Option<WorkbenchSpecSelector> {
     match command {
-        WorkbenchCommand::Request { selector }
+        WorkbenchCommand::SpecReader { selector }
         | WorkbenchCommand::SpecSource { selector }
         | WorkbenchCommand::SpecCheckout { selector }
-        | WorkbenchCommand::SpecStatus { selector }
-        | WorkbenchCommand::LifecycleStatus { selector }
-        | WorkbenchCommand::RecommendStatus { selector }
-        | WorkbenchCommand::LifecycleIssue { selector, .. }
-        | WorkbenchCommand::ConfirmContent { selector, .. }
-        | WorkbenchCommand::LedgerExport { selector, .. }
-        | WorkbenchCommand::LedgerRetry { selector, .. }
-        | WorkbenchCommand::SpecChange { selector, .. }
         | WorkbenchCommand::SpecEdit { selector, .. }
         | WorkbenchCommand::SpecEditResolve { selector, .. }
         | WorkbenchCommand::SpecReview { selector, .. }
         | WorkbenchCommand::SpecRuns { selector, .. } => Some(selector.clone()),
-        WorkbenchCommand::SpecAdvance(a) => Some(a.selector.clone()),
-        WorkbenchCommand::Respond(r) => Some(r.selector.clone()),
-        WorkbenchCommand::Lifecycle { spec, source, root } => Some(WorkbenchSpecSelector {
-            spec_id: spec.clone(),
-            source: source.clone(),
-            root: root.clone(),
-        }),
         WorkbenchCommand::Clauses(c) if c.spec_id.is_some() || c.source.is_some() => {
             Some(WorkbenchSpecSelector {
                 spec_id: c.spec_id.clone(),

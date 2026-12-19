@@ -1,11 +1,9 @@
 import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
-import { specActionRevision } from '@/hooks/useWorkbenchHomeSummary'
-import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
-import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
+import { directoryGeneration, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { useVerifiedWorkbenchRefresh } from '@/hooks/useWorkbenchVerification'
 import { ApiError, errorMessage, type WorkQuery } from '@/services/workbench'
-import { loadCompactWorkPage, withSavedContentConfirmation, type CompactWorkPage } from '@/services/workbench-read'
+import { loadCompactWorkPage, type CompactWorkPage } from '@/services/workbench-read'
 
 const listPageSize = 50
 interface View {
@@ -18,52 +16,26 @@ interface Settled {
   scope?: string
 }
 const cache = new Map<string, Settled>()
-let cachedActionRevision = 0
+let cacheGeneration = directoryGeneration.value
 const depths = new Map<string, number>()
 
 export function useSpecWorkItems(
   query: Readonly<Ref<WorkQuery>>,
   enabled?: Readonly<Ref<boolean>>
 ) {
-  function invalidateTeam() {
+  if (cacheGeneration !== directoryGeneration.value) {
     cache.clear()
-    cachedActionRevision = specActionRevision.value
+    depths.clear()
+    cacheGeneration = directoryGeneration.value
   }
-  if (cachedActionRevision !== specActionRevision.value) invalidateTeam()
-  const { expired, sourceState, pendingContentConfirmation, contentConfirmationPending } = useWorkbench()
+  const { expired, sourceState } = useWorkbench()
   const { catalog } = useWorkbenchCatalog()
   const view = computed<View>(() => ({
     key: JSON.stringify(query.value),
     query: query.value
   }))
   const settled = shallowRef<Settled>()
-  const confirmationUpdating = computed(() => {
-    const current = view.value.query
-    if (current.entity !== 'spec') return false
-    const page = settled.value?.page
-    return contentConfirmationPending(page?.projectionVersion ? page.revision : -1, (id) => {
-      if (current.specIds.length && !current.specIds.includes(id)) return false
-      const projectId = catalog.value?.specs.find((spec) => spec.id === id)?.projectId
-      return !current.projectIds.length || !projectId || current.projectIds.includes(projectId)
-    })
-  })
-  const result = computed(() => {
-    const current = settled.value
-    if (!current || !confirmationUpdating.value) return current?.page
-    const { page, key } = current
-    // The server will recompute membership, order and totals after publishing the new revision.
-    const filters = key === view.value.key ? view.value.query : undefined
-    const items = page.items.flatMap((item) => {
-      if (!pendingContentConfirmation(item.specId, page.revision) || item.entity !== 'spec') return [item]
-      const confirmed = withSavedContentConfirmation(item)
-      if (filters && (filters.needsReconfirmation ||
-        (filters.contentStatuses.length && !filters.contentStatuses.includes('confirmed')) ||
-        (filters.reminderKinds.length && !filters.reminderKinds.some((kind) => confirmed.reminderCounts[kind])) ||
-        (!filters.includeClosed && item.status === 'done' && !filters.attention.length))) return []
-      return [confirmed]
-    })
-    return { ...page, items }
-  })
+  const result = computed(() => settled.value?.page)
   const resultsCurrent = computed(() => settled.value?.key === view.value.key)
   const scope = computed(() => {
     const versions = sourceState.value?.specVersions
@@ -104,7 +76,7 @@ export function useSpecWorkItems(
   const verificationError = computed(() => sourceState.value?.verificationError ?? result.value?.verificationError)
   const writable = computed(() =>
     resultsCurrent.value && !!result.value?.projectionVersion && verification.value === 'current' &&
-    !expired.value && !error.value && !confirmationUpdating.value && !refreshing.value && pending.value !== 'replace'
+    !expired.value && !error.value && !refreshing.value && pending.value !== 'replace'
   )
   let controller: AbortController | undefined
   let ownerKey: string | undefined
@@ -150,7 +122,7 @@ export function useSpecWorkItems(
         expectedQueryVersion: first.queryVersion ?? undefined
       }, signal)
       if (next.projectionVersion !== version || next.queryVersion !== first.queryVersion)
-        throw new ApiError('查询期间进度已更新，请重试。', 409)
+        throw new ApiError('查询期间文件已更新，请重试。', 409)
       if (!next.items.length) break
       items.push(...next.items)
     }
@@ -185,7 +157,7 @@ export function useSpecWorkItems(
           }, request.signal)
           if (request.signal.aborted || view.value.key !== current.key) return
           if (next.projectionVersion !== previous.projectionVersion || next.queryVersion !== previous.queryVersion)
-            throw new ApiError('查询期间进度已更新，请重试。', 409)
+            throw new ApiError('查询期间文件已更新，请重试。', 409)
           if (next.verification === 'current') {
             save(current, { ...next, items: [...previous.items, ...next.items] })
             return
@@ -269,12 +241,14 @@ export function useSpecWorkItems(
   }
 
   function reload() { return read('replace') }
-  function rereadTeam() {
-    invalidateTeam()
-    void reload()
-  }
-  watch(specActionRevision, rereadTeam)
-  useRealtimeTopic('team', rereadTeam, { includeResync: true })
+  watch(directoryGeneration, generation => {
+    cacheGeneration = generation
+    cache.clear()
+    depths.clear()
+    controller?.abort()
+    settled.value = undefined
+    void read('replace', true)
+  }, { flush: 'sync' })
 
   watch([() => view.value.key, expired, () => enabled?.value], reconcile, { immediate: true })
   watch([observedProjection, scope, () => sourceState.value?.revision, () => sourceState.value?.verification, () => sourceState.value?.projectionObservationId, refreshing], () => {
@@ -286,7 +260,7 @@ export function useSpecWorkItems(
   })
   const refresh = () => settled.value?.page.readBasis === 'recorded' ? read('replace', true) : verifyAndRead()
   return {
-    result, resultsCurrent, loading, loadingMore, error, verification, verificationError, confirmationUpdating,
+    result, resultsCurrent, loading, loadingMore, error, verification, verificationError,
     writable, refresh, reload, loadMore: () => read('append')
   }
 }

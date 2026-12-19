@@ -199,9 +199,9 @@ function openSearchHit(hit: BotSearchHit) {
 
 const staticItems = computed<PaletteItem[]>(() => {
   const items: PaletteItem[] = [
-    { id: 'nav-workbench', group: '导航', title: '工作台首页', subtitle: '统一待办、Spec 推进与运行态', keywords: 'workbench home 首页 工作台', icon: 'workbench', run: () => go('/workbench') },
+    { id: 'nav-workbench', group: '导航', title: '工作台首页', subtitle: '查看规格、AI 审批与作业', keywords: 'workbench home 首页 工作台', icon: 'workbench', run: () => go('/workbench') },
     { id: 'nav-projects', group: '导航', title: '产品工程', subtitle: '已登记工程与 Home 地图', keywords: 'projects repos 工程 项目', icon: 'projects', run: () => go('/projects') },
-    { id: 'nav-specs', group: '导航', title: '规格管理', subtitle: '全部业务规格、FR/AC 条款与态势问答', keywords: 'specs 规格 需求 clauses portfolio 条款 态势', icon: 'specs', run: () => go('/specs') },
+    { id: 'nav-specs', group: '导航', title: '规格管理', subtitle: '按标题、工程、正文或条款查找规格', keywords: 'specs 规格 需求 clauses FR AC 条款 验收', icon: 'specs', run: () => go('/specs') },
     { id: 'nav-wiki', group: '导航', title: '知识库', subtitle: '工程与产品 Wiki 文档', keywords: 'wiki docs 知识库 文档', icon: 'wiki', run: () => go('/wiki') },
     { id: 'nav-mr', group: '导航', title: 'PR / MR', subtitle: '合并请求列表', keywords: 'merge requests pr mr 合并请求', icon: 'mr', run: () => go('/merge-requests') },
     { id: 'nav-issues', group: '导航', title: 'Issues', subtitle: '问题与工单追踪', keywords: 'issues 工单 缺陷', icon: 'issues', run: () => go('/issues') },
@@ -422,7 +422,18 @@ const filteredItems = computed<PaletteItem[]>(() => {
       subtitle: '跳转到规格管理全文筛选',
       keywords: rawQuery,
       icon: 'search',
-      run: () => go({ path: '/specs', query: { q: rawQuery, progressBasis: 'effective', ...projectParam } }),
+      run: () => go({ path: '/specs', query: { q: rawQuery, ...projectParam } }),
+    },
+    {
+      id: 'jump-clauses',
+      group: '跨模块搜索',
+      title: `在需求与验收中搜索「${rawQuery}」`,
+      subtitle: '按编号或原文查找条款',
+      keywords: rawQuery,
+      icon: 'spec',
+      run: () => go({ path: '/specs', query: {
+        view: 'clauses', cDim: /^FR-/i.test(rawQuery) ? 'fr' : 'ac', cQ: rawQuery, ...projectParam
+      } }),
     },
     {
       id: 'jump-mr',

@@ -7,7 +7,6 @@ export type InventoryRow = {
   path: string
   digest?: string
   supplement?: boolean
-  status: 'done' | 'todo' | 'gap' | 'waiting'
   reason: string
   line?: number
 }
@@ -23,7 +22,7 @@ export async function specInventory(root: string, listing: ReturnType<typeof lis
     signal?.throwIfAborted()
     const result = sample(path)
     if (result) rows.push({ path, digest: sha256(result.bytes), ...evidence(path,result.text,result.bytes) })
-    else rows.push({ path, status: 'waiting', reason: result === null ? '无法读取同版原件' : '需缩小目录补查' })
+    else rows.push({ path, reason: result === null ? '无法读取同版原件' : '需缩小目录补查' })
   }
   if (previous && paths.some(path => previous.has(path))) {
     for (const row of rows) {
@@ -36,8 +35,8 @@ export async function specInventory(root: string, listing: ReturnType<typeof lis
 // Bound by complete records. Never silently omit a path or slice JSON in the middle.
 export function inventoryOutput(data: Awaited<ReturnType<typeof specInventory>>, allocate: (requested: number) => number) {
   const { rows, truncated } = data
-  const lines = rows.map(r => JSON.stringify([r.path, r.digest, r.line, r.status, r.supplement ? '补查 · ' + r.reason : r.reason]))
-  const header = '按可读的主规格、材料及仓库账本核对内容确认。执行进度和团队受理另查。路径、版本、行、状态、依据如下。'
+  const lines = rows.map(r => JSON.stringify([r.path, r.digest, r.line, r.supplement ? '补查 · ' + r.reason : r.reason]))
+  const header = '清单列出可读路径、正文版本、行和原决定依据。仅适用于记录中的范围，不推断进度或签收。'
   const limit = allocate(lines.reduce((n, line) => n + line.length + 1, header.length + 120))
   let text = header
   let shown = 0

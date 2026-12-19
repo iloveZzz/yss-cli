@@ -137,6 +137,12 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     return (session?.kind === 'owner' || session?.kind === 'local')
       && !session.readOnly && !session.jobId && !session.specId && matterRights(ctx, request).permissions.canManage
   }
+  app.post('/api/bots/conversations/:id/history-share', (request,response) => {
+    const actor=extractActor(request)
+    if (!canManageBots(request) || actor.delegatedBy || actor.allowedProjectIds || !actor.hasProjectReportPermission || entry(request)==='dsh')
+      throw new WorkbenchError('FORBIDDEN','仅本机频道管理者可分享历史片段。',403)
+    response.set('Cache-Control','no-store').json(ctx.botRounds.shareHistory(identifier.parse(request.params.id),request.body))
+  })
   app.get('/api/bots', (request, response) => {
     requireBotDetail(request)
     const canManage = canManageBots(request)

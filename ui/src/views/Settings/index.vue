@@ -19,6 +19,7 @@ import ExternalLinks from '@/components/ExternalLinks.vue'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { AppearanceSettings } from '@/features/appearance'
+import PrivateDraftRecovery from './components/PrivateDraftRecovery.vue'
 import BackupForms from './components/BackupForms.vue'
 import CuaSettingsPanel from './components/CuaSettingsPanel.vue'
 import DelegationGuardrailsCard from './components/DelegationGuardrailsCard.vue'
@@ -388,6 +389,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
         :rows="6"
         label="正在读取本机信息"
       />
+      <PrivateDraftRecovery v-if="group === 'general' && !dshWorkbenchView" />
       <OpenUiModelSettingsCard />
       <DelegationGuardrailsCard />
     </TabsContent>

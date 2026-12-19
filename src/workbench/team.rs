@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
-    fs::{FileSnapshot, Root, lock_root},
+    fs::Root,
     model::{RelPath, Sha256},
 };
 
@@ -29,51 +29,18 @@ pub enum TeamCommand {
         #[arg(long)]
         input: String,
     },
-    /// 读取当前或指定历史团队轮次
+    /// 在线查阅团队规格的正文、需求与验收及 Playbook 证据
     Show {
         #[arg(long)]
         spec_id: String,
-        #[arg(long)]
-        round: Option<String>,
     },
-    /// 保存报告并尝试提交，或仅保存本机待提交报告
-    Report {
-        #[arg(long)]
-        spec_id: String,
-        #[arg(long)]
-        input: String,
-        #[arg(long)]
-        save_only: bool,
+    #[command(name = "report", aliases = ["pending", "submit", "receipt", "bind", "begin", "advance", "open"],
+        hide = true, about = "旧团队 Spec 流程已停用")]
+    Retired {
+        #[arg(allow_hyphen_values = true, trailing_var_arg = true, hide = true)]
+        args: Vec<std::ffi::OsString>,
     },
-    /// 读取本机保存的待提交报告
-    Pending {
-        #[arg(long)]
-        spec_id: String,
-        #[arg(long)]
-        project: String,
-    },
-    /// 核对原操作回执、权限和目标版本，再提交已保存报告
-    Submit {
-        #[arg(long)]
-        spec_id: String,
-        #[arg(long)]
-        project: String,
-        #[arg(long)]
-        operation_id: String,
-    },
-    /// 查回实际受理的操作回执
-    Receipt {
-        #[arg(long)]
-        project: String,
-        #[arg(long)]
-        operation_id: String,
-    },
-    /// 绑定启动中的工作，迟到结果可按原轮归档
-    Bind {
-        #[arg(long)]
-        input: String,
-    },
-    /// 在具备项目 origin 权限时只读下载已受理报告的受控原件（校验 SHA-256）
+    /// 在具备项目 origin 权限时只读下载获准的受控原件（校验 SHA-256）
     Artifact {
         #[arg(long)]
         project: String,
@@ -109,7 +76,7 @@ fn id(value: &str) -> Result<&str> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
     {
-        return Err(invalid("团队项目、轮次和操作标识格式无效"));
+        return Err(invalid("团队项目或规格标识格式无效"));
     }
     Ok(value)
 }
@@ -118,6 +85,22 @@ fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
         .as_str()
         .ok_or_else(|| invalid("团队请求缺少必要字段").context("field", name))
 }
+// A legacy service can return unfiltered rounds and cached artifact grants.
+fn require_reader(response: &reqwest::Response) -> Result<()> {
+    if response
+        .headers()
+        .get("x-yss-team-reader")
+        .is_some_and(|v| v == "1")
+    {
+        Ok(())
+    } else {
+        Err(YssError::new(
+            ErrorCode::NotReady,
+            "团队服务尚未提供新版只读规格，请升级服务",
+        ))
+    }
+}
+
 fn config(root: &Root) -> Result<Config> {
     let path = RelPath::new("team-client.json")?;
     let file = root.read_checked(&path, 8192)?;
@@ -177,30 +160,6 @@ pub fn execute(
         return Err(invalid("团队账号凭证格式无效"));
     }
 
-    let folder = RelPath::new(format!(
-        "team-cli-{}",
-        Sha256::of(format!("{service_origin}\n{}", settings.token).as_bytes())
-    ))?;
-    let account_dir = directory.join(folder.as_str());
-    match root.inspect(&folder)? {
-        FileSnapshot::Missing => {
-            if let Err(error) = root.create_private_dir(&folder)
-                && !matches!(root.inspect(&folder)?, FileSnapshot::Directory { .. })
-            {
-                return Err(error);
-            }
-        }
-        FileSnapshot::Directory { .. } => {}
-        _ => {
-            return Err(YssError::new(
-                ErrorCode::UnsafePath,
-                "团队账号缓存目录不安全",
-            ));
-        }
-    }
-    let _lock = lock_root(&account_dir)?;
-    let account_root = Root::open(&account_dir)?;
-
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = Client::builder()
         .tls_backend_rustls()
@@ -213,7 +172,6 @@ pub fn execute(
         .build()
         .map_err(|_| unavailable())?;
     let team = Team {
-        root: account_root,
         origin: service_origin,
         token: settings.token,
         client,
@@ -224,7 +182,7 @@ pub fn execute(
     runtime.block_on(async {
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => Err(YssError::new(ErrorCode::Cancelled, "团队操作已取消，请核对原回执")),
+            _ = cancel.cancelled() => Err(YssError::new(ErrorCode::Cancelled, "团队查询已取消")),
             result = team.dispatch(command, input) => {
                 let current = config(&root)?;
                 if current.token != team.token || origin(&current.url)? != team.origin {
@@ -237,47 +195,12 @@ pub fn execute(
 }
 
 struct Team {
-    root: Root,
     origin: String,
     token: String,
     client: Client,
 }
 
 impl Team {
-    fn file(&self, prefix: &str, key: &Value) -> Result<RelPath> {
-        RelPath::new(format!(
-            "{prefix}-{}.json",
-            Sha256::of(&serde_json::to_vec(key).map_err(|_| invalid("团队键格式无效"))?)
-        ))
-    }
-
-    fn read(&self, file: &RelPath) -> Result<Option<Value>> {
-        if self.root.inspect(file)? == FileSnapshot::Missing {
-            return Ok(None);
-        }
-        let bytes = self.root.read_checked(file, RESPONSE_MAX as u64)?.bytes;
-        serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|_| invalid("本机团队记录无法解析"))
-    }
-
-    fn write(&self, file: &RelPath, value: &Value) -> Result<()> {
-        let bytes = serde_json::to_vec(value).map_err(|_| invalid("不能保存本机团队记录"))?;
-        if bytes.len() > RESPONSE_MAX {
-            return Err(invalid("本机团队记录超出可保存大小"));
-        }
-        let prior = self.root.inspect(file)?;
-        let name = RelPath::new(format!(".save-{}", crate::fs::unique_id()?))?;
-        let created = self.root.create_private_file(&name, &bytes)?;
-        let result = self
-            .root
-            .rename(&name, file, &prior, prior != FileSnapshot::Missing);
-        if result.is_err() && self.root.inspect(&name)? == created {
-            self.root.remove(&name, &created)?;
-        }
-        result
-    }
-
     async fn online(&self, path: &str, body: Option<&Value>) -> Result<Value> {
         let uri = format!("{}/v1/team{path}", self.origin);
         let mut request = if let Some(body) = body {
@@ -291,6 +214,7 @@ impl Team {
         .bearer_auth(&self.token);
         request = request.header("accept", "application/json");
         let mut response = request.send().await.map_err(|_| unavailable())?;
+        require_reader(&response)?;
         let status = response.status();
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
@@ -326,81 +250,19 @@ impl Team {
         Err(error)
     }
 
-    async fn projects(&self) -> Result<Value> {
-        let file = self.file("cache", &json!("projects"))?;
-        match self.online("/projects", None).await {
-            Ok(value) => {
-                let result =
-                    json!({ "freshness": "online", "readAt": super::now(), "value": value });
-                self.write(&file, &result)?;
-                Ok(result)
-            }
-            Err(error) if error.code == ErrorCode::Network => {
-                let mut cached = self.read(&file)?.ok_or(error)?;
-                cached["freshness"] = json!("cached");
-                Ok(cached)
-            }
-            Err(error) => {
-                let present = self.root.inspect(&file)?;
-                if present != FileSnapshot::Missing {
-                    self.root.remove(&file, &present)?;
-                }
-                Err(error)
-            }
-        }
-    }
-
-    fn project<'a>(&self, access: &'a Value, project: &str) -> Result<&'a Value> {
-        access["value"]["items"]
-            .as_array()
-            .and_then(|items| items.iter().find(|item| item["id"] == project))
-            .ok_or_else(denied)
-    }
-
+    // Never use the old offline account cache. Recheck the grant for this read.
     async fn view(&self, path: &str, body: Option<&Value>, project: Option<&str>) -> Result<Value> {
-        let access = self.projects().await?;
         if let Some(project) = project {
-            self.project(&access, project)?;
-        }
-        let key = json!([path, body, access["value"]["items"]]);
-        let file = self.file("cache", &key)?;
-        if access["freshness"] == "online" {
-            match self.online(path, body).await {
-                Ok(value) => {
-                    let result =
-                        json!({ "freshness": "online", "readAt": super::now(), "value": value });
-                    self.write(&file, &result)?;
-                    return Ok(result);
-                }
-                Err(error) if error.code == ErrorCode::Network => {}
-                Err(error) => {
-                    let present = self.root.inspect(&file)?;
-                    if present != FileSnapshot::Missing {
-                        self.root.remove(&file, &present)?;
-                    }
-                    return Err(error);
-                }
+            let access = self.online("/projects", None).await?;
+            if !access["items"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["id"] == project))
+            {
+                return Err(denied());
             }
         }
-        let mut cached = self.read(&file)?.ok_or_else(unavailable)?;
-        cached["freshness"] = json!("cached");
-        Ok(cached)
-    }
-
-    fn round_path(spec: &str, round: Option<&str>) -> Result<String> {
-        let mut path = format!("/specs/{}", id(spec)?);
-        if let Some(round) = round {
-            path.push_str(&format!("?round={}", id(round)?));
-        }
-        Ok(path)
-    }
-
-    async fn receipt(&self, project: &str, operation: &str) -> Result<Value> {
-        self.online(
-            &format!("/projects/{}/receipts/{}", id(project)?, id(operation)?),
-            None,
-        )
-        .await
+        let value = self.online(path, body).await?;
+        Ok(json!({ "freshness": "online", "readAt": super::now(), "value": value }))
     }
 
     async fn artifact(&self, project: &str, artifact_digest: &str) -> Result<Value> {
@@ -423,6 +285,7 @@ impl Team {
             .send()
             .await
             .map_err(|_| unavailable())?;
+        require_reader(&response)?;
         let status = response.status();
         let kind = response
             .headers()
@@ -468,173 +331,13 @@ impl Team {
         }))
     }
 
-    fn pending_file(&self, spec: &str, project: &str) -> Result<RelPath> {
-        self.file("pending", &json!([id(project)?, id(spec)?]))
-    }
-
-    async fn pending(&self, spec: &str, project: &str) -> Result<Vec<Value>> {
-        self.project(&self.projects().await?, project)?;
-        let rows = self
-            .read(&self.pending_file(spec, project)?)?
-            .unwrap_or_else(|| json!([]));
-        rows.as_array()
-            .cloned()
-            .ok_or_else(|| invalid("本机待提交报告格式无效"))
-    }
-
-    fn record(&self, spec: &str, project: &str, rows: &[Value]) -> Result<()> {
-        self.write(&self.pending_file(spec, project)?, &json!(rows))
-    }
-
-    fn operation(rows: &[Value], operation: &str) -> Option<usize> {
-        rows.iter()
-            .position(|row| row["action"]["operationId"] == operation)
-    }
-
-    async fn save_report(&self, spec: &str, action: Value) -> Result<Value> {
-        if action["kind"] != "report" || field(&action, "summary")?.trim().is_empty() {
-            return Err(invalid("仅可离线保存包含实际结果的报告"));
-        }
-        let project = id(field(&action, "projectId")?)?;
-        let operation = id(field(&action, "operationId")?)?;
-        let round = id(field(&action, "roundId")?)?;
-        let mut rows = self.pending(spec, project).await?;
-        if let Some(index) = Self::operation(&rows, operation) {
-            if rows[index]["action"] != action {
-                return Err(conflict("该报告编号已有不同内容"));
-            }
-            return Ok(rows[index].clone());
-        }
-        let exact = self
-            .view(&Self::round_path(spec, Some(round))?, None, Some(project))
-            .await;
-        let detail = match exact {
-            Ok(value) if value["freshness"] == "online" => value,
-            Err(ref error) if error.code != ErrorCode::Network => return Err(error.clone()),
-            old => {
-                let latest = self
-                    .view(&Self::round_path(spec, None)?, None, Some(project))
-                    .await;
-                match latest {
-                    Ok(value)
-                        if value["value"]["round"]["id"] == round
-                            && old.as_ref().ok().is_none_or(|old| {
-                                value["readAt"].as_str() >= old["readAt"].as_str()
-                            }) =>
-                    {
-                        value
-                    }
-                    Err(error) if error.code != ErrorCode::Network => return Err(error),
-                    _ => old?,
-                }
-            }
-        };
-        let value = &detail["value"];
-        let view = &value["round"];
-        let version = if view["active"] == true {
-            Some(&view["goal"])
-        } else {
-            view["versions"].as_array().and_then(|versions| {
-                versions
-                    .iter()
-                    .find(|row| row["version"] == action["goalVersion"])
-            })
-        };
-        if value["spec"]["projectId"] != project
-            || view["id"] != round
-            || version.is_none_or(|basis| {
-                basis["version"] != action["goalVersion"]
-                    || basis["value"]["candidate"] != action["candidate"]
-            })
-            || !has_report(&value["permissions"])
-        {
-            return Err(conflict("报告未对应当前可核对的轮次、版本或上报权限"));
-        }
-        let result =
-            json!({ "specId": spec, "action": action, "state": "saved", "savedAt": super::now() });
-        rows.push(result.clone());
-        self.record(spec, project, &rows)?;
-        Ok(result)
-    }
-
-    async fn submit(&self, spec: &str, project: &str, operation: &str) -> Result<Value> {
-        let mut rows = self.pending(spec, project).await?;
-        let index = Self::operation(&rows, id(operation)?)
-            .ok_or_else(|| invalid("找不到此账号保存的报告"))?;
-        let action = rows[index]["action"].clone();
-        let receipt = match self.online("/report-receipt", Some(&action)).await {
-            Ok(value) => value,
-            Err(error) if error.code == ErrorCode::Network => {
-                rows[index]["message"] = json!("团队服务未连通，本机保留报告及原操作标识。");
-                self.record(spec, project, &rows)?;
-                return Ok(rows[index].clone());
-            }
-            Err(error) if error.code == ErrorCode::Conflict => {
-                rows[index]["state"] = json!("review");
-                rows[index]["message"] = json!(error.message);
-                self.record(spec, project, &rows)?;
-                return Ok(rows[index].clone());
-            }
-            Err(error) => return Err(error),
-        };
-        if !receipt.is_null() {
-            rows[index]["state"] = json!("accepted");
-            rows[index]["receipt"] = receipt;
-            rows[index]["message"] = Value::Null;
-        } else {
-            let round = field(&action, "roundId")?;
-            let detail = self
-                .view(&Self::round_path(spec, Some(round))?, None, Some(project))
-                .await?;
-            let view = &detail["value"]["round"];
-            if detail["freshness"] != "online" {
-                return Ok(rows[index].clone());
-            }
-            if !has_report(&detail["value"]["permissions"])
-                || view["active"] == true && view["goal"]["version"] != action["goalVersion"]
-                || (view["active"] != true
-                    && action["bindingId"].is_null()
-                    && action["historicalObservation"] != true)
-            {
-                rows[index]["state"] = json!("review");
-                rows[index]["message"] = json!("原轮次、版本或上报权限已变化，报告待核对。");
-            } else {
-                rows[index]["state"] = json!("unknown");
-                rows[index]["message"] = json!("已准备发送，待核对原回执。");
-                self.record(spec, project, &rows)?;
-                match self.online("/actions", Some(&action)).await {
-                    Ok(value) => {
-                        rows[index]["state"] = json!("accepted");
-                        rows[index]["receipt"] = value;
-                        rows[index]["message"] = Value::Null;
-                    }
-                    Err(error) if error.code == ErrorCode::Network => {}
-                    Err(error)
-                        if error
-                            .context
-                            .get("httpStatus")
-                            .is_some_and(|s| s == "401" || s == "404") =>
-                    {
-                        return Err(error);
-                    }
-                    Err(error) => {
-                        rows[index]["state"] = json!("review");
-                        rows[index]["message"] = json!(error.message);
-                    }
-                }
-            }
-        }
-        self.record(spec, project, &rows)?;
-        Ok(rows[index].clone())
-    }
-
     async fn dispatch(
         &self,
         command: &TeamCommand,
         input: impl FnOnce(&str) -> Result<Value>,
     ) -> Result<Value> {
         match command {
-            TeamCommand::Projects => self.projects().await,
+            TeamCommand::Projects => self.view("/projects", None, None).await,
             TeamCommand::List { project, query } => {
                 let mut url = Url::parse(&self.origin).map_err(|_| invalid("团队服务地址无效"))?;
                 url.query_pairs_mut().append_pair("q", query);
@@ -657,53 +360,12 @@ impl Team {
                 )
                 .await
             }
-            TeamCommand::Show { spec_id, round } => {
-                self.view(&Self::round_path(spec_id, round.as_deref())?, None, None)
+            TeamCommand::Show { spec_id } => {
+                self.view(&format!("/specs/{}/reader", id(spec_id)?), None, None)
                     .await
             }
-            TeamCommand::Report {
-                spec_id,
-                input: file,
-                save_only,
-            } => {
-                let action = input(file)?;
-                let result = self.save_report(spec_id, action.clone()).await?;
-                if *save_only {
-                    return Ok(result);
-                }
-                self.submit(
-                    spec_id,
-                    field(&action, "projectId")?,
-                    field(&action, "operationId")?,
-                )
-                .await
-            }
-            TeamCommand::Pending { spec_id, project } => {
-                Ok(json!(self.pending(spec_id, project).await?))
-            }
-            TeamCommand::Submit {
-                spec_id,
-                project,
-                operation_id,
-            } => self.submit(spec_id, project, operation_id).await,
-            TeamCommand::Receipt {
-                project,
-                operation_id,
-            } => self.receipt(project, operation_id).await,
-            TeamCommand::Bind { input: file } => {
-                let request = input(file)?;
-                if request["kind"] != "bindWork" {
-                    return Err(invalid("此入口只用于绑定原在途工作"));
-                }
-                self.online("/actions", Some(&request)).await
-            }
+            TeamCommand::Retired { .. } => Err(super::retired()),
             TeamCommand::Artifact { project, digest } => self.artifact(project, digest).await,
         }
     }
-}
-
-fn has_report(value: &Value) -> bool {
-    value
-        .as_array()
-        .is_some_and(|items| items.iter().any(|item| item == "report"))
 }

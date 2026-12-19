@@ -72,12 +72,6 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     jobLedger,
     openUiModelPort,
     teamProgressResolver: () => teamBridgeAndTriageRef!.teamProgressResolver,
-    teamDevice: () => teamBridgeAndTriageRef!.teamBridge.team,
-    clausesDeps: {
-      resolveRepoIdentity: (root, signal) => resolveGitRepoIdentity(root, signal),
-      teamDeliveryVersions: specId => deliveryCtxRef!.deliveryRepo.teamDeliveryVersions(specId),
-      listLocalDeliveriesForSpec: specId => deliveryCtxRef!.deliveryRepo.listLocalDeliveriesForSpec(specId),
-    },
   })
 
   const capabilityCtx = createCapabilityToolsContext({ dataDir: store.directory })
@@ -139,7 +133,6 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   const teamBridgeAndTriage = teamCtx.createBridgeAndTriage()
   teamBridgeAndTriageRef = teamBridgeAndTriage
 
-  const { specClauses, portfolioAnalysis } = specCtx.createClausesAndPortfolio()
 
   const engineering = new EngineeringService(store, deliveryCtx.queue, () => {})
 
@@ -208,8 +201,6 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     automation,
     ...agentCtx,
     ...specCtx,
-    specClauses,
-    portfolioAnalysis,
     ...capabilityCtx,
     ...sandboxCtx,
     ...teamCtx,

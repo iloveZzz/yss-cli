@@ -1,4 +1,3 @@
-import { sha256 } from '../../../protocol.js'
 import type { ModelRow } from '../../../store.js'
 import type { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
 import type { BotMrReviewDraftService } from '../infrastructure/bot-mr-review-drafts.js'
@@ -87,8 +86,6 @@ export interface WatcherTeamBridgePort {
     configured: boolean
     freshness: unknown
     permissionsByProject: ReadonlyMap<string, readonly unknown[]>
-    roundsBySpecKey: ReadonlyMap<string, { detail: unknown }>
-    pendingByDelivery: ReadonlyMap<string, readonly unknown[]>
   }>
 }
 
@@ -143,7 +140,7 @@ export interface WatcherTargetAdapterDeps {
 export function createWatcherTargetCallbacks(deps: WatcherTargetAdapterDeps): WatcherTargetCallbacks {
   const {
     botDirectory, bots, botRounds, contextSync, queuedNotes,
-    triage, delivery, l1Drafts, teamBridge, mrReviewDrafts, generateMrReviewDraft,
+    triage, delivery, l1Drafts, mrReviewDrafts, generateMrReviewDraft,
   } = deps
   return {
     isConversationBusy: convId => botRounds.isConversationBusy(convId),
@@ -281,67 +278,7 @@ export function createWatcherTargetCallbacks(deps: WatcherTargetAdapterDeps): Wa
           return { kind: 'transient_error', summary: `核对 MR 状态失败：${msg}` }
         }
       }
-      try {
-        const teamCtx = await teamBridge.overviewContext()
-        if (!teamCtx.configured) {
-          return { kind: 'no_change', summary: '团队服务尚未配置或登录，盯盘已关闭。', authRevoked: true }
-        }
-        if (watcher.projectId) {
-          const roles = teamCtx.permissionsByProject.get(watcher.projectId)
-          if (!roles || roles.length === 0) {
-            return { kind: 'no_change', summary: '当前账号缺少目标工程团队访问权限，盯盘已关闭。', authRevoked: true }
-          }
-        }
-        const matchingRoundEntry = [...teamCtx.roundsBySpecKey.values()].find(entry => {
-          const detail = entry.detail as unknown as Record<string, unknown>
-          const specObj = (detail.spec && typeof detail.spec === 'object' ? detail.spec : detail) as Record<string, unknown>
-          const sid = typeof specObj.id === 'string' ? specObj.id : ''
-          const pid = typeof specObj.projectId === 'string' ? specObj.projectId : ''
-          return (watcher.specId && sid === watcher.specId) || (watcher.projectId && pid === watcher.projectId)
-        })
-        const matchingPending = watcher.deliveryId
-          ? (teamCtx.pendingByDelivery.get(watcher.deliveryId) ?? [])
-          : []
-        const matchingDraft = l1Drafts.list({ includeStale: false }).find(
-          d => d.status === 'pendingReview'
-            && (d.sourceKind === 'team_return' || d.sourceKind === 'team_goal_drift')
-            && (!watcher.projectId || d.projectId === watcher.projectId)
-            && (!watcher.specId || d.specId === watcher.specId),
-        )
-        const stateDigest = JSON.stringify({
-          freshness: teamCtx.freshness,
-          roundDigest: matchingRoundEntry ? sha256(JSON.stringify(matchingRoundEntry.detail)).slice(0, 16) : null,
-          pendingCount: matchingPending.length,
-          draftId: matchingDraft?.id ?? null,
-          draftRev: matchingDraft?.revision ?? null,
-        })
-        const summaryTag = `[team-state:${sha256(stateDigest).slice(0, 12)}]`
-        const lastLogSummary = watcher.recentLogs.at(-1)?.summary ?? ''
-        if (matchingDraft && matchingDraft.id !== watcher.linkedL1DraftId) {
-          return {
-            kind: 'changed',
-            summary: `团队步骤检测到退回/换版更新：${matchingDraft.title} ${summaryTag}`,
-            l1DraftId: matchingDraft.id,
-          }
-        }
-        if ((matchingRoundEntry || matchingPending.length > 0) && watcher.lastCheckedAt && !lastLogSummary.includes(summaryTag)) {
-          return {
-            kind: 'changed',
-            summary: `团队步骤状态或待办列表已更新（待办 ${matchingPending.length} 项） ${summaryTag}`,
-            l1DraftId: matchingDraft?.id ?? null,
-          }
-        }
-        return {
-          kind: 'no_change',
-          summary: `团队步骤当前无新变化 ${summaryTag}`,
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        if (/401|403|unauthorized|forbidden|鉴权|权限/i.test(msg)) {
-          return { kind: 'no_change', summary: '团队访问权限已失效，盯盘已自动关闭。', authRevoked: true }
-        }
-        return { kind: 'transient_error', summary: `核对团队步骤状态遇到临时异常：${msg}` }
-      }
+      return { kind: 'no_change', targetTerminated: true, summary: '团队规格进度盯盘已停用。' }
     },
     runReadOnlyHeartbeatTurn: watcher => botRounds.runReadOnlyHeartbeat(watcher),
   }

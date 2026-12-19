@@ -9,15 +9,6 @@ import { useDeliveryChecks } from '../hooks/useDeliveryChecks'
 import { suggestedRepair, suggestedTask, type RepairItem } from './delivery-acceptance'
 import { deliveryPurposes, type DeliveryDraft, type DeliveryItem, type DeliveryTarget, type DeliveryPurpose } from '@/services/workbench-delivery'
 
-export interface ActiveTeamRoundOption {
-  projectId: string
-  teamSpecId: string
-  roundId: string
-  goalVersion: string
-  accountId?: string
-  steps: { id: string; title: string; repository: string; assignee?: string; items: string[] }[]
-}
-
 const props = defineProps<{
   title: string
   sourceItems: DeliveryItem[]
@@ -27,32 +18,18 @@ const props = defineProps<{
   catalog: BotCatalog
   initial?: DeliveryDraft
   copy?: boolean
-  requireTeam?: boolean
   previousVersion?: string
   targetVersion?: string
   busy: boolean
-  teamRound?: ActiveTeamRoundOption | null
 }>()
 const emit = defineEmits<{
-  save: [draft: DeliveryDraft, teamBinding?: Record<string, unknown>, start?: boolean]
+  save: [draft: DeliveryDraft, start?: boolean]
   refreshOptions: []
   cancel: []
 }>()
 const assistants = computed(() => props.catalog.catalog.assistants.filter(bot => !bot.archived))
 const emptyTarget = (): DeliveryTarget => ({ projectId: '', assistantId: '', base: null, paths: [] })
-const eligibleTeamSteps = computed(() =>
-  (props.teamRound?.steps ?? []).filter(step => !step.assignee || step.assignee === props.teamRound?.accountId),
-)
-const eligibleTeamStepOptions = computed(() =>
-  eligibleTeamSteps.value.map(step => ({
-    value: step.id,
-    label: `${step.id} · ${step.title}（${step.repository}）`,
-  })),
-)
-const localOnly = shallowRef((props.copy && !props.requireTeam) || !props.teamRound || eligibleTeamSteps.value.length === 0)
 const requestedItems = props.repair?.map(item => item.id) ?? props.inspectionItems ?? props.initial?.items ?? []
-const selectedStepId = shallowRef((eligibleTeamSteps.value.find(step => requestedItems.length && requestedItems.every(id => step.items.includes(id)))
-  ?? eligibleTeamSteps.value[0])?.id ?? '')
 const purpose = defineModel<DeliveryPurpose>('purpose', { required: true })
 const purposeIcons = { verify: ListChecks, implement: CodeXml, fix: Wrench, analyze: Search }
 const canStart = computed(() => !props.copy && (!props.initial || !!props.repair || !!props.inspectionItems))
@@ -61,13 +38,10 @@ const defaults = computed(() => suggestedTask(props.title, purpose.value))
 const readOnly = computed(() => purpose.value === 'verify' || purpose.value === 'analyze')
 const allPaths = shallowRef(!props.initial?.implement.paths.length)
 const scopeItems = computed(() => {
-  const step = !localOnly.value && eligibleTeamSteps.value.find(s => s.id === selectedStepId.value)
-  const ids = props.lockedItems ?? (step ? step.items : undefined)
+  const ids = props.lockedItems
   return ids ? props.sourceItems.filter(item => ids.includes(item.id)) : props.sourceItems
 })
 const initialItems = requestedItems.length ? requestedItems : props.inspectionItems ? scopeItems.value.map(i => i.id) : []
-const selectedByScope = new Map<string, string[]>()
-const selectionScope = computed(() => localOnly.value ? '' : selectedStepId.value)
 const initialText = props.repair ? undefined : props.initial
 const draft = reactive({
   goal: initialText?.goal ?? defaults.value.goal, deliverable: initialText?.deliverable ?? defaults.value.deliverable,
@@ -90,11 +64,6 @@ watch(defaultNote, (next, prev) => {
 watch(defaults, (next, prev) => {
   if (draft.goal === prev.goal) draft.goal = next.goal
   if (draft.deliverable === prev.deliverable) draft.deliverable = next.deliverable
-})
-watch(selectionScope, (next, prev) => {
-  selectedByScope.set(prev, draft.items)
-  const saved = selectedByScope.get(next) ?? initialItems
-  draft.items = scopeItems.value.filter(item => item.mandatory || saved.includes(item.id)).map(item => item.id)
 })
 const implementPaths = shallowRef(draft.implement.paths.join('\n'))
 const reviewPaths = shallowRef(draft.review.paths.join('\n'))
@@ -122,12 +91,11 @@ const additionalRequired = computed(() => scopeItems.value.filter(item =>
   (item.mandatory || props.lockedItems) && !requestedItems.includes(item.id)))
 const excludedIds = computed(() => requestedItems.filter(id => !scopeItems.value.some(item => item.id === id)))
 const selectionHint = computed(() => {
-  if (props.requireTeam && (localOnly.value || !selectedStepId.value)) return '请选择有权限接续的团队步骤。'
   if (botWarning.value) return botWarning.value
   if (readOnlyBot.value && !readOnly.value) return '当前 Bot 仅可读取，请更换执行 Bot 或选择验收检查。'
   if (!draft.goal.trim() || !draft.deliverable.trim()) return '请填写任务目标和预期交付。'
   if (draft.items.length > 48) return '一次最多选择 48 项，请缩小验收范围。'
-  if (props.lockedItems && excludedIds.value.length) return '绑定范围已变化，请回到原团队轮次核对。'
+  if (props.lockedItems && excludedIds.value.length) return '原任务锁定范围已变化，请核对任务材料。'
   if (!allPaths.value && !lines(implementPaths.value).length) return '请填写至少一条路径，或切回全部允许路径。'
   if (!allPaths.value && lines(implementPaths.value).some(path => ['*', '**', '.'].includes(path))) return '请填写具体文件或目录，全部范围请直接选择「全部允许路径」。'
   if (!assistantOptions.value.length) return '请先添加可用 Bot，再刷新列表。'
@@ -156,7 +124,7 @@ const summary = computed(() => {
   if (!old) return []
   const changes: string[] = []
   const name = (id: string) => projectOptions.value.find(option => option.value === id)?.label || id
-  if (props.previousVersion !== props.targetVersion) changes.push('采用版 ' + props.previousVersion?.slice(0,10) + ' → ' + props.targetVersion?.slice(0,10))
+  if (props.previousVersion !== props.targetVersion) changes.push('来源版本 ' + props.previousVersion?.slice(0,10) + ' → ' + props.targetVersion?.slice(0,10))
   if (draft.implement.projectId !== old.implement.projectId) changes.push('工程 ' + name(old.implement.projectId) + ' → ' + name(draft.implement.projectId))
   const added = draft.items.filter(id => !old.items.includes(id))
   const removed = old.items.filter(id => !draft.items.includes(id))
@@ -175,18 +143,6 @@ const summary = computed(() => {
 
 function save(event: SubmitEvent) {
   if (disabled.value) return
-  const teamBinding = props.teamRound && (!props.initial || props.copy)
-    ? (localOnly.value
-        ? { mode: 'localOnly' }
-        : {
-            mode: 'teamBound',
-            projectId: props.teamRound.projectId,
-            teamSpecId: props.teamRound.teamSpecId,
-            roundId: props.teamRound.roundId,
-            goalVersion: props.teamRound.goalVersion,
-            stepId: selectedStepId.value,
-          })
-    : undefined
   emit('save', {
     purpose: purpose.value, note: note.value.trim(),
     repairAfterCheck: purpose.value === 'verify' && repairing.value,
@@ -196,7 +152,7 @@ function save(event: SubmitEvent) {
     implement: { ...draft.implement, base: readOnly.value ? null : draft.implement.base, paths: allPaths.value ? [] : lines(implementPaths.value) },
     review: hasReview.value ? { ...draft.review, paths: lines(reviewPaths.value) } : null,
     reviewQuestion: hasReview.value ? draft.reviewQuestion : null,
-  }, teamBinding, event.submitter?.getAttribute('value') === 'start')
+  }, event.submitter?.getAttribute('value') === 'start')
 }
 </script>
 
@@ -205,7 +161,7 @@ function save(event: SubmitEvent) {
     <p v-if="initial && inspectionItems && purpose === 'verify'" class="notice">将创建新修订，检查工程当前提交。历史轮次与候选改动仍保留，未提交改动不纳入此次验收。</p>
     <p v-if="repair && purpose === 'fix'" class="notice">
       <template v-if="repairTargets.length">本次修复 {{ repairTargets.length }} 项问题。</template>
-      <template v-if="repairTargets.length && additionalRequired.length">另有 {{ additionalRequired.length }} 项{{ lockedItems ? '团队锁定项' : '必验项' }}随同复验。</template>
+      <template v-if="repairTargets.length && additionalRequired.length">另有 {{ additionalRequired.length }} 项{{ lockedItems ? '原任务锁定项' : '必验项' }}随同复验。</template>
       原验收记录保留，确认预览后才可编辑。
     </p>
     <div class="draft-types" role="group" aria-label="任务类型">
@@ -214,37 +170,15 @@ function save(event: SubmitEvent) {
         <component :is="purposeIcons[key]" aria-hidden="true" />{{ label }}
       </Button>
     </div>
-    <fieldset v-if="teamRound && (!initial || copy)" class="space-y-2">
-      <legend>团队共享轮次绑定</legend>
-      <label class="delivery-check">
-        <input v-model="localOnly" :disabled="requireTeam" type="checkbox" />
-        仅本机演练（不关联团队轮次，不计入团队进度）
-      </label>
-      <template v-if="!localOnly">
-        <div class="grid gap-1">
-          <span>绑定团队步骤（默认锁定轮次 {{ teamRound.roundId.slice(0, 8) }} · {{ teamRound.goalVersion.slice(0, 8) }}）</span>
-          <SingleSelect
-            v-model="selectedStepId"
-            :options="eligibleTeamStepOptions"
-            size="sm"
-            placeholder="选择绑定团队步骤"
-            aria-label="绑定团队步骤"
-            required
-            class="w-full"
-          />
-        </div>
-        <p v-if="!eligibleTeamSteps.length" class="text-sm text-muted-foreground">当前团队轮次暂无可由你绑定的步骤，可勾选「仅本机演练」。</p>
-      </template>
-    </fieldset>
     <div class="draft-layout">
       <div class="draft-content">
         <div class="delivery-fields">
           <label>任务目标<textarea v-model="draft.goal" required rows="2" maxlength="4000" :placeholder="defaults.goal" /></label>
           <label>预期交付<textarea v-model="draft.deliverable" required rows="2" maxlength="4000" :placeholder="defaults.deliverable" /></label>
         </div>
-        <p v-if="excludedIds.length" class="muted">当前采用版本或步骤不含 {{ excludedIds.join('、') }}，本次未选入。</p>
+        <p v-if="excludedIds.length" class="muted">当前任务范围不含 {{ excludedIds.join('、') }}，本次未选入。</p>
         <p v-if="inspectionItems?.length && additionalRequired.length" class="muted">
-          已带入 {{ additionalRequired.length }} 项{{ lockedItems ? '团队锁定项' : '必验项' }}，与所选项一同验收。
+          已带入 {{ additionalRequired.length }} 项{{ lockedItems ? '原任务锁定项' : '必验项' }}，与所选项一同验收。
         </p>
         <DeliveryItemPicker v-model="draft.items" :items="scopeItems" :repair-items="repair && purpose === 'fix' ? requestedItems : undefined" :locked="!!lockedItems"
           :compact="!!inspectionItems && !excludedIds.length && !!initialItems.length && initialItems.length <= 48" />

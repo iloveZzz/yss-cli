@@ -1,3 +1,4 @@
+import { hasCurrentFactSource, type StoredProjectFact } from '../../infrastructure/bot-memory-facts.js'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
@@ -160,6 +161,11 @@ export class SearchSources {
       this.job(id, job)
       if (this.cardJobs.has(id)) cardsDirty = true
     }
+    if (['job','botConversation','botConversationSession','botCatalog'].some(k=>this.dirty.has(k))) {
+      for (const doc of this.memory.list('botProjectFact')) {
+        if (Array.isArray(doc.facts) && doc.facts.some(f=>f.sourceConversationId)) this.facts(String(doc.projectId),doc)
+      }
+    }
     if (cardsDirty) this.cards()
     this.dirty.clear()
   }
@@ -195,7 +201,10 @@ export class SearchSources {
 
   private facts(id: string, doc: ModelRow | null) {
     const project = this.projects.get(id)
-    this.entries(id, project && doc?.projectId === id ? doc.facts : null, str(project?.name) ?? id, false)
+    this.entries(id, project && doc?.projectId === id && Array.isArray(doc.facts)
+      ? doc.facts.filter(f => !f.sourceConversationId && !f.sourceReviewId ||
+        hasCurrentFactSource(this.store,f as StoredProjectFact, (kind,key) =>
+          kind==='delivery' ? this.deliveries().find(d=>d.id===key)??null : null)) : null, str(project?.name) ?? id, false)
   }
 
   private entries(id: string, items: unknown, name: string, personal: boolean) {

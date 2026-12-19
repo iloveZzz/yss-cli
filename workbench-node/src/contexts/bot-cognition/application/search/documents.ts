@@ -48,6 +48,8 @@ function extractReplyFromJobEvents(store: WorkbenchStore, jobId: string): string
 export function roundDocument(store: WorkbenchStore, source: ModelRow, conv: ModelRow | undefined, channel: boolean): SearchDocument[] {
   const job = recordedJob(source)
   const bot = row(job.bot)
+  if ([job,bot,conv].some(r=>r && (r.deleted || r.withdrawn || r.revoked || r.invalidated ||
+      ['deleted','withdrawn','revoked','invalidated'].includes(String(r.status))))) return []
   if (!conv || !historicalJob(job) || job.kind !== 'botRound' || bot.delivery || bot.delegation ||
       bot.delegationWakeup || bot.matterExpert || row(bot.matterContinuation).expertId) return []
   const owner = String(conv.ownerId)
@@ -62,7 +64,7 @@ export function roundDocument(store: WorkbenchStore, source: ModelRow, conv: Mod
     title: str(conv.title) || 'Bot 对话 · ' + (str(bot.assistantName) ?? ''),
     body: [str(bot.prompt), reply].filter(Boolean).join('\n'),
     projectId, assistantId, channelId: channel ? owner : null, matterId: str(bot.matterId),
-    blockedForModel: !['completed', 'succeeded'].includes(String(job.status)) || !!bot.homeWorkspace ||
+    blockedForModel: !!bot.routingScope || !!bot.consultation || !['completed', 'succeeded'].includes(String(job.status)) || !!bot.homeWorkspace ||
       (job.projectId != null && !sameProject(projectId, job.projectId)),
     updatedAt: str(job.updatedAt) ?? str(job.createdAt) ?? '',
   }]

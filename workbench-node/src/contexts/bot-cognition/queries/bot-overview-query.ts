@@ -29,7 +29,6 @@ import {
   type BotOverviewItem,
   type BotOverviewSnapshot,
   type BotOverviewTriageOnlyItem,
-  type EngineeringTarget,
   type OverviewQuarantineWarning,
 } from './bot-overview-types.js'
 
@@ -399,26 +398,17 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
     }
 
     const activeL1DraftIds = new Set<string>()
-    const existingTeamReturnKeys = new Set(
-      attention
-        .filter(item => item.stateCode === 'team_returned' && item.target.kind === 'engineering' && item.target.teamRoundId && item.target.teamStepId)
-        .map(item => `${(item.target as EngineeringTarget).teamRoundId}:${(item.target as EngineeringTarget).teamStepId}`),
-    )
     const l1Drafts = this.readRawList('botL1Draft', 'quarantine-and-warn')
       .map(r => r.data as unknown as L1DraftRecord)
-      .filter(d => d.status === 'pendingReview')
+      .filter(d => d.sourceKind === 'mr_triage' && d.status === 'pendingReview')
       .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
     for (const draft of l1Drafts) {
       activeL1DraftIds.add(draft.id)
       if (draft.deliveryId && (trashed.has(draft.deliveryId) || attentionCoordinatorDeliveries.has(draft.deliveryId))) continue
       if (attentionCoordinatorProjects.has(draft.projectId)) continue
-      if (draft.sourceKind === 'team_return' && draft.teamContext?.roundId && draft.teamContext?.stepId) {
-        if (existingTeamReturnKeys.has(`${draft.teamContext.roundId}:${draft.teamContext.stepId}`)) continue
-      }
       attention.push({
         id: `l1-draft:${draft.id}`, section: 'attention', kind: 'engineering', stateCode: 'l1_draft_pending',
-        stateLabel: draft.sourceKind === 'mr_triage' ? 'MR 失败待核对草稿'
-          : draft.sourceKind === 'team_return' ? '团队退回待核对草稿' : '团队换版待核对草稿',
+        stateLabel: 'MR 失败待核对草稿',
         tone: 'attention', title: draft.title, description: draft.goalSummary, context: draft.sourceId,
         botId: null, botName: 'L1-Draft 自动起草', botProfile: null, ownerId: null, ownerName: null,
         projectId: draft.projectId, projectName: projectNames.get(draft.projectId) ?? draft.projectId,
@@ -427,9 +417,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         target: {
           kind: 'engineering', deliveryId: draft.deliveryId ?? draft.id, specId: draft.specId,
           frozenId: null, mandateId: null, queueItemId: null, requestId: null,
-          view: draft.sourceKind === 'mr_triage' ? 'triage' : 'team',
-          ...(draft.teamContext?.roundId ? { teamRoundId: draft.teamContext.roundId } : {}),
-          ...(draft.teamContext?.stepId ? { teamStepId: draft.teamContext.stepId } : {}),
+          view: 'triage',
         },
         triage: null,
         inlineProposal: {
@@ -437,12 +425,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
           projectId: draft.projectId, deliveryId: draft.deliveryId, draftAction: draft.draftAction,
           adoptedSpecClauses: draft.adoptedSpecClauses, untrustedExternalExcerpts: draft.untrustedExternalExcerpts,
           suggestedAllowedPaths: draft.suggestedAllowedPaths, recommendedBudget: draft.recommendedBudget,
-          teamContext: draft.teamContext
-            ? {
-                bindingId: draft.teamContext.bindingId ?? null, roundId: draft.teamContext.roundId ?? null,
-                stepId: draft.teamContext.stepId ?? null, online: Boolean(draft.teamContext.bindingId),
-              }
-            : null,
+          teamContext: null,
           availableVerifiers: verifiersByProject.get(draft.projectId) ?? [],
         },
       })
@@ -453,7 +436,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
     const restartPausedList: BotOverviewSnapshot['restartPausedWatchers']['items'] = []
     const watchers = this.readRawList('botWatcher', 'quarantine-and-warn')
       .map(r => r.data as unknown as StoredBotWatcher)
-      .filter(w => !['expired', 'closed'].includes(w.status))
+      .filter(w => w.kind !== 'team_watcher' && !['expired', 'closed'].includes(w.status))
     for (const w of watchers) {
       if (w.deliveryId && trashed.has(w.deliveryId)) continue
       if (w.kind === 'conversation_heartbeat' && !conversationMap.has(w.conversationId ?? '')) continue

@@ -499,7 +499,7 @@ interface TopicGitSummary {
   skipped?: { path: string; reason: string }[]
 }
 export interface BotRound extends JobRecord {
-  bot: { contextStart?: string; continuation?: ChannelOrigin; intakeId?: string; retryOf?: string; routingScope?: string; routeReason?: string
+  bot: { contextStart?: string; continuation?: ChannelOrigin; intakeId?: string; retryOf?: string; routingScope?: string; topicAudience?: { visibility: 'direct' | 'channel' }; routeReason?: string
     approvedOpinions?: { root: string; roundIds: string[] }
     consultation?: import('@yss/protocol/contracts/bot-professional-routing.js').Consultation
     conversationId: string; matterId?: string; recipientIds?: string[]; assistantId: string; assistantName: string; assistantProfile: BotProfile
@@ -733,7 +733,7 @@ export interface BotTrace {
     skillIndexCount: number
     topicHitReasons: string[]
     hasHandoffSummary?: boolean
-    recovery?: { host:string; restricted:boolean; source:'parent'|'current'|'branch'|null; through?:number; rounds:number[]
+    recovery?: { host:string; restricted:boolean; source:'parent'|'current'|'branch'|'topic'|null; through?:number; rounds:number[]
       earlier:number; omitted:number; historyGap:boolean; unknownReceipt:boolean }
     compactionStates?: string[]
     excerpts?: Array<{tool:string; kind:'file'|'changed'|'excerpt'|'inventory'; inventory?: BotFileInventory; project?: string; path?:string; digest?:string; previousDigest?:string; start:number; end:number; total:number}>
@@ -933,8 +933,6 @@ export type BotOverviewTarget =
     record?: 'cancel' | 'mandate' | 'rounds'
     view: 'task' | 'queue' | 'spec' | 'triage' | 'team'
     teamSpecId?: string
-    teamRoundId?: string
-    teamStepId?: string
   }
 
 export interface BotOverviewInlineProposal {
@@ -1133,7 +1131,7 @@ export interface BaselineMetricsSnapshot {
 export interface BotWatcherItem {
   id: string
   revision: number
-  kind: 'mr_watcher' | 'team_watcher' | 'conversation_heartbeat'
+  kind: 'mr_watcher' | 'conversation_heartbeat'
   status: 'active' | 'alerted' | 'paused' | 'expired' | 'closed'
   projectId: string | null
   deliveryId: string | null

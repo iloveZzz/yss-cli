@@ -7,13 +7,13 @@ import { opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import {
   convertDraftSchema, mrTriageIngestSchema, staleEventSchema,
-  teamDriftIngestSchema, teamReturnIngestSchema, updateDraftSchema,
+  updateDraftSchema,
 } from './bot-l1-draft-inputs.js'
 
 export const L1_DRAFT_KIND = 'botL1Draft'
 const MAX_ACTIVE_DRAFTS_PER_PROJECT = 5
 
-export type L1DraftSourceKind = 'mr_triage' | 'team_return' | 'team_goal_drift'
+export type L1DraftSourceKind = 'mr_triage'
 export type L1DraftStatus = 'pendingReview' | 'converted' | 'dismissed' | 'stale'
 export type L1DraftAction = 'fix_in_spec' | 'rebind_resume' | 'new_delivery'
 
@@ -200,7 +200,7 @@ export function createIsolatedReadOnlyL1PreAnalyzer(options: {
 }
 
 function asDraft(row: ModelRow | null): L1DraftRecord | null {
-  if (!row || typeof row.id !== 'string') return null
+  if (!row || typeof row.id !== 'string' || row.sourceKind !== 'mr_triage') return null
   const r = row as unknown as L1DraftRecord
   return {
     ...r,
@@ -378,103 +378,6 @@ export class BotL1DraftService {
     })
   }
 
-  /** FR-01.1: Team `returned` creates/reuses L1-Draft; `invalidate` does NOT auto-draft. */
-  ingestTeamReturn(body: unknown, options?: { forceRecreate?: boolean }) {
-    const input = teamReturnIngestSchema.parse(body)
-    if (input.eventType !== 'returned') {
-      return {
-        created: false,
-        reused: false,
-        rejectedReason: '负责人作废证据（invalidate）仅保留提示，不自动起草修复草稿。',
-        draft: null,
-      }
-    }
-    if (!input.hasReportAndAssignee) {
-      return {
-        created: false,
-        reused: false,
-        rejectedReason: '当前成员不具备该步骤的 report 与 assignee 资格，不生成可签发草稿。',
-        draft: null,
-      }
-    }
-    return this.upsertEventDraft({
-      projectId: input.projectId,
-      specId: input.specId,
-      deliveryId: input.deliveryId,
-      sourceKind: 'team_return',
-      sourceId: `${input.roundId}:${input.stepId}`,
-      sourceRevision: input.itemVersion,
-      targetSpecDigest: input.targetSpecDigest,
-      draftAction: 'fix_in_spec',
-      title: `团队退回修复草稿（步骤 ${input.stepId}）`,
-      goalSummary: `针对团队退回意见起草只读修复草稿：${input.reason}`,
-      affectedAcceptanceIds: input.affectedAcceptanceIds,
-      adoptedSpecClauses: input.adoptedSpecClauses,
-      untrustedExternalExcerpts: [input.reason],
-      suggestedAllowedPaths: input.suggestedAllowedPaths,
-      teamContext: {
-        roundId: input.roundId,
-        stepId: input.stepId,
-        itemVersion: input.itemVersion,
-        goalVersion: null,
-        resolvesReportId: input.resolvesReportId,
-        bindingId: input.bindingId,
-      },
-      forceRecreate: options?.forceRecreate,
-    })
-  }
-
-  /** FR-01.1: Strict Wave 2 FR-02.3 three-way split for team goal drift. */
-  ingestTeamDrift(body: unknown) {
-    const input = teamDriftIngestSchema.parse(body)
-    if (!input.roundActive || !input.stepValid || !input.hasReportAndAssignee) {
-      return {
-        created: false,
-        reused: false,
-        rejectedReason: '团队轮次已结束、步骤无效或成员已失权/改派，严禁生成可签发草稿。',
-        draft: null,
-      }
-    }
-    const specChanged = input.previousSpecDigest !== input.newSpecDigest
-    return this.upsertEventDraft({
-      projectId: input.projectId,
-      specId: input.specId,
-      deliveryId: specChanged ? null : input.deliveryId,
-      sourceKind: 'team_goal_drift',
-      sourceId: `${input.roundId}:${input.stepId}`,
-      sourceRevision: `${input.goalVersion}:${input.newSpecDigest}`,
-      targetSpecDigest: input.newSpecDigest,
-      draftAction: specChanged ? 'new_delivery' : 'rebind_resume',
-      title: specChanged
-        ? `Spec 换版新建交付草稿（目标 ${input.goalVersion}）`
-        : `团队目标重绑续跑草稿（目标 ${input.goalVersion}）`,
-      goalSummary: specChanged
-        ? '团队 Spec 正文已换版（specDigest 变更），请核对新版条款后另开新交付任务（不可续跑旧任务）。'
-        : '团队目标版本已微调且 specDigest 未变，核对后可显式重绑并续跑原交付任务。',
-      affectedAcceptanceIds: [],
-      adoptedSpecClauses: input.adoptedSpecClauses,
-      untrustedExternalExcerpts: [],
-      teamContext: {
-        roundId: input.roundId,
-        stepId: input.stepId,
-        itemVersion: null,
-        goalVersion: input.goalVersion,
-        resolvesReportId: null,
-        bindingId: input.bindingId,
-      },
-    })
-  }
-
-  openOrRecreateForTeamReturn(body: unknown) {
-    const parsed = teamReturnIngestSchema.parse(body)
-    const fp = sha256(JSON.stringify([
-      parsed.projectId, 'team_return', `${parsed.roundId}:${parsed.stepId}`, parsed.itemVersion, parsed.targetSpecDigest,
-    ]))
-    const active = this.allDrafts().find(d => d.fingerprint === fp && d.status === 'pendingReview' && !d.accessHidden)
-    if (active) return { created: false, reused: true, draft: active }
-    return this.ingestTeamReturn(body, { forceRecreate: true })
-  }
-
   update(id: string, body: unknown): L1DraftRecord {
     const draft = this.get(id)
     if (draft.status !== 'pendingReview') {
@@ -566,7 +469,6 @@ export class BotL1DraftService {
   /**
    * FR-01.1 & FR-03.1/03.2:
    * - Rejects stale/dismissed/converted with 409 and checks optimistic revision lock;
-   * - Forbids switching team-origin draft to `localOnly` when `disallowInlineLocalOnlySwitch` is set;
    * - When `mandateIssue` is supplied (or `requireRealMandate` is true), invokes the real
    *   `BotMandateService.issue()` pipeline (enforcing all Wave 1 & Wave 2 gates) BEFORE marking `converted`.
    *   If issuance fails, draft stays `pendingReview` untouched.
@@ -586,24 +488,6 @@ export class BotL1DraftService {
       throw new WorkbenchError('CONCURRENT_CHANGE', '该草稿已被其他入口修改或已签发，请刷新核对最新状态。', 409)
     }
 
-    const isTeamOrigin = draft.sourceKind === 'team_return' || draft.sourceKind === 'team_goal_drift'
-    if (isTeamOrigin && input.localOnly && options?.disallowInlineLocalOnlySwitch) {
-      throw new WorkbenchError(
-        'CONFLICT',
-        '团队来源草稿禁止在总览原地提案卡改切为仅本机演练（localOnly），请返回原工程任务处置。',
-        409,
-      )
-    }
-    if (isTeamOrigin && !input.localOnly) {
-      const effectiveBinding = input.bindingId ?? draft.teamContext?.bindingId
-      if (!effectiveBinding) {
-        throw new WorkbenchError(
-          'CONFLICT',
-          '团队来源草稿签发必须持有有效的在线团队步骤 bindingId（断线状态下禁止签发团队写入）。',
-          409,
-        )
-      }
-    }
     if (draft.draftAction === 'new_delivery' && !input.deliveryId && !input.mandateIssue?.deliveryId) {
       if (options?.requireRealMandate || input.mandateIssue) {
         throw new WorkbenchError(
@@ -690,7 +574,7 @@ export class BotL1DraftService {
     return updated
   }
 
-  /** Marks matching pendingReview drafts stale (or hides them on team/MR auth revocation per FR-06.2). */
+  /** Marks matching pendingReview drafts stale (or hides them on MR auth revocation per FR-06.2). */
   invalidate(body: unknown): { affected: number } {
     const input = staleEventSchema.parse(body)
     const now = new Date().toISOString()

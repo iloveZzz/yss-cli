@@ -43,3 +43,36 @@ export function deleteProjectCore(db: DatabaseSync, views: ModelRow[], projectId
     throw new WorkbenchError('CONCURRENT_CHANGE', '工程登记已变化，请刷新。', 409)
   return requests
 }
+
+
+// The caller holds the writer lock and verifies that all retained observations round trip.
+export function retireWorkflowRows(db: DatabaseSync, specId: string) {
+  let changes = 0
+  const retire = ['currentLifecycleGoal', 'lifecycleGoal', 'lifecycleGoalRound', 'lifecycleGoalCancellation',
+    'lifecycleGoalReopen', 'lifecycleAcceptedCandidate', 'lifecycleDecisionBasis', 'lifecycleReportDetails',
+    'progressEvidence', 'progressDecision', 'automaticProgressDecision', 'progressOverride', 'historicalProgressReport',
+    'personalSpecProgressAnalysis', 'issueLifecycleBinding', 'lifecycleSyncBinding', 'externalLink',
+    'issueLifecycleAdopted', 'lifecycleSyncProjection', 'personalSpecPortfolioAnalysis']
+  const scope = "COALESCE(json_extract(payload,'$.specId'),json_extract(payload,'$.goal.specId'),json_extract(payload,'$.report.specId'),json_extract(payload,'$.confirmation.specId'),json_extract(payload,'$.value.specId'))"
+  const remove = db.prepare('DELETE FROM workbench_records WHERE kind=? AND ' + scope + '=?')
+  for (const kind of retire) changes += Number(remove.run(kind, specId).changes)
+  for (const kind of ['currentLifecycleGoal', 'personalSpecProgressAnalysis', 'lifecycleSyncBinding'])
+    changes += Number(db.prepare('DELETE FROM workbench_records WHERE kind=? AND id=?').run(kind, specId).changes)
+  for (const table of ['stage_records', 'question_responses', 'tasks'])
+    changes += Number(db.prepare('DELETE FROM ' + table + ' WHERE spec_id=?').run(specId).changes)
+  changes += Number(db.prepare("DELETE FROM history WHERE json_extract(payload,'$.specId')=?").run(specId).changes)
+  // A saved search can still narrow by text or by explicit project/spec identity.
+  // Do not modify a view for a different record or turn an arbitrary query into an unrestricted one.
+  const clean = db.prepare('UPDATE saved_views SET payload=? WHERE id=?')
+  for (const saved of db.prepare("SELECT id, payload FROM saved_views WHERE json_extract(payload,'$.query.entity')='spec'").all()) {
+    const view = JSON.parse(String(saved.payload))
+    const query = view.query
+    if (Array.isArray(query.specIds) && query.specIds.length && !query.specIds.includes(specId)) continue
+    let changed = false
+    for (const field of ['progressBasis', 'stages', 'statuses', 'includeClosed', 'pendingOnly', 'lifecycleStage']) {
+      if (field in query) { delete query[field]; changed = true }
+    }
+    if (changed) changes += Number(clean.run(JSON.stringify(view), String(saved.id)).changes)
+  }
+  return changes
+}

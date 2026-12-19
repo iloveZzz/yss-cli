@@ -16,3 +16,10 @@ fn now() -> String {
         .format(&time::format_description::well_known::Rfc3339)
         .expect("UTC format")
 }
+
+fn retired() -> crate::error::YssError {
+    crate::error::YssError::new(
+        crate::error::ErrorCode::NotReady,
+        "旧 Spec 流程和问题队列已停用。可用 spec-reader 查阅原文与证据，在原会话澄清业务差异。",
+    )
+}

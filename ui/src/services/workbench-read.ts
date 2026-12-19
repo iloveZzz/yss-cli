@@ -1,19 +1,12 @@
 import { apiRequest } from './workbench'
 import type {
-  ChangeEvent,
-  ContentView,
-  Health,
-  MaterialChange,
   ProjectRecord,
   ProjectView,
   SavedView,
-  Snapshot,
   SpecRecord,
-  WorkItem,
+  SourceProblem,
   WorkQuery
 } from './workbench-model'
-import type { DeliveryTarget, ProgressSummary, StageSummary } from './workbench-progress'
-import type { TeamTask } from './workbench-team'
 import type { JobRecord } from './workbench-platform'
 
 export type Verification = 'pending' | 'current' | 'stale' | 'failed'
@@ -34,12 +27,6 @@ export interface WorkbenchCatalog {
   savedViews: SavedView[]
 }
 
-export interface SpecDetailRead {
-  snapshot: Snapshot
-  specVersion: string
-  observationId: number
-}
-
 export interface ProjectSummary {
   revision: number
   readAt: string
@@ -54,70 +41,27 @@ export interface ProjectDirectoryStatus {
 
 export type CatalogSpec = Pick<
   SpecRecord,
-  'id' | 'projectId' | 'title' | 'sourcePath' | 'active' | 'stage' | 'status' | 'updatedAt' | 'lastVisitedAt'
+  'id' | 'projectId' | 'title' | 'sourcePath' | 'active' | 'updatedAt'
 >
 
-export type CompactProgress = Pick<
-  ProgressSummary,
-  'sourceKind' | 'roundId' | 'toSign' | 'pending' | 'teamFreshness' | 'teamReadAt' | 'goalVersion' | 'primaryStage' | 'status' | 'validity' | 'attention' | 'summary' | 'blocker' |
-  'nextAction' | 'lastVerifiedAt' | 'evidenceDigest' | 'hasOverride' | 'materialReview' | 'activeStages' | 'remoteIssue' |
-  'acceptance' | 'completion' | 'targetedReviews'
-> & {
-  target?: DeliveryTarget | null
-  diagnosisStage?: StageSummary['stage'] | null
-  cancellation?: ProgressSummary['cancellation']
-  lastDelivery?: Pick<NonNullable<ProgressSummary['lastDelivery']>, 'recordedAt'>
-  stages: Pick<StageSummary, 'stage' | 'progress'>[]
-}
-
-export interface WorkReminder {
-  kind: string
-  question?: { id: string; title: string; blocking: boolean }
-  round?: string
-  item?: string
-  pending?: number
-  task?: TeamTask
-}
-
-export type CompactWorkItem = Omit<WorkItem, 'progress'> & {
-  progress?: CompactProgress
-  registrationToken?: string
-  sourceHealth?: Health
-  effectiveStatus?: WorkItem['status']
-  adoptedScope?: ContentView['adoptedScope']
-  reminders?: WorkReminder[]
-}
-
-export function withSavedContentConfirmation(item: CompactWorkItem): CompactWorkItem {
-  if (item.entity !== 'spec' || item.contentStatus === 'confirmed') return item
-  return {
-    ...item,
-    contentStatus: 'confirmed',
-    adoptedScope: undefined,
-    hasUnadoptedChanges: false,
-    needsReconfirmation: false,
-    reminders: item.reminders?.filter(reminder => reminder.kind !== 'ready'),
-    reminderCounts: { ...item.reminderCounts, ready: 0 }
-  }
+export interface CompactWorkItem {
+  id: string
+  specId: string
+  title: string
+  sourceTitle?: string
+  projectId: string
+  projectName: string
+  projectRoot?: string
+  sourcePath: string
+  active: boolean
+  hasSourceProblem: boolean
+  sourceProblem?: SourceProblem
+  sourceModifiedAt?: string | null
+  updatedAt: string
 }
 
 export type WorkbenchJob = Pick<JobRecord, 'id' | 'title' | 'roots' | 'status' | 'updatedAt'>
 export type WorkbenchJobs = Group<WorkbenchJob> & { version: string }
-
-export interface ReminderItem {
-  task?: TeamTask
-  round?: string
-  item?: string
-  pending?: number
-  specId: string
-  title: string
-  sourcePath: string
-  projectName: string
-  count: number
-  needsReconfirmation?: boolean
-  materialChange?: Pick<MaterialChange, 'target' | 'reason'> | null
-  questions: { id: string; title: string; blocking: boolean }[]
-}
 
 interface Group<T> {
   total: number
@@ -127,13 +71,9 @@ interface Group<T> {
 export interface WorkbenchOverview extends ProjectionState {
   revision: number
   readAt: string
-  nextReviewAt?: string | null
   projectCount: number
   activeSpecCount: number
-  groups: Record<'attention' | 'blocked' | 'doing' | 'exploring' | 'completed' | 'source', Group<CompactWorkItem>>
-  reminders: Record<string, Group<ReminderItem> & { specTotal: number; pending?: number }>
-  recent: SpecRecord[]
-  activity: ChangeEvent[]
+  recent: CompactWorkItem[]
 }
 
 export interface CompactWorkPage extends ProjectionState {
@@ -142,8 +82,7 @@ export interface CompactWorkPage extends ProjectionState {
   total: number
   items: CompactWorkItem[]
   queryVersion?: string | null
-  nextReviewAt?: string | null
-  coverage?: { total: number; inactive: number; closed: number }
+  coverage?: { total: number; inactive: number }
 }
 
 const projectSearch = (project?: string) => project ? '?project=' + encodeURIComponent(project) : ''
@@ -174,12 +113,6 @@ export const loadProjectSummary = (id: string, signal: AbortSignal) =>
 export const loadProjectDirectoryStatus = (id: string, signal: AbortSignal) =>
   apiRequest<ProjectDirectoryStatus>(`/api/projects/${encodeURIComponent(id)}/directory-status`, { signal, priority: 'low' })
 
-export const loadSpecDetail = (id: string, fresh: boolean, signal: AbortSignal) =>
-  apiRequest<SpecDetailRead>(
-    `/api/specs/${encodeURIComponent(id)}/detail${fresh ? '?fresh=1' : ''}`,
-    { signal }
-  )
-
 export const loadCompactWorkPage = (
   query: WorkQuery,
   page: {
@@ -193,12 +126,3 @@ export const loadCompactWorkPage = (
 
 export const requestWorkbenchReadRefresh = (signal?: AbortSignal) =>
   apiRequest<{ requested: boolean; minimumObservationId: number }>('/api/workbench/refresh', { body: {}, signal })
-
-export type RegistrationOperation = 'release' | 'delete'
-export const changeSpecRegistrations = (operation: RegistrationOperation, items: CompactWorkItem[]) =>
-  apiRequest<{ operation: RegistrationOperation; count: number; revision: number }>('/api/specs/registrations', {
-    body: {
-      requestId: crypto.randomUUID(), operation,
-      targets: items.map(({ specId, projectId, registrationToken }) => ({ specId, projectId, token: registrationToken }))
-    }
-  })

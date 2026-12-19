@@ -35,20 +35,13 @@ const showInactive = computed({
     void router.replace({ query: { ...route.query, activity: value ? 'all' : undefined } })
   }
 })
-const showClosed = computed({
-  get: () => route.query.showClosed === 'true',
-  set: (value) => {
-    void router.replace({ query: { ...route.query, showClosed: value ? 'true' : undefined } })
-  }
-})
 const query = computed(() => ({
   ...defaultWorkQuery(),
   projectIds: [props.project.record.id],
-  activity: showInactive.value ? ('all' as const) : ('active' as const),
-  includeClosed: showClosed.value
+  activity: showInactive.value ? ('all' as const) : ('active' as const)
 }))
 const {
-  result, resultsCurrent, loading, loadingMore, verification, verificationError, confirmationUpdating,
+  result, resultsCurrent, loading, loadingMore, verification, verificationError,
   writable, error, reload, loadMore
 } = useSpecWorkItems(query, toRef(() => props.active))
 
@@ -62,12 +55,12 @@ const refreshLabel = computed(() => {
   return resultsCurrent.value ? '正在刷新工程 Spec' : '正在筛选，暂显示上次结果'
 })
 const listError = computed(() => props.refreshError || error.value ||
-  (verification.value === 'failed' ? verificationError.value || 'Spec 进度核对失败。' : ''))
+  (verification.value === 'failed' ? verificationError.value || '规格来源核对失败。' : ''))
 const awaitingFirstPage = computed(() => !page.value && !listError.value &&
   (listBusy.value || verification.value === 'pending' || verification.value === 'stale'))
 const allLink = computed(() => ({
   path: '/specs',
-  query: encodeWorkQuery({ ...query.value, activity: 'all', includeClosed: true })
+  query: encodeWorkQuery({ ...query.value, activity: 'all' })
 }))
 
 function reloadFailed() {
@@ -81,7 +74,7 @@ defineExpose({ reloadFailed })
 const discoverOpen = shallowRef(false)
 const discoverMounted = shallowRef(false)
 const filtersCollapsed = shallowRef(false)
-const activeFilterCount = computed(() => (showInactive.value ? 1 : 0) + (showClosed.value ? 1 : 0))
+const activeFilterCount = computed(() => (showInactive.value ? 1 : 0))
 watch(discoverOpen, (open) => {
   if (open) discoverMounted.value = true
 })
@@ -110,26 +103,19 @@ watch(() => props.project.record.rootPath, () => {
   </div>
   <div v-if="!filtersCollapsed" class="toolbar project-spec-toolbar">
     <span v-if="coverage" class="project-spec-count">
-      共 {{ coverage.total }} 项 · 启用且已关闭 {{ coverage.closed }} · 停用 {{ coverage.inactive }}
+      共 {{ coverage.total }} 项 · 停用 {{ coverage.inactive }}
     </span>
     <span v-else-if="registeredCount !== undefined" class="project-spec-count">已登记 {{ registeredCount }} 项</span>
     <FieldLabel for="project-spec-inactive" class="check-label has-data-[state=checked]:bg-transparent has-data-[state=checked]:border-transparent">
       <Checkbox id="project-spec-inactive" v-model="showInactive" />
       显示停用记录
     </FieldLabel>
-    <FieldLabel for="project-spec-closed" class="check-label has-data-[state=checked]:bg-transparent has-data-[state=checked]:border-transparent">
-      <Checkbox id="project-spec-closed" v-model="showClosed" />
-      显示已完成／已取消
-    </FieldLabel>
   </div>
   <Alert v-if="listError" class="notice error" role="alert" variant="destructive">
     {{ listError }}{{ page ? ' 保留上次读取的记录。' : '' }}
     <Button type="button" variant="outline" :disabled="loading || refreshing" @click="retry">重试</Button>
   </Alert>
-  <p v-if="confirmationUpdating" class="project-result-status muted" role="status">
-    {{ listError ? '确认已保存，列表核对失败。' : '确认已保存，正在更新列表。' }}
-  </p>
-  <p v-else-if="refreshing" class="project-result-status muted" role="status">
+  <p v-if="refreshing" class="project-result-status muted" role="status">
     正在核验工程 Spec。{{ page ? ' 保留上次核实结果。' : '' }}
   </p>
   <p v-else-if="page && !resultsCurrent && !listBusy" class="project-result-status muted">
@@ -139,13 +125,13 @@ watch(() => props.project.record.rootPath, () => {
     正在核对变化，当前显示上次核实结果。
   </p>
   <p v-else-if="!page && !listError && (verification === 'pending' || verification === 'stale')" class="project-result-status muted" role="status">
-    Spec 进度待核验。
+    规格来源待核验。
   </p>
   <p class="sr-only" role="status">{{ delayedRefresh && !refreshing ? refreshLabel : '' }}</p>
   <div v-if="page" class="relative project-specs-results">
     <Card class="panel project-specs-card gap-0 py-0 shadow-none" :aria-busy="loading || refreshing">
       <div class="project-specs-inert" :inert="!resultsCurrent">
-        <WorkItemRows v-if="page.items.length || !confirmationUpdating"
+        <WorkItemRows
           :items="page.items" :refreshing="listBusy" :refresh-label="refreshLabel" bounded>
           <template #empty>
             <Empty>
@@ -156,7 +142,7 @@ watch(() => props.project.record.rootPath, () => {
           </template>
         </WorkItemRows>
       </div>
-      <div v-if="!confirmationUpdating && page.total > page.items.length" class="load-more">
+      <div v-if="page.total > page.items.length" class="load-more">
         <Button type="button" variant="outline" :disabled="loading || refreshing || !writable" @click="loadMore()">
           <LoadingIndicator :active="loadingMore" />
           {{ loadingMore ? '正在加载更多…' : '加载更多' }}（已显示 {{ page.items.length }} / {{ page.total }}）

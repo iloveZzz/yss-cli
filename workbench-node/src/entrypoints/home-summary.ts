@@ -16,7 +16,6 @@ import {
   botItemSourceKind,
   buildDelegationAccess,
   collectLiveFacilityAlerts,
-  collectSpecReminders,
   DELEGATION_ATTENTION_STATUSES,
   DELEGATION_RUNNING_STATUSES,
   delegationStateLabel,
@@ -264,66 +263,6 @@ export class HomeSummaryAggregator {
       }
     }
 
-    const localTeamPending = (() => {
-      try {
-        return ctx.teamBridge.team.listLocalPending()
-      } catch (cause) {
-        warnHomeSummary('team-local-pending', cause)
-        return []
-      }
-    })()
-    const teamBindings = (() => {
-      const byTeamSpec = new Map<string, { localProjectId: string | null; localSpecId: string | null }>()
-      try {
-        for (const delivery of ctx.deliveryRepo.list('botDelivery')) {
-          if (delivery.trash) continue
-          const teamBinding = delivery.teamBinding as { teamSpecId?: string } | undefined
-          if (!teamBinding?.teamSpecId) continue
-          const source = delivery.source as { specId?: string } | undefined
-          const scopes = Array.isArray(delivery.scopes) ? delivery.scopes as Array<{ implement?: { projectId?: string } }> : []
-          const lastImplProjectId = scopes.at(-1)?.implement?.projectId
-          let specId: string | null = null
-          if (typeof source?.specId === 'string') specId = source.specId
-          else if (typeof delivery.specId === 'string') specId = delivery.specId
-
-          let rawPid: string | null = null
-          if (typeof lastImplProjectId === 'string') rawPid = lastImplProjectId
-          else if (typeof delivery.projectId === 'string') rawPid = delivery.projectId
-
-          let pid: string | null = null
-          if (rawPid && lookup.nameById.has(rawPid)) pid = rawPid
-          else if (specId) pid = lookup.projectIdBySpecId.get(specId) ?? null
-
-          byTeamSpec.set(teamBinding.teamSpecId, { localProjectId: pid, localSpecId: specId })
-        }
-      } catch (cause) {
-        warnHomeSummary('team-bindings', cause)
-      }
-      return byTeamSpec
-    })()
-    for (const pending of localTeamPending) {
-      const mapped = teamBindings.get(pending.specId)
-      const localPid = mapped?.localProjectId ?? lookup.projectIdBySpecId.get(pending.specId) ?? null
-      const localPname = localPid ? lookup.nameById.get(localPid) ?? null : null
-      const route: HomeRouteTarget = mapped?.localSpecId
-        ? { path: `/specs/${encodeURIComponent(mapped.localSpecId)}`, query: { tab: 'lifecycle' } }
-        : { path: `/specs/team/${encodeURIComponent(pending.specId)}` }
-      pushUrgent({
-        id: `team-pending:${pending.projectId}:${pending.specId}:${pending.operationId}`,
-        kind: 'team_pending_report',
-        severity: 'warning',
-        title: '团队离线报告待提交或核对',
-        detail: safeText(pending.message || `本机暂存上报处于 ${pending.state} 状态，联网后请核对提交。`, isDsh),
-        projectId: localPid,
-        projectName: localPname,
-        scope: localPid ? 'project' : 'global',
-        updatedAt: pending.savedAt || generatedAt,
-        actionLabel: '查看团队进度',
-        route,
-      })
-    }
-
-    // 2. Unified AI attention items (deduplicated against urgent blockers & channel matters)
     const allAiAttention: HomeAiAttentionItem[] = []
     const matterConversationIds = new Set<string>()
     const matterDeliveryIds = new Set<string>()
@@ -630,10 +569,6 @@ export class HomeSummaryAggregator {
       ? []
       : collectLiveFacilityAlerts(ctx, session, cuaStatus)
 
-    const specReminders = options.includeSpecReminders === false || session.readOnly
-      ? { total: 0, questionTotal: 0, items: [] }
-      : collectSpecReminders(ctx, scopeProjectId, isDsh, base.lookup, fresh)
-
     const worktreeSummary = (() => {
       try {
         return ctx.botDelegation.summarizeWorktrees(delegationAccess, scopeProjectId)
@@ -680,7 +615,6 @@ export class HomeSummaryAggregator {
         scopedHiddenOtherCount,
         items: visibleAiAttention.slice(0, PREVIEW_LIMIT),
       },
-      specReminders,
       running: {
         total: visibleRunning.length,
         jobsTotal,

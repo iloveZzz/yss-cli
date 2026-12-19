@@ -1,4 +1,4 @@
-import { apiRequest, type SpecView, type SourceDocument, type Stage } from './workbench'
+import { apiRequest, type SpecView, type SourceDocument } from './workbench'
 import type { AgentHost, DshRuntimeStatus, JsonObject, PiCommandExecution, PiModel, PiRuntimeStatus } from './workbench-platform'
 
 export type AgentWorkspaceMode = 'direct' | 'isolated'
@@ -119,28 +119,6 @@ export interface AgentRun {
   updatedAt: string
 }
 
-export interface RunActivity {
-  runId: string
-  jobId: string
-  stage: Stage
-  goalVersion: string
-  specDigest: string
-  status: string
-  projectIds: string[]
-  readOnly: boolean | null
-  resultAvailable: boolean
-  acceptance: {
-    projectId: string
-    status: 'writing' | 'accepted' | 'noWrite' | 'failed' | 'needsVerification'
-  }[]
-}
-
-export function loadSpecRunActivities(
-  specId: string, goalVersion: string, specDigest: string, signal?: AbortSignal
-) {
-  const scope = new URLSearchParams({ goalVersion, specDigest })
-  return apiRequest<{ items: RunActivity[] }>(`/api/specs/${encodeURIComponent(specId)}/activity?${scope}`, { signal })
-}
 export interface ReviewCitation {
   reviewToken: string
   projectId: string

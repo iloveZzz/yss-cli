@@ -1,3 +1,5 @@
+import { visibleTurn } from './channel-memory.js'
+import { stoppedTurn } from '../../../../protocol/contracts/bot-professional-routing.js'
 import {
   getDefaultAgentRuntimeRegistry,
   normalizeActiveAgentHost,
@@ -95,13 +97,13 @@ export function resolveReferenceExcerpt(
   const { rounds, conversation } = ctx.bots.conversation(conversationId)
   const solo = isSoloHistory(ctx, conversation)
   const targetRound = rounds.find(r => {
-    if (r.id !== ref.roundId) return false
+    if (r.id !== ref.roundId || r.deleted || r.revoked || r.withdrawn || r.archived || r.invalidated) return false
     if (!delivery) return withinConversationScope(conversation, r, solo)
     const bot = asObject(r.bot)
-    const failedRequest = ref.kind === 'user' && r.status === 'failed' && !bot.consultation && !bot.verificationSource &&
+    const unfinishedRequest = ref.kind === 'user' && (r.status === 'failed' || stoppedTurn(r.status)) && !bot.consultation && !bot.verificationSource &&
       bot.routingScope === delivery.scope
     return bot.assistantId === delivery.assistantId && bot.contextStart === conversation.contextStart &&
-      !bot.matterId && !bot.delegation && (failedRequest || ['succeeded', 'completed'].includes(String(r.status))) &&
+      !bot.matterId && !bot.delegation && (unfinishedRequest || ['succeeded', 'completed'].includes(String(r.status))) &&
       (asObject(bot.checkout).projectId ?? '') === (delivery.projectId ?? '') &&
       (bot.routingScope ? bot.routingScope === delivery.scope : withinConversationScope(conversation, r, solo))
   })
@@ -109,7 +111,9 @@ export function resolveReferenceExcerpt(
   if (delivery && ref.kind === 'user') {
     const source = asObject(targetRound.bot)
     const count = asArray(source.images).length
-    const prior = targetRound.status === 'failed'
+    const prior = stoppedTurn(targetRound.status)
+      ? '原轮已中断。先核对回执与工程现状，只推进未完成部分，不重复已完成操作，不沿用过期授权。原用户请求：\n'
+      : targetRound.status === 'failed'
       ? '原轮失败，没有完整结论。先核对当前进度和已有改动，避免重复执行。原用户请求：\n' : ''
     return prior + safeHistoryText(String(source.prompt ?? '')).slice(0, prior ? 32768 : 1800) + (count ? '（原消息另有 ' + count + ' 张图片，未转交）' : '')
   }
@@ -141,13 +145,18 @@ export function resolveReferenceExcerpt(
 }
 
 /** Only the current topic has a local cutoff. A parent topic's count never indexes its child. */
-export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: string, matterId?: string, cutoff = 0, hasSummary = false, compact = false) {
+export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: string, matterId?: string, cutoff = 0, hasSummary = false, compact = false,
+  topic?: { assistantId: string; scope: string; checkout: ModelRow }) {
   const view = ctx.bots.conversation(cid)
   const all = historicalTurns(view.rounds, jobId)
   const solo = isSoloHistory(ctx, view.conversation)
   const eligible = all.map((r, i) => ({ r, number: i + 1 }))
-    .filter(({r,number}) => number > cutoff && withinConversationScope(view.conversation, r, solo) && matterOf(r) === (matterId ?? null))
-  const records = compact ? decisionsByJob(ctx.directoryRepo.list('botStructuredInput'), cid, matterId ?? null) : null
+    .filter(({r,number}) => {
+      if (number <= cutoff || matterOf(r) !== (matterId ?? null)) return false
+      if (!topic) return withinConversationScope(view.conversation, r, solo)
+      return visibleTurn(view.conversation,r,topic)
+    })
+  const records = compact || topic ? decisionsByJob(ctx.directoryRepo.list('botStructuredInput').filter(c=>!c.deleted && !c.revoked && !c.withdrawn && !c.archived), cid, matterId ?? null) : null
   const eligibleIds = new Set(eligible.map(({r}) => String(r.id)))
   let remaining = compact ? 12_000 : 30_000
   let partial = false
@@ -163,7 +172,9 @@ export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: str
     const id = String(r.id)
     left--
     const full = turns.length < recent && remaining > 0
-    const item = describeTurn(r, number, ctx.directoryRepo.find(BOT_EVIDENCE_KIND, id), () => full ? readLatestAgentText(ctx.store, id) : '')
+    const other = topic && asObject(r.bot).assistantId !== topic.assistantId
+    const evidence = ctx.directoryRepo.find(BOT_EVIDENCE_KIND, id)
+    const item = describeTurn(r, number, other && evidence ? {...evidence, files:[]} : evidence, () => full ? readLatestAgentText(ctx.store, id) : '')
     unknownReceipt ||= item.missingReceipt
     const answers = roundAnswers(ctx.store,id)
     if (records) {
@@ -188,6 +199,14 @@ export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: str
       }
       continue
     }
+    if (topic && turns.length===0 && remaining>1500) {
+      const prompt=excerpt(item.user, Math.min(3000,Math.floor(remaining/3)))
+      turns.unshift({number,assistantName:item.assistant,prompt,reply:excerpt(reply,remaining-prompt.length),evidence:item.receipt})
+      partial=true
+      missing.push(number)
+      remaining=0
+      continue
+    }
     remaining = 0
     const header = `第 ${number} 轮 · ${item.receipt} · `
     const detail = [...answers.map(a=>'用户答复 · '+a), item.user].join('\n')
@@ -205,7 +224,7 @@ export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: str
     }
   }
   const gap = missing.length
-    ? '第 ' + missing.slice(0,16).join('、') + (missing.length>16?' 等':'') + ' 轮未完整提供，不能将片段当作完整决定。涉及这些条件时请先补问。' : ''
+    ? '第 ' + missing.slice(0,16).join('、') + (missing.length>16?' 等':'') + ' 轮未完整提供，不能将片段当作完整决定。涉及这些条件时先检索可见原文，仍不明确时只补问缺失项。' : ''
   return {turns, earlier, omitted, partial, unknownReceipt, gap}
 }
 

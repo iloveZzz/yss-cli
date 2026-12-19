@@ -213,7 +213,7 @@ export class SpecSyncService {
           const visited = new Set<string>()
           changed = this.failed.delete(key(target))
           const added = new Set(scan.specIds)
-          for (const { item, contentVersion, stateVersion, materialWarning, teamUnavailable } of rows) {
+          for (const { item, contentVersion, stateVersion, materialWarning } of rows) {
             visited.add(item.specId)
             result.checked++
             const before = this.seen.get(item.specId)
@@ -226,26 +226,16 @@ export class SpecSyncService {
               this.seen.set(item.specId, { projectId: target.projectId, content: contentVersion, state: stateVersion })
               this.specVersions[item.specId] = sha256(contentVersion + stateVersion)
             }
-            const message = materialWarning || item.sourceProblem?.message || (item.ledgerIssue && '账本或更名依据待核对')
+            const message = materialWarning || item.sourceProblem?.message
             if (message && result.warnings.length < 30) result.warnings.push(item.sourcePath + ' · ' + message)
-            if (item.progress?.teamFreshness) {
-              if (result.team !== 'cached') result.team = item.progress.teamFreshness
-              if (item.progress.teamReadAt && (!result.teamReadAt || item.progress.teamReadAt < result.teamReadAt))
-                result.teamReadAt = item.progress.teamReadAt
-            } else if (item.verificationReason && item.sourceHealth === 'available') {
-              if (result.warnings.length < 30) result.warnings.push(item.sourcePath + ' · 进度待核实')
-              teamFailed ||= teamUnavailable
-            }
             // A project poll also supersedes stale manual results on the single-Spec page.
             if (!target.specId) {
               const warnings = result.warnings.filter(warning => warning.includes(item.sourcePath))
-              const team = teamUnavailable ? 'unavailable' : item.progress?.teamFreshness ?? 'local'
-              if (team === 'cached') warnings.push('团队离线，显示上次核对的缓存。')
-              if (team === 'unavailable') warnings.push('团队进度暂时无法核实。')
+              const team = 'local'
               const finishedAt = now()
               this.latest.set(item.specId, { ...target, specId: item.specId, finishedAt, checked: 1,
                 contentChanged, stateChanged, added: Number(added.has(item.specId)), team,
-                teamReadAt: item.progress?.teamReadAt, warnings: [...new Set(warnings)],
+                warnings: [...new Set(warnings)],
                 lastSuccess: warnings.length ? this.latest.get(item.specId)?.lastSuccess : finishedAt })
             }
           }
@@ -259,7 +249,7 @@ export class SpecSyncService {
           }
           if (teamFailed) result.team = 'unavailable'
           if (result.team === 'cached') result.warnings.push('团队离线，显示上次核对的缓存。')
-          if (result.team === 'unavailable') result.warnings.push('团队进度暂时无法核实。')
+          if (result.team === 'unavailable') result.warnings.push('团队来源暂时不可读。')
         } catch (cause) {
           if (signal.aborted) return
           changed = !this.failed.has(key(target))

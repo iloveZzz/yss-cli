@@ -41,11 +41,7 @@ export function provideProjectDetailWorkbench(
     revision: Math.max(summary.value?.revision ?? 0, catalogRevision.value ?? 0),
     readAt: summary.value?.readAt ?? catalog.value?.readAt ?? '',
     projects: [project.value],
-    progress: {},
     specs: [],
-    history: [],
-    tasks: [],
-    stageRecords: [],
     savedViews: []
   } : null)
 

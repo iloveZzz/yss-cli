@@ -1,0 +1,28 @@
+{
+  "actor": "产品方（本次会话用户）",
+  "artifactDigest": "6172421bf8330f0bfa9697bc8e3ddacb6f729185fd931c680aef5462b291c522",
+  "createdAt": "2026-12-19T06:41:32.249Z",
+  "files": [
+    {
+      "isText": true,
+      "kind": "spec",
+      "normalizedSha256": "a3ec933bc2dd2a6388ddb38e112010c565efdf70be27e95cd5b8464f475adee1",
+      "path": "docs/spec/2026-12-19-spec-playbook/2026-12-19-spec-playbook-spec.md",
+      "sha256": "a3ec933bc2dd2a6388ddb38e112010c565efdf70be27e95cd5b8464f475adee1",
+      "size": 34355
+    }
+  ],
+  "id": "5b7d5c1da46ee33bdc0439a4528572fb",
+  "kind": "confirm",
+  "normalizedDigest": "6172421bf8330f0bfa9697bc8e3ddacb6f729185fd931c680aef5462b291c522",
+  "origin": {
+    "afterBasis": "7ecca879ac6df3cca1a0988c7a6a4e4b3686dbf8e4c63a687311c0dbe619c539",
+    "recordedAt": "2026-12-19T06:41:32.249Z",
+    "requestHash": "ed31cc77285aadedf15bbee1045d7f3a967f8ae0fac3c3beff5f184d9412e176",
+    "requestId": "2026-12-19-spec-playbook-approve-implement-a3ec933bc2dd",
+    "sourceDigest": "a3ec933bc2dd2a6388ddb38e112010c565efdf70be27e95cd5b8464f475adee1"
+  },
+  "schemaVersion": 1,
+  "scope": "工作台保留规格、需求与验收、Playbook 三页，按八阶段查证据。四个技能在原会话查证、澄清、回写和复核。移除待确认事项及进度管理，迁移可核实的业务决定与验收凭据。",
+  "specPath": "docs/spec/2026-12-19-spec-playbook/2026-12-19-spec-playbook-spec.md"
+}

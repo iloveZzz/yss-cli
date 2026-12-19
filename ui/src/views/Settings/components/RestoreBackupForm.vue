@@ -189,7 +189,7 @@ onUnmounted(() => {
       </fieldset>
     </form>
     <p v-if="preview" class="muted" role="status">
-      {{ preview.sourcePlatform || '旧归档' }} {{ preview.sourceVersion }} · {{ preview.createdAt }} · {{ preview.projects.length }} 个工程 · {{ preview.specCount }} 份 Spec · {{ preview.lifecycleCounts.goals }} 版目标 · {{ preview.lifecycleCounts.reports }} 条阶段报告 · {{ preview.lifecycleCounts.decisions }} 条生命周期决定 · {{ preview.confirmationCount }} 条内容确认
+      {{ preview.sourcePlatform || '旧归档' }} {{ preview.sourceVersion }} · {{ preview.createdAt }} · {{ preview.projects.length }} 个工程 · {{ preview.specCount }} 份 Spec
     </p>
     <form v-if="preview && !directory" class="form-stack" aria-label="核对恢复目录" @submit.prevent="check">
       <fieldset class="plain-fieldset form-stack" :disabled="!!action || !!running || uncertain">
@@ -226,7 +226,7 @@ onUnmounted(() => {
           <FieldLabel for="restore-target">新的数据目录</FieldLabel>
           <Input id="restore-target" v-model="targetPath" required spellcheck="false" :aria-invalid="field === 'targetPath' || undefined"
             :aria-describedby="field === 'targetPath' ? 'restore-error' : 'restore-target-help'" @update:model-value="uncheck" />
-          <FieldDescription id="restore-target-help">当前数据目录可继续使用。新工作台将保留归档中的原 Spec、目标及确认历史。</FieldDescription>
+          <FieldDescription id="restore-target-help">当前数据目录可继续使用。恢复后请核对工程目录和规格原文。</FieldDescription>
         </Field>
       </fieldset>
       <div class="form-actions">

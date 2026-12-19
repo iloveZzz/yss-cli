@@ -42,21 +42,14 @@ export {
   type UntrustedRemotePayload,
 } from './domain/triage-guardrails.js'
 export { MrTriageService } from './application/triage/mr-triage-service.js'
-export { bindingBlocker, bindingWindow } from './application/bridge/team-step-continuity.js'
 export {
   BotTeamBridgeService,
 } from './application/bridge/bot-team-bridge-service.js'
 export {
-  handoffInitSchema,
-  returnDraftSchema,
-  submitTeamReportDraftSchema,
-  type ManagedArtifactPreview,
   type TeamBridgeDeliveryPort,
   type TeamBridgeDeliveryServicePort,
-  type TeamBridgeL1DraftSink,
   type TeamConsistencyResult,
   type TeamOverviewContext,
-  type TeamReportDraftPreview,
 } from './application/bridge/team-bridge-types.js'
 export {
   createTeamProgressResolver,
@@ -66,18 +59,8 @@ export {
 } from './application/team-progress-resolver.js'
 export {
   TeamDevice,
-  pendingQuery,
-  saveReportQuery,
-  submitQuery,
-  type Pending,
-  type StagedArtifactInput,
   type TeamTarget,
 } from './application/team-device.js'
-export {
-  localIdentity,
-  type ActiveDeliveryCandidate,
-  type LocalIdentitySources,
-} from './application/team-local-source.js'
 export {
   listForgeRemotesForProject,
   normalizeExternalTargetRepo,
@@ -98,6 +81,7 @@ export {
   managedArtifactKind,
   oldRoundSchema,
   parseAction,
+  retiredTeamWorkflow,
   roles,
   source,
   sourceKey,

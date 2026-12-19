@@ -30,7 +30,7 @@ export interface RoutingContext {
   routing?: ChannelRouting
   defaultId?: string
   hostId?: string
-  follow?: { ids: string[]; quoted?: boolean; sources?: Record<string, string>; retry?: { id: string; readOnly: boolean } }
+  follow?: { ids: string[]; quoted?: boolean; sources?: Record<string, string>; retry?: { id: string; readOnly: boolean; interrupted?: boolean } }
   images?: boolean
 }
 export interface ProfessionalIntent extends ChannelIntent {
@@ -41,6 +41,7 @@ export interface ProfessionalIntent extends ChannelIntent {
   pending?: boolean
   ask?: 'scaffold' | 'expand' | 'project'
   idle?: boolean
+  omitReference?: boolean
   followRound?: string
   retryRound?: string
   readOnly?: boolean
@@ -68,7 +69,12 @@ export function templateRouting(template: string | undefined, roles: Record<stri
 type Round = { id?: unknown; status?: unknown; bot?: unknown }
 type ResponseSource = { assistantId?: string; contextStart?: unknown; checkout?: { projectId?: string }
   matterId?: string; delegation?: unknown; consultation?: Consultation; routingScope?: string
+  gitPending?: unknown; gitPushPending?: unknown; delivery?: unknown; fromQueuedNote?: unknown; delegationWakeup?: unknown
   retryOf?: string; accessMode?: string; prompt?: string; verificationSource?: string }
+
+export function stoppedTurn(status: unknown) {
+  return ['canceled', 'cancelled', 'interrupted', 'stopped'].includes(String(status))
+}
 
 export function replyTarget(rounds: Round[], contextStart?: unknown, reference?: { roundId?: unknown; kind?: unknown },
   lookup?: CapabilityQuery): RoutingContext['follow'] {
@@ -85,6 +91,14 @@ export function replyTarget(rounds: Round[], contextStart?: unknown, reference?:
   }
   function available(row: Round, source: ResponseSource) {
     return ['succeeded', 'completed'].includes(String(row.status)) && inScope(source)
+  }
+  // A stopped turn has a user request, but no final answer to quote.
+  // Only resume the latest turn within its original delivery boundary.
+  if (last?.id && last === rounds.at(-1) && stoppedTurn(last.status) && bot.prompt?.trim() &&
+      !bot.consultation && !bot.verificationSource && !bot.delivery && !bot.fromQueuedNote && !bot.delegationWakeup &&
+      !bot.gitPending && !bot.gitPushPending && bot.routingScope && inScope(bot)) {
+    return { ids: [bot.assistantId], quoted, retry: { id: String(last.id), interrupted: true,
+      readOnly: bot.accessMode !== 'fullAccess' } }
   }
   // A failed attempt has an original request, never a completed answer.
   // Repeated retries point at that request rather than a chain of “继续处理”.
@@ -298,16 +312,29 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
   if (channelWork(text).home && (!ids.length || ids.length === 1 && ids[0] === context.hostId)) return coordinate('多工程接入')
   if (!prompt.trim() && context.images && !ids.length) return clarify('希望对这张图片做什么？')
   const candidate = context.follow
-  if (candidate?.retry && (candidate.quoted ||
-      /^(?:请|麻烦|帮我|请帮我)?(?:继续(?:处理|办理|执行)?|接着处理|重试|再次尝试)(?:原任务)?[。！! ]*$/.test(text))) {
-    const id = candidate.ids[0]!
-    if (ids.length && (ids.length !== 1 || ids[0] !== id)) return clarify('请取消原任务引用后再改派其他成员。')
-    const result = direct(id, '续办原任务')
+  const resume = /^(?:请|麻烦|帮我|请帮我)?(?:继续(?:处理|办理|执行)?|接着处理|重试|再次尝试)(?:原任务)?[。！! ]*$/.test(prompt.trim())
+  const retry = candidate?.retry
+  const receiver = candidate?.ids[0]
+  if (retry && !retry.interrupted && candidate.quoted && ids.length && (ids.length !== 1 || ids[0] !== receiver))
+    return clarify('请取消原任务引用后再改派其他成员。')
+  if (retry && receiver && (resume || candidate.quoted && !retry.interrupted) &&
+      (!ids.length || ids.length === 1 && ids[0] === receiver)) {
+    const result = direct(receiver, '续办原任务')
     if (result.mode !== 'direct') return result
-    return { ...result, retryRound: candidate.retry.id, readOnly: candidate.retry.readOnly || !candidate.quoted || result.readOnly }
+    const member = lookup?.(receiver)
+    const readOnly = retry.interrupted
+      ? retry.readOnly || !member || !assignedChannelProject(member) || member.dedicated || member.permission !== 'fullAccess'
+      : retry.readOnly || !candidate.quoted || result.readOnly
+    return { ...result, retryRound: retry.id, readOnly }
   }
-  const follow = candidate?.retry ? undefined : candidate
-  if (follow?.quoted && !follow.ids.length) return clarify('引用的答复已失效，请取消引用或重新选择。')
+  // An unusable quote must not veto the new text or forward old material.
+  if (candidate?.quoted && (!candidate.ids.length || retry)) {
+    const route = channelDestination(prompt, ids, roles, matter, lookup, { ...context, follow: undefined })
+    if (route.pending && !ids.length && context.defaultId)
+      return { ...direct(context.defaultId, '仅发送本次消息'), readOnly: true, omitReference: true }
+    return { ...route, omitReference: true }
+  }
+  const follow = retry ? undefined : candidate
   if (!ids.length && !context.images && !follow?.quoted && channelStatusQuestion(prompt)) {
     if (context.defaultId && issue(context.defaultId)) return clarify(issue(context.defaultId)!, [context.defaultId])
     return { mode: 'answer', reason: '频道工程概况', readOnly: true }
@@ -422,6 +449,10 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
     return { mode: 'answer', reason: '一般答复', readOnly: true }
   }
   if (!prompt.trim() && !context.images) return { ...clarify(''), idle: true }
+  if (asksToContinue(text) && context.defaultId) {
+    const id = follow?.ids.length === 1 && follow.sources?.[follow.ids[0]!] ? follow.ids[0]! : context.defaultId
+    return { ...direct(id, '接续当前话题'), readOnly: true, followRound: follow?.sources?.[id] }
+  }
   if (!text || asksToContinue(text)) return clarify('请说明希望处理的目标。')
   if (/^(?:登录|登陆)(?:失败了?|不了|出错了?)[!。?]*$/.test(text)) return clarify('点击后无反应，还是请求返回了错误？')
   return { ...clarify('待判断 · 发送时分析'), pending: true }

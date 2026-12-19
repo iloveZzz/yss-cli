@@ -2,22 +2,13 @@ import { computed, shallowRef } from 'vue'
 import { specRoute } from './desktop-spec-navigation'
 import { desktopStorageEnabled, flushDesktopDrafts, writeDesktopStorage } from './desktop-storage'
 import { sorted } from '@/lib/collections'
-import type { LifecycleGoalChange } from './workbench-progress'
 export * from './workbench-model'
-export * from './workbench-progress'
 import type {
   MutationRequest,
   MutationResult,
   DiscoverResult,
   SourceDocument,
   Snapshot,
-  Status,
-  SpecView,
-  SpecRecord,
-  EditSpec,
-  WorkQuery,
-  QueryResult,
-  LifecycleView,
   ProjectDocument
 } from './workbench-model'
 export const expired = shallowRef(false)
@@ -164,8 +155,23 @@ const desktopIntentsKey = 'yss:pi:pending-intents:1'
 const browserIntentsKey = 'yss:pi:browser-pending-intents:1'
 export const pendingRequests = shallowRef<Omit<PendingIntent, 'body'>[]>([])
 export const conflictedRequests = shallowRef<{ requestId: string; message: string }[]>([])
+// Older clients can have an outstanding Spec command in local recovery data.
+// Preserve the original input without presenting or replaying a retired write.
+const retiredSpecActions = new Set([
+  'cancelLifecycleGoal', 'reopenLifecycleGoal', 'beginLifecycleGoal', 'setLifecycleGoal',
+  'reportProgress', 'confirmProgress', 'setProgressOverride', 'clearProgressOverride', 'reconcileProgress',
+  'respondQuestion', 'confirmContent', 'exportSpecLedger', 'retryLedgerFlush', 'editSpec', 'visitSpec',
+  'advanceSpec', 'addTasks', 'editTask', 'setStageRecord', 'setWorkStatus', 'setWorkStage', 'saveView', 'removeView'
+])
+function retiredSpecIntent(intent: PendingIntent) {
+  if (/^\/api\/(?:specs\/[^/]+\/|team\/|issues\/lifecycle|confirmations\/)/.test(intent.path)) return true
+  if (intent.path !== '/api/commands') return false
+  const kind = (intent.body.action as { kind?: unknown } | undefined)?.kind
+  return typeof kind === 'string' && retiredSpecActions.has(kind)
+}
+
 function publishPending(persistInBrowser = false) {
-  const all = Array.from(intents.values())
+  const all = Array.from(intents.values()).filter(intent => !retiredSpecIntent(intent))
   pendingRequests.value = all.filter((intent) => !intent.conflict).map((intent) => ({
     requestId: intent.requestId,
     path: intent.path,
@@ -252,18 +258,6 @@ export function pendingRequestBody(path: string, requestId: string): Readonly<Re
     intent.requestId === requestId && intent.path === path && intent.method === 'POST')?.body
 }
 
-export type LifecycleGoalRequest = {
-  action: LifecycleGoalChange
-  requestId: string
-  expectedRevision: number
-}
-
-export function lifecycleGoalRequest(requestId: string): LifecycleGoalRequest | undefined {
-  const body = pendingRequestBody('/api/commands', requestId) as LifecycleGoalRequest | undefined
-  if ((body?.action?.kind === 'cancelLifecycleGoal' || body?.action?.kind === 'reopenLifecycleGoal') &&
-      typeof body.action.input?.specId === 'string') return body
-}
-
 export function retainRequestConflict(requestId: string, message: string) {
   const intent = Array.from(intents.values()).find((item) => item.requestId === requestId)
   if (!intent) return
@@ -273,6 +267,7 @@ export function retainRequestConflict(requestId: string, message: string) {
 
 export async function reconcilePendingMutation(requestId: string): Promise<unknown> {
   const intent = Array.from(intents.values()).find((pending) => pending.requestId === requestId)
+  if (intent && retiredSpecIntent(intent)) throw new Error('旧版规格操作已停用。')
   if (!intent || intent.path !== '/api/commands' || intent.method !== 'POST')
     throw new Error('当前会话缺少原保存请求，请回到原操作入口核对。')
   if (desktopStorageEnabled) {
@@ -441,9 +436,6 @@ export async function loadSnapshot(signal?: AbortSignal) {
     !Number.isSafeInteger(value.revision) ||
     !Array.isArray(value.projects) ||
     !Array.isArray(value.specs) ||
-    !Array.isArray(value.history) ||
-    !Array.isArray(value.tasks) ||
-    !Array.isArray(value.stageRecords) ||
     !Array.isArray(value.savedViews)
   )
     throw new Error('工作台快照格式不合法')
@@ -463,46 +455,6 @@ export const errorMessage = (error: unknown) => {
 }
 export const dateLabel = (value: string | null) =>
   value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—'
-export const isClosed = (status: Status) => status === 'done' || status === 'canceled'
-export const hasSourceProblem = (spec: SpecView) =>
-  spec.sourceHealth !== 'available' ||
-  spec.resources.some((r) => r.health !== 'available' && r.health !== 'external')
-export function editFields(s: SpecRecord): EditSpec {
-  return {
-    sourcePath: s.sourcePath,
-    title: s.title,
-    stage: s.stage,
-    status: s.status,
-    nextAction: s.nextAction,
-    blocker: s.blocker,
-    notes: s.notes,
-    resources: structuredClone(s.resources),
-    active: s.active
-  }
-}
-
-export async function queryWorkItems(query: WorkQuery, signal?: AbortSignal): Promise<QueryResult> {
-  const result = await request<QueryResult>('/api/query', query, signal)
-  if (!Number.isSafeInteger(result.revision) || !Array.isArray(result.items))
-    throw new Error('查询响应格式不合法')
-  return result
-}
-export async function loadLifecycle(specId: string, signal?: AbortSignal): Promise<LifecycleView> {
-  const result = await request<LifecycleView>(
-    '/api/specs/' + encodeURIComponent(specId) + '/lifecycle',
-    undefined,
-    signal
-  )
-  if (
-    !Number.isSafeInteger(result.revision) ||
-    !Array.isArray(result.stages) ||
-    !Array.isArray(result.tasks) ||
-    !Array.isArray(result.events)
-  )
-    throw new Error('生命周期响应格式不合法')
-  return result
-}
-
 export const loadDocument = (specId: string, path: string, signal?: AbortSignal) =>
   request<ProjectDocument>('/api/document', { specId, path }, signal)
 export const preparePreview = (specId: string, target: string, signal?: AbortSignal) =>

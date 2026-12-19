@@ -122,7 +122,7 @@ const stage = computed(() => {
   if (analyze.value) return last.value?.job?.status === 'completed' ? '分析已结束' : '准备分析'
   if (!hasResults.value) return pending.value ? '预览尚未发送' : props.task.frozen ? '等待验收' : '准备执行'
   if (failures.value) return '验收报告 · ' + failures.value + ' 项实测失败'
-  if (props.canPass) return '凭证已齐，等待人工验收'
+  if (props.canPass) return '任务凭证已齐'
   if (proven.value === rows.value.length && needsReview.value) return '等待独立核对'
   return '验收报告'
 })
@@ -196,7 +196,7 @@ const checkLabels: Record<string, string> = { passed: '命令成功', failed: '�
           <Button v-if="pending && !hasResults" size="sm" :disabled="busy" @click="emit('recover', pending.requestId)">继续预览</Button>
           <Button v-else-if="!purpose && !task.frozen && canRevise" size="sm" :disabled="busy" @click="emit('verifyExisting')">验收已提交版本</Button>
           <Button v-else-if="!task.frozen || analyze" size="sm" :disabled="busy" @click="emit('start')">{{ firstAction }}</Button>
-          <Button v-else-if="canPass" size="sm" :disabled="busy" @click="emit('record')">{{ task.teamBinding?.mode === 'teamBound' ? '提交团队报告' : '人工验收' }}</Button>
+          <Button v-else-if="canPass" size="sm" :disabled="busy" @click="emit('record')">查看原规格</Button>
           <Button v-else-if="allowRepair" size="sm" :disabled="busy" @click="repair(fixable)">
             {{ scope.draft.repairAfterCheck ? '确认修复范围' : '修复问题' }} · {{ fixable.length }} 项
           </Button>

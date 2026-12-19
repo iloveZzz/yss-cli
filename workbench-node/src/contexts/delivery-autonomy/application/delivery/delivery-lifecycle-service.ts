@@ -9,7 +9,6 @@ import {
   type DeliveryCandidate,
 } from '../../../execution-sandbox/index.js'
 import { encodeDshRecord, terminalJobStatus } from '../../../../kernel/storage/history.js'
-import { recordedDeliveryLifecycle } from '../../../../kernel/storage/local-records.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import { assertDeliveryTransition } from '../../domain/delivery-state-machine.js'
@@ -242,13 +241,11 @@ export async function createDeliveryTask(ctx: DeliveryRuntimeContext, id: string
   }
 
   const now = new Date().toISOString()
-  const lifecycle = teamBinding?.mode === 'teamBound' ? undefined
-    : recordedDeliveryLifecycle(ctx.store, parsed.specId, parsed.specVersion)
   const task: StoredDeliveryTask = {
     id: taskId,
     version: 1,
     status: 'draft',
-    source: { ...resolved.source, ...(lifecycle && { lifecycle }) },
+    source: resolved.source,
     createdAt: now,
     updatedAt: now,
     blocked: null,
@@ -407,8 +404,7 @@ export async function reviseDeliveryTask(
   }
   previous.sourceVersion ??= task.source.version
   for (const attempt of task.attempts) if (!attempt.jobId) attempt.withdrawn = true
-  const lifecycle = task.source.version === resolved.source.version ? task.source.lifecycle : undefined
-  task.source = lifecycle && typeof lifecycle === 'object' ? { ...resolved.source, lifecycle } : resolved.source
+  task.source = resolved.source
   task.scopes.push({
     revision: nextRev,
     sourceVersion: resolved.source.version, changes,

@@ -592,50 +592,24 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
     }
     const { task } = ctx.delivery.getTaskRecord(mandate.deliveryId)
     let effectiveDelegatedBy = actor.delegatedBy
-    let hasProjectReportPermission = actor.hasProjectReportPermission
+    const hasProjectReportPermission = actor.hasProjectReportPermission
     let isDelegatedAssignee = false
     if (task.teamBinding?.mode === 'teamBound') {
-      if (ctx.teamBridge.team.configured() && task.teamBinding.teamSpecId && task.teamBinding.roundId) {
-        try {
-          const detailRes = await ctx.teamBridge.team.detail(task.teamBinding.teamSpecId, task.teamBinding.roundId) as unknown as {
-            value: {
-              permissions: string[]
-              round?: { goal: { value: { steps: Array<{ id: string, assignee?: string }> } } } | null
-            }
-            accountId: string
-            delegatedBy?: string | null
-          }
-          const teamDelegatedBy = detailRes.delegatedBy ?? null
-          if (actor.delegatedBy && teamDelegatedBy && actor.delegatedBy !== teamDelegatedBy) {
-            throw new WorkbenchError('FORBIDDEN', '请求声明的委托人与当前团队凭证主体不一致，拒绝办理（403）。', 403)
-          }
-          effectiveDelegatedBy = actor.delegatedBy ?? teamDelegatedBy
-          hasProjectReportPermission = hasProjectReportPermission && detailRes.value.permissions.includes('report')
-          const step = detailRes.value.round?.goal.value.steps.find(s => s.id === task.teamBinding!.stepId)
-          const matchesAccount = !task.teamBinding.accountId || task.teamBinding.accountId === detailRes.accountId
-          const matchesAssignee = Boolean(
-            step && (!step.assignee || step.assignee === (teamDelegatedBy ?? detailRes.accountId)),
-          )
-          if (effectiveDelegatedBy) {
-            isDelegatedAssignee = matchesAccount && matchesAssignee
-          }
-        } catch (error) {
-          if (error instanceof WorkbenchError && (error.status === 401 || error.status === 403 || error.status === 404)) {
-            throw new WorkbenchError('FORBIDDEN', error.message || '当前团队账号无权为该 Mandate 生成交接摘要。', 403)
-          }
-          if (effectiveDelegatedBy) {
-            const headerAssignee = request.get('x-yss-delegated-assignee')
-            const headerAccountId = request.get('x-yss-account-id')
-            const matchesAccount = !headerAccountId || !task.teamBinding.accountId || task.teamBinding.accountId === headerAccountId
-            isDelegatedAssignee = matchesAccount && (headerAssignee === '1' || headerAssignee === 'true')
-          }
-        }
-      } else if (effectiveDelegatedBy) {
-        const headerAssignee = request.get('x-yss-delegated-assignee')
-        const headerAccountId = request.get('x-yss-account-id')
-        const matchesAccount = !headerAccountId || !task.teamBinding.accountId || task.teamBinding.accountId === headerAccountId
-        isDelegatedAssignee = matchesAccount && (headerAssignee === '1' || headerAssignee === 'true')
+      const team = ctx.teamBridge.team
+      const identity = team.memoryIdentity()
+      const access = await team.projects()
+      const delegatedBy = access.value.delegatedBy ?? null
+      const project = access.value.items.find(row => row.id === task.teamBinding!.projectId)
+      if (!project || !project.permissions.includes('report') || task.teamBinding.accountId !== access.value.accountId ||
+          actor.delegatedBy && actor.delegatedBy !== delegatedBy) {
+        throw new WorkbenchError('FORBIDDEN', '无法核实原任务账号或当前团队授权。', 403)
       }
+      const confirmed = await ctx.teamBridge.checkTeamConsistency(task)
+      if (!confirmed.ok || identity !== team.memoryIdentity()) {
+        throw new WorkbenchError('FORBIDDEN', '原工程委托或受托账号已变化，禁止生成交接摘要。', 403)
+      }
+      effectiveDelegatedBy = delegatedBy
+      isDelegatedAssignee = !!delegatedBy
     }
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const safeContextText = [

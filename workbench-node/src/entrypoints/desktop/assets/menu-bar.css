@@ -171,10 +171,10 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
 .metrics dt, .action-error { font-size: .6875rem; }
 .card-meta, .metrics > div, .action-error { overflow-wrap: anywhere; }
 .card-meta { font-size: .625rem; font-variant-numeric: tabular-nums; }
-.spec-overview .card-heading, .ai-overview .card-heading { margin-block-end: 6px; }
-.spec-todos, .spec-stages, .ai-todos { display: grid; gap: 4px; }
-.spec-todos, .ai-todos { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.ai-todos .spec-action {
+.ai-overview .card-heading { margin-block-end: 6px; }
+.ai-todos { display: grid; gap: 4px; }
+.ai-todos { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ai-todos .menu-action {
   display: grid;
   align-content: center;
   gap: 1px;
@@ -182,19 +182,13 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
   border-color: var(--line);
   font-size: .6875rem;
 }
-.ai-todos .spec-count { font-size: .875rem; line-height: 1.15; }
-.ai-todos .spec-action[data-urgent='true'] {
+.ai-todos .menu-count { font-size: .875rem; line-height: 1.15; }
+.ai-todos .menu-action[data-urgent='true'] {
   border-color: color-mix(in srgb, var(--error) 35%, var(--line));
   background: color-mix(in srgb, var(--error) 8%, var(--card-bg));
 }
-.ai-todos .spec-action[data-urgent='true'] .spec-count { color: var(--error); }
-.spec-stages {
-  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.5fr);
-  margin-block-start: 7px;
-  padding-block-start: 6px;
-  border-block-start: 1px solid var(--line);
-}
-.spec-action {
+.ai-todos .menu-action[data-urgent='true'] .menu-count { color: var(--error); }
+.menu-action {
   min-inline-size: 0;
   padding: 3px 7px;
   border: 1px solid transparent;
@@ -203,31 +197,22 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
   text-align: start;
   overflow-wrap: anywhere;
 }
-.spec-action:disabled, .spec-action[aria-disabled='true'] { color: var(--muted); }
-.spec-action:not(:disabled, [aria-disabled='true']) { cursor: pointer; }
-.spec-action:not(:disabled, [aria-disabled='true']):hover { background: var(--hover); }
-.spec-action:not(:disabled, [aria-disabled='true']):active { background: var(--pressed); }
-.spec-todos .spec-action {
-  display: grid;
-  align-content: center;
-  gap: 1px;
-  min-block-size: 46px;
+.menu-action:disabled, .menu-action[aria-disabled='true'] { color: var(--muted); }
+.menu-action:not(:disabled, [aria-disabled='true']) { cursor: pointer; }
+.menu-action:not(:disabled, [aria-disabled='true']):hover { background: var(--hover); }
+.menu-action:not(:disabled, [aria-disabled='true']):active { background: var(--pressed); }
+#specs {
+  padding: 9px 12px;
+  background: var(--card-bg);
+  color: var(--accent);
   border-color: var(--line);
-  font-size: .6875rem;
+  font-weight: 600;
 }
-.spec-stages .spec-action {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  min-block-size: 28px;
-  column-gap: 4px;
-  font-size: .6875rem;
-}
-.spec-count { font-weight: 670; font-variant-numeric: tabular-nums; }
-.spec-action:not(:disabled, [aria-disabled='true']) .spec-count { color: var(--accent); }
-.spec-todos .spec-count { font-size: .875rem; line-height: 1.15; }
-.spec-stages .spec-action:not(:disabled, [aria-disabled='true']) { border-color: var(--line); }
+#specs:enabled:hover { background: var(--hover); }
+#specs:enabled:active { background: var(--pressed); }
+#specs:disabled { color: var(--muted); }
+.menu-count { font-weight: 670; font-variant-numeric: tabular-nums; }
+.menu-action:not(:disabled, [aria-disabled='true']) .menu-count { color: var(--accent); }
 .metrics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -266,10 +251,9 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
 
 @media (max-width: 19em) {
   .summary-grid { grid-template-columns: minmax(0, 1fr); }
-  .spec-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 13em) {
-  .spec-todos, .ai-todos { grid-template-columns: minmax(0, 1fr); }
+  .ai-todos { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-reduced]) button { transition: background-color 100ms ease-out, color 100ms ease-out; }

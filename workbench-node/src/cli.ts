@@ -27,10 +27,9 @@ const help = [
   'verifier-credential [--data-dir <目录>] --credential-id <凭据 ID>',
   'delivery-frozen [--data-dir <目录>] --delivery-id <交付 ID> --version-id <冻结版本 ID>',
   'triage [--data-dir <目录>] --delivery-id <交付 ID>',
-  'team-show [--data-dir <目录>] --spec-id <团队 Spec ID> [--round <轮次 ID>]',
-  'team-pending [--data-dir <目录>] --project <项目 ID> --spec-id <团队 Spec ID>',
+  'team-show [--data-dir <目录>] --spec-id <团队 Spec ID>',
+  'spec-reader [--data-dir <目录>] --spec-id <本机 Spec ID>',
   'team-artifact [--data-dir <目录>] --project <项目 ID> --digest <SHA-256>',
-  'team-submit [--data-dir <目录>] --project <项目 ID> --spec-id <团队 Spec ID> --operation-id <操作 ID>',
   'command [--data-dir <目录>]     从标准输入读取工作台命令 JSON',
   'adopt --data-dir <旧目录> --backup-dir <新备份目录> [--carry-recovery-required]',
   'storage-upgrade-wal --data-dir <目录> --cold-backup <冷备文件路径>',
@@ -235,6 +234,10 @@ async function run(command: string, args: string[]) {
     const state = await downgradeToDelete(dataDir)
     return process.stdout.write(format('workbench.storage-downgrade-delete', 'ok', state, null) + '\n')
   }
+  if (['lifecycle', 'lifecycle-status', 'recommend-status', 'request', 'lifecycle-issue',
+    'team-pending', 'team-submit', 'spec-status'].includes(command) || command === 'team-show' && values.round) {
+    throw new WorkbenchError('GONE', 'Spec 流程已停用，请使用 spec-reader 查阅原文与证据。', 410)
+  }
   const session = await connect(dataDir)
   const expectedInstance = opaqueId.optional().parse(values['expect-instance'])
   if (expectedInstance !== undefined && session?.instanceId !== expectedInstance) {
@@ -244,6 +247,10 @@ async function run(command: string, args: string[]) {
     return process.stdout.write(format('workbench.dsh-view', 'ok', { inactive: true }, null) + '\n')
   }
   if (!session) throw new WorkbenchError('NOT_READY', '未发现已核验的 Node.js 工作台服务。', 503)
+  if (['spec-reader', 'team-show', 'query', 'register', 'command', 'snapshot', 'list-specs', 'spec-review',
+    'spec-source', 'spec-checkout', 'spec-edit', 'dsh-proposal', 'dsh-view'].includes(command)) {
+    await assertRemoteCapability(session, 'spec-reader', '三页规格阅读')
+  }
   let result: unknown
   switch (command) {
     case 'dsh-view': {
@@ -302,25 +309,6 @@ async function run(command: string, args: string[]) {
     case 'query':
       result = await call(session, '/api/work-items', await readInput())
       break
-    case 'lifecycle':
-    case 'lifecycle-status':
-      if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请选择已登记的规格。')
-      result = await call(session, `/api/specs/${encodeURIComponent(values['spec-id'])}/lifecycle`)
-      break
-    case 'recommend-status':
-      if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请选择已登记的规格。')
-      result = await call(session, `/api/specs/${encodeURIComponent(values['spec-id'])}/recommend-status`)
-      break
-    case 'request':
-      if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请选择已登记的规格。')
-      result = await call(session, `/api/specs/${encodeURIComponent(values['spec-id'])}/request`)
-      break
-    case 'lifecycle-issue': {
-      if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请选择已登记的规格。')
-      const qs = values.round ? `?round=${encodeURIComponent(values.round)}` : ''
-      result = await call(session, `/api/specs/${encodeURIComponent(values['spec-id'])}/lifecycle-issue${qs}`)
-      break
-    }
     case 'url':
       result = { url: await browserLink(session) }
       break
@@ -348,7 +336,7 @@ async function run(command: string, args: string[]) {
       result = await call(session, `/api/specs/${encodeURIComponent(values['spec-id'])}/runs?${params}`)
       break
     }
-    case 'spec-status':
+    case 'spec-reader':
     case 'spec-source':
     case 'spec-checkout':
       if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请选择已登记的规格。')
@@ -432,14 +420,7 @@ async function run(command: string, args: string[]) {
     }
     case 'team-show': {
       if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请提供 --spec-id。')
-      const qs = values.round ? `?round=${encodeURIComponent(values.round)}` : ''
-      result = await call(session, `/api/team/specs/${encodeURIComponent(values['spec-id'])}${qs}`)
-      break
-    }
-    case 'team-pending': {
-      if (!values.project || !values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请提供 --project 与 --spec-id。')
-      const params = new URLSearchParams({ project: values.project, spec: values['spec-id'] })
-      result = await call(session, `/api/team/pending?${params}`)
+      result = await call(session, `/api/team/specs/${encodeURIComponent(values['spec-id'])}/reader`)
       break
     }
     case 'team-artifact': {
@@ -448,17 +429,6 @@ async function run(command: string, args: string[]) {
         session,
         `/api/team/projects/${encodeURIComponent(values.project)}/artifacts/${encodeURIComponent(values.digest)}?format=json`,
       )
-      break
-    }
-    case 'team-submit': {
-      if (!values.project || !values['spec-id'] || !values['operation-id']) {
-        throw new WorkbenchError('INVALID_INPUT', '请提供 --project、--spec-id 与 --operation-id。')
-      }
-      result = await call(session, '/api/team/report/submit', {
-        project: values.project,
-        spec: values['spec-id'],
-        operation: values['operation-id'],
-      })
       break
     }
     case 'mobile-status':

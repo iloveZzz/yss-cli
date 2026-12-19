@@ -145,12 +145,6 @@ export interface WorkbenchHomeSummaryResponse {
     scopedHiddenOtherCount: number
     items: HomeAiAttentionItem[]
   }
-  specReminders: {
-    total: number
-    pending?: number
-    questionTotal: number
-    items: HomeSpecReminderItem[]
-  }
   running: {
     total: number
     jobsTotal: number

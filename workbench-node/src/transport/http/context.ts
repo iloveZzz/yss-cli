@@ -58,7 +58,7 @@ import type { WorkbenchHomeSummaryResponse } from '../../protocol/workbench-home
 import type { CapabilityPolicy } from '../../runtime/capability-policy.js'
 import type { DomainEventBus } from '../../runtime/event-bus.js'
 import type { ScopedVerifierService } from '../../contexts/execution-sandbox/index.js'
-import type { SpecClausesService, SpecPortfolioAnalysisService, SpecReadModel } from '../../contexts/spec-governance/index.js'
+import type { SpecReadModel } from '../../contexts/spec-governance/index.js'
 import type { UnifiedQueueService } from '../../contexts/delivery-autonomy/index.js'
 import type { WorkbenchWiki } from '../../contexts/spec-governance/index.js'
 import type { Workbench } from '../../contexts/spec-governance/index.js'
@@ -121,9 +121,7 @@ export interface SpecRoutesContext extends SharedHttpContext {
   readonly deliveryRepo: DeliveryRepository
   readonly workbench: Workbench
   readonly specReads: SpecReadModel
-  readonly specClauses: SpecClausesService
   readonly specGovernance: SpecGovernanceRepository
-  readonly portfolioAnalysis: SpecPortfolioAnalysisService
   readonly drafts: LocalDrafts
   readonly jobLedger: JobLedgerPort
   readonly runActivity: LocalRunActivities
@@ -201,6 +199,8 @@ export interface GuiRoutesContext extends SharedHttpContext {
 
 /** Scoped route context for system, jobs, and view-grant routes (system-jobs, views). */
 export interface SystemRoutesContext extends SharedHttpContext {
+  readonly teamBridge: BotTeamBridgeService
+  readonly deliveryRepo: DeliveryRepository
   readonly buildVersion: string
   readonly capabilities: CapabilityPolicy
   readonly jobLedger: JobLedgerPort

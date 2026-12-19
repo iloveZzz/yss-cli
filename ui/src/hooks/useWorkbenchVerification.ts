@@ -9,7 +9,7 @@ import { withTimeout } from '@/lib/abort'
 export function useWorkbenchVerification() {
   const { expired, sourceState, checkChanges } = useWorkbench()
 
-  async function verify(signal: AbortSignal, failureMessage = '工作台进度核验失败。'): Promise<void> {
+  async function verify(signal: AbortSignal, failureMessage = '工作台来源核验失败。'): Promise<void> {
     const refreshDeadline = withTimeout(signal, 10_000)
     let minimumObservationId: number
     try {

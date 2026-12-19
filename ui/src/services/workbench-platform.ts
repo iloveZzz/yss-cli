@@ -3,13 +3,6 @@ import {
   sessionHeaders,
   ApiError,
   expired,
-  type Action,
-  type AgentRequest,
-  type ChangeEvent,
-  type ContentView,
-  type QuestionView,
-  type QueryResult,
-  type WorkQuery
 } from './workbench'
 import type { AgentHost, ExecutableAgentHost } from '@yss/protocol'
 import type { AgentContinuationSource, AgentProjectAccess, ReviewExcerpt } from './workbench-agent'
@@ -102,26 +95,6 @@ export interface JobEvent {
   kind: string
   payload: unknown
   createdAt: string
-}
-export interface DraftRecord<T = JsonObject> {
-  id: string
-  editorSessionId: string
-  targetType: string
-  targetId: string
-  baseToken: string
-  base: T
-  payload: T
-  revision: number
-  updatedAt: string
-}
-export interface EditableTarget<T = JsonObject> {
-  token: string
-  values: T
-  question?: QuestionView
-}
-export interface PageResult<T> {
-  total: number
-  items: T[]
 }
 export interface PiModel {
   displayName?: string
@@ -237,62 +210,6 @@ export interface SystemInfo {
   tools: { name: string; available: boolean; path?: string; version?: string; message?: string }[]
   pi: PiRuntimeStatus
 }
-export interface ArtifactFile {
-  path: string
-  sha256: string
-  size: number
-  kind: string
-  mime: string
-}
-export interface ArtifactChange {
-  path: string
-  status: 'added' | 'removed' | 'modified'
-  before: ArtifactFile | null
-  after: ArtifactFile | null
-  binary?: boolean
-  beforeText?: string
-  afterText?: string
-  degradedMessage?: string
-  lines?: { kind: 'context' | 'remove' | 'add'; text: string }[]
-}
-export interface ConfirmationSnapshot {
-  id: string
-  specId: string
-  scope: string
-  artifactDigest: string
-  createdAt: string
-  actor?: string
-  _source?: 'local' | 'ledger' | 'both'
-  baselineAvailable?: boolean
-  verifiedByLedger?: boolean
-}
-export type ComparisonBasis = 'candidate' | 'latest'
-export interface ConfirmationDiff {
-  baselineAvailable: boolean
-  verifiedByLedger?: boolean
-  currentMatchesConfirmed?: boolean
-  baseConfirmationId: string
-  baseDigest?: string
-  currentDigest?: string
-  basis?: ComparisonBasis
-  files: ArtifactChange[]
-  manifest?: ArtifactFile[]
-  message?: string
-}
-export interface ConfirmationArtifacts {
-  baselineAvailable: boolean
-  verifiedByLedger?: boolean
-  ledgerManifest?: ArtifactFile[] | null
-  message?: string | null
-  snapshot: {
-    confirmationId: string
-    specId: string
-    artifactDigest: string
-    capturedAt: string
-    files: ArtifactFile[]
-  } | null
-}
-
 export const requestId = () => crypto.randomUUID()
 export const objectValue = (value: unknown): JsonObject =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as JsonObject) : {}
@@ -571,8 +488,6 @@ export interface BackupPreview {
   sourcePlatform: string | null
   sourceVersion: string | null
   specCount: number
-  confirmationCount: number
-  lifecycleCounts: { goals: number; reports: number; decisions: number }
   projects: {
     id: string
     name: string
@@ -595,131 +510,14 @@ export const restoreBackup = (archivePath: string, check: RestoreCheck, checkedD
     body: { archivePath, ...check, checkedDigest, requestId: requestId() },
     persistInBrowser: true
   })
-export const getTarget = <T>(action: Action) =>
-  apiRequest<EditableTarget<T>>('/api/targets', { body: { action } })
-export const getSpecContent = (id: string) =>
-  apiRequest<ContentView>(`/api/specs/${encodeURIComponent(id)}/content`)
-export const getAgentRequest = (id: string) =>
-  apiRequest<AgentRequest>(`/api/specs/${encodeURIComponent(id)}/request`)
-export const listDrafts = <T>(targetType: string, targetId: string) =>
-  apiRequest<DraftRecord<T>[]>(`/api/drafts?${new URLSearchParams({ targetType, targetId })}`)
-export const putDraft = <T>(
-  id: string,
-  value: Omit<DraftRecord<T>, 'id' | 'revision' | 'updatedAt'>,
-  expectedRevision: number
-) =>
-  apiRequest<DraftRecord<T>>(`/api/drafts/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    body: { ...value, expectedRevision }
-  })
-export const removeDraft = (id: string, expectedRevision: number) =>
-  apiRequest<{ deleted: boolean }>(`/api/drafts/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    body: { expectedRevision }
-  })
-export const queryPage = (query: WorkQuery, offset: number, limit: number, signal?: AbortSignal) =>
-  apiRequest<QueryResult>('/api/work-items', { body: { query, offset, limit }, signal })
-export type HistoryCategory = 'confirmation' | 'question' | 'lifecycle' | 'spec' | 'visit'
-export type HistoryCategoryFilter = 'all' | HistoryCategory
-export interface HistoryCounts {
-  all: number
-  confirmation: number
-  question: number
-  lifecycle: number
-  spec: number
-  visit: number
-}
-export interface HistoryPageResult extends PageResult<ChangeEvent> {
-  counts?: HistoryCounts
-}
-export interface HistoryQueryOptions {
-  category?: HistoryCategoryFilter
-  includeVisits?: boolean
-  excludeTaskEvents?: boolean
-  q?: string
-}
-export const getHistory = (
-  specId: string,
-  offset: number,
-  limit: number,
-  signal?: AbortSignal,
-  options?: HistoryQueryOptions
-) => {
-  const params = new URLSearchParams({ specId, offset: String(offset), limit: String(limit) })
-  if (options?.category && options.category !== 'all') params.set('category', options.category)
-  if (options?.includeVisits !== undefined) params.set('includeVisits', options.includeVisits ? '1' : '0')
-  if (options?.excludeTaskEvents) params.set('excludeTaskEvents', '1')
-  if (options?.q?.trim()) params.set('q', options.q.trim())
-  return apiRequest<HistoryPageResult>(`/api/history?${params}`, { signal })
-}
-export const getConfirmations = (specId: string) =>
-  apiRequest<ConfirmationSnapshot[]>(`/api/specs/${encodeURIComponent(specId)}/confirmations`)
-export const getConfirmationDiff = (
-  specId: string,
-  baseConfirmationId: string,
-  path?: string,
-  basis: ComparisonBasis = 'candidate'
-) =>
-  apiRequest<ConfirmationDiff>(`/api/specs/${encodeURIComponent(specId)}/diff`, {
-    body: { baseConfirmationId, path, basis }
-  })
-export const getConfirmationArtifacts = (id: string) =>
-  apiRequest<ConfirmationArtifacts>(`/api/confirmations/${encodeURIComponent(id)}/artifacts`)
-export const captureConfirmationSnapshot = (id: string) =>
-  apiRequest<unknown>(`/api/confirmations/${encodeURIComponent(id)}/snapshot`, { body: {} })
-export const prepareHistoricalPreview = (id: string, target: string, signal?: AbortSignal) =>
-  apiRequest<{ url: string; message: string }>(
-    `/api/confirmations/${encodeURIComponent(id)}/preview`,
-    {
-      body: { target },
-      signal
-    }
-  )
-export async function historicalFile(
-  id: string,
-  path: string,
-  signal?: AbortSignal
-): Promise<Blob> {
-  return readBlobFile(
-    `/api/confirmations/${encodeURIComponent(id)}/file?${new URLSearchParams({ path })}`,
-    '历史文件读取失败',
-    signal
-  )
-}
-export function currentSpecFile(
-  specId: string,
-  path: string,
-  sha256: string,
-  signal?: AbortSignal,
-  basis: ComparisonBasis = 'candidate'
-): Promise<Blob> {
-  return readBlobFile(
-    `/api/specs/${encodeURIComponent(specId)}/file?${new URLSearchParams({ path, sha256, basis })}`,
-    '当前文件读取失败',
-    signal
-  )
-}
-async function readBlobFile(path: string, label: string, signal?: AbortSignal): Promise<Blob> {
-  const response = await fetch(path, { headers: sessionHeaders(), signal })
-  if (!response.ok) {
-    if (response.status === 401) expired.value = true
-    const payload: unknown = await response.json()
-    const detail = objectValue(objectValue(payload).error)
-    throw new ApiError(String(detail.message ?? `${label} (${response.status})`), response.status)
-  }
-  return response.blob()
-}
-
 export interface SourceState {
   runtimeHealth?: { status?: string }
   externalVersion?: string
-  progressVersions?: import('./workbench-progress').ProjectVersion[]
   inputVersions?: string
   revision: number
   sourceVersions: Record<string, string>
   readBasis?: import('./workbench-read').ProjectionState['readBasis']
   projectionVersion?: string | null
-  activeGoalSpecIds?: string[] | null
   projectionRevision?: number | null
   projectionObservationId?: number | null
   failedObservationId?: number | null

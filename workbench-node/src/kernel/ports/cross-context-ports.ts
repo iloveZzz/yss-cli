@@ -45,33 +45,7 @@ export interface TeamTargetSnapshot {
     readonly sourceDigest?: string
   }
   readonly permissions: string[]
-  readonly round: {
-    readonly id: string
-    readonly active: boolean
-    readonly revision: number
-    readonly goal?: {
-      readonly version?: string
-      readonly value?: {
-        readonly specDigest?: string
-        readonly candidate?: string
-        readonly scope?: string
-        readonly exclusions?: readonly { readonly id: string, readonly reason?: string, readonly source?: string }[]
-      }
-    }
-    readonly outcomes?: readonly { readonly kind: string }[]
-    readonly progress?: {
-      readonly status?: string
-      readonly items?: readonly {
-        readonly id: string
-        readonly state: string
-        readonly required?: boolean
-        readonly rule?: string
-        readonly decision?: { readonly actor: string, readonly input: { readonly decision: string, readonly reason?: string } } | null
-        readonly evidence?: readonly { readonly result: string, readonly check: string, readonly observation?: string }[]
-      }[]
-    }
-  } | null
-  readonly history: readonly { readonly id: string, readonly active: boolean, readonly revision: number, readonly goal: string, readonly openedAt: string }[]
+  readonly reader: import('../../protocol/spec-reader.js').SpecReader
 }
 
 export type TeamReadFreshness = 'online' | 'cached' | 'offlineUnverified'

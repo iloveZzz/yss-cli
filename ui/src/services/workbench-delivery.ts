@@ -145,11 +145,9 @@ export const createDelivery = (
   specId: string,
   specVersion: string,
   draft: DeliveryDraft,
-  extra?: { teamBinding?: Record<string, unknown>; returnedOrigin?: Record<string, unknown>; copiedFrom?: { id: string; version: number } },
+  extra?: { copiedFrom?: { id: string; version: number } },
 ) => apiRequest<DeliveryView>(`${base}/create/${id}`, { body: { specId, specVersion, draft, ...extra }, ...post })
 export const deliveryCommand = <T = unknown>(id: string, body: object) => apiRequest<T>(task(id), { body, ...post })
-export const prepareAcceptance = (id: string, body: AcceptanceDecision) =>
-  apiRequest<DeliveryAcceptanceRequest>(task(id) + '/acceptance-requests', { body, ...post })
 const request = (id: string, requestId: string) => `${task(id)}/requests/${encodeURIComponent(requestId)}`
 export const getDeliveryPreview = (id: string, requestId: string, signal?: AbortSignal) => apiRequest<DeliveryPreview>(request(id, requestId), { signal })
 export const sendDelivery = (id: string, preview: DeliveryPreview) => apiRequest<{ jobId: string }>(`${request(id, preview.requestId)}/send`, {

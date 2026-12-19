@@ -1,11 +1,23 @@
 import { inject, onScopeDispose, provide, shallowReadonly, shallowRef, type InjectionKey, type Ref, type ShallowRef } from 'vue'
-import { errorMessage, expired } from '@/services/workbench'
+import { ApiError, errorMessage, expired } from '@/services/workbench'
 import { loadWorkbenchCatalog, type WorkbenchCatalog } from '@/services/workbench-read'
 
 const catalog = shallowRef<WorkbenchCatalog>()
 const catalogLoading = shallowRef(false)
 const catalogError = shallowRef('')
 let catalogRequest: Promise<boolean> | undefined
+let catalogController: AbortController | undefined
+export const directoryGeneration = shallowRef(0)
+
+export function clearWorkbenchCatalog() {
+  catalogController?.abort()
+  catalogController = undefined
+  catalogRequest = undefined
+  catalog.value = undefined
+  catalogError.value = ''
+  catalogLoading.value = false
+  directoryGeneration.value++
+}
 
 function refreshCatalog(minimumRevision?: number): Promise<boolean> {
   if (expired.value) return Promise.resolve(false)
@@ -15,17 +27,24 @@ function refreshCatalog(minimumRevision?: number): Promise<boolean> {
     )
   }
   catalogLoading.value = true
-  catalogRequest = loadWorkbenchCatalog()
+  const controller = new AbortController()
+  catalogController = controller
+  catalogRequest = loadWorkbenchCatalog(controller.signal)
     .then((next) => {
+      if (controller.signal.aborted || expired.value) return false
       catalog.value = next
       catalogError.value = ''
       return true
     })
     .catch((cause) => {
+      if (controller.signal.aborted) return false
+      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) catalog.value = undefined
       catalogError.value = errorMessage(cause)
       return false
     })
     .finally(() => {
+      if (catalogController !== controller) return
+      catalogController = undefined
       catalogRequest = undefined
       catalogLoading.value = false
     })

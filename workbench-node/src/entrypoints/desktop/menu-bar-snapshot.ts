@@ -2,8 +2,7 @@ import { WorkbenchError } from '../../protocol.js'
 import { menuBarOverviewResponse } from '../../protocol/menu-bar.js'
 
 export function menuBarSnapshotData(payload: unknown, serviceVersion: string, connection: 'resident' | 'owned' | 'external') {
-  const { specs, projects, mergeRequests, runtimeHealth, ai } = menuBarOverviewResponse.parse(payload)
-  const buckets = Object.fromEntries(Object.entries(specs.buckets).map(([scope, { count }]) => [scope, { count }]))
+  const { projects, mergeRequests, runtimeHealth, ai } = menuBarOverviewResponse.parse(payload)
   let healthMessage: string | undefined
   if (runtimeHealth?.status === 'stalled') {
     healthMessage = runtimeHealth.message ?? '本机服务异步 I/O 停滞，请核对在途作业后手动重启。'
@@ -11,7 +10,7 @@ export function menuBarSnapshotData(payload: unknown, serviceVersion: string, co
     healthMessage = runtimeHealth.message ?? '本机服务异步 I/O 状态暂无法核验。'
   }
   return {
-    specs: { verification: specs.verification, buckets, pending: specs.pending }, projects, mergeRequests, ...(ai ? { ai } : {}),
+    projects, mergeRequests, ...(ai ? { ai } : {}),
     serviceVersion,
     connection,
     ...(runtimeHealth ? { runtimeHealth } : {}), ...(healthMessage ? { message: healthMessage } : {}),

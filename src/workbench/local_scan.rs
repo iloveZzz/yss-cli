@@ -164,14 +164,9 @@ fn companion_main_spec_candidate(root: &Path, rel: &str) -> Option<String> {
 
 struct ParsedSpecMeta {
     title: String,
-    content_status: String,
     scope: String,
     errors: Vec<String>,
     warnings: Vec<String>,
-    open_questions: usize,
-    blocking_questions: usize,
-    deferred_questions: usize,
-    question_ids: Vec<String>,
 }
 
 fn validate_spec_document(rel: &str, text: &str) -> ParsedSpecMeta {
@@ -179,25 +174,18 @@ fn validate_spec_document(rel: &str, text: &str) -> ParsedSpecMeta {
     let blocks = extract_yss_spec_blocks(text);
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
-    let mut content_status = "unmarked".to_owned();
     let mut scope = String::new();
-    let mut open_questions = 0usize;
-    let mut blocking_questions = 0usize;
-    let mut deferred_questions = 0usize;
-    let mut question_ids = Vec::new();
-
     if blocks.is_empty() {
-        warnings.push("未找到 <!-- yss-spec {JSON} --> 元数据块，工作台将按草稿处理。".to_owned());
+        if text.contains("<!-- yss-spec") {
+            errors.push("规格元数据块不完整。".to_owned());
+        } else if is_convention_main_spec(rel) {
+            scope = format!("完整主文档 {rel}");
+        }
         return ParsedSpecMeta {
             title,
-            content_status,
             scope,
             errors,
             warnings,
-            open_questions,
-            blocking_questions,
-            deferred_questions,
-            question_ids,
         };
     }
     if blocks.len() > 1 {
@@ -214,14 +202,9 @@ fn validate_spec_document(rel: &str, text: &str) -> ParsedSpecMeta {
             errors.push(format!("第 {line} 行 <!-- yss-spec --> JSON 语法错误：{e}"));
             return ParsedSpecMeta {
                 title,
-                content_status,
                 scope,
                 errors,
                 warnings,
-                open_questions,
-                blocking_questions,
-                deferred_questions,
-                question_ids,
             };
         }
     };
@@ -232,14 +215,9 @@ fn validate_spec_document(rel: &str, text: &str) -> ParsedSpecMeta {
         ));
         return ParsedSpecMeta {
             title,
-            content_status,
             scope,
             errors,
             warnings,
-            open_questions,
-            blocking_questions,
-            deferred_questions,
-            question_ids,
         };
     };
 
@@ -256,13 +234,6 @@ fn validate_spec_document(rel: &str, text: &str) -> ParsedSpecMeta {
             }
         }
         None => errors.push("缺少必填字符串字段 scope。".to_owned()),
-    }
-
-    if let Some(cs) = obj.get("contentStatus") {
-        match cs.as_str() {
-            Some("draft" | "ready") => content_status = cs.as_str().unwrap().to_owned(),
-            _ => errors.push("contentStatus 仅允许 \"draft\" 或 \"ready\"。".to_owned()),
-        }
     }
 
     if let Some(resources_val) = obj.get("resources") {
@@ -317,79 +288,21 @@ fn validate_spec_document(rel: &str, text: &str) -> ParsedSpecMeta {
         }
     }
 
-    if let Some(questions_val) = obj.get("questions") {
-        if let Some(arr) = questions_val.as_array() {
-            let mut seen = BTreeSet::new();
-            for (idx, item) in arr.iter().enumerate() {
-                let Some(qobj) = item.as_object() else {
-                    errors.push(format!("questions[{idx}] 必须是对象。"));
-                    continue;
-                };
-                let id = qobj.get("id").and_then(Value::as_str).unwrap_or("");
-                if id.is_empty() {
-                    errors.push(format!("questions[{idx}].id 不能为空。"));
-                } else if !seen.insert(id.to_owned()) {
-                    errors.push(format!("questions 中存在重复问题 ID：{id}"));
-                } else {
-                    question_ids.push(id.to_owned());
-                }
-                let kind = qobj.get("kind").and_then(Value::as_str).unwrap_or("");
-                if !matches!(kind, "research" | "decision") {
-                    errors.push(format!(
-                        "questions[{idx}].kind 非法（仅允许 research 或 decision）。"
-                    ));
-                }
-                let status = qobj.get("status").and_then(Value::as_str).unwrap_or("");
-                if !matches!(status, "open" | "resolved" | "deferred") {
-                    errors.push(format!(
-                        "questions[{idx}].status 非法（仅允许 open/resolved/deferred）。"
-                    ));
-                }
-                let blocking = qobj
-                    .get("blocking")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if status == "open" {
-                    open_questions += 1;
-                    if blocking {
-                        blocking_questions += 1;
-                    }
-                } else if status == "deferred" {
-                    deferred_questions += 1;
-                    if blocking {
-                        blocking_questions += 1;
-                    }
-                }
-            }
-        } else {
-            errors.push("questions 必须是数组。".to_owned());
-        }
-    }
-
+    // Historical workflow metadata is inert. Only source and material fields matter.
     ParsedSpecMeta {
         title,
-        content_status,
         scope,
         errors,
         warnings,
-        open_questions,
-        blocking_questions,
-        deferred_questions,
-        question_ids,
     }
 }
-
-type DecisionEvent = (String, Vec<String>);
-type SpecQuestionKey = (String, String);
 
 #[derive(Default)]
 struct LedgerSummary {
     events: Vec<Value>,
+    paths: BTreeMap<String, String>,
     anomalies: Vec<Value>,
-    confirmations_by_spec: BTreeMap<String, usize>,
-    decisions_by_spec_q: BTreeMap<SpecQuestionKey, Vec<DecisionEvent>>,
     rename_edges: Vec<(String, String)>,
-    tampered_specs: BTreeSet<String>,
 }
 
 fn walk_dir_safe(
@@ -603,9 +516,6 @@ fn scan_repo_ledger(root: &Path) -> LedgerSummary {
                     "kind": "tamperedId",
                     "reason": format!("事件 ID {id} 与 {prev_path} 内容不一致，已隔离。")
                 }));
-                if let Some(sp) = obj.get("specPath").and_then(Value::as_str) {
-                    summary.tampered_specs.insert(sp.to_owned());
-                }
                 continue;
             }
             continue;
@@ -614,50 +524,16 @@ fn scan_repo_ledger(root: &Path) -> LedgerSummary {
         valid_events.push((rel, val));
     }
 
-    for (_rel, val) in valid_events {
-        let obj = val.as_object().unwrap();
-        let kind = obj["kind"].as_str().unwrap();
-        let id = obj["id"].as_str().unwrap().to_owned();
-        summary.events.push(val.clone());
-        match kind {
-            "confirm" => {
-                let sp = obj["specPath"].as_str().unwrap().to_owned();
-                if !summary.tampered_specs.contains(&sp) {
-                    *summary.confirmations_by_spec.entry(sp).or_insert(0) += 1;
-                }
-            }
-            "questionDecision" => {
-                let sp = obj["specPath"].as_str().unwrap().to_owned();
-                let qid = obj
-                    .get("questionId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                if !qid.is_empty() {
-                    let parents = obj
-                        .get("parentIds")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    summary
-                        .decisions_by_spec_q
-                        .entry((sp, qid))
-                        .or_default()
-                        .push((id, parents));
-                }
-            }
-            "renameSpec" => {
-                let from = obj["fromPath"].as_str().unwrap().to_owned();
-                let to = obj["toPath"].as_str().unwrap().to_owned();
-                summary.rename_edges.push((from, to));
-            }
-            _ => {}
+    for (rel, val) in valid_events {
+        if val["kind"] == "renameSpec" {
+            let from = approval::field(&val, "fromPath").to_owned();
+            let to = approval::field(&val, "toPath").to_owned();
+            summary.rename_edges.push((from, to));
         }
+        summary
+            .paths
+            .insert(approval::field(&val, "id").to_owned(), rel);
+        summary.events.push(val);
     }
 
     summary
@@ -676,23 +552,6 @@ fn ancestor_paths(target: &str, edges: &[(String, String)]) -> BTreeSet<String> 
         }
     }
     set
-}
-
-fn count_conflicts(events: &[(String, Vec<String>)]) -> bool {
-    if events.len() <= 1 {
-        return false;
-    }
-    let mut superseded = BTreeSet::new();
-    for (_id, parents) in events {
-        for p in parents {
-            superseded.insert(p.clone());
-        }
-    }
-    let leaves = events
-        .iter()
-        .filter(|(id, _)| !superseded.contains(id))
-        .count();
-    leaves > 1
 }
 
 pub fn execute(root: &Path, spec_path: Option<&str>) -> Result<Value> {
@@ -758,15 +617,11 @@ pub fn execute(root: &Path, spec_path: Option<&str>) -> Result<Value> {
             "kind": "spec",
             "isSpec": true,
             "title": parsed.title,
-            "contentStatus": parsed.content_status,
             "scope": parsed.scope,
             "approval": approval::inspect(&canonical_root,&rel,text,&scan_repo_ledger(&canonical_root)),
             "valid": parsed.errors.is_empty(),
             "errors": parsed.errors,
             "warnings": parsed.warnings,
-            "openQuestions": parsed.open_questions,
-            "blockingQuestions": parsed.blocking_questions,
-            "deferredQuestions": parsed.deferred_questions,
         }));
     }
 
@@ -783,12 +638,7 @@ pub fn execute(root: &Path, spec_path: Option<&str>) -> Result<Value> {
     );
 
     let mut specs = Vec::new();
-    let mut draft_specs = 0usize;
-    let mut ready_specs = 0usize;
     let mut metadata_error_specs = 0usize;
-    let mut blocking_question_specs = 0usize;
-    let mut conflict_specs = 0usize;
-
     for rel in candidates {
         if !is_markdown_path(&rel) {
             continue;
@@ -803,60 +653,16 @@ pub fn execute(root: &Path, spec_path: Option<&str>) -> Result<Value> {
             continue;
         }
         let parsed = validate_spec_document(&rel, text);
-        let chain = ancestor_paths(&rel, &ledger.rename_edges);
-        let mut ledger_confirmations = 0usize;
-        let mut ledger_decisions = 0usize;
-        let mut conflict_questions = 0usize;
-        let mut has_tampered = false;
-        for p in &chain {
-            ledger_confirmations += ledger.confirmations_by_spec.get(p).copied().unwrap_or(0);
-            if ledger.tampered_specs.contains(p) {
-                has_tampered = true;
-            }
-        }
-        for qid in &parsed.question_ids {
-            let mut combined = Vec::new();
-            for p in &chain {
-                if let Some(evts) = ledger.decisions_by_spec_q.get(&(p.clone(), qid.clone())) {
-                    combined.extend(evts.iter().cloned());
-                }
-            }
-            ledger_decisions += combined.len();
-            if count_conflicts(&combined) {
-                conflict_questions += 1;
-            }
-        }
-
-        if parsed.content_status == "ready" {
-            ready_specs += 1;
-        } else {
-            draft_specs += 1;
-        }
         if !parsed.errors.is_empty() {
             metadata_error_specs += 1;
         }
-        if parsed.blocking_questions > 0 {
-            blocking_question_specs += 1;
-        }
-        if conflict_questions > 0 || has_tampered {
-            conflict_specs += 1;
-        }
-
         specs.push(json!({
             "sourcePath": rel,
             "approval": approval::inspect(&canonical_root,&rel,text,&ledger),
             "title": parsed.title,
-            "contentStatus": parsed.content_status,
             "scope": parsed.scope,
             "metadataErrors": parsed.errors,
             "warnings": parsed.warnings,
-            "openQuestions": parsed.open_questions,
-            "blockingQuestions": parsed.blocking_questions,
-            "deferredQuestions": parsed.deferred_questions,
-            "conflictQuestions": conflict_questions,
-            "ledgerConfirmations": ledger_confirmations,
-            "ledgerQuestionDecisions": ledger_decisions,
-            "hasLedgerAnomalies": has_tampered,
         }));
     }
 
@@ -867,11 +673,7 @@ pub fn execute(root: &Path, spec_path: Option<&str>) -> Result<Value> {
         "ledgerAnomalies": ledger.anomalies,
         "summary": {
             "totalSpecs": specs.len(),
-            "draftSpecs": draft_specs,
-            "readySpecs": ready_specs,
             "metadataErrorSpecs": metadata_error_specs,
-            "blockingQuestionSpecs": blocking_question_specs,
-            "conflictSpecs": conflict_specs,
             "ledgerAnomalyCount": ledger.anomalies.len(),
         },
     }))

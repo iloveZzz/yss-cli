@@ -37,17 +37,9 @@ type Spec = SpecSelection
 interface Detail {
   id: string
   title: string
-  projectRoot: string
   projectId?: string
-  sourcePath: string
-  sourceHealth: string
-  sourceMessage?: string
-  status: string
-  scope?: string
-  adoptedDigest?: string
-  currentDigest?: string
-  nextAction: string
-  blocker: string
+  projectName?: string
+  sourcePath?: string
 }
 
 interface Execution {
@@ -454,13 +446,14 @@ async function restoreSessionContext(ctx: DraftContext, specId: string, sessionI
   if (!response.ok) return
   const detail: Detail = await response.json()
   signal.throwIfAborted()
-  if (detail.id !== specId || detail.adoptedDigest !== checkout.specDigest || detail.projectRoot !== checkout.projectRoot) return
+  if (detail.id !== specId || checkout.specId !== specId || detail.projectId !== checkout.projectId
+    || detail.sourcePath !== checkout.sourcePath) return
   const matching = runs.filter(run => run.sessionId === sessionId && run.specDigest === checkout.specDigest
     && run.checkoutDigest === checkout.checkoutDigest)
   if (matching.length === 0) return
   const pending = matching.filter(run => ['generating', 'proposed', 'recoveryRequired'].includes(run.status))
   restoreDraftLink(ctx, sessionId, { id: detail.id, title: detail.title, projectId: detail.projectId,
-    projectName: detail.projectRoot, status: detail.status, nextAction: detail.nextAction }, checkout,
+    projectName: detail.projectName ?? checkout.projectRoot }, checkout,
   pending.length === 1 ? pending[0].id : undefined)
 }
 
@@ -505,7 +498,7 @@ export function* apply(ctx: Context) {
         signal.throwIfAborted()
         if (!selected()) return
         if (!verified || !ctx.sessions.list.getSnapshot().ids.includes(sessionId)) {
-          publish({ target, message: '当前 DSH 配置无法定位原会话。原 Spec 中仍可查阅办理回执。' })
+          publish({ target, message: '当前 DSH 配置无法定位原会话。请在原作业中核对回执。' })
         } else {
           ctx.uiWorkspace.openSession(sessionId)
         }
@@ -523,7 +516,7 @@ export function* apply(ctx: Context) {
       publish({
         target,
         draft: { spec: { id: spec.id, title: spec.title, projectId: spec.projectId,
-          projectName: spec.projectRoot, status: spec.status, nextAction: spec.nextAction }, durableLinks },
+          projectName: spec.projectName ?? spec.projectId ?? spec.id }, durableLinks },
       })
     }
   }

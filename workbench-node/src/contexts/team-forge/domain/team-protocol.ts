@@ -3,6 +3,8 @@ import { sha256, WorkbenchError } from '../../../protocol.js'
 import { lifecycleStages } from '../../../protocol.js'
 
 export const id = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/)
+// A migration may discard only unequivocal workflow-only messages.
+export const progressMarker = /^(?:该?步骤)?(?:已?完成(?:步骤)?|进行中|已?开始|已?阻塞|done|doing|blocked|completed)[。.!！]?$/i
 const note = z.string().trim().min(1).max(4000)
 export const digest = z.string().regex(/^[a-f0-9]{64}$/)
 export const candidate = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
@@ -33,10 +35,27 @@ export const grant = z.object({
   acceptance: z.array(id).max(200).optional(),
 }).strict().refine(input => input.roles.length === 0 || input.roles.includes('view'), '项目角色须包含查看权限。')
 export type Grant = z.infer<typeof grant>
+// The server operator explicitly identifies each readable file. No repository scan,
+// path supplied by an HTTP caller or document-controlled redirect is permitted.
+const root = z.string().min(1).max(2048)
+const specSource = z.object({
+  id, title: note, source, root: root.optional(),
+  versions: z.array(z.object({ version: id, path, sha256: digest.optional() }).strict()
+    .refine(row => row.sha256 || digest.safeParse(row.version).success)).max(500).default([]),
+}).strict()
+const evidenceSource = z.object({
+  specId: id, originProjectId: id, repository: repo, root, path,
+  readers: z.array(id).max(1000).optional(),
+  actor: id.optional(),
+}).strict()
+
 export const configuration = z.object({
   accounts: z.array(z.object({ id, tokenHash: digest, delegatedBy: id.optional() }).strict()).min(1).max(1000),
   projects: z.array(z.object({
     id, title: note, repositories: z.array(repo).min(1).max(200), grants: z.array(grant).max(1000),
+    specSources: z.array(specSource).max(5000).default([]),
+    evidenceSources: z.array(evidenceSource).max(5000).default([]),
+    retireSpecRecords: z.boolean().default(false),
     httpOriginalOrigins: z.array(httpOriginalOrigin).max(32).default([]),
   }).strict()).min(1).max(200),
 }).strict()
@@ -194,13 +213,13 @@ const evidence = z.object({
   managedArtifacts: z.array(digest).max(16).default([]),
   resolves: z.array(id).max(30).default([]),
 }).strict()
-const itemEvidence = evidence.extend({ item: id })
+export const itemEvidence = evidence.extend({ item: id })
 const impact = z.object({
   independent: z.array(z.object({
     step: id, items: z.array(id).min(1).max(200).optional(), source: note, reason: note,
   }).strict()).max(80),
 }).strict()
-const endpointEvidence = z.object({
+export const endpointEvidence = z.object({
   kind: terminal.exclude(['pending']), reference: note, observation: note,
   source: note, originalUrl: reference.optional(), originProjectId: id.optional(),
 }).strict()
@@ -270,6 +289,22 @@ export function conflict(message: string, context: Record<string, string> = {}):
 }
 
 export function inaccessible(): never {
-  throw new WorkbenchError('NOT_FOUND', '无法查看该团队项目或轮次。请核对当前账号及项目授权。', 404)
+  throw new WorkbenchError('NOT_FOUND', '无法查看该团队来源，请核对当前账号及项目授权。', 404)
 }
 
+
+export function retiredTeamWorkflow(): never {
+  throw new WorkbenchError('NOT_IMPLEMENTED', '团队规格进度与轮次操作已停用。请在原工程或验收渠道记录实际结果。', 410)
+}
+
+export const jobCheck = z.object({ projectId: id, specId: id, proof: digest }).strict()
+
+// An existing Bot job presents its original immutable task coordinates. The
+// retained proof reveals neither the old workflow nor a reusable credential.
+export function jobProof(input: {
+  projectId: string, specId: string, roundId: string, bindingId: string, accountId: string,
+  goalVersion: string, candidate: string, repository: string, step: string,
+  specDigest: string, items: readonly string[],
+}) {
+  return fingerprint({ ...input, items: [...input.items].sort() })
+}

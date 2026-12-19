@@ -8,10 +8,6 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Input } from '@/components/ui/input'
 import {
-  attentionLabels,
-  stages,
-  statuses,
-  contentStatuses,
   type WorkQuery,
   type ProjectRecord
 } from '@/services/workbench'
@@ -29,7 +25,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   update: [patch: Partial<WorkQuery>]
   toggle: [
-    key: 'projectIds' | 'stages' | 'statuses' | 'contentStatuses' | 'reminderKinds' | 'attention',
+    key: 'projectIds',
     value: string,
     checked: boolean
   ]
@@ -69,60 +65,16 @@ const root = useTemplateRef<HTMLElement>('root')
 const chipList = useTemplateRef<HTMLDivElement>('chipList')
 const groups = computed(() => [
   {
-    key: 'attention' as const,
-    label: '进展提醒',
-    options: [
-      { value: 'any', label: '有进展提醒' },
-      { value: 'awaitingConfirmation', label: attentionLabels.awaitingConfirmation },
-      { value: 'unverified', label: '未核实' },
-      { value: 'needsReview', label: '需复核' },
-      { value: 'conflict', label: '有冲突' }
-    ]
-  },
-  {
     key: 'projectIds' as const,
     label: '工程',
     options: props.projects.filter(project => !props.homeProjectIds || props.homeProjectIds.includes(project.id)).map(p => ({
       value: p.id,
       label: `${p.name}${p.active ? '' : '（停用）'}`
     }))
-  },
-  {
-    key: 'stages' as const,
-    label: '阶段',
-    options: Object.entries(stages).map(([value, label]) => ({ value, label }))
-  },
-  {
-    key: 'statuses' as const,
-    label: '状态',
-    options: Object.entries(statuses).map(([value, label]) => ({
-      value, label: value === 'todo' && props.query.progressBasis !== 'personal' ? '探索中' : label,
-    }))
-  },
-  {
-    key: 'contentStatuses' as const,
-    label: '内容状态',
-    options: Object.entries(contentStatuses).map(([value, label]) => ({ value, label }))
-  },
-  {
-    key: 'reminderKinds' as const,
-    label: 'Spec 待办',
-    options: [
-      { value: 'decision', label: '待你决定' },
-      { value: 'signoff', label: '待签收' },
-      { value: 'research', label: '待补充' },
-      { value: 'overdue', label: '需要复查' },
-      { value: 'writeback', label: '待回写' },
-      { value: 'ready', label: '可确认' }
-    ]
   }
 ])
-const extraCount = computed(
-  () =>
-    Number(props.query.activity !== 'active') +
-    Number(props.query.includeClosed) +
-    Number(props.query.sourceProblemsOnly) +
-    Number(props.query.needsReconfirmation)
+const extraCount = computed(() =>
+  Number(props.query.activity !== 'active') + Number(props.query.sourceProblemsOnly)
 )
 const chips = computed(() => {
   const query = props.query
@@ -136,7 +88,7 @@ const chips = computed(() => {
       const waiting = group.key === 'projectIds' && !props.catalogReady
       values.push({
         key: `${group.key}:${value}`,
-        label: `${group.label}：${outsideHome ? project.name + '（当前 Home 外）' : option?.label ?? (waiting ? value : `已失效（${value}）`)}`,
+        label: `${group.label}：${outsideHome ? project.name + '（当前 Home 外）' : option?.label ?? (waiting ? '正在读取' : '不可用')}`,
         missing: !option && !waiting && !outsideHome,
         patch: { [group.key]: query[group.key].filter((item) => item !== value) }
       })
@@ -146,7 +98,7 @@ const chips = computed(() => {
     const spec = props.specs.find((spec) => spec.id === value)
     values.push({
       key: `spec:${value}`,
-      label: `Spec：${spec ? spec.title + (props.homeProjectIds && !props.homeProjectIds.includes(spec.projectId) ? '（当前 Home 外）' : '') : props.catalogReady ? `已失效（${value}）` : value}`,
+      label: `Spec：${spec ? spec.title + (props.homeProjectIds && !props.homeProjectIds.includes(spec.projectId) ? '（当前 Home 外）' : '') : props.catalogReady ? '不可用' : '正在读取'}`,
       missing: props.catalogReady && !spec,
       patch: { specIds: query.specIds.filter((item) => item !== value) }
     })
@@ -157,10 +109,6 @@ const chips = computed(() => {
       label: query.activity === 'all' ? '全部记录' : '停用记录',
       patch: { activity: 'active' }
     })
-  if (query.includeClosed)
-    values.push({ key: 'closed', label: '含已完成／已取消', patch: { includeClosed: false } })
-  if (query.needsReconfirmation)
-    values.push({ key: 'reconfirm', label: '新版待确认', patch: { needsReconfirmation: false } })
   if (query.sourceProblemsOnly)
     values.push({ key: 'source', label: '仅来源异常', patch: { sourceProblemsOnly: false } })
   return values
@@ -226,9 +174,10 @@ async function clear() {
             :id="id + '-search'"
             type="search"
             name="q"
+            maxlength="1024"
             :model-value="search"
             :aria-describedby="id + '-hint'"
-            placeholder="搜索标题、工程、路径、下一步或阻塞"
+            placeholder="搜索标题、工程、路径或正文"
             class="work-search"
             autocorrect="off"
             autocapitalize="none"
@@ -282,9 +231,7 @@ async function clear() {
             @clear="
               emit('update', {
                 activity: 'active',
-                includeClosed: false,
-                sourceProblemsOnly: false,
-                needsReconfirmation: false
+                sourceProblemsOnly: false
               })
             "
           >
@@ -312,14 +259,6 @@ async function clear() {
               </RadioGroup>
             </fieldset>
             <div class="extra-options">
-              <label :for="id + '-closed'" class="filter-option">
-                <Checkbox
-                  :id="id + '-closed'"
-                  :model-value="query.includeClosed"
-                  @update:model-value="emit('update', { includeClosed: $event === true })"
-                />
-                <span>显示已完成／已取消</span>
-              </label>
               <label :for="id + '-source'" class="filter-option">
                 <Checkbox
                   :id="id + '-source'"
@@ -327,14 +266,6 @@ async function clear() {
                   @update:model-value="emit('update', { sourceProblemsOnly: $event === true })"
                 />
                 <span>仅来源异常</span>
-              </label>
-              <label :for="id + '-reconfirmation'" class="filter-option">
-                <Checkbox
-                  :id="id + '-reconfirmation'"
-                  :model-value="query.needsReconfirmation"
-                  @update:model-value="emit('update', { needsReconfirmation: $event === true })"
-                />
-                <span>新版待确认（含已完成）</span>
               </label>
             </div>
           </FilterPopover>
@@ -361,7 +292,7 @@ async function clear() {
     </div>
     <p :id="id + '-hint'" class="filter-hint">
       条件实时生效
-      <span v-if="!chips.length">· 默认显示启用且未关闭的记录</span>
+      <span v-if="!chips.length">· 默认显示启用的记录</span>
     </p>
   </div>
 </template>

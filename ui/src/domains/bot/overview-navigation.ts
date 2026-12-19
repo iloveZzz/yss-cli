@@ -78,25 +78,11 @@ export function overviewDestination(target: BotOverviewTarget): RouteLocationRaw
     mandate: target.mandateId,
     record: target.record,
   })
-  if (target.view === 'team') {
-    if (target.specId) {
-      return {
-        path: '/specs/' + encodeURIComponent(target.specId),
-        query: compactQuery({ ...baseQuery, tab: 'team' }),
-      }
-    }
-    if (target.teamSpecId) {
-      return {
-        path: '/specs/team/' + encodeURIComponent(target.teamSpecId),
-        query: baseQuery,
-      }
-    }
+  if (target.view === 'team' && target.teamSpecId) {
+    return { path: '/specs/team/' + encodeURIComponent(target.teamSpecId), query: { from } }
   }
-  if (target.view === 'spec') {
-    return {
-      path: '/specs/' + encodeURIComponent(target.specId),
-      query: compactQuery({ ...baseQuery, tab: 'delivery', delivery: target.deliveryId }),
-    }
+  if ((target.view === 'team' || target.view === 'spec') && target.specId) {
+    return { path: '/specs/' + encodeURIComponent(target.specId), query: { from } }
   }
   return {
     name: 'bot-deliveries',

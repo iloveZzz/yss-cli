@@ -1,26 +1,24 @@
 import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
-import { specActionRevision } from '@/hooks/useWorkbenchHomeSummary'
-import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
+import { directoryGeneration } from '@/hooks/useWorkbenchReads'
 import { useVerifiedWorkbenchRefresh } from '@/hooks/useWorkbenchVerification'
 import { ApiError, errorMessage } from '@/services/workbench'
 import { loadWorkbenchOverview, type WorkbenchOverview } from '@/services/workbench-read'
 
 const ALL_PROJECTS_SCOPE = ''
 const cachedOverviews = new Map<string, WorkbenchOverview>()
-let cachedActionRevision = 0
+let cacheGeneration = directoryGeneration.value
 
 function cacheKey(projectId?: string) {
   return projectId ?? ALL_PROJECTS_SCOPE
 }
 
 export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
-  const invalidateTeam = () => {
+  if (cacheGeneration !== directoryGeneration.value) {
     cachedOverviews.clear()
-    cachedActionRevision = specActionRevision.value
+    cacheGeneration = directoryGeneration.value
   }
-  if (cachedActionRevision !== specActionRevision.value) invalidateTeam()
-  const { sourceState, expired, contentConfirmationPending } = useWorkbench()
+  const { sourceState, expired } = useWorkbench()
   const overview = shallowRef(expired.value ? undefined : cachedOverviews.get(cacheKey(projectId.value)))
   const reading = shallowRef(false)
   const readError = shallowRef('')
@@ -29,9 +27,6 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
   const refresh = () => recorded.value ? read(true, true) : verifyAndRead()
   const loading = computed(() => reading.value || refreshing.value)
   const error = computed(() => refreshError.value || readError.value)
-  const confirmationUpdating = computed(() =>
-    contentConfirmationPending(overview.value?.projectionVersion ? overview.value.revision : -1)
-  )
   const verification = computed(() => {
     const observed = sourceState.value
     const current = overview.value
@@ -112,18 +107,12 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
     return pending
   }
 
-  const rereadTeam = () => {
-    invalidateTeam()
-    if (!expired.value) void read(true, true)
-  }
-  watch(specActionRevision, rereadTeam)
-  useRealtimeTopic('team', rereadTeam, { includeResync: true })
-
-  watch(expired, (isExpired) => {
-    if (!isExpired) return
+  watch(directoryGeneration, generation => {
+    cacheGeneration = generation
     controller?.abort()
     cachedOverviews.clear()
     overview.value = undefined
+    if (!expired.value) void read(true)
   }, { flush: 'sync' })
 
   watch(projectId, (id) => {
@@ -138,12 +127,11 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
     () => sourceState.value?.projectionObservationId,
     () => sourceState.value?.verification,
     () => sourceState.value?.verificationError,
-    confirmationUpdating,
     refreshing
   ], () => {
-    if (!refreshing.value && (confirmationUpdating.value || !matchesObservation())) void read()
+    if (!refreshing.value && !matchesObservation()) void read()
   }, { immediate: true })
   onScopeDispose(() => controller?.abort())
 
-  return { overview, loading, error, verification, refresh, reload: () => read(true), confirmationUpdating }
+  return { overview, loading, error, verification, refresh, reload: () => read(true) }
 }

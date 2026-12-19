@@ -1,5 +1,6 @@
 import type { Express, Request } from 'express'
 import { identifier, opaqueId } from '../../../protocol.js'
+import { retiredTeamWorkflow } from '../../../contexts/team-forge/index.js'
 import type { DeliveryRoutesContext } from '../context.js'
 
 export function registerAutonomyPhase2Routes(app: Express, ctx: DeliveryRoutesContext): void {
@@ -22,20 +23,8 @@ export function registerAutonomyPhase2Routes(app: Express, ctx: DeliveryRoutesCo
     response.json(out)
   })
 
-  app.post('/api/l1-drafts/ingest/team-return', (request, response) => {
-    const out = ctx.l1Drafts.ingestTeamReturn(request.body)
-    response.json(out)
-  })
-
-  app.post('/api/l1-drafts/ingest/team-drift', (request, response) => {
-    const out = ctx.l1Drafts.ingestTeamDrift(request.body)
-    response.json(out)
-  })
-
-  app.post('/api/l1-drafts/open-team-return', (request, response) => {
-    const out = ctx.l1Drafts.openOrRecreateForTeamReturn(request.body)
-    response.json(out)
-  })
+  app.post(['/api/l1-drafts/ingest/team-return', '/api/l1-drafts/ingest/team-drift',
+    '/api/l1-drafts/open-team-return'], retiredTeamWorkflow)
 
   app.patch('/api/l1-drafts/:id', (request, response) => {
     const updated = ctx.l1Drafts.update(opaqueId.parse(request.params.id), request.body)

@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import { specRoute } from '@/services/desktop-spec-navigation'
 import { descriptionLink } from '@/domains/markdown'
 
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: false })
@@ -34,6 +35,18 @@ markdown.renderer.rules.image = (tokens, index) => {
 markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
   const token = tokens[index]!
   const href = token.attrGet('href')
+  // Only explicit app links can open a local specification. Ignore navigation
+  // actions in legacy links and never infer the spec from an issue number.
+  if (typeof href === 'string') {
+    const path = href.startsWith('#/specs/') ? href.slice(1)
+      : href.startsWith('/specs/') ? href
+      : href.startsWith(location.origin + '/#/specs/') ? href.slice(location.origin.length + 2) : undefined
+    const spec = path && specRoute(path)
+    if (spec) {
+      token.attrs = [['href', '#' + spec]]
+      return renderer.renderToken(tokens, index, options)
+    }
+  }
   const url = typeof href === 'string' ? descriptionLink(href, location.hostname) : undefined
   const destination = url ?? (typeof env?.original === 'string' ? env.original : undefined)
   if (!destination) {

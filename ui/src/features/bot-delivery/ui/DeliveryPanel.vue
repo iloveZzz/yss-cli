@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, useId, watch } from 'vue'
-import { ArrowLeft, ChevronRight, Plus, RefreshCw } from '@lucide/vue'
+import { ArrowLeft, ChevronRight, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Button } from '@/components/ui/button'
@@ -12,12 +12,12 @@ import { ApiError, apiRequest, dateLabel, dshReadOnlyView, dshWorkbenchView, err
 import { ensureNodeSession, formatCliDataDirFlag, nodeSession } from '@/services/workbench-session-info'
 import {
   createDelivery, deliveryCommand, deliveryPurposes, deliveryRequestId, getDelivery, getDeliveryFrozen, getDeliveryFrozenPatch,
-  getDeliveryPreview, getDeliveryRound, getDeliverySource, listDeliveries, prepareAcceptance, reconcileDelivery,
+  getDeliveryPreview, getDeliveryRound, getDeliverySource, listDeliveries, reconcileDelivery,
   sendDelivery, evidenceBasisLabels, getDeliveryEvidence, type DeliveryDraft, type DeliveryPurpose, type DeliveryEvidenceDetail,
   type DeliveryFrozen, type DeliveryPreview, type DeliveryReceipt, type DeliveryRoundView, type DeliverySummary,
-  type DeliveryView, type DeliveryAcceptanceRequest, type EvidenceBasisInput, type EvidenceInput,
+  type DeliveryView, type EvidenceBasisInput, type EvidenceInput,
 } from '@/services/workbench-delivery'
-import DeliveryDraftForm, { type ActiveTeamRoundOption } from './DeliveryDraftForm.vue'
+import DeliveryDraftForm from './DeliveryDraftForm.vue'
 import DeliveryManagementActions, { type ManageAction } from './DeliveryManagementActions.vue'
 import DeliveryChecklist from './DeliveryChecklist.vue'
 import { acceptanceRow, suggestedRepair, type RepairItem } from './delivery-acceptance'
@@ -26,16 +26,10 @@ import DeliveryAutonomyPanel from './DeliveryAutonomyPanel.vue'
 import CandidateWorktreeCard from './CandidateWorktreeCard.vue'
 import FreezeSnapshotActions from './FreezeSnapshotActions.vue'
 import CiVerificationSection, { type CiVerifyFormState } from './CiVerificationSection.vue'
-import TeamDeliveryUploadCard from './TeamDeliveryUploadCard.vue'
 import { deliveryStatusLabel, useDeliveryActions } from '../hooks/useDeliveryActions'
-import {
-  localTeam, teamDetail, teamExitDeliveryReadOnly, teamPreviewDeliveryDraft, teamRebindDeliveryGoal,
-  teamSubmitDeliveryDraft, type TeamReportDraftPreview,
-} from '@/services/workbench-team'
 import { overviewOrigin, returnToBotOverview } from '@/domains/bot'
 
-const props = defineProps<{ specId?: string; embedded?: boolean; inspectionItems?: string[] }>()
-const emit = defineEmits<{ draftOpened: [] }>()
+const props = defineProps<{ embedded?: boolean }>()
 onMounted(() => {
   void ensureNodeSession()
 })
@@ -44,14 +38,13 @@ const router = useRouter()
 const localSelected = shallowRef('')
 const selected = computed(() => props.embedded
   ? localSelected.value
-  : props.specId ? String(route.query.delivery ?? '') : String(route.params.deliveryId ?? ''))
+  : String(route.params.deliveryId ?? ''))
 const view = shallowRef<DeliveryView>()
 const rows = shallowRef<DeliverySummary[]>([])
 const pendingEdit = shallowRef<{ id: string; version: number; action: 'copy' | 'revise' }>()
 const bin = ref(false)
 const projectFilter = ref('')
 const specFilter = ref('')
-watch(() => props.specId, () => { bin.value = false; projectFilter.value = ''; specFilter.value = '' })
 const deleted = computed(() => rows.value.filter(item => item.trash))
 const projects = computed(() => [...new Map(deleted.value.map(item => [item.projectId, item.projectName]))])
 const specs = computed(() => [...new Map(deleted.value.map(item => [item.specId, item.title]))])
@@ -65,12 +58,7 @@ const draftPurpose = shallowRef<DeliveryPurpose>('implement')
 const draftForm = shallowRef<{ data: Awaited<ReturnType<typeof getDeliverySource>>; bots: BotCatalog; requestId: string
   inspectionItems?: string[]; repair?: RepairItem[]; lockedItems?: string[]
   copy?: { id: string; version: number; draft?: DeliveryDraft; team: boolean }
-  revision?: { version: number; draft?: DeliveryDraft }; teamRound?: ActiveTeamRoundOption | null }>()
-const teamDraftPreview = shallowRef<TeamReportDraftPreview>()
-const teamIncludePatch = shallowRef(true)
-const teamExcludedLogs = ref<string[]>([])
-const teamReportSummary = shallowRef('')
-const teamReportState = shallowRef<'doing' | 'done' | 'blocked'>('done')
+  revision?: { version: number; draft?: DeliveryDraft } }>()
 const busy = shallowRef(false)
 const failure = shallowRef('')
 const status = shallowRef('')
@@ -116,7 +104,6 @@ const evidenceConflict = shallowRef('')
 const evidenceLabelId = useId()
 const backfillLabelId = useId()
 const evidenceDetailId = useId()
-const decision = reactive({ passed: true, reason: '' })
 const requestedFrozen = computed(() => typeof route.query.frozen === 'string' ? route.query.frozen : '')
 const requestedRequest = computed(() => typeof route.query.request === 'string' ? route.query.request : '')
 const requestedFrozenError = shallowRef('')
@@ -125,11 +112,9 @@ const terminalStates = ['passed', 'returned', 'canceled', 'canceling']
 const finishedJobs = ['completed', 'failed', 'canceled', 'interrupted', 'recoveryRequired']
 const jobLabels: Record<string, string> = { preparing: '已受理，准备中', running: '运行中', stopping: '停止待核对', completed: '已结束', failed: '执行失败', canceled: '已停止', interrupted: '已中断', recoveryRequired: '结果待核对' }
 const outcomeLabels: Record<EvidenceInput['outcome'], string> = { passed: '通过', failed: '失败', notRun: '未执行', unverified: '待核实' }
-const current = computed(() => view.value?.id === selected.value && (!props.specId || view.value.source.specId === props.specId) ? view.value : undefined)
+const current = computed(() => view.value?.id === selected.value ? view.value : undefined)
 const currentStatus = computed(() => current.value?.status)
 const deliveryActions = useDeliveryActions(currentStatus)
-const isTeamBound = computed(() => current.value?.teamBinding?.mode === 'teamBound')
-const isLocalOnly = computed(() => current.value?.teamBinding?.mode === 'localOnly')
 const active = computed(() => current.value && activeStates.includes(current.value.status))
 const isOpen = computed(() => !!current.value && !current.value.trash && !dshReadOnlyView.value && !terminalStates.includes(current.value.status))
 const outdatedSource = computed(() => !!current.value?.diskDelta ||
@@ -229,10 +214,6 @@ const evidenceRoundOptions = computed(() => {
   return options
 })
 const outcomeOptions = Object.entries(outcomeLabels).map(([value, label]) => ({ value, label }))
-const decisionOptions = [
-  { value: 'true', label: '通过' },
-  { value: 'false', label: '退回' },
-]
 let visit = new AbortController()
 let viewRead: AbortController | undefined
 let roundRead: AbortController | undefined
@@ -269,7 +250,7 @@ function focusSource() {
     : route.query.record === 'mandate' ? 'delivery-mandate-heading'
       : currentRound.value ? 'delivery-rounds-heading'
       : !request && !requestedFrozen.value && current.value.scope ? 'delivery-progress-heading'
-      : props.specId || requestedFrozen.value ? 'delivery-acceptance-heading' : 'delivery-rounds-heading'
+      : requestedFrozen.value ? 'delivery-acceptance-heading' : 'delivery-rounds-heading'
   const target = [...requestTargets, ...(round.value ? ['delivery-original-round-heading'] : []),
     ...(request ? ['delivery-original-request-' + request] : []), fallback]
     .map(id => document.getElementById(id)).find(Boolean)
@@ -280,29 +261,21 @@ function focusSource() {
   target.focus({ preventScroll: true })
 }
 
-function specLink(specId: string, id?: string) {
-  return { path: `/specs/${encodeURIComponent(specId)}`, query: { tab: 'delivery', delivery: id } }
-}
 const fromOverview = computed(() => route.query.from === overviewOrigin)
 function originalSpecLink(task: DeliveryView) {
-  const location = specLink(task.source.specId, task.id)
-  return { ...location, query: {
-    ...location.query, from: fromOverview.value ? overviewOrigin : undefined,
-    frozen: requestedFrozen.value || undefined, request: requestedRequest.value || undefined,
-  } }
+  return { path: '/specs/' + encodeURIComponent(task.source.specId), query: { from: fromOverview.value ? overviewOrigin : undefined } }
 }
 function openTask(id: string) {
   if (props.embedded) {
     localSelected.value = id
     return
   }
-  return router.push(props.specId ? specLink(props.specId, id) : { name: 'bot-deliveries', params: { deliveryId: id } })
+  return router.push({ name: 'bot-deliveries', params: { deliveryId: id } })
 }
-const listLink = computed(() => props.specId ? specLink(props.specId) : { name: 'bot-deliveries' })
+const listLink = { name: 'bot-deliveries' }
 
 async function reload(quiet = false) {
   const id = selected.value
-  const specId = props.specId
   if (dshReadOnlyView.value) return
   const signal = visit.signal
   viewRead?.abort()
@@ -311,7 +284,7 @@ async function reload(quiet = false) {
   loading.value = true
   try {
     if (id) {
-      const next = await getDelivery(id, specId, read.signal)
+      const next = await getDelivery(id, undefined, read.signal)
       if (read.signal.aborted || signal.aborted) return
       view.value = next
       if (status.value === '任务已提交。' && !activeStates.includes(next.status)) status.value = ''
@@ -324,7 +297,7 @@ async function reload(quiet = false) {
       await nextTick()
       focusSource()
     } else {
-      const items = await listDeliveries(specId, read.signal, 'all')
+      const items = await listDeliveries(undefined, read.signal, 'all')
       if (read.signal.aborted || signal.aborted) return
       rows.value = items
     }
@@ -365,7 +338,7 @@ async function loadRound() {
   } finally { if (roundRead === read) roundRead = undefined }
 }
 
-watch([selected, () => props.specId], () => {
+watch(selected, () => {
   visit.abort()
   visit = new AbortController()
   view.value = undefined
@@ -399,22 +372,15 @@ watch(() => current.value?.scope?.revision, (next, previous) => {
   manualBasis.value = ''
   if (next && previous && next !== previous) preview.value = undefined
 })
-watch(() => props.inspectionItems, items => {
-  if (items && props.specId && !selected.value) openDraft('create', items)
-}, { immediate: true })
 watch([selected, () => !!draftForm.value], () => reveal(heading.value), { flush: 'post' })
 watch(preview, value => {
   if (value) reveal(approval.value)
 }, { flush: 'post' })
 watch(() => frozen.value?.version.id, () => {
-  teamIncludePatch.value = !frozen.value?.baselineOnly
-  teamDraftPreview.value = undefined
-  teamExcludedLogs.value = []
   if (!frozen.value) roundInput.role = 'implement'
   Object.assign(evidence, emptyEvidence)
   ciVerify.value = { ...emptyCi }
   evidenceBasis.value = { ...emptyBasis }
-  Object.assign(decision, { passed: true, reason: '' })
   if (!requestedFrozen.value) history.value = undefined
 })
 watch([current, requestedFrozen], async ([task, requested], [previous, previousRequested], cleanup) => {
@@ -440,12 +406,6 @@ watch([current, requestedFrozen], async ([task, requested], [previous, previousR
   if (!reader.signal.aborted) focusSource()
 }, { immediate: true })
 watch(requestedFrozen, () => { basisDetail.value = undefined })
-watch(() => acceptanceRequest.value?.state, () => {
-  const request = acceptanceRequest.value
-  if (request?.state === 'failed' && request.frozenId === frozen.value?.version.id) {
-    Object.assign(decision, { passed: request.passed, reason: request.reason })
-  }
-}, { flush: 'post' })
 watch(() => latestReview.value?.id, () => { reviewClear.value = false; reviewBasis.value = '' })
 watch(() => evidence.itemId, () => { evidenceConflict.value = '' })
 watch(evidenceRoundOptions, rows => {
@@ -525,8 +485,8 @@ function refreshDraftOptions() {
   }, false)
 }
 
-function openDraft(mode: 'create' | 'revise' | 'copy', inspectionItems?: string[], repair?: RepairItem[]) {
-  const specId = props.specId ?? current.value?.source.specId
+function openDraft(mode: 'revise' | 'copy', inspectionItems?: string[], repair?: RepairItem[]) {
+  const specId = current.value?.source.specId
   const task = current.value
   if (!specId || dshReadOnlyView.value || (mode === 'revise' && !canRevise.value) ||
       (mode === 'copy' && (!task || task.trash || task.copyReason))) return
@@ -535,57 +495,27 @@ function openDraft(mode: 'create' | 'revise' | 'copy', inspectionItems?: string[
   void operate(async (signal) => {
     const [data, bots] = await Promise.all([getDeliverySource(specId, signal), getBotCatalog(signal)])
     if (signal.aborted) return
-    if (repair && task?.source.version !== data.source.version) throw new Error('采用的 Spec 已变化，请重新验收后再处理问题。')
-    if (!data.items.length) throw new Error('当前采用版本缺少带编号的验收项。')
-    let teamRound: ActiveTeamRoundOption | null = null
-    if (mode !== 'revise') {
-      try {
-        const lt = await localTeam(specId, undefined, signal)
-        if (lt.configured && lt.value?.state === 'found' && lt.value.spec?.id && lt.projectId) {
-          const td = await teamDetail(lt.value.spec.id, undefined, signal)
-          const r = td.value.round
-          if (r?.active && td.value.permissions.includes('report')) {
-            teamRound = {
-              projectId: lt.projectId,
-              teamSpecId: lt.value.spec.id,
-              roundId: r.id,
-              goalVersion: r.goal.version,
-              accountId: td.accountId ?? lt.accountId,
-              steps: r.goal.value.steps.map(step => ({
-                id: step.id,
-                title: step.title,
-                repository: step.repository,
-                assignee: step.assignee,
-                items: r.goal.value.items.filter(item => item.step === step.id && !r.goal.value.exclusions.some(x => x.id === item.id)).map(item => item.id),
-              })),
-            }
-          }
-        }
-      } catch {
-        teamRound = null
-      }
-    }
-    if (signal.aborted) return
-    if (copy?.team && !teamRound) throw new Error('请连接团队服务，核对可接续的当前轮次和步骤。')
+    if (repair && task?.source.version !== data.source.version) throw new Error('规格版本已变化，请先核对任务材料。')
+    if (!data.items.length) throw new Error('当前版本缺少带编号的验收项。')
+    if (copy?.team) throw new Error('无法复制团队任务，请在原任务中查看或处理。')
     const lockedItems = revision && task?.teamBinding?.mode === 'teamBound'
       ? task.teamBinding.lockedItemIds ?? task.scope?.items.map(item => item.id) : undefined
     if (repair && revision?.draft && task?.frozen?.baselineOnly) {
       revision.draft = { ...revision.draft, implement: { ...revision.draft.implement, base: task.frozen.baseline } }
     }
     draftPurpose.value = repair ? 'fix' : inspectionItems ? 'verify' : revision?.draft?.purpose ?? copy?.draft?.purpose ?? 'implement'
-    draftForm.value = { data, bots, revision, copy, teamRound, inspectionItems, repair, lockedItems, requestId: deliveryRequestId() }
-    if (inspectionItems) emit('draftOpened')
+    draftForm.value = { data, bots, revision, copy, inspectionItems, repair, lockedItems, requestId: deliveryRequestId() }
   }, false)
 }
 
-function saveDraft(draft: DeliveryDraft, teamBinding?: Record<string, unknown>, start = false) {
+function saveDraft(draft: DeliveryDraft, start = false) {
   const form = draftForm.value, task = current.value
   if (!form || (form.revision && !task)) return
   void operate(async signal => {
     const saved = form.revision
       ? await deliveryCommand<DeliveryView>(task!.id, { action: 'revise', version: form.revision.version, specVersion: form.data.source.version, draft })
       : await createDelivery(form.requestId, form.data.source.specId, form.data.source.version, draft, {
-          teamBinding, copiedFrom: form.copy && { id: form.copy.id, version: form.copy.version },
+          copiedFrom: form.copy && { id: form.copy.id, version: form.copy.version },
         })
     if (signal.aborted) return
     draftForm.value = undefined
@@ -684,7 +614,7 @@ async function showAcceptance(itemId?: string) {
   await nextTick()
   if (section !== acceptance.value) return
   const selector = itemId ? '[name="method"]' : reviewTargetJobId.value && !canPass.value ? '#delivery-review-form'
-    : isTeamBound.value ? '#delivery-team-upload' : '#delivery-decision'
+    : '#delivery-decision'
   const target = section.querySelector<HTMLElement>(selector) ?? section.querySelector<HTMLElement>('#delivery-acceptance-heading') ?? section
   expandParents(target)
   const form = itemId && target.closest('form')
@@ -692,51 +622,6 @@ async function showAcceptance(itemId?: string) {
     form.scrollIntoView({ block: 'start' })
     target.focus({ preventScroll: true })
   } else reveal(target, 'center')
-}
-
-function refreshTeamDraftPreview() {
-  const task = current.value, freeze = frozen.value
-  if (!task || !freeze || !isTeamBound.value) return
-  void operate(async () => {
-    teamDraftPreview.value = await teamPreviewDeliveryDraft(task.id, freeze.version.id, {
-      includePatch: teamIncludePatch.value,
-      excludedLogIds: teamExcludedLogs.value,
-    })
-  }, false)
-}
-
-function submitTeamDraft(saveOnly = false) {
-  const task = current.value, freeze = frozen.value
-  if (!task || !freeze || !isTeamBound.value) return
-  void operate(async () => {
-    const res = await teamSubmitDeliveryDraft(task.id, freeze.version.id, {
-      summary: teamReportSummary.value.trim() || undefined,
-      state: teamReportState.value,
-      includePatch: teamIncludePatch.value,
-      excludedLogIds: teamExcludedLogs.value,
-      saveOnly,
-    })
-    teamDraftPreview.value = res.preview
-    status.value = `团队报告已${res.pending.state === 'accepted' ? '受理' : '入队（' + res.pending.state + '）'} · 操作 ${res.operationId}`
-  })
-}
-
-function rebindTeamGoal() {
-  const task = current.value
-  if (!task) return
-  void operate(async () => {
-    await teamRebindDeliveryGoal(task.id)
-    status.value = '已重绑至团队最新目标版本并重建团队 bindingId。'
-  })
-}
-
-function exitTeamReadOnly() {
-  const task = current.value
-  if (!task) return
-  void operate(async () => {
-    await teamExitDeliveryReadOnly(task.id)
-    status.value = '已退出团队自驱并保留本机只读参考（不转为单机验收）。'
-  })
 }
 
 function prepare() {
@@ -931,29 +816,6 @@ function recordReview() {
   })
 }
 
-function decide(saved?: DeliveryAcceptanceRequest) {
-  const task = current.value, specId = props.specId, candidate = frozen.value
-  if (!task || !specId || !candidate || !available.value || viewingHistory.value || currentReceipt.value
-    || (pendingDecision.value && pendingDecision.value.requestId !== saved?.requestId)
-    || (saved && (saved.state !== 'prepared' || saved.frozenId !== candidate.version.id))) return
-  const fields = {
-    requestId: saved?.requestId ?? deliveryRequestId(), specId, frozenId: candidate.version.id,
-    passed: saved?.passed ?? decision.passed, reason: (saved?.reason ?? decision.reason).trim(),
-  }
-  if (!fields.reason || (fields.passed && !canPass.value)) return
-  void operate(async signal => {
-    if (!saved) await prepareAcceptance(task.id, fields)
-    if (signal.aborted) return
-    try {
-      await deliveryCommand(task.id, { action: 'decide', version: task.version, ...fields })
-      if (!signal.aborted) status.value = '验收回执已写入原 Spec 的任务记录。'
-    } catch (cause) {
-      if (!signal.aborted) status.value = '请核对原验收请求与回执。'
-      throw cause
-    }
-  })
-}
-
 async function switchToCurrentCandidate() {
   const id = current.value?.id
   if (!id || !await reload(true) || current.value?.id !== id || !frozen.value) return
@@ -1000,7 +862,7 @@ function manage(item: DeliverySummary | DeliveryView, action: ManageAction) {
     status.value = action === 'restore' ? '已恢复任务。' : action === 'trash' ? '任务已移入回收站。' : '已提交取消请求。'
     if (action === 'trash' && selected.value) {
       if (props.embedded) localSelected.value = ''
-      else await router.replace(listLink.value)
+      else await router.replace(listLink)
     }
   })
 }
@@ -1017,10 +879,6 @@ watch(current, task => {
   if (queued && queued.id === task.id) {
     if (queued.version !== task.version) failure.value = '任务已变化，请核对当前修订。'
     else openDraft(queued.action)
-  } else if (!props.embedded && props.specId && ['revise', 'copy'].includes(String(route.query.manage))) {
-    const action = route.query.manage
-    void router.replace({ query: { ...route.query, manage: undefined } })
-    if (action === 'copy' || action === 'revise') openDraft(action)
   }
 })
 
@@ -1081,7 +939,7 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
           <a v-else-if="!embedded && route.query.from === overviewOrigin" :href="router.resolve('/bots').href" class="delivery-back"
             @click.exact.prevent="returnToBotOverview(router)"><ArrowLeft />返回总览</a>
           <RouterLink v-else-if="!embedded && selected" :to="listLink" class="delivery-back"><ArrowLeft />全部 Bot 工程任务</RouterLink>
-          <RouterLink v-else-if="!embedded && !specId" to="/bots" class="delivery-back"><ArrowLeft />返回 Bot 工作区</RouterLink>
+          <RouterLink v-else-if="!embedded" to="/bots" class="delivery-back"><ArrowLeft />返回 Bot 工作区</RouterLink>
         </template>
         <h2 ref="heading" tabindex="-1">{{ panelTitle }}</h2>
       </div>
@@ -1092,28 +950,25 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
         <Button type="button" variant="outline" size="sm" :disabled="loading || busy" aria-label="刷新记录" title="刷新记录" @click="reload()">
           <RefreshCw aria-hidden="true" /><span class="refresh-caption">刷新记录</span>
         </Button>
-        <Button v-if="!selected && specId && !bin && !dshReadOnlyView" type="button" size="sm" :disabled="busy" @click="openDraft('create')">
-          <Plus aria-hidden="true" />创建 Bot 任务
-        </Button>
       </div>
     </header>
-    <p v-if="dshReadOnlyView" class="notice">当前为只读视图。可在「规则与验收」查阅条款与版本差异，请从桌面工作台打开工程任务。</p>
+    <p v-if="dshReadOnlyView" class="notice">当前为只读视图。可在「需求与验收」查阅条款与版本差异，请从桌面工作台打开工程任务。</p>
     <p v-if="failure" ref="alert" role="alert" class="notice error">{{ failure }}</p>
     <p v-if="status || (loading && !current)" role="status" class="delivery-feedback">{{ status || (loading && !current ? '正在读取记录…' : '') }}</p>
     <DeliveryDraftForm v-if="draftForm" v-model:purpose="draftPurpose" :title="draftForm.data.source.title"
       :inspection-items="draftForm.inspectionItems" :locked-items="draftForm.lockedItems" :repair="draftForm.repair"
       :source-items="draftForm.data.items" :catalog="draftForm.bots"
-      :initial="draftForm.revision?.draft || draftForm.copy?.draft" :copy="!!draftForm.copy" :require-team="draftForm.copy?.team"
-      :previous-version="current?.source.version" :target-version="draftForm.data.source.version" :team-round="draftForm.teamRound" :busy="busy" @refresh-options="refreshDraftOptions" @save="saveDraft" @cancel="draftForm = undefined; status = ''; failure = ''" />
+      :initial="draftForm.revision?.draft || draftForm.copy?.draft" :copy="!!draftForm.copy"
+      :previous-version="current?.source.version" :target-version="draftForm.data.source.version" :busy="busy" @refresh-options="refreshDraftOptions" @save="saveDraft" @cancel="draftForm = undefined; status = ''; failure = ''" />
     <div v-if="bin && !selected && !draftForm" class="inline-actions">
       <select v-model="projectFilter" aria-label="筛选工程"><option value="">全部工程</option><option v-for="[id, name] in projects" :key="id" :value="id">{{ name }}</option></select>
-      <select v-if="!specId" v-model="specFilter" aria-label="筛选规格"><option value="">全部规格</option><option v-for="[id, name] in specs" :key="id" :value="id">{{ name }}</option></select>
+      <select v-model="specFilter" aria-label="筛选规格"><option value="">全部规格</option><option v-for="[id, name] in specs" :key="id" :value="id">{{ name }}</option></select>
       <small>恢复任务不会重新派发。历史记录和候选代码保留。</small>
     </div>
     <ul v-if="!selected && !draftForm && list.length" v-scroll-edges class="delivery-list delivery-tasks delivery-list-scroll workbench-scroll scroll-fade-y">
       <li v-for="item in list" :key="item.id">
         <component :is="embedded ? 'button' : RouterLink" class="delivery-task"
-          v-bind="embedded ? { type: 'button' } : { to: specId ? specLink(specId, item.id) : { name: 'bot-deliveries', params: { deliveryId: item.id } } }"
+          v-bind="embedded ? { type: 'button' } : { to: { name: 'bot-deliveries', params: { deliveryId: item.id } } }"
           @click="embedded && (localSelected = item.id)">
           <span class="task-copy">
             <strong>{{ item.goal || item.title }}</strong>
@@ -1124,7 +979,7 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
             </small>
             <small>
               {{ item.purpose ? deliveryPurposes[item.purpose] : '工程任务' }}
-              <template v-if="!specId && item.title !== item.goal && item.goal"> · {{ item.title }}</template>
+              <template v-if="item.title !== item.goal && item.goal"> · {{ item.title }}</template>
               <template v-if="item.createdAt"> · {{ dateLabel(item.createdAt) }}</template>
             </small>
           </span>
@@ -1134,19 +989,14 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
         <DeliveryManagementActions :key="item.version" :item="item" :goal="item.goal || item.title" :busy="busy" @action="manage(item, $event)" />
       </li>
     </ul>
-    <p v-else-if="!selected && !draftForm && !loading && !failure && !dshReadOnlyView" class="muted">{{ bin ? '没有符合条件的已删除任务。' : specId ? '该 Spec 暂无 Bot 任务。' : '从已采用的 Spec 创建 Bot 任务。' }}</p>
+    <p v-else-if="!selected && !draftForm && !loading && !failure && !dshReadOnlyView" class="muted">{{ bin ? '没有符合条件的已删除任务。' : '暂无工程任务。' }}</p>
     <template v-if="current && !draftForm">
       <div class="delivery-meta delivery-source">
-        <span v-if="specId">{{ current.source.title }}</span>
-        <RouterLink v-else :to="originalSpecLink(current)" :replace="fromOverview">{{ current.source.title }} · 原 Spec 验收</RouterLink>
+        <RouterLink :to="originalSpecLink(current)" :replace="fromOverview">{{ current.source.title }} · 查看规格</RouterLink>
         <Badge variant="secondary">{{ preview ? '待确认' : deliveryActions.label.value }}</Badge>
-        <Badge v-if="isLocalOnly" variant="outline">仅本机演练 · 不计入团队进度</Badge>
-        <Badge v-if="isTeamBound && current.teamBinding" variant="outline">
-          团队步骤 {{ current.teamBinding.stepId }} · {{ current.teamBinding.bindingState || 'bound' }}
-        </Badge>
         <span v-if="current.scope">修订 {{ current.scope.revision }}</span>
         <span>任务来源 <code :title="current.source.version">{{ current.source.version.slice(0, 12) }}</code></span>
-        <span v-if="current.delta?.to && current.delta.to !== current.source.version">→ 已采用 <code :title="current.delta.to">{{ current.delta.to.slice(0, 12) }}</code></span>
+        <span v-if="current.delta?.to && current.delta.to !== current.source.version">→ 当前版本 <code :title="current.delta.to">{{ current.delta.to.slice(0, 12) }}</code></span>
         <span v-if="current.diskDelta">磁盘材料待核对</span>
       </div>
       <p v-if="current.trash" class="notice">任务已移入回收站 · {{ dateLabel(current.trash.at) }} · 仅可查阅和恢复</p>
@@ -1158,13 +1008,6 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
           {{ rev.changes?.join('、') }} {{ rev.candidateMissing ? '候选工作区已缺失，仍可查阅冻结凭证。' : '' }}</p>
         <Button v-for="link in current.related" :key="link.id" variant="link" @click="openTask(link.id)">{{ link.original ? '来源' : '接续' }} · {{ link.goal }} {{ link.trashed ? '（已移入回收站）' : '' }}</Button>
       </details>
-      <div v-if="!current.trash && !dshReadOnlyView && isTeamBound && current.teamBinding?.bindingState === 'drifted'" class="delivery-inset" role="status">
-        <p><strong>团队目标已漂移：</strong>{{ current.teamBinding.driftReason || '请核对团队最新目标后再处置。' }}</p>
-        <div class="inline-actions">
-          <Button v-if="!current.teamBinding.driftSpecChanged" type="button" size="sm" :disabled="busy" @click="rebindTeamGoal">核对并重绑新版目标</Button>
-          <Button type="button" size="sm" variant="outline" :disabled="busy" @click="exitTeamReadOnly">退出自驱保留本机只读</Button>
-        </div>
-      </div>
       <p v-if="current.blocked" role="status" class="notice">{{ current.blocked }}</p>
       <p v-if="current.candidate?.missing" role="status" class="notice">原候选工作区已不可访问。已冻结的差异与凭证可继续查阅。</p>
       <DeliveryChecklist v-if="current.scope && !viewingHistory && !current.trash && !dshReadOnlyView" v-show="!preview" :key="current.id + '-' + current.scope.revision"
@@ -1260,7 +1103,7 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
         <form v-if="available && current.scope && !preview && !unresolvedSend" class="delivery-form" @submit.prevent="prepare">
           <label>本轮办理<SingleSelect v-model="roundInput.role" :options="roleOptions" /></label>
           <label v-if="!editLocked && roundInput.role === 'implement' && current.candidate?.created" class="delivery-check"><input v-model="roundInput.edit" type="checkbox" /> 本轮请求候选编辑</label>
-          <label class="delivery-check"><input v-model="roundInput.includeSpec" type="checkbox" /> 选入采用的 Spec 全文</label>
+          <label class="delivery-check"><input v-model="roundInput.includeSpec" type="checkbox" /> 选入任务来源规格全文</label>
           <label>本轮选入的工程文件<textarea v-model="roundInput.materials" rows="2" placeholder="每行一个获准的工程相对文件路径" /></label>
           <label>本轮补充指令<textarea v-model="roundInput.note" rows="2" maxlength="8000" /></label>
           <Button type="submit" variant="outline" :disabled="busy">预览本轮派发</Button>
@@ -1382,38 +1225,13 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
           <p v-else>本入口待核对 · {{ acceptanceRequest.state === 'prepared' ? '已保存原决定，服务尚未开始写回。' : '验收结果待核对。' }}</p>
           <div class="inline-actions">
             <Button type="button" variant="outline" :disabled="busy || loading" @click="reload()">核对验收回执</Button>
-            <Button v-if="specId && available && !viewingHistory && acceptanceRequest.state === 'prepared'"
-              type="button" :disabled="busy || (acceptanceRequest.passed && !canPass)" @click="decide(acceptanceRequest)">提交原决定</Button>
           </div>
         </div>
-        <TeamDeliveryUploadCard
-          v-if="!current.trash && !dshReadOnlyView && isTeamBound && frozen"
-          id="delivery-team-upload" tabindex="-1"
-          :baseline-only="frozen.baselineOnly"
-          v-model:include-patch="teamIncludePatch"
-          v-model:excluded-logs="teamExcludedLogs"
-          v-model:summary="teamReportSummary"
-          :dsh-workbench-view="dshWorkbenchView"
-          :busy="busy"
-          :preview="teamDraftPreview"
-          @refresh="refreshTeamDraftPreview"
-          @submit="submitTeamDraft"
-        />
-        <form v-else-if="specId && available && frozen && !pendingDecision && !currentReceipt" id="delivery-decision" tabindex="-1" class="delivery-form" @submit.prevent="decide()">
-          <h4>人工验收</h4>
-          <p class="muted">当前版本 <code>{{ frozen.version.digest }}</code></p>
-          <p v-if="decision.passed && !canPass" role="status" class="muted">
-            {{ current.acceptanceBasis?.missing.length ? '还有 ' + current.acceptanceBasis.missing.length + ' 项缺少通过凭证，请先补充或退回。' : '当前版本尚未满足验收条件，请先核对审查意见。' }}
-          </p>
-          <label>人工验收决定<SingleSelect :model-value="decision.passed ? 'true' : 'false'" :options="decisionOptions" @update:model-value="decision.passed = $event === 'true'" /></label>
-          <label>验收说明<textarea v-model="decision.reason" required rows="2" maxlength="8000" /></label>
-          <Button type="submit" :disabled="busy || (decision.passed && !canPass)">记录验收决定</Button>
-        </form>
-        <Button v-else-if="!specId && !viewingHistory" as-child variant="outline" id="delivery-decision"><RouterLink :to="originalSpecLink(current)" :replace="fromOverview">回原 Spec 验收</RouterLink></Button>
+        <Button v-if="!viewingHistory" as-child variant="outline" id="delivery-decision"><RouterLink :to="originalSpecLink(current)" :replace="fromOverview">查看原规格</RouterLink></Button>
         <article v-for="receipt in visibleReceipts" :key="receipt.requestId" class="delivery-inset">
           <h4 :id="'delivery-receipt-' + receipt.requestId" tabindex="-1">验收回执 · {{ receipt.passed ? '通过' : '退回' }}</h4>
           <p>{{ receipt.operator }} · {{ dateLabel(receipt.createdAt) }}</p>
-          <p>采用版本 <code>{{ receipt.source.version }}</code></p>
+          <p>来源版本 <code>{{ receipt.source.version }}</code></p>
           <p>冻结摘要 <code>{{ receipt.frozen.digest }}</code></p>
           <p>验收项 {{ receipt.items.join('、') }}</p>
           <p v-if="receipt.reason">{{ receipt.reason }}</p>

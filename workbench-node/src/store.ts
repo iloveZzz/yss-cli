@@ -7,7 +7,7 @@ import { backup, DatabaseSync } from 'node:sqlite'
 import {
   applyV5SchemaMigration, eventIndex, expectedSchemaObjects, extensionSchema, modelSchema, receiptsTable, v5DataVersion,
 } from './kernel/storage/workbench-schema.js'
-import { deleteProjectCore } from './kernel/storage/project-core.js'
+import { deleteProjectCore, retireWorkflowRows } from './kernel/storage/project-core.js'
 import { overviewRowsRaw } from './kernel/storage/overview-rows.js'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -426,22 +426,6 @@ export class WorkbenchStore {
     this.recordMutation('spec', specId, 'delete')
   }
 
-  saveStageRecord(record: ModelRow & { specId: string, stage: string }): void {
-    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
-    this.db.prepare(`INSERT INTO stage_records (spec_id,stage,position,payload)
-      VALUES (?,?,COALESCE((SELECT MAX(position)+1 FROM stage_records),0),?)
-      ON CONFLICT(spec_id,stage) DO UPDATE SET payload=excluded.payload`).run(record.specId, record.stage, JSON.stringify(record))
-    this.recordMutation('stageRecord', record.specId, 'write')
-  }
-
-  saveQuestionResponse(record: ModelRow & { id: string, specId: string }): void {
-    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
-    this.db.prepare(`INSERT INTO question_responses (id,spec_id,position,payload)
-      VALUES (?,?,COALESCE((SELECT MAX(position)+1 FROM question_responses),0),?)`)
-      .run(record.id, record.specId, JSON.stringify(record))
-    this.recordMutation('questionResponse', record.specId, 'write')
-  }
-
   saveConfirmation(record: ModelRow & { id: string, specId: string }): void {
     if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO confirmations (id,spec_id,position,payload)
@@ -464,7 +448,23 @@ export class WorkbenchStore {
     return row.bytes
   }
 
+  // Called only by the single writer after receipt facts have round-tripped in this transaction.
+  retireSpecWorkflow(specId: string) {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    const spec = this.find('specs', specId)
+    if (!spec || spec.id !== specId) throw new Error('规格身份有误')
+    let changes = retireWorkflowRows(this.db, specId)
+    const keys = ['stage', 'status', 'blocker', 'nextAction', 'notes', 'resources', 'lastVisitedAt', 'inferredResources', 'sourceResourceTargets']
+    if (keys.some(key => key in spec)) {
+      for (const key of keys) delete spec[key]
+      this.saveSpec({ ...spec, id: specId, projectId: String(spec.projectId) })
+      changes++
+    }
+    return changes > 0
+  }
+
   appendHistory(payload: ModelRow): void {
+    if (payload.specId) return
     if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare('INSERT INTO history (position,payload) SELECT COALESCE(MAX(position)+1,0),? FROM history').run(JSON.stringify(payload))
   }

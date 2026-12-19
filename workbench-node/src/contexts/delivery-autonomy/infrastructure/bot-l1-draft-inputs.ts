@@ -17,40 +17,6 @@ export const mrTriageIngestSchema = z.object({
   suggestedAllowedPaths: z.array(z.string().min(1).max(260)).max(40).optional().default([]),
 })
 
-export const teamReturnIngestSchema = z.object({
-  projectId: identifier,
-  specId: identifier,
-  deliveryId: opaqueId.nullable().optional().default(null),
-  roundId: z.string().min(1).max(128),
-  stepId: z.string().min(1).max(128),
-  itemVersion: z.string().min(1).max(128),
-  targetSpecDigest: z.string().min(1).max(128),
-  eventType: z.enum(['returned', 'invalidate']).default('returned'),
-  hasReportAndAssignee: z.boolean().default(true),
-  resolvesReportId: z.string().max(128).nullable().optional().default(null),
-  bindingId: z.string().max(128).nullable().optional().default(null),
-  reason: z.string().min(1).max(2000),
-  affectedAcceptanceIds: z.array(z.string().max(128)).default([]),
-  adoptedSpecClauses: z.array(z.string().max(1000)).default([]),
-  suggestedAllowedPaths: z.array(z.string().min(1).max(260)).max(40).optional().default([]),
-})
-
-export const teamDriftIngestSchema = z.object({
-  projectId: identifier,
-  specId: identifier,
-  deliveryId: opaqueId,
-  roundId: z.string().min(1).max(128),
-  stepId: z.string().min(1).max(128),
-  goalVersion: z.string().min(1).max(128),
-  previousSpecDigest: z.string().min(1).max(128),
-  newSpecDigest: z.string().min(1).max(128),
-  roundActive: z.boolean(),
-  stepValid: z.boolean(),
-  hasReportAndAssignee: z.boolean(),
-  bindingId: z.string().max(128).nullable().optional().default(null),
-  adoptedSpecClauses: z.array(z.string().max(1000)).default([]),
-})
-
 export const updateDraftSchema = z.object({
   expectedRevision: z.number().int().positive().optional(),
   goalSummary: z.string().trim().min(1).max(2000).optional(),
@@ -107,7 +73,7 @@ export const staleEventSchema = z.object({
   projectId: identifier.optional(),
   specId: identifier.optional(),
   deliveryId: opaqueId.optional(),
-  sourceKind: z.enum(['mr_triage', 'team_return', 'team_goal_drift']).optional(),
+  sourceKind: z.literal('mr_triage').optional(),
   sourceId: z.string().min(1).max(200).optional(),
   reason: z.string().min(1).max(200),
   hideAccess: z.boolean().optional().default(false),

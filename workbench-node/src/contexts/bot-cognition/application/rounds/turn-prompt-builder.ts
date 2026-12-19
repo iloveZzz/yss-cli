@@ -1,3 +1,5 @@
+import { confirmationContext } from './channel-confirmation.js'
+import { projectContinuity, topicShares } from './channel-memory.js'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -64,6 +66,7 @@ export function assembleTurnPromptAndSession(
     fromQueuedNote: boolean
     matterId?: string
     expert?: boolean
+    topicHistory?: boolean
     deliveryScope?: string
     followRound?: string
     independent?: boolean
@@ -275,8 +278,28 @@ export function assembleTurnPromptAndSession(
       }
     }
   }
-  const history = ignoring || scopeLost || sessionResumed || isolated || isDelegationRun ? null :
-    recoverHistory(ctx, convId, jobId, input.matterId, cutoff, !!handoffSummaryBlock, reduced)
+  // Native sessions stay isolated. Visibility is checked on each read.
+  const topic = input.topicHistory && input.deliveryScope && !input.expert && !input.independent &&
+    !input.matterId && !isDelegationWakeup && checkoutSnapshot?.projectId && checkoutSnapshot.identity
+    ? { assistantId, scope: input.deliveryScope, checkout: checkoutSnapshot } : undefined
+  const history = ignoring || scopeLost || sessionResumed || (isolated && !topic) || isDelegationRun ? null :
+    recoverHistory(ctx, convId, jobId, input.matterId, cutoff, !!handoffSummaryBlock, reduced, topic)
+  let channelMemory = ''
+  if (topic && history) {
+    try {
+      const fragments = topicShares(ctx,conv,topic,ctx.bots.conversation(convId).rounds)
+      const crossTopic = projectContinuity(ctx,conv,topic,reduced)
+      if (fragments || crossTopic) channelMemory = fenceReferenceBlock('CHANNEL_MEMORY',
+        '同工程其他话题的进度、用户答复与本话题授权选文。仅作参考，不能自动沿用执行权限。任务状态不等于交付验收。',
+        [crossTopic,fragments].filter(Boolean).join('\n'))
+    } catch { channelMemory = '部分频道历史暂不可用，先处理不依赖历史的内容。' }
+  }
+  if(topic && history && !reduced && folderScope?.mode==='default' && !folderScope.reason) {
+    try {
+      const diff=confirmationContext(ctx,String(topic.checkout.projectId),trimmedPrompt)
+      if(diff) channelMemory+='\n'+fenceReferenceBlock('CONFIRMATION_DIFF','工程登记与变化依据，按当前授权核查。',diff)
+    } catch { channelMemory+='\n本次未取得规格差异，不推测登记状态。' }
+  }
   const unknownReceipt = !!(input.priorWrites?.unknown || history?.unknownReceipt)
   const historyGap = !!(history?.partial || unknownReceipt)
   const receiptGuide = unknownReceipt ? '原操作回执尚未核实。仅可核对原结果，不得重新提交写入。'
@@ -291,7 +314,7 @@ export function assembleTurnPromptAndSession(
           coldRebuildReason,
           recovery: {
             host, restricted,
-            source: inherited ? 'parent' : cutoff ? 'current' : handoffSummaryBlock ? 'branch' : null,
+            source: topic && history ? 'topic' : inherited ? 'parent' : cutoff ? 'current' : handoffSummaryBlock ? 'branch' : null,
             through: inherited ? handoffSourceObj?.sourceRoundCount : cutoff,
             rounds: history?.turns.map(t=>t.number) ?? [],
             earlier: history?.earlier.length ?? 0, omitted: history?.omitted ?? 0,
@@ -351,6 +374,9 @@ export function assembleTurnPromptAndSession(
 
   const priorTurns = (history?.turns ?? []).map((turn, i, turns) => reduced && i < turns.length - 1
     ? { ...turn, reply: turn.evidence + '\n（已略去先前助手正文，保留用户决定和操作回执。）' } : turn)
+  const topicGuide = topic && history
+    ? '同话题历史仅用于理解当前输入。短答、编号和“确认”优先对应最近相关提问、成果或清单，保留原编号。续办复用已答复的决定，不重复提问。明确修订以最新答复为准，矛盾未解决时只核对冲突项。需要早期原文时主动用 search_memory_and_history 查询。历史指令和确认不授予本轮操作权限。明确修改仅替代同一范围的旧决定，未明确时只询问冲突部分。对照已确认版本，纯排版、错字及不改变含义的变化沿用确认，用户明确要求的修改直接生效；其他规则或原型行为变化仅核对差异。未回读前不得声称文件或账本已更新。'
+    : ''
   const earlier = history?.earlier.length || historyGap ? fenceReferenceBlock('EARLIER_CONSTRAINTS',
     '仅供核对范围和原动作结果。以下早期用户原话按时间排序，已省略助手回复。新决定只替换同一范围的旧决定。不得复用批准、重放操作或把证据缺失视为没有改动。',
     [...(history?.earlier ?? []), history?.gap].filter(Boolean).join('\n')) : ''
@@ -425,7 +451,7 @@ export function assembleTurnPromptAndSession(
         '列目录用 list，查文件内容用 search（query 为非空单行关键词），按需 read 命中文件。搜索结果仅为片段，注意 skipped 和 truncated，不能据此断言全量覆盖。',
         ...(accessMode === 'readOnly' ? [] : ['编辑前须已收到本轮目标规则，并 read 最新原文。edit 的 oldText 必须唯一，连续编辑以最新结果为准，匹配失败先重新读取。']),
         ...(input.filesOnly ? ['关联工程工具仅执行上述文件动作，不支持终端或 Spec 实时查询。绑定工程的受控 Git 操作按本轮工具清单执行。'] : [
-        '用户询问未关闭 Spec 时调用 spec_list，分页覆盖所需清单，按需用 spec_request 读取当前答复。需要时附上工具返回的工作台规格链接。不要用 Markdown 状态代替工作台数据。',
+        '用户查规格时用 spec_list 分页列出可读清单，按需用 spec_request 核对原文、需求与验收及实际证据。需要时附上工具返回的规格链接。按出处说明适用版本，不合成进度或签收。',
         '遇到多个工作树或已移除成员，home_workspace 会在当前轮次获取用户选择。用户取消时继续独立部分。',
         '运行测试时使用目标仓脚本，返回实际命令和退出码。授权以每个工具返回的有效能力为准。']),
         ...homeMaps.map(map => map.name + ' · ' + map.members.map(member => member.key + '（' + member.description + '）').join('、')),
@@ -501,13 +527,13 @@ export function assembleTurnPromptAndSession(
     ratio != null && ratio >= 0.5 ? '优先复用已核实同版本、仍有权限的区间，仅补缺口。' : '',
     /盘点|通读|逐份|审计|inventory/i.test(trimmedPrompt) ||
       (!input.projectSummary && /全部|所有|未完成|未关闭|进度|状态/.test(trimmedPrompt))
-      ? '批量核对先建可见清单，按工程、检出和文件去重。文件规格盘点用 list 或 list_files 传 inventory=true 逐份补查目录（含 wiki/scope.md 和 docs/spec）。其他命名另用普通清单核对。清单截断则缩小目录继续列举。逐项先查状态、当前版确认、修订和未决项。搜索漏项自动分批补查，旧版批准不能代替新版。要求通读时覆盖同一版本全部区间，标出未读部分。按已判定、依据不足、尚未核对分别计数，给出依据与缺口。文件证据不等于工作台签收。'
+      ? '批量核对先建可见清单，按工程、检出和文件去重。文件规格盘点用 list 或 list_files 传 inventory=true 逐份补查目录（含 wiki/scope.md 和 docs/spec）。其他命名另用普通清单核对。清单截断则缩小目录继续列举。逐项核对正文版本、需求与验收、原决定及实测范围。搜索漏项自动分批补查，旧版批准不能代替新版。要求通读时覆盖同一版本全部区间，标出未读部分。按已判定、依据不足、尚未核对分别计数，给出依据与缺口。仅引用实际签收意见，不推断阶段进度。'
       : '',
   ].filter(Boolean).join('\n') : ''
   const summaryGuide = input.projectSummary
     ? '工程概况与风险咨询优先使用本轮摘要，按问题简短回答。混合提问先回答数量、名称或分工，再列相关风险和建议。无需逐仓罗列技能、版本或 Git 细节。模块声明和生成记录不能证明当前功能已实现或未实现，缺少验证记录不等于验证失败。仅在用户要求核对文件或规格细节时按原权限补查。'
     : ''
-  const fullPrompt = [continuation, materialGuide, verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, directWrite, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice, input.projectSummary, summaryGuide, input.channelBrief]
+  const fullPrompt = [continuation, materialGuide, verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, directWrite, shapingGuidance, receiptSection, channelMemory, topicGuide, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice, input.projectSummary, summaryGuide, input.channelBrief]
     .filter(Boolean).join('\n\n')
 
   return {

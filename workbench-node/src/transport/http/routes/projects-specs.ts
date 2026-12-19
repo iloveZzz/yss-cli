@@ -1,20 +1,18 @@
+import { registerReader, readableProjects, requireSpec } from './spec-reader.js'
 import { registerDiscussionRoutes } from './spec-discussion.js'
 import { checkProjectAccess, interactiveWorkspaceAccess } from '../project-access.js'
 import type { Express, Request, Response } from 'express'
 import { z } from 'zod'
 import {
-  acceptedClauses,
   changeRegistrations,
   registrationChange,
   currentArtifactFile,
   discoverProjectSpecs,
   getRoot,
   readProjectSummary,
-  recommendSpecStatus,
   type CapturedFile,
   type RepoLedgerSnapshot,
 } from '../../../contexts/spec-governance/index.js'
-import { localLifecycle } from '../../../kernel/storage/local-records.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { parseSecurityConstraintObject, wireObject } from '../../../protocol/wire.js'
 import type { SpecRoutesContext } from '../context.js'
@@ -28,11 +26,6 @@ const nodeSpecsQuerySchema = wireObject({
 const resolveSpecQuerySchema = wireObject({
   root: z.string().min(1).max(4096),
   source: z.string().min(1).max(4096),
-})
-
-const specClausesQuerySchema = wireObject({
-  scope: z.enum(['disk', 'adopted']).optional(),
-  includeInactive: z.enum(['true', 'false', '1', '0']).optional(),
 })
 
 const documentRequestSchema = wireObject({
@@ -58,7 +51,11 @@ function sendArtifact(response: Response, file: CapturedFile): void {
 }
 
 export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContext, previews: PrototypePreview): void {
-  const checkBusinessAuthority = registerDiscussionRoutes(app, ctx)
+  registerReader(app, ctx)
+  registerDiscussionRoutes(app, ctx)
+  app.all(/^\/api\/(spec-discussions|progress-pilot|issues\/lifecycle|targets|specs\/portfolio-analysis|specs\/[^/]+\/(?:lifecycle[^/]*|quality-loop|changes|activity|discussion|request|content|status|recommend-status|diff|confirmations|detail))(?=\/|$)/, () => {
+    throw new WorkbenchError('GONE', 'Spec 流程已停用。请从规格正文、需求与验收或 Playbook 查证。', 410)
+  })
   registerSpecSync(app, ctx)
   app.post('/api/register', (request, response) => {
     const previous = request.body?.refreshOnly === true ? undefined : new Set(ctx.specSync.activeIds())
@@ -85,62 +82,6 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
     const query = resolveSpecQuerySchema.parse(request.query)
     response.json(ctx.workbench.resolveSpecBySource(query.root, query.source))
   })
-
-  app.get('/api/specs/:id/clauses', ctx.localRead(async (request, signal) => {
-    const specId = identifier.parse(request.params.id)
-    const query = specClausesQuerySchema.parse(request.query)
-    const result=await ctx.specClauses.readSpecClauses(specId, {
-      scope: query.scope,
-      includeInactive: query.includeInactive === 'true' || query.includeInactive === '1',
-      signal,
-    })
-    const scope=acceptedClauses(ctx.workbench,ctx.workbench.spec(specId))
-    return {...result,adoptedScope:scope&&{...scope,text:undefined}}
-  }))
-
-  app.get('/api/team/specs/:id/clauses', ctx.localRead(async (request) => {
-    const teamSpecId = z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:-]+$/).parse(request.params.id)
-    return ctx.specClauses.readTeamSpecClauses(teamSpecId)
-  }))
-
-  const parseGlobalClausesGetQuery = (raw: Request['query']) => {
-    const asList = (v: unknown): string[] =>
-      Array.isArray(v) ? v.flatMap(item => String(item).split(',')).map(s => s.trim()).filter(Boolean)
-        : typeof v === 'string' ? v.split(',').map(s => s.trim()).filter(Boolean) : []
-    const asBool = (v: unknown): boolean | undefined =>
-      v === 'true' || v === '1' ? true : v === 'false' || v === '0' ? false : undefined
-    const asInt = (v: unknown): number | undefined => {
-      if (typeof v !== 'string' || !v.trim()) return undefined
-      const n = Number.parseInt(v, 10)
-      return Number.isSafeInteger(n) ? n : undefined
-    }
-    return {
-      ...(typeof raw.dimension === 'string' ? { dimension: raw.dimension } : {}),
-      ...(typeof raw.q === 'string' ? { q: raw.q } : {}),
-      ...(raw.projectIds !== undefined ? { projectIds: asList(raw.projectIds) } : {}),
-      ...(raw.teamProjectIds !== undefined ? { teamProjectIds: asList(raw.teamProjectIds) } : {}),
-      ...(raw.specIds !== undefined ? { specIds: asList(raw.specIds) } : {}),
-      ...(typeof raw.activity === 'string' ? { activity: raw.activity } : {}),
-      ...(asBool(raw.includeClosed) !== undefined ? { includeClosed: asBool(raw.includeClosed) } : {}),
-      ...(raw.contentStatuses !== undefined ? { contentStatuses: asList(raw.contentStatuses) } : {}),
-      ...(raw.statusBuckets !== undefined ? { statusBuckets: asList(raw.statusBuckets) } : {}),
-      ...(raw.authoritySources !== undefined ? { authoritySources: asList(raw.authoritySources) } : {}),
-      ...(typeof raw.coverage === 'string' ? { coverage: raw.coverage } : {}),
-      ...(asBool(raw.hasPendingOq) !== undefined ? { hasPendingOq: asBool(raw.hasPendingOq) } : {}),
-      ...(asBool(raw.hasDrift) !== undefined ? { hasDrift: asBool(raw.hasDrift) } : {}),
-      ...(asBool(raw.includePureTeam) !== undefined ? { includePureTeam: asBool(raw.includePureTeam) } : {}),
-      ...(asInt(raw.offset) !== undefined ? { offset: asInt(raw.offset) } : {}),
-      ...(asInt(raw.limit) !== undefined ? { limit: asInt(raw.limit) } : {}),
-    }
-  }
-
-  app.get('/api/clauses', ctx.localRead(async (request, signal) => {
-    return ctx.specClauses.queryGlobalClauses(parseGlobalClausesGetQuery(request.query), signal)
-  }))
-
-  app.post('/api/clauses/query', ctx.localRead(async (request, signal) => {
-    return ctx.specClauses.queryGlobalClauses(request.body ?? {}, signal)
-  }))
 
   app.get('/api/projects', (_request, response) => {
     const items = ctx.workbench.catalog().projects
@@ -183,269 +124,39 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
     return value
   }))
 
-  app.get('/api/node-specs', (request, response) => {
+  app.get('/api/node-specs', ctx.localRead(async request => {
+    const onlySpec = ctx.sessionView(request.get('authorization'))?.specId
+    const allowed = await readableProjects(ctx, request)
     const query = nodeSpecsQuerySchema.parse(request.query)
     const keyword = (query.q || '').toLowerCase()
     const catalog = ctx.workbench.catalog()
     const projects = new Map(catalog.projects.filter(item => item.active).map(item => [item.id, item]))
     const matches = catalog.specs.filter(record =>
-      record.active && projects.has(record.projectId) &&
+      record.active && (!onlySpec || record.id === onlySpec) && allowed.has(String(record.projectId)) && projects.has(record.projectId) &&
       (!query.project || query.project === record.projectId) &&
       (!keyword || [record.title, record.sourcePath].some(value => String(value).toLowerCase().includes(keyword))))
-    const allConfirmations = ctx.specGovernance.listConfirmations()
-    const ledgerCache = new Map()
-    const items = matches.slice(0, 50).map(record => {
-      const content = ctx.workbench.specView(record, allConfirmations, ledgerCache).content
-      return {
-        specId: record.id, title: record.title, projectId: record.projectId, projectName: projects.get(record.projectId)?.name,
-        contentStatus: content.status, nextAction: record.nextAction,
-      }
-    })
-    response.json({ items, total: matches.length })
-  })
-
-  app.get('/api/specs/:id/status', ctx.localRead(async (request, signal) => {
-    await ctx.specReads.syncTeam(false, signal)
-    const specId = identifier.parse(request.params.id)
-    const spec = ctx.workbench.spec(specId)
-    const project = ctx.workbench.project(String(spec.projectId))
-    const view = ctx.specGovernance.specView(spec)
-    const row = ctx.specReads.specRow(specId)
-    const stageRecords = ctx.specGovernance.listStageRecords(specId)
-    const goalState = row?.item.goalState ?? (view.sourceHealth !== 'available' ? 'unverified' : 'missing')
-    const verificationReason = row?.item.verificationReason
-    const effectiveProgress = row?.progress
-    const effective = {
-      status: row?.effectiveStatus ?? 'unmarked',
-      primaryStage: effectiveProgress?.primaryStage ?? 'unmarked',
-      activeStages: effectiveProgress?.activeStages ?? [],
-      source: effectiveProgress?.sourceKind ?? null,
-      validity: effectiveProgress?.validity ?? null,
-      attention: row?.attention ?? [],
-      goalState,
-      ...(verificationReason ? { verificationReason } : {}),
-      goalVersion: effectiveProgress?.goalVersion ?? null, goalSpecDigest:effectiveProgress?.specDigest,
-      roundId: effectiveProgress?.roundId,
-      toSign: effectiveProgress?.toSign, tasks: effectiveProgress?.tasks,
-      pending: effectiveProgress?.pending,
-      nextAction: effectiveProgress?.nextAction ?? '',
-      blocker: effectiveProgress?.blocker ?? '',
-      ...(effectiveProgress?.acceptance ? { acceptance: effectiveProgress.acceptance } : {}),
-      ...(effectiveProgress?.teamFreshness ? { teamFreshness: effectiveProgress.teamFreshness } : {}),
-      ...(effectiveProgress?.teamReadAt ? { teamReadAt: effectiveProgress.teamReadAt } : {}),
-    }
-    const personal = {
-      stage: String(spec.stage ?? 'unmarked'),
-      status: String(spec.status ?? 'unmarked'),
-      nextAction: String(spec.nextAction ?? ''),
-      blocker: String(spec.blocker ?? ''),
-      notes: String(spec.notes ?? ''),
-      stages: stageRecords,
-    }
-    return {
-      ...view,
-      specId: spec.id,
-      projectId: project.id,
-      title: spec.title,
-      sourcePath: spec.sourcePath,
-      projectRoot: project.rootPath,
-      revision: ctx.specGovernance.revision(),
-      readAt: new Date().toISOString(),
-      active: Boolean(project.active && spec.active),
-      goalState,
-      ...(verificationReason ? { verificationReason } : {}),
-      effective,
-      personal,
-      stageRecords,
-      progress: {
-        ...(effectiveProgress ?? {}),
-        sourceKind: effectiveProgress?.sourceKind ?? null,
-        goalState,
-        ...(verificationReason ? { verificationReason } : {}),
-        nextAction: effectiveProgress?.nextAction || String(spec.nextAction ?? ''),
-        blocker: effectiveProgress?.blocker || String(spec.blocker ?? ''),
-      },
-    }
+    const items = matches.slice(0, 50).map(record => ({
+      specId: record.id, title: record.title, projectId: record.projectId, projectName: projects.get(record.projectId)?.name,
+    }))
+    return { items, total: matches.length }
   }))
 
-  app.get('/api/specs/:id/recommend-status', ctx.localRead(async (request, signal) => {
-    await ctx.specReads.syncTeam(false, signal)
-    const specId = identifier.parse(request.params.id)
-    const spec = ctx.workbench.spec(specId)
-    const project = ctx.workbench.project(String(spec.projectId))
-    const view = ctx.specGovernance.specView(spec)
-    const row = ctx.specReads.specRow(specId)
-    const stageRecords = ctx.specGovernance.listStageRecords(specId)
-    const effectiveProgress = row?.progress
-    const goalState = row?.item.goalState ?? (view.sourceHealth !== 'available' ? 'unverified' : 'missing')
-    return recommendSpecStatus({
-      spec: {
-        id: String(spec.id),
-        projectId: String(spec.projectId),
-        title: String(spec.title),
-        sourcePath: String(spec.sourcePath),
-        active: spec.active === true,
-        stage: String(spec.stage ?? 'unmarked'),
-        status: String(spec.status ?? 'unmarked'),
-        nextAction: String(spec.nextAction ?? ''),
-        blocker: String(spec.blocker ?? ''),
-      },
-      project: {
-        id: String(project.id),
-        name: String(project.name),
-        rootPath: String(project.rootPath),
-        active: project.active === true,
-      },
-      sourceHealth: view.sourceHealth,
-      sourceMessage: view.sourceMessage,
-      content: {
-        status: view.content.status,
-        scope: view.content.scope,
-        canConfirm: !view.content.adoptedScope && view.content.canConfirm,
-        canDecide: row?.canDecide,
-        hasUnadoptedChanges: view.content.hasUnadoptedChanges,
-        adopted: view.content.adoptedScope ? {scope:view.content.adoptedScope.scope,artifactDigest:view.content.adoptedScope.digest} : view.content.confirmedVersion ? {
-          scope: String(view.content.confirmedVersion.scope),
-          artifactDigest: String(view.content.confirmedVersion.artifactDigest),
-        } : undefined,
-        blockers: view.content.blockers,
-        metadataError: view.content.metadataError,
-        artifactDigest: view.content.artifactDigest,
-        needsReconfirmation: view.content.needsReconfirmation,
-        materialChanges: view.content.materialChanges,
-        questions: view.content.questions,
-        ledger: view.content.ledger,
-      },
-      effective: {
-        status: row?.effectiveStatus ?? 'unmarked',
-        primaryStage: effectiveProgress?.primaryStage ?? 'unmarked',
-        activeStages: effectiveProgress?.activeStages ?? [],
-        source: effectiveProgress?.sourceKind ?? null,
-        validity: effectiveProgress?.validity ?? null,
-        attention: row?.attention ?? [],
-        goalState,
-        verificationReason: row?.item.verificationReason,
-        goalVersion: effectiveProgress?.goalVersion ?? null, goalSpecDigest:effectiveProgress?.specDigest,
-        roundId: effectiveProgress?.roundId,
-        toSign: effectiveProgress?.toSign, tasks: effectiveProgress?.tasks,
-        pending: effectiveProgress?.pending,
-        nextAction: effectiveProgress?.nextAction ?? '',
-        blocker: effectiveProgress?.blocker ?? '',
-      },
-      personalStages: stageRecords,
-    })
-  }))
-
-  app.get('/api/drafts', (request, response) => response.json(ctx.drafts.list(request.query)))
-  app.get('/api/drafts/:id', (request, response) => response.json(ctx.drafts.read(request.params.id)))
-  app.post('/api/targets', (request, response) => response.json(ctx.workbench.editableTarget(request.body)))
-
-  app.put('/api/drafts/:id', (request, response) => {
-    const draft = ctx.drafts.save(request.params.id, request.body)
-    response.json(draft)
+  app.get('/api/drafts', (request, response) => response.json(ctx.drafts.list(request.query).filter(d => d.targetType === 'desktopPi')))
+  app.all('/api/drafts/:id', (req, _res, next) => {
+    const prior = ctx.drafts.read(req.params.id)
+    if ((prior && prior.targetType !== 'desktopPi') || req.method === 'PUT' && req.body?.targetType !== 'desktopPi')
+      throw new WorkbenchError('GONE', 'Spec 流程草稿已停用。', 410)
+    next()
   })
+  app.get('/api/drafts/:id', (req, res) => res.json(ctx.drafts.read(req.params.id)))
+  app.put('/api/drafts/:id', (req, res) => res.json(ctx.drafts.save(req.params.id, req.body)))
+  app.delete('/api/drafts/:id', (req, res) => res.json(ctx.drafts.remove(req.params.id, req.body)))
 
-  app.delete('/api/drafts/:id', (request, response) => {
-    const outcome = ctx.drafts.remove(request.params.id, request.body)
-    response.json(outcome)
-  })
-
-  app.post('/api/document', (request, response) => {
+  app.post('/api/document', ctx.localRead(async request => {
     const { specId, path } = documentRequestSchema.parse(request.body)
-    response.json(ctx.workbench.document(specId, path))
-  })
-
-  app.get('/api/specs/:id/lifecycle', ctx.localRead(async (request, signal) => {
-    await ctx.specReads.syncTeam(false, signal)
-    const specId = identifier.parse(request.params.id)
-    const base = localLifecycle(ctx.workbench, ctx.specGovernance, specId)
-    const spec = ctx.workbench.spec(specId)
-    const row = ctx.specReads.specRow(specId)
-    const stageRecords = ctx.specGovernance.listStageRecords(specId)
-    const effectiveProgress = row?.progress
-    const goalState = row?.item.goalState ?? 'missing'
-    const archived = await ctx.specGovernance.readLocalArchive(specId, signal).catch(() => undefined)
-    return {
-      ...base,
-      revision: ctx.specGovernance.revision(),
-      goalState,
-      ...(row?.item.verificationReason ? { verificationReason: row.item.verificationReason } : {}),
-      effective: {
-        status: row?.effectiveStatus ?? 'unmarked',
-        primaryStage: effectiveProgress?.primaryStage ?? 'unmarked',
-        activeStages: effectiveProgress?.activeStages ?? [],
-        source: effectiveProgress?.sourceKind ?? null,
-        validity: effectiveProgress?.validity ?? null,
-        attention: row?.attention ?? [],
-        goalState,
-        ...(row?.item.verificationReason ? { verificationReason: row.item.verificationReason } : {}),
-        goalVersion: effectiveProgress?.goalVersion ?? null, goalSpecDigest:effectiveProgress?.specDigest,
-        roundId: effectiveProgress?.roundId,
-        toSign: effectiveProgress?.toSign, tasks: effectiveProgress?.tasks,
-        pending: effectiveProgress?.pending,
-        nextAction: effectiveProgress?.nextAction ?? '',
-        blocker: effectiveProgress?.blocker ?? '',
-        ...(effectiveProgress?.acceptance ? { acceptance: effectiveProgress.acceptance } : {}),
-      },
-      personal: {
-        stage: String(spec.stage ?? 'unmarked'),
-        status: String(spec.status ?? 'unmarked'),
-        nextAction: String(spec.nextAction ?? ''),
-        blocker: String(spec.blocker ?? ''),
-        notes: String(spec.notes ?? ''),
-        stages: stageRecords,
-      },
-      progress: archived?.progress ?? null,
-    }
-  }))
-
-  app.get('/api/specs/:id/activity', (request, response) => {
-    response.json(ctx.runActivity.list(opaqueId.parse(request.params.id), request.query))
-  })
-
-  app.get('/api/specs/:id/lifecycle-issue', (request, response) => {
-    response.json(ctx.specGovernance.localIssueRound(identifier.parse(request.params.id), request.query))
-  })
-
-  app.get('/api/specs/:id/lifecycle-sync', (request, response) => {
-    response.json(ctx.specGovernance.readLocalLifecycleSync(identifier.parse(request.params.id), request.query))
-  })
-
-  app.get('/api/specs/:id/lifecycle-adopted', (request, response) => {
-    response.json(ctx.specGovernance.localAdoptedSource(identifier.parse(request.params.id), request.query))
-  })
-
-  app.get('/api/specs/:id/content', (request, response) => {
-    const spec = ctx.workbench.spec(identifier.parse(request.params.id))
-    response.json(ctx.specGovernance.specView(spec).content)
-  })
-
-  app.get('/api/specs/:id/request', ctx.localRead(async(request,signal) => {
-    const view = ctx.sessionView(request.get('authorization'))
-    const hideHostPaths = view?.kind === 'dsh' && view.readOnly
-    const id=identifier.parse(request.params.id)
-    await ctx.specReads.syncTeam(false,signal)
-    const material=ctx.workbench.requestMaterial(id,{hideHostPaths})
-    const row=ctx.specReads.specRow(id)
-    const progress=row?.progress
-    const accepted=acceptedClauses(ctx.workbench,ctx.workbench.spec(id))
-    const adopted = accepted?.digest ??
-      (material.confirmation?.appliesTo !== 'historical' ? material.confirmation?.artifactDigest : undefined)
-    const executable = progress?.roundId
-      ? Boolean(adopted && !accepted?.unavailable.length && progress.specDigest === adopted && progress.teamFreshness === 'online')
-      : undefined
-    const lines=[material.text]
-    if(progress?.roundId) lines.push('团队轮次 '+progress.roundId+' · '+progress.goalVersion+' · '+progress.teamFreshness)
-    if(progress?.blocker) lines.push('当前阻塞 '+progress.blocker)
-    if(progress?.nextAction) lines.push('下一步 '+progress.nextAction)
-    if(accepted) {
-      lines.push('本机按条款采用 '+accepted.scope+' · '+accepted.digest)
-      if(accepted.changed.length) lines.push('文件另有未纳入变化 '+accepted.changed.join('、'))
-      if(accepted.unavailable.length) lines.push('材料待核对 '+accepted.unavailable.join('、'))
-      if(executable === false) lines.push('本机采用和团队执行范围尚未核实一致，请按实际受理范围续办。')
-    }
-    return {...material,adoptedScope:accepted,teamScopeMatched:executable,progress,effectiveStatus:row?.effectiveStatus,
-      attention:row?.attention,text:lines.join('\n')}
+    await requireSpec(ctx, request, specId)
+    if (!/\.(md|markdown)$/i.test(path)) throw new WorkbenchError('NOT_FOUND', '目标文档不可读。', 404)
+    return ctx.workbench.document(specId, path)
   }))
 
   app.post('/api/specs/registrations', ctx.localRead(async (request, signal) => {
@@ -461,36 +172,34 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
     return changeRegistrations(ctx.specGovernance, ctx.specReads, change)
   }))
 
-  app.post('/api/work-items', ctx.localRead(async (request, signal) => {
-    await ctx.specReads.syncTeam(false, signal)
-    return ctx.specReads.workItems(request.body)
-  }))
+  app.post('/api/work-items', ctx.localRead(async request =>
+    ctx.specReads.workItems(request.body, await readableProjects(ctx, request), ctx.sessionView(request.get('authorization'))?.specId ?? undefined)))
 
-  app.get('/api/specs/:id/detail', ctx.localRead(async (request, signal) => {
-    await ctx.specReads.syncTeam(false, signal)
-    const rev = ctx.specGovernance.revision()
+  app.get('/api/specs/:id/source', ctx.localRead(async request => {
     const id = identifier.parse(request.params.id)
-    return {
-      snapshot: ctx.workbench.snapshot(identifier.parse(request.params.id), ctx.specReads.progressBySpecId()),
-      observationId: ctx.observationId(),
-      specVersion: ctx.specSync.specVersions[id] ?? `node-${rev}`,
-    }
+    await requireSpec(ctx, request, id)
+    return ctx.workbench.source(id)
   }))
 
-  app.get('/api/specs/:id/source', (request, response) => response.json(ctx.workbench.source(identifier.parse(request.params.id))))
-
-  app.post('/api/specs/:id/preview', ctx.localRead((request, signal) => {
+  app.post('/api/specs/:id/preview', ctx.localRead(async (request, signal) => {
+    await requireSpec(ctx, request, opaqueId.parse(request.params.id))
     const { target } = previewRequestSchema.parse(request.body)
     const bundle = ctx.workbench.previewPrototype(opaqueId.parse(request.params.id), target)
     return previews.open(bundle, ctx.getSession()!.origin, signal)
   }))
 
-  app.get('/api/specs/:id/checkout', (request, response) => {
-    response.json(ctx.specGovernance.specCheckout(opaqueId.parse(request.params.id)))
-  })
+  app.get('/api/specs/:id/checkout', ctx.localRead(async request => {
+    const id = opaqueId.parse(request.params.id)
+    await requireSpec(ctx, request, id)
+    return ctx.specGovernance.specCheckout(id)
+  }))
 
   app.post('/api/spec-edit', ctx.localRead(async (request) => {
     const body = request.body as { action?: unknown, specId?: unknown } | undefined
+    if (typeof body?.specId === 'string') {
+      const { spec } = await requireSpec(ctx, request, opaqueId.parse(body.specId))
+      if (body.action === 'execute') await checkProjectAccess(ctx, request, String(spec.projectId), 'write')
+    }
     const writeClaim =
       body?.action === 'execute' && typeof body.specId === 'string'
         ? await ctx.queue.acquireImmediateWrite(
@@ -505,16 +214,18 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
     }
   }))
 
-  app.post('/api/spec-review', (request, response) => {
-    try {
-      response.json(ctx.specGovernance.specReview(request.body))
-    } finally {
-    }
-  })
+  app.post('/api/spec-review', ctx.localRead(async request => {
+    await requireSpec(ctx, request, opaqueId.parse(request.body?.specId))
+    return ctx.specGovernance.specReview(request.body)
+  }))
 
   app.post('/api/dsh-proposal', ctx.localRead(async (request) => {
     const body = request.body as { basis?:{specId?: unknown},operation?:{action?:string} } | undefined
-    const specId=body?.basis?.specId
+    const specId = body?.basis?.specId
+    if (typeof specId === 'string') {
+      const { spec } = await requireSpec(ctx, request, opaqueId.parse(specId))
+      if (body?.operation?.action === 'apply') await checkProjectAccess(ctx, request, String(spec.projectId), 'write')
+    }
     const writeClaim =
       typeof specId === 'string' && body?.operation?.action==='apply'
         ? await ctx.queue.acquireImmediateWrite(
@@ -543,46 +254,19 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
     response.json(ctx.specGovernance.receiptHistory(specId, requestId, sessionId))
   })
 
-  app.get('/api/specs/:id/confirmations', (request, response) => {
-    const id = opaqueId.parse(request.params.id)
-    ctx.workbench.spec(id)
-    response.json(ctx.specGovernance.listConfirmationsWithManifest(id))
-  })
-
-  app.get('/api/confirmations/:id/artifacts', (request, response) => {
-    response.json(ctx.specGovernance.confirmationManifest(request.params.id))
-  })
-
-  app.get('/api/confirmations/:id/file', (request, response) => {
-    sendArtifact(response, ctx.specGovernance.historicalArtifactFile(request.params.id, request.query))
-  })
-
-  app.post('/api/confirmations/:id/preview', ctx.localRead((request, signal) => {
-    const { target } = previewRequestSchema.parse(request.body)
-    const bundle = ctx.specGovernance.historicalPrototype(opaqueId.parse(request.params.id), target)
-    return previews.open(bundle, ctx.getSession()!.origin, signal)
-  }))
-
-  app.get('/api/specs/:id/file', (request, response) => {
-    const spec = ctx.workbench.spec(opaqueId.parse(request.params.id))
-    const root = getRoot(ctx.workbench.project(String(spec.projectId)))
-    sendArtifact(response, currentArtifactFile(request.query, () => ctx.workbench.captureVersion(spec, root),
-      path => ctx.workbench.latestArtifactFile(spec, root, path)))
-  })
-
-  app.post('/api/confirmations/:id/snapshot', (request, response) => {
-    wireObject({}).parse(request.body ?? {})
-    const id = identifier.parse(request.params.id)
-    response.json(ctx.specGovernance.captureConfirmationSnapshot(id))
-  })
-
-  app.post('/api/specs/:id/diff', (request, response) => {
-    const id = identifier.parse(request.params.id)
-    response.json(ctx.specGovernance.confirmationDiff(id, request.body))
+  app.get('/api/specs/:id/file', async (request, response, next) => {
+    try {
+      const { spec, project } = await requireSpec(ctx, request, opaqueId.parse(request.params.id))
+      const root = getRoot(project)
+      sendArtifact(response, currentArtifactFile(request.query, () => ctx.workbench.captureVersion(spec, root),
+        path => ctx.workbench.latestArtifactFile(spec, root, path)))
+    } catch (error) { next(error) }
   })
 
   app.post('/api/commands', ctx.localRead(async (request, signal) => {
     const action = request.body?.action
+    if (['editSpec','visitSpec','advanceSpec','setStageRecord','respondQuestion','confirmContent','retryLedgerFlush','exportSpecLedger'].includes(action?.kind))
+      throw new WorkbenchError('GONE', 'Spec 流程操作已停用。请在原工程或会话中记录事实。', 410)
     if (action?.kind === 'deleteProject') {
       const access = interactiveWorkspaceAccess(ctx, request)
       if (!access) throw new WorkbenchError('FORBIDDEN', '仅本机有写权限的用户可以删除工程。', 403)
@@ -593,8 +277,6 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
       const spec = ctx.workbench.spec(identifier.parse(action.specId))
       const prior = ctx.jobLedger.requestReceipt(identifier.parse(request.body.requestId))
       await checkProjectAccess(ctx, request, String(spec.projectId), prior.requestDigest ? 'read' : 'write')
-      if (!prior.requestDigest && (action.kind === 'confirmContent' || action.kind === 'respondQuestion'))
-        await checkBusinessAuthority(request, action.specId, signal)
     }
     const result = ctx.workbench.command(request.body)
     const actionKind = (request.body as { action?: { kind?: unknown } } | undefined)?.action?.kind
@@ -607,7 +289,8 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
 
   async function checkReceiptAccess(request: Request, result: Record<string, unknown>, mode: 'read' | 'write') {
     if (!result.projectId && !result.specId) return
-    if (result.specId && ctx.workbench.spec(String(result.specId)).projectId !== result.projectId)
+    const scope = ctx.sessionView(request.get('authorization'))?.specId
+    if (result.specId && ((scope && scope !== result.specId) || ctx.workbench.spec(String(result.specId)).projectId !== result.projectId))
       throw new WorkbenchError('FORBIDDEN', '回执归属无法核实。', 403)
     await checkProjectAccess(ctx, request, String(result.projectId), mode)
   }
@@ -623,10 +306,8 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   }))
 
   app.post('/api/receipts/:id/match', ctx.localRead(async (request) => {
-    const action = request.body?.action
-    if (ctx.sessionView(request.get('authorization'))?.readOnly &&
-        !['advanceSpec', 'editSpec', 'setStageRecord', 'confirmContent', 'respondQuestion', 'retryLedgerFlush'].includes(action?.kind))
-      throw new WorkbenchError('FORBIDDEN', '只读会话仅允许核对规格回执。', 403)
+    if (ctx.sessionView(request.get('authorization'))?.readOnly)
+      throw new WorkbenchError('FORBIDDEN', '只读会话不支持核对写入请求。', 403)
     const id = identifier.parse(request.params.id)
     const receipt = ctx.jobLedger.requestReceipt(id)
     if (receipt.result && receipt.requestDigest) await checkReceiptAccess(request, receipt.result, 'read')
@@ -643,6 +324,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
 
   app.get('/api/requests', ctx.localRead(async (request) => {
     const pending = ctx.jobLedger.pendingRequests()
+    const scope = ctx.sessionView(request.get('authorization'))?.specId
     const access = new Map<string, Promise<void>>()
     const ledgerCache = new Map<string, RepoLedgerSnapshot>()
     const items = []
@@ -651,6 +333,8 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
         if (typeof item.jobId === 'string') ctx.delivery.checkJobVisibility(ctx.jobLedger.readJob(item.jobId, true))
         if (item.kind === 'mutation' && item.result) {
           const result = item.result as Record<string, unknown>
+          // The old Spec mutation queue has no counterpart in the reader.
+          if (result.specId && (result.registered !== true || (scope && scope !== result.specId))) continue
           if (typeof result.projectId === 'string') {
             const projectId = result.projectId
             if (!access.has(projectId)) access.set(projectId, checkProjectAccess(ctx, request, projectId, 'read'))

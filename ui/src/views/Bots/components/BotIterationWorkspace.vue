@@ -112,7 +112,6 @@ const noteConversationOptions = computed<SingleSelectOption[]>(() =>
 )
 const watcherKindOptions: SingleSelectOption[] = [
   { value: 'mr_watcher', label: 'MR 外部盯盘（Watcher）' },
-  { value: 'team_watcher', label: '团队步骤盯盘（Watcher）' },
   { value: 'conversation_heartbeat', label: '单聊会话跟进（Heartbeat）' },
 ]
 const noteTargetKindOptions: SingleSelectOption[] = [
@@ -137,7 +136,7 @@ const coordChildren = ref<Array<{ projectId: string; deliveryId: string; depends
 const watchers = ref<BotWatcherItem[]>([])
 const soloConversations = ref<ConversationSummary[]>([])
 const watcherFormOpen = ref(false)
-const newWatcherKind = ref<'mr_watcher' | 'team_watcher' | 'conversation_heartbeat'>('mr_watcher')
+const newWatcherKind = ref<BotWatcherItem['kind']>('mr_watcher')
 const newWatcherProjectId = ref('')
 const newWatcherDeliveryId = ref('')
 const newWatcherConversationId = ref('')
@@ -235,7 +234,7 @@ async function loadTabData(tab: WorkspaceTab) {
       baseline.value = baseRes
     } else if (tab === 'watchers') {
       const [res, cat] = await Promise.all([listBotWatchers(false), getBotCatalog().catch(() => null)])
-      watchers.value = res.items
+      watchers.value = res.items.filter(w => w.kind === 'mr_watcher' || w.kind === 'conversation_heartbeat')
       if (cat) {
         const assistantIds = new Set(cat.catalog.assistants.filter(a => !a.archived).map(a => a.id))
         soloConversations.value = cat.conversations.filter(c => !c.archived && assistantIds.has(c.ownerId))
@@ -393,8 +392,8 @@ async function handleCreateWatcher() {
           }
         : {
             projectId: newWatcherProjectId.value || null,
-            ...(newWatcherKind.value === 'mr_watcher' ? { deliveryId: newWatcherDeliveryId.value.trim() || null } : {}),
-            targetRef: newWatcherTargetRef.value.trim() || newWatcherDeliveryId.value.trim() || newWatcherProjectId.value,
+            deliveryId: newWatcherDeliveryId.value.trim() || null,
+            targetRef: newWatcherDeliveryId.value.trim() || newWatcherProjectId.value,
           }),
       ...(newWatcherTitle.value.trim() ? { title: newWatcherTitle.value.trim() } : {}),
       prompt: newWatcherPrompt.value.trim(),
@@ -848,7 +847,7 @@ onMounted(async () => {
             class="w-full"
           />
           <Input v-if="newWatcherKind === 'mr_watcher'" v-model="newWatcherDeliveryId" placeholder="已绑定 MR 的交付任务 ID" />
-          <Input v-else v-model="newWatcherTargetRef" placeholder="目标引用标识（如步骤 ID / 跟进主题）" />
+          <Input v-else v-model="newWatcherTargetRef" placeholder="跟进主题（可选）" />
         </div>
         <div class="grid gap-2 sm:grid-cols-4">
           <Input v-model="newWatcherTitle" placeholder="标题（可选）" />

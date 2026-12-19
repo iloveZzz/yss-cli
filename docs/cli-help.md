@@ -14,14 +14,12 @@
 | 新建 Vue 前端骨架 | `scaffold frontend` | 已有父目录下的新目录，或显式 `--into-empty` 指定的独立空目录 |
 | 排查差异或恢复 | `doctor` / `recover` | 受管项目目录或 CLI 工具目录 |
 | 本机 Spec 与工程工作台 | `workbench` / `workbench instances` | 个人数据、查看运行中工作台实例、工程维护与历史成果接收 |
-| 查询 Spec 与生命周期 | `workbench snapshot` / `query --entity spec` / `lifecycle` / `lifecycle-status` | 已纳管 Spec 记录（支持 `--root` 与单 Spec `--source` 寻址） |
-| 核实单个 Spec 状态与下一步建议 | `workbench spec-status` / `recommend-status` / `request` | 登记来源、内容确认、有效/个人双视图、推荐动作与续办包 |
-| 记录已获授权的仓库决定 | `workbench local-decide` | 工作台离线或工程未接入时，按已核实版本保存整稿、条款或单题决定 |
-| 纯离线扫描本地 Spec 与账本 | `workbench local-scan` | 无需运行工作台的本地 `docs/spec/**` 元数据与 `.yss/spec-ledger/` 核对 |
-| 刷新登记与推进个人客观进度 | `workbench register --refresh-only` / `spec-advance` | 刷新已登记标题与材料、更新单机个人阶段/状态/下一步 |
-| 记录已明确的内容确认与问题答复 | `workbench confirm-content` / `respond` / `ledger-export` / `ledger-retry` | 用户明确决定后的版本确认、答复落盘与账本重试 |
-| 查询和上报团队轮次 | `workbench team` | 按项目授权查询、保存报告及核对实际受理 |
-| 只读查看远程工单关联 | `workbench lifecycle-issue` | 只读核对已登记 Spec 关联的共享轮次/工单状态 |
+| 检索已登记的规格 | `workbench snapshot` / `query --entity spec` | 当前可读的工程与规格来源 |
+| 查阅原文、需求与验收、Playbook 依据 | `workbench spec-reader` / `spec-source` / `clauses` | 按已登记编号或精确主文件查询 |
+| 核对工程文件与已有决定 | `workbench local-scan` | 离线读取 `docs/spec/**` 和 `.yss/spec-ledger/` |
+| 记录获得明确授权的仓库决定 | `workbench local-decide` | 工作台离线或工程未接入时的整稿或条款决定 |
+| 登记或同步原件 | `workbench register` | `--refresh-only` 仅更新已有登记 |
+| 在线查阅团队规格 | `workbench team` | 按当前账号和项目权限读取 |
 | 只读查看自驱队列、Mandate、验证凭据与分诊 | `workbench queue` / `mandates` / `mandate` / `verifier-capability` / `verifier-credential` / `delivery` / `delivery-frozen` / `triage` | Node.js 工作台运行时只读诊断 |
 | 更新 CLI 本身 | `upgrade` | CLI 工具目录，与项目同步分开执行 |
 
@@ -222,39 +220,34 @@ CLI `3.3.0` 新增 `yss scaffold frontend --project-name my-frontend --output-di
 
 本机在线功能需要启动 YSS Desktop 并选定数据目录。CLI 仅连接已核验的协议 v2 服务。工程命令、`local-scan`、`local-decide` 和团队远程客户端不依赖该服务。旧 Rust SQLite 接管和 WAL 切换请用[桌面停服维护入口](desktop-build.md#停服维护)，原 `adopt`、`storage-*` 只提供迁移提示。
 
-**轻量 CLI 的工作台能力**
-- **现役只读查询**：`instances`（查看本机全部存活工作台实例，不冷启动）、`snapshot`、`project-list`、`query --entity spec`、`clauses`（与界面共享同一 FR/AC 解析与 9 互斥状态桶统计口径，支持 `--source` / `--spec-id` / `--team-spec-id` 单 Spec 查询及按 `--root` 跨 Spec 汇总查询）、`spec-status`、`spec-source`、`spec-checkout`、`spec-runs`、`lifecycle`、`lifecycle-status`、`recommend-status`、`request`、`lifecycle-issue`（纯只读），以及无需 Node 工作台的纯离线 `local-scan`。
-- **现役单机与账本写入**：`register`（支持 `--refresh-only` 仅刷新已登记启用项，不新建重复条目）、`spec-advance`（推进单机个人 8 阶段记录与 `stage`/`status`/`nextAction`/`blocker`）、`confirm-content`（仅限用户明确确认后，支持 `--expected-revision`）、`respond`（仅限用户真实答复/延期后，支持 `--request-id` 与 `--expected-revision`）、`ledger-export`、`ledger-retry`、`spec-change`、`spec-edit`、`spec-edit-resolve`、`spec-review`。
-- **单 Spec 自然路径寻址（`--source` / `--root`）**：现役单 Spec 读写命令均支持 `--source <主Spec相对路径>`（配合可选 `--root <工程目录>`）与原有 `--spec-id <SpecID>`（`lifecycle` 为 `--spec <SpecID>`）二选一互斥；同时传入或均未传入返回 `ARGUMENT`（退出码 `2`）。未登记路径返回 `NOT_FOUND`（退出码 `1`，绝不自动新建重复 Spec），停用记录返回 `CONFLICT`，包含 `..`/`.git`/符号链接返回 `UNSAFE_PATH`；主 Spec 文件已删除时仍可通过 `--source` 查询 `spec-status` 获得 `sourceHealth: missing` 诊断。
-- **数据目录解析优先级与活跃实例自动发现**：CLI 依次按「① 显式 `--data-dir` > ② 环境变量 `YSS_WORKBENCH_DATA_DIR` > ③ 本机已核验的活跃运行中工作台实例（按 `--root`/当前仓、按 `--spec-id`、或仓库外唯一在线只读实例）> ④ 默认工作台数据目录」定位目标实例。命中多个候选或新仓执行新建 `register` 时存在非默认运行中实例，统一阻断并返回 `AMBIGUOUS_WORKBENCH`（退出码 `1`，附结构化 `details.candidates` 列表），绝不静默串库。全部依赖数据目录的 CLI 命令均在 stdout JSON 中回显 `dataDir`（及 `databaseId`）；非默认实例自动命中的人类提示仅输出到 stderr，不污染 stdout JSON。
-- **现役团队协作**：`yss workbench team`（`projects`/`list`/`show`/`locate`/`report`/`submit`/`pending`/`receipt`/`bind`）。
-- **在线命令** 默认只复用已运行会话，兼容 `--if-running`。离线返回 `NOT_READY`，不创建库、不启动进程、不安装组件。结果未知先按原请求号与原目录核对回执，禁止自行换库或重复写入。
-- **已从 Node.js 3.25.x 退役的单机旧入口（按 W2-DEF-01 拒绝并返回清晰指引）**：`query --entity task`、`impact`、`progress *`（`set-goal`/`report`/`confirm`/`reconcile`/`begin`/`cancel-goal`/`reopen-goal`/`observe-inputs`/`quality`/`research-sources`）、`review-materials`、`lifecycle-confirm`、`lifecycle-auto-confirm` 及带 `--input` 的 `lifecycle-issue` 写入。团队轮次推进改用 `yss workbench team report`，单机个人进度改用 `yss workbench spec-advance`，人工业务验收决定在团队工作台页面办理。
+### 查阅规格、需求与验收及 Playbook
 
-`yss workbench` 取得一次性授权并打开浏览器后立即退出。`--no-open` 只在终端显示一次性链接，不要转发。链接用过或过期需重新获取。浏览器入口不接受 `--json`，脚本使用 `snapshot --json` 等子命令。`--port 0` 仅为兼容参数，指定非零端口返回参数错误。关闭 CLI、浏览器或插件不停止桌面服务。
+先核对 `yss workbench --help`。新版读取和登记要求已连接的服务提供 `spec-reader` 能力。CLI 按 `--data-dir`、`YSS_WORKBENCH_DATA_DIR`、匹配的活跃实例、默认数据目录选择。匹配多个实例时显式指定同一个数据目录。工作台未运行时在线命令返回 `NOT_READY`，不会新建库或启动服务。浏览器入口可加 `--no-open` 仅显示一次性链接，勿转发该链接。
 
 ```sh
+source=docs/spec/topic/topic-spec.md
 yss workbench instances --root . --json
-yss workbench snapshot --root . --json
-yss workbench --if-running query --root . --entity spec --progress-basis effective --q "$YSS_SPEC_TITLE" --activity all --include-closed --json
-yss workbench query --entity spec --progress-basis personal --activity active --json
-yss workbench query --entity spec --content-status ready --reminder ready --json
-yss workbench query --entity spec --needs-reconfirmation --json
-yss workbench query --entity spec --progress-basis effective --attention needsReview --json
-yss workbench spec-status --source docs/spec/topic/topic-spec.md --json
-yss workbench clauses --source docs/spec/topic/topic-spec.md --root . --json
-yss workbench --if-running clauses --root . --dimension ac --bucket failedOrReturned --json
-yss workbench lifecycle --spec <SpecID> --json
-yss workbench local-scan --root /absolute/project --json
+yss workbench project-list --json
+yss workbench snapshot --json
+yss workbench query --root . --entity spec --q "$keyword" --activity all --json
+yss workbench spec-reader --root . --source "$source" --json
+yss workbench spec-source --spec-id "$spec_id" --json
+yss workbench clauses --spec-id "$spec_id" --json
+yss workbench clauses --root . --dimension ac --q "$keyword" --limit 50 --json
 ```
 
-`query` 现役仅支持 `--entity spec`（`--entity task` 返回明确的退役错误），支持 `--q`、可重复的 `--project` / `--spec` / `--stage` / `--status`、`--activity active|inactive|all`、`--include-closed`、`--source-problems`、`--sort updatedDesc|titleAsc`，以及可重复的 `--content-status unmarked|draft|ready|confirmed`、`--reminder decision|research|overdue|writeback|ready|signoff` 和布尔参数 `--needs-reconfirmation`。`--progress-basis effective` 按「活跃团队轮次 > 个人/归档证据 > 个人标记」三层投影汇总有效进度；缺省 `personal` 仅使用个人标记。`--attention` 可重复传入 `awaitingConfirmation`、`unverified`、`needsReview`、`conflict`。默认启用记录、隐藏终态、最近更新排序；显式选择 done/canceled 时会包含终态。参数完整枚举以 `yss workbench query --help` 为准。
+- `query` 可用重复的 `--project` 和 `--spec` 筛选，用 `--activity active|inactive|all` 选择登记范围，`--source-problems` 查找来源异常。单份个人规格用 `--spec-id` 或 `--source` 二选一。路径相对 `--root`，省略工程根时使用当前 Git 根。指定根查询找不到匹配工程时返回错误，避免扩大查询范围。
+- `spec-reader` 的 `result` 给出可读的 `text`、`version`、`frs`、`acs`、`evidence` 和 `notices`。按原件核对来源、版本、条款、条件、实际观察与限制。`spec-source` 单独查文本与摘要。`clauses` 按单份个人或团队规格（`--team-spec-id`）查询原有条款，或按 `--dimension fr|ac` 检索列表，`--offset` 与 `--limit` 分页。
+- 旧收藏中的进度筛选不影响查询。旧规格流程、问题答复、状态建议、轮次上报及相关历史命令已停用，旧写入直接拒绝。独立的作业查询、停止、错误处理和安全控制仍按各自授权运行。
 
-`snapshot`、`query`、`lifecycle`、`spec-status`、`lifecycle-status`、`recommend-status`、`request` 与 `lifecycle-issue`（不带 `--input`）均为只读查询；工作台已运行时直接复用运行中的本机 HTTP 会话。
+### 登记和刷新来源
 
-`YSS_SPEC_TITLE` 使用要定位的规格名称。`query` 从 `result.items[]` 读取匹配的 `specId`、`projectId` 和 `sourcePath`，同名时核对实际工程根与路径。`spec-status` 与 `lifecycle` 将有效进度（`effective` / `progress`）与个人阶段标记（`personal` / `stageRecords`）严格分离返回，互不覆盖。
+```sh
+yss workbench register --root . --source "$source" --json
+yss workbench --if-running register --root . --source "$source" --refresh-only --json
+```
 
-首次登记时，`register --root` 指定工程根，`--source` 使用相对该根的主 Spec 路径；加上 `--refresh-only` 时仅刷新已登记启用项的来源元数据与 H1 标题，对未登记路径返回 `registered: false` 而不新建重复 Spec（停用项返回 `CONFLICT`）。接续时使用 `workbench request --spec-id "$YSS_PROGRESS_SPEC_ID" --json`。`result.text` 供 Agent 或人员直接阅读，`result.projectRoot`、`result.sourcePath` 和 `result.questions` 可供结构化处理。使用自定义工作台目录的所有命令沿用同一 `--data-dir`。
+第一条用于获准的登记。第二条只刷新启用的已有登记。沿用同一工程和主文件，先核实实际 ID，来源异常时保留原文件。读取不自动写入。可选保存同步见新版模板 `setup-yss-harness` 的 `references/spec-hooks.md`。宿主配置由工程所有者维护，升级技能不会直接改写这些配置，已启用的旧钩子需按授权迁移。
 
 ### 调用普通 Bot
 
@@ -314,38 +307,21 @@ YSS 不读取个人终端的登录、插件、工程配置或环境密钥。要�
 - 手工新建的普通 OpenCode 助手默认「完全访问」。工作台和 CLI 均可直接读写已绑定工程允许目录及子目录内的普通文件，无需首次或逐文件确认。受保护文件和目录外路径仍不可写。主动降为「先询问」时才需回工作台确认本轮写入，降为「仅工作区」后只读。
 - 上述 `bot run` 命令同样适用，CLI 只提交文字。工作台支持带图、轮中引导、原轮问答和批准。每轮从工作台当前获准的记录恢复上下文，不重放历史原图。完全访问也只开放 YSS 受控文件操作，不提供原生终端、插件、设备操控、跨仓、委派或自动交付。
 
-### 推进单机个人进度与纯离线扫描
-
-单机模式（未绑定活跃团队共享轮次）使用 `spec-advance` 推进工作台中的个人阶段与客观状态；写入时校验 `requestId` 幂等（同 ID 同载荷返回原结果，同 ID 异载荷拒绝）与可选 `--expected-revision` 乐观锁，且项目存在活动/待恢复作业时返回 `LOCKED`、停用 Spec 拒绝更新：
+### 离线核对原件和仓库决定
 
 ```sh
-yss workbench spec-advance \
-  --spec-id "$YSS_SPEC_ID" \
-  --stage implementation \
-  --stage-progress doing \
-  --stage-note "已完成核心接口与校验" \
-  --status doing \
-  --next-action "补充端到端验证" \
-  --request-id "adv-20261209-01" \
-  --json
+source=docs/spec/topic/topic-spec.md
+yss workbench local-scan --root . --json
+yss workbench local-scan --root . --spec-path "$source" --json
 ```
 
-若该 Spec 存在活跃团队共享轮次，`spec-advance` 仅更新个人视图并返回 `scope: "personal"` 与提醒，不会覆盖团队共享状态；团队轮次推进请使用 `yss workbench team report`。清空阻碍或阶段说明请分别使用 `--clear-blocker` / `--clear-stage-note`（直接传空字符串会被拒绝）。
+扫描本地 Markdown 和已有仓库决定，无需工作台。新主文件可直接使用 `docs/spec/**/spec.md` 或 `*-spec.md`，按需声明唯一 `<!-- yss-spec {"schemaVersion":1,"scope":"具体范围","resources":[]} -->`。旧稿的流程字段留在原文，无需补齐、修改或清除。
 
-当工作台未运行或处于离线环境时，可用纯 Rust `local-scan` 核对项目内的主 Spec、附属文档（`*-interaction.md` / `*-design.md`）、`<!-- yss-spec {JSON} -->` 元数据及 `.yss/spec-ledger/` 账本状态（零冷启动、零写入）：
+单份的 `result.approval` 和列表每行的 `approval` 分别给出原稿摘要 `sourceDigest`、已有决定 `decisions`、范围 `scope`、材料及限制。`matchesEntireDocument` 只说明当前原件与整稿决定的对应关系。`adoptedScope` 仅涉及明确采用的条款。遇到版本、共用条件或依赖变化时，回到原文核对。不要从旧版同号条款推断新版本已经获准。
 
-```sh
-yss workbench local-scan --root /absolute/project --json
-yss workbench local-scan --root /absolute/project --spec-path docs/spec/topic/topic-spec.md --json
-```
+### 按授权保存明确的仓库决定
 
-单项的 `result.approval` 与清单中每行的 `approval` 使用同一判定。`contentStatus` 只表达内容完整性。核对 `state`、`decision`、`adoptedDigest`、`adoptedScope`、`questionIssues` 和 `materialIssues`。只有 `confirmed` 表示整稿匹配。`partial` 和 `partialNeedsReview` 只对应已采用条款，后者需要核实缺件或变化。`changed` 保留原采用版，`needsReview` 列出依据缺口。历史记录数量不能证明当前稿通过。仓库模式不读取本机私有进度或未落盘记录。
-
-### 工作台离线时记录明确决定
-
-仅在核实用户决定权、目标仓库写权、材料版本和适用限制后使用。确认与执行各有范围。直接要求执行唯一已审阅的规格即认可对应内容。单独批准不发起研发，查询与 Hook 不调用写入口。运行中的原工作台已登记工程时，按原实例的 `respond`、`spec-change`、`confirm-content` 入口办理，不绕过停用、只读、受管差异确认或作业锁。
-
-先核对单文件扫描中的 `sourceDigest` 和必要材料是否与用户所见相同。从该次结果取 `basis` 原值。向 `yss workbench local-decide --root /absolute/project --spec-path docs/spec/topic/topic-spec.md --json` 的标准输入传一份 JSON。以下仅展示字段，不能直接作为真实决定。
+只有在核实决定人、真实答复、适用范围、版本和仓库写权后，才将以下格式的 JSON 通过标准输入交给 `yss workbench local-decide --root . --spec-path "$source" --json`。使用刚核实的 `approval.basis` 和稳定的来源标识。运行中的工作台已经登记该工程时不绕过原实例的保护。
 
 ```json
 {
@@ -353,349 +329,27 @@ yss workbench local-scan --root /absolute/project --spec-path docs/spec/topic/to
   "action": "confirm",
   "actor": "实际决定人",
   "requestId": "review-123",
-  "basis": "本次核实的 approval.basis",
-  "answers": {"Q1": {"answer": "已看过并采纳的明确结论"}},
-  "complete": true
+  "basis": "本次核实的 approval.basis"
 }
 ```
 
-- `authority` 表达调用者已核对仓库写入授权，不能授予新权限。用可共享的稳定来源 ID，只传必要结论。不得包含私密聊天、机器路径或凭据。
-- `confirm` 只用于全稿及必要材料已明确覆盖的情形。`answer` 只回写对应题目。`adopt` 需给出 `clauses`，例如 `["FR-01","AC-01"]`，列全共用条件与原验收。用 `materials` 列出实际展示并采用的材料目标。离线使用明确的 FR 标题和 AC 表格行；复杂条款或范围不明确时保留原件，按原工作台解析结果核实。
-- 正文、验收和交互先按决定落实，清理失效的当前提示，再核对本次差异。无需答题时省略 `answers`。只在整稿齐备时传 `complete: true`。已有关联可在对应题目给出 `reuse`，明确裁决才传 `supersedes`（本题全部当前答复 ID 数组）。没有历史依据时不能从题目推荐项推断答复。
-- 仅在原决定仍有效、同版且有补记权时附 `history` 对象，分别给出 `decidedAt`（UTC，Z 结尾）、`recordedBy` 和 `stillEffective: true`。集中修复逐份核对及调用，受阻项独立保留。历史修复不会重发研发指令。
-- 答复先落账，正文关联后再确认最终版。中断或回执丢失先复查，原版本和授权仍有效才用原请求重试。变更冲突先核实差异，不换摘要盲重试。回读单项与清单。工作台恢复后在原工程查 `spec-status` 和 `request` 核对差异。不会自动暂存、提交、推送、启用工程、派工或写团队进度。
+- `confirm` 仅用于完整主文档和必要材料均有明确依据的情形。局部采用改用 `adopt`，`clauses` 给出明确的 FR 标题或 AC 表格行编号，例如 `["FR-01","AC-01"]`，`materials` 列出已核实的材料目标。范围不明时在原会话澄清。按授权修订正文、交互和原型后再核对真实版本。
+- 补记原有决定时须具备补记权且原决定仍适用。可用 `history` 提供 `decidedAt`（UTC，Z 结尾）、`recordedBy` 和 `stillEffective: true`。不得携带私密聊天、设备路径或凭据。
+- 保存只涉及对应仓库决定，原文保持不变。响应丢失时先复查同一版本和原请求。材料或已有决定变化后，核对实际差异再处理。认可、研发、签收和对外分享各沿已有授权。
 
-### 账本导出与落盘重试
+### 直接读取团队规格
 
-仅在用户明确完成内容确认或问题决定并要求同步仓库账本时使用：
+在原数据目录配置私有的 `team-client.json`，详见[团队来源及权限](workbench.md#团队来源及权限)。每次向新版团队服务在线核对当前账号，不读取旧缓存。服务不可用、版本不支持或授权消失时停止读取。
 
 ```sh
-yss workbench ledger-export --spec-id "$YSS_SPEC_ID" --request-id "export-001" --json
-yss workbench ledger-retry --spec-id "$YSS_SPEC_ID" --json
+yss workbench team projects --json
+yss workbench team list --project "$project_id" --query "$keyword" --json
+yss workbench team show --spec-id "$team_spec_id" --json
+yss workbench team locate --input - --json < source.json
+yss workbench team artifact --project "$project_id" --digest "$digest" --json
 ```
 
-`ledger-export` 将当前有效账本状态幂等导出至 `.yss/spec-ledger/`（对已冻结旧确认拒绝覆盖）；因目录只读等原因导致账本挂起（`pendingFlushCount > 0`）时，修复目录权限后执行 `ledger-retry` 复用原记录 ID 完成补落盘。两条命令均只写文件，不执行任何 `git` 命令。
-
-### 核实单个 Spec 状态
-
-当前源码提供 `spec-status`。先运行 `yss workbench spec-status --help` 核对已安装程序是否支持。命令按已登记的 Spec ID 精确读取，涵盖停用、已完成和已取消的记录。只知道标题时，先在同一数据目录执行 `query` 搜索关键字，将匹配项的 `specId` 作为 `YSS_SPEC_ID`。
-
-```sh
-yss workbench query --entity spec --q "$YSS_SPEC_TITLE" --activity all --include-closed --json
-yss workbench spec-status --spec-id "$YSS_SPEC_ID" --json
-yss workbench --data-dir /absolute/personal-data spec-status --spec-id "$YSS_SPEC_ID" --json
-```
-
-省略 `--json` 时直接打印格式化的状态对象。使用 `--json` 时从 `yss.output` 信封的 `result` 取同一对象，`command` 为 `workbench.spec-status`。
-
-| 输出字段 | 用途 |
-| --- | --- |
-| `revision`、`readAt`、`specId`、`projectId`、`title`、`active` | 核对记录身份、数据修订号和读取时间。项目与 Spec 均启用时 `active` 为 `true`。 |
-| `projectRoot`、`sourcePath`、`sourceHealth`、`sourceMessage`、`sourceModifiedAt` | 核对登记工程、相对来源路径及本次读取诊断。 |
-| `content.status`、`content.scope`、`content.canConfirm`、`content.blockers`、`content.metadataError` | 核对内容状态、确认范围、当前确认条件及对应阻塞原因。 |
-| `content.artifactDigest`、`content.observedArtifactDigest`、`content.confirmedVersion` | 分别核对当前采用的产物摘要、原工程当前可观察的产物摘要及已有确认版本。 |
-| `content.materialReviewDigest`、`content.materialChanges`、`content.needsReconfirmation` | 查看材料核实摘要、材料变化及当前范围是否已就绪并需重新确认。 |
-| `content.questions` | 按 `id`、`title`、`state`、`blocking` 查看问题及处理状态。 |
-| `effective`、`personal`、`stageRecords` | `effective` 为有效进度三层投影（`team`/`archive`/`personal`），`personal` 为个人当前阶段/状态/下一步/阻碍，`stageRecords` 为 8 阶段个人记录。三者互不覆盖。 |
-| `progress` | 汇总有效进度的 `status`、`primaryStage`、`activeStages`、`validity` 和 `attention`，以及 `goalVersion`、`goalSpecDigest`、`lastVerifiedAt`、`blocker`、`nextAction` 和 `currentVersions`。 |
-
-未知 ID 返回命令错误。已登记的 Spec 来源缺失或不可读时，命令仍返回该记录及 `sourceHealth`、`sourceMessage` 等诊断。成功退出表示状态读取完成，内容能否确认与目标是否已验收须查看各自字段及记录。
-
-### 记录已取得的内容确认
-
-用户确认采用具体规格与关联材料后，用 `spec-status` 核对当前 `result.content.scope`、`artifactDigest` 和确认条件。命令复用桌面和浏览器工作台的内容确认操作与材料快照。确认过的版本可从 `result.content.confirmedVersion` 回读。生命周期阶段验收继续使用其实际范围与证据。
-
-```sh
-yss workbench confirm-content --spec-id "$YSS_SPEC_ID" --scope "$YSS_CONFIRMED_SCOPE" \
-  --artifact-digest "$YSS_CONFIRMED_DIGEST" --request-id "$YSS_REQUEST_ID" \
-  --expected-revision "$YSS_REVISION" --json
-```
-
-`--expected-revision` 可选，传入时校验工作台当前修订号避免并发覆盖。
-
-### 核实生命周期状态
-
-```sh
-yss workbench lifecycle-status --help
-yss workbench lifecycle-status --spec-id "$YSS_SPEC_ID" --json
-```
-
-`lifecycle-status` 按登记的 Spec ID 读取当前生命周期，沿用原工作台的数据目录。JSON 信封的 `command` 为 `workbench.lifecycle-status`。在 `result` 查看 `sourceHealth`、`sourceMessage` 和 `contentStatus`，在 `result.progress` 查看目标 `goal`、目标版本 `goalVersion`、整体状态 `status`、证据适用性 `validity`、提醒 `attention` 和证据摘要 `evidenceDigest`。各 `stages` 项提供阶段范围、进度、证据及确认记录。存在可自动确认的阶段时，`autoConfirmableStages` 会列出这些阶段。通过 `lifecycle --spec <SpecID> --json` 可查看完整任务、阶段记录和历史。
-
-### 查询和上报团队轮次
-
-先按[团队 Spec 生命周期](workbench.md#团队-spec-生命周期)为本机团队 CLI 数据目录配置账号。`--spec-id` 使用团队 Spec ID。可在团队工作台的详情地址或 `team list` 输出中取得。详情返回同轮的采用版本、候选、共享修订、必验覆盖、历史与签收定位 `workbenchPath`。
-
-```sh
-yss workbench --data-dir "$YSS_TEAM_CLI_DIR" team projects --json
-yss workbench --data-dir "$YSS_TEAM_CLI_DIR" team list --project product --query 规格 --json
-yss workbench --data-dir "$YSS_TEAM_CLI_DIR" team show --spec-id "$YSS_TEAM_SPEC" --json
-yss workbench --data-dir "$YSS_TEAM_CLI_DIR" team report --spec-id "$YSS_TEAM_SPEC" --input report.json --save-only --json
-yss workbench --data-dir "$YSS_TEAM_CLI_DIR" team submit --project product --spec-id "$YSS_TEAM_SPEC" --operation-id "$YSS_TEAM_OPERATION" --json
-```
-
-`team locate --input` 接受项目与来源，文件来源填写 `kind: file`、仓库身份与 Git 根相对路径。工单来源填写 `kind: issue`、仓库身份与工单编号。`team report --input` 接受 `kind: report`、`operationId`、`projectId`、`roundId`、`goalVersion`、`candidate`、`step`、`state` 与 `summary`。`state` 可用 `doing`、`done` 或 `blocked`。逐项凭证在 `evidence` 中填写适用条款、实际检查、观察、结果和出处。运行中的作业可用 `team bind --input` 绑定，使用返回的 `recordId` 作为原轮上报的 `bindingId`。
-
-`team pending` 从本机读回已保存报告，`team receipt` 从共享端核对一次实际受理。重试保留原操作标识和原内容。有权管理成员和验收人从工作台的规格详情办理开轮和决定。
-
-### 通过远程工单管理生命周期
-
-在「规格管理 → Spec 详情 → 生命周期」设置本轮目标，从已配置的工单仓库预览范围并关联现有工单。没有合适工单时，可明确新建并关联。工单绑定读回成功后，该轮的共享结果从工单读取，切换前的 Git 分支同步记录可在历史中查阅。未绑定轮次继续使用本机进展和已有 Git 同步。
-
-使用工作台现有的 `gh` 或 `glab` 登录。拥有工单管理权限的账号可绑定和更新，读取权限决定可见的工单和记录。需要同步项目现有阶段标签时，在项目 `.template-spec/agents/issue-tracker.md` 的 `tracker.lifecycleLabels` 按阶段配置实际标签名称。例如 `implementation: yss:implementation`。工作台在绑定预览中显示这些标签，以便核对共享范围。
-
-```sh
-yss workbench lifecycle-issue --spec-id "$YSS_SPEC_ID" --help
-yss workbench lifecycle-issue --spec-id "$YSS_SPEC_ID" --json
-yss workbench lifecycle-issue --spec-id "$YSS_SPEC_ID" --round "$YSS_ROUND" --json
-```
-
-带 `--input` 时可查询 `sources`、预览 `preview`、绑定 `bind`、明确建票 `previewCreate` 与 `create`，或在已结束轮次使用 `previewNext` 与 `openNext` 选择另一条工单。预览返回的 `token` 带入相应提交。人工决定和重新核实使用读回的 `version`。写入中断时沿用原 `requestId` 和原输入，或使用 `resumePending`。
-
-已绑定轮次沿用 `lifecycle-confirm` 或 `progress cancel-goal` 时，通过 `--expected-remote-version` 提交做决定前核对的版本。通过 `progress confirm` 上报时使用 JSON 字段 `expectedRemoteVersion`。退回时填写明确可共享的原因，分别使用 `--shared-reason` 或 `sharedReason`。
-
-个人进度用 `workbench spec-advance`，团队轮次用 `workbench team report`。旧单机进展写入命令已退役。
-
-阶段进展可根据现有实现、工单和已记录的检查结论直接上报，摘要说明本次判断的依据与未完成范围。工程版本、检查输入和证据只在需要定位适用范围或记录实际候选时补充。已有结果仍适用时可以复用。
-
-### 自动获取生命周期状态建议
-
-```sh
-yss workbench recommend-status --help
-yss workbench recommend-status --spec-id "$YSS_SPEC_ID" --json
-```
-
-`recommend-status` 适用于脚本中的只读、非交互核实，按严格优先级（1. 停用记录 `restoreRegistration` → 2. 来源缺失/不可读 `checkSource` → 3. 元数据损坏/账本篡改或改名歧义/阻塞问题/待回写 `reviewContent` → 4. 活跃团队共享轮次 → 5. 有效进度阻塞 `resolveBlocker` → 6. 内容 `ready`/需重新确认 `reviewContent` → 7. 按个人阶段给出 `continue`/`complete`）返回确定性建议。JSON 信封的 `command` 为 `workbench.recommend-status`，不返回自动内容确认或自动业务验收动作。
-
-| `recommendedAction` | 处理事项 |
-| --- | --- |
-| `restoreRegistration` / `checkSource` / `reviewContent` | 恢复登记，核实来源文件、元数据或账本冲突，或请用户在工作台确认内容版本。 |
-| `resolveBlocker` | 查看并处理当前阻塞项或待澄清问题。 |
-| `continue` / `complete` | 按当前个人阶段或团队轮次继续推进，或确认全部阶段已完成。 |
-
-### 历史 Rust 单机工作台退役命令说明（W2-DEF-01）
-
-以下单机生命周期写入与任务查询入口已在 Node.js `3.25.x` 工作台中退役，调用将直接返回明确指引错误：
-- `workbench query --entity task`、`workbench impact`
-- `workbench progress *`（含 `begin` / `set-goal` / `report` / `confirm` / `reconcile` / `cancel-goal` / `reopen-goal` / `observe-inputs` / `quality` / `research-sources`）
-- `workbench review-materials`、`workbench lifecycle-confirm`、`workbench lifecycle-auto-confirm`
-- `workbench lifecycle-issue --input ...`（不带 `--input` 的只读查询继续支持）
-
-历史说明（仅用于查阅 `3.24.x` 及更早 Rust 单机版旧记录）保留如下：
-
-### 核查关联 Spec
-
-`workbench impact` 读取本轮 Spec 所属和参与工程的已登记材料、阶段证据及现有提醒，包含已完成的 Spec。执行前可保存返回的 `result.baseline`，收尾时传入实际变更。每个 `--change` 写成工程 ID 与工程相对路径，以半角冒号分隔。被 Git 忽略但已登记的原型产物也可传入。
-
-```sh
-yss workbench impact --spec-id "$YSS_IMPACT_SPEC_ID" --json | jq '.result.baseline' > before.json
-yss workbench impact --spec-id "$YSS_IMPACT_SPEC_ID" --change "$YSS_IMPACT_PROJECT_ID:prototypes/example/dist/index.html" --baseline before.json --json
-```
-
-结果列出路径交集、关联阶段、报告 ID、验收引用及下一步。已有提醒为 `existing`，可比基线之后新增且命中变更的提醒为 `new`，归属待核实为 `unknown`。路径交集用于定位候选，由执行者按原条款和验收核实。核实结果沿用 `review-materials`、`progress report` 及 `progress reconcile` 保存和回读。
-
-### 自动核实并确认生命周期
-
-`progress set-goal`、`progress report` 和 `progress reconcile` 在同一写入事务内核对当前目标和实际进展，依次记录达到条件的规格、验证和最终目标确认。对已保存的进展，可直接运行以下命令，效果与 `progress reconcile` 相同。
-
-```sh
-yss workbench lifecycle-auto-confirm --help
-yss workbench lifecycle-auto-confirm --spec-id "$YSS_SPEC_ID" \
-  --request-id "$YSS_AUTO_CONFIRM_REQUEST_ID" --json
-```
-
-沿用原 `--data-dir`。命令返回写入回执，阶段状态和证据提示通过 `lifecycle-status` 查看。自动记录的 `origin` 为 `automatic`，`source` 为 `YSS 自动核实`。旧记录和人工决定可省略 `origin`。对同一目标版本明确作出的退回优先于自动确认。响应不确定时用同一 `--request-id` 和原参数重试。
-
-各阶段和步骤继续按实际工作完成。自动核实还需本轮采用的必验项都有适用依据，已安排的定向审查有结果，并达到实际终点。可从 `lifecycle` 或 `lifecycle-status` 的 `result.progress.acceptance` 查看通过数、分母和逐项结果。分母未知时显示「覆盖待核对」。合并终点绑定实际目标分支及候选，指定环境终点记录对应环境和候选。旧版结案可从历史查阅原依据。
-
-### 记录生命周期的人工决定
-
-```sh
-yss workbench lifecycle-confirm --help
-yss workbench lifecycle-confirm --spec-id "$YSS_SPEC_ID" \
-  --goal-version "$YSS_GOAL_VERSION" --stage verification \
-  --scope="$YSS_GOAL_SCOPE" --evidence-digest "$YSS_EVIDENCE_DIGEST" \
-  --source="$YSS_DECISION_SOURCE" --decision confirm \
-  --request-id "$YSS_CONFIRM_REQUEST_ID" --json
-```
-
-用户对实际范围与版本另有明确决定时，可使用 `lifecycle-confirm` 记录。阶段可选 `spec`、`verification`、`delivery`，分别对应规格、业务验收、最终目标。`--decision` 按真实决定传入 `confirm` 或 `reject`，`--source` 填实际确认人或决定出处。
-
-在同一数据目录用 `lifecycle-status --json` 读取 `result.specId`、`result.progress.goalVersion`、`result.progress.goal.scope` 和 `result.progress.evidenceDigest`，分别传给 `--spec-id`、`--goal-version`、`--scope` 和 `--evidence-digest`。范围原样传入。摘要由工作台生成，用于核对决定所采用的进展快照。写入时会核对当前目标、范围、证据和阶段条件，变化后重新核实用户决定适用的版本。
-
-JSON 信封的 `command` 为 `workbench.lifecycle-confirm`。响应不确定时，可在同一数据目录沿用原参数和 `--request-id` 重试。原请求已提交时返回原回执，同 ID 参数变化时返回冲突。新决定使用新的请求 ID。生命周期确认绑定目标及阶段证据，主 Spec 的内容确认入口见 [工作台说明](workbench.md#主-spec-与内容确认)。
-
-### 从项目工单共享推进 Spec
-
-`workbench lifecycle-issue --spec-id "$YSS_SPEC_ID" --json` 读取已配置 tracker 的当前工单、采用版本、执行计划和经核对的步骤状态。查看和登记无需创建工单。
-
-需要写入时使用 `--input` 并沿用相同数据目录。首次授权推进使用 `start`，提供稳定的 `requestId` 及带 `steps` 的 `goal`。 自动复用已有工单时按正文单独一行的 `Spec: <源仓库身份>/<仓库相对路径>` 核对，发现多个匹配时保留候选供核对。每步指定稳定标识、阶段、标题、前置步骤与验收引用，可指定负责工程。接手已共享的轮次时可省略 `goal`。回执待核对时沿用原请求标识，或提交 `resumePending` 查找已生效结果。
-
-目标明确后，用返回的 `version` 和 `setTarget` 补录待明确的终点。通过 `updatePlan` 保存范围内调整后的步骤。同一阶段同一工程有多个步骤时，在 `scopeRefs` 中用 `step:<标识>` 绑定所报步骤。验收引用、工程版本和凭据可按需附上。仅交接的轮次使用 `handoff` 终点，并记录实际交接完成。再次委托独立研发时使用新目标和新轮次。
-
-已获共享授权的 Pi 作业可用 `spec_lifecycle` 读取并接手当前轮次。工单决策沿用回读的 `version`，报告沿用 `start` 返回的 `goalVersion` 与 `specDigest`。需要保留检查输入时，可在执行前调用 `observeInputs`，提供 `projectId` 及工程内相对 `paths`。将返回的 `inputs`、`version` 分别放入报告的 `inputPaths`、`versions` 数组。采集凭据不写入工单。同阶段、同工程的多个步骤采用相同凭据时，可在一条报告的 `scopeRefs` 里列出多个 `step:<标识>`。
-
-### 上报生命周期进展
-
-`3.12.0` 新增以下入口，安装程序须先核实 `yss workbench progress --help`。
-
-```sh
-yss workbench --data-dir /absolute/personal-data progress set-goal --input /absolute/goal.json --request-id goal-request-001 --json
-yss workbench --data-dir /absolute/personal-data progress report --input /absolute/report.json --request-id report-request-001 --json
-yss workbench --data-dir /absolute/personal-data progress confirm --input /absolute/confirmation.json --request-id confirm-request-001 --json
-yss workbench --data-dir /absolute/personal-data progress reconcile --spec-id <SpecID> --request-id reconcile-request-001 --json
-```
-
-`--input -` 从标准输入读取 JSON，最大 1 MiB。本节仅记录旧版 `progress` 接口。轻量 CLI 已退役此写入入口，个人阶段请向同一目录的在线服务提交 `spec-advance`。`--request-id` 标识一次逻辑操作，重试沿用原 ID 和原载荷。同 ID 不同内容返回冲突。响应不确定时先查询回执，命令错误中的 `requestId` 可用于核对。每次成功响应返回统一信封和事务 revision。
-
-没有轮次也可查阅、审批和做已授权的独立工作。首次记录进展时可用 `progress begin --input` 提交 `specId`、实际采用的 `specDigest` 和本次 `stage`。交付终点暂不明确时沿原轮补齐事后取得的结果。用户明确委托到本地验收通过时，可在同一输入填入 `localAcceptance: true` 采用该终点。
-
-`set-goal` 的 JSON 示例见对应 `--help`。在办目标调整通过 `--base-goal-version` 提交原编辑版本。使用 `result.spec.content.artifactDigest` 作为新目标的 `specDigest`。选择至少一个适用阶段，目标类型为 `environment` 时填写 `target.reference`。上报前对同一数据目录运行 `yss workbench lifecycle --spec "$YSS_PROGRESS_SPEC_ID" --json`，`YSS_PROGRESS_SPEC_ID` 使用已登记的 Spec ID。从 `result.spec.record.id`、`result.progress.goalVersion` 和 `result.progress.goal.specDigest` 分别取得报告的 `specId`、`goalVersion` 和目标采用的 `specDigest`。
-
-用 `progress quality --spec-id` 查询本机委托与预算。调整时补充 `--goal-version` 和 `--input`，提交 `pause`、`resume`、`revoke`、`setRoundLimit`、`setProjectLimit` 或 `setPriority` 操作。撤销时填写 `projectId`，额度使用 `limit` 或 `null` 沿用上级。修复顺序使用 `references` 列出用户明确指定的验收或发现编号。
-
-新验收引用可以沿用旧的 `specDigest` 保存为待采用项。明确采用当前 Spec 版本后，再按实际授权用 `{"kind":"authorizeAcceptance","references":["AC-03"]}` 启用相应项的自动续修。授权沿用本轮原工程写权与额度。
-
-已明确允许备用工具时，`setBackup` 的 `backup` 提供实际核对的 `host`（`grok` 或 `dsh`）、`model`、`runtimeIdentity`、原主工程的 `projectId`、`repositoryKey` 和 `checkout`，记录 `shareSpecContext` 及 `edit` 的真实授权。填 `null` 撤销备用工具。能确认原作业未派发，或原作业已结束并已核对现有改动和新续修依据时，才选择备用。结果待核对期间保留原额度占用。原委托包含命令权限时，备用工具可由工作台在工程只读的离线沙箱复验。本轮上报保留和原反例的关联，原作业可在 `attempts[].resumedFrom` 回查。
-
-`progress research-sources --project-id` 查本机调研来源。记录使用 `kind=record` 和稳定的 `id`、`title`、`reference`、`session`，有唯一明确归属时可填实际 `specId`。归属未知时可在原 Spec 详情认领，或按实际用户选择提交 `kind=claim`、`id` 和 `specId`。保存原出处及同一关联，不改变验收进度。
-
-以下 `report.json` 示例用于目标范围内的规格阶段。替换占位值并按实际进展填写。`id` 标识一份报告，重试使用原报告 `id`、`--request-id` 和原 JSON，新报告使用新的 `id` 和 `--request-id`。
-
-```json
-{
-  "id": "<本次报告的稳定 ID>",
-  "specId": "<实际 Spec ID>",
-  "goalVersion": "<实际目标版本>",
-  "specDigest": "<目标采用的 Spec 摘要>",
-  "stage": "spec",
-  "role": "spec",
-  "progress": "doing",
-  "summary": "<已取得的实际进展>"
-}
-```
-
-`role` 为 `spec` 时可省略 `projectId`，`backend`、`frontend` 和 `integration` 须填目标中与该角色匹配的实际工程 ID。按实际情况附 `scopeRefs`、`versions` 和 `evidence`。`validity` 默认 `current`，结果未知时显式填 `unverified`。每个证据项填写 `kind`、`label`、`reference` 和可选的 `outcome`。`versions` 可从 `result.progress.currentVersions` 选择本次采用的工程版本，提交记录候选的基准，工作树摘要覆盖相对该提交的 Git diff 与未忽略的未跟踪文件。干净工作树可只填完整 commit，含未提交修改时同时填写 commit 和摘要。
-
-逐项实测写入实际候选的 `versions`。例如 `{"kind":"acceptance","reference":"AC-02","label":"保存失败后仍显示原草稿","replay":"提交时断开测试服务，再重新打开草稿","outcome":"passed"}`。已有测试记录用可回读的工程相对路径或 HTTP(S) 地址作为 `reference`，用 `acceptanceRefs` 标明实际覆盖项。规则明确要求业务签收时，该项实测后显示「待业务方签收」。本机目标可在 `set-goal` 输入中用 `acceptanceSignoffs` 明确登记适用编号。业务方可在验证阶段记录逐项签收，或由获授权的执行者依据实际答复用 `progress confirm` 提交 `acceptanceRefs` 和 `source`。也可用 `lifecycle-confirm --acceptance-ref <验收编号>`。
-
-本机验证阶段可用相同的 `acceptanceRefs` 逐项退回，填写 `decision: reject`、实际决定出处 `source` 和退回原因 `sharedReason`。终端使用 `lifecycle-confirm --decision reject --acceptance-ref <验收编号> --shared-reason <实际原因>`，同时传入当前目标和证据。相同验收条件下，新的实测通过记录仍需由有权人确认所选验收项，才能解除退回。
-
-失败记录持续适用，直到处置原反例。在凭证的 `resolvesFailures` 中记录 `reportId`、`disposition` 和 `reason`。选择 `repaired` 时，提供修复候选、原样重放的步骤和通过结果。已查明旧失败不属于本轮约定条件时，选择 `inapplicable`，留存排除依据和核对过程。
-
-遇到明确的共用行为影响，执行者可在发起定向审查前上报 `targetedReview`，例如 `{"id":"review-importer","entries":["旧模板导入"],"state":"pending"}`。上报绑定受测候选。审查结果沿同一审查标识、入口及工程范围，按实际填写 `clear`、`needsAttribution`、`regression` 或 `unrelated`，在 `observation` 留下复验或归因依据。若需纠正已证实的回归为「与本轮无关」，用 `correctsReportId` 指向原回归报告并提供对照依据。结果可查 `result.progress.targetedReviews`。
-
-局部报告可追加 `inputPaths`。执行检查前使用 `yss workbench progress observe-inputs --project <工程ID> --path <工程相对路径> --json`，可重复指定 `--path`。将输出的 `result.inputs` 和 `result.version` 分别加入 `inputPaths` 和 `versions` 数组。核实检查前后采用的是同一份输入，保留检查前采集的 `observedDigest`。输入覆盖实际共享代码、配置及生成输入，包括被 Git 忽略的文件。保存报告时会校验摘要，变化后需要重新检查。联调、合并和环境结果继续核对精确版本组合。
-
-`progress confirm` 可用 JSON 记录明确的人工决定，示例见对应 `--help`。从同一状态响应取 `result.progress.goalVersion`、原样 `result.progress.goal.scope` 和 `result.progress.evidenceDigest`，`source` 填实际出处。阶段证据、目标或版本变化后重新核实适用性。人工更正在页面填写原因、绑定当前版本，可恢复自动判定。
-
-详细 JSON 约定随模板分发到 `.template-spec/agents/workbench-progress.md`。工作台生成的 Agent 请求也携带当前身份和实际上报程序路径。能力缺失或报告失败时继续原已授权工作，记录待同步材料后核实补报。
-
-### 取消目标和开启新一轮
-
-先用 `lifecycle-status` 核对当前 `result.progress.goalVersion`。取消适用于当前尚未结束的目标，记录原因及操作来源。运行中的 Agent、CI 和工单继续由各自入口管理。取消或重开均须提供稳定的请求 ID，以便核对原回执。
-
-```sh
-yss workbench progress cancel-goal --spec-id "$YSS_SPEC_ID" --goal-version "$YSS_GOAL_VERSION" \
-  --reason "$YSS_CANCEL_REASON" --request-id "$YSS_CANCEL_REQUEST_ID" --json
-yss workbench progress reopen-goal --input /absolute/reopen.json --request-id "$YSS_REOPEN_REQUEST_ID" --json
-```
-
-`reopen.json` 包含当前已完成或已取消轮次的 `specId`、`goalVersion` 和本轮采用的 `goal`。`goal` 与 `set-goal` 的 JSON 输入同结构，`specId` 与外层一致。即使目标范围与原轮完全相同，`reopen-goal` 也会生成独立目标版本。回执中的 `result.goalVersion` 对应原操作，读取当前轮次仍使用状态查询。沿用自定义数据目录。超时时使用原输入及原 `--request-id` 核对结果。
-
-已绑定作业和远端关联的迟到结果保留原轮归属。用 `lifecycle` 查看取消原因、轮次关系及迟到报告的核实限制。`progress.roundId` 表示本轮，普通目标编辑可以生成新的 `goalVersion`。写入仍使用实际采用的 `goalVersion`。
-
-在新轮引用旧证据时，先核对当前验收范围、采用版本、实际输入及环境，再在本轮报告的实际证据之外添加 `kind: other`、`reference: "report:<原报告 ID>"` 和说明核实依据的 `label`。覆盖不足或已过期的证据仍显示待核实。合并和环境交付在交付阶段记录所选终点的实际结果。可附候选版本、合并链接、环境验收记录或运行日志。
-
-### 核实一个 Spec 的关联材料
-
-```sh
-yss workbench review-materials --input /absolute/material-review.json --request-id material-review-001 --json
-```
-
-先对同一数据目录运行 `yss workbench lifecycle --spec "$YSS_PROGRESS_SPEC_ID" --json`。`specId` 取 `result.spec.record.id`，`observedDigest` 取 `result.spec.content.materialReviewDigest`。该摘要覆盖当前来源、已确认版本和已有材料绑定。绑定或来源发生变化时重新读取并核实。材料目标路径取 `result.spec.resources` 各项的 `record.target`，或 `result.spec.content.materialChanges` 各项的 `target`。
-
-以下 `material-review.json` 示例记录一项采用新版的材料核实。替换占位值，`reason` 写本次具体核实依据。相同写入重试沿用 `--request-id` 和原 JSON。
-
-```json
-{
-  "specId": "<实际 Spec ID>",
-  "observedDigest": "<当前材料核实摘要>",
-  "reason": "<具体核实依据>",
-  "adoptLatest": ["<已关联且当前可读的本地材料路径>"]
-}
-```
-
-- `adoptLatest` 填本次采用的新版材料路径，材料须已关联且当前可读。`keepConfirmed` 填仍采用原确认版本的共用资料或依赖的路径，须有原确认且当前材料可核对。每个路径只选一种处理方式。
-- 普通核实省略 `bindings`，沿用已有绑定。调整绑定时传入完整显式绑定列表，每项填当前已关联的 `target` 和 `usage`。可选值为 `reference`（普通参考）、`follow`（整项属于本 Spec 的确认材料）和 `dependency`（实际依赖）。`dependency` 填可核对的 `scopeRef`，文本可另填 `section`，其 `start` 和 `end` 使用唯一完整行。候选对比和确认快照采用该选区，包含起止行。
-
-该命令记录适用性和材料采用依据。新版内容确认仍在工作台由用户完成。已有确认、交付决定和问题答复继续按各自版本读取。`progress set-goal`、`progress report`、`progress confirm` 和 `review-materials` 的字段格式错误会提示对应的 `--help`，缺少顶层必填字段时会列出字段名。
-
-轻量 CLI 不接触 SQLite。旧版数据接管、备份及存储维护见[桌面停服维护](desktop-build.md#停服维护)。
-
-### 当前源码的浏览器操作
-
-- 工程详情和“设置”的“工程维护”提供诊断、技能、接入、同步、脚手架、恢复和升级。先查看执行内容，核对后执行，作业在“执行记录”中查看或停止。根、Bundle、参数或文件变化时重新预览。
-- “项目 → 产品 Home”导入现有 `REPOSITORIES.md` 或等价 README，核对字段后绑定本机工程。识别有歧义时使用字段映射或人工核对，仓库关系继续在原地图维护。地图变更后重新导入、核对并保存绑定。已独立核对身份和检出的本机工程也可从已登记工程添加。
-- 在 DSH 打开「YSS 工作台」，进入对应 Spec 后选择「在 DSH 中继续」。在原生会话中核对采用版本和检出范围。 [在 DSH 办理 Spec](workbench.md#在-dsh-办理-spec)
-- 从「全部执行记录」打开旧作业，查看当轮要求、日志和差异。已有隔离成果经核对后可接收。 [查看旧执行与接收成果](workbench.md#查看旧执行与接收成果)
-- Spec 信息、问题答复和阶段进度可恢复已保存的本机草稿，并发修改按字段核对合并。内容区提供确认版本差异，旧记录缺少正文基线时保留其原确认历史。
-- “设置 → 备份与恢复”生成一致备份。恢复到新的或空的数据目录后，复制目录路径，在桌面设置中选择并核对。
-
-Bot 工作区继续提供助手和频道。独立 CLI 的 Spec 文件编辑与审阅命令沿用原有授权。远端关联读取采用 gh/glab 的已有认证。 [工作台说明](workbench.md)
-
-### 主 Spec、问题回复与确认（3.4.1 起）
-
-```text
-yss workbench register --root /absolute/project --source docs/spec/2026-11-14-user-batch-import/2026-11-14-user-batch-import-spec.md --json
-yss workbench register --root /absolute/project --source docs/spec/2026-11-14-user-batch-import/2026-11-14-user-batch-import-spec.md --refresh-only --json
-yss workbench request --spec-id <SpecID> --json
-yss workbench respond --spec-id <SpecID> --question-id OQ-01 --question-digest <SHA256> --kind answer --answer "用户已明确给出的答复" --request-id "resp-001" --json
-yss workbench respond --spec-id <SpecID> --question-id OQ-02 --question-digest <SHA256> --kind defer --reason "等待外部方案" --impact "本期不提供导入" --excluded-scope "批量导入" --review-at 2026-12-01 --review-utc-offset-minutes 480 --request-id "resp-002" --json
-```
-
-上述示例使用默认个人数据目录；若桌面使用自选目录，所有查询和写入命令都须沿用相同目录，例如 `yss workbench --data-dir /absolute/personal-data register ...`。Agent 应直接沿用工作台生成的更新要求中的目录，不另选默认库。
-
-`register` 按项目与主文件路径复用登记，保留启用状态并更新来源资源。新需求无约定时用固定创建日期与具体英文主题组成 key，主文件为 `docs/spec/<key>/<key>-spec.md`；旧 `docs/spec/topic/spec.md` 等合法路径继续支持。本次源码只归并无自身元数据的同目录同 key `-interaction.md` / `-design.md`，且要求主文档 resources 明确本地引用，kind 分别为 interaction / supplement 或 other。旧 `interaction.md → spec.md` 保留无元数据推断；旧主文件有元数据时须明确引用该本地路径，兼容原 kind。自身有有效元数据的文件、其他参考资料不因被引用而归并。个人资源和正文链接不代表新附件归属；旧无元数据文件仍可据链接推断阅读资源。
-
-发现扫描遇识别错误会告警并跳过该候选；主文件 register/refresh 停用符合归属条件的旧附件记录，刷新附件本身不合并，个人备注、答复、确认和历史不删除。改名先核实新路径未被启用/停用记录占用，更新文件与资源链接，再编辑原 Spec 的主路径，最后 register 新路径并核对原 ID；不新增登记后再合并。编辑改路径指向已归属附件会拒绝。路径变化会使旧确认不再匹配，历史仍保留；详情见[工作台说明](workbench.md)。这些识别规则是本次源码行为，不能仅凭帮助中有同名命令就推断旧安装版本支持。
-
-`respond` 只能记录用户真实答复或已同意的延期，不能代作业务决定；要求当前问题摘要，返回 `result.responseId`。延期须有原因、影响、排除范围，以及 `--review-at YYYY-MM-DD` 或 `--review-when 条件`；日期按 `--review-utc-offset-minutes`（默认 UTC）解释，关键问题须完整排除其受影响范围。`request` 的 `result.text` 保留当前问题数组。按 `question.id`、`digest` 和用途定位有效的 `response.id`，按本次授权回写尚未采纳的有效答复或延期。已采纳的决定供引用。若本次授权修订规则且业务前提确有变化，保留受影响的原问题 ID 并更新题意或影响，复读适用性后继续。变更、被替换或到期的记录单列历史原文和复查原因。工作台中选择「沿用原答复」后，仍需点击「保存答复」才产生当前问题的新答复 ID。
-
-运行中的工作台通过个人目录中私有 `session.json` 调用既有本地鉴权接口写入，保持单进程锁与 revision 校验；服务未运行才直接打开 Store。不要分享该会话文件。内容确认仅由工作台用户明确操作，绑定范围和产物摘要，不能从个人 Status=done 推断。
-
-这些能力从 3.4.1 起提供，未升级的旧版不会自动拥有；先以实际 `yss workbench --help` 核对。
-
-
-### 按条款调整并采用 Spec
-
-本节适用于声明 `spec-change` 能力的本机服务和配套 CLI。先核对 `yss workbench spec-change --help`。自定义数据目录时，在每个 `workbench` 后带同一个 `--data-dir`。查询不会登记新规格。下例假设主文中「可清空标签」和「清空后内容为空」各自唯一，分别属于 FR-01、AC-01。
-
-```sh
-status="$(yss workbench spec-change status --spec-id "$spec_id" --json)"
-change="$(printf '%s' "$status" | jq -c --arg op "$operation_id" --arg decision "$decision_id" '
-  .result | {operationId:$op, decisionId:$decision, baseDigest, sourceDigest, checkoutDigest,
-    groups:[{id:"labels",clauses:["FR-01","AC-01"],edits:[
-      {path:.sourcePath,before:"可清空标签",after:"清空标签后回焦"},
-      {path:.sourcePath,before:"清空后内容为空",after:"清空后内容为空且焦点返回输入框"}
-    ]}]}')"
-printf '%s' "$change" | yss workbench spec-change preview --spec-id "$spec_id" --json
-```
-
-由原会话提供真实决定标识 `decision_id` 和稳定的请求标识 `operation_id`。首次采用的 `baseDigest` 为 null。正文支持 2 MiB 以内的 UTF-8 文件，命令从标准输入接收最多 256 KiB 的局部修改 JSON。每个 `before` 必须在应用前一片段后仍唯一。新增可将原定位片段连同新增文字放入 `after`。删除片段需说明 `reason`，删除已采用条款还要在同组 `exclude` 中给出 `id` 和获准排除的理由。只核对外部工具已保存的修改时可省略 `edits`。
-
-同一组一起采用，只有可独立生效的变化才分组。每组可带 `answers`，按 `questionId`、`responseId` 引用已有答复。关联材料默认取本规格的本地非参考资源。通过 `materials` 指明对应的 `path`，原型可附 `inputs` 列出实际使用的页面源码路径。原型修改指向源码，生成文件由构建产生。预览不启动构建，也不写入采用记录。
-
-已有写权的直接会话可提交原请求。需核对差异的入口同时传入预览返回的 `authorization`，版本或材料变化后先重新核对。检查各组 `state` 和 `impact`，仅 `adopted` 表示本机已采用。
-
-```sh
-printf '%s' "$change" | yss workbench spec-change apply --spec-id "$spec_id" --json
-yss workbench spec-change status --spec-id "$spec_id" --operation-id "$operation_id" --json
-```
-
-断线先查原回执。修复所列缺口后可重送同一命令，或给 `apply` 传入仅含原 `operationId` 和 `"resume":true` 的对象。请求标识相同但内容不同会被拒绝。账本待落盘时沿用 `ledger-retry`。普通查询用 `request` 查看已采用正文、未纳入条款和团队进度，`query --reminder signoff` 可筛选待本人签收事项。
-
-**提交团队变更**需要独立的明确共享指令。给同一 `preview` 或 `apply` 传入 `kind` 为 `declareChange` 的团队动作。使用单独的 `operationId`，将 `request` 的 `progress.teamProjectId`、`roundId`、`goalVersion`、`teamRevision` 分别填入 `projectId`、`roundId`、`goalVersion`、`revision`。只带获准共享的 `reason`、决定来源 `source`、受影响步骤 `steps` 及按需限定的 `items`。本机补丁和私人草稿均留在原处。结果不明时用 `yss workbench spec-change status --spec-id "$spec_id" --team --operation-id "$team_op" --json` 核对团队回执。收到声明和正式纳入目标分别记录。
+`locate` 按项目与精确来源定位。文件示例为 `{"projectId":"product","source":{"kind":"file","repository":"git.example.com/group/project","path":"docs/spec/topic/spec.md"}}`。查询结果在 `result.value`，原件需另有权限并核验摘要。个人工程的决定或观察不会自动成为团队可见材料。
 
 ### 从独立 CLI 编辑 Spec 指定文件
 

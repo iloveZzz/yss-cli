@@ -179,7 +179,7 @@ function routeForArgs(args: string[], input?: string): { path: string, body?: un
     const suffix = params.toString()
     return { path: suffix ? `/api/node-specs?${suffix}` : '/api/node-specs', timeoutMs: 10000 }
   }
-  if (command === 'spec-status' || command === 'spec-source' || command === 'spec-checkout') {
+  if (command === 'spec-reader' || command === 'spec-source' || command === 'spec-checkout') {
     const specId = optionValue(args, '--spec-id')
     if (!specId) throw new NodeClientError('INVALID_INPUT', '请选择已登记的规格。', 400)
     return { path: `/api/specs/${encodeURIComponent(specId)}/${command.slice('spec-'.length)}`, timeoutMs: 10000 }
@@ -241,25 +241,29 @@ async function verifiedSession(signal?: AbortSignal): Promise<NodeSession> {
   return session
 }
 
-async function assertCapability(session: NodeSession, name: string, signal?: AbortSignal) {
+async function assertCapabilities(session: NodeSession, names: string[], signal?: AbortSignal) {
   const info = await fetchRoute<{ capabilities?: string[] }>(session, { path: '/api/node-session', timeoutMs: 5000 }, signal)
-  if (!Array.isArray(info?.capabilities) || !info.capabilities.includes(name)) {
-    throw new NodeClientError('CAPABILITY_UNSUPPORTED', '工作台未声明能力 ' + name + '，请核对 YSS Desktop 版本及平台。', 501)
+  const available = Array.isArray(info?.capabilities) ? info.capabilities : []
+  const missing = names.find(name => !available.includes(name))
+  if (missing) {
+    throw new NodeClientError('CAPABILITY_UNSUPPORTED', '工作台未声明能力 ' + missing + '，请核对 YSS Desktop 版本及平台。', 501)
   }
 }
 
 export async function requireWorkbenchCapability(name: string, signal?: AbortSignal) {
-  await assertCapability(await verifiedSession(signal), name, signal)
+  await assertCapabilities(await verifiedSession(signal), [name], signal)
 }
 
 export async function callNodeWorkbench<T>(args: string[], signal?: AbortSignal, input?: string): Promise<T> {
   const route = routeForArgs(args, input)
   try {
     const session = await verifiedSession(signal)
-    if (args[0] === 'dsh-view' && route.path.endsWith('/grant')) {
-      await assertCapability(session, 'dsh-view', signal)
+    if (args[0] === 'dsh-view') {
+      await assertCapabilities(session, ['spec-reader', 'dsh-view'], signal)
+    } else if (['query', 'spec-reader', 'spec-source'].includes(args[0])) {
+      await assertCapabilities(session, ['spec-reader'], signal)
     } else if (args[0] === 'spec-review' || args[0] === 'dsh-proposal') {
-      await assertCapability(session, args[0] === 'spec-review' ? 'dsh-review' : 'dsh-proposal', signal)
+      await assertCapabilities(session, [args[0] === 'spec-review' ? 'dsh-review' : 'dsh-proposal'], signal)
     }
     return await fetchRoute<T>(session, route, signal)
   } catch (error) {

@@ -1,3 +1,4 @@
+import { publication } from './channel-memory.js'
 import { readChannelContext, permitsRoutedSummary } from './channel-project-summary.js'
 import { channelStatusQuestion } from '../../../../protocol/contracts/bot-channel-info.js'
 import { scaffoldRequest } from '../../../../protocol/contracts/bot-scaffold.js'
@@ -8,9 +9,7 @@ import { reconcileLocalCommit } from './round-git.js'
 import { sameCheckout } from './topic-evidence.js'
 import { operationIntent } from './operation-intent.js'
 import { priorWrites } from './write-receipts.js'
-import {
-  prepareRoundDraft, prepareRoundRequest, resolveRoundProject, resolveRoundRecipient, resolveRoundWorkspace, verifySpecDispatch,
-} from './round-request.js'
+import { prepareRoundDraft, prepareRoundRequest, resolveRoundProject, resolveRoundRecipient, resolveRoundWorkspace, verifySpecDispatch } from './round-request.js'
 import { getDefaultAgentRuntimeRegistry, type AgentExtensionPolicy, type AgentSandboxMode } from '../../../agent-runtime/index.js'
 import { getRoot } from '../../../spec-governance/index.js'
 import { encodeDshRecord, recordedJob } from '../../../../kernel/storage/history.js'
@@ -421,7 +420,7 @@ export async function startRound(
       const expectedDelivery = !fromQueuedNote && Array.isArray(rawDraft.expectedDelivery)
         ? rawDraft.expectedDelivery.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
         : []
-      const referenceObj = retryOf ? { kind: 'user', roundId: retryOf } : !fromQueuedNote && rawDraft.reference && typeof rawDraft.reference === 'object' && !Array.isArray(rawDraft.reference)
+      const referenceObj = retryOf ? { kind: 'user', roundId: retryOf } : !professional?.omitReference && !fromQueuedNote && rawDraft.reference && typeof rawDraft.reference === 'object' && !Array.isArray(rawDraft.reference)
         ? (rawDraft.reference as ModelRow)
         : null
 
@@ -480,7 +479,6 @@ export async function startRound(
           // A one-off model choice must not make its reply available to the default model.
           ...(deliveryScope ? { routingScope: switchModel ? sha256(JSON.stringify([deliveryScope, actualModel])) : deliveryScope,
             routeReason: group ? group.attempt ? '仅补此人' : '分别答复' : professional?.reason } : {}),
-          // Only a desktop submission consumes its matching draft revision.
           draftVersion: usesDesktopDraft ? parsed.draftVersion : -1,
           ...(usesDesktopDraft && rawDraft.intakeId ? { intakeId: rawDraft.intakeId } : {}),
           ...(externalRequest ? { submissionSource: 'cli' } : {}),
@@ -568,6 +566,9 @@ export async function startRound(
           if (imageDigest) Object.assign(asObject(jobRecord.bot), {mobileImageDigest:imageDigest,mobileCommandDigest})
         }
 
+        const topicHistory = isDirect && usesDesktopDraft && !!internal?.manageAudience && !switchModel &&
+          !share && !group && !fromQueuedNote && !matter?.id && !conv.delegationIsolated && !channelMaterials && !parsed.channelProject && !isDelegationRun && !isDelegationWakeup
+        if(topicHistory && deliveryScope) asObject(jobRecord.bot).topicAudience = publication(ctx,conv,parsed.assistantId,!!parsed.recipientIds?.length || !!referenceObj || !!previous || !!retryOf)
         const receipts = useHome || (checkoutSnapshot && !isDelegationRun && !deliveryScope && !matter?.expert && port?.tracksWorkspaceWrites)
           ? priorWrites(ctx, rounds, conv, !channel, matter?.id) : undefined
         const info = isDirect && !group && !isDelegationRun && !isDelegationWakeup && !matter?.id && !fromQueuedNote &&
@@ -579,7 +580,7 @@ export async function startRound(
         if (info?.digest) turnContext.staticBaselineDigest += ':channel:' + info.digest
         const { assembled, plan } = fitTurn(reduceHistory => assembleTurnPromptAndSession(ctx, {
           channelBrief: info?.brief, projectSummary: info?.summary, historyBlock, historyReferenceBytes: bytes + Buffer.byteLength(opinions), reduceHistory, priorWrites: receipts,
-          deliveryScope, independent: !!group, followRound: professional?.followRound,
+          topicHistory, deliveryScope, independent: !!group, followRound: professional?.followRound,
           receiptTransfer: !!internal?.delegationWakeup?.transfer,
           matterId: matter?.id, expert: !!group || matter?.expert || channelMaterials,
           convId, conv, channel,
@@ -587,7 +588,7 @@ export async function startRound(
           assistantName, jobId, now, host,
           model: actualModel,
           roundsCount: rounds.length,
-          trimmedPrompt, rawDraft: retryOf ? { ...rawDraft, reference: referenceObj } : rawDraft, recordedReferences, expectedDelivery,
+          trimmedPrompt, rawDraft: retryOf || professional?.omitReference ? { ...rawDraft, reference: referenceObj } : rawDraft, recordedReferences, expectedDelivery,
           checkoutSnapshot, folderScope, accessMode, edit,
           useHome, homeMaps,
           filesOnly: workspace?.fileOnly,
@@ -678,7 +679,7 @@ export async function startRound(
         const waiters = new Map<string, RoundWaiter>()
         const nextRoundCount = rounds.length + 1
         const runPromise = executeRound(ctx, {
-          separateAnswer: !!group, professional: !!professional || !!group, verifyChannelDelivery: verify,
+          historyScope: topicHistory ? deliveryScope : undefined, separateAnswer: !!group, professional: !!professional || !!group, verifyChannelDelivery: verify,
           imageSourceJob: sharedImages ? internal?.consultation?.root : undefined,
           verifySubagentRecipient: !group && !fromQueuedNote && !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
             !internal?.restrictMatters && !dedicated && !matter?.automation && !matter?.expert && !channelMaterials &&
