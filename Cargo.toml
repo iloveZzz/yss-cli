@@ -1,6 +1,6 @@
 [package]
 name = "yss-cli"
-version = "4.4.1-dev.20261218"
+version = "4.4.1-dev.20261219"
 edition = "2024"
 rust-version = "1.99"
 autobins = false
