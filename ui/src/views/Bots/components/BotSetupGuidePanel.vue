@@ -642,7 +642,7 @@ function sourceLabel(source: string | null): string {
     </header>
 
     <div ref="scrollArea" class="setup-scroll flex-1 overflow-y-auto px-4 py-3">
-      <div class="w-full space-y-3">
+      <div class="w-full space-y-3" :class="{ 'channel-page': channel }">
         <div v-if="pending && !instantiatingId" role="status" class="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-2 text-xs">
           <span v-if="recovered">已找回上次创建的「{{ recovered.name }}」{{ recovered.lifecycleState === 'archived' ? '（已归档）' : '' }}，无需重复创建。</span>
           <span v-else-if="previousRequest">上次请求已受理，尚未创建。请使用相同配置重试，或开始另一项创建。</span>
@@ -1202,7 +1202,21 @@ function sourceLabel(source: string | null): string {
 </template>
 
 <style scoped>
-.setup-scroll { container-type: size; }
+.setup-scroll { container: setup-area / size; }
+
+/* Keep the preset list and the action bar in place as channel rosters change length. */
+@container (width >= 780px) and (height >= 460px) {
+  .channel-page { height: 100%; display: flex; flex-direction: column; }
+  .channel-page > * { flex: none; }
+  .channel-page > .setup-scenario-workspace:has(> .channel-setup) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 420px;
+    min-height: 0;
+  }
+  .channel-page > .setup-scenario-workspace > :not(.channel-setup) { flex: none; }
+  .channel-page > .setup-scenario-workspace > .channel-setup { flex: 1; min-height: 0; }
+}
 
 @media (max-width: 640px) {
   .setup-actions { width: 100%; }

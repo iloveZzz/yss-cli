@@ -16,6 +16,7 @@ const props = defineProps<{
   members: Assistant[]
   recipientIds: string[]
   hostId?: string
+  localInfo?: boolean
   intent: ChannelIntent
   previewRoute: (ids: string[]) => ChannelIntent
   answerId?: string
@@ -125,6 +126,7 @@ function focusInput(event: Event) {
     </Button>
     <span v-if="conflict" class="text-amber-800">引用与当前事项不同，发送前请核对归属。</span>
     <span v-if="invalid.length" class="text-destructive">所选成员已失效，请重新点名。原稿已保留。</span>
+    <span v-else-if="localInfo" role="status" class="text-muted-foreground">工作台直接答复 · 当前频道</span>
     <template v-else-if="intent.idle" />
     <span v-else-if="intent.independent" role="status">{{ intent.reason }} · {{ intent.independent.map(shortName).join('、') }}</span>
     <template v-else-if="intent.mode === 'clarify'">

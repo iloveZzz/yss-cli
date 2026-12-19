@@ -2,6 +2,7 @@
 import './project-preparation.css'
 import { useProjectPathCheck } from '../hooks/useProjectPathCheck'
 import ProjectPathFeedback from './ProjectPathFeedback.vue'
+import type { ChannelHomeDraft } from '@yss/protocol/contracts/bot-channel-info'
 import type { PathTarget } from '@yss/protocol/contracts/project-path-check'
 import PreparationRole from './PreparationRole.vue'
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, useId, watch } from 'vue'
@@ -98,6 +99,8 @@ function chooseLocation(path:string, key=pickFor.value) {
   pickFor.value=undefined
   paths.flush()
 }
+const reviewingExisting=ref(false)
+const resumedPlan=ref(false)
 const open=ref(false)
 const pending=shallowRef<Operation|'pick'>()
 const busy=computed(()=>!!pending.value)
@@ -148,6 +151,7 @@ const advanceLabel = computed(() => {
   if (status === 'confirmSkills') return '确认安装技能'
   if (status === 'blocked') return '核实后继续'
   if (status === 'running') return '继续接入'
+  if (plan.value && roles.every(role => plan.value!.input.targets[role].kind === 'reuse')) return '确认登记与绑定'
   return plan.value?.inChannelProject ? '确认在工程内创建与绑定' : '确认创建与绑定'
 })
 const elapsed = shallowRef(0)
@@ -265,6 +269,7 @@ async function run(operation:Operation) {
       const next=await apiRequest<Progress|null>('/api/home/channel',{body})
       if(current!==generation) return
       if(!next) return
+      resumedPlan.value = operation === 'latest' && reviewingExisting.value
       plan.value=next
       if(next.status==='completed' && next.resultConversationId){
         resetForm()
@@ -310,9 +315,20 @@ function edit() {
   plan.value=undefined
   error.value=''
 }
-function show() {
+function show(draft?: ChannelHomeDraft) {
   if (open.value) return
   clearPanel()
+  if (draft) {
+    resetForm()
+    options.name = draft.name ?? ''
+    // Do not guess a checkout from a display name. A missing/ambiguous role
+    // stays empty and must be picked before the existing preview can proceed.
+    for (const role of roles) {
+      const project = props.projects?.find(p => p.id === draft.projects[role])
+      options.targets[role] = { entryId: role, kind: 'reuse', root: project?.rootPath ?? '', installOnReuse: false }
+    }
+  }
+  reviewingExisting.value = !!draft
   open.value = true
   void run('latest')
 }
@@ -337,12 +353,15 @@ defineExpose({ show })
       </div>
       <div class="prepare-body home-body">
         <fieldset v-if="!plan" :disabled="busy" class="grid min-w-0 gap-2" @focusout="paths.flush" @input="error=''">
+          <p v-if="reviewingExisting && roles.every(role => options.targets[role].kind === 'reuse')" class="text-xs text-muted-foreground">
+            按频道分工预填已有仓库。请核对产品名和目录，补选空缺项。预览后再确认登记。
+          </p>
           <datalist :id="listId">
             <option v-for="p in projects" :key="p.id" :value="p.rootPath">{{p.name}}</option>
           </datalist>
           <div class="flex min-w-0 items-end gap-2">
             <label class="min-w-0 grow">产品名<Input v-model="options.name" placeholder="例如 客户协作平台" /></label>
-            <label class="min-w-0 grow">项目标识<Input v-model="options.projectKey" placeholder="例如 care" /></label>
+            <label v-if="roles.some(role => options.targets[role].kind === 'new')" class="min-w-0 grow">项目标识<Input v-model="options.projectKey" placeholder="例如 care" /></label>
             <Button v-if="usesShared" type="button" variant="ghost" size="sm" :aria-expanded="locationOpen"
               @click="locationOpen=!locationOpen">
               更改存放位置<ChevronDown :class="{ 'rotate-180': locationOpen }" />
@@ -431,6 +450,9 @@ defineExpose({ show })
           <label v-if="roles.some(role=>options.targets[role].kind==='reuse')" class="flex items-center gap-2"><Checkbox v-model="options.fillMissing" />仅补复用工程缺失资料与占位标题</label>
         </fieldset>
         <template v-else>
+          <p v-if="resumedPlan" role="status" class="text-sm font-medium">
+            上次接入尚未完成。当前显示「{{ plan.input.name }}」的原方案，请核对各仓库的操作和目录后再继续。
+          </p>
           <section v-for="entry in plan.entries" :key="entry.role">
             <div class="flex flex-wrap items-center gap-2"><PreparationRole :role="entry.role" channel />
               <span>{{actions[entry.operation]}} {{entry.count?entry.count+' 个文件':''}}</span>

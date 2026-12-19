@@ -254,6 +254,7 @@ watch(() => props.preparation?.id, id => {
   if (id) projectCheck.recheck()
 })
 watch(channelRevision, () => { confirmed.value = false }, { flush: 'sync' })
+const checkingSkills = '正在核对成员技能来源…'
 const problem = computed(() => {
   if (!answer.value || !coordinator.value) return '请重新指定默认答复与协调员。'
   if (props.projectId && !projectName(props.projectId)) return '主工程不可用，请重新选择。'
@@ -268,10 +269,42 @@ const problem = computed(() => {
     }
   }
   if (previewError.value) return previewError.value
-  if (!skillPreview.value) return '正在核对成员技能来源…'
+  if (!skillPreview.value) return checkingSkills
   if (starterCaseId.value && !starter.value) return '案例已变化，请重新选择。'
   return ''
 })
+
+const roster = shallowRef<HTMLElement>()
+const mainDirectory = computed(() => projectCheck.rows.find(row => row.projectId === props.projectId)?.directory)
+const emptyMain = computed(() => mainDirectory.value === 'empty' || mainDirectory.value === 'metadata')
+const offerProject = computed(() => props.canPrepare && !props.preparation && (!props.projectId || emptyMain.value))
+const needsReview = computed(() => !!elevated.value.length && !confirmed.value)
+const canSubmit = computed(() => !props.busy && !props.disabled && !problem.value && !projectCheck.blocked && !needsReview.value)
+const step = computed(() => {
+  if (offerProject.value || projectCheck.blocked) return 1
+  return canSubmit.value && !!props.projectId ? 3 : 2
+})
+const guidance = computed(() => {
+  if (offerProject.value && emptyMain.value)
+    return '主工程是空目录。先点「新建研发项目」，预览并确认准备。直接创建频道不会生成项目文件。'
+  if (offerProject.value)
+    return '从零开始请点「新建研发项目」，已有工程可直接选择。仅用本次材料可跳过工程配置。'
+  if (projectCheck.loading) return '正在检查工程目录和 Git 状态…'
+  if (projectCheck.blocked) return '请在成员列表下方核对工程状态，按提示处理后再创建频道。'
+  if (step.value === 3) return '工程和权限已就绪。点击下方「' + projectCheck.label('创建并打开') + '」进入频道。'
+  return (props.preparation ? '工程已准备。' : '') + '核对默认答复助手、协调员和成员分工，确认权限后点击「创建并打开」。'
+})
+function locate(selector: string, fallback?: string) {
+  const target = roster.value?.querySelector<HTMLElement>(selector)
+    ?? (fallback ? roster.value?.querySelector<HTMLElement>(fallback) : null)
+  target?.scrollIntoView({ block: 'center', inline: 'nearest' })
+  target?.focus({ preventScroll: true })
+}
+function review() {
+  if (projectCheck.blocked) locate('.project-check [role=checkbox][aria-checked=false]', '.project-check')
+  else if (needsReview.value) locate('.access-review [role=checkbox]')
+  else locate('footer button:enabled', 'footer')
+}
 
 function creationDraft(): PreparationConfig {
   return {
@@ -285,8 +318,7 @@ function creationDraft(): PreparationConfig {
   }
 }
 function submit() {
-  if (problem.value || props.disabled || props.busy) return
-  if (projectCheck.blocked || (elevated.value.length && !confirmed.value)) return
+  if (!canSubmit.value) return
   emit('instantiate', {
     skillPreviewDigest: skillPreview.value?.digest, prototypePreview: prototypePreview.value,
     ...creationDraft(),
@@ -339,10 +371,27 @@ function submit() {
       </button>
     </aside>
 
-    <section class="roster" aria-label="频道编排">
-      <div class="line between wrap">
-        <div class="line"><WorkbenchRailIcon :name="scenario.icon" class="size-9" />
-          <div><h2>{{ scenario.name }}</h2><small>{{ scenario.purpose }}</small></div>
+    <section ref="roster" class="roster" aria-label="频道编排">
+      <div class="line">
+        <WorkbenchRailIcon :name="scenario.icon" class="size-9 shrink-0" />
+        <div class="min-w-0 grow">
+          <div class="line between wrap">
+            <h2 :title="scenario.purpose">{{ scenario.name }}</h2>
+            <nav v-if="rnd && canPrepare" class="line steps" aria-label="研发协作频道创建指引">
+              <button type="button" :aria-current="step === 1 ? 'step' : undefined" :disabled="busy"
+                @click="offerProject ? emit('prepare', creationDraft()) : locate('.primary-picker [role=combobox]')">
+                <span>1</span>准备工程
+              </button>
+              <ChevronRight aria-hidden="true" />
+              <button type="button" :aria-current="step === 2 ? 'step' : undefined" :disabled="busy"
+                @click="locate('.roles [role=combobox]')"><span>2</span>核对成员与权限</button>
+              <ChevronRight aria-hidden="true" />
+              <button type="button" :aria-current="step === 3 ? 'step' : undefined" :disabled="busy" title="定位创建按钮或待确认项"
+                @click="review"><span>3</span>创建并打开</button>
+            </nav>
+          </div>
+          <small v-if="rnd && canPrepare" class="guide-copy" aria-live="polite">{{ guidance }}</small>
+          <small v-else class="channel-purpose">{{ scenario.purpose }}</small>
         </div>
       </div>
       <div class="fields">
@@ -350,8 +399,9 @@ function submit() {
         <div>主工程
           <div class="primary-picker">
             <SingleSelect aria-label="频道主工程" :disabled="busy" :model-value="projectId" size="sm"
+              content-class="channel-seat-menu" :title="projectName(projectId)"
               :options="[{ label: '暂不绑定工程', value: '' }, ...projectOptions]" @update:model-value="emit('project', $event)" />
-            <Button v-if="rnd && canPrepare" type="button" variant="outline" size="sm" class="accent"
+            <Button v-if="rnd && canPrepare" type="button" variant="outline" size="sm" class="accent" :class="{ recommended: offerProject }"
               :disabled="busy" @click="emit('prepare', creationDraft())">
               <PlusCircle />新建研发项目
             </Button>
@@ -359,7 +409,6 @@ function submit() {
         </div>
       </div>
       <small class="line folder-summary"><Users />新建独立文件夹 · {{ folderName }}（频道及新助手）</small>
-      <CreationProjectStatus :check="projectCheck" :busy="busy" />
       <div class="roles">
         <div class="role">
           <div><strong class="line"><Star class="text-amber-500" />默认答复助手</strong><small>负责一般交流</small></div>
@@ -400,6 +449,9 @@ function submit() {
                 </summary>
                 <p class="max-h-36 overflow-auto whitespace-pre-wrap break-all text-muted-foreground">{{ skillsByRole.get(m.roleScenarioId)?.detail || '空组合' }}</p>
               </details>
+              <span v-else-if="!m.dedicated" class="skill-summary text-xs">
+                {{ problem === checkingSkills ? '正在核对技能…' : '暂无技能预览' }}
+              </span>
               <small class="runtime-label" :title="runtimeLabel(m.runtime) + ' · ' + m.source">
                 <span class="truncate">{{ runtimeLabel(m.runtime) }}</span><span>{{ m.source }}</span>
               </small>
@@ -443,23 +495,27 @@ function submit() {
           <small v-if="seatProblem(m) || error.startsWith(m.name + '：')" class="seat-error">{{ seatProblem(m) || error }}</small>
         </li>
       </ul>
+      <CreationProjectStatus tabindex="-1" :check="projectCheck" :busy="busy" />
       <label v-if="projectId && previewRoles.length" class="line confirmation">
-        <Checkbox v-model="prototypePreview" :disabled="busy || !skillPreview" />
+        <Checkbox v-model="prototypePreview" class="batch-checkbox" :disabled="busy || !skillPreview" />
         <span>允许预览绑定工程内的本地静态原型（{{ previewRoles.join('、') }}，仅本频道，直接创建时授权）</span>
       </label>
-      <label v-if="elevated.length" class="line confirmation">
-        <Checkbox v-model="confirmed" :disabled="busy" />
+      <label v-if="elevated.length" class="line confirmation access-review">
+        <Checkbox v-model="confirmed" class="batch-checkbox" :disabled="busy" />
         <span>我已核对成员、工程、运行工具和权限。完全访问可在有效工作区直接写入，协作事项仍需授权。</span>
       </label>
       <small>{{ projectId ? '新助手单聊绑定各自负责的工程。点名或自动匹配一位助手时，沿用该助手在负责工程上的权限。未分配成员仅使用本次材料。' : '未绑定工程时只用本次材料，预选的技能在频道中暂不加载。' }}
         {{ mode === '成员兼任' ? '兼任者不能自行批准。' : '专职协调员只读。' }}</small>
-      <footer>
-        <p v-if="problem || error" role="alert" class="line text-destructive"><CircleAlert />{{ problem || error }}</p>
+      <footer tabindex="-1">
+        <small v-if="problem === checkingSkills" role="status">{{ checkingSkills }}</small>
+        <p v-else-if="problem || error" role="alert" class="line text-destructive"><CircleAlert />{{ problem || error }}</p>
         <small v-else aria-live="polite">新建 {{ newCount }} · 复用 {{ activeMembers.length - newCount }} · 完全访问 {{ fullCount }} · 工具或模型不同 {{ differentCount }}{{ starter ? ' · 带入草稿，不自动发送' : '' }}</small>
         <div class="line wrap justify-end">
           <Button v-if="previewError" type="button" size="sm" variant="outline" :disabled="busy"
             @click="refreshSkills++">重试核对</Button>
-          <Button type="button" size="sm" :disabled="(!!elevated.length && !confirmed) || disabled || !!problem || projectCheck.blocked" @click="submit()">{{ projectCheck.label(busy ? '创建中…' : '创建并打开') }}<ChevronRight /></Button>
+          <button v-else-if="!projectCheck.loading && (projectCheck.blocked || needsReview)" type="button" class="line accent"
+            :disabled="busy" @click="review">{{ projectCheck.blocked ? '去核对工程' : '去确认成员权限' }}<ChevronRight /></button>
+          <Button type="button" size="sm" :disabled="!canSubmit" @click="submit()">{{ projectCheck.label(busy ? '创建中…' : '创建并打开') }}<ChevronRight /></Button>
         </div>
       </footer>
     </section>
@@ -478,6 +534,16 @@ function submit() {
 .channel-presets, .roster { min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 18px; }
 .channel-presets { background: var(--setup-surface-canvas); border-right: 1px solid var(--setup-border); gap: 9px; }
 .roster { container-type: inline-size; padding-bottom: 0; }
+.roster > *, .channel-presets > * { flex-shrink: 0; }
+@container setup-area (width >= 780px) and (height >= 460px) {
+  .channel-setup { grid-template-rows: minmax(0, 1fr); }
+  .channel-presets, .roster {
+    overflow: auto;
+    scrollbar-gutter: stable;
+    scroll-padding-block: 12px 68px;
+  }
+  .roster footer { bottom: 0; }
+}
 .line { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .preset-toggle { display: none; }
 .between { justify-content: space-between; }
@@ -515,6 +581,26 @@ button:not(:disabled) { cursor: pointer; }
 .fields, .role, .seat { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .fields { grid-template-columns: minmax(0, .9fr) minmax(0, 1.3fr); }
 .primary-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.primary-picker .recommended {
+  background: color-mix(in srgb, var(--setup-accent) 7%, var(--setup-surface-card));
+  border-color: color-mix(in srgb, var(--setup-accent) 40%, var(--setup-border));
+}
+.primary-picker .recommended:hover { background: color-mix(in srgb, var(--setup-accent) 13%, var(--setup-surface-card)); }
+.steps { gap: 2px; color: var(--setup-ink-muted); font-size: 11px; flex-wrap: wrap; }
+.steps button {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 24px; border-radius: 6px;
+  padding: 2px 5px; font-weight: 500;
+}
+.steps button span {
+  display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
+  font-size: 10px; font-weight: 600; background: var(--muted);
+}
+.steps button:hover, .steps [aria-current] { color: var(--setup-accent); background: color-mix(in srgb, var(--setup-accent) 7%, transparent); }
+.steps [aria-current] span { color: var(--workbench-on-action); background: var(--setup-accent); }
+.steps > svg { opacity: .6; }
+@container (max-width: 555px) {
+  .guide-copy, .channel-purpose { min-height: 3.1em; }
+}
 .fields > * { min-width: 0; display: grid; gap: 5px; grid-template-columns: minmax(0, 1fr); font-weight: 500; }
 .role { align-items: center; grid-template-columns: minmax(165px, 1fr) minmax(230px, 52%); padding: 11px 14px; }
 .role small { margin: 2px 0 0 22px; }
@@ -526,7 +612,7 @@ button:not(:disabled) { cursor: pointer; }
 .seat {
   align-items: center;
   padding: 10px 0;
-  grid-template-columns: minmax(0, 1fr) minmax(132px, 18%) minmax(152px, 21%) minmax(132px, 16%);
+  grid-template-columns: minmax(0, 1fr) minmax(116px, 16%) minmax(196px, 23%) minmax(132px, 16%);
   gap: 8px 10px;
 }
 .mark { padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--setup-accent) 10%, transparent); color: var(--setup-accent); font-size: 10px; }
@@ -546,13 +632,15 @@ button:not(:disabled) { cursor: pointer; }
 .heading { color: var(--setup-ink-muted); padding: 7px 0; font-size: 11px; }
 .folder-summary { margin-top: -4px; }
 .duty { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.skill-summary { margin: 2px 0; color: var(--setup-ink-muted); font-variant-numeric: tabular-nums; }
+.skill-summary { margin: 2px 0; line-height: 13px; color: var(--setup-ink-muted); font-variant-numeric: tabular-nums; }
+span.skill-summary { display: block; }
 .runtime-label { display: flex; align-items: center; gap: 7px; color: var(--setup-ink); }
 .runtime-label > span:last-child { flex: none; color: var(--setup-ink-muted); }
 .reuse-note { grid-column: 1 / -1; margin-left: 37px; font-size: 11px; color: var(--setup-ink-muted); }
 .confirmation { font-size: 12px; }
 .seat-error { grid-column: 1 / -1; color: var(--destructive); }
 .source, .binding { font-size: 11px; min-width: 0; color: var(--setup-ink-muted); }
+.binding > span { overflow-wrap: anywhere; }
 .roster :deep([role=combobox]) { width: 100%; min-width: 0; max-width: 100%; }
 footer {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 9px;

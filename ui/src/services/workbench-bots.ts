@@ -77,7 +77,7 @@ export interface ChannelSettings {
   coordinatorId?: string; addCoordinator?: boolean; coordinationOnlyIds?: string[]; channelReadOnly?: boolean; memberProjectDefault?: 'channel'; memberProjects?: Record<string,string>
   purpose: string; expectedDelivery: string; memberDuties: Record<string, string>; recentWorkEnabled?: boolean }
 export interface Assistant { id: string; version: number; folderId: string | null; settings: AssistantSettings; archived: boolean }
-export interface Channel { id: string; version?: number; folderId: string | null; currentId: string; settings: ChannelSettings; archived: boolean }
+export interface Channel { id: string; creationProjectId?: string; topicProjectId?: string; version?: number; folderId: string | null; currentId: string; settings: ChannelSettings; archived: boolean }
 export interface BotFolder { id: string; name: string; collapsed: boolean }
 export interface BotProject { id: string; name: string; rootPath: string }
 export interface BotCheckout { projectId: string; name: string; path: string; branch: string | null; head: string; digest: string; identity?: string }
@@ -542,7 +542,7 @@ export interface SidebarReply {
 export interface BotCatalog {
   replies?: SidebarReply[]
   channelRuntimes?: ChannelRuntime[]
-  capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean; deleteArchivedObjects?: boolean }
+  capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean; deleteArchivedObjects?: boolean; deleteAssistants?: boolean }
   catalog: { version: number; assistants: Assistant[]; channels: Channel[]; folders: BotFolder[] }
   conversations: ConversationSummary[]
   projects: BotProject[]
@@ -576,6 +576,7 @@ export interface BotCanvasSnapshot {
   liveInFlight?: boolean
 }
 export interface BotConversationView {
+  channelAnswers?: import('@yss/protocol/contracts/bot-channel-info').ChannelAnswer[]
   intakeVersion?: number
   continuationHistory?: ChannelHistory[]
   continuationHeads?: Record<string, string>
@@ -754,6 +755,7 @@ export interface BotWorkspaceChoice {
   source: 'project' | 'home' | 'manual'; permission: BotPermission; pending: boolean; denied?: string; directories: string[]
 }
 export interface BotHomeWorkspace {
+  homeUnavailable?: boolean
   scopeRef?: string
   scopeVersion: string
   specQueries: boolean
@@ -808,6 +810,10 @@ export const getBotCatalog = (signal?: AbortSignal, replies = false) => apiReque
 export const getBotConversation = (id: string, signal?: AbortSignal) => apiRequest<BotConversationView>(resource(id), { signal })
 export const getBotHomeWorkspace = (id: string, home?: string, signal?: AbortSignal) =>
   apiRequest<BotHomeWorkspace | null>(resource(id) + '/home-workspace' + (home ? '?' + new URLSearchParams({ home }) : ''), { signal })
+export const previewAssistantDeletion = (ids: string[]) =>
+  apiRequest<ArchivePreview>('/api/bots', { body: { action: 'previewAssistantDeletion', ids } })
+export const deleteAssistants = (version: number, ids: string[]) =>
+  apiRequest<ArchiveResult>('/api/bots', { body: { action: 'deleteAssistants', version, ids } })
 export const previewArchivedCleanup = () =>
   apiRequest<ArchivePreview>('/api/bots', { body: { action: 'previewArchivedCleanup' } })
 export const deleteArchivedObjects = (version: number, targets: ArchiveTarget[]) =>
@@ -862,6 +868,8 @@ export const resumeWaitingChannelAnswer = (id: string, root: string, member: str
   apiRequest<BotRound>(resource(id) + '/consultation-resume', { body: { root, member }, trackIntent: false, retryUncertain: false })
 export const retryChannelAnswer = (id: string, root: string, member: string, previous: string, images: string[]) =>
   apiRequest<BotRound>(resource(id) + '/consultation-retry', { body: { root, member, previous, images }, trackIntent: false, retryUncertain: false })
+export const askChannelInfo = (id: string, body: import('@yss/protocol/contracts/bot-channel-info').ChannelQuestion) =>
+  apiRequest<{ id: string }>(resource(id) + '/channel-info', { body })
 export const sendBotTurn = (id: string, body: BotSend) =>
   apiRequest<BotRound>(resource(id) + '/rounds', { body, trackIntent: false, retryUncertain: false })
 export const checkBotReceipt = (id: string, requestId: string, { withdraw, ...options }: { signal?: AbortSignal; priority?: RequestPriority; withdraw?: boolean } = {}) =>

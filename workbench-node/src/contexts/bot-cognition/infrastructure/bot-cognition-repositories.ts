@@ -75,6 +75,7 @@ type BotMemoryKind =
 
 const DIRECTORY_INDEX_PATHS: Partial<Record<BotDirectoryKind, readonly IndexedJsonPath[]>> = {
   botChannelMatter: ['$.projectId', '$.status'],
+  botChannelReceipt: ['$.bot.conversationId'],
   botConversation: ['$.projectId', '$.status'],
   botCognitiveReview: ['$.projectId', '$.status'],
   botDelegationBatch: ['$.status'],

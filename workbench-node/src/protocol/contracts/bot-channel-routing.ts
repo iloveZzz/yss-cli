@@ -1,3 +1,4 @@
+import { channelStatusQuestion } from './bot-channel-info.js'
 import { assignedChannelProject, capableMembers, capabilityIssue, channelWork, implementationIntent, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
 import { topicPreviewOnly, instructionText, writeRestriction } from './bot-matter-control.js'
 
@@ -117,6 +118,7 @@ export function routeChannel(prompt: string, recipients: string[], roles: Record
     const issue = capabilityIssue(text, roles[id] ?? 'custom', capability?.(id))
     return { mode: 'direct', id, reason: '点名直达', ...(task.home && { homeSetup: true }), ...(issue && { needsCapability: true, warning: issue }) }
   }
+  if (!explicitMatter && !recipients.length && channelStatusQuestion(prompt)) return { mode: 'answer', reason: '频道工程概况' }
   if (explicitMatter || recipients.length > 1 || needsCoordination(text) || writeRestriction(prompt) ||
       /另建事项|新建事项|新事项|另一个(?:问题|目标)|独立(?:目标|事项)/.test(text)) {
     if (task.home) return { mode: 'coordinate', reason: '多工程接入', homeSetup: true }

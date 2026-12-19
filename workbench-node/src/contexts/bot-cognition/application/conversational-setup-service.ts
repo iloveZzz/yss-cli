@@ -1530,7 +1530,12 @@ export class BotConversationalSetupService {
         this.discoverVisibleSkillsMap(actor.allowedProjectIds, this.skillTargets(dryRun.operations)))
     assertReusedSkills(this.workbench, proposal.scenarioRequest?.reusedSkills, this.bundleProfiles?.cachedCatalogSync(),
       dryRun.operations, new Map(catalog.assistants.map(a => [String(a.id), String(asObject(a.settings).profile ?? 'custom')])))
-    for (const [conv, id] of bindings) conv.checkout = checkouts.get(id)
+    for (const [conv, id] of bindings) {
+      const checkout = checkouts.get(id)
+      if (!checkout || checkout.projectId !== id)
+        throw new WorkbenchError('CONFLICT', '工程检出未核实，未创建助手或频道。请重新检查工程。', 409)
+      conv.checkout = checkout
+    }
 
     // FR-03.3: Invalidate pending edit grants for affected assistants & stale @mentions for modified channels (preserve drafts!)
     if (affectedAssistantIds.size > 0 || channelMemberUpdates.size > 0) {

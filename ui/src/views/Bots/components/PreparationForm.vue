@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import PreparationGuide from './PreparationGuide.vue'
+import PreparationDirectory from './PreparationDirectory.vue'
 import { watch, computed, onMounted, reactive, shallowRef, useId } from 'vue'
 import { ArrowRight, FolderOpen, Folder, CircleAlert } from '@lucide/vue'
 import { useProjectPathCheck } from '../hooks/useProjectPathCheck'
@@ -271,7 +272,6 @@ async function preview() {
     <div class="form-scroll" :class="{'with-guide':channel}">
       <div class="form-column"><slot />
       <fieldset :disabled="busy" @focusout="paths.flush">
-        <datalist :id="id + '-parents'"><option v-for="path in channel && !paths.legacy ? paths.parents : parents" :key="path" :value="path" /></datalist>
         <datalist :id="id + '-projects'"><option v-for="p in projects" :key="p.id" :value="p.rootPath">{{ p.name }}</option></datalist>
         <div v-if="locked" class="current-target">
           <strong>{{ locked.name }}</strong>
@@ -284,7 +284,10 @@ async function preview() {
             <Input :id="id+'-key'" v-model="name" placeholder="例如 staff" maxlength="96" required />
           </label>
           <div v-if="needsParent && (!channel || autoPath)" class="picker">
-            <label>存放目录<Input :id="id + '-parent'" v-model="parent" v-folder-end :list="id + '-parents'" :title="parent" placeholder="输入本机绝对路径" /></label>
+            <PreparationDirectory :id="id + '-parent'" v-model="parent" :disabled="busy"
+              :paths="channel && !paths.legacy ? paths.parents : parents" :checking="paths.checking"
+              :include-current="paths.parentChecked || paths.result?.state === 'ready'"
+              :recommended="paths.first?.parent" @choose="useParent" />
             <Button v-if="canPick" type="button" variant="outline" size="sm" aria-label="选择父目录" @click="pick()"><FolderOpen />选择</Button>
           </div>
         </div>
@@ -297,10 +300,6 @@ async function preview() {
           </div>
         </details>
         <ProjectPathFeedback v-if="channel && !locked" :check="paths" @use="useParent" @choose="chooseParent" />
-        <p v-if="missingSeven" role="alert" class="prepare-error">当前 CLI 不支持七模块 DDD，请升级或主动改选六模块、MVC。</p>
-        <p v-if="engine === 'loading'" role="status" class="hint">正在核对 CLI 支持的初始化方式…</p>
-        <p v-if="engine === 'legacy'" class="hint">当前 CLI 无法在已有目录生成应用或提交生成文件。请指定新目录、仅安装工程资源或升级 CLI。</p>
-        <p v-if="engine === 'missing'" class="hint">无法读取 CLI，请核对安装后重试，也可复用 Git 工程或仅初始化 Git。</p>
         <section v-for="row in rows" :id="id+'-target-'+row.role" :key="row.role" class="target" :aria-label="roleLabel[row.role] + '工程'">
           <PreparationRole :role="row.role" :channel="channel" />
           <div class="settings">
@@ -338,8 +337,9 @@ async function preview() {
                 <label>Group ID<Input :id="id+'-group'" v-model="groupId" placeholder="com.example" required /></label>
                 <label>基础包名<Input :id="id+'-package'" v-model="basePackage" placeholder="com.example.staff" required /></label>
                 <label>工程版本<Input v-model="projectVersion" maxlength="80" required /></label>
-                <label v-if="recipes.length">平台配方
-                  <SingleSelect v-model="recipe" :options="recipes" :title="recipes.find(item => item.value === recipe)?.label" aria-label="Java 平台配方" placeholder="使用 CLI 默认配方" :disabled="busy" />
+                <label class="recipe">平台配方
+                  <SingleSelect v-model="recipe" :options="recipes" :title="recipes.find(item => item.value === recipe)?.label"
+                    aria-label="Java 平台配方" :placeholder="engine === 'loading' ? '正在读取平台配方…' : '使用 CLI 默认配方'" :disabled="busy || !recipes.length" />
                 </label>
               </div>
               <div v-if="row.mode === 'reuse'" class="options">
@@ -348,7 +348,7 @@ async function preview() {
                 </label>
                 <span class="hint">保留已有代码和未提交改动</span>
               </div>
-              <div v-else-if="row.mode !== 'git' && (scaffold(row) || engine === 'available')" class="options">
+              <div v-else-if="row.mode !== 'git' && (scaffold(row) || (!channel && engine === 'available'))" class="options">
                 <label v-if="scaffold(row)" class="check"><Checkbox v-model="row.skills" :disabled="busy" />安装对应技能</label>
                 <label v-if="!channel && engine === 'available'" class="check"><Checkbox v-model="row.commit" :disabled="busy" />仅在本地提交本次生成的文件</label>
               </div>
@@ -364,8 +364,12 @@ async function preview() {
       <PreparationGuide v-if="channel" :title="product" :items="guide" :scope="scope" @inspect="focusTarget"/>
     </div>
     <p v-if="error || issue" role="alert" class="prepare-error"><CircleAlert :size="16" />{{ error || issue }}</p>
+    <p v-else-if="engine === 'missing'" class="engine-hint" role="status">无法读取 CLI，请核对安装后重试，也可复用 Git 工程{{ channel ? '。' : '或仅初始化 Git。' }}</p>
+    <p v-else-if="missingSeven" role="alert" class="prepare-error">当前 CLI 不支持七模块 DDD，请升级或主动改选六模块、MVC。</p>
+    <p v-else-if="engine === 'legacy'" class="engine-hint" role="status">当前 CLI 无法在已有目录生成应用或提交生成文件。请指定新目录、仅安装工程资源或升级 CLI。</p>
     <div class="prepare-actions">
-      <span class="hint">{{ channel ? included + ' 个工程 · 1 个产品 Home' : '预览不会写入工程目录' }}</span>
+      <span v-if="engine === 'loading'" class="hint" role="status">正在核对 CLI…</span>
+      <span v-else class="hint">{{ channel ? included + ' 个工程 · 1 个产品 Home' : '预览不会写入工程目录' }}</span>
       <Button type="button" variant="outline" size="sm" @click="emit('close')">取消</Button>
       <Button type="submit" :disabled="busy || paths.blocked || unsupported || engine === 'loading'" size="sm">
         {{ props.busy ? '正在预览…' : '预览工程变更' }}<ArrowRight />
@@ -385,12 +389,14 @@ fieldset { padding: 0; border: 0; min-width: 0; margin: 0; }
 .additional .fields {margin-top:8px;}
 .preferences {padding:10px 0;border-top:1px solid var(--yss-colors-border);}
 .current-target { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-.current-target span, .hint, .path-label { color: var(--brand-color-text-secondary); }
+.current-target span, .hint, .engine-hint, .path-label { color: var(--brand-color-text-secondary); }
+.engine-hint { padding: 8px var(--prep-inset); border-top: 1px solid var(--yss-colors-border); }
 .path-label { display: flex; width: 100%; gap: 7px; align-items: center; }
 .path-label svg { flex: none; }
 .fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 10px; }
 .product { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.7fr); }
-.java { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); }
+.java { grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); }
+.java .recipe { grid-column: auto; }
 .recipe { grid-column: 1/-1; }
 .fields label { display: grid; min-width: 0; grid-template-columns: minmax(0,1fr); gap: 4px; font-weight: 500; }
 .target { display: grid; grid-template-columns: 116px minmax(0,1fr); gap: 12px; border-top: 1px solid var(--yss-colors-border); padding: 11px 0; }
@@ -399,6 +405,7 @@ fieldset { padding: 0; border: 0; min-width: 0; margin: 0; }
 .picker, .modes, .options, .check, .map-key { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .picker { align-items: end; }
 .picker > :first-child { min-width: 0; flex: 1; }
+.picker :deep([data-slot=button]) { height: 30px; }
 .path-input { position: relative; }
 .path-input > svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--brand-color-text-secondary); pointer-events: none; }
 .path-input :deep(input) { padding-inline-start: 31px; }
@@ -412,10 +419,6 @@ fieldset { padding: 0; border: 0; min-width: 0; margin: 0; }
 .modes :deep(.origin) { width: 112px; }
 .modes :deep(.mode) { width: 168px; }
 fieldset > p { margin-block: 10px; }
-@container (min-width: 685px) {
-  .java { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(270px, 1.9fr); }
-  .recipe { grid-column: auto; }
-}
 @container (max-width: 615px) {
   .target { grid-template-columns: minmax(0,1fr); gap: 7px; }
   .project-role { min-height: 20px; }

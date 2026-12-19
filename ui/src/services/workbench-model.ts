@@ -7,7 +7,7 @@ export type Status = keyof typeof statuses
 export type Health = 'available' | 'missing' | 'unreadable' | 'unsupported' | 'oversized'
 export const healthLabels = { available: '可访问', missing: '缺失', unreadable: '不可读', unsupported: '不支持', oversized: '超过读取上限', external: '外部链接，未探测' }
 export type ProjectDisposition = 'registered' | 'archived' | 'removed'
-export interface ProjectRecord { id: string; name: string; rootPath: string; active: boolean; disposition?: ProjectDisposition; createdAt: string; updatedAt: string }
+export interface ProjectRecord { id: string; name: string; rootPath: string; active: boolean; disposition?: ProjectDisposition; deletionPending?: boolean; createdAt: string; updatedAt: string }
 export interface ResourceRef { kind: 'supplement' | 'prototype' | 'interaction' | 'other'; label: string; targetType: 'local' | 'web'; target: string; usage?: 'confirm' | 'reference' }
 export interface SpecRecord { titleOrigin?: 'document' | 'custom' | 'unknown'; id: string; projectId: string; sourcePath: string; title: string; stage: Stage; status: Status; nextAction: string; blocker: string; notes: string; resources: ResourceRef[]; active: boolean; createdAt: string; updatedAt: string; lastVisitedAt: string | null }
 export interface ProjectView { sourceDirectories: string[]; record: ProjectRecord; available: boolean; message: string | null }
@@ -29,7 +29,7 @@ export interface MutationRequest {
   expectedTarget?: string
   requestId?: string
 }
-export interface MutationResult { revision: number; projectId: string | null; specId: string | null; taskIds: string[]; viewId: string | null; responseId?: string | null; goalVersion?: string | null; confirmation?: ConfirmationRecord; remoteIssue?: { summary: RemoteRound | null; problem: string | null }; flushedCount?: number; remainingCount?: number; errors?: { id: string; message: string }[]; exportedCount?: number }
+export interface MutationResult { revision: number; deletionPending?: boolean; projectId: string | null; specId: string | null; taskIds: string[]; viewId: string | null; responseId?: string | null; goalVersion?: string | null; confirmation?: ConfirmationRecord; remoteIssue?: { summary: RemoteRound | null; problem: string | null }; flushedCount?: number; remainingCount?: number; errors?: { id: string; message: string }[]; exportedCount?: number }
 
 export type WorkEntity = 'spec' | 'task'
 export type Layout = 'list' | 'board'

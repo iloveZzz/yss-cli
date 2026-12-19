@@ -2577,7 +2577,7 @@
 }
 .bot-nav-sheet { display: grid; padding: 0; background: var(--bot-surface-nav, #eff0f2); }
 .bot-nav-sheet .bot-navigation { margin: 0; }
-.bot-nav-sheet .bot-nav-head { padding-inline-end: 44px; }
+.bot-nav-sheet .bot-catalog .bot-nav-head { padding-inline-end: 44px; }
 .bot-settings-caption { font-size: 11px; font-weight: 500; line-height: 1.25; color: var(--workbench-secondary); }
 .bot-settings-sheet[data-slot="sheet-content"] { padding: 0; gap: 0; overflow: hidden; }
 .bot-settings-sheet > .bot-settings-header {

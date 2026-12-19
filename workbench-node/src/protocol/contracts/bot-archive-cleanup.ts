@@ -7,6 +7,7 @@ export interface ArchiveItem extends ArchiveTarget {
   name: string
   conversationCount: number
   memberOf: string[]
+  coordinatorOf?: string[]
 }
 
 export interface ArchivePreview {

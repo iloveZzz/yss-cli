@@ -1,5 +1,5 @@
 import { registerDiscussionRoutes } from './spec-discussion.js'
-import { checkProjectAccess } from '../project-access.js'
+import { checkProjectAccess, interactiveWorkspaceAccess } from '../project-access.js'
 import type { Express, Request, Response } from 'express'
 import { z } from 'zod'
 import {
@@ -583,6 +583,12 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
 
   app.post('/api/commands', ctx.localRead(async (request, signal) => {
     const action = request.body?.action
+    if (action?.kind === 'deleteProject') {
+      const access = interactiveWorkspaceAccess(ctx, request)
+      if (!access) throw new WorkbenchError('FORBIDDEN', '仅本机有写权限的用户可以删除工程。', 403)
+      await access(identifier.parse(action.projectId), 'write')
+      signal.throwIfAborted()
+    }
     if (typeof action?.specId === 'string') {
       const spec = ctx.workbench.spec(identifier.parse(action.specId))
       const prior = ctx.jobLedger.requestReceipt(identifier.parse(request.body.requestId))

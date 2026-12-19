@@ -431,7 +431,7 @@ export class ConversationMutationService {
       const current = this.ctx.directoryRepo.findForWrite(BOT_CONVERSATION_KIND, change.id)
       if (!current) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
       if (Number(current.version ?? 0) !== change.version) {
-        throw new WorkbenchError('CONCURRENT_CHANGE', '会话设置已变化，请刷新并核对后重试。', 409)
+        throw new WorkbenchError('CONCURRENT_CHANGE', '会话设置已变化，请刷新并核对后重试。', 409, { reason: 'conversationVersion' })
       }
       return current
     }

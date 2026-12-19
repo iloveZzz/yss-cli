@@ -12,12 +12,12 @@ type ReceiptContext = {
 }
 
 // The request id alone is not authority to change another conversation.
-function address(conversationId: string, requestId: string) {
+export function channelReceiptAddress(conversationId: string, requestId: string) {
   return { kind: 'botChannelReceipt' as const, id: sha256(JSON.stringify([conversationId, requestId])) }
 }
 
 export function channelSubmission({ store, directoryRepo }: Pick<ReceiptContext, 'store' | 'directoryRepo'>, conversationId: string, requestId: string) {
-  const key = address(conversationId, requestId)
+  const key = channelReceiptAddress(conversationId, requestId)
   if (directoryRepo.has(key.kind, key.id))
     throw new WorkbenchError('CONFLICT', '原请求已撤回或已有受理记录，请核对原回执。', 409, { botRequestPending: 'true' })
   return {
@@ -41,7 +41,7 @@ export function channelSubmission({ store, directoryRepo }: Pick<ReceiptContext,
 // Closing and accepting compete for the same record in the job transaction.
 export function checkChannelReceipt({ store, directoryRepo, jobLedger, chatMedia: media }: ReceiptContext,
   conversationId: string, requestId: string, withdraw: boolean) {
-  const key = address(conversationId, requestId)
+  const key = channelReceiptAddress(conversationId, requestId)
   const row = directoryRepo.find(key.kind, key.id)
   if (row?.state === 'closed') return { state: 'notAccepted' }
   if (store.jobByRequest(requestId) || row && row.state !== 'binding' && row.state !== 'restoring')

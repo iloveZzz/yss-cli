@@ -63,7 +63,8 @@ function preview(settings: ChannelSettings, lookup: (id: string) => ChannelCapab
   const candidate = ids.map(id => settings.memberIds.includes(id) ? label(id) : '岗位空缺').join('、')
   const destination = pendingHost ? '保存时新建协调员' : (clarify && candidate ? '候选 · ' : '') + candidate
   const tag = lookup(host)?.selectorTag
-  const reason = target.pending && (!tag || tag !== settings.routing?.selectorGrant)
+  const scope = settings.routing
+  const reason = target.pending && (!tag || (scope?.selectorGrant ? tag !== scope.selectorGrant : scope?.textGrants !== undefined))
     ? '在原消息中补充或核对判断服务' : target.reason
   const warning = target.warning || (!clarify && (ids.map(id => lookup(id)?.blocked).find(Boolean)
     || (ids.some(id => !lookup(id)) ? '接收范围待核对' : '')))
@@ -101,7 +102,13 @@ function edit(id: string, key: keyof RouteExamples, value: string) {
   fields.value = { ...fields.value, routing: { ...policy.value, examples: { ...policy.value.examples, [id]: updated } } }
 }
 function setService(enabled: boolean) {
-  fields.value = { ...fields.value, routing: { ...policy.value, selectorGrant: enabled ? selector.value?.selectorTag : undefined } }
+  // An explicit opt-out must not look like a channel with no policy yet.
+  const grants = policy.value.textGrants
+  fields.value = { ...fields.value, routing: { ...policy.value, selectorGrant: enabled ? selector.value?.selectorTag : undefined,
+    textGrants: enabled ? grants : grants ?? {} } }
+}
+function restoreSingleMatch() {
+  fields.value = { ...fields.value, routing: { ...policy.value, textGrants: undefined } }
 }
 function setReceiver(id: string, enabled: boolean) {
   const grants = { ...policy.value.textGrants }
@@ -208,13 +215,21 @@ function reset() {
         <template v-if="policy.enabled">
           <label v-if="selector?.selectorTag" class="flex items-start gap-2">
             <Checkbox class="mt-0.5" :model-value="policy.selectorGrant === selector.selectorTag" @update:model-value="value => setService(value === true)" />
-            <span>难判时允许 {{ selector.service }} 在发送时判断一次。仅提供必要文字、职责和示例，不含图片。</span>
+            <span>为频道记住判断服务 {{ selector.service }}。仅提供必要文字、职责和示例，不含图片。</span>
           </label>
           <div v-else class="text-muted-foreground">
             当前协调员尚无可核实的隔离判断服务。难判时可在消息中补充。
             <Button v-if="policy.selectorGrant" type="button" variant="link" @click="setService(false)">撤销原判断服务授权</Button>
           </div>
-          <p>按成员编辑正反例，每行一项。启用文字直达后，判断命中的单人只读问题可直接交给该服务。</p>
+          <p v-if="selector?.selectorTag && !policy.selectorGrant && !policy.textGrants" class="text-muted-foreground">
+            普通文字提问会在发送时匹配一次，只有一位合适的助手时直接交给它只读答复。
+            <Button type="button" variant="link" size="xs" @click="setService(false)">改为手动选择</Button>
+          </p>
+          <p v-else-if="selector?.selectorTag && !policy.selectorGrant && policy.textGrants" class="text-muted-foreground">
+            需要判断时由你手动选择助手。
+            <Button v-if="!Object.keys(policy.textGrants).length" type="button" variant="link" size="xs" @click="restoreSingleMatch">恢复单次自动匹配</Button>
+          </p>
+          <p>按成员编辑正反例，每行一项。指定文字直达范围后，仅勾选的成员可以自动接手。</p>
           <div v-for="bot in specialists" :key="bot.id" class="grid min-w-0 grid-cols-1 gap-2 border-t pt-2">
             <Button type="button" variant="ghost" size="sm" class="min-w-0 justify-between px-0" :aria-expanded="editing === bot.id"
               @click="toggleEdit(bot.id)"><span class="truncate">{{ label(bot.id) }}</span><span class="text-muted-foreground">编辑示例</span></Button>

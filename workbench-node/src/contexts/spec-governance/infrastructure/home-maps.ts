@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { inside, missing, readLocal } from '../../../kernel/app-paths.js'
 import { digest, identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type WorkbenchStore } from '../../../store.js'
+import { historyField } from './spec-registrations.js'
 import { absoluteDirectory, projectFile, type Workbench } from './workbench.js'
 
 const aliases = {
@@ -346,6 +347,43 @@ export async function listHomes(store: WorkbenchStore, homeId?: string) {
   return { homes: result }
 }
 
+const projectRoles = new Set(['spec', 'backend', 'frontend'])
+
+// A role identifies a row within a Home. The local project is named after its checkout.
+function registrationName(entryId: string, rootPath: string, product: Home['name']) {
+  if (!projectRoles.has(entryId)) return entryId
+  const folder = basename(rootPath)
+  if (!projectRoles.has(folder)) return folder
+  const prefix = product?.trim() || basename(dirname(rootPath))
+  return prefix ? prefix + '-' + folder : folder
+}
+
+// Only repair untouched registrations created by the very same Home binding.
+export function reconcileHomeProjectNames(store: WorkbenchStore) {
+  if (!store.rows('projects').some(p => projectRoles.has(String(p.name)) && p.createdAt === p.updatedAt)) return
+  store.mutateExtension(() => {
+    const at = new Date().toISOString()
+    let changed = false
+    for (const record of store.extensionRows('homeBinding')) {
+      const parsed = bindingRecord.safeParse(record)
+      if (!parsed.success) continue
+      for (const { projectId, rootPath, entryId } of parsed.data.bindings) {
+        if (!projectId || !projectRoles.has(entryId) || !basename(rootPath).endsWith('-' + entryId)) continue
+        const before = store.find('projects', projectId)
+        if (!before || before.active !== true || (before.disposition ?? 'registered') !== 'registered' ||
+            before.name !== entryId || before.rootPath !== rootPath ||
+            before.createdAt !== parsed.data.updatedAt || before.updatedAt !== before.createdAt) continue
+        const after = { ...before, id: projectId, name: basename(rootPath), updatedAt: at }
+        store.saveProject(after)
+        store.appendHistory({ id: newId(), projectId, specId: null, taskId: null, lifecycleStage: null,
+          at, changes: historyField(before, after) })
+        changed = true
+      }
+    }
+    return { changed, result: {} }
+  })
+}
+
 export async function bindHome(workbench: Workbench, input: unknown, forChannel = false) {
   const request = bindInput.parse(input)
   const store = workbench.store
@@ -409,7 +447,8 @@ export async function bindHome(workbench: Workbench, input: unknown, forChannel 
     homeId: home.id, sourceDigest: home.sourceDigest, rowsDigest: rowsDigest(home), updatedAt: now,
     bindings: [...others, ...targets.map(({ entryId, directory, localIdentity }) => ({
       ...(localIdentity ? { localIdentity } : {}),
-      entryId, rootPath: directory.path, projectId: workbench.ensureProject(directory.path, entryId, now).project.id,
+      entryId, rootPath: directory.path,
+      projectId: workbench.ensureProject(directory.path, registrationName(entryId, directory.path, home.name), now).project.id,
     }))],
   })))
   return { ...home, bindings: bound.bindings, stale: false, boundAt: now }

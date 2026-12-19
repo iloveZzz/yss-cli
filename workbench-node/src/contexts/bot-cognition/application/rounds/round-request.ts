@@ -169,13 +169,14 @@ export function prepareRoundDraft(
   }
   const convVersion = typeof conv.version === 'number' ? conv.version : 0
   if (convVersion !== parsed.version) {
-    throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
+    throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409, { reason: 'conversationVersion' })
   }
   const view = ctx.bots.conversation(convId)
   const inheritance = view.conversation.inheritance as RunInheritance | undefined
   if (inheritance?.pending.length || inheritance?.automatic.some(key =>
     key === 'project' || key === 'runtime' || key === 'thinkingLevel' || fromQueuedNote || isMobileClient || externalRequest)) {
-    throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变化，请先在本话题的运行设置中核对后发送。', 409)
+    throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变化，请先在本话题的运行设置中核对后发送。', 409,
+      { reason: inheritance.pending.length ? 'runReview' : 'runDefaults' })
   }
   // Capture unambiguous defaults for this turn even if the desktop has not been reopened.
   if (inheritance?.needsSync) Object.assign(conv, applyDefaults(conv, inheritance))

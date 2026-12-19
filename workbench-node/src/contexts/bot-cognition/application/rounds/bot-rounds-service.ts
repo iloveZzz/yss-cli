@@ -1,3 +1,5 @@
+import { answerChannelQuestion, readChannelAnswers } from './channel-answers.js'
+import type { ScopeAccess } from '../related-folders.js'
 import { selectChannelMember } from './channel-selector.js'
 import { resumeWaitingConsultation, retryConsultation } from './channel-consultations.js'
 import type { Workbench } from '../../../spec-governance/index.js'
@@ -98,6 +100,14 @@ export class BotRoundsService {
       },
       startRound: (conversationId, body, internal) => this.start(conversationId, body, internal),
     }
+  }
+
+  answerChannelQuestion(id: string, body: unknown, access: ScopeAccess) {
+    return answerChannelQuestion(this.ctx, id, body, access)
+  }
+
+  channelAnswers(conversation: ModelRow, access: ScopeAccess) {
+    return readChannelAnswers(this.ctx, conversation, access)
   }
 
   selectMember(id: string, version: number, service: string, signal?: AbortSignal, consent?: Parameters<typeof selectChannelMember>[5]) {

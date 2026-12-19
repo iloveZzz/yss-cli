@@ -7,6 +7,7 @@ import { backup, DatabaseSync } from 'node:sqlite'
 import {
   applyV5SchemaMigration, eventIndex, expectedSchemaObjects, extensionSchema, modelSchema, receiptsTable, v5DataVersion,
 } from './kernel/storage/workbench-schema.js'
+import { deleteProjectCore } from './kernel/storage/project-core.js'
 import { overviewRowsRaw } from './kernel/storage/overview-rows.js'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -404,6 +405,14 @@ export class WorkbenchStore {
       VALUES (?,COALESCE((SELECT MAX(position)+1 FROM specs),0),?,?)
       ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`).run(record.id, JSON.stringify(record), record.projectId)
     this.recordMutation('spec', record.id, 'write')
+  }
+
+  deleteProjectRegistration(id: string, specIds: Set<string>): Set<string> {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    const requests = deleteProjectCore(this.db, this.rows('saved_views'), id, specIds)
+    for (const specId of specIds) this.deleteSpecRegistration(specId)
+    this.recordMutation('project', id, 'delete')
+    return requests
   }
 
   deleteSpecRegistration(specId: string): void {
@@ -1130,7 +1139,7 @@ export class WorkbenchStore {
         this.db.exec('COMMIT')
         return object(stored.result)
       }
-      if (this.hasExtension('botExternalRequest', id) || this.extensionById('mutationReceipt', id) || this.db.prepare(
+      if (this.hasExtension('deletedJobRequest', id) || this.hasExtension('botExternalRequest', id) || this.extensionById('mutationReceipt', id) || this.db.prepare(
         "SELECT 1 FROM workbench_records WHERE (kind='jobRequest' AND id=?) OR (kind='job' AND json_extract(payload,'$.requestId')=?) LIMIT 1",
       ).get(id, id)) {
         throw new WorkbenchError('CONFLICT', '请求标识已由旧工作台受理，请查阅原回执。', 409)

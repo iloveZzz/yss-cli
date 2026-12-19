@@ -1,4 +1,5 @@
 import { readChannelContext, permitsRoutedSummary } from './channel-project-summary.js'
+import { channelStatusQuestion } from '../../../../protocol/contracts/bot-channel-info.js'
 import { scaffoldRequest } from '../../../../protocol/contracts/bot-scaffold.js'
 import { routingScope, type Consultation, type ProfessionalIntent } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { channelSubmission, checkChannelReceipt } from './channel-receipts.js'
@@ -229,6 +230,7 @@ export async function startRound(
       }
       if (continuedBot.accessMode === 'readOnly' || dedicated || channelSettings.channelReadOnly || channelMaterials || group || professional?.readOnly ||
           (target !== main || channel && usesDesktopDraft && !matter?.id) && !directAccess) accessMode = 'readOnly'
+      if (isDirect && !matter?.id && !parsed.recipientIds?.length && channelStatusQuestion(trimmedPrompt)) accessMode = 'readOnly'
       if (accessMode !== 'readOnly' && directAccess) await directAccess(target, 'write')
       const edit = accessMode === 'fullAccess'
       const needsUpfrontWriteClaim = !useHome && edit && !isDelegationRun
@@ -529,7 +531,7 @@ export async function startRound(
           throw new WorkbenchError('CONCURRENT_CHANGE', '成员工程、工作树或分支已更换，请重新核对。', 409)
         const latestConv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
         if (!latestConv || Number(latestConv.version ?? 0) !== convVersion) {
-          throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
+          throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409, { reason: 'conversationVersion' })
         }
         if (checkoutSnapshot && !useHome) {
           const project = ctx.workbench.project(checkoutSnapshot.projectId)

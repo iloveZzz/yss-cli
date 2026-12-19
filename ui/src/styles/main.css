@@ -557,6 +557,60 @@ html { scroll-padding-block-start: 16px; }
   background: var(--yss-color-primary-control);
   border-color: var(--yss-color-primary-control);
 }
+/* Batch selection shares the same three states across native inputs and Reka controls. */
+.batch-checkbox:is(input, [data-slot="checkbox"]) {
+  display: inline-grid;
+  place-content: center;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--workbench-secondary) 70%, var(--workbench-surface));
+  background-color: var(--workbench-surface);
+  box-shadow: none;
+  transition: var(--workbench-choice-transition);
+
+  & svg { width: 13px; height: 13px; stroke-width: 3; }
+  &:is(:checked, [data-state="checked"]) {
+    color: var(--workbench-on-action);
+    background-color: var(--workbench-action);
+    border-color: var(--workbench-action);
+  }
+  &:is(:indeterminate, [data-state="indeterminate"]) {
+    color: var(--workbench-action-hover);
+    background-color: var(--workbench-choice-pressed);
+    border-color: var(--workbench-action);
+  }
+  &:disabled { opacity: .5; }
+  &:focus-visible {
+    outline: 2px solid var(--workbench-action);
+    outline-offset: 2px;
+  }
+  @media (forced-colors: active) {
+    &:is(:checked, [data-state="checked"]) { background-color: Highlight; color: HighlightText; }
+  }
+}
+@media (hover: hover) {
+  label:hover .batch-checkbox:enabled:not(:focus-visible) {
+    border-color: var(--workbench-action);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--workbench-action) 11%, transparent);
+  }
+}
+input.batch-checkbox[type='checkbox'] {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  &:checked::before {
+    content: '';
+    width: 5px;
+    height: 9px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-1px) rotate(45deg);
+  }
+  &:indeterminate::before {
+    content: '';
+    width: 9px;
+    border-top: 2px solid currentColor;
+  }
+}
 [data-slot='collapsible-trigger']:not([data-slot='button']) { cursor: pointer; }
 [data-slot='collapsible-trigger']:not([class]) {
   min-height: var(--yss-control-min-height);

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, shallowRef, toRef, watch } from 'vue'
-import { Bot, ChevronDown, Folder, FolderOpen, FolderPlus, Hash, List, Rows2, Users, RotateCcw, Trash2, CircleAlert, Plus, Search, Layers } from '@lucide/vue'
+import { Bot, ChevronDown, Folder, FolderOpen, FolderPlus, Hash, List, ListChecks, Rows2, Users, RotateCcw, Trash2, CircleAlert, Plus, Search, Layers } from '@lucide/vue'
 import { useMediaQuery, useStorage } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import type { Assistant, BotCatalog, BotFolder, Channel } from '@/services/workbench-bots'
+import BotAssistantSelection from './BotAssistantSelection.vue'
 import BotEntryMenu, { type Entry, type EntryAction } from './BotEntryMenu.vue'
 import BotAvatar from './BotAvatar.vue'
 import { activityLabel, compactLabel, type AvatarActivity } from '../schemas/avatar-activity'
@@ -24,13 +25,14 @@ const props = defineProps<{
   seen: Record<string, number>
   owner?: string
   intakeCount?: number
+  channelInfo?: { createdAt: string; answer: string }
   lastSeen: Record<string, string>
   pending: boolean
   readOnly?: boolean
 }>()
 const emit = defineEmits<{
   openSetupGuide: []
-  cleanup: [trigger: EventTarget | null]
+  cleanup: [trigger: EventTarget | null, ids?: string[]]
   menuTrigger: [trigger?: HTMLElement]
   pick: [id: string]; create: [kind: 'assistant' | 'channel' | 'folder']
   move: [id: string, name: string, folderId: string | null]
@@ -40,6 +42,26 @@ const emit = defineEmits<{
   deleteAssistant: [assistant: Assistant, trigger: EventTarget | null]
   deleteChannel: [channel: Channel, trigger: EventTarget | null]
 }>()
+const selection = defineModel<string[]>('selection')
+const canSelect = computed(() => !props.readOnly && props.source.capabilities?.deleteAssistants === true)
+const selecting = computed(() => canSelect.value && !!selection.value)
+const multiButton = shallowRef<HTMLButtonElement>()
+const batchView = shallowRef<InstanceType<typeof BotAssistantSelection>>()
+function startSelection(id?: string) {
+  if (!canSelect.value || props.pending) return
+  selection.value = id ? [id] : []
+  void nextTick(() => batchView.value?.focus(id))
+}
+function cancelSelection() {
+  selection.value = undefined
+  void nextTick(() => multiButton.value?.focus())
+}
+watch(() => props.source.catalog.assistants, assistants => {
+  if (!selection.value) return
+  const current = new Set(assistants.filter(a => !a.archived).map(a => a.id))
+  selection.value = current.size ? selection.value.filter(id => current.has(id)) : undefined
+})
+watch(canSelect, enabled => { if (!enabled) selection.value = undefined })
 const submenu = useMediaQuery('(min-width: 960px) and (hover:hover) and (pointer:fine)')
 const compact = useStorage('yss.bot.compact', false)
 const channelCounts = computed(() => new Map(props.channels?.map(row => [row.channelId,row])))
@@ -173,6 +195,7 @@ function entryAction(entry: Entry, action: EntryAction, trigger?: HTMLElement) {
     if (folderId !== action.folderId) emit('moveDirect', id, action.folderId, trigger)
     return
   }
+  if (action === 'select' && entry.kind === 'assistant') return startSelection(id)
   if (action === 'session' && entry.kind === 'assistant') return emit('session', id)
   emit('menuTrigger', trigger)
   if (action === 'copy' && entry.kind === 'assistant') emit('copy', entry.value)
@@ -181,7 +204,7 @@ function entryAction(entry: Entry, action: EntryAction, trigger?: HTMLElement) {
 }
 const inbox = computed(() => {
   const owners = new Map(props.source.conversations.filter(c => !c.archived).map(c => [c.id, c.ownerId]))
-  const latest = new Map<string, NonNullable<BotCatalog['replies']>[number]>()
+  const latest = new Map<string, { preview: string; at: string }>()
   const unread = new Map<string, string>()
   const unseen = new Set<string>()
   const active = new Set(entries.value.filter(e => !e.value.archived).map(e => e.value.id))
@@ -194,6 +217,11 @@ const inbox = computed(() => {
       unseen.add(row.conversationId)
     }
   }
+  // This preview comes from the already authorized topic only. A local
+  // answer has no job/event and must never create an unread notification.
+  const info = props.channelInfo
+  if (info && props.owner && info.createdAt > (latest.get(props.owner)?.at ?? ''))
+    latest.set(props.owner, { at: info.createdAt, preview: info.answer.split('\n')[0] ?? '频道信息' })
   return { latest, unread, total: unseen.size }
 })
 const unreadTotal = computed(() => inbox.value.total)
@@ -204,6 +232,11 @@ function matching(id: string) {
     (!onlyUnread.value || inbox.value.unread.has(entry.value.id)) &&
     [entry.value.settings.name, entry.value.settings.title, folder?.name].join(' ').toLocaleLowerCase().includes(term))
 }
+const assistantGroups = computed(() => groups.value.map(folder => ({
+  id: folder.id, name: folder.name,
+  assistants: matching(folder.id).flatMap(entry => entry.kind === 'assistant' ? [entry.value] : []),
+})).filter(group => group.assistants.length))
+
 function launch(entry: Entry) {
   const owned = props.source.conversations.filter(row => row.ownerId === entry.value.id)
   const last = props.lastSeen[entry.value.id]
@@ -236,11 +269,14 @@ function entryCaption(entry: Entry) {
 </script>
 
 <template>
-  <nav class="bot-navigation bot-catalog" :data-compact="compact" aria-label="助手与频道导航">
+  <nav class="bot-navigation bot-catalog" :data-compact="compact" aria-label="助手与频道导航"
+    @keydown.esc="event => { if (selecting && !query) { event.stopPropagation(); cancelSelection() } }">
     <div class="bot-nav-head">
       <div class="bot-nav-search relative"><Search :size="13" class="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-      <Input v-model="query" size="mini" type="search" aria-label="搜索助手、频道或事项" placeholder="搜索助手、频道或事项" style="padding-left: 1.75rem;" /></div>
-      <DropdownMenu v-if="!readOnly">
+      <Input v-model="query" size="mini" type="search" :aria-label="selecting ? '筛选助手' : '搜索助手、频道或事项'"
+        :placeholder="selecting ? '搜索助手或文件夹' : '搜索助手、频道或事项'" style="padding-left: 1.75rem;" /></div>
+      <Button v-if="selecting" variant="ghost" size="sm" @click="cancelSelection">取消</Button>
+      <DropdownMenu v-else-if="!readOnly">
         <DropdownMenuTrigger as-child><Button size="icon" aria-label="新建"><Plus :size="16" /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuItem @select="emit('openSetupGuide')"><Layers />从模板创建</DropdownMenuItem>
@@ -250,16 +286,23 @@ function entryCaption(entry: Entry) {
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
-    <div class="catalog-filters">
+    <BotAssistantSelection v-if="selecting && selection" ref="batchView" v-model="selection"
+      :groups="assistantGroups" :pending="pending" :filtered="filtering" :unread="onlyUnread"
+      @clear-filter="query = ''; onlyUnread = false" @review="trigger => emit('cleanup', trigger, selection)" />
+    <div v-else class="catalog-filters">
       <Button variant="ghost" :aria-pressed="!onlyUnread" @click="onlyUnread = false">全部</Button>
       <Button v-if="source.replies" variant="ghost" :aria-pressed="onlyUnread" @click="onlyUnread = true">未读 <small v-if="unreadTotal">{{ unreadTotal }}</small></Button>
-      <Button variant="ghost" size="icon-sm" class="catalog-density ms-auto" :aria-pressed="compact" :title="compact ? '显示消息预览' : '切换紧凑列表'"
+      <div class="ms-auto" />
+      <button v-if="canSelect && source.catalog.assistants.some(a => !a.archived)" ref="multiButton"
+        class="bot-select-start" type="button" aria-label="多选助手" title="多选助手，批量删除" :disabled="pending"
+        @click="startSelection()"><ListChecks :size="15" aria-hidden="true" /><span>多选</span></button>
+      <Button variant="ghost" size="icon-sm" class="catalog-density" :aria-pressed="compact" :title="compact ? '显示消息预览' : '切换紧凑列表'"
         :aria-label="compact ? '显示消息预览' : '切换紧凑列表'" @click="compact = !compact"><Rows2 v-if="compact" aria-hidden="true" /><List v-else aria-hidden="true" /></Button>
     </div>
-    <div v-scroll-edges class="bot-entries scroll-fade-y">
+    <div v-if="!selecting" v-scroll-edges class="bot-entries scroll-fade-y">
       <div v-if="!filtering && favorites.length" class="catalog-favorites" aria-label="常用助手与频道">
         <BotEntryMenu v-for="entry in favorites" :key="entry.value.id" :entry="entry" favorite pinned
-          :assistants="source.catalog.assistants" :folders="source.catalog.folders" :submenu="submenu"
+          :assistants="source.catalog.assistants" :folders="source.catalog.folders" :submenu="submenu" :can-select="canSelect"
           :read-only="readOnly" :pending="pending" :caption="entryCaption(entry)"
           @action="(action, trigger) => entryAction(entry, action, trigger)">
           <Button variant="ghost" aria-haspopup="menu" aria-keyshortcuts="Shift+F10" :aria-pressed="entry.value.id === owner"
@@ -324,7 +367,7 @@ function entryCaption(entry: Entry) {
                 <div v-for="entry in matching(folder.id)" :key="entry.value.id">
                   <BotEntryMenu
                     class="bot-entry" :entry="entry" :assistants="source.catalog.assistants" :folders="source.catalog.folders"
-                    :submenu="submenu" :read-only="readOnly" :pending="pending" :caption="entryCaption(entry)"
+                    :submenu="submenu" :can-select="canSelect" :read-only="readOnly" :pending="pending" :caption="entryCaption(entry)"
                     :pinned="pinned.includes(entry.value.id)" @action="(action, trigger) => entryAction(entry, action, trigger)"
                     :data-active="entry.value.id === owner"
                     :data-draggable="(!readOnly && !pending) || undefined"
@@ -412,3 +455,16 @@ function entryCaption(entry: Entry) {
     </div>
   </nav>
 </template>
+
+<style scoped>
+.bot-select-start {
+  display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 12px;
+  border-radius: 6px; cursor: pointer;
+}
+.bot-select-start:hover { background: var(--accent); }
+.bot-select-start:disabled { cursor: default; opacity: .5; }
+@container bot-catalog (max-width: 252px) {
+  .bot-select-start span { display: none; }
+  .bot-catalog .catalog-filters { gap: 2px; margin-inline: 6px; }
+}
+</style>

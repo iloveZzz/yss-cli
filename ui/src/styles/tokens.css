@@ -18,6 +18,14 @@
  --workbench-motion-switch: 140ms;
  --workbench-press-ink: color-mix(in srgb, var(--yss-color-primary-control-active) 82%, black);
  --workbench-press-surface: color-mix(in srgb, var(--workbench-action) 22%, var(--workbench-surface));
+ /* Persistent choices keep a distinct, quieter press than one-shot actions. */
+ --workbench-choice-hover: color-mix(in srgb, var(--workbench-text) 5%, transparent);
+ --workbench-choice-pressed: color-mix(in srgb, var(--workbench-action) 12%, var(--workbench-surface));
+ --workbench-choice-selected: color-mix(in srgb, var(--workbench-action) 8%, var(--workbench-surface));
+ --workbench-choice-edge: color-mix(in srgb, var(--workbench-action) 22%, transparent);
+ --workbench-choice-transition: background-color var(--workbench-motion-switch) ease-out,
+   border-color var(--workbench-motion-switch) ease-out, box-shadow var(--workbench-motion-switch) ease-out,
+   color var(--workbench-motion-fast) ease-out;
  --workbench-motion-panel: 210ms;
  --workbench-motion-enter: 170ms;
  --workbench-motion-ease: cubic-bezier(.16, 1, .3, 1);

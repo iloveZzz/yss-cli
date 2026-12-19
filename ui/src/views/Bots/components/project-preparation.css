@@ -8,6 +8,9 @@
   overflow-wrap: anywhere;
 }
 .prepare-dialog.is-channel[data-slot="dialog-content"] { width: min(788px, 100vw - 28px); }
+.prepare-dialog.wizard.is-channel[data-slot="dialog-content"] { height: min(848px, 100dvh - 32px); }
+.prepare-dialog.wizard.is-channel :is(.preparation-form, .form-scroll, .prepare-body) { flex: 1; }
+.prepare-dialog.wizard.is-channel :is(.form-scroll, .prepare-body) { scrollbar-gutter: stable; }
 .prepare-dialog.wizard .prepare-body {padding:0;}
 @media (min-width:1000px) {
   .prepare-dialog.wizard.is-channel[data-slot="dialog-content"] {width:min(1100px,100vw - 40px);}

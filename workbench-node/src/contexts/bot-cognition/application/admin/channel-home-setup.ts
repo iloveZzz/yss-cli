@@ -248,6 +248,7 @@ export class ChannelHomeSetup {
       if(grants[member.id]!==projectId) delete grants[member.id]
     }
     channel.settings={...settings,unassignedMemberIds:(settings.unassignedMemberIds as string[]|undefined)?.filter(id=>!task.members.some(m=>m.id===id)),memberProjects,memberProjectDefault:'channel',memberPrototypeProjects:grants}
+    channel.topicProjectId=spec.projectId
     channel.version=Number(channel.version??0)+1
     catalog.version++
     task.status='completed'

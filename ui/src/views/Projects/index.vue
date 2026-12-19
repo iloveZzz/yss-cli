@@ -52,11 +52,21 @@ const dispositionOptions = [
 const feedback = shallowRef('')
 const operationError = shallowRef<ErrorFeedback>()
 const deleteOpen = shallowRef(false)
-const deleteTarget = shallowRef<{ project: ProjectRecord; revision: number }>()
+function deletionScope(project: ProjectRecord) {
+  const specs = catalog.value?.specs.filter(spec => spec.projectId === project.id) ?? []
+  return { project, count: specs.length, key: JSON.stringify([project, specs.map(spec => [spec.id, spec.updatedAt])]) }
+}
+const deleteTarget = shallowRef<ReturnType<typeof deletionScope>>()
 const deleteError = shallowRef<ErrorFeedback>()
-const deleteOutdated = computed(() =>
-  deleteTarget.value && deleteTarget.value.revision !== catalog.value?.revision
-)
+const currentTarget = computed(() => catalog.value?.projects.find(p => p.id === deleteTarget.value?.project.id))
+const deleteOutdated = computed(() => !currentTarget.value || deletionScope(currentTarget.value).key !== deleteTarget.value?.key)
+
+function reviewDeletion() {
+  if (!currentTarget.value) return
+  deleteTarget.value = deletionScope(currentTarget.value)
+  deleteError.value = undefined
+}
+
 type ProjectOperation = ProjectDisposition | 'delete'
 let menuAction: { project: ProjectRecord; operation: ProjectOperation; revision: number } | undefined
 const specCounts = computed(() => {
@@ -120,7 +130,7 @@ async function runMenuAction() {
   feedback.value = ''
   if (operation === 'delete') {
     deleteError.value = undefined
-    deleteTarget.value = { project, revision }
+    deleteTarget.value = deletionScope(project)
     deleteOpen.value = true
     return
   }
@@ -137,11 +147,14 @@ async function runMenuAction() {
 
 async function confirmDelete() {
   const target = deleteTarget.value
-  if (!target || saving.value || deleteOutdated.value) return
+  if (!target || !catalog.value || saving.value || deleteOutdated.value) return
   try {
-    await submit({ kind: 'deleteProject', projectId: target.project.id }, target.revision, undefined, refreshCatalog)
+    const result = await submit({ kind: 'deleteProject', projectId: target.project.id }, catalog.value.revision, undefined, refreshCatalog)
     deleteOpen.value = false
-    feedback.value = `已删除「${target.project.name}」的登记和工作台历史。`
+    feedback.value = result.deletionPending
+      ? `「${target.project.name}」已移至“已移除”。作业结束或完成恢复核对后将自动删除。`
+      : `已删除「${target.project.name}」的登记和工作台历史，本机文件已保留。`
+    void homeManager.value?.refresh()
     void refreshHomes()
   } catch (cause) {
     deleteError.value = errorFeedback(cause)
@@ -243,7 +256,8 @@ const pageActionsInToolbar = useDshPageActions(() => [
                   <span v-if="project.disposition === 'removed'" class="project-name">{{ project.name }}</span>
                   <RouterLink v-else :to="`/projects/${project.id}`" class="project-name">{{ project.name }}</RouterLink>
                 </h3>
-                <Badge v-if="project.disposition === 'archived'" variant="secondary">已归档</Badge>
+                <Badge v-if="project.deletionPending" variant="secondary">等待作业收尾</Badge>
+                <Badge v-else-if="project.disposition === 'archived'" variant="secondary">已归档</Badge>
                 <Badge v-else-if="project.disposition === 'removed'" variant="secondary">已移除</Badge>
                 <Badge v-else-if="!project.active" variant="secondary">已停用</Badge>
                 <Badge v-else-if="directory?.available" variant="outline">可访问</Badge>
@@ -271,7 +285,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
                       <Archive aria-hidden="true" />归档工程
                     </DropdownMenuItem>
                     <DropdownMenuItem v-else @select="chooseOperation(project, 'registered')">
-                      <RotateCcw aria-hidden="true" />恢复工程
+                      <RotateCcw aria-hidden="true" />{{ project.deletionPending ? '取消删除并恢复工程' : '恢复工程' }}
                     </DropdownMenuItem>
                     <DropdownMenuItem v-if="disposition !== 'removed'" @select="chooseOperation(project, 'removed')">
                       <FolderMinus aria-hidden="true" />移除登记
@@ -310,14 +324,19 @@ const pageActionsInToolbar = useDshPageActions(() => [
     <ProjectForm v-model="open" :project="selected" :revision="catalog?.revision" :refresh-after="refreshCatalog" />
     <ModalDialog v-model="deleteOpen" title="永久删除工程" :busy="saving" :focus-fallback="deleteFocusTarget">
       <div v-if="deleteTarget" class="form-stack">
-        <p>将永久删除「{{ deleteTarget.project.name }}」在工作台的登记、关联 Spec、任务、会话和作业历史。</p>
+        <p>永久删除「{{ deleteTarget.project.name }}」的工作台登记？</p>
         <p class="path-text break-all">{{ deleteTarget.project.rootPath }}</p>
-        <p class="muted">实际工程目录、文件和本机 CLI 会话文件会保留。</p>
+        <p>将一并删除{{ deleteTarget.count ? `${deleteTarget.count} 个关联 Spec、` : '' }}相关任务、专属会话和作业历史。</p>
+        <p class="muted">保留本机目录和文件、CLI 会话、独立登记的子工程及共享对话。</p>
+        <p class="muted">若有未结束或待核对的专属作业，先移出当前列表，作业收尾后自动删除。</p>
         <WorkbenchErrorAlert v-if="deleteError" :feedback="deleteError" />
-        <p v-if="deleteOutdated" class="warning-text" role="status">工程列表已更新，请关闭后重新确认。</p>
+        <p v-if="deleteOutdated" class="warning-text" role="status">
+          {{ currentTarget ? '工程或关联 Spec 已更新，请重新核对。' : '该工程已不在列表中。' }}
+        </p>
         <div class="form-actions">
           <Button type="button" variant="outline" :disabled="saving" autofocus @click="deleteOpen = false">取消</Button>
-          <Button type="button" variant="destructive" :disabled="saving || deleteOutdated" @click="confirmDelete">
+          <Button v-if="deleteOutdated && currentTarget" type="button" variant="outline" :disabled="saving" @click="reviewDeletion">重新核对</Button>
+          <Button v-else-if="!deleteOutdated" type="button" variant="destructive" :disabled="saving" @click="confirmDelete">
             <LoadingIndicator :active="saving" />
             {{ saving ? '正在删除…' : '永久删除' }}
           </Button>

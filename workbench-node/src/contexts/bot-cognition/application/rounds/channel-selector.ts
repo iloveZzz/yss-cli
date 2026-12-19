@@ -105,7 +105,8 @@ function snapshot(ctx: RoundRuntimeContext, id: string, draftVersion: number, in
       const config = context.capability(member)
       return [member, config?.deliveryTag, config?.blocked, config?.busy, config?.skills, hasImages && config?.vision]
     }), rounds.map(r => [r.id, r.status]), runtime.service.list(id).map(m => [m.id, m.version])]))
-  return { key, basis, context, ids, candidates, question, hasImages, selectorTag: host.selectorTag, runtimeHost: port.hostId,
+  return { key, basis, context, ids, candidates, question, hasImages, hasDelivery: !!asArray(draft.expectedDelivery).length,
+    selectorTag: host.selectorTag, runtimeHost: port.hostId,
     model: { provider: String(model.provider), id: String(model.id) } }
 }
 
@@ -195,7 +196,11 @@ export async function selectChannelMember(ctx: RoundRuntimeContext, id: string, 
       const eligible = idle.length ? idle : sameRole
       const preferred = context.routing?.preferred?.[capability.role]
       if (choice.kind === 'direct' && (!eligible.includes(member) || eligible.length > 1 && preferred !== member)) return unavailable()
-      const automatic = choice.kind === 'direct' && !requestsAction(question) && !hasImages && !!capability.deliveryTag &&
+      // A general answer has one explicit destination too: the channel's
+      // configured default. Never infer this from an inconclusive decision.
+      const single = choice.kind === 'direct' || !!consent.intakeId && ids.includes(member)
+      const automatic = single && !capability.busy && !capability.dedicated && !requestsAction(question) &&
+        !hasImages && !current.hasDelivery && !!capability.deliveryTag &&
         (context.routing?.textGrants?.[member] === capability.deliveryTag || consent.receivers?.[member] === capability.deliveryTag)
       result = { ...record, kind: 'direct', member, automatic, scope: capability.deliveryTag }
     } else result = { ...record, kind: choice.kind }

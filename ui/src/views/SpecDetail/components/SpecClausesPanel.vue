@@ -748,7 +748,7 @@ defineExpose({ refresh, data })
 
               <div v-if="canInspect" class="inspection-actions">
                 <label>
-                  <input type="checkbox" :checked="checkedAll" :indeterminate="checkedSome" :disabled="noneVisible" @change="toggleChecks" />
+                  <input class="batch-checkbox" type="checkbox" :checked="checkedAll" :indeterminate="checkedSome" :disabled="noneVisible" @change="toggleChecks" />
                   {{ filteredAcs.length < activeAcs.length ? '全选筛选结果' : '全选' }}
                 </label>
                 <Button type="button" size="sm" :disabled="!inspectionTargets.length" @click="emit('inspect', inspectionTargets)">
@@ -1080,7 +1080,7 @@ defineExpose({ refresh, data })
                   :class="{ 'inspectable-row': canInspect }"
                 >
                   <label v-if="canInspect" class="inspection-check" :title="inspectable(ac) ? '选择验收 ' + ac.id : '当前条款已排除或与采用版本不一致'">
-                    <input v-model="inspectIds" type="checkbox" :value="ac.id"
+                    <input v-model="inspectIds" class="batch-checkbox" type="checkbox" :value="ac.id"
                       :disabled="!inspectable(ac)" :aria-label="'选择验收 ' + ac.id" />
                   </label>
                   <button
@@ -1489,27 +1489,30 @@ defineExpose({ refresh, data })
   min-inline-size: 0;
 }
 .clause-list-item {
+  --press-fill: var(--workbench-choice-pressed);
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   inline-size: 100%;
-  padding: 12px 14px;
+  padding: 10px 12px;
   border: 1px solid transparent;
   border-radius: 9px;
   background: transparent;
   color: inherit;
   text-align: start;
   cursor: pointer;
+  transition: var(--workbench-choice-transition);
 }
-.clause-list-item:hover {
-  background: var(--brand-color-bg-container);
-  border-color: var(--yss-colors-border);
+@media (hover: hover) {
+  .clause-list-item:hover { background-color: var(--workbench-choice-hover); }
 }
 .clause-list-item.is-selected {
-  background: var(--brand-color-bg-container);
-  border-color: color-mix(in srgb, var(--yss-color-primary-control) 55%, var(--yss-colors-border));
-  box-shadow: 0 1px 4px rgb(23 33 54 / 0.06);
+  background-color: var(--workbench-choice-selected);
+  border-color: var(--workbench-choice-edge);
+}
+@media (prefers-contrast: more) {
+  .clause-list-item.is-selected { outline: 1px solid currentColor; outline-offset: -2px; }
 }
 .item-line-1 {
   display: flex;
@@ -1518,6 +1521,7 @@ defineExpose({ refresh, data })
   min-inline-size: 0;
 }
 .item-id {
+  transition: color var(--workbench-motion-fast) ease-out;
   flex: none;
   font-size: 11.5px;
   font-weight: 650;
@@ -1525,7 +1529,7 @@ defineExpose({ refresh, data })
   white-space: nowrap;
 }
 .clause-list-item.is-selected .item-id {
-  color: var(--yss-color-primary-control);
+  color: var(--workbench-action-hover);
 }
 .item-title {
   min-inline-size: 0;
@@ -1573,6 +1577,7 @@ defineExpose({ refresh, data })
   flex: none;
 }
 .count-tag {
+  transition: var(--workbench-choice-transition);
   display: inline-flex;
   align-items: center;
   padding: 1px 6px;
@@ -1583,6 +1588,11 @@ defineExpose({ refresh, data })
   font-weight: 500;
   color: var(--brand-color-text-secondary);
   white-space: nowrap;
+}
+.clause-list-item.is-selected .count-tag:not(.count-tag-oq) {
+  color: var(--workbench-action-hover);
+  border-color: var(--workbench-choice-edge);
+  background-color: var(--workbench-surface);
 }
 .count-tag-oq {
   border-color: color-mix(in srgb, #c27803 45%, var(--yss-colors-border));
@@ -1683,14 +1693,11 @@ defineExpose({ refresh, data })
     overflow: hidden;
   }
   .clause-list-entry:has(> .clause-list-item.is-selected) {
-    border-color: color-mix(in srgb, var(--yss-color-primary-control) 55%, var(--yss-colors-border));
+    border-color: var(--workbench-choice-edge);
   }
   .clause-list-item {
     border: 0;
     border-radius: 0;
-  }
-  .clause-list-item.is-selected {
-    box-shadow: none;
   }
   .clauses-detail-pane {
     display: none;
@@ -1743,13 +1750,12 @@ defineExpose({ refresh, data })
 .inspection-actions label { gap: 6px; min-height: 28px; white-space: nowrap; }
 .inspectable-row { display: grid; grid-template-columns: 32px minmax(0, 1fr); }
 .inspectable-row .inline-detail-slot { grid-column: 1 / -1; }
-.inspection-check { display: flex; justify-content: center; align-items: start; padding-top: 15px; }
-.inspection-actions input, .inspection-check input { accent-color: var(--yss-color-primary-control); margin: 0; }
+.inspection-check { display: flex; justify-content: center; align-items: start; padding-top: 13px; }
 .inspection-actions label:has(:enabled), .inspection-check:has(:enabled), .clauses-panel input[type=checkbox]:enabled { cursor: pointer; }
 @container (max-width: 36rem) {
   .inspection-actions { width: 100%; }
   .inspection-actions :is(button, label) { min-height: 44px; }
-  .inspection-actions input, .inspection-check input { height: 18px; width: 18px; }
+  .clauses-panel input.batch-checkbox { height: 18px; width: 18px; }
   .inspectable-row { grid-template-columns: 38px minmax(0, 1fr); }
   .inspectable-row .clause-list-item { padding-inline-start: 4px; }
 }

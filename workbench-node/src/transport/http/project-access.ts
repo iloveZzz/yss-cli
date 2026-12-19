@@ -31,7 +31,10 @@ export async function checkProjectAccess(
 }
 
 // An owner flag also exists for CLI submissions. Only interactive local requests carry this capability.
-export function interactiveWorkspaceAccess(ctx: BotsRoutesContext, request: Request) {
+export function interactiveWorkspaceAccess(
+  ctx: Pick<BotsRoutesContext, 'teamBridge' | 'deliveryRepo' | 'health' | 'assertActive' | 'sessionView'>,
+  request: Request,
+) {
   const eligible = () => {
     const view = ctx.sessionView(request.get('authorization'))
     return (view?.kind === 'owner' || view?.kind === 'local') && !view.readOnly && !view.specId &&

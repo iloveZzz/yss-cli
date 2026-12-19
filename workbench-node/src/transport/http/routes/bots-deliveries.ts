@@ -153,7 +153,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         catalog:{version,assistants:assistants.map(member),channels:channels.map(member)}})
       return
     }
-    response.json(forEntry(request, { ...view, capabilities: { ...view.capabilities, deleteArchivedObjects: canManage } }))
+    response.json(forEntry(request, { ...view, capabilities: { ...view.capabilities, deleteArchivedObjects: canManage, deleteAssistants: canManage } }))
   })
   app.get('/api/bots/overview', ctx.localRead(async (request) => {
     const teamContext = await ctx.teamBridge.overviewContext()
@@ -373,7 +373,14 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     return result
   }))
 
-  app.get('/api/bots/:id([0-9a-f]{32})', (request, response) => {
+  app.post('/api/bots/:id/channel-info', ctx.localRead(async request => {
+    requireBotDetail(request)
+    const access = workspaceAccess(request)
+    if (!access || !canManageBots(request)) throw new WorkbenchError('FORBIDDEN', '请在本机频道内查询。', 403)
+    return ctx.botRounds.answerChannelQuestion(request.params.id, request.body, access)
+  }))
+
+  app.get('/api/bots/:id([0-9a-f]{32})', (request, response, next) => {
     requireBotDetail(request)
     const view = ctx.bots.conversation(request.params.id)
     const session = ctx.sessionView(request.get('authorization'))
@@ -441,7 +448,13 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
           row.bot = { ...bot, writeApproval: { ...approval, diff: pendingPatch(String(row.id), String(approval.id)) } }
         }
       }
-      response.json({ ...view, ...(canManageBots(request) ? ctx.bots.channelInbox(view) : {}) })
+      const access = workspaceAccess(request)
+      if (access && canManageBots(request) && ctx.bots.isChannelOwner(String(view.conversation.ownerId))) {
+        response.set('Cache-Control', 'no-store')
+        const inbox = ctx.bots.channelInbox(view)
+        void ctx.botRounds.channelAnswers(view.conversation, access)
+          .then(channelAnswers => response.json({ ...view, ...inbox, channelAnswers })).catch(next)
+      } else response.json({ ...view, ...(canManageBots(request) ? ctx.bots.channelInbox(view) : {}) })
       return
     }
     const redactGuiApprovalForDsh = (raw: unknown): unknown => {
@@ -534,6 +547,10 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         throw new WorkbenchError('FORBIDDEN', '仅可在本机频道办理自己的消息。', 403)
       return ctx.bots.intake(request.body)
     }
+    if ((bodyObj.action === 'previewAssistantDeletion' || bodyObj.action === 'deleteAssistants') &&
+        !canManageBots(request)) {
+      throw new WorkbenchError('FORBIDDEN', '只有本机工作台管理者可以批量删除助手。', 403)
+    }
     if ((bodyObj.action === 'previewArchivedCleanup' || bodyObj.action === 'deleteArchivedObjects') &&
         !canManageBots(request)) {
       throw new WorkbenchError('FORBIDDEN', '仅本机桌面和本机浏览器可批量清理已归档对象。', 403)
@@ -558,6 +575,12 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
           403,
         )
       }
+    }
+    if (bodyObj.action === 'newConversation' && bodyObj.reuseProjectId !== undefined) {
+      const access = workspaceAccess(request)
+      if (!canManageBots(request) || !access || !matterRights(ctx, request).permissions.canCoordinate || extractActor(request).delegatedBy)
+        throw new WorkbenchError('FORBIDDEN', '请在本机频道核对要沿用的主工程。', 403)
+      await access(identifier.parse(bodyObj.reuseProjectId), 'read')
     }
     const mobileCap =
       bodyObj.action === 'newConversation' && view?.kind === 'mobile'

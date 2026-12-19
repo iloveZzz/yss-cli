@@ -1,3 +1,4 @@
+import { channelInfoQuery, plainChannelDraft } from '@yss/protocol/contracts/bot-channel-info.js'
 import type { ArchiveItem, ArchiveResult } from '@yss/protocol/contracts/bot-archive-cleanup'
 import { previewRecipients, type AudienceChoice, type AudiencePreview } from '@/services/workbench-matters'
 import { channelDestination, memberRole, refersToMatter, replyTarget } from '@yss/protocol/contracts/bot-professional-routing.js'
@@ -7,6 +8,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired, pendingRequests } from '@/services/workbench'
 import { cancelJob, getJob, terminalJob } from '@/services/workbench-platform'
 import {
+  askChannelInfo, previewAssistantDeletion, deleteAssistants, getBotHomeWorkspace, type BotSend,
   botPermissionLabels, selectChannelMember, type ChannelSuggestion, previewArchivedCleanup, deleteArchivedObjects, botSendScope, type BotHomeWorkspace, botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
   type BotAvatarChoice, type BotCatalog, type BotComposerReference, type BotConversationView, type BotDraft, type BotOverviewSnapshot,
   type BotReference, type BotRound, type BotRuntime, type ConversationSummary, type UserImageAttachment
@@ -75,6 +77,17 @@ function readReceipt(key: string): Receipt | undefined {
 function definitiveRejection(error: unknown) {
   return error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408
     && error.context.uncertain !== true && String(error.context.botRequestPending) !== 'true'
+}
+
+function rejectedSettingsChange(error: unknown, sending = false) {
+  return error instanceof ApiError && definitiveRejection(error) && error.status === 409 &&
+    error.context.code === 'CONCURRENT_CHANGE' && (error.context.reason === 'conversationVersion' ||
+      (sending && (error.context.reason === 'homeAvailability' || error.context.reason === 'runDefaults')))
+}
+
+export function runSettingsKey(c: BotConversationView['conversation']) {
+  return JSON.stringify([c.id, c.ownerId, c.archived, c.delegationIsolated, c.contextStart, c.checkout,
+    c.unavailableProject, c.runtime, c.permission, c.sandboxMode, c.guiControl, c.inheritance, c.grant])
 }
 
 export function deliveryRequirements(lines: readonly string[] = []) {
@@ -159,6 +172,17 @@ export function useBots() {
       expectedChannelProject: cap.projectId || 'no_project', expectedDefaultId: !selectedId && route.mode === 'answer' ? id : undefined },
       label: [memberName(id), cap.service, cap.projectName || cap.projectId || '仅材料'].join(' · ') }
   }
+  const channelProject = shallowRef('')
+  const infoQuery = computed(() => {
+    const draft = editor.value
+    const current = view.value
+    if (!draft || !current || current.conversation.id !== selected.value || current.conversation.archived ||
+        !channelOwner.value || current.contextSession?.invalidatedNeedsFresh || dshWorkbenchView.value || !current.channelAnswers || !plainChannelDraft(draft) ||
+        targetMatterId.value || channelProject.value || continuing.value || active.value || inputPending.value) return
+    const prior = current.channelAnswers.at(-1)
+    const latest = current.rounds.at(-1)
+    return channelInfoQuery(draft.text, prior && (!latest || prior.createdAt >= latest.createdAt) ? prior : undefined)
+  })
   function previewRoute(ids: string[]) {
     const settings = channelOwner.value?.settings
     return channelDestination(editor.value?.text ?? '', ids, channelRoles.value,
@@ -167,6 +191,7 @@ export function useBots() {
         follow: replyTarget(view.value?.rounds ?? [], view.value?.conversation.contextStart, editor.value?.reference ?? undefined, lookup) })
   }
   const intent = computed(() => {
+    if (infoQuery.value) return { mode: 'answer', reason: '工作台直接答复', readOnly: true } as ReturnType<typeof channelDestination>
     const route = previewRoute(selectedRecipients.value)
     if (route.pending && decision.value?.kind === 'direct' && decision.value.member) {
       const id = decision.value.member
@@ -213,8 +238,8 @@ export function useBots() {
   const canSelect = computed(() => intent.value.pending && !editor.value?.continuation && !editor.value?.reference &&
     !editor.value?.composerReferences?.length && !/[\r\n\u2028\u2029]/u.test(editor.value?.text.trim() ?? '') && !!selector.value?.selectorTag &&
     selector.value.selectorTag === channelOwner.value?.settings.routing?.selectorGrant && matters.canManage && !selecting.value)
-  const channelProject = shallowRef('')
-  const resolvedRecipient = computed(() => intent.value.mode === 'clarify' ? (selectedRecipients.value.length === 1 ? selectedRecipients.value[0] : undefined) : intent.value.id ??
+  const resolvedRecipient = computed(() => infoQuery.value ? undefined :
+    intent.value.mode === 'clarify' ? (selectedRecipients.value.length === 1 ? selectedRecipients.value[0] : undefined) : intent.value.id ??
     (intent.value.mode === 'coordinate' ? hostId.value : channelOwner.value?.settings.defaultAssistantId))
   const recipientUnassigned = computed(() => !!resolvedRecipient.value &&
     !!channelOwner.value?.settings.unassignedMemberIds?.includes(resolvedRecipient.value))
@@ -250,6 +275,10 @@ export function useBots() {
     if (!channel || !conv || conv.id !== selected.value || (targetMatterId.value && !targetMatter.value)) return
     const settings = channel.settings
     const route = intent.value
+    if (infoQuery.value) return {
+      destination: '工作台 · 频道信息', members: [], coordination: '', policy: '本机查询',
+      access: '只读', project: '当前频道', projectKey: conv.id, source: infoQuery.value.followId ?? '',
+    }
     const professional = !!settings.routing?.enabled
     const coordinate = !!targetMatterId.value || route.mode === 'coordinate'
     const single = resolvedRecipient.value
@@ -307,8 +336,10 @@ export function useBots() {
   const multipleWhileTaken = computed(() => !!targetMatter.value?.takenOver && selectedRecipients.value.length > 1)
   const inputPending = computed(() => pendingRequests.value.some(item => view.value?.rounds.some(round =>
     item.path === '/api/jobs/' + encodeURIComponent(round.id) + '/input')))
+  const canSyncOnSend = computed(() => !channelOwner.value && !view.value?.conversation.delegationIsolated && !dshWorkbenchView.value)
   const canSend = computed(() => !view.value?.conversation.inheritance?.pending.length &&
-    !view.value?.conversation.inheritance?.needsSync && !inputPending.value && !expired.value && !dshReadOnlyView.value && !matters.stalled && (!channelOwner.value
+    (!view.value?.conversation.inheritance?.needsSync || canSyncOnSend.value) &&
+    !inputPending.value && !expired.value && !dshReadOnlyView.value && !matters.stalled && (!channelOwner.value
     || (matters.canCoordinate && !matters.busy && !invalidRecipients.value.length && !routeChanged.value && !multipleWhileTaken.value
       && (!matters.currentId || !!matters.current)
       && (!targetMatterId.value || !!targetMatter.value && !isClosedMatter(targetMatter.value) && targetMatter.value.status !== 'stopping'))))
@@ -433,13 +464,17 @@ export function useBots() {
     }
   }
 
-  function applyView(id: string, data: BotConversationView) {
+  function applyView(id: string, data: BotConversationView, freshRead = false) {
     if (data.conversation.id !== id) return
     const pending = receipts[id] ?? readReceipt(receiptKey(id))
     if (pending && data.rounds.some(round => round.requestId === pending.requestId)) forgetReceipt(id, pending.requestId)
     if (data.rounds.some(round => round.id === stopRequests[id] && terminalJob(round.status))) finishStop(id)
     if (selected.value === id) {
       const prior = view.value
+      if (!freshRead && data.channelAnswers === undefined && prior?.channelAnswers && prior.conversation.id === id &&
+          prior.conversation.contextStart === data.conversation.contextStart && !data.conversation.archived &&
+          !data.contextSession?.invalidatedNeedsFresh && matters.canManage)
+        data = { ...data, channelAnswers: prior.channelAnswers }
       // Mutation responses can omit the desktop-only pending list.
       view.value = !data.intakes && prior?.conversation.id === id && matters.canManage &&
         prior.conversation.contextStart === data.conversation.contextStart && !data.conversation.archived
@@ -527,7 +562,7 @@ export function useBots() {
         }
         if (!stillCurrent()) return
       }
-      applyView(id, data)
+      applyView(id, data, true)
       errors[id] = ''
     } catch (cause) {
       if (!stillCurrent()) return
@@ -781,12 +816,18 @@ export function useBots() {
       void getBotConversation(convId).then((res) => {
         const current = view.value
         if (selected.value !== convId || current?.conversation.id !== convId ||
-            job.id !== current.rounds.at(-1)?.id || job.id !== res.rounds.at(-1)?.id) return
+            job.id !== current.rounds.at(-1)?.id || job.id !== res.rounds.at(-1)?.id ||
+            res.conversation.id !== convId || res.conversation.version < current.conversation.version) return
         const source = job.bot.verificationSource && res.rounds.find(row => row.id === job.bot.verificationSource)
         const newerDraft = current.handoffDraft && res.handoffDraft &&
           current.handoffDraft.updatedAt > res.handoffDraft.updatedAt
         view.value = {
           ...current,
+          // Finishing a turn can update the checkout or consume a grant. Carry
+          // the new settings forward without hydrating over the next draft.
+          ...(res.conversation.version > current.conversation.version ? { conversation: {
+            ...res.conversation, draft: current.conversation.draft, matterDrafts: current.conversation.matterDrafts,
+          } } : {}),
           ...(source ? { rounds: current.rounds.map(row => row.id === source.id && row.updatedAt <= source.updatedAt ? source : row) } : {}),
           canvases:res.canvases ?? current.canvases, contextSession:res.contextSession,
           ...(current.structuredInputs === activeView.structuredInputs && res.structuredInputs
@@ -948,9 +989,39 @@ export function useBots() {
     }
   }
 
+  async function sendInfo() {
+    const id = selected.value
+    const query = infoQuery.value
+    const record = editor.value
+    const version = channelOwner.value?.version ?? 0
+    const changes = record?.changes
+    if (!query || !record || record.reviewDraft || !canSend.value || sessionBlocked(id) || !matters.canManage) return
+    inFlight.add(id)
+    errors[id] = ''
+    try {
+      if (!await saveDraft(id) || editor.value !== record || changes !== record.changes ||
+          record.changes !== record.saved || !canSend.value || !matters.canManage) return
+      const conv = view.value?.conversation
+      if (!conv || conv.id !== id || !infoQuery.value || infoQuery.value.followId !== query.followId ||
+          (channelOwner.value?.version ?? 0) !== version) {
+        errors[id] = '频道或追问对象已变化，请核对后再发送。'
+        return
+      }
+      await askChannelInfo(id, { requestId: crypto.randomUUID(), prompt: record.text, version: conv.version,
+        draftVersion: record.version, channelVersion: version, followId: query.followId })
+      await open(id)
+    } catch (cause) {
+      // A lost response may already have consumed this draft. Re-read, never
+      // fall back to sending the same text to a model.
+      await open(id)
+      if (editor.value === record && record.text) errors[id] = errorMessage(cause)
+      if (cause instanceof ApiError && cause.status === 409) void refreshCatalog()
+    } finally { inFlight.delete(id) }
+  }
+
   async function send(workspace?: BotHomeWorkspace | null, audience?: AudienceChoice): Promise<void> {
     const hasHomeWorkspace = Boolean(workspace?.homeCount)
-    const scope = botSendScope(workspace, selectedHomeId.value)
+    const homeId = selectedHomeId.value
     const id = selected.value
     if (audiencePrompt.value && !audience || audience && !audiencePrompt.value) return
     if (!hasTask.value || active.value || hasReceipt.value || inFlight.has(id)) return
@@ -958,6 +1029,7 @@ export function useBots() {
       selectionRequired.value = conflictingMatter.value ? [replyMatterId.value, matters.currentId] : []
       return
     }
+    if (infoQuery.value) return sendInfo()
     if (intent.value.chooseMatter) {
       selectionRequired.value = matters.unfinished.map(item => item.id)
       return
@@ -973,6 +1045,7 @@ export function useBots() {
     const recipientIds = [...selectedRecipients.value]
     const initialConv = view.value?.conversation
     const initialBot = recipient.value
+    const personal = canSyncOnSend.value
     const approvedOpinions = sharing.value
     const expectedRuntime = runtime.value
     const retryRoundId = intent.value.retryRound
@@ -1000,11 +1073,12 @@ export function useBots() {
       const bot = recipient.value
       if (!record || !conv || !bot || conv.id !== id || conv.archived || record.changes !== record.saved) return
       if ((conv.unavailableProject && !hasHomeWorkspace)) return
-      if (retryRoundId !== intent.value.retryRound || JSON.stringify(expectedRuntime) !== JSON.stringify(runtime.value)) {
+      if (retryRoundId !== intent.value.retryRound || (!personal && JSON.stringify(expectedRuntime) !== JSON.stringify(runtime.value))) {
         errors[id] = '原任务或模型已变化，请核对后发送。'
         return
       }
       if (JSON.stringify(approvedOpinions) !== JSON.stringify(sharing.value) || bot.id !== initialBot.id || conv.checkout?.projectId !== initialConv.checkout?.projectId
+        || (personal && (conv.checkout?.path !== initialConv.checkout?.path || homeId !== selectedHomeId.value))
         || (expectedHostId && hostId.value !== expectedHostId) || (expectedChannelProject && effectiveChannelProject.value !== expectedChannelProject) || (targetMatterId.value || undefined) !== matterId
         || JSON.stringify(recipientIds) !== JSON.stringify(selectedRecipients.value)) {
         errors[id] = '接手助手或工程已变化，请核对后发送。'
@@ -1031,23 +1105,74 @@ export function useBots() {
         }
       }
       audiencePrompt.value = undefined
-      pending = {
-        requestId, grantId: null, assistantId: bot.id, draftMatterId,
-        createdAt: new Date().toISOString(), projectId: conv.checkout?.projectId,
-      }
-      rememberReceipt(id, pending)
-      const job = await sendBotTurn(id, {
-        expectedRuntime, retryRoundId, expectedDefaultId, deliveryTags, approvedOpinions, routeDecision: decision.value?.kind === 'direct' ? decision.value.id : undefined,
+      const body: BotSend = {
+        retryRoundId, expectedDefaultId, deliveryTags, approvedOpinions, routeDecision: decision.value?.kind === 'direct' ? decision.value.id : undefined,
         ...(channelOwner.value ? { matterId, draftMatterId, newMatter: record.newMatter, recipientIds, expectedHostId,
           expectedChannelProject, channelProject: recipientUnassigned.value ? undefined : channelProject.value || undefined,
           confirmedMatterVersion, audience } : {}),
-        requestId: pending.requestId, prompt: record.text, assistantId: bot.id, version: conv.version, draftVersion: record.version,
+        requestId, prompt: record.text, assistantId: bot.id, version: conv.version, draftVersion: record.version,
         grantId: null,
-        ...(!channelOwner.value ? scope : {}),
         ...(record.composerReferences?.length ? { composerReferences: record.composerReferences } : {}),
         ...(record.images?.length ? { images: record.images } : {}),
-      })
-      await accept(id, job)
+      }
+      const changes = record.changes
+      const unchanged = () => draftKey.value === key && editor.value === record && record.changes === changes &&
+        record.version === body.draftVersion && !record.reviewDraft && !hasReceipt.value && !active.value &&
+        recipient.value?.id === bot.id && selectedHomeId.value === homeId && !view.value?.contextSession?.invalidatedNeedsFresh
+      const checkTarget = (latest: BotConversationView) => {
+        const next = latest.conversation
+        if (next.id !== id || next.ownerId !== bot.id || next.archived || next.delegationIsolated ||
+            latest.contextSession?.invalidatedNeedsFresh || next.draft.version !== body.draftVersion ||
+            next.checkout?.projectId !== conv.checkout?.projectId || next.checkout?.path !== conv.checkout?.path ||
+            next.contextStart !== conv.contextStart || next.unavailableProject || next.version < (view.value?.conversation.version ?? 0)) {
+          throw new Error('接手助手、工程或草稿已变化，已保留本次输入。')
+        }
+      }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let current = conv
+        if (personal && (attempt || conv.inheritance?.needsSync)) {
+          let latest = await getBotConversation(id)
+          if (!unchanged()) return
+          checkTarget(latest)
+          const plan = latest.conversation.inheritance
+          if (plan?.needsSync && !plan.pending.length && latest.rounds.every(round => terminalJob(round.status))) {
+            latest = await botConversationCommand({ action: 'syncRunSettings', id, version: latest.conversation.version })
+            if (!unchanged()) return
+            checkTarget(latest)
+          }
+          conversationRead++
+          applyView(id, latest, true)
+          current = latest.conversation
+          if (!canSend.value || !unchanged() || current.inheritance?.needsSync) return
+        }
+        // A draft save can also return a newer version. Keep the scope and model in sync.
+        if (personal && (attempt || workspace === undefined || current.version !== initialConv.version)) {
+          workspace = await getBotHomeWorkspace(id, homeId)
+          if (!unchanged() || !canSend.value) return
+        }
+        pending = {
+          requestId, grantId: null, assistantId: bot.id, draftMatterId,
+          createdAt: new Date().toISOString(), projectId: current.checkout?.projectId,
+        }
+        rememberReceipt(id, pending)
+        let job: BotRound
+        try {
+          job = await sendBotTurn(id, {
+            ...body, version: current.version, expectedRuntime: personal ? current.runtime ?? bot.settings.runtime : expectedRuntime,
+            ...(!channelOwner.value ? botSendScope(workspace, homeId) : {}),
+          })
+        } catch (cause) {
+          // Retry only an explicit pre-dispatch rejection. Unknown receipts,
+          // changed recipients and channel authorizations keep their normal flow.
+          if (!personal || attempt || !rejectedSettingsChange(cause, true)) throw cause
+          await releaseRejectedReceipt(id, pending)
+          pending = undefined
+          if (!unchanged()) return
+          continue
+        }
+        await accept(id, job)
+        return
+      }
     } catch (cause) {
       errors[id] = errorMessage(cause)
       if (!pending && cause instanceof ApiError && cause.context.code === 'MATTER_SELECTION_REQUIRED') {
@@ -1165,22 +1290,27 @@ export function useBots() {
     return catalog.value?.conversations.some(c => c.ownerId === id && sessionBlocked(c.id)) ||
       Object.values(receipts).some(receipt => receipt.assistantId === id)
   }
-  async function previewCleanup() {
-    const data = await previewArchivedCleanup()
+  async function previewCleanup(ids?: string[]) {
+    const data = ids ? await previewAssistantDeletion(ids) : await previewArchivedCleanup()
     for (const row of data.items) {
       if (!row.reason && localBlock(row.id)) row.reason = '本机仍有待核对的发送请求。'
     }
     return data
   }
-  async function executeCleanup(version: number, items: ArchiveItem[]): Promise<ArchiveResult> {
-    if (operation.value || !catalog.value?.capabilities?.deleteArchivedObjects) throw new Error('当前无法清理，请重新检查。')
+  async function executeCleanup(version: number, items: ArchiveItem[], assistantIds?: string[]): Promise<ArchiveResult> {
+    const capability = assistantIds ? 'deleteAssistants' : 'deleteArchivedObjects'
+    if (assistantIds && items.some(i => i.kind !== 'assistant' || !assistantIds.includes(i.id)))
+      throw new Error('选择的助手已变化，请重新核对。')
+    if (operation.value || !catalog.value?.capabilities?.[capability]) throw new Error('当前无法清理，请重新检查。')
     const skipped = items.filter(i => localBlock(i.id)).map(i => ({ ...i, reason: '本机仍有待核对的发送请求。' }))
     const blockedIds = new Set(skipped.map(i => i.id))
     const targets = items.filter(i => !blockedIds.has(i.id)).map(({ kind, id }) => ({ kind, id }))
     if (!targets.length) return { deleted: [], skipped, deletedConversationIds: [] }
     operation.value = true
     try {
-      const result = await deleteArchivedObjects(version, targets)
+      const result = assistantIds
+        ? await deleteAssistants(version, targets.map(item => item.id))
+        : await deleteArchivedObjects(version, targets)
       result.skipped.push(...skipped)
       await removeDeletedConversations(result.deletedConversationIds, result.deleted.map(d => d.id))
       return result
@@ -1265,7 +1395,8 @@ export function useBots() {
   async function changeConversation(command: { action: string; title?: string } & Record<string, unknown>, session?: ConversationSummary) {
     const id = session?.id ?? selected.value
     const sessionAction = command.action === 'saveConversation'
-    const target = session ?? view.value?.conversation
+    const topic = view.value?.conversation
+    const target = session ?? topic
     if (!id || operation.value || target?.id !== id) return false
     operation.value = true
     errors[id] = ''
@@ -1273,8 +1404,19 @@ export function useBots() {
       if (sessionAction && sessionBlocked(id)) throw new Error('当前会话还有待确认的任务，处理后可重试。')
       // Submit the version the user saw, never silently rebase an old rename or pin on a restored topic.
       if (!target.archived && editors[id] && !await saveDraft(id)) return false
-      const data = await botConversationCommand({ id, version: target.version, ...command,
-        ...(sessionAction ? { title: command.title ?? target.title } : {}) })
+      const payload = { id, version: target.version, ...command,
+        ...(sessionAction ? { title: command.title ?? target.title } : {}) }
+      const data = await botConversationCommand(payload).catch(async cause => {
+        if (command.action !== 'setRunSettings' || !rejectedSettingsChange(cause) || session || !topic ||
+            command.version !== target.version || selected.value !== id) throw cause
+        const latest = await getBotConversation(id)
+        // Reapply a user edit after metadata-only changes, never overwrite a newer
+        // runtime, checkout, permission, assistant policy or context switch.
+        if (selected.value !== id || sessionBlocked(id) || latest.contextSession?.invalidatedNeedsFresh ||
+            latest.conversation.draft.version !== editors[id]?.version ||
+            runSettingsKey(latest.conversation) !== runSettingsKey(topic)) throw cause
+        return botConversationCommand({ ...payload, version: latest.conversation.version })
+      })
       if (selected.value === id) conversationRead++
       applyView(id, data)
       if (sessionAction && catalog.value) {
@@ -1304,7 +1446,7 @@ export function useBots() {
       void refreshCatalog()
       return true
     } catch (cause) {
-      if (command.action === 'setRunSettings' && !definitiveRejection(cause)) {
+      if (command.action === 'setRunSettings' && (!definitiveRejection(cause) || rejectedSettingsChange(cause))) {
         try {
           const result = await getBotConversation(id)
           if (selected.value === id) conversationRead++
@@ -1383,7 +1525,7 @@ export function useBots() {
   }
 
   void refreshCatalog()
-  return { moveIntake, receiving, channelRoles, memberName, previewRoute, routeQueue, opinionSource, sharedAnswers, toggleOpinion, previewCleanup, executeCleanup, seenReplies, audiencePrompt, matters, intent, channelProject, effectiveChannelProject, recipientUnassigned, chooseMatter, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, targetMatter, hostId,
+  return { infoQuery, moveIntake, receiving, channelRoles, memberName, previewRoute, routeQueue, opinionSource, sharedAnswers, toggleOpinion, previewCleanup, executeCleanup, seenReplies, audiencePrompt, matters, intent, channelProject, effectiveChannelProject, recipientUnassigned, chooseMatter, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, targetMatter, hostId,
     routeChanged, routeReview, dispatchRoute, reviewRoute, retryKey, chooseRetryModel, multipleWhileTaken, canSelect, selecting, selector, cancelDecision, decision, conversationReadError,
     resolveMatter, selectionRequired, conflictingMatter, inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
     optimisticRounds, profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,

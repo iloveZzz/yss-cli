@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import type { ArchiveItem, ArchivePreview, ArchiveResult } from '@yss/protocol/contracts/bot-archive-cleanup'
 
 const props = defineProps<{
+  activeAssistants?: boolean
   preview: () => Promise<ArchivePreview>
   execute: (version: number, targets: ArchiveItem[]) => Promise<ArchiveResult>
 }>()
@@ -29,6 +30,8 @@ const groups = computed(() => kinds.map(kind => {
 const blocked = computed(() => snapshot.value?.items.filter(i => !!i.reason) ?? [])
 const targets = computed(() => snapshot.value?.items.filter(i => !i.reason && selected.value.has(i.id)) ?? [])
 const summary = computed(() => groups.value.filter(g => g.count).map(g => g.count + ' 个' + g.label).join('、'))
+const uncheckedCount = computed(() => props.activeAssistants
+  ? groups.value.reduce((total, group) => total + group.eligible.length - group.count, 0) : 0)
 const skipped = computed(() => [...blocked.value, ...(result.value?.skipped ?? [])])
 
 function toggle(items: ArchiveItem[], checked: boolean) {
@@ -83,9 +86,10 @@ const dialogOpen = shallowRef(true)
             <CheckCircle2 v-if="result" :size="16" /><Trash2 v-else :size="16" />
           </span>
           <div class="min-w-0 grid gap-0.5">
-            <DialogTitle class="bot-dialog-title">{{ result ? '清理结果' : '清理已归档' }}</DialogTitle>
+            <DialogTitle class="bot-dialog-title">{{ result ? '删除结果' : activeAssistants ? '批量删除助手' : '清理已归档' }}</DialogTitle>
             <DialogDescription class="bot-dialog-description">
-              <span v-if="result" role="status">已删除 {{ result.deleted.length }} 项，跳过 {{ skipped.length }} 项。</span>
+              <span v-if="result" role="status">已删除 {{ result.deleted.length }} 项，跳过 {{ skipped.length }} 项<span v-if="uncheckedCount">，另有 {{ uncheckedCount }} 项未勾选</span>。</span>
+              <template v-else-if="activeAssistants">请核对助手和关联频道。永久删除后无法恢复。</template>
               <template v-else>选中的对象及其相关数据将永久删除，无法恢复。</template>
             </DialogDescription>
           </div>
@@ -97,22 +101,25 @@ const dialogOpen = shallowRef(true)
           <p v-for="item in result.deleted" :key="item.id" class="cleanup-result"><CheckCircle2 />{{ item.name }} · 已删除</p>
         </template>
         <template v-else>
-          <p v-if="checking && !snapshot" role="status">正在检查归档对象…</p>
-          <p v-else-if="snapshot && !groups.length">暂无已归档的助手或频道。</p>
+          <p v-if="checking && !snapshot" role="status">{{ activeAssistants ? '正在检查所选助手…' : '正在检查归档对象…' }}</p>
+          <p v-else-if="snapshot && !groups.length">{{ activeAssistants ? '没有可选的助手。' : '暂无已归档的助手或频道。' }}</p>
           <section v-for="group in groups" :key="group.kind">
             <label class="cleanup-group">
-              <Checkbox :aria-label="'全选' + group.label" :model-value="group.checked"
+              <Checkbox class="batch-checkbox" :aria-label="'全选' + group.label" :model-value="group.checked"
                 :disabled="!group.eligible.length || submitting || checking || !!failure"
                 @update:model-value="toggle(group.eligible, $event === true)" />
               {{ group.label }} <small class="ms-auto">{{ group.rows.length }} 个</small>
             </label>
             <label v-for="row in group.rows" :key="row.id" class="cleanup-row" :data-blocked="!!row.reason">
-              <Checkbox :aria-label="row.name" :model-value="selected.has(row.id)"
+              <Checkbox class="batch-checkbox" :aria-label="row.name" :model-value="selected.has(row.id)"
                 :disabled="!!row.reason || submitting || checking || !!failure" @update:model-value="toggle([row], $event === true)" />
               <span class="min-w-0">
                 {{ row.name }}
                 <small v-if="row.reason" class="block">{{ row.reason }}</small>
                 <small v-else-if="row.memberOf.length" class="block">关联频道 · {{ row.memberOf.join('、') }}</small>
+                <small v-if="!row.reason && row.coordinatorOf?.length" class="block cleanup-warning">
+                  删除后需为「{{ row.coordinatorOf.join('、') }}」重新指定协调员。
+                </small>
               </span>
               <small v-if="!row.reason" class="ms-auto shrink-0">{{ row.conversationCount }} 个话题</small>
             </label>
@@ -136,7 +143,7 @@ const dialogOpen = shallowRef(true)
               <RotateCw />{{ checking ? '检查中' : '重新检查' }}
             </Button>
             <Button type="button" variant="destructive" :disabled="checking || submitting || !!failure || !targets.length" @click="confirm">
-              {{ submitting ? '正在删除…' : '永久删除 ' + targets.length + ' 项' }}
+              {{ submitting ? '正在删除…' : '永久删除 ' + targets.length + (activeAssistants ? ' 个助手' : ' 项') }}
             </Button>
           </template>
         </DialogFooter>
@@ -165,7 +172,7 @@ const dialogOpen = shallowRef(true)
 .bot-cleanup .cleanup-footer { border-top:1px solid var(--yss-colors-border); padding:12px 18px 16px; }
 .bot-cleanup .cleanup-footer p { margin-bottom:10px; font-size:12px; font-weight:500; }
 .bot-cleanup .cleanup-footer .bot-dialog-footer { padding:0; border:none; background:transparent; flex-flow:row wrap; align-items:center; justify-content:flex-end; gap:6px; }
-.bot-cleanup .cleanup-footer .cleanup-warning { color:var(--brand-color-error-active); font-weight:400; }
+.bot-cleanup .cleanup-footer .cleanup-warning, .bot-cleanup .cleanup-list .cleanup-warning { color:var(--brand-color-error-active); font-weight:400; }
 .bot-cleanup .cleanup-footer .cleanup-refresh { order:-1; margin-right:auto; color:var(--brand-color-text-secondary); }
 @media (max-width:400px), (max-height:440px) {
   .bot-cleanup .cleanup-list, .bot-cleanup .cleanup-footer, .bot-cleanup .bot-dialog-header { padding:10px; }

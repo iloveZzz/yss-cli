@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
+import { Loader2, Send } from '@lucide/vue'
 import { errorMessage } from '@/services/workbench'
 import { previewRecipients, type AudienceChoice, type AudiencePreview } from '@/services/workbench-matters'
 import ChannelInitialization from './ChannelInitialization.vue'
@@ -31,6 +32,7 @@ const props = defineProps<{
   name: (id: string) => string
   preferred?: Record<string, string>
   judging: boolean
+  assigning?: string
   disabled: boolean
   locked: boolean
   running: boolean
@@ -158,13 +160,23 @@ function confirmPlan(choice: AudienceChoice) {
     <ChannelInitialization v-if="selection" :selection="selection" :conversation-id="conversationId" :take-submission="takeSubmission"
       :item="item" :disabled="disabled || locked || running" :can-bind="canBind"
       @bind="emit('bind', $event)" @cancel="act('cancel')" @edit="act('resume')" @status="emit('status', $event)" />
+    <div v-else-if="judging || assigning" class="flex min-w-0 items-center gap-2 py-1 text-xs text-muted-foreground">
+      <div role="status" aria-live="polite" aria-atomic="true" class="min-w-0">
+        <span :key="assigning || 'matching'" class="match-step flex min-w-0 items-center gap-2">
+          <Send v-if="assigning" :size="15" class="shrink-0 text-primary" aria-hidden="true" />
+          <Loader2 v-else :size="15" class="shrink-0 text-primary motion-safe:animate-spin" aria-hidden="true" />
+          <span class="truncate">{{ assigning ? '正在交给 ' + name(assigning) : '正在匹配接手助手…' }}</span>
+        </span>
+      </div>
+      <Button v-if="!assigning" size="xs" variant="ghost" type="button" :disabled="disabled" @click="act('cancel')">取消请求</Button>
+    </div>
     <div v-else class="grid min-w-0 gap-2 border-s-2 border-primary/40 ps-3">
       <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <span role="status">{{ item.legacy ? '待续办' : item.origin && !canResumeReadOnly ? '待核对' : judging ? '正在判断去向…' : item.kind === 'busy' ? (running ? '已收下 · 等待上一轮结束' : '已收下 · 等你继续') : item.kind === 'plan' ? '待确认分工' : readyToReview ? '待发送' : '待补充' }}</span>
+        <span role="status">{{ item.legacy ? '待续办' : item.origin && !canResumeReadOnly ? '待核对' : item.kind === 'busy' ? (running ? '已收下 · 等待上一轮结束' : '已收下 · 等你继续') : item.kind === 'plan' ? '待确认分工' : readyToReview ? '待发送' : '待补充' }}</span>
         <span>尚未派工</span>
         <Button size="xs" variant="ghost" type="button" :disabled="disabled" @click="act('cancel')">取消请求</Button>
       </div>
-      <fieldset :disabled="disabled || judging || locked" class="grid min-w-0 gap-2">
+      <fieldset :disabled="disabled || locked" class="grid min-w-0 gap-2">
         <template v-if="item.legacy">
           <p>原轮已结束，可按原始需求继续办理。旧答复仅供核对。</p>
           <Button size="sm" type="button" class="justify-self-start" :disabled="running" @click="act('continue')">继续处理</Button>
@@ -254,26 +266,26 @@ function confirmPlan(choice: AudienceChoice) {
           </div>
         </template>
         <template v-else-if="suggestion?.member">
-          <p>建议由 {{ name(suggestion.member) }} 回答</p>
-          <Button size="sm" type="button" :disabled="running" class="justify-self-start" @click="act('send')">确认接收并发送</Button>
+          <p>{{ name(suggestion.member) }} 可以回答，当前接收条件需要核对。</p>
+          <Button size="sm" type="button" :disabled="running" class="justify-self-start" @click="act('send')">交给该助手</Button>
         </template>
         <template v-else-if="suggestion?.kind === 'coordinate'">
           <p>这个问题可能需要多人共同完成。</p>
           <Button type="button" size="sm" variant="outline" class="justify-self-start" @click="act('coordinate')">核对新事项</Button>
         </template>
         <template v-else>
-          <p>{{ item.kind === 'busy' ? (running ? '原轮结束后，由你决定何时继续。' : label) : item.kind === 'selector' || route.pending ? '请选择接手成员，或补充需要解决的具体问题。' : label }}</p>
+          <p>{{ item.kind === 'busy' ? (running ? '原轮结束后，由你决定何时继续。' : label) : item.kind === 'selector' || route.pending ? '请选择接手助手。普通文字问题会直接发送，也可以先补充说明。' : label }}</p>
           <p v-if="item.kind === 'clarify' && !route.retryRound && item.reason && route.mode !== 'clarify' && item.reason !== label" class="text-xs text-muted-foreground">{{ item.reason }}</p>
           <div class="flex flex-wrap gap-2">
             <Button v-for="member in (route.pending || item.kind === 'selector') && !route.choices?.length ? receiverOptions : []" :key="member.assistantId" type="button" size="sm" variant="outline" :disabled="running"
-              @click="act('choose', { member: member.assistantId })">{{ name(member.assistantId) }}</Button>
-            <Button v-for="id in route.choices" :key="id" type="button" size="sm" variant="outline" @click="act('choose', { member: id })">{{ name(id) }}</Button>
+              @click="act('choose', { member: member.assistantId, answer: answer.trim() })">{{ name(member.assistantId) }}</Button>
+            <Button v-for="id in route.choices" :key="id" type="button" size="sm" variant="outline" :disabled="running" @click="act('choose', { member: id, answer: answer.trim() })">{{ name(id) }}</Button>
             <Button v-if="missingSetup" type="button" size="sm" variant="outline" aria-haspopup="dialog"
               :disabled="running" @click="openSetup">{{ missingSetup === 'project' ? '选择工程' : '检查成员技能' }}</Button>
             <Button v-else-if="item.kind === 'clarify' && !route.retryRound && route.mode === 'direct' && route.readOnly && route.id && !route.independent &&
                 !item.draft.images?.length && !item.draft.reference && !item.draft.composerReferences?.length"
               type="button" size="sm" :disabled="running" @click="act('send')">确认交给 {{ name(route.id) }} 答复</Button>
-            <Button v-else type="button" size="sm" variant="outline" :disabled="running" @click="act('resume')">{{ readyToReview ? '核对草稿' : '继续处理' }}</Button>
+            <Button v-else type="button" size="sm" variant="outline" :disabled="running" @click="act('resume', { answer: answer.trim() })">{{ readyToReview ? '核对草稿' : '继续编辑' }}</Button>
           </div>
         </template>
         <details v-if="canLink" class="text-xs text-muted-foreground">
@@ -285,7 +297,7 @@ function confirmPlan(choice: AudienceChoice) {
           </select>
           <Button type="button" size="sm" variant="outline" :disabled="running || !linkId" @click="act('continue', { member: linkId })">确认关联</Button>
         </details>
-        <form v-if="!item.origin && !judging && !['plan', 'busy'].includes(item.kind) && !suggestion?.member && (item.kind !== 'scaffold' || other)" class="flex min-w-0 items-center gap-2" @submit.prevent="answer.trim() && act('answer', { answer: answer.trim() })">
+        <form v-if="!item.origin && !['plan', 'busy'].includes(item.kind) && !suggestion?.member && (item.kind !== 'scaffold' || other)" class="flex min-w-0 items-center gap-2" @submit.prevent="answer.trim() && act('answer', { answer: answer.trim() })">
           <small v-if="answer.trim()" class="max-w-[40%] truncate text-muted-foreground" :title="answerLabel(item, answer)">{{ answerLabel(item, answer) }}</small>
           <Input v-model="answer" aria-label="补充原问题" :placeholder="item.kind === 'scaffold' ? '说明技术栈或其他工程类型' : '补充原问题…'" maxlength="4000" />
           <Button size="sm" variant="outline" type="submit" :disabled="!answer.trim()">补充</Button>
@@ -298,3 +310,13 @@ function confirmPlan(choice: AudienceChoice) {
     </details>
   </article>
 </template>
+
+<style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .match-step { animation: match-in 160ms ease-out; }
+  @keyframes match-in {
+    from { opacity: 0; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+</style>

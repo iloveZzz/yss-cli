@@ -4,8 +4,8 @@ import { basename, join } from 'node:path'
 import { z } from 'zod'
 import { maxPermissionForBotProfile } from '../../../protocol/contracts/bot-profiles.js'
 import { asObject } from './local-bot-prompt.js'
-import { attachSiblings, folderIdentity, mountedRoots, overlapsProtectedRoot, projectChoice, resolveChoice, siblingAt, siblingCandidates,
-  type WorkspaceMap, type WorkspaceChoice, type WorkspaceMember, type ScopeAccess } from './related-folders.js'
+import { attachSiblings, boundHomeRoot, rootForRemovedMember, folderIdentity, localProjectMap, mountedRoots, overlapsProtectedRoot, projectChoice, resolveChoice, siblingAt, siblingCandidates,
+  type WorkspaceMap, type WorkspaceChoice, type ScopeAccess } from './related-folders.js'
 import { type SubagentScope, HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint, searchWorkspaceFiles, startEditServer, type EditServerOptions, type PageLedger, type DshFileWriteEvent } from '../../agent-runtime/index.js'
 import { computeBotFolderScope, parseBotAssistantOptions } from './admin/local-bots-admin.js'
 import { homeCommandAvailable, pinProjectCheckout, runHomeCommand } from '../../execution-sandbox/index.js'
@@ -19,20 +19,6 @@ import { BotHomeWorkspaceRepository } from '../infrastructure/home-workspace-rep
 type Choice = WorkspaceChoice
 type Ask = (input: { prompt: string, reason: string, options: string[] }, signal: AbortSignal) => Promise<string>
 type Claim = (root: string, title: string) => Promise<{ release: () => void }> | { release: () => void }
-
-function boundHomeRoot(map: WorkspaceMap, projectId: unknown, root: unknown) {
-  if (map.localOnly || map.root !== root || typeof projectId !== 'string' || !projectId) return
-  const members = map.members.filter(member => !member.extra && !member.reason && member.choices.some(choice =>
-    choice.root === root && choice.projectId === projectId && choice.active && !choice.denied &&
-    choice.disposition === 'registered'))
-  return members.length === 1 ? members[0] : undefined
-}
-
-// Only the bound root of this map can make a removed member available without a saved restoration.
-function rootForRemovedMember(map: WorkspaceMap, member: WorkspaceMember, choice: Choice, bound: ModelRow) {
-  if (choice.disposition !== 'removed' || choice.source !== 'home' || choice.denied || member.extra || member.reason) return
-  return boundHomeRoot(map, bound.projectId, bound.path)
-}
 
 const argsSchema = z.object({
   action: z.enum(HOME_ACTIONS),
@@ -72,7 +58,7 @@ export class BotHomeService {
   private readonly repository: BotHomeWorkspaceRepository
   // References represent a server-observed ceiling. Losing one never grants access.
   private readonly scopes = new Map<string, {
-    anchor: string; version: string; permission: RoundOptions['accessMode']; maps: WorkspaceMap[]
+    anchor: string; version: string; permission: RoundOptions['accessMode']; maps: WorkspaceMap[]; homeUnavailable: boolean
   }>()
 
   private scopeAnchor(conv: ModelRow, full: boolean) {
@@ -89,7 +75,7 @@ export class BotHomeService {
     const { permission, scopeVersion: version } = workspace.preview
     const ref = sha256(JSON.stringify([anchor, version]))
     this.scopes.delete(ref)
-    this.scopes.set(ref, { anchor, permission, version, maps: structuredClone(workspace.maps) })
+    this.scopes.set(ref, { anchor, permission, version, maps: structuredClone(workspace.maps), homeUnavailable: workspace.preview.homeUnavailable })
     if (this.scopes.size > 256) this.scopes.delete(this.scopes.keys().next().value!)
     return ref
   }
@@ -127,6 +113,8 @@ export class BotHomeService {
       })
       return map.members.some(m => m.choices.some(c => c.source === 'project'))
     })
+    if (preview.homeUnavailable !== original.homeUnavailable)
+      throw new WorkbenchError('CONCURRENT_CHANGE', 'Home 可用范围已变化。', 409, { reason: 'homeAvailability' })
     if (original.maps.some(m => !m.localOnly) && !allowedMaps.length)
       throw new WorkbenchError('CONCURRENT_CHANGE','原 Home 或目标检出已失效，请重新核对。',409,{reason:'checkoutChanged'})
     maps.splice(0, maps.length, ...allowedMaps)
@@ -146,7 +134,7 @@ export class BotHomeService {
   constructor(
     private readonly workbench: Workbench,
     private readonly specReads: SpecReadModel,
-    private readonly specGovernance: Pick<SpecGovernanceRepository, 'recordedHomes' | 'discoverBotHomeMaps' | 'verifyBotHomeMember'>,
+    private readonly specGovernance: Pick<SpecGovernanceRepository, 'recordedHomes' | 'discoverBotHomeMaps' | 'verifyBotHomeMember' | 'assertProjectPreparation'>,
   ) {
     this.repository = new BotHomeWorkspaceRepository(workbench.store)
   }
@@ -167,7 +155,7 @@ export class BotHomeService {
     const retained = typeof pinned?.homeId === 'string' ? pinned.homeId : undefined
     const maps = await this.specGovernance.discoverBotHomeMaps(anchor, retained, retained ? checkout?.path ?? priorRoot : undefined).catch(() => [])
     if (retained && !maps.length) {
-      throw new WorkbenchError('CONFLICT', '当前会话的 Home 检出不可用，请核对地图或工程。', 409)
+      throw new WorkbenchError('CONFLICT', '当前会话的 Home 检出不可用，请核对地图或工程。', 409, { reason: 'pinnedHomeUnavailable' })
     }
     const match = !retained && preferred && maps.find(map => map.id === preferred)
     return match ? [match] : maps
@@ -229,30 +217,47 @@ export class BotHomeService {
     const legacy = full && rule?.mode === 'default' && !rule.review
     const anchor = typeof checkout.path === 'string' ? checkout.path : ''
     const maps: WorkspaceMap[] = []
+    let homeUnavailable = false
     if (pid && !conversation.archived && !conversation.handoffSource && !conversation.handoffSummary && (related || legacy)) {
       await access(pid, 'read')
       const project = this.store.find('projects', pid)
       if (!project || project.disposition === 'archived' || (anchor && project.rootPath !== anchor))
         throw new WorkbenchError('CONCURRENT_CHANGE', '绑定工程目录已变化或已归档，请先核对。', 409)
-      const discovered = await this.discover(conversation, preferred)
+      const discovered = await this.discover(conversation, preferred).catch(error => {
+        // A broken pinned map cannot grant sibling access. Keep the pin for recovery,
+        // and use only the independently registered checkout through the file tools.
+        if (!(error instanceof WorkbenchError) || error.context?.reason !== 'pinnedHomeUnavailable' ||
+            !anchor || !checkout.projectId || project.active !== true || (project.disposition ?? 'registered') !== 'registered') throw error
+        const local = localProjectMap(anchor, [project])
+        const pinned = this.repository.selection(String(conversation.id))
+        if (pinned?.root !== anchor) local.members[0]!.readOnly = true
+        try { this.specGovernance.assertProjectPreparation(anchor) }
+        catch (cause) {
+          if (!(cause instanceof WorkbenchError) || cause.code !== 'FORBIDDEN') throw cause
+          local.members[0]!.readOnly = true
+        }
+        homeUnavailable = true
+        return [local]
+      })
       for (const map of discovered) {
         if (map.members.some(m => m.choices.some(c => c.root === project.rootPath && c.projectId === pid))) maps.push(map)
       }
-      if (related && anchor && project.disposition !== 'removed')
+      if (!homeUnavailable && related && anchor && project.disposition !== 'removed')
         attachSiblings(maps, anchor, rule?.siblings ?? [], this.store.rows('projects'), this.store.directory)
     } else if (!pid && full) {
       // Desktop Pi can also start directly from a selected or pinned Home, without an assistant binding.
       maps.push(...await this.discover(conversation, preferred))
     }
-    const preview = await this.preview(conversation, maps, access, full, options)
-    return { maps, preview, fileOnly: !full || !!maps[0]?.localOnly }
+    const preview = await this.preview(conversation, maps, access, full, options, homeUnavailable)
+    return { maps, preview: { ...preview, homeUnavailable }, fileOnly: !full || !!maps[0]?.localOnly }
   }
 
   private async preview(conversation: ModelRow, maps: WorkspaceMap[], access: ScopeAccess, full: boolean,
-    options = parseBotAssistantOptions(this.repository.assistantOptions(String(conversation.ownerId)))) {
-    const snapshot = conversation.id ? this.repository.selection(String(conversation.id)) : null
+    options = parseBotAssistantOptions(this.repository.assistantOptions(String(conversation.ownerId))), homeUnavailable = false) {
+    const snapshot = conversation.id && !homeUnavailable ? this.repository.selection(String(conversation.id)) : null
     const projectId = asObject(conversation.checkout).projectId
-    const boundReadOnly = typeof projectId === 'string' && await access(projectId, 'write').then(() => false, () => true)
+    const boundReadOnly = (homeUnavailable && !!maps[0]?.members[0]?.readOnly) ||
+      (typeof projectId === 'string' && await access(projectId, 'write').then(() => false, () => true))
     const permission = boundReadOnly ? 'readOnly' : limitBotPermission(conversation.permission, this.ceiling(String(conversation.ownerId)))
     const lastProject = typeof snapshot?.lastProject === 'string' ? snapshot.lastProject : null
     const worktrees = asObject(snapshot?.worktrees)

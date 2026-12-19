@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { pendingConsultations, routingForMembers } from '../channel-membership.js'
+import type { ChannelRouting } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { identifier, WorkbenchError } from '../../../../protocol.js'
 import type { ArchiveItem, ArchivePreview, ArchiveResult, ArchiveTarget } from '../../../../protocol/contracts/bot-archive-cleanup.js'
 import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
@@ -12,6 +14,13 @@ import {
   BOT_CATALOG_KIND, BOT_CONVERSATION_KIND, BOT_OPTIONS_KIND, toLifecycleEvent,
   type LocalBotsAdminContext, type StoredCatalog,
 } from './admin-types-and-options.js'
+
+// An explicit assistant-only contract keeps the archived-object endpoint archive-only.
+const assistantIds = z.array(identifier).min(1)
+const assistantBatch = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('previewAssistantDeletion'), ids: assistantIds }),
+  z.strictObject({ action: z.literal('deleteAssistants'), ids: assistantIds, version: z.int().nonnegative() }),
+])
 
 const batchSchema = z.strictObject({
   action: z.literal('deleteArchivedObjects'),
@@ -35,6 +44,8 @@ export class ConversationDeletion {
     this.rounds = ctx.jobLedger.listJobs().filter(row => row.bot).map(recordedJob)
     this.notes = ctx.directoryRepo.list(BOT_QUEUED_NOTE_KIND).filter(note => note.targetKind === 'conversation')
     this.busyAssistants = new Set(ctx.busyConversations.values())
+    for (const members of pendingConsultations(this.rounds).values())
+      for (const id of members) this.busyAssistants.add(id)
     for (const round of this.rounds) {
       if (!terminalJobStatus(String(round.status))) this.busyAssistants.add(String((round.bot as ModelRow).assistantId))
     }
@@ -98,6 +109,7 @@ function detachMembers(channel: ModelRow, removed: Set<string>) {
   for (const key of ['memberProjects', 'memberDuties', 'memberSkillAdditions', 'memberPrototypeProjects']) {
     if (settings[key]) settings[key] = Object.fromEntries(Object.entries(settings[key]).filter(([id]) => !removed.has(id)))
   }
+  if (settings.routing) settings.routing = routingForMembers(settings.routing as ChannelRouting, settings.memberIds as string[])
   // Empty requires an explicit new choice. Do not transfer existing matters or rewrite history.
   for (const key of ['defaultAssistantId', 'coordinatorId']) {
     if (removed.has(String(settings[key]))) settings[key] = ''
@@ -105,10 +117,12 @@ function detachMembers(channel: ModelRow, removed: Set<string>) {
   return { ...channel, settings, version: Number(channel.version ?? 0) + 1 }
 }
 
-export function cleanupArchived(ctx: LocalBotsAdminContext, catalog: StoredCatalog, body: ModelRow) {
-  const preview = body.action === 'previewArchivedCleanup'
-  const batch = body.action === 'deleteArchivedObjects'
-  const targets: ArchiveTarget[] = preview ? [
+export function cleanupBots(ctx: LocalBotsAdminContext, catalog: StoredCatalog, body: ModelRow) {
+  const active = body.action === 'previewAssistantDeletion' || body.action === 'deleteAssistants'
+    ? assistantBatch.parse(body) : undefined
+  const preview = body.action === 'previewArchivedCleanup' || active?.action === 'previewAssistantDeletion'
+  const batch = body.action === 'deleteArchivedObjects' || active?.action === 'deleteAssistants'
+  const targets: ArchiveTarget[] = active ? active.ids.map(id => ({ kind: 'assistant', id })) : preview ? [
     ...catalog.assistants.filter(row => row.archived === true).map(row => ({ kind: 'assistant' as const, id: String(row.id) })),
     ...catalog.channels.filter(row => row.archived === true).map(row => ({ kind: 'channel' as const, id: String(row.id) })),
   ] : batch ? batchSchema.parse(body).targets : [{
@@ -139,7 +153,8 @@ export function cleanupArchived(ctx: LocalBotsAdminContext, catalog: StoredCatal
     const subject = assistant ? '助手' : '频道'
     const row = (assistant ? catalog.assistants : catalog.channels).find(r => r.id === id)
     if (!row) throw new WorkbenchError('NOT_FOUND', subject + '不存在。', 404)
-    if (row.archived !== true) throw new WorkbenchError('CONFLICT', '只能永久删除已归档的' + subject + '。', 409)
+    if (active && row.archived === true) throw new WorkbenchError('CONCURRENT_CHANGE', '助手已归档，请重新选择。', 409)
+    if (!active && row.archived !== true) throw new WorkbenchError('CONFLICT', '只能永久删除已归档的' + subject + '。', 409)
     const ids = owned.get(id) ?? []
     const channels = assistant ? catalog.channels.filter(c => {
       const members = (c.settings as ModelRow).memberIds
@@ -150,6 +165,15 @@ export function cleanupArchived(ctx: LocalBotsAdminContext, catalog: StoredCatal
       memberOf: channels.map(c => String((c.settings as ModelRow).name)),
     }
     try {
+      if (active) {
+        const defaults = catalog.channels.filter(c => !c.archived && (c.settings as ModelRow).defaultAssistantId === id)
+        if (defaults.length) {
+          const names = defaults.map(c => String((c.settings as ModelRow).name)).join('、')
+          throw new WorkbenchError('CONFLICT', '请先为「' + names + '」更换默认助手。', 409)
+        }
+        const coordinated = channels.filter(c => !c.archived && (c.settings as ModelRow).coordinatorId === id)
+        if (coordinated.length) item.coordinatorOf = coordinated.map(c => String((c.settings as ModelRow).name))
+      }
       if (assistant && (snapshot.busyAssistants.has(id) || ctx.delegationGuard?.hasBlockingForAssistant(id))) {
         throw new WorkbenchError('CONFLICT', '助手仍有在途任务或待核销的委派。', 409)
       }

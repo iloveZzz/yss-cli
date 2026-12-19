@@ -1,3 +1,4 @@
+import { channelStatusQuestion } from './bot-channel-info.js'
 import { standardInitialization } from './bot-initialization.js'
 import { scaffoldRequest } from './bot-scaffold.js'
 import { assignedChannelProject, channelWork, capabilityIssue, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
@@ -307,6 +308,10 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
   }
   const follow = candidate?.retry ? undefined : candidate
   if (follow?.quoted && !follow.ids.length) return clarify('引用的答复已失效，请取消引用或重新选择。')
+  if (!ids.length && !context.images && !follow?.quoted && channelStatusQuestion(prompt)) {
+    if (context.defaultId && issue(context.defaultId)) return clarify(issue(context.defaultId)!, [context.defaultId])
+    return { mode: 'answer', reason: '频道工程概况', readOnly: true }
+  }
   const general = /^(?:大家好|你好|您好|谢谢|多谢|早上好|好[的啊]?|hi|hello|在吗|收到)[!。?~ ]*$|(?:本|这个|介绍.*|你们|咱们)?频道(?:能做什么|可以做什么|用途|介绍|有什么|怎么用|有哪些)|你是谁|你能做什么/i.test(text)
   const question = !!follow && !action && !general && (follow.quoted || asksAboutReply(text))
   const rules = context.routing.examples

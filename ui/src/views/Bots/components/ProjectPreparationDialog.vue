@@ -205,5 +205,6 @@ function closeDialog() {
 
 <style scoped>
 .loading { display: flex; align-items: center; gap: 8px; padding-block: 22px; }
+.is-channel .loading { min-height: 100%; justify-content: center; color: var(--brand-color-text-secondary); }
 .resume-work { max-width: 100%; margin-top: 14px; }
 </style>

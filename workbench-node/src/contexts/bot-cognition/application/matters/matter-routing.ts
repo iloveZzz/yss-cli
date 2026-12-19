@@ -76,7 +76,8 @@ export async function planMatter(
   }
   const automatic = !!background && !internal?.delegationWakeup?.manualSummary && !internal?.matterContinuation?.manual
   const home = req.audience?.home
-  if (home && (!internal?.manageAudience || restricted || !channel || background || internal.homeOwner === false))
+  // Desktop and browser both use local views. Match the channel manager check used by the audience preview.
+  if (home && (!internal?.manageAudience || restricted || !channel || background))
     conflict('仅本机管理者可在首次发送时确认跨仓范围。')
   if (channel && !background && !restricted) await runtime.capabilities.prepare()
   const homes = home ? await runtime.homes(convId) : []

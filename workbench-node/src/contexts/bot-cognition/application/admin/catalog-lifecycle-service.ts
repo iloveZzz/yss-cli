@@ -6,7 +6,7 @@ import { coordinationDuty, coordinatorScenarioId } from '../../../../protocol/co
 import { z } from 'zod'
 import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../../protocol/bot-avatar.js'
-import { cleanupArchived, ConversationDeletion } from './archive-cleanup.js'
+import { cleanupBots, ConversationDeletion } from './archive-cleanup.js'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
 import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import type { PrepareProjects } from '../../domain/setup-schema.js'
@@ -77,10 +77,11 @@ export class CatalogLifecycleService {
     const action = typeof body.action === 'string' ? body.action : ''
     const creationCatalog = action === 'saveAssistant' && !body.id && !body.sourceId && (body.settings as ModelRow | null)?.profile !== 'custom'
       ? await this.ctx.bundleProfiles?.ensureCatalog().catch(() => null) : null
-    const catalog = loadBotCatalog(this.ctx.directoryRepo, action !== 'previewArchivedCleanup')
+    const preview = action === 'previewArchivedCleanup' || action === 'previewAssistantDeletion'
+    const catalog = loadBotCatalog(this.ctx.directoryRepo, !preview)
 
-    if (['previewArchivedCleanup', 'deleteArchivedObjects', 'deleteArchivedAssistant', 'deleteArchivedChannel'].includes(action)) {
-      return cleanupArchived(this.ctx, catalog, body)
+    if (preview || ['deleteAssistants', 'deleteArchivedObjects', 'deleteArchivedAssistant', 'deleteArchivedChannel'].includes(action)) {
+      return cleanupBots(this.ctx, catalog, body)
     }
 
     const conversationResult = await this.conversations.handleCommand(action, body, catalog)
@@ -349,10 +350,14 @@ export class CatalogLifecycleService {
             }
           }
           const prevChSettings = (channel.settings ?? {}) as Record<string, unknown>
+          // Adding or removing a seat also changes the keys of memberDuties.
+          // Only changed instructions for a retained member reset the rules.
+          const priorDuties = (prevChSettings.memberDuties ?? {}) as Record<string, string>
           const channelRuleChanged =
             String(prevChSettings.instruction ?? '') !== String(settings.instruction ?? '')
             || String(prevChSettings.purpose ?? '') !== String(settings.purpose ?? '')
-            || JSON.stringify(prevChSettings.memberDuties ?? {}) !== JSON.stringify(settings.memberDuties ?? {})
+            || settings.memberIds.some(id => previous.includes(id) &&
+              (priorDuties[id] ?? '') !== (settings.memberDuties[id] ?? ''))
           if (this.ctx.onManualConfigSnapshot && existingId) {
             records.push(...this.ctx.onManualConfigSnapshot('channel', existingId, channel, undefined, '手工编辑频道设置与成员分工'))
           }
@@ -522,14 +527,31 @@ export class CatalogLifecycleService {
           if (channel.archived === true) throw new WorkbenchError('CONFLICT', '请先恢复已归档频道。', 409)
           // Resolve the requested project before touching the old topic, then re-read the catalog.
           const mobile = commandOptions?.capPermission === 'requestEdit'
-          const checkout = mobile ? await this.config.checkout(identifier.parse(body.projectId)) : null
-          if (mobile && (!checkout || (channel.currentId ?? null) !== body.previousId ||
-              loadBotCatalog(this.ctx.directoryRepo).version !== catalog.version)) {
+          const oldId = typeof channel.currentId === 'string' ? channel.currentId : null
+          const previous = oldId ? this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, oldId) : null
+          const previousCheckout = previous?.checkout as ModelRow | undefined
+          const main = previousCheckout?.projectId ?? channel.topicProjectId ?? channel.creationProjectId
+          const reuse = !mobile && body.reuseProjectId !== undefined
+          if (!mobile && (reuse || body.previousId !== undefined) &&
+              (!previous || previous.ownerId !== ownerId || previous.archived || oldId !== body.previousId ||
+               body.previousVersion !== previous.version || (reuse && (previous.unavailableProject || body.reuseProjectId !== main))))
+            throw new WorkbenchError('CONCURRENT_CHANGE', '频道主工程已变化，请重新核对。', 409)
+          const checkout = mobile || reuse
+            ? await this.config.checkout(identifier.parse(mobile ? body.projectId : body.reuseProjectId)).catch(cause => {
+              if (!reuse || cause instanceof WorkbenchError) throw cause
+              throw new WorkbenchError('CONFLICT', '无法核对主工程目录，已保留当前话题。请检查目录，或取消勾选「沿用主工程」。', 409)
+            }) : null
+          if (checkout && ((channel.currentId ?? null) !== body.previousId ||
+              loadBotCatalog(this.ctx.directoryRepo).version !== catalog.version ||
+              (reuse && previousCheckout && (checkout.path !== previousCheckout.path ||
+                previousCheckout.worktreeKey && checkout.worktreeKey !== previousCheckout.worktreeKey ||
+                previousCheckout.repositoryKey && checkout.repositoryKey !== previousCheckout.repositoryKey)))) {
             throw new WorkbenchError('CONCURRENT_CHANGE', '工程或当前话题已变化，请刷新后再试。', 409)
           }
-          const oldId = typeof channel.currentId === 'string' ? channel.currentId : null
           if (oldId) {
             const old = this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, oldId)
+            if (reuse && (!old || old.version !== previous?.version || old.ownerId !== ownerId))
+              throw new WorkbenchError('CONCURRENT_CHANGE', '原话题已变化，请重新核对。', 409)
             if (old) {
               this.assertNoOpenMatter(oldId)
               this.conversations.assertEditableConversation(old, catalog, oldId, true)
@@ -551,8 +573,10 @@ export class CatalogLifecycleService {
             // Resolve desktop access from the live recipient, never from an earlier task's grant.
             conv.permission = mobile ? (body.permission === 'readOnly' ? 'readOnly' : 'requestEdit') : null
             conv.channelPermissionSource = mobile ? 'mobile' : 'assistant'
+            if (reuse && previous?.sandboxMode === 'required') conv.sandboxMode = 'required'
           }
-          catalog.channels[channelIdx] = { ...channel, currentId: selectedId }
+          catalog.channels[channelIdx] = { ...channel, currentId: selectedId,
+            topicProjectId: checkout?.projectId ?? main }
           records.push({ kind: BOT_CONVERSATION_KIND, id: selectedId, payload: conv })
         } else {
           throw new WorkbenchError('NOT_FOUND', '助手或频道不存在。', 404)

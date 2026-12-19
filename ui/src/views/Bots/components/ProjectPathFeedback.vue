@@ -30,7 +30,7 @@ function focus() {
 </script>
 
 <template>
-  <div v-if="!role || issues.length" class="path-feedback" :class="{ conflict: issues.length || check.problem }" aria-live="polite">
+  <div v-if="!role || issues.length" class="path-feedback" :class="{ shared: !role, conflict: issues.length || check.problem }" aria-live="polite">
     <template v-if="!role">
       <span v-if="check.legacy">当前服务不支持目录预检，请更新服务或通过预览核对。</span>
       <span v-else-if="check.problem" class="line">
@@ -53,8 +53,8 @@ function focus() {
       </div>
     </div>
     <div v-if="issues.length || (!role && check.canSwitch && (suggestion || check.problem || check.blocked))" class="actions">
-      <button v-if="!role && suggestion" type="button" class="apply" @click="$emit('use', suggestion.parent)">
-        使用 {{ suggestion.parent }}（更新 {{ suggestion.changes.length }} 个工程）
+      <button v-if="!role && suggestion" type="button" class="apply" :title="suggestion.parent" @click="$emit('use', suggestion.parent)">
+        使用 <span class="truncate">{{ suggestion.parent }}</span>（更新 {{ suggestion.changes.length }} 个工程）
       </button>
       <button v-if="!role && check.canSwitch" type="button" @click="$emit('choose')">重新选择</button>
       <button v-if="issues.some(i => i.ancestor && !i.parentInfo && ['PARENT_GIT','SUBMODULE'].includes(i.code))"
@@ -64,9 +64,11 @@ function focus() {
 </template>
 
 <style scoped>
-.path-feedback { display: grid; gap: 4px; font-size: 12px; line-height: 1.5; color: var(--brand-color-text-secondary); min-width: 0; }
-.path-feedback:empty { display: none; }
-.path-feedback:not(:empty) { margin-block: 5px; }
+.path-feedback {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin-block: 5px;
+  font-size: 12px; line-height: 1.5; color: var(--brand-color-text-secondary); min-width: 0;
+}
+.shared { min-height: 24px; align-content: center; }
 .conflict { padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, var(--brand-color-error-active) 6%, transparent); }
 .message, .conflict > .line { color: var(--brand-color-error-active); }
 .ancestor { padding-inline-start: 21px; color: var(--brand-color-text-secondary); overflow-wrap: anywhere; }
@@ -75,5 +77,5 @@ function focus() {
 .actions { gap: 6px 12px; }
 button { font-weight: 500; color: var(--yss-color-primary-control); cursor: pointer; min-height: 24px; text-align: left; overflow-wrap: anywhere; }
 button:hover { text-decoration: underline; }
-.apply { padding: 2px 7px; background: color-mix(in srgb, currentColor 7%, transparent); border-radius: 5px; }
+.apply { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: calc(100% - 66px); padding: 2px 7px; white-space: nowrap; background: color-mix(in srgb, currentColor 7%, transparent); border-radius: 5px; }
 </style>

@@ -16,6 +16,20 @@ export type WorkspaceMember = Omit<BotHomeMember, 'choices'> & {
 }
 export type WorkspaceMap = Omit<BotHomeMap, 'members'> & { members: WorkspaceMember[]; localOnly?: boolean }
 
+export function boundHomeRoot(map: WorkspaceMap, projectId: unknown, root: unknown) {
+  if (map.localOnly || map.root !== root || typeof projectId !== 'string' || !projectId) return
+  const members = map.members.filter(member => !member.extra && !member.reason && member.choices.some(choice =>
+    choice.root === root && choice.projectId === projectId && choice.active && !choice.denied &&
+    choice.disposition === 'registered'))
+  return members.length === 1 ? members[0] : undefined
+}
+
+// Only the bound root of this map can make a removed member available without a saved restoration.
+export function rootForRemovedMember(map: WorkspaceMap, member: WorkspaceMember, choice: WorkspaceChoice, bound: ModelRow) {
+  if (choice.disposition !== 'removed' || choice.source !== 'home' || choice.denied || member.extra || member.reason) return
+  return boundHomeRoot(map, bound.projectId, bound.path)
+}
+
 function directoryKey(path: string) {
   const st = lstatSync(path, { bigint: true })
   if (!st.isDirectory() || realpathSync(path) !== path) throw new WorkbenchError('UNSAFE_PATH', '目录不可用或包含链接。')
@@ -90,6 +104,12 @@ export function overlapsProtectedRoot(root: string, data: string, projects: Mode
     project.rootPath !== root && overlaps(project.rootPath)) || [...mounted].some(overlaps)
 }
 
+export function localProjectMap(anchor: string, projects: ModelRow[]): WorkspaceMap {
+  return { id: sha256(anchor).slice(0, 32), name: basename(anchor), root: anchor, localOnly: true,
+    sourcePath: '', members: [{ key: 'project', description: basename(anchor), extra: 'project', readOnly: false,
+      fingerprint: folderIdentity(anchor), choices: [projectChoice(anchor, projects)] }] }
+}
+
 export function attachSiblings(maps: WorkspaceMap[], anchor: string, saved: SavedSibling[], projects: ModelRow[], data: string) {
   const existing = mountedRoots(maps)
   const additions: WorkspaceMember[] = []
@@ -106,9 +126,7 @@ export function attachSiblings(maps: WorkspaceMap[], anchor: string, saved: Save
     additions.push(member)
   }
   if (!maps.length && additions.length) {
-    maps.push({ id: sha256(anchor).slice(0, 32), name: basename(anchor), root: anchor, localOnly: true,
-      sourcePath: '', members: [{ key: 'project', description: basename(anchor), extra: 'project', readOnly: false,
-        fingerprint: folderIdentity(anchor), choices: [projectChoice(anchor, projects)] }] })
+    maps.push(localProjectMap(anchor, projects))
   }
   for (const map of maps) {
     for (const item of additions) {

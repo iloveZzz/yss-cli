@@ -1,3 +1,4 @@
+import { resumeProjectDeletions } from '../../kernel/storage/project-deletion.js'
 import type { WorkbenchStore } from '../../store.js'
 import type { OpenUiModelExecutionPort } from '../../kernel/ports/openui-ports.js'
 import type { JobLedgerPort } from '../../kernel/storage/job-ledger-repository.js'
@@ -9,6 +10,7 @@ import { SpecReadModel, type TeamProgressResolver } from './application/spec-rea
 import { WorkbenchViews } from './application/dsh-views.js'
 import { WorkbenchWiki } from './application/wiki.js'
 import { SpecGovernanceRepository } from './infrastructure/spec-governance-repository.js'
+import { reconcileHomeProjectNames } from './infrastructure/home-maps.js'
 import { Workbench } from './infrastructure/workbench.js'
 
 export interface SpecGovernanceContextDeps {
@@ -21,6 +23,8 @@ export interface SpecGovernanceContextDeps {
 }
 
 export function createSpecGovernanceContext(deps: SpecGovernanceContextDeps) {
+  resumeProjectDeletions(deps.store)
+  reconcileHomeProjectNames(deps.store)
   const workbench = new Workbench(deps.store)
   const specGovernance = new SpecGovernanceRepository(deps.store, workbench)
   const specReads = new SpecReadModel(workbench, {

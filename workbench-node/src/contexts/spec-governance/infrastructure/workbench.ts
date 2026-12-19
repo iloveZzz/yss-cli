@@ -33,6 +33,7 @@ import {
   builtPrototypePath, isPrototypeAsset, prototypeDigest, readPrototype, readPrototypeFile, resolvePrototypeEntry,
 } from '../application/prototype-files.js'
 import { extractJobProjectIds } from '../../../kernel/storage/local-recovery-disposal.js'
+import { deleteProjectData } from '../../../kernel/storage/project-deletion.js'
 import { listJobRows } from '../../../kernel/storage/job-rows.js'
 import { newId, parseJson, type ModelRow, type WorkbenchStore } from '../../../store.js'
 
@@ -60,6 +61,7 @@ const actions = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('addSpec'), projectId: identifier, sourcePath: localPath }).strict(),
   z.object({ kind: z.literal('visitSpec'), specId: identifier }).strict(),
   z.object({ kind: z.literal('updateProject'), projectId: identifier, name: shortText, rootPath: localPath, active: z.boolean() }).strict(),
+  z.object({ kind: z.literal('deleteProject'), projectId: identifier }).strict(),
   z.object({ kind: z.literal('setProjectDisposition'), projectId: identifier, disposition }).strict(),
   editableSpec.extend({ kind: z.literal('editSpec'), specId: identifier, followDocumentTitle: z.literal(true).optional() }).strict(),
   z.object({ kind: z.literal('setStageRecord'), specId: identifier, stage: z.enum(lifecycleStages),
@@ -1246,6 +1248,16 @@ export class Workbench {
         if (!project.active) throw new WorkbenchError('CONFLICT', '该工程已停用，请先从原入口恢复。', 409)
         return { changed: created, result: { projectId: project.id, specId: null, taskIds: [], viewId: null } }
       }
+      if (action.kind === 'deleteProject') {
+        const projectId = action.projectId
+        const project = this.project(projectId)
+        const deleted = deleteProjectData(this.store, project)
+        const changed = deleted || !project.deletionPending
+        if (!deleted && changed) this.store.saveProject({ ...project, id: projectId, active: false,
+          disposition: 'removed', deletionPending: true, updatedAt: time })
+        return { changed, result: { changed, projectId, specId: null, taskIds: [], viewId: null,
+          deletionPending: !deleted } }
+      }
       if (action.kind === 'addSpec') {
         const parent = this.project(action.projectId)
         if (!parent.active) throw new WorkbenchError('CONFLICT', '该工程已停用。', 409)
@@ -1262,7 +1274,8 @@ export class Workbench {
         const root = String(before.rootPath)
         let after: ModelRow & { id: string } = { ...before, id: action.projectId }
         if (action.kind === 'setProjectDisposition') {
-          this.assertProjectIdle(root)
+          if (before.deletionPending && action.disposition === 'registered') delete after.deletionPending
+          else this.assertProjectIdle(root)
           after = { ...after, disposition: action.disposition, active: action.disposition === 'registered' }
         } else {
           if (action.active && before.disposition && before.disposition !== 'registered')

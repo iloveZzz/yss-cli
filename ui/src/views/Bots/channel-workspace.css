@@ -42,6 +42,14 @@
 .bot-catalog .matter-directory ~ .catalog-empty { display: none; }
 @media (hover: none) { .bot-catalog time { visibility: hidden; } }
 @media (max-height: 820px) { .bot-catalog .bot-entry .bot-entry-main { height: 56px; } }
+.bot-workbench .channel-identity .channel-bind-main {
+  max-width: min(23cqi, 15rem);
+  color: var(--workbench-action);
+}
+@container channel-bar (width >= 535px) {
+  .bot-workbench .channel-identity button.channel-bind-main { width: auto; }
+  .bot-workbench .channel-identity button.channel-bind-main span { display: block; }
+}
 .bot-workbench .channel-identity .channel-roster { flex: none; gap: 0; width: auto; }
 .bot-workbench .channel-roster > * + * { margin-left: -4px; }
 .bot-workbench .channel-roster small { margin-left: 3px; }
@@ -51,7 +59,7 @@
   .channel-action-label, .channel-identity button:not(.channel-roster) span { display: none; }
 }
 @container channel-bar (width < 535px) {
-  .bot-workbench .channel-identity button:not(.channel-roster), .channel-project, .channel-switch span { display: none; }
+  .bot-workbench .channel-identity button:not(.channel-roster, .channel-bind-main), .channel-project, .channel-switch span { display: none; }
   .bot-workbench .channel-roster > :nth-child(n+2) { display: none; }
 }
 #bot-composer-dialog { height: min(420px,90dvh); max-height: 90dvh; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto; overflow: hidden; }

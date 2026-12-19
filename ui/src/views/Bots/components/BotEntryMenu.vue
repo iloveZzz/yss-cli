@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
-import { Archive, Check, ChevronRight, Copy, Ellipsis, Folder, FolderInput, MessageSquarePlus, Pin, PinOff } from '@lucide/vue'
+import { Archive, Check, ListChecks, ChevronRight, Copy, Ellipsis, Folder, FolderInput, MessageSquarePlus, Pin, PinOff } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuPortal, ContextMenuSub,
   ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -13,7 +13,7 @@ import BotChannelAvatar from './BotChannelAvatar.vue'
 
 defineOptions({ inheritAttrs: false })
 export type Entry = { kind: 'assistant'; value: Assistant } | { kind: 'channel'; value: Channel }
-export type EntryAction = 'pin' | 'session' | 'copy' | 'move' | 'archive' | { folderId: string | null }
+export type EntryAction = 'pin' | 'session' | 'copy' | 'move' | 'archive' | 'select' | { folderId: string | null }
 
 const props = defineProps<{
   entry: Entry
@@ -21,6 +21,7 @@ const props = defineProps<{
   folders: BotFolder[]
   pinned: boolean
   favorite?: boolean
+  canSelect?: boolean
   pending: boolean
   readOnly?: boolean
   submenu: boolean
@@ -60,7 +61,7 @@ function toggle(kind: 'context' | 'more', value: boolean) {
 }
 function select(action: EntryAction) {
   if (action !== 'pin' && (props.readOnly || props.pending)) return
-  handoff = action === 'archive' || action === 'copy' || action === 'move' || action === 'session'
+  handoff = action === 'select' || action === 'archive' || action === 'copy' || action === 'move' || action === 'session'
   emit('action', action, trigger)
 }
 function restore(event: Event) {
@@ -116,6 +117,8 @@ function restore(event: Event) {
       </component>
       <component :is="context ? ContextMenuItem : DropdownMenuItem" v-else :disabled="pending" @select="select('move')"><FolderInput />移动到文件夹</component>
       <div role="separator" />
+      <component :is="context ? ContextMenuItem : DropdownMenuItem" v-if="canSelect && entry.kind === 'assistant'"
+        :disabled="pending" @select="select('select')"><ListChecks />多选删除</component>
       <component :is="context ? ContextMenuItem : DropdownMenuItem" :disabled="pending" @select="select('archive')">
         <Archive />{{ entry.kind === 'assistant' ? '归档助手' : '归档频道' }}
       </component>
