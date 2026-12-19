@@ -10,7 +10,7 @@ import {
   discoverBotHomeMaps,
   importHome,
   listHomes,
-  recordedHomes,
+  recordedHomes, currentRecordedBindings,
   verifyBotHomeMember,
   type BotHomeMap,
   type BotHomeMember,
@@ -119,6 +119,26 @@ export class SpecGovernanceRepository {
 
   listHomes(homeId?: string) {
     return listHomes(this.store, homeId)
+  }
+
+  recordedChannelHomes(projects: ModelRow[]) {
+    // Only saved, unambiguous Home registrations establish product identity.
+    if (!projects.length) return
+    const homes = this.recordedHomes().filter(home => !home.requiresReview)
+      .map(home => ({ home, bindings: currentRecordedBindings(this.store, home) }))
+    const products = new Map<string, string>()
+    let mainId: string | undefined
+    for (const project of projects) {
+      const matches = homes.filter(({ home, bindings }) => home.root === project.rootPath ||
+        bindings.some(entry => entry.projectId === project.id && entry.rootPath === project.rootPath &&
+          home.rows.some(row => row.id === entry.entryId)))
+      if (matches.length !== 1) return
+      const { id, name, root, rows } = matches[0]!.home
+      products.set(id, name ?? '')
+      if (root === project.rootPath && matches[0]!.bindings.some(entry => entry.projectId === project.id &&
+          entry.rootPath === root && rows.some(row => row.id === entry.entryId))) mainId = String(project.id)
+    }
+    return { names: [...products.values()], mainId: products.size === 1 ? mainId : undefined }
   }
 
   recordedHomes() {

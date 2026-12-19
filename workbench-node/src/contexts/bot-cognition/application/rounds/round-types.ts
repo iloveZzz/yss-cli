@@ -73,7 +73,7 @@ export interface BotRoundsDeps {
   readonly directoryRepo?: BotDirectoryRepository
   readonly memoryRepo?: BotMemoryRepository
   readonly jobLedger?: RoundJobLedger
-  readonly specGovernance?: Pick<SpecGovernanceRepository, 'listHomes'>
+  readonly specGovernance?: Pick<SpecGovernanceRepository, 'listHomes' | 'recordedChannelHomes'>
   readonly bundleProfiles?: CliBundleProfilePort
   readonly isStalled?: () => boolean
   readonly onUnconsumedSteers?: (items: ReadonlyArray<{
@@ -239,7 +239,7 @@ export interface RoundRuntimeContext {
   readonly directoryRepo: BotDirectoryRepository
   readonly memoryRepo: BotMemoryRepository
   readonly jobLedger: RoundJobLedger
-  readonly specGovernance?: Pick<SpecGovernanceRepository, 'listHomes'>
+  readonly specGovernance?: Pick<SpecGovernanceRepository, 'listHomes' | 'recordedChannelHomes'>
   readonly pendingAccepts: Map<string, string>
   readonly activeJobs: Map<string, ActiveRun>
   readonly autoTitle: BotAutoTitleService

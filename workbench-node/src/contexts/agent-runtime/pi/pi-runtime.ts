@@ -1,7 +1,7 @@
 import { magpieRetryHook } from './magpie-retry.js'
 import { PiModelFailure, piAuthRejected, piModelFailure, piReauthMessage } from './pi-model-failure.js'
 import { installContextProjection } from './context-projection.js'
-import { homeWorkspaceDefinition } from '../shared/file-tool-definitions.js'
+import { homeWorkspaceDefinition, projectWikiDescription } from '../shared/file-tool-definitions.js'
 import { hostProcess } from '../shared/host-process.js'
 import { homeSearchSummary, toolValidationFailure } from '../shared/tool-diagnostics.js'
 import { piCompactionStatus } from '../shared/compaction.js'
@@ -1195,7 +1195,7 @@ export default function yssEditBridge(pi) {
   pi.registerTool({
     name: "read_project_wiki",
     label: "读取项目 Wiki",
-    description: "只读浏览、搜索或读取当前绑定工程或唯一活跃产品 Home 自身 wiki/ 目录下的 Markdown 文档。",
+    description: ${JSON.stringify(projectWikiDescription)},
     parameters: Type.Object({
       action: Type.Union([Type.Literal("list"), Type.Literal("search"), Type.Literal("read")]),
       target: Type.Optional(Type.Union([Type.Literal("project"), Type.Literal("home")])),

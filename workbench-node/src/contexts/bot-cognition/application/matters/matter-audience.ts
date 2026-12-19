@@ -1,3 +1,5 @@
+import { memberRole } from '../../../../protocol/contracts/bot-professional-routing.js'
+import type { ModelRow } from '../../../../store.js'
 import { memberUnassigned } from '../../domain/channel-member-skills.js'
 import { checkHome, chooseHome } from './matter-home.js'
 import { supportsCoordination } from '../channel-membership.js'
@@ -45,6 +47,35 @@ export abstract class MatterAudience {
 
   projectFor(assistantId: string, fallback: string, conversationId?: string) {
     return this.memberProject(assistantId, fallback, conversationId ? this.channelSettings(conversationId) : undefined)
+  }
+
+  // Registration only. The local information path must not probe a checkout,
+  // a Git repository, a runtime or a member's tools to count assignments.
+  channelAssignments(channel: ModelRow, catalog: ModelRow | null, projectId: string, registrationOnly = false) {
+    const settings = asObject(channel.settings)
+    const valid = new Map(asArray(catalog?.assistants).filter(row => !row.archived).map(row => [String(row.id), asObject(row.settings)]))
+    const memberIds = Array.isArray(settings.memberIds) ? [...new Set(settings.memberIds.map(String).filter(id => valid.has(id)))] : []
+    const unassignedMemberIds = memberIds.filter(id => memberUnassigned(settings, id))
+    // An unbound topic may display explicit channel assignments, but must
+    // neither inherit private solo bindings nor use this list for execution.
+    const projectsByMember = Object.fromEntries(memberIds.map(id => {
+      if (!registrationOnly) return [id, this.memberProject(id, projectId, settings)]
+      const override = asObject(settings.memberProjects)[id]
+      return [id, unassignedMemberIds.includes(id) ? '' : typeof override === 'string' ? override : projectId]
+    }))
+    const projectIds = [...new Set([projectId, ...Object.values(projectsByMember)].filter(Boolean))]
+    const coordinationOnlyIds = memberIds.filter(id => valid.get(id)?.scenarioId === 'channel-coordinator' ||
+      Array.isArray(settings.coordinationOnlyIds) && settings.coordinationOnlyIds.includes(id))
+    return {
+      memberIds, unassignedMemberIds, coordinationOnlyIds, projectIds, projectsByMember,
+      roles: Object.fromEntries(asArray(catalog?.assistants).filter(a => memberIds.includes(String(a.id))).map(a => {
+        const cfg = asObject(a.settings)
+        const profile = String(cfg.profile ?? '')
+        const duty = String(asObject(settings.memberDuties)[String(a.id)] ?? '')
+        return [String(a.id), coordinationOnlyIds.includes(String(a.id)) ? 'coordinator'
+          : memberRole(!!asObject(settings.routing).enabled, profile, duty, String(cfg.name ?? ''), String(cfg.title ?? ''))]
+      })),
+    }
   }
 
   protected memberProject(assistantId: string, fallback: string, settings?: Record<string, unknown>) {

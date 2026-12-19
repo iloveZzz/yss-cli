@@ -1,6 +1,6 @@
 import { inventoryOutput, specInventory } from './spec-inventory.js'
 import { createEditQueue, listAllowedFiles, resolveWorkspaceTarget, MAX_EDIT_FILE_BYTES } from './workspace-files.js'
-import { fileToolDefinitions, homeActions, homeActionHint, HOME_ACTIONS } from './file-tool-definitions.js'
+import { fileToolDefinitions, homeActions, homeActionHint, HOME_ACTIONS, projectWikiDescription } from './file-tool-definitions.js'
 import { normalizeMcodeResource } from './mcode-resource.js'
 import { skillInteractionFileInput, skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { readLocal } from '../../../kernel/app-paths.js'
@@ -1198,7 +1198,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (options.onReadProjectWiki) {
         tools.push({
           name: 'read_project_wiki',
-          description: '只读浏览、搜索或读取当前绑定工程或唯一活跃产品 Home 自身 wiki/ 目录下的 Markdown 文档（严禁访问其他兄弟仓）。',
+          description: projectWikiDescription,
           inputSchema: {
             type: 'object',
             properties: {

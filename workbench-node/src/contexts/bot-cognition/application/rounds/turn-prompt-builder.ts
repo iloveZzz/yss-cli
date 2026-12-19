@@ -46,6 +46,7 @@ export function assembleTurnPromptAndSession(
     trimmedPrompt: string
     rawDraft: ModelRow
     recordedReferences: ModelRow[]
+    channelBrief?: string
     projectSummary?:string
     historyBlock?: string
     priorWrites?: { paths: Set<string>, unknown: boolean }
@@ -504,9 +505,9 @@ export function assembleTurnPromptAndSession(
       : '',
   ].filter(Boolean).join('\n') : ''
   const summaryGuide = input.projectSummary
-    ? '如果用户只问工程概况，直接使用本轮工作台摘要回答，不调用工具。按可见工程列出角色、骨架、技能、Git 和验证状态。没有列出的信息标为未核实，不通过读取安装清单或其他仓库来推断。明确要求核对文件或规格细节时，按原权限只补查所需内容。'
+    ? '工程概况与风险咨询优先使用本轮摘要，按问题简短回答。混合提问先回答数量、名称或分工，再列相关风险和建议。无需逐仓罗列技能、版本或 Git 细节。模块声明和生成记录不能证明当前功能已实现或未实现，缺少验证记录不等于验证失败。仅在用户要求核对文件或规格细节时按原权限补查。'
     : ''
-  const fullPrompt = [continuation, materialGuide, verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, directWrite, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice, input.projectSummary, summaryGuide]
+  const fullPrompt = [continuation, materialGuide, verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, directWrite, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice, input.projectSummary, summaryGuide, input.channelBrief]
     .filter(Boolean).join('\n\n')
 
   return {

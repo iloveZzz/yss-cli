@@ -1,5 +1,6 @@
 export const HOME_FILE_ACTIONS = ['select', 'list', 'read', 'search', 'edit', 'write'] as const
 export const HOME_ACTIONS = [...HOME_FILE_ACTIONS, 'run', 'stop', 'spec_list', 'spec_request'] as const
+export const projectWikiDescription = '只读查阅 wiki/ 下的 Markdown。当前工程（包括当前工程本身是 Home）用 target=project。仅跨仓查阅唯一有效的产品 Home 自身 Wiki 时用 target=home。禁止访问其他兄弟仓。列目录用 list，搜索用 search 和 query，读单页用 read 和页面相对路径（如 index.md）。'
 
 type HomeMode = { host?: string, readOnly?: boolean, filesOnly?: boolean }
 

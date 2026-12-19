@@ -58,7 +58,16 @@ function checkWikiAllowedByScope(
   return null
 }
 
-function listMarkdownUnderWiki(realWikiRoot: string): string[] {
+// A selected wiki subdirectory never grants its parent or siblings. Directory
+// traversal may pass through parents, but only list/search/read authorized pages.
+function wikiPathAllowed(scope: BotFolderScope | null | undefined, rel: string, directory = false) {
+  if (scope?.mode !== 'selected') return true
+  const path = 'wiki/' + rel
+  return Object.keys(scope.directories).some(dir =>
+    path.startsWith(dir + '/') || (directory && (dir === path || dir.startsWith(path + '/'))))
+}
+
+function listMarkdownUnderWiki(realWikiRoot: string, scope: BotFolderScope | null | undefined): string[] {
   const results: string[] = []
   const walk = (dir: string, relPrefix: string) => {
     if (results.length >= WIKI_MAX_LIST_FILES) return
@@ -74,6 +83,7 @@ function listMarkdownUnderWiki(realWikiRoot: string): string[] {
       if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue
       const abs = join(dir, entry.name)
       const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
+      if (!wikiPathAllowed(scope, rel, entry.isDirectory())) continue
       try {
         const real = realpathSync(abs)
         if (!inside(realWikiRoot, real)) continue
@@ -91,9 +101,7 @@ function listMarkdownUnderWiki(realWikiRoot: string): string[] {
   return results
 }
 
-function readSafeWikiFile(realWikiRoot: string, rawPath: string): { ok: true, relPath: string, text: string, truncated: boolean, totalBytes: number } | { ok: false, reason: string, code?: 'not_found' } {
-  let clean = rawPath.trim().replace(/^\/+/, '')
-  if (clean.startsWith('wiki/')) clean = clean.slice('wiki/'.length)
+function readSafeWikiFile(realWikiRoot: string, clean: string): { ok: true, relPath: string, text: string, truncated: boolean, totalBytes: number } | { ok: false, reason: string, code?: 'not_found' } {
   if (!clean || clean.includes('\\') || clean.includes('\0') || clean.split('/').some(seg => !seg || seg === '.' || seg === '..')) {
     return { ok: false, reason: 'Wiki 页面路径非法或包含越界目录跳转（Fail-Closed 403）。' }
   }
@@ -439,7 +447,14 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
         return deny('当前工程关联多个产品 Home，请在「产品工程 → 产品 Home」核对绑定后再读取 Wiki（403）。')
       }
       const imported = matchingHomes[0]
-      if (imported && (imported.stale || !matchesProject(imported))) {
+      // A stale map cannot confer access. An interactive turn already pinned to
+      // this exact checkout can still use its own project Wiki, never a member's.
+      const ownWikiOnly = imported?.stale && !imported.sourceError && !imported.requiresReview &&
+        (config.scope.kind === 'channel' || config.scope.kind === 'solo') &&
+        !config.teamMode && !config.delegatedBy && !config.matterId &&
+        imported.root === targetRoot && config.skillCheckoutRoot === targetRoot &&
+        imported.bindings.some(b => b.projectId === projectId && b.rootPath === targetRoot && b.available)
+      if (imported && ((imported.stale && !ownWikiOnly) || !matchesProject(imported))) {
         return deny('产品 Home 地图或本机绑定待核对，请在「产品工程 → 产品 Home」重新读取地图并核对绑定（403）。')
       }
       // Discovery and import have separate IDs. Only alias a verified same-root map;
@@ -470,8 +485,12 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
           return deny('团队/受托模式下，关联产品 Home 未映射可核验团队项目或当前账号缺少该 Home 项目的 view 交集权（Fail-Closed 403）。')
         }
       }
-      targetRoot = uniqueHome.root
-      targetLabel = `产品 Home（${uniqueHome.id} · 仅自身 wiki/）`
+      if (ownWikiOnly) {
+        targetLabel += '（仅当前工程，Home 地图或绑定待复核。请在「产品工程 → 产品 Home」重新读取地图并核对绑定）'
+      } else {
+        targetRoot = uniqueHome.root
+        targetLabel = `产品 Home（${uniqueHome.id} · 仅自身 wiki/）`
+      }
     }
 
     let realRepoRoot: string
@@ -494,8 +513,9 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
       return deny(`无法安全核验 ${targetLabel} 的 wiki/ 目录（Fail-Closed 403）。`, 'unsafe_path')
     }
 
-    if (input.action === 'list') {
-      const files = listMarkdownUnderWiki(realWikiRoot)
+    // Some clients send the Wiki root as a page. List it without guessing a file.
+    if (input.action === 'list' || (input.action === 'read' && /^wiki\/?$/.test(input.path?.trim() ?? ''))) {
+      const files = listMarkdownUnderWiki(realWikiRoot, config.folderScope)
       trace(audit, {
         tool: 'read_project_wiki',
         target: `${targetLabel}:list`,
@@ -519,7 +539,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
       const q = (input.query ?? '').trim().toLowerCase()
       if (!q) return deny('请提供 Wiki 搜索关键词 query。', 'invalid_input')
       const terms = q.split(/[\s\u3000]+/).filter(Boolean)
-      const files = listMarkdownUnderWiki(realWikiRoot)
+      const files = listMarkdownUnderWiki(realWikiRoot, config.folderScope)
       const matched: string[] = []
       for (const rel of files) {
         if (matched.length >= 12) break
@@ -561,7 +581,11 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     if (input.path.includes('..')) {
       return deny('严禁通过相对父路径横向穿透其他仓库或越出 wiki/ 根目录（Fail-Closed 403）。', 'unsafe_path')
     }
-    const page = readSafeWikiFile(realWikiRoot, input.path)
+    const rel = input.path.trim().replace(/^\/+/, '').replace(/^wiki\//, '')
+    if (!wikiPathAllowed(config.folderScope, rel)) {
+      return deny('该 Wiki 页面不在助手已授权的目录内。', 'path_outside_scope')
+    }
+    const page = readSafeWikiFile(realWikiRoot, rel)
     if (!page.ok) {
       return deny(page.reason, page.code ?? 'unsafe_path')
     }

@@ -287,6 +287,11 @@ export function recordedHomes(store: WorkbenchStore) {
   return store.extensionRows('homeImport').map(record => homeType.parse(record))
 }
 
+export function currentRecordedBindings(store: WorkbenchStore, home: Home) {
+  const b = bindingRecord.nullable().parse(store.extensionById('homeBinding', home.id))
+  return b && b.sourceDigest === home.sourceDigest && (b.rowsDigest ? b.rowsDigest === rowsDigest(home) : b.updatedAt >= home.importedAt)
+    ? b.bindings : []
+}
 export function homeIdForProject(store: WorkbenchStore, projectId: string, root: string) {
   const homes = recordedHomes(store)
   const primary = homes.filter(home => home.root === root).map(home => home.id)

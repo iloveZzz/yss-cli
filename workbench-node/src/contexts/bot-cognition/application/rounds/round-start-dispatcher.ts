@@ -1,4 +1,4 @@
-import { channelProjectSummary, permitsRoutedSummary } from './channel-project-summary.js'
+import { readChannelContext, permitsRoutedSummary } from './channel-project-summary.js'
 import { scaffoldRequest } from '../../../../protocol/contracts/bot-scaffold.js'
 import { routingScope, type Consultation, type ProfessionalIntent } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { channelSubmission, checkChannelReceipt } from './channel-receipts.js'
@@ -20,10 +20,7 @@ import type { UserImageAttachmentDto } from '../../../../protocol/contracts/bot-
 import type { ModelRow } from '../../../../store.js'
 import { BOT_HOME_SELECTION_KIND } from '../../infrastructure/home-workspace-repository.js'
 import {
-  computeBotFolderScope,
-  parseBotAssistantOptions,
-  type BotFolderScope,
-  type LocalBotsAdmin,
+  computeBotFolderScope, parseBotAssistantOptions, type BotFolderScope, type LocalBotsAdmin,
 } from '../admin/local-bots-admin.js'
 import { asArray, asObject, type FileDiffRecord } from '../local-bot-prompt.js'
 import { assertMatterRole, planMatter } from '../matters/matter-routing.js'
@@ -35,9 +32,7 @@ import { executeRound } from './round-runner.js'
 import {
   BOT_CATALOG_KIND, BOT_FIRST_RUN_SHAPING_KIND, BOT_CONVERSATION_KIND, BOT_OPTIONS_KIND,
   inferModelSupportsVision, resolveSelectedSkill,
-  type RoundInternalOptions,
-  type RoundRuntimeContext,
-  type RoundWaiter,
+  type RoundInternalOptions, type RoundRuntimeContext, type RoundWaiter,
 } from './round-types.js'
 import { assertInheritedRecipient, resolveTurnContext } from './turn-context-assembler.js'
 import { assembleTurnPromptAndSession } from './turn-prompt-builder.js'
@@ -573,14 +568,15 @@ export async function startRound(
 
         const receipts = useHome || (checkoutSnapshot && !isDelegationRun && !deliveryScope && !matter?.expert && port?.tracksWorkspaceWrites)
           ? priorWrites(ctx, rounds, conv, !channel, matter?.id) : undefined
-        const projectSummary = isDirect && target===main && checkoutSnapshot && !channelMaterials &&
-          !group && !isDelegationRun && !isDelegationWakeup && !matter?.id && !fromQueuedNote &&
-          internal?.workspaceAccess && (!deliveryScope || permitsRoutedSummary(professional, internal.manageAudience, !!share))
-          ? await channelProjectSummary(ctx,trimmedPrompt,main,channelSettings,options,internal.workspaceAccess,
-            !!parsed.channelProject || folderScope?.mode!=='default').catch(()=>'工作台工程摘要暂不可用，未核实的内容请标为未知。')
-          : undefined
+        const info = isDirect && !group && !isDelegationRun && !isDelegationWakeup && !matter?.id && !fromQueuedNote &&
+          internal?.workspaceAccess ? await readChannelContext(ctx, convId, trimmedPrompt, main, channelSettings, options, internal.workspaceAccess, {
+            includeRoster: usesDesktopDraft && !share && !parsed.channelProject && !internal.matterContinuation && !internal.consultation && !conv.delegationIsolated,
+            allowStatus: target === main && !!checkoutSnapshot && !channelMaterials && (!deliveryScope || permitsRoutedSummary(professional, internal.manageAudience, !!share)),
+            onlyMain: !!parsed.channelProject || folderScope?.mode !== 'default',
+          }) : undefined
+        if (info?.digest) turnContext.staticBaselineDigest += ':channel:' + info.digest
         const { assembled, plan } = fitTurn(reduceHistory => assembleTurnPromptAndSession(ctx, {
-          projectSummary, historyBlock, historyReferenceBytes: bytes + Buffer.byteLength(opinions), reduceHistory, priorWrites: receipts,
+          channelBrief: info?.brief, projectSummary: info?.summary, historyBlock, historyReferenceBytes: bytes + Buffer.byteLength(opinions), reduceHistory, priorWrites: receipts,
           deliveryScope, independent: !!group, followRound: professional?.followRound,
           receiptTransfer: !!internal?.delegationWakeup?.transfer,
           matterId: matter?.id, expert: !!group || matter?.expert || channelMaterials,
@@ -645,6 +641,7 @@ export async function startRound(
         const promptReadableSummary = recordedPrompt
           || (boundImages.length === 1 ? '[图片]' : boundImages.length > 1 ? `[${boundImages.length} 张图片]` : '')
 
+        info?.verify?.()
         ctx.store.commitEffects({
           guards: receipt ? [...(guards ?? []), receipt.guard] : guards, records: recordsToSave,
           events: [

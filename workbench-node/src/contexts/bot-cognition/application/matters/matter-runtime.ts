@@ -1,4 +1,3 @@
-import { memberUnassigned } from '../../domain/channel-member-skills.js'
 import { MatterInputs } from './matter-inputs.js'
 import { MatterAutomation, continuationKey } from './matter-automation.js'
 import type { AutomationPermit } from '../../../../protocol/contracts/automation.js'
@@ -7,7 +6,6 @@ import { changedScopeIds, checkHome, chooseHome, eligibleHomes, verifyHome, type
 import { MatterAudience, ReceiptScopeError } from './matter-audience.js'
 import { readyMembers, reassignRead, returnedWithoutChanges } from './matter-plan.js'
 import { locating, stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
-import { memberRole } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { supportsCoordination } from '../channel-membership.js'
 import { held } from './matter-write-control.js'
 import { scopeCovers } from './matter-state.js'
@@ -238,27 +236,15 @@ export class ChannelMatterRuntime extends MatterAudience {
     }
     const settings = asObject(channel.settings)
     const channelReadOnly = !!settings.channelReadOnly || conv.permission === 'readOnly'
-    const valid = new Set(asArray(catalog?.assistants).filter(row => !row.archived).map(row => String(row.id)))
-    const memberIds = Array.isArray(settings.memberIds) ? settings.memberIds.map(String).filter(id => valid.has(id)) : []
-    const unassignedMemberIds = memberIds.filter(id => memberUnassigned(settings, id))
-    const projectsByMember = Object.fromEntries(memberIds.map(id => [id, this.memberProject(id, projectId, settings)]))
-    const projectIds = [...new Set([projectId, ...Object.values(projectsByMember)].filter(Boolean))]
-    const coordinationOnlyIds = memberIds.filter(id => this.settings(id).scenarioId === 'channel-coordinator' ||
-      Array.isArray(settings.coordinationOnlyIds) && settings.coordinationOnlyIds.includes(id))
+    const assignments = this.channelAssignments(channel, catalog, projectId)
+    const { memberIds, unassignedMemberIds, coordinationOnlyIds, projectIds } = assignments
     const result: MatterContext = {
       capability: id => this.capabilities.describe(result, id),
       chooseAudience: (m, choice) => this.confirmAudience(m, choice, [m.hostId]),
-      roles: Object.fromEntries(asArray(catalog?.assistants).filter(a => memberIds.includes(String(a.id))).map(a => {
-        const cfg = asObject(a.settings)
-        const profile = String(cfg.profile ?? '')
-        const duty = String(asObject(settings.memberDuties)[String(a.id)] ?? '')
-        return [String(a.id), coordinationOnlyIds.includes(String(a.id)) ? 'coordinator'
-          : memberRole(!!asObject(settings.routing).enabled, profile, duty, String(cfg.name ?? ''), String(cfg.title ?? ''))]
-      })),
-      projectsByMember, coordinationOnlyIds, unassignedMemberIds, channelReadOnly,
+      ...assignments, channelReadOnly,
       routing: settings.routing as MatterContext['routing'],
       defaultAssistantId: String(settings.defaultAssistantId),
-      projectIds, conversationId, channelId: String(channel.id), projectId, hostId: String(settings.coordinatorId ?? settings.defaultAssistantId), memberIds,
+      conversationId, channelId: String(channel.id), projectId, hostId: String(settings.coordinatorId ?? settings.defaultAssistantId),
       canHost: id => active && !unassignedMemberIds.includes(id) && this.capable(id) && this.options(id).delegation.canDelegate,
       canInvite: id => active && !memberIds.includes(id) && this.capable(id) && this.options(id).delegation.allowBeingDelegated,
       canShare: (id, e) => !unassignedMemberIds.includes(id) && !e.stale && !e.unavailable?.length && (!e.projectId || !!this.folder(id, e.projectId)) &&
