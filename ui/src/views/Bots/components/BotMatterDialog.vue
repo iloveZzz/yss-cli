@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, reactive, shallowRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, reactive, shallowRef } from 'vue'
 import { returnedInspections } from '@yss/protocol/contracts/bot-channel-plan.js'
 import { pendingScope } from '@yss/protocol/contracts/bot-channel-activity.js'
 import { Button } from '@/components/ui/button'
@@ -46,7 +46,7 @@ const inspecting = ['proof','trace'].includes(props.action)
 const title = props.action === 'summarize' && item?.takenOver ? '手动汇总' : matterDialogTitles[props.action]
 const confirmText: Partial<Record<MatterDialog, string>> = {
   keepGoal: item?.objective === 'clarifying' ? '只问可行性，保留原目标' : '保留原目标',
-  narrowGoal: '确认仅保留定位', confirmSource: '已对照原件，确认适用项', finish: '仅核对现有结果',
+  narrowGoal: '确认仅保留定位', finish: '仅核对现有结果',
   approveScope: item?.objective === 'phased' ? '确认方案并批准所列修改' : '确认所选范围', requestScope: '提交申请', revokeScope: '撤销所选许可', invite: '确认邀请并共享',
   renameMatter: '保存标题', sign: '确认签收', return: '确认退回', create: '建立事项', takeover: '确认接管', resume: '确认恢复', terminate: '确认终止',
 }
@@ -61,8 +61,7 @@ const form = reactive({
   displayTitle: item?.displayTitle ?? '', defer: false, goal: props.initialGoal || '', checks: '', readOnly: false, signoff: item?.signoff ?? 'default', assistant: '', reason: '', scope: '', impact: '',
   project: '', rounds: '', minutes: '', purpose: '', brief: '', expires: '', inviteId: '', deliveryId: '',
   selected: props.action === 'approveScope' && requested.length === 1 ? [requested[0]!.id] : [] as string[],
-  versionName: '', version: '', dependsOn: props.action === 'evidence' ? Object.keys(item?.versions ?? {}) : [] as string[],
-  files: '', exitJob: '', checkedExit: false, independent: false, checkId: '', environment: '', source: '', steps: '', actual: '', uncovered: '', outcome: '',
+  exitJob: '', checkedExit: false,
 })
 const assistants = computed(() => props.catalog.catalog.assistants.filter(bot => !bot.archived
   && (props.action === 'invite' ? !props.channel.settings.memberIds.includes(bot.id) && !item?.invitations.some(row => row.assistantId === bot.id && row.status === 'active')
@@ -77,7 +76,7 @@ const changeNotice = computed(() => {
   const latest = props.matters.current
   if (props.action === 'sign' && latest && latest.id === item?.id) {
     const gap = latest.tasks.find(task => task.candidate === 'written' && task.validation?.checkedHead === null)
-    if (gap?.projectId) return `${project(gap.projectId)} 的写回文件或验证凭据无法核实。请重新核对来源并复验。`
+    if (gap?.projectId) return `${project(gap.projectId)} 的写回文件或验证凭据未通过自动核验，相关检查仍未完成。`
   }
   return '事项已变化。请关闭并重新核对后再确认。'
 })
@@ -102,11 +101,6 @@ if (props.action === 'linkDelivery' && !item?.deliveryAmbiguous) {
     .finally(() => { loadingDeliveries.value = false })
 }
 
-watch(() => form.versionName, value => {
-  if (props.action === 'confirmSource') { form.selected = []; form.source = '' }
-  const current = item?.versionDependencies[value.trim()]
-  form.dependsOn = Array.isArray(current) ? [...current] : []
-})
 function toggle(list: string[], value: string, enabled: boolean | 'indeterminate') {
   const index = list.indexOf(value)
   if (enabled === true && index < 0) list.push(value)
@@ -120,12 +114,6 @@ function invalid(field: string, message: string): never {
 }
 function required(value: string, field: string, message: string) {
   return value.trim() || invalid(field, message)
-}
-
-function selectedVersions() {
-  const keys = new Set(form.dependsOn)
-  for (const key of keys) for (const parent of item?.versionDependencies[key] ?? []) keys.add(parent)
-  return Object.fromEntries(Object.entries(item?.versions ?? {}).filter(([key]) => keys.has(key)))
 }
 
 function buildCommand(reject: boolean, withdraw: boolean): MatterCommand {
@@ -144,13 +132,7 @@ function buildCommand(reject: boolean, withdraw: boolean): MatterCommand {
     case 'withdrawScope':
       if (!form.selected.length) invalid('choices', '请选择非必要动作。')
       return { ...base, action, scopeIds: form.selected, reason: required(form.reason, 'reason', '请说明撤回为何不影响验收。') }
-    case 'confirmSource': {
-      const name = required(form.versionName, 'versionName', '请选择已登记版本。')
-      if (!form.selected.length) invalid('choices', '请勾选原件适用的检查项。')
-      return { ...base, action, name, value: item.versions[name]!, source: required(form.source,'source','请指定可读原件。'), checkIds: form.selected }
-    }
-    case 'independentGoal': return { ...base, action, goal: required(form.goal, 'goal', '请说明业务对象和独立目标。') }
-    case 'verifySources': case 'finish': case 'unlockRepair': case 'narrowGoal': case 'keepGoal':
+    case 'finish': case 'unlockRepair': case 'narrowGoal': case 'keepGoal':
     case 'takeover': case 'resume': case 'terminate': case 'sign': return { ...base, action }
     case 'reconcileStop':
       if (!form.checkedExit) invalid('checkedExit', '请先核对该轮次确已退出。')
@@ -196,25 +178,6 @@ function buildCommand(reject: boolean, withdraw: boolean): MatterCommand {
       if (!checks.length) invalid('checks','请填写至少一条验收条件。')
       return { ...base, action, checks }
     case 'linkDelivery': return { ...base, action, deliveryId: required(form.deliveryId,'deliveryId','请选择原交付。') }
-    case 'version': {
-      const name = required(form.versionName,'versionName','请填写工程或成果名称。')
-      if (name === 'prototype' || Object.hasOwn(Object.prototype, name)) invalid('versionName', '名称与系统保留字冲突，请换一个名称。')
-      return { ...base, action, name, value: required(form.version,'version','请填写采用版本。'), dependsOn: form.dependsOn }
-    }
-    case 'evidence':
-      if (!Object.keys(item.versions).length) invalid('versions','请先登记采用版本。')
-      if (!form.dependsOn.length) invalid('versions','请勾选本项实际采用的版本。')
-      if (!form.checkId) invalid('checkId','请选择验收条件。')
-      if (!form.outcome) invalid('outcome','请选择实测结果。')
-      return { ...base, action, checkId: form.checkId, passed: form.outcome === 'passed', actual: required(form.actual,'actual','请填写实测情况。'),
-        source: required(form.source,'source','请填写证据来源。'), environment: required(form.environment,'environment','请填写验证环境。'),
-        steps: required(form.steps,'steps','请填写操作步骤。'), versions: selectedVersions(), independent: form.independent,
-        files: form.files.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
-          const i = line.indexOf(':')
-          if (i < 1 || !line.slice(i+1).trim()) invalid('files','每行填写工程 ID、英文冒号和相对路径。')
-          return { projectId: line.slice(0,i).trim(), path: line.slice(i+1).trim() }
-        }),
-        dependsOn: form.dependsOn, uncovered: form.uncovered }
     default: throw new Error('当前仅可查看。')
   }
 }
@@ -255,9 +218,9 @@ const dialogOpen = shallowRef(true)
       </DialogHeader>
       <form class="matter-dialog-form" novalidate :aria-busy="saving" @submit.prevent="submit()">
         <div class="matter-dialog-body grid content-start gap-3 px-1 py-1 text-[13px]" :inert="saving || (!inspecting && !!matters.pending)">
-          <BotMatterChange v-if="item && ['reviewWrites','addRepair','requireSources','proposeSource','replaceSource','keepSource'].includes(action)"
+          <BotMatterChange v-if="item && ['reviewWrites','addRepair','proposeSource','replaceSource','keepSource'].includes(action)"
             ref="change" :action="action" :name="name" :project="project" :matters="matters" @action="next => emit('action', next)" />
-          <BotMatterReview v-if="item && ['sign','trace','proof','finish','verifySources','takeover','resume','handover','terminate','summarize'].includes(action)"
+          <BotMatterReview v-if="item && ['sign','trace','proof','finish','takeover','resume','handover','terminate','summarize'].includes(action)"
             :item="action === 'sign' && matters.current?.id === item.id ? matters.current : item"
             :nodes="nodes" :catalog="catalog" :mode="action === 'trace' ? 'trace' : action === 'proof' || action === 'sign' ? 'proof' : 'control'"
             @trace="(traceId, id) => emit('trace', traceId, id)" @round="id => emit('round', id)" />
@@ -431,7 +394,10 @@ const dialogOpen = shallowRef(true)
             <label for="matter-signoff">轻量事项签收方式</label>
             <Select v-model="form.signoff">
               <SelectTrigger id="matter-signoff" class="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem v-for="(label,key) in signoffLabels" :key="key" :value="key">{{ label }}</SelectItem></SelectContent>
+              <SelectContent>
+                <SelectItem :value="item?.signoff === 'automatic' ? 'automatic' : 'default'">{{ signoffLabels.default }}</SelectItem>
+                <SelectItem value="manual">{{ signoffLabels.manual }}</SelectItem>
+              </SelectContent>
             </Select>
           </template>
           <fieldset v-if="action === 'return'" id="matter-choices" tabindex="-1" class="grid gap-2">
@@ -464,51 +430,6 @@ const dialogOpen = shallowRef(true)
               <Button type="button" variant="outline" @click="emit('action','independentGoal')">确认独立目标</Button>
             </div>
             <p class="hint">关联后以原交付的版本、缺口和验收为准。频道接管不会暂停独立交付。</p>
-          </template>
-          <template v-if="action === 'confirmSource' && item">
-            <Select v-model="form.versionName"><SelectTrigger id="matter-versionName"><SelectValue placeholder="选择已登记的契约或制品版本" /></SelectTrigger>
-              <SelectContent><SelectItem v-for="(value,key) in item.versions" :key="key" :value="key">{{ project(key) }} · {{ value }}</SelectItem></SelectContent>
-            </Select>
-            <label for="matter-source">原件来源<Input id="matter-source" v-model="form.source" placeholder="工程ID:工程内原件相对路径" /></label>
-            <fieldset id="matter-choices" tabindex="-1" class="grid gap-2">
-              <legend>仅勾选已对照原件核实的适用项</legend>
-              <label v-for="check in item.checks" :key="check.id" class="choice"><Checkbox :model-value="form.selected.includes(check.id)" @update:model-value="value => toggle(form.selected,check.id,value)" />{{ check.expected }}</label>
-            </fieldset>
-            <p class="hint">系统将检查原件是否可读，记录核实时间、来源和范围。不能替代工程检出或实际复验。</p>
-          </template>
-          <template v-if="action === 'version'">
-            <Button v-if="item?.checks.length && Object.keys(item.versions).length" type="button" variant="outline" @click="emit('action','confirmSource')">核实版本原件</Button>
-            <p>当前 · {{ formatVersions(item?.versions ?? {}, project, false) }}</p>
-            <div class="flex flex-wrap gap-1">
-              <Button v-for="id in [...new Set(matters.projectOptions.map(p => p.projectId))]" :key="id" type="button" variant="outline" size="sm" @click="form.versionName = id">{{ project(id) }}</Button>
-            </div>
-            <label for="matter-versionName">工程 ID 或成果名称<Input id="matter-versionName" v-model="form.versionName" size="lg" maxlength="128" placeholder="例如接口契约" /></label>
-            <label for="matter-version">采用版本<Input id="matter-version" v-model="form.version" size="lg" /></label>
-            <p class="hint">更新同名成果会标旧依赖旧版的证据，原始记录仍可查询。</p>
-          </template>
-          <fieldset v-if="(action === 'version' || action === 'evidence') && item && Object.keys(item.versions).length" id="matter-versions" tabindex="-1" class="grid gap-2">
-            <legend>依赖的版本</legend>
-            <label v-for="key in Object.keys(item.versions).filter(key => key !== form.versionName.trim())" :key="key" class="choice">
-              <Checkbox :model-value="form.dependsOn.includes(key)" @update:model-value="value => toggle(form.dependsOn,key,value)" />{{ project(key) }} · {{ item.versions[key] }}
-            </label>
-            <label v-if="action === 'evidence'" class="choice"><Checkbox v-model="form.independent" />此项独立验证，仅采用勾选版本及其上游</label>
-          </fieldset>
-          <p v-if="['confirmSource','version','evidence'].includes(action)" class="hint">工程 ID · {{ [...new Set(matters.projectOptions.map(p => p.projectId))].map(id => project(id) + ' ' + id).join('、') }}</p>
-          <template v-if="action === 'evidence'">
-            <label for="matter-files">实际采用的文件或制品<Textarea id="matter-files" v-model="form.files" placeholder="每行一个 工程ID:相对路径，包含间接依赖的工程" /></label>
-            <Select v-model="form.checkId">
-              <SelectTrigger id="matter-checkId" class="w-full" aria-label="验收条件"><SelectValue placeholder="选择验收条件" /></SelectTrigger>
-              <SelectContent><SelectItem v-for="row in item?.checks" :key="row.id" :value="row.id">{{ row.expected }}</SelectItem></SelectContent>
-            </Select>
-            <Select v-model="form.outcome">
-              <SelectTrigger id="matter-outcome" class="w-full" aria-label="实测结果"><SelectValue placeholder="选择实测结果" /></SelectTrigger>
-              <SelectContent><SelectItem value="passed">通过</SelectItem><SelectItem value="failed">未通过</SelectItem></SelectContent>
-            </Select>
-            <label for="matter-source">证据来源<Input id="matter-source" v-model="form.source" size="lg" /></label>
-            <label for="matter-environment">验证环境<Input id="matter-environment" v-model="form.environment" size="lg" /></label>
-            <label for="matter-steps">操作步骤<Textarea id="matter-steps" v-model="form.steps" /></label>
-            <label for="matter-actual">实测情况<Textarea id="matter-actual" v-model="form.actual" /></label>
-            <label for="matter-uncovered">未覆盖范围（可选）<Input id="matter-uncovered" v-model="form.uncovered" size="lg" /></label>
           </template>
         </div>
         <div class="matter-dialog-actions grid gap-2">

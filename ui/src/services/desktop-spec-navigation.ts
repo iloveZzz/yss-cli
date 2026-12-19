@@ -4,7 +4,8 @@ const launchKey = 'desktopSpecRoute'
 const navigateEvent = 'yss:desktop-spec-navigate'
 const clauseId = /^(?:(?:FR|AC)(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+|AV-AC\d+)(?:\.\d+)*$/i
 const projectId = /^[a-f0-9]{32}$/
-const playbookStages = new Set(['research', 'analysis', 'spec', 'prototype', 'handoff', 'implementation', 'verification', 'delivery'])
+const playbookQuestions = new Set(['basis', 'agreement', 'prototype', 'tests'])
+const legacyStages = new Set(['research', 'analysis', 'spec', 'prototype', 'handoff', 'implementation', 'verification', 'delivery'])
 
 export function specRoute(value: unknown): string | undefined {
   if (typeof value !== 'string' || /[#\r\n]/.test(value)) return
@@ -38,7 +39,9 @@ export function specRoute(value: unknown): string | undefined {
     }
     if (safe.get('tab') === 'playbook') {
       const stage = query.getAll('stage')
-      if (stage.length === 1 && playbookStages.has(stage[0]!)) safe.set('stage', stage[0]!)
+      const question = query.getAll('question')
+      if (question.length === 1 && playbookQuestions.has(question[0]!)) safe.set('question', question[0]!)
+      else if (stage.length === 1 && legacyStages.has(stage[0]!)) safe.set('stage', stage[0]!)
       const fact = query.getAll('fact')
       if (fact.length === 1 && /^[a-zA-Z0-9_.:-]{1,160}$/.test(fact[0]!)) safe.set('fact', fact[0]!)
     } else if (!safe.has('tab')) {

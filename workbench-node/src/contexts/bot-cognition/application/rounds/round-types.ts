@@ -109,7 +109,7 @@ export interface RoundInternalOptions {
   retryImages?: string[]
   consultation?: import('../../../../protocol/contracts/bot-professional-routing.js').Consultation
   matterId?: string | null
-  matterContinuation?: { manual: boolean; requestId: string; expertId?: string; scheduled?: boolean }
+  matterContinuation?: { manual: boolean; evidenceVersion?: number; repairVersion?: number; requestId: string; expertId?: string; scheduled?: boolean }
   restrictMatters?: boolean
   fromGuidance?: boolean
   queuedDeliveryTag?: string

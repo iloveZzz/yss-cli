@@ -11,6 +11,7 @@ type MarkdownOptions = {
   documentPreview?: boolean
   scrollTables?: boolean
   staticExternalLink?: (href: string) => string | undefined
+  readingSource?: string
 }
 type MarkdownEnvironment = MarkdownOptions & {
   headings: Map<string, number>
@@ -88,6 +89,15 @@ markdown.renderer.rules.link_open = (tokens, index, options, rawEnv, renderer) =
     const href = String(token.attrGet('href') ?? '')
     const env = rawEnv as MarkdownEnvironment
     if (env.staticExternalLink) {
+      if (env.readingSource && isRelativeLink(href)) {
+        try {
+          const { path } = resolveDocumentLink(env.readingSource, href)
+          if (/\.(?:md|markdown|html?)$/i.test(path)) {
+            token.attrs = [['href', '#document'], ['data-document-link', href]]
+            return renderer.renderToken(tokens, index, options)
+          }
+        } catch { /* A path outside the project remains plain text. */ }
+      }
       const externalHref = env.staticExternalLink(href)
       const canOpen = externalHref && isWebLink(externalHref)
       token.attrs = canOpen
@@ -405,8 +415,8 @@ export function renderReadingSummary(source: string): string {
   return parts.join(' · ') || staticMarkdown.utils.escapeHtml(input)
 }
 
-export function renderReadingBody(source: string, allowLink: (href: string) => string | undefined, headers?: string[]) {
-  const env = { staticExternalLink: allowLink }
+export function renderReadingBody(source: string, allowLink: (href: string) => string | undefined, headers?: string[], readingSource?: string) {
+  const env = { staticExternalLink: allowLink, readingSource }
   const tokens = staticMarkdown.parse(source, env)
   const render = (start: number, end?: number) =>
     staticMarkdown.renderer.render(tokens.slice(start, end), staticMarkdown.options, env)

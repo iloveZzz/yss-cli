@@ -229,7 +229,7 @@ export async function startRound(
       }
       if (continuedBot.accessMode === 'readOnly' || dedicated || channelSettings.channelReadOnly || channelMaterials || group || professional?.readOnly ||
           (target !== main || channel && usesDesktopDraft && !matter?.id) && !directAccess) accessMode = 'readOnly'
-      if (isDirect && !matter?.id && !parsed.recipientIds?.length && channelStatusQuestion(trimmedPrompt)) accessMode = 'readOnly'
+      if (!internal?.delegation && !internal?.matterContinuation && !internal?.delegationWakeup && channelStatusQuestion(trimmedPrompt)) accessMode = 'readOnly'
       if (accessMode !== 'readOnly' && directAccess) await directAccess(target, 'write')
       const edit = accessMode === 'fullAccess'
       const needsUpfrontWriteClaim = !useHome && edit && !isDelegationRun

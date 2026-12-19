@@ -37,7 +37,7 @@ watch(() => props.target, key => { if (key) tab.value = 'progress' })
 const intent = computed(() => {
   const last = props.item.rounds.at(-1)?.intent
   return last && ({ answer: '问答', direct: '单人办理', status: '进度查询', coordinate: '协作分工', receipt: '回执处理',
-    manualStep: '手动一步', continue: '计划接续', scheduledContinue: '定时接续' })[last]
+    manualStep: '手动一步', continue: '计划接续', scheduledContinue: '定时接续', collectEvidence: '自动核验' })[last]
 })
 const live = computed(() => !isClosedMatter(props.item) && props.item.status !== 'stopping')
 const pendingChanges = computed(() => props.item.scopes.filter(scope => pendingScope(props.item,scope)))
@@ -213,8 +213,7 @@ const reasons = computed(() => {
           <Button type="button" variant="outline" size="sm" @click="emit('action','return')">退回复验</Button>
         </template>
         <Button v-if="viewProgress" size="sm" @click="emit('action','trace')">{{ retesting ? '查看复验进度' : '查看执行进度' }}</Button>
-        <Button v-if="manage && (item.checkingSources || item.tasks.some(t => t.candidate === 'written') || awaiting.some(c => checkLabel(item,c) === '暂无法核对'))" type="button" :variant="item.status === 'signoff' ? 'outline' : 'default'" size="sm" @click="emit('action','verifySources')">重新核对来源</Button>
-        <Button v-if="manage && item.status === 'recheck'" type="button" size="sm" @click="emit('action', Object.keys(item.versions).length ? 'evidence' : 'version')">核对版本并复验</Button>
+        <p v-if="item.checkingSources || item.rounds.some(r => r.intent === 'collectEvidence' && !r.endedAt)" role="status" class="text-xs text-muted-foreground">正在自动核验版本和实测证据</p>
         <Button v-if="manage && !rulesPending && !item.proposedGoal && !item.sourceChange && !item.writeHolds?.length && !item.deliveryAmbiguous && item.status === 'blocked'" type="button" size="sm" @click="emit('action','decision')">补充决定</Button>
         <Button v-if="coordinate && (reports.length || item.takenOver)" type="button" variant="outline" size="sm" @click="emit('action','summarize')">
           {{ item.takenOver ? '手动汇总' : '只恢复汇总' }}</Button>

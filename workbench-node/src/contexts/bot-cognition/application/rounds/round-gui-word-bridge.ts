@@ -68,7 +68,10 @@ export async function createRoundGuiBroker(
     }
   }
 
+  const collecting = params.matterIntent === 'collectEvidence' || (params.delegation && params.matterId &&
+    ctx.matters?.service.require(params.matterId).plan?.steps.some(s => s.assistantId === assistantId && s.independent))
   const requestGuiApproval = async (req: GuiApprovalRequestPayload): Promise<GuiApprovalDecision> => {
+    if (collecting) return { decision: 'denied', reason: '自动核验仅使用已有授权，超出部分按未测记录。' }
     if (controller.signal.aborted || ctx.isClosing()) {
       return { decision: 'invalidated', reason: '轮次已停止或服务正在退出。' }
     }
@@ -204,6 +207,7 @@ export async function createRoundGuiBroker(
     req: GuiApprovalRequestPayload,
     timeoutMs: number,
   ): GuiHandoffWaitHandle => {
+    if (collecting) throw new WorkbenchError('FORBIDDEN', '自动核验不能等待人工接管，请记录未测范围。', 403)
     const requestId = newId()
     const createdAt = new Date().toISOString()
     let currentRecord: ModelRow = {

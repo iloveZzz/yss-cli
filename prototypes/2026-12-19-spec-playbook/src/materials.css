@@ -1,0 +1,89 @@
+/* The two views share the same targets. Keep them separate from the evidence count. */
+.doc-bar {flex-wrap:wrap;flex:none}
+.doc-bar>span {display:flex;gap:8px;align-items:center}
+.doc-bar .resource-links {margin-inline:auto}
+.doc-bar .resource-links button {margin:0}
+.doc-bar .resource-links+button {margin-left:0}
+.resource-links {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.resource-links [data-slot][data-kind] {display:inline-flex;align-items:center;gap:6px;color:var(--blue);font-size:13px;font-weight:600;padding:0 10px;min-height:34px;border-radius:7px;text-decoration:none;flex:none}
+.resource-links [data-kind]:hover {background:#e9effd}
+.resource-links [data-kind]:focus-visible {outline:2px solid var(--blue);outline-offset:1px;box-shadow:none}
+.resource-links [data-kind] .link-arrow {width:13px;height:13px;stroke-width:2}
+.resource-bar {flex:none;display:flex;align-items:center;gap:10px;padding:8px 21px;background:linear-gradient(100deg,#f2f9fc,#f4f7ff 80%);border-bottom:1px solid #dfe7f5}
+.resource-bar>svg {width:19px;height:19px;color:var(--blue)}
+.resource-bar>div {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
+.resource-bar b {font-size:14px}
+.resource-bar small {color:var(--soft);font-size:12px}
+.resource-bar .resource-links {margin-left:auto;flex-shrink:0}
+.resource-links:not(.spec-links) [data-kind=prototype] {background:var(--blue);color:#fff;padding-inline:13px;box-shadow:0 2px 4px #254a8b1c}
+.resource-links:not(.spec-links) [data-kind=prototype]:hover {background:#2347af}
+.resource-links:not(.spec-links) [data-kind=prototype]:active {background:#193994}
+.resource-links [data-kind]:active {background:#dce8ff}
+.resource-links.record-links {margin-top:18px;gap:12px}
+.resource-menu[data-slot] {min-width:min(282px,90vw);max-width:calc(100vw - 20px);background:white;border-radius:11px;padding:6px;color:var(--ink);box-shadow:0 10px 26px #2234551a;border:1px solid #d9e2f1}
+.resource-menu [data-slot=dropdown-menu-item] {cursor:pointer;gap:12px;padding:10px;white-space:normal;overflow-wrap:anywhere;border-radius:7px}
+.resource-menu [data-slot=dropdown-menu-item][data-highlighted] {background:var(--wash)}
+.resource-menu [data-slot=dropdown-menu-item] svg {color:var(--blue);width:19px;height:19px}
+.resource-menu b {font-size:13px}
+.resource-menu small {display:block;color:var(--soft);font-size:12px;margin-top:3px}
+.files .available-material {gap:12px}
+.files .available-material img {width:84px;height:auto}
+.available-material .resource-links {margin:6px auto 0}
+body [data-slot].source-sheet.material-sheet {width:min(100vw,660px);max-width:none}
+.material-sheet .sheet-head:focus {outline:none}
+.material-sheet .sheet-head p,.material-error,.sample-application .phone-example,.sample-application .match-heading {display:flex;align-items:center;gap:8px}
+.material-sheet .sheet-inside {min-height:0}
+.material-sheet .sample-note,.sample-still figcaption {font-size:13px;color:var(--soft);line-height:1.75;margin-top:18px}
+.material-sheet .sample-application {background:white;border:1px solid #dde4f0;padding:0;gap:0;overflow:hidden}
+.sample-application .roles {padding:14px 18px;flex-wrap:wrap;background:#f6f9fd;border-bottom:1px solid var(--line)}
+.sample-application .roles span {font-size:13px;color:var(--soft);margin-right:auto}
+.sample-application h2 {font-size:18px;margin:23px 22px 0}
+.sample-application .phone-example {margin:16px 22px 22px;justify-content:space-between;flex-wrap:wrap}
+.phone-example small,.phone-example b {display:block}
+.phone-example small {color:var(--soft);font-size:13px;margin-bottom:5px}
+.phone-example b {font:500 16px/1.5 var(--mono);letter-spacing:.02em}
+.sample-application .match-heading {margin:0 22px;padding-top:16px;border-top:1px solid var(--line);color:var(--ink);font-weight:600;font-size:14px}
+.sample-application .match-heading svg {color:var(--blue)}
+.sample-application ul {margin:10px 22px 20px}
+.sample-application li {padding:8px 12px;margin-top:8px;flex-wrap:wrap;background:#f6f9fe;border-radius:8px}
+.sample-application li button {margin-left:auto}
+.sample-application li small {width:100%;margin:0 0 4px 24px;color:var(--soft);font-size:13px}
+.sample-guide {max-width:520px;margin:8px auto}
+.sample-guide h2 {font-size:20px}
+.sample-guide p+p {margin-top:12px}
+.sample-guide ol {list-style:decimal;margin:18px 0 0 22px}
+.sample-guide li {line-height:1.9;margin:10px 0;padding-left:4px}
+.sample-guide li::marker {color:var(--blue);font-weight:600}
+.sample-still {margin:12px auto;background:#f4f7fc;border:1px solid var(--line);padding:32px;border-radius:12px}
+.sample-still>div {background:white;padding:22px;border-radius:12px;box-shadow:0 8px 28px #13214314}
+.material-error {height:100%;flex-direction:column;justify-content:safe center;text-align:center;gap:10px}
+.material-error>svg {color:#aa5c14;width:26px;height:26px}
+.material-error h2 {margin:0}
+.material-error p {color:var(--soft)}
+@media (max-width:759px){
+  .resource-bar {padding:7px 12px;gap:4px 10px;flex-wrap:wrap}
+  .resource-bar>svg {width:17px;height:17px}
+  .resource-bar small {display:none}
+  .resource-bar b {font-size:13px}
+  .resource-bar .resource-links {margin:0 0 0 auto}
+  .resource-links {gap:4px}
+  .resource-links [data-slot][data-kind] {gap:4px;font-size:12px;padding-inline:6px}
+  .resource-links:not(.spec-links) [data-kind=prototype] {padding-inline:9px}
+  .doc-bar .resource-links {margin-left:auto;margin-right:0}
+  .doc-bar .resource-links:has(+button) {order:1;flex-basis:100%}
+  .manuscript .doc-bar>button {margin-left:auto}
+  .material-sheet .sheet-inside {padding:16px}
+  .material-sheet .sheet-head {padding:18px 45px 16px 16px}
+  .material-sheet .sheet-head h2 {font-size:17px}
+  .material-sheet .sheet-footer {padding:12px 16px}
+  .sample-application .roles {padding:11px 14px}
+  .sample-application h2,.sample-application .match-heading,.sample-application ul,.sample-application .phone-example {margin-inline:14px}
+}
+@media (max-width:495px) {
+  .resource-bar>div,.resource-bar>svg {display:none}
+  .resource-bar .resource-links {margin:auto}
+  .doc-bar .resource-links {justify-content:center}
+  .resource-links.spec-links [data-kind] .link-arrow {display:none}
+  .sample-application .roles span {width:100%}
+  .sample-application li {padding-inline:8px}
+}

@@ -44,14 +44,26 @@ export function useReader(id: () => string, team: boolean) {
   }
   watch([id, expired], () => void refresh(true), { immediate: true, flush: 'sync' })
   const version = computed(() => sourceState.value?.specVersions?.[id()])
-  watch(version, () => { if (!busy.value) void refresh() })
-  useRealtimeTopic(() => !team && id() ? 'spec:' + id() : null, () => void refresh(true))
-  // Reauthorize after identity and connectivity changes. Do not persist the response.
-  useEventListener(window, 'online', () => void refresh(true))
-  useEventListener(window, 'offline', () => void refresh(true))
-  useRealtimeTopic('team', () => void refresh(true), { includeResync: true })
+  watch(version, () => { void refresh() })
+  // A directory projection can invalidate both topics, even when the source
+  // hasn't changed. Keep the mounted reader and its focus on ordinary updates.
+  useRealtimeTopic(() => !team && id() ? 'spec:' + id() : null, () => void refresh())
+  // Never carry shared evidence across a change of identity or a reconnect.
+  // The local Markdown and its own resources are independently readable.
+  function reauthorize() {
+    if (!team && reader.value) {
+      reader.value = { ...reader.value, evidence: [], notices: [] }
+    }
+    void refresh(team)
+  }
+  useEventListener(window, 'online', reauthorize)
+  useEventListener(window, 'offline', reauthorize)
+  useRealtimeTopic('team', event => {
+    if (team || event.type === 'resync') reauthorize()
+    else void refresh()
+  }, { includeResync: true })
   useEventListener(document, 'visibilitychange', () => {
-    if (document.visibilityState === 'visible') void refresh(true)
+    if (document.visibilityState === 'visible') reauthorize()
   })
   registerWorkbenchRouteReads({ busy, readAt, refresh: () => refresh(true) })
   onScopeDispose(reset)

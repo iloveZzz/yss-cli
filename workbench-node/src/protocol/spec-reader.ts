@@ -9,6 +9,7 @@ export interface ReaderClause {
   summary: string
   line?: number
   headers?: string[]
+  cells?: string[]
   frRefs?: string[]
 }
 
@@ -27,6 +28,9 @@ export interface SpecEvidence {
   kind?: string
   /** Only when authorized to read the original. Never a URL to fetch implicitly. */
   original?: string
+  related?: string[]
+  title?: string
+  target?: string
 }
 
 export interface SpecReader {
@@ -40,6 +44,16 @@ export interface SpecReader {
   frs: ReaderClause[]
   acs: ReaderClause[]
   evidence: SpecEvidence[]
-  inline?: { path: string; label: string }[]
+  inline?: ReaderResource[]
   notices: string[]
+}
+
+export interface ReaderResource {
+  path: string
+  label: string
+  kind: 'prototype' | 'interaction'
+  reference?: boolean
+  image?: boolean
+  clauses?: string[]
+  version?: string
 }

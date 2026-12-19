@@ -84,7 +84,7 @@ export function publishSources(m: MatterRecord, ctx: MatterContext) {
 }
 
 export function coverage(c: MatterCheck, actual: Sources) {
-  if (c.needsSources) return '必需工程尚未明确，请由主持或本机用户指定验收来源。'
+  if (c.needsSources) return '必需工程尚未明确，需由主持助手核实验收来源。'
   const required = c.requiredSources
   if (!required) return
   const missing = required.names.filter(name => !actual.names.includes(name))

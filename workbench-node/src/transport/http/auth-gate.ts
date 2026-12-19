@@ -214,6 +214,10 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
     }
     if (readOnly && isDshReadOnlyAllowed(request.path)) return next()
     if (request.method === 'POST' && ['/clauses/query', '/work-items'].includes(request.path)) return next()
+    // Read-only resource requests carry the target in the body. Their handlers
+    // require the selected spec, project read access and a registered resource.
+    if (request.method === 'POST' && (request.path === '/document' ||
+      /^\/specs\/[0-9a-f]{32}\/preview$/.test(request.path))) return next()
     // A read-only DSH view can only change its own display scale. The dedicated
     // handler also enforces the session kind and rejects any other payload keys.
     if (request.method === 'POST' && request.path === '/settings/appearance/zoom') return next()

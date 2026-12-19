@@ -1,14 +1,23 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
 import { Button } from '@/components/ui/button'
-import { descriptionLink, renderReadingBody, renderReadingSummary } from '@/domains/markdown'
+import { descriptionLink, renderReadingBody, renderReadingSummary, resolveDocumentLink } from '@/domains/markdown'
 
 const props = withDefaults(defineProps<{
   source: string
   mode?: 'summary' | 'full' | 'disclosure' | 'clause'
   label?: string
   headers?: string[]
+  documentPath?: string
 }>(), { mode: 'full', label: '' })
+const emit = defineEmits<{ navigate: [path: string, fragment: string] }>()
+function navigate(event: MouseEvent) {
+  const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[data-document-link]') : null
+  if (!props.documentPath || !link?.dataset.documentLink) return
+  event.preventDefault()
+  const target = resolveDocumentLink(props.documentPath, link.dataset.documentLink)
+  emit('navigate', target.path, target.fragment)
+}
 const id = useId()
 const opened = ref(false)
 const raw = ref(false)
@@ -16,7 +25,7 @@ watch(() => props.source, () => { opened.value = raw.value = false })
 const visible = computed(() => props.mode === 'full' || opened.value)
 const summary = computed(() => renderReadingSummary(props.source))
 const html = computed(() => renderReadingBody(props.source,
-  href => descriptionLink(href, typeof location === 'undefined' ? '' : location.hostname), props.headers))
+  href => descriptionLink(href, typeof location === 'undefined' ? '' : location.hostname), props.headers, props.documentPath))
 const expandable = computed(() => props.mode === 'clause' || props.source.length > 72 ||
   /[\r\n]|\]\(|\*\*|__|\x60|^#|^\|/.test(props.source))
 function scroll(event: KeyboardEvent) {
@@ -44,7 +53,7 @@ function scroll(event: KeyboardEvent) {
     </div>
     <div v-if="visible" :id="id" class="md-reading-body">
       <pre v-if="raw" class="md-original" tabindex="0">{{ source }}</pre>
-      <div v-else class="md-formatted" @keydown="scroll" v-html="html" />
+      <div v-else class="md-formatted" @click="navigate" @keydown="scroll" v-html="html" />
       <Button type="button" variant="link" size="xs" class="md-toggle" :aria-pressed="raw" @click.stop="raw = !raw">
         {{ raw ? '查看排版' : '查看原文' }}
       </Button>

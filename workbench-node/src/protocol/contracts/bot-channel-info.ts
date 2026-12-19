@@ -136,7 +136,14 @@ export function channelInfoQuery(prompt: string, prior?: Pick<ChannelAnswer, 'id
 
 // A risk assessment is a question even when it mentions “联调”. Every other
 // clause must also be a plain question, never an instruction to coordinate.
+/** Whole-clause match. A following execution instruction must still be routed as work. */
+export function workListQuestion(prompt: string) {
+  const text = prompt.normalize('NFKC').replace(/\s+/g, '').replace(/[?。!]+$/, '')
+  return /^(?:请问|请|帮我|麻烦)?(?:查一下|查查|列出|列一下|看看|看一下|告诉我|汇报一下)?(?:我们|咱们|我|本频道|这个频道)?(?:现在|目前|当前|今天|还有|接下来)?(?:我们)?(?:还|都)?(?:有哪些|有什么|有哪些未完的|剩下哪些|还剩哪些|哪些|所有|全部)?(?:事情|事|待办事项|待办|任务|工作|事项|需求)(?:还|需要|要|没有|没|未|可以|待|正在|的)*(?:做|处理|办|完成|推进|跟进|进行中|列表|清单|有哪些|有什么|进展|进度|状态)?(?:呢|了|吗)?$/.test(text)
+}
+
 export function channelStatusQuestion(prompt: string) {
+  if (workListQuestion(prompt)) return true
   if (!prompt || prompt.length > 256) return false
   let status = false
   for (const clause of prompt.normalize('NFKC').toLowerCase().replace(/\s+/g, '').split(/[,?。;!、]/)) {

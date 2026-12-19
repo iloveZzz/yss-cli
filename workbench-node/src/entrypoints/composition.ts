@@ -142,10 +142,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     listDeliveryRows: () => deliveryCtx.deliveryRepo.list('botDelivery').filter(row => !row.trash),
     listCoordinators: () => deliveryCtx.coordinatorMandates.list(),
     teamDetail: (specId, roundId) => teamBridgeAndTriage.teamBridge.team.detail(specId, roundId),
-    findDelivery: id => {
-      const row = deliveryCtx.deliveryRepo.find('botDelivery', id)
-      return row?.trash ? null : row
-    },
+    findDelivery: id => deliveryCtx.deliveryRepo.forBot(id),
     findMandate: id => deliveryCtx.mandateRepo.find('botDeliveryMandate', id),
     findDeliveryCycle: id => deliveryCtx.deliveryRepo.find('botDeliveryCycle', id),
     workbench: specCtx.workbench,

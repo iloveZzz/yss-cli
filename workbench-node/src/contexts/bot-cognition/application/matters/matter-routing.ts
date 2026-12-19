@@ -215,6 +215,7 @@ export async function planMatter(
   const intent: MatterTurnIntent = !id ? 'answer'
     : internal?.delegationWakeup ? 'receipt'
     : internal?.matterContinuation?.manual || mobileTarget ? 'manualStep'
+    : internal?.matterContinuation?.evidenceVersion !== undefined ? 'collectEvidence'
     : internal?.matterContinuation?.scheduled ? 'scheduledContinue'
     : internal?.delegation || internal?.matterContinuation ? 'continue'
     : matter?.deliveries.length || matter?.deliveryAmbiguous || ((selection?.recipientIds?.length ?? 0) < 2 && asksForStatus(req.prompt)) ? 'status'
@@ -227,7 +228,7 @@ export async function planMatter(
   return {
     directAction, coordinating: intent === 'coordinate',
     professional: !id ? professional : undefined,
-    id, intent, automation, expert, assignedIds, materialsOnly: !!internal?.delegationWakeup?.transfer || !!matter && !matter.projectId, readOnly: (!!automation && !internal?.delegation?.treeRoot) || intent === 'status' || intent === 'answer' || (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
+    id, intent, automation, expert, assignedIds, materialsOnly: !!internal?.delegationWakeup?.transfer || !!matter && !matter.projectId, readOnly: intent === 'collectEvidence' || (!!automation && !internal?.delegation?.treeRoot) || intent === 'status' || intent === 'answer' || (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
       (matter?.objective === 'repair' && !matter.scopes.some(s => s.status === 'approved' && s.assistantId === req.assistantId)),
     preflight: matter && (preflightIds.length || matter.home) ? async () => {
       if (matter!.home) await runtime.verifyHome(home ? matter! : matter!.id)
@@ -254,6 +255,11 @@ export async function planMatter(
           conflict('分别答复的名单已变化，请重新核对。')
       }
       if (!id) return []
+      if (internal?.matterContinuation?.repairVersion !== undefined && (!writing ||
+          runtime.service.require(id).version !== internal.matterContinuation.repairVersion))
+        conflict('修复许可或事项已变化，自动修复已停止。')
+      if (intent === 'collectEvidence' && (writing || runtime.service.require(id).version !== internal?.matterContinuation?.evidenceVersion))
+        conflict('事项已变化，未按旧版本启动自动核验。')
       if (!selection) {
         runtime.assertStart(id, automatic)
         if (!internal?.delegationWakeup?.transfer) runtime.assertAccess(id, req.assistantId, projectId, expert, internal?.delegation?.matterInvitationId, !!internal?.delegationWakeup)

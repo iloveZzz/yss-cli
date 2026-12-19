@@ -1,6 +1,7 @@
+import { EvidenceReferences } from '../../../protocol/evidence-references.js'
 import type { Request, Express } from 'express'
 import { z } from 'zod'
-import { identifier, WorkbenchError, sha256 } from '../../../protocol.js'
+import { identifier, WorkbenchError } from '../../../protocol.js'
 import type { SpecReader } from '../../../protocol/spec-reader.js'
 import { deliveryFiles, getRoot, localReader, readDecisionSource } from '../../../contexts/spec-governance/index.js'
 import type { SpecRoutesContext } from '../context.js'
@@ -61,10 +62,12 @@ async function reader(ctx: SpecRoutesContext, req: Request, signal: AbortSignal)
   const session = ctx.sessionView(req.get('authorization'))
   const local = !session?.specId && !session?.jobId && !req.get('x-yss-delegated-by')
   const active = new Set([...projects].filter(pid => ctx.workbench.store.find('projects', pid)?.active && (local || pid === spec.projectId)))
-  const view = localReader(ctx.workbench, id, active)
+  const links = new EvidenceReferences()
+  const view = localReader(ctx.workbench, id, active, true, links)
   for (const p of ctx.workbench.store.rows('projects')) {
-    if (p.active && projects.has(String(p.id)) && (p.id === spec.projectId || local)) deliveryFiles(view, p)
+    if (p.active && projects.has(String(p.id)) && (p.id === spec.projectId || local)) deliveryFiles(view, p, links)
   }
+  links.resolve()
   if (local) {
     const outcomes = { passed: '通过', failed: '失败', notRun: '未运行', unverified: '未核实' }
     for (const task of ctx.deliveryRepo.listLocalDeliveriesForSpec(id, active)) {
@@ -101,13 +104,17 @@ async function reader(ctx: SpecRoutesContext, req: Request, signal: AbortSignal)
   const current = await requireSpec(ctx, req, id)
   if (current.spec.sourcePath !== spec.sourcePath || current.project.rootPath !== project.rootPath) throw absent()
   const unique = new Map<string, (typeof view.evidence)[number]>()
+  // A summary may withhold the very fields that distinguish two originals.
+  // Keep the source-issued identity across personal and team projections.
   for (const item of view.evidence) {
-    const key = sha256(JSON.stringify([item.source, item.kind, item.observation, item.version, item.action, item.environment, item.actor, item.at, item.limits, item.original]))
-    const prior = unique.get(key)
-    if (prior) {
-      prior.stages = [...new Set([...prior.stages, ...item.stages])]
-      prior.clauses = [...new Set([...prior.clauses, ...item.clauses])]
-    } else unique.set(key, item)
+    const prior = unique.get(item.id)
+    if (!prior) {
+      unique.set(item.id, item)
+      continue
+    }
+    prior.stages = [...new Set([...prior.stages, ...item.stages])]
+    prior.clauses = [...new Set([...prior.clauses, ...item.clauses])]
+    if (item.related) prior.related = [...new Set([...(prior.related ?? []), ...item.related])]
   }
   view.evidence = [...unique.values()]
   return view

@@ -40,6 +40,8 @@ const resource = z.object({
   label: z.string(),
   target: z.string(),
   usage: resourceUsage.optional(),
+  clauses: z.array(shortText).max(500).optional().catch(undefined),
+  version: shortText.optional().catch(undefined),
 })
 const disposition = z.enum(['registered', 'archived', 'removed'])
 const actions = z.discriminatedUnion('kind', [
@@ -518,12 +520,18 @@ export class Workbench {
     }
   }
 
-  document(id: string, sourcePath: string) {
-    const project = this.project(String(this.spec(id).projectId))
+  document(id: string, sourcePath: string, options?: { interactionOnly: boolean }) {
+    const spec = this.spec(id)
+    const project = this.project(String(spec.projectId))
     const root = getRoot(project)
     if (inside(root, this.store.directory) || sourcePath.split('/').some(part => part.startsWith('.')) ||
         !/\.(md|markdown|evidence\.json)$/i.test(sourcePath)) {
       throw new WorkbenchError('UNSAFE_PATH', '无法在该位置读取规格文档。', 403)
+    }
+    if (options?.interactionOnly) {
+      const source = markdown(root, String(spec.sourcePath))
+      const linked = resolvedResources(spec, specMetadata(source.text), root).get('local:' + sourcePath)
+      if (linked?.kind !== 'interaction') throw notFound('目标文档不可读。')
     }
     const bytes = readLocal(projectFile(root, sourcePath), 2 * 1024 * 1024)
     let text: string
@@ -544,6 +552,12 @@ export class Workbench {
     const source = markdown(root, String(spec.sourcePath))
     const resources = resolvedResources(spec, specMetadata(source.text), root)
     const linked = (path: string) => resources.get('local:' + path)?.kind === 'prototype'
+    const registered = resources.get('local:' + requested)
+    if (registered?.kind === 'prototype' && registered.usage === 'reference' &&
+        /\.(?:png|jpe?g|webp|gif|avif|bmp)$/i.test(requested) && isPrototypeAsset(requested, requested)) {
+      // A still grants access only to its own bytes, never its siblings.
+      return { entry: requested, files: new Map([[requested, readPrototypeFile(root, requested)]]) }
+    }
     if (linked(requested)) return readPrototype(root, requested)
     const built = builtPrototypePath(requested)
     if (built && linked(built) && resolvePrototypeEntry(root, requested).path === built) {

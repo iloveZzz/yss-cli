@@ -485,6 +485,12 @@ export function finalizeRound(
       summary: safe ? finalReplyText.slice(0, 4000) : '回报含敏感数据，内容已隐藏。',
     })
   }
+  const progress = () => {
+    if (params.matterId && finalStatus === 'completed' && !params.delegation && !params.matterManualSummary &&
+        (params.receivingSummary || (!params.automatedMatter && !hasUnconsumedSteers && !steerUnconfirmed &&
+          (params.matterIntent === 'coordinate' || params.matterIntent === 'continue' || params.matterIntent === 'collectEvidence'))))
+      ctx.matters?.queueProgress(params.matterId)
+  }
   const delegation = ctx.getDelegation()
   if (delegation) {
     void delegation.onRoundSettled({
@@ -494,10 +500,8 @@ export function finalizeRound(
       delegationId: params.delegation?.delegationId ?? null,
       errorText: finalError?.message ?? null,
       changedFiles: files.map(f => f.path),
-    }).then(() => {
-      if (params.matterId && finalStatus === 'completed' && params.receivingSummary) ctx.matters?.queueProgress(params.matterId)
-    })
-  }
+    }).then(progress)
+  } else progress()
   ctx.onChanged?.()
 }
 
@@ -745,6 +749,7 @@ export function buildRoundEvidence(
     writeFailures,
     files,
   }
+  if (stored?.observations && captured) report.observations = stored.observations
   if (expectedDelivery.length > 0) {
     report.delivery = expectedDelivery.map(label => ({
       label,

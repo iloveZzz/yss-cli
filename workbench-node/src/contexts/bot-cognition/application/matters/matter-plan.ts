@@ -52,6 +52,12 @@ export function makePlan(m: ChannelMatter, ctx: MatterContext, prompt: string, p
     const { ready: candidates, reason: issue } = capableMembers(participants, role, prompt, ctx.capability, true)
     const preferred = ctx.routing?.enabled && ctx.routing.preferred?.[role]
     if (preferred && candidates.includes(preferred)) { ids.add(preferred); return }
+    // Preserve explicit rosters and preferred members. Use the first available
+    // eligible member in channel order; audience and write checks still apply.
+    if (candidates.length > 1) {
+      ids.add(candidates.find(id => !ctx.capability?.(id)?.busy) ?? candidates[0]!)
+      return
+    }
     if (candidates.length !== 1) {
       const reason = candidates.length ? '有多位' + label + '成员，请点名选择。'
         : issue ? label + '：' + issue + '。请检查成员能力。' : '缺少' + label + '成员，请调整成员或分工。'

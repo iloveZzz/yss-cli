@@ -61,7 +61,7 @@ export function changeVersion(matter: MatterRecord, name: string, value: string,
     const check = matter.checks.find(item => item.evidenceId === evidence.id)
     if (!check || check.status === 'returned') continue
     check.status = 'stale'
-    check.reason = name + ' ' + evidence.versions[name]?.slice(0, 12) + ' → ' + value.slice(0, 12) + '，请核对依赖并复验。'
+    check.reason = name + ' ' + evidence.versions[name]?.slice(0, 12) + ' → ' + value.slice(0, 12) + '，依赖版本已变化，等待自动复验。'
   }
   matter.versions[name] = value
   matter.versionDependencies[name] = edges
@@ -107,7 +107,10 @@ function addEvidence(
   }
   assertNoStructuredSecrets('matter-evidence', JSON.stringify(command))
   for (const [name, version] of Object.entries(versions)) {
-    if (!Object.hasOwn(matter.versions, name)) changeVersion(matter, name, version)
+    // The runtime checked the live HEAD and file pins before this version-guarded mutation.
+    if (!Object.hasOwn(matter.versions, name) || (name === context.actorProjectId && context.evidencePins &&
+        command.files?.some(f => f.projectId === name && context.evidencePins?.[name + ':' + f.path])))
+      changeVersion(matter, name, version)
   }
   const dependsOn = dependencies(matter, command.dependsOn.length ? command.dependsOn : versionNames)
   const planned = matter.plan?.steps.find(s => s.assistantId === context.actorId)
@@ -145,7 +148,7 @@ function addEvidence(
     !context.projectIds!.includes(name) && !matter.verifiedLabels?.some(v =>
       v.name === name && v.value === versions[name] && v.checkIds.includes(check.id))) : []
   matter.evidence.push({
-    files: command.files, unavailable,
+    files: command.files, unavailable, toolEventIds: context.toolEventIds,
     id: evidenceId, checkId: check.id, expected: check.expected, actual, passed, source, environment, steps,
     versions: adopted, dependsOn, independent, uncovered, at, stale: !!gap, assistantId: context.actorId ?? null,
     jobId: context.actorJobId ?? null, projectId: context.actorProjectId ?? null,
@@ -360,8 +363,7 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       note('用户仅要求重判已有结果，不启动执行。')
       break
     case 'verifySources':
-      note('用户请求重新核对实际来源。')
-      break
+      denied('原件核验由工作台自动执行。')
     case 'confirmSource': {
       const { name, value, source, checkIds } = command
       if (context.projectIds?.includes(name) || matter.rounds.some(r => r.projectId === name) || matter.projectId === name ||
@@ -372,7 +374,7 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       if (!context.evidencePins?.[source]) denied('无法读取原件，不能确认版本。')
       const pins = matter.pins ??= {}
       pins['label:' + at + ':' + name] = context.evidencePins
-      const confirmedBy = context.principal ?? '本机授权用户'
+      const confirmedBy = context.actorId ?? context.principal ?? '本机授权用户'
       const labels = matter.verifiedLabels ??= []
       labels.push({ name, value, source, checkIds, at, confirmedBy })
       for (const e of matter.evidence) {

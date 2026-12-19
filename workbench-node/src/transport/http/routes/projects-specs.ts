@@ -153,10 +153,11 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   app.delete('/api/drafts/:id', (req, res) => res.json(ctx.drafts.remove(req.params.id, req.body)))
 
   app.post('/api/document', ctx.localRead(async request => {
+    const session = ctx.sessionView(request.get('authorization'))
     const { specId, path } = documentRequestSchema.parse(request.body)
     await requireSpec(ctx, request, specId)
     if (!/\.(md|markdown)$/i.test(path)) throw new WorkbenchError('NOT_FOUND', '目标文档不可读。', 404)
-    return ctx.workbench.document(specId, path)
+    return ctx.workbench.document(specId, path, { interactionOnly: session?.readOnly ?? true })
   }))
 
   app.post('/api/specs/registrations', ctx.localRead(async (request, signal) => {
@@ -182,10 +183,16 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   }))
 
   app.post('/api/specs/:id/preview', ctx.localRead(async (request, signal) => {
-    await requireSpec(ctx, request, opaqueId.parse(request.params.id))
+    const id = opaqueId.parse(request.params.id)
+    const authorization = request.get('authorization')
+    const dsh = ctx.sessionView(authorization)?.kind === 'dsh'
+    await requireSpec(ctx, request, id)
     const { target } = previewRequestSchema.parse(request.body)
-    const bundle = ctx.workbench.previewPrototype(opaqueId.parse(request.params.id), target)
-    return previews.open(bundle, ctx.getSession()!.origin, signal)
+    const bundle = ctx.workbench.previewPrototype(id, target)
+    // The static preview has its own loopback origin. Closing the DSH bridge
+    // must also invalidate existing preview URLs and their session cookies.
+    const active = dsh ? () => ctx.sessionView(authorization)?.kind === 'dsh' : undefined
+    return previews.open(bundle, ctx.getSession()!.origin, signal, active)
   }))
 
   app.get('/api/specs/:id/checkout', ctx.localRead(async request => {

@@ -1,4 +1,4 @@
-import { channelStatusQuestion } from './bot-channel-info.js'
+import { channelStatusQuestion, workListQuestion } from './bot-channel-info.js'
 import { assignedChannelProject, capableMembers, capabilityIssue, channelWork, implementationIntent, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
 import { topicPreviewOnly, instructionText, writeRestriction } from './bot-matter-control.js'
 
@@ -61,7 +61,14 @@ export function waitsForVerification(text: string) {
 }
 
 /** A request for progress must not wake workers or change the objective. */
+export function deliveryRequest(prompt: string) {
+  const text = instructionText(prompt)
+  return !/怎么|如何|为什么|是否|能否|可否|先不|不要|只问|仅咨询|只读|方案|等我|[?？]/.test(text) &&
+    /(?:做完|实现|完成|开发|修好|修复|交付).{0,32}(?:并|后|再|和|及|然后|自动)(?:完成|进行|自动)?(?:验收|复验|验证|实测|测试)/.test(text)
+}
+
 export function asksForStatus(prompt: string) {
+  if (workListQuestion(instructionText(prompt))) return true
   const text = instructionText(prompt).trim()
   return /进度|进展|状态|做到哪|做完了?吗|完成了?吗|怎么样了|还差什么|还剩多少|\bstatus\b/i.test(text) &&
     !/(?:然后|同时|并且|顺便|并|再|继续|接着|恢复|立即)(?:请|帮我)?(?:执行|修复|处理|派|做|协调|分工|跟进|开发|实现|修改|推进)|(?:请|要求|安排|让).{0,10}(?:开发|实现|修复|排查|核对|回归|派工|修改)/.test(text)
@@ -82,6 +89,7 @@ export function needsCoordination(text: string): boolean {
   if (asksForExplanation(text) || (work.explain && !assignedWork(text)) || work.verificationOnly && !assignedWork(text)) return false
   if (/^(?:请)?(?:解释|说明|介绍)|^(?:请问)?(?:怎么理解|如何理解)|(?:什么含义|什么意思|是什么意思|含义是什么)/.test(text) ||
       /(?:不用|无需|不要|不必|别|禁止)(?:再)?(?:协调|组织|分工|派发|协作|安排|委派)/.test(text)) return false
+  if (deliveryRequest(text)) return true
   if (work.home || work.prototypeBySpec && (work.frontend || work.backend) || (work.frontend && work.backend && /排查|解决|实现|验证|开发|协调|分工|联调|办理|修复|创建|对接/.test(text))) return true
   if (work.specBrief && (work.testPlanning || (work.frontend || work.backend) && /分析|评估|开发|实现|分工|联调/.test(text)) ||
       work.testPlanning && (work.frontend || work.backend) && /影响|开发|实现|分工|联调/.test(text)) return true

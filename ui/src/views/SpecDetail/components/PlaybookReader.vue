@@ -1,125 +1,190 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, ArrowUpRight, BookOpen, FlaskConical, FileText, FolderSearch, Handshake, Layers,
-  ListFilter, Monitor, PackageCheck, SquareCode, X } from '@lucide/vue'
+import { useElementSize } from '@vueuse/core'
+import { ArrowLeft, ChevronDown, ChevronRight, LibraryBig, Link2, ListFilter, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import { readOriginal, stages, type Evidence, type Reader, type Stage } from '@/services/spec-reader'
-import ModalDialog from '@/components/ModalDialog.vue'
-import LoadingIndicator from '@/components/LoadingIndicator.vue'
-import { errorMessage } from '@/services/workbench'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import type { Reader, Evidence, ReaderResource } from '@/services/spec-reader'
+import { categories, forClause, groupOf, keys, kindOf, match, questions, shortVersion, symbolFor, titleOf, type Group, type Question } from '../schemas/playbook'
+import EvidenceDetail from './EvidenceDetail.vue'
+import EvidenceSheet from './EvidenceSheet.vue'
+import SpecResources from './SpecResources.vue'
+import ReaderSearch from './ReaderSearch.vue'
+import empty from './art/empty.svg?inline'
 
-const props = defineProps<{ doc: Reader; stage?: Stage; clause: string; fact?: string; team: boolean; active: boolean }>()
-const emit = defineEmits<{ filter: [stage?: Stage]; clear: []; back: []; source: []; open: [id?: string] }>()
-const icons = { research: FolderSearch, analysis: Layers, spec: FileText, prototype: Monitor,
-  handoff: Handshake, implementation: SquareCode, verification: FlaskConical, delivery: PackageCheck }
-const keys = Object.keys(stages) as Stage[]
-const relevant = computed(() => props.doc.evidence.filter(fact => !props.clause || fact.clauses.includes(props.clause)))
-const groups = computed(() => (props.stage ? [props.stage] : keys).map(stage => ({
-  stage, items: relevant.value.filter(f => f.stages.includes(stage)),
-})).filter(group => group.items.length))
-const chosen = computed(() => groups.value.flatMap(g => g.items).find(f => f.id === props.fact))
-const original = shallowRef<{text:string; version?:string}>()
-const error = ref('')
-const loading = ref(false)
-const open = computed({ get: () => !!chosen.value && props.active, set: v => { if (!v) emit('open') } })
-function version(f: Evidence) {
-  if (!f.version) return '版本未记录'
-  const v = f.version === props.doc.version ? '当前正文' : '原始条件'
-  return v + ' · ' + short(f.version)
-}
-function short(v: string) { return /^[a-f0-9]{64}$/.test(v) ? v.slice(0, 12) : v }
-const retry = ref(0)
-watch([chosen, open, retry], async ([item, visible], _, cleanup) => {
-  original.value = undefined
-  error.value = ''
-  loading.value = false
-  if (!item || !visible) return
-  if (item.original) { original.value = { text: item.original, version: item.version }; return }
-  if (props.team || !/^(decision|scope|test):/.test(item.id)) return
-  const controller = new AbortController()
-  cleanup(() => controller.abort())
-  loading.value = true
-  await nextTick()
-  try {
-    const result = await readOriginal(props.doc.specId, item.id, controller.signal)
-    if (!controller.signal.aborted) original.value = result
-  } catch (cause) {
-    if (!controller.signal.aborted) error.value = errorMessage(cause)
-  } finally {
-    if (!controller.signal.aborted) loading.value = false
+const props = defineProps<{
+  doc: Reader; question?: Question; clause: string; backClause: string; fact: string; team: boolean; active: boolean
+}>()
+const emit = defineEmits<{
+  filter: [question?: Question]; clear: []; back: []; source: []; open: [id?: string]
+  preview: [item: ReaderResource]; clause: [id: string]
+}>()
+const root = ref<HTMLElement>()
+const index = ref<HTMLElement>()
+const detail = ref<HTMLElement>()
+const search = ref<InstanceType<typeof ReaderSearch>>()
+const { width } = useElementSize(root)
+const narrow = computed(() => width.value > 0 && width.value < 750)
+const single = ref(!!props.fact)
+const query = ref('')
+const keyword = computed(() => query.value.trim().toLowerCase())
+const scope = computed(() => props.doc.evidence.filter(row => !props.clause || row.clauses.includes(props.clause)))
+const links = computed(() => props.team ? [] : forClause(props.doc.inline,props.clause))
+const sample = computed(() => links.value.find(row => row.kind === 'prototype') ?? links.value[0])
+const multiple = computed(() => links.value.filter(link => link.kind === sample.value?.kind).length > 1)
+const showLinks = computed(() => props.question === 'prototype' && sample.value)
+const selected = computed(() => props.question && questions[props.question])
+const groups = computed(() => {
+  const allowed: readonly Group[] = selected.value?.groups ?? categories
+  const byGroup = new Map<Group,Evidence[]>()
+  for (const row of scope.value) {
+    const name = groupOf(row)
+    if (!allowed.includes(name) || !match(row,keyword.value)) continue
+    if (!byGroup.has(name)) byGroup.set(name,[])
+    byGroup.get(name)!.push(row)
   }
-}, { immediate: true })
+  return allowed.map(name => ({ name, rows:byGroup.get(name) ?? [] })).filter(group => group.rows.length)
+})
+const rows = computed(() => groups.value.flatMap(g => g.rows))
+const current = computed(() => rows.value.find(item => item.id === props.fact) ?? rows.value[0])
+const compare = computed(() => {
+  const item = current.value
+  if (!item || groupOf(item) !== '实测记录') return []
+  // The user selects the comparison. Shared scope alone never implies a retest.
+  return scope.value.filter(row => row.id !== item.id && groupOf(row) === '实测记录' &&
+    (item.related?.includes(row.id) || row.related?.includes(item.id) ||
+     row.clauses.some(id => item.clauses.includes(id))))
+})
+const expanded = ref<Group[]>([])
+const sheet = shallowRef<{ row: Evidence; compare:boolean; origin: HTMLElement | null }>()
+function openSheet(row: Evidence, compare = false) {
+  sheet.value = { row, compare, origin: document.activeElement as HTMLElement | null }
+}
+function closeSheet() {
+  const origin = sheet.value?.origin
+  sheet.value = undefined
+  nextTick(() => { if (origin?.isConnected) origin.focus({ preventScroll:true }) })
+}
+function toggle(name: Group, open: boolean) {
+  expanded.value = open ? [...expanded.value,name] : expanded.value.filter(g => g !== name)
+}
+let keyboardTarget = ''
+function move(row: Evidence, step: number) {
+  const visible = groups.value.filter(group => expanded.value.includes(group.name)).flatMap(group => group.rows)
+  const next = visible[visible.indexOf(row) + step]
+  if (!next) return
+  const target = Array.from(index.value?.querySelectorAll<HTMLElement>('[data-record]') ?? [])
+    .find(el => el.dataset.record === next.id)
+  target?.focus()
+  keyboardTarget = next.id
+  emit('open',next.id)
+}
+function pick(row: Evidence) {
+  keyboardTarget = ''
+  single.value = true
+  emit('open',row.id)
+  if (narrow.value) nextTick(() => detail.value?.focus({ preventScroll:true }))
+}
+function directory() {
+  single.value = false
+  const row = current.value
+  if (row && !expanded.value.includes(groupOf(row))) toggle(groupOf(row),true)
+  nextTick(() => index.value?.querySelector<HTMLElement>('[aria-current=true]')?.focus())
+}
+function clear() {
+  emit('clear')
+  nextTick(() => search.value?.focus())
+}
+watch([() => props.question, () => props.clause, keyword], () => {
+  single.value = false
+  expanded.value = props.question || keyword.value ? [...categories] : []
+  if (index.value) index.value.scrollTop = 0
+}, { immediate:true })
+watch([() => props.fact, () => props.active], ([id, active]) => {
+  if (!id || !active) return
+  const row = scope.value.find(item => item.id === id)
+  if (!row) return
+  if (!match(row,keyword.value)) query.value = ''
+  if (!expanded.value.includes(groupOf(row))) toggle(groupOf(row),true)
+  single.value = id !== keyboardTarget
+  keyboardTarget = ''
+  nextTick(() => index.value?.querySelector<HTMLElement>('[aria-current=true]')?.scrollIntoView({ block:'nearest' }))
+}, { immediate:true })
+watch(() => current.value?.id, () => { if (detail.value) detail.value.scrollTop = 0 })
+watch([() => props.doc, () => props.active, current, () => props.clause], () => { sheet.value = undefined }, { flush:'sync' })
+function searchFor(value: string) {
+  query.value = value
+  if (props.fact) emit('open')
+}
 </script>
 
 <template>
-  <section class="reader-panel p-3 sm:p-5">
-    <div v-if="clause" class="mb-4 flex flex-wrap items-center gap-2">
-      <Button variant="outline" size="sm" @click="emit('back')"><ArrowLeft /> 返回条款</Button>
-      <Button variant="secondary" size="sm" :aria-label="'清除条款筛选 ' + clause" @click="emit('clear')">
-        <ListFilter /> {{ clause }} <X />
-      </Button>
-    </div>
-    <div class="stages" role="group" aria-label="按阶段查证">
-      <button v-for="key in keys" :key="key" type="button" :aria-pressed="stage === key"
-        @click="emit('filter', key)">
-        <component :is="icons[key]" :size="16" aria-hidden="true" />{{ stages[key][0] }}
+  <div ref="root" class="playbook">
+    <div class="questions" role="group" aria-label="按问题查证">
+      <button v-for="key in keys" :key="key" type="button" :aria-pressed="question === key" :aria-label="questions[key].label"
+        @click="emit('filter',question === key ? undefined : key)">
+        <img :src="questions[key].icon" width="52" height="52" alt="" draggable="false" />
+        <span><b>{{ questions[key].label }}</b><small>{{ questions[key].hint }}</small></span>
       </button>
     </div>
-    <header class="my-5 flex flex-wrap items-center gap-3">
-      <div class="mr-auto">
-        <h2 class="text-sm font-semibold">{{ stage ? stages[stage][1] : '可查证据' }}</h2>
-        <p class="muted mt-1">{{ stage ? stages[stage][2] : '按原始出处查阅，每项记录仅适用于所列范围。' }}</p>
+    <section class="reader-panel evidence-panel">
+      <header class="evidence-tools">
+        <div class="evidence-trail">
+          <Button v-if="clause || backClause" variant="ghost" aria-label="返回条款" @click="emit('back')"><ArrowLeft />返回条款</Button>
+          <button v-if="clause" type="button" class="reader-code" :aria-label="'清除条款限制 ' + clause" @click="clear">
+            <ListFilter />{{ clause }}<X />
+          </button>
+          <button type="button" :class="{ chosen: !selected }" @click="emit('filter')"><LibraryBig />全部证据</button>
+          <template v-if="selected"><ChevronRight /><h2>{{ selected.label }}</h2></template>
+          <span class="count" role="status">{{ rows.length }} 条</span>
+        </div>
+        <ReaderSearch ref="search" :model-value="query" placeholder="查找证据、出处或条款" :active="active && !sheet" @update:model-value="searchFor" />
+      </header>
+      <div v-if="showLinks && sample" class="available">
+        <div><Link2 :size="17" />
+          <strong :title="sample.label">{{ multiple ? '本规格登记的材料' : sample.label }}</strong>
+          <small v-if="sample.image">静态参考图</small>
+          <small v-else-if="!multiple && sample.version">{{ sample.version }}</small>
+        </div>
+        <SpecResources :items="links" primary @preview="emit('preview',$event)" />
       </div>
-      <Button v-if="stage" variant="outline" size="sm" @click="emit('filter')">全部阶段</Button>
-    </header>
-    <p v-if="!groups.length" class="muted border-t py-8 text-center" role="status">
-      在当前可查范围内未找到记录
-    </p>
-    <details v-for="group in groups" :key="group.stage" open class="border-t">
-      <summary class="cursor-pointer py-3 text-sm font-semibold">{{ stages[group.stage][0] }}</summary>
-      <article v-for="item in group.items" :key="item.id" class="fact">
-        <div class="min-w-0 flex-1">
-          <p class="mb-1.5 text-xs text-muted-foreground">{{ [item.kind, ...item.clauses, version(item), item.environment && short(item.environment)].filter(Boolean).join(' · ') }}</p>
-          <p class="whitespace-pre-wrap text-sm font-medium leading-relaxed">{{ item.observation }}</p>
-          <p class="mt-2 text-xs leading-relaxed text-muted-foreground">{{ [item.source, item.actor, item.at].filter(Boolean).join(' · ') }}</p>
-          <p v-if="item.limits" class="mt-1 text-xs text-muted-foreground">{{ item.limits }}</p>
-        </div>
-        <Button v-if="item.id === 'text:' + doc.version" variant="outline" size="sm" @click="emit('source')">
-          <BookOpen /> 阅读正文
-        </Button>
-        <Button v-else variant="outline" size="sm" @click="emit('open', item.id)">
-          {{ item.original || (!team && /^(decision|scope|test):/.test(item.id)) ? '查看原件' : '核对出处' }} <ArrowUpRight />
-        </Button>
-      </article>
-    </details>
-    <ModalDialog v-model="open" title="核对出处">
-      <template v-if="chosen">
-        <div class="space-y-3 wrap-anywhere">
-          <p class="whitespace-pre-wrap font-medium">{{ chosen.observation }}</p>
-          <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
-            <template v-for="(v, label) in { 出处:chosen.source, 适用条款:chosen.clauses.join('、'), 版本:chosen.version || '未记录', 条件:chosen.environment, 操作:chosen.action, 提供者:chosen.actor, 时间:chosen.at, 限制:chosen.limits }" :key="label">
-              <template v-if="v"><dt class="muted">{{ label }}</dt><dd>{{ v }}</dd></template>
-            </template>
-          </dl>
-          <LoadingIndicator :active="loading" label="正在核对原件" />
-          <p v-if="error" role="alert">{{ error }} <Button variant="outline" @click="retry++">重试</Button></p>
-          <template v-if="original">
-            <h3 class="border-t pt-3 text-sm font-semibold">原件 · {{ original.version ? short(original.version) : chosen.source }}</h3>
-            <pre class="max-h-[45vh] overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-xs">{{ original.text }}</pre>
-          </template>
-        </div>
-      </template>
-    </ModalDialog>
-  </section>
+      <div v-if="current" class="records">
+        <nav v-show="!narrow || !single" ref="index" class="reader-index" aria-label="证据目录">
+          <Collapsible v-for="group in groups" :key="group.name" :open="expanded.includes(group.name)"
+            @update:open="toggle(group.name,$event)">
+            <CollapsibleTrigger class="group-heading">
+              <ChevronDown v-if="expanded.includes(group.name)" /><ChevronRight v-else />{{ group.name }} <span>{{ group.rows.length }}</span>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <button v-for="row in group.rows" :key="row.id" type="button" class="reader-item"
+                :aria-current="current.id===row.id" :data-record="row.id" @click="pick(row)"
+                @keydown.up.prevent="move(row,-1)" @keydown.down.prevent="move(row,1)">
+                <span class="reader-icon" :data-tone="categories.indexOf(group.name) % 5"><component :is="symbolFor(row)" /></span>
+                <span class="min-w-0">
+                  <b>{{ titleOf(row) }}</b>
+                  <small class="truncate">{{ [group.name === '实测记录' ? kindOf(row) : '', shortVersion(row.version).slice(0,28), row.at?.slice(0,10)].filter(Boolean).join(' · ') }}</small>
+                </span>
+                <ChevronRight v-if="current.id===row.id" class="ml-auto shrink-0" :size="14" />
+              </button>
+            </CollapsibleContent>
+          </Collapsible>
+        </nav>
+        <article v-show="!narrow || single" ref="detail" tabindex="-1" class="reader-article" aria-label="证据详情">
+          <Button v-if="narrow" variant="outline" class="mb-4" @click="directory"><ArrowLeft />证据目录</Button>
+          <EvidenceDetail :key="current.id" :item="current" :doc="doc" :clause="clause" :team="team"
+            :links="showLinks ? [] : links" :comparable="compare.length>0" @sheet="openSheet" @source="emit('source')"
+            @clause="emit('clause',$event)" @preview="emit('preview',$event)" />
+        </article>
+      </div>
+      <div v-else class="reader-empty" role="status">
+        <img :src="empty" alt="" width="70" />
+        <b>{{ keyword ? '当前范围内未找到匹配记录' : question === 'prototype' ? '暂无演示记录' : '在当前可查范围内未找到记录' }}</b>
+        <button v-if="keyword" type="button" class="reader-link" @click="searchFor('')">清空查找</button>
+        <Button v-else-if="question === 'agreement' && clause" variant="outline" @click="emit('clause',clause)">查看当前条款</Button>
+      </div>
+    </section>
+    <EvidenceSheet v-if="sheet && active" :item="sheet.row" :spec-id="doc.specId" :team="team"
+      :options="sheet.compare ? compare : undefined" @close="closeSheet" />
+  </div>
 </template>
-
-<style scoped>
-.stages { display:grid; gap:6px; grid-template-columns:repeat(8,minmax(0,1fr)) }
-.stages button { display:flex; align-items:center; justify-content:center; gap:7px; padding:10px 4px; min-height:38px; font-size:13px; font-weight:500; border:1px solid var(--workbench-border); border-radius:8px; cursor:pointer; transition:var(--workbench-choice-transition) }
-.stages button:hover { background:var(--workbench-choice-hover) }
-.stages button[aria-pressed="true"] { background:var(--workbench-choice-pressed); color:var(--workbench-action-hover); border-color:var(--workbench-choice-edge) }
-.stages button:focus-visible { outline:2px solid var(--workbench-action-hover); outline-offset:2px }
-.fact { display:flex; align-items:start; gap:16px; padding:14px 16px; background:var(--workbench-choice-hover); border-radius:8px; margin-bottom:12px; overflow-wrap:anywhere }
-@container reader (width < 860px) { .stages {grid-template-columns:repeat(4,minmax(0,1fr))} }
-@container reader (width < 500px) { .stages {grid-template-columns:repeat(2,minmax(0,1fr))} .fact {flex-direction:column} }
-</style>
+<style scoped src="./playbook.css"></style>

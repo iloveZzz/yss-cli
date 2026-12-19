@@ -241,7 +241,7 @@ export class ChannelMatterService {
     assertOpen(record)
     const query = recipientIds.length < 2 && (asksForStatus(input.prompt) || asksForAnswer(input.prompt))
     if (selectedId) {
-      log(record, at, 'message', '用户续办，接手成员：' + (recipientIds.join('、') || assistantId))
+      if (!query) log(record, at, 'message', '用户续办，接手成员：' + (recipientIds.join('、') || assistantId))
       if (!query) evolve(record, input.prompt, at)
       if (!query && !record.plan && record.home && !record.tasks.length) record.plan = planAfterHome(record, context)
     }
@@ -330,13 +330,15 @@ export class ChannelMatterService {
       if (record.projectId && record.projectId !== context.projectId && !['takeover', 'terminate', 'reconcileStop', 'revokeInvite', 'revokeScope', 'rejectScope'].includes(command.action)) {
         conflict('原事项绑定工程已改变，不能沿用旧授权。')
       }
+      if (!context.actorId && ['version', 'evidence', 'confirmSource', 'requireSources', 'verifySources'].includes(command.action))
+        denied('版本与实测证据仅由事项执行轮自动登记和核验。')
       if (context.actorId) {
         const actor = record.rounds.find(round => round.jobId === context.actorJobId)
         if (!actor || actor.assistantId !== context.actorId || !context.memberIds.includes(context.actorId) ||
             !['running', 'waiting'].includes(actor.status) || actor.projectId !== (context.actorProjectId ?? null)) {
           denied('仅可由本事项仍有权的执行成员回报。')
         }
-        if (!['requestScope', 'version', 'evidence', 'block', 'checks', 'requireSources'].includes(command.action) ||
+        if (!['requestScope', 'version', 'evidence', 'confirmSource', 'block', 'checks', 'requireSources'].includes(command.action) ||
             (['checks', 'requireSources'].includes(command.action) && context.actorId !== record.hostId) ||
             (command.action === 'requestScope' && (command.assistantId !== context.actorId || command.projectId !== actor.projectId))) {
           denied('助手不能代表用户作决定或替其他成员申请授权。')
@@ -476,7 +478,7 @@ export class ChannelMatterService {
         e.stale = true
         if (check.status !== 'returned') {
           check.status = 'stale'
-          check.reason = proof?.changed ? proof.changed + ' 内容已变化，请复验。' : '写回文件或验证凭据失效，请重新核对来源并复验。'
+          check.reason = proof?.changed ? proof.changed + ' 内容已变化，原证据失效。' : '写回文件或验证凭据已失效，自动核验未通过。'
         }
         log(record, at, 'file', check.reason ?? '原取证已失效，请复验。')
         changed = true
@@ -595,7 +597,7 @@ export class ChannelMatterService {
 
   noteBlockedPlan(id: string, reason: string) {
     const record = this.record(id)
-    if (!record.plan || closed(record) || record.history.at(-1)?.message === reason) return
+    if (closed(record) || record.history.at(-1)?.message === reason) return
     const at = this.clock()
     log(record, at, 'planBlocked', reason)
     this.save(record, at)

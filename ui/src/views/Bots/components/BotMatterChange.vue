@@ -51,11 +51,10 @@ const rows = props.matters.items.filter(m => hold?.group.includes(m.id)).map(m =
   return { m, closed, stop, pending, scopes, grants, uncertain, remaining: exact ? planned.size - touched.size : undefined }
 })
 const projects = [...new Set(props.matters.projectOptions.map(p => p.projectId))]
-const sources = [...new Set([...projects, ...Object.keys(item.versions)])]
 const originals = [...new Set(item.checks.flatMap(c => c.requiredSources?.names ?? []))]
 const form = reactive({
-  checked: new Set<string>(), restore: new Set<string>(), partial: new Set<string>(), selected: new Set<string>(),
-  from: '', to: '', proof: '', path: '', files: '', reason: '', check: '', confirmed: false,
+  checked: new Set<string>(), restore: new Set<string>(), partial: new Set<string>(),
+  from: '', to: '', proof: '', path: '', files: '', reason: '', confirmed: false,
 })
 const resume = (id: string) => rows.length === 1 || form.restore.has(id)
 const outdated = computed(() => rows.length !== hold?.group.length || rows.some(({m,stop}) =>
@@ -90,14 +89,6 @@ function build(requestId: string): MatterCommand {
   }
   if (action === 'replaceSource' || action === 'keepSource' || action === 'addRepair') return { ...base, action }
   const paths = form.files.split('\n').map(s => s.trim()).filter(Boolean)
-  if (action === 'requireSources') {
-    if (!form.check || !form.selected.size) throw new Error('请选择验收项及其必需来源。')
-    return { ...base, action, checkId: form.check, names: [...form.selected], files: paths.map(line => {
-      const i = line.indexOf(':')
-      if (i <= 0 || !line.slice(i + 1).trim()) throw new Error('每行填写工程 ID、英文冒号和相对路径。')
-      return { projectId: line.slice(0,i).trim(), path: line.slice(i + 1).trim() }
-    }) }
-  }
   if (action !== 'proposeSource' || !form.from || !form.to || !form.proof || !form.path.trim() || !paths.length || !form.reason.trim())
     throw new Error('请选定双方工程，填写交接依据、变更说明和需重新核实的文件。')
   return { ...base, action, from: form.from, to: form.to, reason: form.reason.trim(),
@@ -150,17 +141,6 @@ defineExpose({ build, blocked, label })
     <p class="rounded-lg bg-muted/60 p-3">{{ item.proposedGoal }}</p>
     <p>保留已有查因结论，暂停旧签收。追加后需实际修复并用原场景复验，写入仍需按范围授权。</p>
     <Button type="button" variant="outline" @click="emit('action','keepGoal')">只问可行性，保留原目标</Button>
-  </template>
-  <template v-if="action === 'requireSources'">
-    <Select v-model="form.check">
-      <SelectTrigger aria-label="验收项"><SelectValue placeholder="选择验收项" /></SelectTrigger>
-      <SelectContent><SelectItem v-for="c in item.checks" :key="c.id" :value="c.id">{{ c.expected }}</SelectItem></SelectContent>
-    </Select>
-    <p>补充必需来源。原有依据继续有效，修改工程归属请使用来源迁移。</p>
-    <label v-for="id in sources" :key="id" class="hold-choice">
-      <Checkbox :model-value="form.selected.has(id)" @update:model-value="v => toggle(form.selected, id, v === true)" />{{ project(id) }} · {{ id }}
-    </label>
-    <label>必需文件（可选）<Textarea v-model="form.files" placeholder="每行一个，工程ID:相对路径" /></label>
   </template>
   <template v-if="action === 'proposeSource'">
     <p>仅提出变更，核对前仍沿用原来源。迁移不授予写入权限。</p>

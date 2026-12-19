@@ -1,3 +1,4 @@
+import { EvidenceReferences, recordFields, versionRecord } from '../../../../protocol/evidence-references.js'
 import { z } from 'zod'
 import { getRoot, projectFile, readLocal } from '../../../../kernel/app-paths.js'
 import { sha256 } from '../../../../protocol.js'
@@ -20,6 +21,7 @@ type Access = {
 
 const text = z.string().trim().min(1).max(16384)
 const statement = z.object({
+  ...recordFields,
   specId: id, sourcePath: text.optional(), version: text, clauses: z.array(id).max(500).default([]),
   stages: z.array(z.enum(evidenceStages)).min(1).max(8), observation: text,
   scenario: text.optional(), environment: text.optional(), action: text.optional(),
@@ -73,6 +75,7 @@ function oldFact(row: Material['facts'][number], projectId: string, access: Acce
 }
 
 function readExports(reader: SpecReader, project: Project, access: Access) {
+  const links = new EvidenceReferences()
   for (const source of project.evidenceSources) {
     if (source.specId !== reader.specId || !permitted(access, source.originProjectId) ||
         source.readers && (!source.readers.includes(access.account.id) ||
@@ -83,9 +86,9 @@ function readExports(reader: SpecReader, project: Project, access: Access) {
       for (const raw of Array.isArray(content) ? content : [content]) {
         const parsed = statement.safeParse(raw)
         if (!parsed.success) continue
-        const { specId, sourcePath, scenario, actor, kind, ...row } = parsed.data
+        const { specId, sourcePath, scenario, actor, kind, recordId, references, ...row } = parsed.data
         if (specId !== reader.specId || sourcePath && sourcePath !== reader.sourcePath ||
-          !row.clauses.length && !scenario || source.actor && actor && actor !== source.actor) continue
+          !row.clauses.length && !scenario && !versionRecord(row.stages, kind) || source.actor && actor && actor !== source.actor) continue
         // Only an operator-designated human source can attest to a business
         // decision or a sign-off. The file cannot appoint its own signer.
         const signer = access.config.accounts.find(a => a.id === source.actor && !a.delegatedBy)
@@ -96,22 +99,25 @@ function readExports(reader: SpecReader, project: Project, access: Access) {
           (!grant.acceptance || row.clauses.every(c => grant.acceptance!.includes(c))) :
           decision && grant?.roles.includes('decide')
         const label = authorized ? (opinion ? '验收人意见' : '业务决定') :
-          opinion || decision ? '普通意见' : kind && ['实测', '联调', '模拟', 'CI', '原型', '报告'].includes(kind) ? kind : '原工程记录'
+          opinion || decision ? '普通意见' : kind && ['实测', '复验', '联调', '模拟', 'CI', '原型', '静态参考图', '交互演示', '报告', '建议', '反馈', '提交', '改动', '发送凭据', '接收回执', '发布记录', '部署', '交付回执'].includes(kind) ? kind : '原工程记录'
         const { stages: _stages, clauses: _clauses, ...identity } = parsed.data
         const fact: SpecEvidence = {
           id: fingerprint([reader.specId, source.originProjectId, source.repository, source.path, identity]),
           stages: [...new Set(row.stages)], observation: row.observation, clauses: [...new Set(row.clauses)],
           source: original ? source.repository + ' · ' + source.path : '获准共享的工程记录',
-          version: row.version, actor: source.actor ?? actor, at: row.at, kind: label,
+          title: row.title, target: original ? row.target : undefined, version: row.version, actor: source.actor ?? actor, at: row.at, kind: label,
           limits: row.limits, environment: row.environment, action: row.action ?? scenario,
-          original: original ? row.original ?? JSON.stringify(parsed.data, null, 2) : undefined,
+          original: original ? row.original ?? JSON.stringify({ ...parsed.data, references: undefined }, null, 2) : undefined,
         }
-        reader.evidence.push(original ? fact : restricted(fact, '仅获准查看摘录。'))
+        const visible = original ? fact : restricted(fact, '仅获准查看摘录。')
+        links.add(visible, source.originProjectId, recordId, references)
+        reader.evidence.push(visible)
       }
     } catch {
       reader.notices.push(original ? '交付来源暂不可读 · ' + source.path : '获准共享的交付来源暂不可读。')
     }
   }
+  links.resolve()
 }
 
 export function teamReader(spec: TeamSpec, project: Project, access: Access): SpecReader {

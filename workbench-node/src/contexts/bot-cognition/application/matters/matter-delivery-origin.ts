@@ -12,7 +12,7 @@ export interface MatterOriginPorts {
 
 interface TeamCheck { version: string; gaps: string[] }
 
-function checkTeam(binding: ModelRow, detail: ModelRow, digest: unknown): TeamCheck {
+function checkTeam(binding: ModelRow, detail: ModelRow, digest: unknown, verified: Set<unknown>): TeamCheck {
   const unavailable = (reason: string) => ({ version: '', gaps: [reason] })
   const value = asObject(detail.value)
   const spec = asObject(value.spec)
@@ -22,9 +22,10 @@ function checkTeam(binding: ModelRow, detail: ModelRow, digest: unknown): TeamCh
   if (!binding.bindingId || !binding.goalVersion || !binding.specDigest || !digest ||
       !['bound', 'ended'].includes(String(binding.bindingState))) return unavailable('无法核实原作业和受测版本。')
 
-  // A channel may check a human receipt against its own frozen delivery.
-  // An observation, document, comment or test result can never substitute for it.
+  // Check the original audience and scope even for local verifier results.
   const items = Array.isArray(binding.lockedItemIds) ? binding.lockedItemIds : []
+  if (items.length && binding.bindingState !== 'drifted' && items.every(id => verified.has(id)))
+    return { version: '自动实测 · ' + binding.specDigest, gaps: [] }
   const facts = asArray(asObject(value.reader).evidence)
   const delivery = sha256(JSON.stringify([binding.bindingId, digest]))
   const covered = items.length && items.every(item => {
@@ -56,7 +57,7 @@ export class MatterDeliveryOrigins {
     this.checks.set(id, pending)
     try {
       const detail = await this.ports.teamDetail(String(binding.teamSpecId), String(binding.roundId))
-      pending.proof = checkTeam(binding, asObject(detail), asArray(row.freezes).at(-1)?.digest)
+      pending.proof = checkTeam(binding, asObject(detail), asArray(row.freezes).at(-1)?.digest, new Set(Array.isArray(row.measuredItems) ? row.measuredItems : []))
     } catch {
       pending.proof.gaps = ['无法在线核对团队原始签收回执。']
     }

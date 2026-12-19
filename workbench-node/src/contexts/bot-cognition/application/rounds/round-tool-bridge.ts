@@ -66,8 +66,8 @@ export async function startRoundEditServer(input: {
   const { ctx, params, privateCwd, readSkillsInTurn, guiBroker, getContextWatermark } = input
   if (params.receiptTransfer) return transferBridge(ctx, params, privateCwd)
   const { jobId, convId, assistantId, controller, diffs, waiters } = params
-  // A receipt must finish before the rules or scope controls can advance the plan.
-  const receiptOnly = !!params.matterId && (params.receivingSummary || params.matterManualSummary)
+  const collecting = params.matterIntent === 'collectEvidence'
+  const nonInteractive = collecting || !!params.matterId && (params.receivingSummary || params.matterManualSummary)
   const receipts = receiptGuard(params)
   let clarificationNeeded = params.historyGap === true
   let needsFreshApproval = false
@@ -215,9 +215,9 @@ export async function startRoundEditServer(input: {
     { prompt, reason, options }: { prompt: string, reason: string, options: string[] },
     questionSignal: AbortSignal,
   ) => {
-    if (controller.signal.aborted || ctx.isClosing() || questionSignal.aborted) {
+    if (collecting) throw new WorkbenchError('FORBIDDEN', '自动核验不能请求人工输入，请记录未测范围。', 403)
+    if (controller.signal.aborted || ctx.isClosing() || questionSignal.aborted)
       throw new WorkbenchError('CANCELED', '本轮已停止。', 409)
-    }
     const latestRow = ctx.jobLedger.findJob(jobId)
     if (!latestRow) {
       throw new WorkbenchError('NOT_FOUND', '任务记录不存在。', 404)
@@ -445,7 +445,7 @@ export async function startRoundEditServer(input: {
   const allowedPath = (path: string) => !scopeBlocked &&
     (!allowedDirs.length || allowedDirs.some(dir => path === dir || path.startsWith(dir + '/')))
   const verifySubagent = params.verifySubagentRecipient
-  const subagents = verifySubagent && adapter && params.model && !applying && !receiptOnly &&
+  const subagents = verifySubagent && adapter && params.model && !applying && !nonInteractive &&
     !params.automatedMatter && (homeTools || (!params.home && hasCheckout && !scopeBlocked && !params.folderScope?.reason))
     ? createManagedSubagents({
       port: adapter, dataDir: ctx.store.directory, privateCwd, runId: jobId, signal: controller.signal,
@@ -626,8 +626,8 @@ export async function startRoundEditServer(input: {
       })
       ctx.onChanged?.()
     },
-    onAskQuestion: params.automatedMatter || params.delegation || receiptOnly ? undefined : askQuestion,
-    onAskStructuredInput: !params.automatedMatter && !params.delegation && !receiptOnly && ctx.structuredInputs
+    onAskQuestion: params.automatedMatter || params.delegation || nonInteractive ? undefined : askQuestion,
+    onAskStructuredInput: !params.automatedMatter && !params.delegation && !nonInteractive && ctx.structuredInputs
       ? async (req, questionSignal) => {
           if (controller.signal.aborted || ctx.isClosing() || questionSignal.aborted) {
             throw new WorkbenchError('CANCELED', '本轮已停止。', 409)

@@ -3,8 +3,12 @@ import { createHash } from 'node:crypto'
 import { open, realpath } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { join } from 'node:path'
-import type { ChannelMatter, MatterEvidence } from '../../../../protocol/contracts/bot-matter.js'
-import { validScope } from './matter-state.js'
+import type { ChannelMatter, MatterCommand, MatterEvidence } from '../../../../protocol/contracts/bot-matter.js'
+import { sha256, WorkbenchError } from '../../../../protocol.js'
+import { channelWork } from '../../../../protocol/contracts/bot-channel-capabilities.js'
+import { stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
+import type { MatterContext } from './matter-selection.js'
+import { pendingScope, validScope } from './matter-state.js'
 
 type FileRef = { projectId: string; path: string }
 type Checkout = { path: string; head?: string | null }
@@ -59,6 +63,28 @@ export class ProofReader {
     return result
   }
 
+  async captureEvidence(current: ChannelMatter, cmd: Extract<MatterCommand, { action: 'evidence' | 'confirmSource' }>,
+    context: MatterContext, files: FileRef[]) {
+    const forbidden = (message: string): never => { throw new WorkbenchError('FORBIDDEN', message, 403) }
+    const pins = await this.capture(files)
+    if (files.some(f => !pins[f.projectId + ':' + f.path])) forbidden('相关原件暂不可读，请核对工程、相对路径和读取权限。')
+    if (cmd.action === 'confirmSource' && context.readDigests?.get(cmd.source) !== pins[cmd.source])
+      forbidden('请先在本轮读取契约或制品的当前原件。')
+    for (const [key, digest] of Object.entries(pins)) {
+      const read = context.readDigests?.get(key)
+      if (read && read !== digest) forbidden('文件在读取后已变化，请重新读取并实测。')
+    }
+    if (cmd.action === 'evidence') {
+      const adopted = new Set(cmd.dependsOn.length ? cmd.dependsOn : Object.keys(cmd.versions))
+      for (const key of adopted) for (const parent of current.versionDependencies[key] ?? []) adopted.add(parent)
+      for (const name of [...adopted].filter(n => context.projectIds?.includes(n))) {
+        if (!files.some(f => f.projectId === name)) forbidden('请为工程 ' + name + ' 指定实际采用的文件或制品。')
+        if ((await this.root(name))?.head !== cmd.versions[name]) forbidden('实际检出与取证版本不一致，请先核对版本。')
+      }
+    }
+    return pins
+  }
+
   async inspect(m: ChannelMatter, e: MatterEvidence, pins: Record<string, Record<string, string>>,
     projects: Set<string>, observed: Map<string, Observation>, invalid: Set<string>) {
     const result: ProofResult = { unavailable: [] }
@@ -90,4 +116,55 @@ export class ProofReader {
     }
     return result
   }
+}
+
+// Each transition is keyed by its settled predecessor. A failed test may
+// trigger a scoped correction; missing proof can only trigger a read.
+export function repairChecks(m: ChannelMatter) {
+  if (m.readOnly || m.deferred || m.takenOver || m.writeHolds?.length || m.sourceChange ||
+      m.proposedGoal || m.deliveryAmbiguous || m.budget.blockReason || pendingScope(m) ||
+      m.plan?.confirmation === 'required' || m.deliveries.length ||
+      !m.scopes.some(s => s.status === 'approved' && s.assistantId === m.hostId && s.projectId === m.projectId)) return []
+  const start = m.rounds.findLast(r => !r.automatic && ['coordinate', 'continue'].includes(r.intent ?? ''))?.startedAt ?? m.createdAt
+  return m.checks.filter(c => {
+    if (c.status !== 'failed' || c.stepKey) return false
+    const e = m.evidence.find(p => p.id === c.evidenceId)
+    if (!e || e.passed || e.independent || e.stale || e.unavailable?.length || !e.toolEventIds?.length ||
+        e.projectId !== m.projectId || e.assistantId !== m.hostId || e.at < start) return false
+    const failures = m.evidence.filter(p => p.checkId === c.id && p.at >= start).slice(-2)
+    return failures.length < 2 || failures.some(p => p.passed || p.actual !== e.actual || p.environment !== e.environment)
+  })
+}
+
+export function evidenceRequest(m: ChannelMatter) {
+  const last = m.rounds.at(-1)
+  if (!last || last.status !== 'completed' || last.automation || last.delegationId ||
+      !['coordinate', 'continue', 'receipt', 'collectEvidence'].includes(last.intent ?? '') ||
+      m.status === 'signoff' || (!m.home && channelWork(m.goal).home) || m.sourceChange || m.writeHolds?.length || m.deliveryAmbiguous ||
+      m.deliveries.length || m.budget.blockReason || m.unavailableMemberIds.length ||
+      m.plan?.confirmation === 'required' || pendingScope(m) ||
+      m.rounds.some(r => r.pendingPaths?.length) || m.receipts.some(r => r.status !== 'processed') ||
+      m.tasks.some(t => t.batchId && !m.receipts.some(r => r.batchId === t.batchId)) ||
+      m.plan?.steps.some(s => s.independent || s.projectChanged || s.write && stepState(m, s) !== '已核实' && s.assistantId !== m.hostId)) return
+  const repair = repairChecks(m)
+  if (repair.length && !last.requestId?.startsWith('repair_')) {
+    const requestId = 'repair_' + sha256(last.jobId)
+    if (m.rounds.some(r => r.requestId === requestId)) return
+    return { assistantId: m.hostId, requestId,
+      prompt: '按原目标仅修复以下本轮实测失败项：' + repair.map(c => c.id).join('、') +
+        '。先 inspect，按原许可和原工程范围用 implement 修复，再实测受影响项并登记结果。不能修改验收条件、代签或扩大权限。无法继续时用 block 记录原因。' }
+  }
+  if (last.intent === 'collectEvidence') return
+  const gaps = m.checks.filter(c => {
+    const proof = m.evidence.find(e => e.id === c.evidenceId)
+    return !c.stepKey && !proof?.independent && (c.status === 'pending' || c.status === 'returned' ||
+      c.status === 'stale' || c.status === 'passed' && !proof?.toolEventIds?.length || (c.status === 'failed' && proof?.jobId !== last.jobId) || !!proof?.unavailable?.length)
+  })
+  if (m.checks.length && !gaps.length) return
+  const key = 'proof_' + sha256(last.jobId)
+  if (m.rounds.some(r => r.requestId === key)) return
+  const prompt = '自动核验本次推进的实际成果。' + (gaps.length
+    ? '仅补测以下检查项，保留其他结果。' + gaps.map(c => c.id).join('、')
+    : '依据本事项已明确的目标建立可验证的验收条件并逐项实测。')
+  return { assistantId: m.hostId, requestId: key, prompt }
 }

@@ -33,7 +33,7 @@ const frameLoading = shallowRef(false)
 const previewLoading = computed(() => loading.value || frameLoading.value)
 const retry = shallowRef(0)
 watch(
-  () => [props.specId, props.runId, props.jobId, props.refreshKey, target.value?.path, retry.value],
+  () => [props.specId, props.runId, props.jobId, props.refreshKey, target.value?.path, target.value?.fragment, retry.value],
   async (_next, _old, cleanup) => {
     url.value = ''
     frameLoading.value = false
@@ -57,6 +57,9 @@ watch(
           parsed.password
         )
           throw new Error('预览地址没有与工作台隔离，已阻止加载。')
+        // The isolated URL identifies the authorized file. Only the HTML
+        // fragment is client-side state, e.g. the original demo branch.
+        if (target.value?.fragment && /\.html?$/i.test(target.value.path)) parsed.hash = target.value.fragment
         frameLoading.value = true
         url.value = parsed.href
       }

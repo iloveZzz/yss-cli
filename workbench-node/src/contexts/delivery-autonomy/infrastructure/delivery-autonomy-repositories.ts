@@ -109,6 +109,35 @@ export class DeliveryRepository {
     return readEvidenceBasisText(this.store, evidenceId, frozen)
   }
 
+  /** A verifier measurement may close a Bot job. Never persist it as a person's receipt. */
+  forBot(id: string): ModelRow | null {
+    const row = this.find(DELIVERY_TASK_KIND, id)
+    const task = row && asDeliveryTask(row)
+    if (!row || row.trash || !task) return null
+    const scope = task.scopes.at(-1)
+    const freeze = task.freezes.at(-1)
+    const result = { ...row, measuredItems: [] as string[] }
+    if (!scope || !freeze?.digest || freeze.revision !== scope.revision ||
+        scope.sourceVersion && scope.sourceVersion !== task.source.version || task.status === 'canceled') return result
+    const snapshot = this.find('botDeliveryFrozen', freeze.id)
+    const version = snapshot?.version as ModelRow | undefined
+    if (snapshot?.deliveryId !== id || version?.id !== freeze.id || version?.digest !== freeze.digest ||
+        version?.revision !== scope.revision) return result
+    for (const item of scope.items) {
+      const proof = task.evidences.findLast(e => e.frozenId === freeze.id && e.revision === scope.revision && e.input.itemId === item.id)
+      if (!proof?.credentialId || proof.input.kind !== 'actual' || proof.input.outcome !== 'passed') continue
+      const basis = this.readEvidenceBasisText(proof.id, freeze)
+      if (basis?.basis.kind !== 'commandOutput') continue
+      try {
+        const measurement = JSON.parse(basis.text)
+        if (measurement.specDigest === task.source.version && measurement.item === item.id &&
+            measurement.result === 'pass' && measurement.logDigest &&
+            basis.basis.reference?.endsWith(':' + proof.credentialId)) result.measuredItems.push(item.id)
+      } catch { /* No matching native observation. */ }
+    }
+    return result
+  }
+
   teamIdsForProject(projectId: string) {
     const ids = new Set<string>()
     for (const row of this.list(DELIVERY_TASK_KIND)) {

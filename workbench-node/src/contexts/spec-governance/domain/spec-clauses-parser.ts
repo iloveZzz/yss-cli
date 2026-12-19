@@ -286,6 +286,14 @@ const RULE_MAPPING_RE = new RegExp(
   String.raw`(?<![不未无])(?:对应|关联|覆盖)(?:的?(?:规则|需求))?\s*[:：]?\s*(${RULE_SERIES})`, 'g',
 )
 const ONLY_RULES_RE = new RegExp(`^${RULE_SERIES}$`)
+// A mixed rule/notes cell must start with an explicit list of FR identifiers.
+// Stop before any note, other reference family or linked document.
+const RULE_PREFIX = new RegExp(String.raw`^(${RULE_REF}(?:\s*[、,，/／～~至]\s*${RULE_REF})*)(?=\s*(?:[、,，。；;：:]|$))`)
+
+export function leadingRuleReferences(cell: string, known: string[]) {
+  const prefix = RULE_PREFIX.exec(cell.trim().replace(/[\x60*]/g, ''))?.[1]
+  return prefix && known.length ? expandClauseReferences(prefix, known, []).frIds : []
+}
 
 // A scenario name in the ID column must not hide an explicit mapping in a result cell.
 // Restrict the fallback to labelled references, never IDs quoted in example data.

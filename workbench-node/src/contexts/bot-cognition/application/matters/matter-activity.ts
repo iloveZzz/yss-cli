@@ -66,7 +66,7 @@ export function begin(matter: MatterRecord, input: StartMatterRound, at: string)
 export function recordFiles(matter: MatterRecord, files: string[], projectId: string | null, assistantId: string, isolated = false, historical = false) {
   if (!files.length) return
   matter.changedFiles = [...new Set([...matter.changedFiles, ...files])]
-  if (matter.signoff !== 'automatic') matter.writtenWithoutAutoSignoff = true
+  if (matter.signoff === 'manual') matter.writtenWithoutAutoSignoff = true
   // Candidate writes count for signoff but do not repair the original or supersede evidence about it.
   if (isolated) return
   const project = projectId ?? matter.projectId
@@ -90,7 +90,7 @@ export function recordFiles(matter: MatterRecord, files: string[], projectId: st
     const check = matter.checks.find(item => item.evidenceId === e.id)
     if (!check || check.status === 'returned') continue
     check.status = 'stale'
-    check.reason = '取证后相关工程又有修改，请核对版本并复验。'
+    check.reason = '取证后相关文件已修改，原证据失效，等待自动复验。'
   }
 }
 

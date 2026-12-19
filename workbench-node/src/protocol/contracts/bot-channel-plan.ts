@@ -178,14 +178,25 @@ export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = 
         ? '可派发' : '已定位，等待个人写入授权'
     }
     if (task.status !== 'completed' || decision.decision !== 'accepted') return step.pinned ? '请核对点名成员的未完成工作' : '待核对剩余工作与授权'
-    // A different passing check must not mask a return. Reopen only the
-    // responsible review, never a writer or an already superseded attempt.
-    if (step.independent && !step.write && task.jobId && m.checks.some(check =>
-      (check.status === 'returned' || check.status === 'stale') &&
-      m.evidence.some(e => e.id === check.evidenceId && e.independent && e.assistantId === step.assistantId &&
-        (e.jobId === task.jobId || (task.endedAt && e.at > task.endedAt))))) {
-      if (m.takenOver || m.proposedGoal || m.writeHolds?.length || m.budget.blockReason) return '自动分工已暂停'
-      return usingCandidate ? '候选已核对，等待写回和复验' : '可派发'
+    // A read-only reviewer may supply missing proof once more for this advance.
+    // A failed observation is a result, not a reason to retry until it passes.
+    if (!step.write && task.readOnly && !usingCandidate && !inputs.length &&
+        (step.independent || m.checks.some(c => c.stepKey === step.key))) {
+      const missing = m.checks.some(c => {
+        const proof = m.evidence.find(e => e.id === c.evidenceId)
+        if (c.stepKey ? c.stepKey !== step.key : !step.independent || (proof && proof.assistantId !== step.assistantId)) return false
+        return c.status === 'pending' || c.status === 'returned' || c.status === 'stale' || !!proof?.unavailable?.length
+      })
+      if (missing) {
+        if (m.takenOver || m.proposedGoal || m.writeHolds?.length || m.budget.blockReason || m.sourceChange || m.deferred)
+          return '自动分工已暂停'
+        const since = m.rounds.findLast(r => !r.automatic && (r.intent === 'coordinate' || r.intent === 'continue'))?.startedAt ?? m.createdAt
+        const returned = m.history.findLast(h => h.action === 'return')?.at
+        const start = returned && returned > since ? returned : since
+        const attempts = m.tasks.filter(t => t.calleeAssistantId === step.assistantId && !step.priorTasks.includes(t.id) &&
+          t.readOnly && !t.upstreamSnapshotIds?.length && (t.startedAt ?? t.updatedAt) >= start)
+        return attempts.length < 2 ? '可派发' : '待补本次有效证据'
+      }
     }
     // An accepted review of a frozen candidate does not verify the eventual
     // checkout. Start one independent retest only after every input is written.

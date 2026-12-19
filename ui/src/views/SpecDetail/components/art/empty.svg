@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<defs>
+ <linearGradient id="face" x1=".08" y1="0" x2=".83" y2="1"><stop stop-color="#edf5ff"/><stop offset=".4" stop-color="#d8eaff"/><stop offset="1" stop-color="#afc9f4"/></linearGradient>
+ <linearGradient id="side" x1="0" y1="0" x2=".12" y2="1"><stop stop-color="#afc9f4"/><stop offset="1" stop-color="#809bc7"/></linearGradient>
+ <linearGradient id="paper" x1="0" y1="0" x2=".47" y2="1"><stop stop-color="white"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#edf5ff"/></linearGradient>
+ <linearGradient id="shine" x1=".1" y1="0" x2=".5" y2=".9"><stop stop-color="white" stop-opacity=".95"/><stop offset="1" stop-color="#fff" stop-opacity=".14"/></linearGradient>
+ <linearGradient id="gold" x1=".06" y1="0" x2=".65" y2="1"><stop stop-color="#ffef9a"/><stop offset=".5" stop-color="#ffbf3d"/><stop offset="1" stop-color="#f78227"/></linearGradient>
+ <filter id="float" x="-40%" y="-40%" width="180%" height="190%"><feDropShadow dx="0" dy="4" stdDeviation="3" flood-color="#809bc7" flood-opacity=".23"/></filter>
+ <filter id="raise" x="-40%" y="-40%" width="180%" height="190%"><feDropShadow dx="0" dy="2" stdDeviation="1.7" flood-color="#809bc7" flood-opacity=".34"/></filter>
+
+</defs>
+<g filter="url(#float)"><g transform="rotate(-14 48 48)"><rect x="13" y="16" width="48" height="58" rx="7" fill="url(#face)" stroke="#aec5e6"/></g>
+<g transform="rotate(10 48 48)"><rect x="31" y="17" width="48" height="60" rx="7" fill="url(#paper)" stroke="#c3d3ee" stroke-width="2"/>
+<path d="M42 33H66M42 43H59M42 53H56" stroke="#adc5e8" stroke-width="4"/><circle cx="71" cy="66" r="14" fill="#89a7d9" filter="url(#raise)"/><path d="M65 66H77" stroke="white" stroke-width="3.8"/></g></g>
+</svg>

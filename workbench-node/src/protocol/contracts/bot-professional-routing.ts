@@ -2,7 +2,7 @@ import { channelStatusQuestion } from './bot-channel-info.js'
 import { standardInitialization } from './bot-initialization.js'
 import { scaffoldRequest } from './bot-scaffold.js'
 import { assignedChannelProject, channelWork, capabilityIssue, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
-import { asksForStatus, asksToContinue, channelRole, needsCoordination, phasedRepair, routeChannel, waitsForConfirmation, type ChannelIntent } from './bot-channel-routing.js'
+import { deliveryRequest, asksForStatus, asksToContinue, channelRole, needsCoordination, phasedRepair, routeChannel, waitsForConfirmation, type ChannelIntent } from './bot-channel-routing.js'
 import { topicPreviewOnly, instructionText, writeRestriction } from './bot-matter-control.js'
 
 export const routingTemplates = ['channel-rnd-delivery', 'channel-release-ops', 'channel-review-qa'] as const
@@ -355,6 +355,7 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
   if (ids.length === 1 && !host && (scaffold?.frontend && scaffold.backend ||
       action && channelWork(text).frontend && channelWork(text).backend))
     return { ...clarify('需要两端协作。保留已选成员，再确认其他参与者。', ids), ask: 'expand' }
+  if (!ids.length && !personal && !proposal && deliveryRequest(prompt)) return coordinate('按交付目标实施与验收')
   if (organize || scaffold && (scaffold.frontend && scaffold.backend || channelWork(text).verificationHandoff) && !ids.length)
     return coordinate('协调员组织分工')
   if (ids.length === 1) {

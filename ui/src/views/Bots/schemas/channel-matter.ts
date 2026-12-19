@@ -12,7 +12,7 @@ export const scopeLabels: Record<MatterScope['status'], string> = {
   pending: '待确认', approved: '已批准', rejected: '已拒绝', revoked: '已撤销',
 }
 export const signoffLabels: Record<ChannelMatter['signoff'], string> = {
-  default: '只读自动，写后人工签收', manual: '人工签收', automatic: '按证据自动报结（含写入）',
+  default: '按证据自动报结', manual: '人工签收', automatic: '按证据自动报结',
 }
 export function matterName(item: ChannelMatter, items: ChannelMatter[] = []) {
   const title = item.displayTitle
@@ -87,16 +87,16 @@ export function nameOf(id: string, assistants: Assistant[]) {
   return info ? assistantLabel(info, assistants) : id
 }
 
-export type MatterDialog = Exclude<import('@/services/workbench-matters').MatterAction, 'selectHome' | 'createRelatedMatter' | 'block' | 'adoptProject' | 'confirmRules' | 'confirmRecipients' | 'transferReceipt' | 'reassignStep'> | 'proof' | 'trace'
+export type MatterDialog = Exclude<import('@/services/workbench-matters').MatterAction, 'selectHome' | 'createRelatedMatter' | 'block' | 'adoptProject' | 'confirmRules' | 'confirmRecipients' | 'transferReceipt' | 'reassignStep' | 'version' | 'evidence' | 'confirmSource' | 'verifySources' | 'requireSources'> | 'proof' | 'trace'
 export const matterDialogTitles: Record<MatterDialog, string> = {
   pauseWrites: '暂停修改', reviewWrites: '核对停写与恢复范围', addRepair: '追加修复与复验',
-  requireSources: '明确验收来源', proposeSource: '提出来源迁移', keepSource: '保留原来源', replaceSource: '核对来源迁移',
+  proposeSource: '提出来源迁移', keepSource: '保留原来源', replaceSource: '核对来源迁移',
   unlockRepair: '解除全程只读并确认升级', narrowGoal: '调整目标', keepGoal: '保留修复目标',
-  verifySources: '重新核对来源', finish: '手动收尾', withdrawScope: '撤回非必要动作',
-  confirmSource: '核实版本原件', independentGoal: '确认独立目标',
+  finish: '手动收尾', withdrawScope: '撤回非必要动作',
+  independentGoal: '确认独立目标',
   renameMatter: '编辑显示标题', create: '另建事项', takeover: '接管事项', resume: '恢复主持', terminate: '终止事项', handover: '移交主持',
   reconcileStop: '核销已退出轮次', summarize: '只恢复汇总', budget: '追加预算', decision: '补充处理决定', signoff: '签收方式', sign: '核对并签收',
   return: '退回复验', invite: '临时邀请专家', revokeInvite: '撤销邀请', requestScope: '申请修改范围',
   approveScope: '确认工程和动作', rejectScope: '拒绝所选申请', revokeScope: '撤销修改许可', checks: '补充验收条件',
-  version: '登记采用版本', evidence: '登记实测证据', linkDelivery: '关联正式交付', proof: '查看证据', trace: '事项追踪',
+  linkDelivery: '关联正式交付', proof: '查看证据', trace: '事项追踪',
 }

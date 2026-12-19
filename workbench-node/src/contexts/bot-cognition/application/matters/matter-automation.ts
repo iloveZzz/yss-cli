@@ -43,6 +43,7 @@ export function continuationKey(m: ChannelMatter) {
   return 'step_' + hash([m.id, m.hostId, m.goal, m.plan, approved(m), m.home, m.audience, m.versions,
     m.tasks.map(t => [t.id, t.attempt, t.status, t.candidate, t.validation?.digest, t.validation?.verified]),
     m.receipts.map(r => [r.batchId,r.status,r.decisions]),
+    m.checks.map(c => [c.id, c.status, c.evidenceId]),
     m.history.findLast(h => h.action === 'decision')?.at])
 }
 

@@ -1,0 +1,117 @@
+@media(max-width:1120px){
+  .playbook .deck {gap:8px}
+  .playbook .deck button.topic {font-size:14px;height:71px;padding:0 4px}
+  .reader .reading,.files .evidence {padding:22px}
+  .reader-heading {flex-wrap:wrap;gap:10px}
+  .reader-heading .actions {margin:0}
+  .reader-art {width:52px;height:52px}
+  .reader .state-map {padding:24px 14px}
+  .reader .joining b,.reader .tofile b {font-size:11px}
+  .map-area .map-paper button.state {gap:5px;font-size:13px}
+  .files .file-split {grid-template-columns:300px minmax(0,1fr)}
+  .files .filter-bar {flex-wrap:wrap}
+}
+@media(max-width:930px){
+  .reader.panel {grid-template-columns:240px minmax(0,1fr)}
+  .reader .linked {display:flex;flex-direction:column;gap:12px}
+  .linked .origin {padding:0;border:0}
+  .reader .reader-heading .actions {width:100%}
+  .reader .state span {display:none}
+  .map-area .map-paper .state-map {grid-template-columns:1fr 1.13fr 1fr 1.13fr 1fr}
+  .doc-layout aside {display:none}
+  .manuscript .doc-layout {display:block}
+  .files .filter-bar .finder {width:235px}
+  .files .file-split {grid-template-columns:245px minmax(0,1fr)}
+  .files .source-row .mini-doc {display:none}
+}
+@media(max-width:759px){
+  body .workspace {padding:0 10px 10px}
+  .workspace .mast {padding:13px 3px 8px;gap:8px;min-height:67px}
+  .workspace .project-icon {width:33px;height:33px}
+  .mast .mock-label,.mast .trail>span,.mast .trail>svg,.mast .tools .scenario-control>span,.mast .tools .scenario-control :last-child {display:none}
+  .mast .tools {gap:1px}
+  .mast .trail strong {font-size:14px}
+  .workspace .nav {gap:0;justify-content:space-around;padding:0}
+  .workspace .nav button {font-size:13px;gap:5px}
+  .workspace .nav svg {width:15px}
+  .workspace .desk {gap:10px}
+  .workspace .desk .panel.reader,.workspace .files .file-split {display:flex;flex-direction:column}
+  .reader .directory,.reader .reading,.file-list,.files .evidence {flex:1;border-right:none}
+  .reader .reading,.files .evidence {padding:14px}
+  .workspace .directory-controls .segments {height:48px}
+  body .workspace button[data-slot=button]:not(.copy),body .sheet-footer button[data-slot=button] {min-height:44px}
+  .workspace .tools button[data-slot=button] {padding:0 8px;width:37px}
+  .workspace .finder[data-slot] {height:44px}
+  .workspace .finder input {font-size:16px}
+  .workspace .finder kbd {display:none}
+  .reading .note-block,.reading .map-area {margin:18px 0}
+  .reader-heading .heading-title h1,.fact-title h1 {font-size:19px}
+  .reader .linked {padding-top:17px;margin-top:16px}
+  .reading .local-back {margin-bottom:6px}
+  .reader .local-back button,.files button.mobile-back {padding:0 4px;color:var(--blue)}
+  .reader .steps dl {grid-template-columns:84px minmax(0,1fr)}
+  .reader .steps dt,.reader .steps dd {padding:12px}
+  .workspace .playbook {gap:10px}
+  .workspace .deck {grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .workspace .deck button.topic {height:53px;padding:0 4px;flex-direction:row;font-size:13px;gap:3px}
+  .workspace .deck img {width:31px}
+  .workspace .files .filter-bar {padding:10px 12px;gap:7px}
+  .files .filter-bar .breadcrumbs {gap:6px}
+  .files .filter-bar .breadcrumbs button {font-size:12px;padding:0 5px;gap:4px}
+  .files .filter-bar .finder {width:100%;max-width:none}
+  .files .filter-bar h2 {font-size:14px}
+  .files .source-row .mini-doc {display:grid}
+  .files .evidence .excerpt {padding:14px;gap:9px}
+  .files .evidence-label {margin:6px 0 12px}
+  .files .file-list {padding-top:0}
+  .files .fact-title .actions {margin-top:4px}
+  .manuscript .doc-bar {padding:8px 14px}
+  .manuscript .doc-layout h1 {font-size:20px}
+  .sheet-inside .twins {grid-template-columns:1fr}
+  .sheet-inside .sheet-meta {grid-template-columns:76px minmax(0,1fr)}
+}
+@media(max-width:530px){
+  .map-paper .state-map {padding:16px!important;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-template-rows:44px 39px 44px 39px 44px;gap:0 12px}
+  .map-paper .state-map .s0 {grid-area:1/1}
+  .map-paper .state-map .s1 {grid-area:1/2}
+  .map-paper .state-map .s2 {grid-area:3/1/4/3}
+  .map-paper .state-map .s3 {grid-area:5/1/6/3}
+  .map-paper .state-map .state {height:44px}
+  .map-paper .state-map .state span {display:grid}
+  .map-paper .state-map .joining,.map-paper .state-map .tofile {grid-area:2/1/3/3;height:100%;display:grid;place-items:center}
+  .map-paper .state-map .tofile {grid-area:4/1/5/3}
+  .map-paper .state-map :is(.joining,.tofile)::before {content:"";position:absolute;height:100%;width:1.5px;background:#8399c2;top:0;left:50%}
+  .map-paper .state-map :is(.joining,.tofile) i {right:auto;top:auto;bottom:-1px;left:calc(50% - 4px);transform:rotate(90deg)}
+  .map-paper .state-map .joining svg {display:none}
+  .map-paper .state-map :is(.joining,.tofile) b {position:static;z-index:1;background:#f6f9ff;padding:0 7px;font-size:12px}
+  .map-area .map-note {padding:11px 12px;line-height:1.65}
+  .map-area .map-note svg {display:none}
+  .reader .section-head>span:not(.value) {font-size:11px}
+  .files .breadcrumbs:has(.scope) .file-total {display:none}
+  .workspace .playbook:has(.mobile-back:not([style*="display: none"])) .evidence-label {margin-top:0}
+}
+@media(max-width:380px){
+  .workspace .nav button svg,.mast .project-icon {display:none}
+  .workspace .actions button {font-size:12px;padding:0 9px}
+  .workspace .actions {gap:6px}
+  .files .filter-bar .breadcrumbs:has(.scope) .sep {display:none}
+  .files .filter-bar .breadcrumbs:has(.scope) button {padding-inline:3px}
+}
+@media(max-height:690px) {
+  .files .blank {gap:8px;padding:12px}
+  .files .blank>img {width:42px}
+  .files .blank h2 {font-size:15px}
+}
+@media(max-height:580px){
+  body #app {overflow:auto}
+  body .workspace {min-height:680px}
+}
+@media(max-width:1140px) {
+  .reading .relation-map {grid-template-columns:minmax(0,1fr);gap:0}
+  .reading .relation-map>span,.reading .relation-map button.relation::before,.reading .relation-map button.relation::after {display:none}
+}
+@media(max-width:530px){
+  .reading .relation-map button.relation {gap:5px;padding:9px 6px}
+  .files .filter-bar:has(.go-back) .breadcrumbs {column-gap:3px}
+  .files .filter-bar:has(.go-back) .all-items svg {display:none}
+}

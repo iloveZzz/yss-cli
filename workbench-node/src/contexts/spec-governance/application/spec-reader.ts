@@ -1,3 +1,4 @@
+import { EvidenceReferences, recordFields, versionRecord } from '../../../protocol/evidence-references.js'
 import { readdirSync } from 'node:fs'
 import { posix } from 'node:path'
 import { z } from 'zod'
@@ -13,6 +14,9 @@ import { getRoot, specMetadata, type Workbench } from '../infrastructure/workben
 import { fragments, scopeVersion } from './spec-scope.js'
 import type { LedgerScopeEvent } from '../domain/spec-ledger-types.js'
 import { readObservations } from './reader-observations.js'
+import { readerResources } from './reader-resources.js'
+import { expandClauseReferences } from '../domain/spec-clauses-parser.js'
+import { questionView } from './local-questions.js'
 import { readClauses } from './reader-clauses.js'
 
 export { specMetadata }
@@ -20,6 +24,7 @@ export { retireLocalRecords } from '../infrastructure/legacy-facts.js'
 
 const value = z.string().trim().min(1).max(16384)
 const statement = z.object({
+  ...recordFields,
   observation: value, stages: z.array(z.enum(evidenceStages)).min(1).max(8),
   clauses: z.array(value).max(500).default([]), scenario: value.optional(), version: value.optional(),
   actor: value.optional(), at: value.optional(), action: value.optional(), environment: value.optional(),
@@ -32,7 +37,7 @@ function factId(...parts: unknown[]) { return sha256(JSON.stringify(parts)) }
 
 // Only a referenced document or an explicit delivery source can establish provenance. Never
 // search neighbouring repositories, follow URLs, or use AC mentions in an index as observations.
-function statements(view: SpecReader, body: string, source: string, reverse: boolean) {
+function statements(view: SpecReader, body: string, source: string, reverse: boolean, links: EvidenceReferences, owner: string) {
   const blocks = source.endsWith('.json') ? [body] : readObservations(view, body, source)
   for (const block of blocks) {
     let raw: unknown
@@ -47,18 +52,21 @@ function statements(view: SpecReader, body: string, source: string, reverse: boo
         if (!reverse) view.notices.push(source + ' · 记录格式无法核实。')
         continue
       }
-      const { specId, sourcePath, scenario, source: label, original, kind, ...record } = parsed.data
+      const { specId, sourcePath, scenario, source: label, original, kind, recordId, references, ...record } = parsed.data
       if (specId && specId !== view.specId || sourcePath && sourcePath !== view.sourcePath) continue
       if (source !== view.sourcePath && /(?:^|[-/])spec\.md$/i.test(source) && !specId && !sourcePath) continue
-      if (reverse && (!specId || !record.version || (!record.clauses.length && !scenario))) continue
+      if (reverse && (!specId || !record.version || (!record.clauses.length && !scenario && !versionRecord(record.stages, kind)))) continue
       const fact = { ...record, source: label ? source + ' · ' + label : source, action: record.action ?? scenario,
         kind: kind ? '原件标注 · ' + kind : '原件记载' }
-      view.evidence.push({ ...fact, id: factId(source, parsed.data), original: original ?? JSON.stringify(parsed.data, null, 2) })
+      const id = reverse && recordId ? factId(owner, source, parsed.data) : factId(source, parsed.data)
+      const item = { ...fact, id, original: original ?? JSON.stringify({ ...parsed.data, references: undefined }, null, 2) }
+      links.add(item, owner, recordId, references)
+      view.evidence.push(item)
     }
   }
 }
 
-export function deliveryFiles(view: SpecReader, project: ModelRow) {
+export function deliveryFiles(view: SpecReader, project: ModelRow, links: EvidenceReferences) {
   // An opt-in export directory in an authorized project, not a crawl of personal material.
   const dir = '.yss/spec-evidence'
   let files: string[]
@@ -71,24 +79,20 @@ export function deliveryFiles(view: SpecReader, project: ModelRow) {
     try {
       const path = dir + '/' + name
       const body = decoder.decode(readLocal(projectFile(root, path), 512 * 1024))
-      statements(view, body, project.name + ' · ' + path, true)
+      statements(view, body, project.name + ' · ' + path, true, links, String(project.id))
     } catch { /* An unrelated or inaccessible export must not disclose its existence. */ }
   }
 }
 
-function citations(view: SpecReader, workbench: Workbench, root: string) {
+function citations(view: SpecReader, workbench: Workbench, root: string, links: EvidenceReferences) {
   const body = view.text!
   const paths = new Set<string>()
+  let meta: ReturnType<typeof specMetadata>
   try {
-    const meta = specMetadata(body)
+    meta = specMetadata(body)
+    readerResources(view, root, meta)
     for (const entry of meta?.resources ?? []) {
-      if (entry.targetType !== 'local' || !entry.target || paths.has(entry.target)) continue
-      paths.add(entry.target)
-      if (entry.kind === 'prototype' || entry.kind === 'interaction') {
-        const label = entry.label || (entry.kind === 'interaction' ? '交互说明' : '查看原型')
-        view.inline ??= []
-        view.inline.push({ path: entry.target, label })
-      }
+      if (entry.targetType === 'local' && entry.target) paths.add(entry.target)
     }
     if (!meta && /<!--\s*yss-spec/.test(body)) throw new Error()
   } catch { view.notices.push('规格元数据无法完整读取，正文仍可阅读。') }
@@ -101,17 +105,18 @@ function citations(view: SpecReader, workbench: Workbench, root: string) {
       if (!to.startsWith('../') && !to.startsWith('.')) paths.add(to)
     } catch { /* Broken URIs are isolated to the link. */ }
   }
-  statements(view, body, view.sourcePath!, false)
+  statements(view, body, view.sourcePath!, false, links, view.projectId!)
   for (const path of [...paths].slice(0, 100)) {
     if (path === view.sourcePath || path.split('/').some(s => s.startsWith('.'))) continue
     try {
       projectFile(root, path)
       if (/\.(md|markdown|evidence\.json)$/i.test(path)) {
         const original = workbench.document(view.specId, path)
-        statements(view, original.text, path, false)
+        statements(view, original.text, path, false, links, view.projectId!)
       }
     } catch { view.notices.push('无法读取引用 · ' + path) }
   }
+  return meta?.questions
 }
 
 // A scope snapshot carries forward prior clauses. Only attribute the change to this actor.
@@ -123,13 +128,32 @@ function decisionParts(item: LedgerScopeEvent, history: LedgerScopeEvent[]) {
   return { parts, inheritedUnclear: !!item.parent && !prior.length && !item.parts.some(p => p.inherited) }
 }
 
-function decisions(view: SpecReader, workbench: Workbench, spec: ModelRow, root: string) {
-  const { ledger, renameChain, confirmations, responses, anomalies } = workbench.specLedgerContext(spec, root)
+function decisions(view: SpecReader, workbench: Workbench, spec: ModelRow, root: string,
+  questions: ReturnType<typeof citations>) {
+  const { ledger, renameChain, confirmations, responses, anomalies, tamperedQuestionIds, pendingResponseIds } = workbench.specLedgerContext(spec, root)
   if (renameChain.ambiguous || anomalies.length) view.notices.push('部分原始决定的归属或内容无法核实。')
   if (renameChain.ambiguous) return
+  // The original answer stays on its own version. Only an unchanged, explicitly
+  // applied decision may supply clause identifiers, never a suggested answer.
+  const applied = new Map<string, string>()
+  for (const question of questions ?? []) {
+    if (question.kind !== 'decision' || !question.appliedDecisionId || question.status !== 'resolved') continue
+    const result = questionView(question, responses, { tamperedQuestionIds, pendingLedgerResponseIds: pendingResponseIds })
+    if (result.state === 'resolved' && !result.pendingLedgerFlush && result.response?.id === question.appliedDecisionId &&
+        result.response.questionDigest === result.digest) applied.set(question.appliedDecisionId, question.affectedScope)
+  }
   for (const row of responses) {
     const answer = answerFact(row)
-    if (answer && !ledger.tamperedIds.has(String(row.id))) view.evidence.push(answer)
+    if (!answer || ledger.tamperedIds.has(String(row.id))) continue
+    const scope = applied.get(String(row.id))
+    if (scope) {
+      answer.limits = [scope, answer.limits].filter(Boolean).join(' · ')
+      // Leave free prose and exclusions as quotations, not automatic links.
+      const enumerated = scope.split(/[、，,；;\n]/).filter(part => /^\s*(?:FR|AC)-[A-Z0-9-]+(?:\s*[～~至]\s*(?:(?:FR|AC)-)?[A-Z0-9-]+)?\s*$/.test(part))
+      const refs = expandClauseReferences(enumerated.join('、'), view.frs.map(c => c.id), view.acs.map(c => c.id))
+      answer.clauses = [...view.frs, ...view.acs].filter(c => refs.frIds.includes(c.id) || refs.acIds.includes(c.id)).map(c => c.id)
+    }
+    view.evidence.push(answer)
   }
   const scopes = (ledger.scopes ?? []).filter(item => renameChain.paths.has(item.specPath) &&
     !ledger.tamperedIds.has(item.id) && scopeVersion(item.parts) === item.version)
@@ -213,7 +237,7 @@ export function readDecisionSource(workbench: Workbench, specId: string, factId:
   return { text: decoder.decode(bytes), version: sha256(bytes) }
 }
 
-export function localReader(workbench: Workbench, specId: string, allowed: Set<string>, withEvidence = true) {
+export function localReader(workbench: Workbench, specId: string, allowed: Set<string>, withEvidence = true, links = new EvidenceReferences()) {
   const spec = workbench.spec(specId)
   const projectId = String(spec.projectId)
   const project = workbench.project(projectId)
@@ -229,12 +253,14 @@ export function localReader(workbench: Workbench, specId: string, allowed: Set<s
     Object.assign(view, readClauses(source.text))
   } catch { view.notices.push('主规格原文暂不可读。') }
   if (!withEvidence) return view
+  let questions: ReturnType<typeof citations>
   if (view.text) {
     view.evidence.push({ id: 'text:' + view.version, stages: ['spec'], kind: '规格正文',
       source: view.sourcePath!, observation: view.title, version: view.version, clauses: [] })
-    citations(view, workbench, getRoot(project))
+    questions = citations(view, workbench, getRoot(project), links)
+    links.resolve()
   }
-  try { decisions(view, workbench, spec, getRoot(project)) }
+  try { decisions(view, workbench, spec, getRoot(project), questions) }
   catch { view.notices.push('原工程的决定暂时无法读取。') }
   try {
     const seen = new Set(view.evidence.map(item => item.id))

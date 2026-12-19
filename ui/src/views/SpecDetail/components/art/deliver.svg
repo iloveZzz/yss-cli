@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<defs>
+ <linearGradient id="face" x1=".08" y1="0" x2=".83" y2="1"><stop stop-color="#ffe0a8"/><stop offset=".4" stop-color="#ffb177"/><stop offset="1" stop-color="#ff825d"/></linearGradient>
+ <linearGradient id="side" x1="0" y1="0" x2=".12" y2="1"><stop stop-color="#ff825d"/><stop offset="1" stop-color="#d75436"/></linearGradient>
+ <linearGradient id="paper" x1="0" y1="0" x2=".47" y2="1"><stop stop-color="white"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#ffe0a8"/></linearGradient>
+ <linearGradient id="shine" x1=".1" y1="0" x2=".5" y2=".9"><stop stop-color="white" stop-opacity=".95"/><stop offset="1" stop-color="#fff" stop-opacity=".14"/></linearGradient>
+ <linearGradient id="gold" x1=".06" y1="0" x2=".65" y2="1"><stop stop-color="#ffef9a"/><stop offset=".5" stop-color="#ffbf3d"/><stop offset="1" stop-color="#f78227"/></linearGradient>
+ <filter id="float" x="-40%" y="-40%" width="180%" height="190%"><feDropShadow dx="0" dy="4" stdDeviation="3" flood-color="#d75436" flood-opacity=".23"/></filter>
+ <filter id="raise" x="-40%" y="-40%" width="180%" height="190%"><feDropShadow dx="0" dy="2" stdDeviation="1.7" flood-color="#d75436" flood-opacity=".34"/></filter>
+
+</defs>
+<g filter="url(#float)"><g transform="rotate(-7 48 48)">
+<path d="M14 27L49 14L82 28V66L48 83L14 67Z" fill="url(#face)" stroke="url(#shine)" stroke-width="2"/>
+<path d="M48 43L82 28V66L48 83Z" fill="url(#side)"/>
+<path d="M14 27L48 43L82 28L49 14Z" fill="#ffcc9b"/>
+<path d="M31 21L64 36V52L71 48V33L38 18Z" fill="#ffeece"/>
+<path d="M24 57L35 62" stroke="#fff" stroke-width="5"/>
+<path d="M14 28L48 44L82 29M48 44V81" stroke="#fff" stroke-width="2" opacity=".5"/></g></g>
+</svg>

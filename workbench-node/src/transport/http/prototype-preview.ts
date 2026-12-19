@@ -11,7 +11,7 @@ export class PrototypePreview {
   private retainedBytes = 0
   private closed = false
 
-  async open(bundle: PrototypeBundle, workbenchOrigin: string, signal: AbortSignal) {
+  async open(bundle: PrototypeBundle, workbenchOrigin: string, signal: AbortSignal, active?: () => boolean) {
     if (this.closed || signal.aborted) throw new WorkbenchError('UNAVAILABLE', '预览已结束。', 503)
     const token = randomBytes(32).toString('hex')
     const cookie = 'yss_preview_' + token.slice(0, 16) + '=' + token
@@ -34,6 +34,10 @@ export class PrototypePreview {
       if (request.headers.host !== host || request.headers['sec-fetch-site'] === 'cross-site' ||
           (request.method !== 'GET' && request.method !== 'HEAD')) {
         response.writeHead(403).end('原型请求不合法。')
+        return
+      }
+      if (active && !active()) {
+        response.writeHead(401).end('预览会话已失效，请重新打开原型。')
         return
       }
       const path = request.url?.split('?', 1)[0] ?? ''

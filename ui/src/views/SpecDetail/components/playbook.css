@@ -1,0 +1,57 @@
+.playbook { display:flex; flex-direction:column; height:max(520px,calc(100dvh - 211px - var(--notice-height, 0px))); gap:16px }
+.questions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px }
+.questions button { display:flex; align-items:center; justify-content:center; gap:18px; background:var(--workbench-surface); text-align:left;
+  min-height:83px; padding:10px; border-radius:12px; border:1px solid var(--line); color:var(--workbench-title); cursor:pointer;
+  box-shadow:0 2px 6px rgb(36 74 128 / 3%); transition:background-color .14s,border-color .14s }
+.questions button:hover { border-color:var(--soft-edge); background:var(--rail) }
+.questions button[aria-pressed=true] { color:var(--accent-ink); border-color:var(--workbench-action); background:var(--tint); box-shadow:inset 0 0 0 1px var(--soft-edge) }
+.questions button:focus-visible { outline:2px solid var(--workbench-action); outline-offset:2px }
+.questions b { display:block; font-weight:610; font-size:14px }
+.questions small { display:block; margin-top:3px; color:var(--workbench-secondary); font-size:12px }
+.evidence-panel { flex:1; min-height:0; display:flex; flex-direction:column }
+.evidence-tools,.available,.available>div:first-child,.evidence-trail,.evidence-trail button { display:flex; align-items:center; gap:10px }
+.evidence-tools,.available { padding:12px 20px; min-height:62px; justify-content:space-between; border-bottom:1px solid var(--line); flex-wrap:wrap }
+.evidence-tools .spec-search-box { width:min(320px,36%) }
+.evidence-trail { flex-wrap:wrap; gap:8px; color:var(--workbench-secondary); font-size:12px }
+.evidence-trail svg,.group-heading svg { width:15px; height:15px; flex:none }
+.evidence-trail button { gap:6px; min-height:30px; padding:3px 5px; border-radius:6px }
+.evidence-trail button:hover { color:var(--accent-ink); background:var(--tint) }
+.evidence-trail h2,.chosen { font-size:14px; color:var(--workbench-title); font-weight:600 }
+.chosen svg,.available svg { color:var(--workbench-action) }
+.count { font-size:12px; border-radius:5px; background:var(--rail); padding:2px 8px }
+.available { padding-block:8px; min-height:50px; background:linear-gradient(100deg,var(--rail),var(--tint)) }
+.available>div:first-child { flex:1 1 200px; min-width:0 }
+.available strong { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; font-weight:560 }
+.available small { flex:none; color:var(--workbench-secondary) }
+.available svg { flex:none }
+.records { flex:1; display:grid; min-height:0; grid-template-columns:clamp(290px,29%,445px) minmax(0,1fr) }
+.reader-index { border-right:1px solid var(--line) }
+.group-heading { width:100%; min-height:37px; border-radius:6px; padding:6px 10px; display:flex; align-items:center; text-align:left; gap:7px; font-size:13px; color:var(--workbench-secondary); font-weight:560 }
+.group-heading span { font-weight:400 }
+.group-heading:hover { background:var(--tint) }
+.reader-index .reader-item { padding-block:13px; min-height:70px }
+.reader-index .reader-item b { margin-bottom:4px }
+.reader-index .reader-icon { border-radius:6px; width:30px; height:34px }
+.reader-empty { flex:1 }
+.reader-empty b { color:var(--workbench-title); font-size:15px }
+@container reader (max-width:920px) {
+  .questions button { gap:6px }
+  .questions img { width:38px }
+  .questions small { font-size:11px }
+}
+@container reader (max-width:749px) {
+  .playbook { height:max(620px,calc(100dvh - 211px - var(--notice-height, 0px))); gap:10px }
+  .questions { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+  .questions button { min-height:66px; padding:6px }
+  .questions img { width:35px }
+  .records { grid-template-columns:minmax(0,1fr) }
+  .reader-index { border:none }
+  .evidence-tools,.available { padding:9px 12px; gap:5px }
+  .evidence-tools .spec-search-box { width:100% }
+  .evidence-trail { gap:4px }
+}
+@container reader (max-width:365px) {
+  .questions small { display:none }
+  .questions button { min-height:52px }
+}
+@media (prefers-reduced-motion:reduce) { .questions button { transition:none } }

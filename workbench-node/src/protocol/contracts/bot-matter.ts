@@ -66,12 +66,13 @@ const evidenceFields = {
 }
 const evidence = z.object({
   unavailable: z.array(required).optional(),
+  toolEventIds: z.array(count).optional(),
   ...evidenceFields, id, expected: required, assistantId: id.nullable(), projectId: id.nullable(),
   jobId: id.nullable(), at: timestamp, stale: z.boolean(),
 })
 export type MatterEvidence = z.infer<typeof evidence>
 
-export const matterIntents = ['answer', 'direct', 'status', 'coordinate', 'receipt', 'manualStep', 'continue', 'scheduledContinue'] as const
+export const matterIntents = ['answer', 'direct', 'status', 'coordinate', 'receipt', 'manualStep', 'continue', 'scheduledContinue', 'collectEvidence'] as const
 export type MatterTurnIntent = (typeof matterIntents)[number]
 const round = z.object({
   intent: z.enum(matterIntents).optional(),

@@ -20,15 +20,17 @@ export function projectDelivery(row: ModelRow | null, readable: (id: string) => 
     asObject(receipt.frozen).id === frozen.id && asObject(receipt.frozen).revision === scope.revision &&
     asObject(receipt.source).version === source.version && asObject(receipt.source).specId === source.specId
   const signedIds = new Set(signed && Array.isArray(receipt?.items) ? receipt.items : [])
+  const measured = new Set(Array.isArray(row.measuredItems) ? row.measuredItems : [])
+  const items = asArray(scope.items)
+  const verified = !!frozen?.digest && !!source.version && !!items.length && items.every(item => measured.has(item.id))
   const gaps = [...(origin?.gaps ?? [])]
   if (row.blocked) gaps.push(String(row.blocked))
   if (asObject(row.teamBinding).mode === 'teamBound') {
     if (!origin?.team || !frozen?.digest || asArray(row.freezes).at(-1)?.id !== frozen.id) gaps.push('请核对当前团队交付的冻结版本。')
   } else {
-    const items = asArray(scope.items)
-    gaps.push(...items.filter(item => !signedIds.has(item.id)).map(item => String(item.id)))
-    if (!signed || !items.length) gaps.push('当前范围及冻结版本尚无有效验收通过回执')
-    if (row.status !== 'passed' && !gaps.length) gaps.push('原交付仍未通过验收')
+    if (!verified) gaps.push(...items.filter(item => !signedIds.has(item.id)).map(item => String(item.id)))
+    if (!verified && (!signed || !items.length)) gaps.push('当前受测版本缺少完整的实测依据')
+    if (!verified && row.status !== 'passed' && !gaps.length) gaps.push('原交付仍未通过验收')
   }
   const accepted = gaps.length === 0
   return {

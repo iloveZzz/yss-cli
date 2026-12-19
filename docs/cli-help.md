@@ -15,7 +15,7 @@
 | 排查差异或恢复 | `doctor` / `recover` | 受管项目目录或 CLI 工具目录 |
 | 本机 Spec 与工程工作台 | `workbench` / `workbench instances` | 个人数据、查看运行中工作台实例、工程维护与历史成果接收 |
 | 检索已登记的规格 | `workbench snapshot` / `query --entity spec` | 当前可读的工程与规格来源 |
-| 查阅原文、需求与验收、Playbook 依据 | `workbench spec-reader` / `spec-source` / `clauses` | 按已登记编号或精确主文件查询 |
+| 查阅原文、Playbook 依据、需求与验收 | `workbench spec-reader` / `spec-source` / `clauses` | 按已登记编号或精确主文件查询 |
 | 核对工程文件与已有决定 | `workbench local-scan` | 离线读取 `docs/spec/**` 和 `.yss/spec-ledger/` |
 | 记录获得明确授权的仓库决定 | `workbench local-decide` | 工作台离线或工程未接入时的整稿或条款决定 |
 | 登记或同步原件 | `workbench register` | `--refresh-only` 仅更新已有登记 |
@@ -220,7 +220,7 @@ CLI `3.3.0` 新增 `yss scaffold frontend --project-name my-frontend --output-di
 
 本机在线功能需要启动 YSS Desktop 并选定数据目录。CLI 仅连接已核验的协议 v2 服务。工程命令、`local-scan`、`local-decide` 和团队远程客户端不依赖该服务。旧 Rust SQLite 接管和 WAL 切换请用[桌面停服维护入口](desktop-build.md#停服维护)，原 `adopt`、`storage-*` 只提供迁移提示。
 
-### 查阅规格、需求与验收及 Playbook
+### 查阅规格、Playbook 及需求与验收
 
 先核对 `yss workbench --help`。新版读取和登记要求已连接的服务提供 `spec-reader` 能力。CLI 按 `--data-dir`、`YSS_WORKBENCH_DATA_DIR`、匹配的活跃实例、默认数据目录选择。匹配多个实例时显式指定同一个数据目录。工作台未运行时在线命令返回 `NOT_READY`，不会新建库或启动服务。浏览器入口可加 `--no-open` 仅显示一次性链接，勿转发该链接。
 
