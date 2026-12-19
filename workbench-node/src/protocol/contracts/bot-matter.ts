@@ -67,6 +67,7 @@ const evidenceFields = {
 const evidence = z.object({
   unavailable: z.array(required).optional(),
   toolEventIds: z.array(count).optional(),
+  measured: z.boolean().optional(),
   ...evidenceFields, id, expected: required, assistantId: id.nullable(), projectId: id.nullable(),
   jobId: id.nullable(), at: timestamp, stale: z.boolean(),
 })

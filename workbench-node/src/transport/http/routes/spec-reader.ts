@@ -67,8 +67,16 @@ async function reader(ctx: SpecRoutesContext, req: Request, signal: AbortSignal)
   for (const p of ctx.workbench.store.rows('projects')) {
     if (p.active && projects.has(String(p.id)) && (p.id === spec.projectId || local)) deliveryFiles(view, p, links)
   }
-  links.resolve()
   if (local) {
+    if (session && !session.readOnly && !req.get('x-yss-allowed-projects') && (session.kind === 'owner' || session.kind === 'local')) {
+      try {
+        for (const observation of ctx.botRounds.observations(view,active)) {
+          delete observation.original
+          view.evidence.push(observation)
+        }
+      }
+      catch { view.notices.push('本机 Bot 原始记录暂时无法核实。') }
+    }
     const outcomes = { passed: '通过', failed: '失败', notRun: '未运行', unverified: '未核实' }
     for (const task of ctx.deliveryRepo.listLocalDeliveriesForSpec(id, active)) {
       for (const proof of task.evidences) {
@@ -99,6 +107,7 @@ async function reader(ctx: SpecRoutesContext, req: Request, signal: AbortSignal)
       view.notices.push(...remote.notices)
     } catch { view.notices.push('团队来源暂时不可读，仅列出当前可查的材料。') }
   }
+  links.resolve()
   signal.throwIfAborted()
   if (binding !== team.memoryIdentity()) throw absent()
   const current = await requireSpec(ctx, req, id)
@@ -126,6 +135,18 @@ export function registerReader(app: Express, ctx: SpecRoutesContext) {
     const id = identifier.parse(req.params.id)
     await requireSpec(ctx, req, id)
     const fact = String(req.params.fact)
+    if (fact.startsWith('bot:')) {
+      const session = ctx.sessionView(req.get('authorization'))
+      if (!session || session.readOnly || session.specId || session.jobId ||
+          !['owner','local'].includes(session.kind) || req.get('x-yss-delegated-by') || req.get('x-yss-allowed-projects')) throw absent()
+      const projects = await readableProjects(ctx, req)
+      await requireSpec(ctx,req,id)
+      const active = new Set([...projects].filter(pid => ctx.workbench.store.find('projects',pid)?.active))
+      const view = localReader(ctx.workbench,id,active,false)
+      const row = ctx.botRounds.observations(view,active).find(r => r.id === fact)
+      if (!row?.original) throw absent()
+      return {text:row.original,version:row.version}
+    }
     if (fact.startsWith('test:')) {
       const session = ctx.sessionView(req.get('authorization'))
       if (session?.specId || session?.jobId || req.get('x-yss-delegated-by')) throw absent()

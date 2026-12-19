@@ -148,7 +148,7 @@ function addEvidence(
     !context.projectIds!.includes(name) && !matter.verifiedLabels?.some(v =>
       v.name === name && v.value === versions[name] && v.checkIds.includes(check.id))) : []
   matter.evidence.push({
-    files: command.files, unavailable, toolEventIds: context.toolEventIds,
+    files: command.files, unavailable, toolEventIds: context.toolEventIds, measured: context.measured,
     id: evidenceId, checkId: check.id, expected: check.expected, actual, passed, source, environment, steps,
     versions: adopted, dependsOn, independent, uncovered, at, stale: !!gap, assistantId: context.actorId ?? null,
     jobId: context.actorJobId ?? null, projectId: context.actorProjectId ?? null,

@@ -1,3 +1,5 @@
+import { automaticEdit } from './delivery-round-prepare.js'
+import { advanceDelivery } from './delivery-followup.js'
 import { requireLive, requireScope } from './delivery-access.js'
 import { inspectionChecks, inspectVersion, readFindings, runInspection } from './delivery-inspection.js'
 import { freezeDeliveryCandidate } from './delivery-freeze-service.js'
@@ -51,7 +53,7 @@ export async function sendDeliveryRound(
   const taskId = opaqueId.parse(id)
   const rid = opaqueId.parse(requestId)
   const sendCheck = body && typeof body === 'object' && !Array.isArray(body)
-    ? z.object({ previewDigest: digestSchema.optional(), edit: z.boolean().optional() }).parse(body)
+    ? z.object({ automatic:z.boolean().optional(), previewDigest: digestSchema.optional(), edit: z.boolean().optional() }).parse(body)
     : undefined
   const task = loadDeliveryTask(ctx, taskId)
   requireLive(task)
@@ -62,6 +64,8 @@ export async function sendDeliveryRound(
   }
   requireScope(ctx, task, attempt.revision)
   if (attempt.jobId) return { jobId: attempt.jobId }
+  if (sendCheck?.automatic && attempt.input.edit && !automaticEdit(ctx,currentScope(task)))
+    throw new WorkbenchError('FORBIDDEN','原工程编辑授权已变化，已停止自动执行。',403)
   if (attempt.projectFactsInvalidated) {
     throw new WorkbenchError(
       'CONCURRENT_CHANGE',
@@ -219,7 +223,17 @@ export async function sendDeliveryRound(
     })
     ctx.activeRuns.set(jobId, { deliveryId: task.id, jobId, controller, done })
     done.finally(() => {
-      if (ctx.activeRuns.get(jobId)?.done === done) ctx.activeRuns.delete(jobId)
+      if (ctx.activeRuns.get(jobId)?.done !== done) return
+      ctx.activeRuns.delete(jobId)
+      if (!controller.signal.aborted && attempt.input.inspect) {
+        void advanceDelivery(ctx,task.id,jobId,(key,previewDigest,edit) =>
+          sendDeliveryRound(ctx,task.id,key,{previewDigest,edit,automatic:true})).catch(() => {
+          if (ctx.isClosing()) return
+          ctx.store.commitEffects({ events:[{jobId,kind:'deliveryFollowupBlocked',createdAt:new Date().toISOString(),
+            payload:{reason:'无法核实后续执行权限、版本或工作区，已保留本次报告。'}}] })
+          ctx.onChanged?.()
+        })
+      }
     })
 
     return { jobId }

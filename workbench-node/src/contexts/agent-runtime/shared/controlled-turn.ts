@@ -29,7 +29,9 @@ export function checkCollaboration(req: AgentTurnRequest, caps?: ChannelCollabor
   const scope = req.collaboration
   const server = req.editServer
   if (!scope) {
-    if (server?.delegationTools || (server?.controlledHost && !req.delivery)) denied('本轮未获准使用频道工具。')
+    const observationOnly = req.purpose === 'bot-round' && !req.delivery && !req.automatedMatter &&
+      server?.delegationTools?.length === 1 && server.delegationTools[0]?.name === 'report_playbook_observation'
+    if ((server?.delegationTools && !observationOnly) || (server?.controlledHost && !req.delivery)) denied('本轮未获准使用频道工具。')
     return
   }
   const names = server?.delegationTools?.map(t => t.name) ?? []

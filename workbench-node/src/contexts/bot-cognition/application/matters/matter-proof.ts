@@ -129,7 +129,7 @@ export function repairChecks(m: ChannelMatter) {
   return m.checks.filter(c => {
     if (c.status !== 'failed' || c.stepKey) return false
     const e = m.evidence.find(p => p.id === c.evidenceId)
-    if (!e || e.passed || e.independent || e.stale || e.unavailable?.length || !e.toolEventIds?.length ||
+    if (!e || !e.measured || e.passed || e.independent || e.stale || e.unavailable?.length || !e.toolEventIds?.length ||
         e.projectId !== m.projectId || e.assistantId !== m.hostId || e.at < start) return false
     const failures = m.evidence.filter(p => p.checkId === c.id && p.at >= start).slice(-2)
     return failures.length < 2 || failures.some(p => p.passed || p.actual !== e.actual || p.environment !== e.environment)
@@ -138,9 +138,9 @@ export function repairChecks(m: ChannelMatter) {
 
 export function evidenceRequest(m: ChannelMatter) {
   const last = m.rounds.at(-1)
-  if (!last || last.status !== 'completed' || last.automation || last.delegationId ||
+  if (m.deferred || m.takenOver || m.proposedGoal || !last || last.status !== 'completed' || last.automation || last.delegationId ||
       !['coordinate', 'continue', 'receipt', 'collectEvidence'].includes(last.intent ?? '') ||
-      m.status === 'signoff' || (!m.home && channelWork(m.goal).home) || m.sourceChange || m.writeHolds?.length || m.deliveryAmbiguous ||
+      ['completed','stopping','terminated'].includes(m.status) || (!m.home && channelWork(m.goal).home) || m.sourceChange || m.writeHolds?.length || m.deliveryAmbiguous ||
       m.deliveries.length || m.budget.blockReason || m.unavailableMemberIds.length ||
       m.plan?.confirmation === 'required' || pendingScope(m) ||
       m.rounds.some(r => r.pendingPaths?.length) || m.receipts.some(r => r.status !== 'processed') ||

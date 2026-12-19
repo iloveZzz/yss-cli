@@ -15,7 +15,7 @@ import type { MatterCommand } from '@/services/workbench-matters'
 import { listDeliveries, type DeliverySummary } from '@/services/workbench-delivery'
 import { deliveryStatusLabel } from '@/features/bot-delivery'
 import type { useBotMatters } from '../hooks/useBotMatters'
-import { suggestTitle, withdrawable, checkLabels, formatVersions, matterDialogTitles, minutes, nameOf, scopeLabels, signoffLabels, type MatterDialog } from '../schemas/channel-matter'
+import { suggestTitle, withdrawable, checkLabels, formatVersions, matterDialogTitles, minutes, nameOf, scopeLabels, type MatterDialog } from '../schemas/channel-matter'
 import BotMatterChange from './BotMatterChange.vue'
 import BotMatterReview from './BotMatterReview.vue'
 
@@ -48,7 +48,7 @@ const confirmText: Partial<Record<MatterDialog, string>> = {
   keepGoal: item?.objective === 'clarifying' ? '只问可行性，保留原目标' : '保留原目标',
   narrowGoal: '确认仅保留定位', finish: '仅核对现有结果',
   approveScope: item?.objective === 'phased' ? '确认方案并批准所列修改' : '确认所选范围', requestScope: '提交申请', revokeScope: '撤销所选许可', invite: '确认邀请并共享',
-  renameMatter: '保存标题', sign: '确认签收', return: '确认退回', create: '建立事项', takeover: '确认接管', resume: '确认恢复', terminate: '确认终止',
+  renameMatter: '保存标题', return: '确认退回', create: '建立事项', takeover: '确认接管', resume: '确认恢复', terminate: '确认终止',
 }
 const error = shallowRef('')
 const errorField = shallowRef('')
@@ -58,7 +58,7 @@ const deliveries = shallowRef<DeliverySummary[]>([])
 const loadingDeliveries = shallowRef(false)
 const form = reactive({
   limitSharing: false, sharedFiles: '',
-  displayTitle: item?.displayTitle ?? '', defer: false, goal: props.initialGoal || '', checks: '', readOnly: false, signoff: item?.signoff ?? 'default', assistant: '', reason: '', scope: '', impact: '',
+  displayTitle: item?.displayTitle ?? '', defer: false, goal: props.initialGoal || '', checks: '', readOnly: false, assistant: '', reason: '', scope: '', impact: '',
   project: '', rounds: '', minutes: '', purpose: '', brief: '', expires: '', inviteId: '', deliveryId: '',
   selected: props.action === 'approveScope' && requested.length === 1 ? [requested[0]!.id] : [] as string[],
   exitJob: '', checkedExit: false,
@@ -72,14 +72,7 @@ const writable = computed(() => props.matters.projectOptions.filter(option => op
 const projectKey = (row: { assistantId: string; projectId: string; checkout: string }) => JSON.stringify([row.assistantId, row.projectId, row.checkout])
 const target = computed(() => writable.value.find(row => projectKey(row) === form.project))
 const project = (id: string) => props.catalog.projects.find(row => row.id === id)?.name || id
-const changeNotice = computed(() => {
-  const latest = props.matters.current
-  if (props.action === 'sign' && latest && latest.id === item?.id) {
-    const gap = latest.tasks.find(task => task.candidate === 'written' && task.validation?.checkedHead === null)
-    if (gap?.projectId) return `${project(gap.projectId)} 的写回文件或验证凭据未通过自动核验，相关检查仍未完成。`
-  }
-  return '事项已变化。请关闭并重新核对后再确认。'
-})
+const changeNotice = '事项已变化。请关闭并重新核对后再确认。'
 const name = (id: string) => nameOf(id, props.catalog.catalog.assistants)
 const diagnosis = item?.checks.find(c => c.purpose === 'diagnosis')
 const finding = item?.evidence.find(e => e.id === diagnosis?.evidenceId && !e.stale && !e.unavailable?.length)
@@ -122,7 +115,7 @@ function buildCommand(reject: boolean, withdraw: boolean): MatterCommand {
   const checks = form.checks.split('\n').map(line => line.trim()).filter(Boolean)
   if (action === 'create') {
     const goal = required(form.goal, 'goal', '请填写事项目标。')
-    return { action, requestId, goal, displayTitle: form.displayTitle.trim() || undefined, signoff: form.signoff, readOnly: form.readOnly, checks: checks.length ? checks : undefined }
+    return { action, requestId, goal, displayTitle: form.displayTitle.trim() || undefined, readOnly: form.readOnly, checks: checks.length ? checks : undefined }
   }
   if (!item || changed.value) throw new Error('事项已变化，请重新核对。')
   const base = { requestId, matterId: item.id, version: item.version }
@@ -133,7 +126,7 @@ function buildCommand(reject: boolean, withdraw: boolean): MatterCommand {
       if (!form.selected.length) invalid('choices', '请选择非必要动作。')
       return { ...base, action, scopeIds: form.selected, reason: required(form.reason, 'reason', '请说明撤回为何不影响验收。') }
     case 'finish': case 'unlockRepair': case 'narrowGoal': case 'keepGoal':
-    case 'takeover': case 'resume': case 'terminate': case 'sign': return { ...base, action }
+    case 'takeover': case 'resume': case 'terminate': return { ...base, action }
     case 'reconcileStop':
       if (!form.checkedExit) invalid('checkedExit', '请先核对该轮次确已退出。')
       return { ...base, action, jobId: required(form.exitJob, 'exitJob', '请选择已核对的轮次。') }
@@ -147,7 +140,6 @@ function buildCommand(reject: boolean, withdraw: boolean): MatterCommand {
     case 'decision': return form.selected.length && inspections.length
       ? { ...base, action, continueLocated: form.selected, reason: form.reason.trim() || '已核对所选成员的定位结果，按原许可继续。' }
       : { ...base, action, reason: required(form.reason,'reason','请补充处理决定。') }
-    case 'signoff': return { ...base, action, signoff: form.signoff }
     case 'return':
       if (!form.selected.length) invalid('choices','请选择需要复验的项目。')
       return { ...base, action, checkIds: form.selected, reason: required(form.reason,'reason','请说明退回原因。') }
@@ -172,8 +164,7 @@ function buildCommand(reject: boolean, withdraw: boolean): MatterCommand {
       if (props.action === 'approveScope' && form.selected.some(id => !requested.some(s => s.id === id)))
         invalid('choices','申请范围已变化，请重新核对。')
       return { ...base, action, scopeIds: form.selected, defer: action === 'approveScope' && form.defer || undefined,
-        sharedFiles: action === 'approveScope' && form.limitSharing ? form.sharedFiles.split('\n').map(line => line.trim()).filter(Boolean) : undefined,
-        signoff: action === 'approveScope' ? form.signoff : undefined }
+        sharedFiles: action === 'approveScope' && form.limitSharing ? form.sharedFiles.split('\n').map(line => line.trim()).filter(Boolean) : undefined }
     case 'checks':
       if (!checks.length) invalid('checks','请填写至少一条验收条件。')
       return { ...base, action, checks }
@@ -220,9 +211,9 @@ const dialogOpen = shallowRef(true)
         <div class="matter-dialog-body grid content-start gap-3 px-1 py-1 text-[13px]" :inert="saving || (!inspecting && !!matters.pending)">
           <BotMatterChange v-if="item && ['reviewWrites','addRepair','proposeSource','replaceSource','keepSource'].includes(action)"
             ref="change" :action="action" :name="name" :project="project" :matters="matters" @action="next => emit('action', next)" />
-          <BotMatterReview v-if="item && ['sign','trace','proof','finish','takeover','resume','handover','terminate','summarize'].includes(action)"
-            :item="action === 'sign' && matters.current?.id === item.id ? matters.current : item"
-            :nodes="nodes" :catalog="catalog" :mode="action === 'trace' ? 'trace' : action === 'proof' || action === 'sign' ? 'proof' : 'control'"
+          <BotMatterReview v-if="item && ['trace','proof','finish','takeover','resume','handover','terminate','summarize'].includes(action)"
+            :item="item"
+            :nodes="nodes" :catalog="catalog" :mode="action === 'trace' ? 'trace' : action === 'proof' ? 'proof' : 'control'"
             @trace="(traceId, id) => emit('trace', traceId, id)" @round="id => emit('round', id)" />
           <template v-if="item && ['decision','unlockRepair','narrowGoal','keepGoal','independentGoal'].includes(action)">
             <div class="space-y-2 rounded-lg bg-muted/60 p-3">
@@ -251,18 +242,17 @@ const dialogOpen = shallowRef(true)
               <p v-for="check in item.checks" :key="check.id">{{ check.purpose === 'repair' || check.purpose === 'retest' || /修复|修好|复验|回归/.test(check.expected) ? '取消' : '保留' }} · {{ check.expected }}</p>
               <p>仍未确认修复 · {{ item.goal }}</p>
               <p>在途轮次 {{ item.rounds.filter(r => !r.endedAt).length }} · 已发生修改 {{ item.changedFiles.join('、') || '无' }}</p>
-              <p>只验收定位结果，停止后续修改。既有 {{ item.changedFiles.length }} 处变更不会撤销，仍按约定签收。</p>
+              <p>只验收定位结果，停止后续修改。既有 {{ item.changedFiles.length }} 处变更不会撤销。</p>
               <Button v-if="item.objective === 'narrowing'" type="button" variant="outline" @click="emit('action','keepGoal')">保留原修复目标</Button>
             </template>
             <p v-if="action === 'independentGoal'" class="hint">独立办理后，原许可失效，原检查留作历史。请重新明确验收条件。</p>
             <label v-if="action === 'independentGoal'" for="matter-goal">业务差异和独立目标<Textarea id="matter-goal" v-model="form.goal" placeholder="说明不同的业务对象、工程或交付范围" /></label>
           </template>
           <p v-if="action === 'keepGoal' && item?.objective === 'clarifying'">按原查因条件重新核对已收到的结论。不会启动修复或声称已修复。</p>
-          <p v-if="action === 'finish'" class="hint">仅重判已有证据与回执，不新增派发，不追加预算。有修改时仍按原约定签收。</p>
+          <p v-if="action === 'finish'" class="hint">仅重判已有证据与回执，不新增派发，不追加预算。</p>
           <p v-if="action === 'takeover'" class="hint">确认后暂停排队、派发、重试和自动汇总。已启动的轮次可以继续，原专项审批仍独立办理。独立交付继续运行。</p>
           <p v-else-if="action === 'resume'" class="hint">只接续未完成且有权的工作，保留已有结果和预算。缺少必要条件时维持暂停。</p>
           <p v-else-if="action === 'terminate'" class="hint">请求停止关联任务。退出未证实时将保持停止待核对。独立交付和已发生的修改不撤回。</p>
-          <p v-else-if="action === 'sign'" class="hint">确认时重新核验，仅办结本事项，不发布。</p>
           <p v-else-if="action === 'summarize'" class="hint">{{ item?.takenOver ? '只手动汇总一次，保留接管状态和自动预算。' : '核对原发起人的接收进度，只接续缺失处理。自动汇总计入预算。' }}</p>
           <template v-if="action === 'reconcileStop'">
             <label for="matter-exitJob">待核对的直接轮次</label>
@@ -390,16 +380,6 @@ const dialogOpen = shallowRef(true)
             <Checkbox v-model="form.defer" />
             仅保存本次许可，等待定时授权或手动恢复
           </label>
-          <template v-if="['approveScope','signoff','create'].includes(action) && matters.canManage">
-            <label for="matter-signoff">轻量事项签收方式</label>
-            <Select v-model="form.signoff">
-              <SelectTrigger id="matter-signoff" class="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem :value="item?.signoff === 'automatic' ? 'automatic' : 'default'">{{ signoffLabels.default }}</SelectItem>
-                <SelectItem value="manual">{{ signoffLabels.manual }}</SelectItem>
-              </SelectContent>
-            </Select>
-          </template>
           <fieldset v-if="action === 'return'" id="matter-choices" tabindex="-1" class="grid gap-2">
             <legend>选择需要复验的项目</legend>
             <label v-for="check in item?.checks" :key="check.id" class="choice">
@@ -434,7 +414,7 @@ const dialogOpen = shallowRef(true)
         </div>
         <div class="matter-dialog-actions grid gap-2">
           <p v-if="changed && !inspecting" role="alert" class="text-[12px] text-amber-800">{{ changeNotice }}</p>
-          <p v-if="matters.readError || (error && !(changed && action === 'sign'))" class="text-xs text-destructive" role="alert">{{ error || matters.readError }}</p>
+          <p v-if="matters.readError || error" class="text-xs text-destructive" role="alert">{{ error || matters.readError }}</p>
           <DialogFooter class="flex-wrap">
             <Button v-if="canReject" type="button" size="lg" variant="ghost" class="me-auto text-destructive" :disabled="!form.selected.length" @click="submit(true)">拒绝所选申请</Button>
             <Button v-if="preview" type="button" size="lg" variant="outline" :disabled="saving" @click="preview = false">返回编辑</Button>

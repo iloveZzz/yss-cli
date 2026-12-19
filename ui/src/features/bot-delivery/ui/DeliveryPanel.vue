@@ -15,17 +15,15 @@ import {
   getDeliveryPreview, getDeliveryRound, getDeliverySource, listDeliveries, reconcileDelivery,
   sendDelivery, evidenceBasisLabels, getDeliveryEvidence, type DeliveryDraft, type DeliveryPurpose, type DeliveryEvidenceDetail,
   type DeliveryFrozen, type DeliveryPreview, type DeliveryReceipt, type DeliveryRoundView, type DeliverySummary,
-  type DeliveryView, type EvidenceBasisInput, type EvidenceInput,
+  type DeliveryView, type EvidenceInput,
 } from '@/services/workbench-delivery'
 import DeliveryDraftForm from './DeliveryDraftForm.vue'
 import DeliveryManagementActions, { type ManageAction } from './DeliveryManagementActions.vue'
 import DeliveryChecklist from './DeliveryChecklist.vue'
-import { acceptanceRow, suggestedRepair, type RepairItem } from './delivery-acceptance'
-import DeliveryEvidenceBasisFields from './DeliveryEvidenceBasisFields.vue'
+import { suggestedRepair, type RepairItem } from './delivery-acceptance'
 import DeliveryAutonomyPanel from './DeliveryAutonomyPanel.vue'
 import CandidateWorktreeCard from './CandidateWorktreeCard.vue'
 import FreezeSnapshotActions from './FreezeSnapshotActions.vue'
-import CiVerificationSection, { type CiVerifyFormState } from './CiVerificationSection.vue'
 import { deliveryStatusLabel, useDeliveryActions } from '../hooks/useDeliveryActions'
 import { overviewOrigin, returnToBotOverview } from '@/domains/bot'
 
@@ -80,29 +78,10 @@ const records = shallowRef<HTMLDetailsElement>()
 const acceptance = shallowRef<HTMLDetailsElement>()
 const editLocked = computed(() => ['verify', 'analyze'].includes(current.value?.scope?.draft.purpose ?? ''))
 const emptyRound = { role: 'implement' as 'implement' | 'review', edit: false, includeSpec: false, note: '', materials: '' }
-const emptyEvidence: EvidenceInput = { itemId: '', jobId: '', outcome: 'unverified', method: '', environment: '', observation: '' }
 const roundInput = reactive({ ...emptyRound })
 const manualBasis = shallowRef('')
-const reviewBasis = shallowRef('')
-const reviewClear = shallowRef(false)
-const evidence = reactive<EvidenceInput>({ ...emptyEvidence })
-const emptyCi: CiVerifyFormState = {
-  itemId: '',
-  jobId: '',
-  platform: 'auto',
-  ciRef: '',
-  observation: '',
-}
-const ciVerify = ref<CiVerifyFormState>({ ...emptyCi })
-const emptyBasis: EvidenceBasisInput = { kind: 'commandOutput', reference: '', text: '' }
-const evidenceBasis = ref<EvidenceBasisInput>({ ...emptyBasis })
-const backfillBasis = ref<EvidenceBasisInput>({ ...emptyBasis })
-const backfillTarget = shallowRef<string>()
 const basisDetail = shallowRef<DeliveryEvidenceDetail>()
 const basisHeading = shallowRef<HTMLElement>()
-const evidenceConflict = shallowRef('')
-const evidenceLabelId = useId()
-const backfillLabelId = useId()
 const evidenceDetailId = useId()
 const requestedFrozen = computed(() => typeof route.query.frozen === 'string' ? route.query.frozen : '')
 const requestedRequest = computed(() => typeof route.query.request === 'string' ? route.query.request : '')
@@ -164,16 +143,6 @@ const matchedRounds = computed(() => frozen.value ? current.value?.rounds.filter
   && (row.id === frozen.value?.version.anchor || row.frozenId === frozen.value?.version.id
     || (row.role === 'implement' && row.frozenId === null))) ?? [] : [])
 const latestReview = computed(() => matchedRounds.value.findLast(row => row.role === 'review'))
-const latestReadOnlyImplement = computed(() => matchedRounds.value.findLast(row => row.role === 'implement' && !row.edit))
-const evidenceRounds = computed(() => matchedRounds.value.filter(row => row.job && finishedJobs.includes(row.job.status)
-  && (row.edit || row.id === latestReview.value?.id || row.id === latestReadOnlyImplement.value?.id)))
-const reviewRound = computed(() => current.value?.currentReport ? latestReview.value : undefined)
-const latestAutoReviewEntry = computed(() =>
-  frozen.value ? current.value?.reviews?.findLast(row => row.frozenId === frozen.value?.version.id) : undefined,
-)
-const reviewTargetJobId = computed(() =>
-  reviewRound.value?.job?.id ?? (current.value?.currentReport ? latestAutoReviewEntry.value?.jobId : undefined),
-)
 const currentRound = computed(() => typeof route.query.deliveryRound === 'string' ? route.query.deliveryRound
   : route.query.deliveryRound === null ? undefined
     : current.value?.rounds.find(row => row.requestId === requestedRequest.value && row.job)?.id)
@@ -184,36 +153,6 @@ const roleOptions = computed(() => [
   { value: 'implement', label: '实现子任务' },
   ...(current.value?.scope?.review && frozen.value ? [{ value: 'review', label: '一层只读交接' }] : []),
 ])
-const evidenceItemOptions = computed(() =>
-  (current.value?.scope?.items ?? []).map((item) => ({ value: item.id, label: item.id })),
-)
-const evidenceItem = computed(() => {
-  const item = current.value?.scope?.items.find(item => item.id === evidence.itemId)
-  return item && acceptanceRow(item)
-})
-const evidenceRoundOptions = computed(() => {
-  const options = evidenceRounds.value
-    .filter((item) => Boolean(item.job?.id))
-    .map((item) => ({
-      value: item.job!.id,
-      label: `${item.role === 'review' ? '核对' : '实现'} · ${item.job!.id}`,
-    }))
-  const seen = new Set(options.map(item => item.value))
-  const freeze = frozen.value
-  if (freeze) {
-    for (const change of freeze.changes) {
-      if (change.jobId && !seen.has(change.jobId)) {
-        seen.add(change.jobId)
-        options.push({ value: change.jobId, label: `自驱 / 写入轮 · ${change.jobId}` })
-      }
-    }
-    if (!options.length) {
-      options.push({ value: freeze.version.id, label: `当前冻结版本 · ${freeze.version.id}` })
-    }
-  }
-  return options
-})
-const outcomeOptions = Object.entries(outcomeLabels).map(([value, label]) => ({ value, label }))
 let visit = new AbortController()
 let viewRead: AbortController | undefined
 let roundRead: AbortController | undefined
@@ -353,8 +292,6 @@ watch(selected, () => {
   preview.value = undefined
   history.value = undefined
   basisDetail.value = undefined
-  backfillTarget.value = undefined
-  backfillBasis.value = { ...emptyBasis }
   draftForm.value = undefined
   busy.value = false
   failure.value = ''
@@ -378,9 +315,6 @@ watch(preview, value => {
 }, { flush: 'post' })
 watch(() => frozen.value?.version.id, () => {
   if (!frozen.value) roundInput.role = 'implement'
-  Object.assign(evidence, emptyEvidence)
-  ciVerify.value = { ...emptyCi }
-  evidenceBasis.value = { ...emptyBasis }
   if (!requestedFrozen.value) history.value = undefined
 })
 watch([current, requestedFrozen], async ([task, requested], [previous, previousRequested], cleanup) => {
@@ -406,20 +340,8 @@ watch([current, requestedFrozen], async ([task, requested], [previous, previousR
   if (!reader.signal.aborted) focusSource()
 }, { immediate: true })
 watch(requestedFrozen, () => { basisDetail.value = undefined })
-watch(() => latestReview.value?.id, () => { reviewClear.value = false; reviewBasis.value = '' })
-watch(() => evidence.itemId, () => { evidenceConflict.value = '' })
-watch(evidenceRoundOptions, rows => {
-  if (evidence.jobId && !rows.some(row => row.value === evidence.jobId)) {
-    Object.assign(evidence, emptyEvidence)
-    evidenceBasis.value = { ...emptyBasis }
-  }
-})
 watch(() => current.value?.evidence, rows => {
   if (!rows?.some(row => row.id === basisDetail.value?.id && row.basisAvailable)) basisDetail.value = undefined
-  if (!rows?.some(row => row.id === backfillTarget.value && row.canAttachBasis)) {
-    backfillTarget.value = undefined
-    backfillBasis.value = { ...emptyBasis }
-  }
 })
 useRealtimeTopic(
   () => {
@@ -557,7 +479,7 @@ async function launch(task: DeliveryView, signal: AbortSignal, ids?: string[], r
     input: { role: 'implement', edit, inspect, note: repairNote ?? scope.draft.note ?? '', includeSpec: false, materials: [] },
   })
   if (signal.aborted) return
-  if (edit || prepared.plan.round.edit) {
+  if ((edit || prepared.plan.round.edit) && !prepared.automatic) {
     preview.value = prepared
     status.value = ''
     return
@@ -577,51 +499,13 @@ function repairItems(items: RepairItem[]) {
   else quickStart(task, items.map(item => item.id), suggestedRepair(items))
 }
 
-function saveObservation(itemId: string, environment: string, observation: string, passed: boolean) {
-  const task = current.value, frozenId = frozen.value?.version.id
-  if (!task || !frozenId || !available.value || !environment || !observation) return
-  const input: EvidenceInput = {
-    itemId, jobId: frozenId, environment, observation, outcome: passed ? 'passed' : 'failed',
-    method: '人工体验 · ' + itemId,
-  }
-  void operate(async signal => {
-    await deliveryCommand(task.id, { version: task.version, action: 'evidence', frozenId, input,
-      basis: { kind: 'manualObservation', text: observation } })
-    if (!signal.aborted) status.value = '已记录 ' + itemId + ' 的体验结果。'
-  })
-}
-
-async function showAcceptance(itemId?: string) {
+async function showAcceptance() {
   const section = acceptance.value
   if (!section) return
   section.open = true
-  evidenceConflict.value = ''
-  if (itemId && evidence.itemId !== itemId) {
-    if (evidence.observation || evidenceBasis.value.text || evidenceBasis.value.reference
-      || evidence.method || evidence.environment || evidence.outcome !== emptyEvidence.outcome) {
-      evidenceConflict.value = evidence.itemId ? '请先处理正在填写的 ' + evidence.itemId + ' 凭证。' : '请先处理正在填写的凭证。'
-    } else {
-      evidence.itemId = itemId
-      const match = evidenceRounds.value.findLast(r => r.inspect?.includes(itemId))
-      evidence.jobId = match?.job?.id ?? evidenceRoundOptions.value.at(-1)?.value ?? ''
-      evidenceBasis.value.kind = 'commandOutput'
-      if (!ciVerify.value.ciRef && !ciVerify.value.observation) {
-        ciVerify.value.itemId = itemId
-        ciVerify.value.jobId = evidence.jobId
-      }
-    }
-  }
   await nextTick()
   if (section !== acceptance.value) return
-  const selector = itemId ? '[name="method"]' : reviewTargetJobId.value && !canPass.value ? '#delivery-review-form'
-    : '#delivery-decision'
-  const target = section.querySelector<HTMLElement>(selector) ?? section.querySelector<HTMLElement>('#delivery-acceptance-heading') ?? section
-  expandParents(target)
-  const form = itemId && target.closest('form')
-  if (form) {
-    form.scrollIntoView({ block: 'start' })
-    target.focus({ preventScroll: true })
-  } else reveal(target, 'center')
+  reveal(section.querySelector<HTMLElement>('#delivery-acceptance-heading') ?? section, 'center')
 }
 
 function prepare() {
@@ -677,43 +561,6 @@ function recoverPreview(requestId: string) {
   }, false)
 }
 
-function saveEvidence() {
-  const frozenId = frozen.value?.version.id
-  if (!frozenId) return
-  const basis = evidence.outcome !== 'notRun' && evidenceBasis.value.text.trim() ? { ...evidenceBasis.value } : null
-  void operate(async (signal) => {
-    await command({ action: 'evidence', frozenId, input: { ...evidence }, basis })
-    if (signal.aborted) return
-    Object.assign(evidence, emptyEvidence)
-    evidenceBasis.value = { ...emptyBasis }
-    status.value = '已保存本版候选的逐项凭证。'
-    reveal(heading.value)
-  })
-}
-
-function submitCiVerification() {
-  const frozenId = frozen.value?.version.id
-  const form = ciVerify.value
-  const itemId = form.itemId || evidenceItemOptions.value[0]?.value || ''
-  const jobId = form.jobId || evidenceRoundOptions.value[0]?.value || frozenId || ''
-  if (!frozenId || !itemId || !jobId || !form.ciRef.trim()) return
-  void operate(async (signal) => {
-    await command({
-      action: 'verifyCi',
-      frozenId,
-      itemId,
-      jobId,
-      platform: form.platform,
-      ciRef: form.ciRef.trim(),
-      ...(form.observation.trim() ? { observation: form.observation.trim() } : {}),
-    })
-    if (signal.aborted) return
-    ciVerify.value = { ...form, ciRef: '', observation: '' }
-    status.value = '已完成远端 CI 提交树核验并记入验收凭证（未核实项自动标为「待核实」）。'
-    reveal(heading.value)
-  })
-}
-
 function exportFrozenPatch(mode: 'download' | 'copy' | 'cli') {
   const task = current.value
   const target = displayedFreeze.value
@@ -757,23 +604,6 @@ function exportFrozenPatch(mode: 'download' | 'copy' | 'cli') {
   }, false)
 }
 
-function toggleBackfill(evidenceId: string) {
-  backfillTarget.value = backfillTarget.value === evidenceId ? undefined : evidenceId
-  backfillBasis.value = { ...emptyBasis }
-}
-
-function attachEvidence() {
-  const evidenceId = backfillTarget.value
-  if (!evidenceId) return
-  void operate(async (signal) => {
-    await command({ action: 'attachEvidence', evidenceId, basis: { ...backfillBasis.value } })
-    if (signal.aborted) return
-    backfillTarget.value = undefined
-    backfillBasis.value = { ...emptyBasis }
-    status.value = '已为原回执补录凭证。'
-  })
-}
-
 function showEvidence(evidenceId: string, fromReport = false) {
   const task = current.value
   if (!task) return
@@ -805,16 +635,6 @@ watch([() => route.query.evidence, () => current.value?.id, () => frozen.value?.
   focusedEvidence = key
   showEvidence(id)
 }, { flush: 'post' })
-
-function recordReview() {
-  if (!frozen.value || !reviewTargetJobId.value) return
-  void operate(async (signal) => {
-    await command({ action: 'review', frozenId: frozen.value?.version.id, jobId: reviewTargetJobId.value, clear: reviewClear.value, basis: reviewBasis.value })
-    if (signal.aborted) return
-    reviewBasis.value = ''
-    status.value = '已记录本版候选的只读核对结论。'
-  })
-}
 
 async function switchToCurrentCandidate() {
   const id = current.value?.id
@@ -871,7 +691,6 @@ watch(current, task => {
   if (!task) return
   if (task.trash) {
     preview.value = undefined
-    backfillTarget.value = undefined
     bin.value = true
   }
   const queued = pendingEdit.value
@@ -1015,7 +834,7 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
         :available="available && !mandateOccupied && !unresolvedSend && !pendingDecision && !currentReceipt"
         :previewing="!!preview" :can-revise="!!canRevise"
         @start="quickStart(current, $event)" @repair="repairItems" @stop="reconcile($event, true)" @round="openRound"
-        @recover="recoverPreview" @record="showAcceptance" @evidence="showEvidence($event, true)" @observe="saveObservation" @revise="openDraft('revise')" @verify-existing="openDraft('revise', current.scope.items.map(item => item.id))"
+        @recover="recoverPreview" @record="showAcceptance" @evidence="showEvidence($event, true)" @revise="openDraft('revise')" @verify-existing="openDraft('revise', current.scope.items.map(item => item.id))"
         @review="Object.assign(roundInput, emptyRound, { role: 'review' }); prepare()" />
       <section v-if="preview" class="delivery-section delivery-preview" ref="approval" aria-label="派发预览" tabindex="-1">
         <div>
@@ -1140,7 +959,7 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
       </details>
       <details v-if="frozen || requestedFrozen || current.receipts?.length" ref="acceptance" class="delivery-fold"
         :open="viewingHistory || !!requestedRequest || !!pendingDecision || !!currentReceipt">
-        <summary id="delivery-acceptance-heading">实测凭证与人工验收</summary>
+        <summary id="delivery-acceptance-heading">实测依据与历史意见</summary>
         <div class="delivery-section">
         <p v-if="requestedFrozenError" class="notice" role="status">所指候选的验收区不可访问。{{ requestedFrozenError }}</p>
         <details v-if="evidenceGroups.length" class="delivery-fold" :open="viewingHistory">
@@ -1149,7 +968,7 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
             <li v-for="item in current.acceptanceBasis.missing" :key="item.id">{{ item.id }} · {{ item.reason }}</li>
           </ul>
           <p v-if="!viewingHistory && current.acceptanceBasis?.reviewRequired && !current.acceptanceBasis.reviewClear" class="notice">
-            通过前须取得当前候选的独立只读核对回报并确认无未处理阻塞。
+            当前候选缺少完整的独立核对依据。
           </p>
           <details class="delivery-fold" v-for="item in evidenceGroups" :key="item.id">
             <summary>{{ item.id }}<span v-if="item.mandatory"> · 必验</span><template v-if="!viewingHistory"> · {{ outcomeLabels[itemOutcome(item.id)] }}</template></summary>
@@ -1168,41 +987,6 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
             </ul>
           </details>
         </details>
-        <template v-if="available && frozen && !viewingHistory && evidenceRoundOptions.length">
-          <details class="delivery-fold">
-            <summary>添加验证凭证</summary>
-            <form class="delivery-form evidence-form" method="post" :aria-labelledby="evidenceLabelId" @submit.prevent="saveEvidence">
-              <h4 :id="evidenceLabelId">{{ evidenceItem ? evidenceItem.id + ' · ' + evidenceItem.title : '选择验收项并填写验证结果' }}</h4>
-              <p v-if="evidenceConflict" class="notice" role="status">{{ evidenceConflict }}</p>
-              <div class="delivery-fields evidence-target">
-                <label>验收项<SingleSelect v-model="evidence.itemId" :options="evidenceItemOptions" name="itemId" aria-label="验收项" placeholder="选择验收项" required /></label>
-                <label>来源轮次<SingleSelect v-model="evidence.jobId" :options="evidenceRoundOptions" name="jobId" aria-label="来源轮次" placeholder="选择原轮或自驱轮" required /></label>
-                <label>验证结果<SingleSelect v-model="evidence.outcome" :options="outcomeOptions" aria-label="验证结果" name="outcome" /></label>
-              </div>
-              <div class="delivery-fields">
-                <label>实际命令、CI 作业或人工检查方式<input v-model="evidence.method" name="method" required maxlength="2048" /></label>
-                <label>实际验证环境<input v-model="evidence.environment" name="environment" required maxlength="2048" /></label>
-              </div>
-              <label>结果摘要<textarea v-model="evidence.observation" name="observation" required rows="2" maxlength="8192" /></label>
-              <DeliveryEvidenceBasisFields v-if="evidence.outcome !== 'notRun'" v-model="evidenceBasis"
-                :require-content="evidence.outcome !== 'unverified'" />
-              <div class="inline-actions">
-                <Button type="submit" size="sm" :disabled="busy">保存验收凭证</Button>
-                <Button type="button" variant="ghost" size="sm" @click="reveal(heading)">返回验收报告</Button>
-              </div>
-            </form>
-          </details>
-          <details class="delivery-fold">
-            <summary>核验远端 CI 凭证</summary>
-            <CiVerificationSection
-              v-model="ciVerify"
-              :item-options="evidenceItemOptions"
-              :round-options="evidenceRoundOptions"
-              :busy="busy"
-              @submit="submitCiVerification"
-            />
-          </details>
-        </template>
         <div v-for="entry in visibleReviews" :key="entry.jobId + entry.basis + (entry.createdAt ?? '')" class="delivery-inset">
           <p>{{ entry.clear ? '核对无未处理阻塞' : '待确认 / 仍有阻塞' }} · {{ entry.frozenId }}<template v-if="entry.operator"> · {{ entry.operator }}</template></p>
           <p>{{ entry.basis }}</p>
@@ -1212,11 +996,6 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
           </details>
         </div>
         <p v-if="latestReview?.job?.status === 'completed' && !current.currentReport && !current.blocked" role="status" class="notice">当前只读核对轮没有可查回报。</p>
-        <form v-if="available && reviewTargetJobId && !viewingHistory" id="delivery-review-form" tabindex="-1" class="delivery-form" @submit.prevent="recordReview">
-          <label>核对回报的人工结论<textarea v-model="reviewBasis" required rows="2" maxlength="8000" /></label>
-          <label class="delivery-check"><input v-model="reviewClear" type="checkbox" /> 已确认无未处理阻塞意见</label>
-          <Button type="submit" variant="outline" :disabled="busy">记录只读核对结论</Button>
-        </form>
         <div v-if="acceptanceRequest && !requestedFrozenError" class="delivery-inset" role="status"
           :id="'delivery-acceptance-request-' + acceptanceRequest.requestId" tabindex="-1">
           <p>原验收请求 <code>{{ acceptanceRequest.requestId }}</code> · 修订 R{{ acceptanceRequest.revision }}</p>
@@ -1256,18 +1035,8 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
                 查看{{ evidenceBasisLabels[row.basisKind] }}
               </Button>
               <span v-else class="muted">依据待核实</span>
-              <Button v-if="row.canAttachBasis && !current.trash && !dshReadOnlyView && !viewingHistory" type="button" variant="outline" size="sm" :disabled="busy"
-                :aria-expanded="backfillTarget === row.id" @click="toggleBackfill(row.id)">
-                {{ backfillTarget === row.id ? '收起补录' : '补录验证依据' }}
-              </Button>
             </li>
           </ul>
-          <form v-if="!current.trash && receiptEvidence(receipt).some(row => row.id === backfillTarget)" class="delivery-form"
-            method="post" :aria-labelledby="backfillLabelId" @submit.prevent="attachEvidence">
-            <h4 :id="backfillLabelId">补录回执的验证依据</h4>
-            <DeliveryEvidenceBasisFields v-model="backfillBasis" require-content />
-            <Button type="submit" variant="outline" :disabled="busy">保存原回执依据</Button>
-          </form>
         </article>
         <section v-show="basisDetail" :id="evidenceDetailId" class="delivery-inset" :aria-labelledby="evidenceDetailId + '-heading'">
           <template v-if="basisDetail">

@@ -554,6 +554,7 @@ export class ChannelMatterRuntime extends MatterAudience {
   }
 
   private async advance(id: string) {
+    if (['answer','status','direct'].includes(this.service.require(id).rounds.at(-1)?.intent ?? '')) return
     if (this.automation.continueAfterReceipt(id)) return
     if (this.service.require(id).tasks.some(t => t.candidate === 'written')) await this.verifyEvidence(id)
     let m = this.service.require(id)
@@ -585,7 +586,8 @@ export class ChannelMatterRuntime extends MatterAudience {
     const request = evidenceRequest(m)
     if (!request) {
       const last = m.rounds.at(-1)
-      if (last?.status === 'completed' && last.intent === 'collectEvidence' && !m.checkingSources &&
+      if (last?.status === 'completed' && (last.intent === 'collectEvidence' ||
+          m.checks.some(c => c.status === 'failed' && m.evidence.some(e => e.id === c.evidenceId && e.measured && !e.stale))) && !m.checkingSources &&
           !m.takenOver && !m.writeHolds?.length && !m.budget.blockReason && isLive(m))
         this.service.noteBlockedPlan(m.id, m.checks.some(c => c.status === 'failed')
           ? '实测未通过，缺少有效修复范围或复验无进展，已停止自动重试。'

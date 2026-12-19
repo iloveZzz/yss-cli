@@ -744,6 +744,8 @@ export interface BotTrace {
   guiEvidence?: GuiEvidenceItem[]
 }
 export interface BotEvidence {
+  observations?: { head?: string; clauses?: string[]; scenario: string; steps: string; environment: string; actual: string; version?: string
+    kind: 'test' | 'prototype' | 'inspection'; outcome: 'passed' | 'failed' | 'unverified'; limits?: string }[]
   captured: boolean; changeCount?: number | null; uncertainPaths?: string[]
   reads: string[]; writes: string[]; writeFailures: { path?: string; reason: string }[]
   files: { path: string; before: string | null; after: string | null; beforeDigest: string | null

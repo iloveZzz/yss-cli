@@ -1,4 +1,4 @@
-import { channelStatusQuestion, workListQuestion } from './bot-channel-info.js'
+import { channelStatusQuestion, evidenceQuestion, workListQuestion } from './bot-channel-info.js'
 import { assignedChannelProject, capableMembers, capabilityIssue, channelWork, implementationIntent, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
 import { topicPreviewOnly, instructionText, writeRestriction } from './bot-matter-control.js'
 
@@ -68,7 +68,7 @@ export function deliveryRequest(prompt: string) {
 }
 
 export function asksForStatus(prompt: string) {
-  if (workListQuestion(instructionText(prompt))) return true
+  if (workListQuestion(instructionText(prompt)) || evidenceQuestion(instructionText(prompt))) return true
   const text = instructionText(prompt).trim()
   return /进度|进展|状态|做到哪|做完了?吗|完成了?吗|怎么样了|还差什么|还剩多少|\bstatus\b/i.test(text) &&
     !/(?:然后|同时|并且|顺便|并|再|继续|接着|恢复|立即)(?:请|帮我)?(?:执行|修复|处理|派|做|协调|分工|跟进|开发|实现|修改|推进)|(?:请|要求|安排|让).{0,10}(?:开发|实现|修复|排查|核对|回归|派工|修改)/.test(text)

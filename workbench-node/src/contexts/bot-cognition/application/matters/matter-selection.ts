@@ -1,4 +1,5 @@
 import { channelDestination, refersToMatter, type RoutingContext } from '../../../../protocol/contracts/bot-professional-routing.js'
+import { workListQuestion } from '../../../../protocol/contracts/bot-channel-info.js'
 import { asksForStatus, needsCoordination, possibleUpgrade, requiresRepair } from '../../../../protocol/contracts/bot-channel-routing.js'
 import { stepState } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { instructionText } from '../../../../protocol/contracts/bot-matter-control.js'
@@ -26,6 +27,7 @@ export interface MatterContext {
   principal?: string
   projectIds?: string[]
   toolEventIds?: number[]
+  measured?: boolean
   readDigests?: Map<string, string>
   evidencePins?: Record<string, string>
   routing?: RoutingContext['routing']
@@ -95,8 +97,8 @@ export function routeSelection(context: MatterContext, input: MatterSelection, o
   }
   const explicit = new Set([input.matterId, input.replyMatterId].filter(Boolean))
   const text = instructionText(input.prompt)
-  if (asksForStatus(input.prompt) && recipientIds.length < 2 && !input.newMatter) {
-    const selected = explicit.size === 1 ? open.find(m => explicit.has(m.id)) : undefined
+  if (workListQuestion(text) || asksForStatus(input.prompt) && recipientIds.length < 2 && !input.newMatter) {
+    const selected = !workListQuestion(text) && explicit.size === 1 ? open.find(m => explicit.has(m.id)) : undefined
     return { selectedId: selected?.id, recipientIds,
       assistantId: recipientIds[0] ?? selected?.hostId ?? context.defaultAssistantId ?? context.hostId, create: false }
   }

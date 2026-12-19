@@ -1,3 +1,4 @@
+import { playbookBridge, playbookGoal, playbookInstructions } from './playbook.js'
 import { channelSearch } from './channel-memory.js'
 import { verifyDirectAssignment } from './round-request.js'
 import { memberUnassigned } from '../../domain/channel-member-skills.js'
@@ -5,24 +6,14 @@ import { transferBridge } from './receipt-transfer-bridge.js'
 import { parseSkillApplication, skillAnswerSchema } from '../../../../protocol/bot-skill-interaction.js'
 import { currentSkillDraft, resolveSkillTarget } from './apply-skill-draft.js'
 import { roundApproval } from './round-approval.js'
-import {
-  createManagedSubagents,
-  createResultBatch,
-  getDefaultAgentRuntimeRegistry,
-  startEditServer,
-  type DshFileWriteEvent,
-  type EditServerHandle,
-} from '../../../agent-runtime/index.js'
+import { createManagedSubagents, createResultBatch, getDefaultAgentRuntimeRegistry, startEditServer, type DshFileWriteEvent, type EditServerHandle } from '../../../agent-runtime/index.js'
 import type { GuiRoundBroker } from '../../../execution-sandbox/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
 import { maxPermissionForBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { newId, type ModelRow } from '../../../../store.js'
-import {
-  computeBotFolderScope,
-  parseBotAssistantOptions,
-} from '../admin/local-bots-admin.js'
+import { computeBotFolderScope, parseBotAssistantOptions } from '../admin/local-bots-admin.js'
 import type { ContextUsageSnapshot } from '../bot-context-sync.js'
 import { checkWrittenFiles, receiptGuard, recordDiff } from './write-receipts.js'
 import { sameCheckout, writeEvidence } from './topic-evidence.js'
@@ -35,13 +26,7 @@ import { asArray, asObject } from '../local-bot-prompt.js'
 import { matterTools, prepareMatterPrompt } from '../matters/matter-tools.js'
 import { createWordDocumentBridge } from './round-gui-word-bridge.js'
 import { createReadOnlyOcrTools } from '../../../capability-tools/index.js'
-import {
-  BOT_CATALOG_KIND,
-  BOT_CONVERSATION_KIND,
-  BOT_OPTIONS_KIND,
-  type ExecuteRoundParams,
-  type RoundRuntimeContext,
-} from './round-types.js'
+import { BOT_CATALOG_KIND, BOT_CONVERSATION_KIND, BOT_OPTIONS_KIND, type ExecuteRoundParams, type RoundRuntimeContext } from './round-types.js'
 
 export interface RoundToolBridgeState {
   subagents?: ReturnType<typeof createManagedSubagents>
@@ -67,11 +52,13 @@ export async function startRoundEditServer(input: {
   if (params.receiptTransfer) return transferBridge(ctx, params, privateCwd)
   const { jobId, convId, assistantId, controller, diffs, waiters } = params
   const collecting = params.matterIntent === 'collectEvidence'
-  const nonInteractive = collecting || !!params.matterId && (params.receivingSummary || params.matterManualSummary)
+  const applying = parseSkillApplication(params.rawPrompt)
+  const goal = applying ? undefined : playbookGoal(params)
+  params.playbookAutomatic = !!goal && !params.matterId
+  const nonInteractive = !!goal || collecting || !!params.matterId && (params.receivingSummary || params.matterManualSummary)
   const receipts = receiptGuard(params)
   let clarificationNeeded = params.historyGap === true
   let needsFreshApproval = false
-  const applying = parseSkillApplication(params.rawPrompt)
   // A managed brief can explicitly protect unrelated files ("不要修改 README.md 或其他文件").
   // Keep global stops and live interaction refusals. The granted paths and per-write approval still apply.
   const intent = params.matterId && params.delegation?.treeRoot
@@ -90,6 +77,7 @@ export async function startRoundEditServer(input: {
   }
   const pendingInteractions = new Set<string>()
   const checkInteractionWrite = () => {
+    if (params.playbookProofOnly) throw new WorkbenchError('FORBIDDEN', '补测只读，禁止写入。', 403)
     if (pendingInteractions.size) throw new WorkbenchError('CONFLICT', '请等待当前交互答复后再写入工程。', 409)
     if (previewOnly) throw new WorkbenchError('FORBIDDEN', '本轮仅预览或未确认继续，本次写入已阻止。请勿换路径或使用后台任务重试。', 403)
   }
@@ -98,6 +86,7 @@ export async function startRoundEditServer(input: {
 
   const adapter = getDefaultAgentRuntimeRegistry().get(params.host)
   const verifyScope = async (writing: boolean) => {
+    if (writing && params.playbookProofOnly) throw new WorkbenchError('FORBIDDEN', '补测轮只读。', 403)
     const checkout = params.checkoutSnapshot
     if (!checkout || typeof checkout.projectId !== 'string' || controller.signal.aborted || ctx.isClosing()) {
       throw new WorkbenchError('CANCELED', '本轮工程访问已失效。', 409)
@@ -351,8 +340,10 @@ export async function startRoundEditServer(input: {
   const canDispatch = params.matterId ? adapter?.channelCollaboration?.delegate : !adapter?.ordinaryOnly
   const base = !params.professional && canDispatch && delegation && !params.fromQueuedNote && !params.fromExternalRequest && !params.matterExpert
     ? delegation.createToolBridge(caller) : undefined
-  const delegationTools = params.professional || params.matterId && !adapter?.channelCollaboration?.reportMatter
+  const originalTools = params.professional || params.matterId && !adapter?.channelCollaboration?.reportMatter
     ? undefined : matterTools(ctx, params, base)
+  const delegationTools = goal && !params.matterId
+    ? playbookBridge(ctx, params, originalTools, goal, () => verifyScope(false)) : originalTools
   const boundChoices = params.home?.maps.flatMap(map => map.members.flatMap(member =>
     member.choices.filter(c => c.projectId === projectId && c.root === params.checkoutRoot)
       .map(choice => ({ choice, readOnly: member.readOnly || choice.viewOnly }))))
@@ -379,6 +370,8 @@ export async function startRoundEditServer(input: {
     },signal),
   }) : undefined
   let prompt = await prepareMatterPrompt(ctx, params, caller)
+  if (goal || params.matterId && !['status','answer'].includes(params.matterIntent ?? ''))
+    prompt += '\n\n' + playbookInstructions(!!goal && !params.matterId)
   if (gitTools) {
     const names = new Map(gitTools.definitions.map(({ name }) => [name, adapter?.resolveToolName(name) ?? name]))
     const facts = params.operations!.facts.filter(allowFact)

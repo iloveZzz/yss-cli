@@ -1,3 +1,5 @@
+import { capturePlaybook } from './playbook.js'
+import { observationSummary } from './playbook-turn.js'
 import { permittedFile } from './operation-intent.js'
 import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -307,11 +309,15 @@ export function finalizeRound(
     ...ctx.directoryRepo.find(BOT_EVIDENCE_KIND,jobId),
     id: jobId,
     captured: !params.uncertainWrites?.size,
+    ...(!params.uncertainWrites?.size ? capturePlaybook(ctx, params) : {}),
     changeCount: params.uncertainWrites?.size ? null : files.length,
     ...(params.uncertainWrites?.size ? { uncertainPaths: [...params.uncertainWrites] } : {}),
     files,
     ...(guiEvidenceIndex.length > 0 ? { guiEvidence: guiEvidenceIndex } : {}),
   }
+
+  if (params.playbookAutomatic && resultPayload) resultPayload.observationSummary = params.uncertainWrites?.size
+    ? '写入结果尚未核实，未采信本轮结果' : observationSummary(params)
 
   const memoryCandidate =
     !params.isChannel && !params.delegation && !params.receivingSummary && !params.matterId && finalStatus === 'completed' &&
@@ -749,7 +755,9 @@ export function buildRoundEvidence(
     writeFailures,
     files,
   }
-  if (stored?.observations && captured) report.observations = stored.observations
+  if (captured || job.status === 'interrupted') report.observations = asArray(stored?.observations)
+    .map(({scenario,steps,actual,environment,kind,outcome,limits,version,head,clauses}) =>
+      ({scenario,steps,actual,environment,kind,outcome,limits,version,head,clauses}))
   if (expectedDelivery.length > 0) {
     report.delivery = expectedDelivery.map(label => ({
       label,

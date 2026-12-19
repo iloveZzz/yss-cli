@@ -1,4 +1,3 @@
-import { sha256 } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
 import { asObject, asArray } from '../local-bot-prompt.js'
 
@@ -26,17 +25,7 @@ function checkTeam(binding: ModelRow, detail: ModelRow, digest: unknown, verifie
   const items = Array.isArray(binding.lockedItemIds) ? binding.lockedItemIds : []
   if (items.length && binding.bindingState !== 'drifted' && items.every(id => verified.has(id)))
     return { version: '自动实测 · ' + binding.specDigest, gaps: [] }
-  const facts = asArray(asObject(value.reader).evidence)
-  const delivery = sha256(JSON.stringify([binding.bindingId, digest]))
-  const covered = items.length && items.every(item => {
-    const subject = sha256(JSON.stringify([binding.roundId, binding.goalVersion, item]))
-    const receipt = facts.findLast(entry => entry.version === binding.specDigest && entry.actor &&
-      asObject(entry.signed).subject === subject)
-    const signed = asObject(receipt?.signed)
-    return signed.outcome === 'accept' && Array.isArray(signed.deliveries) && signed.deliveries.includes(delivery)
-  })
-  if (!covered) return unavailable('当前冻结版本和原委托范围缺少可核实的团队签收回执。')
-  return { version: '团队原始签收 · ' + binding.specDigest, gaps: [] }
+  return unavailable('当前冻结版本和原委托范围缺少可核实的团队实测。')
 }
 
 /** Keep only minimal facts, never team credentials, full reports or artifacts. Signing always requests a new reading. */
@@ -45,7 +34,7 @@ export class MatterDeliveryOrigins {
 
   constructor(private readonly ports: MatterOriginPorts) {}
 
-  private key(row: ModelRow) { return JSON.stringify([row.version, row.teamBinding, asArray(row.freezes).at(-1)]) }
+  private key(row: ModelRow) { return JSON.stringify([row.version, row.measuredItems, row.teamBinding, asArray(row.freezes).at(-1)]) }
 
   async refresh(row: ModelRow | null, _force: boolean) {
     if (!row || !this.ports.teamDetail) return

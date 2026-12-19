@@ -28,7 +28,7 @@ watch([() => props.item, retry], async ([item], _, cleanup) => {
     original.value = { text: item.original, version: item.version }
     return
   }
-  if (props.team || !/^(decision|scope|test):/.test(item.id)) return
+  if (props.team || !/^(decision|scope|test|bot):/.test(item.id)) return
   const request = new AbortController()
   cleanup(() => request.abort())
   loading.value = true

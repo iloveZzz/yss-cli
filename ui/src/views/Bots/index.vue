@@ -3135,7 +3135,7 @@ function returnFromProgress(event: Event) {
   element?.focus({ preventScroll: true })
   drawerOrigin = undefined
 }
-const hideMatterPane = shallowRef(false)
+const hideMatterPane = shallowRef(true)
 const { width: workspaceWidth } = useElementSize(useTemplateRef<HTMLElement>('workspaceRoot'))
 const wideMatter = computed(() => (workspaceWidth.value || windowWidth.value) >= Math.max(showDesktopNav.value ? 1360 : 1120,
   (showDesktopNav.value ? layout.value.navWidth : 0) + layout.value.matterWidth + 640))
@@ -3143,12 +3143,12 @@ const matterBoundaries = computed(() => new Set(historyRounds.value.filter((job,
   job.bot.matterId && rows[index - 1]?.bot.matterId !== job.bot.matterId).map(job => job.id)))
 const matterOutcomes = computed(() => {
   const outcomes = new Map<string, (typeof matters.items)[number]>()
-  if (!channelOwner.value || matters.currentId || !matters.canManage || matters.summaryOnly || matters.uncertain) return outcomes
+  if (!channelOwner.value || !matters.canManage || matters.summaryOnly || matters.uncertain) return outcomes
   const latest = new Map<string, string>()
   for (const job of historyRounds.value) if (job.bot.matterId) latest.set(job.bot.matterId, job.id)
   for (const item of matters.items) {
     const id = latest.get(item.id)
-    if (id && item.plan?.steps.some(step => step.write)) outcomes.set(id, item)
+    if (id) outcomes.set(id, item)
   }
   return outcomes
 })
@@ -3340,7 +3340,7 @@ const matterNodes = computed(() => convDelegations.value?.conversationId === sel
 const transfer = shallowRef<{ text: string; recipientIds: string[]; target: string }>()
 watch(draftKey, () => {
   explicitSettings.value = false
-  hideMatterPane.value = false
+  hideMatterPane.value = true
   matterDialog.value = undefined
   mentionOpen.value = matterDrawer.value = false
   imageUploadNotice.value = ''
@@ -3462,7 +3462,7 @@ async function openMatterDialog(action: MatterDialog, ids?: string[]) {
 async function selectMatter(conversationId: string, matterId = '') {
   navOpen.value = false
   setupGuideOpen.value = false
-  hideMatterPane.value = false
+  hideMatterPane.value = true
   if (form.value === 'new-dialogue') closeForm()
   await state.chooseMatter(conversationId, matterId)
   if (matterId) {
@@ -3517,6 +3517,10 @@ function manualStep() {
   document.getElementById('bot-draft')?.focus()
   pulseComposer()
 }
+async function openOutcome(id: string) {
+  if (matters.currentId !== id) await selectMatter(selected.value, id)
+  if (matters.currentId === id) revealMatterDetails(document.activeElement)
+}
 function revealMatterDetails(launcher: EventTarget | null) {
   if (wideMatter.value && !showDesktopVisualPane.value) {
     if (!wideSettings.value && settingsOpen.value) toggleSettingsPane(false)
@@ -3562,7 +3566,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
   </DefineHomeTrigger>
   <DefineMatterIndex v-slot="{ query }">
     <BotMatterDirectory v-if="channelOwner && catalog && !setupGuideOpen" :catalog="catalog" :items="matters.items" :query="query"
-      :selected="matters.currentId" :can-create="matters.canCoordinate" @choose="selectMatter" @create="openMatterDialog('create')" />
+      :selected="matters.currentId" @choose="selectMatter" />
   </DefineMatterIndex>
   <DefineMatterDetails>
     <div v-if="pendingHomeMatter && channelOwner && catalog && conv && matters.canManage && !dshWorkbenchView" class="px-2 py-2 text-xs">
@@ -4117,9 +4121,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <Button v-if="matters.current && !desktopMatter" type="button" size="sm" variant="ghost" aria-label="查看进度" title="查看进度" @click="revealMatterDetails($event.currentTarget)">
               <ListChecks /><span class="channel-action-label">查看进度</span>
             </Button>
-            <Button v-if="matters.canCoordinate" type="button" size="sm" variant="ghost" class="text-primary" title="新建事项" aria-label="新建协作事项" @click="openMatterDialog('create')">
-              <Plus /><span class="channel-action-label">新建事项</span>
-            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger as-child>
                 <Button type="button" size="sm" variant="ghost" aria-label="更多频道操作" title="更多频道操作"><Ellipsis /></Button>
@@ -4349,7 +4350,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   <p v-for="h in view.continuationHistory.filter(h => h.rootRoundId === job.id)" :key="h.id + ':' + h.revision" class="my-2 whitespace-pre-wrap break-words">{{ h.createdAt }} · {{ h.status || h.reason }} {{ h.text }} {{ h.supplements?.join('\n') }}</p>
                 </details>
                 <ChannelMatterOutcome v-if="matterOutcomes.has(job.id)" :item="matterOutcomes.get(job.id)!"
-                  :name="state.memberName" @open="selectMatter(conv.id, $event)" />
+                  :name="state.memberName" @open="openOutcome($event)" />
                 <Button v-if="previewResume?.id === job.id && !dshWorkbenchView && !matters.summaryOnly &&
                     !matters.capabilities.some(m => m.assistantId === job.bot.assistantId && m.tools.preview)"
                   type="button" variant="outline" size="sm" class="my-1" @click="openChannelSkills()">检查原型预览授权</Button>
@@ -5328,7 +5329,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <p>原对话还有 {{ matters.unfinished.length }} 件未结事项，办结或明确终止后才能转入历史。</p>
           <Button v-for="row in matters.unfinished" :key="row.id" type="button" size="lg" variant="outline" class="h-auto whitespace-normal py-2"
             @click="selectMatter(row.conversationId,row.id)">返回「{{ matterName(row, matters.items) }}」 · {{ matterStatusLabel(row) }}</Button>
-          <Button v-if="matters.canCoordinate" type="button" size="lg" variant="outline" @click="closeForm(); openMatterDialog('create')">在本对话另建事项</Button>
         </div>
         <div v-else-if="shownForm === 'new-dialogue'" class="grid gap-3 text-sm">
           <p class="text-muted-foreground">当前消息、追踪和草稿会移入只读历史。</p>

@@ -33,6 +33,10 @@ export function roundApproval(
   ) => {
     await verifyWriteScope(target.action === 'commit' ? undefined : target.path, target.action === 'commit', !!target.pushTarget)
     signal.throwIfAborted()
+    if (params.playbookAutomatic && !applying && target.action !== 'commit') {
+      params.playbookBlocked = '当前写入需要额外授权，已保留原实测。'
+      throw new WorkbenchError('FORBIDDEN', params.playbookBlocked, 403)
+    }
     if (waiters.size) throw new WorkbenchError('CONFLICT', '已有待确认的操作，请等待答复。', 409)
     const checkout = params.checkoutSnapshot!
     const scope = params.folderScope!

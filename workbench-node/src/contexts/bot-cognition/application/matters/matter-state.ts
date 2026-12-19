@@ -312,7 +312,7 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
     const affected = matter.checks.filter(c => ['returned', 'failed', 'stale'].includes(c.status)).length
     const retained = matter.checks.filter(c => c.status === 'passed' && !unavailable.some(e => e.id === c.evidenceId)).length
     const change = matter.checks.find(c => c.status === 'stale')?.reason?.split('，')[0]
-    gaps.push((change ? change + '。' : '') + affected + ' 项需复验，' + retained + ' 项保留。旧签收不生效。')
+    gaps.push((change ? change + '。' : '') + affected + ' 项需复验，' + retained + ' 项保留。旧版意见单独保留。')
   }
   const roles = matter.checks.filter(c => c.status === 'pending' && ['研发排查结果', 'QA 独立核查结果', '产品提供验收标准', '研发提供工作量评估', '前端抓包结果', '后端日志核查结果'].includes(c.expected))
   if (roles.length) gaps.push('尚缺' + roles.map(c => c.expected).join('、') + '。')
@@ -359,6 +359,6 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
   else if (failures.length || scope || matter.deliveries.some(d => !d.accepted)) matter.status = 'blocked'
   else matter.status = 'pending'
   matter.blockers = ready ? [] : gaps
-  matter.nextStep = matter.takenOver ? '已接管。' + (ready ? '结果已收齐，可核对签收或恢复主持。' : gaps[0] ?? '请明确办理下一步。')
+  matter.nextStep = matter.takenOver ? '已接管。' + (ready ? '结果已收齐，可查看原始依据。' : gaps[0] ?? '请明确办理下一步。')
     : gaps[0] ?? '等待主持协调。'
 }

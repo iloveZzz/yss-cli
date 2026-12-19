@@ -105,6 +105,12 @@ export function readDeliveryRound(ctx: DeliveryRuntimeContext, id: string, attem
 }
 
 /** Fetch prepared round preview (`DeliveryPreview`) before calling `send`. */
+export function automaticEdit(ctx: DeliveryRuntimeContext, scope: ReturnType<typeof currentScope>) {
+  return (scope.draft.purpose === 'implement' || scope.draft.purpose === 'fix') &&
+    scope.implement.permissionLimit === 'requestEdit' &&
+    ctx.findAssistantOptions(scope.implement.assistantId)?.permission === 'fullAccess'
+}
+
 export function readDeliveryPreview(ctx: DeliveryRuntimeContext, id: string, requestId: string) {
   assertPlatformSupported()
   const task = loadDeliveryTask(ctx, id)
@@ -123,6 +129,7 @@ export function readDeliveryPreview(ctx: DeliveryRuntimeContext, id: string, req
     id: task.id,
     requestId: attempt.requestId,
     previewDigest: attempt.previewDigest,
+    automatic: !!attempt.input.inspect && attempt.input.edit && automaticEdit(ctx,scope),
     plan: {
       project: toBotCheckout(project, target.checkout),
       baseline: target.checkout.expectedHead,

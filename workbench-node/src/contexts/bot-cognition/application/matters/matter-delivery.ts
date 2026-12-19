@@ -3,7 +3,7 @@ import type { ModelRow } from '../../../../store.js'
 import { asArray, asObject } from '../local-bot-prompt.js'
 import type { MatterDeliveryOrigins } from './matter-delivery-origin.js'
 
-/** Read the signed delivery; channel control must never mutate the original task or its receipts. */
+/** Read the measured delivery; channel control must never mutate the original task or its receipts. */
 export function projectDelivery(row: ModelRow | null, readable: (id: string) => boolean, origins?: MatterDeliveryOrigins): MatterDelivery | null {
   if (!row) return null
   const scope = asArray(row.scopes).at(-1)
@@ -13,13 +13,7 @@ export function projectDelivery(row: ModelRow | null, readable: (id: string) => 
   if (!scope || !projectIds.length || !projectIds.every(readable)) return null
   const source = asObject(row.source)
   const frozen = asArray(row.freezes).filter(f => f.revision === scope.revision).at(-1)
-  const receipt = asArray(row.receipts).at(-1)
   const origin = origins?.read(row)
-  const signed = !!frozen?.id && !!frozen.digest && !!source.specId && !!source.version && !!receipt && receipt.passed === true &&
-    asObject(receipt.frozen).digest === frozen.digest &&
-    asObject(receipt.frozen).id === frozen.id && asObject(receipt.frozen).revision === scope.revision &&
-    asObject(receipt.source).version === source.version && asObject(receipt.source).specId === source.specId
-  const signedIds = new Set(signed && Array.isArray(receipt?.items) ? receipt.items : [])
   const measured = new Set(Array.isArray(row.measuredItems) ? row.measuredItems : [])
   const items = asArray(scope.items)
   const verified = !!frozen?.digest && !!source.version && !!items.length && items.every(item => measured.has(item.id))
@@ -28,9 +22,7 @@ export function projectDelivery(row: ModelRow | null, readable: (id: string) => 
   if (asObject(row.teamBinding).mode === 'teamBound') {
     if (!origin?.team || !frozen?.digest || asArray(row.freezes).at(-1)?.id !== frozen.id) gaps.push('请核对当前团队交付的冻结版本。')
   } else {
-    if (!verified) gaps.push(...items.filter(item => !signedIds.has(item.id)).map(item => String(item.id)))
-    if (!verified && (!signed || !items.length)) gaps.push('当前受测版本缺少完整的实测依据')
-    if (!verified && row.status !== 'passed' && !gaps.length) gaps.push('原交付仍未通过验收')
+    if (!verified) gaps.push('当前受测版本缺少完整的实测依据', ...items.filter(item => !measured.has(item.id)).map(item => String(item.id)))
   }
   const accepted = gaps.length === 0
   return {

@@ -166,7 +166,6 @@ export function useBotMatters(selected: Ref<string>, isChannel: Ref<boolean>, ar
         remember(id, '')
         if (id === source.value && [403, 409].includes(cause.status)) {
           if (cause.status === 403) { activity.value = undefined; snapshot.value = undefined }
-          if (cause.status === 409 && command.action === 'sign') notice.value = '签收未生效。请核对最新版本、证据和未完成项。'
           void refresh()
         }
         throw cause

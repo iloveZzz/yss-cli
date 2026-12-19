@@ -114,6 +114,7 @@ export interface SharedHttpContext {
 
 /** Scoped route context for `spec-governance` routes (projects-specs, spec-portfolio-analysis, progress-pilot). */
 export interface SpecRoutesContext extends SharedHttpContext {
+  readonly botRounds: BotRoundsService
   readonly specSync: import('../../contexts/spec-governance/index.js').SpecSyncService
   observationId(): number
   refreshProjection():number

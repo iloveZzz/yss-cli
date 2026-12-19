@@ -151,6 +151,10 @@ export interface ActiveRun {
 }
 
 export interface ExecuteRoundParams {
+  playbookAutomatic?: boolean
+  playbookBlocked?: string
+  playbookProofOnly?: boolean
+  playbook?: import('./playbook.js').PlaybookRun
   operations?: import('./operation-intent.js').OperationIntent
   projectAccess?: import('../related-folders.js').ScopeAccess
   verifySubagentRecipient?: () => void

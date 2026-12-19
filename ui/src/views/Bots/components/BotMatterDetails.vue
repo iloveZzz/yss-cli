@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Boxes, CheckCircle2, Circle, CircleAlert, Clock3, ListChecks, Shield, SlidersHorizontal, Square, UserPlus, Users } from '@lucide/vue'
+import { Boxes, CheckCircle2, Circle, CircleAlert, Clock3, ListChecks, Shield, Square, UserPlus, Users } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { deliveryStatusLabel } from '@/features/bot-delivery'
 import { dateLabel, dshWorkbenchView } from '@/services/workbench'
 import type { BotCatalog } from '@/services/workbench-bots'
 import type { ChannelMatter } from '@/services/workbench-matters'
-import { checkLabel, withdrawable, formatVersions, isClosedMatter, minutes, nameOf, scopeLabels, signoffLabels, type MatterDialog } from '../schemas/channel-matter'
+import { checkLabel, withdrawable, formatVersions, isClosedMatter, minutes, nameOf, scopeLabels, type MatterDialog } from '../schemas/channel-matter'
 import BotAvatar from './BotAvatar.vue'
 
 const props = defineProps<{ item: ChannelMatter; catalog: BotCatalog; manage: boolean; canStop: boolean; summaryOnly: boolean }>()
@@ -96,8 +96,6 @@ const projects = computed(() => [...new Set([props.item.projectId,
           <Button v-if="item.status !== 'signoff' && item.checks.some(row => row.evidenceId)" type="button" variant="link" @click="emit('action','return')">退回复验</Button>
         </template>
       </div>
-      <Button v-if="editable" type="button" size="lg" variant="secondary" class="w-full justify-start" @click="emit('action','signoff')"><SlidersHorizontal />签收方式 · {{ signoffLabels[item.signoff] }}</Button>
-      <p v-else>{{ signoffLabels[item.signoff] }}</p>
       </section>
     </details>
 
@@ -134,7 +132,7 @@ const projects = computed(() => [...new Set([props.item.projectId,
       <Button v-if="editable" type="button" variant="link" @click="emit('action','linkDelivery')">关联正式交付</Button>
       </section>
     </details>
-    <p v-if="dshWorkbenchView && live" class="text-xs text-muted-foreground">新增授权、邀请、预算、签收与交接请回到本机办理。</p>
+    <p v-if="dshWorkbenchView && live" class="text-xs text-muted-foreground">新增授权、邀请、预算与交接请回到本机办理。</p>
     <Button v-if="live && canStop" type="button" size="lg" variant="ghost" class="justify-start text-destructive" @click="emit('action','terminate')"><Square />终止事项</Button>
   </div>
 </template>

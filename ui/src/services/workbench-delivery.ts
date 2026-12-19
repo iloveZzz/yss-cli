@@ -121,6 +121,7 @@ export interface DeliveryView extends DeliveryManagement {
   receipts: DeliveryReceipt[] | null
 }
 export interface DeliveryPreview {
+  automatic?: boolean
   id: string; requestId: string; previewDigest: string
   plan: { inspect?: string[]; checks?: string[]; project: BotCheckout; baseline: string; candidatePath: string | null; paths: string[]; actualModel: PiModel | null
     runtimeIdentity: string; prompt: string; round: { edit: boolean; assistantName: string } }
@@ -151,7 +152,7 @@ export const deliveryCommand = <T = unknown>(id: string, body: object) => apiReq
 const request = (id: string, requestId: string) => `${task(id)}/requests/${encodeURIComponent(requestId)}`
 export const getDeliveryPreview = (id: string, requestId: string, signal?: AbortSignal) => apiRequest<DeliveryPreview>(request(id, requestId), { signal })
 export const sendDelivery = (id: string, preview: DeliveryPreview) => apiRequest<{ jobId: string }>(`${request(id, preview.requestId)}/send`, {
-  body: { previewDigest: preview.previewDigest, edit: preview.plan.round.edit }, ...post
+  body: { automatic:preview.automatic, previewDigest: preview.previewDigest, edit: preview.plan.round.edit }, ...post
 })
 export const reconcileDelivery = (id: string, requestId: string, stop: boolean) =>
   apiRequest<{ state: string }>(`${request(id, requestId)}/${stop ? 'stop' : 'reconcile'}`, { body: {}, ...post })

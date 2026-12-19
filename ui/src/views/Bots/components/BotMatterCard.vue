@@ -60,13 +60,6 @@ const retesting = computed(() => props.flow?.nodes.some(n => n.step.independent 
 const viewProgress = computed(() => !props.uncertain && !props.item.writeHolds?.length && !props.item.takenOver &&
   !props.item.sourceChange && !props.item.proposedGoal && !rulesPending.value && !missingApproval.value &&
   !props.item.checkingSources && (props.item.status === 'running' || (props.item.status === 'recheck' && retesting.value)))
-const steps = computed(() => ['确认范围', props.item.readOnly ? '只读核查' : '分工协作', '复验', '报结'])
-const progress = computed(() => {
-  if (props.item.status === 'completed') return 4
-  if (rulesPending.value || props.item.status === 'pending' || (missingApproval.value && !props.item.tasks.length)) return 0
-  if (props.item.status === 'signoff' || (props.item.status === 'summary' && !reports.value.length)) return 3
-  return props.item.status === 'recheck' || retesting.value ? 2 : 1
-})
 const { copy, copied, text: copiedValue } = useClipboard({ legacy: true })
 const copyFailure = shallowRef('')
 async function copyVersion(version: string) {
@@ -144,14 +137,8 @@ const reasons = computed(() => {
       <p v-if="intent" class="text-muted-foreground">最近一轮 · {{ intent }}</p>
       <p v-if="item.home">{{ item.home.name }} · {{ item.home.members.map(p => p.name + (p.readOnly ? '（只读）' : '')).join('、') }}</p>
     </details>
-    <ol v-if="live || item.status === 'completed'" class="matter-steps">
-      <li v-for="(label,index) in steps" :key="label" :class="{ done: index < progress, active: index === progress }">
-        <CircleCheck v-if="index < progress" :size="14" aria-hidden="true" />
-        <span v-else>{{ index + 1 }}</span>{{ label }}
-      </li>
-    </ol>
     <footer class="stats">
-      <Button type="button" size="sm" variant="outline" @click="emit('action', !item.checks.length && manage && live ? 'checks' : 'proof')"><FileCheck /><span v-if="item.checks.length">检查通过 {{ item.checks.length - awaiting.length }}/{{ item.checks.length }}</span><span v-else>待补条件</span></Button>
+      <Button type="button" size="sm" variant="outline" @click="emit('action', 'proof')"><FileCheck /><span v-if="item.checks.length">检查通过 {{ item.checks.length - awaiting.length }}/{{ item.checks.length }}</span><span v-else>查看依据</span></Button>
       <Button v-if="expectedWrites" variant="outline" size="sm" @click="emit('action','proof')">已写回 {{ writes.filter(t => t.task.candidate === 'written').length }}/{{ expectedWrites }}</Button>
       <Button v-if="!expectedWrites" variant="ghost" size="sm" @click="emit('action','proof')">{{ item.readOnly ? '只读核查' : '暂无写回' }}</Button>
     </footer>
@@ -181,7 +168,7 @@ const reasons = computed(() => {
       <Button v-if="coordinate" variant="outline" size="xs" :disabled="busy" @click="emit('action','resume')">手动恢复</Button>
     </div>
     <div v-if="item.takenOver && live" class="caution flex items-center gap-2"><Hand :size="14" />暂停新派发、再派和自动汇总。已启动的轮次仍可回报。</div>
-    <p v-if="item.status === 'stopping'" class="caution">正在核对执行是否全部退出，暂不可重试或签收。</p>
+    <p v-if="item.status === 'stopping'" class="caution">正在核对执行是否全部退出，暂不可重试。</p>
     <p v-if="item.status === 'terminated'" class="caution">已终止，未验收。已发生的修改仍可在证据和追踪中核对。</p>
     <p v-if="live && reports.length" class="flex items-center gap-1 text-primary"><TriangleAlert :size="14" />有结果待汇总 · {{ reports.length }} 批</p>
     <template v-if="manage">
@@ -208,10 +195,6 @@ const reasons = computed(() => {
         <Button v-if="manage && item.deliveryAmbiguous" type="button" size="sm" @click="emit('action','linkDelivery')">选择原交付</Button>
         <Button v-if="manage && !uncertain && canReviewScopes(item) && missingApproval" type="button" size="sm"
           :aria-busy="checkingApproval" @click="emit('action','approveScope')">{{ checkingApproval ? '正在核对申请…' : '核对并授权' }}</Button>
-        <template v-if="manage && item.status === 'signoff'">
-          <Button type="button" size="sm" class="sign-action" :disabled="uncertain || busy || !item.checks.length || !!awaiting.length || !!item.checkingSources || !!item.writeHolds?.length || !!item.sourceChange || !!item.blockers.length" @click="emit('action','sign')">核对并签收</Button>
-          <Button type="button" variant="outline" size="sm" @click="emit('action','return')">退回复验</Button>
-        </template>
         <Button v-if="viewProgress" size="sm" @click="emit('action','trace')">{{ retesting ? '查看复验进度' : '查看执行进度' }}</Button>
         <p v-if="item.checkingSources || item.rounds.some(r => r.intent === 'collectEvidence' && !r.endedAt)" role="status" class="text-xs text-muted-foreground">正在自动核验版本和实测证据</p>
         <Button v-if="manage && !rulesPending && !item.proposedGoal && !item.sourceChange && !item.writeHolds?.length && !item.deliveryAmbiguous && item.status === 'blocked'" type="button" size="sm" @click="emit('action','decision')">补充决定</Button>
@@ -322,15 +305,6 @@ summary { cursor: pointer; font-weight: 500; }
 .caution, .good, .working { border-radius: 8px; font-size: 12px; padding: 7px 10px; }
 .caution { background: #fff5e4; color: #904a09; }
 .good { background: #e5f7ee; color: #14634c; }
-.matter-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
-.matter-steps li { position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; color: var(--muted-foreground); }
-.matter-steps li + li::before { content: ''; position: absolute; right: calc(50% + 13px); width: calc(100% - 22px); top: 9px; border-top: 1px solid var(--panel-line); }
-.matter-steps li.done + li::before { border-color: #65bba5; }
-.matter-steps svg { width: 18px; height: 18px; }
-.matter-steps span { width: 18px; height: 18px; display: grid; place-items: center; border: 1px solid var(--panel-line); border-radius: 50%; font-size: 11px; }
-.matter-steps .active { color: var(--primary); }
-.matter-steps .done { color: #168269; }
-.matter-steps .active span { background: var(--primary); color: var(--primary-foreground); }
 .task-line { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px; padding-block: 9px; }
 .task-line > span:nth-child(3) { grid-column: 1 / -1; grid-row: 2; }
 .matter-card :deep(button) { border-radius: 8px; }

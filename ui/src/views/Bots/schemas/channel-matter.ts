@@ -3,16 +3,13 @@ import { assistantLabel, type Assistant } from '@/services/workbench-bots'
 
 export const matterStatusLabels: Record<MatterStatus, string> = {
   pending: '待处理', running: '执行中', authorization: '待确认', blocked: '受阻', takenOver: '已接管',
-  summary: '待汇总', recheck: '待复验', signoff: '待签收', stopping: '停止待核对', terminated: '已终止', completed: '已办结',
+  summary: '待汇总', recheck: '待复验', signoff: '历史意见', stopping: '停止待核对', terminated: '已终止', completed: '已办结',
 }
 export const checkLabels: Record<MatterCheck['status'], string> = {
   pending: '待验证', passed: '已通过', failed: '未通过', stale: '旧版', returned: '待复验',
 }
 export const scopeLabels: Record<MatterScope['status'], string> = {
   pending: '待确认', approved: '已批准', rejected: '已拒绝', revoked: '已撤销',
-}
-export const signoffLabels: Record<ChannelMatter['signoff'], string> = {
-  default: '按证据自动报结', manual: '人工签收', automatic: '按证据自动报结',
 }
 export function matterName(item: ChannelMatter, items: ChannelMatter[] = []) {
   const title = item.displayTitle
@@ -87,7 +84,7 @@ export function nameOf(id: string, assistants: Assistant[]) {
   return info ? assistantLabel(info, assistants) : id
 }
 
-export type MatterDialog = Exclude<import('@/services/workbench-matters').MatterAction, 'selectHome' | 'createRelatedMatter' | 'block' | 'adoptProject' | 'confirmRules' | 'confirmRecipients' | 'transferReceipt' | 'reassignStep' | 'version' | 'evidence' | 'confirmSource' | 'verifySources' | 'requireSources'> | 'proof' | 'trace'
+export type MatterDialog = Exclude<import('@/services/workbench-matters').MatterAction, 'signoff' | 'sign' | 'selectHome' | 'createRelatedMatter' | 'block' | 'adoptProject' | 'confirmRules' | 'confirmRecipients' | 'transferReceipt' | 'reassignStep' | 'version' | 'evidence' | 'confirmSource' | 'verifySources' | 'requireSources'> | 'proof' | 'trace'
 export const matterDialogTitles: Record<MatterDialog, string> = {
   pauseWrites: '暂停修改', reviewWrites: '核对停写与恢复范围', addRepair: '追加修复与复验',
   proposeSource: '提出来源迁移', keepSource: '保留原来源', replaceSource: '核对来源迁移',
@@ -95,7 +92,7 @@ export const matterDialogTitles: Record<MatterDialog, string> = {
   finish: '手动收尾', withdrawScope: '撤回非必要动作',
   independentGoal: '确认独立目标',
   renameMatter: '编辑显示标题', create: '另建事项', takeover: '接管事项', resume: '恢复主持', terminate: '终止事项', handover: '移交主持',
-  reconcileStop: '核销已退出轮次', summarize: '只恢复汇总', budget: '追加预算', decision: '补充处理决定', signoff: '签收方式', sign: '核对并签收',
+  reconcileStop: '核销已退出轮次', summarize: '只恢复汇总', budget: '追加预算', decision: '补充处理决定',
   return: '退回复验', invite: '临时邀请专家', revokeInvite: '撤销邀请', requestScope: '申请修改范围',
   approveScope: '确认工程和动作', rejectScope: '拒绝所选申请', revokeScope: '撤销修改许可', checks: '补充验收条件',
   linkDelivery: '关联正式交付', proof: '查看证据', trace: '事项追踪',

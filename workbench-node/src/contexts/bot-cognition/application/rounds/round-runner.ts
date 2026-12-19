@@ -1,3 +1,4 @@
+import { runPlaybookTurn } from './playbook-turn.js'
 import { redactToolFields } from '../../domain/trace-redaction.js'
 import { personalForTurn } from '../../domain/memory-policy.js'
 import { mkdirSync, rmSync } from 'node:fs'
@@ -163,7 +164,7 @@ export async function executeRound(
         throw new WorkbenchError('FORBIDDEN', '不能降低当前沙箱限制或向自动任务传递个人材料。', 403)
       }
       params.verifyChannelDelivery?.()
-      const res = await registry.runTurn(host, {
+      const res = await runPlaybookTurn(ctx, params, {
         purpose: 'bot-round',
         dataDir: ctx.store.directory,
         runId: jobId,
@@ -287,7 +288,7 @@ export async function executeRound(
           })
           ctx.onChanged?.()
         },
-      }).finally(() => toolBridge?.subagents?.finish())
+      }, turn => registry.runTurn(host,turn)).finally(() => toolBridge?.subagents?.finish())
       const nextSessionFile = isolated ? undefined : res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
       const liveSession = ctx.contextSync?.getSession(convId)
       const usageSnapshot = computeContextUsageSnapshot({

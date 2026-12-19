@@ -274,6 +274,10 @@ const approvalLabel = computed(() => {
   }
 })
 const hostLabel = computed(() => agentHostLabels[props.job.bot?.runtime?.host ?? 'pi'])
+const observationSummary = computed(() => {
+  const value = objectValue(current.value.result).observationSummary
+  return typeof value === 'string' ? value : ''
+})
 const guidance = computed(() => {
   const rows = objectValue(current.value.result).guidance
   if (!Array.isArray(rows)) return []
@@ -1136,6 +1140,7 @@ const wakeupPromptOpen = shallowRef(false)
         <p v-if="display.result.fallback" class="muted">{{ display.result.fallback }}</p>
         <p v-if="writeNotice" class="bot-notice" role="status">{{ writeNotice }}</p>
         <p v-if="resultError" class="bot-notice" role="status">{{ visibleError }}</p>
+        <p v-if="observationSummary" class="muted" role="status">{{ observationSummary }}</p>
         <ol v-if="guidance.length" aria-label="轮中引导回执" class="grid gap-2">
           <li v-for="(item, index) in guidance" :key="item.id">
             <p class="muted">追加 {{ index + 1 }} · {{ item.label }}</p>
@@ -1249,6 +1254,13 @@ const wakeupPromptOpen = shallowRef(false)
             <template v-else>
               <p v-if="job.bot.checkout" class="muted">{{ evidence.captured && evidence.changeCount != null ? ('已观察 ' + evidence.changeCount + ' 项工程差异') : '本轮工程快照未完整留存' }}</p>
               <p v-if="evidence.uncertainPaths?.length" class="bot-notice">写入结果待核对 · {{ evidence.uncertainPaths.join('、') }}</p>
+              <div v-for="(obs, i) in evidence.observations" :key="'obs-' + i" class="my-2 text-sm break-words">
+                <strong>{{ { test: '实测', prototype: '原型演示', inspection: '文件核对' }[obs.kind] }} · {{ obs.scenario }}</strong>
+                <p>{{ { passed: '通过', failed: '失败', unverified: '未验证' }[obs.outcome] }} · {{ obs.actual }}</p>
+                <p class="muted">{{ obs.steps }} · {{ obs.environment }}</p>
+                <p class="muted break-all">{{ [obs.clauses?.join('、'), obs.version, obs.head].filter(Boolean).join(' · ') }}</p>
+                <p v-if="obs.limits">范围限制 · {{ obs.limits }}</p>
+              </div>
               <p v-if="evidence.reads.length" class="muted break-all">已读取 · {{ evidence.reads.join('、') }}</p>
               <p v-for="(failure, index) in evidence.writeFailures" :key="'failure-' + index" class="bot-notice">{{ failure.path && evidence.uncertainPaths?.includes(failure.path) ? '写入结果待核对' : '写入未成功' }} · {{ failure.reason }}</p>
               <p v-if="evidence.writes.length" class="muted">工具写入记录 · {{ evidence.writes.join('、') }}</p>

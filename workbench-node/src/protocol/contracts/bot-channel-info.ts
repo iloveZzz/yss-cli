@@ -142,8 +142,13 @@ export function workListQuestion(prompt: string) {
   return /^(?:请问|请|帮我|麻烦)?(?:查一下|查查|列出|列一下|看看|看一下|告诉我|汇报一下)?(?:我们|咱们|我|本频道|这个频道)?(?:现在|目前|当前|今天|还有|接下来)?(?:我们)?(?:还|都)?(?:有哪些|有什么|有哪些未完的|剩下哪些|还剩哪些|哪些|所有|全部)?(?:事情|事|待办事项|待办|任务|工作|事项|需求)(?:还|需要|要|没有|没|未|可以|待|正在|的)*(?:做|处理|办|完成|推进|跟进|进行中|列表|清单|有哪些|有什么|进展|进度|状态)?(?:呢|了|吗)?$/.test(text)
 }
 
+export function evidenceQuestion(prompt: string) {
+  return /哪(?:一|个)?版(?:本)?(?:上)?(?:测|验)|测过(?:吗|了|的|没有|什么)|(?:上次|此前|历史).{0,12}(?:实测|测试|验证|验收)|(?:查看|查一下|查|看看|列出)(?:已有|原始|现有)?(?:实测|证据|验收记录|验证记录)|(?:实测|验证|测试|验收)(?:结果|记录|依据|过吗)/.test(prompt) &&
+    !/(?:再测|重测|重新验证|重新运行|复测|复验|修好|修复|实现并|开发并|并验收)/.test(prompt)
+}
+
 export function channelStatusQuestion(prompt: string) {
-  if (workListQuestion(prompt)) return true
+  if (workListQuestion(prompt) || evidenceQuestion(prompt)) return true
   if (!prompt || prompt.length > 256) return false
   let status = false
   for (const clause of prompt.normalize('NFKC').toLowerCase().replace(/\s+/g, '').split(/[,?。;!、]/)) {

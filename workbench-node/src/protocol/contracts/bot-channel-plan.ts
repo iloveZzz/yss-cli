@@ -140,6 +140,36 @@ export function isStepVerified(m: ChannelMatter, step: ChannelStep) {
 }
 
 /** A receipt confirms a particular attempt. A stale result never opens a dependent step. */
+// A reviewer can identify a broken upstream only when exactly one authorized
+// writer owns the affected input. The reviewer remains read-only.
+export function reviewFailure(m: ChannelMatter, step: ChannelStep) {
+  if (!m.plan || !step.write || step.independent || step.readOnly || step.remaining || step.projectChanged ||
+      m.takenOver || m.readOnly || m.writeHolds?.length || m.deferred || m.proposedGoal || m.sourceChange ||
+      m.budget.blockReason || m.deliveryAmbiguous || m.deliveries.length || m.plan.confirmation === 'required' ||
+      m.rounds.some(r => r.pendingPaths?.length) || !m.scopes.some(s => s.status === 'approved' &&
+        !s.withdrawnAt && s.projectId === step.projectId && s.assistantId === step.assistantId)) return
+  const prior = currentTask(m,step)
+  if (!prior?.endedAt || prior.candidate !== 'written' || !prior.validation?.checkedHead || !prior.validation.verified) return
+  for (const check of m.checks) {
+    if (check.status !== 'failed') continue
+    const e = m.evidence.find(item => item.id === check.evidenceId)
+    if (!e?.measured || !e.independent || !e.toolEventIds?.length || !e.jobId || e.stale || e.unavailable?.length ||
+        e.passed || e.at <= prior.endedAt || !e.dependsOn.includes(step.projectId) ||
+        e.versions[step.projectId] !== prior.validation.checkedHead ||
+        !prior.changedFiles.length || !e.files?.some(f => f.projectId === step.projectId && prior.changedFiles.includes(f.path)) ||
+        e.dependsOn.some(id => !e.versions[id] || e.versions[id] !== m.versions[id])) continue
+    const reviewer = m.plan.steps.find(s => s.independent && s.assistantId === e.assistantId && s.needs.includes(step.key))
+    if (!reviewer || currentTask(m,reviewer)?.jobId !== e.jobId) continue
+    const owners = m.plan.steps.filter(s => s.write && reviewer.needs.includes(s.key) &&
+      (check.requiredSources?.names ?? e.dependsOn).includes(s.projectId))
+    if (owners.length !== 1 || owners[0]?.key !== step.key) continue
+    const start = m.rounds.findLast(r => !r.automatic && ['coordinate','continue'].includes(r.intent ?? ''))?.startedAt ?? m.createdAt
+    const failures = m.evidence.filter(item => item.at >= start && item.checkId === check.id &&
+      item.environment === e.environment && item.measured && !item.passed)
+    if (e.at >= start && failures.length < 4 && failures.filter(item => item.actual === e.actual).length === 1) return e
+  }
+}
+
 export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = []): string {
   if (path.includes(step.key)) return '依赖循环，请调整分工'
   if (step.projectChanged) return '工程已变化，请核对分工'
@@ -178,6 +208,7 @@ export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = 
         ? '可派发' : '已定位，等待个人写入授权'
     }
     if (task.status !== 'completed' || decision.decision !== 'accepted') return step.pinned ? '请核对点名成员的未完成工作' : '待核对剩余工作与授权'
+    if (reviewFailure(m,step)) return '可派发'
     // A read-only reviewer may supply missing proof once more for this advance.
     // A failed observation is a result, not a reason to retry until it passes.
     if (!step.write && task.readOnly && !usingCandidate && !inputs.length &&
@@ -203,7 +234,10 @@ export function stepState(m: ChannelMatter, step: ChannelStep, path: string[] = 
     if (step.independent && inputs.length) {
       if (usingCandidate) return '候选已核对，等待写回和复验'
       if (m.takenOver || m.proposedGoal || m.writeHolds?.length || m.budget.blockReason) return '自动分工已暂停'
-      return hasStepProof(m, step) ? '已核实' : '可派发'
+      if (hasStepProof(m, step)) return '已核实'
+      const settledFailure = m.checks.some(c => c.status === 'failed' && m.evidence.some(e =>
+        e.id === c.evidenceId && e.jobId === task.jobId && !e.stale && e.measured))
+      return settledFailure ? '独立实测失败，尚无可用的新版本' : '可派发'
     }
     if (step.write && task.managed) {
       if (task.candidate === 'candidate') {

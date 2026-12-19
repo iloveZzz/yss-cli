@@ -19,7 +19,7 @@ const emit = defineEmits<{
 const { copy, copied } = useClipboard({ legacy:true })
 const group = computed(() => groupOf(props.item))
 const current = computed(() => props.doc.text && props.item.id === 'text:' + props.doc.version)
-const canRead = computed(() => props.item.original || (!props.team && /^(decision|scope|test):/.test(props.item.id)))
+const canRead = computed(() => props.item.original || (!props.team && /^(decision|scope|test|bot):/.test(props.item.id)))
 const related = computed(() => {
   const row = props.item
   const report = row.id.startsWith('summary:') ? 'report:' + row.id.slice(8) + ':' : ''

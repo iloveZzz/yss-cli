@@ -30,13 +30,11 @@ import {
   recordMandateAutoReview,
 } from './delivery-acceptance-service.js'
 import {
-  attachDeliveryEvidenceBasis,
   commitMandateFreeze,
   exportFrozenPatch,
   freezeDeliveryCandidate,
   readDeliveryEvidence,
   readFrozenSnapshot,
-  recordDeliveryEvidence,
   verifyDeliveryCiEvidence,
 } from './delivery-freeze-service.js'
 import {
@@ -336,9 +334,8 @@ export class BotDeliveryService {
       case 'freeze':
         return freezeDeliveryCandidate(this.ctx, task, cmd.manualBasis)
       case 'evidence':
-        return recordDeliveryEvidence(this.ctx, task, cmd)
       case 'attachEvidence':
-        return attachDeliveryEvidenceBasis(this.ctx, task, cmd)
+        throw new WorkbenchError('GONE', '手工补录已停用。工作台按当前受测版本自动采集验证结果。', 410)
       case 'verifyGitlabCi':
       case 'verifyCi':
         return verifyDeliveryCiEvidence(this.ctx, task, cmd)

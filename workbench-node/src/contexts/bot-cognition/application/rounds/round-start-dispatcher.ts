@@ -1,3 +1,5 @@
+import { soloBrief } from './playbook.js'
+import { playbookQuery } from './playbook-intent.js'
 import { publication } from './channel-memory.js'
 import { readChannelContext, permitsRoutedSummary } from './channel-project-summary.js'
 import { channelStatusQuestion } from '../../../../protocol/contracts/bot-channel-info.js'
@@ -19,9 +21,7 @@ import { isReviewBotProfile, maxPermissionForBotProfile } from '../../../../prot
 import type { UserImageAttachmentDto } from '../../../../protocol/contracts/bot-media.js'
 import type { ModelRow } from '../../../../store.js'
 import { BOT_HOME_SELECTION_KIND } from '../../infrastructure/home-workspace-repository.js'
-import {
-  computeBotFolderScope, parseBotAssistantOptions, type BotFolderScope, type LocalBotsAdmin,
-} from '../admin/local-bots-admin.js'
+import { computeBotFolderScope, parseBotAssistantOptions, type BotFolderScope, type LocalBotsAdmin } from '../admin/local-bots-admin.js'
 import { asArray, asObject, type FileDiffRecord } from '../local-bot-prompt.js'
 import { assertMatterRole, planMatter } from '../matters/matter-routing.js'
 import { getFirstRunShapingState } from './round-job-coordinator.js'
@@ -29,11 +29,7 @@ import { fitTurn } from './context-budget.js'
 import { prepareReferences } from './turn-references.js'
 import { usedBaseline } from '../bot-context-sync.js'
 import { executeRound } from './round-runner.js'
-import {
-  BOT_CATALOG_KIND, BOT_FIRST_RUN_SHAPING_KIND, BOT_CONVERSATION_KIND, BOT_OPTIONS_KIND,
-  inferModelSupportsVision, resolveSelectedSkill,
-  type RoundInternalOptions, type RoundRuntimeContext, type RoundWaiter,
-} from './round-types.js'
+import { BOT_CATALOG_KIND, BOT_FIRST_RUN_SHAPING_KIND, BOT_CONVERSATION_KIND, BOT_OPTIONS_KIND, inferModelSupportsVision, resolveSelectedSkill, type RoundInternalOptions, type RoundRuntimeContext, type RoundWaiter } from './round-types.js'
 import { assertInheritedRecipient, resolveTurnContext } from './turn-context-assembler.js'
 import { assembleTurnPromptAndSession } from './turn-prompt-builder.js'
 const REVIEW_EXPLICIT_FIX_INTENT_RE =
@@ -229,7 +225,7 @@ export async function startRound(
       }
       if (continuedBot.accessMode === 'readOnly' || dedicated || channelSettings.channelReadOnly || channelMaterials || group || professional?.readOnly ||
           (target !== main || channel && usesDesktopDraft && !matter?.id) && !directAccess) accessMode = 'readOnly'
-      if (!internal?.delegation && !internal?.matterContinuation && !internal?.delegationWakeup && channelStatusQuestion(trimmedPrompt)) accessMode = 'readOnly'
+      if (!internal?.delegation && !internal?.matterContinuation && !internal?.delegationWakeup && (channelStatusQuestion(trimmedPrompt) || playbookQuery(trimmedPrompt))) accessMode = 'readOnly'
       if (accessMode !== 'readOnly' && directAccess) await directAccess(target, 'write')
       const edit = accessMode === 'fullAccess'
       const needsUpfrontWriteClaim = !useHome && edit && !isDelegationRun
@@ -573,13 +569,16 @@ export async function startRound(
           ? priorWrites(ctx, rounds, conv, !channel, matter?.id) : undefined
         const info = isDirect && !group && !isDelegationRun && !isDelegationWakeup && !matter?.id && !fromQueuedNote &&
           internal?.workspaceAccess ? await readChannelContext(ctx, convId, trimmedPrompt, main, channelSettings, options, internal.workspaceAccess, {
-            includeRoster: usesDesktopDraft && !share && !parsed.channelProject && !internal.matterContinuation && !internal.consultation && !conv.delegationIsolated,
+            assistantId: parsed.assistantId, includeRoster: usesDesktopDraft && !share && !parsed.channelProject && !internal.matterContinuation && !internal.consultation && !conv.delegationIsolated,
             allowStatus: target === main && !!checkoutSnapshot && !channelMaterials && (!deliveryScope || permitsRoutedSummary(professional, internal.manageAudience, !!share)),
             onlyMain: !!parsed.channelProject || folderScope?.mode !== 'default',
           }) : undefined
+        const historySummary = ordinary && !channel && !isDelegationRun && !fromQueuedNote && !externalRequest &&
+          !isMobileClient && !share && !switchModel && folderScope?.mode === 'default' && !conv.delegationIsolated
+          ? soloBrief(ctx,conv,rounds,trimmedPrompt) : undefined
         if (info?.digest) turnContext.staticBaselineDigest += ':channel:' + info.digest
         const { assembled, plan } = fitTurn(reduceHistory => assembleTurnPromptAndSession(ctx, {
-          channelBrief: info?.brief, projectSummary: info?.summary, historyBlock, historyReferenceBytes: bytes + Buffer.byteLength(opinions), reduceHistory, priorWrites: receipts,
+          channelBrief: info?.brief, projectSummary: info?.summary ?? historySummary, historyBlock, historyReferenceBytes: bytes + Buffer.byteLength(opinions), reduceHistory, priorWrites: receipts,
           topicHistory, deliveryScope, independent: !!group, followRound: professional?.followRound,
           receiptTransfer: !!internal?.delegationWakeup?.transfer,
           matterId: matter?.id, expert: !!group || matter?.expert || channelMaterials,

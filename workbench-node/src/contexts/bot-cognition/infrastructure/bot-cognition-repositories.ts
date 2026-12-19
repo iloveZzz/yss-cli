@@ -74,6 +74,7 @@ type BotMemoryKind =
   | 'botProjectFactJournal'
 
 const DIRECTORY_INDEX_PATHS: Partial<Record<BotDirectoryKind, readonly IndexedJsonPath[]>> = {
+  botEvidence: ['$.specId'],
   botChannelMatter: ['$.projectId', '$.status'],
   botChannelReceipt: ['$.bot.conversationId'],
   botConversation: ['$.projectId', '$.status'],

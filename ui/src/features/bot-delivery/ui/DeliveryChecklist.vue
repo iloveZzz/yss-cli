@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { ChevronRight, CircleAlert, CircleCheck, Clock3, FileText, LoaderCircle } from '@lucide/vue'
 import { useVisibleSelection } from '@/hooks/useVisibleSelection'
 import { Button } from '@/components/ui/button'
@@ -23,9 +23,8 @@ const emit = defineEmits<{
   stop: [requestId: string]
   round: [id: string]
   recover: [requestId: string]
-  record: [item?: string]
+  record: []
   evidence: [id: string]
-  observe: [item: string, environment: string, observation: string, passed: boolean]
   review: []
   revise: []
   verifyExisting: []
@@ -45,9 +44,6 @@ const expanded = shallowRef('')
 const report = useTemplateRef('report')
 const interactive = computed(() => props.available && !props.active && !props.previewing)
 const selected = ref<string[]>([])
-const observations = reactive(new Map<string, { environment: string; text: string; outcome: string }>())
-const recording = shallowRef('')
-const observation = computed(() => observations.get(recording.value))
 const logs = ref<Record<string, string>>({})
 const logErrors = ref<Record<string, string>>({})
 async function openLog(event: Event, id: string) {
@@ -113,7 +109,7 @@ const stage = computed(() => {
   if (props.task.status === 'canceling') return '正在取消任务'
   if (props.task.status === 'stopPending') return '正在停止执行'
   if (props.active) return running.value?.job?.startedAt ? '正在执行' : '已提交，等待 Bot 接收'
-  if (props.task.status === 'passed') return '人工验收已通过'
+  if (props.task.status === 'passed') return '已有签收意见'
   if (props.task.status === 'returned') return '已退回'
   if (props.task.status === 'canceled') return '已取消'
   if (props.previewing) return '等待确认派发'
@@ -122,46 +118,22 @@ const stage = computed(() => {
   if (analyze.value) return last.value?.job?.status === 'completed' ? '分析已结束' : '准备分析'
   if (!hasResults.value) return pending.value ? '预览尚未发送' : props.task.frozen ? '等待验收' : '准备执行'
   if (failures.value) return '验收报告 · ' + failures.value + ' 项实测失败'
-  if (props.canPass) return '任务凭证已齐'
-  if (proven.value === rows.value.length && needsReview.value) return '等待独立核对'
+  if (props.canPass) return '自动验收报告已生成'
+  if (proven.value === rows.value.length && needsReview.value) return '实测已记录 · 独立核对另列'
   return '验收报告'
 })
-const firstAction = computed(() => analyze.value ? '开始分析' : purpose.value === 'fix' ? '预览修复'
-  : purpose.value === 'verify' ? '开始验收' : '预览实现')
+const firstAction = computed(() => analyze.value ? '开始分析' : purpose.value === 'fix' ? '开始修复'
+  : purpose.value === 'verify' ? '开始验收' : '开始实现')
 watch(() => props.task.frozen?.version.id, () => {
   selected.value = []
   logs.value = {}
   logErrors.value = {}
-  observations.clear()
-  recording.value = ''
   expanded.value = ''
   filter.value = 'all'
 })
 watch(filter, () => {
   if (report.value) report.value.scrollTop = 0
 })
-watch(() => props.task.evidence?.length, () => {
-  const draft = observation.value
-  const entry = rows.value.find(row => row.id === recording.value)?.evidence.at(-1)
-  if (draft && entry?.basisKind === 'manualObservation' && entry.input.observation === draft.text.trim()
-      && entry.input.environment === draft.environment.trim() && entry.input.outcome === (draft.outcome === 'pass' ? 'passed' : 'failed')) {
-    observations.delete(recording.value)
-    recording.value = ''
-  }
-})
-async function recordExperience(id: string) {
-  if (recording.value === id) {
-    recording.value = ''
-    return
-  }
-  if (!observations.has(id)) observations.set(id, { environment: '', text: '', outcome: '' })
-  recording.value = id
-  expanded.value = ''
-  await nextTick()
-  const form = report.value?.querySelector<HTMLFormElement>('.observation')
-  form?.scrollIntoView({ block: 'nearest' })
-  form?.querySelector('input')?.focus({ preventScroll: true })
-}
 function toggleDetail(id: string) {
   expanded.value = expanded.value === id ? '' : id
 }
@@ -196,12 +168,12 @@ const checkLabels: Record<string, string> = { passed: '命令成功', failed: '�
           <Button v-if="pending && !hasResults" size="sm" :disabled="busy" @click="emit('recover', pending.requestId)">继续预览</Button>
           <Button v-else-if="!purpose && !task.frozen && canRevise" size="sm" :disabled="busy" @click="emit('verifyExisting')">验收已提交版本</Button>
           <Button v-else-if="!task.frozen || analyze" size="sm" :disabled="busy" @click="emit('start')">{{ firstAction }}</Button>
-          <Button v-else-if="canPass" size="sm" :disabled="busy" @click="emit('record')">查看原规格</Button>
+          <Button v-else-if="canPass" size="sm" :disabled="busy" @click="emit('record')">查看实测依据</Button>
           <Button v-else-if="allowRepair" size="sm" :disabled="busy" @click="repair(fixable)">
             {{ scope.draft.repairAfterCheck ? '确认修复范围' : '修复问题' }} · {{ fixable.length }} 项
           </Button>
           <Button v-else-if="needsReview && !task.currentReport && hasResults" size="sm" :disabled="busy" @click="emit('review')">预览独立核对</Button>
-          <Button v-else-if="needsReview && task.currentReport" size="sm" :disabled="busy" @click="emit('record')">核对审查意见</Button>
+          <Button v-else-if="needsReview && task.currentReport" size="sm" :disabled="busy" @click="emit('record')">查看审查意见</Button>
           <Button v-if="task.frozen && !analyze" size="sm" :variant="(!hasResults || (chosen.length && !allowRepair && !canPass && !needsReview)) ? 'default' : 'outline'" :disabled="busy || !targets.length || !!task.candidate?.missing"
             @click="emit('start', targets.map(row => row.id))">
             {{ retryLabel }} · {{ targets.length }} 项
@@ -228,7 +200,7 @@ const checkLabels: Record<string, string> = { passed: '命令成功', failed: '�
           <pre v-else>{{ logs[check.credentialId] ?? '正在读取原始输出…' }}</pre>
         </details>
       </div>
-      <p v-else-if="hasResults && !active && proven < rows.length" class="muted">Bot 核对仅提供线索。未取得实测凭证的项目，请补充验证记录。</p>
+      <p v-else-if="hasResults && !active && proven < rows.length" class="muted">仅列出已有的实测依据，缺少记录的项目未核实。</p>
       <details v-if="scope.draft.repairAfterCheck && allowRepair" class="delivery-fold" open>
         <summary>修复建议 · 确认后才可编辑</summary>
         <pre>{{ suggestedRepair(repairItems(fixable)) }}</pre>
@@ -265,11 +237,6 @@ const checkLabels: Record<string, string> = { passed: '命令成功', failed: '�
           </strong>
           <div class="result-action">
             <Button v-if="row.issue && canRepair" size="sm" variant="ghost" :disabled="busy" @click="repair([row])">修复此项</Button>
-            <Button v-else-if="interactive && !row.passed && !row.failed" size="sm" variant="ghost" :disabled="busy"
-              :aria-expanded="row.experience ? recording === row.id : undefined"
-              @click="row.experience ? recordExperience(row.id) : emit('record', row.id)">
-              {{ row.experience ? recording === row.id ? '收起' : '记录体验' : '补充凭证' }}
-            </Button>
             <Button v-else size="sm" variant="ghost" :aria-expanded="expanded === row.id" @click="toggleDetail(row.id)">
               {{ expanded === row.id ? '收起' : row.passed ? '查看凭证' : '查看详情' }}
             </Button>
@@ -281,23 +248,10 @@ const checkLabels: Record<string, string> = { passed: '命令成功', failed: '�
               <Button v-if="ev.basisAvailable && ev.basisKind" size="sm" variant="outline" :disabled="busy"
                 @click="emit('evidence', ev.id)">查看原始依据</Button>
             </div>
-            <p v-if="row.failed" class="muted">同一版本的失败记录会保留，修复后请在新版本复验。</p>
-            <p v-else-if="row.needsExperience" class="muted">本项含体验要求，请在实际环境操作并记录结果。</p>
-            <Button v-if="interactive && row.needsExperience && !row.experience && !row.failed" size="sm" variant="outline"
-              :disabled="busy" @click="recordExperience(row.id)">记录体验</Button>
+            <p v-if="row.failed" class="muted">保留本版失败记录，修复后的结果按新版本展示。</p>
+            <p v-else-if="row.needsExperience" class="muted">体验意见独立保留，不影响自动实测。</p>
             <details class="delivery-fold"><summary>原验收要求</summary><p>{{ row.text }}</p></details>
           </div>
-          <form v-if="interactive && recording === row.id && observation" class="delivery-form observation"
-            @submit.prevent="emit('observe', row.id, observation.environment.trim(), observation.text.trim(), observation.outcome === 'pass')">
-            <label>体验环境<input v-model="observation.environment" placeholder="例如 macOS · Chrome" required maxlength="2048" /></label>
-            <label>实际操作与结果<textarea v-model="observation.text" rows="2" maxlength="8192" placeholder="描述操作步骤及看到的结果" required /></label>
-            <div class="delivery-modes">
-              <label><input v-model="observation.outcome" type="radio" name="outcome" value="pass" required />符合预期</label>
-              <label><input v-model="observation.outcome" type="radio" name="outcome" value="fail" required />发现问题</label>
-              <Button v-if="!row.experience" type="button" size="sm" variant="ghost" :disabled="busy" @click="recording = ''">收起</Button>
-              <Button type="submit" size="sm" :disabled="busy || !observation.text.trim() || !observation.environment.trim() || !observation.outcome">保存体验记录</Button>
-            </div>
-          </form>
         </article>
         <div v-if="!visible.length" class="report-empty" role="status">
           当前筛选下没有验收项。
@@ -378,11 +332,9 @@ const checkLabels: Record<string, string> = { passed: '命令成功', failed: '�
 .result-status.proven { color: var(--ap-good); }
 .result-status.experience { color: var(--ap-wait); }
 .result-action { grid-area: action; justify-self: end; }
-.result-detail, .observation { grid-column: 1/-1; padding: 4px 12px 8px 32px; }
+.result-detail { grid-column: 1/-1; padding: 4px 12px 8px 32px; }
 .evidence-entry { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; margin-bottom: 6px; }
 .result-detail p { white-space: pre-wrap; margin-bottom: 6px; }
-.result .observation { padding: 12px; border: none; background: var(--brand-color-fill-secondary); border-radius: 6px; margin-bottom: 8px; }
-.observation .delivery-modes button:first-of-type { margin-left: auto; }
 @container checklist (max-width: 620px) {
   .result { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title title" "status action"; padding-block: 4px; }
   .interactive .result { grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-areas: "check title title" ". status action"; }

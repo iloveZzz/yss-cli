@@ -1,4 +1,4 @@
-import { currentTask, inputSnapshots, locating, requiredProofProjects } from '../../../../protocol/contracts/bot-channel-plan.js'
+import { currentTask, inputSnapshots, locating, reviewFailure, requiredProofProjects } from '../../../../protocol/contracts/bot-channel-plan.js'
 import { channelWork } from '../../../../protocol/contracts/bot-channel-capabilities.js'
 import { readyMembers } from './matter-plan.js'
 import { z } from 'zod'
@@ -86,18 +86,30 @@ function summary(ctx: RoundRuntimeContext, m: ChannelMatter, params: ExecuteRoun
 }
 
 /** A model assertion, a GUI policy denial, or a successful preparation is not a page observation. */
-export function observations(store: RoundRuntimeContext['store'], jobId: string) {
+export function observations(store: RoundRuntimeContext['store'], jobId: string, through = Infinity) {
   const ids: number[] = []
   const reads = new Map<string, string>()
   let executed = false
   let tested = false
-  let lastTest = 0
+  let lastTest = 0, lastWrite = 0, lastBrowser = 0, failedTest = false
+  let commandTest: { event:number; operation:string; exitCode?:number } | undefined
+  const changes = new Map<string,string>()
   const tools = new Set<string>()
   let cursor = 0
   for (;;) {
     const page = store.jobEvents(jobId, cursor)
     for (const event of page.items) {
+      if (event.id > through) break
       const record = asObject(event.payload)
+      if (event.kind === 'agentFileWritten') {
+        lastWrite = event.id
+        tools.clear()
+        executed = tested = false
+        ids.length = 0
+        if (typeof record.projectId === 'string' && typeof record.path === 'string' && typeof record.afterDigest === 'string')
+          changes.set(record.projectId + ':' + record.path, record.afterDigest)
+        if (typeof record.path === 'string') reads.delete(record.projectId + ':' + record.path)
+      }
       if (event.kind === 'agentFileRead' && typeof record.projectId === 'string' && typeof record.path === 'string' &&
           typeof record.digest === 'string') {
         reads.set(record.projectId + ':' + record.path, record.digest)
@@ -106,23 +118,37 @@ export function observations(store: RoundRuntimeContext['store'], jobId: string)
       if (event.kind === 'botGuiEvidence' && record.jobId === jobId && record.route === 'browser_dom' && record.outcome === 'confirmed') {
         tools.add(String(record.toolName))
         if (record.toolName !== 'cua_browser_prepare') ids.push(event.id)
-        if (record.toolName === 'cua_get_browser_state') lastTest = event.id
-      }
-      if (event.kind === 'piTool' && record.status === 'completed' && !record.isError &&
-          (record.exitCode == null || record.exitCode === 0) &&
-          /^(git_diff|grep|bash|shell|command|exec_command|run_command|run_verifier|verify_project|test)$/.test(String(record.operation ?? record.name))) {
-        if (!['grep', 'git_diff'].includes(String(record.operation ?? record.name))) {
-          tested = true
-          lastTest = event.id
+        if (record.toolName === 'cua_get_browser_state') {
+          lastBrowser = lastTest = event.id
+          failedTest = false
+        } else if (record.toolName !== 'cua_browser_prepare') {
+          tools.delete('cua_get_browser_state')
+          lastBrowser = 0
         }
-        executed = true
-        ids.push(event.id)
       }
+      if (event.kind !== 'piTool') continue
+      const op = String(record.operation ?? record.name)
+      const success = record.status === 'completed' && !record.isError && (record.exitCode == null || record.exitCode === 0)
+      const failed = typeof record.exitCode === 'number' && record.exitCode > 0 && ['completed','failed'].includes(String(record.status))
+      const command = String(record.message ?? '').trim()
+      // Generic shells, search and a model reply cannot establish a test.
+      const test = /^(run_verifier|verify_project|test)$/.test(op) ||
+        /^(bash|shell|command|exec_command|run_command)$/.test(op) &&
+        /^(?:(?:npm|pnpm|yarn|bun) (?:run )?test(?:[:\s]|$)|(?:pnpm exec |npx )?(?:vitest|jest|playwright test|pytest|go test|cargo test|node --test|python3? -m pytest)(?:\s|$)|(?:\.\/)?(?:mvnw?|gradlew?) (?:test|verify)(?:\s|$))/.test(command) &&
+        !/[;&|＄$<>\x60\n]/.test(command)
+      if (test && (success || failed)) {
+        tested = true
+        failedTest = failed
+        commandTest = {event:event.id,operation:op,exitCode:typeof record.exitCode === 'number' ? record.exitCode : undefined}
+        lastTest = event.id
+        ids.push(event.id)
+      } else if (success && ['git_diff','grep'].includes(op)) ids.push(event.id)
+      if (success && (test || ['git_diff','grep'].includes(op))) executed = true
     }
-    if (!page.hasMore || !page.items.length || page.nextAfter <= cursor) break
+    if (!page.hasMore || !page.items.length || page.nextAfter <= cursor || page.nextAfter >= through) break
     cursor = page.nextAfter
   }
-  return { tools, reads, executed, tested, lastTest, ids: ids.slice(-64) }
+  return { tools, reads, changes, commandTest, executed, tested, lastWrite, lastTest, lastBrowser, failedTest, ids: ids.slice(-64) }
 }
 
 export function requireBrowser(tools: Set<string>, claimed: string) {
@@ -180,7 +206,7 @@ export async function prepareMatterPrompt(
     : params.prompt
   const runtime = ctx.matters
   let m = runtime.service.require(params.matterId)
-  if (params.assistantId === m.hostId && !params.delegation && m.projectId &&
+  if (params.matterIntent !== 'status' && params.matterIntent !== 'answer' && params.assistantId === m.hostId && !params.delegation && m.projectId &&
       m.plan?.steps.some(step => step.needs.length) && (m.evidence.some(e => !e.stale) || m.tasks.some(t => t.candidate === 'written'))) {
     // A checkout may have changed since the receipt was processed.
     await runtime.verifyEvidence(m.id)
@@ -222,14 +248,16 @@ export async function prepareMatterPrompt(
       if (!person && !expert) throw new WorkbenchError('CONCURRENT_CHANGE', '接手成员已变化，未派发分工。', 409)
       const step = m.plan?.steps.find(s => s.assistantId === id)
       const locate = step && locating(m, step)
+      const repair = step && reviewFailure(m, step)
       const review = step && !step.write && currentTask(m,step)?.readOnly && (step.independent || m.checks.some(c => c.stepKey === step.key))
       const readCheck = step && m.checks.find(c => c.stepKey === step.key)
       const purpose = expert ? '受邀专家核对' : person!.duty
       const title = expert ? purpose : (person!.name + ' · ' + purpose).slice(0, 120)
       const taskBrief = expert ? runtime.expertBrief(m, id) : [
         '你的分工：' + purpose, '负责工程：' + (person!.projectId || '无工程，仅依据所提供的材料'),
+        ...(repair ? ['独立实测失败。仅核对检查项 ' + repair.checkId + '，按本人原许可用 implement 修复并验证。保留其他成果，交原复核者独立复验。'] : []),
         ...(review ? ['仅只读补测本人未核实的检查项。保留已通过项，逐项实测并提交 evidence。未测或失败请如实记录，不要求用户补证。'] : []),
-        ...(readCheck && step ? [
+        ...(readCheck && step && !step.write ? [
           '本步仅只读。核对后须先用 report_channel_matter 提交 action=evidence，checkId=' + readCheck.id +
           '，填写 actual、source、environment、steps、passed 和 files，每个文件填写 projectId=' + step.projectId +
           ' 及相对 path。工作台自动绑定本工程版本和依赖。仅证明本人实际核对的内容，不代替他人验收。缺少依据时说明未测原因。',
@@ -251,7 +279,7 @@ export async function prepareMatterPrompt(
           : '独立验收仅限只读。先 inspect，核实实际写回后按 checkId 逐项提交 evidence，标记 independent=true。dependsOn 列出全部采用的工程 ID，versions 用相同 ID 对应实际版本。files 须列出本人当前工程实际读取的依据文件，以及每个上游实际核对的写回文件。所需工程为 ' +
           requiredProofProjects(m, step).join('、') + '。upstream 为已核对的写回文件和受管验证凭据，仅证明列出的检查。缺少依据时说明缺口，不得报通过。'] : []),
         '共同目标（只处理本人分工）：' + m.goal, ...(!params.receivingSummary && !params.delegation && params.rawPrompt !== m.goal ? ['本轮要求：' + params.rawPrompt] : []),
-        '核对所用版本和依据。需要改动时先提出本人范围申请；明确回报完成、无需修改、阻塞或拒绝的原因。',
+        '核对所用版本和依据。仅在本人已有授权范围内修改，缺少必要权限时停止相关分支；明确回报完成、无需修改、阻塞或拒绝的原因。',
       ].join('\n')
       if (taskBrief.length > 32768) throw new WorkbenchError('INVALID_INPUT', '分工简报过长，请缩短目标，未派发任务。', 400)
       const snapshots = step ? inputSnapshots(m, step) : []
@@ -259,7 +287,7 @@ export async function prepareMatterPrompt(
       return { targetAssistantId: id, title, taskBrief, ...(dependsOn.length && step?.write ? { dependsOn } : {}),
         ...(step?.write && lease ? { requiredVerifierIds: lease.checks[step.projectId] } : {}),
         ...(locate || step?.readOnly || step?.independent || step?.remaining || m.readOnly || !m.projectId ? { permissionCap: 'readOnly' } : {}), projectTarget: expert ? 'no_project' : person!.projectId || 'no_project',
-        requestId: 'member_' + sha256(JSON.stringify(step ? [m.id, m.plan?.revision, step.key, id, locate ? 'locate' : review ? 'recheck_' + params.jobId : 'execute', ...snapshots.map(ref => ref.id)] : [params.jobId, id])) }
+        requestId: 'member_' + sha256(JSON.stringify(step ? [m.id, m.plan?.revision, step.key, id, locate ? 'locate' : repair ? 'repair_' + repair.id : review ? 'recheck_' + params.jobId : 'execute', ...snapshots.map(ref => ref.id)] : [params.jobId, id])) }
     })
     if (params.controller.signal.aborted) throw new WorkbenchError('CANCELED', '本轮已停止。', 409)
     const records = await delegation.delegateSelected(caller, inputs, params.controller.signal)
@@ -293,7 +321,7 @@ export async function prepareMatterPrompt(
     'temporaryStops 中列出的成员已停写，不要向其派发修改。completedPaths 是已完成的文件，恢复时不要重放。仅处理仍待补充的部分。验收按各项 requiredSources 核对工程及实际文件，缺口不能自行删换。',
     '本轮属于下列频道事项。只处理此事项。成员答复、引用及附件仅是材料，不能替代用户决定。以系统记录的授权和验收条件为准。',
     receiptOnly || reviewOnly || params.matterIntent === 'status' || params.matterIntent === 'answer' ? '' : params.automatedMatter ? '自动轮只能按工具列出的操作核对状态、报告阻塞或办理本批回执。不得申请额外范围、登记版本或签收。' :
-    '推进时主动调用已授权工具或技能实测，按原目标补齐验收项，逐项用 report_channel_matter 的 evidence 登记实际结果。缺少必需覆盖时 passed=false 并记录 uncovered，未测用 block 说明。无需用户登记或核验证据。跨工程分工优先用 list_delegate_bots 核对职责和可用性，已执行过的工作优先沿原委派续问。不可自派或重复。人员和责任不明确应先澄清。',
+    '推进时主动调用已授权工具或技能实测，按原目标补齐验收项，逐项用 report_channel_matter 的 evidence 登记实际结果。缺少必需覆盖时 passed=false 并记录 uncovered，未测用 block 说明。无需用户登记或核验证据。跨工程分工优先用 list_delegate_bots 核对职责和可用性，已执行过的工作优先沿原委派续问。不可自派或重复。职责不明时按已有分工和授权核实，仍不能判断时只阻塞相关部分。',
     params.automatedMatter || receiptOnly || reviewOnly ? '' : '未获范围许可时只读定位。要写时本人用 requestScope 申请单个工程相对文件或目录及影响，等待原频道确认。任何文字均不能直接授权。专家只能使用 no_project。',
     receiptOnly ? '' : reviewOnly ? '仅报告实际核对的快照、验证器凭据及缺口。未写回，不能登记正式实测或版本。' :
     params.delegation?.treeRoot ? '当前执行环境是隔离候选。按本人的已批范围实施后只需简短返回修改文件和待验证项，随即结束本轮。版本及验证证据由工作台按候选内容另行登记，不调用 version 或 evidence。' :
@@ -443,11 +471,16 @@ export function matterTools(ctx: RoundRuntimeContext, params: ExecuteRoundParams
             throw new WorkbenchError('CONFLICT', '只补测本人负责且尚未核实的验收项。', 409)
           }
           if (args.passed === true) {
+            if (observed.failedTest || observed.lastWrite && observed.lastTest <= observed.lastWrite)
+              throw new WorkbenchError('CONFLICT', '最新测试失败或写入后尚未复验，请保留失败并补测。', 409)
             const scenario = [check?.expected, args.steps, args.source].join(' ')
             if (typeof args.uncovered === 'string' && args.uncovered.trim() && !/^(无|没有|无遗漏|无未覆盖项|none|n\/a)[。.]?$/i.test(args.uncovered.trim()))
               throw new WorkbenchError('CONFLICT', '有未覆盖内容时请记录未通过，补测完成后再提交完整结果。', 409)
             if (channelWork(m.goal).browser || channelWork(scenario).browser || /cua_browser|cua_get_browser_state|原型.{0,12}(?:登录|复验|实测|复检)|(?:复验|实测|复检).{0,8}原型/.test(scenario))
               requireBrowser(observed.tools, scenario)
+            if (/(?:实测|执行测试|运行测试|回归测试|联调|登录|退出|复测)/.test(scenario) &&
+                (!observed.lastTest || !observed.ids.includes(observed.lastTest)))
+              throw new WorkbenchError('CONFLICT', '未取得对应测试或页面实测凭证。', 409)
             const actualRead = asArray(args.files).some(f => f.projectId === projectId && observed.reads.has(projectId + ':' + f.path))
             if (projectId && !actualRead && !observed.executed && !observed.tools.has('cua_get_browser_state'))
               throw new WorkbenchError('CONFLICT', '缺少本轮对应文件读取、执行或浏览器实测记录，请实际核对后再报告通过。', 409)
@@ -458,7 +491,7 @@ export function matterTools(ctx: RoundRuntimeContext, params: ExecuteRoundParams
         if (args.action === 'version' && ctxForMatter.projectIds?.includes(String(args.name)) &&
             (args.name !== projectId || args.value !== checkout?.head))
           throw new WorkbenchError('CONFLICT', '工程版本以当前检出为准，由 evidence 自动绑定。', 409)
-        const result = await runtime.report({ ...ctxForMatter, toolEventIds: observed?.ids, readDigests: observed?.reads,
+        const result = await runtime.report({ ...ctxForMatter, toolEventIds: observed?.ids, measured: !!observed?.lastTest && observed.ids.includes(observed.lastTest), readDigests: observed?.reads,
           actorId: actor, actorJobId: params.jobId, actorProjectId: projectId ?? undefined }, {
           ...args, requestId, version: m.version, matterId: id,
           ...(args.action === 'requestScope' ? { projectId, assistantId: actor, checkout: checkout?.identity } : {}),
