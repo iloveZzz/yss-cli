@@ -81,7 +81,7 @@ const scopeRuntime = defineModel<BotRuntime | undefined>('scopeRuntime', { requi
 const permission = defineModel<BotPermission | null>('permission', { required: true })
 const sandboxMode = defineModel<PiSandboxMode>('sandboxMode', { default: 'off' })
 const guiControl = defineModel<ConversationGuiControlConfig>('guiControl', { default: () => defaultConversationGuiControl() })
-const emit = defineEmits<{ saveScope: [choices: RunChoices, confirmSwitch: boolean]; recheck: []; returnFocus: [event: Event] }>()
+const emit = defineEmits<{ saveScope: [choices: RunChoices, confirmSwitch: boolean, confirmLimit: boolean]; recheck: []; returnFocus: [event: Event] }>()
 const choices = ref<RunChoices>({})
 const confirmed = shallowRef(false)
 const inheritance = computed(() => dshWorkbenchView.value ? undefined : props.conv?.inheritance)
@@ -146,11 +146,15 @@ function choose(field: RunField, value: 'keep' | 'follow') {
   choices.value[field] = value
 }
 const fieldId = useId()
+const keepLimit = shallowRef(false)
+watch(open, () => { keepLimit.value = false })
+const unknownLimit = computed(() => !!props.channelOwner && !!props.conv?.permission &&
+  props.conv.permission !== 'fullAccess' && !props.conv.channelPermissionSource)
 // A channel can narrow a reused assistant's scope without changing its personal settings.
 const channelLimit = computed(() => {
   if (props.channelOwner?.settings.channelReadOnly) return '频道只读'
   if (scopeProject.value !== (props.conv?.checkout?.projectId ?? '')) return ''
-  return props.channelReadOnlyReason
+  return ['话题预览 · 只读', '只读咨询'].includes(props.channelReadOnlyReason ?? '') ? '' : props.channelReadOnlyReason
 })
 const ceiling = computed(() => props.effectiveConfiguration?.options.permission)
 const missingProject = computed(() => scopeProject.value && !props.projects.some(project => project.id === scopeProject.value)
@@ -492,6 +496,18 @@ async function toggleDetails(value: boolean) {
               <Badge v-else-if="!standalone && permissionMode" variant="outline" class="h-5 px-2 text-[11px] font-normal text-muted-foreground">
                 当前：{{ botPermissionLabels[permissionMode] }}
               </Badge>
+            </div>
+            <div v-if="channelOwner && !channelOwner.settings.channelReadOnly && scopeProject" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span v-if="permission === null">跟随接手助手{{ ceiling ? ' · ' + botPermissionLabels[ceiling] : '' }}</span>
+              <template v-else>
+                <span v-if="unknownLimit && !keepLimit && permission === conv?.permission">原权限来源不明，确认前保留原限制。</span>
+                <span v-else>本话题上限 · {{ botPermissionLabels[permission] }}</span>
+                <Button v-if="unknownLimit && !keepLimit && permission === conv?.permission" type="button" size="sm" variant="outline"
+                  :disabled="locked" @click="keepLimit = true">保留原限制</Button>
+                <Button type="button" size="sm" variant="outline" :disabled="locked || !checkoutReady || !configurationReady"
+                  @click="permission = null">跟随助手</Button>
+              </template>
+              <span>单人直达按助手权限和话题上限执行，协作事项仍需授权。</span>
             </div>
             <p v-if="standalone && !homeWorkspace" class="text-xs text-muted-foreground">本会话可继续讨论，工程文件工具已关闭。</p>
             <p v-else-if="stagedPermissionUnavailable" role="status" class="text-xs text-muted-foreground">
@@ -862,7 +878,7 @@ async function toggleDetails(value: boolean) {
           <Button type="button" variant="ghost" :disabled="operation" @click="open = false">{{ canChange ? '取消' : '关闭' }}</Button>
           <Button v-if="canChange || operation" type="button"
             :disabled="locked || !canAdoptScope"
-            @click="emit('saveScope', choices, confirmed)">{{ operation ? '正在采用…' : '采用设置' }}</Button>
+            @click="emit('saveScope', choices, confirmed, keepLimit)">{{ operation ? '正在采用…' : '采用设置' }}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

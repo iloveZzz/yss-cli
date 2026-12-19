@@ -234,9 +234,9 @@ export class ChannelMatterService {
         fingerprint, preview, records)
       return { matter, assistantId: input.recipientIds?.[0] ?? context.hostId, recipientIds: [], replayed: false }
     }
-    const { selectedId, recipientIds, assistantId, create } = routeSelection(context, input, open)
+    const { selectedId, recipientIds, assistantId, create, directAction } = routeSelection(context, input, open)
     const route = { recipientIds, assistantId, replayed: false }
-    if (!selectedId && !create) return { ...route, matter: null }
+    if (!selectedId && !create) return { ...route, matter: null, directAction }
     const record = selectedId ? this.record(selectedId, records) : newMatter(context, input.requestId, input.prompt, 'message', at)
     assertOpen(record)
     const query = recipientIds.length < 2 && (asksForStatus(input.prompt) || asksForAnswer(input.prompt))

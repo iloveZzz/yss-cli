@@ -1,3 +1,5 @@
+import { topicPreviewOnly } from '../../../../protocol/contracts/bot-matter-control.js'
+
 // Only direct user instructions can grant capabilities. Reference payloads, skill
 // content, assistant history and the compiled host prompt never enter this parser.
 const facts = [
@@ -96,7 +98,7 @@ function instructions(raw: string) {
 }
 
 export function operationIntent(raw: string) {
-  let readOnly = false,
+  let readOnly = topicPreviewOnly(raw),
     wantsCommit = false,
     wantsPush = false,
     noPush = false,

@@ -52,6 +52,7 @@ export interface MatterSelection {
 }
 
 export interface MatterRoute {
+  directAction?: boolean
   matter: ChannelMatter | null
   recipientIds: string[]
   assistantId: string
@@ -104,7 +105,8 @@ export function routeSelection(context: MatterContext, input: MatterSelection, o
     return { selectedId: undefined, recipientIds, assistantId: input.advisedId, create: false }
   if (intent.mode === 'clarify') throw new WorkbenchError('CONFLICT', intent.reason, 409)
   if (!newGoal && !explicit.size && (intent.mode === 'direct' || intent.mode === 'answer' && !continuation.test(text) && !possibleUpgrade(text) && !requiresRepair(text))) {
-    return { selectedId: undefined, recipientIds: intent.independent ? [] : recipientIds, assistantId: intent.id ?? context.defaultAssistantId ?? context.hostId, create: false }
+    return { selectedId: undefined, directAction: intent.mode === 'direct' && !intent.readOnly &&
+      !intent.independent && !intent.needsCapability && !input.advisedId, recipientIds: intent.independent ? [] : recipientIds, assistantId: intent.id ?? context.defaultAssistantId ?? context.hostId, create: false }
   }
   if (explicit.size) {
     selected = open.find(item => explicit.has(item.id))

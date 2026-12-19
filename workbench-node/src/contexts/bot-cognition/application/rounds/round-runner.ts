@@ -99,7 +99,7 @@ export async function executeRound(
       },
     })
 
-    const application = !params.professional && !params.automatedMatter && !params.receiptTransfer && parseSkillApplication(params.rawPrompt)
+    const application = (!params.isChannel || params.channelTarget?.assigned) && !params.automatedMatter && !params.receiptTransfer && parseSkillApplication(params.rawPrompt)
     if (application) {
       resultPayload = await applySkillDraft(ctx, params, application, toolBridge.editServer)
     } else if (!params.automatedMatter && !params.receiptTransfer && params.rawPrompt.includes('申请应用话题草稿（')) {

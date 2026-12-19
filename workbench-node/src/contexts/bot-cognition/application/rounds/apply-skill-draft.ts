@@ -1,3 +1,5 @@
+import { recordedJob } from '../../../../kernel/storage/history.js'
+import { asObject } from '../local-bot-prompt.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import { skillDestinations, skillInteractionSchema, type parseSkillApplication } from '../../../../protocol/bot-skill-interaction.js'
 import { newId } from '../../../../store.js'
@@ -16,6 +18,16 @@ export function currentSkillDraft(ctx: RoundRuntimeContext, params: ExecuteRound
       !latest.interaction || latest.interaction.purpose === 'clarify' || latest.interaction.conflicts?.length ||
       !skillInteractionSchema.safeParse(latest.interaction).success) {
     throw new WorkbenchError('CONFLICT', '当前事项没有这一版有效草稿，或已有新答复、未决冲突。请回到原话题核对。', 409)
+  }
+  if (params.isChannel) {
+    const record = ctx.jobLedger.findJob(latest.jobId)
+    const original = asObject(record && recordedJob(record).bot)
+    const checkout = asObject(original.checkout)
+    if (!params.channelTarget?.assigned || original.conversationId !== params.convId ||
+        original.assistantId !== params.assistantId || checkout.projectId !== request.projectId ||
+        checkout.identity !== params.checkoutSnapshot?.identity || original.consultation || original.delegation) {
+      throw new WorkbenchError('CONFLICT', '请由原助手在原工程和检出中应用这版话题草稿。', 409)
+    }
   }
   return { version: latest.revision, pack: latest.interaction }
 }

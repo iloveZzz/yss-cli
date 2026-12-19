@@ -158,7 +158,7 @@ export interface ExecuteRoundParams {
   matterId?: string
   matterExpert?: boolean
   channelMaterials?: boolean
-  channelTarget?: { main: string; explicit?: string }
+  channelTarget?: { main: string; explicit?: string; assigned?: boolean }
   matterManualSummary?: boolean
   receiptTransfer?: import('../../../../protocol/contracts/bot-delegation.js').TransferWakeup
   receivingSummary?: boolean

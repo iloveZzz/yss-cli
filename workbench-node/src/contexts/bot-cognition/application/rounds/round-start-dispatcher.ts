@@ -166,14 +166,14 @@ export async function startRound(
       const main = String(originalCheckout.projectId ?? '')
       const isDirect = !!channel && !isMobileClient && !externalRequest && (!fromQueuedNote || queued) && !internal?.restrictMatters &&
         (!matter?.id || parsed.recipientIds?.length === 1 || !!internal?.delegationWakeup)
-      const { target, unassigned, materialOnly, projectForTurn } = resolveRoundProject(
-        ctx, convId, parsed, channelSettings, main, isDirect, matter?.materialsOnly)
+      const { target, unassigned, materialOnly, verifyProject, directAccess } = await resolveRoundProject(
+        ctx, convId, parsed, channelSettings, main, isDirect, matter?.materialsOnly,
+        usesDesktopDraft && !!matter?.directAction && !group, internal?.workspaceAccess)
       if (retryOf && (asObject(asObject(rounds.find(row => row.id === retryOf)?.bot).checkout).projectId ?? '') !==
           (materialOnly ? '' : target ?? ''))
         throw new WorkbenchError('CONCURRENT_CHANGE', '续办工程与原任务不符，请核对工程后再发送。', 409)
-      if (professional && !professional.readOnly && parsed.channelProject && (target !== main || materialOnly))
-        throw new WorkbenchError('CONFLICT', '本次选择仅可只读。修改非主工程请改走协作事项。', 409)
       const channelMaterials = materialOnly && (!!channel || !!matter?.id)
+      const assignedCheckout = directAccess && target !== main
       const storedCheckout = materialOnly ? {} : target === main ? originalCheckout : { projectId: target } as ModelRow
       const { workspace, interactive, homeMaps } = await resolveRoundWorkspace(ctx, conv, port, parsed, internal,
         !!channel, matter?.id, options.folders[main])
@@ -208,7 +208,7 @@ export async function startRound(
         if (interactive) await interactive(main,'read')
         reconcileLocalCommit(ctx,conv,rounds,checkoutSnapshot)
       }
-      if ((ordinary || host === 'opencode') && !(matter?.id && internal?.delegation?.treeRoot) && intent.readOnly) accessMode = 'readOnly'
+      if ((ordinary || host === 'opencode' || isDirect && !matter?.id) && !(matter?.id && internal?.delegation?.treeRoot) && intent.readOnly) accessMode = 'readOnly'
       if (isReviewBotProfile(assistantProfile)) {
         // FR-12 / AC-16: Review Bot is hard-capped to readOnly in channels, delegations, queued/external runs,
         // and any solo turn without explicit fix intent; manual requestEdit only opens per-file approval for that turn.
@@ -227,7 +227,9 @@ export async function startRound(
       if (target !== main && !materialOnly && (folderScope?.reason || folderScope?.mode === 'blocked')) {
         throw new WorkbenchError('FORBIDDEN', '成员对本次所选工程没有可用范围，请重新核对。', 403)
       }
-      if (continuedBot.accessMode === 'readOnly' || dedicated || channelSettings.channelReadOnly || channelMaterials || target !== main || group || professional?.readOnly) accessMode = 'readOnly'
+      if (continuedBot.accessMode === 'readOnly' || dedicated || channelSettings.channelReadOnly || channelMaterials || group || professional?.readOnly ||
+          (target !== main || channel && usesDesktopDraft && !matter?.id) && !directAccess) accessMode = 'readOnly'
+      if (accessMode !== 'readOnly' && directAccess) await directAccess(target, 'write')
       const edit = accessMode === 'fullAccess'
       const needsUpfrontWriteClaim = !useHome && edit && !isDelegationRun
       if (internal?.delegation && !internal.delegation.homeDelegation && accessMode !== 'readOnly' && !internal.delegation.treeRoot)
@@ -236,7 +238,7 @@ export async function startRound(
       if (internal?.delegation?.treeRoot && (!checkoutSnapshot || useHome || accessMode !== internal.delegation.effectivePermission))
         throw new WorkbenchError('CONCURRENT_CHANGE', '工作树授权已变化，请重新委派。', 409)
       const refresh = ordinary && checkoutSnapshot && sameCheckout(storedCheckout,checkoutSnapshot)
-      if (accessMode !== 'readOnly' && checkoutSnapshot && (ordinary || !useHome) && !refresh && !(
+      if (accessMode !== 'readOnly' && checkoutSnapshot && (ordinary || !useHome) && !refresh && !assignedCheckout && !(
         storedCheckout.identity
           ? storedCheckout.identity === checkoutSnapshot.identity
           : storedCheckout.path === checkoutSnapshot.path && storedCheckout.branch === checkoutSnapshot.branch &&
@@ -244,7 +246,6 @@ export async function startRound(
       )) {
         throw new WorkbenchError('CONFLICT', '仓库、工作树或分支已更换，请核对绑定工程。', 409)
       }
-
       // Never force OS sandbox unless explicitly designated by user/assistant (including Home workspaces).
       const convSandboxMode: AgentSandboxMode = conv.sandboxMode === 'required' ? 'required' : 'off'
       const sandboxMode: AgentSandboxMode = convSandboxMode === 'required' || (channel && options.defaultSandbox)
@@ -254,7 +255,6 @@ export async function startRound(
         : channel
           ? (convSandboxMode === 'required' ? 'channel' : 'assistant')
           : 'session'
-
       // FR-01.3, FR-02, Q6 & Q9: Compute extension policy & workingDir from final dynamically resolved effective permission.
       const homeRoot = useHome ? (homeMaps[0]?.root ?? null) : null
       const effectiveRoot = checkoutRoot ?? homeRoot
@@ -303,7 +303,6 @@ export async function startRound(
         extensionSkipReason = null
         workingDir = effectiveRoot
       }
-
       if (channelMaterials || dedicated || matter?.id || group || internal?.delegation?.treeRoot) {
         extensionPolicy = 'none'
         extensionSkipReason = 'controlled_tools_only'
@@ -336,7 +335,6 @@ export async function startRound(
       const resolvedModelVision: 'supported' | 'text_only' | 'unknown' =
         matchedModelSpec?.vision
         ?? (actualModel && !inferModelSupportsVision(actualModel) ? 'text_only' : 'unknown')
-
       // FR-01.2: Pre-dispatch hard block when user actively attaches images on unsupported host or non-vision model (preserves draft & images!).
       if (pickedImages.length > 0 || images.length) {
         const hostAdapter = runtimeRegistry.get(host)
@@ -395,7 +393,6 @@ export async function startRound(
           ctx.chatMedia.validateDraftAttachments(convId, pickedImages.map(i => i.mediaId))
         }
       }
-
       const turnContext = await resolveTurnContext(ctx, {
         rootTopic: matter?.id ? internal?.delegation?.rootConversationId : undefined,
         convId, conv, channel,
@@ -527,6 +524,9 @@ export async function startRound(
 
       let bindingReserved = false
       try {
+        // A member's own repository has no topic checkout. Pin it at preflight and recheck after acquiring the write claim.
+        if (assignedCheckout && (!checkoutSnapshot?.identity || (await ctx.admin.checkout(target)).identity !== checkoutSnapshot.identity))
+          throw new WorkbenchError('CONCURRENT_CHANGE', '成员工程、工作树或分支已更换，请重新核对。', 409)
         const latestConv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
         if (!latestConv || Number(latestConv.version ?? 0) !== convVersion) {
           throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
@@ -622,7 +622,7 @@ export async function startRound(
         if (isMobileClient && accessMode === 'fullAccess' && !internal?.recheckMobile)
           throw new WorkbenchError('FORBIDDEN', '完全访问权限已变化，请核对原会话并重新核验。', 403)
         internal?.recheckMobile?.()
-        if (target !== projectForTurn()) throw new WorkbenchError('CONCURRENT_CHANGE', '成员工程已变化，请重新核对。', 409)
+        verifyProject()
         if (professional || group) verifyDelivery(ctx, convId, deliveries, tags)
         if (share) verify?.()
         const guards = matter?.stage(recordsToSave, latestConv, jobId, checkoutSnapshot?.projectId ?? null, checkoutSnapshot?.identity, accessMode !== 'readOnly')
@@ -694,10 +694,10 @@ export async function startRound(
           convTitle: String(conv.title ?? assistantName),
           boundProjectId: turnContext.boundProjectId,
           channelMaterials,
-          channelTarget: isDirect && main && !materialOnly ? { main, explicit: parsed.channelProject } : undefined,
+          channelTarget: isDirect && main && !materialOnly ? { main, explicit: parsed.channelProject, assigned: !!directAccess } : undefined,
           isChannel: Boolean(channel),
           isFirstRunShaping: assembled.isFirstRunShaping,
-          ...(ordinary ? { operations: intent, projectAccess: interactive || undefined } : {}),
+          ...(ordinary ? { operations: intent, projectAccess: interactive || undefined } : { projectAccess: isDirect ? internal?.workspaceAccess : undefined }),
           rawPrompt: trimmedPrompt,
           nativeResumed: assembled.sessionResumed,
           automaticContext: assembled.trace.automaticContext as ModelRow | undefined,

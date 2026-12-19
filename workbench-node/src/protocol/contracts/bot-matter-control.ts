@@ -1,3 +1,9 @@
+export function topicPreviewOnly(prompt: string) {
+  const text = instructionText(prompt)
+  return /(?:留在|仅在|只在|保存到|仅供)(?:本|当前)?话题(?:中|内)?预览|仅起草规格与验收预览|(?:只|仅)(?:生成|提供|做)?(?:话题|对话)(?:内)?预览/.test(text) ||
+    /(?:原型|规则试验|规格与验收)/.test(text) && /(?:不|禁止|无需|不要|暂不)写入(?:项目|工程|仓库)|不改写正文或工程/.test(text)
+}
+
 // Only user instructions participate in routing. Keep the original text on the message.
 export function instructionText(text: string): string {
   return text.normalize('NFKC')

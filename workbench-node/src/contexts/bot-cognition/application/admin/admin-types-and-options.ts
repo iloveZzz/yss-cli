@@ -307,6 +307,7 @@ export const runSettingsChangeSchema = z.object({
   projectId: identifier.nullable(),
   checkout: z.string().nullable(),
   permission: z.enum(botPermissions).nullable(),
+  confirmChannelLimit: z.literal(true).optional(),
   sandboxMode: z.enum(['off', 'required']).optional(),
   runtime: botRuntimeSchema.optional(),
   guiControl: conversationGuiControlConfigSchema.optional(),

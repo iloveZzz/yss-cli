@@ -451,7 +451,7 @@ function submit() {
         <Checkbox v-model="confirmed" :disabled="busy" />
         <span>我已核对成员、工程、运行工具和权限。完全访问可在有效工作区直接写入，协作事项仍需授权。</span>
       </label>
-      <small>{{ projectId ? '新助手单聊绑定各自负责的工程。未分配成员仅用本次材料，频道直达非主工程时只读。' : '未绑定工程时只用本次材料，预选的技能在频道中暂不加载。' }}
+      <small>{{ projectId ? '新助手单聊绑定各自负责的工程。点名或自动匹配一位助手时，沿用该助手在负责工程上的权限。未分配成员仅使用本次材料。' : '未绑定工程时只用本次材料，预选的技能在频道中暂不加载。' }}
         {{ mode === '成员兼任' ? '兼任者不能自行批准。' : '专职协调员只读。' }}</small>
       <footer>
         <p v-if="problem || error" role="alert" class="line text-destructive"><CircleAlert />{{ problem || error }}</p>

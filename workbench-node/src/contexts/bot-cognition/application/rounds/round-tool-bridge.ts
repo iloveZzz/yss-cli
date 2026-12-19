@@ -1,3 +1,4 @@
+import { verifyDirectAssignment } from './round-request.js'
 import { memberUnassigned } from '../../domain/channel-member-skills.js'
 import { transferBridge } from './receipt-transfer-bridge.js'
 import { parseSkillApplication, skillAnswerSchema } from '../../../../protocol/bot-skill-interaction.js'
@@ -100,6 +101,7 @@ export async function startRoundEditServer(input: {
     if (!checkout || typeof checkout.projectId !== 'string' || controller.signal.aborted || ctx.isClosing()) {
       throw new WorkbenchError('CANCELED', '本轮工程访问已失效。', 409)
     }
+    if (params.channelTarget) await params.projectAccess?.(checkout.projectId, writing ? 'write' : 'read')
     if (params.matterId) await ctx.matters!.verifyHome(params.matterId, checkout.projectId)
     const current = await ctx.admin.checkout(checkout.projectId)
     if (params.delegation?.treeRoot) {
@@ -114,7 +116,8 @@ export async function startRoundEditServer(input: {
     const mainId = asObject(conversation?.checkout).projectId
     const effectiveId = params.channelTarget && mainId === params.channelTarget.main
       ? params.channelTarget.explicit ?? ctx.matters?.projectFor(assistantId, params.channelTarget.main, convId) : mainId
-    const ceiling = params.operations || params.host === 'opencode'
+    verifyDirectAssignment(ctx, params, channel, assistant, writing)
+    const ceiling = params.operations || params.channelTarget?.assigned || params.host === 'opencode'
       ? limitBotPermission(options.permission, maxPermissionForBotProfile(String(asObject(assistant?.settings).profile)))
       : options.permission
     const livePermission = limitBotPermission(conversation?.permission, ceiling)
@@ -128,7 +131,7 @@ export async function startRoundEditServer(input: {
       !assistant || !conversation || conversation.archived === true ||
       (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId) || memberUnassigned(asObject(channel.settings), assistantId))) ||
       (params.delegation?.treeRoot ? current.managedIdentity !== checkout.managedIdentity : !refreshable && current.identity !== checkout.identity) || effectiveId !== current.projectId || (params.channelTarget && mainId !== params.channelTarget.main) ||
-      (writing && permitted !== params.accessMode) || scope.reason ||
+      scope.reason ||
       scope.mode !== params.folderScope?.mode ||
       JSON.stringify(Object.keys(scope.directories).sort()) !== JSON.stringify(Object.keys(params.folderScope.directories).sort()) ||
       ctx.contextSync?.isConversationInvalidated(convId)
@@ -187,7 +190,7 @@ export async function startRoundEditServer(input: {
     }
     checkGuidance()
     if (params.unknownReceipt || (!committing && clarificationNeeded)) throw new WorkbenchError('CONFLICT', '历史依据或写入回执尚待核对，未允许写入。', 409)
-    await params.projectAccess?.(projectId,'write')
+    if (!params.channelTarget) await params.projectAccess?.(projectId,'write')
     await verifyScope(true)
     checkGuidance()
     const checkout = params.checkoutSnapshot
@@ -299,7 +302,6 @@ export async function startRoundEditServer(input: {
     ctx.store.commitEffects({ ...(write?{records:writeEvidence(ctx,params,write,payload.projectId,payload.checkout)}:{}), events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }] })
     ctx.onChanged?.()
   }
-
   if (params.matterId) params.onMatterWrite = path => {
     ctx.matters!.service.updateRound(params.matterId!, jobId, { status: 'running', changedFiles: [path] })
   }
@@ -323,7 +325,6 @@ export async function startRoundEditServer(input: {
     ensureWriteApproval,
     verifyWriteScope,
   })
-
   const delegation = ctx.getDelegation()
   const caller = {
     home: !params.matterId && !!params.home,

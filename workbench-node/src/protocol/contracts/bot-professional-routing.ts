@@ -1,8 +1,8 @@
 import { standardInitialization } from './bot-initialization.js'
 import { scaffoldRequest } from './bot-scaffold.js'
-import { channelWork, capabilityIssue, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
+import { assignedChannelProject, channelWork, capabilityIssue, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
 import { asksForStatus, asksToContinue, channelRole, needsCoordination, phasedRepair, routeChannel, waitsForConfirmation, type ChannelIntent } from './bot-channel-routing.js'
-import { instructionText, writeRestriction } from './bot-matter-control.js'
+import { topicPreviewOnly, instructionText, writeRestriction } from './bot-matter-control.js'
 
 export const routingTemplates = ['channel-rnd-delivery', 'channel-release-ops', 'channel-review-qa'] as const
 export const routingRevision = 1
@@ -245,27 +245,34 @@ function asksAboutReply(text: string) {
 export function channelDestination(prompt: string, selected: string[], roles: Record<string,string>,
   matter = false, lookup?: CapabilityQuery, context: RoutingContext = {}): ProfessionalIntent {
   const ids = [...new Set(selected)]
-  const legacy = () => routeChannel(prompt, ids, roles, matter, lookup)
+  const legacy = (): ProfessionalIntent => {
+    const route = routeChannel(prompt, ids, roles, matter, lookup)
+    if (route.mode !== 'direct' || !route.id) return route
+    const readOnly = !!route.needsCapability || topicPreviewOnly(prompt) ||
+      !requestsAction(prompt) && !requiresProjectWrite(prompt, roles[route.id] ?? '')
+    return { ...route, readOnly }
+  }
   if (!context.routing?.enabled) return legacy()
   const text = routingText(prompt)
-  const action = requestsAction(text)
-  const proposal = !action && proposalOnly(text)
+  const preview = topicPreviewOnly(text)
+  const action = !preview && requestsAction(text)
+  const proposal = preview || !action && proposalOnly(text)
   const clarify = (reason: string, candidates?: string[]): ProfessionalIntent => ({ mode: 'clarify', reason, candidates })
   const coordinate = (reason: string): ProfessionalIntent => ({ ...routeChannel(text, ids.length === 1 ? [] : ids, roles, true, lookup), reason })
   const issue = (id: string) => {
     const member = lookup?.(id)
     if (!Object.hasOwn(roles, id)) return '成员已不可用'
     if (lookup && !member) return '成员能力待核对'
-    if (member && /(?:实测|实际验证|实机验收).{0,12}(?:页面|网页|浏览器)/.test(text) && !/如何|怎么|方法|步骤|无需|不必|不用/.test(text)
+    if (!preview && member && /(?:实测|实际验证|实机验收).{0,12}(?:页面|网页|浏览器)/.test(text) && !/如何|怎么|方法|步骤|无需|不必|不用/.test(text)
       && !member.tools.browser) return '请先核对受控浏览器的使用权限'
     if (context.images && member?.vision !== 'supported') return '请核对全部成员的图片接收和视觉能力'
     return capabilityIssue(text, roles[id]!, member)
   }
   const direct = (id: string, reason: string): ProfessionalIntent => {
     const member = lookup?.(id)
-    const cross = member?.projectId && member.primaryProjectId && member.projectId !== member.primaryProjectId
+    const cross = member?.projectId && !assignedChannelProject(member)
     if (cross && !proposal && (action || requiresProjectWrite(text, roles[id] ?? ''))) {
-      return { ...clarify('该成员在另一个工程，是否由原成员通过协作事项处理？', [id]), ask: 'project' }
+      return { ...clarify('本次工程不在该助手负责范围内，请切回负责工程或通过协作事项申请授权。', [id]), ask: 'project' }
     }
     const blocked = issue(id)
     if (blocked) return clarify(blocked, [id])
@@ -332,6 +339,8 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
     const idle = eligible.filter(id => !lookup?.(id)?.busy)
     const ready = idle.length ? idle : eligible
     if (!ready.length) return clarify(candidates.length ? label + ' · ' + issue(candidates[0]!) : '缺少可接手的' + label + '成员', candidates)
+    if (eligible.length > 1 && (action || eligible.some(id => requiresProjectWrite(text, roles[id]!))))
+      return { ...clarify(label + '有多位符合条件的成员，请点名确认修改人。', eligible), choices: eligible }
     const role = roles[ready[0]!]!
     const preferred = context.routing?.preferred?.[role]
     if (preferred && ready.includes(preferred) && ready.every(id => roles[id] === role)) return direct(preferred, reason)
@@ -343,6 +352,8 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
     const role = scaffold.frontend ? 'frontend' : 'backend'
     return pick(members.filter(id => roles[id] === role), names[role]!, '初始化工程')
   }
+  if (preview && !ids.length && !separate && !/分工|协调|跨仓|联调|独立验收|前后端/.test(text) && /规格|原型|需求|规则试验/.test(text))
+    return pick(members.filter(id => roles[id] === 'spec'), names.spec!, '话题预览')
   const shared = requiresJointDelivery(text)
   const execution = action || /查证|排查|执行|实测|验证|核实|抓包|测试一下/.test(text)
   if (separate && !shared && !execution) {

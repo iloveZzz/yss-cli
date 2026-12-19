@@ -1,7 +1,7 @@
 import { botProfiles, type BotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
 import { conversationGuiControlConfigSchema } from '../../../../protocol/contracts/gui-control.js'
-import { capabilityIssue, channelWork, requiresBrowser, type ChannelCapability } from '../../../../protocol/contracts/bot-channel-capabilities.js'
+import { assignedChannelProject, capabilityIssue, channelWork, requiresBrowser, type ChannelCapability } from '../../../../protocol/contracts/bot-channel-capabilities.js'
 import type { ChannelMatter, MatterHome } from '../../../../protocol/contracts/bot-matter.js'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost, type AgentProbeResult } from '../../../agent-runtime/index.js'
@@ -163,11 +163,13 @@ export class MemberCapabilities {
         engineering: 'none',
       },
     }
+    let assignedRoot: unknown
     const inScope = !matter || !projectId || checkHome(matter, projectId)
     if (!inScope) blocked = '目标工程不在本事项授权范围'
     if ((projectId || unassigned) && inScope && ctx.memberIds.includes(id)) {
       try {
         const project = projectId ? this.ports.workbench.project(projectId) : undefined
+        if (projectId !== ctx.projectId) assignedRoot = project?.rootPath
         if (projectId && (!project?.active || !this.ports.workbench.projectDirectoryStatus(projectId).available))
           blocked = '工程已停用或目录不可用'
         else {
@@ -188,11 +190,16 @@ export class MemberCapabilities {
     const able = !!projectId && !blocked
     const step = matter?.plan?.steps.find(s => s.assistantId === id)
     const ceiling = limitBotPermission(conv.permission, opts.permission)
-    const canEdit = able && !dedicated && !ctx.channelReadOnly && ceiling !== 'readOnly' && !matter?.readOnly &&
+    if (!matter) result.permissionReason = settings.channelReadOnly ? '频道已设为只读'
+      : dedicated ? '专职协调员只读' : profile === 'review' ? '频道审查助手只读'
+      : opts.permission === 'readOnly' ? '助手设置为只读，请核对助手权限'
+      : conv.permission === 'readOnly' ? '本话题限制为只读，请在运行设置中核对'
+      : result.projectSource === 'temporary' ? '临时选择的工程仅可读取' : undefined
+    const canEdit = able && (!!matter || assignedChannelProject(result)) && !dedicated && !ctx.channelReadOnly && ceiling !== 'readOnly' && !matter?.readOnly &&
       profile !== 'review' && (!matter || checkHome(matter, projectId!, true))
     result.tools.canRequestWrite = canEdit && !!port?.channelCollaboration?.managedWorkspaceWrite
-    if (canEdit && !step?.independent && !step?.readOnly && (matter ? matter.scopes.some(s =>
-      s.assistantId === id && s.projectId === projectId && s.status === 'approved' && !s.withdrawnAt) : projectId === ctx.projectId))
+    if (canEdit && !step?.independent && !step?.readOnly && (!matter || matter.scopes.some(s =>
+      s.assistantId === id && s.projectId === projectId && s.status === 'approved' && !s.withdrawnAt)))
       result.permission = ceiling
     result.tools.files = able && !!port?.supportsWorkspaceFiles
     result.tools.command = result.tools.files && !!port?.automation?.controlledVerify && !dedicated
@@ -210,7 +217,7 @@ export class MemberCapabilities {
     result.service = [port?.displayName, target.selectedModel?.provider, result.model].filter(Boolean).join(' / ')
     result.deliveryTag = sha256(JSON.stringify(['channel-delivery', identity, cfg.profile, opts.permission,
       opts.defaultSandbox, projectId && opts.folders[projectId], ctx.projectId, projectId, result.folderScope,
-      result.permission, result.projectSource, conv.permission, conv.checkout, conv.contextStart]))
+      result.permission, result.projectSource, conv.permission, conv.checkout, conv.contextStart, ...(assignedRoot ? [assignedRoot] : [])]))
     if (port?.supportsIsolatedChannelSelection && target.selectedModel && endpoint && !blocked)
       result.selectorTag = sha256(JSON.stringify(['channel-selector-text', identity]))
 

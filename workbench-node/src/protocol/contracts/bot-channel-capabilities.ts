@@ -1,6 +1,6 @@
 import type { BotPermission } from './bot-access.js'
 import { excludesRepositorySetup, scaffoldRequest } from './bot-scaffold.js'
-import { instructionText } from './bot-matter-control.js'
+import { instructionText, topicPreviewOnly } from './bot-matter-control.js'
 
 /** A channel-scoped projection. Only local managers may request relative directory names. */
 export interface ChannelCapability {
@@ -14,6 +14,7 @@ export interface ChannelCapability {
   projectName: string | null
   projectSource: 'unassigned' | 'materials' | 'member' | 'channel' | 'assistant' | 'temporary'
   permission: BotPermission
+  permissionReason?: string
   folderScope: 'default' | 'selected' | 'blocked'
   restrictedDirectories?: string[]
   skills: string[]
@@ -74,9 +75,10 @@ export function channelWork(prompt: string) {
   const specBrief = !explain && /(?:梳理|厘清|整理|明确|澄清).{0,16}(?:需求|业务规则|验收边界|规格)/.test(text)
   const { actions } = review
   const testPlanning = !explain && review.testPlanning
-  const verify = !explain && (prototypeReview || review.requested)
+  const previewOnly = topicPreviewOnly(text)
+  const verify = !previewOnly && !explain && (prototypeReview || review.requested)
   const omitTest = review.omitted && !verify && !testPlanning
-  const localPreview = (browser || verify && /原型/.test(text)) && !/https?:\/\//i.test(text) && /原型|\.html\b|本地静态|演示.{0,12}真实验证/i.test(text)
+  const localPreview = !previewOnly && (browser || verify && /原型/.test(text)) && !/https?:\/\//i.test(text) && /原型|\.html\b|本地静态|演示.{0,12}真实验证/i.test(text)
   const scaffold = scaffoldRequest(text)
   const frontend = scaffold?.frontend ?? /前后端|前端|\bfrontend\b/i.test(text)
   const backend = scaffold?.backend ?? /后端|\bbackend\b/i.test(text)
@@ -90,7 +92,7 @@ export function channelWork(prompt: string) {
   const verificationOnly = verify && !prototype && !home && !intent.writes('frontend') && !intent.writes('backend') &&
     !/跨(?:仓|工程|项目)|联调|协调|分别|分工|等我确认/.test(text) && !(frontend && backend) &&
     (localPreview || browser || /已有|现有|测试助手|独立验收|(?:^|请|帮我)测试/.test(text))
-  return { explain, home, scaffold, diagnosis, prototypeReview, verificationOnly, browser: browser || localPreview, localPreview,
+  return { explain, home, scaffold, diagnosis, prototypeReview, verificationOnly, browser: !previewOnly && (browser || localPreview), localPreview,
     prototype, prototypeBySpec, existing, verify, verificationHandoff, testPlanning, specBrief, omitTest, frontend, backend }
 }
 
@@ -157,9 +159,20 @@ export function implementationIntent(prompt: string, selectedRoles?: readonly st
   return { allReadOnly, writes: (side: Side) => !allReadOnly && requested.has(side) && !blocked.has(side) }
 }
 
+export function assignedChannelProject(member: ChannelCapability) {
+  return !!member.primaryProjectId && !!member.projectId &&
+    ['channel', 'member', 'assistant'].includes(member.projectSource)
+}
+
 export function requiresProjectWrite(prompt: string, role: string) {
+  if (topicPreviewOnly(prompt)) return false
   const intent = implementationIntent(prompt)
-  if (role === 'spec') return !intent.allReadOnly && channelWork(prompt).prototypeBySpec
+  if (role === 'spec') {
+    const text = instructionText(prompt)
+    if (intent.allReadOnly || /如何|怎么|是否|能否|只读|不写入/.test(text)) return false
+    return channelWork(text).prototypeBySpec || /^申请应用话题草稿/.test(text) ||
+      /(?:规格|文档|草稿).{0,6}(?:写入|落盘)|写入.{0,6}(?:规格|文档|草稿)/.test(text)
+  }
   if (role !== 'backend' && role !== 'frontend') return false
   const scaffold = scaffoldRequest(prompt)
   return intent.writes(role) || !!scaffold && !scaffold.frontend && !scaffold.backend && !intent.allReadOnly
@@ -187,7 +200,7 @@ export function capabilityIssue(prompt: string, role: string, member?: ChannelCa
       return '本轮缺少自动技能 ' + missing.map(name => name + '（' + reason(name) + '）').join('、')
     }
     if (requiresProjectWrite(prompt, role) && member.permission === 'readOnly' && !member.tools.canRequestWrite)
-      return '当前工程为只读，无法申请修改'
+      return member.permissionReason || '本轮仅允许读取，无法申请修改'
   }
   if (browser && !member.tools.browser) return '当前无法使用受控浏览器'
   if (browser && work.localPreview && !member.tools.preview) return '尚未允许本工程的本地原型预览'
@@ -204,5 +217,5 @@ export function capableMembers(ids: string[], role: string, prompt: string, look
   const idle = eligible.filter(o => !o.busy)
   const ready = (idle.length ? idle : eligible).map(o => o.id)
   const issues = [...new Set(options.flatMap(o => o.issue ? [o.issue] : []))]
-  return { ready, reason: issues.join('；') }
+  return { ready, eligibleCount: eligible.length, reason: issues.join('；') }
 }

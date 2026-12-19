@@ -83,6 +83,7 @@ export async function planMatter(
   let matter: ChannelMatter | null = null
   let selection: MatterSelection | undefined
   let professional: ProfessionalIntent | undefined
+  let directAction = false
   let assignedIds: string[] | undefined
   let expert = false
   let preflightIds: string[] = []
@@ -103,6 +104,8 @@ export async function planMatter(
       }
     } else if (req.routeDecision) conflict('判断不适用于当前话题或事项。')
     const route = runtime.service.select(context, selection, !records, records)
+    if (records && directAction !== !!route.directAction) conflict('单人接手范围已变化，请重新核对。')
+    directAction = !!route.directAction
     const host = route.matter?.hostId ?? context.hostId
     if (req.approvedOpinions && (!internal?.manageAudience || !route.matter || host !== req.assistantId ||
         req.expectedHostId !== host || req.recipientIds?.length || !context.routing?.enabled))
@@ -221,7 +224,7 @@ export async function planMatter(
     ? runtime.automation.resolve(matter, !!internal?.matterContinuation?.scheduled,
       internal?.delegation?.delegationId, internal?.delegationWakeup?.batchId) : undefined
   return {
-    coordinating: intent === 'coordinate',
+    directAction, coordinating: intent === 'coordinate',
     professional: !id ? professional : undefined,
     id, intent, automation, expert, assignedIds, materialsOnly: !!internal?.delegationWakeup?.transfer || !!matter && !matter.projectId, readOnly: (!!automation && !internal?.delegation?.treeRoot) || intent === 'status' || intent === 'answer' || (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
       (matter?.objective === 'repair' && !matter.scopes.some(s => s.status === 'approved' && s.assistantId === req.assistantId)),

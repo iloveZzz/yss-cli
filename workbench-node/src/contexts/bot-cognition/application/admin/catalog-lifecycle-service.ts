@@ -546,9 +546,11 @@ export class CatalogLifecycleService {
           const count = this.ctx.directoryRepo.list(BOT_CONVERSATION_KIND).filter(c => c.ownerId === ownerId).length
           const conv = freshConversation(ownerId, `话题 ${count + 1}`, null)
           selectedId = String(conv.id)
-          if (mobile) {
+          if (checkout) {
             conv.checkout = checkout
-            conv.permission = body.permission==='readOnly'?'readOnly':'requestEdit'
+            // Resolve desktop access from the live recipient, never from an earlier task's grant.
+            conv.permission = mobile ? (body.permission === 'readOnly' ? 'readOnly' : 'requestEdit') : null
+            conv.channelPermissionSource = mobile ? 'mobile' : 'assistant'
           }
           catalog.channels[channelIdx] = { ...channel, currentId: selectedId }
           records.push({ kind: BOT_CONVERSATION_KIND, id: selectedId, payload: conv })

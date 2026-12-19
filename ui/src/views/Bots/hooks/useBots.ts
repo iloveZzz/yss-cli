@@ -214,7 +214,7 @@ export function useBots() {
     !editor.value?.composerReferences?.length && !/[\r\n\u2028\u2029]/u.test(editor.value?.text.trim() ?? '') && !!selector.value?.selectorTag &&
     selector.value.selectorTag === channelOwner.value?.settings.routing?.selectorGrant && matters.canManage && !selecting.value)
   const channelProject = shallowRef('')
-  const resolvedRecipient = computed(() => intent.value.mode === 'clarify' ? undefined : intent.value.id ??
+  const resolvedRecipient = computed(() => intent.value.mode === 'clarify' ? (selectedRecipients.value.length === 1 ? selectedRecipients.value[0] : undefined) : intent.value.id ??
     (intent.value.mode === 'coordinate' ? hostId.value : channelOwner.value?.settings.defaultAssistantId))
   const recipientUnassigned = computed(() => !!resolvedRecipient.value &&
     !!channelOwner.value?.settings.unassignedMemberIds?.includes(resolvedRecipient.value))
@@ -268,6 +268,7 @@ export function useBots() {
       return { id, scope, name: eligible ? memberName(id) : '不可用成员', service,
         project: route.independent ? cap?.projectName || projectName(cap?.projectId) : projectName(effectiveChannelProject.value) }
     })
+    const capability = single && lookup(single)
     const names = members.map(m => m.name).join('、')
     const destination = route.independent ? '分别答复 · ' + names
       : route.mode === 'coordinate' ? (targetMatter.value || implicitMatter.value ? '原事项' : '新事项') + ' · ' + names + '主持'
@@ -283,7 +284,8 @@ export function useBots() {
     return { destination, members, coordination, awaitingRoster, policy: professional ? '自动选择' : '原有方式',
       access: settings.channelReadOnly ? '频道只读' : route.readOnly ? '只读咨询'
         : !single ? '待判断' : coordinate ? '按事项授权' : effectiveChannelProject.value === 'no_project' ? '仅材料，只读'
-        : conv.permission ? botPermissionLabels[conv.permission] : '发送时核对',
+        : capability && capability.projectId !== effectiveChannelProject.value ? '临时工程只读'
+        : capability ? botPermissionLabels[capability.permission] : '发送时核对',
       project: route.independent ? '各成员工程' : projectName(effectiveChannelProject.value),
       projectKey: JSON.stringify([conv.checkout?.projectId, conv.checkout?.identity ?? conv.checkout?.digest,
         route.independent ? undefined : effectiveChannelProject.value]),
@@ -318,6 +320,9 @@ export function useBots() {
   watch([editor, dispatchRoute, hasTask, selectedRecipients], ([draft, route, task, ids]) => {
     if (!draft || !route) return
     const before = draft.reviewedRoute
+    // An explicit mention can resolve before its initial capability request returns.
+    // Keep a previously acknowledged route intact when a later refresh is in flight.
+    if (!before && ids.length === 1 && !lookup(ids[0]!) && channelOwner.value?.settings.routing?.enabled) return
     if (!task && !ids.length) draft.reviewedRoute = undefined
     else if (!before || (before.awaitingRoster !== undefined && before.awaitingRoster === (channelOwner.value?.version ?? 0) &&
         matters.canManage && route.awaitingRoster === undefined && before.policy === route.policy &&
@@ -1311,6 +1316,7 @@ export function useBots() {
           if (resolved && actual.version > Number(command.version) && (actual.checkout?.projectId ?? null) === command.projectId &&
               (actual.checkout?.identity ?? null) === command.checkout &&
               (actual.permission ?? null) === command.permission &&
+              (!command.confirmChannelLimit || actual.channelPermissionSource === 'topic') &&
               (!command.sandboxMode || (actual.sandboxMode ?? 'off') === command.sandboxMode) &&
               (!command.guiControl || JSON.stringify(actual.guiControl) === JSON.stringify(command.guiControl)) &&
               (!command.runtime || JSON.stringify(actual.runtime) === JSON.stringify(command.runtime)) &&

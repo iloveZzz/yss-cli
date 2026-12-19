@@ -300,6 +300,7 @@ export interface BotConversation extends ConversationSummary {
   matterDrafts?: Record<string, BotDraft>
   draft: BotDraft; runtime: BotRuntime | null; checkout: BotCheckout | null
   permission?: BotPermission | null
+  channelPermissionSource?: 'assistant' | 'topic' | 'mobile'
   sandboxMode?: 'off' | 'required'
   guiControl?: ConversationGuiControlConfig
   delegationIsolated?: boolean

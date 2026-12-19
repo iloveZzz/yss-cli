@@ -2,7 +2,7 @@
 import type { RunChoices } from '@yss/protocol/contracts/bot-run-inheritance'
 import { layoutRect } from '@/lib/layout-geometry'
 import MarkdownReading from '@/components/MarkdownReading.vue'
-import { writeRestriction } from '../../../../workbench-node/src/protocol/contracts/bot-matter-control'
+import { topicPreviewOnly, writeRestriction } from '../../../../workbench-node/src/protocol/contracts/bot-matter-control'
 import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { useBotPaneMotion } from './hooks/useBotPaneMotion'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
@@ -839,17 +839,22 @@ watch([() => conv.value?.id, () => conv.value?.version, () => active.value?.stat
       }
     }).finally(() => { if (!controller.signal.aborted) checkingWorkspace.value = false })
   }, { immediate: true })
+const unknownChannelLimit = computed(() => !!channelOwner.value && !!conv.value?.permission &&
+  conv.value.permission !== 'fullAccess' && !conv.value.channelPermissionSource)
 const channelReadOnlyReason = computed(() => {
   const settings = channelOwner.value?.settings
   if (!settings) return ''
   if (recipientUnassigned.value) return '工程未分配 · 只读'
-  if (intent.value.readOnly) return '只读咨询'
+  if (topicPreviewOnly(editor.value?.text ?? '')) return '话题预览 · 只读'
   if (settings.channelReadOnly) return '频道只读'
   const bot = recipient.value
   if (bot && settings.coordinationOnlyIds?.includes(bot.id)) return '只读协调'
   if (bot?.settings.profile === 'review') return '审查只读'
   if (effectiveChannelProject.value === 'no_project') return '仅本次材料 · 只读'
-  return effectiveChannelProject.value !== conv.value?.checkout?.projectId ? '跨工程直达只读' : ''
+  const assignment = matters.capabilities.find(m => m.assistantId === bot?.id)
+  if (channelProject.value && effectiveChannelProject.value !== assignment?.projectId) return '临时工程只读'
+  if (editor.value?.text.trim() && (intent.value.readOnly || intent.value.mode === 'answer')) return '只读咨询'
+  return ''
 })
 const channelScopeLabel = computed(() => {
   if (recipientUnassigned.value) return '工程未分配 · 仅本次材料，只读'
@@ -881,15 +886,22 @@ const accessSummary = computed(() => {
   if (conv.value?.unavailableProject) return conv.value.unavailableProject.name + ' · 项目不可用'
   if (!conv.value?.checkout) return channelOwner.value ? '仅本次材料 · 只读' : '独立只读讨论'
   if (needsProject.value) return conv.value.checkout.name + ' · 项目不可用'
+  if (channelOwner.value && !recipient.value && !editor.value?.text.trim())
+    return conv.value.checkout.name + (channelOwner.value.settings.channelReadOnly ? ' · 频道只读'
+      : conv.value.permission ? ' · 话题上限 ' + botPermissionLabels[conv.value.permission] : ' · 跟随接手助手')
   if (channelReadOnlyReason.value) {
     const project = catalog.value?.projects.find(p => p.id === effectiveChannelProject.value)
     return project ? project.name + ' · ' + channelReadOnlyReason.value : channelReadOnlyReason.value
   }
-  const label = effectiveConfiguration.value?.scope.reason ? '访问关闭' : effectiveConfiguration.value
+  const label = effectiveConfiguration.value?.scope.reason ? '访问关闭'
+    : channelOwner.value && effectiveConfiguration.value?.options.permission === 'readOnly' ? '助手只读'
+    : channelOwner.value && conv.value.permission === 'readOnly' ? '话题只读' : effectiveConfiguration.value
     ? botPermissionLabels[limitBotPermission(conv.value.permission, effectiveConfiguration.value.options.permission)]
     : '权限待核对'
   const matterGuard = (targetMatter.value || editor.value?.newMatter) && label === botPermissionLabels.fullAccess
-  return conv.value.checkout.name + ' · ' + label + (matterGuard ? '（仍受事项许可限制）' : '')
+  const name = channelOwner.value ? catalog.value?.projects.find(p => p.id === effectiveChannelProject.value)?.name : undefined
+  const source = !channelOwner.value || !effectiveConfiguration.value || matterGuard || label.endsWith('只读') ? '' : conv.value.permission ? ' · 本话题上限' : ' · 跟随助手'
+  return (name ?? conv.value.checkout.name) + ' · ' + label + (matterGuard ? '（仍受事项许可限制）' : source)
 })
 const channelDrafts = reactive<Record<string, ChannelSettings>>({})
 const channelDraftBase = reactive(new Map<string, { version: number; saved: string }>())
@@ -2045,7 +2057,7 @@ const homeBindingsDirty = computed(() => {
 const previewResume = computed(() => {
   const job = view.value?.rounds.at(-1)
   const draft = editor.value
-  if (!job || active.value || !channelOwner.value || !matters.canManage || !draft || draft.text.trim()
+  if (!job || topicPreviewOnly(job.bot.prompt ?? '') || active.value || !channelOwner.value || !matters.canManage || !draft || draft.text.trim()
       || draft.images?.length || draft.composerReferences?.length || draft.reference || draft.newMatter
       || selectedRecipients.value.some(id => id !== job.bot.assistantId) || !job.bot.checkout?.projectId
       || (job.bot.matterId || '') !== (matters.currentId || '') || conv.value?.archived || conv.value?.grant
@@ -2360,7 +2372,7 @@ watch([scopeProject, scopeOpen, scopeRefresh], ([id, open], _, cleanup) => {
     if (!controller.signal.aborted) scopeError.value = errorMessage(cause)
   }).finally(() => { if (!controller.signal.aborted) checkBusy.value = false })
 })
-watch([scopeProject, scopeOpen, recipient, configurationRevision, scopeRefresh], ([id, open, bot], _, cleanup) => {
+watch([scopeProject, scopeOpen, recipient, configurationRevision, scopeRefresh, skillProjectId], ([id, open, bot], _, cleanup) => {
   if (!open) return
   scopeConfiguration.value = undefined
   scopeConfigError.value = ''
@@ -2369,7 +2381,8 @@ watch([scopeProject, scopeOpen, recipient, configurationRevision, scopeRefresh],
   const controller = new AbortController()
   cleanup(() => controller.abort())
   scopeConfigBusy.value = true
-  void getBotConfiguration(bot.id, id || undefined, undefined, controller.signal, !!channelOwner.value, false, channelOwner.value?.id)
+  const project = channelOwner.value && id === conv.value?.checkout?.projectId ? skillProjectId.value : id
+  void getBotConfiguration(bot.id, project || undefined, undefined, controller.signal, !!channelOwner.value, false, channelOwner.value?.id)
     .then(data => { if (!controller.signal.aborted) scopeConfiguration.value = data })
     .catch(cause => { if (!controller.signal.aborted) scopeConfigError.value = errorMessage(cause) })
     .finally(() => { if (!controller.signal.aborted) scopeConfigBusy.value = false })
@@ -2387,7 +2400,7 @@ async function recheckScope() {
   scopeVersion.value = conv.value.version
   scopeRefresh.value++
 }
-async function saveScope(choices: RunChoices, confirmSwitch: boolean) {
+async function saveScope(choices: RunChoices, confirmSwitch: boolean, confirmLimit = false) {
   const projectId = scopeProject.value || null
   const checkoutIdentity = projectId && stagedScope.value?.projectId === projectId ? stagedScope.value.identity : null
   if (!conv.value || !canChange.value) return
@@ -2410,6 +2423,7 @@ async function saveScope(choices: RunChoices, confirmSwitch: boolean) {
     projectId,
     checkout: checkoutIdentity,
     permission: projectId || original.inheritance ? scopePermission.value : null,
+    ...(confirmLimit && channelOwner.value ? { confirmChannelLimit: true } : {}),
     sandboxMode: scopeSandboxMode.value,
     ...(JSON.stringify(effectiveSessionGui.value) !== JSON.stringify(scopeGuiControl.value)
       ? { guiControl: scopeGuiControl.value }
@@ -3136,6 +3150,16 @@ function leaveSkillPane(question?: string) {
   visualFullscreen.value = false
   void nextTick(() => revealInput(id, question))
 }
+function draftApplicationTarget(job: BotRound) {
+  if (!channelOwner.value) return { projectId: conv.value?.checkout?.projectId, project: conv.value?.checkout?.name,
+    canWrite: !!conv.value?.checkout && activeContinuationPermission() !== 'readOnly' }
+  const member = matters.capabilities.find(m => m.assistantId === job.bot.assistantId)
+  const source = job.bot.checkout
+  const canWrite = !!source && !!member && !member.blocked && !member.dedicated && member.permission !== 'readOnly' &&
+    member.projectId === source.projectId && !job.bot.matterId && !job.bot.consultation && !job.bot.delegation &&
+    !channelOwner.value.settings.channelReadOnly && !!conv.value?.checkout
+  return { projectId: source?.projectId, project: source?.name, canWrite }
+}
 function fillSkillDraft(card: InputCard, text: string) {
   if (selected.value !== card.conversationId || !editor.value || !canFillVisualDraft.value ||
     (card.matterId ?? '') !== (matters.currentId ?? '')) {
@@ -3151,7 +3175,15 @@ function fillSkillDraft(card: InputCard, text: string) {
     showVisualDraftNotice('合并后超过草稿上限，已保留原草稿。')
     return
   }
-  if (!next.duplicate) state.changeDraft(next.next, editor.value.assistantId, false)
+  if (channelOwner.value && text.startsWith('申请应用话题草稿（')) {
+    const origin = view.value?.rounds.find(job => job.id === card.jobId)
+    if (!origin || !draftApplicationTarget(origin).canWrite || channelProject.value ||
+        selectedRecipients.value.some(id => id !== origin.bot.assistantId)) {
+      showVisualDraftNotice('请取消临时工程或其他点名，由原助手在原工程申请应用。')
+      return
+    }
+    state.chooseRecipients([origin.bot.assistantId], next.next)
+  } else if (!next.duplicate) state.changeDraft(next.next, editor.value.assistantId, false)
   if (rightPaneMode.value === 'skill' && !wideSettings.value) leaveSkillPane()
   showVisualDraftNotice('已加入草稿，请核对后发送。')
   pulseComposer()
@@ -4223,7 +4255,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <SkillCard v-for="card in skillsByRound.get(job.id)" :key="card.id + ':' + card.revision"
                   :channel-continuation="!!channelAction(job)" :has-inline-request="inlineRequests.has(job.id) || !!channelAction(job) && (!canEditIntake || view.intakeVersion === undefined || receiving)" @continue="continueChannel(job, card.id)"
                   :card="card" :cards="skillCards" :read-only="!canWriteVisualSession"
-                  :project-id="conv.checkout?.projectId" :project="conv.checkout?.name" :can-revise="!active && !isStalled" :can-write="!!conv.checkout && activeContinuationPermission() !== 'readOnly'"
+                  v-bind="draftApplicationTarget(job)" :can-revise="!active && !isStalled"
                   @inspect="inspectSkill" @changed="handleConversationCardChanged" @draft="text => fillSkillDraft(card,text)" />
                 <BotStructuredInputCard collapsible
                   v-for="card in formsByRound.get(job.id)"
@@ -4612,6 +4644,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
             </details>
             <Button v-if="decision?.kind === 'direct'" type="button" size="sm" variant="ghost"
               :disabled="hasReceipt || !!optimisticRound" @click="state.cancelDecision(); state.reviewRoute()">放弃建议</Button>
+          </div>
+          <div v-if="unknownChannelLimit && !conv.archived && canChange && conv.checkout" class="flex items-center gap-2 px-2 text-xs text-muted-foreground">
+            本话题沿用旧权限，来源待确认。
+            <Button size="sm" variant="link" @click="showScope">核对权限</Button>
           </div>
           <BotAudience v-if="channelOwner && audiencePrompt" :key="audiencePrompt.requestId" :preview="audiencePrompt.preview"
             :busy="!!optimisticRound || !canSend" @confirm="sendConfirmed" @cancel="audiencePrompt = undefined" />

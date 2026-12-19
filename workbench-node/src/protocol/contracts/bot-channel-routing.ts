@@ -1,5 +1,5 @@
-import { capableMembers, capabilityIssue, channelWork, implementationIntent, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
-import { instructionText, writeRestriction } from './bot-matter-control.js'
+import { assignedChannelProject, capableMembers, capabilityIssue, channelWork, implementationIntent, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
+import { topicPreviewOnly, instructionText, writeRestriction } from './bot-matter-control.js'
 
 export { implementationIntent } from './bot-channel-capabilities.js'
 
@@ -134,10 +134,12 @@ export function routeChannel(prompt: string, recipients: string[], roles: Record
   if (asksForExplanation(text) || task.explain) return { mode: 'answer', reason: '问题解答' }
   const direct = (role: string, reason: string): ChannelIntent => {
     const members = Object.keys(roles).filter(id => roles[id] === role)
-    const { ready, reason: issue } = capableMembers(members, role, text, capability)
+    const { ready, eligibleCount, reason: issue } = capableMembers(members, role, text, capability)
+    if (eligibleCount > 1 && requiresProjectWrite(text, role))
+      return { mode: 'clarify', reason: '有多位符合条件的成员，请点名确认修改人。' }
     if (ready.length === 1) {
       const member = capability?.(ready[0]!)
-      if (member?.projectId && member.primaryProjectId && member.projectId !== member.primaryProjectId && requiresProjectWrite(text, role)) {
+      if (member?.projectId && !assignedChannelProject(member) && requiresProjectWrite(text, role)) {
         const issue = capabilityIssue(text, role, member, true)
         return { mode: 'coordinate', reason: '跨工程修改，需核对范围', ...(issue && { warning: issue, needsCapability: true }) }
       }
@@ -147,6 +149,7 @@ export function routeChannel(prompt: string, recipients: string[], roles: Record
     return issue ? { mode: 'clarify', reason: issue + '。请检查成员能力或点名其他成员。', needsCapability: true }
       : { mode: 'clarify', reason: '缺少匹配的专业成员，请指定接手人。' }
   }
+  if (topicPreviewOnly(text) && /规格|原型|规则试验/.test(text)) return direct('spec', '话题预览')
   if (task.diagnosis && !(task.frontend || task.backend)) return direct('test', '故障诊断')
   if (task.testPlanning && !task.verify) return direct('test', '测试预案')
   if (task.specBrief && !task.verify && !task.prototype) return direct('spec', '梳理规则')

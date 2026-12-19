@@ -11,7 +11,7 @@ import { applyDefaults, type RunInheritance } from '../admin/run-inheritance.js'
 import { asArray, asObject, sendSchema } from '../local-bot-prompt.js'
 import { draftFor, matterRequest } from '../matters/matter-routing.js'
 import { originalMaterials } from './channel-consultations.js'
-import { BOT_CATALOG_KIND, BOT_CONVERSATION_KIND, selectionKey, type RoundInternalOptions, type RoundRuntimeContext } from './round-types.js'
+import { BOT_CATALOG_KIND, BOT_CONVERSATION_KIND, selectionKey, type ExecuteRoundParams, type RoundInternalOptions, type RoundRuntimeContext } from './round-types.js'
 
 // Both the initial lookup and the check inside the conversation lock must
 // compare the same original request, including its device and attachment digest.
@@ -278,22 +278,48 @@ export function resolveRoundRecipient(
   return { assistant, assistantSettings, runtime, host, requestedModel }
 }
 
-export function resolveRoundProject(ctx: RoundRuntimeContext, convId: string, parsed: ReturnType<typeof sendSchema.parse>,
-  channelSettings: ModelRow, main: string, isDirect: boolean, materialsOnly?: boolean) {
+export async function resolveRoundProject(ctx: RoundRuntimeContext, convId: string, parsed: ReturnType<typeof sendSchema.parse>,
+  channelSettings: ModelRow, main: string, isDirect: boolean, materialsOnly: boolean | undefined,
+  directAction: boolean, access: RoundInternalOptions['workspaceAccess']) {
   const unassigned = memberUnassigned(channelSettings, parsed.assistantId)
   if (unassigned && (parsed.channelProject && parsed.channelProject !== 'no_project' || parsed.homeId))
     throw new WorkbenchError('FORBIDDEN', '成员未分配工程，请先在频道中为该岗位指定工程。', 403)
   if (parsed.channelProject && (!isDirect || !main || materialsOnly)) {
     throw new WorkbenchError('CONFLICT','请先在本频道采用主工程，单次切换仅对直接接手有效。',409)
   }
+  const assigned = () => ctx.matters?.projectFor(parsed.assistantId, main, convId) ?? main
   const projectForTurn = () => unassigned || materialsOnly ? '' : isDirect && main
-    ? parsed.channelProject ?? ctx.matters?.projectFor(parsed.assistantId, main, convId) ?? main : main
+    ? parsed.channelProject ?? assigned() : main
   const target = projectForTurn()
   const materialOnly = !target || target === 'no_project'
   if (parsed.expectedChannelProject && parsed.expectedChannelProject !== (target || 'no_project')) {
     throw new WorkbenchError('CONCURRENT_CHANGE','实际成员工程已改变，请核对后重发。',409)
   }
-  return { target, unassigned, materialOnly, projectForTurn }
+  const directAccess = isDirect && main && directAction && !materialOnly && target === assigned() ? access : undefined
+  if (directAction && parsed.channelProject && !directAccess)
+    throw new WorkbenchError('CONFLICT', '临时选择的工程仅可读取，请切回助手负责的工程或通过事项申请授权。', 409)
+  if (isDirect && !materialOnly) await access?.(target, 'read')
+  const verifyProject = () => {
+    if (target !== projectForTurn() || directAccess && target !== assigned())
+      throw new WorkbenchError('CONCURRENT_CHANGE', '成员工程已变化，请重新核对。', 409)
+  }
+  return { target, unassigned, materialOnly, verifyProject, directAccess }
+}
+
+// A one-turn project selection never substitutes for a member's live assignment.
+export function verifyDirectAssignment(ctx: RoundRuntimeContext, params: ExecuteRoundParams,
+  channel: ModelRow | undefined, assistant: ModelRow | undefined, writing: boolean) {
+  if (!params.channelTarget?.assigned) return
+  const { assistantId, convId, channelTarget, checkoutSnapshot } = params
+  if (ctx.matters?.projectFor(assistantId, channelTarget.main, convId) !== checkoutSnapshot?.projectId)
+    throw new WorkbenchError('CONCURRENT_CHANGE', '成员工程已变化，请重新核对。', 409)
+  if (!writing) return
+  params.verifyChannelDelivery?.()
+  const settings = asObject(channel?.settings)
+  const bot = asObject(assistant?.settings)
+  if (settings.channelReadOnly || bot.profile === 'review' || bot.scenarioId === 'channel-coordinator' ||
+      Array.isArray(settings.coordinationOnlyIds) && settings.coordinationOnlyIds.includes(assistantId))
+    throw new WorkbenchError('FORBIDDEN', '频道职责或权限已变化，请重新核对授权。', 403)
 }
 
 export async function resolveRoundWorkspace(ctx: RoundRuntimeContext, conv: ModelRow,

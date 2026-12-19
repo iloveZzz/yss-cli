@@ -531,6 +531,8 @@ export class ConversationMutationService {
     }
     const next: ModelRow = {
       ...latest, checkout, unavailableProject: null, permission: change.permission,
+      ...(!personal && (change.permission !== latest.permission || change.confirmChannelLimit) &&
+        { channelPermissionSource: change.permission == null ? 'assistant' : 'topic' }),
       sandboxMode: change.sandboxMode ?? (latest.sandboxMode === 'required' ? 'required' : 'off'),
       runtime: change.runtime ?? latest.runtime,
       ...(nextGuiControl !== undefined ? { guiControl: nextGuiControl } : {}),
