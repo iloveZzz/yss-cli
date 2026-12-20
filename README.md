@@ -2,7 +2,9 @@
 
 YSS CLI 是独立的 Rust 工程工具，可安装项目模板、同步技能、生成 Java / Vue 工程、更新自身、离线扫描 Spec，并作为本机工作台及团队服务的命令行客户端。工程命令不需要安装 Node.js 或桌面端。
 
-当前源码版本为 Rust `4.4.0`。内嵌 Bundle 支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain`、`review` 七种 Profile，均可选择 `project` 或 `skills` 安装范围。默认仅发行 macOS ARM64，Windows x86_64 按需构建，已安装程序支持的类型可查 `yss init --help`，发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。
+除另有许可声明外，本仓库的原创内容采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。协议第 2 条将 Anthropic 及条款定义的其他主体排除在授权范围之外。第三方内容和单独授权的组件沿用各自的许可。使用本版源码构建的程序可通过 `yss license` 离线查看全文。
+
+当前源码版本见 [Cargo.toml](Cargo.toml)。内嵌 Bundle 支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain`、`review` 七种 Profile，均可选择 `project` 或 `skills` 安装范围。默认仅发行 macOS ARM64，Windows x86_64 按需构建，已安装程序支持的类型可查 `yss init --help`，发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。
 
 [YSS Desktop](docs/desktop-build.md) 独立安装，随包提供 Node.js、工作台服务和 Vue UI。桌面、浏览器、DSH 插件与 CLI 通过同一个已核验实例访问个人数据。基础工作台独立运行，工程维护按需调用本机兼容的 CLI。
 

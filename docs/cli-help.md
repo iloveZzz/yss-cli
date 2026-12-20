@@ -1,11 +1,12 @@
 # YSS CLI 使用与命令参考
 
-本指南适用于 Rust YSS CLI `4.4.0` 源码。先运行 `yss version` 和 `yss --help`，以实际命令、参数和内嵌模板为准。[发布说明与安装包](releases/README.md)
+本指南适用于 [Rust YSS CLI 当前源码](../Cargo.toml)。先运行 `yss version` 和 `yss --help`，以实际命令、参数和内嵌模板为准。[发布说明与安装包](releases/README.md)
 
 ## 选择操作
 
 | 场景 | 命令 | 目标 |
 | --- | --- | --- |
+| 离线查看 CLI 许可证 | `license` | 输出内嵌的许可全文，`--json` 模式下读取 `result.text` |
 | 新建项目 | `init` | 不存在的目录或空目录 |
 | 接入已有工程 | `attach` | 尚未接入 YSS 的已有目录 |
 | 更新项目内资源 | `sync` | 已接入 YSS 的项目 |

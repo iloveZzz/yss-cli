@@ -3,6 +3,7 @@ import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 const manifest = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'))
+const licenseFile = new URL('../../LICENSE', import.meta.url)
 const workbenchIcon = new URL('../../workbench-node/src/entrypoints/desktop/assets/64x64.png', import.meta.url)
 
 async function buildPlugin(directory, name, forInstallation = false) {
@@ -29,10 +30,11 @@ async function buildPlugin(directory, name, forInstallation = false) {
     }),
   ])
   await cp(workbenchIcon, join(directory, 'icon.png'))
+  await cp(licenseFile, join(directory, 'LICENSE'))
 }
 
 async function buildInstallation(output) {
-  const { name, version, description, engines } = manifest
+  const { name, version, license, description, engines } = manifest
   const runtimeName = name + '-runtime'
   const patchPath = manifest.dsh.bundle.patch
   const patch = await readFile(new URL(patchPath, import.meta.url), 'utf8')
@@ -48,11 +50,13 @@ async function buildInstallation(output) {
     cp(new URL('./locale', import.meta.url), join(runtimeDirectory, 'locale'), { recursive: true }),
     cp(new URL('./locale', import.meta.url), join(output, 'locale'), { recursive: true }),
     cp(workbenchIcon, join(output, manifest.icon)),
+    cp(licenseFile, join(output, 'lib', 'LICENSE')),
   ])
 
   const runtime = {
     name: runtimeName,
     version,
+    license,
     description,
     icon: manifest.icon,
     type: manifest.type,
@@ -65,6 +69,7 @@ async function buildInstallation(output) {
   const bundle = {
     name,
     version,
+    license,
     description,
     icon: manifest.icon,
     engines,
@@ -72,7 +77,7 @@ async function buildInstallation(output) {
       './package.json': manifest.exports['./package.json'],
       './locale/*.json': manifest.exports['./locale/*.json'],
     },
-    files: [patchPath, manifest.icon, 'locale/*.json'],
+    files: [patchPath, manifest.icon, 'lib/LICENSE', 'locale/*.json'],
     dependencies: { [runtimeName]: version },
     bundledDependencies: [runtimeName],
     dsh: { bundle: manifest.dsh.bundle },

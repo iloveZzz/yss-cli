@@ -79,6 +79,8 @@ pub enum Command {
     Upgrade(UpgradeArgs),
     #[command(about = "显示版本与构建来源")]
     Version,
+    #[command(about = "显示 YSS CLI 的 MITNC-1.0 许可证全文")]
+    License,
 }
 impl Command {
     fn name(&self) -> &'static str {
@@ -139,6 +141,7 @@ impl Command {
             Self::Recover(_) => "recover",
             Self::Upgrade(_) => "upgrade",
             Self::Version => "version",
+            Self::License => "license",
         }
     }
 }
@@ -889,6 +892,7 @@ enum Report<'a> {
     WorkbenchRawText(String),
     Help { help: String },
     Version(&'a BuildInfo),
+    License { text: &'static str },
     Catalog(crate::scaffold::CatalogReport),
     Scaffold(Box<crate::scaffold::ScaffoldReport>),
     FrontendScaffold(crate::scaffold::frontend::FrontendReport),
@@ -912,6 +916,9 @@ fn dispatch<'a>(
             unreachable!("workbench has its own output and cancellation handling")
         }
         Command::Version => Ok(Report::Version(build)),
+        Command::License => Ok(Report::License {
+            text: include_str!("../LICENSE"),
+        }),
         Command::Scaffold(ScaffoldCommand::Catalog) => Ok(Report::Catalog(
             crate::scaffold::catalog(&crate::bundle::load(bundle)?)?,
         )),
@@ -1331,6 +1338,7 @@ pub fn run(
     } else {
         match result {
             Ok(Report::Help { help }) => out.write_all(help.as_bytes()).map_err(Into::into),
+            Ok(Report::License { text }) => out.write_all(text.as_bytes()).map_err(Into::into),
             Ok(Report::WorkbenchRawText(text)) => {
                 out.write_all(text.as_bytes()).map_err(Into::into)
             }

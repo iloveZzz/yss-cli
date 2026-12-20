@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - 'plugins/dsh-workbench/**'
+      - 'LICENSE'
       - 'workbench-node/src/protocol/dsh-toolbar.ts'
       - 'workbench-node/src/entrypoints/desktop/assets/64x64.png'
       - '.github/workflows/dsh-plugin.yml'

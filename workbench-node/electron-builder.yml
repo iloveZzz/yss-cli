@@ -11,6 +11,8 @@ files:
   - build/Release/workbench_lock.node
   - package.json
 extraResources:
+  - from: ../LICENSE
+    to: YSS-LICENSE.txt
   - from: ../ui/dist
     to: workbench-ui
   - from: runtime/desktop-node

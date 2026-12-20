@@ -21,6 +21,8 @@ cargo build --locked --release --bin yss --target aarch64-apple-darwin
 
 ## 打包
 
+编译时将[仓库许可证](../LICENSE)计入源码摘要并嵌入程序。可用 `yss license` 核对全文。发行归档保持原有的两个文件，兼容已安装的升级器。
+
 ```text
 cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 4.4.1-dev.20261220 --target aarch64-apple-darwin --out /absolute/dist/yss_4.4.1-dev.20261220_aarch64-apple-darwin.tar.gz
 shasum -a 256 /absolute/dist/yss_4.4.1-dev.20261220_aarch64-apple-darwin.tar.gz

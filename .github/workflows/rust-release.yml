@@ -6,6 +6,7 @@ on:
     paths:
       - 'src/**'
       - 'Cargo.*'
+      - 'LICENSE'
       - 'build.rs'
       - 'rust-toolchain.toml'
       - 'docs/template-release.json'

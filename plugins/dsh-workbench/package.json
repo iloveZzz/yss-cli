@@ -1,6 +1,7 @@
 {
   "name": "dsh-plugin-yss-workbench",
   "version": "0.1.38-dev",
+  "license": "SEE LICENSE IN lib/LICENSE",
   "description": "Open the existing YSS workbench and its native session handoff in DSH Desktop",
   "icon": "./lib/icon.png",
   "type": "module",

@@ -27,6 +27,7 @@ cache:
     - changes: &cli_paths
         - src/**/*
         - Cargo.*
+        - LICENSE
         - rust-toolchain.toml
         - build.rs
         - docs/template-release.json
@@ -282,7 +283,7 @@ desktop-macos-arm64:
     - if: '$CI_PIPELINE_SOURCE == "web"'
       when: never
     - if: '$YSS_RUNNER_MACOS_ARM64'
-      changes: [ui/**/*, workbench-node/**/*, .gitlab-ci.yml]
+      changes: [ui/**/*, workbench-node/**/*, LICENSE, .gitlab-ci.yml]
   script:
     - |
       set -eu
@@ -338,6 +339,7 @@ dsh-plugin:
       when: never
     - changes:
         - plugins/dsh-workbench/**/*
+        - LICENSE
         - workbench-node/src/protocol/dsh-toolbar.ts
         - workbench-node/src/entrypoints/desktop/assets/64x64.png
         - .gitlab-ci.yml

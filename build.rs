@@ -17,6 +17,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=Cargo.lock");
+    println!("cargo:rerun-if-changed=LICENSE");
     println!("cargo:rerun-if-changed=rust-toolchain.toml");
     println!("cargo:rerun-if-changed=assets/bundle.tar.gz");
     if let Some(dir) = git(&["rev-parse", "--git-dir"])
@@ -53,6 +54,7 @@ fn main() {
     let mut paths = vec![
         "Cargo.toml".to_owned(),
         "Cargo.lock".to_owned(),
+        "LICENSE".to_owned(),
         "rust-toolchain.toml".to_owned(),
         "build.rs".to_owned(),
     ];

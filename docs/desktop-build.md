@@ -53,15 +53,23 @@ CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir workbench-node run package --mac --
 
 ### 可选内置桌面控制驱动（`cua-driver`）
 
-`workbench-node/electron-builder.yml` 已配置 `extraResources` 自动可选打入 `workbench-node/runtime/cua-driver`（以及可选许可证 `CUA-LICENSE`）到应用资源 `Contents/Resources/cua-driver/`，并已配置 macOS Hardened Runtime entitlements（`workbench-node/icons/entitlements.mac*.plist`）：
+macOS ARM64 内嵌构建使用 [Cua Driver 0.79.3](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.79.3)。`workbench-node/scripts/prepare-desktop.mjs` 固定了官方 macOS Universal 归档的版本和 SHA-256。独立模式继续兼容 `0.73.0` 及以上版本。
 
-- **精简构建（默认）**：`workbench-node/runtime/` 下不放 `cua-driver` 时正常打包，产物不增加体积，运行时使用本机独立 `CuaDriver.app`（`standalone`）。
-- **随包内置构建（Apple Silicon ARM64）**：可从官方已校验发行包抽取单架构二进制放入 `workbench-node/runtime/cua-driver` 后执行同样的打包命令：
+- **精简构建（默认）**　全新检出按上面的命令打包，运行时使用本机独立的 `CuaDriver.app`。构建不会自动下载或升级共享驱动。
+- **随包内置构建**　完成上面的编译步骤后，在仓库根目录用以下命令替换最后一条打包命令。已有官方归档时，可直接将 `YSS_CUA_DRIVER_ARCHIVE` 指向其绝对路径。
 
 ```bash
-lipo -thin arm64 /Applications/CuaDriver.app/Contents/MacOS/cua-driver -output workbench-node/runtime/cua-driver
-codesign --force --sign - workbench-node/runtime/cua-driver
+version=0.79.3
+archive="cua-driver-rs-${version}-darwin-universal.tar.gz"
+cache="$(mktemp -d)"
+curl -fsSL "https://github.com/trycua/cua/releases/download/cua-driver-rs-v${version}/${archive}" -o "$cache/$archive" &&
+  YSS_CUA_DRIVER_ARCHIVE="$cache/$archive" CSC_IDENTITY_AUTO_DISCOVERY=false \
+  pnpm --dir workbench-node run package --mac --arm64 --config.mac.identity=-
 ```
+
+校验通过后，构建会提取 ARM64 可执行文件并临时签名，将驱动写入 `workbench-node/runtime/cua-driver`，将许可证和第三方声明写入同目录的 `CUA-LICENSE`。Electron 将两者复制到 `Contents/Resources/cua-driver/`。可用该目录中的 `./cua-driver --version` 核对版本。
+
+这两个文件由本机保留，后续不传归档时仍会随包复用。要恢复精简构建，先将两者移出 `runtime/`。
 
 - **签名与默认模式策略**：
   - 本地无 Developer ID 证书且需要测试嵌入式 TCC 权限时，**不要跳过 codesign**（跳过会残留 Electron 默认的 `Identifier=Electron` + `Info.plist=not bound`，导致 macOS TCC 无法匹配已勾选的授权）。应显式执行绑定 Bundle ID 的 ad-hoc 签名（打包时传 `--config.mac.identity=-`，或对 `.app` 执行 `codesign --force --deep --sign -`）。
