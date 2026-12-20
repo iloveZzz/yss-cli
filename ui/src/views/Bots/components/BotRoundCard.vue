@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, toRaw, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
-import { Check, ChevronDown, ChevronUp, Copy, CornerDownRight, CornerUpLeft, GitBranchPlus, Link2, Quote, RotateCcw, Workflow } from '@lucide/vue'
-import { useOnline, useDocumentVisibility, useElementVisibility } from '@vueuse/core'
+import { CircleCheck, LockKeyhole, SquarePen, Check, ChevronDown, ChevronUp, Copy, CornerDownRight, CornerUpLeft, GitBranchPlus, GitCompare, Link2, Quote, RotateCcw, Workflow } from '@lucide/vue'
+import { useOnline, useDocumentVisibility, useElementVisibility, useWindowFocus } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
-import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import { reduced } from '@/features/appearance'
@@ -12,7 +11,6 @@ import {
   activityRunning,
   ConversationMessage,
   ConversationProcessGroup,
-  ConversationReasoning,
   ConversationTool,
   GrokProgress,
   partitionConversationEntries,
@@ -30,6 +28,10 @@ import { agentHostLabels } from '@/services/workbench-platform'
 import { retryBrowserVerification, botPermissionLabels, composerReferenceLabel, getBotConversation, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotStructuredInputCard } from '@/services/workbench-bots'
 import BotWindow from './BotWindow.vue'
 import BotReply from './BotReply.vue'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { reading } from '../hooks/useBotReading'
+import BotDocument from './BotDocument.vue'
+import { markdownDocument, roundFiles, roundOutcome } from '../schemas/roundOutcome'
 import BotGitResult from './BotGitResult.vue'
 import BotRunStatus from './BotRunStatus.vue'
 import BotAvatar from './BotAvatar.vue'
@@ -42,10 +44,10 @@ import { cleanCommandLog } from './trace/trace-model'
 import BotInventoryEvidence from './trace/BotInventoryEvidence.vue'
 import BotTraceDialog from './BotTraceDialog.vue'
 
-const props = defineProps<{ job: BotRound; unreadEventId?: number; liveHintReady: boolean; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean;
+const props = defineProps<{ job: BotRound; unreadEventId?: number; failureVersion?: number; liveHintReady: boolean; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean;
   sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean;
   hasInlineRequest?: boolean; unsupportedContinuation?: boolean; channelAction?: string; channelActionDisabled?: boolean;
-  canBranch?: boolean; branchBusy?: boolean; canChangeRetryModel?: boolean;
+  priorPermission?: string; prepareAction?: string; canBranch?: boolean; branchBusy?: boolean; canChangeRetryModel?: boolean;
   isLatestRound?: boolean; showNext?: boolean; nextTitle?: string;
   stalled?: boolean;
   contextUsage?: BotContextUsageSnapshot | null;
@@ -56,7 +58,7 @@ const props = defineProps<{ job: BotRound; unreadEventId?: number; liveHintReady
   roundCanvases?: readonly BotCanvasSnapshot[];
   latestVersionByLogical?: Readonly<Record<string, number>>;
   prepareQuestionContinuation?: (job: BotRound, question: BotQuestion, answer: string) => Promise<boolean> }>()
-const emit = defineEmits<{ read: [jobId: string]; activity: [jobId: string, activity?: AvatarActivity]; next: []; updated: [job: BotRound]; quote: [reference: BotReference];
+const emit = defineEmits<{ prepare: []; read: [jobId: string]; failureSeen: [jobId: string, version: number]; activity: [jobId: string, activity?: AvatarActivity]; next: []; updated: [job: BotRound]; quote: [reference: BotReference];
   source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean, changeModel?: boolean]; reviewed: [];
   branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot];
   locateInput: [id: string]; pinHistory: [node: HTMLElement];
@@ -73,6 +75,8 @@ const evidenceVisible = shallowRef(false)
 const evidence = shallowRef<BotEvidence>()
 const evidenceError = shallowRef('')
 const evidenceRetry = shallowRef(0)
+const manualCopy = shallowRef('')
+const copiedReply = shallowRef('')
 const copiedPrompt = shallowRef(false)
 const copiedCommandId = shallowRef('')
 let copyTimer: ReturnType<typeof setTimeout> | undefined
@@ -136,7 +140,7 @@ async function writeClipboard(text: string): Promise<boolean> {
   }
 }
 async function copyPrompt() {
-  if (!await writeClipboard(copyablePrompt.value)) return
+  if (!await writeClipboard(copyablePrompt.value)) { manualCopy.value = copyablePrompt.value; return }
   copiedPrompt.value = true
   clearTimeout(copyTimer)
   copyTimer = setTimeout(() => { copiedPrompt.value = false }, 1800)
@@ -300,7 +304,8 @@ const writeNotice = computed(() => {
   if (receipt.verified) parts.push(`${receipt.verified} 个文件与写入版本一致`)
   if (receipt.changed) parts.push(`${receipt.changed} 个文件随后发生变化`)
   if (receipt.uncertain) parts.push(`${receipt.uncertain} 个文件的写入结果待核对`)
-  return parts.length ? parts.join('，') + '。续办前请核对当前内容，勿重复写入。' : ''
+  if (Number(receipt.verified || 0) + Number(receipt.changed || 0) < receipt.recorded) parts.push('部分回读尚未核实')
+  return parts.join('，')
 })
 const resultError = computed(() => {
   const message = objectValue(current.value.error).message
@@ -311,7 +316,7 @@ const visibleError = computed(() => /^Pi 本轮模型调用失败。\s*Pi stderr
   ? 'Pi 本轮模型调用失败，原记录未保存上游错误。请稍后重试或换个模型继续。' : resultError.value)
 const displayableRows = computed(() => rows.value.filter(row => {
   if (row.kind === 'message') return Boolean(toRaw(row).text.trim())
-  if (row.kind === 'reasoning') return row.status === 'inProgress' || Boolean(row.text.trim())
+  if (row.kind === 'reasoning') return false
   if (row.kind === 'error') return Boolean(row.text.trim()) && (!terminal.value || row.text.trim() !== resultError.value)
   return row.kind === 'tool' || row.kind === 'command' || row.kind === 'files' || row.kind === 'progress'
 }))
@@ -320,6 +325,18 @@ const hasOlder = computed(() => olderAvailable.value ?? page.value?.hasOlder ?? 
 const final = computed(() => terminal.value ? messages.value.at(-1) : undefined)
 const conclusionVisible = useElementVisibility(useTemplateRef<HTMLElement>('conclusion'))
 const visibility = useDocumentVisibility()
+const detailVisible = useElementVisibility(useTemplateRef<HTMLElement>('failureDetail'))
+const focused = useWindowFocus()
+watch([detailVisible, visibility, focused, visibleError, () => props.failureVersion, () => current.value.id,
+  () => current.value.status], ([visible, tab, front, reason, version, id, status], _, cleanup) => {
+  if (!visible || !front || tab !== 'visible' || status !== 'failed' || !version || id !== props.job.id ||
+    !reason || /^(?:执行|任务|运行)?失败[。！!]?$/.test(reason)) return
+  // Keep a newly reported failure visible through its initial animation. Scrolling
+  // past a placeholder or switching topics cancels the pending acknowledgement.
+  const timer = window.setTimeout(() => emit('failureSeen', id, version), 750)
+  cleanup(() => window.clearTimeout(timer))
+}, { flush: 'post' })
+
 watch([conclusionVisible, visibility, final, error, () => props.unreadEventId], ([visible, state, message, failure, eventId]) => {
   if (visible && state === 'visible' && !failure && eventId && message?.updatedEventId === eventId) {
     emit('read', props.job.id)
@@ -391,13 +408,15 @@ const avatarActivity = computed<AvatarActivity | undefined>(() => {
     }
     return { id, phase: 'completed' }
   }
-  if (status === 'failed' || status === 'interrupted' || status === 'recoveryRequired') {
+  if (status === 'failed') return // The separate terminal ledger also handles failures without replies.
+  if (status === 'interrupted' || status === 'recoveryRequired') {
     return props.isLatestRound ? { id, phase: 'blocked' } : undefined
   }
   if (props.stalled || error.value) return
   if (status === 'waitingInput' || status === 'waitingApproval') {
     const checking = guiApproval.value?.status === 'checking' || approval.value?.status === 'checking'
-    return { id, phase: checking ? 'checking' : 'waiting' }
+    const approving = status === 'waitingApproval' || guiApproval.value?.status === 'pending' || approval.value?.status === 'pending'
+    return { id, phase: checking ? 'checking' : approving ? 'approval' : 'waiting' }
   }
   if (status !== 'running' || !props.liveHintReady) return
   // The stream ends before the final snapshot confirms success or failure.
@@ -419,6 +438,34 @@ const decisionComplete = computed(() =>
   trace.value?.questions.some(question => question.state === 'answered')
   || [approval.value, guiApproval.value].some(item => item?.status === 'approved' || item?.status === 'denied'))
 const interrupted = computed(() => current.value.status === 'interrupted' || current.value.status === 'recoveryRequired')
+const outcome = computed(() => roundOutcome(current.value, evidence.value, completionIssue.value, !!final.value))
+const files = computed(() => roundFiles(current.value, evidence.value))
+const changedFiles = computed(() => evidence.value?.files.filter(file => files.value.written.includes(file.path)) ?? [])
+const answer = computed(() => final.value ? humanMessage(final.value).text : '')
+const documentPreview = computed(() => markdownDocument(answer.value))
+const timestamp = computed(() => {
+  const date = new Date(current.value.createdAt)
+  return Number.isNaN(+date) ? '' : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+})
+const safeTrace = computed(() => trace.value ? { ...trace.value, contextInjection: undefined, steps: trace.value.steps.filter(step => step.kind !== 'reasoning') } : undefined)
+const showChanges = shallowRef(false)
+let opener: HTMLElement | null = null
+function openEvidence(changes = false) {
+  opener = document.activeElement as HTMLElement | null
+  showChanges.value = changes
+  evidenceVisible.value = true
+}
+function returnToEvidence(event: Event) {
+  if (!opener?.isConnected) return
+  event.preventDefault()
+  opener.focus({ preventScroll: true })
+}
+async function copyAnswer(text: string) {
+  if (!await writeClipboard(text)) { manualCopy.value = text; return }
+  copiedReply.value = '已复制'
+  clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => { copiedPrompt.value = false; copiedReply.value = '' }, 1800)
+}
 const status = computed(() => {
   if (current.value.status === 'waitingInput') {
     if (guiApproval.value?.status === 'pending' || guiApproval.value?.status === 'checking') {
@@ -428,7 +475,7 @@ const status = computed(() => {
     }
     return approval.value?.status === 'pending' ? '待你答复 · 写入确认' : '待你答复'
   }
-  if (completionIssue.value) return completionIssue.value
+  if (terminal.value) return outcome.value.label
   return jobStatusLabels[current.value.status] ?? current.value.status
 })
 const stopping = computed(() => !terminal.value && (props.stopPending || current.value.status === 'stopping'))
@@ -583,11 +630,14 @@ watch([() => props.job.id, () => retry.value], ([jobId], previous, cleanup) => {
   }
   const controller = new AbortController()
   cleanup(() => controller.abort())
-  liveStream.attach(jobId, controller.signal)
+  // A read-only embedded session receives redacted matter rows. It cannot fetch
+  // the private trace to fill a missing failure reason.
+  if (!(dshReadOnlyView.value && props.job.bot.matterId)) liveStream.attach(jobId, controller.signal)
 }, { immediate: true })
 
 watch([evidenceVisible, terminal, evidenceRetry], ([visible, finished], _, cleanup) => {
-  if (!visible && !(finished && props.job.bot.expectedDelivery?.length)) return
+  const legacy = !props.job.bot.fileOutcome && (props.job.bot.edit || props.job.bot.accessMode === 'requestEdit')
+  if (dshReadOnlyView.value || (!visible && !(finished && (props.job.bot.expectedDelivery?.length || legacy)))) return
   const controller = new AbortController()
   cleanup(() => controller.abort())
   evidenceError.value = ''
@@ -878,23 +928,15 @@ const wakeupPromptOpen = shallowRef(false)
             <BotAvatar :avatar="avatar" :identity="job.bot.assistantId" :size="24" />
           </span>
           <strong>{{ job.bot.assistantName }}</strong>
-          <span
-            v-if="current.bot.delegationWakeup"
-            class="inline-flex items-center rounded-full bg-[#edf2ff] px-2 py-0.5 text-[10.5px] font-medium text-[#2c51b5] dark:bg-primary/15 dark:text-primary"
-          >
-            {{ current.bot.delegationWakeup.summaryLabel || '委派结果自动汇总' }}
-          </span>
-          <span v-if="job.bot.routeReason" class="muted text-xs">{{ job.bot.routeReason }} · {{ job.bot.checkout?.name || '仅材料' }}</span>
-          <span v-if="job.bot.approvedOpinions" class="muted text-xs">已分享 {{ job.bot.approvedOpinions.roundIds.length }} 份意见</span>
-          <span class="muted">{{ hostLabel }}<template v-if="current.bot.accessMode"> · {{ job.bot.routeReason && current.bot.accessMode === 'readOnly' ? '只读' : botPermissionLabels[current.bot.accessMode] }}</template></span>
-          <span v-if="current.bot.accessReason" class="muted text-xs">{{ current.bot.accessReason }}</span>
-          <span ref="round-status" class="muted" role="status" tabindex="-1" data-bot-round-result>
+          <time :datetime="current.createdAt">{{ timestamp }}</time>
+          <span ref="round-status" :class="terminal ? ['outcome', outcome.tone] : 'muted'" role="status" tabindex="-1" data-bot-round-result>
             <template v-if="checkingResult && !terminal">本轮已结束，正在核对结果</template>
             <template v-else-if="stopping">正在停止</template>
             <template v-else-if="!terminal && current.bot.verificationSource">正在核验页面</template>
             <BotRunStatus v-else-if="liveExecution" :thinking="thinking" :step="runningStep" />
             <template v-else>
               <template v-if="connectionUncertain">实时连接待核对 · 最近已知：</template>
+              <component v-if="terminal" :is="outcome.tone === 'warn' ? LockKeyhole : CircleCheck" aria-hidden="true" />
               {{ status }}<template v-if="runningStep"> · {{ runningStep }}</template>
             </template>
           </span>
@@ -990,7 +1032,7 @@ const wakeupPromptOpen = shallowRef(false)
         <div v-if="approval.status === 'pending' && !terminal && !archived && !dshReadOnlyView && !approvalBusy" class="decision-row">
           <span class="decision-hint">{{ approval.pushTarget ? '仅推送至已列出的话题分支。' : approval.action === 'commit' ? '仅本地提交，不会推送。拒绝后保留文件。' : approval.scoped ? '仅授权本次文件修改。' : approval.skillRevision ? '拒绝后停止应用，已写入的文件保留。' : '拒绝后继续只读分析。批准仅对本轮目录生效。' }}</span>
           <Button type="button" size="sm" variant="outline" :disabled="blocked()" @click="decideWrite('deny')">{{ approval.pushTarget ? '暂不推送' : approval.action === 'commit' ? '暂不提交' : '拒绝写入' }}</Button>
-          <Button type="button" size="sm" :disabled="blocked() || ((!!approval.skillRevision || approval.scoped) && (patch?.id !== approval.id || !patch?.text))" @click="decideWrite('allow')">{{ approval.pushTarget ? '确认推送' : approval.action === 'commit' ? '确认本地提交' : approval.skillRevision || approval.scoped ? '确认写入此文件' : '允许本轮写入' }}</Button>
+          <Button type="button" size="sm" :disabled="blocked() || ((!!approval.skillRevision || approval.scoped) && (patch?.id !== approval.id || !patch?.text))" @click="decideWrite('allow')">{{ approval.pushTarget ? '确认推送' : approval.action === 'commit' ? '确认本地提交' : approval.skillRevision || approval.scoped ? '允许本次写入' : '允许本轮写入' }}</Button>
         </div>
       </section>
       <BotGuiHandoffCard
@@ -1054,7 +1096,7 @@ const wakeupPromptOpen = shallowRef(false)
       </section>
       <Button v-if="guiApproval?.kind === 'human_browser_handoff' && guiDecision.uncertain.value" variant="outline"
         :disabled="guiDecision.verifying.value" @click="guiDecision.check">重新核对接管结果</Button>
-      <LoadingSkeleton v-if="!page && !error && terminal" class="bot-round-loading" variant="text" :rows="2" label="正在读取本轮话题" />
+      <LoadingSkeleton v-if="!dshReadOnlyView && !page && !error && terminal" class="bot-round-loading" variant="text" :rows="2" label="正在读取本轮话题" />
       <div v-if="hasOlder" class="flex flex-wrap items-center gap-2">
         <Button type="button" size="sm" variant="outline" :aria-disabled="loadingOlder" @click="readOlder">
           <LoadingIndicator :active="loadingOlder" />
@@ -1081,8 +1123,7 @@ const wakeupPromptOpen = shallowRef(false)
         <div v-else-if="part.entry.kind === 'message'" :id="'bot-message-' + part.entry.row.id" tabindex="-1"
           :class="part.entry.row.kind === 'message' ? 'bot-stream-message' : 'bot-stream-step'"
           :data-streaming="(part.entry.row.kind === 'message' && !terminal && !part.entry.row.status) || undefined">
-          <ConversationReasoning v-if="part.entry.row.kind === 'reasoning'" manual-only :row="part.entry.row" :terminal="terminal" />
-          <ConversationTool v-else-if="part.entry.row.kind === 'tool' || part.entry.row.kind === 'command' || part.entry.row.kind === 'files'"
+          <ConversationTool v-if="part.entry.row.kind === 'tool' || part.entry.row.kind === 'command' || part.entry.row.kind === 'files'"
             :job-id="job.id"
             :row="part.entry.row"
             :terminal="terminal"
@@ -1096,7 +1137,8 @@ const wakeupPromptOpen = shallowRef(false)
             <BotReply v-slot="{ row }" :eager="eager" :row="part.entry.row" :historical="terminal || Boolean(part.entry.row.status)"
               :completed="current.status === 'completed' && part.entry.row.id === final?.id">
               <ConversationMessage
-                :row="row"
+                v-if="row.id !== final?.id || !documentPreview || documentPreview.rest"
+                :row="row.id === final?.id && documentPreview ? { ...row, text: documentPreview.rest } : row"
                 bot-history
                 :job-id="job.id"
                 :conversation-id="job.bot.conversationId"
@@ -1110,6 +1152,8 @@ const wakeupPromptOpen = shallowRef(false)
                 :round-canvases="roundCanvases"
                 :latest-version-by-logical="latestVersionByLogical"
               />
+              <BotDocument v-if="row.id === final?.id && documentPreview" :title="documentPreview.title"
+                :source="documentPreview.source" :description="[documentPreview.version, '草稿预览'].filter(Boolean).join(' · ')" @copy="copyAnswer" />
             </BotReply>
             <div v-if="!archived && (terminal || part.entry.row.status) && part.entry.row.id !== final?.id" class="mt-1">
               <Button type="button" variant="ghost" size="sm"
@@ -1139,8 +1183,15 @@ const wakeupPromptOpen = shallowRef(false)
       </div>
       <div v-if="display.result" ref="conclusion" :id="'bot-conclusion-' + job.id" tabindex="-1" class="bot-round-footer">
         <p v-if="display.result.fallback" class="muted">{{ display.result.fallback }}</p>
-        <p v-if="writeNotice" class="bot-notice" role="status">{{ writeNotice }}</p>
-        <p v-if="resultError" class="bot-notice" role="status">{{ visibleError }}</p>
+        <p v-if="files.written.length || files.failed.length || files.identical.length || files.uncertain.length" class="bot-file-summary wrap-anywhere">
+          <span v-if="files.written.length">{{ current.bot.delegation ? '候选' : '已写入' }} · {{ files.written.join('、') }}　</span>
+          <span v-if="files.identical.length">内容一致 · {{ files.identical.join('、') }}　</span>
+          <span v-if="files.pending.length">尚未写入 · {{ files.pending.join('、') }}　</span>
+          <span v-if="files.failed.length">写入失败 · {{ files.failed.join('、') }}　</span>
+          <span v-if="files.uncertain.length">待核对 · {{ files.uncertain.join('、') }}</span>
+        </p>
+        <p v-if="files.written.length" class="muted">{{ writeNotice || '回读尚未核实' }}</p>
+        <p v-if="resultError" ref="failureDetail" class="bot-notice" role="status">{{ visibleError }}</p>
         <p v-if="observationSummary" class="muted" role="status">{{ observationSummary }}</p>
         <ol v-if="guidance.length" aria-label="轮中引导回执" class="grid gap-2">
           <li v-for="(item, index) in guidance" :key="item.id">
@@ -1164,8 +1215,16 @@ const wakeupPromptOpen = shallowRef(false)
           <Button v-if="needsReview" type="button" size="sm" variant="outline" class="bot-round-action-btn" @click="emit('reviewed')">
             <Check :size="13" aria-hidden="true" /><span>标记已核对</span>
           </Button>
-          <Button type="button" size="sm" variant="ghost" class="bot-round-action-btn" data-bot-trace-open aria-haspopup="dialog" @click="openTrace">
-            <Workflow :size="13" aria-hidden="true" /><span>查看追踪</span>
+          <Button v-if="prepareAction && !archived" type="button" size="sm" class="bot-round-action-btn advance"
+            @click="emit('prepare')"><SquarePen />{{ prepareAction }}</Button>
+          <Button v-if="files.written.length" type="button" size="sm" variant="outline" class="bot-round-action-btn"
+            @click="openEvidence(true)"><GitCompare aria-hidden="true" />查看变更</Button>
+          <Button v-if="files.uncertain.length" type="button" size="sm" variant="outline" class="bot-round-action-btn"
+            @click="openEvidence(); evidenceRetry++">核对原操作</Button>
+          <Button type="button" size="sm" variant="ghost" class="bot-round-action-btn" :aria-expanded="evidenceVisible"
+            @click="openEvidence()">
+            <Workflow :size="13" aria-hidden="true" />
+            {{ evidenceVisible ? '收起依据' : /权限/.test(job.bot.prompt) ? '查看权限依据' : '执行依据' }}
           </Button>
           <template v-if="!archived">
             <Button v-if="final" type="button" size="sm" variant="ghost" class="bot-round-action-btn" @click="emit('quote', { kind: 'conclusion', roundId: job.id })">
@@ -1176,32 +1235,51 @@ const wakeupPromptOpen = shallowRef(false)
               <GitBranchPlus :size="13" aria-hidden="true" /><span>{{ branchBusy ? '分支中…' : '分支到新话题' }}</span>
             </Button>
             <span v-if="unsupportedContinuation && (channelAction === '继续处理' || channelAction === '重试未完成部分')" class="text-xs text-muted-foreground">请更新工作台服务后续办</span>
-            <Button v-if="channelAction && !hasInlineRequest" type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary"
+            <Button v-if="channelAction && !prepareAction && !files.uncertain.length && (!files.written.length || channelAction === '核对回执') && channelAction !== '查看结果' && !hasInlineRequest" type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary"
               :disabled="channelActionDisabled && !['查看进度','查看结果'].includes(channelAction)" @click="channelAction === '查看结果' ? evidenceVisible = true : channelAction === '查看进度' ? openTrace() : emit('continue', current, remaining, false)">
               <CornerDownRight :size="13" aria-hidden="true" /><span>{{ channelAction }}</span>
             </Button>
-            <Button v-else-if="!channelAction && !current.bot.verificationSource && !job.bot.consultation" type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary" @click="emit('continue', job, remaining, false)">
+            <Button v-else-if="!channelAction && !prepareAction && !files.uncertain.length && !files.written.length && !['completed','succeeded','failed'].includes(current.status) && !current.bot.verificationSource && !job.bot.consultation" type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary" @click="emit('continue', job, remaining, false)">
               <CornerDownRight :size="13" aria-hidden="true" /><span>继续处理</span>
             </Button>
-            <Button v-if="!channelActionDisabled && channelAction === '重试未完成部分' && !hasInlineRequest && canChangeRetryModel && current.status === 'failed'" type="button" size="sm" variant="ghost"
+            <Button v-if="!channelActionDisabled && channelAction === '重试未完成部分' && !hasInlineRequest && canChangeRetryModel && current.status === 'failed' && !files.written.length && !files.uncertain.length" type="button" size="sm" variant="ghost"
               class="bot-round-action-btn" aria-haspopup="dialog" @click="emit('continue', job, remaining, false, true)">
               <span>更换模型继续</span>
             </Button>
-            <Button v-if="!channelAction && current.status !== 'completed' && !current.bot.verificationSource && !job.bot.consultation" type="button" size="sm" variant="ghost" class="bot-round-action-btn"
+            <Button v-if="!channelAction && !prepareAction && !files.uncertain.length && !files.written.length && current.status === 'failed' && !current.bot.verificationSource && !job.bot.consultation" type="button" size="sm" variant="ghost" class="bot-round-action-btn"
               @click="emit('continue', job, job.bot.expectedDelivery ?? [], true)">
               <RotateCcw :size="13" aria-hidden="true" /><span>再次尝试</span>
             </Button>
           </template>
-          <Button type="button" size="sm" variant="ghost" class="bot-round-action-btn bot-round-action-muted" :aria-expanded="evidenceVisible"
-            @click="evidenceVisible = !evidenceVisible">
-            <ChevronUp v-if="evidenceVisible" :size="13" aria-hidden="true" />
-            <ChevronDown v-else :size="13" aria-hidden="true" />
-            <span>{{ evidenceVisible ? '收起依据与差异' : '展开依据与差异' }}</span>
+          <Button v-if="answer" type="button" size="sm" variant="ghost" class="bot-round-action-btn"
+            aria-label="复制答复" title="复制答复" @click="copyAnswer(answer)">
+            <Check v-if="copiedReply" /><Copy v-else /><span role="status" class="sr-only">{{ copiedReply }}</span>
           </Button>
         </div>
-        <Collapsible v-model:open="evidenceVisible">
-          <CollapsibleContent class="bot-evidence">
-            <p>{{ hostLabel }} · ACP<span v-if="trace?.model"> · {{ trace.model.provider }} / {{ trace.model.id }}</span> · {{ job.bot.homeWorkspace ? 'Home 工作区' : job.bot.checkout ? (job.bot.edit ? '本轮编辑' : '只读') + ' · ' + job.bot.checkout.name : '独立范围' }}</p>
+        <Dialog v-model:open="evidenceVisible">
+          <DialogContent class="bot-evidence max-h-[84dvh] overflow-y-auto sm:max-w-2xl" :data-reading="reading"
+            @close-auto-focus="returnToEvidence">
+            <DialogTitle>{{ showChanges ? '查看变更' : '执行依据' }}</DialogTitle>
+            <DialogDescription>{{ current.bot.assistantName }} · {{ timestamp }} · {{ status }}</DialogDescription>
+          <span
+            v-if="current.bot.delegationWakeup"
+            class="inline-flex items-center rounded-full bg-[#edf2ff] px-2 py-0.5 text-[10.5px] font-medium text-[#2c51b5] dark:bg-primary/15 dark:text-primary"
+          >
+            {{ current.bot.delegationWakeup.summaryLabel || '委派结果自动汇总' }}
+          </span>
+          <span v-if="job.bot.routeReason" class="muted text-xs">{{ job.bot.routeReason }} · {{ job.bot.checkout?.name || '仅材料' }}</span>
+          <span v-if="job.bot.approvedOpinions" class="muted text-xs">已分享 {{ job.bot.approvedOpinions.roundIds.length }} 份意见</span>
+          <span class="muted">{{ hostLabel }}<template v-if="current.bot.accessMode"> · {{ current.bot.accessMode === 'readOnly' ? '只读' : botPermissionLabels[current.bot.accessMode] }}</template></span>
+          <span v-if="current.bot.accessReason" class="muted text-xs">{{ current.bot.accessReason }}</span>
+          <Button type="button" size="sm" variant="ghost" class="bot-round-action-btn" data-bot-trace-open aria-haspopup="dialog" @click="openTrace">
+            <Workflow :size="13" aria-hidden="true" /><span>查看追踪</span>
+          </Button>
+            <p v-if="priorPermission" class="rounded-md bg-muted p-3">{{ priorPermission }}</p>
+            <p v-if="!current.bot.accessMode">未取得当轮权限记录</p>
+            <p v-if="writeNotice">{{ writeNotice }}</p>
+            <p v-if="files.identical.length">本轮逐项对照文件内容一致 · {{ files.identical.join('、') }}</p>
+            <p v-if="files.pending.length">尚无写入回执 · {{ files.pending.join('、') }}</p>
+            <p v-if="trace?.model">模型 · {{ trace.model.provider }} / {{ trace.model.id }}</p>
             <p v-if="job.bot.checkout" class="muted break-all">{{ job.bot.checkout.path }} · {{ job.bot.checkout.branch ?? '分离 HEAD' }} · {{ job.bot.checkout.head }}</p>
             <details v-for="command in trace?.homeCommands ?? []" :key="command.commandId" class="bot-cmd-card">
               <summary class="bot-cmd-summary">
@@ -1265,8 +1343,12 @@ const wakeupPromptOpen = shallowRef(false)
               <p v-if="evidence.reads.length" class="muted break-all">已读取 · {{ evidence.reads.join('、') }}</p>
               <p v-for="(failure, index) in evidence.writeFailures" :key="'failure-' + index" class="bot-notice">{{ failure.path && evidence.uncertainPaths?.includes(failure.path) ? '写入结果待核对' : '写入未成功' }} · {{ failure.reason }}</p>
               <p v-if="evidence.writes.length" class="muted">工具写入记录 · {{ evidence.writes.join('、') }}</p>
-              <details v-for="file in evidence.files" :key="file.path">
+              <p v-if="!evidence.files.length && evidence.captured && !files.identical.length && (files.pending.length || files.failed.length)">未发现工程差异，缺少逐项一致性对照。</p>
+              <details v-for="file in changedFiles" :key="file.path" :open="showChanges">
                 <summary>{{ file.path }} · {{ file.confirmed ? '已确认写入' : '来源待核对' }}</summary>
+                <Button size="sm" variant="ghost" @click="copyAnswer(file.path)"><Copy />复制路径</Button>
+                <BotDocument v-if="file.after && file.path.endsWith('.md')" :title="file.path" :source="file.after"
+                  :description="file.truncated ? '原轮写入快照 · 节选' : '原轮写入快照'" @copy="copyAnswer" />
                 <div class="bot-file-diff">
                   <div><strong>运行前</strong><pre>{{ file.before ?? (file.beforeDigest ? '无可显示的文本' : '文件不存在') }}</pre></div>
                   <div><strong>运行后</strong><pre>{{ file.after ?? (file.afterDigest ? '无可显示的文本' : '文件不存在') }}</pre></div>
@@ -1275,11 +1357,18 @@ const wakeupPromptOpen = shallowRef(false)
               </details>
             </template>
             <RouterLink :to="'/jobs/' + job.id" class="underline">打开工作台执行记录</RouterLink>
-          </CollapsibleContent>
-        </Collapsible>
+          </DialogContent>
+        </Dialog>
       </div>
     </section>
-    <BotTraceDialog v-if="traceRequested" v-model="traceOpen" :trace="trace" :assistant="job.bot.assistantName"
+    <Dialog :open="!!manualCopy" @update:open="open => { if (!open) manualCopy = '' }">
+      <DialogContent>
+        <DialogTitle>手动复制</DialogTitle>
+        <DialogDescription>剪贴板不可用，请选中下方内容复制。</DialogDescription>
+        <textarea readonly class="min-h-48 w-full select-text" aria-label="可复制内容" :value="manualCopy" @focus="($event.target as HTMLTextAreaElement).select()" />
+      </DialogContent>
+    </Dialog>
+    <BotTraceDialog v-if="traceRequested" v-model="traceOpen" :trace="safeTrace" :assistant="job.bot.assistantName"
       :conversation-id="job.bot.conversationId" :job-id="job.id" :error="error"
       :can-fill-draft="Boolean(isLatestRound && canFillAssistantUi && appendAssistantUi)"
       :can-send-fix-turn="Boolean(canFillAssistantUi && sendTraceFixTurn)"

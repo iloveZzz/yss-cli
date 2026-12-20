@@ -3,7 +3,7 @@ import { botHistoryKey } from './botHistory'
 import { useEventListener } from '@vueuse/core'
 import { activityKey, conversationEvent } from '@/features/assistant-conversation'
 import type { WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
-import { errorMessage } from '@/services/workbench'
+import { dshReadOnlyView, errorMessage } from '@/services/workbench'
 import {
   getBotMessages,
   getBotTrace,
@@ -297,12 +297,17 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
       request ??= (async () => {
         readingThrough = newest
         const round = cached()
-        const results = await Promise.allSettled([
-          round?.messages() ?? getBotMessages(owner, jobId, undefined, signal),
-          round?.trace() ?? getBotTrace(owner, jobId, signal),
-        ])
+        // Mount a prepared terminal card at its real height before the
+        // parent restores scroll, without briefly rendering its skeleton.
+        const snapshot = !dshReadOnlyView.value && round?.snapshot()
+        const results = snapshot && snapshot.page && snapshot.trace
+          ? [{ status: 'fulfilled', value: snapshot.page }, { status: 'fulfilled', value: snapshot.trace }] as const
+          : await Promise.allSettled([
+            dshReadOnlyView.value ? null : round?.messages() ?? getBotMessages(owner, jobId, undefined, signal),
+            round?.trace() ?? getBotTrace(owner, jobId, signal),
+          ])
         if (signal.aborted) return
-        if (results[0].status === 'fulfilled' && results[0].value.cursor >= (page.value?.cursor ?? 0)) {
+        if (results[0].status === 'fulfilled' && results[0].value && results[0].value.cursor >= (page.value?.cursor ?? 0)) {
           page.value = results[0].value
           mergeSnapshot(page.value.items)
         }
@@ -347,6 +352,16 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
     void (async () => {
       await refresh()
       if (signal.aborted || options.isTerminal()) return
+      // Read-only DSH may read this round's trace, but not the message or job stream.
+      if (dshReadOnlyView.value) {
+        const poll = async () => {
+          if (signal.aborted || options.isTerminal()) return
+          if (!document.hidden) await refresh()
+          if (!signal.aborted && !options.isTerminal()) reconcileTimer = setTimeout(poll, 3000)
+        }
+        reconcileTimer = setTimeout(poll, 3000)
+        return
+      }
       try {
         newest = page.value?.cursor ?? 0
         connected.value = true

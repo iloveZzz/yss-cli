@@ -48,6 +48,7 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/bots/distill',
   '/bots/tidy-plans',
   '/bots',
+  '/bots/avatar-activity',
   '/l1-drafts',
   '/coordinator-mandates',
   '/runtime/pi',

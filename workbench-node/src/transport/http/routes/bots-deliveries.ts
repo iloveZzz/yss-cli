@@ -1,3 +1,4 @@
+import { registerBotAvatarActivity } from './bot-avatar-activity.js'
 import { matterRights } from './bot-matters.js'
 import {mobileSelections} from '../mobile-marks.js'
 import { executionCheck } from '../mobile-action-check.js'
@@ -161,6 +162,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     }
     response.json(forEntry(request, { ...view, capabilities: { ...view.capabilities, deleteArchivedObjects: canManage, deleteAssistants: canManage } }))
   })
+  registerBotAvatarActivity(app, ctx)
   app.get('/api/bots/overview', ctx.localRead(async (request) => {
     const teamContext = await ctx.teamBridge.overviewContext()
     return ctx.overview.snapshot(entry(request), teamContext)

@@ -1,3 +1,4 @@
+import type { Face } from '@yss/protocol/bot-interactions'
 import type { ArchivePreview, ArchiveResult, ArchiveTarget } from '@yss/protocol/contracts/bot-archive-cleanup'
 import type { PathCheckRequest, PathCheckResult } from '@yss/protocol/contracts/project-path-check'
 import type { PreparationInput, ProjectPreparation as Preparation } from '@yss/protocol/contracts/bot-project-preparation'
@@ -52,7 +53,7 @@ export function getBotRuntime(runtime: BotRuntime, signal?: AbortSignal, refresh
 
 export const getBotModels = (host: ExecutableAgentHost, signal?: AbortSignal, refresh = false) =>
   getPiModels(signal, host, refresh)
-export interface AssistantSettings { name: string; title: string; profile: BotProfile; instruction: string; runtime: BotRuntime; avatar?: BotAvatarChoice }
+export interface AssistantSettings { name: string; title: string; profile: BotProfile; instruction: string; runtime: BotRuntime; avatar?: BotAvatarChoice; idleFace?: Face }
 export type AssistantDraftSuggestion = Pick<AssistantSettings, 'title' | 'instruction'>
 
 export function testAssistantDraftRuntime(runtime: BotRuntime, signal: AbortSignal) {
@@ -130,6 +131,8 @@ export interface ChannelIntake {
   reason?: string
 }
 export interface BotDraft {
+  previewOnly?: boolean
+  prepared?: { id: string; at: string; path: string }
   continuation?: ChannelOrigin
   intakeId?: string
   recipientIds?: string[]
@@ -502,7 +505,10 @@ interface TopicGitSummary {
   skipped?: { path: string; reason: string }[]
 }
 export interface BotRound extends JobRecord {
-  bot: { fromQueuedNote?: boolean; directRetryOf?: string; contextStart?: string; continuation?: ChannelOrigin; intakeId?: string; retryOf?: string; routingScope?: string; topicAudience?: { visibility: 'direct' | 'channel' }; routeReason?: string
+  replyExcerpt?: string
+  bot: { fileOutcome?: import('@yss/protocol/contracts/bot-turn-outcome.js').BotFileOutcome
+    turnPolicy?: import('@yss/protocol/contracts/bot-turn-outcome.js').BotTurnPolicy
+    fromQueuedNote?: boolean; directRetryOf?: string; contextStart?: string; continuation?: ChannelOrigin; intakeId?: string; retryOf?: string; routingScope?: string; topicAudience?: { visibility: 'direct' | 'channel' }; routeReason?: string
     approvedOpinions?: { root: string; roundIds: string[] }
     consultation?: import('@yss/protocol/contracts/bot-professional-routing.js').Consultation
     conversationId: string; matterId?: string; recipientIds?: string[]; assistantId: string; assistantName: string; assistantProfile: BotProfile
@@ -775,6 +781,7 @@ export interface BotHomeWorkspace {
   }> }>
 }
 export interface BotSend {
+  turnPolicy?: import('@yss/protocol/contracts/bot-turn-outcome.js').BotTurnPolicy
   retryRoundId?: string
   approvedOpinions?: { root: string; roundIds: string[]; hostTag: string }
   approveChannelWrites?: string[]
@@ -821,7 +828,7 @@ export const botCatalogCommand = (body: object) =>
   apiRequest<{
     selectedId: string | null
     deletedConversationIds?: string[]
-    avatarChange?: { id: string; avatar: BotAvatarChoice; catalogVersion: number }
+    avatarChange?: { id: string; avatar: BotAvatarChoice; idleFace?: Face | null; catalogVersion: number }
   }>('/api/bots', { body })
 export const botConversationCommand = (body: object) => apiRequest<BotConversationView>('/api/bots', { body })
 const configurationPath = (id: string) => '/api/bots/assistants/' + encodeURIComponent(id) + '/configuration'

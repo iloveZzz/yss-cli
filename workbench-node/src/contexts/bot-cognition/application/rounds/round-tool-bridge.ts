@@ -322,7 +322,7 @@ export async function startRoundEditServer(input: {
   }
   const canDispatch = params.channelCall ? params.channelCall !== 'member' && !!adapter?.channelCollaboration?.delegate
     : !params.isChannel && !adapter?.ordinaryOnly
-  const originalTools = canDispatch && delegation && !params.fromQueuedNote && !params.fromExternalRequest
+  const originalTools = !params.limitToPreview && canDispatch && delegation && !params.fromQueuedNote && !params.fromExternalRequest
     ? delegation.createToolBridge(caller) ?? undefined : undefined
   const delegationTools = goal
     ? playbookBridge(ctx, params, originalTools, goal, () => verifyScope(false)) : originalTools
@@ -449,7 +449,16 @@ export async function startRoundEditServer(input: {
   editServer = await startEditServer({
     subagentTools: subagents?.tools,
     root: params.checkoutRoot ?? privateCwd,
-    skipUnchangedWrites: !!applying || params.host === 'opencode' || !!params.priorWrites?.paths.size,
+    skipUnchangedWrites: true,
+    onFileCompared(path, digest) {
+      params.comparedFiles ??= new Map()
+      params.comparedFiles.set(path, digest)
+    },
+    onWriteRejected(path, reason) {
+      if (!hasCheckout) return
+      ctx.store.commitEffects({ events: [{ jobId, kind: 'agentFileWriteFailed',
+        payload: { projectId, path, reason, uncertain: false }, createdAt: new Date().toISOString() }] })
+    },
     host: params.host,
     textToolErrorCodes: params.host === 'opencode' || params.host === 'mcode',
     allowFileTools: hasCheckout && !params.home,
@@ -556,6 +565,7 @@ export async function startRoundEditServer(input: {
       : {}),
     onFileRead: recordRead,
     onFileWritten: (evt: DshFileWriteEvent) => {
+      params.comparedFiles?.delete(evt.path)
       if (!hasCheckout) return
       // Persist first; EditServer catches synchronous/rejected errors and atomically rolls back workspace.
       ctx.store.commitEffects({

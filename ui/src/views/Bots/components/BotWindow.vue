@@ -170,7 +170,10 @@ onMounted(() => {
   viewport?.addEventListener('scroll', schedule, { passive: true })
   if (viewport) observer.observe(viewport)
   observer.observe(root.value!)
-  update()
+  // The parent restores the reading position after mount. Sampling scrollTop
+  // here would mount and request the head of the timeline before the tail.
+  width.value = Math.max(1, Math.round(layoutRect(root.value!).width))
+  schedule()
 })
 watch(() => props.items, schedule, { flush: 'post' })
 onScopeDispose(() => {

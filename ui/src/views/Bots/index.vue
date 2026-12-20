@@ -7,6 +7,7 @@ import { topicPreviewOnly } from '../../../../workbench-node/src/protocol/contra
 import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { useBotPaneMotion } from './hooks/useBotPaneMotion'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
+import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { usableChoice } from './schemas/workspace-access'
 import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
@@ -91,7 +92,7 @@ import BotQuickModelMenu from './components/BotQuickModelMenu.vue'
 import BotScopeDialog from './components/BotScopeDialog.vue'
 import BotDirectBar from './components/BotDirectBar.vue'
 import BotDirectMessage from './components/BotDirectMessage.vue'
-import { directRetry, useDirectRequests } from './hooks/useDirectRequests'
+import { directRetry, supportsDirect, useDirectRequests } from './hooks/useDirectRequests'
 import type { DirectRequest } from '@yss/protocol/contracts/bot-direct.js'
 import { assistantLabel, botProfiles, botSendScope } from '@/services/workbench-bots'
 import BotRuntimeFields from './components/BotRuntimeFields.vue'
@@ -105,12 +106,15 @@ import type { ArchiveItem, ArchiveTarget } from '@yss/protocol/contracts/bot-arc
 import BotArchiveCleanupDialog from './components/BotArchiveCleanupDialog.vue'
 import BotDeleteDialog, { type BotDeleteTarget } from './components/BotDeleteDialog.vue'
 import BotAvatar from './components/BotAvatar.vue'
+import { useAvatarActivity } from './hooks/useAvatarActivity'
+import { BotLiveAvatar } from '@/features/appearance'
+import { activityLabel } from './schemas/avatar-activity'
+import type { Face } from '@yss/protocol/bot-interactions'
 import { addActivity, type AvatarActivity } from './schemas/avatar-activity'
 import BotChannelAvatar from './components/BotChannelAvatar.vue'
 import BotWorkspaceIcon from '@/components/BotWorkspaceIcon.vue'
 import BotGuiPermissionGuideCard from './components/BotGuiPermissionGuideCard.vue'
 import BotWindow from './components/BotWindow.vue'
-import { provideBotHistory } from './hooks/botHistory'
 import { Checkbox } from '@/components/ui/checkbox'
 import ConsultationStatus from './components/ConsultationStatus.vue'
 import { plainChannelDraft, type ChannelAnswer } from '@yss/protocol/contracts/bot-channel-info'
@@ -144,6 +148,10 @@ import '@/views/PiWorkspace/workspace.css'
 import './workspace.css'
 import './experience.css'
 import './channel-workspace.css'
+import './conversation.css'
+import BotReadingSettings from './components/BotReadingSettings.vue'
+import { useTurnIntent } from './hooks/useTurnIntent'
+import { reading } from './hooks/useBotReading'
 
 const AssistantConfiguration = lazyPanel('助手设置', () => import('./components/AssistantConfiguration.vue'))
 const BotSetupGuidePanel = lazyPanel('创建向导', () => import('./components/BotSetupGuidePanel.vue'), closeSetupGuide)
@@ -153,8 +161,18 @@ const BotEmbeddedBrowserPane = defineAsyncComponent(() => import('./components/B
 
 const route = useRoute()
 const router = useRouter()
-const state = useBots()
-const { conversationReadError } = state
+interface ReadingPosition {
+  scroll: number
+  limit: number
+  messageId?: string
+  row?: { id: string; top: number }
+}
+const conversationPositions = new Map<string, ReadingPosition>()
+const state = useBots(id => {
+  const saved = conversationPositions.get(id)
+  return saved?.messageId ?? saved?.row?.id
+})
+const { conversationReadError, switchingTo } = state
 const { selectedHomeId } = useWorkbenchHomes()
 const { catalog, selected, view, editor, hasTask, active, profileOwner, channelOwner, recipient, runtime, hasReceipt, pendingRequestId,
   inFlight, operation, errors, catalogError, lastSeen, optimisticRounds, avatarError } = state
@@ -174,7 +192,7 @@ const effectiveLiveContextUsage = computed<BotContextUsageSnapshot | null>(() =>
   const measured = live && active.value?.id === live.jobId
     ? live.usage
     : session?.host === current?.host ? session?.contextUsage : null
-  if (!measured || (current?.model && (measured.model?.provider !== current.model.provider || measured.model?.id !== current.model.id))) return null
+  if (!current?.model || !measured?.model || measured.model.provider !== current.model.provider || measured.model.id !== current.model.id) return null
   return measured
 })
 const composerPulse = shallowRef(false)
@@ -657,6 +675,14 @@ useEventListener(document, 'keydown', event => {
 })
 const conversationReady = computed(() => !!conv.value && conv.value.id === selected.value && !expired.value)
 const selectedSummary = computed(() => conversationReady.value ? conv.value : catalog.value?.conversations.find(item => item.id === selected.value))
+const switchingOwner = computed(() => switchingTo.value
+  ? catalog.value?.conversations.find(item => item.id === switchingTo.value)?.ownerId : undefined)
+const switchLabel = computed(() => {
+  const owner = switchingOwner.value
+  const items = catalog.value?.catalog
+  const target = items?.assistants.find(item => item.id === owner) ?? items?.channels.find(item => item.id === owner)
+  return target ? '正在切换到' + target.settings.name : '正在切换话题'
+})
 const selectedOwner = computed(() => {
   const ownerId = selectedSummary.value?.ownerId
   const items = catalog.value?.catalog
@@ -687,21 +713,28 @@ function rememberQueueDraft(id: string, value: string) {
 }
 watch(expired, value => { if (value) for (const key of Object.keys(queueDrafts)) delete queueDrafts[key] })
 const deliveryOpen = shallowRef(false)
+function toggleDelivery() {
+  deliveryOpen.value = !deliveryOpen.value
+  if (deliveryOpen.value) void nextTick(() => document.getElementById('bot-expected-delivery')?.focus())
+}
+function revealTurnSummary(event: FocusEvent) {
+  if (!(event.target instanceof HTMLElement) || event.target.id !== 'bot-draft') return
+  const options = event.target.closest('.bot-live-composer')?.querySelector<HTMLElement>('.bot-draft-options')
+  if (options && options.querySelector('.bot-turn-summary')) options.scrollTop = options.scrollHeight
+}
 const sourceMessage = shallowRef<{ roundId: string; messageId: number }>()
 const scopeOpen = shallowRef(false)
 const mentionOpen = shallowRef(false)
 const editorPanel = useTemplateRef<HTMLElement>('messageArea')
 const messageList = useTemplateRef<HTMLElement>('messageList')
 const roundLimit = shallowRef(16)
-provideBotHistory(() => conv.value?.id)
 const roundWindow = useTemplateRef<{ topFor: (id: string) => number | undefined }>('roundWindow')
 const jumpRound = shallowRef<string>()
 const historyRounds = computed(() => view.value?.rounds.slice(-roundLimit.value) ?? [])
-const directSource = computed(() => conversationReady.value && profileOwner.value && !conv.value?.archived &&
-  !conv.value?.delegationIsolated && !view.value?.contextSession?.invalidatedNeedsFresh && !dshWorkbenchView.value
+const directSource = computed(() => conversationReady.value && profileOwner.value && view.value && supportsDirect(view.value)
   ? selected.value : '')
 const { items: directItems,
-  readError: directReadError, refresh: refreshDirect } = useDirectRequests(directSource)
+  readError: directReadError, refresh: refreshDirect } = useDirectRequests(directSource, state.initialDirect)
 type TimelineEntry = BotRound | ChannelAnswer | DirectRequest
 const timeline = computed<TimelineEntry[]>(() => {
   const items = historyRounds.value
@@ -738,7 +771,6 @@ function estimateRound(job: TimelineEntry, width: number) {
   if ('topics' in job) return 142 + job.answer.split('\n').length * 24
   return 260 + Math.ceil((job.bot.prompt?.length ?? 0) / Math.max(20, width / 14)) * 22
 }
-const conversationPositions = new Map<string, { scroll: number; limit: number; messageId?: string }>()
 const historyFeedback = useWorkbenchFeedback()
 const autoScroll = useSmoothAutoScroll(editorPanel, messageList, {
   rearmThresholdPx: 8,
@@ -857,6 +889,7 @@ const effectiveConfiguration = computed(() => currentConfigurationRead.value?.st
 const configurationError = computed(() => currentConfigurationRead.value?.error ?? '')
 const configurationPending = computed(() => !!configurationKey.value && !configurationError.value && !effectiveConfiguration.value)
 const configurationRevision = shallowRef(0)
+const skillPickerRevision = shallowRef(0)
 const needsProject = computed(() => {
   if (homeWorkspace.value?.homeCount) return false
   const conversation = conv.value
@@ -922,7 +955,15 @@ const channelScopeLabel = computed(() => {
   return '本次工程 · ' + project.name + ' · ' + access
 })
 const accessSummary = computed(() => {
-  if (infoQuery.value) return '当前频道 · 只读查询'
+  if (channelOwner.value) {
+    const project = catalog.value?.projects.find(p => p.id === effectiveChannelProject.value)?.name ?? conv.value?.checkout?.name
+    const cap = channelRoster.capabilities.find(m => m.assistantId === recipient.value?.id)
+    const ceiling = channelOwner.value.settings.channelReadOnly || recipientUnassigned.value || cap?.blocked ||
+      effectiveConfiguration.value?.scope.reason ? 'readOnly' : cap?.permission ?? effectiveConfiguration.value?.options.permission
+    const limit = ceiling ? limitBotPermission(conv.value?.permission, ceiling) : conv.value?.permission
+    const label = limit === 'readOnly' ? '只读' : limit ? botPermissionLabels[limit] : '待核对'
+    return [project || '仅材料', '上限 ' + label, conv.value?.permission ? '本话题' : '跟随助手'].join(' · ')
+  }
   if (homeWorkspace.value?.homeCount === 1) {
     const workspace = homeWorkspace.value
     const home = workspace.homes[0]!
@@ -941,21 +982,8 @@ const accessSummary = computed(() => {
   if (conv.value?.unavailableProject) return conv.value.unavailableProject.name + ' · 项目不可用'
   if (!conv.value?.checkout) return channelOwner.value ? '仅本次材料 · 只读' : '独立只读讨论'
   if (needsProject.value) return conv.value.checkout.name + ' · 项目不可用'
-  if (channelOwner.value && !recipient.value && !editor.value?.text.trim())
-    return conv.value.checkout.name + (channelOwner.value.settings.channelReadOnly ? ' · 频道只读'
-      : conv.value.permission ? ' · 话题上限 ' + botPermissionLabels[conv.value.permission] : ' · 跟随接手助手')
-  if (channelReadOnlyReason.value) {
-    const project = catalog.value?.projects.find(p => p.id === effectiveChannelProject.value)
-    return project ? project.name + ' · ' + channelReadOnlyReason.value : channelReadOnlyReason.value
-  }
-  const label = effectiveConfiguration.value?.scope.reason ? '访问关闭'
-    : channelOwner.value && effectiveConfiguration.value?.options.permission === 'readOnly' ? '助手只读'
-    : channelOwner.value && conv.value.permission === 'readOnly' ? '话题只读' : effectiveConfiguration.value
-    ? botPermissionLabels[limitBotPermission(conv.value.permission, effectiveConfiguration.value.options.permission)]
-    : '权限待核对'
-  const name = channelOwner.value ? catalog.value?.projects.find(p => p.id === effectiveChannelProject.value)?.name : undefined
-  const source = !channelOwner.value || !effectiveConfiguration.value || label.endsWith('只读') ? '' : conv.value.permission ? ' · 本话题上限' : ' · 跟随助手'
-  return (name ?? conv.value.checkout.name) + ' · ' + label + source
+  const limit = effectiveConfiguration.value && activeContinuationPermission()
+  return conv.value.checkout.name + ' · 上限 ' + (limit === 'readOnly' ? '只读' : limit ? botPermissionLabels[limit] : '待核对')
 })
 const { editorFor, resetEditor, creationEditor, restore: restoreChannelField } = useChannelEditor(wideSettings)
 const channelDrafts = reactive<Record<string, ChannelSettings>>({})
@@ -1521,9 +1549,9 @@ watch([settingsAssistant, channelOwner], ([bot, channel]) => {
   if (!draft || (prior?.version !== (channel.version ?? 0) && prior?.saved === JSON.stringify(draft)))
     loadChannelDraft(channel)
 }, { immediate: true })
-// Keep a same-scope settings summary visible during refresh. The composer and
-// its permission checks only use the result of the latest successful read.
-watch([configurationKey, () => view.value?.rounds.at(-1)?.status, configurationRevision], ([key], _, cleanup) => {
+// Watch primitive values. A shallow ref in this source array would force a
+// reload on every draft save that replaces view without changing the last status.
+watch([configurationKey, () => view.value?.rounds.at(-1)?.status, () => configurationRevision.value, () => skillPickerRevision.value], ([key], _, cleanup) => {
   const assistant = recipient.value?.id
   if (!key || !assistant) {
     configurationRead.value = undefined
@@ -1560,6 +1588,10 @@ watch([runtimeHost, () => effectiveModel.value?.provider, () => effectiveModel.v
     if (!controller.signal.aborted) readinessError.value = errorMessage(cause)
   })
 }, { immediate: true })
+function returnToLatest(event: MouseEvent) {
+  scrollToLatest()
+  if (event.detail === 0) void nextTick(() => document.getElementById('bot-draft')?.focus({ preventScroll: true }))
+}
 function scrollToLatest(instant = false) {
   jumpRound.value = undefined
   autoScroll.scrollToLatest({ instant })
@@ -1582,9 +1614,38 @@ async function loadEarlier() {
     loadingHistory.value = false
   }
 }
-function messageOffset(panel: HTMLElement, card: HTMLElement) {
-  return Math.max(0, panel.scrollTop + layoutRect(card).top - layoutRect(panel).top - 16)
+function messageOffset(panel: HTMLElement, card: HTMLElement, top = 16) {
+  return Math.max(0, panel.scrollTop + layoutRect(card).top - layoutRect(panel).top - top)
 }
+function timelineRows(list: HTMLElement) {
+  return Array.from(list.querySelectorAll<HTMLElement>(':scope > .bot-window > [data-window-id]'))
+}
+// Anchor the visible paragraph inside a long, virtualized round when type reflows.
+watch(reading, async () => {
+  const panel = editorPanel.value
+  const list = messageList.value
+  if (!panel || !list || autoScroll.following.value) return
+  const top = layoutRect(panel).top
+  const row = timelineRows(list).find(node => layoutRect(node).bottom > top)
+  if (!row) return
+  const anchor = Array.from(row.querySelectorAll<HTMLElement>('.bot-user, .bot-round-meta, .source-markdown :is(p,li,h1,h2,h3,tr,pre), .bot-round-footer'))
+    .find(node => layoutRect(node).bottom > top) ?? row
+  const offset = layoutRect(anchor).top
+  await nextTick()
+  if (panel === editorPanel.value && list.contains(anchor) && !autoScroll.following.value)
+    panel.scrollTop += layoutRect(anchor).top - offset
+})
+// Capture once, while the departing DOM is still mounted. Earlier virtual
+// rows may have different heights by the time this conversation is reopened.
+watch(selected, (_, previous) => {
+  const saved = conversationPositions.get(previous)
+  const panel = editorPanel.value
+  const list = messageList.value
+  if (!saved || saved.messageId || !panel || !list || autoScroll.following.value) return
+  const top = layoutRect(panel).top
+  const row = timelineRows(list).find(node => layoutRect(node).bottom > top)
+  if (row?.dataset.windowId) saved.row = { id: row.dataset.windowId, top: layoutRect(row).top - top }
+}, { flush: 'sync' })
 async function jumpToMessage(id: string) {
   const panel = editorPanel.value
   const conversation = conv.value?.id
@@ -1623,7 +1684,7 @@ watch([() => conv.value?.id, routeRound, routeReceipt], async ([id, round, recei
     if (index >= 0) roundLimit.value = Math.max(roundLimit.value, rounds.length - index)
   }
   const saved = conversationPositions.get(id)
-  jumpRound.value = typeof round === 'string' ? round : saved?.messageId
+  jumpRound.value = typeof round === 'string' ? round : saved?.messageId ?? saved?.row?.id
   autoScroll.setFollowing(!round && !receipt && !saved)
   autoScroll.resetUnseen()
   await nextTick()
@@ -1651,11 +1712,12 @@ watch([() => conv.value?.id, routeRound, routeReceipt], async ([id, round, recei
     if (!panel || !list) return
     // Earlier replies finish rendering asynchronously. Keep the chosen message
     // in place until the reader interacts with the history rail or the viewport.
-    const anchor = saved.messageId && document.getElementById('bot-round-' + saved.messageId)
+    const anchor = saved.messageId ? document.getElementById('bot-round-' + saved.messageId)
+      : saved.row && timelineRows(list).find(node => node.dataset.windowId === saved.row?.id)
     const restore = () => {
       if (cancelled || autoScroll.following.value) return cancelRestore()
       if (anchor && list.contains(anchor)) {
-        const offset = messageOffset(panel, anchor)
+        const offset = messageOffset(panel, anchor, saved.row?.top)
         if (Math.abs(panel.scrollTop - offset) > 1) autoScroll.detachToPosition(offset)
         return
       }
@@ -2103,10 +2165,16 @@ async function commitForm() {
   if (ok) form.value = undefined
   else formError.value = errors[choice === 'rename' ? renameTarget.value?.id ?? '' : selected.value] || catalogError.value || '无法保存，请核对当前记录。'
 }
-async function saveAssistantAvatar(avatar: BotAvatarChoice) {
+async function saveAssistantAvatar(avatar: BotAvatarChoice, idleFace?: Face | null) {
   const bot = profileOwner.value
   if (!bot || bot.archived) return false
-  return state.saveAssistantAvatar(bot.id, avatar)
+  const ok = await state.saveAssistantAvatar(bot.id, avatar, idleFace)
+  const draft = assistantDrafts[bot.id]
+  if (ok && draft) {
+    draft.avatar = avatar
+    if (idleFace !== undefined) draft.idleFace = idleFace ?? undefined
+  }
+  return ok
 }
 
 const repairTarget = computed(() => {
@@ -2323,10 +2391,42 @@ async function openReference(reference: BotReference) {
 }
 function activeContinuationPermission(): BotPermission {
   if (homeWorkspace.value?.homeCount) return homeWorkspace.value.permission
+  if (channelOwner.value) {
+    const member = channelRoster.capabilities.find(m => m.assistantId === recipient.value?.id)
+    if (member?.blocked || channelOwner.value.settings.channelReadOnly || recipientUnassigned.value) return 'readOnly'
+    if (member && member.projectId === effectiveChannelProject.value)
+      return limitBotPermission(conv.value?.permission, member.permission)
+  }
   if (conv.value?.checkout && effectiveConfiguration.value && !effectiveConfiguration.value.scope.reason) {
     return limitBotPermission(conv.value.permission, effectiveConfiguration.value.options.permission)
   }
   return 'readOnly'
+}
+const priorPermissions = computed(() => {
+  const rounds = view.value?.rounds ?? []
+  const prior = new Map<string, string>()
+  for (const [index, job] of rounds.entries()) {
+    if (!/权限/.test(job.bot.prompt)) continue
+    const previous = rounds[index - 1]
+    const bot = previous?.bot
+    if (!bot?.accessMode) { prior.set(job.id, '未取得当轮权限记录'); continue }
+    const limit = bot.accessMode === 'readOnly' ? '只读' : botPermissionLabels[bot.accessMode]
+    const count = bot.fileOutcome?.written.length
+    prior.set(job.id, ['上轮', bot.assistantName, bot.checkout?.name, limit, bot.accessReason || bot.routeReason,
+      count ? '已写入 ' + count + ' 个文件' : bot.fileOutcome?.uncertain.length ? '结果待核对' :
+        bot.accessMode === 'readOnly' && !bot.edit ? '未写入' : '未取得写入证明'].filter(Boolean).join(' · '))
+  }
+  return prior
+})
+const turn = useTurnIntent(state, activeContinuationPermission, channelReadOnlyReason, () => {
+  pulseComposer()
+  void nextTick(() => document.getElementById('bot-draft')?.focus())
+}, jumpToMessage)
+const { panel: turnPanel, brief: shortDraft, choices: linkedChoices, summary: turnSummary } = turn
+function prepareLabel(job: BotRound) {
+  const choices = turn.action(job)
+  if (!choices.length || dshReadOnlyView.value || hasIntake(job.id) || isInvalidatedSession.value) return
+  return choices.every(item => item.failed) ? '重试未完成部分' : '准备写入'
 }
 const retryPicker = shallowRef<BotRuntime>()
 const canPickRetryModel = computed(() => !!state.retryKey.value && runtime.value?.host === 'pi' && !routeChanged.value)
@@ -2851,6 +2951,8 @@ function sendConfirmed(resumed = false) {
     }
     return
   }
+  const policy = turn.beforeSend()
+  if (policy === false) return
   if (!resumed && channelOwner.value && !availability.value && recipient.value && checkingRecipient && !readinessError.value) {
     void dispatchResolved()
     return
@@ -2859,7 +2961,7 @@ function sendConfirmed(resumed = false) {
   if (!availability.value?.available || !canChange.value || isInvalidatedSession.value || needsProject.value || needsExplicitModel.value) return
   if (selected.value) resetBrowserManualSuppression(selected.value)
   if (!distillBusy.value) clearDistill()
-  void state.send(checkingWorkspace.value || homeWorkspaceError.value ? undefined : homeWorkspace.value)
+  void state.send(checkingWorkspace.value || homeWorkspaceError.value ? undefined : homeWorkspace.value, policy, turn.rejected)
   autoScroll.setFollowing(true)
   void nextTick(() => scrollToLatest(false))
 }
@@ -2936,6 +3038,9 @@ function updateRoundActivity(id: string, activity?: AvatarActivity) {
   else roundActivity.delete(id)
 }
 const avatarEnabled = computed(() => avatarOnline.value && !expired.value && Boolean(catalog.value))
+const { apply: addRoundFacts, failures, seen: markFailureSeen, fresh: avatarFresh } =
+  useAvatarActivity(avatarEnabled, selected, () => [overviewSnapshot.value?.revision, active.value?.id,
+    view.value?.rounds.at(-1)?.status, roundActivity.size].join('/'))
 const backgroundDelegations = useBackgroundDelegations(selected, avatarEnabled, computed(() => overviewSnapshot.value?.revision))
 // Preserve a live round across card disposal until a post-navigation overview arrives.
 const departingRounds = shallowRef(new Map<string, string>())
@@ -2967,8 +3072,31 @@ watch(() => avatarEnabled.value && backgroundRounds.value.length > 0, (busy, _, 
 }, { immediate: true })
 const seenReplies = state.seenReplies
 const blockedBots = computed(() => new Set((overviewSnapshot.value?.items ?? []).flatMap(item =>
-  item.botId && ['blocked', 'recoveryRequired', 'failed', 'interrupted'].includes(item.stateCode) ? [item.botId] : [])))
+  item.botId && ['blocked', 'recoveryRequired', 'interrupted'].includes(item.stateCode) ? [item.botId] : [])))
 const selectedReply = computed(() => catalog.value?.replies?.find(r => r.conversationId === selected.value))
+const directUnread = computed(() => !!selectedReply.value &&
+  selectedReply.value.eventId > (seenReplies.value[selected.value] ?? 0))
+const directActivity = computed(() => {
+  if (!profileOwner.value || !selected.value || conv.value?.id !== selected.value) return
+  const map = new Map<string, AvatarActivity>()
+  const owner = profileOwner.value.id
+  addRoundFacts(map, selected.value)
+  const current = active.value
+  if (current) {
+    const phase = current.status === 'waitingApproval' ? 'approval' : current.status === 'waitingInput' ? 'waiting'
+      : current.status === 'running' ? 'running' : ['queued', 'preparing'].includes(current.status) ? 'queued' : 'checking'
+    const fact = map.get(owner)
+    const observed = roundActivity.get(current.id)
+    const detailed = observed && ['thinking', 'checking', 'running'].includes(observed.phase)
+    if (fact?.id !== current.id || (detailed && (fact.phase === 'thinking' || fact.phase === 'running'))) {
+      if (fact?.id === current.id) map.delete(owner)
+      addActivity(map, owner, observed ?? { id: current.id, phase })
+    }
+  }
+  return map.get(owner)
+})
+const compactSleeping = shallowRef(false)
+const directLabel = computed(() => directActivity.value ? activityLabel[directActivity.value.phase] : '')
 function rememberReply(jobId: string) {
   const reply = selectedReply.value
   if (!reply || reply.jobId !== jobId || conv.value?.id !== reply.conversationId || expired.value || document.hidden) return
@@ -2979,6 +3107,7 @@ watch([() => active.value?.id, () => backgroundRounds.value.map(r => r.id).sort(
 })
 const sidebarActivity = computed<Map<string, AvatarActivity>>((previous) => {
   const activities = new Map<string, AvatarActivity>()
+  addRoundFacts(activities)
   if (!avatarEnabled.value) return activities
   function add(assistantId: string, activity: AvatarActivity) {
     addActivity(activities, assistantId, activity)
@@ -2993,7 +3122,6 @@ const sidebarActivity = computed<Map<string, AvatarActivity>>((previous) => {
       else if (stateCode === 'interrupted') add(botId, { id, phase: 'blocked' })
       else if (previous?.get(botId)?.id === id) {
         if (stateCode === 'completed' || stateCode === 'succeeded') add(botId, { id, phase: 'completed' })
-        if (stateCode === 'failed') add(botId, { id, phase: 'blocked' })
       }
     }
     for (const [id, assistantId] of departingRounds.value) add(assistantId, { id, phase: 'running' })
@@ -3371,9 +3499,14 @@ function closeSettings() {
 }
 watch(wideNav, wide => { if (wide) navOpen.value = false })
 const transfer = shallowRef<{ text?: string; recipientIds?: string[]; target: string }>()
-watch(draftKey, () => {
+watch(draftKey, (id, previous) => {
   channelSettingsOrigin = null
-  explicitSettings.value = false
+  // Keep the desktop splitter in place across conversations. On first entry
+  // a channel can hide the default settings pane without changing the saved
+  // preference. Carry that closed state forward as well.
+  const keepLayout = !!id && !!previous && wideSettings.value && settingsOpen.value
+  explicitSettings.value = keepLayout && !!settingsPanelRef.value
+  if (keepLayout && !settingsPanelRef.value) rightPaneMode.value = 'closed'
   mentionOpen.value = false
   imageUploadNotice.value = ''
   if (transfer.value && transfer.value.target !== selected.value) transfer.value = undefined
@@ -3440,7 +3573,7 @@ async function newSidebarTopic(ownerId: string) {
 }
 function selectChannel(id: string) {
   setupGuideOpen.value = navOpen.value = false
-  void state.choose(id)
+  if (id !== switchingTo.value) void state.choose(id)
 }
 function transferDraft() {
   const target = channelOwner.value?.currentId
@@ -3506,7 +3639,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
       @changed="refreshConfiguration(); state.refreshCatalog()" @source="openSource">
       <form class="bot-settings-form" @submit.prevent="saveSettings()">
         <AssistantFields v-model="assistantDrafts[settingsAssistant.id]!" basics-only :occupied="occupiedAvatars.filter(item => item !== settingsAssistant?.settings.avatar)"
-          :avatar="settingsAssistant.settings.avatar ?? chooseBotAvatar([], settingsAssistant.id)" :save-avatar="saveAssistantAvatar"
+          :avatar="settingsAssistant.settings.avatar ?? chooseBotAvatar([], settingsAssistant.id)" :save-avatar="saveAssistantAvatar" :idle-face="settingsAssistant.settings.idleFace"
           :avatar-error="avatarError" :pending="operation" />
         <p v-if="repairTarget" class="muted">当前对话尚未选择模型。可将上面的 Agent 和模型同时用于当前对话，草稿会保留。</p>
         <p v-if="settingsNotice" role="status" class="muted">{{ settingsNotice }}</p>
@@ -3639,7 +3772,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
   </Teleport>
 
   <Teleport v-if="topbarReady" to="#workbench-topbar-right">
-    <div v-if="catalog || creationReceipt" class="bot-topbar-right-wrap">
+    <div v-if="catalog || creationReceipt" class="bot-topbar-right-wrap" :inert="!!switchingTo">
+      <BotReadingSettings v-if="view && !isOverview" />
       <ProjectOpenMenu
         v-if="boundBotProject"
         :project-name="boundBotProject.name"
@@ -3803,14 +3937,14 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </div>
   </Teleport>
 
-  <div ref="workspaceRoot" class="pi-workspace bot-workbench" :data-history="showDesktopNav"
+  <div ref="workspaceRoot" :data-reading="reading" class="pi-workspace bot-workbench" :data-history="showDesktopNav"
     :data-settings="showSettingsPane" :data-dragging="splitterDragging || undefined" :data-resetting="resettingWidth || undefined">
     <SplitterGroup class="bot-splitter-group" direction="horizontal" :keyboard-resize-by="1">
       <template v-if="navMounted && catalog && wideNav">
         <SplitterPanel ref="navPanelRef" id="bot-nav-pane" :order="1" class="bot-pane bot-pane-nav" :inert="!showDesktopNav" size-unit="px"
           :default-size="layout.navWidth" :min-size="botPaneLimits.nav.min" :max-size="botPaneLimits.nav.max">
-          <BotSidebar v-model:selection="assistantSelection" :channel-info="sidebarChannelInfo" :intake-count="pendingIntakes.length" :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
-            :read-only="dshReadOnlyView"
+          <BotSidebar v-model:selection="assistantSelection" :channel-info="sidebarChannelInfo" :intake-count="pendingIntakes.length" :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :uncertain="!avatarFresh || isStalled" :direct-assistant="directSource || dshWorkbenchView ? profileOwner?.id : undefined" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
+            :switching-owner="switchingOwner" :read-only="dshReadOnlyView"
             @open-setup-guide="openSetupGuide" @focus-setup-guide="focusSetupGuide"
             @pick="selectChannel" @create="newEntry" @move="move"
             @move-direct="moveDirect" @cleanup="requestCleanup" @menu-trigger="rememberMenuTrigger"
@@ -3824,8 +3958,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
           v-on="navEvents" />
       </template>
 
-      <SplitterPanel id="bot-main-pane" :order="2" class="bot-pane bot-pane-main" :min-size="35">
-        <section ref="conversationStage" tabindex="-1"
+      <SplitterPanel id="bot-main-pane" :order="2" class="bot-pane bot-pane-main relative" :min-size="35">
+        <LoadingIndicator v-if="switchingTo" active placement="overlay" class="z-10" :label="switchLabel" :delay="160" />
+        <section ref="conversationStage" tabindex="-1" :inert="!!switchingTo" :aria-busy="!!switchingTo"
           v-workbench-arrival="isOverview && overviewSnapshot ? 'overview' : undefined" class="pi-stage bot-stage">
       <p v-if="moveNotice" class="bot-move-notice" role="status">{{ moveNotice }}</p>
       <p v-if="deleteNotice" class="muted px-3 py-2 text-sm" role="status">{{ deleteNotice }}</p>
@@ -3913,7 +4048,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <Button v-if="!pageActionsInToolbar && !dshReadOnlyView" type="button" variant="outline" @click="newEntry('assistant', $event.currentTarget)"><Plus />手工填表新建</Button>
         </div>
       </div>
-      <template v-else-if="view && conv">
+      <div v-else-if="view && conv" :key="conv.id" class="contents">
         <template v-if="channelOwner">
           <header class="matter-channel-bar">
             <Button id="matter-channel" type="button" size="sm" variant="ghost" :title="channelOwner.settings.name" @click="memberDialog?.show('list')">
@@ -3960,7 +4095,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <p v-if="isStalled" role="status" class="bot-notice">工作台服务停滞，暂停新工作。已有任务仍可按权限停止。</p>
         </template>
         <template v-else-if="directSource && profileOwner">
-          <BotDirectBar :key="directSource" :assistant="profileOwner" :scope="accessSummary"
+          <BotDirectBar :activity="directActivity" :unread="directUnread" :uncertain="!avatarFresh"
+            :key="directSource" :assistant="profileOwner" :scope="accessSummary"
             :offline="directOffline" :unavailable="!!readinessError || availability?.available === false"
             :readiness="runtimeState.label" :active="active" :stopped="!!stoppedDirect"
             :stopping="active?.status === 'stopping' || !!state.stopRequests[conv.id]"
@@ -3970,6 +4106,14 @@ const pageActionsInToolbar = useDshPageActions(() => {
             @scope="showScope" @check="checkDirectService" @retry="retryDirectReply"
             @stop="handleStopButtonClick" />
         </template>
+        <header v-else-if="dshWorkbenchView && profileOwner && !conv.delegationIsolated"
+          class="matter-channel-bar flex min-w-0 items-center gap-2 px-3 text-xs" aria-label="助手状态">
+          <BotLiveAvatar :avatar="profileOwner.settings.avatar" :identity="profileOwner.id" :size="26"
+            :idle-face="profileOwner.settings.idleFace" scene="direct" @sleeping="compactSleeping = $event" :state="directActivity?.phase" :unread="directUnread"
+            :pulse="directActivity?.animate ? directActivity.version : undefined" :uncertain="!avatarFresh || directOffline" />
+          <strong class="truncate">{{ profileOwner.settings.name }}</strong>
+          <span role="status" class="shrink-0 text-muted-foreground">{{ directOffline || !avatarFresh ? '状态待核对' : directLabel || (compactSleeping ? '休眠中' : '空闲') }}</span>
+        </header>
         <p v-if="focusedRoundMissing" id="bot-origin-unavailable" class="bot-notice" tabindex="-1" role="status">原轮次已不可读取，可在当前话题核对其他记录。</p>
 
         <div
@@ -4067,6 +4211,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   </li>
                 </ul>
               </details>
+              <span v-else-if="channelOwner && channelRoster.initializing" class="channel-roster invisible" aria-hidden="true">成员与职责</span>
               <div v-if="starterCases.length && !conv.archived && !dshReadOnlyView" class="mt-2 w-full space-y-2 text-left">
                 <div class="flex items-center justify-center gap-1 text-[11px] text-muted-foreground">
                   <span>典型起步案例</span>
@@ -4128,12 +4273,13 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <ConsultationStatus v-if="job.bot.consultation?.root === job.id" :root="job" :rounds="view.rounds" :members="members"
                   :allow-retry="channelRoster.canManage && !active && !hasReceipt && canChange && !isInvalidatedSession"
                   @refresh="state.open(conv.id)" />
-                <BotRoundCard :job="job" :unread-event-id="selectedReply?.jobId === job.id && selectedReply.eventId > (seenReplies[selectedReply.conversationId] ?? 0) ? selectedReply.eventId : undefined"
+                <BotRoundCard :job="job" :failure-version="avatarFresh ? failures.get(job.id) : undefined" @failure-seen="markFailureSeen" :unread-event-id="selectedReply?.jobId === job.id && selectedReply.eventId > (seenReplies[selectedReply.conversationId] ?? 0) ? selectedReply.eventId : undefined"
                   @read="rememberReply" @activity="updateRoundActivity" :live-hint-ready="liveHintReady && active?.id === job.id"
                   :show-next="canContinueOverview && view.rounds.at(-1)?.id === job.id"
                   :next-title="nextAttention?.title" @next="openNextAttention" :archived="conv.archived || isInvalidatedSession"
                   :avatar="assistantsById.get(job.bot.assistantId)?.settings.avatar"
                   :has-inline-request="hasIntake(job.id)" :channel-action="channelAction(job)"
+                  :prior-permission="priorPermissions.get(job.id)" :prepare-action="prepareLabel(job)" @prepare="turn.prepare(turn.action(job))"
                   :channel-action-disabled="receiving || !!optimisticRound || !canEditIntake || view.intakeVersion === undefined && !hasReceipt"
                   :unsupported-continuation="view.intakeVersion === undefined && channelRoster.canManage"
                   :can-change-retry-model="failedChannelRequest(job) && !standardInitialization(job.bot.prompt) && !job.bot.images?.length && !job.bot.composerReferences?.length && job.bot.runtime.host === 'pi' && channelRoster.canManage && !dshWorkbenchView"
@@ -4272,7 +4418,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :dsh-read-only="dshReadOnlyView" @jump="jumpToMessage" />
           <Transition name="workbench-feedback">
             <Button v-if="scrolledAway && view.rounds.length" type="button" size="icon-sm" variant="outline"
-              class="bot-latest-pill" :aria-label="latestLabel" :title="latestLabel" @click="scrollToLatest(false)">
+              class="bot-latest-pill" :aria-label="latestLabel" :title="latestLabel" @click="returnToLatest">
               <ArrowDown aria-hidden="true" />
               <span v-if="unseenUpdates > 0" class="bot-latest-dot" aria-hidden="true" />
             </Button>
@@ -4297,7 +4443,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
               :disabled="operation || state.sessionBlocked(conv.id)" @click="toggleSessionArchive(conv)">恢复话题</Button>
           </div>
         </div>
-        <div v-else class="bot-composer">
+        <div v-else class="bot-composer bot-live-composer">
+          <div class="bot-draft-options" role="group" aria-label="任务选项与发送预览">
           <div v-if="editor?.reviewDraft" class="bot-notice" role="status">
             工作台已保存其他版本。这里保留了本机草稿，请核对后保存。
             <Button size="sm" variant="outline" type="button" @click="state.saveDraft(conv.id, true)">保存本机草稿</Button>
@@ -4502,7 +4649,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <Button size="sm" variant="link" @click="showScope">核对权限</Button>
           </div>
           <p v-if="intakeNotice" role="status" class="draft-tip">{{ intakeNotice }}</p>
-          <div v-if="channelOwner && editor && !channelRoster.summaryOnly" class="flex flex-wrap items-center gap-1 px-2 pb-1 text-xs">
+          <div v-if="channelOwner && editor && channelRoster.initializing" class="flex px-2 pb-1 text-xs text-muted-foreground">
+            <LoadingIndicator active class="h-6" label="正在读取频道成员" :delay="160" />
+          </div>
+          <div v-else-if="channelOwner && editor && !channelRoster.summaryOnly" class="flex flex-wrap items-center gap-1 px-2 pb-1 text-xs">
             <DropdownMenu v-model:open="mentionOpen">
               <DropdownMenuTrigger as-child>
                 <Button type="button" size="xs" variant="ghost" :disabled="inputPending || hasReceipt || !!optimisticRound">@ 点名</Button>
@@ -4518,15 +4668,15 @@ const pageActionsInToolbar = useDshPageActions(() => {
               @click="state.chooseRecipients(selectedRecipients.filter(other => other !== id))">
               {{ state.memberName(id) }} <X />
             </Button>
-            <span v-if="hasTask && dispatchRoute" class="text-muted-foreground break-all">{{ dispatchRoute.destination }}</span>
+            <span v-if="hasTask && dispatchRoute && (!selectedRecipients.length || intent.mode !== 'direct')" class="text-muted-foreground break-all">{{ dispatchRoute.destination }}</span>
             <button v-if="hasTask && intent.mode === 'coordinate'" type="button" class="max-w-full truncate text-muted-foreground hover:underline"
               :title="callableMembers.map(state.memberName).join('、')" @click="memberDialog?.show('list')">
               {{ callableMembers.length ? '可调用 ' + callableMembers.map(state.memberName).join('、') : '当前没有可调用成员' }}
             </button>
           </div>
-          <div v-if="channelOwner && recipient && !intent.independent && editor?.text && !channelRoster.summaryOnly" class="flex flex-wrap items-center gap-2 px-2 pb-1 text-xs text-muted-foreground">
-            <span>{{ channelScopeLabel }}</span>
-            <label v-if="writeSummary && !active && !optimisticRound" class="flex min-w-0 cursor-pointer items-center gap-1.5 text-foreground">
+          <div v-if="channelOwner && recipient && !intent.independent && editor?.text && !channelRoster.summaryOnly" class="bot-turn-routing flex flex-wrap items-center gap-2 px-2 pb-1 text-xs text-muted-foreground">
+            <span v-if="active || intent.mode === 'coordinate'">{{ channelScopeLabel }}</span>
+            <label v-if="writeSummary && !editor.prepared && !editor.previewOnly && !shortDraft && !active && !optimisticRound" class="flex min-w-0 cursor-pointer items-center gap-1.5 text-foreground">
               <Checkbox v-model="approveWrites" :disabled="inputPending || hasReceipt" aria-label="本次允许写入" />
               <span class="break-words">本次允许{{ writeSummary }}</span>
             </label>
@@ -4537,8 +4687,20 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <option v-for="p in catalog?.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
             </select>
           </div>
+          <div v-if="editor && !optimisticRound && !infoQuery && !active && (hasTask || selectedRecipients.length || channelProject)" class="bot-turn-summary" role="status">
+            <span v-if="!channelOwner">{{ recipient?.settings.name }}</span>
+            <span v-if="intent.mode !== 'coordinate' || !channelOwner">{{ dispatchRoute?.project || turn.projectName.value }}</span>
+            <strong>{{ turnSummary }}</strong>
+            <Button v-if="editor.previewOnly" type="button" size="xs" variant="ghost" @click="turn.changePreview(false)">退出只读预览</Button>
+            <Button v-else-if="shortDraft && turn.linked.value.length" type="button" size="xs" variant="ghost" @click="editor.detached = !editor.detached">
+              {{ editor.detached ? '恢复关联' : '改为新问题' }}
+            </Button>
+            <Button v-if="editor.prepared" type="button" size="xs" variant="ghost" @click="editor.prepared = undefined; state.changeDraft(editor.text)">解除目标关联</Button>
+          </div>
+          </div>
           <InputGroup
             class="bot-input"
+            @focusin="revealTurnSummary"
             :data-has-reference="Boolean(editor?.reference && !optimisticRound) || undefined"
             :data-dragging-files="isDraggingImages || undefined"
             :data-pulse="composerPulse || undefined"
@@ -4550,6 +4712,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <div v-if="isDraggingImages" class="bot-drop-overlay" aria-hidden="true">
               <span>松开鼠标添加图片（最多 {{ BOT_MAX_USER_IMAGES_PER_TURN }} 张，支持 PNG / JPEG / WebP / GIF）</span>
             </div>
+            <div class="bot-draft-media">
             <Transition name="bot-ref-slide">
               <div v-if="editor?.reference && referenceDetails && !optimisticRound" class="bot-reference" role="region" aria-label="当前引用">
                 <button type="button" class="bot-reference-main" title="点击定位到引用的原轮记录" @click="openReference(editor.reference)">
@@ -4594,14 +4757,15 @@ const pageActionsInToolbar = useDshPageActions(() => {
               @remove-pending="handleRemovePendingImage"
               @retry-pending="handleRetryPendingImage"
             />
+            </div>
             <BotComposerInput :key="draftKey" :next-round="!!active || inputPending" :text="optimisticRound ? '' : (editor?.text ?? '')" :references="optimisticRound ? [] : (editor?.composerReferences ?? [])"
               :conversation-id="referenceConversationId" :project-id="conv.checkout?.projectId" :memories="usableMemories"
-              :assistants="composerAssistants" :skills="effectiveConfiguration?.composerSkills ?? []" :channel="!!channelOwner"
-              :skills-loading="!!recipient && !effectiveConfiguration && !configurationError" :skills-error="configurationError"
+              :assistants="composerAssistants" :skills="settingsConfiguration?.composerSkills ?? []" :channel="!!channelOwner"
+              :skills-loading="configurationPending" :skills-error="configurationError"
               :disabled="receiving || (hasReceipt && !!channelOwner) || isInvalidatedSession || dshReadOnlyView || Boolean(optimisticRound)"
               :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : channelOwner ? '发送消息，@ 点名成员，$ 选择技能…' : referenceConversationId ? '发送任务，@ 引用历史或忽略记忆，$ 选择技能…' : '向助手发送任务，可粘贴或拖入图片…')"
               @text="state.changeDraft($event)" @references="(text, composerReferences) => state.changeTaskDetails({ text, composerReferences })"
-              @recipient="(text, id) => selectAssistant(id, text)" @skills-open="configurationRevision++" :manage-skills="!channelOwner && !dshReadOnlyView" @manage-skills="openSkillSettings"
+              @recipient="(text, id) => selectAssistant(id, text)" @skills-open="skillPickerRevision++" :manage-skills="!channelOwner && !dshReadOnlyView" @manage-skills="openSkillSettings"
               @paste-files="handleAddImageFiles" @send="send" />
             <input
               ref="imageFileInput"
@@ -4626,7 +4790,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 >
                   <Plus :size="15" aria-hidden="true" />
                 </Button>
-                <Button size="sm" type="button" variant="ghost" class="bot-tool-btn" title="交付要求" :data-active="deliveryOpen || undefined" :aria-expanded="deliveryOpen" @click="deliveryOpen = !deliveryOpen">
+                <Button size="sm" type="button" variant="ghost" class="bot-tool-btn" title="交付要求" :data-active="deliveryOpen || undefined" :aria-expanded="deliveryOpen" @click="toggleDelivery">
                   <ListChecks :size="13" aria-hidden="true" />
                   <span class="sr-only">交付要求</span>
                   <span v-if="deliveryItems.length" class="rounded bg-muted px-1 text-xs tabular-nums">{{ deliveryItems.length }}</span>
@@ -4673,8 +4837,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <Button v-else-if="infoQuery" type="button" size="icon" class="bot-send-btn" aria-label="查询频道信息" title="查询频道信息"
                   :disabled="!canSend || !canChange || !channelRoster.canManage || isInvalidatedSession || hasPendingUploads || hasFailedUploads || editor?.reviewDraft || receiving"
                   @click="send"><ArrowUp :size="16" /></Button>
-                <Button v-else size="icon" type="button" class="bot-send-btn" :aria-label="needsExplicitModel ? '请先选择模型' : (imageDispatchBlock ? '当前不可发送图片' : '发送任务')"
-                  :title="needsExplicitModel ? '此宿主不默认选择模型，请点击下方选择模型后再发送' : (imageDispatchBlock?.message || '发送任务')"
+                <Button v-else size="icon" type="button" class="bot-send-btn" :aria-label="linkedChoices.length ? '准备写入' : needsExplicitModel ? '请先选择模型' : (imageDispatchBlock ? '当前不可发送图片' : '发送任务')"
+                  :title="linkedChoices.length ? '准备写入' : needsExplicitModel ? '此宿主不默认选择模型，请点击下方选择模型后再发送' : (imageDispatchBlock?.message || '发送任务')"
                   :disabled="!canSend || hasReceipt || isInvalidatedSession || hasPendingUploads || hasFailedUploads || !hasTask || editor?.reviewDraft || !canChange || (needsProject || needsExplicitModel || Boolean(imageDispatchBlock) || !recipient || (!availability?.available && !(channelOwner && !availability)))" @click="send"><ArrowUp :size="16" /></Button>
               </div>
             </InputGroupAddon>
@@ -4719,14 +4883,14 @@ const pageActionsInToolbar = useDshPageActions(() => {
             </span>
           </div>
         </div>
-      </template>
+      </div>
     </section>
       </SplitterPanel>
 
       <template v-if="settingsMounted && wideSettings && settingsPaneAvailable && !showDesktopVisualPane">
         <SplitterResizeHandle class="bot-splitter" :hit-area-margins="splitterMargins" aria-label="调整助手设置区宽度" title="拖动调整宽度，双击恢复默认"
           v-on="settingsEvents" />
-        <SplitterPanel ref="settingsPanelRef" id="bot-settings-pane" key="desktop-settings" :inert="!showSettingsPane" :order="3" class="bot-pane bot-pane-settings" size-unit="px"
+        <SplitterPanel ref="settingsPanelRef" id="bot-settings-pane" key="desktop-settings" :inert="!showSettingsPane || !!switchingTo" :order="3" class="bot-pane bot-pane-settings" size-unit="px"
           :default-size="layout.settingsWidth" :min-size="botPaneLimits.settings.min" :max-size="botPaneLimits.settings.max">
           <aside class="bot-settings" :aria-label="settingTitle" @keydown.esc="closeChannelOnEscape">
             <header class="bot-settings-header">
@@ -4747,7 +4911,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <template v-else-if="showDesktopVisualPane || desktopBrowserMounted">
         <SplitterResizeHandle class="bot-splitter" :hit-area-margins="splitterMargins" aria-label="调整可视化画布区宽度" title="拖动调整宽度，双击恢复默认"
           v-on="canvasEvents" />
-        <SplitterPanel ref="canvasPanelRef" id="bot-canvas-pane" key="desktop-visual" :inert="!showDesktopVisualPane" :order="3" class="bot-pane bot-pane-canvas" size-unit="px"
+        <SplitterPanel ref="canvasPanelRef" id="bot-canvas-pane" key="desktop-visual" :inert="!showDesktopVisualPane || !!switchingTo" :order="3" class="bot-pane bot-pane-canvas" size-unit="px"
           :default-size="layout.canvasWidth" :min-size="botPaneLimits.canvas.min" :max-size="botPaneLimits.canvas.max">
           <div ref="visualPaneShellRef" class="bot-visual-pane-shell">
             <SkillPane v-if="rightPaneMode === 'skill' && skillCard && skillJob" :key="skillCard.id"
@@ -4878,6 +5042,36 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </SheetContent>
   </Sheet>
 
+  <Dialog :open="!!turnPanel" @update:open="open => { if (!open) turn.cancel() }">
+    <DialogContent v-if="turnPanel" class="max-h-[82dvh] overflow-auto sm:max-w-lg">
+      <template v-if="turnPanel.kind === 'choose'">
+        <DialogTitle>选择待写入目标</DialogTitle>
+        <DialogDescription>本次只准备所选文件，核对草稿后再发送。</DialogDescription>
+        <Button v-for="item in turnPanel.choices" :key="item.id + item.path" variant="outline"
+          class="h-auto justify-start whitespace-normal wrap-anywhere py-3 text-left" @click="turn.choose(item, shortDraft)">
+          {{ turn.describe(item) }}
+        </Button>
+      </template>
+      <template v-else-if="turnPanel.kind === 'merge'">
+        <DialogTitle>追加到现有草稿</DialogTitle>
+        <DialogDescription>保留原文、附件和引用。接手人及工程将按以下目标设置。</DialogDescription>
+        <strong class="wrap-anywhere text-sm">{{ turn.describe(turnPanel.choice) }}</strong>
+        <p class="wrap-anywhere text-sm">{{ turnPanel.text }}</p>
+      </template>
+      <template v-else>
+        <DialogTitle>未发送，草稿已保留</DialogTitle>
+        <DialogDescription>{{ turnPanel.reason }}</DialogDescription>
+      </template>
+      <DialogFooter>
+        <Button variant="outline" @click="turn.cancel()">取消</Button>
+        <Button v-if="turnPanel.kind === 'merge'" @click="turn.apply(turnPanel.choice)">确认追加</Button>
+        <template v-else-if="turnPanel.kind === 'blocked'">
+          <Button v-if="turnPanel.round" @click="turn.locate(turnPanel.round)">核对原操作</Button>
+          <Button v-else @click="turn.changePreview(true)">改为只读预览</Button>
+        </template>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
   <Dialog v-if="channelOwner && channelRoster.canManage" v-model:open="channelProjectDialog">
     <DialogContent class="flex max-h-[85dvh] flex-col sm:max-w-md">
       <DialogHeader>
@@ -4904,8 +5098,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
   <Sheet v-if="catalog" v-model:open="navOpen">
     <SheetContent side="left" class="bot-nav-sheet" @close-auto-focus="restorePaneFocus($event, 'bot-open-navigation')"><SheetTitle class="sr-only">助手与频道</SheetTitle>
       <SheetDescription class="sr-only">选择助手、频道或话题</SheetDescription>
-      <BotSidebar v-model:selection="assistantSelection" :channel-info="sidebarChannelInfo" :intake-count="pendingIntakes.length" :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
-        :read-only="dshReadOnlyView"
+      <BotSidebar v-model:selection="assistantSelection" :channel-info="sidebarChannelInfo" :intake-count="pendingIntakes.length" :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :uncertain="!avatarFresh || isStalled" :direct-assistant="directSource || dshWorkbenchView ? profileOwner?.id : undefined" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
+        :switching-owner="switchingOwner" :read-only="dshReadOnlyView"
         @open-setup-guide="openSetupGuide" @focus-setup-guide="focusSetupGuide"
         @pick="selectChannel" @create="newEntry" @move="move"
         @move-direct="moveDirect" @cleanup="requestCleanup" @menu-trigger="rememberMenuTrigger"

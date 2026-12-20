@@ -44,11 +44,11 @@ const warning = computed(() => {
 })
 const tone = computed(() => usage.value?.warningLevel === 'warn90' ? 'danger' : usage.value?.warningLevel === 'warn75' ? 'warn' : 'brand')
 const percentage = computed(() => occupancy.value?.small ? '<1' : occupancy.value?.percent)
-const label = computed(() => occupancy.value ? `上下文 ${percentage.value}%` : '上下文未知')
+const label = computed(() => occupancy.value ? `上下文 ${percentage.value}%` : '上下文暂无用量')
 </script>
 
 <template>
-  <Popover v-if="!view.conversation.archived && (usage || source || canHandoff)" v-model:open="open">
+  <Popover v-if="!view.conversation.archived" v-model:open="open">
     <PopoverTrigger as-child>
       <Button type="button" variant="ghost" size="sm" class="bot-context-trigger"
         :data-tone="tone" :title="label" :aria-label="warning ? `${label}。${warning}` : label">
@@ -58,7 +58,7 @@ const label = computed(() => occupancy.value ? `上下文 ${percentage.value}%` 
             :stroke-dasharray="Math.min(100, Math.max(0, (usage?.ratio ?? 0) * 100)) + ' 100'" />
         </svg>
         <Gauge v-else :size="15" aria-hidden="true" />
-        <strong class="bot-context-trigger-value">{{ occupancy ? `${percentage}%` : '未知' }}</strong>
+        <strong class="bot-context-trigger-value">{{ occupancy ? `${percentage}%` : '暂无用量' }}</strong>
         <ChevronDown :size="12" class="bot-context-chevron" aria-hidden="true" />
       </Button>
     </PopoverTrigger>
@@ -70,7 +70,7 @@ const label = computed(() => occupancy.value ? `上下文 ${percentage.value}%` 
             <h2>上下文占用</h2>
             <p v-if="occupancy">{{ occupancy.tokens }}</p>
             <p v-else-if="automatic">已整理，等待新的占用读数</p>
-            <p v-else>最近一次模型调用的窗口占用未知</p>
+            <p v-else>当前模型暂无可核对的用量记录</p>
           </div>
           <strong v-if="occupancy" class="bot-context-metric-value">{{ percentage }}<span>%</span></strong>
         </div>

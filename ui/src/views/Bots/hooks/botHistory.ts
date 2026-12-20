@@ -6,13 +6,12 @@ type Trace = Awaited<ReturnType<typeof getBotTrace>>
 type Snapshot = { page?: Page; trace?: Trace; bytes: number }
 type Task = { priority: () => number; run: () => Promise<void>; cancel: () => void }
 
-export function createBotHistory(owner: string) {
+export function createBotHistory(owner: string, heights = new Map<string, number>()) {
   const controller = new AbortController()
   const { signal } = controller
   const cache = new Map<string, Snapshot>()
   const pending = new Map<string, Promise<unknown>>()
   const queue: Task[] = []
-  const heights = new Map<string, number>()
   let bytes = 0
   let running = 0
 
@@ -70,6 +69,7 @@ export function createBotHistory(owner: string) {
       return hit
     }
     return {
+      snapshot: current,
       messages(before?: number) {
         const hit = current()?.page
         if (hit && before === undefined) return Promise.resolve(hit)
@@ -103,7 +103,6 @@ export function createBotHistory(owner: string) {
       controller.abort()
       for (const task of queue.splice(0)) task.cancel()
       cache.clear()
-      heights.clear()
       bytes = 0
     },
   }
@@ -111,11 +110,32 @@ export function createBotHistory(owner: string) {
 type History = ReturnType<typeof createBotHistory>
 export const botHistoryKey: InjectionKey<() => History | undefined> = Symbol('bot-history')
 export function provideBotHistory(conversation: () => string | undefined) {
+  // Only bounded row measurements survive a switch. BotWindow keys them by
+  // conversation, row version and width. Message and trace caches never do.
+  const heights = new Map<string, number>()
   let history: History | undefined
+  let incoming: History | undefined
   watch(conversation, id => {
     history?.clear()
-    history = id ? createBotHistory(id) : undefined
+    history = id ? (incoming?.owner === id ? incoming : createBotHistory(id, heights)) : undefined
+    if (history === incoming) incoming = undefined
   }, { immediate: true, flush: 'sync' })
   provide(botHistoryKey, () => history)
-  onScopeDispose(() => history?.clear())
+  onScopeDispose(() => { history?.clear(); incoming?.clear(); heights.clear() })
+  return (owner: string, job: { id: string; updatedAt: string }, signal: AbortSignal) => {
+    const session = incoming = createBotHistory(owner, heights)
+    signal.addEventListener('abort', () => {
+      if (incoming !== session) return
+      incoming = undefined
+      session.clear()
+    }, { once: true })
+    const round = session.round(job.id, job.updatedAt, () => 0)
+    // A slow trace must not hold up navigation. Once mounted, the card
+    // continues the very same in-flight reads through the history session.
+    const ready = Promise.allSettled([round.messages(), round.trace()])
+    return new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 160)
+      void ready.then(() => { clearTimeout(timer); resolve() })
+    })
+  }
 }

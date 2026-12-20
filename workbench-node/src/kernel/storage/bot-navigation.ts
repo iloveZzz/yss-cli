@@ -1,0 +1,81 @@
+import type { DatabaseSync } from 'node:sqlite'
+
+// Use the event ledger rather than timestamps or the truncated recent-activity list.
+// An entire newer run can occur between two reads, including while a client is offline.
+export function botAvatarActivity(db: DatabaseSync, ids: string[]) {
+  return db.prepare(`
+    WITH jobs AS MATERIALIZED (
+      SELECT j.id, json_extract(j.payload,'$.bot.assistantId') assistantId,
+        json_extract(j.payload,'$.bot.conversationId') conversationId,
+        CASE WHEN json_extract(j.payload,'$.status')='waitingInput' AND
+          (json_extract(j.payload,'$.bot.writeApproval.status')='pending' OR json_extract(j.payload,'$.bot.guiApproval.status')='pending')
+          THEN 'waitingApproval'
+          WHEN json_extract(j.payload,'$.status')='running' AND
+            (SELECT e.kind='item/piReasoning/delta' OR (e.kind='item/started'
+               AND json_extract(e.payload,'$.item.type')='piReasoning'
+               AND coalesce(json_extract(e.payload,'$.item.status'),'inProgress')='inProgress')
+             FROM job_events e WHERE e.job_id=j.id AND e.kind LIKE 'item/%' ORDER BY e.id DESC LIMIT 1)
+          THEN 'thinking'
+          ELSE json_extract(j.payload,'$.status') END status,
+        (SELECT id FROM job_events WHERE job_id=j.id AND kind='run' ORDER BY id LIMIT 1) started,
+        CASE WHEN json_extract(j.payload,'$.status')='failed' THEN
+          (SELECT id FROM job_events WHERE job_id=j.id AND kind='finished'
+            AND json_extract(payload,'$.status')='failed' ORDER BY id DESC LIMIT 1) END failure
+      FROM workbench_records j WHERE j.kind='job'
+        AND json_extract(j.payload,'$.kind')='botRound'
+        AND json_extract(j.payload,'$.bot.conversationId') IN (SELECT value FROM json_each(?))
+        AND json_extract(j.payload,'$.bot.verificationSource') IS NULL
+        AND json_extract(j.payload,'$.agentSelection.deliveryId') IS NULL
+    ), latest AS (SELECT assistantId, max(started) started FROM jobs GROUP BY assistantId)
+    SELECT j.* FROM jobs j JOIN latest l USING(assistantId)
+    WHERE j.status IN ('running','thinking','waitingInput','waitingApproval','stopping','queued','preparing')
+      OR (j.started=l.started AND j.status IN ('interrupted','recoveryRequired'))
+      OR (j.failure>l.started AND NOT EXISTS (
+        SELECT 1 FROM workbench_records r WHERE r.kind='botAvatarSeen' AND r.id=j.id
+          AND json_extract(r.payload,'$.version')=j.failure))
+    ORDER BY coalesce(j.failure, j.started), j.id
+  `).all(JSON.stringify(ids)).map(row => ({
+    id: String(row.id), assistantId: String(row.assistantId), conversationId: String(row.conversationId),
+    status: String(row.status), version: Number(row.failure ?? row.started ?? 0),
+  }))
+}
+
+export function matchesAvatarFailure(db: DatabaseSync, conversationId: string, assistantId: string, jobId: string, version: number) {
+  return !!db.prepare(`
+    SELECT 1 FROM workbench_records j JOIN job_events e ON e.job_id=j.id
+    WHERE j.kind='job' AND j.id=? AND json_extract(j.payload,'$.kind')='botRound'
+      AND json_extract(j.payload,'$.status')='failed'
+      AND json_extract(j.payload,'$.bot.conversationId')=?
+      AND json_extract(j.payload,'$.bot.assistantId')=?
+      AND json_extract(j.payload,'$.bot.verificationSource') IS NULL
+      AND e.id=? AND e.kind='finished' AND json_extract(e.payload,'$.status')='failed'
+      AND e.id=(SELECT max(id) FROM job_events WHERE job_id=j.id AND kind='finished')
+  `).get(jobId, conversationId, assistantId, version)
+}
+
+// One bounded projection per conversation. Never load entire transcripts for navigation.
+export function botSidebarReplies(db: DatabaseSync, ids: string[]) {
+  return db.prepare(`
+    WITH ranked AS (
+      SELECT id, json_extract(payload,'$.bot.conversationId') AS conversationId,
+        ROW_NUMBER() OVER (PARTITION BY json_extract(payload,'$.bot.conversationId')
+          ORDER BY json_extract(payload,'$.updatedAt') DESC, id DESC) AS position
+      FROM workbench_records WHERE kind='job'
+        AND json_extract(payload,'$.bot.conversationId') IN (SELECT value FROM json_each(?))
+        AND json_type(payload,'$.agentSelection.deliveryId') IS NOT 'text'
+        AND json_extract(payload,'$.status') IN ('completed','succeeded','failed','canceled','cancelled','interrupted','stopped','recoveryRequired')
+        AND json_extract(payload,'$.replyExcerpt') IS NOT ''
+    )
+    SELECT r.conversationId, e.job_id AS jobId, e.id AS eventId, e.created_at AS at,
+      substr(json_extract(e.payload,'$.item.text'),1,120) AS preview
+    FROM ranked r JOIN job_events e ON e.id=(
+      SELECT id FROM job_events WHERE job_id=r.id AND kind='item/completed'
+        AND json_extract(payload,'$.item.type')='agentMessage'
+        AND json_type(payload,'$.item.text')='text' AND trim(json_extract(payload,'$.item.text'))<>''
+      ORDER BY id DESC LIMIT 1
+    ) WHERE r.position=1
+  `).all(JSON.stringify(ids)).map(row => ({
+    conversationId: String(row.conversationId), jobId: String(row.jobId), eventId: Number(row.eventId),
+    at: String(row.at), preview: String(row.preview).replace(/\s+/gu, ' ').trim(),
+  }))
+}

@@ -1,3 +1,4 @@
+import { interactionChange, interactionDefaults, storedInteractions } from './bot-interactions.js'
 import { z } from 'zod'
 
 export const themeIds = ['classic', 'graphite', 'ocean', 'vercel', 'sand', 'violet'] as const
@@ -20,20 +21,22 @@ const fields = {
   term: fontName,
 }
 export const zoomSchema = z.number().refine((value) => zoomLevels.some((n) => n === value))
-export const sharedAppearance = z.object(fields)
+export const sharedAppearance = z.object({ ...fields, interactions: storedInteractions })
 export type Appearance = z.infer<typeof sharedAppearance>
 export const defaultAppearance: Appearance = {
   theme: 'classic',
   mode: 'light',
   motion: 'system',
   avatarStyle: 'plush',
+  interactions: interactionDefaults,
   ui: '',
   code: '',
   term: '',
 }
 export const appearanceChange = z.union([
+  z.strictObject({ interaction: interactionChange }),
   z.strictObject({
-    set: sharedAppearance
+    set: z.object(fields)
       .partial()
       .strict()
       .refine((p) => Object.keys(p).length === 1),
@@ -60,6 +63,7 @@ export const storedAppearance = z.object({
       mode: fields.mode.catch('light'),
       motion: fields.motion.catch('system'),
       avatarStyle: fields.avatarStyle.catch(defaultAppearance.avatarStyle),
+      interactions: storedInteractions,
       ui: fontName.catch(''),
       code: fontName.catch(''),
       term: fontName.catch(''),

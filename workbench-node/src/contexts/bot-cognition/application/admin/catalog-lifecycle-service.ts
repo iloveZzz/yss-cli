@@ -5,6 +5,7 @@ import { checkConsultationRemoval, checkCoordinator, pendingConsultations, routi
 import { coordinationDuty, coordinatorScenarioId } from '../../../../protocol/contracts/bot-setup-scenarios.js'
 import { z } from 'zod'
 import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
+import { faceSchema, type Face } from '../../../../protocol/bot-interactions.js'
 import { chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../../protocol/bot-avatar.js'
 import { cleanupBots, ConversationDeletion } from './archive-cleanup.js'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
@@ -94,7 +95,7 @@ export class CatalogLifecycleService {
     let selectedId: string | null = null
     let deletedConversationIds: string[] | undefined
     let deletedJobEventIds: string[] | undefined
-    let avatarChange: { id: string; avatar: BotAvatarChoice } | undefined
+    let avatarChange: { id: string; avatar: BotAvatarChoice; idleFace?: Face | null } | undefined
 
     const checkCatalogVersion = () => {
       if (typeof body.version === 'number' && body.version !== catalog.version) {
@@ -153,7 +154,7 @@ export class CatalogLifecycleService {
           }
           catalog.assistants[idx] = {
             ...prior,
-            settings: { ...mergedSettings, scenarioId: priorSettings.scenarioId, avatar: priorSettings.avatar },
+            settings: { ...mergedSettings, scenarioId: priorSettings.scenarioId, avatar: priorSettings.avatar, idleFace: priorSettings.idleFace },
             version: (typeof prior.version === 'number' ? prior.version : 0) + 1,
           }
           if (instructionChanged) {
@@ -221,8 +222,10 @@ export class CatalogLifecycleService {
         if (!assistant) throw new WorkbenchError('NOT_FOUND', '助手不存在。', 404)
         if (assistant.archived === true) throw new WorkbenchError('CONFLICT', '请先恢复已归档助手。', 409)
         // Avatar changes do not change the assistant configuration revision used by edit grants.
-        assistant.settings = { ...(assistant.settings as ModelRow), avatar }
-        avatarChange = { id, avatar }
+        const idleFace = faceSchema.nullable().optional().parse(body.idleFace)
+        assistant.settings = { ...(assistant.settings as ModelRow), avatar,
+          ...(idleFace !== undefined ? { idleFace: idleFace ?? undefined } : {}) }
+        avatarChange = { id, avatar, idleFace }
         break
       }
 

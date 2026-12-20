@@ -1,0 +1,250 @@
+{
+  "schema_version": 2,
+  "prototype_version": "v0.5",
+  "source": "yss-cli",
+  "base_revision": "8bd254820036752951f7edddcb87ac002d12ae86",
+  "includes_worktree_changes": true,
+  "description": "路径相对 yss-cli 根目录。摘要取自当前工作树原文件，覆盖主要入口与设计参照。原型构建隔离了 BotSidebar 的本地偏好键。",
+  "components": [
+    {
+      "path": "ui/src/components/WorkbenchTopBar.vue",
+      "usage": "直接引用",
+      "digest": "sha256:1305af22bda21abd1b4adec6508088fcee3c2889ea296c90c68e9cff35a2f654"
+    },
+    {
+      "path": "ui/src/features/assistant-conversation/ui/ConversationMessage.vue",
+      "usage": "直接引用",
+      "digest": "sha256:c431abe49c8de8cc6842878bfa005e27eb285157af03c2bef010f12325c87021"
+    },
+    {
+      "path": "ui/src/features/appearance/palettes.ts",
+      "usage": "直接引用",
+      "digest": "sha256:5edcb0cd3dd1ebc1184ca1da5166f4e508d03c1dc2df2658990c8d69bc060575"
+    },
+    {
+      "path": "ui/src/directives/scrollEdges.ts",
+      "usage": "直接引用",
+      "digest": "sha256:f39a1bae687b7827200aa37e300c51c23972691755cdfe28178b7afa812b4bb3"
+    },
+    {
+      "path": "ui/src/views/Bots/components/BotSidebar.vue",
+      "usage": "直接引用",
+      "digest": "sha256:6619a1c214b21c7a506cd1fae879b45f6247236bbb64bed0e56f5f63f3a57253"
+    },
+    {
+      "path": "ui/src/views/Bots/components/BotTopicTabs.vue",
+      "usage": "直接引用",
+      "digest": "sha256:df382349f17ad3d7bc0c23e6112ab85d9af3384f614be6858f2d89ac6ab5512a"
+    },
+    {
+      "path": "ui/src/views/Bots/components/BotAvatar.vue",
+      "usage": "直接引用",
+      "digest": "sha256:c8d0f83640628ca7f96f1d3937152c7236db3bcdc513d855b307ff09347ee906"
+    },
+    {
+      "path": "ui/src/views/Bots/components/BotComposerInput.vue",
+      "usage": "直接引用",
+      "digest": "sha256:65bd927fed5ec686b65dd0625f54f7728d271b55bf522248866364ee133c0e7f"
+    },
+    {
+      "path": "ui/src/views/Bots/components/BotHistoryRail.vue",
+      "usage": "直接引用",
+      "digest": "sha256:9571f8c29ff7658d04e34f9a5d22372329acf2accaccffb416028bb3d6407860"
+    },
+    {
+      "path": "ui/src/views/Bots/components/BotDirectBar.vue",
+      "usage": "直接引用",
+      "digest": "sha256:3045d8720838e862c6f7c013079ac7c6f7b341bd322825bb81219c20301cbb13"
+    },
+    {
+      "path": "ui/src/views/Bots/components/BotRunStatus.vue",
+      "usage": "直接引用",
+      "digest": "sha256:da9ff2c37c72853255786054c56be0588e1e6503fafb233645e853ddeb9603c1"
+    },
+    {
+      "path": "ui/src/views/Bots/components/BotContextStatus.vue",
+      "usage": "直接引用",
+      "digest": "sha256:a92f920498ab691a2809e5f507eac54acc4497db2a335c0011fbc7e7ef7d2f95"
+    },
+    {
+      "path": "ui/src/components/ui/button/index.ts",
+      "usage": "组件库入口",
+      "digest": "sha256:51a4b808079bab1565fb30f58cbc473b5e8284fdb60db65ab11a160299fec24a"
+    },
+    {
+      "path": "ui/src/components/ui/input/index.ts",
+      "usage": "组件库入口",
+      "digest": "sha256:ba728db29f97b894318836d094705b34c0f792352548189703224c694d29ed5b"
+    },
+    {
+      "path": "ui/src/components/ui/input-group/index.ts",
+      "usage": "组件库入口",
+      "digest": "sha256:f60d289a62eb37a03618d5147008beed3ef9c75eedbe2552ff8fb884376fb212"
+    },
+    {
+      "path": "ui/src/components/ui/textarea/index.ts",
+      "usage": "组件库入口",
+      "digest": "sha256:9212587988979849b3bbcddebdf46d9b1f80a513c0cf92391d83c9d50b648007"
+    },
+    {
+      "path": "ui/src/components/ui/popover/index.ts",
+      "usage": "组件库入口",
+      "digest": "sha256:f6cb891a9214f3a5a9fa8c14c6cc075d3266c8200330b4f9a950a3f5ab6bb219"
+    },
+    {
+      "path": "ui/src/components/ui/checkbox/index.ts",
+      "usage": "组件库入口",
+      "digest": "sha256:5348cc51dbc04b363f3ac552969d85bcbf674764d5f3b6c265495c0cdbbef0f8"
+    },
+    {
+      "path": "ui/src/components/ui/radio-group/index.ts",
+      "usage": "组件库入口",
+      "digest": "sha256:cb38f5cf77b270d6322b9ade8c2fd67a8be8c2c7a8b7344ae37d2a72194c59f0"
+    },
+    {
+      "path": "ui/src/components/ui/tooltip/index.ts",
+      "usage": "组件库入口",
+      "digest": "sha256:3fe07cbcde58fa5cb95582566192e833d4c171184c7d3d338519c2b95784f627"
+    },
+    {
+      "path": "ui/src/components/ui/dialog/index.ts",
+      "usage": "组件库入口",
+      "digest": "sha256:2d1cd1d6fa740c23e8af2eaa844e694574b0901958400a59e13f42f148149d33"
+    },
+    {
+      "path": "ui/src/components/ui/label/index.ts",
+      "usage": "组件库入口",
+      "digest": "sha256:66c26173360bc6213b18473375aaa22debd4cc493f26e5331a6087851ff03ec7"
+    },
+    {
+      "path": "ui/src/features/assistant-conversation/ui/AssistantMarkdown.vue",
+      "usage": "随组件引入",
+      "digest": "sha256:335ade449b1bca7b67fa8acebcbc4e7b954c0f8ef1286743e70443ed8fc58a04"
+    },
+    {
+      "path": "ui/src/features/appearance/BotLiveAvatar.vue",
+      "usage": "随组件引入",
+      "digest": "sha256:373802c9d5c9400ff8d403eb1114d41476db8faeb817119463a047a63c51aa13"
+    },
+    {
+      "path": "ui/src/components/bot-portrait/BotPortrait.vue",
+      "usage": "随组件引入",
+      "digest": "sha256:f13c08059ca046c7ab64a6669785e6df35f7c3c2fe5dae586a8dd145fae70d60"
+    },
+    {
+      "path": "ui/src/components/bot-portrait/portrait.ts",
+      "usage": "随组件引入",
+      "digest": "sha256:0570d9d3ece1ed1e8deace3b6ef1c1c4a8304edc2aacc11220a38208734929e6"
+    },
+    {
+      "path": "ui/src/styles/main.css",
+      "usage": "主题与样式",
+      "digest": "sha256:56e349c01500c0aa04fd7bb22fe35b26b5dd6b7e0dbf5a410951e9209dafb822"
+    },
+    {
+      "path": "ui/src/styles/appearance.css",
+      "usage": "主题与样式",
+      "digest": "sha256:63e1f36d3280b1fd86dadb4b7f6c4d993db44670e7733cb5004936c5af7cf175"
+    },
+    {
+      "path": "ui/src/styles/glass.css",
+      "usage": "主题与样式",
+      "digest": "sha256:74dfa792a0eb68b95960b640747f78b56bdbbcdd81da03d30b2580a06bdae394"
+    },
+    {
+      "path": "ui/src/styles/tokens.css",
+      "usage": "主题与样式",
+      "digest": "sha256:25dc19ef52ac235ce615efa6087038d9b41f630ad9a6fa3bf93adb0ed9196102"
+    },
+    {
+      "path": "ui/src/styles/theme.css",
+      "usage": "主题与样式",
+      "digest": "sha256:9fc361ff55bbf2fd475b0ca36e31b61ed20ceba34bc4a06b09049d8ece9fa3d2"
+    },
+    {
+      "path": "ui/src/styles/workbench-palette.css",
+      "usage": "主题与样式",
+      "digest": "sha256:2eeebedbf364ea36b0f7fb50a110b05de8f9fdd70b34e4a6bba1b62d5682b831"
+    },
+    {
+      "path": "ui/src/styles/motion.css",
+      "usage": "主题与样式",
+      "digest": "sha256:36e06e334527daed0119d3c9d38eb6e4e3456d1be39b72ba937968e688cef418"
+    },
+    {
+      "path": "ui/src/styles/press.css",
+      "usage": "主题与样式",
+      "digest": "sha256:fbd19b0e110647d6a930f432ea6406714380df498831f974f9432da7a1731064"
+    },
+    {
+      "path": "ui/src/views/PiWorkspace/workspace.css",
+      "usage": "页面样式",
+      "digest": "sha256:944108d1527b484f143b3f5274dbd27a56573dfcdd11c82a3d4d5ff38a8a8cce"
+    },
+    {
+      "path": "ui/src/views/Bots/workspace.css",
+      "usage": "页面样式",
+      "digest": "sha256:6265ab2999ba2d7eee173d1b478b714a769b6e9313cc7e666b6f97465796c5cf"
+    },
+    {
+      "path": "ui/src/views/Bots/experience.css",
+      "usage": "页面样式",
+      "digest": "sha256:ddb613c7aea7b810124769ab5e75291eadf61ba0cbc04aa1b2ad89cc03581a32"
+    },
+    {
+      "path": "ui/src/views/Bots/channel-workspace.css",
+      "usage": "页面样式",
+      "digest": "sha256:e0ec1390102f6347124ee4b11a139251e34517ff870d5d56876ff29c8573ee77"
+    },
+    {
+      "path": "ui/workbench-styles.ts",
+      "usage": "样式构建",
+      "digest": "sha256:2aadf5cebd6ad86aad338611d4effc101e8aa5e5fa133360d7b8eb0d834d5e83"
+    },
+    {
+      "path": "ui/src/App.vue",
+      "usage": "提取外框样式段",
+      "digest": "sha256:c5147752fe4f5b394fff27a42709a449cd271f2be8ac120401262e8270d193f6"
+    },
+    {
+      "path": "ui/DESIGN.md",
+      "usage": "设计与布局参照",
+      "digest": "sha256:fdeaa6aafdbd2b676c2e81ed6ffa99a51f983a79c11d8ede4e13830935efb5cb"
+    },
+    {
+      "path": "ui/src/views/Bots/index.vue",
+      "usage": "设计与布局参照",
+      "digest": "sha256:11fa814e4e971313a9daa32976c94455ac5107f09a8141cf716106b0a43e81d4"
+    },
+    {
+      "path": "ui/src/views/Bots/components/BotRoundCard.vue",
+      "usage": "设计与布局参照",
+      "digest": "sha256:f8be851f7ec52abe61768944f1e6f7aa5467d07ae04fbbb618342054b72669e5"
+    },
+    {
+      "path": "ui/src/views/Bots/hooks/useBots.ts",
+      "usage": "设计与布局参照",
+      "digest": "sha256:ac0fafc83d46a0ff6c9c80a32f03aad51fc5dba8e09ee3d2f0a072a3950b8d6b"
+    },
+    {
+      "path": "ui/src/views/Bots/hooks/useBotLayout.ts",
+      "usage": "设计与布局参照",
+      "digest": "sha256:28b38a40459b41bac5bdebfcbe083ecd9fabd8bfdab72933293c0d86f412fb4a"
+    },
+    {
+      "path": "workbench-node/src/protocol/contracts/bot-professional-routing.ts",
+      "usage": "规则参照",
+      "digest": "sha256:66773992d2e396c5e2253b56297778b0aaeebc2bc697909ab35687b004f9ea46"
+    },
+    {
+      "path": "ui/src/services/workbench-bots.ts",
+      "usage": "离线样例类型参照",
+      "digest": "sha256:50600bd2e46e1611db842a0f6336e67a901a3b684f954e69bf215560f6aea8fd"
+    },
+    {
+      "path": "ui/src/services/workbench-platform.ts",
+      "usage": "离线样例类型参照",
+      "digest": "sha256:47db72f207f6839b4af9f7432e9bb39b42ad82f643a32189a3153c105196abca"
+    }
+  ]
+}

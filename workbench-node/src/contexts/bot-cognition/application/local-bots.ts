@@ -42,6 +42,8 @@ const reference = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('message'), roundId: opaqueId, messageId: z.int().positive() }).strict(),
 ])
 const draft = z.object({
+  previewOnly: z.boolean().optional(),
+  prepared: z.object({ id: identifier, at: z.string().max(64), path: z.string().min(1).max(512) }).strict().optional(),
   action: z.literal('saveDraft'), id: opaqueId, version: z.int().nonnegative(), text: z.string().max(32_768),
   assistantId: identifier.nullish(), selectRecipient: z.boolean().optional(), reference: reference.nullish(),
   matterId: opaqueId.optional(), replyMatterId: opaqueId.optional(), newMatter: z.boolean().optional(),
@@ -397,7 +399,7 @@ export class LocalBots {
       archived: isArchived,
       pinned: isPinned,
       pinnedAt: isPinned && typeof saved.pinnedAt === 'string' ? saved.pinnedAt : null,
-      draft: contextSession.invalidatedNeedsFresh ? { ...draft, reference: null } : draft,
+      draft: contextSession.invalidatedNeedsFresh ? { ...draft, reference: null, prepared: undefined, previewOnly: draft.prepared ? true : draft.previewOnly } : draft,
       ...(saved.matterDrafts ? { matterDrafts: Object.fromEntries(Object.entries(object(saved.matterDrafts)).map(([key, raw]) => {
         const item = visibleDraft(object(raw), key)
         return [key, contextSession.invalidatedNeedsFresh ? { ...item, reference: null, replyMatterId: undefined } : item]
@@ -496,12 +498,15 @@ export class LocalBots {
     if (conversation.archived) throw new WorkbenchError('CONFLICT', '归档会话仅供查看。', 409)
     // FR-02.3: Block saving pre-invalidation round reference (including FR-13 prepared continuation) on Category B invalidated sessions!
     const sessRow = this.directoryRepo.find(BOT_SESSION_KIND, fields.id) as StoredConversationSession | null
-    if (sessRow?.invalidatedNeedsFresh === true && fields.reference) {
+    if (sessRow?.invalidatedNeedsFresh === true && (fields.reference || fields.prepared)) {
       throw new WorkbenchError('FORBIDDEN', '当前会话已触发类别 B 敏感失效，禁止引用失效前轮次或准备续办，请新建干净会话继续。', 403)
     }
     if (fields.reference && !view.rounds.some(row =>
       row.id === fields.reference?.roundId && object(row.bot).contextStart === conversation.contextStart))
       throw new WorkbenchError('INVALID_INPUT', '只能引用本话题当前上下文中的轮次。')
+    if (fields.prepared && !view.rounds.some(row => row.id === fields.prepared?.id &&
+      object(row.bot).contextStart === conversation.contextStart))
+      throw new WorkbenchError('INVALID_INPUT', '只能接续当前话题和上下文中的轮次。')
     for (const id of [fields.matterId, fields.replyMatterId]) {
       if (id && this.directoryRepo.find('botChannelMatter', id)?.conversationId !== fields.id)
         throw new WorkbenchError('NOT_FOUND', '该事项不属于当前频道对话。', 404)
@@ -534,6 +539,8 @@ export class LocalBots {
       .find(channel => channel.id === conversation.ownerId)?.settings).routing).enabled
     const routingStart = String(current.text ?? '').trim() ? current.routingStart ?? version : version + 1
     const nextDraft = { version: version + 1, text: fields.text, assistantId: fields.assistantId ?? null,
+      ...(fields.previewOnly && fields.text.trim() ? { previewOnly: true } : {}),
+      ...(fields.prepared && fields.text.trim() ? { prepared: fields.prepared } : {}),
       ...(routed ? { routingStart } : {}),
       ...(current.intakeId && (fields.text.trim() || nextImages.length)
         ? { intakeId: current.intakeId, continuation: current.continuation } : {}),

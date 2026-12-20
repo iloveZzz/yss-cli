@@ -380,7 +380,9 @@ export function useSmoothAutoScroll(
     }
     const resizing = toValue(options.instantResize) === true
     if (following.value) {
-      requestSmoothFollow()
+      // Historical cards replace estimates during layout. Pin the bottom
+      // before paint, reserving the damped follow for live output.
+      requestSmoothFollow(resizing || (options.hasLiveUpdates !== undefined && !toValue(options.hasLiveUpdates)))
     } else if (!resizing && entries.some(entry => entry.target === toValue(content))) {
       const dist = distanceFromBottom(el)
       if (dist > jumpThreshold) {

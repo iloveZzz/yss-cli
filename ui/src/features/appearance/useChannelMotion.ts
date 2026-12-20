@@ -1,7 +1,7 @@
 import { computed } from 'vue'
 import { createSharedComposable, useDocumentVisibility, useStorage } from '@vueuse/core'
 
-import { preferredMotion as system } from '@/features/appearance'
+import { preferredMotion as system } from './motion'
 
 export const useChannelMotion = createSharedComposable(() => {
   const reduced = useStorage('yss.bot.channel.reduceMotion', false)

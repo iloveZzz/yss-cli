@@ -156,6 +156,8 @@ export interface ActiveRun {
 export interface ExecuteRoundParams {
   channelReaders?: string[]
   approvedSpec?: boolean
+  limitToPreview?: boolean
+  perFileApproval?: boolean
   channelCall?: 'coordinator' | 'member' | 'summary'
   playbookAutomatic?: boolean
   playbookBlocked?: string
@@ -194,6 +196,7 @@ export interface ExecuteRoundParams {
   historyGap?: boolean
   unknownReceipt?: boolean
   uncertainWrites?: Set<string>
+  comparedFiles?: Map<string, string>
   priorWrites?: { paths: Set<string>, unknown: boolean }
   staticBaselineDigest: string
   seenMemories: SeenBaselineItem[]

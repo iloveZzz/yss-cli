@@ -5,13 +5,17 @@ import { useWorkbench } from '@/hooks/useWorkbench'
 import { apiRequest, dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
 import type { ChannelCapability } from '@yss/protocol/contracts/bot-channel-capabilities.js'
 
-interface Roster {
+export interface Roster {
   permissions: { canManage: boolean; canCoordinate: boolean }
   capabilities?: ChannelCapability[]
   projectsByAssistant?: { assistantId: string; projectId: string; effective?: boolean }[]
 }
 
-export function useChannelRoster(selected: Ref<string>, isChannel: Ref<boolean>, archived: Ref<boolean>) {
+export const readChannelRoster = (id: string, signal: AbortSignal) =>
+  apiRequest<Roster>('/api/bots/conversations/' + encodeURIComponent(id) + '/channel', { signal })
+
+export function useChannelRoster(selected: Ref<string>, isChannel: Ref<boolean>, archived: Ref<boolean>,
+  initial: (id: string) => { roster?: Roster; error?: string } | undefined) {
   const { sourceState, changesError } = useWorkbench()
   const stalled = computed(() => sourceState.value?.runtimeHealth?.status === 'stalled')
   const online = useOnline()
@@ -37,7 +41,7 @@ export function useChannelRoster(selected: Ref<string>, isChannel: Ref<boolean>,
     loading.value = true
     queued = false
     try {
-      const data = await apiRequest<Roster>('/api/bots/conversations/' + encodeURIComponent(id) + '/channel', { signal: read.signal })
+      const data = await readChannelRoster(id, read.signal)
       if (read.signal.aborted || id !== source.value) return
       snapshot.value = data
       readError.value = ''
@@ -55,10 +59,12 @@ export function useChannelRoster(selected: Ref<string>, isChannel: Ref<boolean>,
   watch([source, dshReadOnlyView, dshWorkbenchView], () => {
     invalidate.cancel()
     controller?.abort()
-    snapshot.value = undefined
-    readError.value = notice.value = ''
+    const ready = initial(source.value)
+    snapshot.value = ready?.roster
+    readError.value = ready?.error ?? ''
+    notice.value = ''
     loading.value = queued = false
-    void refresh()
+    if (!ready) void refresh()
   }, { immediate: true, flush: 'sync' })
   useRealtimeTopic(['bots:overview', 'directory'], () => void invalidate(), { includeResync: true })
   useEventListener(window, 'online', () => void refresh())
@@ -66,6 +72,7 @@ export function useChannelRoster(selected: Ref<string>, isChannel: Ref<boolean>,
   watch([stalled, changesError], ([blocked, error]) => { if (!blocked && !error) void invalidate() })
   onScopeDispose(() => { controller?.abort(); invalidate.cancel() })
   return reactive({ canCoordinate, canManage, stalled, refresh, invalidate, notice, loading, readError,
+    initializing: computed(() => loading.value && !snapshot.value && !dshReadOnlyView.value),
     summaryOnly: computed(() => dshReadOnlyView.value || !snapshot.value?.permissions.canCoordinate),
     capabilities: computed(() => snapshot.value?.capabilities ?? []),
     projectOptions: computed(() => snapshot.value?.projectsByAssistant ?? []),

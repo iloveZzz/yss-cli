@@ -31,6 +31,7 @@ export type Notice = {
 
 function scopeOf(change: AppearanceChange): Scope {
   if ('zoom' in change) return 'zoom'
+  if ('interaction' in change) return 'interactions'
   if ('reset' in change) return 'reset'
   // The shared schema permits exactly one field per patch.
   return Object.keys(change.set)[0] as keyof Appearance

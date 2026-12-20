@@ -86,6 +86,7 @@ export class ConversationDeletion {
       ...roundIds.flatMap(id => [
         { kind: 'job', id, payload: null },
         { kind: 'botAttentionReviewed', id, payload: null },
+        { kind: 'botAvatarSeen', id, payload: null },
         { kind: 'botEvidence', id, payload: null },
       ]),
       ...this.notes.filter(n => conversations.has(String(n.targetId)))

@@ -539,7 +539,7 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
       mobileApproval = fg.mobile
     }
 
-    // Map YSS governed tool name -> cua-driver MCP tool name + sanitized args (aligned with cua-driver 0.73.7 strict schemas)
+    // Map the governed YSS tool to its cua-driver MCP name and sanitize arguments before dispatch.
     const rawDriverName = toolName.replace(/^cua_/, '')
     const isLightweightCapture = rawDriverName === 'capture_screenshot'
     const captureTarget: 'browser' | 'window' =

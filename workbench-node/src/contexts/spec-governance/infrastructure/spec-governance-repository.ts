@@ -1,3 +1,4 @@
+import { mergeInteractions } from '../../../protocol/bot-interactions.js'
 import { defaultAppearance, storedAppearance, type AppearanceChange, type AppearanceEntry } from '../../../protocol/appearance.js'
 import { discussion } from './spec-discussion.js'
 import type { z } from 'zod'
@@ -351,6 +352,8 @@ export class SpecGovernanceRepository {
       else if ('reset' in change) {
         state.shared = defaultAppearance
         state[entry] = 100
+      } else if ('interaction' in change) {
+        state.shared = { ...state.shared, interactions: mergeInteractions(state.shared.interactions, change.interaction) }
       } else {
         state.shared = { ...state.shared, ...change.set }
       }

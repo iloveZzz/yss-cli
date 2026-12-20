@@ -8,6 +8,7 @@ import {
   applyV5SchemaMigration, eventIndex, expectedSchemaObjects, extensionSchema, modelSchema, receiptsTable, v5DataVersion,
 } from './kernel/storage/workbench-schema.js'
 import { deleteProjectCore, retireWorkflowRows } from './kernel/storage/project-core.js'
+import { botAvatarActivity, botSidebarReplies, matchesAvatarFailure } from './kernel/storage/bot-navigation.js'
 import { overviewRowsRaw } from './kernel/storage/overview-rows.js'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -495,31 +496,23 @@ export class WorkbenchStore {
       .map(row => object(row.payload))
   }
 
-  // One bounded projection per conversation. Never load entire transcripts for navigation.
+  botAvatarActivity(ids: string[]) {
+    this.assertCurrent()
+    return botAvatarActivity(this.db, ids)
+  }
+
+  confirmAvatarFailure(conversationId: string, assistantId: string, jobId: string, version: number) {
+    this.assertCurrent()
+    if (!matchesAvatarFailure(this.db, conversationId, assistantId, jobId, version)) {
+      throw new WorkbenchError('CONFLICT', '任务或失败版本已变化，请重新查看。', 409)
+    }
+    if (this.extensionById('botAvatarSeen', jobId)?.version !== version) {
+      this.saveExtension('botAvatarSeen', jobId, { version })
+    }
+  }
+
   botSidebarReplies(ids: string[]) {
-    return this.db.prepare(`
-      WITH ranked AS (
-        SELECT id, json_extract(payload,'$.bot.conversationId') AS conversationId,
-          ROW_NUMBER() OVER (PARTITION BY json_extract(payload,'$.bot.conversationId')
-            ORDER BY json_extract(payload,'$.updatedAt') DESC, id DESC) AS position
-        FROM workbench_records WHERE kind='job'
-          AND json_extract(payload,'$.bot.conversationId') IN (SELECT value FROM json_each(?))
-          AND json_type(payload,'$.agentSelection.deliveryId') IS NOT 'text'
-          AND json_extract(payload,'$.status') IN ('completed','succeeded','failed','canceled','cancelled','interrupted','stopped','recoveryRequired')
-          AND json_extract(payload,'$.replyExcerpt') IS NOT ''
-      )
-      SELECT r.conversationId, e.job_id AS jobId, e.id AS eventId, e.created_at AS at,
-        substr(json_extract(e.payload,'$.item.text'),1,120) AS preview
-      FROM ranked r JOIN job_events e ON e.id=(
-        SELECT id FROM job_events WHERE job_id=r.id AND kind='item/completed'
-          AND json_extract(payload,'$.item.type')='agentMessage'
-          AND json_type(payload,'$.item.text')='text' AND trim(json_extract(payload,'$.item.text'))<>''
-        ORDER BY id DESC LIMIT 1
-      ) WHERE r.position=1
-    `).all(JSON.stringify(ids)).map(row => ({
-      conversationId: String(row.conversationId), jobId: String(row.jobId), eventId: Number(row.eventId),
-      at: String(row.at), preview: String(row.preview).replace(/\s+/gu, ' ').trim(),
-    }))
+    return botSidebarReplies(this.db, ids)
   }
 
   extensionRowsRaw(kind: string, property?: keyof typeof WorkbenchStore.INDEXED_EXT_SQL, value?: string):
@@ -581,6 +574,14 @@ export class WorkbenchStore {
     this.db.prepare('INSERT INTO job_events (job_id,kind,payload,created_at) VALUES (?,?,?,?)')
       .run(id, kind, JSON.stringify(payload), at)
     this.recordMutation('jobEvent', id, 'event')
+    // A waiting round may finish between overview snapshots, without ever being
+    // observed as running. Invalidate the reply projection only at the terminal event.
+    if (kind === 'finished' && this.db.prepare(`SELECT 1 FROM workbench_records
+      WHERE kind='job' AND id=? AND json_extract(payload,'$.kind')='botRound'
+        AND json_type(payload,'$.agentSelection.deliveryId') IS NOT 'text'
+        AND json_extract(payload,'$.bot.verificationSource') IS NULL`).get(id)) {
+      this.recordMutation('botRoundFinished', 'avatar-activity', 'event')
+    }
   }
 
   deleteExtension(kind: string, id: string): boolean {

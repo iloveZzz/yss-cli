@@ -1,3 +1,4 @@
+import type { Face } from '@yss/protocol/bot-interactions'
 import { channelInfoQuery, plainChannelDraft } from '@yss/protocol/contracts/bot-channel-info.js'
 import type { ArchiveItem, ArchiveResult } from '@yss/protocol/contracts/bot-archive-cleanup'
 import { channelMessage, channelWriteTargets, memberRole, replyTarget } from '@yss/protocol/contracts/bot-professional-routing.js'
@@ -15,11 +16,13 @@ import {
 import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useBotDraftStore } from '@/stores/bot-draft'
 import { useChannelRoster } from './useChannelRoster'
+import { useConversationSwitch } from './useConversationSwitch'
 import { activeOverviewSessions } from '../schemas/overview-filter'
 import { routeDifferences, type ChannelRoutePreview } from '../schemas/channel-route-review'
 import { nameOf } from '../schemas/channel-member'
 
 interface Editor extends BotDraft {
+  detached?: boolean
   recipientIds: string[]
   resolved?: boolean
   confirmedTarget?: { id: string; version: number; text: string }
@@ -28,7 +31,7 @@ interface Editor extends BotDraft {
   reviewDraft: boolean
   changes: number; saved: number; saving?: Promise<boolean>
 }
-type CachedDraft = Pick<Editor, 'recipientIds' | 'newMatter' | 'replyMatterId' | 'version' | 'text' | 'assistantId' | 'reference' | 'expectedDelivery' | 'composerReferences' | 'images'>
+type CachedDraft = Pick<Editor, 'prepared' | 'previewOnly' | 'recipientIds' | 'newMatter' | 'replyMatterId' | 'version' | 'text' | 'assistantId' | 'reference' | 'expectedDelivery' | 'composerReferences' | 'images'>
   & { selectRecipient?: boolean; reviewDraft?: boolean }
 interface Receipt {
   requestId: string; grantId?: string | null; assistantId?: string
@@ -93,7 +96,7 @@ export function deliveryRequirements(lines: readonly string[] = []) {
   return [...new Set(lines.map(line => line.trim()).filter(Boolean))]
 }
 
-export function useBots() {
+export function useBots(readingTarget: (id: string) => string | undefined) {
   const route = useRoute()
   const router = useRouter()
   const { selectedHomeId } = useWorkbenchHomes()
@@ -101,6 +104,7 @@ export function useBots() {
   const catalog = shallowRef<BotCatalog>()
   const selected = computed(() => typeof route.query.conversation === 'string' ? route.query.conversation : '')
   const view = shallowRef<BotConversationView>()
+  const navigation = useConversationSwitch(catalog, view, readingTarget)
   const failedRead = shallowRef<{ id: string; message: string }>()
   const conversationReadError = computed(() => failedRead.value?.id === selected.value ? failedRead.value?.message ?? '' : '')
   const errors = reactive<Record<string, string>>({})
@@ -117,7 +121,8 @@ export function useBots() {
   const profileOwner = computed(() => catalog.value?.catalog.assistants.find(item => item.id === view.value?.conversation.ownerId))
   const channelOwner = computed(() => catalog.value?.catalog.channels.find(item => item.id === view.value?.conversation.ownerId))
   const channelRoster = useChannelRoster(selected, computed(() => !!selected.value && (catalog.value?.catalog.channels.some(
-    channel => channel.currentId === selected.value) || (view.value?.conversation.id === selected.value && !!channelOwner.value))), computed(() => !!view.value?.conversation.archived))
+    channel => channel.currentId === selected.value) || (view.value?.conversation.id === selected.value && !!channelOwner.value))),
+    computed(() => !!view.value?.conversation.archived), id => navigation.initial(id)?.channel)
   const draftKey = computed(() => editorKey(selected.value, ''))
   const editor = computed(() => editors[draftKey.value])
   const selectedRecipients = computed(() => editor.value?.recipientIds ?? [])
@@ -251,7 +256,7 @@ export function useBots() {
     ].filter(Boolean).join('，')
   })
   // The opt-in lives only in this composer, never in a persisted draft or a retry.
-  watch([routeKey, channelProject, resolvedRecipient, writeSummary, () => JSON.stringify(
+  watch([routeKey, channelProject, resolvedRecipient, writeSummary, () => editor.value?.previewOnly, () => JSON.stringify(
     [resolvedRecipient.value, ...callableMembers.value].map(id => id && [id, lookup(id)?.deliveryTag]))],
   () => { approveWrites.value = false }, { flush: 'sync' })
   const dispatchRoute = computed<ChannelRoutePreview | undefined>(() => {
@@ -403,6 +408,7 @@ export function useBots() {
   })
   function cacheDraft(id: string, draft: Editor) {
     writeLocal(localDraftKey(id), {
+      previewOnly: draft.previewOnly, prepared: draft.prepared,
       version: draft.version, text: draft.text, assistantId: draft.assistantId, recipientIds: draft.recipientIds,
       replyMatterId: draft.replyMatterId, newMatter: draft.newMatter,
       reference: draft.reference, expectedDelivery: draft.expectedDelivery,
@@ -413,7 +419,10 @@ export function useBots() {
   }
 
   function choose(id: string) {
-    if (selected.value === id) return
+    if (selected.value === id) {
+      navigation.cancel()
+      return
+    }
     if (selected.value) void saveDraft(selected.value)
     return router.replace({ name: 'workbench-bots', query: id ? { conversation: id } : {} })
   }
@@ -472,7 +481,8 @@ export function useBots() {
     const cached = !record && !dshReadOnlyView.value
       ? readLocal<CachedDraft>(localDraftKey(id)) : undefined
     if (!record) {
-      const restore = cached && (cached.text !== draft.text || cached.assistantId !== draft.assistantId || cached.selectRecipient
+      const restore = cached && (!!cached.previewOnly !== !!draft.previewOnly || JSON.stringify(cached.prepared) !== JSON.stringify(draft.prepared)
+        || cached.text !== draft.text || cached.assistantId !== draft.assistantId || cached.selectRecipient
         || JSON.stringify(recipients(cached)) !== JSON.stringify(recipients(draft))
         || cached.newMatter !== draft.newMatter || cached.replyMatterId !== draft.replyMatterId
         || JSON.stringify(cached.reference ?? null) !== JSON.stringify(draft.reference ?? null)
@@ -486,6 +496,8 @@ export function useBots() {
         reference: restore ? restore.reference ?? null : draft.reference, expectedDelivery: restore ? restore.expectedDelivery ?? [] : draft.expectedDelivery,
         composerReferences: (restore ?? draft).composerReferences ?? [],
         images: (restore ?? draft).images ?? [],
+        previewOnly: (restore ?? draft).previewOnly,
+        prepared: (restore ?? draft).prepared,
         selectRecipient: !!restore?.selectRecipient, reviewDraft, changes: restore ? 1 : 0, saved: 0 }
       if (!restore && cached) writeLocal(localDraftKey(id), undefined)
       if (restore) {
@@ -497,6 +509,9 @@ export function useBots() {
         draftStore.hydrateFromServerIfClean(id, draft.text, draft.version)
       }
     } else if (!record.saving && record.changes === record.saved && draft.version >= record.version) {
+      if (record.text !== draft.text) record.detached = false
+      record.previewOnly = draft.previewOnly
+      record.prepared = draft.prepared
       Object.assign(record, draft, { intakeId: draft.intakeId, continuation: draft.continuation, recipientIds: recipients(draft), newMatter: draft.newMatter, replyMatterId: draft.replyMatterId,
         reference: draft.reference, expectedDelivery: draft.expectedDelivery, composerReferences: draft.composerReferences ?? [], images: draft.images ?? [] })
       draftStore.hydrateFromServerIfClean(id, draft.text, draft.version)
@@ -505,14 +520,14 @@ export function useBots() {
     }
   }
 
-  async function open(id: string, signal?: AbortSignal) {
+  async function open(id: string, signal?: AbortSignal, initial?: BotConversationView) {
     if (id !== selected.value || expired.value || signal?.aborted) return
     const request = ++conversationRead
     failedRead.value = undefined
     if (!view.value) errors[id] = ''
     const stillCurrent = () => request === conversationRead && !expired.value && !signal?.aborted && selected.value === id
     try {
-      let data = await getBotConversation(id, signal)
+      let data = initial ?? await getBotConversation(id, signal)
       if (!stillCurrent()) return
       if (data.conversation.inheritance?.needsSync && !dshWorkbenchView.value && !dshReadOnlyView.value &&
           data.rounds.every(round => terminalJob(round.status))) {
@@ -551,7 +566,14 @@ export function useBots() {
     writeLocal('yss.bot.lastConversation', id)
     const request = readReceipt(receiptKey(id))
     if (request) receipts[id] = request
-    void open(id, controller.signal)
+    const incoming = navigation.initial(id)
+    if (incoming?.error) {
+      failedRead.value = { id, message: incoming.error }
+      errors[id] = incoming.error
+    } else {
+      void open(id, controller.signal, incoming?.view)
+    }
+    navigation.cancel()
   }, { immediate: true })
 
   const receiving = shallowRef(false)
@@ -609,6 +631,8 @@ export function useBots() {
     // Editing a request can legitimately change the inferred recipient. Keep external changes pending.
     const updateRoute = record.text !== text && !routeChanged.value
     if (record.text !== text) record.confirmedTarget = undefined
+    if (record.text !== text) record.detached = false
+    if (!text.trim()) { record.previewOnly = false; record.prepared = undefined }
     record.text = text
     if (!text.trim() && !record.images?.length) { record.intakeId = undefined; record.continuation = undefined }
     record.assistantId = assistantId
@@ -693,6 +717,7 @@ export function useBots() {
     const save = async () => {
       try {
         const data = await botConversationCommand({ action: 'saveDraft', id, version, text, assistantId, selectRecipient, ...channelFields,
+          previewOnly: record.previewOnly || undefined, prepared: record.prepared,
           reference, expectedDelivery, composerReferences, images })
         const savedDraft = readDraft(data, matterId)
         record.version = savedDraft.version
@@ -825,7 +850,11 @@ export function useBots() {
     const sourceKey = editorKey(id, job.bot.draftMatterId)
     const record = editors[sourceKey]
     if (record && record.version === job.bot.draftVersion && record.changes === record.saved) {
+      writeLocal(localDraftKey(sourceKey), undefined)
       record.text = ''
+      record.previewOnly = false
+      record.detached = false
+      record.prepared = undefined
       record.intakeId = undefined
       record.continuation = undefined
       record.confirmedTarget = undefined
@@ -939,7 +968,7 @@ export function useBots() {
     } finally { inFlight.delete(id) }
   }
 
-  async function send(workspace?: BotHomeWorkspace | null): Promise<void> {
+  async function send(workspace?: BotHomeWorkspace | null, turnPolicy?: BotSend['turnPolicy'], rejected?: (reason: string) => void): Promise<void> {
     const hasHomeWorkspace = Boolean(workspace?.homeCount)
     const homeId = selectedHomeId.value
     const id = selected.value
@@ -948,13 +977,14 @@ export function useBots() {
     if (!canSend.value || !recipient.value) return
     const key = draftKey.value
     const initialRecord = editor.value
+    const submittedChanges = initialRecord?.changes
     const expectedHostId = intent.value.mode === 'coordinate' ? hostId.value : undefined
     const expectedChannelProject = channelOwner.value ? effectiveChannelProject.value : undefined
     const recipientIds = [...selectedRecipients.value]
     const initialConv = view.value?.conversation
     const initialBot = recipient.value
     const personal = canSyncOnSend.value
-    const approveChannelWrites = approveWrites.value && writeTargets.value.length ? [...writeTargets.value] : undefined
+    const approveChannelWrites = !editor.value?.prepared && turnPolicy?.action !== 'preview' && turnPolicy?.action !== 'question' && approveWrites.value && writeTargets.value.length ? [...writeTargets.value] : undefined
     const approvedOpinions = sharing.value
     const expectedRuntime = runtime.value
     const retryRoundId = intent.value.retryRound
@@ -976,7 +1006,8 @@ export function useBots() {
     }
     let pending: Receipt | undefined
     try {
-      if (!await saveDraft(id) || draftKey.value !== key || !canSend.value) return
+      if (!await saveDraft(id) || draftKey.value !== key || !canSend.value ||
+          initialRecord !== editor.value || initialRecord.changes !== submittedChanges) return
       const record = editor.value
       const conv = view.value?.conversation
       const bot = recipient.value
@@ -1006,6 +1037,7 @@ export function useBots() {
       }
       const requestId = crypto.randomUUID()
       const body: BotSend = {
+        turnPolicy,
         retryRoundId, expectedDefaultId, deliveryTags, approvedOpinions, approveChannelWrites,
         ...(channelOwner.value ? { recipientIds, expectedHostId,
           expectedChannelProject, channelProject: recipientUnassigned.value ? undefined : channelProject.value || undefined,
@@ -1065,7 +1097,7 @@ export function useBots() {
         } catch (cause) {
           // Retry only an explicit pre-dispatch rejection. Unknown receipts,
           // changed recipients and channel authorizations keep their normal flow.
-          if (!personal || attempt || !rejectedSettingsChange(cause, true)) throw cause
+          if (turnPolicy?.action === 'edit' || !personal || attempt || !rejectedSettingsChange(cause, true)) throw cause
           await releaseRejectedReceipt(id, pending)
           pending = undefined
           if (!unchanged()) return
@@ -1084,6 +1116,12 @@ export function useBots() {
         }
         if (cause instanceof ApiError && cause.status === 409) {
           await Promise.all([refreshCatalog(), channelOwner.value && channelRoster.refresh()])
+          if (turnPolicy?.action === 'edit' && draftKey.value === key) {
+            await open(id)
+            errors[id] = errorMessage(cause)
+          }
+          if (turnPolicy?.action === 'edit' && !receipts[id] && draftKey.value === key && editor.value === initialRecord &&
+              initialRecord.changes === submittedChanges) rejected?.(errorMessage(cause))
         }
       }
     } finally {
@@ -1237,17 +1275,18 @@ export function useBots() {
     } finally { operation.value = false }
   }
 
-  async function saveAssistantAvatar(id: string, avatar: BotAvatarChoice) {
+  async function saveAssistantAvatar(id: string, avatar: BotAvatarChoice, idleFace?: Face | null) {
     const snapshot = catalog.value
     if (!snapshot || operation.value) return false
     const matches = (data: BotCatalog | undefined) => {
       const current = data?.catalog.assistants.find(bot => bot.id === id)
       return current?.settings.avatar?.shape === avatar.shape && current.settings.avatar.color === avatar.color
+        && (idleFace === undefined || (current.settings.idleFace ?? null) === idleFace)
     }
     operation.value = true
     avatarError.value = ''
     try {
-      const { avatarChange } = await botCatalogCommand({ action: 'setAssistantAvatar', id, avatar, version: snapshot.catalog.version })
+      const { avatarChange } = await botCatalogCommand({ action: 'setAssistantAvatar', id, avatar, idleFace, version: snapshot.catalog.version })
       const current = catalog.value
       if (avatarChange?.id === id && current) {
         if (current.catalog.version === avatarChange.catalogVersion - 1) {
@@ -1257,7 +1296,8 @@ export function useBots() {
               ...current.catalog,
               version: avatarChange.catalogVersion,
               assistants: current.catalog.assistants.map(bot => bot.id === id
-                ? { ...bot, settings: { ...bot.settings, avatar: avatarChange.avatar } }
+                ? { ...bot, settings: { ...bot.settings, avatar: avatarChange.avatar,
+                  ...(avatarChange.idleFace !== undefined ? { idleFace: avatarChange.idleFace ?? undefined } : {}) } }
                 : bot),
             },
           }
@@ -1422,6 +1462,7 @@ export function useBots() {
   void refreshCatalog()
   return { infoQuery, approveWrites, writeSummary, callableMembers, moveIntake, receiving, channelRoles, memberName, previewRoute, routeQueue, opinionSource, sharedAnswers, toggleOpinion, previewCleanup, executeCleanup, seenReplies, channelRoster, intent, channelProject, effectiveChannelProject, recipientUnassigned, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, hostId,
     routeChanged, routeReview, dispatchRoute, reviewRoute, retryKey, chooseRetryModel, selector, conversationReadError,
+    switchingTo: navigation.switchingTo, initialDirect: (id: string) => navigation.initial(id)?.direct,
     inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
     optimisticRounds, profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,
     send, stop, verifyStop, stopRequests, verifyReceipt, withdrawableRequest, updateRound, pendingReceipts, pendingRequestId, reconcileOverviewReceipts,

@@ -64,7 +64,7 @@ async function retry(id: string, previous?: string) {
   <section class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-1 text-xs text-muted-foreground" aria-label="分别答复" aria-live="polite">
     <strong>分别答复 · 只读</strong>
     <div v-for="item in participants" :key="item.id" class="flex flex-wrap items-center gap-1">
-      <span>{{ item.name }} · {{ item.status }}{{ item.count > 1 ? ' · 第 ' + item.count + ' 次' : '' }}</span>
+      <span>{{ item.name }}<template v-if="item.last?.bot.checkout"> · {{ item.last.bot.checkout.name }}</template> · {{ item.status }}{{ item.count > 1 ? ' · 第 ' + item.count + ' 次' : '' }}</span>
       <template v-if="!item.last && item.status !== '结果待核实' && allowRetry && (!selected || item.id === selected)">
         <Button v-if="!selected" type="button" variant="outline" size="sm" @click="choose(item.id)">继续等待项</Button>
         <template v-else>

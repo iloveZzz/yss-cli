@@ -1,14 +1,21 @@
 import { onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 import { useDebounceFn, useEventListener } from '@vueuse/core'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
-import { apiRequest, errorMessage } from '@/services/workbench'
+import { apiRequest, dshWorkbenchView, errorMessage } from '@/services/workbench'
+import type { BotConversationView } from '@/services/workbench-bots'
 import type { DirectRequest } from '@yss/protocol/contracts/bot-direct.js'
 
 const path = (id: string) => '/api/bots/conversations/' + encodeURIComponent(id) + '/direct'
+export function supportsDirect(view: BotConversationView) {
+  return !view.conversation.archived && !view.conversation.delegationIsolated &&
+    !view.contextSession?.invalidatedNeedsFresh && !dshWorkbenchView.value
+}
+export const readDirectRequests = (id: string, signal: AbortSignal) =>
+  apiRequest<{ items: DirectRequest[] }>(path(id), { signal })
 export const directRetry = (id: string, roundId: string, version: number, scope: { homeId?: string; scopeRef?: string; scopeVersion?: string }) =>
   apiRequest(path(id) + '/retry', { body: { roundId, version, ...scope }, trackIntent: false, retryUncertain: false })
 
-export function useDirectRequests(source: Ref<string>) {
+export function useDirectRequests(source: Ref<string>, initial: (id: string) => { items?: DirectRequest[]; error?: string } | undefined) {
   const items = shallowRef<DirectRequest[]>([])
   const readError = shallowRef('')
   let read: AbortController | undefined
@@ -21,7 +28,7 @@ export function useDirectRequests(source: Ref<string>) {
     const current = new AbortController()
     read = current
     try {
-      const result = await apiRequest<{ items: DirectRequest[] }>(path(id), { signal: current.signal })
+      const result = await readDirectRequests(id, current.signal)
       if (current.signal.aborted || id !== source.value) return
       items.value = result.items
       readError.value = ''
@@ -43,9 +50,10 @@ export function useDirectRequests(source: Ref<string>) {
   watch(source, () => {
     read?.abort()
     invalidate.cancel()
-    items.value = []
-    readError.value = ''
-    void refresh()
+    const ready = initial(source.value)
+    items.value = ready?.items ?? []
+    readError.value = ready?.error ?? ''
+    if (!ready) void refresh()
   }, { immediate: true, flush: 'sync' })
   useRealtimeTopic(() => source.value ? ['bots:overview', 'directory'] : null, () => void invalidate(), { includeResync: true })
   useEventListener(document, 'visibilitychange', () => { if (!document.hidden) void invalidate() })

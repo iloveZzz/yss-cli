@@ -5,10 +5,15 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import type { Assistant, BotRound } from '@/services/workbench-bots'
+import { BotLiveAvatar } from '@/features/appearance'
+import { activityLabel, type AvatarActivity } from '../schemas/avatar-activity'
 import BotAvatar from './BotAvatar.vue'
 
 const props = defineProps<{
   assistant: Assistant
+  activity?: AvatarActivity
+  unread?: boolean
+  uncertain?: boolean
   scope: string
   service: string
   offline: boolean
@@ -25,6 +30,7 @@ const emit = defineEmits<{
   retry: []
   check: []
 }>()
+const sleeping = shallowRef(false)
 const pane = shallowRef<'assistant' | 'service'>()
 const primary = computed(() => {
   if (props.offline) return { state: '服务中断', tone: 'text-destructive', label: '检查服务', icon: Monitor, action: 'service' }
@@ -58,14 +64,16 @@ function restore(event: Event) {
   <header class="matter-channel-bar direct-bar" aria-label="单聊操作栏">
     <Button type="button" variant="ghost" size="sm" class="direct-name" :title="assistant.settings.name"
       :aria-label="assistant.settings.name + '的信息'" @click="inspect('assistant', $event)">
-      <BotAvatar :avatar="assistant.settings.avatar" :identity="assistant.id" :size="22" />
+      <BotLiveAvatar :avatar="assistant.settings.avatar" :identity="assistant.id" :size="26" scene="direct"
+        @sleeping="sleeping = $event" :state="activity?.phase" :unread="unread" :uncertain="offline || uncertain || busy" :idle-face="assistant.settings.idleFace"
+        :pulse="activity?.animate ? activity.version : undefined" />
       <span class="truncate font-semibold">{{ assistant.settings.name }}</span>
     </Button>
     <span class="direct-scope truncate text-xs text-muted-foreground" :title="scope">{{ scope }}</span>
     <span class="flex-1" aria-hidden="true" />
     <span role="status" class="direct-status inline-flex shrink-0 items-center text-xs" :class="primary.tone">
       <LoaderCircle v-if="active && !offline" :size="13" class="motion-safe:animate-spin" aria-hidden="true" />
-      <i v-else class="size-[7px] rounded-full bg-current" aria-hidden="true" />{{ primary.state }}
+      <i v-else class="size-[7px] rounded-full bg-current" aria-hidden="true" />{{ activity && !offline && !stopping ? activityLabel[activity.phase] : sleeping && !offline && !unavailable ? '休眠中' : primary.state }}
     </span>
     <Button id="bot-run-settings-trigger" type="button" class="direct-action shrink-0" variant="ghost" size="sm"
       :disabled="primary.action === 'stop' ? stopping || busy : busy && primary.action !== 'service'" @click="run">

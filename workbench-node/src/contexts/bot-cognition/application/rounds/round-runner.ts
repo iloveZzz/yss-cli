@@ -393,7 +393,7 @@ export async function executeRound(
         finalStatus = 'interrupted'
         finalError = { code: 'INTERRUPTED', message: '写入回执不完整，请核对原轮结果，勿重复提交。' }
       }
-      if (finalStatus !== 'completed' && (params.diffs.size || params.uncertainWrites?.size)) {
+      if (params.diffs.size || params.uncertainWrites?.size) {
         resultPayload = { ...resultPayload, writeReceipt: await toolBridge.checkWrites() }
       }
     }

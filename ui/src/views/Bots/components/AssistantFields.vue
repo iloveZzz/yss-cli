@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { faces, faceOf, type Face } from '@yss/protocol/bot-interactions'
 import { useId } from 'vue'
 import HelpTip from '@/components/HelpTip.vue'
 import { Input } from '@/components/ui/input'
@@ -11,16 +12,26 @@ import BotAvatarPicker from './BotAvatarPicker.vue'
 import BotRuntimeFields from './BotRuntimeFields.vue'
 
 const fields = defineModel<AssistantSettings>({ required: true })
-defineProps<{
+const props = defineProps<{
   basicsOnly?: boolean
   draftTools?: boolean
   avatar?: BotAvatarChoice
   occupied: BotAvatarChoice[]
-  saveAvatar?: (avatar: BotAvatarChoice) => Promise<boolean>
+  idleFace?: Face
+  saveAvatar?: (avatar: BotAvatarChoice, idleFace?: Face | null) => Promise<boolean>
   avatarError?: string
   pending?: boolean
 }>()
 const id = useId()
+async function changeFace(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const face = faceOf(select.value)
+  if (props.saveAvatar && props.avatar) {
+    select.value = faceOf(props.idleFace) ?? ''
+    await props.saveAvatar(props.avatar, face ?? null)
+  } else fields.value.idleFace = face
+}
+
 
 function applySuggestion(suggestion: AssistantDraftSuggestion) {
   fields.value = { ...fields.value, ...suggestion }
@@ -36,6 +47,15 @@ function applySuggestion(suggestion: AssistantDraftSuggestion) {
         <Label :for="id + '-name'">名称</Label>
         <Input :id="id + '-name'" v-model="fields.name" maxlength="120" required placeholder="例如 产品需求工程师 / 前端开发工程师" />
       </div>
+    </div>
+    <div>
+      <Label :for="id + '-idle'">空闲表情</Label>
+      <select :id="id + '-idle'" class="mt-1 h-8 w-full rounded-md border bg-background px-2 text-sm"
+        :disabled="pending" :value="faceOf(saveAvatar ? idleFace : fields.idleFace) ?? ''" @change="changeFace">
+        <option value="">跟随工作台</option>
+        <option v-for="(name, key) in faces" :key="key" :value="key">{{ name }}</option>
+      </select>
+      <p v-if="avatarError" class="text-xs text-destructive" role="alert">{{ avatarError }}</p>
     </div>
     <div><Label :for="id + '-title'">称号</Label><Input :id="id + '-title'" v-model="fields.title" maxlength="120" /></div>
     <div>

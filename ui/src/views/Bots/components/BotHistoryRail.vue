@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { Search } from '@lucide/vue'
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
 import { layoutRect } from '@/lib/layout-geometry'
 import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
@@ -24,6 +28,20 @@ const messages = computed(() => props.rounds.flatMap(({ id, bot, createdAt }) =>
   const text = bot.prompt?.trim() || bot.composerReferences?.map(composerReferenceLabel).join(' ') || (bot.images?.length ? '图片消息' : '引用消息')
   return [{ id, text: text.slice(0, 160), createdAt }]
 }))
+const query = shallowRef('')
+const searchOpen = shallowRef(false)
+const matches = computed(() => {
+  const needle = query.value.trim().toLowerCase()
+  const index = new Map(props.rounds.map(job => [job.id, job]))
+  return messages.value.flatMap(message => {
+    const row = index.get(message.id)
+    const text = row?.bot.prompt ?? message.text
+    const answer = row?.replyExcerpt ?? ''
+    const match = text.toLowerCase().includes(needle) ? text : answer
+    const at = match.toLowerCase().indexOf(needle)
+    return at < 0 ? [] : [{ ...message, text: match.slice(Math.max(0, at - 30), at + 100) }]
+  })
+})
 const hovered = computed(() => {
   const message = preview.value && messages.value[preview.value.index]
   if (!message) return
@@ -106,6 +124,21 @@ function jump(id: string) {
 
 <template>
   <nav v-if="messages.length" class="bot-history" aria-label="定位我的消息">
+    <Dialog v-model:open="searchOpen">
+      <DialogTrigger as-child>
+        <Button type="button" size="icon-sm" class="history-search" variant="ghost" title="话题内查找" aria-label="话题内查找"><Search /></Button>
+      </DialogTrigger>
+      <DialogContent class="max-h-[80dvh] grid-rows-[auto_auto_auto_minmax(0,1fr)]">
+        <DialogTitle>话题内查找</DialogTitle>
+        <DialogDescription>查找当前话题中的提问和可用的答复摘要</DialogDescription>
+        <Input v-model="query" type="search" aria-label="查找消息" placeholder="输入关键词" />
+        <div class="grid gap-1 overflow-y-auto">
+          <p v-if="!matches.length" role="status">没有匹配的消息</p>
+          <button v-for="item in matches" :key="item.id" type="button" class="rounded-md p-2 text-left text-sm wrap-anywhere hover:bg-muted focus-visible:bg-muted"
+            @click="searchOpen = false; jump(item.id)">{{ item.text }}</button>
+        </div>
+      </DialogContent>
+    </Dialog>
     <div ref="track" class="history-track" @pointerleave="preview = undefined" @keydown.esc="preview = undefined">
       <button v-for="(message, index) in messages" :key="message.id" v-memo="[message.id, message.text, index, active === message.id]" type="button"
         :aria-label="'第 ' + (index + 1) + ' 条消息，' + message.text" :aria-current="active === message.id ? 'location' : undefined"
@@ -122,18 +155,28 @@ function jump(id: string) {
 
 <style scoped>
 .bot-history {
-  --track-width: min(28px, var(--bot-padding));
+  --track-width: 26px;
   position: absolute;
-  inset: 8px auto 8px 0;
+  inset: 8px 0 8px auto;
+  justify-content: flex-end;
   z-index: 5;
   display: flex;
   align-items: center;
   width: min(316px, 95%);
   pointer-events: none;
 }
+.history-search {
+  pointer-events: auto;
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  top: 0;
+  right: 0;
+  color: var(--muted-foreground);
+}
 .history-track {
   width: var(--track-width);
-  max-height: 100%;
+  max-height: calc(100% - 54px);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
@@ -143,7 +186,7 @@ function jump(id: string) {
   display: grid;
   place-items: center;
   width: 100%;
-  height: 14px;
+  height: 26px;
   cursor: pointer;
   outline-offset: -2px;
   color: color-mix(in srgb, var(--muted-foreground) 42%, transparent);
@@ -160,7 +203,7 @@ function jump(id: string) {
 .history-track button[aria-current]::before { width: min(14px, 80%); }
 .history-preview {
   position: absolute;
-  inset-inline-start: var(--track-width);
+  inset-inline-end: var(--track-width);
   top: clamp(44px, var(--anchor), 100% - 44px);
   transform: translateY(-50%);
   max-width: calc(100% - var(--track-width));

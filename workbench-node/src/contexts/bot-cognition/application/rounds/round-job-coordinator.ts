@@ -1,3 +1,5 @@
+import { scanManagedContent } from '../../../../kernel/security/sanitize.js'
+import { fileOutcome, targetPaths, requestsFileChange, offeredTargets } from '../../../../protocol/contracts/bot-turn-outcome.js'
 import { capturePlaybook } from './playbook.js'
 import { observationSummary } from './playbook-turn.js'
 import { permittedFile } from './operation-intent.js'
@@ -367,15 +369,28 @@ export function finalizeRound(
       facts: Array.isArray(priorFacts) ? priorFacts.filter(path =>
         typeof path === 'string' && limits.every(rule => permittedFile(rule, path))) : [],
     } : null
+    const prompt = String(latestBot.prompt ?? '')
+    const failurePaths = ctx.store.fileActivityEvents(jobId).filter(e => e.kind === 'agentFileWriteFailed')
+      .map(e => e.payload.receiptPath ?? e.payload.path).map(path => typeof path === 'string' ? path : undefined)
+    const wantsFiles = requestsFileChange(prompt) || asObject(latestBot.turnPolicy).action === 'edit'
+    const targets = wantsFiles ? targetPaths(prompt) : []
+    // An offered draft can be selected for preparation, never for automatic execution.
+    if (!targets.length && !files.length) targets.push(...offeredTargets(prompt, finalReplyText))
+    const compared = [...params.comparedFiles ?? []].filter(([path]) => !diffs.has(path))
+      .map(([path, digest]) => ({ path, beforeDigest: digest, afterDigest: digest }))
+    const outcome = fileOutcome([...files, ...compared], failurePaths, [...params.uncertainWrites ?? []], targets)
     const settledJob: ModelRow = {
       ...latest,
-      ...(limited || effective ? { bot: {
+      bot: {
         ...latestBot,
+        fileOutcome: outcome,
         ...(effective ? { operations: effective } : {}),
         ...(limited ? { accessMode: 'readOnly' } : {}),
-        accessReason: limited ? '轮中指令已收紧为只读，原写入记录保留' :
-          noCommit ? '轮中指令禁止提交' : noPush ? '轮中指令禁止推送' : '轮中指令已限制文件范围',
-      } } : {}),
+        ...(limited || effective ? {
+          accessReason: limited ? '轮中指令已收紧为只读，原写入记录保留' :
+            noCommit ? '本轮禁止提交' : noPush ? '本轮禁止推送' : '本轮已限制文件范围',
+        } : {}),
+      },
       status: finalStatus,
       updatedAt: endAt,
       // GAP-08: Persist reply excerpt on settled job for fast FTS5 full-text search.
@@ -707,10 +722,14 @@ export function buildRoundEvidence(
         }))
       : []
 
+  function visibleText(value: unknown) {
+    if (typeof value !== 'string') return null
+    return scanManagedContent('bot-evidence', value).clean ? value : '内容包含敏感信息，已隐藏。'
+  }
   const files = rawFiles.map(file => ({
     path: String(file.path ?? ''),
-    before: typeof file.before === 'string' ? file.before : null,
-    after: typeof file.after === 'string' ? file.after : null,
+    before: visibleText(file.before),
+    after: visibleText(file.after),
     beforeDigest: typeof file.beforeDigest === 'string' ? file.beforeDigest : null,
     afterDigest: typeof file.afterDigest === 'string' ? file.afterDigest : null,
     confirmed: writeSet.has(String(file.path ?? '')),
@@ -722,7 +741,7 @@ export function buildRoundEvidence(
   const complete = asObject(bot.runtime).host !== 'opencode' ||
     (stored?.changeCount === files.length && writes.length === files.length && files.every(file => file.confirmed && file.afterDigest))
   const captured = stored?.captured === true && !uncertainPaths.length && complete
-  const changeCount = captured ? (typeof stored?.changeCount === 'number' ? stored.changeCount : files.length) : null
+  const changeCount = captured ? files.filter(file => !file.afterDigest || file.beforeDigest !== file.afterDigest).length : null
   const expectedDelivery = Array.isArray(bot.expectedDelivery)
     ? bot.expectedDelivery.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
     : []

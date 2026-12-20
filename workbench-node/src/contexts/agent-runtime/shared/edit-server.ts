@@ -102,8 +102,11 @@ export interface EditServerOptions {
   verifyToolResult?: () => void
   verifyToolAccess?: (name: string) => Promise<void>
   skipUnchangedWrites?: boolean
+  // Optional Bot receipts. A comparison is not a write event.
+  onFileCompared?: (path: string, digest: string) => void
+  onWriteRejected?: (path: string, reason: string) => void
   textToolErrorCodes?: boolean
-  beforeWrite?: (target: { path: string; currentDigest: string | null; action: 'edit' | 'write'; proposedText?: () => string; preview?: () => string | undefined }, signal: AbortSignal) => Promise<void>
+  beforeWrite?: (target: { path: string; currentDigest: string | null; action: 'edit' | 'write'; proposedText?: () => string; documentSummary?: string; preview?: () => string | undefined }, signal: AbortSignal) => Promise<void>
   onFileRead?: (event: DshFileReadEvent) => Promise<void> | void
   onFileWritten: (event: DshFileWriteEvent) => Promise<void> | void
   onFileWriteFailed?: (event: { path: string, reason: string, uncertain?: boolean }) => Promise<void> | void
@@ -820,25 +823,29 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       }
       throw error
     }
+    const rejectTarget = (reason: string, code?: 'invalid_input' | 'not_found' | 'edit_match' | 'concurrent_change') => {
+      options.onWriteRejected?.(relPath, reason)
+      return mcpToolResult(reason, true, code)
+    }
     const byteLimit = documentWrite ? 20 * 1024 * 1024 : MAX_EDIT_FILE_BYTES
     let existed = false
     let prevBytes: Buffer | null = null
     let prevMode = documentWrite ? 0o600 : 0o644
     try {
       const st = lstatSync(absPath)
-      if (!st.isFile()) return mcpToolResult(`目标不是普通文件：${relPath}`, true, 'invalid_input')
-      if (st.size > byteLimit) return mcpToolResult(`原文件过大：${relPath}`, true)
+      if (!st.isFile()) return rejectTarget(`目标不是普通文件：${relPath}`, 'invalid_input')
+      if (st.size > byteLimit) return rejectTarget(`原文件过大：${relPath}`)
       existed = true
       prevBytes = readFileSync(absPath)
       prevMode = st.mode & 0o777
     } catch (error) {
       if (!missing(error)) throw error
-      if (name === 'edit') return mcpToolResult(`待编辑文件不存在：${relPath}`, true, 'not_found')
+      if (name === 'edit') return rejectTarget(`待编辑文件不存在：${relPath}`, 'not_found')
     }
 
     const progress = paged.get(relPath)
     if (progress && (!prevBytes || sha256(prevBytes) !== progress.digest))
-      return mcpToolResult('原件与已读片段版本不同，请按权限重新核对。',true,'concurrent_change')
+      return rejectTarget('原件与已读片段版本不同，请按权限重新核对。', 'concurrent_change')
     if (options.onContextExcerpt && prevBytes && !documentWrite && !progress)
       return mcpToolResult('请先用 read 核对当前版本，搜索结果不能代替原文。', true, 'incomplete_read')
     if (name === 'write' && progress && progress.through < progress.total)
@@ -856,8 +863,8 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (progress && match >= 0 && match + args.oldText.length > progress.through)
         return mcpToolResult('修改范围尚未读到，请继续核对原文。', true, 'incomplete_read')
       const matches = prevText.split(args.oldText).length - 1
-      if (matches === 0) return mcpToolResult(`未在 ${relPath} 中找到匹配 oldText。`, true, 'edit_match')
-      if (matches > 1) return mcpToolResult(`${relPath} 中存在多处匹配 oldText，请补充更精确上下文。`, true, 'edit_match')
+      if (matches === 0) return rejectTarget(`未在 ${relPath} 中找到匹配 oldText。`, 'edit_match')
+      if (matches > 1) return rejectTarget(`${relPath} 中存在多处匹配 oldText，请补充更精确上下文。`, 'edit_match')
       nextBytes = Buffer.from(prevText.replace(args.oldText, () => String(args.newText)), 'utf8')
     } else {
       if (typeof args.content !== 'string') return mcpToolResult('write 工具需要 content 字符串。', true, 'invalid_input')
@@ -875,29 +882,34 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (!questionSignal) return mcpToolResult('缺少本次写入的审批通道。', true, 'tool_unavailable')
       await options.beforeWrite({ path: relPath, currentDigest: prevBytes ? sha256(prevBytes) : null, action: name,
         proposedText: documentWrite ? undefined : () => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(nextBytes),
+        documentSummary: documentWrite
+          ? (prevBytes ? '替换 Word 文档（原文件 ' + prevBytes.length + ' 字节）' : '新增 Word 文档') +
+            '，新文件 ' + nextBytes.length + ' 字节。无法逐行预览二进制内容。'
+          : undefined,
         preview: documentWrite ? undefined : () => pendingEdit(prevBytes, nextBytes) }, questionSignal)
       if (closed || !armed || questionSignal.aborted) {
         return mcpToolResult('写入请求已失效。', true, 'canceled')
       }
       const target = resolveWorkspaceTarget(realRoot, relPath)
       if (target.absPath !== absPath || !allowWrite(relPath)) {
-        return mcpToolResult('目标路径已变化，请重新核对。', true, 'concurrent_change')
+        return rejectTarget('目标路径已变化，请重新核对。', 'concurrent_change')
       }
       let currentBytes: Buffer | null = null
       try {
         const current = lstatSync(absPath)
         if (!current.isFile() || current.size > byteLimit || (existed && (current.mode & 0o777) !== prevMode)) {
-          return mcpToolResult('目标文件已变化，请重新读取。', true, 'concurrent_change')
+          return rejectTarget('目标文件已变化，请重新读取。', 'concurrent_change')
         }
         currentBytes = readFileSync(absPath)
       } catch (error) {
         if (!missing(error)) throw error
       }
       if (existed !== (currentBytes !== null) || (prevBytes && !prevBytes.equals(currentBytes!))) {
-        return mcpToolResult('目标文件内容已变化，请重新读取。', true, 'concurrent_change')
+        return rejectTarget('目标文件内容已变化，请重新读取。', 'concurrent_change')
       }
     }
     if (options.skipUnchangedWrites && prevBytes?.equals(nextBytes)) {
+      options.onFileCompared?.(relPath, sha256(prevBytes))
       return mcpToolResult('内容一致，未重复写入 ' + relPath)
     }
     mkdirSync(dirname(absPath), { recursive: true })

@@ -204,7 +204,7 @@ export function prepareDesktopDriverArgs(
     }
     delete driverArgs.app_id
   }
-  // Normalize native G3 tool args to satisfy cua-driver 0.73.7 strict `additionalProperties: false` schemas
+  // Normalize native G3 tool args to satisfy cua-driver's strict `additionalProperties: false` schemas.
   if (driverToolName === 'launch_app') {
     if (typeof driverArgs.app_name === 'string' && !driverArgs.name) {
       driverArgs.name = driverArgs.app_name

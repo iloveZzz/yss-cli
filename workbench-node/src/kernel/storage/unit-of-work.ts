@@ -68,6 +68,9 @@ function mapMutationToRealtime(mutation: CommittedMutation): {
   ) {
     return { kind: 'triage', detail: { recordKind, aggregateId: id } }
   }
+  if (mutation.kind === 'botAvatarSeen') {
+    return { kind: 'directory', detail: { recordKind, aggregateId: 'avatar-activity' } }
+  }
   if (mutation.kind === 'uiPreference') {
     return { kind: 'preference', detail: { recordKind, aggregateId: id } }
   }

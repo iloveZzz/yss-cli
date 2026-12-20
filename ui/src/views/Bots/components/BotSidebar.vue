@@ -11,15 +11,18 @@ import BotEntryMenu, { type Entry, type EntryAction } from './BotEntryMenu.vue'
 import BotAvatar from './BotAvatar.vue'
 import { activityLabel, compactLabel, type AvatarActivity } from '../schemas/avatar-activity'
 import { useSidebarExpressions } from '../hooks/useSidebarExpressions'
-import BotLiveAvatar from './BotLiveAvatar.vue'
+import { BotLiveAvatar } from '@/features/appearance'
 import BotChannelAvatar from './BotChannelAvatar.vue'
 
 const props = defineProps<{
   activity: ReadonlyMap<string, AvatarActivity>
+  uncertain?: boolean
+  directAssistant?: string
   source: BotCatalog
   blocked: Set<string>
   seen: Record<string, number>
   owner?: string
+  switchingOwner?: string
   intakeCount?: number
   channelInfo?: { createdAt: string; answer: string }
   lastSeen: Record<string, string>
@@ -61,10 +64,15 @@ watch(() => props.source.catalog.assistants, assistants => {
 watch(canSelect, enabled => { if (!enabled) selection.value = undefined })
 const submenu = useMediaQuery('(min-width: 960px) and (hover:hover) and (pointer:fine)')
 const compact = useStorage('yss.bot.compact', false)
+function failurePulse(id: string) {
+  const item = props.activity.get(id)
+  return item?.animate && id !== props.directAssistant ? item.version : undefined
+}
 const phases = useSidebarExpressions(toRef(props, 'activity'))
 function statusText(id: string, short = false) {
   const phase = phases.value.get(id)
-  return phase ? (short ? compactLabel : activityLabel)[phase] : ''
+  const busy = props.activity.get(id)?.working && (phase === 'waiting' || phase === 'approval' || phase === 'failed')
+  return phase ? (short ? compactLabel : activityLabel)[phase] + (busy ? ' · 执行中' : '') : ''
 }
 const pinned = useStorage<string[]>('yss.bot.favorites', [])
 const onlyUnread = shallowRef(false)
@@ -273,6 +281,10 @@ function entryCaption(entry: Entry) {
     && item.value.settings.title === settings.title)
   return [settings.title === settings.name ? '' : settings.title, duplicate ? entry.value.id.slice(0, 8) : ''].filter(Boolean).join(' · ')
 }
+function plainPreview(value = '') {
+  return (value.split(/\x60{3}/)[0]!.trim() || (value.includes('\x60\x60\x60') ? '查看文档与代码' : '')).replace(/^\s*(?:#{1,6}|>|[-+*])\s+/gm, '').replace(/[*\x60~]{2,}|\x60/g, '')
+    .replace(/!?\[([^\]]*)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ').trim()
+}
 </script>
 
 <template>
@@ -312,17 +324,19 @@ function entryCaption(entry: Entry) {
           :assistants="source.catalog.assistants" :folders="source.catalog.folders" :submenu="submenu" :can-select="canSelect"
           :read-only="readOnly" :pending="pending" :caption="entryCaption(entry)"
           @action="(action, trigger) => entryAction(entry, action, trigger)">
-          <Button variant="ghost" aria-haspopup="menu" aria-keyshortcuts="Shift+F10" :aria-pressed="entry.value.id === owner"
+          <Button variant="ghost" aria-haspopup="menu" aria-keyshortcuts="Shift+F10" :aria-pressed="entry.value.id === (switchingOwner ?? owner)"
+            :aria-busy="entry.value.id === switchingOwner || undefined"
             :title="entry.value.settings.name" @click="launch(entry)">
             <span class="sr-only">打开常用 · {{ entry.value.settings.name }}</span>
             <template v-if="entry.kind === 'assistant'">
               <BotLiveAvatar :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="39"
-                :selected="entry.value.id === owner" :phase="phases.get(entry.value.id)" />
+                :state="phases.get(entry.value.id)" :idle-face="entry.value.settings.idleFace" :uncertain="uncertain"
+                :unread="inbox.unread.has(entry.value.id)" />
               <span v-if="statusText(entry.value.id)" class="sr-only">{{ statusText(entry.value.id) }}</span>
             </template>
             <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="39" />
             <span aria-hidden="true" class="w-full truncate">{{ shortName(entry) }}</span>
-            <i v-if="inbox.unread.has(entry.value.id)" class="catalog-dot" aria-label="未读" />
+            <span v-if="inbox.unread.has(entry.value.id)" :class="entry.kind === 'channel' ? 'catalog-dot' : 'sr-only'"><span class="sr-only">未读</span></span>
           </Button>
         </BotEntryMenu>
       </div>
@@ -374,7 +388,8 @@ function entryCaption(entry: Entry) {
                     class="bot-entry" :entry="entry" :assistants="source.catalog.assistants" :folders="source.catalog.folders"
                     :submenu="submenu" :can-select="canSelect" :read-only="readOnly" :pending="pending" :caption="entryCaption(entry)"
                     :pinned="pinned.includes(entry.value.id)" @action="(action, trigger) => entryAction(entry, action, trigger)"
-                    :data-active="entry.value.id === owner"
+                    :data-active="entry.value.id === (switchingOwner ?? owner)"
+                    :aria-busy="entry.value.id === switchingOwner || undefined"
                     :data-draggable="(!readOnly && !pending) || undefined"
                     :data-dragging="draggingEntry?.id === entry.value.id || undefined"
                     :draggable="!readOnly && !pending"
@@ -384,11 +399,11 @@ function entryCaption(entry: Entry) {
                     <Button type="button" variant="ghost" class="bot-entry-main" :data-entry-id="entry.value.id" aria-haspopup="menu" aria-keyshortcuts="Shift+F10" :aria-current="entry.value.id === owner ? 'location' : undefined"
                       :title="[entry.value.settings.name, entryCaption(entry)].filter(Boolean).join(' · ')" @click="launch(entry)">
                       <span class="catalog-portrait">
-                        <BotLiveAvatar v-if="entry.kind === 'assistant'" :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="compact ? 30 : 42"
-                          :selected="entry.value.id === owner" :phase="phases.get(entry.value.id)" />
+                        <BotLiveAvatar v-if="entry.kind === 'assistant'" :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="compact ? 30 : 42" :pulse="failurePulse(entry.value.id)"
+                          :state="phases.get(entry.value.id)" :idle-face="entry.value.settings.idleFace" :uncertain="uncertain"
+                          :unread="inbox.unread.has(entry.value.id)" />
                         <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="compact ? 30 : 42" />
                       </span>
-                      <span v-if="entry.kind === 'assistant' && !compact && inbox.latest.get(entry.value.id)?.preview && statusText(entry.value.id)" class="sr-only">{{ statusText(entry.value.id) }}</span>
                       <span class="catalog-copy">
                         <span class="catalog-line">
                           <strong class="truncate">{{ shortName(entry) }}</strong>
@@ -405,11 +420,11 @@ function entryCaption(entry: Entry) {
                           <time v-if="inbox.latest.has(entry.value.id)">{{ clock(inbox.latest.get(entry.value.id)?.at) }}</time>
                         </span>
                         <small v-if="!compact" class="block truncate"
-                          :data-phase="!inbox.latest.get(entry.value.id)?.preview ? phases.get(entry.value.id) : undefined">
-                          {{ inbox.latest.get(entry.value.id)?.preview || statusText(entry.value.id) || (owner === entry.value.id && intakeCount ? '有问题待继续' : source.replies ? '暂无消息' : '预览不可用') }}
+                          :data-phase="phases.get(entry.value.id)">
+                          {{ statusText(entry.value.id) || plainPreview(inbox.latest.get(entry.value.id)?.preview) || (owner === entry.value.id && intakeCount ? '有问题待继续' : source.replies ? '暂无消息' : '预览不可用') }}
                         </small>
                       </span>
-                      <i v-if="inbox.unread.has(entry.value.id)" class="catalog-dot" aria-label="未读" />
+                      <span v-if="inbox.unread.has(entry.value.id)" :class="entry.kind === 'channel' ? 'catalog-dot' : 'sr-only'"><span class="sr-only">未读</span></span>
                     </Button>
                   </BotEntryMenu>
                 </div>

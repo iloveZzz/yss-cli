@@ -40,6 +40,12 @@ export const sendSchema = z.object({
   expectedHostId: identifier.optional(),
   channelProject: identifier.optional(),
   expectedChannelProject: identifier.optional(),
+  turnPolicy: z.union([
+    z.object({ action: z.enum(['preview', 'question']) }).strict(),
+    z.object({ action: z.literal('edit'), permission: z.enum(['requestEdit', 'fullAccess']),
+      source: z.object({ id: identifier, at: z.string().max(64), path: z.string().min(1).max(512) }).strict().optional(),
+    }).strict(),
+  ]).optional(),
   recipientIds: z.array(identifier).max(100).optional(),
   matterId: opaqueId.optional(),
   draftMatterId: opaqueId.optional(),

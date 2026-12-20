@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { compositionChange, legacyChoices, readComposition, type SkillComposition } from '../../domain/skill-composition.js'
 import { z } from 'zod'
 import { botProfileIds } from '../../../../protocol/contracts/bot-profiles.js'
+import { faceSchema } from '../../../../protocol/bot-interactions.js'
 import { botAvatarColors, botAvatarShapes, isBotAvatar, type BotAvatarChoice } from '../../../../protocol/bot-avatar.js'
 import {
   deriveDefaultConversationGuiControlConfig,
@@ -146,6 +147,7 @@ export const assistantSettingsSchema = z.object({
   title: z.string().max(256).default(''),
   profile: botProfileSchema.default('custom'),
   avatar: avatarSchema.optional(),
+  idleFace: faceSchema.optional(),
   instruction: z.string().max(32 * 1024).default(''),
   runtime: botRuntimeSchema,
 })

@@ -62,9 +62,14 @@ const primaryTraceId = computed(() => props.items.find(node => node.canViewTrace
 const progressPercent = computed(() =>
   props.items.length > 0 ? Math.round((completedCount.value / props.items.length) * 100) : 0,
 )
+const candidateCount = computed(() => props.items.filter(item =>
+  !item.maskedUnauthorized && item.task.worktreeResult === 'candidate').length)
+const waitingForIntegration = computed(() => props.items.some(({ task, maskedUnauthorized }) =>
+  !maskedUnauthorized && task.status === 'waiting_human' &&
+  (/联调/.test(task.waitingReason ?? '') || (/测试|验收/.test(task.calleeAssistantNameSnapshot) && /环境/.test(task.waitingReason ?? '')))))
 const allDone = computed(() => props.items.length > 0 && completedCount.value === props.items.length)
 
-const collapsed = computed(() => manualCollapse.value ?? allDone.value)
+const collapsed = computed(() => manualCollapse.value ?? (allDone.value && !candidateCount.value))
 
 function statusToneClasses(status: DelegationTreeNodeView['task']['status']): string {
   switch (delegationStatusTone(status)) {
@@ -161,6 +166,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
           </span>
           <span class="text-[11px] text-muted-foreground">{{ completedCount }}/{{ items.length }}</span>
         </span>
+        <span v-if="candidateCount" class="bot-dlg-chip bot-dlg-chip-warn">{{ candidateCount }} 份候选 · {{ waitingForIntegration ? '等待联调' : '待核对' }}</span>
         <span v-if="maxDepth > 1" class="bot-dlg-chip">深度 {{ maxDepth }}</span>
         <span v-if="waitingHumanCount > 0" class="bot-dlg-chip bot-dlg-chip-warn">待确认 {{ waitingHumanCount }}</span>
       </button>
@@ -282,9 +288,12 @@ async function handleReconcile(node: DelegationTreeNodeView) {
         <div class="bot-dlg-row-sub">
           <span class="bot-dlg-meta">
             <span v-if="node.task.worktreeId && !node.maskedUnauthorized" class="font-medium">
-              {{ node.task.worktreeReviewVersion !== undefined ? '只读核对 v' + node.task.worktreeReviewVersion : node.task.worktreeResult === 'written' ? '已写回 · 未提交' : node.task.worktreeResult === 'candidate' ? '隔离成果待采用' : node.task.worktreeResult === 'reclaimed' ? '工作树已回收' : node.task.worktreeResult === 'review' ? '待核对工作树' : '隔离委派' }}
+              {{ node.task.worktreeReviewVersion !== undefined ? '只读核对 v' + node.task.worktreeReviewVersion : node.task.worktreeResult === 'written' ? '已写回 · 未提交' : node.task.worktreeResult === 'candidate' ? '隔离候选 · 未写回' : node.task.worktreeResult === 'reclaimed' ? '工作树已回收' : node.task.worktreeResult === 'review' ? '待核对工作树' : '隔离委派' }}
             </span>
             <span>{{ node.task.targetProjectName ?? '无工程' }}</span>
+            <span v-if="!node.maskedUnauthorized && !node.task.worktreeId && node.task.worktreeResult" class="text-xs">
+              {{ ({ candidate: '隔离候选 · 未写回', written: '已写回工程', reclaimed: '工作树已回收', review: '待核对候选' })[node.task.worktreeResult] }}
+            </span>
             <span aria-hidden="true">·</span>
             <span>{{ botPermissionLabels[node.task.effectivePermission] }}</span>
             <template v-if="node.task.changeFilePaths.length > 0">
@@ -301,7 +310,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
           </span>
 
           <span
-            v-if="node.task.waitingReason"
+            v-if="!node.maskedUnauthorized && node.task.waitingReason" :title="node.task.waitingReason"
             class="text-[11.5px] text-[#9a5b08] dark:text-amber-300 truncate min-w-0 flex-1"
           >
             {{ node.task.waitingReason }}

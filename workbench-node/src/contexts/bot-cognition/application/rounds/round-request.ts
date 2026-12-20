@@ -96,6 +96,7 @@ export function prepareRoundRequest(
       bot.conversationId === convId &&
       bot.assistantId === parsed.assistantId &&
       bot.retryOf === parsed.retryRoundId &&
+      JSON.stringify(bot.turnPolicy) === JSON.stringify(parsed.turnPolicy) &&
       (!parsed.expectedRuntime ||
         (requested.host === parsed.expectedRuntime.host &&
           (requested.thinkingLevel ?? null) === (parsed.expectedRuntime.thinkingLevel ?? null) &&
@@ -224,6 +225,14 @@ export function prepareRoundDraft(
     }
     if (String(rawDraft.text ?? '').trim() !== trimmedPrompt) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿已变化，请重新保存草稿。', 409)
+    }
+    const policy = parsed.turnPolicy
+    const linked = asObject(rawDraft.prepared)
+    if ((rawDraft.previewOnly && policy?.action !== 'preview') ||
+        (rawDraft.prepared && policy?.action !== 'preview' && policy?.action !== 'question' &&
+         (policy?.action !== 'edit' || !policy.source || linked.id !== policy.source.id ||
+          linked.at !== policy.source.at || linked.path !== policy.source.path))) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '草稿的写入范围或预览方式已变化，请重新核对。', 409)
     }
     if (selectionKey(pickedReferences) !== requestedSelection) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿中的技能或助手引用已变化，请重新核对后发送。', 409)

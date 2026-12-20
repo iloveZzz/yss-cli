@@ -33,6 +33,7 @@ export function roundApproval(
       commitMessage?: string
       pushTarget?: string
       mixed?: string[]
+      documentSummary?: string
       preview?: () => string | undefined
     },
     signal: AbortSignal,
@@ -47,8 +48,9 @@ export function roundApproval(
     const checkout = params.checkoutSnapshot!
     const scope = params.folderScope!
     const requestId = newId()
-    const patch = target.preview?.()
-    const scoped = target.action === 'commit' || isRepoFactFile(target.path)
+    const patch = target.preview?.() ?? (params.perFileApproval && !applying && target.action === 'write' &&
+      !isRepoFactFile(target.path) ? target.documentSummary : undefined)
+    const scoped = params.perFileApproval || target.action === 'commit' || isRepoFactFile(target.path)
     if ((scoped || applying) && !patch)
       throw new WorkbenchError('CONFLICT', '差异过大或内容不可读，未写入。请拆分材料后重新核对。', 409)
     const releasePreview = retainPatch(jobId, requestId, patch)
@@ -173,7 +175,7 @@ export function roundApproval(
   }
 
   const ensureWriteApproval = async (
-    target: { path: string; action: 'write' | 'edit'; preview?: () => string | undefined },
+    target: { path: string; action: 'write' | 'edit'; documentSummary?: string; preview?: () => string | undefined },
     signal: AbortSignal,
     preapprovedFile = false,
   ) => {
@@ -187,6 +189,7 @@ export function roundApproval(
       await verifyWriteScope(target.path)
       return
     }
+    if (params.perFileApproval) return requestWriteApproval(target, signal)
     writeApproval ??= requestWriteApproval(target, signal)
     await writeApproval
   }

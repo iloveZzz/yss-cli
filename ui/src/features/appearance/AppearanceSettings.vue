@@ -19,6 +19,7 @@ import {
   X,
 } from '@lucide/vue'
 import type { Appearance } from '@yss/protocol/appearance'
+import BotInteractionSettings from './BotInteractionSettings.vue'
 import BotPortrait from '@/components/bot-portrait/BotPortrait.vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -99,6 +100,7 @@ const labels: Record<Notice['scope'], string> = {
   term: '终端与命令输出',
   motion: '减弱动态效果',
   avatarStyle: 'Bot 头像风格',
+  interactions: 'Bot 交互',
   zoom: '界面缩放',
   reset: '恢复全部默认',
   load: '外观设置',
@@ -112,9 +114,10 @@ async function retry(failure: Notice) {
   if ('reset' in failure.change) dialog.value = true
   else if (await saveAppearance(failure.change)) announce()
 }
+const interactionEpoch = ref(0)
 async function reset() {
   dialog.value = false
-  if (await saveAppearance({ reset: true })) announce()
+  if (await saveAppearance({ reset: true })) { interactionEpoch.value++; announce() }
 }
 // A retry or reconciliation can remove its own button. Return to the field the
 // notice belonged to, unless the user has moved elsewhere while it was pending.
@@ -283,6 +286,7 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
+          <BotInteractionSettings :key="interactionEpoch" @saved="announce()" />
           <h2><Type />字体</h2>
           <div v-for="f in fonts" :key="f.key" :data-setting="f.key" class="row">
             <div>
@@ -395,7 +399,7 @@ onBeforeUnmount(() => {
       <div class="reset-scope" tabindex="0" aria-label="恢复范围">
         <DialogDescription
           >「{{ directory }}」的所有入口将恢复 YSS
-          经典浅色、三项默认字体和跟随系统的动效设置。Bot 头像风格恢复为毛绒。</DialogDescription
+          经典浅色、三项默认字体和跟随系统的动效设置。Bot 头像恢复毛绒和默认交互，保留各助手的空闲表情。</DialogDescription
         >
         <p>
           本工作台的{{ entryName }}入口（含已打开的同类窗口）将恢复为
