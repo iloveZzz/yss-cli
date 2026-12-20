@@ -200,7 +200,15 @@ pub fn plan(bundle: &Bundle, request: &ProjectRequest) -> Result<ProjectPlan> {
         for (key, value) in variables {
             if !matches!(
                 key.as_str(),
-                "projectName" | "businessDomain" | "teamSize" | "projectKey" | "productScope"
+                "projectName"
+                    | "businessDomain"
+                    | "teamSize"
+                    | "projectKey"
+                    | "productScope"
+                    | "homeId"
+                    | "siblingHome"
+                    | "productName"
+                    | "productLayout"
             ) || value.is_empty()
                 || value.len() > 1024
                 || value.chars().any(char::is_control)
@@ -251,6 +259,32 @@ pub fn plan(bundle: &Bundle, request: &ProjectRequest) -> Result<ProjectPlan> {
             ));
         }
         product_home(&mut desired, &vars)?;
+    }
+    if vars.contains_key("homeId")
+        || vars.contains_key("siblingHome")
+        || vars.contains_key("productName")
+    {
+        if !matches!(
+            profile,
+            crate::model::Profile::Backend | crate::model::Profile::Frontend
+        ) || installation != InstallationKind::Project
+        {
+            return Err(YssError::new(
+                ErrorCode::Argument,
+                "仅实现工程可配置上游 Home",
+            ));
+        }
+        let home = crate::scaffold::upstream(
+            vars.get("productName").map(String::as_str),
+            vars.get("homeId").map(String::as_str),
+            vars.get("siblingHome").is_some_and(|v| v == "true"),
+        )?;
+        let (_, readme) = desired
+            .get_mut(&RelPath::new("README.md")?)
+            .ok_or_else(|| YssError::new(ErrorCode::InvalidInput, "模板缺少工程说明"))?;
+        readme
+            .bytes
+            .extend_from_slice(format!("\n\n{home}\n").as_bytes());
     }
     let mut report = ProjectReport {
         root: path.display().to_string(),
@@ -615,6 +649,17 @@ fn product_home(
             YssError::new(ErrorCode::InvalidInput, "当前模板缺少产品入口").at(path)
         })?;
         file.bytes.extend_from_slice(text.as_bytes());
+    }
+    if vars.get("productLayout").is_some_and(|v| v == "true") {
+        desired
+            .entry(RelPath::new("docs/test/.gitkeep")?)
+            .or_insert((
+                Ownership::UserOwned,
+                RenderedFile {
+                    bytes: vec![],
+                    mode: fs::observable_mode(0o644),
+                },
+            ));
     }
     let goal = vars
         .get("productScope")

@@ -23,6 +23,8 @@ pub struct FrontendInputs {
 pub struct FrontendRequest {
     pub product_name: Option<String>,
     pub home_id: Option<String>,
+    pub sibling_home: bool,
+    pub pending_product: bool,
     pub input: FrontendInputs,
     pub output_dir: PathBuf,
     pub destination: super::Destination,
@@ -106,8 +108,11 @@ pub fn render(bundle: &Bundle, request: &FrontendRequest) -> Result<RenderedTree
         if let Some(path) = path.as_str().strip_prefix(PREFIX) {
             let mut bytes = bundle.bytes(file)?.to_vec();
             if path == "README.md" {
-                let home =
-                    super::upstream(request.product_name.as_deref(), request.home_id.as_deref())?;
+                let home = super::upstream(
+                    request.product_name.as_deref(),
+                    request.home_id.as_deref(),
+                    request.sibling_home,
+                )?;
                 let body = std::str::from_utf8(&bytes)
                     .map_err(|_| YssError::new(ErrorCode::InvalidInput, "前端说明编码错误"))?;
                 bytes=format!("# {} · Vue 前端\n\n{home}\n\n初始来源见 `.yss/scaffold.json`。业务接口待接入，构建与启动结果需另行核实。\n{}",request.input.project_name,body.split_once('\n').map_or(body, |(_,rest)|rest)).into_bytes();
@@ -199,7 +204,7 @@ pub fn generate(
         tree,
         &request.destination,
         request.dry_run,
-        false,
+        request.pending_product,
         cancel,
     )?;
     Ok(FrontendReport {

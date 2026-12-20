@@ -311,10 +311,32 @@
   flex-wrap: wrap;
   gap: 9px;
 }
-.appearance-panel .chathead img {
+.appearance-panel .chathead .bot-portrait {
   width: 34px;
   height: 34px;
-  object-fit: contain;
+}
+.appearance-panel .agent .bot-portrait {
+  width: 18px;
+  height: 18px;
+}
+.appearance-panel .avatar-styles button {
+  padding: 4px 7px;
+  gap: 4px;
+}
+.appearance-panel .avatar-styles .bot-portrait {
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+.appearance-panel .avatar-styles button[aria-pressed='false'] > svg {
+  visibility: hidden;
+}
+.appearance-panel .avatar-styles button[aria-pressed='true'] > svg {
+  stroke-width: 2.5;
+}
+.appearance-panel .avatar-styles .bot-portrait svg {
+  width: 100%;
+  height: 100%;
 }
 .appearance-panel .tabs {
   margin-left: auto;

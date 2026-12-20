@@ -10,15 +10,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { dateLabel, errorMessage } from '@/services/workbench'
-import { dismissBotReminders, markBotWatcherRead, type BotCatalog, type BotOverviewItem } from '@/services/workbench-bots'
+import { dismissBotReminders, markBotWatcherRead, type BotOverviewItem } from '@/services/workbench-bots'
 import { overviewDestination } from '@/domains/bot'
-import { useWorkDirectory } from '../hooks/useWorkDirectory'
-import { needsDecision } from '../schemas/channel-matter'
-import BotMatterDirectory from './BotMatterDirectory.vue'
 
-const { source, activity, items, total, loading, error, stale, readOnly, navigate, refresh, refreshAfterChange } = defineProps<{
-  source?: BotCatalog
-  activity?: Array<{ channelId: string; decisions?: number }>
+const { items, total, loading, error, stale, readOnly, navigate, refresh, refreshAfterChange } = defineProps<{
   items: readonly BotOverviewItem[]
   total: number | null
   loading: boolean
@@ -30,20 +25,8 @@ const { source, activity, items, total, loading, error, stale, readOnly, navigat
   refreshAfterChange: () => Promise<void>
 }>()
 
-const emit = defineEmits<{ choose: [conversationId: string, matterId: string] }>()
 const open = shallowRef(false)
-const attention = shallowRef(true)
-const directory = useWorkDirectory(() => source && open.value ? '' : undefined)
-const active = computed(() => new Set(source?.catalog.channels.filter(row => !row.archived).map(row => row.id)))
-const pending = computed(() => directory.rows.value.filter(row => active.value.has(row.channelId) && needsDecision(row)))
-const decisions = computed(() => activity?.reduce((sum, row) => sum + (active.value.has(row.channelId) ? row.decisions ?? 0 : 0), 0) ?? 0)
-const badge = computed(() => total === null ? null : total + decisions.value)
-function choose(id: string, matter: string) {
-  if (!source || !pending.value.some(row => row.id === matter && row.conversationId === id)) return
-  restoreTrigger = false
-  changeOpen(false)
-  emit('choose', id, matter)
-}
+const badge = computed(() => total)
 const markingId = shallowRef('')
 const navigatingId = shallowRef('')
 const actionError = shallowRef('')
@@ -132,7 +115,6 @@ function changeOpen(value: boolean) {
   selected.value.clear()
   confirming.value = []
   if (value) {
-    attention.value = !!source && (decisions.value > 0 || !total || !activity?.every(row => row.decisions !== undefined))
     restoreTrigger = true
     filter.value = 'all'
     actionError.value = ''
@@ -218,7 +200,7 @@ async function markRead(id: string) {
   <Sheet :open="open" @update:open="changeOpen">
     <SheetTrigger as-child>
       <Button ref="trigger" type="button" size="icon" variant="ghost" class="bot-reminder-trigger"
-        :aria-label="total === null ? '通知，系统消息数量待核对' : `通知，需要我处理 ${decisions} 项，系统消息 ${total} 项`" title="需要我处理与系统消息">
+        :aria-label="total === null ? '通知，系统消息数量待核对' : `通知，系统消息 ${total} 项`" title="系统消息">
         <Bell :size="17" aria-hidden="true" />
         <small v-if="badge !== 0" class="bot-reminder-count" :data-unknown="badge === null" aria-hidden="true">{{ badge === null ? '?' : badge > 99 ? '99+' : badge }}</small>
       </Button>
@@ -233,17 +215,6 @@ async function markRead(id: string) {
           </SheetDescription>
         </div>
       </SheetHeader>
-      <div v-if="source" class="flex gap-1 border-b px-4 py-2" role="group" aria-label="通知类型">
-        <Button size="sm" :variant="attention ? 'secondary' : 'ghost'" :aria-pressed="attention" :disabled="busy" @click="attention = true; selected.clear()">
-          需要我处理<span v-if="pending.length">{{ pending.length }}</span>
-        </Button>
-        <Button size="sm" :variant="attention ? 'ghost' : 'secondary'" :aria-pressed="!attention" :disabled="busy" @click="attention = false">系统消息</Button>
-      </div>
-      <div v-if="source && attention" class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <BotMatterDirectory overview attention :items="pending" :catalog="source" :loading="directory.loading.value"
-          :error="directory.error.value" @refresh="directory.refresh" @choose="choose" />
-      </div>
-      <template v-else>
         <ToggleGroup v-if="items.length" type="single" :model-value="filter" aria-label="按提醒类别筛选"
           class="bot-reminders-filters" size="sm" @update:model-value="selectFilter">
           <ToggleGroupItem id="bot-reminder-filter-all" value="all">
@@ -329,7 +300,6 @@ async function markRead(id: string) {
             </TransitionGroup>
           </section>
         </div>
-      </template>
     </SheetContent>
   </Sheet>
 </template>

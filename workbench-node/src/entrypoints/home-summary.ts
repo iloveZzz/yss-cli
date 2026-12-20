@@ -1,7 +1,6 @@
 import { resolve } from 'node:path'
 import type { BotOverviewSnapshot } from '../contexts/bot-cognition/index.js'
 import { WorkbenchError } from '../protocol.js'
-import type { ChannelMatter } from '../protocol/contracts/bot-matter.js'
 import type { DelegationTreeNodeView } from '../protocol/contracts/bot-delegation.js'
 import type {
   HomeAiAttentionItem,
@@ -22,7 +21,6 @@ import {
   extractErrorMessage,
   isBotItemUrgent,
   MATTER_RUNNING_STATUSES,
-  matterNeedsAttention,
   QUEUE_BLOCKED_STATUSES,
   resolveJobProjectId,
   safeText,
@@ -160,14 +158,6 @@ export class HomeSummaryAggregator {
     }
     const botNameById = new Map<string, string>((botSnapshot?.bots ?? []).map(b => [b.id, b.name]))
 
-    const matters: ChannelMatter[] = (() => {
-      try {
-        return ctx.botMatters.service.list().filter(m => m.status !== 'completed' && m.status !== 'terminated')
-      } catch (cause) {
-        warnHomeSummary('bot-matters', cause)
-        return []
-      }
-    })()
 
     const delegations: DelegationTreeNodeView[] = (() => {
       try {
@@ -264,35 +254,6 @@ export class HomeSummaryAggregator {
     }
 
     const allAiAttention: HomeAiAttentionItem[] = []
-    const matterConversationIds = new Set<string>()
-    const matterDeliveryIds = new Set<string>()
-
-    for (const matter of matters) {
-      const check = matterNeedsAttention(matter, isDshReadOnly)
-      if (!check.needed) continue
-      matterConversationIds.add(matter.conversationId)
-      for (const d of matter.deliveries) {
-        if (d.id) matterDeliveryIds.add(d.id)
-      }
-      const pid = matter.projectId && lookup.nameById.has(matter.projectId) ? matter.projectId : null
-      allAiAttention.push({
-        id: `matter:${matter.id}`,
-        sourceKind: 'channel_matter',
-        stateCode: `matter_${matter.status}`,
-        stateLabel: check.urgent ? '事项待拍板' : '事项待处理',
-        tone: 'attention',
-        urgent: check.urgent,
-        title: safeText(isDshReadOnly ? '频道协作事项' : (matter.goal || '频道协作事项'), isDsh),
-        detail: safeText(check.reason, isDsh),
-        botName: null,
-        projectId: pid,
-        projectName: pid ? lookup.nameById.get(pid) ?? null : null,
-        updatedAt: matter.updatedAt,
-        actionLabel: '打开事项',
-        route: { path: '/bots', query: { conversation: matter.conversationId, matter: matter.id } },
-      })
-    }
-
     const seenBotJobIds = new Set<string>()
     for (const item of botSnapshot?.items ?? []) {
       if (item.target.kind === 'conversation' && item.target.jobId) {
@@ -302,8 +263,6 @@ export class HomeSummaryAggregator {
 
     for (const item of (botSnapshot?.items ?? []).filter(i => i.section === 'attention')) {
       if (item.id === 'watchers:restart_paused_summary') continue
-      if (item.target.kind === 'conversation' && matterConversationIds.has(item.target.conversationId)) continue
-      if (item.target.kind === 'engineering' && matterDeliveryIds.has(item.target.deliveryId)) continue
       if (item.target.kind === 'conversation' && item.target.jobId && urgentRecoveryJobIds.has(item.target.jobId)) continue
       if (item.target.kind === 'engineering' && item.target.view === 'queue' && item.target.queueItemId && urgentQueueItemIds.has(item.target.queueItemId)) continue
       const watcherId = item.stateCode === 'watcher_alerted' && item.id.startsWith('watcher:')
@@ -395,28 +354,7 @@ export class HomeSummaryAggregator {
 
     // 3. Running items (Matters + BotOverview running + Delegations + non-bot active jobs)
     const allRunning: HomeRunningItem[] = []
-    const runningMatterConvIds = new Set<string>()
-
-    for (const matter of matters) {
-      if (!MATTER_RUNNING_STATUSES.has(matter.status)) continue
-      runningMatterConvIds.add(matter.conversationId)
-      const pid = matter.projectId && lookup.nameById.has(matter.projectId) ? matter.projectId : null
-      allRunning.push({
-        id: `run-matter:${matter.id}`,
-        sourceKind: 'channel_matter',
-        stateLabel: matter.status === 'stopping' ? '事项停止中' : '事项推进中',
-        title: safeText(isDshReadOnly ? '频道协作事项' : (matter.goal || '频道协作事项'), isDsh),
-        detail: safeText(isDshReadOnly ? '多助手协作进行中' : (matter.nextStep || '多助手协作进行中'), isDsh),
-        botName: null,
-        projectId: pid,
-        projectName: pid ? lookup.nameById.get(pid) ?? null : null,
-        updatedAt: matter.updatedAt,
-        route: { path: '/bots', query: { conversation: matter.conversationId, matter: matter.id } },
-      })
-    }
-
     for (const item of (botSnapshot?.items ?? []).filter(i => i.section === 'running')) {
-      if (item.target.kind === 'conversation' && runningMatterConvIds.has(item.target.conversationId)) continue
       allRunning.push({
         id: `run-bot:${item.id}`,
         sourceKind: item.target.kind === 'engineering' ? 'delivery' : 'conversation',

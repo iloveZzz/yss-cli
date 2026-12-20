@@ -1,6 +1,5 @@
 import { sha256, WorkbenchError } from '../../../protocol.js'
-import type { AutomationAction, AutomationOutcome, AutomationPermit, MatterAutomationPort } from '../../../protocol/contracts/automation.js'
-import type { ChannelMatter } from '../../../protocol/contracts/bot-matter.js'
+import type { AutomationAction, AutomationOutcome, AutomationPermit } from '../../../protocol/contracts/automation.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 import { assertNoStructuredSecrets } from '../../../kernel/runtime/memory-security.js'
 import type { AgentRuntimeRegistry } from '../../agent-runtime/index.js'
@@ -15,7 +14,6 @@ import type { MandateClosure } from './mandate/mandate-closure.js'
 export interface AutomationDeps {
   store: WorkbenchStore
   stalled: () => boolean
-  matters: MatterAutomationPort & { service: { list(): ChannelMatter[], require(id: string): ChannelMatter } }
   delivery: BotDeliveryService
   mandates: BotMandateService
   closure: MandateClosure
@@ -33,14 +31,10 @@ export class AutomationTargets {
   constructor(private readonly deps: AutomationDeps) {}
 
   list() {
-    const matters = this.deps.matters.service.list()
-      .map(m => ({ kind: 'matter', id: m.id, title: m.goal.slice(0, 120), conversationId: m.conversationId,
-        projectIds: [...new Set([m.projectId, ...m.plan?.steps.map(s => s.projectId) ?? []].filter(Boolean))],
-        delegationIds: m.tasks.map(t => t.id), closed: ['completed', 'terminated'].includes(m.status) }))
     const deliveries = this.deps.delivery.list().filter(t => !['passed', 'returned', 'canceled'].includes(t.status))
       .map(t => ({ kind: 'delivery', id: t.id, title: t.title, specId: t.specId,
         projectIds: [this.deps.delivery.getTaskRecord(t.id).scope.implement.projectId], delegationIds: [] }))
-    return [...matters, ...deliveries].map(({ projectIds, ...row }) => ({
+    return deliveries.map(({ projectIds, ...row }) => ({
       ...row, verifiers: projectIds.flatMap(project => {
         try {
           return this.deps.verifiers.listProjectVerifiers(project).items.filter(v => v.enabled)
@@ -57,18 +51,7 @@ export class AutomationTargets {
       deny('请为验证和候选修改指定不重复的必跑验证项。提醒和只读分析不执行验证。')
     }
     if (mode !== 'read' && plan.instruction) deny('仅只读分析可填写额外关注点。')
-    if (source.kind === 'matter') {
-      const m = this.deps.matters.service.require(source.id)
-      if (!inFlight && ['completed', 'terminated'].includes(m.status)) deny('原事项已结束。')
-      if (mode === 'reminder') return { summary: m.goal, executorId: m.hostId, scopeDigest: sha256(m.id), paths: [] }
-      const info = this.deps.matters.inspectAutomation(source.id, requiredVerifierIds, inFlight)
-      if (!info.eligible) deny(info.reason || '原事项暂不支持自动接续。')
-      const paths = controlled ? m.scopes.filter(s => s.status === 'approved' && !s.withdrawnAt).map(s => {
-        const actor = m.audience?.members.find(a => a.id === s.assistantId)
-        return [actor?.name || s.assistantId, actor?.service, actor?.project || s.projectId, s.scope].filter(Boolean).join(' · ')
-      }) : []
-      return { ...info, executorId: info.executorId ?? m.hostId, paths }
-    }
+    if (source.kind === 'matter') deny('旧频道事项已停止接续。')
     const { task, scope, candidate } = this.deps.delivery.getTaskRecord(source.id)
     const { assistantId, projectId, paths } = scope.implement
     const summary = [task.source.title, scope.draft.goal, '交付状态 ' + task.status,
@@ -116,7 +99,7 @@ export class AutomationTargets {
   async execute(
     plan: Schedule, grant: AutomationGrant, permit: AutomationPermit, signal: AbortSignal,
   ): Promise<AutomationOutcome> {
-    const { delivery, mandates, matters, verifiers } = this.deps
+    const { delivery, mandates, verifiers } = this.deps
     const id = plan.source.id
     permit.assertActive()
     if (plan.mode === 'read') {
@@ -130,7 +113,7 @@ export class AutomationTargets {
       assertNoStructuredSecrets('automation-result', result)
       return { state: 'completed', message: result }
     }
-    if (plan.source.kind === 'matter') return matters.evaluateContinuation(id, permit)
+    if (plan.source.kind === 'matter') deny('旧频道事项已停止接续。')
     if (delivery.hasActiveManualRound(id) || mandates.hasOccupyingMandate(id)) deny('原任务已有在途或待处置委托，请回到原任务核对。')
     if (plan.mode === 'verify') {
       permit.consumeRound(permit.runId)
@@ -163,7 +146,7 @@ export class AutomationTargets {
   reconcile(plan: Schedule, run: ScheduleRun): AutomationOutcome {
     const missing: AutomationOutcome = { state: 'unknown', message: '没有可核对的原执行回执，禁止自动重发。' }
     if (plan.mode === 'read' || plan.mode === 'reminder') return missing
-    if (run.source.kind === 'matter') return this.deps.matters.inspectContinuation(run.source.id, run.requestId)
+    if (run.source.kind === 'matter') return { state: 'blocked', message: '旧频道事项已停止接续。' }
     if (plan.mode !== 'candidateWrite') return missing
     const result = this.original(run)
     if (!result) return missing
@@ -178,7 +161,7 @@ export class AutomationTargets {
 
   async revoke(plan: Schedule, run: ScheduleRun) {
     if (plan.mode === 'read' || plan.mode === 'reminder' || !run.grantId) return
-    if (plan.source.kind === 'matter') return this.deps.matters.revokeAutomation(plan.source.id, run.grantId)
+    if (plan.source.kind === 'matter') return
     if (plan.mode !== 'candidateWrite') return
     const original = this.original(run)
     if (original && !await this.deps.closure.request(original.mandate.id, run.source.id)) {

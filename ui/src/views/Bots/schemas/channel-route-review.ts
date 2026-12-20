@@ -35,7 +35,7 @@ export function routeDifferences(before?: ChannelRoutePreview, after?: ChannelRo
     changes.push(!after.source ? '不再接续上一条答复' : before.source ? '追问所指的答复已变化' : '将接续上一条答复')
   }
   if (before.coordination !== after.coordination && before.coordination && after.coordination)
-    changes.push('事项主持、协作名单或成员授权已变化')
+    changes.push('协调成员、接收名单或授权已变化')
   const previous = new Map(before.members.map(member => [member.id, member]))
   for (const member of after.members) {
     const prior = previous.get(member.id)

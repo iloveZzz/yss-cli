@@ -405,6 +405,7 @@ export class DelegationExecutor {
         {
           matterId: fresh.matterId,
           delegation: {
+            sourceChannel: fresh.parentChannelId ?? undefined,
             delegationId: fresh.id, homeDelegation:fresh.homeDelegation, treeRoot, attempt: fresh.attemptCount, traceId: fresh.traceId,
             matterInvitationId: fresh.matterInvitationId,
             rootConversationId: fresh.rootConversationId, rootConversationTitle: fresh.rootConversationTitle,

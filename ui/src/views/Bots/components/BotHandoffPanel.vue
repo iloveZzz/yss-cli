@@ -13,7 +13,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { errorMessage } from '@/services/workbench'
 import {
@@ -29,8 +28,6 @@ const props = defineProps<{
   active: boolean
   limited: boolean
   targetId?: string
-  matters: Array<{ id: string; goal: string; status?: string }>
-  currentMatter?: string | null
   saveDraft: (id: string) => Promise<boolean>
 }>()
 const open = defineModel<boolean>('open', { required: true })
@@ -69,30 +66,8 @@ if (pending.value) open.value = true
 watch(drafting, (value) => emit('busy', value), { immediate: true })
 onScopeDispose(() => emit('busy', false))
 const coverage = computed(() => draft.value?.coverage)
-const selected = shallowRef<string>()
-const choices = computed(() => [
-  ...new Set(
-    props.view.rounds
-      .filter((r) => !r.bot.delegation && !r.bot.delegationWakeup && !r.bot.matterContinuation?.expertId)
-      .map((r) => r.bot.matterId || '-'),
-  ),
-])
-watch(
-  [open, () => props.currentMatter],
-  () => {
-    selected.value = choices.value.length === 1 ? choices.value[0] : props.currentMatter || undefined
-  },
-  { immediate: true },
-)
-function matterLabel(id: string) {
-  if (id === '-') return '普通对话'
-  const matter = props.matters.find((m) => m.id === id)
-  const state = matter?.status === 'completed' ? '已签收' : matter?.status === 'terminated' ? '已终止' : '签收状态待核实'
-  return (matter?.goal || '原事项') + ' · ' + id.slice(-8) + ' · ' + state
-}
 function start(manual: boolean) {
-  if (!selected.value && choices.value.length > 1) return
-  void generate(manual, selected.value === '-' ? null : selected.value)
+  void generate(manual, null)
 }
 
 const evidence = shallowRef<HandoffEvidence>()
@@ -178,7 +153,7 @@ function openRelated(id: string) {
           ><GitBranchPlus class="size-4 text-primary" />{{ reviewing ? '交接到新话题' : stale ? '摘要已过期' : '整理交接' }}</DialogTitle
         >
         <DialogDescription class="text-xs leading-relaxed [overflow-wrap:anywhere]"
-          ><template v-if="blocked">来源已失效</template><template v-else>{{ view.conversation.title }}<template v-if="coverage?.matterId"> · {{ matterLabel(coverage.matterId) }}</template><template v-if="draft?.sourceRoundCount"> · 截至第 {{ draft.sourceRoundCount }} 轮</template></template></DialogDescription
+          ><template v-if="blocked">来源已失效</template><template v-else>{{ view.conversation.title }}<template v-if="coverage?.matterId"> · 历史记录 {{ coverage.matterId.slice(-8) }}</template><template v-if="draft?.sourceRoundCount"> · 截至第 {{ draft.sourceRoundCount }} 轮</template></template></DialogDescription
         >
       </DialogHeader>
       <div class="handoff-body min-w-0 space-y-3.5 overflow-y-auto p-4 text-xs leading-relaxed [overflow-wrap:anywhere] sm:px-5">
@@ -294,17 +269,6 @@ function openRelated(id: string) {
               >查看关联话题</Button
             >
           </p>
-          <div v-if="choices.length > 1" class="space-y-2">
-            <Label for="handoff-scope">本次只带一个事项的共享记录</Label>
-            <Select v-model="selected">
-              <SelectTrigger id="handoff-scope" class="w-full"><SelectValue placeholder="选择事项" /></SelectTrigger>
-              <SelectContent
-                ><SelectItem v-for="id in choices" :key="id" :value="id">{{
-                  matterLabel(id)
-                }}</SelectItem></SelectContent
-              >
-            </Select>
-          </div>
           <p v-if="limited">当前宿主无法核验受控摘要。可从答复和回执预填事实，再由你补齐缺项。</p>
           <p v-else>
             模型整理会把所选范围的对话、答复、文件回执和适用的交接摘要交给当前宿主，不使用工具。事实预填不调用模型，无法核实的内容留空。
@@ -313,14 +277,14 @@ function openRelated(id: string) {
             <Button
               v-if="!limited"
               size="sm"
-              :disabled="disabled || (!selected && choices.length > 1)"
+              :disabled="disabled"
               @click="start(false)"
               >{{ stale ? '重新整理' : '模型整理' }}</Button
             >
             <Button
               size="sm"
               :variant="limited ? 'default' : 'outline'"
-              :disabled="disabled || (!selected && choices.length > 1)"
+              :disabled="disabled"
               @click="start(true)"
               >事实预填 · 不调用模型</Button
             >

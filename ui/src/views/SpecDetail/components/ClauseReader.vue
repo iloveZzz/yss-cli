@@ -6,7 +6,7 @@ import { AlignLeft, ArrowLeft, ArrowUpRight, BookOpenCheck, CheckSquare, Chevron
 import { Button } from '@/components/ui/button'
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import type { Clause, Reader } from '@/services/spec-reader'
-import { fields, label, topic, sourceLinks, transitions } from '../schemas/clauses'
+import { acceptanceFields, fields, label, topic, sourceLinks, transitions } from '../schemas/clauses'
 import { groupOf, type Question } from '../schemas/playbook'
 import ClauseTransitions from './ClauseTransitions.vue'
 import ReaderSearch from './ReaderSearch.vue'
@@ -34,7 +34,21 @@ const matches = computed(() => {
   const search = queries.value[kind.value].trim().toLowerCase()
   return props.doc[kind.value].filter(c => !search || [c.id, c.title, c.summary].join(' ').toLowerCase().includes(search))
 })
-const current = computed(() => matches.value.find(row => row.id === selected.value[kind.value]) ?? matches.value[0])
+const selectedId = computed(() => selected.value[kind.value])
+const current = computed(() => selectedId.value
+  ? matches.value.find(row => row.id === selectedId.value)
+  : matches.value[0])
+// The first result is also a selection, even before the user clicks it.
+// A later refresh may reorder the list or remove that row.
+watch([current, selectedId], ([row, id]) => {
+  if (row && !id) selected.value[kind.value] = row.id
+}, { immediate: true })
+const unavailable = computed(() => {
+  if (!selectedId.value || current.value) return ''
+  return props.doc[kind.value].some(row => row.id === selectedId.value)
+    ? `${selectedId.value} 已不符合当前搜索条件。`
+    : `${selectedId.value} 已移除，请重新选择条款。`
+})
 const related = computed(() => !current.value ? [] : fr.value
   ? props.doc.acs.filter(ac => ac.frRefs?.includes(current.value!.id))
   : props.doc.frs.filter(row => current.value!.frRefs?.includes(row.id)))
@@ -44,9 +58,13 @@ const documentPath = computed(() => props.local ? props.doc.sourcePath : undefin
 function navigate(path: string, fragment: string) {
   if (props.local) emit('resource', path, fragment)
 }
-const fieldsWithSources = computed(() => current.value ? fields(current.value).map(field => ({
-  ...field, links: props.local ? sourceLinks(props.doc.sourcePath, field.value) : [],
-})) : [])
+const fieldsWithSources = computed(() => {
+  if (!current.value) return []
+  const rowFields = fr.value ? fields(current.value) : acceptanceFields(current.value)
+  return rowFields.map(field => ({
+    ...field, links: props.local ? sourceLinks(props.doc.sourcePath, field.value) : [],
+  }))
+})
 const columns = computed(() => fieldsWithSources.value.filter(field => !field.links.length))
 const sources = computed(() => fieldsWithSources.value.flatMap(field => field.links))
 const flow = computed(() => fr.value && columns.value.length === 1 && transitions(columns.value[0]!.value))
@@ -100,6 +118,7 @@ function back() {
 function choose(next: Kind, clear = false) {
   kind.value = next
   if (clear) queries.value[next] = ''
+  if (unavailable.value) selected.value[next] = ''
   single.value = false
   history.value = []
   emit('select', '')
@@ -131,7 +150,9 @@ watch([() => props.focus, () => props.active], ([id, active]) => {
   if (row) select(row)
 }, { immediate: true })
 watch(() => props.doc, (next, previous) => {
-  if (!props.doc[kind.value].length && all.value.length) {
+  if (unavailable.value) {
+    single.value = false
+  } else if (!props.doc[kind.value].length && all.value.length) {
     kind.value = fr.value ? 'acs' : 'frs'
     single.value = false
   }
@@ -143,7 +164,7 @@ watch(() => props.doc, (next, previous) => {
 
 <template>
   <section ref="panel" class="reader-panel clause-panel">
-    <template v-if="all.length">
+    <template v-if="all.length || unavailable">
       <aside v-show="!narrow || !single || !current" class="clause-aside">
         <div class="clause-tools">
           <div class="switch-kind" role="group" aria-label="查找范围">
@@ -152,6 +173,7 @@ watch(() => props.doc, (next, previous) => {
           </div>
           <ReaderSearch :model-value="queries[kind]" :active="active && (!narrow || !single)"
             :placeholder="fr ? '查找需求编号或内容' : '查找验收编号或内容'" @update:model-value="search" />
+          <p v-if="narrow && unavailable" class="text-muted-foreground" role="status">{{ unavailable }}</p>
         </div>
         <nav ref="list" class="reader-index" :aria-label="fr ? '需求列表' : '验收列表'">
           <button v-for="(row,i) in matches" :key="row.id" class="reader-item" type="button"
@@ -161,7 +183,7 @@ watch(() => props.doc, (next, previous) => {
             <span class="min-w-0"><small class="font-mono">{{ row.id }}</small><b>{{ label(row) }}</b></span>
             <ChevronRight v-if="current?.id === row.id" class="ml-auto shrink-0" :size="15" />
           </button>
-          <p v-if="!matches.length" class="p-4 text-muted-foreground" role="status">当前范围内未找到匹配条款。</p>
+          <p v-if="!matches.length && !unavailable" class="p-4 text-muted-foreground" role="status">当前范围内未找到匹配条款。</p>
         </nav>
       </aside>
       <article v-if="current" v-show="!narrow || single" ref="detail" class="reader-article" tabindex="-1" aria-label="条款原文">
@@ -182,14 +204,27 @@ watch(() => props.doc, (next, previous) => {
         </header>
         <div class="reader-section">
           <template v-if="fieldsWithSources.length">
-            <section v-for="col in columns" :key="col.index" class="clause-field">
-              <h3><AlignLeft />{{ col.key }}</h3>
-              <MarkdownReading :source="col.value" :document-path="documentPath" @navigate="navigate" />
-            </section>
+            <template v-if="fr">
+              <section v-for="col in columns" :key="col.index" class="clause-field">
+                <h3><AlignLeft />{{ col.key }}</h3>
+                <MarkdownReading :source="col.value" :document-path="documentPath" @navigate="navigate" />
+              </section>
+            </template>
+            <template v-else-if="columns.length">
+              <h3><AlignLeft />前提、操作与预期</h3>
+              <dl class="acceptance-fields">
+                <div v-for="col in columns" :key="col.index" class="acceptance-row">
+                  <dt :class="{ expected: /预期|期望/.test(col.key) }">{{ col.key || `第 ${col.index + 1} 列` }}</dt>
+                  <dd class="clause-field">
+                    <MarkdownReading :source="col.value" :document-path="documentPath" @navigate="navigate" />
+                  </dd>
+                </div>
+              </dl>
+            </template>
             <ClauseTransitions v-if="flow" :key="current.id" :flow="flow" />
-            <details class="mt-3 text-xs text-muted-foreground">
-              <summary class="reader-link cursor-pointer">查看原始表格行</summary>
-              <pre class="mt-2 whitespace-pre-wrap break-all">{{ current.summary }}</pre>
+            <details :key="current.id" class="mt-2 text-xs text-muted-foreground">
+              <summary class="reader-link cursor-pointer">{{ fr ? '查看原始表格行' : '查看原文' }}</summary>
+              <pre class="mt-2 whitespace-pre-wrap wrap-anywhere">{{ current.summary }}</pre>
             </details>
           </template>
           <template v-else>
@@ -235,7 +270,9 @@ watch(() => props.doc, (next, previous) => {
           </section>
         </div>
       </article>
-      <div v-else-if="!narrow" class="reader-empty"><TextSearch />更换关键词，或清空查找后浏览全部条款。</div>
+      <div v-else-if="!narrow" class="reader-empty" role="status">
+        <TextSearch />{{ unavailable || '更换关键词，或清空查找后浏览全部条款。' }}
+      </div>
     </template>
     <div v-else class="reader-empty col-span-full">
       <img :src="empty" alt="" width="64" />

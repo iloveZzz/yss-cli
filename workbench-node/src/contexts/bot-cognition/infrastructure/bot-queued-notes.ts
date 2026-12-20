@@ -12,6 +12,8 @@ export type QueuedNoteTargetKind = 'mandate' | 'conversation'
 export type QueuedNoteStatus = 'queued' | 'consumed' | 'readyToSend' | 'unconsumed_retained' | 'withdrawn'
 
 export interface StoredQueuedNote {
+  // Set only by the active-turn service, never parsed from an enqueue/edit body.
+  channelDeliveryTag?: string
   matterId?: string
   assistantId?: string
   originJobId?: string
@@ -90,7 +92,7 @@ export class BotQueuedNotesService {
     return note
   }
 
-  enqueue(body: unknown, actor?: { delegatedBy?: string | null }): StoredQueuedNote {
+  enqueue(body: unknown, actor?: { delegatedBy?: string | null; channelDeliveryTag?: string }): StoredQueuedNote {
     const input = enqueueNoteSchema.parse(body)
     if (actor?.delegatedBy && input.targetKind === 'conversation') {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止向他人个人单聊写入队列补充说明。', 403)
@@ -114,6 +116,7 @@ export class BotQueuedNotesService {
       targetId: input.targetId,
       matterId:input.matterId, assistantId:input.assistantId, originJobId:input.originJobId, expectedRuntime:input.expectedRuntime,
       projectId: input.projectId,
+      ...(actor?.channelDeliveryTag && { channelDeliveryTag: actor.channelDeliveryTag }),
       status: 'queued',
       content: input.content,
       autoContinueReadOnly: input.targetKind === 'conversation' ? Boolean(input.autoContinueReadOnly) : false,
@@ -146,7 +149,8 @@ export class BotQueuedNotesService {
       ...note,
       revision: note.revision + 1,
       content: input.content,
-      ...(input.autoContinueReadOnly !== undefined && note.targetKind === 'conversation'
+      ...(note.channelDeliveryTag ? { channelDeliveryTag: undefined, autoContinueReadOnly: false }
+        : input.autoContinueReadOnly !== undefined && note.targetKind === 'conversation'
         ? { autoContinueReadOnly: input.autoContinueReadOnly }
         : {}),
       updatedAt: new Date().toISOString(),
@@ -176,7 +180,7 @@ export class BotQueuedNotesService {
   }
 
   /** FR-04.3: Explicit operator opt-in to requeue retained notes after Mandate manual resume/revision (never auto-consumed). */
-  requeueRetained(id: string): StoredQueuedNote {
+  requeueRetained(id: string, channel = false): StoredQueuedNote {
     const note = this.get(id)
     if (note.status !== 'unconsumed_retained') {
       throw new WorkbenchError('CONFLICT', `仅 unconsumed_retained 状态允许显式重新入队（当前：${note.status}）。`, 409)
@@ -184,7 +188,9 @@ export class BotQueuedNotesService {
     const updated: StoredQueuedNote = {
       ...note,
       revision: note.revision + 1,
-      status: 'queued',
+      // An interrupted turn can never finish again. Require a fresh manual send.
+      status: channel ? 'readyToSend' : 'queued',
+      ...(channel && { autoContinueReadOnly: false, channelDeliveryTag: undefined, originJobId: undefined }),
       retainedReason: null,
       updatedAt: new Date().toISOString(),
     }
@@ -257,7 +263,7 @@ export class BotQueuedNotesService {
   }
 
   /**
-   * FR-04.2: Settle queued notes when a single-chat ordinary round completes.
+   * Settle saved notes separately from explicitly sent channel supplements.
    * - If original round failed/stopped/aborted -> retain as `unconsumed_retained` and cancel auto-continue.
    * - If succeeded & user opted into `autoContinueReadOnly` (and original round was NOT a Heartbeat round) ->
    *   consume queued notes for at most 1 strictly read-only follow-up prompt (NEVER inherits edit grant).
@@ -265,7 +271,7 @@ export class BotQueuedNotesService {
    */
   onConversationRoundFinished(
     conversationId: string,
-    outcome: { jobId?:string, succeeded: boolean, isHeartbeatRound?: boolean, reason?: string, prohibitAutoContinue?: boolean },
+    outcome: { jobId?:string, channelAssistantId?: string, succeeded: boolean, isHeartbeatRound?: boolean, reason?: string, prohibitAutoContinue?: boolean },
   ): {
     action: 'none' | 'auto_continue_readonly' | 'ready_to_send' | 'retained'
     notes: StoredQueuedNote[]
@@ -281,49 +287,32 @@ export class BotQueuedNotesService {
       return { action: 'retained', notes: retained, combinedPrompt: null }
     }
 
-    const wantsAutoContinue = !outcome.isHeartbeatRound && !outcome.prohibitAutoContinue && pending.every(n => n.autoContinueReadOnly)
+    const eligible = !outcome.isHeartbeatRound && !outcome.prohibitAutoContinue
+    const channel = outcome.channelAssistantId
+    const solo = channel === undefined && pending.every(n => n.autoContinueReadOnly && !n.channelDeliveryTag)
+    const tag = pending.find(n => n.channelDeliveryTag)?.channelDeliveryTag
     const now = new Date().toISOString()
-
-    if (wantsAutoContinue) {
-      const consumed: StoredQueuedNote[] = []
-      this.store.mutateExtension(() => {
-        for (const note of pending) {
-          const next: StoredQueuedNote = {
-            ...note,
-            revision: note.revision + 1,
-            status: 'consumed',
-            consumedAt: now,
-            consumedInSubTurn: 1,
-            updatedAt: now,
-          }
-          this.store.writeExtension(BOT_QUEUED_NOTE_KIND, note.id, next as unknown as ModelRow)
-          consumed.push(next)
-        }
-        return { changed: true, result: { count: consumed.length } }
-      })
-      this.onChanged?.()
-      return {
-        action: 'auto_continue_readonly',
-        notes: consumed,
-        combinedPrompt: consumed.map(n => n.content).join('\n\n'),
-      }
-    }
-
+    const consumed: StoredQueuedNote[] = []
     const ready: StoredQueuedNote[] = []
     this.store.mutateExtension(() => {
       for (const note of pending) {
+        const send = eligible && (solo || !!(channel && tag && note.channelDeliveryTag === tag &&
+          note.originJobId === outcome.jobId && note.assistantId === channel && !note.matterId && note.autoContinueReadOnly))
         const next: StoredQueuedNote = {
-          ...note,
-          revision: note.revision + 1,
-          status: 'readyToSend',
-          updatedAt: now,
+          ...note, revision: note.revision + 1, updatedAt: now,
+          status: send ? 'consumed' : 'readyToSend',
+          ...(send ? { consumedAt: now, consumedInSubTurn: 1 } : { autoContinueReadOnly: false }),
         }
         this.store.writeExtension(BOT_QUEUED_NOTE_KIND, note.id, next as unknown as ModelRow)
-        ready.push(next)
+        if (send) consumed.push(next)
+        else ready.push(next)
       }
-      return { changed: true, result: { count: ready.length } }
+      return { changed: true, result: { count: pending.length } }
     })
     this.onChanged?.()
+    if (consumed.length) return {
+      action: 'auto_continue_readonly', notes: consumed, combinedPrompt: consumed.map(n => n.content).join('\n\n'),
+    }
     return { action: 'ready_to_send', notes: ready, combinedPrompt: null }
   }
 

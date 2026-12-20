@@ -38,7 +38,7 @@ export const skillInteractionSchema = interactionFields.superRefine((v, ctx) => 
   for (const q of v.questions ?? []) {
     const options = new Set(q.choices.map(o => o.label))
     if (q.id === 'prototype' || q.id in Object.prototype || prior.has(q.id) || options.size !== q.choices.length) error('题号或选项重复或不可用。')
-    if (q.recommend && (!options.has(q.recommend) || !q.reason)) error('推荐须对应本题选项并说明理由。')
+    if (q.recommend && (!options.has(q.recommend) || !q.reason)) error('问题 ' + q.id + ' 的 recommend 必须逐字匹配一个 label，且需填写 reason。也可省略推荐。')
     if (q.when && !prior.get(q.when.id)?.has(q.when.equals)) error('前提只能引用前面问题的有效选项。')
     prior.set(q.id, options)
   }
@@ -56,7 +56,7 @@ export const skillInteractionFileInput = interactionFields.extend({
 export function skillInteractionToolSchema(allowFiles = false) {
   return {
     ...z.toJSONSchema(allowFiles ? skillInteractionFileInput : skillInteractionSchema, { target: 'draft-7' }),
-    description: '技能提问或评审。仅用于 form，省略 fields。clarify 每题 choices 含 label 与影响，recommend 必须匹配 label，when 引用前题。review 提交预览，trial 试用。' +
+    description: '技能提问或评审。仅用于 form，省略 fields。clarify 每题 choices 含 label 与影响，推荐时同时填写 recommend（逐字匹配 label）与 reason，或两者都省略，when 引用前题。review 提交预览，trial 试用。' +
       (allowFiles ? 'spec、prototypeHtml、guide 优先用 {"path":"本轮已完整读取或写入的工程相对路径"}，也可直接传完整原文。' : ''),
   }
 }

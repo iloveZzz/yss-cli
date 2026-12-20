@@ -97,7 +97,7 @@ export class ProjectOperations {
 
   // Preview and read-only path checks share the same server-resolved channel exception.
   async location(raw: string, access: Access, channelProject?: { projectId: string; rootPath: string },
-    inspect = inspectChannelProject, parentOnly = false, reuse=false) {
+    inspect = inspectChannelProject, parentOnly = false, reuse=false, allowMissingProduct=false) {
     if(reuse){
       try {
         const root=safeProjectPath(raw,this.ctx.store.directory)
@@ -122,7 +122,7 @@ export class ProjectOperations {
         : await inspectChannelParent(resolve(raw), project)
       channelParent = { projectId, ...parent }
     }
-    const root = safeProjectPath(raw, this.ctx.store.directory, channelParent?.gitRoot)
+    const root = safeProjectPath(raw, this.ctx.store.directory, channelParent?.gitRoot, allowMissingProduct)
     return { root, channelParent, pin: parentOnly ? '' : directoryPin(root) }
   }
 
@@ -161,7 +161,7 @@ export class ProjectOperations {
     for (const target of input.targets) {
       if (onlyRole && target.role!==onlyRole)continue
       const { role, entryId, kind: mode } = target
-      const { root, channelParent, pin, sharedRoot, subpath } = await this.location(target.root, access, channelProject,undefined,false,mode==='reuse')
+      const { root, channelParent, pin, sharedRoot, subpath } = await this.location(target.root, access, channelProject,undefined,false,mode==='reuse', input.layout === 'product' && target.fillMode === 'shared')
       target.root = root
       if (
         entries.some(
@@ -188,6 +188,7 @@ export class ProjectOperations {
         rootPath: root,
         pin,
         parent: directoryPin(dirname(root)),
+        ...(input.layout === 'product' ? { productLayout: true } : {}),
         channelParent,
         projectId,
         count: 0,
@@ -200,6 +201,7 @@ export class ProjectOperations {
         commit: target.commit,
         originalHead: probe?.head?.slice(0, 10),
       }
+      if (!row.parent && row.productLayout) row.pendingParentPin = directoryPin(dirname(dirname(root)))
       if (mode === 'reuse') {
         if (probe?.status !== 'ready') rejectHome('复用需要已提交的独立 Git 检出。' + (probe?.reason ?? '目录不存在。'))
         const identity=await checkoutIdentity(root,sharedRoot).catch(()=>undefined)
@@ -228,7 +230,8 @@ export class ProjectOperations {
         }
       }
       const request = await generationRequest(input, target, root, engine, signal)
-      const preview = await engine.preview(request, signal, services.active)
+      const pending = row.pendingParentPin ? { pendingProduct: true } : {}
+      const preview = await engine.preview({ ...request, ...pending }, signal, services.active)
       const change = changes(preview, root)
       row.operation = request.operation
       row.count = change.count
@@ -242,7 +245,7 @@ export class ProjectOperations {
         // An empty-root preview gives a safe upper bound. Re-plan against the
         // published tree before running attach, including user-owned overlaps.
         const skills = await engine.preview(
-          { operation: pin ? 'attach' : 'init', root, profile: role, installation: 'skills' },
+          { ...pending, operation: pin ? 'attach' : 'init', root, profile: role, installation: 'skills' },
           signal,
           services.active,
         )
@@ -255,6 +258,53 @@ export class ProjectOperations {
       entries.push(row)
     }
     return entries
+  }
+
+  // A missing product has no directory identity to bind a CLI execution to.
+  // Only create it after confirmation. Replace preview IDs only after comparing both manifests.
+  async prepareProduct(task: HomeProgress & {input: PreparationInput}, services: Services, access: Access,
+    signal: AbortSignal, guard: () => void, save: () => void) {
+    const pending = task.entries.filter(e => e.pendingParentPin)
+    if (!pending.length) return
+    const product = dirname(pending[0].rootPath)
+    const parent = dirname(product)
+    const release = await services.claim(parent)
+    try {
+      guard()
+      signal.throwIfAborted()
+      if (pending.some(e => dirname(e.rootPath) !== product || e.pendingParentPin !== directoryPin(parent)))
+        rejectHome('产品存放位置已变化，请重新预览。')
+      safeProjectPath(product, this.ctx.store.directory)
+      if (!pending[0].parent) {
+        if (directoryPin(product)) rejectHome('产品目录已出现，请重新预览。')
+        mkdirSync(product)
+        const created = directoryPin(product)
+        if (!created || directoryPin(parent) !== pending[0].pendingParentPin) rejectHome('产品目录已变化。')
+        // Persist the exclusive mkdir before any cancellable worker preview.
+        for (const row of pending) row.parent = created
+        save()
+      }
+      const pin = directoryPin(product)
+      if (!pin || pending.some(row => row.parent !== pin)) rejectHome('产品目录已替换，请重新预览。')
+      const refreshed: ProjectEntry[] = []
+      for (const row of pending) {
+        const [fresh] = await this.plan(task.input, services, access, signal, undefined, row.role)
+        guard()
+        if (!fresh || fresh.parent !== pin || fresh.pin || fresh.rootPath !== row.rootPath ||
+          fresh.projectId !== row.projectId || fresh.operation !== row.operation ||
+          fresh.bundleDigest !== row.bundleDigest || !fresh.expectedFiles ||
+          JSON.stringify([fresh.expectedFiles, fresh.skillFiles]) !== JSON.stringify([row.expectedFiles, row.skillFiles]))
+          rejectHome('创建目录后工程内容或预览已变化，请重新预览。')
+        refreshed.push(fresh)
+      }
+      if (directoryPin(product) !== pin) rejectHome('产品目录已替换，请重新预览。')
+      for (const [i,row] of pending.entries()) {
+        row.parent = pin
+        row.previewId = refreshed[i].previewId
+        delete row.pendingParentPin
+      }
+      save()
+    } finally { release() }
   }
 
   async unchanged(row: ProjectEntry) {
@@ -708,7 +758,8 @@ export class ProjectOperations {
 }
 
 export function homeTargets(rows: ProjectEntry[]) {
-  return rows.map(({ role, entryId, rootPath, mode, localOnly, subpath, remoteUrl }) => ({
+  return rows.map(({ role, entryId, rootPath, mode, localOnly, subpath, remoteUrl, productLayout, operation, installSkills }) => ({
+    productLayout, profile: mode === 'new' && (!operation.startsWith('scaffold') || !!installSkills),
     localOnly: mode === 'new' || localOnly, subpath, remoteUrl,
     role: z.enum(['spec', 'backend', 'frontend']).parse(role),
     entryId,

@@ -1,10 +1,10 @@
 import { memberRole } from '../../../../protocol/contracts/bot-professional-routing.js'
 import type { ModelRow } from '../../../../store.js'
 import { memberUnassigned } from '../../domain/channel-member-skills.js'
-import { checkHome, chooseHome } from './matter-home.js'
+import { checkHome } from './matter-home.js'
 import { supportsCoordination } from '../channel-membership.js'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
-import type { AudienceChoice, AudienceMember, AudiencePreview, ChannelMatter, MatterHome } from '../../../../protocol/contracts/bot-matter.js'
+import type { AudienceMember, ChannelMatter } from '../../../../protocol/contracts/bot-matter.js'
 import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
 import { getRoot, type Workbench } from '../../../spec-governance/index.js'
@@ -136,82 +136,6 @@ export abstract class MatterAudience {
     const digest = sha256(JSON.stringify(['recipient/v2', recipientIdentityDigest, materialScopeDigest]))
     const row: AudienceMember = { recipientIdentityDigest, materialScopeDigest, id, name: String(cfg.name || id), projectId, project, service, permission, digest }
     return { row, issue, host, fingerprint }
-  }
-
-  // Return separate, signed-by-content previews for the minimum and optional
-  // channel projects. The browser never supplies checkout paths or baselines.
-  firstAudience(m: ChannelMatter, required: string[], homes: MatterHome[]): AudiencePreview {
-    const preview = this.previewAudience(m, required)
-    const projects = (rows: AudiencePreview['members']) => [...new Set([m.projectId,
-      ...rows.map(row => row.projectId).filter(Boolean)])]
-    const needed = projects(preview.members.filter(row => required.includes(row.id)))
-    const options: AudiencePreview[] = []
-    for (const home of homes) {
-      const available = projects(preview.members.filter(row => home.members.some(p => p.projectId === row.projectId)))
-      if (needed.some(id => !available.includes(id))) continue
-      for (const ids of available.length > needed.length ? [needed, available] : [needed]) {
-        if (ids.length === 1) continue
-        const selected = chooseHome([home], home.id, home.mapDigest, ids, m.projectId)
-        const members = selected.members.map(p => p.name + (p.readOnly ? '（只读）' : ''))
-        options.push({ ...this.previewAudience({ ...m, home: selected }, required),
-          home: { id: home.id, mapDigest: home.mapDigest, projectIds: ids },
-          homeLabel: home.name + ' · ' + members.join('、') })
-      }
-    }
-    if (needed.length === 1) options.unshift({ ...preview, homeLabel: '仅主工程' })
-    const [first, ...alternatives] = options
-    return first ? { ...first, alternatives } : preview
-  }
-
-  previewAudience(m: ChannelMatter, required: string[]): AudiencePreview {
-    const ctx = this.context(m.conversationId)
-    const members: AudiencePreview['members'] = ctx.memberIds.map(id => {
-      const { row, issue, fingerprint } = this.recipient(m, id, ctx)
-      const prior = m.audience?.members.find(x => x.id === id)
-      const matches = prior && (prior.digest === row.digest || prior.digest === fingerprint(m.hostId === id))
-      const changes: string[] = []
-      if (prior && !matches) {
-        if (prior.service !== row.service) changes.push('原服务 ' + prior.service)
-        if (prior.projectId !== row.projectId) changes.push('原工程 ' + (prior.project || '仅材料'))
-        if (prior.permission !== row.permission) changes.push('原权限 ' + prior.permission)
-        if (!changes.length) changes.push(prior.recipientIdentityDigest !== row.recipientIdentityDigest
-          ? '账号或服务配置已变化' : '共享范围或工程检出已变化')
-      }
-      return { ...row, issue, changes, approved: !!matches && !issue, changed: !!prior && !matches }
-    })
-    // This is a projection of the actual plan. It neither adds recipients nor grants access.
-    for (const step of m.plan?.steps ?? []) {
-      const member = members.find(row => row.id === step.assistantId)
-      if (!member) continue
-      const prerequisites = step.needs.map(key => {
-        const previous = m.plan?.steps.find(s => s.key === key)
-        return members.find(row => row.id === previous?.assistantId)?.name ?? '上游成果'
-      })
-      if (step.gated && m.plan?.confirmation === 'required') prerequisites.unshift('你确认规则')
-      const responsibility = step.independent ? '独立验收'
-        : m.checks.some(c => c.stepKey === step.key) ? '只读核对并提交文件与版本'
-        : step.write ? '先核对修改范围' : step.role === 'test' && step.readOnly ? '拟定测试预案'
-        : step.role === 'spec' && step.readOnly ? '梳理规则' : step.readOnly ? '只读分析' : '按分工办理'
-      member.assignment = responsibility + (prerequisites.length ? ' · 等待' + prerequisites.join('、') : '')
-    }
-    return {
-      hostId: m.hostId, revision: m.audience?.revision ?? 0, required, members,
-      removed: m.audience?.members.filter(x => !ctx.memberIds.includes(x.id)).map(x => x.name) ?? [],
-      needsConfirmation: required.some(id => !members.some(x => x.id === id && x.approved)),
-    }
-  }
-
-  confirmAudience(m: ChannelMatter, choice: AudienceChoice, required: string[]) {
-    const ctx = this.context(m.conversationId)
-    const selected = new Set(choice.members.map(x => x.id))
-    if (choice.revision !== (m.audience?.revision ?? 0) || selected.size !== choice.members.length ||
-        required.some(id => !selected.has(id))) forbidden('接收名单或版本已变化，请重新核对。')
-    const members = choice.members.map(x => {
-      const { row, issue } = this.recipient(m, x.id, ctx)
-      if (issue || row.digest !== x.digest) forbidden(row.name + '：' + (issue || '服务或共享范围已变化，请重新核对。'))
-      return row
-    })
-    return { revision: choice.revision + 1, members }
   }
 
   assertRecipient(m: ChannelMatter, id: string, project?: string | null, pinned?: string, receipt = false) {

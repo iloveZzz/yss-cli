@@ -1,12 +1,12 @@
 import { accessSync, constants } from 'node:fs'
-import { dirname, resolve, sep } from 'node:path'
+import { basename, dirname, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { inside } from '../../../../kernel/paths.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
 import type { PathCheckRequest, PathCheckResult, PathIssue, PathRole, PathTarget } from '../../../../protocol/contracts/project-path-check.js'
 import { inspectAncestorHead, inspectChannelProject, inspectEmptyBaseline, inspectProjectGit } from '../../../execution-sandbox/index.js'
 import type { LocalBotsAdminContext } from './admin-types-and-options.js'
-import { directoryState, PathConflict, rejectHome, safeProjectPath, suggestedHomeParents } from './channel-home-files.js'
+import { directoryPin, directoryState, PathConflict, rejectHome, safeProjectPath, suggestedHomeParents } from './channel-home-files.js'
 import { possibleRollback } from './project-inspection.js'
 import type { Access, ProjectOperations, Services } from './project-operations.js'
 
@@ -94,6 +94,7 @@ export async function checkProjectPaths(ctx: LocalBotsAdminContext, projects: Pr
     return heads.get(root)!
   }
 
+  const productLayout = input.source === 'setup' && input.targets.some(t => t.role === 'spec' && t.kind === 'new')
   async function check(target: PathTarget, candidate = false, parentOnly = false): Promise<Checked> {
     signal.throwIfAborted()
     const result: Checked = { target }
@@ -101,10 +102,12 @@ export async function checkProjectPaths(ctx: LocalBotsAdminContext, projects: Pr
       ...result, issue: { code, roles: [target.role], ...fields },
     })
     if (!target.root) return result
+    if (!parentOnly && productLayout && target.kind === 'new' && input.projectKey &&
+        basename(target.root) !== input.projectKey + '-' + target.role) return issue('NAME_MISMATCH')
     try {
-      const { root, pin, channelParent, sharedRoot, subpath } = await projects.location(target.root, access, registered, inspect, parentOnly, target.kind==='reuse')
+      const { root, pin, channelParent, sharedRoot, subpath } = await projects.location(target.root, access, registered, inspect, parentOnly, target.kind==='reuse', productLayout && shared(target))
       const ancestor = dirname(root)
-      if (target.kind === 'new' && !pin) accessSync(ancestor, constants.W_OK | constants.X_OK)
+      if (target.kind === 'new' && !pin) accessSync(productLayout && shared(target) && !directoryPin(ancestor) ? dirname(ancestor) : ancestor, constants.W_OK | constants.X_OK)
       if (parentOnly) return result
       result.pin = pin
       await projects.authorize(root, access)
@@ -148,7 +151,7 @@ export async function checkProjectPaths(ctx: LocalBotsAdminContext, projects: Pr
   const changes: PathRole[] = following.map(t => t.role)
   const onlyParent = input.phase === 'parent'
   const derived = (dir: string, t: PathTarget) => ({
-    ...t, root: dir ? dir + sep + (input.projectKey || 'product') + '-' + t.role : '',
+    ...t, root: dir ? dir + sep + (productLayout ? (input.projectKey || 'product') + sep : '') + (input.projectKey || 'product') + '-' + t.role : '',
   })
   const rows: Checked[] = []
   for (const target of input.targets) {

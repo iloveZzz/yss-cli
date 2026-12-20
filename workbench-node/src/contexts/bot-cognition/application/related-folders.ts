@@ -7,6 +7,10 @@ import type { BotHomeMap, BotHomeMember } from '../../spec-governance/index.js'
 import { computeBotFolderScope, type StoredOptions } from './admin/admin-types-and-options.js'
 
 export type SavedSibling = { id: string; name: string }
+export function visibleMembers(map: WorkspaceMap) {
+  return map.members.filter(member => !map.productLayout || member.choices.some(c => c.active && !c.denied))
+}
+
 export type ScopeAccess = (projectId: string | undefined, mode: 'read' | 'write') => Promise<void>
 export type WorkspaceChoice = BotHomeMember['choices'][number] & {
   identity?: string; denied?: string; viewOnly?: boolean; allowedDirectories?: string[]; source?: 'project' | 'home' | 'manual'

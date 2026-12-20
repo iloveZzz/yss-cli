@@ -57,6 +57,7 @@ pub struct ScaffoldInputs {
 pub struct ScaffoldRequest {
     pub product_name: Option<String>,
     pub home_id: Option<String>,
+    pub sibling_home: bool,
     pub architecture: Architecture,
     pub input: ScaffoldInputs,
     pub output_dir: PathBuf,
@@ -174,19 +175,31 @@ pub fn catalog(bundle: &Bundle) -> Result<CatalogReport> {
 pub fn resolve_inputs(bundle: &Bundle, requested: &ScaffoldInputOptions) -> Result<ScaffoldInputs> {
     context::resolve(&context::catalog(bundle)?, requested)
 }
-pub(super) fn upstream(product: Option<&str>, home: Option<&str>) -> Result<String> {
+pub(super) fn upstream(product: Option<&str>, home: Option<&str>, sibling: bool) -> Result<String> {
     match (product, home) {
         (None, None) => Ok("上游产品 Home 尚未绑定。".into()),
         (Some(name), Some(id))
             if !name.trim().is_empty()
                 && name.chars().count() <= 96
                 && !id.is_empty()
-                && id.chars().count() <= 100
+                && (id.chars().count() <= 100 || id.len() <= 128)
                 && name
                     .chars()
                     .all(|c| c.is_alphanumeric() || " _.-".contains(c))
                 && id.chars().all(|c| c.is_alphanumeric() || "_.-".contains(c)) =>
         {
+            if sibling {
+                if !id.ends_with("-spec")
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                {
+                    return Err(YssError::new(ErrorCode::InvalidInput, "上游工程名无效"));
+                }
+                return Ok(format!(
+                    "产品「{name}」的上游 Home 为 `{id}`。[仓库地图](../{id}/REPOSITORIES.md) · [产品范围](../{id}/wiki/scope.md) · [业务规格](../{id}/docs/spec/)"
+                ));
+            }
             Ok(format!(
                 "产品「{name}」的上游 Home 标识为 `{id}`。按工作台或本机绑定定位 Home，查阅仓库地图 `REPOSITORIES.md`、范围 `wiki/scope.md` 和规格 `docs/spec/`。"
             ))
@@ -234,7 +247,11 @@ pub fn render(
                 "Server 负责启动，Service 承载服务，Repository 负责持久化。",
             ),
         };
-        let home = upstream(request.product_name.as_deref(), request.home_id.as_deref())?;
+        let home = upstream(
+            request.product_name.as_deref(),
+            request.home_id.as_deref(),
+            request.sibling_home,
+        )?;
         let modules = modules(request.architecture).join("、");
         put(
             &mut tree,

@@ -12,9 +12,11 @@ import {
   ArrowUp,
   Square,
   ChevronDown,
-  Bot,
 } from '@lucide/vue'
-import blue from '@/assets/bot/blue.webp'
+import BotPortrait from '@/components/bot-portrait/BotPortrait.vue'
+import { botAvatarStyle } from './appearance'
+
+const assistant = { shape: 'crop', color: 'teal' } as const
 const props = defineProps<{ full: boolean; thread: string }>()
 const emit = defineEmits<{ thread: [t: string] }>()
 const expanded = ref(false),
@@ -31,7 +33,7 @@ function send() {
 <template>
   <article class="example" :class="{ full }">
     <div class="chathead">
-      <img :src="blue" alt="" />
+      <BotPortrait :avatar="assistant" :variant="botAvatarStyle" />
       <div>
         <strong>{{ props.thread === '频道' ? '交付协作' : '研发助手' }}</strong>
         <p class="note">{{ thread === '频道' ? '频道 · 3 位成员' : '个人助手 · YSS 工作台' }}</p>
@@ -51,7 +53,7 @@ function send() {
       <p class="bubble">
         {{ thread === '频道' ? '今天有哪些事项需要我确认？' : '帮我看下本周的交付进度。' }}
       </p>
-      <div class="agent"><Bot /> 研发助手 <time>10:24</time></div>
+      <div class="agent"><BotPortrait :avatar="assistant" :variant="botAvatarStyle" /> 研发助手 <time>10:24</time></div>
       <div class="prose">
         <p v-if="thread === '频道'">
           本周还有 <b>1 项</b> 待确认。请核对「项目概览」的界面调整，测试记录已由质量助手补齐。

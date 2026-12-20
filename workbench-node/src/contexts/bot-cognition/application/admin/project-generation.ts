@@ -81,7 +81,8 @@ export async function generationRequest(
       rejectHome('当前 CLI 不支持原地生成。请升级、改用不存在的新目录或仅安装工程资源。')
     const output = {
       root: dirname(root),
-      ...(home && catalog.productHome ? { variables: { projectName: input.name, homeId: home.entryId } } : {}),
+      ...(home && catalog.productHome ? { variables: { projectName: input.name, homeId: home.entryId,
+        ...(input.layout === 'product' && dirname(home.root) === dirname(root) ? { siblingHome: 'true' } : {}) } } : {}),
       ...(intoEmpty ? { intoEmpty } : {}),
     }
     if (role === 'frontend')
@@ -120,11 +121,17 @@ export async function generationRequest(
   if (product && role === 'spec') {
     const catalog = (await engine.catalog(signal)).scaffold as Record<string, unknown>
     if (!catalog.productHome) rejectHome('当前 CLI 缺少产品身份与 Wiki 初始化能力，请升级 CLI 后重新预览。')
+    if (input.layout === 'product') variables.productLayout = 'true'
     variables.projectKey = product
     variables.projectName = input.name
     for (const key of ['businessDomain', 'teamSize', 'productScope'] as const) {
       if (input[key]) variables[key] = input[key]
     }
+  }
+  if (home && input.layout === 'product' && (role === 'backend' || role === 'frontend')) {
+    variables.productName = input.name
+    variables.homeId = home.entryId
+    if (dirname(home.root) === dirname(root)) variables.siblingHome = 'true'
   }
   return {
     variables,

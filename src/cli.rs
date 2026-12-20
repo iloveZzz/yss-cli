@@ -921,6 +921,8 @@ fn dispatch<'a>(
                 &crate::scaffold::frontend::FrontendRequest {
                     product_name: args.product_name,
                     home_id: args.home_id,
+                    sibling_home: false,
+                    pending_product: false,
                     input: crate::scaffold::frontend::FrontendInputs {
                         project_name: args.project_name,
                     },
@@ -1031,6 +1033,7 @@ fn scaffold_report<'a>(
     let request = ScaffoldRequest {
         product_name: args.product_name,
         home_id: args.home_id,
+        sibling_home: false,
         architecture,
         output_dir: args.output_dir,
         destination: crate::scaffold::Destination::from_flag(args.into_empty),

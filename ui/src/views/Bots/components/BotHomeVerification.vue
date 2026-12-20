@@ -2,7 +2,7 @@
 import { ref, shallowRef } from 'vue'
 import { Button } from '@/components/ui/button'
 import { errorMessage } from '@/services/workbench'
-import { verifyHomeProject, type HomeCheckResult } from '@/services/workbench-matters'
+import { verifyHomeProject, type HomeCheckResult } from '@/services/workbench-home-check'
 
 const props = defineProps<{ conversationId:string; projectId:string; homeId:string; scopeVersion:string }>()
 const preview = shallowRef<HomeCheckResult>()

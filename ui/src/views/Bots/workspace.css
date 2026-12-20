@@ -5749,17 +5749,9 @@
 .bot-stage:has(.matter-channel-bar) .bot-messages { container-type: inline-size; }
 @media (max-width: 720px) {
   .bot-stage:has(.matter-channel-bar) .bot-composer { max-height: 48dvh; overflow-y: auto; }
-  .matter-composer [data-slot="button"], .matter-card [data-slot="button"] { min-height: 44px; }
 }
 
-/* Channel actions use the same accent as the workbench dialogs. */
-.bot-workbench :is(.matter-directory, .matter-card, .matter-detail, .matter-composer) {
-  --primary: var(--desk-action, #365fd5);
-  --primary-foreground: #fff;
-  --yss-color-primary-control: var(--primary);
-}
-
-/* Channel identity stays visible while the selected matter or tool pane changes. */
+/* Keep the channel identity visible when opening tools. */
 .channel-identity {
   display: flex;
   align-items: center;
@@ -5782,7 +5774,7 @@
 .channel-identity button:enabled:hover { background: var(--muted); }
 .channel-identity svg { width: 14px; height: 14px; flex: none; }
 .channel-identity b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); font-weight: 550; }
-/* Follow the space left after the settings and matter panes open. */
+/* Follow the space left after the settings pane opens. */
 @container channel-bar (width < 1050px) {
   .channel-count { display: none; }
   .channel-identity b { max-width: 9cqi; }

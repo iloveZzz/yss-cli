@@ -364,7 +364,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
                 />
                 <Button v-if="!selectedNode.maskedUnauthorized && selectedNode.task.matterId && !selectedNode.task.sourceTombstone"
                   type="button" variant="outline" size="sm"
-                  @click="emit('openMatter', selectedNode.task.rootConversationId, selectedNode.task.matterId); emit('update:open', false)">返回原事项</Button>
+                  @click="emit('openMatter', selectedNode.task.rootConversationId, selectedNode.task.matterId); emit('update:open', false)">返回原话题</Button>
                 <Button
                   v-if="selectedNode.canOpenConversation && selectedNode.task.calleeConversationId"
                   type="button"

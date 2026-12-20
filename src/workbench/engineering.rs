@@ -54,6 +54,9 @@ pub struct EngineeringRequest {
     pub project_name: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub into_empty: bool,
+    // Planning only. Final execution requires a new preview pinned to the created parent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_product: bool,
     pub backend: Option<scaffold::ScaffoldInputs>,
     pub upgrade: Option<UpgradeOptions>,
 }
@@ -520,6 +523,10 @@ fn backend_request(
     Ok(scaffold::ScaffoldRequest {
         product_name: request.variables.get("projectName").cloned(),
         home_id: request.variables.get("homeId").cloned(),
+        sibling_home: request
+            .variables
+            .get("siblingHome")
+            .is_some_and(|v| v == "true"),
         architecture: if matches!(request.operation, EngineeringOperation::ScaffoldDdd7) {
             scaffold::Architecture::Ddd7
         } else if matches!(request.operation, EngineeringOperation::ScaffoldDdd) {
@@ -544,6 +551,11 @@ fn frontend_request(
     Ok(scaffold::frontend::FrontendRequest {
         product_name: request.variables.get("projectName").cloned(),
         home_id: request.variables.get("homeId").cloned(),
+        sibling_home: request
+            .variables
+            .get("siblingHome")
+            .is_some_and(|v| v == "true"),
+        pending_product: request.pending_product,
         input: scaffold::frontend::FrontendInputs {
             project_name: request
                 .project_name
@@ -823,7 +835,65 @@ fn build_preview(
     request.root = checked_root(&request.root, data_dir)?.display().to_string();
     let bundle = bundle::load(bundle_bytes)?;
     let context = GenerationContext::capture()?;
-    let report = report(&bundle, &request, &context, cancel)?;
+    let report = if request.pending_product {
+        // Check the single missing product directory through the existing parent.
+        // No temporary checkout and no executable preview for a path without a parent.
+        let path = Path::new(&request.root);
+        let init = matches!(request.operation, EngineeringOperation::Init);
+        let product = if init {
+            path.parent().ok_or_else(|| invalid("工程缺少产品目录"))?
+        } else if matches!(
+            request.operation,
+            EngineeringOperation::ScaffoldDdd
+                | EngineeringOperation::ScaffoldDdd7
+                | EngineeringOperation::ScaffoldMvc
+                | EngineeringOperation::ScaffoldFrontend
+        ) && !request.into_empty
+        {
+            path
+        } else {
+            return Err(invalid("仅新建工程支持待创建的产品目录"));
+        };
+        let parent = Root::open(
+            product
+                .parent()
+                .ok_or_else(|| invalid("产品目录缺少父目录"))?,
+        )?;
+        let name = RelPath::new(
+            product
+                .file_name()
+                .and_then(|v| v.to_str())
+                .ok_or_else(|| invalid("产品目录名无效"))?,
+        )?;
+        if parent.inspect(&name)? != FileSnapshot::Missing {
+            return Err(invalid("产品目录已变化，请重新预览"));
+        }
+        let mut projected = request.clone();
+        if init {
+            // Render the new tree using the missing slot, preserving the actual project name.
+            let child = RelPath::new(
+                path.file_name()
+                    .and_then(|v| v.to_str())
+                    .ok_or_else(|| invalid("工程名无效"))?,
+            )?;
+            projected.root = product.display().to_string();
+            projected
+                .variables
+                .entry("projectName".into())
+                .or_insert_with(|| child.as_str().to_owned());
+        }
+        let mut result = report(&bundle, &projected, &context, cancel)?;
+        if init {
+            result["root"] = json!(request.root);
+        }
+        parent.revalidate()?;
+        if parent.inspect(&name)? != FileSnapshot::Missing {
+            return Err(invalid("产品目录已变化，请重新预览"));
+        }
+        result
+    } else {
+        report(&bundle, &request, &context, cancel)?
+    };
     // Pin a moving online latest release to the exact previewed version.
     if matches!(request.operation, EngineeringOperation::Upgrade)
         && let Some(options) = &mut request.upgrade
@@ -836,7 +906,14 @@ fn build_preview(
     }
     Ok(EngineeringPreview {
         id: fs::unique_id()?,
-        fingerprint: fingerprint(&request, &report, &context, &bundle)?,
+        fingerprint: if request.pending_product {
+            Sha256::of(&codec::encode_json(
+                &json!({"pending":request,"report":report,"bundle":bundle.digest}),
+            )?)
+            .to_string()
+        } else {
+            fingerprint(&request, &report, &context, &bundle)?
+        },
         request,
         report,
         bundle_digest: bundle.digest.as_str().into(),
@@ -850,6 +927,9 @@ fn run_preview(
     preview: EngineeringPreview,
     cancel: &Cancellation,
 ) -> Result<Value> {
+    if preview.request.pending_product {
+        return Err(invalid("须在创建产品目录后重新预览工程"));
+    }
     validate_destination(&preview.request)?;
     checked_root(&preview.request.root, data_dir)?;
     cancel.check()?;

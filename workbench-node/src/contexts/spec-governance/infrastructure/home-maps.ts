@@ -1,3 +1,5 @@
+import { projectRoles, registrationName, renderChannelMap, scenarioMapDigest, type ChannelHomeTarget } from './scenario-map.js'
+export type { ChannelHomeTarget } from './scenario-map.js'
 import { execFile } from 'node:child_process'
 import { lstatSync, readdirSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -36,7 +38,7 @@ const importInput = z.object({
 }).strict()
 const homeType = z.object({
   id: identifier, root: localPath, name: z.string().nullish(), sourcePath: localPath, sourceDigest: digest,
-  rows: rowsType, warnings: z.array(z.string()), requiresReview: z.boolean(), importedAt: z.string(),
+  scenarioMapDigest: digest.optional(), rows: rowsType, warnings: z.array(z.string()), requiresReview: z.boolean(), importedAt: z.string(),
 })
 type Home = z.infer<typeof homeType>
 const bindingType = z.object({ entryId: z.string(), rootPath: localPath, projectId: identifier.nullish() }).strict()
@@ -225,7 +227,17 @@ function defaultMap(root: Directory) {
   }
 }
 
-export function importHome(store: WorkbenchStore, input: unknown) {
+function matchingRows(home: Home, current: ReturnType<typeof readMap>) {
+  if (home.sourceDigest === current.sourceDigest) return home.rows
+  if (!home.scenarioMapDigest || scenarioMapDigest(current.source) !== home.scenarioMapDigest) return
+  const parsed = parseTable(current.source)
+  if (parsed.warnings.some(w => !w.endsWith('的 Git 身份需要人工核对。')) ||
+    parsed.rows.length !== home.rows.length || parsed.rows.some((r,i) => r.id !== home.rows[i].id)) return
+  return rowsType.safeParse(home.rows.map((row,i) => ({ ...row, responsibility: parsed.rows[i].responsibility,
+    documents: parsed.rows[i].documents }))).data
+}
+
+export function importHome(store: WorkbenchStore, input: unknown, productLayout = false) {
   const request = importInput.parse(input)
   const root = homeDirectory(request.root)
   const sourcePath = request.sourcePath ?? defaultMap(root)
@@ -236,7 +248,7 @@ export function importHome(store: WorkbenchStore, input: unknown) {
   const rows = checkRows(parsed.rows, original.rows)
   const existing = store.extensionRows('homeImport').find(home => home.root === root.path && home.sourcePath === sourcePath)
   const id = existing ? identifier.parse(existing.id) : newId()
-  const home = { id, root: root.path, name: mapTitle(source), sourcePath, sourceDigest, rows,
+  const home = { id, ...(productLayout || existing?.scenarioMapDigest ? { scenarioMapDigest: scenarioMapDigest(source) } : {}), root: root.path, name: mapTitle(source), sourcePath, sourceDigest, rows,
     warnings: parsed.warnings, requiresReview: !!parsed.warnings.length, importedAt: new Date().toISOString() }
   if (existing && existing.sourceDigest === sourceDigest && existing.requiresReview === home.requiresReview &&
       JSON.stringify(existing.warnings) === JSON.stringify(home.warnings) &&
@@ -244,7 +256,7 @@ export function importHome(store: WorkbenchStore, input: unknown) {
   return store.saveExtension('homeImport', id, home)
 }
 
-async function verifyCheckout(row: HomeRow, directory: Directory, exactRoot = false) {
+async function verifyCheckout(row: HomeRow, directory: Directory, exactRoot = false, localProduct = false) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
   async function git(...args: string[]) {
     try {
@@ -268,7 +280,7 @@ async function verifyCheckout(row: HomeRow, directory: Directory, exactRoot = fa
     throw issue('绑定目录与地图中的仓内子路径不一致。', row.id, 409, 'CONFLICT')
   }
   unchanged(directory)
-  if (!expectedRemote && exactRoot) {
+  if ((!expectedRemote || localProduct) && exactRoot) {
     const identity = [directory.path, directory.dev.toString(), directory.ino.toString()]
     for (const flag of ['--absolute-git-dir', '--git-common-dir']) {
       const gitPath = resolve(directory.path, await git('rev-parse', flag))
@@ -278,7 +290,7 @@ async function verifyCheckout(row: HomeRow, directory: Directory, exactRoot = fa
       identity.push(info.path, String(info.dev), String(info.ino), String(lstatSync(info.path, { bigint: true }).birthtimeNs))
     }
     await git('rev-parse', '--verify', 'HEAD^{commit}')
-    identity.push(sha256(await git('remote', '-v')))
+    if (!localProduct) identity.push(sha256(await git('remote', '-v')))
     unchanged(directory)
     return sha256(JSON.stringify(identity))
   }
@@ -319,7 +331,8 @@ export async function listHomes(store: WorkbenchStore, homeId?: string) {
       sourceError = { message: error.message, context: error.context }
     }
     const binding = bindings.get(home.id)
-    const stale = home.requiresReview || current?.sourceDigest !== home.sourceDigest || (binding !== undefined &&
+    const currentRows = current && matchingRows(home, current)
+    const stale = home.requiresReview || !currentRows || (binding !== undefined &&
       (binding.sourceDigest !== home.sourceDigest ||
         (binding.rowsDigest ? binding.rowsDigest !== rowsDigest(home) : binding.updatedAt < home.importedAt)))
     const projectIds = new Set(projects.filter(project => project.rootPath === home.root).map(project => String(project.id)))
@@ -331,7 +344,7 @@ export async function listHomes(store: WorkbenchStore, homeId?: string) {
       try { directory = checkoutDirectory(entry.rootPath) } catch { /* Keep the saved binding visible. */ }
       if (directory && row && !stale) {
         try {
-          const current = await verifyCheckout(row, directory, !!entry.localIdentity)
+          const current = await verifyCheckout(row, directory, !!entry.localIdentity, !!home.scenarioMapDigest)
           if (entry.localIdentity && current !== entry.localIdentity) identityMismatch = true
         } catch { identityMismatch = true }
         if (!identityMismatch && entry.projectId &&
@@ -341,21 +354,10 @@ export async function listHomes(store: WorkbenchStore, homeId?: string) {
       }
       entries.push({ ...entry, available: !!directory, identityMismatch })
     }
-    result.push({ ...home, name: (current && mapTitle(current.source)) ?? home.name ?? null,
+    result.push({ ...home, rows: currentRows ?? home.rows, name: (current && mapTitle(current.source)) ?? home.name ?? null,
       projectIds: Array.from(projectIds).sort(), stale, bindings: entries, sourceError })
   }
   return { homes: result }
-}
-
-const projectRoles = new Set(['spec', 'backend', 'frontend'])
-
-// A role identifies a row within a Home. The local project is named after its checkout.
-function registrationName(entryId: string, rootPath: string, product: Home['name']) {
-  if (!projectRoles.has(entryId)) return entryId
-  const folder = basename(rootPath)
-  if (!projectRoles.has(folder)) return folder
-  const prefix = product?.trim() || basename(dirname(rootPath))
-  return prefix ? prefix + '-' + folder : folder
 }
 
 // Only repair untouched registrations created by the very same Home binding.
@@ -414,11 +416,11 @@ export async function bindHome(workbench: Workbench, input: unknown, forChannel 
     await verifyCheckout(row, directory)
     // Plain folders remain usable in the Home manager. Bot access additionally
     // requires a positively identified Git checkout at an explicitly bound path.
-    const localIdentity = rowRemote(row) ? undefined : await verifyCheckout(row, directory, true).catch(() => undefined)
+    const localIdentity = rowRemote(row) && !home.scenarioMapDigest ? undefined : await verifyCheckout(row, directory, true, !!home.scenarioMapDigest).catch(() => undefined)
     const prior = forChannel && previous ? bindingRecord.parse(previous).bindings.find(b => b.entryId === entryId) : undefined
     if (prior?.localIdentity && prior.localIdentity !== localIdentity)
       throw issue('本机 Git 身份已变化，请先在产品 Home 重新核对。', entryId)
-    if (forChannel && !rowRemote(row) && !localIdentity) throw issue('无法核验本机 Git 身份。', entryId)
+    if (forChannel && (!rowRemote(row) || home.scenarioMapDigest) && !localIdentity) throw issue('无法核验本机 Git 身份。', entryId)
     targets.push({ entryId, directory, localIdentity })
   }
   verifyMap()
@@ -478,6 +480,7 @@ export interface BotHomeMember {
 }
 
 export interface BotHomeMap {
+  productLayout?: boolean
   id: string
   name: string
   root: string
@@ -491,6 +494,11 @@ function memberFingerprint(row: HomeRow) {
 
 function botMapRows(store: WorkbenchStore, root: Directory, sourcePath: string, home?: Home) {
   const { source, sourceDigest } = readMap(store, root, sourcePath)
+  if (home?.scenarioMapDigest) {
+    const rows = !home.requiresReview && matchingRows(home, { source, sourceDigest })
+    if (!rows) throw issue('产品地图的成员、身份、权限或表格结构已变化，请重新核对。', undefined, 409, 'CONFLICT')
+    return { name: mapTitle(source) ?? basename(root.path), rows, sourceDigest: home.sourceDigest }
+  }
   const parsed = parseTable(source)
   const rows = parsed.warnings.length
     ? home?.sourceDigest === sourceDigest && !home.requiresReview ? home.rows : null
@@ -501,16 +509,16 @@ function botMapRows(store: WorkbenchStore, root: Directory, sourcePath: string, 
 
 // A row without a known remote never participates in sibling/README discovery.
 async function verifiedLocalBinding(store: WorkbenchStore, home: Home | undefined, sourceDigest: string, row: HomeRow) {
-  if (!home || home.requiresReview || home.sourceDigest !== sourceDigest || rowRemote(row)) return
+  if (!home || home.requiresReview || home.sourceDigest !== sourceDigest || (rowRemote(row) && !home.scenarioMapDigest)) return
   const saved = bindingRecord.safeParse(store.extensionById('homeBinding', home.id)).data
   if (!saved || saved.sourceDigest !== sourceDigest || saved.rowsDigest !== rowsDigest(home)) return
   const bound = saved.bindings.find(e => e.entryId === row.id)
   if (!bound?.localIdentity || !bound.projectId || internalCheckout(store.directory, bound.rootPath)) return
   const project = store.rows('projects').find(p => p.id === bound.projectId && p.rootPath === bound.rootPath)
-  if (!project || ['removed', 'archived'].includes(String(project.disposition))) return
+  if (!project || (home.scenarioMapDigest && !project.active) || ['removed', 'archived'].includes(String(project.disposition))) return
   try {
     const dir = checkoutDirectory(bound.rootPath)
-    if (dir.path !== bound.rootPath || await verifyCheckout(row, dir, true) !== bound.localIdentity) return
+    if (dir.path !== bound.rootPath || await verifyCheckout(row, dir, true, !!home.scenarioMapDigest) !== bound.localIdentity) return
     return { path: dir.path, fingerprint: sha256(JSON.stringify([memberFingerprint(row),
       sourceDigest, saved.rowsDigest, bound.projectId, bound.localIdentity])) }
   } catch { return }
@@ -637,7 +645,7 @@ export async function discoverBotHomeMaps(store: WorkbenchStore, anchor: string,
       const pin = await verifiedLocalBinding(store, candidate.home, map.sourceDigest, row)
       if (pin) local.set(row.id, pin)
     }
-    const rootRows = map.rows.filter(row => rowRemote(row) || local.has(row.id))
+    const rootRows = map.rows.filter(row => local.has(row.id) || (!candidate.home?.scenarioMapDigest && rowRemote(row)))
     if (root !== dir.path && !Array.from(local.values()).some(item => item.path === root) &&
         !(await Promise.all(rootRows.filter(row => rowRemote(row)).map(row => candidateCheckout(row, root)))).some(Boolean)) continue
     const binding = candidate.home
@@ -692,7 +700,7 @@ export async function discoverBotHomeMaps(store: WorkbenchStore, anchor: string,
       }
     }))
     if (!members.some(member => member.choices.some(choice => choice.root === dir.path))) continue
-    maps.push({ id, name: map.name, root: dir.path, sourcePath: candidate.sourcePath, members })
+    maps.push({ id, ...(candidate.home?.scenarioMapDigest ? { productLayout: true } : {}), name: map.name, root: dir.path, sourcePath: candidate.sourcePath, members })
   }
   return maps
 }
@@ -701,22 +709,13 @@ export async function verifyBotHomeMember(store: WorkbenchStore, map: BotHomeMap
   const existing = recordedHomes(store).find(home => home.root === map.root && home.sourcePath === map.sourcePath)
   const { rows, sourceDigest } = botMapRows(store, checkoutDirectory(map.root), map.sourcePath, existing)
   const row = rows.find(item => item.id === member.key)
-  const local = row && !rowRemote(row) ? await verifiedLocalBinding(store, existing, sourceDigest, row) : undefined
+  const local = row && (existing?.scenarioMapDigest || !rowRemote(row)) ? await verifiedLocalBinding(store, existing, sourceDigest, row) : undefined
   const internal = absoluteDirectory(store.directory)
   if (!row || internalCheckout(internal, root) || internalCheckout(internal, map.root) ||
-      (rowRemote(row) ? memberFingerprint(row) !== member.fingerprint || !await candidateCheckout(row, root)
+      (rowRemote(row) && !existing?.scenarioMapDigest ? memberFingerprint(row) !== member.fingerprint || !await candidateCheckout(row, root)
         : !local || local.path !== root || local.fingerprint !== member.fingerprint)) {
     throw issue('Home 成员或检出身份已变化，请重新核对。', member.key, 409, 'CONCURRENT_CHANGE')
   }
-}
-
-export interface ChannelHomeTarget {
-  subpath?: string
-  remoteUrl?: string
-  localOnly?: boolean
-  rootPath: string
-  entryId: string
-  role: 'spec' | 'backend' | 'frontend'
 }
 
 // Only create a missing map. Existing tables are reused as-is, including
@@ -744,14 +743,7 @@ export function channelMapPreview(store: WorkbenchStore, targets: ChannelHomeTar
     })
     if (new Set(targets.map(t => t.entryId)).size !== targets.length) throw issue('地图标识重复，请核对已有绑定。')
   }
-  const roles = { spec: '产品规格与原型', backend: '后端实现', frontend: '前端实现' }
-  let source = '# ' + name + ' 产品仓库地图\n\nSpec 兼任产品 Home，词汇以 CONTEXT.md 为准，跨仓决策见 docs/adr/。按地图标识在工作台或本机绑定中定位检出，权限以实际授权为准。\n\n' +
-    '| 工程标识 | 职责 | 托管与权限 | Git 身份与子路径 | 资料入口 | Tracker 归属 | 关联 | 查找提示 |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n'
-  for (const t of targets)
-    source += '| ' + t.entryId + ' | ' + roles[t.role] + ' | 自管 · 按授权 | ' +
-      (t.localOnly ? '本地仓，无远程' : t.remoteUrl ?? '远程待核实') + ' · 子路径 `' + (t.subpath ?? '.') + '` | ' +
-      (t.role === 'spec' ? 'wiki/index.md · CONTEXT.md · docs/spec/ · prototypes/ · docs/adr/' : 'README.md') +
-      ' | 待核实 | ' + (t.role === 'spec' ? '产品 Home' : '遵循产品 Home') + ' | 按标识核对绑定 |\n'
+  let source = renderChannelMap(targets, name, rootPath)
   let create = true
   if (lstatSync(rootPath, {throwIfNoEntry:false})) {
     const root = checkoutDirectory(rootPath)
@@ -791,7 +783,7 @@ export async function adoptChannelMap(workbench: Workbench, targets: ChannelHome
   const map = channelMapPreview(workbench.store, targets, name)
   if (map.digest !== expected) throw issue('仓库地图或本机绑定发生变化，请重新预览。', undefined, 409, 'CONCURRENT_CHANGE')
   if (map.create) writeFileSync(join(root, map.sourcePath), map.source, {flag:'wx', mode:0o644})
-  const imported = importHome(workbench.store, { root, sourcePath: map.sourcePath, rows: map.rows })
+  const imported = importHome(workbench.store, { root, sourcePath: map.sourcePath, rows: map.rows }, !!targets[0].productLayout)
   const sourceDigest = sha256(map.source)
   if (imported.sourceDigest !== sourceDigest) throw issue('地图文件已改变，请重新预览。')
   return bindHome(workbench, {homeId: imported.id, sourceDigest,

@@ -16,7 +16,7 @@ const receipt = computed(() => props.node.receipt)
 const receiver = computed(() => props.node.task.callerAssistantId === receipt.value?.recipientId
   ? props.node.task.callerAssistantNameSnapshot : receipt.value?.recipientId)
 const allowed = computed(() => !props.readOnly && !props.stalled && !expired.value && !dshReadOnlyView.value
-  && !props.node.maskedUnauthorized && receipt.value?.canRecover)
+  && !props.node.task.matterId && !props.node.maskedUnauthorized && receipt.value?.canRecover)
 
 async function recover() {
   const batchId = confirmBatch.value
@@ -26,7 +26,7 @@ async function recover() {
   notice.value = ''
   try {
     const { task } = props.node
-    const result = await recoverDelegationSummary(task.rootConversationId, task.matterId ?? null, batchId)
+    const result = await recoverDelegationSummary(task.rootConversationId, null, batchId)
     notice.value = [result.resumedIds.length ? '已接续汇总，请核对处理进度。' : '未启动新的汇总。',
       ...result.skipped.map(item => item.id + ' · ' + item.reason)].join(' ')
   } catch (cause) {
@@ -54,7 +54,7 @@ async function recover() {
       <DialogContent class="max-h-[calc(100dvh-24px)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>只恢复汇总</DialogTitle>
-          <DialogDescription>核对 {{ receiver }} 在「{{ node.task.title }}」所在批次的处理进度。保留成员结果，仅接续缺失的处理，自动汇总仍消耗事项预算。</DialogDescription>
+          <DialogDescription>核对 {{ receiver }} 在「{{ node.task.title }}」所在批次的处理进度。保留成员结果，仅重新汇总已有回执。</DialogDescription>
         </DialogHeader>
         <p v-if="confirmBatch !== receipt.batchId" role="alert">回执已变更，请关闭后重新核对。</p>
         <DialogFooter>

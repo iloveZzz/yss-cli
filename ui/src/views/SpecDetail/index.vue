@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, BookOpen, Check, Copy, FileText, ListTodo, RefreshCw } from '@lucide/vue'
+import { ArrowLeft, BookOpen, Check, Copy, FileText, ListTodo, RefreshCw, X } from '@lucide/vue'
 import { useClipboard } from '@vueuse/core'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
@@ -42,8 +42,9 @@ const supplied = computed(() => {
   if (!doc || doc.text == null) return
   return { text: doc.text, digest: doc.version ?? readAt.value ?? '', readAt: readAt.value ?? '', specId: doc.specId }
 })
+const requestedClause = computed(() => param('clause') || param('ac') || param('fr'))
 const linked = computed(() => {
-  const clause = param('clause') || param('ac') || param('fr')
+  const clause = requestedClause.value
   return [...reader.value?.frs ?? [], ...reader.value?.acs ?? []].some(c => c.id === clause) ? clause : ''
 })
 const fact = computed(() => reader.value?.evidence.find(item =>
@@ -64,8 +65,11 @@ const question = computed(() => {
     default: return undefined
   }
 })
+// An invalid bookmark still opens the overview. If a clause disappears while
+// being read, keep its list mounted so the reader can choose where to go next.
+const viewedClause = shallowRef('')
 const tab = computed(() => {
-  if ((param('clause') || param('ac') || param('fr')) && !linked.value) return 'overview'
+  if (requestedClause.value && !linked.value) return requestedClause.value === viewedClause.value ? 'clauses' : 'overview'
   if (fact.value) return 'playbook'
   if (param('fact') || (param('stage') || param('question')) && !question.value)
     return linked.value ? 'clauses' : 'overview'
@@ -73,6 +77,9 @@ const tab = computed(() => {
   if (param('tab') === 'clauses' || linked.value) return 'clauses'
   return 'overview'
 })
+watch([() => route.fullPath, linked], ([path, clause], [previous]) => {
+  if (path !== previous || clause || !reader.value) viewedClause.value = tab.value === 'clauses' ? clause : ''
+}, { immediate: true })
 const backClause = ref('')
 const returnFocus = shallowRef<HTMLElement>()
 const resource = computed(() => reader.value?.inline?.find(row => row.path === target.value?.path))
@@ -162,6 +169,13 @@ watch(tab, async (next, before) => {
 
 <template>
   <div ref="root" class="reader" :class="{ 'has-notices': reader?.notices.length }">
+    <div v-if="reader && error" class="refresh-notice">
+      <div role="alert" class="refresh-error flex items-center gap-2">
+        <span><strong>刷新失败，仍显示上次内容。</strong>{{ error }}</span>
+        <Button variant="outline" size="sm" @click="refresh()"><RefreshCw /> 重试</Button>
+        <Button variant="ghost" size="icon-sm" aria-label="关闭刷新提示" @click="error = ''"><X /></Button>
+      </div>
+    </div>
     <div class="reader-top">
       <img v-if="reader?.projectId" :src="appearance.iconFor(reader.projectId).src" width="42" height="42" alt="" />
       <div class="min-w-0">
@@ -176,8 +190,8 @@ watch(tab, async (next, before) => {
       </div>
       </div>
     </div>
-    <LoadingIndicator :active="busy" label="正在读取规格" />
-    <div v-if="error" role="alert" class="my-6 flex flex-wrap items-center gap-3">
+    <LoadingIndicator :active="busy && !reader" label="正在读取规格" />
+    <div v-if="!reader && error" role="alert" class="my-6 flex flex-wrap items-center gap-3">
       {{ error }} <Button variant="outline" @click="refresh(true)"><RefreshCw /> 重新读取</Button>
     </div>
     <template v-if="reader">
@@ -234,6 +248,13 @@ watch(tab, async (next, before) => {
 
 <style scoped>
 .reader { min-width:0; container:reader / inline-size }
+.refresh-notice { position:sticky; top:4px; z-index:3; height:0 }
+.refresh-error {
+  margin-left:auto; width:fit-content; max-width:min(100%, 34rem); padding:8px 12px;
+  color:var(--workbench-danger); background:var(--workbench-surface); font-size:13px;
+  border:1px solid var(--workbench-border); border-radius:8px; box-shadow:0 4px 14px rgb(0 0 0 / 9%);
+  overflow-wrap:anywhere;
+}
 .reader-top { display:flex; align-items:center; gap:13px; margin-bottom:12px }
 .source-line { display:flex; min-width:0; align-items:center; gap:10px; font-size:12px; margin-top:1px; color:var(--workbench-secondary) }
 .source-line > :not(.truncate) { flex-shrink:0 }

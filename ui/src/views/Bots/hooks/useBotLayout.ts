@@ -2,7 +2,6 @@ import { computed, reactive, type Ref } from 'vue'
 
 export const botPaneLimits = {
   nav: { min: 200, max: 420, default: 320 },
-  matter: { min: 300, max: 480, default: 356 },
   settings: { min: 280, max: 520, default: 380 },
   canvas: { min: 380, max: 920, default: 560 },
 } as const
@@ -13,7 +12,6 @@ export interface BotLayoutPreferences {
   // Only store explicit pixel widths. Omitted sides follow the usable window.
   navWidth?: number
   settingsWidth?: number
-  matterWidth: number
   canvasWidth: number
   navCollapsed: boolean
   navManual?: boolean
@@ -37,7 +35,6 @@ function savedWidth(pane: 'nav' | 'settings', value: unknown, legacy: boolean) {
 
 function readStoredLayout(): BotLayoutPreferences {
   const defaults: BotLayoutPreferences = {
-    matterWidth: botPaneLimits.matter.default,
     canvasWidth: botPaneLimits.canvas.default,
     navCollapsed: false,
     settingsCollapsed: false,
@@ -52,7 +49,6 @@ function readStoredLayout(): BotLayoutPreferences {
     return {
       navWidth: savedWidth('nav', parsed.navWidth, legacy),
       settingsWidth: savedWidth('settings', parsed.settingsWidth, legacy),
-      matterWidth: clamp(Number(parsed.matterWidth), botPaneLimits.matter.min, botPaneLimits.matter.max, defaults.matterWidth),
       canvasWidth: clamp(Number(parsed.canvasWidth), botPaneLimits.canvas.min, botPaneLimits.canvas.max, defaults.canvasWidth),
       navCollapsed: parsed.navCollapsed === true,
       navManual: parsed.navManual === true || parsed.navCollapsed === true,

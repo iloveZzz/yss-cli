@@ -148,6 +148,10 @@ export class BotDelegationService {
     return this.dispatcher.delegateSelected(caller, inputs, signal)
   }
 
+  verifyChannelTask(id: string) {
+    return this.ledger.verifyChannelTask(this.ledger.requireTask(id))
+  }
+
   audienceProof(matterId: string, id: string) {
     const rows = this.ledger.allTasks().filter(t => t.matterId === matterId &&
       (t.callerAssistantId === id || t.calleeAssistantId === id)).sort((a,b) => b.createdAt.localeCompare(a.createdAt))

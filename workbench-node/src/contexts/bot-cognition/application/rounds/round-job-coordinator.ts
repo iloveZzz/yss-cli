@@ -234,7 +234,6 @@ export function startupReconcileRounds(ctx: RoundRuntimeContext): void {
 /** Abort active Bot rounds and wait briefly for temp workspaces and edit servers to close cleanly. */
 export async function closeRounds(ctx: RoundRuntimeContext): Promise<void> {
   ctx.setClosing(true)
-  ctx.matters?.isolation.close()
   ctx.autoTitle.close()
   const runs = [...ctx.activeJobs.values()]
   for (const run of runs) {
@@ -244,7 +243,7 @@ export async function closeRounds(ctx: RoundRuntimeContext): Promise<void> {
     run.waiters.clear()
     run.controller.abort()
   }
-  await Promise.all([ctx.home?.close(),ctx.matters?.experience.close()])
+  await ctx.home?.close()
   if (runs.length) {
     await Promise.race([
       Promise.allSettled(runs.map(r => r.promise)),
@@ -446,14 +445,14 @@ export function finalizeRound(
   if (params.isFirstRunShaping) {
     convergeFirstRunShaping(ctx, assistantId, jobId, finalStatus)
   }
-  // FR-04.2: Settle queued notes for solo conversations (readyToSend by default, at most 1 strictly read-only auto-continue,
-  // or retain as unconsumed_retained on failure/stop/cancel).
+  // Only an explicitly sent, pinned channel supplement can start a single read-only follow-up.
   if (!params.delegation && ctx.queuedNotes) {
     const pendingBrowser = !!guiBroker?.browserProgress?.items.some(item => item.status !== 'passed')
     const settled = ctx.queuedNotes.onConversationRoundFinished(convId, { jobId,
       succeeded: finalStatus === 'completed' && !hasUnconsumedSteers && !steerUnconfirmed && !params.uncertainWrites?.size,
       isHeartbeatRound: false,
-      prohibitAutoContinue: params.isChannel || params.fromQueuedNote || pendingBrowser,
+      channelAssistantId: params.isChannel ? assistantId : undefined,
+      prohibitAutoContinue: params.fromQueuedNote || params.receivingSummary || pendingBrowser,
       reason: steerUnconfirmed ? '轮中指令送达待核对，已暂停自动接续。'
         : hasUnconsumedSteers ? 'unconsumed_steer_paused_auto_continue' : finalStatus,
     })
@@ -472,7 +471,7 @@ export function finalizeRound(
             draftVersion: Number(liveDraft.version ?? 0),
             grantId: null, // Strictly read-only: NEVER inherits edit authorization!
           },
-          { fromQueuedNote: true },
+          { fromQueuedNote: true, queuedDeliveryTag: settled.notes[0]?.channelDeliveryTag },
         ).catch((err) => {
           const msg = err instanceof Error ? err.message : String(err)
           ctx.queuedNotes?.revertConsumedToRetained(settled.notes.map(n => n.id), `自动只读续跑未能启动：${msg}`)
@@ -481,22 +480,6 @@ export function finalizeRound(
         ctx.queuedNotes.revertConsumedToRetained(settled.notes.map(n => n.id), '原会话已归档或已失效，已保留未消费条目。')
       }
     }
-  }
-  if (params.matterId && ctx.matters) {
-    const safe = scanStructuredSecrets('matter-round', fullRoundReplyText).clean
-    ctx.matters.reconcile(ctx.matters.service.require(params.matterId).conversationId)
-    ctx.matters.service.updateRound(params.matterId, jobId, {
-      status: finalError?.code === 'native_exit_unverified' ? 'unverifiable'
-        : finalStatus === 'completed' || finalStatus === 'interrupted' || finalStatus === 'canceled' ? finalStatus : 'failed',
-      reason: finalError?.message ?? null, changedFiles: files.map(f => f.path),
-      summary: safe ? finalReplyText.slice(0, 4000) : '回报含敏感数据，内容已隐藏。',
-    })
-  }
-  const progress = () => {
-    if (params.matterId && finalStatus === 'completed' && !params.delegation && !params.matterManualSummary &&
-        (params.receivingSummary || (!params.automatedMatter && !hasUnconsumedSteers && !steerUnconfirmed &&
-          (params.matterIntent === 'coordinate' || params.matterIntent === 'continue' || params.matterIntent === 'collectEvidence'))))
-      ctx.matters?.queueProgress(params.matterId)
   }
   const delegation = ctx.getDelegation()
   if (delegation) {
@@ -507,8 +490,8 @@ export function finalizeRound(
       delegationId: params.delegation?.delegationId ?? null,
       errorText: finalError?.message ?? null,
       changedFiles: files.map(f => f.path),
-    }).then(progress)
-  } else progress()
+    })
+  }
   ctx.onChanged?.()
 }
 
@@ -660,9 +643,6 @@ export function answerRoundInput(
       ...(isWriteApproval || isGuiApproval ? [] : [{ jobId: id, kind: 'botQuestionResult', payload: { requestId: parsed.requestId, answer: answerText, resolvedBy:actorLabel }, createdAt: now }]),
     ],
   })
-  if (typeof bot.matterId === 'string' && active.waiters.size === 1) {
-    ctx.matters?.service.updateRound(bot.matterId, id, { status: 'running' })
-  }
   // Only the in-process waiter receives this callback. Never serialize a reusable approval.
   waiter.resolve(isGuiApproval && parsed.value === 'allow' && recheckMobile ? recheckMobile : parsed.value)
   if (nextJob.status === 'running') {

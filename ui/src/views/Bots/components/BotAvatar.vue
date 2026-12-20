@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { renderPortrait } from '../schemas/portrait'
+import BotPortrait from '@/components/bot-portrait/BotPortrait.vue'
+import { botAvatarStyle } from '@/features/appearance'
 import { computed } from 'vue'
 import { chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '@/services/workbench-bots'
 
@@ -7,13 +8,13 @@ const props = withDefaults(defineProps<{ avatar?: BotAvatarChoice; identity?: st
 const appearance = computed(() => isBotAvatar(props.avatar) ? props.avatar : props.identity
   ? chooseBotAvatar([], props.identity)
   : { shape: 'side-part', color: 'slate' })
-const felt = computed(() => !props.swatch && isBotAvatar(props.avatar) ? renderPortrait(props.avatar) : undefined)
+const portrait = computed(() => !props.swatch && isBotAvatar(props.avatar) ? props.avatar : undefined)
 </script>
 
 <template>
-  <span class="bot-avatar" :data-felt="felt ? true : undefined" :data-shape="appearance.shape" :data-color="appearance.color" :data-swatch="swatch || undefined"
+  <span class="bot-avatar" :data-portrait="portrait ? botAvatarStyle : undefined" :data-shape="appearance.shape" :data-color="appearance.color" :data-swatch="swatch || undefined"
     :style="{ '--bot-avatar-size': size + 'px' }" aria-hidden="true">
-    <img v-if="felt" :src="felt.src" :style="{ filter: felt.filter }" alt="" draggable="false" />
+    <BotPortrait v-if="portrait" :avatar="portrait" :variant="botAvatarStyle" />
     <template v-else-if="!swatch">
       <span class="bot-avatar-back-hair"></span>
       <span class="bot-avatar-jacket"></span>
@@ -57,7 +58,7 @@ const felt = computed(() => !props.swatch && isBotAvatar(props.avatar) ? renderP
   border-radius: 50%;
   background: var(--avatar-tone);
 }
-.bot-avatar > span { position: absolute; display: block; }
+.bot-avatar:not([data-portrait]) > span { position: absolute; display: block; }
 .bot-avatar-back-hair {
   visibility: hidden;
   inset: 13% 29% 27%;
@@ -117,14 +118,15 @@ const felt = computed(() => !props.swatch && isBotAvatar(props.avatar) ? renderP
 @media (forced-colors: active) {
   .bot-avatar { forced-color-adjust: none; border: 1px solid CanvasText; }
 }
-.bot-avatar[data-felt] {
+.bot-avatar[data-portrait] {
   background: transparent;
   box-shadow: none;
   border-radius: 0;
   overflow: visible;
+}
+.bot-avatar[data-portrait="plush"] {
   filter: drop-shadow(0 1px 1px #3923131c) drop-shadow(0 2px 2px #6a461c10);
 }
-.bot-avatar img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .bot-avatar[data-swatch][data-color="indigo"] { background: #5666d8; }
 .bot-avatar[data-swatch][data-color="teal"] { background: #43bb90; }
 .bot-avatar[data-swatch][data-color="marine"] { background: #2fb5bc; }

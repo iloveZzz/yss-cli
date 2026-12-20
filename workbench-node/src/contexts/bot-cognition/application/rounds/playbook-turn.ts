@@ -1,5 +1,5 @@
 import type { AgentTurnRequest, AgentTurnResult } from '../../../agent-runtime/index.js'
-import { observations } from '../matters/matter-tools.js'
+import { observations } from './playbook-observations.js'
 import type { ExecuteRoundParams, RoundRuntimeContext } from './round-types.js'
 import { playbookGoal } from './playbook.js'
 

@@ -1,5 +1,5 @@
 import { runtimeInputSchema } from '../../domain/setup-schema.js'
-import { dirname } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { identifier, opaqueId, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
@@ -24,7 +24,7 @@ const target = z.strictObject({
     .string()
     .trim()
     .min(1)
-    .max(100)
+    .max(128)
     .regex(/^[\p{L}\p{N}_.-]+$/u),
   kind: z.enum(['new', 'reuse', 'git']),
   installSkills: z.boolean().optional(),
@@ -144,7 +144,7 @@ export class ScenarioProjects {
   }
 
   private async preview(raw: unknown, services: Services, access: Access, signal: AbortSignal, session: string) {
-    const input = request.parse(raw)
+    const input: ProjectPreparation['input'] = request.parse(raw)
     const scenario = findSetupScenarioPreset(input.scenarioId)
     if (!scenario || input.setupSessionId !== session) rejectHome('场景或搭建会话已变化。')
     const channel = input.scenarioId === group
@@ -159,6 +159,19 @@ export class ScenarioProjects {
     )
       rejectHome('工程类型与所选场景不匹配。')
     input.targets.sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role))
+    if (channel && input.targets[0].kind === 'new') {
+      input.layout = 'product'
+      for (const target of input.targets) {
+        const expected = input.projectKey + '-' + target.role
+        if (target.kind === 'new') {
+          if (basename(target.root) !== expected) rejectHome('工程目录名应为 ' + expected + '，请核对目标位置。')
+          if (target.fillMode === 'shared' && (!input.sharedParent ||
+            resolve(target.root) !== join(input.sharedParent, input.projectKey!, expected)))
+            rejectHome('产品目录与工程位置不一致，请刷新后重新预览。')
+        }
+        target.entryId = expected
+      }
+    }
     const {entries,map}=channel ? await this.projects.planHome(input,services,access,signal)
       : {entries:await this.projects.plan(input,services,access,signal),map:undefined}
     const task: Task = {
@@ -172,7 +185,7 @@ export class ScenarioProjects {
       mapFile: map?.sourcePath,
       createMap: map?.create,
       mapDigest: map?.digest ?? '',
-      directories: channel && (entries[0].mode==='new' || input.fillMissing) ? specDirectories(entries[0].rootPath) : [],
+      directories: channel && (entries[0].mode==='new' || input.fillMissing) ? specDirectories(entries[0].rootPath, input.layout === 'product') : [],
     }
     services.active()
     if (signal.aborted) signal.throwIfAborted()
@@ -253,6 +266,7 @@ export class ScenarioProjects {
       if (task.status === 'preview') {
         for (const e of task.entries) if (!e.done) await this.projects.unchanged(e)
         this.assertMap(task, services.governance)
+        await this.projects.prepareProduct(task, services, access, signal, guard, () => this.save(task))
       }
       if (row && task.status === 'blocked' && (await this.projects.retry(task, row, services, access, signal))) {
         guard()
@@ -291,6 +305,7 @@ export class ScenarioProjects {
   }
 
   private async verify(task: Task, governance: SpecGovernanceRepository, access: Access) {
+    const completedProduct = task.status === 'completed' && task.input.layout === 'product'
     const seen = new Set<string>()
     for (const row of task.entries) {
       const root = row.rootPath
@@ -312,17 +327,19 @@ export class ScenarioProjects {
         !git.repositoryKey ||
         seen.has(identity) ||
         git.repositoryKey !== row.repositoryKey ||
-        (git.digest !== row.git && (!row.pendingCommit || row.pendingCommit !== git.head))
+        (!completedProduct && git.digest !== row.git && (!row.pendingCommit || row.pendingCommit !== git.head))
       )
         rejectHome('Git 基线或身份已变化，请重新核对。')
       seen.add(identity)
-      if (row.mode === 'new') generatedSnapshot(row)
+      if (!completedProduct && row.mode === 'new') generatedSnapshot(row)
     }
-    this.assertMap(task, governance)
+    if (!completedProduct) this.assertMap(task, governance)
     if (task.homeId) {
       const spec = task.entries[0]
       const maps = await governance.discoverBotHomeMaps(spec.rootPath, undefined)
       const map = maps.find((m) => m.root === spec.rootPath && m.sourcePath === task.mapFile)
+      if (completedProduct && (!map?.productLayout || map.members.length !== task.entries.length))
+        rejectHome('Home 工程、检出或权限已变化，请核对地图与本机绑定。')
       for (const row of task.entries) {
         const member = map?.members.find((m) => m.key === row.entryId)
         if (

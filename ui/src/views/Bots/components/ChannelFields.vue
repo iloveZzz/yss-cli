@@ -258,7 +258,7 @@ function setMemberProject(member: string, value: unknown) {
             <p>{{ duty(bot) }}</p>
             <p v-if="byMember.get(bot.id)?.skills.length">技能 · {{ byMember.get(bot.id)?.skills.join('、') }}</p>
             <template v-if="checked && !bot.archived && !disabled">
-              <p v-if="bot.id === coordinator">协调新工作。已有工作保留原主持，独立验证由其他成员承担。</p>
+              <p v-if="bot.id === coordinator">按技能调用成员，汇总结果。</p>
               <p v-if="bot.id === fields.defaultAssistantId">负责一般答复。</p>
               <Button :id="id + 'assignment-' + bot.id" type="button" variant="link" size="sm"
                 :aria-expanded="extra === bot.id" @click="extra = extra === bot.id ? '' : bot.id">
@@ -299,7 +299,7 @@ function setMemberProject(member: string, value: unknown) {
           {{ term ? '没有匹配的助手，已选成员保持不变。' : canExpand ? '点添加成员或按能力搜索。' : '没有可选助手' }}
         </li>
       </ul>
-      <p class="muted text-xs leading-relaxed">按工作需要自动分工。加入频道不会授予工程写入权限。</p>
+      <p class="muted text-xs leading-relaxed">成员按技能协作。每位成员只能访问为其分配的工程和目录。</p>
       <p v-if="selectedIds.size >= 100" class="bot-member-hint muted">频道最多可添加 100 位助手。</p>
       <Button v-if="creating && (expanded || !visible.length)" id="bot-create-channel-assistant" type="button" size="sm" variant="outline"
         :disabled="disabled || selectedIds.size >= 100" @click="emit('newAssistant')"><UserPlus />新建助手</Button>

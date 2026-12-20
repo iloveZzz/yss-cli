@@ -317,20 +317,20 @@
   }
 }
 
-/* 原有头像仍负责选择、身份和回退。小尺寸用毛毡角色原图。 */
+/* 两种头像风格共用排列与反馈，缺失头像保持原有回退。 */
 :root:has(.app-shell[data-bot-workspace]) {
   --desk-icons: url('@/assets/rail-felt-glyphs.webp');
   --felt-shadow: drop-shadow(0 1px 1px #3923131c) drop-shadow(0 2px 2px #6a461c10);
 
-  .bot-navigation .bot-entry-main > .bot-avatar[data-felt],
-  .bot-overview-card-header > .bot-avatar[data-felt] {
+  .bot-navigation .bot-entry-main > .bot-avatar[data-portrait],
+  .bot-overview-card-header > .bot-avatar[data-portrait] {
     background-size: 100%;
     scale: 1.1;
   }
   .bot-topic-bar .bot-topic-tab-avatar {
     overflow: visible;
   }
-  .bot-stacked-avatars:has(> .bot-avatar[data-felt]:nth-child(2):last-child) {
+  .bot-stacked-avatars:has(> .bot-avatar[data-portrait]:nth-child(2):last-child) {
     position: relative;
     & > .bot-avatar {
       position: absolute;
@@ -423,16 +423,16 @@
     animation: none;
     border: none;
   }
-  .bot-round-meta .bot-avatar[data-felt] {
+  .bot-round-meta .bot-avatar[data-portrait] {
     scale: 1.12;
   }
 }
 @media (prefers-reduced-motion: no-preference) {
   :root:has(.app-shell[data-bot-workspace]) {
-    .bot-avatar-live[data-feedback='waiting']:has(.bot-avatar[data-felt]) {
+    .bot-avatar-live[data-feedback='waiting']:has(.bot-avatar[data-portrait]) {
       animation: desk-wait 440ms ease-out 1;
     }
-    .bot-avatar-live[data-feedback='replied']:has(.bot-avatar[data-felt]) {
+    .bot-avatar-live[data-feedback='replied']:has(.bot-avatar[data-portrait]) {
       animation: desk-reply 360ms ease-out 1;
     }
   }
@@ -475,7 +475,7 @@
       background: none;
       filter: none;
     }
-    .bot-avatar[data-felt] {
+    .bot-avatar[data-portrait] {
       filter: none;
     }
   }

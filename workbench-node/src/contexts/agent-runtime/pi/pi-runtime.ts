@@ -1254,7 +1254,7 @@ export default function yssEditBridge(pi) {
     )},
     async execute(toolCallId, args, signal) { return callMcp(${JSON.stringify(tool.name)}, args ?? {}, signal, true, toolCallId); }
   });`).join('\n') : ''}
-  ${[...(options.subagentTools ?? []).map(t => ({ t, label: '只读子代理', lr: true })), ...(options.delegationTools ?? []).map(t => ({ t, label: `跨 Bot 委派 · ${t.name}`, lr: true })), ...(options.gitTools ?? []).map(t => ({ t, label: '话题 Git · ' + t.name, lr: t.name === 'git_commit' || t.name === 'git_push' })), ...(options.ocrTools ?? []).map(t => ({ t, label: `只读代码审查 · ${t.name}`, lr: t.name === 'ocr_review' }))].map(({ t, label, lr }) => `
+  ${[...(options.subagentTools ?? []).map(t => ({ t, label: '只读子代理', lr: true })), ...(options.delegationTools ?? []).map(t => ({ t, label: t.name === 'channel_home' ? '频道工程只读' : `跨 Bot 委派 · ${t.name}`, lr: true })), ...(options.gitTools ?? []).map(t => ({ t, label: '话题 Git · ' + t.name, lr: t.name === 'git_commit' || t.name === 'git_push' })), ...(options.ocrTools ?? []).map(t => ({ t, label: `只读代码审查 · ${t.name}`, lr: t.name === 'ocr_review' }))].map(({ t, label, lr }) => `
   pi.registerTool({
     name: ${JSON.stringify(t.name)}, label: ${JSON.stringify(label)}, description: ${JSON.stringify(t.description)},
     parameters: ${JSON.stringify(t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {}, additionalProperties: true })},
@@ -1400,7 +1400,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         wordDocumentTools: options.editServer.wordDocumentTools,
         cuaTools: options.editServer.cuaTools,
         subagentTools: options.editServer.subagentTools,
-        delegationTools: options.editServer.delegationTools,
+        delegationTools: [...(options.editServer.delegationTools ?? []), ...(options.editServer.channelHomeTools ?? [])],
         gitTools: options.editServer.gitTools,
         ocrTools: options.editServer.ocrTools,
       }),

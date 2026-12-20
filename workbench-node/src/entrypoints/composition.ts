@@ -179,7 +179,6 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     stalled: () => health.snapshot().status === 'stalled',
     actor: id => automationActor(botCtx.botDirectoryRepo.find('botCatalog', 'main'), id),
     analyze: (...args) => analyzeScheduleSummary(agentCtx.agentRuntimes, store.directory, ...args),
-    matters: botCtx.botMatters,
   })
 
   return {

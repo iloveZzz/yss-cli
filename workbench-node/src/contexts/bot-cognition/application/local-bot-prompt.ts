@@ -33,6 +33,7 @@ export const sendSchema = z.object({
     root: identifier, roundIds: z.array(identifier).max(32), hostTag: z.string().length(64),
   }).strict().optional(),
   routeDecision: z.string().length(64).optional(),
+  approveChannelWrites: z.array(identifier).min(1).max(100).optional(),
   deliveryTags: z.record(identifier, z.string().length(64)).optional(),
   expectedDefaultId: identifier.optional(),
   audience: audienceChoice.optional(),

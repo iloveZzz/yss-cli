@@ -8,7 +8,7 @@ import { sha256, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import type { ChannelCapability } from '../../../../protocol/contracts/bot-channel-capabilities.js'
 import { instructionText } from '../../../../protocol/contracts/bot-matter-control.js'
-import { channelDestination, matchingExamples, refersToMatter, replyTarget, requestsAction } from '../../../../protocol/contracts/bot-professional-routing.js'
+import { channelDestination, matchingExamples, replyTarget, requestsAction } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { asArray, asObject } from '../local-bot-prompt.js'
 import type { RoundRuntimeContext } from './round-types.js'
 
@@ -79,9 +79,8 @@ function snapshot(ctx: RoundRuntimeContext, id: string, draftVersion: number, in
   const { conversation, rounds } = ctx.bots.conversation(id)
   if (conversation.archived || asObject(conversation.contextSession).invalidatedNeedsFresh) return unavailable()
   if (rounds.some(r => draft.intakeId ? asObject(r.bot).intakeId === draft.intakeId
-      : asObject(r.bot).draftVersion === draftVersion && !asObject(r.bot).draftMatterId) ||
-      (refersToMatter(prompt, true) && runtime.service.hasOpen(id)))
-    return unavailable('已有受理记录或待继续的事项，请先核对原记录。')
+      : asObject(r.bot).draftVersion === draftVersion && !asObject(r.bot).draftMatterId))
+    return unavailable('这条消息已发送，请先核对原记录。')
   const follow = replyTarget(rounds, source.contextStart, asObject(draft.reference), context.capability)
   const destination = channelDestination(prompt, [], context.roles ?? {}, false, context.capability, { routing: settings, follow })
   if (!destination.pending) return unavailable('材料无法单独用于判断，请直接点名。')
@@ -104,7 +103,7 @@ function snapshot(ctx: RoundRuntimeContext, id: string, draftVersion: number, in
     settings, candidates, ids.map(member => {
       const config = context.capability(member)
       return [member, config?.deliveryTag, config?.blocked, config?.busy, config?.skills, hasImages && config?.vision]
-    }), rounds.map(r => [r.id, r.status]), runtime.service.list(id).map(m => [m.id, m.version])]))
+    }), rounds.map(r => [r.id, r.status])]))
   return { key, basis, context, ids, candidates, question, hasImages, hasDelivery: !!asArray(draft.expectedDelivery).length,
     selectorTag: host.selectorTag, runtimeHost: port.hostId,
     model: { provider: String(model.provider), id: String(model.id) } }

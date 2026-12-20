@@ -11,6 +11,7 @@ const causes: Record<PathIssueCode, string> = {
   PARENT_GIT: '上级目录是 Git 仓库，请选择仓库外的存放位置。',
   SUBMODULE: '目标涉及 Git 子模块，请更换位置。',
   TRACKED: '该目录已由频道登记工程跟踪，请另选位置。',
+  NAME_MISMATCH: '请保留完整工程目录名，由项目标识加 -spec、-backend 或 -frontend 组成。',
   MISSING_PARENT: '存放目录不存在，请选择已有目录。',
   UNSAFE_PATH: '需要可用的绝对路径，请避开受保护目录和符号链接。',
   OCCUPIED: '目标已有文件，请更换位置或复用已有 Git 仓库。',

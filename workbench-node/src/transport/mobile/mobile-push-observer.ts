@@ -19,43 +19,12 @@ export class MobilePushObserver {
 
   subscribe() {
     return this.ctx.bus.onAny((evt) => {
-      if (evt.recordKind === 'botChannelMatter' && evt.aggregateId) void this.inspectMatter(evt.aggregateId)
-      else if (evt.kind === 'job' && evt.jobId) {
+      if (evt.kind === 'job' && evt.jobId) {
         void this.inspectJobForPush(evt.jobId)
       } else if (evt.kind === 'mandate' && evt.aggregateId) {
         void this.inspectMandateForPush(evt.aggregateId)
       }
     })
-  }
-
-  private async inspectMatter(id: string) {
-    const find = () => this.ctx.botMatters.service.list().find((m) => m.id === id)
-    const key = 'matter:' + id
-    try {
-      const m = find()
-      if (!m || m.status !== 'completed' || this.observedJobPushState.has(key)) return
-      const view = this.ctx.bots.conversation(m.conversationId)
-      const job = [...view.rounds]
-        .reverse()
-        .find(
-          (r) => (r.bot as Record<string, unknown>)?.matterId === id && terminalJobStatus(String(r.status)),
-        )
-      if (!job || view.conversation.delegationIsolated) return
-      this.observedJobPushState.set(key, m.status)
-      const out = await this.pushDispatcher.dispatchEvent({
-        category: 'finished',
-        pendingCount: 0,
-        conversationId: m.conversationId,
-        jobId: String(job.id),
-        matterId: id,
-        matterEnd: true,
-        resultVersion: String(job.updatedAt),
-        stillRelevant: () => find()?.status === 'completed',
-      })
-      if (out.errors.length) this.observedJobPushState.delete(key)
-    } catch {
-      this.observedJobPushState.delete(key)
-    }
   }
 
   private async inspectJobForPush(jobId: string): Promise<void> {

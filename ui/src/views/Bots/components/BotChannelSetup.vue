@@ -431,7 +431,7 @@ function submit() {
           <SingleSelect v-model="effectiveAnswer" content-class="channel-seat-menu" :title="answer?.name" aria-label="默认答复助手" :options="memberOptions" size="sm" />
         </div>
         <div class="role">
-          <div><strong class="line"><Route class="accent" />频道协调员</strong><small>主持新事项，安排分工并跟进结果</small></div>
+          <div><strong class="line"><Route class="accent" />频道协调员</strong><small>接收协作请求，按技能调用频道成员并汇总答复</small></div>
           <div class="grid min-w-0 gap-2">
             <div class="modes" role="group" aria-label="协调员模式">
               <button v-for="option in availableModes" :key="option" type="button" :aria-pressed="mode === option" @click="mode = option">{{ option }}</button>
@@ -518,7 +518,7 @@ function submit() {
       </label>
       <label v-if="elevated.length" class="line confirmation access-review">
         <Checkbox v-model="confirmed" class="batch-checkbox" :disabled="busy" />
-        <span>我已核对成员、工程、运行工具和权限。完全访问可在有效工作区直接写入，协作事项仍需授权。</span>
+        <span>我已核对成员、工程、运行工具和权限。完全访问可在有效工作区直接写入。</span>
       </label>
       <small>{{ projectId ? '新助手单聊绑定各自负责的工程。点名或自动匹配一位助手时，沿用该助手在负责工程上的权限。未分配成员仅使用本次材料。' : '未绑定工程时只用本次材料，预选的技能在频道中暂不加载。' }}
         {{ mode === '成员兼任' ? '兼任者不能自行批准。' : '专职协调员只读。' }}</small>

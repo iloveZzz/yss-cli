@@ -50,7 +50,6 @@ const props = defineProps<{
   readOnly?: boolean
   stalled?: boolean
   totalAttention: number | null
-  matterCount?: number
   assistants: ReadonlyMap<string, Assistant>
   bots: BotOverviewSnapshot['bots']
   projects: Array<{ id: string; name: string; rootPath?: string }>
@@ -493,7 +492,7 @@ defineExpose({ readScroll, focusPosition })
         </div>
       </header>
 
-      <slot v-if="overviewViewTab === 'todo'" name="matters" />
+      <slot v-if="overviewViewTab === 'todo'" name="marks" />
       <BotDelegationOverviewPanel
         v-if="overviewViewTab === 'delegations'"
         :assistants="assistants"
@@ -865,7 +864,7 @@ defineExpose({ readScroll, focusPosition })
           </section>
         </div>
 
-        <p v-if="!items.length && !triageOnly.length && !matterCount" class="bot-overview-footnote muted">
+        <p v-if="!items.length && !triageOnly.length" class="bot-overview-footnote muted">
           <ListTodo :size="14" aria-hidden="true" />
           <span>当前没有待办或运行记录。可从左栏打开助手或频道，也可从顶栏打开工程任务。</span>
         </p>

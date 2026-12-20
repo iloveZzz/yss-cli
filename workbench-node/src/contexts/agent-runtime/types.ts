@@ -151,6 +151,7 @@ export type AgentModelRole = 'chat' | 'delivery' | 'triage' | 'review' | 'pilot'
 export type AgentCanonicalTool =
   | 'run_subagent'
   | 'home_workspace'
+  | 'channel_home'
   | 'list_files'
   | 'read'
   | 'search'
@@ -206,7 +207,8 @@ export interface AgentTurnRequest {
   /** Explicitly bound, unattended continuation of a channel matter. */
   readonly automatedMatter?: boolean
   readonly collaboration?: {
-    matterId: string
+    channelId?: string
+    matterId?: string
     role: 'coordinator' | 'member' | 'expert' | 'summary'
     tools: readonly string[]
   }

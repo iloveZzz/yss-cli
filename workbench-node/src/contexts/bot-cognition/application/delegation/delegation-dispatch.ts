@@ -172,8 +172,9 @@ export class DelegationDispatcher {
       }
     }
     const policy = this.ledger.matterPolicy(caller.matterId) ?? (caller.channelId ? this.state.ports.matter : undefined)
+    if (caller.channelId && !caller.matterId) this.ledger.channelMember(caller, targetAssistantId)
     if (policy && ((phase !== 'start' && !policy.canDelegate(caller)) || !policy.canTarget(caller, targetAssistantId))) {
-      throw new WorkbenchError('FORBIDDEN', '当前事项不允许该成员再派或目标不在已授权范围内。', 403)
+      throw new WorkbenchError('FORBIDDEN', '成员没有调用权限，或目标不在当前范围内。', 403)
     }
     const callerOpts = parseBotAssistantOptions(this.state.directoryRepo.find(BOT_OPTIONS_KIND, caller.assistantId))
     if (!callerOpts.delegation.canDelegate) {
@@ -260,7 +261,7 @@ export class DelegationDispatcher {
     }
     const callerRuntime = asObj(asObj(callerBot.settings).runtime)
     const callerHost = normalizeActiveAgentHost(callerRuntime.host)
-    if (!callerHost || (caller.matterId ? !getDefaultAgentRuntimeRegistry().get(callerHost)?.channelCollaboration?.delegate
+    if (!callerHost || (caller.matterId || caller.channelId ? !getDefaultAgentRuntimeRegistry().get(callerHost)?.channelCollaboration?.delegate
         : getDefaultAgentRuntimeRegistry().get(callerHost)?.ordinaryOnly)
         || (getDefaultAgentRuntimeRegistry().requiresExplicitModel(callerHost)
           && !(asObj(callerRuntime.model).id && asObj(callerRuntime.model).provider))) {
@@ -284,7 +285,7 @@ export class DelegationDispatcher {
 
     const runtime = asObj(asObj(targetBot.settings).runtime)
     const host = normalizeActiveAgentHost(runtime.host)
-    if (host && (caller.matterId ? !getDefaultAgentRuntimeRegistry().get(host)?.channelCollaboration?.receiveDelegation
+    if (host && (caller.matterId || caller.channelId ? !getDefaultAgentRuntimeRegistry().get(host)?.channelCollaboration?.receiveDelegation
         : getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly)) {
       throw new WorkbenchError('FORBIDDEN', '目标助手的运行宿主仅支持普通会话，不能跨 Bot 委派。', 403)
     }
@@ -359,7 +360,10 @@ export class DelegationDispatcher {
     const options = this.assertCanDispatch(caller, targetId, scanText, kind)
     const explicit = 'projectTarget' in input ? input.projectTarget : previous ? previous.targetProjectId ?? 'no_project' : undefined
     const target = caller.matterId ? this.ledger.matterPolicy(caller.matterId)?.targetProject?.(caller.matterId, targetId, explicit) : undefined
-    const project = this.resolveTargetProject(caller, options.targetOptions, target ?? explicit)
+    const member = caller.channelId && !caller.matterId ? this.ledger.channelMember(caller, targetId) : undefined
+    const project = this.resolveTargetProject(caller, options.targetOptions, member ? member.projectId ?? 'no_project' : target ?? explicit)
+    if (member && explicit && explicit !== (member.projectId ?? 'no_project') && explicit !== member.projectName)
+      throw new WorkbenchError('FORBIDDEN', '频道调用仅可使用成员负责的工程。', 403)
     return { ...options, previous, project }
   }
 
@@ -509,7 +513,9 @@ export class DelegationDispatcher {
       throw new WorkbenchError('FORBIDDEN', '原邀请或频道成员身份已改变，请按当前身份发起新委派。', 403)
     }
     task.matterInvitationId = policy?.matterInvitationId
-    task.effectivePermission = resolveDelegationPermission(permission, policy?.permission)
+    const member = this.ledger.verifyChannelTask(task)
+    task.effectivePermission = resolveDelegationPermission(permission, member?.permission ?? policy?.permission)
+    if (member?.sandboxRequired || member && targetOptions.defaultSandbox) conv.sandboxMode = 'required'
     if (policy?.approvedBrief !== undefined) {
       if (!policy.approvedBrief.trim() || !scanStructuredSecrets('expert-brief', policy.approvedBrief).clean) {
         throw new WorkbenchError('FORBIDDEN', '获准专家简报为空或包含敏感凭据，未投递。', 403)
@@ -643,6 +649,7 @@ export class DelegationDispatcher {
     if (request.input.executionMode === 'sync_wait') {
       const result = isDelegationTerminal(task.status) ? task
         : await this.executor.waitForTaskTerminal(task.id, Date.parse(task.deadlineAt) - Date.now(), signal)
+      this.ledger.verifyChannelTask(result)
       this.ledger.matterPolicy(result.matterId)?.authorize(result, 'read')
       return formatReceiptForCaller(result)
     }
@@ -707,8 +714,9 @@ export class DelegationDispatcher {
     }
     const project = this.resolveTargetProject(caller, targetOptions, task.targetProjectId ?? 'no_project')
     const pinned = asObj(conv.checkout)
+    const member = this.ledger.verifyChannelTask(task)
     const permission = isReviewBotProfile(callerProfile) || isReviewBotProfile(String(asObj(targetBot.settings).profile))
-      ? 'readOnly' : resolveDelegationPermission(targetOptions.permission, grant?.permission)
+      ? 'readOnly' : resolveDelegationPermission(targetOptions.permission, member?.permission ?? grant?.permission)
     if ((pinned.projectId ?? null) !== project.projectId || (pinned.path ?? null) !== project.projectRootPath
         || grant?.matterInvitationId !== task.matterInvitationId
         || (grant?.approvedBrief !== undefined) !== Boolean(task.matterInvitationId)

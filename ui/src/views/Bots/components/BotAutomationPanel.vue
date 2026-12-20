@@ -230,9 +230,9 @@ function origin(plan?: Schedule, mandate = false) {
       <h4 class="col-span-2 text-sm font-medium">{{ editing ? '调整执行时间 · ' + editing.title : '新建定时计划' }}</h4>
       <p v-if="editing" class="col-span-2 text-muted-foreground">保存后暂停计划，保留原任务、授权期限和累计用量。核对后可重新启用。</p>
       <template v-else>
-      <p v-if="!sources.length" class="col-span-2">先在频道创建事项，或在正式交付中选择任务。</p>
+      <p v-if="!sources.length" class="col-span-2">请先在正式交付中选择任务。</p>
       <label class="col-span-2">原任务
-        <SingleSelect v-model="form.source" aria-label="原任务" size="sm" :options="sources" searchable placeholder="搜索事项、交付或任务 ID" />
+        <SingleSelect v-model="form.source" aria-label="原任务" size="sm" :options="sources" searchable placeholder="搜索交付或任务 ID" />
       </label>
       <label>计划名称<Input v-model="form.title" maxlength="120" :placeholder="chosen?.title || '默认沿用任务标题'" size="sm" /></label>
       <label>执行动作<SingleSelect v-model="form.mode" size="sm" :options="options(modes)" aria-label="执行动作" /></label>
@@ -270,7 +270,7 @@ function origin(plan?: Schedule, mandate = false) {
     </form>
     <slot v-if="section === 'subscriptions'" />
     <template v-else-if="section === 'schedules'">
-      <p v-if="!data.schedules.length && !creating" class="py-5 text-muted-foreground">暂无定时计划。可为已有事项或交付安排提醒、分析或限时执行。</p>
+      <p v-if="!data.schedules.length && !creating" class="py-5 text-muted-foreground">暂无定时计划。可为已有交付安排提醒、分析或限时执行。</p>
       <article v-for="plan in data.schedules" :key="plan.id" class="entry">
         <div class="flex flex-wrap items-center gap-2">
           <strong class="text-[13px]">{{ plan.title }}</strong>

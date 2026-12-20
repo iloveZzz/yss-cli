@@ -91,6 +91,7 @@ export const activeTurnGuideSchema = wireObject({
   matterId: z.string().regex(/^[a-f0-9]{32}$/).optional(),
   confirmedMatterVersion: z.number().int().positive().optional(),
   mode: z.enum(['steer', 'queue', 'interrupt']),
+  sendAfterReply: z.literal(true).optional(),
   text: z.string().trim().min(1).max(2000),
   requestId: z.string().trim().min(4).max(128),
   assistantId: z.string().trim().min(1).max(128).optional(),

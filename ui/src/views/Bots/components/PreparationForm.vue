@@ -87,8 +87,10 @@ function initialMode(role: string, t?: PreparationTarget): Mode {
   if (role === 'backend' && initial.backend && initial.backend !== 'none') return initial.backend
   return 'resources'
 }
-function derived(role: string) {
-  return name.value.trim() ? projectPath(parent.value, name.value.trim() + (channel ? '-' + role : '')) : ''
+function derived(role: string, productLayout = false) {
+  const key = name.value.trim()
+  const base = productLayout ? projectPath(parent.value, key) : parent.value
+  return key ? projectPath(base, key + (channel ? '-' + role : '')) : ''
 }
 const rows = reactive(roles.map((role): Row => {
   const target = initial?.targets.find(t => t.role === role)
@@ -96,7 +98,7 @@ const rows = reactive(roles.map((role): Row => {
   return {
     role, mode, entryId: target?.entryId ?? role,
     location: target && target.kind !== 'reuse' &&
-      ((channel && target.fillMode !== 'shared') || target.root !== derived(role)) ? target.root : undefined,
+      ((channel && target.fillMode !== 'shared') || target.root !== derived(role, initial?.layout === 'product')) ? target.root : undefined,
     reuseRoot: existing ?? target?.root ?? '',
     skills: target?.installSkills ?? true,
     attach: target?.kind === 'reuse' && !!target.installSkills,
@@ -149,7 +151,7 @@ function setKind(row: Row, kind: string) {
   row.mode = kind === 'new' ? defaultMode(row.role) : kind === 'reuse' ? 'reuse' : 'skip'
 }
 function root(row: Row) {
-  return (existing ?? (row.mode === 'reuse' ? row.reuseRoot : row.location ?? derived(row.role))).trim()
+  return (existing ?? (row.mode === 'reuse' ? row.reuseRoot : row.location ?? derived(row.role, channel && !reuseHome.value))).trim()
 }
 const paths = useProjectPathCheck(() => {
   if (!channel || locked) return
@@ -191,7 +193,7 @@ async function pick(row?: Row) {
 function target(row: Row): PreparationTarget {
   const kind = row.mode === 'reuse' || row.mode === 'git' ? row.mode : 'new'
   return {
-    role: row.role, entryId: reuseHome.value ? row.entryId.trim() : row.role, root: root(row), kind,
+    role: row.role, entryId: reuseHome.value ? row.entryId.trim() : channel ? name.value.trim() + '-' + row.role : row.role, root: root(row), kind,
     ...(channel && !paths.legacy && kind === 'new'
       ? {fillMode: row.location === undefined ? 'shared' as const : 'manual' as const} : {}),
     installSkills: kind === 'reuse' ? row.attach : kind === 'new' && (!scaffold(row) || row.skills),
@@ -291,6 +293,9 @@ async function preview() {
             <Button v-if="canPick" type="button" variant="outline" size="sm" aria-label="选择父目录" @click="pick()"><FolderOpen />选择</Button>
           </div>
         </div>
+        <p v-if="channel && !reuseHome && autoPath && parent && name.trim()" class="hint path-label">
+          产品目录 {{ projectPath(parent, name.trim()) }} · Spec 兼任 Home · Git 远程可稍后配置
+        </p>
         <details v-if="channel && !reuseHome" class="additional">
           <summary>产品资料 · 选填<span>{{ [domain,team,scope].filter(Boolean).join(' · ') || '领域、团队规模与范围' }}</span></summary>
           <div class="fields">
@@ -315,7 +320,7 @@ async function preview() {
               <span v-else-if="!channel && !recommended" class="hint">建议优先关联已有工程</span>
               <span v-else-if="!channel && row.mode === defaultMode(row.role) && creating(row) && row.mode !== 'git'" class="text-primary">推荐</span>
               <label v-if="reuseHome && row.mode !== 'skip'" class="map-key">
-                地图标识<Input v-model="row.entryId" :aria-label="roleLabel[row.role] + '地图标识'" maxlength="100" required />
+                地图标识<Input v-model="row.entryId" :aria-label="roleLabel[row.role] + '地图标识'" maxlength="128" required />
               </label>
             </div>
             <template v-if="row.mode !== 'skip'">

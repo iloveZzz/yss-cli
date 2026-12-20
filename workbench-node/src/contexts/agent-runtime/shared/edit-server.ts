@@ -164,6 +164,7 @@ export interface EditServerOptions {
   }
   /** Multi-Bot delegation tools (Stage 1 Spec FR-01–FR-08): unified across Pi and DSH. */
   subagentTools?: TextToolPack
+  channelHomeTools?: TextToolPack
   delegationTools?: TextToolPack
 }
 
@@ -186,6 +187,7 @@ export interface EditServerHandle {
   browserUnavailable?: boolean
   cuaTools?: ReadonlyArray<McpToolDef>
   subagentTools?: ReadonlyArray<McpToolDef>
+  channelHomeTools?: ReadonlyArray<McpToolDef>
   delegationTools?: ReadonlyArray<McpToolDef>
   gitTools?: ReadonlyArray<McpToolDef>
   ocrTools?: ReadonlyArray<McpToolDef>
@@ -392,11 +394,19 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
           return mcpToolResult(`预览材料 ${String(issue.path[1])} 无效，请提供完整原文` +
             (allowFileTools ? '或 {"path":"本轮已读完或写入的工程相对路径"}' : '') + '，不要重复提交占位符。', true, 'invalid_input')
         }
-        return mcpToolResult(issue?.message ?? '结构化收集卡参数无效。', true, 'invalid_input')
+        return mcpToolResult('请检查 ' + (issue?.path.join('.') || '卡片') + '。' +
+          (issue?.message ?? '结构化收集卡参数无效。') + ' 可拆成更短的问题，仍失败时直接用自然语言提问，不展示协议 JSON。', true, 'invalid_input')
       }
       const data = parsed.data
-      // FR-05.2: Hard secret-collection guardrail before card creation
-      if (forbiddenSecretKeyRe.test(data.title) || forbiddenSecretKeyRe.test(data.reason)) {
+      // Allow login terminology only on structured choices.
+      const sensitive = (text: string) => {
+        if (data.interaction?.purpose !== 'clarify' || !data.interaction.questions?.every(q => q.choices.length >= 2))
+          return forbiddenSecretKeyRe.test(text)
+        if (/输入|填写|提供|发送|粘贴|告诉|你的|您的|真实|实际值|提交|上传|give|paste|enter|provide/i.test(text))
+          return forbiddenSecretKeyRe.test(text)
+        return forbiddenSecretKeyRe.test(text.replace(/(?:账号|帐号|账户|用户名)?[+与和、/]?密码(?:登录|登陆|认证|校验|策略|规则|错误|为空|提示)/g, ''))
+      }
+      if (sensitive(data.title) || sensitive(data.reason)) {
         return mcpToolResult('结构化收集卡严禁索取密码、私钥、API Key、Token 或凭据。', true, 'forbidden')
       }
       if (data.cardType === 'choice' && (!data.options || data.options.length === 0)) {
@@ -407,7 +417,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
           return mcpToolResult('技能交互只使用 form + interaction，不可混合普通字段。', true, 'invalid_input')
         }
         for (const q of data.interaction.questions ?? []) {
-          if (forbiddenSecretKeyRe.test(q.id) || forbiddenSecretKeyRe.test(q.prompt)) {
+          if (forbiddenSecretKeyRe.test(q.id) || sensitive(q.prompt) || q.choices.some(c => sensitive(c.label))) {
             return mcpToolResult('不得索取敏感凭据。', true, 'forbidden')
           }
         }
@@ -685,20 +695,14 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       const result = await pack.invoke(name, args, questionSignal)
       return mcpToolResult(result.text, result.isError, result.errorCode)
     }
-    if (name === 'ocr_health' || name === 'ocr_delegate_preview' || name === 'ocr_delegate_rule' || name === 'ocr_git_diff' || name === 'ocr_review') {
-      if (!options.ocrTools) return mcpToolResult('当前会话未绑定有效本地工程，无法调用受控只读 OCR 工具。', true, 'ocr_disabled')
-      const res = await options.ocrTools.invoke(name, args, questionSignal)
+    const pack = name === 'channel_home' ? options.channelHomeTools : name === 'run_subagent' ? options.subagentTools :
+      name.startsWith('ocr_') ? options.ocrTools : options.delegationTools
+    if (pack?.definitions.some(def => def.name === name)) {
+      const res = await pack.invoke(name, args, questionSignal)
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }
-    if (name === 'run_subagent') {
-      if (!options.subagentTools) return mcpToolResult('本轮未启用子代理。', true, 'tool_unavailable')
-      const res = await options.subagentTools.invoke(name, args, questionSignal)
-      return mcpToolResult(res.text, res.isError, res.errorCode)
-    }
-    if (options.delegationTools?.definitions.some(def => def.name === name)) {
-      const res = await options.delegationTools.invoke(name, args, questionSignal)
-      return mcpToolResult(res.text, res.isError === true, res.errorCode)
-    }
+    if (name.startsWith('ocr_')) return mcpToolResult('当前会话未绑定有效本地工程，无法调用受控只读 OCR 工具。', true, 'ocr_disabled')
+    if (name === 'run_subagent') return mcpToolResult('本轮未启用子代理。', true, 'tool_unavailable')
 
     if (!allowFileTools) {
       return mcpToolResult('当前会话未关联登记工程，不支持工程文件工具。', true, 'no_checkout')
@@ -1230,7 +1234,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         write: !!options.onWriteWordDocument,
         workspaceWordOnly: options.workspaceWordOnly,
       }))
-      for (const def of [...(options.cuaTools?.definitions ?? []), ...(options.gitTools?.definitions ?? []), ...(options.ocrTools?.definitions ?? []), ...(options.delegationTools?.definitions ?? []), ...(options.subagentTools?.definitions ?? [])]) {
+      for (const def of [...(options.cuaTools?.definitions ?? []), ...(options.gitTools?.definitions ?? []), ...(options.ocrTools?.definitions ?? []), ...(options.channelHomeTools?.definitions ?? []), ...(options.delegationTools?.definitions ?? []), ...(options.subagentTools?.definitions ?? [])]) {
         tools.push({ name: def.name, description: def.description, inputSchema: def.inputSchema })
       }
       respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: { tools } })
@@ -1239,7 +1243,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
     if (rpc.method === 'tools/call') {
       const toolName = typeof params.name === 'string' ? params.name : ''
-      const observeDisconnect = toolName === 'search_memory_and_history' || toolName === 'home_workspace' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
+      const observeDisconnect = toolName === 'search_memory_and_history' || toolName === 'home_workspace' || toolName === 'channel_home' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
         || toolName.startsWith('cua_')
         || toolName === 'run_subagent' || toolName === 'delegate_to_bot' || toolName === 'follow_up_delegation'
         || toolName === 'ocr_review' || toolName === 'git_commit' || toolName === 'git_push'
@@ -1320,6 +1324,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     wordDocumentTools: Boolean(options.onReadWordDocument || options.onWriteWordDocument),
     cuaTools: options.cuaTools?.definitions,
     subagentTools: options.subagentTools?.definitions,
+    channelHomeTools: options.channelHomeTools?.definitions,
     delegationTools: options.delegationTools?.definitions,
     gitTools: options.gitTools?.definitions,
     ocrTools: options.ocrTools?.definitions,

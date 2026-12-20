@@ -128,6 +128,10 @@ const localFiles = computed(() => entries.value.some(e => e.target?.kind === 'ne
         <span v-if="plan.directories?.length">在 Spec 补建 {{ plan.directories.join('、') }}</span>
       </p>
       <p v-if="plan.localState" class="map"><LaptopMinimal :size="15" />本机绑定 <span>{{plan.localState==='verified'?'已核实':'仅在 Git 忽略且未跟踪时写入'}} · .yss/home-local.json</span></p>
+      <p v-if="channel && plan.input.layout === 'product'" class="map">
+        <BookOpen :size="15" />频道权限
+        <span>可跨仓读取已授权的 Home 工程。写入限各自分配的工程，测试助手仅可申请写入 Spec 的 docs/test/。</span>
+      </p>
       <div v-if="channel && creatingApps && preview" class="verify">
         <label class="check"><Checkbox :disabled="busy" :model-value="!!plan.input.verify" @update:model-value="verify($event===true?'build':undefined)"/>离线构建新建应用</label>
         <label v-if="plan.input.verify" class="check"><Checkbox :disabled="busy" :model-value="plan.input.verify==='start'" @update:model-value="verify($event===true?'start':'build')"/>启动自检后停止</label>

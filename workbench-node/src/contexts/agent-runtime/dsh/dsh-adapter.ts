@@ -38,6 +38,7 @@ export interface DshAdapterDeps {
 
 const DSH_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
   run_subagent: 'mcp__yss__run_subagent',
+  channel_home: 'mcp__yss__channel_home',
   home_workspace: 'mcp__yss__home_workspace',
   list_files: 'mcp__yss__list_files',
   read: 'mcp__yss__read',

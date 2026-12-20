@@ -97,6 +97,7 @@ export interface DelegationMatterPolicy {
 }
 
 export interface DelegationRuntimePorts {
+  channelMember: (conversationId: string, id: string) => import('../../../../protocol/contracts/bot-channel-capabilities.js').ChannelCapability | undefined
   verifiers?: import('../../../execution-sandbox/index.js').ScopedVerifierService
   matter?: DelegationMatterPolicy
   startRound: (
@@ -112,6 +113,7 @@ export interface DelegationRuntimePorts {
     internal: {
       matterId?: string | null
       delegation?: {
+        sourceChannel?: string
         delegationId: string
         matterInvitationId?: string
         attempt?: number
@@ -323,18 +325,15 @@ export function formatReceiptForCaller(task: DelegationTaskRecord, summaryLimit?
 }
 
 export function buildWakeupPrompt(settledMembers: DelegationTaskRecord[], batch: DelegationBatchRecord): string {
-  const instruction = batch.matterId
-    ? '每份尚未处理的回执必须调用 report_channel_matter，传 action="receipt"、delegationId、decision（accepted 采纳、returned 退回、follow_up 追问、stale 标旧）及 reason（理由与影响）。最后给出本轮结论。'
-    : ''
+  if (batch.matterId) throw new WorkbenchError('CONFLICT', '历史事项不会自动恢复。', 409)
   if (batch.acceptedJobId) {
     const refs = settledMembers.map(m => ({
       delegationId: m.id, attempt: m.attemptCount, decision: batch.decisions?.[m.id]?.decision ?? null,
     }))
-    return `请接续已受理轮次 ${batch.acceptedJobId} 尚未完成的委派汇总。核对处理进度，只补缺失结论，说明失败与影响，禁止重跑已执行任务。必要时用 read_delegation_result 读取原回执。\n${instruction}\n${JSON.stringify(refs)}`
+    return `请接续已受理轮次 ${batch.acceptedJobId} 尚未完成的委派汇总。核对处理进度，只补缺失结论，说明失败与影响，禁止重跑已执行任务。必要时用 read_delegation_result 读取原回执。\n${JSON.stringify(refs)}`
   }
   const header = [
     '# 跨 Bot 异步委派结果已收敛（系统事件自动唤醒）',
-    instruction,
     `收到 ${settledMembers.length} 份回执。逐项核对证据，说明采纳、退回、追问或过期，以及失败、超时、未证实对上层任务的影响。回执可能只含摘要，按 delegationId 与 attempt 调用 read_delegation_result 分页核对原文。不要重跑已完成的工作。`,
   ].join('\n')
   for (const limit of [undefined, 2000, 1000, 400, 120, 0]) {
@@ -380,6 +379,38 @@ export class DelegationLedger {
     const policy = this.state.ports?.matter
     if (!policy) throw new WorkbenchError('FORBIDDEN', '无法核对原事项的授权和接管状态。', 403)
     return policy
+  }
+
+  // A channel call is bound to the sender and delivery scopes of one real user message.
+  channelMember(caller: Pick<DelegationCallerContext, 'conversationId' | 'jobId' | 'channelId' | 'assistantId'>, target: string) {
+    const { conversationId, jobId, channelId, assistantId } = caller
+    const bot = asObj(this.state.jobLedger.findJob(jobId)?.bot)
+    const call = asObj(bot.channelCall)
+    const scopes = asObj(call.scopes)
+    const from = this.state.ports?.channelMember(conversationId, assistantId)
+    const to = this.state.ports?.channelMember(conversationId, target)
+    if (!channelId || channelId !== call.channelId || bot.assistantId !== assistantId || bot.conversationId !== conversationId ||
+        !from?.deliveryTag || from.blocked || !from.tools.delegate || scopes[assistantId] !== from.deliveryTag ||
+        !to?.deliveryTag || to.blocked || !to.tools.receive || scopes[target] !== to.deliveryTag)
+      throw new WorkbenchError('FORBIDDEN', '成员、服务、工程或调用权限已变化，请回到频道重新发送。', 403)
+    const candidateConsent = !call.readOnly && to.tools.canRequestWrite && to.permission === 'requestEdit' &&
+      Array.isArray(bot.approvedChannelWrites) && bot.approvedChannelWrites.includes(target)
+    return { ...to, candidateConsent, tools: { ...to.tools, canRequestWrite: !call.readOnly && to.tools.canRequestWrite },
+      permission: call.readOnly || !to.tools.canRequestWrite ? 'readOnly' as const : to.permission,
+      sandboxRequired: call.sandbox === 'required' }
+  }
+
+  verifyChannelTask(task: DelegationTaskRecord) {
+    if (!task.parentChannelId || task.matterId) return
+    const target = this.channelMember({ conversationId: task.parentConversationId, jobId: task.parentJobId,
+      assistantId: task.callerAssistantId, channelId: task.parentChannelId }, task.calleeAssistantId)
+    if (target.projectId !== task.targetProjectId)
+      throw new WorkbenchError('FORBIDDEN', '目标成员负责的工程已变化。', 403)
+    // Follow-ups belong to the message that requested the correction. A replay of
+    // an interrupted job cannot reuse its old parent message as fresh consent.
+    const attempt = task.attempts.at(-1)
+    return { ...target, approvedCandidate: target.candidateConsent && task.hopDepth === 1 && !task.homeDelegation &&
+      attempt?.parentJobId === task.parentJobId && (attempt.kind === 'initial' || attempt.kind === 'follow_up') }
   }
 
   getGuardrails(): WorkbenchDelegationGuardrails {

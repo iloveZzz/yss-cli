@@ -2,10 +2,12 @@
 import { computed, useId } from 'vue'
 import type { BotAvatarChoice } from '@/services/workbench-bots'
 import type { AvatarExpression } from '../schemas/avatar-activity'
-import { renderPortrait } from '../schemas/portrait'
+import BotPortrait from '@/components/bot-portrait/BotPortrait.vue'
+import { flatColors } from '@/components/bot-portrait/portrait'
+import { botAvatarStyle } from '@/features/appearance'
 
 const props = defineProps<{ avatar: BotAvatarChoice; expression: AvatarExpression; moving: boolean }>()
-const portrait = computed(() => renderPortrait(props.avatar))
+const flat = computed(() => botAvatarStyle.value === 'flat')
 // Favorites, directory entries and the collaboration graph may display the same Bot.
 const id = useId()
 const thread = 'felt-thread-' + id
@@ -18,15 +20,15 @@ function eyeScale(x: number) {
 </script>
 
 <template>
-  <span class="felt" :data-shape="avatar.shape" :data-mood="expression" :data-fur="avatar.color" :class="{ moving }"
-    :style="{ '--fur': 'url(' + portrait.src + ')', '--tint': portrait.filter }">
+  <span class="felt" :data-variant="botAvatarStyle" :data-shape="avatar.shape" :data-mood="expression" :data-fur="avatar.color" :class="{ moving }"
+    :style="{ '--flat-color': flatColors[avatar.color] }">
     <span class="pose">
       <span class="breathe">
-        <span class="plush"><span class="patch" /></span>
+        <BotPortrait :avatar="avatar" :variant="botAvatarStyle" bare />
         <span class="face">
           <span class="aim">
             <svg class="features" viewBox="0 0 100 100" fill="none" stroke-linejoin="round" stroke-linecap="round">
-              <defs>
+              <defs v-if="!flat">
                 <pattern :id="thread" width="3" height="3" patternUnits="userSpaceOnUse" patternTransform="rotate(32)">
                   <rect width="3" height="3" fill="currentColor" />
                   <path d="M1 0V3" stroke="#d49a55" stroke-width=".75" opacity=".18" />
@@ -37,8 +39,10 @@ function eyeScale(x: number) {
                   <stop offset="1" stop-color="#ffa59b" stop-opacity="0" />
                 </radialGradient>
               </defs>
-              <ellipse v-for="x in [23,77]" :key="x" :cx="x" :cy="expression === 'waiting' ? 61 : 59" :rx="expression === 'completed' ? 11 : 9" ry="5.8" :fill="'url(#' + blush + ')'" />
-              <g class="stitches" :stroke="'url(#' + thread + ')'">
+              <template v-if="!flat">
+                <ellipse v-for="x in [23,77]" :key="x" :cx="x" :cy="expression === 'waiting' ? 61 : 59" :rx="expression === 'completed' ? 11 : 9" ry="5.8" :fill="'url(#' + blush + ')'" />
+              </template>
+              <g class="stitches" :stroke="flat ? 'white' : 'url(#' + thread + ')'">
                 <g v-if="expression === 'idle'">
                   <path d="M26 46 Q32 52 38 46 M62 46 Q68 52 74 46" />
                   <path d="M44 56 Q50 62 56 56" />
@@ -58,6 +62,7 @@ function eyeScale(x: number) {
                   <g class="eyes">
                     <g v-for="x in [32,68]" :key="x" :transform="'translate('+x+' 45)'">
                       <path v-if="expression === 'wink' && x === 68" d="M6 -6 Q0 -1 -7 0 Q0 1 6 5" stroke-width="5" />
+                      <ellipse v-else-if="flat" :transform="eyeScale(x)" rx="7.6" ry="9.1" fill="white" stroke="none" />
                       <g v-else :transform="eyeScale(x)" stroke="none">
                         <ellipse rx="7.6" ry="9.1" :fill="'url(#' + thread + ')'" />
                         <ellipse cy=".3" rx="5" ry="6.35" fill="#b5774e" />
@@ -68,7 +73,7 @@ function eyeScale(x: number) {
                   <path v-if="expression !== 'wink'" class="lids" d="M25 45 Q32 51 39 45 M61 45 Q68 51 75 45" />
                   <path v-if="expression === 'thinking'" d="M45 58 Q51 61 57 56" />
                   <path v-if="expression === 'running'" d="M43 56 Q49 64 58 54" />
-                  <ellipse v-if="expression === 'waiting'" cx="50" cy="63" rx="4.4" ry="5.3" fill="#c37e60" stroke-width="2.7" />
+                  <ellipse v-if="expression === 'waiting'" cx="50" cy="63" rx="4.4" ry="5.3" :fill="flat ? 'white' : '#c37e60'" stroke-width="2.7" />
                   <path v-if="expression === 'wink'" d="M41 55 Q49 69 60 54" />
                 </g>
               </g>
@@ -106,7 +111,7 @@ function eyeScale(x: number) {
   height: 100%;
   pointer-events: none;
 }
-.pose, .breathe, .plush, .patch, .patch::after, .face, .aim,
+.pose, .breathe, .face, .aim,
 .felt .features, .felt .accents {
   display: block;
   position: absolute;
@@ -120,19 +125,6 @@ function eyeScale(x: number) {
   filter: drop-shadow(0 1px 1px #3923131c) drop-shadow(0 2px 2px #6a461c10);
 }
 .breathe { transform-origin: 50% 89%; }
-.plush { filter: var(--tint); }
-.plush, .patch::after { background: var(--fur) center / contain no-repeat; }
-/* Cover the baked-in eyes with nearby fibres from the same WebP. Tint only
-   the fur so the embroidery stays consistent across all eight palettes. */
-.patch { mask-image: radial-gradient(ellipse var(--eye-area), #000 76%, transparent); }
-.patch::after { content: ''; transform: var(--sample); }
-[data-shape="crop"] { --eye-area: 26% 13% at 33.2% 49%; --sample: translateY(-23%); }
-[data-shape="side-part"] { --eye-area: 26% 13% at 52% 44%; --sample: translateY(-23%) scaleX(1.2); }
-[data-shape="updo"] { --eye-area: 25% 16% at 53% 58.5%; --sample: translateY(31%) scaleX(1.4); }
-[data-shape="shoulder-length"] { --eye-area: 23% 16% at 62% 48%; --sample: translateY(-24%) scaleX(1.2); }
-[data-shape="glasses"] { --eye-area: 27% 20% at 39% 49.5%; --sample: translateX(-136%) scale(2.3,1.4); }
-[data-shape="glasses"] .patch::after { transform-origin: 0 50%; }
-[data-shape="stand-collar"] { --eye-area: 26% 15% at 51% 65%; --sample: translateY(26%) scaleX(1.7); }
 [data-shape="updo"] .face { transform: translateY(11%) scale(.92); }
 [data-shape="glasses"] .face { transform: scale(.89); }
 [data-shape="stand-collar"] .face { transform: translateY(13%) scale(.82); }
@@ -145,6 +137,13 @@ function eyeScale(x: number) {
 .brow { stroke-width: 2.65; }
 .lids { opacity: 0; --open: 0; --shut: 1; --fold: 1; }
 .accents { filter: drop-shadow(0 .65px .8px #67462133); }
+.felt[data-variant="flat"] :is(.pose, .stitches, .accents) { filter: none; }
+[data-variant="flat"] .stitches { stroke-width: 4.7; }
+[data-variant="flat"] .brow { stroke-width: 3.2; }
+[data-variant="flat"] .dots { fill: var(--flat-color); stroke: white; stroke-width: 1.45; }
+@media (forced-colors: active) {
+  .felt { forced-color-adjust: none; }
+}
 .moving .pose { transition: transform .32s cubic-bezier(.22,1.45,.35,1); }
 [data-mood="thinking"] .pose { transform: rotate(-5deg); }
 [data-mood="waiting"] .pose { transform: rotate(10deg) translateY(-2%); }

@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import { z } from 'zod'
 import { maxPermissionForBotProfile } from '../../../protocol/contracts/bot-profiles.js'
 import { asObject } from './local-bot-prompt.js'
-import { attachSiblings, boundHomeRoot, rootForRemovedMember, folderIdentity, localProjectMap, mountedRoots, overlapsProtectedRoot, projectChoice, resolveChoice, siblingAt, siblingCandidates,
+import { visibleMembers, attachSiblings, boundHomeRoot, rootForRemovedMember, folderIdentity, localProjectMap, mountedRoots, overlapsProtectedRoot, projectChoice, resolveChoice, siblingAt, siblingCandidates,
   type WorkspaceMap, type WorkspaceChoice, type ScopeAccess } from './related-folders.js'
 import { type SubagentScope, HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint, searchWorkspaceFiles, startEditServer, type EditServerOptions, type PageLedger, type DshFileWriteEvent } from '../../agent-runtime/index.js'
 import { computeBotFolderScope, parseBotAssistantOptions } from './admin/local-bots-admin.js'
@@ -228,8 +228,9 @@ export class BotHomeService {
         // and use only the independently registered checkout through the file tools.
         if (!(error instanceof WorkbenchError) || error.context?.reason !== 'pinnedHomeUnavailable' ||
             !anchor || !checkout.projectId || project.active !== true || (project.disposition ?? 'registered') !== 'registered') throw error
-        const local = localProjectMap(anchor, [project])
         const pinned = this.repository.selection(String(conversation.id))
+        if (this.specGovernance.recordedHomes().some(home => home.scenarioMapDigest && home.root === pinned?.root)) throw error
+        const local = localProjectMap(anchor, [project])
         if (pinned?.root !== anchor) local.members[0]!.readOnly = true
         try { this.specGovernance.assertProjectPreparation(anchor) }
         catch (cause) {
@@ -297,7 +298,8 @@ export class BotHomeService {
       homes.some(home => home.members.some(member => member.choices.some(choice =>
         choice.source !== 'manual' && choice.scope === 'default' && choice.permission === 'fullAccess' && !choice.pending)))
     const scopeVersion = sha256(JSON.stringify([anchor.projectId, options.folders[String(anchor.projectId)], permission,
-      homes, maps.map(m => m.members.map(member => member.fingerprint))]))
+      homes.map((home, i) => maps[i].productLayout ? { ...home,
+        members: home.members.map(({ description, ...scope }) => scope) } : home), maps.map(m => m.members.map(member => member.fingerprint))]))
     return { lastProject, lastCheckout, homeCount: maps.length, terminal, specQueries, permission, homes, scopeVersion }
   }
 
@@ -454,7 +456,7 @@ export class BotHomeService {
       }
       const member = map.members.find(candidate => candidate.key === args.project)
       if (!member) {
-        const availableKeys = map.members.map(candidate => candidate.key).join('、')
+        const availableKeys = visibleMembers(map).map(candidate => candidate.key).join('、')
         throw new WorkbenchError(
           'INVALID_INPUT',
           availableKeys

@@ -1,8 +1,9 @@
+import { operationIntent } from './bot-operation-intent.js'
 import { channelStatusQuestion } from './bot-channel-info.js'
 import { standardInitialization } from './bot-initialization.js'
 import { scaffoldRequest } from './bot-scaffold.js'
 import { assignedChannelProject, channelWork, capabilityIssue, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
-import { asksForAnswer, continuationQuestion, deliveryRequest, asksForStatus, asksToContinue, channelRole, needsCoordination, phasedRepair, routeChannel, waitsForConfirmation, type ChannelIntent } from './bot-channel-routing.js'
+import { asksForAnswer, continuationQuestion, playbookIntent, deliveryRequest, asksForStatus, asksToContinue, channelRole, needsCoordination, phasedRepair, routeChannel, waitsForConfirmation, type ChannelIntent } from './bot-channel-routing.js'
 import { topicPreviewOnly, instructionText, writeRestriction } from './bot-matter-control.js'
 
 export const routingTemplates = ['channel-rnd-delivery', 'channel-release-ops', 'channel-review-qa'] as const
@@ -45,6 +46,8 @@ export interface ProfessionalIntent extends ChannelIntent {
   followRound?: string
   retryRound?: string
   readOnly?: boolean
+  membersReadOnly?: boolean
+  candidatesOnly?: boolean
 }
 const defaults: Record<string, [string[], string[]]> = {
   spec: [['字段业务含义', '验收条款', '规格偏移', '交互偏移'], ['序列化丢字段', '测试覆盖']],
@@ -197,7 +200,7 @@ export function requestsAction(prompt: string) {
 
 function requiresJointDelivery(text: string) {
   return instructions(text).some(part => {
-    const active = part.replace(/(?:不用|不要|无需|不需|不必|别|禁止)(?:再)?(?:统一汇总|汇总|综合|整合|联调|协调|统一|分工|跟踪|联动)/g, '')
+    const active = part.replace(/(?:不用|不要|无需|不需|不必|(?<!分|特|类|级|识)别|禁止)(?:再)?(?:统一汇总|汇总|综合|整合|联调|协调|统一|分工|跟踪|联动)/g, '')
     const joint = /统一(?:的|给出|提供|整理|形成|输出)?(?:一份|一个)?(?:方案|结论|答复|意见|排期|交付|汇报)|汇总|(?:综合|整合)(?:两边|两份|双方|各方|前后端).{0,12}(?:方案|结论|答复|意见)|合成.{0,6}方案|合并.{0,6}结论|协调大家|持续跟踪|联调|分工|接力|联动|止损与回退|回退复验/.exec(active)
     return !!joint && !/如何|怎么|什么是|解释|介绍|为什么|是否/.test(active.slice(0, joint.index)) &&
       !/^(?:什么意思|是什么意思|怎么做|如何做|的方法|的步骤)/.test(active.slice(joint.index + joint[0].length))
@@ -289,7 +292,7 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
     const member = lookup?.(id)
     const cross = member?.projectId && !assignedChannelProject(member)
     if (cross && !proposal && (action || requiresProjectWrite(text, roles[id] ?? ''))) {
-      return { ...clarify('本次工程不在该助手负责范围内，请切回负责工程或通过协作事项申请授权。', [id]), ask: 'project' }
+      return { ...clarify('本次工程不在该助手负责范围内，请切回负责工程。', [id]), ask: 'project' }
     }
     const blocked = issue(id)
     if (blocked) return clarify(blocked, [id])
@@ -466,4 +469,99 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
   if (!text || asksToContinue(text)) return clarify('请说明希望处理的目标。')
   if (/^(?:登录|登陆)(?:失败了?|不了|出错了?)[!。?]*$/.test(text)) return clarify('点击后无反应，还是请求返回了错误？')
   return { ...clarify('待判断 · 发送时分析'), pending: true }
+}
+
+// An explicit write for the coordinator can coexist with read-only calls.
+// Ambiguous restrictions still apply to everyone. Never infer a grant from a quote.
+function separateMemberLimit(text: string, hostRole?: string) {
+  if (!/只读/.test(text) || topicPreviewOnly(text) || /仅咨询|不要修改|只分析|只看|不(?:要|得|可|能)?写入|禁止写|不允许写|无需写|暂不写|[?？]/.test(text))
+    return false
+  const clauses = instructions(text)
+  const limits = clauses.filter(part => part.includes('只读'))
+  const rolesOnly = hostRole === 'spec' || hostRole === 'coordinator'
+  if (!limits.length || !limits.every(part =>
+    rolesOnly && /^(?:请|让|由)?(?:前后端|前端|后端|测试)(?:助手|成员)?(?:均|都|仅|保持)?只读/.test(part) ||
+    /^(?:请|让|要求|由)?(?:其余|其他|被调用的?|受邀的?|被委派的?)(?:各位|各|所有|[一二三四五六七八九十\d]+位?)?(?:成员|助手|bot)(?:均|都|一律|仅|保持|以)?只读/i.test(part) ||
+    /^(?:请|让)?每位(?:成员|助手)?只读/.test(part) && /(?:调用|委派|交给)(?:[^\n。]{1,80})/.test(text)
+  ) || (text.match(/只读/g)?.length ?? 0) !== limits.length) return false
+  return clauses.some(part => {
+    const write = /^(?:请|由|让)?\s*(协调员|协调成员|你|spec(?:助手)?|前端(?:助手)?|后端(?:助手)?)\s*(.*)$/i.exec(part)
+    if (!write || /不|别|禁止|无须|无需|是否|能否|如果|假设|举例|考虑|解释|建议|调用|委派|安排|通知/.test(write[2]!)) return false
+    const who = write[1]!.toLowerCase()
+    const role = who.startsWith('spec') ? 'spec' : who.startsWith('前端') ? 'frontend' : who.startsWith('后端') ? 'backend' : undefined
+    return (!role || hostRole === role) && /新建|写入|落盘|修改|更新|创建|写(?:一份|规格|文件|代码)/.test(write[2]!)
+  })
+}
+
+// A prohibition on updating the original checkout still applies to the speaker.
+// Only an explicit request for a candidate in an isolated tree can coexist with it.
+export function isolatedCandidateIntent(prompt: string) {
+  const text = instructionText(prompt)
+  if (topicPreviewOnly(prompt) || /[?？]|只读|(?:仅|只)(?:做|需)?(?:咨询|分析|查|看|讨论|测|验证|复测|预览|核对|验收|给出建议)|先确认|确认后|等我|如何|怎么|是否|能否|假设|举例|如果|read[- ]?only/i.test(text)) return
+  if (!/(?:受管|隔离)(?:的)?(?:工作树|worktree)/i.test(text)) return
+  const parts = text.split(/[,。;!\n]/).map(part => part.trim())
+  const other = parts.filter(part => !/^(?:请|但|并且|且)?(?:禁止|不要|不允许|不得|不可|不|勿|不能)(?:直接)?(?:写回|写入|修改|改动|覆盖|合入|更新)(?:到)?原(?:始)?(?:工程|项目|仓库|仓|工作区|工作树)$/.test(part))
+  if (other.length === parts.length) return
+  const intent = operationIntent(other.join('。'))
+  if (intent.readOnly ||
+      other.some(part => /(?:禁止|不许|不允许|不用|无需|暂缓|停止|先停|等我|不|勿|(?<!分)别).*(?:候选|生成|实现|创建|新建|写|改|编辑|开发|执行|动手)/.test(part))) return
+  if (other.some(part => /(?:受管|隔离)(?:的)?(?:工作树|worktree).{0,24}(?:生成|创建|新建|写入|实现|制作|输出).{0,20}候选/i.test(part))) return intent
+}
+
+// The UI and the dispatcher derive the same finite set from the current delivery.
+// This never promotes a read-only member or extends an existing fullAccess grant.
+export function channelWriteTargets(route: ProfessionalIntent, prompt: string, speaker: string, peers: string[], lookup: CapabilityQuery) {
+  if (route.independent || route.retryRound || route.mode === 'answer' || route.readOnly && !route.candidatesOnly) return []
+  const spec = !route.readOnly && /docs\/spec\/|规格|需求文档/i.test(prompt)
+  const ids = [
+    ...(spec ? [speaker] : []),
+    ...(route.mode === 'coordinate' && !route.membersReadOnly ? peers : []),
+  ]
+  return ids.filter(id => {
+    const m = lookup(id)
+    return m && m.deliveryTag && !m.blocked && !m.dedicated && m.profile !== 'review' && assignedChannelProject(m) &&
+      m.permission === 'requestEdit' && m.tools.canRequestWrite && (id === speaker || m.tools.receive)
+  })
+}
+
+// The channel selects a speaker. Skills own clarification, dependencies and completion.
+export function channelMessage(prompt: string, selected: string[], roles: Record<string,string>,
+  lookup: CapabilityQuery | undefined, context: RoutingContext): ProfessionalIntent {
+  const route = selectChannelSpeaker(prompt, selected, roles, lookup, context)
+  // Evidence of an earlier failure can be part of a request to fix a candidate.
+  // It does not give the speaker permission to modify the original checkout.
+  if (channelStatusQuestion(prompt)) return { ...route, readOnly: true, candidatesOnly: false, membersReadOnly: false }
+  if (route.candidatesOnly) return route
+  if (operationIntent(prompt).readOnly || playbookIntent(prompt) === 'verify')
+    return { ...route, readOnly: true, membersReadOnly: false }
+  return route
+}
+
+function selectChannelSpeaker(prompt: string, selected: string[], roles: Record<string,string>,
+  lookup: CapabilityQuery | undefined, context: RoutingContext): ProfessionalIntent {
+  const ids = [...new Set(selected)]
+  const route = channelDestination(prompt, ids, roles, false, lookup, context)
+  const text = instructionText(prompt)
+  const personal = /只(?:请|让)?你|本人(?:直接|亲自)|不(?:再)?(?:委派|转派|转交|调用|协作|协调|串联|联调)|(?:不要|禁止|无需|不许|不用|不得|请勿|不必|(?<!分|特|类|级|识)别)(?:再|分别)?(?:转|分|派|交给|调用|协作|串联|联调|协调|委派)/.test(text)
+  // Refusing onward calls also overrides the independent-opinions shortcut.
+  if (personal && ids.length !== 1 && (route.independent || route.mode === 'coordinate' || ids.length > 1))
+    return { mode: 'answer', reason: '仅由默认成员答复', readOnly: true }
+  if (route.independent || route.retryRound) return route
+  const readOnly = topicPreviewOnly(text) || /只读|仅咨询|不要修改|只分析|只看/.test(text)
+  const mixed = !personal && readOnly && separateMemberLimit(text, roles[context.hostId ?? ''])
+  const callsMember = /调用(?:本?频道(?:中|内|的)*)?(?:其他|其余|全部|所有|各位|四个|三个)?(?:成员|助手|bot|spec|前后端|前端|后端|测试)(?!接口|服务|方法|函数|模块|系统|工具|api)/i.test(text)
+  const joint = !personal && (mixed || callsMember || /串联|协作|接力|分工|协调|委派|联调|协同|交接|安排.{0,12}(?:前端|后端|助手|bot)/i.test(text))
+    && !/只问|如何|怎么|为什么/.test(text)
+  if (ids.length === 1 && !(ids[0] === context.hostId && !personal && (joint || route.mode === 'coordinate'))) {
+    if (route.mode === 'direct') return route
+    return { mode: 'direct', id: ids[0], reason: '点名直达', readOnly }
+  }
+  if (ids.length > 1 || joint || route.mode === 'coordinate') {
+    if (isolatedCandidateIntent(prompt))
+      return { mode: 'coordinate', reason: '隔离候选', readOnly: true, candidatesOnly: true }
+    return { mode: 'coordinate', reason: '频道协调', readOnly: readOnly && !mixed,
+      ...(mixed && { membersReadOnly: true }), homeSetup: route.homeSetup }
+  }
+  if (route.mode === 'clarify') return { mode: 'answer', reason: '由默认成员澄清', readOnly: true }
+  return route
 }

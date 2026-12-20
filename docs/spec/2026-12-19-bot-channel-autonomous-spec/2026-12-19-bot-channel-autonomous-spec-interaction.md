@@ -193,7 +193,7 @@
 ```text
 生成时间 2026-12-19 23:43 +0800。以下结论只对应生成时刻。行动前请先核实最新分支、PR/MR、Issue、工作树差异和 Spec 摘要。
 
-请在 yss-cli 仓库续审“Bot 与频道自主研发协作”。材料在本地，接收方访问权限未知。先读
+请在 /Users/zhudaoming/Projects/yss-cli 续审“Bot 与频道自主研发协作”。材料在本地，接收方访问权限未知。先读
 docs/research/2026-12-19-bot-channel-autonomous-spec-research.md
 docs/spec/2026-12-19-bot-channel-autonomous-spec/2026-12-19-bot-channel-autonomous-spec-spec.md
 docs/spec/2026-12-19-bot-channel-autonomous-spec/2026-12-19-bot-channel-autonomous-spec-interaction.md

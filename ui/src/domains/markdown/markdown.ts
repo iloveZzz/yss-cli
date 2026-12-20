@@ -369,7 +369,7 @@ export function renderDocumentParts(text: string) {
 
 // A detached Spec row has no Markdown delimiter row. Only treat clause-shaped
 // paragraphs as rows. Literal pipes, code spans and fences remain user content.
-function clauseCells(line: string): string[] | undefined {
+export function clauseCells(line: string): string[] | undefined {
   const text = line.trim()
   if (!/^\|\s*[*_\x60]*(?:FR-|AC-|AV-AC)/i.test(text)) return
   const cells: string[] = []

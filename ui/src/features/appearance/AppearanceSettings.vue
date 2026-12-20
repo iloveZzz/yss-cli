@@ -4,6 +4,7 @@ import { useEventListener } from '@vueuse/core'
 import {
   Accessibility,
   ArrowLeft,
+  Check,
   ChevronRight,
   Expand,
   LockKeyhole,
@@ -18,6 +19,7 @@ import {
   X,
 } from '@lucide/vue'
 import type { Appearance } from '@yss/protocol/appearance'
+import BotPortrait from '@/components/bot-portrait/BotPortrait.vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { nodeSession } from '@/services/workbench-session-info'
@@ -36,6 +38,7 @@ import {
   reconcile,
   saveAppearance,
   saving,
+  savingScope,
   scale,
   selected,
   systemDark,
@@ -48,6 +51,10 @@ import FontChoice from './FontChoice.vue'
 import Example from './BotExample.vue'
 import './settings.css'
 
+const avatarStyles = [
+  { id: 'plush', name: '毛绒' },
+  { id: 'flat', name: '扁平' },
+] as const
 const modes = [
   { id: 'system', name: '跟随系统', icon: Monitor },
   { id: 'light', name: '浅色', icon: Sun },
@@ -91,6 +98,7 @@ const labels: Record<Notice['scope'], string> = {
   code: '代码字体',
   term: '终端与命令输出',
   motion: '减弱动态效果',
+  avatarStyle: 'Bot 头像风格',
   zoom: '界面缩放',
   reset: '恢复全部默认',
   load: '外观设置',
@@ -222,7 +230,7 @@ onBeforeUnmount(() => {
     <section v-show="!isBot">
       <div class="layout">
         <div class="paper settings">
-          <h2><Palette />外观 <span class="note">共享配色、字体和动效</span></h2>
+          <h2><Palette />外观 <span class="note">共享配色、头像风格、字体和动效</span></h2>
           <div class="row" data-setting="mode">
             <div>
               <strong>配色方案</strong>
@@ -252,6 +260,28 @@ onBeforeUnmount(() => {
               @preview="preview = $event"
               @choose="save({ theme: themes[$event].id as Appearance['theme'] })"
             />
+          </div>
+          <div class="row" data-setting="avatarStyle">
+            <div>
+              <strong id="avatar-style-label">Bot 头像风格</strong>
+              <p id="avatar-style-hint" role="status">
+                {{ savingScope === 'avatarStyle' ? '正在保存头像风格…' : '所有助手共享，保留各自的造型和配色' }}
+              </p>
+            </div>
+            <div class="seg avatar-styles" role="group" aria-labelledby="avatar-style-label" aria-describedby="avatar-style-hint">
+              <button
+                v-for="option in avatarStyles"
+                :key="option.id"
+                type="button"
+                :disabled="locked"
+                :aria-pressed="pref.avatarStyle === option.id"
+                @click="pref.avatarStyle !== option.id && save({ avatarStyle: option.id })"
+              >
+                <BotPortrait :avatar="{ shape: 'crop', color: 'teal' }" :variant="option.id" />
+                {{ option.name }}
+                <Check aria-hidden="true" />
+              </button>
+            </div>
           </div>
           <h2><Type />字体</h2>
           <div v-for="f in fonts" :key="f.key" :data-setting="f.key" class="row">
@@ -365,7 +395,7 @@ onBeforeUnmount(() => {
       <div class="reset-scope" tabindex="0" aria-label="恢复范围">
         <DialogDescription
           >「{{ directory }}」的所有入口将恢复 YSS
-          经典浅色、三项默认字体和跟随系统的动效设置。</DialogDescription
+          经典浅色、三项默认字体和跟随系统的动效设置。Bot 头像风格恢复为毛绒。</DialogDescription
         >
         <p>
           本工作台的{{ entryName }}入口（含已打开的同类窗口）将恢复为

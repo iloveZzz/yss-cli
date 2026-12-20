@@ -38,7 +38,7 @@ import {
 const DELEGATION_TOOL_DEFINITIONS: readonly DelegationToolDefinition[] = [
   {
     name: 'list_delegate_bots',
-    description: '只读列出当前范围内可委派的助手、职责与能力。委派前先核对目标 ID，事项内仍须遵守频道成员、工程权限、专家邀请及预算。',
+    description: '只读列出当前范围内可委派的助手、职责与能力。委派前先核对目标 ID，频道内仅列出本次可调用的成员。',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -46,7 +46,7 @@ const DELEGATION_TOOL_DEFINITIONS: readonly DelegationToolDefinition[] = [
   },
   {
     name: 'delegate_to_bot',
-    description: '将一份分工交由指定助手在隔离会话中执行。短任务可用 sync_wait，多人协作使用 async_notify，完成本轮分工后收束。事项内不得超出已授权范围。',
+    description: '将一份分工交由指定助手在隔离会话中执行。有后续依赖时使用 sync_wait，根据实际结果决定下一步。async_notify 仅回传汇总。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -54,8 +54,8 @@ const DELEGATION_TOOL_DEFINITIONS: readonly DelegationToolDefinition[] = [
         title: { type: 'string', description: '子任务简短标题（≤120 字）' },
         taskBrief: { type: 'string', description: '完整清晰的任务说明、背景、目标与验收要求' },
         expectedOutputHint: { type: 'string', description: '可选期望返回格式或结构化要点提示' },
-        projectTarget: { type: 'string', description: '可选目标工程 ID/名称，或填 "no_project" 显式不绑定工程；事项内按频道成员工程和已获授权解析；其他委派留空按目标 Bot 默认工程或当前工程解析' },
-        executionMode: { type: 'string', enum: ['async_notify', 'sync_wait'], description: '默认 async_notify（并行扇出+事件唤醒）；短单任务可用 sync_wait' },
+        projectTarget: { type: 'string', description: '可选目标工程 ID/名称，或填 "no_project" 显式不绑定工程；频道内留空，自动使用成员负责的工程；其他委派留空按目标 Bot 默认工程或当前工程解析' },
+        executionMode: { type: 'string', enum: ['async_notify', 'sync_wait'], description: '频道默认 sync_wait，单聊默认 async_notify。并行调用可指定 async_notify' },
         joinPolicy: { type: 'string', enum: ['all', 'each'], description: '异步唤醒策略：默认 all（同批次全完成一次性唤醒）；关键前置可设 each（完成即通知）' },
         relayFrom: { type: 'string', description: '核对或接力已有成果时填同源已结束委派 ID，只读核对请同时指定 permissionCap=readOnly，复用工作树，不继承前任私有会话。同人续改使用 follow_up_delegation。独立成果留空。关系不清先问，不重复派单。' },
         linkedFrom: { type: 'string', description: '原工作树已回收的续改，填原任务 ID，创建关联委派。' },
@@ -155,7 +155,7 @@ export class DelegationToolPack {
       const settings = asObj(row.settings)
       const runtime = asObj(settings.runtime)
       const host = normalizeActiveAgentHost(runtime.host)
-      if (!host || (caller.matterId ? !runtimeRegistry.get(host)?.channelCollaboration?.receiveDelegation
+      if (!host || (caller.matterId || caller.channelId ? !runtimeRegistry.get(host)?.channelCollaboration?.receiveDelegation
           : runtimeRegistry.get(host)?.ordinaryOnly)) continue
       const model = runtime.model && typeof runtime.model === 'object' && !Array.isArray(runtime.model)
         ? (runtime.model as { provider?: unknown; id?: unknown })
@@ -165,7 +165,10 @@ export class DelegationToolPack {
 
       let defaultProjectName: string | null = null
       let defaultProjectId: string | null = null
-      const effective = caller.matterId ? policy?.capability?.(caller.matterId, id) : undefined
+      let effective = caller.matterId ? policy?.capability?.(caller.matterId, id) : undefined
+      if (caller.channelId && !caller.matterId) {
+        try { effective = this.ledger.channelMember(caller, id) } catch { continue }
+      }
       if (effective) {
         defaultProjectName = effective.projectName
         defaultProjectId = effective.projectId
@@ -179,7 +182,7 @@ export class DelegationToolPack {
 
       const profile = typeof settings.profile === 'string' ? settings.profile : 'custom'
       let enabledSkillNames = effective?.skills ?? []
-      if (!caller.matterId) {
+      if (!caller.matterId && !caller.channelId) {
         try {
           const discovered = this.state.admin.configuration(id,{projectId:defaultProjectId,composer:'1'}).skills
           enabledSkillNames = discovered.filter(s => s.enabled && s.available).map(s => s.name)
@@ -221,9 +224,9 @@ export class DelegationToolPack {
     const policy = this.state.ports?.matter
     const guardrails = this.ledger.getGuardrails()
     if (caller.matterId && !policy) return null
-    const mayDispatch = callerOpts.delegation.canDelegate && caller.hopDepth < guardrails.maxDepth
+    const mayDispatch = !(caller.channelId && caller.receivingSummary) && callerOpts.delegation.canDelegate && caller.hopDepth < guardrails.maxDepth
       && (!policy || policy.canDelegate(caller))
-    if (!mayDispatch && !(caller.matterId && caller.receivingSummary)) return null
+    if (!mayDispatch && !((caller.matterId || caller.channelId) && caller.receivingSummary)) return null
 
     return {
       definitions: mayDispatch ? DELEGATION_TOOL_DEFINITIONS : DELEGATION_TOOL_DEFINITIONS.filter(t => t.name === 'read_delegation_result'),
@@ -243,11 +246,13 @@ export class DelegationToolPack {
           }
           if (name === 'delegate_to_bot') {
             const parsed = delegateToolInputSchema.parse(args)
+            if (caller.channelId && !caller.matterId && !('executionMode' in args)) parsed.executionMode = 'sync_wait'
             const out = await this.dispatcher.delegateFromTool(caller, parsed, signal)
             return { text: out }
           }
           if (name === 'follow_up_delegation') {
             const parsed = followUpDelegationToolInputSchema.parse(args)
+            if (caller.channelId && !caller.matterId && !('executionMode' in args)) parsed.executionMode = 'sync_wait'
             const out = await this.dispatcher.followUpFromTool(caller, parsed, signal)
             return { text: out }
           }
@@ -292,6 +297,7 @@ export class DelegationToolPack {
         || task.parentConversationId !== caller.conversationId || task.callerAssistantId !== caller.assistantId) {
       throw new WorkbenchError('FORBIDDEN', '无权读取其他会话链路的委派任务结果。', 403)
     }
+    this.ledger.verifyChannelTask(task)
     this.ledger.matterPolicy(task.matterId)?.authorize(task, 'read')
     if (task.failureCode === 'secret_detected') {
       return fenceReferenceBlock(
@@ -310,6 +316,7 @@ export class DelegationToolPack {
     }
 
     const reply = await publicJobReply(this.state.store, task.lastCalleeJobId, signal ?? AbortSignal.timeout(5000))
+    this.ledger.verifyChannelTask(task)
     this.ledger.matterPolicy(task.matterId)?.authorize(task, 'read')
     const fullText = (reply.text || '').trim()
     // Full-reply & slice secret scan (FR-06 / B-3: prevents paginated bypass!)

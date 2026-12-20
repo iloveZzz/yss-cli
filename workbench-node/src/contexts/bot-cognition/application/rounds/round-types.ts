@@ -88,6 +88,7 @@ export interface BotRoundsDeps {
 }
 
 export interface RoundDelegationContext {
+  sourceChannel?: string
   matterInvitationId?: string
   attempt?: number
   delegationId: string
@@ -138,6 +139,7 @@ export interface RoundWaiter {
 }
 
 export interface ActiveRun {
+  channelAccess?: ScopeAccess
   pendingSteerRequestId?: string
   restrictions?: import('./operation-intent.js').OperationIntent[]
   openCodeGuidance?: Map<string, { requestId: string, text: string, status: 'consumed' | 'unused' | 'unknown' }>
@@ -152,6 +154,9 @@ export interface ActiveRun {
 }
 
 export interface ExecuteRoundParams {
+  channelReaders?: string[]
+  approvedSpec?: boolean
+  channelCall?: 'coordinator' | 'member' | 'summary'
   playbookAutomatic?: boolean
   playbookBlocked?: string
   playbookProofOnly?: boolean

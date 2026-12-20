@@ -9,7 +9,7 @@ import { newId, type ModelRow } from '../../../../store.js'
 import { normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
 import { applyDefaults, type RunInheritance } from '../admin/run-inheritance.js'
 import { asArray, asObject, sendSchema } from '../local-bot-prompt.js'
-import { draftFor, matterRequest } from '../matters/matter-routing.js'
+import { draftFor, matterRequest } from './channel-message.js'
 import { originalMaterials } from './channel-consultations.js'
 import { BOT_CATALOG_KIND, BOT_CONVERSATION_KIND, selectionKey, type ExecuteRoundParams, type RoundInternalOptions, type RoundRuntimeContext } from './round-types.js'
 
@@ -300,7 +300,7 @@ export async function resolveRoundProject(ctx: RoundRuntimeContext, convId: stri
   }
   const directAccess = isDirect && main && directAction && !materialOnly && target === assigned() ? access : undefined
   if (directAction && parsed.channelProject && !directAccess)
-    throw new WorkbenchError('CONFLICT', '临时选择的工程仅可读取，请切回助手负责的工程或通过事项申请授权。', 409)
+    throw new WorkbenchError('CONFLICT', '临时选择的工程仅可读取，请切回助手负责的工程。', 409)
   if (isDirect && !materialOnly) await access?.(target, 'read')
   const verifyProject = () => {
     if (target !== projectForTurn() || directAccess && target !== assigned())

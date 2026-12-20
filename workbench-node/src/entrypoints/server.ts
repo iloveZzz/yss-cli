@@ -363,7 +363,6 @@ export async function startServer(
     engineering.startupReconcile()
     void engineering.ensureBundleCatalog().catch(() => {})
     botRounds.startupReconcile()
-    services.botMatters.service.recover()
     botDelegation.startupReconcile()
     await delivery.startupReconcile()
     queue.startupReconcile()
@@ -482,14 +481,6 @@ export async function startServer(
     await mobileBridge.start()
     lifetime.add('mobile-bridge', () => mobileBridge.close())
 
-    const checkpoints = setInterval(() => {
-      if (health.snapshot().status !== 'stalled') {
-        try { services.botMatters.service.checkpoint() } catch (error) {
-          console.warn('[bot-matters] 未能保存活跃时间', error instanceof Error ? error.message : '保存失败')
-        }
-      }
-    }, 15_000).unref()
-    lifetime.add('matter-checkpoint', () => { clearInterval(checkpoints) })
     const watchStreams = setInterval(() => bus.emitVerify(), 15_000).unref()
     lifetime.add('verify-timer', () => { clearInterval(watchStreams) })
 

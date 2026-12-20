@@ -202,7 +202,7 @@ async function handleRetryInterrupted() {
     <DialogContent>
       <DialogHeader>
         <DialogTitle>中止本对话全部委派</DialogTitle>
-        <DialogDescription>将请求中止本对话所有事项的后台委派，共 {{ activeCount }} 项。若只需停止一项，请在调用树中选择对应任务。</DialogDescription>
+        <DialogDescription>将请求中止本话题的全部后台委派，共 {{ activeCount }} 项。若只需停止一项，请在调用树中选择对应任务。</DialogDescription>
       </DialogHeader>
       <DialogFooter>
         <Button variant="outline" type="button" @click="confirmAll = false">取消</Button>
@@ -216,7 +216,7 @@ async function handleRetryInterrupted() {
       <DialogHeader class="bot-dialog-header">
         <DialogTitle class="bot-dialog-title">停止当前主轮次</DialogTitle>
         <DialogDescription class="bot-dialog-description">
-          本对话仍有 {{ activeCount }} 项委派在途。全部中止会影响本对话内所有事项的子任务。
+          本对话仍有 {{ activeCount }} 项委派在途。全部中止会影响本话题的所有子任务。
         </DialogDescription>
       </DialogHeader>
       <DialogFooter class="bot-dialog-footer flex-wrap gap-2">

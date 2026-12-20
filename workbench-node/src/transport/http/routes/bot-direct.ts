@@ -15,10 +15,7 @@ export function registerDirectRoutes(app: Express, ctx: BotsRoutesContext, canMa
   }
   const service = ctx.botRounds.direct
   app.get(path, ctx.localRead(req => service.list(req.params.conversationId, rights(req))))
-  app.post(path + '/prepare', ctx.localRead(req => service.prepare(req.params.conversationId, req.body, rights(req))))
   app.post(path + '/cancel', ctx.localRead(req => service.cancel(req.params.conversationId, req.body, rights(req))))
-  app.post(path + '/preview', ctx.localRead(req => service.preview(req.params.conversationId, req.body, rights(req))))
-  app.post(path + '/confirm', ctx.localRead(req => service.confirm(req.params.conversationId, req.body, rights(req))))
   app.post(path + '/retry', ctx.localRead(req => service.retry(req.params.conversationId, req.body, rights(req),
     ctx.sessionView(req.get('authorization'))?.kind === 'owner')))
 }

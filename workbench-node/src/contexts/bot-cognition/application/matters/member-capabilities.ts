@@ -195,7 +195,13 @@ export class MemberCapabilities {
       : opts.permission === 'readOnly' ? '助手设置为只读，请核对助手权限'
       : conv.permission === 'readOnly' ? '本话题限制为只读，请在运行设置中核对'
       : result.projectSource === 'temporary' ? '临时选择的工程仅可读取' : undefined
-    const canEdit = able && (!!matter || assignedChannelProject(result)) && !dedicated && !ctx.channelReadOnly && ceiling !== 'readOnly' && !matter?.readOnly &&
+    const product = asObject(channel?.scenarioHome)
+    const productEntries = asArray(product.projects)
+    const seat = !channel?.scenarioHome || (asObject(product.profiles)[id] === profile &&
+      productEntries[0]?.projectId === ctx.projectId &&
+      productEntries.some(e => e.projectId === projectId && e.role === (profile === 'test' ? 'spec' : profile)))
+    if (!seat) result.permissionReason = '岗位或工程已变化，请核对原产品 Home 分配'
+    const canEdit = seat && able && (!!matter || assignedChannelProject(result)) && !dedicated && !ctx.channelReadOnly && ceiling !== 'readOnly' && !matter?.readOnly &&
       profile !== 'review' && (!matter || checkHome(matter, projectId!, true))
     result.tools.canRequestWrite = canEdit && !!port?.channelCollaboration?.managedWorkspaceWrite
     if (canEdit && !step?.independent && !step?.readOnly && (!matter || matter.scopes.some(s =>
@@ -216,7 +222,9 @@ export class MemberCapabilities {
     const identity = [ctx.channelId, id, host, target.selectedModel, endpoint]
     result.service = [port?.displayName, target.selectedModel?.provider, result.model].filter(Boolean).join(' / ')
     result.deliveryTag = sha256(JSON.stringify(['channel-delivery', identity, cfg.profile, opts.permission,
-      opts.defaultSandbox, projectId && opts.folders[projectId], ctx.projectId, projectId, result.folderScope,
+      opts.defaultSandbox, projectId && opts.folders[projectId],
+      ...(channel?.scenarioHome ? [product, productEntries.map(e => opts.folders[String(e.projectId)]), ctx.projectsByMember, ctx.coordinationOnlyIds] : []),
+      ctx.projectId, projectId, result.folderScope,
       result.permission, result.projectSource, conv.permission, conv.checkout, conv.contextStart, ...(assignedRoot ? [assignedRoot] : [])]))
     if (port?.supportsIsolatedChannelSelection && target.selectedModel && endpoint && !blocked)
       result.selectorTag = sha256(JSON.stringify(['channel-selector-text', identity]))

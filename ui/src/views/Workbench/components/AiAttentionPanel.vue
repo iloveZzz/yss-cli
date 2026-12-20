@@ -94,7 +94,7 @@ const hiddenScopeCopy = computed(() => hiddenScopeSummary(hiddenGlobal.value, hi
         {{
           hasHiddenScopeItems
             ? '当前工程暂无 AI 审批与协同待办'
-            : '当前没有待处理的 AI 审批、频道事项或委派阻塞'
+            : '当前没有待处理的 AI 审批或委派阻塞'
         }}
       </EmptyDescription>
       <Button v-if="error" type="button" variant="outline" size="sm" :disabled="loading" @click="emit('retry')">

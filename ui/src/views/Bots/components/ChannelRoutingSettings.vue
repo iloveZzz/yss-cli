@@ -6,7 +6,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { assistantLabel, type Assistant, type ChannelSettings } from '@/services/workbench-bots'
-import { channelDestination, matchingExamples, memberRole, routingExamples, routingRevision, routingTemplates, type RouteExamples } from '@yss/protocol/contracts/bot-professional-routing.js'
+import { channelMessage, matchingExamples, memberRole, routingExamples, routingRevision, routingTemplates, type RouteExamples } from '@yss/protocol/contracts/bot-professional-routing.js'
 import type { ChannelCapability } from '@yss/protocol/contracts/bot-channel-capabilities.js'
 import { findSetupScenarioPreset } from '@yss/protocol/contracts/bot-setup-scenarios.js'
 
@@ -33,8 +33,6 @@ function project(settings: ChannelSettings, id: string) {
 const changedProjects = computed(() => new Set(fields.value.memberIds.filter(id =>
   props.saved && project(props.saved, id) !== project(fields.value, id))))
 const capability = (id: string) => Object.hasOwn(roles.value, id) && !changedProjects.value.has(id) ? byMember.value.get(id) : undefined
-const receiverTag = (id: string) => capability(id)?.blocked ? undefined : capability(id)?.deliveryTag
-const selector = computed(() => capability(host.value))
 const label = (id?: string) => {
   const member = props.assistants.find(m => m.id === id && !m.archived)
   return member ? assistantLabel(member, props.assistants) : '岗位空缺'
@@ -53,7 +51,7 @@ const matchedExamples = computed(() => policy.value.enabled ? specialists.value.
   return hits.length ? [{ id, text: label(id) + ' ' + hits.join('、') + (hits.length > 1 ? '（排除优先）' : '') }] : []
 }) : [])
 function preview(settings: ChannelSettings, lookup: (id: string) => ChannelCapability | undefined) {
-  const target = channelDestination(sample.value, [], rolesFor(settings), false, lookup,
+  const target = channelMessage(sample.value, [], rolesFor(settings), lookup,
     { routing: settings.routing, hostId: hostId(settings), defaultId: settings.defaultAssistantId })
   const host = hostId(settings)
   const ids = target.independent ?? target.candidates ?? (target.mode === 'clarify' ? [] :
@@ -61,13 +59,9 @@ function preview(settings: ChannelSettings, lookup: (id: string) => ChannelCapab
   const clarify = target.mode === 'clarify'
   const candidate = ids.map(id => settings.memberIds.includes(id) ? label(id) : '岗位空缺').join('、')
   const destination = (clarify && candidate ? '候选 · ' : '') + candidate
-  const tag = lookup(host)?.selectorTag
-  const scope = settings.routing
-  const reason = target.pending && (!tag || (scope?.selectorGrant ? tag !== scope.selectorGrant : scope?.textGrants !== undefined))
-    ? '在原消息中补充或核对判断服务' : target.reason
   const warning = target.warning || (!clarify && (ids.map(id => lookup(id)?.blocked).find(Boolean)
     || (ids.some(id => !lookup(id)) ? '接收范围待核对' : '')))
-  return { ids, description: [reason, destination, warning].filter(Boolean).join(' · '), attention: clarify || !!warning }
+  return { ids, description: [target.reason, destination, warning].filter(Boolean).join(' · '), attention: clarify || !!warning }
 }
 const result = computed(() => preview(fields.value, capability))
 const prior = computed(() => props.saved && preview(props.saved, id => byMember.value.get(id)))
@@ -99,22 +93,6 @@ function edit(id: string, key: keyof RouteExamples, value: string) {
   const rule = policy.value.examples[id] ?? { include: [], exclude: [] }
   const updated = { ...rule, [key]: [...new Set(value.split('\n').map(t => t.trim()).filter(Boolean))] }
   fields.value = { ...fields.value, routing: { ...policy.value, examples: { ...policy.value.examples, [id]: updated } } }
-}
-function setService(enabled: boolean) {
-  // An explicit opt-out must not look like a channel with no policy yet.
-  const grants = policy.value.textGrants
-  fields.value = { ...fields.value, routing: { ...policy.value, selectorGrant: enabled ? selector.value?.selectorTag : undefined,
-    textGrants: enabled ? grants : grants ?? {} } }
-}
-function restoreSingleMatch() {
-  fields.value = { ...fields.value, routing: { ...policy.value, textGrants: undefined } }
-}
-function setReceiver(id: string, enabled: boolean) {
-  const grants = { ...policy.value.textGrants }
-  const tag = receiverTag(id)
-  if (!enabled || !tag) delete grants[id]
-  else grants[id] = tag
-  fields.value = { ...fields.value, routing: { ...policy.value, textGrants: grants } }
 }
 function ruleOf(channel: ChannelSettings, id: string) {
   return { duty: channel.memberDuties[id] ?? '', ...channel.routing?.examples[id] }
@@ -168,11 +146,11 @@ function reset() {
 <template>
   <section class="grid min-w-0 gap-2 text-xs">
     <div v-if="saved && (!saved.routing?.enabled || saved.routing.legacy)" class="grid gap-2 rounded-md bg-muted p-3">
-      <p>自动分配会根据职责选择成员。原有方式由默认助手答复，多选时由主持组织。切换只影响后续请求。</p>
+      <p>自动分配会根据职责选择成员。原有方式由默认助手答复，多选时由协调员组织。切换只影响后续请求。</p>
       <Button size="sm" type="button" variant="outline" @click="setEnabled(!policy.enabled)">
         {{ policy.enabled ? '预览恢复原有方式' : '预览启用自动分配' }}
       </Button>
-      <p v-if="policy.enabled !== !!saved.routing?.enabled" role="status">保存后{{ policy.enabled ? '启用自动分配' : '恢复原有方式' }}，已有事项与历史消息不变。</p>
+      <p v-if="policy.enabled !== !!saved.routing?.enabled" role="status">保存后{{ policy.enabled ? '启用自动分配' : '恢复原有方式' }}，历史消息保留。</p>
     </div>
       <div class="grid min-w-0 grid-cols-1 gap-2 pt-2">
         <p class="text-muted-foreground">试填新问题或点选示例，仅在本地判断，不调用模型、不发送消息。</p>
@@ -212,23 +190,7 @@ function reset() {
           <span v-if="changedProjects.size">工程分配尚未保存，变更成员的能力和接收范围需重新核对。</span>
         </div>
         <template v-if="policy.enabled">
-          <label v-if="selector?.selectorTag" class="flex items-start gap-2">
-            <Checkbox class="mt-0.5" :model-value="policy.selectorGrant === selector.selectorTag" @update:model-value="value => setService(value === true)" />
-            <span>为频道记住判断服务 {{ selector.service }}。仅提供必要文字、职责和示例，不含图片。</span>
-          </label>
-          <div v-else class="text-muted-foreground">
-            当前协调员尚无可核实的隔离判断服务。难判时可在消息中补充。
-            <Button v-if="policy.selectorGrant" type="button" variant="link" @click="setService(false)">撤销原判断服务授权</Button>
-          </div>
-          <p v-if="selector?.selectorTag && !policy.selectorGrant && !policy.textGrants" class="text-muted-foreground">
-            普通文字提问会在发送时匹配一次，只有一位合适的助手时直接交给它只读答复。
-            <Button type="button" variant="link" size="xs" @click="setService(false)">改为手动选择</Button>
-          </p>
-          <p v-else-if="selector?.selectorTag && !policy.selectorGrant && policy.textGrants" class="text-muted-foreground">
-            需要判断时由你手动选择助手。
-            <Button v-if="!Object.keys(policy.textGrants).length" type="button" variant="link" size="xs" @click="restoreSingleMatch">恢复单次自动匹配</Button>
-          </p>
-          <p>按成员编辑正反例，每行一项。指定文字直达范围后，仅勾选的成员可以自动接手。</p>
+          <p>按成员编辑正反例，每行一项。无法匹配时由默认成员澄清。</p>
           <div v-for="bot in specialists" :key="bot.id" class="grid min-w-0 grid-cols-1 gap-2 border-t pt-2">
             <Button type="button" variant="ghost" size="sm" class="min-w-0 justify-between px-0" :aria-expanded="editing === bot.id"
               @click="toggleEdit(bot.id)"><span class="truncate">{{ label(bot.id) }}</span><span class="text-muted-foreground">编辑示例</span></Button>
@@ -247,14 +209,6 @@ function reset() {
                   @update:model-value="value => edit(bot.id, key, String(value))" />
                 <span v-if="exampleIssue(bot.id, key)" class="text-destructive">{{ exampleIssue(bot.id, key) }}</span>
               </label>
-              <label v-if="receiverTag(bot.id)" class="flex items-start gap-2">
-                <Checkbox :model-value="policy.textGrants?.[bot.id] === receiverTag(bot.id)" @update:model-value="value => setReceiver(bot.id, value === true)" />
-                <span>允许文字直达 · {{ capability(bot.id)?.service }} · {{ capability(bot.id)?.projectName || '仅材料' }}</span>
-              </label>
-              <div v-else class="text-muted-foreground">
-                {{ capability(bot.id)?.blocked || '当前接收范围尚未核实' }}，暂不能开启文字直达。
-                <Button v-if="policy.textGrants?.[bot.id]" type="button" variant="link" @click="setReceiver(bot.id, false)">撤销原文字直达授权</Button>
-              </div>
             </div>
           </div>
         </template>
@@ -265,8 +219,8 @@ function reset() {
         <p v-if="template && !changes.length" class="text-muted-foreground">没有可采用的模板差异。</p>
         <details v-if="template && changes.length" class="border-t pt-2">
           <summary class="cursor-pointer">对照模板 · {{ template.name }} · v{{ routingRevision }}</summary>
-          <p class="mt-2">一般答复 · {{ label(fields.defaultAssistantId) }}　主持 · {{ label(host) }}</p>
-          <p>仅对照职责与示例。一般答复、主持、成员权限和起步案例保持本频道设置。</p>
+          <p class="mt-2">一般答复 · {{ label(fields.defaultAssistantId) }}　协调员 · {{ label(host) }}</p>
+          <p>仅对照职责与示例。一般答复、协调员、成员权限和起步案例保持本频道设置。</p>
           <div v-for="change in changes" :key="change.role" class="grid gap-1 border-b py-2 [overflow-wrap:anywhere]">
             <strong>{{ change.name }} · {{ change.id ? label(change.id) : '岗位空缺或多人匹配，请核对成员' }}</strong>
             <p v-if="change.cases?.length" class="text-muted-foreground">涉及案例 · {{ change.cases.join('、') }}</p>
@@ -282,7 +236,7 @@ function reset() {
             </template>
           </div>
         </details>
-        <p class="text-muted-foreground">只在保存后影响本频道的新请求，已有事项保留原主持。</p>
+        <p class="text-muted-foreground">只在保存后影响本频道的新请求，历史消息保留。</p>
         <Button v-if="saved" type="button" size="sm" variant="ghost" @click="reset">撤销分配与职责调整</Button>
       </div>
   </section>

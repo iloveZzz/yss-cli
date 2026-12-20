@@ -10,6 +10,8 @@ export type ProjectEntry = PreparationEntry &
     materials?: Addition[]
     mode: PreparationTarget['kind']
     parent: string
+    productLayout?: boolean
+    pendingParentPin?: string
     channelParent?: { projectId: string; gitRoot: string; digest: string }
     initialState?: string
     initialGit?: string

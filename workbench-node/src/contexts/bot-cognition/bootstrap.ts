@@ -126,13 +126,6 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     delegationGuard: {
       hasBlockingForAssistant: id => delegationRef?.hasBlockingForAssistant(id) ?? false,
       hasBlockingForConversation: id => delegationRef?.hasBlockingForConversation(id) ?? false,
-      hasOpenMatters: id => botMatters.service.hasOpen(id),
-      hasProjectHistory: id => botMatters.service.list(id).some(item => !!item.projectId),
-      pendingHomeTransfer: (source, target, project) => botMatters.service.pendingHomeTransfer(source, target, project),
-      isWorkingOnMatter: (id, assistantId) => botMatters.isWorking(id, assistantId) ||
-        botMatters.service.list(id).some(m => !['completed', 'terminated'].includes(m.status) &&
-          (m.hostId === assistantId || !!m.plan?.steps.some(s => s.assistantId === assistantId &&
-            m.tasks.some(t => t.calleeAssistantId === assistantId)))),
     },
     onManualConfigSnapshot: (targetKind, targetId, beforeObject, beforeOptions, summary) =>
       conversationalSetupRef?.recordManualSnapshot(targetKind, targetId, beforeObject, beforeOptions, summary) ?? [],
@@ -154,15 +147,10 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     ensureSkillCatalog: () => deps.bundleProfiles?.ensureCatalog() ?? Promise.resolve(null),
     assistantBusy: id => botRoundsInstance?.hasAssistantInFlight(id) ?? false,
     dataDir: deps.store.directory,
-    directory: botDirectoryRepo, admin: botsAdmin, workbench: deps.workbench, maps: deps.specGovernance, verifiers: deps.verifiers, findDelivery,
+    directory: botDirectoryRepo, admin: botsAdmin, workbench: deps.workbench, maps: deps.specGovernance,
     listCoordinators: deps.listCoordinators, teamDetail: deps.teamDetail,
-    listDeliveries: deps.listDeliveryRows, rounds: () => botRoundsInstance!, delegation: () => delegationRef!,
-    recoveryStatus: id => {
-      const status = deps.jobLedger.findJob(id)?.status
-      return status === 'completed' || status === 'failed' || status === 'canceled' || status === 'interrupted' ? status : undefined
-    },
-    invalidated: id => contextSync.isConversationInvalidated(id), isStalled: deps.isStalled,
-    onChanged: () => overviewRef?.invalidate(),
+    listDeliveries: deps.listDeliveryRows, delegation: () => delegationRef!,
+    invalidated: id => contextSync.isConversationInvalidated(id),
   })
   const handoff = new BotHandoffService(deps.store, contextSync, {
     verifyProject(id, path) {
@@ -171,7 +159,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
       if (!project.active || (path && root !== path)) throw new WorkbenchError('CONFLICT', '原工程暂不可核对，请恢复原检出后继续。', 409)
       return root
     },
-    hasPendingCoordination: id => botMatters.service.hasOpen(id) || !!delegationRef?.hasBlockingForConversation(id),
+    hasPendingCoordination: id => !!delegationRef?.hasBlockingForConversation(id),
     directoryRepo: botDirectoryRepo,
     memoryRepo: botMemoryRepo,
     jobLedger: deps.jobLedger,
@@ -241,6 +229,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
 
   const botDelegation = new BotDelegationService(deps.store, deps.workbench, botsAdmin, {
     matter: botMatters.policy,
+    channelMember: (cid, id) => botMatters.context(cid).capability?.(id),
     directoryRepo: botDirectoryRepo,
     jobLedger: deps.jobLedger,
     startRound: (conversationId, body, internal) => botRounds.start(conversationId, body, internal),
@@ -254,17 +243,10 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     restoreTree: (key, tree, title) => deps.queue().restoreDelegationWrite(key, tree, title),
     canReviewMatterTree: (task, paths, cleanup) => botMatters.canReviewTree(task, paths, cleanup),
     matchingDelivery: (goal, projectId) => botMatters.matchingDelivery(goal, projectId),
-    canWriteMatter: (...args) => botMatters.canWrite(...args),
-    onWriteback: id => botMatters.queueProgress(id),
-    onCandidateValidation: (task, result, interactive) => {
-      botMatters.inputs.record(task, result)
-      // Scheduled checks have their own continuation and budget. A manual
-      // verification can unblock an independent test before writeback.
-      if (interactive && task.matterId && result.verified && result.snapshot) botMatters.queueProgress(task.matterId)
+    canWriteMatter: () => false,
+    verifyMatterInputs: async task => {
+      if (task.matterId) throw new WorkbenchError('CONFLICT', '历史事项仅支持回看。', 409)
     },
-    verificationInputs: task => botMatters.inputs.verification(task),
-    verifyMatterInputs: (task, writingBack) => botMatters.inputs.verify(task, writingBack),
-    stageWriteback: (task,paths,records,validation) => botMatters.service.stageWriteback(task,paths,records,validation),
     matterGrants: task => botMatters.service.require(task.matterId!).scopes.filter(s =>
       s.assistantId===task.calleeAssistantId && s.projectId===task.targetProjectId),
     matterChecks: id => reviewedChecks(botMatters.service.require(id)).map(c => c.expected),

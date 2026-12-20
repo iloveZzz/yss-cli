@@ -321,7 +321,7 @@ defineExpose({ refresh: () => fetchList(false) })
         </div>
         <div v-if="!node.maskedUnauthorized && (node.receipt || node.task.matterId)" class="mt-1 flex flex-wrap items-center gap-2" data-row-control @click.stop>
           <Button v-if="node.task.matterId && !node.task.sourceTombstone" type="button" variant="link" size="sm" class="h-7 px-0 text-xs"
-            @click="emit('openMatter', node.task.rootConversationId, node.task.matterId)">返回原事项</Button>
+            @click="emit('openMatter', node.task.rootConversationId, node.task.matterId)">返回原话题</Button>
           <BotDelegationReceipt :key="node.receipt?.batchId" :node="node" :read-only="readOnly" :stalled="stalled" @changed="fetchList(false)" />
         </div>
       </li>

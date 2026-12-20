@@ -28,7 +28,7 @@ export class PathConflict extends WorkbenchError {
   }
 }
 
-export function safeProjectPath(raw: string, dataDir: string, channelGitRoot?: string) {
+export function safeProjectPath(raw: string, dataDir: string, channelGitRoot?: string, allowMissingProduct = false) {
   if (
     !isAbsolute(raw) ||
     raw.split(sep).some((n) => n === '..' || n.toLowerCase() === '.yss' || isProtectedFileName(n)) ||
@@ -44,7 +44,8 @@ export function safeProjectPath(raw: string, dataDir: string, channelGitRoot?: s
     isPathInsideSensitiveHomeDir(path, homedir())
   )
     rejectHome('不能把受保护目录或工作台数据目录作为工程。')
-  if (!directoryPin(dirname(path))) throw new PathConflict('MISSING_PARENT', '请选择已存在的父目录。')
+  if (!directoryPin(dirname(path)) && !(allowMissingProduct && !channelGitRoot && directoryPin(dirname(dirname(path)))))
+    throw new PathConflict('MISSING_PARENT', '请选择已存在的父目录。')
   // Do not turn a subdirectory of an unrelated repository into an independent checkout.
   for (let ancestor = dirname(path); ancestor !== dirname(ancestor); ancestor = dirname(ancestor)) {
     const marker = (name: string) => lstatSync(join(ancestor, name), { throwIfNoEntry: false })
@@ -83,13 +84,13 @@ export function suggestedHomeParents(dataDir: string) {
   return parents
 }
 
-export function specDirectories(root: string) {
-  return ['docs', 'docs/spec', 'docs/adr', 'prototypes'].filter((dir) => !directoryPin(join(root, dir)))
+export function specDirectories(root: string, product = false) {
+  return ['docs', 'docs/spec', 'docs/adr', 'prototypes', ...(product ? ['docs/test'] : [])].filter((dir) => !directoryPin(join(root, dir)))
 }
 
 export function prepareSpecDirectories(root: string, planned: string[]) {
   const pin = directoryPin(root)
-  for (const dir of specDirectories(root)) {
+  for (const dir of specDirectories(root, planned.includes('docs/test'))) {
     if (!pin || directoryPin(root) !== pin || !planned.includes(dir) || !directoryPin(dirname(join(root, dir))))
       rejectHome('规格目录已变化，请重新预览。')
     mkdirSync(join(root, dir))

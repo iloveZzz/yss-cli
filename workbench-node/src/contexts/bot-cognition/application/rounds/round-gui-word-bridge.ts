@@ -68,10 +68,7 @@ export async function createRoundGuiBroker(
     }
   }
 
-  const collecting = params.matterIntent === 'collectEvidence' || (params.delegation && params.matterId &&
-    ctx.matters?.service.require(params.matterId).plan?.steps.some(s => s.assistantId === assistantId && s.independent))
   const requestGuiApproval = async (req: GuiApprovalRequestPayload): Promise<GuiApprovalDecision> => {
-    if (collecting) return { decision: 'denied', reason: '自动核验仅使用已有授权，超出部分按未测记录。' }
     if (controller.signal.aborted || ctx.isClosing()) {
       return { decision: 'invalidated', reason: '轮次已停止或服务正在退出。' }
     }
@@ -132,7 +129,6 @@ export async function createRoundGuiBroker(
         },
       ],
     })
-    if (params.matterId) ctx.matters?.service.updateRound(params.matterId, jobId, { status: 'waiting' })
     if (params.delegation?.delegationId) {
       ctx.getDelegation()?.onChildRoundWaitingInput(
         params.delegation.delegationId,
@@ -207,7 +203,6 @@ export async function createRoundGuiBroker(
     req: GuiApprovalRequestPayload,
     timeoutMs: number,
   ): GuiHandoffWaitHandle => {
-    if (collecting) throw new WorkbenchError('FORBIDDEN', '自动核验不能等待人工接管，请记录未测范围。', 403)
     const requestId = newId()
     const createdAt = new Date().toISOString()
     let currentRecord: ModelRow = {
@@ -256,7 +251,6 @@ export async function createRoundGuiBroker(
         ],
         events,
       })
-      if (params.matterId) ctx.matters?.service.updateRound(params.matterId, jobId, { status: jobStatus === 'running' ? 'running' : 'waiting' })
       ctx.onChanged?.()
     }
 
@@ -411,7 +405,6 @@ export async function createRoundGuiBroker(
           },
         ],
       })
-      if (params.matterId) ctx.matters?.service.updateRound(params.matterId, jobId, { status: 'running' })
       if (params.delegation?.delegationId) {
         ctx.getDelegation()?.onChildRoundInputResolved(params.delegation.delegationId, jobId)
       }
@@ -424,8 +417,8 @@ export async function createRoundGuiBroker(
   const originalConv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
   const guiInputs = (conv: ModelRow | null | undefined) => {
     const opts = ctx.directoryRepo.find('botAssistantOptions', assistantId)
-    const parent = params.delegation && params.matterId ? ctx.directoryRepo.find(BOT_CONVERSATION_KIND,params.delegation.rootConversationId) : conv
-    const channel = (params.channelId || params.matterId) && asArray(ctx.directoryRepo.find(BOT_CATALOG_KIND,'main')?.channels).find(c=>c.id===parent?.ownerId && !c.archived)
+    const parent = params.delegation?.sourceChannel ? ctx.directoryRepo.find(BOT_CONVERSATION_KIND,params.delegation.rootConversationId) : conv
+    const channel = (params.channelId || params.delegation?.sourceChannel) && asArray(ctx.directoryRepo.find(BOT_CATALOG_KIND,'main')?.channels).find(c=>c.id===parent?.ownerId && !c.archived)
     const settings = asObject(channel && channel.settings)
     return JSON.stringify([parent?.archived, parent?.guiControl, settings.memberIds, settings.unassignedMemberIds, asObject(settings.memberProjects)[assistantId],
       asObject(settings.memberPrototypeProjects)[assistantId], conv?.ownerId, conv?.guiControl, asObject(conv?.checkout).identity, opts?.guiControl, asObject(opts?.folders)[params.boundProjectId ?? '']])
@@ -464,12 +457,12 @@ export async function createRoundGuiBroker(
       if (ctx.contextSync?.isConversationInvalidated(convId)) {
         return { ok: false, reason: '原会话已触发 Category B 敏感撤回失效。' }
       }
-      if (params.matterId) {
-        try {
-          ctx.matters!.assertAccess(params.matterId, assistantId, params.boundProjectId, false)
-        } catch {
-          return { ok: false, reason: '事项状态、成员或工程访问权限已变化。' }
-        }
+      try {
+        params.verifyChannelDelivery?.()
+        if (params.delegation?.sourceChannel && !ctx.getDelegation()?.verifyChannelTask(params.delegation.delegationId))
+          return { ok: false, reason: '频道调用已失效。' }
+      } catch {
+        return { ok: false, reason: '成员、工程或调用权限已变化。' }
       }
       const catalogLive = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
       const botLive = asArray(catalogLive?.assistants).find(a => a.id === assistantId && a.archived !== true)

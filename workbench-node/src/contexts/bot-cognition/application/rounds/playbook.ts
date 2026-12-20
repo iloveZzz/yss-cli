@@ -11,7 +11,7 @@ import { localReader } from '../../../spec-governance/index.js'
 import { scanStructuredSecrets } from '../../domain/bot-memory-security.js'
 import type { DelegationToolBridge } from '../delegation/delegation-types.js'
 import type { ExecuteRoundParams, RoundRuntimeContext } from './round-types.js'
-import { observations, requireBrowser } from '../matters/matter-tools.js'
+import { observations, requireBrowser } from './playbook-observations.js'
 import { asObject } from '../local-bot-prompt.js'
 
 const text = z.string().trim().min(1).max(2048)

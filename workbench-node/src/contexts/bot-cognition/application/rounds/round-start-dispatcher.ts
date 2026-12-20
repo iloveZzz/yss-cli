@@ -3,7 +3,6 @@ import { playbookQuery } from './playbook-intent.js'
 import { publication } from './channel-memory.js'
 import { readChannelContext, permitsRoutedSummary } from './channel-project-summary.js'
 import { channelStatusQuestion } from '../../../../protocol/contracts/bot-channel-info.js'
-import { scaffoldRequest } from '../../../../protocol/contracts/bot-scaffold.js'
 import { routingScope, type Consultation, type ProfessionalIntent } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { channelSubmission, checkChannelReceipt } from './channel-receipts.js'
 import { nextConsultation, sharedOpinions, preflightConsultation, verifyDelivery } from './channel-consultations.js'
@@ -23,8 +22,7 @@ import type { ModelRow } from '../../../../store.js'
 import { BOT_HOME_SELECTION_KIND } from '../../infrastructure/home-workspace-repository.js'
 import { computeBotFolderScope, parseBotAssistantOptions, type BotFolderScope, type LocalBotsAdmin } from '../admin/local-bots-admin.js'
 import { asArray, asObject, type FileDiffRecord } from '../local-bot-prompt.js'
-import { assertMatterRole, planMatter } from '../matters/matter-routing.js'
-import { isSystemDispatch } from '../matters/matter-activity.js'
+import { channelBriefing, routeMessage } from './channel-message.js'
 import { getFirstRunShapingState } from './round-job-coordinator.js'
 import { fitTurn } from './context-budget.js'
 import { prepareReferences } from './turn-references.js'
@@ -72,26 +70,30 @@ export async function startRound(
       const { assistant, assistantSettings, runtime, host, requestedModel: configuredModel } = resolveRoundRecipient(request, draft)
       if (channel && usesDesktopDraft && asObject(asObject(channel.settings).routing).enabled && pickedImages.length && ctx.matters)
         await ctx.matters.capabilities.preview(ctx.matters.context(convId))
-      const matter = internal?.consultation ? undefined : await planMatter(ctx, conv, channel, parsed, rawDraft, rounds, internal)
-      const queued = !!channel && fromQueuedNote && !isMobileClient && !matter?.id && asObject(asObject(channel.settings).routing).enabled === true
+      const message = await routeMessage(ctx, conv, channel, parsed, rawDraft, rounds, internal)
+      const queued = !!channel && fromQueuedNote && !isMobileClient
+      if (queued) await ctx.matters?.capabilities.prepare()
       if (queued && !internal?.queuedDeliveryTag || internal?.queuedDeliveryTag && !queued)
         throw new WorkbenchError('CONCURRENT_CHANGE', '队列接手范围有变，请核对后发送。', 409)
-      const professional: ProfessionalIntent | undefined = queued ? { mode: 'direct', reason: '队列只读答复', readOnly: true } : matter?.professional
+      const professional: ProfessionalIntent | undefined = queued ? { mode: 'direct', reason: '队列只读答复', readOnly: true } : message?.professional
       const roster = professional?.independent
       const group: Consultation | undefined = internal?.consultation ?? (roster
         ? { root: jobId, members: roster, attempt: 0, scopes: parsed.deliveryTags ?? {} } : undefined)
-      const deliveries = roster ?? [parsed.assistantId]
+      const coordinating = professional?.mode === 'coordinate'
+      const deliveries = roster ?? [parsed.assistantId, ...(message?.peers ?? []).filter(id => parsed.deliveryTags?.[id])]
+      const channelChild = internal?.delegation?.sourceChannel
+      const channelSummary = !!channel && isDelegationWakeup
       const tags = internal?.queuedDeliveryTag ? { [parsed.assistantId]: internal.queuedDeliveryTag } : group?.scopes ?? parsed.deliveryTags
-      if (parsed.deliveryTags && !professional || parsed.approvedOpinions && !matter?.id)
+      if (parsed.deliveryTags && !professional || parsed.approvedOpinions && professional?.mode !== 'coordinate')
         throw new WorkbenchError('CONCURRENT_CHANGE', '分配方式或消息归属已变化，请核对后发送。', 409)
       const deliveryScope = professional || group ? routingScope(ctx.matters!.context(convId).capability?.(parsed.assistantId)) : undefined
       const share = parsed.approvedOpinions
       const opinions = share ? sharedOpinions(ctx, convId, parsed.assistantId, share) : ''
-      const verify = professional || group ? () => verifyDelivery(ctx, convId, [parsed.assistantId], tags)
-        : share ? () => {
-          if (opinions !== sharedOpinions(ctx, convId, parsed.assistantId, share))
-            throw new WorkbenchError('CONCURRENT_CHANGE', '意见已变化，请重新核对。', 409)
-        } : undefined
+      const verify = professional || group ? () => {
+        verifyDelivery(ctx, convId, deliveries, tags)
+        if (share && opinions !== sharedOpinions(ctx, convId, parsed.assistantId, share))
+          throw new WorkbenchError('CONCURRENT_CHANGE', '意见已变化，请重新核对。', 409)
+      } : undefined
       if ((professional || group) && (!channel || !ctx.matters || !internal?.consultation && !internal?.manageAudience && (group || parsed.routeDecision)))
         throw new WorkbenchError('FORBIDDEN', '请在本机频道核对本次接收范围。', 403)
       if (professional || group) {
@@ -113,7 +115,7 @@ export async function startRound(
       const switchModel = !!retryOf && !!expected?.model &&
         (expected.model.id !== configuredModel?.id || expected.model.provider !== configuredModel?.provider)
       if (retryOf && (!usesDesktopDraft || !internal?.manageAudience || !internal.homeOwner || !deliveryScope ||
-          group || matter?.id || !expected || expected.host !== host || (expected.thinkingLevel ?? null) !== thinkingLevel ||
+          group || !expected || expected.host !== host || (expected.thinkingLevel ?? null) !== thinkingLevel ||
           (switchModel && (!expected.model?.id.trim() || !expected.model.provider.trim() || !runtimeRegistry.get(host)?.supportsChannelRetryModel))))
         throw new WorkbenchError('FORBIDDEN', '请在本机频道核对原接手人和本次续办模型。', 403)
       const requestedModel = switchModel ? expected.model : configuredModel
@@ -140,7 +142,12 @@ export async function startRound(
       }
       checkRecipient()
       const port = runtimeRegistry.get(host)
-      assertMatterRole(port, parsed, matter?.id, internal, matter?.coordinating)
+      if (port?.ordinaryOnly && (parsed.homeId && (!port.supportsWorkspaceFiles || !internal?.workspaceAccess) ||
+          isDelegationRun && !channelChild || isDelegationWakeup && !channelSummary))
+        throw new WorkbenchError('FORBIDDEN', '宿主不支持本次委派或 Home 操作。', 403)
+      if (channelChild && !port?.channelCollaboration?.receiveDelegation ||
+          channelSummary && !port?.channelCollaboration?.receiveSummary)
+        throw new WorkbenchError('FORBIDDEN', '该宿主不支持本次频道调用。', 403)
       if (runtimeRegistry.requiresExplicitModel(host) && !requestedModel) {
         const hostName = runtimeRegistry.get(host)?.displayName ?? host
         throw new WorkbenchError('INVALID_INPUT', `请先为 ${hostName} 助手手动选择模型后再发送。`, 400)
@@ -160,19 +167,18 @@ export async function startRound(
         Array.isArray(channelSettings.coordinationOnlyIds) && channelSettings.coordinationOnlyIds.includes(parsed.assistantId)
       const originalCheckout = asObject(conv.checkout)
       const main = String(originalCheckout.projectId ?? '')
-      const isDirect = !!channel && !isMobileClient && !externalRequest && (!fromQueuedNote || queued) && !internal?.restrictMatters &&
-        (!matter?.id || parsed.recipientIds?.length === 1 || !!internal?.delegationWakeup)
+      const isDirect = !!channel && !isMobileClient && !externalRequest && (!fromQueuedNote || queued) && !internal?.restrictMatters
       const { target, unassigned, materialOnly, verifyProject, directAccess } = await resolveRoundProject(
-        ctx, convId, parsed, channelSettings, main, isDirect, matter?.materialsOnly,
-        usesDesktopDraft && !!matter?.directAction && !group, internal?.workspaceAccess)
+        ctx, convId, parsed, channelSettings, main, isDirect, channelSummary,
+        usesDesktopDraft && !!professional && !professional.readOnly && professional.mode !== 'answer' && !group && !parsed.channelProject, internal?.workspaceAccess)
       if (retryOf && (asObject(asObject(rounds.find(row => row.id === retryOf)?.bot).checkout).projectId ?? '') !==
           (materialOnly ? '' : target ?? ''))
         throw new WorkbenchError('CONCURRENT_CHANGE', '续办工程与原任务不符，请核对工程后再发送。', 409)
-      const channelMaterials = materialOnly && (!!channel || !!matter?.id)
+      const channelMaterials = materialOnly && !!channel
       const assignedCheckout = directAccess && target !== main
       const storedCheckout = materialOnly ? {} : target === main ? originalCheckout : { projectId: target } as ModelRow
       const { workspace, interactive, homeMaps } = await resolveRoundWorkspace(ctx, conv, port, parsed, internal,
-        !!channel, matter?.id, options.folders[main])
+        !!channel, undefined, options.folders[main])
       const useHome = homeMaps.length > 0
       if (conv.unavailableProject && !useHome) {
         throw new WorkbenchError('CONFLICT', '默认绑定项目已失效，请在运行设置中重新选择项目。', 409)
@@ -204,7 +210,7 @@ export async function startRound(
         if (interactive) await interactive(main,'read')
         reconcileLocalCommit(ctx,conv,rounds,checkoutSnapshot)
       }
-      if ((ordinary || host === 'opencode' || isDirect && !matter?.id) && !(matter?.id && internal?.delegation?.treeRoot) && intent.readOnly) accessMode = 'readOnly'
+      if ((ordinary || host === 'opencode' || isDirect) && !internal?.delegation?.treeRoot && intent.readOnly) accessMode = 'readOnly'
       if (isReviewBotProfile(assistantProfile)) {
         // FR-12 / AC-16: Review Bot is hard-capped to readOnly in channels, delegations, queued/external runs,
         // and any solo turn without explicit fix intent; manual requestEdit only opens per-file approval for that turn.
@@ -218,15 +224,18 @@ export async function startRound(
       if (internal?.delegation) accessMode = limitBotPermission(accessMode, internal.delegation.effectivePermission)
       if (internal?.delegation?.treeRoot && checkoutSnapshot && checkoutSnapshot.managedIdentity===storedCheckout.managedIdentity &&
           typeof storedCheckout.identity==='string') checkoutSnapshot={...checkoutSnapshot,identity:storedCheckout.identity}
-      if (matter?.id && (matter.readOnly || !!internal?.delegationWakeup && !internal.delegation || !checkoutSnapshot || matter.expert || matter.manualSummary ||
-        !ctx.matters?.canWrite(matter.id, parsed.assistantId, checkoutSnapshot.projectId, checkoutSnapshot.identity))) accessMode = 'readOnly'
+      if (channelSummary) accessMode = 'readOnly'
       if (target !== main && !materialOnly && (folderScope?.reason || folderScope?.mode === 'blocked')) {
         throw new WorkbenchError('FORBIDDEN', '成员对本次所选工程没有可用范围，请重新核对。', 403)
       }
       if (internal?.directRetryOf) accessMode = 'readOnly'
       if (continuedBot.accessMode === 'readOnly' || dedicated || channelSettings.channelReadOnly || channelMaterials || group || professional?.readOnly ||
-          (target !== main || channel && usesDesktopDraft && !matter?.id) && !directAccess) accessMode = 'readOnly'
-      if (!internal?.delegation && !internal?.matterContinuation && !internal?.delegationWakeup && (channelStatusQuestion(trimmedPrompt) || playbookQuery(trimmedPrompt))) accessMode = 'readOnly'
+          (target !== main || channel && usesDesktopDraft) && !directAccess) accessMode = 'readOnly'
+      if (!professional && !internal?.delegation && !internal?.matterContinuation && !internal?.delegationWakeup &&
+          (channelStatusQuestion(trimmedPrompt) || playbookQuery(trimmedPrompt))) accessMode = 'readOnly'
+      const approvedSpec = parsed.approveChannelWrites?.includes(parsed.assistantId)
+      if (parsed.approveChannelWrites && (previous || !usesDesktopDraft || approvedSpec && (accessMode !== 'requestEdit' || !directAccess)))
+        throw new WorkbenchError('CONCURRENT_CHANGE', '当前消息不支持预先确认写入，请重新核对。', 409)
       if (accessMode !== 'readOnly' && directAccess) await directAccess(target, 'write')
       const edit = accessMode === 'fullAccess'
       const needsUpfrontWriteClaim = !useHome && edit && !isDelegationRun
@@ -301,15 +310,12 @@ export async function startRound(
         extensionSkipReason = null
         workingDir = effectiveRoot
       }
-      if (channelMaterials || dedicated || matter?.id || group || internal?.delegation?.treeRoot) {
+      if (channelMaterials || dedicated || coordinating || channelChild || channelSummary || group || internal?.delegation?.treeRoot) {
         extensionPolicy = 'none'
         extensionSkipReason = 'controlled_tools_only'
-        if (matter?.expert || group) workingDir = null
+        if (group) workingDir = null
       }
-      const [probe] = await Promise.all([
-        runtimeRegistry.probe(host, { dataDir: ctx.store.directory, selectedModel: requestedModel }),
-        matter?.preflight?.(),
-      ])
+      const probe = await runtimeRegistry.probe(host, { dataDir: ctx.store.directory, selectedModel: requestedModel })
       if (!probe.status.available) {
         throw new WorkbenchError('NOT_READY', probe.status.message || `${runtimeRegistry.displayName(host)} 宿主当前不可用。`, 503)
       }
@@ -392,7 +398,7 @@ export async function startRound(
         }
       }
       const turnContext = await resolveTurnContext(ctx, {
-        rootTopic: matter?.id ? internal?.delegation?.rootConversationId : undefined,
+        rootTopic: channelChild ? internal?.delegation?.rootConversationId : undefined,
         convId, conv, channel,
         assistantId: parsed.assistantId,
         assistantSettings,
@@ -406,14 +412,12 @@ export async function startRound(
         useHome,
         fromQueuedNote,
         resolvedModelVision,
-        matterId: matter?.id,
-        controlledOnly: !!group || channelMaterials || dedicated || runtimeRegistry.get(host)?.ordinaryOnly || matter?.expert || matter?.manualSummary,
+        controlledOnly: !!group || channelMaterials || dedicated || runtimeRegistry.get(host)?.ordinaryOnly || coordinating || !!channelChild || channelSummary,
         actualModel,
       })
       await verifySpecDispatch(ctx, parsed, internal, checkoutSnapshot?.projectId, folderScope, requested)
       if (workspace && (useHome || parsed.scopeRef)) turnContext.staticBaselineDigest += ':scope:' + workspace.preview.scopeVersion
       if (channelMaterials) turnContext.staticBaselineDigest += ':materials:' + parsed.requestId
-      if (matter?.id) turnContext.staticBaselineDigest += ':' + matter.id + ':' + (matter.expert ? parsed.requestId : parsed.assistantId)
       const expectedDelivery = !fromQueuedNote && Array.isArray(rawDraft.expectedDelivery)
         ? rawDraft.expectedDelivery.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
         : []
@@ -449,11 +453,10 @@ export async function startRound(
         ...(turnContext.memberDuty ? { memberDuty: turnContext.memberDuty } : {}),
       }
 
-      const systemDispatch = matter?.locationDispatch || isSystemDispatch(matter?.intent, matter?.automation)
-      const recordedPrompt = internal?.delegationWakeup?.transfer ? '已授权转交本批回执。' : trimmedPrompt
+      const recordedPrompt = trimmedPrompt
       const jobRecord: ModelRow = {
         id: jobId, kind: 'botRound',
-        title: systemDispatch ? '工作台 · 系统派发' : `Bot · ${assistantName}`,
+        title: `Bot · ${assistantName}`,
         status: 'running',
         roots: checkoutSnapshot && folderScope?.mode !== 'blocked' ? [String(checkoutRoot)] : [],
         createdAt: now, updatedAt: now,
@@ -467,8 +470,9 @@ export async function startRound(
           assistantName,
           assistantProfile: turnContext.profile,
           prompt: recordedPrompt,
-          ...matter?.fields,
-          ...(systemDispatch ? { systemDispatch: true, assistantName: '工作台 · 系统派发' } : {}),
+          ...message?.fields,
+          ...(coordinating && { channelCall: { scopes: tags, channelId: channel!.id, sandbox: sandboxMode,
+            readOnly: !!professional.membersReadOnly || !!professional.readOnly && !professional.candidatesOnly || continuedBot.accessMode === 'readOnly' } }),
           ...(group ? { consultation: group } : {}),
           ...(share ? { approvedOpinions: share } : {}),
           ...(retryOf ? { retryOf } : {}),
@@ -487,9 +491,13 @@ export async function startRound(
             facts: accessMode === 'readOnly' ? [] : intent.facts.filter(path => folderScope?.mode !== 'selected' ||
               Object.keys(folderScope.directories).some(dir => path.startsWith(dir + '/'))),
             push: accessMode !== 'readOnly' && intent.push, commit: accessMode !== 'readOnly' && intent.commit } } : {}),
-          ...(accessMode !== requested || accessMode !== limitBotPermission(conv.permission, options.permission)
-            ? { accessReason: intent.readOnly ? '本轮明确要求只读或预览' : fromQueuedNote ? '排队接续只读'
-                : folderScope?.reason || (!checkoutSnapshot && !useHome ? '未绑定有效工程' : '受角色、目录或任务范围限制') } : {}),
+          ...(channelSummary ? { accessReason: '只读汇总成员回执' }
+            : accessMode !== requested || accessMode !== limitBotPermission(conv.permission, options.permission)
+              ? { accessReason: professional?.candidatesOnly ? '协调成员只读，成员仅可在受管工作树生成候选'
+                  : fromQueuedNote ? '只读答复补充消息'
+                  : intent.readOnly || professional?.readOnly ? '本次只读或预览'
+                  : channelMaterials ? '仅读取本次提供的材料'
+                  : folderScope?.reason || (!checkoutSnapshot && !useHome ? '未绑定有效工程' : '受角色、目录或任务范围限制') } : {}),
           // A host default may resolve to a concrete model. Compare retries
           // against the original selection and retain the resolved one for history.
           requestedRuntime: { host, model: requestedModel, ...(thinkingLevel ? { thinkingLevel } : {}) },
@@ -554,7 +562,7 @@ export async function startRound(
           }
         }
         const { recordedReferences, historyBlock: references, bytes } = prepareReferences(ctx, convId, turnContext, pickedReferences,
-          usesDesktopDraft && !channel && !matter && !conv.delegationIsolated)
+          usesDesktopDraft && !channel && !message && !conv.delegationIsolated)
         const historyBlock = [references, opinions].filter(Boolean).join('\n')
         if (recordedReferences.length) asObject(jobRecord.bot).composerReferences = recordedReferences
         if (isMobileClient && internal?.mobileDeviceId) {
@@ -565,11 +573,11 @@ export async function startRound(
         }
 
         const topicHistory = isDirect && usesDesktopDraft && !!internal?.manageAudience && !switchModel &&
-          !share && !group && !fromQueuedNote && !matter?.id && !conv.delegationIsolated && !channelMaterials && !parsed.channelProject && !isDelegationRun && !isDelegationWakeup
+          !share && !group && !fromQueuedNote && !conv.delegationIsolated && !channelMaterials && !parsed.channelProject && !isDelegationRun && !isDelegationWakeup
         if(topicHistory && deliveryScope) asObject(jobRecord.bot).topicAudience = publication(ctx,conv,parsed.assistantId,!!parsed.recipientIds?.length || !!referenceObj || !!previous || !!retryOf)
-        const receipts = useHome || (checkoutSnapshot && !isDelegationRun && !deliveryScope && !matter?.expert && port?.tracksWorkspaceWrites)
-          ? priorWrites(ctx, rounds, conv, !channel, matter?.id) : undefined
-        const info = isDirect && !group && !isDelegationRun && !isDelegationWakeup && !matter?.id && !fromQueuedNote &&
+        const receipts = useHome || (checkoutSnapshot && !isDelegationRun && !deliveryScope && port?.tracksWorkspaceWrites)
+          ? priorWrites(ctx, rounds, conv, !channel, undefined) : undefined
+        const info = isDirect && !group && !isDelegationRun && !isDelegationWakeup && !fromQueuedNote &&
           internal?.workspaceAccess ? await readChannelContext(ctx, convId, trimmedPrompt, main, channelSettings, options, internal.workspaceAccess, {
             assistantId: parsed.assistantId, includeRoster: usesDesktopDraft && !share && !parsed.channelProject && !internal.matterContinuation && !internal.consultation && !conv.delegationIsolated,
             allowStatus: target === main && !!checkoutSnapshot && !channelMaterials && (!deliveryScope || permitsRoutedSummary(professional, internal.manageAudience, !!share)),
@@ -583,7 +591,7 @@ export async function startRound(
           channelBrief: info?.brief, projectSummary: info?.summary ?? historySummary, historyBlock, historyReferenceBytes: bytes + Buffer.byteLength(opinions), reduceHistory, priorWrites: receipts,
           topicHistory, deliveryScope, independent: !!group, followRound: professional?.followRound,
           receiptTransfer: !!internal?.delegationWakeup?.transfer,
-          matterId: matter?.id, expert: !!group || matter?.expert || channelMaterials,
+          expert: !!group || channelMaterials,
           convId, conv, channel,
           assistantId: parsed.assistantId,
           assistantName, jobId, now, host,
@@ -603,14 +611,14 @@ export async function startRound(
         const recordsToSave: Array<{ kind: string, id: string, payload: ModelRow }> = [
           { kind: 'job', id: jobId, payload: encodeDshRecord('job', jobRecord) },
         ]
-        if (!systemDispatch && assembled.shapingState) recordsToSave.push({
+        if (assembled.shapingState) recordsToSave.push({
           kind: BOT_FIRST_RUN_SHAPING_KIND, id: parsed.assistantId, payload: assembled.shapingState,
         })
         if (homeMaps.length === 1 && !workspace?.maps[0]?.localOnly && !ctx.directoryRepo.has(BOT_HOME_SELECTION_KIND, convId)) {
           const map = homeMaps[0]!
           recordsToSave.push({ kind: BOT_HOME_SELECTION_KIND, id: convId, payload: { homeId: map.id, root: map.root } })
         }
-        const clearGrant = !systemDispatch && !internal?.directRetryOf && !internal?.consultation && latestConv.grant && !matter?.automation && !externalRequest && !internal?.delegationWakeup?.transfer
+        const clearGrant = !internal?.directRetryOf && !internal?.consultation && latestConv.grant && !externalRequest && !internal?.delegationWakeup?.transfer
         if (clearGrant || (refresh && storedCheckout.identity !== checkoutSnapshot?.identity)) {
           recordsToSave.push({
             kind: BOT_CONVERSATION_KIND,
@@ -629,7 +637,7 @@ export async function startRound(
         verifyProject()
         if (professional || group) verifyDelivery(ctx, convId, deliveries, tags)
         if (share) verify?.()
-        const guards = matter?.stage(recordsToSave, latestConv, jobId, checkoutSnapshot?.projectId ?? null, checkoutSnapshot?.identity, accessMode !== 'readOnly')
+        message?.verify(latestConv)
         const receipt = submission?.stage(jobId, pickedImages.map(image => image.mediaId))
         if (receipt) {
           bindingReserved = pickedImages.length > 0
@@ -647,11 +655,8 @@ export async function startRound(
 
         info?.verify?.()
         ctx.store.commitEffects({
-          guards: receipt ? [...(guards ?? []), receipt.guard] : guards, records: recordsToSave,
-          events: systemDispatch ? [{
-            jobId, kind: 'matterDispatchStarted', createdAt: now,
-            payload: { matterId: matter!.id, grantId: matter!.automation?.grantId, requestId: parsed.requestId },
-          }] : [
+          guards: receipt ? [receipt.guard] : undefined, records: recordsToSave,
+          events: [
             { jobId, kind: 'run', payload: { prompt: promptReadableSummary }, createdAt: now },
             ...(internal?.consultation || internal?.directRetryOf ? [] : [{
               jobId, kind: 'userMessage', createdAt: now,
@@ -674,18 +679,19 @@ export async function startRound(
         const diffs = new Map<string, FileDiffRecord>()
         const waiters = new Map<string, RoundWaiter>()
         const nextRoundCount = rounds.length + 1
+        const channelAccess = channel?.scenarioHome && isDirect && verify && !queued && !parsed.channelProject && !channelSummary &&
+          !internal?.directRetryOf && !internal?.mobileDeviceId && !internal?.matterId ? internal?.workspaceAccess : undefined
         const runPromise = executeRound(ctx, {
-          systemDispatch,
-          historyScope: topicHistory ? deliveryScope : undefined, separateAnswer: !!group, professional: !!professional || !!group, verifyChannelDelivery: verify,
+          channelReaders: channelAccess ? deliveries : undefined,
+          approvedSpec, channelCall: coordinating ? 'coordinator' : channelChild ? 'member' : channelSummary ? 'summary' : undefined,
+          historyScope: topicHistory ? deliveryScope : undefined, separateAnswer: !!group, professional: !!professional || !!group || channelSummary, verifyChannelDelivery: verify,
           imageSourceJob: sharedImages ? internal?.consultation?.root : undefined,
           verifySubagentRecipient: !internal?.directRetryOf && !group && !fromQueuedNote && !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
-            !internal?.restrictMatters && !dedicated && !matter?.automation && !matter?.expert && !channelMaterials &&
-            !isDelegationWakeup && !matter?.manualSummary && hasValidCheckout ? checkRecipient : undefined,
+            !internal?.restrictMatters && !channel && !channelChild && !dedicated && !channelMaterials &&
+            !isDelegationWakeup && hasValidCheckout ? checkRecipient : undefined,
           allowDesktopMemory: !group && !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
-            !matter && !internal?.matterId &&
+            !channel && !internal?.matterId &&
             !isDelegationRun && !isDelegationWakeup && !internal?.delegation && !internal?.matterContinuation,
-          matterId: matter?.id, matterIntent: matter?.intent, automatedMatter: !!matter?.automation, matterExpert: matter?.expert, assignedIds: matter?.assignedIds,
-          matterManualSummary: matter?.manualSummary, invitedId: internal?.matterContinuation?.expertId,
           receivingSummary: !!internal?.delegationWakeup, receiptTransfer: internal?.delegationWakeup?.transfer,
           jobId,
           convId,
@@ -696,7 +702,7 @@ export async function startRound(
           channelMaterials,
           channelTarget: isDirect && main && !materialOnly ? { main, explicit: parsed.channelProject, assigned: !!directAccess } : undefined,
           isChannel: Boolean(channel),
-          isFirstRunShaping: !systemDispatch && assembled.isFirstRunShaping,
+          isFirstRunShaping: assembled.isFirstRunShaping,
           ...(ordinary ? { operations: intent, projectAccess: interactive || undefined } : { projectAccess: isDirect ? internal?.workspaceAccess : undefined }),
           rawPrompt: trimmedPrompt,
           nativeResumed: assembled.sessionResumed,
@@ -722,10 +728,9 @@ export async function startRound(
           prompt: (previous ? '本轮续办原任务。先核对当前工程、原轮回执及实际改动，仅推进未完成部分。已完成的步骤不得重复执行，结果未知先核实。不得沿用过期授权。\n' : '') +
             (previous && Array.isArray(continuation.supplements) ? '用户对原任务的补充（不代表任何授权）\n' +
               continuation.supplements.join('\n') + '\n' : '') +
-            (group ? '本轮仅提供你本人的独立只读意见。仅根据本次获准材料作答，不联系其他成员、不汇总、不执行修改。\n' :
-            professional ? '本轮仅由你本人接手。区分材料、工程查证、实际验证和未核实的部分。\n' : '') +
-            (professional && !professional.readOnly && scaffoldRequest(trimmedPrompt)
-              ? '在已有工程按用户要求初始化并自验，先核对约定和文件冲突。仅在已有授权内操作，遇到冲突保留原文件。回报落点、文件、自验结果和未完成项。不自动创建三仓或要求先写完整规格。\n' : '') +
+            channelBriefing(trimmedPrompt, professional, {
+              approvedSpec, independent: !!group, delegated: !!channelChild, summary: channelSummary, canWrite: accessMode !== 'readOnly',
+            }) +
             (assembled.fullPrompt || (boundImages.length > 0 ? '请结合附带的图片回答。' : '')),
           userImages: boundImages,
           modelImageResize: matchedModelSpec?.inputLimits?.images?.resize,
@@ -760,20 +765,15 @@ export async function startRound(
           // executeRound handles error settlement internally; defensive catch prevents unhandled rejection.
         })
         ctx.activeJobs.set(jobId, {
-          jobId,
-          conversationId: convId,
-          host,
-          assistantId: parsed.assistantId,
-          controller,
-          promise: runPromise,
-          diffs,
-          waiters,
+          jobId, conversationId: convId, host, assistantId: parsed.assistantId,
+          controller, promise: runPromise, diffs, waiters,
+          channelAccess: coordinating ? channelAccess : undefined,
         })
 
         if (group && !group.attempt && !internal?.singleWaitingMember) {
           void runPromise.then(() => {
             // A late answer can settle as completed after Stop. It must not start a new delivery.
-            if (!controller.signal.aborted) return nextConsultation(ctx, convId, group, parsed.assistantId)
+            if (!controller.signal.aborted) return nextConsultation(ctx, convId, group, parsed.assistantId, channelAccess)
           })
             .catch(() => ctx.onChanged?.()) // Leave an unknown receipt for inspection, never replay the turn.
         }

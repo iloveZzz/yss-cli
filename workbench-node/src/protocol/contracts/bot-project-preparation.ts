@@ -14,6 +14,8 @@ export interface PreparationInput {
   name: string
   targets: PreparationTarget[]
   // For form reconstruction only. Execution uses the reviewed roots.
+  // Server-set on new scenario Homes only. Existing preparations keep their original layout.
+  layout?: 'product'
   projectKey?: string
   businessDomain?: string
   teamSize?: string

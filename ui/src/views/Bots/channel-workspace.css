@@ -39,7 +39,6 @@
 .bot-catalog[data-compact=true] .bot-entry .bot-entry-main { height: 42px; }
 .bot-catalog[data-compact=true] .bot-entry-actions { top: 8px; }
 .bot-catalog[data-compact=true] .catalog-dot { left: 32px; bottom: 5px; }
-.bot-catalog .matter-directory ~ .catalog-empty { display: none; }
 @media (hover: none) { .bot-catalog time { visibility: hidden; } }
 @media (max-height: 820px) { .bot-catalog .bot-entry .bot-entry-main { height: 56px; } }
 .bot-workbench .channel-identity .channel-bind-main {

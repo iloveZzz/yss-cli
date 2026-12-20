@@ -139,7 +139,7 @@ export class DelegationViewService {
       batchId: batch.id, status: batch.receiptStatus, recipientId: batch.wakeTargetAssistantId, coldRecoveryAt: batch.coldRecoveryAt,
       reason: !canOperate || !batch.wakeCancelReason ? null
         : isLocalOwner ? batch.wakeCancelReason : hideLocalPaths(batch.wakeCancelReason),
-      canRecover: canOperate && !isStalled && (batch.wakeStatus === 'interrupted' || !!batch.paused)
+      canRecover: !batch.matterId && canOperate && !isStalled && (batch.wakeStatus === 'interrupted' || !!batch.paused)
         && batch.delegationIds.some(id => {
           const member = this.ledger.getTask(id)
           return member && member.status !== 'interrupted' && member.status !== 'canceled'

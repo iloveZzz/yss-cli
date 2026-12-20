@@ -15,7 +15,6 @@ import {
   Hash,
   History,
   LayoutDashboard,
-  MessageSquareText,
   Pin,
   PinOff,
   RefreshCw,
@@ -37,7 +36,6 @@ import {
   listOverviewDelegations,
   type DelegationTreeNodeView,
 } from '@/services/workbench-delegation'
-import { listBotMatters, type ChannelMatter } from '@/services/workbench-matters'
 import { listWikiLibraries, type WikiLibraryEntry } from '@/services/workbench-wiki'
 import { isMacPlatform } from '@/services/desktop-window'
 import type { HomeRunningItem } from '@/services/workbench-home'
@@ -59,7 +57,7 @@ type PaletteGroup =
   | '知识库'
   | '助手与频道'
   | '记忆与对话命中'
-  | '频道事项与委派'
+  | '委派'
   | '跨模块搜索'
   | '快捷操作'
 
@@ -88,7 +86,6 @@ interface PaletteItem {
     | 'savedView'
     | 'running'
     | 'memory'
-    | 'matter'
     | 'delegation'
     | 'search'
   run: () => void
@@ -118,7 +115,6 @@ const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
 const listRef = useTemplateRef<HTMLElement>('listRef')
 const botCatalog = shallowRef<BotCatalog | null>(null)
 const wikiLibraries = shallowRef<WikiLibraryEntry[]>([])
-const channelMatters = shallowRef<ChannelMatter[]>([])
 const deepSearchHits = shallowRef<BotSearchHit[]>([])
 const delegationHits = shallowRef<DelegationTreeNodeView[]>([])
 const deepSearching = shallowRef(false)
@@ -137,23 +133,9 @@ const EMPTY_QUERY_GROUP_LIMITS: Record<PaletteGroup, number> = {
   知识库: 4,
   助手与频道: 5,
   记忆与对话命中: 4,
-  频道事项与委派: 4,
+  委派: 4,
   跨模块搜索: 4,
   快捷操作: 4,
-}
-
-const MATTER_STATUS_LABELS: Record<string, string> = {
-  pending: '待启动',
-  running: '进行中',
-  authorization: '待审批',
-  blocked: '阻塞待处理',
-  takenOver: '人工接管',
-  summary: '待汇总',
-  recheck: '待复核',
-  signoff: '待签收',
-  stopping: '停止中',
-  terminated: '已终止',
-  completed: '已完成',
 }
 
 const projectNameMap = computed(() => new Map(props.projects.map(p => [p.id, p.name])))
@@ -205,7 +187,7 @@ const staticItems = computed<PaletteItem[]>(() => {
     { id: 'nav-wiki', group: '导航', title: '知识库', subtitle: '工程与产品 Wiki 文档', keywords: 'wiki docs 知识库 文档', icon: 'wiki', run: () => go('/wiki') },
     { id: 'nav-mr', group: '导航', title: 'PR / MR', subtitle: '合并请求列表', keywords: 'merge requests pr mr 合并请求', icon: 'mr', run: () => go('/merge-requests') },
     { id: 'nav-issues', group: '导航', title: 'Issues', subtitle: '问题与工单追踪', keywords: 'issues 工单 缺陷', icon: 'issues', run: () => go('/issues') },
-    { id: 'nav-bots', group: '导航', title: 'Bot 工作区', subtitle: '助手、频道、事项与对话画布', keywords: 'bots assistant agent 助手 频道 机器人', icon: 'bots', run: () => go('/bots') },
+    { id: 'nav-bots', group: '导航', title: 'Bot 工作区', subtitle: '助手、频道、对话画布', keywords: 'bots assistant agent 助手 频道 机器人', icon: 'bots', run: () => go('/bots') },
     { id: 'nav-jobs', group: '导航', title: '执行记录', subtitle: '后台作业、崩溃安全队列与历史日志', keywords: 'jobs runs queue 执行 记录 日志 队列', icon: 'jobs', run: () => go('/jobs') },
     { id: 'nav-settings', group: '导航', title: '本机设置', subtitle: '诊断、桌面控制、移动设备与备份恢复', keywords: 'settings config cua mobile 设置 配置', icon: 'settings', run: () => go('/settings') },
   ]
@@ -364,27 +346,10 @@ const filteredItems = computed<PaletteItem[]>(() => {
     localMatches.push(item)
   }
 
-  const matterMatches: PaletteItem[] = []
-  for (const matter of channelMatters.value) {
-    const projectName = matter.projectId ? projectNameMap.value.get(matter.projectId) ?? '' : ''
-    const statusLabel = MATTER_STATUS_LABELS[matter.status] ?? matter.status
-    const hay = `${matter.goal} ${matter.nextStep ?? ''} ${projectName} ${statusLabel} ${matter.status}`.toLocaleLowerCase()
-    if (!tokens.every(token => hay.includes(token))) continue
-    matterMatches.push({
-      id: `matter-${matter.id}`,
-      group: '频道事项与委派',
-      title: matter.goal || '频道协作事项',
-      subtitle: [projectName, statusLabel, matter.nextStep].filter(Boolean).join(' · '),
-      keywords: hay,
-      icon: 'matter',
-      run: () => go({ path: '/bots', query: { conversation: matter.conversationId, matter: matter.id } }),
-    })
-    if (matterMatches.length >= 6) break
-  }
 
   const delegationItems: PaletteItem[] = delegationHits.value.slice(0, 6).map(node => ({
     id: `dlg-${node.task.id}`,
-    group: '频道事项与委派',
+    group: '委派',
     title: node.task.title,
     subtitle: [
       DELEGATION_STATUS_LABELS[node.task.status] ?? node.task.status,
@@ -455,7 +420,7 @@ const filteredItems = computed<PaletteItem[]>(() => {
     },
   ]
 
-  const remoteMatches = [...memoryItems, ...matterMatches, ...delegationItems].slice(0, 20)
+  const remoteMatches = [...memoryItems, ...delegationItems].slice(0, 20)
   return [
     ...localMatches.slice(0, 32),
     ...remoteMatches,
@@ -536,11 +501,6 @@ watch(open, (visible) => {
       if (!controller.signal.aborted) wikiLibraries.value = data
     })
     .catch(() => {})
-  void listBotMatters('', controller.signal)
-    .then(data => {
-      if (!controller.signal.aborted) channelMatters.value = data.matters
-    })
-    .catch(() => {})
 })
 
 function scrollActiveIntoView() {
@@ -612,8 +572,8 @@ onBeforeUnmount(() => {
           aria-expanded="true"
           aria-controls="command-palette-listbox"
           :aria-activedescendant="filteredItems[activeIndex] ? `command-palette-opt-${activeIndex}` : undefined"
-          aria-label="搜索工程、规格、记忆、事项、知识库或页面"
-          placeholder="搜索工程、Spec、记忆、事项、视图、Wiki…"
+          aria-label="搜索工程、规格、记忆、委派、知识库或页面"
+          placeholder="搜索工程、Spec、记忆、委派、视图、Wiki…"
           autocomplete="off"
           spellcheck="false"
           class="palette-search-input"
@@ -668,7 +628,6 @@ onBeforeUnmount(() => {
                 <Bookmark v-else-if="item.icon === 'savedView'" :size="14" />
                 <Activity v-else-if="item.icon === 'running'" :size="14" />
                 <Sparkles v-else-if="item.icon === 'memory'" :size="14" />
-                <MessageSquareText v-else-if="item.icon === 'matter'" :size="14" />
                 <GitBranch v-else-if="item.icon === 'delegation'" :size="14" />
                 <Search v-else-if="item.icon === 'search'" :size="14" />
                 <RefreshCw v-else-if="item.icon === 'refresh'" :size="14" />
@@ -687,7 +646,7 @@ onBeforeUnmount(() => {
       <div class="palette-footer">
         <span aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
         <span aria-hidden="true"><kbd>↵</kbd> 打开</span>
-        <span role="status" class="palette-searching-hint">{{ deepSearching ? '正在检索记忆与事项…' : '' }}</span>
+        <span role="status" class="palette-searching-hint">{{ deepSearching ? '正在检索记忆与委派…' : '' }}</span>
         <span class="ms-auto" aria-hidden="true">快捷键 <kbd>{{ shortcutHint }}</kbd></span>
       </div>
     </DialogContent>

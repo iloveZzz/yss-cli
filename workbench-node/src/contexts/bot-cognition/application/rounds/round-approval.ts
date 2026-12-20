@@ -20,6 +20,12 @@ export function roundApproval(
   const applying = parseSkillApplication(params.rawPrompt)
   let writeApproval: Promise<void> | undefined
   let approvalClaim: { release: () => void } | undefined
+  const claimProject = async () => {
+    if (!params.home && !params.delegation?.holdsProjectWriteLock && !approvalClaim && !params.writeClaim) {
+      if (!ctx.projectWriteClaimAcquirer) throw new WorkbenchError('NOT_READY', '工程写入占用服务不可用。', 503)
+      approvalClaim = await ctx.projectWriteClaimAcquirer(String(params.checkoutSnapshot!.path), 'Bot · 本轮写入')
+    }
+  }
   const requestWriteApproval = async (
     target: {
       path: string
@@ -96,8 +102,6 @@ export function roundApproval(
           },
         ],
       })
-      if (status === 'pending' && params.matterId)
-        ctx.matters?.service.updateRound(params.matterId, jobId, { status: 'waiting' })
       if (status === 'pending' && params.delegation?.delegationId) {
         ctx
           .getDelegation()
@@ -154,10 +158,7 @@ export function roundApproval(
         )
       }
       await verifyWriteScope(target.action === 'commit' ? undefined : target.path, target.action === 'commit', !!target.pushTarget)
-      if (!params.home && !params.delegation?.holdsProjectWriteLock && !approvalClaim && !params.writeClaim) {
-        if (!ctx.projectWriteClaimAcquirer) throw new WorkbenchError('NOT_READY', '工程写入占用服务不可用。', 503)
-        approvalClaim = await ctx.projectWriteClaimAcquirer(String(checkout.path), 'Bot · 本轮写入')
-      }
+      await claimProject()
       await verifyWriteScope(target.action === 'commit' ? undefined : target.path, target.action === 'commit', !!target.pushTarget)
       signal.throwIfAborted()
       record('approved')
@@ -174,8 +175,18 @@ export function roundApproval(
   const ensureWriteApproval = async (
     target: { path: string; action: 'write' | 'edit'; preview?: () => string | undefined },
     signal: AbortSignal,
+    preapprovedFile = false,
   ) => {
     if (isRepoFactFile(target.path)) return requestWriteApproval(target, signal)
+    // A scoped file grant must never populate the turn-wide approval cache.
+    if (preapprovedFile && !writeApproval && !waiters.size) {
+      signal.throwIfAborted()
+      await verifyWriteScope(target.path)
+      await claimProject()
+      signal.throwIfAborted()
+      await verifyWriteScope(target.path)
+      return
+    }
     writeApproval ??= requestWriteApproval(target, signal)
     await writeApproval
   }

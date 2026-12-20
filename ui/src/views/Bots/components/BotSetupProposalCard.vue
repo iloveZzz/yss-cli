@@ -531,7 +531,7 @@ async function handleRetryReceipt() {
             <div class="font-medium">{{ idx + 1 }}. {{ opTitle(op) }}</div>
             <div class="text-muted-foreground [overflow-wrap:anywhere]">{{ opSubtitle(op) }}</div>
             <template v-if="op.kind === 'create_channel'">
-              <p>主工程 · {{ projectLabel(op.mainProjectId) }} · {{ op.channelReadOnly ? '频道只读' : !op.mainProjectId ? '仅本次材料' : '协作事项写入需另行授权' }}</p>
+              <p>主工程 · {{ projectLabel(op.mainProjectId) }} · {{ op.channelReadOnly ? '频道只读' : !op.mainProjectId ? '仅本次材料' : '按成员权限执行' }}</p>
               <template v-if="templateId">
                 <p v-for="id in op.memberIds" :key="id">复用 · {{ assistantLabel(id) }} · {{ reuseDetail(id) }}</p>
               </template>

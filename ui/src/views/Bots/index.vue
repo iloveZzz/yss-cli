@@ -3,7 +3,7 @@ import ChannelHistoryShare from './components/ChannelHistoryShare.vue'
 import type { RunChoices } from '@yss/protocol/contracts/bot-run-inheritance'
 import { layoutRect } from '@/lib/layout-geometry'
 import MarkdownReading from '@/components/MarkdownReading.vue'
-import { topicPreviewOnly, writeRestriction } from '../../../../workbench-node/src/protocol/contracts/bot-matter-control'
+import { topicPreviewOnly } from '../../../../workbench-node/src/protocol/contracts/bot-matter-control'
 import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { useBotPaneMotion } from './hooks/useBotPaneMotion'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
@@ -13,7 +13,7 @@ import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, reactive, shallowRef, toRaw, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { layoutWidth as windowWidth } from '@/features/appearance'
-import { createReusableTemplate, until, useElementSize, useEventListener, useOnline } from '@vueuse/core'
+import { createReusableTemplate, until, useEventListener, useOnline } from '@vueuse/core'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, Hash, Layers, ClipboardCheck, CornerDownRight, Ellipsis, ExternalLink, Folder, FolderInput, Folders, GitBranch, Globe, Keyboard, LayoutDashboard, LayoutPanelTop, ListChecks, ListTodo, Loader2, MessageSquarePlus, PanelLeft, PanelLeftClose, BookOpen, CalendarClock, PencilLine, Plus, RotateCcw, Save, Settings2, ShieldCheck, Sparkles, Square, Trash2, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -60,35 +60,19 @@ import { useBotOverviewState } from './hooks/useBotOverviewState'
 import AssistantFields from './components/AssistantFields.vue'
 import ChannelMemberSkills from './components/ChannelMemberSkills.vue'
 import ChannelHomeSetup from './components/ChannelHomeSetup.vue'
-import { channelWork } from '@yss/protocol/contracts/bot-channel-capabilities.js'
 import type { AssistantSettingSection } from './components/AssistantConfiguration.vue'
 import { lazyPanel } from './lazyPanel'
 import { useMemoryDistill } from '@/hooks/useMemoryDistill'
 import type { PreferenceDraft } from './components/AssistantPreferences.vue'
+import ChannelRoutingSettings from './components/ChannelRoutingSettings.vue'
 import ChannelFields from './components/ChannelFields.vue'
 import { channelIssue, newChannelEditor, showChannelError, suggestChannelMembers, useChannelEditor } from './hooks/useChannelEditor'
 import BotChannelMembers from './components/BotChannelMembers.vue'
 import BotSidebar from './components/BotSidebar.vue'
 import BotConversationLoading from './components/BotConversationLoading.vue'
-import BotAudience from './components/BotAudience.vue'
-import type { AudienceChoice } from '@/services/workbench-matters'
-import { canReviewScopes, pendingScope } from '@yss/protocol/contracts/bot-channel-activity.js'
-import { channelFlow } from './schemas/channel-flow'
-import BotMatterCrew from './components/BotMatterCrew.vue'
-import BotWorkReceipt from './components/BotWorkReceipt.vue'
-import { isolationPlan } from '@yss/protocol/contracts/bot-channel-plan.js'
-import BotMatterCard from './components/BotMatterCard.vue'
-import BotMatterDetails from './components/BotMatterDetails.vue'
-import { useSpecUpdates } from './hooks/useSpecUpdates'
-import { useWorkCommands } from './hooks/useWorkCommands'
-import BotWorkFinder from './components/BotWorkFinder.vue'
-import BotMatterDirectory from './components/BotMatterDirectory.vue'
-import BotMatterDialog from './components/BotMatterDialog.vue'
 import { standardInitialization } from '@yss/protocol/contracts/bot-initialization.js'
-import { useChannelIntake, type ChannelSkillNeed, type PlanReview } from './hooks/useChannelIntake'
-import ChannelIntakeMessage from './components/ChannelIntakeMessage.vue'
-import BotMatterComposer from './components/BotMatterComposer.vue'
-import { isClosedMatter, matterName, matterStatusLabel, nameOf, type MatterDialog, type MatterSection } from './schemas/channel-matter'
+import { nameOf } from './schemas/channel-member'
+import type { ChannelSkillNeed } from './hooks/useChannelRoster'
 import BotTopicTabs from './components/BotTopicTabs.vue'
 import BotPersonalMarks from './components/BotPersonalMarks.vue'
 import BotOverviewPanel from './components/BotOverviewPanel.vue'
@@ -107,8 +91,7 @@ import BotQuickModelMenu from './components/BotQuickModelMenu.vue'
 import BotScopeDialog from './components/BotScopeDialog.vue'
 import BotDirectBar from './components/BotDirectBar.vue'
 import BotDirectMessage from './components/BotDirectMessage.vue'
-import BotDirectHandoff from './components/BotDirectHandoff.vue'
-import { directPrepare, directRetry, isChannelDecision, suggestsHandoff, useDirectRequests } from './hooks/useDirectRequests'
+import { directRetry, useDirectRequests } from './hooks/useDirectRequests'
 import type { DirectRequest } from '@yss/protocol/contracts/bot-direct.js'
 import { assistantLabel, botProfiles, botSendScope } from '@/services/workbench-bots'
 import BotRuntimeFields from './components/BotRuntimeFields.vue'
@@ -133,7 +116,6 @@ import ConsultationStatus from './components/ConsultationStatus.vue'
 import { plainChannelDraft, type ChannelAnswer } from '@yss/protocol/contracts/bot-channel-info'
 import ChannelInfoAnswer from './components/ChannelInfoAnswer.vue'
 import BotRoundCard from './components/BotRoundCard.vue'
-import ChannelMatterOutcome from './components/ChannelMatterOutcome.vue'
 import BotHistoryRail from './components/BotHistoryRail.vue'
 import BotBranchHistory from './components/BotBranchHistory.vue'
 import {
@@ -176,8 +158,8 @@ const { conversationReadError } = state
 const { selectedHomeId } = useWorkbenchHomes()
 const { catalog, selected, view, editor, hasTask, active, profileOwner, channelOwner, recipient, runtime, hasReceipt, pendingRequestId,
   inFlight, operation, errors, catalogError, lastSeen, optimisticRounds, avatarError } = state
-const { infoQuery, audiencePrompt, matters, intent, channelProject, effectiveChannelProject, recipientUnassigned, draftKey, inputPending, canSend, selectedRecipients, invalidRecipients, hostId, targetMatter, selectionRequired, conflictingMatter,
-  routeChanged, routeReview, dispatchRoute, multipleWhileTaken, canSelect, selecting, selector, decision, opinionSource, sharedAnswers } = state
+const { infoQuery, approveWrites, writeSummary, callableMembers, channelRoster, intent, channelProject, effectiveChannelProject, recipientUnassigned, draftKey, inputPending, canSend, selectedRecipients, invalidRecipients,
+  routeChanged, routeReview, dispatchRoute, selector, opinionSource, sharedAnswers } = state
 const coordinatorUnsupported = computed(() => !!recipient.value && !catalog.value?.channelRuntimes?.some(rt =>
   rt.host === recipient.value?.settings.runtime.host && rt.coordinate && rt.delegate))
 const optimisticRound = computed(() => (selected.value ? optimisticRounds[selected.value] : undefined))
@@ -217,17 +199,9 @@ const starterCases = computed<Array<{ title: string; prompt: string; expectedOut
   }
   return []
 })
-async function decidePlan(change: import('@/services/workbench-matters').ProjectDecision | { action: 'confirmRules'; revision: number } | { action: 'adoptProject'; projectId: string }) {
-  const item = matters.current
-  if (!item || matters.busy) return
-  try {
-    const accepted = await matters.submit({ ...change, matterId: item.id, version: item.version, requestId: crypto.randomUUID() })
-    if (change.action === 'createRelatedMatter' && selected.value === item.conversationId) await matterAccepted(accepted.id)
-  } catch (cause) { matters.notice = errorMessage(cause) }
-}
 function applyStarterCase(prompt: string, recipientIds?: string[]) {
   if (!conv.value || conv.value.archived || dshReadOnlyView.value) return
-  if (recipientIds?.length && channelOwner.value) state.resolveMatter('', true, prompt, recipientIds)
+  if (recipientIds?.length && channelOwner.value) state.chooseRecipients(recipientIds, prompt)
   else state.changeDraft(prompt)
   pulseComposer()
 }
@@ -246,7 +220,6 @@ const resettingWidth = shallowRef(false)
 let resetTimer: ReturnType<typeof setTimeout> | undefined
 onBeforeUnmount(() => clearTimeout(resetTimer))
 const navPanelRef = useTemplateRef<InstanceType<typeof SplitterPanel>>('navPanelRef')
-const matterPanelRef = useTemplateRef<InstanceType<typeof SplitterPanel>>('matterPanelRef')
 const settingsPanelRef = useTemplateRef<InstanceType<typeof SplitterPanel>>('settingsPanelRef')
 const canvasPanelRef = useTemplateRef<InstanceType<typeof SplitterPanel>>('canvasPanelRef')
 const canvasPaneRef = useTemplateRef<CanvasPaneHandle>('canvasPaneRef')
@@ -256,10 +229,7 @@ const [DefineHomeTrigger, ReuseHomeTrigger] = createReusableTemplate()
 const homeSetup = useTemplateRef<InstanceType<typeof ChannelHomeSetup>>('homeSetup')
 const [DefineSettingsTitle, ReuseSettingsTitle] = createReusableTemplate()
 const [DefineSettingsActions, ReuseSettingsActions] = createReusableTemplate()
-const [DefineIntake, ReuseIntake] = createReusableTemplate<{ item: ChannelIntake; inline: boolean }>()
 const [DefineSettingsBody, ReuseSettingsBody] = createReusableTemplate()
-const [DefineMatterIndex, ReuseMatterIndex] = createReusableTemplate<{ query: string }>()
-const [DefineMatterDetails, ReuseMatterDetails] = createReusableTemplate()
 // Keep the 740px board plus its padding and the 1px splitter when possible.
 const navCollapseBelow = shallowRef<number>()
 const navCollapsed = computed(() => layout.value.navManual ? layout.value.navCollapsed
@@ -325,7 +295,7 @@ const visualization = useBotVisualization({
   canWriteSession: canWriteVisualSession,
   settingsHasUnsavedChanges,
   hasSettingsOwner,
-  channelSettingsVisible: () => !!channelOwner.value && allowSettings.value && !desktopMatter.value,
+  channelSettingsVisible: () => !!channelOwner.value && allowSettings.value,
   getLayoutSettingsCollapsed: () => layout.value.settingsCollapsed,
   setLayoutSettingsCollapsed: setSettingsCollapsed,
   getCanvasPane: () => canvasPaneRef.value ?? null,
@@ -517,7 +487,7 @@ function toggleNavPane() {
 
 // Reka owns the live flex sizes. Only commit user changes, never intermediate
 // resize callbacks or automatic adjustments when another pane opens.
-const panels = { nav: navPanelRef, matter: matterPanelRef, settings: settingsPanelRef, canvas: canvasPanelRef }
+const panels = { nav: navPanelRef, settings: settingsPanelRef, canvas: canvasPanelRef }
 type Pane = keyof typeof panels
 function commitWidth(pane: Pane) {
   const width = panels[pane].value?.getSize()
@@ -563,7 +533,7 @@ function splitterEvents(pane: Pane) {
 }
 // Reka recalculates from mount-time defaults whenever a sibling is added or
 // removed. Restore the surviving pane without overwriting its saved preference.
-watch([navPanelRef, matterPanelRef, settingsPanelRef, canvasPanelRef], async (current, previous) => {
+watch([navPanelRef, settingsPanelRef, canvasPanelRef], async (current, previous) => {
   await nextTick()
   for (const pane of Object.keys(panels) as Pane[]) {
     const panel = panels[pane].value
@@ -591,7 +561,6 @@ watch(windowWidth, (_, __, cleanup) => {
 }, { flush: 'post' })
 
 const navEvents = splitterEvents('nav')
-const matterEvents = splitterEvents('matter')
 const settingsEvents = splitterEvents('settings')
 const canvasEvents = splitterEvents('canvas')
 
@@ -706,6 +675,11 @@ function retryConversation() {
   void state.open(selected.value)
 }
 const canChange = computed(() => !!conv.value && !conv.value.archived && !operation.value && !state.sessionBlocked(selected.value))
+const channelSupplement = computed(() => {
+  const bot = active.value?.bot
+  return !!channelOwner.value && !!bot?.routingScope && !bot.consultation && !bot.fromQueuedNote &&
+    !bot.delegationWakeup && channelRoster.canManage && isExecutableAgentHost(bot.runtime.host)
+})
 const queueDrafts = reactive<Record<string, string>>({})
 function rememberQueueDraft(id: string, value: string) {
   if (value) queueDrafts[id] = value
@@ -726,7 +700,7 @@ const historyRounds = computed(() => view.value?.rounds.slice(-roundLimit.value)
 const directSource = computed(() => conversationReady.value && profileOwner.value && !conv.value?.archived &&
   !conv.value?.delegationIsolated && !view.value?.contextSession?.invalidatedNeedsFresh && !dshWorkbenchView.value
   ? selected.value : '')
-const { items: directItems, pending: directPending, linked: directLinked, recent: directRecent, previewOpen: directPreviewOpen,
+const { items: directItems,
   readError: directReadError, refresh: refreshDirect } = useDirectRequests(directSource)
 type TimelineEntry = BotRound | ChannelAnswer | DirectRequest
 const timeline = computed<TimelineEntry[]>(() => {
@@ -737,25 +711,25 @@ const timeline = computed<TimelineEntry[]>(() => {
       .sort((a,b) => a.createdAt.localeCompare(b.createdAt))
   }
   const answers = view.value?.channelAnswers
-  if (!answers?.length || !channelOwner.value || !matters.canManage || matters.currentId || isInvalidatedSession.value) return items
+  if (!answers?.length || !channelOwner.value || !channelRoster.canManage || isInvalidatedSession.value) return items
   const earliest = (view.value?.rounds.length ?? 0) > items.length ? items[0]?.createdAt : undefined
   return [...items, ...answers.filter(answer => !earliest || answer.createdAt >= earliest)]
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
 })
 const canSuggestChannelQuery = computed(() => !!editor.value && !editor.value.text && !editor.value.reviewDraft &&
   plainChannelDraft(editor.value) && !active.value && !inputPending.value && !channelProject.value &&
-  !matters.currentId && !hasReceipt.value && canChange.value && canSend.value && !dshReadOnlyView.value)
+  !hasReceipt.value && canChange.value && canSend.value && !dshReadOnlyView.value)
 function suggestChannelQuery(prompt: string) {
   if (canSuggestChannelQuery.value) applyStarterCase(prompt)
 }
 const sidebarChannelInfo = computed(() => {
-  if (!matters.canManage || selected.value !== view.value?.conversation.id) return
+  if (!channelRoster.canManage || selected.value !== view.value?.conversation.id) return
   const last = timeline.value.at(-1)
   return last && 'topics' in last ? last : undefined
 })
 function keepRound(job: TimelineEntry) {
   if ('topics' in job || 'pending' in job) return job === timeline.value.at(-1)
-  return inlineRequests.value.has(job.id) || !terminalJob(job.status) || job.id === routeRound.value || job.id === sourceMessage.value?.roundId ||
+  return hasIntake(job.id) || !terminalJob(job.status) || job.id === routeRound.value || job.id === sourceMessage.value?.roundId ||
     job.id === skillCard.value?.jobId || job.id === view.value?.rounds.at(-1)?.id ||
     inputsByRound.value.get(job.id)?.some(c => ['pending', 'deliveryFailed', 'submitting'].includes(c.status)) === true
 }
@@ -801,7 +775,7 @@ const scopeSandboxMode = shallowRef<PiSandboxMode>('off')
 const scopeGuiControl = shallowRef<ConversationGuiControlConfig>(defaultConversationGuiControl())
 const scopeFocusModel = shallowRef(false)
 const piWizardOpen = shallowRef(false)
-const isStalled = computed(() => matters.stalled)
+const isStalled = computed(() => channelRoster.stalled)
 const canManagePi = computed(() => !dshWorkbenchView.value && !isStalled.value)
 const canRefreshRuntime = computed(() => !dshReadOnlyView.value && !isStalled.value)
 const piNotReadyKind = computed(() =>
@@ -923,13 +897,15 @@ const channelReadOnlyReason = computed(() => {
   if (recipientUnassigned.value) return '工程未分配 · 只读'
   if (topicPreviewOnly(editor.value?.text ?? '')) return '话题预览 · 只读'
   if (settings.channelReadOnly) return '频道只读'
+  if (intent.value.candidatesOnly) return '协调成员只读，成员按权限写隔离候选'
   const bot = recipient.value
   if (bot && settings.coordinationOnlyIds?.includes(bot.id)) return '只读协调'
   if (bot?.settings.profile === 'review') return '审查只读'
   if (effectiveChannelProject.value === 'no_project') return '仅本次材料 · 只读'
-  const assignment = matters.capabilities.find(m => m.assistantId === bot?.id)
+  const assignment = channelRoster.capabilities.find(m => m.assistantId === bot?.id)
   if (channelProject.value && effectiveChannelProject.value !== assignment?.projectId) return '临时工程只读'
-  if (editor.value?.text.trim() && (intent.value.readOnly || intent.value.mode === 'answer')) return '只读咨询'
+  if (editor.value?.text.trim() && (intent.value.readOnly || intent.value.mode === 'answer'))
+    return intent.value.mode === 'coordinate' ? '本次协调和成员调用均只读' : '只读咨询'
   return ''
 })
 const channelScopeLabel = computed(() => {
@@ -938,6 +914,7 @@ const channelScopeLabel = computed(() => {
   const project = catalog.value?.projects.find(p => p.id === effectiveChannelProject.value)
   if (!project) return '工程已失效，请核对'
   const access = channelReadOnlyReason.value ? channelReadOnlyReason.value
+    : intent.value.membersReadOnly ? dispatchRoute.value?.access || '其他成员只读'
     : intent.value.mode === 'coordinate' ? '各成员按授权范围执行'
     : !effectiveConfiguration.value ? '发送时复核权限'
     : effectiveConfiguration.value.scope.reason ? '访问关闭'
@@ -976,15 +953,10 @@ const accessSummary = computed(() => {
     : channelOwner.value && conv.value.permission === 'readOnly' ? '话题只读' : effectiveConfiguration.value
     ? botPermissionLabels[limitBotPermission(conv.value.permission, effectiveConfiguration.value.options.permission)]
     : '权限待核对'
-  const matterGuard = (targetMatter.value || editor.value?.newMatter) && label === botPermissionLabels.fullAccess
   const name = channelOwner.value ? catalog.value?.projects.find(p => p.id === effectiveChannelProject.value)?.name : undefined
-  const source = !channelOwner.value || !effectiveConfiguration.value || matterGuard || label.endsWith('只读') ? '' : conv.value.permission ? ' · 本话题上限' : ' · 跟随助手'
-  return (name ?? conv.value.checkout.name) + ' · ' + label + (matterGuard ? '（仍受事项许可限制）' : source)
+  const source = !channelOwner.value || !effectiveConfiguration.value || label.endsWith('只读') ? '' : conv.value.permission ? ' · 本话题上限' : ' · 跟随助手'
+  return (name ?? conv.value.checkout.name) + ' · ' + label + source
 })
-const workReceipt = useTemplateRef<InstanceType<typeof BotWorkReceipt>>('workReceipt')
-const { current: specUpdate, unseen: newSpec, compare: compareSpecs } = useSpecUpdates(matters)
-const workCommands = useWorkCommands(state, selectMatter, () => specUpdate.value?.diff?.version, () => sendConfirmed())
-const { finder, missing: missingWorkRoles, waiting: pendingWork, issue: workIssue, local: localWorkCommand } = workCommands
 const { editorFor, resetEditor, creationEditor, restore: restoreChannelField } = useChannelEditor(wideSettings)
 const channelDrafts = reactive<Record<string, ChannelSettings>>({})
 const channelProjectDialog = shallowRef(false)
@@ -998,15 +970,10 @@ watch(() => channelOwner.value && channelDrafts[channelOwner.value.id]?.mainProj
   else if (!topicAtProjectEdit.has(owner)) topicAtProjectEdit.set(owner, projectBasis.value)
 }, { flush: 'sync' })
 const channelProjectLock = computed(() => {
-  if (!matters.canManage || conv.value?.archived || conv.value?.id !== channelOwner.value?.currentId) return '请在当前可管理的话题中调整项目。'
-  if (matters.items.some(item => item.projectId)) return '已有工作记录，不能更换项目。'
+  if (!channelRoster.canManage || conv.value?.archived || conv.value?.id !== channelOwner.value?.currentId) return '请在当前可管理的话题中调整项目。'
   if (conv.value?.checkout && view.value?.rounds.length) return '话题已有任务，换项目请新建话题。'
   return ''
 })
-const workingMembers = computed(() => new Set(matters.unfinished.flatMap(m => [
-  m.hostId, ...m.rounds.filter(r => ['running', 'waiting', 'unverifiable'].includes(r.status)).map(r => r.assistantId),
-  ...m.plan?.steps.filter(s => m.tasks.some(t => t.calleeAssistantId === s.assistantId)).map(s => s.assistantId) ?? [],
-])))
 const channelDraftBase = reactive(new Map<string, { version: number; saved: string }>())
 const staleChannelDraft = computed(() => {
   const channel = channelOwner.value
@@ -1097,19 +1064,18 @@ const roster = computed(() => {
   if (!settings) return []
   return settings.memberIds.map(id => {
     const bot = assistantsById.value.get(id)
-    const scope = matters.current?.audience?.members.find(m => m.id === id)
-    const capability = matters.capabilities.find(m => m.assistantId === id)
+    const capability = channelRoster.capabilities.find(m => m.assistantId === id)
     const project = settings.memberProjects?.[id]
     const unassigned = settings.unassignedMemberIds?.includes(id)
     const peers = members.value
     const title = bot?.settings.title !== bot?.settings.name ? bot?.settings.title : ''
     const coordinator = (settings.coordinatorId ?? settings.defaultAssistantId) === id
     return {
-      permission: unassigned ? '只读' : scope?.permission || (settings.channelReadOnly ? '频道只读' : '以本轮接收范围和审批为准'),
-      project: unassigned ? '未分配' : scope?.project || capability?.projectName ||
+      permission: capability?.blocked || (unassigned || !capability ? '只读' : botPermissionLabels[capability.permission]),
+      project: unassigned ? '未分配' : capability?.projectName ||
         (project ? catalog.value?.projects.find(p => p.id === project)?.name || '工程不可用' :
           capability?.projectSource === 'materials' ? '仅材料' : channelProjectLabel.value),
-      unavailable: !bot || bot.archived,
+      unavailable: !bot || bot.archived || !!capability?.blocked,
       id, name: bot ? (peers.some(p => p.id !== bot.id && p.settings.name === bot.settings.name)
         ? assistantLabel(bot, peers) : bot.settings.name) : '成员不可用', avatar: bot?.settings.avatar,
       duty: settings.memberDuties?.[id] || title || (bot && botProfiles[bot.settings.profile]?.description) || '频道成员',
@@ -1148,7 +1114,6 @@ const ownerConversations = computed(() => {
 const headerSubtitle = computed(() => {
   if (isOverview.value) {
     if (overviewTotalAttention.value === null) return '待办数未知'
-    if (matters.unfinished.length) return `协作事项 ${matters.unfinished.length} 件在办 · 其他待办 ${overviewTotalAttention.value} 项` + (overviewStale.value ? ' · 待更新' : '')
     return `全部待办 ${overviewTotalAttention.value} 项` + (overviewStale.value ? ' · 待更新' : '')
   }
   const conversation = selectedSummary.value
@@ -1308,7 +1273,7 @@ function isSupportedImageFile(file: File): boolean {
 
 async function uploadPendingEntry(convId: string, entry: ComposerPendingImage) {
   const key = draftKey.value
-  const sourceMatterId = matters.currentId
+  const sourceMatterId = ''
   entry.status = 'uploading'
   entry.error = undefined
   try {
@@ -1668,7 +1633,7 @@ watch([() => conv.value?.id, routeRound, routeReceipt], async ([id, round, recei
     if(card && route.query.resultVersion && !dshWorkbenchView.value) {
       void apiRequest('/api/bots/'+encodeURIComponent(id)+'/rounds/'+encodeURIComponent(round)+'/opened', {
         body:{version:route.query.resultVersion,project:route.query.project||'',matter:route.query.matter||''},
-      }).catch(()=>{ mobileVersionWarning.value='原事项或成果版本已变化，请核对最新记录。' })
+      }).catch(()=>{ mobileVersionWarning.value='原话题或成果版本已变化，请核对最新记录。' })
     }
     const status = card?.querySelector<HTMLElement>('[data-bot-round-result]')
     const locator = route.query.record === 'stop' ? document.getElementById('bot-origin-stop') ?? status
@@ -1711,7 +1676,7 @@ function showForm(kind: FormKind) {
   if (kind === 'new-dialogue') {
     const current = conv.value
     newTopicSource.value = current && { id: current.id, version: current.version, mainId: channelMain.value?.id }
-    reuseChannelMain.value = !!channelMain.value && matters.canManage && !dshWorkbenchView.value
+    reuseChannelMain.value = !!channelMain.value && channelRoster.canManage && !dshWorkbenchView.value
   }
   formError.value = ''
   form.value = kind
@@ -2067,10 +2032,6 @@ async function handleBranchTopic(roundId: string) {
   }
 }
 async function toggleSessionArchive(item: ConversationSummary) {
-  if (!item.archived && item.id === selected.value && channelOwner.value && matters.unfinished.length) {
-    showForm('new-dialogue')
-    return
-  }
   sessionActionError.value = ''
   if (!await state.saveConversation(item, !item.archived)) {
     sessionActionError.value = '「' + item.title + '」' + (errors[item.id] || '暂时无法更新，请重试。')
@@ -2121,7 +2082,7 @@ async function commitForm() {
       void refreshChangedOverview()
       break
     case 'new-dialogue':
-      if (matters.unfinished.length || !matters.canCoordinate) return
+      if (!channelRoster.canCoordinate) return
       {
         const source = newTopicSource.value
         if (!source || !await state.saveDraft(source.id)) break
@@ -2169,7 +2130,7 @@ async function saveSettings(applyToCurrent = false) {
   const channelDraft = channel && channelDrafts[channel.id]
   const assistantDraft = bot && assistantDrafts[bot.id]
   if (channel && channelDraft) {
-    if (dshReadOnlyView.value || operation.value || conv.value?.archived || !matters.canManage) return
+    if (dshReadOnlyView.value || operation.value || conv.value?.archived || !channelRoster.canManage) return
     settingsNotice.value = ''
     const issue = channelValidation(channelDraft) || (channelDraft.mainProjectId !== undefined &&
       (channelProjectLock.value || topicAtProjectEdit.get(channel.id) !== projectBasis.value) ? '项目或话题已更新，请先核对当前绑定。' : '')
@@ -2231,13 +2192,10 @@ const homeBindingsDirty = computed(() => {
 const previewResume = computed(() => {
   const job = view.value?.rounds.at(-1)
   const draft = editor.value
-  const matter = matters.current
-  if (matter && job?.bot.matterId === matter.id &&
-      (isClosedMatter(matter) || isolationPlan(matter) && !/原型|prototype_file|cua_browser_prepare/i.test(job.bot.prompt ?? ''))) return
-  if (!job || topicPreviewOnly(job.bot.prompt ?? '') || active.value || !channelOwner.value || !matters.canManage || !draft || draft.text.trim()
+  if (!job || topicPreviewOnly(job.bot.prompt ?? '') || active.value || !channelOwner.value || !channelRoster.canManage || !draft || draft.text.trim()
       || draft.images?.length || draft.composerReferences?.length || draft.reference || draft.newMatter
       || selectedRecipients.value.some(id => id !== job.bot.assistantId) || !job.bot.checkout?.projectId
-      || (job.bot.matterId || '') !== (matters.currentId || '') || conv.value?.archived || conv.value?.grant
+      || job.bot.matterId || conv.value?.archived || conv.value?.grant
       || !['spec','frontend','test'].includes(job.bot.assistantProfile)) return
   return /浏览器|原型|实测|预览|prototype_file|cua_browser_prepare/i.test(job.bot.prompt ?? '') ? job : undefined
 })
@@ -2251,7 +2209,7 @@ async function afterMemberSkills(resumeId?: string) {
   await state.refreshCatalog()
   if (selected.value !== topic) return
   await refreshConfiguration()
-  await matters.refresh()
+  await channelRoster.refresh()
   const job = view.value?.rounds.at(-1)
   if (!resumeId || resumeId !== previewResume.value?.id || job?.id !== resumeId || selected.value !== topic) return
   const text = '仅续办原轮的本地原型浏览器验证。先核对目标版本，用 cua_browser_prepare 的 prototype_file 打开，不传 url。按页面实际操作记录通过、失败、受阻或未测。不得修改工程文件。原请求供定位原型和验收范围用。\n' + job.bot.prompt
@@ -2260,16 +2218,9 @@ async function afterMemberSkills(resumeId?: string) {
   await nextTick()
   if (selected.value === topic && editor.value?.text === text && canSend.value && !active.value
       && recipient.value?.id === job.bot.assistantId && effectiveChannelProject.value === job.bot.checkout?.projectId
-      && (targetMatter.value?.id || '') === (job.bot.matterId || '')) send()
+      && !job.bot.matterId) send()
 }
-const pendingHomeMatter = computed(() => {
-  const item = matters.current ?? (matters.unfinished.length === 1 ? matters.unfinished[0] : undefined)
-  if (item && !isClosedMatter(item) && !item.plan && !item.home && !item.tasks.length &&
-    !item.history.some(h => h.action === 'adoptHome') && channelWork(item.goal).home) return item
-  return undefined
-})
 async function afterHomeSetup(topic: string) {
-  const pending = pendingHomeMatter.value?.id
   const owner = channelOwner.value?.id
   if (!owner) return
   await state.refreshCatalog()
@@ -2281,7 +2232,6 @@ async function afterHomeSetup(topic: string) {
     draft.unassignedMemberIds = saved.unassignedMemberIds?.slice()
   }
   if (topic) await openSource(topic)
-  if (topic && pending && selected.value === topic) await selectMatter(topic, pending)
   await refreshConfiguration()
   if (channelOwner.value?.id === owner) openChannelSkills()
 }
@@ -2385,7 +2335,7 @@ function openRetryPicker() {
   if (canPickRetryModel.value && runtime.value) retryPicker.value = { ...runtime.value }
 }
 function failedChannelRequest(job: BotRound) {
-  return job.status === 'failed' && !!channelOwner.value?.settings.routing?.enabled && !matters.currentId &&
+  return job.status === 'failed' && !!channelOwner.value?.settings.routing?.enabled &&
     !job.bot.matterId && !job.bot.delegation && !job.bot.consultation && !job.bot.verificationSource &&
     !!job.bot.routingScope && !!job.bot.prompt?.trim()
 }
@@ -2393,9 +2343,7 @@ async function prepareContinuationDraft(job: BotRound, prompt: string, expectedD
   const id = job.bot.conversationId
   if (conv.value?.id !== id || conv.value.archived || isInvalidatedSession.value || !editor.value) return false
   const mode = activeContinuationPermission()
-  const guidance = job.bot.matterId || matters.currentId
-    ? '请核对原轮结果与当前检出，在本事项已确认的范围和本轮有效权限内继续。需要扩大范围时先申请确认。'
-    : mode === 'fullAccess'
+  const guidance = mode === 'fullAccess'
     ? (job.bot.edit
         ? '请先核对原轮改动与当前工作区状态（保留无关用户改动），直接按当前完全访问权限继续推进并落实修改。'
         : '请按当前完全访问权限直接继续推进并落实所需修改与验证。')
@@ -2425,7 +2373,7 @@ async function prepareContinuationDraft(job: BotRound, prompt: string, expectedD
 }
 function channelAction(job: BotRound) {
   const bot = job.bot
-  if (!channelOwner.value || matters.currentId || bot.matterId || bot.consultation || bot.delegation ||
+  if (!channelOwner.value || bot.matterId || bot.consultation || bot.delegation ||
       bot.verificationSource || !bot.prompt?.trim()) return
   if (view.value?.continuationHeads?.[job.id]) return '查看续办记录'
   if (hasReceipt.value || unreviewedRounds.value.has(job.id) || job.status === 'recoveryRequired' ||
@@ -2434,9 +2382,6 @@ function channelAction(job: BotRound) {
   if (job.status === 'failed') return '重试未完成部分'
   return ['interrupted', 'canceled', 'cancelled', 'stopped'].includes(job.status) ? '继续处理' : '查看进度'
 }
-const linkableRounds = computed(() => (view.value?.rounds ?? []).filter(job =>
-  (job.bot.contextStart ?? '') === (conv.value?.contextStart ?? '') &&
-  ['继续处理', '重试未完成部分'].includes(channelAction(job) ?? '')))
 async function continueChannel(job: BotRound, cardId?: string) {
   if (conv.value?.id !== job.bot.conversationId || isInvalidatedSession.value || dshReadOnlyView.value) return
   if (hasReceipt.value) { await state.verifyReceipt(); return }
@@ -2447,7 +2392,7 @@ async function continueChannel(job: BotRound, cardId?: string) {
     intakeNotice.value = '请查看原轮追踪和工程差异。结果未核实前不会再次执行。'
     return jumpToMessage(job.id)
   }
-  const existing = await intake.continueRound(job.id, cardId)
+  const existing = await continueRound(job.id, cardId)
   if (existing) await jumpToMessage(existing)
 }
 async function prepareFollowup(job: BotRound, remaining: string[], retry: boolean, changeModel = false) {
@@ -2482,7 +2427,7 @@ async function prepareQuestionContinuation(job: BotRound, question: BotQuestion,
   if (channelAction(job)) {
     const supplement = question.prompt + '\n' + answer
     if (channelAction(job) === '核对回执') { await continueChannel(job); return false }
-    await intake.continueRound(job.id, undefined, undefined, supplement)
+    await continueRound(job.id, undefined, supplement)
     return intakeItems.value.some(item => item.origin?.sourceRoundId === job.id &&
       item.draft.continuation?.supplements?.includes(supplement))
   }
@@ -2781,7 +2726,7 @@ const inputOptionsOpen = shallowRef(false)
 watch(selected, () => { handoffOpen.value = inputOptionsOpen.value = false })
 function handleGenerateHandoff() {
   if (!conv.value || active.value || isInvalidatedSession.value || dshReadOnlyView.value) return
-  if (hasReceipt.value || (channelOwner.value && matters.unfinished.length)) return
+  if (hasReceipt.value) return
   handoffOpen.value = true
 }
 
@@ -2807,126 +2752,80 @@ async function handleHandoffOpened(newConvId: string) {
   await state.choose(newConvId)
 }
 
-// A stop is a control decision, not a follow-up to queue behind an active host.
-const stoppingWrites = computed(() => !!channelOwner.value && !editor.value?.newMatter && matters.canStop && matters.unfinished.length > 0 &&
-  !!writeRestriction(editor.value?.text ?? ''))
-async function stopWrites() {
-  const prompt = editor.value?.text.trim()
-  const cid = selected.value
-  const key = draftKey.value
-  if (!prompt || !cid || !stoppingWrites.value || matters.busy) return
-  try {
-    const row = await matters.submit({ action: 'pauseWrites', requestId: crypto.randomUUID(), prompt,
-      targetId: targetMatter.value?.id || matters.currentId || undefined })
-    if (selected.value !== cid || draftKey.value !== key) return
-    if (editor.value?.text.trim() === prompt) state.changeDraft('')
-    await matters.refresh()
-    await selectMatter(cid, row.id)
-    if (matters.current?.writeHolds?.some(h => h.group.length > 1)) openMatterDialog('reviewWrites')
-  } catch (cause) {
-    if (selected.value === cid) imageUploadNotice.value = errorMessage(cause)
-  }
-}
-
-function documentFocusIntake() {
-  const item = pendingIntakes.value[0]
-  if (item) document.getElementById('intake-' + item.id)?.focus()
-}
-function revealIntakes() {
-  autoScroll.setFollowing(true)
-  void nextTick(() => scrollToLatest(false))
-}
 function unavailableChannelTarget() {
   return needsProject.value ? '需要核对当前工程。' : needsExplicitModel.value ? '成员缺少可用模型。' :
     imageDispatchBlock.value?.message || (!recipient.value || readinessError.value || availability.value?.available === false ? '成员或服务暂不可用。' : '')
 }
-async function dispatchResolved(review?: PlanReview, stillValid?: () => boolean) {
+const intakeNotice = shallowRef('')
+const intakeItems = computed(() => view.value?.intakes ?? [])
+async function continueRound(roundId: string, cardId?: string, supplement?: string) {
+  const id = selected.value
+  const data = await state.moveIntake({ operation: 'continue', roundId, cardId, intakeVersion: view.value?.intakeVersion })
+  if (!data || selected.value !== id) return
+  const next = data.intakes?.find(i => i.id === data.continued?.intakeId)
+  if (!next) return data.continued?.roundId
+  if (supplement && next.kind === 'ready') {
+    await state.moveIntake({ operation: 'supplement', target: next.id, revision: next.revision, answer: supplement })
+  }
+  if (selected.value !== id) return
+  const latest = view.value?.intakes?.find(i => i.id === next.id)
+  if (latest && !hasTask.value) await restoreInput(latest)
+}
+async function restoreInput(item: ChannelIntake) {
+  if (hasTask.value || hasReceipt.value || editor.value?.reference || selectedRecipients.value.length) {
+    intakeNotice.value = '请先处理当前草稿。未发消息仍保留在原话题。'
+    return
+  }
+  const data = await state.moveIntake({ operation: 'resume', target: item.id, revision: item.revision })
+  if (data) await nextTick(() => document.getElementById('bot-draft')?.focus())
+}
+async function dispatchResolved() {
   const key = draftKey.value
   const revision = editor.value?.changes
   const target = recipient.value
   await checkingRecipient
   if (draftKey.value !== key || revision !== editor.value?.changes) return
-  if (recipient.value?.id !== target?.id || routeChanged.value || stillValid && !stillValid()) {
-    if (stillValid) intakeNotice.value = '接手条件已变化，原问题已保留，请核对后再发送。'
+  if (recipient.value?.id !== target?.id || routeChanged.value) {
+    intakeNotice.value = '接手条件已变化，原问题已保留，请核对后再发送。'
     return
   }
   const unavailable = unavailableChannelTarget()
   if (!availability.value?.available || unavailable) {
-    if (stillValid) intakeNotice.value = (unavailable || '助手暂不可用。') + '原问题已保留。'
-    else if (canReceive.value && intakeKind.value) await intake.receive()
+    intakeNotice.value = (unavailable || '助手暂不可用。') + '原问题已保留。'
     return
   }
-  if (review) {
-    if (intent.value.mode !== 'coordinate' || hostId.value !== review.preview.hostId || audiencePrompt.value) return
-    audiencePrompt.value = { requestId: review.requestId, preview: review.preview }
-  }
-  sendConfirmed(review?.choice, true)
+  sendConfirmed(true)
 }
-const intake = useChannelIntake(state, dispatchResolved, saveRouting, revealIntakes, unavailableChannelTarget)
-const { kind: intakeKind, matches: matchesIntake, linked: linkedIntake, message: intakeNotice, autoMatch, handoff: assigning } = intake
-// Keep the question in the timeline while its recipient is being checked.
-const intakeItems = computed(() => {
-  const items = intake.items.value
-  const item = assigning.value?.item
-  return item && !optimisticRound.value && !items.some(row => row.id === item.id) ? [...items, item] : items
-})
-const inlineRequests = computed(() => {
-  const visible = new Set(historyRounds.value.map(job => job.id))
-  const result = new Map<string, ChannelIntake>()
-  if (channelOwner.value && !matters.currentId && !matters.summaryOnly) {
-    for (const item of intakeItems.value) {
-      const id = item.origin?.sourceRoundId
-      if (id && visible.has(id)) result.set(id, item)
-    }
-  }
-  return result
-})
-const trailingRequests = computed(() => intakeItems.value.filter(item =>
-  !item.origin || inlineRequests.value.get(item.origin.sourceRoundId) !== item))
+function hasIntake(id: string) { return pendingIntakes.value.some(item => item.origin?.sourceRoundId === id) }
 const pendingIntakes = computed(() => intakeItems.value.filter(item => item.initializationStatus !== 'completed'))
 const { receiving } = state
 const canEditIntake = computed(() => !!conv.value && !conv.value.archived && !operation.value &&
-  !inFlight.has(selected.value) && !isInvalidatedSession.value && !dshReadOnlyView.value && !isStalled.value && matters.canManage)
-const canReceive = computed(() => !!intakeKind.value && !hasReceipt.value && !isInvalidatedSession.value &&
-  !hasPendingUploads.value && !hasFailedUploads.value && !editor.value?.reviewDraft && canEditIntake.value &&
-  !receiving.value && !optimisticRound.value && !assigning.value && !(intakeKind.value === 'selector' && intake.selecting.value))
+  !inFlight.has(selected.value) && !isInvalidatedSession.value && !dshReadOnlyView.value && !isStalled.value && channelRoster.canManage)
 const checkingChannel = shallowRef(false)
-async function confirmWorkRoute() {
-  const draft = editor.value
-  const revision = draft?.changes
-  const resume = pendingWork.value && !workIssue.value
-  routeReview.value.confirm()
-  if (!resume) return
-  await nextTick()
-  if (draft === editor.value && revision === draft?.changes && pendingWork.value && !workIssue.value && canSend.value) await send()
-}
 async function send() {
-  if (checkingChannel.value || assigning.value) return
+  if (checkingChannel.value) return
   if (directSource.value && directOffline.value) return
-  if (directOnly.value || directOffer.value) return prepareDirectRequest()
   // The editor can mount before the channel roster. Honor an early Enter only
   // while this exact draft is still visible and the initial read succeeds.
-  if (channelOwner.value && hasTask.value && matters.loading && !matters.canCoordinate && !matters.pending) {
+  if (channelOwner.value && hasTask.value && channelRoster.loading && !channelRoster.canCoordinate) {
     const key = draftKey.value
     const draft = editor.value
     const changes = draft?.changes
     checkingChannel.value = true
     try {
-      await until(() => !matters.loading || matters.canCoordinate || draftKey.value !== key ||
+      await until(() => !channelRoster.loading || channelRoster.canCoordinate || draftKey.value !== key ||
         editor.value !== draft || editor.value?.changes !== changes).toBe(true, { timeout: 5000 })
       await nextTick()
       if (draftKey.value !== key || editor.value !== draft || editor.value?.changes !== changes) return
-      if (!matters.canCoordinate || state.routeChanged.value) {
+      if (!channelRoster.canCoordinate || state.routeChanged.value) {
         intakeNotice.value = '频道状态待核对，草稿已保留。请核对后发送。'
         return
       }
     } finally { checkingChannel.value = false }
   }
-  if (channelOwner.value && await workCommands.handle()) return
   sendConfirmed()
 }
-function sendConfirmed(audience?: AudienceChoice, resumed = false) {
-  if (stoppingWrites.value) { void stopWrites(); return }
+function sendConfirmed(resumed = false) {
   if (dshReadOnlyView.value || isStalled.value) return
   const raw = editor.value?.text.trim() ?? ''
   // FR-06.1: Intercept `/learn` explicitly WITHOUT mutating draft, WITHOUT consuming edit grant, WITHOUT sending chat round!
@@ -2946,29 +2845,21 @@ function sendConfirmed(audience?: AudienceChoice, resumed = false) {
   }
   if (receiving.value || !hasTask.value || editor.value?.reviewDraft || hasReceipt.value) return
   if (infoQuery.value) {
-    if (!audience && !resumed && canChange.value && !isInvalidatedSession.value && canSend.value) {
+    if (!resumed && canChange.value && !isInvalidatedSession.value && canSend.value) {
       autoScroll.setFollowing(true)
       void state.send().then(() => nextTick(() => scrollToLatest(false)))
     }
     return
   }
-  if (!audience && !resumed && intakeKind.value) {
-    if (canReceive.value) void intake.receive()
-    return
-  }
-  if (!resumed && !audience && channelOwner.value && !availability.value && recipient.value && checkingRecipient && !readinessError.value) {
+  if (!resumed && channelOwner.value && !availability.value && recipient.value && checkingRecipient && !readinessError.value) {
     void dispatchResolved()
-    return
-  }
-  if (canSelect.value && canChange.value && !isInvalidatedSession.value) {
-    void state.send(homeWorkspace.value)
     return
   }
   if (imageDispatchBlock.value) return
   if (!availability.value?.available || !canChange.value || isInvalidatedSession.value || needsProject.value || needsExplicitModel.value) return
   if (selected.value) resetBrowserManualSuppression(selected.value)
   if (!distillBusy.value) clearDistill()
-  void state.send(checkingWorkspace.value || homeWorkspaceError.value ? undefined : homeWorkspace.value, audience)
+  void state.send(checkingWorkspace.value || homeWorkspaceError.value ? undefined : homeWorkspace.value)
   autoScroll.setFollowing(true)
   void nextTick(() => scrollToLatest(false))
 }
@@ -2991,10 +2882,6 @@ async function sendTraceFixTurn(text: string): Promise<boolean> {
 const convDelegations = shallowRef<ConversationDelegationsResponse | null>(null)
 const avatarOnline = useOnline()
 const directOffline = computed(() => isStalled.value || !avatarOnline.value || !!directReadError.value || !!conversationReadError.value)
-const directOnly = computed(() => !!directSource.value && !!directRecent.value && isChannelDecision(editor.value?.text ?? '', !!directLinked.value))
-const directOffer = computed(() => !!directSource.value && !directOnly.value && suggestsHandoff(editor.value?.text ?? ''))
-const canProposeDirect = computed(() => !!directSource.value && !!editor.value?.text.trim() && canChange.value &&
-  !editor.value?.reviewDraft && !directOffline.value && !hasPendingUploads.value && !hasFailedUploads.value && !hasReceipt.value)
 const stoppedDirect = computed(() => {
   const round = view.value?.rounds.at(-1)
   if (directSource.value && round && timeline.value.at(-1)?.id === round.id &&
@@ -3003,34 +2890,8 @@ const stoppedDirect = computed(() => {
       round.bot.contextStart === conv.value?.contextStart) return round
   return undefined
 })
-async function prepareDirectRequest() {
-  const id = directSource.value
-  const draft = editor.value
-  if (!id || !draft || !canProposeDirect.value) return
-  const localOnly = directOnly.value
-  const changes = draft.changes
-  inFlight.add(id)
-  errors[id] = ''
-  try {
-    if (!await state.saveDraft(id) || directSource.value !== id || !conv.value || editor.value !== draft ||
-        changes !== draft.changes || draft.saved !== changes || directOffline.value) return
-    const result = await directPrepare(id, draft.text.trim(), conv.value.version, draft.version, localOnly)
-    if (directSource.value !== id) return
-    autoScroll.setFollowing(true)
-    await Promise.all([state.open(id), refreshDirect()])
-    if (directSource.value === id && directPending.value?.id === result.id) {
-      directPreviewOpen.value = true
-      void nextTick(() => scrollToLatest(false))
-    }
-  } catch (cause) {
-    if (directSource.value === id) {
-      await Promise.all([state.open(id), refreshDirect()])
-      errors[id] = errorMessage(cause)
-    }
-  } finally { inFlight.delete(id) }
-}
 function restoreDirectText(item: DirectRequest) {
-  if (!directSource.value || !item.cancelled || !directItems.value.includes(item) || !editor.value || !canChange.value) return
+  if (!directSource.value || !directItems.value.includes(item) || !editor.value || !canChange.value) return
   if (hasTask.value || editor.value.text || editor.value.reviewDraft || editor.value.reference || editor.value.expectedDelivery?.length ||
       editor.value.composerReferences?.length || hasReceipt.value || inFlight.has(selected.value)) {
     errors[selected.value] = '输入区已有内容或正在处理其他请求。请先处理后再编辑原文。'
@@ -3061,19 +2922,7 @@ async function openDirectProgress(request: DirectRequest) {
   if (!id || directOffline.value) return
   const link = (await refreshDirect())?.find(item => item.id === request.id)?.link
   if (!link || directSource.value !== id || !await state.saveDraft(id) || directSource.value !== id) return
-  await selectMatter(link.conversationId, link.matterId)
-}
-async function startNewFromHistory(request: DirectRequest) {
-  const source = directSource.value
-  if (!source || directOffline.value || dshReadOnlyView.value || hasReceipt.value) return
-  const link = (await refreshDirect())?.find(item => item.id === request.id)?.link
-  if (source !== directSource.value || !link || !await state.saveDraft(source) || source !== directSource.value) return
-  if (!catalog.value?.catalog.channels.some(c => !c.archived && c.currentId === link.conversationId)) {
-    errors[source] = '原频道话题已更换，请从当前频道发起新交办。'
-    return
-  }
-  transfer.value = { target: link.conversationId }
-  await selectMatter(link.conversationId)
+  await openChannelTopic(link.conversationId)
 }
 function checkDirectService() {
   refreshRuntime.value++
@@ -3134,13 +2983,6 @@ const sidebarActivity = computed<Map<string, AvatarActivity>>((previous) => {
   function add(assistantId: string, activity: AvatarActivity) {
     addActivity(activities, assistantId, activity)
   }
-  // A channel can also have ordinary conversations. Suppress only events covered by the matter projection.
-  const hasProjection = matters.activity !== undefined || matters.uncertain
-  if (!matters.uncertain) {
-    for (const row of matters.activity ?? []) {
-      for (const id of row.running) add(id, { id: row.channelId, phase: 'running' })
-    }
-  }
   if (!overviewStale.value) {
     for (const item of overviewSnapshot.value?.items ?? []) {
       const { botId, target, stateCode } = item
@@ -3156,25 +2998,25 @@ const sidebarActivity = computed<Map<string, AvatarActivity>>((previous) => {
     }
     for (const [id, assistantId] of departingRounds.value) add(assistantId, { id, phase: 'running' })
     for (const { id, assistantId, matterRound } of backgroundRounds.value) {
-      if (!(hasProjection && matterRound)) add(assistantId, { id, phase: 'running' })
+      if (!matterRound) add(assistantId, { id, phase: 'running' })
     }
   }
   for (const task of backgroundDelegations.value) {
-    if ((hasProjection && task.matterRound) || (task.root === selected.value && task.root === convDelegations.value?.conversationId)
+    if ((task.matterRound) || (task.root === selected.value && task.root === convDelegations.value?.conversationId)
       || (task.conversation && task.conversation === conv.value?.id)) continue
     add(task.assistantId, { id: task.id, phase: 'running' })
   }
   if (conv.value?.id !== selected.value || conv.value?.archived || isInvalidatedSession.value) return activities
   if (delegationStatusFresh.value && convDelegations.value?.conversationId === selected.value) {
     for (const { task, maskedUnauthorized, calleeArchived } of convDelegations.value.items) {
-      if (maskedUnauthorized || calleeArchived || (hasProjection && task.matterId)) continue
+      if (maskedUnauthorized || calleeArchived || (task.matterId)) continue
       if (task.status === 'running' || task.status === 'completed') {
         add(task.calleeAssistantId, { id: task.id, phase: task.status })
       }
     }
   }
   for (const job of view.value?.rounds ?? []) {
-    if (job.bot.matterId && hasProjection) continue
+    if (job.bot.matterId) continue
     const activity = roundActivity.get(job.id)
     if (activity) add(job.bot.assistantId, activity)
   }
@@ -3219,7 +3061,7 @@ async function refreshConversationDelegations(conversationId?: string, options?:
     if (!ctrl.signal.aborted && selected.value === cid) {
       convDelegations.value = res
       delegationStatusFresh.value = true
-      if (channelOwner.value && prevSameConv) void matters.invalidate()
+      if (channelOwner.value && prevSameConv) void channelRoster.invalidate()
       const nextCompleted = res.items.filter(i => i.task.status === 'completed').length
       const settledProgress = (prevActive > 0 && res.summary.activeCount < prevActive) || nextCompleted > prevCompleted
       if (settledProgress) {
@@ -3336,57 +3178,6 @@ function newBotConversation() {
   if (!owner || owner.archived || !conv.value) return
   return state.changeCatalog({ action: 'newConversation', ownerId: owner.id })
 }
-const matterDialog = shallowRef<MatterDialog>()
-const matterDrawer = shallowRef(false)
-const approvalIds = shallowRef<string[]>()
-const checkingApproval = shallowRef(false)
-const targetStep = shallowRef<string>()
-const matterSection = shallowRef<{ section: MatterSection }>()
-const locatedStep = shallowRef<string>()
-let drawerOrigin: HTMLElement | undefined
-const flow = computed(() => matters.current?.plan?.steps.length && !matters.summaryOnly && catalog.value
-  ? channelFlow(matters.current,catalog.value.catalog.assistants,matters.uncertain) : undefined)
-watch([() => flow.value?.id, () => flow.value?.revision], () => {
-  targetStep.value = locatedStep.value = undefined
-  matterSection.value = undefined
-  drawerOrigin = undefined
-})
-watch(() => matters.canInspectScopes, (canInspect, previous) => {
-  // Every matter dialog captures the original item. Drop that snapshot on a privilege change.
-  if (previous && !canInspect) {
-    matterDialog.value = undefined
-    approvalIds.value = undefined
-  }
-}, { flush: 'sync' })
-function locateStep(key: string, launcher: EventTarget | null) {
-  targetStep.value = locatedStep.value = key
-  revealMatterDetails(launcher, 'progress')
-}
-function returnFromProgress(event: Event) {
-  event.preventDefault()
-  targetStep.value = undefined
-  if (desktopMatter.value || matterDialog.value || !matters.current) return
-  const element = drawerOrigin?.isConnected ? drawerOrigin : document.querySelector<HTMLElement>('[aria-label="查看进度"]')
-  element?.focus({ preventScroll: true })
-  drawerOrigin = undefined
-}
-const hideMatterPane = shallowRef(true)
-const { width: workspaceWidth } = useElementSize(useTemplateRef<HTMLElement>('workspaceRoot'))
-const wideMatter = computed(() => (workspaceWidth.value || windowWidth.value) >= Math.max(showDesktopNav.value ? 1360 : 1120,
-  (showDesktopNav.value ? layout.value.navWidth : 0) + layout.value.matterWidth + 640))
-const matterBoundaries = computed(() => new Set(historyRounds.value.filter((job, index, rows) =>
-  job.bot.matterId && rows[index - 1]?.bot.matterId !== job.bot.matterId).map(job => job.id)))
-const matterOutcomes = computed(() => {
-  const outcomes = new Map<string, (typeof matters.items)[number]>()
-  if (!channelOwner.value || !matters.canManage || matters.summaryOnly || matters.uncertain) return outcomes
-  const latest = new Map<string, string>()
-  for (const job of historyRounds.value) if (job.bot.matterId) latest.set(job.bot.matterId, job.id)
-  for (const item of matters.items) {
-    const id = latest.get(item.id)
-    if (id && item.id !== matters.currentId) outcomes.set(id, item)
-  }
-  return outcomes
-})
 const skillCards = computed(() => view.value?.structuredInputs ?? [])
 const supportedSkillIds = computed(() => new Set(skillCards.value
   .filter(c => c.cardType === 'form' && c.interaction && skillInteractionSchema.safeParse(c.interaction).success)
@@ -3473,7 +3264,7 @@ function leaveSkillPane(question?: string) {
 function draftApplicationTarget(job: BotRound) {
   if (!channelOwner.value) return { projectId: conv.value?.checkout?.projectId, project: conv.value?.checkout?.name,
     canWrite: !!conv.value?.checkout && activeContinuationPermission() !== 'readOnly' }
-  const member = matters.capabilities.find(m => m.assistantId === job.bot.assistantId)
+  const member = channelRoster.capabilities.find(m => m.assistantId === job.bot.assistantId)
   const source = job.bot.checkout
   const canWrite = !!source && !!member && !member.blocked && !member.dedicated && member.permission !== 'readOnly' &&
     member.projectId === source.projectId && !job.bot.matterId && !job.bot.consultation && !job.bot.delegation &&
@@ -3482,8 +3273,8 @@ function draftApplicationTarget(job: BotRound) {
 }
 function fillSkillDraft(card: InputCard, text: string) {
   if (selected.value !== card.conversationId || !editor.value || !canFillVisualDraft.value ||
-    (card.matterId ?? '') !== (matters.currentId ?? '')) {
-    showVisualDraftNotice('请先回到对应事项，保留原草稿。')
+    card.matterId) {
+    showVisualDraftNotice('旧版频道草稿已保留，请在当前话题重新说明需求。')
     return
   }
   if (text.startsWith('申请应用话题草稿（') && editor.value.text.trim() && editor.value.text.trim() !== text) {
@@ -3508,7 +3299,7 @@ function fillSkillDraft(card: InputCard, text: string) {
   showVisualDraftNotice('已加入草稿，请核对后发送。')
   pulseComposer()
 }
-watch([selected, () => matters.currentId], () => {
+watch(selected, () => {
   if (rightPaneMode.value === 'skill') rightPaneMode.value = 'closed'
   skillId.value = ''
   skillValues.value = {}
@@ -3520,21 +3311,19 @@ useEventListener('keydown', event => {
   if (event.key === 'Escape' && !event.defaultPrevented && !visualFullscreen.value && rightPaneMode.value === 'skill' &&
     !document.querySelector('[role="alertdialog"],[role="dialog"]:not(.bot-visual-mobile-drawer)')) leaveSkillPane()
 })
-const matterLabels = computed(() => new Map(matters.items.map(row => [row.id, matterName(row, matters.items)])))
-const desktopMatter = computed(() => !!matters.current && !hideMatterPane.value && wideMatter.value && !showDesktopVisualPane.value && !setupGuideOpen.value)
 const navMounted = useBotPaneMotion('bot-nav-pane', showDesktopNav, () => wideNav.value && !!catalog.value, splitterDragging)
 const explicitSettings = shallowRef(false)
-const allowSettings = computed(() => !matters.current || explicitSettings.value)
+const allowSettings = computed(() => !channelOwner.value || explicitSettings.value)
 const showSettingsPane = computed(() =>
-  wideSettings.value && settingsOpen.value && settingsPaneAvailable.value && allowSettings.value && !desktopMatter.value && !showDesktopVisualPane.value,
+  wideSettings.value && settingsOpen.value && settingsPaneAvailable.value && allowSettings.value && !showDesktopVisualPane.value,
 )
 const settingsMounted = useBotPaneMotion('bot-settings-pane', showSettingsPane,
-  () => wideSettings.value && allowSettings.value && settingsPaneAvailable.value && !desktopMatter.value && !showDesktopVisualPane.value, splitterDragging)
+  () => wideSettings.value && allowSettings.value && settingsPaneAvailable.value && !showDesktopVisualPane.value, splitterDragging)
 // Keep the browser alive through its exit, but release the shared slot immediately on a mode switch.
 const browserOpen = computed(() => rightPaneMode.value === 'browser' && !!conv.value)
 const canSlideBrowser = () => !!conv.value && (browserOpen.value || rightPaneMode.value === 'closed')
 const desktopBrowserMounted = useBotPaneMotion('bot-canvas-pane', computed(() => wideSettings.value && browserOpen.value),
-  () => wideSettings.value && !desktopMatter.value && canSlideBrowser(), splitterDragging)
+  () => wideSettings.value && canSlideBrowser(), splitterDragging)
 const { displayed: visualDrawer, release: releaseVisualDrawer } = useDialogSnapshot(() => showMobileVisualDrawer.value
   ? { mode: rightPaneMode.value, conversationId: selected.value, diagram: diagramTarget.value }
   : undefined)
@@ -3581,49 +3370,30 @@ function closeSettings() {
   if (wideSettings.value) restoreSettingsFocus()
 }
 watch(wideNav, wide => { if (wide) navOpen.value = false })
-const matterNodes = computed(() => convDelegations.value?.conversationId === selected.value ? convDelegations.value.items : [])
 const transfer = shallowRef<{ text?: string; recipientIds?: string[]; target: string }>()
 watch(draftKey, () => {
   channelSettingsOrigin = null
   explicitSettings.value = false
-  hideMatterPane.value = true
-  matterDialog.value = undefined
-  mentionOpen.value = matterDrawer.value = false
+  mentionOpen.value = false
   imageUploadNotice.value = ''
   if (transfer.value && transfer.value.target !== selected.value) transfer.value = undefined
 })
-watch(() => matters.current?.id, async id => {
-  if (!id || routeRound.value) return
-  await nextTick()
-  document.getElementById('bot-matter-card')?.scrollIntoView({ block: 'nearest' })
-})
-watch([transfer, selected, conversationReady, () => matters.canCoordinate, editor], ([draft, id, ready, canCoordinate]) => {
+watch([transfer, selected, conversationReady, () => channelRoster.canCoordinate, editor], ([draft, id, ready, canCoordinate]) => {
   if (!draft || draft.target !== id || !ready || !canCoordinate || !editor.value || conv.value?.id !== id) return
   transfer.value = undefined
-  if (channelOwner.value?.currentId !== id || matters.currentId || hasReceipt.value || conv.value.archived) return
-  state.switchChannelDraft(true)
-  if (draft.text === undefined) {
-    matters.notice = editor.value.newMatter ? '这是新的交办，未沿用历史授权。已有草稿会保留。' : '请先核对当前草稿。'
-    void nextTick(() => document.getElementById('bot-draft')?.focus())
-    return
-  }
+  if (channelOwner.value?.currentId !== id || hasReceipt.value || conv.value.archived) return
   const current = editor.value
-  if (!current.newMatter || current.text || current.images?.length || current.composerReferences?.length ||
+  if (current.text || current.images?.length || current.composerReferences?.length ||
       selectedRecipients.value.length || current.reviewDraft || current.expectedDelivery?.length || current.reference) {
-    matters.notice = '新交办已有草稿。请处理后再从历史带入，原文仍在原话题。'
+    channelRoster.notice = '当前话题已有草稿。请处理后再从历史带入，原文仍在原话题。'
     return
   }
-  state.resolveMatter('', true, draft.text, draft.recipientIds ?? [])
-  matters.notice = invalidRecipients.value.length
+  state.chooseRecipients(draft.recipientIds ?? [], draft.text)
+  channelRoster.notice = invalidRecipients.value.length
     ? '历史点名已失效，请重新选择接收人。附件保留在原话题。'
     : '已带入历史文字和点名。请核对接收人和工程后发送。附件保留在原话题。'
   void nextTick(() => document.getElementById('bot-draft')?.focus())
 }, { flush: 'post' })
-watch(() => matters.items.map(row => row.version + ':' + row.id).join(','), (next, previous) => {
-  if (!channelOwner.value || !next || !previous) return
-  const recorded = matters.items.flatMap(row => row.rounds).filter(round => !round.delegationId)
-  if (recorded.some(round => !view.value?.rounds.some(job => job.id === round.jobId))) void state.open(selected.value)
-})
 function openSkillSettings() {
   if (channelOwner.value || dshReadOnlyView.value) return
   toggleSettingsPane(true)
@@ -3632,7 +3402,7 @@ function openSkillSettings() {
 const memberDialog = useTemplateRef<InstanceType<typeof BotChannelMembers>>('memberDialog')
 async function editChannelMember(id: string) {
   const channel = channelOwner.value
-  if (!channel || !matters.canManage || !canChange.value || matters.summaryOnly) return
+  if (!channel || !channelRoster.canManage || !canChange.value || channelRoster.summaryOnly) return
   showChannelSettings()
   if (!id || !channel.settings.memberIds.includes(id)) return
   Object.assign(editorFor(channel.id), { query: '', details: id, extra: id })
@@ -3640,23 +3410,10 @@ async function editChannelMember(id: string) {
   if (channelOwner.value?.id === channel.id)
     document.getElementById('edit-channel-details-' + id)?.focus()
 }
-async function saveRouting(settings: ChannelSettings, version: number, id: string) {
-  const channel = channelOwner.value
-  if (!matters.canManage || !channel || channel.id !== id || (channel.version ?? 0) !== version)
-    return '频道已更新，请重新打开核对。'
-  const draft = channelDrafts[id]
-  if (draft && JSON.stringify(draft) !== channelDraftBase.get(id)?.saved) return '请先处理尚未保存的频道设置。'
-  const issue = channelValidation(settings)
-  if (issue) return issue
-  if (!await state.changeCatalog({ action: 'saveChannel', id, settings })) return catalogError.value || '保存失败，请重试。'
-  if (channelOwner.value?.id === id) loadChannelDraft(channelOwner.value)
-  return ''
-}
 function showChannelSettings(event?: Event) {
   channelSettingsOrigin = event?.currentTarget instanceof HTMLButtonElement
     ? event.currentTarget : event ? document.querySelector<HTMLButtonElement>('[aria-label="更多频道操作"]') : null
   explicitSettings.value = true
-  hideMatterPane.value = true
   toggleSettingsPane(true)
 }
 function closeChannelOnEscape(event: KeyboardEvent) {
@@ -3666,43 +3423,15 @@ function closeChannelOnEscape(event: KeyboardEvent) {
   closeSettings()
 }
 function toggleChannelSettings() {
+  if (channelOwner.value && !allowSettings.value) return showChannelSettings()
   channelSettingsOrigin = null
-  if (desktopMatter.value || (matters.current && !allowSettings.value)) showChannelSettings()
-  else toggleSettingsPane()
+  toggleSettingsPane()
 }
-async function openMatterDialog(action: MatterDialog, ids?: string[]) {
-  if (!channelOwner.value || !catalog.value || matters.summaryOnly) return
-  navOpen.value = false
-  if (action === 'approveScope') {
-    const initial = matters.current
-    if (!initial || !matters.canManage || matters.uncertain || checkingApproval.value) return
-    const origin = document.activeElement
-    checkingApproval.value = true
-    try { await matters.refresh() }
-    finally { checkingApproval.value = false }
-    const latest = matters.current
-    if (!latest || latest.id !== initial.id || !matters.canManage || matters.uncertain ||
-        document.activeElement !== origin || matterDialog.value) return
-    const eligible = latest.scopes.filter(s => pendingScope(latest,s))
-    if (latest === initial || latest.version !== initial.version || !canReviewScopes(latest) || !eligible.length ||
-        ids?.some(id => !eligible.some(s => s.id === id))) {
-      matters.notice = '事项或申请已变化，请重新核对当前分工。'
-      return
-    }
-  }
-  approvalIds.value = action === 'approveScope' ? ids : undefined
-  matterDialog.value = action
-}
-async function selectMatter(conversationId: string, matterId = '') {
+async function openChannelTopic(conversationId: string) {
   navOpen.value = false
   setupGuideOpen.value = false
-  hideMatterPane.value = true
   if (form.value === 'new-dialogue') closeForm()
-  await state.chooseMatter(conversationId, matterId)
-  if (matterId) {
-    await nextTick()
-    document.getElementById('bot-matter-card')?.scrollIntoView({ block: 'nearest' })
-  }
+  await state.choose(conversationId)
 }
 async function newSidebarTopic(ownerId: string) {
   if (dshReadOnlyView.value || operation.value) return
@@ -3711,67 +3440,13 @@ async function newSidebarTopic(ownerId: string) {
 }
 function selectChannel(id: string) {
   setupGuideOpen.value = navOpen.value = false
-  if (id === selected.value && matters.currentId) void selectMatter(id)
-  else void state.choose(id)
+  void state.choose(id)
 }
 function transferDraft() {
   const target = channelOwner.value?.currentId
   if (!target || !editor.value || dshReadOnlyView.value || !conv.value?.archived) return
   transfer.value = { text: editor.value.text, recipientIds: [...selectedRecipients.value], target }
-  void selectMatter(target)
-}
-async function matterAccepted(id: string) {
-  matterDialog.value = undefined
-  const cid = selected.value
-  if (id && id !== matters.currentId && matters.items.some(m => m.id === id && m.conversationId === cid))
-    await selectMatter(cid, id)
-  if (cid === selected.value) await Promise.all([state.open(cid), refreshConversationDelegations(cid)])
-}
-async function pauseCurrentWrites() {
-  const id = matters.current?.id
-  if (!id || !matters.canStop || matters.busy) return
-  try {
-    await matters.submit({ action: 'pauseWrites', targetId: id, prompt: '停止写入', requestId: crypto.randomUUID() })
-  } catch (cause) {
-    if (matters.currentId === id) matters.notice = errorMessage(cause)
-  }
-}
-function bindFromMatter(event: MouseEvent) {
-  matterDrawer.value = false
-  showScope(event)
-}
-async function openOutcome(id: string) {
-  if (matters.currentId !== id) await selectMatter(selected.value, id)
-  if (matters.currentId === id) revealMatterDetails(document.activeElement)
-}
-function revealMatterDetails(launcher: EventTarget | null, section: MatterSection = 'progress') {
-  if (section !== 'progress') targetStep.value = undefined
-  matterSection.value = { section }
-  if (wideMatter.value && !showDesktopVisualPane.value) {
-    if (!wideSettings.value && settingsOpen.value) toggleSettingsPane(false)
-    explicitSettings.value = false
-    hideMatterPane.value = false
-    if (targetStep.value || section !== 'progress') return
-    void nextTick(() => {
-      const pane = document.getElementById('matter-progress')
-      pane?.focus({ preventScroll: true })
-      pane?.scrollIntoView({ block: 'start' })
-    })
-  } else {
-    drawerOrigin = launcher instanceof HTMLElement ? launcher : undefined
-    matterDrawer.value = true
-  }
-}
-watch(desktopMatter, visible => { if (visible) matterDrawer.value = false })
-function openMatterTrace(trace: string, id: string) {
-  matterDrawer.value = false
-  matterDialog.value = undefined
-  openDelegationTrace(trace,id)
-}
-function openMatterRound(id: string) {
-  matterDrawer.value = false
-  matterDialog.value = undefined
-  void openSource(selected.value, id)
+  void openChannelTopic(target)
 }
 const pageActionsInToolbar = useDshPageActions(() => {
   if (dshReadOnlyView.value) return []
@@ -3789,31 +3464,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <Folders class="size-4" />创建或接入三仓
     </Button>
   </DefineHomeTrigger>
-  <DefineMatterIndex v-slot="{ query }">
-    <BotMatterDirectory v-if="channelOwner && catalog && !setupGuideOpen" :catalog="catalog" :items="matters.items" :query="query"
-      :selected="matters.currentId" :can-create="matters.canCoordinate" :loading="matters.loading" :error="matters.readError"
-      @open="finder = 'channel'" @create="workCommands.enter(true)" @choose="selectMatter" />
-  </DefineMatterIndex>
-  <DefineMatterDetails>
-    <div v-if="pendingHomeMatter && channelOwner && catalog && conv && matters.canManage && !dshWorkbenchView" class="px-2 py-2 text-xs">
-      <p v-if="homeBindingsDirty" class="text-muted-foreground">接入 Home 前请先保存岗位和工程修改。</p>
-      <ReuseHomeTrigger v-else />
-    </div>
-    <BotMatterCard v-if="matters.current && catalog && !matters.summaryOnly" :key="matters.current.id" :members="matters.capabilities"
-      :flow="flow" :jump="matterSection" :target="targetStep" :located="locatedStep" :checking-approval="checkingApproval" :covered="!!matterDialog || delegationTraceOpen" :uncertain="matters.uncertain"
-      @located="targetStep = undefined" @approve="ids => matters.current && isolationPlan(matters.current) ? workReceipt?.approve(ids) : openMatterDialog('approveScope',ids)" @round="openMatterRound"
-      :item="matters.current" :label="matterLabels.get(matters.current.id)" :catalog="catalog" :nodes="matterNodes" :submit="matters.submit" :main-project="conv?.checkout?.projectId"
-      :coordinate="matters.canCoordinate" :manage="matters.canManage" :can-stop="matters.canStop" :busy="matters.busy"
-      :emergency-only="matters.emergencyOnly" @projects="decidePlan" @confirm-rules="revision => decidePlan({ action: 'confirmRules', revision })"
-      @adopt="projectId => decidePlan({ action: 'adoptProject', projectId })" @bind="bindFromMatter" @pause="pauseCurrentWrites"
-      @action="openMatterDialog" @trace="openMatterTrace" @respond="openDelegationConversation" />
-    <details v-if="matters.current && matters.canManage && !isClosedMatter(matters.current)" :key="'audience-' + matters.current.id" class="text-xs">
-      <summary class="cursor-pointer py-2">成员与接收范围</summary>
-      <BotAudience :item="matters.current" :submit="matters.submit" :busy="matters.busy" />
-    </details>
-    <BotMatterDetails v-if="matters.current && catalog" :key="'details-' + matters.current.id" :item="matters.current" :catalog="catalog"
-      :manage="matters.canManage" :summary-only="matters.summaryOnly" :can-stop="matters.canStop" @action="openMatterDialog" />
-  </DefineMatterDetails>
   <DefineSettingsTitle>
     <BotChannelAvatar v-if="selectedOwner.channel && settingsOwner" :members="members" :size="30" />
     <BotAvatar v-else :identity="settingsAssistant?.id" :avatar="settingsAssistant?.settings.avatar" :size="30" />
@@ -3831,7 +3481,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <ClipboardCheck class="size-4" aria-hidden="true" />
           </Button>
         </ControlTooltip>
-        <ControlTooltip v-if="matters.canManage" label="查看项目范围">
+        <ControlTooltip v-if="channelRoster.canManage" label="查看项目范围">
           <Button type="button" variant="ghost" size="icon-sm" aria-label="查看项目范围" @click="channelProjectDialog = true">
             <Folders class="size-4" aria-hidden="true" />
           </Button>
@@ -3839,23 +3489,12 @@ const pageActionsInToolbar = useDshPageActions(() => {
       </template>
       <ControlTooltip label="保存设置">
         <Button type="submit" variant="default" size="icon-sm" form="bot-channel-settings-form" aria-label="保存设置"
-          :disabled="operation || staleChannelDraft || !matters.canManage || conv.archived">
+          :disabled="operation || staleChannelDraft || !channelRoster.canManage || conv.archived">
           <Save class="size-4" aria-hidden="true" />
         </Button>
       </ControlTooltip>
     </div>
   </DefineSettingsActions>
-  <DefineIntake v-slot="{ item, inline }">
-    <ChannelIntakeMessage v-if="conv" :inline="inline" :key="item.id + ':' + item.revision"
-      :linkable="linkableRounds" :can-resume-read-only="intake.canResumeReadOnly(item)" :project-name="conv.checkout?.name"
-      :item="item" :conversation-id="selected" :take-submission="intake.takeSubmission" @status="intake.recordStatus(item, $event)" :members="matters.capabilities" :selector="selector" :suggestion="intake.suggestions.value[item.id] ?? item.suggestion"
-      :can-bind="canChange && !conv.checkout && !conv.unavailableProject" @bind="showScope" @skills="openChannelSkills"
-      :route="intake.preview(item)" :label="intake.label(item)" :answer-label="intake.label" :name="state.memberName"
-      :preferred="channelOwner?.settings.routing?.preferred" :judging="intake.selecting.value?.id === item.id"
-      :assigning="assigning?.item.id === item.id ? assigning.member : undefined"
-      :disabled="!canEditIntake || receiving || !!optimisticRound || !!assigning"
-      :locked="hasReceipt" :running="!!active || inputPending || hasReceipt" @act="intake.handle" />
-  </DefineIntake>
   <DefineSettingsBody>
     <AssistantConfiguration v-if="settingsAssistant && assistantDrafts[settingsAssistant.id] && catalog" :bot="settingsAssistant"
       :assistants="catalog.catalog.assistants"
@@ -3889,10 +3528,15 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <div v-scroll-edges class="bot-channel-scroll scroll-fade-y">
         <form id="bot-channel-settings-form" novalidate @submit.prevent="saveSettings()">
           <ChannelFields :key="channelOwner.id" v-model="channelDrafts[channelOwner.id]!" :editor="editorFor(channelOwner.id)"
-            :saved="channelOwner.settings" :capabilities="matters.capabilities" :channel-runtimes="catalog.channelRuntimes"
+            :saved="channelOwner.settings" :capabilities="channelRoster.capabilities" :channel-runtimes="catalog.channelRuntimes"
             :projects="catalog.projects" :assistants="catalog.catalog.assistants" :project="conv?.checkout?.projectId"
-            :project-lock="channelProjectLock" :needed="missingWorkRoles" :working="workingMembers"
-            :disabled="operation || !matters.canManage || dshReadOnlyView || conv?.archived" />
+            :project-lock="channelProjectLock"
+            :disabled="operation || !channelRoster.canManage || dshReadOnlyView || conv?.archived" />
+          <details v-if="channelRoster.canManage && !conv?.archived" class="mt-3 border-t pt-3 text-xs">
+            <summary class="cursor-pointer font-medium">按职责选择成员</summary>
+            <ChannelRoutingSettings v-model="channelDrafts[channelOwner.id]!" :key="channelOwner.id" :saved="channelOwner.settings"
+              :assistants="catalog.catalog.assistants" :capabilities="channelRoster.capabilities" />
+          </details>
         </form>
       </div>
       <footer v-if="!staleChannelDraft && settingsHasUnsavedChanges" class="flex flex-wrap items-center justify-between gap-1 border-t pt-2 text-xs">
@@ -3942,9 +3586,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
             {{ overviewTotalAttention === null ? '?' : overviewTotalAttention > 99 ? '99+' : overviewTotalAttention }}
           </small>
         </Button>
-      </ControlTooltip>
-      <ControlTooltip v-if="!dshReadOnlyView && !dshWorkbenchView" label="所有频道的协作事项">
-        <Button size="icon-sm" variant="ghost" class="bot-topbar-icon-btn topbar-no-drag" aria-label="所有协作事项" @click="finder = 'all'"><Layers :size="15" /></Button>
       </ControlTooltip>
       <ControlTooltip label="工程任务">
         <Button
@@ -4024,16 +3665,13 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :read-only="dshReadOnlyView"
           :has-active-round="Boolean(active)"
           :handoff-busy="handoffBusy"
-          :handoff-blocker="hasReceipt ? '请先核实原请求回执。' : channelOwner && matters.unfinished.length ? '请先办结原事项。' : ''"
+          :handoff-blocker="hasReceipt ? '请先核实原请求回执。' : ''"
           :live-context-usage="effectiveLiveContextUsage"
           @choose-conversation="readConversation"
           @generate-handoff="handleGenerateHandoff"
         />
         <BotReminders
           v-if="catalog"
-          :source="!dshReadOnlyView && !dshWorkbenchView ? catalog : undefined"
-          :activity="matters.activity"
-          @choose="workCommands.choose"
           :items="reminderItems"
           :total="overviewSnapshot ? reminderItems.length : null"
           :loading="overviewLoading"
@@ -4096,8 +3734,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <button
           type="button"
           class="bot-topbar-seg-btn"
-          :data-active="allowSettings && !desktopMatter && rightPaneMode === 'settings' || undefined"
-          :aria-pressed="allowSettings && !desktopMatter && rightPaneMode === 'settings'"
+          :data-active="allowSettings && rightPaneMode === 'settings' || undefined"
+          :aria-pressed="allowSettings && rightPaneMode === 'settings'"
           :title="selectedOwner.channel ? '频道设置' : '助手设置'"
           id="bot-open-settings" @click="toggleChannelSettings"
         >
@@ -4125,7 +3763,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           size="icon-sm"
           variant="ghost"
           class="bot-topbar-icon-btn topbar-no-drag"
-          :data-active="allowSettings && !desktopMatter && rightPaneMode === 'settings' || undefined"
+          :data-active="allowSettings && rightPaneMode === 'settings' || undefined"
           :aria-label="selectedOwner.channel ? '频道设置' : '助手设置'"
           :title="selectedOwner.channel ? '频道设置' : '助手设置'"
           :aria-expanded="settingsOpen"
@@ -4171,7 +3809,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <template v-if="navMounted && catalog && wideNav">
         <SplitterPanel ref="navPanelRef" id="bot-nav-pane" :order="1" class="bot-pane bot-pane-nav" :inert="!showDesktopNav" size-unit="px"
           :default-size="layout.navWidth" :min-size="botPaneLimits.nav.min" :max-size="botPaneLimits.nav.max">
-          <BotSidebar v-model:selection="assistantSelection" :channel-info="sidebarChannelInfo" :intake-count="pendingIntakes.length" :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :channels="matters.activity" :uncertain="matters.uncertain" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
+          <BotSidebar v-model:selection="assistantSelection" :channel-info="sidebarChannelInfo" :intake-count="pendingIntakes.length" :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
             :read-only="dshReadOnlyView"
             @open-setup-guide="openSetupGuide" @focus-setup-guide="focusSetupGuide"
             @pick="selectChannel" @create="newEntry" @move="move"
@@ -4180,7 +3818,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
             @delete-assistant="requestDeleteAssistant" @delete-channel="requestDeleteChannel"
             @fold="state.changeCatalog({ action: 'foldFolder', id: $event.id, collapsed: !$event.collapsed })"
             @session="newSidebarTopic">
-          <template #matters="{ query }"><ReuseMatterIndex :query="query" /></template>
         </BotSidebar>
         </SplitterPanel>
         <SplitterResizeHandle class="bot-splitter" :hit-area-margins="splitterMargins" aria-label="调整话题管理区宽度" title="拖动调整宽度，双击恢复默认"
@@ -4225,7 +3862,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <BotConversationLoading v-else-if="!expired" :key="selected" :layout="conversationLoadingLayout"
           :show-composer="!selectedSummary?.archived && !dshReadOnlyView" />
       </div>
-      <div v-else-if="isOverview && catalog && !hasActiveAssistants && !overviewItems.length && !matters.items.length && !overviewSection" class="bot-start">
+      <div v-else-if="isOverview && catalog && !hasActiveAssistants && !overviewItems.length && !overviewSection" class="bot-start">
         <BotAvatar :size="70" />
         <h2>开始搭建你的第一组助手与频道</h2>
         <p class="muted">选择内置模板创建助手或协作频道，也可以手工填写职责与分工。</p>
@@ -4251,7 +3888,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
         :pending-proposals="overviewSnapshot?.pendingProposals"
         :read-only="dshReadOnlyView"
         :total-attention="overviewTotalAttention"
-        :matter-count="matters.unfinished.length"
         :bots="overviewSnapshot?.bots ?? []" :assistants="assistantsById"
         :projects="overviewProjects"
         :loading="overviewLoading"
@@ -4262,13 +3898,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
         @open-delegation-trace="openDelegationTrace"
         @open-delegation-conversation="openDelegationConversation"
         :stalled="isStalled"
-        @open-matter="selectMatter"
-        @refresh="refreshDirectoryAndOverview(); matters.refresh()"
+        @open-matter="openChannelTopic"
+        @refresh="refreshDirectoryAndOverview(); channelRoster.refresh()"
         @reset-filters="resetOverviewFilters">
-        <template #matters>
+        <template #marks>
           <BotPersonalMarks v-if="!dshWorkbenchView"/>
-          <BotMatterDirectory v-if="catalog && (matters.items.length || matters.readError)" overview :catalog="catalog"
-            :items="matters.items" :loading="matters.loading" :error="matters.readError" @choose="selectMatter" @refresh="matters.refresh()" />
         </template>
       </BotOverviewPanel>
       <div v-else-if="catalog && !view" class="bot-start">
@@ -4282,11 +3916,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <template v-else-if="view && conv">
         <template v-if="channelOwner">
           <header class="matter-channel-bar">
-            <Button id="matter-channel" type="button" size="sm" variant="ghost" :title="channelOwner.settings.name + ' · 返回频道消息'" @click="workCommands.enter(false)">
+            <Button id="matter-channel" type="button" size="sm" variant="ghost" :title="channelOwner.settings.name" @click="memberDialog?.show('list')">
               <Hash /><span class="truncate font-semibold">{{ channelOwner.settings.name }}</span>
             </Button>
-            <div v-if="!matters.summaryOnly" class="channel-identity">
-              <Button v-if="!conv.checkout && !conv.archived && !conv.unavailableProject && matters.canManage && !dshWorkbenchView" type="button"
+            <div v-if="!channelRoster.summaryOnly" class="channel-identity">
+              <Button v-if="!conv.checkout && !conv.archived && !conv.unavailableProject && channelRoster.canManage && !dshWorkbenchView" type="button"
                 variant="outline" size="sm" class="channel-bind-main text-primary" :disabled="!canChange"
                 :aria-label="'绑定主工程' + (channelMain ? ' ' + channelMain.name : '')"
                 :title="'当前话题仅使用材料，点击核对并绑定主工程 ' + (channelMain?.name ?? '')" @click="bindChannelMain">
@@ -4297,43 +3931,32 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <BotAvatar v-for="m in roster.slice(0,3)" :key="m.id" :identity="m.id" :avatar="m.avatar" :size="22" />
                 <small v-if="roster.length > 3">+{{ roster.length - 3 }}</small>
               </button>
-              <BotChannelMembers :key="conv.id + ':' + matters.currentId" ref="memberDialog" :members="roster" :channel="channelOwner.settings.name"
-                :channel-id="channelOwner.id" :can-inspect="matters.canManage" :work="matters.current"
-                :editable="matters.canManage && canChange" @edit="editChannelMember"
-                :can-mention="!!editor && !isInvalidatedSession && !hasReceipt && !optimisticRound && matters.canCoordinate"
+              <BotChannelMembers :key="conv.id" ref="memberDialog" :members="roster" :channel="channelOwner.settings.name"
+                :channel-id="channelOwner.id" :can-inspect="channelRoster.canManage"
+                :editable="channelRoster.canManage && canChange" @edit="editChannelMember"
+                :can-mention="!!editor && !isInvalidatedSession && !hasReceipt && !optimisticRound && channelRoster.canCoordinate"
                 @mention="id => state.chooseRecipients([...new Set([...selectedRecipients, id])])" />
             </div>
             <span class="flex-1" aria-hidden="true" />
-            <Button v-if="newSpec" size="sm" variant="ghost" class="shrink-0 text-primary"
-              :title="'查看「' + newSpec.specSource?.title + '」的新版差异'" @click="selectMatter(newSpec.conversationId, newSpec.id)">新版差异</Button>
-            <Button v-if="!matters.summaryOnly" size="sm" variant="ghost" class="channel-switch"
-              :title="matters.current ? matterName(matters.current, matters.items) : '协作事项'" aria-label="查看工作" @click="finder = 'channel'">
-              <Layers /><span class="truncate">{{ matters.current ? matterName(matters.current, matters.items) : '协作事项 · ' + matters.unfinished.length }}</span>
-            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger as-child>
                 <Button type="button" size="sm" variant="ghost" aria-label="更多频道操作" title="更多频道操作"><Ellipsis /></Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" class="max-w-[min(320px,88vw)]">
-                <template v-if="!matters.summaryOnly">
+                <template v-if="!channelRoster.summaryOnly">
                   <p class="px-2 py-1 text-xs text-muted-foreground break-all">{{ channelProjectLabel }} · {{ roster.length }} 位成员</p>
                   <DropdownMenuItem @select="memberDialog?.show('list')">查看成员</DropdownMenuItem>
-                  <DropdownMenuItem v-if="matters.canManage" @select="memberDialog?.show('assignment')">分配依据</DropdownMenuItem>
-                  <DropdownMenuItem v-if="matters.canManage" @select="memberDialog?.show('history')">配置历史</DropdownMenuItem>
+                  <DropdownMenuItem v-if="channelRoster.canManage" @select="memberDialog?.show('history')">配置历史</DropdownMenuItem>
                   <DropdownMenuItem @select="showChannelSettings"><Settings2 />频道设置</DropdownMenuItem>
                 </template>
-                <DropdownMenuItem :disabled="matters.loading" @select="matters.refresh(); refreshConversationDelegations(conv.id)">
-                  <RotateCcw />刷新频道事项
+                <DropdownMenuItem :disabled="channelRoster.loading" @select="channelRoster.refresh(); refreshConversationDelegations(conv.id)">
+                  <RotateCcw />刷新频道
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </header>
-          <p v-if="matters.pending && !matters.busy" role="alert" class="bot-notice">
-            上次事项操作结果待核对。<Button type="button" size="sm" variant="outline" :disabled="matters.loading" @click="matters.refresh(true)">核对原操作</Button>
-          </p>
-          <p v-if="matters.readError" role="alert" class="bot-notice">{{ matters.readError }} <Button variant="outline" @click="matters.refresh()">重新读取</Button></p>
-          <p v-else-if="matters.currentId && !matters.current && !matters.loading" role="alert" class="bot-notice">原事项不可读取。<Button variant="outline" @click="selectMatter(conv.id)">返回频道消息</Button></p>
-          <p v-if="matters.notice" role="status" class="bot-notice">{{ matters.notice }}</p>
+          <p v-if="channelRoster.readError" role="alert" class="bot-notice">{{ channelRoster.readError }} <Button variant="outline" @click="channelRoster.refresh()">重新读取</Button></p>
+          <p v-if="channelRoster.notice" role="status" class="bot-notice">{{ channelRoster.notice }}</p>
           <p v-if="isStalled" role="status" class="bot-notice">工作台服务停滞，暂停新工作。已有任务仍可按权限停止。</p>
         </template>
         <template v-else-if="directSource && profileOwner">
@@ -4343,12 +3966,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :stopping="active?.status === 'stopping' || !!state.stopRequests[conv.id]"
             :service="[runtimeLabel, runtimeModelLabel, directReadError || conversationReadError || readinessError || availability?.message ||
               (directOffline ? '服务中断' : runtimeState.label)].filter(Boolean).join(' · ')"
-            :pending="directPending" :linked="directLinked" :busy="inFlight.has(selected) || hasReceipt"
-            :can-propose="canProposeDirect && !directOnly" @scope="showScope" @check="checkDirectService" @retry="retryDirectReply"
-            @stop="handleStopButtonClick" @preview="directPreviewOpen = true" @propose="prepareDirectRequest" @progress="openDirectProgress" />
-          <BotDirectHandoff v-if="directPending && catalog" :key="directPending.id" v-model:open="directPreviewOpen"
-            :source="directSource" :request="directPending" :catalog="catalog" :offline="directOffline"
-            @accepted="openDirectProgress" @refresh="refreshDirect" @create="newEntry('channel')" />
+            :busy="inFlight.has(selected) || hasReceipt"
+            @scope="showScope" @check="checkDirectService" @retry="retryDirectReply"
+            @stop="handleStopButtonClick" />
         </template>
         <p v-if="focusedRoundMissing" id="bot-origin-unavailable" class="bot-notice" tabindex="-1" role="status">原轮次已不可读取，可在当前话题核对其他记录。</p>
 
@@ -4415,9 +4035,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :view="view"
           :limited="isControlledBotHost(runtime?.host)"
           :target-id="recipient?.id"
-          :active="!!active || hasReceipt || Boolean(channelOwner && matters.unfinished.length)"
-          :matters="matters.items"
-          :current-matter="matters.currentId"
+          :active="!!active || hasReceipt"
           :save-draft="state.saveDraft"
           @busy="handoffBusy = $event"
           @updated="id => selected === id && state.open(id)"
@@ -4426,18 +4044,18 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <div class="bot-conversation-shell">
           <div ref="messageArea" v-scroll-edges class="bot-conversation scroll-fade-y" :aria-label="channelOwner ? '频道消息' : '助手消息'">
             <BotHandoffSummary
-              v-if="conv.handoffSource && conv.handoffSummary && !isInvalidatedSession && !timeline.length && !intakeItems.length && !optimisticRound && !matters.current"
+              v-if="conv.handoffSource && conv.handoffSummary && !isInvalidatedSession && !timeline.length && !intakeItems.length && !optimisticRound"
               :conversation="conv" introduction @choose-conversation="readConversation"
             />
-            <div v-else-if="!matters.current && !timeline.length && !intakeItems.length && !(view.setupProposals?.length) && !(conv.branchHistory?.length) && !optimisticRound" class="bot-start" :class="{ 'channel-start': channelOwner }" :style="starterCases.length ? 'max-width: 620px' : undefined">
+            <div v-else-if="!timeline.length && !intakeItems.length && !(view.setupProposals?.length) && !(conv.branchHistory?.length) && !optimisticRound" class="bot-start" :class="{ 'channel-start': channelOwner }" :style="starterCases.length ? 'max-width: 620px' : undefined">
               <template v-if="!channelOwner">
                 <BotAvatar :avatar="profileOwner?.settings.avatar" :identity="profileOwner?.id" :size="60" />
                 <h2>与 {{ profileOwner?.settings.name ?? '助手' }} 开启新话题</h2>
               </template>
               <p v-if="channelOwner || profileOwner?.settings.title !== profileOwner?.settings.name" class="muted text-xs">
-                {{ channelOwner?.settings.title || profileOwner?.settings.title || '独立对话上下文，共享记忆、技能与工作区' }}
+                {{ channelOwner ? channelOwner.settings.title || '直接说出目标，或点名一位成员。需要协作时由协调员按技能调用成员。' : profileOwner?.settings.title || '独立对话上下文，共享记忆、技能与工作区' }}
               </p>
-              <details v-if="channelOwner && !matters.summaryOnly" :key="conv.id" class="channel-roster">
+              <details v-if="channelOwner && !channelRoster.summaryOnly" :key="conv.id" class="channel-roster">
                 <summary>成员与职责 · {{ roster.length }}</summary>
                 <ul>
                   <li v-for="m in roster" :key="m.id">
@@ -4490,11 +4108,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 :turns="conv.branchHistory"
                 @open-source="(conversationId, roundId) => openSource(conversationId, roundId)"
               />
-              <Button v-if="view.rounds.length > roundLimit" size="sm" variant="outline" :disabled="loadingHistory" @click="loadEarlier">查看更早任务（还有 {{ view.rounds.length - roundLimit }} 轮）</Button>
-              <section v-if="matters.current && !historyRounds.length && !optimisticRound && !matters.summaryOnly" class="space-y-2 py-4">
-                <h3 class="font-semibold">事项目标</h3>
-                <p class="whitespace-pre-wrap break-words">{{ matters.current.goal }}</p>
-              </section>
+              <div v-for="item in pendingIntakes" :key="item.id" class="bot-notice">
+                <span class="truncate">未发送 · {{ item.draft.text }}</span>
+                <Button size="xs" variant="outline" :disabled="!canEditIntake || receiving" @click="restoreInput(item)">放回输入框</Button>
+              </div>
+              <Button v-if="view.rounds.length > roundLimit"  size="sm" variant="outline" :disabled="loadingHistory" @click="loadEarlier">查看更早任务（还有 {{ view.rounds.length - roundLimit }} 轮）</Button>
               <BotWindow v-slot="{ item: job }" ref="roundWindow" :items="timeline" :scope="conv.id" :gap="12"
                 :identity="job => job.id" :version="job => 'topics' in job ? job.createdAt : job.updatedAt" :estimate="estimateRound" :keep="keepRound" :target="jumpRound">
                 <ChannelInfoAnswer v-if="'topics' in job" :item="job"
@@ -4504,25 +4122,21 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @home="homeSetup?.show(job.homeDraft)" />
                 <template v-else-if="'pending' in job">
                   <BotDirectMessage v-if="directSource && profileOwner" :item="job" :assistant="profileOwner" :offline="directOffline"
-                    @progress="openDirectProgress" @restore="restoreDirectText" @preview="directPreviewOpen = true" />
+                    @progress="openDirectProgress" @restore="restoreDirectText" />
                 </template>
                 <template v-else>
-                <Button v-if="channelOwner && matterBoundaries.has(job.id) && job.bot.matterId && matters.items.some(row => row.id === job.bot.matterId)" type="button" size="sm"
-                  variant="link" class="max-w-full justify-self-start truncate" @click="selectMatter(conv.id,job.bot.matterId)">
-                  <Layers /><span class="truncate">{{ matterLabels.get(job.bot.matterId) }}</span>
-                </Button>
                 <ConsultationStatus v-if="job.bot.consultation?.root === job.id" :root="job" :rounds="view.rounds" :members="members"
-                  :allow-retry="matters.canManage && !active && !hasReceipt && canChange && !isInvalidatedSession"
+                  :allow-retry="channelRoster.canManage && !active && !hasReceipt && canChange && !isInvalidatedSession"
                   @refresh="state.open(conv.id)" />
                 <BotRoundCard :job="job" :unread-event-id="selectedReply?.jobId === job.id && selectedReply.eventId > (seenReplies[selectedReply.conversationId] ?? 0) ? selectedReply.eventId : undefined"
                   @read="rememberReply" @activity="updateRoundActivity" :live-hint-ready="liveHintReady && active?.id === job.id"
                   :show-next="canContinueOverview && view.rounds.at(-1)?.id === job.id"
                   :next-title="nextAttention?.title" @next="openNextAttention" :archived="conv.archived || isInvalidatedSession"
                   :avatar="assistantsById.get(job.bot.assistantId)?.settings.avatar"
-                  :has-inline-request="inlineRequests.has(job.id)" :channel-action="channelAction(job)"
+                  :has-inline-request="hasIntake(job.id)" :channel-action="channelAction(job)"
                   :channel-action-disabled="receiving || !!optimisticRound || !canEditIntake || view.intakeVersion === undefined && !hasReceipt"
-                  :unsupported-continuation="view.intakeVersion === undefined && matters.canManage"
-                  :can-change-retry-model="failedChannelRequest(job) && !standardInitialization(job.bot.prompt) && !job.bot.images?.length && !job.bot.composerReferences?.length && job.bot.runtime.host === 'pi' && matters.canManage && !dshWorkbenchView"
+                  :unsupported-continuation="view.intakeVersion === undefined && channelRoster.canManage"
+                  :can-change-retry-model="failedChannelRequest(job) && !standardInitialization(job.bot.prompt) && !job.bot.images?.length && !job.bot.composerReferences?.length && job.bot.runtime.host === 'pi' && channelRoster.canManage && !dshWorkbenchView"
                   :stop-pending="state.stopRequests[conv.id] === job.id"
                   :focus-question="routeRound === job.id ? routeQuestion : undefined"
                   :needs-review="!dshReadOnlyView && unreviewedRounds.has(job.id)" @reviewed="reviewInterruptedRound(job.id)"
@@ -4546,21 +4160,18 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @open-embedded-browser="openBrowserPane(false)"
                   @structured-inputs-updated="updateStructuredInputs"
                   @updated="state.updateRound" />
-                <ChannelHistoryShare v-if="channelOwner && matters.canManage && canChange && !isInvalidatedSession && !conv.archived &&
+                <ChannelHistoryShare v-if="channelOwner && channelRoster.canManage && canChange && !isInvalidatedSession && !conv.archived &&
                   job.bot.routingScope && !job.bot.topicAudience && !job.bot.matterId && !job.bot.consultation && job.status !== 'running'"
                   :job="job" :members="members" />
-                <ReuseIntake v-if="inlineRequests.has(job.id)" :item="inlineRequests.get(job.id)!" :inline="true" />
                 <details v-if="view.continuationHistory?.some(h => h.rootRoundId === job.id)" class="mx-auto max-w-3xl px-3 text-xs text-muted-foreground">
                   <summary class="cursor-pointer">历史处理记录（{{ view.continuationHistory.filter(h => h.rootRoundId === job.id).length }} 条）</summary>
                   <p v-for="h in view.continuationHistory.filter(h => h.rootRoundId === job.id)" :key="h.id + ':' + h.revision" class="my-2 whitespace-pre-wrap break-words">{{ h.createdAt }} · {{ h.status || h.reason }} {{ h.text }} {{ h.supplements?.join('\n') }}</p>
                 </details>
-                <ChannelMatterOutcome v-if="matterOutcomes.has(job.id)" :item="matterOutcomes.get(job.id)!"
-                  :name="state.memberName" @open="openOutcome($event)" />
-                <Button v-if="previewResume?.id === job.id && !dshWorkbenchView && !matters.summaryOnly &&
-                    !matters.capabilities.some(m => m.assistantId === job.bot.assistantId && m.tools.preview)"
+                <Button v-if="previewResume?.id === job.id && !dshWorkbenchView && !channelRoster.summaryOnly &&
+                    !channelRoster.capabilities.some(m => m.assistantId === job.bot.assistantId && m.tools.preview)"
                   type="button" variant="outline" size="sm" class="my-1" @click="openChannelSkills()">检查原型预览授权</Button>
                 <SkillCard v-for="card in skillsByRound.get(job.id)" :key="card.id + ':' + card.revision"
-                  :channel-continuation="!!channelAction(job)" :has-inline-request="inlineRequests.has(job.id) || !!channelAction(job) && (!canEditIntake || view.intakeVersion === undefined || receiving)" @continue="continueChannel(job, card.id)"
+                  :channel-continuation="!!channelAction(job)" :has-inline-request="hasIntake(job.id) || !!channelAction(job) && (!canEditIntake || view.intakeVersion === undefined || receiving)" @continue="continueChannel(job, card.id)"
                   :card="card" :cards="skillCards" :read-only="!canWriteVisualSession"
                   v-bind="draftApplicationTarget(job)" :can-revise="!active && !isStalled"
                   @inspect="inspectSkill" @changed="handleConversationCardChanged" @draft="text => fillSkillDraft(card,text)" />
@@ -4581,7 +4192,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @open-entity="openAppliedSetupEntity"
                   @fill-draft="text => state.changeDraft(text)"
                 />
-                <BotDelegationCard :stalled="isStalled" @open-matter="selectMatter"
+                <BotDelegationCard :stalled="isStalled" @open-matter="openChannelTopic"
                   v-if="delegationsByRound.has(job.id)"
                   :items="delegationsByRound.get(job.id)!"
                   :assistants="assistantsById"
@@ -4592,10 +4203,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 />
                 </template>
               </BotWindow>
-              <template v-if="channelOwner && !matters.currentId && !matters.summaryOnly">
-                <ReuseIntake v-for="item in trailingRequests" :key="item.id" :item="item" :inline="false" />
-              </template>
-              <BotDelegationCard :stalled="isStalled" @open-matter="selectMatter"
+              <BotDelegationCard :stalled="isStalled" @open-matter="openChannelTopic"
                 v-if="delegationsByRound.has('')"
                 :items="delegationsByRound.get('')!"
                 :assistants="assistantsById"
@@ -4623,17 +4231,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <p v-for="rc in (view.setupReceipts ?? [])" :key="rc.id" class="my-1 rounded bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
                 {{ rc.text }}
               </p>
-              <BotWorkReceipt v-if="matters.current" :key="matters.current.id" ref="workReceipt"
-                :item="matters.current" :label="matterLabels.get(matters.current.id)" :summary-only="matters.summaryOnly"
-                :manage="matters.canManage" :coordinate="matters.canCoordinate" :can-stop="matters.canStop"
-                :busy="matters.busy || isStalled" :uncertain="matters.uncertain" :submit="matters.submit"
-                :update="specUpdate" @compare="compareSpecs" @refresh="matters.refresh()" @revision="workCommands.revision" @details="revealMatterDetails" @repair="workCommands.openRepair"
-                @control="openMatterDialog" @stop="openMatterDialog('terminate')">
-                <details v-if="flow?.nodes.length" class="mt-3 text-xs">
-                  <summary class="cursor-pointer py-1 font-medium text-muted-foreground">分工与进度</summary>
-                  <BotMatterCrew :flow="flow" :located="locatedStep" @locate="locateStep" />
-                </details>
-              </BotWorkReceipt>
               <article v-if="optimisticRound" class="bot-round bot-round-optimistic" aria-live="polite">
                 <div class="bot-user">
                   <div class="min-w-0">
@@ -4684,11 +4281,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <div v-if="conv.archived" class="bot-composer">
           <p v-if="errors[conv.id] && !sessionActionError" class="bot-notice" role="alert">{{ errors[conv.id] }}</p>
           <details v-if="!dshReadOnlyView && editor && (hasTask || selectedRecipients.length)" class="max-h-[32dvh] overflow-auto text-[13px]">
-            <summary class="cursor-pointer">{{ matters.current ? '事项未发草稿' : '原话题草稿' }} · 查看未发草稿</summary>
+            <summary class="cursor-pointer">原话题草稿 · 查看未发草稿</summary>
             <p class="whitespace-pre-wrap break-words">{{ editor.text }}</p>
             <p v-if="selectedRecipients.length">原点名 · {{ selectedRecipients.map(id => nameOf(id, members)).join('、') }}</p>
             <p v-if="editor.images?.length">{{ editor.images.map(file => file.name).join('、') }} · 附件保留在原会话</p>
-            <Button v-if="channelOwner && channelOwner.currentId !== conv.id && !channelOwner.archived" variant="outline" size="sm" @click="transferDraft">带入当前频道另建事项</Button>
+            <Button v-if="channelOwner && channelOwner.currentId !== conv.id && !channelOwner.archived" variant="outline" size="sm" @click="transferDraft">带入当前频道</Button>
           </details>
           <div class="flex flex-wrap items-center justify-between gap-2"><span class="muted">正在查看历史话题</span>
             <DropdownMenu v-if="channelOwner && histories.length">
@@ -4714,27 +4311,15 @@ const pageActionsInToolbar = useDshPageActions(() => {
             class="bot-notice" role="status" tabindex="-1">
             <template v-if="pendingRequestId && state.withdrawableRequest.value === pendingRequestId">
               暂未查到记录，草稿和图片仍锁定。可继续核对，或撤回尚未受理的请求。已受理的任务不受影响。
-              <Button v-if="matters.canManage" size="sm" variant="outline" @click="state.verifyReceipt(true)">撤回未受理请求</Button>
+              <Button v-if="channelRoster.canManage" size="sm" variant="outline" @click="state.verifyReceipt(true)">撤回未受理请求</Button>
             </template>
             <template v-else>上次发送结果待核对。</template>
             <Button size="sm" variant="outline" @click="state.verifyReceipt()">核对回执</Button>
           </p>
-          <form v-if="channelOwner && !matters.currentId && !optimisticRound && (hasReceipt || intake.independent.value) && matters.canManage"
-            class="flex min-w-0 items-center gap-2" @submit.prevent="intake.queue">
-            <input v-model="intake.independent.value" aria-label="另发独立问题" placeholder="原请求待核对，可在这里另发独立问题"
-              class="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm" maxlength="32768"
-              :disabled="!canEditIntake || receiving" @keydown.enter="($event.isComposing || $event.keyCode === 229) && $event.preventDefault()" />
-            <Button type="submit" size="sm" :disabled="!canEditIntake || receiving || !intake.independent.value.trim()">另发问题</Button>
-          </form>
           <p v-if="state.stopRequests[conv.id]" id="bot-origin-stop" class="bot-notice" role="status" tabindex="-1">停止结果待核对。
             <Button size="sm" variant="outline" :disabled="inFlight.has(selected)" @click="state.verifyStop()">核对停止状态</Button>
           </p>
-          <div v-if="directOnly && !directLinked && directRecent" class="flex flex-wrap items-center gap-2 text-xs" role="status">
-            <span>这是历史交办，原授权不会重新启用。</span>
-            <Button size="xs" variant="outline" :disabled="directOffline" @click="openDirectProgress(directRecent)">原回执</Button>
-            <Button size="xs" variant="outline" :disabled="directOffline || !canChange || hasReceipt" @click="startNewFromHistory(directRecent)">新交办</Button>
-          </div>
-          <p v-if="inputPending" class="draft-tip" role="status">{{ channelOwner ? '原轮仍待核对，独立问题可先收下。' : '正在核对原轮结果。可继续编辑草稿，核对后再发送。' }}</p>
+          <p v-if="inputPending" class="draft-tip" role="status">{{ channelOwner ? '正在核对发送结果，草稿会保留。' : '正在核对原轮结果。可继续编辑草稿，核对后再发送。' }}</p>
           <p v-else-if="active?.status === 'waitingInput'" class="draft-tip">下一轮草稿 · 本轮请在上方卡片答复或审批</p>
           <div v-else-if="!infoQuery && (availability?.available === false || readinessError)" class="bot-notice space-y-1.5" role="status">
             <p>
@@ -4779,8 +4364,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
             @downgrade-g0="downgradeConversationGuiToG0"
             @retry-send="send"
           />
-          <p v-if="channelOwner && !infoQuery && ((!recipient && intent.mode !== 'clarify') || targetMatter?.hostUnavailable || (!intent.independent && coordinatorUnsupported && (selectedRecipients.length > 1 || (!!targetMatter && !selectedRecipients.length))))" class="bot-notice" role="status">
-            {{ coordinatorUnsupported ? '当前主持的运行时不支持协调，请更换。' : '请核对点名成员或主持。原草稿已保留。' }}
+          <p v-if="channelOwner && !infoQuery && (!recipient || (intent.mode === 'coordinate' && coordinatorUnsupported))" class="bot-notice" role="status">
+            {{ coordinatorUnsupported ? '协调成员的运行时不支持协调，请更换。' : '请核对点名成员或协调成员。原草稿已保留。' }}
             <Button v-if="!dshReadOnlyView" size="sm" variant="outline" @click="showChannelSettings">频道设置</Button>
           </p>
           <div v-if="conv.inheritance?.pending.length && !isInvalidatedSession && !active" class="bot-notice" role="status">
@@ -4825,11 +4410,12 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :key="'notes:' + conv.id"
             :initial-draft="queueDrafts[conv.id]"
             @draft="rememberQueueDraft"
-            :guidance-job="active && isControlledBotHost(active.bot.runtime.host) ? active.id : undefined"
+            :guidance-job="active && (channelSupplement || (!channelOwner && isControlledBotHost(active.bot.runtime.host))) ? active.id : undefined"
             :active-assistant-id="active?.bot.assistantId"
             :independent="!!active?.bot.consultation"
+            :defer-if-busy="channelSupplement"
             :channel-members="channelOwner ? composerAssistants : undefined"
-            :route-queue="channelOwner?.settings.routing?.enabled ? state.routeQueue : undefined"
+            :route-queue="channelOwner ? state.routeQueue : undefined"
             :waiting="active?.status === 'waitingInput'"
             :channel="Boolean(channelOwner)"
             :recipient="recipient && runtime ? { assistantId: recipient.id, expectedRuntime: runtime, expectedDefaultId: channelOwner && !editor?.assistantId ? channelOwner.settings.defaultAssistantId : undefined } : undefined"
@@ -4870,11 +4456,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </Button>
               <template v-else-if="channelOwner">
                 <Button size="sm" variant="outline" type="button" @click="mentionOpen = true">改 @ 视觉成员</Button>
-                <Button size="sm" variant="ghost" type="button" @click="toggleSettingsPane(true)">查看成员配置</Button>
+                <Button size="sm" variant="ghost" type="button" @click="showChannelSettings">查看成员配置</Button>
               </template>
               <template v-else>
                 <Button size="sm" variant="outline" type="button" :disabled="operation || Boolean(active)" @click="openFreshConversationForOwner">新建视觉话题</Button>
-                <Button v-if="view.rounds.length > 0" size="sm" variant="ghost" type="button" :disabled="!!active || hasReceipt || Boolean(channelOwner && matters.unfinished.length)" @click="handleGenerateHandoff">整理交接</Button>
+                <Button v-if="view.rounds.length > 0" size="sm" variant="ghost" type="button" :disabled="!!active || hasReceipt" @click="handleGenerateHandoff">整理交接</Button>
               </template>
               <Button size="sm" variant="ghost" type="button" @click="clearAllDraftImages">移除全部图片</Button>
             </div>
@@ -4882,18 +4468,17 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <p v-else-if="totalDraftImageCount > 0 && availability?.available && !needsExplicitModel && hostSupportsUserImages && effectiveModelVision === 'unknown'" class="muted mb-1 text-xs" role="status">
             当前模型未标注视觉能力；发送后若底层模型拒收图片，将自动保留文本与图片草稿。
           </p>
-          <div v-if="routeChanged && !invalidRecipients.length && !matters.summaryOnly" class="bot-notice" role="alert">
+          <div v-if="routeChanged && !invalidRecipients.length && !channelRoster.summaryOnly" class="bot-notice" role="alert">
             <div class="min-w-0 flex-1">
-              <strong>{{ decision?.kind === 'direct' ? '请核对建议的接手人' : '发送范围已变化，原稿已保留' }}</strong>
+              <strong>{{ '发送范围已变化，原稿已保留' }}</strong>
               <ul class="mt-1 max-h-28 overflow-auto text-xs break-words">
                 <li v-for="change in routeReview.changes" :key="change">{{ change }}</li>
               </ul>
             </div>
-            <Button type="button" size="sm" variant="outline" :disabled="!matters.canCoordinate || hasReceipt || !!optimisticRound"
-              @click="confirmWorkRoute">{{ pendingWork && !workIssue ? '核对并接回交办' : '已核对' }}</Button>
+            <Button type="button" size="sm" variant="outline" :disabled="!channelRoster.canCoordinate || hasReceipt || !!optimisticRound"
+              @click="routeReview.confirm">已核对</Button>
           </div>
-          <p v-if="multipleWhileTaken" role="status" class="bot-notice">接管期间只能指定一人手动办理一步。多人协作请先恢复主持。</p>
-          <fieldset v-if="opinionSource && !matters.summaryOnly" class="rounded-md border px-3 py-2 text-xs" :disabled="inputPending">
+          <fieldset v-if="opinionSource && !channelRoster.summaryOnly" class="rounded-md border px-3 py-2 text-xs" :disabled="inputPending">
             <legend class="px-1">分享给 {{ recipient?.settings.name }} · {{ selector?.service }}</legend>
             <p class="truncate text-muted-foreground">原问题「{{ opinionSource.prompt }}」 · 只分享勾选的答复文字，不附原图</p>
             <div class="mt-1.5 flex flex-wrap gap-3">
@@ -4904,90 +4489,54 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </label>
             </div>
           </fieldset>
-          <p v-if="intake.immediate.value" role="status" class="break-all px-2 text-xs text-muted-foreground">
-            发送后由工作台直接初始化 {{ intake.immediate.value.path }}/{{ intake.immediate.value.directory }}/，安装 Spec 项目资料与技能并补齐规格和原型目录。非空目录另行核对。
-          </p>
-          <p v-if="intake.announced.value" role="status" class="px-2 text-xs text-muted-foreground">将由协调员组织 · {{ intake.announced.value }}，分别初始化并自验</p>
-          <div v-if="(pendingIntakes.length || matchesIntake.length) && !matters.currentId && !matters.summaryOnly" class="flex flex-wrap items-center gap-1 px-2 text-xs">
-            <Button v-if="pendingIntakes.length" type="button" variant="link" size="xs" @click="documentFocusIntake">待处理 {{ pendingIntakes.length }} 项</Button>
-            <template v-if="matchesIntake.length">
-              <span v-if="linkedIntake" role="status">补充给 · {{ linkedIntake.draft.text.slice(0, 32) }} · {{ intake.label(linkedIntake, editor?.text) }}</span>
-              <template v-else>
-                <span>补充哪一条？</span>
-                <Button v-for="(item, idx) in matchesIntake" :key="item.id" size="xs" type="button" variant="outline" @click="intake.chosen.value = item.id">{{ idx + 1 }} · {{ item.draft.text.slice(0, 22) }}</Button>
-              </template>
-              <Button type="button" size="xs" variant="ghost" @click="intake.detached.value = true">作为新问题</Button>
-            </template>
-          </div>
-          <p v-if="intakeNotice" role="status" class="px-2 text-xs text-muted-foreground">{{ intakeNotice }}</p>
-          <div v-if="channelOwner && pendingWork" class="flex flex-wrap items-center gap-1 px-2 py-1 text-xs" role="status">
-            <span>{{ workIssue || '已补齐条件，原交办仍在。' }}</span>
-            <Button v-if="workIssue" size="xs" variant="outline" @click="showChannelSettings">频道设置</Button>
-            <Button v-else-if="!routeChanged" size="xs" :disabled="!canSend" @click="send">接回交办</Button>
-            <Button size="xs" variant="ghost" @click="workCommands.cancel()">取消交办</Button>
-          </div>
-          <BotMatterComposer v-if="channelOwner && editor && !matters.summaryOnly && !assigning" :key="'matter:' + draftKey" :source-id="matters.currentId"
-            v-model:selection="selectionRequired" v-model:mention="mentionOpen" :draft="editor" :recipient-ids="selectedRecipients"
-            :intent="intent" :local-info="!!infoQuery" :preview-route="state.previewRoute" :answer-id="recipient?.id" :members="members" :host-id="hostId" :default-id="channelOwner.settings.defaultAssistantId" :target="targetMatter"
-            :conflict="conflictingMatter" :invalid="invalidRecipients" :candidates="matters.unfinished"
-            :disabled="isInvalidatedSession || hasReceipt || Boolean(optimisticRound) || !matters.canCoordinate"
-            @select="state.chooseRecipients" @resolve="state.resolveMatter"
-            @compose="workCommands.enter(true)" @back="workCommands.enter(false)" />
-          <div v-if="channelOwner && catalog && conv && editor?.text && intent.homeSetup && matters.canManage && !dshWorkbenchView" class="px-2 pb-1">
+          <div v-if="channelOwner && catalog && conv && editor?.text && intent.homeSetup && channelRoster.canManage && !dshWorkbenchView" class="px-2 pb-1">
             <span v-if="homeBindingsDirty" class="text-xs text-muted-foreground">接入 Home 前请先保存岗位和工程修改。</span>
             <ReuseHomeTrigger v-else />
           </div>
-          <div v-if="channelOwner && editor?.text && intent.needsCapability && matters.canManage" class="px-2 pb-1 text-xs text-muted-foreground">
+          <div v-if="channelOwner && editor?.text && intent.needsCapability && channelRoster.canManage" class="px-2 pb-1 text-xs text-muted-foreground">
             <span v-if="intent.warning" class="me-2 text-amber-800">{{ intent.warning }}</span>
             <Button type="button" variant="link" size="sm" class="h-auto px-0" @click="openChannelSkills()">检查成员能力与授权</Button>
-          </div>
-          <div v-if="intent.pending && channelOwner && editor?.text && !assigning" role="status" class="flex flex-wrap items-center gap-2 px-2 pb-1 text-xs text-muted-foreground">
-            <template v-if="selecting">正在判断去向… <Button type="button" size="sm" variant="outline" @click="state.cancelDecision">取消</Button></template>
-            <template v-else-if="autoMatch">
-              {{ selector?.service }} · 仅用本次文字匹配，唯一匹配的可用助手会直接答复
-              <Button type="button" size="xs" variant="link" @click="mentionOpen = true">手动点名</Button>
-            </template>
-            <template v-else-if="canSelect">{{ selector?.service }} · 仅在发送时判断一次，不传图片</template>
-            <template v-else-if="!matchesIntake.length">可以直接发送，需要补充时会在这里询问。</template>
-          </div>
-          <div v-if="!assigning && channelOwner?.settings.routing?.enabled && dispatchRoute?.members.length && hasTask &&
-              !matters.summaryOnly && !intent.chooseMatter && !invalidRecipients.length"
-            class="flex flex-wrap items-center gap-x-2 px-2 pb-1 text-xs text-muted-foreground">
-            <details class="min-w-0 flex-1" :open="!!intent.independent || !!decision || routeChanged">
-              <summary class="w-fit cursor-pointer text-foreground">核对接收范围</summary>
-              <ul class="mt-1 max-h-32 space-y-1 overflow-auto break-all">
-                <li v-for="member in dispatchRoute.members" :key="member.id">
-                  {{ member.name }} · {{ member.service }} · {{ member.project }}
-                  <span v-if="intent.mode === 'coordinate'"> · 主持接收，分工另行核对</span>
-                </li>
-              </ul>
-              <p class="mt-1">
-                {{ editor?.text.trim() ? '本次文字' : '本次材料' }} · {{ editor?.images?.length ?? 0 }} 张图片
-                <template v-if="referenceDetails?.excluded || intent.independent && editor?.reference"> · 不转交原引用</template>
-                <template v-else-if="intent.followRound || editor?.reference"> · 仅引用获准文字，不重发原图</template>
-                <template v-if="intent.independent"> · 分别只读答复，互不转发</template>
-                <template v-if="sharedAnswers.length"> · 已选 {{ sharedAnswers.length }} 份意见</template>
-              </p>
-            </details>
-            <Button v-if="decision?.kind === 'direct'" type="button" size="sm" variant="ghost"
-              :disabled="hasReceipt || !!optimisticRound" @click="state.cancelDecision(); state.reviewRoute()">放弃建议</Button>
           </div>
           <div v-if="unknownChannelLimit && !conv.archived && canChange && conv.checkout" class="flex items-center gap-2 px-2 text-xs text-muted-foreground">
             本话题沿用旧权限，来源待确认。
             <Button size="sm" variant="link" @click="showScope">核对权限</Button>
           </div>
-          <BotAudience v-if="channelOwner && audiencePrompt" :key="audiencePrompt.requestId" :preview="audiencePrompt.preview"
-            :busy="!!optimisticRound || !canSend" @confirm="sendConfirmed" @cancel="audiencePrompt = undefined" />
-          <div v-if="channelOwner && recipient && !intent.independent && editor?.text && !intent.chooseMatter && !matters.summaryOnly" class="flex flex-wrap items-center gap-2 px-2 pb-1 text-xs text-muted-foreground">
+          <p v-if="intakeNotice" role="status" class="draft-tip">{{ intakeNotice }}</p>
+          <div v-if="channelOwner && editor && !channelRoster.summaryOnly" class="flex flex-wrap items-center gap-1 px-2 pb-1 text-xs">
+            <DropdownMenu v-model:open="mentionOpen">
+              <DropdownMenuTrigger as-child>
+                <Button type="button" size="xs" variant="ghost" :disabled="inputPending || hasReceipt || !!optimisticRound">@ 点名</Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuItem v-for="member in members" :key="member.id" @select="selectAssistant(member.id)">
+                  {{ state.memberName(member.id) }}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button v-for="id in selectedRecipients" :key="id" type="button" size="xs" variant="outline"
+              :disabled="inputPending || hasReceipt || !!optimisticRound" :aria-label="'取消点名 ' + state.memberName(id)"
+              @click="state.chooseRecipients(selectedRecipients.filter(other => other !== id))">
+              {{ state.memberName(id) }} <X />
+            </Button>
+            <span v-if="hasTask && dispatchRoute" class="text-muted-foreground break-all">{{ dispatchRoute.destination }}</span>
+            <button v-if="hasTask && intent.mode === 'coordinate'" type="button" class="max-w-full truncate text-muted-foreground hover:underline"
+              :title="callableMembers.map(state.memberName).join('、')" @click="memberDialog?.show('list')">
+              {{ callableMembers.length ? '可调用 ' + callableMembers.map(state.memberName).join('、') : '当前没有可调用成员' }}
+            </button>
+          </div>
+          <div v-if="channelOwner && recipient && !intent.independent && editor?.text && !channelRoster.summaryOnly" class="flex flex-wrap items-center gap-2 px-2 pb-1 text-xs text-muted-foreground">
             <span>{{ channelScopeLabel }}</span>
-            <select v-if="conv.checkout && !decision && !recipientUnassigned && targetMatter?.projectId !== '' && intent.mode !== 'coordinate'" v-model="channelProject"
+            <label v-if="writeSummary && !active && !optimisticRound" class="flex min-w-0 cursor-pointer items-center gap-1.5 text-foreground">
+              <Checkbox v-model="approveWrites" :disabled="inputPending || hasReceipt" aria-label="本次允许写入" />
+              <span class="break-words">本次允许{{ writeSummary }}</span>
+            </label>
+            <select v-if="conv.checkout && !recipientUnassigned && intent.mode !== 'coordinate'" v-model="channelProject"
               aria-label="本次接手工程" class="max-w-60 rounded border bg-background px-2 py-1" :disabled="hasReceipt || !!optimisticRound">
               <option value="">按频道和助手设置</option>
               <option value="no_project">本次仅用材料</option>
               <option v-for="p in catalog?.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
             </select>
           </div>
-          <p v-if="matters.current && isClosedMatter(matters.current) && hasTask && !editor?.newMatter && !localWorkCommand" class="px-2 text-xs text-muted-foreground" role="status">事项已结束，草稿保留。新目标请选「新交办」。</p>
           <InputGroup
             class="bot-input"
             :data-has-reference="Boolean(editor?.reference && !optimisticRound) || undefined"
@@ -5045,12 +4594,12 @@ const pageActionsInToolbar = useDshPageActions(() => {
               @remove-pending="handleRemovePendingImage"
               @retry-pending="handleRetryPendingImage"
             />
-            <BotComposerInput :key="draftKey" :next-round="!!active || inputPending" :text="optimisticRound || assigning ? '' : (editor?.text ?? '')" :references="optimisticRound ? [] : (editor?.composerReferences ?? [])"
+            <BotComposerInput :key="draftKey" :next-round="!!active || inputPending" :text="optimisticRound ? '' : (editor?.text ?? '')" :references="optimisticRound ? [] : (editor?.composerReferences ?? [])"
               :conversation-id="referenceConversationId" :project-id="conv.checkout?.projectId" :memories="usableMemories"
               :assistants="composerAssistants" :skills="effectiveConfiguration?.composerSkills ?? []" :channel="!!channelOwner"
               :skills-loading="!!recipient && !effectiveConfiguration && !configurationError" :skills-error="configurationError"
-              :disabled="receiving || !!assigning || (hasReceipt && !!channelOwner) || isInvalidatedSession || dshReadOnlyView || Boolean(optimisticRound) || (Boolean(channelOwner) && !!matters.currentId && !matters.current)"
-              :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : matters.current?.takenOver ? '输入要手动办理的一步，发送后保持接管…' : matters.current && isClosedMatter(matters.current) ? (specUpdate?.diff ? '回复「继续」办理新版…' : '这件工作已结束，可另起交办…') : matters.current ? '跟进当前事项…' : referenceConversationId ? '发送任务，@ 引用历史或忽略记忆，$ 选择技能…' : '向助手发送任务，可粘贴或拖入图片…')"
+              :disabled="receiving || (hasReceipt && !!channelOwner) || isInvalidatedSession || dshReadOnlyView || Boolean(optimisticRound)"
+              :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : channelOwner ? '发送消息，@ 点名成员，$ 选择技能…' : referenceConversationId ? '发送任务，@ 引用历史或忽略记忆，$ 选择技能…' : '向助手发送任务，可粘贴或拖入图片…')"
               @text="state.changeDraft($event)" @references="(text, composerReferences) => state.changeTaskDetails({ text, composerReferences })"
               @recipient="(text, id) => selectAssistant(id, text)" @skills-open="configurationRevision++" :manage-skills="!channelOwner && !dshReadOnlyView" @manage-skills="openSkillSettings"
               @paste-files="handleAddImageFiles" @send="send" />
@@ -5111,9 +4660,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 </button>
               </div>
               <div class="bot-composer-actions">
-                <Button v-if="active && intakeKind && !stoppingWrites" type="button" size="sm" variant="outline" :disabled="!canReceive" @click="send">另发问题</Button>
-                <Button v-if="stoppingWrites" type="button" :disabled="matters.busy" @click="send">发送并停写</Button>
-                <template v-else-if="active && !dshReadOnlyView && (!channelOwner || !matters.summaryOnly)">
+                <template v-if="active && !dshReadOnlyView && (!channelOwner || !channelRoster.summaryOnly)">
                   <Button v-if="!directSource || !profileOwner" size="icon" type="button" variant="outline" class="bot-send-btn bot-stop-btn" aria-label="停止运行"
                     :disabled="active.status === 'stopping' || inFlight.has(selected)" @click="handleStopButtonClick"><Square :size="14" /></Button>
                 </template>
@@ -5123,19 +4670,12 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <Button v-else-if="checkingChannel" size="icon" type="button" class="bot-send-btn" aria-label="正在核对频道" disabled>
                   <Loader2 :size="15" class="motion-safe:animate-spin" />
                 </Button>
-                <Button v-else-if="directOnly || directOffer" type="button" size="sm" :disabled="!canProposeDirect" @click="send">
-                  {{ directOnly ? '留在单聊' : '预览转交' }}
-                </Button>
                 <Button v-else-if="infoQuery" type="button" size="icon" class="bot-send-btn" aria-label="查询频道信息" title="查询频道信息"
-                  :disabled="!canSend || !canChange || !matters.canManage || isInvalidatedSession || hasPendingUploads || hasFailedUploads || editor?.reviewDraft || receiving"
+                  :disabled="!canSend || !canChange || !channelRoster.canManage || isInvalidatedSession || hasPendingUploads || hasFailedUploads || editor?.reviewDraft || receiving"
                   @click="send"><ArrowUp :size="16" /></Button>
-                <Button v-else-if="intakeKind || receiving || assigning" type="button" size="icon" class="bot-send-btn"
-                  :aria-label="receiving || assigning ? '正在接收' : autoMatch ? '发送并自动匹配助手' : '发送任务'" :disabled="!canReceive" @click="send">
-                  <Loader2 v-if="receiving || assigning" :size="16" class="motion-safe:animate-spin" aria-hidden="true" /><ArrowUp v-else :size="16" />
-                </Button>
                 <Button v-else size="icon" type="button" class="bot-send-btn" :aria-label="needsExplicitModel ? '请先选择模型' : (imageDispatchBlock ? '当前不可发送图片' : '发送任务')"
                   :title="needsExplicitModel ? '此宿主不默认选择模型，请点击下方选择模型后再发送' : (imageDispatchBlock?.message || '发送任务')"
-                  :disabled="(!canSend && !localWorkCommand) || hasReceipt || isInvalidatedSession || hasPendingUploads || hasFailedUploads || !hasTask || editor?.reviewDraft || !canChange || (!localWorkCommand && !canSelect && (needsProject || needsExplicitModel || Boolean(imageDispatchBlock) || !recipient || (!availability?.available && !(channelOwner && !availability))))" @click="send"><ArrowUp :size="16" /></Button>
+                  :disabled="!canSend || hasReceipt || isInvalidatedSession || hasPendingUploads || hasFailedUploads || !hasTask || editor?.reviewDraft || !canChange || (needsProject || needsExplicitModel || Boolean(imageDispatchBlock) || !recipient || (!availability?.available && !(channelOwner && !availability)))" @click="send"><ArrowUp :size="16" /></Button>
               </div>
             </InputGroupAddon>
           </InputGroup>
@@ -5183,22 +4723,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </section>
       </SplitterPanel>
 
-      <template v-if="desktopMatter">
-        <SplitterResizeHandle class="bot-splitter" :hit-area-margins="splitterMargins" aria-label="调整事项详情宽度" title="拖动调整宽度，双击恢复默认"
-          v-on="matterEvents" />
-        <SplitterPanel ref="matterPanelRef" id="bot-matter-pane" key="desktop-matter" :order="3" class="bot-pane bot-pane-settings" size-unit="px"
-          :default-size="layout.matterWidth" :min-size="botPaneLimits.matter.min" :max-size="botPaneLimits.matter.max">
-          <aside class="bot-settings" aria-label="事项详情">
-            <header class="bot-settings-header">
-              <h2 class="bot-settings-title">协作进度</h2>
-              <span class="ms-auto text-xs text-muted-foreground">#{{ matters.currentId.slice(0,8) }}</span>
-              <Button type="button" variant="ghost" size="icon-sm" aria-label="收起事项详情" @click="hideMatterPane = true"><X /></Button>
-            </header>
-            <div v-scroll-edges class="bot-settings-body scroll-fade-y" :key="matters.currentId"><ReuseMatterDetails /></div>
-          </aside>
-        </SplitterPanel>
-      </template>
-      <template v-else-if="settingsMounted && wideSettings && settingsPaneAvailable && !showDesktopVisualPane">
+      <template v-if="settingsMounted && wideSettings && settingsPaneAvailable && !showDesktopVisualPane">
         <SplitterResizeHandle class="bot-splitter" :hit-area-margins="splitterMargins" aria-label="调整助手设置区宽度" title="拖动调整宽度，双击恢复默认"
           v-on="settingsEvents" />
         <SplitterPanel ref="settingsPanelRef" id="bot-settings-pane" key="desktop-settings" :inert="!showSettingsPane" :order="3" class="bot-pane bot-pane-settings" size-unit="px"
@@ -5353,7 +4878,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </SheetContent>
   </Sheet>
 
-  <Dialog v-if="channelOwner && matters.canManage" v-model:open="channelProjectDialog">
+  <Dialog v-if="channelOwner && channelRoster.canManage" v-model:open="channelProjectDialog">
     <DialogContent class="flex max-h-[85dvh] flex-col sm:max-w-md">
       <DialogHeader>
         <DialogTitle>项目范围</DialogTitle>
@@ -5373,13 +4898,13 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </DialogContent>
   </Dialog>
   <!-- The settings pane and sheet replace one another on resize. Keep the active draft outside both. -->
-  <ChannelHomeSetup v-if="catalog && channelOwner && conv && matters.canManage && !homeBindingsDirty && !dshWorkbenchView"
+  <ChannelHomeSetup v-if="catalog && channelOwner && conv && channelRoster.canManage && !homeBindingsDirty && !dshWorkbenchView"
     ref="homeSetup" :projects="catalog.projects" :channel-id="channelOwner.id" :conversation-id="conv.id" @applied="afterHomeSetup" />
 
   <Sheet v-if="catalog" v-model:open="navOpen">
     <SheetContent side="left" class="bot-nav-sheet" @close-auto-focus="restorePaneFocus($event, 'bot-open-navigation')"><SheetTitle class="sr-only">助手与频道</SheetTitle>
       <SheetDescription class="sr-only">选择助手、频道或话题</SheetDescription>
-      <BotSidebar v-model:selection="assistantSelection" :channel-info="sidebarChannelInfo" :intake-count="pendingIntakes.length" :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :channels="matters.activity" :uncertain="matters.uncertain" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
+      <BotSidebar v-model:selection="assistantSelection" :channel-info="sidebarChannelInfo" :intake-count="pendingIntakes.length" :seen="seenReplies" :blocked="blockedBots" :activity="sidebarActivity" :source="catalog" :owner="selectedSummary?.ownerId" :last-seen="lastSeen" :pending="operation"
         :read-only="dshReadOnlyView"
         @open-setup-guide="openSetupGuide" @focus-setup-guide="focusSetupGuide"
         @pick="selectChannel" @create="newEntry" @move="move"
@@ -5388,20 +4913,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
         @copy="copyAssistant" @archive="archiveObject" @delete-assistant="requestDeleteAssistant" @delete-channel="requestDeleteChannel"
         @fold="state.changeCatalog({ action: 'foldFolder', id: $event.id, collapsed: !$event.collapsed })"
         @session="newSidebarTopic">
-          <template #matters="{ query }"><ReuseMatterIndex :query="query" /></template>
         </BotSidebar>
     </SheetContent>
   </Sheet>
 
-  <Sheet v-if="matters.current" v-model:open="matterDrawer">
-    <SheetContent class="w-[min(360px,95vw)] overflow-y-auto p-4 sm:max-w-[360px]" side="right"
-      @open-auto-focus="(targetStep || (matterSection && matterSection.section !== 'progress')) && $event.preventDefault()" @close-auto-focus="returnFromProgress">
-      <SheetHeader class="p-0 pe-6"><SheetTitle>协作进度</SheetTitle><SheetDescription class="sr-only">事项分工、待办与验收</SheetDescription></SheetHeader>
-      <ReuseMatterDetails />
-    </SheetContent>
-  </Sheet>
-  <BotWorkFinder v-if="finder && catalog && !expired && !dshReadOnlyView" :scope="finder" :source="catalog" :id="selected" :selected="matters.currentId"
-    :create="matters.canCoordinate" @close="finder = undefined" @choose="workCommands.choose" @compose="workCommands.enter(true)" />
   <Dialog :open="!!retryPicker" @update:open="open => { if (!open) retryPicker = undefined }">
     <DialogContent v-if="retryPicker" class="sm:max-w-lg">
       <DialogHeader>
@@ -5416,10 +4931,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
       </DialogFooter>
     </DialogContent>
   </Dialog>
-  <BotMatterDialog v-if="matterDialog && catalog && channelOwner && !matters.summaryOnly &&
-    (matterDialog !== 'approveScope' || matters.canInspectScopes) && matters.current" :key="matterDialog"
-    :action="matterDialog" :scope-ids="approvalIds" :matters="matters" :channel="channelOwner" :catalog="catalog" :nodes="matterNodes"
-    @close="matterDialog = undefined" @action="openMatterDialog" @accepted="matterAccepted" @trace="openMatterTrace" @round="openMatterRound" />
 
   <ChannelMemberSkills v-if="channelOwner && conv && !dshWorkbenchView" :key="conv.id"
     v-model="memberSkillsOpen" :needs="missingSkills" :channel-id="channelOwner.id" :conversation-id="conv.id"
@@ -5457,7 +4968,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     @return-focus="returnDeleteFocus"
   />
 
-  <BotDelegationTreeDrawer :stalled="isStalled" :read-only="dshReadOnlyView" @open-matter="selectMatter"
+  <BotDelegationTreeDrawer :stalled="isStalled" :read-only="dshReadOnlyView" @open-matter="openChannelTopic"
     v-model:open="delegationTraceOpen"
     :trace-id="delegationTraceId"
     :focus-delegation-id="delegationFocusId"
@@ -5551,19 +5062,14 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <FieldLabel for="bot-session-title">话题标题</FieldLabel>
           <Input id="bot-session-title" v-model="sessionTitle" maxlength="120" placeholder="输入新的话题标题" required />
         </Field>
-        <div v-else-if="shownForm === 'new-dialogue' && matters.unfinished.length" class="grid gap-2">
-          <p>原对话还有 {{ matters.unfinished.length }} 件未结事项，办结或明确终止后才能转入历史。</p>
-          <Button v-for="row in matters.unfinished" :key="row.id" type="button" size="lg" variant="outline" class="h-auto whitespace-normal py-2"
-            @click="selectMatter(row.conversationId,row.id)">返回「{{ matterName(row, matters.items) }}」 · {{ matterStatusLabel(row) }}</Button>
-        </div>
         <div v-else-if="shownForm === 'new-dialogue'" class="grid gap-3 text-sm">
           <p class="text-muted-foreground">当前消息、追踪和草稿会移入只读历史。</p>
-          <label v-if="channelMain && matters.canManage && !dshWorkbenchView" class="flex items-center gap-2">
+          <label v-if="channelMain && channelRoster.canManage && !dshWorkbenchView" class="flex items-center gap-2">
             <Checkbox v-model="reuseChannelMain" :disabled="operation" />
             <span class="break-all">沿用主工程 {{ channelMain.name }}</span>
           </label>
           <p class="text-xs leading-relaxed text-muted-foreground">
-            {{ reuseChannelMain && channelMain ? '重新核对工程，保留成员分工。单人直达跟随助手权限，协作事项单独授权。' : '仅使用本次材料，只读讨论。可稍后在运行设置中绑定主工程。' }}
+            {{ reuseChannelMain && channelMain ? '重新核对工程，保留成员分工。每位助手按各自工程和权限执行。' : '仅使用本次材料，只读讨论。可稍后在运行设置中绑定主工程。' }}
           </p>
         </div>
         <CreationProjectStatus v-if="shownForm === 'channel' && !creationReceipt" :check="channelProjects" :busy="creationBusy" />
@@ -5577,7 +5083,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </Button>
           <Button v-if="(shownForm === 'assistant' || shownForm === 'channel') && creationReceipt" type="button" :disabled="creationBusy"
             @click="async () => created(await creation.check())">核对保存结果</Button>
-          <Button v-else-if="shownForm !== 'new-dialogue' || !matters.unfinished.length" type="submit" :disabled="operation || creationBusy || (shownForm === 'channel' && channelProjects.blocked) || (shownForm === 'new-dialogue' && !matters.canCoordinate) || (shownForm === 'assistant' && !!creationSource && !copyPreview)
+          <Button v-else type="submit" :disabled="operation || creationBusy || (shownForm === 'channel' && channelProjects.blocked) || (shownForm === 'new-dialogue' && !channelRoster.canCoordinate) || (shownForm === 'assistant' && !!creationSource && !copyPreview)
             || (shownForm === 'archive' && !archiveTarget?.archived && (!archiveImpact || !!archiveImpact.defaultFor.length || !!archiveImpact.conversations.length))">
             {{ shownForm === 'delete-folder' ? '删除文件夹' : shownForm === 'new-dialogue' ? '新建话题'
               : shownForm === 'archive' ? (archiveTarget?.archived ? '恢复' : '归档') : shownForm === 'channel' ? channelProjects.label('创建频道') : '保存' }}

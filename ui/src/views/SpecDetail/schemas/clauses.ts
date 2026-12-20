@@ -1,4 +1,4 @@
-import { resolveDocumentLink } from '@/domains/markdown'
+import { clauseCells, resolveDocumentLink } from '@/domains/markdown'
 import {
   Archive, BookText, CalendarDays, ContactRound, FileInput, FilePenLine, FolderKey, Inbox,
   ListChecks, PhoneCall, ScanSearch, Settings2, UsersRound, Waypoints,
@@ -35,7 +35,7 @@ export function fields(row: Clause) {
   return headers.map((key, index) => ({ key, value: cells[index]!, index })).filter(({ value, index }) => {
     if (!value.trim()) return false
     if (index > 0) {
-      if (/^(对应需求|关联需求|需求编号|FR)$/.test(headers[index]!) && row.frRefs?.length) {
+      if (/^(对应需求|关联需求|需求编号|覆盖|FR)$/.test(headers[index]!) && row.frRefs?.length) {
         const rest = value.replace(/FR(?:-[A-Z0-9]+)+/g, id => row.frRefs!.includes(id) ? '' : id)
         if (!rest.replace(/[、，,；;\s\x60]/g, '')) return false
       }
@@ -44,6 +44,21 @@ export function fields(row: Clause) {
     const compact = (s: string) => s.replace(/[ \x60*：:]/g, '')
     return ![compact(row.id), compact(row.id + label(row))].includes(compact(value))
   })
+}
+
+// A detached AC row may have no usable headers. Keep the original column
+// numbers, escaped pipes and trailing prose instead of guessing field names.
+export function acceptanceFields(row: Clause) {
+  if (row.cells && row.headers?.length === row.cells.length) return fields(row)
+  const [first = '', ...rest] = row.summary.split('\n')
+  const cells = row.cells ?? clauseCells(first)
+  if (!cells) return []
+  const headers = row.headers?.length === cells.length ? row.headers : cells.map((_, index) => `第 ${index + 1} 列`)
+  const columns = fields({ ...row, headers, cells })
+    .filter(({ value }) => !row.frRefs?.includes(value.replace(/[`*]/g, '').trim()))
+  const tail = rest.join('\n').trim()
+  if (tail) columns.push({ key: '续文', value: tail, index: cells.length })
+  return columns
 }
 
 // Only move a column made entirely of local document citations. A mixed

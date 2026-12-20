@@ -27,6 +27,7 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
 
   app.post('/api/bots/queued-notes', (request, response) => {
     const actor = extractActor(request)
+    if (request.body?.matterId) throw new WorkbenchError('CONFLICT', '请直接在频道补充消息。', 409)
     const note = ctx.queuedNotes.enqueue(request.body, { delegatedBy: actor.delegatedBy })
     response.json(note)
   })
@@ -68,6 +69,7 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
     const note = ctx.queuedNotes.get(opaqueId.parse(request.params.id))
     if (request.body?.expectedRevision !== undefined && request.body.expectedRevision !== note.revision)
       throw new WorkbenchError('CONCURRENT_CHANGE', '补充已变化，请重新核对。', 409)
+    let channelNote = false
     if (note.targetKind === 'mandate') {
       const { mandate } = ctx.mandates.getMandate(note.targetId)
       if (!['queued', 'running', 'auto_review'].includes(mandate.status) ||
@@ -84,22 +86,17 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
       if (conv.runtime == null) {
         if (!matterRights(ctx, request).permissions.canCoordinate)
           throw new WorkbenchError('FORBIDDEN', '请在有权发送的频道入口核对队列接收人。', 403)
+        channelNote = true
         const channel = ctx.botMatters.context(note.targetId)
-        if (!note.assistantId || !channel.memberIds.includes(note.assistantId) || channel.unassignedMemberIds?.includes(note.assistantId))
+        if (note.assistantId && (!channel.memberIds.includes(note.assistantId) || channel.unassignedMemberIds?.includes(note.assistantId)))
           throw new WorkbenchError('CONFLICT', '原接收人已不可用，补充仍保留在原话题。', 409)
       } else if ((note.assistantId && note.assistantId !== conv.ownerId) ||
         !ctx.bots.catalog().catalog.assistants.some(row => row.id === conv.ownerId && !row.archived)) {
         throw new WorkbenchError('CONFLICT', '原助手已不可用，补充仍保留在原话题。', 409)
       }
-      if (note.matterId) {
-        const matter = ctx.botMatters.service.require(note.matterId)
-        if (matter.conversationId !== note.targetId || ['completed', 'terminated', 'stopping'].includes(matter.status) ||
-          !note.assistantId || matter.revokedRecipientIds?.includes(note.assistantId) || matter.unavailableMemberIds.includes(note.assistantId) ||
-          (matter.audience && !matter.audience.members.some(row => row.id === note.assistantId)))
-          throw new WorkbenchError('CONFLICT', '原事项已不可用，不能重新入队。', 409)
-      }
+      if (note.matterId) throw new WorkbenchError('CONFLICT', '历史补充仅保留原文，不能重新入队。', 409)
     }
-    const updated = ctx.queuedNotes.requeueRetained(note.id)
+    const updated = ctx.queuedNotes.requeueRetained(note.id, channelNote)
     response.json(updated)
   })
 
@@ -135,17 +132,7 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
         throw new WorkbenchError('FORBIDDEN', '请在有权发送的频道入口核对队列接收人。', 403)
       if (conv.delegationIsolated || (mobile?.kind === 'mobile' && !Array.isArray(request.body?.expectedNotes)))
         throw new WorkbenchError('FORBIDDEN', '请在原话题核对队列。', 403)
-      if (matterId) {
-        const live = ctx.botMatters.service.require(opaqueId.parse(matterId))
-        const note = ctx.queuedNotes.get(opaqueId.parse(request.body?.expectedNotes?.[0]?.id))
-        if (
-          live.conversationId !== convId ||
-          live.version !== request.body?.confirmedMatterVersion ||
-          note.projectId !== (projectId ?? null) ||
-          JSON.stringify(note.expectedRuntime) !== JSON.stringify(request.body.expectedRuntime)
-        )
-          throw new WorkbenchError('CONCURRENT_CHANGE', '工程、模型或事项版本已变化。', 409)
-      }
+      if (matterId) throw new WorkbenchError('CONFLICT', '历史补充仅保留原文，请在频道重新发送。', 409)
       const { notes, combinedPrompt } = ctx.queuedNotes.consumeReadyToSend(
         convId,
         request.body?.expectedNotes,
@@ -162,7 +149,6 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
             expectedChannelProject: request.body?.expectedChannelProject,
             requestId: `qsend_${notes[0]!.id.slice(0, 18)}`,
             prompt: combinedPrompt,
-            ...(matterId ? { matterId, confirmedMatterVersion: request.body.confirmedMatterVersion } : {}),
             assistantId,
             version: Number(conv.version ?? 0),
             draftVersion: Number(draft.version ?? 0),
@@ -170,7 +156,7 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
           },
           {
             fromQueuedNote: true,
-            queuedDeliveryTag: !matterId && mobile?.kind !== 'mobile' && typeof request.body?.deliveryTag === 'string'
+            queuedDeliveryTag: mobile?.kind !== 'mobile' && typeof request.body?.deliveryTag === 'string'
               ? request.body.deliveryTag : undefined,
             ...(mobile?.kind === 'mobile'
               ? {

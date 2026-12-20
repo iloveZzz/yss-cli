@@ -3,7 +3,7 @@ import { useEventListener } from '@vueuse/core'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
-import { errorMessage } from '@/services/workbench'
+import { ApiError, errorMessage } from '@/services/workbench'
 import { readSpec, type Reader } from '@/services/spec-reader'
 
 export function useReader(id: () => string, team: boolean) {
@@ -36,7 +36,12 @@ export function useReader(id: () => string, team: boolean) {
       readAt.value = new Date().toISOString()
     } catch (cause) {
       if (request.signal.aborted) return
-      reader.value = undefined
+      // Only transient transport failures may keep the last readable result.
+      // Denied, missing or mismatched sources must disappear immediately.
+      if (!(cause instanceof ApiError && [0, 408, 429, 500, 502, 503, 504].includes(cause.status))) {
+        reader.value = undefined
+        readAt.value = undefined
+      }
       error.value = errorMessage(cause)
     } finally {
       if (request === active) busy.value = false
@@ -65,7 +70,7 @@ export function useReader(id: () => string, team: boolean) {
   useEventListener(document, 'visibilitychange', () => {
     if (document.visibilityState === 'visible') reauthorize()
   })
-  registerWorkbenchRouteReads({ busy, readAt, refresh: () => refresh(true) })
+  registerWorkbenchRouteReads({ busy, readAt, refresh: () => refresh() })
   onScopeDispose(reset)
   return { reader, busy, error, readAt, refresh }
 }

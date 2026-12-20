@@ -397,7 +397,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
   {
     id: coordinatorScenarioId, kind: 'assistant', category: 'channel', name: '频道协调员',
     title: '分工、依赖跟进与统一汇报', icon: 'changes', tint: '#86dfcf', cliProfile: 'custom',
-    description: coordinationDuty, instruction: coordinationDuty + '只在获准的频道事项中分工。等待用户确认和上游证据，未知结果先核对，不能凭成员口头结论报结。',
+    description: coordinationDuty, instruction: coordinationDuty + '根据用户目标、已启用的技能和可调用成员决定下一步。只分享必要信息，明确区分计划、已执行结果和未验证内容。',
     recommendedSkills: [], defaultPermission: 'readOnly',
     promptTemplate: '创建只读的频道协调员，负责依赖、授权核对、回执与汇报。', examples: [],
   },
@@ -414,7 +414,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     folderName: '研发协作频道',
     description: '组合 Spec 规划、前端开发、Java 后端与测试验收 4 类核心角色，形成从规则到验收的闭环协作。',
     instruction:
-      '按频道分配方式接手本专业问题、用户点名或主持分发的任务。Spec 负责规则与验收边界定稿，Backend/Frontend 各自按真实工程实现与单仓自验，Test 负责跨仓终态验收与缺陷回流；各成员交接必须附版本、已验证项与未决项。',
+      '按频道分配方式接手本专业问题、用户点名或协调员发来的简报。Spec 负责规则与验收边界定稿，Backend/Frontend 各自按真实工程实现与单仓自验，Test 负责跨仓终态验收与缺陷回流；各成员交接必须附版本、已验证项与未决项。',
     purpose: '承接完整特性或需求从业务规格澄清、前后端开发联调到跨仓验收的全流程协作。',
     expectedDelivery: '经确认的 Spec 与原型、前后端可验证实现、跨仓验收结果及明确的剩余待办。',
     recommendedSkills: [],

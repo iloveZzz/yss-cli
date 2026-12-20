@@ -10,6 +10,19 @@
 .clause-field + .clause-field { margin-top:21px }
 .clause-panel :deep(.md-formatted) { color:var(--workbench-title); font-size:14px; line-height:1.95 }
 .clause-panel :deep(.md-formatted li) { margin-bottom:4px }
+.acceptance-fields { container:acceptance / inline-size; margin:0 }
+.acceptance-row {
+  display:grid; grid-template-columns:8em minmax(0,1fr); align-items:baseline;
+  gap:4px 18px; padding:11px 0; font-size:14px; line-height:1.75;
+}
+.acceptance-row + .acceptance-row { border-top:1px solid var(--line) }
+.acceptance-row dt { color:var(--workbench-secondary); font-weight:600 }
+.acceptance-row dt.expected { color:var(--accent-ink) }
+.acceptance-row dd { min-width:0; margin:0 }
+.acceptance-row :deep(.md-formatted) { line-height:1.75 }
+@container acceptance (max-width:480px) {
+  .acceptance-row { grid-template-columns:minmax(0,1fr); padding:10px 0 }
+}
 .clause-support { display:grid; grid-template-columns:1.25fr 1fr; gap:24px }
 .clause-support > section + section { padding-left:24px; border-left:1px solid var(--line) }
 .related-list { position:relative; margin-left:5px; padding-left:18px }

@@ -474,7 +474,7 @@ async function toggleDetails(value: boolean) {
                   <code>{{ stagedScope.head.slice(0, 8) }}</code>
                 </span>
                 <span v-else-if="!projects.length && !standalone">请先到项目页面登记项目。</span>
-                <span v-else-if="channelOwner && !scopeProject">可先讨论所提供的材料。首次绑定后，旧事项需逐件选择续办。</span>
+                <span v-else-if="channelOwner && !scopeProject">可先讨论所提供的材料。绑定工程后可按成员权限使用工程工具。</span>
               </div>
               <p v-if="hasRounds && channelOwner && conv.checkout" class="text-xs text-muted-foreground">切换频道项目需要新建话题。</p>
               <p v-if="inheritance" class="text-xs text-muted-foreground">
@@ -507,7 +507,7 @@ async function toggleDetails(value: boolean) {
                 <Button type="button" size="sm" variant="outline" :disabled="locked || !checkoutReady || !configurationReady"
                   @click="permission = null">跟随助手</Button>
               </template>
-              <span>单人直达按助手权限和话题上限执行，协作事项仍需授权。</span>
+              <span>调用按成员权限和话题上限执行。</span>
             </div>
             <p v-if="standalone && !homeWorkspace" class="text-xs text-muted-foreground">本会话可继续讨论，工程文件工具已关闭。</p>
             <p v-else-if="stagedPermissionUnavailable" role="status" class="text-xs text-muted-foreground">

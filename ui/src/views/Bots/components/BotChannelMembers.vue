@@ -4,46 +4,29 @@ import { ChevronRight } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import type { BotAvatarChoice } from '@/services/workbench-bots'
-import type { ChannelMatter } from '@/services/workbench-matters'
 import BotAvatar from './BotAvatar.vue'
 import BotConfigHistoryPanel from './BotConfigHistoryPanel.vue'
 
-type Page = 'list' | 'member' | 'assignment' | 'history'
+type Page = 'list' | 'member' | 'history'
 const emit = defineEmits<{ mention: [id: string]; edit: [id: string] }>()
 const props = defineProps<{
   channel: string; channelId: string; canMention: boolean; editable: boolean
-  canInspect: boolean; work?: ChannelMatter
+  canInspect: boolean
   members: { id: string; name: string; avatar?: BotAvatarChoice; duty: string; project: string; permission: string; answers: boolean; coordinator: boolean; unavailable: boolean; dedicated?: boolean }[]
 }>()
 const open = shallowRef(false)
 const page = shallowRef<Page>('list')
 const selected = shallowRef('')
 const member = computed(() => props.members.find(m => m.id === selected.value))
-const title = { list: '频道成员', member: '成员资料', assignment: '分配依据', history: '配置历史' }
-const inspecting = computed(() => page.value === 'assignment' || page.value === 'history')
+const title = { list: '频道成员', member: '成员资料', history: '配置历史' }
+const inspecting = computed(() => page.value === 'history')
 watch(() => props.canInspect, allowed => {
   if (!allowed && inspecting.value) open.value = false
 }, { flush: 'sync' })
-const assignments = computed(() => {
-  const item = props.work
-  if (!item?.plan?.steps.length) return props.members.map(m => ({
-    key: m.id, name: m.name, project: m.project, duty: m.unavailable ? '当前不可用' : m.duty,
-  }))
-  return item.plan.steps.map(step => {
-    const saved = item.audience?.members.find(m => m.id === step.assistantId)
-    const project = item.home?.members.find(p => p.projectId === step.projectId)?.name
-    const current = props.members.find(m => m.id === step.assistantId)
-    return {
-      key: step.key, name: saved?.name || current?.name || '原成员不可用',
-      project: project || (saved?.projectId === step.projectId && saved.project) || '工程待核对',
-      duty: step.independent ? '独立验收' : step.write ? '实施与自测' : '只读核对',
-    }
-  })
-})
 const body = useTemplateRef<HTMLElement>('body')
 let trigger: HTMLElement | null = null
 function show(next: Page, id = '') {
-  if ((next === 'assignment' || next === 'history') && !props.canInspect) return
+  if ((next === 'history') && !props.canInspect) return
   if (!open.value) {
     trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
     open.value = true
@@ -80,20 +63,6 @@ defineExpose({ show })
         <template v-if="inspecting">
           <BotConfigHistoryPanel v-if="canInspect && page === 'history'" :key="channelId"
             target-kind="channels" :target-id="channelId" read-only />
-          <template v-else-if="canInspect">
-            <template v-if="work?.plan?.steps.length">
-              <strong>{{ work.displayTitle || work.specSource?.title || '当前工作' }}</strong>
-              <p class="text-muted-foreground">按这次交办记录的分工显示。实际操作仍以本次授权为准。</p>
-            </template>
-            <p v-else>Bot 根据任务、成员能力和工程归属安排分工。以下是频道成员的职责，具体分工可在交办后查看。</p>
-            <div v-for="row in assignments" :key="row.key" class="border-t py-2">
-              <div class="flex flex-wrap items-baseline justify-between gap-x-2">
-                <strong>{{ row.name }}</strong>
-                <span class="text-xs text-muted-foreground">{{ row.project }}</span>
-              </div>
-              <p class="mt-1 text-muted-foreground">{{ row.duty }}</p>
-            </div>
-          </template>
         </template>
         <template v-else-if="page === 'member'">
           <template v-if="member">

@@ -28,6 +28,10 @@ export function isolatedReady(host: 'opencode' | 'mcode', probe?: AgentProbeResu
 export function checkCollaboration(req: AgentTurnRequest, caps?: ChannelCollaborationCapabilities) {
   const scope = req.collaboration
   const server = req.editServer
+  if (server?.channelHomeTools && (req.purpose !== 'bot-round' || req.delivery || req.automatedMatter ||
+      !req.verifyRecipient || !req.hasProjectCheckout || !server.allowFileTools || scope?.role === 'expert' ||
+      scope?.role === 'summary' || server.channelHomeTools.length !== 1 || server.channelHomeTools[0].name !== 'channel_home'))
+    denied('当前轮次未授权频道工程读取。')
   if (!scope) {
     const observationOnly = req.purpose === 'bot-round' && !req.delivery && !req.automatedMatter &&
       server?.delegationTools?.length === 1 && server.delegationTools[0]?.name === 'report_playbook_observation'
@@ -35,11 +39,11 @@ export function checkCollaboration(req: AgentTurnRequest, caps?: ChannelCollabor
     return
   }
   const names = server?.delegationTools?.map(t => t.name) ?? []
-  const allowed = new Set(['read_delegation_result', 'report_channel_matter'])
-  if (caps?.delegate && (scope.role === 'coordinator' || scope.role === 'member')) {
+  const allowed = new Set(['read_delegation_result'])
+  if (caps?.delegate && scope.role === 'coordinator') {
     for (const name of ['delegate_to_bot', 'list_delegate_bots', 'cancel_delegation', 'follow_up_delegation']) allowed.add(name)
   }
-  if (!caps?.reportMatter || !server || req.purpose !== 'bot-round' || req.delivery || !scope.matterId ||
+  if (!caps || !server || req.purpose !== 'bot-round' || req.delivery || !scope.channelId || req.automatedMatter ||
       !req.verifyRecipient || server.controlledHost || server.readOnly !== req.readOnly || server.workspaceFileTools || server.homeWorkspaceTools || server.setupTools ||
       !['coordinator','member','expert','summary'].includes(scope.role) ||
       (scope.role === 'coordinator' && !caps.coordinate) ||
@@ -85,7 +89,7 @@ export function checkAutomation(req: AgentTurnRequest) {
       req.extensionPolicy !== 'none' || req.sandboxMode === 'required' || req.sessionId || req.sessionFile ||
       req.sessionRef || req.sessionsDir || req.workingDir || req.images?.length || req.explorationDeadline != null || !server?.allowFileTools ||
       server.controlledHost !== req.purpose || server.readOnly !== req.readOnly ||
-      server.workspaceFileTools || server.homeWorkspaceTools || server.delegationTools || server.subagentTools || server.setupTools ||
+      server.workspaceFileTools || server.homeWorkspaceTools || server.channelHomeTools || server.delegationTools || server.subagentTools || server.setupTools ||
       server.wordDocumentTools || server.cuaTools || server.ocrTools || server.gitTools ||
       (server.verifierTools && (req.purpose !== 'mandate' || req.readOnly))) {
     denied('本次交付的候选目录、独立会话或工具授权不符。')

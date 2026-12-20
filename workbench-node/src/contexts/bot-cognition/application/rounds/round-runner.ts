@@ -24,7 +24,6 @@ import { parseSkillApplication } from '../../../../protocol/bot-skill-interactio
 import { applySkillDraft } from './apply-skill-draft.js'
 import { finalizeRound, isConversationBusy } from './round-job-coordinator.js'
 import { startRoundEditServer, type RoundToolBridgeState } from './round-tool-bridge.js'
-import { prepareMatterPrompt } from '../matters/matter-tools.js'
 import {
   BOT_CATALOG_KIND,
   BOT_CONVERSATION_KIND,
@@ -35,48 +34,10 @@ import {
 } from './round-types.js'
 import { resolvePriorTurns, withoutUnavailableBrowser } from './turn-context-assembler.js'
 
-/** Keep the real parent job, atomic delegation, cancellation and receipt outbox.
- * No edit server, model, assistant message or conversation session is started. */
-async function dispatchMatter(ctx: RoundRuntimeContext, params: ExecuteRoundParams) {
-  const { matterId, jobId, convId, assistantId, controller } = params
-  let resultPayload: ModelRow | null = null
-  let finalError = null
-  try {
-    // The caller installs its cancellation controller before the first dispatch.
-    await Promise.resolve()
-    controller.signal.throwIfAborted()
-    const matter = matterId && ctx.matters?.service.require(matterId)
-    if (!matter || matter.hostId !== assistantId || matter.conversationId !== convId ||
-        params.matterIntent !== (params.automatedMatter ? 'scheduledContinue' : 'continue') || params.delegation || params.receivingSummary ||
-        !matter.rounds.some(r => r.jobId === jobId && r.systemDispatch && !r.endedAt) ||
-        !getDefaultAgentRuntimeRegistry().get(params.host)?.channelCollaboration?.delegate)
-      throw new WorkbenchError('FORBIDDEN','本轮不能代办已确认的系统派发。',403)
-    await prepareMatterPrompt(ctx,params,{
-      matterId, conversationId:convId, jobId, assistantId, assistantName:params.assistantName ?? assistantId,
-      projectId:params.boundProjectId, channelId:params.channelId, rootConversationId:convId,
-      rootConversationTitle:params.convTitle, rootJobId:jobId, traceId:newId(), parentDelegationId:null,
-      hopDepth:0, ancestorAssistantIds:[assistantId], parentDeadlineMs:null, holdsProjectWriteLock:null,
-    })
-    const children = ctx.matters!.service.require(matter.id).tasks.filter(t => t.parentJobId === jobId)
-      .map(t => ({ delegationId:t.id, attempt:t.attempt, batchId:t.batchId, recipient:t.calleeAssistantId,
-        snapshots:t.upstreamSnapshotIds }))
-    if (!children.length) throw new WorkbenchError('CONFLICT','未能核对派发结果，保留原任务，请核对回执。',409)
-    resultPayload = { systemDispatch:true, children }
-    ctx.store.commitEffects({events:[{jobId,kind:'matterDispatched',payload:resultPayload,createdAt:new Date().toISOString()}]})
-  } catch (error) {
-    finalError = { code:error instanceof WorkbenchError ? error.code : 'IO',
-      message:error instanceof WorkbenchError ? error.message : '系统派发中断，请核对原任务。' }
-  } finally {
-    params.writeClaim?.release()
-  }
-  finalizeRound(ctx,{params,finalStatus:controller.signal.aborted ? 'canceled' : finalError ? 'failed' : 'completed',finalError,resultPayload})
-}
-
 export async function executeRound(
   ctx: RoundRuntimeContext,
   params: ExecuteRoundParams,
 ): Promise<void> {
-  if (params.systemDispatch) return dispatchMatter(ctx,params)
   const { jobId, convId, assistantId, nextRoundCount, host, controller, waiters } = params
   const privateCwd = join(ctx.store.directory, 'tmp', 'bot-cwd', convId)
   let toolBridge: RoundToolBridgeState | undefined
@@ -226,10 +187,9 @@ export async function executeRound(
         extensionPolicy: params.automatedMatter ? 'none' : params.extensionPolicy,
         extensionSkipReason: params.extensionSkipReason,
         hasProjectCheckout: params.hasValidCheckout,
-        collaboration: params.matterId ? {
-          matterId: params.matterId,
-          role: params.matterExpert ? 'expert' : params.matterManualSummary || (params.receivingSummary && !params.delegation) ? 'summary'
-            : ctx.matters?.service.require(params.matterId).hostId === assistantId ? 'coordinator' : 'member',
+        collaboration: params.channelCall ? {
+          channelId: params.channelId ?? params.delegation?.sourceChannel,
+          role: params.channelCall,
           tools: toolBridge.editServer.delegationTools?.map(t => t.name) ?? [],
         } : undefined,
         editServer: toolBridge.editServer,
@@ -238,10 +198,10 @@ export async function executeRound(
         onConfiguration: (cfg) => {
           toolBridge?.subagents?.bind(cfg)
           params.verifyChannelDelivery?.()
-          if (params.matterId || params.professional) {
+          if (params.channelCall || params.professional) {
             toolBridge?.verifyRecipient?.()
             if (params.model && (cfg.provider !== params.model.provider || cfg.model !== params.model.id))
-              throw new WorkbenchError('CONCURRENT_CHANGE', '接收服务或实际模型已变化，请核对本事项接收范围。', 409)
+              throw new WorkbenchError('CONCURRENT_CHANGE', '接收服务或实际模型已变化，请核对频道接收范围。', 409)
           }
           ctx.store.commitEffects({
             events: [
@@ -328,6 +288,7 @@ export async function executeRound(
           ctx.onChanged?.()
         },
       }, turn => registry.runTurn(host,turn)).finally(() => toolBridge?.subagents?.finish())
+      await toolBridge.checkDelivery?.()
       const nextSessionFile = isolated ? undefined : res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
       const liveSession = ctx.contextSync?.getSession(convId)
       const usageSnapshot = computeContextUsageSnapshot({
@@ -442,14 +403,6 @@ export async function executeRound(
     params.writeClaim?.release()
   }
 
-  if (params.matterId && ctx.matters && finalStatus === 'completed') {
-    try {
-      await ctx.matters.verifyEvidence(params.matterId)
-    } catch (error) {
-      finalStatus = 'failed'
-      finalError = { code: 'CONCURRENT_CHANGE', message: error instanceof Error ? error.message : '无法核对本轮证据版本。' }
-    }
-  }
   finalizeRound(ctx, {
     params,
     finalStatus,

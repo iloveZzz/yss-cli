@@ -18,7 +18,7 @@ export type PathCheckRequest = PathCheckScope & {
   targets: PathTarget[]
   includeParentInfo?: boolean
 }
-export type PathIssueCode = 'PARENT_GIT' | 'MISSING_PARENT' | 'UNSAFE_PATH' | 'OCCUPIED' | 'OVERLAP'
+export type PathIssueCode = 'PARENT_GIT' | 'NAME_MISMATCH' | 'MISSING_PARENT' | 'UNSAFE_PATH' | 'OCCUPIED' | 'OVERLAP'
   | 'TRACKED' | 'SUBMODULE' | 'INTO_EMPTY_NESTED' | 'INVALID_REUSE' | 'UNAVAILABLE' | 'GIT_STATE'
 export interface PathIssue {
   code: PathIssueCode

@@ -11,14 +11,10 @@ import BotEntryMenu, { type Entry, type EntryAction } from './BotEntryMenu.vue'
 import BotAvatar from './BotAvatar.vue'
 import { activityLabel, compactLabel, type AvatarActivity } from '../schemas/avatar-activity'
 import { useSidebarExpressions } from '../hooks/useSidebarExpressions'
-import type { ChannelActivity } from '@yss/protocol/contracts/bot-channel-activity.js'
 import BotLiveAvatar from './BotLiveAvatar.vue'
-import BotChannelCounts from './BotChannelCounts.vue'
 import BotChannelAvatar from './BotChannelAvatar.vue'
 
 const props = defineProps<{
-  channels?: ChannelActivity[]
-  uncertain: boolean
   activity: ReadonlyMap<string, AvatarActivity>
   source: BotCatalog
   blocked: Set<string>
@@ -65,11 +61,6 @@ watch(() => props.source.catalog.assistants, assistants => {
 watch(canSelect, enabled => { if (!enabled) selection.value = undefined })
 const submenu = useMediaQuery('(min-width: 960px) and (hover:hover) and (pointer:fine)')
 const compact = useStorage('yss.bot.compact', false)
-const channelCounts = computed(() => new Map(props.channels?.map(row => [row.channelId,row])))
-function hasCounts(id: string) {
-  const row = channelCounts.value.get(id)
-  return !!row && (props.uncertain || !!row.running.length || !!row.pending || row.checking)
-}
 const phases = useSidebarExpressions(toRef(props, 'activity'))
 function statusText(id: string, short = false) {
   const phase = phases.value.get(id)
@@ -289,8 +280,8 @@ function entryCaption(entry: Entry) {
     @keydown.esc="event => { if (selecting && !query) { event.stopPropagation(); cancelSelection() } }">
     <div class="bot-nav-head">
       <div class="bot-nav-search relative"><Search :size="13" class="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-      <Input v-model="query" size="mini" type="search" :aria-label="selecting ? '筛选助手' : '搜索助手、频道或事项'"
-        :placeholder="selecting ? '搜索助手或文件夹' : '搜索助手、频道或事项'" style="padding-left: 1.75rem;" /></div>
+      <Input v-model="query" size="mini" type="search" :aria-label="selecting ? '筛选助手' : '搜索助手或频道'"
+        :placeholder="selecting ? '搜索助手或文件夹' : '搜索助手或频道'" style="padding-left: 1.75rem;" /></div>
       <Button v-if="selecting" variant="ghost" size="sm" @click="cancelSelection">取消</Button>
       <DropdownMenu v-else-if="!readOnly">
         <DropdownMenuTrigger as-child><Button size="icon" aria-label="新建"><Plus :size="16" /></Button></DropdownMenuTrigger>
@@ -330,13 +321,11 @@ function entryCaption(entry: Entry) {
               <span v-if="statusText(entry.value.id)" class="sr-only">{{ statusText(entry.value.id) }}</span>
             </template>
             <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="39" />
-            <BotChannelCounts v-if="entry.kind === 'channel'" :row="channelCounts.get(entry.value.id)" :uncertain="uncertain" pinned />
             <span aria-hidden="true" class="w-full truncate">{{ shortName(entry) }}</span>
             <i v-if="inbox.unread.has(entry.value.id)" class="catalog-dot" aria-label="未读" />
           </Button>
         </BotEntryMenu>
       </div>
-      <slot v-if="!onlyUnread" name="matters" :query="query" />
       <section
         v-for="folder in groups"
         v-show="showFolderSection(folder)"
@@ -403,8 +392,7 @@ function entryCaption(entry: Entry) {
                       <span class="catalog-copy">
                         <span class="catalog-line">
                           <strong class="truncate">{{ shortName(entry) }}</strong>
-                          <BotChannelCounts v-if="entry.kind === 'channel' && hasCounts(entry.value.id)" :row="channelCounts.get(entry.value.id)" :compact="compact" :uncertain="uncertain" />
-                          <span v-else-if="!compact && entry.kind === 'assistant' && role(entry)" class="catalog-role truncate">{{ role(entry) }}</span>
+                          <span v-if="!compact && entry.kind === 'assistant' && role(entry)" class="catalog-role truncate">{{ role(entry) }}</span>
                           <span v-else-if="entry.kind === 'channel'" class="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
                             :aria-label="entry.value.settings.memberIds.length + ' 位成员'">
                             <Users class="size-3" aria-hidden="true" />{{ entry.value.settings.memberIds.length }}

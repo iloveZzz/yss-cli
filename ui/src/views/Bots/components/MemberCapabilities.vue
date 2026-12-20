@@ -11,7 +11,7 @@ const tools = computed(() => {
   const row = props.member
   if (!row) return []
   return [
-    row.tools.files && '工程文件', row.tools.command && '受管验证', row.tools.delegate && '事项委派',
+    row.tools.files && '工程文件', row.tools.command && '受管验证', row.tools.delegate && '调用成员',
     row.tools.receive && '可接收委派', row.tools.engineering === 'owner' && '工程管理需本机确认',
   ].filter(Boolean)
 })

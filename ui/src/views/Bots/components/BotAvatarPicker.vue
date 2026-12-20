@@ -75,7 +75,7 @@ async function apply() {
     <DialogContent class="bot-avatar-dialog" :show-close-button="false">
       <DialogHeader>
         <DialogTitle>选择 Bot 头像</DialogTitle>
-        <DialogDescription>选择毛毡造型和配色，或换一组搭配。</DialogDescription>
+        <DialogDescription>选择造型和配色，或换一组搭配。</DialogDescription>
       </DialogHeader>
       <div class="bot-avatar-picker-body">
         <div class="bot-avatar-preview">
@@ -90,8 +90,8 @@ async function apply() {
         </div>
         <div class="bot-avatar-choices">
           <section class="bot-avatar-options">
-            <p>毛毡造型</p>
-            <RadioGroupRoot class="bot-avatar-shapes" loop aria-label="毛毡造型" :model-value="draft.shape" :disabled="saving"
+            <p>造型</p>
+            <RadioGroupRoot class="bot-avatar-shapes" loop aria-label="造型" :model-value="draft.shape" :disabled="saving"
               @update:model-value="updateDraft({ ...draft, shape: $event as BotAvatarChoice['shape'] })">
               <RadioGroupItem v-for="shape in botAvatarShapes" :key="shape" class="bot-avatar-option"
                 :value="shape" :aria-label="shapeNames[shape]" :title="shapeNames[shape]">
@@ -158,11 +158,11 @@ async function apply() {
   gap: 8px;
   padding: 12px;
   border-radius: 12px;
-  background: var(--muted, var(--brand-color-bg-layout));
+  background: var(--ap-sub, var(--muted));
 }
 .bot-avatar-preview-art { line-height: 0; }
 .bot-avatar-preview-name {
-  color: var(--muted-foreground, var(--brand-color-text-secondary));
+  color: var(--ap-dim, var(--muted-foreground));
   font-size: 12px;
   font-weight: 500;
   text-align: center;
@@ -201,7 +201,6 @@ async function apply() {
   .bot-avatar-picker-body { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .bot-avatar-preview { padding: 8px; gap: 6px; }
 }
-.bot-avatar-dialog .bot-avatar-preview { background: linear-gradient(150deg, #fff2dd, #edf4ff 50%, #ebe8fc); }
-.bot-avatar-dialog .bot-avatar-option[data-state="checked"] { border-color: #3861c5; background: #eaf1ff; }
-.duplicate-hint { font-size: 12px; color: #874113; text-align: center; }
+:root:not([data-tinted]) .bot-avatar-preview { background: linear-gradient(150deg, #fff2dd, #edf4ff 50%, #ebe8fc); }
+.duplicate-hint { font-size: 12px; color: var(--ap-wait, #874113); text-align: center; }
 </style>

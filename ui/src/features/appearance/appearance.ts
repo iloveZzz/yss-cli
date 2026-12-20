@@ -48,13 +48,15 @@ function showNotice(item: Notice) {
 function clearNotice(scope: Scope) {
   notices.value = notices.value.filter((item) => item.scope !== scope)
 }
-export const saving = shallowRef(false)
+export const savingScope = shallowRef<Scope>()
+export const saving = computed(() => savingScope.value !== undefined)
 export const transientZoom = shallowRef<number>()
 export const scale = computed(() => transientZoom.value ?? saved.value?.zoom ?? 100)
 const viewport = useWindowSize()
 export const layoutWidth = computed(() => (viewport.width.value * 100) / scale.value)
 export const shortViewport = computed(() => (viewport.height.value * 100) / scale.value < 385)
 export const pref = computed(() => saved.value?.shared ?? defaultAppearance)
+export const botAvatarStyle = computed(() => pref.value.avatarStyle)
 export const readOnly = computed(() => expired.value || dshReadOnlyView.value || !!saved.value?.readOnly)
 export const locked = computed(
   () => readOnly.value || !saved.value || saving.value || unresolved.value.length > 0,
@@ -170,6 +172,10 @@ export async function saveAppearance(change: AppearanceChange) {
   const zoom = 'zoom' in change
   if (saving.value || (!zoom && locked.value)) return false
   const scope = scopeOf(change)
+  if (scope === 'avatarStyle' && 'set' in change && change.set.avatarStyle === botAvatarStyle.value) {
+    clearNotice('avatarStyle')
+    return true
+  }
   if (zoom && unresolved.value.some((item) => item.scope === 'zoom' || item.scope === 'reset')) {
     if (!(await reconcile()) || saving.value) return false
   }
@@ -185,7 +191,7 @@ export async function saveAppearance(change: AppearanceChange) {
     return false
   }
   const token = currentSessionToken()
-  saving.value = true
+  savingScope.value = scope
   // Keep a chosen preview painted until the server acknowledges or rejects it.
   if ('set' in change && change.set.theme) {
     const id = change.set.theme
@@ -215,7 +221,7 @@ export async function saveAppearance(change: AppearanceChange) {
     if (definite) void refreshAppearance()
     return false
   } finally {
-    saving.value = false
+    savingScope.value = undefined
     preview.value = null
   }
 }

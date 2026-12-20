@@ -746,6 +746,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     if (view?.kind === 'dsh' && view.readOnly) throw new WorkbenchError('FORBIDDEN', '只读入口不能引导或中止任务。', 403)
     const result = await ctx.botRounds.guide(request.params.id, request.params.job, request.body, {
       lookupOnly: request.query.receipt === '1',
+      allowDeferredReply: request.body?.sendAfterReply === true && canManageBots(request),
       recheckMobile: executionCheck(request),
       clientScope: isMobile ? 'mobile' : 'desktop',
       deviceId: isMobile ? view.deviceId : 'desktop',

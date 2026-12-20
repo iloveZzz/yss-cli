@@ -119,7 +119,8 @@ function requestKey(group: Consultation, member: string) {
   return sha256(JSON.stringify(['consultation', group.root, member, group.attempt])).slice(0, 32)
 }
 
-function submit(ctx: RoundRuntimeContext, id: string, group: Consultation, member: string, retryImages: string[] = [], singleWaitingMember = false) {
+function submit(ctx: RoundRuntimeContext, id: string, group: Consultation, member: string, retryImages: string[] = [], singleWaitingMember = false,
+  workspaceAccess?: import('../related-folders.js').ScopeAccess) {
   const { bot } = readRoot(ctx, id, group.root)
   const conv = ctx.directoryRepo.find('botConversation', id)
   if (!conv || bot.contextStart !== conv.contextStart || !group.members.includes(member)) return stop('话题已重置或成员不在原名单内。')
@@ -130,12 +131,13 @@ function submit(ctx: RoundRuntimeContext, id: string, group: Consultation, membe
     requestId: requestKey(group, member),
     assistantId: member, prompt: group.attempt && count && !retryImages.length ? prompt + '\n（原提问含 ' + count + ' 张图片，本次未重新附图。仅据文字回答，缺少依据请明确指出。）' : prompt,
     version: Number(conv.version ?? 0), draftVersion: 0, grantId: null,
-  }, { fromGuidance: true, consultation: group, retryImages, singleWaitingMember })
+  }, { fromGuidance: true, consultation: group, retryImages, singleWaitingMember, workspaceAccess })
 }
 
 // Waiters are represented by the accepted roster, not fabricated running jobs.
 // A waiting member has never had a job. Recovery uses the same key and scope as the original dispatch.
-export async function nextConsultation(ctx: RoundRuntimeContext, id: string, group: Consultation, previous: string) {
+export async function nextConsultation(ctx: RoundRuntimeContext, id: string, group: Consultation, previous: string,
+  workspaceAccess?: import('../related-folders.js').ScopeAccess) {
   if (group.attempt || ctx.isClosing()) return
   for (const member of group.members.slice(group.members.indexOf(previous) + 1)) {
     if (ctx.isClosing()) return
@@ -146,7 +148,7 @@ export async function nextConsultation(ctx: RoundRuntimeContext, id: string, gro
     if (view.rounds.some(row => !terminalJobStatus(String(row.status)))) return
     if (view.rounds.some(row => asObject(asObject(row.bot).consultation).root === group.root && asObject(row.bot).assistantId === member)) continue
     try {
-      await submit(ctx, id, group, member)
+      await submit(ctx, id, group, member, [], false, workspaceAccess)
       return
     } catch (error) {
       if (ctx.store.jobByRequest(requestId) || ctx.pendingAccepts.has(requestId)) return

@@ -4,7 +4,7 @@ import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
 import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
-import { channelDestination, routingScope } from '../../../../protocol/contracts/bot-professional-routing.js'
+import { channelMessage, routingScope } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { guideRecipient } from '../../../../protocol/bot-guidance.js'
 import { botRuntimeSchema } from '../admin/admin-types-and-options.js'
 import { activeTurnGuideSchema } from '../../../../protocol/contracts/mobile.js'
@@ -24,6 +24,7 @@ export interface GuideActorContext {
   readonly homeOwner: boolean
   readonly workspaceAccess?: import('../related-folders.js').ScopeAccess
   readonly lookupOnly?: boolean
+  readonly allowDeferredReply?: boolean
   readonly recheckMobile?: () => void
 }
 
@@ -92,6 +93,8 @@ export async function guideActiveRound(
   const members = asObject(channel?.settings).memberIds
   const channelMemberIds = Array.isArray(members) ? members.map(String) : []
 
+  if (input.sendAfterReply && (!actor.allowDeferredReply || actor.clientScope !== 'desktop' || input.mode !== 'steer' || !channel))
+    throw new WorkbenchError('FORBIDDEN', '仅可在本机向当前频道接手人发送补充。', 403)
   const key = createHash('sha256').update(JSON.stringify([input, actor.deviceId])).digest('hex')
   let cursor = 0
   let pending = false
@@ -152,7 +155,7 @@ export async function guideActiveRound(
   const queueScope=typeof bot.matterId==='string'?{matterId:bot.matterId,assistantId:currentAssistantId,originJobId:jid,
     expectedRuntime:bot.requestedRuntime??bot.runtime,projectId:asObject(conv.checkout).projectId}:{}
   if (conv.delegationIsolated || (input.matterId && input.matterId!==bot.matterId)) {
-    throw new WorkbenchError('FORBIDDEN', '请在原频道事项中跟进，不能直接改向隔离分工。', 403)
+    throw new WorkbenchError('FORBIDDEN', '请在原频道中跟进，不能直接改向隔离分工。', 403)
   }
 
   if (terminalJobStatus(status) || !ctx.activeJobs.has(jid) || ctx.contextSync?.isConversationInvalidated(convId)) {
@@ -266,10 +269,14 @@ export async function guideActiveRound(
         )
       }
 
+      let deliveryTag: string | undefined
       if (bot.routingScope) {
         const member = ctx.matters?.context(convId).capability?.(currentAssistantId)
         if (!member || member.blocked || routingScope(member) !== bot.routingScope)
           throw new WorkbenchError('CONFLICT', '原接手人的接收范围有变，已保留追加内容。', 409)
+        if (input.sendAfterReply && !bot.matterId && !bot.consultation && !bot.fromQueuedNote && !bot.delegationWakeup &&
+            !bot.delegation && !isMandateRound && (member.projectId ?? null) === (asObject(bot.checkout).projectId ?? null))
+          deliveryTag = member.deliveryTag
       }
       const active = ctx.activeJobs.get(jid)
       const host = active?.host ?? (typeof bot.host === 'string' ? bot.host : '')
@@ -356,12 +363,15 @@ export async function guideActiveRound(
       if (!ctx.queuedNotes) {
         throw new WorkbenchError('CONFLICT', '当前宿主暂不支持轮中注入，且下轮排队服务不可用，原指令已保留在输入框。', 409)
       }
+      if (ctx.activeJobs.get(jid) !== running || running.controller.signal.aborted)
+        throw new WorkbenchError('CONFLICT', '原答复已结束，补充未发送，请在话题中继续。', 409)
       const note = ctx.queuedNotes.enqueue({
         targetKind: 'conversation',
         targetId: convId, ...queueScope,
+        ...(deliveryTag && { originJobId: jid, assistantId: currentAssistantId, autoContinueReadOnly: true }),
         content: input.text,
         author: actor.deviceName || actor.deviceId,
-      })
+      }, { channelDeliveryTag: deliveryTag })
       ctx.store.commitEffects({
         events: [
           {
@@ -387,7 +397,8 @@ export async function guideActiveRound(
         steerId,
         degradedToQueue: true,
         queuedNoteId: note.id,
-        message: '当前宿主暂不支持轮中注入，已自动转入下轮排队；可一键改用「立即中止并改向」（将自动撤回刚入队项防重复执行）。',
+        message: deliveryTag ? '当前答复完成后将交给原成员只读答复，可撤回。'
+          : '暂时无法立即补充，已保留原文，稍后可手动发送。',
       }
     }
 
@@ -417,9 +428,9 @@ export async function guideActiveRound(
       throw new WorkbenchError('CONFLICT', '分别答复只允许追加给当前接手人。请把新问题放入下轮队列。', 409)
     }
     const context = channel && !bot.matterId && actor.clientScope !== 'mobile' ? ctx.matters?.context(convId) : undefined
-    const smart = context?.routing?.enabled
-    const destination = smart && context ? channelDestination(input.text, [target.id], context.roles ?? {}, false,
-      context.capability, { routing: context.routing }) : undefined
+    const smart = !!context
+    const destination = smart && context ? channelMessage(input.text, [target.id], context.roles ?? {},
+      context.capability, { routing: context.routing, hostId: context.hostId, defaultId: context.defaultAssistantId }) : undefined
     const cap = smart && context ? context.capability?.(target.id) : undefined
     if (smart && (!cap?.deliveryTag || destination?.mode !== 'direct'))
       throw new WorkbenchError('CONFLICT', destination?.reason || '改向目标不可用，请先核对。', 409)

@@ -1,3 +1,4 @@
+import { scenarioHomeRegistration } from './admin/scenario-home-registration.js'
 import { templateRouting, type ChannelRouting } from '../../../protocol/contracts/bot-professional-routing.js'
 import { assertAssignedCoordinator, memberUnassigned, retainedMemberSettings } from '../domain/channel-member-skills.js'
 import { CreationProjects } from './creation-projects.js'
@@ -1421,10 +1422,8 @@ export class BotConversationalSetupService {
         }
         records.push({ kind: BOT_CONVERSATION_KIND, id: convId, payload: conv })
         catalog.channels.push({
-          id: cid,
-          version: 0,
-          folderId: fid,
-          currentId: convId,
+          id: cid, version: 0, folderId: fid, currentId: convId,
+          ...scenarioHomeRegistration(this.directoryRepo, proposal, op.mainProjectId, memberIds, catalog.assistants),
           ...(op.mainProjectId ? { creationProjectId: op.mainProjectId } : {}),
           settings: {
             name: op.name,

@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { apiRequest, errorMessage } from '@/services/workbench'
-import type { ChannelSkillNeed } from '../hooks/useChannelIntake'
+import type { ChannelSkillNeed } from '../hooks/useChannelRoster'
 
 type Skill = { name: string; state: string; active: boolean; assignable: boolean; source?: string; fingerprint?: string; manualOnly: boolean; extra: boolean }
 type Member = { id: string; profile: string; name: string; projectName: string; scope: string; projectSource: string; reason: string;
@@ -134,7 +134,7 @@ watch([opened, () => props.conversationId], ([isOpen]) => {
               <ChevronDown :size="16" />
             </summary>
             <p v-if="m.reason" class="text-muted-foreground">{{ m.reason }}</p>
-            <p v-if="m.profile === 'custom' && !m.skills.length" class="text-muted-foreground">自定义角色无 CLI 默认技能。专职协调员使用事项分工工具。</p>
+            <p v-if="m.profile === 'custom' && !m.skills.length" class="text-muted-foreground">自定义角色无 CLI 默认技能。专职协调员可以调用频道成员。</p>
             <p v-if="needs && !m.skills.length" class="text-muted-foreground">当前工程没有对应的默认技能来源，请在频道设置中核对。</p>
             <template v-if="!needs && candidates(m).length">
               <label class="choice">

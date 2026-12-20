@@ -473,13 +473,11 @@ defineExpose({ show })
             <small>{{plan.input.targets[entry.role].entryId}} · {{plan.members.filter(m=>m.role===entry.role).map(m=>m.name).join('、')}}</small>
           </section>
           <p v-if="plan.inChannelProject && plan.status==='preview'">将在频道登记工程内创建独立 Git 仓库。登记工程可能显示未跟踪目录，不会自动暂存或提交这些目录。</p>
-          <p>{{plan.createMap?'新建':'复用'}} {{plan.mapFile}}，登记工程并更新频道分工。测试仅使用事项授权的工程。</p>
+          <p>{{plan.createMap?'新建':'复用'}} {{plan.mapFile}}，登记工程并更新频道分工。成员只能在自己的工程和权限内工作。</p>
           <p v-if="plan.localState">本机缓存 .yss/home-local.json · {{ plan.localState==='verified'?'已核实':'仅在忽略且未跟踪时写入' }}</p>
           <p v-if="plan.directories?.length">将在 Spec 仓补建目录 {{plan.directories.join('、')}}。</p>
           <p v-if="plan.readOnly">此频道仍保留只读访问，接入工程不会自动开放写入。</p>
           <p v-if="plan.newTopic">将保留当前话题为历史，并在新话题中绑定产品 Home。</p>
-          <p v-if="plan.transfersMatter">未派工的 Home 事项将随新话题保留原目标和主持人。继续前需重新核对 Home 成员、接收范围和授权。</p>
-          <p v-else-if="plan.hasMatters">原事项保留当前授权。使用新工程前请在事项内核对并采用新的 Home 范围。</p>
           <p v-if="plan.entries.some(e=>plan?.input.targets[e.role].kind==='new')">新建目录将初始化 Git 并建立首次空提交，仅提交勾选仓的生成文件，不推送。</p>
           <p v-if="plan.input.verify">{{plan.input.verify==='start'?'离线构建与启动自检，完成后停止':'离线构建'}} · 仅处理本次新建应用</p>
           <p v-if="plan.status==='confirmSkills' && !busy">应用已生成，请核对实际技能变更并确认安装。</p>

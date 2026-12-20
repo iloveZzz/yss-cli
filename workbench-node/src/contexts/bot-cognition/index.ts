@@ -1,4 +1,3 @@
-export { requiredRecipients } from './application/matters/matter-routing.js'
 export {
   compileMemoryContext,
   formatSkillPointerIndexBlock,

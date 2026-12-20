@@ -79,7 +79,7 @@ const DSH_READONLY_PATTERNS = [
   /^\/bots\/(assistants|channels)\/[A-Za-z0-9_.:-]+\/history(?:\/[0-9a-f]{32}\/preview)?$/,
   /^\/bots\/assistants\/[A-Za-z0-9_.:-]+\/(memory-journal|effective-context|configuration)$/,
   /^\/bots\/conversations\/[0-9a-f]{32}\/handoff$/,
-  /^\/bots\/conversations\/[0-9a-f]{32}\/matters$/,
+  /^\/bots\/conversations\/[0-9a-f]{32}\/channel$/,
   /^\/bots\/delegations\/conversations\/[0-9a-f]{32}$/,
   /^\/projects\/[A-Za-z0-9_.:-]+\/facts(?:\/export)?$/,
   /^\/verifiers\/credentials\/[0-9a-f]{32}$/,

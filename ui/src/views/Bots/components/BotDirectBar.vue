@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef } from 'vue'
-import { ContactRound, Ellipsis, Layers, LoaderCircle, Monitor, RotateCcw, Send, SlidersHorizontal, Square } from '@lucide/vue'
+import { ContactRound, Ellipsis, LoaderCircle, Monitor, RotateCcw, SlidersHorizontal, Square } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import type { Assistant, BotRound } from '@/services/workbench-bots'
-import type { DirectRequest } from '@yss/protocol/contracts/bot-direct.js'
-import { directState } from '../hooks/useDirectRequests'
 import BotAvatar from './BotAvatar.vue'
 
 const props = defineProps<{
@@ -19,19 +17,13 @@ const props = defineProps<{
   active?: BotRound
   stopping: boolean
   stopped: boolean
-  pending?: DirectRequest
-  linked?: DirectRequest
   busy: boolean
-  canPropose: boolean
 }>()
 const emit = defineEmits<{
   scope: [event: Event]
   stop: []
   retry: []
   check: []
-  progress: [item: DirectRequest]
-  preview: []
-  propose: []
 }>()
 const pane = shallowRef<'assistant' | 'service'>()
 const primary = computed(() => {
@@ -39,9 +31,6 @@ const primary = computed(() => {
   if (props.active) return { state: props.stopping ? '停止核对中' : props.active.status === 'waitingInput' ? '等待答复' : '回复中',
     tone: 'text-primary', label: '停止回复', icon: Square, action: 'stop' }
   if (props.stopped) return { state: '已停止', tone: 'text-muted-foreground', label: '重新回答', icon: RotateCcw, action: 'retry' }
-  if (props.pending) return { state: '待转交', tone: 'text-(--ap-wait)', label: '预览转交', icon: Send, action: 'preview' }
-  if (props.linked) return { state: directState(props.linked), tone: props.linked.link?.pendingAuthorization
-    ? 'text-(--ap-wait)' : 'text-primary', label: '查看进度', icon: Layers, action: 'progress' }
   if (props.unavailable) return { state: props.readiness, tone: 'text-destructive', label: '检查服务', icon: Monitor, action: 'service' }
   return { state: props.readiness, tone: props.readiness === '已就绪' ? 'text-(--ap-good)' : 'text-muted-foreground',
     label: '运行设置', icon: SlidersHorizontal, action: 'scope' }
@@ -51,8 +40,6 @@ function run(event: Event) {
     case 'service': inspect('service', event); break
     case 'stop': emit('stop'); break
     case 'retry': emit('retry'); break
-    case 'preview': emit('preview'); break
-    case 'progress': if (props.linked) emit('progress', props.linked); break
     default: emit('scope', event)
   }
 }
@@ -92,10 +79,6 @@ function restore(event: Event) {
         <DropdownMenuItem @select="inspect('assistant')"><ContactRound />助手信息</DropdownMenuItem>
         <DropdownMenuItem v-if="primary.action !== 'scope'" @select="emit('scope', $event)"><SlidersHorizontal />运行设置</DropdownMenuItem>
         <DropdownMenuItem v-if="!offline" @select="inspect('service')"><Monitor />本机执行状态</DropdownMenuItem>
-        <DropdownMenuItem v-if="canPropose" @select="emit('propose')"><Send />预览转交本次输入</DropdownMenuItem>
-        <DropdownMenuItem v-if="linked && primary.action !== 'progress'" :disabled="offline" @select="emit('progress', linked)">
-          <Layers />查看原事项
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   </header>
@@ -110,7 +93,7 @@ function restore(event: Event) {
           <strong>{{ assistant.settings.name }}</strong></div>
         <p v-if="assistant.settings.title !== assistant.settings.name">{{ assistant.settings.title }}</p>
         <p>本话题范围 · {{ scope }}</p>
-        <p class="text-xs text-muted-foreground">转交前可以核对接收人和摘要。更改本话题范围不会授予频道权限。</p>
+        <p class="text-xs text-muted-foreground">更改本话题范围不会授予频道权限。</p>
       </div>
       <p v-else class="text-sm">检查服务只更新连接与运行状态，输入会保留，恢复后不会自动重发。</p>
       <DialogFooter>

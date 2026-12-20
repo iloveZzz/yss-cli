@@ -502,7 +502,7 @@ interface TopicGitSummary {
   skipped?: { path: string; reason: string }[]
 }
 export interface BotRound extends JobRecord {
-  bot: { directRetryOf?: string; contextStart?: string; continuation?: ChannelOrigin; intakeId?: string; retryOf?: string; routingScope?: string; topicAudience?: { visibility: 'direct' | 'channel' }; routeReason?: string
+  bot: { fromQueuedNote?: boolean; directRetryOf?: string; contextStart?: string; continuation?: ChannelOrigin; intakeId?: string; retryOf?: string; routingScope?: string; topicAudience?: { visibility: 'direct' | 'channel' }; routeReason?: string
     approvedOpinions?: { root: string; roundIds: string[] }
     consultation?: import('@yss/protocol/contracts/bot-professional-routing.js').Consultation
     conversationId: string; matterId?: string; recipientIds?: string[]; assistantId: string; assistantName: string; assistantProfile: BotProfile
@@ -777,15 +777,9 @@ export interface BotHomeWorkspace {
 export interface BotSend {
   retryRoundId?: string
   approvedOpinions?: { root: string; roundIds: string[]; hostTag: string }
-  routeDecision?: string
+  approveChannelWrites?: string[]
   deliveryTags?: Record<string, string>
-  matterId?: string
-  confirmedMatterVersion?: number
-  draftMatterId?: string
-  replyMatterId?: string
-  newMatter?: boolean
   recipientIds?: string[]
-  audience?: import('./workbench-matters').AudienceChoice
   expectedHostId?: string
   channelProject?: string
   expectedChannelProject?: string
@@ -1155,6 +1149,7 @@ export interface BotWatcherItem {
 }
 
 export interface BotQueuedNoteItem {
+  matterId?: string
   id: string
   revision: number
   targetKind: 'mandate' | 'conversation'
@@ -1443,6 +1438,7 @@ export interface QueueRecipient {
   expectedRuntime: BotRuntime
 }
 export interface TurnGuide {
+  sendAfterReply?: true
   requestId: string
   assistantId?: string
   expectedAssistantVersion?: number
