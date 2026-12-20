@@ -92,10 +92,7 @@ pub(in crate::workbench::local_scan) fn effective_scope(
         let excluded = field(applied, "excludedScope");
         match field(applied, "responseKind") {
             "answer"
-                if q["status"] == "resolved" && !field(applied, "answer").trim().is_empty() =>
-            {
-                ()
-            }
+                if q["status"] == "resolved" && !field(applied, "answer").trim().is_empty() => {}
             "defer"
                 if q["status"] == "deferred"
                     && !excluded.trim().is_empty()
