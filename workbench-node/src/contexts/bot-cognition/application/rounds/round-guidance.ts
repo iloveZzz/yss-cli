@@ -1,3 +1,4 @@
+import { captureAccess } from '../task-access.js'
 import { operationIntent } from './operation-intent.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
@@ -86,6 +87,9 @@ export async function guideActiveRound(
 
   const conv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
   if (!conv) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+  const queued = (actor.workspaceAccess || actor.clientScope === 'mobile') && !bot.matterId ? {
+    taskAccess: captureAccess(ctx.directoryRepo, conv), projectId: String(asObject(conv.checkout).projectId ?? '') || null,
+  } : undefined
   const catalogRaw = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
   const assistants = asArray(catalogRaw?.assistants)
   const channels = asArray(catalogRaw?.channels)
@@ -221,7 +225,7 @@ export async function guideActiveRound(
         targetId: convId, ...queueScope,
         content: input.text,
         author: actor.deviceName || actor.deviceId,
-      })
+      }, queued)
       return {
         ok: true,
         mode: 'queue',
@@ -251,7 +255,7 @@ export async function guideActiveRound(
           targetId: convId, ...queueScope,
           content: input.text,
           author: actor.deviceName || actor.deviceId,
-        })
+        }, queued)
         return {
           ok: true,
           mode: 'steer',
@@ -371,7 +375,7 @@ export async function guideActiveRound(
         ...(deliveryTag && { originJobId: jid, assistantId: currentAssistantId, autoContinueReadOnly: true }),
         content: input.text,
         author: actor.deviceName || actor.deviceId,
-      }, { channelDeliveryTag: deliveryTag })
+      }, { ...queued, channelDeliveryTag: deliveryTag })
       ctx.store.commitEffects({
         events: [
           {
@@ -397,7 +401,7 @@ export async function guideActiveRound(
         steerId,
         degradedToQueue: true,
         queuedNoteId: note.id,
-        message: deliveryTag ? '当前答复完成后将交给原成员只读答复，可撤回。'
+        message: deliveryTag ? '当前答复完成后将按发送时权限交给原成员处理，可撤回。'
           : '暂时无法立即补充，已保留原文，稍后可手动发送。',
       }
     }
@@ -506,13 +510,13 @@ export async function guideActiveRound(
           grantId: null,
         },
         {
-          fromGuidance: true,
+          fromGuidance: true, taskAccess: queued?.taskAccess,
           clientScope: actor.clientScope,
           mobileDeviceId: actor.deviceId,
           recheckMobile: actor.recheckMobile,
           mobileDeviceName: actor.deviceName,
           homeOwner: actor.homeOwner,
-          workspaceAccess: bot.scopeVersion ? actor.workspaceAccess : undefined,
+          workspaceAccess: actor.workspaceAccess,
         },
       )
       return {

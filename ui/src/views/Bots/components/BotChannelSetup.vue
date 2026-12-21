@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import SingleSelect from '@/components/SingleSelect.vue'
 import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
-import { channelFolderName, channelSeatCanEdit, coordinatorScenarioId } from '@yss/protocol/contracts/bot-setup-scenarios.js'
+import { channelFolderName, coordinatorScenarioId } from '@yss/protocol/contracts/bot-setup-scenarios.js'
 import type { SetupScenarioCatalogItem, SetupScenarioCatalogView, instantiateSetupScenario } from '@/services/workbench-bots'
 import { errorMessage } from '@/services/workbench'
 import { previewChannelSkills, type ChannelSkillsPreview, botPermissionLabels, type BotPermission, type BotRuntime } from '@/services/workbench-bots'
@@ -19,7 +19,7 @@ import { botRuntimeLabel } from './bot-runtime-label'
 import BotAvatar from './BotAvatar.vue'
 
 export type ChannelSetupInput = Pick<Parameters<typeof instantiateSetupScenario>[1],
-  'unassignedRoles' | 'skillPreviewDigest' | 'prototypePreview' | 'customName' | 'starterCaseId' | 'coordinatorRole' | 'defaultRole' | 'memberOverrides' | 'memberProjects' | 'reuseExistingMembers' | 'memberRuntimes' | 'memberPermissions' | 'riskAcknowledged' | 'expectedChannel'>
+  'unassignedRoles' | 'skillPreviewDigest' | 'prototypePreview' | 'customName' | 'starterCaseId' | 'coordinatorRole' | 'defaultRole' | 'memberOverrides' | 'memberProjects' | 'reuseExistingMembers' | 'memberRuntimes' | 'memberPermissions' | 'channelAccess' | 'riskAcknowledged' | 'expectedChannel'>
 
 const props = defineProps<{
   defaultRuntime?: BotRuntime | null
@@ -84,6 +84,7 @@ const projectOptions = computed(() => props.catalog.projects.map(p => ({ label: 
 const starter = computed(() => props.scenario.examples.find(item => item.caseId === starterCaseId.value))
 
 const custom = ref<Record<string, BotRuntime>>({})
+const channelAccess = ref<BotPermission>('fullAccess')
 const permissions = ref<Record<string, BotPermission>>({})
 const permissionOptions = [
   { label: '完全访问', value: 'fullAccess' }, { label: '先询问', value: 'requestEdit' }, { label: '仅工作区', value: 'readOnly' },
@@ -111,16 +112,15 @@ const activeMembers = computed(() => seats.value
     const projectId = props.projectId && !dedicated && !unassigned ? projects.value[role] : undefined
     const target = unassigned ? '' : projectId || props.projectId
     const scope = props.projectId ? (projectName(props.projectId) ?? '不可用') + ' · 跟随主工程' : '仅本次材料'
-    const binding = unassigned ? '未分配 · 只读' : projectId ? (projectName(projectId) ?? '不可用') + ' · 单独指定' : scope
+    const binding = unassigned ? '工程未分配' : projectId ? (projectName(projectId) ?? '不可用') + ' · 单独指定' : scope
     const runtime = creating ? custom.value[role] ?? props.defaultRuntime : existing?.runtime
     const source = !creating ? '沿用原设置' : custom.value[role] ? '单独设置' : '跟随顶部'
     const runtimeDiffers = !!existing && runtimeKey(runtime) !== runtimeKey(props.defaultRuntime)
-    const editable = channelSeatCanEdit(props.scenario.id, role, m.cliProfile, target)
-    const permission: BotPermission = !editable ? 'readOnly' : creating
+    const permission: BotPermission = creating
       ? permissions.value[role] ?? 'fullAccess' : existing?.permission ?? 'readOnly'
-    const access = !editable ? '只读' : botPermissionLabels[permission]
+    const access = botPermissionLabels[permission]
     return { ...m, selection, projectId, unassigned, existing, dedicated, name, suggested, scope, target, binding, creating,
-      runtime, source, runtimeDiffers, editable, permission, access }
+      runtime, source, runtimeDiffers, permission, access }
   }))
 type Member = typeof activeMembers.value[number]
 const professional = computed(() => activeMembers.value.filter(m => !m.dedicated))
@@ -134,7 +134,7 @@ function bindingOptions(member: Member) {
   return [
     { label: member.scope, value: '' },
     ...(rnd.value && ['backend', 'frontend'].includes(member.cliProfile)
-      ? [{ label: '未分配 · 只读', value: unassignedValue }] : []),
+      ? [{ label: '工程未分配', value: unassignedValue }] : []),
     ...projectOptions.value.map(p => ({ ...p, label: p.label + ' · 单独指定' })),
   ]
 }
@@ -211,6 +211,7 @@ watch(() => props.preparation, prepared => {
     starterCaseId.value = draft.starterCaseId ?? ''
     overrides.value = { ...draft.memberOverrides }
     custom.value = structuredClone(draft.memberRuntimes ?? {})
+    channelAccess.value = draft.channelAccess ?? 'fullAccess'
     permissions.value = { ...draft.memberPermissions }
     prototypePreview.value = confirmed.value = false
   }
@@ -251,10 +252,10 @@ const skillsByRole = computed(() => new Map(skillPreview.value?.seats.map(seat =
       item.fingerprint?.slice(0,10), item.manualOnly ? '仅手动' : ''].filter(Boolean).join(' · ')).join('\n'),
   }]
 })))
-const elevated = computed(() => created.value.filter(m => m.permission !== 'readOnly'))
+const elevated = computed(() => channelAccess.value !== 'readOnly' || created.value.some(m => m.permission !== 'readOnly'))
 const channelRevision = () => JSON.stringify([
   props.scenario.id, props.projectId, channelName.value, folderName.value, starterCaseId.value, effectiveAnswer.value,
-  hostRole.value, mode.value, runtimeKey(props.defaultRuntime), props.preparation?.id,
+  channelAccess.value, hostRole.value, mode.value, runtimeKey(props.defaultRuntime), props.preparation?.id,
   activeMembers.value.map(m => [m.roleScenarioId, m.selection, m.projectId, m.unassigned, m.name, m.permission, runtimeKey(m.runtime),
     m.source, m.existing?.version, m.existing?.optionsRevision]),
 ])
@@ -290,7 +291,7 @@ const roster = shallowRef<HTMLElement>()
 const mainDirectory = computed(() => projectCheck.rows.find(row => row.projectId === props.projectId)?.directory)
 const emptyMain = computed(() => mainDirectory.value === 'empty' || mainDirectory.value === 'metadata')
 const offerProject = computed(() => props.canPrepare && !props.preparation && (!props.projectId || emptyMain.value))
-const needsReview = computed(() => !!elevated.value.length && !confirmed.value)
+const needsReview = computed(() => elevated.value && !confirmed.value)
 const canSubmit = computed(() => !props.busy && !props.disabled && !problem.value && !projectCheck.blocked && !needsReview.value)
 const step = computed(() => {
   if (offerProject.value || projectCheck.blocked) return 1
@@ -326,6 +327,7 @@ function creationDraft(): PreparationConfig {
     memberOverrides: targets.value.memberOverrides,
     memberRuntimes: Object.fromEntries(created.value.filter(m => custom.value[m.roleScenarioId])
       .map(m => [m.roleScenarioId, custom.value[m.roleScenarioId]!])),
+    channelAccess: channelAccess.value,
     memberPermissions: Object.fromEntries(created.value.map(m => [m.roleScenarioId, m.permission])),
   }
 }
@@ -340,7 +342,7 @@ function submit() {
         name: m.name, version: m.existing?.version, optionsRevision: m.existing?.optionsRevision,
       }])),
     },
-    riskAcknowledged: !!elevated.value.length && confirmed.value,
+    riskAcknowledged: elevated.value && confirmed.value,
     reuseExistingMembers: false,
     memberProjects: targets.value.memberProjects,
     unassignedRoles: targets.value.unassignedRoles.length ? targets.value.unassignedRoles : undefined,
@@ -488,7 +490,7 @@ function submit() {
             <span v-else>{{ m.binding }}</span>
           </div>
           <div class="seat-access">
-            <SingleSelect v-if="m.creating && m.editable" :aria-label="m.roleName + '权限上限'"
+            <SingleSelect v-if="m.creating" :aria-label="m.roleName + '单聊默认权限'"
               :model-value="m.permission" :disabled="busy" :options="permissionOptions"
               @update:model-value="permissions[m.roleScenarioId] = $event as BotPermission" />
             <small v-else class="line"><ShieldCheck aria-hidden="true" />{{ m.access }}</small>
@@ -516,12 +518,15 @@ function submit() {
         <Checkbox v-model="prototypePreview" class="batch-checkbox" :disabled="busy || !skillPreview" />
         <span>允许预览绑定工程内的本地静态原型（{{ previewRoles.join('、') }}，仅本频道，直接创建时授权）</span>
       </label>
-      <label v-if="elevated.length" class="line confirmation access-review">
+      <div class="line">频道默认权限
+        <SingleSelect v-model="channelAccess" aria-label="频道默认权限" :disabled="busy" :options="permissionOptions" />
+      </div>
+      <label v-if="elevated" class="line confirmation access-review">
         <Checkbox v-model="confirmed" class="batch-checkbox" :disabled="busy" />
         <span>我已核对成员、工程、运行工具和权限。完全访问可在有效工作区直接写入。</span>
       </label>
-      <small>{{ projectId ? '新助手单聊绑定各自负责的工程。点名或自动匹配一位助手时，沿用该助手在负责工程上的权限。未分配成员仅使用本次材料。' : '未绑定工程时只用本次材料，预选的技能在频道中暂不加载。' }}
-        {{ mode === '成员兼任' ? '兼任者不能自行批准。' : '专职协调员只读。' }}</small>
+      <small>{{ projectId ? '新助手单聊绑定各自负责的工程。频道话题跟随频道权限。未分配成员仅使用本次材料。' : '未绑定工程时只用本次材料，预选的技能在频道中暂不加载。' }}
+        {{ mode === '成员兼任' ? '兼任者不能自行批准。' : '接手成员的单聊权限不影响频道。' }}</small>
       <footer tabindex="-1">
         <small v-if="problem === checkingSkills" role="status">{{ checkingSkills }}</small>
         <p v-else-if="problem || error" role="alert" class="line text-destructive"><CircleAlert />{{ problem || error }}</p>

@@ -133,12 +133,12 @@ export class DelegationWorktrees {
     if (t.matterId && (cleanup || !write) && !this.state.ports?.canReviewMatterTree?.(t,paths,cleanup))
       throw new WorkbenchError('FORBIDDEN','当前频道成员或授权范围不允许核对这份工作树。',403)
     if (t.matterId && write && !cleanup) this.ledger.matterPolicy(t.matterId)?.authorize(t,'read')
-    if (scope.mode === 'blocked' || scope.reason || write && (options.permission === 'readOnly' || t.effectivePermission === 'readOnly') ||
+    if (scope.mode === 'blocked' || scope.reason || write && t.effectivePermission === 'readOnly' ||
         paths.some(p => scope.mode === 'selected' && !Object.keys(scope.directories).some(dir => p.startsWith(dir+'/'))) ||
         write && !cleanup && t.matterId && ![undefined,...paths].every(p =>
           this.state.ports?.canWriteMatter?.(t.matterId!,t.calleeAssistantId,target.projectId,this.grantIdentity(t,target),p)))
       throw new WorkbenchError('FORBIDDEN','当前参与者、目录或事项授权不覆盖本次操作。',403)
-    return digest([scope.mode,Object.keys(scope.directories).sort(),options.permission,options.delegation,caller,t.matterId,t.matterInvitationId,
+    return digest([scope.mode,Object.keys(scope.directories).sort(),options.delegation,caller,t.matterId,t.matterInvitationId,
       t.matterId && this.state.ports?.matterGrants?.(t)])
   }
   private grantIdentity(task:Task,target:Snapshot) {

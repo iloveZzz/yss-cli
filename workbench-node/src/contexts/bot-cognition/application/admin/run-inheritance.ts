@@ -49,6 +49,8 @@ export function runInheritance(conv: ModelRow, owner: ModelRow, options: StoredO
   const used = hasContext(conv, roundCount)
   const untouched = !used && !conv.version && !(conv.draft as ModelRow)?.version && !conv.grant && !conv.downgradedFromFullAccess
   const overrides = new Set(runFields.filter(k => Array.isArray(conv.runOverrides) && conv.runOverrides.includes(k)))
+  // A stored value may have been chosen explicitly, even when equal to its parent.
+  if (conv.permission != null) overrides.add('permission')
   const pending: RunField[] = []
   const automatic: RunField[] = []
   for (const key of runFields) {
@@ -57,9 +59,7 @@ export function runInheritance(conv: ModelRow, owner: ModelRow, options: StoredO
     if ((legacy && !untouched) || (used && (key === 'project' || key === 'runtime'))) pending.push(key)
     else automatic.push(key)
   }
-  // An old explicit value equal to the ceiling must not pin that ceiling forever.
-  const needsSync = !!automatic.length || (!pending.length && (legacy ||
-    (!overrides.has('permission') && conv.permission != null)))
+  const needsSync = !!automatic.length || (!pending.length && legacy)
   return {
     assistantVersion: Number(owner.version ?? 0), optionsRevision: options.revision,
     defaults, overrides: [...overrides], pending, automatic, needsSync, used, legacy,
@@ -89,7 +89,10 @@ export function resolveOverrides(
   const selected = runValues(after, options)
   const overrides = new Set(plan.overrides)
   for (const key of runFields) {
-    if (choices[key] === 'follow') overrides.delete(key)
+    if (key === 'permission' && !choices[key]) {
+      if (after.permission == null) overrides.delete(key)
+      else overrides.add(key)
+    } else if (choices[key] === 'follow') overrides.delete(key)
     else if (choices[key] === 'keep' || different(prior[key], selected[key])) overrides.add(key)
   }
   return [...overrides]

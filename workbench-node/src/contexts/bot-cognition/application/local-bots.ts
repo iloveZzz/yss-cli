@@ -6,8 +6,7 @@ import { runInheritance } from './admin/run-inheritance.js'
 import { channelRuntimeCatalog } from './channel-membership.js'
 import { safeHistoryText } from './handoff/conversation-history.js'
 import { readFullRoundAgentText } from './rounds/round-result-text.js'
-import { limitBotPermission } from '../../../protocol/contracts/bot-access.js'
-import { maxPermissionForBotProfile } from '../../../protocol/contracts/bot-profiles.js'
+import { captureAccess, displayedAccess, queuedAccess } from './task-access.js'
 import { z } from 'zod'
 const BOT_SETUP_PROPOSAL_KIND = 'botSetupProposal' as const
 const BOT_SETUP_RECEIPT_KIND = 'botSetupReceipt' as const
@@ -128,28 +127,23 @@ export class LocalBots {
 
   /** A new conversation may inherit its permission. Never expose assistant configuration or memory here. */
   mobilePermissionCeiling(id:string) {
-    const assistant=this.records().assistants.find(a=>a.id===id)
-    const opts=parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions',id))
-    const ceiling=maxPermissionForBotProfile(String(object(assistant?.settings).profile))
-    return limitBotPermission(limitBotPermission('requestEdit',opts.permission),ceiling)
+    return parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions',id)).permission
   }
 
-  mobileAssistantRevision(id: string) {
-    return this.directoryRepo.find('botAssistantOptions', id)?.revision
-  }
+  queuedAccess(id: string) { return queuedAccess(this.directoryRepo, id) }
+
+  mobileAssistantRevision(id: string) { return this.directoryRepo.find('botAssistantOptions', id)?.revision }
+  runPermission(conv: ModelRow) { return captureAccess(this.directoryRepo, conv).permission }
+  queuedPermission(task: unknown) { return displayedAccess(this.directoryRepo, task, 'fullAccess') }
 
   mobilePermissions(conversation: ModelRow) {
     const catalog = this.records()
     const channel = catalog.channels.find(row => row.id === conversation.ownerId)
     const recipients = channel ? object(channel.settings).memberIds : [conversation.ownerId]
-    const entries = catalog.assistants.flatMap(assistant => {
-      const id = String(assistant.id)
-      if (!Array.isArray(recipients) || !recipients.includes(id) || assistant.archived === true) return []
-      const opts = parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions', id))
-      const ceiling = maxPermissionForBotProfile(String(object(assistant.settings).profile))
-      const permission = object(conversation.checkout).projectId && !memberUnassigned(object(channel?.settings), id)
-        ? limitBotPermission(limitBotPermission(conversation.permission, opts.permission), ceiling) : 'readOnly'
-      return [[id, permission] as const]
+    const entries = catalog.assistants.flatMap(({id, archived}) => {
+      if (!Array.isArray(recipients) || !recipients.includes(id) || archived === true) return []
+      const eligible = object(conversation.checkout).projectId && !memberUnassigned(object(channel?.settings), String(id))
+      return [[String(id), eligible ? captureAccess(this.directoryRepo, conversation).permission : 'readOnly'] as const]
     })
     return Object.fromEntries(entries)
   }
@@ -270,9 +264,8 @@ export class LocalBots {
     const draft = visibleDraft(object(saved.draft))
     for (const round of rounds) {
       const bot = object(round.bot)
-      if (Array.isArray(bot.images) && bot.images.length > 0) {
-        bot.images = annotateImgs(bot.images)
-      }
+      if (Array.isArray(bot.images) && bot.images.length > 0) bot.images = annotateImgs(bot.images)
+      if (bot.taskAccess && !terminalJobStatus(String(round.status))) bot.liveAccessMode = displayedAccess(this.directoryRepo, bot.taskAccess, bot.accessMode)
     }
     const rawGrant = saved.grant && typeof saved.grant === 'object' && !Array.isArray(saved.grant)
       ? (saved.grant as ModelRow)
@@ -543,7 +536,7 @@ export class LocalBots {
       ...(fields.prepared && fields.text.trim() ? { prepared: fields.prepared } : {}),
       ...(routed ? { routingStart } : {}),
       ...(current.intakeId && (fields.text.trim() || nextImages.length)
-        ? { intakeId: current.intakeId, continuation: current.continuation } : {}),
+        ? { intakeId: current.intakeId, taskAccess: current.taskAccess, continuation: current.continuation } : {}),
       needsRecipient: current.needsRecipient === true && !selected, reference: fields.reference ?? null,
       ...(fields.recipientIds ? { recipientIds: [...new Set(fields.recipientIds)] } : {}),
       ...(fields.replyMatterId ? { replyMatterId: fields.replyMatterId } : {}),

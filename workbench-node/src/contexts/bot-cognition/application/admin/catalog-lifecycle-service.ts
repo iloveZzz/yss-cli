@@ -1,10 +1,11 @@
+import { channelPermission } from '../../../../protocol/contracts/bot-access.js'
+import { recordInheritedDrop } from '../task-access.js'
 import { assertAssignedCoordinator, memberUnassigned, retainedMemberSettings } from '../../domain/channel-member-skills.js'
 import { compositionFor, initializeProfile } from './skill-discovery-service.js'
 import { emptyComposition } from '../../domain/skill-composition.js'
 import { checkConsultationRemoval, checkCoordinator, pendingConsultations, routingForMembers } from '../channel-membership.js'
 import { coordinationDuty, coordinatorScenarioId } from '../../../../protocol/contracts/bot-setup-scenarios.js'
 import { z } from 'zod'
-import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { faceSchema, type Face } from '../../../../protocol/bot-interactions.js'
 import { chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../../protocol/bot-avatar.js'
 import { cleanupBots, ConversationDeletion } from './archive-cleanup.js'
@@ -137,21 +138,6 @@ export class CatalogLifecycleService {
           if (this.ctx.onManualConfigSnapshot) {
             records.push(...this.ctx.onManualConfigSnapshot('assistant', existingId, prior, curOpts, '手工编辑助手基础与模型设置'))
           }
-          if (isReviewBotProfile(nextProfile) && (priorProfile !== 'review' || curOpts.permission === 'fullAccess')) {
-            if (curOpts.permission !== 'readOnly') {
-              const revoked = this.config.collectScopeRevocations(existingId, null)
-              records.push(...revoked.filter(row => !records.some(record => record.kind === row.kind && record.id === row.id)))
-              records.push({
-                kind: BOT_OPTIONS_KIND,
-                id: existingId,
-                payload: {
-                  ...curOpts,
-                  permission: 'readOnly',
-                  revision: curOpts.revision + 1,
-                },
-              })
-            }
-          }
           catalog.assistants[idx] = {
             ...prior,
             settings: { ...mergedSettings, scenarioId: priorSettings.scenarioId, avatar: priorSettings.avatar, idleFace: priorSettings.idleFace },
@@ -171,7 +157,7 @@ export class CatalogLifecycleService {
           let sourceAvatar: BotAvatarChoice | undefined
           let newOptions: StoredOptions = {
             ...defaultOptions(),
-            permission: isReviewBotProfile(settings.profile) ? 'readOnly' : 'fullAccess',
+            permission: 'fullAccess',
           }
           if (typeof body.sourceId === 'string') {
             const sourceId = identifier.parse(body.sourceId)
@@ -191,7 +177,7 @@ export class CatalogLifecycleService {
               ...sourceOpts,
               skillComposition: { ...structuredClone(compositionFor(sourceOpts,String((source?.settings as ModelRow)?.profile ?? 'custom'))), revision: 0 },
               guiControl: defaultOptions().guiControl,
-              permission: isReviewBotProfile(settings.profile) ? 'readOnly' : sourceOpts.permission,
+              permission: 'fullAccess',
               revision: 0,
               memories: [],
               folders: copiedFolders,
@@ -322,7 +308,7 @@ export class CatalogLifecycleService {
           const assistant = { id, version: 0, folderId: channel?.folderId ?? null, archived: false,
             settings: { name, title: '频道协调员', profile: 'custom', scenarioId: coordinatorScenarioId,
               instruction: coordinationDuty, runtime: source.runtime, avatar: chooseBotAvatar(occupiedBotAvatars(catalog), id) } }
-          const options: StoredOptions = { ...defaultOptions(), permission: 'readOnly', memoryEnabled: false, skillComposition: emptyComposition() }
+          const options: StoredOptions = { ...defaultOptions(), permission: 'fullAccess', memoryEnabled: false, skillComposition: emptyComposition() }
           const conv = freshAssistantConversation(assistant, options)
           records.push({ kind: BOT_OPTIONS_KIND, id, payload: options }, { kind: BOT_CONVERSATION_KIND, id: String(conv.id), payload: conv })
           catalog.assistants.push(assistant)
@@ -335,7 +321,8 @@ export class CatalogLifecycleService {
         if (settings.memberIds.length > 100) throw new WorkbenchError('INVALID_INPUT', '频道人数已达上限。')
         const host = settings.coordinatorId
         checkCoordinator(settings.memberIds, host, assistants.get(host), parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, host)).delegation.canDelegate, this.ctx.store.directory)
-        settings.channelReadOnly = prior.channelReadOnly === true || !!settings.channelReadOnly
+        settings.permission ??= channelPermission(channel ? prior : settings)
+        delete settings.channelReadOnly
         settings.coordinationOnlyIds = settings.memberIds.filter(id =>
           (assistants.get(id)?.settings as ModelRow)?.scenarioId === coordinatorScenarioId ||
           (Array.isArray(prior.coordinationOnlyIds) && prior.coordinationOnlyIds.includes(id)))
@@ -373,10 +360,9 @@ export class CatalogLifecycleService {
             if (checkout && checkout.path !== target.rootPath)
               throw new WorkbenchError('CONCURRENT_CHANGE', '项目目录已变化，请重新核对。', 409)
             projectChange = '项目改为 ' + (checkout?.name ?? '仅讨论')
-            // Project changes never copy grants or broaden the previous topic ceiling.
+            // Changing the workspace revokes approvals but preserves the permission source.
             records.push({ kind: BOT_CONVERSATION_KIND, id: target.id, payload: {
               ...latest, checkout, unavailableProject: null, grant: null, version: target.version + 1,
-              permission: latest.permission === 'readOnly' ? 'readOnly' : 'requestEdit', channelPermissionSource: 'topic',
             } })
             channel.topicProjectId = mainProjectId ?? ''
           }
@@ -418,6 +404,7 @@ export class CatalogLifecycleService {
             }).join('、')
             const added = settings.memberIds.filter(id => !previous.includes(id))
             const changes = [
+              settings.permission !== channelPermission(prior) && '调整频道默认访问权限',
               settings.name !== prior.name && '名称改为 ' + settings.name,
               added.length && '加入 ' + names(added),
               removed.size && '移除 ' + names([...removed]),
@@ -431,6 +418,7 @@ export class CatalogLifecycleService {
             records.push(...this.ctx.onManualConfigSnapshot('channel', existingId, channel, undefined, changes.join('，') || '调整频道设置与成员分工'))
           }
           if ((prior.notificationMode ?? 'normal') !== settings.notificationMode) channel.notificationChangedAt = new Date().toISOString()
+          if (existingId) recordInheritedDrop(this.ctx.directoryRepo, records, existingId, channelPermission(prior), settings.permission)
           catalog.channels[idx] = { ...channel, settings: { ...settings, ...retained, skillComposition: prevChSettings.skillComposition }, version: (typeof channel.version === 'number' ? channel.version : 0) + 1 }
           if (channelRuleChanged && existingId) {
             stagedEvents.push(toContextEvent({
@@ -459,8 +447,8 @@ export class CatalogLifecycleService {
             const checkout = prepared.get(mainProjectId)
             if (!checkout) throw new WorkbenchError('CONFLICT', '项目尚未核对，无法绑定。', 409)
             conv.checkout = checkout
-            conv.permission = 'requestEdit'
-            conv.channelPermissionSource = 'topic'
+            conv.permission = null
+            conv.channelPermissionSource = 'channel'
           }
           selectedId = String(conv.id)
           records.push({ kind: BOT_CONVERSATION_KIND, id: selectedId, payload: conv })
@@ -578,11 +566,6 @@ export class CatalogLifecycleService {
           if (assistant.archived === true) throw new WorkbenchError('CONFLICT', '请先恢复已归档助手。', 409)
           const options = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, ownerId))
           const conv = freshAssistantConversation(assistant, options)
-          if (commandOptions?.capPermission === 'requestEdit' && options.permission === 'fullAccess') {
-            conv.permission = 'requestEdit'
-            conv.downgradedFromFullAccess = true
-            conv.runOverrides = ['permission']
-          }
           const binding = options.projectBinding
           if (binding.enabled && binding.projectId) {
             const projectId = binding.projectId
@@ -650,9 +633,8 @@ export class CatalogLifecycleService {
           selectedId = String(conv.id)
           if (checkout) {
             conv.checkout = checkout
-            // Resolve desktop access from the live recipient, never from an earlier task's grant.
-            conv.permission = mobile ? (body.permission === 'readOnly' ? 'readOnly' : 'requestEdit') : null
-            conv.channelPermissionSource = mobile ? 'mobile' : 'assistant'
+            conv.permission = null
+            conv.channelPermissionSource = 'channel'
             if (reuse && previous?.sandboxMode === 'required') conv.sandboxMode = 'required'
           }
           catalog.channels[channelIdx] = { ...channel, currentId: selectedId,

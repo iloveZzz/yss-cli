@@ -580,7 +580,8 @@ export function createWordDocumentBridge(input: {
   allowedDirs: string[]
   scopeBlocked: boolean
   guiBroker?: GuiRoundBroker
-  ensureWriteApproval: (target: { path: string; action: 'write' | 'edit' }, signal: AbortSignal) => Promise<void>
+  writable: () => 'requestEdit' | 'fullAccess'
+  ensureWriteApproval: (target: { path: string; action: 'write' | 'edit'; documentSummary?: string }, signal: AbortSignal) => Promise<void>
   verifyWriteScope: (path?: string) => Promise<void>
 }): Pick<EditServerOptions, 'onReadWordDocument' | 'onWriteWordDocument' | 'workspaceWordOnly'> {
   const { params, privateCwd, hasCheckout, allowedDirs, scopeBlocked, guiBroker, ensureWriteApproval, verifyWriteScope } = input
@@ -738,13 +739,14 @@ export function createWordDocumentBridge(input: {
             return { text: '生成 Word 文档失败，请核对模板和正文。', isError: true, errorCode: 'word_write_failed' }
           }
         }
-        if (params.matterId) await verifyWriteScope(normalizedRel)
-        if (params.accessMode === 'requestEdit') {
-          const effSignal = signal ?? params.controller.signal
-          await ensureWriteApproval({ path: normalizedRel, action: 'write' }, effSignal)
-          effSignal.throwIfAborted()
-        }
         await verifyWriteScope(normalizedRel)
+        if (input.writable() === 'requestEdit') {
+          const effSignal = signal ?? params.controller.signal
+          await ensureWriteApproval({ path: normalizedRel, action: 'write', documentSummary: '生成或替换 Word 文档 ' + normalizedRel }, effSignal)
+          await verifyWriteScope(normalizedRel)
+          effSignal.throwIfAborted()
+          input.writable()
+        }
         try {
           const result = writeWordDocument(request)
           if (params.matterId) params.onMatterWrite?.(normalizedRel)

@@ -1,8 +1,8 @@
+import { writableAccess } from './task-access.js'
 import { discoverAssistantSkillsWithContent } from './admin/skill-discovery-service.js'
 import { lstatSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
-import { maxPermissionForBotProfile } from '../../../protocol/contracts/bot-profiles.js'
 import { asObject } from './local-bot-prompt.js'
 import { visibleMembers, attachSiblings, boundHomeRoot, rootForRemovedMember, folderIdentity, localProjectMap, mountedRoots, overlapsProtectedRoot, projectChoice, resolveChoice, siblingAt, siblingCandidates,
   type WorkspaceMap, type WorkspaceChoice, type ScopeAccess } from './related-folders.js'
@@ -10,7 +10,7 @@ import { type SubagentScope, HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint, se
 import { computeBotFolderScope, parseBotAssistantOptions } from './admin/local-bots-admin.js'
 import { homeCommandAvailable, pinProjectCheckout, runHomeCommand } from '../../execution-sandbox/index.js'
 import { localReader, syncConventionalProjectSpecs, type BotHomeMap, type BotHomeMember, type SpecGovernanceRepository, type SpecReadModel, type Workbench } from '../../spec-governance/index.js'
-import { limitBotPermission } from '../../../protocol/contracts/bot-access.js'
+import { conversationPermission, limitBotPermission } from '../../../protocol/contracts/bot-access.js'
 import { missing } from '../../../kernel/paths.js'
 import { identifier, sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow } from '../../../store.js'
@@ -42,6 +42,7 @@ type RoundOptions = Pick<EditServerOptions, 'getContextWatermark' | 'resultBatch
   maps: WorkspaceMap[]
   access?: ScopeAccess
   fileOnly?: boolean
+  liveAccess: () => import('../../../protocol/contracts/bot-access.js').BotPermission
   accessMode: import('../../../protocol/contracts/bot-access.js').BotPermission
   allowFact: (root:string,path:string)=>boolean
   approveFact: (event:{path:string;action:'write'|'edit';preview?:()=>string|undefined},signal:AbortSignal)=>Promise<void>
@@ -177,12 +178,6 @@ export class BotHomeService {
     return this.repository.restored(this.restoreId(map, member, choice))
   }
 
-  private ceiling(id: string) {
-    const options = parseBotAssistantOptions(this.repository.assistantOptions(id))
-    const profile = String(asObject(this.repository.assistant(id)?.settings).profile ?? 'custom')
-    return limitBotPermission(options.permission, maxPermissionForBotProfile(profile))
-  }
-
   async folderSettings(id: string, pid: string, access: ScopeAccess) {
     const anchor = String(this.workbench.project(pid).rootPath)
     const options = parseBotAssistantOptions(this.repository.assistantOptions(id))
@@ -194,7 +189,7 @@ export class BotHomeService {
     const existing = mountedRoots(maps)
     const projects = this.store.rows('projects')
     const canManage = await access(pid, 'write').then(() => true, () => false)
-    const permission = canManage ? this.ceiling(id) : 'readOnly'
+    const permission = canManage ? options.permission : 'readOnly'
     const candidates = await Promise.all(siblingCandidates(anchor).map(async ({ id, name, root }) => {
       const choice = projectChoice(root, projects)
       const scope = await resolveChoice(choice, 'manual', options, access)
@@ -259,7 +254,7 @@ export class BotHomeService {
     const projectId = asObject(conversation.checkout).projectId
     const boundReadOnly = (homeUnavailable && !!maps[0]?.members[0]?.readOnly) ||
       (typeof projectId === 'string' && await access(projectId, 'write').then(() => false, () => true))
-    const permission = boundReadOnly ? 'readOnly' : limitBotPermission(conversation.permission, this.ceiling(String(conversation.ownerId)))
+    const permission = boundReadOnly ? 'readOnly' : conversationPermission(conversation.permission, options.permission)
     const lastProject = typeof snapshot?.lastProject === 'string' ? snapshot.lastProject : null
     const worktrees = asObject(snapshot?.worktrees)
     const lastCheckout = lastProject ? worktrees[lastProject] ?? null : null
@@ -350,8 +345,7 @@ export class BotHomeService {
             (boundProject.disposition === 'removed' && maps.some(map => map.localOnly))))) {
         throw new WorkbenchError('CONCURRENT_CHANGE', '绑定工程或助手目录范围已变化，请重新核对。', 409)
       }
-      return { settings, boundProject, permission: limitBotPermission(options.accessMode,
-        limitBotPermission(live.permission, this.ceiling(options.assistantId))) }
+      return { settings, boundProject, permission: options.liveAccess() }
     }
 
     const ensureMap = async (signal: AbortSignal) => {
@@ -558,7 +552,7 @@ export class BotHomeService {
       await authorize()
       if (target.root===bound.path && target.projectId===boundId) verifyBound=async()=>{
         const live=await authorize(true)
-        if (live.permission!==options.accessMode || target.viewOnly || member.readOnly)
+        if (live.permission==='readOnly' || target.viewOnly || member.readOnly)
           throw new WorkbenchError('FORBIDDEN','当前 Home 成员已不可写。',403)
       }
       const plainDirectory = member.extra === 'manual' && !lstatSync(join(target.root, '.git'), { throwIfNoEntry: false })
@@ -584,7 +578,7 @@ export class BotHomeService {
         (folder.mode !== 'selected' || within(Object.keys(folder.directories), rel))
       const recheck = async (writing = false) => {
         const fresh = await authorize(writing)
-        if (fresh.permission !== permission || JSON.stringify(fresh.folder) !== JSON.stringify(folder)) {
+        if (writing && fresh.permission === 'readOnly' || JSON.stringify(fresh.folder) !== JSON.stringify(folder)) {
           throw new WorkbenchError('FORBIDDEN', '成员权限已变化，请重新核对再继续。', 403)
         }
         if (!checkout) return
@@ -620,9 +614,10 @@ export class BotHomeService {
           beforeWrite: async event => {
             // The file bridge has validated the relative path, edit and protected objects at this point.
             options.checkWrite(fileKey(event.path), event.currentDigest,target.root,event.path)
-            if (permission === 'requestEdit' && options.allowFact(target.root,event.path)) {
+            const currentMode = writableAccess(options.liveAccess())
+            if (currentMode === 'requestEdit' && options.allowFact(target.root,event.path)) {
               await options.approveFact(event,signal)
-            } else if (permission === 'requestEdit') {
+            } else if (currentMode === 'requestEdit') {
               if (!writesApproved.has(target.root)) {
                 await recheck(true)
                 const answer = await askChoice('允许本轮在 ' + basename(target.root) + ' 写入？',
@@ -635,6 +630,10 @@ export class BotHomeService {
             const claim = await acquire()
             release = () => claim.release()
             await recheck(true)
+            if (writableAccess(options.liveAccess()) === 'requestEdit' && currentMode === 'fullAccess') {
+              await options.approveFact(event, signal)
+              await recheck(true)
+            }
             options.checkWrite(fileKey(event.path), event.currentDigest,target.root,event.path)
           },
           onFileRead: event => emit('agentFileRead', { ...evidence, ...event, receiptPath: fileKey(event.path) }),

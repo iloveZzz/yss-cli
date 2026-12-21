@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BotDelegatedApproval from './BotDelegatedApproval.vue'
 import { computed, shallowRef } from 'vue'
 import {
   ArrowUpRight,
@@ -334,6 +335,12 @@ async function handleReconcile(node: DelegationTreeNodeView) {
             {{ plainSummaryExcerpt(node.task.resultSummary, 140) }}
           </span>
         </div>
+        <BotDelegatedApproval
+          v-if="!readOnly && !node.maskedUnauthorized && node.canOpenConversation && node.task.status === 'waiting_human' &&
+            node.task.waitingType === 'writeApproval' && node.task.calleeConversationId && node.task.lastCalleeJobId"
+          :key="node.task.lastCalleeJobId + ':' + node.task.updatedAt"
+          :conversation-id="node.task.calleeConversationId" :job-id="node.task.lastCalleeJobId"
+          :stalled="stalled" @changed="emit('changed')" />
         <div v-if="!node.maskedUnauthorized && (node.receipt || node.task.matterId)" class="mt-1 flex flex-wrap items-center gap-2" data-row-control @click.stop>
           <Button v-if="node.task.matterId && !node.task.sourceTombstone" type="button" variant="link" size="sm" class="h-7 px-0 text-xs"
             @click="emit('openMatter', node.task.rootConversationId, node.task.matterId)">返回原话题</Button>

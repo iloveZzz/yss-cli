@@ -60,10 +60,18 @@ export function waitsForVerification(text: string) {
   return channelWork(text).verificationHandoff
 }
 
+// Route a standalone glossary edit as documentation work. File access still
+// comes from the selected member's live project and conversation permissions.
+export function glossaryUpdate(prompt: string) {
+  const text = instructionText(prompt)
+  return /^(?:(?:请|帮我|直接|继续|麻烦)\s*)*(?:同步|维护|完善|更新|补充|补齐|补上|修改|修订|写入)\s*(?:(?:最新|已确认|刚确认|刚才确认|项目|工程|业务|根)(?:的)?)*(?:术语表?|词汇表?|CONTEXT\.md)[。!\s]*$/i.test(text)
+}
+
 // An explicit change to a product is a delivery request even when it names
 // neither the repositories nor an existing specification. This only selects
 // the intake route. No text grants a write or selects another user's project.
 export function businessDelivery(prompt: string) {
+  if (glossaryUpdate(prompt)) return false
   const text = deliveryInstruction(prompt)
   if (!text || topicPreviewOnly(prompt) || /[?？]|[吗呢][。!\s]*$|如何|怎么|为什么|是否|能否|可否|能不能|请问|假如|假设|如果|建议|可行性|评估|分析|解释|讨论|只问|仅咨询|只读|只查|先看|方案|等我|由我确认|只(?:做|需|要)?(?:复测|验证|验收|排查)|进展|进度|做到哪|做完了|已经|已完成/.test(text)) return false
   if (/(?:不要|先不|暂不|禁止|不许|不能|不必|不需要|无需|别|不)(?:再|继续|直接)?(?:增加|新增|添加|加上|改|动|做|写|实现|开发|执行|协调|转交|委派)|只(?:请|让)?你|仅限本人/.test(text) ||

@@ -1,5 +1,5 @@
 import { botProfiles, type BotProfile } from '../../../../protocol/contracts/bot-profiles.js'
-import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
+import { channelPermission, conversationPermission } from '../../../../protocol/contracts/bot-access.js'
 import { conversationGuiControlConfigSchema } from '../../../../protocol/contracts/gui-control.js'
 import { assignedChannelProject, capabilityIssue, channelWork, requiresBrowser, type ChannelCapability } from '../../../../protocol/contracts/bot-channel-capabilities.js'
 import type { ChannelMatter, MatterHome } from '../../../../protocol/contracts/bot-matter.js'
@@ -189,20 +189,17 @@ export class MemberCapabilities {
     }
     const able = !!projectId && !blocked
     const step = matter?.plan?.steps.find(s => s.assistantId === id)
-    const ceiling = limitBotPermission(conv.permission, opts.permission)
-    if (!matter) result.permissionReason = settings.channelReadOnly ? '频道已设为只读'
-      : dedicated ? '专职协调员只读' : profile === 'review' ? '频道审查助手只读'
-      : opts.permission === 'readOnly' ? '助手设置为只读，请核对助手权限'
-      : conv.permission === 'readOnly' ? '本话题限制为只读，请在运行设置中核对'
+    const ceiling = conversationPermission(conv.permission, channelPermission(settings))
+    if (!matter) result.permissionReason = ceiling === 'readOnly' ? '运行设置为仅工作区'
       : result.projectSource === 'temporary' ? '临时选择的工程仅可读取' : undefined
     const product = asObject(channel?.scenarioHome)
     const productEntries = asArray(product.projects)
     const seat = !channel?.scenarioHome || (asObject(product.profiles)[id] === profile &&
       productEntries[0]?.projectId === ctx.projectId &&
-      productEntries.some(e => e.projectId === projectId && e.role === (profile === 'test' ? 'spec' : profile)))
+      productEntries.some(e => e.projectId === projectId && (profile !== 'test' || e.role === 'spec')))
     if (!seat) result.permissionReason = '岗位或工程已变化，请核对原产品 Home 分配'
-    const canEdit = seat && able && (!!matter || assignedChannelProject(result)) && !dedicated && !ctx.channelReadOnly && ceiling !== 'readOnly' && !matter?.readOnly &&
-      profile !== 'review' && (!matter || checkHome(matter, projectId!, true))
+    const canEdit = seat && able && (!!matter || assignedChannelProject(result)) && ceiling !== 'readOnly' && !matter?.readOnly &&
+      (!matter || checkHome(matter, projectId!, true))
     result.tools.canRequestWrite = canEdit && !!port?.channelCollaboration?.managedWorkspaceWrite
     if (canEdit && !step?.independent && !step?.readOnly && (!matter || matter.scopes.some(s =>
       s.assistantId === id && s.projectId === projectId && s.status === 'approved' && !s.withdrawnAt)))
@@ -221,11 +218,11 @@ export class MemberCapabilities {
     const endpoint = port?.channelServiceTag?.(this.ports.dataDir)
     const identity = [ctx.channelId, id, host, target.selectedModel, endpoint]
     result.service = [port?.displayName, target.selectedModel?.provider, result.model].filter(Boolean).join(' / ')
-    result.deliveryTag = sha256(JSON.stringify(['channel-delivery', identity, cfg.profile, opts.permission,
+    result.deliveryTag = sha256(JSON.stringify(['channel-delivery', identity, cfg.profile,
       opts.defaultSandbox, projectId && opts.folders[projectId],
       ...(channel?.scenarioHome ? [product, productEntries.map(e => opts.folders[String(e.projectId)]), ctx.projectsByMember, ctx.coordinationOnlyIds] : []),
       ctx.projectId, projectId, result.folderScope,
-      result.permission, result.projectSource, conv.permission, conv.checkout, conv.contextStart, ...(assignedRoot ? [assignedRoot] : [])]))
+      result.projectSource, conv.checkout, conv.contextStart, ...(assignedRoot ? [assignedRoot] : [])]))
     if (port?.supportsIsolatedChannelSelection && target.selectedModel && endpoint && !blocked)
       result.selectorTag = sha256(JSON.stringify(['channel-selector-text', identity]))
 

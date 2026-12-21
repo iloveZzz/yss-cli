@@ -407,7 +407,9 @@ const assistantProjects = useCreationProjects(() => channel.value ? [] : [
 ], () => JSON.stringify([selectedScenario.value?.id, customNameInput.value, newAssistantRuntime.value]), {
   confirmGit: true, profile: () => selectedScenario.value?.cliProfile,
 })
-const disableAssistantCreate = computed(() => cannotInstantiate.value || assistantProjects.blocked ||
+const assistantAccessAck = ref(false)
+watch([() => selectedScenario.value?.id, selectedProjectId], () => { assistantAccessAck.value = false })
+const disableAssistantCreate = computed(() => !assistantAccessAck.value || cannotInstantiate.value || assistantProjects.blocked ||
   (!!selectedProjectId.value && (scenariosLoading.value || !!scenariosError.value)))
 
 const skillCounts = computed(() => {
@@ -550,6 +552,7 @@ async function handleInstantiate(config?: ChannelSetupInput, check: CreationProj
     const payload = {
       ...(config ?? (customNameInput.value.trim() ? { customName: customNameInput.value.trim() } : {})),
       mode: 'apply_now' as const,
+      riskAcknowledged: config?.riskAcknowledged ?? assistantAccessAck.value,
       ...(selectedProjectId.value ? { projectId: selectedProjectId.value } : {}),
       preparationId: prepared.value?.id,
       runtime,
@@ -835,6 +838,9 @@ function sourceLabel(source: string | null): string {
               </span>
             </div>
           </div>
+          <label v-if="!channel" class="flex items-center gap-2 text-xs">
+            <Checkbox v-model="assistantAccessAck" :disabled="!!instantiatingId" />新助手默认完全访问，可直接修改有效工作区内的文件
+          </label>
           <CreationProjectStatus v-if="!channel" class="assistant-project-status" :check="assistantProjects" :busy="!!instantiatingId">
             <template #action="{ row }">
               <Button v-if="prepareAction(row)" type="button" size="sm" variant="outline" class="new-project"
@@ -956,7 +962,7 @@ function sourceLabel(source: string | null): string {
                             mode="popover"
                             :title="item.name"
                             :text="item.description"
-                            :meta="item.id === coordinatorScenarioId ? '只读协调 · 可单独创建后加入频道' : item.kind === 'channel' ? `归入目录「${item.folderName || '默认'}」` : `CLI Profile：${item.cliProfile} · 默认只读`"
+                            :meta="item.id === coordinatorScenarioId ? '频道协调 · 可单独创建后加入频道' : item.kind === 'channel' ? `归入目录「${item.folderName || '默认'}」` : `CLI Profile：${item.cliProfile} · 默认完全访问`"
                             :label="`查看 ${item.name} 简介`"
                           />
                         </span>
@@ -970,7 +976,7 @@ function sourceLabel(source: string | null): string {
                   <div class="setup-scenario-card-foot">
                     <div class="flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
                       <span v-if="item.id === coordinatorScenarioId" class="inline-flex items-center gap-1">
-                        <ShieldCheck :size="12" /> 只读协调
+                        <ShieldCheck :size="12" /> 频道协调
                       </span>
                       <span
                         v-else-if="item.kind === 'assistant'"
@@ -1059,9 +1065,9 @@ function sourceLabel(source: string | null): string {
                         </p>
                       </div>
                     </div>
-                    <Badge variant="secondary" class="shrink-0 h-5 gap-1 px-1.5 text-[10px] font-normal" title="创建后默认只读，不自动运行模型">
+                    <Badge variant="secondary" class="shrink-0 h-5 gap-1 px-1.5 text-[10px] font-normal" title="创建后默认完全访问，不自动运行模型">
                       <ShieldCheck :size="10" aria-hidden="true" />
-                      <span>只读</span>
+                      <span>完全访问</span>
                     </Badge>
                   </div>
                 </div>

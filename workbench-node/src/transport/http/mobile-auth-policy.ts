@@ -253,10 +253,9 @@ export function mobileActionPolicyMiddleware(ctx: ServerContext): RequestHandler
         const currentProject = (current.checkout as Record<string, unknown>)?.projectId ?? null
         const rank=['readOnly','requestEdit','fullAccess']
         if(current.archived || current.delegationIsolated || body.sandboxMode!==undefined ||
-          rank.indexOf(String(body.permission))>rank.indexOf(String(current.permission)) ||
+          rank.indexOf(String(body.permission))>rank.indexOf(String(ctx.bots.runPermission(current))) ||
           Object.keys(body).some(k=>!['action','id','version','permission','runtime','projectId','checkout'].includes(k)))return desktopOnly()
         if (currentProject !== (body.projectId ?? null) || !['readOnly', 'requestEdit'].includes(String(body.permission))) return desktopOnly()
-        if (body.permission !== 'readOnly' && Object.values(ctx.bots.mobilePermissions(current)).some(p => p === 'readOnly')) return desktopOnly()
         return next()
       }
 

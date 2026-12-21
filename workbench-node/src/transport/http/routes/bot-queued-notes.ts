@@ -1,3 +1,4 @@
+import { interactiveWorkspaceAccess } from '../project-access.js'
 import type { Express } from 'express'
 import { opaqueId, WorkbenchError } from '../../../protocol.js'
 import type { BotsRoutesContext } from '../context.js'
@@ -21,14 +22,17 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
     requireBotDetail(request)
     const includeTerminal = request.query.includeTerminal === '1'
     response.json({
-      items: ctx.queuedNotes.list({ targetKind, targetId, includeTerminal }),
+      items: ctx.queuedNotes.list({ targetKind, targetId, includeTerminal }).map(note => note.taskAccess
+        ? { ...note, currentPermission: ctx.bots.queuedPermission(note.taskAccess) } : note),
     })
   })
 
   app.post('/api/bots/queued-notes', (request, response) => {
     const actor = extractActor(request)
     if (request.body?.matterId) throw new WorkbenchError('CONFLICT', '请直接在频道补充消息。', 409)
-    const note = ctx.queuedNotes.enqueue(request.body, { delegatedBy: actor.delegatedBy })
+    const access = request.body?.targetKind === 'conversation' && interactiveWorkspaceAccess(ctx, request) &&
+      request.get('x-yss-project-role') !== 'view' ? ctx.bots.queuedAccess(opaqueId.parse(request.body.targetId)) : undefined
+    const note = ctx.queuedNotes.enqueue(request.body, { delegatedBy: actor.delegatedBy, ...access })
     response.json(note)
   })
 
@@ -139,7 +143,11 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
         matterId,
         assistantId,
       )
+      const note = notes[0]!
+      const requestId = `qsend_${note.id}`
       try {
+        if (note.taskAccess && (note.taskAccess.conversationId !== convId || note.projectId !== (projectId ?? null)))
+          throw new WorkbenchError('CONCURRENT_CHANGE', '原工程已变化，已保留此条补充。', 409)
         const draft = (conv.draft && typeof conv.draft === 'object' ? conv.draft : {}) as Record<string, unknown>
         const job = await ctx.botRounds.start(
           convId,
@@ -147,15 +155,15 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
             expectedRuntime: request.body?.expectedRuntime,
             expectedDefaultId: request.body?.expectedDefaultId,
             expectedChannelProject: request.body?.expectedChannelProject,
-            requestId: `qsend_${notes[0]!.id.slice(0, 18)}`,
+            requestId,
             prompt: combinedPrompt,
             assistantId,
             version: Number(conv.version ?? 0),
             draftVersion: Number(draft.version ?? 0),
-            grantId: null, // Strictly read-only
+            grantId: null,
           },
           {
-            fromQueuedNote: true,
+            fromQueuedNote: true, taskAccess: note.taskAccess, workspaceAccess: interactiveWorkspaceAccess(ctx, request),
             queuedDeliveryTag: mobile?.kind !== 'mobile' && typeof request.body?.deliveryTag === 'string'
               ? request.body.deliveryTag : undefined,
             ...(mobile?.kind === 'mobile'
@@ -169,10 +177,12 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
         )
         return { notes, job }
       } catch (error) {
+        const receipt = ctx.bots.receipt(convId, requestId)
+        if (receipt.state === 'accepted') return { notes, job: receipt.job }
         const msg = error instanceof Error ? error.message : String(error)
         ctx.queuedNotes.revertConsumedToRetained(
           notes.map((n) => n.id),
-          `手动只读续跑未能启动：${msg}`,
+          `手动发送未能启动：${msg}`,
         )
         throw error
       }

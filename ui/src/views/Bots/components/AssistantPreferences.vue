@@ -553,13 +553,12 @@ function cancelFolders() {
       <template v-else-if="section === 'permission'">
         <RadioGroup :model-value="permission" aria-label="助手访问权限" orientation="vertical" :disabled="readOnly || busy || loading"
           @update:model-value="draft.permission = $event as BotPermission">
-          <Label v-for="mode in botPermissions" :key="mode" class="bot-inline-choice items-start"
-            :class="{ 'opacity-50': props.profile === 'review' && mode === 'fullAccess' }">
-            <RadioGroupItem :value="mode" :disabled="props.profile === 'review' && mode === 'fullAccess'" />
-            <span>{{ botPermissionLabels[mode] }}<span class="muted block text-xs">{{ botPermissionDescriptions[mode] }}<template v-if="props.profile === 'review' && mode === 'fullAccess'">（代码审查助手权限上限为按次审批修改，禁止设为完全访问）</template></span></span>
+          <Label v-for="mode in botPermissions" :key="mode" class="bot-inline-choice items-start">
+            <RadioGroupItem :value="mode" />
+            <span>{{ botPermissionLabels[mode] }}<span class="muted block text-xs">{{ botPermissionDescriptions[mode] }}</span></span>
           </Label>
         </RadioGroup>
-        <p class="muted">这是所有话题的默认权限和上限。提高权限从下一轮生效，单独降档的话题保留原选择。普通单聊中，修改工程词汇表或随仓项目事实、本地 Git 提交均需明确指令，仅对绑定工程生效。</p>
+        <p class="muted">未单独设置权限的单聊跟随此选项。频道使用自己的默认权限。收紧立即生效，放宽只影响新发送的任务。单聊和频道中，工程词汇表和随仓项目事实沿用普通文件权限。Git 提交仍需明确指令。</p>
         <div v-if="!readOnly" class="flex flex-wrap gap-2">
           <Button v-if="draft.permission" type="button" variant="outline" :disabled="busy || loading" @click="cancelPermission">取消修改</Button>
           <Button type="button" :disabled="!draft.permission || busy || loading" @click="savePermission">保存权限</Button>

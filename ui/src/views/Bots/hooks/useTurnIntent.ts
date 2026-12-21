@@ -1,5 +1,6 @@
 import { computed, nextTick, shallowRef, watch, type Ref } from 'vue'
-import { offeredTargets, fileOutcome, readOnlyInquiry, requestsFileChange, shortReply, targetPaths, type BotTurnPolicy } from '@yss/protocol/contracts/bot-turn-outcome.js'
+import { offeredTargets, fileOutcome, requestsFileChange, shortReply, targetPaths, type BotTurnPolicy } from '@yss/protocol/contracts/bot-turn-outcome.js'
+import { operationIntent } from '@yss/protocol/contracts/bot-operation-intent.js'
 import { topicPreviewOnly } from '@yss/protocol/contracts/bot-matter-control.js'
 import type { BotPermission, BotRound } from '@/services/workbench-bots'
 import type { useBots } from './useBots'
@@ -13,13 +14,13 @@ export function useTurnIntent(state: ReturnType<typeof useBots>, permission: () 
   const { editor, view, selectedRecipients, channelOwner, channelRoster, effectiveChannelProject, intent, recipient, active } = state
   const panel = shallowRef<Panel>()
   const draft = computed(() => editor.value?.text.trim() ?? '')
-  const brief = computed(() => shortReply(draft.value) && !editor.value?.intakeId && !active.value)
   const preview = computed(() => editor.value?.previewOnly || topicPreviewOnly(draft.value))
-  const question = computed(() => readOnlyInquiry(draft.value))
+  const question = computed(() => operationIntent(draft.value).readOnly)
   const writing = computed(() => !preview.value && !brief.value && (editor.value?.prepared || requestsFileChange(draft.value)))
   const project = computed(() => channelOwner.value ? effectiveChannelProject.value : view.value?.conversation.checkout?.projectId)
   const projectName = computed(() => state.catalog.value?.projects.find(p => p.id === project.value)?.name ?? '仅本次材料')
   const effective = computed(() => readOnlyReason.value ? 'readOnly' : permission())
+  const brief = computed(() => effective.value === 'readOnly' && shortReply(draft.value) && !editor.value?.intakeId && !active.value)
   const candidates = computed(() => {
     const result: Choice[] = []
     const seen = new Set<string>()
@@ -72,9 +73,6 @@ export function useTurnIntent(state: ReturnType<typeof useBots>, permission: () 
       c.assistant === recipient.value?.id && original(c)?.checkout?.projectId === project.value) ||
       paths.length !== 1 || paths[0] !== source.path))
       return '原接手人、目标或版本已变化，请重新准备。'
-    if (channelOwner.value && intent.value.mode === 'coordinate' && !source && !channelOwner.value.settings.channelReadOnly &&
-      (intent.value.candidatesOnly || !intent.value.readOnly)) return ''
-    if (/^(?:请|帮我)?(?:写入|落盘|写回|修改|保存|执行)(?:文件|工程)?[。！!]*$/.test(draft.value)) return '缺少明确的写入目标，请补充文件或任务。'
     if (effective.value === 'readOnly') return (readOnlyReason.value || '当前工程权限只读或尚未核实') + '，本次不能写入。'
     return ''
   })

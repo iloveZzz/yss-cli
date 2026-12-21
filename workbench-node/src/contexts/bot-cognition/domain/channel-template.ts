@@ -1,6 +1,6 @@
 import { assertAssignedCoordinator } from './channel-member-skills.js'
 import { WorkbenchError } from '../../../protocol.js'
-import { channelFolderName, channelSeatCanEdit, findSetupScenarioPreset } from '../../../protocol/contracts/bot-setup-scenarios.js'
+import { channelFolderName, findSetupScenarioPreset } from '../../../protocol/contracts/bot-setup-scenarios.js'
 import type { SetupOperation, StoredBotSetupProposal } from './setup-schema.js'
 
 export function channelTemplateSummary(
@@ -18,9 +18,8 @@ export function validateChannelTemplate(
   operations: SetupOperation[], folderNames: string[], templateId?: string, pinned?: StoredBotSetupProposal,
 ) {
   if (!templateId) {
-    if (operations.some(op => op.kind === 'create_assistant' && op.permission === 'fullAccess' ||
-      op.kind === 'create_channel' && (op.memberProjectDefault || op.unassignedMemberRefs?.length))) {
-      throw new WorkbenchError('FORBIDDEN', '请在频道模板中核对成员及完全访问权限。', 403)
+    if (operations.some(op => op.kind === 'create_channel' && (op.memberProjectDefault || op.unassignedMemberRefs?.length))) {
+      throw new WorkbenchError('FORBIDDEN', '请在频道模板中核对成员的工程分配。', 403)
     }
     return
   }
@@ -33,7 +32,6 @@ export function validateChannelTemplate(
   if (!channel || !folder || preset?.kind !== 'channel' || operations.length !== creates.length + 2 ||
       channel.memberProjectDefault !== 'channel' || channel.folderId || channel.folderName !== folder.name ||
       folder.name !== channelFolderName(channel.name, folderNames) ||
-      !!channel.channelReadOnly !== (templateId === 'channel-review-qa') ||
       creates.length !== channel.memberNames.length || (!channel.mainProjectId && Object.keys(channel.memberProjects ?? {}).length)) {
     throw conflict()
   }
@@ -64,9 +62,7 @@ export function validateChannelTemplate(
         wasUnassigned('name:' + prior.name) !== noProject ||
         (original?.coordinatorName === prior.name) !== (channel.coordinatorName === op.name) ||
         original?.memberProjects?.['name:' + prior.name] !== channel.memberProjects?.['name:' + op.name])) throw conflict()
-    if (op.permission !== 'readOnly' && !channelSeatCanEdit(templateId, role, op.profile, target)) {
-      throw new WorkbenchError('FORBIDDEN', op.name + '：此成员仅允许只读。', 403)
-    }
+
   }
   return channelTemplateSummary(channel, operations)
 }

@@ -1,3 +1,5 @@
+import { channelPermission } from '../../../protocol/contracts/bot-access.js'
+import { recordInheritedDrop } from './task-access.js'
 import { scenarioHomeRegistration } from './admin/scenario-home-registration.js'
 import { templateRouting, type ChannelRouting } from '../../../protocol/contracts/bot-professional-routing.js'
 import { assertAssignedCoordinator, memberUnassigned, retainedMemberSettings } from '../domain/channel-member-skills.js'
@@ -299,7 +301,7 @@ export class BotConversationalSetupService {
         unassignedMemberIds: settings.unassignedMemberIds ?? [],
         memberProjects: asObject(settings.memberProjects), memberProjectDefault: settings.memberProjectDefault ?? 'assistant',
         capabilities: topic ? await this.channelCapabilities?.(topic, visibleProjects.map(p=>String(p.id))).catch(() => ({ unavailable: true })) : undefined,
-        channelReadOnly: !!settings.channelReadOnly,
+        permission: channelPermission(settings),
         folderId: typeof c.folderId === 'string' ? c.folderId : null,
       }
     }
@@ -443,8 +445,6 @@ export class BotConversationalSetupService {
     const targetRevisions: Record<string, number> = {}
     const perSeat = options.perSeat || options.guideProposal?.scenarioRequest?.perSeat
     if (perSeat) {
-      const reviewOnly = operations.some(op => op.kind === 'create_channel' && op.channelReadOnly) ||
-        options.guideProposal?.operations.some(op => op.kind === 'create_channel' && op.channelReadOnly)
       for (const op of operations) {
         if (op.kind !== 'create_channel') continue
         for (const id of op.memberIds ?? []) {
@@ -465,7 +465,7 @@ export class BotConversationalSetupService {
             throw new WorkbenchError('CONFLICT', String(settings?.name || id) + '：' + (issue || '该成员没有开启接收委派。'),409)
         }
       }
-      seats = await resolveChannelSeats(this.store.directory, creates, !!reviewOnly, options.guideProposal)
+      seats = await resolveChannelSeats(this.store.directory, creates, options.guideProposal)
     } else if (creates.length && options.guideProposal?.sessionKind === 'setup_guide') {
       // Even a renamed or reduced batch must use the reviewed card, never today's toolbar.
       const pinned = options.guideProposal.operations.find(op => op.kind === 'create_assistant')?.runtime
@@ -621,9 +621,6 @@ export class BotConversationalSetupService {
           : chooseBotAvatar(occupiedAvatars, `proposal:${op.name}:${i}`)
         occupiedAvatars.push(chosenAvatar)
 
-        if (op.permission !== 'readOnly' && (op.scenarioId === 'channel-coordinator' || op.profile === 'review')) {
-          throw new WorkbenchError('FORBIDDEN', op.name + '：此角色仅限只读。',403)
-        }
         if (op.permission !== 'readOnly') {
           const project = op.projectBindingId && visibleProjects.get(op.projectBindingId)
           const scope = project ? ' · ' + project.name : ''
@@ -677,8 +674,8 @@ export class BotConversationalSetupService {
         validateFolderRef(op.folderId, op.folderName, i)
 
         // Risk warnings (pure tightening / pure rename / pure avatar / pure folder move do NOT trigger!)
-        if (op.permission === 'requestEdit' && existingOpts.permission === 'readOnly') {
-          riskWarnings.push(`助手「${existingName}」权限上限将从「仅只读」放宽为「可申请本轮编辑（requestEdit）」。`)
+        if (op.permission && op.permission !== existingOpts.permission && op.permission !== 'readOnly') {
+          riskWarnings.push(`助手「${existingName}」的默认访问权限将改为「${botPermissionLabels[op.permission]}」。`)
         }
         if (op.projectFolders && op.projectFolders.length > 0) {
           for (const rule of op.projectFolders) {
@@ -697,7 +694,6 @@ export class BotConversationalSetupService {
         }
         if (op.profile !== undefined && op.profile !== String(existingSettings.profile ?? 'custom')) {
           riskWarnings.push(`将切换已有助手「${existingName}」的 Profile（${String(existingSettings.profile ?? 'custom')} → ${op.profile}）。`)
-          if (op.profile === 'review' && (existingOpts.permission !== 'readOnly' || op.permission === 'requestEdit')) advisoryNotes.push(`助手「${existingName}」切换为代码审查（review）角色后，权限将自动收紧为只读（readOnly）。`)
         }
         if (resolvedEnableSkills && resolvedEnableSkills.some(sid => !existingOpts.skills[sid]?.enabled)) {
           riskWarnings.push(`将为已有助手「${existingName}」新启用技能：${resolvedEnableSkills.join('、')}。`)
@@ -1234,7 +1230,7 @@ export class BotConversationalSetupService {
             memoryEnabled: op.scenarioId !== 'channel-coordinator',
             memories: [],
             guiControl,
-            permission: op.scenarioId === 'channel-coordinator' ? 'readOnly' : op.permission ?? 'readOnly',
+            permission: op.permission ?? 'fullAccess',
             ...(op.projectBindingId ? { projectBinding: { enabled: true, projectId: op.projectBindingId } } : {}),
             includeGlobalSkills: false, includeBundleSkills: false,
             skillComposition: group, skills: legacyChoices(group),
@@ -1305,9 +1301,11 @@ export class BotConversationalSetupService {
 
         let optsChanged = false
         const nextOpts = structuredClone(existingOpts)
-        const switchingToReview = op.profile === 'review' && String(existingSettings.profile ?? 'custom') !== 'review'
-        const targetPerm = switchingToReview ? 'readOnly' : (op.permission ?? (op.profile === 'review' ? 'readOnly' : undefined))
-        if (targetPerm !== undefined && targetPerm !== nextOpts.permission) { nextOpts.permission = targetPerm; optsChanged = true }
+        if (op.permission && op.permission !== nextOpts.permission) {
+          recordInheritedDrop(this.directoryRepo, records, op.assistantId, nextOpts.permission, op.permission)
+          nextOpts.permission = op.permission
+          optsChanged = true
+        }
         if (op.enableSkills?.length || op.disableSkills?.length) {
           const group = compositionFor(nextOpts,String(existingSettings.profile ?? 'custom'))
           for (const sid of op.enableSkills ?? []) {
@@ -1434,7 +1432,7 @@ export class BotConversationalSetupService {
             memberIds,
             defaultAssistantId, coordinatorId, memberProjects, unassignedMemberIds, memberProjectDefault: op.memberProjectDefault,
             ...(preview ? { memberPrototypeProjects } : {}),
-            channelReadOnly: !!op.channelReadOnly,
+            permission: channelPermission(op),
             coordinationOnlyIds: memberIds.filter(id => op.dedicatedCoordinator && id === coordinatorId ||
               asObject(catalog.assistants.find(a => a.id === id)?.settings).scenarioId === 'channel-coordinator'),
             memberDuties,
@@ -1956,7 +1954,7 @@ export class BotConversationalSetupService {
 
     if (snapOpts) {
       if (botPermissions.indexOf(snapOpts.permission) > botPermissions.indexOf(curOpts.permission)) {
-        riskWarnings.push(`回滚将权限上限从「${botPermissionLabels[curOpts.permission]}」调整为「${botPermissionLabels[snapOpts.permission]}」。`)
+        riskWarnings.push(`回滚将单聊默认权限从「${botPermissionLabels[curOpts.permission]}」调整为「${botPermissionLabels[snapOpts.permission]}」。`)
       }
       const boundProject = snapOpts.projectBinding?.projectId
       if (boundProject && !visibleProjects.has(boundProject)) {
@@ -2101,6 +2099,7 @@ export class BotConversationalSetupService {
           })
         }
       }
+      recordInheritedDrop(this.directoryRepo, records, targetId, channelPermission(asObject(current.settings)), channelPermission(settings))
     } else {
       const idx = catalog.assistants.findIndex(a => String(a.id) === targetId)
       if (idx < 0) throw new WorkbenchError('NOT_FOUND', '目标助手不存在。', 404)
@@ -2156,6 +2155,7 @@ export class BotConversationalSetupService {
           if (!visibleProjectIds.has(pid)) continue // Never restore revoked/unregistered project!
           nextFolders[pid] = structuredClone(rule)
         }
+        recordInheritedDrop(this.directoryRepo, records, targetId, curOpts.permission, snapOpts.permission)
         const restored = readComposition(snapOpts.skillComposition) ??
           normalizeHistory(this.workbench,this.bundleProfiles?.cachedCatalogSync(),targetId,parseBotAssistantOptions(snapOpts),preview.snapshot.snapshot.settings)
         restored.revision = (curOpts.skillComposition?.revision ?? 0) + 1

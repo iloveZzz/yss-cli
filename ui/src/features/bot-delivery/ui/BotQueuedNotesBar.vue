@@ -11,6 +11,7 @@ import { Label } from '@/components/ui/label'
 import { ApiError, errorMessage } from '@/services/workbench'
 import {
   assistantLabel,
+  botPermissionLabels,
   guideBotTurn,
   type Assistant,
   type QueueRecipient,
@@ -208,7 +209,7 @@ async function submitNote() {
     autoContinue.value = false
     draft.value = ''
     notice.value = props.channel ? '已暂存，当前答复结束后可手动发送。' : props.targetKind === 'conversation'
-      ? (continued ? '已加入下轮队列（本轮结束后将自动以只读继续 1 轮，绝不继承编辑授权）。' : '已加入下轮队列（本轮结束后可一键只读发送）。')
+      ? (continued ? '已加入下轮队列（本轮成功后按发送时权限接续 1 条）。' : '已加入下轮队列（本轮结束后可逐条发送）。')
       : '已加入下轮补充队列，将在下一 Mandate 子轮边界生效。'
     await load()
     emit('changed')
@@ -272,7 +273,7 @@ async function handleRequeue(id: string) {
 }
 
 const queueMember = ref('')
-const queueText = computed(() => visibleNotes.value.filter(n => !n.matterId && n.status === 'readyToSend').map(n => n.content).join('\n'))
+const queueText = computed(() => visibleNotes.value.find(n => !n.matterId && n.status === 'readyToSend')?.content ?? '')
 watch([queueText, () => props.targetId], () => { queueMember.value = '' }, { flush: 'sync' })
 const destination = computed(() => props.routeQueue
   ? props.routeQueue(queueText.value, queueMember.value) : { recipient: props.recipient, label: props.recipientLabel })
@@ -285,7 +286,7 @@ async function handleSendReady() {
   try {
     const expectedNotes = visibleNotes.value.filter(n => !n.matterId && n.status === 'readyToSend').map(({ id, revision }) => ({ id, revision }))
     await sendConversationQueuedNotes(props.targetId, destination.value.recipient, expectedNotes)
-    notice.value = '补充已只读发送，原草稿保留。'
+    notice.value = '补充已发送，原草稿保留。'
     await load()
     emit('changed')
   } catch (err) {
@@ -335,7 +336,7 @@ async function handleSendReady() {
         :disabled="busy || projectUnavailable || (channel && !destination.recipient) || !!checking"
         @click="handleSendReady()"
       >
-        {{ channel ? '只读发送补充' : '一键以只读发送队列' }}
+        发送下一条补充
       </Button>
     </div>
     <p v-if="!readOnly && hasReadyToSend && !active && projectUnavailable" class="mt-1.5 text-muted-foreground">
@@ -363,7 +364,7 @@ async function handleSendReady() {
           {{ channel ? '仅暂存' : '加入下轮队列' }}
         </Button>
       </div>
-      <p v-if="deferIfBusy && !waiting && !checking && !redirect" class="text-xs text-muted-foreground">若无法即时补充，将在当前答复完成后交给原成员只读答复。</p>
+      <p v-if="deferIfBusy && !waiting && !checking && !redirect" class="text-xs text-muted-foreground">若无法即时补充，将在当前答复完成后交给原成员处理。</p>
       <div v-if="redirect" class="flex flex-wrap items-center gap-2" role="alert">
         <span class="break-all">确认中止当前轮次并发送「{{ redirect.request.text }}」？{{ waiting ? '中止后当前问题或写入申请将失效。' : '' }}</span>
         <span v-if="redirect.label" class="basis-full break-all font-medium">{{ redirect.label }}</span>
@@ -378,7 +379,7 @@ async function handleSendReady() {
           @update:model-value="autoContinue = $event === true"
         />
         <Label :for="`qnote-auto-${targetId}`" class="text-xs font-normal text-muted-foreground">
-          本轮结束后自动以只读继续 1 轮（绝不继承本轮编辑授权）
+          本轮成功后自动接续 1 条，权限收紧时立即生效
         </Label>
       </div>
     </div>
@@ -387,8 +388,9 @@ async function handleSendReady() {
       <li v-for="item in visibleNotes" :key="item.id" class="rounded border border-border/60 bg-background/70 p-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="font-medium">
-            {{ item.matterId ? '历史补充，仅保留原文' : item.status === 'queued' ? channel ? item.autoContinueReadOnly ? '回复后只读发送' : '已暂存' : '待下轮生效' : item.status === 'readyToSend' ? '待只读发送' : '已保留未消费' }}
-            <template v-if="!channel && !item.matterId && item.autoContinueReadOnly"> · 自动只读继续 1 轮</template>
+            {{ item.matterId ? '历史补充，仅保留原文' : item.status === 'queued' ? channel ? item.autoContinueReadOnly ? '回复后发送' : '已暂存' : '待下轮生效' : item.status === 'readyToSend' ? '待发送' : '已保留未消费' }}
+            <template v-if="targetKind === 'conversation' && !item.matterId"> · 入队时{{ botPermissionLabels[item.taskAccess?.permission ?? 'readOnly'] }}<span v-if="item.currentPermission && item.currentPermission !== item.taskAccess?.permission">，现已收紧为{{ botPermissionLabels[item.currentPermission] }}</span></template>
+            <template v-if="!channel && !item.matterId && item.autoContinueReadOnly"> · 自动接续 1 条</template>
           </span>
           <div v-if="!readOnly && !checking && !redirect" class="flex flex-wrap gap-1">
             <Button v-if="!channel && guidanceJob && !independent && item.status === 'queued'" type="button" size="sm" variant="ghost" :disabled="busy || !!checking" @click="guide('interrupt', item)">中止并改向</Button>

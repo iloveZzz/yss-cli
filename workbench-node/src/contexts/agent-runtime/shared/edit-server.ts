@@ -1,8 +1,9 @@
+import { rollbackWorkspaceFile, writeAtomicRegularFile } from './workspace-write.js'
 import { inventoryOutput, specInventory } from './spec-inventory.js'
 import { createEditQueue, listAllowedFiles, resolveWorkspaceTarget, MAX_EDIT_FILE_BYTES } from './workspace-files.js'
 import { fileToolDefinitions, homeActions, homeActionHint, HOME_ACTIONS, projectWikiDescription } from './file-tool-definitions.js'
 import { normalizeMcodeResource } from './mcode-resource.js'
-import { skillInteractionFileInput, skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
+import { recoverClarification, skillInteractionFileInput, skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { readLocal } from '../../../kernel/app-paths.js'
 import { createResultBatch, excerptOutput, filePage, resultBudget, type ContextExcerpt, type PageLedger } from './context-page.js'
 import { pendingEdit } from './pending-edit.js'
@@ -19,14 +20,10 @@ import {
   readFileSync,
   readSync,
   realpathSync,
-  renameSync,
-  rmSync,
   statSync,
-  unlinkSync,
-  writeFileSync,
 } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import { z } from 'zod'
 import { assertNoMemorySecrets, assertNoStructuredSecrets } from '../../../kernel/runtime/memory-security.js'
 import { isProtectedFileName, isRelativeWithinRoot, isRepoFactFile, missing, normalizeRelativePath } from '../../../kernel/paths.js'
@@ -205,30 +202,6 @@ export interface EditServerHandle {
 
 export { isProtectedFileName, isRelativeWithinRoot, normalizeRelativePath }
 
-function writeAtomicRegularFile(absPath: string, bytes: Buffer, mode = 0o644): void {
-  const dir = dirname(absPath)
-  const tmp = join(dir, `.yss-edit-${process.pid}-${randomBytes(6).toString('hex')}.tmp`)
-  try {
-    writeFileSync(tmp, bytes, { mode, flag: 'wx' })
-    renameSync(tmp, absPath)
-  } catch (error) {
-    try {
-      unlinkSync(tmp)
-    } catch {
-      // Best-effort cleanup of temp file.
-    }
-    throw error
-  }
-}
-
-function rollbackWorkspaceFile(absPath: string, existed: boolean, prevBytes: Buffer | null, prevMode: number): void {
-  if (existed && prevBytes !== null) {
-    writeAtomicRegularFile(absPath, prevBytes, prevMode)
-  } else {
-    rmSync(absPath, { force: true })
-  }
-}
-
 function readJsonBody(req: IncomingMessage, limitBytes: number): Promise<unknown> {
   return new Promise((resolveBody, rejectBody) => {
     const chunks: Buffer[] = []
@@ -390,7 +363,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         draftContent: z.string().max(16 * 1024).optional(),
         confirmPreview: z.string().max(4000).optional(),
         confirmActions: z.array(z.string().trim().min(1).max(64)).min(2).max(3).optional(),
-      }).safeParseAsync(args)
+      }).safeParseAsync(recoverClarification(args))
       if (!parsed.success) {
         const issue = parsed.error.issues[0]
         if (issue?.path[0] === 'interaction' && ['spec', 'prototypeHtml', 'guide'].includes(String(issue.path[1]))) {
@@ -398,7 +371,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
             (allowFileTools ? '或 {"path":"本轮已读完或写入的工程相对路径"}' : '') + '，不要重复提交占位符。', true, 'invalid_input')
         }
         return mcpToolResult('请检查 ' + (issue?.path.join('.') || '卡片') + '。' +
-          (issue?.message ?? '结构化收集卡参数无效。') + ' 可拆成更短的问题，仍失败时直接用自然语言提问，不展示协议 JSON。', true, 'invalid_input')
+          (issue?.message ?? '结构化收集卡参数无效。') + ' 如需澄清，请改用 ask_bot_question 在原轮提问并等待答复，不展示协议 JSON。', true, 'invalid_input')
       }
       const data = parsed.data
       // Allow login terminology only on structured choices.
@@ -800,12 +773,15 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     if (name !== 'edit' && name !== 'write') {
       return mcpToolResult(`未知工具：${name}`, true)
     }
-    // FR-08.2 / CM-Q10: CONTEXT.md & docs/project-facts.md are protected read-only by default (403);
+    const rejectTarget = (reason: string, code?: 'invalid_input' | 'not_found' | 'edit_match' | 'concurrent_change' | 'protected_path') => {
+      options.onWriteRejected?.(relPath, reason)
+      return mcpToolResult(reason, true, code)
+    }
     // Only the current caller can grant an exact, scoped fact path.
     if (isRepoFactFile(relPath) && !options.allowRepoFactWrite?.(relPath)) {
-      const reason = `随仓受控工程事实文件（${relPath}）未获得当前工程与文件的明确授权，禁止修改（403）。`
+      const reason = `随仓受控工程事实文件（${relPath}）不在本轮可写范围内，禁止修改（403）。`
       await options.onBoundaryViolation?.({ kind: 'write', path: relPath, reason })
-      return mcpToolResult(reason, true, 'protected_path')
+      return rejectTarget(reason, 'protected_path')
     }
     if (!allowWrite(relPath)) {
       const reason = `路径不在本轮允许写入白名单内：${relPath}`
@@ -822,10 +798,6 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         return mcpToolResult(error.message, true, 'unsafe_path')
       }
       throw error
-    }
-    const rejectTarget = (reason: string, code?: 'invalid_input' | 'not_found' | 'edit_match' | 'concurrent_change') => {
-      options.onWriteRejected?.(relPath, reason)
-      return mcpToolResult(reason, true, code)
     }
     const byteLimit = documentWrite ? 20 * 1024 * 1024 : MAX_EDIT_FILE_BYTES
     let existed = false

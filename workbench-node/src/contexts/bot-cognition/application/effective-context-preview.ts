@@ -127,7 +127,7 @@ export function assembleEffectiveContextPreview(input: {
   const estimatedTokens = Math.ceil(totalChars / 2.6)
 
   const boundaries: string[] = [
-    `助手的工程权限上限为「${botPermissionLabels[options.permission]}」。实际会话权限依据会话档位、有效检出及目录规则确定。`,
+    `单聊默认访问权限为「${botPermissionLabels[options.permission]}」。会话可独立设档。频道话题默认跟随频道。`,
     ...(options.permission === 'requestEdit' ? ['本轮首次写入每个目标工程时，工作台会分别请求确认。'] : []),
   ]
   if (!projectId || !projectName || !folderScope) {

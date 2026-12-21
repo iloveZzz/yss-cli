@@ -218,7 +218,7 @@ async function confirmRollback() {
             </p>
           </details>
           <p v-if="snap.snapshot.options">
-            <strong>权限上限：</strong>{{ botPermissionLabels[snap.snapshot.options.permission] }}
+            <strong>单聊默认权限：</strong>{{ botPermissionLabels[snap.snapshot.options.permission] }}
             · <strong>工程目录规则：</strong>{{ Object.keys(snap.snapshot.options.folders).length }} 项
           </p>
         </div>

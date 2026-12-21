@@ -1,5 +1,6 @@
+import { currentAccess, savedAccess } from '../task-access.js'
 import { inferModelSupportsVision } from '../../domain/model-vision.js'
-import { botPermissionLabels } from '../../../../protocol/contracts/bot-access.js'
+import { botPermissionLabels, limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
 import {
   cancelDelegationToolInputSchema,
   DELEGATION_STATUS_LABELS,
@@ -190,7 +191,11 @@ export class DelegationToolPack {
           enabledSkillNames = []
         }
       }
-      const permission = effective?.permission ?? (caller.matterId ? 'readOnly' : opts.permission)
+      const parent = asObj(this.state.jobLedger.findJob(caller.jobId)?.bot)
+      const origin = savedAccess(parent.taskAccess)
+      const permission = origin && !caller.matterId
+        ? limitBotPermission(effective?.permission, limitBotPermission(parent.accessMode, currentAccess(this.state.directoryRepo, origin)))
+        : effective?.permission ?? 'readOnly'
       const supportsVision = effective ? effective.vision === 'supported'
         : !!runtimeRegistry.get(host)?.supportsUserImages && hasModel &&
           inferModelSupportsVision({ provider: String(model!.provider), id: String(model!.id) })

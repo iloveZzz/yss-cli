@@ -14,13 +14,7 @@ export type SetupScenarioIcon =
   | 'bot'
 
 export const coordinatorScenarioId = 'channel-coordinator'
-export const coordinationDuty = '只读协调，澄清目标、核对依赖与授权、跟进回执并统一汇报。不得自行写入、批准或代替独立验收。'
-
-/** Only the channel builder may offer direct writes to a bound professional role. */
-export function channelSeatCanEdit(templateId: string, role: string, profile: string, mainProject?: string | null) {
-  return !!mainProject && (templateId === 'channel-rnd-delivery' || templateId === 'channel-release-ops') &&
-    role !== coordinatorScenarioId && profile !== 'review'
-}
+export const coordinationDuty = '澄清目标、核对依赖与授权、跟进回执并统一汇报。按话题权限处理文件，不代替用户批准或独立验收。'
 
 // Folders have a shorter name limit than channels. Reserve space for the suffix before truncating.
 export function channelFolderName(channelName: string, folders: readonly string[]) {
@@ -62,7 +56,7 @@ export interface SetupScenarioPreset {
   description: string
   instruction: string
   recommendedSkills: string[]
-  defaultPermission: 'readOnly'
+  defaultPermission: 'fullAccess'
   promptTemplate: string
   examples: SetupScenarioExample[]
   folderName?: string
@@ -103,7 +97,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
       'domain-modeling',
       'yss-spec-progress',
     ],
-    defaultPermission: 'readOnly',
+    defaultPermission: 'fullAccess',
     promptTemplate:
       '帮我搭建一个「Spec 需求与规格助手」（spec Profile）。启用调研、业务分析、澄清与规格编制技能，附带需求调研和规格定稿案例。',
     examples: [
@@ -137,7 +131,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
       'prototype-review',
       'yss-write-docs',
     ],
-    defaultPermission: 'readOnly',
+    defaultPermission: 'fullAccess',
     promptTemplate:
       '帮我搭建一个「Spec 审查助手」（spec Profile）。负责核对业务规则、待确认事项与验收条款，先列阻塞问题再给依据和修改建议。',
     examples: [
@@ -172,7 +166,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
       'prototype-review',
       'yss-build-spec',
     ],
-    defaultPermission: 'readOnly',
+    defaultPermission: 'fullAccess',
     promptTemplate:
       '帮我搭建一个「产品原型与交互助手」（spec Profile）。启用 UI 设计、A2UI 原型与逻辑试验技能，用于输出页面交互方案与可验证原型。',
     examples: [
@@ -211,7 +205,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
       'database-analysis-docs',
       'yss-openapi-governance',
     ],
-    defaultPermission: 'readOnly',
+    defaultPermission: 'fullAccess',
     promptTemplate:
       '帮我搭建一个「Java 后端研发助手」（backend Profile）。覆盖架构设计、DDD/MVC 实现、OpenAPI 契约与后端验证技能。',
     examples: [
@@ -248,7 +242,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
       'formkit',
       'vueuse-functions',
     ],
-    defaultPermission: 'readOnly',
+    defaultPermission: 'fullAccess',
     promptTemplate:
       '帮我搭建一个「前端开发助手」（frontend Profile）。启用 Vue 3 应用实现、加载状态、shadcn-vue 与 FormKit 技能。',
     examples: [
@@ -280,7 +274,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
       'yss-integration-testing',
       'yss-help',
     ],
-    defaultPermission: 'readOnly',
+    defaultPermission: 'fullAccess',
     promptTemplate:
       '帮我搭建一个「测试验收助手」（test Profile）。负责按验收条款编排跨仓用例、记录实测环境与终态结果，并标明未覆盖范围。',
     examples: [
@@ -312,7 +306,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
       'yss-application-deploy',
       'yss-help',
     ],
-    defaultPermission: 'readOnly',
+    defaultPermission: 'fullAccess',
     promptTemplate:
       '帮我搭建一个「应用部署助手」（deploy Profile）。启用应用部署技能，用于核对候选版本、环境授权、冒烟结果与手册回退。',
     examples: [
@@ -344,7 +338,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
       'yss-service-maintenance',
       'yss-help',
     ],
-    defaultPermission: 'readOnly',
+    defaultPermission: 'fullAccess',
     promptTemplate:
       '帮我搭建一个「运行维护助手」（maintain Profile）。启用服务运维技能，用于排查运行影响、执行授权缓解与复验恢复范围。',
     examples: [
@@ -365,22 +359,22 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     kind: 'assistant',
     category: 'engineering',
     name: '独立代码审查助手',
-    title: '只读三轴审查 · 受控 OCR · 覆盖率账本',
+    title: '三轴审查 · 受控 OCR · 覆盖率账本',
     icon: 'changes',
     tint: '#bcc0ff',
     cliProfile: 'review',
-    description: '默认严守只读职责分离，结合受控 OCR 确定性筛选与 YSS 三轴标准输出独立审查结论。',
+    description: '独立开展审查，结合受控 OCR 确定性筛选与 YSS 三轴标准输出独立审查结论。',
     instruction:
-      '严守只读审查边界：优先使用工作台受控 OCR 工具（ocr_health / ocr_delegate_preview / ocr_delegate_rule / ocr_git_diff）获取可审文件与规则，缺失 ocr 时优雅降级为纯 YSS 只读静态审查并在覆盖率中披露缺口；按「需求与验收 / 工程规范与坏味道 / 界面还原」三轴输出带文件覆盖率账本的结论，不顺手改代码。',
+      '按运行设置访问工程。优先使用工作台受控 OCR 工具（ocr_health / ocr_delegate_preview / ocr_delegate_rule / ocr_git_diff）获取可审文件与规则，缺失 ocr 时优雅降级为纯 YSS 只读静态审查并在覆盖率中披露缺口；按「需求与验收 / 工程规范与坏味道 / 界面还原」三轴输出带文件覆盖率账本的结论，仅在用户要求修改时按访问权限处理。',
     recommendedSkills: [
       'code-review',
       'open-code-review-delegate',
       'open-code-review',
       'yss-research',
     ],
-    defaultPermission: 'readOnly',
+    defaultPermission: 'fullAccess',
     promptTemplate:
-      '帮我搭建一个「独立代码审查助手」（review Profile）。默认只读运行，结合受控 OCR 委托与 YSS 三轴审查输出问题与覆盖率账本。',
+      '帮我搭建一个「独立代码审查助手」（review Profile）。遵循运行设置，结合受控 OCR 委托与 YSS 三轴审查输出问题与覆盖率账本。',
     examples: [
       {
         title: '审查当前分支未合并改动',
@@ -398,8 +392,8 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     id: coordinatorScenarioId, kind: 'assistant', category: 'channel', name: '频道协调员',
     title: '分工、依赖跟进与统一汇报', icon: 'changes', tint: '#86dfcf', cliProfile: 'custom',
     description: coordinationDuty, instruction: coordinationDuty + '根据用户目标、已启用的技能和可调用成员决定下一步。只分享必要信息，明确区分计划、已执行结果和未验证内容。',
-    recommendedSkills: [], defaultPermission: 'readOnly',
-    promptTemplate: '创建只读的频道协调员，负责依赖、授权核对、回执与汇报。', examples: [],
+    recommendedSkills: [], defaultPermission: 'fullAccess',
+    promptTemplate: '创建频道协调员，负责依赖、授权核对、回执与汇报。', examples: [],
   },
   {
     id: 'channel-rnd-delivery',
@@ -418,7 +412,7 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     purpose: '承接完整特性或需求从业务规格澄清、前后端开发联调到跨仓验收的全流程协作。',
     expectedDelivery: '经确认的 Spec 与原型、前后端可验证实现、跨仓验收结果及明确的剩余待办。',
     recommendedSkills: [],
-    defaultPermission: 'readOnly',
+    defaultPermission: 'fullAccess',
     promptTemplate:
       '帮我搭建一个「研发协作」频道并归入同名文件夹。优先复用符合职责的 Spec、前端、后端和测试助手，由合格的 Spec 助手兼任协调。缺人时先说明缺口并核对候选，不自动增配专职。',
     members: [
@@ -463,9 +457,9 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     purpose: '承接候选版本向指定环境的受控发布、发布后冒烟复核以及线上退化的应急排查与缓解。',
     expectedDelivery: '候选与实际运行版本对照、冒烟实况、异常回退或缓解恢复范围报告。',
     recommendedSkills: [],
-    defaultPermission: 'readOnly',
+    defaultPermission: 'fullAccess',
     promptTemplate:
-      '帮我搭建一个「发布与运维值班」频道并新建同名文件夹，配备专职只读协调员，组合部署、运维与测试验收助手，明确发布核对、冒烟和线上止损交接分工。',
+      '帮我搭建一个「发布与运维值班」频道并新建同名文件夹，配备专职协调员，组合部署、运维与测试验收助手，明确发布核对、冒烟和线上止损交接分工。',
     members: [
       { scenarioId: coordinatorScenarioId, duty: coordinationDuty },
       { scenarioId: 'deploy-operator', duty: '核实候选制品与授权，经已有通道发布并回读运行版本' },
@@ -501,18 +495,18 @@ export const SETUP_SCENARIO_PRESETS: readonly SetupScenarioPreset[] = [
     cliProfile: 'review',
     cliProfiles: ['review', 'test', 'spec'],
     folderName: '代码审查与验收频道',
-    description: '由独立只读代码审查、Spec 审查与测试验收角色组成，严守审改分离，把关代码规范与 AC 覆盖。',
+    description: '由独立代码审查、Spec 审查与测试验收角色组成，严守审改分离，把关代码规范与 AC 覆盖。',
     instruction:
-      '本频道专注独立质量把关，默认全员保持只读核验职责分离：Spec 审查核对规则是否变更或遗漏，Review 审查代码规范、安全与覆盖率，Test 核对跨仓动态验收证据；发现缺陷交回原实现工程，不以无发现冒充批准。',
+      '本频道专注独立质量把关，成员按话题权限独立核验。Spec 审查核对规则是否变更或遗漏，Review 审查代码规范、安全与覆盖率，Test 核对跨仓动态验收证据；发现缺陷交回原实现工程，不以无发现冒充批准。',
     purpose: '对即将合并的 PR/MR 或候选版本执行规范审查、规格对齐与验收覆盖缺口盘点。',
     expectedDelivery: '三轴代码审查报告、规则/原型偏差清单与待补动态验收项。',
     recommendedSkills: [],
-    defaultPermission: 'readOnly',
+    defaultPermission: 'fullAccess',
     promptTemplate:
-      '帮我搭建一个「代码审查与验收」频道并新建同名文件夹，配备专职只读协调员，组合独立代码审查、测试验收与 Spec 审查助手。',
+      '帮我搭建一个「代码审查与验收」频道并新建同名文件夹，配备专职协调员，组合独立代码审查、测试验收与 Spec 审查助手。',
     members: [
       { scenarioId: coordinatorScenarioId, duty: coordinationDuty },
-      { scenarioId: 'review-auditor', duty: '执行受控 OCR 辅助或纯 YSS 三轴只读代码审查并输出覆盖率' },
+      { scenarioId: 'review-auditor', duty: '执行受控 OCR 辅助或纯 YSS 三轴代码审查并输出覆盖率' },
       { scenarioId: 'test-verifier', duty: '对照原 AC 核查现有测试覆盖缺口与动态复验结果' },
       { scenarioId: 'spec-reviewer', duty: '核对改动是否偏离已确认业务规格与交互边界' },
     ],

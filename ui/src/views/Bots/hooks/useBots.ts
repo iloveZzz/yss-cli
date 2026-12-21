@@ -9,7 +9,7 @@ import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired, pen
 import { cancelJob, getJob, terminalJob } from '@/services/workbench-platform'
 import {
   askChannelInfo, previewAssistantDeletion, deleteAssistants, getBotHomeWorkspace, type BotSend,
-  botPermissionLabels, previewArchivedCleanup, deleteArchivedObjects, botSendScope, type BotHomeWorkspace, botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
+  botPermissionLabels, channelPermission, conversationPermission, previewArchivedCleanup, deleteArchivedObjects, botSendScope, type BotHomeWorkspace, botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
   type BotAvatarChoice, type BotCatalog, type BotComposerReference, type BotConversationView, type BotDraft, type BotOverviewSnapshot,
   type BotReference, type BotRound, type BotRuntime, type ConversationSummary, type UserImageAttachment
 } from '@/services/workbench-bots'
@@ -153,7 +153,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
       route.mode === 'direct' && !route.independent ? route.id : undefined)
     const bot = catalog.value?.catalog.assistants.find(a => a.id === id && !a.archived)
     const cap = id && lookup(id)
-    if (!id || !bot || !cap || !cap.deliveryTag || cap.blocked) return { label: '请为队列选择一位只读答复人' }
+    if (!id || !bot || !cap || !cap.deliveryTag || cap.blocked) return { label: '请为队列选择接手成员' }
     return { recipient: { assistantId: id, expectedRuntime: bot.settings.runtime, deliveryTag: cap.deliveryTag,
       expectedChannelProject: cap.projectId || 'no_project', expectedDefaultId: !selectedId && !original && route.mode === 'answer' ? id : undefined },
       label: [memberName(id), cap.service, cap.projectName || cap.projectId || '仅材料'].join(' · ') }
@@ -242,7 +242,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   const writeTargets = computed(() => {
     const speaker = resolvedRecipient.value
     if (!speaker || !editor.value?.text.trim() || !channelRoster.canManage || channelRoster.summaryOnly ||
-        channelOwner.value?.settings.channelReadOnly || channelProject.value || sharing.value ||
+        channelProject.value || sharing.value ||
         effectiveChannelProject.value !== lookup(speaker)?.projectId) return []
     return channelWriteTargets(intent.value, editor.value.text, speaker, callableMembers.value, lookup)
   })
@@ -287,7 +287,6 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
       return { id, scope, name: eligible ? memberName(id) : '不可用成员', service,
         project: route.independent ? cap?.projectName || projectName(cap?.projectId) : projectName(effectiveChannelProject.value) }
     })
-    const capability = single ? lookup(single) : undefined
     const names = members.map(m => m.name).join('、')
     const destination = route.independent ? '分别答复 · ' + names
       : route.mode === 'coordinate' ? names + ' 协调'
@@ -301,17 +300,12 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     const awaitingRoster = professional && channelRoster.summaryOnly && !channelRoster.capabilities.length &&
       !members.length && !selectedRecipients.value.length ? (channel.version ?? 0) : undefined
     return { destination, members, coordination, awaitingRoster, policy: professional ? '自动选择' : '原有方式',
-      access: settings.channelReadOnly ? '频道只读' : route.candidatesOnly ? '协调成员只读，成员按权限写隔离候选' : route.readOnly ? '只读咨询'
-        : !single ? '待判断' : effectiveChannelProject.value === 'no_project' ? '仅材料，只读'
-        : capability && capability.projectId !== effectiveChannelProject.value ? '临时工程只读'
-        : route.membersReadOnly && capability ? {
-          fullAccess: '协调成员可直接写入，其他成员只读', requestEdit: '协调成员写前确认，其他成员只读', readOnly: '全部只读',
-        }[capability.permission]
-        : capability ? botPermissionLabels[capability.permission] : '发送时核对',
+      access: effectiveChannelProject.value === 'no_project' ? '仅本次材料'
+        : botPermissionLabels[conversationPermission(conv.permission, channelPermission(settings))],
       project: route.independent ? '各成员工程' : projectName(effectiveChannelProject.value),
       projectKey: JSON.stringify([conv.checkout?.projectId, conv.checkout?.identity ?? conv.checkout?.digest,
         route.independent ? undefined : effectiveChannelProject.value]),
-      permission: conv.permission ?? undefined,
+      permission: conversationPermission(conv.permission, channelPermission(settings)),
       source: route.retryRound ?? route.followRound ?? '' }
   })
   const routeReview = computed(() => {
@@ -1338,7 +1332,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     try {
       if (sessionAction && sessionBlocked(id)) throw new Error('当前会话还有待确认的任务，处理后可重试。')
       // Submit the version the user saw, never silently rebase an old rename or pin on a restored topic.
-      if (!target.archived && editors[id] && !await saveDraft(id)) return false
+      if (!command.permissionOnly && !target.archived && editors[id] && !await saveDraft(id)) return false
       const payload = { id, version: target.version, ...command,
         ...(sessionAction ? { title: command.title ?? target.title } : {}) }
       const data = await botConversationCommand(payload).catch(async cause => {

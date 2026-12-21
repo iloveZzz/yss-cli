@@ -1,3 +1,4 @@
+import { channelPermission, conversationPermission } from '../../../../protocol/contracts/bot-access.js'
 import type { MatterRuntimePorts } from './matter-runtime-ports.js'
 import { checkHome, eligibleHomes } from './matter-home.js'
 import { MatterAudience } from './matter-audience.js'
@@ -66,7 +67,7 @@ export class ChannelMatterRuntime extends MatterAudience {
       throw new WorkbenchError('CONFLICT', '频道或绑定工程已失效，请先核对原对话和检出。', 409)
     }
     const settings = asObject(channel.settings)
-    const channelReadOnly = !!settings.channelReadOnly || conv.permission === 'readOnly'
+    const channelReadOnly = conversationPermission(conv.permission, channelPermission(settings)) === 'readOnly'
     const assignments = this.channelAssignments(channel, catalog, projectId)
     const { unassignedMemberIds } = assignments
     const result: MatterContext = {
@@ -94,7 +95,7 @@ export class ChannelMatterRuntime extends MatterAudience {
       }
       const checkout = await cached.value.catch(() => null)
       return checkout && { assistantId: id, projectId: pid, projectName: checkout.name, effective: ctx.projectsByMember?.[id] === pid, checkout: checkout.identity,
-        canWrite: !ctx.channelReadOnly && !ctx.coordinationOnlyIds?.includes(id) && this.mayEdit(id, pid) }
+        canWrite: !ctx.channelReadOnly && this.mayEdit(id, pid) }
     }))
     return result.filter(row => row !== null)
   }
@@ -109,7 +110,7 @@ export class ChannelMatterRuntime extends MatterAudience {
     const channel = asArray(catalog?.channels).find(item => item.id === m.channelId && !item.archived)
     const members = asObject(channel?.settings).memberIds
     const ctx = this.context(m.conversationId, true)
-    if (!m.projectId || ctx.unassignedMemberIds?.includes(actor) || !checkHome(m,project) || (task.effectivePermission !== 'readOnly' && (ctx.channelReadOnly || ctx.coordinationOnlyIds?.includes(actor)))) return false
+    if (!m.projectId || ctx.unassignedMemberIds?.includes(actor) || !checkHome(m,project) || (task.effectivePermission !== 'readOnly' && ctx.channelReadOnly)) return false
     if (!Array.isArray(members) || !members.includes(actor) || !members.includes(task.callerAssistantId)) return false
     if (!cleanup && isLive(m)) {
       try { this.assertRecipient(m, actor, project, task.recipientDigest) } catch { return false }

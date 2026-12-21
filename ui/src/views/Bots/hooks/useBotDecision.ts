@@ -10,7 +10,7 @@ export function pendingInput(job: string, id: string) {
 // A transport failure is not a refusal. Only reread the same round until its
 // matching request is answered or has been invalidated by the host.
 export function useBotDecision(
-  job: () => BotRound,
+  job: () => Pick<BotRound, 'id' | 'status'>,
   source: () => BotWriteApproval | BotGuiApproval | undefined,
   blocked: () => boolean,
   refresh: () => Promise<void>,

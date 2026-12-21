@@ -25,7 +25,7 @@ function conflict(message: string): never {
 export function channelBriefing(prompt: string, intent: ProfessionalIntent | undefined, role: {
   independent: boolean; delegated: boolean; summary: boolean; canWrite: boolean; approvedSpec?: boolean
 }) {
-  if (role.independent) return '独立提供本人的只读意见。仅根据获准材料作答，不联系其他成员、不汇总、不执行修改。\n'
+  if (role.independent) return '独立处理用户要求，按当前运行设置访问文件。仅使用获准的材料，不联系其他成员、不汇总。\n'
   if (role.summary) return '只汇总这次调用的实际回执。区分已执行、待采用和未核实的内容。\n'
   if (role.delegated) return '请依据你的技能和收到的简报执行，返回实际结果、文件版本和仍需确认的内容。受管工作树中的候选尚未写回原工程。\n'
   if (!intent) return ''
@@ -36,7 +36,7 @@ export function channelBriefing(prompt: string, intent: ProfessionalIntent | und
     '交接时说明起始条件、操作和可观察的预期结果。若实测失败，在原授权内把失败输入和结果交回原成员续改，避免重复派单。',
     '根据实际回执说明成果。区分计划、工作树候选、已写回内容和已实测结果。',
     intent.membersReadOnly ? '被调用成员只读。你本人按实际权限使用文件工具。' : '',
-    intent.candidatesOnly ? '你本人只读。需要实现时，请向获准的成员明确要求在各自受管工作树中生成候选，禁止写回原仓库。' : '',
+    intent.candidatesOnly ? '需要分工实现时，请向获准的成员明确要求在各自受管工作树中生成候选，禁止写回原仓库。' : '',
   ].join('') : '仅由你本人接手。区分材料、工程查证、实际验证和未核实的部分。'
   const scaffold = role.canWrite && scaffoldRequest(prompt)
     ? '在已有工程按用户要求初始化并自验，先核对约定和文件冲突。仅在已有授权内操作，遇到冲突保留原文件。回报落点、文件、自验结果和未完成项。不自动创建三仓或要求先写完整规格。\n' : ''

@@ -1,3 +1,4 @@
+import { captureAccess } from '../task-access.js'
 import { continuationIndex, continueRequest, historyEntry, type IntakeContext } from './channel-continuation.js'
 import { z } from 'zod'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
@@ -60,7 +61,7 @@ export function changeIntake(repo: BotDirectoryRepository, input: unknown, view:
     if (items.some(i => i.id === entry.token)) return conflict()
     items.push({ id: entry.token, kind: 'busy', createdAt: new Date().toISOString(), contextStart: source.contextStart,
       revision: Number(state?.version ?? 0) + 1,
-      draft: { ...empty, text: entry.text, intakeId: entry.token, routingStart: entry.token } })
+      draft: { ...empty, taskAccess: captureAccess(repo, source), text: entry.text, intakeId: entry.token, routingStart: entry.token } })
     repo.saveIntakes(id, items, state, undefined, [...queued, entry.token])
     return
   }
@@ -78,7 +79,7 @@ export function changeIntake(repo: BotDirectoryRepository, input: unknown, view:
     if (current.continuation && cmd.kind === 'selector') return conflict('原任务已有接手记录，请在原消息核对成员。')
     // Resuming then returning the same request must never revalidate a stale card.
     items.push({ id: key, revision: Number(state?.version ?? 0) + 1, createdAt: new Date().toISOString(), contextStart: source.contextStart,
-      reason: cmd.reason, kind: cmd.kind, draft: { ...asObject(source.draft), intakeId: key } })
+      reason: cmd.reason, kind: cmd.kind, draft: { ...asObject(source.draft), taskAccess: asObject(source.draft).taskAccess ?? captureAccess(repo, source), intakeId: key } })
     draft = empty
   } else {
     if (!target || target.revision !== cmd.revision) return conflict()

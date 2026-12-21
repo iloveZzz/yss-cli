@@ -1,3 +1,4 @@
+import { defaultPermission, recordPermissionChange } from '../task-access.js'
 import { z } from 'zod'
 import { BOT_SESSION_KIND } from '../bot-context-sync.js'
 import { BOT_HOME_SELECTION_KIND, BotHomeWorkspaceRepository } from '../../infrastructure/home-workspace-repository.js'
@@ -12,8 +13,7 @@ import {
   conversationGuiControlConfigSchema,
   type ConversationGuiControlConfig,
 } from '../../../../protocol/contracts/gui-control.js'
-import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
-import { maxPermissionForBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
+import { conversationPermission } from '../../../../protocol/contracts/bot-access.js'
 import { terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { applyDefaults, childOverrides, different, hasContext, projectOf, resolveOverrides, runInheritance, targetOf } from './run-inheritance.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
@@ -439,6 +439,33 @@ export class ConversationMutationService {
     const personal = !conv.delegationIsolated && catalog.assistants.some(a => a.id === conv.ownerId)
     if (personal && change.expectedRecipient && change.expectedRecipient.id !== conv.ownerId)
       throw new WorkbenchError('CONCURRENT_CHANGE', '所属助手已变化，请刷新运行设置。', 409)
+    if (conv.delegationIsolated) throw new WorkbenchError('FORBIDDEN', '委派任务沿用发起会话的权限。', 403)
+    const checkPermissionSource = (current: StoredCatalog) => {
+      if (change.expectedPermissionVersion === undefined || change.permission != null) return
+      const channel = current.channels.find(row => row.id === conv.ownerId)
+      const revision = channel ? Number(channel.version ?? 0)
+        : parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(conv.ownerId))).revision
+      if (change.expectedPermissionVersion !== revision)
+        throw new WorkbenchError('CONCURRENT_CHANGE', '上级运行设置已变化，请重新打开设置并核对跟随的权限。', 409)
+    }
+    if (change.permissionOnly) {
+      checkPermissionSource(catalog)
+      const owner = [...catalog.assistants, ...catalog.channels].find(row => row.id === conv.ownerId)
+      if (!owner || owner.archived || conv.archived || this.ctx.busyConversations.has(change.id))
+        throw new WorkbenchError('CONFLICT', '请确认会话可用且消息已受理后再调整权限。', 409)
+      const parent = defaultPermission(this.ctx.directoryRepo, conv)
+      const next: ModelRow = { ...conv, permission: change.permission, grant: null, version: change.version + 1 }
+      if (personal) {
+        const plan = runInheritance(conv, owner, parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(owner.id))), this.ctx.bots.conversation(change.id).rounds.length)
+        const overrides = new Set([...plan.overrides, ...plan.pending])
+        if (change.permission == null) overrides.delete('permission')
+        else overrides.add('permission')
+        next.runOverrides = [...overrides]
+      } else next.channelPermissionSource = change.permission == null ? 'channel' : 'topic'
+      recordPermissionChange(next, conversationPermission(conv.permission, parent), conversationPermission(next.permission, parent))
+      this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, change.id, next)
+      return this.ctx.bots.conversation(change.id)
+    }
     const confirmed = Boolean(personal && change.confirmSwitch && change.expectedRecipient)
     const sameTarget = personal && !different(targetOf(conv.runtime), targetOf(change.runtime))
     const rounds = confirmed ? this.assertEditableConversation(conv, catalog, change.id)
@@ -484,6 +511,7 @@ export class ConversationMutationService {
     }
     const latest = readCurrent()
     const latestCatalog = loadBotCatalog(this.ctx.directoryRepo)
+    checkPermissionSource(latestCatalog)
     const latestRounds = confirmed ? this.assertEditableConversation(latest, latestCatalog, change.id)
       : this.assertCheckoutChange(latest, latestCatalog, change.id, change.projectId)
     if (change.runtime) {
@@ -504,12 +532,6 @@ export class ConversationMutationService {
       if (expected && (expected.id !== recipient.id || expected.version !== Number(recipient.version ?? 0) ||
           expected.optionsRevision !== options.revision)) {
         throw new WorkbenchError('CONCURRENT_CHANGE', '接手人或助手配置已变化，请重新核对运行设置。', 409)
-      }
-      const ceiling = limitBotPermission(options.permission, maxPermissionForBotProfile(String((recipient.settings as ModelRow)?.profile)))
-      if (change.permission && (change.permission !== latest.permission || !personal ||
-          ((change.runtime ?? latest.runtime) as ModelRow)?.host === 'opencode') &&
-          limitBotPermission(change.permission, ceiling) !== change.permission) {
-        throw new WorkbenchError('FORBIDDEN', '所选权限超过接手助手的权限上限。', 403)
       }
     }
     let nextGuiControl = latest.guiControl
@@ -532,12 +554,14 @@ export class ConversationMutationService {
     const next: ModelRow = {
       ...latest, checkout, unavailableProject: null, permission: change.permission,
       ...(!personal && (change.permission !== latest.permission || change.confirmChannelLimit) &&
-        { channelPermissionSource: change.permission == null ? 'assistant' : 'topic' }),
+        { channelPermissionSource: change.permission == null ? 'channel' : 'topic' }),
       sandboxMode: change.sandboxMode ?? (latest.sandboxMode === 'required' ? 'required' : 'off'),
       runtime: change.runtime ?? latest.runtime,
       ...(nextGuiControl !== undefined ? { guiControl: nextGuiControl } : {}),
       grant: null, version: change.version + 1,
     }
+    const parent = defaultPermission(this.ctx.directoryRepo, latest)
+    const markChange = () => recordPermissionChange(next, conversationPermission(latest.permission, parent), conversationPermission(next.permission, parent))
     if (personal) {
       const owner = this.resolveRecipient(latestCatalog, latest)
       const options = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(owner.id)))
@@ -552,6 +576,7 @@ export class ConversationMutationService {
           (patch.sandboxMode ?? 'off') !== next.sandboxMode)
         throw new WorkbenchError('CONCURRENT_CHANGE', '助手默认设置有变化，请重新核对。', 409)
       Object.assign(next, patch)
+      markChange()
       const switching = hasContext(latest, latestRounds.length) &&
         (projectOf(latest) !== change.projectId || different(targetOf(latest.runtime), targetOf(next.runtime)))
       if (switching) {
@@ -559,7 +584,7 @@ export class ConversationMutationService {
         this.switchContext(change.id, next)
         return this.ctx.bots.conversation(change.id)
       }
-    }
+    } else markChange()
     this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, change.id, next)
     return this.ctx.bots.conversation(change.id)
   }

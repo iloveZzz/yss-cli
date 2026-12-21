@@ -59,6 +59,7 @@ const proposal = z.strictObject({
       runtime: runtimeInputSchema.optional(),
       memberOverrides: z.record(identifier, z.string().trim().max(128)).optional(),
       memberRuntimes: z.record(identifier, runtimeInputSchema).optional(),
+      channelAccess: z.enum(['readOnly','requestEdit','fullAccess']).optional(),
       memberPermissions: z.record(identifier, z.enum(['readOnly', 'requestEdit', 'fullAccess'])).optional(),
       coordinatorRole: identifier.optional(),
       defaultRole: identifier.optional(),

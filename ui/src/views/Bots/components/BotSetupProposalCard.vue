@@ -11,7 +11,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Textarea } from '@/components/ui/textarea'
 import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
 import { errorMessage } from '@/services/workbench'
-import { channelFolderName, channelSeatCanEdit } from '@yss/protocol/contracts/bot-setup-scenarios.js'
+import { channelFolderName } from '@yss/protocol/contracts/bot-setup-scenarios.js'
 import { botRuntimeLabel } from './bot-runtime-label'
 import {
   applyBotSetupProposal,
@@ -60,13 +60,11 @@ const templateId = computed(() => props.proposal.scenarioRequest?.channelTemplat
 const createPermissionOptions: SingleSelectOption[] = [
   { value: 'readOnly', label: '仅工作区（只读）' },
   { value: 'requestEdit', label: '先询问' },
+  { value: 'fullAccess', label: '完全访问' },
 ]
 function permissionOptions(op: Extract<SetupOperation, { kind: 'create_assistant' | 'update_assistant' }>) {
   if (op.kind === 'update_assistant') return [{ value: '', label: '保持不变' }, ...createPermissionOptions]
-  if (!templateId.value) return createPermissionOptions
-  const channel = props.proposal.operations.find(item => item.kind === 'create_channel')
-  return channelSeatCanEdit(templateId.value, op.scenarioId ?? '', op.profile ?? '', channel?.mainProjectId)
-    ? [...createPermissionOptions, { value: 'fullAccess', label: '完全访问' }] : createPermissionOptions.slice(0, 1)
+  return createPermissionOptions
 }
 const riskAck = ref(false)
 const dismissOpen = ref(false)
@@ -125,7 +123,7 @@ function reuseDetail(id: string) {
   const member = props.scenarioCatalog?.activeAssistants.find(item => item.id === id)
   if (!canAct.value || !member?.runtime) return '保留原工具、权限和位置'
   return [botRuntimeLabel(member.runtime), member.runtime.thinkingLevel,
-    member.permission && '原上限 ' + botPermissionLabels[member.permission], '原位置不变'].filter(Boolean).join(' · ')
+    member.permission && '单聊默认 ' + botPermissionLabels[member.permission], '原位置不变'].filter(Boolean).join(' · ')
 }
 
 function projectLabel(id?: string | null) {
@@ -139,7 +137,7 @@ function seatLabel(ref: string) {
 function opSubtitle(op: SetupOperation): string {
   if (op.kind === 'create_assistant') {
     const profileLabel = botProfiles[op.profile ?? 'custom']?.label ?? op.profile ?? '自定义'
-    const perm = op.permission === 'readOnly' ? '仅工作区（只读）' : botPermissionLabels[op.permission ?? 'readOnly']
+    const perm = op.permission === 'readOnly' ? '仅工作区（只读）' : botPermissionLabels[op.permission ?? 'fullAccess']
     const binding = templateId.value || op.projectBindingId ? ' · ' + projectLabel(op.projectBindingId) : ''
     const runtime = op.runtime ? [botRuntimeLabel(op.runtime), op.runtime.thinkingLevel].filter(Boolean).join(' · ') : '默认宿主'
     const dirs = op.projectFolders?.length ? ` · 预设目录 ${op.projectFolders.length} 项（待核对关闭）` : ''
@@ -151,7 +149,7 @@ function opSubtitle(op: SetupOperation): string {
     if (op.title !== undefined) changes.push(`称号`)
     if (op.profile) changes.push(`Profile→${op.profile}`)
     if (op.instruction !== undefined) changes.push('角色指令')
-    if (op.permission) changes.push(`权限→${op.permission === 'requestEdit' ? '可申请编辑' : '仅只读'}`)
+    if (op.permission) changes.push(`权限→${botPermissionLabels[op.permission]}`)
     if (op.enableSkills?.length) changes.push(`启用技能 ${op.enableSkills.length} 个`)
     if (op.projectFolders?.length) changes.push(`预设目录 ${op.projectFolders.length} 项（待核对关闭）`)
     if (op.folderId === null) changes.push('移回未分组')
@@ -531,7 +529,7 @@ async function handleRetryReceipt() {
             <div class="font-medium">{{ idx + 1 }}. {{ opTitle(op) }}</div>
             <div class="text-muted-foreground [overflow-wrap:anywhere]">{{ opSubtitle(op) }}</div>
             <template v-if="op.kind === 'create_channel'">
-              <p>主工程 · {{ projectLabel(op.mainProjectId) }} · {{ op.channelReadOnly ? '频道只读' : !op.mainProjectId ? '仅本次材料' : '按成员权限执行' }}</p>
+              <p>主工程 · {{ projectLabel(op.mainProjectId) }} · {{ botPermissionLabels[op.permission ?? (op.channelReadOnly ? 'readOnly' : 'fullAccess')] }}</p>
               <template v-if="templateId">
                 <p v-for="id in op.memberIds" :key="id">复用 · {{ assistantLabel(id) }} · {{ reuseDetail(id) }}</p>
               </template>
@@ -744,13 +742,13 @@ async function handleRetryReceipt() {
                   <BotAvatarPicker :model-value="item.op.avatar" :occupied="[]" @update:model-value="item.op.avatar = $event" />
                 </div>
                 <div class="grid min-w-0 gap-1">
-                  <Label :for="`${drawerId}-permission-${idx}`">工程权限上限</Label>
+                  <Label :for="`${drawerId}-permission-${idx}`">单聊默认权限</Label>
                   <SingleSelect
                     :id="`${drawerId}-permission-${idx}`"
-                    :model-value="item.op.permission ?? (item.op.kind === 'create_assistant' ? 'readOnly' : '')"
+                    :model-value="item.op.permission ?? (item.op.kind === 'create_assistant' ? 'fullAccess' : '')"
                     :options="permissionOptions(item.op)" :disabled="permissionOptions(item.op).length === 1"
                     size="mini"
-                    aria-label="工程权限上限"
+                    aria-label="单聊默认权限"
                     class="w-full"
                     @update:model-value="value => { if (item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant') item.op.permission = (value || undefined) as typeof item.op.permission }"
                   />

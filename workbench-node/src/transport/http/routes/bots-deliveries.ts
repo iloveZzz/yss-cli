@@ -533,7 +533,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     const view = ctx.sessionView(request.get('authorization'))
     const bodyObj = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
     if ((bodyObj.action === 'syncRunSettings' || (bodyObj.action === 'setRunSettings' &&
-        (bodyObj.confirmSwitch || bodyObj.choices))) &&
+        (bodyObj.confirmSwitch || bodyObj.choices || bodyObj.permissionOnly))) &&
         (view?.readOnly || (view?.kind !== 'owner' && view?.kind !== 'local'))) {
       throw new WorkbenchError('FORBIDDEN', '请在本机工作台确认话题运行设置。', 403)
     }

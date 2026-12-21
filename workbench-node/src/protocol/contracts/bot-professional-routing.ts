@@ -1,9 +1,10 @@
+import { shortReply } from './bot-turn-outcome.js'
 import { operationIntent } from './bot-operation-intent.js'
 import { channelStatusQuestion } from './bot-channel-info.js'
 import { standardInitialization } from './bot-initialization.js'
 import { scaffoldRequest } from './bot-scaffold.js'
 import { assignedChannelProject, channelWork, capabilityIssue, requiresProjectWrite, type CapabilityQuery } from './bot-channel-capabilities.js'
-import { asksForAnswer, continuationQuestion, playbookIntent, deliveryRequest, asksForStatus, asksToContinue, channelRole, needsCoordination, phasedRepair, routeChannel, waitsForConfirmation, type ChannelIntent } from './bot-channel-routing.js'
+import { asksForAnswer, continuationQuestion, deliveryRequest, glossaryUpdate, asksForStatus, asksToContinue, channelRole, needsCoordination, phasedRepair, routeChannel, waitsForConfirmation, type ChannelIntent } from './bot-channel-routing.js'
 import { topicPreviewOnly, instructionText, writeRestriction } from './bot-matter-control.js'
 
 export const routingTemplates = ['channel-rnd-delivery', 'channel-release-ops', 'channel-review-qa'] as const
@@ -101,7 +102,7 @@ export function replyTarget(rounds: Round[], contextStart?: unknown, reference?:
       !bot.consultation && !bot.verificationSource && !bot.delivery && !bot.fromQueuedNote && !bot.delegationWakeup &&
       !bot.gitPending && !bot.gitPushPending && bot.routingScope && inScope(bot)) {
     return { ids: [bot.assistantId], quoted, retry: { id: String(last.id), interrupted: true,
-      readOnly: bot.accessMode !== 'fullAccess' } }
+      readOnly: bot.accessMode === 'readOnly' } }
   }
   // A failed attempt has an original request, never a completed answer.
   // Repeated retries point at that request rather than a chain of “继续处理”.
@@ -111,7 +112,7 @@ export function replyTarget(rounds: Round[], contextStart?: unknown, reference?:
     if (original?.status !== 'failed' || !original.id || !source?.prompt?.trim() || source.assistantId !== bot.assistantId ||
         source.matterId || source.delegation || source.consultation || source.verificationSource || !source.routingScope ||
         !inScope(source)) return invalid
-    return { ids: [bot.assistantId], quoted, retry: { id: String(original.id), readOnly: source.accessMode !== 'fullAccess' } }
+    return { ids: [bot.assistantId], quoted, retry: { id: String(original.id), readOnly: source.accessMode === 'readOnly' } }
   }
   const group = bot.consultation
   if (group && (!quoted || reference?.kind === 'user')) {
@@ -130,7 +131,7 @@ export function replyTarget(rounds: Round[], contextStart?: unknown, reference?:
 }
 
 export function routingScope(member: ReturnType<CapabilityQuery>) {
-  return JSON.stringify([member?.projectId, member?.primaryProjectId, member?.permission,
+  return JSON.stringify([member?.projectId, member?.primaryProjectId,
     member?.deliveryTag, member?.folderScope, member?.host, member?.model, member?.projectSource])
 }
 const names: Record<string,string> = { frontend: '前端', backend: '后端', spec: '规格', review: '代码审查',
@@ -187,7 +188,7 @@ function proposalOnly(text: string) {
 
 export function requestsAction(prompt: string) {
   if (proposalOnly(instructionText(prompt))) return false
-  if (scaffoldRequest(prompt)) return true
+  if (scaffoldRequest(prompt) || glossaryUpdate(prompt)) return true
   const text = instructionText(prompt).replace(/(?:日志|引文|示例)(?:中|里)(?:的)?[^,。\n]*/g, '')
     .replace(/(?:别|不要|无需|不用|禁止|不必|先不|不得|暂不|暂时不|不允许|不需要|不)(?:再|直接)?(?:修改|修复|改动?|部署|回滚|提交|写入|发布|执行|推送|实现)/g, '')
   return instructions(text).some(part => {
@@ -227,6 +228,7 @@ function displayFailure(text: string) {
 }
 
 function specialty(text: string, review: boolean) {
+  if (glossaryUpdate(text) || /(?:业务术语|术语表|词汇表)写入(?:工程|项目|仓库)[。!\s]*$/.test(text)) return 'spec'
   const work = channelWork(text)
   if (work.testPlanning || /实测|冒烟|复验|测试覆盖|覆盖缺口|动态验收|验收结果|验收证据|核实.{0,6}终态|测试用例|AC.{0,4}覆盖/i.test(text)) return 'test'
   if (/业务含义|业务规则|字段.{0,8}(?:含义|意思)|验收条款|规格|需求|原型|规则偏移|交互偏移|\bspec\b/i.test(text)) return 'spec'
@@ -335,7 +337,7 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
     if (result.mode !== 'direct') return result
     const member = lookup?.(receiver)
     const readOnly = retry.interrupted
-      ? retry.readOnly || !member || !assignedChannelProject(member) || member.dedicated || member.permission !== 'fullAccess'
+      ? retry.readOnly || !member || !assignedChannelProject(member) || member.permission === 'readOnly'
       : retry.readOnly || !candidate.quoted || result.readOnly
     return { ...result, retryRound: retry.id, readOnly }
   }
@@ -362,8 +364,6 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
     /(?:请|帮我|麻烦)?(?:组织|安排|分派|交给|协调|派给)/.test(text) && action)
   if (scaffold && !scaffold.frontend && !scaffold.backend && (!ids.length || organize))
     return { ...clarify('要初始化哪种工程？'), ask: 'scaffold' }
-  if (host && personal && action && (lookup?.(ids[0]!)?.dedicated || roles[ids[0]!] === 'coordinator'))
-    return clarify('协调员只能组织和说明，不能亲自写入。可改为咨询或明确委托协调。')
   if (ids.length === 1 && !host && (scaffold?.frontend && scaffold.backend ||
       action && channelWork(text).frontend && channelWork(text).backend))
     return { ...clarify('需要两端协作。保留已选成员，再确认其他参与者。', ids), ask: 'expand' }
@@ -414,7 +414,7 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
     if (distinct.length < 2) return clarify('分别答复至少需要两位不同成员，请补齐名单。', distinct)
     const blocked = distinct.find(id => issue(id))
     return blocked ? clarify(issue(blocked)!, [blocked]) :
-      { mode: 'direct', id: distinct[0], independent: distinct, reason: '分别答复 · 只读', readOnly: true }
+      { mode: 'direct', id: distinct[0], independent: distinct, reason: '分别答复', readOnly: true }
   }
   const addressed = /^(?:请|让|希望|麻烦)(?:前后端|前端(?:和|与|、)后端|后端(?:和|与|、)前端)(?:一起|共同|说说|讲讲|给出|提供|分析|评[价估]|解释|修改|修复|协助)/.test(text)
   if (ids.length > 1 || shared || addressed || separate && execution || !proposal && needsCoordination(text) && !/如何|怎么|为什么|解释/.test(text))
@@ -462,8 +462,14 @@ export function channelDestination(prompt: string, selected: string[], roles: Re
     return { mode: 'answer', reason: '一般答复', readOnly: true }
   }
   if (!prompt.trim() && !context.images) return { ...clarify(''), idle: true }
+  const last = follow?.ids.length === 1 ? follow.ids[0] : undefined
+  const continuing = asksToContinue(text) || shortReply(text) || /^(?:第?\d+[项条]?|选\d+)[。!]*$/.test(text) || action
+  if (last && follow?.sources?.[last] && continuing && !matches(rules[last]?.exclude)) {
+    const result = direct(last, '接续当前话题')
+    return result.mode === 'direct' ? { ...result, followRound: follow.sources[last] } : result
+  }
   if (asksToContinue(text) && context.defaultId) {
-    const id = follow?.ids.length === 1 && follow.sources?.[follow.ids[0]!] ? follow.ids[0]! : context.defaultId
+    const id = last && follow?.sources?.[last] ? last : context.defaultId
     return { ...direct(id, '接续当前话题'), readOnly: true, followRound: follow?.sources?.[id] }
   }
   if (!text || asksToContinue(text)) return clarify('请说明希望处理的目标。')
@@ -519,7 +525,7 @@ export function channelWriteTargets(route: ProfessionalIntent, prompt: string, s
   ]
   return ids.filter(id => {
     const m = lookup(id)
-    return m && m.deliveryTag && !m.blocked && !m.dedicated && m.profile !== 'review' && assignedChannelProject(m) &&
+    return m && m.deliveryTag && !m.blocked && assignedChannelProject(m) &&
       m.permission === 'requestEdit' && m.tools.canRequestWrite && (id === speaker || m.tools.receive)
   })
 }
@@ -528,13 +534,19 @@ export function channelWriteTargets(route: ProfessionalIntent, prompt: string, s
 export function channelMessage(prompt: string, selected: string[], roles: Record<string,string>,
   lookup: CapabilityQuery | undefined, context: RoutingContext): ProfessionalIntent {
   const route = selectChannelSpeaker(prompt, selected, roles, lookup, context)
-  // Evidence of an earlier failure can be part of a request to fix a candidate.
-  // It does not give the speaker permission to modify the original checkout.
-  if (channelStatusQuestion(prompt)) return { ...route, readOnly: true, candidatesOnly: false, membersReadOnly: false }
-  if (route.candidatesOnly) return route
-  if (operationIntent(prompt).readOnly || playbookIntent(prompt) === 'verify')
+  // Speaker selection is independent of the member's workspace permission.
+  // Keep explicit limits and special-purpose runs separate from interactive turns.
+  if (route.candidatesOnly || route.independent || route.retryRound || route.needsCapability) return route
+  if (!route.membersReadOnly && operationIntent(prompt).readOnly)
     return { ...route, readOnly: true, membersReadOnly: false }
-  return route
+  const id = route.mode === 'coordinate' ? context.hostId : route.id ?? context.defaultId
+  const member = id && lookup?.(id)
+  if (!id || !member || member.blocked || !member.tools.files || !assignedChannelProject(member))
+    return route
+  const readOnly = member.permission === 'readOnly'
+  if (route.mode === 'answer')
+    return { ...route, id, mode: 'direct', reason: '默认成员接手', readOnly }
+  return { ...route, readOnly }
 }
 
 function selectChannelSpeaker(prompt: string, selected: string[], roles: Record<string,string>,
@@ -562,6 +574,7 @@ function selectChannelSpeaker(prompt: string, selected: string[], roles: Record<
     return { mode: 'coordinate', reason: '频道协调', readOnly: readOnly && !mixed,
       ...(mixed && { membersReadOnly: true }), homeSetup: route.homeSetup }
   }
-  if (route.mode === 'clarify') return { mode: 'answer', reason: '由默认成员澄清', readOnly: true }
+  if (route.mode === 'clarify') return { mode: 'answer', reason: '由默认成员澄清', readOnly: true,
+    ...(!route.pending ? { needsCapability: true } : {}) }
   return route
 }

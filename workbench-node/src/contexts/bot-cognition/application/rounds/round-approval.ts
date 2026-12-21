@@ -195,6 +195,7 @@ export function roundApproval(
   }
 
   return {
+    claimProject,
     requestWriteApproval,
     ensureWriteApproval,
     get claim() {

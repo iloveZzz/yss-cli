@@ -38,7 +38,7 @@ import { botModelLabel, compactModelLabel } from './components/bot-runtime-label
 import { terminalJob, agentHostLabels, answerJob, isControlledBotHost, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
 import { getDesktopBrowserBridge } from '@/services/desktop-browser'
 import {
-  botPermissionLabels, limitBotPermission, chooseBotAvatar, isBotAvatar, defaultBotHost,
+  botPermissionLabels, channelPermission, conversationPermission, chooseBotAvatar, isBotAvatar, defaultBotHost,
   getBotArchiveImpact, getBotCheckout, getBotConfiguration, getBotConversation, getBotHomeWorkspace,
   getBotRuntime, composerReferenceLabel,
   type AppliedSetupEntity, type Assistant, type AssistantSettings, type BotArchiveImpact, type BotAvatarChoice, type BotCanvasSnapshot,
@@ -821,6 +821,7 @@ const scopeRecipient = shallowRef<{ id: string; version: number; optionsRevision
 const scopeConfigError = shallowRef('')
 const scopeVersion = shallowRef<number>()
 let scopeBaseline = ''
+let scopePermissionVersion: number | undefined
 let scopeTrigger: HTMLElement | undefined
 let scopeConversationId: string | undefined
 const scopeRefresh = shallowRef(0)
@@ -929,16 +930,10 @@ const channelReadOnlyReason = computed(() => {
   if (!settings) return ''
   if (recipientUnassigned.value) return '工程未分配 · 只读'
   if (topicPreviewOnly(editor.value?.text ?? '')) return '话题预览 · 只读'
-  if (settings.channelReadOnly) return '频道只读'
-  if (intent.value.candidatesOnly) return '协调成员只读，成员按权限写隔离候选'
   const bot = recipient.value
-  if (bot && settings.coordinationOnlyIds?.includes(bot.id)) return '只读协调'
-  if (bot?.settings.profile === 'review') return '审查只读'
   if (effectiveChannelProject.value === 'no_project') return '仅本次材料 · 只读'
   const assignment = channelRoster.capabilities.find(m => m.assistantId === bot?.id)
   if (channelProject.value && effectiveChannelProject.value !== assignment?.projectId) return '临时工程只读'
-  if (editor.value?.text.trim() && (intent.value.readOnly || intent.value.mode === 'answer'))
-    return intent.value.mode === 'coordinate' ? '本次协调和成员调用均只读' : '只读咨询'
   return ''
 })
 const channelScopeLabel = computed(() => {
@@ -946,23 +941,15 @@ const channelScopeLabel = computed(() => {
   if (effectiveChannelProject.value === 'no_project') return '仅本次材料 · 只读'
   const project = catalog.value?.projects.find(p => p.id === effectiveChannelProject.value)
   if (!project) return '工程已失效，请核对'
-  const access = channelReadOnlyReason.value ? channelReadOnlyReason.value
-    : intent.value.membersReadOnly ? dispatchRoute.value?.access || '其他成员只读'
-    : intent.value.mode === 'coordinate' ? '各成员按授权范围执行'
-    : !effectiveConfiguration.value ? '发送时复核权限'
-    : effectiveConfiguration.value.scope.reason ? '访问关闭'
-    : botPermissionLabels[limitBotPermission(conv.value?.permission, effectiveConfiguration.value.options.permission)]
+  const access = channelReadOnlyReason.value || (effectiveConfiguration.value?.scope.reason
+    ? '访问关闭' : botPermissionLabels[activeContinuationPermission()])
   return '本次工程 · ' + project.name + ' · ' + access
 })
 const accessSummary = computed(() => {
   if (channelOwner.value) {
     const project = catalog.value?.projects.find(p => p.id === effectiveChannelProject.value)?.name ?? conv.value?.checkout?.name
-    const cap = channelRoster.capabilities.find(m => m.assistantId === recipient.value?.id)
-    const ceiling = channelOwner.value.settings.channelReadOnly || recipientUnassigned.value || cap?.blocked ||
-      effectiveConfiguration.value?.scope.reason ? 'readOnly' : cap?.permission ?? effectiveConfiguration.value?.options.permission
-    const limit = ceiling ? limitBotPermission(conv.value?.permission, ceiling) : conv.value?.permission
-    const label = limit === 'readOnly' ? '只读' : limit ? botPermissionLabels[limit] : '待核对'
-    return [project || '仅材料', '上限 ' + label, conv.value?.permission ? '本话题' : '跟随助手'].join(' · ')
+    const mode = conversationPermission(conv.value?.permission, channelPermission(channelOwner.value.settings))
+    return [project || '仅材料', conv.value?.permission ? '本话题' : '跟随频道', botPermissionLabels[mode]].join(' · ')
   }
   if (homeWorkspace.value?.homeCount === 1) {
     const workspace = homeWorkspace.value
@@ -983,7 +970,7 @@ const accessSummary = computed(() => {
   if (!conv.value?.checkout) return channelOwner.value ? '仅本次材料 · 只读' : '独立只读讨论'
   if (needsProject.value) return conv.value.checkout.name + ' · 项目不可用'
   const limit = effectiveConfiguration.value && activeContinuationPermission()
-  return conv.value.checkout.name + ' · 上限 ' + (limit === 'readOnly' ? '只读' : limit ? botPermissionLabels[limit] : '待核对')
+  return conv.value.checkout.name + ' · ' + (limit === 'readOnly' ? '只读' : limit ? botPermissionLabels[limit] : '待核对')
 })
 const { editorFor, resetEditor, creationEditor, restore: restoreChannelField } = useChannelEditor(wideSettings)
 const channelDrafts = reactive<Record<string, ChannelSettings>>({})
@@ -2392,13 +2379,10 @@ async function openReference(reference: BotReference) {
 function activeContinuationPermission(): BotPermission {
   if (homeWorkspace.value?.homeCount) return homeWorkspace.value.permission
   if (channelOwner.value) {
-    const member = channelRoster.capabilities.find(m => m.assistantId === recipient.value?.id)
-    if (member?.blocked || channelOwner.value.settings.channelReadOnly || recipientUnassigned.value) return 'readOnly'
-    if (member && member.projectId === effectiveChannelProject.value)
-      return limitBotPermission(conv.value?.permission, member.permission)
+    return conversationPermission(conv.value?.permission, channelPermission(channelOwner.value.settings))
   }
   if (conv.value?.checkout && effectiveConfiguration.value && !effectiveConfiguration.value.scope.reason) {
-    return limitBotPermission(conv.value.permission, effectiveConfiguration.value.options.permission)
+    return conversationPermission(conv.value.permission, effectiveConfiguration.value.options.permission)
   }
   return 'readOnly'
 }
@@ -2567,6 +2551,7 @@ function showScope(event: Event, focusModel = false) {
   }
   const plan = current.inheritance
   scopeRecipient.value = plan ? { id: current.ownerId, version: plan.assistantVersion, optionsRevision: plan.optionsRevision } : undefined
+  scopePermissionVersion = channelOwner.value ? channelOwner.value.version ?? 0 : plan?.optionsRevision
   scopeVersion.value = current.version
   scopeBaseline = runSettingsKey(current)
   scopeError.value = ''
@@ -2633,9 +2618,17 @@ async function recheckScope() {
   scopeVersion.value = conv.value.version
   scopeRefresh.value++
 }
-async function saveScope(choices: RunChoices, confirmSwitch: boolean, confirmLimit = false) {
+async function saveScope(choices: RunChoices, confirmSwitch: boolean, permissionOnly = false) {
   const projectId = scopeProject.value || null
   const checkoutIdentity = projectId && stagedScope.value?.projectId === projectId ? stagedScope.value.identity : null
+  const expectedPermissionVersion = scopePermission.value == null ? scopePermissionVersion : undefined
+  if (permissionOnly) {
+    if (!conv.value || conv.value.archived || dshReadOnlyView.value || selected.value !== scopeConversationId || conv.value.id !== selected.value) return
+    const saved = await state.changeConversation({ action: 'setRunSettings', permissionOnly: true, expectedPermissionVersion,
+      version: scopeVersion.value, projectId: null, checkout: null, permission: scopePermission.value })
+    if (saved && selected.value === scopeConversationId) scopeOpen.value = false
+    return
+  }
   if (!conv.value || !canChange.value || conv.value.id !== scopeConversationId || selected.value !== scopeConversationId) return
   if (projectId) {
     if (!checkoutIdentity || checkBusy.value || scopeConfigBusy.value ||
@@ -2646,7 +2639,7 @@ async function saveScope(choices: RunChoices, confirmSwitch: boolean, confirmLim
   const canUpdateRuntime = Boolean(draftRuntime && (original.inheritance || (!inheritedOpenCodeScope.value && (!view.value?.rounds.length || (original.runtime?.host === 'pi' && !original.runtime.model)))))
   if (canUpdateRuntime && draftRuntime && draftRuntime.host !== 'dsh' && !draftRuntime.model) return
   const saved = await state.changeConversation({
-    action: 'setRunSettings',
+    action: 'setRunSettings', expectedPermissionVersion,
     version: runSettingsKey(original) === scopeBaseline ? original.version : scopeVersion.value,
     ...(scopeRecipient.value && !dshWorkbenchView.value
       ? { expectedRecipient: scopeRecipient.value, choices, confirmSwitch }
@@ -2655,8 +2648,7 @@ async function saveScope(choices: RunChoices, confirmSwitch: boolean, confirmLim
       : {}),
     projectId,
     checkout: checkoutIdentity,
-    permission: projectId || original.inheritance ? scopePermission.value : null,
-    ...(confirmLimit && channelOwner.value ? { confirmChannelLimit: true } : {}),
+    permission: scopePermission.value,
     sandboxMode: scopeSandboxMode.value,
     ...(JSON.stringify(effectiveSessionGui.value) !== JSON.stringify(scopeGuiControl.value)
       ? { guiControl: scopeGuiControl.value }
@@ -3394,9 +3386,9 @@ function draftApplicationTarget(job: BotRound) {
     canWrite: !!conv.value?.checkout && activeContinuationPermission() !== 'readOnly' }
   const member = channelRoster.capabilities.find(m => m.assistantId === job.bot.assistantId)
   const source = job.bot.checkout
-  const canWrite = !!source && !!member && !member.blocked && !member.dedicated && member.permission !== 'readOnly' &&
+  const canWrite = !!source && !!member && !member.blocked && member.permission !== 'readOnly' &&
     member.projectId === source.projectId && !job.bot.matterId && !job.bot.consultation && !job.bot.delegation &&
-    !channelOwner.value.settings.channelReadOnly && !!conv.value?.checkout
+    !!conv.value?.checkout
   return { projectId: source?.projectId, project: source?.name, canWrite }
 }
 function fillSkillDraft(card: InputCard, text: string) {
@@ -5215,7 +5207,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <p v-else-if="profilePreviewError">{{ profilePreviewError }} <Button type="button" size="sm" variant="link" @click="creation.refreshProfile">重试</Button></p>
             <p v-else>正在核对初始技能…</p>
           </div>
-          <p v-if="!creationSource && assistantForm.runtime.host === 'opencode' && assistantForm.profile !== 'review'" class="muted text-xs">
+          <p v-if="!creationSource" class="muted text-xs">
             默认「完全访问」。绑定工程后，允许目录内的普通文件可直接读写，无需确认。
           </p>
         </template>
@@ -5263,7 +5255,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <span class="break-all">沿用主工程 {{ channelMain.name }}</span>
           </label>
           <p class="text-xs leading-relaxed text-muted-foreground">
-            {{ reuseChannelMain && channelMain ? '重新核对工程，保留成员分工。每位助手按各自工程和权限执行。' : '仅使用本次材料，只读讨论。可稍后在运行设置中绑定主工程。' }}
+            {{ reuseChannelMain && channelMain ? '重新核对工程，保留成员分工。成员按话题权限在各自工程执行。' : '仅使用本次材料，只读讨论。可稍后在运行设置中绑定主工程。' }}
           </p>
         </div>
         <CreationProjectStatus v-if="shownForm === 'channel' && !creationReceipt" :check="channelProjects" :busy="creationBusy" />
@@ -5302,6 +5294,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
     :scope-error="scopeError"
     :conversation-error="errors[selected] ?? ''"
     :can-change="canChange && !dshReadOnlyView"
+    :can-change-access="!!conv && !conv.archived && !dshReadOnlyView && !hasReceipt && (canChange || !!active)"
+    :running-access="active?.bot.liveAccessMode ?? active?.bot.accessMode"
     :operation="operation"
     :runtime-label="runtimeLabel"
     :runtime-model-label="runtimeModelLabel"

@@ -11,13 +11,14 @@ import type { GuiRoundBroker } from '../../../execution-sandbox/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
-import { maxPermissionForBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
+import { currentAccess, writableAccess } from '../task-access.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import { computeBotFolderScope, parseBotAssistantOptions } from '../admin/local-bots-admin.js'
 import type { ContextUsageSnapshot } from '../bot-context-sync.js'
 import { checkWrittenFiles, receiptGuard, recordDiff } from './write-receipts.js'
 import { sameCheckout, writeEvidence } from './topic-evidence.js'
 import { roundGit } from './round-git.js'
+import { REPO_FACT_FILES } from '../bot-repo-facts.js'
 import { isRepoFactFile } from '../../../../kernel/paths.js'
 import { isolatedCandidateIntent } from '../../../../protocol/contracts/bot-professional-routing.js'
 import { operationIntent, permittedFile } from './operation-intent.js'
@@ -57,14 +58,18 @@ export async function startRoundEditServer(input: {
   params.playbookAutomatic = !!goal
   const nonInteractive = !!goal || params.channelCall === 'summary'
   const receipts = receiptGuard(params)
-  let clarificationNeeded = params.historyGap === true
   let needsFreshApproval = false
   const intent = params.rawPrompt
   const isolated = params.delegation?.sourceChannel && params.delegation.treeRoot && params.checkoutRoot === params.delegation.treeRoot
-  const instruction = (isolated ? isolatedCandidateIntent(intent) : undefined) ?? operationIntent(intent)
+  const instruction = (isolated ? isolatedCandidateIntent(intent) : undefined) ?? params.channelTarget?.intent ?? operationIntent(intent)
+  // A channel speaker retains file access to their own assigned checkout.
+  // Keep operations (Git and single-chat checkout refresh) exclusive to ordinary conversations.
+  const fileIntent = params.operations ?? (params.channelTarget?.assigned && (!params.channelCall || params.channelCall === 'coordinator') ? params.channelTarget.intent : undefined)
+  const fullFileAccess = !!fileIntent && params.accessMode === 'fullAccess'
+  let clarificationNeeded = params.historyGap === true && !fileIntent
   let previewOnly = instruction.readOnly
   const restrictions = () => ctx.activeJobs.get(jobId)?.restrictions ?? []
-  const allowedWrite = (path: string) => (!product || product.canWrite(path)) && (!params.operations || permittedFile(params.operations,path)) &&
+  const allowedWrite = (path: string) => (!product || product.canWrite(path)) && (!fileIntent || permittedFile(fileIntent,path)) &&
     (!(isolated || params.approvedSpec) || permittedFile(instruction, path)) &&
     !restrictions().some(rule => !permittedFile(rule,path))
   const restrict = (text:string) => {
@@ -84,6 +89,8 @@ export async function startRoundEditServer(input: {
   let questionDisconnected = false
 
   const adapter = getDefaultAgentRuntimeRegistry().get(params.host)
+  const liveAccess = () => limitBotPermission(currentAccess(ctx.directoryRepo, params.taskAccess), params.accessMode)
+  const writable = () => writableAccess(liveAccess())
   const verifyScope = async (writing: boolean) => {
     if (writing && params.playbookProofOnly) throw new WorkbenchError('FORBIDDEN', '补测轮只读。', 403)
     const checkout = params.checkoutSnapshot
@@ -104,15 +111,9 @@ export async function startRoundEditServer(input: {
     const mainId = asObject(conversation?.checkout).projectId
     const effectiveId = params.channelTarget && mainId === params.channelTarget.main
       ? params.channelTarget.explicit ?? ctx.matters?.projectFor(assistantId, params.channelTarget.main, convId) : mainId
-    verifyDirectAssignment(ctx, params, channel, assistant, writing)
-    const ceiling = params.operations || params.channelTarget?.assigned || params.host === 'opencode'
-      ? limitBotPermission(options.permission, maxPermissionForBotProfile(String(asObject(assistant?.settings).profile)))
-      : options.permission
-    const livePermission = limitBotPermission(conversation?.permission, ceiling)
-    const permitted = params.operations ? limitBotPermission(params.accessMode, livePermission) : livePermission
+    verifyDirectAssignment(ctx, params, writing)
+    if (writing) writable()
     const refreshable = params.operations && sameCheckout(checkout,current) && sameCheckout(asObject(conversation?.checkout),current)
-    if (writing && permitted !== params.accessMode)
-      throw new WorkbenchError('FORBIDDEN','助手或话题权限已收紧，本次操作已停止。',403)
     if (params.operations && !refreshable)
       throw new WorkbenchError('CONCURRENT_CHANGE','绑定工程、仓库身份、工作树或分支已更换。',409)
     if (
@@ -173,8 +174,10 @@ export async function startRoundEditServer(input: {
     checkGuidance()
     if (params.unknownReceipt || (!committing && clarificationNeeded)) throw new WorkbenchError('CONFLICT', '历史依据或写入回执尚待核对，未允许写入。', 409)
     if (!params.channelTarget) await params.projectAccess?.(projectId,'write')
+    if (params.channelCall === 'coordinator' && writable() === 'fullAccess') await approvals.claimProject()
     await verifyScope(true)
     await product?.verifyWrite(path)
+    writable()
     checkGuidance()
   }
 
@@ -295,7 +298,7 @@ export async function startRoundEditServer(input: {
     allowedDirs,
     scopeBlocked,
     guiBroker,
-    ensureWriteApproval,
+    ensureWriteApproval, writable,
     verifyWriteScope,
   })
   const delegation = ctx.getDelegation()
@@ -322,7 +325,7 @@ export async function startRoundEditServer(input: {
   }
   const canDispatch = params.channelCall ? params.channelCall !== 'member' && !!adapter?.channelCollaboration?.delegate
     : !params.isChannel && !adapter?.ordinaryOnly
-  const originalTools = !params.limitToPreview && canDispatch && delegation && !params.fromQueuedNote && !params.fromExternalRequest
+  const originalTools = !params.limitToPreview && canDispatch && delegation && (!params.fromQueuedNote || params.accessMode !== 'readOnly') && !params.fromExternalRequest
     ? delegation.createToolBridge(caller) ?? undefined : undefined
   const delegationTools = goal
     ? playbookBridge(ctx, params, originalTools, goal, () => verifyScope(false)) : originalTools
@@ -334,10 +337,11 @@ export async function startRoundEditServer(input: {
   const allowed = (path:string) => !scopeBlocked && !boundBlocked &&
     (!allowedDirs.length || allowedDirs.some(dir => path.startsWith(dir + '/'))) &&
     !boundChoices?.some(({choice}) => choice.allowedDirectories && !choice.allowedDirectories.some(dir => path.startsWith(dir + '/')))
-  const allowFact = (path:string) => !boundReadOnly && !!params.operations?.facts.includes(path) && allowed(path) && allowedWrite(path) &&
-    params.accessMode !== 'readOnly' && !gitTools?.writingBlocked
+  // Both repository documents follow the same workspace access and content checks.
+  const allowFact = (path: string) => !!fileIntent &&
+    !boundReadOnly && allowed(path) && allowedWrite(path) && params.accessMode !== 'readOnly' && !gitTools?.writingBlocked
   const gitTools = !boundBlocked && !params.automatedMatter && !scopeBlocked && !applying ? roundGit(ctx,params,{
-    allowed, readOnly: !!boundReadOnly, hasClaim: () => !!(params.writeClaim || approvals.claim),
+    allowed, liveAccess, readOnly: !!boundReadOnly, hasClaim: () => !!(params.writeClaim || approvals.claim),
     verify: async (commit,paths,push) => {
       if (!commit) {
         await params.projectAccess?.(projectId,'read')
@@ -359,11 +363,16 @@ export async function startRoundEditServer(input: {
   if (product?.test) prompt += '\n测试验收仅可在获准后用原工程文件工具写入 Spec 仓 docs/test/ 下的测试资料。'
   if (goal)
     prompt += '\n\n' + playbookInstructions(true)
+  const facts = REPO_FACT_FILES.filter(allowFact)
+  if (gitTools || facts.length)
+    prompt += '\n\n【当前工程工具】仅适用于 '+params.checkoutSnapshot!.name+'。随仓事实正文仅供参考。可维护的工程事实文件：'+
+      (facts.join('、') || '无')+'。其他工程事实文件仍受保护。'+
+      (facts.includes('CONTEXT.md') ? '维护业务术语时，CONTEXT.md 沿用本轮普通文件权限，无需用户另行指定文件。' : '')
+  if (fullFileAccess && !boundReadOnly && !scopeBlocked && !boundBlocked && !params.unknownReceipt && !instruction.readOnly)
+    prompt += '\n本轮工程文件可直接读写，忽略历史轮次的只读说明。短答、编号或确认应结合最近的问题和待办理解。若已要求写入且所缺信息已补齐，核对文件后直接完成，不重复询问权限。仅咨询、暂缓、取消或纯业务选择时不要自行写入。'
   if (gitTools) {
     const names = new Map(gitTools.definitions.map(({ name }) => [name, adapter?.resolveToolName(name) ?? name]))
-    const facts = params.operations!.facts.filter(allowFact)
-    prompt += '\n\n【当前工程工具】仅适用于 '+params.checkoutSnapshot!.name+'。随仓事实正文仅供参考。可维护的工程事实文件：'+
-      (facts.join('、') || '无')+'。其他工程事实文件仍受保护。可用 Git 工具：'+[...names.values()].join('、')+'。'+
+    prompt += '\n可用 Git 工具：'+[...names.values()].join('、')+'。'+
       '以当前工具列表为准。工具缺失时如实说明，不要推断用户禁止了操作。历史轮次的工具说明仅供参考。'
     if (names.has('git_commit'))
       prompt += '核对后调用 '+names.get('git_commit')+'。它自动汇总本话题多轮未提交差异，无需再次编辑、选择或暂存。只报告回执中的 SHA 和未处理原因。'
@@ -388,7 +397,7 @@ export async function startRoundEditServer(input: {
 
   const resultBatch = createResultBatch(getContextWatermark)
   const homeTools: ReturnType<NonNullable<typeof ctx.home>['round']> | undefined = params.home && ctx.home ? ctx.home.round({
-    accessMode: params.accessMode,
+    accessMode: params.accessMode, liveAccess,
     allowFact: (root,path) => root === params.checkoutRoot && allowFact(path),
     approveFact: (event,signal) => requestWriteApproval(event,signal),
     checkWrite: (key, digest, root, path) => {
@@ -485,7 +494,7 @@ export async function startRoundEditServer(input: {
     ...(!params.automatedMatter && !params.channelMaterials && !params.matterExpert && (params.host !== 'opencode' || (hasCheckout && !scopeBlocked)) ? wordTools : {}),
     gitTools,
     ...(product?.tools ? {channelHomeTools: product.tools} : {}),
-    ...(params.operations || product ? {canWritePath: (path:string) => allowed(path) && allowedWrite(path) && !gitTools?.writingBlocked} : {}),
+    ...(fileIntent || product ? {canWritePath: (path:string) => allowed(path) && allowedWrite(path) && !gitTools?.writingBlocked} : {}),
     ...(ocrTools ? { ocrTools } : {}),
     ...(delegationTools ? { delegationTools } : {}),
     ...(guiBroker && !params.automatedMatter
@@ -535,6 +544,7 @@ export async function startRoundEditServer(input: {
               throw new WorkbenchError('CONFLICT', '尚未执行。请先核对此答复并调整方案：' + answer, 409)
             }
             checkInteractionWrite()
+            const mode = writable()
             if (applying) {
               const destination = resolveSkillTarget(ctx, params, applying)
               if (target.preview?.() !== '内容未改变' || (!destination.found && target.path === destination.sourcePath)) {
@@ -542,14 +552,18 @@ export async function startRoundEditServer(input: {
               }
               currentSkillDraft(ctx, params, applying)
               resolveSkillTarget(ctx, params, applying)
-            } else if (!params.automatedMatter && (needsFreshApproval || params.accessMode === 'requestEdit')) {
+            } else if (!params.automatedMatter && (needsFreshApproval || mode === 'requestEdit')) {
               const newSpec = params.approvedSpec && !params.delegation && target.currentDigest === null &&
                 /^docs\/spec\/(?:[^./][^/]*\/)*[^./][^/]*\.md$/.test(target.path)
               const candidate = isolated && params.delegation && ctx.getDelegation()?.verifyChannelTask(params.delegation.delegationId)?.approvedCandidate
-              await ensureWriteApproval(target, signal, !needsFreshApproval && !!(newSpec || candidate))
+              await ensureWriteApproval(target, signal, params.accessMode === 'requestEdit' && !needsFreshApproval && !!(newSpec || candidate))
             }
             signal.throwIfAborted()
             await verifyWriteScope(target.path)
+            if (!applying && !needsFreshApproval && mode === 'fullAccess' && writable() === 'requestEdit') {
+              await ensureWriteApproval(target, signal)
+              await verifyWriteScope(target.path)
+            }
           },
         }
       : {}),

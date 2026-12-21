@@ -1,3 +1,4 @@
+import { channelPermission } from '../../../../protocol/contracts/bot-access.js'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import { productFields, ProjectOperations, homeTargets, projectStage, type Access, type HomeProgress, type Services } from './project-operations.js'
@@ -166,7 +167,7 @@ export class ChannelHomeSetup {
     const transferDigest=newTopic?this.transfer(input.conversationId)?.digest:undefined
     for(const role of roles)input.targets[role].entryId=entries.find(e=>e.role===role)!.entryId
     const task:Setup={id:newId(),input,revision:0,createdAt:new Date().toISOString(),channelDigest:digest,
-      readOnly:settings.channelReadOnly===true,hasMatters,transferDigest,
+      readOnly:channelPermission(settings)==='readOnly',hasMatters,transferDigest,
       members:members.filter(m=>[...roles,'test','coordinator'].includes(m.role) || m.id===settings.coordinatorId).map(m=>({...m,
         role:m.role==='backend'||m.role==='frontend'?m.role:'spec'})),newTopic,entries,mapFile:map.sourcePath,
       localState:input.localBinding?'pending':undefined,createMap:map.create,mapDigest:map.digest,mapRows:map.rows.map(r=>r.id),directories:spec.mode==='new'||input.fillMissing?specDirectories(spec.rootPath):[],status:'preview'}

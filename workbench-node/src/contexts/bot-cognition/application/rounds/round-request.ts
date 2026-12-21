@@ -73,7 +73,7 @@ export function prepareRoundRequest(
     throw new WorkbenchError('CONFLICT', '请求标识已用于外部 Bot 交办。', 409, { reason: 'requestMismatch' })
   }
   if (fromQueuedNote && parsed.grantId !== null) {
-    throw new WorkbenchError('FORBIDDEN', '队列补充轮次必须严格只读，严禁继承或携带编辑授权。', 403)
+    throw new WorkbenchError('FORBIDDEN', '队列消息不能继承原轮的写入批准。', 403)
   }
   const trimmedPrompt = parsed.prompt.trim()
   const requestedReferences = parsed.composerReferences ?? []
@@ -320,18 +320,13 @@ export async function resolveRoundProject(ctx: RoundRuntimeContext, convId: stri
 
 // A one-turn project selection never substitutes for a member's live assignment.
 export function verifyDirectAssignment(ctx: RoundRuntimeContext, params: ExecuteRoundParams,
-  channel: ModelRow | undefined, assistant: ModelRow | undefined, writing: boolean) {
+  writing: boolean) {
   if (!params.channelTarget?.assigned) return
   const { assistantId, convId, channelTarget, checkoutSnapshot } = params
   if (ctx.matters?.projectFor(assistantId, channelTarget.main, convId) !== checkoutSnapshot?.projectId)
     throw new WorkbenchError('CONCURRENT_CHANGE', '成员工程已变化，请重新核对。', 409)
   if (!writing) return
   params.verifyChannelDelivery?.()
-  const settings = asObject(channel?.settings)
-  const bot = asObject(assistant?.settings)
-  if (settings.channelReadOnly || bot.profile === 'review' || bot.scenarioId === 'channel-coordinator' ||
-      Array.isArray(settings.coordinationOnlyIds) && settings.coordinationOnlyIds.includes(assistantId))
-    throw new WorkbenchError('FORBIDDEN', '频道职责或权限已变化，请重新核对授权。', 403)
 }
 
 export async function resolveRoundWorkspace(ctx: RoundRuntimeContext, conv: ModelRow,
@@ -344,11 +339,11 @@ export async function resolveRoundWorkspace(ctx: RoundRuntimeContext, conv: Mode
   const isMobileClient = internal?.clientScope === 'mobile'
   const isDelegationRun = internal?.delegation
   const isDelegationWakeup = internal?.delegationWakeup
-  const interactive = !channel && !matterId && !fromQueuedNote && !externalRequest && !isMobileClient &&
+  const interactive = !channel && !matterId && (!fromQueuedNote || !!internal?.taskAccess) && !externalRequest && !isMobileClient &&
     !isDelegationRun && !isDelegationWakeup && !conv.delegationIsolated && !internal?.restrictMatters &&
     !internal?.matterContinuation && !!port?.supportsWorkspaceFiles && internal?.workspaceAccess
   const fullHome = !!port?.supportsHomeWorkspace && !!internal?.homeOwner
-  const workspace = interactive && ctx.home
+  const workspace = interactive && !fromQueuedNote && ctx.home
     ? await ctx.home.workspace(conv, parsed.homeId, interactive, fullHome) : null
   if (parsed.scopeRef) {
     if (!parsed.scopeVersion || !workspace || !ctx.home)

@@ -1,3 +1,4 @@
+import { channelPermission, conversationPermission } from '../../../../protocol/contracts/bot-access.js'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { terminalJobStatus } from '../../../../kernel/storage/history.js'
@@ -79,7 +80,7 @@ export class ChannelInitialization {
       rejectHome('点名成员不可用或工程范围不同，请核对后再办理。')
     const options = recipients.map(id => parseOptions(repo.findForWrite(BOT_OPTIONS_KIND, id)))
     const folders = options.map(option => computeBotFolderScope(option, projectId, root))
-    const scope = sha256(JSON.stringify([channel.id, conv.contextStart, checkout, conv.permission, settings.channelReadOnly,
+    const scope = sha256(JSON.stringify([channel.id, conv.contextStart, checkout, conv.permission, channelPermission(settings),
       settings.instruction, folders, item.id, item.revision, draft, projectId, root]))
     const task = item.initialization as Task | undefined
     const writable = (targets: InitializationView['input']['targets']) => {
@@ -89,12 +90,12 @@ export class ChannelInitialization {
       if (folders.some(folder => folder.reason || folder.mode === 'blocked' ||
           folder.mode === 'selected' && targets.some(t => !Object.hasOwn(folder.directories, t.directory))))
         rejectHome('目标超出点名成员的目录范围，请核对工程和允许目录。')
-      if (settings.channelReadOnly || conv.permission === 'readOnly')
+      if (conversationPermission(conv.permission, channelPermission(settings)) === 'readOnly')
         rejectHome('频道或当前话题已设为只读，请先核对工程写入权限。')
       this.conversations.assertEditableConversation(conv, catalog, cmd.conversationId)
     }
     return { state, items, item, selection, task, scope, projectId, root, checkout, writable,
-      direct: conv.permission === 'fullAccess' && !recipients.length && explicitSpecDirectory(String(draft.text)) }
+      direct: conversationPermission(conv.permission, channelPermission(settings)) === 'fullAccess' && !recipients.length && explicitSpecDirectory(String(draft.text)) }
   }
 
   private async identity(projectId: string, root: string, stored: ModelRow) {

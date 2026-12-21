@@ -53,10 +53,38 @@ export const skillInteractionFileInput = interactionFields.extend({
   guide: interactionFields.shape.guide.or(file),
 })
 
+// Recover only the tool's incomplete clarification envelope. Persisted cards
+// and answers still use the strict schema. Never generate a choice or a reply.
+const incompleteClarification = z.strictObject({
+  cardType: z.literal('form'), title: z.string().trim().min(1).max(400), reason: z.string().optional(),
+  interaction: z.strictObject({ key, purpose: z.literal('clarify'), questions: z.array(question).max(0).optional() }),
+  multiSelect: z.literal(false).optional(),
+  questions: z.array(question).min(1).max(12).optional(),
+  options: z.array(z.strictObject({ label, description: paragraph.optional() })).max(8).optional(),
+  fields: z.array(z.strictObject({
+    id: key, label, type: z.enum(['text', 'textarea', 'select']), required: z.literal(true).optional(),
+    options: z.array(label).max(8).optional(), placeholder: label.optional(),
+  })).max(6).optional(),
+})
+export function recoverClarification(args: Record<string, unknown>) {
+  const data = incompleteClarification.safeParse(args).data
+  if (!data) return args
+  const { questions, options = [], fields = [], interaction, ...form } = data
+  if ([questions?.length, options.length, fields.length].filter(Boolean).length > 1) return args
+  if (fields.some(f => (f.type === 'select') !== !!f.options?.length)) return args
+  const items = questions ?? (fields.length ? fields.map(f => ({
+    id: f.id, prompt: [f.label, f.placeholder].filter(Boolean).join(' · '),
+    choices: (f.options ?? []).map(label => ({ label })),
+  })) : [{
+    id: 'Q1', prompt: form.title, choices: options.map(o => ({ label: o.label, impact: o.description })),
+  }])
+  return { ...form, interaction: { ...interaction, questions: items } }
+}
+
 export function skillInteractionToolSchema(allowFiles = false) {
   return {
     ...z.toJSONSchema(allowFiles ? skillInteractionFileInput : skillInteractionSchema, { target: 'draft-7' }),
-    description: '技能提问或评审。仅用于 form，省略 fields。clarify 每题 choices 含 label 与影响，推荐时同时填写 recommend（逐字匹配 label）与 reason，或两者都省略，when 引用前题。review 提交预览，trial 试用。' +
+    description: '技能提问或评审。仅用于 form，省略 fields。clarify 必填 interaction.questions，至少一题，含 id、prompt、choices，开放题用空数组。每题 choices 含 label 与影响，推荐时同时填写 recommend（逐字匹配 label）与 reason，或两者都省略，when 引用前题。review 提交预览，trial 试用。' +
       (allowFiles ? 'spec、prototypeHtml、guide 优先用 {"path":"本轮已完整读取或写入的工程相对路径"}，也可直接传完整原文。' : ''),
   }
 }

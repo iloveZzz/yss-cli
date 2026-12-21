@@ -1,3 +1,4 @@
+import { conversationPermission } from '../../../../protocol/contracts/bot-access.js'
 import {
   DELEGATION_STATUS_LABELS,
   delegateToolInputSchema,
@@ -6,7 +7,7 @@ import {
   type DelegationTaskRecord,
   type WorkbenchDelegationGuardrails,
 } from '../../../../protocol/contracts/bot-delegation.js'
-import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
+import { currentAccess, savedAccess } from '../task-access.js'
 import { terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
@@ -137,7 +138,6 @@ export class DelegationDispatcher {
     inputTextForSecretScan: string,
     phase: Request['kind'] | 'start',
   ): {
-    callerProfile: string
     targetBot: ModelRow
     targetOptions: ReturnType<typeof parseBotAssistantOptions>
     guardrails: WorkbenchDelegationGuardrails
@@ -267,9 +267,6 @@ export class DelegationDispatcher {
           && !(asObj(callerRuntime.model).id && asObj(callerRuntime.model).provider))) {
       throw new WorkbenchError('FORBIDDEN', '原发起人当前宿主不支持跨 Bot 委派。', 403)
     }
-    const callerProfile = typeof asObj(callerBot?.settings).profile === 'string'
-      ? String(asObj(callerBot?.settings).profile)
-      : 'custom'
     const targetBot = asArr(catalog?.assistants).find(a => String(a.id) === targetAssistantId)
     if (!targetBot || targetBot.archived === true) {
       throw new WorkbenchError('CONFLICT', `目标助手 ${targetAssistantId} 不存在或已归档，无法委派。`, 409, {
@@ -300,7 +297,7 @@ export class DelegationDispatcher {
       throw new WorkbenchError('CONFLICT', `目标助手「${String(asObj(targetBot.settings).name ?? targetAssistantId)}」尚未显式选择模型，无法执行委派。`, 409)
     }
 
-    return { callerProfile, targetBot, targetOptions, guardrails }
+    return { targetBot, targetOptions, guardrails }
   }
 
   private replay({ caller, input, kind }: Request): DelegationTaskRecord | undefined {
@@ -428,7 +425,7 @@ export class DelegationDispatcher {
     const replay = this.replay(prepared)
     if (replay) return { task: replay }
     if (prepared.replay) throw new WorkbenchError('CONCURRENT_CHANGE', '原委派记录已变化，请重新核对。', 409)
-    const { targetBot, targetOptions, callerProfile, previous, project, guardrails } = this.check(prepared)
+    const { targetBot, targetOptions, previous, project, guardrails } = this.check(prepared)
     if (prepared.previousAttempt !== previous?.attemptCount || prepared.projectId !== project.projectId
         || (checkout && (checkout.projectId !== project.projectId || checkout.path !== project.projectRootPath))) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '委派任务或目标工程在准备期间已变化，请重新核对。', 409)
@@ -442,13 +439,13 @@ export class DelegationDispatcher {
     const now = new Date().toISOString()
     const target = asObj(targetBot.settings)
     const explicitCap = 'permissionCap' in input ? input.permissionCap : previous?.permissionCap
-    if (isReviewBotProfile(callerProfile) && explicitCap && explicitCap !== 'readOnly') {
-      throw new WorkbenchError('FORBIDDEN', '代码审查助手仅可委派只读查证。', 403, {
-        reason: 'REVIEW_OUTBOUND_WRITE_FORBIDDEN',
-      })
-    }
-    const permission = isReviewBotProfile(callerProfile) || isReviewBotProfile(String(target.profile)) || !checkout
-      ? 'readOnly' : resolveDelegationPermission(targetOptions.permission, previous && (!previous.matterId || kind === 'retry')
+    const parent = asObj(this.state.jobLedger.findJob(caller.jobId)?.bot)
+    const sourceAccess = (kind === 'retry' && isolated ? savedAccess(isolated.sourceAccess) : undefined)
+      ?? savedAccess(parent.taskAccess)
+    const origin = sourceAccess ? resolveDelegationPermission(currentAccess(this.state.directoryRepo, sourceAccess),
+      conversationPermission(parent.accessMode, 'readOnly')) : 'readOnly'
+    const permission = !checkout
+      ? 'readOnly' : resolveDelegationPermission(origin, previous && (!previous.matterId || kind === 'retry')
         ? previous.effectivePermission : explicitCap)
     const timeoutSec = resolveDelegationTimeoutSec({
       requestedSec: input.timeoutSec,
@@ -596,7 +593,7 @@ export class DelegationDispatcher {
     task.batchId = current.batchId = batch?.id ?? null
     const repo = this.state.directoryRepo
     repo.collection(BOT_CONVERSATION_KIND).writeInTx(String(conv.id), {
-      ...conv, permission: task.effectivePermission,
+      ...conv, sourceAccess, permission: task.effectivePermission,
       checkout: task.worktreeId && checkout && current.checkoutIdentity ? {...checkout,identity:current.checkoutIdentity} : checkout,
       title: `[委派] ${task.title}`.slice(0, 256), delegationIsolated: true, delegationId: task.id,
       delegationOrigin: conv.delegationOrigin ?? {
@@ -704,7 +701,7 @@ export class DelegationDispatcher {
     const manualSummary = task.summaryBatchId ? this.ledger.getBatch(task.summaryBatchId)?.manualSummary : false
     const grant = this.ledger.matterPolicy(task.matterId)?.authorize(task, 'start', manualSummary)
     if (grant?.pauseReason) throw new WorkbenchError('MATTER_PAUSED', grant.pauseReason, 409)
-    const { callerProfile, targetBot, targetOptions } = this.assertCanDispatch(
+    const { targetOptions } = this.assertCanDispatch(
       caller, task.calleeAssistantId, last.prompt, 'start',
     )
     const conv = task.calleeConversationId && this.state.directoryRepo.find(BOT_CONVERSATION_KIND, task.calleeConversationId)
@@ -714,13 +711,11 @@ export class DelegationDispatcher {
     }
     const project = this.resolveTargetProject(caller, targetOptions, task.targetProjectId ?? 'no_project')
     const pinned = asObj(conv.checkout)
-    const member = this.ledger.verifyChannelTask(task)
-    const permission = isReviewBotProfile(callerProfile) || isReviewBotProfile(String(asObj(targetBot.settings).profile))
-      ? 'readOnly' : resolveDelegationPermission(targetOptions.permission, member?.permission ?? grant?.permission)
+    this.ledger.verifyChannelTask(task)
     if ((pinned.projectId ?? null) !== project.projectId || (pinned.path ?? null) !== project.projectRootPath
         || grant?.matterInvitationId !== task.matterInvitationId
         || (grant?.approvedBrief !== undefined) !== Boolean(task.matterInvitationId)
-        || resolveDelegationPermission(permission, task.effectivePermission) !== task.effectivePermission
+        || grant?.permission && resolveDelegationPermission(grant.permission, task.effectivePermission) !== task.effectivePermission
         || conv.permission !== task.effectivePermission || (grant?.approvedBrief !== undefined && grant.approvedBrief !== last.prompt)) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '任务授权、简报或目标检出已变化，请核对后再继续。', 409)
     }

@@ -38,7 +38,7 @@ export async function resolveSetupRuntime(
 }
 
 export async function resolveChannelSeats(
-  dataDir: string, creates: SetupOperation[], reviewOnly: boolean, guideProposal?: StoredBotSetupProposal,
+  dataDir: string, creates: SetupOperation[], guideProposal?: StoredBotSetupProposal,
 ) {
   const verified = new Map<string, SetupRuntime>()
   const seats = new Map<string, SetupRuntime>()
@@ -50,9 +50,6 @@ export async function resolveChannelSeats(
         (guideProposal && (pinned?.kind !== 'create_assistant' || !pinned.runtime ||
          pinned.profile !== op.profile || !sameSetupRuntime(op.runtime, pinned.runtime)))) {
       throw new WorkbenchError('CONFLICT', op.name + '：成员身份或模型已变化，请重新生成提案。',409)
-    }
-    if ((reviewOnly || role === 'channel-coordinator' || op.profile === 'review') && op.permission !== 'readOnly') {
-      throw new WorkbenchError('FORBIDDEN', op.name + '：此席位仅允许只读。',403)
     }
     const key = JSON.stringify(op.runtime)
     try {

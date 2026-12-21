@@ -5,7 +5,7 @@ import type { PreparationInput, ProjectPreparation as Preparation } from '@yss/p
 import type { ProjectConfirmation, ProjectReadiness } from '@yss/protocol/contracts/bot-project-readiness'
 import type { BotGuiControlLevel } from './workbench-cua'
 import type { BotPermission } from '../../../workbench-node/src/protocol/contracts/bot-access'
-export { botPermissions, botPermissionLabels, limitBotPermission, type BotPermission } from '../../../workbench-node/src/protocol/contracts/bot-access'
+export { botPermissions, botPermissionLabels, limitBotPermission, channelPermission, conversationPermission, type BotPermission } from '../../../workbench-node/src/protocol/contracts/bot-access'
 import type { BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
 export { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
 import { apiRequest } from './workbench'
@@ -78,7 +78,7 @@ export interface ChannelSettings {
   routing?: import('@yss/protocol/contracts/bot-professional-routing.js').ChannelRouting
   name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string
   unassignedMemberIds?: string[]
-  coordinatorId?: string; addCoordinator?: boolean; coordinationOnlyIds?: string[]; channelReadOnly?: boolean; memberProjectDefault?: 'channel'; memberProjects?: Record<string,string>
+  coordinatorId?: string; addCoordinator?: boolean; coordinationOnlyIds?: string[]; permission?: BotPermission; channelReadOnly?: boolean; memberProjectDefault?: 'channel'; memberProjects?: Record<string,string>
   purpose: string; expectedDelivery: string; memberDuties: Record<string, string>; recentWorkEnabled?: boolean }
 export interface Assistant { id: string; version: number; folderId: string | null; settings: AssistantSettings; archived: boolean }
 export interface Channel { id: string; notificationChangedAt?: string; creationProjectId?: string; topicProjectId?: string; version?: number; folderId: string | null; currentId: string; settings: ChannelSettings; archived: boolean }
@@ -306,7 +306,7 @@ export interface BotConversation extends ConversationSummary {
   matterDrafts?: Record<string, BotDraft>
   draft: BotDraft; runtime: BotRuntime | null; checkout: BotCheckout | null
   permission?: BotPermission | null
-  channelPermissionSource?: 'assistant' | 'topic' | 'mobile'
+  channelPermissionSource?: 'channel' | 'assistant' | 'topic' | 'mobile'
   sandboxMode?: 'off' | 'required'
   guiControl?: ConversationGuiControlConfig
   delegationIsolated?: boolean
@@ -525,7 +525,7 @@ export interface BotRound extends JobRecord {
     browserProgress?: import('@yss/protocol/contracts/gui-control.js').BrowserProgress
     verificationSource?: string
     verificationId?: string
-    accessMode?: BotPermission; writeApproval?: BotWriteApproval; guiApproval?: BotGuiApproval
+    liveAccessMode?: BotPermission; accessMode?: BotPermission; writeApproval?: BotWriteApproval; guiApproval?: BotGuiApproval
     effectiveSettings?: BotEffectiveSettings; reference?: BotReference; expectedDelivery?: string[]
     composerReferences?: (BotComposerReference & { source?: string })[]
     images?: UserImageAttachment[]
@@ -1163,6 +1163,8 @@ export interface BotQueuedNoteItem {
   targetId: string
   status: 'queued' | 'consumed' | 'readyToSend' | 'unconsumed_retained' | 'withdrawn'
   content: string
+  currentPermission?: BotPermission
+  taskAccess?: { permission: BotPermission; conversationId: string; revision: number }
   autoContinueReadOnly: boolean
   retainedReason: string | null
   updatedAt: string
@@ -1634,7 +1636,7 @@ export type SetupOperation =
       mainProjectId?: string
       memberProjectDefault?: 'channel'
       dedicatedCoordinator?: boolean
-      channelReadOnly?: boolean
+      permission?: BotPermission; channelReadOnly?: boolean
       name: string
       title?: string
       purpose?: string
@@ -2041,7 +2043,7 @@ export interface SetupScenarioCatalogItem {
   recommendedSkills: string[]
   skills: SetupScenarioResolvedSkill[]
   profileTotalSkills: number
-  defaultPermission: 'readOnly'
+  defaultPermission: BotPermission
   promptTemplate: string
   examples: SetupScenarioExample[]
   folderName?: string
@@ -2096,7 +2098,7 @@ export const checkCreationProjects = (projectIds: string[], signal: AbortSignal)
   })
 
 export type PreparationConfig = Pick<Parameters<typeof instantiateSetupScenario>[1],
-  'customName' | 'coordinatorRole' | 'defaultRole' | 'memberOverrides' | 'memberRuntimes' | 'memberPermissions' | 'starterCaseId'> & {
+  'customName' | 'coordinatorRole' | 'defaultRole' | 'memberOverrides' | 'memberRuntimes' | 'memberPermissions' | 'channelAccess' | 'starterCaseId'> & {
   runtime?: BotRuntime
 }
 export type ProjectPreparation = Omit<Preparation, 'proposal'> & { proposal?: PreparationConfig }
@@ -2151,6 +2153,7 @@ export const instantiateSetupScenario = (
     defaultRole?: string
     memberProjects?: Record<string,string>
     memberRuntimes?: Record<string, BotRuntime>
+    channelAccess?: BotPermission
     memberPermissions?: Record<string, BotPermission>
     expectedChannel?: {
       name: string; folderName: string

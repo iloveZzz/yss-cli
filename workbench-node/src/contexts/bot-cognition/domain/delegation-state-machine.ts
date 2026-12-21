@@ -94,17 +94,13 @@ export function assertDelegationTransition(from: DelegationStatus, to: Delegatio
   )
 }
 
-/**
- * FR-01.2: Default full authorization — target Bot runs with its own full configured permission ceiling
- * (never downgraded by caller's own permission) unless caller explicitly requests a stricter cap.
- * Never elevates above `targetCeiling`.
- */
+// A task may carry a narrower instruction, but never expands the originating request.
 export function resolveDelegationPermission(
-  targetCeiling: BotPermission,
+  sourcePermission: BotPermission,
   explicitCallerCap?: BotPermission | null,
 ): BotPermission {
-  if (!explicitCallerCap) return targetCeiling
-  return limitBotPermission(explicitCallerCap, targetCeiling)
+  if (!explicitCallerCap) return sourcePermission
+  return limitBotPermission(explicitCallerCap, sourcePermission)
 }
 
 /**

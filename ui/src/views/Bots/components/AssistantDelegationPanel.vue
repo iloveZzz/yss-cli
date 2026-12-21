@@ -103,7 +103,7 @@ async function save() {
 <template>
   <div class="space-y-3">
     <p class="muted text-[11.5px] leading-relaxed">
-      接受委派时沿用本助手的权限上限，即使发起方权限更低。实际执行仍受目录范围、同仓写锁和敏感信息保护限制。
+      接受委派时沿用来源会话或频道话题的任务权限。实际执行仍受目录范围、同仓写锁和敏感信息保护限制。
     </p>
 
     <Alert v-if="effectiveReadOnly" class="py-2 text-xs">

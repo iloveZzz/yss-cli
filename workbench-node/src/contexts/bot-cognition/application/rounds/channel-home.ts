@@ -46,21 +46,20 @@ export async function channelHome(ctx: RoundRuntimeContext, p: ExecuteRoundParam
   const readers = new Set([p.assistantId, ...(p.channelReaders ?? [])])
   if (root?.assistantId) readers.add(root.assistantId)
 
-  function checkSeat(member: string, write = false) {
+  function checkSeat(member: string) {
     verify()
     const live = channel()
     const settings = asObject(live?.settings)
     const conv = ctx.directoryRepo.find('botConversation', owner)
     const role = product.profiles[member]
     const assistant = asArray(catalog()?.assistants).find(a => a.id === member && !a.archived)
-    const project = product.projects.find(e => e.role === (role === 'test' ? 'spec' : role))
+    const projectId = ctx.matters?.projectFor(member, main, owner)
+    const project = product.projects.find(e => e.projectId === projectId && (role !== 'test' || e.role === 'spec'))
     if (!live || JSON.stringify(live.scenarioHome) !== JSON.stringify(initial) || conv?.ownerId !== id ||
         conv.archived || asObject(conv.checkout).projectId !== main || !assistant || !project ||
         asObject(assistant.settings).profile !== role || !Array.isArray(settings.memberIds) ||
         !settings.memberIds.includes(member) || memberUnassigned(settings, member) ||
-        ctx.matters?.projectFor(member, main, owner) !== project.projectId ||
         member === p.assistantId && assigned !== project.projectId ||
-        write && (settings.channelReadOnly || Array.isArray(settings.coordinationOnlyIds) && settings.coordinationOnlyIds.includes(member)) ||
         p.controller.signal.aborted || ctx.isClosing()) denied()
   }
 
@@ -93,7 +92,7 @@ export async function channelHome(ctx: RoundRuntimeContext, p: ExecuteRoundParam
     if (!bound || !access || child && (rootRun() !== root || !root || root.controller.signal.aborted)) denied()
     await access(entry.projectId, write ? 'write' : 'read')
     const folders = [...(write ? [p.assistantId] : readers)].map(member => {
-      checkSeat(member, write)
+      checkSeat(member)
       const options = parseBotAssistantOptions(ctx.directoryRepo.find('botAssistantOptions', member))
       const folder = computeBotFolderScope(options, entry.projectId, bound.root)
       if (folder.mode === 'blocked' || folder.reason) denied()
@@ -105,8 +104,8 @@ export async function channelHome(ctx: RoundRuntimeContext, p: ExecuteRoundParam
   }
 
   const canRead = (path: string) => !path.split('/').some(part => part.toLowerCase() === '.yss')
-  const canWrite = (path: string) => canRead(path) && !!current && current.role === (profile === 'test' ? 'spec' : profile) &&
-    (profile !== 'test' || path.startsWith('docs/test/'))
+  const canWrite = (path: string) => canRead(path) && !!current &&
+    (profile !== 'test' || current.role === 'spec' && path.startsWith('docs/test/'))
   const verifyWrite = async (path?: string) => {
     if (!current || !canWrite(path === undefined ? '' : normalizeRelativePath(path)) || p.accessMode === 'readOnly' || !access) denied()
     const target = await scope(current, await bindings(), true)

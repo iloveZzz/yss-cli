@@ -1,3 +1,4 @@
+import type { TaskAccess } from '../task-access.js'
 import type {
   AgentExtensionPolicy,
   AgentHostKind,
@@ -106,6 +107,7 @@ export interface RoundDelegationContext {
 }
 
 export interface RoundInternalOptions {
+  taskAccess?: TaskAccess
   singleWaitingMember?: boolean
   retryImages?: string[]
   consultation?: import('../../../../protocol/contracts/bot-professional-routing.js').Consultation
@@ -154,6 +156,7 @@ export interface ActiveRun {
 }
 
 export interface ExecuteRoundParams {
+  taskAccess: TaskAccess
   channelReaders?: string[]
   approvedSpec?: boolean
   limitToPreview?: boolean
@@ -170,7 +173,7 @@ export interface ExecuteRoundParams {
   matterId?: string
   matterExpert?: boolean
   channelMaterials?: boolean
-  channelTarget?: { main: string; explicit?: string; assigned?: boolean }
+  channelTarget?: { main: string; explicit?: string; assigned: boolean; intent: import('./operation-intent.js').OperationIntent }
   matterManualSummary?: boolean
   receiptTransfer?: import('../../../../protocol/contracts/bot-delegation.js').TransferWakeup
   receivingSummary?: boolean

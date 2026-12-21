@@ -11,7 +11,7 @@ import type { GuiRoundBroker } from '../../../execution-sandbox/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { readJob } from '../../../../kernel/storage/local-activities.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
-import { newId, type ModelRow } from '../../../../store.js'
+import type { ModelRow } from '../../../../store.js'
 import { BotCanvasSnapshotRepository } from '../../infrastructure/canvas-snapshot-repository.js'
 import { proposeMemoryCandidate } from '../admin/local-bots-admin.js'
 import { asArray, asObject, inputSchema } from '../local-bot-prompt.js'
@@ -460,7 +460,7 @@ export function finalizeRound(
   if (params.isFirstRunShaping) {
     convergeFirstRunShaping(ctx, assistantId, jobId, finalStatus)
   }
-  // Only an explicitly sent, pinned channel supplement can start a single read-only follow-up.
+  // Only an explicitly sent, pinned channel supplement can start a single follow-up.
   if (!params.delegation && ctx.queuedNotes) {
     const pendingBrowser = !!guiBroker?.browserProgress?.items.some(item => item.status !== 'passed')
     const settled = ctx.queuedNotes.onConversationRoundFinished(convId, { jobId,
@@ -471,28 +471,33 @@ export function finalizeRound(
       reason: steerUnconfirmed ? '轮中指令送达待核对，已暂停自动接续。'
         : hasUnconsumedSteers ? 'unconsumed_steer_paused_auto_continue' : finalStatus,
     })
-    if (settled.action === 'auto_continue_readonly' && settled.combinedPrompt) {
+    if (settled.action === 'auto_continue' && settled.combinedPrompt) {
       const liveConv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
-      if (liveConv && liveConv.archived !== true && !ctx.contextSync?.isConversationInvalidated(convId)) {
+      const note = settled.notes[0]!
+      if (liveConv && liveConv.archived !== true && !ctx.contextSync?.isConversationInvalidated(convId) &&
+          (!note.taskAccess || note.taskAccess.conversationId === convId &&
+            (asObject(liveConv.checkout).projectId ?? null) === note.projectId && params.projectAccess)) {
         const liveDraft = asObject(liveConv.draft)
+        const requestId = `qsend_${note.id}`
         void ctx.startRound(
           convId,
           {
-            requestId: `qauto_${newId().slice(0, 16)}`,
+            requestId,
             prompt: settled.combinedPrompt,
             expectedRuntime: asObject(latestRow && recordedJob(latestRow).bot).requestedRuntime,
             assistantId,
             version: Number(liveConv.version ?? 0),
             draftVersion: Number(liveDraft.version ?? 0),
-            grantId: null, // Strictly read-only: NEVER inherits edit authorization!
+            grantId: null,
           },
-          { fromQueuedNote: true, queuedDeliveryTag: settled.notes[0]?.channelDeliveryTag },
+          { fromQueuedNote: true, taskAccess: note.taskAccess, workspaceAccess: params.projectAccess, queuedDeliveryTag: note.channelDeliveryTag },
         ).catch((err) => {
+          if (ctx.store.jobByRequest(requestId)) return
           const msg = err instanceof Error ? err.message : String(err)
-          ctx.queuedNotes?.revertConsumedToRetained(settled.notes.map(n => n.id), `自动只读续跑未能启动：${msg}`)
+          ctx.queuedNotes?.revertConsumedToRetained(settled.notes.map(n => n.id), `自动接续未能启动：${msg}`)
         })
       } else {
-        ctx.queuedNotes.revertConsumedToRetained(settled.notes.map(n => n.id), '原会话已归档或已失效，已保留未消费条目。')
+        ctx.queuedNotes.revertConsumedToRetained(settled.notes.map(n => n.id), '原会话或工程访问已变更，已保留未消费条目。')
       }
     }
   }

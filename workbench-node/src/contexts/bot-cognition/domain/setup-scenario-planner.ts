@@ -7,7 +7,7 @@ import type { BotAvatarChoice } from '../../../protocol/bot-avatar.js'
 import { WorkbenchError } from '../../../protocol.js'
 import { type BotProfile } from '../../../protocol/contracts/bot-profiles.js'
 import {
-  channelFolderName, channelSeatCanEdit, coordinatorScenarioId,
+  channelFolderName, coordinatorScenarioId,
   findSetupScenarioPreset,
   type SetupScenarioExample,
   type SetupScenarioPreset,
@@ -94,6 +94,7 @@ export interface ScenarioPlanInput {
   readonly memberProjects?: Readonly<Record<string, string>>
   readonly channelHosts?: readonly string[]
   readonly memberRuntimes?: Readonly<Record<string, ScenarioRuntimeSelection>>
+  readonly channelAccess?: BotPermission
   readonly memberPermissions?: Readonly<Record<string, BotPermission>>
   readonly memberOverrides?: Readonly<Record<string, string>>
   readonly reuseExistingMembers?: boolean
@@ -285,8 +286,7 @@ export function validateUnassignedRoles(templateId: string, input: Pick<Scenario
       !['backend-engineer', 'frontend-engineer'].includes(role) || input.memberProjects?.[role]))
     throw new WorkbenchError('INVALID_INPUT', '仅研发协作频道的前后端岗位可以未分配，不能重复或同时指定工程。')
   assertAssignedCoordinator(roles.includes(input.coordinatorRole ?? coordinatorScenarioId))
-  if (roles.some(role => (input.memberPermissions?.[role] ?? 'readOnly') !== 'readOnly'))
-    throw new WorkbenchError('FORBIDDEN', '未分配工程的岗位仅允许只读。', 403)
+
 }
 
 // Use the same default seats for the preview, its digest and the committed proposal.
@@ -324,7 +324,7 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
       skills: picked.resolvedIds,
       skillVersions: Object.fromEntries(skillCandidates.filter(c=>c.fingerprint && picked.resolvedIds.includes(c.id)).map(c=>[c.id,c.fingerprint!])),
 
-      permission: 'readOnly',
+      permission: 'fullAccess',
       pendingSkills: picked.resolvedDetails.filter(r=>!r.skillId).map(r=>r.requested),
       ...(projectId ? { projectBindingId: projectId } : {}),
       suggestedPrompts,
@@ -332,7 +332,7 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     }
     return {
       title: `创建${primaryName}`,
-      summary: `基于 CLI Profile「${preset.cliProfile}」新建只读助手「${primaryName}」，启用 ${picked.resolvedIds.length} 项 CLI 默认技能并附带 ${suggestedCases.length} 个起步案例。`,
+      summary: `基于 CLI Profile「${preset.cliProfile}」新建完全访问助手「${primaryName}」，启用 ${picked.resolvedIds.length} 项 CLI 默认技能并附带 ${suggestedCases.length} 个起步案例。`,
       operations: [createOp],
       primaryKind: 'assistant',
       primaryName,
@@ -388,11 +388,7 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     const memberProfile = memberPreset?.cliProfile ?? member.cliProfile
     const skillProjectId = input.unassignedRoles?.includes(member.roleScenarioId)
       ? null : input.memberProjects?.[member.roleScenarioId] ?? projectId ?? null
-    const editable = channelSeatCanEdit(preset.id, member.roleScenarioId, memberProfile, skillProjectId)
-    const permission = input.memberPermissions?.[member.roleScenarioId] ?? (editable ? 'fullAccess' : 'readOnly')
-    if (!editable && permission !== 'readOnly') {
-      throw new WorkbenchError('FORBIDDEN', member.roleName + '仅允许只读。', 403)
-    }
+    const permission = input.memberPermissions?.[member.roleScenarioId] ?? 'fullAccess'
     const seatRuntime = input.memberRuntimes?.[member.roleScenarioId] ?? cleanRuntime
     if (seatRuntime?.host && !input.channelHosts?.includes(seatRuntime.host)) throw new WorkbenchError('INVALID_INPUT', member.roleName + '：请选择支持频道协作的运行时。')
     const picked = pickSkillIdsForPreset(
@@ -440,7 +436,7 @@ export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioPro
     ...(input.starterCaseId ? { starterCaseId: input.starterCaseId } : {}),
     ...(host.selectedAssistantId ? { coordinatorId: host.selectedAssistantId } : { coordinatorName: host.createName }),
     dedicatedCoordinator: hostRole === coordinatorScenarioId,
-    channelReadOnly: preset.id === 'channel-review-qa',
+    permission: input.channelAccess ?? 'fullAccess',
     ...(projectId ? { mainProjectId: projectId } : {}),
     memberProjectDefault: 'channel',
     memberProjects,

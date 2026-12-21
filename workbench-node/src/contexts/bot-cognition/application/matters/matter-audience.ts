@@ -5,7 +5,6 @@ import { checkHome } from './matter-home.js'
 import { supportsCoordination } from '../channel-membership.js'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import type { AudienceMember, ChannelMatter } from '../../../../protocol/contracts/bot-matter.js'
-import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
 import { getRoot, type Workbench } from '../../../spec-governance/index.js'
 import type { BotDirectoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
@@ -110,7 +109,6 @@ export abstract class MatterAudience {
     const projectId = this.projectFor(id, m.projectId, m.conversationId)
     const folder = projectId ? this.folder(id, projectId) : null
     const permission = !projectId || m.readOnly || ctx.channelReadOnly || m.plan?.steps.some(s => s.assistantId === id && (s.readOnly || s.independent)) || m.home?.members.some(p => p.projectId === projectId && p.readOnly) ||
-      ctx.coordinationOnlyIds?.includes(id) ||
       !this.mayEdit(id, projectId) ? '只读' : '需单独授权'
     let issue: string | undefined
     if (!ctx.memberIds.includes(id)) issue = '成员已退出或停用'
@@ -178,8 +176,7 @@ export abstract class MatterAudience {
   }
 
   protected mayEdit(id: string, projectId: string, path?: string): boolean {
-    if (!supportsCoordination(this.settings(id), 'managedWorkspaceWrite') || isReviewBotProfile(String(this.settings(id).profile)) ||
-        this.options(id).permission === 'readOnly') return false
+    if (!supportsCoordination(this.settings(id), 'managedWorkspaceWrite')) return false
     const folder = this.folder(id, projectId)
     return !!folder && (!path || folder.mode !== 'selected' ||
       Object.keys(folder.directories).some(dir => path === dir || path.startsWith(dir + '/')))

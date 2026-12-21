@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { assistantLabel, getBotRuntime, type Assistant, type BotProject, type ChannelRuntime, type ChannelSettings } from '@/services/workbench-bots'
+import { botPermissions, botPermissionLabels, channelPermission, type BotPermission, assistantLabel, getBotRuntime, type Assistant, type BotProject, type ChannelRuntime, type ChannelSettings } from '@/services/workbench-bots'
 import { agentHostLabels } from '@/services/workbench-platform'
 import { botProfiles } from '@yss/protocol/contracts/bot-profiles.js'
 import type { ChannelCapability } from '@yss/protocol/contracts/bot-channel-capabilities.js'
@@ -211,6 +211,17 @@ function setMemberProject(member: string, value: unknown) {
           </Select>
         </div>
       </div>
+      <div class="option mt-2">
+        <Label :for="id + 'permission'">频道默认访问权限</Label>
+        <Select :model-value="channelPermission(fields)" :disabled="disabled"
+          @update:model-value="value => { if (value) fields.permission = value as BotPermission }">
+          <SelectTrigger :id="id + 'permission'" aria-label="频道默认访问权限"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="mode in botPermissions" :key="mode" :value="mode">{{ botPermissionLabels[mode] }}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <p class="muted text-xs mt-1">跟随频道的话题共用此设置。收紧立即生效，放宽仅影响新消息。</p>
       <p v-if="projectLock" class="muted text-xs mt-1">{{ projectLock }}</p>
       <p v-if="errorField === 'project'" :id="id + 'project-error'" role="alert" class="field-error">{{ error }}</p>
     </div>

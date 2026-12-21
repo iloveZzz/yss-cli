@@ -1,3 +1,4 @@
+import { recordInheritedDrop } from '../task-access.js'
 import { checkSiblingSelection } from '../related-folders.js'
 import { reviewLegacy, safeFields, withPendingConflicts } from '../../domain/memory-policy.js'
 import { commitPersonal } from './personal-memory-transaction.js'
@@ -12,7 +13,6 @@ import {
   type MemoryBudgetSnapshot,
   type MemoryJournalEntry,
 } from '../../infrastructure/bot-memory-facts.js'
-import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { parseAssistantDelegationPolicy } from '../../../../protocol/contracts/bot-delegation.js'
 import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { isProtectedFileName } from '../../../../kernel/paths.js'
@@ -107,7 +107,6 @@ export class AssistantConfigService {
       throw new WorkbenchError('FORBIDDEN', '成员未分配工程，仅可使用随包技能。', 403)
     if (unassigned) {
       scope = { ...scope, mode: 'blocked', reason: '未分配工程' }
-      options.permission = 'readOnly'
       options.projectBinding = { enabled: false, projectId: null }
       options.folders = {}
     }
@@ -171,7 +170,7 @@ export class AssistantConfigService {
     }
   }
 
-  collectScopeRevocations(assistantId: string, projectId: string | null, narrowing = false, permissionOnly = false): Array<{ kind: string, id: string, payload: ModelRow }> {
+  collectScopeRevocations(assistantId: string, projectId: string | null, narrowing = false): Array<{ kind: string, id: string, payload: ModelRow }> {
     const applies = (checkout: unknown) => {
       if (!checkout || typeof checkout !== 'object' || Array.isArray(checkout)) return false
       const pid = (checkout as ModelRow).projectId
@@ -194,8 +193,6 @@ export class AssistantConfigService {
       if (!bot || bot.assistantId !== assistantId) continue
       if (!applies(bot.checkout)) continue
       if (typeof bot.conversationId === 'string' && bot.conversationId) {
-        // Interactive tools cap writes at the accepted permission and recheck the live ceiling.
-        if (permissionOnly && (bot.operations || (bot.homeWorkspace === true && bot.scopeVersion))) continue
         if (narrowing && bot.homeWorkspace === true && bot.scopeVersion) blocked.delete(bot.conversationId)
         else inFlight.add(bot.conversationId)
       }
@@ -514,22 +511,11 @@ export class AssistantConfigService {
         break
       }
       case 'permission': {
-        const botProfile = typeof (bot.settings as ModelRow | undefined)?.profile === 'string'
-          ? String((bot.settings as ModelRow).profile)
-          : 'custom'
-        if (isReviewBotProfile(botProfile) && change.permission === 'fullAccess') {
-          throw new WorkbenchError(
-            'FORBIDDEN',
-            '代码审查助手（Review）权限上限为「按次审批修改（requestEdit）」，禁止设为「完全访问（fullAccess）」。',
-            403,
-          )
-        }
         if (options.permission !== change.permission) {
           if (this.ctx.onManualConfigSnapshot) {
-            extraRecords.push(...this.ctx.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '手工修改工程权限上限'))
+            extraRecords.push(...this.ctx.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '修改单聊默认访问权限'))
           }
-          const narrowing = change.permission === 'readOnly' || options.permission === 'fullAccess'
-          extraRecords.push(...this.collectScopeRevocations(id, null, narrowing, true))
+          recordInheritedDrop(this.ctx.directoryRepo, extraRecords, id, options.permission, change.permission)
           options.permission = change.permission
         }
         break

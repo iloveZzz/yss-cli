@@ -13,7 +13,7 @@ import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
-  botPermissions, botPermissionDescriptions, botPermissionLabels, limitBotPermission,
+  botPermissions, botPermissionDescriptions, botPermissionLabels, channelPermission,
   type Assistant, type BotCatalog, type BotCheckout, type BotConfiguration, type BotConversation,
   type BotPermission, type BotRuntime, type BotHomeWorkspace, type Channel,
 } from '@/services/workbench-bots'
@@ -57,6 +57,8 @@ const props = defineProps<{
   scopeError: string
   conversationError: string
   canChange: boolean
+  canChangeAccess: boolean
+  runningAccess?: BotPermission
   operation: boolean
   runtimeLabel: string
   runtimeModelLabel: string
@@ -81,7 +83,7 @@ const scopeRuntime = defineModel<BotRuntime | undefined>('scopeRuntime', { requi
 const permission = defineModel<BotPermission | null>('permission', { required: true })
 const sandboxMode = defineModel<PiSandboxMode>('sandboxMode', { default: 'off' })
 const guiControl = defineModel<ConversationGuiControlConfig>('guiControl', { default: () => defaultConversationGuiControl() })
-const emit = defineEmits<{ saveScope: [choices: RunChoices, confirmSwitch: boolean, confirmLimit: boolean]; recheck: []; returnFocus: [event: Event] }>()
+const emit = defineEmits<{ saveScope: [choices: RunChoices, confirmSwitch: boolean, permissionOnly: boolean]; recheck: []; returnFocus: [event: Event] }>()
 const choices = ref<RunChoices>({})
 const confirmed = shallowRef(false)
 const inheritance = computed(() => dshWorkbenchView.value ? undefined : props.conv?.inheritance)
@@ -146,29 +148,23 @@ function choose(field: RunField, value: 'keep' | 'follow') {
   choices.value[field] = value
 }
 const fieldId = useId()
-const keepLimit = shallowRef(false)
-watch(open, () => { keepLimit.value = false })
-const unknownLimit = computed(() => !!props.channelOwner && !!props.conv?.permission &&
-  props.conv.permission !== 'fullAccess' && !props.conv.channelPermissionSource)
-// A channel can narrow a reused assistant's scope without changing its personal settings.
-const channelLimit = computed(() => {
-  if (props.channelOwner?.settings.channelReadOnly) return '频道只读'
-  if (scopeProject.value !== (props.conv?.checkout?.projectId ?? '')) return ''
-  return ['话题预览 · 只读', '只读咨询'].includes(props.channelReadOnlyReason ?? '') ? '' : props.channelReadOnlyReason
-})
-const ceiling = computed(() => props.effectiveConfiguration?.options.permission)
+const inheritedPermission = computed(() => props.channelOwner ? channelPermission(props.channelOwner.settings)
+  : props.effectiveConfiguration?.options.permission ?? inheritance.value?.defaults.permission)
+const permissionMode = computed(() => permission.value ?? inheritedPermission.value)
+const accessOnly = computed(() => !props.canChange || (!!props.channelOwner && !scopeProject.value))
+const accessChanged = computed(() => permission.value !== (props.conv?.permission ?? null))
+const accessLocked = computed(() => !props.canChangeAccess || props.operation)
+function setPermission(value: BotPermission | null) {
+  permission.value = value
+  choices.value.permission = value === null ? 'follow' : 'keep'
+}
 const missingProject = computed(() => scopeProject.value && !props.projects.some(project => project.id === scopeProject.value)
   ? props.conv?.unavailableProject?.name ?? props.conv?.checkout?.name ?? scopeProject.value : '')
 const blockedReason = computed(() => scopeProject.value ? props.effectiveConfiguration?.scope.reason : '')
-const exceedsCeiling = (mode: BotPermission) => !ceiling.value || limitBotPermission(mode, ceiling.value) !== mode
-const stagedPermissionUnavailable = computed(() => Boolean(ceiling.value && permission.value &&
-  (activeHost.value === 'opencode' || permission.value !== (props.conv?.permission ?? null)) && exceedsCeiling(permission.value)))
-const permissionMode = computed(() => channelLimit.value ? 'readOnly'
-  : ceiling.value && !stagedPermissionUnavailable.value ? limitBotPermission(permission.value, ceiling.value) : undefined)
 const locked = computed(() => !props.canChange || props.operation)
 const checkoutReady = computed(() => Boolean(scopeProject.value && props.stagedScope?.identity &&
   props.stagedScope.projectId === scopeProject.value && !props.checkBusy))
-const configurationReady = computed(() => !props.configurationBusy && !props.configurationError && Boolean(ceiling.value))
+const configurationReady = computed(() => !props.configurationBusy && !props.configurationError && Boolean(inheritedPermission.value))
 const standalone = computed(() => !props.channelOwner && !scopeProject.value)
 const activeHost = computed(() =>
   stagedRuntimeChanged.value && scopeRuntime.value
@@ -239,7 +235,7 @@ const missingPiModelBlock = computed(() => Boolean(
   scopeRuntime.value && canEditRuntime.value && scopeRuntime.value.host !== 'dsh' && !scopeRuntime.value.model,
 ))
 const canAdoptScope = computed(() => !unresolved.value && (!switchKey.value || confirmed.value) && !sandboxUnavailableBlock.value && !missingPiModelBlock.value && (standalone.value || (
-  checkoutReady.value && !stagedPermissionUnavailable.value && (!props.recipient || configurationReady.value))))
+  checkoutReady.value && (!props.recipient || configurationReady.value))))
 
 const previewPlan = shallowRef<TurnExtensionPlanPreview | null>(null)
 const previewLoading = shallowRef(false)
@@ -362,7 +358,7 @@ async function toggleDetails(value: boolean) {
         <span class="bot-run-header-icon" aria-hidden="true"><Settings2 :size="20" /></span>
         <div class="min-w-0 space-y-1">
           <DialogTitle class="text-lg leading-tight font-semibold">运行设置</DialogTitle>
-          <DialogDescription>{{ channelOwner ? '仅对当前频道话题生效。' : '只修改当前话题。未单独设置的项目、权限和运行选项跟随助手。' }}</DialogDescription>
+          <DialogDescription>{{ channelOwner ? '未单独设置的访问权限跟随频道。' : '只修改当前话题。未单独设置的项目、权限和运行选项跟随助手。' }}</DialogDescription>
         </div>
       </DialogHeader>
       <div v-if="conv" ref="scrollArea" class="bot-run-scroll">
@@ -474,7 +470,7 @@ async function toggleDetails(value: boolean) {
                   <code>{{ stagedScope.head.slice(0, 8) }}</code>
                 </span>
                 <span v-else-if="!projects.length && !standalone">请先到项目页面登记项目。</span>
-                <span v-else-if="channelOwner && !scopeProject">可先讨论所提供的材料。绑定工程后可按成员权限使用工程工具。</span>
+                <span v-else-if="channelOwner && !scopeProject">可先讨论所提供的材料。绑定工程后按话题访问权限使用工程工具。</span>
               </div>
               <p v-if="hasRounds && channelOwner && conv.checkout" class="text-xs text-muted-foreground">切换频道项目需要新建话题。</p>
               <p v-if="inheritance" class="text-xs text-muted-foreground">
@@ -488,55 +484,42 @@ async function toggleDetails(value: boolean) {
           <section class="bot-run-access" :aria-labelledby="fieldId + '-permission'">
             <div class="bot-run-access-heading">
               <h3 :id="fieldId + '-permission'" class="bot-run-section-label"><ShieldCheck :size="16" />访问权限</h3>
-              <span v-if="!standalone && configurationBusy" role="status" class="text-xs text-muted-foreground">正在核对助手权限…</span>
-              <Badge v-else-if="channelLimit" variant="outline">{{ channelLimit }}</Badge>
-              <div v-else-if="!standalone && ceiling && ceiling !== 'fullAccess'" class="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                <span>助手上限 · {{ botPermissionLabels[ceiling] }}</span>
-              </div>
-              <Badge v-else-if="!standalone && permissionMode" variant="outline" class="h-5 px-2 text-[11px] font-normal text-muted-foreground">
-                当前：{{ botPermissionLabels[permissionMode] }}
+              <Badge v-if="permissionMode" variant="outline" class="h-5 px-2 text-[11px] font-normal text-muted-foreground">
+                {{ runningAccess ? '新消息' : '当前' }}：{{ botPermissionLabels[permissionMode] }}
               </Badge>
             </div>
-            <div v-if="channelOwner && !channelOwner.settings.channelReadOnly && scopeProject" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              <span v-if="permission === null">跟随接手助手{{ ceiling ? ' · ' + botPermissionLabels[ceiling] : '' }}</span>
-              <template v-else>
-                <span v-if="unknownLimit && !keepLimit && permission === conv?.permission">原权限来源不明，确认前保留原限制。</span>
-                <span v-else>本话题上限 · {{ botPermissionLabels[permission] }}</span>
-                <Button v-if="unknownLimit && !keepLimit && permission === conv?.permission" type="button" size="sm" variant="outline"
-                  :disabled="locked" @click="keepLimit = true">保留原限制</Button>
-                <Button type="button" size="sm" variant="outline" :disabled="locked || !checkoutReady || !configurationReady"
-                  @click="permission = null">跟随助手</Button>
-              </template>
-              <span>调用按成员权限和话题上限执行。</span>
+            <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span v-if="permission === null">跟随{{ channelOwner ? '频道' : 'Bot' }}{{ inheritedPermission ? ' · ' + botPermissionLabels[inheritedPermission] : '' }}</span>
+              <span v-else>{{ channelOwner ? '本话题' : '本会话' }}单独设置</span>
+              <Button type="button" size="sm" variant="link" class="h-auto p-0 text-xs" :disabled="accessLocked || !permissionMode"
+                @click="setPermission(permission === null ? permissionMode! : null)">
+                {{ permission === null ? '单独设置' : '恢复跟随' }}
+              </Button>
+              <span v-if="runningAccess">本轮：{{ botPermissionLabels[runningAccess] }}</span>
             </div>
-            <p v-if="standalone && !homeWorkspace" class="text-xs text-muted-foreground">本会话可继续讨论，工程文件工具已关闭。</p>
-            <p v-else-if="stagedPermissionUnavailable" role="status" class="text-xs text-muted-foreground">
-              待采用的权限已超过助手上限。请重新选择档位，或前往助手设置调整上限。
-            </p>
-            <RadioGroup v-if="!standalone && (!channelLimit || stagedPermissionUnavailable)" :model-value="permissionMode" :disabled="locked || !checkoutReady || !configurationReady"
+            <p v-if="!scopeProject && !homeWorkspace" class="text-xs text-muted-foreground">未绑定工程，文件工具不可用。访问权限设置将保留。</p>
+            <RadioGroup :model-value="permissionMode" :disabled="accessLocked"
               orientation="horizontal" class="grid grid-cols-1 gap-2 sm:grid-cols-3"
-              :aria-labelledby="fieldId + '-permission'" @update:model-value="permission = $event as BotPermission">
+              :aria-labelledby="fieldId + '-permission'" @update:model-value="setPermission($event as BotPermission)">
               <Label v-for="mode in botPermissions" :key="mode" :for="fieldId + '-' + mode"
                 class="flex items-center justify-between gap-1.5 rounded-md border px-2.5 py-2 cursor-pointer transition-colors"
                 :class="[
                   permissionMode === mode ? 'border-primary/60 bg-primary/5' : 'border-border hover:bg-accent/50',
-                  exceedsCeiling(mode) ? 'opacity-55 cursor-not-allowed' : '',
                 ]"
-                :data-selected="permissionMode === mode" :data-locked="locked || !checkoutReady || !configurationReady || exceedsCeiling(mode)"
-                :data-exceeds="exceedsCeiling(mode) || undefined">
+                :data-selected="permissionMode === mode" :data-locked="accessLocked">
                 <span class="flex min-w-0 items-center gap-2">
-                  <RadioGroupItem :id="fieldId + '-' + mode" :value="mode" :disabled="exceedsCeiling(mode)" class="shrink-0"
+                  <RadioGroupItem :id="fieldId + '-' + mode" :value="mode" class="shrink-0"
                     :aria-labelledby="fieldId + '-' + mode + '-name'" />
                   <span :id="fieldId + '-' + mode + '-name'" class="truncate text-xs font-medium">{{ botPermissionLabels[mode] }}</span>
                 </span>
                 <HelpTip
                   :title="botPermissionLabels[mode]"
-                  :text="exceedsCeiling(mode) ? `${botPermissionDescriptions[mode]}（超出助手上限）` : botPermissionDescriptions[mode]"
+                  :text="botPermissionDescriptions[mode]"
                   :label="`查看 ${botPermissionLabels[mode]} 说明`"
                 />
               </Label>
             </RadioGroup>
-            <div v-if="!standalone && !channelOwner && checkoutReady && recipient?.settings.profile !== 'review'"
+            <div v-if="!standalone && !channelOwner && checkoutReady"
               class="grid gap-1.5 text-[12px] text-muted-foreground">
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span class="inline-flex items-center gap-1"><GitBranch :size="13" aria-hidden="true" />可查 Git 状态与差异 · 推送仅限独立话题分支</span>
@@ -877,8 +860,8 @@ async function toggleDetails(value: boolean) {
         </label>
           <Button type="button" variant="ghost" :disabled="operation" @click="open = false">{{ canChange ? '取消' : '关闭' }}</Button>
           <Button v-if="canChange || operation" type="button"
-            :disabled="locked || !canAdoptScope"
-            @click="emit('saveScope', choices, confirmed, keepLimit)">{{ operation ? '正在采用…' : '采用设置' }}</Button>
+            :disabled="accessOnly ? accessLocked || !accessChanged : locked || !canAdoptScope"
+            @click="emit('saveScope', choices, confirmed, accessOnly)">{{ operation ? '正在采用…' : '采用设置' }}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

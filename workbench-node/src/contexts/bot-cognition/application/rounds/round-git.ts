@@ -29,6 +29,7 @@ function tool(name: 'git_status' | 'git_diff' | 'git_commit' | 'git_push', descr
 }
 
 type Controls = {
+  liveAccess: () => ExecuteRoundParams['accessMode']
   readOnly: boolean
   allowed: (path: string) => boolean
   verify: (commit: boolean, paths: string[], push?: boolean) => Promise<void>
@@ -98,10 +99,11 @@ export function roundGit(ctx: RoundRuntimeContext, params: ExecuteRoundParams, c
     signal: AbortSignal,
     target?: string,
   ) {
-    if (params.accessMode !== 'requestEdit') return
+    if (controls.liveAccess() !== 'requestEdit') return false
     if (patch.length > 96000 || /Binary files .* differ/.test(patch)) reject('无法完整展示差异，保留本地内容。')
     try {
       await controls.approve(paths, message, patch, mixed, signal, target)
+      return true
     } catch (error) {
       denied = true
       throw error
@@ -155,12 +157,16 @@ export function roundGit(ctx: RoundRuntimeContext, params: ExecuteRoundParams, c
           persist({ gitSummary: base, gitFailure: reason }, 'botGitFailed', { reason, ...base })
           return { text: JSON.stringify({ reason, ...base }), isError: !!skipped.length }
         }
-        await approve(paths, message, prepared.patch, prepared.mixed, signal)
+        const confirmed = await approve(paths, message, prepared.patch, prepared.mixed, signal)
         if (!controls.hasClaim()) {
           if (!ctx.projectWriteClaimAcquirer) return reject('工程占用服务不可用。')
           claim = await ctx.projectWriteClaimAcquirer(root!, 'Bot · 本地提交')
         }
         await controls.verify(true, paths)
+        if (!confirmed && controls.liveAccess() === 'requestEdit') {
+          await approve(paths, message, prepared.patch, prepared.mixed, signal)
+          await controls.verify(true, paths)
+        }
         signal.throwIfAborted()
         const conv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)!
         if (!sameCheckout(asObject(conv.checkout), params.checkoutSnapshot!)) return reject('会话绑定已变化。')
@@ -226,9 +232,14 @@ export function roundGit(ctx: RoundRuntimeContext, params: ExecuteRoundParams, c
     if (!result && plan.receipt) {
       const { receipt, patch, publish } = plan
       const target = receipt.remote + '/' + receipt.branch
-      await approve(paths, '推送至 ' + target, patch || '远端已有相同内容，仅核对话题分支。', [], signal, target)
+      const confirmPush = () => approve(paths, '推送至 ' + target, patch || '远端已有相同内容，仅核对话题分支。', [], signal, target)
+      const confirmed = await confirmPush()
       result = await publish(async () => {
         await controls.verify(true, paths, true)
+        if (!confirmed && controls.liveAccess() === 'requestEdit') {
+          await confirmPush()
+          await controls.verify(true, paths, true)
+        }
         signal.throwIfAborted()
         persist({ gitPushPending: receipt }, 'botGitPushPrepared', receipt)
       })

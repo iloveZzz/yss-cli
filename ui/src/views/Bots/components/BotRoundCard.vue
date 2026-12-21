@@ -1269,7 +1269,7 @@ const wakeupPromptOpen = shallowRef(false)
           </span>
           <span v-if="job.bot.routeReason" class="muted text-xs">{{ job.bot.routeReason }} · {{ job.bot.checkout?.name || '仅材料' }}</span>
           <span v-if="job.bot.approvedOpinions" class="muted text-xs">已分享 {{ job.bot.approvedOpinions.roundIds.length }} 份意见</span>
-          <span class="muted">{{ hostLabel }}<template v-if="current.bot.accessMode"> · {{ current.bot.accessMode === 'readOnly' ? '只读' : botPermissionLabels[current.bot.accessMode] }}</template></span>
+          <span class="muted">{{ hostLabel }}<template v-if="current.bot.accessMode"> · {{ botPermissionLabels[current.bot.liveAccessMode ?? current.bot.accessMode] }}</template></span>
           <span v-if="current.bot.accessReason" class="muted text-xs">{{ current.bot.accessReason }}</span>
           <Button type="button" size="sm" variant="ghost" class="bot-round-action-btn" data-bot-trace-open aria-haspopup="dialog" @click="openTrace">
             <Workflow :size="13" aria-hidden="true" /><span>查看追踪</span>
