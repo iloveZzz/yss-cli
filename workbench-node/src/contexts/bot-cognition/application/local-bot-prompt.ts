@@ -69,6 +69,11 @@ export const inputSchema = z.object({
 }).strict()
 
 export interface FileDiffRecord {
+  mixed?: boolean
+  restored?: boolean
+  later?: boolean
+  binary?: boolean
+  hidden?: boolean
   workspace?: { root: string; relative: string; verify: () => Promise<void> }
   path: string
   before: string | null

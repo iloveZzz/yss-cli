@@ -29,7 +29,6 @@ import {
   Check,
   LockKeyhole,
   CircleCheck,
-  GitCompare,
   Keyboard,
   SlidersHorizontal,
   SquarePen,
@@ -69,6 +68,8 @@ import type {
 } from '@/services/workbench-bots'
 import Face from './Face.vue'
 import Document from './Document.vue'
+import TurnChanges from './TurnChanges.vue'
+import { describePreviousTurn, visibleProjects } from './turnChanges'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import WorkbenchTopBar from '@/components/WorkbenchTopBar.vue'
 import BotTopicTabs from '@/views/Bots/components/BotTopicTabs.vue'
@@ -121,6 +122,7 @@ const navShown = computed(() =>
   narrow.value ? drawer.value : !(collapsed.value ?? layout.value < navWidth.value + 781),
 )
 const tab = computed(() => channels.find((a) => a.id === current.value)!)
+const newReviewScene = computed(() => ['changes', 'limits', 'versions', 'stoppedFiles'].includes(scene.value))
 const activeScene = computed(() => scenarios.find((s) => s.id === scene.value))
 const pop = ref(''),
   modal = ref(''),
@@ -285,7 +287,8 @@ function reset() {
   visible.value = false
   drawer.value = false
   collapsed.value = undefined
-  scene.value = location.hash.slice(1) || 'clarify'
+  scene.value = location.hash.slice(1) || 'changes'
+  if (newReviewScene.value) reference.value = false
   for (const c of channels) {
     const i = c.group[0]
     rooms[c.id] = makeRoom(
@@ -301,6 +304,7 @@ function reset() {
   }
   const m = rooms.main
   if (['approval', 'readonly', 'revoked'].includes(scene.value)) m.draft.text = write
+  if (scene.value === 'stoppedFiles') m.busy = true
   if (scene.value === 'approval') m.scope.limit = '先询问'
   if (scene.value === 'readonly') m.scope.limit = '只读'
   m.multiple = scene.value === 'multiple'
@@ -500,6 +504,12 @@ async function copy(text: string) {
     else open('manual')
   }
 }
+function projectAt(e: Entry) {
+  if (e.kind !== 'limits') return e.project ?? people[e.who ?? 0].project
+  const projects = visibleProjects(e)
+  if (!projects) return '工程查看权限已收回'
+  return e.restricted === 2 ? '可见工程 ' + projects : projects
+}
 function proof(e: Entry) {
   return e.proof || ['接手助手为 ' + people[e.who ?? 0].name + '。', e.text]
 }
@@ -633,6 +643,15 @@ function send() {
           ? '原写入的回执仍待核对，请先核对原操作。'
           : '没有可直接接续的目标。请说明要确认哪一份内容，本次未写入。',
       })
+    else if (onlyQuery && target.changeQuery)
+      Object.assign(entry, {
+        kind: 'reply',
+        title: '已答复',
+        tone: '',
+        text: overrideAtSend || who !== 0
+          ? '本次仅处理当前材料，请返回原话题核对变更。'
+          : describePreviousTurn(r.entries.at(-2)),
+      })
     else if (onlyQuery && target.editing && target.ask && !unmatched) {
       const file = target.wiki ? 'Wiki 范围' : '登录规格'
       const known = target.wiki ? r.scope.wikiDone : r.scope.wrote
@@ -676,21 +695,23 @@ function send() {
   }, 1100)
 }
 function stamp() {
-  return '19:' + String(36 + (messages.value.length % 23)).padStart(2, '0')
+  const [hour, minute] = (latest.value?.time ?? '19:35').split(':').map(Number)
+  const next = hour * 60 + minute + 1
+  return [Math.floor(next / 60) % 24, next % 60].map((n) => String(n).padStart(2, '0')).join(':')
 }
 function finish(e: Entry, r = room.value) {
   const isScope = e.file === 'wiki/scope.md'
   const same = isScope ? r.scope.wikiDone : r.scope.wrote
   Object.assign(e, {
-    title: same ? '无需修改' : '已写入 1 个文件',
+    title: same ? '无需修改' : '已写入',
     tone: 'ok',
     text: same
       ? '已回读核对，目标内容一致，没有新增变更。'
       : isScope
-        ? '已同步 Wiki 范围并回读，规格文件未改动。'
+        ? '已同步 Wiki 范围，规格文件未改动。'
         : written.text,
     kind: same ? 'same' : 'written',
-    proof: same ? ['已回读，内容一致。'] : isScope ? ['仅更新 wiki/scope.md。', '未重复写入规格文件。'] : written.proof,
+    proof: same ? ['已回读，内容一致。'] : isScope ? ['仅更新 wiki/scope.md，已回读核对。', '未重复写入规格文件。'] : written.proof,
   })
   if (isScope) r.scope.wikiDone = true
   else r.scope.wrote = true
@@ -723,6 +744,16 @@ function stop() {
   if (!room.value.busy || latest.value?.kind !== 'running') return
   clearTimeout(room.value.timer)
   room.value.busy = false
+  if (latest.value.hasConfigWrite) {
+    Object.assign(latest.value, {
+      kind: 'stoppedFiles',
+      title: '已停止',
+      tone: 'warn',
+      text: '停止前已更新后端配置。前端提示有其他人同时编辑，无法确认归属。',
+    })
+    bottom()
+    return
+  }
   Object.assign(latest.value!, { kind: 'stopped', title: '已停止', tone: 'warn', text: '已停止核对，本次未写入。' })
   bottom()
 }
@@ -984,6 +1015,7 @@ function bodyOf(e: Entry) {
   return e.text
 }
 function toggleMode() {
+  if (newReviewScene.value) return
   const follow = nearEnd.value
   reference.value = !reference.value
   pop.value = ''
@@ -1055,7 +1087,7 @@ function newChat(forOwner?: string) {
   focus()
 }
 function keyGlobal(e: KeyboardEvent) {
-  if (visible.value || e.defaultPrevented || e.isComposing) return
+  if (visible.value || e.defaultPrevented || e.isComposing || document.querySelector('.tc-workspace')) return
   if (e.key === 'Escape' && !pop.value) {
     if (drawer.value) closeNav()
   }
@@ -1119,7 +1151,6 @@ onUnmounted(() => {
 const titles: Record<string, string> = {
   overview: '频道与成员',
   file: '文档预览',
-  diff: '查看变更',
   evidence: '执行依据',
   members: '选择接手助手',
   settings: '对话设置',
@@ -1441,12 +1472,12 @@ const shrink = () => {
                                           ? '由默认成员澄清'
                                           : '由成员接手'
                                     }}
-                                    · {{ e.project ?? people[e.who ?? 0].project }}</span
+                                    · {{ projectAt(e) }}</span
                                   >
                                   <span class="muted">Pi · {{ accessAt(e) }}</span>
                                   <span class="muted text-xs" v-if="accessAt(e) === '只读'">本次只读或预览</span>
                                   <span class="muted" role="status" data-bot-round-result>{{
-                                    ['running', 'permission', 'stopped'].includes(e.kind || '') ? e.title : '已完成'
+                                    ['running', 'permission', 'stopped','changes','versions','previous','limits','stoppedFiles','partial','team','unknown','written'].includes(e.kind || '') ? e.title : '已完成'
                                   }}</span>
                                 </template>
                                 <template v-else>
@@ -1478,7 +1509,7 @@ const shrink = () => {
                             >
                             <div
                               v-if="
-                                ['draft', 'written', 'same', 'partial'].includes(e.kind || '') &&
+                                ['draft', 'same'].includes(e.kind || '') &&
                                 (!reference || e.kind !== 'draft')
                               "
                               class="artifact"
@@ -1493,6 +1524,16 @@ const shrink = () => {
                               </div>
                               <B variant="ghost" size="sm" @click="open('file', e)">查看正文<ChevronRight /></B>
                             </div>
+                            <TurnChanges
+                              v-if="e.hasConfigWrite || ['written','partial','team','changes','versions','previous','limits','stoppedFiles'].includes(e.kind || '')"
+                              :key="resetSidebar + '-' + i"
+                              :entry="e"
+                              :latest="i === messages.length - 1"
+                              :width="layout"
+                              :reading="reading"
+                              :typography="readingStyle"
+                              @restrict="e.restricted = $event"
+                            />
                             <div v-if="e.kind === 'team'" class="report">
                               <B
                                 v-for="(part, j) in report"
@@ -1560,7 +1601,7 @@ const shrink = () => {
                                     class="bot-round-action-btn bot-round-action-muted"
                                     variant="ghost"
                                     @click="open('evidence', e)"
-                                    ><ChevronDown />展开依据与差异</B
+                                    ><ChevronDown />展开执行依据</B
                                   >
                                 </template>
                                 <template v-else>
@@ -1587,14 +1628,6 @@ const shrink = () => {
                                     class="bot-round-action-btn advance"
                                     @click="prepare(wiki)"
                                     >重试未完成部分</B
-                                  >
-                                  <B
-                                    v-if="e.kind === 'written' || e.kind === 'partial'"
-                                    size="sm"
-                                    variant="outline"
-                                    class="bot-round-action-btn"
-                                    @click="open('diff', e)"
-                                    ><GitCompare />查看变更</B
                                   >
                                   <B variant="ghost" size="sm" class="bot-round-action-btn" @click="open('evidence', e)"
                                     ><Workflow />{{ e.kind === 'answer' ? '查看权限依据' : '执行依据' }}</B
@@ -1925,6 +1958,7 @@ const shrink = () => {
       </main>
 
       <div class="review-tools" aria-label="原型对照">
+        <template v-if="!newReviewScene">
         <B
           size="xs"
           variant="ghost"
@@ -1941,6 +1975,7 @@ const shrink = () => {
           @click="reference && toggleMode()"
           >优化</B
         >
+        </template>
         <Popover :open="pop === 'scenario'" @update:open="setPop('scenario', $event)">
           <PopoverTrigger as-child
             ><B size="xs" variant="ghost" title="原型场景 · 本地模拟" aria-label="原型场景"
@@ -1967,7 +2002,7 @@ const shrink = () => {
       <Dialog v-model:open="visible">
         <DialogContent
           class="panel preview-panel"
-          :class="{ reader: modal === 'file' || modal === 'diff' }"
+          :class="{ reader: modal === 'file' }"
           :data-reading="!reference || modal === 'settings' ? reading : undefined"
           :style="readingStyle"
           :show-close-button="false"
@@ -2009,22 +2044,8 @@ const shrink = () => {
                 ></B
               >
             </template>
-            <template v-else-if="modal === 'file' || modal === 'diff'">
-              <div v-if="modal === 'diff'" class="diff">
-                <b>{{ isFile ? '修改 wiki/scope.md' : '新建 ' + path }}</b>
-                <p v-if="isFile" class="del">− 登录范围待确认</p>
-                <p
-                  v-for="line in isFile
-                    ? ['+ 模拟登录，包括会话保持和退出。']
-                    : ['+ 模拟登录业务规格 v0.2', ...cases.map((c) => '+ ' + c.join(' · '))]"
-                  :key="line"
-                >
-                  {{ line }}
-                </p>
-                <small>变更摘录 · 未提交或推送</small>
-              </div>
-              <template v-else
-                ><p class="notice">
+            <template v-else-if="modal === 'file'">
+              <p class="notice">
                   {{ selected.kind === 'draft' ? '生成时为预览草稿 · 当轮未写入' : '本轮文件回读快照' }}
                 </p>
                 <Document v-if="!isFile" @copy="copy" />
@@ -2033,15 +2054,14 @@ const shrink = () => {
                   <p>模拟登录，包括会话保持和退出。</p>
                   <code>{{ wikiPath }}</code>
                   <B variant="ghost" size="sm" @click="copy(wikiPath)"><Copy />复制路径</B>
-                </article></template
-              >
+                </article>
             </template>
             <template v-else-if="modal === 'evidence'">
               <strong>{{ selected.title }} · {{ selected.time }}</strong>
               <p class="evidence-summary">
-                {{ people[selected.who ?? 0].long }} · {{ selected.project ?? people[selected.who ?? 0].project }} · Pi
+                {{ people[selected.who ?? 0].long }} · {{ projectAt(selected) }} · Pi
                 ·
-                {{ accessAt(selected) }}
+                {{ selected.kind === 'limits' ? '当轮权限 ' : '' }}{{ accessAt(selected) }}
               </p>
               <p v-if="selected.model">模型 · {{ selected.model }}</p>
               <div class="details">

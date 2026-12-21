@@ -113,10 +113,13 @@ export function applicable(pack: SkillInteraction, values: SkillValues) {
   return active
 }
 
-export function recommendations(pack: SkillInteraction) {
+// Re-evaluate branches in question order, keeping existing answers where there is no recommendation.
+export function recommendations(pack: SkillInteraction, existing: SkillValues = {}) {
   const out: SkillValues = {}
   for (const q of pack.questions ?? []) {
-    if (q.recommend && (!q.when || out[q.when.id] === q.when.equals)) out[q.id] = q.recommend
+    if (q.when && out[q.when.id] !== q.when.equals) continue
+    const value = q.recommend ?? existing[q.id]
+    if (value) out[q.id] = value
   }
   return out
 }
@@ -133,16 +136,31 @@ export function pruneAnswers(pack: SkillInteraction, answers: SkillValues) {
 // Only a deliberate, whole message in the current answer box can adopt a group.
 // No matching within quotes, material, code blocks or approval language.
 export function adoption(text: string): 'all' | 'joint' | 'spec' | undefined {
-  const match = /^(?:全部采用推荐|全部按推荐|按推荐继续|采纳推荐|采用全部推荐|全部采纳推荐)(?:[，, ]*(?:然后)?(输出\s*spec|生成规格和原型|生成规格与原型))?[。！!]?$/iu.exec(text.trim())
+  const match = /^(?:全部采用推荐|全部使用推荐|全部按推荐|按推荐继续|采纳推荐|采用全部推荐|全部采纳推荐)(?:[，, ]*(?:然后)?(输出\s*spec|生成规格和原型|生成规格与原型))?[。！!]?$/iu.exec(text.trim())
   return !match ? undefined : !match[1] ? 'all' : /spec/i.test(match[1]) ? 'spec' : 'joint'
 }
 
-export function parseNumberedAnswer(pack: SkillInteraction, raw: string) {
+const recommendRest = /^(其他|其余)按推荐$/
+function answerParts(pack: SkillInteraction, raw: string) {
+  // Only a real question ID starts another answer. "CSV, Excel 格式" is one value.
+  const ids = new Set(pack.questions?.map(q => q.id))
+  const separator = /[，,；;](?=[ \t]*(?:([a-z0-9_.-]+)[ \t：:=]|(?:其他|其余)按推荐(?=\s*(?:[，,；;\n]|$))))/giu
+  return raw.trim().replace(/。$/, '')
+    .replace(separator, (mark, id?: string) => !id || ids.has(id) ? '\n' : mark)
+    .split('\n').map(part => part.trim())
+}
+
+export function usesRecommendations(pack: SkillInteraction, reply: Pick<SkillAnswer, 'source' | 'text'>) {
+  return reply.source === 'recommendation' ||
+    (reply.source === 'text' && answerParts(pack, reply.text ?? '').some(part => recommendRest.test(part)))
+}
+
+export function parseNumberedAnswer(pack: SkillInteraction, raw: string, context: SkillValues = {}) {
   const out: SkillValues = {}
   let rest = false
-  for (const part of raw.trim().replace(/。$/, '').split(/[，,；;\n]/u)) {
-    if (/^(其他|其余)按推荐$/.test(part.trim())) { rest = true; continue }
-    const match = /^([a-z0-9_.-]+)(?:\s*[：:=]\s*|\s+)(.+)$/iu.exec(part.trim())
+  for (const part of answerParts(pack, raw)) {
+    if (recommendRest.test(part)) { rest = true; continue }
+    const match = /^([a-z0-9_.-]+)(?:\s*[：:=]\s*|\s+)(.+)$/iu.exec(part)
     const q = pack.questions?.find(item => item.id === match?.[1])
     if (!q || !match || out[q.id]) return
     const value = match[2]!.trim()
@@ -153,16 +171,18 @@ export function parseNumberedAnswer(pack: SkillInteraction, raw: string) {
   }
   if (!Object.keys(out).length) return
   if (rest) for (const q of pack.questions ?? []) {
-    if (!out[q.id] && q.recommend && (!q.when || out[q.when.id] === q.when.equals)) out[q.id] = q.recommend
+    if (!out[q.id] && q.recommend && (!q.when || (out[q.when.id] ?? context[q.when.id]) === q.when.equals)) out[q.id] = q.recommend
   }
-  const active = pruneAnswers(pack, out)
-  if (Object.keys(active).length === Object.keys(out).length) return active
+  // Draft choices can unlock a follow-up, but only return answers present in this message.
+  const active = pruneAnswers(pack, { ...context, ...out })
+  if (Object.keys(out).every(id => active[id])) return out
 }
 
+export const skillAnswerLimit = 2000
 export const skillAnswerSchema = z.object({
   cardId: z.string().min(1).max(64),
   source: z.enum(['selection','text','recommendation','review','defer','draft']),
-  answers: z.record(key, z.string().trim().min(1).max(2000)),
+  answers: z.record(key, z.string().trim().min(1).max(skillAnswerLimit)),
   text: z.string().trim().min(1).max(4000).optional(),
   next: z.enum(['spec','joint']).optional(),
   confirmed: z.array(z.enum(['spec','prototype'])).min(1).max(2).optional(),
@@ -189,9 +209,10 @@ export function validateSkillAnswer(pack: SkillInteraction, reply: SkillAnswer):
   if (reply.confirmed || reply.source === 'review') return '澄清不能代替内容确认。'
   const active = applicable(pack, reply.answers)
   if (active.length !== fields.length || active.some(q => !reply.answers[q.id])) return '请核对本轮适用的问题和缺项。'
+  if (pack.conflicts?.length && usesRecommendations(pack, reply)) return '存在未决分歧，请核对原题后逐项提交。'
   if (reply.source === 'recommendation') {
     const intent = adoption(reply.text ?? '')
-    if (!intent || (intent === 'all' ? undefined : intent) !== reply.next || pack.conflicts?.length ||
+    if (!intent || (intent === 'all' ? undefined : intent) !== reply.next ||
         active.some(q => !q.recommend || q.recommend !== reply.answers[q.id])) return '本轮推荐不完整或已变化，请逐项核对。'
   } else if (reply.next) return '后续成稿须明确提出。'
   if (reply.source === 'text') {

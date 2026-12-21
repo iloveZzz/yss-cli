@@ -1,16 +1,20 @@
-# Bot 对话界面与执行结果反馈 · 高保真原型 v0.5
+# Bot 对话界面与执行结果反馈 · 高保真原型 v0.7
 
-[打开离线原型](dist/index.html) · [现状对照](preview/current.png) · [优化效果](preview/conversation.png) · [主规格 v0.2](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-spec.md)
+[打开离线原型](dist/index.html) · [主规格 v0.3](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-spec.md) · [交互说明 v0.5](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-interaction.md) · [本次复核与待验证范围](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-interaction.md#turn-review)
 
-直接在浏览器打开 HTML，默认展示「测试啊 · 研发协作」里的「确认」和「为什么没有写权限」。左下角可切换「现状 / 优化」，也可按 Option + V 或 Alt + V。窄窗时评审工具移到底部。切换展示方式保留草稿，切换原型场景或重置会清空本页演示进度。评审工具不属于产品界面。
+浏览器直接打开 HTML，默认演示「跨工程变更」。在答复下看两工程合计 22 个文件，点文件直达当轮差异，或从「审阅变更」看整轮。样例无网络依赖，搜索、重读、撤权与写入均使用本页模拟数据。本版设计已获准实施，正式工作台的[本地验收与范围](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-spec.md#turn-acceptance)见主规格第 6 节。
+
+[清单](preview/turn-files.png) · [审阅](preview/turn-review.png) · [并排](preview/turn-split.png) · [窄窗清单](preview/turn-small.png) · [窄窗审阅](preview/turn-narrow.png) · [内容受限](preview/turn-limits.png)
+
+左下角「原型场景」可以切换样例，窄窗时移到底部。场景 01–11 可以切换「现状 / 优化」，也可按 Option + V 或 Alt + V。场景 12–15 只展示本次方案。切换展示方式保留草稿，切换原型场景或重置会清空本页演示进度。评审工具不属于产品界面。
 
 **排版默认值**　点击右上角滑杆图标进入[对话设置](preview/typography.png)。首次打开、重置演示或刷新页面时，「优化」以 [Orca 默认](preview/reading.png) 展示。也可选[均衡](preview/reading-balanced.png)或[舒适](preview/reading-comfortable.png)。左右键即时切换，Esc 关闭并保留选择。切换场景沿用当前档位。左栏列表密度单独控制。
 
-**本次复核**　[查看 v0.4 的反例及 v0.5 修正](#v05) · [只读预览](preview/preview-only.png) · [矮窗交付要求](preview/delivery-short.png) · [长文回看](preview/reading-return.png)
+**历史复核**　[查看 v0.4 的反例及 v0.5 修正](#v05) · [只读预览](preview/preview-only.png) · [矮窗交付要求](preview/delivery-short.png) · [长文回看](preview/reading-return.png)
 
 **原有设计**　保留现有工作台外框与操作顺序。用户需要在同一屏看清本次目标、文件状态和可执行操作。v0.2 的主要风险集中在把只读意图当成写入、权限记录失真、接续时跳过草稿和查找后无法回到消息。以下反例已在 v0.3 的离线样例中修正。[查看复核记录](#review) · [查看权限依据](preview/evidence.png) · [窄窗写入询问](preview/approval-mobile.png)
 
-## 同屏比较
+## 原有对话排版同屏比较
 
 用与原始窗口比例一致的 2056 × 1215 CSS 像素比较[现状](preview/current-wide.png)和[优化](preview/conversation-wide.png)。同一主题和默认缩放下测得以下值。两版使用同一段模拟业务情节，答复内容与信息层级一起变化，不能据此单独计算排版收益。
 
@@ -23,11 +27,19 @@
 | 运行设置 | 「完全访问」与历史只读答复同时存在 | 标明「上限」，草稿上方显示接手成员、工程和本次能力 |
 | 辅助信息 | 侧栏露出 Markdown 标记，顶栏用量「未知」 | 使用纯文本摘要，缺少可归属的上下文数据时显示「暂无用量」 |
 
+## 本版修复与复验
+
+从 v0.6 更新至 v0.7。场景 12 点最后一项，全部收放并切换并排、单栏和窄窗，核对目录与差异。返回追问「这轮修改了哪些文件？」。场景 14 对照逐级撤权前后的「执行依据」，另试矮窗下复制失败、重新读取及键盘回焦。实测结果与模拟边界见[复核记录](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-interaction.md#turn-review)。
+
 ## 建议走查
 
 | 场景 | 操作与预期 |
 |---|---|
-| [澄清与写入](dist/index.html#clarify) | 查看权限依据，点「准备写入」核对[输入区](preview/draft.png)。这一步只填草稿。发送后看[变更](preview/changes.png) |
+| [跨工程变更](dist/index.html#changes) | 两个 README.md 分属不同工程。保留草稿，打开一个文件，搜索后切换并排、还原并返回 |
+| [历史版本](dist/index.html#versions) | 依次从两份清单打开 upload.ts，核对前后两次上限变化。另看新增空文件 |
+| [审阅受限](dist/index.html#limits) | 重读第 681 行，逐级收紧权限。核对搜索和目录可见性，最后回到原轮 |
+| [停止后保留变更](dist/index.html#stoppedFiles) | 在「截至目前」打开文件，返回后停止运行。已确认的配置仍可审阅 |
+| [澄清与写入](dist/index.html#clarify) | 查看权限依据，点「准备写入」核对[输入区](preview/draft.png)。这一步只填草稿。发送后从本轮清单查看差异、正文，再返回查看依据 |
 | [写入前询问](dist/index.html#approval) | 可[发送前勾选一次许可](preview/consent.png)，或直接发送后在[等待授权](preview/permission.png)中允许或拒绝。改变接手工程、交付要求或[演示模型](preview/models.png)后核对勾选已清除 |
 | [多个待办](dist/index.html#multiple) | 选择接续登录规格或 Wiki，核对操作对象 |
 | [只读限制](dist/index.html#readonly) / [发送时权限变化](dist/index.html#revoked) | 前者可改成只读预览，后者在发送时拦截并保留草稿 |
@@ -37,10 +49,13 @@
 
 ## 现有项目复用范围
 
+- v0.6 在[原型页面](src/App.vue)内接入[本轮清单与审阅](src/TurnChanges.vue)，沿用现有 Button、Dialog、Collapsible、Input 和 ConversationMessage。[样例版本与差异](src/turnChanges.ts)使用 diff 8.0.3 比较本地文本，见[许可](DIFF-LICENSE.txt)。[审阅样式](src/turnChanges.css)只服务当前原型。样例不连接真实工程或复用历史对话的私有内容。
+- 在本目录执行 `pnpm install --frozen-lockfile`、`pnpm build` 可重新生成单文件。构建依赖相邻工作台源码和已安装的 UI 依赖。v0.7 离线文件按工作台基线 `86e23582` 隔离复建并核对，使用其他工作树版本时请注意共享组件的差异。直接审阅离线成品无需重新构建。
+
 - [构建配置](vite.config.ts) 将组件引用定位到当前工作树的 `ui/src`，加载工作台 PostCSS 配置并截取 App 外框样式。[入口](src/main.ts) 按原有层次引入全局、玻璃、外观、Pi 工作区、Bot 工作区、体验和频道样式。保留项目浅色经典主题、工作台色板、头像与图标。优化模式在消息和预览中应用选中的排版。
 - [对话页面](src/App.vue) 使用 WorkbenchTopBar、BotTopicTabs、BotSidebar、BotDirectBar、BotHistoryRail、BotComposerInput、BotRunStatus、BotAvatar、ConversationMessage 和现有基础组件。单聊运行设置留在顶栏，频道设置保留在输入区，现状模式保留消息左侧定位。优化模式按 FR-09 将同一定位组件放到右侧，窄窗通过查找定位。支持点名、技能候选与话题间草稿。见[主要来源与文件摘要](component-sources.json)。
 - 轮次容器参照 BotRoundCard 和频道结构组装，[样式增量](src/style.css) 主要作用在优化模式的阅读节奏、结果与操作区域。[演示数据](src/data.ts) 在页内驱动状态。现状模式重现样例表现，未连接用户的历史会话。发送、文件、授权和结果全部模拟，外壳窗口按钮、工作台全局入口及外部工具没有接入真实宿主。没有改变工程权限。
-- 对话设置复用 RadioGroup、Label 和 Dialog。按本机 Orca 1.4.316 的浅色默认样式取值，不读取个人偏好。主规格 v0.2 及[交互说明](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-interaction.md) v0.3 对应原型 v0.5，用户已批准按此版本实施。工作台本地验收详见主规格第 5 节。
+- 对话设置复用 RadioGroup、Label 和 Dialog。按本机 Orca 1.4.316 的浅色默认样式取值，不读取个人偏好。原先的主规格 v0.2 及[交互说明](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-interaction.md) v0.3 对应原型 v0.5，用户此前批准该组合实施。主规格第 5 节的历史验收不覆盖当前修订。
 
 <a id="v05"></a>
 

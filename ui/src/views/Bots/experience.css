@@ -664,7 +664,7 @@
     gap: 5px 9px;
     align-items: start;
     padding: 10px 11px;
-    border: 1px solid var(--edge);
+    border: 1px solid color-mix(in srgb, var(--ink) 16%, var(--wash));
     border-radius: 8px;
     background: var(--wash);
     color: var(--ink);
@@ -688,24 +688,24 @@
     margin-top: 2px;
   }
   .decision-receipt[data-tone='neutral'] {
-    --wash: #f3f5f9;
-    --ink: #354b68;
-    --edge: #dce4ef;
+    --wash: var(--brand-color-fill-secondary);
+    --ink: var(--workbench-text);
   }
   .decision-receipt[data-tone='success'] {
-    --wash: #edf9f4;
-    --ink: #0a694d;
-    --edge: #cdece0;
+    --wash: var(--workbench-success-bg);
+    --ink: var(--workbench-success);
   }
   .decision-receipt[data-tone='conflict'] {
-    --wash: #fff4e6;
-    --ink: #89390e;
-    --edge: #f5d2a9;
+    --wash: var(--workbench-warning-bg);
+    --ink: var(--workbench-warning);
   }
   .decision-receipt[data-tone='checking'] {
-    --wash: #eff5ff;
-    --ink: #264f9b;
-    --edge: #ccdefb;
+    --wash: var(--workbench-selection);
+    --ink: var(--workbench-action);
+  }
+  .decision-receipt[data-tone='failed'] {
+    --wash: var(--workbench-danger-bg);
+    --ink: var(--workbench-danger);
   }
   @container approval (width < 480px) {
     .decision-receipt {
@@ -866,11 +866,6 @@
 
   .bot-round-assistant .approval-card .decision-receipt[data-tone] {
     color: var(--ink);
-  }
-  .decision-receipt[data-tone='failed'] {
-    --wash: #fff0ef;
-    --ink: #9e2b22;
-    --edge: #f5c8c4;
   }
   .bot-round-assistant .bot-question button[aria-pressed] {
     min-height: 31px;

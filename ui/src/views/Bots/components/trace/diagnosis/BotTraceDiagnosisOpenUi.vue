@@ -192,7 +192,7 @@ const ContextImpactView = defineComponent({
       return h('section', { class: 'text-[11px] text-muted-foreground tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5', 'data-openui-primitive': 'ContextImpactCard' }, [
         h('span', { class: 'text-foreground font-medium' }, `宿主 ${facts.host}`),
         h('span', `上下文 ${ratioText}`),
-        h('span', { class: facts.hostCompacted ? 'text-amber-700 font-medium' : '' }, `压缩 ${facts.hostCompacted ? '已触发' : '未触发'}`),
+        h('span', { class: facts.hostCompacted ? 'warning-text font-medium' : '' }, `压缩 ${facts.hostCompacted ? '已触发' : '未触发'}`),
       ])
     }
   },

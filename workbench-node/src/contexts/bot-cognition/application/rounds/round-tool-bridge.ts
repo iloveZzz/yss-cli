@@ -278,7 +278,10 @@ export async function startRoundEditServer(input: {
       (params.uncertainWrites ??= new Set()).add(String(payload.receiptPath))
       params.unknownReceipt = true
     }
-    ctx.store.commitEffects({ ...(write?{records:writeEvidence(ctx,params,write,payload.projectId,payload.checkout)}:{}), events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }] })
+    ctx.store.commitEffects({
+      ...(write ? { records: writeEvidence(ctx, params, write, payload.projectId, payload.checkout, String(payload.receiptPath)) } : {}),
+      events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
+    })
     ctx.onChanged?.()
   }
   const recordRead = (evt: { path: string, digest: string, bytes: number }) => {

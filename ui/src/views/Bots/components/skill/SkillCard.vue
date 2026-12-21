@@ -11,11 +11,12 @@ import {
   type BotStructuredInputCard as Card,
 } from '@/services/workbench-bots'
 import {
-  applicable, recommendations, pruneAnswers, adoption, parseNumberedAnswer, skillAnswerSchema, skillSummary,
+  applicable, recommendations, pruneAnswers, adoption, parseNumberedAnswer, skillAnswerLimit, skillAnswerSchema, usesRecommendations,
   skillApplicationMessage, skillDestinations, skillTarget, type SkillScope,
   type SkillAnswer, type SkillValues,
 } from '@yss/protocol/bot-skill-interaction'
 import SkillOptions from './SkillOptions.vue'
+import { readSkillDraft, unacceptedDraft, writeSkillDraft } from './skillDraft'
 
 const props = defineProps<{ card: Card; cards: Card[]; channelContinuation?: boolean; hasInlineRequest?: boolean; readOnly: boolean; canRevise: boolean; canWrite: boolean; project?: string; projectId?: string }>()
 const emit = defineEmits<{
@@ -34,6 +35,7 @@ const revising = ref(false)
 const note = ref('')
 const text = ref('')
 const error = ref('')
+const submitted = ref<SkillAnswer>()
 const competing = ref('')
 const defer = ref(false)
 const custom = ref<string[]>([])
@@ -53,15 +55,16 @@ const editable = computed(() => ready.value && (active.value || revising.value))
 const canCorrect = computed(() => ready.value && props.canRevise && !many.value && !replaced.value && card.value.status === 'answered')
 const rows = computed(() => applicable(pack.value, values.value))
 const missing = computed(() => rows.value.filter(q => !values.value[q.id]?.trim()))
-const defaults = computed(() => recommendations(pack.value))
-const filled = computed(() => {
-  const result: SkillValues = {}
-  for (const q of pack.value.questions ?? []) {
-    if (q.when && result[q.when.id] !== q.when.equals) continue
-    const value = q.recommend ?? values.value[q.id]
-    if (value) result[q.id] = value
-  }
-  return result
+const hasRecommendations = computed(() => rows.value.some(q => q.recommend))
+const filled = computed(() => recommendations(pack.value, values.value))
+const withoutRecommendation = computed(() => applicable(pack.value, filled.value).filter(q => !q.recommend))
+const answerPlaceholder = computed(() => {
+  if (defer.value) return '请说明延期原因及复查条件'
+  if (review.value) return '填写复现步骤及修改意见'
+  const [only] = missing.value
+  if (!card.value.textOnly && missing.value.length === 1 && !only.choices.length) return '可在原题填写，或输入“' + only.id + ' 答案”'
+  if (!withoutRecommendation.value.length) return '输入「全部采用推荐」，或按“题号 选项全名”逐行答复'
+  return '按“题号 答案”逐行答复' + (hasRecommendations.value ? '，可另起一行写“其余按推荐”' : '')
 })
 const changes = computed(() => rows.value.filter(q => values.value[q.id] && values.value[q.id] !== filled.value[q.id]))
 const application = ref(false)
@@ -75,13 +78,54 @@ function requestApplication() {
 const address = (id: string) => 'skill-' + card.value.id + '-' + id
 const labels = { pending: '待你答复', submitting: '正在送达', deliveryFailed: '未送达', cancelled: '已跳过', answered: '已答复', expired: '已过期' }
 
+function setAnswers(answers: SkillValues) {
+  values.value = answers
+  custom.value = rows.value.filter(q => answers[q.id] && !q.choices.some(o => o.label === answers[q.id])).map(q => q.id)
+}
 function reset() {
-  values.value = { ...receipt.value?.answers }
-  custom.value = rows.value.filter(q => values.value[q.id] && !q.choices.some(o => o.label === values.value[q.id])).map(q => q.id)
+  setAnswers({ ...receipt.value?.answers })
   text.value = error.value = note.value = dialog.value = ''
   defer.value = revising.value = uncertain.value = false
 }
-watch(() => [card.value.id,card.value.status].join('/'), reset, { immediate: true })
+watch(() => [card.value.id,card.value.status].join('/'), () => {
+  reset()
+  if (active.value || card.value.status === 'submitting') return
+  // A receipt can arrive by refresh or conversation sync before the POST returns.
+  if (card.value.status === 'answered' && !props.readOnly) {
+    try {
+      competing.value = unacceptedDraft(card.value, submitted.value)
+    } catch { /* A malformed draft cannot replace the server receipt. */ }
+  }
+  submitted.value = undefined
+  try { writeSkillDraft(card.value) } catch { /* The server receipt takes precedence. */ }
+}, { immediate: true })
+watch([active, () => props.readOnly], ([pending, readOnly]) => {
+  if (!pending || readOnly || busy.value || uncertain.value || text.value || Object.keys(values.value).length) return
+  try {
+    const saved = readSkillDraft(card.value)
+    if (!saved) return
+    setAnswers(saved.answers)
+    custom.value = [...new Set([...custom.value, ...saved.custom])]
+    text.value = saved.text
+    defer.value = saved.defer
+    uncertain.value = saved.uncertain
+    submitted.value = saved.submitted
+    note.value = saved.uncertain ? '上次提交结果待核实，请先核对受理结果。' : '已恢复本页答复草稿，尚未提交。'
+  } catch {
+    error.value = '上次答复草稿无法恢复，请核对原题后重新填写。'
+  }
+}, { immediate: true })
+watch([values, custom, text, defer, busy, uncertain], () => {
+  if (!active.value || props.readOnly) return
+  try {
+    writeSkillDraft(card.value, {
+      answers: values.value, custom: custom.value, text: text.value, defer: defer.value,
+      uncertain: busy.value || uncertain.value, submitted: submitted.value,
+    })
+  } catch {
+    error.value = '本页无法暂存草稿，请在切换话题或刷新前保留答复内容。'
+  }
+})
 watch(replaced, stale => { if (stale && revising.value) reset() })
 watch(values, value => emit('inspect', card.value.id, value), { deep: true })
 function inspect(mode: 'impact' | 'trial' | 'history') { emit('inspect', card.value.id, values.value, mode) }
@@ -96,14 +140,16 @@ function pick(id: string, label: string, other = false) {
   const affected = [...new Set([...before, ...rows.value.map(q => q.id)])].filter(key =>
     before.includes(key) !== rows.value.some(q => q.id === key))
   error.value = ''
-  if (affected.length) note.value = '请复查关联项 ' + affected.join('、') + '，其余答案保留。'
+  note.value = affected.length ? '请复查关联项 ' + affected.join('、') + '，其余答案保留。' : ''
 }
 
 async function reconcile() {
   busy.value = true
+  note.value = ''
   try {
     const current = await getStructuredInput(card.value.id)
     local.value = current
+    if (current.status === 'pending') submitted.value = undefined
     uncertain.value = current.status === 'submitting'
     error.value = current.status === 'pending' ? '尚未受理，已保留原答复。请核对后再提交。' : ''
     emit('changed')
@@ -114,7 +160,8 @@ async function act(action: 'submit' | 'retry' | 'cancel' | 'revise', reply?: Ski
   if (!ready.value || (action === 'revise' && !canCorrect.value)) return
   busy.value = true
   const id = card.value.id
-  error.value = ''
+  if (action === 'submit') submitted.value = reply
+  error.value = note.value = ''
   try {
     const result = action === 'revise' ? await reviseSkillAnswer(id,reply!)
       : action === 'cancel' ? await cancelStructuredInput(id)
@@ -128,10 +175,6 @@ async function act(action: 'submit' | 'retry' | 'cancel' | 'revise', reply?: Ski
     const message = error.value
     await reconcile()
     if (!uncertain.value && active.value) error.value = message
-    if (!uncertain.value && reply && card.value.status === 'answered') {
-      const attempted = skillSummary(pack.value, reply)
-      if (attempted !== card.value.readableSummary) competing.value = attempted
-    }
   } finally { busy.value = false }
 }
 
@@ -141,41 +184,65 @@ function send(source: SkillAnswer['source'], answers: SkillValues, raw?: string,
     source, cardId: card.value.id, answers, text: raw || undefined, confirmed, next: next === 'all' ? undefined : next,
   })
 }
+function canAdopt() {
+  if (many.value) error.value = '有多个待答事项，请单独核对当前题组并手动提交。'
+  else if (pack.value.conflicts?.length) error.value = '存在未决分歧，请核对原题后逐项提交。'
+  return !error.value
+}
 function fill(submit = false, replace = false) {
   if (!editable.value) return
-  if (!replace && changes.value.length) { dialog.value = submit ? 'send' : 'fill'; return }
-  dialog.value = ''
-  const complete = applicable(pack.value,defaults.value).every(q => !!defaults.value[q.id])
-  if (submit && (many.value || !complete || pack.value.conflicts?.length)) {
-    error.value = many.value ? '有多个待答事项，请选定当前题组并逐题提交。'
-      : !complete ? '以下题目缺少推荐，请逐项补答 ' + applicable(pack.value, defaults.value).filter(q => !q.recommend).map(q => q.id).join('、')
-        : '存在未决分歧，请核对原题后逐项提交。'
+  error.value = note.value = ''
+  if (submit && !canAdopt()) return
+  const incomplete = withoutRecommendation.value.length > 0
+  if (submit && incomplete && (card.value.textOnly || adoption(text.value) !== 'all')) {
+    error.value = withoutRecommendation.value.map(q => q.id).join('、') + ' 没有推荐。请按“题号 答案”逐行答复。'
+      + (hasRecommendations.value ? '其他题可写“其余按推荐”。' : '')
     return
   }
-  values.value = submit ? { ...defaults.value } : { ...filled.value }
-  custom.value = custom.value.filter(id => !!values.value[id] && !defaults.value[id])
-  note.value = '推荐已填入，尚未提交。'
-  error.value = ''
-  if (submit) send('recommendation',values.value,text.value.trim())
+  if (!replace && changes.value.length) { dialog.value = submit ? 'send' : 'fill'; return }
+  dialog.value = ''
+  setAnswers(filled.value)
+  if (submit && !incomplete) { send('recommendation',values.value,text.value.trim()); return }
+  if (submit) text.value = ''
+  const result = hasRecommendations.value ? '已填入可用推荐' : '本轮没有推荐'
+  note.value = result + '，尚未提交。' + (missing.value.length
+    ? '请补答 ' + missing.value.map(q => q.id).join('、') + '。' : '请核对后提交答复。')
+  if (submit && missing.value.length) void locate()
 }
 function answerText() {
   const raw = text.value.trim()
   if (!raw || !editable.value) return
+  error.value = note.value = ''
   if (defer.value) { send('defer',{},raw); return }
   if (review.value) { send('review',{},raw); return }
   if (adoption(raw)) { fill(true); return }
-  const parsed = parseNumberedAnswer(pack.value,raw)
-  if (!parsed || Object.keys(values.value).some(k => values.value[k] && values.value[k] !== parsed[k])) {
-    error.value = '无法无歧义地对应原题。请按“题号 选项全名”逐行答复，或使用原题的自填入口。'; return
-  }
-  values.value = parsed
-  custom.value = rows.value.filter(q => parsed[q.id] && !q.choices.some(o => o.label === parsed[q.id])).map(q => q.id)
-  if (missing.value.length) {
-    if (!card.value.textOnly) text.value = ''
-    note.value = '已填入已识别的选择，请补答 ' + missing.value.map(q => q.id).join('、') + '。'
+  if (usesRecommendations(pack.value, { source: 'text', text: raw }) && !canAdopt()) return
+  const previous = card.value.textOnly ? {} : pruneAnswers(pack.value, values.value)
+  const parsed = parseNumberedAnswer(pack.value, raw, previous)
+  if (!parsed) {
+    error.value = '请按“题号 选项全名”逐行答复，开放题请写“题号 答案”。'
     return
   }
-  send('text',parsed,raw)
+  const tooLong = Object.keys(parsed).filter(id => parsed[id].length > skillAnswerLimit)
+  if (tooLong.length) {
+    error.value = tooLong.join('、') + ' 每题最多 ' + skillAnswerLimit + ' 字，请缩短后再发送。'
+    return
+  }
+  const conflicts = Object.keys(parsed).filter(id => previous[id] && previous[id] !== parsed[id])
+  if (conflicts.length) {
+    error.value = conflicts.join('、') + ' 的文字答复与已填答案不同，请核对后修改原题或文字。'
+    return
+  }
+  // Keep a complete text reply independent of the form so a rejected message stays editable.
+  const combined = { ...previous, ...parsed }
+  if (applicable(pack.value, combined).every(q => parsed[q.id])) {
+    send('text',parsed,raw)
+    return
+  }
+  setAnswers(combined)
+  if (!card.value.textOnly) text.value = ''
+  note.value = missing.value.length ? '请补答 ' + missing.value.map(q => q.id).join('、') + '。'
+    : '文字已补入原题，已保留其他选择。请核对后点击“提交答复”。'
 }
 function confirm(part: 'spec' | 'prototype') {
   if (pack.value.conflicts?.length || text.value.trim()) return
@@ -187,7 +254,10 @@ function follow(prompt: string) {
 async function locate() {
   await nextTick()
   const id = missing.value[0]?.id
-  if (id) document.getElementById(address(id))?.focus()
+  if (!id) return
+  const row = document.getElementById(address(id))
+  const target = row?.querySelector('textarea') ?? row
+  target?.focus()
 }
 </script>
 
@@ -199,7 +269,7 @@ async function locate() {
       <Button size="sm" variant="outline" @click="inspect('impact')"><PanelRight />{{ review ? '查看草稿' : '分析' }}</Button>
       <Button v-if="pack.prototypeHtml" size="sm" variant="outline" @click="inspect('trial')">试用原型</Button>
       <Button size="sm" variant="ghost" @click="inspect('history')"><History />决定历史</Button>
-      <Button v-if="(active || revising) && !review && Object.keys(defaults).length" size="sm" variant="ghost"
+      <Button v-if="(active || revising) && !review && hasRecommendations" size="sm" variant="ghost"
         class="text-primary" :disabled="!editable" @click="fill()">填入本轮推荐</Button>
     </div>
     <p v-if="card.prototypeIssue" class="rounded-md bg-amber-500/10 p-2">{{ card.prototypeIssue }} 规格草稿已保留，可单独评审。</p>
@@ -217,13 +287,15 @@ async function locate() {
           <template #default="{ question: q }">
             <button v-if="q.choices.length && !custom.includes(q.id)" type="button" :disabled="!editable"
               class="text-xs text-muted-foreground underline underline-offset-2" @click="pick(q.id,'',true)">都不适用，自己填写</button>
-            <Textarea v-else :aria-label="q.id + ' 自填'" :model-value="values[q.id] ?? ''" :maxlength="2000" :rows="2" placeholder="写下实际取舍"
+            <Textarea v-else :aria-label="q.id + ' 自填'" :model-value="values[q.id] ?? ''" :maxlength="skillAnswerLimit" :rows="2" placeholder="写下实际取舍"
               :disabled="!editable" @update:model-value="v => pick(q.id, String(v),true)" />
           </template>
         </SkillOptions>
         <p v-for="q in !card.textOnly ? pack.questions?.filter(q => q.when && q.recommend && !rows.includes(q)) : []"
           :key="q.id" class="text-xs text-muted-foreground">{{ q.when?.id }} 选「{{ q.when?.equals }}」时，{{ q.id }} {{ q.prompt }} 推荐「{{ q.recommend }}」 · {{ q.reason }}</p>
-        <p v-if="!card.textOnly && text.trim() && !defer" class="text-xs text-muted-foreground">有未发送的文字。请发送文字答复，或清空文字后提交选项。</p>
+        <p v-if="!card.textOnly && text.trim() && !defer" class="text-xs text-muted-foreground">
+          有未发送的文字。请发送文字答复，或<button type="button" class="underline underline-offset-2" :disabled="!editable" @click="text = error = ''">清空文字</button>后提交选项。
+        </p>
         <div v-if="!card.textOnly && !defer" class="flex flex-wrap items-center justify-end gap-2">
           <button v-if="missing.length" type="button" class="text-xs text-muted-foreground" @click="locate">待答 {{ missing.map(q => q.id).join('、') }}</button>
           <Button v-if="revising" size="sm" variant="outline" :disabled="busy" @click="reset">取消修订</Button>
@@ -239,7 +311,7 @@ async function locate() {
       </div>
       <div v-if="!revising && !readOnly" class="space-y-1.5 border-t pt-3">
         <Textarea v-model="text" :maxlength="4000" :rows="2" :disabled="!editable" aria-label="本轮文字答复"
-          :placeholder="defer ? '请说明延期原因及复查条件' : review ? '填写复现步骤及修改意见' : '输入「全部采用推荐」，或按“题号 选项全名”逐行答复'" />
+          :placeholder="answerPlaceholder" @input="error = ''" />
         <div class="flex flex-wrap items-center gap-1">
           <Button size="sm" variant="ghost" :disabled="!editable" @click="act('cancel')">跳过</Button>
           <Button size="sm" variant="ghost" :disabled="!editable" @click="defer = !defer">{{ defer ? '取消延期' : '延期' }}</Button>
@@ -248,7 +320,6 @@ async function locate() {
       </div>
     </template>
     <template v-else>
-      <p v-if="competing" role="alert" class="whitespace-pre-wrap rounded-md bg-amber-500/10 p-2">原题已收到另一份答复。以下内容未覆盖已受理结果。{{ '\n' + competing }}</p>
       <p v-if="card.readableSummary" class="whitespace-pre-wrap rounded-md bg-muted/50 p-2.5">{{ card.readableSummary }}</p>
       <details v-if="card.textOnly && pack.spec"><summary>回看当时规格</summary><p class="whitespace-pre-wrap">{{ pack.spec }}</p></details>
       <template v-if="card.status === 'expired'">
@@ -314,11 +385,12 @@ async function locate() {
         <p v-for="q in changes" :key="q.id">{{ q.id }}　{{ values[q.id] }} → {{ filled[q.id] || '不再适用' }}</p>
         <DialogFooter>
           <Button variant="outline" @click="() => { if (dialog === 'send') text = ''; dialog = '' }">保留我的选择</Button>
-          <Button :disabled="!editable" @click="fill(dialog === 'send',true)">{{ dialog === 'send' ? '采用推荐并提交' : '替换为推荐，暂不提交' }}</Button>
+          <Button :disabled="!editable" @click="fill(dialog === 'send',true)">{{ dialog === 'send' && !withoutRecommendation.length ? '采用推荐并提交' : '替换为推荐，暂不提交' }}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
     </BotCardDisclosure>
+    <p v-if="competing" role="alert" class="whitespace-pre-wrap rounded-md bg-amber-500/10 p-2">原题已收到另一份答复。以下内容未计入回执，可复制保留。{{ '\n' + competing }}</p>
   </section>
 </template>
 

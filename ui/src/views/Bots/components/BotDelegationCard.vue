@@ -32,6 +32,7 @@ import {
 } from '@/services/workbench-delegation'
 import BotAvatar from './BotAvatar.vue'
 import BotDelegationReconcile from './BotDelegationReconcile.vue'
+import BotMemberChanges from './BotMemberChanges.vue'
 import BotDelegationReceipt from './BotDelegationReceipt.vue'
 
 const props = defineProps<{
@@ -335,6 +336,11 @@ async function handleReconcile(node: DelegationTreeNodeView) {
             {{ plainSummaryExcerpt(node.task.resultSummary, 140) }}
           </span>
         </div>
+        <BotMemberChanges
+          v-if="!readOnly && node.canOpenConversation && !node.maskedUnauthorized && !node.task.sourceTombstone &&
+            node.task.calleeConversationId && node.task.lastCalleeJobId && (node.task.changeFilePaths.length ||
+              node.task.worktreeResult === 'candidate' || node.task.worktreeResult === 'written')"
+          :key="node.task.lastCalleeJobId" :task="node.task" />
         <BotDelegatedApproval
           v-if="!readOnly && !node.maskedUnauthorized && node.canOpenConversation && node.task.status === 'waiting_human' &&
             node.task.waitingType === 'writeApproval' && node.task.calleeConversationId && node.task.lastCalleeJobId"

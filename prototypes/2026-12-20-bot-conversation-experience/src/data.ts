@@ -64,6 +64,10 @@ export const scenarios = [
   { id: 'team', label: '成员协作', hint: '区分候选、写回与验证' },
   { id: 'reading', label: '单聊长文', hint: '表格、路径与历史定位' },
   { id: 'empty', label: '新话题', hint: '空白对话与发送预览' },
+  { id: 'changes', label: '跨工程变更', hint: '两个工程，22 个文件' },
+  { id: 'versions', label: '历史版本', hint: '同名文件，两轮不同的改动' },
+  { id: 'limits', label: '审阅受限', hint: '重读详情与模拟权限变化' },
+  { id: 'stoppedFiles', label: '停止后保留变更', hint: '点击停止后查看已写入项' },
 ]
 export const path = 'docs/spec/mock-login/mock-login-spec.md'
 export const write = '请将模拟登录业务规格 v0.2 写入 ' + path + '，完成后回读核对。'
@@ -86,6 +90,8 @@ export const report = ['Spec', 'Java 后端', '前端开发', '测试验收'].ma
   ][i],
 }))
 export type Entry = {
+  restricted?: number
+  hasConfigWrite?: boolean
   access?: string
   project?: string
   model?: string
@@ -141,11 +147,11 @@ export const team: Entry = {
 }
 export const written: Entry = {
   q: write,
-  title: '已写入 1 个文件',
+  title: '已写入',
   tone: 'ok',
   kind: 'written',
   time: '19:37',
-  text: '模拟登录业务规格 v0.2 已写入工程，回读内容一致。',
+  text: '已新增模拟登录规格 v0.2，覆盖登录、会话保持和退出，共 5 项验收条件。',
   proof: ['核对 Spec、工程、文件路径和授权范围。', '已新建 ' + path + '。', '回读与待写入正文一致。未提交或推送。'],
 }
 export const long: Entry = {
@@ -157,6 +163,76 @@ export const long: Entry = {
 }
 export function initial(id: string): Entry[] {
   switch (id) {
+    case 'changes':
+      return [
+        {
+          q: '把单个附件上传上限提高到 20 MB，同步前后端、测试和帮助文档。',
+          title: '已写入',
+          kind: 'changes',
+          who: 1,
+          access: '完全访问',
+          tone: 'ok',
+          time: '19:42',
+          project: 'demosdk-api、demosdk-web',
+          text: '单个附件的上传上限已从 **10 MB 调整到 20 MB**。前端校验、服务端限制和帮助文档已同步，补充了边界测试。测试尚未运行。',
+          proof: [
+            '原工程写入完成，后端 5 项、前端 17 项均已回读。',
+            '同名 README.md 按两个工程分别保留。未执行提交或推送。',
+          ],
+        },
+      ]
+    case 'versions':
+      return [
+        {
+          q: '将前端上传上限从 5 MB 提到 10 MB。',
+          title: '已写入',
+          kind: 'previous',
+          who: 2,
+          tone: 'ok',
+          time: '19:20',
+          access: '完全访问',
+          text: '前端单个附件大小上限已调整为 10 MB。',
+          proof: ['当轮回读一致。下一轮再次编辑了同一文件。'],
+        },
+        {
+          q: '改为 20 MB，补齐后端配置、测试和说明。',
+          title: '已写入',
+          kind: 'versions',
+          who: 2,
+          tone: 'ok',
+          time: '19:30',
+          access: '完全访问',
+          text: '上限已调整为 **20 MB**。前端校验与后端配置已同步。',
+          project: 'demosdk-web、demosdk-api',
+          proof: ['同轮将上传限制从 10 MB 改到 15 MB，再到 20 MB。', '另一个文件修改后已恢复原样。净变化只计算六项。'],
+        },
+      ]
+    case 'limits':
+      return [
+        {
+          q: '检查上传限制并更新配置与说明。',
+          title: '已写入',
+          kind: 'limits',
+          time: '19:41',
+          access: '完全访问',
+          text: '文件已写入。部分原轮内容不可用，行数仅统计有完整依据的文件。',
+          proof: ['仅演示已获准查看的历史信息。正文缺失不影响原写入事实。'],
+        },
+      ]
+    case 'stoppedFiles':
+      return [
+        {
+          q: '调整上传配置，核对前端提示。',
+          title: '执行中',
+          kind: 'running',
+          hasConfigWrite: true,
+          who: 1,
+          time: '19:40',
+          access: '完全访问',
+          text: '已更新后端配置，正在核对前端提示的修改来源。',
+          proof: ['后端配置已回读。前端修改的版本不连续，未计入本轮，未重发。'],
+        },
+      ]
     case 'empty':
       return []
     case 'team':
@@ -193,8 +269,8 @@ export function initial(id: string): Entry[] {
           tone: 'warn',
           kind: 'partial',
           time: '19:35',
-          text: '规格已写入并回读。Wiki 文件暂时被占用，未能同步。',
-          proof: ['已写入 ' + path, 'wiki/scope.md 写入失败，原文保留。'],
+          text: '规格已写入。Wiki 文件暂时被占用，未能同步。',
+          proof: ['已写入并回读 ' + path, 'wiki/scope.md 写入失败，原文保留。'],
         },
       ]
     case 'unchanged':

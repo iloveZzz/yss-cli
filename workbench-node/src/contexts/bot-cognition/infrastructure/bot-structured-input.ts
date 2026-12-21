@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { validateCanvasBlock } from '../domain/canvas-snapshots.js'
-import { invalidPreviewNotice, skillAnswerSchema, skillInteractionSchema, skillSummary, validateSkillAnswer, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
+import { invalidPreviewNotice, skillAnswerSchema, skillInteractionSchema, skillSummary, usesRecommendations, validateSkillAnswer, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { assertNoMemorySecrets } from './bot-memory-facts.js'
 import type { StructuredInputField, StructuredInputRequest } from '../../agent-runtime/index.js'
 import { opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -481,7 +481,7 @@ export class BotStructuredInputService {
       }
       const reply = parsed.data
       if (reply.cardId !== card.id) throw new WorkbenchError('CONFLICT', '题目版本不一致，请刷新后核对。', 409)
-      if (reply.source === 'recommendation' && this.listForConversation(card.conversationId)
+      if (usesRecommendations(card.interaction, reply) && this.listForConversation(card.conversationId)
         .some(c => c.id !== card.id && ['pending', 'submitting', 'deliveryFailed'].includes(c.status))) {
         throw new WorkbenchError('CONFLICT', '有多个待答事项，请单独核对当前题组并手动提交。', 409)
       }

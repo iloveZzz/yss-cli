@@ -298,6 +298,11 @@ export function finalizeRound(
   const endAt = new Date().toISOString()
   const files = [...diffs.values()].map(diff => ({
     path: diff.path,
+    ...(diff.mixed ? { mixed: true } : {}),
+    ...(diff.restored ? { restored: true } : {}),
+    ...(diff.hidden ? { hidden: true } : {}),
+    ...(diff.binary ? { binary: true } : {}),
+    ...(diff.later ? { later: true } : {}),
     before: diff.before,
     after: diff.after,
     beforeDigest: diff.beforeDigest,
@@ -307,18 +312,20 @@ export function finalizeRound(
   const guiEvidenceIndex = guiBroker && ctx.guiControl
     ? ctx.guiControl.mediaStore.listEvidenceItems(jobId)
     : []
+  const unresolved = new Set(params.uncertainWrites)
+  for (const file of files) if (file.mixed) unresolved.add(file.path)
   const capturedEvidence: ModelRow = {
     ...ctx.directoryRepo.find(BOT_EVIDENCE_KIND,jobId),
     id: jobId,
-    captured: !params.uncertainWrites?.size,
-    ...(!params.uncertainWrites?.size ? capturePlaybook(ctx, params) : {}),
-    changeCount: params.uncertainWrites?.size ? null : files.length,
-    ...(params.uncertainWrites?.size ? { uncertainPaths: [...params.uncertainWrites] } : {}),
+    captured: !unresolved.size,
+    ...(!unresolved.size ? capturePlaybook(ctx, params) : {}),
+    changeCount: unresolved.size ? null : files.filter(f => f.beforeDigest !== f.afterDigest).length,
+    ...(unresolved.size ? { uncertainPaths: [...unresolved] } : {}),
     files,
     ...(guiEvidenceIndex.length > 0 ? { guiEvidence: guiEvidenceIndex } : {}),
   }
 
-  if (params.playbookAutomatic && resultPayload) resultPayload.observationSummary = params.uncertainWrites?.size
+  if (params.playbookAutomatic && resultPayload) resultPayload.observationSummary = unresolved.size
     ? '写入结果尚未核实，未采信本轮结果' : observationSummary(params)
 
   const memoryCandidate =
@@ -370,7 +377,8 @@ export function finalizeRound(
         typeof path === 'string' && limits.every(rule => permittedFile(rule, path))) : [],
     } : null
     const prompt = String(latestBot.prompt ?? '')
-    const failurePaths = ctx.store.fileActivityEvents(jobId).filter(e => e.kind === 'agentFileWriteFailed')
+    const activity = ctx.store.fileActivityEvents(jobId)
+    const failurePaths = activity.filter(e => e.kind === 'agentFileWriteFailed')
       .map(e => e.payload.receiptPath ?? e.payload.path).map(path => typeof path === 'string' ? path : undefined)
     const wantsFiles = requestsFileChange(prompt) || asObject(latestBot.turnPolicy).action === 'edit'
     const targets = wantsFiles ? targetPaths(prompt) : []
@@ -378,7 +386,19 @@ export function finalizeRound(
     if (!targets.length && !files.length) targets.push(...offeredTargets(prompt, finalReplyText))
     const compared = [...params.comparedFiles ?? []].filter(([path]) => !diffs.has(path))
       .map(([path, digest]) => ({ path, beforeDigest: digest, afterDigest: digest }))
-    const outcome = fileOutcome([...files, ...compared], failurePaths, [...params.uncertainWrites ?? []], targets)
+    // Home receipts qualify paths with a member and checkout identity. Only an event
+    // in the bound checkout can settle a plain target from the original request.
+    const homeTargets = new Set<string>()
+    if (params.home && params.checkoutRoot && params.boundProjectId) {
+      for (const { kind, payload } of activity) {
+        if (payload.projectId !== params.boundProjectId || payload.checkout !== params.checkoutRoot ||
+            typeof payload.receiptPath !== 'string' || typeof payload.path !== 'string') continue
+        if (kind === 'agentFileWriteFailed' || (kind === 'agentFileWritten' && diffs.has(payload.receiptPath)))
+          homeTargets.add(payload.path)
+      }
+    }
+    const outcome = fileOutcome([...files, ...compared], failurePaths, [...unresolved],
+      targets.filter(path => !homeTargets.has(path)))
     const settledJob: ModelRow = {
       ...latest,
       bot: {
@@ -464,7 +484,7 @@ export function finalizeRound(
   if (!params.delegation && ctx.queuedNotes) {
     const pendingBrowser = !!guiBroker?.browserProgress?.items.some(item => item.status !== 'passed')
     const settled = ctx.queuedNotes.onConversationRoundFinished(convId, { jobId,
-      succeeded: finalStatus === 'completed' && !hasUnconsumedSteers && !steerUnconfirmed && !params.uncertainWrites?.size,
+      succeeded: finalStatus === 'completed' && !hasUnconsumedSteers && !steerUnconfirmed && !unresolved.size,
       isHeartbeatRound: false,
       channelAssistantId: params.isChannel ? assistantId : undefined,
       prohibitAutoContinue: params.fromQueuedNote || params.receivingSummary || pendingBrowser,
@@ -695,16 +715,27 @@ export function buildRoundEvidence(
   const writeFailures: Array<{ path?: string, reason: string }> = []
   const readSet = new Set<string>()
   const writeSet = new Set<string>()
+  const receipts = new Map<string, ModelRow[]>()
+  const unresolved = new Set<string>()
+  const savedUnknown = asObject(bot.fileOutcome).uncertain
+  if (Array.isArray(savedUnknown)) for (const path of savedUnknown) {
+    if (typeof path === 'string') unresolved.add(path)
+  }
 
   for (const evt of events) {
     const p = typeof evt.payload.receiptPath === 'string' ? { ...evt.payload, path: evt.payload.receiptPath } : evt.payload
     if (evt.kind === 'agentFileRead' && typeof p.path === 'string' && !readSet.has(p.path)) {
       readSet.add(p.path)
       reads.push(p.path)
-    } else if (evt.kind === 'agentFileWritten' && typeof p.path === 'string' && !writeSet.has(p.path)) {
+    } else if (evt.kind === 'agentFileWritten' && typeof p.path === 'string') {
+      const chain = receipts.get(p.path) ?? []
+      chain.push(p)
+      receipts.set(p.path, chain)
+      if (writeSet.has(p.path)) continue
       writeSet.add(p.path)
       writes.push(p.path)
     } else if (evt.kind === 'agentFileWriteFailed') {
+      if (p.uncertain && typeof p.path === 'string') unresolved.add(p.path)
       writeFailures.push({
         ...(typeof p.path === 'string' ? { path: p.path } : {}),
         reason: typeof p.reason === 'string' ? p.reason : '写入未成功。',
@@ -714,37 +745,65 @@ export function buildRoundEvidence(
 
   const stored = ctx.directoryRepo.find(BOT_EVIDENCE_KIND, id)
   const activeRun = ctx.activeJobs.get(id)
-  const rawFiles: ModelRow[] = stored
-    ? asArray(stored.files)
-    : activeRun
+  if (Array.isArray(stored?.uncertainPaths)) for (const path of stored.uncertainPaths) {
+    if (typeof path === 'string') unresolved.add(path)
+  }
+  const rawFiles: ModelRow[] = activeRun?.diffs.size && !stored?.captured
       ? [...activeRun.diffs.values()].map(d => ({
-          path: d.path,
+          path: d.path, mixed: d.mixed, restored: d.restored, binary: d.binary, hidden: d.hidden, later: d.later,
           before: d.before,
           after: d.after,
           beforeDigest: d.beforeDigest,
           afterDigest: d.afterDigest,
           truncated: d.beforeTruncated || d.afterTruncated,
         }))
-      : []
+      : [...asArray(stored?.files)]
+
+  // A durable receipt may outlive its text snapshots. Require explicit endpoints,
+  // including an explicit null for creation or deletion, before counting that file.
+  const capturedPaths = new Set(rawFiles.map(f => f.path))
+  for (const [path, chain] of receipts) {
+    if (capturedPaths.has(path)) continue
+    const beforeDigest = chain[0]?.beforeDigest
+    const afterDigest = chain.at(-1)?.afterDigest
+    if ([beforeDigest, afterDigest].every(d => d === null || (typeof d === 'string' && /^[a-f0-9]{64}$/.test(d))) &&
+        (beforeDigest || afterDigest)) rawFiles.push({ path, beforeDigest, afterDigest })
+  }
 
   function visibleText(value: unknown) {
     if (typeof value !== 'string') return null
     return scanManagedContent('bot-evidence', value).clean ? value : '内容包含敏感信息，已隐藏。'
   }
-  const files = rawFiles.map(file => ({
-    path: String(file.path ?? ''),
-    before: visibleText(file.before),
-    after: visibleText(file.after),
-    beforeDigest: typeof file.beforeDigest === 'string' ? file.beforeDigest : null,
-    afterDigest: typeof file.afterDigest === 'string' ? file.afterDigest : null,
-    confirmed: writeSet.has(String(file.path ?? '')),
-    truncated: file.truncated === true,
-  }))
+  const files = rawFiles.map(file => {
+    const path = String(file.path ?? '')
+    const chain = receipts.get(path) ?? []
+    const first = chain[0]
+    const last = chain.at(-1)
+    const mixed = !!file.mixed || chain.some((event, i) => i > 0 &&
+      (event.beforeDigest === undefined || event.beforeDigest !== chain[i - 1].afterDigest)) ||
+      (first?.beforeDigest !== undefined && first.beforeDigest !== file.beforeDigest) ||
+      (last?.afterDigest !== undefined && last.afterDigest !== file.afterDigest)
+    const deletion = last?.afterDigest === null && file.afterDigest === null && !!file.beforeDigest
+    if (mixed) unresolved.add(path)
+    const confirmed = !unresolved.has(path) && writeSet.has(path)
+    const changeKind = deletion ? 'deleted' : first?.beforeDigest === null ? 'added' : 'modified'
+    const pair = deletion ? last?.pair : first?.pair
+    const restored = !mixed && !!file.beforeDigest && file.beforeDigest === file.afterDigest &&
+      chain.some(event => event.afterDigest && event.afterDigest !== file.afterDigest)
+    return {
+      path, changeKind, restored, ...(typeof pair === 'string' && pair ? { pair } : {}), mixed,
+      before: file.hidden || !confirmed ? null : visibleText(file.before),
+      after: file.hidden || !confirmed ? null : visibleText(file.after),
+      beforeDigest: typeof file.beforeDigest === 'string' ? file.beforeDigest : null,
+      afterDigest: typeof file.afterDigest === 'string' ? file.afterDigest : null,
+      confirmed,
+      truncated: file.truncated === true,
+    }
+  })
 
-  const uncertainPaths = Array.isArray(stored?.uncertainPaths)
-    ? stored.uncertainPaths.filter((path): path is string => typeof path === 'string') : []
+  const uncertainPaths = [...unresolved]
   const complete = asObject(bot.runtime).host !== 'opencode' ||
-    (stored?.changeCount === files.length && writes.length === files.length && files.every(file => file.confirmed && file.afterDigest))
+    (stored?.changeCount === files.filter(f => f.beforeDigest !== f.afterDigest).length && writes.length === files.length && files.every(file => file.confirmed && file.afterDigest))
   const captured = stored?.captured === true && !uncertainPaths.length && complete
   const changeCount = captured ? files.filter(file => !file.afterDigest || file.beforeDigest !== file.afterDigest).length : null
   const expectedDelivery = Array.isArray(bot.expectedDelivery)

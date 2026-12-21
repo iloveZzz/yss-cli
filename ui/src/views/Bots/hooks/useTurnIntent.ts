@@ -35,7 +35,7 @@ export function useTurnIntent(state: ReturnType<typeof useBots>, permission: () 
         if (bot.edit) targetPaths(bot.prompt).forEach(path => seen.add(prefix + path))
         continue
       }
-      for (const path of [...files.written, ...files.identical, ...files.uncertain]) seen.add(prefix + path)
+      for (const path of [...files.written, ...files.identical, ...(files.restored ?? []), ...files.uncertain]) seen.add(prefix + path)
       const cap = channelRoster.capabilities.find(m => m.assistantId === bot.assistantId)
       const assignment = channelOwner.value ? cap?.projectId : project.value
       const checkout = view.value?.conversation.checkout

@@ -4,6 +4,7 @@ import type { ModelRow } from '../../../../store.js'
 import { hasUnknownResult, historicalTurns, matterOf, withinConversationScope } from '../handoff/conversation-history.js'
 import type { DshFileWriteEvent } from '../../../agent-runtime/index.js'
 import { asArray, decodePreview } from '../local-bot-prompt.js'
+import { scanManagedContent } from '../../../../kernel/security/sanitize.js'
 import { BOT_EVIDENCE_KIND, type ExecuteRoundParams, type RoundRuntimeContext } from './round-types.js'
 
 // File guards are independent of history compaction and native session reuse.
@@ -17,7 +18,7 @@ export function priorWrites(ctx: RoundRuntimeContext, rounds: ModelRow[], conv: 
     unknown ||= hasUnknownResult(round, evidence)
     for (const file of asArray(evidence?.files)) {
       if (typeof file.path !== 'string') continue
-      if (round.status === 'completed') paths.delete(file.path)
+      if (round.status === 'completed' && !file.mixed) paths.delete(file.path)
       else paths.add(file.path)
     }
   }
@@ -53,7 +54,7 @@ export async function checkWrittenFiles(params: ExecuteRoundParams, verify: () =
       if (file.workspace) await file.workspace.verify()
       const bytes = readLocal(projectFile(root, file.workspace?.relative ?? file.path), 20 * 1024 * 1024)
       if (sha256(bytes) === file.afterDigest) summary.verified++
-      else summary.changed++
+      else { file.later = true; summary.changed++ }
     } catch { /* Missing, protected or unreadable. Keep the receipt without claiming verification. */ }
   }
   return summary
@@ -62,19 +63,32 @@ export async function checkWrittenFiles(params: ExecuteRoundParams, verify: () =
 export function recordDiff(diffs: ExecuteRoundParams['diffs'], path: string, evt: DshFileWriteEvent, workspace?: import('../local-bot-prompt.js').FileDiffRecord['workspace']) {
   const prev = diffs.get(path)
   const afterDec = decodePreview(evt.afterBytes)
+  // Never present a credential-bearing fragment, even when the secret is past the preview boundary.
+  const binary = !!evt.resource || !!evt.beforeBytes?.includes(0) || !!evt.afterBytes?.includes(0)
+  const hidden = !binary && [evt.beforeBytes, evt.afterBytes].some(bytes =>
+    bytes && !scanManagedContent(evt.path, bytes).clean)
+
   if (!prev) {
     const beforeDec = decodePreview(evt.beforeBytes)
     diffs.set(path, {
-      path, workspace,
-      before: beforeDec.text,
+      path, workspace, hidden, binary,
+      before: hidden ? null : beforeDec.text,
       beforeDigest: evt.beforeDigest,
       beforeTruncated: beforeDec.truncated,
-      after: afterDec.text,
+      after: hidden ? null : afterDec.text,
       afterDigest: evt.afterDigest,
       afterTruncated: afterDec.truncated,
     })
   } else {
-    prev.after = afterDec.text
+    // Continuity is checked on every edge. A later matching version cannot repair a broken edge.
+    if (!prev.afterDigest || prev.afterDigest !== evt.beforeDigest || prev.workspace?.root !== workspace?.root)
+      prev.mixed = true
+    prev.restored = !prev.mixed && prev.beforeDigest === evt.afterDigest &&
+      (prev.restored || prev.afterDigest !== evt.afterDigest)
+    prev.hidden ||= hidden
+    prev.binary ||= binary
+    if (prev.hidden) prev.before = null
+    prev.after = prev.hidden ? null : afterDec.text
     prev.afterDigest = evt.afterDigest
     prev.afterTruncated = afterDec.truncated
   }

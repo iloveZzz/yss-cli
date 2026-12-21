@@ -264,7 +264,7 @@ onScopeDispose(() => {
     </div>
 
     <p v-if="facts?.problem" role="status" class="text-[11px] text-muted-foreground">{{ facts.problem }}</p>
-    <p v-if="traceUpdated" role="status" class="text-[11px] text-amber-700">
+    <p v-if="traceUpdated" role="status" class="text-[11px] warning-text">
       新步骤已到达，点击「重诊」基于最新快照刷新。
     </p>
     <p v-if="error || notice" role="status" class="text-[11px]" :class="error ? 'text-destructive' : 'text-muted-foreground'">

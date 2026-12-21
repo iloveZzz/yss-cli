@@ -347,7 +347,7 @@ function cancelFolders() {
           <p v-if="memoryBudget.exceeded" class="text-xs text-destructive" role="status">
             常驻体积已超限，请核对适用范围，归档旧条目或改为按专题召回。
           </p>
-          <p v-else-if="memoryBudget.warning" class="text-xs text-amber-800" role="status">
+          <p v-else-if="memoryBudget.warning" class="text-xs warning-text" role="status">
             用量已达 80%，可通过记忆体检整理低频条目。
           </p>
           <div class="flex flex-wrap items-center gap-1.5">

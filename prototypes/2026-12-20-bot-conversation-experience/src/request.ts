@@ -20,7 +20,8 @@ export function inspectRequest(text: string, delivery: string) {
   const files = input.match(/[\w./-]+\.[a-z]{2,6}\b/gi) || []
   const versions = input.match(/v\d+(?:\.\d+)*(?:[-+][\w.]+)?/gi) || []
   const declined = negative.test(input)
-  const ask = inquiry.test(input) || declined
+  const changeQuery = /^(?:这轮|上轮|上一轮|刚才|本轮)(?:改|修改|改动|变更)了哪些文件[?。]?$/.test(command)
+  const ask = changeQuery || inquiry.test(input) || declined
   const preview = /预览|只看|仅展示/.test(input)
   const editing = operation.test(command)
   let problem = ''
@@ -43,5 +44,5 @@ export function inspectRequest(text: string, delivery: string) {
     !command.split('\n').some((line) => operation.test(line) && direct.test(line))
   )
     problem = '未识别到明确的写入指令，请写清动作和目标'
-  return { ask, declined, preview, editing, problem, wiki, file: wiki ? wikiPath : path }
+  return { ask, changeQuery, declined, preview, editing, problem, wiki, file: wiki ? wikiPath : path }
 }

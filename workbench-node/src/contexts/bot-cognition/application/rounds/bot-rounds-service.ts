@@ -1,3 +1,4 @@
+import { scopedEvidence } from './turn-review.js'
 import { playbookEvidence } from './playbook.js'
 import { shareHistory } from './channel-memory.js'
 import { DirectHandoffs } from './direct-handoffs.js'
@@ -262,6 +263,10 @@ export class BotRoundsService {
   }
 
   /** Build workspace read/write/failure/delivery evidence for a Bot round (`GET /api/bots/:id/rounds/:job/evidence`). */
+  reviewEvidence(conversationId: string, jobId: string, access: ScopeAccess | undefined, details: boolean) {
+    return scopedEvidence(this.ctx, conversationId, jobId, this.evidence(conversationId, jobId), access, details)
+  }
+
   evidence(conversationId: string, jobId: string): ModelRow {
     return buildRoundEvidence(this.ctx, conversationId, jobId)
   }

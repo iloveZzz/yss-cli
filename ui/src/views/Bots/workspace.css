@@ -1679,10 +1679,6 @@
   overflow-wrap: anywhere;
   overscroll-behavior: contain;
 }
-.bot-file-diff { display: grid; gap: 5px; margin-block: 6px; }
-.bot-file-diff > div { min-width: 0; padding: 6px 8px; border-radius: 6px; background: #fff1ef; }
-.bot-file-diff > div:last-child { background: #eef8f0; }
-.bot-file-diff pre { max-height: 14rem; margin: 2px 0 0; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
 .bot-notice { padding: 6px 9px; color: #5d4433; background: #fff2e4; border: 1px solid #eedcc8; border-radius: 7px; font-size: 12px; overflow-wrap: anywhere; }
 .bot-round-read-error { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
 .bot-round-read-note {
@@ -5064,13 +5060,13 @@
 
 .bot-ui-pill[data-tone="brand"] {
   border-color: color-mix(in srgb, #3e6ae1 22%, transparent);
-  background: color-mix(in srgb, #edf2ff 90%, white);
+  background: color-mix(in srgb, #edf2ff 90%, var(--workbench-surface));
   color: #2f55be;
 }
 
 .bot-ui-pill[data-tone="neutral"] {
   border-color: color-mix(in srgb, var(--foreground) 9%, transparent);
-  background: color-mix(in srgb, var(--muted) 78%, white);
+  background: color-mix(in srgb, var(--muted, var(--brand-color-fill-secondary)) 78%, var(--workbench-surface));
   color: var(--brand-color-text-secondary, #555c67);
 }
 
@@ -5186,19 +5182,19 @@
 
 .bot-ui-row[data-locked="true"] {
   border-color: color-mix(in srgb, #3e6ae1 24%, var(--border));
-  background: color-mix(in srgb, #edf2ff 34%, white);
+  background: color-mix(in srgb, #edf2ff 34%, var(--workbench-surface));
 }
 
 .bot-ui-row[data-candidate="true"] {
   border-color: color-mix(in srgb, #d97706 28%, var(--border));
-  background: color-mix(in srgb, #fef9eb 52%, white);
+  background: color-mix(in srgb, #fef9eb 52%, var(--workbench-surface));
 }
 
 /* Diff comparison blocks for Guided Tidy-up */
 .bot-ui-diff-before {
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, #bd3037 16%, transparent);
-  background: color-mix(in srgb, #fff1f2 68%, white);
+  background: color-mix(in srgb, #fff1f2 68%, var(--workbench-surface));
   padding: 6px 9px;
   color: #6b4346;
 }
@@ -5206,7 +5202,7 @@
 .bot-ui-diff-after {
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, #197357 22%, transparent);
-  background: color-mix(in srgb, #ecfdf5 72%, white);
+  background: color-mix(in srgb, #ecfdf5 72%, var(--workbench-surface));
   padding: 7px 10px;
   color: #144d39;
 }
@@ -5228,7 +5224,7 @@
   gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
-  background: color-mix(in srgb, var(--muted) 56%, white);
+  background: color-mix(in srgb, var(--muted, var(--brand-color-fill-secondary)) 56%, var(--workbench-surface));
 }
 
 .bot-ui-code-sheet-body {

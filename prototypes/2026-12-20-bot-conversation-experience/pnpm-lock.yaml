@@ -11,6 +11,9 @@ importers:
       '@lucide/vue':
         specifier: 1.28.0
         version: 1.28.0(vue@3.5.40(typescript@5.9.3))
+      diff:
+        specifier: 8.0.3
+        version: 8.0.3
       vue:
         specifier: 3.5.40
         version: 3.5.40(typescript@5.9.3)
@@ -466,6 +469,10 @@ packages:
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
+
+  diff@8.0.3:
+    resolution: {integrity: sha512-qejHi7bcSD4hQAZE0tNAawRK1ZtafHDmMTMkrrIGgSLl7hTnQHmKCeB45xAcbfTqK2zowkM3j3bHt/4b/ARbYQ==}
+    engines: {node: '>=0.3.1'}
 
   enhanced-resolve@5.26.0:
     resolution: {integrity: sha512-9vhedylFonb2YGogzUKX6+Ja72gOJbN1QHAqdrvqLwhdl/QWbKopzoUC9EbQNVsAns/bx/4uyqalrQAoy1IByw==}
@@ -1043,6 +1050,8 @@ snapshots:
   csstype@3.2.3: {}
 
   detect-libc@2.1.2: {}
+
+  diff@8.0.3: {}
 
   enhanced-resolve@5.26.0:
     dependencies:

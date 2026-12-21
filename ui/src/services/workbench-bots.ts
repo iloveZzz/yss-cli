@@ -1,3 +1,4 @@
+import { readonly, shallowRef } from 'vue'
 import type { Face } from '@yss/protocol/bot-interactions'
 import type { ArchivePreview, ArchiveResult, ArchiveTarget } from '@yss/protocol/contracts/bot-archive-cleanup'
 import type { PathCheckRequest, PathCheckResult } from '@yss/protocol/contracts/project-path-check'
@@ -753,12 +754,15 @@ export interface BotTrace {
   guiEvidence?: GuiEvidenceItem[]
 }
 export interface BotEvidence {
+  visibleOnly?: boolean; visiblePaths?: string[]; sourceTime?: string; sourcePrompt?: string
   observations?: { head?: string; clauses?: string[]; scenario: string; steps: string; environment: string; actual: string; version?: string
     kind: 'test' | 'prototype' | 'inspection'; outcome: 'passed' | 'failed' | 'unverified'; limits?: string }[]
   captured: boolean; changeCount?: number | null; uncertainPaths?: string[]
   reads: string[]; writes: string[]; writeFailures: { path?: string; reason: string }[]
   files: { path: string; before: string | null; after: string | null; beforeDigest: string | null
-    afterDigest: string | null; confirmed: boolean; truncated: boolean }[]
+    afterDigest: string | null; confirmed: boolean; truncated: boolean
+    repo?: string; area?: string; relative?: string; unavailable?: string; mixed?: boolean
+    restored?: boolean; later?: boolean; changeKind?: 'added' | 'modified' | 'deleted' | 'renamed'; from?: string }[]
   delivery?: BotDeliveryItem[]
 }
 export interface BotWorkspaceChoice {
@@ -843,8 +847,13 @@ export const getBotConfiguration = (id: string, projectId?: string, path?: strin
   if (importName) query.set('importName', importName)
   return apiRequest<BotConfiguration>(configurationPath(id) + (query.size ? '?' + query : ''), { signal })
 }
-export const updateBotOptions = (id: string, revision: number, change: BotOptionsChange) =>
-  apiRequest<BotOptions>(configurationPath(id), { body: { revision, ...change } })
+const folderRevision = shallowRef(0)
+export const botFolderRevision = readonly(folderRevision)
+export async function updateBotOptions(id: string, revision: number, change: BotOptionsChange) {
+  const result = await apiRequest<BotOptions>(configurationPath(id), { body: { revision, ...change } })
+  if (change.action === 'folders') folderRevision.value++
+  return result
+}
 export type BotCreation = { version: number, projectConfirmations?: ProjectConfirmation[] } & (
   | { action: 'saveAssistant'; settings: AssistantSettings; sourceId?: string; sourceRevision?: number; skillPreviewDigest?: string }
   | { action: 'saveChannel'; settings: ChannelSettings }
@@ -891,7 +900,8 @@ export const getBotMessages = (id: string, job: string, before?: number, signal?
   apiRequest<Pick<ConversationPage, 'items' | 'hasOlder' | 'cursor' | 'terminal'>>(
     round(id, job) + '/messages' + (before === undefined ? '' : '?before=' + before), { signal },
   )
-export const getBotEvidence = (id: string, job: string, signal?: AbortSignal) => apiRequest<BotEvidence>(round(id, job) + '/evidence', { signal })
+export const getBotEvidence = (id: string, job: string, signal?: AbortSignal, review = false) =>
+  apiRequest<BotEvidence>(round(id, job) + '/evidence' + (review ? '?view=changes' : ''), { signal })
 
 
 export type BotOverviewSection = 'attention' | 'running' | 'recent'

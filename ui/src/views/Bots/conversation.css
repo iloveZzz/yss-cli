@@ -115,7 +115,6 @@
   --reading-code-fill: rgb(30 40 54 / 5%);
 }
 [data-reading='orca'] {
-  --reading-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   --reading-text: #272727;
   --reading-strong: #0f0f0f;
   --reading-sender: #363636;
@@ -128,6 +127,20 @@
   --reading-code: 12px;
   --reading-code-text: #2f2f2f;
   --reading-code-fill: #f5f5f5;
+}
+:root:not([data-custom-ui]) [data-reading='orca'] {
+  --reading-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+}
+/* The classic light presets above keep their original colours. Use root
+   palette tokens everywhere else, including dialogs outside .pi-workspace. */
+:root[data-tinted] [data-reading] {
+  --reading-text: var(--workbench-text);
+  --reading-strong: var(--workbench-title);
+  --reading-sender: var(--reading-strong);
+  --reading-user: var(--reading-strong);
+  --reading-muted: var(--workbench-secondary);
+  --reading-code-text: var(--reading-text);
+  --reading-code-fill: var(--brand-color-fill-secondary);
 }
 [data-reading] .bot-round .bot-round-assistant {
   --bot-prose-size: var(--reading-size);
@@ -166,7 +179,7 @@
   color: var(--reading-text);
 }
 [data-reading] .bot-round .bot-round-assistant .source-markdown.typeset :not(pre) > code,
-[data-reading] .bot-document code,
+[data-reading] .bot-document .md-reading code,
 [data-reading] .reading-sample code {
   color: var(--reading-code-text);
   background: var(--reading-code-fill);
@@ -358,19 +371,10 @@
   box-shadow: none;
 }
 
-.dark [data-reading] {
-  --reading-text: var(--foreground);
-  --reading-strong: var(--foreground);
-  --reading-sender: var(--foreground);
-  --reading-user: var(--foreground);
-  --reading-muted: var(--muted-foreground);
-  --reading-code-text: var(--foreground);
-  --reading-code-fill: var(--muted);
-}
-.dark [data-reading] .reading-sample,
-.dark .app-shell[data-bot-workspace] [data-reading='orca'] .bot-round .bot-user p {
-  background: var(--muted);
-  border-color: var(--border);
+:root[data-tinted] [data-reading] .reading-sample,
+:root[data-tinted] .app-shell[data-bot-workspace] [data-reading] .bot-round .bot-user p {
+  background: var(--brand-color-fill-secondary);
+  border-color: var(--workbench-border);
 }
 .bot-workbench[data-reading] .bot-composer {
   max-height: min(68dvh, max(176px, calc(100dvh - 215px)));
@@ -469,16 +473,21 @@
 
 .bot-artifact { background: color-mix(in srgb, var(--card) 78%, transparent); box-shadow: 0 3px 9px #152f540a; overflow-wrap: anywhere; }
 .bot-artifact button { color: var(--workbench-action); gap: 3px; }
+[data-reading] .bot-document {
+  --muted: var(--reading-code-fill);
+  --muted-foreground: var(--reading-muted);
+  --border: var(--workbench-border);
+}
 [data-reading] .bot-document .md-reading, [data-reading] .bot-document .md-reading :is(p, li) {
   color: var(--reading-text);
   font: 400 var(--reading-size)/var(--reading-line) var(--reading-font);
 }
-[data-reading] .bot-document .md-reading :is(h1,h2,h3,strong,th) { color: var(--reading-strong); font-weight: 600; }
-[data-reading] .bot-document .md-reading h1 { font-size: var(--reading-h1); }
-[data-reading] .bot-document .md-reading h2 { font-size: var(--reading-h2); }
-[data-reading] .bot-document .md-reading h3 { font-size: var(--reading-h3); }
+/* MarkdownReading offsets document headings by three levels. */
+[data-reading] .bot-document .md-reading :is(h4,h5,h6,strong,th) { color: var(--reading-strong); font-weight: 600; }
+[data-reading] .bot-document .md-reading h4 { font-size: var(--reading-h1); }
+[data-reading] .bot-document .md-reading h5 { font-size: var(--reading-h2); }
+[data-reading] .bot-document .md-reading h6 { font-size: var(--reading-h3); }
 [data-reading] .bot-document .md-reading :is(td, th) { font-size: var(--reading-table); }
-.bot-workbench[data-reading] .bot-file-diff { overflow-x: auto; }
 .bot-workbench[data-reading] .bot-evidence { overflow-wrap: anywhere; }
 
 .bot-turn-summary {
@@ -519,7 +528,6 @@
   font-size: 13px;
   gap: 12px;
 }
-.bot-evidence[data-reading] .bot-file-diff { overflow-x: auto; }
 .bot-workbench[data-reading] .bot-conversation-shell .bot-history button:focus-visible {
   outline-offset: -2px;
 }
@@ -528,7 +536,6 @@
 }
 @media (max-width: 540px) {
   .bot-evidence[data-reading] { padding: 18px; }
-  .bot-evidence[data-reading] .bot-file-diff { grid-template-columns: minmax(0, 1fr); }
   .bot-workbench[data-reading] .bot-round .bot-round-actions { row-gap: 2px; }
 }
 

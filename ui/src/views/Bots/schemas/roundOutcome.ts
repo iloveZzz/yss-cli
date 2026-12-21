@@ -5,9 +5,22 @@ import type { BotRound, BotEvidence } from '@/services/workbench-bots'
 
 export function roundFiles(job: BotRound, evidence?: BotEvidence) {
   const bot = job.bot
-  if (bot.fileOutcome) return bot.fileOutcome
+  if (bot.fileOutcome) {
+    const saved = bot.fileOutcome
+    if (!evidence) return saved
+    const allowed = evidence.visibleOnly ? new Set(evidence.visiblePaths) : null
+    const unknown = new Set([...saved.uncertain, ...(evidence.uncertainPaths ?? [])])
+    const restored = new Set([...(saved.restored ?? []), ...evidence.files.filter(f => f.confirmed && f.restored).map(f => f.path)])
+    const visible = (path: string) => !allowed || allowed.has(path)
+    const resolved = (path: string) => visible(path) && !unknown.has(path) && !restored.has(path)
+    return {
+      ...saved, written: saved.written.filter(resolved), identical: saved.identical.filter(resolved),
+      restored: [...restored].filter(path => visible(path) && !unknown.has(path)),
+      uncertain: [...unknown].filter(visible), failed: saved.failed.filter(resolved), pending: saved.pending.filter(resolved),
+    }
+  }
   const files = evidence?.files.filter(file => file.confirmed) ?? []
-  const pending = requestsFileChange(bot.prompt) ? targetPaths(bot.prompt) : []
+  const pending = !evidence?.visibleOnly && requestsFileChange(bot.prompt) ? targetPaths(bot.prompt) : []
   const unknown = [...(evidence?.uncertainPaths ?? []), ...(evidence?.files.filter(f => !f.confirmed).map(f => f.path) ?? [])]
   return fileOutcome(files, evidence?.writeFailures.map(f => f.path) ?? [], unknown, pending)
 }
@@ -23,18 +36,23 @@ export function roundOutcome(job: BotRound, evidence?: BotEvidence, issue?: stri
   const ok = (label: string) => ({ label, tone: 'ok' })
   const neutral = (label: string) => ({ label, tone: '' })
   const write = bot.turnPolicy?.action === 'edit' || requestsFileChange(bot.prompt)
+  const stopped = ['interrupted', 'canceled', 'cancelled', 'stopped'].includes(job.status)
+  if (stopped && uncertain) return warning('已停止 · 结果待核对')
   if (uncertain) return warning(count ? '部分完成 · 结果待核对' : '结果待核对')
-  if (['interrupted', 'canceled', 'cancelled', 'stopped'].includes(job.status))
-    return warning(count ? '已停止 · 已写入 ' + count + ' 个文件' : '已停止')
+  if (stopped) return warning('已停止')
   if (count && (failed || job.status === 'failed' || issue || recorded.changed)) return warning('部分完成')
   if (bot.writeApproval?.status === 'denied' || bot.writeApproval?.status === 'invalidated') return warning('未写入')
   if (job.status === 'failed') return warning('执行失败')
   if (issue) return warning(issue)
-  if (count) return bot.delegation ? neutral('已生成候选') : ok('已写入 ' + count + ' 个文件')
+  if (count) return bot.delegation ? neutral('已生成候选') : ok('已写入')
+  if (files.restored?.length && !failed) return neutral('已恢复原状')
+  if (evidence?.visibleOnly) return neutral('部分信息受限')
   if (files.identical.length && !failed) return neutral('无需修改')
   if (files.failed.length || files.unassignedFailures) return warning('未写入')
   if (bot.turnPolicy?.action === 'preview' || topicPreviewOnly(bot.prompt)) return neutral('仅预览')
   if (recorded.recorded || evidence?.writes.length) return warning('写入结果待核对')
+  if (evidence?.captured && !evidence.writes.length && (write || failed || shortReply(bot.prompt)))
+    return warning('未写入')
   if (write || failed || (shortReply(bot.prompt) && bot.accessMode === 'readOnly'))
     return warning(bot.accessMode === 'readOnly' ? '未写入' : '未证实写入')
   return neutral(answered ? '已答复' : '未取得答复')

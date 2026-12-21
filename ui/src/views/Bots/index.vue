@@ -2397,7 +2397,8 @@ const priorPermissions = computed(() => {
     const limit = bot.accessMode === 'readOnly' ? '只读' : botPermissionLabels[bot.accessMode]
     const count = bot.fileOutcome?.written.length
     prior.set(job.id, ['上轮', bot.assistantName, bot.checkout?.name, limit, bot.accessReason || bot.routeReason,
-      count ? '已写入 ' + count + ' 个文件' : bot.fileOutcome?.uncertain.length ? '结果待核对' :
+      count ? (bot.delegation ? '已生成候选' : '已写入') : bot.fileOutcome?.uncertain.length ? '结果待核对' :
+        bot.fileOutcome?.restored?.length ? '已恢复原状' : bot.fileOutcome?.identical.length ? '无需修改' :
         bot.accessMode === 'readOnly' && !bot.edit ? '未写入' : '未取得写入证明'].filter(Boolean).join(' · '))
   }
   return prior
@@ -4633,7 +4634,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <ReuseHomeTrigger v-else />
           </div>
           <div v-if="channelOwner && editor?.text && intent.needsCapability && channelRoster.canManage" class="px-2 pb-1 text-xs text-muted-foreground">
-            <span v-if="intent.warning" class="me-2 text-amber-800">{{ intent.warning }}</span>
+            <span v-if="intent.warning" class="me-2 warning-text">{{ intent.warning }}</span>
             <Button type="button" variant="link" size="sm" class="h-auto px-0" @click="openChannelSkills()">检查成员能力与授权</Button>
           </div>
           <div v-if="unknownChannelLimit && !conv.archived && canChange && conv.checkout" class="flex items-center gap-2 px-2 text-xs text-muted-foreground">

@@ -253,7 +253,7 @@ export async function startRound(
           if (asObject(next.checkout).projectId !== target) return false
           const facts = asObject(next.fileOutcome)
           if (!next.fileOutcome && next.edit && targetPaths(String(next.prompt ?? '')).includes(selection.path)) return true
-          return [facts.written, facts.identical, facts.uncertain, facts.pending, facts.failed]
+          return [facts.written, facts.identical, facts.restored, facts.uncertain, facts.pending, facts.failed]
             .some(paths => Array.isArray(paths) && paths.includes(selection.path))
         })
         if (!usesDesktopDraft || !source || original.contextStart !== conv.contextStart || source.updatedAt !== selection.at || !checkoutSnapshot ||

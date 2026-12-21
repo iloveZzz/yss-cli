@@ -785,10 +785,15 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     const {id,job}=request.params
     response.set('Cache-Control','no-store').json(mobileSelections(ctx,id,job,offset))
   })
-  app.get('/api/bots/:id/rounds/:job/evidence', (request, response) => {
+  app.get('/api/bots/:id/rounds/:job/evidence', ctx.localRead(async request => {
     requireBotDetail(request)
-    response.json(forEntry(request, ctx.botRounds.evidence(request.params.id, request.params.job)))
-  })
+    const { id, job } = request.params
+    const details = request.query.view === 'changes'
+    const access = workspaceAccess(request)
+    if (details && !access) throw new WorkbenchError('FORBIDDEN', '当前入口无法查看原轮文件。', 403)
+    // Omitting the view must not grant access to unfiltered paths or saved previews.
+    return forEntry(request, await ctx.botRounds.reviewEvidence(id, job, access, details))
+  }))
   app.get('/api/bots/:id/rounds/:job/messages', ctx.localRead(async (request, signal) => {
     requireBotDetail(request)
     return forEntry(request, await ctx.bots.messages(request.params.id, request.params.job, request.query, signal))

@@ -1,10 +1,10 @@
 {
   "schema_version": 2,
-  "prototype_version": "v0.5",
+  "prototype_version": "v0.7",
   "source": "yss-cli",
-  "base_revision": "8bd254820036752951f7edddcb87ac002d12ae86",
+  "base_revision": "86e23582e88af18271f1813e1bed6a229950dc18",
   "includes_worktree_changes": true,
-  "description": "路径相对 yss-cli 根目录。摘要取自当前工作树原文件，覆盖主要入口与设计参照。原型构建隔离了 BotSidebar 的本地偏好键。",
+  "description": "路径相对 yss-cli 根目录。组件摘要按 base_revision 中的文件核对，覆盖主要入口与设计参照。v0.7 使用该基线和本次原型源码隔离复建，与实测 HTML 逐字节一致。原型构建隔离了 BotSidebar 的本地偏好键。",
   "components": [
     {
       "path": "ui/src/components/WorkbenchTopBar.vue",
@@ -29,7 +29,7 @@
     {
       "path": "ui/src/views/Bots/components/BotSidebar.vue",
       "usage": "直接引用",
-      "digest": "sha256:6619a1c214b21c7a506cd1fae879b45f6247236bbb64bed0e56f5f63f3a57253"
+      "digest": "sha256:32a6b9360d3f8b497fa91e11e3136a8176c274a14a278ec97fe98feaf8227342"
     },
     {
       "path": "ui/src/views/Bots/components/BotTopicTabs.vue",
@@ -49,7 +49,7 @@
     {
       "path": "ui/src/views/Bots/components/BotHistoryRail.vue",
       "usage": "直接引用",
-      "digest": "sha256:9571f8c29ff7658d04e34f9a5d22372329acf2accaccffb416028bb3d6407860"
+      "digest": "sha256:9a879bde8bd26ee73e77f45c363061f6df0081c6311012eddc44a6406b3f70fc"
     },
     {
       "path": "ui/src/views/Bots/components/BotDirectBar.vue",
@@ -64,7 +64,7 @@
     {
       "path": "ui/src/views/Bots/components/BotContextStatus.vue",
       "usage": "直接引用",
-      "digest": "sha256:a92f920498ab691a2809e5f507eac54acc4497db2a335c0011fbc7e7ef7d2f95"
+      "digest": "sha256:bf2cf431bb5b00b9dce1890629cabfeee9454a9c9da072dc6bb1453b6876ae5a"
     },
     {
       "path": "ui/src/components/ui/button/index.ts",
@@ -214,17 +214,17 @@
     {
       "path": "ui/src/views/Bots/index.vue",
       "usage": "设计与布局参照",
-      "digest": "sha256:11fa814e4e971313a9daa32976c94455ac5107f09a8141cf716106b0a43e81d4"
+      "digest": "sha256:7904ee2f632c524f768fd156f1eaec027a4ff1536cff897f1ea16514d7accc6b"
     },
     {
       "path": "ui/src/views/Bots/components/BotRoundCard.vue",
       "usage": "设计与布局参照",
-      "digest": "sha256:f8be851f7ec52abe61768944f1e6f7aa5467d07ae04fbbb618342054b72669e5"
+      "digest": "sha256:f401a6482004f6ea93828033f42d88280f9b77ad27b8ef6edb37ea13b7d5ae55"
     },
     {
       "path": "ui/src/views/Bots/hooks/useBots.ts",
       "usage": "设计与布局参照",
-      "digest": "sha256:ac0fafc83d46a0ff6c9c80a32f03aad51fc5dba8e09ee3d2f0a072a3950b8d6b"
+      "digest": "sha256:3358a532e9ae2730e0e062967c844035bc206fb0956199d8752aa389eb56daf5"
     },
     {
       "path": "ui/src/views/Bots/hooks/useBotLayout.ts",
@@ -234,17 +234,22 @@
     {
       "path": "workbench-node/src/protocol/contracts/bot-professional-routing.ts",
       "usage": "规则参照",
-      "digest": "sha256:66773992d2e396c5e2253b56297778b0aaeebc2bc697909ab35687b004f9ea46"
+      "digest": "sha256:7796f5b1dc109aeeef707c0a61c642dc9865ae55ccce8cf04cd489b838504d2f"
     },
     {
       "path": "ui/src/services/workbench-bots.ts",
       "usage": "离线样例类型参照",
-      "digest": "sha256:50600bd2e46e1611db842a0f6336e67a901a3b684f954e69bf215560f6aea8fd"
+      "digest": "sha256:41772d8ec8727d52cc2c218566a8f8527a4fcb2b02476a989a24f0e17629a75e"
     },
     {
       "path": "ui/src/services/workbench-platform.ts",
       "usage": "离线样例类型参照",
       "digest": "sha256:47db72f207f6839b4af9f7432e9bb39b42ad82f643a32189a3153c105196abca"
+    },
+    {
+      "path": "ui/src/components/ui/collapsible/index.ts",
+      "usage": "直接引用",
+      "digest": "sha256:a34935867d65ede4cf683d8aa763a7983c089ae1dea8e82699fe3b34b8743592"
     }
   ]
 }

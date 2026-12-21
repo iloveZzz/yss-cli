@@ -117,7 +117,7 @@ watch([opened, () => props.conversationId], ([isOpen]) => {
           <Button size="sm" variant="outline" :disabled="busy" @click="load">重新检查</Button>
         </p>
         <template v-if="result">
-          <p v-if="result.unavailable" role="alert" class="text-amber-800">{{ result.unavailable }}
+          <p v-if="result.unavailable" role="alert" class="warning-text">{{ result.unavailable }}
             <Button size="sm" variant="outline" :disabled="busy" @click="load">重新检查</Button>
           </p>
           <p v-if="result.independent" class="text-muted-foreground">当前频道使用独立组合，会整体替换成员技能。切换为跟随成员后才能补齐。</p>

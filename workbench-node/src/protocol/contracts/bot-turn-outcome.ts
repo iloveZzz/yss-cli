@@ -9,6 +9,7 @@ export type BotTurnPolicy =
 export type BotFileOutcome = {
   written: string[]
   identical: string[]
+  restored?: string[]
   failed: string[]
   uncertain: string[]
   pending: string[]
@@ -59,21 +60,26 @@ export function offeredTargets(prompt: string, excerpt: string) {
 }
 
 export function fileOutcome(
-  files: readonly { path: string; beforeDigest?: string | null; afterDigest?: string | null }[],
+  files: readonly { path: string; beforeDigest?: string | null; afterDigest?: string | null; mixed?: boolean; restored?: boolean; changeKind?: string }[],
   failures: readonly (string | undefined)[], unknown: readonly string[], targets: readonly string[],
 ): BotFileOutcome {
   const uncertain = new Set(unknown)
   const written = new Set<string>()
   const identical = new Set<string>()
+  const restored = new Set<string>()
   for (const file of files) {
     if (uncertain.has(file.path)) continue
-    if (!file.afterDigest) uncertain.add(file.path)
+    if (file.mixed) uncertain.add(file.path)
+    else if (file.changeKind === 'deleted' && file.beforeDigest && file.afterDigest === null) written.add(file.path)
+    else if (!file.afterDigest) uncertain.add(file.path)
+    else if (file.changeKind === 'renamed') written.add(file.path)
+    else if (file.restored && file.beforeDigest === file.afterDigest) restored.add(file.path)
     else if (file.beforeDigest === file.afterDigest) identical.add(file.path)
     else written.add(file.path)
   }
-  const resolved = (path: string) => written.has(path) || identical.has(path) || uncertain.has(path)
+  const resolved = (path: string) => written.has(path) || identical.has(path) || restored.has(path) || uncertain.has(path)
   const failed = new Set(failures.filter((path): path is string => !!path && !resolved(path)))
-  return { written: [...written], identical: [...identical], failed: [...failed], uncertain: [...uncertain],
+  return { written: [...written], ...(restored.size ? { restored: [...restored] } : {}), identical: [...identical], failed: [...failed], uncertain: [...uncertain],
     pending: targets.filter(path => !resolved(path) && !failed.has(path)),
     unassignedFailures: failures.filter(path => !path).length }
 }

@@ -501,8 +501,7 @@
   color: var(--workbench-action);
 }
 .panelbody blockquote,
-.panelbody .notice,
-.diff p {
+.panelbody .notice {
   padding: 9px 12px;
   border-radius: 7px;
   background: var(--muted);
@@ -510,14 +509,6 @@
 }
 .panelbody .notice.warn {
   background: #fff5de;
-}
-.diff p {
-  background: #e4f5ed;
-  color: #1c5b34;
-}
-.diff p.del {
-  background: #ffeff0;
-  color: #9b3444;
 }
 @media (max-width: 959px) {
   .review-tools {

@@ -165,10 +165,10 @@ async function appendSelection() {
   --a2ui-muted: var(--muted-foreground, var(--brand-color-text-secondary));
   --a2ui-border: var(--border, var(--yss-colors-border));
   --a2ui-input-border: var(--input, var(--yss-colors-border-control));
-  --a2ui-focus: #604b92;
-  --a2ui-accent: #eee9fa;
+  --a2ui-focus: var(--legacy-purple, #604b92);
+  --a2ui-accent: var(--legacy-tint, #eee9fa);
   --a2ui-surface: var(--workbench-glass-card);
-  --a2ui-tint: #f2eefa;
+  --a2ui-tint: var(--legacy-tint, #f2eefa);
   --a2ui-ease: var(--workbench-motion-ease, ease-out);
   container: assistant-card / inline-size;
   width: 100%;
@@ -217,7 +217,7 @@ async function appendSelection() {
   padding-inline: 10px;
   border-radius: 7px;
   background: var(--a2ui-focus);
-  color: var(--primary-foreground, var(--yss-color-on-primary));
+  color: var(--yss-color-on-primary);
   font-size: 12px;
 }
 .a2ui-continue:hover:not(:disabled, [aria-disabled='true']) { background: #503a82; }

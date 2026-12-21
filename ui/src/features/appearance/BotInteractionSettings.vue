@@ -155,14 +155,14 @@ watch([state, scene, () => rule.value.effect, () => rule.value.strength], () => 
 }
 .interactions .comparison button[aria-pressed=true] {
   border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--card));
-  color: var(--accent); font-weight: 600;
+  color: var(--link); font-weight: 600;
 }
 .tick { position: absolute; right: 8px; top: 8px; }
 .comparison :deep(.bot-live-avatar svg) { width: 100%; height: 100%; }
-.face-picker .show-faces { color: var(--accent); padding: 0; }
+.face-picker .show-faces { color: var(--link); padding: 0; }
 .faces { display: grid; grid-template-columns: repeat(8, minmax(0,1fr)); gap: 3px; margin-top: 6px; }
 .interactions .faces button { flex-direction: column; padding: 6px 2px; gap: 3px; }
-.faces [aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
+.faces [aria-pressed=true] { color: var(--link); border-color: var(--accent); }
 .mini { display: block; position: relative; width: 36px; height: 36px; }
 @container (max-width: 940px) { .faces { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .mini :deep(svg) { width: 100%; height: 100%; }

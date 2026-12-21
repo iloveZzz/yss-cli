@@ -8,7 +8,7 @@ import { sha256, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
 import type { DshFileWriteEvent } from '../../../agent-runtime/index.js'
 import type { TopicWrite } from '../../../execution-sandbox/index.js'
-import { asObject } from '../local-bot-prompt.js'
+import { asObject, PREVIEW_BYTES } from '../local-bot-prompt.js'
 import { BOT_EVIDENCE_KIND, type ExecuteRoundParams, type RoundRuntimeContext } from './round-types.js'
 
 export function sameCheckout(a: ModelRow, b: ModelRow) {
@@ -28,18 +28,45 @@ export function writeEvidence(
   evt: DshFileWriteEvent,
   project: unknown,
   root: unknown,
+  receiptPath = evt.path,
 ) {
   const { jobId: id, checkoutSnapshot: checkout } = params
-  if (!params.operations || !checkout || project !== checkout.projectId || root !== checkout.path) return []
+  const git = !!params.operations && !!checkout && project === checkout.projectId && root === checkout.path
   const prior = ctx.directoryRepo.find(BOT_EVIDENCE_KIND, id)
   const gitBlobs = { ...asObject(prior?.gitBlobs) }
-  for (const bytes of [evt.beforeBytes, evt.afterBytes, evt.resource?.before, evt.resource?.after]) {
+  // Review-only snapshots must never grant eligibility to commit a Home or secondary project file.
+  const reviewBlobs = { ...asObject(prior?.reviewBlobs) }
+  let retained = Number(prior?.reviewBytes ?? 0)
+  let changed = false
+  const previous = params.diffs.get(receiptPath)
+  // Keep the first and last version, including endpoints shared by other paths.
+  // Git evidence has a separate lifecycle and must never be pruned here.
+  const obsolete = previous?.afterDigest
+  if (!git && obsolete && reviewBlobs[obsolete] && evt.beforeBytes && obsolete !== evt.afterDigest &&
+      sha256(evt.beforeBytes) === obsolete && ![...params.diffs.values()].some(file =>
+        file.beforeDigest === obsolete || (file !== previous && file.afterDigest === obsolete))) {
+    delete reviewBlobs[obsolete]
+    retained -= evt.beforeBytes.length
+    changed = true
+  }
+  if (!git) for (const bytes of [previous ? null : evt.beforeBytes, evt.afterBytes]) {
+    if (!bytes || bytes.length <= PREVIEW_BYTES || bytes.length > 2 * 1024 * 1024 ||
+        retained + bytes.length > 8 * 1024 * 1024 || bytes.includes(0)) continue
+    const key = sha256(bytes)
+    if (reviewBlobs[key] || gitBlobs[key] || !scanManagedContent(evt.path, bytes).clean) continue
+    reviewBlobs[key] = deflateSync(bytes).toString('base64')
+    retained += bytes.length
+    changed = true
+  }
+  if (!git && !changed) return []
+  if (git) for (const bytes of [evt.beforeBytes, evt.afterBytes, evt.resource?.before, evt.resource?.after]) {
     if (!bytes || bytes.length > 16 * 1024 * 1024) continue
     const key = sha256(bytes)
     if (!gitBlobs[key] && scanManagedContent(evt.path, bytes).clean)
       gitBlobs[key] = deflateSync(bytes).toString('base64')
   }
-  return [{ kind: BOT_EVIDENCE_KIND, id, payload: { id, captured: false, files: [], ...prior, gitBlobs } }]
+  return [{ kind: BOT_EVIDENCE_KIND, id, payload: { id, captured: false, files: [], ...prior,
+    ...(git ? { gitBlobs } : { reviewBlobs, reviewBytes: retained }) } }]
 }
 
 type Edit = { oldText: string; newText: string }
