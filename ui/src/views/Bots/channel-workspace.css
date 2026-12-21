@@ -1,3 +1,44 @@
+/* Reusable across the three panes and their portalled drawers. Only size direct icons,
+   never the nested member portraits or menu items. */
+:is(.bot-nav-head, .matter-channel-bar, .bot-settings-header) button.bot-header-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 30px;
+  min-width: 30px;
+  border-radius: var(--grok-pill, 8px);
+  color: var(--workbench-secondary);
+  background: transparent;
+  box-shadow: none;
+}
+button.bot-header-action[data-size="icon-sm"] { width: 30px; padding: 0; }
+button.bot-header-action > svg { width: 16px; height: 16px; flex: none; stroke-width: 1.8; }
+button.bot-header-action[data-dirty]:enabled {
+  --bot-action-ink: var(--workbench-action);
+  color: var(--bot-action-ink);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  &:is(:hover, :focus-visible) { background: color-mix(in srgb, currentColor 15%, transparent); }
+  &:active { background: color-mix(in srgb, currentColor 21%, transparent); }
+}
+button.bot-header-action:enabled:is(:hover, :focus-visible) {
+  color: var(--bot-action-ink, var(--workbench-text));
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+button.bot-header-action:enabled:is(:active, [aria-expanded="true"]) {
+  color: var(--bot-action-ink, var(--workbench-text));
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+button.bot-header-action:focus-visible {
+  outline: 2px solid var(--workbench-action);
+  outline-offset: 1px;
+}
+@media (pointer: coarse) {
+  :is(.bot-nav-head, .matter-channel-bar, .bot-settings-header) button.bot-header-action { min-width: 44px; height: 44px; }
+  .bot-settings-actions, .bot-settings-header { gap: 0; }
+  .bot-settings > .bot-settings-header { padding-inline: 8px 4px; }
+}
+
 /* One column for navigation. The name and the last reply share the avatar baseline. */
 .bot-navigation.bot-catalog { container: bot-catalog / inline-size; min-width: 0; }
 .bot-catalog .bot-nav-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 4px; }
@@ -18,29 +59,56 @@
 .bot-catalog .bot-folder .bot-folder-action { width: 30px; opacity: 1; transition: none; }
 .bot-catalog .bot-folder-children, .bot-catalog .bot-folder-unfiled-list { margin: 0; padding: 0; border: 0; gap: 0; }
 .bot-catalog .bot-entry { position: relative; padding: 0; min-width: 0; }
-.bot-catalog .bot-entry .bot-entry-main { width: 100%; height: 60px; padding: 6px 8px; gap: 9px; min-height: 0; }
+.bot-catalog .bot-entry .bot-entry-main { width: 100%; height: 48px; padding: 5px 8px; gap: 8px; min-height: 0; }
 .bot-catalog .catalog-portrait { display: inline-flex; flex: none; }
-.bot-catalog .catalog-copy { display: grid; flex: 1; min-width: 0; grid-template-columns: minmax(0,1fr); gap: 2px; line-height: 19px; text-align: left; }
+.bot-catalog .catalog-copy {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  grid-template-columns: minmax(0,1fr);
+  gap: 1px;
+  line-height: 17px;
+  text-align: left;
+}
 .bot-catalog .catalog-line { display: flex; gap: 5px; align-items: center; }
 .bot-catalog .catalog-line:not(:has(time)) { padding-right: 24px; }
 .bot-catalog .catalog-line strong { min-width: 0; font-size: 13px; font-weight: 550; }
-.bot-catalog .catalog-copy small, .bot-catalog time { color: var(--muted-foreground); font-weight: 400; }
-.bot-catalog .catalog-copy small { padding-right: 12px; font-size: 12px; }
+.bot-catalog[data-compact=false] .catalog-copy {
+  --catalog-ink: var(--pi-ink, var(--foreground));
+  --catalog-surface: var(--bot-surface-nav, var(--background));
+  --catalog-secondary: var(--workbench-secondary);
+  -webkit-font-smoothing: antialiased;
+}
+.bot-catalog[data-compact=false] .catalog-line strong {
+  color: color-mix(in srgb, var(--catalog-ink) 91%, var(--catalog-surface));
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 19px;
+}
+.bot-catalog[data-compact=false] .bot-entry[data-active=true] .catalog-line strong {
+  color: var(--catalog-ink);
+  font-weight: 500;
+}
+.bot-catalog .catalog-copy small, .bot-catalog time {
+  color: var(--catalog-secondary, var(--muted-foreground));
+  font-weight: 400;
+}
+.bot-catalog .catalog-copy > small { padding-right: 12px; font-size: 12.5px; }
+.bot-catalog[data-compact=false] .catalog-members { color: var(--catalog-secondary); }
 .bot-catalog .catalog-copy .catalog-phase { padding: 0; flex: none; font-size: 11px; }
 .bot-catalog .catalog-copy small:is([data-phase=thinking], [data-phase=running]) { color: var(--desk-action, var(--primary)); }
 .bot-catalog .catalog-copy small[data-phase=waiting] { color: light-dark(#97520b,#fac375); }
 .bot-catalog .catalog-copy small[data-phase=blocked] { color: light-dark(#b4423d,#ffb6ae); }
 .bot-catalog .catalog-copy small[data-phase=completed] { color: light-dark(#0b765a,#76dcc0); }
 .bot-catalog time { flex: none; min-width: 32px; font-size: 11px; margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
-.bot-catalog .catalog-dot { position: absolute; right: 9px; bottom: 16px; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
-.bot-catalog .bot-entry-actions { position: absolute; right: 4px; top: 6px; }
+.bot-catalog .catalog-dot { position: absolute; right: 9px; bottom: 10px; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
+.bot-catalog .bot-entry-actions { position: absolute; right: 4px; top: 2px; }
 .bot-catalog .bot-entry-actions .bot-entry-action { width: 28px; transition: none; }
 .bot-catalog .bot-entry:is(:hover,:focus-within,:has([data-state=open])) time { visibility: hidden; }
 .bot-catalog[data-compact=true] .bot-entry .bot-entry-main { height: 42px; }
 .bot-catalog[data-compact=true] .bot-entry-actions { top: 8px; }
 .bot-catalog[data-compact=true] .catalog-dot { left: 32px; bottom: 5px; }
 @media (hover: none) { .bot-catalog time { visibility: hidden; } }
-@media (max-height: 820px) { .bot-catalog .bot-entry .bot-entry-main { height: 56px; } }
 .bot-workbench .channel-identity .channel-bind-main {
   max-width: min(23cqi, 15rem);
   color: var(--workbench-action);
@@ -68,7 +136,7 @@
   #bot-composer-dialog { gap: 6px; padding: 12px; }
   #bot-composer-dialog [data-slot=dialog-footer] { gap: 4px; padding-top: 6px; }
 }
-.bot-catalog .catalog-role { max-width: 40%; color: var(--muted-foreground, var(--ap-dim,#65748c)); font-size: 11px; font-weight: 400; }
+.bot-catalog .catalog-role { max-width: 40%; color: var(--catalog-secondary); font-size: 11px; font-weight: 400; }
 .bot-catalog .catalog-line:has(.counts) strong { flex: 0 1 auto; }
 .bot-catalog .catalog-line:has(.counts) { min-width: 0; }
 @container bot-catalog (width < 280px) {
@@ -104,7 +172,7 @@
   .bot-catalog .bot-entry .bot-entry-actions .bot-entry-action { opacity:1; width:44px; height:44px; }
   .bot-catalog .bot-entry .catalog-copy .catalog-line { padding-right: 0; }
   .bot-catalog .bot-entry .catalog-copy > small { padding-right: 0; }
-  .bot-catalog[data-compact=false] .bot-entry .catalog-dot { left: 44px; bottom: 7px; }
+  .bot-catalog[data-compact=false] .bot-entry .catalog-dot { left: 34px; bottom: 7px; }
   .bot-catalog .catalog-line time { display:none; }
   .bot-archive .archive-heading button, .bot-archive .archive-row button { min-height:44px; }
 }

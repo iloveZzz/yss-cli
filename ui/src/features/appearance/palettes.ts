@@ -1,4 +1,20 @@
+import type { Appearance } from '@yss/protocol/appearance'
+
+export const grokColors = {
+  green: { name: '绿色', light: '#05A35C', dark: '#52DF9C' },
+  blue: { name: '蓝色', light: '#207FED', dark: '#78B9FF' },
+  violet: { name: '紫色', light: '#8856D9', dark: '#C6A2FF' },
+  orange: { name: '橙色', light: '#D26A10', dark: '#FFB36A' },
+  graphite: { name: '石墨灰', light: '#404040', dark: '#D4D4D4' },
+} satisfies Record<Appearance['grokColor'], { name: string; light: string; dark: string }>
+
 export const themes = [
+  {
+    name: 'Grok',
+    id: 'grok',
+    light: ['#FFFFFF', '#1C1C1C', grokColors.green.light, '#FBFBFB'],
+    dark: ['#222222', '#F5F5F5', grokColors.green.dark, '#171717'],
+  },
   {
     name: 'YSS 经典',
     id: 'classic',
@@ -35,7 +51,7 @@ export const themes = [
     light: ['#F8F5FE', '#332446', '#6940AA', '#EAE2F8'],
     dark: ['#281F39', '#F1E9FF', '#C8ACFF', '#1A1428'],
   },
-]
+] as const
 export { zoomLevels as zooms } from '@yss/protocol/appearance'
 export const entrances = { desktop: '桌面', browser: '浏览器', dsh: 'DSH' }
 export const fonts = [

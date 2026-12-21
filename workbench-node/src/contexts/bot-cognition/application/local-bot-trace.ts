@@ -1,3 +1,4 @@
+import { roundTiming } from './rounds/round-timing.js'
 import { explorationTrace } from './trace-exploration.js'
 import { correlateRetrievals } from './trace-retrieval.js'
 import { contextTrace } from './rounds/context-trace.js'
@@ -146,6 +147,7 @@ export function buildBotRoundTrace(
     : null
 
   const origin = epochMs(job.createdAt) ?? Date.now()
+  const timing = roundTiming(epochMs(job.agentStartedAt))
   const cutoff = store.lastEventId(id)
   let duration = 0
   let partial = false
@@ -347,6 +349,8 @@ export function buildBotRoundTrace(
         partial = true
         continue
       }
+      // A recovery interruption above records detection time, not the actual stop.
+      timing.record(evt.kind, p, createdMs)
       duration = Math.max(duration, at)
 
       switch (evt.kind) {
@@ -927,6 +931,7 @@ export function buildBotRoundTrace(
   return {
     job,
     terminal,
+    timing: timing.snapshot(terminal),
     duration,
     partial,
     steps: sortedSteps,

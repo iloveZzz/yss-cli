@@ -1,5 +1,6 @@
 .pi-workspace.bot-workbench {
   --bot-gap: 10px;
+  --bot-pane-header-height: 44px;
   --bot-padding: clamp(12px, 2vw, 28px);
   --bot-width: min(780px, calc(100% - 2 * var(--bot-padding)));
   --bot-surface-nav: #eff0f2;
@@ -23,6 +24,9 @@
   display: flex;
   padding: 0;
   background: var(--bot-surface-center);
+}
+@media (pointer: coarse) {
+  .pi-workspace.bot-workbench { --bot-pane-header-height: 48px; }
 }
 .bot-workbench[data-dragging="true"] {
   user-select: none;
@@ -977,7 +981,17 @@
 .bot-entry-main { flex: 1 1 0; min-width: 0; min-height: 46px; justify-content: start; gap: 8px; padding: 5px 8px; }
 .bot-entry-main small { font-weight: 400; }
 .bot-stacked-avatars { flex: none; display: grid; grid-template-columns: repeat(2, 1fr); grid-auto-rows: 50%; inline-size: var(--avatar-size); block-size: var(--avatar-size); align-content: center; }
-.bot-stacked-avatars small { display: grid; place-items: center; margin: 1px; border-radius: 50%; color: var(--primary-foreground); background: var(--primary); font-size: clamp(7px, calc(var(--avatar-size) / 4), 12px); line-height: 1; }
+.bot-stacked-avatars small {
+  display: grid;
+  place-items: center;
+  margin: 1px;
+  border-radius: 50%;
+  color: var(--pi-ink, var(--foreground));
+  background: color-mix(in srgb, currentColor 9%, var(--bot-surface-nav, var(--card)));
+  font-size: clamp(7px, calc(var(--avatar-size) / 4), 12px);
+  font-weight: 500;
+  line-height: 1;
+}
 .bot-conversation-shell { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .bot-conversation { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .bot-conversation-shell .bot-latest-pill {
@@ -2115,16 +2129,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 13px 12px 11px 15px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  gap: 4px;
+  height: var(--bot-pane-header-height, auto);
+  padding-inline: 15px 12px;
+  border-bottom: 1px solid var(--border);
 }
-.bot-settings-close {
+.bot-settings-actions {
+  display: flex;
   flex: none;
-  color: var(--muted-foreground);
-}
-.bot-settings-close:hover {
-  color: var(--foreground);
+  align-items: center;
+  gap: 4px;
 }
 .bot-settings-body {
   flex: 1 1 0;
@@ -2138,6 +2152,14 @@
   overscroll-behavior: contain;
 }
 .bot-settings-title { margin: 0; font-size: 15.5px; font-weight: 660; }
+.bot-settings .bot-settings-title,
+.matter-channel-bar #matter-channel > span {
+  color: color-mix(in srgb, var(--workbench-text) 87%, var(--card));
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  -webkit-font-smoothing: antialiased;
+}
 .bot-settings-title > :first-child { flex: none; }
 .bot-settings-read-error { display: grid; justify-items: start; gap: 6px; font-size: 12px; }
 .bot-settings-read-error p { margin: 0; }
@@ -2437,15 +2459,23 @@
 .bot-nav-sheet { display: grid; padding: 0; background: var(--bot-surface-nav, #eff0f2); }
 .bot-nav-sheet .bot-navigation { margin: 0; }
 .bot-nav-sheet .bot-catalog .bot-nav-head { padding-inline-end: 44px; }
-.bot-settings-caption { font-size: 11px; font-weight: 500; line-height: 1.25; color: var(--workbench-secondary); }
+.bot-settings-caption {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 14px;
+  color: var(--workbench-secondary);
+}
 .bot-settings-sheet[data-slot="sheet-content"] { padding: 0; gap: 0; overflow: hidden; }
 .bot-settings-sheet > .bot-settings-header {
-  padding: 10px 44px 10px 15px;
+  padding: 10px 8px 10px 15px;
   min-height: 52px;
   border-bottom: 1px solid var(--workbench-border);
   flex: none;
 }
-:is(.bot-nav-sheet, .bot-settings-sheet)[data-slot="sheet-content"] > button:last-child {
+.bot-nav-sheet[data-slot="sheet-content"] > button:last-child {
   display: grid;
   place-items: center;
   width: 30px;
@@ -2454,9 +2484,8 @@
   right: 8px;
   border-radius: 8px;
 }
-:is(.bot-nav-sheet, .bot-settings-sheet)[data-slot="sheet-content"] > button:last-child:hover { background: var(--workbench-selection); }
+.bot-nav-sheet[data-slot="sheet-content"] > button:last-child:hover { background: var(--workbench-selection); }
 
-.bot-navigation .bot-nav-head [aria-label="新建"] { width: 26px; height: 26px; border-radius: 8px; }
 .bot-navigation .bot-nav-search input[data-slot="input"] { height: 30px; border-radius: 9px; }
 .bot-scope-facts { display: grid; gap: 4px; margin: 0; padding: 10px; background: var(--muted); border: 1px solid var(--border); border-radius: 7px; overflow-wrap: anywhere; }
 .bot-scope-facts dt { color: var(--muted-foreground); font-size: 11px; }
@@ -5731,17 +5760,20 @@
   flex: none;
   align-items: center;
   gap: 3px;
-  height: 44px;
+  height: var(--bot-pane-header-height);
   padding-inline: clamp(4px, 1vw, 16px);
   border-bottom: 1px solid var(--border);
   background: var(--card);
   min-width: 0;
   white-space: nowrap;
 }
-.matter-channel-bar > button { min-width: 28px; min-height: 28px; border-radius: 7px; }
 .matter-channel-bar #matter-channel,
 .matter-channel-bar .channel-switch { flex: 0 1 auto; min-width: 32px; max-width: min(240px, 24%); }
-.matter-channel-bar #matter-channel { justify-content: start; }
+.matter-channel-bar #matter-channel {
+  justify-content: start;
+  gap: 6px;
+  padding-inline: 6px;
+}
 .bot-stage:has(.matter-channel-bar) .bot-messages { container-type: inline-size; }
 @media (max-width: 720px) {
   .bot-stage:has(.matter-channel-bar) .bot-composer { max-height: 48dvh; overflow-y: auto; }
@@ -5762,13 +5794,8 @@
   align-items: center;
   gap: 5px;
   padding: 0 5px;
-  height: 28px;
   min-width: 0;
-  border-radius: 6px;
 }
-.channel-identity button:enabled { cursor: pointer; }
-.channel-identity button:enabled:hover { background: var(--muted); }
-.channel-identity svg { width: 14px; height: 14px; flex: none; }
 .channel-identity b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); font-weight: 550; }
 /* Follow the space left after the settings pane opens. */
 @container channel-bar (width < 1050px) {
@@ -5781,13 +5808,12 @@
   .channel-identity button { flex: none; }
 }
 @container channel-bar (width < 670px) {
-  .channel-action-label, .channel-identity button span { display: none; }
-  .channel-identity button { justify-content: center; width: 28px; }
+  .channel-action-label, .channel-identity .channel-bind-main span { display: none; }
+  .channel-identity .channel-bind-main { justify-content: center; width: 30px; }
 }
 @container channel-bar (width < 480px) {
   .channel-project, .channel-switch span { display: none; }
   .matter-channel-bar #matter-channel { max-width: 45%; }
-  .matter-channel-bar [data-slot="button"] { padding-inline: 5px; }
 }
 .bot-start.channel-start { width: 100%; max-width: 620px; margin-top: clamp(12px, 5vh, 45px); }
 .channel-roster { width: 100%; min-width: 0; text-align: left; font-size: 12px; }

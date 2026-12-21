@@ -21,7 +21,7 @@ import { Check, Clock3, Zap, SquareArrowOutUpRight, ArrowDown, ArrowUp, ArrowUpR
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogSnapshot } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { InputGroup, InputGroupAddon } from '@/components/ui/input-group'
 import { Input } from '@/components/ui/input'
@@ -3652,23 +3652,24 @@ const pageActionsInToolbar = useDshPageActions(() => {
   </DefineSettingsTitle>
   <DefineSettingsActions>
     <div v-if="conv && channelOwner && channelDrafts[channelOwner.id] && catalog && !dshReadOnlyView"
-      class="flex shrink-0 items-center gap-1">
+      class="bot-settings-actions">
       <template v-if="!dshWorkbenchView && !conv.archived">
         <ControlTooltip label="检查与补齐成员技能">
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="检查与补齐成员技能" @click="openChannelSkills()">
-            <ClipboardCheck class="size-4" aria-hidden="true" />
+          <Button type="button" variant="ghost" size="icon-sm" class="bot-header-action" aria-label="检查与补齐成员技能" @click="openChannelSkills()">
+            <ClipboardCheck aria-hidden="true" />
           </Button>
         </ControlTooltip>
         <ControlTooltip v-if="channelRoster.canManage" label="查看项目范围">
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="查看项目范围" @click="channelProjectDialog = true">
-            <Folders class="size-4" aria-hidden="true" />
+          <Button type="button" variant="ghost" size="icon-sm" class="bot-header-action" aria-label="查看项目范围" @click="channelProjectDialog = true">
+            <Folders aria-hidden="true" />
           </Button>
         </ControlTooltip>
       </template>
       <ControlTooltip label="保存设置">
-        <Button type="submit" variant="default" size="icon-sm" form="bot-channel-settings-form" aria-label="保存设置"
+        <Button type="submit" variant="ghost" size="icon-sm" form="bot-channel-settings-form" aria-label="保存设置"
+          class="bot-header-action" :data-dirty="settingsHasUnsavedChanges || undefined"
           :disabled="operation || staleChannelDraft || !channelRoster.canManage || conv.archived">
-          <Save class="size-4" aria-hidden="true" />
+          <Save aria-hidden="true" />
         </Button>
       </ControlTooltip>
     </div>
@@ -4096,18 +4097,18 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <div v-else-if="view && conv" :key="conv.id" class="contents">
         <template v-if="channelOwner">
           <header class="matter-channel-bar">
-            <Button id="matter-channel" type="button" size="sm" variant="ghost" :title="channelOwner.settings.name" @click="memberDialog?.show('list')">
-              <Hash /><span class="truncate font-semibold">{{ channelOwner.settings.name }}</span>
+            <Button id="matter-channel" class="bot-header-action" type="button" size="sm" variant="ghost" :title="channelOwner.settings.name" @click="memberDialog?.show('list')">
+              <Hash aria-hidden="true" /><span class="truncate">{{ channelOwner.settings.name }}</span>
             </Button>
             <div v-if="!channelRoster.summaryOnly" class="channel-identity">
               <Button v-if="!conv.checkout && !conv.archived && !conv.unavailableProject && channelRoster.canManage && !dshWorkbenchView" type="button"
-                variant="outline" size="sm" class="channel-bind-main text-primary" :disabled="!canChange"
+                variant="outline" size="sm" class="bot-header-action channel-bind-main" :disabled="!canChange"
                 :aria-label="'绑定主工程' + (channelMain ? ' ' + channelMain.name : '')"
                 :title="'当前话题仅使用材料，点击核对并绑定主工程 ' + (channelMain?.name ?? '')" @click="bindChannelMain">
-                <Folders class="size-4" /><span class="truncate">绑定 {{ channelMain?.name ?? '主工程' }}</span>
+                <Folders aria-hidden="true" /><span class="truncate">绑定 {{ channelMain?.name ?? '主工程' }}</span>
               </Button>
               <span v-else class="channel-project truncate" :title="channelProjectLabel">{{ channelProjectLabel }}</span>
-              <button type="button" class="channel-roster" aria-label="频道成员与设置" :title="roster.length + ' 位成员'" @click="showChannelSettings">
+              <button type="button" class="bot-header-action channel-roster" aria-label="频道成员与设置" :title="roster.length + ' 位成员'" @click="showChannelSettings">
                 <BotAvatar v-for="m in roster.slice(0,3)" :key="m.id" :identity="m.id" :avatar="m.avatar" :size="22" />
                 <small v-if="roster.length > 3">+{{ roster.length - 3 }}</small>
               </button>
@@ -4120,7 +4121,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <span class="flex-1" aria-hidden="true" />
             <DropdownMenu>
               <DropdownMenuTrigger as-child>
-                <Button type="button" size="sm" variant="ghost" aria-label="更多频道操作" title="更多频道操作"><Ellipsis /></Button>
+                <Button type="button" size="icon-sm" variant="ghost" class="bot-header-action" aria-label="更多频道操作" title="更多频道操作">
+                  <Ellipsis aria-hidden="true" />
+                </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" class="max-w-[min(320px,88vw)]">
                 <template v-if="!channelRoster.summaryOnly">
@@ -5004,9 +5007,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <header class="bot-settings-header">
               <h2 class="bot-settings-title flex min-w-0 flex-1 items-center gap-2"><ReuseSettingsTitle /></h2>
               <ReuseSettingsActions />
-              <Button type="button" size="icon-sm" variant="ghost" class="bot-settings-close" aria-label="收起设置区" title="收起设置区"
+              <Button type="button" size="icon-sm" variant="ghost" class="bot-header-action" aria-label="收起设置区" title="收起设置区"
                 @click="closeSettings">
-                <X :size="15" aria-hidden="true" />
+                <X aria-hidden="true" />
               </Button>
             </header>
             <div v-scroll-edges class="bot-settings-body scroll-fade-y">
@@ -5138,12 +5141,17 @@ const pageActionsInToolbar = useDshPageActions(() => {
   </Sheet>
 
   <Sheet v-if="catalog && !wideSettings" :open="settingsOpen && settingsPaneAvailable" @update:open="toggleSettingsPane($event)">
-    <SheetContent class="bot-settings-sheet" :class="channelOwner && 'w-[min(410px,100vw)] sm:max-w-[410px]'"
+    <SheetContent class="bot-settings-sheet" :show-close-button="false" :class="channelOwner && 'w-[min(410px,100vw)] sm:max-w-[410px]'"
       @open-auto-focus="restoreChannelField" @keydown.esc="closeChannelOnEscape"
       @close-auto-focus="wideSettings && channelOwner ? $event.preventDefault() : restoreSettingsFocus($event)">
       <header class="bot-settings-header">
         <SheetTitle class="bot-settings-title flex min-w-0 flex-1 items-center gap-2"><ReuseSettingsTitle /></SheetTitle>
         <ReuseSettingsActions />
+        <SheetClose as-child>
+          <Button type="button" size="icon-sm" variant="ghost" class="bot-header-action" aria-label="关闭设置区" title="关闭设置区">
+            <X aria-hidden="true" />
+          </Button>
+        </SheetClose>
       </header>
       <SheetDescription class="sr-only">维护选中的助手或频道</SheetDescription>
       <div v-scroll-edges class="bot-settings-body scroll-fade-y"><ReuseSettingsBody /></div>

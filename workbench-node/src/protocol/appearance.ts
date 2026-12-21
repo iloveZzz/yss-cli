@@ -1,7 +1,7 @@
 import { interactionChange, interactionDefaults, storedInteractions } from './bot-interactions.js'
 import { z } from 'zod'
 
-export const themeIds = ['classic', 'graphite', 'ocean', 'vercel', 'sand', 'violet'] as const
+export const themeIds = ['grok', 'classic', 'graphite', 'ocean', 'vercel', 'sand', 'violet'] as const
 export const zoomLevels = [80, 90, 100, 110, 125, 150, 175, 200] as const
 export const entrySchema = z.enum(['desktop', 'browser', 'dsh'])
 export type AppearanceEntry = z.infer<typeof entrySchema>
@@ -13,6 +13,8 @@ export const fontName = z
   .refine((value) => !/[{};<>"'\\,()@]/u.test(value) && !/\p{C}/u.test(value))
 const fields = {
   theme: z.enum(themeIds),
+  grokColor: z.enum(['green', 'blue', 'violet', 'orange', 'graphite']),
+  grokEffect: z.enum(['soft', 'flat']),
   mode: z.enum(['light', 'dark', 'system']),
   motion: z.enum(['system', 'reduce']),
   avatarStyle: z.enum(['plush', 'flat']),
@@ -24,7 +26,9 @@ export const zoomSchema = z.number().refine((value) => zoomLevels.some((n) => n 
 export const sharedAppearance = z.object({ ...fields, interactions: storedInteractions })
 export type Appearance = z.infer<typeof sharedAppearance>
 export const defaultAppearance: Appearance = {
-  theme: 'classic',
+  theme: 'grok',
+  grokColor: 'green',
+  grokEffect: 'soft',
   mode: 'light',
   motion: 'system',
   avatarStyle: 'plush',
@@ -59,11 +63,14 @@ export const storedAppearance = z.object({
   revision: z.number().int().nonnegative().catch(0),
   shared: z
     .object({
-      theme: fields.theme.catch('classic'),
+      theme: fields.theme.catch(defaultAppearance.theme),
+      grokColor: fields.grokColor.catch(defaultAppearance.grokColor),
+      grokEffect: fields.grokEffect.catch(defaultAppearance.grokEffect),
       mode: fields.mode.catch('light'),
       motion: fields.motion.catch('system'),
       avatarStyle: fields.avatarStyle.catch(defaultAppearance.avatarStyle),
-      interactions: storedInteractions,
+      // Records saved before Bot interactions were introduced still carry a valid theme.
+      interactions: storedInteractions.default(defaultAppearance.interactions),
       ui: fontName.catch(''),
       code: fontName.catch(''),
       term: fontName.catch(''),

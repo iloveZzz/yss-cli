@@ -273,7 +273,8 @@ function shortName(entry: Entry) {
 }
 function role(entry: Entry) {
   const title = entry.value.settings.title?.split(/[·，、|]/)[0]?.trim()
-  return title === entry.value.settings.name || title === shortName(entry) ? '' : title
+  // The preview already shows the full name, including any role suffix.
+  return title && !entry.value.settings.name.includes(title) ? title : ''
 }
 function entryCaption(entry: Entry) {
   const settings = entry.value.settings
@@ -296,7 +297,11 @@ function plainPreview(value = '') {
         :placeholder="selecting ? '搜索助手或文件夹' : '搜索助手或频道'" style="padding-left: 1.75rem;" /></div>
       <Button v-if="selecting" variant="ghost" size="sm" @click="cancelSelection">取消</Button>
       <DropdownMenu v-else-if="!readOnly">
-        <DropdownMenuTrigger as-child><Button size="icon" aria-label="新建"><Plus :size="16" /></Button></DropdownMenuTrigger>
+        <DropdownMenuTrigger as-child>
+          <Button type="button" size="icon-sm" variant="ghost" class="bot-header-action" aria-label="新建" title="新建">
+            <Plus aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
         <DropdownMenuContent align="end" @close-auto-focus="onCreateMenuClose">
           <DropdownMenuItem @select="openGuide"><Layers />从模板创建</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'assistant')"><Bot />新建助手</DropdownMenuItem>
@@ -399,16 +404,16 @@ function plainPreview(value = '') {
                     <Button type="button" variant="ghost" class="bot-entry-main" :data-entry-id="entry.value.id" aria-haspopup="menu" aria-keyshortcuts="Shift+F10" :aria-current="entry.value.id === owner ? 'location' : undefined"
                       :title="[entry.value.settings.name, entryCaption(entry)].filter(Boolean).join(' · ')" @click="launch(entry)">
                       <span class="catalog-portrait">
-                        <BotLiveAvatar v-if="entry.kind === 'assistant'" :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="compact ? 30 : 42" :pulse="failurePulse(entry.value.id)"
+                        <BotLiveAvatar v-if="entry.kind === 'assistant'" :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="compact ? 30 : 32" :pulse="failurePulse(entry.value.id)"
                           :state="phases.get(entry.value.id)" :idle-face="entry.value.settings.idleFace" :uncertain="uncertain"
                           :unread="inbox.unread.has(entry.value.id)" />
-                        <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="compact ? 30 : 42" />
+                        <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="compact ? 30 : 32" />
                       </span>
                       <span class="catalog-copy">
                         <span class="catalog-line">
-                          <strong class="truncate">{{ shortName(entry) }}</strong>
+                          <strong class="truncate">{{ compact ? shortName(entry) : entry.value.settings.name }}</strong>
                           <span v-if="!compact && entry.kind === 'assistant' && role(entry)" class="catalog-role truncate">{{ role(entry) }}</span>
-                          <span v-else-if="entry.kind === 'channel'" class="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
+                          <span v-else-if="entry.kind === 'channel'" class="catalog-members inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
                             :aria-label="entry.value.settings.memberIds.length + ' 位成员'">
                             <Users class="size-3" aria-hidden="true" />{{ entry.value.settings.memberIds.length }}
                           </span>

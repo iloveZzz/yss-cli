@@ -47,6 +47,7 @@ import {
 } from './appearance'
 import { reduced, systemReduce } from './motion'
 import Choice from './AppearanceChoice.vue'
+import GrokSettings from './GrokSettings.vue'
 import ThemePicker from './ThemePicker.vue'
 import FontChoice from './FontChoice.vue'
 import Example from './BotExample.vue'
@@ -94,6 +95,8 @@ function zoom(value: number) {
 }
 const labels: Record<Notice['scope'], string> = {
   theme: '主题',
+  grokColor: '主题颜色',
+  grokEffect: '主题效果',
   mode: '配色方案',
   ui: '界面与 Bot 正文',
   code: '代码字体',
@@ -258,12 +261,19 @@ onBeforeUnmount(() => {
             </div>
             <ThemePicker
               :saved="selected"
-              :dark="dark"
               :locked="locked"
               @preview="preview = $event"
-              @choose="save({ theme: themes[$event].id as Appearance['theme'] })"
+              @choose="save({ theme: themes[$event].id })"
             />
           </div>
+          <GrokSettings
+            v-if="pref.theme === 'grok'"
+            :color="pref.grokColor"
+            :effect="pref.grokEffect"
+            :dark="dark"
+            :locked="locked"
+            @change="save"
+          />
           <div class="row" data-setting="avatarStyle">
             <div>
               <strong id="avatar-style-label">Bot 头像风格</strong>
@@ -398,8 +408,8 @@ onBeforeUnmount(() => {
       <DialogTitle>恢复全部默认？</DialogTitle>
       <div class="reset-scope" tabindex="0" aria-label="恢复范围">
         <DialogDescription
-          >「{{ directory }}」的所有入口将恢复 YSS
-          经典浅色、三项默认字体和跟随系统的动效设置。Bot 头像恢复毛绒和默认交互，保留各助手的空闲表情。</DialogDescription
+          >「{{ directory }}」的所有入口将恢复 Grok 浅色主题（绿色、柔和）、三项默认字体和跟随系统的动效设置。Bot
+          头像恢复毛绒和默认交互，保留各助手的空闲表情。</DialogDescription
         >
         <p>
           本工作台的{{ entryName }}入口（含已打开的同类窗口）将恢复为

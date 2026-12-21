@@ -1,6 +1,6 @@
 # YSS 工作台前端
 
-由 YSS CLI Frontend starter 生成，复用本地 Button/Input、Vue 3、Tailwind 4 与 Reka。当前应用主题为 Tesla Light，见 DESIGN.md。
+由 YSS CLI Frontend starter 生成，复用本地 Button/Input、Vue 3、Tailwind 4 与 Reka。默认使用 Grok 浅色主题，可在「本机设置 → 外观」调整主题颜色和主题效果，详见 [DESIGN.md](./DESIGN.md)。
 
 按[桌面构建说明](../docs/desktop-build.md)安装工作台和 UI 依赖，执行 typecheck、lint、build。桌面随包服务提供 `ui/dist` 与 API。联调使用独立测试目录启动桌面或开发服务，`yss workbench --no-open` 可获取已有服务的一次性链接。单独启动 Vite 没有工作台会话及 API。
 

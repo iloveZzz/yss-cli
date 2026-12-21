@@ -1,19 +1,28 @@
 <script setup lang="ts">
 import { computed, ref, nextTick, onBeforeUnmount, watch } from 'vue'
 import { Check, ChevronDown, Search, X } from '@lucide/vue'
+import { defaultAppearance } from '@yss/protocol/appearance'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { themes } from './palettes'
 import Swatch from './ThemeSwatch.vue'
-const props = defineProps<{ saved: number; dark: boolean; locked: boolean }>()
+const props = defineProps<{ saved: number; locked: boolean }>()
 const emit = defineEmits<{ preview: [n: number | null]; choose: [n: number] }>()
 const open = ref(false),
   term = ref(''),
   cursor = ref(-1)
-const list = computed(() =>
-  themes
-    .map((t, i) => ({ ...t, i }))
-    .filter((t) => (t.name + ' ' + t.id).toLowerCase().includes(term.value.trim().toLowerCase())),
-)
+const choices = themes.map(({ id, name }, i) => ({
+  id,
+  name,
+  i,
+  isDefault: id === defaultAppearance.theme,
+}))
+const current = computed(() => choices[props.saved])
+const list = computed(() => {
+  const query = term.value.trim().toLowerCase()
+  return choices.filter((t) =>
+    `${t.name} ${t.id}${t.isDefault ? ' 默认主题' : ''}`.toLowerCase().includes(query),
+  )
+})
 let lastPoint = ''
 let timer: ReturnType<typeof setTimeout> | undefined
 function pause() {
@@ -92,9 +101,18 @@ function clearSearch() {
 <template>
   <Popover :open="open" @update:open="change">
     <PopoverTrigger as-child>
-      <button class="field theme-trigger" :disabled="locked" aria-label="选择主题">
-        <Swatch :index="saved" :dark="dark" /><span>{{ themes[saved].name }}</span
-        ><ChevronDown />
+      <button
+        class="field theme-trigger"
+        :disabled="locked"
+        aria-label="选择主题"
+        aria-describedby="saved-theme"
+      >
+        <Swatch :index="saved" />
+        <span id="saved-theme">
+          {{ current.name }}
+          <small v-if="current.isDefault" class="theme-default">默认</small>
+        </span>
+        <ChevronDown />
       </button>
     </PopoverTrigger>
     <PopoverContent
@@ -132,8 +150,10 @@ function clearSearch() {
           @mousedown.prevent
           @click="pick(t.i)"
         >
-          <Swatch :index="t.i" :dark="dark" /><span>{{ t.name }}</span
-          ><Check v-if="saved === t.i" class="checked" />
+          <Swatch :index="t.i" />
+          <span>{{ t.name }}</span>
+          <small v-if="t.isDefault" class="theme-default">默认</small>
+          <Check v-if="saved === t.i" class="checked" />
         </button>
         <p v-if="!list.length" class="empty" role="status">没有匹配的主题</p>
       </div>

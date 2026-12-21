@@ -37,6 +37,7 @@ import { reading } from '../hooks/useBotReading'
 import BotDocument from './BotDocument.vue'
 import { markdownDocument, roundFiles, roundOutcome } from '../schemas/roundOutcome'
 import BotGitResult from './BotGitResult.vue'
+import BotRoundDuration from './BotRoundDuration.vue'
 import BotRunStatus from './BotRunStatus.vue'
 import BotAvatar from './BotAvatar.vue'
 import type { AvatarActivity } from '../schemas/avatar-activity'
@@ -474,6 +475,21 @@ const documentPreview = computed(() => {
   if (!doc) return
   const written = changes.value.some(f => f.after?.trim() === doc.source)
   return { ...doc, written }
+})
+const timing = computed(() => {
+  const snapshot = trace.value
+  return snapshot?.job.id === props.job.id && snapshot.terminal === terminal.value ? snapshot.timing : undefined
+})
+const finish = computed(() => {
+  const iso = timing.value?.finishedAt
+  if (!iso || !terminal.value) return
+  const date = new Date(iso)
+  if (!Number.isFinite(+date)) return
+  return {
+    iso,
+    label: date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+    title: '结束于 ' + date.toLocaleString('zh-CN', { hourCycle: 'h23' }),
+  }
 })
 const timestamp = computed(() => {
   const date = new Date(current.value.createdAt)
@@ -947,7 +963,8 @@ const wakeupPromptOpen = shallowRef(false)
             <BotAvatar :avatar="avatar" :identity="job.bot.assistantId" :size="24" />
           </span>
           <strong>{{ job.bot.assistantName }}</strong>
-          <time :datetime="current.createdAt">{{ timestamp }}</time>
+          <BotRoundDuration v-if="timing && timing.activeMs != null" :timing="timing"
+            :terminal="terminal" :paused="connectionUncertain || checkingResult" />
           <span ref="round-status" :class="terminal ? ['outcome', outcome.tone] : 'muted'" role="status" tabindex="-1" data-bot-round-result>
             <template v-if="checkingResult && !terminal">本轮已结束，正在核对结果</template>
             <template v-else-if="stopping">正在停止</template>
@@ -1293,6 +1310,8 @@ const wakeupPromptOpen = shallowRef(false)
             aria-label="复制答复" title="复制答复" @click="copyAnswer(answer)">
             <Check v-if="copiedReply" /><Copy v-else /><span role="status" class="sr-only">{{ copiedReply }}</span>
           </Button>
+          <time v-if="finish" class="bot-round-finished" :datetime="finish.iso" :title="finish.title"
+            :aria-label="finish.title">{{ finish.label }}</time>
         </div>
         <Dialog v-model:open="evidenceVisible">
           <DialogContent class="bot-evidence max-h-[84dvh] overflow-y-auto sm:max-w-2xl" :data-reading="reading"

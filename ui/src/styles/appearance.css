@@ -49,6 +49,43 @@
   --ap-shadow: none;
   --ap-on: #000;
 }
+:root[data-theme='grok'] {
+  --ap-card: var(--ap-bg);
+  --ap-dim: #626262;
+  --ap-line: #e9e9e9;
+  --ap-edge: #d6d6d6;
+  --ap-sub: #f1f1f1;
+  --ap-tint: #eaeaea;
+  /* Keep small text and filled controls darker than the circular send icon. */
+  --ap-link: color-mix(in srgb, var(--ap-accent) 66%, var(--ap-ink));
+  --ap-keyword: var(--ap-link);
+  --ap-shadow: 0 1px 3px #00000008, 0 4px 14px #0000000a;
+  --grok-sidebar: #f5f5f5;
+  --grok-selection: #e4e4e4;
+  --grok-radius: 12px;
+  --grok-radius-lg: 20px;
+  --grok-pill: 999px;
+  --grok-bubble: linear-gradient(180deg, var(--ap-sub), color-mix(in srgb, var(--ap-ink) 2%, var(--ap-sub)));
+}
+:root[data-theme='grok'][data-scheme='dark'] {
+  --ap-dim: #b3b3b3;
+  --ap-line: #353535;
+  --ap-edge: #505050;
+  --ap-sub: #2b2b2b;
+  --ap-tint: #363636;
+  --ap-link: var(--ap-accent);
+  --ap-on: #121212;
+  --ap-shadow: 0 2px 4px #0002, 0 5px 15px #0003;
+  --grok-sidebar: #1d1d1d;
+  --grok-selection: #3c3c3c;
+}
+:root[data-theme='grok'][data-grok-effect='flat'] {
+  --ap-shadow: none;
+  --grok-radius: 6px;
+  --grok-radius-lg: 8px;
+  --grok-pill: 6px;
+  --grok-bubble: var(--ap-sub);
+}
 :root[data-theme][data-scheme][data-tinted] {
   --legacy-bg: var(--ap-bg);
   --legacy-keyword: var(--ap-keyword);
@@ -136,7 +173,7 @@
     ),
     var(--ap-base);
 }
-:root[data-scheme][data-tinted]:is([data-theme='graphite'], [data-theme='vercel'])
+:root[data-scheme][data-tinted]:is([data-theme='graphite'], [data-theme='vercel'], [data-theme='grok'])
   :is(.app-shell, .app-shell[data-bot-workspace]) {
   background: var(--ap-base);
 }
@@ -174,6 +211,35 @@
 :root[data-theme][data-scheme][data-tinted] :focus-visible {
   outline-color: var(--ap-accent);
 }
+:root[data-theme='grok'][data-scheme][data-tinted] {
+  --workbench-sidebar-surface: var(--grok-sidebar);
+  --workbench-topbar-surface: var(--ap-base);
+  --workbench-glass-blur: none;
+  --workbench-choice-selected: var(--ap-tint);
+  --workbench-choice-edge: var(--ap-edge);
+  --workbench-glass-popup-shadow: var(--ap-shadow);
+  & [data-glass-surface]::after {
+    display: none;
+  }
+  & .workbench-rail {
+    --rail-selection: var(--grok-selection);
+  }
+  & .rail-link::before,
+  & :is(.rail-selection, .panel, .platform-section) {
+    border-radius: var(--grok-radius);
+  }
+  & :is(.topbar-search-pill, .project-shortcut[aria-current], [data-slot='tabs-indicator']) {
+    box-shadow: var(--ap-shadow);
+  }
+  & .topbar-search-pill {
+    border-radius: var(--grok-pill);
+    background: var(--ap-bg);
+    border-color: var(--ap-line);
+  }
+  & .topbar-search-pill:hover {
+    border-color: var(--ap-edge);
+  }
+}
 :root[data-custom-ui] {
   --brand-font-family: var(--ap-sans);
   font-family: var(--ap-sans);
@@ -204,6 +270,9 @@
   }
   :root[data-theme][data-scheme] .app-shell {
     background: var(--ap-bg) !important;
+  }
+  :root[data-theme='grok'] {
+    --grok-bubble: var(--ap-sub);
   }
 }
 @media (forced-colors: active) {
@@ -327,6 +396,102 @@
   & .bot-input[data-slot='input-group'] {
     box-shadow: none;
     background: var(--ap-bg);
+  }
+}
+/* The Bot drawer and topic tabs can also live outside the split panes. */
+:root[data-theme='grok'][data-scheme][data-tinted] {
+  & :is(.pi-workspace.bot-workbench, .bot-nav-sheet, .bot-settings-sheet) {
+    --bot-surface-nav: var(--grok-sidebar);
+    --bot-surface-right: var(--ap-base);
+    --pi-chrome-hover: var(--ap-tint);
+    --pi-chrome-selected: var(--grok-selection);
+    --primary: var(--ap-link);
+    --primary-foreground: var(--ap-on);
+    --foreground: var(--ap-ink);
+    --muted-foreground: var(--ap-dim);
+    --ring: var(--ap-link);
+    --yss-color-primary-control: var(--ap-link);
+    --yss-colors-primary-bg: var(--ap-tint);
+    --yss-colors-border-control: var(--ap-edge);
+  }
+  & .pi-workspace.bot-workbench .bot-pane-main > .bot-stage,
+  & :is(.bot-pane-settings, .bot-pane-settings .bot-settings, .bot-settings-sheet) {
+    background: var(--ap-base);
+  }
+  & :is(.bot-setting-group, .bot-assistant-options > .bot-setting-entry) {
+    border-radius: var(--grok-radius);
+  }
+  & .bot-stage .bot-overview-heading h2,
+  & .bot-overview-filters [data-slot='select-trigger'] {
+    color: var(--ap-ink);
+  }
+  & .bot-overview-filters [data-slot='select-trigger']:not(:focus-visible, [data-state='open']) {
+    border-color: var(--ap-edge);
+    box-shadow: none;
+  }
+  & :is(.bot-pane-nav, .bot-nav-sheet, .bot-navigation) {
+    background: var(--grok-sidebar);
+    color: var(--ap-ink);
+    box-shadow: none;
+    backdrop-filter: none;
+  }
+  & .bot-navigation .bot-entry {
+    border-radius: var(--grok-radius);
+  }
+  & .bot-navigation .bot-entry[data-active='true'] {
+    color: var(--ap-ink);
+    background: var(--grok-selection);
+  }
+  & .bot-navigation .bot-nav-head input,
+  & .bot-topic-bar-topbar .bot-topic-tab[data-active='true'] {
+    color: var(--ap-ink);
+    background: var(--ap-bg);
+    border: 1px solid var(--ap-line);
+    border-radius: var(--grok-pill);
+  }
+  & .bot-topic-bar-topbar .bot-topic-tab[data-active='true'],
+  & .bot-topbar-seg-btn[data-active='true'] {
+    box-shadow: var(--ap-shadow);
+  }
+  & :is(.bot-topbar-pane-segment, .bot-topbar-seg-btn, .bot-scope-pill) {
+    border-radius: var(--grok-pill);
+  }
+  & .app-shell[data-bot-workspace] .bot-round .bot-user p {
+    background: var(--grok-bubble);
+    border-color: var(--ap-line);
+    border-radius: var(--grok-radius-lg) var(--grok-radius-lg) 6px var(--grok-radius-lg);
+    box-shadow: none;
+  }
+  & .bot-round-assistant .conversation-message-body[data-slot='message-content'] {
+    --reading-code-fill: var(--grok-selection);
+    --reading-code-text: var(--ap-dim);
+    background: var(--grok-bubble);
+    border: 1px solid var(--ap-line);
+    border-radius: var(--grok-radius-lg) var(--grok-radius-lg) var(--grok-radius-lg) 6px;
+    padding: 9px 14px;
+  }
+  & .bot-composer .bot-input[data-slot='input-group'] {
+    border-color: var(--ap-edge);
+    background: var(--ap-bg);
+    box-shadow: var(--ap-shadow);
+    border-radius: var(--grok-radius-lg);
+  }
+  & .bot-composer .bot-input .bot-composer-tools {
+    background: transparent;
+    border-color: transparent;
+    backdrop-filter: none;
+    color: var(--ap-dim);
+  }
+  & .bot-navigation .bot-nav-head input:focus,
+  & .bot-composer .bot-input[data-slot]:is(:focus-within, [data-dragging-files]) {
+    border-color: var(--ap-link);
+  }
+  & .bot-composer .bot-send-btn:not(.bot-stop-btn) {
+    background: var(--ap-accent);
+    color: var(--ap-on);
+    &:enabled:hover {
+      background: var(--workbench-action-hover);
+    }
   }
 }
 /* Reserve reading space before the composer takes the remaining height. */

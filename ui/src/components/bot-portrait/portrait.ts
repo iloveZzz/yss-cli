@@ -1,10 +1,15 @@
-import type { BotAvatarChoice as Portrait } from '@yss/protocol/bot-avatar'
+import { chooseBotAvatar, isBotAvatar, type BotAvatarChoice as Portrait } from '@yss/protocol/bot-avatar'
 import diamond from '@/assets/bot/orange.webp'
 import square from '@/assets/bot/mint.webp'
 import cloud from '@/assets/bot/grape.webp'
 import dome from '@/assets/bot/lagoon.webp'
 import capsule from '@/assets/bot/lilac.webp'
 import triangle from '@/assets/bot/honey.webp'
+
+// Current assistants keep the same portrait in the live list and channel thumbnails.
+export function resolveBotPortrait(avatar: Portrait | undefined, identity: string): Portrait {
+  return isBotAvatar(avatar) ? avatar : chooseBotAvatar([], identity)
+}
 
 // Wire names match BotAvatarChoice. Colour and silhouette are independent.
 const outlines = {

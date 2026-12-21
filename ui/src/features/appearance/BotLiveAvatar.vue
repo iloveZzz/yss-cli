@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, useTemplateRef, watch } from 'vue'
 import { useElementVisibility, useEventListener, useTimeoutFn } from '@vueuse/core'
-import { chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '@yss/protocol/bot-avatar'
+import type { BotAvatarChoice } from '@yss/protocol/bot-avatar'
 import { faceOf, type Face, type InteractionState, type Rule, type Style } from '@yss/protocol/bot-interactions'
-import { flatColors } from '@/components/bot-portrait/portrait'
+import { flatColors, resolveBotPortrait } from '@/components/bot-portrait/portrait'
 import { pref } from './appearance'
 import { useChannelMotion } from './useChannelMotion'
 import { useAvatarEnvironment } from './useAvatarEnvironment'
@@ -28,7 +28,7 @@ const emit = defineEmits<{ sleeping: [value: boolean] }>()
 const visible = useElementVisibility(root)
 const { enabled } = useChannelMotion()
 const { sleeping, pointer, wake } = useAvatarEnvironment()
-const portrait = computed(() => isBotAvatar(props.avatar) ? props.avatar : chooseBotAvatar([], props.identity))
+const portrait = computed(() => resolveBotPortrait(props.avatar, props.identity))
 const variant = computed(() => props.variant ?? pref.value.avatarStyle)
 const rules = computed(() => props.preview ?? pref.value.interactions[variant.value])
 const direct = computed(() => props.scene === 'direct')

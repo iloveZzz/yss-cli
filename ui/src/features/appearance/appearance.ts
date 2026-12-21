@@ -18,7 +18,7 @@ import {
   expired,
 } from '@/services/workbench'
 import { getRealtimeClient } from '@/services/realtime-client'
-import { themes, family } from './palettes'
+import { themes, family, grokColors } from './palettes'
 import { reduced, reduceByChoice } from './motion'
 
 type Scope = keyof Appearance | 'reset' | 'zoom' | 'load'
@@ -74,23 +74,33 @@ export const systemDark = useMediaQuery('(prefers-color-scheme: dark)')
 export const dark = computed(
   () => pref.value.mode === 'dark' || (pref.value.mode === 'system' && systemDark.value),
 )
+// The picker and the mounted workspace must resolve the same saved accent, even during preview.
+export function paletteFor(theme: (typeof themes)[number]) {
+  const scheme = dark.value ? 'dark' : 'light'
+  const [bg, ink, accent, base] = theme[scheme]
+  return [bg, ink, theme.id === 'grok' ? grokColors[pref.value.grokColor][scheme] : accent, base]
+}
+const palette = computed(() => paletteFor(activeTheme.value))
 export const appearanceKey = computed(() =>
-  [activeTheme.value.id, dark.value, pref.value.ui, pref.value.code, scale.value].join('/'),
+  [activeTheme.value.id, dark.value, palette.value[2], pref.value.ui, pref.value.code, scale.value].join('/'),
 )
 
-let lastTypography = ''
+let lastLayout = ''
 function applyAppearance() {
   const root = document.documentElement
   const t = activeTheme.value
-  const [bg, ink, accent, base] = dark.value ? t.dark : t.light
+  const [bg, ink, accent, base] = palette.value
   const original = t.id === 'classic' && !dark.value
   const p = pref.value
   const factor = scale.value / 100
-  const typography = [p.ui, p.code, p.term, factor].join('\n')
-  if (lastTypography && lastTypography !== typography) window.dispatchEvent(new Event('yss:before-reflow'))
-  lastTypography = typography
+  // Grok adds padding inside replies, which can also rewrap the visible paragraph.
+  const layout = [p.ui, p.code, p.term, factor, t.id === 'grok'].join('\n')
+  if (lastLayout && lastLayout !== layout) window.dispatchEvent(new Event('yss:before-reflow'))
+  lastLayout = layout
   reduceByChoice.value = p.motion === 'reduce'
   root.dataset.theme = t.id
+  if (t.id === 'grok') root.dataset.grokEffect = p.grokEffect
+  else delete root.dataset.grokEffect
   root.dataset.scheme = dark.value ? 'dark' : 'light'
   root.toggleAttribute('data-tinted', !original)
   root.toggleAttribute('data-reduced', reduced.value)

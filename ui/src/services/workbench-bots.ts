@@ -711,6 +711,7 @@ export interface BotTraceReadOnlyToolCall {
   masked?: boolean
 }
 export interface BotTrace {
+  timing?: { activeMs: number | null; running: boolean; finishedAt: string | null }
   nativeExplorations?: Array<{
     origin?: 'managed'; index?: number; reads?: number
     id: string; parentId: string; parentChildId?: string; depth?: number; at: number; model: string | null; tokens: number | null

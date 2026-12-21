@@ -18,7 +18,9 @@
 .bot-workbench[data-reading] .bot-round-meta strong {
   font-size: 14px;
 }
-.bot-workbench[data-reading] .bot-round-meta time {
+.bot-round-meta .bot-round-duration,
+.bot-round-actions .bot-round-finished {
+  white-space: nowrap;
   font-size: 12px;
   color: var(--workbench-secondary);
   font-variant-numeric: tabular-nums;
@@ -216,7 +218,7 @@
 }
 [data-reading]
   .bot-round
-  :is(.bot-artifact small, .bot-round-meta time, .outcome:not(.warn, .ok), .bot-round-action-btn[data-variant='ghost']),
+  :is(.bot-artifact small, .bot-round-duration, .bot-round-finished, .outcome:not(.warn, .ok), .bot-round-action-btn[data-variant='ghost']),
 [data-reading] .bot-runtime-label,
 [data-reading] .sample-who span {
   color: var(--reading-muted);
@@ -542,7 +544,6 @@
 .bot-workbench[data-reading] .bot-conversation-shell { container: conversation / inline-size; }
 @container conversation (inline-size < 660px) {
   .bot-workbench[data-reading] .bot-history .history-track,
-  .bot-workbench[data-reading] .bot-history .history-preview,
-  .bot-workbench[data-reading] .bot-round-meta time { display: none; }
+  .bot-workbench[data-reading] .bot-history .history-preview { display: none; }
   .bot-workbench[data-reading] .bot-history .history-search { background: var(--card); }
 }

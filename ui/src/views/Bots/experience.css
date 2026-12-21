@@ -96,11 +96,6 @@
     color: #536683;
     background: #e4ebf7;
   }
-  .bot-navigation .bot-nav-head button[data-slot='dropdown-menu-trigger'] {
-    background: var(--desk-action);
-    color: var(--workbench-on-action);
-    &:enabled:hover { background-color: var(--workbench-action-hover); }
-  }
   .bot-topic-bar-topbar .bot-topic-tab[data-active='true'] {
     color: #224fae;
     border-color: #cfdff8;
