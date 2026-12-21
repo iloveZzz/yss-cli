@@ -53,6 +53,7 @@ export interface ConversationGuiControlConfig {
   allowProjectPrototypePreview: boolean
   allowedNativeApps: GuiNativeAppAllowEntry[]
   visionMode: GuiVisionMode
+  captureMode?: 'light' | 'smart' | 'visual'
   autoEchoScreenshots?: boolean
   recordTrace: boolean
   recordVideo: boolean
@@ -171,6 +172,7 @@ export interface GuiEvidenceItem {
   id: string
   jobId: string
   stepId?: string
+  stepCount?: number
   toolCallId?: string
   toolName: string
   actionSummary: string
@@ -178,6 +180,15 @@ export interface GuiEvidenceItem {
   route?: 'semantic' | 'pixel' | 'browser_dom' | 'single_foreground' | 'policy_denied'
   visionSent?: boolean
   visionReason?: string
+  captureMode?: 'light' | 'smart' | 'visual' | 'trace'
+  observation?: 'verified' | 'missing'
+  revision?: string
+  actionExecuted?: boolean
+  clickPoint?: { x: number; y: number }
+  timingsMs?: Record<string, number>
+  scenario?: string
+  assertion?: 'passed' | 'failed' | 'unverified'
+  detail?: string
   redlineCode?: string
   beforeImageFile?: string
   afterImageFile?: string

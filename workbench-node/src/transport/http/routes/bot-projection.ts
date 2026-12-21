@@ -20,3 +20,19 @@ export function redactPaths<T>(value: T): T {
     ? v.replace(/(?:\/(?:Users|home|private|tmp|var|Volumes|opt|mnt|root|srv|Applications)\/|[A-Za-z]:[\\/])[^\s"'，；。]*/gu, '[本机路径]')
     : v)) as T
 }
+
+export function redactGuiApprovalForDsh(raw: unknown, isReadOnlyDsh: boolean): unknown {
+  if (!raw || typeof raw !== 'object') return raw
+  const g = { ...(raw as Record<string, unknown>) }
+  if (typeof g.recheckNotice === 'string' || typeof g.recheckNoticeRedacted === 'string') {
+    const safe = typeof g.recheckNoticeRedacted === 'string' && g.recheckNoticeRedacted.trim()
+      ? g.recheckNoticeRedacted
+      : '当前页面仍停留在非白名单外部页面，等待本机操作者完成跳转回到授权业务页后继续。'
+    g.recheckNotice = safe
+    g.recheckNoticeRedacted = safe
+  }
+  if (isReadOnlyDsh && 'thumbnailMediaFile' in g) {
+    delete g.thumbnailMediaFile
+  }
+  return g
+}

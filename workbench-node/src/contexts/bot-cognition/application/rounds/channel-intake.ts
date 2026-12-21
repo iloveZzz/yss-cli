@@ -116,7 +116,9 @@ export function changeIntake(repo: BotDirectoryRepository, input: unknown, view:
       target.revision = Number(state?.version ?? 0) + 1
     } else if (operation === 'supplement') {
       const answer = selection ? initializationReply(cmd.answer ?? '', selection.candidates) : scaffoldAnswer(cmd.answer ?? '')
-      if (!cmd.answer || cmd.answer.includes('\0') || (cmd.fromComposer && (target.kind !== 'scaffold' || !answer ||
+      if (!cmd.answer || cmd.answer.includes('\0') || (cmd.fromComposer && (
+          target.kind !== 'clarify' && (target.kind !== 'scaffold' || !answer) ||
+          current.continuation || current.intakeId || current.prepared || current.previewOnly ||
           String(current.text).trim() !== cmd.answer || hasContent({ ...current, text: '' }))))
         return conflict()
       const side = target.kind === 'scaffold' && scaffoldAnswer(cmd.answer)

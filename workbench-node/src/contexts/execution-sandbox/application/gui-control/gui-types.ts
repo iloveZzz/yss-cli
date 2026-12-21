@@ -110,6 +110,7 @@ export interface GuiRoundBrokerParams {
   assistantName?: string
   scopeId: string
   checkoutRoot?: string
+  allowViteLaunch?: boolean
   verificationOnly?: boolean
   checkRetryAccess?: () => Promise<void>
   policy: EffectiveGuiControlPolicy
@@ -232,6 +233,17 @@ export interface GuiRoundContext {
   ) => void
 
   // Mutable per-round runtime state
+  review?: import('./browser-observation.js').PreviewReview
+  snapshot?: import('./browser-observation.js').Snapshot
+  lastPageRevision?: string
+  captureChoice?: 'light'|'smart'|'visual'
+  lastCheckpoint?: string
+  archivedShots?: Map<string, string>
+  consecutiveReads?: number
+  step?: { scenario: string; id: string; silent: boolean; checkpoint?: boolean; started: number; revision?: string; count?: number; missingFrame?: boolean }
+  handoffEpoch?: number
+  prototype?: { url: string; tabId?: string; valid: () => boolean; verify?: () => Promise<boolean>; release?: () => void }
+  batchActive?: boolean
   ephemeralPreview?: EphemeralPrototypePreviewServer
   recordingActive: boolean
   recordingSegmentIndex: number

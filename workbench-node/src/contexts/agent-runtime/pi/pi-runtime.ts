@@ -182,6 +182,7 @@ function summarizePiToolCall(op: string, rawArgs: unknown): { displayPath?: stri
       cua_browser_prepare: '准备隔离浏览器',
       cua_get_browser_state: '观测隔离页面',
       cua_browser_navigate: '隔离浏览器导航',
+      cua_browser_run_steps: '核验浏览器场景',
       cua_browser_click: '页面类型化点击',
       cua_browser_type: '页面类型化输入',
       cua_browser_select: '页面下拉选择',
@@ -1592,7 +1593,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         }
       }
 
-      const steerChannel = registerPiSteerChannel(options.runId, child)
+      const steerChannel = registerPiSteerChannel(options.runId, child, queueEvent)
       const cleanupTimersAndSignal = () => {
         steerChannel.dispose()
         if (abortTimer) clearTimeout(abortTimer)
@@ -1699,6 +1700,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
               }))
             }
             child.stdin?.write(JSON.stringify(promptPayload) + '\n')
+            steerChannel.ready()
             continue
           }
 

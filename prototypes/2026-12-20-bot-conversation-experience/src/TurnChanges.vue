@@ -3,10 +3,12 @@ import { computed, h, nextTick, ref, watch } from 'vue'
 import { Button as B } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible'
-import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog'
+import { Sheet, SheetContent, SheetTitle, SheetDescription } from '@/components/ui/sheet'
 import { ConversationMessage } from '@/features/assistant-conversation'
 import {
   Files,
+  PanelRightClose,
+  PanelRightOpen,
   FileDiff,
   ChevronDown,
   Search,
@@ -44,7 +46,15 @@ const visible = ref(false),
   split = ref(false),
   menu = ref(false),
   width = ref(300)
-const compact = computed(() => props.width < 900)
+const viewport = computed(() => props.width)
+const compact = computed(() => viewport.value < 900)
+const hideDirectory = ref(false)
+const drawerWidth = computed(() => compact.value || full.value ? viewport.value : viewport.value * 0.8)
+// Reserve space for both line-number gutters and the diff before docking the 300px directory.
+const maxDirectory = computed(() => Math.min(420, Math.floor(drawerWidth.value - 5 - (split.value ? 820 : 620))))
+const canDock = computed(() => !compact.value && maxDirectory.value >= 300)
+const docked = computed(() => canDock.value && !hideDirectory.value)
+const sideWidth = computed(() => Math.min(width.value, Math.max(220, maxDirectory.value)))
 const selected = ref(''),
   filter = ref(''),
   openDocs = ref<string[]>([]),
@@ -88,6 +98,7 @@ function toggle(list: string[], key: string, on: boolean) {
   if (!on && list.includes(key)) list.splice(list.indexOf(key), 1)
 }
 function fileOpen(file: Change, on: boolean) {
+  if (file.id === selected.value) readingRow = undefined
   toggle(folded.value, file.id, !on)
 }
 function toggleAll() {
@@ -111,19 +122,38 @@ function mark(id: string) {
 }
 // Wait for collapsibles and responsive layout to settle before reading positions.
 let positioning = 0
+// Reflow changes the height of every wrapped line above the reader.
+let readingRow: string | undefined
+function rememberRow(box: HTMLElement, file?: HTMLElement) {
+  const header = file?.querySelector('.tc-filehead')
+  if (!file || !header) return
+  const bounds = box.getBoundingClientRect()
+  if (file.getBoundingClientRect().top >= bounds.top) return
+  const hit = document.elementFromPoint(bounds.left + 12, header.getBoundingClientRect().bottom + 1)
+  const row = hit?.closest<HTMLElement>('[data-diff-row]')
+  if (row && file.contains(row)) readingRow = row.dataset.diffRow
+}
 function keepSelected(restoreFocus = false, alignTop = false) {
   const id = selected.value
-  if (!id || !visible.value || menu.value) return
+  if (!visible.value || menu.value) return
+  if (!id) {
+    if (restoreFocus) nextTick(() => document.getElementById('tc-search')?.focus())
+    return
+  }
   if (positioning) cancelAnimationFrame(positioning)
   positioning = requestAnimationFrame(() => {
     positioning = 0
     const box = pane.value
     const file = target(id)
     if (!visible.value || menu.value || !box || !file || id !== selected.value) return
-    const top = box.getBoundingClientRect().top
+    const { top, height } = box.getBoundingClientRect()
     const bounds = file.getBoundingClientRect()
-    const needed = Math.min(bounds.height, box.clientHeight)
-    if (alignTop || bounds.bottom < top + 44 || bounds.top + needed > top + box.clientHeight + 1) {
+    const needed = Math.min(bounds.height, height)
+    const row = readingRow && file.querySelector(`[data-diff-row="${readingRow}"]`)
+    const header = file.querySelector('.tc-filehead')
+    if (!alignTop && row && header) {
+      box.scrollTop += (row.getBoundingClientRect().top - top - header.getBoundingClientRect().height)
+    } else if (alignTop || bounds.bottom < top + 44 || bounds.top + needed > top + height + 1) {
       box.scrollTop += bounds.top - top
     }
     mark(id)
@@ -136,15 +166,18 @@ function focusTitle(id: string) {
 function scroll() {
   const box = pane.value
   if (!box || positioning || menu.value) return
-  const top = box.getBoundingClientRect().top
+  const { top, bottom } = box.getBoundingClientRect()
   const prev = target(selected.value)?.getBoundingClientRect()
-  if (prev && prev.top >= top - 1 && prev.top < top + box.clientHeight - 42) return
+  readingRow = undefined
+  if (prev && prev.top >= top - 1 && prev.top < bottom - 42) return
   const item = Array.from(box.querySelectorAll<HTMLElement>('.tc-file')).find(
     (el) => el.getBoundingClientRect().bottom > top + 28,
   )
-  if (item?.dataset.key) mark(item.dataset.key)
+  if (item?.dataset.key && item.dataset.key !== selected.value) mark(item.dataset.key)
+  rememberRow(box, item)
 }
 async function jump(file: Change, focus = true) {
+  readingRow = undefined
   menu.value = false
   fileOpen(file, true)
   await nextTick()
@@ -161,6 +194,7 @@ function review(file: Change) {
   filter.value = ''
   menu.value = false
   full.value = false
+  hideDirectory.value = false
   split.value = false
   folded.value = []
   openDocs.value = []
@@ -203,13 +237,12 @@ function showMenu() {
       )?.focus()
     })
 }
-watch([compact, split, full, width, () => props.width], ([small], [wasSmall]) => {
+watch([compact, canDock, docked, split, full, sideWidth, viewport, menu], ([small, available], [wasSmall, wasAvailable]) => {
   if (!visible.value) return
   const active = document.activeElement
-  const hidden =
-    small !== wasSmall &&
-    !!active?.matches('.tc-handle, .tc-tools > button[data-wide], .tc-head > button[data-wide], #tc-picker, .tc-link')
-  if (small !== wasSmall) menu.value = false
+  const hidden = (small !== wasSmall && !!active?.matches('[data-wide]')) ||
+    (available !== wasAvailable && !!active?.matches('.tc-handle, #tc-picker, .tc-directory-toggle, .tc-link'))
+  if (available !== wasAvailable) menu.value = false
   keepSelected(hidden)
 })
 watch(searching, () => {
@@ -240,9 +273,9 @@ function resize(e: PointerEvent) {
   const bar = e.currentTarget as HTMLElement
   bar.setPointerCapture(e.pointerId)
   const x = e.clientX,
-    n = width.value
+    n = sideWidth.value
   bar.onpointermove = (ev) => {
-    width.value = Math.max(220, Math.min(420, n + x - ev.clientX))
+    width.value = Math.max(220, Math.min(maxDirectory.value, n + x - ev.clientX))
   }
   bar.onlostpointercapture = () => {
     bar.onpointermove = null
@@ -276,6 +309,7 @@ watch(visible, (open) => {
     copyRequest++
     cancelAnimationFrame(positioning)
     positioning = 0
+    readingRow = undefined
   }
 })
 const Stats = ({ n }: { n: { add: number; del: number } }) =>
@@ -319,6 +353,7 @@ async function reloadFile(f: Change) {
   focusTitle(f.id)
 }
 async function changeContext(f: Change, row?: Row) {
+  readingRow = undefined
   if (row) toggle(more.value, gapKey(f, row), true)
   else more.value = more.value.filter((key) => !key.startsWith(f.id + '#'))
   await nextTick()
@@ -393,20 +428,21 @@ async function changeContext(f: Change, row?: Row) {
       </div>
     </Collapsible>
     <div v-else-if="permission" role="status" class="tc-warning"><LockKeyhole />查看权限已收回，无法展示本轮文件。</div>
-    <Dialog v-model:open="visible">
-      <DialogContent
+    <Sheet v-model:open="visible">
+      <SheetContent
+        side="right"
         :layer-z-index="90"
         class="tc-workspace"
-        :data-full="full"
+        :data-full="compact || full"
         :data-reading="reading"
-        :style="{ ...typography, '--tc-side': width + 'px' }"
+        :style="{ ...typography, '--tc-side': sideWidth + 'px' }"
         :show-close-button="false"
         @open-auto-focus="loaded"
         @close-auto-focus="back"
         @escape-key-down="escape"
       >
-        <DialogDescription class="sr-only"
-          >只读审阅当轮变更，按 Escape 退出。文件及内容均为离线样例。</DialogDescription
+        <SheetDescription class="sr-only"
+          >只读审阅当轮变更，按 Escape 退出。文件及内容均为离线样例。</SheetDescription
         >
         <header class="tc-head">
           <B variant="ghost" size="sm" @click="visible = false"><ArrowLeft />返回对话</B>
@@ -414,7 +450,7 @@ async function changeContext(f: Change, row?: Row) {
             >{{ team ? '成员来源' : state === 'running' ? '截至目前' : permission >= 2 ? '可见变更' : '本轮' }} ·
             {{ entry.time }}</span
           >
-          <DialogTitle class="tc-prompt" :title="entry.q">{{ entry.q }}</DialogTitle>
+          <SheetTitle class="tc-prompt" :title="entry.q">{{ entry.q }}</SheetTitle>
           <span class="tc-count">{{ countLabel }}</span>
           <Stats v-if="summary.count && !team" :n="summary" />
           <small v-if="summary.count && summary.count < files.length">仅计 {{ summary.count }} 项</small>
@@ -431,7 +467,7 @@ async function changeContext(f: Change, row?: Row) {
         </header>
         <div ref="controls" class="tc-controls">
           <div class="tc-tools">
-            <B v-if="compact" id="tc-picker" variant="outline" size="sm" :aria-expanded="menu" @click="showMenu"
+            <B v-if="!canDock" id="tc-picker" aria-controls="tc-index" variant="outline" size="sm" :aria-expanded="menu" @click="showMenu"
               ><Files />文件<ChevronDown
             /></B>
             <div class="tc-find">
@@ -451,6 +487,11 @@ async function changeContext(f: Change, row?: Row) {
             <B v-if="!compact" data-wide variant="ghost" size="sm" :aria-pressed="split" @click="split = !split"
               ><AlignJustify v-if="split" /><Columns2 v-else />{{ split ? '单栏显示' : '并排比较' }}</B
             >
+            <B v-if="canDock" class="tc-directory-toggle" aria-controls="tc-index" variant="ghost" size="icon-sm"
+              :aria-expanded="docked" :title="docked ? '收起文件目录' : '展开文件目录'"
+              :aria-label="docked ? '收起文件目录' : '展开文件目录'" @click="hideDirectory = !hideDirectory">
+              <PanelRightClose v-if="docked" /><PanelRightOpen v-else />
+            </B>
           </div>
           <div v-if="state === 'limits'" class="tc-sim">
             <span>模拟 · {{ ['部分内容不可读', '正文已受限', '仅后端可见'][permission] }}</span>
@@ -470,7 +511,7 @@ async function changeContext(f: Change, row?: Row) {
         </div>
         <div class="tc-body">
           <div
-            v-show="!compact || !menu"
+            v-show="!menu"
             ref="pane"
             class="tc-patches"
             role="region"
@@ -537,7 +578,7 @@ async function changeContext(f: Change, row?: Row) {
                     <B v-if="r.gap" variant="ghost" class="tc-gap" @click="changeContext(f, r)"
                       >展开 {{ r.gap.length }} 行上下文</B
                     >
-                    <div v-else-if="split && !compact" class="tc-pair">
+                    <div v-else-if="split && !compact" class="tc-pair" :data-diff-row="j">
                       <div
                         v-for="(l, k) in [r.left, r.right]"
                         :key="k"
@@ -550,15 +591,15 @@ async function changeContext(f: Change, row?: Row) {
                         /></template>
                       </div>
                     </div>
-                    <div v-else-if="r.same" class="tc-line">
+                    <div v-else-if="r.same" class="tc-line" :data-diff-row="j">
                       <span>{{ r.left?.n }}</span><span>{{ r.right?.n }}</span
                       ><i /><Code v-if="r.left" :line="r.left" />
                     </div>
                     <template v-else>
-                      <div v-if="r.left" class="tc-line tc-minus">
+                      <div v-if="r.left" class="tc-line tc-minus" :data-diff-row="j">
                         <span>{{ r.left.n }}</span><span /><i>−</i><Code :line="r.left" />
                       </div>
-                      <div v-if="r.right" class="tc-line tc-plus">
+                      <div v-if="r.right" class="tc-line tc-plus" :data-diff-row="j">
                         <span /><span>{{ r.right.n }}</span
                         ><i>+</i><Code :line="r.right" />
                       </div>
@@ -569,20 +610,20 @@ async function changeContext(f: Change, row?: Row) {
             </Collapsible>
           </div>
           <div
-            v-if="!compact"
+            v-if="docked"
             class="tc-handle"
             role="separator"
             tabindex="0"
             aria-label="文件目录宽度"
             aria-orientation="vertical"
-            :aria-valuenow="width"
+            :aria-valuenow="sideWidth"
             :aria-valuemin="220"
-            :aria-valuemax="420"
+            :aria-valuemax="maxDirectory"
             @pointerdown="resize"
-            @keydown.left.prevent="width = Math.min(420, width + 10)"
-            @keydown.right.prevent="width = Math.max(220, width - 10)"
+            @keydown.left.prevent="width = Math.min(maxDirectory, sideWidth + 10)"
+            @keydown.right.prevent="width = Math.max(220, sideWidth - 10)"
           />
-          <nav v-show="!compact || menu" ref="directory" class="tc-index" aria-label="文件目录">
+          <nav v-show="docked || menu" id="tc-index" :data-picker="menu" ref="directory" class="tc-index" aria-label="文件目录">
             <div class="tc-directory">文件目录 · {{ matching.length }}</div>
             <div v-if="!matching.length" class="tc-note">没有匹配文件</div>
             <template v-for="g in grouped(matching)" :key="g.group">
@@ -609,7 +650,7 @@ async function changeContext(f: Change, row?: Row) {
             </template>
           </nav>
         </div>
-      </DialogContent>
-    </Dialog>
+      </SheetContent>
+    </Sheet>
   </div>
 </template>

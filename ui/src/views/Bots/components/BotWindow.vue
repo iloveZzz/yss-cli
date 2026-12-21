@@ -101,31 +101,44 @@ const slices = computed(() => {
   return { shown, after: offsets[length]! - cursor }
 })
 
+function rememberHeight(el: HTMLElement, key: string, height: number) {
+  if (!height || heights.get(key) === height || el.querySelector('.bot-reply-pending, .bot-round-loading')) return
+  heights.set(key, height)
+  if (heights.size > 16000) heights.delete(heights.keys().next().value!)
+  dirty = true
+}
+
 function update() {
   frame = undefined
   if (!viewport || !root.value) return
   const rect = layoutRect(root.value)
-  if (dirty) {
-    dirty = false
-    revision.value++
-  }
   width.value = Math.max(1, Math.round(rect.width))
   const h = viewport.clientHeight
-  const y = layoutRect(viewport).top - rect.top
+  const top = layoutRect(viewport).top
+  const y = top - rect.top
   const from = y - h * 1.5
   const to = y + h * 2.5
   const keep = new Set<string>()
   const selection = window.getSelection()
+  const { indices, rows } = metrics.value
   for (const [id, el] of nodes) {
-    const i = layout.value.indices.get(id)
+    const i = indices.get(id)
     if (i === undefined) continue
-    const { offsets } = layout.value
-    if (offsets[i]! <= y + 4 * h && offsets[i + 1]! >= y - 3 * h) {
+    // A version change can invalidate the height without triggering ResizeObserver.
+    // Keep mounted rows by their actual bounds, even while other rows are estimates.
+    const bounds = layoutRect(el)
+    const key = rows[i]!.key
+    if (!heights.has(key) && Math.round(bounds.width) === width.value) rememberHeight(el, key, bounds.height)
+    if (bounds.top <= top + 4 * h && bounds.bottom + props.gap >= top - 3 * h) {
       keep.add(id)
     } else if (el.contains(document.activeElement) || (selection && !selection.isCollapsed && selection.containsNode(el, true)) ||
         el.querySelector(preserveSelector)) {
       keep.add(id)
     }
+  }
+  if (dirty) {
+    dirty = false
+    revision.value++
   }
   if (keep.size !== retained.value.size || [...keep].some(id => !retained.value.has(id))) retained.value = keep
   const old = range.value
@@ -141,18 +154,14 @@ const observer = new ResizeObserver(entries => {
     const el = entry.target as HTMLElement
     const id = el.dataset.windowId
     if (!id || nodes.get(id) !== el || !el.isConnected) continue
-    const index = layout.value.indices.get(id)
+    const index = metrics.value.indices.get(id)
     if (index === undefined) continue
     // A splitter resize can deliver row measurements before the next frame
     // updates the window width. Store each observation at its actual width.
     const pixels = Math.round(entry.contentRect.width)
     if (!pixels) continue
     const key = heightKey(props.items[index]!, pixels)
-    const height = entry.borderBoxSize[0]?.blockSize ?? el.offsetHeight
-    if (!height || heights.get(key) === height || el.querySelector('.bot-reply-pending, .bot-round-loading')) continue
-    heights.set(key, height)
-    if (heights.size > 16000) heights.delete(heights.keys().next().value!)
-    dirty = true
+    rememberHeight(el, key, entry.borderBoxSize[0]?.blockSize ?? el.offsetHeight)
   }
   schedule()
 })

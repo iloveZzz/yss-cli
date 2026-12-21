@@ -12,7 +12,7 @@
       "@/registry/new-york-v4/ui/*": ["./src/components/ui/*"],
       "@yss/protocol": ["../../workbench-node/src/protocol/index.ts"],
       "@yss/protocol/*": ["../../workbench-node/src/protocol/*"],
-      "@/features/appearance": ["../../ui/src/features/appearance/motion.ts"]
+      "@/features/appearance": ["./src/appearance.ts"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.vue", "vite.config.ts"]

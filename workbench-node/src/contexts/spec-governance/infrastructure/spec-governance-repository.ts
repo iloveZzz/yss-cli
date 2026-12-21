@@ -340,6 +340,14 @@ export class SpecGovernanceRepository {
     return this.store.deleteExtension('externalLink', identifier.parse(linkId))
   }
 
+  composerPreferences(update?: { append?: boolean; modifier?: boolean }) {
+    const read = () => {
+      const saved = this.store.extensionById(UI_PREFERENCE_KIND, 'botComposer')
+      return { append: saved?.append !== false, modifier: saved?.modifier === true }
+    }
+    return update ? this.store.saveExtension(UI_PREFERENCE_KIND, 'botComposer', () => ({ ...read(), ...update })) : read()
+  }
+
   getAppearance() {
     return storedAppearance.parse(this.store.extensionById(UI_PREFERENCE_KIND, 'appearance') ?? {})
   }

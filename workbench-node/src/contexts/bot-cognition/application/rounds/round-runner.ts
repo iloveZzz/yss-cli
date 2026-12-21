@@ -228,6 +228,12 @@ export async function executeRound(
         onEvent: (kind, payload) => {
           if (kind === 'botModelCall' && asObject(payload).status === 'running') toolBridge?.nextModelRequest?.()
           if (kind === 'piTool' || kind === 'botModelCall') payload = redactToolFields(payload)
+          if (kind === 'botSteerStatus') {
+            const run = ctx.activeJobs.get(jobId)
+            const event = asObject(payload)
+            if (run && run.pendingSteerRequestId === event.requestId &&
+                (event.status === 'consumed' || event.status === 'accepted' || event.status === 'rejected')) delete run.pendingSteerRequestId
+          }
           if (host === 'opencode' && kind === 'botSteerStatus') {
             const { steerId, requestId, status } = asObject(payload)
             const guide = ctx.activeJobs.get(jobId)?.openCodeGuidance?.get(String(steerId))

@@ -104,8 +104,8 @@ export function deferredBrowser(p: GuiRoundBrokerParams, media: GuiMediaStore,
       notify('ready')
       return
     }
-    const evidence = media.listEvidenceItems(jobId).find(e =>
-      e.jobId === jobId && e.toolCallId === callId && e.toolName === 'cua_get_browser_state' && e.outcome === 'confirmed')
+    const evidence = media.listEvidenceItems(jobId).findLast(e =>
+      e.jobId === jobId && e.toolCallId === callId && (e.toolName === 'cua_get_browser_state' || e.observation === 'verified') && e.outcome === 'confirmed')
     if (!evidence) return
     observing.item.status = 'passed'
     observing.item.evidence = [evidence.id]
@@ -154,9 +154,9 @@ export function deferredBrowser(p: GuiRoundBrokerParams, media: GuiMediaStore,
       !/token|password|secret|密码|验证码|[\r\n]/i.test(args.verify_text) ? args.verify_text.trim() : undefined
     if (args.verify_text !== undefined && !expectedText)
       return failure('INVALID_ARGS', '请提供 1 至 120 个字符的非敏感核对文案。')
-    const key = JSON.stringify([target.target, target.targetDigest, expectedText])
+    const key = JSON.stringify([target.target, target.targetDigest, expectedText, args.capture_mode])
     let item = progress.items.find(i => i.target === target.target && i.targetDigest === target.targetDigest && i.expectedText === expectedText)
-    if (cached?.key === key) return cached.result
+    if (!file && cached?.key === key) return cached.result
     if (!file && waiting && !retrying) {
       if (waiting.item !== item && !item) {
         progress.items.push({ id: randomUUID(), sourceRoundId: jobId, ...target, expectedText,
@@ -244,7 +244,7 @@ export function deferredBrowser(p: GuiRoundBrokerParams, media: GuiMediaStore,
       if (name !== 'cua_get_browser_state') cached = undefined
       const callId = call || randomUUID()
       const result = await broker.invokeTool(name, args, callId)
-      if (name === 'cua_get_browser_state') observe(result, callId)
+      if (name === 'cua_get_browser_state' || result.structured?.structured) observe(result, callId)
       return result
     }),
     async cleanup(opts) {

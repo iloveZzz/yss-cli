@@ -8,7 +8,7 @@ import {
   applyV5SchemaMigration, eventIndex, expectedSchemaObjects, extensionSchema, modelSchema, receiptsTable, v5DataVersion,
 } from './kernel/storage/workbench-schema.js'
 import { deleteProjectCore, retireWorkflowRows } from './kernel/storage/project-core.js'
-import { botAvatarActivity, botSidebarReplies, matchesAvatarFailure } from './kernel/storage/bot-navigation.js'
+import { guidanceEvents, botAvatarActivity, botSidebarReplies, matchesAvatarFailure } from './kernel/storage/bot-navigation.js'
 import { overviewRowsRaw } from './kernel/storage/overview-rows.js'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -999,6 +999,8 @@ export class WorkbenchStore {
     }))
     return { items, hasMore: rows.length > items.length, nextAfter: items.at(-1)?.id ?? after }
   }
+
+  guidanceEvents(ids: string[]) { return guidanceEvents(this.db, ids, object) }
 
   firstJobEventPayload(id: string, kind: string): ModelRow | null {
     const row = this.db.prepare('SELECT payload FROM job_events WHERE job_id=? AND kind=? ORDER BY id LIMIT 1').get(id, kind)

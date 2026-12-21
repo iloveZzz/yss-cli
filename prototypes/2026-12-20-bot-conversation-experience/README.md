@@ -1,8 +1,8 @@
-# Bot 对话界面与执行结果反馈 · 高保真原型 v0.7
+# Bot 对话界面与执行结果反馈 · 高保真原型 v0.8
 
-[打开离线原型](dist/index.html) · [主规格 v0.3](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-spec.md) · [交互说明 v0.5](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-interaction.md) · [本次复核与待验证范围](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-interaction.md#turn-review)
+[打开离线原型](dist/index.html) · [主规格 v0.3](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-spec.md) · [交互说明 v0.6](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-interaction.md) · [本次复核与待验证范围](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-interaction.md#turn-review)
 
-浏览器直接打开 HTML，默认演示「跨工程变更」。在答复下看两工程合计 22 个文件，点文件直达当轮差异，或从「审阅变更」看整轮。样例无网络依赖，搜索、重读、撤权与写入均使用本页模拟数据。本版设计已获准实施，正式工作台的[本地验收与范围](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-spec.md#turn-acceptance)见主规格第 6 节。
+浏览器直接打开 HTML，默认演示「跨工程变更」。在答复下看两工程合计 22 个文件，点文件直达当轮差异，或从「审阅变更」看整轮。样例无网络依赖，搜索、重读、撤权与写入均使用本页模拟数据。正式工作台的[本地验收与范围](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-spec.md#turn-acceptance)见主规格第 6 节。
 
 [清单](preview/turn-files.png) · [审阅](preview/turn-review.png) · [并排](preview/turn-split.png) · [窄窗清单](preview/turn-small.png) · [窄窗审阅](preview/turn-narrow.png) · [内容受限](preview/turn-limits.png)
 
@@ -29,7 +29,9 @@
 
 ## 本版修复与复验
 
-从 v0.6 更新至 v0.7。场景 12 点最后一项，全部收放并切换并排、单栏和窄窗，核对目录与差异。返回追问「这轮修改了哪些文件？」。场景 14 对照逐级撤权前后的「执行依据」，另试矮窗下复制失败、重新读取及键盘回焦。实测结果与模拟边界见[复核记录](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-interaction.md#turn-review)。
+v0.8 改用右侧抽屉。试将窗口从 1440 px 缩至 1024 px，抽屉保持 80% 宽，右侧目录收进「文件」，仍可并排。小于 900 px 时使用全宽单栏。离线原型沿用经典浅色，多主题在工作台验证。
+
+v0.7 复核路径保留。场景 12 点最后一项，全部收放并切换并排、单栏和窄窗，核对目录与差异。返回追问「这轮修改了哪些文件？」。场景 14 对照逐级撤权前后的「执行依据」，另试矮窗下复制失败、重新读取及键盘回焦。实测结果与模拟边界见[复核记录](../../docs/spec/2026-12-20-bot-conversation-experience/2026-12-20-bot-conversation-experience-interaction.md#turn-review)。
 
 ## 建议走查
 
@@ -49,8 +51,8 @@
 
 ## 现有项目复用范围
 
-- v0.6 在[原型页面](src/App.vue)内接入[本轮清单与审阅](src/TurnChanges.vue)，沿用现有 Button、Dialog、Collapsible、Input 和 ConversationMessage。[样例版本与差异](src/turnChanges.ts)使用 diff 8.0.3 比较本地文本，见[许可](DIFF-LICENSE.txt)。[审阅样式](src/turnChanges.css)只服务当前原型。样例不连接真实工程或复用历史对话的私有内容。
-- 在本目录执行 `pnpm install --frozen-lockfile`、`pnpm build` 可重新生成单文件。构建依赖相邻工作台源码和已安装的 UI 依赖。v0.7 离线文件按工作台基线 `86e23582` 隔离复建并核对，使用其他工作树版本时请注意共享组件的差异。直接审阅离线成品无需重新构建。
+- 在[原型页面](src/App.vue)内接入[本轮清单与审阅](src/TurnChanges.vue)，沿用现有 Button、Sheet、Collapsible、Input 和 ConversationMessage。[样例版本与差异](src/turnChanges.ts)使用 diff 8.0.3 比较本地文本，见[许可](DIFF-LICENSE.txt)。[审阅样式](src/turnChanges.css)只服务当前原型。样例不连接真实工程或复用历史对话的私有内容。
+- 在本目录执行 `pnpm install --frozen-lockfile`、`pnpm build` 可重新生成单文件。构建依赖相邻工作台源码和已安装的 UI 依赖。v0.8 由工作台基线 `7f66ac39` 与本次工作树中的 Sheet 组件构建。直接审阅离线成品无需重新构建。
 
 - [构建配置](vite.config.ts) 将组件引用定位到当前工作树的 `ui/src`，加载工作台 PostCSS 配置并截取 App 外框样式。[入口](src/main.ts) 按原有层次引入全局、玻璃、外观、Pi 工作区、Bot 工作区、体验和频道样式。保留项目浅色经典主题、工作台色板、头像与图标。优化模式在消息和预览中应用选中的排版。
 - [对话页面](src/App.vue) 使用 WorkbenchTopBar、BotTopicTabs、BotSidebar、BotDirectBar、BotHistoryRail、BotComposerInput、BotRunStatus、BotAvatar、ConversationMessage 和现有基础组件。单聊运行设置留在顶栏，频道设置保留在输入区，现状模式保留消息左侧定位。优化模式按 FR-09 将同一定位组件放到右侧，窄窗通过查找定位。支持点名、技能候选与话题间草稿。见[主要来源与文件摘要](component-sources.json)。

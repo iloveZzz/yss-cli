@@ -148,7 +148,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     const settings = channelOwner.value?.settings
     const route = channelMessage(text, [], channelRoles.value, lookup,
       { routing: settings?.routing, hostId: hostId.value, defaultId: settings?.defaultAssistantId })
-    const original = active.value?.bot.assistantId ?? view.value?.rounds.at(-1)?.bot.assistantId
+    const original = active.value?.bot.assistantId
     const id = selectedId || original || (route.mode === 'answer' ? settings?.defaultAssistantId :
       route.mode === 'direct' && !route.independent ? route.id : undefined)
     const bot = catalog.value?.catalog.assistants.find(a => a.id === id && !a.archived)
@@ -769,6 +769,21 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     return record.saving
   }
 
+  function acknowledgeSupplement(key: string, version: number, changes: number, cleared?: number) {
+    const record = editors[key]
+    if (!record || record.version !== version || !cleared) return
+    record.version = cleared
+    if (record.changes !== changes) {
+      cacheDraft(key, record)
+      return
+    }
+    writeLocal(localDraftKey(key), undefined)
+    Object.assign(record, { text: '', assistantId: null, recipientIds: [], needsRecipient: false,
+      reference: null, images: [], composerReferences: [], expectedDelivery: [],
+      selectRecipient: false, reviewedRoute: undefined, confirmedTarget: undefined })
+    draftStore.hydrateFromServerIfClean(key, '', cleared)
+  }
+
   function updateRound(job: BotRound) {
     if (stopRequests[job.bot.conversationId] === job.id && terminalJob(job.status)) finishStop(job.bot.conversationId)
     const activeView = view.value
@@ -778,6 +793,12 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
       || terminalJob(existing.status) && !terminalJob(job.status)
       || existing.updatedAt === job.updatedAt && existing.status === job.status)) return
     const justSettled = terminalJob(job.status) && !terminalJob(existing?.status ?? '')
+    if (existing) job = {
+      ...job,
+      turnInput: job.turnInput ?? (existing.status === job.status ? existing.turnInput : undefined),
+      turnInputReason: job.turnInputReason ?? (existing.status === job.status ? existing.turnInputReason : undefined),
+      supplements: job.supplements ?? existing.supplements,
+    }
     const next = existing ? activeView.rounds.map(row => row.id === job.id ? job : row) : [...activeView.rounds, job]
     const interrupted = justSettled && ['interrupted', 'recoveryRequired'].includes(job.status)
     view.value = { ...activeView, rounds: next,
@@ -800,7 +821,12 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
           ...(res.conversation.version > current.conversation.version ? { conversation: {
             ...res.conversation, draft: current.conversation.draft, matterDrafts: current.conversation.matterDrafts,
           } } : {}),
-          ...(source ? { rounds: current.rounds.map(row => row.id === source.id && row.updatedAt <= source.updatedAt ? source : row) } : {}),
+          rounds: current.rounds.map(row => {
+            if (source && row.id === source.id && row.updatedAt <= source.updatedAt) return source
+            if (row.id !== job.id) return row
+            const latest = res.rounds.at(-1)
+            return { ...row, turnInput: latest?.turnInput, supplements: latest?.supplements ?? row.supplements }
+          }),
           canvases:res.canvases ?? current.canvases, contextSession:res.contextSession,
           ...(current.structuredInputs === activeView.structuredInputs && res.structuredInputs
             ? { structuredInputs: res.structuredInputs } : {}),
@@ -1454,7 +1480,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   }
 
   void refreshCatalog()
-  return { infoQuery, approveWrites, writeSummary, callableMembers, moveIntake, receiving, channelRoles, memberName, previewRoute, routeQueue, opinionSource, sharedAnswers, toggleOpinion, previewCleanup, executeCleanup, seenReplies, channelRoster, intent, channelProject, effectiveChannelProject, recipientUnassigned, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, hostId,
+  return { acknowledgeSupplement, infoQuery, approveWrites, writeSummary, callableMembers, moveIntake, receiving, channelRoles, memberName, previewRoute, routeQueue, opinionSource, sharedAnswers, toggleOpinion, previewCleanup, executeCleanup, seenReplies, channelRoster, intent, channelProject, effectiveChannelProject, recipientUnassigned, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, hostId,
     routeChanged, routeReview, dispatchRoute, reviewRoute, retryKey, chooseRetryModel, selector, conversationReadError,
     switchingTo: navigation.switchingTo, initialDirect: (id: string) => navigation.initial(id)?.direct,
     inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,

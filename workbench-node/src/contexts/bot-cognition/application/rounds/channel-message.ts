@@ -76,6 +76,8 @@ export async function routeMessage(ctx: RoundRuntimeContext, conv: ModelRow, cha
       follow: replyTarget(rounds, conv.contextStart, asObject(draft.reference), current.capability),
       images: !!req.images?.length,
     })
+    if (internal?.queuedDraft && (route.omitReference && draft.reference || route.mode === 'clarify'))
+      conflict('原引用或分配方式已变化，请核对原消息。')
     const coordinate = route.mode === 'coordinate'
     if ((coordinate ? current.hostId : route.id ?? current.defaultAssistantId) !== req.assistantId ||
         req.expectedHostId && req.expectedHostId !== current.hostId) conflict('接收成员已变化，请重新发送。')
@@ -109,7 +111,7 @@ export async function routeMessage(ctx: RoundRuntimeContext, conv: ModelRow, cha
       ...(req.approveChannelWrites && { approvedChannelWrites: req.approveChannelWrites }),
     },
     verify(live: ModelRow) {
-      if (!internal?.fromGuidance && JSON.stringify(draftFor(live)) !== JSON.stringify(draft)) conflict('草稿已变化。')
+      if (!internal?.fromGuidance && !internal?.queuedDraft && JSON.stringify(draftFor(live)) !== JSON.stringify(draft)) conflict('草稿已变化。')
       if (JSON.stringify(resolve()) !== JSON.stringify(first)) conflict('接收范围已变化。')
     },
   }

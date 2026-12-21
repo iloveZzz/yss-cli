@@ -62,6 +62,7 @@ import {
   maybeEchoKeyNodeScreenshot,
   recordGuiToolEvidence,
 } from './gui-broker-media.js'
+import { runBrowserScenario } from './browser-scenario.js'
 import { buildGuiToolDefinitions, prototypeRequest } from './gui-tool-pack.js'
 import type {
   ActiveGuiRoundRecord,
@@ -288,6 +289,7 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     if (ctx.activeRecord.waitingApproval) {
       return { ok: true, message: '当前轮次已处于人工接管挂起态，请直接操作内置浏览器后点击继续。', state: 'paused_immediately' }
     }
+    ctx.handoffEpoch = (ctx.handoffEpoch ?? 0) + 1
     ctx.userPauseRequested = true
     if (ctx.inFlightEmbeddedTool) {
       return { ok: true, message: '已收到暂停请求，当前原子动作落定后将立即切入人工接管态。', state: 'pause_pending_atomic_step' }
@@ -304,6 +306,8 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
   }
 
   const releaseBrowserAndLeases = async (cleanupOpts?: { crashed?: boolean }) => {
+    ctx.prototype?.release?.()
+    ctx.prototype = undefined
     const closedPreviewOrigin = ctx.ephemeralPreview?.origin
     if (ctx.ephemeralPreview) {
       await ctx.ephemeralPreview.close().catch(() => undefined)
@@ -419,7 +423,12 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     toolName: string,
     rawArgs: Record<string, unknown>,
     toolCallId?: string,
+    batchStep = false,
   ): Promise<CuaToolCallResult> => {
+    if (ctx.batchActive && !batchStep) {
+      const message = '当前场景仍在执行，请等本次结果再操作。'
+      return { ok:false, isError:true, errorCode:'BROWSER_BUSY', rawText:message, content:[{type:'text',text:message}] }
+    }
     if (ctx.revoked) {
       return {
         ok: false,
@@ -432,6 +441,9 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
 
     const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {}
 
+    if (toolName === 'cua_browser_run_steps') {
+      return runBrowserScenario(ctx, args, toolCallId, (name, step, id) => invokeTool(name, step, id, true))
+    }
     // Governed guide (FR-02.3: never passthrough upstream get_guide)
     if (toolName === 'cua_get_guide') {
       const guideText = getGovernedGuiGuide(
@@ -579,6 +591,8 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
       session: sessionTag,
     }
     delete driverArgs.observe_after
+    delete driverArgs.since_revision
+    delete driverArgs.checkpoint
     delete driverArgs.include_raw_json
     if (isLightweightCapture) {
       delete driverArgs.target

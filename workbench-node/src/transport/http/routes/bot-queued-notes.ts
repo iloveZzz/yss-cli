@@ -8,6 +8,25 @@ import { requireBotDetail } from './bot-projection.js'
 import { matterRights } from './bot-matters.js'
 
 export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContext) {
+  function localManager(request: import('express').Request) {
+    const session = ctx.sessionView(request.get('authorization'))
+    return !!session && (session.kind === 'owner' || session.kind === 'local') && !session.readOnly &&
+      !session.jobId && !session.specId && !extractActor(request).delegatedBy &&
+      matterRights(ctx, request).permissions.canManage
+  }
+  function requireQueueOwner(request: import('express').Request, id: string) {
+    if (!localManager(request)) throw new WorkbenchError('FORBIDDEN', '仅可从本机工作台管理待发送消息。', 403)
+    const view = ctx.bots.conversation(id)
+    if (view.conversation.archived || view.conversation.delegationIsolated || view.contextSession?.invalidatedNeedsFresh)
+      throw new WorkbenchError('CONFLICT', '原话题已失效，不能修改待发送消息。', 409)
+  }
+  app.post('/api/bots/conversations/:id/queued-notes/reorder', (request, response) => {
+    requireBotDetail(request)
+    const id = opaqueId.parse(request.params.id)
+    requireQueueOwner(request, id)
+    ctx.queuedNotes.reorder(id, request.body)
+    response.json({ ok: true })
+  })
   // === FR-04: Persistent Next-Turn Queue (`queue`) — NO volatile steer ===
   app.get('/api/bots/queued-notes', (request, response) => {
     const targetKind =
@@ -22,7 +41,8 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
     requireBotDetail(request)
     const includeTerminal = request.query.includeTerminal === '1'
     response.json({
-      items: ctx.queuedNotes.list({ targetKind, targetId, includeTerminal }).map(note => note.taskAccess
+      items: ctx.queuedNotes.list({ targetKind, targetId, includeTerminal })
+        .filter(note => !note.manualRequestId || localManager(request)).map(note => note.taskAccess
         ? { ...note, currentPermission: ctx.bots.queuedPermission(note.taskAccess) } : note),
     })
   })
@@ -37,8 +57,11 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
   })
 
   function checkQueueRevision(req: import('express').Request) {
-    if (ctx.sessionView(req.get('authorization'))?.kind !== 'mobile') return
     const note = ctx.queuedNotes.get(req.params.id)
+    if (note.manualRequestId) requireQueueOwner(req, note.targetId)
+    if (note.manualRequestId && req.body?.expectedRevision !== note.revision)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '补充已变化，请核对最新消息。', 409)
+    if (ctx.sessionView(req.get('authorization'))?.kind !== 'mobile') return
     if (
       note.targetKind !== 'conversation' ||
       ctx.bots.conversation(note.targetId).conversation.delegationIsolated ||
@@ -71,7 +94,8 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
   app.post('/api/bots/queued-notes/:id/requeue', (request, response) => {
     requireBotDetail(request)
     const note = ctx.queuedNotes.get(opaqueId.parse(request.params.id))
-    if (request.body?.expectedRevision !== undefined && request.body.expectedRevision !== note.revision)
+    if (note.manualRequestId) requireQueueOwner(request, note.targetId)
+    if ((note.manualRequestId || request.body?.expectedRevision !== undefined) && request.body?.expectedRevision !== note.revision)
       throw new WorkbenchError('CONCURRENT_CHANGE', '补充已变化，请重新核对。', 409)
     let channelNote = false
     if (note.targetKind === 'mandate') {
@@ -137,7 +161,24 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
       if (conv.delegationIsolated || (mobile?.kind === 'mobile' && !Array.isArray(request.body?.expectedNotes)))
         throw new WorkbenchError('FORBIDDEN', '请在原话题核对队列。', 403)
       if (matterId) throw new WorkbenchError('CONFLICT', '历史补充仅保留原文，请在频道重新发送。', 409)
-      const { notes, combinedPrompt } = ctx.queuedNotes.consumeReadyToSend(
+      const head = ctx.queuedNotes.list({ targetKind: 'conversation', targetId: convId })
+        .find(n => !n.matterId && n.status === 'readyToSend')
+      if (head?.manualRequestId) {
+        requireQueueOwner(request, convId)
+        if (!Array.isArray(request.body?.expectedNotes) || request.body.expectedNotes[0]?.id !== head.id ||
+            head.projectId !== (projectId ?? null) || conv.archived ||
+            (conv.runtime == null && (!request.body.deliveryTag || !matterRights(ctx, request).permissions.canCoordinate)))
+          throw new WorkbenchError('CONCURRENT_CHANGE', '请重新核对原话题、工程和队首补充。', 409)
+        const original = head.expectedRuntime as typeof request.body.expectedRuntime
+        const target = request.body?.expectedRuntime
+        const changed = assistantId !== head.assistantId || original?.host !== target?.host ||
+          (head.originalDeliveryTag && head.originalDeliveryTag !== request.body.deliveryTag) ||
+          original?.model?.id !== target?.model?.id || original?.model?.provider !== target?.model?.provider ||
+          (original?.thinkingLevel ?? null) !== (target?.thinkingLevel ?? null)
+        if (!target || (changed && (head.draft || conv.runtime != null || request.body?.reselectedNoteId !== head.id)))
+          throw new WorkbenchError('CONCURRENT_CHANGE', '原成员、接收范围或模型已变化，请核对后重新选择接收人。', 409)
+      }
+      const { notes, combinedPrompt, stageQueuedNote } = ctx.queuedNotes.prepareReadyToSend(
         convId,
         request.body?.expectedNotes,
         matterId,
@@ -145,6 +186,11 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
       )
       const note = notes[0]!
       const requestId = `qsend_${note.id}`
+      const queuedDraft = note.draft
+      const channelDraft = queuedDraft && conv.runtime == null
+      if (queuedDraft && (!note.taskAccess || !note.manualRequestId || assistantId !== note.assistantId ||
+          channelDraft && request.body.deliveryTag !== note.originalDeliveryTag))
+        throw new WorkbenchError('CONCURRENT_CHANGE', '原成员或材料范围已变化，消息已保留。', 409)
       try {
         if (note.taskAccess && (note.taskAccess.conversationId !== convId || note.projectId !== (projectId ?? null)))
           throw new WorkbenchError('CONCURRENT_CHANGE', '原工程已变化，已保留此条补充。', 409)
@@ -157,14 +203,16 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
             expectedChannelProject: request.body?.expectedChannelProject,
             requestId,
             prompt: combinedPrompt,
+            ...(queuedDraft && { images: queuedDraft.images, composerReferences: queuedDraft.composerReferences }),
+            ...(channelDraft && { recipientIds: queuedDraft.recipientIds, deliveryTags: queuedDraft.deliveryTags ?? { [String(assistantId)]: note.originalDeliveryTag } }),
             assistantId,
             version: Number(conv.version ?? 0),
-            draftVersion: Number(draft.version ?? 0),
+            draftVersion: Number(queuedDraft?.version ?? draft.version ?? 0),
             grantId: null,
           },
           {
-            fromQueuedNote: true, taskAccess: note.taskAccess, workspaceAccess: interactiveWorkspaceAccess(ctx, request),
-            queuedDeliveryTag: mobile?.kind !== 'mobile' && typeof request.body?.deliveryTag === 'string'
+            fromQueuedNote: !queuedDraft, queuedDraft, manageAudience: !!channelDraft, stageQueuedNote, taskAccess: note.taskAccess, workspaceAccess: interactiveWorkspaceAccess(ctx, request),
+            queuedDeliveryTag: !queuedDraft && mobile?.kind !== 'mobile' && typeof request.body?.deliveryTag === 'string'
               ? request.body.deliveryTag : undefined,
             ...(mobile?.kind === 'mobile'
               ? {
@@ -179,11 +227,9 @@ export function registerBotQueuedNotesRoutes(app: Express, ctx: BotsRoutesContex
       } catch (error) {
         const receipt = ctx.bots.receipt(convId, requestId)
         if (receipt.state === 'accepted') return { notes, job: receipt.job }
-        const msg = error instanceof Error ? error.message : String(error)
-        ctx.queuedNotes.revertConsumedToRetained(
-          notes.map((n) => n.id),
-          `手动发送未能启动：${msg}`,
-        )
+        if (receipt.state === 'pending' && !('canWithdraw' in receipt && receipt.canWithdraw))
+          throw new WorkbenchError('CONFLICT', '队首补充受理结果待核对，请勿重发。', 409, { uncertain: 'true' })
+        // No job commit means no consumption. Leave any newer edit or withdrawal intact.
         throw error
       }
     }),

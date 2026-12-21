@@ -506,6 +506,14 @@ interface TopicGitSummary {
   skipped?: { path: string; reason: string }[]
 }
 export interface BotRound extends JobRecord {
+  turnInput?: 'starting' | 'ready' | 'unsupported' | 'blocked'
+  turnInputReason?: string
+  supplements?: Array<{
+    requestId: string
+    text: string
+    createdAt: string
+    status: 'unknown' | 'accepted' | 'consumed' | 'unused' | 'rejected'
+  }>
   replyExcerpt?: string
   bot: { fileOutcome?: import('@yss/protocol/contracts/bot-turn-outcome.js').BotFileOutcome
     turnPolicy?: import('@yss/protocol/contracts/bot-turn-outcome.js').BotTurnPolicy
@@ -1166,6 +1174,13 @@ export interface BotWatcherItem {
 }
 
 export interface BotQueuedNoteItem {
+  draft?: BotDraft
+  continueOnce?: boolean
+  transfer?: { request?: TurnGuide; job: string; requestId: string; mode: 'steer' | 'interrupt' }
+  assistantId?: string
+  originJobId?: string
+  expectedRuntime?: BotRuntime
+  manualRequestId?: string
   matterId?: string
   id: string
   revision: number
@@ -1445,8 +1460,8 @@ export const enqueueBotQueuedNote = (body: Record<string, unknown>) =>
   apiRequest<BotQueuedNoteItem>('/api/bots/queued-notes', { body })
 export const editBotQueuedNote = (id: string, body: { content: string; autoContinueReadOnly?: boolean; expectedRevision?: number }) =>
   apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}`, { method: 'PATCH', body })
-export const withdrawBotQueuedNote = (id: string) =>
-  apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/withdraw`, { body: {} })
+export const withdrawBotQueuedNote = (id: string, expectedRevision?: number) =>
+  apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/withdraw`, { body: { expectedRevision } })
 export const requeueBotQueuedNote = (id: string, expectedRevision?: number) =>
   apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/requeue`, { body: { expectedRevision } })
 export interface QueueRecipient {
@@ -1456,25 +1471,34 @@ export interface QueueRecipient {
   expectedDefaultId?: string
   expectedRuntime: BotRuntime
 }
+export const reorderQueuedMessages = (id: string, current: BotQueuedNoteItem[], ids: string[]) =>
+  apiRequest('/api/bots/conversations/' + encodeURIComponent(id) + '/queued-notes/reorder',
+    { body: { expected: current.map(({ id, revision }) => ({ id, revision })), ids }, retryUncertain: false })
 export interface TurnGuide {
+  continueOnce?: true
+  expectedQueuedRevision?: number
   sendAfterReply?: true
   requestId: string
   assistantId?: string
   expectedAssistantVersion?: number
-  mode: 'steer' | 'interrupt'
+  mode: 'steer' | 'queue' | 'interrupt'
+  composerDraftVersion?: number
+  expectedConversationVersion?: number
   text: string
   confirmAbortWaiting?: boolean
   withdrawQueuedNoteId?: string
 }
 export const guideBotTurn = (id: string, job: string, body: TurnGuide, lookup = false) =>
-  apiRequest<{ message: string; newJobId?: string; queuedNoteId?: string }>(round(id, job) + (lookup ? '/guide?receipt=1' : '/guide'), {
+  apiRequest<{ message: string; newJobId?: string; queuedNoteId?: string; clearedDraftVersion?: number
+    delivered: 'native_steer' | 'queued' | 'degraded_to_queue' | 'interrupted_and_restarted' | 'write_restricted'
+    disposition?: string; steerId?: string; requestId: string }>(round(id, job) + (lookup ? '/guide?receipt=1' : '/guide'), {
     body, trackIntent: false, retryUncertain: false,
   })
 export const sendConversationQueuedNotes = (
-  conversationId: string, recipient: QueueRecipient | undefined, expectedNotes: Pick<BotQueuedNoteItem, 'id' | 'revision'>[],
+  conversationId: string, recipient: QueueRecipient | undefined, expectedNotes: Pick<BotQueuedNoteItem, 'id' | 'revision'>[], reselectedNoteId?: string,
 ) => apiRequest<{ notes: BotQueuedNoteItem[]; job: BotRound }>(
   `/api/bots/conversations/${encodeURIComponent(conversationId)}/queued-notes/send`,
-  { body: { ...recipient, expectedNotes }, retryUncertain: false },
+  { body: { ...recipient, expectedNotes, reselectedNoteId }, retryUncertain: false },
 )
 export const batchReviewBotMemories = (assistantId: string, body: {
   revision: number; ids: string[]; scope: BotMemoryScope | 'archive'; projectId?: string | null

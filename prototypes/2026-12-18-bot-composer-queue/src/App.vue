@@ -45,7 +45,6 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/compone
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle, TooltipProvider } from 'reka-ui'
 import BotSidebar from '@/views/Bots/components/BotSidebar.vue'
 import BotTopicTabs from '@/views/Bots/components/BotTopicTabs.vue'
-import BotMatterDirectory from '@/views/Bots/components/BotMatterDirectory.vue'
 import BotAvatar from '@/views/Bots/components/BotAvatar.vue'
 import BotChannelMembers from '@/views/Bots/components/BotChannelMembers.vue'
 import {
@@ -113,7 +112,7 @@ function leaveSettings() {
 }
 function createMatter() {
   navigate('0')
-  nextTick(() => composer.value?.newMatter())
+  nextTick(() => composer.value?.queueTask())
 }
 function search() {
   sidebar.value = true
@@ -377,14 +376,6 @@ useEventListener('keydown', (e) => {
                 @copy="dialog = '复制助手'"
                 @session="dialog = '新话题'"
               >
-                <template #matters="{ query }"
-                  ><BotMatterDirectory
-                    :items="[]"
-                    :catalog="source"
-                    :query="query"
-                    can-create
-                    @create="createMatter"
-                /></template>
               </BotSidebar>
             </SplitterPanel>
             <SplitterResizeHandle
@@ -416,7 +407,7 @@ useEventListener('keydown', (e) => {
                     <BotChannelMembers
                       ref="memberDialog"
                       :members="roster"
-                      :channel="channelName"
+                      :channel="channelName" channel-id="0" :can-inspect="false"
                       :version="1"
                       :editable="false"
                       :save="async () => ''"
@@ -433,15 +424,15 @@ useEventListener('keydown', (e) => {
                         >答复</span
                       ><b>{{ roster[0].name }}</b>
                     </B>
-                    <B variant="ghost" title="新事项协调" @click="memberDialog?.show('member', '4')">
+                    <B variant="ghost" title="频道协调" @click="memberDialog?.show('member', '4')">
                       <Route class="text-blue-600" /><BotAvatar :avatar="roster[3].avatar" :size="20" /><span
                         >兼任协调</span
                       ><b>{{ roster[3].name }}</b>
                     </B>
                   </div>
                   <span class="flex-1" />
-                  <B size="sm" variant="ghost" class="text-primary" title="新建事项" @click="createMatter"
-                    ><Plus /><span class="channel-action-label">新建事项</span></B
+                  <B size="sm" variant="ghost" class="text-primary" title="新建待发消息" @click="createMatter"
+                    ><Plus /><span class="channel-action-label">新建待发消息</span></B
                   >
                   <Menu
                     ><Trigger as-child
@@ -533,7 +524,7 @@ useEventListener('keydown', (e) => {
               createMatter()
             }
           "
-          ><Plus />新建事项</B
+          ><Plus />新建待发消息</B
         >
         <B v-else @click="dialog = ''">返回对话</B>
       </DialogContent>

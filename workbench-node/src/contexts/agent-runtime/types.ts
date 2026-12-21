@@ -365,6 +365,7 @@ export interface AgentExecutionPort {
   readonly supportsHomeWorkspace?: boolean
   readonly supportsUserImages?: boolean
   readonly supportsMidTurnSteer?: boolean
+  steerAvailability?(runId: string): 'ready' | 'unsupported' | 'starting'
   readonly supportsChannelRetryModel?: boolean
   readonly userImagesBlockedReason?: string | null
   readonly requiresExplicitModel?: boolean

@@ -1,10 +1,10 @@
 {
   "schema_version": 2,
-  "prototype_version": "v0.7",
+  "prototype_version": "v0.8",
   "source": "yss-cli",
-  "base_revision": "86e23582e88af18271f1813e1bed6a229950dc18",
+  "base_revision": "7f66ac39623186e8907e98e96f73b3ffd4de1f0a",
   "includes_worktree_changes": true,
-  "description": "路径相对 yss-cli 根目录。组件摘要按 base_revision 中的文件核对，覆盖主要入口与设计参照。v0.7 使用该基线和本次原型源码隔离复建，与实测 HTML 逐字节一致。原型构建隔离了 BotSidebar 的本地偏好键。",
+  "description": "路径相对 yss-cli 根目录。组件摘要按构建时的工作树核对，含本次 Sheet 层级调整。原型构建隔离了 BotSidebar 的本地偏好键。",
   "components": [
     {
       "path": "ui/src/components/WorkbenchTopBar.vue",
@@ -69,7 +69,7 @@
     {
       "path": "ui/src/components/ui/button/index.ts",
       "usage": "组件库入口",
-      "digest": "sha256:51a4b808079bab1565fb30f58cbc473b5e8284fdb60db65ab11a160299fec24a"
+      "digest": "sha256:e071cbeb0587d4f0d42dd4b4b9296de6f6a7e7a83f47b595cf78d8b11cd3b586"
     },
     {
       "path": "ui/src/components/ui/input/index.ts",
@@ -139,7 +139,7 @@
     {
       "path": "ui/src/styles/main.css",
       "usage": "主题与样式",
-      "digest": "sha256:56e349c01500c0aa04fd7bb22fe35b26b5dd6b7e0dbf5a410951e9209dafb822"
+      "digest": "sha256:2bb54d489f3821bf4fc9ebb25a22dee23f1c0c5f844e3a04ed415f8cdaacdba2"
     },
     {
       "path": "ui/src/styles/appearance.css",
@@ -184,12 +184,12 @@
     {
       "path": "ui/src/views/Bots/workspace.css",
       "usage": "页面样式",
-      "digest": "sha256:6265ab2999ba2d7eee173d1b478b714a769b6e9313cc7e666b6f97465796c5cf"
+      "digest": "sha256:5e326d14d6cbf817e0fac0f998a11a94f03ef0a99c25b096e74ca951a1f8f241"
     },
     {
       "path": "ui/src/views/Bots/experience.css",
       "usage": "页面样式",
-      "digest": "sha256:ddb613c7aea7b810124769ab5e75291eadf61ba0cbc04aa1b2ad89cc03581a32"
+      "digest": "sha256:9ccb3c70d3b0d86f4d10a821a8da04d02da69f08a90575e6b11f8cfaadf5f505"
     },
     {
       "path": "ui/src/views/Bots/channel-workspace.css",
@@ -214,12 +214,12 @@
     {
       "path": "ui/src/views/Bots/index.vue",
       "usage": "设计与布局参照",
-      "digest": "sha256:7904ee2f632c524f768fd156f1eaec027a4ff1536cff897f1ea16514d7accc6b"
+      "digest": "sha256:8f6aaabe29b9ccd65104e30d7411ef54a87c2c5f4c4f68e57be0c2056a8ce7fd"
     },
     {
       "path": "ui/src/views/Bots/components/BotRoundCard.vue",
       "usage": "设计与布局参照",
-      "digest": "sha256:f401a6482004f6ea93828033f42d88280f9b77ad27b8ef6edb37ea13b7d5ae55"
+      "digest": "sha256:3471d3053cb90386781d11c783acf3fe035ceb0e157d1e80f3e2d7c2f85b43c6"
     },
     {
       "path": "ui/src/views/Bots/hooks/useBots.ts",
@@ -239,7 +239,7 @@
     {
       "path": "ui/src/services/workbench-bots.ts",
       "usage": "离线样例类型参照",
-      "digest": "sha256:41772d8ec8727d52cc2c218566a8f8527a4fcb2b02476a989a24f0e17629a75e"
+      "digest": "sha256:30fe64629d7223e7dce0ee349d9580028fe0d1e17f34040c63ab3b69be4a029b"
     },
     {
       "path": "ui/src/services/workbench-platform.ts",
@@ -250,6 +250,16 @@
       "path": "ui/src/components/ui/collapsible/index.ts",
       "usage": "直接引用",
       "digest": "sha256:a34935867d65ede4cf683d8aa763a7983c089ae1dea8e82699fe3b34b8743592"
+    },
+    {
+      "path": "ui/src/components/ui/sheet/index.ts",
+      "usage": "直接引用",
+      "digest": "sha256:582344a7a7cb9156143fff5e3a898e31833970efac5b1ee6b1d2322938fe37f6"
+    },
+    {
+      "path": "ui/src/components/ui/sheet/SheetContent.vue",
+      "usage": "直接引用",
+      "digest": "sha256:cea1d3ccc1788f97aab6198ccaaf79e988269e185f25ba504b9ade188ff4f577"
     }
   ]
 }

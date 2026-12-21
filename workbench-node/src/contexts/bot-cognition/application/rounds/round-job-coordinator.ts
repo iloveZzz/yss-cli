@@ -5,7 +5,7 @@ import { observationSummary } from './playbook-turn.js'
 import { permittedFile } from './operation-intent.js'
 import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
+import { recoverGuidance, settledGuidance } from './round-guidance-view.js'
 import { scanStructuredSecrets } from '../../domain/bot-memory-security.js'
 import type { GuiRoundBroker } from '../../../execution-sandbox/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
@@ -131,30 +131,6 @@ export function hasChannelInFlight(ctx: RoundRuntimeContext, channelId: string):
     if (isConversationBusy(ctx, cid)) return true
   }
   return false
-}
-
-/** Recover only recorded outcomes. An ACP acknowledgement alone is not a model receipt. */
-function recoverGuidance(ctx: RoundRuntimeContext, jobId: string) {
-  const items = new Map<string, ModelRow>()
-  let cursor = 0
-  for (;;) {
-    const page = ctx.store.jobEvents(jobId, cursor)
-    for (const event of page.items) {
-      const p = asObject(event.payload)
-      if (typeof p.steerId !== 'string') continue
-      if (event.kind === 'botSteerSubmitted' && p.host === 'opencode') {
-        items.set(p.steerId, { steerId: p.steerId, requestId: p.requestId, text: p.text, status: 'unknown' })
-      } else if (event.kind === 'botSteerDegradedToQueue' || event.kind === 'botSteerRejected') {
-        items.delete(p.steerId)
-      } else if (event.kind === 'botSteerStatus') {
-        const item = items.get(p.steerId)
-        if (item && item.requestId === p.requestId) item.status = p.status
-      }
-    }
-    if (!page.hasMore || !page.items.length) break
-    cursor = page.nextAfter
-  }
-  return [...items.values()].map(({ text, ...item }) => item.status === 'unused' ? { ...item, text } : item)
 }
 
 /** Reconcile stale running normal Bot rounds after process restart and clear leftover temp CWDs. */
@@ -339,20 +315,9 @@ export function finalizeRound(
     resultPayload = { memoryCandidate }
   }
 
-  const drainedSteers = getDefaultAgentRuntimeRegistry()
-    .drainUnconsumedSteers(params.host, jobId)
-    .map((s) => ({
-      ...s,
-      conversationId: convId,
-      jobId,
-    }))
-  const hasUnconsumedSteers = drainedSteers.length > 0
   const active = ctx.activeJobs.get(jobId)
-  const guidance = [...active?.openCodeGuidance ?? []].map(([steerId, guide]) => ({
-    steerId, requestId: guide.requestId, status: guide.status,
-    ...(guide.status === 'unused' ? { text: guide.text } : {}),
-  }))
-  const steerUnconfirmed = Boolean(active?.pendingSteerRequestId) || guidance.some(item => item.status === 'unknown')
+  const { drainedSteers, hasUnconsumedSteers, guidance, steerUnconfirmed } =
+    settledGuidance(active, params.host, jobId, convId)
   if (guidance.length) resultPayload = { ...resultPayload, guidance }
 
   const finalReplyText = readLatestAgentText(ctx.store, jobId)
@@ -487,7 +452,7 @@ export function finalizeRound(
       succeeded: finalStatus === 'completed' && !hasUnconsumedSteers && !steerUnconfirmed && !unresolved.size,
       isHeartbeatRound: false,
       channelAssistantId: params.isChannel ? assistantId : undefined,
-      prohibitAutoContinue: params.fromQueuedNote || params.receivingSummary || pendingBrowser,
+      prohibitAutoContinue: params.fromQueuedNote || params.receivingSummary || pendingBrowser || active?.restrictions?.some(rule => rule.readOnly),
       reason: steerUnconfirmed ? '轮中指令送达待核对，已暂停自动接续。'
         : hasUnconsumedSteers ? 'unconsumed_steer_paused_auto_continue' : finalStatus,
     })
@@ -496,7 +461,7 @@ export function finalizeRound(
       const note = settled.notes[0]!
       if (liveConv && liveConv.archived !== true && !ctx.contextSync?.isConversationInvalidated(convId) &&
           (!note.taskAccess || note.taskAccess.conversationId === convId &&
-            (asObject(liveConv.checkout).projectId ?? null) === note.projectId && params.projectAccess)) {
+            (asObject(liveConv.checkout).projectId ?? null) === note.projectId && (!note.projectId || params.projectAccess))) {
         const liveDraft = asObject(liveConv.draft)
         const requestId = `qsend_${note.id}`
         void ctx.startRound(
@@ -504,13 +469,14 @@ export function finalizeRound(
           {
             requestId,
             prompt: settled.combinedPrompt,
-            expectedRuntime: asObject(latestRow && recordedJob(latestRow).bot).requestedRuntime,
+            expectedRuntime: note.expectedRuntime ?? asObject(latestRow && recordedJob(latestRow).bot).requestedRuntime,
             assistantId,
             version: Number(liveConv.version ?? 0),
             draftVersion: Number(liveDraft.version ?? 0),
             grantId: null,
           },
-          { fromQueuedNote: true, taskAccess: note.taskAccess, workspaceAccess: params.projectAccess, queuedDeliveryTag: note.channelDeliveryTag },
+          { fromQueuedNote: true, stageQueuedNote: settled.stageQueuedNote, taskAccess: note.taskAccess,
+            workspaceAccess: params.projectAccess, queuedDeliveryTag: note.originalDeliveryTag ?? note.channelDeliveryTag },
         ).catch((err) => {
           if (ctx.store.jobByRequest(requestId)) return
           const msg = err instanceof Error ? err.message : String(err)

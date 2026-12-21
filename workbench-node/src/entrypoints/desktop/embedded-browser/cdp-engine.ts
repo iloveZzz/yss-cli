@@ -32,7 +32,7 @@ export interface CdpTabSession {
 const INTERACTIVE_ROLES = new Set([
   'button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option',
   'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
-  'slider', 'spinbutton', 'treeitem', 'DisclosureTriangle', 'popUpButton',
+  'slider', 'spinbutton', 'treeitem', 'disclosuretriangle', 'popupbutton',
 ])
 
 const CONTENT_ROLES = new Set([
@@ -85,6 +85,7 @@ export class EmbeddedCdpEngine {
     }
     if (s) {
       s.attached = false
+      s.refs.clear()
       s.pendingDialog = null
     }
   }
@@ -184,15 +185,16 @@ export class EmbeddedCdpEngine {
     }
   }
 
-  async captureViewportScreenshot(wc: WebContents): Promise<{ ok: true; dataBase64: string; mimeType: string } | { ok: false; errorCode: string; error: string }> {
+  async captureViewportScreenshot(wc: WebContents, lightweight = false): Promise<{ ok: true; dataBase64: string; mimeType: string } | { ok: false; errorCode: string; error: string }> {
     const att = await this.ensureAttached(wc)
     if (!att.ok) return att
     try {
-      const res = await this.send<{ data?: string }>(wc, 'Page.captureScreenshot', { format: 'png', fromSurface: true }, 4_000)
+      const res = await this.send<{ data?: string }>(wc, 'Page.captureScreenshot', { format: 'png', fromSurface: true }, lightweight ? 650 : 4_000)
       if (res?.data) return { ok: true, dataBase64: res.data, mimeType: 'image/png' }
     } catch {
       // Hidden / uncomposited background views may time out Page.captureScreenshot; fall back to bounded capturePage
     }
+    if (lightweight) return { ok: false, errorCode: 'ECHO_TIMEOUT', error: '本机回显超时' }
     try {
       let timer: ReturnType<typeof setTimeout> | undefined
       const img = await Promise.race([
@@ -304,13 +306,28 @@ export class EmbeddedCdpEngine {
       }
     }
 
+    // Resolve table rows and dialog boundaries within this AX snapshot only.
+    const parents = new Map<string,string>()
+    const nodes = new Map(allNodes.map(node => [node.nodeId, node]))
+    for (const [id, children] of nextChildren) for (const child of children) parents.set(child, id)
+    const groupFor = (id: string) => {
+      const group: { rowId?: string; dialogId?: string } = {}
+      for (let depth = 0; id && depth < 32; depth++, id = parents.get(id) ?? '') {
+        const role = nodes.get(id)?.role?.value?.toLowerCase()
+        if (role === 'row') group.rowId ??= id
+        if (role === 'dialog' || role === 'alertdialog') group.dialogId ??= id
+      }
+      return group
+    }
     // Build scope filter if scopeRef is provided (match fresh AX node by stable backendDOMNodeId)
     let allowedAxIds: Set<string> | null = null
     if (opts.scopeRef) {
       const targetEntry = session.refs.get(opts.scopeRef)
+      if (!targetEntry) return {ok:false, errorCode:'STALE_REF', error:'局部范围已失效，请重新观测。'}
       if (targetEntry) {
         const freshRoot = allNodes.find(n => typeof n.backendDOMNodeId === 'number' && n.backendDOMNodeId === targetEntry.backendDOMNodeId)
-        const startId = freshRoot?.nodeId ?? targetEntry.axNodeId
+        if (!freshRoot?.nodeId) return {ok:false, errorCode:'STALE_REF', error:'局部范围已移除。'}
+        const startId = freshRoot.nodeId
         allowedAxIds = new Set<string>()
         const queue = [startId]
         while (queue.length > 0) {
@@ -339,16 +356,6 @@ export class EmbeddedCdpEngine {
 
     // Inspect password inputs via DOM attributes for reliable secure detection
     const passwordBackendIds = new Set<number>()
-    try {
-      const evalRes = await this.send<{ result?: { value?: number } }>(wc, 'Runtime.evaluate', {
-        expression: 'document.querySelectorAll("canvas").length',
-        returnByValue: true,
-      })
-      void evalRes
-    } catch {
-      // ignore
-    }
-
     const candidateTextboxes: RawAxNode[] = []
     for (const node of allNodes) {
       if (node.ignored) continue
@@ -416,6 +423,7 @@ export class EmbeddedCdpEngine {
           secure: isProtected,
         })
         actionRefs.push({
+          ...groupFor(axId),
           ref,
           role,
           ...(name ? { name } : {}),
@@ -437,12 +445,13 @@ export class EmbeddedCdpEngine {
           })
         }
         contentRefs.push({
+          ...groupFor(axId),
           ...(ref ? { ref } : {}),
           role,
           ...(name ? { name } : {}),
           ...(value && !isProtected ? { value } : {}),
         })
-        if (contentRefs.length >= 220) continue
+        if (contentRefs.length >= 2000) break
       }
     }
 
@@ -473,6 +482,8 @@ export class EmbeddedCdpEngine {
         title: pageTitle,
         page: { url: pageUrl, title: pageTitle },
         tabs: opts.tabs,
+        busy: allNodes.some(n => !n.ignored && n.properties?.some(p => p.name === 'busy' && p.value?.value === true)),
+        truncated: actionRefs.length >= 260 || contentRefs.length >= 2000,
         refs: actionRefs,
         content_refs: contentRefs,
         ...(session.pendingDialog ? { dialog: session.pendingDialog } : {}),

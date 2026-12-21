@@ -22,6 +22,7 @@ interface ActivePiSteerChannel {
   readonly child: ChildProcess
   readonly pendingAcks: Map<string, PendingSteerAck>
   readonly tracked: MutableTrackedSteer[]
+  ready: boolean
   disposed: boolean
 }
 
@@ -29,6 +30,7 @@ const activeChannels = new Map<string, ActivePiSteerChannel>()
 const drainedUnconsumed = new Map<string, AgentTrackedSteer[]>()
 
 export interface PiSteerChannelHandle {
+  ready(): void
   handleEvent(evt: Record<string, unknown>): boolean
   dispose(): void
 }
@@ -37,17 +39,28 @@ export interface PiSteerChannelHandle {
  * Tracks active Pi RPC subprocess stdin/stdout steer commands (`{ type: 'steer' }` in Pi 1.9.1+)
  * and records whether each injected steer was consumed by the agent loop before round termination.
  */
-export function registerPiSteerChannel(runId: string, child: ChildProcess): PiSteerChannelHandle {
+export function piSteerAvailability(runId: string) {
+  return activeChannels.get(runId)?.ready ? 'ready' as const : 'starting' as const
+}
+
+export function registerPiSteerChannel(runId: string, child: ChildProcess,
+  emit: (kind: string, payload: Record<string, unknown>) => void): PiSteerChannelHandle {
   const channel: ActivePiSteerChannel = {
     runId,
     child,
     pendingAcks: new Map(),
     tracked: [],
-    disposed: false,
+    disposed: false, ready: false,
   }
   activeChannels.set(runId, channel)
 
+  function consumed(entry: MutableTrackedSteer) {
+    if (entry.consumed) return
+    entry.consumed = true
+    emit('botSteerStatus', { steerId: entry.steerId, requestId: entry.requestId, status: 'consumed' })
+  }
   return {
+    ready() { channel.ready = true },
     handleEvent(evt: Record<string, unknown>): boolean {
       if (evt.type === 'response' && typeof evt.id === 'string' && channel.pendingAcks.has(evt.id)) {
         const pending = channel.pendingAcks.get(evt.id)!
@@ -57,9 +70,11 @@ export function registerPiSteerChannel(runId: string, child: ChildProcess): PiSt
         const data = evt.data && typeof evt.data === 'object' ? (evt.data as Record<string, unknown>) : {}
         const disposition = typeof data.disposition === 'string' ? data.disposition : (success ? 'queued_for_next_turn_step' : 'rejected')
         pending.entry.disposition = disposition
-        if (disposition === 'applied' || disposition === 'consumed' || disposition === 'delivered') {
-          pending.entry.consumed = true
-        }
+        if (!success) {
+          channel.tracked.splice(channel.tracked.indexOf(pending.entry), 1)
+          emit('botSteerStatus', { steerId: pending.entry.steerId, requestId: pending.entry.requestId, status: 'rejected' })
+        } else if (disposition === 'consumed' || disposition === 'applied') consumed(pending.entry)
+        else emit('botSteerStatus', { steerId: pending.entry.steerId, requestId: pending.entry.requestId, status: 'accepted' })
         pending.resolve({
           accepted: success,
           steerId: pending.entry.steerId,
@@ -68,7 +83,7 @@ export function registerPiSteerChannel(runId: string, child: ChildProcess): PiSt
         })
         return true
       }
-      // When Pi injects a queued steer into the agent context, it emits a user `message_start` or new `turn_start`.
+      // When Pi injects a queued steer into the agent context, it emits a user `message_start`.
       if (evt.type === 'message_start') {
         const msg = evt.message && typeof evt.message === 'object' ? (evt.message as Record<string, unknown>) : null
         if (msg?.role === 'user') {
@@ -79,11 +94,9 @@ export function registerPiSteerChannel(runId: string, child: ChildProcess): PiSt
                   .map((p) => (p && typeof p === 'object' && typeof (p as Record<string, unknown>).text === 'string' ? (p as Record<string, unknown>).text : ''))
                   .join('\n')
               : ''
-          for (const item of channel.tracked) {
-            if (!item.consumed && contentText.includes(item.text.slice(0, 64))) {
-              item.consumed = true
-            }
-          }
+          // Each message start can account for at most one queued input.
+          const item = channel.tracked.find(s => !s.consumed && contentText === s.text)
+          if (item) consumed(item)
         }
       }
       return false
@@ -120,7 +133,7 @@ export function registerPiSteerChannel(runId: string, child: ChildProcess): PiSt
 
 export function sendPiSteer(runId: string, input: AgentSteerInput): Promise<AgentSteerResult> {
   const channel = activeChannels.get(runId)
-  if (!channel || channel.disposed || !channel.child.stdin || channel.child.exitCode !== null) {
+  if (!channel?.ready || channel.disposed || !channel.child.stdin || channel.child.exitCode !== null) {
     return Promise.resolve({
       accepted: false,
       steerId: input.steerId,
@@ -140,11 +153,11 @@ export function sendPiSteer(runId: string, input: AgentSteerInput): Promise<Agen
   channel.tracked.push(entry)
   return new Promise<AgentSteerResult>((resolve) => {
     const timer = setTimeout(() => {
-      if (channel.pendingAcks.delete(input.steerId)) {
+      if (channel.pendingAcks.has(input.steerId)) {
         resolve({
-          accepted: true,
+          accepted: entry.consumed,
           steerId: input.steerId,
-          disposition: 'accepted_pending_consumption',
+          disposition: entry.consumed ? 'consumed' : 'ack_unknown',
         })
       }
     }, 3000)
@@ -157,6 +170,7 @@ export function sendPiSteer(runId: string, input: AgentSteerInput): Promise<Agen
     } catch (err) {
       clearTimeout(timer)
       channel.pendingAcks.delete(input.steerId)
+      channel.tracked.splice(channel.tracked.indexOf(entry), 1)
       resolve({
         accepted: false,
         steerId: input.steerId,

@@ -267,6 +267,8 @@ export function toolTitle(operation: unknown): string {
       return '原生批量操作'
     case 'cua_run_script':
       return '执行原生脚本'
+    case 'cua_browser_run_steps':
+      return '核验浏览器场景'
     case 'cua_browser_prepare':
       return '准备受控浏览器'
     case 'cua_request_human_handoff':

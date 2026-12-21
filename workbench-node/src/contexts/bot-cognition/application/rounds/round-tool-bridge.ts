@@ -159,8 +159,7 @@ export async function startRoundEditServer(input: {
   const product = await channelHome(ctx, params, verifyRecipient)
   const verifyWriteScope = async (path?: string, committing = false, pushing = false) => {
     const checkGuidance = () => {
-      const guidance = ctx.activeJobs?.get(jobId)?.openCodeGuidance
-      if (guidance && [...guidance.values()].some(item => item.status !== 'consumed')) {
+      if ([...ctx.activeJobs?.get(jobId)?.openCodeGuidance?.values() ?? []].some(item => item.status !== 'consumed')) {
         throw new WorkbenchError('CONFLICT', '轮中引导尚未处理。请先核对最新指令，再决定是否修改文件。', 409)
       }
       checkInteractionWrite()
@@ -505,7 +504,7 @@ export async function startRoundEditServer(input: {
           cuaTools: {
             definitions: guiBroker.toolDefinitions,
             invoke: async (name, args, _signal, toolCallId) => {
-              if (name === 'cua_browser_prepare' && hasCheckout && !scopeBlocked) {
+              if ((name === 'cua_browser_prepare' || name === 'cua_browser_run_steps') && hasCheckout && !scopeBlocked) {
                 await verifyScope(false)
                 await params.projectAccess?.(params.boundProjectId ?? undefined, 'read')
               }

@@ -16,12 +16,13 @@ import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { layoutWidth as windowWidth } from '@/features/appearance'
 import { createReusableTemplate, until, useEventListener, useOnline } from '@vueuse/core'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
-import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, Hash, Layers, ClipboardCheck, CornerDownRight, Ellipsis, ExternalLink, Folder, FolderInput, Folders, GitBranch, Globe, Keyboard, LayoutDashboard, LayoutPanelTop, ListChecks, ListTodo, Loader2, MessageSquarePlus, PanelLeft, PanelLeftClose, BookOpen, CalendarClock, PencilLine, Plus, RotateCcw, Save, Settings2, ShieldCheck, Sparkles, Square, Trash2, X } from '@lucide/vue'
+import { preferenceError, retryPreferences, sendKey, useComposerPreferences } from '@/services/composer-preferences'
+import { Check, Clock3, Zap, SquareArrowOutUpRight, ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, Hash, Layers, ClipboardCheck, CornerDownRight, Ellipsis, ExternalLink, Folder, FolderInput, Folders, GitBranch, Globe, Keyboard, LayoutDashboard, LayoutPanelTop, ListChecks, ListTodo, Loader2, MessageSquarePlus, PanelLeft, PanelLeftClose, BookOpen, CalendarClock, PencilLine, Plus, RotateCcw, Save, Settings2, ShieldCheck, Sparkles, Square, Trash2, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogSnapshot } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { InputGroup, InputGroupAddon } from '@/components/ui/input-group'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -46,6 +47,7 @@ import {
   type ConversationSummary,
   type BotQuestion, type BotReference, type BotRound, type BotRuntime, type BotRuntimeStatus, type Channel, type ChannelIntake, type ChannelSettings
 } from '@/services/workbench-bots'
+import { useTurnSupplement } from './hooks/useTurnSupplement'
 import { deliveryRequirements, runSettingsKey, useBots } from './hooks/useBots'
 import { activeMemory, memoryDraft } from './schemas/memory'
 import { ignoreReference, memoryActionsKey } from './hooks/memoryActions'
@@ -700,12 +702,10 @@ function retryConversation() {
   conversationStage.value?.focus({ preventScroll: true })
   void state.open(selected.value)
 }
+const canEditMaterials = computed(() => !!conv.value && !conv.value.archived && !operation.value && !inFlight.has(selected.value) &&
+  !hasReceipt.value && !dshReadOnlyView.value && !isInvalidatedSession.value && !optimisticRound.value &&
+  (!channelOwner.value || channelRoster.canManage && !channelRoster.summaryOnly))
 const canChange = computed(() => !!conv.value && !conv.value.archived && !operation.value && !state.sessionBlocked(selected.value))
-const channelSupplement = computed(() => {
-  const bot = active.value?.bot
-  return !!channelOwner.value && !!bot?.routingScope && !bot.consultation && !bot.fromQueuedNote &&
-    !bot.delegationWakeup && channelRoster.canManage && isExecutableAgentHost(bot.runtime.host)
-})
 const queueDrafts = reactive<Record<string, string>>({})
 function rememberQueueDraft(id: string, value: string) {
   if (value) queueDrafts[id] = value
@@ -1268,7 +1268,7 @@ function revokePreviewUrl(url?: string) {
 }
 
 function triggerImagePicker() {
-  if (!canChange.value || dshReadOnlyView.value || isInvalidatedSession.value || Boolean(optimisticRound.value)) return
+  if (!canEditMaterials.value || dshReadOnlyView.value || isInvalidatedSession.value || Boolean(optimisticRound.value)) return
   imageFileInput.value?.click()
 }
 
@@ -1314,7 +1314,7 @@ async function uploadPendingEntry(convId: string, entry: ComposerPendingImage) {
 
 async function handleAddImageFiles(files: File[]) {
   const convId = selected.value
-  if (!convId || !conv.value || conv.value.archived || hasReceipt.value || dshReadOnlyView.value || isInvalidatedSession.value || !canChange.value) {
+  if (!convId || !conv.value || conv.value.archived || hasReceipt.value || dshReadOnlyView.value || isInvalidatedSession.value || !canEditMaterials.value) {
     return
   }
   imageUploadNotice.value = ''
@@ -1418,14 +1418,14 @@ function clearAllDraftImages() {
 
 function onComposerDragEnter(event: DragEvent) {
   if (!event.dataTransfer?.types?.includes('Files')) return
-  if (!canChange.value || dshReadOnlyView.value || isInvalidatedSession.value) return
+  if (!canEditMaterials.value || dshReadOnlyView.value || isInvalidatedSession.value) return
   event.preventDefault()
   dragDepth.value += 1
 }
 
 function onComposerDragOver(event: DragEvent) {
   if (!event.dataTransfer?.types?.includes('Files')) return
-  if (!canChange.value || dshReadOnlyView.value || isInvalidatedSession.value) return
+  if (!canEditMaterials.value || dshReadOnlyView.value || isInvalidatedSession.value) return
   event.preventDefault()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
 }
@@ -2894,8 +2894,60 @@ const pendingIntakes = computed(() => intakeItems.value.filter(item => item.init
 const { receiving } = state
 const canEditIntake = computed(() => !!conv.value && !conv.value.archived && !operation.value &&
   !inFlight.has(selected.value) && !isInvalidatedSession.value && !dshReadOnlyView.value && !isStalled.value && channelRoster.canManage)
+const linkedQuestion = shallowRef<ChannelIntake>()
+watch(selected, () => { linkedQuestion.value = undefined })
+function linkQuestion(item?: ChannelIntake) {
+  linkedQuestion.value = item
+  focusMainDraft()
+}
+const canSupplementQuestion = computed(() => {
+  const item = linkedQuestion.value
+  const draft = editor.value
+  return !!item && !!draft && canEditIntake.value && !receiving.value && !hasReceipt.value &&
+    !draft.reviewDraft && !!draft.text.trim() && !draft.images?.length && !draft.composerReferences?.length &&
+    !draft.reference && !draft.recipientIds.length && !draft.expectedDelivery?.length && !draft.intakeId &&
+    !hasPendingUploads.value && !hasFailedUploads.value &&
+    pendingIntakes.value.some(n => n.id === item.id && n.revision === item.revision)
+})
 const checkingChannel = shallowRef(false)
+function focusMainDraft() {
+  void nextTick(() => document.getElementById('bot-draft')?.focus({ preventScroll: true }))
+}
+useComposerPreferences()
+async function openComposerSettings() {
+  const id = selected.value
+  if (id && editor.value?.changes !== editor.value?.saved && !await state.saveDraft(id)) return
+  if (id === selected.value) void router.push({ path: '/settings', query: { section: 'composer', fromBot: id } })
+}
+watch([selected, editor], () => {
+  if (route.query.focusInput === '1' && editor.value && selected.value) {
+    focusMainDraft()
+    void router.replace({ query: { ...route.query, focusInput: undefined } })
+  }
+}, { flush: 'post', immediate: true })
+const queuedNotesBar = useTemplateRef<InstanceType<typeof BotQueuedNotesBar>>('queuedNotesBar')
+const supplementation = reactive(useTurnSupplement(
+  state,
+  () => !conv.value || !!conv.value.archived || !!operation.value || isInvalidatedSession.value ||
+    isStalled.value || receiving.value || inFlight.has(selected.value) || hasFailedUploads.value ||
+    hasPendingUploads.value || !!optimisticRound.value || !!(directSource.value && directOffline.value),
+  () => { void queuedNotesBar.value?.load() },
+))
+
 async function send() {
+  if (supplementation.busy || supplementation.blocksSend) return
+  const linked = linkedQuestion.value
+  if (linked && !supplementation.control) {
+    if (!canSupplementQuestion.value) return
+    const result = await state.moveIntake({ operation: 'supplement', target: linked.id,
+      revision: linked.revision, answer: editor.value!.text.trim(), fromComposer: true })
+    if (result && linkedQuestion.value === linked) linkQuestion()
+    return
+  }
+  if (active.value) {
+    if (supplementation.running) await supplementation.send()
+    return
+  }
   if (checkingChannel.value) return
   if (directSource.value && directOffline.value) return
   // The editor can mount before the channel roster. Honor an early Enter only
@@ -4248,6 +4300,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
               />
               <div v-for="item in pendingIntakes" :key="item.id" class="bot-notice">
                 <span class="truncate">未发送 · {{ item.draft.text }}</span>
+                <Button v-if="!item.origin && ['clarify','scaffold'].includes(item.kind)" size="xs" variant="outline"
+                  :disabled="!canEditIntake || receiving" @click="linkQuestion(item)">补充原消息</Button>
                 <Button size="xs" variant="outline" :disabled="!canEditIntake || receiving" @click="restoreInput(item)">放回输入框</Button>
               </div>
               <Button v-if="view.rounds.length > roundLimit"  size="sm" variant="outline" :disabled="loadingHistory" @click="loadEarlier">查看更早任务（还有 {{ view.rounds.length - roundLimit }} 轮）</Button>
@@ -4546,14 +4600,44 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 @update:model-value="state.changeTaskDetails({ expectedDelivery: String($event).split('\n') })" />
             </div>
           </Transition>
-          <BotQueuedNotesBar
+          <div v-if="supplementation.checking && !supplementation.busy && !dshReadOnlyView" class="flex items-center gap-2 text-xs" role="status">
+            <span class="min-w-0 truncate" :title="supplementation.checking.request.text">送达待核对 · {{ supplementation.checking.request.text }}</span>
+            <Button size="sm" type="button" variant="outline" :disabled="supplementation.busy" @click="supplementation.send(true)">核对原请求</Button>
+          </div>
+          <p v-if="preferenceError" class="text-xs text-destructive" role="alert">{{ preferenceError }} <Button size="sm" variant="outline" @click="retryPreferences">重试</Button></p>
+          <p v-if="supplementation.notice || (!linkedQuestion && supplementation.running && !supplementation.blocksSend && supplementation.hint)"
+            class="break-all text-xs text-muted-foreground" role="status">{{ supplementation.notice || supplementation.hint }}</p>
+          <div v-if="linkedQuestion" class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="min-w-0 flex-1 truncate">补充原消息 · {{ linkedQuestion.draft.text }}</span>
+            <Button size="xs" variant="ghost" @click="linkQuestion()">取消关联</Button>
+            <span v-if="hasTask && !canSupplementQuestion" class="basis-full">请核对原消息，只能补充文字。取消关联可另发完整请求。</span>
+          </div>
+          <Dialog :open="!!supplementation.confirmation" @update:open="!$event && (supplementation.confirmation = undefined)">
+            <DialogContent @close-auto-focus.prevent="focusMainDraft">
+              <DialogHeader>
+                <DialogTitle>中止当前任务并发送？</DialogTitle>
+                <DialogDescription>已完成的操作不会回滚。确认原任务停止后，才会向 {{ supplementation.confirmation?.recipient }} 发送新任务。</DialogDescription>
+              </DialogHeader>
+              <div class="max-h-[40vh] space-y-2 overflow-auto whitespace-pre-wrap break-words text-sm">
+                <p>当前任务 · {{ supplementation.confirmation?.prompt }}</p>
+                <p>新任务 · {{ supplementation.confirmation?.text }}</p>
+                <p v-if="supplementation.confirmation?.waiting" class="text-destructive">中止后，原问题或写入申请将失效。</p>
+              </div>
+              <DialogFooter>
+                <Button variant="outline" @click="supplementation.confirmation = undefined">取消</Button>
+                <Button variant="destructive" @click="supplementation.send(false, true)">确认中止并发送</Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+          <BotQueuedNotesBar ref="queuedNotesBar"
             :key="'notes:' + conv.id"
             :initial-draft="queueDrafts[conv.id]"
             @draft="rememberQueueDraft"
-            :guidance-job="active && (channelSupplement || (!channelOwner && isControlledBotHost(active.bot.runtime.host))) ? active.id : undefined"
+            :guidance-job="supplementation.running ? active?.id : undefined"
+            :steerable="active?.turnInput === 'ready' && !inputPending && !supplementation.checking"
+            :original-prompt="active?.bot.prompt"
             :active-assistant-id="active?.bot.assistantId"
             :independent="!!active?.bot.consultation"
-            :defer-if-busy="channelSupplement"
             :channel-members="channelOwner ? composerAssistants : undefined"
             :route-queue="channelOwner ? state.routeQueue : undefined"
             :waiting="active?.status === 'waitingInput'"
@@ -4563,7 +4647,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             target-kind="conversation"
             :target-id="conv.id"
             :active="Boolean(active)"
-            :read-only="dshReadOnlyView || isInvalidatedSession || inputPending"
+            :read-only="dshReadOnlyView || !!conv.archived || isInvalidatedSession || !!(channelOwner && (!channelRoster.canManage || channelRoster.summaryOnly))"
             :project-unavailable="needsProject"
             @changed="state.open(conv.id)"
           />
@@ -4745,18 +4829,18 @@ const pageActionsInToolbar = useDshPageActions(() => {
               :ready-images="currentReadyImages"
               :pending-images="currentPendingImages"
               :local-previews="localPreviewUrls"
-              :disabled="hasReceipt || isInvalidatedSession || !canChange || dshReadOnlyView"
+              :disabled="!canEditMaterials"
               @remove-ready="handleRemoveReadyImage"
               @remove-pending="handleRemovePendingImage"
               @retry-pending="handleRetryPendingImage"
             />
             </div>
-            <BotComposerInput :key="draftKey" :next-round="!!active || inputPending" :text="optimisticRound ? '' : (editor?.text ?? '')" :references="optimisticRound ? [] : (editor?.composerReferences ?? [])"
+            <BotComposerInput :key="draftKey" :action-label="linkedQuestion && !supplementation.control ? '补充原消息' : supplementation.running ? supplementation.label : undefined" :next-round="!!active || inputPending" :text="optimisticRound ? '' : (editor?.text ?? '')" :references="optimisticRound ? [] : (editor?.composerReferences ?? [])"
               :conversation-id="referenceConversationId" :project-id="conv.checkout?.projectId" :memories="usableMemories"
               :assistants="composerAssistants" :skills="settingsConfiguration?.composerSkills ?? []" :channel="!!channelOwner"
               :skills-loading="configurationPending" :skills-error="configurationError"
-              :disabled="receiving || (hasReceipt && !!channelOwner) || isInvalidatedSession || dshReadOnlyView || Boolean(optimisticRound)"
-              :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : channelOwner ? '发送消息，@ 点名成员，$ 选择技能…' : referenceConversationId ? '发送任务，@ 引用历史或忽略记忆，$ 选择技能…' : '向助手发送任务，可粘贴或拖入图片…')"
+              :disabled="receiving || !!conv.archived || !!(channelOwner && (hasReceipt || channelRoster.summaryOnly)) || isInvalidatedSession || dshReadOnlyView || Boolean(optimisticRound)"
+              :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : supplementation.running ? (supplementation.queue ? '排队，等待确认发送…' : '补充给 ' + active?.bot.assistantName + '…') : channelOwner ? '发送消息，@ 点名成员，$ 选择技能…' : referenceConversationId ? '发送任务，@ 引用历史或忽略记忆，$ 选择技能…' : '向助手发送任务，可粘贴或拖入图片…')"
               @text="state.changeDraft($event)" @references="(text, composerReferences) => state.changeTaskDetails({ text, composerReferences })"
               @recipient="(text, id) => selectAssistant(id, text)" @skills-open="skillPickerRevision++" :manage-skills="!channelOwner && !dshReadOnlyView" @manage-skills="openSkillSettings"
               @paste-files="handleAddImageFiles" @send="send" />
@@ -4778,7 +4862,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   class="bot-tool-btn bot-image-add-btn"
                   aria-label="添加图片"
                   :title="`添加图片（最多 ${BOT_MAX_USER_IMAGES_PER_TURN} 张，支持粘贴与拖拽）`"
-                  :disabled="hasReceipt || isInvalidatedSession || !canChange || Boolean(optimisticRound) || totalDraftImageCount >= BOT_MAX_USER_IMAGES_PER_TURN"
+                  :disabled="!canEditMaterials || totalDraftImageCount >= BOT_MAX_USER_IMAGES_PER_TURN"
                   @click="triggerImagePicker"
                 >
                   <Plus :size="15" aria-hidden="true" />
@@ -4817,10 +4901,36 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 </button>
               </div>
               <div class="bot-composer-actions">
-                <template v-if="active && !dshReadOnlyView && (!channelOwner || !channelRoster.summaryOnly)">
-                  <Button v-if="!directSource || !profileOwner" size="icon" type="button" variant="outline" class="bot-send-btn bot-stop-btn" aria-label="停止运行"
+                <template v-if="active && !conv.archived && !dshReadOnlyView && (!channelOwner || channelRoster.canManage && !channelRoster.summaryOnly)">
+                  <Button v-if="linkedQuestion && !supplementation.control" size="sm" :disabled="!canSupplementQuestion" @click="send">补充原消息</Button>
+                  <div v-else-if="supplementation.running" class="bot-running-send">
+                    <Button variant="ghost" size="sm" type="button" class="min-w-0" :disabled="supplementation.disabled" @click="send">
+                      <Loader2 v-if="supplementation.busy" :size="14" class="motion-safe:animate-spin" />
+                      <span class="max-w-[min(12rem,32vw)] truncate" :title="supplementation.label">{{ supplementation.label }}</span>
+                    </Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger as-child>
+                        <Button type="button" size="sm" variant="ghost" class="mode-trigger"
+                          :disabled="supplementation.busy || supplementation.blocksSend" aria-label="运行中发送方式"><ChevronDown :size="14" /></Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" side="top">
+                        <DropdownMenuItem @select="supplementation.setMode('queue')"><Clock3 />排队发送<Check v-if="supplementation.queue" class="ml-auto" /></DropdownMenuItem>
+                        <DropdownMenuItem :disabled="supplementation.queueOnly || supplementation.control" @select="supplementation.setMode('steer')"><Zap />立即追加<Check v-if="!supplementation.queue && !supplementation.interrupt" class="ml-auto" /></DropdownMenuItem>
+                        <template v-if="!active.bot.consultation && !supplementation.control && !supplementation.multiple">
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem class="text-destructive" @select="supplementation.setMode('interrupt')">
+                            <SquareArrowOutUpRight />中止当前任务并发送<Check v-if="supplementation.interrupt" class="ml-auto" />
+                          </DropdownMenuItem>
+                        </template>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem @select="openComposerSettings"><Settings2 />输入与发送设置</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                  <Button size="icon" type="button" variant="outline" class="bot-send-btn bot-stop-btn" aria-label="停止运行"
                     :disabled="active.status === 'stopping' || inFlight.has(selected)" @click="handleStopButtonClick"><Square :size="14" /></Button>
                 </template>
+                <Button v-else-if="linkedQuestion" size="sm" :disabled="!canSupplementQuestion" @click="send">补充原消息</Button>
                 <Button v-else-if="optimisticRound" size="icon" type="button" class="bot-send-btn" aria-label="正在发送" disabled>
                   <Loader2 :size="15" class="animate-spin" aria-hidden="true" />
                 </Button>
@@ -4832,7 +4942,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @click="send"><ArrowUp :size="16" /></Button>
                 <Button v-else size="icon" type="button" class="bot-send-btn" :aria-label="linkedChoices.length ? '准备写入' : needsExplicitModel ? '请先选择模型' : (imageDispatchBlock ? '当前不可发送图片' : '发送任务')"
                   :title="linkedChoices.length ? '准备写入' : needsExplicitModel ? '此宿主不默认选择模型，请点击下方选择模型后再发送' : (imageDispatchBlock?.message || '发送任务')"
-                  :disabled="!canSend || hasReceipt || isInvalidatedSession || hasPendingUploads || hasFailedUploads || !hasTask || editor?.reviewDraft || !canChange || (needsProject || needsExplicitModel || Boolean(imageDispatchBlock) || !recipient || (!availability?.available && !(channelOwner && !availability)))" @click="send"><ArrowUp :size="16" /></Button>
+                  :disabled="supplementation.blocksSend || supplementation.busy || !canSend || hasReceipt || isInvalidatedSession || hasPendingUploads || hasFailedUploads || !hasTask || editor?.reviewDraft || !canChange || (needsProject || needsExplicitModel || Boolean(imageDispatchBlock) || !recipient || (!availability?.available && !(channelOwner && !availability)))" @click="send"><ArrowUp :size="16" /></Button>
               </div>
             </InputGroupAddon>
           </InputGroup>
@@ -4874,6 +4984,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <span v-else-if="channelOwner && !recipient" class="bot-runtime-label">{{ intent.pending ? '发送时判断去向' : '确定接手人后显示运行设置' }}</span>
               <span v-else class="bot-runtime-label">正在核对 {{ runtimeLabel }}</span>
             </span>
+            <label v-if="!linkedQuestion && supplementation.allowOnce && queuedNotesBar?.empty && !pendingIntakes.length" class="inline-flex items-center gap-1.5 text-xs">
+              <Checkbox v-model="supplementation.once" />本轮成功后，仅此条自动继续一次
+            </label>
+            <Button v-if="!dshWorkbenchView && !dshReadOnlyView" class="bot-send-key" variant="ghost" size="sm"
+              aria-label="打开输入与发送设置" @click="openComposerSettings">{{ sendKey }} 发送</Button>
           </div>
         </div>
       </div>

@@ -72,7 +72,7 @@ export function prepareRoundRequest(
   if (!externalRequest && ctx.directoryRepo.has('botExternalRequest', parsed.requestId)) {
     throw new WorkbenchError('CONFLICT', '请求标识已用于外部 Bot 交办。', 409, { reason: 'requestMismatch' })
   }
-  if (fromQueuedNote && parsed.grantId !== null) {
+  if ((fromQueuedNote || internal?.queuedDraft) && parsed.grantId !== null) {
     throw new WorkbenchError('FORBIDDEN', '队列消息不能继承原轮的写入批准。', 403)
   }
   const trimmedPrompt = parsed.prompt.trim()
@@ -186,7 +186,7 @@ export function prepareRoundDraft(
     throw new WorkbenchError('CONFLICT', '当前仍有未结束的执行轮次。', 409, { reason: 'conversationBusy' })
   }
   const jobId = newId()
-  const rawDraft = usesDesktopDraft ? draftFor(conv, parsed.draftMatterId) : {}
+  const rawDraft = internal?.queuedDraft ?? (usesDesktopDraft ? draftFor(conv, parsed.draftMatterId) : {})
   const continuation = asObject(rawDraft.continuation)
   if (parsed.retryRoundId && view.unreviewedRoundIds.includes(parsed.retryRoundId))
     throw new WorkbenchError('CONCURRENT_CHANGE', '原任务执行结果待核对，请先查看回执。', 409)
@@ -219,7 +219,7 @@ export function prepareRoundDraft(
     if (Number(rawDraft.version ?? 0) !== parsed.draftVersion) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿已变化，请重新保存草稿。', 409)
     }
-    if (rounds.some(round => asObject(round.bot).draftVersion === parsed.draftVersion &&
+    if (!internal?.queuedDraft && rounds.some(round => asObject(round.bot).draftVersion === parsed.draftVersion &&
         asObject(round.bot).draftMatterId === parsed.draftMatterId)) {
       throw new WorkbenchError('CONFLICT', '这份草稿已发送，请查看原轮或保存新草稿。', 409)
     }

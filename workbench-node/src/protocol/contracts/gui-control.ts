@@ -68,6 +68,7 @@ export const conversationGuiControlConfigSchema = wireObject({
   allowedNativeApps: z.array(guiNativeAppAllowEntrySchema).max(64).default([]),
   visionMode: guiVisionModeSchema.default('on_demand'),
   /** Pure session-level key-node local screenshot echo switch (default true, never enters staticBaselineDigest). */
+  captureMode: z.enum(['light', 'smart', 'visual']).optional(),
   autoEchoScreenshots: z.boolean().default(true),
   recordTrace: z.boolean().default(false),
   recordVideo: z.boolean().default(false),
@@ -170,6 +171,7 @@ export interface EffectiveGuiControlPolicy {
   visionMode: GuiVisionMode
   effectiveVisionMode: GuiVisionMode
   visionDowngradeReason?: 'user_disabled' | 'text_only_model'
+  captureMode?: ConversationGuiControlConfig['captureMode']
   autoEchoScreenshots: boolean
   recordTrace: boolean
   recordVideo: boolean
@@ -280,6 +282,7 @@ export interface GuiEvidenceItemDto {
   id: string
   jobId: string
   stepId?: string
+  stepCount?: number
   toolCallId?: string
   toolName: string
   actionSummary: string
@@ -287,6 +290,15 @@ export interface GuiEvidenceItemDto {
   route?: 'semantic' | 'pixel' | 'browser_dom' | 'single_foreground' | 'policy_denied'
   visionSent?: boolean
   visionReason?: string
+  captureMode?: 'light' | 'smart' | 'visual' | 'trace'
+  observation?: 'verified' | 'missing'
+  revision?: string
+  actionExecuted?: boolean
+  clickPoint?: { x: number; y: number }
+  timingsMs?: Record<string, number>
+  scenario?: string
+  assertion?: 'passed' | 'failed' | 'unverified'
+  detail?: string
   redlineCode?: string
   executionCarrier?: EmbeddedBrowserExecutionCarrier
   executionCarrierLabel?: string

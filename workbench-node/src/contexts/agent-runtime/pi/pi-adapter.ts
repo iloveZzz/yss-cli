@@ -11,7 +11,7 @@ import {
   type PiPromptOptions,
   type PiPromptResult,
 } from './pi-runtime.js'
-import { drainPiUnconsumedSteers, sendPiSteer } from './pi-steer-channel.js'
+import { drainPiUnconsumedSteers, piSteerAvailability, sendPiSteer } from './pi-steer-channel.js'
 import {
   classifyAgentError,
   type AgentCanonicalTool,
@@ -206,6 +206,8 @@ export class PiExecutionAdapter implements AgentExecutionPort {
       sessionFile: resolvedFile,
     }
   }
+
+  readonly steerAvailability = piSteerAvailability
 
   steerActiveRun(runId: string, input: AgentSteerInput): Promise<AgentSteerResult> {
     return sendPiSteer(runId, input)

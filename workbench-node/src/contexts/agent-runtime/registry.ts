@@ -196,6 +196,12 @@ export class AgentRuntimeRegistry {
     return this.get(rawHost)?.supportsMidTurnSteer === true
   }
 
+  steerAvailability(host: string, runId: string) {
+    const port = this.get(host)
+    if (!port?.supportsMidTurnSteer || !port.steerActiveRun) return 'unsupported'
+    return port.steerAvailability?.(runId) ?? 'starting'
+  }
+
   async steerActiveRun(rawHost: string, runId: string, input: AgentSteerInput): Promise<AgentSteerResult> {
     const port = this.get(rawHost)
     if (!port?.supportsMidTurnSteer || !port.steerActiveRun) {

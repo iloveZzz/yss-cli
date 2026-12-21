@@ -68,7 +68,7 @@ export async function startRound(
       const origin = internal?.taskAccess ?? (conv.delegationIsolated ? savedAccess(conv.sourceAccess) :
         usesDesktopDraft && rawDraft.intakeId ? savedAccess(rawDraft.taskAccess) : undefined)
         ?? captureAccess(ctx.directoryRepo, conv)
-      const submission = channel && usesDesktopDraft ? channelSubmission(ctx, convId, parsed.requestId) : undefined
+      const submission = (channel || internal?.queuedDraft && pickedImages.length) && usesDesktopDraft ? channelSubmission(ctx, convId, parsed.requestId) : undefined
       const { assistant, assistantSettings, runtime, host, requestedModel: configuredModel } = resolveRoundRecipient(request, draft)
       if (channel && usesDesktopDraft && asObject(asObject(channel.settings).routing).enabled && pickedImages.length && ctx.matters)
         await ctx.matters.capabilities.preview(ctx.matters.context(convId))
@@ -478,7 +478,7 @@ export async function startRound(
           // A one-off model choice must not make its reply available to the default model.
           ...(deliveryScope ? { routingScope: switchModel ? sha256(JSON.stringify([deliveryScope, actualModel])) : deliveryScope,
             routeReason: group ? group.attempt ? '仅补此人' : '分别答复' : professional?.reason } : {}),
-          draftVersion: usesDesktopDraft ? parsed.draftVersion : -1,
+          draftVersion: usesDesktopDraft && !internal?.queuedDraft ? parsed.draftVersion : -1,
           ...(usesDesktopDraft && rawDraft.intakeId ? { intakeId: rawDraft.intakeId } : {}),
           ...(externalRequest ? { submissionSource: 'cli' } : {}),
           fromQueuedNote,
@@ -616,7 +616,7 @@ export async function startRound(
           const map = homeMaps[0]!
           recordsToSave.push({ kind: BOT_HOME_SELECTION_KIND, id: convId, payload: { homeId: map.id, root: map.root } })
         }
-        const clearGrant = !internal?.directRetryOf && !internal?.consultation && latestConv.grant && !externalRequest && !internal?.delegationWakeup?.transfer
+        const clearGrant = !internal?.queuedDraft && !internal?.fromGuidance && !fromQueuedNote && !internal?.directRetryOf && !internal?.consultation && latestConv.grant && !externalRequest && !internal?.delegationWakeup?.transfer
         if (clearGrant || (refresh && storedCheckout.identity !== checkoutSnapshot?.identity)) {
           recordsToSave.push({
             kind: BOT_CONVERSATION_KIND,
@@ -636,6 +636,7 @@ export async function startRound(
         if (professional || group) verifyDelivery(ctx, convId, deliveries, tags)
         if (share) verify?.()
         message?.verify(latestConv)
+        if (internal?.stageQueuedNote) recordsToSave.push(internal.stageQueuedNote())
         const receipt = submission?.stage(jobId, pickedImages.map(image => image.mediaId))
         if (receipt) {
           bindingReserved = pickedImages.length > 0

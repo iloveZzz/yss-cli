@@ -29,6 +29,7 @@ import { retryBrowserVerification, botPermissionLabels, composerReferenceLabel, 
 import BotTurnChanges from './BotTurnChanges.vue'
 import { changesFor } from '../schemas/turnChanges'
 import { useTurnEvidence } from '../hooks/useTurnEvidence'
+import BotBrowserScenarios from './BotBrowserScenarios.vue'
 import BotWindow from './BotWindow.vue'
 import BotReply from './BotReply.vue'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -304,7 +305,12 @@ const observationSummary = computed(() => {
   const value = objectValue(current.value.result).observationSummary
   return typeof value === 'string' ? value : ''
 })
+const supplementLabels = {
+  accepted: '本轮已接收', consumed: '已进入本轮', unused: '本轮未使用，原文已保留',
+  unknown: '送达待核对', rejected: '本轮未接收',
+}
 const guidance = computed(() => {
+  if (props.job.supplements?.length) return []
   const rows = objectValue(current.value.result).guidance
   if (!Array.isArray(rows)) return []
   return rows.map(item => {
@@ -959,6 +965,15 @@ const wakeupPromptOpen = shallowRef(false)
           <Workflow aria-hidden="true" />查看追踪
         </Button>
       </header>
+      <ol v-if="job.supplements?.length && !trace?.viewerAccess?.restricted" aria-label="本轮补充" class="grid gap-2" aria-live="polite">
+        <li v-for="item in job.supplements" :key="item.requestId" class="rounded-lg border bg-muted/30 px-3 py-2">
+          <div class="mb-1 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
+            <span>追加给 {{ job.bot.assistantName }} · {{ new Date(item.createdAt).toLocaleTimeString() }}</span>
+            <span>{{ supplementLabels[item.status] }}{{ item.status === 'accepted' && !terminal && job.bot.runtime.host === 'pi' ? '，等待读取' : '' }}</span>
+          </div>
+          <p class="whitespace-pre-wrap break-words select-text">{{ item.text }}</p>
+        </li>
+      </ol>
       <div v-if="browserProgress?.items.length && !trace?.viewerAccess?.restricted"
         role="status" class="my-1 grid gap-1 text-xs text-muted-foreground">
         <div v-if="!terminal && browserProgress.state === 'busy'" class="flex flex-wrap items-center gap-2">
@@ -1181,6 +1196,8 @@ const wakeupPromptOpen = shallowRef(false)
             ? makeQuestionContinuation(part.entry.question) : undefined"
           @accepted="retry++" />
       </BotWindow>
+      <BotBrowserScenarios v-if="!dshReadOnlyView && !trace?.viewerAccess?.restricted && trace?.guiEvidence?.length"
+        :evidence="trace.guiEvidence" :screenshots="cuaEvidenceScreenshots.byToolCallId" />
       <template v-if="!trace?.viewerAccess?.restricted">
         <template v-for="(part, index) in trace?.contextInjection?.excerpts" :key="index">
           <BotInventoryEvidence v-if="part.inventory?.rows.length || part.inventory?.truncated"

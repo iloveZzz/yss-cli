@@ -117,6 +117,7 @@ const toolOperations: Readonly<Record<string, string>> = {
   cua_request_human_handoff: '申请人工浏览器接管',
   cua_get_browser_state: '观测隔离页面',
   cua_browser_navigate: '隔离浏览器导航',
+  cua_browser_run_steps: '核验浏览器场景',
   cua_browser_click: '页面类型化点击',
   cua_browser_type: '页面类型化输入',
   cua_browser_pointer: '页面指针交互',

@@ -118,6 +118,8 @@ export interface RoundInternalOptions {
   fromGuidance?: boolean
   queuedDeliveryTag?: string
   fromQueuedNote?: boolean
+  queuedDraft?: ModelRow
+  stageQueuedNote?: () => { kind: string; id: string; payload: ModelRow }
   homeOwner?: boolean
   workspaceAccess?: ScopeAccess
   manageAudience?: boolean

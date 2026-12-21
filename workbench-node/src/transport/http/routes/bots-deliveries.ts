@@ -9,7 +9,7 @@ import { extractActor } from './bot-handoff.js'
 import { pendingPatch } from '../../../contexts/bot-cognition/index.js'
 import type { Express, Request } from 'express'
 import type { BotsRoutesContext } from '../context.js'
-import { redactPaths, requireBotDetail } from './bot-projection.js'
+import { redactGuiApprovalForDsh, redactPaths, requireBotDetail } from './bot-projection.js'
 import { parseSecurityConstraintObject } from '../../../protocol/wire.js'
 import { z } from 'zod'
 import { digest, identifier, WorkbenchError } from '../../../protocol.js'
@@ -448,7 +448,8 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       return
     }
     if (!isDsh) {
-      for (const row of view.rounds) {
+      const rounds = canManageBots(request) ? ctx.botRounds.withGuidance(view.rounds) : view.rounds
+      for (const row of rounds) {
         const bot = row.bot as Record<string, unknown> | undefined
         const approval = bot?.writeApproval as Record<string, unknown> | undefined
         if ((approval?.skillRevision || approval?.scoped) && approval.status === 'pending') {
@@ -461,24 +462,9 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         response.set('Cache-Control', 'no-store')
         const inbox = ctx.bots.channelInbox(view)
         void ctx.botRounds.channelAnswers(view.conversation, access)
-          .then(channelAnswers => response.json({ ...view, ...inbox, channelAnswers })).catch(next)
-      } else response.json({ ...view, ...(canManageBots(request) ? ctx.bots.channelInbox(view) : {}) })
+          .then(channelAnswers => response.json({ ...view, rounds, ...inbox, channelAnswers })).catch(next)
+      } else response.json({ ...view, rounds, ...(canManageBots(request) ? ctx.bots.channelInbox(view) : {}) })
       return
-    }
-    const redactGuiApprovalForDsh = (raw: unknown): unknown => {
-      if (!raw || typeof raw !== 'object') return raw
-      const g = { ...(raw as Record<string, unknown>) }
-      if (typeof g.recheckNotice === 'string' || typeof g.recheckNoticeRedacted === 'string') {
-        const safe = typeof g.recheckNoticeRedacted === 'string' && g.recheckNoticeRedacted.trim()
-          ? g.recheckNoticeRedacted
-          : '当前页面仍停留在非白名单外部页面，等待本机操作者完成跳转回到授权业务页后继续。'
-        g.recheckNotice = safe
-        g.recheckNoticeRedacted = safe
-      }
-      if (isReadOnlyDsh && 'thumbnailMediaFile' in g) {
-        delete g.thumbnailMediaFile
-      }
-      return g
     }
     const redactImages = (arr: unknown) => (Array.isArray(arr) && arr.length > 0
       ? arr.map((_, idx) => ({ mediaId: `redacted_${idx}`, name: '已脱敏图片', mimeType: 'image/png', bytes: 0, width: 1, height: 1, sha256: '0'.repeat(64), createdAt: '', redactedForReadonly: true }))
@@ -499,7 +485,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       const nextBot: Record<string, unknown> = { ...bot }
       let changed = false
       if (nextBot.guiApproval && typeof nextBot.guiApproval === 'object') {
-        nextBot.guiApproval = redactGuiApprovalForDsh(nextBot.guiApproval)
+        nextBot.guiApproval = redactGuiApprovalForDsh(nextBot.guiApproval, isReadOnlyDsh)
         changed = true
       }
       if (isReadOnlyDsh && Array.isArray(nextBot.images) && nextBot.images.length > 0) {
@@ -746,6 +732,8 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     const isMobile = view?.kind === 'mobile'
     requireBotDetail(request)
     if (view?.kind === 'dsh' && view.readOnly) throw new WorkbenchError('FORBIDDEN', '只读入口不能引导或中止任务。', 403)
+    if ((request.body?.composerDraftVersion !== undefined || request.body?.expectedQueuedRevision !== undefined) && (isMobile || !canManageBots(request) || extractActor(request).delegatedBy))
+      throw new WorkbenchError('FORBIDDEN', '当前入口不可发送运行中补充。', 403)
     const result = await ctx.botRounds.guide(request.params.id, request.params.job, request.body, {
       lookupOnly: request.query.receipt === '1',
       allowDeferredReply: request.body?.sendAfterReply === true && canManageBots(request),

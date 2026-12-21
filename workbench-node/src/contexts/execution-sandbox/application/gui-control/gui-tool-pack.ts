@@ -1,3 +1,4 @@
+import { browserScenarioTool } from './browser-scenario.js'
 import { isAbsolute, resolve } from 'node:path'
 import { prototypePreviewHint } from '../../domain/gui-control-policy.js'
 import type { EffectiveGuiControlPolicy } from '../../../../protocol/contracts/gui-control.js'
@@ -250,6 +251,9 @@ export function buildGuiToolDefinitions(
   }
 
   if (policy.level === 'G2' || policy.level === 'G3') {
+    if (policy.level === 'G2' && policy.allowProjectPrototypePreview && policy.browserProfileMode !== 'attach_chrome') {
+      defs.push(browserScenarioTool)
+    }
     defs.push(
       {
         name: 'cua_browser_prepare',
@@ -258,9 +262,10 @@ export function buildGuiToolDefinitions(
           type: 'object',
           properties: {
             url: { type: 'string', description: '可选：计划访问的 HTTP/HTTPS 网址，附着 Chrome 时仅操作本轮新开的标签页' },
+            capture_mode: {type:'string',enum:['smart','light','visual'],description:'内置浏览器按任务选择采集方式。会话手动指定优先，无权更改传图或开启完整轨迹。'},
             verify_text: { type: 'string', maxLength: 120, description: '可选：此页面应显示的非敏感固定文案，用于补充验证。' },
             ...(policy.allowProjectPrototypePreview ? {
-              prototype_file: { type: 'string', description: '静态原型 HTML 的工程相对路径或授权目录内的绝对路径。纯 G2 自动使用临时隔离分区。' },
+              prototype_file: { type: 'string', description: '静态 HTML 或 prototypes/名称/index.html。内置 G2 自动识别 Vite，优先复用，通过授权后按需启动。构建产物请传 dist/index.html。' },
             } : {}),
           },
         },
@@ -297,6 +302,8 @@ export function buildGuiToolDefinitions(
             continuation: { type: 'string', description: '可选：翻页续读令牌' },
             include_raw_json: { type: 'boolean', description: '可选：仅在需要原始完整 JSON 结构时设为 true' },
             attach_screenshot: { type: 'boolean' },
+            since_revision: {type:'string',description:'内置浏览器同范围对比上次 revision，返回变化项。旧 ref 失效后按目标重新查询。'},
+            checkpoint: { type: 'boolean', description: '关键视觉状态本机留证，不自动传图' },
           },
         },
       },

@@ -442,6 +442,8 @@ export async function createRoundGuiBroker(
         throw new WorkbenchError('CONCURRENT_CHANGE', '原工程或分支已变化。', 409)
     },
     hasBoundValidProject: Boolean(params.hasValidCheckout),
+    allowViteLaunch: params.accessMode === 'fullAccess' && params.sandboxMode === 'off' &&
+      !params.delegation && !params.automatedMatter && !params.systemDispatch && !params.playbookAutomatic && !params.limitToPreview && !params.perFileApproval,
     effectiveWorkspaceRoots,
     isWorkspaceStillValid: () => {
       if (controller.signal.aborted || ctx.isClosing()) return false

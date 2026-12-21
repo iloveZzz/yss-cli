@@ -79,3 +79,14 @@ export function botSidebarReplies(db: DatabaseSync, ids: string[]) {
     at: String(row.at), preview: String(row.preview).replace(/\s+/gu, ' ').trim(),
   }))
 }
+
+// Avoid decoding model deltas and tool payloads on each conversation refresh.
+export function guidanceEvents(db: DatabaseSync, jobIds: string[], parse: (value: unknown) => Record<string, unknown>) {
+  if (!jobIds.length) return []
+  return db.prepare(`SELECT job_id,kind,payload,created_at FROM job_events
+    WHERE job_id IN (SELECT value FROM json_each(?))
+    AND kind IN ('botSteerSubmitted','botSteerAccepted','botSteerRejected','botSteerDegradedToQueue','botSteerStatus','botGuideReceipt')
+    ORDER BY id`).all(JSON.stringify(jobIds)).map(row => ({
+      jobId: String(row.job_id), kind: String(row.kind), payload: parse(row.payload), createdAt: String(row.created_at),
+    }))
+}

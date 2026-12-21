@@ -53,42 +53,15 @@ import {
   focusDraft,
   type Mode,
 } from './model'
-import BotMatterComposer from '@/views/Bots/components/BotMatterComposer.vue'
-import type { BotDraft } from '@/services/workbench-bots'
-import type { ProfessionalIntent } from '@yss/protocol/contracts/bot-professional-routing'
-import { members } from './catalog'
 defineEmits<{ settings: [] }>()
 const r = room.value
 const d = computed(() => r.draft)
-const mention = ref(false)
 const deliveryOpen = ref(false)
-const selection = ref<string[]>()
-const previewRoute = (ids: string[]) =>
-  ({
-    mode: ids.length > 1 ? 'coordinate' : 'direct',
-    idle: !ids.length,
-    reason: '',
-  }) as ProfessionalIntent
-const recipients = computed(() => (d.value.target < 0 ? [] : [String(d.value.target + 1)]))
-const matterDraft = computed(() => ({ text: d.value.text, newMatter: d.value.newMatter }) as BotDraft)
-function assign(ids: string[]) {
-  if (ids.length > 1) {
-    r.error = '此演示仅支持一位接收人，请重新点名。草稿已保留。'
-    return
-  }
-  r.error = ''
-  d.value.target = ids.length ? Number(ids[0]) - 1 : -1
-  returnFocus()
-}
-function resolveMatter(_id: string, create: boolean, text: string, ids: string[]) {
-  d.value.text = text
-  d.value.newMatter = create
-  if (create) d.value.quote = ''
-  assign(ids)
-}
 defineExpose({
-  newMatter: () =>
-    document.querySelector<HTMLButtonElement>('.matter-composer [aria-label="另建事项"]')?.click(),
+  queueTask() {
+    if (busy.value) r.mode = 'queue'
+    focusDraft()
+  },
 })
 const pick = ref<HTMLInputElement>()
 const sendingImage = ref(false)
@@ -109,7 +82,7 @@ const reason = computed(() => {
   if (r.pending) return r.channel && busy.value ? '原请求待核对，仍可另发独立问题。' : '请先核对原请求。'
   if (r.state === 'waiting') return '本轮审批请在原卡办理。新消息只排队。'
   if (mode.value === 'interrupt') return '确认中止当前任务后再发送。'
-  if (r.host === 'DeepSeek Harness') return '当前助手不支持本轮追加，消息将排队。'
+  if (r.host === 'DeepSeek Harness') return '本轮不支持追加，按发送键排队，等待确认。'
   if (writing(d.value)) return '生成任务单独排队，继续时重新核对写入权限。'
   if (d.value.newMatter || d.value.delivery) return '新事项与交付要求随新消息排队。'
   if (!eligible(d.value)) return '换人、图片、引用和技能随新消息排队。'
@@ -219,24 +192,13 @@ function paste(e: ClipboardEvent) {
       >完成</B
     >
   </div>
-  <BotMatterComposer
-    v-if="r.channel"
-    v-model:mention="mention"
-    v-model:selection="selection"
-    :draft="matterDraft"
-    :members="members"
-    :recipient-ids="recipients"
-    :intent="previewRoute(recipients)"
-    :preview-route="previewRoute"
-    :invalid="[]"
-    :candidates="[]"
-    source-id=""
-    host-id="4"
-    answer-id="1"
-    default-id="1"
-    @select="assign"
-    @resolve="resolveMatter"
-  />
+  <div v-if="r.channel" class="flex items-center gap-2 text-xs">
+    <label for="prototype-target">点名</label>
+    <select id="prototype-target" v-model.number="d.target" class="rounded border bg-background px-2 py-1">
+      <option :value="-1">不点名</option>
+      <option v-for="(name, index) in names" :key="name" :value="index">{{ name }}</option>
+    </select>
+  </div>
   <InputGroup class="bot-input" @drop.prevent="attach($event.dataTransfer?.files[0])" @dragover.prevent>
     <div class="attachments" v-if="d.quote || d.pic || d.skill">
       <B v-if="d.quote" variant="ghost" title="移除引用" @click="d.quote = ''"
@@ -269,7 +231,11 @@ function paste(e: ClipboardEvent) {
         :placeholder="
           r.state === 'waiting'
             ? '准备下一轮任务，当前答复请在上方提交…'
-            : r.channel
+            : busy && mode === 'steer'
+              ? '补充给 ' + who.name + '…'
+              : busy && mode === 'queue'
+                ? '排队，等待确认发送…'
+                : r.channel
               ? '向助手发送任务，可粘贴或拖入图片…'
               : '发送任务，@ 引用历史或忽略记忆，$ 选择技能…'
         "

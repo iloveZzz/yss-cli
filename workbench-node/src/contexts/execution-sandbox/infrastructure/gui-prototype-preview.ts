@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readdirSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
-import { extname, join, relative, resolve, sep } from 'node:path'
+import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { isProtectedFileName } from '../domain/gui-control-policy.js'
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -42,6 +42,35 @@ export interface EphemeralPrototypePreviewServer {
   close(): Promise<void>
 }
 
+// A page revision includes local scripts and styles, even when index.html did not change.
+// Bound the walk to the prototype directory and never follow a symlink.
+export function prototypeVersion(file: string, files?: Map<string, string>) {
+  const hash = createHash('sha256')
+  let count = 0
+  const walk = (dir: string, depth: number) => {
+    if (depth > 14) throw new Error('prototype depth')
+    for (const item of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (++count > 4096) throw new Error('prototype size')
+      if (item.isSymbolicLink() || item.name.startsWith('.') || item.name === 'node_modules') continue
+      const path = join(dir, item.name)
+      if (item.isDirectory()) walk(path, depth + 1)
+      else if (item.isFile() && /\.(?:html?|[cm]?[jt]sx?|vue|css|json|svg)$/i.test(path)) {
+        const s = lstatSync(path, { bigint: true })
+        const fingerprint = JSON.stringify([path, String(s.ino), String(s.size), String(s.mtimeNs), String(s.ctimeNs)])
+        files?.set(path, fingerprint)
+        hash.update(fingerprint)
+      }
+    }
+  }
+  try {
+    if (!lstatSync(file).isFile() || realpathSync(file) !== file) return
+    walk(dirname(file), 0)
+    return hash.digest('hex')
+  } catch {
+    return
+  }
+}
+
 export function prototypeDigest(root: string, file: string) {
   try {
     const target = resolve(file)
@@ -50,7 +79,12 @@ export function prototypeDigest(root: string, file: string) {
         !/\.html?$/i.test(target)) return
     const stat = lstatSync(target)
     if (!stat.isFile() || stat.size > MAX_STATIC_ASSET_BYTES) return
-    return createHash('sha256').update(readFileSync(target)).digest('hex')
+    const hash = createHash('sha256').update(readFileSync(target))
+    if (/^index\.html?$/i.test(target.split(sep).pop()!)) {
+      const version = prototypeVersion(target)
+      if (version) hash.update(version)
+    }
+    return hash.digest('hex')
   } catch { return }
 }
 
@@ -94,6 +128,7 @@ export async function startEphemeralPrototypePreviewServer(opts: {
     throw new Error('没有可用的有效工作区根目录，无法启动受控静态原型预览服务。')
   }
 
+  const assetRoots = new Map<string, Set<string>>()
   const server: Server = createServer((req, res) => {
     if (!opts.isStillValid()) {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
@@ -121,6 +156,23 @@ export async function startEphemeralPrototypePreviewServer(opts: {
     let decodedPath: string
     try { decodedPath = decodeURIComponent(reqUrl.pathname) }
     catch { res.writeHead(400).end('Bad Request'); return }
+    // Only map absolute Vite asset URLs for a prepared entry, never the checkout root.
+    if (decodedPath.startsWith('/assets/')) {
+      const key = decodedPath.split('/')[2] ?? ''
+      const candidates = assetRoots.get(key)
+      const from = req.headers.referer
+      let prefix = candidates?.size === 1 ? [...candidates][0] : undefined
+      if (!prefix && candidates && from && URL.canParse(from)) {
+        const referrer = new URL(from)
+        if (referrer.origin === origin) {
+          try {
+            const path = decodeURIComponent(referrer.pathname)
+            prefix = [...candidates].find(base => path === base + '/index.html' || path.startsWith(base + '/assets/'))
+          } catch { /* A malformed referrer cannot authorize a fallback. */ }
+        }
+      }
+      if (prefix && !decodedPath.includes('..') && !decodedPath.includes('\\')) decodedPath = prefix + decodedPath
+    }
     const match = decodedPath.match(/^\/r\/(\d+)\/(.*)$/)
     if (!match) {
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
@@ -253,6 +305,18 @@ export async function startEphemeralPrototypePreviewServer(opts: {
           const mappedUnderReal = resolve(pair.real, rel)
           if (!prototypeDigest(pair.real, mappedUnderReal)) return null
           const encoded = rel.split(sep).map(encodeURIComponent).join('/')
+          if (rel.endsWith('index.html')) {
+            const assets = join(dirname(mappedUnderReal),'assets')
+            if (existsSync(assets) && !hasSymlinkInChain(pair.real, assets) && lstatSync(assets).isDirectory()) {
+              const base = relative(pair.real,dirname(mappedUnderReal)).split(sep).join('/')
+              const prefix = '/r/' + idx + (base ? '/' + base : '')
+              for (const name of readdirSync(assets)) {
+                const entries = assetRoots.get(name) ?? new Set<string>()
+                entries.add(prefix)
+                assetRoots.set(name, entries)
+              }
+            }
+          }
           return `${origin}/r/${idx}/${encoded}`
         }
       }

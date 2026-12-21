@@ -1,3 +1,4 @@
+import type { ActiveTurnGuideInput } from '../../../protocol/contracts/mobile.js'
 import type { TaskAccess } from '../../../protocol/contracts/bot-access.js'
 import { z } from 'zod'
 import { opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -15,6 +16,12 @@ export type QueuedNoteStatus = 'queued' | 'consumed' | 'readyToSend' | 'unconsum
 export interface StoredQueuedNote {
   // Set only by the active-turn service, never parsed from an enqueue/edit body.
   taskAccess?: TaskAccess
+  manualRequestId?: string
+  draft?: ModelRow
+  order?: number
+  continueOnce?: boolean
+  transfer?: { request?: ActiveTurnGuideInput; job: string; requestId: string; mode: 'steer' | 'interrupt' }
+  originalDeliveryTag?: string
   channelDeliveryTag?: string
   matterId?: string
   assistantId?: string
@@ -50,6 +57,10 @@ const enqueueNoteSchema = z.object({
   author: z.string().trim().min(1).max(120).optional().default('local-owner'),
 })
 
+const queueKey = z.object({ id: opaqueId, revision: z.int().positive() })
+const open = (note: StoredQueuedNote) => note.status !== 'consumed' && note.status !== 'withdrawn'
+const locked = () => new WorkbenchError('CONFLICT', '此条消息送达待核对，请先核对原请求。', 409)
+const position = (note: StoredQueuedNote) => note.order ?? Date.parse(note.createdAt)
 const editNoteSchema = z.object({
   expectedRevision: z.number().int().positive().optional(),
   content: z.string().trim().min(1).max(MAX_QUEUED_NOTE_CHARS),
@@ -58,7 +69,11 @@ const editNoteSchema = z.object({
 
 function asNote(row: ModelRow | null): StoredQueuedNote | null {
   if (!row || typeof row.id !== 'string') return null
-  return row as unknown as StoredQueuedNote
+  const note = row as unknown as StoredQueuedNote
+  // Pre-composer notes can contain the old conversation permission, but only authorize a read-only follow-up.
+  if (note.targetKind === 'conversation' && !note.manualRequestId && note.taskAccess)
+    return { ...note, taskAccess: { ...note.taskAccess, permission: 'readOnly' } }
+  return note
 }
 
 /**
@@ -76,7 +91,7 @@ export class BotQueuedNotesService {
     return this.store.extensionRows(BOT_QUEUED_NOTE_KIND)
       .map(asNote)
       .filter((n): n is StoredQueuedNote => n !== null)
-      .sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')))
+      .sort((a, b) => position(a) - position(b))
   }
 
   list(filter?: { targetKind?: QueuedNoteTargetKind, targetId?: string, includeTerminal?: boolean }): StoredQueuedNote[] {
@@ -94,16 +109,19 @@ export class BotQueuedNotesService {
     return note
   }
 
-  enqueue(body: unknown, actor?: { delegatedBy?: string | null; channelDeliveryTag?: string; taskAccess?: TaskAccess; projectId?: string | null }): StoredQueuedNote {
-    const input = enqueueNoteSchema.parse(body)
+  enqueue(body: unknown, actor?: { delegatedBy?: string | null; manualRequestId?: string; draft?: ModelRow; continueOnce?: boolean; originalDeliveryTag?: string; channelDeliveryTag?: string; taskAccess?: TaskAccess; projectId?: string | null }): StoredQueuedNote {
+    const input = (actor?.draft ? enqueueNoteSchema.extend({ content: z.string().trim().max(32768) }) : enqueueNoteSchema).parse(body)
+    const ordinary = actor?.manualRequestId ? this.list({ targetKind: 'conversation', targetId: input.targetId }) : []
+    if (actor?.continueOnce && ordinary.length)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '队列已有消息，请取消一次接续后再排队。', 409)
     if (actor?.delegatedBy && input.targetKind === 'conversation') {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止向他人个人单聊写入队列补充说明。', 403)
     }
     const activeForTarget = this.allNotes().filter(
-      n => n.targetKind === input.targetKind && n.targetId === input.targetId && n.matterId===input.matterId && n.assistantId===input.assistantId &&
+      n => n.targetKind === input.targetKind && n.targetId === input.targetId && n.matterId===input.matterId && n.assistantId===input.assistantId && !n.manualRequestId &&
         (n.status === 'queued' || n.status === 'readyToSend' || n.status === 'unconsumed_retained'),
     )
-    if (activeForTarget.length >= MAX_UNCONSUMED_QUEUED_NOTES) {
+    if (!actor?.manualRequestId && activeForTarget.length >= MAX_UNCONSUMED_QUEUED_NOTES) {
       throw new WorkbenchError(
         'CONFLICT',
         `单个任务的未消费补充队列上限为 ${MAX_UNCONSUMED_QUEUED_NOTES} 条，请先编辑或撤回旧条目。`,
@@ -119,10 +137,13 @@ export class BotQueuedNotesService {
       matterId:input.matterId, assistantId:input.assistantId, originJobId:input.originJobId, expectedRuntime:input.expectedRuntime,
       projectId: actor?.taskAccess ? actor.projectId ?? null : input.projectId,
       ...(actor?.taskAccess && { taskAccess: actor.taskAccess }),
+      ...(actor?.manualRequestId && { manualRequestId: actor.manualRequestId, originalDeliveryTag: actor.originalDeliveryTag,
+        draft: actor.draft, continueOnce: actor.continueOnce,
+        order: Math.max(Date.now(), ordinary.length ? position(ordinary[ordinary.length - 1]) + 1 : 0) }),
       ...(actor?.channelDeliveryTag && { channelDeliveryTag: actor.channelDeliveryTag }),
       status: 'queued',
       content: input.content,
-      autoContinueReadOnly: input.targetKind === 'conversation' ? Boolean(input.autoContinueReadOnly) : false,
+      autoContinueReadOnly: !actor?.manualRequestId && input.targetKind === 'conversation' && !!input.autoContinueReadOnly,
       author: input.author,
       delegatedBy: actor?.delegatedBy ?? null,
       consumedAt: null,
@@ -138,20 +159,29 @@ export class BotQueuedNotesService {
 
   edit(id: string, body: unknown, actor?: { delegatedBy?: string | null }): StoredQueuedNote {
     const note = this.get(id)
+    if (note.transfer) throw locked()
     if (actor?.delegatedBy && note.targetKind === 'conversation') {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止编辑个人单聊队列条目。', 403)
     }
     if (note.status !== 'queued' && note.status !== 'readyToSend') {
       throw new WorkbenchError('CONFLICT', `仅未消费条目允许编辑（当前状态：${note.status}）。`, 409)
     }
-    const input = editNoteSchema.parse(body)
+    const input = (note.manualRequestId ? editNoteSchema.extend({ content: z.string().trim().max(32768) }) : editNoteSchema).parse(body)
+    const mentions = (value: string) => value.match(/(?<![a-zA-Z0-9._%+-])@[^\s，。！,;]+/gu)?.join(' ')
+    if (note.manualRequestId && mentions(note.content) !== mentions(input.content))
+      throw new WorkbenchError('CONFLICT', '编辑只改正文，换人请撤回后重新点名。', 409)
+    const images = note.draft?.images
+    const references = note.draft?.composerReferences
+    if (!input.content && !(Array.isArray(images) && images.length || Array.isArray(references) && references.some(r => r?.kind === 'skill')))
+      throw new WorkbenchError('INVALID_INPUT', '请输入正文或保留可发送的材料。')
     if (input.expectedRevision !== undefined && input.expectedRevision !== note.revision) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '该队列条目已被更新，请刷新后重试。', 409)
     }
     const updated: StoredQueuedNote = {
       ...note,
       revision: note.revision + 1,
-      content: input.content,
+      content: input.content, continueOnce: false,
+      ...(note.draft && { draft: { ...note.draft, text: input.content } }),
       ...(note.targetKind === 'conversation' && { channelDeliveryTag: undefined, autoContinueReadOnly: false }),
       updatedAt: new Date().toISOString(),
     }
@@ -162,6 +192,7 @@ export class BotQueuedNotesService {
 
   withdraw(id: string, actor?: { delegatedBy?: string | null }): StoredQueuedNote {
     const note = this.get(id)
+    if (note.transfer) throw locked()
     if (actor?.delegatedBy && note.targetKind === 'conversation') {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止撤回个人单聊队列条目。', 403)
     }
@@ -182,6 +213,7 @@ export class BotQueuedNotesService {
   /** FR-04.3: Explicit operator opt-in to requeue retained notes after Mandate manual resume/revision (never auto-consumed). */
   requeueRetained(id: string, channel = false): StoredQueuedNote {
     const note = this.get(id)
+    if (note.transfer) throw locked()
     if (note.status !== 'unconsumed_retained') {
       throw new WorkbenchError('CONFLICT', `仅 unconsumed_retained 状态允许显式重新入队（当前：${note.status}）。`, 409)
     }
@@ -190,7 +222,7 @@ export class BotQueuedNotesService {
       revision: note.revision + 1,
       // An interrupted turn can never finish again. Require a fresh manual send.
       status: channel || note.targetKind === 'conversation' ? 'readyToSend' : 'queued',
-      ...(note.targetKind === 'conversation' && { autoContinueReadOnly: false, channelDeliveryTag: undefined, originJobId: undefined }),
+      ...(note.targetKind === 'conversation' && { autoContinueReadOnly: false, channelDeliveryTag: undefined, originJobId: note.manualRequestId ? note.originJobId : undefined }),
       retainedReason: null,
       updatedAt: new Date().toISOString(),
     }
@@ -248,7 +280,7 @@ export class BotQueuedNotesService {
         const next: StoredQueuedNote = {
           ...note,
           revision: note.revision + 1,
-          status: 'unconsumed_retained',
+          status: 'unconsumed_retained', continueOnce: false,
           autoContinueReadOnly: false,
           retainedReason: reason,
           updatedAt: now,
@@ -276,6 +308,7 @@ export class BotQueuedNotesService {
     action: 'none' | 'auto_continue' | 'ready_to_send' | 'retained'
     notes: StoredQueuedNote[]
     combinedPrompt: string | null
+    stageQueuedNote?: () => { kind: string; id: string; payload: ModelRow }
   } {
     const pending = this.allNotes().filter(
       n => n.targetKind === 'conversation' && n.targetId === conversationId && (!n.originJobId || n.originJobId===outcome.jobId) && n.status === 'queued',
@@ -287,6 +320,7 @@ export class BotQueuedNotesService {
       return { action: 'retained', notes: retained, combinedPrompt: null }
     }
 
+    const once = pending[0]
     const eligible = !outcome.isHeartbeatRound && !outcome.prohibitAutoContinue
     const channel = outcome.channelAssistantId
     const solo = channel === undefined && pending[0]!.autoContinueReadOnly && !pending[0]!.channelDeliveryTag
@@ -296,11 +330,11 @@ export class BotQueuedNotesService {
     const ready: StoredQueuedNote[] = []
     this.store.mutateExtension(() => {
       for (const note of pending) {
-        const send = eligible && note === pending[0] && (solo || !!(channel && tag && note.channelDeliveryTag === tag &&
+        const send = eligible && !note.transfer && !note.manualRequestId && note === pending[0] && (solo || !!(channel && tag && note.channelDeliveryTag === tag &&
           note.originJobId === outcome.jobId && note.assistantId === channel && !note.matterId && note.autoContinueReadOnly))
         const next: StoredQueuedNote = {
           ...note, revision: note.revision + 1, updatedAt: now,
-          status: send ? 'consumed' : 'readyToSend',
+          status: send ? 'consumed' : 'readyToSend', continueOnce: false,
           ...(send ? { consumedAt: now, consumedInSubTurn: 1 } : { autoContinueReadOnly: false }),
         }
         this.store.writeExtension(BOT_QUEUED_NOTE_KIND, note.id, next as unknown as ModelRow)
@@ -310,6 +344,11 @@ export class BotQueuedNotesService {
       return { changed: true, result: { count: pending.length } }
     })
     this.onChanged?.()
+    if (eligible && once?.continueOnce && once.manualRequestId && !once.transfer &&
+        this.list({ targetKind: 'conversation', targetId: conversationId })[0]?.id === once.id) {
+      const queued = this.prepareReadyToSend(conversationId)
+      if (queued.notes[0].id === once.id) return { ...queued, action: 'auto_continue' }
+    }
     if (consumed.length) return {
       action: 'auto_continue', notes: consumed, combinedPrompt: consumed.map(n => n.content).join('\n\n'),
     }
@@ -328,7 +367,7 @@ export class BotQueuedNotesService {
         const next: StoredQueuedNote = {
           ...note,
           revision: note.revision + 1,
-          status: 'unconsumed_retained',
+          status: 'unconsumed_retained', continueOnce: false,
           autoContinueReadOnly: false,
           consumedAt: null,
           consumedInSubTurn: null,
@@ -359,7 +398,7 @@ export class BotQueuedNotesService {
         const next: StoredQueuedNote = {
           ...note,
           revision: note.revision + 1,
-          status: 'unconsumed_retained',
+          status: 'unconsumed_retained', continueOnce: false,
           autoContinueReadOnly: false,
           retainedReason: reason,
           updatedAt: now,
@@ -374,40 +413,77 @@ export class BotQueuedNotesService {
     return retained
   }
 
-  /** Verify the displayed queue, then consume only its head. Each send has its own permission and target. */
-  consumeReadyToSend(conversationId: string, expectedNotes?: unknown, matterId?:string, assistantId?:string): { notes: StoredQueuedNote[], combinedPrompt: string } {
-    const ready = this.allNotes().filter(
-      n => n.targetKind === 'conversation' && n.targetId === conversationId && n.matterId===matterId && (!matterId || n.assistantId===assistantId) && n.status === 'readyToSend',
-    )
-    if (ready.length === 0) {
-      throw new WorkbenchError('CONFLICT', '当前会话没有待发送的队列补充条目。', 409)
-    }
+  reorder(conversationId: string, body: unknown) {
+    const { expected, ids } = z.object({ expected: z.array(queueKey), ids: z.array(opaqueId) }).parse(body)
+    const current = this.list({ targetKind: 'conversation', targetId: conversationId }).filter(n => n.manualRequestId)
+    const byId = new Map(current.map(n => [n.id, n]))
+    if (!current.length || ids.length !== current.length || new Set(ids).size !== current.length ||
+        expected.length !== current.length || ids.some(id => !byId.has(id)) ||
+        current.some((n, i) => n.transfer || n.id !== expected[i].id || n.revision !== expected[i].revision))
+      throw new WorkbenchError('CONCURRENT_CHANGE', '队列已变化，请按最新顺序操作。', 409)
+    const updatedAt = new Date().toISOString()
+    const first = position(current[0])
+    this.store.commitEffects({ records: ids.map((id, i) => {
+      const note = byId.get(id)!
+      return { kind: BOT_QUEUED_NOTE_KIND, id, payload: {
+        ...note, order: first + i, revision: note.revision + 1, continueOnce: false, updatedAt,
+      } }
+    }) })
+    this.onChanged?.()
+  }
+
+  // Lock the exact item, not the text. A missing acknowledgement never releases the lock.
+  transferRecord(id: string, transfer: NonNullable<StoredQueuedNote['transfer']>, action: 'claim' | 'consume' | 'release') {
+    const note = this.get(id)
+    if (!open(note) || (action === 'claim' ? !!note.transfer : note.transfer?.requestId !== transfer.requestId)) throw locked()
+    const now = new Date().toISOString()
+    return { kind: BOT_QUEUED_NOTE_KIND, id, payload: {
+      ...note, revision: note.revision + 1, continueOnce: false, autoContinueReadOnly: false, updatedAt: now,
+      transfer: action === 'claim' ? transfer : undefined,
+      ...(action === 'consume' && { status: 'consumed', consumedAt: now }),
+    } }
+  }
+
+  /** No ordinary turn survives a cold restart. Never forward its pending notes to a later turn. */
+  recoverManualQueue(): void {
+    const pending = this.allNotes().filter(n => n.targetKind === 'conversation' && n.manualRequestId && n.status === 'queued')
+    if (!pending.length) return
+    const updatedAt = new Date().toISOString()
+    this.store.commitEffects({ records: pending.map(note => ({
+      kind: BOT_QUEUED_NOTE_KIND, id: note.id,
+      payload: { ...note, revision: note.revision + 1, updatedAt, autoContinueReadOnly: false, continueOnce: false,
+        status: 'unconsumed_retained', retainedReason: '工作台重启，原轮已结束。请核对后恢复为待发。' },
+    })) })
+    this.onChanged?.()
+  }
+
+  /** Validate now and again after asynchronous turn preparation. Only the job transaction consumes the head. */
+  prepareReadyToSend(conversationId: string, expectedNotes?: unknown, matterId?: string, assistantId?: string) {
+    const current = () => this.allNotes().filter(n => n.targetKind === 'conversation' && n.targetId === conversationId &&
+      n.matterId === matterId && (!matterId || n.assistantId === assistantId) && n.status === 'readyToSend')
+    const ready = current()
+    const head = ready[0]
+    if (head?.transfer) throw locked()
+    const first = !matterId && this.list({ targetKind: 'conversation', targetId: conversationId })
+      .find(n => !n.matterId && (n.manualRequestId || n.status === 'readyToSend'))
+    if (first && first.id !== head?.id) throw new WorkbenchError('CONFLICT', '请先恢复、调整或撤回队首消息。', 409)
+    if (!head) throw new WorkbenchError('CONFLICT', '当前会话没有待发送的队列补充条目。', 409)
+    const changed = () => new WorkbenchError('CONCURRENT_CHANGE', '待发送的队列已变化，请核对最新内容后再发送。', 409)
+    // The five-item enqueue limit is per recipient. A channel snapshot can include several recipients.
+    const matches = (items: readonly Pick<StoredQueuedNote, 'id' | 'revision'>[]) =>
+      items.length === ready.length && ready.every((n, i) => items[i].id === n.id && items[i].revision === n.revision)
     if (expectedNotes !== undefined) {
-      const snapshot = z.array(z.object({ id: opaqueId, revision: z.int().positive() }))
-        .max(MAX_UNCONSUMED_QUEUED_NOTES).parse(expectedNotes)
-      if (snapshot.length !== ready.length || ready.some((n, index) =>
-        n.id !== snapshot[index].id || n.revision !== snapshot[index].revision)) {
-        throw new WorkbenchError('CONCURRENT_CHANGE', '待发送的队列已变化，请核对最新内容后再发送。', 409)
-      }
+      if (!Array.isArray(expectedNotes) || expectedNotes.length !== ready.length) throw changed()
+      const snapshot = z.array(queueKey).parse(expectedNotes)
+      if (!matches(snapshot)) throw changed()
     }
     const now = new Date().toISOString()
-    const consumed: StoredQueuedNote[] = []
-    this.store.mutateExtension(() => {
-      for (const note of ready.slice(0, 1)) {
-        const next: StoredQueuedNote = {
-          ...note,
-          revision: note.revision + 1,
-          status: 'consumed',
-          consumedAt: now,
-          updatedAt: now,
-        }
-        this.store.writeExtension(BOT_QUEUED_NOTE_KIND, note.id, next as unknown as ModelRow)
-        consumed.push(next)
-      }
-      return { changed: true, result: { count: consumed.length } }
-    })
-    this.onChanged?.()
-    return { notes: consumed, combinedPrompt: consumed.map(n => n.content).join('\n\n') }
+    const note: StoredQueuedNote = { ...head, revision: head.revision + 1, status: 'consumed', consumedAt: now, updatedAt: now }
+    const stageQueuedNote = () => {
+      if (!matches(current())) throw changed()
+      return { kind: BOT_QUEUED_NOTE_KIND, id: note.id, payload: { ...note } }
+    }
+    return { notes: [note], combinedPrompt: head.content, stageQueuedNote }
   }
 
   /** Used by BotWatcherService (FR-02.3) so Heartbeat yields `skipped_busy` whenever a queued auto-continue is pending. */

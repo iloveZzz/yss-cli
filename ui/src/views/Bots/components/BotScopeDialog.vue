@@ -82,6 +82,15 @@ const scopeProject = defineModel<string>('scopeProject', { required: true })
 const scopeRuntime = defineModel<BotRuntime | undefined>('scopeRuntime', { required: true })
 const permission = defineModel<BotPermission | null>('permission', { required: true })
 const sandboxMode = defineModel<PiSandboxMode>('sandboxMode', { default: 'off' })
+function setCaptureMode(mode: unknown) {
+  if (mode !== 'light' && mode !== 'visual' && mode !== 'smart' && mode !== 'trace') return
+  guiControl.value = {
+    ...guiControl.value,
+    captureMode: mode === 'trace' ? undefined : mode,
+    recordTrace: mode === 'trace',
+    recordVideo: mode === 'trace' && guiControl.value.recordVideo,
+  }
+}
 const guiControl = defineModel<ConversationGuiControlConfig>('guiControl', { default: () => defaultConversationGuiControl() })
 const emit = defineEmits<{ saveScope: [choices: RunChoices, confirmSwitch: boolean, permissionOnly: boolean]; recheck: []; returnFocus: [event: Event] }>()
 const choices = ref<RunChoices>({})
@@ -716,20 +725,26 @@ async function toggleDetails(value: boolean) {
                   <Label :for="fieldId + '-gui-auto-echo'" class="font-normal cursor-pointer">
                     关键节点本机回显
                   </Label>
-                  <HelpTip text="导航、点击、提交与验收等节点自动在本机工具条展示缩略图；仅本机回显，不自动发送给模型。" label="查看本机回显说明" />
+                  <HelpTip text="按所选模式在本机留图。显式截屏与完整轨迹独立生效。" label="查看本机回显说明" />
                 </div>
-                <div class="flex items-center gap-1.5">
-                  <Checkbox
-                    :id="fieldId + '-gui-record'"
-                    :model-value="guiControl.recordTrace"
-                    :disabled="guiLocked"
-                    @update:model-value="guiControl = { ...guiControl, recordTrace: $event === true, recordVideo: $event === true ? guiControl.recordVideo : false }"
-                  />
-                  <Label :for="fieldId + '-gui-record'" class="font-normal cursor-pointer">
-                    录制验收轨迹<span v-if="recipient?.settings.profile === 'test'" class="text-primary"> · 推荐</span>
-                  </Label>
-                  <HelpTip text="记录脱敏前后截图与点击落点至本轮私有媒体目录。" label="查看录制验收轨迹说明" />
+                <div v-if="guiControl.level === 'G2' || guiControl.level === 'G3'" class="flex items-center gap-2 sm:col-span-2">
+                  <Label :for="fieldId + '-capture-mode'" class="shrink-0 font-normal">内置浏览器截图</Label>
+                  <Select :model-value="guiControl.recordTrace ? 'trace' : guiControl.captureMode ?? 'smart'"
+                    :disabled="guiLocked" @update:model-value="setCaptureMode">
+                    <SelectTrigger :id="fieldId + '-capture-mode'" class="h-7 w-36 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="light">轻量 · 仅异常</SelectItem>
+                      <SelectItem value="smart">智能 · 关键状态</SelectItem>
+                      <SelectItem value="visual">视觉审核</SelectItem>
+                      <SelectItem value="trace">完整轨迹</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <HelpTip text="智能模式按任务保留关键画面。视觉审核采集目标状态。完整轨迹逐步留证，并启用验收轨迹录制。向模型传图仍由独立开关控制。" label="查看截图策略说明" />
                 </div>
+                <label v-else class="flex items-center gap-1.5">
+                  <Checkbox :model-value="guiControl.recordTrace" :disabled="guiLocked"
+                    @update:model-value="setCaptureMode($event === true ? 'trace' : 'smart')" />录制验收轨迹
+                </label>
                 <div v-if="guiControl.recordTrace" class="flex items-center gap-1.5">
                   <Checkbox
                     :id="fieldId + '-gui-video'"

@@ -17,6 +17,7 @@ interface SheetContentProps extends DialogContentProps {
   class?: HTMLAttributes["class"]
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
+  layerZIndex?: number
 }
 
 defineOptions({
@@ -29,18 +30,19 @@ const props = withDefaults(defineProps<SheetContentProps>(), {
 })
 const emits = defineEmits<DialogContentEmits>()
 
-const delegatedProps = reactiveOmit(props, "class", "side", "showCloseButton")
+const delegatedProps = reactiveOmit(props, "class", "side", "showCloseButton", "layerZIndex")
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits)
 </script>
 
 <template>
   <DialogPortal>
-    <SheetOverlay />
+    <SheetOverlay :style="props.layerZIndex !== undefined ? { zIndex: props.layerZIndex } : undefined" />
     <DialogContent
       data-slot="sheet-content"
       v-on="layerFocus"
       :data-side="side"
+      :style="props.layerZIndex !== undefined ? { zIndex: props.layerZIndex + 1 } : undefined"
       :class="cn(
         'bg-background fixed z-50 flex max-h-dvh flex-col gap-4 overflow-y-auto overscroll-contain shadow-lg',
         side === 'right' && 'inset-y-0 right-0 h-full w-3/4 border-l sm:max-w-sm',

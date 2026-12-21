@@ -40,6 +40,11 @@ export class OpenCodeAdapter implements AgentExecutionPort {
   readonly probe = probe
   readonly validateTarget = validateTarget
   private readonly active = new Map<string, Steer>()
+  private readonly unsupported = new Set<string>()
+
+  steerAvailability(runId: string) {
+    return this.unsupported.has(runId) ? 'unsupported' : this.active.has(runId) ? 'ready' : 'starting'
+  }
   private readonly unconsumed = new Map<string, AgentSteerInput[]>()
 
   readonly isIsolatedReady = isolatedReady.bind(null, 'opencode')
@@ -189,6 +194,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
         editServer?.disarm()
         emit('nativeExploration', event)
       }) : undefined)
+      if (!caps.steer) this.unsupported.add(runId)
       if (!automated && !req.automatedMatter && !preview && !setupGuide) this.active.set(runId, async input => {
         verify()
         const id = input.steerId
@@ -222,6 +228,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
         sessionId, prompt: [{ type: 'text', text: prompt }, ...req.images ?? []],
       }, 30 * 60_000)
       this.active.delete(runId)
+      this.unsupported.delete(runId)
       editServer?.disarm()
       conn.assertNoTools()
       conn.unlisten()
@@ -246,6 +253,7 @@ export class OpenCodeAdapter implements AgentExecutionPort {
       observer?.close()
       clearInterval(monitor)
       this.active.delete(runId)
+      this.unsupported.delete(runId)
       editServer?.disarm()
       relay.close()
       const exitError = await client?.close().catch((error: unknown) => error)

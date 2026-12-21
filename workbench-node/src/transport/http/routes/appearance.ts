@@ -1,9 +1,23 @@
+import { z } from 'zod'
+import { wireObject } from '../../../protocol/wire.js'
 import type { Express, RequestHandler } from 'express'
 import { WorkbenchError } from '../../../protocol.js'
 import { appearanceChange, entrySchema, zoomChange } from '../../../protocol/appearance.js'
 import type { SystemRoutesContext } from '../context.js'
 
 export function registerAppearanceRoutes(app: Express, ctx: SystemRoutesContext) {
+  const preferences: RequestHandler = (req, res) => {
+    ctx.assertActive()
+    const session = ctx.sessionView(req.get('authorization'))
+    if (!session || !['owner', 'local'].includes(session.kind) || session.jobId || session.specId || session.readOnly)
+      throw new WorkbenchError('FORBIDDEN', '仅本机工作台可操作输入与发送设置。', 403)
+    const update = req.method === 'POST'
+      ? wireObject({ append: z.boolean().optional(), modifier: z.boolean().optional() }).parse(req.body)
+      : undefined
+    res.set('Cache-Control', 'no-store').json(ctx.specGovernance.composerPreferences(update))
+  }
+  app.get('/api/settings/bot-composer', preferences)
+  app.post('/api/settings/bot-composer', preferences)
   const handle =
     (action: 'read' | 'shared' | 'zoom'): RequestHandler =>
     (req, res) => {

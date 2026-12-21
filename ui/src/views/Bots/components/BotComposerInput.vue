@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { inputPreferences, macKeyboard, preferencesReady } from '@/services/composer-preferences'
 import { Bot, EyeOff, History, Puzzle, X } from '@lucide/vue'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { InputGroupTextarea } from '@/components/ui/input-group'
@@ -15,6 +16,7 @@ const props = defineProps<{
   projectId?: string
   memories?: BotMemory[]
   nextRound?: boolean
+  actionLabel?: string
   references: BotComposerReference[]
   assistants: Assistant[]
   manageSkills?: boolean
@@ -223,6 +225,7 @@ function pick(candidate: Candidate) {
 
 function keydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter' && event.repeat) { event.preventDefault(); return }
   if (trigger.value && event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
@@ -251,6 +254,8 @@ function keydown(event: KeyboardEvent) {
     }
   }
   if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.altKey || (macKeyboard ? event.ctrlKey : event.metaKey)) return
+    if (!preferencesReady.value || inputPreferences.value.modifier !== (macKeyboard ? event.metaKey : event.ctrlKey)) return
     event.preventDefault()
     if (isSkill.value && (status.value || props.skillsLoading)) return
     if (isMention.value && source.value !== 'assistant' && status.value) return
@@ -301,7 +306,7 @@ function handlePaste(event: ClipboardEvent) {
         </span>
       </div>
       <p v-if="historyRefs.length" class="bot-picker-hint">历史引用 {{ historyRefs.length }}/3 · 合计上限 12 KiB。发送时将复核来源和权限，仅作背景。</p>
-      <InputGroupTextarea id="bot-draft" :model-value="text" :aria-label="nextRound ? '下一轮草稿' : '本轮任务'" rows="2"
+      <InputGroupTextarea id="bot-draft" :model-value="text" :aria-label="actionLabel || (nextRound ? '下一轮草稿' : '本轮任务')" rows="2"
         :disabled="disabled" :placeholder="placeholder" aria-autocomplete="list"
         :aria-controls="trigger && !status ? popupId : undefined"
         :aria-activedescendant="trigger && !status ? optionId(index) : undefined"

@@ -30,10 +30,15 @@ export function observations(store: RoundRuntimeContext['store'], jobId: string,
         reads.set(record.projectId + ':' + record.path, record.digest)
         ids.push(event.id)
       }
+      if (event.kind === 'botGuiEvidence' && record.jobId === jobId && record.route === 'browser_dom' && record.outcome !== 'confirmed') {
+        tools.delete('cua_get_browser_state')
+        lastBrowser = 0
+      }
       if (event.kind === 'botGuiEvidence' && record.jobId === jobId && record.route === 'browser_dom' && record.outcome === 'confirmed') {
         tools.add(String(record.toolName))
         if (record.toolName !== 'cua_browser_prepare') ids.push(event.id)
-        if (record.toolName === 'cua_get_browser_state') {
+        if (record.toolName === 'cua_get_browser_state' || record.observation === 'verified') {
+          tools.add('cua_get_browser_state')
           lastBrowser = lastTest = event.id
           failedTest = false
         } else if (record.toolName !== 'cua_browser_prepare') {

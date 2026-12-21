@@ -92,14 +92,18 @@ export const activeTurnGuideSchema = wireObject({
   confirmedMatterVersion: z.number().int().positive().optional(),
   mode: z.enum(['steer', 'queue', 'interrupt']),
   sendAfterReply: z.literal(true).optional(),
-  text: z.string().trim().min(1).max(2000),
+  composerDraftVersion: z.number().int().nonnegative().optional(),
+  expectedQueuedRevision: z.number().int().positive().optional(),
+  continueOnce: z.literal(true).optional(),
+  text: z.string().trim().max(32768),
   requestId: z.string().trim().min(4).max(128),
   assistantId: z.string().trim().min(1).max(128).optional(),
   withdrawQueuedNoteId: z.string().trim().min(1).max(128).optional(),
   confirmAbortWaiting: z.boolean().optional(),
   expectedConversationVersion: z.number().int().min(0).optional(),
   expectedAssistantVersion: z.number().int().min(0).optional(),
-})
+}).refine(v => v.mode === 'queue' && v.composerDraftVersion !== undefined ||
+  v.text.length > 0 && v.text.length <= 2000, '补充需为 1 至 2000 字。')
 
 export type MobileHostConfigPatch = z.infer<typeof mobileHostConfigPatchSchema>
 export type MobilePushBridgeConfig = z.infer<typeof mobilePushBridgeConfigSchema>

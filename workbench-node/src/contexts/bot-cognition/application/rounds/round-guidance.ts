@@ -1,4 +1,5 @@
 import { captureAccess } from '../task-access.js'
+import { writeRestriction } from '../../../../protocol/contracts/bot-matter-control.js'
 import { operationIntent } from './operation-intent.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
@@ -32,7 +33,7 @@ export interface GuideActorContext {
 export interface GuideRoundResult {
   readonly ok: true
   readonly mode: 'steer' | 'queue' | 'interrupt'
-  readonly delivered: 'native_steer' | 'degraded_to_queue' | 'queued' | 'interrupted_and_restarted'
+  readonly delivered: 'write_restricted' | 'native_steer' | 'degraded_to_queue' | 'queued' | 'interrupted_and_restarted'
   readonly requestId: string
   readonly steerId?: string
   readonly disposition?: string
@@ -40,6 +41,7 @@ export interface GuideRoundResult {
   readonly queuedNoteId?: string
   readonly newJobId?: string
   readonly newJob?: Record<string, unknown>
+  readonly clearedDraftVersion?: number
   readonly message: string
 }
 
@@ -100,22 +102,64 @@ export async function guideActiveRound(
   if (input.sendAfterReply && (!actor.allowDeferredReply || actor.clientScope !== 'desktop' || input.mode !== 'steer' || !channel))
     throw new WorkbenchError('FORBIDDEN', '仅可在本机向当前频道接手人发送补充。', 403)
   const key = createHash('sha256').update(JSON.stringify([input, actor.deviceId])).digest('hex')
-  let cursor = 0
+  const version = input.composerDraftVersion
+  const composer = version !== undefined
+  const transferId = input.withdrawQueuedNoteId
+  const transfer = transferId && input.mode !== 'queue' ? { job: jid, mode: input.mode, requestId: input.requestId, request: input } : undefined
+  const transferRecords = (action: 'claim' | 'consume' | 'release') =>
+    transferId && transfer && ctx.queuedNotes ? [ctx.queuedNotes.transferRecord(transferId, transfer, action)] : []
+  const receipt = (extra: Record<string, unknown>) => ctx.store.commitEffects({
+    records: extra.replacement ? [] : transferRecords(extra.result ? 'consume' : extra.error ? 'release' : 'claim'),
+    events: [{ jobId: jid, kind: 'botGuideReceipt', payload: { key, requestId: input.requestId, ...extra }, createdAt: new Date().toISOString() }],
+  })
+  function clearPendingSteer() {
+    const active = ctx.activeJobs.get(jid)
+    if (active?.pendingSteerRequestId === input.requestId) delete active.pendingSteerRequestId
+  }
+  function recordResult(result: GuideRoundResult): GuideRoundResult {
+    const { newJob: _newJob, ...summary } = result
+    // Never consume edits that raced the host acknowledgement.
+    const live = composer ? ctx.directoryRepo.findForWrite(BOT_CONVERSATION_KIND, convId) : undefined
+    if (live && version !== undefined && asObject(live.draft).version === version) {
+      const draft = { version: version + 1, text: '', assistantId: null, needsRecipient: false,
+        recipientIds: [], reference: null, expectedDelivery: [], composerReferences: [], images: [] }
+      ctx.store.commitEffects({
+        records: [{ kind: BOT_CONVERSATION_KIND, id: convId, payload: { ...live, draft } }],
+        events: [{ jobId: jid, kind: 'botGuideReceipt', createdAt: new Date().toISOString(),
+          payload: { key, requestId: input.requestId, result: { ...summary, clearedDraftVersion: draft.version } } }],
+      })
+      ctx.onChanged?.()
+      return { ...result, clearedDraftVersion: draft.version }
+    }
+    receipt({ result: summary })
+    return result
+  }
+
   let pending = false
   let replacement: ModelRow | undefined
-  for (;;) {
-    const page = ctx.store.jobEvents(jid, cursor)
-    for (const event of page.items) {
-      const p = asObject(event.payload)
-      if (event.kind !== 'botGuideReceipt' || p.requestId !== input.requestId) continue
-      if (key !== p.key) throw new WorkbenchError('CONFLICT', '同一请求号不能更换指令或目标。', 409)
-      if (p.result) return p.result as GuideRoundResult
-      if (p.error) throw new WorkbenchError('CONFLICT', String(p.error), 409)
-      if (input.mode === 'interrupt' && p.replacement) replacement = asObject(p.replacement)
-      pending = true
+  const previous = ctx.store.guidanceEvents([jid]).filter(e => e.payload.requestId === input.requestId)
+  for (const event of previous) {
+    const p = event.payload
+    if (event.kind !== 'botGuideReceipt') continue
+    if (key !== p.key) throw new WorkbenchError('CONFLICT', '同一请求号不能更换指令或目标。', 409)
+    if (p.result) return p.result as GuideRoundResult
+    if (p.error) throw new WorkbenchError('CONFLICT', String(p.error), 409)
+    if (input.mode === 'interrupt' && p.replacement) replacement = asObject(p.replacement)
+    pending = true
+  }
+  if (pending && input.mode === 'steer') {
+    const applied = previous.find(e => e.kind === 'botSteerAccepted' || (e.kind === 'botSteerStatus' &&
+      ['accepted', 'consumed'].includes(String(e.payload.status))))
+    if (applied) {
+      clearPendingSteer()
+      return recordResult({ ok: true, mode: 'steer', delivered: 'native_steer', requestId: input.requestId,
+        steerId: String(applied.payload.steerId), message: '已核实本轮接收。' })
     }
-    if (!page.hasMore || !page.items.length) break
-    cursor = page.nextAfter
+    if (previous.some(e => e.kind === 'botSteerRejected' || e.kind === 'botSteerStatus' && e.payload.status === 'rejected')) {
+      receipt({ error: '本轮未接收，原文已保留。' })
+      clearPendingSteer()
+      throw new WorkbenchError('CONFLICT', '本轮未接收，原文已保留。', 409)
+    }
   }
   if (pending && replacement) {
     const accepted = ctx.store.jobByRequest(input.requestId)
@@ -128,10 +172,18 @@ export async function guideActiveRound(
           recipient.assistantId === replacement.id && recipient.prompt === input.text &&
           actual.host === expected.host && (actual.thinkingLevel ?? null) === (expected.thinkingLevel ?? null) &&
           asObject(actual.model).provider === asObject(expected.model).provider && asObject(actual.model).id === asObject(expected.model).id) {
-        return { ok: true, mode: 'interrupt', delivered: 'interrupted_and_restarted', requestId: input.requestId,
-          newJobId: String(next.id), message: '原轮已中止，已核实新轮受理回执。' }
+        return recordResult({ ok: true, mode: 'interrupt', delivered: 'interrupted_and_restarted', requestId: input.requestId,
+          newJobId: String(next.id), message: '原轮已中止，已核实新轮受理回执。' })
       }
     }
+  }
+  // A restart can occur after the durable enqueue but before writing the final receipt.
+  if (pending && composer) {
+    const note = ctx.queuedNotes?.list({ targetKind: 'conversation', targetId: convId, includeTerminal: true })
+      .find(n => n.originJobId === jid && n.manualRequestId === input.requestId)
+    if (note) return recordResult({ ok: true, mode: input.mode, requestId: input.requestId,
+      delivered: input.mode === 'queue' ? 'queued' : 'degraded_to_queue',
+      queuedNoteId: note.id, message: '已核实原队列记录。' })
   }
   if (pending) throw new WorkbenchError('CONFLICT', '原指令送达待核对，请勿重新派发。', 409, { uncertain: 'true' })
   if (actor.lookupOnly) {
@@ -140,9 +192,6 @@ export async function guideActiveRound(
     }
     throw new WorkbenchError('CONFLICT', '暂无送达回执，请稍后再次核对。', 409, { uncertain: 'true' })
   }
-  const receipt = (extra: Record<string, unknown>) => ctx.store.commitEffects({
-    events: [{ jobId: jid, kind: 'botGuideReceipt', payload: { key, requestId: input.requestId, ...extra }, createdAt: new Date().toISOString() }],
-  })
   const status = String(job.status ?? '')
   const guiApproval = asObject(bot.guiApproval)
   const isHumanHandoff =
@@ -169,35 +218,142 @@ export async function guideActiveRound(
     throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请核对后再操作。', 409)
   }
   const running = ctx.activeJobs.get(jid)!
+  if (composer && writeRestriction(input.text)) {
+    const current = asObject(conv.draft)
+    if (actor.clientScope !== 'desktop' || transferId || conv.archived || channel?.archived || current.version !== version ||
+        String(current.text ?? '').trim() !== input.text || input.assistantId !== currentAssistantId ||
+        running.controller.signal.aborted || status === 'stopping' || isMandateRound || bot.matterId ||
+        !['running', 'waitingInput'].includes(status))
+      throw new WorkbenchError('CONCURRENT_CHANGE', '原轮或草稿已变化，请在原任务确认停写。', 409)
+    const rules = running.restrictions ??= []
+    rules.push({ ...operationIntent(input.text), readOnly: true, noCommit: true, noPush: true })
+    const result: GuideRoundResult = { ok: true, mode: input.mode, requestId: input.requestId, delivered: 'write_restricted',
+      message: '已限制本轮后续文件写入、提交和推送。已完成的操作不回滚。' }
+    if (current.reference || current.intakeId || asArray(current.images).length || asArray(current.composerReferences).length ||
+        !/^(?:请)?(?:立即)?(?:停写|停止修改文件|停止写入|暂停写入)[。！! ]*$/.test(input.text)) {
+      const kept = { ...result, message: result.message + ' 其余要求未发送，原稿已保留。' }
+      receipt({ result: kept })
+      return kept
+    }
+    return recordResult(result)
+  }
   if (running.controller.signal.aborted || status === 'stopping') {
     throw new WorkbenchError('CONFLICT', '原轮正在停止，请先核对原请求。', 409)
   }
-  if (running.pendingSteerRequestId) {
+  if (running.pendingSteerRequestId && !(composer && channel && input.mode === 'queue' && !input.continueOnce)) {
     throw new WorkbenchError('CONFLICT', '仍有轮中指令待核对，请先查看原请求。', 409)
   }
+  const enqueue = composer && input.mode === 'queue'
+  const draft = asObject(conv.draft)
+  const ids = Array.isArray(draft.recipientIds) ? draft.recipientIds.map(String) : []
+  const materials = !!(draft.reference || [draft.images, draft.expectedDelivery, draft.composerReferences].some(v => Array.isArray(v) && v.length))
+  const multiple = enqueue && !!channel && ids.length > 1
+  let deliveryTags: Record<string, string> | undefined
+  let originalDeliveryTag: string | undefined
+  let targetId = currentAssistantId
+  let expectedRuntime = bot.requestedRuntime ?? bot.runtime
+  let snapshot: ModelRow | undefined
+  if (composer) {
+    if (actor.clientScope !== 'desktop' || input.sendAfterReply || transferId || isMandateRound ||
+        bot.matterId || bot.delegation || bot.delegationWakeup || conv.archived || channel?.archived ||
+        isHumanHandoff || (bot.consultation && !enqueue) ||
+        status !== 'running' && !(input.mode !== 'steer' && ['waitingInput', 'suspended'].includes(status))) {
+      throw new WorkbenchError('CONFLICT', '当前状态不可补充，请核对原轮或处理原卡。', 409)
+    }
+    if (draft.version !== version || String(draft.text ?? '').trim() !== input.text ||
+        draft.prepared || draft.intakeId || draft.previewOnly || draft.newMatter || draft.replyMatterId ||
+        draft.continuation || draft.needsRecipient || !enqueue && materials ||
+        !input.text && !asArray(draft.images).length && !asArray(draft.composerReferences).some(r => r.kind === 'skill')) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '草稿、材料或接收人已变化，原文已保留。', 409)
+    }
+    let speaker: string | undefined
+    if (multiple) {
+      const ctxChannel = ctx.matters?.context(convId)
+      if (!ctxChannel || new Set(ids).size !== ids.length || ids.some(id => !ctxChannel.memberIds.includes(id)))
+        throw new WorkbenchError('CONCURRENT_CHANGE', '频道成员已变化，请核对点名名单。', 409)
+      const route = channelMessage(input.text, ids, ctxChannel.roles ?? {}, ctxChannel.capability, {
+        routing: ctxChannel.routing, hostId: ctxChannel.hostId, defaultId: ctxChannel.defaultAssistantId,
+        images: !!asArray(draft.images).length,
+      })
+      speaker = route.mode === 'coordinate' ? ctxChannel.hostId : route.independent?.[0]
+      if (!speaker || speaker !== input.assistantId || route.independent && JSON.stringify(route.independent) !== JSON.stringify(ids))
+        throw new WorkbenchError('CONCURRENT_CHANGE', '请先确认本次分配方式和接收名单。', 409)
+      deliveryTags = {}
+      for (const id of new Set([speaker, ...ids])) {
+        const cap = ctxChannel.capability?.(id)
+        if (!cap?.deliveryTag || cap.blocked) throw new WorkbenchError('CONFLICT', '有成员暂时无法接收，请核对名单。', 409)
+        deliveryTags[id] = cap.deliveryTag
+      }
+    }
+    const target = resolveRecipient(speaker)
+    targetId = target.id
+    expectedRuntime = target.runtime
+    if (input.assistantId !== targetId || !multiple && ids.some(id => id !== targetId) ||
+        draft.assistantId && draft.assistantId !== targetId || input.mode === 'steer' && targetId !== currentAssistantId)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '请核对接收人后重新发送。', 409)
+    if (channel) {
+      const member = ctx.matters?.context(convId).capability?.(targetId)
+      originalDeliveryTag = member?.deliveryTag
+      if (!member || member.blocked || !originalDeliveryTag || targetId === currentAssistantId && routingScope(member) !== bot.routingScope)
+        throw new WorkbenchError('CONCURRENT_CHANGE', '成员的接收范围已变化，请核对。', 409)
+    }
+    const availability = getDefaultAgentRuntimeRegistry().steerAvailability(String(running.host ?? job.agentHost), jid)
+    if (input.mode === 'steer' && availability === 'starting')
+      throw new WorkbenchError('CONFLICT', '原轮暂未就绪，草稿已保留。', 409)
+    if (enqueue) {
+      if (!queued?.taskAccess) throw new WorkbenchError('FORBIDDEN', '请从有权操作的本机工作台排队。', 403)
+      if (asArray(draft.images).length) {
+        if (!ctx.chatMedia) throw new WorkbenchError('CONFLICT', '图片尚不可用。', 409)
+        ctx.chatMedia.validateDraftAttachments(convId, asArray(draft.images).map(i => String(i.mediaId)))
+      }
+      if (multiple || materials || targetId !== currentAssistantId || bot.consultation || input.text.length > 2000)
+        snapshot = { ...draft, recipientIds: multiple ? ids : channel ? [targetId] : [], deliveryTags }
+      if (input.continueOnce && (snapshot || availability !== 'ready' || status !== 'running' ||
+          bot.fromQueuedNote || bot.automaticContinuation || !input.text || running.pendingSteerRequestId))
+        throw new WorkbenchError('CONFLICT', '此消息只能排队待确认，请取消自动接续。', 409)
+    }
+  }
+  if (input.continueOnce && !enqueue) throw new WorkbenchError('INVALID_INPUT', '请在排队时选择接续。')
+  const transferring = transferId ? ctx.queuedNotes?.get(transferId) : undefined
+  if (transferId && (!transfer || !transferring || transferring.targetKind !== 'conversation' ||
+      transferring.targetId !== convId || transferring.status !== 'queued' || transferring.content !== input.text ||
+      transferring.draft || transferring.transfer || transferring.originJobId && transferring.originJobId !== jid ||
+      transferring.manualRequestId && (actor.clientScope !== 'desktop' || input.expectedQueuedRevision !== transferring.revision ||
+        transferring.assistantId !== currentAssistantId || transferring.projectId !== (asObject(conv.checkout).projectId ?? null)) ||
+      input.mode === 'steer' && (!transferring.manualRequestId ||
+        getDefaultAgentRuntimeRegistry().steerAvailability(String(running.host ?? job.agentHost), jid) !== 'ready')))
+    throw new WorkbenchError('CONFLICT', '所选队列项或接收能力已变化，请核对。', 409)
+  if (transferring?.manualRequestId && (transferring.assistantId !== input.assistantId ||
+      channel && transferring.originalDeliveryTag !== ctx.matters?.context(convId).capability?.(currentAssistantId)?.deliveryTag))
+    throw new WorkbenchError('CONCURRENT_CHANGE', '原成员接收范围已变更，请保留原消息。', 409)
+  const queueActor = composer ? { ...queued, manualRequestId: input.requestId, originalDeliveryTag,
+    draft: snapshot, continueOnce: input.continueOnce } : queued
+  const bound = composer ? {
+    originJobId: jid, assistantId: targetId, expectedRuntime,
+    projectId: asObject(conv.checkout).projectId ?? null,
+  } : queueScope
   actor.recheckMobile?.()
   receipt({})
   if (input.mode === 'steer') running.pendingSteerRequestId = input.requestId
   try {
     const result = await dispatch()
-    const { newJob: _newJob, ...summary } = result
-    receipt({ result: summary })
-    if (input.mode === 'steer') delete running.pendingSteerRequestId
-    return result
+    const recorded = recordResult(result)
+    clearPendingSteer()
+    return recorded
   } catch (error) {
     if (error instanceof WorkbenchError && error.context?.uncertain !== 'true' &&
         (input.mode !== 'steer' || !['TIMEOUT', 'NOT_READY'].includes(error.code))) {
       receipt({ error: error.message })
-      if (input.mode === 'steer') delete running.pendingSteerRequestId
+      clearPendingSteer()
     }
     throw error
   }
 
-  function resolveRecipient() {
+  function resolveRecipient(speaker?: string) {
     const members = assistants
       .filter(a => a.archived !== true && channelMemberIds.includes(String(a.id)))
       .map(a => ({ id: String(a.id), name: String(asObject(a.settings).name ?? '') }))
-    const id = channel ? guideRecipient(input.text, members, currentAssistantId, input.assistantId) : currentAssistantId
+    const id = channel ? speaker ?? guideRecipient(input.text, members, currentAssistantId, input.assistantId) : currentAssistantId
     const assistant = assistants.find(a => a.id === id && a.archived !== true)
     if (!id || !assistant || channel?.archived === true || (!channel && (id !== conv?.ownerId ||
         (input.assistantId && input.assistantId !== id))) ||
@@ -222,17 +378,17 @@ export async function guideActiveRound(
       }
       const note = ctx.queuedNotes.enqueue({
         targetKind: 'conversation',
-        targetId: convId, ...queueScope,
+        targetId: convId, ...bound,
         content: input.text,
         author: actor.deviceName || actor.deviceId,
-      }, queued)
+      }, queueActor)
       return {
         ok: true,
         mode: 'queue',
         delivered: 'queued',
         requestId: input.requestId,
         queuedNoteId: note.id,
-        message: '已写入持久化下轮排队，本轮结束后进入待发送核对队列。',
+        message: '已排队，待确认发送。',
       }
     }
 
@@ -252,7 +408,7 @@ export async function guideActiveRound(
         }
         const note = ctx.queuedNotes.enqueue({
           targetKind: 'conversation',
-          targetId: convId, ...queueScope,
+          targetId: convId, ...bound,
           content: input.text,
           author: actor.deviceName || actor.deviceId,
         }, queued)
@@ -323,9 +479,16 @@ export async function guideActiveRound(
           deviceId: actor.deviceId,
           text: input.text,
           createdAt: nowIso,
+        }).catch((cause: unknown) => {
+          if (cause instanceof WorkbenchError && cause.context?.steerRejected === 'true')
+            return { accepted: false, steerId, disposition: 'rejected' }
+          throw cause
         })
+        if (!res.accepted && ['ack_unknown', 'round_ended_before_ack'].includes(res.disposition)) {
+          throw new WorkbenchError('CONFLICT', '回执待核对，请勿重复发送。', 409, { uncertain: 'true' })
+        }
         if (!res.accepted) running.restrictions = running.restrictions.filter(item => item !== restriction)
-        if (host === 'opencode' && !res.accepted) {
+        if (!res.accepted) {
           running.openCodeGuidance?.delete(steerId)
           ctx.store.commitEffects({ events: [{ jobId: jid, kind: 'botSteerRejected',
             payload: { steerId, requestId: input.requestId, disposition: res.disposition }, createdAt: new Date().toISOString() }] })
@@ -363,6 +526,7 @@ export async function guideActiveRound(
       }
 
       actor.recheckMobile?.()
+      if (transferId) throw new WorkbenchError('CONFLICT', '未支持追加，原消息仍在队列。', 409)
       // Explicit degradation to persistent `botQueuedNote` when host does not support mid-turn steer (DSH, etc.) — AC-06 / E-04!
       if (!ctx.queuedNotes) {
         throw new WorkbenchError('CONFLICT', '当前宿主暂不支持轮中注入，且下轮排队服务不可用，原指令已保留在输入框。', 409)
@@ -371,11 +535,11 @@ export async function guideActiveRound(
         throw new WorkbenchError('CONFLICT', '原答复已结束，补充未发送，请在话题中继续。', 409)
       const note = ctx.queuedNotes.enqueue({
         targetKind: 'conversation',
-        targetId: convId, ...queueScope,
+        targetId: convId, ...bound,
         ...(deliveryTag && { originJobId: jid, assistantId: currentAssistantId, autoContinueReadOnly: true }),
         content: input.text,
         author: actor.deviceName || actor.deviceId,
-      }, { ...queued, channelDeliveryTag: deliveryTag })
+      }, { ...queueActor, channelDeliveryTag: deliveryTag })
       ctx.store.commitEffects({
         events: [
           {
@@ -441,14 +605,6 @@ export async function guideActiveRound(
     if (ctx.store.jobByRequest(input.requestId)) {
       throw new WorkbenchError('CONFLICT', '改向请求号已用于其他任务，请核对原任务。', 409)
     }
-    if (input.withdrawQueuedNoteId) {
-      const note = ctx.queuedNotes?.get(input.withdrawQueuedNoteId)
-      if (!note || note.targetKind !== 'conversation' || note.targetId !== convId || (mobileMatter && note.originJobId!==jid) || note.status !== 'queued' || note.content !== input.text) {
-        throw new WorkbenchError('CONFLICT', '所选队列项已变化，请核对后再改向。', 409)
-      }
-      ctx.queuedNotes!.withdraw(note.id)
-    }
-
     // Phase 1: Abort old round & wait for serial conversation lock release
     const active = ctx.activeJobs.get(jid)
     if (!terminalJobStatus(status)) {
@@ -474,7 +630,7 @@ export async function guideActiveRound(
     if (!latestConv) {
       throw new WorkbenchError(
         'CONFLICT',
-        '原轮次已中止，但目标会话已不存在，新指令已保留在输入框。',
+        `原轮次已中止，但目标会话已不存在，新指令已保留在${transferring ? '原队列' : '输入框'}。`,
         409,
         { code: 'INTERRUPT_PHASE2_FAILED', partialSuccess: 'true', phase1Stopped: 'true' },
       )
@@ -510,7 +666,8 @@ export async function guideActiveRound(
           grantId: null,
         },
         {
-          fromGuidance: true, taskAccess: queued?.taskAccess,
+          fromGuidance: true, taskAccess: transferring && !transferring.manualRequestId && queued?.taskAccess
+            ? { ...queued.taskAccess, permission: 'readOnly' } : transferring?.taskAccess ?? queued?.taskAccess,
           clientScope: actor.clientScope,
           mobileDeviceId: actor.deviceId,
           recheckMobile: actor.recheckMobile,
@@ -538,7 +695,7 @@ export async function guideActiveRound(
       const reason = err.message
       throw new WorkbenchError(
         'CONFLICT',
-        `原轮次已中止，但新轮次发起失败（原因：${reason}），新指令已保留在输入框。`,
+        `原轮次已中止，但新轮次发起失败（原因：${reason}），新指令已保留在${transferring ? '原队列' : '输入框'}。`,
         409,
         {
           code: 'INTERRUPT_PHASE2_FAILED',

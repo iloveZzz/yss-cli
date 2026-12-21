@@ -450,6 +450,7 @@ export function sanitizeConversationGuiControlConfig(
       allowProjectPrototypePreview,
       allowedNativeApps,
       visionMode,
+      ...(input?.captureMode ? { captureMode: input.captureMode } : {}),
       autoEchoScreenshots,
       recordTrace,
       recordVideo,
@@ -650,6 +651,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
       visionMode,
       effectiveVisionMode,
       visionDowngradeReason,
+      captureMode: conversation.captureMode,
       autoEchoScreenshots: conversation.autoEchoScreenshots !== false,
       recordTrace,
       recordVideo,
@@ -685,6 +687,7 @@ export function computeBranchGuiControlConfig(
       .filter(a => assistantAppSet.has(normalizeAppId(a.appId)))
       .map(a => ({ ...a })),
     visionMode: source.visionMode === 'disabled' ? 'disabled' : 'on_demand',
+    ...(source.captureMode ? { captureMode: source.captureMode } : {}),
     autoEchoScreenshots: source.autoEchoScreenshots !== false,
     recordTrace: false,
     recordVideo: false,
@@ -749,7 +752,7 @@ const G1_READONLY_TOOLS = new Set([
 ])
 
 const G2_BROWSER_TOOLS = new Set([
-  'cua_browser_prepare', 'cua_get_browser_state', 'cua_browser_navigate',
+  'cua_browser_run_steps', 'cua_browser_prepare', 'cua_get_browser_state', 'cua_browser_navigate',
   'cua_browser_click', 'cua_browser_type', 'cua_browser_select',
   'cua_browser_pointer', 'cua_browser_dialog', 'cua_browser_set_input_files',
   'cua_browser_download', 'cua_spreadsheet_inspect', 'cua_spreadsheet_write',
@@ -1387,7 +1390,7 @@ export function evaluateUploadBatchPolicy(
 
 export function prototypePreviewHint(policy: EffectiveGuiControlPolicy): string {
   return policy.allowProjectPrototypePreview
-    ? '工程静态原型请单独传 prototype_file（工程相对路径或授权目录内的绝对路径），不要同时传 url。'
+    ? '工程原型（含 Vite 源入口）请单独传 prototype_file（工程相对路径或授权目录内的绝对路径），不要同时传 url。'
     : '本轮未开放本地原型预览。频道可通过「检查原型预览授权」为接手人开启，单聊请核对工程、助手和会话开关。不要尝试 file:// 或更换路径。'
 }
 
@@ -1433,6 +1436,8 @@ export function buildBuiltinGuiGuidance(policy: EffectiveGuiControlPolicy): stri
   lines.push('  1. 观测原生窗口优先使用定向 `query`、紧凑语义树与 `since: "latest"` 增量读取，复用新鲜元素令牌。')
   if (policy.level === 'G2' || policy.level === 'G3') {
     lines.push('  2. 本轮由受控 `cua_browser_*` 独占浏览器通道（已自动屏蔽 betterwright）；先调用 `cua_browser_prepare`（按已配置连接模式准备受控浏览器，不静默回退），再直接调用 `cua_browser_navigate` / `cua_get_browser_state` / `cua_browser_click` / `cua_browser_type` / `cua_browser_select` / `cua_browser_dialog` 操作并核验。')
+    if (policy.level === 'G2' && policy.allowProjectPrototypePreview && policy.browserProfileMode !== 'attach_chrome')
+      lines.push('  本地原型用 cua_browser_prepare({prototype_file:"prototypes/名称/index.html"})，构建产物用 dist/index.html。若有 cua_browser_run_steps，按场景合并确定的操作和 expect，先按行定位，查询后等待结果变化。变化后重新准备并检查 recheck，执行不明时禁止重放。单步读页只用 cua_get_browser_state，同范围可用 since_revision。关键画面用 checkpoint，需要视觉判断且获准才传图。')
     lines.push(...buildHandoffDisciplineLines(policy))
     lines.push('  3. 【最小闭环冒烟与精简往返纪律】面对「测试一下 XX 功能」等简短请求，默认仅执行核心主路径最小闭环（控制在 6–12 步内快速给出结论），切勿擅自造多批复杂数据或扩展成 30+ 步全量回归；其余扩展场景列在结论末尾供用户追问。执行 `cua_browser_navigate` / `click` / `select` 时优先传 `observe_after: true` 合并观测，单次查局部内容优先传 `query` / `scope_ref`。')
     lines.push('  4. 【导入导出表格闭环】下载模板统一经 `cua_browser_download` 落盘；如需查看表头并填充测试数据后上传，依次调用 `cua_spreadsheet_inspect`（读取下载模板/工作区 `.xlsx`/`.csv`）→ `cua_spreadsheet_write`（基于模板填行或新建并输出至本轮隔离暂存目录，不污染工程工作区）→ `cua_browser_set_input_files`（直接定位 `<input type="file">` 的 `ref` 并传 `files: [outputPath]`，切勿去点击被遮挡的文件选择控件）。本轮暂存表格上传至允许的回环站点自动放行，上传至外部站点或跨工作区文件仍触发原轮确认卡。')

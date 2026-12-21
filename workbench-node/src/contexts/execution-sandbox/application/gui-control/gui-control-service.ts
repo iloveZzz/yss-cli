@@ -1,3 +1,4 @@
+import { shutdownVitePreviews } from '../../infrastructure/vite-preview.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import type {
   EffectiveGuiControlPolicy,
@@ -626,6 +627,7 @@ export class GuiControlService {
     this.released.clear()
     const cleanups = [...this.activeRounds.values()].map(r => r.cleanup(opts))
     await Promise.allSettled(cleanups)
+    shutdownVitePreviews()
     this.activeRounds.clear()
     this.nativeDesktopLease = null
     this.attachChromeLease = null

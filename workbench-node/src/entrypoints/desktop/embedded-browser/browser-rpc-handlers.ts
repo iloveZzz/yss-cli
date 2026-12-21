@@ -99,7 +99,9 @@ export async function dispatchEmbeddedBrowserRpc(
   const convId = typeof p.conversationId === 'string' ? p.conversationId : ''
 
   if (req.method === 'ping') {
-    return { ok: true, result: { pong: true, activeViews: host.countGlobalActiveViews() } }
+    return { ok: true, result: { pong: true, activeViews: host.countGlobalActiveViews(),
+      ...(typeof p.previewPartition === 'string' ? {previewInUse: host.listAllTabs().some(tab =>
+        tab.partitionKey===p.previewPartition && URL.canParse(tab.url) && new URL(tab.url).origin===p.previewOrigin)} : {}) } }
   }
 
   if (req.method === 'clear_partition') {
@@ -164,6 +166,10 @@ export async function dispatchEmbeddedBrowserRpc(
     }
 
     let chosen: ManagedTabView | undefined
+    if (p.reusePreview === true && requestedUrl && persistenceKind === 'ephemeral') {
+      chosen = pool.tabIds.map(id=>host.getTab(id)).find(t=>t && !t.historicalEphemeral &&
+        t.partitionKey===partitionKey && t.url===requestedUrl && t.assistantId===assistantId && !t.previewExpired)
+    }
     if (persistenceKind === 'persistent') {
       const candidates = pool.tabIds
         .map(id => host.getTab(id))
@@ -200,7 +206,7 @@ export async function dispatchEmbeddedBrowserRpc(
     chosen.lastBlockedCrossOriginUrl = undefined
     if (requestedUrl && requestedUrl !== 'about:blank') {
       const currentTabUrl = chosen.view.webContents.getURL() || chosen.url
-      if (currentTabUrl !== requestedUrl) {
+      if (currentTabUrl !== requestedUrl || p.reloadPreview === true) {
         const check = checkEmbeddedBrowserKernelUrl(requestedUrl, host.getSelfWorkbenchPort())
         if (!check.allowed) return { ok: false, errorCode: check.code, error: check.reason }
         let t: ReturnType<typeof setTimeout> | undefined
@@ -385,6 +391,7 @@ export async function dispatchEmbeddedBrowserRpc(
     host.emitState(convId)
   }
 
+  if (p.expectedPage && wc.getURL() !== p.expectedPage) return {ok:false,errorCode:'STALE_PREVIEW',error:'页面已切换，停止后续动作。'}
   const targetId = `eb-${convId}`
   if (req.method === 'navigate') {
     const url = typeof p.url === 'string' ? p.url : ''
@@ -420,7 +427,8 @@ export async function dispatchEmbeddedBrowserRpc(
     if (!host.isOriginAllowedByPool(pool, currentUrl)) {
       return { ok: false, errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED', error: '当前页面已跳转至受限网站，禁止截屏。' }
     }
-    const shot = await host.cdp.captureViewportScreenshot(wc)
+    const shot = await host.cdp.captureViewportScreenshot(wc, p.lightweight === true)
+    if (wc.getURL() !== currentUrl || tab.lastBlockedCrossOriginUrl) return {ok:false,errorCode:'PAGE_CHANGED',error:'页面已变化，放弃旧截图。'}
     if (!shot.ok) return { ok: false, errorCode: shot.errorCode, error: shot.error }
     return { ok: true, result: { url: currentUrl, dataBase64: shot.dataBase64, mimeType: shot.mimeType } }
   }
@@ -439,6 +447,7 @@ export async function dispatchEmbeddedBrowserRpc(
       includeScreenshot: p.include_screenshot === true,
       includeSnapshot: p.include_snapshot !== false,
     })
+    if (wc.getURL() !== currentUrl || tab.lastBlockedCrossOriginUrl) return {ok:false,errorCode:'PAGE_CHANGED',error:'页面已变化，请重新观测。'}
     if (!snap.ok) return { ok: false, errorCode: snap.errorCode, error: snap.error }
     return { ok: true, result: { structured: snap.structured, ...(snap.screenshotBase64 ? { screenshotBase64: snap.screenshotBase64 } : {}) } }
   }

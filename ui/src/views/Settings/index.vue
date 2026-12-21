@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useEventListener } from '@vueuse/core'
+import ComposerPreferences from './components/ComposerPreferences.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
@@ -45,6 +47,7 @@ const canManagePi = computed(() => {
 const groups = [
   { value: 'general', label: '本机与诊断' },
   { value: 'appearance', label: '外观' },
+  { value: 'composer', label: '输入与发送' },
   { value: 'pi', label: 'Pi 与扩展' },
   { value: 'cua', label: '桌面控制' },
   { value: 'mobile', label: '移动设备' },
@@ -62,6 +65,15 @@ const group = computed(() =>
 )
 // Defer tool discovery, device listeners and engineering requests until the
 // corresponding tab opens. Keep visited forms mounted to retain local drafts.
+function returnToConversation() {
+  void router.replace({ name: 'workbench-bots', query: {
+    conversation: typeof route.query.fromBot === 'string' ? route.query.fromBot : undefined, focusInput: '1',
+  } })
+}
+useEventListener(document, 'keydown', event => {
+  if (group.value === 'composer' && event.key === 'Escape' && !event.defaultPrevented && !event.isComposing &&
+    !document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]')) returnToConversation()
+})
 const visited = reactive(new Set<string>())
 watch(group, value => { visited.add(value) }, { immediate: true })
 function refreshTools() {
@@ -165,7 +177,8 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
 <template>
   <div class="page-heading">
     <WorkbenchBreadcrumb title="本机设置" />
-    <div v-if="group==='appearance'" id="appearance-actions" />
+    <Button v-if="group==='composer'" variant="outline" @click="returnToConversation">返回对话</Button>
+    <div v-else-if="group==='appearance'" id="appearance-actions" />
     <Button v-else-if="!pageActionsInToolbar" variant="outline" :disabled="loading" @click="refreshTools">
       <LoadingIndicator :active="loading && !!info" />
       {{ loading ? '诊断中…' : '重新诊断' }}
@@ -178,7 +191,8 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
     <TabsContent v-if="group==='appearance'" value="appearance" class="min-w-0">
       <AppearanceSettings />
     </TabsContent>
-    <Alert v-if="error && group!=='appearance'" class="notice error" role="alert" variant="destructive">{{ error }}</Alert>
+    <TabsContent v-if="group==='composer'" value="composer" class="min-w-0"><ComposerPreferences /></TabsContent>
+    <Alert v-if="error && group!=='appearance' && group!=='composer'" class="notice error" role="alert" variant="destructive">{{ error }}</Alert>
     <TabsContent v-if="visited.has('general')" value="general" class="min-w-0">
       <Card v-if="info" class="platform-section block gap-0 py-0 shadow-none" :aria-busy="loading">
         <div class="section-heading">

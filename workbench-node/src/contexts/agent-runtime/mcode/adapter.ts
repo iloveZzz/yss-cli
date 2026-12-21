@@ -34,6 +34,11 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
   readonly probe = probe
   readonly validateTarget = validateTarget
   private readonly active = new Map<string, Steer>()
+  private readonly unsupported = new Set<string>()
+
+  steerAvailability(runId: string) {
+    return this.unsupported.has(runId) ? 'unsupported' : this.active.has(runId) ? 'ready' : 'starting'
+  }
 
   get channelCollaboration() {
     return process.env.YSS_MCODE_CHANNELS === '0' ? undefined : channelCollaboration
@@ -214,6 +219,7 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
           if (event) emit('piTool', event)
         }
       })
+      if (!steer) this.unsupported.add(req.runId)
       if (!analysis && !automated && !req.automatedMatter && !setupGuide && !preview) this.active.set(req.runId, async input => {
         verify()
         if (!steer) return { accepted: false, steerId: input.steerId, disposition: 'unsupported_host' }
@@ -246,6 +252,7 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
         sessionId: sid, prompt: [{ type: 'text', text: req.prompt }, ...req.images ?? []],
       }, 30 * 60_000)
       this.active.delete(req.runId)
+      this.unsupported.delete(req.runId)
       client.assertNoTools()
       if (independent && !editServer?.toolsListed) throw unavailable('MiniMax Code 未完成本轮受控工具发现，请核对会话。')
       client.unlisten()
@@ -280,6 +287,7 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
     } finally {
       clearInterval(monitor)
       this.active.delete(req.runId)
+      this.unsupported.delete(req.runId)
       editServer?.disarm()
       const exitError = await conn?.close().catch((error: unknown) => error)
       await events

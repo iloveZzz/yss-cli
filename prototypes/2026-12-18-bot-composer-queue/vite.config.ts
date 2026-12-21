@@ -53,8 +53,10 @@ export default defineConfig({
   resolve: {
     dedupe: ['vue', 'reka-ui', '@vueuse/core', '@lucide/vue'],
     alias: [
+      // The offline channel has no configuration history or management API.
+      { find: './BotConfigHistoryPanel.vue', replacement: path('./src/disabled-history.ts') },
       { find: '@/registry/new-york-v4/ui', replacement: path('./src/components/ui') },
-      { find: /^@\/features\/appearance$/, replacement: ui + '/features/appearance/motion.ts' },
+      { find: /^@\/features\/appearance$/, replacement: path('./src/appearance.ts') },
       { find: '@/services/workbench-bots', replacement: path('./src/portrait.ts') },
       { find: '@yss/protocol', replacement: protocol },
       { find: '@', replacement: ui },

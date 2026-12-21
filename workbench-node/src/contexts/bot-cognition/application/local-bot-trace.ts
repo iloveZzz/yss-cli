@@ -785,6 +785,12 @@ export function buildBotRoundTrace(
             // FR-06.2 / RQ4: DSH readonly hides raw screenshots/click images/video links!
             ...(!restricted
               ? {
+                  stepId: typeof p.stepId === 'string' ? p.stepId : undefined,
+                  stepCount: typeof p.stepCount === 'number' ? p.stepCount : undefined,
+                  scenario: typeof p.scenario === 'string' ? redactTraceText(p.scenario,120).text : undefined,
+                  detail: typeof p.detail === 'string' ? redactTraceText(p.detail,240).text : undefined,
+                  captureMode:p.captureMode, observation:p.observation, revision:p.revision,
+                  actionExecuted:p.actionExecuted, assertion:p.assertion, timingsMs:p.timingsMs, clickPoint:p.clickPoint,
                   beforeImageFile: typeof p.beforeImageFile === 'string' ? p.beforeImageFile : undefined,
                   afterImageFile: typeof p.afterImageFile === 'string' ? p.afterImageFile : undefined,
                   clickImageFile: typeof p.clickImageFile === 'string' ? p.clickImageFile : undefined,

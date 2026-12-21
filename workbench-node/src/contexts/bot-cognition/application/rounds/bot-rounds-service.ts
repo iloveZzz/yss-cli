@@ -32,6 +32,7 @@ import {
   type EmbeddedBrowserProjectionWithPartition,
 } from './round-embedded-browser.js'
 import { runReadOnlyHeartbeat } from './round-runner.js'
+import { withGuidance } from './round-guidance-view.js'
 import { guideActiveRound, type GuideActorContext, type GuideRoundResult } from './round-guidance.js'
 import { startBrowserVerification } from './browser-verification.js'
 import { startRound } from './round-start-dispatcher.js'
@@ -212,6 +213,7 @@ export class BotRoundsService {
   /** Reconcile stale running normal Bot rounds after process restart and clear leftover temp CWDs. */
   startupReconcile(): void {
     startupReconcileRounds(this.ctx)
+    this.ctx.queuedNotes?.recoverManualQueue()
   }
 
   /** Abort active Bot rounds and wait briefly for temp workspaces and edit servers to close cleanly. */
@@ -243,6 +245,10 @@ export class BotRoundsService {
   }
 
   /** FR-04.2 / MOB-06 / MOB-12: Unified 3-mode active-turn guidance (`steer` / `queue` / `interrupt`). */
+  withGuidance(rounds: ModelRow[]) {
+    return withGuidance(this.ctx, rounds)
+  }
+
   async guide(
     conversationId: string,
     jobId: string,

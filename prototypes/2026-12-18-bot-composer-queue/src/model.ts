@@ -142,7 +142,7 @@ function save(id: string, val: unknown) {
 export const hash = () => location.hash.slice(1) || 'channel'
 export const route = ref(hash())
 export const valid = computed(() => route.value === 'settings' || scenes.some(([id]) => id === route.value))
-export const prefs = reactive(read('prefs', { dark: true, append: false, modifier: false }))
+export const prefs = reactive(read('prefs', { dark: true, append: true, modifier: false }))
 watch(
   prefs,
   () => {
@@ -181,7 +181,7 @@ export function openScene(name: string, reset = false) {
   setting.value = name === 'settings'
   details.value = false
   route.value = name
-  if (reset) Object.assign(prefs, { dark: true, append: false, modifier: false })
+  if (reset) Object.assign(prefs, { dark: true, append: true, modifier: false })
   lab.value = reset ? initial(name) : read('scene-' + name, initial(name))
   changeId.value++
 }
@@ -222,11 +222,12 @@ export const mode = computed<Mode>(() => {
   if (r.mode === 'interrupt') return 'interrupt'
   if (!canSteer.value || !eligible(r.draft)) return 'queue'
   if (r.mode) return r.mode
-  return prefs.append && (!r.channel || recipient(r.draft) === r.who) ? 'steer' : 'queue'
+  return prefs.append ? 'steer' : 'queue'
 })
 export const allowAuto = computed(
   () =>
     busy.value &&
+    canSteer.value &&
     !room.value.autoRound &&
     !room.value.locked &&
     !room.value.entries.length &&
@@ -246,10 +247,10 @@ export const action = computed(() =>
     : !busy.value
       ? '发送'
       : mode.value === 'steer'
-        ? '立即追加'
+        ? '追加给 ' + who.value.name
         : mode.value === 'interrupt'
           ? '中止并发送'
-          : '排队发送',
+          : '排队待确认',
 )
 export function describe(data: Payload) {
   return [
@@ -304,7 +305,7 @@ export function append(data: Payload, entry?: Entry) {
   if (!canSteer.value || !eligible(data) || !validTarget(data)) return
   if (entry && !r.entries.includes(entry)) return
   if (!data.text.trim() || data.text.trim().length > 2000) {
-    r.error = '本轮追加限 1 至 2000 字，请修改或排队。'
+    r.error = '本轮追加限 1 至 2000 字，请修改后再试。'
     return
   }
   notify('本轮已接收 · ' + who.value.name, data.text.trim(), 'out')
@@ -330,6 +331,10 @@ export function submit() {
     r.issue = ''
     return
   }
+  if (busy.value && eligible(d) && d.text.trim().length > 2000) {
+    r.error = '补充最多 2000 字，请缩短后发送。'
+    return
+  }
   if (r.pending && (!busy.value || !r.channel || d.text.trim() === r.pending.text)) {
     r.error = '请先核对原请求，避免重复发送。'
     return
@@ -344,7 +349,7 @@ export function submit() {
     append(d)
     return
   } else {
-    r.entries.push({ ...d, id: r.seq++, auto: r.once && allowAuto.value, kept: false, legacy: false })
+    r.entries.push({ ...d, ...(eligible(d) && { target: r.who }), id: r.seq++, auto: r.once && allowAuto.value, kept: false, legacy: false })
     clear()
   }
   focusDraft()
