@@ -1,6 +1,6 @@
 # 构建、发行包与安装
 
-当前源码为 Rust CLI 开发版 `4.4.1-dev.20261221`，构建默认固定最新 Template 提交。新建 Backend 默认采用 YSS `4.0.0-SNAPSHOT`、Boot `4.1.2` 和 Java `17`，支持显式版本选择。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。
+当前源码为 Rust CLI 开发版 `4.4.1-dev.20261221.1`，构建默认固定最新 Template 提交。新建 Backend 默认采用 YSS `4.0.0-SNAPSHOT`、Boot `4.1.2` 和 Java `17`，支持显式版本选择。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。
 
 CLI 编译和运行无需 Vue、Node.js、Electron、工作台归档或 SQLite。工作台由 [YSS Desktop](desktop-build.md) 独立提供。CLI 模板包含 Vue 脚手架源码，生成项目的依赖按目标工程安装。
 
@@ -24,8 +24,8 @@ cargo build --locked --release --bin yss --target aarch64-apple-darwin
 编译时将[仓库许可证](../LICENSE)计入源码摘要并嵌入程序。可用 `yss license` 核对全文。发行归档保持原有的两个文件，兼容已安装的升级器。
 
 ```text
-cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 4.4.1-dev.20261221 --target aarch64-apple-darwin --out /absolute/dist/yss_4.4.1-dev.20261221_aarch64-apple-darwin.tar.gz
-shasum -a 256 /absolute/dist/yss_4.4.1-dev.20261221_aarch64-apple-darwin.tar.gz
+cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 4.4.1-dev.20261221.1 --target aarch64-apple-darwin --out /absolute/dist/yss_4.4.1-dev.20261221.1_aarch64-apple-darwin.tar.gz
+shasum -a 256 /absolute/dist/yss_4.4.1-dev.20261221.1_aarch64-apple-darwin.tar.gz
 ```
 
 输出父目录应存在，已有归档不会被覆盖。内部工具读取实际 ELF/Mach-O/PE 程序的专用构建记录，核对目标架构、版本、Bundle 和源码来源，不能通过参数伪造来源或执行外平台程序。压缩包只包含程序与 `release-manifest.json`；Windows 使用 ZIP。以真实归档生成统一 SHA256SUMS，完整归档和逐条载荷均校验 SHA-256、长度、路径与模式。
