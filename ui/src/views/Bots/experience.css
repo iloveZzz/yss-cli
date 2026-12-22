@@ -385,47 +385,8 @@
     font-size: 12px;
     color: #55647a;
   }
-  .bot-avatar-live[data-active='true']::after {
-    content: none;
-    animation: none;
-    border: none;
-  }
   .bot-round-meta .bot-avatar[data-portrait] {
     scale: 1.12;
-  }
-}
-@media (prefers-reduced-motion: no-preference) {
-  :root:has(.app-shell[data-bot-workspace]) {
-    .bot-avatar-live[data-feedback='waiting']:has(.bot-avatar[data-portrait]) {
-      animation: desk-wait 440ms ease-out 1;
-    }
-    .bot-avatar-live[data-feedback='replied']:has(.bot-avatar[data-portrait]) {
-      animation: desk-reply 360ms ease-out 1;
-    }
-  }
-}
-@keyframes desk-wait {
-  0%,
-  100% {
-    transform: rotate(0);
-  }
-  35% {
-    transform: translateY(-2px) rotate(-7deg);
-  }
-  68% {
-    transform: rotate(3deg);
-  }
-}
-@keyframes desk-reply {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  24% {
-    transform: translateY(1px);
-  }
-  58% {
-    transform: translateY(-3px);
   }
 }
 @media (forced-colors: active) {

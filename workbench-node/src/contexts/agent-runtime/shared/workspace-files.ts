@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { inside, isProtectedFileName, missing, normalizeRelativePath } from '../../../kernel/paths.js'
@@ -68,8 +68,71 @@ export function resolveWorkspaceTarget(realRoot: string, relPath: string, direct
 
 type PathFilter = (path: string) => boolean
 
+export interface HomeFileScope {
+  project: string
+  mayDescend: PathFilter
+  lineLimit?: number
+}
+
+// Suggest only direct, readable entries. Never search another member or expand a
+// denied subtree to recover from a misspelled path.
+function nearbyEntries(root: string, dir: string, allowRead: PathFilter): string[] | undefined {
+  if (dir !== '.' && !allowRead(dir)) return
+  const names: string[] = []
+  try {
+    const stream = opendirSync(dir === '.' ? root : resolveWorkspaceTarget(root, dir, true).absPath)
+    try {
+      for (let i = 0; i < 80 && names.length < 10; i++) {
+        const item = stream.readSync()
+        if (!item) return names.sort()
+        if ((!item.isDirectory() && !item.isFile()) || item.name.startsWith('.') ||
+            item.name === 'node_modules' || isProtectedFileName(item.name)) continue
+        const path = dir === '.' ? item.name : dir + '/' + item.name
+        if (allowRead(path)) names.push(item.name + (item.isDirectory() ? '/' : ''))
+      }
+    } finally {
+      stream.closeSync()
+    }
+  } catch { return } // A failed or truncated scan must not imply an empty directory.
+  return names.length ? names.sort() : undefined
+}
+
+export function homePathHint(root: string, raw: unknown, allowRead: PathFilter,
+  scope: HomeFileScope, action: 'list' | 'read') {
+  if (typeof raw !== 'string' || !raw.trim() || raw.trim() === '.') return
+  const path = normalizeRelativePath(raw)
+  if (path.split('/').includes('node_modules') || !scope.mayDescend(path))
+    throw new WorkbenchError('FORBIDDEN', '该路径不在本轮可查阅范围内。', 403)
+  let parent = dirname(path)
+  if (parent !== '.') resolveWorkspaceTarget(root, parent, true)
+  const next = (op: string, rel: string) =>
+    '请在 project=' + scope.project + ' 用 ' + op + ' 查看 ' + JSON.stringify(rel) + '。'
+  let entry
+  try {
+    entry = lstatSync(join(root, path), { throwIfNoEntry: false })
+  } catch {
+    throw new WorkbenchError('NOT_READY', '无法核对路径，请检查读取权限。', 503)
+  }
+  if (entry?.isDirectory()) {
+    if (action === 'read') throw new WorkbenchError('INVALID_INPUT', '目标是目录。' + next('list', path), 400)
+    return
+  }
+  if (!allowRead(path)) throw new WorkbenchError('FORBIDDEN', '路径不在本轮允许读取范围内。', 403)
+  if (!entry) {
+    while (parent !== '.' && !lstatSync(join(root, parent), { throwIfNoEntry: false })) parent = dirname(parent)
+    const entries = nearbyEntries(root, parent, allowRead)
+    const hint = entries?.length === 0
+      ? 'project=' + scope.project + ' 的 ' + JSON.stringify(parent) + ' 下没有可见的非隐藏条目，请核对资料所属工程。'
+      : next('list', parent) + (entries ? '可见条目示例 ' + JSON.stringify(entries) : '')
+    if (action === 'read') throw new WorkbenchError('NOT_FOUND', '未找到文件 ' + JSON.stringify(path) + '。' + hint, 404)
+    return '未找到目录 ' + JSON.stringify(path) + '。' + hint
+  }
+  if (action === 'list' && entry.isFile()) return '匹配到普通文件。' + next('read', path)
+  // Links and special files still go through the normal safety checks.
+}
+
 export function listAllowedFiles(realRoot: string, raw: unknown, allowRead: PathFilter,
-  search?: { mayDescend: PathFilter, signal: AbortSignal }) {
+  search?: { mayDescend: PathFilter, signal: AbortSignal }, mayDescend = search?.mayDescend) {
   const base = typeof raw === 'string' && raw.trim() && raw.trim() !== '.' ? normalizeRelativePath(raw) : ''
   const files: string[] = []
   const limit = search ? 500 : 200
@@ -99,13 +162,13 @@ export function listAllowedFiles(realRoot: string, raw: unknown, allowRead: Path
       if (entry.isSymbolicLink() || isProtectedFileName(entry.name) || entry.name === 'node_modules') continue
       const path = prefix ? prefix + '/' + entry.name : entry.name
       if (entry.isDirectory()) {
-        if (!search || search.mayDescend(path)) walk(path)
+        if (!mayDescend || mayDescend(path)) walk(path)
       } else if (entry.isFile() && allowRead(path)) files.push(path)
     }
   }
+  if (base && mayDescend && (!mayDescend(base) || base.split('/').includes('node_modules')))
+    throw new WorkbenchError('FORBIDDEN', '请在本轮允许读取的目录中查询。', 403)
   if (search && base) {
-    if (!search.mayDescend(base) || base.split('/').includes('node_modules'))
-      throw new WorkbenchError('FORBIDDEN', '请在本轮允许读取的目录中搜索。', 403)
     // Validate all components before inspecting a directly specified file.
     const parent = dirname(base)
     if (parent !== '.') resolveWorkspaceTarget(realRoot, parent, true)

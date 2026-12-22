@@ -55,7 +55,7 @@ import {
   type RoundRuntimeContext,
 } from './round-types.js'
 
-import { decisionsByJob, withinConversationScope, safeHistoryText, historicalTurns, matterOf, describeTurn, excerpt, roundAnswers, readLatestAgentText } from '../handoff/conversation-history.js'
+import { decisionsByJob, withinConversationScope, safeHistoryText, historicalTurns, matterOf, describeTurn, excerpt, readHistoryFacts, readLatestAgentText } from '../handoff/conversation-history.js'
 
 export { readLatestAgentText }
 
@@ -146,17 +146,31 @@ export function resolveReferenceExcerpt(
 
 /** Only the current topic has a local cutoff. A parent topic's count never indexes its child. */
 export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: string, matterId?: string, cutoff = 0, hasSummary = false, compact = false,
-  topic?: { assistantId: string; scope: string; checkout: ModelRow }) {
+  topic?: { assistantId: string; scope: string; checkout: ModelRow },
+  covered?: ReadonlyArray<{ id: string; kind: string; hasFiles: boolean; conflict?: boolean; supersededBy?: number }>) {
   const view = ctx.bots.conversation(cid)
   const all = historicalTurns(view.rounds, jobId)
   const solo = isSoloHistory(ctx, view.conversation)
-  const eligible = all.map((r, i) => ({ r, number: i + 1 }))
+  const visible = all.map((r, i) => ({ r, number: i + 1 }))
     .filter(({r,number}) => {
       if (number <= cutoff || matterOf(r) !== (matterId ?? null)) return false
       if (!topic) return withinConversationScope(view.conversation, r, solo)
       return visibleTurn(view.conversation,r,topic)
     })
-  const records = compact || topic ? decisionsByJob(ctx.directoryRepo.list('botStructuredInput').filter(c=>!c.deleted && !c.revoked && !c.withdrawn && !c.archived), cid, matterId ?? null) : null
+  // Keep the two most recent originals, user decisions, file receipts and
+  // anything incomplete. A channel ordinal is never an access boundary.
+  const summarized = new Set(covered?.filter(s => s.kind === 'full' && !s.hasFiles && !s.conflict && !s.supersededBy).map(s => s.id))
+  const readableIds = new Set(visible.map(({ r }) => r.id))
+  const records = compact || topic || covered ? decisionsByJob(ctx.directoryRepo.list('botStructuredInput')
+    .filter(c => readableIds.has(c.jobId) && !c.deleted && !c.revoked && !c.withdrawn && !c.archived), cid, matterId ?? null) : null
+  // Most earlier originals will not fit the budget. Read only user input
+  // until the selected subset and its remaining reply budget are known.
+  const events = readHistoryFacts(ctx.store, visible.map(({r}) => String(r.id)), 'answers')
+  const eligible = !covered ? visible : visible.filter(({r}, i) => {
+    const id = String(r.id)
+    return i >= visible.length - 2 || !summarized.has(id) || records?.decisions.has(id) || records?.conflicts.has(id) ||
+      events.get(id)?.hasAnswerEvents
+  })
   const eligibleIds = new Set(eligible.map(({r}) => String(r.id)))
   let remaining = compact ? 12_000 : 30_000
   let partial = false
@@ -174,9 +188,10 @@ export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: str
     const full = turns.length < recent && remaining > 0
     const other = topic && asObject(r.bot).assistantId !== topic.assistantId
     const evidence = ctx.directoryRepo.find(BOT_EVIDENCE_KIND, id)
+    const facts = events.get(id)!
     const item = describeTurn(r, number, other && evidence ? {...evidence, files:[]} : evidence, () => full ? readLatestAgentText(ctx.store, id) : '')
     unknownReceipt ||= item.missingReceipt
-    const answers = roundAnswers(ctx.store,id)
+    const answers = [...facts.answers]
     if (records) {
       const superseded = records.changes.get(id)
       if (superseded && eligibleIds.has(superseded)) answers.push('原表单决定已修订，仅按后续有效答复处理。')

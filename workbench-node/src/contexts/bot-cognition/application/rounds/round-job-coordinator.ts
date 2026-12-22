@@ -102,8 +102,8 @@ export function hasAssistantInFlight(ctx: RoundRuntimeContext, assistantId: stri
 }
 
 /** FR-02.3 / FR-03.2: True whenever conversation has an active, pending-accept, waiting-input, or handoff-drafting round. */
-export function isConversationBusy(ctx: RoundRuntimeContext, conversationId: string): boolean {
-  if (ctx.handoff?.isDraftingForConversation(conversationId)) return true
+export function isConversationBusy(ctx: RoundRuntimeContext, conversationId: string, exceptOperation?: string): boolean {
+  if (ctx.handoff?.isDraftingForConversation(conversationId, exceptOperation)) return true
   for (const cid of ctx.pendingAccepts.values()) {
     if (cid === conversationId) return true
   }

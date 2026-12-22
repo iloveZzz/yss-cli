@@ -784,6 +784,14 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     draftStore.hydrateFromServerIfClean(key, '', cleared)
   }
 
+  function updateHandoff(id:string, handoffDraft: BotConversationView['handoffDraft']) {
+    const current = view.value
+    if (current?.conversation.id !== id || selected.value !== id) return
+    if (current.handoffDraft && handoffDraft && current.handoffDraft.id === handoffDraft.id &&
+        current.handoffDraft.revision > handoffDraft.revision) return
+    view.value = {...current,handoffDraft}
+  }
+
   function updateRound(job: BotRound) {
     if (stopRequests[job.bot.conversationId] === job.id && terminalJob(job.status)) finishStop(job.bot.conversationId)
     const activeView = view.value
@@ -1510,7 +1518,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     routeChanged, routeReview, dispatchRoute, reviewRoute, retryKey, chooseRetryModel, selector, conversationReadError,
     switchingTo: navigation.switchingTo, initialDirect: (id: string) => navigation.initial(id)?.direct,
     inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
-    optimisticRounds, profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, cleanChat, changeDraft, saveDraft,
+    optimisticRounds, profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, updateHandoff, changeCatalog, changeConversation, cleanChat, changeDraft, saveDraft,
     send, stop, verifyStop, stopRequests, verifyReceipt, withdrawableRequest, updateRound, pendingReceipts, pendingRequestId, reconcileOverviewReceipts,
     rememberReceipt, changeTaskDetails, appendDraftImage, sessionBlocked, saveConversation, branchConversation, saveAssistantAvatar, avatarError }
 }

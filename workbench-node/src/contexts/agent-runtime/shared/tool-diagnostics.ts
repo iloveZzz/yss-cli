@@ -1,5 +1,5 @@
 import { scanManagedContent } from '../../../kernel/security/sanitize.js'
-import { homeActionHint } from './file-tool-definitions.js'
+import { homeInputHint } from './file-tool-definitions.js'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { posix } from 'node:path'
 import { object } from './acp-stdio.js'
@@ -33,7 +33,7 @@ export function turnFailureHints() {
     if (!['list_files', 'read', 'edit', 'write', 'read_skill', 'read_project_wiki', 'home_workspace'].includes(name)) return ''
     const path = args.path ?? args.dir ?? args.projectPath ?? args.projectDir ?? args.wikiPath
     const key = createHash('sha256').update(JSON.stringify([name, typeof path === 'string' ? posix.normalize(path) : name === 'list_files' ? '.' : '',
-      args.skillId, args.reference, args.target, args.project, args.action, args.query])).digest('hex')
+      args.skillId, args.reference, args.target, args.project, args.action, args.query, args.limit, args.offset, args.digest, args.inventory])).digest('hex')
     if (!code) { seen.delete(key); return '' }
     const hint = guidance.get(code)
     if (!hint) return ''
@@ -54,12 +54,7 @@ function textBlock(value: unknown) {
 export function toolValidationFailure(text: string | undefined, homeMode?: { readOnly?: boolean, filesOnly?: boolean }) {
   if (!text || !/^(?:Validation failed for tool|Invalid arguments for tool)\b/.test(text)) return
   const field = /^\s*-\s*([a-zA-Z_]\w{0,48}):/m.exec(text.split(/Received arguments:/, 1)[0])?.[1]
-  if (homeMode) {
-    const error = field === 'query' ? 'search 请提供非空单行 query，最多 256 字符。'
-      : field === 'project' ? '请用 project 指定当前 Home 地图中的成员标识。'
-      : 'Home 工具参数' + (field ? ' ' + field + ' ' : '') + '不符合声明。' + homeActionHint(homeMode)
-    return { errorCode: 'invalid_input', error }
-  }
+  if (homeMode) return { errorCode: 'invalid_input', error: homeInputHint(field, homeMode) }
   const error = field === 'digest' || field === 'offset'
     ? '首次读取请省略 digest 和 offset。续读须原样使用上一段返回的 offset 和完整 64 位小写十六进制 SHA-256 digest。'
     : '工具参数' + (field ? ' ' + field + ' ' : '') + '不符合声明，请修正后重试。'

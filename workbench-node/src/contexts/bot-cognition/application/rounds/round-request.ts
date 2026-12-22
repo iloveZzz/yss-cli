@@ -165,7 +165,9 @@ export function prepareRoundDraft(
   if (ctx.contextSync?.isConversationInvalidated(convId)) {
     throw new WorkbenchError('FORBIDDEN', '原会话因安全撤回或敏感配置变更已失效，请新建干净会话继续。', 403)
   }
-  if (ctx.handoff?.isDraftingForConversation(convId)) {
+  const parallelSend = internal?.localHandoffSend && !fromQueuedNote && !isMobileClient && !externalRequest &&
+    ctx.handoff?.allowsParallelSend(convId)
+  if (!parallelSend && ctx.handoff?.isDraftingForConversation(convId)) {
     throw new WorkbenchError('CONFLICT', '当前正在生成结构化交接摘要，请等待完成或停止后再继续。', 409)
   }
   const convVersion = typeof conv.version === 'number' ? conv.version : 0

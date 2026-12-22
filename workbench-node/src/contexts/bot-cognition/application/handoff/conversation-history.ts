@@ -7,7 +7,8 @@ import { skillInteractionSchema } from '../../../../protocol/bot-skill-interacti
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
 import { sameProject } from '../../domain/memory-policy.js'
 import { assertNoMemorySecrets } from '../../domain/bot-memory-security.js'
-import type { HandoffSixSections } from './handoff-runtime.js'
+import { inheritedContent } from './handoff-editor.js'
+import { renderHandoffMarkdown, type HandoffSixSections } from './handoff-runtime.js'
 
 export interface HistorySource {
   id: string
@@ -20,6 +21,7 @@ export interface HistorySource {
   conflict?: boolean
 }
 export interface HandoffCoverage {
+  legacyConstraint?: boolean
   phoneRestriction?: 'mask' | 'omit'
   phoneChoice?: import('./handoff-decisions.js').PhoneChoice
   sources: HistorySource[]
@@ -46,7 +48,8 @@ export function withinConversationScope(conversation: ModelRow, round: ModelRow,
   const project = row(conversation.checkout).projectId ?? null
   const bot = row(round.bot)
   // A routed reply is only available through an explicit, recipient-scoped reference.
-  if (bot.consultation || bot.routingScope || conversation.contextStart !== bot.contextStart) return false
+  if (round.deleted || round.revoked || round.withdrawn || round.invalidated || bot.deleted || bot.revoked ||
+      bot.withdrawn || bot.invalidated || bot.consultation || bot.routingScope || conversation.contextStart !== bot.contextStart) return false
   const checkout = row(bot.checkout).projectId
   return (!solo || bot.assistantId == null || bot.assistantId === conversation.ownerId) &&
     sameProject(project, checkout ?? round.projectId) && (round.projectId == null || sameProject(round.projectId, project))
@@ -74,33 +77,105 @@ export function matterOf(job: ModelRow) {
   return typeof id === 'string' ? id : null
 }
 
-export function readLatestAgentText(store: WorkbenchStore, jobId: string): string {
+type HistoryEvent = { kind: unknown; payload: unknown }
+type RoundFacts = { reply: string; answers: string[]; hasAnswerEvents: boolean }
+
+/** Reuse event text only within one operation. Each read still rebuilds scope,
+ * decisions, file receipts and digests from the current authoritative records. */
+export type HistoryReadCache = Map<string, { cursor: number; facts: RoundFacts }>
+
+function* pages(store: WorkbenchStore, jobId: string) {
   let cursor = 0
+  for (;;) {
+    const page = store.jobEvents(jobId, cursor)
+    for (const event of page.items) yield { jobId, kind: event.kind, payload: event.payload }
+    if (!page.hasMore || !page.items.length) return
+    cursor = page.nextAfter
+  }
+}
+
+function collectFacts(answersOnly = false) {
   let latest = ''
   let streamingId: unknown
   let streaming = ''
-  for (;;) {
-    const page = store.jobEvents(jobId, cursor)
-    for (const evt of page.items) {
-      if (evt.kind === 'item/agentMessage/delta') {
-        const payload = row(evt.payload)
-        if (typeof payload.delta !== 'string') continue
-        if (streamingId !== payload.itemId) streaming = ''
-        streamingId = payload.itemId
-        streaming = excerpt(streaming + payload.delta, 4000)
-      } else if (evt.kind === 'item/completed') {
-        const payload = row(evt.payload)
-        const item = row(payload.item)
-        if (item.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim()) {
-          latest = excerpt(item.text.trim(), 4000)
-          streaming = ''
-        }
+  let hasAnswerEvents = false
+  const submitted = new Map<string, string>()
+  const questions = new Map<unknown, string>()
+  const answers: string[] = []
+  function add(event: HistoryEvent) {
+    const p = row(event.payload)
+    if (event.kind === 'item/agentMessage/delta' && typeof p.delta === 'string') {
+      if (streamingId !== p.itemId) streaming = ''
+      streamingId = p.itemId
+      streaming = excerpt(streaming + p.delta, 4000)
+    } else if (event.kind === 'item/completed') {
+      const item = row(p.item)
+      if (item.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim()) {
+        latest = excerpt(item.text.trim(), 4000)
+        streaming = ''
       }
+    } else if (event.kind === 'botSteerSubmitted' && p.host === 'opencode' && typeof p.steerId === 'string' && typeof p.text === 'string') {
+      submitted.set(p.steerId, p.text)
+    } else if (event.kind === 'botSteerStatus') {
+      hasAnswerEvents = true
+      if (p.status === 'consumed' && typeof p.steerId === 'string') {
+        const text = submitted.get(p.steerId)
+        if (text) answers.push(safeHistoryText('轮中补充 · ' + text))
+        submitted.delete(p.steerId)
+      }
+    } else if (event.kind === 'inputRequested') {
+      const request = row(p.request)
+      const list = row(request.params).questions
+      if (request.protocolMethod === 'bot/askQuestion' && Array.isArray(list))
+        questions.set(p.requestId, list.map(q => row(q).question).join(' / '))
+    } else if (event.kind === 'botQuestionResult') {
+      hasAnswerEvents = true
+      if (typeof p.answer === 'string' && questions.has(p.requestId))
+        answers.push(safeHistoryText(answersOnly ? p.answer : questions.get(p.requestId) + ' · ' + p.answer))
     }
-    if (!page.hasMore || page.items.length === 0) break
-    cursor = page.nextAfter
   }
-  return streaming.trim() || latest
+  return { add, finish: (): RoundFacts => ({ reply: streaming.trim() || latest, answers, hasAnswerEvents }) }
+}
+
+export function readHistoryFacts(store: WorkbenchStore, ids: string[], selection: 'all' | 'answers' | 'reply',
+                                 cache?: HistoryReadCache) {
+  const facts = new Map<string, RoundFacts>()
+  if (!ids.length) return facts
+  const ledger = store.botHistoryEvents
+  const cursors = selection === 'all' && cache ? ledger?.cursors(ids) : undefined
+  const pending = ids.filter(id => {
+    const hit = cache?.get(id)
+    if (!hit || hit.cursor !== cursors?.get(id)) return true
+    facts.set(id, hit.facts)
+    return false
+  })
+  if (!pending.length) return facts
+  // Consume one job at a time. Never retain raw event payloads or tool output.
+  const rows = ledger?.rows(pending, selection) ?? (function* () {
+    for (const id of pending) yield* pages(store, id)
+  })()
+  let current: string | undefined
+  let collector = collectFacts()
+  for (const event of rows) {
+    if (current !== event.jobId) {
+      if (current !== undefined) facts.set(current, collector.finish())
+      current = event.jobId
+      collector = collectFacts()
+    }
+    collector.add(event)
+  }
+  if (current !== undefined) facts.set(current, collector.finish())
+  for (const id of pending) {
+    const value = facts.get(id) ?? { reply: '', answers: [], hasAnswerEvents: false }
+    facts.set(id, value)
+    const cursor = cursors?.get(id)
+    if (cursor !== undefined) cache?.set(id, { cursor, facts: value })
+  }
+  return facts
+}
+
+export function readLatestAgentText(store: WorkbenchStore, jobId: string): string {
+  return readHistoryFacts(store, [jobId], 'reply').get(jobId)!.reply
 }
 
 export function safeHistoryText(text: string) {
@@ -173,33 +248,9 @@ export function describeTurn(
 /** Read original answers paired to the question. Never include write, GUI, or other approval payloads. */
 export function roundAnswers(store: WorkbenchStore, id: string, answersOnly = false) {
   if (!store.firstJobEventPayload(id, 'botQuestionResult') && !store.firstJobEventPayload(id, 'botSteerStatus')) return []
-  const submitted = new Map<string, string>()
-  const questions = new Map<unknown, string>()
-  const answers: string[] = []
-  let cursor = 0
-  for (;;) {
-    const page = store.jobEvents(id, cursor)
-    for (const event of page.items) {
-      const p = row(event.payload)
-      const request = row(p.request)
-      if (event.kind === 'botSteerSubmitted' && p.host === 'opencode' && typeof p.steerId === 'string' && typeof p.text === 'string') {
-        submitted.set(p.steerId, p.text)
-      }
-      if (event.kind === 'botSteerStatus' && p.status === 'consumed' && typeof p.steerId === 'string') {
-        const text = submitted.get(p.steerId)
-        if (text) answers.push(safeHistoryText('轮中补充 · ' + text))
-        submitted.delete(p.steerId)
-      }
-      if (event.kind === 'inputRequested' && request.protocolMethod === 'bot/askQuestion') {
-        const list = row(request.params).questions
-        if (Array.isArray(list)) questions.set(p.requestId, list.map((q) => row(q).question).join(' / '))
-      }
-      if (event.kind === 'botQuestionResult' && typeof p.answer === 'string' && questions.has(p.requestId))
-        answers.push(safeHistoryText(answersOnly ? p.answer : questions.get(p.requestId) + ' · ' + p.answer))
-    }
-    if (!page.hasMore || !page.items.length) return answers
-    cursor = page.nextAfter
-  }
+  const collector = collectFacts(answersOnly)
+  for (const event of store.botHistoryEvents?.rows([id], 'answers') ?? pages(store, id)) collector.add(event)
+  return collector.finish().answers
 }
 
 export function decisionsByJob(records: ModelRow[], conversationId: string, matterId: string | null) {
@@ -231,8 +282,10 @@ export function historyDigest(jobs: ModelRow[]) {
   return sha256(JSON.stringify(jobs.map((j) => [j.id, j.status, matterOf(j), j.updatedAt])))
 }
 
-export function packHistory(items: HistoryItem[], inherited: string, matterId: string | null) {
-  const prefix = inherited ? '上次人工确认的背景（不代表当前授权）\n' + safeHistoryText(inherited) + '\n\n' : ''
+export function packHistory(items: HistoryItem[], inherited: string, matterId: string | null, base?: HandoffSixSections) {
+  const prefix = base
+    ? '旧底稿（仅作背景，不代表授权）\n' + JSON.stringify(base) + '\n\n新增轮次：\n'
+    : inherited ? '上次人工确认的背景（不代表当前授权）\n' + safeHistoryText(inherited) + '\n\n' : ''
   let remaining = 36_000 - prefix.length
   const blocks = new Map<number, string>()
   const sources: HistorySource[] = items.map(({ id, number, hasFiles, missingReceipt, supersededBy, conflict }) => ({
@@ -244,27 +297,33 @@ export function packHistory(items: HistoryItem[], inherited: string, matterId: s
     supersededBy,
     conflict,
   }))
-  // Reserve space for early user constraints and durable receipts before spending
-  // the remainder on full, recent question/answer pairs.
-  const reserve = Math.max(0, Math.floor(remaining * 0.38))
-  for (let i = items.length - 1; i >= 0; i--) {
-    const r = items[i]!
-    const block = `第 ${r.number} 轮\n用户：${r.user}\n${r.decisions.join('\n')}\n回执：${r.receipt}\n助手：${r.reply || '（无可核对正文）'}\n\n`
-    if (block.length > remaining - reserve) break
-    blocks.set(i, block)
-    remaining -= block.length
-    sources[i]!.kind = r.user.includes('〔') || r.reply.includes('〔') || !r.reply ? 'excerpt' : 'full'
-  }
-  const pending = items.map((_, i) => i).filter((i) => !blocks.has(i))
-  for (const i of pending.reverse()) {
-    const r = items[i]!
-    const limit = Math.min(2400, Math.max(250, Math.floor(remaining / (i + 1)) - 80))
+  // Give each visible turn room for decisions and receipts first. Reclaim
+  // every unused character, including space left by oversized recent replies.
+  const share = Math.max(0, Math.floor(remaining / Math.max(items.length, 1)))
+  for (const [i, r] of items.entries()) {
     const detail = [r.user, ...r.decisions].join('\n')
-    const block = `第 ${r.number} 轮（摘录）\n用户：${excerpt(detail, limit)}\n回执：${excerpt(r.receipt, 240)}\n\n`
+    const block = `第 ${r.number} 轮（摘录）\n用户：${excerpt(detail, Math.min(2400, Math.max(120, share - 300)))}\n回执：${excerpt(r.receipt, 240)}\n\n`
     if (block.length > remaining) continue
     blocks.set(i, block)
     remaining -= block.length
     sources[i]!.kind = 'excerpt'
+  }
+  for (let i = items.length - 1; i >= 0; i--) {
+    const r = items[i]!
+    const block = `第 ${r.number} 轮\n用户：${r.user}\n${r.decisions.join('\n')}\n回执：${r.receipt}\n助手：${r.reply || '（无可核对正文）'}\n\n`
+    const extra = block.length - (blocks.get(i)?.length ?? 0)
+    if (extra > remaining) continue
+    blocks.set(i, block)
+    remaining -= extra
+    sources[i]!.kind = r.user.includes('〔') || r.reply.includes('〔') || !r.reply ? 'excerpt' : 'full'
+  }
+  for (let i = items.length - 1; i >= 0 && remaining > 150; i--) {
+    const prior = blocks.get(i)
+    if (!prior?.includes('轮（摘录）') || !items[i]!.reply) continue
+    const reply = '助手摘录：' + excerpt(items[i]!.reply, remaining - 40) + '\n\n'
+    if (reply.length > remaining) continue
+    blocks.set(i, prior + reply)
+    remaining -= reply.length
   }
   const omitted = sources.filter((r) => r.kind === 'omitted').length
   const partial = sources.filter((r) => r.kind === 'excerpt').length
@@ -294,6 +353,21 @@ export function packHistory(items: HistoryItem[], inherited: string, matterId: s
   return { coverage, transcript: prefix + items.map((_, i) => blocks.get(i) ?? '').join('') }
 }
 
+// Repacking the whole transcript can mislabel earlier excerpts as complete.
+// Keep the actual coverage of both requests. Review can mutate it, so isolate
+// the saved prefix from the new draft.
+export function extendCoverage(prefix: HandoffCoverage, delta: HandoffCoverage): HandoffCoverage {
+  const previous = structuredClone(prefix)
+  return {
+    ...previous,
+    sources: [...previous.sources, ...delta.sources],
+    total: previous.total + delta.total,
+    omitted: previous.omitted + delta.omitted,
+    partial: previous.partial + delta.partial,
+    requiresReview: previous.requiresReview || delta.requiresReview,
+  }
+}
+
 function wholeLines(lines: string[], limit = 2100) {
   let text = ''
   for (const line of [...lines].reverse()) {
@@ -309,17 +383,23 @@ export function snapshotHistory(
   conv: ModelRow,
   rounds: ModelRow[],
   selection?: string | null,
+  cache?: HistoryReadCache,
 ) {
   const cid = String(conv.id)
   const assistants = directory.find('botCatalog', 'main')?.assistants
   const solo = Array.isArray(assistants) && assistants.some(a => a.id === conv.ownerId)
   const allowed = rounds.filter(round => withinConversationScope(conv, round, solo))
+  if (!allowed.length && rounds.length)
+    throw new WorkbenchError('CONFLICT', '当前接收范围没有可交接的已结束对话。', 409)
   const scopes = new Set(allowed.map(matterOf))
   if (scopes.size > 1 && selection === undefined)
     throw new WorkbenchError('CONFLICT', '该话题包含多个事项，请先选择本次交接的事项。', 409)
   const matterId = selection === undefined ? matterOf(allowed.at(-1) ?? {}) : selection
   if (rounds.length && !scopes.has(matterId)) throw new WorkbenchError('CONFLICT', '原事项已变化，请重新选择。', 409)
-  const { decisions, changes, conflicts } = decisionsByJob(directory.list('botStructuredInput'), cid, matterId)
+  const readableIds = new Set(allowed.map(r => r.id))
+  const { decisions, changes, conflicts } = decisionsByJob(directory.list('botStructuredInput')
+    .filter(c => readableIds.has(c.jobId) && !c.deleted && !c.revoked && !c.withdrawn && !c.archived), cid, matterId)
+  const facts = readHistoryFacts(store, allowed.filter(r => matterOf(r) === matterId).map(r => String(r.id)), 'all', cache)
   const ranks = new Map(rounds.map((r, i) => [String(r.id), i + 1]))
   const versions: unknown[] = []
   const items = rounds.flatMap((r, i) => {
@@ -328,20 +408,42 @@ export function snapshotHistory(
     const receipt = directory.find('botEvidence', id)
     const files = Array.isArray(receipt?.files) ? receipt.files as ModelRow[] : []
     versions.push([id, files.map(file => [file?.path, file?.beforeDigest, file?.afterDigest])])
-    const item = describeTurn(r, i + 1, receipt,
-      () => readLatestAgentText(store, id), [...roundAnswers(store, id), ...(decisions.get(id) ?? [])])
+    const events = facts.get(id)!
+    const item = describeTurn(r, i + 1, row(r.bot).projectedChannel && receipt ? { ...receipt, files: [] } : receipt,
+      () => events.reply, [...events.answers, ...(decisions.get(id) ?? [])])
+    if (row(r.bot).projectedChannel && files.length) item.hasFiles = true
     item.supersededBy = ranks.get(changes.get(id) ?? '')
     item.conflict = conflicts.has(id)
     return [item]
   })
   if (items.some(r => r.missingReceipt)) throw new WorkbenchError('CONFLICT', '原操作结果尚未核实，请先回到原请求核对写入回执。', 409)
-  const inherited = !conv.contextStart && matterId === null ? String(conv.handoffSummary ?? '') : ''
+  const background = !conv.contextStart && matterId === null && conv.handoffSummary ? inheritedContent(conv) : undefined
+  if (!conv.contextStart && matterId === null && conv.handoffSummary && !background)
+    throw new WorkbenchError('CONFLICT','旧交接的备注边界无法核实，请先在本机核对原约束，未发送历史。',409)
+  const inherited = background ? renderHandoffMarkdown(background.sections) : ''
   // Job timestamps do not change when a card is corrected or a receipt is
   // reconciled separately. Bind exactly the evidence used for this handoff.
-  const evidenceDigest = sha256(JSON.stringify([matterId, items, versions, inherited,
-    inherited ? conv.handoffSections : null]))
-  return { ...packHistory(items, inherited, matterId), items, roundCount: rounds.length,
-    sourceDigest: historyDigest(rounds), evidenceDigest }
+  // Items keep global turn numbers even when the current matter skips turns.
+  // Use the same read for both digests, including file versions and card edits.
+  function digestsThrough(count: number) {
+    const prefix = count === rounds.length ? items : items.filter(item => item.number <= count)
+    return {
+      sourceDigest: historyDigest(rounds.slice(0, count)),
+      evidenceDigest: sha256(JSON.stringify([matterId, prefix, versions.slice(0, prefix.length), inherited,
+        background?.sections ?? null])),
+    }
+  }
+  // Verification, reuse and incremental updates do not need a full transcript.
+  function pack() {
+    const packed = packHistory(items, inherited, matterId)
+    if (background?.ambiguous) {
+      packed.coverage.legacyConstraint = true
+      packed.coverage.requiresReview = true
+    }
+    return packed
+  }
+  return { items, inheritedSections: background?.sections, matterId, roundCount: rounds.length,
+    ...digestsThrough(rounds.length), digestsThrough, pack }
 }
 
 export function prefillFacts(items: HistoryItem[], inherited?: HandoffSixSections): HandoffSixSections {
@@ -350,7 +452,7 @@ export function prefillFacts(items: HistoryItem[], inherited?: HandoffSixSection
   const gaps = items
     .filter((r) => r.conflict || r.user.includes('〔') || !r.reply)
     .map((r) => `第 ${r.number} 轮 · ${r.conflict ? '原审阅有冲突，需明确取舍' : '材料不全，请核对影响'}`)
-  const receipts = items.filter((r) => r.hasFiles || r.missingReceipt).map((r) => `第 ${r.number} 轮 · ${r.receipt}`)
+  const receipts = items.filter((r) => r.hasFiles || r.missingReceipt || /受控文件变更 0 项|只读轮次/.test(r.receipt)).map((r) => `第 ${r.number} 轮 · ${r.receipt}`)
   return {
     goalAndStage: wholeLines(latest ? [latest.user] : [inherited?.goalAndStage ?? '']),
     confirmedDecisions: wholeLines([inherited?.confirmedDecisions ?? '', ...facts]),

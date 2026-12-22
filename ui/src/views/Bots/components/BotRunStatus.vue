@@ -2,20 +2,19 @@
 import { useTemplateRef } from 'vue'
 import { useLiveExecutionMotion } from '@/hooks/useWorkbenchMotion'
 
-const props = defineProps<{ thinking: boolean; step?: string }>()
+const props = defineProps<{ sending?: boolean; thinking?: boolean; step?: string }>()
 const label = useTemplateRef<HTMLElement>('label')
 const playing = useLiveExecutionMotion(
   () => label.value,
-  () => props.thinking ? 'thinking' : 'running:' + (props.step ?? ''),
+  () => props.sending ? 'sending' : props.thinking ? 'thinking' : 'running:' + (props.step ?? ''),
 )
 </script>
 
 <template>
   <span ref="label" class="bot-run-label">
-    {{ step ? '运行中' : '处理中' }}
+    {{ sending ? '正在发送' : step ? '运行中' : '处理中' }}
     <span class="bot-run-dots" aria-hidden="true" :data-playing="playing || undefined"><i /><i /><i /></span>
   </span>
-  <span v-if="step" class="bot-run-step"> {{ step }}</span>
 </template>
 
 <style scoped>
@@ -24,7 +23,6 @@ const playing = useLiveExecutionMotion(
   align-items: baseline;
   white-space: nowrap;
 }
-.bot-run-step { margin-inline-start: 8px; }
 .bot-run-dots {
   display: inline-flex;
   gap: 3px;

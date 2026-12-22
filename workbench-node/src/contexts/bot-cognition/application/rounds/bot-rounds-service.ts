@@ -193,8 +193,8 @@ export class BotRoundsService {
   }
 
   /** FR-02.3 / FR-03.2: True whenever conversation has an active, pending-accept, waiting-input, or handoff-drafting round. */
-  isConversationBusy(conversationId: string): boolean {
-    return isConversationBusy(this.ctx, conversationId)
+  isConversationBusy(conversationId: string, exceptOperation?: string): boolean {
+    return isConversationBusy(this.ctx, conversationId, exceptOperation)
   }
 
   /** Whether a round submission for `conversationId` + `requestId` is currently accepting before persistence. */

@@ -92,3 +92,50 @@ export function guidanceEvents(db: DatabaseSync, jobIds: string[], parse: (value
       jobId: String(row.job_id), kind: String(row.kind), payload: parse(row.payload), createdAt: String(row.created_at),
     }))
 }
+
+type HistoryEventSelection = 'all' | 'answers' | 'reply'
+
+export function botHistoryEvents(db: DatabaseSync, parse: (value: unknown) => Record<string, unknown>) {
+  return {
+    cursors: (ids: string[]) => historyEventCursors(db, ids),
+    rows: (ids: string[], selection: HistoryEventSelection) => historyEventRows(db, ids, parse, selection),
+  }
+}
+
+// A job's event ledger only appends or deletes the entire stream. IDs are
+// AUTOINCREMENT, so a deleted and recreated stream cannot match an old cursor.
+function historyEventCursors(db: DatabaseSync, jobIds: string[]) {
+  const found = db.prepare(`
+    SELECT j.value AS jobId, (SELECT id FROM job_events WHERE job_id=j.value ORDER BY id DESC LIMIT 1) AS lastId
+    FROM json_each(?) j`).all(JSON.stringify(jobIds))
+  return new Map(found.map(row => [String(row.jobId), Number(row.lastId ?? 0)]))
+}
+
+// The last nonblank completed message replaces everything streamed before it.
+// Preserve later deltas and all user answers, in order, without loading tool logs.
+function* historyEventRows(db: DatabaseSync, ids: string[], parse: (value: unknown) => Record<string, unknown>,
+                                  selection: HistoryEventSelection) {
+  const completed = selection === 'answers' ? undefined : db.prepare(`
+    SELECT id,payload FROM job_events WHERE job_id=? AND kind='item/completed'
+      AND json_extract(payload,'$.item.type')='agentMessage'
+      AND json_type(payload,'$.item.text')='text'
+    ORDER BY id DESC`)
+  const answers = "kind IN ('inputRequested','botQuestionResult','botSteerSubmitted','botSteerStatus')"
+  const deltas = "(kind='item/agentMessage/delta' AND id>?)"
+  const filter = selection === 'reply' ? deltas : selection === 'answers' ? answers : answers + ' OR ' + deltas
+  const relevant = db.prepare(`SELECT kind,payload FROM job_events WHERE job_id=? AND (${filter}) ORDER BY id`)
+  for (const jobId of ids) {
+    let after = 0
+    for (const entry of completed?.iterate(jobId) ?? []) {
+      const payload = parse(entry.payload)
+      const item = payload.item as { text?: unknown } | undefined
+      if (typeof item?.text !== 'string' || !item.text.trim()) continue
+      after = Number(entry.id)
+      yield { jobId, kind: 'item/completed', payload }
+      break
+    }
+    const events = completed ? relevant.iterate(jobId, after) : relevant.iterate(jobId)
+    for (const event of events)
+      yield { jobId, kind: String(event.kind), payload: parse(event.payload) }
+  }
+}

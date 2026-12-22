@@ -100,7 +100,7 @@ export function useTurnSupplement(state: ReturnType<typeof useBots>, blocked: ()
     if (materials.value && interrupt.value) return '改向仅支持纯文字。请改选排队以保留全部材料。'
     if (draft.text.trim().length > (queue.value ? 32768 : 2000))
       return queue.value ? '待发送消息过长，请缩短后再排队。' : '补充最多 2000 字，请缩短后发送。'
-    if (!queue.value && !interrupt.value && !control.value && (!job.turnInput || job.turnInput === 'starting'))
+    if (state.hasTask.value && !queue.value && !interrupt.value && !control.value && (!job.turnInput || job.turnInput === 'starting'))
       return '正在核对本轮接收能力，草稿已保留。'
     return ''
   })

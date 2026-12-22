@@ -13,39 +13,8 @@ import {
 } from '../handoff/conversation-history.js'
 import type { RoundRuntimeContext, ExecuteRoundParams } from './round-types.js'
 
-export type Reader = { assistantId: string; scope: string; checkout: ModelRow }
-function live(row: ModelRow) {
-  return (
-    !row.invalidatedNeedsFresh &&
-    !row.archived &&
-    !row.deleted &&
-    !row.revoked &&
-    !row.invalidated &&
-    !row.withdrawn &&
-    !['archived', 'deleted', 'revoked', 'invalidated', 'withdrawn'].includes(String(row.status))
-  )
-}
-function ordinary(job: ModelRow, conv: ModelRow) {
-  const bot = obj(job.bot)
-  return (
-    live(job) &&
-    live(bot) &&
-    live(conv) &&
-    !conv.delegationIsolated &&
-    !matterOf(job) &&
-    bot.conversationId === conv.id &&
-    bot.contextStart === conv.contextStart &&
-    !bot.consultation &&
-    !bot.fromQueuedNote &&
-    !bot.submissionSource &&
-    !bot.verificationSource &&
-    !bot.matterExpert &&
-    !bot.delivery &&
-    !bot.delegation &&
-    !bot.delegationWakeup &&
-    !bot.approvedOpinions
-  )
-}
+import { live, ordinary, visibleTurn, type Reader } from './channel-visibility.js'
+export { visibleTurn, type Reader } from './channel-visibility.js'
 
 // Store audience at publication. A route identifies the handler, not the readers.
 export function publication(ctx: RoundRuntimeContext, conv: ModelRow, recipient: string, restricted: boolean) {
@@ -68,28 +37,6 @@ export function publication(ctx: RoundRuntimeContext, conv: ModelRow, recipient:
     visibility: restricted ? 'direct' : 'channel',
     readers,
   }
-}
-
-export function visibleTurn(conv: ModelRow, job: ModelRow, reader: Reader) {
-  if (!ordinary(job, conv)) return false
-  const bot = obj(job.bot),
-    checkout = obj(bot.checkout),
-    audience = obj(bot.topicAudience)
-  if (bot.assistantId === reader.assistantId)
-    return (
-      bot.routingScope === reader.scope &&
-      checkout.projectId === reader.checkout.projectId &&
-      checkout.identity === reader.checkout.identity &&
-      checkout.branch === reader.checkout.branch
-    )
-  return (
-    !!conv.ownerId &&
-    audience.channelId === conv.ownerId &&
-    audience.visibility === 'channel' &&
-    !!audience.projectId &&
-    audience.projectId === obj(conv.checkout).projectId &&
-    asArray(audience.readers).some((r) => r.id === reader.assistantId && r.scope === sha256(reader.scope))
-  )
 }
 
 function currentReader(ctx: RoundRuntimeContext, cid: string, id: string, checkout: ModelRow) {

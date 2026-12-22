@@ -9,6 +9,7 @@ import type { OpenUiModelExecutionPort } from '../../kernel/ports/openui-ports.j
 import { DOMAIN_EVENT_TYPES } from '../../kernel/ports/cross-context-ports.js'
 import type { JobLedgerPort } from '../../kernel/storage/job-ledger-repository.js'
 import { BotContextSyncService } from './application/bot-context-sync.js'
+import { routingScope } from '../../protocol/contracts/bot-professional-routing.js'
 import { BotHandoffService } from './application/handoff/bot-handoff-service.js'
 import { BotMemoryEvolutionService } from './application/memory-evolution/bot-memory-evolution-service.js'
 import { BotOverviewQuery } from './queries/bot-overview-query.js'
@@ -107,6 +108,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     deps.jobLedger,
     (convId, reqId) => pendingAccepts.get(reqId) === convId,
     chatMedia,
+    (cid, ids) => handoff.contexts.publicSourcesVisible(cid, ids),
   )
   const botsAdmin = new LocalBotsAdmin(deps.workbench, bots, deps.unitOfWork, {
     directoryRepo: botDirectoryRepo,
@@ -150,6 +152,14 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     invalidated: id => contextSync.isConversationInvalidated(id),
   })
   const handoff = new BotHandoffService(deps.store, contextSync, {
+    channelReaders(cid) {
+      const context = botMatters.context(cid)
+      return new Map(context.memberIds.flatMap(id => {
+        const cap = context.capability?.(id)
+        return cap && cap.deliveryTag && !cap.blocked && cap.folderScope !== 'blocked' && cap.projectId
+          ? [[id, { scope: routingScope(cap), projectId: cap.projectId }] as const] : []
+      }))
+    },
     verifyProject(id, path) {
       const project = deps.workbench.project(id)
       const root = getRoot(project)
@@ -163,7 +173,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     findDelivery,
     findMandate,
     isStalled: deps.isStalled,
-    isConversationBusy: convId => botRoundsInstance?.isConversationBusy(convId) ?? false,
+    isConversationBusy: (convId, exceptOperation) => botRoundsInstance?.isConversationBusy(convId, exceptOperation) ?? false,
   })
   const memoryEvolution = new BotMemoryEvolutionService(deps.store, memoryFacts, botsAdmin, contextSync, {
     onChanged: () => overviewRef?.invalidate(),

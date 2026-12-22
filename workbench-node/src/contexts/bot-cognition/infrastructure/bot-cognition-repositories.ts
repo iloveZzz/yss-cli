@@ -71,6 +71,8 @@ type BotMemoryKind =
   | 'botDistillRun'
   | 'botEpisodicLog'
   | 'botHandoffDraft'
+  | 'botHandoffEdit'
+  | 'botHandoffAttempt'
   | 'botMemoryJournal'
   | 'botMemorySuppression'
   | 'botMemoryTidyPlan'
@@ -236,7 +238,7 @@ export class BotMemoryRepository {
 
   constructor(private readonly store: WorkbenchStore) {
     const kinds: BotMemoryKind[] = [
-      'botDistillRun', 'botEpisodicLog', 'botHandoffDraft', 'botMemoryJournal',
+      'botDistillRun', 'botEpisodicLog', 'botHandoffDraft', 'botHandoffEdit', 'botHandoffAttempt', 'botMemoryJournal',
       'botMemorySuppression', 'botMemoryTidyPlan', 'botProjectFact', 'botProjectFactJournal',
     ]
     for (const kind of kinds) {

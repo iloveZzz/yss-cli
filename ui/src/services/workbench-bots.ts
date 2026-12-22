@@ -1,3 +1,4 @@
+import type { HandoffRequest, HandoffEditor, HandoffInput, HandoffProgress } from '@yss/protocol/contracts/bot-handoff'
 import { readonly, shallowRef } from 'vue'
 import type { Face } from '@yss/protocol/bot-interactions'
 import type { ArchivePreview, ArchiveResult, ArchiveTarget } from '@yss/protocol/contracts/bot-archive-cleanup'
@@ -251,6 +252,7 @@ export interface BotHandoffDraft {
   targetAssistantId?: string
   sourceRoundCount?: number
   coverage?: {
+    legacyConstraint?:boolean
     phoneRestriction?: 'mask' | 'omit'
     phoneChoice?: { maskedRound: number; plainRound: number; mask: string; omit: string }
     total:number; omitted:number; partial:number; inherited:boolean; requiresReview:boolean; matterId:string|null
@@ -1521,21 +1523,76 @@ export const exportProjectFactsMarkdown = (projectId: string, factIds?: string[]
 export const clearProjectFactSuppressions = (projectId: string) =>
   apiRequest<{ ok: boolean; cleared: number }>(`/api/projects/${encodeURIComponent(projectId)}/facts/suppressions/clear`, { body: {} })
 
+export interface MemberContextStatus {
+  assistantId: string
+  host: string
+  usage: BotContextUsageSnapshot
+  hostCompacted?: boolean
+  preparing: boolean
+  throughRound?: number
+  calls: number
+  uses: number
+  outputTokens?: number
+  turnTokens?: number
+}
+
+export const getMemberContextStatus = (cid: string, memberId: string, signal?: AbortSignal) =>
+  apiRequest<{ context: MemberContextStatus | null }>(
+    `/api/bots/conversations/${encodeURIComponent(cid)}/handoff?contextFor=${encodeURIComponent(memberId)}`,
+    { signal },
+  )
+
+export interface HandoffOverview {
+  draft: BotHandoffDraft | null
+  handoffV2?: boolean
+  progressiveDraft?: boolean
+  reusable?: boolean
+  confirmedId?: string | null
+  progress?: HandoffProgress
+}
+export type HandoffOperation = { draft: BotHandoffDraft; progress: HandoffProgress }
+export const startHandoff = (id: string, body: HandoffRequest) =>
+  apiRequest<HandoffOperation>(`/api/bots/conversations/${encodeURIComponent(id)}/handoff/requests`, {
+    body, trackIntent: false, signal: AbortSignal.timeout(12000),
+  })
+export const readHandoffOperation = (id: string, operationId: string, after?: number, signal?: AbortSignal) => {
+  const path = `/api/bots/conversations/${encodeURIComponent(id)}/handoff/requests/${encodeURIComponent(operationId)}`
+  return apiRequest<HandoffOperation>(after ? path + '?after=' + after : path, { signal })
+}
+export const readHandoffEditor = (id: string) => apiRequest<HandoffEditor>(`/api/bots/handoffs/${encodeURIComponent(id)}/editor`)
+export const saveHandoffEditor = (
+  id: string,
+  body: HandoffInput & {
+    saveId: string
+    expectedRevision: number
+    expectedEditRevision: number
+    resolved: string[]
+  },
+) =>
+  apiRequest<HandoffEditor>(`/api/bots/handoffs/${encodeURIComponent(id)}/editor`, {
+    body,
+    trackIntent: false,
+    keepalive: new Blob([JSON.stringify(body)]).size < 60000,
+  })
+
 export const getConversationHandoff = (conversationId: string, signal?: AbortSignal) =>
-  apiRequest<{ draft: BotHandoffDraft | null }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/handoff`, { signal })
-export const generateConversationHandoff = (conversationId:string, body: { manual:boolean; matterId?:string|null; assistantId:string }) =>
-  apiRequest<{ draft: BotHandoffDraft }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/handoff`, { body })
+  apiRequest<HandoffOverview>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/handoff`, { signal })
+export const generateConversationHandoff = (
+  conversationId: string,
+  body: { manual: boolean; matterId?: string | null; assistantId: string },
+) => apiRequest<{ draft: BotHandoffDraft }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/handoff`, { body })
+
 export const getHandoffEvidence = (id:string, jobId:string) =>
   apiRequest<HandoffEvidence>(`/api/bots/handoffs/${encodeURIComponent(id)}/sources/${encodeURIComponent(jobId)}`)
 export const reconcileHandoff = (id:string, body:{ confirmationId:string; expectedRevision:number }) =>
   apiRequest<{ accepted:boolean; conversationId:string|null }>(`/api/bots/handoffs/${encodeURIComponent(id)}/reconcile`, { body })
 export const confirmConversationHandoff = (id:string, body: {
-  confirmationId:string; expectedRevision:number; sections:BotHandoffSections; review:HandoffReview
+  confirmationId:string; expectedRevision:number; expectedEditRevision?:number; sections?:BotHandoffSections; review?:HandoffReview
 }) => apiRequest<{ draft: BotHandoffDraft; conversation: BotConversation }>(`/api/bots/handoffs/${encodeURIComponent(id)}/confirm`, { body })
-export const discardConversationHandoff = (handoffId: string) =>
-  apiRequest<{ draft: BotHandoffDraft }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/discard`, { body: {} })
-export const stopConversationHandoff = (handoffId: string) =>
-  apiRequest<{ draft: BotHandoffDraft; stalledNotice: string | null }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/stop`, { body: {} })
+export const discardConversationHandoff = (handoffId: string,body?:{expectedRevision?:number;expectedEditRevision:number}) =>
+  apiRequest<{ draft: BotHandoffDraft }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/discard`, { body:body ?? {} })
+export const stopConversationHandoff = (handoffId: string, operationId?:string) =>
+  apiRequest<{ draft: BotHandoffDraft; stalledNotice: string | null }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/stop`, { body: {operationId} })
 export const runMemoryDistill = (targetKind: BotDistillRunItem['targetKind'], targetId: string) =>
   apiRequest<{ run: BotDistillRunItem; runId: string }>('/api/bots/distill', { body: { targetKind, targetId, async: true }, retryUncertain: false })
 export const getMemoryDistill = (runId: string, signal?: AbortSignal) =>

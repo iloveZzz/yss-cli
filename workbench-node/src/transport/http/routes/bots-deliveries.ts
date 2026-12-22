@@ -6,6 +6,7 @@ import {authorizationScope,assistantFeatures} from '../mobile-assistants.js'
 import { mobileCardIdentity } from '../mobile-card.js'
 import { checkProjectAccess, creationAccess, interactiveWorkspaceAccess } from '../project-access.js'
 import { extractActor } from './bot-handoff.js'
+import { roundEntry } from './bot-round-entry.js'
 import { pendingPatch } from '../../../contexts/bot-cognition/index.js'
 import type { Express, Request } from 'express'
 import type { BotsRoutesContext } from '../context.js'
@@ -713,22 +714,10 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       body = result.body
     }
     const job = await ctx.botRounds.start(request.params.id, body, {
-      restrictMatters: Boolean(view?.readOnly || view?.specId || view?.jobId),
+      ...roundEntry(ctx,request),
       homeOwner: localOwner(request),
       workspaceAccess: workspaceAccess(request),
       manageAudience: !!(body?.audience || body?.deliveryTags || body?.approvedOpinions) && matterRights(ctx, request).permissions.canManage,
-      ...(isMobile
-        ? {
-            clientScope: 'mobile' as const,
-            mobileDeviceId: view.deviceId,
-            recheckMobile: () => {
-              if (ctx.mobileControl.findDevice(view.deviceId)?.status !== 'active')
-                throw new WorkbenchError('FORBIDDEN', '设备授权已失效。', 403)
-              executionCheck(request)?.()
-            },
-            mobileDeviceName: view.deviceName,
-          }
-        : {}),
     })
     if (isMobile && typeof job.id === 'string') {
       ctx.mobileControl.trackDeviceInFlightJob(view.deviceId, job.id)

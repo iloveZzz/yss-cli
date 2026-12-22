@@ -27,7 +27,8 @@
   gap: 6px;
 }
 .bot-workbench[data-reading] .bot-messages {
-  gap: 22px;
+  /* Match BotWindow row spacing when a pending round joins the timeline. */
+  gap: 12px;
   padding-block: 18px;
 }
 .bot-workbench[data-reading] .bot-round {

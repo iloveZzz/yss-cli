@@ -1,3 +1,4 @@
+import { renderHandoffMarkdown } from '../handoff/handoff-runtime.js'
 import { sha256 } from '../../../../protocol.js'
 import { confirmationContext } from './channel-confirmation.js'
 import { projectContinuity, topicShares } from './channel-memory.js'
@@ -282,8 +283,18 @@ export function assembleTurnPromptAndSession(
   const topic = input.topicHistory && input.deliveryScope && !input.expert && !input.independent &&
     !input.matterId && !isDelegationWakeup && checkoutSnapshot?.projectId && checkoutSnapshot.identity
     ? { assistantId, scope: input.deliveryScope, checkout: checkoutSnapshot } : undefined
+  // Native resumes already contain the original messages. Only inject an
+  // untrusted prepared summary on a verified rebuild for the same reader.
+  const prepared = !handoffSummaryBlock && !sessionResumed && !ignoring && !scopeLost && !skillRevoked &&
+    !input.matterId && !isDelegationRun && (!isolated || topic) && (reduced || !!topic || !!sessionRec?.rebuildRequired)
+    ? ctx.handoff?.contexts.preparedForTurn(convId, assistantId, host, input.model ?? null) : undefined
+  if (prepared) {
+    handoffSummaryBlock = fenceReferenceBlock('PREPARED_CONTEXT',
+      '模型整理的历史参考，未经人工核对。当前原文和原始回执优先，不继承批准，不重放写入。',
+      renderHandoffMarkdown(prepared.result.sections))
+  }
   const history = ignoring || scopeLost || sessionResumed || (isolated && !topic) || isDelegationRun ? null :
-    recoverHistory(ctx, convId, jobId, input.matterId, cutoff, !!handoffSummaryBlock, reduced, topic)
+    recoverHistory(ctx, convId, jobId, input.matterId, cutoff, !!handoffSummaryBlock, reduced, topic, prepared?.coverage.sources)
   let channelMemory = ''
   if (topic && history) {
     try {
@@ -305,6 +316,7 @@ export function assembleTurnPromptAndSession(
   const receiptGuide = unknownReceipt ? '原操作回执尚未核实。仅可核对原结果，不得重新提交写入。'
     : input.priorWrites?.paths.size ? '中断的原轮已有写入回执。请先读当前文件，保留已完成内容，仅执行本轮仍需的变更。' : ''
   const trace = {
+          ...(prepared ? { preparedContext: { through: prepared.roundCount, host } } : {}),
           sessionResumed, memoryUsage: turnContext.memoryUsage, historyReferenceBytes: input.historyReferenceBytes ?? 0,
           historyReduced: reduced,
           ...(reduced && history && sameScope ? { automaticContext: {
@@ -447,15 +459,15 @@ export function assembleTurnPromptAndSession(
   const homePrompt = useHome
     ? [
         '本轮使用个人关联工程。通过 ' + registry.resolveToolName(host, 'home_workspace') +
-          ' 访问文件。project 使用下列目标标识，路径参数按工具定义传入目标内相对路径。每轮先 select 核对目标规则和检出，上一轮的 select 不算本轮核验。手动添加目录仅提供文件操作。',
-        '列目录用 list，查文件内容用 search（query 为非空单行关键词），按需 read 命中文件。搜索结果仅为片段，注意 skipped 和 truncated，不能据此断言全量覆盖。',
+          ' 访问文件。project 只填下列 project= 后的成员标识，不填仓库名或目录名，路径参数按工具定义传入目标内相对路径。每轮先 select 核对目标规则和检出，上一轮的 select 不算本轮核验。手动添加目录仅提供文件操作。',
+        '文件用 read，目录用 list。路径未知时先列上级目录，不猜测交接目录。查文件内容用 search（query 为非空单行关键词），按需 read 命中文件。搜索结果仅为片段，注意 skipped 和 truncated，不能据此断言全量覆盖。',
         ...(accessMode === 'readOnly' ? [] : ['编辑前须已收到本轮目标规则，并 read 最新原文。edit 的 oldText 必须唯一，连续编辑以最新结果为准，匹配失败先重新读取。']),
         ...(input.filesOnly ? ['关联工程工具仅执行上述文件动作，不支持终端或 Spec 实时查询。绑定工程的受控 Git 操作按本轮工具清单执行。'] : [
         '用户查规格时用 spec_list 分页列出可读清单，按需用 spec_request 核对原文、需求与验收及实际证据。需要时附上工具返回的规格链接。按出处说明适用版本，不合成进度或签收。',
         '遇到多个工作树或已移除成员，home_workspace 会在当前轮次获取用户选择。用户取消时继续独立部分。',
         '运行测试时使用目标仓脚本，返回实际命令和退出码。授权以每个工具返回的有效能力为准。']),
         ...homeMaps.map(map => map.name + ' · ' + visibleMembers(map)
-          .map(member => member.key + '（' + member.description + '）').join('、')),
+          .map(member => 'project=' + member.key + '（' + (member.repositoryName ? member.repositoryName + ' · ' : '') + member.description + '）').join('、')),
       ].join('\n')
     : ''
   const delegationSummarySection = !isDelegationRun && !isolated

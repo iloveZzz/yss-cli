@@ -73,6 +73,7 @@ export class LocalBots {
     private readonly jobLedger: Pick<JobLedgerPort, 'listJobs' | 'listJobsByConversationId' | 'findJob'>,
     private readonly isPendingRequest?: (conversationId: string, requestId: string) => boolean,
     private readonly chatMedia?: ChatMediaStore,
+    private readonly sharedSourcesVisible?: (cid: string, sources: string[]) => boolean,
   ) {}
 
   private get store(): WorkbenchStore { return this.workbench.store }
@@ -333,9 +334,11 @@ export class LocalBots {
         }
     const latest = this.memoryRepo.list(BOT_HANDOFF_DRAFT_KIND)
       .map(r => r as unknown as StoredHandoffDraft)
-      .filter(d => d.targetKind === 'conversation' && d.sourceConversationId === id && String(d.createdAt ?? '') >= String(saved.contextStart ?? ''))
+      .filter(d => !['discarded', 'failed'].includes(String(d.status)) && d.targetKind === 'conversation' && d.sourceConversationId === id && String(d.createdAt ?? '') >= String(saved.contextStart ?? ''))
       .sort((a,b) => b.updatedAt.localeCompare(a.updatedAt))[0]
-    const latestHandoff = latest && !contextSession.invalidatedNeedsFresh && latest.status !== 'discarded' && latest.status !== 'failed'
+    const permitted = !latest?.sharedChannel || latest.status === 'confirmed' ||
+      this.sharedSourcesVisible?.(id, rows(object(latest.coverage).sources).map(r => String(r.id)))
+    const latestHandoff = latest && permitted && !contextSession.invalidatedNeedsFresh && latest.status !== 'discarded' && latest.status !== 'failed'
       ? latest : null
 
     // FR-03.2: Safe tombstone degradation when handoff source conversation S1 has been permanently deleted!

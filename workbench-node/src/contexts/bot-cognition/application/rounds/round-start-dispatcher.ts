@@ -653,6 +653,7 @@ export async function startRound(
           || (boundImages.length === 1 ? '[图片]' : boundImages.length > 1 ? `[${boundImages.length} 张图片]` : '')
 
         info?.verify?.()
+        if (internal?.localHandoffSend) recordsToSave.push(...(ctx.handoff?.stageRoundAdded(convId) ?? []))
         ctx.store.commitEffects({
           guards: receipt ? [receipt.guard] : undefined, records: recordsToSave,
           events: [

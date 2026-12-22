@@ -133,7 +133,7 @@ export const BOT_COGNITION_RECORD_KINDS = [
   'botEpisodicLog',
   'botEvidence',
   'botFirstRunShaping',
-  'botHandoffDraft',
+  'botHandoffDraft', 'botHandoffEdit', 'botHandoffAttempt',
   'botMemoryJournal',
   'botMemorySuppression',
   'botMemoryTidyPlan',
@@ -170,6 +170,7 @@ export const KERNEL_RECORD_KINDS = [
   'engineeringPreview',
   'job',
   'jobRequest',
+  'recoveryReminderDismissal',
   'mobileAuditEvent',
   'mobileDeviceDraft',
   'mobileOperation',
@@ -180,7 +181,7 @@ export const KERNEL_RECORD_KINDS = [
   'mutationReceipt',
   'requestAck',
   'workbenchOpenUiSettings',
-] as const // 14
+] as const
 
 export const RECORD_OWNERSHIP_BY_CONTEXT: Readonly<Record<BoundedContextOwner, readonly string[]>> = {
   'spec-governance': SPEC_GOVERNANCE_RECORD_KINDS,

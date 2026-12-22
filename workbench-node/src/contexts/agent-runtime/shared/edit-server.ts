@@ -1,11 +1,11 @@
 import { rollbackWorkspaceFile, writeAtomicRegularFile } from './workspace-write.js'
 import { inventoryOutput, specInventory } from './spec-inventory.js'
-import { createEditQueue, listAllowedFiles, resolveWorkspaceTarget, MAX_EDIT_FILE_BYTES } from './workspace-files.js'
+import { createEditQueue, homePathHint, type HomeFileScope, listAllowedFiles, resolveWorkspaceTarget, MAX_EDIT_FILE_BYTES } from './workspace-files.js'
 import { fileToolDefinitions, homeActions, homeActionHint, HOME_ACTIONS, projectWikiDescription } from './file-tool-definitions.js'
 import { normalizeMcodeResource } from './mcode-resource.js'
 import { recoverClarification, skillInteractionFileInput, skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { readLocal } from '../../../kernel/app-paths.js'
-import { createResultBatch, excerptOutput, filePage, resultBudget, type ContextExcerpt, type PageLedger } from './context-page.js'
+import { createResultBatch, excerptOutput, filePage, requestedReadLength, resultBudget, type ContextExcerpt, type PageLedger } from './context-page.js'
 import { pendingEdit } from './pending-edit.js'
 import { wordToolDefinitions } from './word-tools.js'
 import { createRetrievalKey, turnFailureHints } from './tool-diagnostics.js'
@@ -93,6 +93,7 @@ export interface EditServerOptions {
   root: string
   readOnly?: boolean
   allowFileTools?: boolean
+  homeFile?: HomeFileScope
   allowedPath?: (relPath: string) => boolean
   canReadPath?: (relPath: string) => boolean
   canWritePath?: (relPath: string) => boolean
@@ -686,7 +687,11 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
     if (name === 'list_files') {
       try {
-        const listing = listAllowedFiles(realRoot, args.dir, allowRead)
+        if (options.homeFile && !args.inventory) {
+          const hint = homePathHint(realRoot, args.dir, allowRead, options.homeFile, 'list')
+          if (hint) return mcpToolResult(hint)
+        }
+        const listing = listAllowedFiles(realRoot, args.dir, allowRead, undefined, options.homeFile?.mayDescend)
         if (args.inventory === true && options.onContextExcerpt) {
           const inventory = await specInventory(realRoot, listing, allowRead, questionSignal, options.searchVersions)
           questionSignal?.throwIfAborted()
@@ -732,22 +737,28 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         absPath = resolveWorkspaceTarget(realRoot, relPath).absPath
       } catch (error) {
         if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
+          if (options.homeFile) homePathHint(realRoot, relPath, allowRead, options.homeFile, 'read')
           await options.onBoundaryViolation?.({ kind: 'read', path: relPath, reason: error.message })
           return mcpToolResult(error.message, true, 'unsafe_path')
         }
         throw error
       }
-      const st = lstatSync(absPath)
-      if (!st.isFile()) return mcpToolResult(`路径不是可读取文件：${relPath}`, true, 'invalid_input')
+      const st = lstatSync(absPath, { throwIfNoEntry: !options.homeFile })
+      if (!st && options.homeFile) homePathHint(realRoot, relPath, allowRead, options.homeFile, 'read')
+      if (!st?.isFile()) return mcpToolResult(`路径不是可读取文件：${relPath}`, true, 'invalid_input')
       if (st.size > MAX_EDIT_FILE_BYTES) return mcpToolResult(`文件过大（超过 512 KiB）：${relPath}`, true)
       const bytes = readFileSync(absPath)
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
       const digest = sha256(bytes)
       const offset = typeof args.offset === 'number' ? args.offset : 0
       const seen = paged.get(relPath)
-      if (options.onContextExcerpt && offset > 0 && (!seen || seen.digest !== args.digest || offset > seen.through))
-        return mcpToolResult('该范围尚未连续读取，请从本工程、当前检出的已读位置继续。', true, 'incomplete_read')
-      const length = Math.max(0, text.length - offset)
+      if (options.onContextExcerpt && offset > 0 && (!seen || seen.digest !== args.digest || offset > seen.through)) {
+        const hint = seen && seen.digest === digest && seen.through < seen.total
+          ? `请从已读位置续读，使用 offset=${seen.through} 和 digest=${seen.digest}。`
+          : '请省略 offset 和 digest，从当前检出的文件开头重新读取。'
+        return mcpToolResult('无法从指定位置续读。' + hint, true, 'incomplete_read')
+      }
+      const length = requestedReadLength(text, offset, options.homeFile?.lineLimit)
       const limit = options.onContextExcerpt ? allocate(length) : length
       if (limit < 256 && length > limit && (args.digest == null || args.digest === digest)) {
         options.onContextExcerpt?.({ tool: 'read', kind: 'file', path: relPath, digest, start: offset, end: offset, total: text.length })

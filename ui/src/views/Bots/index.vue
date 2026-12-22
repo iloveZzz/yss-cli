@@ -109,6 +109,8 @@ import type { ArchiveItem, ArchiveTarget } from '@yss/protocol/contracts/bot-arc
 import BotArchiveCleanupDialog from './components/BotArchiveCleanupDialog.vue'
 import BotDeleteDialog, { type BotDeleteTarget } from './components/BotDeleteDialog.vue'
 import BotAvatar from './components/BotAvatar.vue'
+import BotRoundHeading from './components/BotRoundHeading.vue'
+import BotRunStatus from './components/BotRunStatus.vue'
 import { useAvatarActivity } from './hooks/useAvatarActivity'
 import { BotLiveAvatar } from '@/features/appearance'
 import { activityLabel } from './schemas/avatar-activity'
@@ -2811,9 +2813,11 @@ const { distillBusy, distillRun, distillNotice, distillError, startDistill, stop
 const handoffOpen = shallowRef(false)
 const inputOptionsOpen = shallowRef(false)
 watch(selected, () => { handoffOpen.value = inputOptionsOpen.value = false })
-function handleGenerateHandoff() {
-  if (!conv.value || active.value || isInvalidatedSession.value || dshReadOnlyView.value) return
-  if (hasReceipt.value) return
+const handoffFactsOnly = shallowRef(false)
+function handleGenerateHandoff(factsOnly = false) {
+  if (!conv.value || isInvalidatedSession.value || dshReadOnlyView.value) return
+  if ((active.value || hasReceipt.value) && !handoffBusy.value && !view.value?.handoffDraft) return
+  handoffFactsOnly.value = factsOnly === true
   handoffOpen.value = true
 }
 
@@ -3879,7 +3883,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :has-active-round="Boolean(active)"
           :handoff-busy="handoffBusy"
           :handoff-blocker="hasReceipt ? '请先核实原请求回执。' : ''"
-          :live-context-usage="effectiveLiveContextUsage"
+          :live-context-usage="channelOwner && (!active || active.bot.assistantId !== recipient?.id) ? null : effectiveLiveContextUsage"
+          :member-id="recipient?.id"
+          :member-name="channelOwner ? recipient?.settings.name : undefined"
+          :member-host="runtime?.host"
+          :member-model="runtime?.model"
           @choose-conversation="readConversation"
           @generate-handoff="handleGenerateHandoff"
         />
@@ -4260,13 +4268,14 @@ const pageActionsInToolbar = useDshPageActions(() => {
           v-if="!dshReadOnlyView"
           :key="conv.id"
           v-model:open="handoffOpen"
+          :facts-only="handoffFactsOnly"
           :view="view"
           :limited="isControlledBotHost(runtime?.host)"
           :target-id="recipient?.id"
           :active="!!active || hasReceipt"
           :save-draft="state.saveDraft"
           @busy="handoffBusy = $event"
-          @updated="id => selected === id && state.open(id)"
+          @updated="state.updateHandoff"
           @opened-new-conversation="handleHandoffOpened"
         />
         <div class="bot-conversation-shell">
@@ -4344,7 +4353,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <Button size="xs" variant="outline" :disabled="!canEditIntake || receiving" @click="restoreInput(item)">放回输入框</Button>
               </div>
               <Button v-if="view.rounds.length > roundLimit"  size="sm" variant="outline" :disabled="loadingHistory" @click="loadEarlier">查看更早任务（还有 {{ view.rounds.length - roundLimit }} 轮）</Button>
-              <BotWindow v-slot="{ item: job }" ref="roundWindow" :items="timeline" :scope="conv.id" :gap="12"
+              <BotWindow v-if="timeline.length" v-slot="{ item: job }" ref="roundWindow" :items="timeline" :scope="conv.id" :gap="12"
                 :identity="job => job.id" :version="job => 'topics' in job ? job.createdAt : job.updatedAt" :estimate="estimateRound" :keep="keepRound" :target="jumpRound">
                 <ChannelInfoAnswer v-if="'topics' in job" :item="job"
                   :suggest="job.id === timeline.at(-1)?.id && canSuggestChannelQuery" @draft="suggestChannelQuery"
@@ -4468,14 +4477,14 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <article v-if="optimisticRound" class="bot-round bot-round-optimistic" aria-live="polite">
                 <div class="bot-user">
                   <div class="min-w-0">
-                    <div v-if="optimisticRound.images?.length" class="bot-user-images bot-user-images-optimistic" aria-label="已附带图片">
+                    <div v-if="optimisticRound.images?.length" class="bot-user-images"
+                      :data-count="Math.min(6, optimisticRound.images.length)" aria-label="已附带图片">
                       <AuthenticatedMediaImage
                         v-for="img in optimisticRound.images"
                         :key="img.mediaId"
                         :url="userMediaAssetUrl(conv.id, img.mediaId)"
                         :alt="img.name"
                         :download-name="img.name"
-                        compact
                       />
                     </div>
                     <p v-if="optimisticRound.prompt">{{ optimisticRound.prompt }}</p>
@@ -4486,17 +4495,18 @@ const pageActionsInToolbar = useDshPageActions(() => {
                       </span>
                     </div>
                   </div>
+                  <!-- Reserve the same space as the copy, source and quote actions after acceptance. -->
+                  <div class="bot-user-actions" aria-hidden="true">
+                    <span v-if="optimisticRound.prompt.trim() || optimisticRound.references.length" />
+                    <span v-if="optimisticRound.reference" />
+                    <span />
+                  </div>
                 </div>
                 <section class="bot-round-assistant">
-                  <header class="bot-round-meta">
-                    <span class="bot-avatar-live" data-active="true">
-                      <BotAvatar :avatar="optimisticRound.avatar" :identity="optimisticRound.assistantId" :size="24" />
-                    </span>
-                    <strong>{{ optimisticRound.assistantName }}</strong>
-                  </header>
-                  <Transition name="bot-live">
-                    <span v-if="liveHintReady" class="bot-live-status" role="status">正在发送</span>
-                  </Transition>
+                  <BotRoundHeading :identity="optimisticRound.assistantId" :name="optimisticRound.assistantName"
+                    :avatar="optimisticRound.avatar" running>
+                    <span class="muted" role="status"><BotRunStatus sending /></span>
+                  </BotRoundHeading>
                 </section>
               </article>
             </div>
@@ -4725,7 +4735,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </template>
               <template v-else>
                 <Button size="sm" variant="outline" type="button" :disabled="operation || Boolean(active)" @click="openFreshConversationForOwner">新建视觉话题</Button>
-                <Button v-if="view.rounds.length > 0" size="sm" variant="ghost" type="button" :disabled="!!active || hasReceipt" @click="handleGenerateHandoff">整理交接</Button>
+                <Button v-if="view.rounds.length > 0" size="sm" variant="ghost" type="button" :disabled="(!!active || hasReceipt) && !handoffBusy && !view.handoffDraft" @click="handleGenerateHandoff()">整理交接</Button>
               </template>
               <Button size="sm" variant="ghost" type="button" @click="clearAllDraftImages">移除全部图片</Button>
             </div>

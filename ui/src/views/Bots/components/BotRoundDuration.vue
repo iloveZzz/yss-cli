@@ -37,5 +37,7 @@ const duration = computed(() => {
 </script>
 
 <template>
-  <span class="bot-round-duration" title="本轮执行时长，已扣除等待用户输入和审批的时间">{{ terminal ? '工作了' : '已工作' }} {{ duration }}</span>
+  <span class="bot-round-duration" title="本轮执行时长，已扣除等待用户输入和审批的时间">
+    <span class="bot-duration-prefix">{{ terminal ? '工作了' : '已工作' }}</span> {{ duration }}
+  </span>
 </template>

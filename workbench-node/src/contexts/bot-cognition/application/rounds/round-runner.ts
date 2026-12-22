@@ -242,6 +242,7 @@ export async function executeRound(
             }
           }
           if (kind === 'hostCompactionState') {
+            if (asObject(payload).status === 'started') ctx.handoff?.contexts.cancelPreparation(convId, assistantId)
             const state = asObject(payload)
             if (state.status === 'disabled') autoCompactionDisabled = true
             else {
@@ -416,6 +417,17 @@ export async function executeRound(
     resultPayload,
     guiBroker,
   })
+  if (finalStatus === 'completed' && resultPayload?.contextUsage && !params.matterId &&
+      !params.delegation && !params.receiptTransfer && !params.automatedMatter && !params.matterExpert &&
+      !params.fromQueuedNote && !params.separateAnswer && !params.ignoredMemoryIds?.length && !params.unknownReceipt) {
+    try {
+      const usage = resultPayload.contextUsage as import('../bot-context-sync.js').ContextUsageSnapshot
+      ctx.handoff?.contexts.observeContext(convId, assistantId, host, usage,
+        !!resultPayload.hostCompacted || compactionState === 'started', observedHostCompacted && usage.ratio !== null)
+    } catch {
+      // Optional preparation must never change the result of a committed round.
+    }
+  }
 }
 
 /**

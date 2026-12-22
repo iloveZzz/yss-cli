@@ -105,10 +105,10 @@ export function prepareChild(
     },
     handoffSummary: rendered,
     handoffSections: mergedSections,
-    ...(remarkLength ? { handoffRemarkLength: remarkLength } : {}),
+    handoffRemarkLength: remarkLength,
     ...(phoneRule ? { handoffPhoneRule: phoneRule } : {}),
   }
 
   newConv.runOverrides = childOverrides(sourceConv, newConv, targetOwnerOpts)
-  return { newConv, reviewedAs, mergedSections, rendered } as const
+  return { newConv, reviewedAs, mergedSections, rendered, remarkLength } as const
 }

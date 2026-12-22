@@ -24,6 +24,20 @@ function boundary(value: string, index: number) {
   return code >= 0xdc00 && code <= 0xdfff ? index - 1 : index
 }
 
+/** Line caps only shorten a read. Continuation offsets remain UTF-16 positions. */
+export function requestedReadLength(text: string, offset: number, lines?: number) {
+  if (lines !== undefined) {
+    let end = offset
+    for (let i = 0; i < lines; i++) {
+      const newline = text.indexOf('\n', end)
+      if (newline < 0) return Math.max(0, text.length - offset)
+      end = newline + 1
+    }
+    return end - offset
+  }
+  return Math.max(0, text.length - offset)
+}
+
 export function filePage(value: string, path: string, digest: string, args: Record<string, unknown>, limit: number) {
   const start = args.offset ?? 0
   const total = value.length

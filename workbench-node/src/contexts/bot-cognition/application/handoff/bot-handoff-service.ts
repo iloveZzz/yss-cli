@@ -1,22 +1,19 @@
 import { retiredDelivery } from '../../../../protocol/retired-delivery.js'
-import { proposePhoneChoice } from './handoff-decisions.js'
 import { prepareChild } from './handoff-confirmation.js'
-import { historicalJob, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
+import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { JobLedgerRepository, type JobLedgerPort } from '../../../../kernel/storage/job-ledger-repository.js'
 import { opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../../store.js'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
-import { historicalTurns, prefillFacts, snapshotHistory } from './conversation-history.js'
-import { assertNoMemorySecrets } from '../../domain/bot-memory-security.js'
+import { MemberContexts, type ChannelReaders } from './member-contexts.js'
+import { snapshotHistory } from './conversation-history.js'
 import { BotDirectoryRepository, BotMemoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
 import type { BotContextSyncService } from '../bot-context-sync.js'
 import {
   asHandoff,
   BOT_HANDOFF_DRAFT_KIND,
-  DEFAULT_HANDOFF_TIMEOUT_MS,
-  emptyHandoffSections, renderHandoffMarkdown,
+  emptyHandoffSections,
   resolvePreferredZeroToolRuntime,
-  runDefaultHandoffModel,
   type HandoffModelRunner,
   type HandoffServiceCallbacks,
   type HandoffSixSections,
@@ -24,7 +21,19 @@ import {
   type ZeroToolRuntimeLookup
 } from './handoff-runtime.js'
 
+import { z } from 'zod'
+import type { HandoffProgress, HandoffRequest } from '../../../../protocol/contracts/bot-handoff.js'
+import { ATTEMPT, EDIT, confirmationInput, editRecord, editorInput, inheritedContent,
+  saveSchema, separateRemark, type EditorRecord } from './handoff-editor.js'
+import { startGeneration, waitForChange, editGuard, draftGuard, type ActiveGeneration, type Attempt } from './handoff-generation.js'
+type Write = {kind:string,id:string,payload:ModelRow|null}
+const requestSchema = z.strictObject({
+  operationId:opaqueId,mode:z.enum(['auto','model','facts','reuse','incremental']),assistantId:opaqueId,
+  matterId:opaqueId.nullable().optional(),baseDraftId:opaqueId.optional(),expectedRevision:z.number().int().positive().optional(),
+})
+
 export interface BotHandoffServiceDeps extends HandoffServiceCallbacks {
+  readonly channelReaders?: ChannelReaders
   readonly directoryRepo?: Pick<BotDirectoryRepository, 'find' | 'list'>
   readonly memoryRepo?: Pick<BotMemoryRepository, 'find' | 'list' | 'save' | 'delete'>
   readonly jobLedger?: Pick<JobLedgerPort, 'listJobsByConversationId'>
@@ -41,7 +50,8 @@ export interface BotHandoffServiceDeps extends HandoffServiceCallbacks {
  * - Source conversation remains freely deletable; child conversation degrades provenance to safe tombstone
  */
 export class BotHandoffService {
-  private readonly activeDraftingByConv = new Map<string, { draftId: string, controller: AbortController }>()
+  readonly contexts: MemberContexts
+  private readonly activeDraftingByConv = new Map<string, ActiveGeneration>()
   private readonly activeControllers = new Map<string, AbortController>()
   private readonly directoryRepo: Pick<BotDirectoryRepository, 'find' | 'list'>
   private readonly memoryRepo: Pick<BotMemoryRepository, 'find' | 'list' | 'save' | 'delete'>
@@ -63,6 +73,8 @@ export class BotHandoffService {
       findMandate: deps.findMandate,
       findDelivery: deps.findDelivery,
     }
+    this.contexts = new MemberContexts(store, contextSync, this.runtimeLookup, this.jobLedger, deps.channelReaders,
+      () => this.callbacks, () => this.runnerOverride, cid => this.activeDraftingByConv.has(cid))
     this.callbacks = {
       isStalled: deps.isStalled,
       verifyProject: deps.verifyProject,
@@ -87,21 +99,31 @@ export class BotHandoffService {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
-  isDraftingForConversation(conversationId: string): boolean {
-    return this.activeDraftingByConv.has(conversationId)
+  isDraftingForConversation(conversationId: string, exceptOperation?: string): boolean {
+    const active = this.activeDraftingByConv.get(conversationId)
+    return !!active && active.operationId !== exceptOperation
   }
 
   get(id: string): StoredHandoffDraft {
     const rec = asHandoff(this.memoryRepo.find(BOT_HANDOFF_DRAFT_KIND, opaqueId.parse(id)))
-    if (!rec) throw new WorkbenchError('NOT_FOUND', '未找到指定的结构化交接摘要草稿。', 404)
-    return rec
+    if (!rec || rec.sourceConversationId && rec.createdAt < String(this.directoryRepo.find('botConversation',rec.sourceConversationId)?.contextStart ?? ''))
+      throw new WorkbenchError('NOT_FOUND', '未找到指定的结构化交接摘要草稿。', 404)
+    return this.visibleDraft(rec)
+  }
+
+  private visibleDraft(draft: StoredHandoffDraft): StoredHandoffDraft {
+    const cid = draft.sourceConversationId
+    if (!draft.sharedChannel || !cid || !draft.coverage || draft.status === 'confirmed' ||
+        this.contexts.publicSourcesVisible(cid, draft.coverage.sources.map(s => s.id))) return draft
+    return { ...draft, status: 'handoffStaleBlocked', sections: emptyHandoffSections(), renderedMarkdown: '',
+      coverage: undefined, staleReason: '共享来源已变化，当前范围无法核对。' }
   }
 
   getLatestForConversation(conversationId: string): StoredHandoffDraft | null {
     const cid = opaqueId.parse(conversationId)
     const since = String(this.directoryRepo.find('botConversation', cid)?.contextStart ?? '')
-    const latest = this.allDrafts().find(d => d.targetKind === 'conversation' && d.sourceConversationId === cid && d.createdAt >= since)
-    return latest && latest.status !== 'discarded' && latest.status !== 'failed' ? latest : null
+    const latest = this.allDrafts().find(d => !['discarded','failed'].includes(d.status) && d.targetKind === 'conversation' && d.sourceConversationId === cid && d.createdAt >= since)
+    return latest ? this.visibleDraft(latest) : null
   }
 
   /** Latest confirmed (non-blocked) handoff summary for cold recovery fallback (FR-03.3). */
@@ -120,6 +142,10 @@ export class BotHandoffService {
    */
   startupReconcile(): void {
     const now = new Date().toISOString()
+    for (const entry of this.memoryRepo.list(ATTEMPT)) {
+      const a = entry as unknown as Attempt
+      if (!['failed','stopped','ready'].includes(a.phase)) this.fail(a,'服务重启，未自动重新整理。','failed')
+    }
     for (const draft of this.allDrafts()) {
       if (draft.status === 'handoffDrafting') {
         this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draft.id, {
@@ -129,18 +155,19 @@ export class BotHandoffService {
           failureReason: '服务冷重启已中止未完成的交接摘要生成（已无损退回原会话空闲态，绝不静默重跑）。',
           updatedAt: now,
         } as unknown as ModelRow)
-      } else if (draft.status === 'handoffReady' && draft.sourceConversationId) {
+      } else if (['handoffReady','handoffStaleRegular'].includes(draft.status) && draft.sourceConversationId) {
         const conv = this.directoryRepo.find('botConversation', draft.sourceConversationId)
-        const invalidated = !conv || conv.archived === true || this.contextSync.isConversationInvalidated(draft.sourceConversationId)
+        const invalidated = !conv || draft.createdAt < String(conv.contextStart ?? '') || conv.archived === true || this.contextSync.isConversationInvalidated(draft.sourceConversationId)
         if (!invalidated) {
           try {
-            if (draft.targetDigest) this.checkTarget(conv, draft.targetAssistantId)
-            this.verifyEvidence(draft, conv)
+            if (draft.targetDigest) this.contexts.checkTarget(conv, draft.targetAssistantId)
+            if (draft.status === 'handoffReady') this.verifyEvidence(draft, conv)
           } catch (error) {
             // Leave unavailable targets or unresolved receipts pending. Surface storage errors.
             if (!(error instanceof WorkbenchError) || error.status >= 500) throw error
           }
         } else {
+          this.clearPrivate(draft)
           this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draft.id, {
             ...draft,
             revision: draft.revision + 1,
@@ -156,18 +183,8 @@ export class BotHandoffService {
 
   /** FR-03.2: New regular Q&A round on source conversation transitions `handoffReady` -> `handoffStaleRegular`. */
   onConversationRoundAdded(conversationId: string): void {
-    const now = new Date().toISOString()
-    for (const draft of this.allDrafts()) {
-      if (draft.targetKind === 'conversation' && draft.sourceConversationId === conversationId && draft.status === 'handoffReady') {
-        this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draft.id, {
-          ...draft,
-          revision: draft.revision + 1,
-          status: 'handoffStaleRegular',
-          staleReason: '待确认期间源会话新增了常规问答轮次，请重新生成最新交接摘要。',
-          updatedAt: now,
-        } as unknown as ModelRow)
-      }
-    }
+    const records = this.stageRoundAdded(conversationId)
+    if (records.length) this.store.commitEffects({records})
   }
 
   /**
@@ -176,6 +193,7 @@ export class BotHandoffService {
    * - If `handoffReady` or `handoffStaleRegular` -> transition to `handoffStaleBlocked` (forbids submit & regenerate!).
    */
   onCategoryBInvalidated(conversationId: string, reason: string): void {
+    this.contexts.clear(conversationId)
     const now = new Date().toISOString()
     const inFlight = this.activeDraftingByConv.get(conversationId)
     if (inFlight) {
@@ -185,6 +203,7 @@ export class BotHandoffService {
     }
     for (const draft of this.allDrafts()) {
       if (draft.targetKind !== 'conversation' || draft.sourceConversationId !== conversationId) continue
+      this.clearPrivate(draft)
       if (draft.status === 'handoffDrafting') {
         this.memoryRepo.delete(BOT_HANDOFF_DRAFT_KIND, draft.id)
       } else if (['handoffReady', 'handoffStaleRegular', 'confirmed'].includes(draft.status)) {
@@ -204,6 +223,7 @@ export class BotHandoffService {
 
   /** Delete pending handoff drafts when an archived conversation/channel/assistant is permanently deleted (FR-01.5). */
   cleanupForConversations(conversationIds: readonly string[]): void {
+    for (const id of conversationIds) this.contexts.clear(id)
     const set = new Set(conversationIds)
     for (const draft of this.allDrafts()) {
       if (draft.sourceConversationId && set.has(draft.sourceConversationId)) {
@@ -211,35 +231,14 @@ export class BotHandoffService {
         if (ctrl) ctrl.abort()
         this.activeControllers.delete(draft.id)
         this.activeDraftingByConv.delete(draft.sourceConversationId)
+        this.clearPrivate(draft)
         this.memoryRepo.delete(BOT_HANDOFF_DRAFT_KIND, draft.id)
       }
     }
   }
 
-  private turns(cid: string) {
-    return historicalTurns(this.jobLedger.listJobsByConversationId(cid).filter(historicalJob).map(recordedJob))
-  }
-
-  private checkTarget(conv: ModelRow, assistantId?: string) {
-    const preferredRuntime = resolvePreferredZeroToolRuntime(this.runtimeLookup, { conversationId: String(conv.id), assistantId })
-    const catalog = this.directoryRepo.find('botCatalog', 'main')
-    const owners = [catalog?.assistants, catalog?.channels].flatMap(list => Array.isArray(list) ? list as ModelRow[] : [])
-    const owner = owners.find(o => o.id === conv.ownerId)
-    if (conv.archived || !owner || owner.archived || !preferredRuntime) {
-      throw new WorkbenchError('CONFLICT', '话题已归档或当前助手、模型不可核对。请先恢复目标。', 409)
-    }
-    getDefaultAgentRuntimeRegistry().get(preferredRuntime.host)?.validateTarget?.(this.store.directory, preferredRuntime.model)
-    const checkout = conv.checkout as ModelRow | undefined
-    const root = typeof checkout?.projectId === 'string' ? this.callbacks.verifyProject?.(checkout.projectId, checkout.path) : null
-    const targetAssistantId = assistantId ?? String((owner.settings as ModelRow)?.defaultAssistantId ?? owner.id)
-    const options = this.directoryRepo.find('botAssistantOptions', targetAssistantId)
-    const targetDigest = sha256(JSON.stringify([conv.ownerId, targetAssistantId, owner.settings, conv.checkout,
-      root, preferredRuntime, conv.permission, options?.permission, options?.folders]))
-    return { preferredRuntime, targetDigest, targetAssistantId }
-  }
-
   private snapshot(conv: ModelRow, selection?: string | null) {
-    return snapshotHistory(this.store, this.directoryRepo, conv, this.turns(String(conv.id)), selection)
+    return snapshotHistory(this.store, this.directoryRepo, conv, this.contexts.turns(String(conv.id)), selection)
   }
 
   private verifyEvidence(draft: StoredHandoffDraft, conv: ModelRow) {
@@ -258,7 +257,7 @@ export class BotHandoffService {
   }
 
   private assertCurrent(draft: StoredHandoffDraft, conv: ModelRow) {
-    const { targetDigest } = this.checkTarget(conv,draft.targetAssistantId)
+    const { targetDigest } = this.contexts.checkTarget(conv,draft.targetAssistantId)
     if (!draft.targetDigest || draft.targetDigest !== targetDigest)
       throw new WorkbenchError('CONCURRENT_CHANGE', '助手、模型、成员或工程已变化，请先核对原目标，未转交材料。', 409)
     if (this.callbacks.hasPendingCoordination?.(String(conv.id)) || this.callbacks.isStalled?.())
@@ -266,173 +265,232 @@ export class BotHandoffService {
     return this.verifyEvidence(draft, conv)
   }
 
-  /** FR-03.2: Trigger zero-tool read-only structured 6-section handoff summary generation for an idle conversation. */
+  private fail(a: Attempt, error: string, phase: 'failed' | 'stopped') {
+    const records: Write[] = [{ kind: ATTEMPT, id: a.id, payload: { ...a, phase, error, stateSeq: a.stateSeq + 1 } }]
+    const draft = asHandoff(this.memoryRepo.find(BOT_HANDOFF_DRAFT_KIND, a.draftId))
+    if (draft?.status === 'handoffDrafting')
+      records.push({
+        kind: BOT_HANDOFF_DRAFT_KIND,
+        id: draft.id,
+        payload: {
+          ...draft,
+          status: 'failed',
+          failureReason: error,
+          revision: draft.revision + 1,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+    this.store.commitEffects({ records })
+  }
+
+  allowsParallelSend(cid: string) {
+    return this.activeDraftingByConv.get(cid)?.background === true
+  }
+
+  stageRoundAdded(cid: string) {
+    return this.memoryRepo
+      .list(BOT_HANDOFF_DRAFT_KIND)
+      .map(asHandoff)
+      .filter((d): d is StoredHandoffDraft => !!d && d.sourceConversationId === cid && d.status === 'handoffReady')
+      .map((d) => ({
+        kind: BOT_HANDOFF_DRAFT_KIND,
+        id: d.id,
+        payload: {
+          ...d,
+          revision: d.revision + 1,
+          status: 'handoffStaleRegular',
+          staleReason: '原话题有新消息，原稿已保留。请在本轮结束后更新。',
+          updatedAt: new Date().toISOString(),
+        },
+      }))
+  }
+
+  private clearPrivate(draft: StoredHandoffDraft) {
+    this.memoryRepo.delete(EDIT, draft.id)
+    for (const item of this.memoryRepo.list(ATTEMPT)) if (item.draftId === draft.id) this.memoryRepo.delete(ATTEMPT, String(item.id))
+  }
+  private readEdit(id: string) {
+    return this.memoryRepo.find(EDIT, id) as unknown as EditorRecord | null
+  }
+
+  private editable(id: string) {
+    const draft = this.get(id)
+    const cid = draft.sourceConversationId
+    const conv = cid && this.directoryRepo.find('botConversation', cid)
+    if (
+      !conv ||
+      !cid ||
+      this.contextSync.isConversationInvalidated(cid) ||
+      this.getLatestForConversation(cid)?.id !== id ||
+      !['handoffReady', 'handoffStaleRegular'].includes(draft.status)
+    )
+      throw new WorkbenchError('FORBIDDEN', '此交接稿已不可编辑。', 403)
+    if (draft.targetDigest !== this.contexts.checkTarget(conv, draft.targetAssistantId).targetDigest)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '请恢复原接手目标后继续。', 409)
+    return { draft, conv, cid }
+  }
+
+  private confirmedContent(draft: StoredHandoffDraft) {
+    let length = draft.remarkLength
+    if (length === undefined && draft.confirmedConversationId) {
+      const child = this.directoryRepo.find('botConversation', draft.confirmedConversationId)
+      const link = child?.handoffSource as ModelRow | undefined
+      if (
+        link?.handoffId === draft.id &&
+        link.conversationId === draft.sourceConversationId &&
+        child?.handoffSummary === draft.renderedMarkdown &&
+        !this.contextSync.isConversationInvalidated(draft.confirmedConversationId)
+      )
+        length = child.handoffRemarkLength as number | undefined
+    }
+    return separateRemark(draft.sections, length)
+  }
+
+  editor(id: string) {
+    const { draft, conv, cid } = this.editable(id)
+    const edit = this.readEdit(id)
+    const previous = this.getLatestConfirmedForConversation(cid)
+    const last =
+      previous && previous.targetDigest === draft.targetDigest && previous.coverage?.matterId === draft.coverage?.matterId
+        ? this.confirmedContent(previous)
+        : !previous && !conv.contextStart && draft.coverage?.matterId === null
+          ? inheritedContent(conv)
+          : undefined
+    return {
+      ...editorInput(draft, edit),
+      baseRevision: draft.revision,
+      editRevision: edit?.version ?? 0,
+      conflicts: edit?.conflicts ?? {},
+      previousRemark: last?.remark || undefined,
+    }
+  }
+
+  saveEditor(id: string, body: unknown) {
+    const { draft } = this.editable(id)
+    const data = saveSchema.parse(body)
+    const edit = this.readEdit(id)
+    if (edit && edit.saveId === data.saveId && edit.fingerprint === sha256(JSON.stringify(data))) return this.editor(id)
+    if (edit?.saveId === data.saveId || draft.revision !== data.expectedRevision || (edit?.version ?? 0) !== data.expectedEditRevision)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '手稿有更新，请核对后再保存。', 409)
+    const conflicts = { ...edit?.conflicts }
+    for (const key of data.resolved) delete conflicts[key]
+    const saved = editRecord(draft, edit, data, conflicts, data.saveId)
+    this.store.commitEffects({
+      guards: [{ kind: BOT_HANDOFF_DRAFT_KIND, id, expectedRevision: draft.revision }, editGuard(id, edit)],
+      records: [{ kind: EDIT, id, payload: { ...saved } }],
+    })
+    return this.editor(id)
+  }
+
+  private readAttempt(id: string) {
+    return this.memoryRepo.find(ATTEMPT, id) as unknown as Attempt | null
+  }
+
+  private visibleAttempt(a: Attempt) {
+    const conv = this.directoryRepo.find('botConversation', a.cid)
+    if (!conv || this.contextSync.isConversationInvalidated(a.cid) || a.createdAt < String(conv.contextStart ?? ''))
+      throw new WorkbenchError('FORBIDDEN', '交接范围已失效。', 403)
+    const { cid, operationId, draftId, phase, stateSeq, throughRound, error, timings, thinkingLevel } = a
+    const progress: HandoffProgress = { operationId, draftId, phase, stateSeq, throughRound, error, timings, thinkingLevel, startedAt: a.createdAt,
+      progressive: a.progressive, summaryThroughRound: a.summaryThroughRound, strategy: a.strategy }
+    const draft = this.get(a.draftId)
+    if (draft.sourceConversationId !== cid) throw new WorkbenchError('NOT_FOUND', '未找到原交接。', 404)
+    return { progress, draft }
+  }
+
+  progress(cid: string, id: string) {
+    const a = this.readAttempt(id)
+    if (!a || a.cid !== cid) throw new WorkbenchError('NOT_FOUND', '未找到整理请求。', 404)
+    return this.visibleAttempt(a)
+  }
+
+  waitForProgress(cid: string, id: string, after: number, signal: AbortSignal) {
+    const active = this.activeDraftingByConv.get(cid)
+    if (!active || active.operationId !== id || this.readAttempt(id)?.stateSeq !== after) return
+    return waitForChange(active, signal)
+  }
+
+  overview(cid: string) {
+    const active = this.activeDraftingByConv.get(cid)
+    const confirmed = this.getLatestConfirmedForConversation(cid)
+    const draft = this.getLatestForConversation(cid)
+    const conv = this.directoryRepo.find('botConversation', cid)
+    let reusable = false
+    if (draft?.status === 'handoffReady' && conv && !active && !conv.archived && !this.contextSync.isConversationInvalidated(cid)) {
+      try {
+        this.verifyEvidence(draft, conv)
+      } catch (error) {
+        if (!(error instanceof WorkbenchError) || error.status >= 500) throw error
+      }
+    }
+    if (confirmed && conv && confirmed.id === draft?.id && !conv.archived && !active) {
+      try {
+        this.assertCurrent(confirmed, conv)
+        reusable = !!confirmed.coverage && !this.confirmedContent(confirmed).ambiguous
+      } catch (error) {
+        if (!(error instanceof WorkbenchError) || error.status >= 500) throw error
+      }
+    }
+    const related = confirmed?.confirmedConversationId
+    const confirmedId =
+      related && this.directoryRepo.find('botConversation', related) && !this.contextSync.isConversationInvalidated(related)
+        ? related
+        : null
+    return { handoffV2: true, progressiveDraft: true, reusable, confirmedId, progress: active && this.progress(cid, active.operationId).progress }
+  }
+
+  request(cid: string, body: unknown) {
+    const input = requestSchema.parse(body)
+    const fingerprint = sha256(JSON.stringify([cid, { ...input, operationId: undefined }]))
+    const previous = this.readAttempt(input.operationId)
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new WorkbenchError('CONFLICT', '操作编号已用于其他请求。', 409)
+      return this.visibleAttempt(previous)
+    }
+    const active = this.activeDraftingByConv.get(cid)
+    if (active && this.readAttempt(active.operationId)?.fingerprint === fingerprint) return this.progress(cid, active.operationId)
+    this.begin(cid, undefined, { ...input, manual: input.mode === 'facts', fingerprint })
+    return this.progress(cid, input.operationId)
+  }
+
   async generateForConversation(
     conversationId: string,
     actor?: { delegatedBy?: string | null },
-    input: { manual?: boolean, matterId?: string | null, assistantId?:string } = {},
+    input: { manual?: boolean; matterId?: string | null; assistantId?: string } = {},
   ): Promise<StoredHandoffDraft> {
-    if (actor?.delegatedBy) {
-      throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止操作他人个人单聊或频道的交接摘要。', 403)
-    }
-    if (this.callbacks.isStalled?.()) {
-      throw new WorkbenchError('SERVICE_STALLED', '工作台异步 I/O 停滞，已阻断生成交接摘要。', 503)
-    }
-    const cid = opaqueId.parse(conversationId)
-    const conv = this.directoryRepo.find('botConversation', cid)
-    if (!conv) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
-    if (conv.archived === true) {
-      throw new WorkbenchError('CONFLICT', '已归档会话仅可回看，无法发起交接摘要。', 409)
-    }
-    if (this.contextSync.isConversationInvalidated(cid)) {
-      throw new WorkbenchError('FORBIDDEN', '当前会话已触发类别 B 敏感失效，严禁生成或重新生成交接摘要，请直接新建干净会话。', 403)
-    }
-    if (typeof input.manual !== 'undefined' && typeof input.manual !== 'boolean') throw new WorkbenchError('INVALID_INPUT', '无效的交接方式。', 400)
-    if (input.assistantId !== undefined) opaqueId.parse(input.assistantId)
-    if (input.matterId != null) opaqueId.parse(input.matterId)
-    const existing = this.getLatestForConversation(cid)
-    if (existing?.status === 'handoffStaleBlocked') {
-      throw new WorkbenchError('FORBIDDEN', '原交接草稿已因类别 B 敏感失效被阻断，严禁在原会话重新生成，请直接新建干净会话。', 403)
-    }
-    if (this.activeDraftingByConv.has(cid)) {
-      throw new WorkbenchError('CONFLICT', '当前会话正在生成结构化交接摘要，请勿重复发起。', 409)
-    }
-    if (this.callbacks.hasPendingCoordination?.(cid)) {
-      throw new WorkbenchError('CONFLICT', '当前对话还有未结事项或待核对委派，请先办结或终止，再交接对话。', 409)
-    }
-    if (this.callbacks.isConversationBusy?.(cid)) {
-      throw new WorkbenchError('CONFLICT', '仅空闲态会话允许生成结构化交接摘要（当前有运行中或待答复轮次）。', 409)
-    }
+    return this.begin(conversationId, actor, input)
+  }
 
-    const rounds = this.jobLedger.listJobsByConversationId(cid).map(recordedJob)
-    if (rounds.some(r => !terminalJobStatus(String(r.status ?? '')))) {
-      throw new WorkbenchError('CONFLICT', '会话存在未结束或待答复轮次，禁止发起结构化交接摘要。', 409)
-    }
-
-    if (existing?.status === 'handoffReady') {
-      if (input.assistantId && input.assistantId !== existing.targetAssistantId)
-        throw new WorkbenchError('CONFLICT', '待审交接稿属于另一位助手，请先核对原接收方。', 409)
-      this.assertCurrent(existing, conv)
-      if (input.matterId !== undefined && existing.coverage?.matterId !== input.matterId)
-        throw new WorkbenchError('CONFLICT', '请先处理原事项的待审稿。', 409)
-      return existing
-    }
-    const { preferredRuntime, targetDigest, targetAssistantId } = this.checkTarget(conv,input.assistantId)
-    const { transcript, roundCount, items, coverage, sourceDigest, evidenceDigest } = this.snapshot(conv, input.matterId)
-    if (!items.length && !coverage.inherited) throw new WorkbenchError('CONFLICT', '当前范围没有可交接的已结束对话。', 409)
-    const manual = input.manual === true || getDefaultAgentRuntimeRegistry().get(preferredRuntime.host)?.ordinaryOnly === true
-    const title = String(conv.title ?? '未命名话题')
-    assertNoMemorySecrets('handoff-title', title)
-    const ownerId = String(conv.ownerId)
-    const projectId = (conv.checkout as ModelRow | null)?.projectId
-    const sections = manual ? prefillFacts(items, coverage.inherited ? conv.handoffSections as HandoffSixSections : undefined) : emptyHandoffSections()
-    if (manual) proposePhoneChoice(coverage, items, sections.confirmedDecisions)
-    if (manual) assertNoMemorySecrets('handoff-prefill', renderHandoffMarkdown(sections))
-    const now = new Date().toISOString()
-    const draftId = newId()
-    const draft: StoredHandoffDraft = {
-      id: draftId,
-      revision: 1,
-      targetKind: 'conversation',
-      sourceConversationId: cid,
-      sourceMandateId: null,
-      sourceDeliveryId: null,
-      projectId: typeof projectId === 'string' ? projectId : null,
-      ownerId, coverage, sourceDigest, evidenceDigest, targetDigest, targetAssistantId,
-      sourceTitle: title,
-      sourceRoundCount: roundCount,
-      status: manual ? 'handoffReady' : 'handoffDrafting',
-      sections,
-      renderedMarkdown: manual ? renderHandoffMarkdown(sections) : '',
-      hostUsed: manual ? 'manual' : null,
-      staleReason: null,
-      failureReason: null,
-      confirmedConversationId: null,
-      delegatedBy: null,
-      createdAt: now,
-      updatedAt: now,
-    }
-    this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draftId, draft as unknown as ModelRow)
-
-    if (manual) {
-      this.callbacks.onChanged?.()
-      return draft
-    }
-
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), DEFAULT_HANDOFF_TIMEOUT_MS)
-    timer.unref()
-    this.activeDraftingByConv.set(cid, { draftId, controller })
-    this.activeControllers.set(draftId, controller)
-    this.callbacks.onChanged?.()
-
-    try {
-      const runner = this.runnerOverride ?? (p => runDefaultHandoffModel({ dataDir:this.store.directory, ...p }))
-      const result = await runner({ sourceTitle: title, transcript, preferredRuntime, signal: controller.signal })
-
-      // Re-check Category B invalidation that may have occurred while drafting!
-      if (this.contextSync.isConversationInvalidated(cid) || !this.memoryRepo.find(BOT_HANDOFF_DRAFT_KIND, draftId)) {
-        this.memoryRepo.delete(BOT_HANDOFF_DRAFT_KIND, draftId)
-        throw new WorkbenchError('CONFLICT', '生成交接摘要期间触发类别 B 敏感失效，已立即中止并丢弃产出。', 409)
-      }
-
-      if (controller.signal.aborted || this.get(draftId).status !== 'handoffDrafting')
-        throw new WorkbenchError('CANCELED', '已停止整理，未采用部分结果。', 409)
-      this.assertCurrent(draft, this.directoryRepo.find('botConversation', cid) ?? {})
-      const evidence = new Map(coverage.sources.filter(s=>s.kind !== 'omitted').map(s=>[s.number,s]))
-      for (const number of result.conflicts ?? []) {
-        const source = evidence.get(number)
-        if (!source) throw new WorkbenchError('CONFLICT','冲突来源无法核对。',409)
-        source.conflict = true
-        coverage.requiresReview = true
-      }
-      for (const change of result.revisions ?? []) {
-        const old = evidence.get(change.old)
-        if (old && !old.supersededBy && change.current > change.old && evidence.has(change.current))
-          old.suggestedRevision = change.current
-      }
-      proposePhoneChoice(coverage, items, result.sections.confirmedDecisions)
-      const rendered = renderHandoffMarkdown(result.sections)
-      assertNoMemorySecrets('handoff-result', rendered)
-      const finished: StoredHandoffDraft = {
-        ...draft,
-        revision: draft.revision + 1,
-        status: 'handoffReady',
-        sections: result.sections,
-        renderedMarkdown: rendered,
-        hostUsed: result.host,
-        updatedAt: new Date().toISOString(),
-      }
-      this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draftId, finished as unknown as ModelRow)
-      this.callbacks.onChanged?.()
-      return finished
-    } catch (error) {
-      // Lossless rollback to idle (preserving pending Delta); discard if Category B invalidated!
-      if (this.contextSync.isConversationInvalidated(cid)) {
-        this.memoryRepo.delete(BOT_HANDOFF_DRAFT_KIND, draftId)
-      } else {
-        const msg = controller.signal.aborted ? '整理已停止或超时，未采用部分结果。'
-          : '受控摘要未完成，原话题已保留。可检查当前宿主，或改用事实预填。'
-        const existingRow = asHandoff(this.memoryRepo.find(BOT_HANDOFF_DRAFT_KIND, draftId))
-        if (existingRow && existingRow.status === 'handoffDrafting') {
-          this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draftId, {
-            ...existingRow,
-            revision: existingRow.revision + 1,
-            status: 'failed',
-            failureReason: msg,
-            updatedAt: new Date().toISOString(),
-          } as unknown as ModelRow)
-        }
-      }
-      this.callbacks.onChanged?.()
-      if (this.contextSync.isConversationInvalidated(cid)) throw new WorkbenchError('FORBIDDEN', '来源已失效，未保留交接内容。', 403)
-      if (controller.signal.aborted) throw new WorkbenchError('CANCELED', '整理已停止或超时，未采用部分结果。', 409)
-      throw new WorkbenchError('CONFLICT', '受控摘要未完成，原话题已保留。请核对当前目标或改用事实预填。', 409)
-    } finally {
-      clearTimeout(timer)
-      if (this.activeDraftingByConv.get(cid)?.draftId === draftId) this.activeDraftingByConv.delete(cid)
-      this.activeControllers.delete(draftId)
-    }
+  private begin(
+    conversationId: string,
+    actor?: { delegatedBy?: string | null },
+    input: Partial<HandoffRequest> & { manual?: boolean; fingerprint?: string } = {},
+  ): StoredHandoffDraft | Promise<StoredHandoffDraft> {
+    return startGeneration(
+      {
+        store: this.store,
+        directoryRepo: this.directoryRepo,
+        memoryRepo: this.memoryRepo,
+        callbacks: this.callbacks,
+        activeDraftingByConv: this.activeDraftingByConv,
+        activeControllers: this.activeControllers,
+        runnerOverride: this.runnerOverride,
+        preparation: this.contexts,
+        invalidated: (id) => this.contextSync.isConversationInvalidated(id),
+        jobs: (id) => this.jobLedger.listJobsByConversationId(id),
+        turns: (id) => this.contexts.turns(id),
+        get: (id) => this.get(id),
+        getLatestForConversation: (id) => this.getLatestForConversation(id),
+        checkTarget: (conv, id) => this.contexts.checkTarget(conv, id),
+        assertCurrent: (draft, conv) => this.assertCurrent(draft, conv),
+        confirmedContent: (draft) => this.confirmedContent(draft),
+        readEdit: (id) => this.readEdit(id),
+        fail: (attempt, error, phase) => this.fail(attempt, error, phase),
+      },
+      conversationId,
+      actor,
+      input,
+    )
   }
 
   /** FR-03.2: Emergency stop an in-flight handoff drafting task (allowed during `stalled` for operable entries). */
@@ -440,49 +498,48 @@ export class BotHandoffService {
     handoffId: string,
     stalled = false,
     actor?: { delegatedBy?: string | null },
-  ): { draft: StoredHandoffDraft, stalledNotice: string | null } {
+    operationId?: string,
+  ): { draft: StoredHandoffDraft; stalledNotice: string | null } {
     const id = opaqueId.parse(handoffId)
     const draft = this.get(id)
     if (actor?.delegatedBy && (draft.targetKind !== 'mandate' || draft.delegatedBy !== actor.delegatedBy)) {
       throw new WorkbenchError('FORBIDDEN', '受托账号仅可急停本人受托发起的 Mandate 交接摘要生成任务。', 403)
     }
-    const ctrl = this.activeControllers.get(id)
-    if (ctrl) ctrl.abort()
-    this.activeControllers.delete(id)
-    if (draft.sourceConversationId && this.activeDraftingByConv.get(draft.sourceConversationId)?.draftId === id) this.activeDraftingByConv.delete(draft.sourceConversationId)
-    if (draft.status !== 'handoffDrafting') {
-      return { draft, stalledNotice: null }
-    }
-    try {
-      const stopped: StoredHandoffDraft = {
-        ...draft,
-        revision: draft.revision + 1,
-        status: 'failed',
-        failureReason: '操作者已手动停止交接摘要生成，已无损退回原会话空闲态。',
-        updatedAt: new Date().toISOString(),
+    const running = draft.sourceConversationId && this.activeDraftingByConv.get(draft.sourceConversationId)
+    if (running && running.draftId === id) {
+      if ((operationId || (running.background && !stalled)) && operationId !== running.operationId)
+        throw new WorkbenchError('CONCURRENT_CHANGE', '请刷新后停止当前整理。', 409)
+      this.activeDraftingByConv.delete(draft.sourceConversationId!)
+      this.activeControllers.delete(id)
+      running.controller.abort()
+      const a = this.readAttempt(running.operationId)
+      try {
+        if (a) this.fail(a, '已停止整理。', 'stopped')
+      } catch (error) {
+        if (stalled) return { draft, stalledNotice: '停止已下发，请重启后核对状态。' }
+        throw error
       }
-      this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, id, stopped as unknown as ModelRow)
       this.callbacks.onChanged?.()
-      return {
-        draft: stopped,
-        stalledNotice: stalled ? '止损已下发并落账；交接摘要任务已停止。' : null,
-      }
-    } catch (error) {
-      if (stalled) {
-        return { draft, stalledNotice: '止损已下发、终态待重启核对。' }
-      }
-      throw error
+      return { draft: this.get(id), stalledNotice: stalled ? '已下发停止请求。' : null }
     }
+    if (operationId && this.readAttempt(operationId)?.draftId !== id) throw new WorkbenchError('CONFLICT', '停止编号与交接稿不一致。', 409)
+    // A retired controller must never stop a later operation on the same draft.
+    return { draft, stalledNotice: null }
   }
 
   /** FR-03.2: Discard a ready handoff draft and return losslessly to original conversation (preserving pending Delta). */
-  discard(handoffId: string, actor?: { delegatedBy?: string | null }): StoredHandoffDraft {
+  discard(handoffId: string, actor?: { delegatedBy?: string | null }, body?:ModelRow): StoredHandoffDraft {
     if (actor?.delegatedBy) {
       throw new WorkbenchError('FORBIDDEN', '受托账号禁止放弃他人单聊交接草稿。', 403)
     }
     const draft = this.get(handoffId)
     if (draft.targetKind !== 'conversation' || !['handoffReady','handoffStaleRegular'].includes(draft.status))
       throw new WorkbenchError('CONFLICT', '只可放弃待审或已过期的交接草稿。', 409)
+    const edit=this.readEdit(draft.id)
+    if (this.activeControllers.has(draft.id) || ((edit || body?.expectedEditRevision !== undefined) &&
+        (body?.expectedEditRevision !== (edit?.version ?? 0) || body.expectedRevision !== draft.revision)) ||
+        (body?.expectedRevision !== undefined && body.expectedRevision !== draft.revision))
+      throw new WorkbenchError('CONCURRENT_CHANGE','手稿或生成状态已变化，请核对后再放弃。',409)
     const updated: StoredHandoffDraft = {
       ...draft,
       revision: draft.revision + 1,
@@ -490,7 +547,8 @@ export class BotHandoffService {
       sections: emptyHandoffSections(), renderedMarkdown: '', coverage: undefined,
       updatedAt: new Date().toISOString(),
     }
-    this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draft.id, updated as unknown as ModelRow)
+    this.store.commitEffects({ guards:[draftGuard(draft.id,draft),editGuard(draft.id,edit)],
+      records:[{kind:BOT_HANDOFF_DRAFT_KIND,id:draft.id,payload:{...updated}},{kind:EDIT,id:draft.id,payload:null}] })
     this.callbacks.onChanged?.()
     return updated
   }
@@ -539,6 +597,7 @@ export class BotHandoffService {
     handoffId: string,
     body: {
       expectedRevision?: number
+      expectedEditRevision?: number
       sections?: Partial<HandoffSixSections>
       title?: string
       review?: unknown
@@ -572,7 +631,13 @@ export class BotHandoffService {
     }
 
     const latest = this.getLatestForConversation(draft.sourceConversationId)
-    if (latest?.id !== draft.id || this.callbacks.isConversationBusy?.(draft.sourceConversationId))
+    // Only this exact, local editable draft may finish ahead of its own enrichment.
+    // Do not exempt pending accepts, other operations or running jobs.
+    const active = this.activeDraftingByConv.get(draft.sourceConversationId)
+    const pending = active?.draftId === draft.id && active.background && body.expectedEditRevision !== undefined
+      ? this.readAttempt(active.operationId) : null
+    const enrichment = pending?.progressive ? pending : null
+    if (latest?.id !== draft.id || this.callbacks.isConversationBusy?.(draft.sourceConversationId, enrichment?.operationId))
       throw new WorkbenchError('CONFLICT', '话题忙碌或已有更新的交接，请回到原话题核对。', 409)
     const confirmationId = opaqueId.parse(body.confirmationId)
     const sourceConv = this.directoryRepo.find('botConversation', draft.sourceConversationId)
@@ -584,7 +649,14 @@ export class BotHandoffService {
     this.assertCurrent(draft, sourceConv)
     const newConvId = newId()
     const ownerOptions = this.directoryRepo.find('botAssistantOptions', String(sourceConv.ownerId))
-    const { newConv, reviewedAs, mergedSections, rendered } = prepareChild(draft, body, sourceConv, ownerOptions, newConvId, now)
+    const edit = this.readEdit(draft.id)
+    if ((this.activeControllers.has(draft.id) && !enrichment) || (edit || body.expectedEditRevision !== undefined) &&
+        (edit?.version ?? 0) !== body.expectedEditRevision)
+      throw new WorkbenchError('CONCURRENT_CHANGE','手稿已更新，请核对后再确认。',409)
+    if (this.jobLedger.listJobsByConversationId(draft.sourceConversationId).some(j=>!terminalJobStatus(String(recordedJob(j).status))))
+      throw new WorkbenchError('CONFLICT','请等待当前轮次结束。',409)
+    const input = body.expectedEditRevision !== undefined ? confirmationInput(draft,edit) : body
+    const { newConv, reviewedAs, mergedSections, rendered, remarkLength } = prepareChild(draft,input,sourceConv,ownerOptions,newConvId,now)
     const catalogRaw = this.directoryRepo.find('botCatalog', 'main')
     const records: Array<{ kind: string, id: string, payload: ModelRow }> = [
       { kind: 'botConversation', id: newConvId, payload: newConv },
@@ -613,14 +685,24 @@ export class BotHandoffService {
       ...draft,
       revision: draft.revision + 1,
       status: 'confirmed',
-      confirmationId, reviewedAs,
+      confirmationId, reviewedAs, remarkLength,
       sections: mergedSections,
       renderedMarkdown: rendered,
       confirmedConversationId: newConvId,
       updatedAt: now,
     }
     records.push({ kind: BOT_HANDOFF_DRAFT_KIND, id: draft.id, payload: confirmedDraft as unknown as ModelRow })
-    this.store.commitEffects({ records })
+    if (enrichment) records.push({ kind: ATTEMPT, id: enrichment.id, payload: {
+      ...enrichment, phase: 'stopped', stateSeq: enrichment.stateSeq + 1,
+      error: '已按核对版本确认，后台补全已结束。',
+    } })
+    this.store.commitEffects({ guards:[draftGuard(draft.id,draft),editGuard(draft.id,edit)],
+      records:[...records,{kind:EDIT,id:draft.id,payload:null}] })
+    if (enrichment && active) {
+      this.activeDraftingByConv.delete(draft.sourceConversationId)
+      this.activeControllers.delete(draft.id)
+      active.controller.abort()
+    }
     this.callbacks.onChanged?.()
     return { draft: confirmedDraft, conversation: newConv }
   }
@@ -654,6 +736,7 @@ export class BotHandoffService {
 
   /** Abort all in-flight handoff analysis controllers during graceful server shutdown. */
   close(): void {
+    this.contexts.clear()
     for (const ctrl of this.activeControllers.values()) ctrl.abort()
     this.activeControllers.clear()
     this.activeDraftingByConv.clear()
@@ -661,10 +744,14 @@ export class BotHandoffService {
 
   /** GAP-06c: Clean up handoff drafts owned by a permanently deleted assistant or channel. */
   deleteByOwner(ownerId: string): number {
+    this.contexts.clear(ownerId)
     let removed = 0
     for (const draft of this.allDrafts()) {
       if (draft.ownerId === ownerId) {
         this.activeControllers.get(draft.id)?.abort()
+        this.activeControllers.delete(draft.id)
+        if (draft.sourceConversationId) this.activeDraftingByConv.delete(draft.sourceConversationId)
+        this.clearPrivate(draft)
         this.memoryRepo.delete(BOT_HANDOFF_DRAFT_KIND, draft.id)
         removed += 1
       }
@@ -674,10 +761,14 @@ export class BotHandoffService {
 
   /** GAP-06c: Clean up handoff drafts tied to a permanently deleted source conversation (keeps child S2 safe tombstone!). */
   deleteByConversation(conversationId: string): number {
+    this.contexts.clear(conversationId)
     let removed = 0
     for (const draft of this.allDrafts()) {
       if (draft.sourceConversationId === conversationId) {
         this.activeControllers.get(draft.id)?.abort()
+        this.activeControllers.delete(draft.id)
+        if (draft.sourceConversationId) this.activeDraftingByConv.delete(draft.sourceConversationId)
+        this.clearPrivate(draft)
         this.memoryRepo.delete(BOT_HANDOFF_DRAFT_KIND, draft.id)
         removed += 1
       }

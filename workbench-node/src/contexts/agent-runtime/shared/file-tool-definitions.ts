@@ -10,7 +10,18 @@ export function homeActions({ readOnly, filesOnly }: HomeMode) {
 }
 
 export function homeActionHint(mode: HomeMode) {
-  return '可用 action：' + homeActions(mode).join('、') + '。列目录用 list，查文件内容用 search 并提供 query，分段读取用 read。续读原样传上页的 offset 和 digest。'
+  return '可用 action：' + homeActions(mode).join('、') + '。目录用 list，文件用 read，查内容用 search 并提供 query。首次读取省略 offset 和 digest，续读原样传上页返回的两项。'
+}
+
+export function homeInputHint(field: string | undefined, mode: HomeMode) {
+  switch (field) {
+    case 'query': return '请提供非空单行 query，最多 256 字符。'
+    case 'limit': return '仅 read 可用 limit，请传 1 至 524288 的整数行数，或省略。'
+    case 'project': return '请用 project 指定当前 Home 地图中的成员标识。'
+    case 'offset':
+    case 'digest': return '首次 read 省略 offset 和 digest。续读请原样传回上页的 UTF-16 偏移量和完整 digest，不要用行号。'
+    default: return 'Home 工具参数' + (field ? ' ' + field + ' ' : '') + '不符合声明。' + homeActionHint(mode)
+  }
 }
 
 export function homeWorkspaceDefinition(mode: HomeMode) {
@@ -29,13 +40,14 @@ export function homeWorkspaceDefinition(mode: HomeMode) {
       type: 'object', required: mode.filesOnly ? ['action', 'project'] : ['action'], additionalProperties: false,
       properties: {
         action: { type: 'string', enum: homeActions(mode) },
-        project: { type: 'string', minLength: 1, maxLength: 128 },
+        project: { type: 'string', minLength: 1, maxLength: 128, description: '使用当前 Home 地图的成员标识，不填目录或仓库名' },
         [path]: { type: 'string', maxLength: 4096 },
         inventory: { type: 'boolean', description: '仅 list 盘点规格时设 true，按可见清单逐份核对本版状态' },
         query: { type: 'string', maxLength: 256, description: mode.filesOnly ? 'search 必填的非空关键词' : 'search 必填的非空关键词，或 spec_list 的筛选词' },
         ...(mode.readOnly ? {} : { oldText: { type: 'string' }, newText: { type: 'string' }, content: { type: 'string' } }),
-        offset: { type: 'integer', minimum: 0, maximum: 524288 },
-        digest: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+        limit: { type: 'integer', minimum: 1, maximum: 524288, description: '仅 read 可选，最多读取的行数，仍受上下文分页限制' },
+        offset: { type: 'integer', minimum: 0, maximum: 524288, description: '文件续读用上一段返回的 UTF-16 偏移量，非行号' },
+        digest: { type: 'string', pattern: '^[a-f0-9]{64}$', description: '文件续读时原样传回上页的完整 digest，首次省略' },
         ...(mode.filesOnly ? {} : { specId: { type: 'string' } }),
         ...(mode.filesOnly || mode.readOnly ? {} : { argv: { type: 'array', items: { type: 'string' } }, background: { type: 'boolean' } }),
       },

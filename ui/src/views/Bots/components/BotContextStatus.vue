@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { getMemberContextStatus, type MemberContextStatus } from '@/services/workbench-bots'
+import { computed, shallowRef, watch } from 'vue'
 import { ChevronDown, Gauge, GitBranch } from '@lucide/vue'
 import BotHandoffSummary from './BotHandoffSummary.vue'
 import { Button } from '@/components/ui/button'
@@ -12,18 +13,45 @@ const props = defineProps<{
   hasActiveRound: boolean
   handoffBusy: boolean
   handoffBlocker?: string
+  memberId?: string
+  memberName?: string
+  memberHost?: string
+  memberModel?: { id: string; provider: string } | null
   liveContextUsage?: BotContextUsageSnapshot | null
 }>()
 
 const emit = defineEmits<{
   chooseConversation: [id: string]
-  generateHandoff: []
+  generateHandoff: [factsOnly?: boolean]
 }>()
 
 const open = shallowRef(false)
-const usage = computed(() => props.liveContextUsage !== undefined ? props.liveContextUsage : props.view.contextSession?.contextUsage)
+const member = shallowRef<MemberContextStatus | null>(null)
+watch(() => [open.value, props.memberId, props.memberHost, props.memberModel?.id, props.memberModel?.provider,
+  props.hasActiveRound, props.readOnly, props.view.contextSession?.invalidatedNeedsFresh, props.view.conversation.id,
+  props.view.rounds.length] as const, (_, __, cleanup) => {
+  member.value = null
+  const id = props.memberId
+  if (!id || props.readOnly || props.view.contextSession?.invalidatedNeedsFresh || props.hasActiveRound ||
+      (!open.value && !props.memberName)) return
+  const request = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  cleanup(() => { request.abort(); clearTimeout(timer) })
+  async function refresh(memberId: string) {
+    try {
+      const { context } = await getMemberContextStatus(props.view.conversation.id, memberId, request.signal)
+      if (request.signal.aborted || !context || context.assistantId !== memberId || context.host !== props.memberHost ||
+          context.usage.model?.provider !== props.memberModel?.provider || context.usage.model?.id !== props.memberModel?.id) return
+      member.value = context
+      if (open.value && context.preparing) timer = setTimeout(() => void refresh(memberId), 1500)
+    } catch { /* Optional on older or read-only servers. */ }
+  }
+  void refresh(id)
+}, { immediate: true })
+const usage = computed(() => props.liveContextUsage ?? member.value?.usage ??
+  (props.liveContextUsage === undefined ? props.view.contextSession?.contextUsage : null))
 const automatic = computed(() => usage.value?.automaticContext ??
-  (!props.hasActiveRound && usage.value ? props.view.contextSession?.automaticContext : undefined))
+  (!props.memberName && !props.hasActiveRound && usage.value ? props.view.contextSession?.automaticContext : undefined))
 const source = computed(() => props.view.conversation.handoffSource)
 const canHandoff = computed(() => !props.readOnly && props.view.rounds.length > 0 && !props.view.contextSession?.invalidatedNeedsFresh)
 const drafting = computed(() => props.handoffBusy || props.view.handoffDraft?.status === 'handoffDrafting')
@@ -67,8 +95,11 @@ const label = computed(() => occupancy.value ? `上下文 ${percentage.value}%` 
         <div class="bot-context-metric-heading">
           <span class="bot-context-metric-icon"><Gauge :size="17" aria-hidden="true" /></span>
           <div>
-            <h2>上下文占用</h2>
+            <h2>{{ memberName ? memberName + ' · ' : '' }}上下文占用</h2>
+            <p v-if="member?.preparing">正在后台准备摘要</p>
+            <p v-else-if="member?.throughRound">已准备至第 {{ member.throughRound }} 轮 · {{ member.host }}</p>
             <p v-if="occupancy">{{ occupancy.tokens }}</p>
+            <p v-else-if="member?.hostCompacted">宿主已触发整理，等待新的占用读数</p>
             <p v-else-if="automatic">已整理，等待新的占用读数</p>
             <p v-else>当前模型暂无可核对的用量记录</p>
           </div>
@@ -103,8 +134,12 @@ const label = computed(() => occupancy.value ? `上下文 ${percentage.value}%` 
         </div>
         <BotHandoffSummary v-if="source" :conversation="view.conversation" />
         <Button v-if="canHandoff" type="button" size="sm" :variant="tone === 'danger' ? 'default' : 'outline'"
-          class="w-full" :disabled="hasActiveRound || !!handoffBlocker" @click="open = false; emit('generateHandoff')">
-          <GitBranch :size="14" aria-hidden="true" />{{ drafting ? '查看生成进度' : view.handoffDraft?.status === 'handoffReady' ? '审阅交接摘要' : '整理交接' }}
+          class="w-full" :disabled="(hasActiveRound || !!handoffBlocker) && !drafting && !view.handoffDraft" @click="open = false; emit('generateHandoff')">
+          <GitBranch :size="14" aria-hidden="true" />{{ drafting ? '查看生成进度' : view.handoffDraft?.status === 'handoffStaleRegular' ? '更新交接摘要' : view.handoffDraft?.status === 'handoffReady' ? '审阅交接摘要' : '整理交接' }}
+        </Button>
+        <Button v-if="canHandoff && !hasActiveRound && !handoffBlocker && !drafting && !view.handoffDraft"
+          type="button" size="sm" variant="ghost" class="w-full" @click="open = false; emit('generateHandoff', true)">
+          仅预填事实 · 不调用模型
         </Button>
         <p v-if="canHandoff && (hasActiveRound || handoffBlocker) && !drafting" class="text-xs text-muted-foreground">{{ hasActiveRound ? '本轮结束后可生成交接摘要。' : handoffBlocker }}</p>
       </div>

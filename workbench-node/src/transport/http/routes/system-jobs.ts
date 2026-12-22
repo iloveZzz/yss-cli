@@ -118,6 +118,15 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
     response.json({ items: ctx.jobLedger.listRecoveryRequiredJobs() })
   })
 
+  app.post('/api/jobs/:id/dismiss-recovery-reminder', (request, response) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!view || (view.kind !== 'owner' && view.kind !== 'local') || view.readOnly || view.specId || view.jobId) {
+      throw new WorkbenchError('FORBIDDEN', '请从本机工作台清理中断提醒。', 403)
+    }
+    const { revision } = wireObject({ revision: z.string().regex(/^[a-f0-9]{64}$/) }).parse(request.body)
+    response.json(ctx.jobLedger.dismissRecoveryReminder(opaqueId.parse(request.params.id), revision))
+  })
+
   // Mounted before checkJobVisibility so orphaned/withdrawn recoveryRequired jobs remain resolvable by local admin
   app.post('/api/jobs/:id/resolve-recovery', (request, response) => {
     const result = ctx.jobLedger.resolveRecoveryJob(opaqueId.parse(request.params.id), request.body)

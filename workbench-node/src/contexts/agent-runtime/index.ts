@@ -1,5 +1,5 @@
 export { createManagedSubagents, type SubagentScope } from './shared/managed-subagents.js'
-export { HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint } from './shared/file-tool-definitions.js'
+export { HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint, homeInputHint } from './shared/file-tool-definitions.js'
 export { searchWorkspaceFiles, listAllowedFiles, workspaceSampler } from './shared/workspace-files.js'
 export {
   classifyAgentError,

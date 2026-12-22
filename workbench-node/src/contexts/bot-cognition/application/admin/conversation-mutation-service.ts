@@ -52,6 +52,19 @@ export class ConversationMutationService {
     private readonly config: AssistantConfigService,
   ) {}
 
+  private resetHandoff(id:string) {
+    const memory = this.ctx.memoryRepo
+    const attempts = memory.list('botHandoffAttempt').filter(row=>row.cid===id)
+    if (attempts.some(row=>!['ready','failed','stopped'].includes(String(row.phase))))
+      throw new WorkbenchError('CONFLICT','请先停止交接整理再切换上下文。',409)
+    return [
+      ...attempts.map(row=>({kind:'botHandoffAttempt',id:String(row.id),payload:null})),
+      ...memory.list('botHandoffDraft').filter(row=>row.sourceConversationId===id)
+        .flatMap(row=>['botHandoffEdit',...(row.status === 'confirmed' ? [] : ['botHandoffDraft'])]
+          .map(kind=>({kind,id:String(row.id),payload:null}))),
+    ]
+  }
+
   assertEditableConversation(conv: ModelRow, catalog: StoredCatalog, id: string, allowUnarchive = false) {
     if (this.ctx.busyConversations.has(id)) {
       throw new WorkbenchError('CONFLICT', '原请求仍在核对受理结果。', 409)
@@ -202,6 +215,7 @@ export class ConversationMutationService {
     store.commitEffects({
       guards: [{ kind: BOT_CONVERSATION_KIND, id, expectedVersion: command.version }],
       records: [
+        ...this.resetHandoff(id),
         ...view.rounds.map(job => visibility(job, true)),
         { kind: BOT_CONVERSATION_KIND, id, payload: next },
         { kind: BOT_SESSION_KIND, id, payload: null },
@@ -500,6 +514,7 @@ export class ConversationMutationService {
     // Keep job history visible. New turns carry a distinct boundary even when switching back to A.
     const now = new Date().toISOString()
     this.ctx.store.commitEffects({ records: [
+      ...this.resetHandoff(id),
       { kind: BOT_CONVERSATION_KIND, id, payload: { ...next, contextStart: now } },
       { kind: BOT_SESSION_KIND, id, payload: null },
       { kind: BOT_HOME_SELECTION_KIND, id, payload: null },

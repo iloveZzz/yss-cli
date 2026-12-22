@@ -31,3 +31,105 @@ export function conflictsWithPhoneRule(value: string, rule?: HandoffPhoneRule) {
     return rule === 'omit' && /导出|显示|保留|使用|处理|提供|展示|包含|恢复|输出|隐藏中间|脱敏/.test(clause)
   })
 }
+
+export const handoffKeys = [
+  'goalAndStage',
+  'confirmedDecisions',
+  'filesAndState',
+  'excludedAttempts',
+  'pendingConstraints',
+  'nextSteps',
+] as const
+export type HandoffKey = (typeof handoffKeys)[number]
+export type HandoffText = Record<HandoffKey, string>
+export interface HandoffInput {
+  sections: HandoffText
+  remark: string
+  note: string
+  rule: 'mask' | 'omit'
+  outcome: 'resolved' | 'excluded'
+}
+export type HandoffConflict = keyof HandoffInput | HandoffKey
+export type HandoffConflicts = Partial<Record<Exclude<HandoffConflict, 'sections'>, string>>
+export interface HandoffEditor extends HandoffInput {
+  editRevision: number
+  baseRevision: number
+  conflicts: HandoffConflicts
+  previousRemark?: string
+}
+export type HandoffMode = 'auto' | 'model' | 'facts' | 'reuse' | 'incremental'
+export interface HandoffRequest {
+  operationId: string
+  mode: HandoffMode
+  assistantId: string
+  matterId?: string | null
+  baseDraftId?: string
+  expectedRevision?: number
+}
+export interface HandoffProgress {
+  /** The draft is independent of the optional background completion. */
+  progressive?: boolean
+  summaryThroughRound?: number
+  strategy?: 'facts' | 'full' | 'reuse' | 'incremental' | 'prepared'
+  operationId: string
+  draftId: string
+  phase: 'preparing' | 'waiting' | 'writing' | 'checking' | 'ready' | 'stopped' | 'failed'
+  stateSeq: number
+  throughRound: number
+  startedAt?: string
+  error?: string
+  timings: Record<string, number>
+  thinkingLevel?: string | null
+}
+
+type Span = { start: number; end: number; replacement: string[] }
+// Only unique, ordered lines may anchor an edit. Ambiguous alignment needs review.
+function changes(base: string[], next: string[]): Span[] | undefined {
+  const edits: Span[] = []
+  let a = 0,
+    b = 0
+  for (const [pos, line] of next.entries()) {
+    const index = base.indexOf(line)
+    if (index < 0) continue
+    if (index < a || index !== base.lastIndexOf(line)) return
+    if (a !== index || b !== pos) edits.push({ start: a, end: index, replacement: next.slice(b, pos) })
+    a = index + 1
+    b = pos + 1
+  }
+  if (a !== base.length || b !== next.length) edits.push({ start: a, end: base.length, replacement: next.slice(b) })
+  return edits
+}
+
+function mergeText(before: string, mine: string, next: string): string | undefined {
+  if (before === mine) return next
+  if (before === next || mine === next) return mine
+  if (!mine || !next || !before) return
+  const lines = before.split('\n')
+  const edits = changes(lines, mine.split('\n'))
+  const other = changes(lines, next.split('\n'))
+  if (!edits || !other) return
+  for (const entry of other) {
+    if (edits.some((e) => e.start === entry.start && e.end === entry.end && e.replacement.join('\n') === entry.replacement.join('\n')))
+      continue
+    if (edits.some((e) => e.start === entry.start || (e.start < entry.end && entry.start < e.end))) return
+    edits.push(entry)
+  }
+  for (const edit of edits.sort((a, b) => b.start - a.start)) lines.splice(edit.start, edit.end - edit.start, ...edit.replacement)
+  return lines.join('\n')
+}
+
+export function mergeHandoff(base: HandoffInput, mine: HandoffInput, next: HandoffInput) {
+  const sections = { ...mine.sections }
+  const conflicts: HandoffConflicts = {}
+  for (const key of handoffKeys) {
+    const value = mergeText(base.sections[key], mine.sections[key], next.sections[key])
+    if (value === undefined) conflicts[key] = next.sections[key]
+    else sections[key] = value
+  }
+  const input = { ...mine, sections }
+  for (const key of ['remark', 'note', 'outcome', 'rule'] as const) {
+    if (mine[key] === base[key]) Object.assign(input, { [key]: next[key] })
+    else if (next[key] !== base[key] && next[key] !== mine[key]) conflicts[key] = next[key]
+  }
+  return { input, conflicts }
+}

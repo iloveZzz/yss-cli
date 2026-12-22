@@ -7,7 +7,7 @@ import {
   executeStorageMaintenance,
   previewRestoreArchive,
 } from './local-backup-maintenance.js'
-import { listRecoveryRequiredJobs, resolveRecoveryJob } from './local-recovery-disposal.js'
+import { dismissRecoveryReminder, listRecoveryReminders, listRecoveryRequiredJobs, resolveRecoveryJob } from './local-recovery-disposal.js'
 import { localSystem } from '../runtime/local-settings.js'
 import { opaqueId } from '../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../store.js'
@@ -30,6 +30,8 @@ export interface JobLedgerPort {
   pendingRequests(): ReturnType<WorkbenchStore['pendingRequests']>
   loadJobPreview(query?: unknown): ReturnType<typeof loadJobPreview>
   setJobVisibility(id: string, body: unknown, query: unknown): ReturnType<typeof setJobVisibility>
+  listRecoveryReminders(): ReturnType<typeof listRecoveryReminders>
+  dismissRecoveryReminder(id: string, revision: string): ReturnType<typeof dismissRecoveryReminder>
   listRecoveryRequiredJobs(): ReturnType<typeof listRecoveryRequiredJobs>
   resolveRecoveryJob(id: string, body: unknown): ReturnType<typeof resolveRecoveryJob>
   activities(jobId: string, query: unknown, signal: AbortSignal): Promise<unknown>
@@ -122,6 +124,14 @@ export class JobLedgerRepository implements JobLedgerPort {
 
   setJobVisibility(id: string, body: unknown, query: unknown) {
     return setJobVisibility(this.store, id, body, query)
+  }
+
+  listRecoveryReminders() {
+    return listRecoveryReminders(this.store)
+  }
+
+  dismissRecoveryReminder(id: string, revision: string) {
+    return dismissRecoveryReminder(this.store, id, revision)
   }
 
   listRecoveryRequiredJobs() {

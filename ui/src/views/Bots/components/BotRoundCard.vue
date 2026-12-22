@@ -6,7 +6,6 @@ import { useOnline, useDocumentVisibility, useElementVisibility, useWindowFocus 
 import { Button } from '@/components/ui/button'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
-import { reduced } from '@/features/appearance'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import {
   activityRunning,
@@ -39,7 +38,7 @@ import { markdownDocument, roundFiles, roundOutcome } from '../schemas/roundOutc
 import BotGitResult from './BotGitResult.vue'
 import BotRoundDuration from './BotRoundDuration.vue'
 import BotRunStatus from './BotRunStatus.vue'
-import BotAvatar from './BotAvatar.vue'
+import BotRoundHeading from './BotRoundHeading.vue'
 import type { AvatarActivity } from '../schemas/avatar-activity'
 import BotGuiHandoffCard from './BotGuiHandoffCard.vue'
 import BotQuestionCard from './BotQuestionCard.vue'
@@ -462,7 +461,6 @@ watch([() => props.job.id, () => avatarActivity.value?.phase], ([id, phase], pre
 }, { immediate: true })
 onScopeDispose(() => emit('activity', props.job.id))
 
-const avatarFeedback = shallowRef<'waiting' | 'replied'>()
 const decisionComplete = computed(() =>
   trace.value?.questions.some(question => question.state === 'answered')
   || [approval.value, guiApproval.value].some(item => item?.status === 'approved' || item?.status === 'denied'))
@@ -541,16 +539,6 @@ const liveExecution = computed(() => props.liveHintReady && !props.archived && c
 // A tool can start before any assistant prose arrives. Reasoning alone is still the initial wait.
 const thinking = computed(() => !trace.value?.plan.some(step => step.status !== 'pending')
   && !displayableRows.value.some(row => row.kind !== 'reasoning'))
-// The sidebar still receives the full activity. In the conversation only the dots loop.
-watch([liveExecution, () => current.value.status, reduced], ([live, state, quiet], [wasLive, last]) => {
-  avatarFeedback.value = undefined
-  if (quiet || props.archived || document.hidden || !props.isLatestRound || terminalJob(last)) return
-  if (live && !wasLive) avatarFeedback.value = 'replied'
-  else if (state !== last && liveUpdate.value) {
-    if (state === 'waitingInput' || state === 'waitingApproval') avatarFeedback.value = 'waiting'
-    else if (state === 'completed' || state === 'succeeded') avatarFeedback.value = 'replied'
-  }
-})
 watch([trace, liveUpdate], ([next, update], [previous]) => {
   if (!next || !previous || !update || props.archived) return
   const open = new Set(previous.questions.filter(question => question.state === 'open').map(question => question.id))
@@ -967,31 +955,30 @@ const wakeupPromptOpen = shallowRef(false)
       </div>
     </div>
     <section class="bot-round-assistant">
-      <header class="bot-round-heading">
-        <div class="bot-round-meta">
-          <span class="bot-avatar-live" :data-feedback="isLatestRound ? avatarFeedback : undefined" @animationend.self="avatarFeedback = undefined">
-            <BotAvatar :avatar="avatar" :identity="job.bot.assistantId" :size="24" />
-          </span>
-          <strong>{{ job.bot.assistantName }}</strong>
-          <BotRoundDuration v-if="timing && timing.activeMs != null" :timing="timing"
-            :terminal="terminal" :paused="connectionUncertain || checkingResult || current.status === 'waitingInput' || current.status === 'waitingApproval'" />
-          <span ref="round-status" :class="terminal ? ['outcome', outcome.tone] : 'muted'" role="status" tabindex="-1" data-bot-round-result>
-            <template v-if="checkingResult && !terminal">本轮已结束，正在核对结果</template>
-            <template v-else-if="stopping">正在停止</template>
-            <template v-else-if="!terminal && current.bot.verificationSource">正在核验页面</template>
-            <BotRunStatus v-else-if="liveExecution" :thinking="thinking" :step="runningStep" />
-            <template v-else>
-              <template v-if="connectionUncertain">实时连接待核对 · 最近已知：</template>
-              <component v-if="terminal" :is="outcome.tone === 'warn' ? LockKeyhole : CircleCheck" aria-hidden="true" />
-              {{ status }}<template v-if="runningStep"> · {{ runningStep }}</template>
-            </template>
-          </span>
-        </div>
-        <Button v-if="display.running && (!display.plan.length || current.status === 'waitingInput')"
-          type="button" variant="ghost" class="bot-live-trace" data-bot-trace-open aria-haspopup="dialog" @click="openTrace">
-          <Workflow aria-hidden="true" />查看追踪
-        </Button>
-      </header>
+      <BotRoundHeading :identity="job.bot.assistantId" :name="job.bot.assistantName" :avatar="avatar"
+        :running="current.status === 'running' && !connectionUncertain && !checkingResult && !current.bot.verificationSource">
+        <span ref="round-status" :class="terminal ? ['outcome', outcome.tone] : 'muted'" role="status" tabindex="-1" data-bot-round-result>
+          <template v-if="checkingResult && !terminal">本轮已结束，正在核对结果</template>
+          <template v-else-if="stopping">正在停止</template>
+          <template v-else-if="!terminal && current.bot.verificationSource">正在核验页面</template>
+          <BotRunStatus v-else-if="liveExecution" :thinking="thinking" :step="runningStep" />
+          <template v-else>
+            <template v-if="connectionUncertain">实时连接待核对 · 最近已知：</template>
+            <component v-if="terminal" :is="outcome.tone === 'warn' ? LockKeyhole : CircleCheck" aria-hidden="true" />
+            {{ status }}
+          </template>
+        </span>
+        <BotRoundDuration v-if="timing && timing.activeMs != null" :timing="timing"
+          :terminal="terminal" :paused="connectionUncertain || checkingResult || current.status === 'waitingInput' || current.status === 'waitingApproval'" />
+        <span v-if="runningStep && !stopping && !checkingResult && !current.bot.verificationSource"
+          class="muted truncate" :title="runningStep">{{ runningStep }}</span>
+        <template #actions>
+          <Button v-if="display.running && (!display.plan.length || current.status === 'waitingInput')"
+            type="button" variant="ghost" class="bot-live-trace" data-bot-trace-open aria-haspopup="dialog" aria-label="查看追踪" title="查看追踪" @click="openTrace">
+            <Workflow aria-hidden="true" /><span>查看追踪</span>
+          </Button>
+        </template>
+      </BotRoundHeading>
       <ol v-if="job.supplements?.length && !trace?.viewerAccess?.restricted" aria-label="本轮补充" class="grid gap-2" aria-live="polite">
         <li v-for="item in job.supplements" :key="item.requestId" class="rounded-lg border bg-muted/30 px-3 py-2">
           <div class="mb-1 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">

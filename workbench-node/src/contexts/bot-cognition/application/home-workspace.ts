@@ -4,9 +4,9 @@ import { lstatSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
 import { asObject } from './local-bot-prompt.js'
-import { visibleMembers, attachSiblings, boundHomeRoot, rootForRemovedMember, folderIdentity, localProjectMap, mountedRoots, overlapsProtectedRoot, projectChoice, resolveChoice, siblingAt, siblingCandidates,
+import { resolveHomeMember, attachSiblings, boundHomeRoot, rootForRemovedMember, folderIdentity, localProjectMap, mountedRoots, overlapsProtectedRoot, projectChoice, resolveChoice, siblingAt, siblingCandidates,
   type WorkspaceMap, type WorkspaceChoice, type ScopeAccess } from './related-folders.js'
-import { type SubagentScope, HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint, searchWorkspaceFiles, startEditServer, type EditServerOptions, type PageLedger, type DshFileWriteEvent } from '../../agent-runtime/index.js'
+import { type SubagentScope, HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint, homeInputHint, searchWorkspaceFiles, startEditServer, type EditServerOptions, type PageLedger, type DshFileWriteEvent } from '../../agent-runtime/index.js'
 import { computeBotFolderScope, parseBotAssistantOptions } from './admin/local-bots-admin.js'
 import { homeCommandAvailable, pinProjectCheckout, runHomeCommand } from '../../execution-sandbox/index.js'
 import { localReader, syncConventionalProjectSpecs, type BotHomeMap, type BotHomeMember, type SpecGovernanceRepository, type SpecReadModel, type Workbench } from '../../spec-governance/index.js'
@@ -30,6 +30,7 @@ const argsSchema = z.object({
   argv: z.array(z.string().max(4096).refine(value => !value.includes('\0'))).min(1).max(64).optional(),
   background: z.boolean().optional(),
   specId: identifier.optional(),
+  limit: z.number().int().min(1).max(524288).optional(),
   offset: z.number().int().min(0).max(524288).optional(),
   digest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   inventory: z.boolean().optional(),
@@ -384,6 +385,8 @@ export class BotHomeService {
 
     const run = async (raw: Record<string, unknown>, connection: AbortSignal, refreshRoot?:string) => {
       const args = argsSchema.parse(raw)
+      if (args.limit !== undefined && args.action !== 'read')
+        throw new WorkbenchError('INVALID_INPUT', 'limit 仅用于 read，表示本次最多读取的行数。', 400)
       if (args.inventory !== undefined && args.action !== 'list')
         throw new WorkbenchError('INVALID_INPUT', '仅 list 可按清单核对规格。', 400)
       if ((args.action !== 'read' && args.digest !== undefined) ||
@@ -448,17 +451,7 @@ export class BotHomeService {
         service.cancel.abort()
         return { text: JSON.stringify(await service.done) }
       }
-      const member = map.members.find(candidate => candidate.key === args.project)
-      if (!member) {
-        const availableKeys = visibleMembers(map).map(candidate => candidate.key).join('、')
-        throw new WorkbenchError(
-          'INVALID_INPUT',
-          availableKeys
-            ? `请传 project 参数指定当前 Home 地图中的成员标识（可用成员：${availableKeys}）。`
-            : '请使用当前 Home 地图中的成员标识。',
-          400,
-        )
-      }
+      const member = resolveHomeMember(map, args.project, args.action)
       if (declinedMembers.has(member.key)) throw new WorkbenchError('CANCELED', '本轮已暂缓选择或恢复该工程，可继续处理其他成员。', 409)
       if (args.action === 'run' && args.background && this.services.has(serviceKey)) {
         throw new WorkbenchError('CONFLICT', '该成员已有运行中的本地服务。', 409)
@@ -576,6 +569,9 @@ export class BotHomeService {
       const within = (dirs: string[], rel: string) => dirs.some(dir => rel === dir || rel.startsWith(dir + '/'))
       const allowed = (rel: string) => (!target.allowedDirectories || within(target.allowedDirectories, rel)) &&
         (folder.mode !== 'selected' || within(Object.keys(folder.directories), rel))
+      const intersects = (dirs: string[], rel: string) => within(dirs, rel) || dirs.some(dir => dir.startsWith(rel + '/'))
+      const mayDescend = (rel: string) => (!target.allowedDirectories || intersects(target.allowedDirectories, rel)) &&
+        (folder.mode !== 'selected' || intersects(Object.keys(folder.directories), rel))
       const recheck = async (writing = false) => {
         const fresh = await authorize(writing)
         if (writing && fresh.permission === 'readOnly' || JSON.stringify(fresh.folder) !== JSON.stringify(folder)) {
@@ -603,6 +599,8 @@ export class BotHomeService {
         const pageLedger = pages.get(ledgerKey) ?? new Map()
         pages.set(ledgerKey, pageLedger)
         const bridge = await startEditServer({
+          homeFile: action === 'list_files' || input === args && action === 'read'
+            ? { project: member.key, mayDescend, lineLimit: args.limit } : undefined,
           pageLedger, resultBatch: options.resultBatch, getContextWatermark: options.getContextWatermark,
           searchVersions: searches.get(ledgerKey),
           verifyToolAccess: action === 'list_files' && input.inventory === true ? async () => recheck() : undefined,
@@ -746,9 +744,6 @@ export class BotHomeService {
         await recheck()
         let result: { text: string, isError?: boolean, errorCode?: string }
         if (args.action === 'search') {
-          const intersects = (dirs: string[], rel: string) => within(dirs, rel) || dirs.some(dir => dir.startsWith(rel + '/'))
-          const mayDescend = (rel: string) => (!target.allowedDirectories || intersects(target.allowedDirectories, rel)) &&
-            (folder.mode !== 'selected' || intersects(Object.keys(folder.directories), rel))
           const hits = new Map<string, string>()
           const text = await searchWorkspaceFiles(target.root, args.path, args.query!, allowed, mayDescend, signal, hits, options.resultBatch)
           await recheck()
@@ -774,8 +769,7 @@ export class BotHomeService {
 
     const invoke = (raw: Record<string, unknown>, signal: AbortSignal) => {
       const next = queue.then(() => run(raw, signal)).catch((error: unknown) => ({
-        text: error instanceof z.ZodError ? 'Home 参数无效。' + (error.issues[0]?.path[0] === 'query'
-          ? 'query 请传不超过 256 字符的单行关键词。' : homeActionHint(mode)) :
+        text: error instanceof z.ZodError ? homeInputHint(error.issues[0]?.path[0]?.toString(), mode) :
           error instanceof WorkbenchError ? error.message : 'Home 操作失败，请核对检出或命令结果。',
         isError: true, errorCode: error instanceof z.ZodError ? 'invalid_input' : error instanceof WorkbenchError ? error.code.toLowerCase() : 'home_operation_failed',
       }))

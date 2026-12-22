@@ -11,6 +11,20 @@ export function visibleMembers(map: WorkspaceMap) {
   return map.members.filter(member => !map.productLayout || member.choices.some(c => c.active && !c.denied))
 }
 
+// A repository name is only a hint for non-mutating calls. Never choose a checkout here.
+export function resolveHomeMember(map: WorkspaceMap, project: string | undefined, action: string) {
+  const exact = map.members.find(member => member.key === project)
+  if (exact) return exact
+  const visible = visibleMembers(map)
+  const matches = project ? map.members.filter(member => !member.extra && member.repositoryName === project) : []
+  const alias = matches.length === 1 && visible.includes(matches[0]) && !matches[0].reason &&
+    matches[0].choices.some(choice => !choice.denied && choice.disposition !== 'archived') ? matches[0] : undefined
+  if (alias && ['select', 'list', 'read', 'search'].includes(action)) return alias
+  const hint = alias ? '请使用成员标识 project=' + alias.key + '。'
+    : '请传 project 指定 Home 成员标识。可用成员：' + visible.map(member => member.key).join('、')
+  throw new WorkbenchError('INVALID_INPUT', hint, 400)
+}
+
 export type ScopeAccess = (projectId: string | undefined, mode: 'read' | 'write') => Promise<void>
 export type WorkspaceChoice = BotHomeMember['choices'][number] & {
   identity?: string; denied?: string; viewOnly?: boolean; allowedDirectories?: string[]; source?: 'project' | 'home' | 'manual'

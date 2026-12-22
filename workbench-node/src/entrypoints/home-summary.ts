@@ -35,6 +35,7 @@ interface CachedSqliteProjection {
   readonly revision: number
   readonly expiresAt: number
   readonly lookup: ProjectLookup
+  readonly dismissedRecoveries: Array<{ jobId: string; title: string }>
   readonly urgentBlockers: HomeUrgentBlocker[]
   readonly aiAttention: HomeAiAttentionItem[]
   readonly running: HomeRunningItem[]
@@ -112,6 +113,7 @@ export class HomeSummaryAggregator {
     }
 
     const allUrgent: HomeUrgentBlocker[] = []
+    const dismissedRecoveries: CachedSqliteProjection['dismissedRecoveries'] = []
     const urgentSeen = new Set<string>()
     const urgentRecoveryJobIds = new Set<string>()
     const urgentQueueItemIds = new Set<string>()
@@ -169,16 +171,21 @@ export class HomeSummaryAggregator {
     if (isLocalOrOwner) {
       const recoveryJobs = (() => {
         try {
-          return ctx.jobLedger.listRecoveryRequiredJobs()
+          return ctx.jobLedger.listRecoveryReminders()
         } catch (cause) {
           warnHomeSummary('recovery-jobs', cause)
           return []
         }
       })()
-      for (const job of recoveryJobs) {
+      for (const { job, revision, dismissed } of recoveryJobs) {
         const id = typeof job.id === 'string' ? job.id : ''
         if (!id) continue
         urgentRecoveryJobIds.add(id)
+        const title = typeof job.title === 'string' && job.title ? job.title : '异常中断作业待恢复收口'
+        if (dismissed) {
+          dismissedRecoveries.push({ jobId: id, title })
+          continue
+        }
         const pid = resolveJobProjectId(job, lookup)
         const pname = pid ? lookup.nameById.get(pid) ?? null : null
         const errMsg = extractErrorMessage(job.error)
@@ -186,7 +193,8 @@ export class HomeSummaryAggregator {
           id: `recovery:${id}`,
           kind: 'recovery_required',
           severity: 'error',
-          title: typeof job.title === 'string' && job.title ? job.title : '异常中断作业待恢复收口',
+          title,
+          ...(!session.readOnly ? { recoveryDismissal: { jobId: id, revision } } : {}),
           detail: errMsg || '该作业重启后待人工核实，将阻塞所属工程后续写入。',
           projectId: pid,
           projectName: pname,
@@ -432,6 +440,7 @@ export class HomeSummaryAggregator {
       expiresAt: nowMs + SUMMARY_CACHE_TTL_MS,
       lookup,
       urgentBlockers: allUrgent,
+      dismissedRecoveries,
       aiAttention: allAiAttention,
       running: allRunning,
       activeJobsProjectIds,
@@ -543,6 +552,7 @@ export class HomeSummaryAggregator {
       scopeProjectId: scopeProjectId ?? null,
       urgentBlockers: visibleUrgent.slice(0, URGENT_PREVIEW_LIMIT),
       urgentTotal: visibleUrgent.length,
+      ...(!scopeProjectId && base.dismissedRecoveries.length ? { dismissedRecoveries: base.dismissedRecoveries } : {}),
       scopedUrgentHiddenCount,
       aiAttention: {
         total: visibleAiAttention.length,

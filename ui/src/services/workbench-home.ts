@@ -44,6 +44,7 @@ export interface HomeUrgentBlocker {
   projectId: string | null
   projectName: string | null
   scope: 'project' | 'global'
+  recoveryDismissal?: { jobId: string; revision: string }
   expiresAt?: string
   updatedAt: string
   actionLabel: string
@@ -69,6 +70,12 @@ export interface HomeAiAttentionItem {
   reminderDismissed?: boolean
   delegationRemoval?: { taskId: string; revision: string }
   watcherId?: string
+}
+
+export function dismissRecoveryReminder({ jobId, revision }: NonNullable<HomeUrgentBlocker['recoveryDismissal']>) {
+  return apiRequest<{ dismissed: boolean }>(`/api/jobs/${encodeURIComponent(jobId)}/dismiss-recovery-reminder`, {
+    body: { revision },
+  })
 }
 
 export function removeDelegationAttention({ taskId, revision }: NonNullable<HomeAiAttentionItem['delegationRemoval']>) {
@@ -115,6 +122,7 @@ export interface WorkbenchHomeSummary {
   revision: number
   scopeProjectId: string | null
   urgentBlockers: HomeUrgentBlocker[]
+  dismissedRecoveries?: Array<{ jobId: string; title: string }>
   urgentTotal?: number
   scopedUrgentHiddenCount: number
   aiAttention: {

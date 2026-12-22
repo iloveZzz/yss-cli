@@ -47,6 +47,7 @@ export interface HomeUrgentBlocker {
   projectId: string | null
   projectName: string | null
   scope: 'project' | 'global'
+  recoveryDismissal?: { jobId: string; revision: string }
   expiresAt?: string
   updatedAt: string
   actionLabel: string
@@ -137,6 +138,7 @@ export interface WorkbenchHomeSummaryResponse {
   revision: number
   scopeProjectId: string | null
   urgentBlockers: HomeUrgentBlocker[]
+  dismissedRecoveries?: Array<{ jobId: string; title: string }>
   urgentTotal: number
   scopedUrgentHiddenCount: number
   aiAttention: {

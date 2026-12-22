@@ -993,7 +993,7 @@
   line-height: 1;
 }
 .bot-conversation-shell { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.bot-conversation { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.bot-conversation { scrollbar-gutter: stable; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .bot-conversation-shell .bot-latest-pill {
   position: absolute;
   inset-block-end: 12px;
@@ -1203,50 +1203,10 @@
   padding-block: 5px;
   margin-block: 2px;
 }
-.bot-round-optimistic {
-  animation: bot-round-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-.bot-avatar-live {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-}
-.bot-avatar-live[data-active="true"]::after {
-  content: '';
-  position: absolute;
-  inset: -3px;
-  border-radius: 999px;
-  border: 1.5px solid color-mix(in srgb, var(--primary) 52%, transparent);
-  animation: bot-avatar-halo 1.8s ease-out infinite;
-  pointer-events: none;
-}
 .bot-round-heading {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-}
-.bot-live-status {
-  grid-column: 1;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  height: 24px;
-  padding-inline-start: 9px;
-  color: var(--workbench-secondary);
-  font-size: 12px;
-  line-height: 18px;
-  overflow: hidden;
-}
-.bot-live-status::before {
-  content: '';
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--workbench-action);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--workbench-action) 10%, transparent);
 }
 .bot-round-heading .bot-live-trace {
   grid-column: 2;
@@ -1256,42 +1216,6 @@
   color: var(--workbench-secondary);
 }
 .bot-round-heading .bot-live-trace:is(:hover, :focus-visible) { color: var(--workbench-action); }
-@media (prefers-reduced-motion: no-preference) {
-  .bot-live-status::before { animation: bot-live-breathe 1.8s ease-in-out infinite; }
-  .bot-live-enter-active, .bot-live-leave-active {
-    transition: opacity 120ms ease, height 160ms var(--workbench-motion-ease, ease-out);
-  }
-  .bot-live-enter-from, .bot-live-leave-to { height: 0; opacity: 0; }
-}
-@keyframes bot-live-breathe {
-  0%, 100% { opacity: .52; transform: scale(.86); }
-  50% { opacity: 1; transform: scale(1); }
-}
-/* Inline streaming caret is now rendered precisely at the active tail inside AssistantMarkdown.vue */
-@keyframes bot-round-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-@keyframes bot-avatar-halo {
-  0% {
-    opacity: 0.72;
-    transform: scale(0.96);
-  }
-  70% {
-    opacity: 0;
-    transform: scale(1.28);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.28);
-  }
-}
 @keyframes bot-caret-blink {
   0%, 45% {
     opacity: 1;
@@ -1301,9 +1225,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .bot-round-optimistic,
-  .bot-input[data-pulse="true"],
-  .bot-avatar-live[data-active="true"]::after {
+  .bot-input[data-pulse="true"] {
     animation: none;
   }
 }
@@ -1337,7 +1259,7 @@
   overflow-wrap: anywhere;
 }
 .bot-user-actions { flex: none; display: flex; align-items: center; }
-.bot-user-actions [data-slot="button"] {
+.bot-user-actions > :is([data-slot="button"], span) {
   inline-size: 32px;
   block-size: 32px;
   color: var(--muted-foreground);
@@ -4482,9 +4404,11 @@
 @media (width < 960px) {
   .pi-workspace.bot-workbench { padding: 0; }
 }
+@media (width < 720px), (pointer: coarse) {
+  .bot-user-actions > :is([data-slot="button"], span) { inline-size: 44px; block-size: 44px; }
+}
 @media (width < 600px), (pointer: coarse) {
   .pi-workspace.bot-workbench .pi-bar.bot-top { --bot-top-target: 44px; }
-  .bot-user-actions [data-slot="button"] { inline-size: 44px; block-size: 44px; }
   .bot-round-actions [data-slot="button"], .bot-round-read-error [data-slot="button"] { min-block-size: 44px; }
 }
 @media (width < 700px) {
@@ -5467,13 +5391,6 @@
 .bot-user-images[data-count="6"] {
   grid-template-columns: repeat(3, minmax(0, 118px));
 }
-.bot-user-images-optimistic {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 10px 0;
-}
-
 /* Unified topbar fusion styles for Bot workspace */
 .bot-topbar-center-wrap {
   display: flex;

@@ -51,6 +51,33 @@ export function listRecoveryRequiredJobs(store: WorkbenchStore): ModelRow[] {
     .sort((a, b) => String(a.id ?? '').localeCompare(String(b.id ?? '')))
 }
 
+// Acknowledgement belongs to one version of the alert, never to the job's lifecycle.
+function reminderRevision(job: ModelRow): string {
+  return sha256(JSON.stringify(job))
+}
+
+export function listRecoveryReminders(store: WorkbenchStore) {
+  return listRecoveryRequiredJobs(store).map(job => {
+    const revision = reminderRevision(job)
+    const dismissed = store.extensionById('recoveryReminderDismissal', String(job.id))?.revision === revision
+    return { job, revision, dismissed }
+  })
+}
+
+export function dismissRecoveryReminder(store: WorkbenchStore, jobId: string, revision: string) {
+  return store.mutateExtension(() => {
+    const job = store.extensionById('job', jobId)
+    if (job?.status !== 'recoveryRequired' || reminderRevision(job) !== revision) {
+      throw new WorkbenchError('CONFLICT', '作业状态已变化，请查看最新提醒。', 409)
+    }
+    const changed = store.extensionById('recoveryReminderDismissal', jobId)?.revision !== revision
+    if (changed) {
+      store.writeExtension('recoveryReminderDismissal', jobId, { id: jobId, revision, dismissedAt: new Date().toISOString() })
+    }
+    return { changed, result: { dismissed: true } }
+  })
+}
+
 export function resolveRecoveryJob(store: WorkbenchStore, jobId: string, body: unknown): ModelRow {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new WorkbenchError('INVALID_INPUT', '待核对作业终态处置格式无效。', 400)

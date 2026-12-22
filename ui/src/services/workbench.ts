@@ -289,6 +289,7 @@ export async function apiRequest<T>(
     persistInBrowser?: boolean
     retainOnConflict?: boolean
     trackIntent?: false
+    keepalive?: boolean
   } = {}
 ): Promise<T> {
   const authHeaders = sessionHeaders()
@@ -341,6 +342,7 @@ export async function apiRequest<T>(
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: options.signal,
+        keepalive: options.keepalive,
         priority: options.priority
       })
       if (response.status === 401) {

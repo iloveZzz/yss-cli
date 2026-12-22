@@ -23,11 +23,13 @@ import { dismissBotReminders, markBotWatcherRead } from '@/services/workbench-bo
 import {
   aiSourceKindLabel,
   blockerKindLabel,
+  dismissRecoveryReminder,
   facilityAlertRoute,
   formatCountdownLabel,
   type HomeAiAttentionItem,
   type HomeFacilityAlert,
   type HomeRouteTarget,
+  type HomeUrgentBlocker,
   type WorkbenchHomeSummary,
 } from '@/services/workbench-home'
 
@@ -50,6 +52,7 @@ const open = shallowRef(false)
 const filter = shallowRef<ReminderFilter>('all')
 const navigatingId = shallowRef('')
 const actingId = shallowRef('')
+const confirmingRevision = shallowRef('')
 const retryingDrafts = shallowRef(false)
 const actionError = shallowRef('')
 const trigger = useTemplateRef<InstanceType<typeof Button>>('trigger')
@@ -205,11 +208,13 @@ function setActionError(message: string) {
 
 function selectFilter(value: unknown) {
   if (value !== 'all' && value !== 'urgent' && value !== 'ai') return
+  confirmingRevision.value = ''
   filter.value = value
   if (list.value) list.value.scrollTop = 0
 }
 
 function changeOpen(value: boolean) {
+  confirmingRevision.value = ''
   open.value = value
   if (value) {
     restoreTrigger = true
@@ -301,6 +306,24 @@ async function markWatcherRead(item: HomeAiAttentionItem) {
     actingId.value = ''
   }
   await restoreFocusAfterAiRemoval(previousFocus, item.id, index)
+}
+
+async function clearRecoveryReminder(blocker: HomeUrgentBlocker) {
+  const target = blocker.recoveryDismissal
+  if (!target || confirmingRevision.value !== target.revision || dshReadOnlyView.value || busy.value) return
+  actingId.value = blocker.id
+  actionError.value = ''
+  try {
+    await dismissRecoveryReminder(target)
+  } catch (cause) {
+    setActionError(errorMessage(cause))
+  } finally {
+    confirmingRevision.value = ''
+    actingId.value = ''
+    await props.refreshReminders()
+  }
+  await nextTick()
+  if (open.value && document.activeElement === document.body) heading.value?.focus()
 }
 
 async function dismissAiReminder(item: HomeAiAttentionItem) {
@@ -486,6 +509,27 @@ async function dismissAiReminder(item: HomeAiAttentionItem) {
                   {{ navigatingId === blocker.id ? '正在打开…' : blocker.actionLabel }}
                   <ArrowUpRight :size="14" aria-hidden="true" />
                 </Button>
+                <Button
+                  v-if="blocker.recoveryDismissal && !dshReadOnlyView"
+                  type="button" size="sm" variant="ghost" class="text-muted-foreground"
+                  :disabled="busy"
+                  :aria-expanded="confirmingRevision === blocker.recoveryDismissal.revision"
+                  @click="confirmingRevision = confirmingRevision === blocker.recoveryDismissal.revision ? '' : blocker.recoveryDismissal.revision"
+                >
+                  清理提醒
+                </Button>
+              </div>
+              <div
+                v-if="blocker.recoveryDismissal && !dshReadOnlyView && confirmingRevision === blocker.recoveryDismissal.revision"
+                class="rounded-md bg-muted p-3 text-xs"
+              >
+                <p>仅清理这条提醒，保留作业记录和工程写保护。之后可在「已清理的中断提醒」中继续核对。</p>
+                <div class="mt-2 flex justify-end gap-2">
+                  <Button type="button" variant="outline" size="sm" :disabled="busy" @click="confirmingRevision = ''">取消</Button>
+                  <Button type="button" size="sm" :disabled="busy" @click="clearRecoveryReminder(blocker)">
+                    {{ actingId === blocker.id ? '正在清理…' : '确认清理' }}
+                  </Button>
+                </div>
               </div>
             </li>
 
@@ -589,6 +633,21 @@ async function dismissAiReminder(item: HomeAiAttentionItem) {
           </p>
         </section>
 
+        <details v-if="filter !== 'ai' && !expired && summary?.dismissedRecoveries?.length" class="mt-4 text-xs text-muted-foreground">
+          <summary class="cursor-pointer py-2">已清理的中断提醒（{{ summary.dismissedRecoveries.length }}）</summary>
+          <ul class="workbench-reminders-list">
+            <li v-for="job in summary.dismissedRecoveries" :key="job.jobId" class="workbench-reminders-row">
+              <span class="wrap-anywhere">{{ job.title }}</span>
+              <Button
+                type="button" size="sm" variant="ghost" class="justify-self-start"
+                :disabled="busy"
+                @click="openRoute({ path: '/bots', query: { recovery: job.jobId } }, job.jobId)"
+              >
+                核对中断状态 <ArrowUpRight :size="14" aria-hidden="true" />
+              </Button>
+            </li>
+          </ul>
+        </details>
       </div>
     </SheetContent>
   </Sheet>

@@ -107,6 +107,7 @@ export interface RoundDelegationContext {
 }
 
 export interface RoundInternalOptions {
+  readonly localHandoffSend?: boolean
   taskAccess?: TaskAccess
   singleWaitingMember?: boolean
   retryImages?: string[]
