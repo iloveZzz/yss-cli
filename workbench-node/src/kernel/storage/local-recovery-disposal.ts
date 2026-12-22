@@ -1,9 +1,9 @@
 import { z } from 'zod'
-const DELIVERY_REQUEST_KIND = 'deliveryRequest'
-const DELIVERY_TASK_KIND = 'botDelivery'
 import { sha256, WorkbenchError } from '../../protocol.js'
 import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from '../../protocol/wire.js'
 import type { ModelRow, WorkbenchStore } from '../../store.js'
+const DELIVERY_REQUEST_KIND = 'deliveryRequest'
+const DELIVERY_TASK_KIND = 'botDelivery'
 
 const ATTENTION_REVIEWED_KIND = 'botAttentionReviewed'
 
@@ -97,6 +97,14 @@ export function resolveRecoveryJob(store: WorkbenchStore, jobId: string, body: u
       const existingInTx = store.findReceipt(receiptKey, fingerprint)
       if (existingInTx) return { changed: false, result: existingInTx }
     }
+    const original = store.extensionById('job', jobId)
+    const deliveryId = (current.agentSelection as ModelRow | undefined)?.deliveryId
+    if (!original || original.status !== 'recoveryRequired' || original.requestId !== current.requestId ||
+        original.updatedAt !== current.updatedAt ||
+        store.extensionRows('activeProcessLease').some(lease => !lease.closedAt &&
+          (lease.jobId === jobId || (deliveryId && lease.deliveryId === deliveryId)))) {
+      throw new WorkbenchError('CONFLICT', '原作业已更新或仍有进程占用，请重新核对。', 409)
+    }
     store.writeExtension('job', jobId, updated)
     store.writeExtension(ATTENTION_REVIEWED_KIND, jobId, {
       reviewed: true,
@@ -108,12 +116,14 @@ export function resolveRecoveryJob(store: WorkbenchStore, jobId: string, body: u
     const jobRequestId = typeof current.requestId === 'string' ? current.requestId : null
     for (const kind of [DELIVERY_TASK_KIND, DELIVERY_REQUEST_KIND] as const) {
       for (const recRow of store.extensionRows(kind)) {
+        if (kind === DELIVERY_TASK_KIND && (!deliveryId || recRow.id !== deliveryId)) continue
         const attempts = Array.isArray(recRow.attempts) ? (recRow.attempts as ModelRow[]) : []
         let modified = false
         for (const attempt of attempts) {
           const matches = attempt && (
-            attempt.jobId === jobId ||
-            (jobRequestId !== null && attempt.requestId === jobRequestId)
+            (attempt.jobId === jobId && (!jobRequestId || attempt.requestId === jobRequestId)) ||
+            (!attempt.jobId && jobRequestId && attempt.requestId === jobRequestId &&
+              (recRow.id === deliveryId || (deliveryId && recRow.deliveryId === deliveryId)))
           )
           if (matches && !attempt.settledLocallyAt) {
             attempt.settledLocallyAt = now
@@ -122,6 +132,16 @@ export function resolveRecoveryJob(store: WorkbenchStore, jobId: string, body: u
           }
         }
         if (modified && typeof recRow.id === 'string') {
+          if (kind === DELIVERY_TASK_KIND) {
+            if (typeof recRow.version !== 'number') throw new WorkbenchError('CONFLICT', '原任务版本无法核实。', 409)
+            recRow.version++
+            if (['running', 'canceling', 'admissionPending', 'stopPending'].includes(String(recRow.status)) &&
+                (!recRow.dispatchRequestId || recRow.dispatchRequestId === jobRequestId) &&
+                !attempts.some(a => a.jobId && !a.settledLocallyAt)) {
+              recRow.status = recRow.status === 'canceling' ? 'canceled' : 'review'
+              delete recRow.dispatchRequestId
+            }
+          }
           store.writeExtension(kind, recRow.id, { ...recRow, attempts, updatedAt: now })
         }
       }

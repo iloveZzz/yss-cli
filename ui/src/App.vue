@@ -272,14 +272,6 @@ const topBarContext = computed<{ breadcrumbs: TopBarCrumb[]; title: string }>(()
       ? { breadcrumbs: [{ label: 'Issues', to: '/issues' }], title: project.name }
       : { breadcrumbs: [], title: 'Issues' }
   }
-  if (path.startsWith('/jobs')) {
-    return route.params.jobId
-      ? { breadcrumbs: [{ label: '工作台', to: '/workbench' }, { label: '执行记录', to: '/jobs' }], title: '执行详情' }
-      : { breadcrumbs: [{ label: '工作台', to: '/workbench' }], title: '执行记录' }
-  }
-  if (path.startsWith('/bots/deliveries')) {
-    return { breadcrumbs: [{ label: 'Bot 工作区', to: '/bots' }], title: '工程任务' }
-  }
   if (path === '/settings') {
     return { breadcrumbs: [], title: '本机设置' }
   }

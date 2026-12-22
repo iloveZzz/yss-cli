@@ -1,3 +1,4 @@
+import { retiredDelivery } from '../../../protocol/retired-delivery.js'
 import type { ActiveTurnGuideInput } from '../../../protocol/contracts/mobile.js'
 import type { TaskAccess } from '../../../protocol/contracts/bot-access.js'
 import { z } from 'zod'
@@ -111,6 +112,7 @@ export class BotQueuedNotesService {
 
   enqueue(body: unknown, actor?: { delegatedBy?: string | null; manualRequestId?: string; draft?: ModelRow; continueOnce?: boolean; originalDeliveryTag?: string; channelDeliveryTag?: string; taskAccess?: TaskAccess; projectId?: string | null }): StoredQueuedNote {
     const input = (actor?.draft ? enqueueNoteSchema.extend({ content: z.string().trim().max(32768) }) : enqueueNoteSchema).parse(body)
+    if (input.targetKind === 'mandate') retiredDelivery()
     const ordinary = actor?.manualRequestId ? this.list({ targetKind: 'conversation', targetId: input.targetId }) : []
     if (actor?.continueOnce && ordinary.length)
       throw new WorkbenchError('CONCURRENT_CHANGE', '队列已有消息，请取消一次接续后再排队。', 409)
@@ -159,6 +161,7 @@ export class BotQueuedNotesService {
 
   edit(id: string, body: unknown, actor?: { delegatedBy?: string | null }): StoredQueuedNote {
     const note = this.get(id)
+    if (note.targetKind === 'mandate') retiredDelivery()
     if (note.transfer) throw locked()
     if (actor?.delegatedBy && note.targetKind === 'conversation') {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止编辑个人单聊队列条目。', 403)
@@ -213,6 +216,7 @@ export class BotQueuedNotesService {
   /** FR-04.3: Explicit operator opt-in to requeue retained notes after Mandate manual resume/revision (never auto-consumed). */
   requeueRetained(id: string, channel = false): StoredQueuedNote {
     const note = this.get(id)
+    if (note.targetKind === 'mandate') retiredDelivery()
     if (note.transfer) throw locked()
     if (note.status !== 'unconsumed_retained') {
       throw new WorkbenchError('CONFLICT', `仅 unconsumed_retained 状态允许显式重新入队（当前：${note.status}）。`, 409)
@@ -236,35 +240,7 @@ export class BotQueuedNotesService {
     consumed: StoredQueuedNote[]
     promptSection: string | null
   } {
-    const pending = this.allNotes().filter(
-      n => n.targetKind === 'mandate' && n.targetId === mandateId && n.status === 'queued',
-    )
-    if (pending.length === 0) return { consumed: [], promptSection: null }
-    const now = new Date().toISOString()
-    const consumed: StoredQueuedNote[] = []
-    this.store.mutateExtension(() => {
-      for (const note of pending) {
-        const next: StoredQueuedNote = {
-          ...note,
-          revision: note.revision + 1,
-          status: 'consumed',
-          consumedAt: now,
-          consumedInSubTurn: subTurnNo,
-          updatedAt: now,
-        }
-        this.store.writeExtension(BOT_QUEUED_NOTE_KIND, note.id, next as unknown as ModelRow)
-        consumed.push(next)
-      }
-      return { changed: true, result: { count: consumed.length } }
-    })
-    this.onChanged?.()
-    const lines = consumed.map((n, i) => `${i + 1}. [${n.author} @ ${n.createdAt}] ${n.content}`)
-    const promptSection = [
-      '# 操作者队列补充业务说明（下轮生效，不扩权不加预算）',
-      '以下补充说明仅用于细化业务理解，严禁据此越过既有写入路径白名单、跳过必跑受控验证项或突破预算上限：',
-      ...lines,
-    ].join('\n')
-    return { consumed, promptSection }
+    return { consumed: [], promptSection: null }
   }
 
   /** FR-04.3: Retain unconsumed notes when target freezes, terminates, revokes, suspends, pauses, or fails abnormally. */

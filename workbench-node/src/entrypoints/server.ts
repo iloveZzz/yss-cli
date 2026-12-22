@@ -366,7 +366,6 @@ export async function startServer(
     botDelegation.startupReconcile()
     await delivery.startupReconcile()
     queue.startupReconcile()
-    mandates.startupReconcile()
     coordinatorMandates.startupReconcile()
     watchers.startupReconcile()
     cognitiveReviews.startupReconcile()
@@ -457,7 +456,6 @@ export async function startServer(
 
     const accountUnclosedWriters = () => {
       queue.startupReconcile()
-      mandates.startupReconcile()
     }
     lifetime.add('writers', async () => {
       await Promise.all([delivery.close(), botRounds.close(), mandates.close(), engineering.close(), setupGuide.close()])
@@ -473,7 +471,6 @@ export async function startServer(
     lifetime.add('trace-diagnosis', () => ctx.traceDiagnosis.close())
     lifetime.add('pi-manager', () => { piManager.close() })
 
-    triage.startPolling(true)
     health.start()
     lifetime.add('health-probe', () => { health.stop() })
     lifetime.add('automation', () => services.automation.close())

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { getRoot, projectFile, readLocal } from '../../../../kernel/app-paths.js'
 import { sha256 } from '../../../../protocol.js'
 import { evidenceStages, type SpecEvidence, type SpecReader } from '../../../../protocol/spec-reader.js'
-import { documentTitle, readClauses, specMetadata } from '../../../spec-governance/index.js'
+import { documentTitle, readClauses, readPrimaryEvidence, readerMetadata } from '../../../spec-governance/index.js'
 import { fingerprint, id, type Account, type Configuration, type Grant, type Locator } from '../../domain/team-protocol.js'
 import type { LegacyEvidence } from './legacy-evidence.js'
 
@@ -136,8 +136,9 @@ export function teamReader(spec: TeamSpec, project: Project, access: Access): Sp
       Object.assign(reader, readClauses(body))
       reader.evidence.push({ id: 'text:' + reader.version, stages: ['spec'], clauses: [], source: reader.sourcePath,
         observation: reader.title, kind: '规格正文', version: reader.version })
+      readPrimaryEvidence(reader)
       try {
-        if (/<!--\s*yss-spec/.test(body) && !specMetadata(body)) throw new Error()
+        if (/<!--\s*yss-spec/.test(body) && !readerMetadata(body)) throw new Error()
       } catch { reader.notices.push('规格元数据无法完整读取，正文仍可阅读。') }
     } catch { reader.notices.push('主规格原文暂不可读。') }
   }

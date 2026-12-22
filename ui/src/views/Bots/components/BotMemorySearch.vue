@@ -8,7 +8,7 @@ import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Dialog, DialogContent, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogTitle, DialogDescription, DialogFooter, useDialogSnapshot } from '@/components/ui/dialog'
 import SingleSelect from '@/components/SingleSelect.vue'
 import { ApiError, dateLabel, errorMessage } from '@/services/workbench'
 import {
@@ -52,6 +52,7 @@ const project = computed(() => props.projects.find(p => p.id === pid.value))
 const status = ref<DesktopMemoryStatus>()
 const error = ref(''), controlError = ref(''), busy = ref(false), managing = ref(false)
 const dialog = ref<'enable'|'disable'>()
+const { displayed: shownDialog, release: releaseDialog } = useDialogSnapshot(() => dialog.value)
 const selected = ref<BotSearchHit>()
 const groups = ['primary','related'] as const
 const groupNames = { primary:'主要结果', related:'相关线索' }
@@ -529,10 +530,10 @@ function origin(hit:BotSearchHit) {
       </aside>
     </div>
     <Dialog :open="!!dialog" @update:open="open => { if (!open && !managing) dialog = undefined }">
-      <DialogContent v-if="status && project" class="memory-confirm" :show-close-button="!managing" @close-auto-focus.prevent="restoreFocus">
-        <DialogTitle class="pr-7">{{ dialog === 'enable' ? '启用本机增强检索' : '停用并清理增强副本' }}</DialogTitle>
+      <DialogContent v-if="status && project" class="memory-confirm" :show-close-button="!managing" @close-auto-focus.prevent="releaseDialog(); restoreFocus()">
+        <DialogTitle class="pr-7">{{ shownDialog === 'enable' ? '启用本机增强检索' : '停用并清理增强副本' }}</DialogTitle>
         <DialogDescription>{{ project.name }} · {{ project.rootPath || project.id }}</DialogDescription>
-        <template v-if="dialog === 'enable'">
+        <template v-if="shownDialog === 'enable'">
           <div class="preview">
             <div class="row"><BookOpen :size="15" />项目共享事实 <b class="ml-auto">{{ status.facts }} 条</b></div>
             <div class="row"><LockKeyhole :size="15" />工程私用记忆 <b class="ml-auto">{{ status.personal }} 条</b></div>
@@ -543,8 +544,8 @@ function origin(hit:BotSearchHit) {
         <p v-else>立即停止本工程增强读写，清理检索副本和向量。保留 YSS 原件、原搜索、预置模型和其他工程资料。</p>
         <DialogFooter>
           <Button variant="outline" :disabled="managing" @click="dialog = undefined">取消</Button>
-          <Button :variant="dialog === 'enable' ? 'default' : 'destructive'" :disabled="managing" @click="dialog && refresh(dialog)">
-            {{ managing ? '正在提交…' : dialog === 'enable' ? '确认启用' : '确认停用并清理' }}
+          <Button :variant="shownDialog === 'enable' ? 'default' : 'destructive'" :disabled="managing" @click="dialog && refresh(dialog)">
+            {{ managing ? '正在提交…' : shownDialog === 'enable' ? '确认启用' : '确认停用并清理' }}
           </Button>
         </DialogFooter>
       </DialogContent>

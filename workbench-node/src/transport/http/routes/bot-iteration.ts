@@ -1,3 +1,4 @@
+import { retiredDelivery } from '../../../protocol/retired-delivery.js'
 import { requireBotDetail } from './bot-projection.js'
 import { registerBotWatcherRoutes } from './bot-watchers.js'
 import { registerBotQueuedNotesRoutes } from './bot-queued-notes.js'
@@ -41,7 +42,6 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
 
   registerBotWatcherRoutes(app, ctx)
 
-  // === FR-16 / AC-20: MR Review Drafts (pending_approval -> explicit human approve-post, zero blind post) ===
   app.get('/api/bots/mr-review-drafts', (request, response) => {
     const actor = extractActor(request)
     const deliveryId = typeof request.query.deliveryId === 'string' && request.query.deliveryId
@@ -64,49 +64,14 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
     })
   })
 
-  app.post('/api/bots/mr-review-drafts/:id/approve-post', async (request, response, next) => {
-    try {
-      const actor = extractActor(request)
-      const bodyObj = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
-      const editedMarkdown = typeof bodyObj.reportMarkdown === 'string' ? bodyObj.reportMarkdown : undefined
-      const updated = await ctx.mrReviewDrafts.approveAndPost(opaqueId.parse(request.params.id), {
-        editedMarkdown,
-        actor: { delegatedBy: actor.delegatedBy, readOnly: !actor.hasProjectReportPermission },
-        verifyRemoteState: async (draft) => {
-          const refreshed = await ctx.triage.refresh(draft.deliveryId, undefined, { useLlm: false })
-          if (refreshed.binding.status === 'auth_revoked' || refreshed.binding.status === 'unbound') {
-            return {
-              mrStatus: 'open',
-              headSha: refreshed.headSha ?? refreshed.binding.lastHeadSha ?? null,
-              authValid: false,
-              authError: refreshed.error?.message || '远端 MR 绑定或登录凭证已失效，已中止外发。',
-            }
-          }
-          if (refreshed.error) {
-            return {
-              mrStatus: 'open',
-              headSha: refreshed.headSha ?? refreshed.binding.lastHeadSha ?? null,
-              authValid: false,
-              authError: refreshed.error.message,
-            }
-          }
-          const mrStatus = (refreshed.binding.lastMrStatus === 'merged' || refreshed.binding.lastMrStatus === 'closed')
-            ? refreshed.binding.lastMrStatus
-            : 'open'
-          return {
-            mrStatus,
-            headSha: refreshed.headSha ?? refreshed.binding.lastHeadSha ?? null,
-            authValid: true,
-          }
-        },
-        postComment: async (draft, commentBody) => {
-          return await ctx.triage.postApprovedReviewComment(draft.deliveryId, commentBody)
-        },
-      })
-      response.json(updated)
-    } catch (error) {
-      next(error)
+  app.post('/api/bots/mr-review-drafts/:id/approve-post', request => {
+    const actor = extractActor(request)
+    if (!actor.hasProjectReportPermission || actor.delegatedBy) throw new WorkbenchError('FORBIDDEN', '只读模式或受托账号禁止审批外发 MR 审查评论。', 403)
+    const draft = ctx.mrReviewDrafts.get(opaqueId.parse(request.params.id))
+    if (actor.allowedProjectIds && (!draft.projectId || !actor.allowedProjectIds.has(draft.projectId))) {
+      throw new WorkbenchError('NOT_FOUND', '找不到原审查草稿。', 404)
     }
+    return retiredDelivery()
   })
 
   app.post('/api/bots/mr-review-drafts/:id/discard', (request, response) => {

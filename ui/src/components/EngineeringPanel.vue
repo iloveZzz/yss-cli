@@ -8,7 +8,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
 import { computed, onMounted, reactive, shallowRef, useId, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import InlineOperationStatus from './InlineOperationStatus.vue'
+import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { FieldLabel } from '@/components/ui/field'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -27,7 +28,7 @@ import {
   type EngineeringRequest
 } from '@/services/workbench-engineering'
 const props = defineProps<{ rootPath?: string }>()
-const router = useRouter()
+const operationId = shallowRef('')
 const id = useId()
 const route = useRoute()
 const catalog = shallowRef<EngineeringCatalog>()
@@ -194,7 +195,7 @@ async function execute() {
   try {
     const job = await executeEngineering(preview.value.id)
     previewSource.value = ''
-    await router.push(`/jobs/${job.id}`)
+    operationId.value = job.id
   } catch (cause) {
     previewSource.value = ''
     error.value = errorFeedback(cause)
@@ -377,6 +378,7 @@ function fieldOptions(value: unknown) {
         {{ action === 'inspect' ? '读取中…' : '读取工程状态' }}
       </Button>
     </div>
+    <InlineOperationStatus v-if="operationId" :id="operationId" />
     <WorkbenchErrorAlert v-if="error" :feedback="error" />
     <WorkbenchErrorAlert v-if="catalogError" :feedback="catalogError">
       <Button class="self-start" type="button" variant="outline" :disabled="catalogLoading" @click="loadCatalog">

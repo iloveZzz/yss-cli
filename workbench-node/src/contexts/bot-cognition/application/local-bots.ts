@@ -1,3 +1,4 @@
+import { attentionItems, chatHistoryState, chatView, hiddenChatRounds, needsResultReview, removeAttention, shouldNotify } from './chat-history.js'
 import { channelRequests, type IntakeContext } from './rounds/channel-continuation.js'
 import { changeIntake, intakeList } from './rounds/channel-intake.js'
 import { checkChannelReceipt } from './rounds/channel-receipts.js'
@@ -159,9 +160,10 @@ export class LocalBots {
     const state = this.directoryRepo.find('botChannelIntake', String(conversation.id))
     const past = Array.isArray(state?.past) ? state.past.filter(entry =>
       (object(entry).contextStart ?? '') === (conversation.contextStart ?? '')) : []
+    const hidden = hiddenChatRounds(this.directoryRepo, String(conversation.id))
     const requests = channelRequests(this.intakes(conversation), view)
     return { intakes: requests.intakes, intakeVersion: Number(state?.version ?? 0),
-      continuationHistory: [...past, ...requests.past], continuationHeads: requests.heads }
+      continuationHistory: [...past, ...requests.past].filter(r => !hidden.has(String(r.rootRoundId))), continuationHeads: requests.heads }
   }
 
   intakes(conversation: ModelRow) {
@@ -195,7 +197,7 @@ export class LocalBots {
   isChannelOwner(id:string) { return this.records().channels.some(c=>c.id===id) }
 
   mobileResult(conversationId:string, jobId:string, offset:number) {
-    const view = this.conversation(conversationId)
+    const view = this.chatView(this.conversation(conversationId))
     const job = view.rounds.find(r=>r.id===jobId)
     if (!job || view.conversation.delegationIsolated || object(job.bot).homeWorkspace)
       throw new WorkbenchError('FORBIDDEN','仅可查看原话题的公开答复。',403)
@@ -230,12 +232,15 @@ export class LocalBots {
     }
   }
 
-  conversation(id: string) {
+  conversation(id: string, includeCleared = false) {
     const saved = this.directoryRepo.find('botConversation', opaqueId.parse(id))
     if (!saved) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
     const catalog = this.records()
     const owner = [...catalog.assistants, ...catalog.channels].find(row => row.id === saved.ownerId)
+    const hidden = hiddenChatRounds(this.directoryRepo, id)
+    // Individual removals stay in the model history. Clear starts a new history.
     const rounds = this.jobLedger.listJobsByConversationId(id).filter(historicalJob)
+      .filter(job => includeCleared || !hidden.get(String(job.id))?.cleared)
       .map(recordedJob).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) ||
         String(a.id).localeCompare(String(b.id)))
     const existingConvIds = new Set(
@@ -464,10 +469,8 @@ export class LocalBots {
     return {
       conversation,
       rounds,
-      unreviewedRoundIds: rounds.flatMap(round =>
-        ['interrupted', 'recoveryRequired'].includes(String(round.status)) &&
-        !this.directoryRepo.has(attentionKind, String(round.id)) ? [String(round.id)] : []),
-      canvases,
+      ...chatHistoryState(this.directoryRepo, saved, rounds, hidden),
+      canvases: saved.chatReset ? canvases.filter(c => !c.inheritedFromBranch) : canvases,
       setupProposals,
       setupReceipts,
       structuredInputs,
@@ -476,6 +479,8 @@ export class LocalBots {
       handoffDraft: latestHandoff,
     }
   }
+
+  readonly chatView = chatView
 
   save(input: unknown) {
     const request = draft.safeParse(input)
@@ -689,30 +694,18 @@ export class LocalBots {
     }
   }
 
-  attention() {
-    const { catalog, conversations } = this.catalog()
-    const owners = new Map([...catalog.assistants, ...catalog.channels]
-      .filter(row => row.archived !== true).map(row => [row.id, row]))
-    const active = new Map(conversations.filter(row => !row.archived && owners.has(row.ownerId))
-      .map(row => [row.id, row.ownerId]))
-    const jobs = this.jobLedger.listJobs().filter(job => historicalJob(job) && active.has(object(job.bot).conversationId))
-      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
-    return jobs.flatMap(job => {
-      const bot = object(job.bot)
-      if (typeof bot.conversationId !== 'string' || typeof job.id !== 'string') return []
-      const state = job.status === 'waitingInput' ? 'answer' : job.status === 'stopping' ? 'stop'
-        : ['interrupted', 'recoveryRequired'].includes(String(job.status)) && !this.store.hasExtension(attentionKind, job.id)
-          ? 'interrupted' : null
-      if (!state) return []
-      const owner = object(owners.get(active.get(bot.conversationId))?.settings).name ?? null
-      return [{ conversationId: bot.conversationId, owner, assistant: bot.assistantName ?? null,
-        prompt: String(bot.prompt ?? '').slice(0, 160), jobId: job.id, requestId: job.requestId, state }]
-    })
+  attention() { return attentionItems(this.directoryRepo, this.jobLedger, this.catalog()) }
+
+  needsReview(id: string) {
+    const job = this.jobLedger.findJob(id)
+    return !!job && shouldNotify(this.directoryRepo, job)
   }
+
+  removeAttention(itemId: string) { return removeAttention(this.directoryRepo, this.jobLedger, itemId) }
 
   review(id: string) {
     const job = readJob(this.store, id)
-    if (!job.bot || !['interrupted', 'recoveryRequired'].includes(String(job.status)))
+    if (!job.bot || !terminalJobStatus(String(job.status)) || (!needsResultReview(this.directoryRepo, job) && !this.directoryRepo.has(attentionKind, id)))
       throw new WorkbenchError('CONFLICT', '仅可关闭已到达中断终态的提醒。', 409)
     if (!this.directoryRepo.has(attentionKind, id))
       this.directoryRepo.save(attentionKind, id, { reviewed: true })
@@ -757,7 +750,9 @@ export class LocalBots {
     const convId = opaqueId.parse(conversation)
     const { rounds, conversation: current } = this.conversation(convId)
     const id = identifier.parse(requestId)
-    const job = rounds.find(row => row.requestId === id)
+    const job = rounds.find(row => row.requestId === id) ??
+      (current.chatReset ? this.jobLedger.listJobsByConversationId(convId).filter(historicalJob)
+        .find(row => row.requestId === id) : undefined)
     if (job) return { state: 'accepted', job }
     if (this.isPendingRequest?.(convId, id)) return { state: 'pending' }
     if (this.records().channels.some(c => c.id === current.ownerId))
@@ -772,15 +767,17 @@ export class LocalBots {
     if (object(job.bot).conversationId !== opaqueId.parse(conversation))
       throw new WorkbenchError('NOT_FOUND', '该执行记录不属于当前 Bot 会话。', 404)
     const { before } = z.object({ before: z.string().optional() }).strict().parse(query)
-    const { items, hasOlder, cursor, terminal } = await localActivities(this.store, id, { before, view: 'conversation' }, signal)
-    return { items, hasOlder, cursor, terminal }
+    const { items, hasOlder, cursor, terminal, process } = await localActivities(this.store, id, { before, view: 'conversation' }, signal)
+    return { items, hasOlder, cursor, terminal, process }
   }
 
   canvasesForConversation(id: string) {
     const convId = opaqueId.parse(id)
     const saved = this.directoryRepo.find('botConversation', convId)
     if (!saved) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+    const hidden = hiddenChatRounds(this.directoryRepo, convId)
     return new BotCanvasSnapshotRepository(this.store).listForConversation(convId)
+      .filter(c => !hidden.has(c.roundId) && !(saved.chatReset && c.inheritedFromBranch))
   }
 
   canvasesForRound(jobId: string) {

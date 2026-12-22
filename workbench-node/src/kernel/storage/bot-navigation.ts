@@ -22,6 +22,7 @@ export function botAvatarActivity(db: DatabaseSync, ids: string[]) {
           (SELECT id FROM job_events WHERE job_id=j.id AND kind='finished'
             AND json_extract(payload,'$.status')='failed' ORDER BY id DESC LIMIT 1) END failure
       FROM workbench_records j WHERE j.kind='job'
+        AND NOT EXISTS (SELECT 1 FROM workbench_records h WHERE h.kind='botChatVisibility' AND h.id=j.id)
         AND json_extract(j.payload,'$.kind')='botRound'
         AND json_extract(j.payload,'$.bot.conversationId') IN (SELECT value FROM json_each(?))
         AND json_extract(j.payload,'$.bot.verificationSource') IS NULL
@@ -29,7 +30,7 @@ export function botAvatarActivity(db: DatabaseSync, ids: string[]) {
     ), latest AS (SELECT assistantId, max(started) started FROM jobs GROUP BY assistantId)
     SELECT j.* FROM jobs j JOIN latest l USING(assistantId)
     WHERE j.status IN ('running','thinking','waitingInput','waitingApproval','stopping','queued','preparing')
-      OR (j.started=l.started AND j.status IN ('interrupted','recoveryRequired'))
+      OR (j.started=l.started AND j.status IN ('interrupted','stopped','cancelled','canceled','recoveryRequired'))
       OR (j.failure>l.started AND NOT EXISTS (
         SELECT 1 FROM workbench_records r WHERE r.kind='botAvatarSeen' AND r.id=j.id
           AND json_extract(r.payload,'$.version')=j.failure))
@@ -60,7 +61,8 @@ export function botSidebarReplies(db: DatabaseSync, ids: string[]) {
       SELECT id, json_extract(payload,'$.bot.conversationId') AS conversationId,
         ROW_NUMBER() OVER (PARTITION BY json_extract(payload,'$.bot.conversationId')
           ORDER BY json_extract(payload,'$.updatedAt') DESC, id DESC) AS position
-      FROM workbench_records WHERE kind='job'
+      FROM workbench_records j WHERE j.kind='job'
+        AND NOT EXISTS (SELECT 1 FROM workbench_records h WHERE h.kind='botChatVisibility' AND h.id=j.id)
         AND json_extract(payload,'$.bot.conversationId') IN (SELECT value FROM json_each(?))
         AND json_type(payload,'$.agentSelection.deliveryId') IS NOT 'text'
         AND json_extract(payload,'$.status') IN ('completed','succeeded','failed','canceled','cancelled','interrupted','stopped','recoveryRequired')

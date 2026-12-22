@@ -13,7 +13,7 @@ import {
   type WorkbenchDelegationGuardrails,
 } from '../../../../protocol/contracts/bot-delegation.js'
 import type { JobLedgerPort } from '../../../../kernel/storage/job-ledger-repository.js'
-import { opaqueId, WorkbenchError } from '../../../../protocol.js'
+import { opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
 import type { Workbench } from '../../../spec-governance/index.js'
 import { fenceReferenceBlock } from '../../domain/bot-memory-security.js'
@@ -463,6 +463,26 @@ export class DelegationLedger {
     const rec = this.getTask(opaqueId.parse(id))
     if (!rec) throw new WorkbenchError('NOT_FOUND', '未找到指定的跨 Bot 委派任务。', 404)
     return rec
+  }
+
+  // Acknowledgement belongs to this outcome only. A retry can reuse the same task ID.
+  attentionRevision(task: DelegationTaskRecord) {
+    if (!['failed', 'interrupted', 'timed_out'].includes(task.status) ||
+        task.protectiveWriteLockHeld || this.state.activeWriteClaims.has(task.id)) return
+    return sha256(JSON.stringify(['delegation', task.id, task.attemptCount, task.status, task.updatedAt]))
+  }
+
+  removeAttention(id: string, revision: string) {
+    const task = this.requireTask(id)
+    const current = this.attentionRevision(task)
+    if (!current || current !== revision) {
+      throw new WorkbenchError('CONFLICT', '委派状态已变化，请核对最新待办。', 409)
+    }
+    if (!this.state.directoryRepo.has('botReminderDismissal', revision)) {
+      this.state.directoryRepo.dismissReminders([revision])
+      this.state.ports?.onChanged?.()
+    }
+    return { removed: true }
   }
 
   getBatch(id: string): DelegationBatchRecord | null {

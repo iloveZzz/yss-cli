@@ -100,6 +100,7 @@ export const BOT_COGNITION_RECORD_KINDS = [
   'botSkillSnapshot',
   'botMemoryUpgrade',
   'botAttentionReviewed',
+  'botChatVisibility',
   'botAvatarSeen',
   'botOverviewDisposition',
   'botReminderDismissal',

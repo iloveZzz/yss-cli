@@ -144,7 +144,7 @@ function openRelated(id: string) {
 <template>
   <Dialog v-model:open="open">
     <DialogContent
-      class="handoff-panel max-h-[90dvh] max-w-[min(528px,calc(100vw-24px))] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-[528px]"
+      class="handoff-panel h-[620px] max-h-[90dvh] max-w-[min(528px,calc(100vw-24px))] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-[528px]"
       :show-close-button="!busy" @escape-key-down="busy && $event.preventDefault()" @interact-outside="busy && $event.preventDefault()"
       data-a2ui-surface="handoff"
     >
@@ -350,12 +350,12 @@ function openRelated(id: string) {
         </DialogContent>
       </Dialog>
       <Dialog :open="!!inspecting" @update:open="(value) => !value && leaveEvidence()">
-        <DialogContent class="max-h-[82dvh] overflow-y-auto sm:max-w-xl" @close-auto-focus.prevent="releaseEvidence(); open && reviewing && trigger?.focus({ preventScroll: true })">
+        <DialogContent class="h-[480px] max-h-[82dvh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl" @close-auto-focus.prevent="releaseEvidence(); open && reviewing && trigger?.focus({ preventScroll: true })">
           <DialogHeader
             ><DialogTitle>原轮依据{{ evidence ? ' · 第 ' + evidence.number + ' 轮' : '' }}</DialogTitle>
             <DialogDescription>仅供核对，未重新执行原操作。</DialogDescription>
           </DialogHeader>
-          <div v-if="evidence" class="space-y-3 whitespace-pre-wrap break-words text-sm leading-relaxed">
+          <div v-if="evidence" class="overflow-y-auto overscroll-contain space-y-3 whitespace-pre-wrap break-words text-sm leading-relaxed">
             <div>
               <strong>用户原话</strong>
               <p>{{ evidence.user }}</p>

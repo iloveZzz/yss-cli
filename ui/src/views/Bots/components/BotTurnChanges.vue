@@ -197,7 +197,11 @@ async function jump(file: Change, focus = true) {
   keepSelected(false, true)
 }
 let originScroll = 0
-async function review(file: Change, event: MouseEvent) {
+function documentAction(file: Change) {
+  if (file.unavailable || !/\.(?:md|markdown|mdx|txt)$/i.test(file.name)) return ''
+  return file.kind === '删除' ? '删除前正文' : '查看正文'
+}
+async function review(file: Change, event: MouseEvent, readDocument = false) {
   const origin = event.currentTarget as HTMLElement
   if (!await allowed(file)) return
   returnTo.value = origin
@@ -210,7 +214,8 @@ async function review(file: Change, event: MouseEvent) {
   hideDirectory.value = false
   split.value = false
   folded.value = []
-  openDocs.value = []
+  const current = files.value.find(item => item.receipt === file.receipt && item.id === file.id)
+  openDocs.value = readDocument && current && documentAction(current) ? [current.id] : []
   more.value = []
   copyHint.value = ''
   copyFallback.value = ''
@@ -449,18 +454,20 @@ async function changeContext(f: Change, row?: Row) {
             variant="ghost"
             :title="f.id"
             :aria-label="
-              f.kind +
+              (documentAction(f) || '审阅变更') + '，' + f.kind +
               ' ' +
               f.id +
               (f.unavailable ? '，' + f.unavailable : '，新增 ' + f.add + ' 行，删除 ' + f.del + ' 行')
             "
-            @click="review(f, $event)"
+            @click="review(f, $event, !!documentAction(f))"
           >
             <TypeIcon :file="f" /><span class="tc-identity"
               ><b>{{ f.name }}</b
               ><small>{{ f.from ? '原名 ' + f.from : f.dir }}</small></span
             >
-            <span :class="['tc-kind', { 'tc-pos': f.kind === '新增', 'tc-neg': f.kind === '删除' }]">{{ f.kind }}</span>
+            <span :class="['tc-kind', { 'tc-pos': f.kind === '新增', 'tc-neg': f.kind === '删除' }]">
+              <template v-if="documentAction(f)">{{ documentAction(f) }} · </template>{{ f.kind }}
+            </span>
             <span v-if="f.unavailable" class="tc-reason">{{ f.unavailable.split('，')[0] }}</span>
             <Stats v-else :n="f" />
           </B>
@@ -605,7 +612,7 @@ async function changeContext(f: Change, row?: Row) {
                 </div>
                 <article v-else-if="openDocs.includes(f.id)" class="tc-doc bot-document">
                   <small>{{ f.kind === '删除' ? '删除前' : '当轮结果' }} · {{ f.path }}</small>
-                  <MarkdownReading v-if="!plainText && f.name.endsWith('.md')" :source="f.after ?? f.before ?? ''" />
+                  <MarkdownReading v-if="!plainText && /\.(md|markdown)$/i.test(f.name)" :source="f.after ?? f.before ?? ''" />
                   <pre v-else>{{ f.after ?? f.before }}</pre>
                 </article>
                 <div v-else-if="!f.from && !f.rows.length" class="tc-note">空文件 · 无文本行</div>

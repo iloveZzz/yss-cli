@@ -5,6 +5,7 @@ import { descriptionLink, renderReadingBody, renderReadingSummary, resolveDocume
 
 const props = withDefaults(defineProps<{
   source: string
+  previewSource?: string
   mode?: 'summary' | 'full' | 'disclosure' | 'clause'
   label?: string
   headers?: string[]
@@ -23,7 +24,7 @@ const opened = ref(false)
 const raw = ref(false)
 watch(() => props.source, () => { opened.value = raw.value = false })
 const visible = computed(() => props.mode === 'full' || opened.value)
-const summary = computed(() => renderReadingSummary(props.source))
+const summary = computed(() => renderReadingSummary(props.previewSource ?? props.source))
 const html = computed(() => renderReadingBody(props.source,
   href => descriptionLink(href, typeof location === 'undefined' ? '' : location.hostname), props.headers, props.documentPath))
 const expandable = computed(() => props.mode === 'clause' || props.source.length > 72 ||

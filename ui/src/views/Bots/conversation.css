@@ -1,3 +1,25 @@
+.bot-answer-toggle,
+.bot-decision-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  max-width: 100%;
+  margin-block: 3px;
+  border-radius: 5px;
+  color: var(--workbench-action);
+  font-size: 13px;
+  cursor: pointer;
+  &:hover { text-decoration: underline; }
+  &:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  & svg { flex: none; }
+}
+.bot-answer-toggle[aria-expanded='true'] svg { transform: rotate(90deg); }
+.bot-decision-link {
+  color: var(--muted-foreground);
+  & > span:first-child { flex: none; }
+  & strong { color: var(--foreground); font-weight: 500; }
+}
 .bot-workbench.pi-workspace[data-reading] {
   --bot-width: min(900px, calc(100% - 2 * var(--bot-padding)));
 }
@@ -324,11 +346,16 @@
   overflow-wrap: anywhere;
 }
 .reading-settings .reading-sample p {
+  /* Reserve two lines of the largest preview, including inline code. */
+  min-height: 54px;
   color: var(--reading-text);
   margin: 8px 0 0;
 }
 .reading-note {
   margin: 12px 0 0;
+}
+@media (max-width: 380px) {
+  .reading-settings .reading-sample p { min-height: 80px; }
 }
 @media (max-width: 480px) {
   .reading-options[data-slot] {
@@ -490,7 +517,6 @@
 [data-reading] .bot-document .md-reading h5 { font-size: var(--reading-h2); }
 [data-reading] .bot-document .md-reading h6 { font-size: var(--reading-h3); }
 [data-reading] .bot-document .md-reading :is(td, th) { font-size: var(--reading-table); }
-.bot-workbench[data-reading] .bot-evidence { overflow-wrap: anywhere; }
 
 .bot-turn-summary {
   display: flex;
@@ -524,12 +550,6 @@
   max-width: min(100%, 15rem);
   font-size: 12px;
 }
-.bot-evidence[data-reading] {
-  overflow-wrap: anywhere;
-  padding: 22px;
-  font-size: 13px;
-  gap: 12px;
-}
 .bot-workbench[data-reading] .bot-conversation-shell .bot-history button:focus-visible {
   outline-offset: -2px;
 }
@@ -537,7 +557,6 @@
   overflow-wrap: anywhere;
 }
 @media (max-width: 540px) {
-  .bot-evidence[data-reading] { padding: 18px; }
   .bot-workbench[data-reading] .bot-round .bot-round-actions { row-gap: 2px; }
 }
 

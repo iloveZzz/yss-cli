@@ -1,3 +1,4 @@
+import { retiredDelivery } from '../../../protocol/retired-delivery.js'
 import { sha256, WorkbenchError } from '../../../protocol.js'
 import type { AutomationAction, AutomationOutcome, AutomationPermit } from '../../../protocol/contracts/automation.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
@@ -29,20 +30,6 @@ function deny(message: string): never { throw new WorkbenchError('CONFLICT', mes
 
 export class AutomationTargets {
   constructor(private readonly deps: AutomationDeps) {}
-
-  list() {
-    const deliveries = this.deps.delivery.list().filter(t => !['passed', 'returned', 'canceled'].includes(t.status))
-      .map(t => ({ kind: 'delivery', id: t.id, title: t.title, specId: t.specId,
-        projectIds: [this.deps.delivery.getTaskRecord(t.id).scope.implement.projectId], delegationIds: [] }))
-    return deliveries.map(({ projectIds, ...row }) => ({
-      ...row, verifiers: projectIds.flatMap(project => {
-        try {
-          return this.deps.verifiers.listProjectVerifiers(project).items.filter(v => v.enabled)
-            .map(v => ({ id: v.id, name: v.name, project }))
-        } catch { return [] }
-      }),
-    }))
-  }
 
   private source(plan: PlanInput, inFlight: boolean) {
     const { source, mode, requiredVerifierIds } = plan
@@ -99,39 +86,9 @@ export class AutomationTargets {
   async execute(
     plan: Schedule, grant: AutomationGrant, permit: AutomationPermit, signal: AbortSignal,
   ): Promise<AutomationOutcome> {
-    const { delivery, mandates, verifiers } = this.deps
-    const id = plan.source.id
-    permit.assertActive()
-    if (plan.mode === 'read') {
-      if (plan.source.kind === 'delivery') await delivery.verifySpecUnchanged(id)
-      const { summary } = this.inspect(plan)
-      const runtime = this.deps.actor(grant.executorId)?.runtime ?? deny('原助手已失效。')
-      permit.consumeRound(permit.runId)
-      const result = await this.deps.analyze(
-        { ...runtime, model: runtime.model ?? null, thinkingLevel: runtime.thinkingLevel ?? undefined },
-        summary, plan.instruction, signal, permit.assertActive)
-      assertNoStructuredSecrets('automation-result', result)
-      return { state: 'completed', message: result }
-    }
+    // Legacy channel matters and standalone deliveries are both closed to new runs.
     if (plan.source.kind === 'matter') deny('旧频道事项已停止接续。')
-    if (delivery.hasActiveManualRound(id) || mandates.hasOccupyingMandate(id)) deny('原任务已有在途或待处置委托，请回到原任务核对。')
-    if (plan.mode === 'verify') {
-      permit.consumeRound(permit.runId)
-      const checks = await delivery.verifyScheduledCandidate(id, verifiers, plan.requiredVerifierIds,
-        grant.budget.verifierTimeoutMs, signal, permit.assertActive)
-      return { state: checks.length && checks.every(v => v.status === 'passed') ? 'completed' : 'blocked',
-        message: checks.map(v => v.name + ' · ' + v.status + ' · ' + v.id).join('\n'), refId: checks[0]?.id }
-    }
-    const { task, scope } = delivery.getTaskRecord(id)
-    if (task.freezes.some(f => f.revision === scope.revision)) deny('当前交付修订已有冻结成果，请在原交付核对。')
-    const paths = scope.implement.paths
-    const result = await mandates.issue(id, {
-      requestId: permit.requestId, readPaths: paths, writePaths: paths, requiredVerifierIds: grant.requiredVerifierIds,
-      budget: { ...grant.budget, maxRounds: grant.budget.maxRounds - grant.roundKeys.length,
-        maxActiveDurationMs: Math.min(grant.budget.maxActiveDurationMs - grant.usedMs, Date.parse(permit.expiresAt) - Date.now()) },
-      acknowledgeExistingChanges: false, autoReview: { enabled: false },
-    }, { automation: { runId: permit.runId, grantId: permit.grantId }, assertActive: permit.assertActive })
-    return { state: 'running', message: '原委托已排队。', refId: result.mandate.id }
+    return retiredDelivery()
   }
 
   private original(run: ScheduleRun) {

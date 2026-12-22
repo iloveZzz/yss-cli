@@ -10,7 +10,6 @@ import { createDeliveryAutonomyContext } from '../contexts/delivery-autonomy/boo
 import { createExecutionSandboxContext } from '../contexts/execution-sandbox/bootstrap.js'
 import { createSpecGovernanceContext } from '../contexts/spec-governance/bootstrap.js'
 import { createTeamForgeContext } from '../contexts/team-forge/bootstrap.js'
-import { resolveGitRepoIdentity } from '../contexts/team-forge/index.js'
 import { EngineeringService } from '../kernel/storage/engineering-worker.js'
 import { JobLedgerRepository } from '../kernel/storage/job-ledger-repository.js'
 import { LocalRunActivities } from '../kernel/storage/local-run-activities.js'
@@ -113,6 +112,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     unitOfWork,
     verifiers: sandboxCtx.verifiers,
     sandboxLeaseRepo: sandboxCtx.sandboxLeaseRepo,
+    listJobs: () => jobLedger.listJobs(),
     findJob: jobId => jobLedger.findJob(jobId),
     findBotCatalog: () => botCtxRef!.botDirectoryRepo.find('botCatalog', 'main'),
     findAssistantOptions: id => botCtxRef!.botDirectoryRepo.find('botAssistantOptions', id),
@@ -161,8 +161,6 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     queue: () => deliveryCtx.queue,
     l1Drafts: () => deliveryCtx.l1Drafts,
     coordinatorMandates: () => deliveryCtx.coordinatorMandates,
-    triage: () => teamBridgeAndTriage.triage,
-    teamBridge: () => teamBridgeAndTriage.teamBridge,
     bundleProfiles: {
       cachedCatalogSync: () => engineering.cachedCatalogSync(),
       ensureCatalog: signal => engineering.ensureBundleCatalog(signal),

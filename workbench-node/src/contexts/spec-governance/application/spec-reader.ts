@@ -1,25 +1,24 @@
 import { EvidenceReferences, recordFields, versionRecord } from '../../../protocol/evidence-references.js'
 import { readdirSync } from 'node:fs'
-import { posix } from 'node:path'
 import { z } from 'zod'
 import { projectFile, readLocal } from '../../../kernel/app-paths.js'
 import { sha256 } from '../../../protocol.js'
 import { evidenceStages, type SpecEvidence, type SpecReader } from '../../../protocol/spec-reader.js'
 import type { ModelRow } from '../../../store.js'
-import { documentTitle, metadataBlock } from '../domain/spec-governance-helpers.js'
+import { documentTitle } from '../domain/spec-governance-helpers.js'
 import { historicalArtifactFile } from '../infrastructure/local-artifacts.js'
 import { answerFact, legacyFacts } from '../infrastructure/legacy-facts.js'
 import { resolveGitHistoricalText } from '../infrastructure/spec-ledger.js'
-import { getRoot, specMetadata, type Workbench } from '../infrastructure/workbench.js'
+import { getRoot, readerMetadata, specMetadata, type Workbench } from '../infrastructure/workbench.js'
 import { fragments, scopeVersion } from './spec-scope.js'
 import type { LedgerScopeEvent } from '../domain/spec-ledger-types.js'
 import { readObservations } from './reader-observations.js'
-import { readerResources } from './reader-resources.js'
+import { linkedPaths, readerResources } from './reader-resources.js'
 import { expandClauseReferences } from '../domain/spec-clauses-parser.js'
 import { questionView } from './local-questions.js'
 import { readClauses } from './reader-clauses.js'
 
-export { specMetadata }
+export { readerMetadata, specMetadata }
 export { retireLocalRecords } from '../infrastructure/legacy-facts.js'
 
 const value = z.string().trim().min(1).max(16384)
@@ -54,10 +53,23 @@ function statements(view: SpecReader, body: string, source: string, reverse: boo
       }
       const { specId, sourcePath, scenario, source: label, original, kind, recordId, references, ...record } = parsed.data
       if (specId && specId !== view.specId || sourcePath && sourcePath !== view.sourcePath) continue
-      if (source !== view.sourcePath && /(?:^|[-/])spec\.md$/i.test(source) && !specId && !sourcePath) continue
-      if (reverse && (!specId || !record.version || (!record.clauses.length && !scenario && !versionRecord(record.stages, kind)))) continue
+      if (source !== view.sourcePath && !specId && !sourcePath) {
+        const notice = source + ' · 独立记录未注明所属规格，无法作为本稿证据。'
+        if (!reverse && !view.notices.includes(notice)) view.notices.push(notice)
+        continue
+      }
+      if (reverse && !attributable(parsed.data)) continue
       const fact = { ...record, source: label ? source + ' · ' + label : source, action: record.action ?? scenario,
         kind: kind ? '原件标注 · ' + kind : '原件记载' }
+      if (/^(业务决定|条款决定|整稿决定|原决定|decision)$/.test(kind ?? '')) {
+        const missing = [!record.actor && '决定人', !record.at && '时间', !record.version && '适用版本',
+          !record.clauses.length && !scenario && kind !== '整稿决定' && '适用范围'].filter(Boolean)
+        if (missing.length) {
+          fact.kind = '正文记载'
+          fact.stages = ['spec']
+          fact.limits = [record.limits, '未注明' + missing.join('、') + '，仅供回看原文。'].filter(Boolean).join(' · ')
+        }
+      }
       const id = reverse && recordId ? factId(owner, source, parsed.data) : factId(source, parsed.data)
       const item = { ...fact, id, original: original ?? JSON.stringify({ ...parsed.data, references: undefined }, null, 2) }
       links.add(item, owner, recordId, references)
@@ -66,9 +78,10 @@ function statements(view: SpecReader, body: string, source: string, reverse: boo
   }
 }
 
-export function deliveryFiles(view: SpecReader, project: ModelRow, links: EvidenceReferences) {
+export const deliveryDirectory = '.yss/spec-evidence'
+function* deliveryDocuments(project: ModelRow) {
   // An opt-in export directory in an authorized project, not a crawl of personal material.
-  const dir = '.yss/spec-evidence'
+  const dir = deliveryDirectory
   let files: string[]
   let root: string
   try {
@@ -79,42 +92,91 @@ export function deliveryFiles(view: SpecReader, project: ModelRow, links: Eviden
     try {
       const path = dir + '/' + name
       const body = decoder.decode(readLocal(projectFile(root, path), 512 * 1024))
-      statements(view, body, project.name + ' · ' + path, true, links, String(project.id))
+      yield { source: project.name + ' · ' + path, body }
     } catch { /* An unrelated or inaccessible export must not disclose its existence. */ }
   }
 }
 
-function citations(view: SpecReader, workbench: Workbench, root: string, links: EvidenceReferences) {
+export function deliveryFiles(view: SpecReader, project: ModelRow, links: EvidenceReferences) {
+  for (const { source, body } of deliveryDocuments(project)) {
+    statements(view, body, source, true, links, String(project.id))
+  }
+}
+
+function attributable(record: z.infer<typeof statement>) {
+  return record.specId && record.version &&
+    (record.clauses.length || record.scenario || versionRecord(record.stages, record.kind))
+}
+
+// Preserve only fingerprints of records which this reader would accept. A single
+// export can serve many specs, and a change to one must not invalidate the others.
+export function deliveryIndex(project: ModelRow) {
+  const index = new Map<string, { path?: string, digest: string }[]>()
+  for (const { source, body } of deliveryDocuments(project)) {
+    let raw: unknown
+    try { raw = JSON.parse(body) } catch { continue }
+    for (const input of Array.isArray(raw) ? raw : [raw]) {
+      const parsed = statement.safeParse(input)
+      if (!parsed.success || !attributable(parsed.data)) continue
+      const id = parsed.data.specId!
+      const rows = index.get(id) ?? []
+      rows.push({ path: parsed.data.sourcePath, digest: factId(source, parsed.data) })
+      index.set(id, rows)
+    }
+  }
+  return index
+}
+
+export function readPrimaryEvidence(view: SpecReader, links = new EvidenceReferences()) {
+  statements(view, view.text!, view.sourcePath!, false, links, view.projectId!)
+  links.resolve()
+}
+
+export type CitationObserver = (path: string, digest?: string, prototype?: boolean) => void
+
+export function citations(view: SpecReader, workbench: Workbench, root: string, links: EvidenceReferences,
+  interactionOnly: boolean, observe?: CitationObserver) {
   const body = view.text!
   const paths = new Set<string>()
   let meta: ReturnType<typeof specMetadata>
   try {
-    meta = specMetadata(body)
-    readerResources(view, root, meta)
+    meta = readerMetadata(body)
+    if (!observe) readerResources(view, root, meta)
+    if (interactionOnly) delete view.attachments
     for (const entry of meta?.resources ?? []) {
-      if (entry.targetType === 'local' && entry.target) paths.add(entry.target)
+      if (entry.targetType === 'local' && entry.target && !entry.target.endsWith('/')) paths.add(entry.target)
     }
     if (!meta && /<!--\s*yss-spec/.test(body)) throw new Error()
   } catch { view.notices.push('规格元数据无法完整读取，正文仍可阅读。') }
-  const content = body.replace(/^\s*\x60{3}[\s\S]*?^\s*\x60{3}/gm, '').replace(metadataBlock, '')
-  for (const link of content.matchAll(/(?<!!)\[[^\]\n]*\]\(([^)\n]+)\)/g)) {
-    try {
-      const path = decodeURIComponent(link[1]!.split('#')[0]!)
-      if (!path || path.startsWith('/') || /[:\\]/.test(path)) continue
-      const to = posix.join(posix.dirname(view.sourcePath!), path)
-      if (!to.startsWith('../') && !to.startsWith('.')) paths.add(to)
-    } catch { /* Broken URIs are isolated to the link. */ }
+  for (const path of linkedPaths(view.sourcePath!, body)) {
+    if (!path.startsWith('.')) paths.add(path)
   }
-  statements(view, body, view.sourcePath!, false, links, view.projectId!)
+  readPrimaryEvidence(view, links)
+  if (paths.size > 100) view.notices.push('本次只核对前 100 个本地引用，其余请在原文查看。')
   for (const path of [...paths].slice(0, 100)) {
     if (path === view.sourcePath || path.split('/').some(s => s.startsWith('.'))) continue
+    if (interactionOnly && !view.inline?.some(item => item.path === path && item.kind === 'interaction')) continue
     try {
-      projectFile(root, path)
+      if (!observe) projectFile(root, path)
       if (/\.(md|markdown|evidence\.json)$/i.test(path)) {
-        const original = workbench.document(view.specId, path)
+        const original = workbench.document(view.specId, path, { interactionOnly })
+        observe?.(path, original.digest)
+        if (!observe && !/(?:^|[-/])spec\.md$/i.test(path) && /\.(?:md|markdown)$/i.test(path)) {
+          const label = meta?.resources?.find(row => row.target === path)?.label || documentTitle(original.text) || path
+          view.evidence.push({ id: 'citation:' + factId(path), stages: ['research'], kind: '引用文档',
+            title: label, source: path, target: path, clauses: [], observation: label, version: sha256(original.text),
+            limits: '仅说明正文引用的文档。内容版本按本次读取标识，采用范围以原稿为准。' })
+        }
         statements(view, original.text, path, false, links, view.projectId!)
+      } else if (observe) {
+        const prototype = /\.html?$/i.test(path) && meta?.resources?.some(row =>
+          row.targetType === 'local' && row.target === path && row.kind === 'prototype')
+        observe(path, undefined, prototype)
       }
-    } catch { view.notices.push('无法读取引用 · ' + path) }
+    } catch {
+      observe?.(path, 'unreadable')
+      if (!view.notices.includes('无法读取引用 · ' + path)) view.notices.push('无法读取引用 · ' + path)
+    }
   }
   return meta?.questions
 }
@@ -237,7 +299,7 @@ export function readDecisionSource(workbench: Workbench, specId: string, factId:
   return { text: decoder.decode(bytes), version: sha256(bytes) }
 }
 
-export function localReader(workbench: Workbench, specId: string, allowed: Set<string>, withEvidence = true, links = new EvidenceReferences()) {
+export function localReader(workbench: Workbench, specId: string, allowed: Set<string>, withEvidence = true, links = new EvidenceReferences(), interactionOnly = false) {
   const spec = workbench.spec(specId)
   const projectId = String(spec.projectId)
   const project = workbench.project(projectId)
@@ -257,7 +319,7 @@ export function localReader(workbench: Workbench, specId: string, allowed: Set<s
   if (view.text) {
     view.evidence.push({ id: 'text:' + view.version, stages: ['spec'], kind: '规格正文',
       source: view.sourcePath!, observation: view.title, version: view.version, clauses: [] })
-    questions = citations(view, workbench, getRoot(project), links)
+    questions = citations(view, workbench, getRoot(project), links, interactionOnly)
     links.resolve()
   }
   try { decisions(view, workbench, spec, getRoot(project), questions) }

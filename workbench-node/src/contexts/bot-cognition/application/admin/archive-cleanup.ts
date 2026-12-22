@@ -1,7 +1,8 @@
+import { needsRecovery, needsResultReview } from '../chat-history.js'
 import { z } from 'zod'
 import { pendingConsultations, routingForMembers } from '../channel-membership.js'
 import type { ChannelRouting } from '../../../../protocol/contracts/bot-professional-routing.js'
-import { identifier, WorkbenchError } from '../../../../protocol.js'
+import { identifier, sha256, WorkbenchError } from '../../../../protocol.js'
 import type { ArchiveItem, ArchivePreview, ArchiveResult, ArchiveTarget } from '../../../../protocol/contracts/bot-archive-cleanup.js'
 import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import type { ModelRow } from '../../../../store.js'
@@ -28,6 +29,12 @@ const batchSchema = z.strictObject({
   targets: z.array(z.strictObject({ kind: z.enum(['assistant', 'channel']), id: identifier })).min(1),
 })
 
+const deleteChannel = z.strictObject({
+  action: z.literal('deleteArchivedChannel'), id: identifier, version: z.int().nonnegative(),
+  pendingSend: z.boolean().optional(),
+  forceRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+})
+
 function referenceId(row: unknown) {
   return ((row as ModelRow | undefined)?.reference as ModelRow | undefined)?.roundId
 }
@@ -37,12 +44,16 @@ export class ConversationDeletion {
   readonly conversations: ModelRow[]
   private readonly rounds: ModelRow[]
   private readonly notes: ModelRow[]
+  private readonly cards: ModelRow[]
+  private readonly matters: ModelRow[]
   readonly busyAssistants: Set<string>
 
   constructor(private readonly ctx: LocalBotsAdminContext) {
     this.conversations = ctx.directoryRepo.list(BOT_CONVERSATION_KIND)
     this.rounds = ctx.jobLedger.listJobs().filter(row => row.bot).map(recordedJob)
     this.notes = ctx.directoryRepo.list(BOT_QUEUED_NOTE_KIND).filter(note => note.targetKind === 'conversation')
+    this.cards = ctx.directoryRepo.list('botStructuredInput')
+    this.matters = ctx.directoryRepo.list('botChannelMatter')
     this.busyAssistants = new Set(ctx.busyConversations.values())
     for (const members of pendingConsultations(this.rounds).values())
       for (const id of members) this.busyAssistants.add(id)
@@ -51,16 +62,14 @@ export class ConversationDeletion {
     }
   }
 
-  check(ids: string[], subject: string) {
+  check(ids: string[], subject: string, channel?: z.infer<typeof deleteChannel>) {
     const conversations = new Set(ids)
     const rounds = this.rounds.filter(row => conversations.has(String((row.bot as ModelRow).conversationId)))
-    if (ids.some(id => this.ctx.busyConversations.has(id)) || rounds.some(round => {
-      const status = String(round.status)
-      return !terminalJobStatus(status) || (['interrupted', 'recoveryRequired'].includes(status)
-        && !this.ctx.directoryRepo.has('botAttentionReviewed', String(round.id)))
-    }) || this.notes.some(note => conversations.has(String(note.targetId)) &&
-      ['queued', 'readyToSend', 'unconsumed_retained'].includes(String(note.status)))) {
-      throw new WorkbenchError('CONFLICT', subject + '仍有待处理任务，请处理后再删除。', 409)
+    if (ids.some(id => this.ctx.busyConversations.has(id)) || rounds.some(round => !terminalJobStatus(String(round.status)))) {
+      throw new WorkbenchError('CONFLICT', subject + '仍有任务在执行，请先停止任务再删除。', 409)
+    }
+    if (rounds.some(needsRecovery)) {
+      throw new WorkbenchError('CONFLICT', subject + '仍有工程操作待恢复，请先完成恢复再删除。', 409)
     }
     const roundIds = new Set(rounds.map(r => String(r.id)))
     const refers = (row: unknown) => {
@@ -72,6 +81,43 @@ export class ConversationDeletion {
         Object.values(c.matterDrafts ?? {}).some(refers))) ||
       this.rounds.some(r => !roundIds.has(String(r.id)) && refers(r.bot))
     )) throw new WorkbenchError('CONFLICT', subject + '仍被其他会话引用，无法删除。', 409)
+    const reviews = rounds.filter(r => needsResultReview(this.ctx.directoryRepo, r)).map(r => r.id)
+    const notes = this.notes.filter(n => conversations.has(String(n.targetId)) &&
+      ['queued', 'readyToSend', 'unconsumed_retained'].includes(String(n.status)))
+    const owned = (row: ModelRow) => conversations.has(String(row.conversationId))
+    const cards = this.cards.filter(row =>
+      owned(row) && ['pending', 'submitting', 'deliveryFailed'].includes(String(row.status)))
+    const matters = this.matters.filter(row =>
+      owned(row) && row.status !== 'completed' && row.status !== 'terminated')
+    if (channel && (matters.some(m => m.status === 'stopping' || m.checkingSources) ||
+        this.ctx.directoryRepo.list('botChannelReceipt').some(row => owned(row) &&
+          (row.state === 'binding' || row.state === 'restoring')))) {
+      throw new WorkbenchError('CONFLICT', '频道正在处理工程或停止任务，请稍后重试。', 409)
+    }
+    const pending = reviews.length || notes.length || cards.length || matters.length || channel?.pendingSend
+    if (channel && (pending || channel.forceRevision)) {
+      // The second confirmation is specific to this channel and this set of outstanding work.
+      const revision = sha256(JSON.stringify([
+        channel.id, channel.version, !!channel.pendingSend, this.conversations.filter(c => conversations.has(String(c.id))),
+        rounds.map(r => [r.id, r.status, r.updatedAt]), reviews, notes, cards, matters,
+      ]))
+      if (!channel.forceRevision) {
+        const summary = [
+          reviews.length && reviews.length + ' 项结果待核对',
+          matters.length && matters.length + ' 个未结事项',
+          notes.length && notes.length + ' 条排队消息',
+          cards.length && cards.length + ' 个待答复请求',
+          channel.pendingSend && '消息送达待确认',
+        ].filter(Boolean).join('、')
+        throw new WorkbenchError('CONFLICT', '频道仍有 ' + summary + '。', 409,
+          { reason: 'channelPending', forceRevision: revision })
+      }
+      if (!pending || channel.forceRevision !== revision) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '频道任务已变化，请关闭弹窗后重新确认。', 409)
+      }
+    } else if (pending) {
+      throw new WorkbenchError('CONFLICT', subject + '仍有待处理任务，请处理后再删除。', 409)
+    }
     return [...roundIds]
   }
 
@@ -86,13 +132,16 @@ export class ConversationDeletion {
       ...roundIds.flatMap(id => [
         { kind: 'job', id, payload: null },
         { kind: 'botAttentionReviewed', id, payload: null },
+        { kind: 'botChatVisibility', id, payload: null },
         { kind: 'botAvatarSeen', id, payload: null },
         { kind: 'botEvidence', id, payload: null },
       ]),
       ...this.notes.filter(n => conversations.has(String(n.targetId)))
         .map(note => ({ kind: BOT_QUEUED_NOTE_KIND, id: String(note.id), payload: null })),
-      ...this.ctx.directoryRepo.list('botChannelMatter').filter(m => conversations.has(String(m.conversationId)))
+      ...this.matters.filter(m => conversations.has(String(m.conversationId)))
         .map(m => ({ kind: 'botChannelMatter', id: String(m.id), payload: null })),
+      ...this.cards.filter(card => conversations.has(String(card.conversationId)))
+        .map(card => ({ kind: 'botStructuredInput', id: String(card.id), payload: null })),
       ...(['botChannelReceipt', 'botMatterFeedback', 'botRoutingDecision', 'botChannelIntake', 'botDirectRequest'] as const).flatMap(kind => this.ctx.directoryRepo.list(kind)
         .filter(row => conversations.has(String(row.conversationId)))
         .map(row => ({ kind, id: String(row.id), payload: null }))),
@@ -119,6 +168,10 @@ function detachMembers(channel: ModelRow, removed: Set<string>) {
 }
 
 export function cleanupBots(ctx: LocalBotsAdminContext, catalog: StoredCatalog, body: ModelRow) {
+  const channelDelete = body.action === 'deleteArchivedChannel' ? deleteChannel.parse(body) : undefined
+  if (!channelDelete && body.forceRevision !== undefined) {
+    throw new WorkbenchError('INVALID_INPUT', '强制删除仅适用于单个已归档频道。')
+  }
   const active = body.action === 'previewAssistantDeletion' || body.action === 'deleteAssistants'
     ? assistantBatch.parse(body) : undefined
   const preview = body.action === 'previewArchivedCleanup' || active?.action === 'previewAssistantDeletion'
@@ -183,10 +236,10 @@ export function cleanupBots(ctx: LocalBotsAdminContext, catalog: StoredCatalog, 
         throw new WorkbenchError('CONFLICT', '关联频道正在核对发送结果或该成员仍在处理事项。', 409)
       }
       if (ids.some(cid => ctx.delegationGuard?.hasBlockingForConversation(cid) ||
-        (!assistant && ctx.delegationGuard?.hasOpenMatters?.(cid)))) {
+        (!assistant && !channelDelete && ctx.delegationGuard?.hasOpenMatters?.(cid)))) {
         throw new WorkbenchError('CONFLICT', subject + '仍有未结事项或待处理的委派。', 409)
       }
-      const rounds = snapshot.check(ids, subject)
+      const rounds = snapshot.check(ids, subject, channelDelete)
       if (!preview) roundIds.push(...rounds)
     } catch (cause) {
       if ((!preview && !batch) || !(cause instanceof WorkbenchError) || cause.code !== 'CONFLICT') throw cause

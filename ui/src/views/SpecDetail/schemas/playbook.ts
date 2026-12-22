@@ -12,7 +12,7 @@ import handoff from '../components/art/handoff.svg?inline'
 
 export const groups = {
   来源与样本: research, 条款原文: spec, 业务决定: analysis, 原型样例: prototype,
-  实测记录: verify, 体验意见: note, 版本记录: deliver,
+  实测记录: verify, 报告原文: spec, 体验意见: note, 版本记录: deliver,
 }
 export type Group = keyof typeof groups
 export const categories = Object.keys(groups) as Group[]
@@ -20,7 +20,7 @@ export const questions = {
   basis: { label: '查依据', hint: '这个说法从哪里来？', icon: research, groups: ['来源与样本'] },
   agreement: { label: '核对约定', hint: '谁认可了哪些条款？', icon: spec, groups: ['条款原文', '业务决定'] },
   prototype: { label: '看原型', hint: '去哪里试用原型？', icon: prototype, groups: ['原型样例'] },
-  tests: { label: '查实测', hint: '当时的结果如何？', icon: verify, groups: ['实测记录', '体验意见'] },
+  tests: { label: '查实测', hint: '当时的结果如何？', icon: verify, groups: ['实测记录', '报告原文', '体验意见'] },
 } satisfies Record<string, {label: string; hint: string; icon: string; groups: Group[]}>
 export type Question = keyof typeof questions
 export const keys = Object.keys(questions) as Question[]
@@ -28,6 +28,7 @@ export const keys = Object.keys(questions) as Question[]
 export function groupOf(item: Evidence): Group {
   const kind = item.kind?.replace(/^原件标注 · /, '') ?? ''
   const stages = item.stages
+  if (item.kind === '报告原文') return '报告原文'
   if (/^(原签收意见|本机验收回执|验收人意见|体验意见|acceptance)$/.test(kind)) return '体验意见'
   if (/^(原答复|业务决定|条款决定|整稿决定|原决定|decision)$/.test(kind)) return '业务决定'
   if (/^(建议|分析建议|反馈|访谈|反例|普通意见)$/.test(kind)) return '来源与样本'
@@ -41,7 +42,7 @@ export function groupOf(item: Evidence): Group {
 
 const symbols = {
   来源与样本: Quote, 条款原文: BookOpen, 业务决定: MessagesSquare, 原型样例: MonitorPlay,
-  实测记录: FlaskConical, 体验意见: MessageSquareQuote, 版本记录: Boxes,
+  实测记录: FlaskConical, 报告原文: FileText, 体验意见: MessageSquareQuote, 版本记录: Boxes,
 }
 export function kindOf(item: Evidence) {
   return item.kind?.replace(/^原件标注 · /, '') || groupOf(item)

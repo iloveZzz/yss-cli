@@ -83,7 +83,7 @@ async function apply() {
             <BotAvatar :avatar="draft" :size="96" />
           </div>
           <p class="bot-avatar-preview-name" aria-live="polite" aria-atomic="true">{{ previewName }}</p>
-          <p v-if="duplicate" class="duplicate-hint" role="status">已有助手使用同款，仍可应用</p>
+          <p class="duplicate-hint" :class="{ invisible: !duplicate }" role="status">已有助手使用同款，仍可应用</p>
           <Button type="button" size="sm" variant="outline" :disabled="saving" @click="shuffle">
             <Shuffle aria-hidden="true" />换一个
           </Button>

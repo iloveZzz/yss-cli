@@ -1,4 +1,5 @@
 import type { JobActivity } from '@/services/workbench-platform'
+import { confirmationTool, processCategory, type ProcessCategory } from '@yss/protocol/contracts/bot-process.js'
 import { activityFailed, activityRunning } from './job'
 
 export type ConversationProcessKind = 'reasoning' | 'tool' | 'command' | 'files' | 'progress'
@@ -48,7 +49,7 @@ export function summarizeProcessRows(rows: readonly JobActivity[], terminal: boo
         totalReasoningMs += row.durationMs
       }
     } else {
-      toolCount += 1
+      if (processCategory(row)) toolCount += 1
       if (!isRunning && (row.error || activityFailed(row))) {
         failedCount += 1
       }
@@ -68,6 +69,30 @@ export function summarizeProcessRows(rows: readonly JobActivity[], terminal: boo
     hasRunningReasoning,
     activeLabel,
   }
+}
+
+const categories = {
+  failure: '异常', write: '写入与变更', confirmation: '确认请求', command: '命令',
+  search: '搜索', list: '列目录', read: '读取', other: '其他工具', progress: '进度与回执',
+}
+type GroupKind = ProcessCategory | 'failure' | 'progress' | 'confirmation'
+
+export function groupProcessDetails(rows: readonly JobActivity[]) {
+  const groups = new Map<string, { key: string; kind: GroupKind; label: string; rows: JobActivity[] }>()
+  for (const row of rows) {
+    const kind = confirmationTool(row.operation) ? 'confirmation'
+      : row.error || activityFailed(row) ? 'failure' : processCategory(row) ?? 'progress'
+    const project = row.projectLabel || row.projectId || (row.operation === 'channel_home' ? '频道工程' : '')
+    const key = JSON.stringify([kind, project])
+    let group = groups.get(key)
+    if (!group) {
+      group = { key, kind, label: [categories[kind], project].filter(Boolean).join(' · '), rows: [] }
+      groups.set(key, group)
+    }
+    group.rows.push(row)
+  }
+  const order = Object.keys(categories)
+  return [...groups.values()].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))
 }
 
 export type PartitionedConversationItem<T> =

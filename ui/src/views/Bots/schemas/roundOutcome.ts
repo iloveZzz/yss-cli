@@ -37,9 +37,10 @@ export function roundOutcome(job: BotRound, evidence?: BotEvidence, issue?: stri
   const neutral = (label: string) => ({ label, tone: '' })
   const write = bot.turnPolicy?.action === 'edit' || requestsFileChange(bot.prompt)
   const stopped = ['interrupted', 'canceled', 'cancelled', 'stopped'].includes(job.status)
-  if (stopped && uncertain) return warning('已停止 · 结果待核对')
+  const stopLabel = job.status === 'interrupted' ? '已中断' : '已终止'
+  if (stopped && uncertain) return warning(stopLabel + ' · 结果待核对')
   if (uncertain) return warning(count ? '部分完成 · 结果待核对' : '结果待核对')
-  if (stopped) return warning('已停止')
+  if (stopped) return warning(stopLabel)
   if (count && (failed || job.status === 'failed' || issue || recorded.changed)) return warning('部分完成')
   if (bot.writeApproval?.status === 'denied' || bot.writeApproval?.status === 'invalidated') return warning('未写入')
   if (job.status === 'failed') return warning('执行失败')

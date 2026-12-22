@@ -7,6 +7,7 @@ export type AcSourceKind = 'boldParagraph' | 'table' | 'combinedTable' | 'headin
 export type ParseWarningKind =
   | 'noStandardIds'
   | 'duplicateAc'
+  | 'duplicateFr'
   | 'undefinedFrRef'
   | 'invalidRange'
   | 'nonTableAc'
@@ -341,7 +342,13 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
       frMap.set(entry.id, entry)
       frOrder.push(entry.id)
       priorities.set(entry.id, priority)
-    } else if (priority > prevPriority) {
+    } else {
+      const supplement = /^(?:补充(?:\s|$)|的|与\s*FR-)/.test(entry.title)
+      if (tables && !supplement && existing.sourceKind !== 'combinedTable' && entry.sourceKind !== 'combinedTable') {
+        warnings.push({ kind: 'duplicateFr', clauseId: entry.id,
+          line: priority > prevPriority ? existing.line : entry.line, message: entry.id + ' 有多处需求定义。' })
+      }
+      if (priority <= prevPriority) return
       frMap.set(entry.id, { ...entry, subClauseRefs: existing.subClauseRefs })
       priorities.set(entry.id, priority)
     }
@@ -553,7 +560,7 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
         const acCell = AC_LABEL_RE.exec(cleanInlineMarkdown(cells[acColIdx] ?? ''))
         const combined = COMBINED_CELL_RE.exec(firstCell)
         const key = combined?.[2] ?? acCell?.[1]
-        if (key && acMap.get(key)?.rawRowText === rowItem.trimmed) { idx++; continue }
+        if (!tables && key && acMap.get(key)?.rawRowText === rowItem.trimmed) { idx++; continue }
         // 2a. Combined FR / AC row: "| FR-01 / AC-01 | 规则 | 验收 |"
         if (combined) {
           const frId = combined[1]!

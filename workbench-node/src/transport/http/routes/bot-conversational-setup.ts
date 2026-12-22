@@ -2,6 +2,7 @@ import type { EngineeringService } from '../../../kernel/storage/engineering-wor
 import type { Express, Request } from 'express'
 import { creationAccess, interactiveWorkspaceAccess } from '../project-access.js'
 import { requireBotDetail } from './bot-projection.js'
+import { matterRights } from './bot-matters.js'
 import { previewBotAssistant } from '../../../contexts/bot-cognition/index.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import type { BotsRoutesContext, ServerContext } from '../context.js'
@@ -226,7 +227,24 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: ServerCo
     if (actor.dshReadOnly && card.sessionKind === 'setup_guide') {
       throw new WorkbenchError('FORBIDDEN', 'DSH 只读会话禁止查阅系统搭建引导收集卡。', 403)
     }
-    response.json(card)
+    response.json({ ...card, scopeIssue: ctx.structuredInputs.channelScopeIssue(card) })
+  })
+
+  app.post('/api/bots/structured-inputs/:id/stop-waiting', (request, response) => {
+    if (!matterRights(ctx, request).permissions.canManage)
+      throw new WorkbenchError('FORBIDDEN', '请在本机原频道处理待答轮次。', 403)
+    const card = ctx.structuredInputs.get(opaqueId.parse(request.params.id))
+    const job = ctx.jobLedger.readJob(card.jobId, true)
+    // Compare and stop synchronously. A late click must never cancel a resumed or different turn.
+    if (card.jobId !== request.body?.jobId || card.conversationId !== request.body?.conversationId ||
+        card.updatedAt !== request.body?.updatedAt || job.kind !== 'botRound' || job.status !== 'waitingInput' ||
+        (job.bot as Record<string, unknown> | undefined)?.conversationId !== card.conversationId ||
+        !ctx.structuredInputs.channelScopeIssue(card))
+      throw new WorkbenchError('CONCURRENT_CHANGE', '待答状态或接收范围已更新，未停止本轮。请核对最新状态。', 409)
+    const result = ctx.botRounds.cancelJob(card.jobId)
+    if (result.status !== 'stopping')
+      throw new WorkbenchError('CONFLICT', '未能确认本轮停止，请核对原任务状态。', 409)
+    response.json(ctx.structuredInputs.get(card.id))
   })
 
   app.post('/api/bots/structured-inputs/:id/submit', (request, response) => {

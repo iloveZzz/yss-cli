@@ -23,12 +23,16 @@ const props = defineProps<{
   ownerArchived?: boolean
   pending: boolean
   readOnly?: boolean
+  cleanable?: boolean
+  hasTraces?: boolean
   sessionBlocked: (id: string) => boolean
 }>()
 
 const emit = defineEmits<{
   pick: [id: string]
   create: []
+  clearHistory: []
+  showTraces: []
   pin: [session: ConversationSummary]
   rename: [session: ConversationSummary, trigger: HTMLElement | undefined]
   archive: [session: ConversationSummary]
@@ -264,6 +268,12 @@ function pinFromTab(item: ConversationSummary, event: MouseEvent) {
               <RotateCcw v-if="item.archived" aria-hidden="true" /><Archive v-else aria-hidden="true" />
               {{ item.archived ? '恢复话题' : '归档话题' }}
             </ContextMenuItem>
+            <template v-if="item.id === currentId && cleanable">
+              <ContextMenuItem v-if="hasTraces" @select="emit('showTraces')">查看保留的执行追踪</ContextMenuItem>
+              <ContextMenuItem variant="destructive" :disabled="pending" @select="emit('clearHistory')">
+                <Trash2 aria-hidden="true" />清空当前话题聊天记录
+              </ContextMenuItem>
+            </template>
             <ContextMenuItem v-if="item.archived && !readOnly" variant="destructive" :disabled="pending" @select="emit('remove', item, triggerEl)">
               <Trash2 aria-hidden="true" />删除话题
             </ContextMenuItem>
@@ -331,6 +341,12 @@ function pinFromTab(item: ConversationSummary, event: MouseEvent) {
             </div>
           </div>
 
+          <div v-if="cleanable && !isChannel && managerTab === 'active'" class="flex flex-wrap items-center justify-end gap-1 px-2">
+            <Button v-if="hasTraces" size="sm" variant="ghost" @click="managerOpen = false; emit('showTraces')">查看保留的执行追踪</Button>
+            <Button size="sm" variant="ghost" class="text-destructive" :disabled="pending" @click="managerOpen = false; emit('clearHistory')">
+              <Trash2 />清空当前话题聊天记录
+            </Button>
+          </div>
           <div v-if="sessions.length >= 4" class="bot-topic-popover-search">
             <div class="bot-topic-search-box">
               <Search :size="14" class="bot-topic-search-icon" aria-hidden="true" />

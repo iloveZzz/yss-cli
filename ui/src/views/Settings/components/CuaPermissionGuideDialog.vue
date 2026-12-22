@@ -162,7 +162,7 @@ function executeReset() {
 
 <template>
   <Dialog :open="open" @update:open="emit('update:open', $event)">
-    <DialogContent class="sm:max-w-md">
+    <DialogContent class="h-[468px] content-start sm:max-w-md">
       <DialogHeader>
         <DialogTitle>桌面控制权限</DialogTitle>
         <DialogDescription>

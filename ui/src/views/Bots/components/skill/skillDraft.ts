@@ -10,6 +10,7 @@ const draftSchema = z.object({
   text: z.string().max(4000),
   defer: z.boolean(),
   uncertain: z.boolean(),
+  scopeBlocked: z.boolean().optional(),
   submitted: skillAnswerSchema.optional(),
 })
 type Draft = z.infer<typeof draftSchema>
@@ -48,9 +49,16 @@ export function unacceptedDraft(card: BotStructuredInputCard, submitted?: SkillA
   return lines.join('\n')
 }
 
+// Retain only what the user entered. A rejected confirmation is never a decision.
+export function blockedDraftText({ answers, text, defer }: Pick<Draft, 'answers' | 'text' | 'defer'>) {
+  const lines = Object.entries(answers).filter(([, value]) => value.trim()).map(([id, value]) => id + ' ' + value)
+  if (text.trim()) lines.push((defer ? '延期说明：' : '') + text)
+  return lines.join('\n')
+}
+
 export function writeSkillDraft(card: BotStructuredInputCard, draft?: Draft) {
   const key = draftKey(card)
-  if (draft && (draft.text || draft.custom.length || Object.keys(draft.answers).length || draft.uncertain)) {
+  if (draft && (draft.text || draft.custom.length || Object.keys(draft.answers).length || draft.uncertain || draft.scopeBlocked)) {
     sessionStorage.setItem(key, JSON.stringify(draft))
   } else {
     sessionStorage.removeItem(key)

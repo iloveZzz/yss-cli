@@ -2,7 +2,7 @@ import { EvidenceReferences } from '../../../protocol/evidence-references.js'
 import type { Request, Express } from 'express'
 import { z } from 'zod'
 import { identifier, WorkbenchError } from '../../../protocol.js'
-import type { SpecReader } from '../../../protocol/spec-reader.js'
+import type { ClauseIssue, SpecReader } from '../../../protocol/spec-reader.js'
 import { deliveryFiles, getRoot, localReader, readDecisionSource } from '../../../contexts/spec-governance/index.js'
 import type { SpecRoutesContext } from '../context.js'
 import { checkProjectAccess } from '../project-access.js'
@@ -48,8 +48,8 @@ export async function requireSpec(ctx: ReadContext, req: Request, id: string) {
 }
 
 function clauses(view: SpecReader) {
-  const { specId, projectId, projectName, title, sourcePath, version, frs, acs, notices } = view
-  return { specId, projectId, projectName, title, sourcePath, version, frs, acs, notices }
+  const { specId, projectId, projectName, title, sourcePath, version, frs, acs, issues, notices } = view
+  return { specId, projectId, projectName, title, sourcePath, version, frs, acs, issues, notices }
 }
 
 async function reader(ctx: SpecRoutesContext, req: Request, signal: AbortSignal) {
@@ -63,7 +63,8 @@ async function reader(ctx: SpecRoutesContext, req: Request, signal: AbortSignal)
   const local = !session?.specId && !session?.jobId && !req.get('x-yss-delegated-by')
   const active = new Set([...projects].filter(pid => ctx.workbench.store.find('projects', pid)?.active && (local || pid === spec.projectId)))
   const links = new EvidenceReferences()
-  const view = localReader(ctx.workbench, id, active, true, links)
+  const interactionOnly = session?.readOnly ?? true
+  const view = localReader(ctx.workbench, id, active, true, links, interactionOnly)
   for (const p of ctx.workbench.store.rows('projects')) {
     if (p.active && projects.has(String(p.id)) && (p.id === spec.projectId || local)) deliveryFiles(view, p, links)
   }
@@ -110,8 +111,18 @@ async function reader(ctx: SpecRoutesContext, req: Request, signal: AbortSignal)
   links.resolve()
   signal.throwIfAborted()
   if (binding !== team.memoryIdentity()) throw absent()
+  // Rebuild from local sources if access narrowed while awaiting another project.
+  // Do not return old counts, historical excerpts or links from a revoked origin.
+  const fresh = team.configured() ? await readableProjects(ctx, req) : projects
   const current = await requireSpec(ctx, req, id)
-  if (current.spec.sourcePath !== spec.sourcePath || current.project.rootPath !== project.rootPath) throw absent()
+  signal.throwIfAborted()
+  if (!fresh.has(String(spec.projectId)) || binding !== team.memoryIdentity() || current.spec.projectId !== spec.projectId ||
+      current.spec.sourcePath !== spec.sourcePath || current.project.rootPath !== project.rootPath) throw absent()
+  if ([...active].some(pid => !fresh.has(pid) || !ctx.workbench.store.find('projects', pid)?.active)) {
+    const localOnly = localReader(ctx.workbench, id, new Set([String(spec.projectId)]), true, new EvidenceReferences(), interactionOnly)
+    localOnly.notices.push('来源权限发生变化，已重新读取本工程原文。')
+    return localOnly
+  }
   const unique = new Map<string, (typeof view.evidence)[number]>()
   // A summary may withhold the very fields that distinguish two originals.
   // Keep the source-issued identity across personal and team projections.
@@ -188,6 +199,7 @@ export function registerReader(app: Express, ctx: SpecRoutesContext) {
       includePureTeam: ['true', '1'].includes(String(req.query.includePureTeam)),
     } : req.body
     const { dimension, q, specIds, projectIds, activity, offset, limit, includePureTeam } = search.parse(raw)
+    const identity = ctx.teamBridge.team.memoryIdentity()
     const allowed = await readableProjects(ctx, req)
     const needle = q.trim().toLowerCase()
     const rows: Array<{ id: string; key: string; kind: string; specId: string | null; teamSpecId: string | null
@@ -195,9 +207,17 @@ export function registerReader(app: Express, ctx: SpecRoutesContext) {
     const session = ctx.sessionView(req.get('authorization'))
     const add = (v: SpecReader, team: boolean) => {
       if ((projectIds.length && !projectIds.includes(v.projectId ?? '')) || (specIds.length && !specIds.includes(v.specId))) return
+      const extra = new Map<string, ClauseIssue[]>()
+      if (needle) for (const issue of v.issues ?? []) {
+        if (issue.dimension !== dimension || !issue.clauseId) continue
+        const lines = extra.get(issue.clauseId) ?? []
+        if ([issue.message, issue.excerpt].join(' ').toLowerCase().includes(needle)) lines.push(issue)
+        extra.set(issue.clauseId, lines)
+      }
       for (const part of dimension === 'fr' ? v.frs : v.acs) {
-        if (needle && ![part.id, part.title, part.summary, v.title].join(' ').toLowerCase().includes(needle)) continue
-        rows.push({ ...part, kind: dimension, key: [team ? 'team' : 'local', v.specId, part.id].join(':'),
+        const matches = extra.get(part.id)
+        if (needle && !matches?.length && ![part.id, part.title, part.summary, v.title].join(' ').toLowerCase().includes(needle)) continue
+        rows.push({ ...part, ...(matches?.length ? { issues: matches } : {}), kind: dimension, key: [team ? 'team' : 'local', v.specId, part.id].join(':'),
           specId: team ? null : v.specId, teamSpecId: team ? v.specId : null,
           projectName: v.projectName || '', projectId: v.projectId, specTitle: v.title })
       }
@@ -212,6 +232,11 @@ export function registerReader(app: Express, ctx: SpecRoutesContext) {
     if (includePureTeam && !session?.specId && !session?.jobId && !req.get('x-yss-delegated-by') && ctx.teamBridge.team.configured() && !req.get('x-yss-allowed-projects')) {
       try { for (const item of await ctx.teamBridge.team.clauses(q)) add(item, true) }
       catch { notices.push('团队来源暂时无法读取。') }
+    }
+    signal.throwIfAborted()
+    if (includePureTeam) {
+      const fresh = await readableProjects(ctx, req)
+      if (identity !== ctx.teamBridge.team.memoryIdentity() || [...allowed].some(pid => !fresh.has(pid))) throw absent()
     }
     rows.sort((a,b) => a.id.localeCompare(b.id, 'en', { numeric: true }) || a.key.localeCompare(b.key))
     return { dimension, items: rows.slice(offset, offset + limit), offset, limit,

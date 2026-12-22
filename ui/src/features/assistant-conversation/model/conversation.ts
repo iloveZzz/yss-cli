@@ -36,8 +36,8 @@ export function isJobApproval(event: JobEvent) {
   return method.endsWith('/requestApproval') || method === 'execCommandApproval' || method === 'applyPatchApproval'
 }
 
-export function activityKey(kind: JobActivity['kind'], itemId: string) {
-  return `${kind}:${itemId}`
+export function activityKey(kind: JobActivity['kind'], itemId: string, turnId?: string) {
+  return JSON.stringify([kind, turnId ?? '', itemId])
 }
 
 export function conversationEvent(
@@ -45,18 +45,21 @@ export function conversationEvent(
   lookup: (key: string) => JobActivity | undefined,
   sdkText?: string
 ): JobActivity | undefined {
-  const payload = objectValue(event.payload)
+  const raw = objectValue(event.payload)
+  const payload = !raw.item && !raw.itemId && raw.params ? { ...raw, ...objectValue(raw.params) } : raw
   const item = objectValue(payload.item)
+  const turnId = text(payload.turnId) || undefined
   const row = (kind: JobActivity['kind'], body: string, status: string): JobActivity => ({
     id: event.id,
     updatedEventId: event.id,
     createdAt: event.createdAt,
+    turnId,
     kind,
     text: body,
     status,
     exitCode: null
   })
-  const find = (kind: JobActivity['kind'], id: string) => lookup(activityKey(kind, id))
+  const find = (kind: JobActivity['kind'], id: string) => lookup(activityKey(kind, id, turnId))
   const update = (previous: JobActivity, changes: Partial<JobActivity>) =>
     event.id > previous.updatedEventId
       ? { ...previous, ...changes, updatedEventId: event.id }
@@ -97,7 +100,7 @@ export function conversationEvent(
     })
   }
   if (event.kind === 'piTool') {
-    const toolCallId = text(payload.toolCallId) || text(payload.id)
+    const toolCallId = text(payload.itemId) || text(payload.toolCallId) || text(payload.id) || text(item.id)
     const rawSource = payload.toolSource ?? payload.source
     const toolSource = rawSource === 'workbench' || rawSource === 'builtin' || rawSource === 'extension'
       ? rawSource
@@ -109,13 +112,16 @@ export function conversationEvent(
       const previous = find('tool', toolCallId)
       const incoming = text(payload.status)
       let status = previous?.status || 'pending'
-      if (incoming === 'completed' || incoming === 'failed') status = incoming
-      else if (['running', 'inProgress'].includes(incoming) && !['completed', 'failed'].includes(status)) status = 'inProgress'
+      if (['completed', 'failed', 'cancelled', 'canceled', 'interrupted', 'stopped'].includes(incoming)) status = incoming
+      else if (['running', 'inProgress'].includes(incoming) && ['pending', 'running', 'inProgress'].includes(status)) status = 'inProgress'
       const body = typeof payload.message === 'string' && payload.message ? payload.message : previous?.text || ''
       const operation = text(payload.operation) || previous?.operation
       const details = {
         operation,
         toolSource: toolSource ?? previous?.toolSource,
+        projectId: text(payload.projectId) || previous?.projectId,
+        projectLabel: text(payload.projectLabel) || previous?.projectLabel,
+        path: text(payload.reviewPath) || text(payload.path) || previous?.path,
         displayPath: text(payload.displayPath) || previous?.displayPath,
         error: text(payload.error) || previous?.error,
         errorCode: text(payload.errorCode) || previous?.errorCode,
@@ -132,6 +138,7 @@ export function conversationEvent(
       operation: text(payload.operation) || undefined,
       toolSource,
       projectId: text(payload.projectId) || undefined,
+      projectLabel: text(payload.projectLabel) || undefined,
       path: text(payload.reviewPath) || text(payload.path) || undefined,
       displayPath: text(payload.displayPath) || undefined,
       error: text(payload.error) || undefined,
@@ -167,7 +174,7 @@ export function conversationEvent(
     const previous = find(kind, itemId)
     const status = text(item.status) || (event.kind === 'item/started' ? 'inProgress' : 'completed')
     const body = text(item.text)
-    const details = { operation: text(item.operation) || undefined }
+    const details = { operation: 'compact' }
     return previous
       ? update(previous, { text: body, status, ...details })
       : { ...row(kind, body, status), itemId, ...details }
@@ -186,6 +193,7 @@ export function conversationEvent(
   if (item.type === 'commandExecution' && itemId) {
     const status = text(item.status) || (event.kind === 'item/started' ? 'inProgress' : 'completed')
     const previous = find('command', itemId)
+    if (event.kind === 'item/started' && previous && ['completed', 'failed', 'cancelled', 'canceled', 'interrupted', 'stopped'].includes(previous.status)) return
     const details: Partial<JobActivity> = { status }
     if (item.commandExecution === 'host' || item.commandExecution === 'sandbox') details.commandExecution = item.commandExecution
     if (typeof item.exitCode === 'number') details.exitCode = item.exitCode

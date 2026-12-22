@@ -78,7 +78,6 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
   const overviewError = shallowRef('')
   const overviewStale = computed(() => Boolean(overviewError.value && overviewSnapshot.value))
   const overviewFilters = shallowRef<OverviewFilters>({ bot: 'all', project: 'all', kind: 'all' })
-  const triageOpen = shallowRef(false)
   let overviewRead: Promise<void> | undefined
   let overviewReader: AbortController | undefined
   let disposed = false
@@ -117,9 +116,9 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
       const row = rows[index]
       if (row?.target.kind !== 'conversation' || (row.section === 'attention' && row.stateCode !== 'answer')) continue
       rows[index] = {
-        ...row, reminderIds: [`local:stop:${id}:${jobId}`],
-        section: 'attention', stateCode: 'stop', stateLabel: '停止待核对', tone: 'attention',
-        description: '请从原轮核对停止结果。', actionLabel: '查看停止记录',
+        ...row, reminderIds: [],
+        section: 'running', stateCode: 'stop', stateLabel: '停止中', tone: 'running',
+        description: '等待确认原轮停止结果。', actionLabel: '查看停止记录',
         target: { ...row.target, state: 'stop', questionId: undefined }, localOnly: true,
       }
     }
@@ -177,7 +176,6 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
       if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
         lastBotOverview.value = undefined
         resetOverviewFilters()
-        triageOpen.value = false
       }
       overviewError.value = cause instanceof DOMException && cause.name === 'TimeoutError'
         ? 'Bot 记录读取超时' : 'Bot 会话与工程记录：' + errorMessage(cause)
@@ -200,7 +198,6 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     const saved = (window.history.state?.botOverview as OverviewPosition | undefined) ?? consumePendingOverviewPosition()
     if (saved) {
       overviewFilters.value = saved.filters
-      triageOpen.value = saved.triageOpen
       recentTab.value = saved.recentTab ?? 'active'
     }
     const query = route.query.section
@@ -230,7 +227,7 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
   async function openOverviewTarget(target: BotOverviewTarget, trigger: string, section?: BotOverviewSection) {
     const saved: OverviewPosition = {
       filters: { ...overviewFilters.value }, ...(deps.overviewRef.value?.readScroll() ?? { scroll: 0 }),
-      section, trigger, triageOpen: triageOpen.value, recentTab: recentTab.value,
+      section, trigger, recentTab: recentTab.value,
     }
     window.history.replaceState({ ...window.history.state, botOverview: saved }, '')
     rememberOverviewPosition(saved)
@@ -272,7 +269,6 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     overviewError,
     overviewStale,
     overviewFilters,
-    triageOpen,
     overviewItems,
     attentionItems,
     reminderItems,

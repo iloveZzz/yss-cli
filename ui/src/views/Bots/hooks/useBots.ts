@@ -788,6 +788,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     if (stopRequests[job.bot.conversationId] === job.id && terminalJob(job.status)) finishStop(job.bot.conversationId)
     const activeView = view.value
     if (!activeView || job.bot.conversationId !== activeView.conversation.id) return
+    if (activeView.retainedTraces?.some(row => row.id === job.id)) return
     const existing = activeView.rounds.find(row => row.id === job.id)
     if (existing && (Date.parse(existing.updatedAt) > Date.parse(job.updatedAt)
       || terminalJob(existing.status) && !terminalJob(job.status)
@@ -800,16 +801,14 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
       supplements: job.supplements ?? existing.supplements,
     }
     const next = existing ? activeView.rounds.map(row => row.id === job.id ? job : row) : [...activeView.rounds, job]
-    const interrupted = justSettled && ['interrupted', 'recoveryRequired'].includes(job.status)
-    view.value = { ...activeView, rounds: next,
-      ...(interrupted ? { unreviewedRoundIds: [...(activeView.unreviewedRoundIds ?? []), job.id] } : {}) }
+    view.value = { ...activeView, rounds: next }
     if (justSettled) {
       const convId = job.bot.conversationId
       // Refresh occupancy and handoff revision with the canvas. Never replace an editor from this response.
       void getBotConversation(convId).then((res) => {
         const current = view.value
         if (selected.value !== convId || current?.conversation.id !== convId ||
-            job.id !== current.rounds.at(-1)?.id || job.id !== res.rounds.at(-1)?.id ||
+            current.retainedTraces !== activeView.retainedTraces || job.id !== current.rounds.at(-1)?.id || job.id !== res.rounds.at(-1)?.id ||
             res.conversation.id !== convId || res.conversation.version < current.conversation.version) return
         const source = job.bot.verificationSource && res.rounds.find(row => row.id === job.bot.verificationSource)
         const newerDraft = current.handoffDraft && res.handoffDraft &&
@@ -827,6 +826,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
             const latest = res.rounds.at(-1)
             return { ...row, turnInput: latest?.turnInput, supplements: latest?.supplements ?? row.supplements }
           }),
+          historyRevision: res.historyRevision, unreviewedRoundIds: res.unreviewedRoundIds,
           canvases:res.canvases ?? current.canvases, contextSession:res.contextSession,
           ...(current.structuredInputs === activeView.structuredInputs && res.structuredInputs
             ? { structuredInputs: res.structuredInputs } : {}),
@@ -1343,6 +1343,32 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     } finally { operation.value = false }
   }
 
+  async function cleanChat(id: string, command: { action: 'removeChatRound'; roundId: string } |
+      { action: 'clearChatHistory'; version: number; historyRevision: string }) {
+    if (id !== selected.value || view.value?.conversation.id !== id || operation.value)
+      throw new Error('话题已切换或正在处理其他操作。')
+    operation.value = true
+    try {
+      if (command.action === 'clearChatHistory') {
+        if (editors[id] && !await saveDraft(id)) throw new Error(errors[id] || '请先核对草稿。')
+        if (selected.value !== id || sessionBlocked(id) || readReceipt(receiptKey(id)))
+          throw new Error('话题已变化或有任务待处理，请重新确认。')
+      }
+      const data = await botConversationCommand({ id, ...command }).catch(async cause => {
+        // A concurrent run may have changed the visible history. Never retry a clear on a new revision.
+        if (cause instanceof ApiError && cause.status === 409) await Promise.allSettled([refreshCatalog(), open(id)])
+        throw cause
+      })
+      if (selected.value === id) {
+        conversationRead++
+        applyView(id, data)
+      }
+      await Promise.all([refreshCatalog(), open(id)])
+    } finally {
+      operation.value = false
+    }
+  }
+
   function sessionBlocked(id: string) {
     return inFlight.has(id) || !!receipts[id] || (selected.value === id && !!active.value)
   }
@@ -1484,7 +1510,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     routeChanged, routeReview, dispatchRoute, reviewRoute, retryKey, chooseRetryModel, selector, conversationReadError,
     switchingTo: navigation.switchingTo, initialDirect: (id: string) => navigation.initial(id)?.direct,
     inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
-    optimisticRounds, profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,
+    optimisticRounds, profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, cleanChat, changeDraft, saveDraft,
     send, stop, verifyStop, stopRequests, verifyReceipt, withdrawableRequest, updateRound, pendingReceipts, pendingRequestId, reconcileOverviewReceipts,
     rememberReceipt, changeTaskDetails, appendDraftImage, sessionBlocked, saveConversation, branchConversation, saveAssistantAvatar, avatarError }
 }

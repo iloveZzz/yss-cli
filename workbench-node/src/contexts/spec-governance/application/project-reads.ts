@@ -85,7 +85,8 @@ export async function discoverProjectSpecs(workbench: Workbench, input: unknown,
   return result
 }
 
-async function scanDirectory(files: ProjectFiles, directories: string[], signal: AbortSignal, skipKnown?: (path: string) => boolean) {
+async function scanDirectory(files: ProjectFiles, directories: string[], signal: AbortSignal, skipKnown?: (path: string) => boolean,
+  directoriesSeen?: Set<string>) {
   const pending = directories.map(path => ({ path, depth: 0 }))
   const candidates: { sourcePath: string, title: string, modifiedAt: string | null, alreadyRegistered: boolean }[] = []
   const warnings: string[] = []
@@ -102,6 +103,7 @@ async function scanDirectory(files: ProjectFiles, directories: string[], signal:
     files.assertRoot()
     try {
       const entries = await opendir(files.locate(path).path)
+      directoriesSeen?.add(path)
       for await (const entry of entries) {
         signal.throwIfAborted()
         if (left-- <= 0) break
@@ -229,6 +231,7 @@ export type ScanOptions = {
   specId?: string
   check?: () => void
   ledgers?: Map<string, RepoLedgerSnapshot>
+  directories?: Set<string>
 }
 
 export async function syncConventionalProjectSpecs(
@@ -241,6 +244,7 @@ export async function syncConventionalProjectSpecs(
   const root = String(project.rootPath)
   const files = await openWikiFiles(root, workbench.store.directory, signal)
   const dirs = options.specId ? [] : conventionalDirectories.filter(path => {
+    options.directories?.add(path)
     try { return files.locate(path).info.isDirectory() } catch (cause) {
       if (!missing(cause)) warnings.push(path + ' · 目录不可读')
       return false
@@ -250,7 +254,7 @@ export async function syncConventionalProjectSpecs(
   const excludedPath = (path: string) => workbench.store.hasExtension('specAutoExclusion', registrationKey(projectId, path))
   const known = new Set(workbench.store.rows('specs').filter(row => row.projectId === projectId)
     .map(row => wikiPathKey(String(row.sourcePath))))
-  const result = await scanDirectory(files, dirs, signal, path => known.has(wikiPathKey(path)) || excludedPath(path))
+  const result = await scanDirectory(files, dirs, signal, path => known.has(wikiPathKey(path)) || excludedPath(path), options.directories)
   warnings.push(...result.warnings)
   signal.throwIfAborted()
   files.assertRoot()

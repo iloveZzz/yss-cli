@@ -67,7 +67,14 @@ export interface HomeAiAttentionItem {
   route: HomeRouteTarget
   reminderIds?: string[]
   reminderDismissed?: boolean
+  delegationRemoval?: { taskId: string; revision: string }
   watcherId?: string
+}
+
+export function removeDelegationAttention({ taskId, revision }: NonNullable<HomeAiAttentionItem['delegationRemoval']>) {
+  return apiRequest<{ removed: boolean }>(`/api/bots/delegations/${encodeURIComponent(taskId)}/remove-attention`, {
+    body: { revision },
+  })
 }
 
 export interface HomeRunningItem {

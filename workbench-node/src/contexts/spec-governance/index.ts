@@ -104,6 +104,6 @@ export { acceptedClauses, acceptedSource, fragments, businessCondition, normaliz
 export { stripFencesAndComments } from './domain/spec-markdown-lines.js'
 export { deliveryVersions, type DeliveryDelta } from './application/delivery-versions.js'
 export { readClauses } from './application/reader-clauses.js'
-export { localReader, deliveryFiles, readDecisionSource } from './application/spec-reader.js'
+export { localReader, readPrimaryEvidence, deliveryFiles, readDecisionSource } from './application/spec-reader.js'
 export { documentTitle } from './domain/spec-governance-helpers.js'
-export { specMetadata, retireLocalRecords } from './application/spec-reader.js'
+export { readerMetadata, specMetadata, retireLocalRecords } from './application/spec-reader.js'

@@ -12,7 +12,7 @@ const playing = useLiveExecutionMotion(
 
 <template>
   <span ref="label" class="bot-run-label">
-    {{ thinking ? '正在思考' : '运行中' }}
+    {{ step ? '运行中' : '处理中' }}
     <span class="bot-run-dots" aria-hidden="true" :data-playing="playing || undefined"><i /><i /><i /></span>
   </span>
   <span v-if="step" class="bot-run-step"> {{ step }}</span>

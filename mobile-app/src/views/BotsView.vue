@@ -1,15 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Search, ChevronRight, MessageSquarePlus, Plus, FolderGit2 } from '@lucide/vue'
+import { Search, ChevronRight, MessageSquarePlus } from '@lucide/vue'
 import { useMobileHubStore } from '@/stores/mobile-hub'
 import { name, members, str, row, rows, stateText } from '@/stores/mobile-data'
-import { deliveryReason } from '@/stores/delivery'
 import FeltFace from '@/ui/FeltFace.vue'
 import Control from '@/ui/Control.vue'
 import Panel from '@/ui/Panel.vue'
-import DeliveryHosts from '@/ui/DeliveryHosts.vue'
-import MandatePanel from './MandatePanel.vue'
-import DeliveryPanel from './DeliveryPanel.vue'
 const hub = useMobileHubStore()
 const topic = ref<{ host: string; owner: string; previous: string | null; version: number }>()
 const projectId = ref('')
@@ -58,23 +54,7 @@ async function confirmTopic() {
   await hub.createNewConversation(t.host, t.owner, projectId.value, t.previous, t.version, permission.value)
 }
 const search = computed({ get: () => hub.search, set: (v) => (hub.search = v) }),
-  creating = ref(false),
   picker = ref(false)
-const records = computed(() =>
-  hub.filteredHosts
-    .flatMap((h) => h.deliveries.map((v) => ({ v, h })))
-    .sort((a, b) => str(b.v.createdAt).localeCompare(str(a.v.createdAt))),
-)
-const choices = computed(() =>
-  hub.filteredHosts.map((h, i) => ({
-    id: h.profile.hostId,
-    name: h.profile.hostAlias,
-    fingerprint: h.profile.shortFingerprint,
-    server: h.platform === 'linux',
-    alternate: i % 2 === 1,
-    reason: deliveryReason(h),
-  })),
-)
 const recent = computed(() =>
   hub.filteredHosts
     .flatMap((h) =>
@@ -94,29 +74,12 @@ const entries = computed(() =>
 watch(
   () => hub.selectedHostFilter,
   () => {
-    creating.value = false
     search.value = ''
     picker.value = false
   },
 )
 </script>
 <template>
-  <div class="seg" role="group" aria-label="工作类型" :style="{ '--at': Number(hub.engineering) }">
-    <Control
-      v-for="(text, i) in ['助手与会话', '工程交付']"
-      :key="i"
-      variant="ghost"
-      :aria-pressed="hub.engineering === !!i"
-      @click="
-        () => {
-          hub.engineering = !!i
-          creating = false
-        }
-      "
-      >{{ text }}</Control
-    >
-  </div>
-  <template v-if="!hub.engineering">
     <Control v-if="hub.previousTarget" variant="outline" data-origin="resume" @click="hub.resumeConversation"
       >回到上次会话 · {{ hub.hostDisplayLabel(hub.previousTarget.id) }} <ChevronRight
     /></Control>
@@ -266,66 +229,4 @@ watch(
       </Control>
       <p v-if="!entries.length">当前筛选下暂无助手，请检查主机和搜索条件。</p>
     </Panel>
-  </template>
-  <template v-else>
-    <div class="section row" v-if="records.length">
-      <h3>{{ creating ? '选择主机' : '交付进度' }}</h3>
-      <Control variant="outline" @click="creating = !creating"
-        ><Plus v-if="!creating" />{{ creating ? '查看进度' : '新建交付' }}</Control
-      >
-    </div>
-    <template v-for="h in hub.filteredHosts" :key="h.profile.hostId">
-      <Control
-        v-if="hub.delivery.traces[h.profile.hostId]"
-        variant="outline"
-        @click="hub.delivery.open(h.profile.hostId, hub.delivery.traces[h.profile.hostId].id)"
-        >{{ h.profile.shortFingerprint }} · 核对原请求</Control
-      >
-      <Control
-        v-for="d in h.l1Drafts.filter((x) => x.status === 'pendingReview')"
-        :key="str(d.id)"
-        variant="outline"
-        :disabled="!hub.available(h.profile.hostId)"
-        @click="
-          hub.mandates.open({
-            host: h.profile.hostId,
-            id: str(d.id),
-            kind: 'draft',
-            deliveryId: str(d.deliveryId),
-          })
-        "
-        >{{ h.profile.shortFingerprint }} · {{ d.title || d.goalSummary }} · 核对授权</Control
-      >
-    </template>
-    <DeliveryHosts
-      v-if="creating || !records.length"
-      :hosts="choices"
-      :guide="!records.length && hub.filteredHosts.every((h) => h.synced && !h.syncError)"
-      @choose="hub.delivery.choose"
-    />
-    <div v-else class="group-list">
-      <Control
-        v-for="{ h, v } in records"
-        :key="h.profile.hostId + str(v.id)"
-        class="item"
-        variant="ghost"
-        @click="hub.delivery.open(h.profile.hostId, str(v.id))"
-      >
-        <FolderGit2 /><span class="grow"
-          >{{ v.title || v.goal
-          }}<small>{{ h.profile.shortFingerprint }} · {{ stateText(v.status) }}</small></span
-        ><ChevronRight />
-      </Control>
-    </div>
-    <MandatePanel v-if="hub.mandates.state.target" />
-    <DeliveryPanel
-      v-if="hub.delivery.state.host"
-      @close="
-        () => {
-          hub.delivery.close()
-          creating = false
-        }
-      "
-    />
-  </template>
 </template>

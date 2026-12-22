@@ -236,8 +236,7 @@ export interface ExecuteRoundParams {
   hasValidCheckout: boolean
   model: { provider: string, id: string } | null
   thinkingLevel: string | null
-  dshSessionsDir: string
-  piSessionsDir: string
+  sessionsDir: string
   priorDshSessionId: string | null
   priorPiSessionFile: string | null
   controller: AbortController

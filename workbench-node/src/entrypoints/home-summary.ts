@@ -1,7 +1,6 @@
 import { resolve } from 'node:path'
 import type { BotOverviewSnapshot } from '../contexts/bot-cognition/index.js'
 import { WorkbenchError } from '../protocol.js'
-import type { DelegationTreeNodeView } from '../protocol/contracts/bot-delegation.js'
 import type {
   HomeAiAttentionItem,
   HomeRouteTarget,
@@ -19,13 +18,11 @@ import {
   DELEGATION_RUNNING_STATUSES,
   delegationStateLabel,
   extractErrorMessage,
-  isBotItemUrgent,
-  MATTER_RUNNING_STATUSES,
-  QUEUE_BLOCKED_STATUSES,
+  isBotItemUrgent, QUEUE_BLOCKED_STATUSES,
   resolveJobProjectId,
   safeText,
   warnHomeSummary,
-  type ProjectLookup,
+  type ProjectLookup
 } from './home-summary-helpers.js'
 
 const PREVIEW_LIMIT = 20
@@ -149,8 +146,8 @@ export class HomeSummaryAggregator {
           projectName: null,
           scope: 'global',
           updatedAt: generatedAt,
-          actionLabel: '查看执行记录',
-          route: { path: '/jobs' },
+          actionLabel: '查看总览',
+          route: { path: '/bots' },
         })
       } else {
         warnHomeSummary('bot-overview-snapshot', cause)
@@ -159,7 +156,7 @@ export class HomeSummaryAggregator {
     const botNameById = new Map<string, string>((botSnapshot?.bots ?? []).map(b => [b.id, b.name]))
 
 
-    const delegations: DelegationTreeNodeView[] = (() => {
+    const delegations = (() => {
       try {
         return ctx.botDelegation.listSummaryTasks(delegationAccess)
       } catch (cause) {
@@ -195,8 +192,8 @@ export class HomeSummaryAggregator {
           projectName: pname,
           scope: pid ? 'project' : 'global',
           updatedAt: typeof job.updatedAt === 'string' ? job.updatedAt : generatedAt,
-          actionLabel: '去恢复收口',
-          route: { path: `/jobs/${encodeURIComponent(id)}` },
+          actionLabel: '核对中断状态',
+          route: { path: '/bots', query: { recovery: id } },
         })
       }
     }
@@ -215,7 +212,7 @@ export class HomeSummaryAggregator {
       urgentQueueItemIds.add(qItem.id)
       const pid = qItem.projectId && lookup.nameById.has(qItem.projectId) ? qItem.projectId : null
       const pname = pid ? lookup.nameById.get(pid) ?? null : null
-      let detail = `队列状态为 ${qItem.status}，需人工处置后恢复排队。`
+      let detail = `队列状态为 ${qItem.status}，需要人工核对。`
       if (qItem.pauseReason) detail = qItem.pauseReason
       else if (closureMissing) detail = '残留进程封闭尚未核实，工程写槽位已保护性暂停。'
       pushUrgent({
@@ -229,7 +226,7 @@ export class HomeSummaryAggregator {
         scope: pid ? 'project' : 'global',
         updatedAt: qItem.updatedAt || generatedAt,
         actionLabel: '处置队列',
-        route: { path: '/jobs' },
+        route: { path: '/bots', query: { attention: qItem.id } },
       })
     }
 
@@ -340,6 +337,7 @@ export class HomeSummaryAggregator {
         projectName: task.targetProjectName ?? null,
         updatedAt: task.updatedAt,
         actionLabel: task.status === 'waiting_human' ? '前往处理' : '核对委派',
+        ...(node.attentionRevision ? { delegationRemoval: { taskId: task.id, revision: node.attentionRevision } } : {}),
         route,
       })
     }
@@ -417,12 +415,12 @@ export class HomeSummaryAggregator {
           sourceKind: 'job',
           stateLabel: jStatus === 'queued' ? '排队中' : '作业运行中',
           title: typeof job.title === 'string' && job.title ? job.title : '后台作业',
-          detail: typeof job.kind === 'string' && job.kind ? job.kind : '工作台执行记录',
+          detail: typeof job.kind === 'string' && job.kind ? job.kind : '本机后台作业',
           botName: null,
           projectId: pid,
           projectName: pid ? lookup.nameById.get(pid) ?? null : null,
           updatedAt: typeof job.updatedAt === 'string' ? job.updatedAt : generatedAt,
-          route: { path: `/jobs/${encodeURIComponent(jid)}` },
+          route: { path: '/workbench' },
         })
       }
     }

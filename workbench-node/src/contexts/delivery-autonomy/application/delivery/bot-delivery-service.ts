@@ -1,4 +1,5 @@
-import type { z } from 'zod'
+import { blocked } from './delivery-management.js'
+import { retiredDelivery } from '../../../../protocol/retired-delivery.js'
 import { deliveryInputs } from './delivery-continuity.js'
 import type { StoredMandate } from '../bot-mandate-types.js'
 import { readBoundSpec } from './team-source.js'
@@ -9,16 +10,10 @@ import type { ModelRow } from '../../../../store.js'
 import { DeliveryRepository } from '../../infrastructure/delivery-autonomy-repositories.js'
 import {
   assertPlatformSupported,
-  commandSchema,
-  draftSchema,
-  type AcceptanceEntry,
-  type DeliveryHandoffOrigin,
-  type DeliveryScope,
-  type DeliveryTeamBinding,
-  type InFlightRun,
+  commandSchema, type AcceptanceEntry, type DeliveryScope, type InFlightRun,
   type StoredDeliveryTask,
   type StoredFrozenRef,
-  type StoredFrozenSnapshot,
+  type StoredFrozenSnapshot
 } from '../bot-delivery-types.js'
 import { requireLive, requireScope } from './delivery-access.js'
 import {
@@ -31,11 +26,8 @@ import {
 } from './delivery-acceptance-service.js'
 import {
   commitMandateFreeze,
-  exportFrozenPatch,
-  freezeDeliveryCandidate,
-  readDeliveryEvidence,
-  readFrozenSnapshot,
-  verifyDeliveryCiEvidence,
+  exportFrozenPatch, readDeliveryEvidence,
+  readFrozenSnapshot
 } from './delivery-freeze-service.js'
 import {
   computeAcceptanceBasis,
@@ -49,24 +41,19 @@ import {
 import {
   cancelDeliveryTask,
   changeTrash,
-  createDeliveryTask,
-  createHandoffDeliveryTask,
   getDeliveryTaskRecord,
   getDeliveryView,
   hasActiveManualRound,
   invalidatePreparedAttemptsForProject,
   listActiveTeamCandidatesForSpec,
   listDeliveries,
-  prepareDeliveryWorkspace,
   readDeliverySource,
-  reviseDeliveryTask,
   startupReconcileDeliveries,
 } from './delivery-lifecycle-service.js'
 import {
   cancelDeliveryJob,
   checkDeliveryJobVisibility,
   closeDeliveryRuns,
-  prepareDeliveryRound,
   readDeliveryPreview,
   readDeliveryRound,
   reconcileDeliveryRound,
@@ -138,6 +125,10 @@ export class BotDeliveryService {
 
   hasActiveManualRound(deliveryId: string): boolean {
     return hasActiveManualRound(this.ctx, deliveryId)
+  }
+
+  closeoutBlocker(task: StoredDeliveryTask) {
+    return blocked(this.ctx, task, true)
   }
 
   getTaskRecord(deliveryId: string): { task: StoredDeliveryTask, scope: DeliveryScope, candidate: DeliveryCandidate | null } {
@@ -291,20 +282,13 @@ export class BotDeliveryService {
     return readDeliveryPreview(this.ctx, id, requestId)
   }
 
-  create(id: string, body: unknown) {
-    return createDeliveryTask(this.ctx, id, body)
-  }
-
-  createHandoffTask(params: {
-    deliveryId: string
-    specId: string
-    specVersion: string
-    draft: z.infer<typeof draftSchema>
-    candidate: DeliveryCandidate
-    teamBinding: DeliveryTeamBinding
-    handoffOrigin: DeliveryHandoffOrigin
-  }) {
-    return createHandoffDeliveryTask(this.ctx, params)
+  async create(id: string, _body: unknown): Promise<never> {
+    assertPlatformSupported()
+    if (this.ctx.store.hasExtension('botDelivery', opaqueId.parse(id))) {
+      this.get(id)
+      throw new WorkbenchError('CONFLICT', '该交付任务标识已存在，请查阅原交付记录。', 409)
+    }
+    return retiredDelivery()
   }
 
   /** Execute one state-transition command on a delivery task with optimistic version lock. */
@@ -326,19 +310,14 @@ export class BotDeliveryService {
 
     switch (cmd.action) {
       case 'revise':
-        return reviseDeliveryTask(this.ctx, task, cmd.draft, cmd.specVersion)
       case 'workspace':
-        return prepareDeliveryWorkspace(this.ctx, task)
       case 'prepare':
-        return prepareDeliveryRound(this.ctx, task, cmd.requestId, cmd.input)
       case 'freeze':
-        return freezeDeliveryCandidate(this.ctx, task, cmd.manualBasis)
       case 'evidence':
       case 'attachEvidence':
-        throw new WorkbenchError('GONE', '手工补录已停用。工作台按当前受测版本自动采集验证结果。', 410)
       case 'verifyGitlabCi':
       case 'verifyCi':
-        return verifyDeliveryCiEvidence(this.ctx, task, cmd)
+        return retiredDelivery()
       case 'review':
         return recordDeliveryReview(this.ctx, task, cmd)
       case 'cancel':

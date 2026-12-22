@@ -256,6 +256,18 @@ export class BotStructuredInputService {
     }
   }
 
+  // Probe the original waiter, without replacing its delivery scope or locking an answer.
+  channelScopeIssue(card: StoredStructuredInputCard): string | undefined {
+    if (!card.isChannel || !card.interaction || card.sessionKind !== 'conversation' ||
+        (card.status !== 'pending' && card.status !== 'deliveryFailed')) return
+    try {
+      this.checkSkillScope(card)
+    } catch (error) {
+      if (error instanceof WorkbenchError && (error.status === 409 || error.status === 404)) return error.message
+      throw error
+    }
+  }
+
   /** FR-05.2: Validate & lock user answer payload, format readable summary, then attempt to wake round. */
   submit(
     cardId: string,

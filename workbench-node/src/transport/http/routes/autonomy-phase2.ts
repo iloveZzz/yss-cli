@@ -1,3 +1,4 @@
+import { retiredDelivery } from '../../../protocol/retired-delivery.js'
 import type { Express, Request } from 'express'
 import { requireBotDetail } from './bot-projection.js'
 import { extractActor } from './bot-handoff.js'
@@ -97,13 +98,13 @@ export function registerAutonomyPhase2Routes(app: Express, ctx: DeliveryRoutesCo
   }))
 
   app.post('/api/coordinator-mandates/:id/freeze', (request, response) => {
-    const rec = ctx.coordinatorMandates.recordChildFrozen(opaqueId.parse(request.params.id), request.body)
-    response.json(rec)
+    ctx.coordinatorMandates.get(opaqueId.parse(request.params.id), 'control')
+    retiredDelivery()
   })
 
   app.post('/api/coordinator-mandates/:id/fail', (request, response) => {
-    const rec = ctx.coordinatorMandates.recordChildFailed(opaqueId.parse(request.params.id), request.body)
-    response.json(rec)
+    ctx.coordinatorMandates.get(opaqueId.parse(request.params.id), 'control')
+    retiredDelivery()
   })
 
   app.post('/api/coordinator-mandates/:id/children/:projectId/resume', (request, response) => {

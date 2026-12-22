@@ -16,7 +16,7 @@ import AppFeedback from './ui/AppFeedback.vue'
 import ReceiptHistory from './views/ReceiptHistory.vue'
 import TasksView from './views/TasksView.vue'
 import InboxView from './views/InboxView.vue'
-import BotsDeliveryView from './views/BotsDeliveryView.vue'
+import BotsView from './views/BotsView.vue'
 import CockpitView from './views/CockpitView.vue'
 import HostsSecurityView from './views/HostsSecurityView.vue'
 import ConnectionNotice from './views/ConnectionNotice.vue'
@@ -43,7 +43,7 @@ const phone = ref<HTMLElement>()
 const location = computed(() => ({
   tab: tab.value,
   scope: scope.value,
-  list: JSON.stringify([tab.value, hub.selectedHostFilter, tab.value === 1 && hub.engineering]),
+  list: JSON.stringify([tab.value, hub.selectedHostFilter]),
   detail: hub.notificationHistory
     ? 'notice'
     : chatting.value
@@ -81,7 +81,6 @@ function go(i: number) {
   }
   if (chatting.value) hub.leaveCockpit()
   if (hub.delivery.state.host) hub.delivery.close()
-  if (hub.mandates.state.target) hub.mandates.close()
   hub.activeTab = tabs[i]
   hub.cancelLink()
 }
@@ -95,14 +94,6 @@ function back() {
     if (hub.notificationHistory) return returnToInbox()
     if (chatting.value) {
       hub.leaveCockpit()
-      return
-    }
-    if (tab.value === 1 && hub.delivery.state.host) {
-      hub.delivery.close()
-      return
-    }
-    if (tab.value === 1 && hub.engineering) {
-      hub.engineering = false
       return
     }
     if (tab.value !== 0 && hub.hostList.length) {
@@ -268,7 +259,7 @@ onBeforeUnmount(() => {
             </template>
             <ReceiptHistory v-if="tab < 3" />
             <InboxView v-if="tab === 0" />
-            <BotsDeliveryView v-else-if="tab === 1" />
+            <BotsView v-else-if="tab === 1" />
             <TasksView v-else-if="tab === 2" />
             <HostsSecurityView v-else />
           </main>

@@ -2,7 +2,13 @@ import { existsSync } from 'node:fs'
 import type { WorkbenchStore } from '../../../../store.js'
 import type { Workbench } from '../../../spec-governance/index.js'
 import { WorkbenchError } from '../../../../protocol.js'
-import { currentScope, candidatePath, DELIVERY_CANDIDATE_KIND, type DeliveryScope, type StoredDeliveryTask } from '../bot-delivery-types.js'
+import { DeliveryRepository } from '../../infrastructure/delivery-autonomy-repositories.js'
+import { currentScope, candidatePath, DELIVERY_CANDIDATE_KIND, type DeliveryScope, type StoredDeliveryTask, type StoredFrozenRef } from '../bot-delivery-types.js'
+
+export function createFrozenSnapshotCheck(store: WorkbenchStore) {
+  const deliveries = new DeliveryRepository(store)
+  return (deliveryId: string, ref: StoredFrozenRef) => !!deliveries.findFrozen(deliveryId, ref)
+}
 
 export function canReadScope(ctx: { workbench: Workbench }, task: StoredDeliveryTask, revision: number) {
   const scope = task.scopes.find(s => s.revision === revision)

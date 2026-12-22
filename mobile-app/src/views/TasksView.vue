@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useListMotion } from '@/ui/useListMotion'
 import { computed } from 'vue'
-import { ChevronRight, FolderGit2 } from '@lucide/vue'
+import { ChevronRight } from '@lucide/vue'
 import { useMobileHubStore } from '@/stores/mobile-hub'
 import { members, rows, str, stateText } from '@/stores/mobile-data'
 import FeltFace from '@/ui/FeltFace.vue'
@@ -23,13 +23,11 @@ const tasks = computed(() => {
   for (const h of hub.filteredHosts) {
     const host = h.profile.hostId
     const linked = new Set<string>()
-    const deliveries = new Set<string>()
     for (const m of h.matters ?? []) {
       const id = str(m.id),
         conv = str(m.conversationId)
       if (!id || !conv) continue
       for (const r of rows(m.rounds)) if (r.jobId) linked.add(str(r.jobId))
-      for (const d of rows(m.deliveries)) if (d.id) deliveries.add(str(d.id))
       const status = str(m.status)
       out.push({
         key: host + ':matter:' + id,
@@ -45,27 +43,19 @@ const tasks = computed(() => {
     }
     const used = new Set<string>()
     for (const item of h.overviewItems) {
-      if (item.jobId && linked.has(item.jobId)) continue
-      if (item.deliveryId && deliveries.has(item.deliveryId) && !item.draftId && !item.coordinator) continue
-      const delivery = item.deliveryId
-      const key = delivery && !item.coordinator && !item.draftId ? 'delivery:' + delivery : item.id
+      if (item.draftId || (item.jobId && linked.has(item.jobId))) continue
+      const key = item.id
       if (used.has(key)) continue
       used.add(key)
       out.push({
         key: host + ':' + key,
         host,
         title: item.title,
-        label: item.coordinator
-          ? '协调授权 · 桌面办理'
-          : item.draftId
-            ? '授权草稿'
-            : delivery
-              ? '工程交付'
-              : !h.matters
-                ? '基础会话'
-                : h.botsCatalog?.channels.some((c) => c.id === item.botId)
-                  ? '频道 · 归属待核对'
-                  : '单聊任务',
+        label: !h.matters
+          ? '基础会话'
+          : h.botsCatalog?.channels.some((c) => c.id === item.botId)
+            ? '频道 · 归属待核对'
+            : '单聊任务',
         category: item.section === 'pending' ? 1 : item.section === 'running' ? 2 : 3,
         status: item.statusBadge || item.section,
         owner: item.botId ?? '',
@@ -73,29 +63,7 @@ const tasks = computed(() => {
         open: () => hub.openItem(item),
       })
     }
-    for (const d of h.deliveries) {
-      const id = str(d.id)
-      if (!id || used.has('delivery:' + id) || deliveries.has(id)) continue
-      out.push({
-        key: host + ':delivery:' + id,
-        host,
-        title: str(d.title, str(d.specId, '工程交付')),
-        label: '工程交付',
-        owner: '',
-        category: ['accepted', 'completed', 'canceled'].includes(str(d.status))
-          ? 3
-          : d.status === 'running'
-            ? 2
-            : 1,
-        status: stateText(d.status),
-        at: str(d.updatedAt, str(d.createdAt)),
-        open: () => {
-          hub.engineering = true
-          hub.activeTab = 'bots'
-          void hub.delivery.open(host, id)
-        },
-      })
-    }
+
   }
   return out
     .filter((x) => !hub.taskFilter || hub.taskFilter === x.category)
@@ -162,16 +130,6 @@ useListMotion(
       >查看全部</Control
     >
   </div>
-  <Control
-    variant="outline"
-    @click="
-      () => {
-        hub.activeTab = 'bots'
-        hub.engineering = true
-      }
-    "
-    ><FolderGit2 />工程交付与只读派发</Control
-  >
 </template>
 <style scoped>
 .item .grow {

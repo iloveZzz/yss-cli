@@ -9,6 +9,7 @@ import {
   discoverBotHomeMaps,
   importHome,
   listHomes,
+  removeHome,
   recordedHomes, currentRecordedBindings,
   verifyBotHomeMember,
   type BotHomeMap,
@@ -104,8 +105,12 @@ export class SpecGovernanceRepository {
     return this.store.rows('confirmations')
   }
 
-  listHomes(homeId?: string) {
-    return listHomes(this.store, homeId)
+  listHomes(homeId?: string, options?: { forExistingChannel: true }) {
+    return listHomes(this.store, homeId, options)
+  }
+
+  removeHome(body: unknown) {
+    return removeHome(this.store, body)
   }
 
   recordedChannelHomes(projects: ModelRow[]) {

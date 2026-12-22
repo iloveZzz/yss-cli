@@ -77,9 +77,6 @@ export async function connectWorkbenchView() {
     else sessionStorage.removeItem(dshReadOnlyKey)
     expired.value = false
     if (!dsh) return specRoute(result.route) ?? '/workbench'
-    if (typeof result.jobId === 'string' && /^[a-f0-9]{32}$/.test(result.jobId)) {
-      return '/jobs/' + result.jobId + '?detail=1'
-    }
     if (typeof result.specId === 'string' && /^[0-9a-f]{32}$/.test(result.specId)) {
       return '/specs/' + result.specId
     }

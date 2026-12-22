@@ -11,13 +11,13 @@ export function readVersions(ctx: DeliveryRuntimeContext, specId: string) {
   return deliveryVersions(ctx.workbench, spec, ctx.workbench.specView(spec, ctx.store.rows('confirmations')).content)
 }
 
-function blocked(ctx: DeliveryRuntimeContext, task: StoredDeliveryTask) {
+export function blocked(ctx: DeliveryRuntimeContext, task: StoredDeliveryTask, excludeMandate = false) {
   const id = task.id
   if (['running', 'admissionPending', 'stopPending', 'canceling'].includes(task.status) ||
       ctx.dispatching.has(id) || task.dispatchRequestId || ctx.canceling.has(id) ||
       [...ctx.activeRuns.values()].some(r => r.deliveryId === id) ||
       task.attempts.some(a => a.jobId && !a.settledLocallyAt && !a.withdrawn)) return '请先停止运行并核对原请求结果。'
-  if (ctx.isMandateOccupied(id)) return '请先结束执行委托并核实停止结果。'
+  if (!excludeMandate && ctx.isMandateOccupied(id)) return '请先结束执行委托并核实停止结果。'
   if (ctx.preparingWorkspaces.has(currentScope(task).candidateKey)) return '正在准备候选工作区，请稍后重试。'
   if (ctx.accepting.has(id) || ctx.deliveryRepo.listByIndex(ACCEPTANCE_REQUEST_KIND, '$.deliveryId', id)
     .some(r => r.state !== 'failed' && !task.receipts.some(receipt => receipt.frozen.id === r.frozenId))) {
@@ -45,14 +45,14 @@ export function management(ctx: DeliveryRuntimeContext, task: StoredDeliveryTask
   const versionReason = diskDelta ? '请先在规格页核对磁盘材料。' :
     team && ['exitedReadOnly', 'ended'].includes(task.teamBinding?.bindingState ?? '') ? '该团队步骤已停写。' :
     delta && delta.kind !== 'same' &&
-    (team || delta.kind !== 'materials') ? (team ? '请回到团队轮次核对采用版本。' : '请从当前采用版创建关联任务。') : null
+    (team || delta.kind !== 'materials') ? (team ? '请回到团队轮次核对采用版本。' : '请核对原规格版本。') : null
   return {
     version: task.version, trash: task.trash, copiedFrom: task.copiedFrom,
     projectId: scope.implement.projectId, projectName: String(ctx.workbench.project(scope.implement.projectId).name),
     revision: scope.revision, itemsCount: scope.items.length, executionCount: task.attempts.filter(a => a.jobId).length,
     taskVersion: task.source.version, delta, diskDelta, team, needsEnd, reason,
     copyReason: reason || (diskDelta ? '请先核对磁盘材料。' : null),
-    editReason: reason || versionReason || (terminal ? '已结束任务可复制为新任务。' : null),
+    editReason: reason || versionReason,
     trashReason: reason || (team && !terminal ? '请先结束团队绑定任务，并核对所有上送结果。' : null),
   }
 }

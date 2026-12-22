@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InlineOperationStatus from '@/components/InlineOperationStatus.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { Card } from '@/components/ui/card'
 import { Alert } from '@/components/ui/alert'
@@ -16,6 +17,7 @@ const archiveTarget = shallowRef('')
 const busy = shallowRef(false)
 const error = shallowRef('')
 const jobId = shallowRef('')
+const savedPath = shallowRef('')
 function selectTask(value: string | number) {
   if (!busy.value && (value === 'backup' || value === 'restore')) task.value = value
 }
@@ -24,7 +26,9 @@ async function backup() {
   busy.value = true
   error.value = ''
   try {
-    jobId.value = (await createBackup(archiveTarget.value)).id
+    const path = archiveTarget.value
+    jobId.value = (await createBackup(path)).id
+    savedPath.value = path
   } catch (cause) {
     error.value = errorMessage(cause)
   } finally {
@@ -41,9 +45,9 @@ async function backup() {
         <TabsTrigger value="restore" :disabled="busy">从归档恢复</TabsTrigger>
       </TabsList>
       <Alert v-if="error" class="notice error" variant="destructive">{{ error }}</Alert>
-      <Alert v-if="jobId" v-workbench-arrival="jobId" role="status" class="notice">
-        <div>操作已开始，<RouterLink :to="`/jobs/${jobId}`" class="text-link">查看执行结果</RouterLink>。</div>
-      </Alert>
+      <InlineOperationStatus v-if="jobId" v-workbench-arrival="jobId" :id="jobId">
+        <p class="break-all">已保存到 {{ savedPath }}</p>
+      </InlineOperationStatus>
       <TabsContent value="backup">
         <form class="form-stack" aria-label="创建备份" @submit.prevent="backup">
           <fieldset :disabled="busy" class="plain-fieldset form-stack">
@@ -62,7 +66,7 @@ async function backup() {
                 aria-describedby="backup-target-help"
               />
               <FieldDescription id="backup-target-help">
-                导出当前个人数据的一致归档，完成后从执行记录核对保存位置。
+                导出当前个人数据的一致归档，完成后可在此核对保存位置。
               </FieldDescription>
             </Field>
             <div class="form-actions">

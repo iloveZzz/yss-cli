@@ -128,11 +128,11 @@ function jump(id: string) {
       <DialogTrigger as-child>
         <Button type="button" size="icon-sm" class="history-search" variant="ghost" title="话题内查找" aria-label="话题内查找"><Search /></Button>
       </DialogTrigger>
-      <DialogContent class="max-h-[80dvh] grid-rows-[auto_auto_auto_minmax(0,1fr)]">
+      <DialogContent class="h-[480px] max-h-[80dvh] grid-rows-[auto_auto_auto_minmax(0,1fr)]">
         <DialogTitle>话题内查找</DialogTitle>
         <DialogDescription>查找当前话题中的提问和可用的答复摘要</DialogDescription>
         <Input v-model="query" type="search" aria-label="查找消息" placeholder="输入关键词" />
-        <div class="grid gap-1 overflow-y-auto">
+        <div class="grid content-start gap-1 overflow-y-auto overscroll-contain">
           <p v-if="!matches.length" role="status">没有匹配的消息</p>
           <button v-for="item in matches" :key="item.id" type="button" class="rounded-md p-2 text-left text-sm wrap-anywhere hover:bg-muted focus-visible:bg-muted"
             @click="searchOpen = false; jump(item.id)">{{ item.text }}</button>

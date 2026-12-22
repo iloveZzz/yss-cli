@@ -24,6 +24,7 @@ export class SearchSources {
   private readonly nextChange = new Map<string, { kind: string, id: string, at: number }>()
   private readonly repoDigests = new Map<string, string>()
   private readonly cardJobs = new Set<string>()
+  private readonly hiddenRounds = new Set<string>()
   private readonly listening: boolean
   assistants = new Map<string, ModelRow>()
   projects = new Map<string, ModelRow>()
@@ -45,6 +46,9 @@ export class SearchSources {
     store.onPostCommit?.(({ mutations }) => {
       if (!this.current) return
       for (const { kind, id } of mutations) {
+        // This changes more than the round: decisions and episodic summaries
+        // share its visibility. Rebuild lazily on the next search.
+        if (kind === 'botChatVisibility') return this.invalidate()
         if (kinds.has(kind)) this.mark(kind === 'jobEvent' ? 'job' : kind, id)
       }
     })
@@ -60,6 +64,7 @@ export class SearchSources {
     this.current = undefined
     this.dirty.clear()
     this.nextChange.clear()
+    this.hiddenRounds.clear()
     this.repoDigests.clear()
     this.cardJobs.clear()
     this.conversations.clear()
@@ -105,13 +110,14 @@ export class SearchSources {
 
   private initialize() {
     this.catalog()
+    for (const item of this.directory.list('botChatVisibility')) this.hiddenRounds.add(String(item.id))
     for (const conv of this.directory.list('botConversation')) {
       if (conv.delegationIsolated) continue
       this.conversations.set(String(conv.id), conv)
       this.session(String(conv.id))
     }
     for (const job of this.jobs.listJobs()) if (job.kind === 'botRound') this.job(String(job.id), job)
-    for (const log of this.memory.list('botEpisodicLog')) this.current!.replace('log:' + log.id, logDocument(log))
+    for (const log of this.memory.list('botEpisodicLog')) this.current!.replace('log:' + log.id, this.logDocuments(log))
     for (const task of this.deliveries()) this.current!.replace('delivery:' + task.id, deliveryDocument(task))
     for (const id of this.assistants.keys()) this.options(id)
     for (const doc of this.memory.list('botProjectFact')) this.facts(String(doc.projectId), doc)
@@ -148,7 +154,7 @@ export class SearchSources {
     for (const id of this.dirty.get('botAssistantOptions') ?? []) this.options(id)
     for (const id of this.dirty.get('botProjectFact') ?? []) this.facts(id, this.memory.find('botProjectFact', id))
     for (const id of this.dirty.get('botEpisodicLog') ?? []) {
-      this.current!.replace('log:' + id, logDocument(this.memory.find('botEpisodicLog', id)))
+      this.current!.replace('log:' + id, this.logDocuments(this.memory.find('botEpisodicLog', id)))
     }
     if (this.dirty.has('botDelivery')) {
       const tasks = new Map(this.deliveries().map(task => [task.id, task]))
@@ -170,14 +176,18 @@ export class SearchSources {
     this.dirty.clear()
   }
 
+  private logDocuments(log: ModelRow | null) {
+    return log && this.hiddenRounds.has(String(log.roundId)) ? [] : logDocument(log)
+  }
+
   private job(id: string, job: ModelRow | null | undefined) {
     const conv = this.conversations.get(String(row(job?.bot).conversationId))
     const channel = this.channels.has(String(conv?.ownerId))
-    this.current!.replace('job:' + id, job ? roundDocument(this.store, job, conv, channel) : [])
+    this.current!.replace('job:' + id, job && !this.hiddenRounds.has(id) ? roundDocument(this.store, job, conv, channel) : [])
   }
 
   private cards() {
-    const records = this.directory.list('botStructuredInput')
+    const records = this.directory.list('botStructuredInput').filter(card => !this.hiddenRounds.has(String(card.jobId)))
     this.cardJobs.clear()
     for (const record of records) this.cardJobs.add(String(record.jobId))
     this.current!.replace('decisions', decisionDocuments(records, this.current!))

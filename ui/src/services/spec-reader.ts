@@ -46,7 +46,26 @@ export interface Reader {
   acs: Clause[]
   evidence: Evidence[]
   inline?: ReaderResource[]
+  issues?: ClauseIssue[]
+  attachments?: ReaderAttachment[]
   notices: string[]
+}
+
+export interface ClauseIssue {
+  kind: string
+  dimension: 'fr' | 'ac'
+  clauseId?: string
+  line: number
+  message: string
+  excerpt: string
+}
+
+export interface ReaderAttachment {
+  path: string
+  label: string
+  type: string
+  clauses: string[]
+  version?: string
 }
 
 export interface ReaderResource {

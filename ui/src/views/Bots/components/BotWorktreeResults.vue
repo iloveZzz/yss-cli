@@ -343,7 +343,7 @@ function remove() {
 </template>
 
 <style scoped>
-:global([data-slot="dialog-content"].tree-dialog) {width:min(1080px,94vw);max-width:94vw;max-height:90dvh;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden;font-size:13px;overflow-wrap:anywhere;--border:var(--yss-colors-border)}
+:global([data-slot="dialog-content"].tree-dialog) {width:min(1080px,94vw);max-width:94vw;height:min(720px,90dvh);grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden;font-size:13px;overflow-wrap:anywhere;--border:var(--yss-colors-border)}
 .tree-body {overflow:auto;display:flex;flex-direction:column;gap:12px;padding:2px 6px;min-height:0;min-width:0}
 .tree-body>* {flex:none}
 .tree-body svg {display:inline-block;vertical-align:middle}

@@ -262,9 +262,8 @@ export function readFrozenSnapshot(
   const ref = task.freezes.find(f => f.id === vid)
   if (!ref) throw new WorkbenchError('NOT_FOUND', '找不到指定的冻结版本。', 404)
   requireScope(ctx, task, ref.revision)
-  const snap = ctx.deliveryRepo.find(DELIVERY_FROZEN_KIND, vid) as StoredFrozenSnapshot | null
-  if (!snap || snap.deliveryId !== task.id || snap.version?.id !== vid ||
-      snap.version.revision !== ref.revision || snap.version.digest !== ref.digest) {
+  const snap = ctx.deliveryRepo.findFrozen(task.id, ref)
+  if (!snap) {
     throw new WorkbenchError('NOT_FOUND', '冻结快照数据已缺失或版本不匹配。', 404)
   }
   const matchingReceipts = task.receipts.filter(r => r.frozen.id === vid &&

@@ -66,14 +66,9 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
         !previous.has(result.projectId) && ctx.health.snapshot().status !== 'stalled' &&
         ctx.specSync.activeIds().includes(result.projectId)) {
       ctx.specSync.request([result.projectId], undefined, false)
-    }
-    // An unchanged title leaves the SQLite revision intact. The source, its
-    // materials or the decision ledger can still have changed outside the app.
-    if (result.refreshed === true) {
-      try { ctx.refreshProjection() } catch {
-        // Registration already committed. Keep the original receipt retryable.
-        console.warn('Spec 已登记，当前列表未能同步更新，请刷新结果。')
-      }
+    } else if (result.registered && typeof result.projectId === 'string' && typeof result.specId === 'string') {
+      // Merge editor hooks and native file events, including unchanged titles.
+      ctx.specSync.saved(result.projectId, result.specId)
     }
     response.json(result)
   })
@@ -113,6 +108,14 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
       if (home && !home.stale) ctx.specSync.request(home.projectIds, undefined, false)
     }
     return value
+  }))
+
+  app.post('/api/home/remove', ctx.localRead(async (request, signal) => {
+    const access = interactiveWorkspaceAccess(ctx, request)
+    if (!access || request.query.delegatedBy) throw new WorkbenchError('FORBIDDEN', '仅本机有写权限的用户可以移除产品 Home。', 403)
+    await access(undefined, 'write')
+    signal.throwIfAborted()
+    return ctx.specGovernance.removeHome(request.body)
   }))
 
   app.post('/api/home/bind', ctx.localRead(async (request, signal) => {
@@ -436,7 +439,9 @@ function registerSpecSync(app: Express, ctx: SpecRoutesContext) {
   app.post('/api/workbench/spec-sync', async (request, response, next) => {
     try {
       const { ids, specId, skipped, unavailable } = await resolve(request, parseSyncScope(request.body), true)
-      const { runId } = ctx.specSync.request(ids, specId, true, skipped, unavailable)
+      const origins = await readableProjects(ctx, request)
+      local(request)
+      const { runId } = ctx.specSync.request(ids, specId, true, skipped, unavailable, origins)
       response.status(202).json({ runId })
     } catch (error) { next(error) }
   })
@@ -445,16 +450,19 @@ function registerSpecSync(app: Express, ctx: SpecRoutesContext) {
     if (request.query.runId !== undefined) {
       const run = ctx.specSync.lookup(identifier.parse(request.query.runId))
       const { ids, skipped } = await authorized(request, run.targets.map(target => target.projectId), false)
+      const allowed = await readableProjects(ctx, request)
       const current = ctx.specSync.lookup(run.runId)
-      if (!skipped) return current
+      const results = ctx.specSync.visible(current.results.filter(row => ids.includes(row.projectId)), allowed)
+      if (!skipped) return { ...current, results }
       return { ...current, skipped: skipped + current.skipped, status: current.finishedAt ? 'partial' : 'running',
         targets: current.targets.filter(row => ids.includes(row.projectId)),
-        results: current.results.filter(row => ids.includes(row.projectId)) }
+        results }
     }
     const { projectIds, ...rest } = request.query
     const { ids, specId, skipped, unavailable } = await resolve(request, parseSyncScope({
       ...rest, ...(projectIds === undefined ? {} : { projectIds: Array.isArray(projectIds) ? projectIds : [projectIds] }),
     }), false)
-    return { results: ctx.specSync.status(ids, specId, unavailable), skipped }
+    const allowed = await readableProjects(ctx, request)
+    return { results: ctx.specSync.visible(ctx.specSync.status(ids, specId, unavailable), allowed, true), skipped }
   }))
 }

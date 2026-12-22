@@ -484,11 +484,9 @@
 .tc-ending { margin-inline-start: 8px; }
 .tc-minus {
   background: color-mix(in srgb, var(--tc-removed) 10%, var(--tc-bg));
-  box-shadow: inset 3px 0 var(--tc-removed);
 }
 .tc-plus {
   background: color-mix(in srgb, var(--tc-added) 10%, var(--tc-bg));
-  box-shadow: inset 3px 0 var(--tc-added);
 }
 .tc-plus i {
   color: var(--tc-added);

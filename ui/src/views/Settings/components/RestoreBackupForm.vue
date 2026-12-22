@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { Archive, Check, FolderGit2, HardDrive } from '@lucide/vue'
-import { RouterLink } from 'vue-router'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -240,7 +239,7 @@ onUnmounted(() => {
     <Alert v-if="error" id="restore-error" role="alert" variant="destructive" class="notice error">{{ error }}</Alert>
     <div v-if="job" class="restore-row" role="status">
       <span v-if="running">正在恢复到新数据目录</span>
-      <RouterLink :to="'/jobs/' + job.id" class="text-link">查看执行结果</RouterLink>
+      <span v-else-if="job.error" role="alert">{{ job.error.message }}</span>
       <Button v-if="running && error" type="button" size="sm" variant="outline" @click="readResult">重新读取结果</Button>
     </div>
     <Alert v-if="directory" v-workbench-arrival="job?.id" class="form-stack" role="status">

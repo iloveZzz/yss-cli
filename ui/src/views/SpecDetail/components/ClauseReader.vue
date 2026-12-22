@@ -16,9 +16,9 @@ import spec from './art/spec.svg?inline'
 import note from './art/note.svg?inline'
 
 const props = defineProps<{ doc: Reader; focus: string; active: boolean; local: boolean }>()
-const emit = defineEmits<{ resource: [path: string, fragment: string]; source: [id: string]; verify: [id: string, question: Question]; select: [id: string] }>()
+const emit = defineEmits<{ resource: [path: string, fragment: string]; source: [id: string, line?: number]; verify: [id: string, question: Question]; select: [id: string] }>()
 type Kind = 'frs' | 'acs'
-const kind = ref<Kind>(props.doc.frs.length ? 'frs' : 'acs')
+const kind = ref<Kind>(props.doc.frs.length || !props.doc.acs.length ? 'frs' : 'acs')
 const queries = ref({ frs: '', acs: '' })
 const selected = ref({ frs: '', acs: '' })
 const panel = ref<HTMLElement>()
@@ -30,9 +30,14 @@ const single = ref(!!props.focus)
 const history = ref<{ id: string; scroll: number; reading: number; filter: string; via: string }[]>([])
 const fr = computed(() => kind.value === 'frs')
 const all = computed(() => [...props.doc.frs, ...props.doc.acs])
+const keyword = computed(() => queries.value[kind.value].trim().toLowerCase())
+const issues = computed(() => (props.doc.issues ?? []).filter(row => row.dimension === (fr.value ? 'fr' : 'ac') &&
+  (!keyword.value || [row.message, row.excerpt].join(' ').toLowerCase().includes(keyword.value))))
+const duplicates = computed(() => issues.value.filter(row => row.kind === 'duplicateAc' || row.kind === 'duplicateFr').length)
 const matches = computed(() => {
-  const search = queries.value[kind.value].trim().toLowerCase()
-  return props.doc[kind.value].filter(c => !search || [c.id, c.title, c.summary].join(' ').toLowerCase().includes(search))
+  const extra = new Set(issues.value.map(row => row.clauseId))
+  return props.doc[kind.value].filter(c => !keyword.value || extra.has(c.id) ||
+    [c.id, c.title, c.summary].join(' ').toLowerCase().includes(keyword.value))
 })
 const selectedId = computed(() => selected.value[kind.value])
 const current = computed(() => selectedId.value
@@ -164,7 +169,7 @@ watch(() => props.doc, (next, previous) => {
 
 <template>
   <section ref="panel" class="reader-panel clause-panel">
-    <template v-if="all.length || unavailable">
+    <template v-if="all.length || unavailable || doc.issues?.length">
       <aside v-show="!narrow || !single || !current" class="clause-aside">
         <div class="clause-tools">
           <div class="switch-kind" role="group" aria-label="查找范围">
@@ -176,6 +181,14 @@ watch(() => props.doc, (next, previous) => {
           <p v-if="narrow && unavailable" class="text-muted-foreground" role="status">{{ unavailable }}</p>
         </div>
         <nav ref="list" class="reader-index" :aria-label="fr ? '需求列表' : '验收列表'">
+          <details v-if="issues.length" :key="kind + keyword" class="clause-issues" :open="!!keyword || !doc[kind].length">
+            <summary>原文提示 {{ issues.length }} 处<span v-if="duplicates"> · 同号 {{ duplicates }} 行</span></summary>
+            <section v-for="issue in issues" :key="issue.kind + issue.line + issue.message">
+              <button v-if="doc.text" class="reader-link" type="button" @click="emit('source',issue.clauseId ?? '',issue.line)">定位第 {{ issue.line }} 行</button>
+              <b>{{ issue.message }}</b>
+              <p>{{ issue.excerpt }}</p>
+            </section>
+          </details>
           <button v-for="(row,i) in matches" :key="row.id" class="reader-item" type="button"
             :aria-current="current?.id === row.id" :data-clause="row.id" :title="label(row)" @click="pick(row)"
             @keydown.up="move($event,i-1)" @keydown.down="move($event,i+1)">
@@ -183,7 +196,7 @@ watch(() => props.doc, (next, previous) => {
             <span class="min-w-0"><small class="font-mono">{{ row.id }}</small><b>{{ label(row) }}</b></span>
             <ChevronRight v-if="current?.id === row.id" class="ml-auto shrink-0" :size="15" />
           </button>
-          <p v-if="!matches.length && !unavailable" class="p-4 text-muted-foreground" role="status">当前范围内未找到匹配条款。</p>
+          <p v-if="!matches.length && !unavailable && !issues.length" class="p-4 text-muted-foreground" role="status">当前范围内未找到匹配条款。</p>
         </nav>
       </aside>
       <article v-if="current" v-show="!narrow || single" ref="detail" class="reader-article" tabindex="-1" aria-label="条款原文">
@@ -232,6 +245,14 @@ watch(() => props.doc, (next, previous) => {
             <MarkdownReading :source="body" :headers="current.headers" :document-path="documentPath" @navigate="navigate" />
           </template>
         </div>
+        <section v-if="doc.issues?.some(issue => issue.clauseId === current?.id)" class="reader-section">
+          <h3><TextSearch />核对原文</h3>
+          <div v-for="row in doc.issues.filter(issue => issue.clauseId === current?.id)" :key="row.message + row.line" class="mt-2 text-sm">
+            <button v-if="doc.text" class="reader-link" type="button" @click="emit('source',current.id,row.line)">定位第 {{ row.line }} 行</button>
+            {{ row.message }}
+            <p v-if="row.line !== current.line" class="mt-1 wrap-anywhere text-muted-foreground">{{ row.excerpt }}</p>
+          </div>
+        </section>
         <div class="reader-section clause-support">
           <section>
             <h3><Link2 />{{ fr ? '对应验收' : '对应需求' }} <small v-if="related.length">{{ related.length }} 条</small></h3>
@@ -271,7 +292,8 @@ watch(() => props.doc, (next, previous) => {
         </div>
       </article>
       <div v-else-if="!narrow" class="reader-empty" role="status">
-        <TextSearch />{{ unavailable || '更换关键词，或清空查找后浏览全部条款。' }}
+        <TextSearch />{{ unavailable || (issues.length ? '可按左侧行号核对原文，未将原章节编号计作独立条款。' : '更换关键词，或清空查找后浏览全部条款。') }}
+        <Button v-if="doc.text" variant="outline" @click="emit('source','')">阅读正文</Button>
       </div>
     </template>
     <div v-else class="reader-empty col-span-full">

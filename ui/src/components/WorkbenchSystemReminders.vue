@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import MarkdownReading from '@/components/MarkdownReading.vue'
+import DelegationAttentionAction from '@/components/DelegationAttentionAction.vue'
 import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import {
@@ -513,16 +514,7 @@ async function dismissAiReminder(item: HomeAiAttentionItem) {
             </li>
           </ul>
           <p v-if="urgentTotal > urgentBlockers.length" class="workbench-reminders-more">
-            高危阻断已展示前 {{ urgentBlockers.length }} / {{ urgentTotal }} 项，更多请在
-            <button
-              type="button"
-              class="workbench-reminders-more-link"
-              :disabled="busy"
-              @click="openRoute({ path: '/jobs' }, 'more-jobs')"
-            >
-              执行记录
-            </button>
-            查看。
+            已展示 {{ urgentBlockers.length }} / {{ urgentTotal }} 项，处理后将显示其余提醒。
           </p>
         </section>
 
@@ -535,7 +527,7 @@ async function dismissAiReminder(item: HomeAiAttentionItem) {
             <li v-for="item in aiItems" :key="item.id" class="workbench-reminders-row">
               <div class="workbench-reminders-row-heading">
                 <h4><MarkdownReading mode="summary" :source="item.title" /></h4>
-                <span class="workbench-reminder-status" :data-tone="item.urgent ? 'error' : 'info'">
+                <span class="workbench-reminder-status" :data-tone="item.urgent || item.stateCode === 'delegation_failed' ? 'error' : 'info'">
                   {{ item.stateLabel }}
                 </span>
               </div>
@@ -559,8 +551,9 @@ async function dismissAiReminder(item: HomeAiAttentionItem) {
                   {{ navigatingId === item.id ? '正在打开…' : item.actionLabel }}
                   <ArrowUpRight :size="14" aria-hidden="true" />
                 </Button>
+                <DelegationAttentionAction v-if="item.delegationRemoval" :item="item" :disabled="busy" />
                 <Button
-                  v-if="item.watcherId && !dshReadOnlyView"
+                  v-else-if="item.watcherId && !dshReadOnlyView"
                   type="button"
                   size="sm"
                   variant="ghost"

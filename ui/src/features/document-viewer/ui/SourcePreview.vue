@@ -33,6 +33,7 @@ const props = withDefaults(defineProps<{
   documentPath?: string
   fragment?: string
   clause?: string
+  sourceLine?: number
   fallbackSection?: string
   embedded?: boolean
   runId?: string
@@ -319,9 +320,9 @@ async function scrollClause(clauseId?: string, { signal, animate = true }: {
   const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
     ? CSS.escape(clauseId)
     : clauseId.replace(/["\\]/g, '\\$&')
-  const target = article.value.querySelector<HTMLElement>(
-    `[data-clause-id="${escaped}"], [data-clause-alt-id="${escaped}"]`,
-  )
+  const target = props.sourceLine
+    ? article.value.querySelector<HTMLElement>(`[data-source-line="${props.sourceLine}"]`)
+    : article.value.querySelector<HTMLElement>(`[data-clause-id="${escaped}"], [data-clause-alt-id="${escaped}"]`)
   if (!target) {
     // Graceful fallback to nearest section heading when external edit removed the clause node (FR-07 #1 / AC-10)
     const fallbackTitle = props.fallbackSection?.trim().toLowerCase()

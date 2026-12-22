@@ -84,7 +84,7 @@ async function latest() {
       error.value = errorMessage(cause)
       recheck.value = true
     }
-  } finally { busy.value = false }
+  } finally { if (!controller.signal.aborted) busy.value = false }
 }
 onMounted(latest)
 onBeforeUnmount(() => controller.abort())
@@ -161,7 +161,8 @@ function closeDialog() {
 
 <template>
   <Dialog :open="dialogOpen" @update:open="!$event && closeDialog()">
-    <DialogContent @close-auto-focus="!dialogOpen && emit('close')" class="prepare-dialog wizard" :class="{ 'is-channel': channel }">
+    <DialogContent @close-auto-focus="!dialogOpen && emit('close')" class="prepare-dialog wizard"
+      :class="{ 'is-channel': channel, 'is-backend': !channel && scenario.cliProfile === 'backend' }">
       <DialogHeader class="prepare-header">
         <DialogTitle tabindex="-1" class="prepare-title">
           <component :is="plan ? ListChecks : FolderTree" :size="20" aria-hidden="true" />
@@ -204,7 +205,6 @@ function closeDialog() {
 </template>
 
 <style scoped>
-.loading { display: flex; align-items: center; gap: 8px; padding-block: 22px; }
-.is-channel .loading { min-height: 100%; justify-content: center; color: var(--brand-color-text-secondary); }
+.loading { display: flex; align-items: center; gap: 8px; min-height: 100%; justify-content: center; color: var(--brand-color-text-secondary); }
 .resume-work { max-width: 100%; margin-top: 14px; }
 </style>

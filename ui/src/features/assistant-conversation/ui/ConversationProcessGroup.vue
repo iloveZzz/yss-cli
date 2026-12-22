@@ -4,13 +4,17 @@ import { AlertCircle, CheckCircle2, ChevronRight, LoaderCircle, Sparkles } from 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import type { LightboxImageItem } from '@/services/workbench-media'
 import type { JobActivity } from '@/services/workbench-platform'
-import { summarizeProcessRows } from '../model/process-group'
+import { groupProcessDetails, summarizeProcessRows } from '../model/process-group'
+import type { RoundProcess } from '@yss/protocol/contracts/bot-process.js'
 import ConversationReasoning from './ConversationReasoning.vue'
 import ConversationTool, { type ToolScreenshotItem } from './ConversationTool.vue'
 import GrokProgress from './GrokProgress.vue'
 
 const props = defineProps<{
   manualOnly?: boolean
+  process?: RoundProcess
+  incomplete?: boolean
+  hasOlder?: boolean
   jobId: string
   rows: readonly JobActivity[]
   terminal: boolean
@@ -23,6 +27,17 @@ const props = defineProps<{
 }>()
 
 const metrics = computed(() => summarizeProcessRows(props.rows, props.terminal))
+const chronological = shallowRef(false)
+const failed = computed(() => props.process?.failed ?? metrics.value.failedCount)
+const groups = computed(() => props.manualOnly && !chronological.value
+  ? groupProcessDetails(props.rows)
+  : [{ key: 'ordered', kind: 'ordered', label: '', rows: props.rows }])
+const breakdown = computed(() => {
+  const totals = props.process?.categories
+  if (!totals || props.incomplete) return ''
+  const labels = { write: '写入', command: '命令', read: '读取', list: '列目录', search: '搜索', other: '其他' }
+  return (Object.keys(labels) as (keyof typeof labels)[]).filter(k => totals[k]).map(k => labels[k] + ' ' + totals[k]).join(' · ')
+})
 const hasVisualScreenshots = computed(() => {
   if (!props.screenshotsForRow) return false
   return props.rows.some(row => (props.screenshotsForRow?.(row)?.length ?? 0) > 0)
@@ -58,6 +73,12 @@ function formatReasoningDuration(ms: number): string {
 
 const summaryText = computed(() => {
   const m = metrics.value
+  if (props.manualOnly && !m.reasoningCount) {
+    if (props.incomplete) return '已加载部分记录'
+    const operations = props.process?.operations ?? m.toolCount
+    const confirmations = props.process?.confirmations.length
+    return [operations && operations + ' 次工具操作', confirmations && confirmations + ' 次确认'].filter(Boolean).join(' · ') || '执行记录'
+  }
   if (props.manualOnly && m.stepCount === 1 && m.reasoningCount === 1) {
     if (m.hasRunningReasoning) return '思考中…'
     const duration = formatReasoningDuration(m.totalReasoningMs)
@@ -106,23 +127,35 @@ function onChildManualToggle(childOpened: boolean) {
         <button type="button" class="process-group-trigger" :aria-expanded="open">
           <span class="process-group-icon" aria-hidden="true">
             <LoaderCircle v-if="metrics.runningCount > 0 && !terminal" class="size-3.5 animate-spin text-primary" />
-            <CheckCircle2 v-else-if="metrics.failedCount === 0" class="size-3.5 text-emerald-600/85 dark:text-emerald-400/85" />
+            <CheckCircle2 v-else-if="!failed && !incomplete && isSettled" class="size-3.5 text-emerald-600/85 dark:text-emerald-400/85" />
             <Sparkles v-else class="size-3.5 text-muted-foreground" />
           </span>
           <span class="process-group-title tabular-nums" :class="{ 'process-group-shimmer': metrics.runningCount > 0 && !terminal }">
             {{ summaryText }}
           </span>
-          <span v-if="metrics.failedCount > 0" class="process-group-fail-badge tabular-nums">
+          <span v-if="failed > 0" class="process-group-fail-badge tabular-nums">
             <AlertCircle class="size-3 shrink-0" aria-hidden="true" />
-            <span>{{ metrics.failedCount }} 项失败</span>
+            <span>{{ failed }} 项失败</span>
           </span>
           <ChevronRight class="process-group-chevron" :class="{ 'rotate-90': open }" aria-hidden="true" />
         </button>
       </CollapsibleTrigger>
       <CollapsibleContent class="process-group-content duration-200 overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
         <div class="process-group-timeline">
+          <div v-if="manualOnly" class="process-overview">
+            <span v-if="breakdown">{{ breakdown }}</span>
+            <button v-if="rows.length > 1" type="button" @click="chronological = !chronological">
+              {{ chronological ? '按动作分组' : '按时间查看' }}
+            </button>
+            <slot name="actions" />
+          </div>
+          <slot name="decisions" />
+          <small v-if="hasOlder" class="text-muted-foreground">下方仅列已加载明细，可查看本轮早期消息。</small>
+          <component :is="group.label ? 'details' : 'div'" v-for="group in groups" :key="group.key"
+            class="process-detail" :open="group.kind === 'failure' || group.kind === 'write' || undefined">
+          <summary v-if="group.label">{{ group.label }} · {{ group.rows.length }} 条</summary>
           <div
-            v-for="row in rows"
+            v-for="row in group.rows"
             :id="'bot-message-' + row.id"
             :key="row.id"
             tabindex="-1"
@@ -149,6 +182,7 @@ function onChildManualToggle(childOpened: boolean) {
             />
             <GrokProgress v-else-if="row.kind === 'progress'" :row="row" :terminal="terminal" />
           </div>
+          </component>
         </div>
       </CollapsibleContent>
     </Collapsible>
@@ -156,6 +190,17 @@ function onChildManualToggle(childOpened: boolean) {
 </template>
 
 <style scoped>
+.process-overview, .process-detail summary {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.process-overview { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
+.process-overview button, .process-detail summary { padding-block: 4px; cursor: pointer; }
+.process-overview button { color: var(--workbench-action, var(--primary)); }
+.process-detail summary:hover { color: var(--foreground); }
+.process-detail[open] .process-group-step { margin-inline-start: 12px; }
 .process-group {
   min-width: 0;
   border-radius: 10px;
@@ -265,7 +310,8 @@ function onChildManualToggle(childOpened: boolean) {
 
 .process-group[data-manual-only] .process-group-trigger {
   display: flex;
-  height: 28px;
+  min-height: 28px;
+  flex-wrap: wrap;
 }
 
 .process-group[data-manual-only] .process-group-fail-badge {

@@ -20,7 +20,6 @@ import type { CliBundleProfilePort } from './domain/bundle-profiles-port.js'
 import { BotRoundsService } from './application/rounds/bot-rounds-service.js'
 import { LocalBots } from './application/local-bots.js'
 import type { BotCoordinatorMandateService, BotDeliveryService, BotL1DraftService, BotMandateService, UnifiedQueueService } from '../delivery-autonomy/index.js'
-import type { BotTeamBridgeService, MrTriageService } from '../team-forge/index.js'
 import type { GuiControlService, ScopedVerifierService } from '../execution-sandbox/index.js'
 import type { SpecGovernanceRepository, SpecReadModel, Workbench } from '../spec-governance/index.js'
 import { BotConversationalSetupService } from './application/conversational-setup-service.js'
@@ -65,8 +64,6 @@ export interface BotCognitionContextDeps extends MatterOriginPorts {
   readonly queue: () => UnifiedQueueService
   readonly l1Drafts: () => BotL1DraftService
   readonly coordinatorMandates: () => BotCoordinatorMandateService
-  readonly triage: () => MrTriageService
-  readonly teamBridge: () => BotTeamBridgeService
   readonly bundleProfiles?: CliBundleProfilePort
   readonly onUnconsumedSteers?: (items: ReadonlyArray<{
     readonly steerId: string
@@ -278,13 +275,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
         botRounds,
         contextSync,
         queuedNotes,
-        triage: deps.triage(),
-        delivery: deps.delivery(),
-        l1Drafts: deps.l1Drafts(),
-        teamBridge: deps.teamBridge(),
-        mrReviewDrafts,
       }),
-      deps.l1Drafts(),
     )
     heartbeatService = watchers
     const overviewQuery = new BotOverviewQuery(deps.store)

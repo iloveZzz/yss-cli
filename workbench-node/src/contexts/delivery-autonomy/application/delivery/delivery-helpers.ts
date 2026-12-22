@@ -31,9 +31,7 @@ import {
   candidateBranch,
   candidatePath,
   currentScope,
-  DELIVERY_CANDIDATE_KIND,
-  DELIVERY_FROZEN_KIND,
-  DELIVERY_SESSION_KIND,
+  DELIVERY_CANDIDATE_KIND, DELIVERY_SESSION_KIND,
   DELIVERY_TASK_KIND,
   sessionKey,
   sessionsDirForRound,
@@ -44,8 +42,7 @@ import {
   type InFlightRun,
   type ResolvedTarget,
   type StoredDeliveryTask,
-  type StoredFrozenRef,
-  type StoredFrozenSnapshot,
+  type StoredFrozenRef
 } from '../bot-delivery-types.js'
 
 export interface DeliveryTeamBridgePort {
@@ -233,6 +230,7 @@ export interface DeliveryCiVerifierPorts {
 }
 
 export interface BotDeliveryServiceDeps {
+  readonly hasActiveLease?: (deliveryId: string, jobId?: string) => boolean
   readonly verifiers?: ScopedVerifierService
   readonly deliveryRepo?: DeliveryRepository
   readonly findJob?: (jobId: string) => ModelRow | null
@@ -307,7 +305,7 @@ export function loadDeliveryJob(ctx: DeliveryRuntimeContext, jobId: string): Mod
   return raw ? recordedJob(raw) : null
 }
 
-export function hasDeliveryJobReport(ctx: DeliveryRuntimeContext, jobId: string): boolean {
+export function hasDeliveryJobReport(ctx: Pick<DeliveryRuntimeContext, 'store'>, jobId: string): boolean {
   let cursor = 0
   for (;;) {
     const events = ctx.store.eventsThrough(jobId, cursor, Number.MAX_SAFE_INTEGER)
@@ -568,7 +566,7 @@ export function filterScopeItems(
 }
 
 export function computeAcceptanceBasis(
-  ctx: DeliveryRuntimeContext,
+  ctx: Pick<DeliveryRuntimeContext, 'store'>,
   task: StoredDeliveryTask,
   frozen: StoredFrozenRef,
 ) {
@@ -624,7 +622,7 @@ export function buildDeliveryTaskView(
   const scope = currentScope(task)
   const candidate = ctx.deliveryRepo.find(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
   const candidateMissing = Boolean(candidate && !existsSync(candidate.worktree))
-  const canRevise = !task.trash && ['draft','review','returned'].includes(task.status)
+  const canRevise = false
   const allowed = new Map(task.scopes.filter(s => canReadScope(ctx, task, s.revision)).map(s => [s.revision, s]))
 
   const attempts = task.attempts
@@ -682,7 +680,7 @@ export function buildDeliveryTaskView(
   const currentFreezes = task.freezes.filter(f => f.revision === scope.revision)
   const latestFrozenRef = currentFreezes[currentFreezes.length - 1] ?? null
   const frozenDetail = latestFrozenRef
-    ? (ctx.deliveryRepo.find(DELIVERY_FROZEN_KIND, latestFrozenRef.id) as StoredFrozenSnapshot | null)
+    ? ctx.deliveryRepo.findFrozen(task.id, latestFrozenRef)
     : null
 
   let currentReport = false

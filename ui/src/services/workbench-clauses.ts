@@ -22,6 +22,8 @@ export interface GlobalClause {
   id: string
   title: string
   summary: string
+  headers?: string[]
+  cells?: string[]
   line?: number | null
 }
 

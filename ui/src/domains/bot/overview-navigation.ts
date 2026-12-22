@@ -15,7 +15,6 @@ export interface OverviewPosition {
   columnScroll?: Partial<Record<BotOverviewSection, number>>
   section?: BotOverviewSection
   trigger?: string
-  triageOpen: boolean
   recentTab?: 'active' | 'archived'
 }
 
@@ -78,36 +77,22 @@ export function overviewDestination(target: BotOverviewTarget): RouteLocationRaw
       }),
     }
   }
-  if (target.source) {
-    const { kind, id } = target.source
-    return kind === 'watcher'
-      ? { name: 'workbench-bots', query: { watcher: id } }
-      : { name: 'bot-deliveries', query: { from, [kind]: id } }
-  }
+  if (target.source?.kind === 'watcher') return { name: 'workbench-bots', query: { watcher: target.source.id } }
   if (target.view === 'queue' && !target.queueItemId && !target.deliveryId) {
     return { name: 'workbench-bots', query: { section: 'restart-watchers' } }
   }
-  if (target.view === 'queue' && target.queueItemId) {
-    return { path: '/jobs', query: compactQuery({ from, queue: target.queueItemId }) }
-  }
-  const baseQuery = compactQuery({
-    from,
-    frozen: target.frozenId,
-    request: target.requestId,
-    mandate: target.mandateId,
-    record: target.record,
-  })
   if (target.view === 'team' && target.teamSpecId) {
     return { path: '/specs/team/' + encodeURIComponent(target.teamSpecId), query: { from } }
   }
   if ((target.view === 'team' || target.view === 'spec') && target.specId) {
     return { path: '/specs/' + encodeURIComponent(target.specId), query: { from } }
   }
-  return {
-    name: 'bot-deliveries',
-    params: { deliveryId: target.deliveryId },
-    query: compactQuery({ ...baseQuery, section: target.view }),
-  }
+  return { name: 'workbench-bots', query: { attention: overviewActionId(target) } }
+}
+
+export function overviewActionId(target: BotOverviewTarget) {
+  if (target.kind === 'conversation') return ''
+  return target.source?.id || target.queueItemId || target.requestId || target.frozenId || target.deliveryId
 }
 
 export function returnToBotOverview(router: Router) {

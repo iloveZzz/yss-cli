@@ -45,9 +45,9 @@ const { busy, errorBanner, statusBanner, runAction } = useBotRecordActions(async
       <p class="break-all text-muted-foreground">{{ targetKind === 'mandate' ? '原任务' : '原话题' }} · {{ note.targetId }}</p>
       <p v-if="note.retainedReason">{{ note.retainedReason }}</p>
       <template v-if="!readOnly && !history && editing?.id !== note.id">
-        <Button v-if="note.status === 'queued'" size="sm" variant="outline" :disabled="busy || !!editing"
+        <Button v-if="targetKind === 'conversation' && note.status === 'queued'" size="sm" variant="outline" :disabled="busy || !!editing"
           @click="editing = { id: note.id, content: note.content, revision: note.revision }">编辑</Button>
-        <Button v-if="note.status === 'unconsumed_retained'" size="sm" variant="outline" :disabled="busy"
+        <Button v-if="targetKind === 'conversation' && note.status === 'unconsumed_retained'" size="sm" variant="outline" :disabled="busy"
           @click="runAction(async () => { await requeueBotQueuedNote(note.id, note.revision) }, '已放回原队列。')">放回原队列</Button>
         <Button size="sm" variant="ghost" :disabled="busy"
           @click="runAction(async () => { await withdrawBotQueuedNote(note.id) }, '已撤回补充。')">撤回</Button>

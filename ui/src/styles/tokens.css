@@ -71,7 +71,6 @@
     --workbench-sidebar-surface: rgb(233 236 238 / 90%);
     --workbench-glass-pane: rgb(255 255 255 / 58%);
     --workbench-glass-card: rgb(255 255 255 / 88%);
-    --workbench-glass-popup: rgb(255 255 255 / 94%);
     --workbench-glass-edge: rgb(34 36 40 / 10%);
     --workbench-glass-blur: blur(24px) saturate(120%);
   }

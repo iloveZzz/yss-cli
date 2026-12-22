@@ -574,7 +574,7 @@ function cancelFolders() {
             <Label :for="uid + '-default-sandbox'" class="cursor-pointer font-medium">默认启用安全沙箱隔离</Label>
           </div>
           <p class="muted text-xs leading-relaxed">
-            开启后，未单独设置的单聊和交付任务默认在 OS 安全沙箱中运行，且在频道中由该助手接手时自动按安全沙箱执行，全部扩展与外部 MCP 将停用。
+            开启后，未单独设置的单聊默认在 OS 安全沙箱中运行，且在频道中由该助手接手时自动按安全沙箱执行，全部扩展与外部 MCP 将停用。
           </p>
         </div>
       </template>

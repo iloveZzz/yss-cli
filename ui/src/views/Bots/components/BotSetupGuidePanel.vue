@@ -160,15 +160,18 @@ function focusTemplate(id?: string) {
   target?.closest('[data-template]')?.scrollIntoView({ block: 'nearest' })
 }
 
-function selectTemplate(item: SetupScenarioCatalogItem, create = false) {
+function selectTemplate(item: SetupScenarioCatalogItem, focusAccess = false) {
   if (item.kind === 'channel') return configureChannel(item.id)
   selectedScenarioId.value = item.id
-  if (create) return void handleInstantiate()
   void nextTick(() => {
     const back = scrollArea.value?.querySelector<HTMLElement>('.setup-detail-back')
     if (back?.getClientRects().length) {
       back.focus({ preventScroll: true })
       back.closest('aside')?.scrollIntoView({ block: 'start' })
+    } else if (focusAccess) {
+      const checkbox = scrollArea.value?.querySelector<HTMLElement>('.setup-access [role="checkbox"]')
+      checkbox?.focus({ preventScroll: true })
+      checkbox?.closest('.setup-scenario-detail-footer')?.scrollIntoView({ block: 'nearest' })
     }
   })
 }
@@ -407,8 +410,9 @@ const assistantProjects = useCreationProjects(() => channel.value ? [] : [
 ], () => JSON.stringify([selectedScenario.value?.id, customNameInput.value, newAssistantRuntime.value]), {
   confirmGit: true, profile: () => selectedScenario.value?.cliProfile,
 })
-const assistantAccessAck = ref(false)
-watch([() => selectedScenario.value?.id, selectedProjectId], () => { assistantAccessAck.value = false })
+const assistantAccessAck = shallowRef(false)
+watch([() => selectedScenario.value?.id, selectedProjectId], () => { assistantAccessAck.value = false }, { flush: 'sync' })
+const confirmedAssistantId = computed(() => assistantAccessAck.value ? selectedScenario.value?.id : undefined)
 const disableAssistantCreate = computed(() => !assistantAccessAck.value || cannotInstantiate.value || assistantProjects.blocked ||
   (!!selectedProjectId.value && (scenariosLoading.value || !!scenariosError.value)))
 
@@ -422,7 +426,7 @@ const skillCounts = computed(() => {
   return counts
 })
 
-// 卡片可在同一次点击中切换模板并创建，必须在读取新模板的配置前清空旧选择。
+// 切换模板时清空上一位助手的配置。
 watch(
   () => selectedScenario.value?.id,
   (nextId, prevId) => {
@@ -570,6 +574,7 @@ async function handleInstantiate(config?: ChannelSetupInput, check: CreationProj
     localStorage.setItem(storageKey(sessionId), JSON.stringify({ id: key, digest }))
     const res = await instantiateSetupScenario(scenario.id, { ...payload, projectConfirmations, setupSessionId: sessionId, idempotencyKey: key })
     clearAttempt(sessionId, key)
+    assistantAccessAck.value = false
     if (prepared.value?.id === savedProposal.value?.id) savedProposal.value = undefined
     prepared.value = undefined
     prototypePreview.value = false
@@ -838,9 +843,6 @@ function sourceLabel(source: string | null): string {
               </span>
             </div>
           </div>
-          <label v-if="!channel" class="flex items-center gap-2 text-xs">
-            <Checkbox v-model="assistantAccessAck" :disabled="!!instantiatingId" />新助手默认完全访问，可直接修改有效工作区内的文件
-          </label>
           <CreationProjectStatus v-if="!channel" class="assistant-project-status" :check="assistantProjects" :busy="!!instantiatingId">
             <template #action="{ row }">
               <Button v-if="prepareAction(row)" type="button" size="sm" variant="outline" class="new-project"
@@ -1006,16 +1008,28 @@ function sourceLabel(source: string | null): string {
                       </span>
                     </div>
                     <Button
+                      v-if="item.id === confirmedAssistantId"
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      :class="{ 'setup-card-action': instantiatingId !== item.id }"
+                      :aria-label="assistantProjects.label('一键创建') + ' ' + item.name"
+                      :disabled="disableAssistantCreate || !item.skillPreviewDigest"
+                      @click.stop="handleInstantiate()"
+                    >
+                      {{ instantiatingId === item.id ? assistantProjects.label('创建中…') : assistantProjects.count ? '初始化并创建' : '一键创建' }}
+                    </Button>
+                    <Button
+                      v-else
                       type="button"
                       size="xs"
                       :variant="selectedScenario?.id === item.id ? 'outline' : 'secondary'"
-                      :class="{ 'setup-card-action': item.kind === 'assistant' && instantiatingId !== item.id }"
-                      :aria-label="(item.kind === 'channel' ? '配置频道 ' : assistantProjects.label('一键创建') + ' ') + item.name"
-                      :disabled="item.kind === 'channel' ? !!instantiatingId : disableAssistantCreate || !item.skillPreviewDigest"
-                      :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
+                      :class="{ 'setup-card-action': item.kind === 'assistant' }"
+                      :aria-label="(item.kind === 'channel' ? '配置频道 ' : '配置助手 ') + item.name"
+                      :disabled="!!instantiatingId"
                       @click.stop="selectTemplate(item, true)"
                     >
-                      {{ item.kind === 'channel' ? '配置频道' : instantiatingId === item.id ? assistantProjects.label('创建中…') : assistantProjects.count ? '初始化并创建' : '一键创建' }}
+                      {{ item.kind === 'channel' ? '配置频道' : '配置助手' }}
                     </Button>
                   </div>
                 </div>
@@ -1180,11 +1194,23 @@ function sourceLabel(source: string | null): string {
                   </div>
                 </div>
 
-                <!-- Grounded Action Footer -->
                 <div class="setup-scenario-detail-footer">
+                  <label v-if="!isFallbackCatalog" class="setup-access">
+                    <Checkbox
+                      v-model="assistantAccessAck"
+                      :disabled="!!instantiatingId"
+                      :aria-labelledby="`${panelId}-access-label`"
+                      :aria-describedby="`${panelId}-access-description`"
+                    />
+                    <span>
+                      <span :id="`${panelId}-access-label`" class="block font-medium">确认新助手默认拥有完全访问权限</span>
+                      <span :id="`${panelId}-access-description`" class="setup-access-description block text-muted-foreground">助手可直接修改有效工作区内的文件。</span>
+                    </span>
+                  </label>
                   <Button
                     type="button"
-                    size="xs"
+                    size="lg"
+                    class="flex-1"
                     :disabled="disableAssistantCreate || !selectedScenario.skillPreviewDigest"
                     :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
                     @click="handleInstantiate()"
@@ -1297,6 +1323,7 @@ function sourceLabel(source: string | null): string {
   flex-direction: column;
   background: var(--setup-surface-canvas);
 }
+.setup-catalog-pane:only-child { grid-column: 1 / -1; }
 
 .setup-catalog-toolbar {
   padding: 10px 14px;
@@ -1559,12 +1586,31 @@ function sourceLabel(source: string | null): string {
 
 .setup-scenario-detail-footer {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 10px 16px;
+  gap: 10px;
+  padding: 12px 16px 14px;
   border-top: 1px solid var(--setup-border-soft);
-  background: color-mix(in srgb, var(--setup-surface-canvas) 65%, var(--setup-surface-detail));
+  background: var(--setup-surface-card);
+}
+
+.setup-access {
+  display: flex;
+  flex-basis: 100%;
+  align-items: flex-start;
+  gap: 8px;
+  padding-block: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--setup-ink);
+  cursor: pointer;
+}
+.setup-access [data-slot="checkbox"] { margin-top: 1px; }
+.setup-access:has(:disabled) { cursor: not-allowed; }
+.setup-access-description {
+  margin-top: 2px;
+  font-size: 11px;
 }
 
 @container (min-width: 560px) {
@@ -1585,7 +1631,9 @@ function sourceLabel(source: string | null): string {
     border-inline-start: 1px solid var(--setup-border);
     box-shadow: -4px 0 16px -14px rgb(15 23 42 / 18%);
   }
+}
 
+@container setup-area (width >= 782px) and (height >= 460px) {
   .setup-scenario-detail-inner {
     position: sticky;
     top: 0;
@@ -1595,10 +1643,11 @@ function sourceLabel(source: string | null): string {
   }
 
   .assistant-project-status + .setup-scenario-split .setup-scenario-detail-inner {
-    max-height: max(280px, calc(100cqh - 13rem));
+    max-height: max(360px, calc(100cqh - 13rem));
   }
 
   .setup-scenario-detail-body {
+    min-height: 0;
     overflow-y: auto;
   }
 }

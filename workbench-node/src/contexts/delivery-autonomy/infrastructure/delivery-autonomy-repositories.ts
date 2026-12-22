@@ -4,7 +4,7 @@ import { createTypedCollection, type IndexedJsonPath, type TypedCollection } fro
 import type { RegisteredRecordKind } from '../../../kernel/storage/record-ownership.js'
 import { identifier, WorkbenchError } from '../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
-import { asDeliveryTask, currentScope, DELIVERY_TASK_KIND } from '../application/bot-delivery-types.js'
+import { asDeliveryTask, currentScope, DELIVERY_TASK_KIND, type StoredFrozenSnapshot } from '../application/bot-delivery-types.js'
 import { readEvidenceBasisText, type FrozenBasisRef } from './bot-delivery-evidence.js'
 
 const looseObjectSchema = z.object({}).passthrough() as z.ZodType<ModelRow>
@@ -93,6 +93,15 @@ export class DeliveryRepository {
     return this.collection(kind).findById(id)
   }
 
+  /** A version id alone is not proof that the snapshot belongs to this delivery. */
+  findFrozen(deliveryId: string, ref: FrozenBasisRef): StoredFrozenSnapshot | null {
+    if (!ref.id || !ref.digest || !Number.isSafeInteger(ref.revision)) return null
+    const snapshot = this.find('botDeliveryFrozen', ref.id) as StoredFrozenSnapshot | null
+    const version = snapshot?.version
+    return snapshot?.deliveryId === deliveryId && version?.id === ref.id &&
+      version.revision === ref.revision && version.digest === ref.digest ? snapshot : null
+  }
+
   list(kind: DeliveryKind): ModelRow[] {
     return this.collection(kind).listAll()
   }
@@ -119,10 +128,7 @@ export class DeliveryRepository {
     const result = { ...row, measuredItems: [] as string[] }
     if (!scope || !freeze?.digest || freeze.revision !== scope.revision ||
         scope.sourceVersion && scope.sourceVersion !== task.source.version || task.status === 'canceled') return result
-    const snapshot = this.find('botDeliveryFrozen', freeze.id)
-    const version = snapshot?.version as ModelRow | undefined
-    if (snapshot?.deliveryId !== id || version?.id !== freeze.id || version?.digest !== freeze.digest ||
-        version?.revision !== scope.revision) return result
+    if (!this.findFrozen(id, freeze)) return result
     for (const item of scope.items) {
       const proof = task.evidences.findLast(e => e.frozenId === freeze.id && e.revision === scope.revision && e.input.itemId === item.id)
       if (!proof?.credentialId || proof.input.kind !== 'actual' || proof.input.outcome !== 'passed') continue

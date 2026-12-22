@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue'
 import { Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -8,7 +9,7 @@ import type { Assistant, Channel, ConversationSummary } from '@/services/workben
 export type BotDeleteTarget =
   | { kind: 'assistant'; assistant: Assistant; name: string }
   | { kind: 'session'; session: ConversationSummary; name: string }
-  | { kind: 'channel'; channel: Channel; name: string; version: number }
+  | { kind: 'channel'; channel: Channel; name: string; version: number; forceRevision?: string }
 
 const props = defineProps<{
   target?: BotDeleteTarget
@@ -24,10 +25,13 @@ const { displayed: deletion, release } = useDialogSnapshot(() => props.target &&
   target: props.target, kindLabel: props.kindLabel, needsReconnect: props.needsReconnect,
 })
 const cleanupDelegations = defineModel<boolean>('cleanupDelegations', { default: false })
+const abandonPending = ref(false)
+const forceRequired = computed(() => props.target?.kind === 'channel' && !!props.target.forceRevision)
+watch(() => props.target, () => { abandonPending.value = false })
 
 const emit = defineEmits<{
   close: []
-  confirm: []
+  confirm: [abandonPending: boolean]
   returnFocus: [event: Event]
 }>()
 </script>
@@ -68,13 +72,19 @@ const emit = defineEmits<{
           </span>
         </label>
       </div>
-      <div v-if="deleteError || deletion.needsReconnect" class="bot-dialog-body">
-        <p class="bot-notice" role="alert">{{ deleteError || reconnectMessage }}</p>
+      <div v-if="deleteError || deletion.needsReconnect || forceRequired" class="bot-dialog-body grid gap-3">
+        <p v-if="deleteError || deletion.needsReconnect" class="bot-notice" role="alert">{{ deleteError || reconnectMessage }}</p>
+        <label v-if="forceRequired" class="flex cursor-pointer items-start gap-2 text-sm leading-5">
+          <Checkbox v-model="abandonPending" class="mt-0.5" :disabled="operation" />
+          <span>我确认放弃该频道的全部待办，删除后无法恢复</span>
+        </label>
       </div>
       <DialogFooter class="bot-dialog-footer">
         <Button type="button" variant="outline" autofocus :disabled="operation" @click="emit('close')">取消</Button>
-        <Button type="button" variant="destructive" :disabled="operation || deletion.needsReconnect" @click="emit('confirm')">
-          {{ operation ? '正在删除…' : '删除' + deletion.kindLabel }}
+        <Button type="button" variant="destructive"
+          :disabled="operation || deletion.needsReconnect || (forceRequired && !abandonPending)"
+          @click="emit('confirm', abandonPending)">
+          {{ operation ? '正在删除…' : forceRequired ? '强制删除频道' : '删除' + deletion.kindLabel }}
         </Button>
       </DialogFooter>
     </DialogContent>

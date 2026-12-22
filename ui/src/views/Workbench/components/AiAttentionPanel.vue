@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import MarkdownReading from '@/components/MarkdownReading.vue'
+import DelegationAttentionAction from '@/components/DelegationAttentionAction.vue'
 import { computed } from 'vue'
 import { ArrowRight } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
@@ -66,7 +67,7 @@ const hiddenScopeCopy = computed(() => hiddenScopeSummary(hiddenGlobal.value, hi
                 <div class="ai-reason-line">
                   <Badge
                     variant="outline"
-                    :class="['ai-state-badge', { 'is-urgent': item.urgent }]"
+                    :class="['ai-state-badge', { 'is-urgent': item.urgent || item.stateCode === 'delegation_failed' }]"
                   >
                     {{ item.stateLabel }}
                   </Badge>
@@ -75,10 +76,13 @@ const hiddenScopeCopy = computed(() => hiddenScopeSummary(hiddenGlobal.value, hi
                 <p class="ai-detail"><MarkdownReading mode="summary" :source="item.detail" /></p>
               </TableCell>
               <TableCell class="ai-action-cell">
-                <RouterLink :to="item.route" class="ai-action-link">
-                  {{ item.actionLabel }}
-                  <ArrowRight :size="13" aria-hidden="true" />
-                </RouterLink>
+                <div class="ai-actions">
+                  <RouterLink :to="item.route" class="ai-action-link">
+                    {{ item.actionLabel }}
+                    <ArrowRight :size="13" aria-hidden="true" />
+                  </RouterLink>
+                  <DelegationAttentionAction v-if="item.delegationRemoval" :item="item" />
+                </div>
               </TableCell>
             </TableRow>
           </TableBody>
@@ -121,6 +125,7 @@ const hiddenScopeCopy = computed(() => hiddenScopeSummary(hiddenGlobal.value, hi
 
 <style scoped>
 .ai-attention-wrap {
+  container-type: inline-size;
   display: flex;
   flex: 1 1 0%;
   flex-direction: column;
@@ -138,7 +143,10 @@ const hiddenScopeCopy = computed(() => hiddenScopeSummary(hiddenGlobal.value, hi
   table-layout: fixed;
 }
 .ai-attention-table :deep(thead th:first-child) { inline-size: 38%; }
-.ai-attention-table :deep(thead th:last-child) { inline-size: 124px; }
+.ai-attention-table :deep(thead th:last-child) { inline-size: 152px; }
+@container (width < 600px) {
+  .ai-attention-table :deep(thead th:last-child) { inline-size: 96px; }
+}
 .ai-attention-table :deep(:is(th, td)) {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -176,6 +184,12 @@ const hiddenScopeCopy = computed(() => hiddenScopeSummary(hiddenGlobal.value, hi
 .ai-action-cell {
   font-size: 12px;
   color: var(--yss-color-primary-control-active);
+}
+.ai-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
 }
 .ai-action-link {
   display: inline-flex;

@@ -34,7 +34,6 @@ export function restoreHost(saved: LocalHost): HostRuntimeView {
     expectedFingerprint: history.blockedFingerprint ? profile.hostFingerprint : undefined,
     actualFingerprint: history.blockedFingerprint,
     lastSeenAt: history.lastSeenAt ?? null,
-    supportsDispatch: false,
     platform: '',
     stalled: false,
     synced: false,
@@ -46,8 +45,6 @@ export function restoreHost(saved: LocalHost): HostRuntimeView {
     l2WindowExpiresAt: null,
     overviewItems: [],
     botsCatalog: null,
-    l1Drafts: [],
-    deliveries: [],
     specs: [],
     recentAudit: [],
   }

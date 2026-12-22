@@ -25,13 +25,21 @@ function getScopeRef(key: string): ShallowRef<WorkbenchHomeSummary | undefined> 
   return entry
 }
 
-function clearAllSummaryState() {
+// Read the same snapshot as the rail without starting a second refresh loop.
+export const globalAttentionCount = computed(() => sessionExpired.value
+  ? undefined : getScopeRef(ALL_PROJECTS_SCOPE).value?.shellBadges.botsAttention)
+
+function invalidateSummaryRequests() {
   for (const controller of inFlightControllers.values()) {
     controller.abort()
   }
   inFlightControllers.clear()
   inFlightRequests.clear()
   lastFetchedAt.clear()
+}
+
+function clearAllSummaryState() {
+  invalidateSummaryRequests()
   for (const ref of scopeSummaryRefs.values()) {
     ref.value = undefined
   }
@@ -89,6 +97,13 @@ function fetchSummaryDeduped(projectId: string | undefined, fresh: boolean): Pro
     })
   inFlightRequests.set(key, promise)
   return promise
+}
+
+// Changes to a reminder also affect the global badge and counts outside the current project.
+const attentionRefresh = shallowRef(0)
+export function refreshHomeAttention() {
+  invalidateSummaryRequests()
+  attentionRefresh.value++
 }
 
 export function useWorkbenchHomeSummary(projectId: Ref<string | undefined>) {
@@ -168,6 +183,8 @@ export function useWorkbenchHomeSummary(projectId: Ref<string | undefined>) {
     error.value = ''
     void read(false)
   }, { flush: 'sync' })
+
+  watch(attentionRefresh, () => { void read(false) })
 
   let initialTrigger = true
   watch(

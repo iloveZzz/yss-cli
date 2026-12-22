@@ -1,7 +1,7 @@
 import { computed, shallowReadonly, shallowRef } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { errorFeedback, expired, type ErrorFeedback } from '@/services/workbench'
-import { getHomes, type HomeImport } from '@/services/workbench-engineering'
+import { getHomes, removeHome, type HomeImport } from '@/services/workbench-engineering'
 
 const selectedHomeId = useLocalStorage('yss:workbench:home', '', { writeDefaults: false })
 const homes = shallowRef<HomeImport[]>()
@@ -56,6 +56,15 @@ async function refreshHomes() {
   }
 }
 
+async function removeRegistration(id: string, revision: string) {
+  await removeHome(id, revision)
+  // Discard older list requests and clear this scope even if the follow-up read fails.
+  controller?.abort()
+  if (selectedHomeId.value === id) selectedHomeId.value = ''
+  homes.value = homes.value?.filter(home => home.id !== id)
+  await refreshHomes()
+}
+
 export function useWorkbenchHomes() {
   function selectHome(id: string) {
     if (!id || homes.value?.some(home => home.id === id)) selectedHomeId.value = id
@@ -64,6 +73,6 @@ export function useWorkbenchHomes() {
   return {
     selectedHomeId: shallowReadonly(selectedHomeId), homes: shallowReadonly(homes),
     loading: shallowReadonly(loading), error: shallowReadonly(error),
-    activeHome, homeLabel, homeIssue, homeProjectIds, homeSyncIds, refreshHomes, selectHome
+    activeHome, homeLabel, homeIssue, homeProjectIds, homeSyncIds, refreshHomes, selectHome, removeRegistration
   }
 }

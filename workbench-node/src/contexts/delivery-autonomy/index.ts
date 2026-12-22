@@ -42,6 +42,7 @@ export {
   type CoordinatorDagNode,
   type CoordinatorParentStatus,
 } from './domain/coordinator-state-machine.js'
+export { createFrozenSnapshotCheck } from './application/delivery/delivery-access.js'
 export type {
   DeliveryRepository,
   MandateRepository,
@@ -103,25 +104,20 @@ export {
   pathCoveredBy,
   pathHitsForbidden,
   resolveSuspensionSchema,
-  type AutoReviewExecutionContext,
   type BotMandateServiceOptions,
   type CoordinatorUpstreamFreezeSummary,
   type IssueMandateInput,
   type LockedAutoReviewConfig,
-  type MandateAutoReviewExecutor,
   type MandateBudget,
   type MandateEscalation,
   type MandateLockedSkill,
   type MandateReadOnlyToolTrace,
   type MandateStatus,
-  type MandateSubTurnExecutor,
   type MandateSuspendCategory,
   type PendingBusinessQuestion,
   type ResolveSuspensionInput,
   type StoredMandate,
   type StoredMandateCycle,
-  type SubTurnExecutionContext,
-  type SubTurnExecutionResult,
 } from './application/bot-mandate-types.js'
 export type {
   BaselineMetricsQuery,
@@ -165,10 +161,7 @@ export type {
   StoredQueueMeta,
   UnifiedQueueService,
 } from './infrastructure/unified-queue.js'
-export {
-  executeDefaultMandateAutoReview,
-  executeDefaultMandateSubTurn,
-} from './application/bot-mandate-executors.js'
+export { computeAcceptanceBasis, hasDeliveryJobReport } from './application/delivery/delivery-helpers.js'
 export {
   BotDeliveryService,
   type BotDeliveryServiceDeps,

@@ -1,3 +1,6 @@
+import { hasPendingChatWork, needsRecovery, needsResultReview } from '../chat-history.js'
+import { channelRequests } from '../rounds/channel-continuation.js'
+import { intakeList } from '../rounds/channel-intake.js'
 import { defaultPermission, recordPermissionChange } from '../task-access.js'
 import { z } from 'zod'
 import { BOT_SESSION_KIND } from '../bot-context-sync.js'
@@ -108,6 +111,9 @@ export class ConversationMutationService {
     catalog: StoredCatalog,
   ): Promise<Record<string, unknown> | null> {
     switch (action) {
+      case 'removeChatRound':
+      case 'clearChatHistory':
+        return this.cleanHistory(body, catalog)
       case 'saveConversation':
         return this.saveConversation(body, catalog)
       case 'branchConversation':
@@ -127,6 +133,81 @@ export class ConversationMutationService {
       default:
         return null
     }
+  }
+
+  private cleanHistory(body: Record<string, unknown>, catalog: StoredCatalog) {
+    const command = z.discriminatedUnion('action', [
+      z.strictObject({ action: z.literal('removeChatRound'), id: opaqueId, roundId: opaqueId }),
+      z.strictObject({ action: z.literal('clearChatHistory'), id: opaqueId, version: z.int().nonnegative(),
+        historyRevision: z.string().length(64) }),
+    ]).parse(body)
+    const { id } = command
+    const { directoryRepo, store, bots, delegationGuard } = this.ctx
+    const conv = directoryRepo.findForWrite(BOT_CONVERSATION_KIND, id)
+    const owner = [...catalog.assistants, ...catalog.channels].find(o => o.id === conv?.ownerId)
+    if (!conv || !owner || conv.archived || owner.archived || conv.delegationIsolated ||
+        directoryRepo.findForWrite(BOT_SESSION_KIND, id)?.invalidatedNeedsFresh)
+      throw new WorkbenchError('FORBIDDEN', '仅可清理当前可编辑的话题。', 403)
+
+    const view = bots.conversation(id)
+    const visibility = (job: ModelRow, cleared: boolean) => ({
+      kind: 'botChatVisibility', id: String(job.id),
+      payload: { id: job.id, bot: { conversationId: id }, at: String(job.createdAt ?? job.updatedAt ?? ''), cleared },
+    })
+    if (command.action === 'removeChatRound') {
+      // This action does not change the topic or the in-flight run's version.
+      const existing = directoryRepo.findForWrite('botChatVisibility', command.roundId)
+      if ((existing?.bot as ModelRow)?.conversationId === id) return view
+      const target = view.rounds.find(r => r.id === command.roundId)
+      if (!target || target.kind !== 'botRound' || (target.bot as ModelRow)?.conversationId !== id)
+        throw new WorkbenchError('NOT_FOUND', '当前话题没有这轮对话。', 404)
+      if (!terminalJobStatus(String(target.status)) || needsRecovery(target) || needsResultReview(directoryRepo, target))
+        throw new WorkbenchError('CONFLICT', '请等待本轮结束并核实执行结果后再移除。', 409)
+      store.commitEffects({ records: [visibility(target, false)] })
+      return bots.conversation(id)
+    }
+
+    if ((conv.version ?? 0) !== command.version || view.historyRevision !== command.historyRevision)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '话题已有新消息或记录已变化，请刷新后重新确认。', 409)
+    this.assertEditableConversation(conv, catalog, id)
+    if (view.rounds.some(needsRecovery))
+      throw new WorkbenchError('CONFLICT', '还有文件恢复或 Git 操作未处理完成。', 409)
+    if (view.rounds.some(r => needsResultReview(directoryRepo, r)))
+      throw new WorkbenchError('CONFLICT', '还有待核实的执行结果，请先核对原轮回执。', 409)
+    if (this.hasQueue(id) || hasPendingChatWork(directoryRepo, conv) || delegationGuard?.hasOpenMatters?.(id) || delegationGuard?.hasBlockingForConversation(id) ||
+        (view.handoffDraft as ModelRow | null)?.status === 'handoffDrafting')
+      throw new WorkbenchError('CONFLICT', '请先处理排队消息、交接或协作事项。', 409)
+    const inbox = channelRequests(intakeList(directoryRepo, id, conv.contextStart), {
+      conversation: view.conversation, rounds: view.rounds,
+      structuredInputs: view.structuredInputs as ModelRow[], unreviewedRoundIds: [],
+    })
+    if (inbox.intakes.length)
+      throw new WorkbenchError('CONFLICT', '频道有未处理的消息，请处理后再清空。', 409)
+    const draft = view.conversation.draft as ModelRow
+    const drafts = [draft, ...Object.values((view.conversation.matterDrafts ?? {}) as Record<string, ModelRow>)]
+    if (drafts.some(r => r.reference || r.continuation || r.prepared || r.intakeId ||
+        [r.images, r.composerReferences].some(v => Array.isArray(v) && v.length)))
+      throw new WorkbenchError('CONFLICT', '请先处理草稿中的引用、附件或续办内容，普通文字草稿会保留。', 409)
+
+    // Reset the host binding and the visible history in one transaction. Keep the
+    // ledger, evidence, receipts and checkout intact. Never revive a consumed draft.
+    const now = new Date().toISOString()
+    const next = {
+      ...conv, version: command.version + 1, contextStart: now, chatReset: now, grant: null,
+      draft: { ...draft, version: Number(draft.version ?? 0) + 1 },
+      matterDrafts: view.conversation.matterDrafts,
+      branchSource: null, branchHistory: [], handoffSource: null, handoffSummary: null,
+      handoffSections: null, handoffRemarkLength: null, handoffPhoneRule: null,
+    }
+    store.commitEffects({
+      guards: [{ kind: BOT_CONVERSATION_KIND, id, expectedVersion: command.version }],
+      records: [
+        ...view.rounds.map(job => visibility(job, true)),
+        { kind: BOT_CONVERSATION_KIND, id, payload: next },
+        { kind: BOT_SESSION_KIND, id, payload: null },
+      ],
+    })
+    return bots.conversation(id)
   }
 
   private saveConversation(body: Record<string, unknown>, catalog: StoredCatalog): Record<string, unknown> {

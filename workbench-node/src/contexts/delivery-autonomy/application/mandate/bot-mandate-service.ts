@@ -1,3 +1,4 @@
+import { retireIdleMandates } from './mandate-retirement.js'
 import type { ScopedVerifierService } from '../../../execution-sandbox/index.js'
 import type { Workbench } from '../../../spec-governance/index.js'
 import {
@@ -10,13 +11,8 @@ import type {
   StoredMandateCycle,
 } from '../bot-mandate-types.js'
 import type { BotDeliveryService } from '../delivery/bot-delivery-service.js'
-import { runDefaultAutoReviewExecutor } from './mandate-auto-review.js'
 import {
-  closeMandateExecutions,
-  handleMandateQueueDispatch,
-} from './mandate-cycle-executor.js'
-import { runDefaultSubTurnExecutor } from './mandate-subturn-runner.js'
-import {
+  assertQueueOwner,
   getMandateRecord,
   hasOccupyingMandate,
   listMandatesForDelivery,
@@ -28,10 +24,8 @@ import {
 import {
   issueMandate,
   revokeMandate,
-  startupReconcileMandates,
   suspendRunningForProjectCategoryB,
   syncMandateFromQueueItem,
-  verifyBeforeQueueResume,
 } from './mandate-issuance-service.js'
 import { resolveMandateSuspension } from './mandate-suspension-service.js'
 
@@ -41,22 +35,17 @@ export {
   BOT_MANDATE_KIND,
   BOT_MANDATE_RECEIPT_KIND,
   WORKBENCH_BUDGET_CEILINGS,
-  type AutoReviewExecutionContext,
   type BotMandateServiceOptions,
   type LockedAutoReviewConfig,
-  type MandateAutoReviewExecutor,
   type MandateBudget,
   type MandateEscalation,
   type MandateLockedSkill,
   type MandateReadOnlyToolTrace,
   type MandateStatus,
-  type MandateSubTurnExecutor,
   type MandateSuspendCategory,
   type PendingBusinessQuestion,
   type StoredMandate,
   type StoredMandateCycle,
-  type SubTurnExecutionContext,
-  type SubTurnExecutionResult,
 } from '../bot-mandate-types.js'
 
 export class BotMandateService {
@@ -91,8 +80,6 @@ export class BotMandateService {
       activeDispatches: this.activeDispatches,
       pendingCategoryBSuspend: this.pendingCategoryBSuspend,
       capabilityProbe: options.capabilityProbe ?? (force => verifiers.capability(force)),
-      subTurnExecutor: options.subTurnExecutor ?? (execCtx => runDefaultSubTurnExecutor(ctx, execCtx)),
-      autoReviewExecutor: options.autoReviewExecutor ?? (execCtx => runDefaultAutoReviewExecutor(ctx, execCtx)),
       requireRuntimeProbeOnIssue: options.requireRuntimeProbeOnIssue ?? options.requireDshProbeOnIssue ?? true,
       findAssistantOptions: options.findAssistantOptions ?? (() => null),
       findTriageItem: options.findTriageItem ?? (() => null),
@@ -102,8 +89,6 @@ export class BotMandateService {
     // Wire mode mutual exclusion in BotDeliveryService (FR-01.2 / AC-13).
     delivery.setMandateOccupancyChecker(deliveryId => this.hasOccupyingMandate(deliveryId))
 
-    // Register unified queue handler for Mandate items.
-    queue.registerHandler('botMandate', item => handleMandateQueueDispatch(this.ctx, item))
   }
 
   protectProjectFactsInTx(projectId: string, reason: string) {
@@ -130,15 +115,12 @@ export class BotMandateService {
     return getMandateRecord(this.ctx, mandateId)
   }
 
-  countActiveMandates(): number {
-    return this.ctx.mandateRepo.countActiveMandates()
+  assertQueueOwner(item: StoredQueueItem) {
+    assertQueueOwner(this.ctx, item)
   }
 
-  verifyBeforeQueueResume(
-    queueItem: StoredQueueItem,
-    options: { acknowledgeExternalModification?: boolean } = {},
-  ): Promise<void> {
-    return verifyBeforeQueueResume(this.ctx, queueItem, options)
+  countActiveMandates(): number {
+    return this.ctx.mandateRepo.countActiveMandates()
   }
 
   issue(
@@ -153,8 +135,14 @@ export class BotMandateService {
     return revokeMandate(this.ctx, mandateId, body)
   }
 
-  startupReconcile(): void {
-    startupReconcileMandates(this.ctx)
+  private checkedRevision = -1
+
+  settleRetiredQueues() {
+    if (process.env.YSS_WORKBENCH_PAUSE_DELIVERY_CLOSEOUT === '1') return
+    const revision = this.ctx.store.revision()
+    if (revision === this.checkedRevision) return
+    retireIdleMandates(this.ctx, this.checkedRevision < 0)
+    this.checkedRevision = revision
   }
 
   resolveSuspension(
@@ -164,7 +152,9 @@ export class BotMandateService {
     return resolveMandateSuspension(this.ctx, mandateId, body)
   }
 
-  close(): Promise<void> {
-    return closeMandateExecutions(this.ctx)
+  async close(): Promise<void> {
+    for (const ctrl of this.activeControllers.values()) ctrl.abort()
+    this.activeControllers.clear()
+    await Promise.allSettled(this.activeDispatches.values())
   }
 }

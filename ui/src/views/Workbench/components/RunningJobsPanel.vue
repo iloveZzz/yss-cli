@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { RouterLink } from 'vue-router'
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, useId } from 'vue'
-import { Activity, ArrowRight, ChevronRight, GitBranch } from '@lucide/vue'
+import { Activity, ChevronRight, GitBranch } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
 import { dshWorkbenchView } from '@/services/workbench'
@@ -69,7 +70,8 @@ const worktreeRoute = computed(() =>
         >
           <ul class="compact-records">
             <li v-for="item in running?.items ?? []" :key="item.id">
-              <RouterLink class="home-recent-link" :to="item.route">
+              <component :is="item.sourceKind === 'job' ? 'div' : RouterLink" class="home-recent-link"
+                :to="item.sourceKind === 'job' ? undefined : item.route">
                 <div class="home-recent-copy">
                   <span class="home-recent-title"><MarkdownReading mode="summary" :source="item.title" /></span>
                   <span class="running-meta">
@@ -78,8 +80,8 @@ const worktreeRoute = computed(() =>
                     <template v-if="item.projectName"> · {{ item.projectName }}</template>
                   </span>
                 </div>
-                <ChevronRight :size="14" aria-hidden="true" />
-              </RouterLink>
+                <ChevronRight v-if="item.sourceKind !== 'job'" :size="14" aria-hidden="true" />
+              </component>
             </li>
           </ul>
         </div>
@@ -91,14 +93,6 @@ const worktreeRoute = computed(() =>
         </EmptyDescription>
       </Empty>
 
-      <footer class="home-panel-footer">
-        <RouterLink to="/jobs" class="home-panel-link">
-          查看全部执行记录 <ArrowRight :size="14" aria-hidden="true" />
-        </RouterLink>
-        <span class="home-panel-footer-count muted">
-          {{ runningTotal > 0 ? `运行中 ${runningTotal} 项` : '空闲' }}
-        </span>
-      </footer>
     </div>
   </aside>
 </template>

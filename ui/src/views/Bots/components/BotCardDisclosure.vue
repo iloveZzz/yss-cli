@@ -24,9 +24,14 @@ const action = computed(() => open.value ? '收起卡片' : '展开卡片')
 
 <template>
   <header class="flex min-w-0 items-center justify-between gap-2">
-    <h3 class="min-w-0 text-sm font-semibold" :class="open ? 'wrap-anywhere' : 'truncate'" :title="card.title">
-      {{ card.title }}<template v-if="card.revision"> · 第 {{ card.revision }} 版</template>
-    </h3>
+    <div class="min-w-0">
+      <h3 class="text-sm font-semibold" :class="open ? 'wrap-anywhere' : 'truncate'" :title="card.title">
+        {{ card.title }}<template v-if="card.revision"> · 第 {{ card.revision }} 版</template>
+      </h3>
+      <p v-if="!open && card.status === 'answered' && card.readableSummary" class="truncate text-xs text-muted-foreground">
+        {{ card.readableSummary }}
+      </p>
+    </div>
     <span class="ml-auto shrink-0 text-xs" :class="card.status === 'deliveryFailed' ? 'text-destructive' : 'text-muted-foreground'" role="status">
       {{ card.status === 'deliveryFailed' ? labels.deliveryFailed : label || labels[card.status] }}
     </span>

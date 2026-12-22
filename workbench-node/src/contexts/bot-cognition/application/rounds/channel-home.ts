@@ -70,7 +70,7 @@ export async function channelHome(ctx: RoundRuntimeContext, p: ExecuteRoundParam
     !p.playbookAutomatic && !p.receivingSummary && !p.matterExpert && !p.folderScope?.reason && p.folderScope?.mode !== 'blocked'
 
   async function bindings() {
-    const home = (await ctx.specGovernance?.listHomes(product.homeId))?.homes[0]
+    const home = (await ctx.specGovernance?.listHomes(product.homeId, { forExistingChannel: true }))?.homes[0]
     if (!home || !home.scenarioMapDigest || home.stale || home.rows.length !== product.projects.length) denied()
     const members = new Map<string, { root: string, pin: string, readOnly: boolean }>()
     for (const entry of product.projects) {

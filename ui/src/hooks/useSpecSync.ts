@@ -16,6 +16,12 @@ interface SyncResult {
   added: number
   contentChanged: number
   stateChanged: number
+  deliveryChanged?: number
+  deliveryReadAt?: string
+  deliveryRemoved?: number
+  deliveryVersion?: string
+  contentVersion?: string
+  stateVersion?: string
   warnings: string[]
   finishedAt: string
   lastSuccess?: string
@@ -48,7 +54,10 @@ function query(scope: SyncScope) {
   return params.toString()
 }
 
-export function provideSpecSync(getScope: () => SyncScope | undefined, reread: () => Promise<unknown>, trackChanges = true) {
+export function provideSpecSync(
+  getScope: () => SyncScope | undefined, reread: () => Promise<unknown>, trackChanges = true,
+  onDeliveryChange?: () => void,
+) {
   const { sourceState, checkChanges, expired } = useWorkbench()
   const { catalog, refreshCatalog } = useWorkbenchCatalog()
   const scope = computed(() => !expired.value && !dshWorkbenchView.value ? getScope() : undefined)
@@ -69,9 +78,12 @@ export function provideSpecSync(getScope: () => SyncScope | undefined, reread: (
   })
   let active: AbortController | undefined
   let statusRequest: AbortController | undefined
+  let statusTimer: ReturnType<typeof setTimeout> | undefined
   let notify: (() => void) | undefined
 
   function stop() {
+    clearTimeout(statusTimer)
+    statusTimer = undefined
     active?.abort()
     active = undefined
     statusRequest?.abort()
@@ -88,12 +100,18 @@ export function provideSpecSync(getScope: () => SyncScope | undefined, reread: (
     try {
       const data = await apiRequest<SyncRun>(endpoint + '/status?' + key.value, { signal: request.signal })
       if (request.signal.aborted) return
+      const before = results.value[0]
+      const after = data.results[0]
       results.value = data.results
+      if (scope.value?.kind === 'spec' && before && after && before.specId === after.specId &&
+          before.deliveryVersion !== after.deliveryVersion) onDeliveryChange?.()
       manual.value = false
       skipped = data.skipped ?? 0
       failure.value = skippedMessage(data)
-    } catch {
-      if (!request.signal.aborted) results.value = []
+    } catch (cause) {
+      if (request.signal.aborted) return
+      results.value = []
+      failure.value = errorMessage(cause)
     }
   }
 
@@ -106,7 +124,12 @@ export function provideSpecSync(getScope: () => SyncScope | undefined, reread: (
   }, { immediate: true, flush: 'sync' })
   watch(sequence, () => {
     if (busy.value) notify?.()
-    else void readStatus()
+    else if (key.value && !statusTimer) {
+      statusTimer = setTimeout(() => {
+        statusTimer = undefined
+        void readStatus()
+      }, 80)
+    }
   })
   watch(versions, (value, previous) => {
     // The list and detail hooks already track per-Spec fingerprints.
@@ -175,7 +198,7 @@ export function provideSpecSync(getScope: () => SyncScope | undefined, reread: (
     return false
   }
 
-  const sync = { busy, failure, results, manual, refresh }
+  const sync = { busy, failure, results, manual, refresh, enabled: computed(() => !!scope.value) }
   provide(syncKey, sync)
   return sync
 }

@@ -254,14 +254,21 @@ export class DelegationViewService {
     }
   }
 
-  listSummaryTasks(access: DelegationViewAccess): DelegationTreeNodeView[] {
-    const relevant: DelegationTreeNodeView[] = []
+  listSummaryTasks(access: DelegationViewAccess) {
+    const relevant: Array<DelegationTreeNodeView & { attentionRevision?: string }> = []
+    const canRemove = (access.kind === 'local' || access.kind === 'owner') &&
+      !access.readOnly && !access.delegatedBy && !access.allowedProjectIds
     for (const raw of this.ledger.allTasks()) {
       const s = this.sanitizeTaskForView(raw, access)
       if (!s.visible) continue
       const bucket = computeDelegationFilterBucket(s.task.status)
       if (bucket !== 'active' && bucket !== 'waiting_human' && bucket !== 'failed_or_interrupted') continue
-      relevant.push({ ...this.decorateTreeNode(s.task, access, s.masked), children: [] })
+      const revision = this.ledger.attentionRevision(raw)
+      if (revision && (raw.sourceTombstone || this.state.directoryRepo.has('botReminderDismissal', revision))) continue
+      relevant.push({
+        ...this.decorateTreeNode(s.task, access, s.masked), children: [],
+        ...(revision && canRemove && !s.masked ? { attentionRevision: revision } : {}),
+      })
     }
     return relevant
   }

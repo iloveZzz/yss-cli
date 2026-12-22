@@ -7,7 +7,9 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
 import LoadingRegion from '@/components/LoadingRegion.vue'
+import MarkdownReading from '@/components/MarkdownReading.vue'
 import SingleSelect from '@/components/SingleSelect.vue'
+import { clauseCells } from '@/domains/markdown'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { expired, type ProjectRecord, type WorkQuery } from '@/services/workbench'
 import type { CatalogSpec } from '@/services/workbench-read'
@@ -123,6 +125,22 @@ useEventListener(document, 'visibilitychange', () => {
 })
 onScopeDispose(clear)
 
+// 只对列表预览去重。展开、查看原文和全文检索仍使用完整条款。
+function clausePreview(row: GlobalClause) {
+  const [first = '', ...tail] = row.summary.split('\n')
+  const cells = row.cells ?? clauseCells(first)
+  if (!cells) return row.summary
+  const compact = (value: string) => value.replace(/[\s*`：:]/g, '')
+  const parts = cells.slice()
+  const head = compact(parts[0] ?? '')
+  if (head === compact(row.id + row.title)) parts.shift()
+  else if (head === compact(row.id)) {
+    parts.shift()
+    if (compact(parts[0] ?? '') === compact(row.title)) parts.shift()
+  }
+  return [parts.filter(Boolean).join(' · '), ...tail].join('\n').trim()
+}
+
 function destination(row: GlobalClause) {
   const path = row.specId ? '/specs/' + encodeURIComponent(row.specId)
     : row.teamSpecId ? '/specs/team/' + encodeURIComponent(row.teamSpecId) : undefined
@@ -142,7 +160,8 @@ defineExpose({ refresh, loading })
         @update:model-value="change({ cQ: String($event) || undefined })" />
       <SingleSelect class="max-w-52" :model-value="project" :options="projectOptions" aria-label="限定工程"
         @update:model-value="change({ cProject: $event, cSpec: '' })" />
-      <SingleSelect class="max-w-52" :model-value="spec" :options="specOptions" aria-label="限定规格"
+      <SingleSelect class="clause-spec-trigger" content-class="clause-spec-menu"
+        :model-value="spec" :options="specOptions" aria-label="限定规格"
         @update:model-value="change({ cSpec: $event })" />
       <Button v-if="projectIds.length > 1 || specIds.length > 1 || (unavailable && !viewUnavailable)" type="button" variant="ghost" size="sm"
         @click="change({ cProject: '', cSpec: '' })">清除范围筛选</Button>
@@ -161,27 +180,30 @@ defineExpose({ refresh, loading })
         <p v-if="!online" class="muted px-3" role="status">当前离线，只显示可读取的本机条款。</p>
         <p v-for="notice in result.notices" :key="notice" role="status" class="muted px-3">{{ notice }}</p>
         <p v-if="result.total || !result.notices?.length" role="status" class="muted mb-2 px-3">当前可查 {{ result.total }} 条{{ dimension === 'fr' ? '需求' : '验收' }}</p>
-        <div v-if="result.items.length" v-scroll-edges class="table-scroll table-scroll-bounded scroll-fade-y" tabindex="0">
-          <Table class="spec-table">
+        <div v-if="result.items.length" v-scroll-edges class="clause-results table-scroll table-scroll-bounded scroll-fade-y" tabindex="0">
+          <Table class="spec-table clause-table">
             <TableCaption class="sr-only">条款与原规格</TableCaption>
             <TableHeader>
               <TableRow>
-                <TableHead scope="col">编号</TableHead>
+                <TableHead scope="col" class="clause-id">编号</TableHead>
                 <TableHead scope="col">{{ dimension === 'fr' ? '需求' : '验收条件' }}</TableHead>
-                <TableHead scope="col">规格 / 工程</TableHead>
+                <TableHead scope="col" class="clause-origin">规格 / 工程</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               <TableRow v-for="row in result.items" :key="row.key">
-                <TableHead scope="row">
+                <TableHead scope="row" class="clause-id">
                   <RouterLink v-if="destination(row)" class="text-link" :to="destination(row)!">{{ row.id }}</RouterLink>
                   <span v-else>{{ row.id }}</span>
                 </TableHead>
                 <TableCell class="whitespace-normal wrap-anywhere">
-                  <strong>{{ row.title }}</strong>
-                  <p v-if="row.summary && row.summary !== row.title">{{ row.summary }}</p>
+                  <strong class="clause-title">{{ row.title }}</strong>
+                  <MarkdownReading v-if="row.summary && row.summary !== row.title" class="clause-description"
+                    mode="disclosure" :source="row.summary" :preview-source="clausePreview(row)"
+                    :headers="row.headers" :label="row.id + ' 条款'" />
+                  <span class="clause-origin-inline row-sub">{{ row.specTitle }} · {{ row.projectName }}</span>
                 </TableCell>
-                <TableCell class="min-w-32 max-w-60 whitespace-normal wrap-anywhere">
+                <TableCell class="clause-origin whitespace-normal wrap-anywhere">
                   {{ row.specTitle }}
                   <span class="row-sub">{{ row.projectName }}</span>
                 </TableCell>
@@ -197,3 +219,36 @@ defineExpose({ refresh, loading })
     </LoadingRegion>
   </section>
 </template>
+
+<style scoped>
+:global(.single-select-trigger.clause-spec-trigger) { max-width: min(240px, 100%); }
+/* 菜单挂载在页面外，宽度仍受 SingleSelect 的可用视口限制。 */
+:global(.single-select-content.clause-spec-menu) {
+  width: max(360px, var(--reka-select-trigger-width));
+}
+:global(.clause-spec-menu [data-slot="select-item"] > span:has(.single-select-description)) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
+  gap: 2px;
+}
+:global(.clause-spec-menu .single-select-description) {
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--workbench-secondary);
+}
+.clause-results { container-type: inline-size; }
+.clause-table { table-layout: fixed; }
+.clause-table .clause-id { width: 108px; white-space: normal; overflow-wrap: anywhere; }
+.clause-origin { width: clamp(176px, 22cqi, 320px); }
+.clause-title { color: var(--workbench-text); font-size: 13px; font-weight: 500; }
+.clause-description { color: var(--workbench-secondary); line-height: 1.55; }
+.clause-origin-inline { display: none; }
+@container (width < 620px) {
+  .clause-origin { display: none; }
+  .clause-origin-inline { display: block; margin-top: 4px; }
+  .clause-table .clause-id { width: 80px; }
+  .clause-table :is(th, td) { padding-inline: 8px; }
+}
+</style>

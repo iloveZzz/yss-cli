@@ -401,8 +401,6 @@ onBeforeUnmount(() => {
                 {{ status.hostMode === 'daemon' ? '无头常驻 daemon' : '桌面托盘保活' }} · {{ status.platform }}/{{
                   status.arch
                 }}
-                ·
-                {{ status.canDeliver ? '支持受控 Spec 工程交付' : '仅普通远程指挥（非 darwin/arm64）' }}
               </span>
             </div>
           </div>

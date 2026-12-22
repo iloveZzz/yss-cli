@@ -36,14 +36,6 @@ export interface Schedule extends SchedulePlan {
   grantId: string | null
   grantRevision: number
 }
-export interface AutomationScope {
-  executorId: string
-  target: string
-  summary: string
-  paths: string[]
-  bindingDigest: string
-  actions: string[]
-}
 export interface AutomationLimits {
   maxRounds: number
   maxActiveDurationMs: number
@@ -86,19 +78,12 @@ export interface AutomationSnapshot {
   sources: AutomationSource[]
 }
 type ScheduleCommand =
-  | { action: 'reschedule'; id: string; version: number; timing: ScheduleTiming }
-  | { action: 'create'; requestId: string; plan: SchedulePlan }
-  | { action: 'grant'; id: string; version: number; bindingDigest: string; expiresAt: string; budget: AutomationLimits }
-  | { action: 'pause' | 'resume' | 'stop' | 'revoke' | 'run'; id: string; version: number }
+  | { action: 'pause' | 'stop' | 'revoke'; id: string; version: number }
   | { action: 'read' | 'reconcile'; runId: string }
 
 const url = '/api/automation'
 export const readAutomation = (signal?: AbortSignal) => apiRequest<AutomationSnapshot>('/api/bots/schedules', { signal })
 export const readAutomationAttention = () => apiRequest<{ count: number; title: string }>(url + '/attention')
-export const readAutomationScope = (id: string) =>
-  apiRequest<AutomationScope>(url + '/' + encodeURIComponent(id) + '/scope')
-export const previewSchedule = (timing: ScheduleTiming) =>
-  apiRequest<{ dates: string[] }>(url + '/preview', { body: timing, trackIntent: false })
 export const changeAutomation = (command: ScheduleCommand) => apiRequest<Schedule | ScheduleRun>(
-  command.action === 'grant' ? '/api/bots/automation-grants' : '/api/bots/schedules', { body: command, trackIntent: false, retryUncertain: false },
+  '/api/bots/schedules', { body: command, trackIntent: false, retryUncertain: false },
 )

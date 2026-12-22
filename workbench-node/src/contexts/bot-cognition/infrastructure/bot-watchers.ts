@@ -1,5 +1,5 @@
+import { retiredDelivery } from '../../../protocol/retired-delivery.js'
 import { z } from 'zod'
-import type { BotL1DraftService } from '../../delivery-autonomy/index.js'
 import { assertWatcherTransition } from '../domain/watcher-state-machine.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
@@ -88,9 +88,7 @@ export interface WatcherHostCallbacks {
   isConversationInvalidated?: (conversationId: string) => boolean
   hasPendingAutoContinue?: (conversationId: string) => boolean
   validateConversationIsSingleChat?: (conversationId: string) => { ok: boolean, assistantId?: string, projectId?: string | null, reason?: string }
-  validateMrBound?: (deliveryId: string) => { ok: boolean, projectId?: string, specId?: string, mrKey?: string, reason?: string }
   runReadOnlyHeartbeatTurn?: (watcher: StoredBotWatcher) => Promise<string>
-  checkExternalTarget?: (watcher: StoredBotWatcher) => Promise<WatcherCheckOutcome>
   onChanged?: () => void
 }
 
@@ -112,23 +110,16 @@ export class BotWatcherService {
   private readonly inFlight = new Set<string>()
   private closed = false
   private callbacks: WatcherHostCallbacks
-  private l1Drafts?: BotL1DraftService
 
   constructor(
     private readonly store: WorkbenchStore,
     callbacks: WatcherHostCallbacks = {},
-    l1Drafts?: BotL1DraftService,
   ) {
     this.callbacks = callbacks
-    this.l1Drafts = l1Drafts
   }
 
   setCallbacks(callbacks: Partial<WatcherHostCallbacks>): void {
     this.callbacks = { ...this.callbacks, ...callbacks }
-  }
-
-  setL1Drafts(l1Drafts: BotL1DraftService): void {
-    this.l1Drafts = l1Drafts
   }
 
   private allWatchers(): StoredBotWatcher[] {
@@ -231,6 +222,7 @@ export class BotWatcherService {
       throw new WorkbenchError('FORBIDDEN', '受托账号不能创建 MR 盯盘。', 403)
     }
 
+    if (input.kind === 'mr_watcher') retiredDelivery()
     const isHeartbeat = input.kind === 'conversation_heartbeat'
     const intervalMinutes = input.intervalMinutes ?? 15
     if (intervalMinutes < MIN_WATCHER_INTERVAL_MINUTES) {
@@ -286,19 +278,6 @@ export class BotWatcherService {
         throw new WorkbenchError('CONFLICT', `单助手活跃会话跟进上限为 ${MAX_ACTIVE_HEARTBEATS_PER_ASSISTANT} 条，请先关闭旧项。`, 409)
       }
     } else {
-      if (input.kind === 'mr_watcher') {
-        if (!deliveryId) {
-          throw new WorkbenchError('INVALID_INPUT', '创建 MR 盯盘必须关联已绑定 MR 的 Spec 交付任务。', 400)
-        }
-        if (this.callbacks.validateMrBound) {
-          const check = this.callbacks.validateMrBound(deliveryId)
-          if (!check.ok) {
-            throw new WorkbenchError('CONFLICT', check.reason || '目标交付任务尚未显式绑定有效 MR，禁止创建盯盘。', 409)
-          }
-          projectId = check.projectId ?? projectId
-          specId = check.specId ?? specId
-        }
-      }
       if (!projectId) {
         throw new WorkbenchError('INVALID_INPUT', '外部盯盘（Watcher）必须关联明确工程 ID。', 400)
       }
@@ -367,6 +346,7 @@ export class BotWatcherService {
     overrideOutcome?: WatcherCheckOutcome,
   ): Promise<{ watcher: StoredBotWatcher, outcome: WatcherCheckLogEntry['outcome'] }> {
     const current = this.get(id)
+    if (current.kind === 'mr_watcher') retiredDelivery()
     if (current.status !== 'active' && current.status !== 'alerted') {
       throw new WorkbenchError('CONFLICT', `当前盯盘状态为 ${current.status}，无法执行检查。`, 409)
     }
@@ -479,86 +459,7 @@ export class BotWatcherService {
         return { watcher: updated, outcome: 'changed' }
       }
 
-      // External MR watcher
-      const checkRes: WatcherCheckOutcome = overrideOutcome
-        ?? (this.callbacks.checkExternalTarget
-          ? await this.callbacks.checkExternalTarget(current)
-          : { kind: 'no_change', summary: '目标无新变化。' })
-
-      if (checkRes.authRevoked) {
-        const closed = this.closeInternal(current, 'auth_or_permission_revoked', true, now)
-        return { watcher: closed, outcome: 'no_change' }
-      }
-      if (checkRes.mrClosedOrMerged || checkRes.targetTerminated) {
-        const closed = this.closeInternal(current, checkRes.mrClosedOrMerged ? 'mr_closed_or_merged' : 'target_terminated', false, now)
-        return { watcher: closed, outcome: 'no_change' }
-      }
-
-      // FR-02.2: Transient network/rate-limit errors keep status active/alerted and NEVER decrement checksUsed!
-      if (checkRes.kind === 'transient_error') {
-        const log: WatcherCheckLogEntry = { at: now, outcome: 'transient_error', summary: checkRes.summary }
-        const updated: StoredBotWatcher = {
-          ...current,
-          revision: current.revision + 1,
-          lastCheckedAt: now,
-          lastError: checkRes.summary,
-          recentLogs: [...current.recentLogs.slice(-19), log],
-          updatedAt: now,
-        }
-        this.store.saveExtension(BOT_WATCHER_KIND, updated.id, updated as unknown as ModelRow)
-        this.scheduleNext(updated)
-        this.callbacks.onChanged?.()
-        return { watcher: updated, outcome: 'transient_error' }
-      }
-
-      const nextChecks = current.checksUsed + 1
-      const reachedLimit = nextChecks >= current.maxChecks
-      if (checkRes.kind === 'changed') {
-        const log: WatcherCheckLogEntry = { at: now, outcome: 'changed', summary: checkRes.summary }
-        const updated: StoredBotWatcher = {
-          ...current,
-          revision: current.revision + 1,
-          status: 'alerted',
-          lastAlertRevision: current.revision + 1,
-          checksUsed: nextChecks,
-          lastCheckedAt: now,
-          lastSuccessAt: now,
-          lastChangeSummary: checkRes.summary,
-          lastError: null,
-          linkedL1DraftId: checkRes.l1DraftId ?? current.linkedL1DraftId,
-          reachedLimitPendingRead: reachedLimit,
-          recentLogs: [...current.recentLogs.slice(-19), log],
-          updatedAt: now,
-        }
-        this.store.saveExtension(BOT_WATCHER_KIND, updated.id, updated as unknown as ModelRow)
-        if (!reachedLimit) this.scheduleNext(updated)
-        this.callbacks.onChanged?.()
-        return { watcher: updated, outcome: 'changed' }
-      }
-
-      // No change
-      const log: WatcherCheckLogEntry = { at: now, outcome: 'no_change', summary: checkRes.summary }
-      const nextStatus: WatcherStatus = reachedLimit && current.status !== 'alerted' ? 'expired' : current.status
-      const updated: StoredBotWatcher = {
-        ...current,
-        revision: current.revision + 1,
-        status: nextStatus,
-        checksUsed: nextChecks,
-        lastCheckedAt: now,
-        lastSuccessAt: now,
-        lastError: null,
-        reachedLimitPendingRead: current.status === 'alerted' && reachedLimit ? true : current.reachedLimitPendingRead,
-        recentLogs: [...current.recentLogs.slice(-19), log],
-        updatedAt: now,
-      }
-      this.store.saveExtension(BOT_WATCHER_KIND, updated.id, updated as unknown as ModelRow)
-      if (nextStatus === 'active' || (nextStatus === 'alerted' && !reachedLimit)) {
-        this.scheduleNext(updated)
-      } else {
-        this.clearTimer(updated.id)
-      }
-      this.callbacks.onChanged?.()
-      return { watcher: updated, outcome: 'no_change' }
+      return retiredDelivery()
     } finally {
       this.inFlight.delete(current.id)
     }
@@ -605,7 +506,7 @@ export class BotWatcherService {
     const updated: StoredBotWatcher = {
       ...w,
       revision: w.revision + 1,
-      status: shouldExpire ? 'expired' : 'active',
+      status: shouldExpire ? 'expired' : w.kind === 'mr_watcher' ? 'paused' : 'active',
       reachedLimitPendingRead: false,
       updatedAt: now,
     }
@@ -635,6 +536,7 @@ export class BotWatcherService {
   /** FR-02.4: Re-verify target validity & permissions on resume; never resets checksUsed or expiresAt. */
   resume(id: string, actor?: { delegatedBy?: string | null }): StoredBotWatcher {
     const w = this.get(id)
+    if (w.kind === 'mr_watcher') retiredDelivery()
     if (actor?.delegatedBy && w.kind === 'conversation_heartbeat') {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止恢复个人单聊会话跟进。', 403)
     }
@@ -656,13 +558,6 @@ export class BotWatcherService {
       if (!check.ok) {
         this.closeInternal(w, check.reason || 'target_unavailable', false, now)
         throw new WorkbenchError('CONFLICT', check.reason || '原会话已归档或不可用，盯盘已关闭。', 409)
-      }
-    }
-    if (w.kind === 'mr_watcher' && w.deliveryId && this.callbacks.validateMrBound) {
-      const check = this.callbacks.validateMrBound(w.deliveryId)
-      if (!check.ok) {
-        this.closeInternal(w, check.reason || 'mr_unbound_or_revoked', true, now)
-        throw new WorkbenchError('CONFLICT', check.reason || '原 MR 绑定已失效或鉴权已撤销，盯盘已关闭。', 409)
       }
     }
     const updated: StoredBotWatcher = {
@@ -736,7 +631,7 @@ export class BotWatcherService {
 
   private scheduleNext(watcher: StoredBotWatcher): void {
     this.clearTimer(watcher.id)
-    if (this.closed) return
+    if (watcher.kind === 'mr_watcher' || this.closed) return
     if (watcher.status !== 'active' && watcher.status !== 'alerted') return
     if (watcher.checksUsed >= watcher.maxChecks) return
     const delayMs = Math.max(MIN_WATCHER_INTERVAL_MINUTES * 60_000, watcher.intervalMinutes * 60_000)

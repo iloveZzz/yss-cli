@@ -151,7 +151,7 @@ export async function executeRound(
 
       const registry = getDefaultAgentRuntimeRegistry()
       const sessionsDir = params.receiptTransfer || params.professional ? join(privateCwd, 'receipt-session')
-        : join(ctx.store.directory, `bot-${host}-sessions`, convId)
+        : params.sessionsDir
       if (params.receiptTransfer || params.professional) {
         mkdirSync(sessionsDir, { recursive: true })
         toolBridge.verifyRecipient?.()

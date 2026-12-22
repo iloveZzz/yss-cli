@@ -12,8 +12,6 @@ const SpecDetail = () => import('@/views/SpecDetail/index.vue')
 const MergeRequests = () => import('@/views/MergeRequests/index.vue')
 const Issues = () => import('@/views/Issues/index.vue')
 const BotWorkspace = () => import('@/views/Bots/index.vue')
-const BotDeliveries = () => import('@/features/bot-delivery/ui/DeliveryPanel.vue')
-const Jobs = () => import('@/views/Jobs/index.vue')
 const Settings = () => import('@/views/Settings/index.vue')
 
 const pending = shallowRef<RouteLocationNormalized>()
@@ -105,11 +103,11 @@ export const router = createRouter({
     { path: '/specs/:specId/agent', redirect: legacyAgentDestination },
     { path: '/agent', redirect: '/workbench' },
     { path: '/bots', name: 'workbench-bots', component: BotWorkspace, meta: { conversationWorkspace: 'bots', lightweight: true } },
-    { path: '/bots/deliveries/:deliveryId?', name: 'bot-deliveries', component: BotDeliveries, meta: { lightweight: true } },
+    // Legacy bookmarks must not select or replay a request in the Bot workspace.
+    { path: '/bots/deliveries/:pathMatch(.*)*', redirect: () => ({ path: '/bots', query: {}, hash: '' }) },
+    { path: '/jobs/:pathMatch(.*)*', redirect: () => ({ path: '/bots', query: {}, hash: '' }) },
     { path: '/agent/bots', redirect: to => ({ name: 'workbench-bots', query: to.query, hash: to.hash }) },
     { path: '/agent/:specId', redirect: legacyAgentDestination },
-    { path: '/jobs', component: Jobs },
-    { path: '/jobs/:jobId', component: Jobs },
     { path: '/settings', component: Settings },
     { path: '/:pathMatch(.*)*', redirect: '/workbench' }
   ],

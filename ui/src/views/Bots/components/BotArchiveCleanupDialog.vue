@@ -154,11 +154,11 @@ const dialogOpen = shallowRef(true)
 
 <style>
 .bot-cleanup.bot-dialog[data-slot=dialog-content] {
-  width:min(460px, calc(100vw - 24px)); max-width:460px; max-height:calc(100dvh - 32px);
+  width:min(460px, calc(100vw - 24px)); max-width:460px; height:480px; max-height:calc(100dvh - 32px);
   grid-template-rows:auto minmax(0,1fr) auto; overflow:hidden;
 }
 .bot-cleanup .bot-dialog-header { padding-right:18px; text-align:left; }
-.bot-cleanup .cleanup-list { overflow:auto; overscroll-behavior:contain; min-height:0; max-height:55dvh; padding:12px 18px; overflow-wrap:anywhere; }
+.bot-cleanup .cleanup-list { overflow:auto; overscroll-behavior:contain; min-height:0; scrollbar-gutter:stable; padding:12px 18px; overflow-wrap:anywhere; }
 .bot-cleanup .cleanup-list section + section { margin-top:8px; }
 .bot-cleanup .cleanup-list label { display:flex; gap:10px; align-items:center; padding:7px 10px; cursor:pointer; border-radius:7px; }
 .bot-cleanup .cleanup-list label:has([disabled]) { cursor:default; }

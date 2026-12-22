@@ -96,7 +96,7 @@ defineExpose({ show })
 </template>
 <style>
 .bot-member-dialog { height: min(470px,90dvh); grid-template-rows: auto minmax(0,1fr) auto; grid-template-columns: minmax(0,1fr); overflow: hidden; overflow-wrap: anywhere; }
-.bot-member-dialog.bot-member-inspection { height: auto; max-height: min(590px, 88dvh); grid-template-rows: auto minmax(0,1fr); }
+.bot-member-dialog.bot-member-inspection { height: min(590px, 88dvh); grid-template-rows: auto minmax(0,1fr); }
 .bot-member-dialog:not(.bot-member-inspection) [tabindex="-1"] button { min-height: 42px; gap: 8px; padding: 6px 10px; }
 .bot-member-dialog [data-slot="dialog-footer"] button { min-height: 30px; }
 @media (max-width: 400px), (max-height: 480px) { .bot-member-dialog { gap: 8px; padding: 14px; } }

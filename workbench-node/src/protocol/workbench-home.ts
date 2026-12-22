@@ -95,6 +95,7 @@ export interface HomeAiAttentionItem {
   route: HomeRouteTarget
   reminderIds?: string[]
   reminderDismissed?: boolean
+  delegationRemoval?: { taskId: string; revision: string }
   watcherId?: string
 }
 

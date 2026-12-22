@@ -1,3 +1,4 @@
+import { retiredDelivery } from '../../../../protocol/retired-delivery.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import { collectDistillSource, type DistillSource } from './distill-source.js'
@@ -197,6 +198,10 @@ export class BotDistillService {
     if (this.inFlightDistill.has(key)) throw new WorkbenchError('CONFLICT', '该对象正在提炼，请勿重复发起。', 409)
     const revision = this.deps.store.revision()
     const src = collectDistillSource(this.deps, targetKind, targetId, actor)
+    if (targetKind === 'delivery' || targetKind === 'mandate' ||
+        (targetKind === 'cognitive_review' && this.deps.directoryRepo.find('botCognitiveReview', targetId)?.targetKind !== 'spec')) {
+      return retiredDelivery()
+    }
     const guard = new EvolutionGuard(this.deps.getCallbacks)
     const runId = newId()
     this.inFlightDistill.set(key, { runId, controller: guard.controller })

@@ -1,8 +1,11 @@
 import { z } from 'zod'
 import { documentTitle, metadataBlock } from '../domain/spec-governance-helpers.js'
-import { getRoot, specMetadata } from '../infrastructure/workbench.js'
+import { getRoot } from '../infrastructure/workbench.js'
 import { projectFile, readLocal } from '../../../kernel/app-paths.js'
-import { readPrototype, prototypeDigest } from './prototype-files.js'
+import { citations } from './spec-reader.js'
+import { EvidenceReferences } from '../../../protocol/evidence-references.js'
+import type { SpecReader } from '../../../protocol/spec-reader.js'
+import { builtPrototypePath, prototypeDirectory, readPrototype, prototypeDigest } from './prototype-files.js'
 import { identifier, sha256, WorkbenchError } from '../../../protocol.js'
 import { menuBarOverviewResponse } from '../../../protocol/menu-bar.js'
 import { wireObject } from '../../../protocol/wire.js'
@@ -37,43 +40,63 @@ type ObservationScope = {
 
 // Confirmation deliberately omits references and incomplete drafts. Their changes
 // still matter to a reader. Only compute these extra digests on a sync pass.
-function supplementalDigest(root: string, target: string, prototype: boolean, cache: Map<string, string>) {
-  const key = JSON.stringify([root, target, prototype])
-  const existing = cache.get(key)
-  if (existing) return existing
-  try {
-    const digest = prototype
-      ? prototypeDigest([...readPrototype(root, target).files].map(([path, bytes]) => ({ path, sha256: sha256(bytes) })))
-      : sha256(readLocal(projectFile(root, target), 16 * 1024 * 1024))
-    cache.set(key, digest)
-    return digest
-  } catch { return 'unreadable' }
+type Material = { digest: string, paths: string[] }
+function material(root: string, path: string, prototype: boolean, cache: Map<string, Material>): Material {
+  const key = JSON.stringify([root, path, prototype])
+  const prior = cache.get(key)
+  if (prior) return prior
+  if (!prototype) {
+    const result = { digest: sha256(readLocal(projectFile(root, path), 16 * 1024 * 1024)), paths: [] }
+    cache.set(key, result)
+    return result
+  }
+  const { files } = readPrototype(root, path)
+  const digest = prototypeDigest([...files].map(([path, bytes]) => ({ path, sha256: sha256(bytes) })))
+  const result = { digest, paths: [...files.keys()] }
+  cache.set(key, result)
+  return result
 }
 
 function specRows(workbench: Workbench, scope?: ObservationScope) {
   const catalog = workbench.catalog()
   const projects = new Map(catalog.projects.map(project => [project.id, project]))
-  const files = new Map<string, string>()
+  const files = new Map<string, Material>()
   return catalog.specs.flatMap(spec => {
     const project = projects.get(spec.projectId)
     const specId = String(spec.id)
     if (!project || (scope && (project.id !== scope.projectId || !spec.active ||
       (scope.specId && specId !== scope.specId)))) return []
     let source: ReturnType<Workbench['source']> | undefined
-    let materialWarning: string | undefined
+    const warnings: string[] = []
+    const paths = new Set([String(spec.sourcePath)])
+    const bundles = new Set<string>()
     const hashes: string[] = []
     try { source = workbench.source(specId) } catch { /* Do not consult prior versions as a substitute. */ }
     if (scope && source) {
       try {
         const root = getRoot(project)
-        for (const entry of specMetadata(source.text)?.resources ?? []) {
-          if (entry.targetType === 'local') hashes.push(supplementalDigest(root, entry.target, entry.kind === 'prototype', files))
-        }
-        const { ledger, renameChain } = workbench.specLedgerContext(spec, root, [], scope.ledgerCache)
+        const view: SpecReader = { specId, projectId: scope.projectId, sourcePath: String(spec.sourcePath),
+          text: source.text, version: source.digest, title: String(spec.title), frs: [], acs: [], evidence: [], notices: warnings }
+        citations(view, workbench, root, new EvidenceReferences(), false, (path, digest, prototype = false) => {
+          paths.add(path)
+          if (!digest) {
+            const built = prototype && builtPrototypePath(path)
+            if (built) paths.add(built)
+            const result = material(root, path, prototype, files)
+            for (const child of result.paths) {
+              paths.add(child)
+              bundles.add(prototypeDirectory(child).slice(0, -1) || '.')
+            }
+            digest = result.digest
+          }
+          hashes.push(sha256(JSON.stringify([path, digest])))
+        })
+        const { ledger, renameChain, anomalies } = workbench.specLedgerContext(spec, root, [], scope.ledgerCache)
+        if (renameChain.ambiguous || anomalies.length) warnings.push('部分原始决定的归属或内容无法核实。')
         for (const row of [...ledger.confirmations, ...ledger.decisions, ...(ledger.scopes ?? [])]) {
           if (renameChain.paths.has(row.specPath)) hashes.push(sha256(JSON.stringify(row)))
         }
-      } catch { materialWarning = '部分引用或元数据暂不可读' }
+      } catch { warnings.push('部分引用或元数据暂不可读。') }
     }
     const title = source && documentTitle(source.text) || String(spec.title)
     const item = {
@@ -85,7 +108,7 @@ function specRows(workbench: Workbench, scope?: ObservationScope) {
       sourceProblem: source ? undefined : { message: '主规格原文暂不可读。', code: 'UNREADABLE' },
       registrationToken: project.active && !source ? sha256(JSON.stringify([spec, project.rootPath])) : undefined,
     }
-    return [{ item, contentVersion: source?.digest ?? '', materialWarning, stateVersion: sha256(JSON.stringify(hashes)) }]
+    return [{ item, contentVersion: source?.digest ?? '', files: { paths, bundles }, warnings, stateVersion: sha256(JSON.stringify([hashes, warnings])) }]
   })
 }
 

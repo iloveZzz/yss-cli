@@ -78,7 +78,8 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
     const live = (convId ? liveCanvasesByConv[convId] : undefined) ?? []
     if (!live.length) return persisted
     const persistedKeys = new Set(persisted.map(s => `${s.roundId}:${s.indexInRound}`))
-    const remainingLive = live.filter(s => !persistedKeys.has(`${s.roundId}:${s.indexInRound}`))
+    const removed = new Set(options.view.value?.retainedTraces?.map(row => row.id))
+    const remainingLive = live.filter(s => !removed.has(s.roundId) && !persistedKeys.has(`${s.roundId}:${s.indexInRound}`))
     return [...persisted, ...remainingLive]
   })
 

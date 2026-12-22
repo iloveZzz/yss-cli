@@ -1,3 +1,5 @@
+import { lstatSync } from 'node:fs'
+import { projectFile } from '../../../kernel/app-paths.js'
 import MarkdownIt from 'markdown-it'
 import { posix } from 'node:path'
 import type { ReaderResource, SpecReader } from '../../../protocol/spec-reader.js'
@@ -8,7 +10,7 @@ const markdown = new MarkdownIt({ html: true })
 
 // Only a direct Markdown link in a clause or an explicit declaration scopes a
 // registered target. A URL in a code sample, caption or a separate FR does not.
-function linkedPaths(source: string, text: string) {
+export function linkedPaths(source: string, text: string) {
   const result = new Set<string>()
   for (const block of markdown.parse(text, {})) {
     for (const token of block.children ?? []) {
@@ -16,7 +18,7 @@ function linkedPaths(source: string, text: string) {
       if (typeof href !== 'string' || !href) continue
       try {
         const path = decodeURIComponent(href.split('#')[0]!)
-        if (path && !path.startsWith('/') && !/[:\\]/.test(path))
+        if (path && !path.endsWith('/') && !path.startsWith('/') && !/[:\\]/.test(path))
           result.add(posix.join(posix.dirname(source), path))
       } catch { /* A broken link cannot scope another resource. */ }
     }
@@ -30,17 +32,31 @@ export function readerResources(view: SpecReader, root: string, meta: ReturnType
   const links = new Map(clauses.filter(c => c.summary.includes(']('))
     .map(c => [c.id, linkedPaths(view.sourcePath!, c.summary)]))
   for (const row of meta?.resources ?? []) {
-    if (row.targetType !== 'local' || !row.target || !['prototype', 'interaction'].includes(row.kind)) continue
+    if (row.targetType !== 'local' || !row.target) continue
     const target = row.target
     if (target.startsWith('/') || /[:\\]/.test(target) || target.split('/').some(p => !p || p.startsWith('.'))) continue
     const image = row.usage === 'reference' && /\.(?:png|jpe?g|webp|gif|avif|bmp)$/i.test(target)
+    const scoped = clauses.filter(c => row.clauses?.includes(c.id) || links.get(c.id)?.has(target)).map(c => c.id)
+    const type = /\.(?:webm|mp4|mov)$/i.test(target) ? '录屏' : /\.(?:png|jpe?g|webp|gif|avif|bmp)$/i.test(target)
+      ? '图片' : /\.(?:csv|xlsx?)$/i.test(target) ? '数据表' : ''
+    if (type && !(image && row.kind === 'prototype')) {
+      try {
+        const file = lstatSync(projectFile(root, target))
+        if (!file.isFile() || file.nlink !== 1) throw new Error()
+        const attachments = view.attachments ??= []
+        const previous = attachments.find(item => item.path === target)
+        if (previous) previous.clauses = [...new Set([...previous.clauses, ...scoped])]
+        else attachments.push({ path: target, label: row.label || posix.basename(target), type, clauses: scoped, version: row.version })
+      } catch { view.notices.push('无法读取引用 · ' + target) }
+      continue
+    }
+    if (!['prototype', 'interaction'].includes(row.kind)) continue
     const kind = row.kind === 'interaction' ? 'interaction' : 'prototype'
     if (kind === 'interaction' ? !/\.(md|markdown)$/i.test(target) : !image && !/\.html?$/i.test(target)) continue
     let key = target
     if (kind === 'prototype' && row.usage !== 'reference' && builtPrototypePath(target)) {
       try { key = resolvePrototypeEntry(root, target).path } catch { /* Keep the declared entry for retry. */ }
     }
-    const scoped = clauses.filter(c => row.clauses?.includes(c.id) || links.get(c.id)?.has(target)).map(c => c.id)
     const prior = items.get(key)
     if (prior) {
       prior.clauses = [...new Set([...(prior.clauses ?? []), ...scoped])]

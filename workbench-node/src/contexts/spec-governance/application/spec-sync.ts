@@ -1,8 +1,10 @@
 import { newId } from '../../../store.js'
 import { sha256, WorkbenchError } from '../../../protocol.js'
-import type { Workbench } from '../infrastructure/workbench.js'
+import { getRoot, type Workbench } from '../infrastructure/workbench.js'
 import type { RepoLedgerSnapshot } from '../infrastructure/spec-ledger.js'
 import { syncConventionalProjectSpecs } from './project-reads.js'
+import { SpecFileWatch } from './spec-file-watch.js'
+import { DeliveryChanges } from './delivery-changes.js'
 import type { SpecReadModel } from './spec-reads.js'
 
 const interval = 5 * 60_000
@@ -10,13 +12,13 @@ const now = () => new Date().toISOString()
 type Target = { projectId: string, specId?: string }
 type Result = Target & {
   finishedAt: string, lastSuccess?: string, warnings: string[], added: number, contentChanged: number,
-  stateChanged: number, checked: number, team: 'local' | 'online' | 'cached' | 'unavailable', teamReadAt?: string
+  contentVersion?: string, stateVersion?: string, stateChanged: number, checked: number, team: 'local' | 'online' | 'cached' | 'unavailable', teamReadAt?: string
 }
 type Run = {
   runId: string, startedAt: string, finishedAt?: string, skipped: number, targets: Target[], results: Result[]
   status: 'running' | 'partial' | 'complete'
 }
-type Pending = { target: Target, root: string, waiters: Run[], manual: boolean }
+type Pending = { target: Target, root: string, waiters: Run[], manual: boolean, origins?: Set<string> }
 type Seen = { projectId: string, content: string, state: string }
 const key = (target: Target) => target.specId ?? target.projectId
 
@@ -25,7 +27,27 @@ export class SpecSyncService {
   private readonly pending = new Map<string, Pending>()
   private readonly runs = new Map<string, Run>()
   private readonly latest = new Map<string, Result>()
+  private readonly projectIssues = new Map<string, string[]>()
   private readonly seen = new Map<string, Seen>()
+  private readonly deliveries = new DeliveryChanges()
+  private readonly files = new SpecFileWatch(change => {
+    if (this.abort.signal.aborted || !this.active()) return
+    this.ensureAccount()
+    const { projectId, specId, root } = change
+    const project = this.workbench.store.find('projects', projectId)
+    if (!project?.active || project.rootPath !== root || (project.disposition ?? 'registered') !== 'registered') return
+    if (change.delivery) {
+      this.dirtyOrigins.add(projectId)
+      this.schedule()
+      return
+    }
+    if (specId) {
+      const spec = this.workbench.store.find('specs', specId)
+      if (!spec?.active || spec.projectId !== projectId) return
+    }
+    this.request([projectId], specId, false)
+  })
+  private readonly dirtyOrigins = new Set<string>()
   private readonly failed = new Set<string>()
   private timer?: NodeJS.Timeout
   private draining?: Promise<void>
@@ -44,6 +66,40 @@ export class SpecSyncService {
     private readonly teamIds: (id: string) => string[],
     private readonly publish: (projectId?: string) => void,
   ) {}
+
+  saved(projectId: string, specId: string) {
+    this.ensureAccount()
+    const root = String(this.workbench.project(projectId).rootPath)
+    this.files.queue({ projectId, specId, root })
+  }
+
+  visible(results: Result[], allowed: Set<string>, live = false) {
+    const current = new Set(this.activeIds().filter(id => allowed.has(id)))
+    return results.map(row => {
+      const result = this.deliveries.visible(row, current, live)
+      if (!live || row.specId || !row.checked) return result
+      // Include newer, targeted observations without relabelling a single-file
+      // check as a successful full-project pass or changing any run receipt.
+      const specs = [...this.latest.values()].filter(single => single.specId && single.projectId === row.projectId)
+      if (!specs.some(single => single.finishedAt > row.finishedAt)) return result
+      const issues = new Set(this.projectIssues.get(row.projectId))
+      let contentChanged = 0
+      let stateChanged = 0
+      for (const single of specs) {
+        for (const warning of single.warnings) if (issues.size < 30) issues.add(warning)
+        contentChanged += single.contentChanged
+        stateChanged += this.deliveries.visible(single, current, true).stateChanged
+        if (single.finishedAt > result.finishedAt) result.finishedAt = single.finishedAt
+      }
+      return { ...result, checked: specs.length, contentChanged, stateChanged, warnings: [...issues] }
+    })
+  }
+
+  private resetFiles() {
+    this.files.retain(new Map())
+    this.dirtyOrigins.clear()
+    this.deliveries.clear()
+  }
 
   activeIds() {
     return this.workbench.store.rows('projects')
@@ -71,6 +127,7 @@ export class SpecSyncService {
   async stop() {
     clearTimeout(this.timer)
     this.abort.abort()
+    this.resetFiles()
     this.pending.clear()
     await this.draining
   }
@@ -79,7 +136,9 @@ export class SpecSyncService {
     const account = this.identity()
     if (this.account !== account) {
       this.account = account
+      this.resetFiles()
       this.latest.clear()
+      this.projectIssues.clear()
       this.runs.clear()
       this.seen.clear()
       this.failed.clear()
@@ -95,7 +154,7 @@ export class SpecSyncService {
       finishedAt: now(), lastSuccess: this.latest.get(key(target))?.lastSuccess }
   }
 
-  request(ids: string[], specId?: string, manual = true, skipped = 0, unavailable?: ReadonlySet<string>) {
+  request(ids: string[], specId?: string, manual = true, skipped = 0, unavailable?: ReadonlySet<string>, origins?: Set<string>) {
     this.ensureAccount()
     const targets = [...new Set(ids)].map(projectId => ({ projectId, specId }))
     const run: Run = { runId: newId(), targets, skipped, startedAt: now(), results: [], status: 'running' }
@@ -110,8 +169,12 @@ export class SpecSyncService {
       if (prior) {
         prior.waiters.push(run)
         prior.manual ||= manual
+        if (origins) {
+          prior.origins ??= new Set()
+          for (const id of origins) prior.origins.add(id)
+        }
       } else {
-        this.pending.set(pendingKey, { target, root, waiters: [run], manual })
+        this.pending.set(pendingKey, { target, root, waiters: [run], manual, origins })
       }
     }
     this.runs.set(run.runId, run)
@@ -151,10 +214,11 @@ export class SpecSyncService {
   }
 
   private schedule() {
-    if (this.draining || this.abort.signal.aborted || !this.pending.size) return
+    if (this.draining || this.abort.signal.aborted || (!this.pending.size && !this.dirtyOrigins.size)) return
     this.draining = Promise.resolve().then(() => this.drain()).catch(() => {
       if (!this.abort.signal.aborted) console.warn('规格同步被中断，请检查工作台状态并重试。')
       this.pending.clear()
+      this.dirtyOrigins.clear()
       for (const [id, run] of this.runs) if (!run.finishedAt) this.runs.delete(id)
     }).finally(() => {
       this.draining = undefined
@@ -164,7 +228,9 @@ export class SpecSyncService {
 
   private async drain() {
     const signal = this.abort.signal
-    while (this.pending.size && !signal.aborted) {
+    while ((this.pending.size || this.dirtyOrigins.size) && !signal.aborted) {
+      const dirty = new Set(this.dirtyOrigins)
+      this.dirtyOrigins.clear()
       const batch = [...this.pending.values()]
       const roots = [...new Set(batch.map(entry => entry.root))]
       const account = this.account
@@ -172,6 +238,39 @@ export class SpecSyncService {
       try {
         if (this.active()) await this.reads.syncTeam(true, signal, roots)
       } catch { teamRequestFailed = true }
+      if (signal.aborted) return
+      if (account !== this.identity()) { this.ensureAccount(); continue }
+      const projects = this.workbench.store.rows('projects').filter(project => {
+        if (!this.active() || !project.active || (project.disposition ?? 'registered') !== 'registered') return false
+        const ids = this.teamIds(String(project.id))
+        return !ids.length || !teamRequestFailed && this.reads.canSync(ids)
+      })
+      const active = new Map(projects.map(project => [String(project.id), String(project.rootPath)]))
+      this.files.retain(active)
+      this.deliveries.retain(active)
+      // Never broaden a manual request's read scope. Native file events
+      // refresh only the exporting project, without a target-side write.
+      const impacted = new Set<string>()
+      for (const project of projects) {
+        const id = String(project.id)
+        if (!dirty.has(id) && !batch.some(entry => entry.origins?.has(id) ||
+            !entry.target.specId && entry.target.projectId === id)) continue
+        for (const specId of this.deliveries.read(project)) impacted.add(specId)
+        if (dirty.has(id)) {
+          try { this.files.rearm(id, getRoot(project)) } catch { /* Recheck the root on the next scan. */ }
+        }
+      }
+      let exportsChanged = false
+      for (const id of impacted) {
+        const projectId = this.seen.get(id)?.projectId
+        if (!projectId || !active.has(projectId)) continue
+        if (batch.some(({ target }) => target.projectId === projectId && (!target.specId || target.specId === id))) continue
+        if (this.deliveries.refresh(id)) exportsChanged = true
+      }
+      if (exportsChanged) {
+        this.sequence++
+        this.publish()
+      }
       for (const entry of batch.sort((a, b) => Number(b.manual) - Number(a.manual))) {
         if (signal.aborted) return
         const { target, root, waiters } = entry
@@ -199,13 +298,14 @@ export class SpecSyncService {
         const result: Result = { ...target, checked: 0, added: 0, contentChanged: 0, stateChanged: 0,
           team: 'local', warnings: [], finishedAt: '', lastSuccess: this.latest.get(key(target))?.lastSuccess }
         let changed = false
-        let teamFailed = teamRequestFailed
+        const teamFailed = teamRequestFailed
         try {
           bindings = this.teamIds(target.projectId)
           check()
           const ledgerCache = new Map<string, RepoLedgerSnapshot>()
+          const directories = target.specId ? undefined : new Set<string>()
           const scan = await syncConventionalProjectSpecs(this.workbench, target.projectId, signal,
-            { check, specId: target.specId, ledgers: ledgerCache })
+            { check, specId: target.specId, ledgers: ledgerCache, directories })
           check()
           result.added = scan.registeredCount
           result.warnings.push(...scan.warnings)
@@ -213,7 +313,10 @@ export class SpecSyncService {
           const visited = new Set<string>()
           changed = this.failed.delete(key(target))
           const added = new Set(scan.specIds)
-          for (const { item, contentVersion, stateVersion, materialWarning } of rows) {
+          const remainingIssues = new Set(scan.warnings)
+          this.files.update(target.projectId, getRoot(this.workbench.project(target.projectId)), new Map(rows.map(row => [row.item.specId, row.files])),
+            directories, ledgerCache.get(root)?.fileDigests?.keys() ?? [])
+          for (const { item, contentVersion, stateVersion, warnings: materialWarnings } of rows) {
             visited.add(item.specId)
             result.checked++
             const before = this.seen.get(item.specId)
@@ -226,28 +329,42 @@ export class SpecSyncService {
               this.seen.set(item.specId, { projectId: target.projectId, content: contentVersion, state: stateVersion })
               this.specVersions[item.specId] = sha256(contentVersion + stateVersion)
             }
-            const message = materialWarning || item.sourceProblem?.message
-            if (message && result.warnings.length < 30) result.warnings.push(item.sourcePath + ' · ' + message)
-            // A project poll also supersedes stale manual results on the single-Spec page.
-            if (!target.specId) {
-              const warnings = result.warnings.filter(warning => warning.includes(item.sourcePath))
-              const team = 'local'
+            const warnings = scan.warnings.filter(warning => warning.startsWith(item.sourcePath + ' · '))
+            for (const warning of warnings) remainingIssues.delete(warning)
+            for (const message of [...materialWarnings, item.sourceProblem?.message]) {
+              if (!message) continue
+              const warning = item.sourcePath + ' · ' + message
+              if (warnings.length < 30) warnings.push(warning)
+              if (result.warnings.length < 30) result.warnings.push(warning)
+            }
+            if (target.specId) {
+              result.contentVersion = contentVersion
+              result.stateVersion = stateVersion
+              this.deliveries.capture(item.specId, item.sourcePath, !!stateChanged, result)
+            } else {
               const finishedAt = now()
-              this.latest.set(item.specId, { ...target, specId: item.specId, finishedAt, checked: 1,
-                contentChanged, stateChanged, added: Number(added.has(item.specId)), team,
-                warnings: [...new Set(warnings)],
-                lastSuccess: warnings.length ? this.latest.get(item.specId)?.lastSuccess : finishedAt })
+              const single: Result = { ...target, specId: item.specId, finishedAt, checked: 1,
+                contentChanged, stateChanged, contentVersion, stateVersion, added: Number(added.has(item.specId)),
+                team: 'local', warnings: [...new Set(warnings)],
+                lastSuccess: warnings.length ? this.latest.get(item.specId)?.lastSuccess : finishedAt }
+              this.deliveries.capture(item.specId, item.sourcePath, !!stateChanged, result, single)
+              this.latest.set(item.specId, single)
             }
           }
           if (!target.specId) for (const [id, record] of this.seen) {
             if (record.projectId === target.projectId && !visited.has(id)) {
               this.seen.delete(id)
+              this.deliveries.forget(id)
               delete this.specVersions[id]
               this.latest.delete(id)
               changed = true
             }
           }
           if (teamFailed) result.team = 'unavailable'
+          if (!target.specId) {
+            if (teamFailed) remainingIssues.add('团队来源暂时不可读。')
+            this.projectIssues.set(target.projectId, [...remainingIssues])
+          }
           if (result.team === 'cached') result.warnings.push('团队离线，显示上次核对的缓存。')
           if (result.team === 'unavailable') result.warnings.push('团队来源暂时不可读。')
         } catch (cause) {

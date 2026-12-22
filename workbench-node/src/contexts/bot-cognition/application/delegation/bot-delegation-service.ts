@@ -278,6 +278,10 @@ export class BotDelegationService {
     return this.views.listSummaryTasks(access)
   }
 
+  removeAttention(id: string, revision: string) {
+    return this.ledger.removeAttention(id, revision)
+  }
+
   summarizeWorktrees(access: DelegationViewAccess, projectId?: string) {
     return this.views.summarizeWorktrees(access, projectId)
   }

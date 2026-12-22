@@ -5,6 +5,7 @@ import { ArrowLeft, BookOpen, Check, Copy, FileText, ListTodo, RefreshCw, X } fr
 import { useClipboard } from '@vueuse/core'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
+import SpecSyncStatus from '@/components/SpecSyncStatus.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { SourcePreview, ResourceViewer } from '@/features/document-viewer'
@@ -23,7 +24,7 @@ const props = defineProps<{ team?: boolean }>()
 const route = useRoute()
 const router = useRouter()
 const id = computed(() => String((props.team ? route.params.teamSpecId : route.params.specId) || ''))
-const { reader, error, busy, readAt, refresh } = useReader(() => id.value, !!props.team)
+const { reader, error, busy, readAt, refresh, syncEnabled, synchronize, resourceVersion } = useReader(() => id.value, !!props.team)
 const { catalog } = useWorkbenchCatalog()
 const appearance = computed(() => projectAppearance(catalog.value?.projects ?? []))
 const pages = [
@@ -67,10 +68,14 @@ const question = computed(() => {
 })
 // An invalid bookmark still opens the overview. If a clause disappears while
 // being read, keep its list mounted so the reader can choose where to go next.
+const viewedFact = shallowRef('')
+watch([() => route.fullPath, fact], ([path, row], [previous]) => {
+  if (path !== previous || row || !reader.value) viewedFact.value = row?.id ?? ''
+}, { immediate: true })
 const viewedClause = shallowRef('')
 const tab = computed(() => {
   if (requestedClause.value && !linked.value) return requestedClause.value === viewedClause.value ? 'clauses' : 'overview'
-  if (fact.value) return 'playbook'
+  if (fact.value || (viewedFact.value && viewedFact.value === param('fact'))) return 'playbook'
   if (param('fact') || (param('stage') || param('question')) && !question.value)
     return linked.value ? 'clauses' : 'overview'
   if (param('tab') === 'playbook') return 'playbook'
@@ -110,10 +115,16 @@ function remember(clause: string) {
   backClause.value = clause
   returnFocus.value = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
 }
-function source(clause: string) {
+const locatedLine = computed(() => {
+  const line = Number(param('line'))
+  if (param('version') === reader.value?.version && reader.value?.issues?.some(row => row.line === line)) return line
+  return undefined
+})
+function source(clause: string, line?: number) {
   if (tab.value === 'clauses') remember(clause)
   else backClause.value = ''
-  void go('overview', { locate: clause || undefined }, true)
+  void go('overview', { locate: clause || undefined, line: line ? String(line) : undefined,
+    version: line ? reader.value?.version : undefined }, true)
 }
 function verify(clause: string, key: Question) {
   remember(clause)
@@ -178,7 +189,7 @@ watch(tab, async (next, before) => {
     </div>
     <div class="reader-top">
       <img v-if="reader?.projectId" :src="appearance.iconFor(reader.projectId).src" width="42" height="42" alt="" />
-      <div class="min-w-0">
+      <div class="min-w-0 reader-title">
         <WorkbenchBreadcrumb :title="reader?.title ?? '规格'" :ancestors="[{ label: '规格管理', to: list }]" />
       <div v-if="reader" class="source-line">
         <span v-if="team" class="font-medium">团队共享</span>
@@ -189,6 +200,7 @@ watch(tab, async (next, before) => {
         </Button>
       </div>
       </div>
+      <SpecSyncStatus v-if="reader && syncEnabled" :reader="reader" :stale="!!error" />
     </div>
     <LoadingIndicator :active="busy && !reader" label="正在读取规格" />
     <div v-if="!reader && error" role="alert" class="my-6 flex flex-wrap items-center gap-3">
@@ -209,19 +221,20 @@ watch(tab, async (next, before) => {
             <p v-for="notice in reader.notices" :key="notice">{{ notice }}</p>
           </details>
           <span v-else>{{ reader.notices[0] }}</span>
-          <Button variant="outline" size="xs" :disabled="busy" @click="refresh()"><RefreshCw /> 重试</Button>
+          <Button variant="outline" size="xs" :disabled="busy" @click="synchronize()"><RefreshCw /> 重试</Button>
         </div>
         <TabsContent value="overview">
           <p v-if="linkError" role="alert" class="my-2">{{ linkError }}</p>
+          <Button v-if="locatedLine && !backClause" variant="link" size="sm" @click="go('clauses')"><ArrowLeft />返回需求与验收</Button>
           <Button v-if="backClause" variant="link" size="sm" @click="toClause(backClause)">
             <ArrowLeft /> 返回条款 {{ backClause }}
           </Button>
           <SourcePreview v-if="supplied" spec-reader :supplied="supplied" :spec-id="reader.specId"
             :source-path="reader.sourcePath || 'spec.md'" :active="tab === 'overview' && !target"
-            :clause="param('locate')" :fallback-section="param('locateSection')" :fragment="param('section')"
+            :source-line="locatedLine" :clause="locatedLine ? '第 ' + locatedLine + ' 行' : param('locate')" :fallback-section="param('locateSection')" :fragment="param('section')"
             @navigate="openResource" @position="tab === 'overview' && go('overview', { section: $event })" @clear-clause="tab === 'overview' && go('overview')">
             <template #references>
-              <SpecResources v-if="!team && reader.inline?.length" :items="reader.inline" @preview="preview" />
+              <SpecResources v-if="!team && (reader.inline?.length || reader.attachments?.length)" :items="reader.inline ?? []" :attachments="reader.attachments" @preview="preview" />
             </template>
           </SourcePreview>
           <section v-else class="reader-panel flex flex-wrap items-center gap-3 p-5">
@@ -237,10 +250,10 @@ watch(tab, async (next, before) => {
         <TabsContent value="playbook">
           <PlaybookReader :doc="reader" :active="tab === 'playbook'" :team="!!team" :question="question" :clause="linked" :back-clause="backClause"
             :fact="param('fact')" @filter="filter" @open="openFact" @clear="go('playbook', { question })" @preview="preview" @clause="toClause"
-            @source="source('')" @back="toClause(backClause || linked)" />
+            @resource="openResource($event, '')" @source="source('')" @back="toClause(backClause || linked)" />
         </TabsContent>
       </Tabs>
-      <ResourceViewer v-if="!team" v-model="target" :label="resource?.label" spec-layout :refresh-key="reader.version"
+      <ResourceViewer v-if="!team" v-model="target" :label="resource?.label" spec-layout :refresh-key="resourceVersion"
         :spec-id="reader.specId" :source-path="reader.sourcePath || 'spec.md'" />
     </template>
   </div>
@@ -266,6 +279,10 @@ watch(tab, async (next, before) => {
 .source-notes { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:8px 12px; margin-bottom:10px; border:1px solid var(--workbench-border); border-radius:8px; color:var(--workbench-secondary); font-size:12px; overflow-wrap:anywhere }
 .reader :deep(button:active:not(.spec-search-box button)) { transform:none; translate:none; scale:none }
 .reader :deep([data-slot="tabs-content"]) { min-width:0 }
+@container reader (max-width:700px) {
+  .reader-top { flex-wrap:wrap; row-gap:7px }
+  .reader-title { flex:1 1 0 }
+}
 @container reader (max-width:440px) {
   .reader-top > img { display:none }
   .reader-top > div { width:100% }

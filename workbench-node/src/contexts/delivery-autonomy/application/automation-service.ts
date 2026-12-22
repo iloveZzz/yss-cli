@@ -1,3 +1,4 @@
+import { retiredDelivery } from '../../../protocol/retired-delivery.js'
 import { z } from 'zod'
 import { digest, identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import { newId } from '../../../store.js'
@@ -155,7 +156,7 @@ export class AutomationService {
     const runs = history.filter((r, index) => index < 100 || !r.read || !r.endedAt)
     return {
       schedules, grants: grants.map(({ roundKeys, ...g }) => ({ ...g, usedRounds: roundKeys.length })),
-      runs, sources: this.targets.list(),
+      runs, sources: [],
     }
   }
 
@@ -187,6 +188,7 @@ export class AutomationService {
       }
       return existing
     }
+    if (plan.source.kind === 'delivery') return retiredDelivery()
     this.targets.inspect(plan)
     const nextAt = this.preview(plan.timing).dates[0]!
     const schedule: Schedule = { ...plan, id, version: 1, ruleVersion: 1, nextAt, createdAt: stamp(), grantId: null, grantRevision: 0,
@@ -213,6 +215,7 @@ export class AutomationService {
       await this.endGrant(plan, 'revoked', input.action === 'stop' ? '已停止计划并撤回授权。' : '已撤回授权。', input.action === 'stop')
       return this.schedule(plan.id)
     }
+    if (plan.source.kind === 'delivery' && input.action !== 'pause') return retiredDelivery()
     if (plan.status === 'stopped') conflict('该计划已停止。')
     if (input.action === 'reschedule') {
       if (own || plan.status === 'completed') conflict('请先核对未结束的执行。已完成的计划不能重新排期。')
@@ -271,6 +274,7 @@ export class AutomationService {
 
   /** Advance the occurrence, claim the business target and insert the run in the same SQLite transaction. */
   private claim(plan: Schedule, now: number, manual: boolean, missed: boolean) {
+    if (plan.source.kind === 'delivery') return retiredDelivery()
     const prior = plan.nextAt
     const dueAt = manual ? stamp(now) : stamp(occurrence(plan.timing, now, -1) ?? now)
     const scheduleVersion = plan.ruleVersion ?? 1
@@ -458,10 +462,23 @@ export class AutomationService {
         await this.endGrant(plan, 'expired', '限时授权已到期。')
         continue
       }
+      if (plan.source.kind === 'delivery') {
+        if (plan.status === 'active') {
+          // Only suspend future occurrences. Grant expiry and in-flight reconciliation stay intact.
+          this.repo.transaction(() => {
+            const current = this.schedule(plan.id, plan.version)
+            current.status = 'paused'
+            current.reason = '工程任务已退役，不再触发后续执行。'
+            this.save(current)
+          })
+        }
+        continue
+      }
       if (this.deps.stalled() || plan.status !== 'active' || !plan.nextAt || Date.parse(plan.nextAt) > now) continue
       const late = now - Date.parse(plan.nextAt)
       this.claim(plan, now, false, waking || late > 15_000)
     }
+    if (!this.closing && !this.deps.stalled()) this.deps.mandates.settleRetiredQueues()
   }
 
   private tick() {

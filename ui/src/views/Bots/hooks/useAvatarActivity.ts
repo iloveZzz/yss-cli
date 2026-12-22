@@ -8,6 +8,7 @@ type Round = { id: string; assistantId: string; conversationId: string; version:
 const phaseByStatus: Record<string, AvatarActivity['phase']> = {
   waitingInput: 'waiting', waitingApproval: 'approval', running: 'running', thinking: 'thinking', queued: 'queued', preparing: 'queued',
   stopping: 'checking', recoveryRequired: 'blocked', interrupted: 'blocked', failed: 'failed',
+  stopped: 'blocked', canceled: 'blocked', cancelled: 'blocked',
 }
 
 // A read-only view can only acknowledge locally. Keep its marks across route changes

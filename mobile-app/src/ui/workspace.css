@@ -406,47 +406,6 @@ button.icon.create[data-slot] svg.lucide {
 .footer-note {
   margin: 0 5px;
 }
-.engineering {
-  text-align: center;
-  padding: 24px 18px 18px;
-  gap: 13px;
-}
-.delivery-path {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  align-items: center;
-  padding-block: 12px 16px;
-}
-.delivery-path li {
-  position: relative;
-  display: grid;
-  justify-items: center;
-  gap: 9px;
-  font-size: 0.875rem;
-}
-.delivery-path .tile {
-  width: 52px;
-  height: 52px;
-}
-.delivery-path .lucide {
-  position: absolute;
-  top: 17px;
-  left: -9px;
-  width: 18px;
-  height: 18px;
-  color: var(--muted);
-}
-.engineering .notice {
-  text-align: left;
-  padding: 10px 14px;
-}
-.engineering .notice p {
-  color: var(--body);
-  font-size: 0.875rem;
-}
-.engineering .notice .item {
-  padding-inline: 0;
-}
 .device.box {
   container: device / inline-size;
   padding: 0;

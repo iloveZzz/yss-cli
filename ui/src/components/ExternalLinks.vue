@@ -43,7 +43,6 @@ const readError = shallowRef('')
 const actionError = shallowRef('')
 const action = shallowRef<{ kind: 'add' } | { kind: 'refresh'; id: string }>()
 const busy = computed(() => !!action.value)
-const jobId = shallowRef('')
 const pendingJobs = shallowRef<Record<string, string>>({})
 const expanded = shallowRef(false)
 const loading = shallowRef(false)
@@ -215,7 +214,6 @@ async function update(id: string) {
   actionError.value = ''
   try {
     const job = await refreshExternalLink(id)
-    jobId.value = job.id
     pendingJobs.value = { ...pendingJobs.value, [id]: job.id }
     await refresh()
   } catch (cause) {
@@ -281,8 +279,8 @@ useRealtimeTopic(
     </div>
     <Alert v-if="actionError" role="alert" class="notice error" variant="destructive">{{ actionError }}</Alert>
     <Alert v-if="readError" role="alert" class="notice error" variant="destructive">{{ readError }}</Alert>
-    <Alert v-if="jobId" role="status" class="notice">
-      <div>已开始读取，<RouterLink :to="`/jobs/${jobId}`" class="text-link">查看执行进度</RouterLink>。</div>
+    <Alert v-if="Object.keys(pendingJobs).length" role="status" class="notice">
+      <div>正在更新关联信息，完成后将在此显示。</div>
     </Alert>
     <form
       v-if="expanded"

@@ -12,7 +12,7 @@ import type { BotsRoutesContext } from '../context.js'
 import { redactGuiApprovalForDsh, redactPaths, requireBotDetail } from './bot-projection.js'
 import { parseSecurityConstraintObject } from '../../../protocol/wire.js'
 import { z } from 'zod'
-import { digest, identifier, WorkbenchError } from '../../../protocol.js'
+import { digest, identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 
 const CANVAS_SANDBOX_CSP = [
   "default-src 'none'",
@@ -160,7 +160,8 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         catalog:{version,assistants:assistants.map(member),channels:channels.map(member)}})
       return
     }
-    response.json(forEntry(request, { ...view, capabilities: { ...view.capabilities, deleteArchivedObjects: canManage, deleteAssistants: canManage } }))
+    response.json(forEntry(request, { ...view, capabilities: { ...view.capabilities, deleteArchivedObjects: canManage, deleteAssistants: canManage,
+      forceDeleteArchivedChannel: canManage && !!workspaceAccess(request) && entry(request) !== 'dsh' } }))
   })
   registerBotAvatarActivity(app, ctx)
   app.get('/api/bots/overview', ctx.localRead(async (request) => {
@@ -181,20 +182,23 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   }))
   app.post('/api/bots/overview/cards', (request, response) => {
     const view = ctx.sessionView(request.get('authorization'))
-    if (view?.kind === 'dsh' && view.readOnly) {
+    if (view?.kind === 'dsh' && view.readOnly)
       throw new WorkbenchError('FORBIDDEN', '只读入口禁止归档或移除总览卡片。', 403)
-    }
     const body = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
     const itemId = typeof body.itemId === 'string' ? body.itemId.trim() : ''
+    if (body.action === 'removeAttention') {
+      requireBotDetail(request)
+      if (!canManageBots(request)) throw new WorkbenchError('FORBIDDEN', '请在本机工作台移除待办。', 403)
+      const result = ctx.bots.removeAttention(itemId)
+      ctx.overview.invalidate()
+      return response.json(result)
+    }
     const action = body.action === 'archive' || body.action === 'restore' || body.action === 'dismiss' ? body.action : null
-    if (!itemId || itemId.length > 320 || !action) {
-      throw new WorkbenchError('INVALID_INPUT', '请提供有效的总览卡片标识与操作类型（archive / restore / dismiss）。', 400)
-    }
+    if (!itemId || itemId.length > 320 || !action)
+      throw new WorkbenchError('INVALID_INPUT', '请提供有效的总览卡片标识与操作类型（archive / restore / dismiss / removeAttention）。', 400)
     const snap = ctx.overview.snapshot(entry(request))
-    const inNonRecent = snap.items.some(row => row.id === itemId && row.section !== 'recent')
-    if (inNonRecent) {
+    if (snap.items.some(row => row.id === itemId && row.section !== 'recent'))
       throw new WorkbenchError('CONFLICT', '仅「近期结果」列已结束卡片支持归档或从总览移除。', 409)
-    }
     const knownRecent = snap.items.some(row => row.id === itemId && row.section === 'recent')
       || snap.archivedRecent.some(row => row.id === itemId)
     if (!knownRecent && action !== 'restore') {
@@ -390,7 +394,8 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
 
   app.get('/api/bots/:id([0-9a-f]{32})', (request, response, next) => {
     requireBotDetail(request)
-    const view = ctx.bots.conversation(request.params.id)
+    const source = ctx.bots.conversation(request.params.id)
+    const view = ctx.bots.chatView(source)
     const session = ctx.sessionView(request.get('authorization'))
     const isDsh = session?.kind === 'dsh'
     const isReadOnlyDsh = isDsh && session.readOnly
@@ -460,10 +465,10 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       const access = workspaceAccess(request)
       if (access && canManageBots(request) && ctx.bots.isChannelOwner(String(view.conversation.ownerId))) {
         response.set('Cache-Control', 'no-store')
-        const inbox = ctx.bots.channelInbox(view)
+        const inbox = ctx.bots.channelInbox(source)
         void ctx.botRounds.channelAnswers(view.conversation, access)
           .then(channelAnswers => response.json({ ...view, rounds, ...inbox, channelAnswers })).catch(next)
-      } else response.json({ ...view, rounds, ...(canManageBots(request) ? ctx.bots.channelInbox(view) : {}) })
+      } else response.json({ ...view, rounds, ...(canManageBots(request) ? ctx.bots.channelInbox(source) : {}) })
       return
     }
     const redactImages = (arr: unknown) => (Array.isArray(arr) && arr.length > 0
@@ -534,12 +539,16 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         bodyObj.runtime={...(conv.runtime as Record<string,unknown>),model:{id:found.id,provider:found.provider}}
       }
     }
+    if ((bodyObj.action === 'removeChatRound' || bodyObj.action === 'clearChatHistory') && !canManageBots(request))
+      throw new WorkbenchError('FORBIDDEN', '请在本机工作台清理聊天记录。', 403)
     const isDraft = bodyObj.action === 'saveDraft'
     requireBotDetail(request)
+    if (bodyObj.action === 'clearChatHistory' && ctx.botRounds.isConversationBusy(opaqueId.parse(bodyObj.id)))
+      throw new WorkbenchError('CONFLICT', '任务尚未结束，请等待执行完成后再清空。', 409)
     if (bodyObj.action === 'channelIntake') {
       if (!canManageBots(request) || !matterRights(ctx, request).permissions.canCoordinate || extractActor(request).delegatedBy)
         throw new WorkbenchError('FORBIDDEN', '仅可在本机频道办理自己的消息。', 403)
-      return ctx.bots.intake(request.body)
+      return ctx.bots.chatView(ctx.bots.intake(request.body))
     }
     if ((bodyObj.action === 'previewAssistantDeletion' || bodyObj.action === 'deleteAssistants') &&
         !canManageBots(request)) {
@@ -560,6 +569,14 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
           403,
         )
       }
+    }
+    if (bodyObj.action === 'deleteArchivedChannel' && bodyObj.forceRevision !== undefined) {
+      const access = workspaceAccess(request)
+      if (!access || !canManageBots(request) || entry(request) === 'dsh')
+        throw new WorkbenchError('FORBIDDEN', '仅本机工作台管理者可强制删除已归档频道。', 403)
+      await access(undefined, 'write')
+      if (ctx.botRounds.hasChannelInFlight(identifier.parse(bodyObj.id)))
+        throw new WorkbenchError('CONFLICT', '频道仍有任务在执行，请先停止任务再删除。', 409)
     }
     if (bodyObj.action === 'deleteArchivedConversation' && bodyObj.cleanupDelegations === true) {
       if (view?.kind !== 'owner' && view?.kind !== 'local') {
@@ -593,7 +610,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     if (view?.kind === 'mobile') {
       return {selectedId:(result as Record<string,unknown>).selectedId}
     }
-    return forEntry(request, result)
+    return forEntry(request, ctx.bots.chatView(result))
   }))
   app.post('/api/bots/:id/receipt/:requestId', (request, response) => {
     requireBotDetail(request)
@@ -753,7 +770,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     requireBotDetail(request)
     const view = ctx.sessionView(request.get('authorization'))
     const isDshReadonly = Boolean(view?.kind === 'dsh' && view.readOnly)
-    if (isDshReadonly && ctx.bots.conversation(request.params.id).rounds
+    if (isDshReadonly && ctx.bots.conversation(request.params.id, true).rounds
       .some(r => r.id === request.params.job && (r.bot as Record<string, unknown>)?.matterId)) {
       throw new WorkbenchError('FORBIDDEN', '当前入口仅可查看协作摘要。', 403)
     }

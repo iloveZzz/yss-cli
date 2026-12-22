@@ -1,11 +1,12 @@
+import { retiredDelivery } from '../../../protocol/retired-delivery.js'
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-const COGNITIVE_REVIEW_KIND = 'botCognitiveReview'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { assertCognitiveReviewTransition } from '../domain/cognitive-review-state-machine.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
+const COGNITIVE_REVIEW_KIND = 'botCognitiveReview'
 
 export const DEFAULT_COMMITTEE_MAX_DEBATE_ROUNDS = 2
 export const DEFAULT_REVIEW_MEMBER_TIMEOUT_MS = 5 * 60 * 1000
@@ -289,13 +290,7 @@ export class BotCognitiveReviewService {
       )
     }
 
-    // FR-05.1: Reject non-pendingReview L1-Draft with 409
-    if (input.targetKind === 'l1_draft' && this.callbacks.isL1DraftPending) {
-      const check = this.callbacks.isL1DraftPending(input.targetId)
-      if (!check.ok) {
-        throw new WorkbenchError('CONFLICT', check.reason || '仅待审（pendingReview）状态的 L1-Draft 允许发起只读协同复核。', 409)
-      }
-    }
+    if (input.targetKind !== 'spec') return retiredDelivery()
 
     const flightKey = `${input.targetKind}:${input.targetId}:${input.mode}`
     if (this.inFlightKeys.has(flightKey)) {
@@ -514,10 +509,7 @@ export class BotCognitiveReviewService {
       if (!live || live.accessHidden || isTerminal(live.status)) return '复核已终结或被隐藏'
       if (controller.signal.aborted) return '复核已停止'
       if (this.callbacks.isStalled?.()) return '服务进入 stalled 异步停滞态，已阻断推进下一复核轮次'
-      if (input.targetKind === 'l1_draft' && this.callbacks.isL1DraftPending) {
-        const valid = this.callbacks.isL1DraftPending(input.targetId)
-        if (!valid.ok) return valid.reason || '来源 L1-Draft 已转为 stale 或不可用，已中止后续复核'
-      }
+      if (live.targetKind !== 'spec') return '工程任务已退役，保留现有复核结果。'
       return null
     }
 

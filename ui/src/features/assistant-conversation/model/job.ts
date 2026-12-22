@@ -1,3 +1,4 @@
+import { processAction } from '@yss/protocol/contracts/bot-process.js'
 import {
   jobStatusLabels,
   objectValue,
@@ -64,6 +65,9 @@ export function activityRunning(row: JobActivity) {
 }
 
 const toolOperations: Readonly<Record<string, string>> = {
+  list: '列出目录',
+  search: '搜索文件',
+  channel_home: '查阅频道工程',
   read: '读取文件',
   ls: '列出目录',
   list_files: '列出文件',
@@ -137,7 +141,7 @@ const toolOperations: Readonly<Record<string, string>> = {
   mcp: 'MCP 工具'
 }
 export function toolOperationLabel(row: JobActivity) {
-  const op = row.operation?.trim()
+  const op = processAction(row)?.trim()
   if (!op) return undefined
   return toolOperations[op] ?? op
 }

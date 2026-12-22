@@ -210,6 +210,8 @@ const OVERVIEW_INVALIDATING_RECORD_KINDS = new Set<string>([
   'botOverviewDisposition',
   'botReminderDismissal',
   'botAttentionReviewed',
+  'botChatVisibility',
+  'botEvidence',
   'botDelegationBatch',
   'botDelegationTask',
   'botChannelMatter',

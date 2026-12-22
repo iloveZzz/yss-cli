@@ -173,7 +173,7 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
 
   function remember(incoming: JobActivity, textOnly = false): number {
     if (incoming.kind === 'tool') lastTool = Math.max(lastTool, incoming.updatedEventId)
-    const key = incoming.itemId ? activityKey(incoming.kind, incoming.itemId) : undefined
+    const key = incoming.itemId ? activityKey(incoming.kind, incoming.itemId, incoming.turnId) : undefined
     const knownId = key ? keyMap.get(key) : undefined
     const id = Math.min(knownId ?? incoming.id, incoming.id)
     const previous = rowMap.get(knownId ?? id)
@@ -195,11 +195,14 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
         ...previous,
         citations: incoming.citations ?? previous.citations,
         displayPath: incoming.displayPath ?? previous.displayPath,
+        projectLabel: incoming.projectLabel ?? previous.projectLabel,
+        projectId: incoming.projectId ?? previous.projectId,
         toolSource: incoming.toolSource ?? previous.toolSource,
         commandDiagnostics: incoming.commandDiagnostics ?? previous.commandDiagnostics,
       }
     } else if (previous && previous.updatedEventId === incoming.updatedEventId && previous.text === incoming.text &&
-      previous.status === incoming.status && previous.toolBreaks?.length === incoming.toolBreaks?.length) {
+      previous.status === incoming.status && previous.toolBreaks?.length === incoming.toolBreaks?.length &&
+      previous.textTruncated === incoming.textTruncated && incoming.kind !== 'tool' && incoming.kind !== 'command') {
       merged = previous
     } else {
       merged = previous
@@ -307,11 +310,14 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
             round?.trace() ?? getBotTrace(owner, jobId, signal),
           ])
         if (signal.aborted) return
-        if (results[0].status === 'fulfilled' && results[0].value && results[0].value.cursor >= (page.value?.cursor ?? 0)) {
+        if (results[0].status === 'fulfilled' && results[0].value && results[0].value.cursor >= (page.value?.cursor ?? 0)
+          && (!page.value?.terminal || results[0].value.terminal)) {
           page.value = results[0].value
           mergeSnapshot(page.value.items)
         }
-        if (results[1].status === 'fulfilled') {
+        if (results[1].status === 'fulfilled' && results[1].value.job.id === jobId
+          && (!trace.value?.terminal || results[1].value.terminal)
+          && (!trace.value || results[1].value.job.updatedAt >= trace.value.job.updatedAt || results[1].value.terminal && !trace.value.terminal)) {
           const next = results[1].value
           const received = new Map<number, WorkbenchFeedbackReceipt>()
           for (const question of next.questions) {
@@ -408,7 +414,7 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
           const folded = conversationEvent(event, lookup)
           if (folded) {
             if (folded.kind === 'message' && folded.itemId && lastTool) {
-              const prior = lookup(activityKey('message', folded.itemId))
+              const prior = lookup(activityKey('message', folded.itemId, folded.turnId))
               if (prior && !isTextDeltaEvent(event) && !folded.text.startsWith(prior.text)) {
                 delete folded.toolBreaks
               } else if (prior?.text && prior.updatedEventId < lastTool && folded.text.length > prior.text.length) {

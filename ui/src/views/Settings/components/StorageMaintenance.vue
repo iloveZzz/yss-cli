@@ -389,7 +389,6 @@ onScopeDispose(() => {
       <div class="flex flex-wrap items-center gap-2">
         <LoadingIndicator :active="running && !jobReadError" />
         <span role="status">{{ job.title }} · {{ jobStatusLabels[job.status] ?? job.status }}</span>
-        <RouterLink :to="`/jobs/${encodeURIComponent(job.id)}`" class="text-link">查看执行记录</RouterLink>
       </div>
       <p v-if="job.error" role="alert">{{ job.error.message }}</p>
       <div v-if="jobReadError && running" class="flex flex-wrap items-center gap-2">

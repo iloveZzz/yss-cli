@@ -538,7 +538,7 @@ defineExpose({ show })
 .progress-detail { color: var(--brand-color-text-secondary); }
 .location{display:flex;align-items:center;text-align:left;gap:10px;overflow-wrap:anywhere;padding:10px;border:1px solid var(--yss-colors-border);border-radius:6px;font-size:13px}
 .location:hover,.location:focus-visible{background:var(--yss-colors-primary-bg)}
-.home-body { display: grid; grid-template-columns: minmax(0, 1fr); padding-block: 14px; gap: 7px; }
+.home-body { display: grid; align-content: start; grid-template-columns: minmax(0, 1fr); padding-block: 14px; gap: 7px; }
 .home-body section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-block: 12px; border-top: 1px solid var(--yss-colors-border); }
 .home-body section:first-child { padding-top: 0; border: 0; }
 .home-body section:last-child { padding-bottom: 0; }

@@ -1,3 +1,6 @@
+import { needsRecovery, needsResultReview } from '../application/chat-history.js'
+import { stoppedRound } from '../../../protocol/contracts/bot-process.js'
+import { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
 import { hasCurrentFactSource } from '../infrastructure/bot-memory-facts.js'
 import { isBotAvatar, type BotAvatarChoice } from '../../../protocol/bot-avatar.js'
 import { historicalJob, recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
@@ -6,19 +9,16 @@ import type { ModelRow, WorkbenchStore } from '../../../store.js'
 import type {
   AcceptanceEntry,
   AcceptanceRequest,
-  CoordinatorMandateRecord,
-  L1DraftRecord,
-  StoredMandate,
+  CoordinatorMandateRecord, StoredMandate,
   StoredMandateCycle,
-  StoredQueueItem,
+  StoredQueueItem
 } from '../../delivery-autonomy/index.js'
-import type { StoredTriageBinding, StoredTriageItem, TeamOverviewContext } from '../../team-forge/index.js'
+import type { TeamOverviewContext } from '../../team-forge/index.js'
 import type { BotOverviewReadPort } from '../application/bot-overview-read-model.js'
 import type { StoredCognitiveReview } from '../infrastructure/bot-cognitive-review.js'
 import type { StoredProjectFactDoc } from '../infrastructure/bot-memory-facts.js'
 import type { StoredBotWatcher } from '../infrastructure/bot-watchers.js'
 import {
-  EVIDENCE_BASIS_KIND,
   parseDeliveryTasksStrict,
   projectEngineeringItems,
 } from './bot-overview-engineering.js'
@@ -32,7 +32,6 @@ import {
   type OverviewQuarantineWarning,
 } from './bot-overview-types.js'
 
-const ATTENTION_REVIEWED_KIND = 'botAttentionReviewed'
 const OVERVIEW_DISPOSITION_KIND = 'botOverviewDisposition'
 const MAX_RECENT_PER_CONVERSATION = 3
 const MAX_TOTAL_RECENT = 40
@@ -53,7 +52,10 @@ function reminderId(...parts: unknown[]): string {
 export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot, TeamOverviewContext> {
   private readonly warnings: OverviewQuarantineWarning[] = []
 
-  constructor(private readonly store: WorkbenchStore) {}
+  private readonly directory: BotDirectoryRepository
+  constructor(private readonly store: WorkbenchStore) {
+    this.directory = new BotDirectoryRepository(store)
+  }
 
   recentQuarantineWarnings(): readonly OverviewQuarantineWarning[] {
     return this.warnings
@@ -166,12 +168,12 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
       const rec = recordedJob(data)
       jobs.set(asString(rec.id) || id, rec)
     }
-    const attentionReviewedIds = new Set(
-      this.readRawList(ATTENTION_REVIEWED_KIND, 'quarantine-and-warn').map(r => r.id),
-    )
+    const hiddenRounds = new Set(this.store.extensionRowsRaw('botChatVisibility').map(r => r.id))
+    const dispositions = this.readRawList(OVERVIEW_DISPOSITION_KIND, 'quarantine-and-warn')
+    const removedAttention = new Set(dispositions.filter(r => r.data.state === 'attentionRemoved').map(r => r.id))
 
     for (const [jobId, job] of jobs) {
-      if (!historicalJob(job)) continue
+      if (!historicalJob(job) || hiddenRounds.has(jobId)) continue
       const bot = asObject(job.bot)
       const conversationId = asString(bot.conversationId)
       const conversation = conversationMap.get(conversationId)
@@ -184,6 +186,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
       if (projectId && !projectNames.has(projectId)) continue
       const updatedAt = asString(job.updatedAt) || asString(job.createdAt) || generatedAt
       const status = asString(job.status)
+      const recovery = terminalJobStatus(status) && needsRecovery(job)
       const requestId = asString(job.requestId) || null
       const title = asString(bot.prompt).slice(0, 160) || asString(conversation.title) || '未命名任务'
       const error = asString(asObject(job.error).message) || asString(job.error)
@@ -239,20 +242,20 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         })
       } else if (status === 'stopping') {
         items.push({
-          ...common, section: 'attention', stateCode: 'stop', stateLabel: '停止待核对', tone: 'attention',
-          reminderIds: [`local:stop:${conversationId}:${jobId}`],
+          ...common, section: 'running', stateCode: 'stop', stateLabel: '停止中', tone: 'running',
           description: '已提交停止请求，等待确认原轮停止结果。', sortTime: updatedAt, actionLabel: '查看停止记录',
           target: { ...target, state: 'stop' },
         })
-      } else if (['interrupted', 'recoveryRequired'].includes(status) && !attentionReviewedIds.has(jobId)) {
+      } else if (recovery || needsResultReview(this.directory, job)) {
+        if (!recovery && stoppedRound(status) && removedAttention.has(common.id)) continue
         const finishedAt = this.store.latestJobEvent(jobId, 'finished')?.createdAt
         items.push({
           reminderIds: [reminderId(jobId, status, finishedAt || job.updatedAt || job.createdAt)],
-          ...common, section: 'attention', stateCode: 'interrupted', tone: 'attention',
-          stateLabel: status === 'recoveryRequired' ? '结果待核对' : '中断待核对',
+          ...common, section: 'attention', stateCode: recovery ? 'recoveryRequired' : 'interrupted', tone: 'attention',
+          stateLabel: recovery ? '待恢复' : status === 'interrupted' ? '中断待核对' : stoppedRound(status) ? '终止待核对' : '结果待核对',
           description: error || '请核对原轮已有写入与结论。',
           sortTime: finishedAt ?? updatedAt,
-          actionLabel: '查看中断结果', target: { ...target, state: 'interrupted' },
+          actionLabel: recovery ? '前往原会话处理' : status === 'interrupted' ? '查看中断结果' : '查看原回报', target: { ...target, state: status },
         })
       } else if (status === 'queued' || status === 'preparing' || status === 'running') {
         const stateLabel = status === 'queued' ? '排队中' : status === 'preparing' ? '准备中' : '运行中'
@@ -264,7 +267,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
       } else if (terminalJobStatus(status)) {
         const completed = status === 'completed' || status === 'succeeded'
         const stateLabel = completed ? '已结束' : status === 'failed' ? '执行失败'
-          : ['canceled', 'cancelled', 'stopped'].includes(status) ? '已停止' : '已中断'
+          : status === 'recoveryRequired' ? '待恢复' : ['canceled', 'cancelled', 'stopped'].includes(status) ? '已终止' : '已中断'
         const finishedAt = this.store.latestJobEvent(jobId, 'finished')?.createdAt || updatedAt
         items.push({
           ...common, section: 'recent', stateCode: status, stateLabel, tone: completed ? 'success' : 'neutral',
@@ -276,13 +279,16 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
 
     // 3. Core execution ledgers (Fail-Closed!) & engineering deliveries
     const rawDeliveries = this.readRawList('botDelivery', 'fail-closed').map(r => r.data)
-    const trashed = new Set(rawDeliveries.filter(task => task.trash).map(task => task.id))
+    const readableSpecs = new Set(this.store.rows('specs')
+      .filter(spec => projectNames.has(String(spec.projectId))).map(spec => String(spec.id)))
+    const tasks = parseDeliveryTasksStrict(rawDeliveries)
+    const hidden = new Set(tasks.filter(task => task.trash || !readableSpecs.has(task.source.specId)).map(task => task.id))
     const queues = this.readRawList('unifiedQueueItem', 'fail-closed')
       .map(r => r.data as unknown as StoredQueueItem)
-      .filter(item => !trashed.has(item.ref.deliveryId))
+      .filter(item => !item.ref.deliveryId || !hidden.has(item.ref.deliveryId))
       .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
     const activeLeases = this.readRawList('activeProcessLease', 'fail-closed').map(r => r.data)
-    const deliveryTasks = parseDeliveryTasksStrict(rawDeliveries).filter(task => !trashed.has(task.id))
+    const deliveryTasks = tasks.filter(task => !hidden.has(task.id))
     const mandatesRaw = this.readRawList('botDeliveryMandate', 'fail-closed')
       .map(r => r.data as unknown as StoredMandate)
       .sort((a, b) => (a.revisionNo ?? 0) - (b.revisionNo ?? 0) || String(a.issuedAt || '').localeCompare(String(b.issuedAt || '')))
@@ -304,33 +310,13 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
       list.push(req)
       acceptanceRequestsByDelivery.set(req.deliveryId, list)
     }
-    const triageBindingsByDelivery = new Map<string, StoredTriageBinding>(
-      this.readRawList('mrTriageBinding', 'quarantine-and-warn')
-        .map(r => [asString(r.data.deliveryId) || r.id, r.data as unknown as StoredTriageBinding]),
-    )
-    const triageItemsByDelivery = new Map<string, StoredTriageItem[]>()
-    for (const { data } of this.readRawList('mrTriageItem', 'quarantine-and-warn')) {
-      const item = data as unknown as StoredTriageItem
-      if (!item.deliveryId) continue
-      const list = triageItemsByDelivery.get(item.deliveryId) ?? []
-      list.push(item)
-      triageItemsByDelivery.set(item.deliveryId, list)
-    }
-    for (const list of triageItemsByDelivery.values()) {
-      list.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
-    }
-    const evidenceBasisById = new Map<string, ModelRow>(
-      this.readRawList(EVIDENCE_BASIS_KIND, 'quarantine-and-warn').map(r => [r.id, r.data]),
-    )
-
     projectEngineeringItems(
       {
         store: this.store, entry, generatedAt, teamContext, assistants, projectNames, jobs,
         deliveryTasks, acceptanceRequestsByDelivery, mandatesByDelivery, cyclesByMandateId,
-        queues, activeLeases, triageBindingsByDelivery, triageItemsByDelivery, evidenceBasisById,
+        queues, activeLeases,
       },
       items,
-      triageOnly,
     )
 
     const attention = items.filter(row => row.section === 'attention').sort((a, b) => a.sortTime.localeCompare(b.sortTime))
@@ -344,91 +330,29 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
       .map(r => r.data as unknown as CoordinatorMandateRecord)
       .filter(c => c.status !== 'superseded' && c.status !== 'completed' && c.status !== 'revoked')
     for (const coord of coordinators) {
-      const attentionChildren = (coord.children ?? []).filter(c =>
-        ['blockedByDependency', 'upstreamChanged', 'paused', 'failedOrSuspended', 'revoking_paused'].includes(c.status),
-      )
-      const needsAttention = attentionChildren.length > 0
-      if (needsAttention) {
-        for (const ch of coord.children ?? []) {
-          attentionCoordinatorProjects.add(ch.projectId)
-          if (ch.deliveryId) attentionCoordinatorDeliveries.add(ch.deliveryId)
-        }
+      if (!readableSpecs.has(coord.specId) || !coord.children?.length || coord.children.some(child => !projectNames.has(child.projectId))) continue
+      for (const ch of coord.children) {
+        attentionCoordinatorProjects.add(ch.projectId)
+        if (ch.deliveryId) attentionCoordinatorDeliveries.add(ch.deliveryId)
       }
       const primaryProject = coord.children?.[0]?.projectId ?? null
       const row: BotOverviewItem = {
         id: `coordinator:${coord.id}`,
-        section: needsAttention ? 'attention' : 'running',
-        kind: 'engineering',
-        stateCode: needsAttention ? 'coordinator_attention' : 'coordinator_running',
-        stateLabel: needsAttention ? `跨仓任务待处理（${attentionChildren.length} 仓）` : `跨仓任务推进中（v${coord.version}）`,
-        tone: needsAttention ? 'attention' : 'running',
-        title: `跨仓任务 v${coord.version}（${coord.children?.length ?? 0} 仓）`,
-        description: needsAttention
-          ? `需处置子仓：${attentionChildren.map(c => `${projectNames.get(c.projectId) ?? c.projectId}(${c.status})`).join('、')}`
-          : `全局已用轮次 ${coord.usedTotalRounds}/${coord.globalBudget?.maxTotalRounds ?? 0}`,
+        section: 'attention', kind: 'engineering', stateCode: 'coordinator_attention',
+        stateLabel: '跨仓授权待核对', tone: 'attention',
+        title: '跨仓授权 v' + coord.version + '（' + coord.children.length + ' 仓）',
+        description: '请核对原授权及子仓执行状态，必要时撤权。',
         context: coord.specId, botId: null, botName: '跨仓协同', botProfile: null, ownerId: null, ownerName: null,
         projectId: primaryProject, projectName: primaryProject ? (projectNames.get(primaryProject) ?? primaryProject) : null,
         host: 'Coordinator', updatedAt: coord.updatedAt, sortTime: coord.updatedAt,
-        actionLabel: needsAttention ? '处置跨仓异常' : '查看拓扑进度',
+        actionLabel: '查看与撤权',
         target: {
           kind: 'engineering', deliveryId: coord.children?.[0]?.deliveryId ?? '', source: { kind: 'coordinator', id: coord.id },
           specId: coord.specId, frozenId: null, mandateId: coord.id, queueItemId: null, requestId: null, view: 'task',
         },
         triage: null, inlineProposal: null,
       }
-      if (needsAttention) attention.push(row)
-      else running.push(row)
-    }
-
-    // 5. Active L1-Drafts + project verifiers (stored per-project container `{ projectId, items: StoredVerifierSpec[] }`)
-    const verifiersByProject = new Map<string, Array<{ id: string, name: string, command: string }>>()
-    for (const { id: rowProjectId, data } of this.readRawList('projectVerifiers', 'quarantine-and-warn')) {
-      const pid = asString(data.projectId) || rowProjectId
-      if (!pid || !Array.isArray(data.items)) continue
-      const list = verifiersByProject.get(pid) ?? []
-      for (const rawItem of data.items) {
-        const item = asObject(rawItem)
-        if (item.enabled === false) continue
-        const vid = asString(item.id)
-        if (!vid) continue
-        const cmd = Array.isArray(item.command) ? item.command.map(String).join(' ') : ''
-        list.push({ id: vid, name: asString(item.name), command: cmd })
-      }
-      verifiersByProject.set(pid, list)
-    }
-
-    const activeL1DraftIds = new Set<string>()
-    const l1Drafts = this.readRawList('botL1Draft', 'quarantine-and-warn')
-      .map(r => r.data as unknown as L1DraftRecord)
-      .filter(d => d.sourceKind === 'mr_triage' && d.status === 'pendingReview')
-      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
-    for (const draft of l1Drafts) {
-      activeL1DraftIds.add(draft.id)
-      if (draft.deliveryId && (trashed.has(draft.deliveryId) || attentionCoordinatorDeliveries.has(draft.deliveryId))) continue
-      if (attentionCoordinatorProjects.has(draft.projectId)) continue
-      attention.push({
-        id: `l1-draft:${draft.id}`, section: 'attention', kind: 'engineering', stateCode: 'l1_draft_pending',
-        stateLabel: 'MR 失败待核对草稿',
-        tone: 'attention', title: draft.title, description: draft.goalSummary, context: draft.sourceId,
-        botId: null, botName: '自动起草', botProfile: null, ownerId: null, ownerName: null,
-        projectId: draft.projectId, projectName: projectNames.get(draft.projectId) ?? draft.projectId,
-        host: '只读起草', updatedAt: draft.updatedAt, sortTime: draft.updatedAt,
-        actionLabel: '查看草稿',
-        target: {
-          kind: 'engineering', deliveryId: draft.deliveryId ?? '', source: { kind: 'draft', id: draft.id }, specId: draft.specId,
-          frozenId: null, mandateId: null, queueItemId: null, requestId: null,
-          view: 'triage',
-        },
-        triage: null,
-        inlineProposal: {
-          kind: 'l1_draft', targetId: draft.id, revision: draft.revision,
-          projectId: draft.projectId, deliveryId: draft.deliveryId, draftAction: draft.draftAction,
-          adoptedSpecClauses: draft.adoptedSpecClauses, untrustedExternalExcerpts: draft.untrustedExternalExcerpts,
-          suggestedAllowedPaths: draft.suggestedAllowedPaths, recommendedBudget: draft.recommendedBudget,
-          teamContext: null,
-          availableVerifiers: verifiersByProject.get(draft.projectId) ?? [],
-        },
-      })
+      attention.push(row)
     }
 
     // 6. Active Watchers / Heartbeats
@@ -436,9 +360,9 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
     const restartPausedList: BotOverviewSnapshot['restartPausedWatchers']['items'] = []
     const watchers = this.readRawList('botWatcher', 'quarantine-and-warn')
       .map(r => r.data as unknown as StoredBotWatcher)
-      .filter(w => w.kind !== 'team_watcher' && !['expired', 'closed'].includes(w.status))
+      .filter(w => w.kind !== 'team_watcher' && w.kind !== 'mr_watcher' && !['expired', 'closed'].includes(w.status))
     for (const w of watchers) {
-      if (w.deliveryId && trashed.has(w.deliveryId)) continue
+      if (w.deliveryId && hidden.has(w.deliveryId)) continue
       if (w.kind === 'conversation_heartbeat' && !conversationMap.has(w.conversationId ?? '')) continue
       if (w.status === 'paused' && w.pauseReason === 'restart_paused') {
         const remId = reminderId('restart_paused', w.id, w.revision, w.updatedAt)
@@ -454,7 +378,6 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
       }
       if (w.status === 'paused') continue
       if (w.status === 'alerted') {
-        if (w.linkedL1DraftId && activeL1DraftIds.has(w.linkedL1DraftId)) continue
         if (w.deliveryId && attentionCoordinatorDeliveries.has(w.deliveryId)) continue
         if (w.projectId && w.kind !== 'conversation_heartbeat' && attentionCoordinatorProjects.has(w.projectId)) continue
         attention.push({
@@ -516,6 +439,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
     // 7. Cognitive Reviews
     const reviews = this.readRawList('botCognitiveReview', 'quarantine-and-warn')
       .map(r => r.data as unknown as StoredCognitiveReview)
+      .filter(review => review.targetKind === 'spec')
       .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
       .slice(0, 20)
     for (const rev of reviews) {
@@ -548,7 +472,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
     // 8. Dispositions (archive/dismiss), recent bounding, retained queued-notes badges
     const archivedMap = new Map<string, string>()
     const dismissedSet = new Set<string>()
-    for (const { id, data: disp } of this.readRawList(OVERVIEW_DISPOSITION_KIND, 'quarantine-and-warn')) {
+    for (const { id, data: disp } of dispositions) {
       const dispId = asString(disp.id) || id
       const dispState = asString(disp.state)
       if (!dispId) continue

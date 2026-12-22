@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { useEventListener } from '@vueuse/core'
+import { provideSpecSync } from '@/hooks/useSpecSync'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
@@ -13,7 +14,9 @@ export function useReader(id: () => string, team: boolean) {
   const busy = shallowRef(false)
   const readAt = shallowRef<string>()
   let active: AbortController | undefined
+  let pending: ReturnType<typeof setTimeout> | undefined
   function reset() {
+    clearTimeout(pending)
     active?.abort()
     busy.value = false
     reader.value = undefined
@@ -21,6 +24,7 @@ export function useReader(id: () => string, team: boolean) {
     readAt.value = undefined
   }
   async function refresh(drop = false) {
+    clearTimeout(pending)
     if (drop) reset()
     const key = id()
     if (!key || expired.value) return
@@ -43,16 +47,25 @@ export function useReader(id: () => string, team: boolean) {
         readAt.value = undefined
       }
       error.value = errorMessage(cause)
+      return false
     } finally {
       if (request === active) busy.value = false
     }
   }
   watch([id, expired], () => void refresh(true), { immediate: true, flush: 'sync' })
+  // The reader topic and the projection may describe the same save. Merge
+  // them before fetching, while manual sync always awaits its own final read.
+  const sync = provideSpecSync(() => !team && id() ? { kind: 'spec', specId: id() } : undefined,
+    () => refresh(), false, schedule)
+  function schedule() {
+    if (sync.busy.value || expired.value) return
+    clearTimeout(pending)
+    pending = setTimeout(() => void refresh(), 100)
+  }
   const version = computed(() => sourceState.value?.specVersions?.[id()])
-  watch(version, () => { void refresh() })
-  // A directory projection can invalidate both topics, even when the source
-  // hasn't changed. Keep the mounted reader and its focus on ordinary updates.
-  useRealtimeTopic(() => !team && id() ? 'spec:' + id() : null, () => void refresh())
+  watch(version, (next, before) => { if (before || next && reader.value) schedule() })
+  useRealtimeTopic(() => !team && id() ? 'spec:' + id() : null, schedule)
+  const resourceVersion = computed(() => [reader.value?.version, version.value ?? sync.results.value[0]?.stateVersion].join(':'))
   // Never carry shared evidence across a change of identity or a reconnect.
   // The local Markdown and its own resources are independently readable.
   function reauthorize() {
@@ -63,14 +76,12 @@ export function useReader(id: () => string, team: boolean) {
   }
   useEventListener(window, 'online', reauthorize)
   useEventListener(window, 'offline', reauthorize)
-  useRealtimeTopic('team', event => {
-    if (team || event.type === 'resync') reauthorize()
-    else void refresh()
-  }, { includeResync: true })
+  useRealtimeTopic('team', reauthorize, { includeResync: true })
   useEventListener(document, 'visibilitychange', () => {
     if (document.visibilityState === 'visible') reauthorize()
   })
-  registerWorkbenchRouteReads({ busy, readAt, refresh: () => refresh() })
+  registerWorkbenchRouteReads({ sync: !team, busy: computed(() => busy.value || sync.busy.value),
+    readAt, refresh: () => sync.enabled.value ? sync.refresh() : refresh() })
   onScopeDispose(reset)
-  return { reader, busy, error, readAt, refresh }
+  return { reader, busy, error, readAt, refresh, resourceVersion, syncEnabled: sync.enabled, synchronize: sync.refresh }
 }

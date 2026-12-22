@@ -39,6 +39,7 @@ const importInput = z.object({
 const homeType = z.object({
   id: identifier, root: localPath, name: z.string().nullish(), sourcePath: localPath, sourceDigest: digest,
   scenarioMapDigest: digest.optional(), rows: rowsType, warnings: z.array(z.string()), requiresReview: z.boolean(), importedAt: z.string(),
+  removedAt: z.string().optional(),
 })
 type Home = z.infer<typeof homeType>
 const bindingType = z.object({ entryId: z.string(), rootPath: localPath, projectId: identifier.nullish() }).strict()
@@ -49,6 +50,7 @@ const bindingRecord = z.object({
 const bindInput = z.object({
   homeId: identifier, sourceDigest: digest, bindings: z.array(bindingType).max(256),
 }).strict()
+const removeInput = z.object({ homeId: identifier, revision: digest }).strict()
 const runGit = promisify(execFile)
 
 function issue(message: string, entryId?: string, status = 400, code = 'INVALID_INPUT') {
@@ -242,15 +244,21 @@ export function importHome(store: WorkbenchStore, input: unknown, productLayout 
   const root = homeDirectory(request.root)
   const sourcePath = request.sourcePath ?? defaultMap(root)
   const { source, sourceDigest } = readMap(store, root, sourcePath)
+  const existing = store.extensionRows('homeImport').find(home => home.root === root.path && home.sourcePath === sourcePath)
+  if (existing?.removedAt && existing.sourceDigest === sourceDigest && !request.rows && !Object.keys(request.columnMapping ?? {}).length) {
+    // Preserve manually reviewed rows when the same map is re-imported unchanged.
+    const restored = homeType.parse(existing)
+    delete restored.removedAt
+    return store.saveExtension('homeImport', restored.id, { ...restored, importedAt: new Date().toISOString() })
+  }
   const original = parseTable(source)
   const parsed = request.rows ? { rows: request.rows, warnings: [] }
     : request.columnMapping ? parseTable(source, request.columnMapping) : original
   const rows = checkRows(parsed.rows, original.rows)
-  const existing = store.extensionRows('homeImport').find(home => home.root === root.path && home.sourcePath === sourcePath)
   const id = existing ? identifier.parse(existing.id) : newId()
   const home = { id, ...(productLayout || existing?.scenarioMapDigest ? { scenarioMapDigest: scenarioMapDigest(source) } : {}), root: root.path, name: mapTitle(source), sourcePath, sourceDigest, rows,
     warnings: parsed.warnings, requiresReview: !!parsed.warnings.length, importedAt: new Date().toISOString() }
-  if (existing && existing.sourceDigest === sourceDigest && existing.requiresReview === home.requiresReview &&
+  if (existing && !existing.removedAt && existing.sourceDigest === sourceDigest && existing.requiresReview === home.requiresReview &&
       JSON.stringify(existing.warnings) === JSON.stringify(home.warnings) &&
       rowsDigest(homeType.parse(existing)) === rowsDigest(home)) return existing
   return store.saveExtension('homeImport', id, home)
@@ -296,8 +304,35 @@ async function verifyCheckout(row: HomeRow, directory: Directory, exactRoot = fa
   }
 }
 
-export function recordedHomes(store: WorkbenchStore) {
+function storedHomeMaps(store: WorkbenchStore) {
   return store.extensionRows('homeImport').map(record => homeType.parse(record))
+}
+
+export function recordedHomes(store: WorkbenchStore) {
+  return storedHomeMaps(store).filter(home => !home.removedAt)
+}
+
+function removalRevision(home: Home, binding?: z.infer<typeof bindingRecord>) {
+  return sha256(JSON.stringify([home, binding]))
+}
+
+// Only withdraw the registration. Existing channel pins and read-only checks still need
+// the verified binding, even if the checkout or map is currently inaccessible.
+export function removeHome(store: WorkbenchStore, input: unknown) {
+  const { homeId, revision } = removeInput.parse(input)
+  return store.mutateExtension(() => {
+    const record = store.extensionById('homeImport', homeId)
+    if (!record) throw issue('Home 导入记录不存在。', undefined, 404, 'NOT_FOUND')
+    const home = homeType.parse(record)
+    const result = { id: homeId, removed: true }
+    if (home.removedAt) return { changed: false, result }
+    const binding = bindingRecord.nullable().parse(store.extensionById('homeBinding', homeId))
+    if (removalRevision(home, binding ?? undefined) !== revision) {
+      throw issue('Home 登记或绑定已变化，请核对最新信息后再移除。', undefined, 409, 'CONCURRENT_CHANGE')
+    }
+    store.writeExtension('homeImport', homeId, { ...record, removedAt: new Date().toISOString() })
+    return { changed: true, result }
+  })
 }
 
 export function currentRecordedBindings(store: WorkbenchStore, home: Home) {
@@ -315,8 +350,9 @@ export function homeIdForProject(store: WorkbenchStore, projectId: string, root:
   return matches.length === 1 ? matches[0] : undefined
 }
 
-export async function listHomes(store: WorkbenchStore, homeId?: string) {
-  const homes = recordedHomes(store).filter(home => homeId === undefined || home.id === homeId)
+export async function listHomes(store: WorkbenchStore, homeId?: string, options?: { forExistingChannel: true }) {
+  const homes = (homeId && options?.forExistingChannel ? storedHomeMaps(store) : recordedHomes(store))
+    .filter(home => homeId === undefined || home.id === homeId)
   const bindings = new Map(store.extensionRows('homeBinding').map(record => {
     const binding = bindingRecord.parse(record)
     return [binding.homeId, binding]
@@ -354,7 +390,8 @@ export async function listHomes(store: WorkbenchStore, homeId?: string) {
       }
       entries.push({ ...entry, available: !!directory, identityMismatch })
     }
-    result.push({ ...home, rows: currentRows ?? home.rows, name: (current && mapTitle(current.source)) ?? home.name ?? null,
+    result.push({ ...home, removalRevision: removalRevision(home, binding),
+      rows: currentRows ?? home.rows, name: (current && mapTitle(current.source)) ?? home.name ?? null,
       projectIds: Array.from(projectIds).sort(), stale, bindings: entries, sourceError })
   }
   return { homes: result }
@@ -392,6 +429,7 @@ export async function bindHome(workbench: Workbench, input: unknown, forChannel 
   const record = store.extensionById('homeImport', request.homeId)
   if (!record) throw issue('Home 导入记录不存在。', undefined, 404, 'NOT_FOUND')
   const home = homeType.parse(record)
+  if (home.removedAt) throw issue('此 Home 已移除，请重新导入地图后再绑定。', undefined, 409, 'CONCURRENT_CHANGE')
   const previous = store.extensionById('homeBinding', home.id)
   const root = homeDirectory(home.root)
   const verifyMap = () => {
@@ -612,7 +650,7 @@ export async function discoverBotHomeMaps(store: WorkbenchStore, anchor: string,
   const root = checkoutDirectory(anchor).path
   const internal = absoluteDirectory(store.directory)
   if (internalCheckout(internal, root)) return []
-  const imports = recordedHomes(store)
+  const imports = storedHomeMaps(store)
   const candidates = new Map<string, { root: string, sourcePath: string, home?: Home }>()
   const add = (rootPath: string, sourcePath = 'REPOSITORIES.md', home?: Home) => {
     if (internalCheckout(internal, rootPath)) return
@@ -626,7 +664,11 @@ export async function discoverBotHomeMaps(store: WorkbenchStore, anchor: string,
     }
   } catch { /* The explicit root and recorded bindings remain usable. */ }
   for (const path of new Set([root, ...upstreamHomeRoots(root), ...siblingRoots])) add(path)
-  for (const home of imports) add(home.root, home.sourcePath, home)
+  for (const home of imports) {
+    // Do not rediscover a removed map through the automatic sibling scan.
+    if (home.removedAt && !pinned) candidates.delete(JSON.stringify([home.root, home.sourcePath]))
+    else add(home.root, home.sourcePath, home)
+  }
   const projects = store.rows('projects')
   const maps: BotHomeMap[] = []
 
@@ -706,7 +748,7 @@ export async function discoverBotHomeMaps(store: WorkbenchStore, anchor: string,
 }
 
 export async function verifyBotHomeMember(store: WorkbenchStore, map: BotHomeMap, member: BotHomeMember, root: string) {
-  const existing = recordedHomes(store).find(home => home.root === map.root && home.sourcePath === map.sourcePath)
+  const existing = storedHomeMaps(store).find(home => home.root === map.root && home.sourcePath === map.sourcePath)
   const { rows, sourceDigest } = botMapRows(store, checkoutDirectory(map.root), map.sourcePath, existing)
   const row = rows.find(item => item.id === member.key)
   const local = row && (existing?.scenarioMapDigest || !rowRemote(row)) ? await verifiedLocalBinding(store, existing, sourceDigest, row) : undefined

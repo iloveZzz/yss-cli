@@ -1,6 +1,6 @@
 import { mobileCardIdentity } from './mobile-card.js'
 import { registerScopeCheck, verifyMobileAction } from './mobile-action-check.js'
-import {authorizationScope} from './mobile-assistants.js'
+import { authorizationScope } from './mobile-assistants.js'
 import { pendingPatch } from '../../contexts/bot-cognition/index.js'
 import type { Request, RequestHandler } from 'express'
 import { WorkbenchError } from '../../protocol.js'
@@ -157,6 +157,12 @@ export function checkMobilePathAccess(ctx: ServerContext, request: Request, view
     /^\/(?:l1-drafts(?:\/[0-9a-f]{32})?|mandates\/[0-9a-f]{32}|workbench\/catalog)$/.test(request.path)
   )) throw new WorkbenchError('FORBIDDEN','手机不可直接读取桌面原始记录。',403)
 
+  // A known identifier must not bypass the active-only mobile history filter.
+  const deliveryId = request.path.match(/^\/bots\/deliveries\/([0-9a-f]{32})(?:\/|$)/)?.[1]
+  const mandateId = request.path.match(/^\/mandates\/([0-9a-f]{32})(?:\/|$)/)?.[1]
+  if (deliveryId) ctx.delivery.getTaskRecord(deliveryId)
+  if (mandateId) ctx.delivery.getTaskRecord(ctx.mandates.getMandate(mandateId).mandate.deliveryId)
+
   // Hard-block meta-security & desktop-only paths on write (and admin read)
   if (request.path.startsWith('/mobile/admin')) {
     ctx.mobileControl.recordAudit({
@@ -229,7 +235,7 @@ export function mobileActionPolicyMiddleware(ctx: ServerContext): RequestHandler
       if (device?.status !== 'active') return desktopOnly()
       if (post && /^\/bots\/deliveries\/create\/[0-9a-f]{32}$/.test(path)) {
         if (!ctx.capabilities.canDeliver() || body.copiedFrom) return desktopOnly()
-        return next() // saves a draft, never issues a mandate
+        return next() // The delivery service checks identity and rejects new work.
       }
       const delivery = path.match(/^\/bots\/deliveries\/[0-9a-f]{32}(?:\/requests\/[0-9a-f]{32}\/(send|reconcile))?$/)
       if (post && delivery) {

@@ -1,24 +1,19 @@
-import {
-  globalBudgetShape, revisionShape, freezeSchema, failSchema,
-  resolveUpstreamShape, teamDriftSchema, revokeShape, parseIssueCoordinatorInput,
-} from './coordinator-input.js'
+import { retiredDelivery } from '../../../protocol/retired-delivery.js'
+import { freezeSchema, failSchema, teamDriftSchema, resolveUpstreamShape, revokeShape } from './coordinator-input.js'
 import {
   applyCrashRecoveryToNodes,
   computeUnlockableProjects,
   isUpstreamSatisfied,
-  transitiveDescendants,
-  validateCoordinatorDag,
-  type CoordinatorChildStatus,
-  type CoordinatorDagNode,
+  transitiveDescendants, type CoordinatorChildStatus,
+  type CoordinatorDagNode
 } from '../domain/coordinator-state-machine.js'
 import { asDeliveryTask, DELIVERY_FROZEN_KIND, DELIVERY_TASK_KIND, frozenDigest, type StoredFrozenSnapshot } from '../application/bot-delivery-types.js'
 import type { CoordinatorUpstreamFreezeSummary, StoredMandate, StoredMandateCycle } from '../application/bot-mandate-types.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from '../../../protocol/wire.js'
 import type { ScopedVerifierService } from '../../execution-sandbox/index.js'
-import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
+import { type ModelRow, type WorkbenchStore } from '../../../store.js'
 import type { ImmediateWriteClaim, UnifiedQueueService } from './unified-queue.js'
-import { getRoot } from '../../../kernel/app-paths.js'
 import type { Workbench } from '../../spec-governance/index.js'
 
 export const COORDINATOR_MANDATE_KIND = 'botCoordinatorMandate'
@@ -228,159 +223,13 @@ export class BotCoordinatorMandateService {
 
   /** FR-03.1 & FR-05.1: Validate DAG, project availability, Wave 1 child red lines, and Wave 2 team permissions. */
   async issue(body: unknown): Promise<CoordinatorMandateRecord> {
-    const rawObj = body && typeof body === 'object' ? body as Record<string, unknown> : {}
-    const rawChildren = Array.isArray(rawObj.children) ? rawObj.children : []
-    const bound = rawChildren.find(row => row && typeof row.deliveryId === 'string')
-    const original = bound ? asDeliveryTask(this.store.extensionById(DELIVERY_TASK_KIND, bound.deliveryId)) : null
-    const input = parseIssueCoordinatorInput({ ...rawObj, specDigest: rawObj.specDigest ?? original?.source.version })
-    if (!input.verifierIsolationAvailable) {
-      throw new WorkbenchError('NOT_READY', '本机受控验证沙箱能力不可用，按四时点 Fail-Closed 红线拒绝签发。', 409)
-    }
-    if (this.verifiers) {
-      const cap = await this.verifiers.capability()
-      if (!cap.ready) {
-        throw new WorkbenchError('NOT_READY', cap.reason || '本机受控验证沙箱能力不可用，按四时点 Fail-Closed 红线拒绝签发。', 409)
-      }
-    }
-    const dagError = validateCoordinatorDag(input.children)
-    if (dagError) throw new WorkbenchError('INVALID_INPUT', dagError, 400)
-
-    const spec = this.workbench.spec(input.specId)
-    if (spec.active !== true) {
-      throw new WorkbenchError('CONFLICT', '目标 Spec 已归档或不可用，无法签发跨仓 Mandate。', 409)
-    }
-
-    for (const child of input.children) {
-      if (child.deliveryId) {
-        const task = asDeliveryTask(this.store.extensionById(DELIVERY_TASK_KIND, child.deliveryId))
-        if (!task || task.source.specId !== input.specId || task.source.version !== input.specDigest ||
-            task.scopes.at(-1)?.implement.projectId !== child.projectId) {
-          throw new WorkbenchError('CONFLICT', '原交付工程、版本不匹配或已有跨仓委托。', 409)
-        }
-      }
-      const project = this.store.find('projects', child.projectId)
-      if (!project || project.active !== true) {
-        throw new WorkbenchError('CONFLICT', `参与工程 ${child.projectId} 不存在或已归档，拒绝签发。`, 409)
-      }
-      if (!this.workbench.projectDirectoryStatus(child.projectId).available) {
-        throw new WorkbenchError('CONFLICT', `参与工程 ${child.projectId} 本地目录不可用，拒绝签发。`, 409)
-      }
-      if (child.teamBinding?.mode === 'teamBound') {
-        if (!child.teamBinding.hasReportPermission) {
-          throw new WorkbenchError('FORBIDDEN', `当前成员缺少工程 ${child.projectId} 的团队 report 权限，禁止借跨仓 Mandate 越权绑定。`, 403)
-        }
-        if (!child.teamBinding.bindingId) {
-          throw new WorkbenchError('CONFLICT', `工程 ${child.projectId} 尚未取得在线团队步骤 bindingId，断线状态下禁止启动团队绑定写入。`, 409)
-        }
-      }
-    }
-
-    const now = new Date().toISOString()
-    const id = newId()
-    const children: CoordinatorChildRecord[] = input.children.map(child => {
-      return {
-        projectId: child.projectId,
-        dependsOn: [...new Set(child.dependsOn)],
-        deliveryId: child.deliveryId,
-        childMandateVersion: 1,
-        status: 'waitingStage',
-        wasFrozen: false,
-        frozenOid: null,
-        frozenVersionId: null,
-        waivedUpstreamOids: {},
-        suspendedReason: null,
-        sharedPaths: child.sharedPaths,
-        allowedPaths: child.allowedPaths,
-        requiredVerifiers: child.requiredVerifiers,
-        budget: child.budget,
-        usedRounds: 0,
-        usedActiveDurationMs: 0,
-        teamBinding: child.teamBinding,
-        mixedModeNotice: null,
-        waiver: null,
-        teamReportedUpstreamOids: null,
-        teamUpstreamStaleWarning: null,
-      }
-    })
-
-    for (const child of children) {
-      if (child.dependsOn.some(id => !children.find(c => c.projectId === id)?.sharedPaths?.length)) {
-        throw new WorkbenchError('CONFLICT', '下游依赖须由上游明确授权共享文件。', 409)
-      }
-      child.bindingDigest = this.capture?.(child)
-      if (child.teamBinding?.mode === 'teamBound' && this.capture) {
-        if (!this.checkChild) throw new WorkbenchError('NOT_READY', '无法核实原团队权限。', 409)
-        await this.checkChild(child)
-      }
-    }
-    if (this.list().some(p => p.children.some(c => c.deliveryId && children.some(i => i.deliveryId === c.deliveryId)))) {
-      throw new WorkbenchError('CONFLICT', '原交付已绑定跨仓委托。', 409)
-    }
-    for (const child of children) {
-      if (child.teamBinding?.mode === 'teamBound' && child.dependsOn.some(id => children.find(c => c.projectId === id)?.teamBinding?.mode !== 'teamBound')) {
-        child.mixedModeNotice = '上游依赖仓为仅本机演练，未关联团队轮次'
-      }
-    }
-    const record: CoordinatorMandateRecord = {
-      id, familyId: id, version: 1, supersededBy: null, specId: input.specId, specDigest: input.specDigest,
-      status: 'active', suspendedReason: null, globalBudget: input.globalBudget,
-      usedTotalRounds: 0, usedTotalActiveDurationMs: 0, children, createdAt: now, updatedAt: now,
-    }
-    this.store.saveExtension(COORDINATOR_MANDATE_KIND, record.id, record as unknown as ModelRow)
-    return record
+    return retiredDelivery()
   }
 
   /** FR-03.3: Immutable parent revision chain (v1 -> v2) to expand budget while preserving frozen children. */
   issueRevision(parentId: string, body: unknown): CoordinatorMandateRecord {
-    const prev = this.get(parentId)
-    if (prev.status === 'superseded' || prev.status === 'revoked' || prev.status === 'revoking' || prev.children.some(c => c.status === 'running')) {
-      throw new WorkbenchError('CONFLICT', `父 Mandate 已处于 ${prev.status}，不可升版。`, 409)
-    }
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new WorkbenchError('INVALID_INPUT', '跨仓 Coordinator Mandate 升版格式无效。', 400)
-    }
-    const rawRev = body as Record<string, unknown>
-    assertMandatorySecurityConstraints(rawRev, ['globalBudget'], '跨仓 Coordinator Mandate 升版')
-    if (rawRev.globalBudget && typeof rawRev.globalBudget === 'object' && !Array.isArray(rawRev.globalBudget)) {
-      parseSecurityConstraintObject(globalBudgetShape, rawRev.globalBudget, '跨仓全局预算约束')
-    }
-    const input = parseSecurityConstraintObject(revisionShape, body, '跨仓 Coordinator Mandate 升版')
-    const now = new Date().toISOString()
-    const nextId = newId()
-    const nextChildren = prev.children.map(c => {
-      const override = input.childBudgetOverrides[c.projectId]
-      return {
-        ...c,
-        ...(override ? { budget: override, childMandateVersion: c.childMandateVersion + 1 } : {}),
-        // Preserve already-frozen unchanged children; reopen failed/suspended/paused children ready for stage gate
-        status: c.status === 'failedOrSuspended' ? 'waitingStage' as const : c.status,
-        suspendedReason: c.status === 'failedOrSuspended' ? null : c.suspendedReason,
-      }
-    })
-    const nextRecord: CoordinatorMandateRecord = {
-      ...prev,
-      id: nextId,
-      version: prev.version + 1,
-      supersededBy: null,
-      globalBudget: input.globalBudget,
-      children: nextChildren,
-      status: 'active',
-      suspendedReason: null,
-      createdAt: now,
-      updatedAt: now,
-    }
-    nextRecord.status = summarizeParentStatus(nextRecord)
-    this.store.mutateExtension(() => {
-      this.store.writeExtension(COORDINATOR_MANDATE_KIND, prev.id, {
-        ...prev,
-        status: 'superseded',
-        supersededBy: nextId,
-        updatedAt: now,
-      } as unknown as ModelRow)
-      this.store.writeExtension(COORDINATOR_MANDATE_KIND, nextId, nextRecord as unknown as ModelRow)
-      return { changed: true, result: { id: nextId } }
-    })
-    return nextRecord
+    this.get(parentId, 'control')
+    return retiredDelivery()
   }
 
   async verifyChain(parentId: string, projectId: string) {
@@ -398,83 +247,8 @@ export class BotCoordinatorMandateService {
   async reserveChildRound(parentId: string, projectId: string): Promise<{
     mandate: CoordinatorMandateRecord, child: CoordinatorChildRecord, roundIndex: number,
   }> {
-    const targetProject = identifier.parse(projectId)
-    let acquiredClaim: ImmediateWriteClaim | null = null
-    if (this.queue && !this.activeQueueClaims.has(targetProject)) {
-      const proj = this.store.find('projects', targetProject)
-      if (proj) {
-        const rootPath = getRoot(proj)
-        if (rootPath) {
-          acquiredClaim = await this.queue.acquireImmediateWrite(rootPath, `跨仓协同子仓写入：${targetProject}`)
-        }
-      }
-    }
-    try {
-      await this.verifyChain(parentId, targetProject)
-      const result = this.store.mutateExtension(() => {
-        const rec = this.get(parentId)
-        if (rec.status === 'superseded' || rec.status === 'revoked' || rec.status === 'revoking') {
-          throw new WorkbenchError('CONFLICT', `父 Mandate 当前状态（${rec.status}）不允许派发新子轮。`, 409)
-        }
-        const child = rec.children.find(c => c.projectId === targetProject)
-        if (!child) throw new WorkbenchError('NOT_FOUND', `子仓 ${targetProject} 不在当前拓扑中。`, 404)
-        if (child.status === 'failedOrSuspended' || child.status === 'paused' || child.status === 'revoking' || child.status === 'revoking_paused' || child.status === 'revoked') {
-          throw new WorkbenchError('CONFLICT', `子仓 ${targetProject} 当前处于 ${child.status}，禁止启动写入。`, 409)
-        }
-        if (child.status === 'blockedByDependency' || child.status === 'upstreamChanged') {
-          throw new WorkbenchError('CONFLICT', `子仓 ${targetProject} 处于 ${child.status}，须先解除阻塞或处置上游变更。`, 409)
-        }
-        for (const dep of child.dependsOn) {
-          const up = rec.children.find(c => c.projectId === dep)
-          if (up?.status !== 'frozen') {
-            throw new WorkbenchError('CONFLICT', `上游子仓 ${dep} 尚未达标冻结，下游 ${targetProject} 禁止提前启动。`, 409)
-          }
-        }
-        if (child.dependsOn.length && !this.assertInputs) throw new WorkbenchError('NOT_READY', '上游快照核验未就绪。', 409)
-        this.assertInputs?.(rec, child)
-        const holder = this.activeWriteLocks.get(targetProject)
-        if (holder && holder !== rec.id) {
-          throw new WorkbenchError('LOCKED', `工程 ${targetProject} 已被其他写任务独占锁定。`, 409)
-        }
-        const existing = child.activeMandateId ? this.store.extensionById('botDeliveryMandate', child.activeMandateId) : null
-        if (child.activeMandateId && (!existing || !['manual_handoff', 'ready_accept', 'terminated', 'superseded'].includes(String(existing.status)))) {
-          throw new WorkbenchError('LOCKED', '原子仓委托尚未结束，须按原队列、候选和剩余额度续办。', 409)
-        }
-        if (child.status !== 'waitingStage') {
-          throw new WorkbenchError('LOCKED', `工程 ${targetProject} 当前已有在途写入子轮，禁止单仓并发写。`, 409)
-        }
-        if (rec.usedTotalRounds >= rec.globalBudget.maxTotalRounds) {
-          throw new WorkbenchError('CONFLICT', '父 Mandate 全局总轮次预算已耗尽，禁止继续派发子轮。', 409)
-        }
-        if (rec.usedTotalActiveDurationMs >= rec.globalBudget.maxTotalActiveDurationMs) {
-          throw new WorkbenchError('CONFLICT', '父 Mandate 全局累计活跃执行时长预算已耗尽，禁止继续派发子轮。', 409)
-        }
-        if (child.usedRounds >= child.budget.maxRounds) {
-          throw new WorkbenchError('CONFLICT', `子仓 ${targetProject} 轮次预算已耗尽。`, 409)
-        }
-        if (child.usedActiveDurationMs >= child.budget.maxActiveDurationMs) {
-          throw new WorkbenchError('CONFLICT', `子仓 ${targetProject} 活跃时长预算已耗尽。`, 409)
-        }
-        const now = new Date().toISOString()
-        rec.usedTotalRounds += 1
-        child.usedRounds += 1
-        child.billedActiveMs = 0
-        child.billedRounds = 1
-        child.activeMandateId = null
-        child.status = 'running'
-        child.suspendedReason = null
-        rec.status = summarizeParentStatus(rec)
-        rec.updatedAt = now
-        this.activeWriteLocks.set(targetProject, rec.id)
-        this.store.writeExtension(COORDINATOR_MANDATE_KIND, rec.id, rec as unknown as ModelRow)
-        return { changed: true, result: { mandate: rec, child, roundIndex: rec.usedTotalRounds } }
-      })
-      if (acquiredClaim) this.activeQueueClaims.set(targetProject, acquiredClaim)
-      return result as unknown as { mandate: CoordinatorMandateRecord, child: CoordinatorChildRecord, roundIndex: number }
-    } catch (error) {
-      try { acquiredClaim?.release() } catch {}
-      throw error
-    }
+    this.get(parentId, 'control')
+    return retiredDelivery()
   }
 
   /** FR-01.2: Automatically dispatch all stage-ready child projects through real Mandate scheduling. */
@@ -483,60 +257,8 @@ export class BotCoordinatorMandateService {
     dispatched: Array<{ projectId: string, mandateId: string }>
     skipped: Array<{ projectId: string, reason: string }>
   }> {
-    const dispatched: Array<{ projectId: string, mandateId: string }> = []
-    const skipped: Array<{ projectId: string, reason: string }> = []
-    const rec = this.get(parentId)
-    if (rec.status === 'superseded' || rec.status === 'revoked' || rec.status === 'revoking' || rec.status === 'completed') {
-      return { mandate: rec, dispatched, skipped }
-    }
-    const readyProjects = rec.children
-      .filter(c => c.status === 'waitingStage')
-      .filter(c => c.dependsOn.every(dep => {
-        const up = rec.children.find(u => u.projectId === dep)
-        return up?.status === 'frozen'
-      }))
-
-    for (const child of readyProjects) {
-      if (!child.deliveryId || !this.childDispatcher) {
-        skipped.push({ projectId: child.projectId, reason: '缺少交付任务绑定或未配置子仓派发器' })
-        continue
-      }
-      try {
-        const reserved = await this.reserveChildRound(parentId, child.projectId)
-        const upstreamFreezeSummaries = child.dependsOn.map(projectId => {
-          const up = reserved.mandate.children.find(u => u.projectId === projectId)!
-          return { projectId, frozenOid: up.frozenOid, frozenVersionId: up.frozenVersionId }
-        })
-        this.releaseProjectWriteLock(child.projectId)
-        const out = await this.childDispatcher({
-          coordinator: reserved.mandate,
-          child: reserved.child,
-          upstreamFreezeSummaries,
-        })
-        this.store.mutateExtension(() => {
-          const live = this.get(parentId)
-          const liveChild = live.children.find(c => c.projectId === child.projectId)
-          if (liveChild && ['running', 'revoking', 'revoking_paused', 'upstreamChanged'].includes(liveChild.status)) {
-            liveChild.activeMandateId = out.mandateId
-            live.updatedAt = new Date().toISOString()
-            this.store.writeExtension(COORDINATOR_MANDATE_KIND, live.id, live as unknown as ModelRow)
-          }
-          return { changed: true, result: { ok: true } }
-        })
-        dispatched.push({ projectId: child.projectId, mandateId: out.mandateId })
-      } catch (error) {
-        if (this.activeWriteLocks.get(child.projectId) === parentId) this.releaseProjectWriteLock(child.projectId)
-        const live = this.get(parentId).children.find(row => row.projectId === child.projectId)
-        if (live?.status === 'running' && live.usedRounds === child.usedRounds + 1 && !live.activeMandateId) {
-          this.recordChildFailed(parentId, { projectId: child.projectId, reason: '派发未完成，请核对原队列和剩余额度。' })
-        }
-        skipped.push({
-          projectId: child.projectId,
-          reason: error instanceof Error ? error.message : '子仓派发受阻',
-        })
-      }
-    }
-    return { mandate: this.get(parentId), dispatched, skipped }
+    this.get(parentId, 'control')
+    return retiredDelivery()
   }
 
   async syncFromChildMandate(
@@ -545,7 +267,6 @@ export class BotCoordinatorMandateService {
     frozenOid?: string | null,
     options?: { readonly dispatchDownstream?: boolean },
   ): Promise<void> {
-    const dispatchDownstream = options?.dispatchDownstream ?? true
     for (const rec of this.list({ includeSuperseded: false })) {
       if (rec.status === 'completed' || rec.status === 'revoked') continue
       const child = rec.children.find(c => c.activeMandateId === mandate.id || (!c.activeMandateId && c.deliveryId && c.deliveryId === mandate.deliveryId))
@@ -557,7 +278,6 @@ export class BotCoordinatorMandateService {
       if ((mandate.status === 'frozen' || mandate.status === 'ready_accept') && mandate.frozenId && frozenOid) {
         if (child.frozenVersionId === mandate.frozenId && child.frozenOid === frozenOid) continue
         this.recordChildFrozen(rec.id, { projectId: child.projectId, losslessTreeOid: frozenOid, frozenVersionId: mandate.frozenId, deliveryId: mandate.deliveryId, activeDurationMs: elapsed })
-        if (dispatchDownstream) await this.dispatchReadyChildren(rec.id)
       } else if (mandate.status === 'suspended' || mandate.status === 'manual_handoff' || mandate.status === 'terminated') {
         const reason = cycle?.suspendedMessage || mandate.terminatedReason || `子 Mandate 状态：${mandate.status}`
         this.recordChildFailed(rec.id, { projectId: child.projectId, reason, activeDurationMs: elapsed },
@@ -688,90 +408,19 @@ export class BotCoordinatorMandateService {
 
   /** FR-03.4 & FR-04.1: Manually resume paused or failed child back to stage gate. */
   resumeChild(parentId: string, projectId: string): CoordinatorMandateRecord {
-    const targetProject = identifier.parse(projectId)
-    return this.store.mutateExtension(() => {
-      const rec = this.get(parentId, 'control')
-      const child = rec.children.find(c => c.projectId === targetProject)
-      if (!child) throw new WorkbenchError('NOT_FOUND', `子仓 ${targetProject} 不存在。`, 404)
-      if (child.status === 'revoking_paused' || child.status === 'revoking' || child.status === 'revoked') {
-        throw new WorkbenchError('CONFLICT', '已进入撤权或撤权暂停态的子仓严禁复活恢复，仅允许收敛至 revoked。', 409)
-      }
-      if (child.status !== 'paused' && child.status !== 'failedOrSuspended') {
-        throw new WorkbenchError('CONFLICT', `仅 paused 或 failedOrSuspended 状态允许恢复（当前：${child.status}）。`, 409)
-      }
-      if (child.beforeTeamDrift) throw new WorkbenchError('CONFLICT', '请先核对原团队目标和依赖，再续办原委托。', 409)
-      const existing = child.activeMandateId ? this.store.extensionById('botDeliveryMandate', child.activeMandateId) : null
-      child.status = existing && ['paused', 'suspended', 'queued', 'running'].includes(String(existing.status))
-        ? 'running' : 'waitingStage'
-      child.suspendedReason = null
-      rec.status = summarizeParentStatus(rec)
-      rec.updatedAt = new Date().toISOString()
-      this.store.writeExtension(COORDINATOR_MANDATE_KIND, rec.id, rec as unknown as ModelRow)
-      return { changed: true, result: rec as unknown as ModelRow }
-    }) as unknown as CoordinatorMandateRecord
+    this.get(parentId, 'control')
+    return retiredDelivery()
   }
 
   /** FR-04.2: Resolve `upstreamChanged` via top-down rerun or audited waiver (frozen nodes only!). */
   resolveUpstreamChanged(parentId: string, body: unknown): CoordinatorMandateRecord {
+    this.get(parentId, 'control')
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new WorkbenchError('INVALID_INPUT', '上游变更处置请求格式无效。', 400)
     }
     assertMandatorySecurityConstraints(body as Record<string, unknown>, ['projectId', 'action'], '上游变更处置')
-    const input = parseSecurityConstraintObject(resolveUpstreamShape, body, '上游变更处置')
-    return this.store.mutateExtension(() => {
-      const rec = this.get(parentId, 'control')
-      const child = rec.children.find(c => c.projectId === input.projectId)
-      if (!child) throw new WorkbenchError('NOT_FOUND', `子仓 ${input.projectId} 不存在。`, 404)
-      if (child.status !== 'upstreamChanged') {
-        throw new WorkbenchError('CONFLICT', `子仓 ${input.projectId} 当前不处于 upstreamChanged 状态。`, 409)
-      }
-      // Top-down check: all direct upstreams must be resolved first
-      for (const dep of child.dependsOn) {
-        const up = rec.children.find(c => c.projectId === dep)
-        if (!up || !isUpstreamSatisfied(up.status)) {
-          throw new WorkbenchError('CONFLICT', `须按拓扑顺序自上而下处置，上游 ${dep} 尚未完成重跑或豁免。`, 409)
-        }
-      }
-      const now = new Date().toISOString()
-      if (child.activeMandateId && (!child.deliveryId || !this.closure?.closed(child.activeMandateId, child.deliveryId))) {
-        throw new WorkbenchError('LOCKED', '原委托尚未确认停止，禁止重新派发或豁免。', 409)
-      }
-      if (input.action === 'waive') {
-        if (!child.wasFrozen || !child.frozenOid) {
-          throw new WorkbenchError(
-            'CONFLICT',
-            '未完成冻结的下游子仓严禁经豁免跳过必跑受控验证直接标为 frozenWaived，请选择重跑或继续完成验证。',
-            409,
-          )
-        }
-        if (!input.reason) {
-          throw new WorkbenchError('INVALID_INPUT', '留痕豁免必须填写明确理由。', 400)
-        }
-        const upstreamOids: Record<string, string> = {}
-        for (const dep of child.dependsOn) {
-          const up = rec.children.find(c => c.projectId === dep)
-          if (up?.frozenOid) upstreamOids[dep] = up.frozenOid
-        }
-        child.status = 'frozenWaived'
-        child.waivedUpstreamOids = upstreamOids
-        child.waiver = {
-          waivedAt: now,
-          operator: input.operator,
-          reason: input.reason,
-          upstreamOids,
-        }
-        child.suspendedReason = null
-      } else {
-        // Explicit rerun resets stage to waitingStage (must run full verification before freezing again)
-        child.status = 'waitingStage'
-        child.wasFrozen = false
-        child.suspendedReason = null
-      }
-      rec.status = summarizeParentStatus(rec)
-      rec.updatedAt = now
-      this.store.writeExtension(COORDINATOR_MANDATE_KIND, rec.id, rec as unknown as ModelRow)
-      return { changed: true, result: rec as unknown as ModelRow }
-    }) as unknown as CoordinatorMandateRecord
+    parseSecurityConstraintObject(resolveUpstreamShape, body, '上游变更处置')
+    return retiredDelivery()
   }
 
   /** FR-04.2 & FR-05.2: Guard team submission for child (blocks upstreamChanged, localOnly, missing report, delegatedBy origin). */

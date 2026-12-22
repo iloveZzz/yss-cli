@@ -3,15 +3,14 @@ import { useDocumentVisibility, useWindowFocus } from '@vueuse/core'
 import { botFolderRevision, getBotEvidence, type BotEvidence } from '@/services/workbench-bots'
 import { ApiError, errorMessage } from '@/services/workbench'
 
-type Source = { conversation: string; job: string; details: boolean; active: boolean; running: boolean; inspecting?: boolean }
+type Source = { conversation: string; job: string; details: boolean; active: boolean; running: boolean }
 
 // The conversation and job are always supplied together. Never retarget an old request to the latest turn.
 export function useTurnEvidence(source: () => Source) {
   const target = computed<Source>((previous) => {
     const value = source()
     return previous && previous.conversation === value.conversation && previous.job === value.job &&
-      previous.details === value.details && previous.active === value.active && previous.running === value.running &&
-      previous.inspecting === value.inspecting
+      previous.details === value.details && previous.active === value.active && previous.running === value.running
       ? previous : value
   })
   const evidence = shallowRef<BotEvidence>()
@@ -29,12 +28,18 @@ export function useTurnEvidence(source: () => Source) {
   }
   async function refresh() {
     cancel()
-    const { active, conversation, job, details, running, inspecting } = target.value
+    const { active, conversation, job, details, running } = target.value
     if (!active && !reviewVisible.value) return false
     const controller = request = new AbortController()
     try {
       const value = await getBotEvidence(conversation, job, controller.signal, details)
       if (controller.signal.aborted) return false
+      // Keep an incomplete read out of the diff/Markdown renderers and discard any prior snapshot.
+      if (!Array.isArray(value?.files) || !Array.isArray(value.writeFailures) ||
+          (value.uncertainPaths != null && !Array.isArray(value.uncertainPaths)) ||
+          (value.visibleOnly && !Array.isArray(value.visiblePaths))) {
+        throw new Error('原轮文件回执不完整，请重新读取。')
+      }
       if (JSON.stringify(value) !== JSON.stringify(evidence.value)) evidence.value = value
       pause.value = undefined
       evidenceError.value = ''
@@ -48,15 +53,14 @@ export function useTurnEvidence(source: () => Source) {
       }
       return false
     } finally {
-      if (!controller.signal.aborted && !pause.value && (running || (!evidenceError.value && (reviewVisible.value || inspecting))))
+      if (!controller.signal.aborted && !pause.value && (running || (!evidenceError.value && reviewVisible.value)))
         timer = setTimeout(refresh, running ? 1500 : 3000)
       if (request === controller) request = undefined
     }
   }
   watch([target, evidenceRetry, focus, visibility, botFolderRevision], ([value, , , , revision], before) => {
     const prev = before?.[0]
-    if (!prev || prev.conversation !== value.conversation || prev.job !== value.job || prev.details !== value.details ||
-        (value.inspecting && !prev.inspecting)) {
+    if (!prev || prev.conversation !== value.conversation || prev.job !== value.job || prev.details !== value.details) {
       evidence.value = undefined
       evidenceError.value = ''
       pause.value = undefined

@@ -29,6 +29,7 @@ type BotDirectoryKind =
   | 'botSkillSnapshot'
   | 'botAssistantOptions'
   | 'botAttentionReviewed'
+  | 'botChatVisibility'
   | 'botOverviewDisposition'
   | 'botReminderDismissal'
   | 'botCanvasSnapshot'
@@ -80,6 +81,7 @@ const DIRECTORY_INDEX_PATHS: Partial<Record<BotDirectoryKind, readonly IndexedJs
   botEvidence: ['$.specId'],
   botChannelMatter: ['$.projectId', '$.status'],
   botMatterFeedback: ['$.deliveryId'],
+  botChatVisibility: ['$.bot.conversationId'],
   botChannelReceipt: ['$.bot.conversationId'],
   botDirectRequest: ['$.bot.conversationId'],
   botConversation: ['$.projectId', '$.status'],
@@ -110,7 +112,7 @@ export class BotDirectoryRepository {
 
   constructor(private readonly store: WorkbenchStore) {
     const kinds: BotDirectoryKind[] = [
-      'botSkillSnapshot', 'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botReminderDismissal', 'botCanvasSnapshot', 'botMatterFeedback',
+      'botSkillSnapshot', 'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botReminderDismissal', 'botChatVisibility', 'botCanvasSnapshot', 'botMatterFeedback',
       'botCatalog', 'botChannelMatter', 'botChannelReceipt', 'botRoutingDecision', 'botChannelIntake', 'botDirectRequest', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
       'botCreation', 'botDelegationBatch', 'botDelegationGuardrails', 'botDelegationTask', 'botDelegationWorktree', 'botDelegationWrite', 'botDelegationTrial', 'botCandidateRevision', 'botIntegrationSnapshot', 'botEvidence',
       'botExternalRequest', 'botFirstRunShaping', 'botHomeRestore', 'botProjectPreparation', 'botHomeSetup', 'botHomeSelection', 'botQueuedNote',
@@ -124,6 +126,10 @@ export class BotDirectoryRepository {
     ])
     for (const kind of kinds) {
       const schema = kind === 'botChannelMatter' ? matterRecordSchema
+        : kind === 'botChatVisibility' ? z.object({
+            id: z.string().min(1), bot: z.object({ conversationId: z.string().min(1) }),
+            at: z.string(), cleared: z.boolean(),
+          })
         : kind === 'botMatterFeedback' ? matterFeedback
         : looseKinds.has(kind) ? looseObjectSchema : identifiedObjectSchema
       this.collections.set(kind, createTypedCollection(store, {
@@ -133,7 +139,7 @@ export class BotDirectoryRepository {
           ? z.object({ id: z.string().min(1), status: z.enum(['queued', 'consumed', 'readyToSend', 'unconsumed_retained', 'withdrawn']) }).passthrough()
           : schema,
         readSchema: schema,
-        readFailurePolicy: kind === 'botChannelMatter' || kind === 'botMatterFeedback' || kind === 'botChannelReceipt' || kind === 'botRoutingDecision' || kind === 'botChannelIntake' || kind === 'botDirectRequest' ? 'fail-closed' : 'quarantine-and-warn',
+        readFailurePolicy: kind === 'botChatVisibility' || kind === 'botChannelMatter' || kind === 'botMatterFeedback' || kind === 'botChannelReceipt' || kind === 'botRoutingDecision' || kind === 'botChannelIntake' || kind === 'botDirectRequest' ? 'fail-closed' : 'quarantine-and-warn',
         indexedPaths: DIRECTORY_INDEX_PATHS[kind] ?? [],
       }))
     }

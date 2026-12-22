@@ -19,7 +19,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Separator } from '@/components/ui/separator'
 import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { homeName, useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
-import { ApiError, errorFeedback, type ErrorFeedback } from '@/services/workbench'
+import { ApiError, dshWorkbenchView, errorFeedback, type ErrorFeedback } from '@/services/workbench'
 import {
   importHome,
   bindHome,
@@ -29,7 +29,7 @@ import {
 const { catalog, refreshCatalog } = useWorkbenchCatalog()
 const route = useRoute()
 const router = useRouter()
-const { homes, loading, error: loadError, refreshHomes: load, selectHome, activeHome, selectedHomeId } = useWorkbenchHomes()
+const { homes, loading, error: loadError, refreshHomes: load, selectHome, activeHome, selectedHomeId, removeRegistration } = useWorkbenchHomes()
 const homeEntries = computed(() => homes.value ?? [])
 const activeEntries = computed(() => activeHome.value?.rows.map(row => ({
   row, binding: activeHome.value?.bindings?.find(binding => binding.entryId === row.id)
@@ -52,8 +52,14 @@ const previewHeading = shallowRef<HTMLHeadingElement>()
 const mapping = reactive<Record<string, string>>({})
 const bindings = reactive<Record<string, string>>({})
 const error = shallowRef<ErrorFeedback>()
-const action = shallowRef<'inspect' | 'review' | 'bind'>()
+const action = shallowRef<'inspect' | 'review' | 'bind' | 'remove'>()
 const busy = computed(() => !!action.value)
+const removal = shallowRef<HomeImport>()
+const removalError = shallowRef<ErrorFeedback>()
+const removalChanged = computed(() => {
+  const target = removal.value
+  return !!target && !homeEntries.value.some(home => home.id === target.id && home.removalRevision === target.removalRevision)
+})
 const notice = shallowRef('')
 const requestedHome = computed(() => typeof route.query.home === 'string' ? route.query.home : '')
 const wikiReturn = computed(() => {
@@ -118,18 +124,19 @@ async function inspect(event: SubmitEvent) {
       sourcePath.value,
       Object.fromEntries(Object.entries(mapping).filter(([, value]) => value.trim()))
     )
+    // A restored Home was absent from the old list. Hydrate its saved bindings before editing.
+    await load()
     setEntries(preview.value)
     sourceFingerprint.value = fingerprint
     const known = homeEntries.value.find((home) => home.id === preview.value?.id)
     for (const row of preview.value.rows)
       bindings[row.id] =
-        (previous?.root === preview.value.root ? previousBindings[row.id] : '') ||
+        (previous?.id === preview.value.id ? previousBindings[row.id] : '') ||
         known?.bindings?.find((item) => item.entryId === row.id)?.rootPath ||
         ''
     const moveFocus = sourceForm.contains(initialFocus) &&
       (document.activeElement === document.body || sourceForm.contains(document.activeElement))
     sourceOpen.value = false
-    void load()
     if (moveFocus) await nextTick(() => previewHeading.value?.focus())
   } catch (cause) {
     error.value = errorFeedback(cause)
@@ -202,6 +209,42 @@ function focusImportTrigger() {
 function bindingFocusFallback() {
   return document.getElementById(`${formId}-manage-${managedHome.value?.id}`) ??
     document.getElementById(`${formId}-trigger`)
+}
+function askRemove(home: HomeImport, event: MouseEvent) {
+  if (busy.value || !home.removalRevision) return
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
+  removalError.value = undefined
+  removal.value = home
+}
+function removalFocusFallback() {
+  return document.getElementById(`${formId}-trigger`)
+}
+async function confirmRemove() {
+  const target = removal.value
+  if (!target?.removalRevision || removalChanged.value || busy.value) return
+  action.value = 'remove'
+  removalError.value = undefined
+  try {
+    await removeRegistration(target.id, target.removalRevision)
+    if (preview.value?.id === target.id) {
+      preview.value = undefined
+      sourceFingerprint.value = ''
+      sourceOpen.value = true
+      editor.value = undefined
+      error.value = undefined
+    }
+    if (managedHome.value?.id === target.id) managedHome.value = undefined
+    if (requestedHome.value === target.id) {
+      void router.replace({ query: { ...route.query, home: undefined, wikiReturn: undefined }, hash: route.hash })
+    }
+    notice.value = `已移除「${homeName(target)}」。可重新导入原地图恢复。`
+    removal.value = undefined
+  } catch (cause) {
+    removalError.value = errorFeedback(cause)
+    if (cause instanceof ApiError && (cause.status === 409 || cause.status === 404)) await load()
+  } finally {
+    action.value = undefined
+  }
 }
 function dismissEditor() {
   if (bindingOpen.value) {
@@ -333,6 +376,9 @@ async function save() {
                 :disabled="busy" @click="edit(home, $event)">{{
                 home.stale ? '重新核对' : '管理绑定'
               }}</Button>
+              <Button v-if="home.removalRevision && !dshWorkbenchView" type="button" variant="ghost"
+                class="home-remove" aria-haspopup="dialog" :aria-label="`移除 Home：${homeName(home)}`"
+                :disabled="busy" @click="askRemove(home, $event)">移除</Button>
             </div>
           </div>
           <Collapsible v-if="selectedHomeId === home.id || home.bindings?.length" v-slot="{ open: membersOpen }">
@@ -637,6 +683,28 @@ async function save() {
     >
       <HomeForm v-if="bindingOpen" />
     </ModalDialog>
+    <ModalDialog
+      :model-value="!!removal" title="移除产品 Home" :busy="busy" :focus-fallback="removalFocusFallback"
+      class="home-remove-dialog" @update:model-value="removal = undefined"
+    >
+      <div v-if="removal" class="form-stack">
+        <div class="wrap-anywhere">
+          <strong>{{ homeName(removal) }}</strong>
+          <p class="row-sub path-text">{{ removal.root }} / {{ removal.sourcePath }}</p>
+        </div>
+        <p>从产品 Home 列表移除这条登记？{{ selectedHomeId === removal.id ? '当前将退出此 Home。' : '' }}</p>
+        <p class="muted">保留本机文件、工程登记和已有绑定。重新导入原地图即可恢复。</p>
+        <WorkbenchErrorAlert v-if="removalError" :feedback="removalError" />
+        <p v-else-if="removalChanged" class="warning-text" role="status">Home 登记已变化，请关闭后重新核对。</p>
+        <div class="form-actions">
+          <Button type="button" variant="outline" autofocus :disabled="busy" @click="removal = undefined">取消</Button>
+          <Button type="button" variant="destructive" :disabled="busy || removalChanged" @click="confirmRemove">
+            <LoadingIndicator :active="action === 'remove'" />
+            {{ action === 'remove' ? '正在移除…' : '确认移除' }}
+          </Button>
+        </div>
+      </div>
+    </ModalDialog>
   </Card>
 </template>
 <style scoped>
@@ -687,7 +755,13 @@ async function save() {
 .home-record-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
+}
+.home-remove { color: var(--brand-color-text-secondary); }
+.home-remove:is(:hover, :focus-visible) { color: var(--workbench-danger, #a12830); }
+:global(.workbench-dialog.home-remove-dialog) {
+  width: min(420px, calc(100% - 24px));
 }
 .home-identity {
   flex: 1;
@@ -714,6 +788,7 @@ async function save() {
   padding: 6px 0;
 }
 :global(.workbench-dialog.home-binding-dialog) {
+  height: min(680px, 85dvh);
   width: min(960px, calc(100% - 24px));
 }
 .home-task-inline {
@@ -761,8 +836,8 @@ async function save() {
   .home-identity {
     flex-basis: 100%;
   }
-  .home-record-heading button {
-    margin-left: auto;
+  .home-record-actions {
+    flex-basis: 100%;
   }
   .home-count {
     margin-right: auto;

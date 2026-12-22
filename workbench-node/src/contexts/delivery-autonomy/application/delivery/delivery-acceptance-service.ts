@@ -16,17 +16,14 @@ import {
   assertPlatformSupported,
   currentOperator,
   currentScope,
-  DELIVERY_CANDIDATE_KIND,
-  DELIVERY_FROZEN_KIND,
-  DELIVERY_MAX_ROUNDS,
+  DELIVERY_CANDIDATE_KIND, DELIVERY_MAX_ROUNDS,
   DELIVERY_TASK_KIND,
   frozenDigest,
   receiptMatches,
   type AcceptanceEntry,
   type AcceptanceFields,
   type AcceptanceRequest,
-  type StoredDeliveryTask,
-  type StoredFrozenSnapshot,
+  type StoredDeliveryTask
 } from '../bot-delivery-types.js'
 import {
   assertProjectReadable,
@@ -154,7 +151,7 @@ export function prepareDeliveryAcceptance(
     throw new WorkbenchError('INVALID_INPUT', '验收请求中的 Spec 与原任务不匹配。')
   }
   const frozen = task.freezes.findLast(row => row.revision === scope.revision)
-  if (frozen?.id !== fields.frozenId || !ctx.store.hasExtension(DELIVERY_FROZEN_KIND, frozen.id)) {
+  if (frozen?.id !== fields.frozenId || !ctx.deliveryRepo.findFrozen(task.id, frozen)) {
     throw new WorkbenchError('CONFLICT', '冻结候选已更新或不可访问，请重新读取原任务。', 409)
   }
   const existing = getAcceptanceRequest(ctx, fields.requestId)
@@ -242,7 +239,7 @@ async function applyAcceptanceDecision(
   }
   const scope = currentScope(task)
   const frozenRef = task.freezes.findLast(row => row.revision === scope.revision)
-  if (frozenRef?.id !== cmd.frozenId || !ctx.store.hasExtension(DELIVERY_FROZEN_KIND, frozenRef.id)) {
+  if (frozenRef?.id !== cmd.frozenId || !ctx.deliveryRepo.findFrozen(task.id, frozenRef)) {
     throw new WorkbenchError('CONFLICT', '只能针对当前最新的可读冻结版本做出验收结论。', 409)
   }
   if (!['draft', 'review'].includes(task.status) || task.blocked || ctx.isMandateOccupied(task.id)) {
@@ -264,10 +261,12 @@ async function applyAcceptanceDecision(
       throw new WorkbenchError('CONFLICT', '独立只读核对尚未得出明确通过结论（clear=true）。', 409)
     }
     const candidate = ctx.deliveryRepo.find(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
-    if (!candidate || !existsSync(candidate.worktree)) {
+    if (!candidate || candidate.deliveryId !== task.id || candidate.key !== scope.candidateKey ||
+        candidate.revision !== scope.revision || candidate.baseHead !== scope.implement.checkout.expectedHead ||
+        !existsSync(candidate.worktree)) {
       throw new WorkbenchError('CONFLICT', '候选工作区已丢失，无法核验冻结版本一致性。', 409)
     }
-    const snap = ctx.deliveryRepo.find(DELIVERY_FROZEN_KIND, frozenRef.id) as StoredFrozenSnapshot | null
+    const snap = ctx.deliveryRepo.findFrozen(task.id, frozenRef)
     const audit = await inspectCandidateAudit(candidate, {
       includePatch: true,
       expectedArtifactPaths: snap?.expectedArtifactPaths, ignoredArtifactPaths: snap?.ignoredArtifactPaths,
@@ -343,18 +342,24 @@ export function recordDeliveryReview(
   cmd: { frozenId: string, jobId: string, clear: boolean, basis: string },
 ) {
   const scope = currentScope(task)
-  const frozenRef = task.freezes.find(f => f.id === cmd.frozenId && f.revision === scope.revision)
-  if (!frozenRef) throw new WorkbenchError('CONFLICT', '找不到当前修订的目标冻结版本。', 409)
+  const frozenRef = task.freezes.findLast(f => f.revision === scope.revision)
+  if (!frozenRef || frozenRef.id !== cmd.frozenId || !ctx.deliveryRepo.findFrozen(task.id, frozenRef) ||
+      !['draft', 'review'].includes(task.status) || task.blocked || task.teamBinding?.mode === 'teamBound' ||
+      ctx.isMandateOccupied(task.id) || !cmd.basis.trim() || task.receipts.some(r => r.frozen.id === frozenRef.id) ||
+      ctx.deliveryRepo.listByIndex(ACCEPTANCE_REQUEST_KIND, '$.deliveryId', task.id)
+        .some(r => r.frozenId === frozenRef.id && r.state !== 'failed')) {
+    throw new WorkbenchError('CONFLICT', '请核对当前修订的最新冻结版本及验收状态。', 409)
+  }
   if (task.reviews.length >= DELIVERY_MAX_ROUNDS * 2) {
     throw new WorkbenchError('CONFLICT', '此任务的核对结论数已达上限。', 409)
   }
   const attempt = task.attempts.find(a => a.revision === scope.revision && a.jobId === cmd.jobId && a.frozenId === cmd.frozenId)
   const job = loadDeliveryJob(ctx, cmd.jobId)
   const isManualReview = Boolean(
-    attempt && attempt.input.role === 'review' && job && job.status === 'completed' && job.agentStartedAt && hasDeliveryJobReport(ctx, cmd.jobId),
+    attempt?.readable && !attempt.withdrawn && attempt.input.role === 'review' && job && job.status === 'completed' && job.agentStartedAt && hasDeliveryJobReport(ctx, cmd.jobId),
   )
   const isMandateAutoReview = Boolean(
-    task.reviews.some(r => r.revision === scope.revision && r.frozenId === frozenRef.id && r.jobId === cmd.jobId) &&
+    !attempt && task.reviews.some(r => r.revision === scope.revision && r.frozenId === frozenRef.id && r.jobId === cmd.jobId) &&
       hasDeliveryJobReport(ctx, cmd.jobId),
   )
   if (!isManualReview && !isMandateAutoReview) {

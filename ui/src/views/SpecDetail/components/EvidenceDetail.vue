@@ -14,7 +14,7 @@ const props = defineProps<{
   links: ReaderResource[]; comparable: boolean
 }>()
 const emit = defineEmits<{
-  sheet: [row: Evidence, compare?: boolean]; source: []; clause: [id: string]; preview: [link: ReaderResource]
+  resource: [path: string]; sheet: [row: Evidence, compare?: boolean]; source: []; clause: [id: string]; preview: [link: ReaderResource]
 }>()
 const { copy, copied } = useClipboard({ legacy:true })
 const group = computed(() => groupOf(props.item))
@@ -34,7 +34,7 @@ const linked = computed(() => props.links.filter(link =>
   group.value === '原型样例' && !!link.version && link.version === props.item.version &&
   link.path === props.item.target && link.kind === 'prototype'))
 const clauses = computed(() => [...props.doc.frs, ...props.doc.acs]
-  .filter(row => props.item.clauses.includes(row.id) && (!props.clause || row.id === props.clause)))
+  .filter(row => props.item.clauses.includes(row.id) && (props.item.kind === '本版条款' || !props.clause || row.id === props.clause)))
 function clausePreview(row: Reader['acs'][number]) {
   const columns = fields(row)
   return columns.length ? columns.map(col => col.key + ' · ' + col.value).join('　') : ''
@@ -53,6 +53,9 @@ const cut = (value: string, max: number) => value.length > max ? value.slice(0,m
     <div class="reader-actions">
       <Button v-if="comparable" variant="outline" size="sm" @click="emit('sheet',item,true)"><GitCompareArrows />对照实测</Button>
       <Button v-if="current" variant="outline" size="sm" @click="emit('source')"><FileSearch />阅读正文</Button>
+      <Button v-else-if="!team && item.id.startsWith('citation:') && item.target" variant="outline" size="sm" @click="emit('resource',item.target)">
+        <FileSearch />阅读引用
+      </Button>
       <Button v-else :variant="comparable ? 'default' : 'outline'" size="sm" @click="emit('sheet',item)">
         <FileSearch />{{ canRead ? '查看原件' : '核对出处' }}
       </Button>
@@ -67,7 +70,7 @@ const cut = (value: string, max: number) => value.length > max ? value.slice(0,m
     <Quote :size="19" />
     <div>
       <p v-if="item.action" class="text-xs text-muted-foreground">{{ item.action }}</p>
-      <p>{{ item.observation }}</p>
+      <p class="whitespace-pre-wrap wrap-anywhere">{{ item.observation }}</p>
       <p v-if="item.target" class="text-xs text-muted-foreground">目标 · {{ item.target }}</p>
     </div>
   </blockquote>
@@ -86,7 +89,7 @@ const cut = (value: string, max: number) => value.length > max ? value.slice(0,m
       <ArrowUpRight :size="15" />
     </button>
   </section>
-  <section v-if="group === '业务决定' && clauses.length" class="reader-section">
+  <section v-if="(group === '业务决定' || kind === '本版条款') && clauses.length" class="reader-section">
     <h3><Link2 />对照当前条款</h3>
     <button v-for="row in clauses" :key="row.id" type="button" class="reader-source" @click="emit('clause',row.id)">
       <span class="reader-code" :class="{ ac: row.id.startsWith('AC-') }">{{ row.id }}</span>

@@ -134,6 +134,8 @@ markdown.renderer.rules.heading_open = (tokens, index, options, rawEnv, renderer
   const id = headingId(title, env)
   tokens[index]?.attrSet('id', (env.headingPrefix ?? '') + id)
   if (env.documentPreview) {
+    const token = tokens[index]
+    if (token?.map) token.attrSet('data-source-line', String(token.map[0] + 1))
     const depth = Number(tokens[index]?.tag.slice(1) ?? 2)
     if (env.inResultWriteback && env.writebackDepth !== undefined && depth <= env.writebackDepth) {
       env.inResultWriteback = false
@@ -238,6 +240,8 @@ markdown.renderer.rules.thead_close = (tokens, index, options, rawEnv, renderer)
 
 markdown.renderer.rules.tr_open = (tokens, index, options, rawEnv, renderer) => {
   const env = rawEnv as MarkdownEnvironment
+  const token = tokens[index]
+  if (env.documentPreview && token?.map) token.attrSet('data-source-line', String(token.map[0] + 1))
   if (env.documentPreview && !env.inTableHead && !env.inResultWriteback) {
     // Look ahead to the first td's inline token
     let cellInline: string | undefined
@@ -272,6 +276,8 @@ markdown.renderer.rules.tr_open = (tokens, index, options, rawEnv, renderer) => 
 
 markdown.renderer.rules.paragraph_open = (tokens, index, options, rawEnv, renderer) => {
   const env = rawEnv as MarkdownEnvironment
+  const token = tokens[index]
+  if (env.documentPreview && token?.map) token.attrSet('data-source-line', String(token.map[0] + 1))
   if (env.markStandaloneStrong && tokens[index]?.level === 0) {
     // Plain trailing text is invisible to CSS :only-child, e.g. "**Result**: passed".
     const parts = tokens[index + 1]?.children?.filter(part => part.type !== 'text' || part.content.trim())
@@ -345,7 +351,8 @@ export function proseRanges(text: string) {
 export function renderMarkdown(text: string, options?: MarkdownOptions): string {
   const source = options?.hideSpecMetadata === false
     ? text
-    : text.replace(/<!--\s*yss-spec\b[\s\S]*?-->/g, '')
+    : text.replace(/<!--\s*yss-spec\b[\s\S]*?-->/g, block =>
+      options?.documentPreview ? block.replace(/[^\r\n]/g, '') : '')
   return (options?.staticExternalLink ? staticMarkdown : markdown).render(source, {
     ...options,
     headings: new Map<string, number>(),

@@ -47,6 +47,7 @@ export interface DeliveryAutonomyContextDeps {
   readonly markTeamPendingReportsReviewInTx: (deliveryId: string, reason: string) => number
   readonly listCognitiveReviews: () => readonly Record<string, unknown>[]
   readonly findJob?: (jobId: string) => ModelRow | null
+  readonly listJobs: () => ModelRow[]
   readonly findBotCatalog: () => ModelRow | null
   readonly findAssistantOptions: (assistantId: string) => ModelRow | null
   readonly findTriageItem: (itemId: string) => ModelRow | null
@@ -103,22 +104,20 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
       }),
   }
 
-  let mandatesInstance: BotMandateService | null = null
   const queue = new UnifiedQueueService(
     deps.store,
     undefined,
     deps.unitOfWork,
     deps.sandboxLeaseRepo,
-    (item, resumeOpts) => {
-      if (!mandatesInstance) throw new WorkbenchError('CONFLICT', 'Mandate 服务尚未就绪。', 409)
-      return mandatesInstance.verifyBeforeQueueResume(item, resumeOpts)
-    },
+    item => mandates.assertQueueOwner(item),
     queueRepo,
   )
 
   const delivery = new BotDeliveryService(deps.workbench, undefined, {
     verifiers: deps.verifiers,
     deliveryRepo,
+    hasActiveLease: (deliveryId, jobId) => deps.sandboxLeaseRepo.listActiveLeases().some(lease =>
+      !lease.closedAt && (lease.deliveryId === deliveryId || (jobId && lease.jobId === jobId))),
     findJob,
     findBotCatalog,
     findAssistantOptions,
@@ -136,6 +135,8 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
   const mandates = new BotMandateService(deps.workbench, delivery, deps.verifiers, queue, undefined, {
     unitOfWork: deps.unitOfWork,
     mandateRepo,
+    listJobs: deps.listJobs,
+    listProcessLeases: () => deps.sandboxLeaseRepo.listActiveLeases(),
     deliveryRepo,
     findAssistantOptions,
     findTriageItem,
@@ -172,23 +173,8 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
     get botSearch() { return deps.botSearch() },
     get queuedNotes() { return deps.queuedNotes() },
   })
-  mandatesInstance = mandates
 
-  const l1Drafts = new BotL1DraftService(deps.store, undefined, async (params) => {
-    const out = await mandates.issue(params.deliveryId, {
-      requestId: params.requestId,
-      readPaths: params.readPaths,
-      forbiddenDirs: params.forbiddenDirs,
-      writePaths: params.writePaths,
-      requiredVerifierIds: params.requiredVerifierIds,
-      optionalVerifierIds: params.optionalVerifierIds,
-      budget: params.budget,
-      acknowledgeExistingChanges: params.acknowledgeExistingChanges,
-      autoReview: params.autoReview,
-      triageSource: params.triageSource,
-    })
-    return { mandateId: out.mandate.id }
-  })
+  const l1Drafts = new BotL1DraftService(deps.store)
 
   const closure = new MandateClosure(mandates, queue)
   const coordinatorMandates: BotCoordinatorMandateService = new BotCoordinatorMandateService(
@@ -216,43 +202,6 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
           if (current.source.version !== task.source.version) throw new WorkbenchError('CONFLICT', '本机规格或材料已变化。', 409)
         }
       },
-      childDispatcher: async ({ coordinator, child, upstreamFreezeSummaries }) => {
-        if (!child.deliveryId) {
-          throw new WorkbenchError('CONFLICT', `子仓 ${child.projectId} 尚未绑定交付任务。`, 409)
-        }
-        const out = await mandates.issue(child.deliveryId, {
-          requestId: `coord_${coordinator.id.slice(0, 12)}_${child.projectId.slice(0, 12)}_r${child.usedRounds}`,
-          readPaths: child.allowedPaths,
-          forbiddenDirs: [],
-          writePaths: child.allowedPaths,
-          requiredVerifierIds: child.requiredVerifiers,
-          optionalVerifierIds: [],
-          budget: {
-            maxRounds: Math.min(child.budget.maxRounds - child.usedRounds + 1,
-              coordinator.globalBudget.maxTotalRounds - coordinator.usedTotalRounds + 1),
-            verifierTimeoutMs: 10 * 60 * 1000,
-            maxActiveDurationMs: Math.min(child.budget.maxActiveDurationMs - child.usedActiveDurationMs,
-              coordinator.globalBudget.maxTotalActiveDurationMs - coordinator.usedTotalActiveDurationMs, 14_400_000),
-            sameErrorThreshold: 3,
-          },
-          acknowledgeExistingChanges: false,
-          autoReview: { enabled: false },
-          triageSource: null,
-          upstreamFreezeSummaries,
-        }, {
-          coordinatorId: coordinator.id,
-          upstreamSnapshots: snapshots.collect(coordinator, child).refs,
-          assertActive: () => {
-            const current = coordinatorMandates.get(coordinator.id)
-            const live = current.children.find(row => row.projectId === child.projectId)
-            if (!live || live.status !== 'running' || live.usedRounds !== child.usedRounds ||
-                live.deliveryId !== child.deliveryId || current.supersededBy || ['revoked', 'revoking'].includes(current.status)) {
-              throw new WorkbenchError('CONFLICT', '原跨仓授权已失效，禁止签发子委托。', 409)
-            }
-          },
-        })
-        return { mandateId: out.mandate.id }
-      },
     },
   )
 
@@ -270,7 +219,7 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
   }>(
     DOMAIN_EVENT_TYPES.MANDATE_SETTLED,
     async (env) => {
-      await coordinatorMandates.syncFromChildMandate(env.payload.mandate, env.payload.cycle, env.payload.frozenOid, { dispatchDownstream: true })
+      await coordinatorMandates.syncFromChildMandate(env.payload.mandate, env.payload.cycle, env.payload.frozenOid, { dispatchDownstream: false })
     },
     {
       subscriberId: 'child-settlement',

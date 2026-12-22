@@ -68,3 +68,9 @@ export function requiresClosureVerification(item: {
   if (item.closureVerified) return false
   return item.status === 'paused' || item.status === 'revoking_paused'
 }
+
+export function isDeliveryQueueItem(item: {
+  kind: string; ref: { deliveryId?: string | null; mandateId?: string | null }
+}) {
+  return item.kind === 'botMandate' || !!item.ref.deliveryId || !!item.ref.mandateId
+}

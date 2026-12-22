@@ -77,6 +77,7 @@ export interface HomeRow {
 }
 export interface HomeImport {
   id: string
+  removalRevision?: string
   root: string
   name?: string | null
   projectIds?: string[]
@@ -135,6 +136,8 @@ export const importHome = (
     body: { root, sourcePath: sourcePath || undefined, columnMapping, rows }
   })
 export const getHomes = (signal?: AbortSignal) => apiRequest<{ homes: HomeImport[] }>('/api/homes', { signal })
+export const removeHome = (homeId: string, revision: string) =>
+  apiRequest<{ id: string; removed: true }>('/api/home/remove', { body: { homeId, revision } })
 export const bindHome = (
   homeId: string,
   sourceDigest: string,

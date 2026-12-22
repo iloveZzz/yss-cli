@@ -1,6 +1,5 @@
 import { apiRequest } from './workbench'
 import type { BotCheckout } from './workbench-bots'
-import type { PiModel } from './workbench-platform'
 
 export interface DeliveryItem { id: string; text: string; mandatory: boolean; independentReview: boolean }
 export interface DeliverySource { specId: string; title: string; checkout?: BotCheckout; version: string; artifactDigest?: string }
@@ -27,7 +26,6 @@ export interface DeliveryManagement {
   trash?: { at: string; previousStatus: string; by: string }
   reason?: string | null; editReason?: string | null; trashReason?: string | null
 }
-export interface DeliverySummary extends DeliveryManagement { purpose?: DeliveryPurpose; id: string; specId: string; title: string; goal: string | null; status: string; createdAt: string }
 export interface DeliveryAttempt {
   inspect?: string[]
   findings?: { item: string; observation: string; result: 'issue' | 'needsTest' | 'experience' | 'blocked' }[]
@@ -44,11 +42,6 @@ export interface DeliveryFrozen {
   lossless?: boolean; losslessTreeOid?: string | null; patchBlobSha256?: string | null; patchByteLength?: number | null
   changes: { path: string; before: string | null; after: string | null; jobId: string | null
     beforeDescriptor: { mode: number } | null; afterDescriptor: { mode: number } | null }[]
-}
-export interface DeliveryFrozenPatch {
-  deliveryId: string; version: FrozenReference; baseline: string; prefix: string
-  lossless: boolean; losslessTreeOid: string | null; patch: string; byteLength: number
-  acceptance: { passed: boolean; receiptCount: number; latestReceipt: DeliveryReceipt | null }
 }
 export interface DeliveryReceipt {
   requestId: string; source: DeliverySource; frozen: FrozenReference; items: string[]; evidenceIds: string[]
@@ -120,12 +113,6 @@ export interface DeliveryView extends DeliveryManagement {
   reviews: { frozenId: string; jobId: string; clear: boolean; basis: string; reportExcerpt?: string; operator?: string; createdAt?: string }[] | null
   receipts: DeliveryReceipt[] | null
 }
-export interface DeliveryPreview {
-  automatic?: boolean
-  id: string; requestId: string; previewDigest: string
-  plan: { inspect?: string[]; checks?: string[]; project: BotCheckout; baseline: string; candidatePath: string | null; paths: string[]; actualModel: PiModel | null
-    runtimeIdentity: string; prompt: string; round: { edit: boolean; assistantName: string } }
-}
 export interface DeliveryRoundView {
   job: { id: string; status: string; error?: { message: string } }; sessionId: string | null; sessionAvailable: boolean
   messages: { items: { id: number; text: string }[]; hasOlder: boolean }
@@ -137,28 +124,12 @@ const task = (id: string) => `${base}/${encodeURIComponent(id)}`
 const sourceQuery = (specId?: string) => specId ? `?${new URLSearchParams({ specId })}` : ''
 const post = { trackIntent: false as const, retryUncertain: false }
 export const deliveryRequestId = () => crypto.randomUUID().replaceAll('-', '')
-export const listDeliveries = (specId?: string, signal?: AbortSignal, bin: 'active' | 'trash' | 'all' = 'active') =>
-  apiRequest<DeliverySummary[]>(base + '?' + new URLSearchParams({ ...(specId && { specId }), bin }), { signal })
-export const getDeliverySource = (id: string, signal?: AbortSignal) => apiRequest<{ source: DeliverySource; items: DeliveryItem[] }>(`${base}/source/${encodeURIComponent(id)}`, { signal })
 export const getDelivery = (id: string, specId?: string, signal?: AbortSignal) => apiRequest<DeliveryView>(task(id) + sourceQuery(specId), { signal })
-export const createDelivery = (
-  id: string,
-  specId: string,
-  specVersion: string,
-  draft: DeliveryDraft,
-  extra?: { copiedFrom?: { id: string; version: number } },
-) => apiRequest<DeliveryView>(`${base}/create/${id}`, { body: { specId, specVersion, draft, ...extra }, ...post })
+export const prepareAcceptance = (id: string, body: AcceptanceDecision) =>
+  apiRequest<DeliveryAcceptanceRequest>(task(id) + '/acceptance-requests', { body, ...post })
 export const deliveryCommand = <T = unknown>(id: string, body: object) => apiRequest<T>(task(id), { body, ...post })
 const request = (id: string, requestId: string) => `${task(id)}/requests/${encodeURIComponent(requestId)}`
-export const getDeliveryPreview = (id: string, requestId: string, signal?: AbortSignal) => apiRequest<DeliveryPreview>(request(id, requestId), { signal })
-export const sendDelivery = (id: string, preview: DeliveryPreview) => apiRequest<{ jobId: string }>(`${request(id, preview.requestId)}/send`, {
-  body: { automatic:preview.automatic, previewDigest: preview.previewDigest, edit: preview.plan.round.edit }, ...post
-})
 export const reconcileDelivery = (id: string, requestId: string, stop: boolean) =>
   apiRequest<{ state: string }>(`${request(id, requestId)}/${stop ? 'stop' : 'reconcile'}`, { body: {}, ...post })
 export const getDeliveryRound = (id: string, round: string, signal?: AbortSignal) => apiRequest<DeliveryRoundView>(`${task(id)}/rounds/${encodeURIComponent(round)}`, { signal })
-export const getDeliveryFrozen = (id: string, version: string, signal?: AbortSignal, requirePassed = false) =>
-  apiRequest<DeliveryFrozen>(`${task(id)}/frozen/${encodeURIComponent(version)}${requirePassed ? '?requirePassed=1' : ''}`, { signal })
-export const getDeliveryFrozenPatch = (id: string, version: string, requirePassed = false, signal?: AbortSignal) =>
-  apiRequest<DeliveryFrozenPatch>(`${task(id)}/frozen/${encodeURIComponent(version)}/patch${requirePassed ? '?requirePassed=1' : ''}`, { signal })
 export const getDeliveryEvidence = (id: string, evidenceId: string, signal?: AbortSignal) => apiRequest<DeliveryEvidenceDetail>(`${task(id)}/evidence/${encodeURIComponent(evidenceId)}`, { signal })

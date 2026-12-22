@@ -6,7 +6,6 @@ import { useDraftStorage } from './draft-storage'
 import { OperationNotSent, useOperations } from './operation-receipts'
 import { resolveNotification, unavailableNotice, type NotificationReceipt } from './notification-target'
 import { watch } from 'vue'
-import { useMandates } from './mandates'
 import { overview, catalog, row, rows, str, busyRound, errorText, decisionOf, type Row } from './mobile-data'
 import { useDispatch } from './dispatch'
 import { useDeliveries } from './delivery'
@@ -50,7 +49,6 @@ export interface HostRuntimeView {
   pushBound?: boolean
   matters?: Row[]
   capabilities?: Row
-  supportsDispatch: boolean
   platform: string
   stalled: boolean
   synced: boolean
@@ -69,8 +67,6 @@ export interface HostRuntimeView {
     conversations: Array<Record<string, unknown>>
     version: number
   } | null
-  l1Drafts: Array<Record<string, unknown>>
-  deliveries: Array<Record<string, unknown>>
   specs: Array<Record<string, unknown>>
   recentAudit: Array<Record<string, unknown>>
 }
@@ -172,7 +168,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
   }
   const origin = ref<'inbox' | 'bots' | 'tasks' | 'hosts'>('inbox')
   const selected = ref<OverviewItemView>()
-  const engineering = ref(false)
   const inFlight = reactive(new Set<string>())
   const uncertain = reactive(new Set<string>())
   const filteredHosts = computed(() =>
@@ -271,14 +266,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
     },
     () => securityEpoch,
   )
-  const mandates = useMandates({
-    submit: operations.submit,
-    hosts,
-    clients,
-    available,
-    refresh: refreshHostData,
-    unlock: ensureL2Window,
-  })
   const delivery = useDeliveries({
     hosts,
     clients,
@@ -402,7 +389,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
     activeHost = id
   }
   watch(() => delivery.state.host, selectAuthority, { flush: 'sync' })
-  watch(() => mandates.state.target?.host, selectAuthority, { flush: 'sync' })
   function clearAllL2Windows() {
     securityEpoch++
     for (const h of Object.values(hosts)) {
@@ -527,7 +513,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
     cockpit.projection = null
     maskEpoch++
     delivery.invalidate()
-    mandates.close()
     if (hostList.value.length || pairing.value) privacyBlurred.value = appLocked.value = true
     pairing.value = undefined
     globalToast.value = null
@@ -647,7 +632,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
         cockpit.loading = false
       }
       if (delivery.state.host === id) delivery.invalidate()
-      if (mandates.state.target?.host === id) mandates.close()
     },
   })
   const { persistHosts, pairHostWithUri, reconnect } = connections
@@ -694,7 +678,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
           securityEpoch++
           entry.authority++
           if (delivery.state.host === profile.hostId) delivery.invalidate()
-          if (mandates.state.target?.host === profile.hostId) mandates.close()
           entry.profile = { ...entry.profile, highPrivilege: notice.highPrivilege }
           entry.syncing = false
           void persistHosts()
@@ -752,7 +735,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
     operations.purge(hostId)
     void outbox.purge(hostId)
     delivery.purge(hostId)
-    if (mandates.state.target?.host === hostId) mandates.close()
     if (pendingDeepLinkPlaceholder.value?.hostId === hostId) cancelLink()
     void persistHosts()
     if (reason) revokedBanner.value = '主机「' + label + '」已撤销配对，请重新配对。'
@@ -787,12 +769,10 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
       } catch {}
       return undefined
     }
-    const [inbox, bots, l1, list, snap, matters, marks] = await Promise.all(
+    const [inbox, bots, snap, matters, marks] = await Promise.all(
       [
         '/api/bots/overview',
         '/api/bots',
-        '/api/l1-drafts',
-        '/api/bots/deliveries',
         '/api/workbench/catalog',
         '/api/bots/mobile-matters',
         ...(entry.capabilities?.personal===1?['/api/mobile/self/marks']:[]),
@@ -811,6 +791,7 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
       if(marks) entry.marks=rows(marks.marks)
     }
     if (entry.synced) entry.overviewItems = overview(hostId, rows(inbox?.items))
+      .filter(item => !item.deliveryId && !item.mandateId && !item.coordinator && !item.draftId)
     if (bots) entry.botsCatalog = catalog(bots)
     const device = row(self?.device)
     if (currentDevicePlatform() === 'ios') {
@@ -828,7 +809,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
       void syncPush(hostId)
       void reportPushState(hostId)
     }
-    entry.supportsDispatch = entry.capabilities?.deliveryPreview === 1
     entry.matters =
       entry.capabilities?.matters === 1 && Array.isArray(matters?.items) ? rows(matters.items) : undefined
     entry.syncError =
@@ -836,13 +816,9 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
         ? '待办未同步'
         : !entry.botsCatalog || !bots
           ? '助手目录未同步'
-          : !list
-            ? '交付记录未同步'
-            : ''
+          : ''
     entry.platform = str(self.platform)
     entry.recentAudit = rows(self.recentAudit)
-    if (l1) entry.l1Drafts = rows(l1.items)
-    if (list) entry.deliveries = rows(list.items ?? list.deliveries ?? list)
     if (snap) entry.specs = rows(snap.specs)
     if (bots || snap) entry.projects = rows(bots?.projects ?? snap?.projects)
     void operations.check(hostId)
@@ -1215,32 +1191,11 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
     if (!hosts[item.hostId]) return
     selectAuthority(item.hostId)
     cancelLink()
-    if (item.coordinator) {
-      globalError.value =
-        hostDisplayLabel(item.hostId) + ' · ' + item.title + ' · 请在桌面原交付中办理协调授权。'
+    if (item.coordinator || item.deliveryId || item.mandateId || item.draftId) {
+      failed('请在桌面 Bot 总览核对待办。')
       return
     }
-    if (item.deliveryId || item.draftId) {
-      if (activeTab.value === 'cockpit') resetConversation()
-      engineering.value = true
-      activeTab.value = 'bots'
-      if (item.draftId) {
-        await mandates.open({
-          host: item.hostId,
-          id: item.draftId,
-          kind: 'draft',
-          deliveryId: item.deliveryId ?? '',
-        })
-      } else if (item.deliveryId && item.mandateId && item.section === 'pending') {
-        await mandates.open({
-          host: item.hostId,
-          id: item.mandateId,
-          kind: 'mandate',
-          version: item.mandateVersion,
-          deliveryId: item.deliveryId,
-        })
-      } else if (item.deliveryId) await delivery.open(item.hostId, item.deliveryId, item.roundRequest)
-    } else if (item.conversationId) {
+    if (item.conversationId) {
       await openConversation(item.hostId, item.conversationId, item)
     } else failed('此事项缺少定位信息，请回到工作台核对。')
   }
@@ -1470,7 +1425,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
       clients.get(id) === client &&
       available(id) &&
       activeTab.value === 'bots' &&
-      !engineering.value &&
       selectedHostFilter.value === filter
     inFlight.add(key)
     try {
@@ -1957,7 +1911,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
         cancelLink()
         notificationHistory.value = null
         if (cockpit.hostId) leaveCockpit()
-        mandates.close()
         delivery.close()
         diagnosticHost.value = id
         activeTab.value = 'hosts'
@@ -1978,56 +1931,8 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
         (!params.has('itemId') || i.id === params.get('itemId')),
     )
     const item = matches.length === 1 ? matches[0] : undefined
-    if (params.has('mandateId')) {
-      const target = params.get('mandateId')!
-      checkingLink = params
-      const reply = await client
-        .request<Row>({ method: 'GET', path: '/api/mandates/' + encodeURIComponent(target) })
-        .catch(() => null)
-      if (checkingLink === params) checkingLink = undefined
-      if (!valid() || !reply) return
-      const mandate = row(reply?.body?.mandate)
-      if (
-        !str(mandate.deliveryId) ||
-        (params.has('deliveryId') && mandate.deliveryId !== params.get('deliveryId')) ||
-        mandate.status !== 'suspended' ||
-        mandate.id !== target ||
-        !params.has('cardVersion') ||
-        String(mandate.version) !== params.get('cardVersion')
-      ) {
-        historyPage(
-          mandate.id === target && mandate.status !== 'suspended'
-            ? {
-                hostId: id,
-                status: str(mandate.status),
-                title: '原授权记录',
-                summary: str(mandate.reason, '请在原交付记录核对后续处理。'),
-                at: str(mandate.updatedAt),
-              }
-            : unavailableNotice(id, '原挂起卡已变化或版本不明，请从交付记录核对。'),
-        )
-        return
-      }
-      cancelLink()
-      const existing = mandates.state.target
-      if (
-        existing?.host === id &&
-        existing.id === target &&
-        existing.version === params.get('cardVersion') &&
-        mandates.state.verified
-      )
-        return
-      if (activeTab.value === 'cockpit') resetConversation()
-      engineering.value = true
-      activeTab.value = 'bots'
-      await mandates.open({
-        host: id,
-        id: target,
-        kind: 'mandate',
-        version: params.get('cardVersion')!,
-        deliveryId: str(mandate.deliveryId),
-      })
-      return
+    if (params.has('mandateId') || (params.has('deliveryId') && !params.has('conversationId'))) {
+      return historyPage(unavailableNotice(id, '工程任务已退役。如仍有待办，请在桌面 Bot 总览核对。'))
     }
     if (params.has('jobId') || params.has('conversationId')) {
       checkingLink = params
@@ -2108,14 +2013,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
       selectAuthority(id)
       notificationHistory.value = null
       delivery.close()
-      const existing = mandates.state.target
-      if (
-        !existing ||
-        existing.host !== id ||
-        existing.id !== params.get('mandateId') ||
-        existing.version !== params.get('cardVersion')
-      )
-        mandates.close()
       if (!cockpit.hostId) activeTab.value = 'inbox'
       link = params
       pendingDeepLinkPlaceholder.value = {
@@ -2221,7 +2118,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
     ready,
     storageOK,
     origin,
-    engineering,
     selected,
     filteredHosts,
     pending,
@@ -2295,7 +2191,6 @@ export const useMobileHubStore = defineStore('mobile-hub', () => {
     stopScope,
     stopping,
     stopReceipts,
-    mandates,
     bootstrap,
     dispose,
   }

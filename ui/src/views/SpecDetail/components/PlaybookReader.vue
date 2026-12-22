@@ -17,7 +17,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   filter: [question?: Question]; clear: []; back: []; source: []; open: [id?: string]
-  preview: [item: ReaderResource]; clause: [id: string]
+  resource: [path: string]; preview: [item: ReaderResource]; clause: [id: string]
 }>()
 const root = ref<HTMLElement>()
 const index = ref<HTMLElement>()
@@ -28,11 +28,26 @@ const narrow = computed(() => width.value > 0 && width.value < 750)
 const single = ref(!!props.fact)
 const query = ref('')
 const keyword = computed(() => query.value.trim().toLowerCase())
-const scope = computed(() => props.doc.evidence.filter(row => !props.clause || row.clauses.includes(props.clause)))
+const scope = computed(() => {
+  const rows = props.doc.evidence.filter(row => !props.clause || row.clauses.includes(props.clause))
+  if (!props.clause || props.question !== 'agreement') return rows
+  const clause = [...props.doc.frs, ...props.doc.acs].find(row => row.id === props.clause)
+  if (!clause) return rows
+  const rules = props.doc.frs.filter(row => clause.frRefs?.includes(row.id))
+  const original = [clause.summary, ...rules.map(row => row.summary)].join('\n\n')
+  return [{
+    id: 'clause:' + clause.id, stages: ['spec'], kind: '本版条款', title: clause.title,
+    source: [props.doc.sourcePath, clause.line && '第 ' + clause.line + ' 行'].filter(Boolean).join(' · '),
+    clauses: [clause.id, ...rules.map(row => row.id)], original, version: props.doc.version, observation: original,
+  } satisfies Evidence, ...rows]
+})
+const hasDecision = computed(() => scope.value.some(row => groupOf(row) === '业务决定'))
+const attachments = computed(() => props.team ? [] :
+  props.doc.attachments?.filter(row => !props.clause || row.clauses.includes(props.clause)) ?? [])
 const links = computed(() => props.team ? [] : forClause(props.doc.inline,props.clause))
 const sample = computed(() => links.value.find(row => row.kind === 'prototype') ?? links.value[0])
 const multiple = computed(() => links.value.filter(link => link.kind === sample.value?.kind).length > 1)
-const showLinks = computed(() => props.question === 'prototype' && sample.value)
+const showLinks = computed(() => props.question === 'prototype' && (sample.value || attachments.value.length))
 const selected = computed(() => props.question && questions[props.question])
 const groups = computed(() => {
   const allowed: readonly Group[] = selected.value?.groups ?? categories
@@ -77,12 +92,12 @@ function move(row: Evidence, step: number) {
     .find(el => el.dataset.record === next.id)
   target?.focus()
   keyboardTarget = next.id
-  emit('open',next.id)
+  emit('open',next.id.startsWith('clause:') ? undefined : next.id)
 }
 function pick(row: Evidence) {
   keyboardTarget = ''
   single.value = true
-  emit('open',row.id)
+  emit('open',row.id.startsWith('clause:') ? undefined : row.id)
   if (narrow.value) nextTick(() => detail.value?.focus({ preventScroll:true }))
 }
 function directory() {
@@ -95,6 +110,7 @@ function clear() {
   emit('clear')
   nextTick(() => search.value?.focus())
 }
+watch([() => props.clause, () => props.question], () => { query.value = '' })
 watch([() => props.question, () => props.clause, keyword], () => {
   single.value = false
   expanded.value = props.question || keyword.value ? [...categories] : []
@@ -140,13 +156,17 @@ function searchFor(value: string) {
         </div>
         <ReaderSearch ref="search" :model-value="query" placeholder="查找证据、出处或条款" :active="active && !sheet" @update:model-value="searchFor" />
       </header>
-      <div v-if="showLinks && sample" class="available">
+      <p v-if="question === 'agreement' && !hasDecision" class="border-b px-5 py-2 text-xs text-muted-foreground" role="status">
+        当前可查范围内没有决定记录。正文记载仅供核对。
+      </p>
+      <div v-if="showLinks" class="available">
         <div><Link2 :size="17" />
-          <strong :title="sample.label">{{ multiple ? '本规格登记的材料' : sample.label }}</strong>
-          <small v-if="sample.image">静态参考图</small>
-          <small v-else-if="!multiple && sample.version">{{ sample.version }}</small>
+          <strong :title="sample?.label">{{ multiple || !sample ? '本规格登记的材料' : sample.label }}</strong>
+          <small v-if="links.length">{{ links.length }} 个入口</small>
+          <small v-if="sample?.image">静态参考图</small>
+          <small v-else-if="!multiple && sample?.version">{{ sample.version }}</small>
         </div>
-        <SpecResources :items="links" primary @preview="emit('preview',$event)" />
+        <SpecResources :items="links" :attachments="attachments" primary @preview="emit('preview',$event)" />
       </div>
       <div v-if="current" class="records">
         <nav v-show="!narrow || !single" ref="index" class="reader-index" aria-label="证据目录">
@@ -172,7 +192,7 @@ function searchFor(value: string) {
         <article v-show="!narrow || single" ref="detail" tabindex="-1" class="reader-article" aria-label="证据详情">
           <Button v-if="narrow" variant="outline" class="mb-4" @click="directory"><ArrowLeft />证据目录</Button>
           <EvidenceDetail :key="current.id" :item="current" :doc="doc" :clause="clause" :team="team"
-            :links="showLinks ? [] : links" :comparable="compare.length>0" @sheet="openSheet" @source="emit('source')"
+            :links="showLinks ? [] : links" :comparable="compare.length>0" @sheet="openSheet" @resource="emit('resource',$event)" @source="emit('source')"
             @clause="emit('clause',$event)" @preview="emit('preview',$event)" />
         </article>
       </div>

@@ -74,7 +74,7 @@ function retrySources() {
 </script>
 
 <template>
-  <ModalDialog v-model="open" title="仓库来源" :busy="saving" :style="{ width: 'min(620px, calc(100% - 24px))' }">
+  <ModalDialog v-model="open" title="仓库来源" class="source-dialog" :busy="saving" :style="{ width: 'min(620px, calc(100% - 24px))' }">
     <p :id="headingId" class="muted source-intro">默认来源随工程配置。可按工程纳入或撤回额外远端。</p>
     <div ref="source-list" class="source-list" role="region" :aria-labelledby="headingId" :aria-busy="loading || saving" tabindex="0">
       <LoadingSkeleton v-if="loading && !sources" label="正在读取仓库来源" variant="detail" :rows="3" />
@@ -135,7 +135,8 @@ function retrySources() {
 
 <style scoped>
 .source-intro { margin-block-end: 10px; }
-.source-list { display: grid; gap: 11px; min-height: 100px; max-height: min(51dvh, 520px); overflow: auto; padding: 5px 3px 8px; }
+:global(.workbench-dialog.source-dialog) { display: flex; flex-direction: column; height: min(580px, 80dvh); }
+.source-list { display: grid; align-content: start; flex: 1; gap: 11px; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 5px 3px 8px; }
 .source-project { min-width: 0; padding: 4px 10px 8px; border: 1px solid var(--yss-colors-border); border-radius: var(--brand-border-radius); }
 .source-project legend { max-width: 100%; padding: 0 5px; font-weight: 600; overflow-wrap: anywhere; }
 .project-issue { margin: 4px 3px 5px; color: var(--brand-color-text-secondary); overflow-wrap: anywhere; }

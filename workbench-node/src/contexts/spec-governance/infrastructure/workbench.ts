@@ -69,6 +69,17 @@ export function specMetadata(text: string) {
   return block ? metadata.parse(parseJson(block[1])) : undefined
 }
 
+// A few historical documents used "research" for a supplementary report. Keep
+// that compatibility limited to reading. Registration and approval stay strict.
+const readingMetadata = metadata.extend({
+  resources: z.array(resource.or(resource.extend({ kind: z.literal('research') })
+    .transform(row => ({ ...row, kind: 'supplement' as const })))).max(100).optional(),
+})
+export function readerMetadata(text: string): ReturnType<typeof specMetadata> {
+  const block = text.match(metadataBlock)
+  return block ? readingMetadata.parse(parseJson(block[1])) : undefined
+}
+
 // The offline reader also accepts a conventional main document. The
 // fallback defines its scope only. It is never a confirmation in itself.
 function candidateMetadata(path: string, text: string) {
@@ -547,7 +558,7 @@ export class Workbench {
     }
     if (options?.interactionOnly) {
       const source = markdown(root, String(spec.sourcePath))
-      const linked = resolvedResources(spec, specMetadata(source.text), root).get('local:' + sourcePath)
+      const linked = resolvedResources(spec, readerMetadata(source.text), root).get('local:' + sourcePath)
       if (linked?.kind !== 'interaction') throw notFound('目标文档不可读。')
     }
     const bytes = readLocal(projectFile(root, sourcePath), 2 * 1024 * 1024)

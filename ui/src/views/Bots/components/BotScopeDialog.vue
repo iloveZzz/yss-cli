@@ -7,7 +7,7 @@ import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -359,17 +359,17 @@ async function toggleDetails(value: boolean) {
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="value => { if (!busy) open = value }">
-    <DialogContent class="bot-run-dialog" :show-close-button="!busy"
+  <Sheet :open="open" @update:open="value => { if (!busy) open = value }">
+    <SheetContent side="right" class="bot-run-sheet" :show-close-button="!busy"
       :aria-busy="busy" @escape-key-down="busy && $event.preventDefault()" @interact-outside.prevent
       @close-auto-focus="emit('returnFocus', $event)">
-      <DialogHeader class="bot-run-header">
+      <SheetHeader class="bot-run-header">
         <span class="bot-run-header-icon" aria-hidden="true"><Settings2 :size="20" /></span>
         <div class="min-w-0 space-y-1">
-          <DialogTitle class="text-lg leading-tight font-semibold">运行设置</DialogTitle>
-          <DialogDescription>{{ channelOwner ? '未单独设置的访问权限跟随频道。' : '只修改当前话题。未单独设置的项目、权限和运行选项跟随助手。' }}</DialogDescription>
+          <SheetTitle class="text-lg leading-tight font-semibold">运行设置</SheetTitle>
+          <SheetDescription>{{ channelOwner ? '未单独设置的访问权限跟随频道。' : '只修改当前话题。未单独设置的项目、权限和运行选项跟随助手。' }}</SheetDescription>
         </div>
-      </DialogHeader>
+      </SheetHeader>
       <div v-if="conv" ref="scrollArea" class="bot-run-scroll">
         <RunInheritance v-if="inheritance" :conversation="conv" :projects="projects" :choices="choices"
           :disabled="locked" @choose="choose" />
@@ -868,7 +868,7 @@ async function toggleDetails(value: boolean) {
             </CollapsibleContent>
           </Collapsible>
       </div>
-      <DialogFooter class="bot-run-actions">
+      <SheetFooter class="bot-run-actions">
         <label v-if="switchKey" class="mr-auto flex max-w-sm items-center gap-2 text-xs leading-5">
           <Checkbox v-model="confirmed" :disabled="locked" />
           <span>确认在本话题切换到新上下文。原消息可回看，旧工程材料和授权不会带入。</span>
@@ -877,25 +877,23 @@ async function toggleDetails(value: boolean) {
           <Button v-if="canChange || operation" type="button"
             :disabled="accessOnly ? accessLocked || !accessChanged : locked || !canAdoptScope"
             @click="emit('saveScope', choices, confirmed, accessOnly)">{{ operation ? '正在采用…' : '采用设置' }}</Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>
+      </SheetFooter>
+    </SheetContent>
+  </Sheet>
 </template>
 
 <style>
-.bot-run-dialog[data-slot="dialog-content"] {
+.bot-run-sheet[data-slot="sheet-content"] {
   --bot-run-padding: 24px;
-  width: min(calc(100% - 32px), 584px);
+  width: min(100%, 584px);
   max-width: none;
-  max-height: calc(100dvh - 32px);
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100dvh;
   gap: 0;
   padding: 0;
-  overflow: clip;
-  border-radius: 14px;
+  overflow: hidden;
 }
 
-.bot-run-dialog [data-slot="dialog-close"] {
+.bot-run-sheet [data-slot="sheet-close"] {
   inset-block-start: 15px;
   inset-inline-end: 15px;
   display: grid;
@@ -909,9 +907,10 @@ async function toggleDetails(value: boolean) {
   opacity: 1;
 }
 
-.bot-run-dialog [data-slot="dialog-close"]:hover { background: var(--color-accent); color: var(--color-foreground); }
+.bot-run-sheet [data-slot="sheet-close"]:hover { background: var(--color-accent); color: var(--color-foreground); }
 
-.bot-run-dialog .bot-run-header {
+.bot-run-sheet .bot-run-header {
+  flex: none;
   flex-direction: row;
   align-items: center;
   gap: 12px;
@@ -933,8 +932,8 @@ async function toggleDetails(value: boolean) {
 }
 
 .bot-run-scroll {
+  flex: 1;
   min-height: 0;
-  max-block-size: 100%;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1202,7 +1201,10 @@ async function toggleDetails(value: boolean) {
 .bot-run-details-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 6px 2px 0; }
 .bot-run-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
-.bot-run-dialog .bot-run-actions {
+.bot-run-sheet .bot-run-actions {
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
   flex-direction: row;
   justify-content: flex-end;
   gap: 8px;
@@ -1212,11 +1214,11 @@ async function toggleDetails(value: boolean) {
 }
 
 @media (max-width: 540px) {
-  .bot-run-dialog[data-slot="dialog-content"] { --bot-run-padding: 16px; }
+  .bot-run-sheet[data-slot="sheet-content"] { --bot-run-padding: 16px; }
   .bot-run-project { grid-template-columns: minmax(0, 1fr); }
   .bot-run-project > .bot-run-section-label { min-height: 0; }
   .bot-run-project-select, .bot-run-details-trigger, .bot-run-actions button { min-height: 44px; }
-  .bot-run-dialog [data-slot="dialog-close"] { width: 44px; height: 44px; inset-block-start: 12px; inset-inline-end: 8px; }
+  .bot-run-sheet [data-slot="sheet-close"] { width: 44px; height: 44px; inset-block-start: 12px; inset-inline-end: 8px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .bot-run-permission { transition: background-color 130ms ease-out; }

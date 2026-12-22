@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
+import { confirmationTool } from '@yss/protocol/contracts/bot-process.js'
 import { ChevronDown, ChevronRight } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
@@ -69,7 +70,7 @@ const state = computed(() => {
   if (props.row.status === 'waitingInput') return props.terminal ? '已中断' : '待你答复'
   if (running.value || props.row.status === 'pending')
     return props.terminal ? '已中断' : running.value ? '执行中' : '等待执行'
-  if (props.row.status === 'canceled' || props.row.status === 'cancelled') return '已停止'
+  if (['canceled', 'cancelled', 'stopped'].includes(props.row.status)) return '已停止'
   if (props.row.status === 'interrupted') return '已中断'
   return props.row.error || activityFailed(props.row) ? '失败' : '已完成'
 })
@@ -87,7 +88,7 @@ const sourceLabel = computed(() =>
   props.row.toolSource ? toolSourceLabels[props.row.toolSource] : undefined
 )
 const durationLabel = computed(() => {
-  if (running.value || typeof props.row.durationMs !== 'number' || !Number.isFinite(props.row.durationMs) || props.row.durationMs < 0)
+  if (confirmationTool(props.row.operation) || running.value || typeof props.row.durationMs !== 'number' || !Number.isFinite(props.row.durationMs) || props.row.durationMs < 0)
     return undefined
   return props.row.durationMs < 1000
     ? `${Math.round(props.row.durationMs)}ms`
@@ -97,7 +98,8 @@ const detail = computed(() => {
   const candidate = props.row.displayPath
     ?? props.row.path
     ?? (props.row.text && props.row.text !== props.row.error ? props.row.text : '')
-  return candidate === 'piTool' ? '' : candidate
+  if (candidate === 'piTool') return ''
+  return props.row.operation === 'channel_home' ? candidate.replace(/^(?:read|ls|list|search|grep|find|glob)\s*·\s*(?:path=)?/, '') : candidate
 })
 const diagnosticSummary = computed(() => {
   const primary = (props.row.error || props.row.hint || '').trim()

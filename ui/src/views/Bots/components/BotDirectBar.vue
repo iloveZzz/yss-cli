@@ -2,7 +2,7 @@
 import { computed, nextTick, shallowRef } from 'vue'
 import { ContactRound, Ellipsis, LoaderCircle, Monitor, RotateCcw, SlidersHorizontal, Square } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogSnapshot } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import type { Assistant, BotRound } from '@/services/workbench-bots'
 import { BotLiveAvatar } from '@/features/appearance'
@@ -32,6 +32,7 @@ const emit = defineEmits<{
 }>()
 const sleeping = shallowRef(false)
 const pane = shallowRef<'assistant' | 'service'>()
+const { displayed: displayedPane, release } = useDialogSnapshot(() => pane.value)
 const primary = computed(() => {
   if (props.offline) return { state: '服务中断', tone: 'text-destructive', label: '检查服务', icon: Monitor, action: 'service' }
   if (props.active) return { state: props.stopping ? '停止核对中' : props.active.status === 'waitingInput' ? '等待答复' : '回复中',
@@ -55,6 +56,7 @@ function inspect(which: 'assistant' | 'service', event?: Event) {
   void nextTick(() => { pane.value = which })
 }
 function restore(event: Event) {
+  release()
   if (origin?.isConnected) { event.preventDefault(); origin.focus() }
   origin = undefined
 }
@@ -93,10 +95,10 @@ function restore(event: Event) {
   <Dialog :open="!!pane" @update:open="!$event && (pane = undefined)">
     <DialogContent class="sm:max-w-md" @close-auto-focus="restore">
       <DialogHeader>
-        <DialogTitle>{{ pane === 'assistant' ? '助手信息' : '本机执行状态' }}</DialogTitle>
+        <DialogTitle>{{ displayedPane === 'assistant' ? '助手信息' : '本机执行状态' }}</DialogTitle>
         <DialogDescription>{{ service }}</DialogDescription>
       </DialogHeader>
-      <div v-if="pane === 'assistant'" class="space-y-2 text-sm break-words">
+      <div v-if="displayedPane === 'assistant'" class="space-y-2 text-sm break-words">
         <div class="flex items-center gap-2"><BotAvatar :avatar="assistant.settings.avatar" :identity="assistant.id" :size="32" />
           <strong>{{ assistant.settings.name }}</strong></div>
         <p v-if="assistant.settings.title !== assistant.settings.name">{{ assistant.settings.title }}</p>
@@ -106,7 +108,7 @@ function restore(event: Event) {
       <p v-else class="text-sm">检查服务只更新连接与运行状态，输入会保留，恢复后不会自动重发。</p>
       <DialogFooter>
         <Button type="button" variant="outline" @click="pane = undefined">返回</Button>
-        <Button v-if="pane === 'assistant'" type="button" @click="pane = undefined; emit('scope', $event)">运行设置</Button>
+        <Button v-if="displayedPane === 'assistant'" type="button" @click="pane = undefined; emit('scope', $event)">运行设置</Button>
         <Button v-else type="button" @click="emit('check')">重新检查</Button>
       </DialogFooter>
     </DialogContent>

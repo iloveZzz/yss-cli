@@ -35,6 +35,7 @@ export function roundTiming(agentStartedAt: number | null) {
     }
     if (opens) {
       // GUI approval can emit both inputRequested and botGuiApproval for the same request.
+      if (requested.has(id)) return
       waitingSince ??= at
       requested.add(id)
       pending.add(id)
@@ -50,12 +51,14 @@ export function roundTiming(agentStartedAt: number | null) {
 
   function snapshot(terminal: boolean) {
     const end = terminal ? finishedAt : null
-    const stoppedAt = waitingSince ?? end
+    const now = end ?? Date.now()
+    const stoppedAt = waitingSince ?? now
     const running = !terminal && waitingSince === null && start !== null && !incomplete
     const activeMs = incomplete || start === null || (terminal && end === null)
       ? null
-      : (stoppedAt ?? Date.now()) - start - waitedMs
+      : stoppedAt - start - waitedMs
     return {
+      waitedMs: activeMs === null || activeMs < 0 || stoppedAt > now ? null : waitedMs + now - stoppedAt,
       activeMs: activeMs !== null && activeMs >= 0 ? activeMs : null,
       running,
       finishedAt: end === null ? null : new Date(end).toISOString(),

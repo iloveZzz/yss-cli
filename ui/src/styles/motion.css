@@ -20,6 +20,10 @@
   pointer-events: none !important;
   interactivity: inert;
 }
+:root [data-slot='dialog-content'][data-state='closed'] {
+  height: var(--dialog-exit-height, revert-layer);
+  width: var(--dialog-exit-width, revert-layer);
+}
 :root [data-slot='dialog-scroll-content'][data-state='closed'] {
   /* Its parent overlay already supplies the fade. */
   opacity: 1;

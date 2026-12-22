@@ -77,12 +77,13 @@ function assertDelegationMutationAllowed(ctx: BotsRoutesContext, request: Reques
   }
 }
 
-function assertLocalAdmin(ctx: BotsRoutesContext, request: Request, message: string): void {
+function assertLocalAdmin(ctx: BotsRoutesContext, request: Request, message: string) {
   requireBotDetail(request)
   const view = ctx.sessionView(request.get('authorization'))
   if (view?.kind !== 'owner' && view?.kind !== 'local') {
     throw new WorkbenchError('FORBIDDEN', message, 403)
   }
+  return view
 }
 
 export function registerBotDelegationRoutes(app: Express, ctx: BotsRoutesContext): void {
@@ -283,6 +284,16 @@ export function registerBotDelegationRoutes(app: Express, ctx: BotsRoutesContext
     const failed = results.flatMap((r,n)=>r.status==='fulfilled'?[]:
       n===0?selected.map(i=>i.task.id):[rounds[n-1].id])
     return { requested: true, failed, partial: results.some(r => r.status === 'rejected'), targets: items.filter(i => i.included).map(i => i.id) }
+  }))
+
+  app.post('/api/bots/delegations/:id([0-9a-f]{32})/remove-attention', ctx.localRead(async request => {
+    const view = assertLocalAdmin(ctx, request, '移除委派待办仅限本机有权用户。')
+    if (view.jobId || view.specId || view.readOnly) {
+      throw new WorkbenchError('FORBIDDEN', '只读或单项入口不能移除委派待办。', 403)
+    }
+    const parsed = z.object({ revision: fingerprint }).strict().safeParse(request.body)
+    if (!parsed.success) throw new WorkbenchError('INVALID_INPUT', '缺少有效的委派待办版本。', 400)
+    return ctx.botDelegation.removeAttention(request.params.id, parsed.data.revision)
   }))
 
   // Cancel single delegation (+ cascade descendants); permitted during `stalled`

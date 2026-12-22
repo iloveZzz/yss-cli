@@ -298,13 +298,8 @@ function onSourceEscape(event: KeyboardEvent) {
                   :current="source.kind === 'file' && selectedSource === source.number ? currentEvidence : undefined"
                 />
               </template>
-              <div v-if="(source.kind === 'command' && jobId) || (source.kind === 'file' && jobId && completedEventId) || selectedSource === source.number"
+              <div v-if="(source.kind === 'file' && jobId && completedEventId) || selectedSource === source.number"
                 class="conversation-source-actions">
-                <Button v-if="source.kind === 'command' && jobId" as-child variant="link" size="sm">
-                  <RouterLink :to="{ path: '/jobs/' + jobId, query: { detail: '1', tab: 'log', activity: String(source.activityId) } }">
-                    查看命令日志
-                  </RouterLink>
-                </Button>
                 <Button v-if="source.kind === 'file' && jobId && completedEventId && selectedSource !== source.number"
                   type="button" variant="link" size="sm" @click="selectSource(source.number)">
                   查看当前版本

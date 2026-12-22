@@ -1,3 +1,5 @@
+import { hasUnknownResult } from '../chat-history.js'
+export { hasUnknownResult } from '../chat-history.js'
 import type { BotDirectoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
 import { terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { WorkbenchError, sha256 } from '../../../../protocol.js'
@@ -70,16 +72,6 @@ export function historicalTurns(jobs: ModelRow[], currentId?: string) {
 export function matterOf(job: ModelRow) {
   const id = row(job.bot).matterId
   return typeof id === 'string' ? id : null
-}
-
-export function hasUnknownResult(job: ModelRow, evidence: ModelRow | null | undefined) {
-  const bot = row(job.bot)
-  return (
-    job.status === 'recoveryRequired' || !!bot.gitPending || !!bot.gitPushPending ||
-    (Array.isArray(evidence?.uncertainPaths) && evidence.uncertainPaths.length > 0) ||
-    (bot.accessMode === 'requestEdit' && row(bot.writeApproval).status === 'approved' && !evidence?.captured) ||
-    (bot.edit === true && (evidence?.captured !== true || typeof evidence.changeCount !== 'number'))
-  )
 }
 
 export function readLatestAgentText(store: WorkbenchStore, jobId: string): string {

@@ -93,12 +93,25 @@ function truncateInline(value: string, maxLen = 140): string {
   return `${compact.slice(0, maxLen - 1)}…`
 }
 
-function summarizePiToolCall(op: string, rawArgs: unknown): { displayPath?: string, message?: string } {
+function summarizePiToolCall(op: string, rawArgs: unknown): { displayPath?: string, message?: string, projectLabel?: string } {
   if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) return {}
   const args = rawArgs as Record<string, unknown>
   const str = (key: string): string => {
     const val = args[key]
     return typeof val === 'string' && val.trim() ? val.trim() : ''
+  }
+
+  if (op === 'channel_home') {
+    const action = str('action')
+    if (!['select', 'list', 'search', 'read'].includes(action)) return {}
+    const project = str('project')
+    const path = str('path')
+    return {
+      message: action,
+      ...(/^[\p{L}\p{N}._ -]{1,128}$/u.test(project) ? { projectLabel: project } : {}),
+      ...(path && !/^(?:[/\\~]|[a-z]:)|(?:^|[/\\])\.\.(?:[/\\]|$)/i.test(path)
+        ? { displayPath: truncateInline(path, 320) } : {}),
+    }
   }
 
   if (op === 'home_workspace') {
@@ -1557,7 +1570,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       let itemSeq = 0
       let currentReasoning: { id: string, text: string, startedAt: number } | null = null
       let currentMessage: { id: string, text: string } | null = null
-      const toolCallMeta = new Map<string, { displayPath?: string, message?: string, startedAt: number }>()
+      const toolCallMeta = new Map<string, ReturnType<typeof summarizePiToolCall> & { startedAt: number }>()
 
       const closeReasoning = () => {
         if (!currentReasoning) return
@@ -1884,6 +1897,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
               source,
               status: 'running',
               ...(summary.displayPath ? { displayPath: summary.displayPath } : {}),
+              ...(summary.projectLabel ? { projectLabel: summary.projectLabel } : {}),
               ...(summary.message ? { message: summary.message } : {}),
             })
             continue
@@ -1919,6 +1933,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
               ...(errorMeta.exitCode !== undefined ? { exitCode: errorMeta.exitCode } : {}),
               ...(durationMs !== undefined ? { durationMs } : {}),
               ...(prev?.displayPath ? { displayPath: prev.displayPath } : {}),
+              ...(prev?.projectLabel ? { projectLabel: prev.projectLabel } : {}),
               ...(prev?.message ? { message: prev.message } : {}),
             })
             continue

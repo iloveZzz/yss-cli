@@ -182,109 +182,6 @@ export interface MandateDetailView {
   queueItem: StoredQueueItem | null
 }
 
-export interface StoredTriageBinding {
-  id: string
-  deliveryId: string
-  specId: string
-  version: number
-  status: 'active' | 'unbound' | 'auth_revoked'
-  repositoryId: string
-  platform: 'github' | 'gitlab'
-  origin: string
-  slug: string
-  mrNumber: number
-  mrUrl: string
-  mrKey: string
-  pollIntervalMs: number
-  lastIdentity: string | null
-  lastHeadSha: string | null
-  lastMrStatus: 'open' | 'merged' | 'closed' | 'unknown'
-  lastSuccessAt: string | null
-  lastPollError: { code: string; message: string; at: string } | null
-  boundAt: string
-  updatedAt: string
-}
-
-export interface StoredTriageItem {
-  id: string
-  deliveryId: string
-  bindingId: string
-  mrKey: string
-  mrNumber: number
-  mrUrl: string
-  headSha: string
-  sourceKind: 'ci_failure' | 'review_thread'
-  externalId: string
-  contentDigest: string
-  untrustedPayload: {
-    untrusted: true
-    author: string | null
-    createdAt?: string | null
-    url: string | null
-    title: string | null
-    filePath: string | null
-    line: number | null
-    logAccessible: boolean
-    rawExcerpt: string | null
-    redactedReason: string | null
-  }
-  verdict: 'in_spec' | 'out_of_spec' | 'insufficient_info'
-  affectedAcs: string[]
-  summary: string
-  rationale: string
-  injectionDetected: boolean
-  lifecycle: 'active' | 'stale' | 'superseded' | 'ignored'
-  staleReason: string | null
-  ignoredReason: string | null
-  version: number
-  createdAt: string
-  updatedAt: string
-}
-
-export interface StoredTriageDraft {
-  id: string
-  deliveryId: string
-  mrNumber: number
-  mrUrl: string
-  headSha: string
-  sourceItemIds: string[]
-  triageSource: {
-    triageItemId: string
-    sourceItemIds?: string[]
-    mrId: string
-    headSha: string
-    contentDigest: string
-  }
-  adoptedSpecSection: {
-    specId: string
-    specDigest: string
-    specExcerpt: string
-    affectedAcs: string[]
-  }
-  untrustedExternalSection: Array<{
-    triageItemId: string
-    sourceKind: 'ci_failure' | 'review_thread'
-    author: string | null
-    createdAt?: string | null
-    url: string | null
-    filePath: string | null
-    line: number | null
-    contentDigest: string
-    untrustedExcerpt: string
-  }>
-  suggestedWritePaths: string[]
-  createdAt: string
-}
-
-export interface DeliveryTriageView {
-  binding: StoredTriageBinding | null
-  items: StoredTriageItem[]
-  drafts: StoredTriageDraft[]
-}
-
-export const autonomyRequestId = () => crypto.randomUUID().replaceAll('-', '')
-
-// Verifier capability & project config
 export const getVerifierCapability = (refresh = false, signal?: AbortSignal) =>
   apiRequest<VerifierCapabilityResult>(`/api/verifier/capability${refresh ? '?refresh=1' : ''}`, { signal })
 
@@ -298,22 +195,8 @@ export const saveProjectVerifiers = (projectId: string, version: number, items: 
     ...post,
   })
 
-export const getVerifierCredential = (credentialId: string, signal?: AbortSignal) =>
-  apiRequest<{ credential: StoredVerifierCredential; logText: string }>(
-    `/api/verifiers/credentials/${encodeURIComponent(credentialId)}`,
-    { signal },
-  )
-
-// Unified queue
 export const getUnifiedQueue = (includeTerminal = false, signal?: AbortSignal) =>
   apiRequest<UnifiedQueueListResult>(`/api/queue${includeTerminal ? '?includeTerminal=1' : ''}`, { signal })
-
-export const updateQueueSettings = (version: number, maxConcurrentProjects: number) =>
-  apiRequest<UnifiedQueueListResult['settings']>('/api/queue/settings', {
-    method: 'PUT',
-    body: { version, maxConcurrentProjects },
-    ...post,
-  })
 
 export const verifyQueueClosure = (itemId: string, version: number, forceKill = false) =>
   apiRequest<StoredQueueItem>(`/api/queue/${encodeURIComponent(itemId)}/verify-closure`, {
@@ -332,17 +215,6 @@ export const runQueueCommand = (
   apiRequest<StoredQueueItem>(`/api/queue/${encodeURIComponent(itemId)}/command`, { body, ...post })
 
 // Bot mandates
-export const listDeliveryMandates = async (deliveryId: string, signal?: AbortSignal): Promise<StoredMandate[]> => {
-  const res = await apiRequest<{ items: StoredMandate[] } | StoredMandate[]>(
-    `/api/bots/deliveries/${encodeURIComponent(deliveryId)}/mandates`,
-    { signal },
-  )
-  return Array.isArray(res) ? res : res.items
-}
-
-export const issueDeliveryMandate = (deliveryId: string, body: Record<string, unknown>) =>
-  apiRequest<MandateDetailView>(`/api/bots/deliveries/${encodeURIComponent(deliveryId)}/mandates`, { body, ...post })
-
 export const getMandateDetail = (mandateId: string, signal?: AbortSignal) =>
   apiRequest<MandateDetailView>(`/api/mandates/${encodeURIComponent(mandateId)}`, { signal })
 
@@ -352,46 +224,5 @@ export const resolveMandateSuspension = (mandateId: string, body: Record<string,
 export const revokeMandate = (mandateId: string, version: number) =>
   apiRequest<StoredMandate>(`/api/mandates/${encodeURIComponent(mandateId)}/revoke`, {
     body: { version },
-    ...post,
-  })
-
-// L0 MR Triage
-export const getDeliveryTriage = (deliveryId: string, signal?: AbortSignal) =>
-  apiRequest<DeliveryTriageView>(`/api/bots/deliveries/${encodeURIComponent(deliveryId)}/triage`, { signal })
-
-export const bindDeliveryTriage = (
-  deliveryId: string,
-  body: {
-    repositoryId: string
-    mrNumber: number
-    pollIntervalMs?: number
-    platform?: 'github' | 'gitlab'
-    origin?: string
-    slug?: string
-  },
-) =>
-  apiRequest<StoredTriageBinding>(`/api/bots/deliveries/${encodeURIComponent(deliveryId)}/triage/bind`, {
-    body,
-    ...post,
-  })
-
-export const unbindDeliveryTriage = (deliveryId: string, version: number) =>
-  apiRequest<StoredTriageBinding>(`/api/bots/deliveries/${encodeURIComponent(deliveryId)}/triage/unbind`, {
-    body: { version },
-    ...post,
-  })
-
-export const refreshDeliveryTriage = (deliveryId: string, useLlm = false) =>
-  apiRequest<{ binding: StoredTriageBinding; items: StoredTriageItem[]; error: { code: string; message: string } | null }>(
-    `/api/bots/deliveries/${encodeURIComponent(deliveryId)}/triage/refresh`,
-    { body: useLlm ? { useLlm: true } : {}, ...post },
-  )
-
-export const createTriageDraft = (itemId: string) =>
-  apiRequest<StoredTriageDraft>(`/api/triage/items/${encodeURIComponent(itemId)}/draft`, { body: {}, ...post })
-
-export const ignoreTriageItem = (itemId: string, version: number, reason: string) =>
-  apiRequest<StoredTriageItem>(`/api/triage/items/${encodeURIComponent(itemId)}/ignore`, {
-    body: { version, reason },
     ...post,
   })

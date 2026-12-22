@@ -1,3 +1,4 @@
+import { sha256 } from '../../../../protocol.js'
 import { confirmationContext } from './channel-confirmation.js'
 import { projectContinuity, topicShares } from './channel-memory.js'
 import { mkdirSync } from 'node:fs'
@@ -77,8 +78,7 @@ export function assembleTurnPromptAndSession(
     getFirstRunShapingState: (assistantId: string) => 'eligible' | 'shaping' | 'completed'
   },
 ): {
-  dshSessionsDir: string
-  piSessionsDir: string
+  sessionsDir: string
   priorDshSessionId: string | null
   priorPiSessionFile: string | null
   sessionResumed: boolean
@@ -99,7 +99,7 @@ export function assembleTurnPromptAndSession(
   } = input
 
   if (input.receiptTransfer) return {
-    dshSessionsDir: '', piSessionsDir: '', priorDshSessionId: null, priorPiSessionFile: null,
+    sessionsDir: '', priorDshSessionId: null, priorPiSessionFile: null,
     sessionResumed: false, sessionRec: null, isFirstRunShaping: false, shapingState: null,
     fullPrompt: trimmedPrompt, trace: { receiptTransfer: true }, historyGap: false, unknownReceipt: false,
   }
@@ -107,10 +107,10 @@ export function assembleTurnPromptAndSession(
   const restricted = registry.get(host)?.ordinaryOnly === true
   const isolated = input.expert || !!input.deliveryScope || (!!channel && isDelegationWakeup)
   const sessionRec = isolated ? null : turnContext.priorSession
-  const dshSessionsDir = join(ctx.store.directory, 'bot-dsh-sessions', convId)
-  const piSessionsDir = join(ctx.store.directory, 'bot-pi-sessions', convId)
-  mkdirSync(dshSessionsDir, { recursive: true })
-  mkdirSync(piSessionsDir, { recursive: true })
+  // An empty host binding can otherwise resolve to the last pre-clear session file.
+  const sessionKey = conv.chatReset ? join(convId, sha256(String(conv.chatReset))) : convId
+  const sessionsDir = join(ctx.store.directory, `bot-${host}-sessions`, sessionKey)
+  mkdirSync(sessionsDir, { recursive: true })
 
   const wasHostCompacted = sessionRec?.hostCompacted === true
   const ignoring = !!turnContext.ignoredMemoryIds.length
@@ -155,7 +155,7 @@ export function assembleTurnPromptAndSession(
     ? registry.prepareSession(host, {
         dataDir: ctx.store.directory,
         model: input.model,
-        sessionsDir: join(ctx.store.directory, `bot-${host}-sessions`, convId),
+        sessionsDir,
         sessionId: typeof sessionRec?.dshSessionId === 'string' ? sessionRec.dshSessionId : null,
         sessionFile: typeof sessionRec?.piSessionFile === 'string' ? sessionRec.piSessionFile : null,
       })
@@ -539,8 +539,7 @@ export function assembleTurnPromptAndSession(
     .filter(Boolean).join('\n\n')
 
   return {
-    dshSessionsDir,
-    piSessionsDir,
+    sessionsDir,
     priorDshSessionId,
     priorPiSessionFile,
     sessionResumed,

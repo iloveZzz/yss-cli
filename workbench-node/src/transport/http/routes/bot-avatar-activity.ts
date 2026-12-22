@@ -4,6 +4,7 @@ import { identifier, WorkbenchError } from '../../../protocol.js'
 import { parseSecurityConstraintObject } from '../../../protocol/wire.js'
 import type { BotsRoutesContext } from '../context.js'
 import { requireBotDetail } from './bot-projection.js'
+import { stoppedRound } from '../../../protocol/contracts/bot-process.js'
 
 export function registerBotAvatarActivity(app: Express, ctx: BotsRoutesContext) {
   app.get('/api/bots/avatar-activity', (request, response) => {
@@ -14,7 +15,9 @@ export function registerBotAvatarActivity(app: Express, ctx: BotsRoutesContext) 
     const view = ctx.bots.catalog()
     const assistants = new Set(view.catalog.assistants.filter(a => !a.archived).map(a => a.id))
     const ids = view.conversations.filter(c => !c.archived).map(c => String(c.id))
-    const items = ctx.workbench.store.botAvatarActivity(ids).filter(item => assistants.has(item.assistantId))
+    const items = ctx.workbench.store.botAvatarActivity(ids).filter(item => assistants.has(item.assistantId) &&
+      (!(stoppedRound(item.status) || item.status === 'recoveryRequired') ||
+        ctx.bots.needsReview(item.id)))
     response.set('Cache-Control', 'no-store').json({ items, readOnly: session.readOnly })
   })
   app.post('/api/bots/:id/rounds/:job/failure-seen', (req, res) => {

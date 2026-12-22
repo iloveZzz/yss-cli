@@ -9,9 +9,7 @@ import type { DelegationTaskRecord } from '../protocol/contracts/bot-delegation.
 import type {
   HomeAiAttentionItem,
   HomeFacilityAlert,
-  HomeRouteTarget,
-  HomeSpecReminderCategory,
-  HomeSpecReminderItem,
+  HomeRouteTarget
 } from '../protocol/workbench-home.js'
 import type { ModelRow } from '../store.js'
 import type { ServerContext, SessionView } from '../transport/http/context.js'
@@ -38,7 +36,6 @@ export const DELEGATION_RUNNING_STATUSES = new Set(['queued', 'running', 'waitin
 
 export const QUEUE_BLOCKED_STATUSES = new Set(['paused', 'suspended', 'revoking', 'revoking_paused'])
 
-const NON_DELIVERY_STATE_PREFIXES = ['l1_draft', 'watcher', 'coordinator', 'cognitive']
 const URGENT_BOT_STATE_CODES = new Set(['recovery', 'mandate_suspended', 'accept_pending', 'op_stop', 'op_cancel'])
 const URGENT_ANSWER_RE = /审批|写入|接管|权限/u
 const CHAT_MEDIA_QUOTA_ALERT_RATIO = 0.85
@@ -115,25 +112,16 @@ export function botItemRoute(item: BotOverviewItem): HomeRouteTarget {
     if (item.target.questionId) query.question = item.target.questionId
     return { path: '/bots', query }
   }
-  if (item.target.view === 'spec' && item.target.specId) {
-    return { path: `/specs/${encodeURIComponent(item.target.specId)}`, query: { tab: 'delivery' } }
-  }
+  const target = item.target
+  if (target.source?.kind === 'watcher') return { path: '/bots', query: { watcher: target.source.id } }
   if (item.target.view === 'team' && item.target.teamSpecId) {
     return { path: `/specs/team/${encodeURIComponent(item.target.teamSpecId)}` }
   }
-  if (item.target.view === 'queue') {
-    return { path: '/jobs' }
+  if ((target.view === 'spec' || target.view === 'team') && target.specId) {
+    return { path: '/specs/' + encodeURIComponent(target.specId) }
   }
-  const syntheticNonDelivery = NON_DELIVERY_STATE_PREFIXES.some(prefix => item.stateCode.startsWith(prefix))
-  if (syntheticNonDelivery) {
-    if (item.target.specId && !item.stateCode.startsWith('l1_draft') && !item.stateCode.startsWith('coordinator')) {
-      return { path: `/specs/${encodeURIComponent(item.target.specId)}` }
-    }
-    return { path: '/bots' }
-  }
-  if (item.target.deliveryId) {
-    return { path: `/bots/deliveries/${encodeURIComponent(item.target.deliveryId)}` }
-  }
+  const attention = target.source?.id || target.queueItemId || target.requestId || target.frozenId || target.deliveryId
+  if (attention) return { path: '/bots', query: { attention } }
   return { path: '/bots' }
 }
 

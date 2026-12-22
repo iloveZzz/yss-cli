@@ -215,7 +215,8 @@ async function testConnection() {
         <p v-if="!loading && models.some(m => m.custom)">第三方模型可直接选择，无需登录 MiniMax 官方账号。</p>
         <p v-if="staleModel" class="text-destructive" role="status">原接收服务、账号或模型不可用，已保留原选择。请核对配置。</p>
       </template>
-      <p v-if="needsExplicitModel && !failure && !loading" class="text-xs text-amber-700 dark:text-amber-300" role="status">
+      <p v-if="loading && needsExplicitModel && runtime.host === 'pi'" class="text-xs" role="status">正在读取模型…</p>
+      <p v-else-if="needsExplicitModel && !failure && !loading" class="text-xs text-amber-700 dark:text-amber-300" role="status">
         请为 {{ agentHostLabels[runtime.host] }} 手动选择一个模型。
       </p>
       <div v-if="failure" class="space-y-1 wrap-anywhere" role="status">

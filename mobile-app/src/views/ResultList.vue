@@ -75,20 +75,6 @@ const labels: Record<string, string> = {
     <summary>变更文件</summary>
     {{ matter.changedFiles }}
   </details>
-  <Control
-    v-for="d in rows(matter?.deliveries)"
-    :key="str(d.id)"
-    variant="outline"
-    @click="
-      () => {
-        hub.engineering = true
-        hub.leaveCockpit()
-        hub.activeTab = 'bots'
-        hub.delivery.open(id, str(d.id))
-      }
-    "
-    >交付 {{ d.title || d.id }} · {{ stateText(d.status) }}</Control
-  >
   <p class="hint">
     {{ c.conversation?.archived ? '原话题已归档。' : '' }}交互试验、写回和正式签收请前往桌面原话题。
   </p>

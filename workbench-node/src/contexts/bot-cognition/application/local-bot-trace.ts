@@ -884,6 +884,8 @@ export function buildBotRoundTrace(
 
   const terminal = terminalJobStatus(String(job.status ?? ''))
   if (terminal) {
+    const stopped = ['canceled', 'cancelled', 'stopped'].includes(String(job.status))
+    const interrupted = job.status === 'interrupted' || job.status === 'recoveryRequired'
     if (job.status !== 'interrupted') {
       const updatedMs = epochMs(job.updatedAt)
       if (updatedMs !== null) {
@@ -892,15 +894,18 @@ export function buildBotRoundTrace(
     }
     // Close any unclosed reasoning buffers cleanly at terminal.
     for (const [itemId] of [...reasoningBuffers.entries()]) {
-      finalizeReasoning(itemId, duration, undefined, job.status === 'canceled' ? 'stopped' : 'completed')
+      finalizeReasoning(itemId, duration, undefined, stopped || interrupted ? 'stopped' : 'completed')
     }
     for (const step of steps.values()) {
       if (step.end !== null) continue
-      if (job.status === 'canceled') {
+      if (stopped) {
         step.end = duration
         step.outcome = 'stopped'
         if (step.kind === 'wait') step.waitResolution = 'stopped'
       } else {
+        if (step.kind === 'wait' && step.waitResolution === 'pending') {
+          step.waitResolution = interrupted ? 'invalidated' : 'closed'
+        }
         step.outcome = 'unknown'
         partial = true
       }
@@ -908,9 +913,7 @@ export function buildBotRoundTrace(
     for (const q of questions.values()) {
       if (q.state !== 'open') continue
       q.state = 'closed'
-      q.closeReason = job.status === 'interrupted' || job.status === 'recoveryRequired'
-        ? 'interrupted'
-        : ['canceled', 'cancelled', 'stopped'].includes(String(job.status)) ? 'stopped' : 'unanswered'
+      q.closeReason = interrupted ? 'interrupted' : stopped ? 'stopped' : 'unanswered'
     }
   } else {
     duration = Math.max(duration, Date.now() - origin)

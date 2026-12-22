@@ -7,9 +7,7 @@ import {
   TERMINAL_MANDATE_STATUSES,
   type MandateState,
 } from '../domain/mandate-state-machine.js'
-import type { StoredFrozenSnapshot } from './bot-delivery-types.js'
-import type { DeliveryCandidate, PinnedCheckout } from '../../execution-sandbox/index.js'
-import type { EditServerHandle } from '../../agent-runtime/index.js'
+import type { PinnedCheckout } from '../../execution-sandbox/index.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from '../../../protocol/wire.js'
 import type { StoredVerifierCredential, StoredVerifierSpec, VerifierCapabilityResult } from '../../execution-sandbox/index.js'
@@ -242,51 +240,8 @@ export interface StoredMandateCycle {
   updatedAt: string
 }
 
-export interface SubTurnExecutionContext {
-  mandate: StoredMandate
-  cycle: StoredMandateCycle
-  candidate: DeliveryCandidate
-  roundNo: number
-  prompt: string
-  editServer: EditServerHandle
-  sessionsDir: string
-  sessionId: string | null
-  signal: AbortSignal
-  verifyRecipient?: () => void
-  onHostCompacted?: () => void
-  onProcessSpawned: (info: { pid: number, pgid: number }) => void
-  onProcessExited: (closed?: boolean) => void
-}
-
-export interface SubTurnExecutionResult {
-  sessionId: string | null
-  text: string
-  stopReason: string
-  tokensUsed?: number | null
-  hostCompacted?: boolean
-}
-
-export type MandateSubTurnExecutor = (ctx: SubTurnExecutionContext) => Promise<SubTurnExecutionResult>
-
-export interface AutoReviewExecutionContext {
-  mandate: StoredMandate
-  frozen: StoredFrozenSnapshot
-  reviewRoot: string
-  signal: AbortSignal
-  readonlyTools?: {
-    onSearchMemoryAndHistory: (input: { query: string, scope?: string, since?: string, cursor?: string }) => Promise<{ text: string, isError?: boolean }>
-    onReadProjectWiki: (input: { action: 'list' | 'search' | 'read', target?: 'project' | 'home', path?: string, query?: string }) => Promise<{ text: string, isError?: boolean }>
-    onReadSkill: (input: { skillId: string }) => Promise<{ text: string, isError?: boolean }>
-  } | null
-  onReadOnlyToolTrace?: (evt: MandateReadOnlyToolTrace) => void
-}
-
-export type MandateAutoReviewExecutor = (ctx: AutoReviewExecutionContext) => Promise<{ report: string }>
-
 export interface BotMandateServiceOptions {
   capabilityProbe?: (force?: boolean) => Promise<VerifierCapabilityResult>
-  subTurnExecutor?: MandateSubTurnExecutor
-  autoReviewExecutor?: MandateAutoReviewExecutor
   requireRuntimeProbeOnIssue?: boolean
   /** Backwards-compatible injection for existing manual test harnesses only. */
   requireDshProbeOnIssue?: boolean

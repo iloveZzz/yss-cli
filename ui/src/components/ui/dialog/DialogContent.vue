@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { DialogContentEmits, DialogContentProps } from "reka-ui"
 import type { HTMLAttributes } from "vue"
+import { onBeforeUnmount } from "vue"
 import { X } from "@lucide/vue"
 import { reactiveOmit } from "@vueuse/core"
 import {
@@ -29,6 +30,27 @@ const emits = defineEmits<DialogContentEmits>()
 const delegatedProps = reactiveOmit(props, "class", "showCloseButton", "layerZIndex")
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits)
+
+// Selection and form data can be cleared before Reka finishes the exit fade.
+// Keep the last visible border box, without constraining an open dialog.
+let observer: ResizeObserver | undefined
+function trackSize(event: Event) {
+  stopTracking()
+  const panel = event.target
+  if (!(panel instanceof HTMLElement) || typeof ResizeObserver === "undefined") return
+  observer = new ResizeObserver(([entry]) => {
+    const size = entry?.borderBoxSize[0]
+    if (!size || panel.dataset.state !== "open") return
+    panel.style.setProperty("--dialog-exit-height", size.blockSize + "px")
+    panel.style.setProperty("--dialog-exit-width", size.inlineSize + "px")
+  })
+  observer.observe(panel, { box: "border-box" })
+}
+function stopTracking() {
+  observer?.disconnect()
+  observer = undefined
+}
+onBeforeUnmount(stopTracking)
 </script>
 
 <template>
@@ -37,6 +59,8 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
     <DialogContent
       data-slot="dialog-content"
       v-on="layerFocus"
+      @open-auto-focus="trackSize"
+      @close-auto-focus="stopTracking"
       v-bind="{ ...$attrs, ...forwarded }"
       :style="props.layerZIndex !== undefined ? { zIndex: props.layerZIndex + 1 } : undefined"
       :class="

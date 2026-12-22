@@ -408,7 +408,7 @@ const curatedSelectable = computed(() =>
 <template>
   <Dialog :open="open" @update:open="handleOpenChange">
     <DialogContent
-      class="sm:max-w-2xl max-h-[88vh] flex flex-col gap-0 p-0 overflow-hidden"
+      class="sm:max-w-2xl h-[680px] max-h-[88dvh] flex flex-col gap-0 p-0 overflow-hidden"
       :show-close-button="!lockClose"
       @interact-outside="(e) => lockClose && e.preventDefault()"
       @escape-key-down="(e) => lockClose && e.preventDefault()"
@@ -421,7 +421,7 @@ const curatedSelectable = computed(() =>
         </DialogDescription>
       </DialogHeader>
 
-      <div class="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+      <div class="flex-1 overflow-y-auto overscroll-contain px-6 py-4 space-y-4">
         <Alert v-if="initError" variant="destructive" role="alert">{{ initError }}</Alert>
         <div v-else-if="loadingInit" class="py-8 flex items-center gap-2 text-sm text-muted-foreground">
           <LoadingIndicator active />

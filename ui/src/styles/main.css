@@ -504,11 +504,29 @@ html { scroll-padding-block-start: 16px; }
 }
 :is(
   [data-slot='dialog-content'],
+  [data-slot='dialog-scroll-content'],
+  [data-slot='alert-dialog-content'],
   [data-slot='sheet-content'],
   [data-slot='select-content'],
   [data-slot='popover-content'],
-  [data-slot='dropdown-menu-content']
+  [data-slot='context-menu-content'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content']
 ) {
+  /* Portals mount under body, outside the workspace that defines these aliases. */
+  --card: var(--workbench-glass-popup);
+  --background: var(--workbench-glass-popup);
+  --foreground: var(--brand-color-text);
+  --muted: var(--brand-color-bg-layout);
+  --muted-foreground: var(--brand-color-text-secondary);
+  --border: var(--yss-colors-border);
+  --input: var(--yss-colors-border-control);
+  --accent: var(--yss-colors-primary-bg);
+  --accent-foreground: var(--brand-color-text);
+  --primary: var(--yss-color-primary-control);
+  --primary-foreground: var(--yss-color-on-primary);
+  --ring: var(--yss-color-primary-control);
+  --destructive: var(--brand-color-error-active);
   background-color: var(--workbench-glass-popup);
   border-color: var(--workbench-glass-edge);
   -webkit-backdrop-filter: var(--workbench-glass-blur);

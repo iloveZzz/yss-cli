@@ -560,7 +560,7 @@ export interface SidebarReply {
 export interface BotCatalog {
   replies?: SidebarReply[]
   channelRuntimes?: ChannelRuntime[]
-  capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean; deleteArchivedObjects?: boolean; deleteAssistants?: boolean }
+  capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean; forceDeleteArchivedChannel?: boolean; deleteArchivedObjects?: boolean; deleteAssistants?: boolean }
   catalog: { version: number; assistants: Assistant[]; channels: Channel[]; folders: BotFolder[] }
   conversations: ConversationSummary[]
   projects: BotProject[]
@@ -594,6 +594,8 @@ export interface BotCanvasSnapshot {
   liveInFlight?: boolean
 }
 export interface BotConversationView {
+  historyRevision?: string
+  retainedTraces?: { id: string; at: string; cleared: boolean }[]
   channelAnswers?: import('@yss/protocol/contracts/bot-channel-info').ChannelAnswer[]
   intakeVersion?: number
   continuationHistory?: ChannelHistory[]
@@ -711,7 +713,7 @@ export interface BotTraceReadOnlyToolCall {
   masked?: boolean
 }
 export interface BotTrace {
-  timing?: { activeMs: number | null; running: boolean; finishedAt: string | null }
+  timing?: { activeMs: number | null; waitedMs?: number | null; running: boolean; finishedAt: string | null }
   nativeExplorations?: Array<{
     origin?: 'managed'; index?: number; reads?: number
     id: string; parentId: string; parentChildId?: string; depth?: number; at: number; model: string | null; tokens: number | null
@@ -906,7 +908,7 @@ export const retryBrowserVerification = (conversation: string, id: string, item:
   })
 export const getBotTrace = (id: string, job: string, signal?: AbortSignal) => apiRequest<BotTrace>(round(id, job) + '/trace', { signal })
 export const getBotMessages = (id: string, job: string, before?: number, signal?: AbortSignal) =>
-  apiRequest<Pick<ConversationPage, 'items' | 'hasOlder' | 'cursor' | 'terminal'>>(
+  apiRequest<Pick<ConversationPage, 'items' | 'hasOlder' | 'cursor' | 'terminal' | 'process'>>(
     round(id, job) + '/messages' + (before === undefined ? '' : '?before=' + before), { signal },
   )
 export const getBotEvidence = (id: string, job: string, signal?: AbortSignal, review = false) =>
@@ -1071,8 +1073,8 @@ export const getBotOverview = (signal?: AbortSignal) => apiRequest<BotOverviewSn
 export const dismissBotReminders = (reminderIds: string[]) =>
   apiRequest<{ ok: true }>('/api/bots/reminders/dismiss', { body: { reminderIds } })
 
-export const updateOverviewCardState = (itemId: string, action: 'archive' | 'restore' | 'dismiss') =>
-  apiRequest<{ itemId: string; state: 'active' | 'archived' | 'dismissed' }>('/api/bots/overview/cards', {
+export const updateOverviewCardState = (itemId: string, action: 'archive' | 'restore' | 'dismiss' | 'removeAttention') =>
+  apiRequest<{ itemId: string; state: 'active' | 'archived' | 'dismissed' | 'attentionRemoved' }>('/api/bots/overview/cards', {
     body: { itemId, action },
   })
 
@@ -1403,29 +1405,11 @@ export interface BotTidyPlanItem extends MemoryAnalysisResult {
 
 export const listL1Drafts = (includeStale = true, signal?: AbortSignal) =>
   apiRequest<{ items: L1DraftItem[] }>(`/api/l1-drafts?includeStale=${includeStale ? '1' : '0'}`, { signal })
-export const runL1PreAnalysis = (id: string) =>
-  apiRequest<L1DraftItem>(`/api/l1-drafts/${encodeURIComponent(id)}/pre-analysis`, { body: {} })
-export const updateL1Draft = (id: string, body: Record<string, unknown>) =>
-  apiRequest<L1DraftItem>(`/api/l1-drafts/${encodeURIComponent(id)}`, { method: 'PATCH', body })
-export const dismissL1Draft = (id: string) =>
-  apiRequest<L1DraftItem>(`/api/l1-drafts/${encodeURIComponent(id)}/dismiss`, { body: {} })
-export const convertL1Draft = (id: string, body: Record<string, unknown>) =>
-  apiRequest<L1DraftItem>(`/api/l1-drafts/${encodeURIComponent(id)}/convert`, { body })
-
 export const listCoordinatorMandates = (signal?: AbortSignal) =>
   apiRequest<{ items: CoordinatorMandateItem[] }>('/api/coordinator-mandates?includeSuperseded=1', { signal })
-export const createCoordinatorMandate = (body: Record<string, unknown>) =>
-  apiRequest<CoordinatorMandateItem>('/api/coordinator-mandates', { body })
-export const dispatchCoordinatorMandate = (id: string) =>
-  apiRequest<{
-    mandate: CoordinatorMandateItem
-    dispatched: { projectId: string; mandateId: string }[]
-    skipped: { projectId: string; reason: string }[]
-  }>(`/api/coordinator-mandates/${encodeURIComponent(id)}/dispatch`, { body: {} })
-export const resumeCoordinatorChild = (id: string, projectId: string) =>
-  apiRequest<CoordinatorMandateItem>(`/api/coordinator-mandates/${encodeURIComponent(id)}/children/${encodeURIComponent(projectId)}/resume`, { body: {} })
-export const resolveCoordinatorUpstream = (id: string, body: { projectId: string; action: 'rerun' | 'waive'; reason?: string }) =>
-  apiRequest<CoordinatorMandateItem>(`/api/coordinator-mandates/${encodeURIComponent(id)}/resolve-upstream`, { body })
+export const confirmChildRevoked = (id: string, project: string) =>
+  apiRequest<CoordinatorMandateItem>('/api/coordinator-mandates/' + encodeURIComponent(id) +
+    '/children/' + encodeURIComponent(project) + '/confirm-revoked', { body: {} })
 export const revokeCoordinatorMandate = (id: string, body: { projectId?: string; reason?: string } = {}) =>
   apiRequest<{ mandate: CoordinatorMandateItem; stalledNotice: string | null }>(`/api/coordinator-mandates/${encodeURIComponent(id)}/revoke`, { body })
 
@@ -1552,9 +1536,6 @@ export const discardConversationHandoff = (handoffId: string) =>
   apiRequest<{ draft: BotHandoffDraft }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/discard`, { body: {} })
 export const stopConversationHandoff = (handoffId: string) =>
   apiRequest<{ draft: BotHandoffDraft; stalledNotice: string | null }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/stop`, { body: {} })
-export const generateMandateHandoff = (mandateId: string, body?: { sections?: Partial<BotHandoffSections> }) =>
-  apiRequest<{ draft: BotHandoffDraft }>(`/api/mandates/${encodeURIComponent(mandateId)}/handoff`, { body: body ?? {} })
-
 export const runMemoryDistill = (targetKind: BotDistillRunItem['targetKind'], targetId: string) =>
   apiRequest<{ run: BotDistillRunItem; runId: string }>('/api/bots/distill', { body: { targetKind, targetId, async: true }, retryUncertain: false })
 export const getMemoryDistill = (runId: string, signal?: AbortSignal) =>
@@ -1612,8 +1593,6 @@ export const searchBotRecords = (
 
 export const submitOverviewAnswerProposal = (body: { jobId: string; requestId: string; value: unknown }) =>
   apiRequest<unknown>('/api/bots/overview/proposals/answer-question', { body })
-export const submitOverviewSignL1Draft = (body: Record<string, unknown>) =>
-  apiRequest<L1DraftItem>('/api/bots/overview/proposals/sign-l1-draft', { body })
 export const submitOverviewReviewMemory = (body: { assistantId: string; memoryId: string; revision: number; decision: 'confirm' | 'reject'; text?: string; topic?: string }) =>
   apiRequest<unknown>('/api/bots/overview/proposals/review-memory', { body })
 export const submitOverviewReviewFact = (body: { projectId: string; factId: string; expectedRevision: number; decision: 'confirm' | 'reject'; text?: string; topic?: string }) =>
@@ -1778,6 +1757,7 @@ export interface BotStructuredInputField {
 }
 
 export interface BotStructuredInputCard {
+  scopeIssue?: string
   revises?: string
   interaction?: import('@yss/protocol/bot-skill-interaction').SkillInteraction
   prototypeIssue?: string
@@ -1979,6 +1959,11 @@ export const reviseSkillAnswer = (cardId: string, value: import('@yss/protocol/b
 
 export const getStructuredInput = (cardId: string) =>
   apiRequest<BotStructuredInputCard>(`/api/bots/structured-inputs/${encodeURIComponent(cardId)}`)
+
+export const stopBlockedSkillRound = ({ id, jobId, conversationId, updatedAt }: BotStructuredInputCard) =>
+  apiRequest<BotStructuredInputCard>(`/api/bots/structured-inputs/${encodeURIComponent(id)}/stop-waiting`, {
+    body: { jobId, conversationId, updatedAt },
+  })
 
 export const submitStructuredInput = (cardId: string, value: unknown) =>
   apiRequest<BotStructuredInputCard>(`/api/bots/structured-inputs/${encodeURIComponent(cardId)}/submit`, { body: { value } })

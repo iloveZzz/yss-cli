@@ -44,3 +44,9 @@
 
 .clause-field :deep(.md-toggle) { display:none }
 .clause-field :deep(p) { margin:0 }
+
+.clause-issues { margin:4px 6px 10px; padding:10px 12px; border-radius:7px; background:var(--rail); font-size:12px; line-height:1.65; overflow-wrap:anywhere }
+.clause-issues summary { cursor:pointer; color:var(--accent-ink); font-weight:560 }
+.clause-issues section { padding-block:8px; border-bottom:1px solid var(--line) }
+.clause-issues p { margin-top:4px; color:var(--workbench-secondary) }
+.clause-issues button { margin-right:6px }

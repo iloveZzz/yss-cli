@@ -1,8 +1,9 @@
+import { retiredDelivery } from '../../../protocol/retired-delivery.js'
 import { DelegationSlots, resolveCanonicalProjectKey } from './project-write-slots.js'
-export { resolveCanonicalProjectKey } from './project-write-slots.js'
 import { z } from 'zod'
 import {
   assertQueueTransition,
+  isDeliveryQueueItem,
   PROJECT_BLOCKING_QUEUE_STATUSES,
   QUEUE_STATUSES,
   requiresClosureVerification,
@@ -16,6 +17,7 @@ import { DOMAIN_EVENT_TYPES } from '../../../kernel/ports/cross-context-ports.js
 import type { UnitOfWork } from '../../../kernel/storage/unit-of-work.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import { QueueRepository } from './delivery-autonomy-repositories.js'
+export { resolveCanonicalProjectKey } from './project-write-slots.js'
 
 export const UNIFIED_QUEUE_KIND = 'unifiedQueueItem'
 export const UNIFIED_QUEUE_META_KIND = 'unifiedQueueMeta'
@@ -206,13 +208,12 @@ export class UnifiedQueueService {
     private readonly onChanged?: () => void,
     private readonly unitOfWork?: UnitOfWork,
     sandboxLeases?: SandboxLeaseRepository,
-    beforeResumeHook?: (item: StoredQueueItem, options: { acknowledgeExternalModification: boolean }) => Promise<void>,
+    private readonly checkDeliveryOwner?: (item: StoredQueueItem) => void,
     queueRepo?: QueueRepository,
   ) {
     if (!sandboxLeases) throw new Error('SandboxLeaseRepository must be injected into UnifiedQueueService')
     this.sandboxLeases = sandboxLeases
     this.queueRepo = queueRepo ?? new QueueRepository(store)
-    this.beforeResumeHook = beforeResumeHook
   }
 
   private commitQueueEffects(effects: Parameters<WorkbenchStore['commitEffects']>[0], items: readonly StoredQueueItem[]): void {
@@ -319,9 +320,9 @@ export class UnifiedQueueService {
     return item
   }
 
-  findByRequestId(requestId: string): StoredQueueItem | null {
+  findByRequestId(requestId: string, digest?: string): StoredQueueItem | null {
     const rec = this.queueRepo.find(UNIFIED_QUEUE_REQUEST_KIND, identifier.parse(requestId))
-    if (!rec || typeof rec.queueItemId !== 'string') return null
+    if (!rec || typeof rec.queueItemId !== 'string' || (digest && rec.requestDigest !== digest)) return null
     return asQueueItem(this.queueRepo.find(UNIFIED_QUEUE_KIND, rec.queueItemId))
   }
 
@@ -356,6 +357,7 @@ export class UnifiedQueueService {
    * BotMandateService can persist domain records and queue entries in a single SQLite transaction.
    */
   async prepareEnqueue(input: EnqueueInput): Promise<PreparedEnqueue> {
+    if (isDeliveryQueueItem(input)) return retiredDelivery()
     const rid = identifier.parse(input.requestId)
     const requestDigest = input.requestDigest ?? sha256(
       JSON.stringify({
@@ -599,11 +601,7 @@ export class UnifiedQueueService {
     return updated
   }
 
-  /**
-   * Crash/restart reconciliation executed BEFORE server listen (FR-05.3 / FR-05.4 / AC-09).
-   * Forces ALL non-terminal write/autonomy items (including `queued`) to `paused`,
-   * and `revoking` items to `revoking_paused`, guaranteeing zero unverified auto-writes on boot.
-   */
+  // Only pause on restart. Retirement requires separate ownership and closure checks.
   startupReconcile(): { pausedIds: string[], revokingPausedIds: string[], readOnlyReconcileIds: string[] } {
     const items = this.allItems()
     const now = new Date().toISOString()
@@ -677,8 +675,8 @@ export class UnifiedQueueService {
           ...item,
           status: 'paused',
           pauseCategory: 'was_queued',
-          pauseReason: '服务重启前该写入/自驱任务处于排队中，重启后禁止自动启动，须人工确认后再恢复入队。',
-          closureVerified: true,
+          pauseReason: '重启前处于排队中，请核对原任务及写入占用。',
+          closureVerified: !isDeliveryQueueItem(item) || (item.closureVerified !== false && !this.leasesForItem(item).length),
           version: item.version + 1,
           updatedAt: now,
         }
@@ -695,21 +693,13 @@ export class UnifiedQueueService {
     return { pausedIds, revokingPausedIds, readOnlyReconcileIds }
   }
 
-  private beforeResumeHook?: (
-    item: StoredQueueItem,
-    options: { acknowledgeExternalModification: boolean },
-  ) => Promise<void>
-
-  setBeforeResumeHook(
-    hook: (item: StoredQueueItem, options: { acknowledgeExternalModification: boolean }) => Promise<void>,
-  ): void {
-    this.beforeResumeHook = hook
+  private requireOriginalOwner(item: StoredQueueItem) {
+    if (!isDeliveryQueueItem(item)) return
+    if (!this.checkDeliveryOwner) throw new WorkbenchError('LOCKED', '无法核实原执行的归属。', 409)
+    this.checkDeliveryOwner(item)
   }
 
-  /**
-   * Verify (and optionally force-terminate) all recorded OS process groups for a restart-paused item (FR-05.3 / AC-09).
-   * Must succeed before `resume`, `manual_handoff`, or `terminate` is allowed on `was_running` / `revoking_interrupted` items.
-   */
+  // Verify process closure before releasing any paused writer.
   async verifyClosure(id: string, body: unknown): Promise<StoredQueueItem> {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new WorkbenchError('INVALID_INPUT', '队列进程封闭核实格式无效。', 400)
@@ -731,7 +721,14 @@ export class UnifiedQueueService {
       throw new WorkbenchError('CONFLICT', '当前队列状态无需执行进程封闭核实。', 409)
     }
 
+    this.requireOriginalOwner(item)
     const leases = this.leasesForItem(item)
+    if (isDeliveryQueueItem(item) && leases.some(lease =>
+        (lease.queueItemId && lease.queueItemId !== item.id) ||
+        (lease.mandateId && lease.mandateId !== item.ref.mandateId) ||
+        (lease.deliveryId && lease.deliveryId !== item.ref.deliveryId))) {
+      throw new WorkbenchError('LOCKED', '关联进程属于其他执行，请先核实原请求。', 409)
+    }
     const killedPids: number[] = []
     const stillAlive: number[] = []
 
@@ -762,6 +759,12 @@ export class UnifiedQueueService {
     }
 
     const now = new Date().toISOString()
+    this.requireOriginalOwner(latest)
+    const current = this.leasesForItem(latest)
+    if (current.length !== leases.length || current.some(row => !leases.some(
+        lease => lease.id === row.id && lease.pgid === row.pgid && lease.startedAt === row.startedAt))) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '进程占用已变化，请重新核对。', 409)
+    }
     const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = leases.map(l => ({
       kind: 'activeProcessLease',
       id: l.id,
@@ -810,6 +813,11 @@ export class UnifiedQueueService {
       throw new WorkbenchError('CONCURRENT_CHANGE', '队列项已被更新，请刷新后重试。', 409)
     }
 
+    if (input.action === 'resume' && isDeliveryQueueItem(item)) return retiredDelivery()
+    this.requireOriginalOwner(item)
+    if (isDeliveryQueueItem(item) && this.leasesForItem(item).length) {
+      throw new WorkbenchError('LOCKED', '请先核实原执行进程已退出。', 409)
+    }
     if (item.status === 'queued') {
       if (input.action !== 'cancel' && input.action !== 'terminate') {
         throw new WorkbenchError('CONFLICT', '排队中的任务仅支持撤回取消。', 409)
@@ -846,13 +854,6 @@ export class UnifiedQueueService {
         )
       }
       if (input.action === 'resume') {
-        await this.beforeResumeHook?.(item, {
-          acknowledgeExternalModification: Boolean(input.acknowledgeExternalModification),
-        })
-        const latest = this.getItem(id)
-        if (latest.version !== input.version || latest.status !== 'paused') {
-          throw new WorkbenchError('CONCURRENT_CHANGE', '队列项已被更新，请刷新后重试。', 409)
-        }
         return this.transitionInternal(item.id, 'queued', {
           pauseCategory: null,
           pauseReason: null,
@@ -892,7 +893,7 @@ export class UnifiedQueueService {
 
         // 1. Dispatch read-only items without blocking any project write queue.
         for (const item of items) {
-          if (item.writesProject || item.status !== 'queued' || this.activeDispatchIds.has(item.id)) continue
+          if (isDeliveryQueueItem(item) || item.writesProject || item.status !== 'queued' || this.activeDispatchIds.has(item.id)) continue
           const handler = this.handlers.get(item.kind)
           if (!handler) continue
           this.launchItem(item, handler)
@@ -916,7 +917,7 @@ export class UnifiedQueueService {
 
         for (const head of projectHeads.values()) {
           if (runningWriteCount >= meta.maxConcurrentProjects) break
-          if (head.status !== 'queued' || this.activeDispatchIds.has(head.id)) continue
+          if (isDeliveryQueueItem(head) || head.status !== 'queued' || this.activeDispatchIds.has(head.id)) continue
           if (activeImmediateKeys.has(head.projectCanonicalKey)) continue
           const handler = this.handlers.get(head.kind)
           if (!handler) continue

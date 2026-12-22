@@ -294,6 +294,8 @@ export interface JobActivity {
   toolBreaks?: number[]
   status: string
   citations?: AssistantCitation[]
+  textTruncated?: boolean
+  turnId?: string
   exitCode: number | null
   terminationSignal?: CommandTerminationSignal
   commandDiagnostics?: CommandDiagnostic[]
@@ -307,6 +309,7 @@ export interface JobActivity {
   error?: string
   errorCode?: string
   displayPath?: string
+  projectLabel?: string
   hint?: string
   durationMs?: number
   question?: JobQuestion
@@ -412,6 +415,7 @@ export function roundPermission(
 }
 
 export interface ConversationPage {
+  process?: import('@yss/protocol/contracts/bot-process.js').RoundProcess
   grokConfiguration?: GrokConfiguration | null
   host?: ActivityPage['host']
   items: JobActivity[]
@@ -440,7 +444,6 @@ export function getCitationCurrentVersion(id: string, completedEventId: number, 
   return apiRequest<CitationCurrentVersion>(`/api/jobs/${encodeURIComponent(id)}/citations/${completedEventId}/${number}`, { signal })
 }
 
-export const getJobs = (signal?: AbortSignal) => apiRequest<JobRecord[]>('/api/jobs', { signal })
 export const getJob = (id: string, signal?: AbortSignal) =>
   apiRequest<JobRecord>(`/api/jobs/${encodeURIComponent(id)}`, { signal })
 export const cancelJob = (id: string) =>

@@ -13,7 +13,6 @@ import {
   GitBranch,
   GitPullRequest,
   Hash,
-  History,
   LayoutDashboard,
   Pin,
   PinOff,
@@ -75,7 +74,6 @@ interface PaletteItem {
     | 'mr'
     | 'issues'
     | 'bots'
-    | 'jobs'
     | 'settings'
     | 'project'
     | 'spec'
@@ -152,12 +150,12 @@ function searchHitTypeLabel(hit: BotSearchHit): string {
       return '个人记忆'
     case 'project_fact':
       return '工程事实'
-    case 'delivery_summary':
-      return '交付摘要'
     case 'episodic_log':
       return '情景日志'
     case 'conversation_round':
       return '对话回合'
+    default:
+      return 'Bot'
   }
 }
 
@@ -166,10 +164,6 @@ function openSearchHit(hit: BotSearchHit) {
     const q: Record<string, string> = { conversation: hit.conversationId }
     if (hit.roundId) q.round = hit.roundId
     go({ path: '/bots', query: q })
-    return
-  }
-  if (hit.deliveryId) {
-    go(`/bots/deliveries/${encodeURIComponent(hit.deliveryId)}`)
     return
   }
   if (hit.specId) {
@@ -188,7 +182,6 @@ const staticItems = computed<PaletteItem[]>(() => {
     { id: 'nav-mr', group: '导航', title: 'PR / MR', subtitle: '合并请求列表', keywords: 'merge requests pr mr 合并请求', icon: 'mr', run: () => go('/merge-requests') },
     { id: 'nav-issues', group: '导航', title: 'Issues', subtitle: '问题与工单追踪', keywords: 'issues 工单 缺陷', icon: 'issues', run: () => go('/issues') },
     { id: 'nav-bots', group: '导航', title: 'Bot 工作区', subtitle: '助手、频道、对话画布', keywords: 'bots assistant agent 助手 频道 机器人', icon: 'bots', run: () => go('/bots') },
-    { id: 'nav-jobs', group: '导航', title: '执行记录', subtitle: '后台作业、崩溃安全队列与历史日志', keywords: 'jobs runs queue 执行 记录 日志 队列', icon: 'jobs', run: () => go('/jobs') },
     { id: 'nav-settings', group: '导航', title: '本机设置', subtitle: '诊断、桌面控制、移动设备与备份恢复', keywords: 'settings config cua mobile 设置 配置', icon: 'settings', run: () => go('/settings') },
   ]
 
@@ -462,7 +455,7 @@ watch(query, (val) => {
     ])
       .then(([botRes, dlgRes]) => {
         if (controller.signal.aborted) return
-        deepSearchHits.value = botRes.status === 'fulfilled' ? botRes.value.hits : []
+        deepSearchHits.value = botRes.status === 'fulfilled' ? botRes.value.hits.filter(hit => hit.type !== 'delivery_summary' && (!hit.deliveryId || !!hit.conversationId)) : []
         delegationHits.value = dlgRes.status === 'fulfilled' ? dlgRes.value.items : []
       })
       .finally(() => {
@@ -623,7 +616,6 @@ onBeforeUnmount(() => {
                 <CircleDot v-else-if="item.icon === 'issues'" :size="14" />
                 <Bot v-else-if="item.icon === 'bots' || item.icon === 'assistant'" :size="14" />
                 <Hash v-else-if="item.icon === 'channel'" :size="14" />
-                <History v-else-if="item.icon === 'jobs'" :size="14" />
                 <Settings v-else-if="item.icon === 'settings'" :size="14" />
                 <Bookmark v-else-if="item.icon === 'savedView'" :size="14" />
                 <Activity v-else-if="item.icon === 'running'" :size="14" />
@@ -737,7 +729,7 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  max-height: min(56dvh, 420px);
+  height: min(56dvh, 420px);
   overflow-x: hidden;
   overflow-y: auto;
   padding: 6px;

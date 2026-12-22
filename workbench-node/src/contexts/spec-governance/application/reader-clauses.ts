@@ -1,4 +1,5 @@
-import type { SpecReader } from '../../../protocol/spec-reader.js'
+import { stripFencesAndComments } from '../domain/spec-markdown-lines.js'
+import type { ClauseIssue, SpecReader } from '../../../protocol/spec-reader.js'
 import { leadingRuleReferences, type TableRows } from '../domain/spec-clauses-parser.js'
 import { fragments } from './spec-scope.js'
 
@@ -14,9 +15,28 @@ function columnRules(row: { headers: string[]; cells: string[] } | undefined, kn
 }
 
 // The Markdown document is the only definition. Never infer links from order or matching suffixes.
-export function readClauses(text: string): Pick<SpecReader, 'frs' | 'acs'> {
+export function readClauses(text: string): Pick<SpecReader, 'frs' | 'acs' | 'issues'> {
   const tables: TableRows = new Map()
-  const { parsed, parts } = fragments(text, tables)
+  // Keep persisted approval fragments unchanged. Mask teaching sections and reference
+  // tables only in the reader, retaining the source line numbers for navigation.
+  const lines = stripFencesAndComments(text)
+  const source = new Map<number, string>()
+  const input = text.split(/\r?\n/)
+  let example = 0
+  let reference = false
+  for (const { trimmed, lineNumber } of lines) {
+    const heading = /^(#{2,6})\s+(.+)/.exec(trimmed)
+    if (heading) {
+      if (heading[1]!.length <= example) example = 0
+      if (!example && /^(?:填写示例|教学示例|格式示例|示例|Examples?)(?:$|[ ：:（(])/i.test(heading[2]!)) example = heading[1]!.length
+    }
+    if (!trimmed.includes('|')) reference = false
+    if (/^\|?\s*(?:对应验收|关联验收|引用验收|引用条款|对应条款|对应规则\s*[/／]\s*AC)(?:编号)?\s*\|/.test(trimmed)
+        || /^\|?\s*(?:条件|验收项|AC)\s*\|.*(?:实测与限制|观察与边界|本次结果)/.test(trimmed)) reference = true
+    if (example || reference) input[lineNumber - 1] = ''
+    else source.set(lineNumber, trimmed)
+  }
+  const { parsed, parts } = fragments(input.join('\n'), tables)
   // Some AC tables label two separate cells with one “操作与预期” header.
   // Only expand it for a consistent table, and only in the reader projection.
   const unsplit = new Set<number>()
@@ -38,13 +58,50 @@ export function readClauses(text: string): Pick<SpecReader, 'frs' | 'acs'> {
   }
   const order = parsed.frs.map(fr => fr.id)
   const known = new Set(order)
+  const issues: ClauseIssue[] = []
+  function issue(kind: string, line: number, message: string, clauseId?: string, dimension: 'fr' | 'ac' = 'ac') {
+    issues.push({ kind, line, message, clauseId, dimension, excerpt: source.get(line) ?? '' })
+  }
+  for (const warning of parsed.warnings) {
+    if (!warning.line || warning.kind === 'nonTableAc') continue
+    const message = warning.kind === 'duplicateAc' ? warning.clauseId + ' 同号场景，保留首条定义。' : warning.message
+    issue(warning.kind, warning.line, message, warning.clauseId, warning.kind === 'duplicateFr' ? 'fr' : 'ac')
+  }
+  const aliases = new Map<string, string>()
+  for (const { id, line } of [...parsed.frs, ...parsed.acs]) {
+    const dimension = known.has(id) ? 'fr' : 'ac'
+    const key = id.replace(/-0+(?=\d+$)/, '-')
+    const prior = aliases.get(key)
+    if (prior) issue('zeroPadding', line, id + ' 与 ' + prior + ' 仅补零位数不同。', id, dimension)
+    if (/-0+$/.test(id)) issue('zeroId', line, id + ' 使用全零序号，保留历史原号。', id, dimension)
+    aliases.set(key, id)
+  }
+  for (const [line, value] of source) {
+    const label = /^#{2,6}\s+([A-Z][A-Z0-9]*-\d+)(?:\s|[：:])/.exec(value)?.[1]
+    if (label && !/^(?:AC|FR)-/.test(label) && (!known.size || /-0+$/.test(label)))
+      issue('legacyHeading', line, label + ' 是原章节编号，未定义 FR。', undefined, 'fr')
+  }
+  if (!known.size && !issues.some(row => row.dimension === 'fr'))
+    issue('missingFr', source.keys().next().value ?? 1, '正文中未识别到需求定义。', undefined, 'fr')
+  if (!parsed.acs.length) {
+    for (const [line, value] of source) {
+      if (/^#{2,6}\s+.*验收(?:条件|标准|范围|场景|要求)/.test(value))
+        issue('missingAc', line, '该章节未识别到验收编号，请核对原文。')
+    }
+  }
+  const acs = parsed.acs.map(({ id, title, summary, rawRowText, line, frRefs, unlinkedToFr }) => {
+    const refs = [...new Set([...frRefs, ...columnRules(tables.get(line), order)].filter(ref => known.has(ref)))]
+    if (!refs.length && unlinkedToFr) issue('unlinked', line, id + ' 未明确关联本稿需求。', id)
+    // For untitled legacy rows keep the complete operation in the detail, without
+    // using the route/query string as the scene name.
+    const caption = title.replace(/^\/(?:#|\?)[^\s]*\s+/, '').replace(/(?:。|\s)另用\s+\/\?[^\s]*$/, '')
+    return { id, title: caption || title, summary: rawRowText || summary, line, ...headers(line, rawRowText || summary, true), frRefs: refs }
+  })
   return {
+    issues: issues.sort((a, b) => a.line - b.line),
+    acs,
     frs: parsed.frs.map(({ id, title, summary, line }) => ({
       id, title, summary: parts.get(id)?.text || summary, line, ...headers(line, parts.get(id)?.text || summary),
-    })),
-    acs: parsed.acs.map(({ id, title, summary, rawRowText, line, frRefs }) => ({
-      id, title, summary: rawRowText || summary, line, ...headers(line, rawRowText || summary, true),
-      frRefs: [...new Set([...frRefs, ...columnRules(tables.get(line), order)].filter(ref => known.has(ref)))],
     })),
   }
 }

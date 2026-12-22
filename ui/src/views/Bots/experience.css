@@ -114,9 +114,6 @@
     --border: var(--desk-hairline);
     background-color: var(--workbench-surface);
   }
-  .bot-stage .bot-overview-heading h2 {
-    color: #15243e;
-  }
   .bot-overview-filters,
   .bot-overview-section {
     border-color: #ffffffa6;
@@ -132,7 +129,7 @@
       inset 0 1px 0 #fff,
       0 1px 2px #14335f08;
     border-color: #c6d4e990;
-    color: #283951;
+    color: var(--overview-ink);
   }
   .bot-overview-recent-tabs {
     background: var(--desk-mist);
@@ -140,8 +137,8 @@
     box-shadow: var(--desk-rim);
   }
   .bot-overview-recent-tab[data-active='true'] {
-    color: #2858c8;
-    background: #fff;
+    color: var(--workbench-action);
+    background: var(--card);
     box-shadow: 0 1px 4px #2741681a;
   }
   .bot-overview-row[data-tone] {
@@ -156,9 +153,6 @@
     border-color: #aec8ff;
     box-shadow: 0 3px 12px #2e62c514;
   }
-  .bot-overview-row-copy h4 {
-    color: #14223c;
-  }
   .bot-overview-status[data-tone='attention'] {
     color: #2454c1;
     background: #eaf1ff;
@@ -171,17 +165,7 @@
     color: #04725d;
     background: #def8ee;
   }
-  .bot-overview-row .bot-overview-row-action {
-    color: #2b58c6;
-  }
-  .bot-overview-row-meta {
-    color: #627089;
-  }
-  .bot-overview-row-copy p {
-    color: #48576f;
-  }
   .bot-overview-section-count {
-    color: #425878;
     box-shadow: 0 1px 2px #3143630a;
   }
   .bot-overview-row-action:focus-visible,
@@ -345,18 +329,6 @@
   }
 
   /* 功能入口沿用桌面工作台图集，返回、搜索、停止和权限保留线性符号。 */
-  .bot-delivery-title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .bot-delivery-title::before {
-    content: '';
-    width: 25px;
-    height: 25px;
-    background: var(--desk-icons) 100% 66.6667% /400% 400% no-repeat;
-    filter: var(--felt-shadow);
-  }
   .bot-overview-section-icon[data-section] {
     background: var(--desk-icons) 33.3333% 0 /400% 400% no-repeat;
     border-radius: 0;
@@ -516,15 +488,6 @@
   }
   .bot-overview-filter-result {
     grid-column: 1/-1;
-  }
-  .bot-overview-filter-title {
-    font-size: 13px;
-  }
-  .bot-overview-heading h2 {
-    font-size: 19px;
-  }
-  .bot-overview-row-meta {
-    color: #556987;
   }
   .bot-overview-page {
     gap: 12px;

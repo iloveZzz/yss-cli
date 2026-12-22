@@ -164,7 +164,9 @@ export class BotEpisodicLogService {
     const activeProjects = new Set(
       this.store.rows('projects').filter(p => p.active === true).map(p => String(p.id)),
     )
+    const hidden = new Set(this.store.extensionRows('botChatVisibility').map(r => r.id))
     const out = this.allLogs().filter((log) => {
+      if (log.roundId && hidden.has(log.roundId) && (log.scopeKind === 'solo' || log.scopeKind === 'channel')) return false
       if (filter?.delegatedBy && (log.scopeKind === 'solo' || log.scopeKind === 'channel')) return false
       if (filter?.dshReadOnly && !log.projectId) return false
       if (log.projectId && !activeProjects.has(log.projectId)) return false
@@ -218,10 +220,13 @@ export class BotEpisodicLogService {
 
     const seenKeys = new Set<string>()
     const selected: StoredEpisodicLog[] = []
+    // Cross-topic briefs must not reintroduce a transcript after its context was reset.
+    const cleared = new Set(this.store.extensionRows('botChatVisibility').filter(r => r.cleared).map(r => r.id))
 
     for (const log of this.allLogs()) {
       if (selected.length >= MAX_RECENT_WORK_ITEMS) break
       if (!log.eligibleForBrief || log.invalidatedByCategoryB) continue
+      if (log.roundId && cleared.has(log.roundId) && (log.scopeKind === 'solo' || log.scopeKind === 'channel')) continue
       // Pre-upgrade brief records may predate inline-credential detection.
       if (!safeLogField(log.title) || !safeLogField(log.summary)) continue
       const ms = Date.parse(log.createdAt)

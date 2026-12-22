@@ -20,13 +20,11 @@ const reviewModeOptions: SingleSelectOption[] = [
 ]
 const reviewTargetKindOptions: SingleSelectOption[] = [
   { value: 'spec', label: 'Spec 规格' },
-  { value: 'l1_draft', label: '待审草稿' },
-  { value: 'frozen_candidate', label: '已冻结候选' },
 ]
 const reviews = ref<CognitiveReviewItem[]>([])
 const reviewFormOpen = ref(false)
 const newReviewMode = ref<'advisor' | 'committee'>('advisor')
-const newReviewTargetKind = ref<'spec' | 'l1_draft' | 'frozen_candidate'>('spec')
+const newReviewTargetKind = ref<'spec'>('spec')
 const newReviewTargetId = ref(props.specId || '')
 const newReviewProjectId = ref(props.projectId || '')
 const newReviewPrompt = ref('')
@@ -34,7 +32,7 @@ watch(newReviewTargetKind, kind => { newReviewTargetId.value = kind === 'spec' ?
 const reviewStates = { blindReview: '独立审查中', debateR1: '首轮讨论', debateR2: '二轮讨论', converged: '已达成共识', splitVerdict: '存在分歧', partialFailed: '部分中断' }
 const { busy, errorBanner, statusBanner, runAction } = useBotRecordActions(async signal => {
   const result = await listCognitiveReviews(signal)
-  if (!signal.aborted) reviews.value = result.items
+  if (!signal.aborted) reviews.value = result.items.filter(item => item.targetKind === 'spec' && (!props.focusId || item.id === props.focusId))
 }, () => emit('refreshOverview'), {
   target: () => props.focusId && 'review-' + props.focusId,
   clearRecords() {
@@ -43,7 +41,7 @@ const { busy, errorBanner, statusBanner, runAction } = useBotRecordActions(async
 })
 async function handleStartCognitiveReview() {
   if (!newReviewTargetId.value.trim()) {
-    errorBanner.value = '请填写目标 Spec / 待审草稿 / 冻结候选 ID。'
+    errorBanner.value = '请填写目标 规格 ID。'
     return
   }
   await runAction(async () => {
@@ -153,7 +151,7 @@ function handleDistillReview(reviewId: string) {
           <div v-if="!readOnly && (rev.status === 'blindReview' || rev.status === 'debateR1' || rev.status === 'debateR2')" class="mt-2">
             <Button type="button" size="sm" variant="destructive" :disabled="busy" @click="runAction(async () => { await stopCognitiveReview(rev.id) }, '已停止该协同复核。')">紧急停止</Button>
           </div>
-          <div v-else-if="!readOnly && rev.status === 'converged' && rev.projectId" class="mt-2">
+          <div v-else-if="!readOnly && rev.targetKind === 'spec' && rev.status === 'converged' && rev.projectId" class="mt-2">
             <Button type="button" size="sm" variant="outline" :disabled="busy || distillBusy" @click="handleDistillReview(rev.id)">
               <Sparkles :size="12" aria-hidden="true" /><span>{{ distillBusy && rev.id === distillReviewId ? '正在提炼…' : '提炼本次经验为项目事实候选' }}</span>
             </Button>

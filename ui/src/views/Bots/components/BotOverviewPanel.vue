@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { vManualTabs } from '@/hooks/useManualTabs'
+import { globalAttentionCount } from '@/hooks/useWorkbenchHomeSummary'
+import { stoppedRound } from '@yss/protocol/contracts/bot-process.js'
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Archive, ArchiveRestore, ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitBranch, GitMerge, Inbox, ListTodo, RotateCcw, SlidersHorizontal, Trash2 } from '@lucide/vue'
+import { Archive, ArchiveRestore, ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitBranch, Inbox, ListTodo, RotateCcw, SlidersHorizontal, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -20,7 +22,7 @@ import {
   submitOverviewReviewFact,
   submitOverviewReviewMemory, getBotConfiguration, updateBotOptions, type BotConfiguration,
   updateOverviewCardState,
-  type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotOverviewTriageOnlyItem, type BotSearchHit, type Assistant, type ConversationSummary,
+  type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotSearchHit, type Assistant, type ConversationSummary,
 } from '@/services/workbench-bots'
 import { readAutomationAttention } from '@/services/workbench-automation'
 import { matchesOverview } from '../schemas/overview-filter'
@@ -31,8 +33,8 @@ import { categories, memoryDraft, type MemoryChange, type MemoryDraft } from '..
 import BotDelegationOverviewPanel from './BotDelegationOverviewPanel.vue'
 import BotSubscriptions from './BotSubscriptions.vue'
 import { lazyPanel } from '../lazyPanel'
-import { BotNoteHistory } from '@/features/bot-delivery'
-import { overviewDestination, type OverviewFilters, type OverviewPosition } from '@/domains/bot'
+import { BotCloseout, BotNoteHistory } from '@/features/bot-delivery'
+import { overviewActionId, overviewDestination, type OverviewFilters, type OverviewPosition } from '@/domains/bot'
 
 const BotKnowledge = lazyPanel('知识库', () => import('./BotKnowledge.vue'))
 const BotAutomationPanel = lazyPanel('自动化设置', () => import('./BotAutomationPanel.vue'))
@@ -44,7 +46,6 @@ const props = defineProps<{
   sessions: ReadonlyMap<string, ConversationSummary>
   sessionBlocked: (id: string) => boolean
   archivedRecent?: BotOverviewItem[]
-  triageOnly: BotOverviewTriageOnlyItem[]
   restartPausedWatchers?: BotOverviewSnapshot['restartPausedWatchers']
   pendingProposals?: BotOverviewSnapshot['pendingProposals']
   readOnly?: boolean
@@ -59,10 +60,21 @@ const props = defineProps<{
   lastReadAt: string
 }>()
 
+const pendingAction = computed(() => {
+  const id = route.query.attention
+  if (typeof id !== 'string' || !id) return undefined
+  const matches = props.items.filter(row => row.target.kind === 'engineering' &&
+    (row.section !== 'recent' || row.target.source?.kind === 'review') && overviewActionId(row.target) === id)
+  return matches.length === 1 ? matches[0] : undefined
+})
+const recovery = computed(() => typeof route.query.recovery === 'string' &&
+  /^[a-f0-9]{32}$/.test(route.query.recovery) && !dshWorkbenchView.value ? route.query.recovery : '')
+function closeAction() {
+  void router.replace({ query: { ...route.query, attention: undefined, recovery: undefined } })
+}
 const overviewAvatars = computed(() => new Map(props.bots.map(bot => [bot.id, bot.avatar])))
 
 const filters = defineModel<OverviewFilters>('filters', { required: true })
-const triageOpen = defineModel<boolean>('triageOpen', { required: true })
 const panel = defineModel<'automation' | 'knowledge' | 'notes'>('section')
 const titles = {
   automation: ['自动化', '管理定时计划与只读订阅。'],
@@ -158,7 +170,7 @@ const recentTab = defineModel<'active' | 'archived'>('recentTab', { required: tr
 const cardBusyId = shallowRef<string | null>(null)
 const cardFeedback = shallowRef<{ text: string; undoId?: string; isError?: boolean } | null>(null)
 const dismissTarget = shallowRef<BotOverviewItem | null>(null)
-const { displayed: dismissTitle, release: releaseTitle } = useDialogSnapshot(() => dismissTarget.value?.title)
+const { displayed: shownDismissal, release: releaseDismissal } = useDialogSnapshot(() => dismissTarget.value)
 
 const recentActiveCount = computed(() => matched.value.filter(row => row.section === 'recent').length)
 const recentArchivedCount = computed(() => matchedArchivedRecent.value.length)
@@ -180,7 +192,7 @@ function topicMenu(row: BotOverviewItem) {
   }
 }
 
-async function handleCardAction(row: BotOverviewItem, action: 'archive' | 'restore' | 'dismiss') {
+async function handleCardAction(row: BotOverviewItem, action: 'archive' | 'restore' | 'dismiss' | 'removeAttention') {
   if (props.readOnly || cardBusyId.value) return
   cardBusyId.value = row.id
   cardFeedback.value = null
@@ -191,7 +203,8 @@ async function handleCardAction(row: BotOverviewItem, action: 'archive' | 'resto
     } else if (action === 'restore') {
       cardFeedback.value = { text: '已恢复到「近期结果」。' }
     } else {
-      cardFeedback.value = { text: '已从总览视图移除该卡片，原话题与审计记录均已保留。' }
+      cardFeedback.value = { text: action === 'removeAttention'
+        ? '已移除待办提醒，仍可在原话题核对结果。' : '已从总览视图移除该卡片，原话题与审计记录均已保留。' }
     }
     emit('refresh')
   } catch (err) {
@@ -219,12 +232,8 @@ async function confirmDismissCard() {
   const target = dismissTarget.value
   if (!target) return
   dismissTarget.value = null
-  await handleCardAction(target, 'dismiss')
+  await handleCardAction(target, target.section === 'attention' ? 'removeAttention' : 'dismiss')
 }
-
-const visibleTriageOnly = computed(() =>
-  props.triageOnly.filter(item => matchesItem({ botId: item.botId, projectId: item.projectId, kind: 'engineering' })),
-)
 
 const firstLoadFailed = computed(() => Boolean(props.error) && !props.stale && props.totalAttention === null)
 
@@ -241,18 +250,7 @@ function handleSearchHitNavigate(hit: BotSearchHit) {
     }, 'bot-search-hit-' + hit.id, 'recent')
     return
   }
-  if (hit.deliveryId && hit.specId) {
-    emit('open', {
-      kind: 'engineering',
-      deliveryId: hit.deliveryId,
-      specId: hit.specId,
-      frozenId: null,
-      mandateId: null,
-      queueItemId: null,
-      requestId: null,
-      view: 'task',
-    }, 'bot-search-hit-' + hit.id, 'recent')
-  }
+  if (hit.specId) void router.push('/specs/' + encodeURIComponent(hit.specId))
 }
 
 const proposalBusy = ref(false)
@@ -432,8 +430,7 @@ function focusPosition(section?: BotOverviewSection, trigger?: string, saved?: O
   const heading = document.getElementById(section ? 'bot-overview-' + section : 'bot-overview-title')
   const original = trigger ? document.getElementById(trigger) : null
   const row = !section || heading?.parentElement?.contains(original) ? original : null
-  const target = row || (trigger?.startsWith('bot-overview-triage-') && document.getElementById('bot-overview-triage-toggle'))
-    || heading || document.getElementById('bot-overview-title')
+  const target = row || heading || document.getElementById('bot-overview-title')
   if (row?.id === 'bot-overview-restart-watchers') restartBannerOpen.value = true
   if (!row || !saved?.columnScroll) target?.scrollIntoView({ block: 'nearest' })
   target?.focus({ preventScroll: true })
@@ -441,10 +438,6 @@ function focusPosition(section?: BotOverviewSection, trigger?: string, saved?: O
 
 function href(target: BotOverviewTarget) {
   return router.resolve(overviewDestination(target)).href
-}
-
-function triageDestination(deliveryId: string, specId: string): BotOverviewTarget {
-  return { kind: 'engineering', deliveryId, specId, frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'triage' }
 }
 
 defineExpose({ readScroll, focusPosition })
@@ -460,6 +453,11 @@ defineExpose({ readScroll, focusPosition })
       <header class="bot-overview-heading">
         <div>
           <h2 id="bot-overview-title" tabindex="-1">总览</h2>
+          <p v-if="overviewViewTab === 'todo' && totalAttention != null && globalAttentionCount != null && globalAttentionCount !== totalAttention"
+            class="text-xs text-muted-foreground">
+            本页共 {{ totalAttention }} 项待办，<RouterLink class="underline" to="/workbench">全局 {{ globalAttentionCount }} 项</RouterLink>含逐条守望器和
+            <button type="button" class="cursor-pointer underline" @click="selectOverviewTab('delegations')">跨 Bot 委派</button>
+          </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <div class="bot-overview-recent-tabs" style="margin-inline-start: 0" v-manual-tabs role="tablist" aria-label="总览视图切换">
@@ -632,7 +630,7 @@ defineExpose({ readScroll, focusPosition })
         </Collapsible>
 
         <Dialog :open="!!review && !readOnly && !dshWorkbenchView" @update:open="toggleMemoryReview">
-          <DialogContent v-if="shownReview" @close-auto-focus="releaseReview" class="max-h-[85vh] overflow-y-auto">
+          <DialogContent v-if="shownReview" @close-auto-focus="releaseReview" class="h-[640px] max-h-[85dvh] content-start overflow-y-auto">
             <DialogHeader>
               <DialogTitle>审核个人记忆 · {{ shownReview.proposal.assistantName }}</DialogTitle>
               <DialogDescription>请核对来源和适用范围。个人记忆仅供本助手单聊使用。</DialogDescription>
@@ -689,34 +687,6 @@ defineExpose({ readScroll, focusPosition })
           </CollapsibleContent>
         </Collapsible>
 
-        <Collapsible v-if="visibleTriageOnly.length" v-model:open="triageOpen" class="bot-overview-triage-shelf">
-          <CollapsibleTrigger as-child>
-            <Button type="button" variant="ghost" id="bot-overview-triage-toggle" class="bot-overview-triage-toggle">
-              <GitMerge aria-hidden="true" />
-              <span>工程分诊</span>
-              <span class="muted text-xs">{{ visibleTriageOnly.length }}</span>
-            </Button>
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <ul class="bot-overview-triage-items">
-              <li v-for="entry in visibleTriageOnly" :key="entry.deliveryId">
-                <div class="min-w-0">
-                  <strong>{{ entry.title }}</strong>
-                  <p class="muted text-xs">
-                    {{ entry.projectName || '未关联工程' }} · MR {{ entry.triage.mergeRequest }}<template v-if="entry.triage.latestTitle"> · {{ entry.triage.latestTitle }}</template><template v-if="entry.triage.checkedAt"> · 最近核对 {{ formatTime(entry.triage.checkedAt) }}</template><template v-if="entry.triage.stale"> · 待更新</template>
-                  </p>
-                </div>
-                <Button as-child size="sm" variant="outline">
-                  <a :id="'bot-overview-triage-' + entry.deliveryId" :href="href(triageDestination(entry.deliveryId, entry.specId))"
-                    @click.exact.prevent="emit('open', triageDestination(entry.deliveryId, entry.specId), 'bot-overview-triage-' + entry.deliveryId)">
-                    查看原分诊<ArrowUpRight aria-hidden="true" />
-                  </a>
-                </Button>
-              </li>
-            </ul>
-          </CollapsibleContent>
-        </Collapsible>
-
         <div class="bot-overview-board">
           <section v-for="section in sections" :key="section.id" class="bot-overview-section" :aria-labelledby="'bot-overview-' + section.id">
             <h3 :id="'bot-overview-' + section.id" class="bot-overview-section-heading" tabindex="-1">
@@ -748,7 +718,9 @@ defineExpose({ readScroll, focusPosition })
                   <span class="tabular-nums">{{ recentArchivedCount }}</span>
                 </button>
               </div>
-              <span v-else class="bot-overview-section-count tabular-nums">{{ section.rows.length }}</span>
+              <span v-else class="bot-overview-section-count tabular-nums">
+                {{ section.rows.length }}<template v-if="section.id === 'attention' && isFiltered && totalAttention != null"> / {{ totalAttention }}</template>
+              </span>
             </h3>
 
             <p v-if="!section.rows.length" class="bot-overview-empty">
@@ -800,6 +772,11 @@ defineExpose({ readScroll, focusPosition })
                   >
                     {{ row.actionLabel }}<ArrowUpRight :size="14" aria-hidden="true" />
                   </a>
+                  <div v-if="section.id === 'attention' && row.stateCode === 'interrupted' && row.target.kind === 'conversation' && stoppedRound(row.target.state) && !readOnly && !dshWorkbenchView" class="bot-overview-card-actions">
+                    <button type="button" class="bot-overview-card-icon-btn" data-danger="true"
+                      title="从待办移除" aria-label="从待办移除" :disabled="!!cardBusyId || stale"
+                      @click="dismissTarget = row"><Trash2 :size="14" aria-hidden="true" /></button>
+                  </div>
                   <div v-if="section.id === 'recent' && !readOnly" class="bot-overview-card-actions">
                     <button
                       v-if="recentTab === 'active'"
@@ -836,7 +813,6 @@ defineExpose({ readScroll, focusPosition })
                     </button>
                   </div>
                 </div>
-                <!-- FR-03: Inline editable proposal card strictly limited to solo read-only question & L1-Draft -->
                 <div v-if="!readOnly && row.inlineProposal?.kind === 'solo_readonly_question'" class="border-t border-border/60 px-3 py-2 text-xs">
                   <Button type="button" size="sm" variant="outline" @click="toggleInlineProposal(row)">
                     {{ openProposalRowId === row.id ? '收起原地提案卡' : '原地编辑并办理' }}
@@ -846,45 +822,48 @@ defineExpose({ readScroll, focusPosition })
                     <Button type="button" size="sm" :disabled="proposalBusy || !inlineAnswerText.trim()" @click="submitInlineAnswer(row)">原地提交答复</Button>
                   </div>
                 </div>
-                <div v-if="row.triage && row.target.kind === 'engineering'" class="bot-overview-row-triage">
-                  <GitMerge :size="14" aria-hidden="true" />
-                  <span class="min-w-0 flex-1">
-                    MR {{ row.triage.mergeRequest }} · {{ row.triage.itemCount }} 条建议<template v-if="row.triage.latestTitle"> · {{ row.triage.latestTitle }}</template><template v-if="row.triage.checkedAt"> · 最近核对 {{ formatTime(row.triage.checkedAt) }}</template><template v-if="row.triage.stale"> · 待更新</template>
-                  </span>
-                  <Button as-child variant="ghost" size="sm">
-                    <a :id="'bot-overview-row-' + row.id + '-triage'" :href="href(triageDestination(row.target.deliveryId, row.target.specId))"
-                      @click.exact.prevent="emit('open', triageDestination(row.target.deliveryId, row.target.specId), 'bot-overview-row-' + row.id + '-triage', section.id)">
-                      查看原分诊
-                    </a>
-                  </Button>
-                </div>
               </li>
               </BotOverviewTopicMenu>
             </ul>
           </section>
         </div>
 
-        <p v-if="!items.length && !triageOnly.length" class="bot-overview-footnote muted">
+        <p v-if="!items.length" class="bot-overview-footnote muted">
           <ListTodo :size="14" aria-hidden="true" />
-          <span>当前没有待办或运行记录。可从左栏打开助手或频道，也可从顶栏打开工程任务。</span>
+          <span>当前没有待办或运行记录。可从左栏打开助手或频道。</span>
         </p>
       </template>
     </div>
 
-    <Dialog :open="Boolean(dismissTarget)" @update:open="!$event && (dismissTarget = null)">
-      <DialogContent class="sm:max-w-[420px]" @close-auto-focus="releaseTitle">
+    <Dialog :open="!!route.query.attention || !!recovery" @update:open="!$event && closeAction()">
+      <DialogContent class="h-[520px] max-h-[82dvh] grid-rows-[auto_minmax(0,1fr)] sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>从总览删除这条记录？</DialogTitle>
-          <DialogDescription>
+          <DialogTitle>{{ recovery ? '核对中断状态' : pendingAction?.stateLabel || '核对待办' }}</DialogTitle>
+          <DialogDescription>{{ pendingAction?.title || 'Bot 总览' }}</DialogDescription>
+        </DialogHeader>
+        <BotCloseout v-if="pendingAction || recovery" class="content-start overflow-auto overscroll-contain" :key="recovery || pendingAction?.id"
+          :read-only="!!readOnly || !!stalled || !!stale" :item="pendingAction" :recovery-id="recovery"
+          :projects="projects" @refresh="emit('refresh')" @done="closeAction(); emit('refresh')" />
+        <p v-else role="status">{{ loading ? '正在核对…' : '该待办已处理或当前不可访问。' }}</p>
+      </DialogContent>
+    </Dialog>
+    <Dialog :open="Boolean(dismissTarget)" @update:open="!$event && (dismissTarget = null)">
+      <DialogContent class="sm:max-w-[420px]" @close-auto-focus="releaseDismissal">
+        <DialogHeader>
+          <DialogTitle>{{ shownDismissal?.section === 'attention' ? '从待办移除这条提醒？' : '从总览删除这条记录？' }}</DialogTitle>
+          <DialogDescription v-if="shownDismissal?.section === 'attention'">
+            移除后不再提醒，原轮仍显示已中断。如有待核实的写入，请在原话题核对。此操作不会标记为已核对。
+          </DialogDescription>
+          <DialogDescription v-else>
             此操作仅从总览视图永久隐藏该卡片，原话题聊天记录、执行追踪与工程审计数据都会完整保留。
           </DialogDescription>
         </DialogHeader>
-        <p v-if="dismissTitle" class="rounded-md border border-border/70 bg-muted/40 px-3 py-2 text-xs text-foreground break-words">
-          {{ dismissTitle }}
+        <p v-if="shownDismissal?.title" class="rounded-md border border-border/70 bg-muted/40 px-3 py-2 text-xs text-foreground break-words">
+          {{ shownDismissal?.title }}
         </p>
         <DialogFooter>
           <Button type="button" variant="outline" size="sm" @click="dismissTarget = null">取消</Button>
-          <Button type="button" variant="destructive" size="sm" @click="confirmDismissCard">确认删除</Button>
+          <Button type="button" variant="destructive" size="sm" @click="confirmDismissCard">{{ shownDismissal?.section === 'attention' ? '确认移除' : '确认删除' }}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

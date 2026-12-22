@@ -1,5 +1,6 @@
 import { setImmediate as tick } from 'node:timers/promises'
 import { z } from 'zod'
+import { summarizeRoundProcess, type Confirmation } from '../../protocol/contracts/bot-process.js'
 import { historicalJob, recordedJob, terminalJobStatus } from './history.js'
 import { opaqueId, WorkbenchError } from '../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../store.js'
@@ -26,7 +27,7 @@ type Activity = {
   id: number, updatedEventId: number, createdAt: unknown, kind: string, text: string, status: string,
   toolBreaks?: number[],
   exitCode: number | null, output?: string, textTruncated?: boolean, itemId?: string, operation?: string, toolSource?: string,
-  projectId?: string, path?: string, error?: string, errorCode?: string,
+  turnId?: string, projectId?: string, projectLabel?: string, path?: string, error?: string, errorCode?: string,
   hint?: string, displayPath?: string, durationMs?: number, question?: ModelRow, citations?: unknown[],
 }
 function object(value: unknown): ModelRow {
@@ -75,12 +76,17 @@ function appendActivity(rows: Map<string, Activity>, event: Event, lastTool: num
     row = { id: event.id, updatedEventId: event.id, createdAt: event.createdAt, kind,
       text: '', status: '', exitCode: null }
     if (itemId) row.itemId = itemId
+    if (typeof payload.turnId === 'string' && payload.turnId) row.turnId = payload.turnId
     rows.set(key, row)
   }
   const previousEventId = row.updatedEventId
   row.updatedEventId = event.id
   const fields = { ...payload, ...item }
-  row.status = text(fields.status, name === 'item/completed' ? 'completed' : '', row.status)
+  const started = name === 'item/started' && (kind === 'tool' || kind === 'command')
+  const status = text(fields.status, name === 'item/completed' ? 'completed' : started ? 'inProgress' : '', row.status)
+  if ((kind === 'tool' || kind === 'command') && ['completed', 'failed', 'cancelled', 'canceled', 'interrupted', 'stopped'].includes(row.status)
+    && ['running', 'inProgress', 'pending'].includes(status)) return
+  row.status = status
   const cap = 2 * 1024 * 1024
   if (kind === 'command') {
     row.text = text(fields.command, row.text, body).slice(0, cap)
@@ -105,10 +111,11 @@ function appendActivity(rows: Map<string, Activity>, event: Event, lastTool: num
   }
   if (typeof fields.exitCode === 'number') row.exitCode = fields.exitCode
   if (typeof fields.durationMs === 'number' && Number.isFinite(fields.durationMs)) row.durationMs = fields.durationMs
-  const properties = ['operation', 'projectId', 'error', 'errorCode', 'hint', 'displayPath'] as const
+  const properties = ['operation', 'projectId', 'projectLabel', 'error', 'errorCode', 'hint', 'displayPath'] as const
   for (const property of properties) {
     if (typeof fields[property] === 'string') row[property] = fields[property]
   }
+  if (name === 'piCompaction' || item.type === 'piCompaction') row.operation = 'compact'
   const source = text(fields.toolSource, kind === 'tool' ? fields.source : '')
   if (source) row.toolSource = source
   row.path = text(fields.reviewPath, fields.path, row.path) || undefined
@@ -134,6 +141,8 @@ async function activityIndex(store: WorkbenchStore, id: string, signal: AbortSig
   let lastTool = 0
   let prompt: string | undefined
   const pending = new Map<string, Event>()
+  const confirmations = new Map<string, Confirmation>()
+  let confirmationsComplete = true
   while (true) {
     signal.throwIfAborted()
     const page = store.jobEvents(id, cursor)
@@ -142,6 +151,17 @@ async function activityIndex(store: WorkbenchStore, id: string, signal: AbortSig
       appendActivity(rows, event, lastTool)
       const payload = object(event.payload)
       const requestId = text(payload.requestId)
+      if (!confirmations.has(requestId) && (event.kind === 'inputRequested' || event.kind === 'botGuiApproval')) {
+        const method = object(payload.request).protocolMethod
+        const kind = event.kind === 'botGuiApproval' ? 'guiApproval'
+          : method === 'bot/askStructuredInput' ? 'structuredInput'
+          : method === 'bot/askQuestion' || method === 'pi/askSpecQuestion' ? 'question'
+          : method === 'bot/requestWrite' ? 'writeApproval' : undefined
+        if (kind) {
+          if (!requestId || (kind === 'guiApproval' && payload.status && payload.status !== 'waiting')) confirmationsComplete = false
+          else confirmations.set(requestId, { requestId, eventId: event.id, kind })
+        }
+      }
       if (event.kind === 'inputRequested' && requestId) pending.set(requestId, event)
       if (event.kind === 'inputResolved' && requestId) pending.delete(requestId)
       if (event.kind === 'run') prompt = text(payload.prompt) || prompt
@@ -150,7 +170,7 @@ async function activityIndex(store: WorkbenchStore, id: string, signal: AbortSig
     if (!page.hasMore) break
     await tick(undefined, { signal })
   }
-  return { job, items: [...rows.values()], cursor, prompt, pending: [...pending.values()] }
+  return { job, items: [...rows.values()], cursor, prompt, pending: [...pending.values()], confirmations: [...confirmations.values()], confirmationsComplete }
 }
 
 /** Read the public assistant messages from the same paged event stream as the conversation view. */
@@ -164,7 +184,10 @@ export async function publicJobReply(store: WorkbenchStore, id: string, signal: 
 export async function localActivities(store: WorkbenchStore, id: string, query: unknown, signal: AbortSignal,
   onlyKind?: 'message', allowDelivery = false) {
   const { before, view } = pageRequest.parse(query)
-  const { job, items, cursor, prompt, pending } = await activityIndex(store, id, signal, allowDelivery)
+  const { job, items, cursor, prompt, pending, confirmations, confirmationsComplete } = await activityIndex(store, id, signal, allowDelivery)
+  const process = view === 'conversation' && job.bot && before === undefined
+    ? summarizeRoundProcess(items, confirmations) : undefined
+  if (process && !confirmationsComplete) process.complete = false
   const finished = terminalJobStatus(String(job.status))
   const filtered = items.filter(row => (!onlyKind || row.kind === onlyKind) && (before === undefined || row.id < before) &&
     (view !== 'conversation' || ['message', 'user', 'reasoning', 'tool', 'command', 'files', 'progress', 'question', 'error'].includes(row.kind)))
@@ -177,7 +200,7 @@ export async function localActivities(store: WorkbenchStore, id: string, query: 
   }
   return { items: filtered.slice(start).map(row => view === 'conversation' ? row : {
       ...row, text: row.text.slice(0, 240), output: undefined, citations: undefined,
-    }), total: items.length, hasOlder: start > 0, cursor, terminal: finished,
+    }), total: items.length, hasOlder: start > 0, cursor, terminal: finished, process,
     runId: job.agentRunId ?? null, host: job.agentHost ?? null, prompt,
     commandExecution: job.commandExecution, pendingInputs: finished ? [] : pending,
     latestMessage: items.findLast(row => row.kind === 'message')?.text.slice(0, 240) ?? null,

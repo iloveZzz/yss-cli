@@ -84,7 +84,7 @@ function badgeLabel(path: string, baseLabel: string): string {
   const count = badgeCount(path)
   if (count <= 0) return baseLabel
   if (path === '/workbench') return `${baseLabel}（${count} 项高危阻断）`
-  return `${baseLabel}（${count} 项待处理）`
+  return `${baseLabel}（全局 ${count} 项待处理，含守望器和跨 Bot 委派）`
 }
 
 function formatBadge(count: number): string {
@@ -94,7 +94,7 @@ function formatBadge(count: number): string {
 function indicateCurrent(path: string) {
   if (route.path === path) return 'page'
   if (route.name === 'home-wiki') return path === '/wiki' ? 'location' : undefined
-  if (route.path.startsWith(path + '/') || (path === '/workbench' && /^\/jobs(?:\/|$)/.test(route.path))) return 'location'
+  if (route.path.startsWith(path + '/')) return 'location'
 }
 
 function recordOpening(open: boolean) {

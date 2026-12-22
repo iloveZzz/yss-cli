@@ -1,3 +1,4 @@
+import { retiredDelivery } from '../../../../protocol/retired-delivery.js'
 import { proposePhoneChoice } from './handoff-decisions.js'
 import { prepareChild } from './handoff-confirmation.js'
 import { historicalJob, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
@@ -13,17 +14,14 @@ import {
   asHandoff,
   BOT_HANDOFF_DRAFT_KIND,
   DEFAULT_HANDOFF_TIMEOUT_MS,
-  emptyHandoffSections,
-  handoffSectionsSchema,
-  MAX_HANDOFF_SUMMARY_CHARS,
-  renderHandoffMarkdown,
+  emptyHandoffSections, renderHandoffMarkdown,
   resolvePreferredZeroToolRuntime,
   runDefaultHandoffModel,
   type HandoffModelRunner,
   type HandoffServiceCallbacks,
   type HandoffSixSections,
   type StoredHandoffDraft,
-  type ZeroToolRuntimeLookup,
+  type ZeroToolRuntimeLookup
 } from './handoff-runtime.js'
 
 export interface BotHandoffServiceDeps extends HandoffServiceCallbacks {
@@ -651,105 +649,7 @@ export class BotHandoffService {
       throw new WorkbenchError('FORBIDDEN', '受托账号仅可对本人受托且具 assignee 资格的 Mandate 发起 clean 交接。', 403)
     }
 
-    const now = new Date().toISOString()
-    const draftId = newId()
-    if (params.manualSections) {
-      const sections = handoffSectionsSchema.parse(params.manualSections)
-      const rendered = renderHandoffMarkdown(sections)
-      if ([...rendered].length > MAX_HANDOFF_SUMMARY_CHARS) {
-        throw new WorkbenchError('INVALID_INPUT', `交接摘要超过 ${MAX_HANDOFF_SUMMARY_CHARS} 字上限。`, 400)
-      }
-      assertNoMemorySecrets(`mandate-handoff:${params.mandateId}`, rendered)
-      const ready: StoredHandoffDraft = {
-        id: draftId,
-        revision: 1,
-        targetKind: 'mandate',
-        sourceConversationId: null,
-        sourceMandateId: params.mandateId,
-        sourceDeliveryId: params.deliveryId,
-        projectId: params.projectId,
-        ownerId: null,
-        sourceTitle: params.title,
-        sourceRoundCount: 0,
-        status: 'handoffReady',
-        sections,
-        renderedMarkdown: rendered,
-        hostUsed: 'manual',
-        staleReason: null,
-        failureReason: null,
-        confirmedConversationId: null,
-        delegatedBy: params.actor?.delegatedBy ?? null,
-        createdAt: now,
-        updatedAt: now,
-      }
-      this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draftId, ready as unknown as ModelRow)
-      this.callbacks.onChanged?.()
-      return ready
-    }
-
-    const draft: StoredHandoffDraft = {
-      id: draftId,
-      revision: 1,
-      targetKind: 'mandate',
-      sourceConversationId: null,
-      sourceMandateId: params.mandateId,
-      sourceDeliveryId: params.deliveryId,
-      projectId: params.projectId,
-      ownerId: null,
-      sourceTitle: params.title,
-      sourceRoundCount: 0,
-      status: 'handoffDrafting',
-      sections: emptyHandoffSections(),
-      renderedMarkdown: '',
-      hostUsed: null,
-      staleReason: null,
-      failureReason: null,
-      confirmedConversationId: null,
-      delegatedBy: params.actor?.delegatedBy ?? null,
-      createdAt: now,
-      updatedAt: now,
-    }
-    this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draftId, draft as unknown as ModelRow)
-    const controller = new AbortController()
-    this.activeControllers.set(draftId, controller)
-    try {
-      const preferredRuntime = resolvePreferredZeroToolRuntime(this.runtimeLookup, {
-        mandateId: params.mandateId,
-        deliveryId: params.deliveryId,
-        projectId: params.projectId,
-      })
-      const runner = this.runnerOverride ?? (p => runDefaultHandoffModel({ dataDir:this.store.directory, mandate:true, ...p }))
-      assertNoMemorySecrets('mandate-title', params.title)
-      assertNoMemorySecrets('mandate-transcript', params.safeContextText)
-      const res = await runner({ sourceTitle: params.title, transcript: params.safeContextText, preferredRuntime, signal: controller.signal })
-      const rendered = renderHandoffMarkdown(res.sections).slice(0, MAX_HANDOFF_SUMMARY_CHARS)
-      assertNoMemorySecrets(`mandate-handoff:${params.mandateId}`, rendered)
-      const finished: StoredHandoffDraft = {
-        ...draft,
-        revision: 2,
-        status: 'handoffReady',
-        sections: res.sections,
-        renderedMarkdown: rendered,
-        hostUsed: res.host,
-        updatedAt: new Date().toISOString(),
-      }
-      this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draftId, finished as unknown as ModelRow)
-      this.callbacks.onChanged?.()
-      return finished
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      this.memoryRepo.save(BOT_HANDOFF_DRAFT_KIND, draftId, {
-        ...draft,
-        revision: 2,
-        status: 'failed',
-        failureReason: msg,
-        updatedAt: new Date().toISOString(),
-      } as unknown as ModelRow)
-      this.callbacks.onChanged?.()
-      throw error
-    } finally {
-      this.activeControllers.delete(draftId)
-    }
+    return retiredDelivery()
   }
 
   /** Abort all in-flight handoff analysis controllers during graceful server shutdown. */

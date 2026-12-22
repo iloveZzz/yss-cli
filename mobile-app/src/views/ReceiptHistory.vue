@@ -68,7 +68,7 @@ const entries = computed(() => {
   }
   for (const [host, trace] of Object.entries(hub.delivery.traces)) {
     if (show(host, trace.id))
-      items.push({ title: '交付', text: '等待核实', host, id: trace.request || trace.id, by: '' })
+      items.push({ title: '待核对请求', text: '工程任务已停止派发', host, id: trace.request || trace.id, by: '' })
   }
   return items.reverse().slice(0, 20)
 })
@@ -94,6 +94,10 @@ watch(
     <div v-for="e in entries" :key="e.id" class="stack receipt-entry">
       <small>{{ hub.hostDisplayLabel(e.host) }} · {{ e.title }} · {{ e.id.slice(-8) }}</small>
       <p>{{ e.text }} {{ e.by }}</p>
+      <template v-if="e.title === '待核对请求' && hub.delivery.traces[e.host]">
+        <Control variant="outline" :disabled="!!hub.delivery.state.busy" @click="hub.delivery.checkTrace(e.host)">核对原请求</Control>
+        <small v-if="hub.delivery.state.host === e.host">{{ hub.delivery.state.error || hub.delivery.state.progress }}</small>
+      </template>
     </div>
     <Control
       variant="ghost"

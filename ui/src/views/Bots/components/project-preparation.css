@@ -8,9 +8,17 @@
   overflow-wrap: anywhere;
 }
 .prepare-dialog.is-channel[data-slot="dialog-content"] { width: min(788px, 100vw - 28px); }
-.prepare-dialog.wizard.is-channel[data-slot="dialog-content"] { height: min(848px, 100dvh - 32px); }
-.prepare-dialog.wizard.is-channel :is(.preparation-form, .form-scroll, .prepare-body) { flex: 1; }
-.prepare-dialog.wizard.is-channel :is(.form-scroll, .prepare-body) { scrollbar-gutter: stable; }
+/* 按入口确定首帧高度，进度核对、CLI 检测和表单共用同一视口。 */
+.prepare-dialog.wizard { --prep-height: 384px; }
+.prepare-dialog.wizard.is-backend { --prep-height: 496px; }
+@media (max-width: 580px), (pointer: coarse) {
+  .prepare-dialog.wizard { --prep-height: 540px; }
+  .prepare-dialog.wizard.is-backend { --prep-height: 720px; }
+}
+.prepare-dialog.is-channel { --prep-height: 848px; }
+.prepare-dialog[data-slot="dialog-content"] { height: min(var(--prep-height), 100dvh - 32px); }
+.prepare-dialog :is(.preparation-form, .form-scroll, .prepare-body) { flex: 1; }
+.prepare-dialog :is(.form-scroll, .prepare-body) { scrollbar-gutter: stable; }
 .prepare-dialog.wizard .prepare-body {padding:0;}
 @media (min-width:1000px) {
   .prepare-dialog.wizard.is-channel[data-slot="dialog-content"] {width:min(1100px,100vw - 40px);}
