@@ -1,4 +1,5 @@
 import { inject, onScopeDispose, shallowReactive, shallowRef, type ShallowRef } from 'vue'
+import { lastTraceReading, newestContext } from '../schemas/bot-context'
 import { botHistoryKey } from './botHistory'
 import { useEventListener } from '@vueuse/core'
 import { activityKey, conversationEvent } from '@/features/assistant-conversation'
@@ -7,6 +8,7 @@ import { dshReadOnlyView, errorMessage } from '@/services/workbench'
 import {
   getBotMessages,
   getBotTrace,
+  type BotContextStatusSnapshot,
   type BotContextUsageSnapshot,
   type BotAutomaticContext,
   type BotRound,
@@ -25,10 +27,11 @@ export interface UseBotRoundLiveStreamOptions {
   isTerminal: () => boolean
   version: () => string
   priority: () => number
-  currentContextModel: () => BotContextUsageSnapshot['model']
+  currentJob: () => BotRound
   captureFeedback: () => WorkbenchFeedbackReceipt | undefined
   onTraceJobUpdated: (job: BotRound) => void
   onContextUsage: (usage: BotContextUsageSnapshot) => void
+  onContextStatus: (status: BotContextStatusSnapshot) => void
 }
 
 export interface UseBotRoundLiveStreamReturn {
@@ -57,6 +60,7 @@ function isTextDeltaEvent(event: JobEvent): boolean {
 
 function isNonStructuralLiveEvent(event: JobEvent): boolean {
   return isTextDeltaEvent(event)
+    || event.kind === 'botContextStatus'
     || event.kind === 'acpContextUsage'
     || event.kind === 'piUsage'
     || event.kind === 'botModelCall'
@@ -72,6 +76,7 @@ function isNonStructuralLiveEvent(event: JobEvent): boolean {
  */
 export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): UseBotRoundLiveStreamReturn {
   let automaticContext: BotAutomaticContext | undefined
+  let contextStatus: BotContextStatusSnapshot | undefined
   const history = inject(botHistoryKey, () => undefined)
   function cached() {
     const session = history()
@@ -246,6 +251,8 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
   }
 
   function reset() {
+    automaticContext = undefined
+    contextStatus = undefined
     cancelPublish()
     rowMap.clear()
     keyMap.clear()
@@ -288,6 +295,15 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
       cancelPublish()
     }, { once: true })
 
+    function acceptContext(value: unknown, job = options.currentJob()) {
+      if (signal.aborted || job.id !== jobId || job.bot.conversationId !== owner || dshReadOnlyView.value) return
+      const next = newestContext(job, contextStatus, value)
+      if (!next || next === contextStatus) return
+      contextStatus = next
+      options.onContextStatus(next)
+      if (trace.value) trace.value = { ...trace.value, contextStatus: next }
+    }
+
     function refresh(): Promise<void> {
       // A read already in flight may predate the last input request. The host
       // can stay silent until the user answers, so don't lose that refresh.
@@ -328,7 +344,18 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
           liveUpdate.value = trace.value?.job.id === jobId
             ? { questions: received, result }
             : undefined
-          trace.value = next
+          if (!next.viewerAccess?.restricted) acceptContext(next.contextStatus, next.job)
+          if (!contextStatus && !dshReadOnlyView.value && next.job.bot.conversationId === owner) {
+            const reading = lastTraceReading(next)
+            if (reading) {
+              const measured = new Date(Date.parse(next.job.createdAt) + reading.reportedAt)
+              options.onContextUsage({
+                ...reading, model: next.job.bot.runtime?.model ?? null, warningLevel: 'unknown',
+                reportedAt: Number.isFinite(measured.valueOf()) ? measured.toISOString() : '',
+              })
+            }
+          }
+          trace.value = contextStatus && !next.viewerAccess?.restricted ? { ...next, contextStatus } : next
           options.onTraceJobUpdated(next.job)
         }
         const rejected = results.find(item => item.status === 'rejected')
@@ -373,10 +400,14 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
         connected.value = true
         checkingConnection.value = false
         await streamJob(jobId, newest, signal, (event) => {
-          if (event.id <= newest) return
+          if (signal.aborted || event.jobId !== jobId || event.id <= newest) return
           newest = event.id
           const payload = objectValue(event.payload)
 
+          if (event.kind === 'botContextStatus') {
+            if (!trace.value?.viewerAccess?.restricted) acceptContext(payload)
+            return
+          }
           if (event.kind === 'inputRequested' && objectValue(payload.request).protocolMethod === 'bot/askQuestion') {
             const receipt = options.captureFeedback()
             if (receipt) questions.set(event.id, receipt)
@@ -385,7 +416,7 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
             automaticContext = event.kind === 'hostCompacted' ? undefined :
               (event.kind === 'botContextReduced' ? payload : payload.automaticContext) as BotAutomaticContext
             options.onContextUsage({ used:null, size:null, ratio:null, warningLevel:'unknown', automaticContext,
-              model:options.currentContextModel(), reportedAt:new Date().toISOString() })
+              model:options.currentJob().bot.runtime?.model ?? null, reportedAt:new Date().toISOString() })
           } else if (event.kind === 'acpContextUsage') {
             const used = typeof payload.used === 'number' && Number.isFinite(payload.used) && payload.used >= 0 ? Math.round(payload.used) : null
             const size = typeof payload.size === 'number' && Number.isFinite(payload.size) && payload.size > 0 ? Math.round(payload.size) : null
@@ -397,12 +428,12 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
                 size,
                 ratio,
                 warningLevel,
-                model: options.currentContextModel(),
+                model: options.currentJob().bot.runtime?.model ?? null,
                 reportedAt: new Date().toISOString(),
               })
             } else {
               options.onContextUsage({ automaticContext, used, size, ratio:null, warningLevel:'unknown',
-                model:options.currentContextModel(), reportedAt:new Date().toISOString() })
+                model:options.currentJob().bot.runtime?.model ?? null, reportedAt:new Date().toISOString() })
             }
           } else if (event.kind === 'finished') {
             checkingResult.value = true

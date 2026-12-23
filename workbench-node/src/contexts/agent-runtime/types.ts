@@ -202,6 +202,8 @@ export interface AgentTurnConfiguration {
 export type MemoryAnalysisPurpose = 'memory-distill' | 'memory-tidy'
 
 export interface AgentTurnRequest {
+  readonly contextControl?: boolean
+  readonly attemptId?: number
   /** Absolute deadline already charged to this read-only Bot delegation. */
   readonly explorationDeadline?: number
   /** Explicitly bound, unattended continuation of a channel matter. */
@@ -341,6 +343,8 @@ export const noNativeSubagent: NativeSubagentCapabilities = Object.freeze({
 })
 
 export interface AgentExecutionPort {
+  /** Granularity of reliable host evidence. A model boundary still requires a verified per-run handshake. */
+  readonly contextBoundary?: 'model' | 'turn' | 'unknown'
   readonly automatedSandboxMode?: AgentSandboxMode
   readonly automation?: AutomationCapabilities
   readonly nativeSubagent?: NativeSubagentCapabilities

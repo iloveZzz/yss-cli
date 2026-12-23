@@ -468,7 +468,7 @@ const curatedSelectable = computed(() =>
                     隔离安装至工作台私有工具目录，通过四步握手核验后原子激活；完整共享 ~/.pi/agent 凭证、模型与扩展，支持一键回滚。
                   </p>
                   <p v-if="externalSummary && !externalSummary.compatible" class="text-xs text-amber-600 dark:text-amber-400">
-                    检测到本机外部 Pi（{{ externalSummary.version ?? '版本未知' }}）与当前 1.8.x 协议不兼容，建议安装工作台受管版本。
+                    检测到本机外部 Pi（{{ externalSummary.version ?? '版本未知' }}）不在工作台支持的版本范围内，建议安装工作台受管版本。
                   </p>
                 </div>
               </label>
@@ -507,7 +507,7 @@ const curatedSelectable = computed(() =>
                 <Input
                   id="wizard-offline"
                   v-model="offlineTarballInput"
-                  placeholder="/absolute/path/pi-coding-agent-1.8.0.tgz"
+                  :placeholder="overview?.recommendedVersion ? `/absolute/path/pi-coding-agent-${overview.recommendedVersion}.tgz` : '/absolute/path/pi-coding-agent.tgz'"
                   spellcheck="false"
                   autocapitalize="none"
                 />

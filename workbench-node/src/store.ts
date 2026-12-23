@@ -8,7 +8,7 @@ import {
   applyV5SchemaMigration, eventIndex, expectedSchemaObjects, extensionSchema, modelSchema, receiptsTable, v5DataVersion,
 } from './kernel/storage/workbench-schema.js'
 import { deleteProjectCore, retireWorkflowRows } from './kernel/storage/project-core.js'
-import { guidanceEvents, botHistoryEvents, botAvatarActivity, botSidebarReplies, matchesAvatarFailure } from './kernel/storage/bot-navigation.js'
+import { lastMeasuredContext, guidanceEvents, botHistoryEvents, botAvatarActivity, botSidebarReplies, matchesAvatarFailure } from './kernel/storage/bot-navigation.js'
 import { overviewRowsRaw } from './kernel/storage/overview-rows.js'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -796,6 +796,7 @@ export class WorkbenchStore {
     })
   }
 
+  lastMeasuredContext(jobId: string) { this.assertCurrent(); return lastMeasuredContext(this.db, jobId) }
   latestJobEvent(jobId: string, kind: string): { payload: ModelRow, createdAt: string } | null {
     this.assertCurrent()
     const row = this.db.prepare(

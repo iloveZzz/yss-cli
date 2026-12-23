@@ -19,6 +19,7 @@ type Steer = (input: AgentSteerInput) => Promise<AgentSteerResult>
 const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
 
 export class OpenCodeAdapter implements AgentExecutionPort {
+  readonly contextBoundary = 'unknown' as const
   readonly automation = controlledAutomation
   readonly nativeSubagent = noNativeSubagent
   get channelCollaboration() {

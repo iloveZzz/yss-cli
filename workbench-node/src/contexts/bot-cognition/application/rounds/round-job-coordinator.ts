@@ -1,3 +1,4 @@
+import { TaskResultCache } from '../../infrastructure/task-result-cache.js'
 import { scanManagedContent } from '../../../../kernel/security/sanitize.js'
 import { fileOutcome, targetPaths, requestsFileChange, offeredTargets } from '../../../../protocol/contracts/bot-turn-outcome.js'
 import { capturePlaybook } from './playbook.js'
@@ -49,33 +50,7 @@ export function hasAnyInFlightBotActivity(ctx: RoundRuntimeContext): { busy: boo
 }
 
 /** FR-04.2: Compute explicit first-run shaping state for an assistant's solo chats (`eligible` | `shaping` | `completed`). */
-export function getFirstRunShapingState(
-  ctx: RoundRuntimeContext,
-  assistantId: string,
-): 'eligible' | 'shaping' | 'completed' {
-  const stored = ctx.directoryRepo.find(BOT_FIRST_RUN_SHAPING_KIND, assistantId)
-  if (stored?.state === 'completed') return 'completed'
-  const catalogRaw = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
-  const assistant = asArray(catalogRaw?.assistants).find(a => String(a.id) === assistantId)
-  if (!assistant) return 'completed'
-  const instruction = String(asObject(assistant.settings).instruction ?? '').trim()
-  if (instruction.length > 0) return 'completed'
-  if (stored?.state === 'shaping') return 'shaping'
-  // Check if assistant already has any completed solo chat round
-  const soloConvIds = new Set(
-    ctx.directoryRepo.list(BOT_CONVERSATION_KIND)
-      .filter(c => String(c.ownerId) === assistantId)
-      .map(c => String(c.id)),
-  )
-  for (const row of ctx.jobLedger.listJobs()) {
-    const rec = recordedJob(row)
-    if (rec.kind !== 'botRound') continue
-    const bot = asObject(rec.bot)
-    if (bot.delivery || typeof bot.conversationId !== 'string') continue
-    if (soloConvIds.has(bot.conversationId) && rec.status === 'completed') return 'completed'
-  }
-  return 'eligible'
-}
+export { getFirstRunShapingState } from './first-run-shaping.js'
 
 /** FR-03.3 / FR-06.1: True if assistant has ANY non-terminal in-flight round across solo chats, channels, delegations, or engineering deliveries/Mandates. */
 export function hasAssistantInFlight(ctx: RoundRuntimeContext, assistantId: string): boolean {
@@ -135,6 +110,9 @@ export function hasChannelInFlight(ctx: RoundRuntimeContext, channelId: string):
 
 /** Reconcile stale running normal Bot rounds after process restart and clear leftover temp CWDs. */
 export function startupReconcileRounds(ctx: RoundRuntimeContext): void {
+  new TaskResultCache(ctx.store.directory).sweep({
+    referenced: (id, ref) => asArray(ctx.directoryRepo.find('botTaskContext', id)?.refs).some(r => r.ref === ref),
+  })
   const now = new Date().toISOString()
   for (const row of ctx.jobLedger.listJobs()) {
     const rec = recordedJob(row)
@@ -165,15 +143,21 @@ export function startupReconcileRounds(ctx: RoundRuntimeContext): void {
       updatedAt: now,
       error: { code: 'INTERRUPTED', message: '工作台重启，本轮执行已中断。' },
     }
+    const state = ctx.directoryRepo.find('botTaskContext', jobId)
+    const status = state?.schemaVersion === 1 ? { ...asObject(state.status), phase: 'interrupted',
+      updatedAt: now, revision: Number(state.revision) + 1, reason: '工作台重启，原执行段已中断。' } : undefined
+    if (status) nextJob.result = { ...asObject(nextJob.result), contextStatus: status }
     const hasEvidence = ctx.directoryRepo.has(BOT_EVIDENCE_KIND, jobId)
     ctx.store.commitEffects({
       records: [
         { kind: 'job', id: jobId, payload: encodeDshRecord('job', nextJob) },
+        ...(status ? [{ kind: 'botTaskContext', id: jobId, payload: { ...state, status, revision: status.revision } }] : []),
         ...(!hasEvidence
           ? [{ kind: BOT_EVIDENCE_KIND, id: jobId, payload: { id: jobId, captured: false, files: [] } }]
           : []),
       ],
       events: [
+        ...(status ? [{ jobId, kind: 'botContextStatus', payload: status, createdAt: now }] : []),
         {
           jobId,
           kind: 'finished',
@@ -255,6 +239,7 @@ export function finalizeRound(
     params: ExecuteRoundParams
     finalStatus: string
     finalError: { code: string, message: string } | null
+    terminalContext?: ModelRow
     resultPayload: ModelRow | null
     guiBroker?: GuiRoundBroker
   },
@@ -384,11 +369,15 @@ export function finalizeRound(
       error: finalError,
     }
     ctx.store.commitEffects({
+      guards: input.terminalContext ? [{ kind: 'botTaskContext', id: jobId,
+        expectedRevision: Number(input.terminalContext.revision) - 1 }] : [],
       records: [
         { kind: 'job', id: jobId, payload: encodeDshRecord('job', settledJob) },
         { kind: BOT_EVIDENCE_KIND, id: jobId, payload: capturedEvidence },
+        ...(input.terminalContext ? [{ kind: 'botTaskContext', id: jobId, payload: input.terminalContext }] : []),
       ],
       events: [
+        ...(input.terminalContext ? [{ jobId, kind: 'botContextStatus', payload: asObject(input.terminalContext.status), createdAt: endAt }] : []),
         {
           jobId,
           kind: 'finished',

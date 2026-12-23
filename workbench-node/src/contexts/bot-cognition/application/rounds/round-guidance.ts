@@ -240,6 +240,7 @@ export async function guideActiveRound(
   if (running.controller.signal.aborted || status === 'stopping') {
     throw new WorkbenchError('CONFLICT', '原轮正在停止，请先核对原请求。', 409)
   }
+  if (running.switchingContext) throw new WorkbenchError('CONFLICT', '正在恢复任务，草稿会保留。', 409)
   if (running.pendingSteerRequestId && !(composer && channel && input.mode === 'queue' && !input.continueOnce)) {
     throw new WorkbenchError('CONFLICT', '仍有轮中指令待核对，请先查看原请求。', 409)
   }

@@ -1,3 +1,4 @@
+import { priorStatus } from './rounds/task-context/snapshot.js'
 import { roundTiming } from './rounds/round-timing.js'
 import { explorationTrace } from './trace-exploration.js'
 import { correlateRetrievals } from './trace-retrieval.js'
@@ -20,55 +21,7 @@ export interface TraceViewerAccess {
   reason?: string | null
 }
 
-interface HostCapabilityProfile {
-  hostLabel: string
-  capabilities: {
-    tokenUsage: boolean
-    cacheUsage: boolean
-    costUsage: boolean
-    perCallModelSteps: boolean
-  }
-}
-
-const HOST_CAPABILITY_PROFILES: Record<string, HostCapabilityProfile> = {
-  pi: {
-    hostLabel: 'Pi',
-    capabilities: {
-      tokenUsage: true,
-      cacheUsage: true,
-      costUsage: true,
-      perCallModelSteps: true,
-    },
-  },
-  dsh: {
-    hostLabel: 'DSH',
-    capabilities: {
-      tokenUsage: false,
-      cacheUsage: false,
-      costUsage: false,
-      perCallModelSteps: false,
-    },
-  },
-  grok: {
-    hostLabel: 'Grok（历史只读）',
-    capabilities: {
-      tokenUsage: false,
-      cacheUsage: false,
-      costUsage: false,
-      perCallModelSteps: false,
-    },
-  },
-}
-
-const DEFAULT_HOST_PROFILE: HostCapabilityProfile = {
-  hostLabel: '历史/未知宿主',
-  capabilities: {
-    tokenUsage: false,
-    cacheUsage: false,
-    costUsage: false,
-    perCallModelSteps: false,
-  },
-}
+import { resolveHostProfile } from './trace-host.js'
 
 const SCOPED_READONLY_TOOLS = new Set([
   'search_memory_and_history', 'read_project_wiki', 'read_skill',
@@ -104,18 +57,6 @@ const POLICY_DENIAL_CODES = new Set([
   'mid_turn_widening_blocked',
   'level_insufficient',
 ])
-
-function resolveHostProfile(rawHost: unknown): { host: string | null, profile: HostCapabilityProfile } {
-  const normalized = typeof rawHost === 'string' && rawHost.trim() ? rawHost.trim().toLowerCase() : null
-  if (!normalized) return { host: null, profile: DEFAULT_HOST_PROFILE }
-  return {
-    host: normalized,
-    profile: HOST_CAPABILITY_PROFILES[normalized] ?? {
-      ...DEFAULT_HOST_PROFILE,
-      hostLabel: normalized.toUpperCase(),
-    },
-  }
-}
 
 function asFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
@@ -458,7 +399,7 @@ export function buildBotRoundTrace(
               : (typeof p.name === 'string' && p.name.trim() ? p.name.trim() : null)
             const baseTitle = toolTitle(operation)
             updateStep(at, {
-              id: `tool-${p.id}`,
+              id: `tool-${p.attemptId ? 'resume-' : ''}${p.id}`,
               kind: 'tool',
               title: cleanTarget?.text ? `${baseTitle} · ${cleanTarget.text}` : baseTitle,
               eventStatus: s,
@@ -932,7 +873,8 @@ export function buildBotRoundTrace(
   const sortedQuestions = [...questions.values()].sort((a, b) => Number(a.eventId ?? 0) - Number(b.eventId ?? 0))
 
   return {
-    job,
+    job: restricted && asObject(job.result).contextStatus
+      ? { ...job, result: { ...asObject(job.result), contextStatus: undefined } } : job,
     terminal,
     timing: timing.snapshot(terminal),
     duration,
@@ -962,6 +904,8 @@ export function buildBotRoundTrace(
     usage,
     usageTimeline,
     ...context.snapshot(),
+    ...(!restricted ? { contextStatus: asObject(job.result).contextStatus ??
+      store.latestJobEvent(id,'botContextStatus')?.payload ?? priorStatus(store, job) } : {}),
     ...children.snapshot(),
     readOnlyToolCalls,
     guiEvidence,

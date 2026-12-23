@@ -145,6 +145,7 @@ export interface RoundWaiter {
 
 export interface ActiveRun {
   channelAccess?: ScopeAccess
+  switchingContext?: boolean
   pendingSteerRequestId?: string
   restrictions?: import('./operation-intent.js').OperationIntent[]
   openCodeGuidance?: Map<string, { requestId: string, text: string, status: 'consumed' | 'unused' | 'unknown' }>
@@ -197,6 +198,9 @@ export interface ExecuteRoundParams {
   ignoredMemoryIds?: string[]
   transientContext?: boolean
   rawPrompt: string
+  contextSourceId?: string
+  verifyTaskRecipient?: () => void
+  rebuildPrompt?: () => string
   nativeResumed?: boolean
   automaticContext?: ModelRow
   historyGap?: boolean

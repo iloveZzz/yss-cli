@@ -114,7 +114,7 @@ export function createManagedSubagents(parent: Parent) {
       const batch = createResultBatch(() => null)
       server = await startEditServer({
         root: scope.root, host: port.hostId, readOnly: true, allowedPath: scope.allowedPath,
-        textToolErrorCodes: true, resultBatch: batch, onContextExcerpt: () => {},
+        allowSearchFiles: false, textToolErrorCodes: true, resultBatch: batch, onContextExcerpt: () => {},
         verifyToolAccess: async name => {
           if (!configured || (name !== 'list_files' && name !== 'read'))
             throw new WorkbenchError('FORBIDDEN', '子代理只能列举和读取工程文件。', 403)

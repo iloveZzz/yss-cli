@@ -1,3 +1,5 @@
+import type { BotContextStatusSnapshot } from '@yss/protocol/contracts/bot-context-status.js'
+export type { BotContextReading, BotContextStatusSnapshot } from '@yss/protocol/contracts/bot-context-status.js'
 import type { HandoffRequest, HandoffEditor, HandoffInput, HandoffProgress } from '@yss/protocol/contracts/bot-handoff'
 import { readonly, shallowRef } from 'vue'
 import type { Face } from '@yss/protocol/bot-interactions'
@@ -734,6 +736,7 @@ export interface BotTrace {
   viewerAccess?: { restricted: boolean; reason: string | null } | null
   usage: BotTraceUsageSnapshot | null
   usageTimeline?: BotTraceUsageSnapshot[]
+  contextStatus?: BotContextStatusSnapshot | null
   contextUsage?: BotTraceContextUsageSnapshot | null
   contextUsageTimeline?: BotTraceContextUsageSnapshot[]
   contextInjection?: {

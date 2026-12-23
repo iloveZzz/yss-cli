@@ -2,6 +2,11 @@ export const HOME_FILE_ACTIONS = ['select', 'list', 'read', 'search', 'edit', 'w
 export const HOME_ACTIONS = [...HOME_FILE_ACTIONS, 'run', 'stop', 'spec_list', 'spec_request'] as const
 export const projectWikiDescription = '只读查阅 wiki/ 下的 Markdown。当前工程（包括当前工程本身是 Home）用 target=project。仅跨仓查阅唯一有效的产品 Home 自身 Wiki 时用 target=home。禁止访问其他兄弟仓。列目录用 list，搜索用 search 和 query，读单页用 read 和页面相对路径（如 index.md）。'
 
+const readOptions = {
+  maxChars: { type: 'integer', minimum: 1, maximum: 524288, description: '本次原文最多读取的 UTF-16 码元数，仍受共享预算限制' },
+  verify: { type: 'boolean', description: '主动复核原文或写后验证时设为 true，允许有界重复读取' },
+}
+
 type HomeMode = { host?: string, readOnly?: boolean, filesOnly?: boolean }
 
 export function homeActions({ readOnly, filesOnly }: HomeMode) {
@@ -16,6 +21,7 @@ export function homeActionHint(mode: HomeMode) {
 export function homeInputHint(field: string | undefined, mode: HomeMode) {
   switch (field) {
     case 'query': return '请提供非空单行 query，最多 256 字符。'
+    case 'maxChars': return '仅 read 可用 maxChars，请传 1 至 524288 的整数，或省略。'
     case 'limit': return '仅 read 可用 limit，请传 1 至 524288 的整数行数，或省略。'
     case 'project': return '请用 project 指定当前 Home 地图中的成员标识。'
     case 'offset':
@@ -45,6 +51,7 @@ export function homeWorkspaceDefinition(mode: HomeMode) {
         inventory: { type: 'boolean', description: '仅 list 盘点规格时设 true，按可见清单逐份核对本版状态' },
         query: { type: 'string', maxLength: 256, description: mode.filesOnly ? 'search 必填的非空关键词' : 'search 必填的非空关键词，或 spec_list 的筛选词' },
         ...(mode.readOnly ? {} : { oldText: { type: 'string' }, newText: { type: 'string' }, content: { type: 'string' } }),
+        ...readOptions,
         limit: { type: 'integer', minimum: 1, maximum: 524288, description: '仅 read 可选，最多读取的行数，仍受上下文分页限制' },
         offset: { type: 'integer', minimum: 0, maximum: 524288, description: '文件续读用上一段返回的 UTF-16 偏移量，非行号' },
         digest: { type: 'string', pattern: '^[a-f0-9]{64}$', description: '文件续读时原样传回上页的完整 digest，首次省略' },
@@ -56,13 +63,25 @@ export function homeWorkspaceDefinition(mode: HomeMode) {
 }
 
 export function fileToolDefinitions(options: {
-  host?: string; readOnly?: boolean; excerpts: boolean; workspaceFiles: boolean
+  host?: string; readOnly?: boolean; excerpts: boolean; workspaceFiles: boolean; search?: boolean
 }, allowFileTools: boolean) {
   const projectPath = options.host === 'mcode' ? 'projectPath' : 'path'
   const projectDir = options.host === 'mcode' ? 'projectDir' : 'dir'
   const tools: Array<Record<string, unknown>> = []
+  const search = options.excerpts && options.search !== false
   if (options.workspaceFiles) tools.push(homeWorkspaceDefinition({ ...options, filesOnly: true }))
   if (allowFileTools) {
+    if (search) tools.push({
+      name: 'search_files',
+      description: '在允许读取的工程目录或文件中按区分大小写的单行字面量搜索。返回行号、摘录与同版 locationRef，每文件最多 3 行，共 40 行。摘录不能代替编辑前核对。',
+      inputSchema: {
+        type: 'object', required: ['query'], additionalProperties: false,
+        properties: {
+          query: { type: 'string', minLength: 1, maxLength: 256 },
+          [projectDir]: { type: 'string', maxLength: 4096, description: '可选相对目录或文件，默认从工程根查询' },
+        },
+      },
+    })
     tools.push(
       {
         name: 'list_files',
@@ -77,17 +96,22 @@ export function fileToolDefinitions(options: {
       },
       {
         name: 'read',
-        description: '首次读取只提供工程相对路径。续读时原样传入上一段返回的 offset 和完整 digest，不要猜测版本。',
+        description: options.excerpts
+          ? '首次读取提供工程相对路径。续读传路径、上一段的 offset 和完整 digest。' +
+            (search ? '或单独传 search_files 的 locationRef 或本轮 read 的 ref 跳读，不与 offset、digest 同用。' : '')
+          : '提供工程相对路径，读取允许范围内的文本。',
         inputSchema: {
           type: 'object',
           properties: {
             [projectPath]: { type: 'string', description: '相对工作区根路径的文件路径' },
             ...(options.excerpts ? {
+              ...readOptions,
+              ...(search ? { locationRef: { type: 'string', pattern: '^loc_[a-f0-9]{24}$', description: '本轮当前工程内服务端返回的同版定位引用' } } : {}),
               offset: { type: 'integer', minimum: 0, description: '片段续读的起点，与 digest 同用' },
               digest: { type: 'string', pattern: '^[a-f0-9]{64}$', description: '续读时使用上一段返回的完整 SHA-256（64 位小写十六进制），首次省略' },
             } : {}),
           },
-          required: [projectPath],
+          ...(search ? {} : { required: [projectPath] }),
         },
       },
     )
@@ -95,7 +119,7 @@ export function fileToolDefinitions(options: {
       tools.push(
         {
           name: 'edit',
-          description: '对允许编辑的文件做精确唯一文本替换。',
+          description: '对允许编辑的文件做精确唯一文本替换。修改前须读取本版匹配范围。',
           inputSchema: {
             type: 'object',
             properties: {
@@ -108,7 +132,7 @@ export function fileToolDefinitions(options: {
         },
         {
           name: 'write',
-          description: '创建或覆写允许范围内的文本文件。',
+          description: '创建或覆写允许范围内的文本文件。覆写前须完整读取本版原文。',
           inputSchema: {
             type: 'object',
             properties: {

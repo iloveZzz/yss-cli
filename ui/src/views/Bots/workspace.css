@@ -993,7 +993,16 @@
   line-height: 1;
 }
 .bot-conversation-shell { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.bot-conversation { scrollbar-gutter: stable; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.bot-conversation {
+  /* Keep absolute screen-reader labels inside this scroller so revealing a card cannot scroll the split pane. */
+  position: relative;
+  scrollbar-gutter: stable;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
 .bot-conversation-shell .bot-latest-pill {
   position: absolute;
   inset-block-end: 12px;

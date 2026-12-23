@@ -7,7 +7,7 @@
 
 export const PI_PACKAGE_NAME = '@earendil-works/pi-coding-agent'
 export const PI_MIN_COMPATIBLE_VERSION = '1.8.0'
-export const PI_RECOMMENDED_VERSION = '1.8.0'
+export const PI_RECOMMENDED_VERSION = '1.11.0'
 export const PI_SUPPORTED_MAJOR = 1
 export const PI_ENTRY_RELATIVE = 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'
 export const PI_MANIFEST_RELATIVE = 'node_modules/@earendil-works/pi-coding-agent/package.json'
@@ -285,7 +285,7 @@ export const PI_ROLE_PRESETS: readonly PiRolePresetSpec[] = [
   {
     id: 'minimal',
     label: '轻量纯净底座',
-    subtitle: '仅启用 Pi 1.8 原生内置能力，零第三方扩展',
+    subtitle: '仅启用 Pi 原生内置能力，零第三方扩展',
     recommended: false,
     builtins: ['builtin:codemode', 'builtin:mcp', 'builtin:tool-search'],
     extensions: [],
@@ -337,7 +337,7 @@ export function piVersionCompatibilityReason(raw: string | null | undefined): st
   const parsed = parseSemver(raw)
   if (!parsed) return '无法识别 Pi 版本号。'
   if (parsed.major > PI_SUPPORTED_MAJOR) {
-    return `检测到外部 Pi ${raw}（主版本 >= 2.0.0），超出当前工作台支持的 1.8.x 兼容区间；请安装工作台受管 Pi 或切换兼容版本。`
+    return `检测到外部 Pi ${raw}（主版本 >= 2.0.0），超出当前工作台支持的范围。请安装工作台受管 Pi 或切换兼容版本。`
   }
   if (parsed.major < PI_SUPPORTED_MAJOR || parsed.minor < 8 || parsed.prerelease) {
     return `检测到外部 Pi ${raw}，低于工作台要求的最小兼容版本 ${PI_MIN_COMPATIBLE_VERSION}；请安装工作台受管 Pi 或升级本机 Pi。`

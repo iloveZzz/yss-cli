@@ -139,3 +139,14 @@ function* historyEventRows(db: DatabaseSync, ids: string[], parse: (value: unkno
       yield { jobId, kind: String(event.kind), payload: parse(event.payload) }
   }
 }
+
+export function lastMeasuredContext(db: DatabaseSync, jobId: string) {
+    const row = db.prepare(`SELECT u.payload, u.created_at,
+      (SELECT json_extract(c.payload,'$.index') FROM job_events c WHERE c.job_id=u.job_id
+        AND c.kind='botModelCall' AND c.id<=u.id ORDER BY c.id DESC LIMIT 1) AS call_index
+      FROM job_events u WHERE u.job_id=? AND u.kind='acpContextUsage'
+        AND json_type(u.payload,'$.used') IN ('real','integer') AND json_extract(u.payload,'$.used')>=0
+      ORDER BY u.id DESC LIMIT 1`).get(jobId)
+    return row ? { payload: JSON.parse(String(row.payload)) as Record<string, unknown>, createdAt: String(row.created_at),
+      call: typeof row.call_index === 'number' ? row.call_index + 1 : null } : null
+  }

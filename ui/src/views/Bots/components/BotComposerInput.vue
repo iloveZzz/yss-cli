@@ -30,7 +30,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   text: [string]
   references: [text: string, references: BotComposerReference[]]
-  recipient: [text: string, id: string]
   manageSkills: []
   skillsOpen: []
   pasteFiles: [File[]]
@@ -113,7 +112,7 @@ const candidates = computed<Candidate[]>(() => {
     assistant,
     displayName: assistantLabel(assistant, props.assistants),
     description: (assistant.settings.instruction || assistant.settings.title).slice(0, 240),
-    source: props.channel ? '频道成员' : '助手',
+    source: '助手',
   }))
   return rows.filter(({ reference, displayName, description, source }) => (
     !selected.has(reference.kind + ':' + reference.id) &&
@@ -125,7 +124,7 @@ const index = computed(() => activeKey.value
   ? Math.max(0, candidates.value.findIndex(item => candidateKey(item) === activeKey.value))
   : 0)
 const status = computed(() => {
-  if (props.references.length >= limit && !(props.channel && trigger.value?.character === '@')) return '本轮最多可添加 20 个引用。'
+  if (props.references.length >= limit) return '本轮最多可添加 20 个引用。'
   if (trigger.value?.character === '$') {
     if (props.skillsError) return '技能列表读取失败。'
     if (props.skillsLoading && !candidates.value.length) return '正在核对本轮可用技能…'
@@ -135,7 +134,7 @@ const status = computed(() => {
     if (failure.value) return failure.value
   } else if (isMention.value && source.value === 'ignore_memory') {
     if (!props.memories?.length) return '没有可在本轮忽略的个人记忆。'
-  } else if (!props.channel && !props.assistants.length) {
+  } else if (!props.assistants.length) {
     return '暂无其他可引用的助手。'
   }
   return candidates.value.length ? '' : `没有匹配的${label.value}`
@@ -173,7 +172,7 @@ function updateTrigger(event: Event) {
   const match = /(?:^|[\s\p{Script=Han}，。！？；：、（【])([@$])([^@$\r\n]{0,64})$/u.exec(field.value.slice(0, end))
   const character = match?.[1]
   const query = match?.[2] ?? ''
-  const next: Trigger | null = character === '@' || (character === '$' && !/^\d/u.test(query))
+  const next: Trigger | null = (character === '@' && !props.channel) || (character === '$' && !/^\d/u.test(query))
     ? { character, start: end - query.length - 1, end, query }
     : null
   const same = next && next.character === trigger.value?.character && next.start === trigger.value.start
@@ -214,8 +213,7 @@ function pick(candidate: Candidate) {
   }
   const text = field.value.slice(0, context.start) + field.value.slice(context.end)
   if (ref.kind === 'history' && !remember(ref)) return
-  if (props.channel && ref.kind === 'assistant') emit('recipient', text, ref.id)
-  else emit('references', text, [...props.references, ref])
+  emit('references', text, [...props.references, ref])
   trigger.value = null
   void nextTick(() => {
     field.focus({ preventScroll: true })

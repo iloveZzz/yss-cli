@@ -56,6 +56,7 @@ const DSH_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
 }
 
 export class DshExecutionAdapter implements AgentExecutionPort {
+  readonly contextBoundary = 'turn' as const
   readonly automation = controlledAutomation
   readonly nativeSubagent = noNativeSubagent
   readonly channelCollaboration = channelCollaboration

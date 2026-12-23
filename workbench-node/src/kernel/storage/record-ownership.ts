@@ -132,6 +132,7 @@ export const BOT_COGNITION_RECORD_KINDS = [
   'botDistillRun',
   'botEpisodicLog',
   'botEvidence',
+  'botTaskContext',
   'botFirstRunShaping',
   'botHandoffDraft', 'botHandoffEdit', 'botHandoffAttempt',
   'botMemoryJournal',

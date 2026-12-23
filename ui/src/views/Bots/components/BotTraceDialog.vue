@@ -34,6 +34,8 @@ import type { BotTrace, BotTraceStep } from '@/services/workbench-bots'
 import { jobStatusLabels } from '@/services/workbench-platform'
 import { lazyPanel } from '../lazyPanel'
 import BotTraceMinimap from './trace/BotTraceMinimap.vue'
+import BotTraceContextQuality from './trace/BotTraceContextQuality.vue'
+import { contextPhase, displayReading, lastOnly, lastTraceReading, newestContext, occupancyOf } from '../schemas/bot-context'
 import BotTraceDiagnosisPane from './trace/diagnosis/BotTraceDiagnosisPane.vue'
 import {
   ACCESS_MODE_LABELS,
@@ -259,7 +261,22 @@ const rowsAtCursor = computed<TraceRenderRow[]>(() => {
 // Usage & Context Usage as of cursor `at` (no future spoilers during replay — FR-07 / P2-2)
 const usageAtCursor = computed(() => resolveUsageAt(props.trace?.usageTimeline, props.trace?.usage, at.value, isFullView.value))
 const tokenBreakdown = computed(() => computeNormalizedTokenBreakdown(usageAtCursor.value))
-const contextUsageAtCursor = computed(() => resolveContextUsageAt(props.trace?.contextUsageTimeline, props.trace?.contextUsage, at.value, isFullView.value))
+const context = computed(() => {
+  const trace = props.trace
+  if (!trace || !isFullView.value || trace.viewerAccess?.restricted || trace.job.id !== props.jobId ||
+      trace.job.bot.conversationId !== props.conversationId) return
+  return newestContext(trace.job, trace.contextStatus)
+})
+const phase = computed(() => contextPhase(props.trace?.job, context.value))
+const contextUsageAtCursor = computed(() => {
+  if (!context.value) {
+    const trace = props.trace
+    const legacy = trace && isFullView.value ? lastTraceReading(trace) : undefined
+    return legacy ?? resolveContextUsageAt(trace?.contextUsageTimeline, trace?.contextUsage, at.value, isFullView.value)
+  }
+  const sample = displayReading(context.value, phase.value)
+  return sample && { ...sample, ratio: occupancyOf(sample)?.ratio ?? null }
+})
 
 const readOnlyCallsAtCursor = computed(() => {
   const calls = props.trace?.readOnlyToolCalls ?? []
@@ -306,7 +323,7 @@ const readOnlyDeniedCount = computed(() => readOnlyCallsAtCursor.value.filter(ca
 const wallClockPreview = computed(() => computeWallClockBreakdown(rowsAtCursor.value, at.value))
 
 const peakAtCursor = computed(() => {
-  let peak: number | null = null
+  let peak: number | null = contextUsageAtCursor.value?.used ?? null
   for (const reading of props.trace?.contextUsageTimeline ?? []) {
     if (!isFullView.value && reading.reportedAt > at.value) continue
     if (reading.used != null) peak = Math.max(peak ?? 0, reading.used)
@@ -316,7 +333,7 @@ const peakAtCursor = computed(() => {
 const contextRatioPct = computed(() => {
   const cu = contextUsageAtCursor.value
   if (!cu || cu.ratio === null || cu.ratio === undefined) return null
-  return Math.min(100, Math.round(cu.ratio * 1000) / 10)
+  return Math.round(cu.ratio * 10000) / 100
 })
 const contextWarningTone = computed<'normal' | 'warn' | 'danger'>(() => {
   const pct = contextUsageAtCursor.value?.ratio
@@ -958,7 +975,7 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
 
       <!-- EMPTY ROUND STATES (FR-02 / P1-5) -->
       <div
-        v-else-if="!trace.steps.length && !trace.contextInjection && !trace.hostCompacted && !trace.readOnlyToolCalls?.length"
+        v-else-if="!trace.steps.length && !context && !trace.contextInjection && !trace.hostCompacted && !trace.readOnlyToolCalls?.length"
         class="bt-empty-state"
         role="status"
       >
@@ -991,7 +1008,7 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
 
             <!-- Context window occupancy -->
             <div class="bt-kpi-card" :data-tone="contextWarningTone">
-              <div class="bt-kpi-label">上下文窗口</div>
+              <div class="bt-kpi-label">{{ isFullView && lastOnly(phase) ? '末次上下文占用' : '上下文窗口' }}</div>
               <div class="bt-kpi-value">
                 <template v-if="contextUsageAtCursor && contextUsageAtCursor.used !== null">
                   {{ contextRatioPct !== null ? `${contextRatioPct}%` : formatCount(contextUsageAtCursor.used) }}
@@ -1053,14 +1070,17 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
 
             <!-- Model & Tool counts -->
             <div class="bt-kpi-card">
-              <div class="bt-kpi-label">模型 / 工具</div>
-              <div class="bt-kpi-value">{{ formatCount(modelStepCount) }} / {{ formatCount(toolStepCount) }}</div>
+              <div class="bt-kpi-label">{{ context && context.policyVersion !== 'legacy' ? '模型请求 / 工具请求' : '模型 / 工具步骤' }}</div>
+              <div v-if="context && context.policyVersion !== 'legacy'" class="bt-kpi-value">
+                {{ context.capabilities.batch === 'model' ? formatCount(context.stats.calls) : '—' }} / {{ formatCount(context.stats.tools) }}
+              </div>
+              <div v-else class="bt-kpi-value">{{ formatCount(modelStepCount) }} / {{ formatCount(toolStepCount) }}</div>
               <div class="bt-kpi-sub">思考 {{ formatCount(reasoningStepCount) }} · 等待 {{ formatCount(waitStepCount) }}</div>
             </div>
 
             <!-- Errors & Policy Denials (FR-02 & RQ1) -->
             <div class="bt-kpi-card" :data-tone="realFailedCount > 0 ? 'danger' : policyDeniedCount > 0 ? 'warn' : 'normal'">
-              <div class="bt-kpi-label">执行错误</div>
+              <div class="bt-kpi-label">失败步骤</div>
               <div class="bt-kpi-error-line">
                 <button
                   type="button"
@@ -1080,7 +1100,7 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
                 </button>
               </div>
               <div class="bt-kpi-sub">
-                {{ realFailedCount > 0 ? '点击直达首个失败' : policyDeniedCount > 0 ? '策略拒访不计入执行错误' : '无执行错误' }}
+                {{ realFailedCount > 0 ? '点击直达首个失败' : policyDeniedCount > 0 ? '策略拒访不计入执行错误' : '未记录失败步骤' }}
               </div>
             </div>
 
@@ -1092,9 +1112,13 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
 
           <!-- Single-line Context Injection & Read-Only Retrieval Summary Capsules (FR-03) -->
           <div
-            v-if="trace.contextInjection || trace.hostCompacted || readOnlyCallsAtCursor.length"
+            v-if="context || trace.contextInjection || trace.hostCompacted || readOnlyCallsAtCursor.length"
             class="bt-ctx-capsules"
           >
+            <button v-if="context" type="button" class="bt-capsule" :data-tone="contextWarningTone" @click="openOverviewTab">
+              上下文与请求统计
+              <span v-if="context.lastMeasuredUsage?.call" class="bt-capsule-meta">· 末次用量来自第 {{ context.lastMeasuredUsage.call }} 次调用</span>
+            </button>
             <button
               v-if="trace.contextInjection"
               type="button"
@@ -1119,10 +1143,9 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
               v-if="trace.hostCompacted"
               type="button"
               class="bt-capsule"
-              data-tone="danger"
               @click="openOverviewTab"
             >
-              <AlertTriangle :size="12" aria-hidden="true" />宿主异常压缩
+              宿主已整理上下文
             </button>
             <button
               v-if="readOnlyCallsAtCursor.length"
@@ -1439,6 +1462,9 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
               @close-drawer="drawerOpen = false"
               @leave-trace="open = false"
             >
+              <template #context>
+                <BotTraceContextQuality v-if="context" :status="context" :trace="trace" :rows="rowsAtCursor" :duration="at" />
+              </template>
               <template #diagnosis>
                 <BotTraceDiagnosisPane
                   :open="inspectorTab === 'diagnosis'"

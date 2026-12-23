@@ -54,6 +54,7 @@ type BotDirectoryKind =
   | 'botCandidateRevision'
   | 'botIntegrationSnapshot'
   | 'botEvidence'
+  | 'botTaskContext'
   | 'botExternalRequest'
   | 'botFirstRunShaping'
   | 'botHomeRestore'
@@ -116,7 +117,7 @@ export class BotDirectoryRepository {
     const kinds: BotDirectoryKind[] = [
       'botSkillSnapshot', 'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botReminderDismissal', 'botChatVisibility', 'botCanvasSnapshot', 'botMatterFeedback',
       'botCatalog', 'botChannelMatter', 'botChannelReceipt', 'botRoutingDecision', 'botChannelIntake', 'botDirectRequest', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
-      'botCreation', 'botDelegationBatch', 'botDelegationGuardrails', 'botDelegationTask', 'botDelegationWorktree', 'botDelegationWrite', 'botDelegationTrial', 'botCandidateRevision', 'botIntegrationSnapshot', 'botEvidence',
+      'botCreation', 'botDelegationBatch', 'botDelegationGuardrails', 'botDelegationTask', 'botDelegationWorktree', 'botDelegationWrite', 'botDelegationTrial', 'botCandidateRevision', 'botIntegrationSnapshot', 'botEvidence', 'botTaskContext',
       'botExternalRequest', 'botFirstRunShaping', 'botHomeRestore', 'botProjectPreparation', 'botHomeSetup', 'botHomeSelection', 'botQueuedNote',
       'botSetupGuide', 'botSetupProposal', 'botSetupReceipt', 'botStructuredInput', 'botWatcher',
     ]

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { getMemberContextStatus, type MemberContextStatus } from '@/services/workbench-bots'
 import { computed, shallowRef, watch } from 'vue'
-import { ChevronDown, Gauge, GitBranch } from '@lucide/vue'
+import { ChevronDown, CircleAlert, Gauge, GitBranch, Layers, RefreshCw, Users } from '@lucide/vue'
 import BotHandoffSummary from './BotHandoffSummary.vue'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import type { BotContextUsageSnapshot, BotConversationView } from '@/services/workbench-bots'
+import type { BotConversationView } from '@/services/workbench-bots'
+import type { BotContextSelection } from '../hooks/useBotContext'
+import { contextLabel, contextPhase, displayReading, lastOnly, occupancyOf, phaseLabels } from '../schemas/bot-context'
+import BotContextDetails from './BotContextDetails.vue'
 
 const props = defineProps<{
   view: BotConversationView
@@ -17,10 +20,11 @@ const props = defineProps<{
   memberName?: string
   memberHost?: string
   memberModel?: { id: string; provider: string } | null
-  liveContextUsage?: BotContextUsageSnapshot | null
+  context: BotContextSelection
 }>()
 
 const emit = defineEmits<{
+  inspectJob: [id: string]
   chooseConversation: [id: string]
   generateHandoff: [factsOnly?: boolean]
 }>()
@@ -29,17 +33,20 @@ const open = shallowRef(false)
 const member = shallowRef<MemberContextStatus | null>(null)
 watch(() => [open.value, props.memberId, props.memberHost, props.memberModel?.id, props.memberModel?.provider,
   props.hasActiveRound, props.readOnly, props.view.contextSession?.invalidatedNeedsFresh, props.view.conversation.id,
+  props.context.job?.id, props.context.multiple, props.context.pending, props.context.unmatched, props.view.conversation.contextStart,
   props.view.rounds.length] as const, (_, __, cleanup) => {
   member.value = null
   const id = props.memberId
-  if (!id || props.readOnly || props.view.contextSession?.invalidatedNeedsFresh || props.hasActiveRound ||
+  if (!id || props.readOnly || props.view.contextSession?.invalidatedNeedsFresh || props.context.pending || props.context.multiple ||
+      props.context.unmatched || (props.context.job && (!open.value || props.hasActiveRound || props.context.job.bot.assistantId !== id)) ||
       (!open.value && !props.memberName)) return
+  const conversationId = props.view.conversation.id
   const request = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   cleanup(() => { request.abort(); clearTimeout(timer) })
   async function refresh(memberId: string) {
     try {
-      const { context } = await getMemberContextStatus(props.view.conversation.id, memberId, request.signal)
+      const { context } = await getMemberContextStatus(conversationId, memberId, request.signal)
       if (request.signal.aborted || !context || context.assistantId !== memberId || context.host !== props.memberHost ||
           context.usage.model?.provider !== props.memberModel?.provider || context.usage.model?.id !== props.memberModel?.id) return
       member.value = context
@@ -48,31 +55,35 @@ watch(() => [open.value, props.memberId, props.memberHost, props.memberModel?.id
   }
   void refresh(id)
 }, { immediate: true })
-const usage = computed(() => props.liveContextUsage ?? member.value?.usage ??
-  (props.liveContextUsage === undefined ? props.view.contextSession?.contextUsage : null))
+const status = computed(() => props.context.status)
+const phase = computed(() => props.context.pending ? 'running' : contextPhase(props.context.job, status.value))
+const memberLabel = computed(() => {
+  if (props.context.multiple) return
+  const bot = props.context.job?.bot
+  return bot && bot.assistantId !== props.view.conversation.ownerId ? bot.assistantName : props.memberName
+})
+const usage = computed(() => props.context.usage ?? (
+  !props.context.job && !props.context.pending && !props.context.multiple && !props.context.unmatched ? member.value?.usage : undefined))
+const reading = computed(() => status.value ? displayReading(status.value, phase.value) : usage.value)
 const automatic = computed(() => usage.value?.automaticContext ??
   (!props.memberName && !props.hasActiveRound && usage.value ? props.view.contextSession?.automaticContext : undefined))
 const source = computed(() => props.view.conversation.handoffSource)
 const canHandoff = computed(() => !props.readOnly && props.view.rounds.length > 0 && !props.view.contextSession?.invalidatedNeedsFresh)
 const drafting = computed(() => props.handoffBusy || props.view.handoffDraft?.status === 'handoffDrafting')
-const occupancy = computed(() => {
-  const current = usage.value
-  if (!current || current.warningLevel === 'unknown' || current.ratio === null || current.used === null || current.size === null) return null
-  return {
-    percent: Math.floor(current.ratio * 100 + 1e-9),
-    small: current.ratio > 0 && current.ratio < 0.01,
-    tokens: `${current.used.toLocaleString('zh-CN')} / ${current.size.toLocaleString('zh-CN')} tokens`,
-  }
-})
+const occupancy = computed(() => occupancyOf(reading.value))
 const warning = computed(() => {
-  if (usage.value?.warningLevel === 'warn90') return '接近上限，暂缓大批读取，优先核对操作回执。'
-  if ((usage.value?.ratio ?? 0) >= 0.8) return '下次请求前自动整理，在原话题继续。'
-  if (usage.value?.warningLevel === 'warn75') return '上下文较长，优先在原话题继续。'
+  if (phase.value && lastOnly(phase.value)) return ''
+  if ((occupancy.value?.ratio ?? 0) >= 0.9) return '接近上限，暂缓大批读取，优先核对操作回执。'
+  if ((occupancy.value?.ratio ?? 0) >= 0.75) return '上下文较长，优先在原话题继续。'
   return ''
 })
-const tone = computed(() => usage.value?.warningLevel === 'warn90' ? 'danger' : usage.value?.warningLevel === 'warn75' ? 'warn' : 'brand')
-const percentage = computed(() => occupancy.value?.small ? '<1' : occupancy.value?.percent)
-const label = computed(() => occupancy.value ? `上下文 ${percentage.value}%` : '上下文暂无用量')
+const tone = computed(() => lastOnly(phase.value) || (occupancy.value?.ratio ?? 0) >= 0.9 ? 'danger' :
+  (occupancy.value?.ratio ?? 0) >= 0.75 ? 'warn' : 'brand')
+const icon = computed(() => props.context.multiple ? Users : lastOnly(phase.value) ? CircleAlert :
+  phase.value === 'organizing' ? Layers : phase.value === 'recovering' ? RefreshCw : Gauge)
+const summary = computed(() => props.context.multiple ? `${props.context.multiple} 个任务进行中` :
+  contextLabel(phase.value, occupancy.value?.compact, status.value?.recoveryCount))
+const label = computed(() => [memberLabel.value, '上下文', summary.value].filter(Boolean).join(' · '))
 </script>
 
 <template>
@@ -80,42 +91,50 @@ const label = computed(() => occupancy.value ? `上下文 ${percentage.value}%` 
     <PopoverTrigger as-child>
       <Button type="button" variant="ghost" size="sm" class="bot-context-trigger"
         :data-tone="tone" :title="label" :aria-label="warning ? `${label}。${warning}` : label">
-        <svg v-if="occupancy" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+        <svg v-if="occupancy && !lastOnly(phase)" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
           <circle cx="10" cy="10" r="8" opacity=".18" />
           <circle cx="10" cy="10" r="8" pathLength="100" transform="rotate(-90 10 10)"
-            :stroke-dasharray="Math.min(100, Math.max(0, (usage?.ratio ?? 0) * 100)) + ' 100'" />
+            :stroke-dasharray="occupancy.meter + ' 100'" />
         </svg>
-        <Gauge v-else :size="15" aria-hidden="true" />
-        <strong class="bot-context-trigger-value">{{ occupancy ? `${percentage}%` : '暂无用量' }}</strong>
+        <component :is="icon" v-else :size="15" aria-hidden="true" />
+        <strong class="bot-context-trigger-value">{{ summary }}</strong>
         <ChevronDown :size="12" class="bot-context-chevron" aria-hidden="true" />
       </Button>
     </PopoverTrigger>
     <PopoverContent align="end" :side-offset="10" aria-label="上下文与交接" class="bot-context-popover" :data-tone="tone">
-      <section class="bot-context-metric" aria-label="上下文占用">
+      <section class="bot-context-metric" aria-label="上下文占用" tabindex="0">
         <div class="bot-context-metric-heading">
-          <span class="bot-context-metric-icon"><Gauge :size="17" aria-hidden="true" /></span>
+          <span class="bot-context-metric-icon"><component :is="icon" :size="17" aria-hidden="true" /></span>
           <div>
-            <h2>{{ memberName ? memberName + ' · ' : '' }}上下文占用</h2>
+            <h2>{{ memberLabel ? memberLabel + ' · ' : '' }}{{ phase && lastOnly(phase) ? phaseLabels[phase] + ' · 末次占用' : '上下文占用' }}</h2>
+            <p v-if="context.multiple">{{ summary }}<template v-if="context.candidates">，选择任务查看用量</template>。</p>
+            <p v-else-if="occupancy">{{ occupancy.tokens }} tokens</p>
+            <p v-else-if="reading?.used != null">{{ reading.used.toLocaleString('zh-CN') }} tokens · 窗口未知</p>
+            <p v-else-if="phase && phase !== 'completed'">{{ summary }}</p>
+            <p v-else-if="member?.hostCompacted || automatic">已整理，等待新的占用读数</p>
+            <p v-else>当前模型暂无可核对的用量记录</p>
             <p v-if="member?.preparing">正在后台准备摘要</p>
             <p v-else-if="member?.throughRound">已准备至第 {{ member.throughRound }} 轮 · {{ member.host }}</p>
-            <p v-if="occupancy">{{ occupancy.tokens }}</p>
-            <p v-else-if="member?.hostCompacted">宿主已触发整理，等待新的占用读数</p>
-            <p v-else-if="automatic">已整理，等待新的占用读数</p>
-            <p v-else>当前模型暂无可核对的用量记录</p>
           </div>
-          <strong v-if="occupancy" class="bot-context-metric-value">{{ percentage }}<span>%</span></strong>
+          <strong v-if="occupancy" class="bot-context-metric-value">{{ occupancy.precise }}<span>%</span></strong>
         </div>
-        <template v-if="occupancy">
-          <div class="bot-ui-meter" role="progressbar" aria-label="最近一次模型调用的上下文占用"
-            :aria-valuenow="Math.min(100, Math.max(0, occupancy.percent))" :aria-valuetext="`${percentage}%`">
-            <div class="bot-context-meter-fill" :style="{ '--bot-context-fill': Math.min(1, Math.max(0, occupancy.percent / 100)) }" />
-          </div>
-        </template>
+        <div v-if="context.candidates" role="group" aria-label="查看任务用量" class="flex flex-wrap gap-1">
+          <Button v-for="item in context.candidates" :key="item.id" size="sm" variant="outline" type="button"
+            :aria-pressed="context.job?.id === item.id" :title="item.label" class="h-7 max-w-full text-xs aria-pressed:bg-accent"
+            @click="emit('inspectJob', item.id)">
+            <span class="truncate">{{ item.label }}</span>
+          </Button>
+        </div>
+        <div v-if="occupancy" class="bot-ui-meter" role="meter" aria-label="上下文占用"
+          aria-valuemin="0" aria-valuemax="100" :aria-valuenow="occupancy.meter" :aria-valuetext="`${occupancy.precise}%`">
+          <div class="bot-context-meter-fill" :style="{ '--bot-context-fill': occupancy.meter / 100 }" />
+        </div>
+        <BotContextDetails v-if="status" :status="status" :phase="phase" />
         <details v-if="automatic" class="text-xs text-muted-foreground">
           <summary class="cursor-pointer">工作台已自动整理 · 原话题接续</summary>
           <p v-if="automatic.previousUsed != null && automatic.previousSize" class="mt-1">
             整理前 {{ Math.floor(automatic.previousUsed / automatic.previousSize * 100) }}% ·
-            {{ occupancy ? '最近 ' + percentage + '%' : '等待读数' }}
+            {{ occupancy ? '最近 ' + occupancy.compact : '等待读数' }}
           </p>
           <p v-if="automatic.changed">收起 {{ automatic.changed }} 项已读工具结果，保留原调用和回执。</p>
           <p v-else>{{ automatic.unknownReceipt ? '原写入待核对，不重复执行。' : automatic.historyGap ? '部分依据需核对。' : '已按允许的记录和回执重建。' }}</p>
@@ -146,3 +165,20 @@ const label = computed(() => occupancy.value ? `上下文 ${percentage.value}%` 
     </PopoverContent>
   </Popover>
 </template>
+
+<style scoped>
+:global([data-slot="popover-content"].bot-context-popover) {
+  inline-size: min(352px, calc(100vw - 20px));
+  max-block-size: min(calc(100vh - 56px), var(--reka-popover-content-available-height, 80vh));
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.bot-context-metric:focus-visible { outline: 2px solid var(--brand-color-text-secondary); outline-offset: -3px; }
+.bot-context-metric-heading p { font-size: 12px; }
+@media (width < 370px) {
+  .bot-context-metric-heading { grid-template-columns: minmax(0, 1fr) auto; }
+  .bot-context-metric-icon { display: none; }
+}
+.bot-context-metric-value { font-size: 21px; }
+</style>

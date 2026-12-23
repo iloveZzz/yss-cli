@@ -1,3 +1,4 @@
+import { TaskState } from './task-context/task-state.js'
 import { runPlaybookTurn } from './playbook-turn.js'
 import { redactToolFields } from '../../domain/trace-redaction.js'
 import { personalForTurn } from '../../domain/memory-policy.js'
@@ -40,6 +41,7 @@ export async function executeRound(
 ): Promise<void> {
   const { jobId, convId, assistantId, nextRoundCount, host, controller, waiters } = params
   const privateCwd = join(ctx.store.directory, 'tmp', 'bot-cwd', convId)
+  let task: TaskState | undefined
   let toolBridge: RoundToolBridgeState | undefined
   let guiBroker: GuiRoundBroker | undefined
   let finalStatus: string = 'completed'
@@ -82,7 +84,13 @@ export async function executeRound(
     let lastPersistedUsageRatio: number | null = liveContextUsage?.ratio ?? null
     let lastPersistedWarningLevel = liveContextUsage?.warningLevel ?? 'unknown'
 
-    toolBridge = await startRoundEditServer({
+    const state = new TaskState(ctx, params)
+    state.persist()
+    task = state
+    const inherited = state.summary()
+    if (inherited) params.prompt += '\n\n' + inherited
+    const openBridge = () => startRoundEditServer({
+      task: state,
       ctx,
       params,
       privateCwd,
@@ -90,7 +98,8 @@ export async function executeRound(
       guiBroker,
       getContextWatermark: () => liveContextUsage,
       onContextReduction: stats => {
-        if (isolated || controller.signal.aborted || ctx.contextSync?.isConversationInvalidated(convId)) return
+        if (controller.signal.aborted || ctx.contextSync?.isConversationInvalidated(convId)) return
+        if (!state.enabled) state.reduced(stats)
         liveContextUsage = null
         waitingForReading = true
         automaticContext = { trigger: 'projection', previousUsed: stats.used, previousSize: stats.size,
@@ -100,6 +109,7 @@ export async function executeRound(
       },
     })
 
+    toolBridge = await openBridge()
     const application = (!params.isChannel || params.channelTarget?.assigned) && !params.automatedMatter && !params.receiptTransfer && parseSkillApplication(params.rawPrompt)
     if (application) {
       resultPayload = await applySkillDraft(ctx, params, application, toolBridge.editServer)
@@ -130,27 +140,30 @@ export async function executeRound(
       }
 
       // Prepare EXIF-stripped, auto-oriented, model-budget-adapted image blocks for multimodal prompt
-      const preparedModelImages: Array<{ type: 'image', data: string, mimeType: string }> = []
-      if (params.userImages && params.userImages.length > 0 && ctx.chatMedia) {
-        for (const att of params.userImages) {
-          const loaded = ctx.chatMedia.readImage(att.mediaId, { conversationId: convId, roundId: params.imageSourceJob ?? jobId })
-          if (!loaded.ok) {
-            throw new WorkbenchError('NOT_FOUND', `本轮附带的图片「${att.name}」不可读取（${loaded.reason}）。`, 404)
+      const prepareImages = () => {
+        const preparedModelImages: Array<{ type: 'image', data: string, mimeType: string }> = []
+        if (params.userImages && params.userImages.length > 0 && ctx.chatMedia) {
+          for (const att of params.userImages) {
+            const loaded = ctx.chatMedia.readImage(att.mediaId, { conversationId: convId, roundId: params.imageSourceJob ?? jobId })
+            if (!loaded.ok) {
+              throw new WorkbenchError('NOT_FOUND', `本轮附带的图片「${att.name}」不可读取（${loaded.reason}）。`, 404)
+            }
+            const prepped = prepareModelImagePayload(loaded.buffer, {
+              maxEdge: params.modelImageResize?.maxDimension,
+              maxBytes: params.modelImageResize?.maxBytes,
+            })
+            preparedModelImages.push({
+              type: 'image',
+              data: prepped.data,
+              mimeType: prepped.mimeType,
+            })
           }
-          const prepped = prepareModelImagePayload(loaded.buffer, {
-            maxEdge: params.modelImageResize?.maxDimension,
-            maxBytes: params.modelImageResize?.maxBytes,
-          })
-          preparedModelImages.push({
-            type: 'image',
-            data: prepped.data,
-            mimeType: prepped.mimeType,
-          })
         }
+        return preparedModelImages
       }
 
       const registry = getDefaultAgentRuntimeRegistry()
-      const sessionsDir = params.receiptTransfer || params.professional ? join(privateCwd, 'receipt-session')
+      let sessionsDir = params.receiptTransfer || params.professional ? join(privateCwd, 'receipt-session')
         : params.sessionsDir
       if (params.receiptTransfer || params.professional) {
         mkdirSync(sessionsDir, { recursive: true })
@@ -164,139 +177,194 @@ export async function executeRound(
         throw new WorkbenchError('FORBIDDEN', '不能降低当前沙箱限制或向自动任务传递个人材料。', 403)
       }
       params.verifyChannelDelivery?.()
-      const res = await runPlaybookTurn(ctx, params, {
-        purpose: 'bot-round',
-        dataDir: ctx.store.directory,
-        runId: jobId,
-        privateCwd,
-        automatedMatter: params.automatedMatter,
-        explorationDeadline: params.delegation && params.matterId && !params.matterExpert && !params.receivingSummary &&
-          !params.automatedMatter && params.accessMode === 'readOnly' ? params.delegation.deadlineMs : undefined,
-        workingDir: params.automatedMatter ? null : params.workingDir,
-        sessionsDir: params.automatedMatter ? undefined : sessionsDir,
-        sessionId: isolated || params.matterId && registry.get(host)?.ordinaryOnly ? null : params.priorDshSessionId,
-        sessionFile: isolated || params.matterId && registry.get(host)?.ordinaryOnly ? null : params.priorPiSessionFile,
-        prompt: params.guiPolicy?.browserUnavailable
-          ? toolBridge.prompt + '\n\n本轮浏览器不可用，请继续处理可完成的部分。不要连接个人浏览器或改用其他浏览器工具。'
-          : toolBridge.prompt,
-        ...(preparedModelImages.length > 0 ? { images: preparedModelImages } : {}),
-        model: params.model,
-        thinkingLevel: params.thinkingLevel,
-        readOnly: params.accessMode === 'readOnly',
-        sandboxMode: params.automatedMatter ? automatedSandbox : params.sandboxMode,
-        extensionPolicy: params.automatedMatter ? 'none' : params.extensionPolicy,
-        extensionSkipReason: params.extensionSkipReason,
-        hasProjectCheckout: params.hasValidCheckout,
-        collaboration: params.channelCall ? {
-          channelId: params.channelId ?? params.delegation?.sourceChannel,
-          role: params.channelCall,
-          tools: toolBridge.editServer.delegationTools?.map(t => t.name) ?? [],
-        } : undefined,
-        editServer: toolBridge.editServer,
-        verifyRecipient: toolBridge.verifyRecipient,
-        signal: controller.signal,
-        onConfiguration: (cfg) => {
-          toolBridge?.subagents?.bind(cfg)
-          params.verifyChannelDelivery?.()
-          if (params.channelCall || params.professional) {
-            toolBridge?.verifyRecipient?.()
-            if (params.model && (cfg.provider !== params.model.provider || cfg.model !== params.model.id))
-              throw new WorkbenchError('CONCURRENT_CHANGE', '接收服务或实际模型已变化，请核对频道接收范围。', 409)
-          }
-          ctx.store.commitEffects({
-            events: [
-              {
-                jobId,
-                kind: 'acpConfiguration',
-                payload: {
-                  host: cfg.host,
-                  provider: cfg.provider,
-                  model: cfg.model,
-                  version: cfg.version,
-                  thinkingLevel: cfg.thinkingLevel,
-                  readOnly: cfg.readOnly,
-                  sandboxMode: params.sandboxMode,
-                  sandboxTriggerSource: params.sandboxTriggerSource,
-                  extensionPolicy: params.extensionPolicy,
+      const runSegment = async (toolBridge: RoundToolBridgeState, sessionsDir: string) => {
+        const attempt = state.attempt
+        const callBase = state.status.stats.calls
+        const preparedModelImages = prepareImages()
+        return runPlaybookTurn(ctx, params, {
+          purpose: 'bot-round',
+          dataDir: ctx.store.directory,
+          runId: jobId,
+          privateCwd,
+          automatedMatter: params.automatedMatter,
+          explorationDeadline: params.delegation && params.matterId && !params.matterExpert && !params.receivingSummary &&
+            !params.automatedMatter && params.accessMode === 'readOnly' ? params.delegation.deadlineMs : undefined,
+          workingDir: params.automatedMatter ? null : params.workingDir,
+          sessionsDir: params.automatedMatter ? undefined : sessionsDir,
+          sessionId: attempt || isolated || params.matterId && registry.get(host)?.ordinaryOnly ? null : params.priorDshSessionId,
+          sessionFile: attempt || isolated || params.matterId && registry.get(host)?.ordinaryOnly ? null : params.priorPiSessionFile,
+          prompt: params.guiPolicy?.browserUnavailable
+            ? toolBridge.prompt + '\n\n本轮浏览器不可用，请继续处理可完成的部分。不要连接个人浏览器或改用其他浏览器工具。'
+            : toolBridge.prompt,
+          ...(preparedModelImages.length > 0 ? { images: preparedModelImages } : {}),
+          model: params.model,
+          thinkingLevel: params.thinkingLevel,
+          readOnly: params.accessMode === 'readOnly',
+          sandboxMode: params.automatedMatter ? automatedSandbox : params.sandboxMode,
+          extensionPolicy: params.automatedMatter ? 'none' : params.extensionPolicy,
+          extensionSkipReason: params.extensionSkipReason,
+          hasProjectCheckout: params.hasValidCheckout,
+          collaboration: params.channelCall ? {
+            channelId: params.channelId ?? params.delegation?.sourceChannel,
+            role: params.channelCall,
+            tools: toolBridge.editServer.delegationTools?.map(t => t.name) ?? [],
+          } : undefined,
+          editServer: toolBridge.editServer,
+          verifyRecipient: toolBridge.verifyRecipient,
+          signal: state.signal,
+          attemptId: attempt,
+          contextControl: state.enabled,
+          onProcessExited: closed => { if (attempt === state.attempt) state.exit(closed) },
+          onConfiguration: (cfg) => {
+            if (attempt) state.checkActivation(cfg.version ?? '')
+            else state.setVersion(cfg.version ?? '')
+            toolBridge.subagents?.bind(cfg)
+            params.verifyChannelDelivery?.()
+            if (attempt || params.channelCall || params.professional) {
+              toolBridge?.verifyRecipient?.()
+              if (params.model && (cfg.provider !== params.model.provider || cfg.model !== params.model.id))
+                throw new WorkbenchError('CONCURRENT_CHANGE', '接收服务或实际模型已变化，请核对频道接收范围。', 409)
+            }
+            ctx.store.commitEffects({
+              events: [
+                {
+                  jobId,
+                  kind: 'acpConfiguration',
+                  payload: {
+                    host: cfg.host,
+                    provider: cfg.provider,
+                    model: cfg.model,
+                    version: cfg.version,
+                    thinkingLevel: cfg.thinkingLevel,
+                    readOnly: cfg.readOnly,
+                    sandboxMode: params.sandboxMode,
+                    sandboxTriggerSource: params.sandboxTriggerSource,
+                    extensionPolicy: params.extensionPolicy,
+                  },
+                  createdAt: new Date().toISOString(),
                 },
-                createdAt: new Date().toISOString(),
-              },
-            ],
-          })
-          ctx.onChanged?.()
-        },
-        onEvent: (kind, payload) => {
-          if (kind === 'botModelCall' && asObject(payload).status === 'running') toolBridge?.nextModelRequest?.()
-          if (kind === 'piTool' || kind === 'botModelCall') payload = redactToolFields(payload)
-          if (kind === 'botSteerStatus') {
-            const run = ctx.activeJobs.get(jobId)
-            const event = asObject(payload)
-            if (run && run.pendingSteerRequestId === event.requestId &&
-                (event.status === 'consumed' || event.status === 'accepted' || event.status === 'rejected')) delete run.pendingSteerRequestId
-          }
-          if (host === 'opencode' && kind === 'botSteerStatus') {
-            const { steerId, requestId, status } = asObject(payload)
-            const guide = ctx.activeJobs.get(jobId)?.openCodeGuidance?.get(String(steerId))
-            if (guide && guide.requestId === requestId && (status === 'consumed' || status === 'unknown' || status === 'unused')) {
-              guide.status = status
+              ],
+            })
+            ctx.onChanged?.()
+          },
+          onEvent: (kind, payload) => {
+            if (attempt !== state.attempt) return
+            if (attempt && payload && typeof payload === 'object') {
+              const item = asObject(payload)
+              payload = { ...item, attemptId: attempt,
+                ...(typeof item.itemId === 'string' ? { itemId: 'resume-' + item.itemId } : {}),
+                ...(typeof item.callIndex === 'number' ? { callIndex: item.callIndex + callBase } : {}),
+                ...(kind === 'botModelCall' && typeof item.index === 'number' ? { index: item.index + callBase } : {}) }
             }
-          }
-          if (kind === 'hostCompactionState') {
-            if (asObject(payload).status === 'started') ctx.handoff?.contexts.cancelPreparation(convId, assistantId)
-            const state = asObject(payload)
-            if (state.status === 'disabled') autoCompactionDisabled = true
-            else {
-              compactionState = String(state.status)
-              if (compactionState === 'unknown') autoCompactionDisabled = false
+            if (kind === 'piUsage') payload = state.usage(asObject(payload))
+            if (state.event(kind, asObject(payload)) === false) return
+            if (kind === 'botModelCall' && asObject(payload).status === 'running') toolBridge?.nextModelRequest?.()
+            if (kind === 'piTool' || kind === 'botModelCall') payload = redactToolFields(payload)
+            if (kind === 'botSteerStatus') {
+              const run = ctx.activeJobs.get(jobId)
+              const event = asObject(payload)
+              if (run && run.pendingSteerRequestId === event.requestId &&
+                  (event.status === 'consumed' || event.status === 'accepted' || event.status === 'rejected')) delete run.pendingSteerRequestId
             }
-          }
-          if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
-            observedHostCompacted = true
-            waitingForReading = true
-            liveContextUsage = null
-          }
-          if (kind === 'acpContextUsage' && payload && typeof payload === 'object') {
-            const p = payload as { used?: unknown; size?: unknown }
-            const usedVal = typeof p.used === 'number' && Number.isFinite(p.used) ? p.used : null
-            const sizeVal = typeof p.size === 'number' && Number.isFinite(p.size) ? p.size : null
-            if (usedVal !== null || sizeVal !== null || p.used === null) {
-              const nextUsage = computeContextUsageSnapshot({
-                used: usedVal,
-                size: sizeVal,
-                model: params.model,
-              })
-              liveContextUsage = nextUsage
-              observedReading = true
-              waitingForReading = false
-              const levelChanged = nextUsage.warningLevel !== lastPersistedWarningLevel
-              const ratioDelta =
-                nextUsage.ratio !== null && lastPersistedUsageRatio !== null
-                  ? Math.abs(nextUsage.ratio - lastPersistedUsageRatio)
-                  : nextUsage.ratio !== null
-                    ? 1
-                    : 0
-              if (levelChanged || ratioDelta >= 0.02) {
-                lastPersistedUsageRatio = nextUsage.ratio
-                lastPersistedWarningLevel = nextUsage.warningLevel
-                const existingSess = ctx.directoryRepo.find(BOT_SESSION_KIND, convId)
-                if (existingSess && !isolated) {
-                  ctx.directoryRepo.save(BOT_SESSION_KIND, convId, {
-                    ...existingSess,
-                    contextUsage: nextUsage,
-                    updatedAt: new Date().toISOString(),
-                  } as ModelRow)
+            if (host === 'opencode' && kind === 'botSteerStatus') {
+              const { steerId, requestId, status } = asObject(payload)
+              const guide = ctx.activeJobs.get(jobId)?.openCodeGuidance?.get(String(steerId))
+              if (guide && guide.requestId === requestId && (status === 'consumed' || status === 'unknown' || status === 'unused')) {
+                guide.status = status
+              }
+            }
+            if (kind === 'hostCompactionState') {
+              if (asObject(payload).status === 'started') ctx.handoff?.contexts.cancelPreparation(convId, assistantId)
+              const state = asObject(payload)
+              if (state.status === 'disabled') autoCompactionDisabled = true
+              else {
+                compactionState = String(state.status)
+                if (compactionState === 'unknown') autoCompactionDisabled = false
+              }
+            }
+            if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
+              observedHostCompacted = true
+              waitingForReading = true
+              liveContextUsage = null
+            }
+            if (kind === 'acpContextUsage' && payload && typeof payload === 'object') {
+              const p = payload as { used?: unknown; size?: unknown }
+              const usedVal = typeof p.used === 'number' && Number.isFinite(p.used) ? p.used : null
+              const sizeVal = typeof p.size === 'number' && Number.isFinite(p.size) ? p.size : null
+              if (usedVal !== null || sizeVal !== null || p.used === null) {
+                const nextUsage = computeContextUsageSnapshot({
+                  used: usedVal,
+                  size: sizeVal,
+                  model: params.model,
+                })
+                liveContextUsage = nextUsage
+                observedReading = true
+                waitingForReading = false
+                const levelChanged = nextUsage.warningLevel !== lastPersistedWarningLevel
+                const ratioDelta =
+                  nextUsage.ratio !== null && lastPersistedUsageRatio !== null
+                    ? Math.abs(nextUsage.ratio - lastPersistedUsageRatio)
+                    : nextUsage.ratio !== null
+                      ? 1
+                      : 0
+                if (levelChanged || ratioDelta >= 0.02) {
+                  lastPersistedUsageRatio = nextUsage.ratio
+                  lastPersistedWarningLevel = nextUsage.warningLevel
+                  const existingSess = ctx.directoryRepo.find(BOT_SESSION_KIND, convId)
+                  if (existingSess && !isolated && !attempt) {
+                    ctx.directoryRepo.save(BOT_SESSION_KIND, convId, {
+                      ...existingSess,
+                      contextUsage: nextUsage,
+                      updatedAt: new Date().toISOString(),
+                    } as ModelRow)
+                  }
                 }
               }
             }
-          }
-          ctx.store.commitEffects({
-            events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
-          })
-          ctx.onChanged?.()
-        },
-      }, turn => registry.runTurn(host,turn)).finally(() => toolBridge?.subagents?.finish())
+            ctx.store.commitEffects({
+              events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
+            })
+            ctx.onChanged?.()
+          },
+        }, turn => registry.runTurn(host,turn)).finally(() => toolBridge?.subagents?.finish())
+      }
+      let res: Awaited<ReturnType<typeof runSegment>>
+      try {
+        res = await runSegment(toolBridge, sessionsDir)
+        if (state.frozen) throw new WorkbenchError('CONFLICT', '本段已暂停。', 409)
+      } catch (error) {
+        if (controller.signal.aborted) throw error
+        if (error instanceof WorkbenchError && error.code === 'MODEL_CONTEXT_OVERFLOW' &&
+            state.enabled && state.status.capabilities.requestHold && !state.frozen)
+          state.freeze('模型明确报告上下文超限')
+        if (!state.frozen) throw error
+        toolBridge.editServer.disarm()
+        await toolBridge.editServer.close()
+        if (!state.canResume || !state.exited || !params.rebuildPrompt ||
+            !await toolBridge.editServer.waitSettled() || toolBridge.wasQuestionDisconnected())
+          throw new WorkbenchError('CONFLICT', state.blockedReason + '。未能安全切换执行段，进度已保留。', 409)
+        await toolBridge.verifyRecovery()
+        const receipts = await toolBridge.checkWrites()
+        if (receipts.uncertain || receipts.changed || receipts.verified !== receipts.recorded ||
+            [...params.diffs.values()].some(file => file.mixed))
+          throw new WorkbenchError('CONFLICT', '原段写入无法完整核实，已保存进度，未重放操作。', 409)
+        toolBridge.releaseApprovalClaim()
+        params.priorWrites = { paths: new Set([...(params.priorWrites?.paths ?? []), ...params.diffs.keys()]), unknown: false }
+        params.prompt = state.resume(params.rebuildPrompt())
+        params.nativeResumed = false
+        sessionsDir = join(privateCwd, 'resume-' + jobId)
+        mkdirSync(sessionsDir, { mode: 0o700 })
+        observedReading = waitingForReading = autoCompactionDisabled = observedHostCompacted = false
+        compactionState = 'unknown'
+        liveContextUsage = lastPersistedUsageRatio = null
+        lastPersistedWarningLevel = 'unknown'
+        toolBridge = await openBridge()
+        await toolBridge.verifyRecovery()
+        res = await runSegment(toolBridge, sessionsDir)
+        if (state.frozen) throw new WorkbenchError('CONFLICT', state.blockedReason ?? '续办再次受阻。', 409)
+      }
       await toolBridge.checkDelivery?.()
-      const nextSessionFile = isolated ? undefined : res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
+      const nextSessionFile = isolated || state.attempt ? undefined : res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
       const liveSession = ctx.contextSync?.getSession(convId)
       const usageSnapshot = computeContextUsageSnapshot({
         used: waitingForReading || (res.hostCompacted && !observedHostCompacted)
@@ -323,7 +391,7 @@ export async function executeRound(
         roundCount: nextRoundCount,
         matterId: params.matterId ?? null,
         staticBaselineDigest: params.staticBaselineDigest,
-        ...(res.sessionId ? { dshSessionId: res.sessionId } : {}),
+        ...(!state.attempt && res.sessionId ? { dshSessionId: res.sessionId } : {}),
         ...(nextSessionFile ? { piSessionFile: nextSessionFile } : {}),
         seenMemories: params.seenMemories,
         seenProjectFacts: params.seenProjectFacts,
@@ -332,7 +400,7 @@ export async function executeRound(
         seenRepoFactsSecurityState: params.seenRepoFactsSecurityState,
         readSkillIds: [...readSkillsInTurn],
         hostCompacted: turnCompacted,
-        rebuildRequired: automaticContext?.trigger === 'projection' || !!params.transientContext || !autoCompactionDisabled || compactionState === 'started' || compactionState === 'failed' || params.historyGap || turnCompacted,
+        rebuildRequired: !!state.attempt || automaticContext?.trigger === 'projection' || !!params.transientContext || !autoCompactionDisabled || compactionState === 'started' || compactionState === 'failed' || params.historyGap || turnCompacted,
         compactionState: turnCompacted ? 'completed' : compactionState,
         autoCompactionDisabled,
         ...(params.usedManualSkill ? { usedManualSkill: true } : {}),
@@ -350,7 +418,7 @@ export async function executeRound(
       resultPayload = {
         ...(children && { subagents: children, tokensUsed: parentTokens != null && children.tokens !== null
           ? parentTokens + children.tokens : null }),
-        sessionId: isolated ? undefined : res.sessionId,
+        sessionId: isolated || state.attempt ? undefined : res.sessionId,
         ...(!isolated && nextSessionFile ? { sessionFile: nextSessionFile } : {}),
         stopReason: res.stopReason,
         model: res.model,
@@ -359,16 +427,19 @@ export async function executeRound(
       }
     }
   } catch (error) {
-    if (observedHostCompacted && !params.automatedMatter && !params.receiptTransfer) {
+    if ((observedHostCompacted || task?.frozen || task?.attempt) && !params.professional && !params.automatedMatter && !params.receiptTransfer) {
       const prevSess = ctx.directoryRepo.find(BOT_SESSION_KIND, convId)
       ctx.directoryRepo.save(BOT_SESSION_KIND, convId, {
         ...(prevSess ?? {}),
         host,
         assistantId,
-        hostCompacted: true,
+        rebuildRequired: true,
+        hostCompacted: observedHostCompacted,
         updatedAt: new Date().toISOString(),
       } as ModelRow)
     }
+    if (task?.frozen && !controller.signal.aborted && error instanceof WorkbenchError && error.code === 'CANCELED')
+      error = new WorkbenchError('CONFLICT', task.blockedReason ?? '续办再次受阻，进度已保存。', 409)
     const msg = error instanceof Error ? error.message : String(error)
     const receiverChanged = (host === 'opencode' || !!params.matterId) && error instanceof WorkbenchError && error.code === 'CONCURRENT_CHANGE'
     const unverified = error instanceof WorkbenchError && error.context?.nativeExit === 'unverified'
@@ -410,7 +481,10 @@ export async function executeRound(
     params.writeClaim?.release()
   }
 
+  const terminalContext = task?.terminal(finalStatus)
+  if (task) resultPayload = { ...resultPayload, contextStatus: task.status }
   finalizeRound(ctx, {
+    terminalContext,
     params,
     finalStatus,
     finalError,

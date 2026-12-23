@@ -8,8 +8,8 @@ import prepareMemory from '../claude-mem/prepare.mjs'
 
 const runtime = resolve(dirname(fileURLToPath(import.meta.url)), '../runtime')
 // The optional macOS bundle is pinned separately from standalone driver compatibility.
-const cuaVersion = '0.79.3'
-const cuaArchiveSha256 = 'ecd38ff9dd8b08e4c972bb4d5aedc3c447c3792a5c89e5b2708428cc66a06e72'
+const cuaVersion = '0.84.1'
+const cuaArchiveSha256 = 'bd5d1750cb4e175400a600a9c80ec45e8472e839785a64535923d9fea61f9db1'
 
 export function prepareCuaDriver(archive) {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') {

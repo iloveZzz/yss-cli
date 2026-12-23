@@ -1,3 +1,4 @@
+import { textCost } from './context-page.js'
 import { repositoryApproval } from '../../spec-governance/index.js'
 import { setImmediate } from 'node:timers/promises'
 import { sha256 } from '../../../protocol.js'
@@ -37,11 +38,11 @@ export function inventoryOutput(data: Awaited<ReturnType<typeof specInventory>>,
   const { rows, truncated } = data
   const lines = rows.map(r => JSON.stringify([r.path, r.digest, r.line, r.supplement ? '补查 · ' + r.reason : r.reason]))
   const header = '清单列出可读路径、正文版本、行和原决定依据。仅适用于记录中的范围，不推断进度或签收。'
-  const limit = allocate(lines.reduce((n, line) => n + line.length + 1, header.length + 120))
+  const limit = allocate(lines.reduce((n, line) => n + textCost(line) + 2, textCost(header) + 120))
   let text = header
   let shown = 0
   for (const line of lines) {
-    if (text.length + line.length + 120 > limit) break
+    if (textCost(text) + textCost(line) + 120 > limit) break
     text += '\n' + line
     shown++
   }

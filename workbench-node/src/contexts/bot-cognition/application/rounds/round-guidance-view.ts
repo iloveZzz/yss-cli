@@ -41,7 +41,7 @@ export function withGuidance(ctx: RoundRuntimeContext, rounds: ModelRow[]) {
     const running = ctx.activeJobs.get(id)
     const items = [...(receipts.get(id)?.values() ?? [])]
     if (terminalJobStatus(String(row.status))) return items.length ? { ...row, supplements: items } : row
-    const blocked = row.status === 'waitingInput' ? '请在原卡答复或确认，输入框里的草稿会保留。'
+    const blocked = running?.switchingContext ? '正在恢复任务，草稿会保留。' : row.status === 'waitingInput' ? '请在原卡答复或确认，输入框里的草稿会保留。'
       : row.status === 'stopping' || running?.controller.signal.aborted ? '本轮正在停止，草稿已保留。'
       : row.status !== 'running' || !running ? '尚未进入可追加的运行状态，草稿已保留。'
       : bot.matterId || bot.delivery || bot.mandateId || bot.consultation || bot.delegationWakeup || bot.delegation

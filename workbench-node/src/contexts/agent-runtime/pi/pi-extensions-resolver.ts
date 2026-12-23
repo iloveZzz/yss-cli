@@ -76,6 +76,7 @@ export interface SharedExtensionsInspection {
 }
 
 export interface TurnExtensionDecisionItem {
+  readonly version?: string | null
   readonly id: string
   readonly label: string
   readonly kind: 'builtin' | 'package' | 'local_script'
@@ -519,6 +520,7 @@ export function resolveTurnExtensionPlan(input: {
 
     loaded.push({
       id: item.id,
+      version: item.version,
       label: item.label,
       kind: item.kind,
       safetyClass: item.safetyClass,

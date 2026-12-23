@@ -1,3 +1,4 @@
+import { TaskResultCache } from '../../infrastructure/task-result-cache.js'
 import { needsRecovery, needsResultReview } from '../chat-history.js'
 import { z } from 'zod'
 import { pendingConsultations, routingForMembers } from '../channel-membership.js'
@@ -135,6 +136,7 @@ export class ConversationDeletion {
         { kind: 'botChatVisibility', id, payload: null },
         { kind: 'botAvatarSeen', id, payload: null },
         { kind: 'botEvidence', id, payload: null },
+        { kind: 'botTaskContext', id, payload: null },
       ]),
       ...this.notes.filter(n => conversations.has(String(n.targetId)))
         .map(note => ({ kind: BOT_QUEUED_NOTE_KIND, id: String(note.id), payload: null })),
@@ -286,6 +288,7 @@ export function cleanupBots(ctx: LocalBotsAdminContext, catalog: StoredCatalog, 
     }
     if (ctx.unitOfWork) ctx.unitOfWork.commitEffects(effects, events)
     else ctx.store.commitEffects(effects)
+    new TaskResultCache(ctx.store.directory).sweep({ drop: new Set(roundIds) })
   }
   return batch ? { selectedId: null, ...result } : { selectedId: null, deletedConversationIds: result.deletedConversationIds }
 }

@@ -8,9 +8,9 @@ import BotAvatar from './BotAvatar.vue'
 import BotConfigHistoryPanel from './BotConfigHistoryPanel.vue'
 
 type Page = 'list' | 'member' | 'history'
-const emit = defineEmits<{ mention: [id: string]; edit: [id: string] }>()
+const emit = defineEmits<{ edit: [id: string] }>()
 const props = defineProps<{
-  channel: string; channelId: string; canMention: boolean; editable: boolean
+  channel: string; channelId: string; editable: boolean
   canInspect: boolean
   members: { id: string; name: string; avatar?: BotAvatarChoice; duty: string; project: string; permission: string; answers: boolean; coordinator: boolean; unavailable: boolean; dedicated?: boolean }[]
 }>()
@@ -89,7 +89,6 @@ defineExpose({ show })
       <DialogFooter v-if="!inspecting" class="flex-row flex-wrap justify-end">
         <Button v-if="page === 'member'" variant="outline" @click="show('list')">返回成员</Button>
         <Button v-if="editable && (!selected || member)" variant="outline" @click="edit">{{ selected ? '调整分工' : '频道设置' }}</Button>
-        <Button v-if="member && !member.unavailable" :disabled="!canMention" @click="emit('mention', member.id); open = false">在草稿中点名</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

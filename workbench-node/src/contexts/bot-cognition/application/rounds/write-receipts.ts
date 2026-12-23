@@ -3,7 +3,7 @@ import { sha256, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
 import { hasUnknownResult, historicalTurns, matterOf, withinConversationScope } from '../handoff/conversation-history.js'
 import type { DshFileWriteEvent } from '../../../agent-runtime/index.js'
-import { asArray, decodePreview } from '../local-bot-prompt.js'
+import { asArray, asObject, decodePreview } from '../local-bot-prompt.js'
 import { scanManagedContent } from '../../../../kernel/security/sanitize.js'
 import { BOT_EVIDENCE_KIND, type ExecuteRoundParams, type RoundRuntimeContext } from './round-types.js'
 
@@ -92,4 +92,23 @@ export function recordDiff(diffs: ExecuteRoundParams['diffs'], path: string, evt
     prev.afterDigest = evt.afterDigest
     prev.afterTruncated = afterDec.truncated
   }
+}
+
+export function priorTurnReceipts(ctx: RoundRuntimeContext, rounds: ModelRow[], conv: ModelRow, solo: boolean,
+  useHome: boolean, delegation: boolean, scoped: boolean, tracksWrites: boolean,
+  projectId: unknown, assistantId: string, source?: string) {
+  if (useHome || projectId && !delegation && !scoped && tracksWrites) return priorWrites(ctx, rounds, conv, solo)
+  if (!source || !projectId || !tracksWrites || delegation) return
+  const eligible = rounds.filter(r => r.id === source && asObject(r.bot).assistantId === assistantId &&
+    asObject(asObject(r.bot).checkout).projectId === projectId)
+  const original = eligible[0]
+  const prior = asObject(original?.bot)
+  if (!original || prior.conversationId !== conv.id || prior.contextStart !== conv.contextStart ||
+      original.revoked || original.withdrawn || original.deleted || original.invalidated ||
+      ctx.directoryRepo.has('botChatVisibility', source)) return
+  // A routed reply is intentionally outside shared history. Only enforce the source
+  // receipt on an explicit same-recipient continuation. No text or approvals cross.
+  const evidence = ctx.directoryRepo.find(BOT_EVIDENCE_KIND, source)
+  const paths = new Set(asArray(evidence?.files).flatMap(f => typeof f.path === 'string' ? [f.path] : []))
+  return { paths, unknown: hasUnknownResult(original, evidence) }
 }

@@ -1,4 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readSync, realpathSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { boundary, textCost } from './context-page.js'
 import { dirname, join, resolve } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { inside, isProtectedFileName, missing, normalizeRelativePath } from '../../../kernel/paths.js'
@@ -193,7 +195,7 @@ export function workspaceSampler(realRoot: string, allowRead: PathFilter) {
       const fd = openSync(absPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       try {
         const stat = fstatSync(fd)
-        if (!stat.isFile() || stat.size > buffer.length) return null
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size > buffer.length) return null
         if (stat.size > bytesLeft) return undefined
         bytesLeft -= stat.size
         const size = readSync(fd, buffer, 0, stat.size, 0)
@@ -201,7 +203,7 @@ export function workspaceSampler(realRoot: string, allowRead: PathFilter) {
         if (size !== stat.size || bytes.includes(0)) return null
         const text = decoder.decode(bytes)
         const after = fstatSync(fd)
-        if (stat.mtimeMs !== after.mtimeMs || stat.size !== after.size) return null
+        if (stat.mtimeMs !== after.mtimeMs || stat.ctimeMs !== after.ctimeMs || stat.size !== after.size) return null
         return { text, bytes }
       } finally {
         closeSync(fd)
@@ -212,15 +214,20 @@ export function workspaceSampler(realRoot: string, allowRead: PathFilter) {
   }
 }
 
+export type FileLocation = { path: string; digest: string; offset: number }
+export function locationId() { return 'loc_' + randomBytes(12).toString('hex') }
+
 // A search excerpt is never a full-file read receipt and cannot authorize an edit.
 export async function searchWorkspaceFiles(root: string, path: string | undefined, query: string,
   allowRead: PathFilter, mayDescend: PathFilter, signal: AbortSignal, returned?: Map<string, string>,
-  allocate?: (requested: number) => number) {
+  allocate?: (requested: number) => number, locations?: Map<string, FileLocation>) {
+  if (!query.trim() || /[\r\n\0]/.test(query) || query.length > 256 || /[\uD800-\uDFFF]/u.test(query))
+    throw new WorkbenchError('INVALID_INPUT', '请提供最多 256 字符的非空单行 query。', 400)
   const realRoot = realpathSync(root)
   const listing = listAllowedFiles(realRoot, path, allowRead, { mayDescend, signal })
-  type Match = { path: string, line: number, excerpt: string }
+  type Match = { path: string, line: number, excerpt: string, locationRef?: string }
   const versions = new Map<string, string>()
-  const byRank: Match[][] = [[], [], []]
+  const byRank: { match: Match; offset: number }[][] = [[], [], []]
   let { skipped, truncated: scanTruncated } = listing
   let scanned = 0
   let omittedLines = false
@@ -234,36 +241,52 @@ export async function searchWorkspaceFiles(root: string, path: string | undefine
     const { text } = result
     scanned++
     if (!text.includes(query)) continue
-    if (returned) versions.set(file, sha256(result.bytes))
+    if (returned || locations) versions.set(file, sha256(result.bytes))
     let hits = 0
-    for (const [i, line] of text.split(/\r\n?|\n/).entries()) {
-      const at = line.indexOf(query)
-      if (at < 0) continue
-      if (hits === byRank.length) { omittedLines = true; break }
-      const from = Math.max(0, at - 60)
-      const end = at + query.length + 100
-      const excerpt = (from ? '…' : '') + line.slice(from, end).trim() + (end < line.length ? '…' : '')
-      byRank[hits++].push({ path: file, line: i + 1, excerpt })
+    let line = 1
+    let start = 0
+    for (const separator of text.matchAll(/\r\n?|\n|$/g)) {
+      const body = text.slice(start, separator.index)
+      const at = body.indexOf(query)
+      if (at >= 0) {
+        if (hits === byRank.length) { omittedLines = true; break }
+        const from = boundary(body, Math.max(0, at - 60))
+        const end = boundary(body, Math.min(body.length, at + query.length + 100))
+        const excerpt = (from ? '…' : '') + body.slice(from, end) + (end < body.length ? '…' : '')
+        byRank[hits++].push({ match: { path: file, line, excerpt }, offset: start + at })
+      }
+      start = separator.index + separator[0].length
+      line++
     }
   }
   // Give each matching file one excerpt before spending the budget on additional lines.
   const matches: Match[] = []
   const candidates = byRank.flat()
-  const requested = Math.min(12_000, candidates.slice(0, 40).reduce((n, hit) => n + JSON.stringify(hit).length + 1, 320))
-  // Budget whole records before publishing their versions to the inventory.
-  // Text slicing after this point would corrupt JSON and invent returned hits.
-  let outputLeft = (allocate?.(requested) ?? requested) - 320
-  for (const match of candidates) {
-    const length = JSON.stringify(match).length + 1
-    if (matches.length === 40) { omittedLines = true; break }
-    if (length > outputLeft) { omittedLines = true; continue }
-    outputLeft -= length
-    matches.push(match)
-  }
-  if (returned) for (const match of matches) returned.set(match.path, versions.get(match.path)!)
   const matchedFiles = byRank[0].length
-  const omittedFiles = matchedFiles - new Set(matches.map(match => match.path)).size
-  return JSON.stringify({ scanned, skipped, matchedFiles, omittedFiles, scanTruncated,
-    truncated: scanTruncated || omittedLines, matches,
-    ...(scanTruncated || omittedLines || skipped ? { hint: '结果不完整。请缩小目录或关键词，按需用 read 读取目标文件。' } : {}) })
+  const encode = () => {
+    const omittedFiles = matchedFiles - new Set(matches.map(match => match.path)).size
+    return JSON.stringify({ scanned, skipped, matchedFiles, omittedFiles, scanTruncated,
+      truncated: scanTruncated || omittedLines || skipped > 0, matches,
+      ...(scanTruncated || omittedLines || skipped ? { hint: '结果不完整。请缩小目录或关键词，按需用 read 读取目标文件。' } : {}) })
+  }
+  const requested = Math.min(12_000, candidates.slice(0, 40).reduce((cost, { match }) =>
+    cost + textCost(JSON.stringify(match)) + (locations ? 56 : 1), textCost(encode()) + 80))
+  const limit = allocate?.(requested) ?? requested
+  // Keep records whole, including escaping of nested JSON in MCP text.
+  let left = limit - textCost(encode()) - 64
+  const pending = new Map<string, FileLocation>()
+  for (const { match, offset } of candidates) {
+    if (matches.length === 40) { omittedLines = true; break }
+    if (locations) match.locationRef = locationId()
+    const length = textCost(JSON.stringify(match)) + 1
+    if (length > left) { omittedLines = true; continue }
+    left -= length
+    matches.push(match)
+    if (match.locationRef) pending.set(match.locationRef, { path: match.path, digest: versions.get(match.path)!, offset })
+  }
+  const output = encode()
+  if (textCost(output) > limit) throw new WorkbenchError('BUDGET_EXHAUSTED', '无法容纳搜索回执，结果不完整。请先整理上下文。', 409)
+  if (returned) for (const match of matches) returned.set(match.path, versions.get(match.path)!)
+  if (locations) for (const [ref, hit] of pending) locations.set(ref, hit)
+  return output
 }

@@ -60,6 +60,7 @@ const PI_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
 }
 
 export class PiExecutionAdapter implements AgentExecutionPort {
+  readonly contextBoundary = 'model' as const
   readonly automatedSandboxMode = 'required' as const
   readonly automation = controlledAutomation
   readonly nativeSubagent = noNativeSubagent
@@ -222,10 +223,12 @@ export class PiExecutionAdapter implements AgentExecutionPort {
     const result = await this.runPromptFn({
       dataDir: request.dataDir,
       runId: request.runId,
+      contextControl: request.contextControl,
+      attemptId: request.attemptId,
       privateCwd: request.privateCwd,
       workingDir: request.workingDir,
       sessionsDir: request.sessionsDir,
-      sessionFile: request.sessionFile ?? request.sessionRef ?? null,
+      sessionFile: request.attemptId ? null : request.sessionFile ?? request.sessionRef ?? null,
       prompt: request.prompt,
       images: request.images,
       model: request.model ? { provider: request.model.provider, id: request.model.id } : request.model,
@@ -244,7 +247,7 @@ export class PiExecutionAdapter implements AgentExecutionPort {
       onProcessExited: request.onProcessExited,
     })
     if (request.purpose === 'bot-round' && result.stopReason === 'length') {
-      throw new WorkbenchError('STREAM_INCOMPLETE', 'Pi 达到输出长度限制，请核对原轮已完成的操作。', 503)
+      throw new WorkbenchError('MODEL_OUTPUT_LIMIT', 'Pi 达到输出长度限制，请核对原轮已完成的操作。', 503)
     }
     return {
       host: this.hostId,

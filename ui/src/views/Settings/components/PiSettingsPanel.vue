@@ -542,7 +542,7 @@ const sourceBadgeLabel = computed(() => {
   const ov = overview.value
   if (!ov) return ''
   if (ov.installations.envOverride) return '环境变量指定'
-  if (ov.status.versionCompatible === false && ov.status.executable) return '版本不兼容（需 1.8.x）'
+  if (ov.status.versionCompatible === false && ov.status.executable) return '版本不兼容'
   switch (ov.installations.activeSource) {
     case 'external': return '本机外部复用'
     case 'managed': return '工作台受管'
@@ -896,7 +896,7 @@ watch(
                     id="pi-offline-tgz"
                     v-model="offlineTarballInput"
                     class="flex-1 min-w-[240px]"
-                    placeholder="/absolute/path/pi-coding-agent-1.8.0.tgz"
+                    :placeholder="overview?.recommendedVersion ? `/absolute/path/pi-coding-agent-${overview.recommendedVersion}.tgz` : '/absolute/path/pi-coding-agent.tgz'"
                     spellcheck="false"
                     autocapitalize="none"
                     :disabled="writesBlocked"
@@ -910,17 +910,17 @@ watch(
                     离线导入安装
                   </Button>
                 </div>
-                <FieldDescription>安装前自动校验包名（@earendil-works/pi-coding-agent）、版本范围（1.8.x）及四步握手，拒绝符号链接与工作台私有目录路径。</FieldDescription>
+                <FieldDescription>安装前自动校验包名（@earendil-works/pi-coding-agent）、版本范围（1.x 稳定版<template v-if="overview?.minCompatibleVersion">，最低 {{ overview.minCompatibleVersion }}</template>）及四步握手，拒绝符号链接与工作台私有目录路径。</FieldDescription>
               </Field>
             </div>
           </CollapsibleContent>
         </Collapsible>
       </Card>
 
-      <!-- Block 2: Pi 1.8 Native Builtins -->
+      <!-- Block 2: Pi Native Builtins -->
       <Card v-if="overview" class="platform-section block gap-0 py-0 shadow-none">
         <div class="section-heading">
-          <h3>2. Pi 1.8 原生内置能力</h3>
+          <h3>2. Pi 原生内置能力</h3>
           <span class="text-xs text-muted-foreground">同步写入共享 ~/.pi/agent/settings.json</span>
         </div>
 
@@ -936,7 +936,7 @@ watch(
         <div class="scroll-frame">
           <div class="table-scroll">
             <Table class="spec-table">
-              <TableCaption class="sr-only">Pi 1.8 原生内置能力列表</TableCaption>
+              <TableCaption class="sr-only">Pi 原生内置能力列表</TableCaption>
               <TableHeader>
                 <TableRow>
                   <TableHead scope="col">内置能力</TableHead>
@@ -1359,7 +1359,7 @@ watch(
             <strong>目标回滚版本：</strong>v{{ overview.installations.managed.previous.version }}
           </p>
           <p v-else>
-            <strong>目标版本：</strong>{{ updates?.pi.updateAvailable && updates.pi.latestVersion ? `v${updates.pi.latestVersion}` : `推荐基线（v${overview?.recommendedVersion ?? '1.8.0'}）` }}
+            <strong>目标版本：</strong>{{ updates?.pi.updateAvailable && updates.pi.latestVersion ? `v${updates.pi.latestVersion}` : overview?.recommendedVersion ? `推荐基线（v${overview.recommendedVersion}）` : '工作台推荐版本' }}
           </p>
           <p v-if="overview?.status.executable" class="path-text"><strong>当前路径：</strong>{{ overview.status.executable }}</p>
           <Alert v-if="overview?.hasBlockingBotJobs" variant="destructive">

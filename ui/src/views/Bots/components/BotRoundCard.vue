@@ -25,7 +25,7 @@ import { confirmationTool, stoppedRound, summarizeRoundProcess, type Confirmatio
 import BotDecisionReceipt from './BotDecisionReceipt.vue'
 import { useBotDecision } from '../hooks/useBotDecision'
 import { jobStatusLabels, objectValue, terminalJob, type JobActivity } from '@/services/workbench-platform'
-import { retryBrowserVerification, composerReferenceLabel, getBotConversation, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotQuestion, type BotReference, type BotRound, type BotStructuredInputCard } from '@/services/workbench-bots'
+import { retryBrowserVerification, composerReferenceLabel, getBotConversation, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextStatusSnapshot, type BotContextUsageSnapshot, type BotQuestion, type BotReference, type BotRound, type BotStructuredInputCard } from '@/services/workbench-bots'
 import BotTurnChanges from './BotTurnChanges.vue'
 import { changesFor } from '../schemas/turnChanges'
 import { useTurnEvidence } from '../hooks/useTurnEvidence'
@@ -53,7 +53,6 @@ const props = defineProps<{ job: BotRound; unreadEventId?: number; failureVersio
   prepareAction?: string; canBranch?: boolean; branchBusy?: boolean; canChangeRetryModel?: boolean;
   isLatestRound?: boolean; showNext?: boolean; nextTitle?: string;
   stalled?: boolean; isFollowing?: () => boolean;
-  contextUsage?: BotContextUsageSnapshot | null;
   canFillAssistantUi?: boolean;
   appendAssistantUi?: (text: string) => Promise<boolean>;
   sendTraceFixTurn?: (text: string) => Promise<boolean>;
@@ -63,7 +62,7 @@ const props = defineProps<{ job: BotRound; unreadEventId?: number; failureVersio
   prepareQuestionContinuation?: (job: BotRound, question: BotQuestion, answer: string) => Promise<boolean> }>()
 const emit = defineEmits<{ prepare: []; read: [jobId: string]; failureSeen: [jobId: string, version: number]; activity: [jobId: string, activity?: AvatarActivity]; next: []; updated: [job: BotRound]; quote: [reference: BotReference];
   source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean, changeModel?: boolean]; reviewed: []; removeRound: [id: string];
-  branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot];
+  branch: [roundId: string]; context: [job: BotRound, update: { status?: BotContextStatusSnapshot; usage?: BotContextUsageSnapshot }];
   locateInput: [id: string]; pinHistory: [node: HTMLElement];
   structuredInputsUpdated: [conversationId: string, cards: BotStructuredInputCard[]];
   openEmbeddedBrowser: [] }>()
@@ -97,12 +96,11 @@ const liveStream = useBotRoundLiveStream({
     const view = panel.getBoundingClientRect()
     return Math.max(0, rect.top - view.bottom, view.top - rect.bottom)
   },
-  currentContextModel: () => props.job.bot.runtime?.model ?? null,
+  currentJob: () => props.job,
   captureFeedback: () => feedback.capture(),
   onTraceJobUpdated: job => emit('updated', job),
-  onContextUsage: (snapshot) => {
-    emit('contextUsage', snapshot)
-  },
+  onContextUsage: usage => emit('context', props.job, { usage }),
+  onContextStatus: status => emit('context', props.job, { status }),
 })
 const { page, rows, trace, error, connected, checkingConnection, checkingResult, liveUpdate } = liveStream
 const copyablePrompt = computed(() => {

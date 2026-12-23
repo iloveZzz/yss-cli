@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512">
+  <title>YSS Workbench · Y</title>
+  <defs>
+    <linearGradient id="porcelain" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".48" stop-color="#f9fafc"/>
+      <stop offset="1" stop-color="#e8edf7"/>
+    </linearGradient>
+    <linearGradient id="ink" x2=".18" y2="1">
+      <stop stop-color="#343b46"/>
+      <stop offset="1" stop-color="#171c25"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#dbe0e9"/>
+    </linearGradient>
+    <filter id="lift" x="-12%" y="-12%" width="124%" height="128%">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#101b32" flood-opacity=".17"/>
+      <feDropShadow dx="0" dy="1" stdDeviation=".9" flood-color="#08101a" flood-opacity=".1"/>
+    </filter>
+    <filter id="relief" x="-8%" y="-8%" width="116%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="1.6" flood-color="#101b32" flood-opacity=".16"/>
+    </filter>
+  </defs>
+  <path filter="url(#lift)" fill="url(#porcelain)" stroke="url(#edge)" stroke-width="2"
+    d="M196 51H316C362 51 386 51 410 63C427 71.5 440.5 85 449 102C461 126 461 150 461 196V316
+       C461 362 461 386 449 410C440.5 427 427 440.5 410 449C386 461 362 461 316 461H196
+       C150 461 126 461 102 449C85 440.5 71.5 427 63 410C51 386 51 362 51 316V196
+       C51 150 51 126 63 102C71.5 85 85 71.5 102 63C126 51 150 51 196 51Z"/>
+  <path fill="url(#ink)" filter="url(#relief)"
+    d="M137 126H182Q194 126 200 137L254 235Q256 239 258 235L312 137Q318 126 330 126H375
+       C385 126 389 135 384 143L294 289Q291 294 291 302V381Q291 395 277 395H235
+       Q221 395 221 381V302Q221 294 218 289L128 143C123 135 127 126 137 126Z"/>
+</svg>

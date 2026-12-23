@@ -1,3 +1,4 @@
+import { hydrateLatestContexts } from './rounds/task-context/snapshot.js'
 import { attentionItems, chatHistoryState, chatView, hiddenChatRounds, needsResultReview, removeAttention, shouldNotify } from './chat-history.js'
 import { channelRequests, type IntakeContext } from './rounds/channel-continuation.js'
 import { changeIntake, intakeList } from './rounds/channel-intake.js'
@@ -268,6 +269,7 @@ export class LocalBots {
       return { ...original, images: annotateImgs(original.images) }
     }
     const draft = visibleDraft(object(saved.draft))
+    hydrateLatestContexts(this.store, rounds)
     for (const round of rounds) {
       const bot = object(round.bot)
       if (Array.isArray(bot.images) && bot.images.length > 0) bot.images = annotateImgs(bot.images)

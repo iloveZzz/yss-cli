@@ -668,6 +668,7 @@ const compactions: Record<string, string> = {
 
       <!-- OVERVIEW & CONTEXT VIEW -->
       <template v-else-if="activeTab === 'overview'">
+        <slot name="context" />
         <BotTraceChildren :trace="trace" :cursor="totalDuration" :full="isFullView" />
         <!-- GUI Evidence Summary (spoiler-free up to replay cursor `t`, media hidden for DSH readonly) -->
         <section v-if="guiEvidenceAtCursor?.length" class="bt-card">

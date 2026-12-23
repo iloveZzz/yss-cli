@@ -230,6 +230,11 @@ export function describeTurn(
       : bot.edit === false
         ? '只读轮次'
         : '未提供文件回执'
+  const state = row(row(job.result).contextStatus)
+  const stats = row(state.stats)
+  const progress = state.jobId === job.id && Number(stats.calls) > 0 && job.status !== 'completed'
+    ? ' · 原任务已调用模型 ' + Number(stats.calls) + ' 次，自动恢复 ' + Number(state.recoveryCount || 0) +
+      ' 次。核对原轮回执后只继续未完成项，勿重复写入或发送。' : ''
   const reply = safeHistoryText(read() || String(job.replyExcerpt ?? ''))
   return {
     id: String(job.id),
@@ -241,7 +246,7 @@ export function describeTurn(
     assistant: String(bot.assistantName ?? '助手'),
     hasFiles: files.length > 0,
     missingReceipt,
-    receipt: safeHistoryText(`${job.status} · ${receipt}`),
+    receipt: safeHistoryText(`${job.status} · ${receipt}${progress}`),
   }
 }
 

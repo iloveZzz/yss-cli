@@ -18,6 +18,7 @@ const count = (x: unknown) => typeof x === 'number' && Number.isFinite(x) && x >
 type Steer = (input: AgentSteerInput) => Promise<AgentSteerResult>
 
 export class MiniMaxCodeAdapter implements AgentExecutionPort {
+  readonly contextBoundary = 'turn' as const
   readonly automation = controlledAutomation
   readonly nativeSubagent = noNativeSubagent
   readonly tracksWorkspaceWrites = true

@@ -53,13 +53,13 @@ CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir workbench-node run package --mac --
 
 ### 可选内置桌面控制驱动（`cua-driver`）
 
-macOS ARM64 内嵌构建使用 [Cua Driver 0.79.3](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.79.3)。`workbench-node/scripts/prepare-desktop.mjs` 固定了官方 macOS Universal 归档的版本和 SHA-256。独立模式继续兼容 `0.73.0` 及以上版本。
+macOS ARM64 内嵌构建使用 [Cua Driver 0.84.1](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.84.1)。`workbench-node/scripts/prepare-desktop.mjs` 固定了官方 macOS Universal 归档的版本和 SHA-256。独立模式继续兼容 `0.73.0` 及以上版本。
 
 - **精简构建（默认）**　全新检出按上面的命令打包，运行时使用本机独立的 `CuaDriver.app`。构建不会自动下载或升级共享驱动。
 - **随包内置构建**　完成上面的编译步骤后，在仓库根目录用以下命令替换最后一条打包命令。已有官方归档时，可直接将 `YSS_CUA_DRIVER_ARCHIVE` 指向其绝对路径。
 
 ```bash
-version=0.79.3
+version=0.84.1
 archive="cua-driver-rs-${version}-darwin-universal.tar.gz"
 cache="$(mktemp -d)"
 curl -fsSL "https://github.com/trycua/cua/releases/download/cua-driver-rs-v${version}/${archive}" -o "$cache/$archive" &&

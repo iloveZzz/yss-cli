@@ -43,7 +43,7 @@ import {
   getBotArchiveImpact, getBotCheckout, getBotConfiguration, getBotConversation, getBotHomeWorkspace,
   getBotRuntime, composerReferenceLabel,
   type AppliedSetupEntity, type Assistant, type AssistantSettings, type BotArchiveImpact, type BotAvatarChoice, type BotCanvasSnapshot,
-  type BotCheckout, type BotConfiguration, type BotContextUsageSnapshot, type BotHomeWorkspace, type BotPermission, type BotFolder,
+  type BotCheckout, type BotConfiguration, type BotHomeWorkspace, type BotPermission, type BotFolder,
   type ConversationSummary,
   type BotQuestion, type BotReference, type BotRound, type BotRuntime, type BotRuntimeStatus, type Channel, type ChannelIntake, type ChannelSettings
 } from '@/services/workbench-bots'
@@ -91,6 +91,7 @@ import BotHandoffSummary from './components/BotHandoffSummary.vue'
 import BotHandoffPanel from './components/BotHandoffPanel.vue'
 import BotContextBanners from './components/BotContextBanners.vue'
 import BotContextStatus from './components/BotContextStatus.vue'
+import { useBotContext } from './hooks/useBotContext'
 import BotQuickModelMenu from './components/BotQuickModelMenu.vue'
 import BotScopeDialog from './components/BotScopeDialog.vue'
 import BotDirectBar from './components/BotDirectBar.vue'
@@ -188,18 +189,15 @@ const coordinatorUnsupported = computed(() => !!recipient.value && !catalog.valu
 const optimisticRound = computed(() => (selected.value ? optimisticRounds[selected.value] : undefined))
 // 发送预览和服务端轮次共用一次延迟，交接时保留已经出现的提示行。
 const liveHintReady = useDelayedBusy(() => Boolean(optimisticRound.value || active.value), () => 180)
-const liveContextUsageEntry = shallowRef<{ jobId: string; usage: BotContextUsageSnapshot } | null>(null)
-const effectiveLiveContextUsage = computed<BotContextUsageSnapshot | null>(() => {
-  const session = view.value?.contextSession
-  const current = runtime.value
-  if (session?.invalidatedNeedsFresh) return null
-  const live = liveContextUsageEntry.value
-  const measured = live && active.value?.id === live.jobId
-    ? live.usage
-    : session?.host === current?.host ? session?.contextUsage : null
-  if (!current?.model || !measured?.model || measured.model.provider !== current.model.provider || measured.model.id !== current.model.id) return null
-  return measured
-})
+const { selectedContext, onContext, inspectContextJob } = useBotContext(view, () => ({
+  memberId: recipient.value?.id,
+  explicit: !channelOwner.value || selectedRecipients.value.length === 1,
+  channel: !!channelOwner.value,
+  runtime: runtime.value,
+  project: channelOwner.value ? effectiveChannelProject.value : view.value?.conversation.checkout?.projectId,
+  pending: optimisticRound.value?.assistantId,
+  readOnly: dshReadOnlyView.value,
+}))
 const composerPulse = shallowRef(false)
 let composerPulseTimer: ReturnType<typeof setTimeout> | undefined
 function pulseComposer() {
@@ -724,7 +722,6 @@ function revealTurnSummary(event: FocusEvent) {
 }
 const sourceMessage = shallowRef<{ roundId: string; messageId: number }>()
 const scopeOpen = shallowRef(false)
-const mentionOpen = shallowRef(false)
 const editorPanel = useTemplateRef<HTMLElement>('messageArea')
 const messageList = useTemplateRef<HTMLElement>('messageList')
 const roundLimit = shallowRef(16)
@@ -2754,11 +2751,6 @@ async function downgradeConversationGuiToG0() {
   })
 }
 
-function selectAssistant(id: string, text = editor.value?.text ?? '') {
-  state.chooseRecipients([...selectedRecipients.value, id], text)
-  mentionOpen.value = false
-  void nextTick(() => document.getElementById('bot-draft')?.focus())
-}
 const contextSession = computed(() => view.value?.contextSession ?? null)
 const isInvalidatedSession = computed(() => contextSession.value?.invalidatedNeedsFresh === true)
 const referenceConversationId = computed(() => {
@@ -3512,7 +3504,7 @@ function fillSkillDraft(card: InputCard, text: string) {
     const origin = view.value?.rounds.find(job => job.id === card.jobId)
     if (!origin || !draftApplicationTarget(origin).canWrite || channelProject.value ||
         selectedRecipients.value.some(id => id !== origin.bot.assistantId)) {
-      showVisualDraftNotice('请取消临时工程或其他点名，由原助手在原工程申请应用。')
+      showVisualDraftNotice('请取消临时工程或移除其他接收人，由原助手在原工程申请应用。')
       return
     }
     state.chooseRecipients([origin.bot.assistantId], next.next)
@@ -3601,7 +3593,6 @@ watch(draftKey, (id, previous) => {
   const keepLayout = !!id && !!previous && wideSettings.value && settingsOpen.value
   explicitSettings.value = keepLayout && !!settingsPanelRef.value
   if (keepLayout && !settingsPanelRef.value) rightPaneMode.value = 'closed'
-  mentionOpen.value = false
   imageUploadNotice.value = ''
   if (transfer.value && transfer.value.target !== selected.value) transfer.value = undefined
 })
@@ -3617,8 +3608,8 @@ watch([transfer, selected, conversationReady, () => channelRoster.canCoordinate,
   }
   state.chooseRecipients(draft.recipientIds ?? [], draft.text)
   channelRoster.notice = invalidRecipients.value.length
-    ? '历史点名已失效，请重新选择接收人。附件保留在原话题。'
-    : '已带入历史文字和点名。请核对接收人和工程后发送。附件保留在原话题。'
+    ? '历史接收人已失效，请移除后核对发送对象。附件保留在原话题。'
+    : '已带入历史草稿。请核对接收人和工程后发送。附件保留在原话题。'
   void nextTick(() => document.getElementById('bot-draft')?.focus())
 }, { flush: 'post' })
 function openSkillSettings() {
@@ -3883,7 +3874,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :has-active-round="Boolean(active)"
           :handoff-busy="handoffBusy"
           :handoff-blocker="hasReceipt ? '请先核实原请求回执。' : ''"
-          :live-context-usage="channelOwner && (!active || active.bot.assistantId !== recipient?.id) ? null : effectiveLiveContextUsage"
+          :context="selectedContext"
+          @inspect-job="inspectContextJob"
           :member-id="recipient?.id"
           :member-name="channelOwner ? recipient?.settings.name : undefined"
           :member-host="runtime?.host"
@@ -4154,9 +4146,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </button>
               <BotChannelMembers :key="conv.id" ref="memberDialog" :members="roster" :channel="channelOwner.settings.name"
                 :channel-id="channelOwner.id" :can-inspect="channelRoster.canManage"
-                :editable="channelRoster.canManage && canChange" @edit="editChannelMember"
-                :can-mention="!!editor && !isInvalidatedSession && !hasReceipt && !optimisticRound && channelRoster.canCoordinate"
-                @mention="id => state.chooseRecipients([...new Set([...selectedRecipients, id])])" />
+                :editable="channelRoster.canManage && canChange" @edit="editChannelMember" />
             </div>
             <span class="flex-1" aria-hidden="true" />
             <DropdownMenu>
@@ -4290,7 +4280,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <h2>与 {{ profileOwner?.settings.name ?? '助手' }} 开启新话题</h2>
               </template>
               <p v-if="channelOwner || profileOwner?.settings.title !== profileOwner?.settings.name" class="muted text-xs">
-                {{ channelOwner ? channelOwner.settings.title || '直接说出目标，或点名一位成员。需要协作时由协调员按技能调用成员。' : profileOwner?.settings.title || '独立对话上下文，共享记忆、技能与工作区' }}
+                {{ channelOwner ? channelOwner.settings.title || '直接说出目标。需要协作时由协调员按技能调用成员。' : profileOwner?.settings.title || '独立对话上下文，共享记忆、技能与工作区' }}
               </p>
               <details v-if="channelOwner && !channelRoster.summaryOnly" :key="conv.id" class="channel-roster">
                 <summary>成员与职责 · {{ roster.length }}</summary>
@@ -4387,7 +4377,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :branch-busy="branchBusy || operation"
                   :is-latest-round="view.rounds[view.rounds.length - 1]?.id === job.id"
                   :stalled="isStalled"
-                  :context-usage="effectiveLiveContextUsage"
                   :can-fill-assistant-ui="canFillVisualDraft"
                   :append-assistant-ui="text => appendAssistantUiToDraft(job.id, text)"
                   :send-trace-fix-turn="sendTraceFixTurn"
@@ -4398,7 +4387,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :prepare-question-continuation="isInvalidatedSession ? undefined : prepareQuestionContinuation"
                   @quote="addReference" @source="openReference" @continue="prepareFollowup"
                   @branch="handleBranchTopic"
-                  @context-usage="usage => liveContextUsageEntry = { jobId: job.id, usage }"
+                  @context="onContext"
                   @open-embedded-browser="openBrowserPane(false)"
                   @structured-inputs-updated="updateStructuredInputs"
                   @updated="state.updateRound" />
@@ -4527,7 +4516,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <details v-if="!dshReadOnlyView && editor && (hasTask || selectedRecipients.length)" class="max-h-[32dvh] overflow-auto text-[13px]">
             <summary class="cursor-pointer">原话题草稿 · 查看未发草稿</summary>
             <p class="whitespace-pre-wrap break-words">{{ editor.text }}</p>
-            <p v-if="selectedRecipients.length">原点名 · {{ selectedRecipients.map(id => nameOf(id, members)).join('、') }}</p>
+            <p v-if="selectedRecipients.length">原接收人 · {{ selectedRecipients.map(id => nameOf(id, members)).join('、') }}</p>
             <p v-if="editor.images?.length">{{ editor.images.map(file => file.name).join('、') }} · 附件保留在原会话</p>
             <Button v-if="channelOwner && channelOwner.currentId !== conv.id && !channelOwner.archived" variant="outline" size="sm" @click="transferDraft">带入当前频道</Button>
           </details>
@@ -4610,7 +4599,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             @retry-send="send"
           />
           <p v-if="channelOwner && !infoQuery && (!recipient || (intent.mode === 'coordinate' && coordinatorUnsupported))" class="bot-notice" role="status">
-            {{ coordinatorUnsupported ? '协调成员的运行时不支持协调，请更换。' : '请核对点名成员或协调成员。原草稿已保留。' }}
+            {{ coordinatorUnsupported ? '协调成员的运行时不支持协调，请更换。' : '请核对接收人或协调成员。原草稿已保留。' }}
             <Button v-if="!dshReadOnlyView" size="sm" variant="outline" @click="showChannelSettings">频道设置</Button>
           </p>
           <div v-if="conv.inheritance?.pending.length && !isInvalidatedSession && !active" class="bot-notice" role="status">
@@ -4729,10 +4718,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               >
                 {{ imageDispatchBlock.kind === 'host_unsupported' ? '切换运行设置' : '切换视觉模型' }}
               </Button>
-              <template v-else-if="channelOwner">
-                <Button size="sm" variant="outline" type="button" @click="mentionOpen = true">改 @ 视觉成员</Button>
-                <Button size="sm" variant="ghost" type="button" @click="showChannelSettings">查看成员配置</Button>
-              </template>
+              <Button v-else-if="channelOwner" size="sm" variant="ghost" type="button" @click="showChannelSettings">查看成员配置</Button>
               <template v-else>
                 <Button size="sm" variant="outline" type="button" :disabled="operation || Boolean(active)" @click="openFreshConversationForOwner">新建视觉话题</Button>
                 <Button v-if="view.rounds.length > 0" size="sm" variant="ghost" type="button" :disabled="(!!active || hasReceipt) && !handoffBusy && !view.handoffDraft" @click="handleGenerateHandoff()">整理交接</Button>
@@ -4780,19 +4766,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <div v-if="channelOwner && editor && channelRoster.initializing" class="flex px-2 pb-1 text-xs text-muted-foreground">
             <LoadingIndicator active class="h-6" label="正在读取频道成员" :delay="160" />
           </div>
-          <div v-else-if="channelOwner && editor && !channelRoster.summaryOnly" class="flex flex-wrap items-center gap-1 px-2 pb-1 text-xs">
-            <DropdownMenu v-model:open="mentionOpen">
-              <DropdownMenuTrigger as-child>
-                <Button type="button" size="xs" variant="ghost" :disabled="inputPending || hasReceipt || !!optimisticRound">@ 点名</Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <DropdownMenuItem v-for="member in members" :key="member.id" @select="selectAssistant(member.id)">
-                  {{ state.memberName(member.id) }}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+          <div v-else-if="channelOwner && editor && !channelRoster.summaryOnly && (selectedRecipients.length || (hasTask && (dispatchRoute || intent.mode === 'coordinate')))"
+            class="flex flex-wrap items-center gap-1 px-2 pb-1 text-xs">
             <Button v-for="id in selectedRecipients" :key="id" type="button" size="xs" variant="outline"
-              :disabled="inputPending || hasReceipt || !!optimisticRound" :aria-label="'取消点名 ' + state.memberName(id)"
+              :disabled="inputPending || hasReceipt || !!optimisticRound" :aria-label="'移除接收人 ' + state.memberName(id)"
               @click="state.chooseRecipients(selectedRecipients.filter(other => other !== id))">
               {{ state.memberName(id) }} <X />
             </Button>
@@ -4891,9 +4868,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
               :assistants="composerAssistants" :skills="settingsConfiguration?.composerSkills ?? []" :channel="!!channelOwner"
               :skills-loading="configurationPending" :skills-error="configurationError"
               :disabled="receiving || !!conv.archived || !!(channelOwner && (hasReceipt || channelRoster.summaryOnly)) || isInvalidatedSession || dshReadOnlyView || Boolean(optimisticRound)"
-              :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : supplementation.running ? (supplementation.queue ? '排队，等待确认发送…' : '补充给 ' + active?.bot.assistantName + '…') : channelOwner ? '发送消息，@ 点名成员，$ 选择技能…' : referenceConversationId ? '发送任务，@ 引用历史或忽略记忆，$ 选择技能…' : '向助手发送任务，可粘贴或拖入图片…')"
+              :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : supplementation.running ? (supplementation.queue ? '排队，等待确认发送…' : '补充给 ' + active?.bot.assistantName + '…') : channelOwner ? '发送消息，$ 选择技能…' : referenceConversationId ? '发送任务，@ 引用历史或忽略记忆，$ 选择技能…' : '向助手发送任务，可粘贴或拖入图片…')"
               @text="state.changeDraft($event)" @references="(text, composerReferences) => state.changeTaskDetails({ text, composerReferences })"
-              @recipient="(text, id) => selectAssistant(id, text)" @skills-open="skillPickerRevision++" :manage-skills="!channelOwner && !dshReadOnlyView" @manage-skills="openSkillSettings"
+              @skills-open="skillPickerRevision++" :manage-skills="!channelOwner && !dshReadOnlyView" @manage-skills="openSkillSettings"
               @paste-files="handleAddImageFiles" @send="send" />
             <input
               ref="imageFileInput"
@@ -4933,7 +4910,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
                     <dl class="grid grid-cols-2 gap-y-2">
                       <dt>发送</dt><dd class="text-right"><kbd>Enter</kbd></dd>
                       <dt>换行</dt><dd class="text-right"><kbd>Shift+Enter</kbd></dd>
-                      <dt>{{ channelOwner ? '点名成员' : '引用与记忆' }}</dt><dd class="text-right"><kbd>@</kbd></dd>
+                      <template v-if="!channelOwner">
+                        <dt>引用与记忆</dt><dd class="text-right"><kbd>@</kbd></dd>
+                      </template>
                       <dt>选择技能</dt><dd class="text-right"><kbd>$</kbd></dd>
                     </dl>
                     <Button v-if="!dshReadOnlyView && view.rounds.length && !isInvalidatedSession" size="sm" type="button" variant="ghost"

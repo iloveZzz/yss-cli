@@ -1,3 +1,4 @@
+import { contextBridge, type BridgeInput } from './task-context/bridge.js'
 import { channelHome } from './channel-home.js'
 import { playbookBridge, playbookGoal, playbookInstructions } from './playbook.js'
 import { channelSearch } from './channel-memory.js'
@@ -6,7 +7,7 @@ import { memberUnassigned } from '../../domain/channel-member-skills.js'
 import { parseSkillApplication, skillAnswerSchema } from '../../../../protocol/bot-skill-interaction.js'
 import { currentSkillDraft, resolveSkillTarget } from './apply-skill-draft.js'
 import { roundApproval } from './round-approval.js'
-import { createManagedSubagents, createResultBatch, getDefaultAgentRuntimeRegistry, startEditServer, type DshFileWriteEvent, type EditServerHandle } from '../../../agent-runtime/index.js'
+import { createManagedSubagents, getDefaultAgentRuntimeRegistry, startEditServer, type DshFileWriteEvent, type EditServerHandle } from '../../../agent-runtime/index.js'
 import type { GuiRoundBroker } from '../../../execution-sandbox/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { WorkbenchError } from '../../../../protocol.js'
@@ -30,6 +31,7 @@ import { createReadOnlyOcrTools } from '../../../capability-tools/index.js'
 import { BOT_CATALOG_KIND, BOT_CONVERSATION_KIND, BOT_OPTIONS_KIND, type ExecuteRoundParams, type RoundRuntimeContext } from './round-types.js'
 
 export interface RoundToolBridgeState {
+  verifyRecovery: () => Promise<void>
   subagents?: ReturnType<typeof createManagedSubagents>
   nextModelRequest?: () => void
   editServer: EditServerHandle
@@ -41,15 +43,7 @@ export interface RoundToolBridgeState {
   checkWrites: () => ReturnType<typeof checkWrittenFiles>
 }
 
-export async function startRoundEditServer(input: {
-  ctx: RoundRuntimeContext
-  params: ExecuteRoundParams
-  privateCwd: string
-  readSkillsInTurn: Set<string>
-  guiBroker?: GuiRoundBroker
-  onContextReduction: (stats: { changed:number; removed:number; used:number; size:number }) => void
-  getContextWatermark: () => ContextUsageSnapshot | null
-}): Promise<RoundToolBridgeState> {
+export async function startRoundEditServer(input: BridgeInput): Promise<RoundToolBridgeState> {
   const { ctx, params, privateCwd, readSkillsInTurn, guiBroker, getContextWatermark } = input
   if (params.matterId || params.receiptTransfer || params.automatedMatter) throw new WorkbenchError('CONFLICT', '历史事项仅支持回看。', 409)
   const { jobId, convId, assistantId, controller, diffs, waiters } = params
@@ -271,6 +265,7 @@ export async function startRoundEditServer(input: {
   }
 
   const emitHomeEvent = (kind: string, payload: ModelRow, write?:DshFileWriteEvent) => {
+    if (kind === 'botContextExcerpt') input.task?.excerpt(payload)
     if (kind === 'agentFileRead' && typeof payload.receiptPath === 'string')
       receipts.read(payload.receiptPath, String(payload.digest))
     if (kind === 'agentFileWriteFailed' && payload.uncertain) {
@@ -397,7 +392,8 @@ export async function startRoundEditServer(input: {
       })
     : undefined
 
-  const resultBatch = createResultBatch(getContextWatermark)
+  const { resultBatch, verifyRecovery, hooks } = contextBridge(input, verifyRecipient, liveAccess,
+    verifyScope, !!hasCheckout, !!scopeBlocked, !!boundBlocked, allowedDirs)
   const homeTools: ReturnType<NonNullable<typeof ctx.home>['round']> | undefined = params.home && ctx.home ? ctx.home.round({
     accessMode: params.accessMode, liveAccess,
     allowFact: (root,path) => root === params.checkoutRoot && allowFact(path),
@@ -486,13 +482,10 @@ export async function startRoundEditServer(input: {
       if (hasCheckout && !scopeBlocked) await verifyScope(false)
       else adapter.validateTarget?.(ctx.store.directory, params.model)
     } : hasCheckout && !scopeBlocked ? async name => {
-      if (['read', 'list_files', 'read_skill', 'read_project_wiki'].includes(name)) await verifyScope(false)
+      if (['read', 'search_files', 'retrieve', 'record_progress', 'list_files', 'read_skill', 'read_project_wiki'].includes(name)) await verifyScope(false)
     } : undefined,
     resultBatch, getContextWatermark,
-    onContextReduction: input.onContextReduction,
-    onContextExcerpt: payload => {
-      ctx.store.commitEffects({ events: [{ jobId, kind: 'botContextExcerpt', payload, createdAt: new Date().toISOString() }] })
-    },
+    ...hooks,
     ...(!params.automatedMatter && !params.channelMaterials && !params.matterExpert && (params.host !== 'opencode' || (hasCheckout && !scopeBlocked)) ? wordTools : {}),
     gitTools,
     ...(product?.tools ? {channelHomeTools: product.tools} : {}),
@@ -788,6 +781,7 @@ export async function startRoundEditServer(input: {
   editServer.browserUnavailable = params.guiPolicy?.browserUnavailable
   return {
     editServer, prompt, subagents,
+    verifyRecovery,
     nextModelRequest: resultBatch.nextRequest,
     checkWrites: () => checkWrittenFiles(params, () => verifyScope(false)),
     checkDelivery: product?.checkDelivery,

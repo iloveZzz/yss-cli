@@ -60,8 +60,9 @@ export function registerPiSteerChannel(runId: string, child: ChildProcess,
     emit('botSteerStatus', { steerId: entry.steerId, requestId: entry.requestId, status: 'consumed' })
   }
   return {
-    ready() { channel.ready = true },
+    ready() { if (!channel.disposed && activeChannels.get(runId) === channel) channel.ready = true },
     handleEvent(evt: Record<string, unknown>): boolean {
+      if (channel.disposed || activeChannels.get(runId) !== channel) return false
       if (evt.type === 'response' && typeof evt.id === 'string' && channel.pendingAcks.has(evt.id)) {
         const pending = channel.pendingAcks.get(evt.id)!
         channel.pendingAcks.delete(evt.id)
@@ -104,19 +105,20 @@ export function registerPiSteerChannel(runId: string, child: ChildProcess,
     dispose(): void {
       if (channel.disposed) return
       channel.disposed = true
-      activeChannels.delete(runId)
+      // A late close from the previous attempt must not tear down its successor.
+      if (activeChannels.get(runId) === channel) activeChannels.delete(runId)
       for (const [, pending] of channel.pendingAcks) {
         clearTimeout(pending.timer)
         pending.resolve({
-          accepted: false,
+          accepted: pending.entry.consumed,
           steerId: pending.entry.steerId,
-          disposition: 'round_ended_before_ack',
-          error: '轮次在收到引导回执前已结束。',
+          disposition: pending.entry.consumed ? 'consumed' : 'round_ended_before_ack',
+          ...(!pending.entry.consumed ? { error: '轮次在收到引导回执前已结束。' } : {}),
         })
       }
       channel.pendingAcks.clear()
       const unconsumed: AgentTrackedSteer[] = channel.tracked
-        .filter((s) => !s.consumed)
+        .filter((s) => !s.consumed && s.disposition !== null)
         .map((s) => ({
           steerId: s.steerId,
           requestId: s.requestId,
@@ -125,7 +127,7 @@ export function registerPiSteerChannel(runId: string, child: ChildProcess,
           createdAt: s.createdAt,
         }))
       if (unconsumed.length > 0) {
-        drainedUnconsumed.set(runId, unconsumed)
+        drainedUnconsumed.set(runId, [...(drainedUnconsumed.get(runId) ?? []), ...unconsumed])
       }
     },
   }
@@ -185,7 +187,7 @@ export function drainPiUnconsumedSteers(runId: string): AgentTrackedSteer[] {
   const active = activeChannels.get(runId)
   const fromActive: AgentTrackedSteer[] = active
     ? active.tracked
-        .filter((s) => !s.consumed)
+        .filter((s) => !s.consumed && s.disposition !== null)
         .map((s) => ({
           steerId: s.steerId,
           requestId: s.requestId,

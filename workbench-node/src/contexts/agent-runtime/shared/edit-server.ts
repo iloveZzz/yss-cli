@@ -1,11 +1,14 @@
 import { rollbackWorkspaceFile, writeAtomicRegularFile } from './workspace-write.js'
 import { inventoryOutput, specInventory } from './spec-inventory.js'
-import { createEditQueue, homePathHint, type HomeFileScope, listAllowedFiles, resolveWorkspaceTarget, MAX_EDIT_FILE_BYTES } from './workspace-files.js'
+import { createEditQueue, homePathHint, listAllowedFiles, resolveWorkspaceTarget, MAX_EDIT_FILE_BYTES } from './workspace-files.js'
 import { fileToolDefinitions, homeActions, homeActionHint, HOME_ACTIONS, projectWikiDescription } from './file-tool-definitions.js'
 import { normalizeMcodeResource } from './mcode-resource.js'
 import { recoverClarification, skillInteractionFileInput, skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { readLocal } from '../../../kernel/app-paths.js'
-import { createResultBatch, excerptOutput, filePage, requestedReadLength, resultBudget, type ContextExcerpt, type PageLedger } from './context-page.js'
+import type { EditServerOptions, McpToolDef } from './edit-server-options.js'
+import { covers, createResultBatch, resultBudget } from './context-page.js'
+import { createFileReader } from './controlled-read.js'
+import { deliveryFor, limitOutput, mcpToolResult } from './context-delivery.js'
 import { pendingEdit } from './pending-edit.js'
 import { wordToolDefinitions } from './word-tools.js'
 import { createRetrievalKey, turnFailureHints } from './tool-diagnostics.js'
@@ -29,7 +32,8 @@ import { assertNoMemorySecrets, assertNoStructuredSecrets } from '../../../kerne
 import { isProtectedFileName, isRelativeWithinRoot, isRepoFactFile, missing, normalizeRelativePath } from '../../../kernel/paths.js'
 import { sameSecret, sha256, WorkbenchError } from '../../../protocol.js'
 
-type RetrievalAudit = { toolCallId?: string; retrievalKey?: string }
+export type { DshFileReadEvent, DshFileWriteEvent, StructuredInputField, StructuredInputRequest,
+  McpToolDef, TextToolPack, EditServerOptions } from './edit-server-options.js'
 
 const MAX_MCP_BODY_BYTES = 16 * 1024 * 1024
 
@@ -41,134 +45,6 @@ function realpathChecked(path: string): string {
   }
 }
 
-export interface DshFileReadEvent {
-  path: string
-  digest: string
-  bytes: number
-}
-
-export interface DshFileWriteEvent {
-  path: string
-  beforeDigest: string | null
-  afterDigest: string
-  bytesWritten: number
-  mode: 'edit' | 'write'
-  resource?: {before: Buffer|null;after:Buffer}
-  beforeBytes?: Buffer | null
-  afterBytes?: Buffer
-}
-
-export interface StructuredInputField {
-  id: string
-  label: string
-  type: 'text' | 'textarea' | 'select' | 'date'
-  required?: boolean
-  placeholder?: string
-  options?: string[]
-  defaultValue?: string
-}
-
-export interface StructuredInputRequest {
-  interaction?: SkillInteraction
-  cardType: 'choice' | 'form' | 'draft' | 'confirm'
-  title: string
-  reason: string
-  multiSelect?: boolean
-  options?: Array<{ label: string, description?: string }>
-  fields?: StructuredInputField[]
-  draftLabel?: string
-  draftContent?: string
-  confirmPreview?: string
-  confirmActions?: string[]
-}
-
-export interface McpToolDef { name: string; description: string; inputSchema: Record<string, unknown> }
-export interface TextToolPack {
-  definitions: ReadonlyArray<McpToolDef>
-  invoke: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<{ text: string; isError?: boolean; errorCode?: string }>
-}
-export interface EditServerOptions {
-  controlledHost?: 'delivery' | 'mandate'
-  host?: 'pi' | 'dsh' | 'mcode' | 'opencode'
-  root: string
-  readOnly?: boolean
-  allowFileTools?: boolean
-  homeFile?: HomeFileScope
-  allowedPath?: (relPath: string) => boolean
-  canReadPath?: (relPath: string) => boolean
-  canWritePath?: (relPath: string) => boolean
-  verifyToolResult?: () => void
-  verifyToolAccess?: (name: string) => Promise<void>
-  skipUnchangedWrites?: boolean
-  // Optional Bot receipts. A comparison is not a write event.
-  onFileCompared?: (path: string, digest: string) => void
-  onWriteRejected?: (path: string, reason: string) => void
-  textToolErrorCodes?: boolean
-  beforeWrite?: (target: { path: string; currentDigest: string | null; action: 'edit' | 'write'; proposedText?: () => string; documentSummary?: string; preview?: () => string | undefined }, signal: AbortSignal) => Promise<void>
-  onFileRead?: (event: DshFileReadEvent) => Promise<void> | void
-  onFileWritten: (event: DshFileWriteEvent) => Promise<void> | void
-  onFileWriteFailed?: (event: { path: string, reason: string, uncertain?: boolean }) => Promise<void> | void
-  onBoundaryViolation?: (event: { kind: 'read' | 'write', path: string, reason: string }) => Promise<void> | void
-  onAskQuestion?: (input: { prompt: string, reason: string, options: string[] }, signal: AbortSignal) => Promise<string>
-  onAskStructuredInput?: (input: StructuredInputRequest, signal: AbortSignal) => Promise<string>
-  onUpdatePlan?: (steps: Array<{ title: string, status: 'pending' | 'inProgress' | 'completed' }>) => Promise<void> | void
-  workspaceFilesOnly?: boolean
-  onHomeWorkspace?: (args: Record<string, unknown>, signal: AbortSignal) => Promise<{
-    text: string, memberContext?: string, isError?: boolean, errorCode?: string
-  }>
-  onRunVerifier?: (input: { verifierId: string, target?: string }) => Promise<{ text: string, isError?: boolean }>
-  onInspectBotSetup?: (input: { scope?: 'overview' | 'assistant' | 'channel', id?: string, name?: string }) => Promise<{ text: string, isError?: boolean }>
-  onProposeBotSetup?: (input: Record<string, unknown>) => Promise<{ text: string, isError?: boolean }>
-  /** FR-04.2: Strictly read-only retrieval tools — denials NEVER trigger Mandate onBoundaryViolation! */
-  onSearchMemoryAndHistory?: (input: { query: string, scope?: string, since?: string, cursor?: string }, signal?:AbortSignal, budget?:number, audit?: RetrievalAudit) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
-  onReadProjectWiki?: (input: { action: 'list' | 'search' | 'read', target?: 'project' | 'home', path?: string, query?: string }, audit?: RetrievalAudit) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
-  onReadSkill?: (input: { skillId: string, reference?: string }, audit?: RetrievalAudit) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
-  /** Governed Word (.docx) document analysis & template/generation tools available across all Bot sessions. */
-  onReadWordDocument?: (input: { path: string, maxChars?: number, includeHeadersFooters?: boolean, includeComments?: boolean }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
-  workspaceWordOnly?: boolean
-  onWriteWordDocument?: (
-    input: {
-      outputPath: string
-      outputTarget?: 'staging' | 'workspace'
-      templatePath?: string
-      replacementsJson?: string
-      contentMarkdown?: string
-      appendMarkdown?: string
-      title?: string
-    },
-    signal?: AbortSignal,
-  ) => Promise<{ text: string, isError?: boolean, errorCode?: string, workspaceWrite?: { path: string, bytes: Buffer } }>
-  /** FR-08.2 / CM-Q10: Explicit authorization predicate for CONTEXT.md / docs/project-facts.md writes (default false). */
-  allowRepoFactWrite?: (relPath: string) => boolean
-  onContextExcerpt?: (event: ContextExcerpt) => void
-  onContextReduction?: (stats: { changed:number; removed:number; used:number; size:number }) => void
-  resultBatch?: (requested: number) => number
-  pageLedger?: PageLedger
-  searchVersions?: ReadonlyMap<string, string>
-  /** Live context watermark provider for mid-turn context explosion alerts. */
-  getContextWatermark?: () => {
-    used: number | null
-    size: number | null
-    ratio: number | null
-    warningLevel: 'none' | 'normal' | 'warn75' | 'warn90' | 'unknown'
-  } | null
-  /** Governed read-only OCR tools (FR-07): safe under readOnly sandbox, zero shell interpolation. */
-  gitTools?: TextToolPack
-  ocrTools?: TextToolPack
-  /** Governed Cua GUI control tool proxy (FR-02.1): unified across Pi (including sandboxed) and DSH. */
-  cuaTools?: {
-    definitions: ReadonlyArray<McpToolDef>
-    invoke: (name: string, args: Record<string, unknown>, signal?: AbortSignal, toolCallId?: string) => Promise<{
-      content: Array<{ type: 'text' | 'image'; text?: string; data?: string; mimeType?: string }>
-      isError?: boolean; errorCode?: string
-    }>
-  }
-  /** Multi-Bot delegation tools (Stage 1 Spec FR-01–FR-08): unified across Pi and DSH. */
-  subagentTools?: TextToolPack
-  channelHomeTools?: TextToolPack
-  delegationTools?: TextToolPack
-}
-
 export interface EditServerHandle {
   readonly toolsListed?: boolean
   readonly readOnly?: boolean
@@ -177,6 +53,8 @@ export interface EditServerHandle {
   port: number
   token: string
   allowFileTools: boolean
+  searchFileTools?: boolean
+  contextTools?: Array<Record<string, unknown>>
   interactiveTools: boolean
   structuredInputTools: boolean
   setupTools: boolean
@@ -192,7 +70,7 @@ export interface EditServerHandle {
   delegationTools?: ReadonlyArray<McpToolDef>
   gitTools?: ReadonlyArray<McpToolDef>
   ocrTools?: ReadonlyArray<McpToolDef>
-  invoke?: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<ReturnType<typeof mcpToolResult>>
+  invoke?: (name: string, args: Record<string, unknown>, signal: AbortSignal, toolCallId?: string) => Promise<ReturnType<typeof mcpToolResult>>
   readonlyRetrievalTools: boolean
   descriptor: () => Record<string, unknown>
   arm: () => void
@@ -225,18 +103,6 @@ function readJsonBody(req: IncomingMessage, limitBytes: number): Promise<unknown
     })
     req.on('error', rejectBody)
   })
-}
-
-function mcpToolResult(text: string, isError = false, errorCode?: string): {
-  content: Array<{ type: 'text' | 'image'; text?: string; data?: string; mimeType?: string }>
-  isError?: boolean
-  structuredContent?: { errorCode: string }
-} {
-  return {
-    content: [{ type: 'text', text }],
-    ...(isError ? { isError: true } : {}),
-    ...(errorCode ? { structuredContent: { errorCode } } : {}),
-  }
 }
 
 function mcpMultimodalToolResult(
@@ -293,7 +159,8 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
   const hint = turnFailureHints()
   const retrieval = options.host === 'mcode' || options.host === 'opencode' ? createRetrievalKey() : undefined
-  const paged: PageLedger = options.pageLedger ?? new Map()
+  const reader = createFileReader(options, realRoot, allowRead, token)
+  const { progressOf, searchFileTools, writtenPreviews, paged } = reader
   const serializeEdit = createEditQueue()
   const cardInput = allowFileTools ? skillInteractionFileInput.transform(async (input): Promise<SkillInteraction> => {
     const parts = [input.spec, input.prototypeHtml, input.guide]
@@ -304,21 +171,33 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     const snapshot = (value: typeof parts[number]) => {
       if (typeof value !== 'object') return value
       const path = normalizeRelativePath(value.path)
-      const seen = paged.get(path)
+      const seen = progressOf(path)
       if (!allowRead(path)) throw new WorkbenchError('FORBIDDEN', '预览文件超出本轮可读范围。', 403)
-      if (!seen || seen.through !== seen.total)
+      const version = seen && seen.through === seen.total ? seen.digest : writtenPreviews.get(path)
+      if (!version)
         throw new WorkbenchError('INCOMPLETE_READ', '预览前请在本轮完整读取文件。', 409)
       const bytes = readLocal(resolveWorkspaceTarget(realRoot, path).absPath, MAX_EDIT_FILE_BYTES)
-      if (sha256(bytes) !== seen.digest)
+      if (sha256(bytes) !== version)
         throw new WorkbenchError('CONCURRENT_CHANGE', '预览文件已变化，请重新读取核对。', 409)
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     }
     return { ...input, spec: snapshot(input.spec), prototypeHtml: snapshot(input.prototypeHtml), guide: snapshot(input.guide) }
   }).pipe(skillInteractionSchema) : skillInteractionSchema
   const allocate = options.resultBatch ?? createResultBatch(() => options.getContextWatermark?.())
-  const deferred = '已暂缓大批读取。请先核对在途回执和已读范围，整理后从未读位置继续。'
-  const handleToolCall = async (name: string, args: Record<string, unknown>, questionSignal?: AbortSignal, toolCallId?: string, retrievalKey?: string) => {
+  const handleToolCall = async (delivery: ReturnType<typeof deliveryFor>, name: string, args: Record<string, unknown>, questionSignal?: AbortSignal, toolCallId?: string, retrievalKey?: string) => {
     if (!armed || closed || questionSignal?.aborted) return mcpToolResult('工具通道当前未启用或已撤回。', true, 'tool_unavailable')
+
+    if (options.contextTools?.definitions.some(def => def.name === name)) {
+      let budget: number | undefined
+      if (name === 'retrieve') {
+        if (args.maxChars !== undefined && (typeof args.maxChars !== 'number' || !Number.isSafeInteger(args.maxChars) || args.maxChars < 1))
+          return mcpToolResult('maxChars 须为正整数。', true, 'invalid_input')
+        budget = delivery.reserve(Math.min(4000,Number(args.maxChars ?? 2000)) + 512)
+        if (budget < 256) return delivery.defer()
+      }
+      const res = await options.contextTools.invoke(name, args, toolCallId, budget)
+      return mcpMultimodalToolResult(res.content, res.isError)
+    }
 
     if (name === 'ask_bot_question') {
       if (!options.onAskQuestion || !questionSignal) {
@@ -512,7 +391,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         const forbidden = HOME_ACTIONS.some(action => action === args.action)
         return mcpToolResult('当前工作区不支持此操作。' + homeActionHint(mode), true, forbidden ? 'forbidden' : 'invalid_input')
       }
-      const result = await options.onHomeWorkspace(args, questionSignal)
+      const result = await options.onHomeWorkspace(args, questionSignal, toolCallId)
       const response = mcpToolResult(result.text, result.isError, result.errorCode)
       if (result.memberContext) response.content.push({ type: 'text', text: result.memberContext })
       return response
@@ -548,8 +427,8 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         return mcpToolResult('search_memory_and_history 参数无效。', true, 'invalid_input')
       }
       const requested = Math.min(6000, resultBudget(options.getContextWatermark?.()))
-      const budget = options.onContextExcerpt ? allocate(requested) : requested
-      if (budget < 800) return mcpToolResult(deferred, true, 'context_budget')
+      const budget = options.onContextExcerpt ? delivery.reserve(requested) : requested
+      if (budget < 800) return delivery.defer()
       const res = await options.onSearchMemoryAndHistory(parsed.data, questionSignal, budget, { toolCallId, retrievalKey })
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }
@@ -685,22 +564,26 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       return mcpToolResult('当前会话未关联登记工程，不支持工程文件工具。', true, 'no_checkout')
     }
 
+    if (name === 'search_files') return reader.search(args, delivery, questionSignal)
+    if (name === 'read') return reader.read(args, delivery)
+
     if (name === 'list_files') {
       try {
         if (options.homeFile && !args.inventory) {
           const hint = homePathHint(realRoot, args.dir, allowRead, options.homeFile, 'list')
           if (hint) return mcpToolResult(hint)
         }
-        const listing = listAllowedFiles(realRoot, args.dir, allowRead, undefined, options.homeFile?.mayDescend)
+        const listing = listAllowedFiles(realRoot, args.dir, allowRead, undefined, options.homeFile?.mayDescend ?? options.mayDescend)
         if (args.inventory === true && options.onContextExcerpt) {
-          const inventory = await specInventory(realRoot, listing, allowRead, questionSignal, options.searchVersions)
+          const inventory = await specInventory(realRoot, listing, allowRead, questionSignal, options.searchVersions ?? reader.versions)
           questionSignal?.throwIfAborted()
           if (closed || !armed) return mcpToolResult('工具通道已撤回。', true, 'tool_unavailable')
           await options.verifyToolAccess?.(name)
           if (inventory.rows.some(row => !allowRead(row.path))) return mcpToolResult('可见范围已变化。', true, 'unsafe_path')
-          const { text, shown } = inventoryOutput(inventory, allocate)
-          options.onContextExcerpt({ kind: 'inventory', tool: name, inventory,
-            start: 0, end: shown, total: inventory.rows.length })
+          const { text, shown } = inventoryOutput(inventory, delivery.reserve)
+          delivery.onDelivery(() => delivery.emit({ kind: 'inventory', tool: name,
+            inventory: { rows: inventory.rows.slice(0, shown), truncated: inventory.truncated || shown < inventory.rows.length },
+            start: 0, end: shown, total: inventory.rows.length }))
           return mcpToolResult(text)
         }
         const suffix = listing.skipped || listing.truncated ? '\n清单未完整返回，请缩小目录。' : ''
@@ -719,61 +602,10 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       relPath = normalizeRelativePath(args.path)
     } catch (error) {
       if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
-        const kind = name === 'read' ? 'read' : 'write'
-        await options.onBoundaryViolation?.({ kind, path: String(args.path ?? ''), reason: error.message })
+        await options.onBoundaryViolation?.({ kind: 'write', path: String(args.path ?? ''), reason: error.message })
         return mcpToolResult(error.message, true, 'unsafe_path')
       }
       throw error
-    }
-
-    if (name === 'read') {
-      if (!allowRead(relPath)) {
-        const reason = `路径不在本轮允许读取范围内：${relPath}`
-        await options.onBoundaryViolation?.({ kind: 'read', path: relPath, reason })
-        return mcpToolResult(reason, true, 'path_outside_scope')
-      }
-      let absPath: string
-      try {
-        absPath = resolveWorkspaceTarget(realRoot, relPath).absPath
-      } catch (error) {
-        if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
-          if (options.homeFile) homePathHint(realRoot, relPath, allowRead, options.homeFile, 'read')
-          await options.onBoundaryViolation?.({ kind: 'read', path: relPath, reason: error.message })
-          return mcpToolResult(error.message, true, 'unsafe_path')
-        }
-        throw error
-      }
-      const st = lstatSync(absPath, { throwIfNoEntry: !options.homeFile })
-      if (!st && options.homeFile) homePathHint(realRoot, relPath, allowRead, options.homeFile, 'read')
-      if (!st?.isFile()) return mcpToolResult(`路径不是可读取文件：${relPath}`, true, 'invalid_input')
-      if (st.size > MAX_EDIT_FILE_BYTES) return mcpToolResult(`文件过大（超过 512 KiB）：${relPath}`, true)
-      const bytes = readFileSync(absPath)
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-      const digest = sha256(bytes)
-      const offset = typeof args.offset === 'number' ? args.offset : 0
-      const seen = paged.get(relPath)
-      if (options.onContextExcerpt && offset > 0 && (!seen || seen.digest !== args.digest || offset > seen.through)) {
-        const hint = seen && seen.digest === digest && seen.through < seen.total
-          ? `请从已读位置续读，使用 offset=${seen.through} 和 digest=${seen.digest}。`
-          : '请省略 offset 和 digest，从当前检出的文件开头重新读取。'
-        return mcpToolResult('无法从指定位置续读。' + hint, true, 'incomplete_read')
-      }
-      const length = requestedReadLength(text, offset, options.homeFile?.lineLimit)
-      const limit = options.onContextExcerpt ? allocate(length) : length
-      if (limit < 256 && length > limit && (args.digest == null || args.digest === digest)) {
-        options.onContextExcerpt?.({ tool: 'read', kind: 'file', path: relPath, digest, start: offset, end: offset, total: text.length })
-        return mcpToolResult(deferred, true, 'context_budget')
-      }
-      const page = options.onContextExcerpt ? filePage(text, relPath, digest, args, limit) : { text }
-      if (page.event) options.onContextExcerpt?.(page.event)
-      if (page.error) return mcpToolResult(page.text, true, page.error)
-      await options.onFileRead?.({ path: relPath, digest, bytes: bytes.length })
-      if (page.event?.kind === 'file') {
-        const last = paged.get(relPath)
-        const through = last?.digest === digest ? last.through : 0
-        paged.set(relPath, { digest, total:text.length, through:page.event.start <= through ? Math.max(through,page.event.end) : through })
-      } else if (options.onContextExcerpt || options.onAskStructuredInput) paged.set(relPath, { digest, total: text.length, through: text.length })
-      return mcpToolResult(page.text)
     }
 
     if (options.readOnly) {
@@ -819,16 +651,19 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (!st.isFile()) return rejectTarget(`目标不是普通文件：${relPath}`, 'invalid_input')
       if (st.size > byteLimit) return rejectTarget(`原文件过大：${relPath}`)
       existed = true
-      prevBytes = readFileSync(absPath)
+      prevBytes = readLocal(absPath, byteLimit)
       prevMode = st.mode & 0o777
     } catch (error) {
       if (!missing(error)) throw error
       if (name === 'edit') return rejectTarget(`待编辑文件不存在：${relPath}`, 'not_found')
     }
 
-    const progress = paged.get(relPath)
-    if (progress && (!prevBytes || sha256(prevBytes) !== progress.digest))
+    const progress = progressOf(relPath)
+    if (progress && (!prevBytes || sha256(prevBytes) !== progress.digest)) {
+      paged.delete(relPath)
+      writtenPreviews.delete(relPath)
       return rejectTarget('原件与已读片段版本不同，请按权限重新核对。', 'concurrent_change')
+    }
     if (options.onContextExcerpt && prevBytes && !documentWrite && !progress)
       return mcpToolResult('请先用 read 核对当前版本，搜索结果不能代替原文。', true, 'incomplete_read')
     if (name === 'write' && progress && progress.through < progress.total)
@@ -841,14 +676,16 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (typeof args.oldText !== 'string' || typeof args.newText !== 'string' || !args.oldText.length) {
         return mcpToolResult('edit 工具需要非空 oldText 和 newText 字符串。', true, 'invalid_input')
       }
+      if (/[\uD800-\uDFFF]/u.test(args.oldText) || /[\uD800-\uDFFF]/u.test(args.newText))
+        return mcpToolResult('精确编辑不能拆开 UTF-16 代理对。', true, 'invalid_input')
       const prevText = new TextDecoder('utf-8', { fatal: true }).decode(prevBytes!)
       const match = prevText.indexOf(args.oldText)
-      if (progress && match >= 0 && match + args.oldText.length > progress.through)
+      if (progress && match >= 0 && !covers(progress, match, match + args.oldText.length))
         return mcpToolResult('修改范围尚未读到，请继续核对原文。', true, 'incomplete_read')
-      const matches = prevText.split(args.oldText).length - 1
-      if (matches === 0) return rejectTarget(`未在 ${relPath} 中找到匹配 oldText。`, 'edit_match')
-      if (matches > 1) return rejectTarget(`${relPath} 中存在多处匹配 oldText，请补充更精确上下文。`, 'edit_match')
-      nextBytes = Buffer.from(prevText.replace(args.oldText, () => String(args.newText)), 'utf8')
+      if (match === -1) return rejectTarget(`未在 ${relPath} 中找到匹配 oldText。`, 'edit_match')
+      if (prevText.indexOf(args.oldText, match + 1) !== -1) return rejectTarget(`${relPath} 中存在多处匹配 oldText，请补充更精确上下文。`, 'edit_match')
+      const bom = prevBytes!.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ? '\uFEFF' : ''
+      nextBytes = Buffer.from(bom + prevText.replace(args.oldText, () => String(args.newText)), 'utf8')
     } else {
       if (typeof args.content !== 'string') return mcpToolResult('write 工具需要 content 字符串。', true, 'invalid_input')
       nextBytes = Buffer.from(args.content, 'utf8')
@@ -883,7 +720,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         if (!current.isFile() || current.size > byteLimit || (existed && (current.mode & 0o777) !== prevMode)) {
           return rejectTarget('目标文件已变化，请重新读取。', 'concurrent_change')
         }
-        currentBytes = readFileSync(absPath)
+        currentBytes = readLocal(absPath, byteLimit)
       } catch (error) {
         if (!missing(error)) throw error
       }
@@ -892,7 +729,10 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       }
     }
     if (options.skipUnchangedWrites && prevBytes?.equals(nextBytes)) {
-      options.onFileCompared?.(relPath, sha256(prevBytes))
+      const digest = sha256(prevBytes)
+      options.onFileCompared?.(relPath, digest)
+      if (toolCallId && !documentWrite)
+        options.onWriteOutcome?.(toolCallId,{ path:relPath, mode:name, beforeDigest:digest, afterDigest:digest, unchanged:true })
       return mcpToolResult('内容一致，未重复写入 ' + relPath)
     }
     mkdirSync(dirname(absPath), { recursive: true })
@@ -934,15 +774,17 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       return mcpToolResult(`写入记录持久化失败，已自动回滚工作区文件 ${relPath}：${reason}`, true)
     }
 
-    // A non-paged host can also reference material in a review card. An edit
-    // alone does not establish that the rest of a previously unseen file was read.
-    if ((options.onContextExcerpt || options.onAskStructuredInput) && !documentWrite &&
-        (name === 'write' || (progress && progress.through === progress.total))) {
-      const length = new TextDecoder().decode(nextBytes).length
-      paged.set(relPath, { digest: sha256(nextBytes), total: length, through: length })
-    } else paged.delete(relPath)
+    if (toolCallId && !documentWrite)
+      options.onWriteOutcome?.(toolCallId, { path:relPath, mode:name, beforeDigest, afterDigest })
+    // A draft assembled here can back a preview. A write alone is never a new read receipt.
+    paged.delete(relPath)
+    writtenPreviews.delete(relPath)
+    if (options.onAskStructuredInput && !documentWrite &&
+        (name === 'write' || (progress && progress.through === progress.total)))
+      writtenPreviews.set(relPath, afterDigest)
     if (documentWrite) return mcpToolResult(documentWrite.text)
-    return mcpToolResult(`已${name === 'edit' ? '编辑' : '写入'} ${relPath}（${nextBytes.length} bytes）`)
+    return mcpToolResult(`已${name === 'edit' ? '编辑' : '写入'} ${relPath}（${nextBytes.length} bytes）` +
+      (options.onContextExcerpt ? '，digest=' + afterDigest + '。再次修改前请 read 核对新版。' : ''))
   }
 
   const excerptTools = new Set(['git_diff', 'git_status', 'list_files', 'run_verifier', 'read_project_wiki',
@@ -954,28 +796,53 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     questionSignal?: AbortSignal,
     toolCallId?: string, retrievalKey?: string,
   ) {
+    const homeAction = name === 'home_workspace' ? String(args.action) : ''
+    const delivery = deliveryFor(options, allocate, homeAction || name, toolCallId)
     const invoke = async () => {
       if (options.verifyToolAccess) await options.verifyToolAccess(name)
-      return handleToolCall(name, args, questionSignal, toolCallId, retrievalKey)
-    }
-    const result = name === 'edit' ? await serializeEdit(args.path, invoke) : await invoke()
-    options.verifyToolResult?.()
-    // Keep structured input, approvals, media and write receipts intact.
-    const homeAction = name === 'home_workspace' ? String(args.action) : ''
-    if (name === 'list_files' && args.inventory === true) return result
-    if (options.onContextExcerpt && (excerptTools.has(name) || homeAction === 'run')) {
-      for (const block of result.content) {
-        if (block.type !== 'text' || !block.text || block.text.length < 256) continue
-        const limit = allocate(block.text.length)
-        if (block.text.length <= limit) continue
-        const keep = homeAction === 'run' || name === 'run_verifier' || result.isError
-        const budget = keep ? Math.max(800, limit) : limit
-        if (block.text.length <= budget) continue
-        options.onContextExcerpt({ tool: homeAction || name, kind: 'excerpt', total: block.text.length, start: 0, end: budget })
-        block.text = budget < 256 ? deferred : excerptOutput(block.text, budget)
+      if (closed || !armed || questionSignal?.aborted) return mcpToolResult('工具通道当前未启用或已撤回。', true, 'tool_unavailable')
+      // An unlabelled call still needs a unique receipt while other tools are in flight.
+      const receiptId = toolCallId || (options.onToolStart ? 'local-' + randomBytes(16).toString('hex') : undefined)
+      options.onToolStart?.(name, args, receiptId)
+      let failed = true
+      let resultDigest: string | undefined
+      try {
+        let result = await handleToolCall(delivery, name, args, questionSignal,
+          name === 'edit' || name === 'write' ? receiptId : toolCallId, retrievalKey)
+        if (['read', 'list_files', 'search_files', 'retrieve'].includes(name)) {
+          if (!result.isError && (name === 'read' || name === 'retrieve')) await options.verifyToolAccess?.(name)
+          questionSignal?.throwIfAborted()
+          if (!armed || closed) throw new WorkbenchError('CANCELED', '工具通道已撤回。', 409)
+        }
+        options.verifyToolResult?.()
+        if (name === 'read' && !result.isError) {
+          await delivery.prepare()
+          questionSignal?.throwIfAborted()
+          if (!armed || closed) throw new WorkbenchError('CANCELED', '工具通道已撤回。', 409)
+          options.verifyToolResult?.()
+        }
+        if (options.onContextExcerpt && !(name === 'list_files' && args.inventory === true) &&
+            (excerptTools.has(name) || ['run', 'spec_request', 'spec_list'].includes(homeAction)))
+          result = limitOutput(options, result, homeAction || name, delivery, toolCallId)
+        // Member file requests use this very same batch in their inner file bridge.
+        result = delivery.finish(result, ['read', 'search', 'list', 'select', 'edit', 'write'].includes(homeAction))
+        failed = result.isError === true
+        if (!failed && options.onToolEnd && ['list_files','search_files','git_diff','git_status','read_skill',
+          'read_project_wiki','search_memory_and_history'].includes(name)) {
+          const text = result.content[0]?.text
+          // Search location handles change even for identical matches.
+          if (text != null) resultDigest = sha256(name === 'search_files'
+            ? text.replace(/("locationRef"\s*:\s*")loc_[a-f0-9]{24}"/g, '$1"') : text)
+        }
+        return result
+      } catch (error) {
+        delivery.cancel()
+        throw error
+      } finally {
+        options.onToolEnd?.(name, failed, receiptId, resultDigest)
       }
     }
-    return result
+    return name === 'edit' ? serializeEdit(args.path, invoke) : invoke()
   }
 
   let toolsListed = false
@@ -1018,6 +885,28 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     }
 
     const params = rpc.params ?? {}
+    if (rpc.method === 'yss/context-control') {
+      if (!armed || closed || !options.onContextControl) {
+        respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'Method unavailable' } })
+        return
+      }
+      if (!(typeof rpc.id === 'string' && rpc.id || Number.isSafeInteger(rpc.id)) ||
+          !rpc.params || typeof rpc.params !== 'object' || Array.isArray(rpc.params)) {
+        respondJson(res, 200, { jsonrpc: '2.0', id: null, error: { code: -32602, message: 'Invalid parameters' } })
+        return
+      }
+      inFlight++
+      try {
+        const result = await options.onContextControl(params)
+        if (!armed || closed) throw new Error()
+        respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result })
+      } catch {
+        respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, error: { code: -32000, message: 'Context control unavailable' } })
+      } finally {
+        finishOp()
+      }
+      return
+    }
     if (rpc.method === 'initialize') {
       const reqVer = typeof params.protocolVersion === 'string' ? params.protocolVersion : ''
       const protocolVersion =
@@ -1042,7 +931,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     if (rpc.method === 'tools/list') {
       toolsListed = true
       const wikiPath = options.host === 'mcode' ? 'wikiPath' : 'path'
-      const tools = fileToolDefinitions({ host: options.host, readOnly: options.readOnly, excerpts: !!options.onContextExcerpt,
+      const tools = fileToolDefinitions({ host: options.host, readOnly: options.readOnly, excerpts: !!options.onContextExcerpt, search: searchFileTools,
         workspaceFiles: !!options.onHomeWorkspace && !!options.workspaceFilesOnly }, allowFileTools)
       if (options.onAskQuestion) {
         tools.push({
@@ -1224,6 +1113,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
           },
         })
       }
+      tools.push(...(options.contextTools?.definitions ?? []))
       tools.push(...wordToolDefinitions({
         read: !!options.onReadWordDocument,
         write: !!options.onWriteWordDocument,
@@ -1238,7 +1128,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
     if (rpc.method === 'tools/call') {
       const toolName = typeof params.name === 'string' ? params.name : ''
-      const observeDisconnect = toolName === 'search_memory_and_history' || toolName === 'home_workspace' || toolName === 'channel_home' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
+      const observeDisconnect = ['read', 'search_files', 'list_files', 'retrieve', 'search_memory_and_history'].includes(toolName) || toolName === 'home_workspace' || toolName === 'channel_home' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
         || toolName.startsWith('cua_')
         || toolName === 'run_subagent' || toolName === 'delegate_to_bot' || toolName === 'follow_up_delegation'
         || toolName === 'ocr_review' || toolName === 'git_commit' || toolName === 'git_push'
@@ -1309,7 +1199,8 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     readOnly: !!options.readOnly,
     retrievalKey: retrieval,
     token,
-    allowFileTools,
+    allowFileTools, searchFileTools,
+    contextTools: options.contextTools?.definitions,
     interactiveTools,
     structuredInputTools: Boolean(options.onAskStructuredInput),
     setupTools: Boolean(options.onInspectBotSetup || options.onProposeBotSetup),

@@ -1,3 +1,4 @@
+import { TaskResultCache } from '../../infrastructure/task-result-cache.js'
 import { hasPendingChatWork, needsRecovery, needsResultReview } from '../chat-history.js'
 import { channelRequests } from '../rounds/channel-continuation.js'
 import { intakeList } from '../rounds/channel-intake.js'
@@ -217,10 +218,12 @@ export class ConversationMutationService {
       records: [
         ...this.resetHandoff(id),
         ...view.rounds.map(job => visibility(job, true)),
+        ...view.rounds.map(job => ({ kind:'botTaskContext', id:String(job.id), payload:null })),
         { kind: BOT_CONVERSATION_KIND, id, payload: next },
         { kind: BOT_SESSION_KIND, id, payload: null },
       ],
     })
+    new TaskResultCache(store.directory).sweep({ drop: new Set(view.rounds.map(job => String(job.id))) })
     return bots.conversation(id)
   }
 

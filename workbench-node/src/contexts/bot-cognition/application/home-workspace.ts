@@ -6,13 +6,14 @@ import { z } from 'zod'
 import { asObject } from './local-bot-prompt.js'
 import { resolveHomeMember, attachSiblings, boundHomeRoot, rootForRemovedMember, folderIdentity, localProjectMap, mountedRoots, overlapsProtectedRoot, projectChoice, resolveChoice, siblingAt, siblingCandidates,
   type WorkspaceMap, type WorkspaceChoice, type ScopeAccess } from './related-folders.js'
-import { type SubagentScope, HOME_ACTIONS, HOME_FILE_ACTIONS, homeActionHint, homeInputHint, searchWorkspaceFiles, startEditServer, type EditServerOptions, type PageLedger, type DshFileWriteEvent } from '../../agent-runtime/index.js'
+import { type SubagentScope, HOME_FILE_ACTIONS, homeActionHint, homeInputHint, startEditServer, type EditServerOptions, type PageLedger, type DshFileWriteEvent } from '../../agent-runtime/index.js'
 import { computeBotFolderScope, parseBotAssistantOptions } from './admin/local-bots-admin.js'
 import { homeCommandAvailable, pinProjectCheckout, runHomeCommand } from '../../execution-sandbox/index.js'
 import { localReader, syncConventionalProjectSpecs, type BotHomeMap, type BotHomeMember, type SpecGovernanceRepository, type SpecReadModel, type Workbench } from '../../spec-governance/index.js'
 import { conversationPermission, limitBotPermission } from '../../../protocol/contracts/bot-access.js'
-import { missing } from '../../../kernel/paths.js'
-import { identifier, sha256, WorkbenchError } from '../../../protocol.js'
+import { missing, readLocal } from '../../../kernel/paths.js'
+import { memberSelection, parseHomeInput, searchHomeFiles } from './home-file-tools.js'
+import { sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow } from '../../../store.js'
 import { BotHomeWorkspaceRepository } from '../infrastructure/home-workspace-repository.js'
 
@@ -20,24 +21,7 @@ type Choice = WorkspaceChoice
 type Ask = (input: { prompt: string, reason: string, options: string[] }, signal: AbortSignal) => Promise<string>
 type Claim = (root: string, title: string) => Promise<{ release: () => void }> | { release: () => void }
 
-const argsSchema = z.object({
-  action: z.enum(HOME_ACTIONS),
-  project: z.string().trim().min(1).max(128).optional(),
-  path: z.string().max(4096).optional(),
-  oldText: z.string().max(524288).optional(),
-  newText: z.string().max(524288).optional(),
-  content: z.string().max(524288).optional(),
-  argv: z.array(z.string().max(4096).refine(value => !value.includes('\0'))).min(1).max(64).optional(),
-  background: z.boolean().optional(),
-  specId: identifier.optional(),
-  limit: z.number().int().min(1).max(524288).optional(),
-  offset: z.number().int().min(0).max(524288).optional(),
-  digest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  inventory: z.boolean().optional(),
-  query: z.string().trim().max(256).optional(),
-}).strict()
-
-type RoundOptions = Pick<EditServerOptions, 'getContextWatermark' | 'resultBatch'> & {
+type RoundOptions = Pick<EditServerOptions, 'getContextWatermark' | 'resultBatch' | 'isReadVisible' | 'offloadText'> & {
   conversation: ModelRow
   assistantId: string
   maps: WorkspaceMap[]
@@ -313,6 +297,7 @@ export class BotHomeService {
     const pathSelections = new Map<string, string>()
     const priorSelection = this.repository.selection(convId)
     const contextRead = new Map<string, string>()
+    const rulesVersions = new Map<string, string | null>()
     const pages = new Map<string, PageLedger>()
     const searches = new Map<string, Map<string, string>>()
     const selectedForCommand = new Set<string>()
@@ -383,17 +368,8 @@ export class BotHomeService {
       }))]
     }
 
-    const run = async (raw: Record<string, unknown>, connection: AbortSignal, refreshRoot?:string) => {
-      const args = argsSchema.parse(raw)
-      if (args.limit !== undefined && args.action !== 'read')
-        throw new WorkbenchError('INVALID_INPUT', 'limit 仅用于 read，表示本次最多读取的行数。', 400)
-      if (args.inventory !== undefined && args.action !== 'list')
-        throw new WorkbenchError('INVALID_INPUT', '仅 list 可按清单核对规格。', 400)
-      if ((args.action !== 'read' && args.digest !== undefined) ||
-          (args.action !== 'read' && args.offset !== undefined && (args.action !== 'spec_list' || args.offset > 20000)))
-        throw new WorkbenchError('INVALID_INPUT', '仅 read 续读允许文件版本和区间，规格列表偏移最多 20000。', 400)
-      if (args.action === 'search' && (!args.query || /[\r\n\0]/.test(args.query)))
-        throw new WorkbenchError('INVALID_INPUT', 'search 需要非空的单行 query（最多 256 字符）。列目录请用 list。', 400)
+    const run = async (raw: Record<string, unknown>, connection: AbortSignal, refreshRoot?:string, toolCallId?: string) => {
+      const args = parseHomeInput(raw)
       const signal = AbortSignal.any([connection, options.signal])
       signal.throwIfAborted()
       current()
@@ -426,7 +402,7 @@ export class BotHomeService {
           syncConventionalProjectSpecs(this.workbench, pid, signal, { discoveryOnly: true })))
         signal.throwIfAborted()
         const result = this.specReads.workItems({
-          query: { entity: 'spec', q: args.query ?? '', projectIds,
+          query: { entity: 'spec', q: args.query?.trim() ?? '', projectIds,
             specIds: [], activity: 'active', sourceProblemsOnly: false,
             sort: 'updatedDesc' },
           offset: args.offset ?? 0, limit: 30,
@@ -543,11 +519,6 @@ export class BotHomeService {
       }
 
       await authorize()
-      if (target.root===bound.path && target.projectId===boundId) verifyBound=async()=>{
-        const live=await authorize(true)
-        if (live.permission==='readOnly' || target.viewOnly || member.readOnly)
-          throw new WorkbenchError('FORBIDDEN','当前 Home 成员已不可写。',403)
-      }
       const plainDirectory = member.extra === 'manual' && !lstatSync(join(target.root, '.git'), { throwIfNoEntry: false })
       const checkout = plainDirectory ? null : await pinProjectCheckout(target.projectId ?? member.key, target.root)
       signal.throwIfAborted()
@@ -593,18 +564,40 @@ export class BotHomeService {
         return options.claim(target.root, 'Home · ' + member.key)
       }
       const checkoutKey = JSON.stringify([identity, checkout?.expectedHead, checkout?.expectedBranch])
-      const ledgerKey = JSON.stringify([map.id, member.key, target.projectId, checkoutKey])
+      const ledgerKey = JSON.stringify([map.id, member.key, target.projectId, target.root, checkoutKey, folder, target.allowedDirectories])
+      function rulesDigest() {
+        if (!allowed('AGENTS.md')) return null
+        try { return sha256(readLocal(join(target.root, 'AGENTS.md'), 524288)) }
+        catch (error) { if (missing(error)) return null; throw error }
+      }
+      function verifyRules() {
+        const digest = rulesVersions.get(ledgerKey)
+        const progress = pages.get(ledgerKey)?.get('AGENTS.md')
+        if (digest !== undefined && rulesDigest() === digest &&
+            (digest === null || progress && progress.digest === digest && progress.through === progress.total)) return
+        contextRead.delete(target.root)
+        selectedForCommand.delete(target.root)
+        selectedReads.delete(member.key)
+        throw new WorkbenchError('CONCURRENT_CHANGE', '成员规则已变化，请重新 select 并核对完整 AGENTS.md。', 409)
+      }
+      if (target.root===bound.path && target.projectId===boundId) verifyBound=async()=>{
+        const live=await authorize(true)
+        verifyRules()
+        if (live.permission==='readOnly' || target.viewOnly || member.readOnly)
+          throw new WorkbenchError('FORBIDDEN','当前 Home 成员已不可写。',403)
+      }
       const fileTool = async (action: string, input: Record<string, unknown>) => {
         let release: (() => void) | undefined
         const pageLedger = pages.get(ledgerKey) ?? new Map()
         pages.set(ledgerKey, pageLedger)
         const bridge = await startEditServer({
-          homeFile: action === 'list_files' || input === args && action === 'read'
-            ? { project: member.key, mayDescend, lineLimit: args.limit } : undefined,
-          pageLedger, resultBatch: options.resultBatch, getContextWatermark: options.getContextWatermark,
+          homeFile: action === 'list_files' || action === 'read'
+            ? { project: member.key, mayDescend, lineLimit: input === args ? args.limit : undefined } : undefined,
+          isReadVisible: options.isReadVisible && (input => options.isReadVisible!({ ...input, path: fileKey(input.path), project: member.key })),
+          pageLedger, pageScope: ledgerKey, resultBatch: options.resultBatch, getContextWatermark: options.getContextWatermark,
           searchVersions: searches.get(ledgerKey),
           verifyToolAccess: action === 'list_files' && input.inventory === true ? async () => recheck() : undefined,
-          onContextExcerpt: event => emit('botContextExcerpt', { ...event, project: member.key,
+          onContextExcerpt: event => emit('botContextExcerpt', { ...event, project: member.key, checkout: identity,
             ...(event.path ? { path: fileKey(event.path) } : {}) }),
           root: target.root, readOnly: !canEdit, allowedPath: allowed,
           allowRepoFactWrite: path => target.projectId === boundId && options.allowFact(target.root,path),
@@ -633,55 +626,64 @@ export class BotHomeService {
               await recheck(true)
             }
             options.checkWrite(fileKey(event.path), event.currentDigest,target.root,event.path)
+            verifyRules()
           },
-          onFileRead: event => emit('agentFileRead', { ...evidence, ...event, receiptPath: fileKey(event.path) }),
+          onFileRead: async event => {
+            await recheck()
+            emit('agentFileRead', { ...evidence, ...event, receiptPath: fileKey(event.path) })
+          },
           onFileWritten: event => options.fileWritten(fileKey(event.path), event, evidence, recheck),
           onFileWriteFailed: event => emit('agentFileWriteFailed', { ...evidence, ...event, receiptPath: fileKey(event.path) }),
         })
         try {
           bridge.arm()
-          return await bridge.invoke!(action, input, signal)
+          return await bridge.invoke!(action, input, signal, toolCallId)
         } finally {
           release?.()
           await bridge.close()
         }
       }
 
-      if (contextRead.has(target.root) && contextRead.get(target.root) !== checkoutKey) {
+      if (contextRead.has(target.root) && contextRead.get(target.root) !== ledgerKey) {
         contextRead.delete(target.root)
         selectedForCommand.delete(target.root)
         writesApproved.delete(target.root)
       }
       const selectMember = async () => {
-        const rules = allowed('AGENTS.md') ? await fileTool('read', { path: 'AGENTS.md' }).catch(error => {
-          if (missing(error)) return null
-          throw error
-        }) : null
+        const rules = allowed('AGENTS.md') && lstatSync(join(target.root, 'AGENTS.md'), { throwIfNoEntry: false })
+          ? await fileTool('read', { path: 'AGENTS.md' }) : null
+        if (rules?.structuredContent?.errorCode === 'budget_exhausted')
+          throw new WorkbenchError('BUDGET_EXHAUSTED', '规则尚未读完，请整理上下文后从原位置继续。', 409)
         if (rules?.isError) throw new WorkbenchError('CONFLICT', '无法核对当前工程的 AGENTS.md，请检查文件后重新 select。', 409)
         const skills = !member.extra && target.projectId ? discoverAssistantSkillsWithContent(this.workbench,current().settings,
           target.projectId,target.root,'custom',folder,false,allowed)
           .filter(s=>s.projectId === target.projectId && s.enabled && s.available).map(s=>s.relPath) : []
         await recheck()
         const progress = pages.get(ledgerKey)?.get('AGENTS.md')
+        const digest = rulesDigest()
+        if ((rules && (!progress || progress.digest !== digest)) || (!rules && digest !== null))
+          throw new WorkbenchError('CONCURRENT_CHANGE', '成员规则已变化，请重新 select。', 409)
         if (rules && progress && progress.through < progress.total) {
           contextRead.delete(target.root)
           selectedForCommand.delete(target.root)
-          return JSON.stringify({ ...evidence, terminal: false, write: false, rules: rules.content[0]?.text,
+          return memberSelection(options.resultBatch, { ...evidence, terminal: false, write: false, rules: rules.content[0]?.text,
             next: '规则未读完，请用 read 续读 AGENTS.md 到末尾，再 select 核对当前检出。' })
         }
         emit('homeProjectSelected', { ...evidence, terminal: canRun })
-        contextRead.set(target.root, checkoutKey)
-        return JSON.stringify({ ...evidence, terminal: canRun, write: canEdit, skills,
-          rules: rules?.content[0]?.text ?? null }, null, 2)
+        rulesVersions.set(ledgerKey, digest)
+        contextRead.set(target.root, ledgerKey)
+        return memberSelection(options.resultBatch, { ...evidence, terminal: canRun, write: canEdit, skills,
+          rules: rules?.content[0]?.text ?? null })
       }
       if (args.action === 'select') {
         selectedReads.delete(member.key)
         const text = await selectMember()
-        if (!refreshRoot && contextRead.get(target.root) === checkoutKey) {
+        if (!refreshRoot && contextRead.get(target.root) === ledgerKey) {
           const grant: SubagentScope = {
             root: target.root, allowedPath: allowed,
             verify: async () => {
               await recheck()
+              verifyRules()
               if (selectedReads.get(member.key) !== grant || pathSelections.get(member.key) !== target.root)
                 throw new WorkbenchError('CONCURRENT_CHANGE', '当前成员检出已变化。', 409)
             },
@@ -698,6 +700,7 @@ export class BotHomeService {
         throw new WorkbenchError('CONFLICT', '本轮须先调用 ' + JSON.stringify({ action: 'select', project: member.key }) +
           ' 核对当前规则和检出。' + (isWrite ? '请再用 read 读取目标原文后编辑。' : ''), 409)
       }
+      if (isWrite || args.action === 'run') verifyRules()
       if (args.action === 'run' && (!canRun || !args.argv)) {
         throw new WorkbenchError('FORBIDDEN', '请提供命令参数，并核对成员、权限与宿主终端能力。', 403)
       }
@@ -707,6 +710,7 @@ export class BotHomeService {
         if (args.action === 'run') {
           const argv = args.argv!
           await recheck(true)
+          verifyRules()
           const commandId = newId()
           emit('homeCommandStarted', { ...evidence, commandId, argv, background: args.background === true })
           const cancel = new AbortController()
@@ -744,9 +748,10 @@ export class BotHomeService {
         await recheck()
         let result: { text: string, isError?: boolean, errorCode?: string }
         if (args.action === 'search') {
-          const hits = new Map<string, string>()
-          const text = await searchWorkspaceFiles(target.root, args.path, args.query!, allowed, mayDescend, signal, hits, options.resultBatch)
-          await recheck()
+          const { text, hits } = await searchHomeFiles({
+            root: target.root, path: args.path, query: args.query!, allowed, mayDescend, signal,
+            batch: options.resultBatch, recheck, emit, toolCallId, project: member.key, checkout: identity,
+          })
           searches.set(ledgerKey, hits)
           result = { text }
         } else {
@@ -757,7 +762,10 @@ export class BotHomeService {
         }
         // Refresh only the same authorized worktree. Terminal selection stays explicit.
         if (!result.isError && !isWrite && canEdit && !contextRead.has(target.root) && canRefresh) {
-          const rules = await selectMember()
+          const rules = await selectMember().catch(error => {
+            if (error instanceof WorkbenchError && error.code === 'BUDGET_EXHAUSTED') return error.message
+            throw error
+          })
           const status = contextRead.has(target.root) ? '本轮已重新核对该工程的规则和检出。' : '工程规则尚未读完，不可执行写入。'
           return { ...result, memberContext: status + '\n' + rules }
         }
@@ -767,8 +775,8 @@ export class BotHomeService {
       }
     }
 
-    const invoke = (raw: Record<string, unknown>, signal: AbortSignal) => {
-      const next = queue.then(() => run(raw, signal)).catch((error: unknown) => ({
+    const invoke = (raw: Record<string, unknown>, signal: AbortSignal, toolCallId?: string) => {
+      const next = queue.then(() => run(raw, signal, undefined, toolCallId)).catch((error: unknown) => ({
         text: error instanceof z.ZodError ? homeInputHint(error.issues[0]?.path[0]?.toString(), mode) :
           error instanceof WorkbenchError ? error.message : 'Home 操作失败，请核对检出或命令结果。',
         isError: true, errorCode: error instanceof z.ZodError ? 'invalid_input' : error instanceof WorkbenchError ? error.code.toLowerCase() : 'home_operation_failed',
