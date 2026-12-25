@@ -1,12 +1,44 @@
-# YSS 需求与验收看板 · P2.0
+# YSS 需求与验收看板 · P2.2
 
 直接打开 [离线交互原型](dist/index.html)。首次进入为 SCRM 研发群的林舟。右上角可以切换为产品苏晴或测试顾言。刷新或「重置」会还原演示。正式工作台、频道与 SCRM 工程不受影响。
 
 [团队任务预览](previews/team.png) · [执行交接预览](previews/handover.png) · [验收范围预览](previews/coverage.png)
 
+## 从我的工作开始
+
+1. [待我处理](dist/index.html#mine)是默认首页。切到「个人计划」打开 #41，点「添加子任务」，只填名称，或带着名称调整范围和说明。[首页](previews/p22-home.png) · [原地加子项](previews/p22-child.png)
+2. 在[需求进展](dist/index.html#scope)勾选两条，再从一行的「…」操作，比较本条和批量入口。用[已选示例](dist/index.html#guide)查看相关计划、复制草稿或转为交办。
+3. 核对交办时比较无关联、普通相关和高度重复的确认方式。独立登记不会沿用原成果。切回[团队任务](dist/index.html#board)查看结果。
+
+单文件模拟工作流，角色、历史数据和按钮位置与工作台可能不同。「我交办的」仅使用有创建人记录的示例。完整 Spec 阅读器、跨成员授权、剪贴板权限和网络重试在工作台核对。[操作对照与对应验收](../../docs/spec/2026-12-24-acceptance-board/2026-12-24-acceptance-board-interaction.md#从已选验收到下一步)
+
+## 工作台 UI 对照（P2.1 历史材料）
+
+以下保留旧图与既有场景。「我的待办」现为「我的工作」。默认入口和分级确认以上述 P2.2 操作为准。
+
+在 `yss-cli` 的 `5a5bfbf0` 版本构建任务页，用相同的 AC-MUI-19 和 AC-MUI-33 对照 Chrome 中的渲染。两边都是模拟数据。原型保留身份切换、重置和更多任务分支，任务数及默认文案会有差异。
+
+| 当前 UI | P2.1 原型 |
+| --- | --- |
+| [需求进展 · 已选两条](previews/ui-guide.png) | [展开引导](previews/guide.png) · [收起引导](previews/compact-guide.png) |
+| [建个人计划](previews/ui-plan.png) | [核对范围和已有计划](previews/plan.png) · [添加子任务](previews/child.png) · [调整上级](previews/picker.png) |
+| [准备 Bot 草稿](previews/ui-brief.png) | [四种用途与实时预览](previews/brief.png) |
+| [交办任务](previews/ui-intake.png) | [填写](previews/intake.png) · [交付安排](previews/arrange.png) · [确认登记](previews/confirm.png) |
+| [窄屏 · 390 × 820](previews/ui-narrow.png) | [相同视口](previews/guide-390.png) · [320 像素宽的上级选择](previews/pick320.png) |
+
+看板直接复用任务模块的表格、状态、范围和表单样式。桌面抽屉宽 510 像素，窄于抽屉时用满窗口。小于 820 像素时收纳筛选项，小于 720 像素时工程栏移到顶部。P2.1 保留三条操作的结果说明、逐层返回和移动后路径预览，涉及 FR-ACB-21 至 FR-ACB-27、AC-ACB-58 至 AC-ACB-73。这些交互由原型演示。
+
+## P2.1 从已选条款体验（历史）
+
+[直接打开已选样例](dist/index.html#guide) · [已选操作区](previews/guide.png) · [窄屏](previews/selected.png)
+
+1. 打开[建个人计划](previews/plan.png)，核对主需求和工程。点范围相交的 [#41](previews/detail.png)，输入[未提交说明](previews/note.png)，再[添加子任务](previews/child.png)。点“返回计划 #41”或 Esc 回去。重新进入只选 19，核对并独立创建，查看新增行。
+2. 从新子项[调整上级](previews/picker.png)。按 FR-MUI-09 搜索，比较 #24 与 #30，检查路径再移动。原位置不可重复提交。右上关闭退出整个详情。
+3. 重开已选样例，切换四种草稿用途，核对完整预览后转入交办。另试直接交办，在[交付安排](previews/arrange.png)选择暂不关联或业务确认，核对登记后零次执行。[逐步操作与限制](../../docs/spec/2026-12-24-acceptance-board/2026-12-24-acceptance-board-interaction.md#从已选验收到下一步)
+
 ## 按工作进入
 
-[团队看板](dist/index.html#board) · [需求进展](dist/index.html#scope) · [我的待办](dist/index.html#mine) · [复测记录](dist/index.html#research)
+[团队看板](dist/index.html#board) · [需求进展](dist/index.html#scope) · [我的工作](dist/index.html#mine) · [复测记录](dist/index.html#research)
 
 - 在[看板](previews/task-board.png)先看任务和下一步，在[列表](previews/task-list.png)查上级编号。任务进度只统计直接子项，需求分组中的已关联数量只统计有团队工作的条款。
 - 从[频道设置](previews/channel.png)核对工程和默认执行者。#52 的空位要经用户确认才关联助手，保存配置不会派发任务。
@@ -34,11 +66,11 @@
 
 ## 工作台布局
 
-按当前工作台浏览器端的默认 Grok 浅色、绿色、柔和效果展示。桌面点击左侧[工程图标](previews/projects.png)筛选团队任务，再点同一工程恢复全部。小屏从[筛选](previews/mobile-filters.png)选择工程。使用顶栏[搜索](previews/search.png)或 ⌘K / Ctrl+K 打开当前身份可见的任务或条款。后退、前进只在本页签历史内移动。铃铛打开我的待办。右上角的说明与重置只作用于原型。
+按当前工作台浏览器端的默认 Grok 浅色、绿色、柔和效果展示。桌面点击左侧[工程图标](previews/projects.png)筛选团队任务，再点同一工程恢复全部。小屏可在顶部工程栏或[筛选](previews/mobile-filters.png)选择工程。使用顶栏[搜索](previews/search.png)或 ⌘K / Ctrl+K 打开当前身份可见的任务或条款。后退、前进只在本页签历史内移动。铃铛打开我的待办。右上角的说明与重置只作用于原型。
 
 ## 试一次从草稿到交办
 
-1. 在「需求进展」勾选 AC-MUI-01、AC-MUI-02，打开[准备 Bot 草稿](previews/brief.png)。切换用途，改写说明和预期成果，展开全文核对引用。复制或暂存均不登记任务。
+1. 在「需求进展」勾选 AC-MUI-01、AC-MUI-02，打开[准备 Bot 草稿](previews/brief.png)。切换用途，改写说明和预期成果，在实时预览核对引用。复制或返回均不登记任务。
 2. 选择「只读复验 → 转为交办」，或从已选栏直接[交办任务](previews/intake.png)。核对两条验收共同关联的 FR-MUI-01，选择执行工程。单选 AC-MUI-19 可试[多个主需求候选](previews/primary.png)。
 3. 点「核对交办」，检查[确认页](previews/confirm.png)的执行 Bot、负责人和共享范围。模拟登记后打开原任务，执行次数为 0。重放相同交办将回到原编号。
 
@@ -87,10 +119,10 @@
 ## 体验边界
 
 - 当前为本地演示。样例使用移动端 MVP 的条款目录与摘录，版本对照固定于采样时。身份、授权、技能执行、服务保存、重启、验收与证据均为模拟。没有调用真实模型、团队服务或 Git 操作。
-- 交办按示例关键词和所选条款匹配，支持只读演示。同一可见范围下，按目标、用途、成果、执行工程、版本、主需求及条款集合识别本页重复交办。未实现通用语义识别、后台自动调度、多设备持久化、真实版本扫描或签收。
+- 交办按示例关键词和所选条款匹配，支持只读演示。同一可见范围下，按目标、用途、成果、执行工程、负责人、职责、初始执行者、交付终点及分支、版本、主需求及条款集合识别本页重复交办。未实现通用语义识别、后台自动调度、多设备持久化、真实版本扫描或签收。
 - 三个页签复用同一组本地状态。关闭自动同步时隐藏其他成员的团队入口，关闭期间新登记的工作仅在本机显示。身份切换只演示可见范围。任务和 Bot 可切换，其余主导航仅示意所在位置。
-- [主规格评审稿](../../docs/spec/2026-12-24-acceptance-board/2026-12-24-acceptance-board-spec.md) · [方案与审查](../../docs/spec/2026-12-24-acceptance-board/2026-12-24-acceptance-board-design.md) · [P2.0 走查与差异](../../docs/spec/2026-12-24-acceptance-board/2026-12-24-acceptance-board-interaction.md)。修订版单文件摘要前缀为 b3690d6d263e。
+- [主规格评审稿](../../docs/spec/2026-12-24-acceptance-board/2026-12-24-acceptance-board-spec.md) · [方案与审查](../../docs/spec/2026-12-24-acceptance-board/2026-12-24-acceptance-board-design.md) · [P2.1 走查与差异](../../docs/spec/2026-12-24-acceptance-board/2026-12-24-acceptance-board-interaction.md)。交互说明中的 514b8bc8c5a6 对应上一轮走查。当前样式对齐版的单文件 SHA-256 为 `eb675ba58569678247a2ca98f283565978d72c7fc4f0108aeb5f1becca70e96a`。
 
 ## 本地构建
 
-使用 pnpm 10.32.1，执行 pnpm install --frozen-lockfile、pnpm typecheck、pnpm build。开发预览用 pnpm dev。沿用仓内 2026-12-19-spec-playbook 的 Vue、Vite、TypeScript 和单文件构建配置及依赖锁。shadcn-vue 源码、许可与逐文件摘要见 component-sources.json 和 SHADCN-LICENSE.txt。构建时直接复用同仓 ui/workbench-styles.ts、ui/src/styles/appearance.css 、ui/src/views/Bots 的四份样式与 ui/src/assets，请保留同仓路径。成品 dist/index.html 已将样式和图片内联。原型语义映射、焦点和浮层规则取自 yss-design-ui。局部样式仅对本原型生效。
+使用 pnpm 10.32.1，执行 pnpm install --frozen-lockfile、pnpm typecheck、pnpm build。开发预览用 pnpm dev。沿用仓内 2026-12-19-spec-playbook 的 Vue、Vite、TypeScript 和单文件构建配置及依赖锁。shadcn-vue 源码、许可与逐文件摘要见 component-sources.json 和 SHADCN-LICENSE.txt。构建时直接复用同仓 ui/workbench-styles.ts、ui/src/styles/appearance.css、[任务看板样式](../../ui/src/views/Tasks/components/board.css)、ui/src/views/Bots 的四份样式与 ui/src/assets，请保留同仓路径。成品 dist/index.html 已将样式和图片内联。原型语义映射、焦点和浮层规则取自 yss-design-ui。局部样式仅对本原型生效。

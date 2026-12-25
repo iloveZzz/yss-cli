@@ -6,6 +6,7 @@ import { removed } from '../schemas/board'
 const presets: Record<string, [string, string]> = {
   只读复验: ['复验', '逐条记录前提、预期、实际结果及可回查的证据。'],
   核对材料: ['核对交付材料', '列出材料依据、差异与待补内容。'],
+  自定义: ['', ''],
   对比差异: ['对比版本差异', '按版本说明差异、影响与未覆盖范围。'],
 }
 type Draft = {
@@ -35,16 +36,19 @@ export type IntakeProps = {
   reader?: Reader
   selected: string[]
   parent?: Work
+  showScope?: boolean
+  inline?: boolean
+  origin?: string
+  resume?: { brief: boolean; review: boolean; expanded: boolean }
   mode: string
   team: string
   busy: boolean
-  channel: string
   drafts: Map<string, IntakeSession>
 }
 
 export function useIntake(props: IntakeProps) {
   const personal = props.mode === '建个人计划' || !!props.parent?.personal
-  const brief = ref(props.mode === '准备 Bot 草稿')
+  const brief = ref(props.resume?.brief ?? (props.mode === '准备 Bot 草稿'))
   const source = props.reader
   const initial = [...(props.parent?.scope?.clauses ?? props.selected)]
   const sessionKey = JSON.stringify([
@@ -54,13 +58,14 @@ export function useIntake(props: IntakeProps) {
     source?.specId,
     source?.version,
     [...initial].sort(),
-    props.parent?.id,
+    props.parent?.id, props.parent?.scope?.primary, props.parent?.projects, props.origin,
     props.mode,
   ])
   if (!props.drafts.has(sessionKey))
-    props.drafts.set(sessionKey, { purpose: '只读复验', drafts: new Map(), transfers: new Map() })
+    props.drafts.set(sessionKey, { purpose: brief.value ? '核对材料' : '只读复验', drafts: new Map(), transfers: new Map() })
   const session = props.drafts.get(sessionKey)!
-  const purposes = Object.keys(presets)
+  const purposes = ['核对材料','只读复验','对比差异','自定义']
+  if (!brief.value && props.mode === '准备 Bot 草稿' && !session.transfers.has(session.purpose)) brief.value = true
   const transferred = computed(() => !brief.value && props.mode === '准备 Bot 草稿')
   const purpose = computed({
     get: () => session.purpose,
@@ -77,7 +82,8 @@ export function useIntake(props: IntakeProps) {
   const channels = computed(() => props.board.channels.filter((c) => !props.team || (c.sync && c.team === props.team)))
   function suggestion(included: string[]) {
     const first = source?.acs.find((c) => included.includes(c.id))
-    if (!first) return ''
+    if (!first || purpose.value === '自定义') return ''
+    if (personal && props.parent) return '分项跟进 · ' + props.parent.title.slice(0,100)
     const name =
       first.title
         .replace(/(?:AC|FR)(?:-[A-Z0-9]+)+/gi, '')
@@ -96,16 +102,11 @@ export function useIntake(props: IntakeProps) {
       signoffs: [],
       key: crypto.randomUUID(),
       included: [...initial],
-      title: suggestion(initial),
+      title: props.inline ? '' : suggestion(initial),
       product: !initial.length ? '' : personal ? '逐条核对验收条件，记录进展和待解决的问题。' : presets[purpose.value][1],
       fields: {
         owner: props.board.actor,
-        channel: personal
-          ? ''
-          : (props.parent?.channel ??
-            channels.value.find((c) => c.id === props.channel)?.id ??
-            (props.team ? channels.value[0]?.id : '') ??
-            ''),
+        channel: personal ? '' : (props.parent?.channel ?? (props.team && channels.value.length === 1 ? channels.value[0].id : '')),
         projects: props.parent
           ? [...props.parent.projects]
           : home
@@ -133,13 +134,17 @@ export function useIntake(props: IntakeProps) {
   )
   const fields = computed(() => draft.value.fields)
   const channel = computed(() => (!personal && !brief.value && props.team ? fields.value.channel : ''))
+  const sharing = computed(() => {
+    const current = channels.value.find(c => c.id === channel.value)
+    return current && JSON.stringify([current.team, current.sync, current.projects])
+  })
   watch(
-    [channel, reload],
+    [channel, reload, sharing],
     async ([id], _, onCleanup) => {
       mapping.value = undefined
       projectError.value = ''
-      checking.value = !!id
-      if (!id) return
+      checking.value = !!id && !!sharing.value
+      if (!checking.value) return
       const controller = new AbortController()
       onCleanup(() => controller.abort())
       try {
@@ -164,6 +169,12 @@ export function useIntake(props: IntakeProps) {
     },
     { immediate: true },
   )
+  watch(channel, (id, previous) => {
+    if (id !== previous && previous && id && !brief.value) {
+      fields.value.owner = props.board.actor
+      draft.value.useDefault = false
+    }
+  })
   function toggleProject(id: string, selected: boolean) {
     draft.value.choseProjects = true
     fields.value.projects = selected ? [...fields.value.projects, id] : fields.value.projects.filter((i) => i !== id)
@@ -198,10 +209,11 @@ export function useIntake(props: IntakeProps) {
           description: acs.value.filter((c) => c.frRefs?.includes(f.id)).length + ' / ' + ids.value.length + ' 条关联',
         })) ?? [],
   )
+  const inherited = personal ? props.parent?.scope?.primary : undefined
   const primary = computed(() =>
-    common.value.length === 1
+    inherited || (common.value.length === 1
       ? common.value[0]
-      : fields.value.primary || (explicit.value.length === 1 ? explicit.value[0] : ''),
+      : fields.value.primary || (!initial.length && explicit.value.length === 1 ? explicit.value[0] : '')),
   )
   function include(next: string[]) {
     if (draft.value.title === suggestion(ids.value)) draft.value.title = suggestion(next)
@@ -210,9 +222,10 @@ export function useIntake(props: IntakeProps) {
   }
   const bound = computed(() => !!(ids.value.length || primary.value))
   const canAccept = computed(() => !!props.team && !personal && !brief.value && (!!ids.value.length || fields.value.needsAcceptance))
-  const primaryLabel = computed(() => options.value.find((f) => f.value === primary.value)?.label)
+  const primaryLabel = computed(() => inherited ? inherited + ' · 随上级计划' : options.value.find((f) => f.value === primary.value)?.label)
   const conflict = computed(() => {
     if (props.parent?.scope && props.parent.scope.version !== source?.version) return '请先切换到上级实际采用的版本'
+    if (personal && (!source || !initial.length)) return '请先选择有效的验收条件'
     if (initial.length && !ids.value.length) return '请保留至少一条验收条件，或恢复原选'
     if (canAccept.value && fields.value.needsAcceptance && !ids.value.length) return '请补充要签收的验收条件，或取消业务签收'
     if (ids.value.length > 200) return '每次最多处理 200 条验收条件，请缩小范围'
@@ -235,6 +248,8 @@ export function useIntake(props: IntakeProps) {
     if (!draft.value.title.trim()) return personal ? '请填写计划名称' : '请填写交付目标'
     if (!draft.value.product.trim()) return personal ? '请填写计划说明' : '请填写预期成果'
     if (brief.value) return ''
+    if (!personal && initial.length && /(?:^|[，。；、\s]|请|并|直接|立即|然后|同时|帮我|需要)(?:实现|修复|开发|提交|发布|推送|部署|写入|修改(?:代码|文件)|自动(?:执行|签收)|确认验收通过)/.test(text.value))
+      return '本次验收交办仅限只读，请移除写入、发布或扩大权限的要求'
     if (needsPrimary.value) return '请选择主需求'
     if (!personal && props.team && !channels.value.length) return '请先在频道设置中开启当前团队的同步'
     if (checking.value) return '正在核对频道工程…'

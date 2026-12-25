@@ -17,10 +17,11 @@ export const templates = {
     goal: '对比本版条款与已有实现说明，核对行为差异。',
     output: '列出差异、影响范围、引用位置和建议复核项。',
   },
+  custom: { label: '自定义', goal: '', output: '' },
 }
 export type Purpose = keyof typeof templates
 export function freshDraft() {
-  return { purpose: 'check' as Purpose, variants: structuredClone(templates) }
+  return { preview: true, purpose: 'check' as Purpose, variants: structuredClone(templates) }
 }
 export type Draft = ReturnType<typeof freshDraft>
 export function freshIntake(selected: string[], draft?: Draft) {
@@ -31,6 +32,12 @@ export function freshIntake(selected: string[], draft?: Draft) {
     output: selected.length ? item.output : '',
     purpose,
     project: '',
+    lead: '林舟',
+    deferBot: false,
+    duty: selected.length ? '联调验证' : '工程核对',
+    endpoint: '工程交付',
+    branch: '',
+    review: false,
     primary: '',
     draftSource: draft ? draftText(draft, selected) : '',
   }

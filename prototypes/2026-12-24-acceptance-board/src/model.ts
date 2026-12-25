@@ -39,11 +39,22 @@ export type Execution = {
   attempts?: string[]
 }
 export type Task = {
+  assignedBy?: string
+  projects?: string[]
   local?: boolean
   lead?: string
   work?: {
     prompt: string
-    order?: { purpose: string; output: string; version: string; source: string }
+    order?: {
+      purpose: string
+      output: string
+      version: string
+      source: string
+      duty: string
+      endpoint: string
+      branch: string
+      executor: string
+    }
     log: string[]
     rounds: { who: string; action: string; result: string }[]
     mode: 'ready' | 'running' | 'failed' | 'done'
@@ -157,7 +168,7 @@ const sources: Record<number, Execution> = {
   },
 }
 export function status(t: Task) {
-  return t.bot?.state ?? (t.blocked ? '受阻' : stages[t.stage])
+  return t.bot?.state ?? (t.blocked ? '等待中' : stages[t.stage])
 }
 export function source(t: Task) {
   return t.bot?.kind ?? '个人计划'

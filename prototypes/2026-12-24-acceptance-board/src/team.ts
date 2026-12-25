@@ -135,6 +135,11 @@ export function moveWork(t: Task, event: 'start' | 'end' | 'fail' | 'switch' | '
         t.id === 54
           ? '已定位镜像仓库连接超时，未执行发布'
           : t.work?.result || '已返回核对摘要，待业务方按需查证'
+      if (w.order?.endpoint === '业务确认') {
+        t.stage = 2
+        b.state = '待人工确认'
+        b.result += ' · 工程已交付，待业务确认「' + w.order.branch + '」'
+      }
     } else if (event === 'fail' || event === 'stop') {
       w.mode = 'failed'
       t.stage = 2
@@ -166,7 +171,10 @@ export function requests(tasks: Task[], p: Pilot) {
         push(t, '环境已恢复，确认开始修复', lead(t), p.incident === 'repair', '修复确认')
     }
     if (t.id === 28) push(t, '审阅阶段校验候选与写回范围', '林舟', p.reviewed, '候选审阅')
-    if (t.work && t.work.mode === 'failed') push(t, '核对执行异常并决定接手人', '林舟', false, '执行异常')
+    if (t.work && t.work.mode === 'failed') push(t, '核对执行异常并决定接手人', lead(t), false, '执行异常')
+    if (t.work?.order && t.owner === '未配置') push(t, '关联执行助手或安排人工接管', lead(t), false, '配置')
+    if (t.work?.mode === 'done' && t.work.order?.endpoint === '业务确认' && t.stage === 2)
+      push(t, '核对送验材料 · ' + t.work.order.branch, lead(t), false, '送验准备')
     if (t.id === 52) {
       push(t, '配置独立审查 Bot', '林舟', !!p.reviewer, '配置')
       if (p.reviewer) push(t, '核对 M1 只读授权并派发', '林舟', p.step !== 'ready', '授权')

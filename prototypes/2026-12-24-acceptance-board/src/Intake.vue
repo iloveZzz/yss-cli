@@ -2,6 +2,7 @@
 import { ref, computed, watch, nextTick } from 'vue'
 import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import {
   ArrowRight,
@@ -32,18 +33,25 @@ const text = computed(() => form.value.goal.trim())
 const output = computed(() => form.value.output.trim())
 const selected = computed(() => props.selected.length > 0)
 const body = ref<HTMLElement>()
-const review = ref(false)
+const review = computed({ get: () => form.value.review, set: (v: boolean) => (form.value.review = v) })
 const confirmed = ref(false)
 const sent = ref(false)
-function stage(next: boolean) {
+function stage(next: boolean, anchor = '') {
   review.value = next
   nextTick(() => {
     body.value?.scrollTo(0, 0)
     body.value?.focus({ preventScroll: true })
+    const field = anchor && body.value?.querySelector<HTMLElement>(anchor)
+    if (field) {
+      field.focus({ preventScroll: true })
+      field.scrollIntoView({ block: 'center' })
+    }
   })
 }
 function preset(s: string) {
   form.value.goal = s
+  form.value.endpoint = '工程交付'
+  form.value.branch = ''
   form.value.output = ''
   form.value.project = ''
   form.value.primary = ''
@@ -135,7 +143,7 @@ const result = computed(
           ? '汇总四个仓库的工作区状态和未提交改动清单。'
           : '返回核对结论、依据及需要跟进的问题。'),
 )
-const bot = computed(() => (spec.value ? '测试 Bot' : props.p.defaultOps))
+const bot = computed(() => (form.value.deferBot ? '未配置' : spec.value ? '测试 Bot' : props.p.defaultOps))
 const version = computed(() =>
   !spec.value ? '' : scope.value.historical ? '旧版 ' + prior.revision : '本版 ' + digest,
 )
@@ -152,6 +160,18 @@ const issue = computed(() => {
   if (selected.value && /^(?:AC|FR)-[A-Za-z0-9、,，\s-]+$/.test(text.value))
     return '仅有编号，请补充交付目标。'
   if (selected.value && !result.value) return '请填写预期成果。'
+  if (spec.value && form.value.endpoint === '业务确认' && unsafeIntent(form.value.branch))
+    return '请移除确认分支中的越权指令。'
+  if (
+    spec.value &&
+    form.value.endpoint === '业务确认' &&
+    (form.value.branch.toUpperCase().match(/(?:FR|AC)-[A-Z0-9-]+/g) || []).some(
+      (id) => !ids.value.includes(id) && !scope.value.frs.includes(id),
+    )
+  )
+    return '确认分支包含范围以外的编号。'
+  if (form.value.endpoint === '业务确认' && spec.value && (!ids.value.length || !form.value.branch.trim()))
+    return '请明确需要业务确认的验收条款和分支。'
   if (spec.value && !primary.value) return '请选择主需求，确定任务在层级中的位置。'
   return ''
 })
@@ -170,28 +190,43 @@ const previous = computed(() => {
       (!t.work.order ||
         (t.work.order.output === result.value &&
           t.work.order.purpose === purpose.value &&
+          t.work.order.executor === bot.value &&
+          t.lead === form.value.lead &&
+          t.work.order.duty === form.value.duty &&
+          t.work.order.endpoint === (spec.value ? form.value.endpoint : '工程交付') &&
+          t.work.order.branch ===
+            (spec.value && form.value.endpoint === '业务确认' ? form.value.branch.trim() : '') &&
           t.work.order.version === version.value)),
   )
 })
+const orderTitle = computed(() => selected.value && goal.value === templates[form.value.purpose].goal
+  ? purpose.value + ' · ' + ids.value.slice(0, 2).join('、') + (ids.value.length > 2 ? ' 等 ' + ids.value.length + ' 条' : '')
+  : goal.value)
 const related = computed(() =>
-  !spec.value || previous.value
+  previous.value
     ? []
     : props.tasks.filter(
         (t) =>
           t.bot &&
           !t.parent &&
           (props.p.shared ? sharedTask(t) : t.local) &&
-          !!t.bot.archivedIds === scope.value.historical &&
+          t.bot.project === project.value &&
+          (t.title.trim() === orderTitle.value || (spec.value && !!t.bot.archivedIds === scope.value.historical &&
           (ids.value.length
             ? (t.bot.archivedIds ?? t.ids).some((id) => ids.value.includes(id))
-            : t.primary === primary.value),
+            : t.primary === primary.value))),
       ),
 )
+const showAll = ref(false)
+const independent = ref(false)
+const duplicate = computed(() => related.value.find(t => t.stage !== 3 && (t.title.trim() === orderTitle.value ||
+  (t.primary === primary.value && ids.value.length && ids.value.every(id => (t.bot?.archivedIds ?? t.ids).includes(id))))))
+watch([review, duplicate, project, primary, text, output], () => { independent.value = false })
 const locked = computed(
   () => !!issue.value || sent.value || (!props.p.online && !previous.value && kind.value !== 'query'),
 )
 function proceed() {
-  if (locked.value || props.p.member !== 'engineer') return
+  if ((review.value && duplicate.value && !independent.value) || locked.value || props.p.member !== 'engineer') return
   if (kind.value === 'query') {
     emit('mine')
     return
@@ -205,13 +240,7 @@ function proceed() {
     return
   }
   sent.value = true
-  const title =
-    selected.value && goal.value === templates[form.value.purpose].goal
-      ? purpose.value +
-        ' · ' +
-        ids.value.slice(0, 2).join('、') +
-        (ids.value.length > 2 ? ' 等 ' + ids.value.length + ' 条' : '')
-      : goal.value
+  const title = orderTitle.value
   const t = simpleTask(
     props.nextId,
     title.length > 58 ? title.slice(0, 55) + '…' : title,
@@ -226,8 +255,17 @@ function proceed() {
     t.bot!.archivedIds = [...ids.value]
     t.work!.log.push('林舟确认旧版 ' + prior.revision + ' · ' + ids.value.join('、'))
   } else if (spec.value) t.bot!.scope = '本版明确'
+  t.lead = form.value.lead
+  if (form.value.deferBot) {
+    t.bot!.result = '待负责人关联执行助手或安排人工接管'
+    t.work!.log[0] = '已登记 · 暂不关联执行助手'
+  }
   t.work!.prompt = text.value
   t.work!.order = {
+    executor: bot.value,
+    duty: form.value.duty,
+    endpoint: spec.value ? form.value.endpoint : '工程交付',
+    branch: spec.value && form.value.endpoint === '业务确认' ? form.value.branch.trim() : '',
     purpose: purpose.value,
     output: result.value,
     version: version.value,
@@ -239,12 +277,11 @@ function proceed() {
 }
 </script>
 <template>
-  <div class="compose-body" ref="body" tabindex="-1">
-    <div class="steps18">
-      <b :class="{ reached: !review }"
-        ><span><Check v-if="review" /><template v-else>1</template></span
-        >填写任务</b
-      ><ChevronRight /><b :class="{ reached: review }"><span>2</span>确认登记</b>
+  <div class="acb-scroll intake compose-body" ref="body" tabindex="-1">
+    <div class="acb-line intake-steps" aria-label="交办步骤">
+      <span :class="{ accent: !review }">填写任务</span><ChevronRight /><span :class="{ accent: review }"
+        >确认登记</span
+      >
     </div>
     <template v-if="!review">
       <div v-if="!selected" class="quickmsgs">
@@ -259,6 +296,25 @@ function proceed() {
           }}</Button
         >
       </div>
+      <ClauseScope
+        v-if="selected || (spec && ids.length) || kind === 'version'"
+        id="order-range"
+        tabindex="-1"
+        :ids="selected ? props.selected : ids"
+        :primary="primary"
+        :historical="!selected && scope.historical"
+      >
+        <template #default v-if="spec && !suggested">
+          <Label>主需求</Label>
+          <Choice label="主需求" v-model="form.primary" :options="frOptions" />
+          <small>{{
+            scope.common.length
+              ? '多个需求同时匹配，选择任务的主归属。'
+              : '没有共同需求。选择一个归属仅用于分组，各条款保留原始映射。'
+          }}</small>
+        </template>
+      </ClauseScope>
+      <b>要做什么</b>
       <div class="field18">
         <Label for="intent"
           >交付目标<small
@@ -269,7 +325,7 @@ function proceed() {
           id="intent"
           v-model="form.goal"
           maxlength="1200"
-          rows="3"
+          rows="2"
           placeholder="说明希望协调 Bot 完成的具体工作"
         />
       </div>
@@ -283,12 +339,6 @@ function proceed() {
           placeholder="说明交付物和判断依据"
         />
       </div>
-      <div class="field18" v-if="selected || (spec && ids.length) || kind === 'version'">
-        <Label
-          >验收范围<small>{{ selected ? '来自需求进展 · 随任务附上' : '来自消息' }}</small></Label
-        >
-        <ClauseScope :ids="selected ? props.selected : ids" :historical="!selected && scope.historical" />
-      </div>
       <div class="notice18" v-if="kind === 'version'">
         <b>请确认采用版本</b>
         <p>只关联所列旧版条款，不计入本版。</p>
@@ -299,45 +349,23 @@ function proceed() {
         <p>{{ scope.tokens.join('、') }}</p>
         <small v-if="selected">已选 {{ props.selected.join('、') }}</small>
       </div>
-      <template v-if="spec">
-        <div class="field18">
-          <Label
-            >主需求<small>{{ suggested ? '已核对' : primary ? '已指定' : '需要确认' }}</small></Label
-          >
-          <div class="primary18" v-if="suggested">
-            <CircleCheck />
-            <div>
-              <b>{{ primary }} · {{ fr[primary] }}</b>
-              <small
-                >{{
-                  scope.explicit
-                    ? '按消息指定的需求关联'
-                    : sampleVerify
-                      ? '复验样例已明确归属'
-                      : ids.length === 1
-                        ? '验收原文仅关联这一项需求'
-                        : ids.length + ' 条验收唯一共同关联的需求'
-                }}{{ !ids.length ? '，不推断覆盖验收条件' : '' }}</small
-              >
-            </div>
-          </div>
-          <template v-else>
-            <Choice label="主需求" v-model="form.primary" :options="frOptions" />
-            <small>{{
-              scope.common.length
-                ? '多个需求同时匹配，选择任务的主归属。'
-                : '没有共同需求。选择一个归属仅用于分组，各条款保留原始映射。'
-            }}</small>
-          </template>
-          <Button v-if="scope.historical" class="link18" variant="ghost" @click="confirmed = false"
-            >重新核对版本</Button
-          >
-        </div>
-      </template>
+      <div v-if="spec && !ids.length" class="field18">
+        <Label>主需求</Label>
+        <div v-if="suggested">{{ primary }} · {{ fr[primary] }}，未指定验收条件</div>
+        <Choice v-else v-model="form.primary" label="主需求" :options="frOptions" />
+      </div>
+      <Button v-if="spec && scope.historical" class="link18" variant="ghost" @click="confirmed = false"
+        >重新核对版本</Button
+      >
       <div v-if="kind === 'query'" class="compose-hint">仅查看我的待办。查询不会创建任务或发起执行。</div>
       <template v-else-if="kind === 'ops' || spec">
         <div class="field18">
-          <Label>执行工程<small>负责人 · 林舟</small></Label>
+          <b>交给谁</b>
+          <Label id="order-project" tabindex="-1"
+            >交办频道<small>{{ p.shared ? '按当前频道共享摘要' : '同步关闭 · 仅本机可见' }}</small></Label
+          >
+          <div class="primary18">{{ p.shared ? 'SCRM 研发群' : '仅在本机登记' }}</div>
+          <Label>执行工程</Label>
           <Choice
             v-if="!maintenance"
             v-model="project"
@@ -351,7 +379,63 @@ function proceed() {
           />
           <b v-else>{{ project }}</b>
           <small v-if="maintenance">pd-spec、scrm-frontend、scrm-backend、scrm-frontend-mobile</small>
-          <BotRoute :bot="bot" :purpose="purpose" />
+          <div class="pair23">
+            <div>
+              <Label>交付负责人</Label
+              ><Choice
+                v-model="form.lead"
+                label="交付负责人"
+                :options="p.shared ? { 林舟: '林舟 · 研发', 顾言: '顾言 · 测试' } : { 林舟: '林舟 · 研发' }"
+              />
+            </div>
+          </div>
+          <details><summary>更多执行设置 · {{ form.duty }} · {{ form.deferBot ? '暂不关联助手' : bot }}</summary>
+            <div>
+              <Label>交付职责</Label
+              ><Choice
+                v-model="form.duty"
+                label="交付职责"
+                :options="{ 联调验证: '联调验证', 工程核对: '工程核对', 材料审查: '材料审查' }"
+              />
+            </div>
+          <Label>执行助手<small>登记时不启动</small></Label>
+          <div class="purpose18">
+            <Button variant="ghost" :aria-pressed="!form.deferBot" @click="form.deferBot = false">{{
+              spec ? '测试 Bot' : p.defaultOps
+            }}</Button>
+            <Button variant="ghost" :aria-pressed="form.deferBot" @click="form.deferBot = true"
+              >暂不关联</Button
+            >
+          </div>
+          <small v-if="form.deferBot">后续由负责人配置助手或安排人工接管。</small>
+          <BotRoute v-else :bot="bot" :purpose="purpose" />
+          </details>
+          <template v-if="spec">
+            <Label id="order-stop" tabindex="-1">怎样算完成</Label>
+            <div class="purpose18">
+              <Button
+                v-for="name in ['工程交付', '业务确认']"
+                :key="name"
+                variant="ghost"
+                :aria-pressed="form.endpoint === name"
+                @click="form.endpoint = name"
+                >{{ name }}</Button
+              >
+            </div>
+            <Textarea
+              v-if="form.endpoint === '业务确认'"
+              aria-label="业务确认分支"
+              v-model="form.branch"
+              rows="2"
+              maxlength="300"
+              placeholder="例如，仅确认取消后补建分支，其他场景另验"
+            />
+            <small>{{
+              form.endpoint === '工程交付'
+                ? '工程交付后可结束，验收结论保持不变。'
+                : '工程交付后等待有权人核实该分支，不能自动签收。'
+            }}</small>
+          </template>
         </div>
       </template>
       <div v-if="!selected && (kind === 'ops' || spec || form.output.length)" class="field18">
@@ -368,7 +452,8 @@ function proceed() {
           >{{ p.shared ? '范围有交集的团队任务' : '范围有交集的本机任务'
           }}<small>打开核对或独立登记</small></Label
         >
-        <Button v-for="t in related" :key="t.id" variant="outline" class="match18" @click="emit('open', t.id)"
+        <Button v-if="related.length > 2" variant="ghost" @click="showAll = !showAll">{{ showAll ? '收起' : '查看全部 · ' + related.length }}</Button>
+        <Button v-for="t in showAll ? related : related.slice(0,2)"  :key="t.id" variant="outline" class="match18" @click="emit('open', t.id)"
           ><span>#{{ t.id }} {{ t.title }}</span
           ><small>{{ status(t) }}</small
           ><ChevronRight
@@ -382,14 +467,52 @@ function proceed() {
         }}
       </div>
       <div class="field18">
-        <Label>交付目标</Label>
+        <Label
+          >交付目标<Button
+            class="edit23"
+            aria-label="修改交付目标"
+            variant="ghost"
+            @click="stage(false, '#intent')"
+            >修改</Button
+          ></Label
+        >
         <p class="read18">{{ goal }}</p>
       </div>
       <div class="field18">
-        <Label>预期成果</Label>
+        <Label
+          >预期成果<Button
+            class="edit23"
+            aria-label="修改预期成果"
+            variant="ghost"
+            @click="stage(false, '#order-result')"
+            >修改</Button
+          ></Label
+        >
         <p class="read18">{{ result }}</p>
       </div>
-      <ClauseScope :ids="ids" :historical="scope.historical" />
+      <div v-if="spec" class="field18">
+        <Label
+          >验收范围<Button
+            class="edit23"
+            aria-label="核对验收范围"
+            variant="ghost"
+            @click="stage(false, selected ? '#order-range' : '#intent')"
+            >核对范围</Button
+          ></Label
+        >
+        <ClauseScope v-if="ids.length" :ids="ids" :primary="primary" :historical="scope.historical" review />
+      </div>
+      <div class="field18">
+        <Label
+          >交付安排<Button
+            class="edit23"
+            aria-label="修改交付安排"
+            variant="ghost"
+            @click="stage(false, '#order-project')"
+            >修改</Button
+          ></Label
+        >
+      </div>
       <dl class="facts18">
         <template v-if="spec"
           ><dt>来源规格</dt>
@@ -400,18 +523,37 @@ function proceed() {
         <dt>执行工程</dt>
         <dd>{{ project }}</dd>
         <dt>交付负责人</dt>
-        <dd>林舟</dd>
+        <dd>{{ form.lead }} · {{ form.duty }}</dd>
+        <dt>交付终点</dt>
+        <dd>
+          {{ spec ? form.endpoint : '工程交付'
+          }}{{ spec && form.endpoint === '业务确认' ? ' · ' + form.branch : ''
+          }}<Button
+            v-if="spec"
+            class="edit23"
+            variant="ghost"
+            aria-label="修改交付终点"
+            @click="stage(false, '#order-stop')"
+            >修改</Button
+          >
+        </dd>
         <dt>执行安排</dt>
-        <dd><BotRoute :bot="bot" :purpose="purpose" /></dd>
+        <dd>
+          <span v-if="form.deferBot">暂不关联 · 后续单独配置</span
+          ><BotRoute v-else :bot="bot" :purpose="purpose" />
+        </dd>
         <dt>登记后</dt>
-        <dd>待开始 · 0 次执行</dd>
+        <dd>待开始 · 0 次执行 · 不自动启动或签收</dd>
       </dl>
+      <Label v-if="duplicate" class="notice18">
+        <Checkbox v-model="independent" /> #{{ duplicate.id }} 同名或已覆盖全部范围，仍要独立登记
+      </Label>
       <p v-if="related.length" class="notice18">
-        独立登记一项工作。已有 {{ related.map((t) => '#' + t.id).join('、') }} 的进展和证据保持不变。
+        独立登记不继承已有 {{ related.length }} 项工作的成果或签收。
       </p>
     </template>
   </div>
-  <div class="compose-foot">
+  <footer class="compose-foot intake-footer">
     <div class="footnote18" aria-live="polite" :class="{ warn18: locked }">
       <TriangleAlert v-if="locked" />
       {{
@@ -425,34 +567,32 @@ function proceed() {
               : !p.enabled
                 ? '频道派发已关闭，可登记，不能启动 Bot。'
                 : review
-                  ? '仅模拟登记。启动只读工作需在任务详情另行确认。'
+                  ? '登记后待开始 · 0 次执行。启动需在详情另行确认。'
                   : (p.shared ? '团队共享摘要' : '仅研发端可见') + ' · 登记不会启动 Bot。')
       }}
     </div>
     <div class="footactions18">
       <Button v-if="review" variant="outline" @click="stage(false)"><ArrowLeft />返回修改</Button>
       <Button v-else variant="ghost" @click="emit('close')">取消</Button><span class="grow" />
-      <Button :disabled="locked" @click="proceed"
+      <Button :disabled="locked || (review && !!duplicate && !independent)" @click="proceed"
         >{{
           issue
             ? '待确认范围'
             : locked
               ? '研发端离线'
               : kind === 'query'
-                ? '查看我的待办'
+                ? '查看我的工作'
                 : previous
                   ? '继续已有任务'
                   : !review
                     ? '核对交办'
                     : related.length
-                      ? purpose === '只读复验'
-                        ? '另建独立复验'
-                        : '另建独立任务'
+                      ? '确认独立登记'
                       : p.shared
-                        ? '模拟发送并登记'
+                        ? '确认登记团队任务'
                         : '仅登记到本机'
         }}<ArrowRight
       /></Button>
     </div>
-  </div>
+  </footer>
 </template>

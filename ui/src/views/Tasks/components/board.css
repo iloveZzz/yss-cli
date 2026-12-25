@@ -278,7 +278,7 @@
   color: var(--acb-accent);
 }
 .acb-ac {
-  grid-template-columns: minmax(0, 2.5fr) minmax(90px, 0.6fr) minmax(70px, 0.5fr) minmax(100px, 1.4fr) 15px;
+  grid-template-columns: minmax(0, 2.5fr) minmax(90px, 0.6fr) minmax(70px, 0.5fr) minmax(100px, 1.4fr) 32px;
 }
 .acb-todo {
   grid-template-columns: minmax(0, 4fr) 140px 115px 90px;

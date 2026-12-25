@@ -347,6 +347,7 @@ export async function personalPlans(ctx: Context, identity: string, group: strin
     (!t.scope || snapshot.specs.some((s) => s.id === t.scope!.spec))
   if (cmd) {
     const a = cmd.action
+    if (!snapshot.members.some(m => m.id === snapshot.actor && m.roles.includes('manage'))) inaccessible()
     const prior = plans?.tasks.find((t) => t.id === cmd.task)
     if (a.kind === 'create' ? !a.personal : !prior || !available(prior)) inaccessible()
     const spec = a.kind === 'create' ? a.spec : prior?.scope?.spec

@@ -9,16 +9,16 @@ import AcceptanceBoard from './components/AcceptanceBoard.vue'
 const route = useRoute()
 const router = useRouter()
 const tabs = [
+  { value: 'inbox', label: '我的工作', icon: Inbox },
   { value: 'team', label: '团队任务', icon: FolderTree },
   { value: 'scope', label: '需求进展', icon: ListChecks },
-  { value: 'inbox', label: '我的待办', icon: Inbox },
 ] as const
-const view = computed(() => tabs.find(t => t.value === route.query.view)?.value ?? 'team')
+const view = computed(() => tabs.find(t => t.value === route.query.view)?.value ?? (route.query.work ? 'team' : 'inbox'))
 
 function selectView(value: string | number) {
   const next = tabs.find(t => t.value === value)?.value
   if (!next || next === view.value) return
-  void router.push({ query: { ...route.query, view: next === 'team' ? undefined : next, work: undefined, request: undefined } })
+  void router.push({ query: { ...route.query, view: next, work: undefined, request: undefined } })
 }
 </script>
 

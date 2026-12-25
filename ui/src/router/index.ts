@@ -137,7 +137,7 @@ router.beforeEach((to, from) => {
     return { path: '/repositories', query: { view, project, platform, q }, hash: to.hash }
   }
   if (to.path === '/tasks' && query.view === 'mine') {
-    return { path: '/tasks', query: { project: query.project, view: 'inbox' }, hash: to.hash }
+    return { path: '/tasks', query: { ...query, view: 'inbox' }, hash: to.hash }
   }
   if (to.path === '/specs') {
     for (const key of Object.keys(query)) {

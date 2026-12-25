@@ -31,8 +31,7 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
   // A transport failure hides the board. Restore page drafts only after rechecking access.
   let draftAccess = ''
   function accessKey(b: BoardSnapshot) {
-    return JSON.stringify([team(), b.identity, b.actor, b.members, b.projects, b.specs.map(s => [s.id, s.versions]),
-      b.channels.map(c => [c.id, c.team, c.sync, c.projects])])
+    return JSON.stringify([team(), b.identity, b.actor, b.members, b.projects, b.specs.map(s => [s.id, s.versions])])
   }
   const uncertain = shallowRef<BoardCommand>()
   // Keep unrelated answers through a task refresh. They never leave this board instance.
@@ -154,6 +153,7 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
       }
     } catch (e) {
       if (!request.signal.aborted) {
+        if (e instanceof ApiError && [401, 403, 404].includes(e.status)) draftEpoch.value++
         reader.value = undefined
         readError.value = errorMessage(e)
       }

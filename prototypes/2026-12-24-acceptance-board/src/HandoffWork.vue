@@ -34,7 +34,11 @@ function switchOwner() {
     </div>
     <div v-if="t.work.order && p.member === 'engineer'" class="order-receipt">
       <b>{{ t.work.order.purpose }} · {{ t.work.order.source }}</b>
-      <small>{{ t.work.order.version || '无规格' }} · 林舟负责 · {{ t.local ? '仅本机' : '团队可见' }}</small>
+      <small
+        >{{ t.work.order.version || '无规格' }} · {{ t.lead }}负责 · {{ t.work.order.duty }} ·
+        {{ t.local ? '仅本机' : '团队可见' }}</small
+      >
+      <p>交付终点　{{ t.work.order.endpoint }} {{ t.work.order.branch }}</p>
       <p>预期成果　{{ t.work.order.output }}</p>
       <small v-if="t.work.attempt === 0">已登记，尚未启动。下方确认仅授权本次只读执行。</small>
     </div>
@@ -54,18 +58,20 @@ function switchOwner() {
         </div>
       </template>
       <template v-else>
-        <b><ShieldCheck />{{ human ? '林舟已接管' : '只读执行 · ' + t.owner }}</b
-        ><small>限本次目标和工程。不修改文件，不提交或发布。</small>
-        <Button :disabled="!p.online || (!human && !p.enabled)" @click="emit('act', 'start', '')"
-          ><RotateCcw v-if="!human && t.work.mode === 'failed'" />{{
-            human ? '开始人工核对' : t.work.mode === 'failed' ? '原 Bot 重试' : '确认只读执行'
-          }}</Button
-        >
-        <b><ArrowRightLeft />换人接手</b>
+        <template v-if="t.owner !== '未配置'">
+          <b><ShieldCheck />{{ human ? '林舟已接管' : '只读执行 · ' + t.owner }}</b
+          ><small>限本次目标和工程。不修改文件，不提交或发布。</small>
+          <Button :disabled="!p.online || (!human && !p.enabled)" @click="emit('act', 'start', '')"
+            ><RotateCcw v-if="!human && t.work.mode === 'failed'" />{{
+              human ? '开始人工核对' : t.work.mode === 'failed' ? '原 Bot 重试' : '确认只读执行'
+            }}</Button
+          >
+        </template>
+        <b><ArrowRightLeft />{{ t.owner === '未配置' ? '选择执行者' : '换人接手' }}</b>
         <Choice label="接手成员" v-model="target" :options="options" />
         <small>保留任务编号、目标和历史。改派后再次确认执行。</small>
         <Button variant="outline" :disabled="!target" @click="switchOwner">{{
-          target === '林舟' ? '确认人工接管' : '确认改派'
+          target === '林舟' ? '确认人工接管' : t.owner === '未配置' ? '确认关联' : '确认改派'
         }}</Button>
       </template>
       <small v-if="!p.online || (!human && !p.enabled)" class="treeblocked"

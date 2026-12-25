@@ -254,7 +254,7 @@ watch(tab, async (next, before) => {
           </section>
         </TabsContent>
         <TabsContent value="clauses">
-          <ClauseReader :doc="reader" @locate="mention = $event" :local="!team" @resource="openResource" :focus="linked" :active="tab === 'clauses'"
+          <ClauseReader :doc="reader" :stale="!!error" @locate="mention = $event" :local="!team" @resource="openResource" :focus="linked" :active="tab === 'clauses'"
             @select="go('clauses', { clause: $event || undefined })" @source="source" @verify="verify" />
         </TabsContent>
         <TabsContent value="playbook">

@@ -187,7 +187,7 @@ const staticItems = computed<PaletteItem[]>(() => {
     { id: 'nav-homes', group: '导航', title: '产品 Home', subtitle: '本机设置 · 仓库地图与绑定', keywords: 'home 工程 绑定', icon: 'projects', run: () => go('/settings?section=homes') },
     { id: 'nav-specs', group: '导航', title: '规格', subtitle: '按标题、工程、正文或条款查找规格', keywords: 'specs 规格 需求 clauses FR AC 条款 验收', icon: 'specs', run: () => go('/specs') },
     { id: 'nav-wiki', group: '导航', title: '知识库', subtitle: '工程与产品 Wiki 文档', keywords: 'wiki docs 知识库 文档', icon: 'wiki', run: () => go('/wiki') },
-    { id: 'nav-tasks', group: '导航', title: '任务', subtitle: '团队任务、需求进展、我的待办', keywords: 'tasks 待办 需求 验收', icon: 'tasks', run: () => go('/tasks') },
+    { id: 'nav-tasks', group: '导航', title: '任务', subtitle: '我的工作、团队任务、需求进展', keywords: 'tasks 待办 待我处理 个人计划 已处理 需求 验收', icon: 'tasks', run: () => go('/tasks') },
     { id: 'nav-mr', group: '导航', title: '仓库 · PR/MR', subtitle: '合并请求列表', keywords: 'merge requests pr mr 合并请求', icon: 'mr', run: () => go('/merge-requests') },
     { id: 'nav-issues', group: '导航', title: '仓库 · 议题', subtitle: '问题与工单追踪', keywords: 'issues 工单 缺陷', icon: 'issues', run: () => go('/issues') },
     { id: 'nav-bots', group: '导航', title: 'Bot 工作区', subtitle: '助手、频道、对话画布', keywords: 'bots assistant agent 助手 频道 机器人', icon: 'bots', run: () => go('/bots') },

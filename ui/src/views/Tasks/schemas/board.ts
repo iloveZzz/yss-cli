@@ -9,7 +9,7 @@ export const choices = (items: string[]) => items.map((value) => ({ value, label
 export const names = (items: { id: string; name: string }[]) => items.map((p) => ({ value: p.id, label: p.name }))
 export const person = (id: string) => (id === 'local' ? '我' : id)
 export const executor = (t: Work, b: BoardSnapshot) =>
-  t.executor === 'human'
+  t.personal ? '由我跟进' : t.executor === 'human'
     ? '人工'
     : (b.channels.find((c) => c.id === t.channel)?.members.find((m) => m.id === t.executor)?.name ??
       t.attempts.find((r) => r.bot === t.executor)?.actor ??
@@ -20,7 +20,7 @@ export const removed = (c: Clause) =>
 export function progress(tasks: Work[], reader: Reader) {
   const links = new Map<string, Work[]>()
   for (const t of tasks) {
-    if (!t.shared || t.personal || t.scope?.spec !== reader.specId || t.scope.version !== reader.version) continue
+    if (!t.shared || t.hidden || t.unsynced || t.personal || t.scope?.spec !== reader.specId || t.scope.version !== reader.version) continue
     for (const id of t.scope.clauses) links.set(id, [...(links.get(id) ?? []), t])
   }
   return reader.acs.map((c) => {

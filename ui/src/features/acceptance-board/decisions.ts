@@ -3,7 +3,7 @@ import type { BoardSnapshot, Decision, Work } from '@/services/acceptance-board'
 export const decisionKey = (d: Decision) => d.id + '/' + d.revision
 export const draftKey = (t: Work, d: Decision) => JSON.stringify([t.id, d.id, d.revision])
 export const canManage = (t: Work, b: BoardSnapshot) =>
-  !t.unsynced && (t.personal || b.members.some(m => m.id === b.actor && m.roles.includes('manage'))) &&
+  !t.unsynced && b.members.some(m => m.id === b.actor && m.roles.includes('manage')) &&
   [t.creator, t.owner].includes(b.actor)
 
 export const hasPendingRequest = (t: Work) =>

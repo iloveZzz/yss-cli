@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { ChevronRight, UserRoundPlus, FolderTree, ListChecks } from '@lucide/vue'
 import { finish, owners, type Task } from './model'
 import WorkState from './WorkState.vue'
-const props = defineProps<{ items: Task[]; childrenOnly?: boolean }>()
+const props = defineProps<{ items: Task[]; childrenOnly?: boolean; highlight?: number }>()
 defineEmits<{ open: [id: number]; locate: [] }>()
 const direct = computed(() => props.items.filter((t) => t.parent))
 const done = computed(() => direct.value.filter(finish).length)
@@ -34,7 +34,8 @@ const nested = (t: Task) => !props.childrenOnly && props.items.some((x) => x.id 
         :key="item.id"
         variant="ghost"
         class="d21-task"
-        :class="{ nested: nested(item) }"
+        :data-task="item.id"
+        :class="{ nested: nested(item), created23: highlight === item.id }"
         @click="$emit('open', item.id)"
       >
         <span class="d21-face" :title="item.owner">

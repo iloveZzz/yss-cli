@@ -1,20 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import {
-  ChevronDown,
-  ChevronRight,
-  FileText,
-  Archive,
-  CircleDashed,
-  CircleDot,
-  History,
-  TriangleAlert,
-  FolderTree,
-} from '@lucide/vue'
+import { ChevronDown, ChevronRight, FileText, Check, Minus } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { fr, type AC, type Task } from './model'
 import { summary, scopeStates } from './progress'
+import QuickActions from './QuickActions.vue'
 import type { Pilot } from './pilot'
 const props = defineProps<{
   items: AC[]
@@ -25,7 +16,7 @@ const props = defineProps<{
   state: (a: AC) => string
   linked: (id: string) => Task[]
 }>()
-defineEmits<{ open: [a: AC]; toggle: [id: string] }>()
+defineEmits<{ quick: [id: string, mode: string]; open: [a: AC]; toggle: [id: string] }>()
 const folded = defineModel<string[]>('folded', { required: true })
 function toggleGroup(k: string) {
   folded.value = folded.value.includes(k) ? folded.value.filter((id) => id !== k) : [...folded.value, k]
@@ -56,6 +47,7 @@ const groups = computed(() => {
       return {
         key,
         rows,
+        ids: rows.filter(({ a }) => !a.excluded).map(({ a }) => a.id),
         linked: rows.filter((r) => r.n > 0).length,
         active: rows.filter(({ a }) => rank(a) === 0).length,
       }
@@ -67,71 +59,88 @@ const groups = computed(() => {
         a.key.localeCompare(b.key),
     )
 })
+function selection(ids: string[]) {
+  const count = ids.filter((id) => props.chosen.includes(id)).length
+  return count === 0 ? false : count === ids.length ? true : 'indeterminate'
+}
 </script>
 <template>
-  <div class="requirements">
-    <div class="req-columns">
+  <div class="acb-table">
+    <div class="acb-grid acb-ac acb-head">
       <span>需求 / 验收条件</span><span>工作状态</span><span>团队任务</span><span>进展与验收依据</span>
       <Button
         variant="ghost"
-        class="compact"
+        class="fold-all"
+        :aria-label="groups.every((g) => folded.includes(g.key)) ? '全部展开' : '全部收起'"
+        :title="groups.every((g) => folded.includes(g.key)) ? '全部展开' : '全部收起'"
         @click="folded = groups.every((g) => folded.includes(g.key)) ? [] : groups.map((g) => g.key)"
-        >{{ groups.every((g) => folded.includes(g.key)) ? '全部展开' : '全部收起' }}</Button
       >
-    </div>
-    <section v-for="g in groups" :key="g.key" class="fr-group">
-      <Button
-        variant="ghost"
-        class="fr-title"
-        :aria-expanded="!folded.includes(g.key)"
-        @click="toggleGroup(g.key)"
-      >
-        <component :is="folded.includes(g.key) ? ChevronRight : ChevronDown" /><FileText />
-        <span v-if="fr[g.key]">{{ g.key }}</span><b>{{ fr[g.key] || '本期移出' }}</b
-        ><small>{{ g.rows.length }} 条</small>
-        <em v-if="g.key !== 'removed'" class="frmeter22" :title="'当前分组中有团队任务的验收条款占比'"
-          ><span class="meter22" aria-hidden="true"
-            ><i :style="{ width: (100 * g.linked) / g.rows.length + '%' }" /></span
-          >{{ g.linked }}/{{ g.rows.length }} 已关联</em
-        >
+        <component :is="groups.every((g) => folded.includes(g.key)) ? ChevronRight : ChevronDown" />
       </Button>
+    </div>
+    <section v-for="g in groups" :key="g.key" class="acb-scope-tree" role="group" :aria-label="g.key">
+      <div class="acb-group acb-scope-group">
+        <Checkbox
+          v-if="!readonly"
+          :aria-label="'全选 ' + g.key + ' 当前筛选的验收条款'"
+          :disabled="!g.ids.length"
+          :model-value="selection(g.ids)"
+          @update:model-value="
+            (checked) =>
+              g.ids
+                .filter((id) => chosen.includes(id) !== (checked === true))
+                .forEach((id) => $emit('toggle', id))
+          "
+        >
+          <Minus v-if="selection(g.ids) === 'indeterminate'" /><Check v-else />
+        </Checkbox>
+        <Button variant="ghost" :aria-expanded="!folded.includes(g.key)" @click="toggleGroup(g.key)">
+          <span class="acb-scope-name"
+            ><component :is="folded.includes(g.key) ? ChevronRight : ChevronDown" /><FileText
+              class="accent"
+            />
+            <span>{{ g.key === 'removed' ? '本期移出' : g.key + ' ' + fr[g.key] }}</span></span
+          >
+          <small class="acb-scope-count"
+            ><progress :max="g.rows.length" :value="g.linked" aria-hidden="true" />{{ g.linked }}/{{
+              g.rows.length
+            }}
+            已关联</small
+          >
+        </Button>
+      </div>
       <template v-if="!folded.includes(g.key)">
         <div
-          class="clause"
           v-for="{ a, n, detail } in g.rows"
           :key="a.id"
-          :class="{ picked: chosen.includes(a.id) }"
+          class="acb-grid acb-ac acb-row"
+          :class="{ 'is-selected': chosen.includes(a.id) }"
+          @click.self="$emit('open', a)"
         >
-          <Checkbox
-            v-if="!readonly"
-            :disabled="a.excluded"
-            :aria-label="'选择 ' + a.id"
-            :model-value="chosen.includes(a.id)"
-            @update:model-value="$emit('toggle', a.id)"
-          />
-          <Button variant="ghost" class="actitle" @click="$emit('open', a)">
-            <span class="clause-title"
-              ><small>{{ a.id }}</small
-              ><span>{{ a.title.replace('【已裁剪/延后】', '') }}</span
-              ><small v-if="a.fr.length > 1" :title="a.fr.join('、')"
-                >另 {{ a.fr.length - 1 }} 项需求</small
-              ></span
-            >
-            <span class="flag scope22" :class="['f1', 'f0', 'f4', 'f0'][scopeStates.indexOf(state(a))]"
-              ><component
-                :is="[CircleDot, CircleDashed, History, Archive][scopeStates.indexOf(state(a))]"
-              />{{ state(a) }}</span
-            >
-            <span class="related-count" :class="{ absent: !n }"
-              ><FolderTree v-if="n" />{{ n ? n + ' 项' : '' }}</span
-            >
-            <span
-              class="insight"
-              :class="{ issue: detail.includes('失败') || detail.includes('异常'), absent: !detail }"
-              ><TriangleAlert v-if="detail.includes('失败') || detail.includes('异常')" />{{ detail }}</span
-            >
-            <ChevronRight />
-          </Button>
+          <div class="acb-line" @click.self="$emit('open', a)">
+            <Checkbox
+              v-if="!readonly"
+              :disabled="a.excluded"
+              :aria-label="'选择 ' + a.id"
+              :model-value="chosen.includes(a.id)"
+              @update:model-value="$emit('toggle', a.id)"
+            />
+            <Button variant="ghost" :data-clause="a.id" @click="$emit('open', a)"
+              ><small>{{ a.id }}</small>
+              <span
+                >{{ a.title.replace('【已裁剪/延后】', '') }}
+                <small v-if="a.fr.length > 1" :title="a.fr.join('、')"
+                  >另 {{ a.fr.length - 1 }} 项需求</small
+                ></span
+              >
+            </Button>
+          </div>
+          <span @click="$emit('open', a)"
+            ><b class="acb-badge" :data-stage="state(a)">{{ state(a) }}</b></span
+          >
+          <span @click="$emit('open', a)">{{ n ? n + ' 项' : '—' }}</span>
+          <span @click="$emit('open', a)">{{ detail || '—' }}</span>
+          <QuickActions v-if="!readonly && !a.excluded" :id="a.id" @choose="$emit('quick', a.id, $event)" />
         </div>
       </template>
     </section>

@@ -4,83 +4,10 @@ import { linkReferencedProducts } from './board-adoption.js'
 export { command } from './board-command.js'
 import { attemptFinished, attemptHalted, repairCount, reviewConflict, branchKey, type Signoff, isAdoptionProduct, supersedes } from '../../../protocol/acceptance-board.js'
 import type { BoardCommand, BoardState, Decision, Scope, Work } from '../../../protocol/acceptance-board.js'
-import type { ReaderClause, SpecReader } from '../../../protocol/spec-reader.js'
+import { bind, conditionsChanged, impact, subset } from './board-scope.js'
+export { impact, removed } from './board-scope.js'
 import { conflict, fingerprint, inaccessible } from './team-protocol.js'
 
-const subset = (small: string[], big: string[]) => small.every((id) => big.includes(id))
-export function removed(c: ReaderClause) {
-  return (
-    /^(?:本期)?(?:移出|已移出|裁剪|延后|不纳入本期)(?:[\s·：:，、（]|$)/.test(c.title.trim()) ||
-    c.cells?.some((v, i) => /^(本期范围|状态|适用性)$/.test(c.headers?.[i] ?? '') && /^(移出|裁剪|延后|不适用)$/.test(v)) === true
-  )
-}
-function resolve(view: SpecReader | undefined, clauses: string[], primary: string): Scope {
-  if (!view?.version || !view.text || (!clauses.length && !primary)) conflict('请核实原版规格和完整条款。')
-  const one = (rows: ReaderClause[], id: string) => {
-    const found = rows.filter((c) => c.id === id)
-    if (found.length !== 1 || view.issues?.some((i) => i.clauseId === id)) conflict(id + ' 原文缺失或有冲突。')
-    return found[0]
-  }
-  const acs = clauses.map((id) => one(view.acs, id))
-  if (acs.some((c) => removed(c) || !c.frRefs?.length)) conflict('条款已移出或未核实对应需求。')
-  const requirements = [...new Set(acs.length ? acs.flatMap((c) => c.frRefs!) : [primary])]
-  const frs = requirements.map((id) => one(view.frs, id))
-  const common = requirements.filter((id) => acs.every((c) => c.frRefs!.includes(id)))
-  const main = primary || (common.length === 1 ? common[0] : '')
-  if (!(common.length ? common : requirements).includes(main)) conflict('请核对主需求归属及每条验收的对应需求。')
-  const selected = [...frs, ...acs]
-  // Exclude other numbered clauses, never common prose, dependencies or exclusions.
-  const shared = view.text
-    .split(/\r?\n/)
-    .filter((line) => !/^\s*\|\s*[`*]*(?:AC|FR)-[A-Z0-9]+-\d+/.test(line))
-    .map((line) => line.trim())
-    .filter(Boolean)
-  const basis = fingerprint([view.sourcePath, shared, selected.map((c) => [c.id, c.title, c.summary, c.cells, c.frRefs])])
-  return {
-    spec: view.specId,
-    version: view.version,
-    path: view.sourcePath ?? view.title,
-    clauses,
-    requirements,
-    primary: main,
-    basis,
-    lines: selected.map(({ id, line, frRefs }) => ({ id, line, frRefs })),
-  }
-}
-function bind(ctx: BoardContext, input: Pick<Scope, 'spec' | 'version' | 'primary' | 'clauses'>, message: string) {
-  const ids = [...new Set(message.match(/(?:AC|FR)(?:-[A-Z0-9]+)+/gi) ?? [])].map((x) => x.toUpperCase())
-  if (!input.spec) {
-    if (ids.length || input.version || input.primary || input.clauses.length || /规格|\bspec\b|旧版/i.test(message))
-      conflict('涉及规格，请选择可核实的原件及版本。')
-    return
-  }
-  const view = ctx.reader(input.spec, input.version)
-  if (!input.version || view?.version !== input.version) conflict('指定版本无法核实，请选择原件。')
-  if (/旧版|上版|历史版本/.test(message) && ctx.reader(input.spec)?.version === input.version)
-    conflict('旧版有歧义，请核对版本和全部条款。')
-  const scope = resolve(view, input.clauses, input.primary)
-  if (
-    !subset(ids, [...scope.clauses, ...scope.requirements]) ||
-    ids.some((i) => i.startsWith('FR-') && i !== scope.primary) ||
-    ids.some((i) => i.startsWith('FR-') && !scope.clauses.every((ac) => scope.lines.find((c) => c.id === ac)?.frRefs?.includes(i)))
-  )
-    conflict('消息和所选条款不一致，请核实全部编号。')
-  return scope
-}
-const conditionsChanged = '条款、对应需求或共同条件变化，请重新核实范围'
-export function impact(ctx: BoardContext, scope?: Scope) {
-  if (!scope) return {}
-  try {
-    const view = ctx.reader(scope.spec)
-    if (view?.version === scope.version) return {}
-    if (ctx.reader(scope.spec, scope.version)?.version !== scope.version) return { blocked: '原版无法核实，暂停相关动作' }
-    const current = resolve(view, scope.clauses, scope.primary)
-    if (current.basis === scope.basis) return { comparison: '条款、映射和共同条件一致，沿用原版' }
-    return { blocked: conditionsChanged }
-  } catch {
-    return { blocked: '来源、条款或适用范围无法核实' }
-  }
-}
 function contains(parent: Work, child: Work) {
   const a = parent.scope,
     b = child.scope
@@ -208,6 +135,35 @@ function checkParent(ctx: BoardContext, tasks: Work[], task: Work, parent: strin
     visited.add(parent)
     parent = up.parent
   }
+}
+function checkMove(ctx: BoardContext, tasks: Work[], root: Work, move: Extract<BoardCommand['action'], { kind: 'move' }>) {
+  if (move.parent === root.parent) conflict('位置未变化。')
+  const target = tasks.find(w => w.id === move.parent)
+  if (move.parent && (!target || !permitted(ctx, target, 'manage') || !target.personal ||
+      impact(ctx, target.scope).blocked || (move.targetRevision !== undefined && move.targetRevision !== target.revision)))
+    conflict('上级已变化或不可用，请重新选择。')
+  checkParent(ctx, tasks, root, move.parent)
+  const children = new Map<string, Work[]>()
+  for (const t of tasks) {
+    if (!children.has(t.parent)) children.set(t.parent, [])
+    children.get(t.parent)!.push(t)
+  }
+  const seen = new Set([root.id])
+  const pending = [root]
+  while (pending.length) {
+    const parent = pending.pop()!
+    for (const child of children.get(parent.id) ?? []) {
+      if (seen.has(child.id) || !permitted(ctx, child, 'manage') || !contains(parent, child) ||
+          impact(ctx, child.scope).blocked || (target && !contains(target, child)))
+        conflict('下级范围已变化或不可用，请重新核对。')
+      seen.add(child.id)
+      pending.push(child)
+    }
+  }
+  seen.delete(root.id)
+  const expected = move.descendants && new Set(move.descendants)
+  if (expected && (seen.size !== expected.size || [...seen].some(id => !expected.has(id))))
+    conflict('随行下级已变化，请重新核对。')
 }
 function checkReviewer(state: BoardState, t: Work, executor: string) {
   if (reviewConflict(state.tasks,t,executor)) conflict('同一交付范围的实现者不能独立审查。')
@@ -340,7 +296,11 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
       (a.personal && (a.owner !== actor || a.channel || a.needsAcceptance))
     )
       inaccessible()
-    const scope = bind(ctx, a, a.title + ' ' + a.product)
+    const parent = a.personal && a.parent ? state.tasks.find(w => w.id === a.parent) : undefined
+    if (a.personal && a.parent && (!parent?.personal || !permitted(ctx, parent, 'manage'))) inaccessible()
+    if (parent && (parent.stage === '已结束' || impact(ctx, parent.scope).blocked ||
+        parent.scope?.primary !== a.primary || !a.clauses.length)) conflict('上级已变化，请核对上级范围。')
+    const scope = bind(ctx, a, a.title + ' ' + a.product, !!parent)
     if (!scope?.clauses.length && a.needsAcceptance) conflict('工程维护按成果交接，业务签收须指定验收条款。')
     if (a.signoffs && !a.needsAcceptance) inaccessible()
     t = {
@@ -424,7 +384,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
       }
       case 'move':
         if (!t.personal) inaccessible()
-        checkParent(ctx, state.tasks, t, a.parent)
+        checkMove(ctx, state.tasks, t, a)
         t.parent = a.parent
         label = '调整个人计划上级'
         break
@@ -450,7 +410,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
                   !entry || entry.revision!==child.revision || active(child) || child.stage==='已结束' ||
                   !permitted(ctx,child,'manage') || ![child.owner,child.creator].includes(actor))
                 conflict('下级范围、权限或执行状态已变化，请重新核实。')
-              const target=bind(ctx,{...child.scope,version:scope.version},'')
+              const target = bind(ctx, { ...child.scope, version: scope.version }, '', child.personal)
               if (!target) conflict('请核实下级范围。')
               changes.set(child,target)
             }
@@ -480,6 +440,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         break
       }
       case 'stage':
+        if (t.personal && t.stage === '等待中' && a.result === '成功') conflict('请先解除等待，再确认完成。')
         if (active(t) && a.result !== '取消' && (a.stage !== '等待中' || t.attempts.some(r =>
             attemptHalted(r.status) && !attemptFinished(r.status)))) conflict('原执行尚未核清退出。')
         if ((ended && a.stage !== '待开始') || (a.stage === '已结束') !== !!a.result) conflict('请核实结束原因或明确续办。')

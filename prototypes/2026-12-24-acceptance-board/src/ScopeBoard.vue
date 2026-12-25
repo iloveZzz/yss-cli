@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuickActions from './QuickActions.vue'
 import type { Pilot } from './pilot'
 import { computed } from 'vue'
 import { CircleDashed, CircleDot, History, Archive, FolderTree, Layers3, ChevronRight } from '@lucide/vue'
@@ -14,7 +15,7 @@ const props = defineProps<{
   state: (a: AC) => string
   linked: (id: string) => Task[]
 }>()
-defineEmits<{ open: [a: AC]; toggle: [id: string] }>()
+defineEmits<{ quick: [id: string, mode: string]; open: [a: AC]; toggle: [id: string] }>()
 const icons = [CircleDot, CircleDashed, History, Archive]
 const columns = computed(() =>
   scopeStates.map((label, i) => ({
@@ -44,6 +45,7 @@ const columns = computed(() =>
             @update:model-value="$emit('toggle', a.id)"
           /><span>{{ a.id }}</span>
           <div class="grow" />
+          <QuickActions v-if="!readonly && !a.excluded" :id="a.id" @choose="$emit('quick', a.id, $event)" />
           <span class="frtotal22"><Layers3 />{{ a.fr.length }} 项需求</span>
         </div>
         <Button variant="ghost" class="acopen" @click="$emit('open', a)">

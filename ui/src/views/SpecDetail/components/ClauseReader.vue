@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { defineAsyncComponent, computed, nextTick, ref, watch } from 'vue'
 import { useElementSize } from '@vueuse/core'
 import { AlignLeft, ArrowLeft, ArrowUpRight, BookOpenCheck, CheckSquare, ChevronRight, Crosshair,
   FileText, GitFork, Link2, ListTree, Quote, TextSearch } from '@lucide/vue'
@@ -17,7 +17,8 @@ import archive from './art/archive.svg?inline'
 import spec from './art/spec.svg?inline'
 import note from './art/note.svg?inline'
 
-const props = defineProps<{ doc: Reader; focus: string; active: boolean; local: boolean }>()
+const AcceptanceBoard = defineAsyncComponent(() => import('../../Tasks/components/AcceptanceBoard.vue'))
+const props = defineProps<{ stale?: boolean; doc: Reader; focus: string; active: boolean; local: boolean }>()
 const emit = defineEmits<{ resource: [path: string, fragment: string]; source: [id: string, line?: number]; locate: [row: SourceMention]; verify: [id: string, question?: Question]; select: [id: string] }>()
 type Kind = 'frs' | 'acs'
 const kind = ref<Kind>(props.doc.frs.length || !props.doc.acs.length ? 'frs' : 'acs')
@@ -220,6 +221,9 @@ watch(() => props.doc, (next, previous) => {
             <h2>{{ label(current) }}</h2>
           </div>
           <div class="reader-actions">
+            <AcceptanceBoard v-if="active && doc.version && !stale && (local || doc.projectId)"
+              :key="JSON.stringify([doc.specId, doc.version, doc.projectId])" view="scope" :active="active"
+              :reading="{ doc, clause: current.id, requirement: fr, team: local ? '' : doc.projectId! }" />
             <Button v-if="doc.text" variant="outline" size="sm" @click="emit('source',current.id)"><Crosshair />定位正文</Button>
             <Button variant="outline" size="sm" @click="showSummary"><TextSearch />相关查证</Button>
             <Button size="sm" data-reader-verify @click="emit('verify',current.id,'tests')"><BookOpenCheck />查实测</Button>

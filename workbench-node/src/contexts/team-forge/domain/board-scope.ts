@@ -1,0 +1,100 @@
+import type { BoardContext } from './board-context.js'
+import type { Scope } from '../../../protocol/acceptance-board.js'
+import type { ReaderClause, SpecReader } from '../../../protocol/spec-reader.js'
+import { conflict, fingerprint } from './team-protocol.js'
+
+export const subset = (small: string[], big: string[]) => small.every((id) => big.includes(id))
+export function removed(c: ReaderClause) {
+  return (
+    /^(?:本期)?(?:移出|已移出|裁剪|延后|不纳入本期)(?:[\s·：:，、（]|$)/.test(c.title.trim()) ||
+    c.cells?.some(
+      (v, i) => /^(本期范围|状态|适用性)$/.test(c.headers?.[i] ?? '') && /^(移出|裁剪|延后|不适用)$/.test(v),
+    ) === true
+  )
+}
+function resolve(view: SpecReader | undefined, clauses: string[], primary: string, inherited = false): Scope {
+  if (!view?.version || !view.text || (!clauses.length && !primary)) conflict('请核实原版规格和完整条款。')
+  const one = (rows: ReaderClause[], id: string) => {
+    const found = rows.filter((c) => c.id === id)
+    if (found.length !== 1 || view.issues?.some((i) => i.clauseId === id)) conflict(id + ' 原文缺失或有冲突。')
+    return found[0]
+  }
+  const acs = clauses.map((id) => one(view.acs, id))
+  if (acs.some((c) => removed(c) || !c.frRefs?.length)) conflict('条款已移出或未核实对应需求。')
+  const requirements = [...new Set(acs.length ? acs.flatMap((c) => c.frRefs!) : [primary])]
+  // The group belongs to the parent, even when a subset only cites another FR.
+  if (inherited && primary && !requirements.includes(primary)) requirements.push(primary)
+  const frs = requirements.map((id) => one(view.frs, id))
+  const common = requirements.filter((id) => acs.every((c) => c.frRefs!.includes(id)))
+  const main = primary || (common.length === 1 ? common[0] : '')
+  if (!inherited && !(common.length ? common : requirements).includes(main))
+    conflict('请核对主需求归属及每条验收的对应需求。')
+  const selected = [...frs, ...acs]
+  // Exclude other numbered clauses, never common prose, dependencies or exclusions.
+  const shared = view.text
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*\|\s*[`*]*(?:AC|FR)-[A-Z0-9]+-\d+/.test(line))
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const basis = fingerprint([
+    view.sourcePath,
+    shared,
+    selected.map((c) => [c.id, c.title, c.summary, c.cells, c.frRefs]),
+  ])
+  return {
+    spec: view.specId,
+    version: view.version,
+    path: view.sourcePath ?? view.title,
+    clauses,
+    requirements,
+    primary: main,
+    basis,
+    lines: selected.map(({ id, line, frRefs }) => ({ id, line, frRefs })),
+  }
+}
+export function bind(
+  ctx: BoardContext,
+  input: Pick<Scope, 'spec' | 'version' | 'primary' | 'clauses'>,
+  message: string,
+  inherited = false,
+) {
+  const ids = [...new Set(message.match(/(?:AC|FR)(?:-[A-Z0-9]+)+/gi) ?? [])].map((x) => x.toUpperCase())
+  if (!input.spec) {
+    if (ids.length || input.version || input.primary || input.clauses.length || /规格|\bspec\b|旧版/i.test(message))
+      conflict('涉及规格，请选择可核实的原件及版本。')
+    return
+  }
+  const view = ctx.reader(input.spec, input.version)
+  if (!input.version || view?.version !== input.version) conflict('指定版本无法核实，请选择原件。')
+  if (/旧版|上版|历史版本/.test(message) && ctx.reader(input.spec)?.version === input.version)
+    conflict('旧版有歧义，请核对版本和全部条款。')
+  const scope = resolve(view, input.clauses, input.primary, inherited)
+  if (
+    !subset(ids, [...scope.clauses, ...scope.requirements]) ||
+    ids.some((i) => i.startsWith('FR-') && i !== scope.primary) ||
+    ids.some(
+      (i) =>
+        i.startsWith('FR-') && !scope.clauses.every((ac) => scope.lines.find((c) => c.id === ac)?.frRefs?.includes(i)),
+    )
+  )
+    conflict('消息和所选条款不一致，请核实全部编号。')
+  return scope
+}
+export const conditionsChanged = '条款、对应需求或共同条件变化，请重新核实范围'
+export function impact(ctx: BoardContext, scope?: Scope) {
+  if (!scope) return {}
+  try {
+    const view = ctx.reader(scope.spec)
+    if (view?.version === scope.version) return {}
+    if (ctx.reader(scope.spec, scope.version)?.version !== scope.version)
+      return { blocked: '原版无法核实，暂停相关动作' }
+    const inherited = scope.clauses.some(
+      (id) => scope.lines.find((line) => line.id === id)?.frRefs?.includes(scope.primary) === false,
+    )
+    const current = resolve(view, scope.clauses, scope.primary, inherited)
+    if (current.basis === scope.basis) return { comparison: '条款、映射和共同条件一致，沿用原版' }
+    return { blocked: conditionsChanged }
+  } catch {
+    return { blocked: '来源、条款或适用范围无法核实' }
+  }
+}

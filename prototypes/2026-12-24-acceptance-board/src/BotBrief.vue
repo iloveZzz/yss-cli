@@ -3,17 +3,7 @@ import { computed, ref, nextTick } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  FileSearch,
-  ShieldCheck,
-  GitCompareArrows,
-  Copy,
-  ArrowRight,
-  ChevronRight,
-  FileText,
-  LockKeyhole,
-  Check,
-} from '@lucide/vue'
+import { Copy, ArrowRight, ChevronRight, FileText, Check } from '@lucide/vue'
 import ClauseScope from './ClauseScope.vue'
 import { templates, draftText, type Draft } from './compose'
 import { type Task, status } from './model'
@@ -22,11 +12,10 @@ const draft = defineModel<Draft>({ required: true })
 const emit = defineEmits<{ convert: []; close: []; open: [id: number] }>()
 const item = computed(() => draft.value.variants[draft.value.purpose])
 const text = computed(() => draftText(draft.value, props.ids))
+const edit = ref(false)
 const ready = computed(() => item.value.goal.trim() && item.value.output.trim())
-const matches = computed(() =>
-  props.tasks.filter((t) => !t.parent && t.ids.some((id) => props.ids.includes(id))),
-)
-const preview = ref(false),
+const matches = computed(() => props.tasks.filter((t) => t.ids.some((id) => props.ids.includes(id))))
+const preview = computed({ get: () => draft.value.preview, set: (v: boolean) => (draft.value.preview = v) }),
   node = ref<HTMLElement>(),
   copied = ref(''),
   fallback = ref(false)
@@ -52,23 +41,31 @@ async function copy() {
 }
 </script>
 <template>
-  <div class="compose-body">
-    <div class="compose-hint"><LockKeyhole />草稿仅留在本页。复制不会发送、建任务或启动 Bot。</div>
-    <div class="field18">
-      <Label>草稿用途</Label>
-      <div class="purpose18">
-        <Button
-          v-for="(opt, key) in templates"
-          :key="key"
-          variant="ghost"
-          :aria-pressed="draft.purpose === key"
-          @click="draft.purpose = key"
-          ><component :is="{ check: FileSearch, verify: ShieldCheck, compare: GitCompareArrows }[key]" />{{
-            opt.label
-          }}</Button
-        >
-      </div>
+  <div class="acb-scroll intake compose-body">
+    <div class="purpose18 intake-purpose" role="group" aria-label="草稿用途">
+      <Button
+        v-for="(opt, key) in templates"
+        :key="key"
+        variant="ghost"
+        :aria-pressed="draft.purpose === key"
+        @click="draft.purpose = key"
+        >{{ opt.label }}</Button
+      >
     </div>
+    <Button
+      class="link18 preview-toggle"
+      :aria-label="preview ? '收起全文' : '预览完整草稿'"
+      variant="ghost"
+      :aria-expanded="preview"
+      @click="preview = !preview"
+      ><FileText />{{ preview ? '草稿全文 · 实时预览' : '预览完整草稿' }}<span class="grow" /><small
+        >{{ text.length }} 字</small
+      ><ChevronRight
+    /></Button>
+    <pre ref="node" v-if="preview" class="full18">{{ text }}</pre>
+    <ClauseScope :ids="ids" />
+    <Button variant="ghost" @click="edit = !edit">{{ edit ? '收起编辑' : '修改说明和预期成果' }}</Button>
+    <template v-if="edit || !ready">
     <div class="field18">
       <Label for="brief"
         >给 Bot 的说明<small>{{ item.goal.length }} / 1200</small></Label
@@ -76,7 +73,7 @@ async function copy() {
       <Textarea
         id="brief"
         v-model="item.goal"
-        rows="3"
+        rows="2"
         maxlength="1200"
         placeholder="要核对什么？请说明场景与边界。"
       />
@@ -91,21 +88,8 @@ async function copy() {
         placeholder="例如，按验收条款列出证据和缺口"
       />
     </div>
-    <div class="field18">
-      <Label>引用范围<small>自动附上来源和关联需求</small></Label>
-      <ClauseScope :ids="ids" />
-    </div>
-    <Button
-      class="link18 preview-toggle"
-      :aria-label="preview ? '收起全文' : '预览完整草稿'"
-      variant="ghost"
-      :aria-expanded="preview"
-      @click="preview = !preview"
-      ><FileText />{{ preview ? '收起全文' : '预览完整草稿' }}<span class="grow" /><small
-        >{{ text.length }} 字</small
-      ><ChevronRight
-    /></Button>
-    <pre ref="node" v-if="preview" class="full18">{{ text }}</pre>
+
+    </template>
     <div class="field18" v-if="matches.length">
       <Label>范围有交集的团队任务</Label>
       <Button variant="outline" v-for="t in matches" :key="t.id" class="match18" @click="emit('open', t.id)"
@@ -115,7 +99,7 @@ async function copy() {
       /></Button>
     </div>
   </div>
-  <div class="compose-foot">
+  <footer class="compose-foot intake-footer">
     <div class="footnote18" aria-live="polite">
       {{
         !ready
@@ -124,15 +108,16 @@ async function copy() {
             ? '无法自动复制，请手动复制已展开的全文。'
             : copied === text
               ? '已复制全文，未发送。'
-              : '交办前需确认工程、主需求和执行范围。'
+              : '复制不会发送消息，转交办将使用独立副本。'
       }}
     </div>
     <div class="footactions18">
-      <Button variant="ghost" @click="emit('close')">暂存关闭</Button><span class="grow" />
-      <Button variant="outline" :disabled="!ready" @click="copy"
+      <Button variant="ghost" @click="emit('close')">返回</Button><span class="grow" />
+      <Button variant="outline" :disabled="!ready" @click="emit('convert')">转为交办<ArrowRight /></Button>
+      <Button :disabled="!ready" @click="copy"
         ><component :is="copied === text ? Check : Copy" />复制草稿</Button
       >
-      <Button :disabled="!ready" @click="emit('convert')">转为交办<ArrowRight /></Button>
+
     </div>
-  </div>
+  </footer>
 </template>

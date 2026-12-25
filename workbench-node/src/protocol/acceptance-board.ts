@@ -209,7 +209,7 @@ export type BoardAction =
       clauses: string[]
       reason: string
     }
-  | { kind: 'move'; parent: string }
+  | { kind: 'move'; parent: string; targetRevision?: number; descendants?: string[] }
   | { kind: 'remind'; done: boolean }
   | { kind: 'stage'; stage: Stage; reason: string; result?: Result }
   | { kind: 'verifyExit'; job: string; reason: string }

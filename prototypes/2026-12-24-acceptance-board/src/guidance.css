@@ -1,0 +1,345 @@
+/* P2.1: shared selection, return and personal planning. */
+.drawer[data-slot='sheet-content'] .drawerhead {
+  padding: 8px 52px 8px 12px;
+  min-height: 54px;
+  gap: 12px;
+  flex: none;
+}
+.drawer[data-slot] .drawerhead .back23[data-slot] {
+  height: auto;
+  min-height: 36px;
+  padding: 5px 8px;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--ap-link);
+  flex: none;
+}
+.drawer[data-slot='sheet-content'] > button.absolute:last-child {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  min-height: 36px;
+  height: 36px;
+  right: 9px;
+  top: 9px;
+  padding: 0;
+}
+.drawer[data-slot] .drawerhead [data-slot='sheet-title'] {
+  margin: 0;
+  white-space: normal;
+  line-height: 1.4;
+}
+.drawer[data-slot] .drawerhead p {
+  margin-left: auto;
+  white-space: normal;
+  text-align: right;
+}
+.drawer[data-slot] .drawerhead .back23:focus-visible,
+.picker23 fieldset label:has(:focus-visible),
+.drawer .edit23:focus-visible {
+  outline: 2px solid var(--ap-link);
+  outline-offset: 1px;
+}
+.drawer .plan23 input {
+  font-size: 13px;
+  min-height: 36px;
+}
+.drawer .plan23 textarea[data-slot] {
+  field-sizing: content;
+  resize: none;
+  min-height: 58px;
+}
+.drawer .plan23 .field18 label.tick23 {
+  justify-content: flex-start;
+  min-height: 30px;
+  cursor: pointer;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.drawer .checks23,
+.pair23 {
+  display: grid;
+  gap: 4px 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.pair23 {
+  margin-block: 6px;
+}
+.pair23 > div > label {
+  padding-bottom: 4px;
+}
+.drawer .note23 textarea {
+  margin-block: 6px;
+  resize: vertical;
+  min-height: 60px;
+}
+.drawer .note23 button[data-slot] {
+  min-height: 32px;
+}
+.drawer .empty23 {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  color: var(--dim);
+  border-block: 1px solid var(--line);
+  padding: 11px 0;
+}
+.drawer .d21-rows button.created23[data-slot] {
+  box-shadow: inset 0 0 0 1px var(--ap-link);
+  background: var(--workbench-success-bg);
+}
+.drawer .edit23[data-slot] {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--ap-link);
+}
+.drawer .picker23 h2 {
+  font-size: 17px;
+  margin-bottom: 3px;
+}
+.picker23 fieldset {
+  min-width: 0;
+  margin: 14px 0;
+}
+.picker23 legend {
+  font-size: 13px;
+  font-weight: 550;
+  margin-bottom: 7px;
+}
+.picker23 label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.picker23 label.search23 {
+  position: relative;
+  margin-top: 12px;
+}
+.search23 svg {
+  position: absolute;
+  left: 10px;
+  color: var(--dim);
+}
+.search23 input[data-slot] {
+  padding-left: 34px;
+  height: 36px;
+  font-size: 13px;
+}
+.picker23 fieldset label {
+  margin: 0;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.picker23 fieldset label:not(.invalid):hover {
+  background: var(--ap-base);
+}
+.picker23 label span {
+  flex: 1;
+  min-width: 0;
+}
+.drawer .picker23 input[type='radio'] {
+  min-height: 15px;
+  margin: 0;
+  accent-color: var(--ap-link);
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.picker23 small {
+  display: block;
+  font-size: 12px;
+  color: var(--dim);
+}
+.picker23 fieldset label.picked {
+  border-color: var(--ap-link);
+  background: var(--workbench-success-bg);
+  color: var(--ap-link);
+}
+.picker23 label.invalid {
+  cursor: not-allowed;
+  color: var(--dim);
+}
+.picker23 label > small {
+  max-width: 32%;
+  text-align: right;
+}
+.picker23 .list23 {
+  border-block: 1px solid var(--line);
+  margin-top: 6px;
+  max-height: min(36vh, 300px);
+  padding-block: 3px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.destination23 {
+  border-radius: 9px;
+  padding: 12px;
+  background: var(--ap-base);
+  font-size: 13px;
+}
+.drawer .destination23 p {
+  margin: 4px 0;
+  color: var(--ink);
+  line-height: 1.55;
+}
+@media (max-width: 560px), (pointer: coarse) {
+  .drawer[data-slot='sheet-content'] .drawerhead {
+    padding: 4px 48px 4px 6px;
+    gap: 6px;
+  }
+  .drawer[data-slot] .drawerhead .back23[data-slot],
+  .drawer[data-slot] .footactions18 button[data-slot] {
+    min-height: 44px;
+  }
+  .drawer[data-slot='sheet-content'] > button.absolute:last-child {
+    width: 44px;
+    height: 44px;
+    right: 3px;
+    top: 5px;
+  }
+  .drawer .compose-body,
+  .drawer .compose-foot {
+    padding: 10px 12px;
+  }
+  .drawer .purpose18 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .drawer .purpose18 button[data-slot] {
+    min-height: 34px;
+  }
+  .drawer .footactions18 {
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .drawer .footactions18 button[data-slot] {
+    padding-inline: 7px;
+    font-size: 12px;
+  }
+  .drawer .checks23 {
+    grid-template-columns: 1fr;
+  }
+  .drawer .picker23 fieldset label {
+    gap: 6px;
+    padding-inline: 4px;
+  }
+}
+.drawer .picker23 .search23 input[data-slot] {
+  width: 100%;
+  flex: 1 1 auto;
+}
+.drawer .drawerfoot button.confirm-move23[data-slot]:disabled {
+  background: var(--ap-sub);
+  color: var(--dim);
+  border: 1px solid var(--line);
+  opacity: 1;
+}
+.drawer .compose-body pre.full18 {
+  max-height: none;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.drawer .compose-body .match18 span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.drawer .compose-body button.match18[data-slot] {
+  height: auto;
+  min-height: 36px;
+}
+@media (max-width: 400px) {
+  .drawer .pair23 {
+    grid-template-columns: 1fr;
+  }
+  .drawer .drawerhead [data-slot='sheet-title'] {
+    font-size: 14px;
+  }
+  .drawer .compose-body .field18 label small {
+    font-size: 11px;
+  }
+  .drawer .drawerfoot {
+    gap: 6px;
+  }
+}
+.drawer .note23 [data-slot='select-trigger'] {
+  width: 100%;
+  height: 34px;
+  margin-block: 6px;
+}
+.drawer .note23 textarea[data-slot] {
+  font-size: 13px;
+  width: 100%;
+  margin-bottom: 4px;
+}
+.drawer .save23,
+.current23 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.drawer .save23 small,
+.current23 span {
+  font-size: 12px;
+  color: var(--dim);
+  flex: none;
+}
+.current23 {
+  margin-block: 14px 0;
+  justify-content: flex-start;
+}
+.current23 button[data-slot]:last-child {
+  margin-left: auto;
+  color: var(--ap-link);
+  flex: none;
+}
+.current23 button[data-slot]:not(:last-child) {
+  white-space: normal;
+  text-align: left;
+  height: auto;
+  overflow-wrap: anywhere;
+  padding: 6px 2px;
+}
+.drawer .drawerfoot:has(.confirm-move23) {
+  justify-content: flex-end;
+}
+.drawer[data-slot] .drawerfoot:has(.confirm-move23) button[data-slot] {
+  min-height: 34px;
+}
+@media (max-width: 560px), (pointer: coarse) {
+  .drawer[data-slot] .drawerfoot:has(.confirm-move23) button[data-slot],
+  .drawer .rest-task .current23 button[data-slot] {
+    min-height: 44px;
+  }
+  .drawer .picker23 .list23 label.invalid > small {
+    text-align: left;
+    max-width: none;
+  }
+}
+.drawer .rest-task .d21-meta .projects23 {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.drawer .rest-task .d21-title h2 {
+  overflow-wrap: anywhere;
+}
+.drawer .picker23 .list23 label.invalid {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+@media (max-width: 430px) {
+  .drawer .picker23 .list23 label.invalid > small {
+    flex-basis: 100%;
+    padding-left: 24px;
+  }
+  .drawer .picker23 .list23 label.invalid span {
+    flex: 1;
+  }
+}

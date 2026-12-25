@@ -85,7 +85,7 @@ export const command = z.strictObject({
         .max(200)
         .optional(),
     }),
-    z.strictObject({ kind: z.literal('move'), parent: key }),
+    z.strictObject({ kind: z.literal('move'), parent: key, targetRevision: number.optional(), descendants: z.array(id).optional() }),
     z.strictObject({ kind: z.literal('remind'), done: z.boolean() }),
     z.strictObject({
       kind: z.literal('stage'),
